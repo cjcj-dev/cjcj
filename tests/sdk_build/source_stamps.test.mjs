@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  SOURCE_MANIFEST, buildFingerprint, planSourceStamps, prepareSourceStamps, readManifest,
+  SOURCE_MANIFEST, buildFingerprint, changedSourceStamp, planSourceStamps, prepareSourceStamps, readManifest,
 } from '../../build/lib/source-stamps.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -88,7 +88,33 @@ test('an edit hidden behind an older checkout mtime is still forced newer than t
   put(c, 'package chir\n// edited\n');
   fs.utimesSync(c, 1_000_000_000, 1_000_000_000);
   prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
-  assert.equal(mtime(c), NOW);
+  assert.equal(mtime(c), NOW + 1, 'an mtime equal to the recorded one is not newer to the host cjpm');
+});
+
+test('a previous runner clock running ahead still leaves changed sources strictly newer than any recorded mtime', (t) => {
+  const { src, target } = gitRepo(t);
+  const AHEAD = NOW + 3600; // the runner that built the cache was an hour fast
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: AHEAD, log: quiet }).commit();
+  const d = path.join(src, 'packages/driver/src/d.cj');
+  put(d, 'package driver\n// edited on a slower clock\n');
+  const state = prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
+  assert.equal(state.reused, true);
+  assert.ok(mtime(d) > AHEAD, 'the edit must look newer than what cjpm recorded on the faster runner');
+  assert.equal(mtime(d), AHEAD + 1);
+  assert.equal(mtime(path.join(src, 'packages/sema/src/a.cj')), AHEAD, 'unchanged sources keep their recorded mtime');
+  state.commit();
+  assert.equal(readManifest(target).sources['packages/driver/src/d.cj'].mtime, AHEAD + 1);
+  assert.equal(readManifest(target).sources['packages/sema/src/a.cj'].mtime, AHEAD);
+  // A fingerprint mismatch rebuilds everything, but still against the same cached target.
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'other', now: NOW, log: quiet });
+  assert.equal(mtime(path.join(src, 'packages/sema/src/a.cj')), AHEAD + 2);
+});
+
+test('changedSourceStamp is the current time unless a recorded mtime is at or after it', () => {
+  assert.equal(changedSourceStamp(NOW, null), NOW);
+  assert.equal(changedSourceStamp(NOW, { sources: { 'a.cj': { mtime: EARLIER } } }), NOW);
+  assert.equal(changedSourceStamp(NOW, { sources: { 'a.cj': { mtime: EARLIER }, 'b.cj': { mtime: NOW } } }), NOW + 1);
+  assert.equal(changedSourceStamp(NOW, { sources: { 'a.cj': { mtime: NOW + 99.5 } } }), NOW + 100.5);
 });
 
 test('a different compiler, stdlib or manifest fingerprint disables reuse entirely', (t) => {

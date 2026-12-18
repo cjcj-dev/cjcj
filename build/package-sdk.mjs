@@ -25,6 +25,7 @@ import {
   extractZip,
   isStdxHost,
   packagedSdkFilter,
+  relocatedSelfCompile,
   relocatedTestArgs,
   scrubEnvsetupStdx,
   sdkArchiveNames,
@@ -207,6 +208,8 @@ async function pack() {
             stdxDir,
             compilerCjo: fs.existsSync(compilerCjo) ? compilerCjo : null,
             languageInputs: options['language-inputs'] && path.resolve(options['language-inputs']),
+            selfCompile: relocatedSelfCompile(target),
+            cross: targets,
           }),
         );
       } finally {

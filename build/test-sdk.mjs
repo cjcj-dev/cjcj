@@ -10,6 +10,7 @@ import { jobs } from './lib/budget.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { sdkPlatform } from './lib/platforms.mjs';
+import { missingCrossOverlay } from './package/layout.mjs';
 import {
   consumeInstalledLspMacro,
   consumeWindowsLint,
@@ -140,6 +141,20 @@ async function testCjpm(cjpm, work, platform, opts) {
 export function testWorkerArgs(testWorkers, jobCount) {
   const workers = Math.min(Number(testWorkers) || 1, CI_TEST_WORKER_LIMIT, Number(jobCount) || 1);
   return workers > 1 ? ['--parallel', String(Math.floor(workers))] : [];
+}
+
+// `cjpm test` compiles the workspace's dependency closure through the same launcher
+// as build-compiler.mjs's cjpmBuildEnvironment: route an sccache CANGJIE_COMPILER_LAUNCHER
+// through CJPM_CJC_WRAPPER (pinned cjcj-tools cjpm also falls back to the launcher itself;
+// older cjpm only reads the wrapper) and keep CJCJ_COMMIT out of the CJC* variables
+// sccache fingerprints. `cjpm test` takes no --opt-level at the pinned cjcj-tools (only
+// `cjpm build` does), so package test builds keep the manifests' optimization level.
+export function packageTestEnvironment(env) {
+  env = { ...env };
+  delete env.CJCJ_COMMIT;
+  if (!env.CJPM_CJC_WRAPPER?.replaceAll(';', '').trim() && env.CANGJIE_COMPILER_LAUNCHER?.trim())
+    env.CJPM_CJC_WRAPPER = env.CANGJIE_COMPILER_LAUNCHER;
+  return env;
 }
 
 export function packageTestCommands(shard, reportRoot, targetDir, { incremental = false, jobCount = jobs } = {}) {
@@ -372,6 +387,12 @@ async function test(options, work) {
     });
   } else if (options.mode === 'installed') {
     verifyEnvsetup(sdk, platform, work);
+    if (options.cross) {
+      const keys = String(options.cross).split(',').filter(Boolean);
+      const missing = missingCrossOverlay(sdk, keys);
+      if (missing.length) throw Error('relocated SDK lacks cross overlay files: ' + missing.join(', '));
+      console.log('PASS cross overlay ' + keys.join(', '));
+    }
     await fs.writeFile(work + '/hello.cj', 'main() { println("Hello, Cangjie") }\n');
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
@@ -538,7 +559,7 @@ async function test(options, work) {
       incremental,
       jobCount: options.jobs || jobs,
     })) {
-      run(cjpm, argv, { cwd: tree, env });
+      run(cjpm, argv, { cwd: tree, env: packageTestEnvironment(env) });
     }
   } else throw Error('unknown test mode ' + options.mode);
 }

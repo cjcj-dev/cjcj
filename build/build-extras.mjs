@@ -160,6 +160,19 @@ export async function buildStagedExtras(py, builds) {
  * active children before propagating failures. `cjpm` is always run first
  * because `cjfmt`, `lsp`, and `cjlint` consume the installed `cjpm` binary.
  */
+// An explicit cjHeapSize/CJCJ_HEAP_SIZE (vars.cjHeapSize in release.yml) is a per-compiler
+// heap ceiling, not a reason to serialize (build/lib/budget.mjs): the memory-derived job
+// count still bounds the compilers alive at once. Java interop takes one of those slots
+// beside stdx, and two tools split the job count between them, so neither overlap runs
+// more compilers than the serial path. Only an explicit --jobs pins the plain order.
+export function javaRunsBesideStdx(steps, budgetJobs, explicitJobs) {
+  return steps.includes('java-interop') && steps.includes('stdx') && Number(budgetJobs) > 1 && !explicitJobs;
+}
+
+export function sdkToolConcurrency(canSpawnAsync, budgetJobs, explicitJobs) {
+  return canSpawnAsync && !explicitJobs ? Math.max(1, Math.min(2, Number(budgetJobs))) : 1;
+}
+
 export async function runToolsWithConcurrency(entries, worker, concurrency = 1) {
   const limit = Math.max(1, Number(concurrency) || 1);
   const first = entries.filter(([name]) => name === 'cjpm');
@@ -226,8 +239,7 @@ async function buildExtras(options) {
   const cjpmOnly = options.only === 'cjpm';
   if (cjpmOnly && platform.os !== 'linux') throw Error('--only cjpm requires a Linux host');
   const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
-  const parallelJava = steps.includes('java-interop') && steps.includes('stdx') && Number(budget.jobs) > 1 &&
-    !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
+  const parallelJava = javaRunsBesideStdx(steps, budget.jobs, options.jobs);
   let java;
   if (steps.includes('java-interop')) {
     if (platform.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
@@ -555,18 +567,9 @@ async function buildExtras(options) {
     );
     const toolBudget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
     const canSpawnAsync = fs.existsSync(tools + '/build.mjs');
-    const explicitHeapOverride = Boolean(process.env.cjHeapSize?.trim() || process.env.CJCJ_HEAP_SIZE?.trim());
-    const toolConcurrency =
-      canSpawnAsync && !options.jobs && !explicitHeapOverride
-        ? Math.min(2, Number(toolBudget.jobs))
-        : 1;
+    const toolConcurrency = sdkToolConcurrency(canSpawnAsync, toolBudget.jobs, options.jobs);
     const perToolJobs = String(Math.max(1, Math.floor(Number(jobCount) / toolConcurrency)));
-    const fallbackNote =
-      toolConcurrency === 1 && explicitHeapOverride
-        ? ' (serial fallback: explicit cjHeapSize/CJCJ_HEAP_SIZE override)'
-        : toolConcurrency === 1 && options.jobs
-          ? ' (serial fallback: explicit --jobs override)'
-          : '';
+    const fallbackNote = toolConcurrency === 1 && options.jobs ? ' (serial fallback: explicit --jobs override)' : '';
     console.log(`SDK tools build concurrency=${toolConcurrency} perToolJobs=${perToolJobs}${fallbackNote}`);
     const parallelToolEnv = {
       ...env,

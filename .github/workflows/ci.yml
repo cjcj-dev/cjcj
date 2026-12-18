@@ -254,6 +254,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: steps.mode.outputs.shared_build == 'true'
       with:
+        overwrite: true
         name: ci-package-tests-build-${{ github.run_id }}
         path: |-
           package-tests-current.tar

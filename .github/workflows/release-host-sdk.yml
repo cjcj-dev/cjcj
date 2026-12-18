@@ -181,7 +181,8 @@ jobs:
         fi
     - uses: actions/upload-artifact@v7.0.2
       with:
-        name: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-${{ matrix.shard }}
+        overwrite: true
+        name: final-std-shard-${{ inputs.platform }}-${{ matrix.shard }}
         path: ${{ runner.temp }}/stdlib-shard
         if-no-files-found: error
         compression-level: 0
@@ -222,7 +223,7 @@ jobs:
       uses: actions/download-artifact@v8.0.2
       continue-on-error: true
       with:
-        pattern: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-*
+        pattern: final-std-shard-${{ inputs.platform }}-*
         path: ${{ runner.temp }}/stdlib-shards
         merge-multiple: true
     - *sdk_artifact
@@ -308,6 +309,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: inputs.platform != 'darwin-x64'
       with:
+        overwrite: true
         name: host-sdk-core-${{ inputs.platform }}
         path: host-sdk-core.tar
         if-no-files-found: error
@@ -330,6 +332,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: inputs.platform == 'darwin-x64'
       with:
+        overwrite: true
         name: host-sdk-darwin-x64
         path: host-sdk.tar
         if-no-files-found: error

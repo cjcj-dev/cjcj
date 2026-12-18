@@ -16,6 +16,8 @@ import {
   isStdxHost,
   nativeBinaryKind,
   prunedPythonPath,
+  missingCrossOverlay,
+  relocatedSelfCompile,
   relocatedTestArgs,
   releaseArchiveSets,
   scrubEnvsetupStdx,
@@ -572,4 +574,47 @@ test('tar piped through pigz writes a plain gzip archive and fails closed on eit
   fs.writeFileSync(bin + '/badzip', '#!/bin/sh\ncat > /dev/null\nexit 3\n', { mode: 0o755 });
   await assert.rejects(pipeTarThroughCompressor('tar', ['-cf', '-', '-C', dir + '/work', 'cangjie'], bin + '/badzip', broken), /badzip exited 3/);
   assert.equal(fs.existsSync(broken), false);
+});
+
+test('only the 5 primary host packages repeat the relocated 15-package compiler self-compile', () => {
+  const full = RELEASE_TARGETS.filter(relocatedSelfCompile).map((t) => t.key).sort();
+  assert.deepEqual(full, ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']);
+  assert.equal(RELEASE_TARGETS.length - full.length, 10);
+  assert.equal(relocatedSelfCompile(undefined), true, 'an untargeted local pack keeps the full verification');
+  for (const target of RELEASE_TARGETS) {
+    const args = relocatedTestArgs({
+      repo: '/r', platform: target.host, sdk: '/fresh/cangjie', compilerCjo: '/hidden/share/cjcj/cjo',
+      selfCompile: relocatedSelfCompile(target), cross: target.cross,
+    });
+    const primary = relocatedSelfCompile(target);
+    assert.equal(args.includes('--repo'), primary, target.key + ' --repo');
+    assert.equal(args.includes('--compiler-cjo'), primary, target.key + ' --compiler-cjo');
+    assert.deepEqual(args.slice(1, 3), ['--mode', 'installed'], target.key + ' keeps envsetup/hello/cjpm/macro checks');
+    if (target.cross.length)
+      assert.deepEqual(args.slice(args.indexOf('--cross'), args.indexOf('--cross') + 2), ['--cross', target.cross.join(',')]);
+    else assert.ok(!args.includes('--cross'), target.key + ' has no cross overlay');
+    if (!primary) assert.ok(target.cross.length, target.key + ' is a cross-overlay package');
+  }
+  const packageSdk = fs.readFileSync(path.join(repo, 'build/package-sdk.mjs'), 'utf8');
+  assert.match(packageSdk, /selfCompile: relocatedSelfCompile\(target\)/);
+  assert.match(packageSdk, /cross: targets/);
+  const testSdk = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
+  assert.match(testSdk, /missingCrossOverlay\(sdk, keys\)/);
+  assert.match(testSdk, /if \(options\.repo\) \{/, 'the compiler self-compile stays gated on --repo');
+});
+
+test('relocated verification reports every missing cross overlay directory', (t) => {
+  const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'cross-overlay-'));
+  t.after(() => fs.rmSync(sdk, { recursive: true, force: true }));
+  assert.deepEqual(missingCrossOverlay(sdk, []), []);
+  assert.deepEqual(missingCrossOverlay(sdk, ['android-aarch64']), [
+    'modules/linux_android_aarch64_cjnative/std/std.core.cjo',
+    'lib/linux_android_aarch64_cjnative',
+    'runtime/lib/linux_android_aarch64_cjnative',
+  ]);
+  for (const rel of ['modules/linux_android_aarch64_cjnative/std', 'lib/linux_android_aarch64_cjnative', 'runtime/lib/linux_android_aarch64_cjnative'])
+    fs.mkdirSync(path.join(sdk, rel), { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'modules/linux_android_aarch64_cjnative/std/std.core.cjo'), 'cjo');
+  assert.deepEqual(missingCrossOverlay(sdk, ['android-aarch64']), []);
+  assert.throws(() => missingCrossOverlay(sdk, ['plan9-x64']), /unknown cross target plan9-x64/);
 });

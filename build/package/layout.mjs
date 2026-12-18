@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
-import { RELEASE_TARGETS } from '../lib/platforms.mjs';
+import { RELEASE_TARGETS, crossTuples } from '../lib/platforms.mjs';
 
 const toPosix = (rel) => rel.split(path.sep).join('/');
 
@@ -306,7 +306,21 @@ export function extractZip(archive, dest) {
 }
 
 /** Arguments for `test-sdk.mjs --mode installed` against a relocated packaged SDK. */
-export function relocatedTestArgs({ repo, platform, sdk, stdxDir, compilerCjo, languageInputs }) {
+// The 10 cross-overlay release packages repack their primary host's byte-identical
+// bin/cjc and host stdlib, so only the 5 primary hosts (and untargeted local packs)
+// repeat the 15-package relocated compiler self-compile and CJO determinism check.
+export const relocatedSelfCompile = (target) => !target || isStdxHost(target);
+
+export function relocatedTestArgs({
+  repo,
+  platform,
+  sdk,
+  stdxDir,
+  compilerCjo,
+  languageInputs,
+  selfCompile = true,
+  cross = [],
+}) {
   return [
     path.join(repo, 'build/test-sdk.mjs'),
     '--mode',
@@ -315,10 +329,23 @@ export function relocatedTestArgs({ repo, platform, sdk, stdxDir, compilerCjo, l
     platform,
     '--sdk',
     sdk,
-    '--repo',
-    repo,
+    ...(selfCompile ? ['--repo', repo] : []),
     ...(stdxDir ? ['--stdx-dir', stdxDir] : []),
-    ...(compilerCjo ? ['--compiler-cjo', compilerCjo] : []),
+    ...(selfCompile && compilerCjo ? ['--compiler-cjo', compilerCjo] : []),
     ...(languageInputs ? ['--language-inputs', languageInputs] : []),
+    ...(cross.length ? ['--cross', cross.join(',')] : []),
   ];
+}
+
+// Every overlaid cross target must ship its std interfaces, static libraries and
+// runtime in the relocated archive. Returns the missing SDK-relative paths.
+export function missingCrossOverlay(sdk, keys) {
+  const missing = [];
+  for (const key of keys) {
+    const tuple = crossTuples[key];
+    if (!tuple) throw Error('unknown cross target ' + key);
+    for (const rel of ['modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple, 'runtime/lib/' + tuple])
+      if (!fs.existsSync(path.join(sdk, rel))) missing.push(rel);
+  }
+  return missing;
 }

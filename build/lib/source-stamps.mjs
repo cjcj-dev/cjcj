@@ -116,6 +116,15 @@ export function planSourceStamps(previous, current) {
   return { unchanged, changed };
 }
 
+// The mtime for changed sources: the current time, but never at or before the
+// newest mtime the previous manifest recorded, whatever its fingerprint.
+export function changedSourceStamp(now, previous) {
+  let latest = -Infinity;
+  for (const entry of Object.values(previous?.sources ?? {}))
+    if (Number.isFinite(entry?.mtime) && entry.mtime > latest) latest = entry.mtime;
+  return Math.max(now, latest + 1);
+}
+
 // Call before cjpm runs. Removes the previous manifest so an interrupted build
 // can never be paired with it, and returns the state to commit after success.
 export function prepareSourceStamps({ root, targetDir, fingerprint, now = Date.now() / 1000, log = console.log }) {
@@ -142,8 +151,12 @@ export function prepareSourceStamps({ root, targetDir, fingerprint, now = Date.n
     log(previous ? 'Incremental sources: compiler, stdlib or manifests changed; rebuilding every package'
       : 'Incremental sources: no reusable source manifest; rebuilding every package');
   }
+  // Old cjpm rebuilds only when a source is strictly newer than what it recorded,
+  // and the recorded times came from another runner whose clock may run ahead of
+  // this one. Stamp changed sources strictly after every recorded time.
+  const stamp = changedSourceStamp(now, previous);
   for (const rel of plan.unchanged) mtimes[rel] = previous.sources[rel].mtime;
-  for (const rel of plan.changed) mtimes[rel] = now;
+  for (const rel of plan.changed) mtimes[rel] = stamp;
   for (const [rel, seconds] of Object.entries(mtimes)) fs.utimesSync(path.join(root, rel), seconds, seconds);
   const recorded = Object.fromEntries(Object.keys(sources).map((rel) => [rel, { hash: digests[rel], mtime: mtimes[rel] }]));
   return { ...stats, commit: () => writeManifest(targetDir, fingerprint, recorded) };

@@ -196,6 +196,7 @@ jobs:
         rm ../stage2/{llvm,runtime}.ref
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: stage2-sdk-${{ matrix.platform }}
         path: stage2.tar
         if-no-files-found: error
@@ -351,6 +352,7 @@ jobs:
       run: node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: host-sdk-${{ matrix.platform }}
         path: host-sdk.tar
         if-no-files-found: error
@@ -361,6 +363,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: matrix.platform == 'linux-x64'
       with:
+        overwrite: true
         name: cross-std-linux-x64
         path: cross.tar
         if-no-files-found: error
@@ -371,6 +374,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: matrix.platform == 'windows-x64'
       with:
+        overwrite: true
         name: cross-std-windows-x64
         path: cross.tar
         if-no-files-found: error
@@ -490,6 +494,7 @@ jobs:
         done
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: cross-std-${{ matrix.targets[0] }}
         path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
         if-no-files-found: error
@@ -497,6 +502,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: matrix.targets[1]
       with:
+        overwrite: true
         name: cross-std-${{ matrix.targets[1] }}
         path: cross-artifacts/${{ matrix.targets[1] }}/cross.tar
         if-no-files-found: error
@@ -504,6 +510,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: matrix.targets[2]
       with:
+        overwrite: true
         name: cross-std-${{ matrix.targets[2] }}
         path: cross-artifacts/${{ matrix.targets[2] }}/cross.tar
         if-no-files-found: error
@@ -620,6 +627,7 @@ jobs:
         node build/package-sdk.mjs --sdk ../host --target "$TARGET" --version "$VERSION" --out archives --verify-relocated "${overlays[@]}"
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: pkg-${{ matrix.archiveKey }}
         path: archives/*
         if-no-files-found: error
@@ -690,6 +698,7 @@ jobs:
         node build/package-sdk.mjs --sdk ../host --target "$TARGET" --version "$VERSION" --out archives --verify-relocated "${overlays[@]}"
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: pkg-${{ matrix.archiveKey }}
         path: archives/*
         if-no-files-found: error
@@ -754,6 +763,7 @@ jobs:
         node build/package-sdk.mjs --sdk ../host --target "$TARGET" --version "$VERSION" --out archives --verify-relocated "${overlays[@]}"
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: pkg-${{ matrix.archiveKey }}
         path: archives/*
         if-no-files-found: error

@@ -203,6 +203,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: runner.os == 'Linux'
       with:
+        overwrite: true
         name: runtime-tests-${{ env.PLATFORM }}
         path: runtime-tests.tar
         compression-level: 0
@@ -279,6 +280,7 @@ jobs:
         key: ${{ steps.native_base_key.outputs.key }}
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: native-base-${{ env.PLATFORM }}
         path: native-base.tar
         if-no-files-found: error
@@ -448,6 +450,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       if: steps.shard_session.outputs.backend == 'local'
       with:
+        overwrite: true
         name: llvm-shard-sccache-${{ env.PLATFORM }}-${{ matrix.shard }}
         path: ${{ runner.temp }}/llvm-shard-sccache
         if-no-files-found: warn
@@ -633,6 +636,7 @@ jobs:
       run: test -x ../stage2/bin/cjc
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: prepare-stage2-${{ env.PLATFORM }}
         path: stage2.tar
         if-no-files-found: error
@@ -728,6 +732,7 @@ jobs:
         node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}
         path: ${{ runner.temp }}/stdlib-shard
         if-no-files-found: error
@@ -861,6 +866,7 @@ jobs:
         node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: host-sdk-core-${{ env.PLATFORM }}
         path: host-sdk-core.tar
         if-no-files-found: error
@@ -916,6 +922,7 @@ jobs:
         mv "../dist/cjcj-$VERSION-$PLATFORM.tar.gz" ci-sdk.tar.gz
     - uses: actions/upload-artifact@v7.0.2
       with:
+        overwrite: true
         name: ci-sdk-${{ env.PLATFORM }}
         path: ci-sdk.tar.gz
         if-no-files-found: error

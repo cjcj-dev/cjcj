@@ -9,8 +9,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
-import { runToolsWithConcurrency } from '../../build/build-extras.mjs';
-import { packageTestCommands, testWorkerArgs } from '../../build/test-sdk.mjs';
+import { javaRunsBesideStdx, runToolsWithConcurrency, sdkToolConcurrency } from '../../build/build-extras.mjs';
+import { packageTestCommands, packageTestEnvironment, testWorkerArgs } from '../../build/test-sdk.mjs';
 import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
 import {
   ALL_PLATFORMS,
@@ -2288,4 +2288,57 @@ test('the frontend CI shard no longer compiles sema or chir, which have their ow
   const built = closure(frontend);
   for (const heavy of ['sema', 'chir'])
     assert.ok(!built.has(heavy), `frontend shard must not build ${heavy} (pulled in by ${frontend.filter((m) => closure([m]).has(heavy)).join(', ')})`);
+});
+
+test('every upload-artifact step survives "Re-run failed jobs" without an HTTP 409', () => {
+  for (const name of ['prepare', 'ci', 'release', 'release-host-sdk']) {
+    let uploads = 0;
+    for (const [id, job] of Object.entries(workflow(name).jobs))
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith('actions/upload-artifact@')) continue;
+        uploads++;
+        const perAttempt = String(step.with?.name ?? '').includes('github.run_attempt');
+        assert.ok(perAttempt || String(step.with?.overwrite) === 'true', `${name}.yml ${id} uploads ${step.with?.name} without overwrite`);
+      }
+    assert.ok(uploads > 0, name + '.yml uploads artifacts');
+  }
+  // A host-sdk-core rerun on a later attempt must still find the shards stdlib-shard
+  // uploaded on the attempt that succeeded, so neither side may key them by attempt.
+  const steps = Object.values(workflow('release-host-sdk').jobs).flatMap((job) => job.steps ?? []);
+  const upload = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name?.startsWith('final-std-shard-'));
+  const download = steps.find((s) => s.uses?.startsWith('actions/download-artifact@') && s.with?.pattern?.startsWith('final-std-shard-'));
+  assert.equal(upload.with.name, 'final-std-shard-${{ inputs.platform }}-${{ matrix.shard }}');
+  assert.equal(String(upload.with.overwrite), 'true');
+  assert.equal(download.with.pattern, 'final-std-shard-${{ inputs.platform }}-*');
+});
+
+test('an explicit CJCJ_HEAP_SIZE no longer serializes Java interop or the SDK tools', () => {
+  const steps = ['stdx', 'tools', 'java-interop'];
+  assert.equal(javaRunsBesideStdx(steps, '3', undefined), true);
+  assert.equal(javaRunsBesideStdx(steps, '1', undefined), false, 'a single compiler slot cannot be shared');
+  assert.equal(javaRunsBesideStdx(steps, '3', '4'), false, 'an explicit --jobs keeps the plain order');
+  assert.equal(javaRunsBesideStdx(['stdx', 'tools'], '3', undefined), false);
+  assert.equal(sdkToolConcurrency(true, '4', undefined), 2);
+  assert.equal(sdkToolConcurrency(true, '1', undefined), 1);
+  assert.equal(sdkToolConcurrency(true, '4', '8'), 1);
+  assert.equal(sdkToolConcurrency(false, '4', undefined), 1);
+  const extras = fs.readFileSync(path.join(repo, 'build/build-extras.mjs'), 'utf8');
+  assert.doesNotMatch(extras, /process\.env\.(?:cjHeapSize|CJCJ_HEAP_SIZE)/, 'the heap ceiling must not decide concurrency');
+  assert.match(extras, /const parallelJava = javaRunsBesideStdx\(steps, budget\.jobs, options\.jobs\);/);
+  assert.match(extras, /const toolConcurrency = sdkToolConcurrency\(canSpawnAsync, toolBudget\.jobs, options\.jobs\);/);
+});
+
+test('package tests route cjpm test compiles through the sccache launcher', () => {
+  const launcher = '/opt/sccache/bin/sccache';
+  const env = packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJCJ_COMMIT: 'abc', PATH: '/bin' });
+  assert.equal(env.CJPM_CJC_WRAPPER, launcher);
+  assert.equal(env.CJCJ_COMMIT, undefined, 'a per-commit CJC* variable would defeat sccache across commits');
+  assert.equal(env.PATH, '/bin');
+  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJPM_CJC_WRAPPER: '/w;--x' }).CJPM_CJC_WRAPPER, '/w;--x');
+  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJPM_CJC_WRAPPER: ' ; ' }).CJPM_CJC_WRAPPER, launcher);
+  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: '  ' }).CJPM_CJC_WRAPPER, undefined);
+  const testSdk = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
+  assert.match(testSdk, /run\(cjpm, argv, \{ cwd: tree, env: packageTestEnvironment\(env\) \}\)/);
+  for (const argv of packageTestCommands('all', '/reports', '/target'))
+    assert.ok(!argv.includes('--opt-level'), 'cjpm test rejects --opt-level at the pinned cjcj-tools');
 });
