@@ -172,6 +172,109 @@ public class ArenaLocalOptTest {
 
     @TestCase public func escapedNoCallControl(): Unit { LoadCase("control") }
 
+    // INOUT_PARAM publishes the slot, so only the intrinsic under test decides
+    // whether its facts survive.
+    private func EscapedSlot(f: ArenaOptFixture): (IrVal, IrVal, IrVal, IrVal) {
+        let c = f.context
+        let block = f.entry
+        let arrTy = c.GetRefTy(c.GetRawArrayTy(f.intTy, 1))
+        let arr = f.fn.AddParam(arrTy)
+        var row = c.ReadFunction(f.fn.id)
+        row.signature = c.GetFuncTy([c.GetBoolTy(), arrTy], c.GetUnitTy())
+        c.SetFunction(f.fn.id, row)
+        let address = f.Allocate(block)
+        block.emit.CreateIntrinsic(c.GetCPointerTy(f.intTy), IntrinsicKind.INOUT_PARAM, [address], [], block.id)
+        return (arr, address, f.Constant(block, 0), f.Constant(block, 11))
+    }
+
+    private func IntrinsicResult(f: ArenaOptFixture, kind: IntrinsicKind): ChirTypeId {
+        match (kind) {
+            case IntrinsicKind.OBJECT_REFEQ | IntrinsicKind.RAW_ARRAY_REFEQ | IntrinsicKind.IS_NULL |
+                IntrinsicKind.ATOMIC_INT64_CAS => f.context.GetBoolTy()
+            case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED | IntrinsicKind.ARRAY_BUILT_IN_COPY_TO |
+                IntrinsicKind.ATOMIC_INT64_STORE => f.context.GetUnitTy()
+            case _ => f.intTy
+        }
+    }
+
+    private func IntrinsicCase(kind: IntrinsicKind, args: (IrVal, IrVal, IrVal) -> Array<IrVal>, preserved: Bool): Unit {
+        let f = ArenaOptFixture()
+        let block = f.entry
+        let (arr, address, index, value) = EscapedSlot(f)
+        let sink = f.Allocate(block)
+        let ty = IntrinsicResult(f, kind)
+        let emit = { target: OptBlock =>
+            target.emit.CreateIntrinsic(ty, kind, args(arr, index, value), [f.intTy], target.id)
+        }
+        let first = f.AppendLoad(block, address)
+        emit(block)
+        let second = f.AppendLoad(block, address)
+        block.Store(value, address)
+        emit(block)
+        let third = f.AppendLoad(block, address)
+        let use = block.Store(third, sink)
+        let normal = f.body.Block()
+        let other = f.body.Block()
+        block.Branch(f.condition, normal, other)
+        emit(normal)
+        let left = f.AppendLoad(normal, address)
+        let right = f.AppendLoad(other, address)
+        f.Exit(normal)
+        f.Exit(other)
+        @Expect(f.Run("rle"), if (preserved) { 4 } else { 1 })
+        @Expect(f.Kept(first))
+        @Expect(f.Kept(second), !preserved)
+        @Expect(f.Kept(third), !preserved)
+        @Expect(f.Kept(left), !preserved)
+        @Expect(!f.Kept(right))
+        let forwarded = if (preserved) { value } else { third }
+        @Expect(f.Body().Operand(f.Expr(use), 0), f.ValueId(forwarded))
+    }
+
+    private func TryIntrinsicCase(kind: IntrinsicKind, args: (IrVal, IrVal, IrVal) -> Array<IrVal>, preserved: Bool): Unit {
+        let f = ArenaOptFixture()
+        let block = f.entry
+        let (arr, address, index, value) = EscapedSlot(f)
+        block.Store(value, address)
+        let ok = f.body.Block()
+        let error = f.body.Block()
+        block.emit.CreateTryIntrinsic(IntrinsicResult(f, kind), kind, args(arr, index, value), [f.intTy], ok.id,
+            error.id, block.id)
+        let left = f.AppendLoad(ok, address)
+        let right = f.AppendLoad(error, address)
+        f.Exit(ok)
+        f.Exit(error)
+        @Expect(f.Run("rle"), if (preserved) { 2 } else { 0 })
+        @Expect(f.Kept(left), !preserved)
+        @Expect(f.Kept(right), !preserved)
+    }
+
+    @TestCase public func readOnlyIntrinsicsKeepEscapedSlotFacts(): Unit {
+        IntrinsicCase(IntrinsicKind.ARRAY_SIZE, { a, _, _ => [a] }, true)
+        IntrinsicCase(IntrinsicKind.OBJECT_REFEQ, { a, _, _ => [a, a] }, true)
+        IntrinsicCase(IntrinsicKind.RAW_ARRAY_REFEQ, { a, _, _ => [a, a] }, true)
+        IntrinsicCase(IntrinsicKind.IS_NULL, { a, _, _ => [a] }, true)
+        IntrinsicCase(IntrinsicKind.ARRAY_GET, { a, i, _ => [a, i] }, true)
+        IntrinsicCase(IntrinsicKind.ARRAY_GET_UNCHECKED, { a, i, _ => [a, i] }, true)
+        IntrinsicCase(IntrinsicKind.OVERFLOW_WRAPPING_ADD, { _, i, v => [i, v] }, true)
+        TryIntrinsicCase(IntrinsicKind.ARRAY_GET, { a, i, _ => [a, i] }, true)
+    }
+
+    @TestCase public func writingOrSynchronizingIntrinsicsInvalidateEscapedSlot(): Unit {
+        IntrinsicCase(IntrinsicKind.ARRAY_SET, { a, i, v => [a, i, v] }, false)
+        IntrinsicCase(IntrinsicKind.ARRAY_SET_UNCHECKED, { a, i, v => [a, i, v] }, false)
+        IntrinsicCase(IntrinsicKind.ARRAY_BUILT_IN_COPY_TO, { a, i, v => [a, a, i, i, v] }, false)
+        IntrinsicCase(IntrinsicKind.ATOMIC_INT64_LOAD, { a, _, _ => [a] }, false)
+        IntrinsicCase(IntrinsicKind.ATOMIC_INT64_STORE, { a, _, v => [a, v] }, false)
+        IntrinsicCase(IntrinsicKind.ATOMIC_INT64_CAS, { a, i, v => [a, i, v] }, false)
+        IntrinsicCase(IntrinsicKind.NOT_IMPLEMENTED, { _, _, v => [v] }, false)
+        IntrinsicCase(IntrinsicKind.BLACK_BOX, { _, _, v => [v] }, false)
+        // Any other arity is not a plain element read.
+        IntrinsicCase(IntrinsicKind.ARRAY_GET, { a, i, v => [a, i, v] }, false)
+        TryIntrinsicCase(IntrinsicKind.ARRAY_SET, { a, i, v => [a, i, v] }, false)
+        TryIntrinsicCase(IntrinsicKind.ARRAY_GET, { a, i, v => [a, i, v] }, false)
+    }
+
     private func Diamond(conflict: Bool): Unit {
         let f = ArenaOptFixture()
         let address = f.Allocate(f.entry)

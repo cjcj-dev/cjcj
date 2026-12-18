@@ -448,12 +448,49 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.SPAWN | ExprKind.TRY_INVOKE |
                 ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_SPAWN | ExprKind.VARRAY_BUILDER => InvalidateAliased()
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                if (ReadOnlyIntrinsic(expr)) { return }
                 InvalidateAliased()
                 let intrinsic = UInt16(arena.WordAt(arena.Payload(expr), 1))
                 if (intrinsic == ArenaIntrinsicOrdinal(IntrinsicKind.INOUT_PARAM)) {
                     Invalidate(Track(Root(arena.Operand(expr, 0))))
                 }
             case _ => ()
+        }
+    }
+
+    // These intrinsics neither write memory, run user code, nor synchronize with
+    // other threads, so an escaped slot cannot change across them. Everything
+    // else fails closed: atomic loads still order against other threads' writes.
+    private func ReadOnlyIntrinsic(expr: ExprId): Bool {
+        match (ArenaPayloadIntrinsic(arena, expr)) {
+            case IntrinsicKind.ARRAY_SIZE | IntrinsicKind.OBJECT_REFEQ | IntrinsicKind.RAW_ARRAY_REFEQ |
+                IntrinsicKind.FUNC_REFEQ | IntrinsicKind.IS_NULL | IntrinsicKind.SIZE_OF | IntrinsicKind.ALIGN_OF |
+                IntrinsicKind.CHR | IntrinsicKind.ORD | IntrinsicKind.BIT_CAST => true
+            // CodeGen tells element gets from sets by arity.
+            case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED => arena.FirstSuccessor(expr) == 2
+            case IntrinsicKind.OVERFLOW_CHECKED_ADD | IntrinsicKind.OVERFLOW_CHECKED_SUB |
+                IntrinsicKind.OVERFLOW_CHECKED_MUL | IntrinsicKind.OVERFLOW_CHECKED_DIV |
+                IntrinsicKind.OVERFLOW_CHECKED_MOD | IntrinsicKind.OVERFLOW_CHECKED_POW |
+                IntrinsicKind.OVERFLOW_CHECKED_INC | IntrinsicKind.OVERFLOW_CHECKED_DEC |
+                IntrinsicKind.OVERFLOW_CHECKED_NEG | IntrinsicKind.OVERFLOW_THROWING_ADD |
+                IntrinsicKind.OVERFLOW_THROWING_SUB | IntrinsicKind.OVERFLOW_THROWING_MUL |
+                IntrinsicKind.OVERFLOW_THROWING_DIV | IntrinsicKind.OVERFLOW_THROWING_MOD |
+                IntrinsicKind.OVERFLOW_THROWING_POW | IntrinsicKind.OVERFLOW_THROWING_INC |
+                IntrinsicKind.OVERFLOW_THROWING_DEC | IntrinsicKind.OVERFLOW_THROWING_NEG |
+                IntrinsicKind.OVERFLOW_SATURATING_ADD | IntrinsicKind.OVERFLOW_SATURATING_SUB |
+                IntrinsicKind.OVERFLOW_SATURATING_MUL | IntrinsicKind.OVERFLOW_SATURATING_DIV |
+                IntrinsicKind.OVERFLOW_SATURATING_MOD | IntrinsicKind.OVERFLOW_SATURATING_POW |
+                IntrinsicKind.OVERFLOW_SATURATING_INC | IntrinsicKind.OVERFLOW_SATURATING_DEC |
+                IntrinsicKind.OVERFLOW_SATURATING_NEG | IntrinsicKind.OVERFLOW_WRAPPING_ADD |
+                IntrinsicKind.OVERFLOW_WRAPPING_SUB | IntrinsicKind.OVERFLOW_WRAPPING_MUL |
+                IntrinsicKind.OVERFLOW_WRAPPING_DIV | IntrinsicKind.OVERFLOW_WRAPPING_MOD |
+                IntrinsicKind.OVERFLOW_WRAPPING_POW | IntrinsicKind.OVERFLOW_WRAPPING_INC |
+                IntrinsicKind.OVERFLOW_WRAPPING_DEC | IntrinsicKind.OVERFLOW_WRAPPING_NEG => true
+            case IntrinsicKind.ABS | IntrinsicKind.FABS | IntrinsicKind.FLOOR | IntrinsicKind.CEIL |
+                IntrinsicKind.TRUNC | IntrinsicKind.SIN | IntrinsicKind.COS | IntrinsicKind.EXP | IntrinsicKind.EXP2 |
+                IntrinsicKind.LOG | IntrinsicKind.LOG2 | IntrinsicKind.LOG10 | IntrinsicKind.SQRT |
+                IntrinsicKind.ROUND | IntrinsicKind.POW | IntrinsicKind.POWI => true
+            case _ => false
         }
     }
 
