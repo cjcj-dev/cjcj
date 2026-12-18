@@ -524,7 +524,9 @@ extend IRBuilder2 {
                 let addr = CreateBitCast(payloadPtr, unsafe { LLVMPointerType(argDerefCGType.GetLLVMType(), 1u32) })
                 let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(argTy),
                     addrSpace: 1u32)
-                CreateTypedStoreForAddress(this, arg, CGValue(addr, addrType), writeKind: writeKind)
+                // The payload belongs to the box allocated above, not to a Reference.
+                CreateTypedStoreForAddress(this, arg, CGValue(addr, addrType), strength: GCWriteStrength.STRONG,
+                    writeKind: writeKind)
             }
             // Do not mark the header address as a headerless payload in the
             // general GEP provenance map. This owner belongs to this call.

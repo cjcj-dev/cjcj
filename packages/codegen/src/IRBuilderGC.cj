@@ -705,7 +705,7 @@ extend IRBuilder2 {
     }
 
     public func CreateRefStore(cgValue: CGValue, basePtr: LLVMValueRef, place: LLVMValueRef,
-        isBaseObjStruct: Bool): Unit {
+        isBaseObjStruct: Bool, strength!: GCWriteStrength = GCWriteStrength.UNKNOWN): Unit {
         let currentFunction = GetInsertFunction()
         CJC_ASSERT(!currentFunction.isNull())
         let inStructMut = HasAttributeAtIndex(currentFunction, UInt32.Max, STRUCT_MUT_FUNC_ATTR)
@@ -768,7 +768,7 @@ extend IRBuilder2 {
             let valueType = valueCGType.GetPointeeCGType().getOrThrow()
             StoreHeapPayload(valueType.GetLLVMType(), base, place, value)
         } else if (isDstAddrspace1 && valueCGType.IsRefType()) {
-            CallGCWrite(value, base, place, GCWriteStrength.UNKNOWN)
+            CallGCWrite(value, base, place, strength)
         } else {
             CreateStore(value, place)
         }
@@ -818,7 +818,8 @@ extend IRBuilder2 {
                 }
             }
         }
-        CreateRefStore(cgValue, basePtr, place, isBaseObjStruct)
+        // A VArray element slot is never a Reference._value referent.
+        CreateRefStore(cgValue, basePtr, place, isBaseObjStruct, strength: GCWriteStrength.STRONG)
     }
 
     public func CallAssignGeneric(dest: LLVMValueRef, source: LLVMValueRef, typeInfo: LLVMValueRef,

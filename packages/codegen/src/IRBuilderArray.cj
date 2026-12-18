@@ -125,8 +125,9 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
         (irBuilder.GetPointerAddressSpace(fieldAddr) ?? 0u32) == 1u32) {
         irBuilder.GetCGContext().MarkProvenHeapSlot(fieldAddr)
     }
+    // Array element slots are never a Reference._value referent.
     CreateTypedStoreForAddress(irBuilder, CGValue(value, fieldCGType), CGValue(fieldAddr, fieldAddrCGType),
-        writeKind: RegionWriteKind(arrTy))
+        strength: GCWriteStrength.STRONG, writeKind: RegionWriteKind(arrTy))
     let incremented = irBuilder.CreateBinary(ExprKind.ADD, index, irBuilder.GetInt64(1))
     irBuilder.CreateStore(incremented, iterator)
     let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, incremented, arrayLen, name: "iterator.size.cmp")
@@ -351,8 +352,9 @@ extend IRBuilder2 {
             }
             let fieldAddrCGType = cgMod.GetArenaCGType(
                 GetCGContext().declarations.GetRefTy(elementCHIRType))
+            // Same element slot as the sized path below, which already writes STRONG.
             return CreateTypedStoreForAddress(this, elementValue, CGValue(fieldAddr, fieldAddrCGType),
-                writeKind: RegionWriteKind(rawArrayTy))
+                strength: GCWriteStrength.STRONG, writeKind: RegionWriteKind(rawArrayTy))
         }
         let rawValue = elementValue.GetRawValue()
         let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
