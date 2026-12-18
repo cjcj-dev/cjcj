@@ -362,7 +362,7 @@ class ArenaDispatchTables {
     // Closed world: up to four final local leaves. Open world (Graal-style
     // guarded monomorphic devirtualization): exactly one visible concrete leaf;
     // other packages may add subtypes, so the exact TypeInfo guard plus the
-    // untouched INVOKE fallback is what keeps it sound, and the leaf need not
+    // untouched INVOKE/TRY_INVOKE fallback is what keeps it sound, and the leaf need not
     // be final. Its class and method must not be private, because the guarded
     // body may be exported and inlined by importers.
     func GuardTargets(body: ChirBodyReader, expr: ExprId, packageName: StrId,
@@ -400,7 +400,7 @@ class ArenaDispatchTables {
             if (!fn.defined || fn.owner != id || fn.genericParams.len != 0 ||
                 fn.signature == ARENA_INVALID_ID || UInt64(fn.signature) >= UInt64(types.TypeCount()) ||
                 !ArenaOptKind(types, fn.signature, TypeKind.TYPE_FUNC) ||
-                types.ReadType(fn.signature).argLen != body.OperandCount(expr)) {
+                types.ReadType(fn.signature).argLen != body.FirstSuccessor(expr)) {
                 return empty
             }
             // Require an identical call ABI except for the guarded downcast.
@@ -408,14 +408,14 @@ class ArenaDispatchTables {
             if (!ArenaOptKind(types, self, TypeKind.TYPE_REFTYPE) || types.TypeArgument(self, 0) != def.typeId) {
                 return empty
             }
-            for (i in 2u32..body.OperandCount(expr)) {
+            for (i in 2u32..body.FirstSuccessor(expr)) {
                 if (body.ReadValue(body.Operand(expr, i)).typeId != types.TypeArgument(fn.signature, i - 1)) {
                     return empty
                 }
             }
             let result = body.ReadExpr(expr).result
             if (result == ARENA_INVALID_ID ||
-                body.ReadValue(result).typeId != types.TypeArgument(fn.signature, body.OperandCount(expr) - 1)) {
+                body.ReadValue(result).typeId != types.TypeArgument(fn.signature, body.FirstSuccessor(expr) - 1)) {
                 return empty
             }
             targets.add(method)
@@ -632,7 +632,9 @@ public class ArenaDevirtualization {
                     let arms = ArrayList<ExprId>()
                     for (expr in candidates[i].getOrThrow()) {
                         if (!closedWorld && arms.size >= ARENA_OPEN_WORLD_GUARDS_PER_CALLER) { break }
-                        if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.INVOKE) { continue }
+                        if (body.IsDeleted(expr)) { continue }
+                        let site = ArenaKind(body, expr)
+                        if (site != ExprKind.INVOKE && site != ExprKind.TRY_INVOKE) { continue }
                         let targets = tables.GuardTargets(body, expr, name, closedWorld: closedWorld)
                         if (closedWorld) {
                             if (targets.size < 2) { continue }
@@ -739,7 +741,15 @@ public class ArenaDevirtualization {
         body.Unfreeze()
         var test = body.ReadLink(expr).parent
         let group = body.ReadBlock(test).group
-        let join = body.CreateBlock(group)
+        // A TRY_INVOKE terminates its block. Every arm and the fallback keep the
+        // original exception successor. A dead result lets each arm reuse the
+        // original normal successor; a used one gets a per-arm success block
+        // that stores into the merge slot, and `join` loads it before falling
+        // through to the original normal successor.
+        let throwing = body.IsTerminator(expr)
+        let successor = body.FirstSuccessor(expr)
+        let normal = if (throwing) { body.Operand(expr, successor) } else { ARENA_INVALID_ID }
+        let join = if (throwing && !used) { ARENA_INVALID_ID } else { body.CreateBlock(group) }
         let loc = row.packedLoc
         let slot = if (used) {
             let address = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, result.typeId))
@@ -749,6 +759,7 @@ public class ArenaDevirtualization {
             body.ReplaceUses(row.result, merged)
             address
         } else { ARENA_INVALID_ID }
+        if (throwing && used) { body.AppendExpr(join, ExprKind.GOTO, [normal], loc: loc) }
         let finish = { block: BlockId, value: ValId =>
             if (used) { body.AppendExpr(block, ExprKind.STORE, [value, slot], loc: loc) }
             body.AppendExpr(block, ExprKind.GOTO, [body.ReadBlock(join).value], loc: loc)
@@ -758,7 +769,13 @@ public class ArenaDevirtualization {
         }
         let fallback = body.CreateBlock(group)
         body.MoveExpr(expr, fallback)
-        finish(fallback, row.result)
+        if (!throwing) {
+            finish(fallback, row.result)
+        } else if (used) {
+            let landed = body.CreateBlock(group)
+            body.ReplaceSuccessor(expr, 0, landed)
+            finish(landed, row.result)
+        }
         let receiver = body.Operand(expr, 1)
         let args = ArenaOptOperands(body, expr)
         let bool = ArenaSmallOptType(types, TypeKind.TYPE_BOOLEAN)
@@ -786,9 +803,12 @@ public class ArenaDevirtualization {
             args[1] = body.CreateValue(ARENA_LOCAL, types.TypeArgument(fn.signature, 0))
             body.AppendExpr(hit, ExprKind.CLASS_STATIC_CAST, [receiver], result: args[1], loc: loc)
             let value = body.CreateValue(ARENA_LOCAL, result.typeId)
-            edits.add(body.AppendExpr(hit, ExprKind.APPLY, args, result: value,
+            let landed = if (throwing && used) { body.CreateBlock(group) } else { ARENA_INVALID_ID }
+            if (throwing) { args[Int64(successor)] = if (used) { body.ReadBlock(landed).value } else { normal } }
+            let kind = if (throwing) { ExprKind.TRY_APPLY } else { ExprKind.APPLY }
+            edits.add(body.AppendExpr(hit, kind, args, result: value,
                 payload: [0u64, UInt64(concrete), 0u64], loc: loc))
-            finish(hit, value)
+            if (!throwing) { finish(hit, value) } else if (used) { finish(landed, value) }
             test = miss
         }
         body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())

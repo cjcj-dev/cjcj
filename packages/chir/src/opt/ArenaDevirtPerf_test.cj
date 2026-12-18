@@ -130,8 +130,11 @@ class ArenaDevirtPerfTest {
         CheckGuardedDispatch(1, false, 1, classRoot: true, openLeaf: true)
     }
 
+    // The TRY_INVOKE is the first candidate, so it takes one of the eight
+    // open-world guard slots; its handler survives on both the arm and the
+    // fallback.
     @TestCase
-    func openWorldGuardsStopAtEightAndLeaveExceptionalEdgesAlone(): Unit {
+    func openWorldGuardsStopAtEightIncludingExceptionalEdges(): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = true
         let root = f.Nominal("Op", interfaceDef: true)
@@ -164,11 +167,147 @@ class ArenaDevirtPerfTest {
         caller.Verify()
         ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 1, inlineDirect: true)
         @Expect(caller.Count(ExprKind.GET_RTTI), 8)
-        @Expect(caller.Count(ExprKind.APPLY), 8)
+        @Expect(caller.Count(ExprKind.APPLY), 7)
+        @Expect(caller.Count(ExprKind.TRY_APPLY), 1)
         @Expect(caller.Count(ExprKind.INVOKE), 9)
+        @Expect(caller.Count(ExprKind.TRY_INVOKE), 1)
         @Expect(ArenaKind(caller.body, exceptional), ExprKind.TRY_INVOKE)
-        @Expect(caller.body.Operand(exceptional, 3), caller.Target(normal))
         @Expect(caller.body.Operand(exceptional, 4), caller.Target(handler))
+        @Expect(caller.body.Operand(caller.First(ExprKind.TRY_APPLY), 4), caller.Target(handler))
+        caller.Verify()
+    }
+
+    // Closed world: a TRY_INVOKE over two to four final local leaves becomes
+    // one GET_RTTI, a TRY_APPLY per leaf and the original TRY_INVOKE as the
+    // miss path. Every call keeps the original handler; the normal edge goes
+    // straight to the original successor for a dead result, or through a
+    // per-call STORE block and a LOAD join for a used one.
+    @TestCase
+    func guardedTryInvokeKeepsHandlerAndMergesNormalEdge(): Unit {
+        CheckGuardedTryDispatch(2, true)
+        CheckGuardedTryDispatch(4, true)
+        CheckGuardedTryDispatch(3, false)
+        CheckGuardedTryDispatch(5, true, guarded: false)
+    }
+
+    // The production pipeline also inlines the TRY_APPLY arms and the
+    // single-use dispatcher; both bodies must stay valid with the handler.
+    @TestCase
+    func guardedTryInvokeDispatcherInlinesIntoCaller(): Unit {
+        CheckGuardedTryDispatch(2, true, inlineCaller: true)
+        CheckGuardedTryDispatch(3, false, inlineCaller: true)
+    }
+
+    private func CheckGuardedTryDispatch(count: Int64, used: Bool, guarded!: Bool = true,
+        inlineCaller!: Bool = false): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let root = f.Nominal("Op", interfaceDef: true)
+        let ref = ArenaOptRef(f.types, root)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
+        for (i in 0..count) {
+            let cls = f.Nominal("Impl${i}", parents: [root])
+            let method = f.Fn("eval", params: [ArenaOptRef(f.types, cls), f.int], ret: f.int,
+                owner: f.types.ReadType(cls).defId)
+            method.Exit(method.entry, args: [method.params[1]])
+            method.Verify()
+            f.Table(cls, root, slot, method.id)
+        }
+        let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
+        let normal = caller.Block()
+        let handler = caller.Block()
+        caller.body.SetCatchTypes(handler, [f.int])
+        let value = caller.Value(f.int)
+        let call = caller.body.AppendExpr(caller.entry, ExprKind.TRY_INVOKE,
+            [caller.Ref(slot), caller.params[0], caller.params[1], caller.Target(normal), caller.Target(handler)],
+            result: value, payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        let exit = caller.Exit(normal, args: [if (used) { value } else { caller.params[1] }])
+        caller.Exit(handler, args: [caller.params[1]])
+        caller.Verify()
+        if (inlineCaller) {
+            let outer = f.Fn("outer", params: [ref, f.int], ret: f.int)
+            let returned = outer.Value(f.int)
+            let apply = outer.Apply(outer.entry, caller.id, args: outer.params, result: returned)
+            outer.Exit(outer.entry, args: [returned])
+            outer.Verify()
+            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true,
+                jobs: 2, inlineDirect: true, inlineFrozen: true)
+            @Expect(outer.body.IsDeleted(apply))
+            @Expect(outer.Count(ExprKind.GET_RTTI), 1)
+            @Expect(outer.Count(ExprKind.TRY_INVOKE), 1)
+            @Expect(caller.Count(ExprKind.TRY_INVOKE), 1)
+            outer.Verify()
+            caller.Verify()
+            return
+        }
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 2, inlineDirect: true)
+        let body = caller.body
+        let guards = if (guarded) { count } else { 0 }
+        @Expect(caller.Count(ExprKind.TRY_INVOKE), 1)
+        @Expect(ArenaKind(body, call), ExprKind.TRY_INVOKE)
+        @Expect(body.ReadValue(body.Operand(call, 0)).meta, slot)
+        @Expect(body.Operand(call, 1), caller.params[0])
+        @Expect(body.Operand(call, 2), caller.params[1])
+        @Expect(body.Operand(call, 4), caller.Target(handler))
+        @Expect(caller.Count(ExprKind.GET_RTTI), if (guarded) { 1 } else { 0 })
+        @Expect(caller.Count(ExprKind.GET_RTTI_STATIC), guards)
+        @Expect(caller.Count(ExprKind.BRANCH), guards)
+        @Expect(caller.Count(ExprKind.TRY_APPLY), guards)
+        @Expect(caller.Count(ExprKind.APPLY), 0)
+        @Expect(caller.Count(ExprKind.INVOKE), 0)
+        @Expect(caller.Count(ExprKind.STORE), if (guarded && used) { guards + 1 } else { 0 })
+        if (!guarded) {
+            @Expect(body.Operand(call, 3), caller.Target(normal))
+            caller.Verify()
+            return
+        }
+        @Expect(body.Operand(caller.First(ExprKind.GET_RTTI), 0), caller.params[0])
+        // The fallback TRY_INVOKE sits on the miss edge of the last guard.
+        let fallback = body.ReadBlock(body.ReadLink(call).parent).value
+        var misses = 0
+        let calls = ArrayList<ExprId>([call])
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr)) { continue }
+            if (ArenaKind(body, expr) == ExprKind.BRANCH && body.Operand(expr, 2) == fallback) { misses++ }
+            if (ArenaKind(body, expr) != ExprKind.TRY_APPLY) { continue }
+            calls.add(expr)
+            let callee = f.types.ReadFunction(body.ReadValue(body.Operand(expr, 0)).meta)
+            let cast = body.ReadValue(body.Operand(expr, 1))
+            @Expect(ArenaKind(body, cast.defExpr), ExprKind.CLASS_STATIC_CAST)
+            @Expect(cast.typeId, f.types.TypeArgument(callee.signature, 0))
+            @Expect(body.Operand(cast.defExpr, 0), caller.params[0])
+            @Expect(body.Operand(expr, 2), caller.params[1])
+            @Expect(body.Operand(expr, 4), caller.Target(handler))
+            if (!used) { @Expect(body.Operand(expr, 3), caller.Target(normal)) }
+        }
+        @Expect(misses, 1)
+        if (used) {
+            let merged = body.Operand(exit, 0)
+            let load = body.ReadValue(merged).defExpr
+            @Expect(ArenaKind(body, load), ExprKind.LOAD)
+            let join = body.ReadBlock(body.ReadLink(load).parent).value
+            let resume = body.ReadLink(load).next
+            @Expect(ArenaKind(body, resume), ExprKind.GOTO)
+            @Expect(body.Operand(resume, 0), caller.Target(normal))
+            @Expect(body.ReadLink(exit).parent, normal)
+            // Each normal edge stores its own call result and reaches the join.
+            for (site in calls) {
+                let landing = body.Operand(site, 3)
+                @Expect(landing != caller.Target(normal))
+                var stored = 0
+                for (expr in 0..body.ExprCount()) {
+                    if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.STORE ||
+                        body.Operand(expr, 0) != body.ReadExpr(site).result) { continue }
+                    stored++
+                    @Expect(body.ReadBlock(body.ReadLink(expr).parent).value, landing)
+                    @Expect(body.Operand(expr, 1), body.Operand(load, 0))
+                    let next = body.ReadLink(expr).next
+                    @Expect(ArenaKind(body, next), ExprKind.GOTO)
+                    @Expect(body.Operand(next, 0), join)
+                }
+                @Expect(stored, 1)
+            }
+        }
         caller.Verify()
     }
 
