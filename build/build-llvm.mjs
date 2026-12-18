@@ -340,6 +340,7 @@ function buildAndInstallLlvm() {
     '-DLLVM_INCLUDE_DOCS=OFF',
     '-DCLANG_INCLUDE_TESTS=OFF',
     '-DCLANG_INCLUDE_DOCS=OFF',
+    ...unusedToolFlags(),
     '-DCJ_LLVM_COMMIT=' + sha,
     '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
     ...(win ? ['-DCOMPILER_RT_INCLUDE_TESTS=OFF', '-DLLVM_SPLIT_LLVM_DYLIB=ON'] : []),
@@ -451,6 +452,108 @@ function warmLlvmShard() {
   );
   for (const batch of batchNinjaTargets(targets))
     run('cmake', ['--build', llvmBuild, '--target', ...batch, '-j', String(jobsCount)], { env });
+}
+
+// LLVM/Clang command-line tools that nothing installs or runs. The default `all` target would
+// otherwise compile them (LLVM_BUILD_TOOLS stays ON so the kept tools keep their install rules).
+// Kept: everything cangjie-compiler's LLVM_BIN_INSTALL_PATTERN ships (opt, llc, lld, lli, llvm-ar,
+// llvm-as, llvm-dis, llvm-link, llvm-lto, llvm-lto2, llvm-cov, llvm-profdata, llvm-profgen,
+// llvm-objcopy, llvm-objdump, llvm-symbolizer), llvm-nm/llvm-config for compile_rtlib and the checks
+// below, libLLVM/libLTO/libRemarks, and the clang driver with libclang/libclang-cpp.
+// llvm-readobj stays on Windows for the libLLVM COFF export check, and llvm-dwarfdump stays because
+// LLVM's utils/llvm-locstats target always depends on it.
+// LLVM_TOOL_<NAME>_BUILD=OFF skips the tool's subdirectory on every platform.
+function unusedToolFlags() {
+  const llvmTools = [
+    'bugpoint',
+    'bugpoint-passes',
+    'dsymutil',
+    'dxil-dis',
+    'llvm-as-fuzzer',
+    'llvm-bcanalyzer',
+    'llvm-c-test',
+    'llvm-cat',
+    'llvm-cfi-verify',
+    'llvm-cvtres',
+    'llvm-cxxdump',
+    'llvm-cxxfilt',
+    'llvm-cxxmap',
+    'llvm-debuginfod',
+    'llvm-debuginfod-find',
+    'llvm-diff',
+    'llvm-dis-fuzzer',
+    'llvm-dlang-demangle-fuzzer',
+    'llvm-dwarfutil',
+    'llvm-dwp',
+    'llvm-exegesis',
+    'llvm-extract',
+    'llvm-gsymutil',
+    'llvm-ifs',
+    'llvm-isel-fuzzer',
+    'llvm-itanium-demangle-fuzzer',
+    'llvm-jitlink',
+    'llvm-libtool-darwin',
+    'llvm-lipo',
+    'llvm-mc',
+    'llvm-mc-assemble-fuzzer',
+    'llvm-mc-disassemble-fuzzer',
+    'llvm-mca',
+    'llvm-microsoft-demangle-fuzzer',
+    'llvm-ml',
+    'llvm-modextract',
+    'llvm-mt',
+    'llvm-opt-fuzzer',
+    'llvm-opt-report',
+    'llvm-pdbutil',
+    'llvm-rc',
+    ...(win ? [] : ['llvm-readobj']),
+    'llvm-reduce',
+    'llvm-remark-size-diff',
+    'llvm-rtdyld',
+    'llvm-rust-demangle-fuzzer',
+    'llvm-sim',
+    'llvm-size',
+    'llvm-special-case-list-fuzzer',
+    'llvm-split',
+    'llvm-stress',
+    'llvm-strings',
+    'llvm-tapi-diff',
+    'llvm-tli-checker',
+    'llvm-undname',
+    'llvm-xray',
+    'llvm-yaml-numeric-parser-fuzzer',
+    'llvm-yaml-parser-fuzzer',
+    'obj2yaml',
+    'sancov',
+    'sanstats',
+    'split-file',
+    'verify-uselistorder',
+    'vfabi-demangle-fuzzer',
+    'yaml2obj',
+  ];
+  const clangTools = [
+    'amdgpu-arch',
+    'apinotes-test',
+    'c-index-test',
+    'clang-diff',
+    'clang-format',
+    'clang-format-vs',
+    'clang-fuzzer',
+    'clang-import-test',
+    'clang-linker-wrapper',
+    'clang-nvlink-wrapper',
+    'clang-offload-bundler',
+    'clang-offload-packager',
+    'clang-offload-wrapper',
+    'clang-refactor',
+    'clang-rename',
+    'clang-repl',
+    'clang-scan-deps',
+    'diagtool',
+  ];
+  const off = (project) => (name) =>
+    '-D' + project + '_TOOL_' + name.toUpperCase().replaceAll('-', '_') + '_BUILD=OFF';
+  return [...llvmTools.map(off('LLVM')), ...clangTools.map(off('CLANG'))];
 }
 
 // Bundle Python, the LLDB Python bindings, cjdb and libedit next to LLVM and fix their library

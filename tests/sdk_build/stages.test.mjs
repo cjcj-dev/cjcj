@@ -1240,6 +1240,51 @@ test('Windows native base rebuilds over a cached CPython of another pin and refr
   assert.equal(fs.readFileSync(cache+'/python/python.exe','utf8'),'fresh');
   assert.equal(fs.readFileSync(cache+'/python.cjcj-cpython.json','utf8').trim(),windowsCpythonIdentity(winPyPin));
 });
+// Tools the SDK installs (cangjie-compiler LLVM_BIN_INSTALL_PATTERN), compile_rtlib/build-llvm run,
+// or other LLVM targets depend on. None of them may be switched off.
+const requiredLlvmTools=['opt','llc','lli','llvm-ar','llvm-as','llvm-dis','llvm-link','llvm-lto','llvm-lto2','llvm-cov',
+  'llvm-profdata','llvm-profgen','llvm-nm','llvm-objcopy','llvm-objdump','llvm-symbolizer','llvm-config','llvm-dwarfdump',
+  'lto','llvm-shlib','remarks-shlib','gold','llvm-driver','llvm-jitlistener'];
+const requiredClangTools=['driver','libclang','clang-shlib'];
+const unusedLlvmTools=['bugpoint','bugpoint-passes','dsymutil','dxil-dis','llvm-as-fuzzer','llvm-bcanalyzer','llvm-c-test',
+  'llvm-cat','llvm-cfi-verify','llvm-cvtres','llvm-cxxdump','llvm-cxxfilt','llvm-cxxmap','llvm-debuginfod','llvm-debuginfod-find',
+  'llvm-diff','llvm-dis-fuzzer','llvm-dlang-demangle-fuzzer','llvm-dwarfutil','llvm-dwp','llvm-exegesis','llvm-extract',
+  'llvm-gsymutil','llvm-ifs','llvm-isel-fuzzer','llvm-itanium-demangle-fuzzer','llvm-jitlink','llvm-libtool-darwin','llvm-lipo',
+  'llvm-mc','llvm-mc-assemble-fuzzer','llvm-mc-disassemble-fuzzer','llvm-mca','llvm-microsoft-demangle-fuzzer','llvm-ml',
+  'llvm-modextract','llvm-mt','llvm-opt-fuzzer','llvm-opt-report','llvm-pdbutil','llvm-rc','llvm-reduce','llvm-remark-size-diff',
+  'llvm-rtdyld','llvm-rust-demangle-fuzzer','llvm-sim','llvm-size','llvm-special-case-list-fuzzer','llvm-split','llvm-stress',
+  'llvm-strings','llvm-tapi-diff','llvm-tli-checker','llvm-undname','llvm-xray','llvm-yaml-numeric-parser-fuzzer',
+  'llvm-yaml-parser-fuzzer','obj2yaml','sancov','sanstats','split-file','verify-uselistorder','vfabi-demangle-fuzzer','yaml2obj'];
+const unusedClangTools=['amdgpu-arch','apinotes-test','c-index-test','clang-diff','clang-format','clang-format-vs','clang-fuzzer',
+  'clang-import-test','clang-linker-wrapper','clang-nvlink-wrapper','clang-offload-bundler','clang-offload-packager',
+  'clang-offload-wrapper','clang-refactor','clang-rename','clang-repl','clang-scan-deps','diagtool'];
+const toolOption=(project,name)=>`-D${project}_TOOL_${name.toUpperCase().replaceAll('-','_')}_BUILD`;
+test('build-llvm unused tool lists never overlap the required SDK tools',()=>{
+  for(const name of [...requiredLlvmTools,'llvm-readobj'])assert.ok(!unusedLlvmTools.includes(name),name);
+  for(const name of requiredClangTools)assert.ok(!unusedClangTools.includes(name),name);
+  assert.equal(toolOption('LLVM','llvm-c-test'),'-DLLVM_TOOL_LLVM_C_TEST_BUILD');
+  assert.equal(toolOption('CLANG','clang-offload-bundler'),'-DCLANG_TOOL_CLANG_OFFLOAD_BUNDLER_BUILD');
+});
+for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','windows-x64']){
+  test('build-llvm disables only unused LLVM/Clang CLI tools: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
+    assert.ok(childArgs,'cmake configure was not reached');
+    const win=platform==='windows-x64';
+    const expected=[
+      ...[...unusedLlvmTools,...(win?[]:['llvm-readobj'])].map(name=>toolOption('LLVM',name)+'=OFF'),
+      ...unusedClangTools.map(name=>toolOption('CLANG',name)+'=OFF'),
+    ].sort();
+    assert.deepEqual(childArgs.filter(arg=>/^-D(LLVM|CLANG)_TOOL_[A-Z0-9_]+_BUILD=/.test(arg)).sort(),expected);
+    // The Windows libLLVM export check runs llvm-readobj from the LLVM build tree.
+    assert.equal(childArgs.includes(toolOption('LLVM','llvm-readobj')+'=OFF'),!win);
+    for(const name of requiredLlvmTools)
+      assert.ok(!childArgs.some(arg=>arg.startsWith(toolOption('LLVM',name)+'=')),'required LLVM tool disabled: '+name);
+    for(const name of requiredClangTools)
+      assert.ok(!childArgs.some(arg=>arg.startsWith(toolOption('CLANG',name)+'=')),'required Clang tool disabled: '+name);
+    // LLVM_BUILD_TOOLS=OFF would also drop the install rules of opt, llc, llvm-ar and the other shipped tools.
+    assert.ok(!childArgs.some(arg=>/^-D(LLVM_BUILD_TOOLS|LLVM_INCLUDE_TOOLS|LLVM_INSTALL_TOOLCHAIN_ONLY)=/.test(arg)),childArgs.join(' '));
+  });
+}
 for(const platform of ['linux-x64','darwin-arm64']){
   test('build-llvm rejects libLLVM missing WebAssembly target export: '+platform,{skip:process.platform==='win32'},t=>{
     const mac=platform.startsWith('darwin');
