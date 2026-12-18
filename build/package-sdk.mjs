@@ -24,10 +24,10 @@ import {
   assertStdxInstall,
   extractZip,
   isStdxHost,
-  packagedSdkFilter,
   relocatedSelfCompile,
   relocatedTestArgs,
   sdkArchiveNames,
+  stagePackagedSdk,
   stdxArchiveNames,
   verifiedReleaseAssets,
   writeChecksums,
@@ -128,10 +128,11 @@ async function pack() {
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
   const sdk = work + '/cangjie';
   try {
-    // Build handoffs (share/), stdx (standalone zip), bundled Node.js/node_modules
-    // and dead embedded-Python weight never enter the packaged user SDK. The self-host
-    // LLVM handoffs stay only in the CI SDK, which ci.yml rebuilds the compiler on.
-    copyTree(source, sdk, { filter: packagedSdkFilter(source, { selfHostHandoffs: ci }) });
+    // Stage only the declared user-facing SDK entries. Build handoffs (share/), stdx
+    // (standalone zip), bundled Node.js/node_modules, LLVM build headers and dead
+    // embedded-Python weight never enter the packaged user SDK. The self-host LLVM
+    // handoffs are installed only into the CI SDK, which ci.yml rebuilds the compiler on.
+    stagePackagedSdk(source, sdk, platform, { ci });
     installCjdb(sdk, platform);
     stripPackagedBinaries(sdk, platform);
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));

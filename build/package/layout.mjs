@@ -9,19 +9,18 @@
  *  - the embedded Python keeps only what LLDB/cjdb loads at runtime;
  *  - the self-host LLVM handoffs (`third_party/llvm/{include,runtime_shim}`) stay
  *    out of user SDKs; only the internal `--profile ci` SDK keeps them.
+ * Packaged SDKs are staged from an explicit install allowlist
+ * (PACKAGED_SDK_MANIFEST), never by copying the host SDK and subtracting.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
+import { copyTree, ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
 import { RELEASE_TARGETS, crossTuples } from '../lib/platforms.mjs';
 
 const toPosix = (rel) => rel.split(path.sep).join('/');
 
-/** Top-level SDK entries that never belong in a packaged user SDK. */
-export const EXCLUDED_SDK_ROOTS = Object.freeze(['.host', 'share', 'stdx']);
 const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
 const HLE_SHARE = 'tools/share/hle';
-const HLE_NODE_MODULES = HLE_SHARE + '/dtsparser/node_modules';
 /** build-llvm.mjs writes the prebuilt shim here, in the native base and every SDK built on it. */
 export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
 /**
@@ -35,7 +34,8 @@ export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost
  * from its parent SDK (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O) to relink the
  * self-hosted compiler. Official SDKs ship neither. The internal `--profile ci` SDK
  * keeps them: ci.yml rebuilds the compiler on top of it with `--stage installed`,
- * where the parent SDK is also the native input.
+ * where the parent SDK is also the native input. They sit outside
+ * PACKAGED_SDK_MANIFEST, so only stagePackagedSdk(..., { ci: true }) installs them.
  */
 export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
   'third_party/llvm/include',
@@ -50,9 +50,45 @@ export function selfHostLlvmShim(native) {
   return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
 }
 
-const withinAny = (rel, roots) => roots.some((root) => rel === root || rel.startsWith(root + '/'));
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
+
+/**
+ * User-facing SDK install manifest.  Every path copied from a host SDK is named
+ * here, so build handoffs added to the host tree (share/, .host/, stdx/, LLVM
+ * headers, the self-host shim, scratch directories, ...) remain outside the
+ * package by default.  HLE's parser files are copied to their final location by
+ * stagePackagedSdk rather than staging its build-time tools/share/hle tree.
+ */
+export const PACKAGED_SDK_MANIFEST = Object.freeze({
+  files: Object.freeze([
+    'LICENSE',
+    'Open_Source_Software_Notice.docx',
+    'NOTICE',
+    'README.md',
+    'envsetup.sh',
+    'envsetup.bat',
+    'envsetup.ps1',
+  ]),
+  directories: Object.freeze([
+    'bin',
+    'include',
+    'lib',
+    'modules',
+    'runtime/include',
+    'runtime/lib',
+    'schema',
+    'third_party/flatbuffers',
+    'third_party/mingw',
+    'third_party/llvm/bin',
+    'third_party/llvm/lib',
+    'third_party/python',
+    'tools/bin',
+    'tools/config',
+    'tools/lib',
+    'tools/share/java',
+  ]),
+});
 
 const PYTHON_ROOT = 'third_party/python/';
 // Stdlib packages LLDB/cjdb never import (POSIX lib/python3.X/<name>, Windows Lib/<name>).
@@ -109,20 +145,43 @@ export function prunedPythonPath(rel) {
   return false;
 }
 
+/** Copies the manifest entry `rel` when the host SDK has it; `filter` sees SDK-relative POSIX paths. */
+const copyManifestTree = (source, dest, rel, filter) => {
+  const from = path.join(source, rel);
+  if (!fs.existsSync(from)) return;
+  const options = filter ? { filter: (file) => filter(toPosix(path.relative(source, file))) } : {};
+  copyTree(from, path.join(dest, rel), options);
+};
+
 /**
- * fs.cpSync filter that stages a packaged SDK from a host SDK tree. `selfHostHandoffs`
- * keeps SELF_HOST_LLVM_HANDOFFS for the internal CI SDK only.
+ * Stages a host SDK into a clean install directory. The source tree may contain
+ * compiler handoffs, cache references, or future internal directories; only
+ * PACKAGED_SDK_MANIFEST entries are considered. `ci` (the internal `--profile ci`
+ * SDK) additionally installs SELF_HOST_LLVM_HANDOFFS for build-compiler.mjs
+ * `--stage installed`; nothing else is relaxed.
  */
-export function packagedSdkFilter(source, { selfHostHandoffs = false } = {}) {
-  return (file) => {
-    const rel = toPosix(path.relative(source, file));
-    if (!rel) return true;
-    if (EXCLUDED_SDK_ROOTS.includes(rel.split('/')[0])) return false;
-    if (NODE_BINARIES.includes(rel)) return false;
-    if (rel === HLE_NODE_MODULES || rel.startsWith(HLE_NODE_MODULES + '/')) return false;
-    if (!selfHostHandoffs && withinAny(rel, SELF_HOST_LLVM_HANDOFFS)) return false;
-    return !prunedPythonPath(rel);
-  };
+export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
+  rmrf(dest);
+  ensureDir(dest);
+  const sourceRoot = path.resolve(source);
+  const destRoot = path.resolve(dest);
+  for (const rel of PACKAGED_SDK_MANIFEST.files) {
+    const from = path.join(sourceRoot, rel);
+    if (fs.existsSync(from)) copyTree(from, path.join(destRoot, rel));
+  }
+  const filter = (rel) => !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel);
+  for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
+  if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
+  const parser = path.join(sourceRoot, HLE_SHARE, 'dtsparser');
+  if (fs.existsSync(parser)) {
+    const destParser = path.join(destRoot, 'tools/dtsparser');
+    ensureDir(destParser);
+    for (const name of DTSPARSER_FILES) {
+      const from = path.join(parser, name);
+      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(destParser, name));
+    }
+  }
+  return platform;
 }
 
 /**

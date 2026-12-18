@@ -3166,8 +3166,9 @@ cp.spawnSync=(cmd,args)=>{
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/python'));
   assert.equal(pack.sh.includes('stdx'),false,'stdx ships as a standalone archive');
 
-  // Legacy .entry / .compiler-exec / .target-tools / libexec / stage1 binary must fail closed during packaging.
-  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry','bin/cjc-stage1','bin/cjc-stage1.exe']){
+  // Legacy entry recipes and stage1 binaries are copied from the allowlisted bin
+  // directory and must still fail closed during packaging.
+  for(const legacy of ['bin/cjc.exe.entry','bin/cjc-stage1','bin/cjc-stage1.exe']){
     const badSdk=path.join(dir,'bad-'+legacy.replace(/[^a-z0-9]/gi,'_'));
     fs.cpSync(sdk,badSdk,{recursive:true});
     put(path.join(badSdk,legacy),'legacy');
@@ -3178,6 +3179,19 @@ cp.spawnSync=(cmd,args)=>{
     ],{cwd:dir,encoding:'utf8'});
     assert.equal(bad.status,1,'expected package-sdk to reject legacy '+legacy);
     assert.match(bad.stderr,/unexpected legacy (?:SDK directory|entry recipe)/);
+  }
+  // Internal handoff directories are outside the install manifest and are
+  // silently absent from the staged package.
+  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x']){
+    const cleanSdk=path.join(dir,'clean-'+legacy.replace(/[^a-z0-9]/gi,'_'));
+    fs.cpSync(sdk,cleanSdk,{recursive:true});
+    put(path.join(cleanSdk,legacy),'legacy');
+    const clean=spawnSync(process.execPath,[
+      '--import',preload,
+      path.join(repo,'build/package-sdk.mjs'),
+      '--sdk',cleanSdk,'--platform','windows-x64','--version','0.0.2','--out',path.join(dir,'clean-dist-'+legacy.replace(/[^a-z0-9]/gi,'_')),
+    ],{cwd:dir,encoding:'utf8'});
+    assert.equal(clean.status,0,'expected allowlisted package to omit '+legacy);
   }
 });
 
