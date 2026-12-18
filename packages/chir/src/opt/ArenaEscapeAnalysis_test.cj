@@ -739,6 +739,136 @@ class ArenaEscapeAnalysisTest {
     }
 
     @TestCase
+    func ArrayElementAccessKeepsLocalArraysLocal(): Unit {
+        let ir = OptIR("escape")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let unit = ir.types.GetUnitTy()
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Node")
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        let ref = ir.types.GetRefTy(ty)
+        let ints = ir.types.GetRefTy(ir.types.GetRawArrayTy(int, 1))
+        let nodes = ir.types.GetRefTy(ir.types.GetRawArrayTy(ref, 1))
+        let fn = ir.Declare(ir.types.GetFuncTy([int], int), "elements")
+        let block = fn.Group().Block()
+        let index = fn.Param(0)
+        let numbers = block.emit.CreateRawArrayAllocate(ints, int, index, block.id)
+        block.emit.CreateIntrinsic(unit, IntrinsicKind.ARRAY_SET, [numbers, index, block.Int(int, 7)], [int], block.id)
+        let number = block.emit.CreateIntrinsic(int, IntrinsicKind.ARRAY_GET_UNCHECKED, [numbers, index], [int], block.id)
+        let objects = block.emit.CreateRawArrayAllocate(nodes, ref, index, block.id)
+        let object = block.Allocate(ref, ty)
+        block.emit.CreateIntrinsic(unit, IntrinsicKind.ARRAY_SET_UNCHECKED, [objects, index, object], [ref], block.id)
+        let loaded = block.emit.CreateIntrinsic(ref, IntrinsicKind.ARRAY_GET, [objects, index], [ref], block.id)
+        block.emit.CreateInstanceOf(bool, loaded, ty, block.id)
+        let element = block.emit.CreateIntrinsic(ir.types.GetRefTy(ref), IntrinsicKind.ARRAY_GET_REF_UNCHECKED,
+            [objects, index], [ref], block.id)
+        let viaRef = block.Load(ref, element)
+        block.emit.CreateInstanceOf(bool, viaRef, ty, block.id)
+        block.Exit(value: Some(number))
+        ir.Finish()
+        fn.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        for (v in [numbers, objects, object, loaded, element, viaRef]) {
+            @Expect(facts.EscapeState(v.id), ArenaEscapeState.NoEscape)
+        }
+        // The array still refers to the object, so it must stay a real allocation.
+        @Expect(ArenaScalarReplacement.Run(fn.body), 0)
+        fn.Verify()
+    }
+
+    @TestCase
+    func ArrayElementFlowsPublishStoredObjects(): Unit {
+        let ir = OptIR("escape")
+        let int = ir.types.GetInt64Ty()
+        let unit = ir.types.GetUnitTy()
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Node")
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        let ref = ir.types.GetRefTy(ty)
+        let nodes = ir.types.GetRefTy(ir.types.GetRawArrayTy(ref, 1))
+        let arrays = ir.Global(ir.types.GetRefTy(nodes), "arrays")
+        let objects = ir.Global(ir.types.GetRefTy(ref), "objects")
+        let fn = ir.Declare(ir.types.GetFuncTy([int, nodes], unit), "publish")
+        let block = fn.Group().Block()
+        let index = fn.Param(0)
+        // Publishing the array after the store also publishes its element.
+        let escaping = block.emit.CreateRawArrayAllocate(nodes, ref, index, block.id)
+        let stored = block.Allocate(ref, ty)
+        block.emit.CreateIntrinsic(unit, IntrinsicKind.ARRAY_SET, [escaping, index, stored], [ref], block.id)
+        block.Store(escaping, arrays)
+        // Publishing a loaded element publishes whatever was stored.
+        let local = block.emit.CreateRawArrayAllocate(nodes, ref, index, block.id)
+        let read = block.Allocate(ref, ty)
+        block.emit.CreateIntrinsic(unit, IntrinsicKind.ARRAY_SET_UNCHECKED, [local, index, read], [ref], block.id)
+        let loaded = block.emit.CreateIntrinsic(ref, IntrinsicKind.ARRAY_GET, [local, index], [ref], block.id)
+        block.Store(loaded, objects)
+        // A store through an element address reaches the same contents.
+        let viaRef = block.Allocate(ref, ty)
+        let element = block.emit.CreateIntrinsic(ir.types.GetRefTy(ref), IntrinsicKind.ARRAY_GET_REF_UNCHECKED,
+            [escaping, index], [ref], block.id)
+        block.Store(viaRef, element)
+        // Storing into a caller's array retains the object beyond the call.
+        let retained = block.Allocate(ref, ty)
+        block.emit.CreateIntrinsic(unit, IntrinsicKind.ARRAY_SET, [fn.Param(1), index, retained], [ref], block.id)
+        block.Exit()
+        ir.Finish()
+        fn.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        for (v in [escaping, stored, read, loaded, viaRef]) {
+            @Expect(facts.EscapeState(v.id), ArenaEscapeState.GlobalEscape)
+        }
+        @Expect(!facts.EscapeState(retained.id).IsNoEscape())
+        @Expect(!facts.NonEscapingAllocations().contains(retained.id))
+    }
+
+    @TestCase
+    func FrameRegionFollowsControlFlow(): Unit {
+        let ir = OptIR("escape")
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Node", source: "Node")
+        let ordinary = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ordinary)
+        let local = ir.types.WithModal(ordinary, 2u8)
+        let ref = ir.types.GetRefTy(local)
+        let fn = ir.Declare(ir.types.GetFuncTy([ir.types.GetBoolTy()], ir.types.GetUnitTy()), "regions")
+        let group = fn.Group()
+        let entry = group.Block()
+        let opened = group.Block()
+        let late = group.Block()
+        let closing = group.Block()
+        let closed = group.Block()
+        let merge = group.Block()
+        fn.body.AppendExpr(entry.id, ExprKind.START_REGION, [])
+        entry.Jump(opened)
+        // The marker sits in a predecessor block.
+        let first = opened.Allocate(ref, local)
+        opened.Branch(fn.Param(0), late, closing)
+        let open = late.Allocate(ref, local)
+        late.Jump(merge)
+        fn.body.AppendExpr(closing.id, ExprKind.END_REGION, [])
+        closing.Jump(closed)
+        let after = closed.Allocate(ref, local)
+        closed.Jump(merge)
+        // Paths that disagree leave the merge outside the frame region.
+        let joined = merge.Allocate(ref, local)
+        merge.Exit()
+        ir.Finish()
+        fn.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        for (v in [first, open]) {
+            @Expect(facts.EscapeState(v.id), ArenaEscapeState.NoEscape)
+            @Expect(!facts.RegionEscape(v.id))
+        }
+        for (v in [after, joined]) {
+            @Expect(facts.EscapeState(v.id), ArenaEscapeState.ArgEscape)
+            @Expect(facts.RegionEscape(v.id))
+        }
+    }
+
+    @TestCase
     func ParallelPackageAnalysisMatchesSequential(): Unit {
         let ir = OptIR("escape")
         let ty = ir.types.GetInt64Ty()

@@ -374,6 +374,7 @@ private class ArenaEscapeGraph {
     private let returnsReceiver: Bool
     private var changed = false
     private var insertAttemptsLeft = ESCAPE_GRAPH_INSERT_ATTEMPTS
+    private var frameRegions: Option<Array<Bool>> = None
 
     init(body: ChirFuncArena, summaries: HashMap<FuncId, ArenaEscapeSummary>) {
         this.body = body
@@ -516,17 +517,83 @@ private class ArenaEscapeGraph {
     }
 
     // A local allocation in a flattened exclave can lack a group or an
-    // attribute. A live marker earlier in its block proves frame ownership.
+    // attribute. The frame owns it only if START_REGION is the most recent
+    // marker on every path from a group entry, including paths through earlier
+    // blocks.
     private func HasFrameRegion(expr: ExprId): Bool {
-        var prior = body.ReadLink(expr).prev
-        for (_ in 0..ESCAPE_GRAPH_ITERATIONS) {
-            if (prior == ARENA_INVALID_ID) { break }
-            let kind = ArenaKind(body, prior)
-            if (kind == ExprKind.START_REGION) { return true }
-            if (kind == ExprKind.END_REGION) { return false }
-            prior = body.ReadLink(prior).prev
+        let open = frameRegions ?? FrameRegions()
+        frameRegions = Some(open)
+        return open[Int64(expr)]
+    }
+
+    // A must-analysis over blocks. Blocks without predecessors, flagged blocks
+    // and blocks that no such block reaches start closed. Every other block
+    // starts open and closes when a predecessor exits closed. A block closes at
+    // most once, so the worklist is linear in blocks and edges. One forward
+    // sweep per block then records the state before each expression.
+    private func FrameRegions(): Array<Bool> {
+        let count = Int64(body.BlockCount())
+        let marker = Array<Int8>(count, repeat: 0)
+        let successors = Array<ArrayList<Int64>>(count, { _ => ArrayList<Int64>() })
+        let entryOpen = Array<Bool>(count, repeat: false)
+        let reached = Array<Bool>(count, repeat: false)
+        let work = ArrayList<Int64>()
+        for (block in 0..count) {
+            let row = body.ReadBlock(UInt32(block))
+            var expr = row.lastExpr
+            while (expr != ARENA_INVALID_ID) {
+                let kind = ArenaKind(body, expr)
+                if (kind == ExprKind.START_REGION) {
+                    marker[block] = 1
+                    break
+                }
+                if (kind == ExprKind.END_REGION) {
+                    marker[block] = -1
+                    break
+                }
+                expr = body.ReadLink(expr).prev
+            }
+            for (i in 0..row.predLen) { successors[Int64(body.Predecessor(UInt32(block), i))].add(block) }
+            if (row.predLen == 0 || row.flags != 0) {
+                reached[block] = true
+                work.add(block)
+            }
         }
-        return false
+        var next = 0
+        while (next < work.size) {
+            let block = work[next]
+            next++
+            for (succ in successors[block] where !reached[succ]) {
+                reached[succ] = true
+                entryOpen[succ] = true
+                work.add(succ)
+            }
+        }
+
+        work.clear()
+        for (block in 0..count) { work.add(block) }
+        while (!work.isEmpty()) {
+            let block = work.remove(at: work.size - 1)
+            if (marker[block] == 1 || (marker[block] == 0 && entryOpen[block])) { continue }
+            for (succ in successors[block] where entryOpen[succ]) {
+                entryOpen[succ] = false
+                work.add(succ)
+            }
+        }
+
+        let open = Array<Bool>(Int64(body.ExprCount()), repeat: false)
+        for (block in 0..count) {
+            var state = entryOpen[block]
+            var expr = body.ReadBlock(UInt32(block)).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                open[Int64(expr)] = state
+                let kind = ArenaKind(body, expr)
+                if (kind == ExprKind.START_REGION) { state = true }
+                else if (kind == ExprKind.END_REGION) { state = false }
+                expr = body.ReadLink(expr).next
+            }
+        }
+        return open
     }
 
     // The group walk handles both explicit exclave groups and the function
@@ -782,6 +849,32 @@ private class ArenaEscapeGraph {
                     case IntrinsicKind.OBJECT_AS =>
                         CopyResult(result, body.Operand(expr, 0))
                         return
+                    // Element accesses touch only the payload of the raw array in
+                    // operand 0. They neither publish nor retain the array itself,
+                    // so it keeps its state. Elements flow through the array's
+                    // contents exactly as for LOAD and STORE, so a stored value
+                    // escapes when the array does and a loaded element aliases
+                    // everything stored into the array. CodeGen tells gets from
+                    // sets by arity, so any other shape stays opaque.
+                    case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 2) {
+                            if (result != ARENA_INVALID_ID) { Read(result, body.Operand(expr, 0)) }
+                            return
+                        }
+                    case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 3) {
+                            Write(body.Operand(expr, 2), body.Operand(expr, 0), ARENA_INVALID_ID, Scope(expr)[1])
+                            return
+                        }
+                    // The element address is an imprecise projection of the array,
+                    // like GET_ELEMENT_REF, so loads and stores through it reach
+                    // the same contents as ARRAY_GET and ARRAY_SET.
+                    case IntrinsicKind.ARRAY_GET_REF_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 2 && result != ARENA_INVALID_ID) {
+                            let base = body.Operand(expr, 0)
+                            for (place in Origins(base)) { Add(Origins(result), Project(place, ARENA_INVALID_ID, base)) }
+                            return
+                        }
                     case _ => ()
                 }
                 let intrinsic = ArenaIntrinsicOrdinal(kind)
