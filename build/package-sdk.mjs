@@ -130,8 +130,9 @@ async function pack() {
   const sdk = work + '/cangjie';
   try {
     // Build handoffs (share/), stdx (standalone zip), bundled Node.js/node_modules
-    // and dead embedded-Python weight never enter the packaged user SDK.
-    copyTree(source, sdk, { filter: packagedSdkFilter(source) });
+    // and dead embedded-Python weight never enter the packaged user SDK. The self-host
+    // LLVM handoffs stay only in the CI SDK, which ci.yml rebuilds the compiler on.
+    copyTree(source, sdk, { filter: packagedSdkFilter(source, { selfHostHandoffs: ci }) });
     installCjdb(sdk, platform);
     stripPackagedBinaries(sdk, platform);
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
@@ -152,7 +153,7 @@ async function pack() {
       fs.accessSync(sdk + '/envsetup.bat');
       fs.accessSync(sdk + '/envsetup.ps1');
     }
-    assertCleanSdkLayout(sdk);
+    assertCleanSdkLayout(sdk, { selfHostHandoffs: ci });
     if (platform.os === 'linux')
       verifyLinuxElfGlibcCeiling(sdk, {
         hostTuple: platform.tuple,

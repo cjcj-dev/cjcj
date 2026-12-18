@@ -10,11 +10,13 @@ import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents } from '../../build/extras/components.mjs';
 import {
+  SELF_HOST_LLVM_HANDOFFS,
   STDX_HOSTS,
   assertCleanSdkLayout,
   extractZip,
   isStdxHost,
   nativeBinaryKind,
+  packagedSdkFilter,
   prunedPythonPath,
   missingCrossOverlay,
   relocatedSelfCompile,
@@ -83,6 +85,13 @@ const PRUNED_PYTHON = [
   'lib/python3.11/stray.pyc',
 ];
 
+// build-compiler.mjs self-host inputs (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O).
+const SELF_HOST_HANDOFF_FILES = [
+  'third_party/llvm/include/llvm/IR/Module.h',
+  'third_party/llvm/include/llvm-c/Core.h',
+  'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
+];
+
 function fakeHostSdk(root) {
   put(root + '/LICENSE', 'license');
   put(root + '/envsetup.sh', 'export CANGJIE_HOME=fixture\n');
@@ -106,6 +115,7 @@ function fakeHostSdk(root) {
   put(root + '/tools/share/java/cjprof.jar', 'jar');
   put(root + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py', 'lldb');
   put(root + '/third_party/llvm/bin/lldb', 'lldb');
+  for (const rel of SELF_HOST_HANDOFF_FILES) put(root + '/' + rel, rel);
   for (const rel of [...KEPT_PYTHON, ...PRUNED_PYTHON]) put(root + '/' + PY + rel, rel);
 }
 
@@ -132,8 +142,9 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   fs.mkdirSync(dir + '/fresh');
   assert.equal(spawnSync('tar', ['-xzf', main, '-C', dir + '/fresh']).status, 0);
   const sdk = dir + '/fresh/cangjie';
-  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle'])
+  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle', ...SELF_HOST_LLVM_HANDOFFS])
     assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
+  assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM-15.so') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
   for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
     assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/' + name, 'utf8'), name);
   assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'download-binary.js', 'package.json']);
@@ -149,6 +160,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'utf8'), 'static');
   assert.deepEqual(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so'), elfHeader());
   assert.ok(exists(source, 'share/cjcj/cjo') && exists(source, 'stdx'), 'host SDK handoffs stay intact');
+  for (const rel of SELF_HOST_HANDOFF_FILES) assert.ok(exists(source, rel), 'host SDK keeps ' + rel);
 });
 
 test('CI SDK requires a working layout for the compiler, std and cjpm and skips standalone stdx', t => {
@@ -171,6 +183,9 @@ test('CI SDK requires a working layout for the compiler, std and cjpm and skips 
   const contents = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
   assert.equal(contents.status, 0, contents.stderr);
   for (const file of files) assert.ok(contents.stdout.includes('cangjie/' + file + '\n'));
+  // ci.yml runs `build-compiler.mjs --stage installed` on this SDK, which reads both handoffs.
+  for (const rel of SELF_HOST_HANDOFF_FILES)
+    assert.ok(contents.stdout.includes('cangjie/' + rel + '\n'), 'CI SDK keeps ' + rel);
   assert.doesNotMatch(contents.stdout, /stdx|LSPServer|cjlint|cjprof|library-loader/);
   assert.deepEqual(fs.readdirSync(dir + '/dist'), [path.basename(archive)]);
   fs.rmSync(source + '/stdx', { recursive: true });
@@ -315,6 +330,9 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'tools/share/hle',
     'tools/share/hle/dtsparser',
     'tools/share/hle/dtsparser/node_modules',
+    'third_party/llvm/include',
+    'third_party/llvm/include/llvm/IR',
+    'third_party/llvm/fixed-llc',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
     PY + 'lib/python3.11/site-packages/pip',
@@ -356,6 +374,68 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     PY + 'Lib/os.py',
   ])
     put(clean + '/' + rel);
+  assert.doesNotThrow(() => assertCleanSdkLayout(clean));
+});
+
+test('packagedSdkFilter strips the self-host LLVM handoffs from user SDKs only', () => {
+  assert.deepEqual(SELF_HOST_LLVM_HANDOFFS, ['third_party/llvm/include', 'third_party/llvm/fixed-llc']);
+  const source = path.join(os.tmpdir(), 'host-sdk');
+  const user = packagedSdkFilter(source);
+  const ci = packagedSdkFilter(source, { selfHostHandoffs: true });
+  const at = (rel) => path.join(source, ...rel.split('/'));
+  const stripped = [
+    'third_party/llvm/include',
+    'third_party/llvm/include/llvm',
+    'third_party/llvm/include/llvm/IR/Module.h',
+    'third_party/llvm/include/llvm-c/Core.h',
+    'third_party/llvm/fixed-llc',
+    'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
+  ];
+  for (const rel of stripped) {
+    assert.equal(user(at(rel)), false, 'user SDK strips ' + rel);
+    assert.equal(ci(at(rel)), true, 'CI SDK keeps ' + rel);
+  }
+  for (const rel of [
+    '',
+    'third_party',
+    'third_party/llvm',
+    'third_party/llvm/bin/lldb',
+    'third_party/llvm/bin/llvm-strip',
+    'third_party/llvm/lib/libLLVM-15.so',
+    'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py',
+    'third_party/llvm/include-extra/x.h',
+    'third_party/llvm/fixed-llc.txt',
+    'third_party/llvm/lib/include/x.h',
+    'include/cangjie/Cangjie.h',
+    'third_party/other/include/x.h',
+  ]) {
+    assert.equal(user(at(rel)), true, 'user SDK keeps ' + rel);
+    assert.equal(ci(at(rel)), true, 'CI SDK keeps ' + rel);
+  }
+  // The CI exemption covers only the handoffs: every other build-internal path stays out.
+  for (const rel of ['share/cjcj/cjo/x.cjo', 'stdx/x', 'tools/bin/node', PY + 'lib/python3.11/test/test_os.py'])
+    assert.equal(ci(at(rel)), false, 'CI SDK strips ' + rel);
+});
+
+test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI profile admits them', (t) => {
+  for (const rel of SELF_HOST_HANDOFF_FILES) {
+    const sdk = tmp(t, 'handoff-');
+    put(sdk + '/bin/cjc');
+    put(sdk + '/third_party/llvm/lib/libLLVM-15.so');
+    put(sdk + '/' + rel, 'x');
+    assert.throws(
+      () => assertCleanSdkLayout(sdk),
+      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|fixed-llc)$'),
+      rel,
+    );
+    assert.doesNotThrow(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), rel);
+    // The CI exemption does not relax any other rule.
+    put(sdk + '/share/cjcj/cjo/x.cjo');
+    assert.throws(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), /forbidden packaged SDK path: share$/);
+  }
+  const clean = tmp(t, 'handoff-clean-');
+  put(clean + '/third_party/llvm/lib/libLLVM-15.so');
+  put(clean + '/third_party/llvm/include-extra/x.h');
   assert.doesNotThrow(() => assertCleanSdkLayout(clean));
 });
 
@@ -599,7 +679,7 @@ test('only the 5 primary host packages repeat the relocated 15-package compiler 
   assert.match(packageSdk, /selfCompile: relocatedSelfCompile\(target\)/);
   assert.match(packageSdk, /cross: targets/);
   const testSdk = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
-  assert.match(testSdk, /missingCrossOverlay\(sdk, keys\)/);
+  assert.match(testSdk, /missingCrossOverlay\(sdk, crossKeys\)/);
   assert.match(testSdk, /if \(options\.repo\) \{/, 'the compiler self-compile stays gated on --repo');
 });
 

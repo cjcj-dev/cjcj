@@ -580,7 +580,7 @@ export function buildWasmStdFull({
   return { order, results };
 }
 
-const wasiRunner =
+export const wasiRunner =
   [
     '#!/usr/bin/env node',
     '// Runs a wasm32-wasi command module produced by cjc/cjpm under node:wasi (WASI preview1).',

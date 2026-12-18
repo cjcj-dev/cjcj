@@ -6,7 +6,9 @@
  *    (`<tuple>/{static,dynamic}/stdx` at the zip root), never inside the SDK;
  *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
  *    binary or `node_modules`;
- *  - the embedded Python keeps only what LLDB/cjdb loads at runtime.
+ *  - the embedded Python keeps only what LLDB/cjdb loads at runtime;
+ *  - the self-host LLVM handoffs (`third_party/llvm/{include,fixed-llc}`) stay
+ *    out of user SDKs; only the internal `--profile ci` SDK keeps them.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +22,15 @@ export const EXCLUDED_SDK_ROOTS = Object.freeze(['.host', 'share', 'stdx']);
 const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
 const HLE_SHARE = 'tools/share/hle';
 const HLE_NODE_MODULES = HLE_SHARE + '/dtsparser/node_modules';
+/**
+ * LLVM headers and the prebuilt cjselfhost_llvmshim.o that build-compiler.mjs reads
+ * from its parent SDK (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O) to relink the
+ * self-hosted compiler. Official SDKs ship neither. The internal `--profile ci` SDK
+ * keeps them: ci.yml rebuilds the compiler on top of it with `--stage installed`,
+ * where the parent SDK is also the native input.
+ */
+export const SELF_HOST_LLVM_HANDOFFS = Object.freeze(['third_party/llvm/include', 'third_party/llvm/fixed-llc']);
+const withinAny = (rel, roots) => roots.some((root) => rel === root || rel.startsWith(root + '/'));
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
 
@@ -78,14 +89,18 @@ export function prunedPythonPath(rel) {
   return false;
 }
 
-/** fs.cpSync filter that stages a packaged SDK from a host SDK tree. */
-export function packagedSdkFilter(source) {
+/**
+ * fs.cpSync filter that stages a packaged SDK from a host SDK tree. `selfHostHandoffs`
+ * keeps SELF_HOST_LLVM_HANDOFFS for the internal CI SDK only.
+ */
+export function packagedSdkFilter(source, { selfHostHandoffs = false } = {}) {
   return (file) => {
     const rel = toPosix(path.relative(source, file));
     if (!rel) return true;
     if (EXCLUDED_SDK_ROOTS.includes(rel.split('/')[0])) return false;
     if (NODE_BINARIES.includes(rel)) return false;
     if (rel === HLE_NODE_MODULES || rel.startsWith(HLE_NODE_MODULES + '/')) return false;
+    if (!selfHostHandoffs && withinAny(rel, SELF_HOST_LLVM_HANDOFFS)) return false;
     return !prunedPythonPath(rel);
   };
 }
@@ -145,8 +160,11 @@ const FORBIDDEN_SDK_PATHS = Object.freeze([
   HLE_SHARE,
 ]);
 
-/** Fails closed when a packaged SDK contains any build-internal or unaligned path. */
-export function assertCleanSdkLayout(sdk) {
+/**
+ * Fails closed when a packaged SDK contains any build-internal or unaligned path.
+ * `selfHostHandoffs` admits SELF_HOST_LLVM_HANDOFFS (internal CI SDK only).
+ */
+export function assertCleanSdkLayout(sdk, { selfHostHandoffs = false } = {}) {
   const exists = (rel) => fs.lstatSync(path.join(sdk, rel), { throwIfNoEntry: false });
   for (const rel of LEGACY_SDK_DIRECTORIES)
     if (exists(rel)) throw Error('unexpected legacy SDK directory: ' + rel);
@@ -159,7 +177,7 @@ export function assertCleanSdkLayout(sdk) {
         throw Error('unexpected legacy SDK directory: bin/' + name);
     }
   }
-  for (const rel of FORBIDDEN_SDK_PATHS)
+  for (const rel of [...FORBIDDEN_SDK_PATHS, ...(selfHostHandoffs ? [] : SELF_HOST_LLVM_HANDOFFS)])
     if (exists(rel)) throw Error('forbidden packaged SDK path: ' + rel);
   const python = path.join(sdk, PYTHON_ROOT);
   const walk = (dir) => {

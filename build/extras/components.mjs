@@ -14,6 +14,13 @@ export function javaInteropFiles(tuple) {
   ];
 }
 
+/** tools/bin executables a Release SDK ships on this host (without the platform suffix). */
+export function releaseTools(platform) {
+  const tools = ['cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'];
+  if (hasExtendedTools(platform)) tools.push('LSPServer', 'cjhead', 'cjlint', 'cjprof');
+  return tools;
+}
+
 // Check the staged tree even when packaging a resumed host-sdk artifact.
 export function assertSdkComponents(sdk, platform, profile) {
   const required = [
@@ -23,12 +30,8 @@ export function assertSdkComponents(sdk, platform, profile) {
     'tools/config/cangjie-repo.toml',
   ];
   if (profile === 'release') {
-    const tools = ['cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'];
-    if (hasExtendedTools(platform)) {
-      tools.push('LSPServer', 'cjhead', 'cjlint', 'cjprof');
-      required.push('tools/share/java/cjprof.jar');
-    }
-    required.push(...tools.map(name => 'tools/bin/' + name + platform.exe));
+    if (hasExtendedTools(platform)) required.push('tools/share/java/cjprof.jar');
+    required.push(...releaseTools(platform).map(name => 'tools/bin/' + name + platform.exe));
     if (platform.key === 'linux-x64') required.push(...javaInteropFiles(platform.tuple));
   } else if (profile !== 'ci' || platform.os !== 'linux') {
     throw Error('invalid SDK profile for ' + platform.key);

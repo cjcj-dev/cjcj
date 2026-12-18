@@ -28,6 +28,7 @@ import {
   runCompilePool,
   sharedCompilerEnv,
 } from './sdk-checks/compile-pool.mjs';
+import { verifyInstalledTools, verifyWasiHello } from './sdk-checks/tools.mjs';
 
 const smokeSources = {
   '01_hello.cj': 'main(): Int64 {\n    println("hello from cjcj")\n    return 0\n}',
@@ -381,16 +382,21 @@ async function test(options, work) {
     });
   } else if (options.mode === 'installed') {
     verifyEnvsetup(sdk, platform, work);
-    if (options.cross) {
-      const keys = String(options.cross).split(',').filter(Boolean);
-      const missing = missingCrossOverlay(sdk, keys);
+    const crossKeys = String(options.cross || '')
+      .split(',')
+      .map((key) => key.trim())
+      .filter(Boolean);
+    if (crossKeys.length) {
+      const missing = missingCrossOverlay(sdk, crossKeys);
       if (missing.length) throw Error('relocated SDK lacks cross overlay files: ' + missing.join(', '));
-      console.log('PASS cross overlay ' + keys.join(', '));
+      console.log('PASS cross overlay ' + crossKeys.join(', '));
     }
     await fs.writeFile(work + '/hello.cj', 'main() { println("Hello, Cangjie") }\n');
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
+    // The overlay check above only proves the wasm32-wasi files exist; link and run one.
+    if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
     await testCjpm(cjpm, work, platform, opts);
     await macroInstall({ sdk, work, platform: platformName });
     // Packaged SDKs ship stdx as a standalone archive: --stdx-dir points at its
@@ -437,6 +443,9 @@ async function test(options, work) {
         await fs.realpath(sdk + '/third_party/python'),
       );
     }
+    // Every shipped tool answers its control flag on every host; the deeper LSP,
+    // lint and profiler sessions below stay Windows-only.
+    verifyInstalledTools({ sdk, platform, env, cwd: work });
     if (platform.os === 'win32') {
       run(
         process.execPath,

@@ -1,0 +1,279 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { repo } from '../../build/common.mjs';
+import { wasiRunner } from '../../build/build-stdlib.mjs';
+import { hasExtendedTools, releaseTools } from '../../build/extras/components.mjs';
+import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
+import {
+  TOOL_SMOKES,
+  WASI_HELLO_OUTPUT,
+  smokedTools,
+  verifyInstalledTools,
+  verifyWasiHello,
+} from '../../build/sdk-checks/tools.mjs';
+
+const tmp = (t, prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const quiet = () => {};
+const posixOnly = { skip: process.platform === 'win32' && 'fixture tools are POSIX shell scripts' };
+
+// Exact control-flag output of the pinned cjcj-tools sources (build/pins.json "tools").
+const PINNED = {
+  cjfmt: { status: 0, stdout: 'cjfmt Version: 1.3.0-alpha.08\n' },
+  cjlint: { status: 0, stdout: 'cjlint 1.3.0-alpha.08 (Cangjie)\n' },
+  cjcov: { status: 0, stdout: 'Cangjie Coverage: 1.3.0-alpha.08\n' },
+  'cjtrace-recover': { status: 0, stdout: 'Cangjie Trace Recover: 1.3.0-alpha.08\n' },
+  cjcompat: { status: 0, stdout: 'Cangjie Compliance: 1.3.0-alpha.08\nCangjie Compiler: 1.0.0\n' },
+  cjhead: { status: 0, stdout: 'Usage:  cjhead [OPTION...]\n\nOPTION:\n  -i,              Input file or directory\n' },
+  LSPServer: { status: 2, stderr: 'Usage: cangjie-lsp --sdk <target SDK>\n' },
+};
+
+test('tool smoke contracts use the pinned tools control flags and match their output', () => {
+  assert.deepEqual(Object.keys(TOOL_SMOKES).sort(), Object.keys(PINNED).sort());
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(TOOL_SMOKES).map(([name, contract]) => [name, contract.args])),
+    {
+      cjfmt: ['-v'],
+      cjlint: ['-v'],
+      cjcov: ['--version'],
+      'cjtrace-recover': ['-v'],
+      cjcompat: ['-v'],
+      cjhead: ['-h'], // cjhead rejects anything but -h/-i/-o/-p/... with "Unknown option"
+      LSPServer: [], // cangjie-lsp only accepts --sdk <dir> and then serves LSP on stdio
+    },
+  );
+  for (const [name, contract] of Object.entries(TOOL_SMOKES)) {
+    const pinned = PINNED[name];
+    assert.equal(contract.status, pinned.status, name);
+    if (contract.stdout) assert.match(pinned.stdout, contract.stdout, name);
+    if (contract.stderr) assert.match(pinned.stderr, contract.stderr, name);
+  }
+  // Loose prefixes only: a version bump of the pinned tools must not break the gate.
+  assert.match('cjfmt Version: 2.0.0\n', TOOL_SMOKES.cjfmt.stdout);
+  assert.doesNotMatch('cjfmt: unknown option -v\n', TOOL_SMOKES.cjfmt.stdout);
+});
+
+test('tool smokes follow the per-host Release tool set from extras/components.mjs', () => {
+  const hosts = [...new Set(RELEASE_TARGETS.map((target) => target.host))];
+  const covered = new Set();
+  for (const host of hosts) {
+    const platform = sdkPlatform(host);
+    const tools = smokedTools(platform);
+    for (const name of tools) {
+      assert.ok(releaseTools(platform).includes(name), host + ' ' + name);
+      covered.add(name);
+    }
+    const base = ['cjfmt', 'cjcov', 'cjtrace-recover', 'cjcompat'];
+    assert.deepEqual(
+      tools,
+      hasExtendedTools(platform) ? [...base, 'LSPServer', 'cjhead', 'cjlint'] : base,
+      host,
+    );
+  }
+  assert.deepEqual([...covered].sort(), Object.keys(TOOL_SMOKES).sort(), 'every contract runs on some Release host');
+});
+
+function fakeTool(file, log, { status = 0, stdout = '', stderr = '' }) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(
+    file,
+    [
+      '#!/bin/sh',
+      `printf '%s|%s\\n' "$(basename "$0")" "$*" >> ${quote(log)}`,
+      `printf '%s' ${quote(stdout)}`,
+      `printf '%s' ${quote(stderr)} >&2`,
+      `exit ${status}`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+}
+
+test('verifyInstalledTools runs every shipped tool with its real control flag', posixOnly, (t) => {
+  const dir = tmp(t, 'tool-smoke-');
+  const sdk = dir + '/sdk';
+  const log = dir + '/calls.log';
+  for (const [name, output] of Object.entries(PINNED)) fakeTool(sdk + '/tools/bin/' + name, log, output);
+  fakeTool(sdk + '/tools/bin/hle', log, { status: 9 }); // shipped, but has no control-flag contract
+  const platform = sdkPlatform('linux-x64');
+  const lines = [];
+  const checked = verifyInstalledTools({ sdk, platform, env: process.env, cwd: dir, log: (line) => lines.push(line) });
+  assert.deepEqual(checked, ['cjfmt', 'cjcov', 'cjtrace-recover', 'cjcompat', 'LSPServer', 'cjhead', 'cjlint']);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
+    'cjfmt|-v',
+    'cjcov|--version',
+    'cjtrace-recover|-v',
+    'cjcompat|-v',
+    'LSPServer|',
+    'cjhead|-h',
+    'cjlint|-v',
+  ]);
+  assert.ok(lines.includes('PASS tool cjcov --version'));
+
+  // A host that does not ship a tool skips it instead of failing.
+  fs.rmSync(log);
+  fs.rmSync(sdk + '/tools/bin/cjlint');
+  lines.length = 0;
+  assert.ok(!verifyInstalledTools({ sdk, platform, env: process.env, cwd: dir, log: (line) => lines.push(line) }).includes('cjlint'));
+  assert.ok(lines.includes('SKIP tool cjlint (not shipped)'));
+  // Non-extended hosts never invoke LSPServer/cjhead/cjlint even when present.
+  fs.rmSync(log);
+  verifyInstalledTools({ sdk, platform: sdkPlatform('darwin-arm64'), env: process.env, cwd: dir, log: quiet });
+  assert.deepEqual(
+    fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => line.split('|')[0]),
+    ['cjfmt', 'cjcov', 'cjtrace-recover', 'cjcompat'],
+  );
+});
+
+test('verifyInstalledTools fails closed on a wrong status or banner', posixOnly, (t) => {
+  const dir = tmp(t, 'tool-smoke-bad-');
+  const sdk = dir + '/sdk';
+  const log = dir + '/calls.log';
+  const platform = sdkPlatform('darwin-arm64');
+  const install = (overrides) => {
+    for (const name of smokedTools(platform)) fakeTool(sdk + '/tools/bin/' + name, log, overrides[name] ?? PINNED[name]);
+  };
+  const run = () => verifyInstalledTools({ sdk, platform, env: process.env, cwd: dir, log: quiet });
+  install({});
+  assert.deepEqual(run(), ['cjfmt', 'cjcov', 'cjtrace-recover', 'cjcompat']);
+  install({ cjcov: { status: 1, stdout: 'llvm-cov not found\n' } });
+  assert.throws(run, /TOOL_SMOKE cjcov --version: status=1 \(expected 0\)[\s\S]*llvm-cov not found/);
+  install({ cjcompat: { status: 0, stdout: 'Usage: cjcompat\n' } });
+  assert.throws(run, /TOOL_SMOKE cjcompat -v: stdout does not match/);
+});
+
+test('verifyInstalledTools checks Windows .exe tools and tolerates CRLF output', () => {
+  const platform = sdkPlatform('windows-x64');
+  const calls = [];
+  const exec = (file, args, options) => {
+    calls.push([path.basename(file), args, options.encoding]);
+    const name = path.basename(file, '.exe');
+    const out = PINNED[name];
+    const crlf = (text) => text && text.replaceAll('\n', '\r\n');
+    return { status: out.status, stdout: crlf(out.stdout) ?? '', stderr: crlf(out.stderr) ?? '' };
+  };
+  const checked = verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec, exists: () => true, log: quiet });
+  assert.deepEqual(checked, smokedTools(platform));
+  assert.deepEqual(calls.map(([file]) => file), smokedTools(platform).map((name) => name + '.exe'));
+  assert.ok(calls.every(([, , encoding]) => encoding === 'utf8'));
+  const lsp = (file, args) =>
+    path.basename(file) === 'LSPServer.exe' ? { status: 0, stdout: '', stderr: '' } : exec(file, args, {});
+  assert.throws(
+    () => verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec: lsp, exists: () => true, log: quiet }),
+    /TOOL_SMOKE LSPServer: status=0 \(expected 2\)/,
+  );
+});
+
+// Minimal WASI preview1 command: fd_write(stdout, "<text>\n"), then return from _start.
+function wasiHelloModule(text) {
+  const leb = (value) => {
+    const out = [];
+    do {
+      let byte = value & 0x7f;
+      value >>>= 7;
+      if (value) byte |= 0x80;
+      out.push(byte);
+    } while (value);
+    return out;
+  };
+  const name = (value) => [...leb(value.length), ...Buffer.from(value)];
+  const vec = (items) => [...leb(items.length), ...items.flat()];
+  const section = (id, body) => [id, ...leb(body.length), ...body];
+  const i32 = 0x7f;
+  const bytes = [...Buffer.from(text + '\n')];
+  const iovec = [16, 0, 0, 0, bytes.length, 0, 0, 0];
+  const start = [0x00, 0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x1a, 0x0b];
+  return Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, vec([[0x60, ...vec([[i32], [i32], [i32], [i32]]), ...vec([[i32]])], [0x60, 0, 0]])),
+    ...section(2, vec([[...name('wasi_snapshot_preview1'), ...name('fd_write'), 0x00, 0]])),
+    ...section(3, vec([[1]])),
+    ...section(5, vec([[0x00, 1]])),
+    ...section(7, vec([[...name('memory'), 0x02, 0], [...name('_start'), 0x00, 1]])),
+    ...section(10, vec([[...leb(start.length), ...start]])),
+    ...section(11, vec([[0x00, 0x41, 0, 0x0b, ...vec(iovec.map((b) => [b]))], [0x00, 0x41, 16, 0x0b, ...vec(bytes.map((b) => [b]))]])),
+  ]);
+}
+
+test('verifyWasiHello links with --target=wasm32-wasi and runs it through the real run_wasi.mjs', posixOnly, (t) => {
+  const dir = tmp(t, 'wasi-smoke-');
+  const sdk = dir + '/sdk';
+  const module = dir + '/prebuilt.wasm';
+  const log = dir + '/cjc.log';
+  fs.writeFileSync(module, wasiHelloModule(WASI_HELLO_OUTPUT));
+  // The fake cjc records its argv and "links" the prebuilt WASI module to -o.
+  fs.mkdirSync(sdk + '/bin', { recursive: true });
+  fs.writeFileSync(
+    sdk + '/bin/cjc',
+    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\nout=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\n/bin/cp "$FAKE_WASM" "$out"\n',
+    { mode: 0o755 },
+  );
+  fs.mkdirSync(sdk + '/tools/wasm', { recursive: true });
+  fs.writeFileSync(sdk + '/tools/wasm/run_wasi.mjs', wasiRunner, { mode: 0o755 });
+  // Packaged SDKs ship no tools/bin/node: an empty PATH proves the runner uses CJ_WASM_NODE.
+  const env = { PATH: '', FAKE_CJC_LOG: log, FAKE_WASM: module };
+  const lines = [];
+  verifyWasiHello({ sdk, platform: sdkPlatform('linux-x64'), work: dir + '/work', env, log: (line) => lines.push(line) });
+  const argv = fs.readFileSync(log, 'utf8').trim().split(' ');
+  assert.deepEqual(argv.slice(0, 3), ['--target=wasm32-wasi', 'hello.cj', '-o']);
+  assert.equal(argv[3], path.join(dir, 'work/wasi-hello/hello.wasm'));
+  assert.ok(lines.some((line) => line.startsWith('PASS cross wasm32-wasi')));
+
+  fs.writeFileSync(module, wasiHelloModule('Goodbye'));
+  assert.throws(
+    () => verifyWasiHello({ sdk, platform: sdkPlatform('linux-x64'), work: dir + '/work2', env, log: quiet }),
+    /WASI_SMOKE run: expected "Hello, wasm32-wasi", got "Goodbye\\n"/,
+  );
+  fs.rmSync(sdk + '/tools/wasm/run_wasi.mjs');
+  assert.throws(
+    () => verifyWasiHello({ sdk, platform: sdkPlatform('linux-x64'), work: dir + '/work3', env, log: quiet }),
+    /WASI_SMOKE missing tools\/wasm\/run_wasi\.mjs/,
+  );
+});
+
+test('verifyWasiHello compares stdout only and fails closed on compile or run errors', (t) => {
+  const dir = tmp(t, 'wasi-fake-');
+  const sdk = dir + '/sdk';
+  fs.mkdirSync(sdk + '/tools/wasm', { recursive: true });
+  fs.writeFileSync(sdk + '/tools/wasm/run_wasi.mjs', '');
+  const platform = sdkPlatform('windows-x64');
+  const calls = [];
+  const exec = (outcomes) => (file, args, options) => {
+    calls.push({ file, args, env: options.env });
+    if (args[0] === '--target=wasm32-wasi') {
+      fs.writeFileSync(args.at(-1), 'wasm');
+      return outcomes.compile ?? { status: 0, stdout: '', stderr: '' };
+    }
+    return outcomes.run;
+  };
+  const run = (outcomes) =>
+    verifyWasiHello({ sdk, platform, work: dir + '/w', env: { KEEP: '1' }, exec: exec(outcomes), log: quiet });
+  run({ run: { status: 0, stdout: WASI_HELLO_OUTPUT + '\r\n', stderr: '(node) ExperimentalWarning: WASI\n' } });
+  assert.equal(calls[0].file, path.join(sdk, 'bin', 'cjc.exe'));
+  assert.equal(calls[1].file, process.execPath);
+  assert.deepEqual(calls[1].args, [path.join(sdk, 'tools/wasm/run_wasi.mjs'), path.join(dir, 'w/wasi-hello/hello.wasm')]);
+  assert.deepEqual(calls[1].env, { KEEP: '1', CJ_WASM_NODE: process.execPath });
+  assert.throws(
+    () => run({ compile: { status: 1, stdout: '', stderr: 'error: wasm-ld not found' } }),
+    /WASI_SMOKE compile: status=1[\s\S]*wasm-ld not found/,
+  );
+  assert.throws(() => run({ run: { status: 139, stdout: '', stderr: 'wasm trap: unreachable' } }), /WASI_SMOKE run: status=139/);
+});
+
+test('test-sdk --mode installed wires the tool smokes on every host and the WASI smoke behind --cross', () => {
+  const source = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
+  const installed = source.slice(source.indexOf("options.mode === 'installed'"), source.indexOf("options.mode === 'packages'"));
+  assert.match(installed, /if \(crossKeys\.includes\('wasm32-wasi'\)\) verifyWasiHello\(\{ sdk, platform, work, env \}\);/);
+  const tools = installed.indexOf('verifyInstalledTools({ sdk, platform, env, cwd: work });');
+  assert.ok(tools > 0, 'installed mode runs the tool smokes');
+  // Not nested in the Windows-only block that keeps the deep LSP/lint/profiler sessions.
+  assert.ok(tools < installed.indexOf("if (platform.os === 'win32') {"));
+  assert.match(installed, /missingCrossOverlay\(sdk, crossKeys\)/);
+});
