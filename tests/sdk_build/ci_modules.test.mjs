@@ -1995,9 +1995,9 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   // build-and-smoke already saves the same linux-x64 target cache key on master.
   assert.ok(!packageBuild.steps.some((s) => s.uses?.startsWith('actions/cache/save@')), 'build-once job duplicates the build-and-smoke target cache save');
   const packageUpload = packageBuild.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
-  assert.equal(packageUpload.with.path, 'package-tests-current.tar');
+  assert.equal(packageUpload.with.path, 'package-tests-current.tar\npackage-tests-shim.tar');
   const sharedUnpack = ci.jobs['package-tests'].steps.find((s) => s.name === 'Unpack the shared compiler');
-  assert.ok(sharedUnpack && !sharedUnpack.run.includes('current.target'));
+  assert.ok(sharedUnpack && !sharedUnpack.run.includes('current.target') && sharedUnpack.run.includes('package-tests-shim.tar'));
   assert.equal(ci.jobs['package-tests'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.test_shards) }}');
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.uses === 'actions/cache/save@v6.1.0' && s.if?.includes("github.ref == 'refs/heads/master'")));

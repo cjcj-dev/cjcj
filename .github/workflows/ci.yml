@@ -248,12 +248,16 @@ jobs:
     # build-and-smoke (linux-x64) saves this same target cache key on master already.
     - name: Pack the shared compiler
       if: steps.mode.outputs.shared_build == 'true'
-      run: node build/setup.mjs pack --pax --archive package-tests-current.tar --dir ../current
+      run: |-
+        node build/setup.mjs pack --pax --archive package-tests-current.tar --dir ../current
+        node build/setup.mjs pack --pax --archive package-tests-shim.tar --dir runtime_shim
     - uses: actions/upload-artifact@v7.0.2
       if: steps.mode.outputs.shared_build == 'true'
       with:
         name: ci-package-tests-build-${{ github.run_id }}
-        path: package-tests-current.tar
+        path: |-
+          package-tests-current.tar
+          package-tests-shim.tar
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache
@@ -325,7 +329,9 @@ jobs:
         path: ${{ runner.temp }}/package-tests-build
     - name: Unpack the shared compiler
       if: needs.package-tests-build.outputs.shared_build == 'true'
-      run: node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-current.tar" --dir ../current
+      run: |-
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-current.tar" --dir ../current
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-shim.tar" --dir runtime_shim
     - name: Build this checkout and run sharded workspace package tests
       if: needs.package-tests-build.outputs.shared_build != 'true'
       run: |-
