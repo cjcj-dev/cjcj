@@ -5,6 +5,13 @@ import cjcj::utils.CORE_PACKAGE_NAME
 import std.collection.*
 import std.sort.sort
 
+// A cross-CFG split gives every accessed field an entry-block local and a
+// store at the allocation site. Wide records would multiply locals (and the
+// frame) for little gain, so they stay whole; small hot-loop records still split.
+let ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION: Int64 = 8
+let ARENA_SROA_MIN_CFG_SLOT_BUDGET: Int64 = 16
+let ARENA_SROA_CFG_SLOTS_PER_CANDIDATE: Int64 = 3
+
 public class ArenaScalarReplacement {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Int64 {
         // Lock-free type reads for the parallel escape workers; the analysis
@@ -39,6 +46,12 @@ public class ArenaScalarReplacement {
         if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.EXCLAVE)) { return 0 }
 
         let scalarizer = ArenaFieldScalarizer(body, root, acrossCFG)
+        // Anti-bloat: cross-CFG splitting adds entry-block locals, so stop once
+        // it has added a few locals for each candidate it started from.
+        let scaled = ARENA_SROA_CFG_SLOTS_PER_CANDIDATE * Int64(candidates.size)
+        scalarizer.slotBudget = if (scaled > ARENA_SROA_MIN_CFG_SLOT_BUDGET) { scaled } else {
+            ARENA_SROA_MIN_CFG_SLOT_BUDGET
+        }
         var changed = 0i64
         for (value in candidates) {
             // Escape analysis also checks fixed layout, weak references and
@@ -62,6 +75,8 @@ public class ArenaScalarReplacement {
 }
 
 private class ArenaFieldScalarizer {
+    var slotBudget: Int64 = ARENA_SROA_MIN_CFG_SLOT_BUDGET
+    private var addedSlots: Int64 = 0
     private let body: ChirFuncArena
     private let types: ChirTypeReader
     private let root: GroupId
@@ -240,6 +255,11 @@ private class ArenaFieldScalarizer {
             if (bypass.contains(body.ReadLink(expr).parent)) { return false }
             if (!path.isEmpty() && !IsScalarSlotType(AccessType(expr))) { return false }
         }
+        let distinct = HashSet<String>()
+        for ((_, path) in accesses where !path.isEmpty()) { distinct.add(path) }
+        if (distinct.size > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION ||
+            addedSlots + distinct.size > slotBudget) { return false }
+        addedSlots += distinct.size
 
         body.Unfreeze()
         let anchor = body.ReadBlock(entry).firstExpr
