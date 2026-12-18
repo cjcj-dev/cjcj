@@ -3,6 +3,7 @@ import { hasExtendedTools, javaInteropFiles } from './extras/components.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { HOST_TRIPLES } from './compiler/link-options.mjs';
 import {
   copyTree,
   darwinStdTargetArgs,
@@ -73,7 +74,7 @@ export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget
   };
 }
 
-export function prepareToolsFrontend(sdk, work, platform, env) {
+export function prepareToolsFrontend(sdk, work, platform, env, buildSdk = sdk) {
   // The pinned tools accept one shim path; cjhead even passes it before the
   // frontend archives. Keep the backend in the archive that references it.
   const toolCjo = work + '/frontend-cjo';
@@ -85,7 +86,7 @@ export function prepareToolsFrontend(sdk, work, platform, env) {
     mode: fs.constants.COPYFILE_FICLONE,
   });
   fs.accessSync(codegen); // llvm-ar would create a missing archive
-  const ar = sdk + '/third_party/llvm/bin/llvm-ar' + platform.exe;
+  const ar = buildSdk + '/third_party/llvm/bin/llvm-ar' + platform.exe;
   run(ar, ['rs', codegen, sdk + '/share/cjcj/runtime_shim/cjc_llvm_backend.o'], { env });
   // The tools accept one LLVM DLL. Include the split Foundation DLL's import
   // records for LLVMCore and LLVMSupport so MinGW can resolve them as well.
@@ -211,13 +212,21 @@ function runAsync(cmd, args, opts) {
   });
 }
 
-async function buildExtras(options) {
+async function buildExtras(options, darwinToolsSdk) {
   const platform = sdkPlatform(options.platform);
   const src = path.resolve(options.sources);
   const sdk = path.resolve(options.sdk);
   const host = path.resolve(options['host-sdk'] || sdk);
   const work = path.resolve(options.work || sdk + '.extras');
-  const env = cleanSdkEnvironment(sdk, platform.key);
+  const steps = (
+    options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
+  ).split(',');
+  if (steps.includes('tools') && darwinX64OnArm(platform) && !darwinToolsSdk) {
+    if (!options['host-sdk'] || !options['target-node'])
+      throw Error('darwin-x64 tools on Apple Silicon require --host-sdk and --target-node');
+    return withDarwinWorkSdk(host, work + '/tools-arm64-', (buildSdk) => buildExtras(options, buildSdk));
+  }
+  let env = cleanSdkEnvironment(sdk, platform.key);
   const py = await resolveHostPython(sdk);
   const jobCount = options.jobs || jobs;
   ensureDir(work);
@@ -233,9 +242,6 @@ async function buildExtras(options) {
       CC: '/usr/lib/llvm-15/bin/clang',
       CXX: '/usr/lib/llvm-15/bin/clang++',
     });
-  const steps = (
-    options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
-  ).split(',');
   const cjpmOnly = options.only === 'cjpm';
   if (cjpmOnly && platform.os !== 'linux') throw Error('--only cjpm requires a Linux host');
   const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
@@ -324,7 +330,34 @@ async function buildExtras(options) {
     if (cross) await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
     else await buildStdX(sdk);
   }
-  const tools = src + '/tools';
+  const toolsSource = src + '/tools';
+  const tools = darwinToolsSdk ? darwinToolsSdk + '/tools-source' : toolsSource;
+  const buildSdk = darwinToolsSdk || sdk;
+  const darwinTarget = darwinToolsSdk && HOST_TRIPLES[platform.platform];
+  const targetNode = darwinTarget ? path.resolve(options['target-node']) : process.execPath;
+  if (darwinTarget) {
+    // Keep the pinned checkout and the runnable ARM64 SDK intact. The tool recipes
+    // use the staged compiler and both tuples, and link against the final x64 frontend.
+    overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
+    copyTree(toolsSource, tools, {
+      filter: (file) => path.basename(file) !== '.git',
+      mode: fs.constants.COPYFILE_FICLONE,
+    });
+    run('git', ['init', '-q'], { cwd: tools });
+    run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
+    env = cleanSdkEnvironment(buildSdk, 'darwin-arm64', env);
+    env.CJCJ_DARWIN_TOOL_TARGET = darwinTarget;
+    // cjtrace-recover's CMake project already supports a cross-toolchain file.
+    env.CMAKE_TOOLCHAIN_FILE = work + '/cjtrace-darwin-x64.cmake';
+    fs.writeFileSync(env.CMAKE_TOOLCHAIN_FILE, [
+      'set(CMAKE_SYSTEM_NAME Darwin)',
+      'set(CMAKE_SYSTEM_PROCESSOR x86_64)',
+      'set(CMAKE_OSX_ARCHITECTURES x86_64)',
+      'set(CANGJIE_TRIPLE ' + darwinTarget + ')',
+      'set(CMAKE_SYSROOT [[' + env.SDKROOT + ']])',
+      '',
+    ].join('\n'));
+  }
   const origin = platform.os === 'darwin' ? '@loader_path' : '$ORIGIN';
   env.CANGJIE_STDX_PATH = sdk + '/stdx/' + platform.tuple + '/static/stdx';
   const cjpmArgs = [
@@ -391,11 +424,11 @@ async function buildExtras(options) {
   if (cjpmOnly) buildTool('cjpm', cjpmArgs);
   if (steps.includes('tools')) {
     const sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim();
-    const tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
+    const tsha = runCapture('git', ['-C', toolsSource, 'rev-parse', 'HEAD']).trim();
     const cjo = sdk + '/share/cjcj/cjo';
     const rc = sdk + '/share/cjcj/runtime_shim/cjc_runtime_config.o';
     const shim = sdk + '/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';
-    const toolCjo = prepareToolsFrontend(sdk, work, platform, env);
+    const toolCjo = prepareToolsFrontend(sdk, work, platform, env, buildSdk);
     const llvm = sdk + '/third_party/llvm/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
     const runtime = sdk + '/runtime/lib/' + platform.tuple;
     Object.assign(env, {
@@ -413,14 +446,18 @@ async function buildExtras(options) {
       });
     const flags = {
       cjpm: cjpmArgs,
-      cjfmt: ['-t', 'release', '--jobs', jobCount, '--cjpm-sdk', sdk],
+      cjfmt: [
+        '-t', 'release', '--jobs', jobCount, '--cjpm-sdk',
+        darwinTarget ? path.resolve(options['cjpm-sdk'] || host) : sdk,
+        ...(darwinTarget ? ['--target', darwinTarget] : []),
+      ],
       hle: ['-t', 'release'],
       cjcov: ['-t', 'release'],
       'cjtrace-recover': [
         '-t',
         'release',
         '--cangjie-sdk',
-        sdk,
+        buildSdk,
         '--mangle-source',
         repo + '/packages/mangle/src',
         ...(platform.os !== 'win32'
@@ -431,7 +468,7 @@ async function buildExtras(options) {
         '--type',
         'release',
         '--sdk',
-        sdk,
+        buildSdk,
         '--compiler-source',
         repo,
         '--frontend-ref',
@@ -545,14 +582,18 @@ async function buildExtras(options) {
         cwd: parser,
       });
     copyTree(path.resolve(options.cjbind), parser + '/node_modules/.bin/cjbind' + platform.exe);
-    copyTree(process.execPath, sdk + '/tools/bin/node' + platform.exe);
+    copyTree(targetNode, sdk + '/tools/bin/node' + platform.exe);
     if (platform.key === 'darwin-x64') checkDarwinX64(sdk + '/tools/bin/node', { thin: true });
     env.CJCJ_HLE_DEPENDENCIES = work + '/hle-dependencies.json';
     fs.writeFileSync(
       env.CJCJ_HLE_DEPENDENCIES,
       JSON.stringify({
         platform: platform.platform,
-        node: { source: 'host node', version: process.version, path: process.execPath },
+        node: {
+          source: darwinTarget ? 'Node.js darwin-x64 distribution' : 'host node',
+          version: darwinTarget ? 'v' + loadPins().toolchains.node : process.version,
+          path: targetNode,
+        },
         modules: {
           source: tools + '/packages/hle/src/dtsparser/package.json',
           version: tsha,

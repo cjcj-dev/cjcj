@@ -96,6 +96,7 @@ test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
   fs.copyFileSync(path.join(repo,'build/setup.mjs'),path.join(dir,'setup.mjs'));
   fs.copyFileSync(path.join(repo,'build/common.mjs'),path.join(dir,'common.mjs'));
   fs.cpSync(path.join(repo,'build/lib'),path.join(dir,'lib'),{recursive:true});
+  fs.cpSync(path.join(repo,'build/compiler'),path.join(dir,'compiler'),{recursive:true});
   fs.renameSync(path.join(dir,'lib/download.mjs'),path.join(dir,'lib/real-download.mjs'));
   put(path.join(dir,'lib/download.mjs'),`import {downloadFile as download} from './real-download.mjs';
 export {gitFetchCommit} from './real-download.mjs';
@@ -953,7 +954,7 @@ Object.defineProperty(process,'arch',{value:${JSON.stringify(arch)}});
 Object.defineProperty(process,'platform',{value:'darwin'});
 cp.spawnSync=(cmd,args,opts)=>{
   const env=opts?.env??process.env;
-  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR})+'\\n');
+  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET})+'\\n');
   ${respond}
   return {status:0,stdout:''};
 };
@@ -987,7 +988,7 @@ test('Linux runtime checks the installed ELF after runtime load probe',linux,t=>
 
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
 // The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
-function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null,args=[]}={}){
+function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'x86_64'}; if(cmd==='llvm-nm'||cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null,args=[]}={}){
   const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
   for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
@@ -1014,7 +1015,7 @@ registerHooks({resolve(specifier,ctx,next){
   const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out,...args],respond,
     {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader]);
   result.calls=result.calls.filter(c=>c.cmd!=='<seed>');
-  const configure=result.calls.find(c=>c.cmd==='cmake');
+  const configure=result.calls.find(c=>c.cmd==='cmake'&&c.args.some(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')));
   const childArgs=configure?configure.args.find(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')).slice(26).split(';'):null;
   const lldbArgs=configure?configure.args.find(a=>a.startsWith('-DCJCJ_LLDB_ARGS=')).slice(17).split(';'):null;
   return {...result,childArgs,lldbArgs,vendorDir,out,dir,work,configure};
@@ -1024,7 +1025,7 @@ registerHooks({resolve(specifier,ctx,next){
 const nmRespond=(library,tools={},dyld='')=>`const file=args.at(-1),data=${JSON.stringify({library,tools,dyld})};
   if(cmd==='lipo')return {status:0,stdout:'x86_64'};
   if(cmd==='dyld_info')return {status:0,stdout:data.dyld};
-  if(cmd.endsWith('/llvm-nm')){
+  if(cmd==='llvm-nm'||cmd.endsWith('/llvm-nm')){
     const symbols=data.tools[file.split('/').at(-1)];
     if(symbols!==undefined){
       const table=data.dyld||args.includes('--dynamic')?symbols:'';
@@ -1378,18 +1379,29 @@ registerHooks({resolve(specifier,ctx,next){
   return next(specifier==='./lib/download.mjs' ? 'data:text/javascript,export const downloadFile=async()=>{}' : specifier,ctx);
 }});`);
     const {child,calls}=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out],
-      "if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd==='dyld_info')return {status:42};",
+      "if(cmd==='lipo')return {status:0,stdout:'x86_64'}; if(cmd==='dyld_info')return {status:42};",
       {CMAKE_CXX_COMPILER_LAUNCHER:'sccache'},['--import',loader]);
     assert.equal(child.status,1);assert.match(child.stderr,/dyld_info -exports .* exited 42/);
-    const configure=calls.find(c=>c.cmd==='cmake'),args=configure.args;
+    const configure=calls.find(c=>c.cmd==='cmake'&&c.args.includes('-DCANGJIE_BUILD_CJC=ON')),args=configure.args;
     assert.ok(configure.path.endsWith(':/opt/homebrew/opt/llvm@16/bin'));
     assert.ok(args.includes('-DCMAKE_CXX_COMPILER=/usr/bin/clang++'));
     const value=key=>args.find(a=>a.startsWith('-D'+key+'=')).slice(key.length+3);
     const wrapper=value('CMAKE_TOOLCHAIN_FILE'),intel=platform==='darwin-x64';
-    if(intel){assert.equal(configure.arch,'x86_64');assert.equal(configure.processor,'x86_64');}
-    if(intel)assert.deepEqual(fs.readFileSync(wrapper,'utf8').trimEnd().split('\n'),[
-      'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)',
-      'include("'+src+'/compiler/cmake/darwin_x86_64_toolchain.cmake")','set(CMAKE_CROSSCOMPILING OFF)']);
+    if(intel){
+      assert.equal(configure.arch,undefined);
+      assert.equal(configure.processor,undefined);
+      assert.deepEqual(fs.readFileSync(wrapper,'utf8').trimEnd().split('\n'),[
+        'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)',
+        'include("'+src+'/compiler/cmake/darwin_x86_64_toolchain.cmake")']);
+      const configureHost=calls.find(c=>c.cmd==='cmake'&&c.args.includes('-DCMAKE_OSX_ARCHITECTURES=arm64'));
+      assert.ok(configureHost);
+      assert.ok(calls.find(c=>c.cmd==='cmake'&&c.args.includes('lldb-tblgen')));
+      assert.equal(value('Python3_EXECUTABLE'),work+'/host-python/bin/python3');
+      assert.ok(value('CJCJ_LLDB_ARGS').includes('-DPython3_LIBRARY='+work+'/python/lib/libpython3.11.dylib'));
+      assert.ok(value('CANGJIE_LLVM_BUILD_ARGS').includes('-DCLANG_TABLEGEN='+work+'/host-tablegen/bin/clang-tblgen'));
+      assert.ok(value('CJCJ_LLDB_ARGS').includes('-DLLDB_TABLEGEN_EXE='+work+'/host-tablegen/bin/lldb-tblgen'));
+      assert.ok(!calls.some(c=>c.cmd==='arch'||c.cmd===work+'/python/bin/python3'));
+    }
     else assert.equal(wrapper,src+'/compiler/cmake/darwin_aarch64_toolchain.cmake');
     for(const key of ['CANGJIE_LLVM_BUILD_ARGS','CJCJ_LLDB_ARGS']){
       const childArgs=value(key).split(';');
@@ -1411,15 +1423,22 @@ registerHooks({resolve(specifier,ctx,next){
 test('Rosetta is probed before the first Intel binary runs',{skip:process.platform==='win32'},t=>{
   for(const installed of [true,false]){
     const dir=fixture(t);
-    const {child,calls}=darwinStage(dir,'setup',['deps','--platform','darwin-x64','--mode','prepare'],`
+    const {child,calls}=darwinStage(dir,'setup',['rosetta','--platform','darwin-x64'],`
       if(cmd==='arch')return {status:${installed} || fs.existsSync('${dir}/installed')?0:1};
-      if(cmd==='softwareupdate')fs.writeFileSync('${dir}/installed','');
-      if(cmd==='brew')return {status:42};`);
-    assert.match(child.stderr,/brew deps .* exited 42/);
+      if(cmd==='softwareupdate')fs.writeFileSync('${dir}/installed','');`);
+    assert.equal(child.status,0,child.stderr);
     const probe=['arch','-x86_64','/usr/bin/true'];
-    assert.deepEqual(calls.slice(0,-1).map(({cmd,args})=>[cmd,...args]),
+    assert.deepEqual(calls.map(({cmd,args})=>[cmd,...args]),
       installed?[probe]:[probe,['softwareupdate','--install-rosetta','--agree-to-license'],probe]);
   }
+});
+
+test('Apple Silicon can install Intel build dependencies before Rosetta is available',{skip:process.platform==='win32'},t=>{
+  const dir=fixture(t);
+  const {child,calls}=darwinStage(dir,'setup',['deps','--platform','darwin-x64','--mode','prepare'],
+    "if(cmd==='brew')return {status:42};");
+  assert.match(child.stderr,/brew deps .* exited 42/);
+  assert.deepEqual(calls.map(c=>c.cmd),['brew']);
 });
 
 test('Rosetta setup on Linux is a repeatable no-op',linux,t=>{
@@ -1430,20 +1449,59 @@ test('Rosetta setup on Linux is a repeatable no-op',linux,t=>{
   assert.ok(!fs.existsSync(log),'unexpected Rosetta command');
 });
 
-test('cjbind uses Intel Python and checks the installed executable',{skip:process.platform==='win32'},t=>{
-  for(const arch of ['x86_64','arm64']){
-    const dir=fixture(t),out=dir+'/tools';
-    put(out+'.src/target/release/bin/main');
-    const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',dir+'/sdk','--out',out],
-      `if(cmd==='lipo')return {status:0,stdout:'${arch}'};`);
+test('Apple Silicon stages a verified thin Intel Node payload without running it',linux,t=>{
+  const dir=fixture(t),out=dir+'/node',preload=dir+'/download.mjs';
+  const pins=loadPins().toolchains,stem='node-v'+pins.node+'-darwin-x64';
+  put(preload,`import {registerHooks} from 'node:module';
+registerHooks({resolve(specifier,ctx,next){
+  if(specifier==='./lib/download.mjs') {
+    const source=${JSON.stringify(`export function gitFetchCommit() {}
+export async function downloadFile(url, dest, {sha256}) {
+  if (url !== 'https://nodejs.org/dist/v${pins.node}/${stem}.tar.gz' ||
+      dest !== '${out}.downloads/${stem}.tar.gz' ||
+      sha256 !== '${pins.nodeDarwinX64Sha256}' || !/^[a-f0-9]{64}$/.test(sha256))
+    throw Error('unexpected Node payload pin');
+}`)};
+    return next('data:text/javascript,'+encodeURIComponent(source),ctx);
+  }
+  return next(specifier,ctx);
+}});`);
+  for(const arch of ['x86_64','x86_64 arm64']){
+    const {child,calls}=darwinStage(dir,'setup',['darwin-x64-node','--out',out],
+      `if(cmd==='lipo')return {status:0,stdout:'${arch}'};`,{},['--import',preload]);
     assert.equal(child.status,arch==='x86_64'?0:1,child.stderr);
-    if(arch==='arm64')assert.match(child.stderr,/cjbind: expected only x86_64, got arm64/);
+    if(arch!=='x86_64')assert.match(child.stderr,/node: expected only x86_64/);
+    fs.unlinkSync(dir+'/calls');
+    assert.deepEqual(calls.map(c=>[c.cmd,c.args[0]]),[['gtar','--version'],['gtar','-xf'],['lipo','-archs']]);
+    assert.deepEqual(calls[1].args.slice(-2),['--strip-components=2',stem+'/bin/node']);
+    assert.deepEqual(calls[2].args,['-archs',out+'/node']);
+  }
+});
+
+test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple',{skip:process.platform==='win32'},t=>{
+  for(const arch of ['x86_64','arm64','x86_64 arm64']){
+    const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk',buildSdk=dir+'/arm-sdk';
+    const triple='x86_64-apple-darwin';
+    put(out+'.src/target/'+triple+'/release/bin/main');
+    put(buildSdk+'/tools/bin/cjpm','arm');
+    for(const rel of ['lib','modules','runtime/lib'])put(sdk+'/'+rel+'/'+macTuple+'/marker','intel');
+    const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,
+      '--build-sdk',buildSdk,'--out',out],`
+      if(cmd==='uv'){
+        if(fs.readFileSync(env.CANGJIE_HOME+'/tools/bin/cjpm','utf8')!=='arm')throw Error('cjpm architecture');
+        if(fs.readFileSync(env.CANGJIE_HOME+'/lib/${macTuple}/marker','utf8')!=='intel')throw Error('target tuple');
+      }
+      if(cmd==='lipo')return {status:0,stdout:'${arch}'};`);
+    assert.equal(child.status,arch==='x86_64'?0:1,child.stderr);
+    if(arch!=='x86_64')assert.ok(child.stderr.includes('cjbind: expected only x86_64, got '+arch));
     const uv=calls.filter(c=>c.cmd==='uv');
-    assert.deepEqual(uv.map(c=>c.args[3]),['python','./scripts/download.py','./scripts/cjpm.py']);
+    assert.deepEqual(uv.map(c=>c.args[3]),['./scripts/download.py','./scripts/cjpm.py']);
     for(const c of uv){
-      assert.deepEqual(c.args.slice(0,3),['run','--python','cpython-3.13-macos-x86_64']);
+      assert.deepEqual(c.args.slice(0,3),['run','--python','3.13']);
       assert.ok(c.path.endsWith(':/opt/homebrew/opt/llvm@16/bin'));
     }
+    assert.deepEqual(uv[1].args.slice(-2),['--target',triple]);
+    assert.ok(!calls.some(c=>c.cmd==='arch'));
     assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
   }
 });
@@ -1451,15 +1509,20 @@ test('cjbind uses Intel Python and checks the installed executable',{skip:proces
 test('Intel runtime loads thin runtime library without boundscheck',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),src=dir+'/sources',out=dir+'/runtime',tuple='darwin_x86_64_cjnative';
   const lib=out+'/runtime/lib/'+tuple;
+  const python=dir+'/bin/python3';
+  put(python,'#!/bin/sh\nexit 0\n',0o755);
   put(lib+'/libcangjie-runtime.dylib');
   for(const name of ['libcangjie-thread.a','libcangjie-aio.a'])put(out+'/lib/'+tuple+'/'+name);
   const {child,calls}=darwinStage(dir,'build-runtime',['--platform','darwin-x64','--sources',src,'--out',out],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
-    if(cmd==='xcrun')return {status:0,stdout:'/fixture/MacOSX.sdk'};`);
+    if(cmd==='xcrun')return {status:0,stdout:'/fixture/MacOSX.sdk'};`,
+    {PATH:dir+'/bin:'+process.env.PATH});
   assert.equal(child.status,0,child.stderr);
   const invocations=calls.filter(c=>c.args.includes('build.py'));
-  assert.deepEqual(invocations.map(c=>[c.cmd,...c.args.slice(0,5)]),['build','install'].map(op=>
-    ['arch','-x86_64','/usr/bin/python3','-I','build.py',op]));
+  assert.deepEqual(invocations.map(c=>c.cmd),[python,python]);
+  assert.deepEqual(invocations[0].args.slice(0,2),['-I','-c']);
+  assert.match(invocations[0].args[2],/platform\.machine = lambda: "x86_64"/);
+  assert.deepEqual(invocations[1].args,['-I','build.py','install','--prefix',out]);
   assert.deepEqual(invocations[0].args.slice(4,7),['build','--target','native']);
   assert.match(fs.readFileSync(out+'.work/runtime.cmake','utf8'),/^set\(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE\)$/m);
   for(const c of invocations){assert.equal(c.arch,'x86_64');assert.equal(c.processor,'x86_64');}
@@ -1470,6 +1533,9 @@ test('Intel runtime loads thin runtime library without boundscheck',{skip:proces
   assert.ok(i>=0);assert.equal(cc[i+1],'x86_64');
   assert.deepEqual(calls.filter(c=>c.cmd===out+'.work/load').map(c=>c.args),[
     [lib+'/libcangjie-runtime.dylib','CJ_MCC_HandleReturnSafepoint']]);
+  const probe=calls.findIndex(c=>c.cmd==='arch');
+  assert.ok(probe>calls.indexOf(invocations[1])&&probe<calls.findIndex(c=>c.cmd===out+'.work/load'));
+  assert.deepEqual(calls.filter(c=>c.cmd==='arch').map(c=>c.args),[['-x86_64','/usr/bin/true']]);
 });
 
 test('driver toolchains omit boundscheck link arguments',()=>{
@@ -2158,7 +2224,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
   assertWindowsMimallocWrap(await windowsMimallocLinkArgs(t,{importLib:true,dll:true,disable:true}),false);
 });
 
-test('Rosetta tools validate the copied Node and all six installed executables',linux,t=>{
+test('Native Intel tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
   put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
@@ -2177,22 +2243,69 @@ test('Rosetta tools validate the copied Node and all six installed executables',
   assert.ok(!calls.some(c=>c.args.includes('build.py')));
 });
 
+test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 link inputs',linux,t=>{
+  const dir=fixture(t),{src,out,parent}=macInputs(dir),node=dir+'/target-node',cjpm=dir+'/arm-host';
+  const tools=['cjpm','cjfmt','hle','cjcov','cjtrace-recover','cjcompat'];
+  const triple='x86_64-apple-darwin';
+  put(parent+'/third_party/llvm/bin/llvm-ar','arm');
+  put(cjpm+'/tools/bin/cjpm','arm');
+  put(out+'/bin/cjc','intel');
+  for(const rel of ['lib','modules','runtime/lib'])put(out+'/'+rel+'/'+macTuple+'/marker','intel');
+  put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');
+  put(dir+'/cjbind','intel');
+  put(node,'intel node');
+  const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
+    '--host-sdk',parent,'--cjpm-sdk',cjpm,'--sources',src,'--cjbind',dir+'/cjbind','--target-node',node,'--jobs','1'],`
+    if(cmd==='lipo')return {status:0,stdout:'x86_64'};
+    if(args[0]?.endsWith('/tools-source/build.mjs')){
+      if(fs.readFileSync(env.CANGJIE_HOME+'/bin/cjc','utf8')!=='arm')throw Error('wrong compiler');
+      if(fs.readFileSync(env.CANGJIE_HOME+'/lib/${macTuple}/marker','utf8')!=='intel')throw Error('wrong target inputs');
+      if(env.PATH.split(':')[0]!==env.CANGJIE_HOME+'/bin'||env.PATH.includes('${out}/bin'))throw Error('wrong tool PATH');
+      if(env.CANGJIE_STDX_PATH!=='${out}/stdx/${macTuple}/static/stdx')throw Error('wrong stdx inputs');
+      if(args[1]==='install'){
+        const bin=args[args.indexOf('--prefix')+1]+'/bin';fs.mkdirSync(bin,{recursive:true});
+        fs.writeFileSync(bin+'/'+args[args.indexOf('--tool')+1],'tool');
+      }
+    }`);
+  assert.equal(child.status,0,child.stderr);
+  assert.ok(calls.some(c=>c.cmd==='git'&&c.args[0]==='apply'&&c.args[1].endsWith('/darwin-x64-tools.patch')));
+  const builds=calls.filter(c=>c.cmd===process.execPath&&c.args[1]==='build');
+  assert.deepEqual(builds.map(c=>c.args[c.args.indexOf('--tool')+1]),tools);
+  for(const c of builds)assert.equal(c.toolTarget,triple);
+  const ar=calls.find(c=>c.cmd.endsWith('/llvm-ar'));
+  assert.equal(ar.cmd,builds[0].home+'/third_party/llvm/bin/llvm-ar');
+  assert.equal(builds[1].args[builds[1].args.indexOf('--cjpm-sdk')+1],cjpm);
+  assert.deepEqual(builds[1].args.slice(-2),['--target',triple]);
+  assert.match(fs.readFileSync(builds[4].toolchain,'utf8'),/set\(CANGJIE_TRIPLE x86_64-apple-darwin\)/);
+  assert.equal(builds[5].args[builds[5].args.indexOf('--llvm')+1],out+'/third_party/llvm/lib/libLLVM.dylib');
+  assert.ok(!calls.some(c=>c.cmd==='arch'||c.cmd===node||c.cmd.startsWith(out+'/bin/')));
+  assert.equal(fs.readFileSync(out+'/tools/bin/node','utf8'),'intel node');
+  assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),
+    ['node',...tools].map(name=>['-archs',out+'/tools/bin/'+name]));
+  assert.ok(!fs.existsSync(builds[0].home));
+  assert.ok(!fs.existsSync(parent+'/lib/'+macTuple));
+});
+
 test('Intel packaging installs direct cjdb symlink without entry wrappers and verifies the requested platform',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',out=dir+'/dist';
   for (const rel of [
     'bin/cjc', 'third_party/llvm/bin/lldb', 'LICENSE', 'envsetup.sh',
     'stdx/darwin_x86_64_cjnative/static/stdx/stdx.chir.cjo',
     'stdx/darwin_x86_64_cjnative/dynamic/stdx/libstdx.chir.dylib',
-    'modules/darwin_x86_64_cjnative/std/std.core.cjo', 'tools/config/cangjie-repo.toml',
+    'modules/darwin_x86_64_cjnative/std/std.core.cjo', 'tools/config/cangjie-repo.toml', 'tools/bin/node',
     ...['cjpm', 'cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'].map(tool => 'tools/bin/' + tool),
   ]) put(sdk + '/' + rel, 'fixture');
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
     if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');
-    if(cmd==='zip')fs.writeFileSync(args[3],'stdx');`,{PATH:''},[],'x64');
+    if(cmd==='zip')fs.writeFileSync(args[3],'stdx');`,{PATH:''});
   assert.equal(child.status,0,child.stderr);
   assert.equal(calls.filter(c=>c.args.includes('-std=c++17')).length,0,'package-sdk must not compile entry wrappers');
   const verify=calls.find(c=>c.args[0]?.endsWith('test-sdk.mjs'));
+  assert.match(verify.cmd,/\/sdk\.relocation-\d+\/tools\/bin\/node$/);
+  const probe=calls.findIndex(c=>c.cmd==='arch');
+  assert.ok(probe>calls.findIndex(c=>c.args[0]==='-czf')&&probe<calls.indexOf(verify));
   assert.equal(verify.args[verify.args.indexOf('--platform')+1],'darwin-x64');
   assert.ok(verify.args.includes('--stdx-dir'),'relocated verification must consume the standalone stdx archive');
   assert.ok(calls.some(c=>c.cmd==='unzip'&&c.args.includes(out+'/cjcj-stdx-1.0.0-darwin-x64.zip')));
@@ -2234,7 +2347,7 @@ await installedLanguage(inputs,sdk,sdkPlatform(platform),work,cleanSdkEnvironmen
   });
 }
 
-test('Release builds the Intel host next to cross-std and switches Node only for tools and packaging',linux,()=>{
+test('Release builds and packages the Intel SDK on Apple Silicon with x64 Node for smoke only',linux,()=>{
   const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs['package-darwin-x64'];
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
@@ -2243,29 +2356,27 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
   assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
   const steps=releaseHosts().jobs['host-sdk-core'].steps;
-  const [arm,x64]=steps.filter(s=>s.uses===setupRunner);
+  const [arm,...setups]=steps.filter(s=>s.uses===setupRunner);
   assert.equal(arm.with.architecture,"${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
-  assert.deepEqual(x64.with,{architecture:'x64',rosetta:'true'});
+  assert.deepEqual(setups,[]);
   const intelSteps=steps.filter(s=>s.if==="inputs.platform == 'darwin-x64'");
   const cross=steps.find(s=>s.name==='Cross-build stage 3 and stdx with the ARM64 compiler');
   const tools=intelSteps.find(s=>s.run?.includes('build-extras.mjs --only tools'));
+  const gate=intelSteps.find(s=>s.run?.includes('stage3-smoke'));
   const archive=intelSteps.find(s=>s.with?.name==='host-sdk-darwin-x64');
   assert.match(cross.run,/--stage stage3 --platform darwin-x64[\s\S]*--only stdx --platform darwin-x64/);
-  assert.match(tools.run,/--only tools --platform darwin-x64/);
-  assert.ok(steps.indexOf(cross)<steps.indexOf(x64));
-  assert.ok(steps.indexOf(x64)<steps.indexOf(tools)&&steps.indexOf(tools)<steps.indexOf(archive));
+  assert.match(tools.run,/^node build\/build-extras\.mjs --only tools --platform darwin-x64 .*--host-sdk \.\.\/stage2 .*--target-node /);
+  assert.match(gate.run,/darwin-x64-node --out.*\nnode build\/setup\.mjs rosetta --platform darwin-x64\n"\$RUNNER_TEMP\/darwin-x64-node\/node" .*stage3-smoke/);
+  assert.ok(steps.indexOf(cross)<steps.indexOf(gate));
+  assert.ok(steps.indexOf(gate)<steps.indexOf(tools)&&steps.indexOf(tools)<steps.indexOf(archive));
   assert.deepEqual(pkg.needs,['plan','host-sdk-darwin-x64']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
-  // Package selects x64 Node (after Rosetta) only for darwin-x64, before --verify-relocated.
   const runner=pkg.steps.findIndex(s=>s.uses===setupRunner);
   assert.ok(runner>=0 && runner<pkg.steps.findIndex(s=>s.run?.includes('--verify-relocated')));
-  assert.equal(pkg.steps[runner].with.rosetta,"${{ matrix.host == 'darwin-x64' }}");
-  assert.equal(pkg.steps[runner].with.architecture,"${{ matrix.host == 'darwin-x64' && 'x64' || '' }}");
+  assert.equal(pkg.steps[runner].with,undefined);
   const action=parseYaml('.github/actions/setup-runner/action.yml').runs.steps;
-  const rosetta=action.findIndex(s=>s.run==='node build/setup.mjs rosetta --platform darwin-x64');
   const node=action.findIndex(s=>s.uses?.startsWith('actions/setup-node@'));
-  assert.ok(rosetta>=0 && node>rosetta);
-  assert.equal(action[rosetta].if,"inputs.rosetta == 'true'");
+  assert.ok(node>=0);
   assert.equal(action[node].with.architecture,'${{ inputs.architecture }}');
   assert.equal(action[node].with['node-version'],'${{ steps.pins.outputs.node }}');
 });

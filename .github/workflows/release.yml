@@ -278,7 +278,7 @@ jobs:
   # GitHub caps concurrent hosted macOS runners at five per account. This job, host-sdk-darwin-x64
   # and cross-std-darwin start together, and 2 + 2 + 1 stdlib/cross runners sat exactly at the
   # cap, where a stdlib shard was cancelled. The native darwin-arm64 stdlib builds in one shard
-  # (the Rosetta-hosted darwin-x64 one keeps two), so that phase asks for four macOS runners.
+  # (the cross-built darwin-x64 SDK keeps two), so that phase asks for four macOS runners.
   host-sdk-core-darwin:
     needs:
     - plan
@@ -655,9 +655,6 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-      with:
-        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
-        rosetta: ${{ matrix.host == 'darwin-x64' }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -731,9 +728,6 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-      with:
-        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
-        rosetta: ${{ matrix.host == 'darwin-x64' }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -796,9 +790,6 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-      with:
-        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
-        rosetta: ${{ matrix.host == 'darwin-x64' }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'

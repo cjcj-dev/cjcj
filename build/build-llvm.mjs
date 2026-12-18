@@ -50,6 +50,7 @@ const shard = options['llvm-shard'] === undefined ? null : parseLlvmShardSpec(op
 const platform = sdkPlatform(options.platform);
 const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
+const darwinCross = darwinX64OnArm(platform);
 // A Windows LLVM shard never needs the source-built CPython. The compiler's
 // third_party/CMakeLists.txt hands LLVM_BUILD_ARG (the Python3_* arguments) to the cjnative
 // child only for NOT WIN32, so the LLVM objects a shard compiles see no CPython path. The
@@ -93,6 +94,7 @@ const llvmBuild = build + '/third_party/cjnative-prefix/src/cjnative-build';
 const sha = runCapture('git', ['-C', llvm, 'rev-parse', 'HEAD']).trim();
 const pins = loadPins().toolchains;
 const python = work + '/python';
+const hostPython = darwinCross ? work + '/host-python' : python;
 const xml = work + '/xml2';
 const jobsCount = options.jobs || jobs;
 await stageThirdPartyInputs();
@@ -140,15 +142,15 @@ const cc = hostCompiler('clang');
 const cxx = hostCompiler('clang++');
 const pyExe = shardWithoutCpython
   ? await resolveHostPython()
-  : python + (win ? '/python.exe' : '/bin/python3');
+  : hostPython + (win ? '/python.exe' : '/bin/python3');
 const libeditDirectory = systemLibeditDirectory();
 const env = {
   ...nativeBuildEnvironment(platform),
-  TARGET_PYTHON_PATH: python,
+  TARGET_PYTHON_PATH: hostPython,
   CMAKE_BUILD_PARALLEL_LEVEL: jobsCount,
 };
-env.PATH = [bin, python + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
-if (!win) env[platform.loader] = [python + '/lib', libeditDirectory].join(':');
+env.PATH = [bin, hostPython + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
+if (!win) env[platform.loader] = [hostPython + '/lib', libeditDirectory].join(':');
 // EXT_SUFFIX only reaches LLDB's configure, which a shard never runs (see shardWithoutCpython).
 const conf = shardWithoutCpython
   ? ''
@@ -173,7 +175,6 @@ const launch = [
 const ar = win
   ? ['-DCMAKE_AR=' + bin + '/llvm-ar.exe', '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib.exe']
   : [];
-const intelMac = darwinX64OnArm(platform);
 buildAndInstallLlvm();
 if (shard) {
   console.log(`LLVM-SHARD ${shard.index}/${shard.count} done; the assemble job installs and verifies`);
@@ -186,6 +187,7 @@ const shimDirectory = native + '/runtime_shim';
 const object = shimDirectory + '/cjselfhost_llvmshim.o';
 buildLlvmShim();
 const tool = (name) => llvmBuild + '/bin/' + name + platform.exe;
+const nm = (...args) => runCapture(darwinCross ? 'llvm-nm' : tool('llvm-nm'), args, { env });
 const library = native + '/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
 verifyNativeBinaries();
 verifyShimExports();
@@ -296,7 +298,42 @@ async function stageThirdPartyInputs() {
       !!pyPin.prefix,
       ['bin', 'lib', 'include', 'share'].map((dir) => (pyPin.prefix || '.') + '/' + dir),
     );
+    if (darwinCross) {
+      const hostPin = pins.python['darwin-arm64'];
+      await unpack(hostPin, hostPython, true, [
+        ...['bin', 'lib', 'include', 'share'].map((dir) => hostPin.prefix + '/' + dir),
+      ]);
+    }
   }
+}
+
+function buildDarwinTablegens() {
+  const nativeBuild = work + '/host-tablegen';
+  run('cmake', [
+    '-G', 'Ninja', '-S', llvm + '/llvm', '-B', nativeBuild,
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    '-DCMAKE_C_COMPILER=' + cc,
+    '-DCMAKE_CXX_COMPILER=' + cxx,
+    '-DLLVM_ENABLE_PROJECTS=' + (shard ? 'clang' : 'clang;lldb'),
+    '-DLLVM_TARGETS_TO_BUILD=AArch64;X86',
+    '-DLLVM_INCLUDE_TESTS=OFF',
+    '-DCLANG_INCLUDE_TESTS=OFF',
+    '-DLLDB_INCLUDE_TESTS=OFF',
+    '-DLLDB_ENABLE_PYTHON=OFF',
+    '-DLLDB_ENABLE_LIBEDIT=OFF',
+    '-DLLDB_ENABLE_CURSES=OFF',
+    '-DLLDB_ENABLE_LZMA=OFF',
+    '-DLLDB_ENABLE_LIBXML2=OFF',
+    '-DCANGJIE_ROOT=' + compiler,
+    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
+    ...launch,
+  ], { env });
+  run('cmake', [
+    '--build', nativeBuild, '--target', 'llvm-tblgen', 'clang-tblgen', ...(shard ? [] : ['lldb-tblgen']),
+    '-j', jobsCount,
+  ], { env });
+  return nativeBuild + '/bin';
 }
 
 // Configure, build and install the cjnative LLVM toolchain (clang, lld, lldb and tools).
@@ -304,31 +341,34 @@ function buildAndInstallLlvm() {
   const triple = 'x86_64-apple-darwin';
   let toolchain =
     compiler + '/cmake/' + (win ? 'mingw_x86_64' : platform.platform) + '_toolchain.cmake';
-  const targetArgs = intelMac
+  const targetArgs = darwinCross
     ? [
         '-DCMAKE_OSX_ARCHITECTURES=x86_64',
+        '-DCMAKE_APPLE_SILICON_PROCESSOR=x86_64',
         '-DLLVM_HOST_TRIPLE=' + triple,
         '-DLLVM_DEFAULT_TARGET_TRIPLE=' + triple,
         '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
       ]
     : [];
-  if (intelMac) {
-    // flatc configures without the parent toolchain. Give nested CMake processes
-    // the same target architecture even when they initialize their own caches.
-    env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
-    env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
-    // Xml2 configures separately with this same file. Rosetta can run the generated tools.
+  if (darwinCross) {
+    // Keep the target architecture in the target toolchain. The compiler CMake
+    // tree will build a second, host-native flatc for its schema generators.
     const wrapper = work + '/darwin_x86_64_cross_toolchain.cmake';
     fs.writeFileSync(
       wrapper,
       'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\ninclude("' +
         toolchain +
-        '")\nset(CMAKE_CROSSCOMPILING OFF)\n',
+        '")\n',
     );
     toolchain = wrapper;
   }
+  const hostTablegen = darwinCross ? buildDarwinTablegens() : null;
   const child = [
     ...targetArgs,
+    ...(hostTablegen ? [
+      '-DLLVM_TABLEGEN=' + hostTablegen + '/llvm-tblgen',
+      '-DCLANG_TABLEGEN=' + hostTablegen + '/clang-tblgen',
+    ] : []),
     ...launch,
     '-DLLVM_PARALLEL_LINK_JOBS=1',
     '-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly',
@@ -358,7 +398,8 @@ function buildAndInstallLlvm() {
     '-DLLDB_PYTHON_HOME=../../python',
     '-DLLDB_PYTHON_EXT_SUFFIX=' + conf,
     '-DClang_DIR=' + llvmBuild + '/lib/cmake/clang',
-    '-DLLVM_TABLEGEN=' + llvmBuild + '/bin/llvm-tblgen' + platform.exe,
+    '-DLLVM_TABLEGEN=' + (hostTablegen || llvmBuild + '/bin') + '/llvm-tblgen' + platform.exe,
+    ...(hostTablegen ? ['-DLLDB_TABLEGEN_EXE=' + hostTablegen + '/lldb-tblgen'] : []),
     '-DLIBXML2_INCLUDE_DIR=' + build + '/third_party/xml2/include/libxml2',
     '-DLIBXML2_LIBRARY=' +
       build +
@@ -382,6 +423,7 @@ function buildAndInstallLlvm() {
     '-DCANGJIE_BUILD_STD_SUPPORT=ON',
     '-DCANGJIE_BUILD_CJDB=ON',
     '-DCANGJIE_BUILD_TESTS=OFF',
+    ...(darwinCross ? ['-DCANGJIE_SKIP_BUILD_CLANG_RT=OFF'] : []),
     '-DCJCJ_NATIVE_NODE=' + process.execPath,
     '-DCJ_LLVM_COMMIT=' + sha,
     '-DCANGJIE_CJNATIVE_SOURCE_DIR=' + llvm,
@@ -646,7 +688,7 @@ function buildLlvmShim() {
     launcher || cxx,
     [
       ...(launcher ? [cxx] : []),
-      ...(intelMac ? ['-arch', 'x86_64'] : []),
+      ...(darwinCross ? ['-arch', 'x86_64'] : []),
       '-std=c++17',
       '-O2',
       ...(!win ? ['-fPIC'] : []),
@@ -671,7 +713,7 @@ function buildLlvmShim() {
 // Check architectures, exported symbols and the mimalloc linkage of the installed binaries.
 function verifyNativeBinaries() {
   // The SDK ships flatc for downstream schema generation, including StdxChirFormat.
-  if (intelMac)
+  if (darwinCross)
     for (const file of [
       out + '/third_party/flatbuffers/bin/flatc',
       library,
@@ -680,7 +722,7 @@ function verifyNativeBinaries() {
       native + '/lib/libxml2.dylib',
       object,
     ])
-      checkDarwinX64(file);
+      checkDarwinX64(file, { thin: true });
   // Xcode's dyld_info reads both Mach-O export trie load commands and excludes private externals.
   // Its export rows start with an offset or [re-export], followed by the exported name.
   const dynamicSymbolArgs = ['--dynamic', '--defined-only', '--extern-only'];
@@ -725,10 +767,7 @@ function verifyNativeBinaries() {
       for (const file of tools)
         if (
           !hasMimalloc(
-            runCapture(
-              tool('llvm-nm'),
-              mac ? ['--defined-only', file] : [...dynamicSymbolArgs, file],
-            ),
+            nm(...(mac ? ['--defined-only', file] : [...dynamicSymbolArgs, file])),
           )
         )
           throw Error('mimalloc is not linked into ' + file);
@@ -737,7 +776,7 @@ function verifyNativeBinaries() {
 
 // Every symbol the shim declares must be defined by the compiled shim object.
 function verifyShimExports() {
-  const exports = runCapture(tool('llvm-nm'), ['--defined-only', '--extern-only', object]);
+  const exports = nm('--defined-only', '--extern-only', object);
   const defined = new Set(
     exports
       .trim()

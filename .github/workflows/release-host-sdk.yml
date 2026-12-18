@@ -306,7 +306,7 @@ jobs:
         inc=()
         [[ "${INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../final-std ../host-sdk.target ../arm-host
+        rm -rf ../final-std ../host-sdk.target
         node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
     - name: Self-check the stage 3 compiler
       if: inputs.platform != 'darwin-x64'
@@ -337,18 +337,18 @@ jobs:
         path: host-sdk-core.tar
         if-no-files-found: error
         compression-level: 0
-    - uses: ./.github/actions/setup-runner
-      if: inputs.platform == 'darwin-x64'
-      with:
-        architecture: x64
-        rosetta: 'true'
     - name: Self-check the Intel stage 3 compiler under Rosetta
       if: inputs.platform == 'darwin-x64'
-      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
-    - name: Build x64 tools under Rosetta and archive the host SDK
+      run: |
+        node build/setup.mjs darwin-x64-node --out "$RUNNER_TEMP/darwin-x64-node"
+        node build/setup.mjs rosetta --platform darwin-x64
+        "$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
+    - name: Cross-build Intel SDK tools on ARM64
+      if: inputs.platform == 'darwin-x64'
+      run: node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --cjpm-sdk ../arm-host --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-x64-node/node"
+    - name: Archive the Intel host SDK
       if: inputs.platform == 'darwin-x64'
       run: |
-        node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../base/host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind
         mkdir -p ../host-sdk/.host
         cp ../base/llvm.ref ../base/runtime.ref ../host-sdk/.host/
         node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk

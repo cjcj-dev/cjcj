@@ -16,8 +16,9 @@ import {
 } from './common.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
-import { RELEASE_TARGETS, crossTuples, sdkPlatform } from './lib/platforms.mjs';
+import { RELEASE_TARGETS, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
+import { ensureRosetta } from './setup.mjs';
 import {
   alignHleLayout,
   assertCiRunAttestsCommit,
@@ -197,8 +198,14 @@ async function pack() {
         // share/cjcj/cjo is a build handoff, not SDK content: compile the
         // compiler packages against the (hidden) host SDK's copy instead.
         const compilerCjo = path.join(hidden, 'share/cjcj/cjo');
+        let testNode = process.execPath;
+        if (darwinX64OnArm(platform)) {
+          ensureRosetta(platform);
+          // The host artifact carries the test driver, which release archives omit.
+          testNode = path.join(hidden, 'tools/bin/node');
+        }
         run(
-          process.execPath,
+          testNode,
           relocatedTestArgs({
             repo,
             platform: platform.key,

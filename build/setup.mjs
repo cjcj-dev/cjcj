@@ -12,11 +12,14 @@ import {
   extractArchive,
   loadPins,
   main,
+  overlayDarwinStdTuple,
   parseCliArgs,
   run,
   runCapture,
   tar,
+  withDarwinWorkSdk,
 } from './common.mjs';
+import { HOST_TRIPLES } from './compiler/link-options.mjs';
 import { jobs } from './lib/budget.mjs';
 import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
@@ -27,7 +30,7 @@ const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 export function cjbindCacheRef(platform, pins = { toolchains, hostSdk }) {
   const { cjbind } = pins.toolchains;
   if (platform === 'darwin-x64')
-    return `${cjbind['darwin-x64-source'].sha}-${pins.hostSdk.platforms[platform].sha256}`;
+    return `${cjbind['darwin-x64-source'].sha}-${pins.hostSdk.platforms[platform].sha256}-${pins.hostSdk.platforms['darwin-arm64'].sha256}`;
   return cjbind[platform].sha256;
 }
 
@@ -62,7 +65,7 @@ export function installRosetta({
   }
 }
 
-function rosetta(platform) {
+export function ensureRosetta(platform) {
   if (process.platform !== 'darwin' || !darwinX64OnArm(platform)) return;
   const probe = () => run('arch', ['-x86_64', '/usr/bin/true']);
   try {
@@ -161,7 +164,6 @@ async function deps(platform, mode) {
       ...packages,
     ]);
   } else if (platform.os === 'darwin') {
-    rosetta(platform);
     const pkgs = darwinDepsForMode(mode, platform.arch);
     const pyDeps = runCapture('brew', ['deps', '--formula', '--union', ...pkgs])
       .split(/\s+/)
@@ -333,7 +335,7 @@ async function setup(options) {
     run('sudo', ['swapon', file]);
     return;
   }
-  if (sub === 'rosetta') return rosetta(platform);
+  if (sub === 'rosetta') return ensureRosetta(platform);
   if (sub === 'deps') return deps(platform, options.mode || 'full');
   if (sub === 'cjbind-ref') return console.log(cjbindCacheRef(platform.key));
   if (sub === 'verify-native-base') {
@@ -419,37 +421,47 @@ async function setup(options) {
     appendGithubPath(path.join(out, 'bin'));
   } else if (sub === 'cross-sdk') await crossSdk(options.kind, out);
   else if (sub === 'static-libs') await staticLibs(out);
-  else if (sub === 'cjbind') {
+  else if (sub === 'darwin-x64-node') {
+    const stem = 'node-v' + toolchains.node + '-darwin-x64';
+    const archive = stem + '.tar.gz';
+    const url = 'https://nodejs.org/dist/v' + toolchains.node + '/';
+    const sha256 = toolchains.nodeDarwinX64Sha256;
+    if (!/^[a-f0-9]{64}$/.test(sha256 || '')) throw Error('missing checksum for ' + archive);
+    const file = path.join(out + '.downloads', archive);
+    await downloadFile(url + archive, file, { sha256 });
+    extractArchive(file, out, ['--strip-components=2', stem + '/bin/node']);
+    checkDarwinX64(path.join(out, 'node'), { thin: true });
+  } else if (sub === 'cjbind') {
     const file = path.join(out, 'cjbind' + platform.exe);
     if (platform.key === 'darwin-x64') {
       const pin = toolchains.cjbind['darwin-x64-source'];
       const src = out + '.src';
       gitFetchCommit(pin.url, pin.sha, src);
-      const opts = {
-        cwd: src,
-        env: cleanSdkEnvironment(path.resolve(options['host-sdk']), platform.key),
-      };
-      const uv = [
-        'run',
-        '--python',
-        darwinX64OnArm(platform) ? 'cpython-3.13-macos-x86_64' : '3.13',
-      ];
-      if (darwinX64OnArm(platform))
-        run(
-          'uv',
-          [
-            ...uv,
-            'python',
-            '-I',
-            '-c',
-            'import platform; assert platform.machine() == "x86_64", platform.machine()',
-          ],
-          opts,
-        );
-      run('uv', [...uv, './scripts/download.py'], opts);
-      run('uv', [...uv, './scripts/cjpm.py', 'build', '--cfg_verbose', '-V'], opts);
-      copyTree(src + '/target/release/bin/main', file);
-      if (darwinX64OnArm(platform)) checkDarwinX64(file, { thin: true });
+      const sdk = path.resolve(options['host-sdk']);
+      const cross = darwinX64OnArm(platform);
+      const triple = HOST_TRIPLES[platform.platform];
+      function buildCjbind(buildSdk) {
+        const opts = {
+          cwd: src,
+          env: cleanSdkEnvironment(buildSdk, cross ? 'darwin-arm64' : platform.key),
+        };
+        const uv = ['run', '--python', '3.13'];
+        run('uv', [...uv, './scripts/download.py'], opts);
+        run('uv', [
+          ...uv, './scripts/cjpm.py', 'build', '--cfg_verbose', '-V',
+          ...(cross ? ['--target', triple] : []),
+        ], opts);
+        const release = path.join(src, 'target', ...(cross ? [triple] : []), 'release/bin/main');
+        copyTree(release, file);
+        checkDarwinX64(file, { thin: true });
+      }
+      if (cross) {
+        if (!options['build-sdk']) throw Error('darwin-x64 cjbind on Apple Silicon requires --build-sdk');
+        await withDarwinWorkSdk(path.resolve(options['build-sdk']), out + '.arm64-', (buildSdk) => {
+          overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
+          buildCjbind(buildSdk);
+        });
+      } else buildCjbind(sdk);
     } else {
       const pin = toolchains.cjbind[platform.key];
       await downloadFile(pin.url, file, pin);

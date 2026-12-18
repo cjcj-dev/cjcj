@@ -131,7 +131,7 @@ test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(ALL_PLATFORMS, ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']);
   assert.equal(planPrepare({}).linux_runner, 'ubuntu-22.04');
   assert.equal(planPrepare({}).arm64_runner, 'ubuntu-22.04-arm');
-  // darwin-x64 has its own Rosetta job; the other four are native hosts.
+  // darwin-x64 has its own cross-build job; the other four are native hosts.
   assert.deepEqual(NATIVE_HOSTS.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64']);
   assert.deepEqual(CORE_HOSTS.find((h) => h.platform === 'windows-x64'), { platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64' });
   assert.equal(NATIVE_HOSTS.find((h) => h.platform === 'windows-x64').runner, 'windows-2025');
@@ -1084,7 +1084,7 @@ test('composite actions declare shells and wire outputs to step outputs', () => 
     }
   }
   const setup = parsed['.github/actions/setup-runner/action.yml'];
-  assert.deepEqual(Object.keys(setup.inputs).sort(), ['architecture', 'rosetta', 'swap']);
+  assert.deepEqual(Object.keys(setup.inputs).sort(), ['architecture', 'swap']);
   assert.deepEqual(Object.keys(setup.outputs).sort(), ['node', 'sccache']);
 });
 
@@ -1618,12 +1618,16 @@ exit ${code}
   }
 });
 
-test('source-built Intel cjbind cache depends on both the source and host SDK pins', () => {
+test('source-built Intel cjbind cache depends on the source and both Darwin SDK pins', () => {
   const pins = loadPins();
   const intel = cjbindCacheRef('darwin-x64', pins);
   const arm = cjbindCacheRef('darwin-arm64', pins);
   assert.ok(intel.includes(pins.toolchains.cjbind['darwin-x64-source'].sha));
   assert.ok(intel.includes(pins.hostSdk.platforms['darwin-x64'].sha256));
+  assert.ok(intel.includes(pins.hostSdk.platforms['darwin-arm64'].sha256));
+  const changedArm = structuredClone(pins);
+  changedArm.hostSdk.platforms['darwin-arm64'].sha256 = '0'.repeat(64);
+  assert.notEqual(cjbindCacheRef('darwin-x64', changedArm), intel);
   pins.hostSdk.platforms['darwin-x64'].sha256 = '0'.repeat(64);
   assert.notEqual(cjbindCacheRef('darwin-x64', pins), intel);
   assert.equal(cjbindCacheRef('darwin-arm64', pins), arm);
@@ -1673,10 +1677,10 @@ test('Release guards every native base and SDK handoff', () => {
   for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
-  // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.
+  // darwin-x64 ships its native-base refs in .host like host-sdk-core.
   const darwin = host.jobs['host-sdk-core'];
-  const x64Setup = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner').at(-1);
-  assert.deepEqual(x64Setup.with, { architecture: 'x64', rosetta: 'true' });
+  const [setup] = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner');
+  assert.equal(setup.with.architecture, "${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
   const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
   assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
 });

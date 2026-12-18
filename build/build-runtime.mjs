@@ -14,6 +14,7 @@ import { jobs } from './lib/budget.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinX64, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { ensureRosetta } from './setup.mjs';
 
 const options = parseCliArgs();
 const platform = sdkPlatform(options.platform);
@@ -32,11 +33,10 @@ const env = {
   RUNTIME_VERSION: version,
   CANGJIE_BUILD_JOBS: options.jobs || jobs,
 };
-// The pinned runtime derives its native target from platform.machine().
-const intelMac = !cross && darwinX64OnArm(platform);
+const darwinCross = !cross && darwinX64OnArm(platform);
 const opts = { cwd, env };
-const python = intelMac ? '/usr/bin/python3' : await resolveHostPython(options.sdk, env);
-if (intelMac) {
+const python = await resolveHostPython(options.sdk, env);
+if (darwinCross) {
   env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
   env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
 }
@@ -105,7 +105,7 @@ function buildNativeRuntime() {
     if (platform.os === 'darwin')
       cmake +=
         'set(CMAKE_C_COMPILER /usr/bin/clang CACHE FILEPATH "" FORCE)\nset(CMAKE_CXX_COMPILER /usr/bin/clang++ CACHE FILEPATH "" FORCE)\n';
-    if (intelMac) cmake += 'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\n';
+    if (darwinCross) cmake += 'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\n';
     env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
     env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
     if (platform.os === 'linux') {
@@ -169,8 +169,18 @@ function buildNativeRuntime() {
         ],
         opts,
       );
-    } else if (intelMac) run('arch', ['-x86_64', python, '-I', 'build.py', ...args], opts);
-    else run(python, ['-I', 'build.py', ...args], opts);
+    } else {
+      // The pinned runtime has no explicit macOS target. Substitute the target
+      // machine in its build entry so it picks the x64 install tuple.
+      const entry = darwinCross && args[0] === 'build' ? [
+        '-c',
+        'import platform, runpy, sys\n' +
+          'platform.machine = lambda: "x86_64"\n' +
+          'sys.argv.pop(0)\n' +
+          'runpy.run_path(sys.argv[0], run_name="__main__")',
+      ] : [];
+      run(python, ['-I', ...entry, 'build.py', ...args], opts);
+    }
   }
   if (cross) buildPy(['clean']);
   buildPy(args);
@@ -194,7 +204,7 @@ function buildNativeRuntime() {
       const dest = out + '/lib/' + tuple + '/' + name;
       if (!fs.existsSync(dest)) throw Error('missing ' + name);
     }
-    if (intelMac)
+    if (darwinCross)
       checkDarwinX64(lib + '/libcangjie-runtime' + suffix, { thin: true });
     const probe = work + '/load' + platform.exe;
     fs.writeFileSync(
@@ -215,7 +225,7 @@ function buildNativeRuntime() {
     if (windows) probeLinkFlags.push('-static');
     else if (platform.os === 'linux') probeLinkFlags.push('-ldl');
     else {
-      if (intelMac) probeCompileFlags.push('-arch', 'x86_64');
+      if (darwinCross) probeCompileFlags.push('-arch', 'x86_64');
       probeCompileFlags.push('-isysroot', env.SDKROOT);
     }
     const cxx = windows ? path.join(env.CJCJ_NATIVE_LLVM_BIN, 'clang++.exe') : env.CXX || 'c++';
@@ -227,6 +237,7 @@ function buildNativeRuntime() {
       run(...compilerInvocation(cxx, [...probeCompileFlags, '-c', source, '-o', input], launcher));
     }
     run(cxx, [input, '-o', probe, ...probeCompileFlags, ...probeLinkFlags]);
+    if (darwinCross) ensureRosetta(platform);
     for (const [name, sym] of [['libcangjie-runtime', 'CJ_MCC_HandleReturnSafepoint']])
       run(probe, [lib + '/' + name + suffix, sym], {
         env: {

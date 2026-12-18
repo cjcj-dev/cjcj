@@ -156,7 +156,13 @@ jobs:
         key: *cjbind_cache_key
     - name: Install cjbind
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.cjbind.outputs.cache-hit != 'true'
-      run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
+      run: |
+        build_sdk=()
+        if [[ "$PLATFORM" == darwin-x64 && "$RUNNER_ARCH" == ARM64 ]]; then
+          node build/setup.mjs host-sdk --platform darwin-arm64 --out ../cjbind-host
+          build_sdk=(--build-sdk ../cjbind-host)
+        fi
+        node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache "${build_sdk[@]}"
     - name: Stage cjbind
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: cp -R cjbind-cache ../base/tools

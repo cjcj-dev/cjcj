@@ -55,7 +55,7 @@ test('stage3 probe runs only when the host can execute the produced compiler', (
   assert.equal(stage3ProbeSkipReason(PLATFORMS['windows-x64'], { platform: 'win32', arch: 'x64' }), null);
   assert.match(stage3ProbeSkipReason(PLATFORMS['windows-x64'], LINUX_X64), /cross-target windows-x64 on linux-x64/);
   assert.match(stage3ProbeSkipReason(PLATFORMS['darwin-x64'], { platform: 'darwin', arch: 'arm64' }), /cross-target darwin-x64/);
-  // darwin-x64 under Rosetta: release switches Node to x64 before the gate, so the probe runs.
+  // The Darwin gate starts an Intel Node process for the probe.
   assert.equal(stage3ProbeSkipReason(PLATFORMS['darwin-x64'], { platform: 'darwin', arch: 'x64' }), null);
 });
 
@@ -253,7 +253,8 @@ const STAGE3_BUILD = /\bnode build\/build-compiler\.mjs --stage stage3\b/;
 const CORE_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"';
 const PREPARE_GATE = CORE_GATE + ' --require-run';
 const WINDOWS_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform windows-x64 --require-run';
-const DARWIN_X64_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run';
+const DARWIN_ROSETTA = 'node build/setup.mjs rosetta --platform darwin-x64';
+const DARWIN_X64_GATE = '"$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run';
 const NATIVE_WINDOWS_SMOKE = 'node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64';
 
 /** Validate every stage3 self-check gate of one workflow; returns the sorted `job:kind` list. */
@@ -268,14 +269,13 @@ function stage3Gates(file, text) {
       if (!STAGE3_BUILD.test(runs(step))) continue;
       assert.match(runs(step), /--out \.\.\/host-sdk\b/, where);
       if (/--stage stage3 --platform darwin-x64\b/.test(runs(step))) {
-        // Cross-built on the arm64 runner: gate only after Node is switched to x64 under Rosetta,
-        // and before anything is archived for packaging.
-        const rosetta = find((s) => /setup-runner$/.test(s.uses ?? '') && s.with?.architecture === 'x64' && s.with?.rosetta === 'true', index + 1);
-        assert.ok(rosetta > index, `${where}: x64/Rosetta setup-runner after the darwin-x64 stage3 build`);
-        const gate = find((s) => s.run === DARWIN_X64_GATE);
-        assert.ok(gate > rosetta, `${where}: darwin-x64 stage3 gate must run after the Rosetta setup-runner`);
+        const gate = find((s) => runs(s).split('\n').includes(DARWIN_X64_GATE), index + 1);
+        assert.ok(gate > index, `${where}: missing darwin-x64 stage3 gate`);
+        const gateCommands = runs(steps[gate]).split('\n');
+        const rosetta = gateCommands.indexOf(DARWIN_ROSETTA);
+        assert.ok(rosetta >= 0 && rosetta < gateCommands.indexOf(DARWIN_X64_GATE),
+          `${where}: darwin-x64 stage3 gate must run after the Rosetta probe`);
         assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever Intel stage3 is built`);
-        assert.equal(steps[rosetta].if, step.if, where);
         const pack = find((s) => /setup\.mjs pack --archive host-sdk\.tar\b/.test(runs(s)));
         assert.ok(pack > gate, `${where}: darwin-x64 gate must precede archiving the host SDK`);
         assert.ok(find((s) => /build-extras\.mjs --only tools\b/.test(runs(s))) > gate, `${where}: gate precedes the x64 tools build`);
@@ -339,7 +339,7 @@ test('Prepare and Release gate all five host platforms on the stage3 bootstrap s
   }
   // host-sdk-extras-non-darwin: native Windows runner, --require-run.
   if (releaseGates.includes('host-sdk-extras-non-darwin:windows-x64')) covered.add('windows-x64');
-  // host-sdk-darwin-x64: x64 Node under Rosetta, --require-run.
+  // host-sdk-darwin-x64: --require-run in the Intel smoke test process.
   if (coreGates.includes('host-sdk-core:darwin-x64')) covered.add('darwin-x64');
   assert.deepEqual([...covered].sort(), ['darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64']);
   assert.ok(/^windows/.test(PLATFORMS['windows-x64'].runner), 'extras windows-x64 runs on a native Windows runner');
@@ -353,13 +353,12 @@ test('stage3 gate checker rejects missing, conditional and misplaced gates', () 
     assert.equal(source.split(from).length - 1, 1, `fixture anchor: ${from}`);
     return source.replace(from, () => to);
   };
-  const darwinGate = `    - name: Self-check the Intel stage 3 compiler under Rosetta\n      if: inputs.platform == 'darwin-x64'\n      run: ${DARWIN_X64_GATE}\n`;
+  const darwinCommands = `        ${DARWIN_ROSETTA}\n        ${DARWIN_X64_GATE}\n`;
   const windowsGate = `    - name: Self-check the native Windows stage 3 compiler\n      if: matrix.platform == 'windows-x64'\n      run: ${WINDOWS_GATE}\n`;
   const coreGate = `    - name: Self-check the stage 3 compiler\n      run: ${CORE_GATE}\n`;
-  const rosettaSetup = "    - uses: ./.github/actions/setup-runner\n      if: inputs.platform == 'darwin-x64'\n      with:\n        architecture: x64\n        rosetta: 'true'\n";
   const cases = [
-    ['release without the darwin-x64 gate', 'release-host-sdk', mutate(host, darwinGate, ''), /darwin-x64 stage3 gate must run after/],
-    ['darwin-x64 gate before Rosetta', 'release-host-sdk', mutate(mutate(host, darwinGate, ''), rosettaSetup, darwinGate + rosettaSetup), /must run after the Rosetta setup-runner/],
+    ['release without the darwin-x64 gate', 'release-host-sdk', mutate(host, darwinCommands, ''), /missing darwin-x64 stage3 gate/],
+    ['darwin-x64 gate before Rosetta', 'release-host-sdk', mutate(host, darwinCommands, `        ${DARWIN_X64_GATE}\n        ${DARWIN_ROSETTA}\n`), /must run after the Rosetta probe/],
     ['release without the Windows gate', 'release', mutate(release, windowsGate, ''), /native Windows stage3 gate is missing/],
     ['Windows gate after the macro smoke', 'release', mutate(mutate(release, windowsGate, ''), '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras', windowsGate + '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras'), /before the macro smoke/],
     ['conditional core gate', 'release-host-sdk', mutate(host, coreGate.replace('\n      run:', "\n      if: inputs.platform != 'darwin-x64'\n      run:"), coreGate.replace('\n      run:', "\n      if: inputs.skip_gate != true\n      run:")), /run the gate whenever stage3 is built/],

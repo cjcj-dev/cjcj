@@ -1,0 +1,63 @@
+diff --git a/packages/cjcompat/build/build.mjs b/packages/cjcompat/build/build.mjs
+index 91a02b9..ba9b1fd 100644
+--- a/packages/cjcompat/build/build.mjs
++++ b/packages/cjcompat/build/build.mjs
+@@ -26,8 +26,11 @@ if(command==='build'){
+  const revision=spawnSync('git',['rev-parse','HEAD'],{cwd:source,encoding:'utf8'});
+  if(revision.status!==0||revision.signal||revision.stdout.trim()!==frontendRef)throw Error('compiler source must be fixed '+frontendRef);
++ const darwinTarget = process.env.CJCJ_DARWIN_TOOL_TARGET;
++ const hostLlvmDir = darwinTarget ? path.join(sdk, 'third_party/llvm/lib') : path.dirname(llvm);
+  const env={...buildEnv(sdk),TMPDIR:process.env.TMPDIR??build,
+- ...loaderEnv([path.join(sdk,'runtime/lib',tuple),path.join(sdk,'tools/lib'),path.dirname(llvm)])};
++ ...loaderEnv([path.join(sdk,'runtime/lib',tuple),path.join(sdk,'tools/lib'),hostLlvmDir])};
+  delete env.LD_PRELOAD;delete env.LD_AUDIT;
+  const argv=[exe(path.join(sdk,'bin/cjc')),'-p',path.join(tool,'src'),'--import-path='+libs,'-j'+v.jobs,'--error-count-limit','all',v.type==='debug'?'-g':'-O2'];
++ if (darwinTarget) argv.push('--target=' + darwinTarget);
+  // Link the compiler's existing Cangjie libraries, including subpackages.
+  // Native support is exactly the compiler's preexisting LLVM/OS shim; there
+diff --git a/packages/cjcov/build/build.mjs b/packages/cjcov/build/build.mjs
+index baf184e..97c9a6d 100644
+--- a/packages/cjcov/build/build.mjs
++++ b/packages/cjcov/build/build.mjs
+@@ -27,4 +27,6 @@ try {
+   const cjc=path.join(sdk,'bin',process.platform==='win32'?'cjc.exe':'cjc');
+   const common=['-j'+jobs,'--trimpath='+build,'--import-path',path.join(build,'bin'),'--import-path',stdx,'--output-dir',out,...(o['build-type']==='debug'?['-g']:[]),...(target==='windows-x86_64'?['--target=x86_64-windows-gnu']:[])];
++  const darwinTarget = process.env.CJCJ_DARWIN_TOOL_TARGET;
++  if (darwinTarget) common.push('--target=' + darwinTarget);
+   for(const name of ['util','core'])run([cjc,...common,'--output-type=staticlib','-p',path.join(root,'src',name),'-o','libcjcov.'+name+'.a']);
+   const libs=['logger','log','encoding.json.stream','serialization.serialization','encoding.json'];
+diff --git a/packages/cjpm/build/build.mjs b/packages/cjpm/build/build.mjs
+index 87663ac..e2924b6 100644
+--- a/packages/cjpm/build/build.mjs
++++ b/packages/cjpm/build/build.mjs
+@@ -51,4 +51,6 @@ try {
+    const cjc=path.join(sdk,'bin',process.platform==='win32'?'cjc.exe':'cjc');
+    const common=['-j'+jobs,'--trimpath='+build,'--import-path',path.join(build,'bin')];
++   const darwinTarget = process.env.CJCJ_DARWIN_TOOL_TARGET;
++   if (darwinTarget) common.push('--target=' + darwinTarget);
+    common.push(o['build-type']==='debug'?'-g':'-O2');
+    if(target==='windows-x86_64')common.push('--target=x86_64-windows-gnu');
+diff --git a/packages/hle/build/build.mjs b/packages/hle/build/build.mjs
+index 7ca9cb9..b0790d0 100644
+--- a/packages/hle/build/build.mjs
++++ b/packages/hle/build/build.mjs
+@@ -33,7 +33,9 @@ try {
+   const cjc=path.join(sdk,'bin','cjc'+(process.platform==='win32'?'.exe':''));
+   const common=[cjc,'-j1','--trimpath='+source,...(type==='debug'?['-g']:[]),...(target!=='native'?['--target=x86_64-windows-gnu']:[]),'--import-path',build,'--import-path',path.join(build,'hle'),'--import-path',stdx];
++  const darwinTarget = process.env.CJCJ_DARWIN_TOOL_TARGET;
++  if (darwinTarget) common.push('--target=' + darwinTarget);
+   for(const pkg of ['dtsparser','tool','entry'])run([...common,'-O2','--strip-all','--no-sub-pkg','-p',path.join(source,'src',pkg),'--output-type=staticlib','--output-dir',path.join(build,'hle'),'-o','libhle.'+pkg+'.a']);
+   run([...common,...(windows?['--link-options=--no-insert-timestamp']:process.platform==='linux'?['--link-options=-z noexecstack -z relro -z now -s -rpath=$ORIGIN/../lib']:['--link-options=-rpath @executable_path/../lib']),'-L',path.join(build,'hle'),'-lhle.dtsparser','-lhle.tool','-lhle.entry','-L',stdx,...['logger','log','encoding.json.stream','serialization.serialization','encoding.json','encoding.url'].map(x=>'-lstdx.'+x),'-p',path.join(source,'src'),'-O2','--output-dir',path.join(build,'bin'),'-o','main'+suffix]);
+-  fs.writeFileSync(path.join(build,'product.json'),JSON.stringify({target,suffix,sdk,stdx,executable:path.join(build,'bin','main'+suffix)},null,2));
++  fs.writeFileSync(path.join(build,'product.json'),JSON.stringify({target: darwinTarget ?? target,suffix,sdk,stdx,executable:path.join(build,'bin','main'+suffix)},null,2));
+  } else if(verb==='install') {
+   const product=JSON.parse(fs.readFileSync(path.join(build,'product.json'),'utf8'));
+@@ -47,5 +49,7 @@ try {
+     selected[key]=path.resolve(path.dirname(inputFile),input[key].path);
+    }
+-   const platform=product.suffix?'windows_x86_64':(process.platform==='darwin'?'darwin_':'linux_')+(process.arch==='arm64'?'aarch64':'x86_64');
++   const platform = product.target === 'x86_64-apple-darwin'
++     ? 'darwin_x86_64'
++     : product.suffix?'windows_x86_64':(process.platform==='darwin'?'darwin_':'linux_')+(process.arch==='arm64'?'aarch64':'x86_64');
+    if(input.platform!==platform)throw Error('HLE_DEPENDENCIES_PLATFORM');
+    const parser=path.join(source,'src/dtsparser'),deps=JSON.parse(fs.readFileSync(path.join(parser,'package.json'),'utf8')).dependencies;
