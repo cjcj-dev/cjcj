@@ -20,7 +20,7 @@ import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
-export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz']);
+export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz', 'release-sdk.tar.gz']);
 export const VERIFY_POLICIES = Object.freeze(['required', 'if-present', 'none']);
 /**
  * mode=fast bootstraps from a prior Release's host-sdk.tar (resume seed). Its `.host/*.ref`
@@ -33,6 +33,13 @@ export const FAST_SEED_ARCHIVE = 'host-sdk.tar';
  * Its native base refs are already verified via `unpack-base --verify` in the consuming job.
  */
 export const CI_SDK_ARCHIVE = 'ci-sdk.tar.gz';
+/**
+ * Published cjcj release SDK (bootstrap=seed with seed_version, see ./release-seed.mjs), already
+ * sha256-verified against the release's checksum files. It is a packaged SDK (top-level
+ * `cangjie/`, no `.host/`), and its llvm/runtime legitimately belong to the older release, so it
+ * is never ref-verified or base-matched; `native-seed` overlays the current native inputs.
+ */
+export const RELEASE_SEED_ARCHIVE = 'release-sdk.tar.gz';
 
 const lstat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -119,7 +126,8 @@ export function unpackSdk({
   const archive = archives.find((name) => isFile(name));
   if (!archive) throw Error(`none of the SDK archives are present: ${archives.join(', ')}`);
   const isCiSdk = path.basename(archive) === CI_SDK_ARCHIVE;
-  extractArchive(archive, dir, isCiSdk ? ['--strip-components=1'] : []);
+  const isReleaseSeed = path.basename(archive) === RELEASE_SEED_ARCHIVE;
+  extractArchive(archive, dir, isCiSdk || isReleaseSeed ? ['--strip-components=1'] : []);
   if (!keepArchive) fs.rmSync(archive, { force: true });
   const refDir = sdkRefDir(dir);
   for (const [name, expected] of [['compiler.ref', compilerSha], ['version', version]]) {
@@ -132,6 +140,7 @@ export function unpackSdk({
   // Only a fast-mode seed host-sdk.tar skips ref checks; stage2/host-sdk-core stay strict.
   const seeded = fastSeed && path.basename(archive) === FAST_SEED_ARCHIVE;
   if (seeded) return { archive, refDir: '', refs: '', seeded };
+  if (isReleaseSeed) return { archive, refDir: '', refs: '', seeded: true };
   if (isCiSdk && !refDir) return { archive, refDir: '', refs: '', seeded: false };
   if (!refDir && verify === 'required') throw Error(`${archive} carries no llvm.ref/runtime.ref (checked ${dir} and ${dir}/.host)`);
   if (refDir && verify !== 'none') verifyNativeBaseRefs({ baseDir: refDir, ...(pins ? { pins } : {}) });

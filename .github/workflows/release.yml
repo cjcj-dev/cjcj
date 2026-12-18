@@ -27,7 +27,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (incremental reuses a green push CI SDK when available, seed uses a successful master Release, full starts from the official SDK)'
+        description: 'Compiler bootstrap (seed starts from the previous published cjcj release SDK, else a successful master Release; incremental reuses a green push CI SDK; full starts from the official SDK)'
         type: choice
         required: true
         default: seed
@@ -70,7 +70,7 @@ defaults:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       publish_allowed: ${{ steps.plan.outputs.publish_allowed }}
@@ -85,6 +85,7 @@ jobs:
       prepare_ci_sdks: ${{ steps.plan.outputs.prepare_ci_sdks }}
       prepare_host_cores: ${{ steps.plan.outputs.prepare_host_cores }}
       seed_run_id: ${{ steps.plan.outputs.seed_run_id }}
+      seed_version: ${{ steps.plan.outputs.seed_version }}
       stage2_run_id: ${{ steps.plan.outputs.stage2_run_id }}
       core_run_id: ${{ steps.plan.outputs.core_run_id }}
       host_run_id: ${{ steps.plan.outputs.host_run_id }}
@@ -133,11 +134,51 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         INPUT_BOOTSTRAP: ${{ inputs.bootstrap }}
         INPUT_SEED_RUN_ID: ${{ inputs.seed_run_id }}
+        # Optional repository variable pinning the release seed (default: DEFAULT_SEED_RELEASE in build/ci/config.mjs).
+        INPUT_SEED_VERSION: ${{ vars.CJCJ_SEED_VERSION }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_RESUME: ${{ inputs.resume }}
         INPUT_VERSION: ${{ inputs.version }}
+    # bootstrap=seed from a published release: fetch each seed host SDK from GitHub Releases,
+    # verify it against the release checksum files, and hand it to host-sdk-core as seed-sdk-*.
+    - name: Fetch and verify the published seed SDKs
+      if: steps.plan.outputs.seed_version != ''
+      env:
+        SEED_VERSION: ${{ steps.plan.outputs.seed_version }}
+        SEED_PLATFORMS: ${{ steps.plan.outputs.seed_release_platforms }}
+      run: node build/ci.mjs fetch-release-seed --version "$SEED_VERSION" --platforms "$SEED_PLATFORMS" --out "$RUNNER_TEMP/seed-sdk"
+    - name: Upload the linux-x64 release seed SDK
+      if: steps.plan.outputs.seed_version != '' && contains(fromJSON(steps.plan.outputs.seed_release_platforms), 'linux-x64')
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        overwrite: true
+        name: seed-sdk-linux-x64
+        path: ${{ runner.temp }}/seed-sdk/linux-x64/release-sdk.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
+    - name: Upload the linux-aarch64 release seed SDK
+      if: steps.plan.outputs.seed_version != '' && contains(fromJSON(steps.plan.outputs.seed_release_platforms), 'linux-aarch64')
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        overwrite: true
+        name: seed-sdk-linux-aarch64
+        path: ${{ runner.temp }}/seed-sdk/linux-aarch64/release-sdk.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
+    - name: Upload the darwin-arm64 release seed SDK
+      if: steps.plan.outputs.seed_version != '' && contains(fromJSON(steps.plan.outputs.seed_release_platforms), 'darwin-arm64')
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        overwrite: true
+        name: seed-sdk-darwin-arm64
+        path: ${{ runner.temp }}/seed-sdk/darwin-arm64/release-sdk.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
 
   stage2-linux:
     needs: plan

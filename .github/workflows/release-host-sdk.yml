@@ -65,7 +65,7 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ inputs.sdk_run_id }}
     - name: Unpack the compiler SDK for the cache identity
-      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar,ci-sdk.tar.gz --dir ../stage2 --verify if-present
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify if-present
     - name: Hash the compiler SDK tree
       id: compiler_tree
       run: |
@@ -131,10 +131,10 @@ jobs:
     - &unpack_sdk
       name: Unpack stage 2 or the seed SDK
       run: |-
-        archives=stage2.tar,host-sdk.tar,ci-sdk.tar.gz
+        archives=stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz
         metadata=()
         if [[ "$PLATFORM" == darwin-x64 ]]; then
-          archives=stage2.tar,host-sdk-core.tar,host-sdk.tar
+          archives=stage2.tar,host-sdk-core.tar,host-sdk.tar,release-sdk.tar.gz
           metadata=(--match-base ../base)
         fi
         node build/ci.mjs unpack-sdk --archives "$archives" --dir ../stage2 --verify required --fast-seed "$INCREMENTAL" "${metadata[@]}"

@@ -8,10 +8,11 @@
  * ci.yml run for the exact commit being released.
  */
 import fs from 'node:fs';
-import { formatOutputs, main, parseCliArgs } from './common.mjs';
+import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
 import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
+import { SEED_SDK_ARTIFACT_PREFIX, compareVersions, defaultSeedVersion, parseSeedVersion, seedReleaseAvailable, seedReleaseTag } from './ci/release-seed.mjs';
 import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
@@ -100,7 +101,14 @@ export function computeReleasePlan(rawInputs = {}) {
 
   const seeded = !fast && !resumed && bootstrap === 'seed';
   const bootstrapMode = fast ? 'fast' : incrementalBootstrap ? 'incremental' : seeded ? 'seed' : 'full';
-  const seedRunId = seeded ? requestedSeed || 'auto' : resume.seed || '';
+  // A published release seed (seed_version) replaces the run-seed lookup; an explicit
+  // seed_run_id always wins, and non-seed bootstraps ignore it.
+  const seedVersion = parseSeedVersion(rawInputs.seedVersion);
+  const releaseSeeded = seeded && !requestedSeed && Boolean(seedVersion);
+  if (releaseSeeded && rawInputs.version && compareVersions(seedVersion, parseSeedVersion(rawInputs.version)) >= 0)
+    throw Error(`seed_version ${seedVersion} must be older than version ${rawInputs.version}`);
+  const seedRunId = seeded ? (releaseSeeded ? '' : requestedSeed || 'auto') : resume.seed || '';
+  const seedArtifactPrefix = releaseSeeded ? SEED_SDK_ARTIFACT_PREFIX : 'host-sdk-';
   const incrementalCiRunId = incrementalBootstrap ? requestedCiRun : '';
   const reuse = { stage2: resume.stage2, core: resume.core, host: resume.host, cross: resume.cross };
   for (const key of Object.keys(reuse)) if (!reuse[key]) delete reuse[key];
@@ -143,7 +151,7 @@ export function computeReleasePlan(rawInputs = {}) {
       darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
       darwinX64Stage2RunId = reuse.stage2;
     } else if (seeded) {
-      darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
+      darwinX64Stage2Artifact = `${seedArtifactPrefix}darwin-arm64`;
       darwinX64Stage2RunId = seedRunId;
     } else if (reuse.core) {
       darwinX64Stage2Artifact = 'host-sdk-core-darwin-arm64';
@@ -263,6 +271,11 @@ export function computeReleasePlan(rawInputs = {}) {
     if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
   }
   if (runDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
+  // Release seeds are fetched + checksum-verified by the plan job and re-uploaded in this run.
+  const seedReleasePlatforms = releaseSeeded
+    ? [...new Set([...coreHosts.map((host) => host.seed_platform), ...(runDarwinX64 ? ['darwin-arm64'] : [])])].sort()
+    : [];
+  for (const platform of seedReleasePlatforms) producedThisRun.add(`${SEED_SDK_ARTIFACT_PREFIX}${platform}`);
   for (const target of crossBuiltSet) producedThisRun.add(`cross-std-${target}`);
 
   const requiredArtifacts = new Map();
@@ -306,7 +319,7 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const coreInputArtifactPrefix = incrementalBootstrap ? 'ci-sdk-' : fast || seeded ? 'host-sdk-' : 'stage2-sdk-';
+  const coreInputArtifactPrefix = incrementalBootstrap ? 'ci-sdk-' : fast ? 'host-sdk-' : seeded ? seedArtifactPrefix : 'stage2-sdk-';
   const coreInputRunId = incrementalBootstrap ? incrementalCiRunId : fast || seeded ? seedRunId : reuse.stage2 || '';
   const usedPrepareCiSdks = new Set();
   for (const host of coreHosts) {
@@ -366,6 +379,8 @@ export function computeReleasePlan(rawInputs = {}) {
     incremental_ci_run_id: incrementalCiRunId,
     incremental_ci_sdks: incrementalCiSdks,
     seed_run_id: seedRunId,
+    seed_version: releaseSeeded ? seedVersion : '',
+    seed_release_platforms: seedReleasePlatforms,
     stage2_run_id: reuse.stage2 || '',
     core_run_id: reuse.core || '',
     host_run_id: reuse.host || '',
@@ -468,7 +483,22 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   let seed = null;
   let seedFallback = false;
   let prepareReason = '';
-  if (plan.bootstrap_mode === 'seed') {
+  if (plan.bootstrap_mode === 'seed' && plan.seed_version) {
+    const check = seedReleaseAvailable({
+      version: plan.seed_version, platforms: plan.seed_release_platforms, gh: gh ?? ((args) => runCapture('gh', args)),
+    });
+    if (check.ok) {
+      seed = { source: 'release', version: plan.seed_version, tag: seedReleaseTag(plan.seed_version), runId: '' };
+      log(`seed_version=${plan.seed_version} (${seed.tag}: ${plan.seed_release_platforms.join(', ')})`);
+    } else if (inputs.seedVersionExplicit) {
+      throw Error(`seed_version ${plan.seed_version} is unusable: ${check.reason}`);
+    } else {
+      log(`Default seed release unusable (${check.reason}); trying a Release run seed`);
+      inputs = { ...inputs, seedVersion: '' };
+      plan = computeReleasePlan(inputs);
+    }
+  }
+  if (plan.bootstrap_mode === 'seed' && !seed) {
     seed = resolveSeedRun({
       repo, workflow: 'release', currentRunId, pinsText, requiredArtifacts: RELEASE_SEEDS,
       requested: plan.seed_run_id === 'auto' ? '' : plan.seed_run_id,
@@ -634,6 +664,8 @@ export const OUTPUT_KEYS = Object.freeze([
   'incremental_ci_run_id',
   'incremental_ci_sdks',
   'seed_run_id',
+  'seed_version',
+  'seed_release_platforms',
   'stage2_run_id',
   'core_run_id',
   'host_run_id',
@@ -691,8 +723,12 @@ export function formatGithubOutputs(plan) {
   if (plan.bootstrap_mode === 'incremental' && !RUN_ID_RE.test(String(plan.incremental_ci_run_id))) {
     throw Error('refusing to emit an incremental plan without a CI SDK run id');
   }
-  if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id))
+  if (plan.bootstrap_mode === 'seed' && plan.seed_version) {
+    if (plan.seed?.source !== 'release' || plan.seed.version !== plan.seed_version || plan.seed_run_id)
+      throw Error('refusing to emit an unverified release seed plan');
+  } else if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id)) {
     throw Error('refusing to emit an unresolved seed plan');
+  }
   return formatOutputs(plan, OUTPUT_KEYS);
 }
 
@@ -707,6 +743,11 @@ if (main(import.meta.url)) {
     platforms: options.platforms ?? process.env.INPUT_PLATFORMS ?? '',
     resume: options.resume ?? process.env.INPUT_RESUME ?? '',
   };
+  // --seed-version / INPUT_SEED_VERSION pins the release seed explicitly (missing => error);
+  // otherwise DEFAULT_SEED_RELEASE applies when it predates the version being built.
+  const explicitSeedVersion = String(options['seed-version'] ?? process.env.INPUT_SEED_VERSION ?? '').trim();
+  inputs.seedVersion = explicitSeedVersion || defaultSeedVersion(inputs.version);
+  inputs.seedVersionExplicit = Boolean(explicitSeedVersion);
   let plan;
   if (options['skip-api-check']) {
     plan = computeReleasePlan(inputs);

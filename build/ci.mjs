@@ -420,6 +420,19 @@ export const SUBCOMMANDS = Object.freeze({
     });
     writeOutputs(options['github-output'], { refs });
   },
+  async 'fetch-release-seed'(options) {
+    const { fetchReleaseSeed } = await import('./ci/release-seed.mjs');
+    const { downloadFile } = await import('./lib/download.mjs');
+    const platforms = String(options.platforms ?? '').trim();
+    await fetchReleaseSeed({
+      ...(options.repo ? { repo: String(options.repo) } : {}),
+      version: options.version,
+      platforms: platforms.startsWith('[') ? JSON.parse(platforms) : csv(platforms),
+      out: options.out,
+      download: (url, dest) => downloadFile(url, dest),
+      log: (line) => console.log(line),
+    });
+  },
   async 'unpack-sdk'(options) {
     const { unpackSdk, SDK_ARCHIVES } = await import('./ci/artifacts.mjs');
     const result = unpackSdk({

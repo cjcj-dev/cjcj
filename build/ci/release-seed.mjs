@@ -1,0 +1,150 @@
+/**
+ * bootstrap=seed from a published cjcj GitHub Release (v0.0.3+).
+ *
+ * Instead of stage1 -> bootstrap-stdlib -> rebuild -> stage2, Release downloads the
+ * previous release's host SDK archives (`cjcj-<version>-<platform>.tar.gz`), verifies
+ * each against its published `<archive>.sha256` / `<stem>.SHA256SUMS` checksum files, and
+ * re-uploads them as current-run `seed-sdk-<platform>` artifacts holding
+ * RELEASE_SEED_ARCHIVE. host-sdk-core (final-stdlib + stage3) consumes them exactly like
+ * a run seed. Only the RELEASE_SEEDS platforms are fetched: windows-x64 and darwin-x64
+ * cross-build from the linux-x64 and darwin-arm64 seeds, so all five hosts are covered.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { sha256File } from '../common.mjs';
+import { RELEASE_TARGETS } from '../lib/platforms.mjs';
+import { sdkArchiveNames } from '../package/layout.mjs';
+import { DEFAULT_SEED_RELEASE } from './config.mjs';
+
+/** Archive name unpack-sdk recognises as a published (packaged, ref-less) release seed. */
+export const RELEASE_SEED_ARCHIVE = 'release-sdk.tar.gz';
+export const SEED_SDK_ARTIFACT_PREFIX = 'seed-sdk-';
+
+const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/** '' for empty input; otherwise a validated `X.Y.Z[-pre]` with an optional leading 'v' removed. */
+export function parseSeedVersion(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const version = text.replace(/^v/, '');
+  if (!VERSION_RE.test(version)) throw Error(`invalid seed_version '${text}' (expected X.Y.Z or vX.Y.Z)`);
+  return version;
+}
+
+/** Semver precedence (numeric core; a prerelease sorts before its release). */
+export function compareVersions(a, b) {
+  const pa = VERSION_RE.exec(a);
+  const pb = VERSION_RE.exec(b);
+  if (!pa || !pb) throw Error(`cannot compare versions '${a}' and '${b}'`);
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(pa[i]) - Number(pb[i]);
+    if (diff) return Math.sign(diff);
+  }
+  if (pa[4] === pb[4]) return 0;
+  if (!pa[4]) return 1;
+  if (!pb[4]) return -1;
+  return pa[4] < pb[4] ? -1 : 1;
+}
+
+/** DEFAULT_SEED_RELEASE.version when it is strictly older than `version`, else '' (no release seed). */
+export function defaultSeedVersion(version, pin = DEFAULT_SEED_RELEASE.version) {
+  try {
+    const current = parseSeedVersion(version);
+    const seed = parseSeedVersion(pin);
+    return current && seed && compareVersions(seed, current) < 0 ? seed : '';
+  } catch {
+    return '';
+  }
+}
+
+export const seedReleaseTag = (version) => 'v' + parseSeedVersion(version);
+
+/** The release target that ships `platform`'s own host SDK archive. */
+function hostTarget(platform) {
+  const target = RELEASE_TARGETS.find((entry) => entry.host === platform && entry.archiveKey === platform);
+  if (!target) throw Error(`no published host SDK archive for platform '${platform}'`);
+  return target;
+}
+
+/** `{ archive, checksums }` asset names published for `platform`'s host SDK. */
+export function seedReleaseAssets(version, platform) {
+  const [archive, ...checksums] = sdkArchiveNames(parseSeedVersion(version), hostTarget(platform));
+  return { archive, checksums };
+}
+
+export function seedReleaseUrl({ repo = DEFAULT_SEED_RELEASE.repo, version, name }) {
+  if (!REPO_RE.test(repo)) throw Error(`invalid seed release repo '${repo}'`);
+  return `https://github.com/${repo}/releases/download/${seedReleaseTag(version)}/${name}`;
+}
+
+/**
+ * Returns the sha256 recorded for `archive` in a `sha256sum`-format checksum file. Fails
+ * closed on malformed lines, a missing entry, or conflicting entries for the archive.
+ */
+export function checksumFor(text, archive) {
+  const found = new Set();
+  for (const raw of String(text).split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (!line.trim()) continue;
+    const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+    if (!match) throw Error(`malformed checksum line '${line}'`);
+    if (match[2] === archive) found.add(match[1]);
+  }
+  if (!found.size) throw Error(`checksum file has no entry for ${archive}`);
+  if (found.size > 1) throw Error(`checksum file has conflicting entries for ${archive}`);
+  return [...found][0];
+}
+
+/** Planner gate: the release exists, is published (not a draft) and carries every seed archive and checksum. */
+export function seedReleaseAvailable({ repo = DEFAULT_SEED_RELEASE.repo, version, platforms, gh }) {
+  let info;
+  try {
+    info = JSON.parse(gh(['api', `repos/${repo}/releases/tags/${seedReleaseTag(version)}`]));
+  } catch {
+    return { ok: false, reason: `release ${seedReleaseTag(version)} not found in ${repo}` };
+  }
+  if (info.draft) return { ok: false, reason: `release ${seedReleaseTag(version)} is a draft` };
+  const names = new Set((info.assets ?? []).map((asset) => asset.name));
+  const missing = platforms.flatMap((platform) => {
+    const { archive, checksums } = seedReleaseAssets(version, platform);
+    return [archive, ...checksums].filter((name) => !names.has(name));
+  });
+  if (missing.length) return { ok: false, reason: `release ${seedReleaseTag(version)} is missing ${missing.join(', ')}` };
+  return { ok: true, reason: '' };
+}
+
+/**
+ * Downloads and verifies each platform's seed archive into `<out>/<platform>/RELEASE_SEED_ARCHIVE`.
+ * Every published checksum file must agree with the archive's sha256 (at least one is required).
+ * `download(url, dest)` is injectable for tests.
+ */
+export async function fetchReleaseSeed({ repo = DEFAULT_SEED_RELEASE.repo, version, platforms, out, download, log = () => {} }) {
+  if (!out) throw Error('fetch-release-seed requires --out');
+  if (!platforms?.length) throw Error('fetch-release-seed requires at least one platform');
+  const results = [];
+  for (const platform of platforms) {
+    const { archive, checksums } = seedReleaseAssets(version, platform);
+    const dir = path.join(out, platform);
+    fs.mkdirSync(dir, { recursive: true });
+    const archivePath = path.join(dir, archive);
+    await download(seedReleaseUrl({ repo, version, name: archive }), archivePath);
+    const actual = await sha256File(archivePath);
+    let verified = 0;
+    for (const name of checksums) {
+      const file = path.join(dir, name);
+      await download(seedReleaseUrl({ repo, version, name }), file);
+      const expected = checksumFor(fs.readFileSync(file, 'utf8'), archive);
+      if (expected !== actual) throw Error(`sha256 mismatch for ${archive} (${name}): expected ${expected}, got ${actual}`);
+      fs.rmSync(file, { force: true });
+      verified++;
+    }
+    if (!verified) throw Error(`no checksum file verified ${archive}`);
+    const dest = path.join(dir, RELEASE_SEED_ARCHIVE);
+    fs.renameSync(archivePath, dest);
+    log(`seed ${platform}: ${archive} sha256=${actual} (verified by ${checksums.join(', ')})`);
+    results.push({ platform, archive, sha256: actual, path: dest });
+  }
+  return results;
+}

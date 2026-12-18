@@ -233,6 +233,15 @@ export const RELEASE_SEEDS = Object.freeze(
   [...new Set(CORE_HOSTS.map((host) => host.seed_platform))].map((platform) => `host-sdk-${platform}`),
 );
 
+/**
+ * Published cjcj release whose host SDKs seed bootstrap=seed (build/ci/release-seed.mjs).
+ * release-plan.mjs applies it only when it is strictly older than the version being built
+ * and the release is published with every seed archive; otherwise Release falls back to a
+ * green master Release run seed, then to the full bootstrap. Override with --seed-version
+ * (INPUT_SEED_VERSION); bootstrap=full / bootstrap=incremental never use it.
+ */
+export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.2' });
+
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({
   release: Object.freeze({
