@@ -356,17 +356,18 @@ jobs:
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
   # shard objects are only hits for the same compiler, flags and paths. Linux and Windows use
-  # four shards per host. Darwin arm64 uses two, while the slower Darwin x64 cross-build uses
-  # four smaller shards.
+  # four shards per host. Each Darwin host uses two: GitHub caps concurrent hosted macOS runners
+  # at five per account, and the old 2 + 4 split asked for six at once. 2 + 2 keeps this fan-out
+  # at four, leaving one runner for a Release or CI macOS job started alongside it.
   # Probes and shards are optional cache warmers: native-base-<host> waits for them with
   # !cancelled() and rebuilds anything they did not cache. Their continue-on-error only covers a
   # job that ran; a job GitHub never hands to a hosted runner ("The job was not acquired by Runner
   # of type hosted even after multiple attempts", seen on macOS) still ends the run red. CI and
   # non-publishing Release therefore accept a Prepare run that is red only because of these jobs
   # once native-base succeeded for the same host (prepareRunConclusionError in
-  # build/ci/runs.mjs). A publishing Release still needs a green run. max-parallel is not used:
-  # it caps legs inside one matrix only, so it cannot span the two darwin shard jobs, it would
-  # serialise the darwin-x64 fan-out, and the failure also hit a darwin-arm64 job with two legs.
+  # build/ci/runs.mjs). A publishing Release still needs a green run. The macOS bound comes from
+  # the shard counts, not max-parallel: max-parallel caps legs inside one matrix only, so it
+  # cannot span the two darwin shard jobs, and it would only queue legs behind each other.
   llvm-probe-linux-x64:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
@@ -568,7 +569,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps

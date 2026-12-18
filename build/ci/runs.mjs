@@ -28,7 +28,10 @@ import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
 const defaultGh = (args) => runCapture('gh', args);
-const AUTO_SCAN_LIMIT = 30;
+// Newest runs scanned per auto-selection query. A streak of fast/subset Release runs (or red
+// Prepare runs) longer than this would hide the last eligible run, so use the REST maximum
+// page size: one request, no unbounded --paginate walk.
+export const AUTO_SCAN_LIMIT = 100;
 
 /** Canonical JSON text so whitespace/key-order differences do not matter. */
 export function canonicalJson(text) {

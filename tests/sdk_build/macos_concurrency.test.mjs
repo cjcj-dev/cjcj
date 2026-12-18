@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { repo } from '../../build/common.mjs';
+import { AUTO_SCAN_LIMIT, resolveSeedRun } from '../../build/ci/runs.mjs';
+import { planPrepare } from '../../build/ci/plans.mjs';
+import { computeReleasePlan } from '../../build/release-plan.mjs';
+import { installRosetta, ROSETTA_INSTALL_ATTEMPTS } from '../../build/setup.mjs';
+
+// GitHub caps concurrent hosted macOS runners at five per account; a job asking for a sixth can
+// be cancelled ("The job was not acquired by Runner of type hosted").
+const MACOS_CAP = 5;
+
+function yaml(file) {
+  const result = spawnSync('/usr/bin/python3', [
+    '-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))',
+  ], { input: fs.readFileSync(path.join(repo, file)), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+const prepare = yaml('.github/workflows/prepare.yml');
+const release = yaml('.github/workflows/release.yml');
+const plans = ['seed', 'full'].map((bootstrap) => computeReleasePlan({ bootstrap }));
+
+/** Concurrent legs of a matrix job: its leg count, bounded by strategy.max-parallel. */
+const concurrentLegs = (job, legs) => Math.min(legs, job.strategy?.['max-parallel'] ?? Infinity);
+
+test('Prepare cold-LLVM macOS shard fan-out stays within the hosted macOS cap', () => {
+  const plan = planPrepare({});
+  const onMac = (job) => {
+    const match = /needs\.plan\.outputs\.(\w+_runner)/.exec(String(job['runs-on']));
+    return Boolean(match && /^macos-/.test(plan[match[1]]));
+  };
+  const legs = (name) => {
+    const job = prepare.jobs[name];
+    assert.ok(onMac(job), `${name} must run on macOS`);
+    return concurrentLegs(job, job.strategy.matrix.shard.length);
+  };
+  // Both hosts' probes start together, then both shard fan-outs; native-base-darwin-arm64 can
+  // overlap the darwin-x64 shards once its own shards are done.
+  const phases = {
+    probes: 2,
+    shards: legs('llvm-shard-darwin-arm64') + legs('llvm-shard-darwin-x64'),
+    armBaseWithX64Shards: 1 + legs('llvm-shard-darwin-x64'),
+    x64BaseWithArmShards: 1 + legs('llvm-shard-darwin-arm64'),
+  };
+  for (const [phase, runners] of Object.entries(phases))
+    assert.ok(runners <= MACOS_CAP, `Prepare ${phase} asks for ${runners} macOS runners`);
+  assert.equal(phases.shards, 4, 'two shards per darwin host leave one runner of headroom');
+});
+
+test('package-darwin max-parallel keeps Release packaging within the hosted macOS cap', () => {
+  const job = release.jobs['package-darwin'];
+  const x64StdlibShards = JSON.parse(release.jobs['host-sdk-darwin-x64'].with.stdlib_shards).length;
+  assert.ok(!job.needs.includes('host-sdk-darwin-x64'), 'update the overlap model below if this changes');
+  const maxParallel = job.strategy['max-parallel'];
+  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= MACOS_CAP,
+    `package-darwin max-parallel must be 1..${MACOS_CAP}, got ${maxParallel}`);
+  assert.equal(job.strategy['fail-fast'], false);
+  for (const plan of plans) {
+    const arm = plan.package_darwin_matrix.include;
+    const x64 = plan.package_darwin_x64_matrix.include;
+    assert.ok([...arm, ...x64].every(({ runner }) => runner === 'macos-15'));
+    assert.ok(arm.length > maxParallel, 'the bound must actually limit the darwin-arm64 legs');
+    // package-darwin does not wait for host-sdk-darwin-x64, so its legs can overlap the
+    // darwin-x64 stdlib shards (e.g. a darwin-arm64 stdlib cache hit next to a darwin-x64 miss),
+    // the darwin-x64 core job, or package-darwin-x64; those darwin-x64 phases never overlap.
+    const peak = concurrentLegs(job, arm.length) + Math.max(x64StdlibShards, 1, x64.length);
+    assert.ok(peak <= MACOS_CAP, `package phase asks for ${peak} macOS runners`);
+  }
+});
+
+test('Release Darwin stdlib phase (cross-std + both host stdlib fan-outs) stays below the cap', () => {
+  const shards = (name) => JSON.parse(release.jobs[name].with.stdlib_shards).length;
+  assert.equal(release.jobs['host-sdk-darwin-x64'].with.runner, 'macos-15');
+  for (const plan of plans) {
+    const core = plan.core_darwin_matrix.include;
+    const cross = plan.cross_darwin_matrix.include;
+    assert.ok([...core, ...cross].every(({ runner }) => runner === 'macos-15'));
+    const peak = cross.length + core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
+    // Exactly five (1 + 2 + 2) is what Release #50257082481 ran when a stdlib shard was cancelled,
+    // so keep one runner of headroom here.
+    assert.ok(peak < MACOS_CAP, `stdlib phase asks for ${peak} macOS runners`);
+  }
+});
+
+test('Release concurrency serialises publishes per version but isolates verify/fast runs', () => {
+  const group = release.concurrency.group;
+  assert.equal(release.concurrency['cancel-in-progress'], false);
+  const parts = [...group.matchAll(/\$\{\{(.*?)\}\}/g)].map((m) => m[1].trim());
+  assert.deepEqual(group.replace(/\$\{\{.*?\}\}/g, '#'), 'release-##');
+  // Evaluate the GitHub expressions; their &&, ||, ! and string literals behave like JS here.
+  const evaluate = (expr, inputs, github) => new Function(
+    'inputs', 'github', 'startsWith', 'format', `return (${expr});`,
+  )(inputs, github,
+    (s, prefix) => String(s).toLowerCase().startsWith(String(prefix).toLowerCase()),
+    (fmt, ...args) => fmt.replace(/\{(\d+)\}/g, (_, i) => String(args[i])));
+  const groupOf = (mode, ref, version = '0.0.2') =>
+    'release-' + parts.map((expr) => evaluate(expr, { mode, version }, { ref })).join('');
+  const modes = (release.on ?? release[true]).workflow_dispatch.inputs.mode.options;
+  const publish = modes.filter((mode) => mode.startsWith('publish-'));
+  assert.ok(publish.length >= 2 && modes.includes('verify') && modes.includes('fast'));
+  const master = 'refs/heads/master', branch = 'refs/heads/feat/x';
+  for (const mode of publish) {
+    assert.equal(groupOf(mode, master), 'release-0.0.2', mode);
+    assert.equal(groupOf(mode, branch), 'release-0.0.2', `${mode} must not depend on the ref`);
+  }
+  assert.notEqual(groupOf('publish-release', master, '0.0.2'), groupOf('publish-release', master, '0.0.3'));
+  for (const mode of modes.filter((m) => !m.startsWith('publish-'))) {
+    for (const ref of [master, branch])
+      assert.ok(!publish.some((p) => groupOf(p, master) === groupOf(mode, ref)), `${mode}@${ref} collides with publish`);
+  }
+  assert.notEqual(groupOf('verify', branch), groupOf('verify', master));
+  assert.notEqual(groupOf('verify', branch), groupOf('fast', branch));
+  assert.equal(groupOf('verify', branch), groupOf('verify', branch), 'same-ref verify runs still queue');
+});
+
+test('Rosetta install retries transient softwareupdate failures with bounded backoff', () => {
+  assert.equal(ROSETTA_INSTALL_ATTEMPTS, 3);
+  const harness = (failures) => {
+    const calls = [], sleeps = [], logs = [];
+    const exec = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (calls.length <= failures) throw Error(`softwareupdate exited 1 (try ${calls.length})`);
+    };
+    return { calls, sleeps, logs, options: { exec, sleep: (ms) => sleeps.push(ms), log: (m) => logs.push(m) } };
+  };
+  const install = ['softwareupdate', '--install-rosetta', '--agree-to-license'];
+
+  const ok = harness(0);
+  assert.equal(installRosetta(ok.options), 1);
+  assert.deepEqual(ok.calls, [install]);
+  assert.deepEqual(ok.sleeps, []);
+
+  const flaky = harness(2);
+  assert.equal(installRosetta(flaky.options), 3);
+  assert.deepEqual(flaky.calls, [install, install, install]);
+  assert.deepEqual(flaky.sleeps, [15_000, 30_000], 'linear backoff between attempts');
+  assert.equal(flaky.logs.length, 2);
+  assert.match(flaky.logs[0], /attempt 1\/3/);
+
+  const down = harness(Infinity);
+  assert.throws(() => installRosetta(down.options), /try 3/);
+  assert.equal(down.calls.length, ROSETTA_INSTALL_ATTEMPTS, 'retries are bounded');
+  assert.deepEqual(down.sleeps, [15_000, 30_000], 'no sleep after the final failure');
+
+  const once = harness(Infinity);
+  assert.throws(() => installRosetta({ ...once.options, attempts: 1 }), /try 1/);
+  assert.deepEqual(once.sleeps, []);
+});
+
+test('auto run discovery scans 100 runs in one bounded API page', () => {
+  assert.equal(AUTO_SCAN_LIMIT, 100, 'GitHub REST per_page maximum');
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    return '';
+  };
+  assert.equal(resolveSeedRun({
+    repo: 'o/r', workflow: 'release', requiredArtifacts: ['seed'], gh, pinsText: '{}',
+  }), null);
+  assert.equal(calls.length, 1);
+  const url = calls[0].find((arg) => arg.startsWith('repos/'));
+  assert.match(url, /^repos\/o\/r\/actions\/workflows\/release\.yml\/runs\?/);
+  assert.equal(new URL(url, 'https://api.github.com/').searchParams.get('per_page'), '100');
+  assert.ok(!calls[0].includes('--paginate'), 'listing must stay a single bounded request');
+});

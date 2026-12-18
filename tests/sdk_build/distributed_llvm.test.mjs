@@ -233,7 +233,7 @@ test('sccache action selects the backend and skips actions/cache when S3/R2 is a
   assert.match(save.if, /env\.SCCACHE_BACKEND != 's3'/);
 });
 
-test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () => {
+test('Prepare probes the LLVM cache and fans out its shards only on a miss', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const native = jobs['native-base-linux-x64'].steps;
   const nativeKey = native.find((s) => s.id === 'llvm_cache').with.key;
@@ -272,7 +272,7 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     // Zero shard runners on a cache hit.
     assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    const expectedShards = platform === 'darwin-arm64' ? [1, 2] : [1, 2, 3, 4];
+    const expectedShards = platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3, 4];
     assert.deepEqual(shard.strategy.matrix, { shard: expectedShards });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
@@ -370,7 +370,7 @@ test('Prepare shard import seeds only after a successful download and never bloc
   assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
-test('macOS fan-out uses six cold LLVM shard jobs (two darwin-arm64, four darwin-x64) and one Xcode cross-std job', () => {
+test('macOS fan-out uses four cold LLVM shard jobs (two per darwin host) and one Xcode cross-std job', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
@@ -385,7 +385,7 @@ test('macOS fan-out uses six cold LLVM shard jobs (two darwin-arm64, four darwin
   ]);
   for (const [name, job] of mac) assert.ok(job['timeout-minutes'] >= (name.startsWith('llvm-probe') ? 30 : 240), name);
   assert.equal(mac.filter(([name]) => name.startsWith('llvm-shard-'))
-    .reduce((total, [, job]) => total + job.strategy.matrix.shard.length, 0), 6);
+    .reduce((total, [, job]) => total + job.strategy.matrix.shard.length, 0), 4);
   assert.deepEqual(CROSS_STD_BUILDS.filter(({ host }) => host.startsWith('darwin-')), [{
     host: 'darwin-arm64', kind: 'xcode-ios', runner: 'macos-15',
     targets: ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],

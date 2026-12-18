@@ -54,8 +54,11 @@ run-name: >-
         type: string
         required: false
         default: ''
+# Publishing modes share one group per version so two publishes of the same version never race.
+# Other modes (verify, fast) add their mode and ref, so a branch rehearsal neither waits behind
+# nor queues ahead of a master publish of the same version.
 concurrency:
-  group: release-${{ inputs.version || github.ref }}
+  group: release-${{ inputs.version || github.ref }}${{ !startsWith(inputs.mode, 'publish-') && format('-{0}-{1}', inputs.mode, github.ref) || '' }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -247,6 +250,10 @@ jobs:
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
 
+  # GitHub caps concurrent hosted macOS runners at five per account. This job, host-sdk-darwin-x64
+  # and cross-std-darwin start together, and 2 + 2 + 1 stdlib/cross runners sat exactly at the
+  # cap, where a stdlib shard was cancelled. The native darwin-arm64 stdlib builds in one shard
+  # (the Rosetta-hosted darwin-x64 one keeps two), so that phase asks for four macOS runners.
   host-sdk-core-darwin:
     needs:
     - plan
@@ -262,7 +269,7 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1,2]'
+      stdlib_shards: '[1]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
@@ -647,8 +654,13 @@ jobs:
       && (needs.plan.outputs.run_cross_darwin != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-darwin-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-darwin.result == 'success')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    # GitHub caps concurrent hosted macOS runners at five per account. This job does not wait for
+    # host-sdk-darwin-x64, so its legs can overlap up to two darwin-x64 stdlib shards (or the
+    # darwin-x64 core job, then package-darwin-x64). Three legs at a time keep that at five; the
+    # five legs take two waves with a bound of three or four alike.
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.plan.outputs.package_darwin_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}

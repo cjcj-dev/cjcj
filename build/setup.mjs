@@ -37,13 +37,38 @@ async function unpack(pin, dir, strip = false) {
   extractArchive(file, dir, strip ? ['--strip-components=1'] : []);
   return file;
 }
+export const ROSETTA_INSTALL_ATTEMPTS = 3;
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// softwareupdate downloads Rosetta from Apple's CDN, which fails transiently on hosted runners.
+// Retry a bounded number of times with linear backoff, then surface the last error.
+export function installRosetta({
+  exec = run,
+  attempts = ROSETTA_INSTALL_ATTEMPTS,
+  backoffMs = (attempt) => 15_000 * attempt,
+  sleep = sleepSync,
+  log = console.error,
+} = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      exec('softwareupdate', ['--install-rosetta', '--agree-to-license']);
+      return attempt;
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      const delay = backoffMs(attempt);
+      log(`softwareupdate --install-rosetta failed (attempt ${attempt}/${attempts}), retrying in ${delay / 1000}s: ${error.message}`);
+      sleep(delay);
+    }
+  }
+}
+
 function rosetta(platform) {
   if (process.platform !== 'darwin' || !darwinX64OnArm(platform)) return;
   const probe = () => run('arch', ['-x86_64', '/usr/bin/true']);
   try {
     probe();
   } catch {
-    run('softwareupdate', ['--install-rosetta', '--agree-to-license']);
+    installRosetta();
     probe();
   }
 }

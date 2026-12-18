@@ -1000,7 +1000,8 @@ test('workflow concurrency cancels superseded CI PRs and serializes Prepare and 
     group: 'prepare-${{ github.ref }}', 'cancel-in-progress': false,
   });
   assert.deepEqual(workflow('release').concurrency, {
-    group: 'release-${{ inputs.version || github.ref }}', 'cancel-in-progress': false,
+    group: "release-${{ inputs.version || github.ref }}${{ !startsWith(inputs.mode, 'publish-') && format('-{0}-{1}', inputs.mode, github.ref) || '' }}",
+    'cancel-in-progress': false,
   });
 });
 

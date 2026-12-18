@@ -651,11 +651,11 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
     'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
   ]);
   for (const { platform, runner, shards } of hosts) {
-    assert.deepEqual(shards, platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3], platform);
+    assert.deepEqual(shards, { 'darwin-arm64': [1], 'darwin-x64': [1, 2] }[platform] ?? [1, 2, 3], platform);
     if (platform.startsWith('darwin-')) assert.equal(runner, 'macos-15', platform);
     if (platform === 'windows-x64') assert.equal(runner, 'ubuntu-24.04', platform);
   }
-  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 4);
+  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 3);
   const reused = computeReleasePlan({
     bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
   });
