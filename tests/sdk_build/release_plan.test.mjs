@@ -678,12 +678,23 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
   assert.equal(shard.strategy['fail-fast'], false);
   assert.equal(shard.strategy.matrix.shard, '${{ fromJSON(inputs.stdlib_shards) }}');
   const lookup = probe.steps.find(s => s.id === 'std_cache');
+  const compilerTree = probe.steps.find(s => s.id === 'compiler_tree');
+  const stdKey = probe.steps.find(s => s.id === 'std_key');
   const restore = core.steps.find(s => s.id === 'std_cache');
+  assert.ok(compilerTree && stdKey);
+  assert.match(compilerTree.run, /find \.\.\/stage2 -type f/);
+  assert.match(stdKey.run, /runtime_sha=\$\{RUNTIME_REFS#\*\.\}/);
+  assert.match(stdKey.run, /final-std-v4-\$PLATFORM-\$COMPILER_TREE-\$runtime_sha-\$STDLIB_SHA-\$RECIPE/);
+  assert.doesNotMatch(stdKey.run, /bootstrap_mode|seed_run_id|github\.sha/);
+  assert.equal(stdKey.env.COMPILER_TREE, '${{ steps.compiler_tree.outputs.hash }}');
+  assert.equal(stdKey.env.STDLIB_SHA, '${{ steps.std_pins.outputs.stdlib }}');
   assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
   assert.equal(lookup.with['lookup-only'], true);
-  assert.equal(lookup.with.key, restore.with.key);
+  assert.equal(lookup.with.key, '${{ steps.std_key.outputs.key }}');
+  assert.equal(restore.with.key, '${{ needs.stdlib-cache-probe.outputs.key }}');
   assert.equal(lookup.with.path, restore.with.path);
-  assert.equal(probe.if, restore.if);
+  assert.equal(probe.if, undefined);
+  assert.equal(restore.if, "needs.stdlib-cache-probe.outputs.key != ''");
   const shouldRun = (jobName, { hit, results = {}, cancelled = false, inputs = {} } = {}) => {
     const job = jobs[jobName];
     return evalJobIf(job.if, {
@@ -691,9 +702,11 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
       outputs: { 'stdlib-cache-probe': { hit } },
     });
   };
-  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'full', incremental: false } }), false);
-  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'seed', incremental: false } }), true);
-  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'fast', incremental: true } }), true);
+  for (const inputs of [
+    { bootstrap_mode: 'full', incremental: false },
+    { bootstrap_mode: 'seed', incremental: false },
+    { bootstrap_mode: 'fast', incremental: true },
+  ]) assert.equal(shouldRun(names[0], { inputs }), true);
   assert.equal(shouldRun(names[1], { hit: 'true', results: { [names[0]]: 'success' } }), false);
   assert.equal(shouldRun(names[1], { hit: 'false', results: { [names[0]]: 'success' } }), true);
   for (const result of ['skipped', 'failure'])

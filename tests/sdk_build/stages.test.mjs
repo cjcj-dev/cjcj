@@ -1147,6 +1147,9 @@ for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','
     const {childArgs,lldbArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
     assert.ok(childArgs,'cmake configure was not reached');
     assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'),childArgs.join(' '));
+    assert.ok(childArgs.includes('-DLLVM_ENABLE_BINDINGS=OFF'),childArgs.join(' '));
+    for (const flag of ['-DLLDB_ENABLE_LIBEDIT=OFF', '-DLLDB_ENABLE_CURSES=OFF', '-DLLDB_ENABLE_LZMA=OFF'])
+      assert.ok(lldbArgs.includes(flag), lldbArgs.join(' '));
     assert.ok(lldbArgs.includes('-DLLDB_EMBED_PYTHON_HOME=ON'),lldbArgs.join(' '));
     assert.ok(lldbArgs.includes('-DLLDB_PYTHON_HOME=../../python'),lldbArgs.join(' '));
   });

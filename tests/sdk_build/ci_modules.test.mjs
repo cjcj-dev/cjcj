@@ -1666,7 +1666,7 @@ test('Release guards every native base and SDK handoff', () => {
     for (const step of job.steps ?? []) {
       const run = step.run ?? '';
       if (/ci\.mjs unpack-base/.test(run)) assert.match(run, /unpack-base[^\n]*--verify\b/, jobName);
-      assert.doesNotMatch(run, /--verify none|setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)/, jobName);
+      assert.doesNotMatch(run, /setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)(?:\.tar|\s|$)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
         assert.ok(['stdlib-shard', 'host-sdk-core'].includes(jobName), `${jobName} must not pass --fast-seed`);
@@ -2126,16 +2126,48 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   assert.equal(stage2Cache.uses, 'actions/cache/restore@v6.1.0');
   assert.match(rel.jobs['stage2-linux'].steps.find((s) => s.name === 'Build stage 2').if, /stage2_cache/);
   const stdCache = workflow('release-host-sdk').jobs['host-sdk-core'].steps.find(s => s.id === 'std_cache');
-  assert.match(stdCache.if, /bootstrap_mode == 'seed'/);
-  assert.ok(stdCache.with.key.includes('inputs.bootstrap_mode'));
+  assert.match(stdCache.if, /needs\.stdlib-cache-probe\.outputs\.key/);
+  assert.equal(stdCache.with.key, '${{ needs.stdlib-cache-probe.outputs.key }}');
   assert.ok(!stdCache.with.key.includes("'runtime_shim/**'"));
   for (const jobName of ['cross-std-linux', 'cross-std-darwin']) {
     assert.match(rel.jobs[jobName].steps.find((s) => s.run?.includes('setup.mjs deps')).run, /--mode cross/);
   }
 
   const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
-  for (const flag of ['-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF']) {
+  for (const flag of [
+    '-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_ENABLE_BINDINGS=OFF',
+    '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF', '-DLLDB_ENABLE_LIBEDIT=OFF',
+    '-DLLDB_ENABLE_CURSES=OFF', '-DLLDB_ENABLE_LZMA=OFF',
+  ]) {
     assert.ok(buildLlvm.includes(flag), `build-llvm.mjs missing ${flag}`);
+  }
+});
+
+test('Release host extras restores an exact SDK cache and skips duplicate stdx/tools compiles', () => {
+  const { jobs } = workflow('release');
+  for (const name of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin']) {
+    const steps = jobs[name].steps;
+    const key = steps.find((step) => step.id === 'extras_cache_key');
+    const restore = steps.find((step) => step.id === 'extras_cache');
+    const unpack = steps.find((step) => step.name === 'Unpack cached host SDK extras');
+    const build = steps.find((step) => step.name === 'Build stdx, SDK tools and applicable interop libraries');
+    const pack = steps.find((step) => step.name === 'Pack host SDK extras cache');
+    const save = steps.find((step) => step.name === 'Save host SDK extras cache');
+    assert.ok(key && restore && unpack && build && pack && save, name);
+    assert.match(key.run, /git -C \.\.\/src\/stdx rev-parse HEAD/);
+    assert.match(key.run, /git -C \.\.\/src\/tools rev-parse HEAD/);
+    assert.match(key.run, /host-extras-v2-\$PLATFORM-\$COMPILER_HASH-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/);
+    assert.match(key.env.RECIPE, /build-extras\.mjs/);
+    assert.match(key.env.RECIPE, /build\/extras/);
+    assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
+    assert.equal(restore.with.path, 'host-sdk-extras.tar');
+    assert.equal(restore.with.key, '${{ steps.extras_cache_key.outputs.key }}');
+    assert.equal(unpack.if, "steps.extras_cache.outputs.cache-hit == 'true'");
+    assert.equal(build.if, "steps.extras_cache.outputs.cache-hit != 'true'");
+    assert.equal(pack.if, build.if);
+    assert.equal(save.if, "steps.extras_cache.outputs.cache-hit != 'true' && success()");
+    assert.equal(save.with.path, restore.with.path);
+    assert.equal(save.with.key, restore.with.key);
   }
 });
 

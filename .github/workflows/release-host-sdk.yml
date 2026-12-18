@@ -49,26 +49,48 @@ env:
 
 jobs:
   stdlib-cache-probe:
-    if: inputs.bootstrap_mode == 'seed' || inputs.incremental
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 15
     continue-on-error: true
     outputs:
       hit: ${{ steps.std_cache.outputs.cache-hit }}
+      key: ${{ steps.std_key.outputs.key }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
-    - &cache_inputs
-      name: Compute final std cache inputs
+    - name: Fetch the compiler SDK for the cache identity
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ inputs.sdk_artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.sdk_run_id }}
+    - name: Unpack the compiler SDK for the cache identity
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar,ci-sdk.tar.gz --dir ../stage2 --verify if-present
+    - name: Hash the compiler SDK tree
+      id: compiler_tree
+      run: |
+        digest=$(find ../stage2 -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
+        echo "hash=${digest%% *}" >> "$GITHUB_OUTPUT"
+    - name: Compute final std cache inputs
       id: std_pins
       # The build verifies both base refs against these pins before using the cache.
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib --base-refs --github-output "$GITHUB_OUTPUT"
+    - name: Compute final std cache key
+      id: std_key
+      env:
+        COMPILER_TREE: ${{ steps.compiler_tree.outputs.hash }}
+        RUNTIME_REFS: ${{ steps.std_pins.outputs.refs }}
+        STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**') }}
+      run: |
+        runtime_sha=${RUNTIME_REFS#*.}
+        echo "key=final-std-v4-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Check for cached final std
       id: std_cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: &final_std_cache_path ${{ runner.temp }}/final-std-cache
-        key: &final_std_cache_key final-std-v3-${{ inputs.bootstrap_mode }}-${{ inputs.platform }}-${{ inputs.seed_run_id }}-${{ inputs.platform == 'darwin-x64' && format('{0}-', github.sha) || '' }}${{ steps.std_pins.outputs.refs }}-${{ steps.std_pins.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**') }}
+        key: ${{ steps.std_key.outputs.key }}
         lookup-only: true
 
   stdlib-shard:
@@ -226,14 +248,13 @@ jobs:
     - *runner_setup
     - *native_base
     - *verify_base
-    - *cache_inputs
-    - name: Restore final std (seed and fast modes)
-      if: inputs.bootstrap_mode == 'seed' || inputs.incremental
+    - name: Restore final std
+      if: needs.stdlib-cache-probe.outputs.key != ''
       id: std_cache
       uses: actions/cache@v6.1.0
       with:
         path: *final_std_cache_path
-        key: *final_std_cache_key
+        key: ${{ needs.stdlib-cache-probe.outputs.key }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv "$RUNNER_TEMP/final-std-cache" ../final-std
@@ -267,7 +288,7 @@ jobs:
         SHARDS_DOWNLOADED: ${{ steps.std_shards.outcome == 'success' }}
       run: *build_final_std
     - name: Save final std for caching
-      if: (inputs.bootstrap_mode == 'seed' || inputs.incremental) && steps.std_cache.outputs.cache-hit != 'true'
+      if: needs.stdlib-cache-probe.outputs.key != '' && steps.std_cache.outputs.cache-hit != 'true'
       run: cp -a ../final-std "$RUNNER_TEMP/final-std-cache"
     - name: Fetch Intel SDK extras sources and install ARM64 cjpm
       if: inputs.platform == 'darwin-x64'
