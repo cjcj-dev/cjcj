@@ -27,7 +27,6 @@ import {
   packagedSdkFilter,
   relocatedSelfCompile,
   relocatedTestArgs,
-  scrubEnvsetupStdx,
   sdkArchiveNames,
   stdxArchiveNames,
   verifiedReleaseAssets,
@@ -144,9 +143,10 @@ async function pack() {
         ),
       );
     overlay(sdk, dirs, targets, platform);
-    if (options['compiler-source']) installEnvsetup(sdk, options['compiler-source'], platform);
+    // Regenerate envsetup from build/templates so a host SDK's copy (possibly from an older
+    // build) never ships; the templates expose no stdx paths, matching the standalone zip.
+    installEnvsetup(sdk, platform);
     alignHleLayout(sdk);
-    scrubEnvsetupStdx(sdk);
     fs.accessSync(sdk + '/LICENSE');
     fs.accessSync(sdk + '/envsetup.sh');
     if (platform.os === 'win32') {

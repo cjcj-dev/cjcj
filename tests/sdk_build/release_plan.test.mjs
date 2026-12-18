@@ -245,7 +245,7 @@ test('build-compiler rejects --incremental on stage1 and clears release/bin befo
   put(path.join(host, 'Open_Source_Software_Notice.docx'), 'oss');
   put(path.join(host, 'tools/bin/cjpm'), 'cjpm');
   put(path.join(nat, 'third_party/llvm/lib/libLLVM-15.so'), 'llvm');
-  put(path.join(nat, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o'), 'shim');
+  put(path.join(nat, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(nat, 'third_party/flatbuffers/bin/flatc'), 'flatc');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.so'), 'rt');
   const stdArchive = 'lib/' + tuple + '/libcangjie-std.a';
@@ -336,7 +336,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   put(path.join(winHost, 'Open_Source_Software_Notice.docx'), 'oss');
   put(path.join(nat, 'third_party/llvm/bin/libLLVM-15.dll'), 'llvm');
   put(path.join(nat, 'third_party/llvm/bin/libLLVM-Foundation-15.dll'), 'llvm-f');
-  put(path.join(nat, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o'), 'shim');
+  put(path.join(nat, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt');
   put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
   put(path.join(std, 'modules/' + tuple + '/std/std.core.cjo'), 'cjo');

@@ -442,10 +442,13 @@ test('official cjpm resolves a scoped launcher and modern cjpm gets the wrapper 
     fs.writeFileSync(cjpm, '#!/bin/sh\ncjc -p "source dir"\n', { mode: 0o755 });
     const original = {
       CJCJ_COMMIT: 'must-stay-on-the-native-shim', CANGJIE_HOME: dir,
-      CANGJIE_COMPILER_LAUNCHER: wrapper, PATH: process.env.PATH,
+      CJPM_CJC_WRAPPER: wrapper, PATH: process.env.PATH,
     };
     const env = cjpmBuildEnvironment('stage3', original);
     assert.equal(env.CJPM_CJC_WRAPPER, wrapper);
+    // sccache/action.yml exports CJPM_CJC_WRAPPER itself; cjc launchers are not promoted to it.
+    const launcherOnly = cjpmBuildEnvironment('stage3', { CANGJIE_COMPILER_LAUNCHER: wrapper, PATH: process.env.PATH });
+    assert.equal(launcherOnly.CJPM_CJC_WRAPPER, undefined);
     assert.equal(env.CJCJ_COMMIT, undefined);
     assert.ok(original.CJCJ_COMMIT);
     fs.mkdirSync(target + '.launcher');

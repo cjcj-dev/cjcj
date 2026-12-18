@@ -7,7 +7,7 @@
  *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
  *    binary or `node_modules`;
  *  - the embedded Python keeps only what LLDB/cjdb loads at runtime;
- *  - the self-host LLVM handoffs (`third_party/llvm/{include,fixed-llc}`) stay
+ *  - the self-host LLVM handoffs (`third_party/llvm/{include,runtime_shim}`) stay
  *    out of user SDKs; only the internal `--profile ci` SDK keeps them.
  */
 import fs from 'node:fs';
@@ -22,6 +22,14 @@ export const EXCLUDED_SDK_ROOTS = Object.freeze(['.host', 'share', 'stdx']);
 const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
 const HLE_SHARE = 'tools/share/hle';
 const HLE_NODE_MODULES = HLE_SHARE + '/dtsparser/node_modules';
+/** build-llvm.mjs writes the prebuilt shim here, in the native base and every SDK built on it. */
+export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
+/**
+ * Pre-rename location of SELF_HOST_LLVM_SHIM. Native bases and CI SDKs from earlier Prepare runs
+ * (which ci.yml may still select) carry only this one, so build-compiler.mjs falls back to it and
+ * user SDK packaging strips it. Drop it once no consumable Prepare run predates the rename.
+ */
+export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
 /**
  * LLVM headers and the prebuilt cjselfhost_llvmshim.o that build-compiler.mjs reads
  * from its parent SDK (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O) to relink the
@@ -29,7 +37,19 @@ const HLE_NODE_MODULES = HLE_SHARE + '/dtsparser/node_modules';
  * keeps them: ci.yml rebuilds the compiler on top of it with `--stage installed`,
  * where the parent SDK is also the native input.
  */
-export const SELF_HOST_LLVM_HANDOFFS = Object.freeze(['third_party/llvm/include', 'third_party/llvm/fixed-llc']);
+export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
+  'third_party/llvm/include',
+  path.posix.dirname(SELF_HOST_LLVM_SHIM),
+  path.posix.dirname(LEGACY_SELF_HOST_LLVM_SHIM),
+]);
+
+/** The shim object under `native`: the current path, else a pre-rename native base's copy. */
+export function selfHostLlvmShim(native) {
+  const current = path.join(native, SELF_HOST_LLVM_SHIM);
+  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
+  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+}
+
 const withinAny = (rel, roots) => roots.some((root) => rel === root || rel.startsWith(root + '/'));
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
@@ -124,27 +144,6 @@ export function alignHleLayout(sdk) {
   rmrf(share);
   const toolsShare = path.join(sdk, 'tools/share');
   if (fs.existsSync(toolsShare) && fs.readdirSync(toolsShare).length === 0) fs.rmdirSync(toolsShare);
-}
-
-const STDX_PATH_REFERENCE = /stdx[\\/]/;
-
-/** Removes the stdx library directory that build/lib/sdk-install.mjs adds to envsetup PATHs. */
-export function scrubEnvsetupStdxContent(ext, content) {
-  if (ext === 'sh') return content.replace(/:\$\{CANGJIE_HOME\}\/stdx\/[^:"$]*/g, '');
-  if (ext === 'bat') return content.replace(/%CANGJIE_HOME%stdx\\[^;"]*;?/g, '');
-  if (ext === 'ps1') return content.replace(/^[^\r\n]*\\stdx\\[^\r\n]*(?:\r?\n)?/gm, '');
-  throw Error('unsupported envsetup extension: ' + ext);
-}
-
-export function scrubEnvsetupStdx(sdk) {
-  for (const ext of ['sh', 'bat', 'ps1']) {
-    const file = path.join(sdk, 'envsetup.' + ext);
-    if (!fs.existsSync(file)) continue;
-    const before = fs.readFileSync(file, 'utf8');
-    const after = scrubEnvsetupStdxContent(ext, before);
-    if (after !== before) fs.writeFileSync(file, after);
-    if (STDX_PATH_REFERENCE.test(after)) throw Error('envsetup.' + ext + ' still references stdx');
-  }
 }
 
 const LEGACY_SDK_DIRECTORIES = Object.freeze([

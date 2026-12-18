@@ -6,7 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup, patchEnvsetupContent } from '../../build/lib/sdk-install.mjs';
-import { scrubEnvsetupStdx } from '../../build/package/layout.mjs';
 
 function install(t, platform) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk with spaces-'));
@@ -33,7 +32,6 @@ for (const key of ['linux-x64', 'linux-aarch64', 'darwin-x64', 'darwin-arm64', '
       }
     }
     if (win) {
-      scrubEnvsetupStdx(sdk);
       bin.push('tools/lib', ...libs, 'third_party/llvm/bin', 'third_party/python');
     }
     const env = {
@@ -88,33 +86,27 @@ test('Linux envsetup resolves a relative source in zsh', unix, t => {
   assert.equal(result.stdout.trim(), sdk);
 });
 
-test('Windows envsetup handles unset and empty PATH before and after stdx removal', unix, t => {
+test('Windows envsetup handles unset and empty PATH', unix, t => {
   const win = sdkPlatform('windows-x64');
   const sdk = install(t, win);
   const file = path.join(sdk, 'envsetup.sh');
-  const dirs = ['bin', 'tools/bin', 'tools/lib', 'runtime/lib/' + win.tuple, 'lib/' + win.tuple,
-    'third_party/llvm/bin', 'third_party/python'];
-  for (const scrubbed of [false, true]) {
-    if (scrubbed) scrubEnvsetupStdx(sdk);
-    const stdx = scrubbed ? [] : ['stdx/' + win.tuple + '/dynamic/stdx'];
-    const expected = [...dirs, ...stdx, '.cjpm/bin'].map(dir => path.join(sdk, dir));
-    for (const init of ['unset PATH', 'PATH=']) {
-      const result = spawnSync('bash', ['-c', [
-        'set -euo pipefail',
-        init,
-        'source "$1"',
-        'printf "%s" "$PATH"',
-      ].join('\n'), '_', file], { env: { HOME: sdk }, encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(result.stdout.split(':'), expected);
-    }
+  const expected = ['bin', 'tools/bin', 'tools/lib', 'runtime/lib/' + win.tuple, 'lib/' + win.tuple,
+    'third_party/llvm/bin', 'third_party/python', '.cjpm/bin'].map(dir => path.join(sdk, dir));
+  for (const init of ['unset PATH', 'PATH=']) {
+    const result = spawnSync('bash', ['-c', [
+      'set -euo pipefail',
+      init,
+      'source "$1"',
+      'printf "%s" "$PATH"',
+    ].join('\n'), '_', file], { env: { HOME: sdk }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.split(':'), expected);
   }
 });
 
 test('Windows cmd and PowerShell resolve the script directory and ship all DLL paths', t => {
   const win = sdkPlatform('windows-x64');
   const sdk = install(t, win);
-  scrubEnvsetupStdx(sdk);
   for (const ext of ['bat', 'ps1']) {
     const script = fs.readFileSync(path.join(sdk, 'envsetup.' + ext), 'utf8');
     assert.match(script, ext === 'bat' ? /CANGJIE_HOME=%~dp0/ :

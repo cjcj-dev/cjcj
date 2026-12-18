@@ -10,7 +10,9 @@ import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents } from '../../build/extras/components.mjs';
 import {
+  LEGACY_SELF_HOST_LLVM_SHIM,
   SELF_HOST_LLVM_HANDOFFS,
+  SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
   assertCleanSdkLayout,
   extractZip,
@@ -22,8 +24,7 @@ import {
   relocatedSelfCompile,
   relocatedTestArgs,
   releaseArchiveSets,
-  scrubEnvsetupStdx,
-  scrubEnvsetupStdxContent,
+  selfHostLlvmShim,
   stripPackagedBinaries,
   verifiedReleaseAssets,
   writeChecksums,
@@ -89,6 +90,8 @@ const PRUNED_PYTHON = [
 const SELF_HOST_HANDOFF_FILES = [
   'third_party/llvm/include/llvm/IR/Module.h',
   'third_party/llvm/include/llvm-c/Core.h',
+  'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
+  // Pre-rename native bases still carry it; user SDKs must strip it as well.
   'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
 ];
 
@@ -332,6 +335,7 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'tools/share/hle/dtsparser/node_modules',
     'third_party/llvm/include',
     'third_party/llvm/include/llvm/IR',
+    'third_party/llvm/runtime_shim',
     'third_party/llvm/fixed-llc',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
@@ -378,7 +382,11 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
 });
 
 test('packagedSdkFilter strips the self-host LLVM handoffs from user SDKs only', () => {
-  assert.deepEqual(SELF_HOST_LLVM_HANDOFFS, ['third_party/llvm/include', 'third_party/llvm/fixed-llc']);
+  assert.deepEqual(SELF_HOST_LLVM_HANDOFFS, [
+    'third_party/llvm/include',
+    'third_party/llvm/runtime_shim',
+    'third_party/llvm/fixed-llc',
+  ]);
   const source = path.join(os.tmpdir(), 'host-sdk');
   const user = packagedSdkFilter(source);
   const ci = packagedSdkFilter(source, { selfHostHandoffs: true });
@@ -388,6 +396,8 @@ test('packagedSdkFilter strips the self-host LLVM handoffs from user SDKs only',
     'third_party/llvm/include/llvm',
     'third_party/llvm/include/llvm/IR/Module.h',
     'third_party/llvm/include/llvm-c/Core.h',
+    'third_party/llvm/runtime_shim',
+    'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
     'third_party/llvm/fixed-llc',
     'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
   ];
@@ -404,6 +414,7 @@ test('packagedSdkFilter strips the self-host LLVM handoffs from user SDKs only',
     'third_party/llvm/lib/libLLVM-15.so',
     'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py',
     'third_party/llvm/include-extra/x.h',
+    'third_party/llvm/runtime_shim.txt',
     'third_party/llvm/fixed-llc.txt',
     'third_party/llvm/lib/include/x.h',
     'include/cangjie/Cangjie.h',
@@ -425,7 +436,7 @@ test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI 
     put(sdk + '/' + rel, 'x');
     assert.throws(
       () => assertCleanSdkLayout(sdk),
-      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|fixed-llc)$'),
+      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|runtime_shim|fixed-llc)$'),
       rel,
     );
     assert.doesNotThrow(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), rel);
@@ -450,25 +461,54 @@ test('embedded Python pruning is anchored to the Python root on POSIX and Window
     assert.equal(prunedPythonPath(rel), false, rel);
 });
 
-test('envsetup scripts carry no stdx paths after packaging', (t) => {
-  const win = sdkPlatform('windows-x64');
-  const sdk = tmp(t, 'envsetup-');
-  installEnvsetup(sdk, win);
-  const extensions = ['sh', 'bat', 'ps1'];
-  for (const ext of extensions) {
-    const patched = fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8');
-    assert.match(patched, /stdx/, 'fixture must exercise the stdx PATH entry for ' + ext);
-    const scrubbed = scrubEnvsetupStdxContent(ext, patched);
-    assert.doesNotMatch(scrubbed, /stdx/i, ext);
-    assert.match(scrubbed, /third_party.llvm.bin/, ext);
-    assert.match(scrubbed, /third_party.python/, ext);
-    assert.match(scrubbed, /tools.lib/, ext);
+test('envsetup templates expose no stdx paths on any host', (t) => {
+  for (const target of RELEASE_TARGETS) {
+    const platform = sdkPlatform(target.host);
+    const sdk = tmp(t, 'envsetup-');
+    installEnvsetup(sdk, platform);
+    const scripts = platform.os === 'win32' ? ['sh', 'bat', 'ps1'] : ['sh'];
+    assert.deepEqual(fs.readdirSync(sdk).sort(), scripts.map((ext) => 'envsetup.' + ext).sort(), target.key);
+    for (const ext of scripts)
+      assert.doesNotMatch(fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8'), /stdx/i, target.key + ' ' + ext);
   }
-  scrubEnvsetupStdx(sdk);
-  for (const ext of extensions)
-    assert.doesNotMatch(fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8'), /stdx/i, ext);
-  put(sdk + '/envsetup.sh', 'export CANGJIE_STDX_PATH="${CANGJIE_HOME}/stdx/linux_x86_64_cjnative/static/stdx"\n');
-  assert.throws(() => scrubEnvsetupStdx(sdk), /still references stdx/);
+});
+
+test('package-sdk regenerates a stale host envsetup instead of shipping it', (t) => {
+  const dir = tmp(t, 'pkg-envsetup-');
+  const source = dir + '/host-sdk';
+  fakeHostSdk(source);
+  // A host SDK assembled before the templates dropped stdx still exports it.
+  put(source + '/envsetup.sh', 'export PATH="${CANGJIE_HOME}/stdx/linux_x86_64_cjnative/dynamic/stdx:$PATH"\n');
+  const result = spawnSync(
+    process.execPath,
+    [...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs', '--sdk', source, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  fs.mkdirSync(dir + '/fresh');
+  assert.equal(spawnSync('tar', ['-xzf', dir + '/dist/cjcj-1.0.0-linux-x64.tar.gz', '-C', dir + '/fresh']).status, 0);
+  const expected = tmp(t, 'envsetup-expected-');
+  installEnvsetup(expected, sdkPlatform('linux-x64'));
+  assert.equal(
+    fs.readFileSync(dir + '/fresh/cangjie/envsetup.sh', 'utf8'),
+    fs.readFileSync(expected + '/envsetup.sh', 'utf8'),
+  );
+});
+
+test('the self-host LLVM shim prefers the current handoff and falls back to a pre-rename native base', (t) => {
+  assert.equal(SELF_HOST_LLVM_SHIM, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o');
+  assert.equal(LEGACY_SELF_HOST_LLVM_SHIM, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o');
+  const native = tmp(t, 'native-');
+  const current = path.join(native, SELF_HOST_LLVM_SHIM);
+  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
+  // Neither exists: report the current path so callers rebuild or fail against it.
+  assert.equal(selfHostLlvmShim(native), current);
+  put(legacy, 'legacy');
+  assert.equal(selfHostLlvmShim(native), legacy);
+  put(current, 'current');
+  assert.equal(selfHostLlvmShim(native), current);
+  fs.rmSync(legacy);
+  assert.equal(selfHostLlvmShim(native), current);
 });
 
 test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives', async (t) => {

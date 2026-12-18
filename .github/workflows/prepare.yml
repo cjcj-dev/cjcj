@@ -938,7 +938,7 @@ jobs:
       run: |-
         rm -rf ../stage2 ../final-std ../stage3.target
         rm -f host-sdk-core.tar final-stdlib.tar "$RUNNER_TEMP/stage3-target-cache.tar"
-        node build/package-sdk.mjs --profile ci --platform "$PLATFORM" --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
+        node build/package-sdk.mjs --profile ci --platform "$PLATFORM" --sdk ../host-sdk --version "$VERSION" --out ../dist
         mkdir -p ../ci-sdk
         node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-$PLATFORM.tar.gz" --dir ../ci-sdk
         node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --platform "$PLATFORM" --mode smoke --profile ci

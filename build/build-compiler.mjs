@@ -46,6 +46,7 @@ import {
 } from './compiler/link-options.mjs';
 import { pgoBuildOptions, resolveLlvmProfdata, validatePgoProfile } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
+import { selfHostLlvmShim } from './package/layout.mjs';
 
 const VERSION_LINE = /^public let CANGJIE_VERSION: String = "([^"\n]*)"$/gm;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -538,8 +539,6 @@ export function cjpmBuildEnvironment(stage, env) {
   // The commit has already been compiled into the native shim. sccache
   // fingerprints CJC* variables for every package in the workspace.
   delete env.CJCJ_COMMIT;
-  if (!env.CJPM_CJC_WRAPPER?.replaceAll(';', '').trim() && env.CANGJIE_COMPILER_LAUNCHER?.trim())
-    env.CJPM_CJC_WRAPPER = env.CANGJIE_COMPILER_LAUNCHER;
   // Stage2 runs the stage1 compiler on the official CMC runtime.
   if (stage !== 'stage2') return env;
   return {
@@ -717,7 +716,7 @@ async function assembleStage(options, crossSdk, pgo) {
     });
   }
   const commit = runCapture('git', ['-C', source, 'rev-parse', 'HEAD']).trim();
-  const shim = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
+  const shim = selfHostLlvmShim(native);
   const env = {
     ...cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey),
     CJCJ_COMMIT: commit,
@@ -725,7 +724,7 @@ async function assembleStage(options, crossSdk, pgo) {
     ...(darwinSdk ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
     CANGJIE_BUILD_JOBS: budget.jobs,
-    CJCJ_LLVM_SHIM_O: path.join(native, shim),
+    CJCJ_LLVM_SHIM_O: shim,
     ...mingwCompilerEnvironment(mingw, { winCrossSdk, win }),
   };
   const files = [
@@ -829,7 +828,7 @@ async function assembleStage(options, crossSdk, pgo) {
         // stage3 and installed compilers stay at -O2.
         await fs.writeFile(manifest, withBootstrapOptimization(rootText));
       }
-      await buildStage1Objects(source, native, platform, env, legacyHost, path.join(native, shim));
+      await buildStage1Objects(source, native, platform, env, legacyHost, shim);
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });

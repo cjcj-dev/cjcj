@@ -295,9 +295,9 @@ const noLaunchers=Object.fromEntries(launcherNames.map(name=>[name,undefined]));
 const mockLaunchers=Object.fromEntries(launcherNames.map((name,index)=>[name,'/mock cache/launcher '+index]));
 function compilerFixture(t){
   const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage1';
-  const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
+  const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
-    ...['lib','compiler'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
+    ...['lib','compiler','package'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
     'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
@@ -323,6 +323,22 @@ function compilerFixture(t){
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   return {dir,src,host,native,out,shim,selected,commit,exec};
 }
+
+test('stage1 reads the shim from a pre-rename native base until the current handoff exists',linux,t=>{
+  const {host,native,out,selected,exec}=compilerFixture(t);
+  const legacy=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
+  fs.rmSync(selected);put(legacy,'legacy shim');
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+set -eu
+test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = "$EXPECT_SHIM"
+mkdir -p "$3/release/bin"
+echo stage1 > "$3/release/bin/cjc"
+`,0o755);
+  const args=dest=>['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',dest];
+  exec(process.execPath,args(out),{EXPECT_SHIM:'legacy shim'});
+  put(selected,'current shim');
+  exec(process.execPath,args(out+'-current'),{EXPECT_SHIM:'current shim'});
+});
 
 test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   const {dir,src,host,native,out,shim,selected,commit,exec}=compilerFixture(t);
@@ -1332,7 +1348,7 @@ registerHooks({resolve(specifier,ctx,next){
     if(intel)assert.equal(shim[i+1],'x86_64');
     const slices=calls.filter(c=>c.cmd==='lipo').map(c=>c.args);
     assert.deepEqual(slices,intel?['../flatbuffers/bin/flatc','lib/libLLVM.dylib','lib/liblldb.dylib','bin/llc','lib/libxml2.dylib',
-      'fixed-llc/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
+      'runtime_shim/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
 
   });
 }
@@ -3098,7 +3114,7 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
   assert.ok(macEnv.DYLD_FALLBACK_LIBRARY_PATH.split(':').includes('/sdk/third_party/llvm/lib'));
 
   if(process.platform!=='linux')return;
-  const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),compilerSrc=path.join(dir,'compiler'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
   for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/libLLVM-15.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
@@ -3128,7 +3144,7 @@ cp.spawnSync=(cmd,args)=>{
   const child=spawnSync(process.execPath,[
     '--import',preload,
     path.join(repo,'build/package-sdk.mjs'),
-    '--sdk',sdk,'--platform','windows-x64','--compiler-source',compilerSrc,'--version','0.0.2','--out',out,
+    '--sdk',sdk,'--platform','windows-x64','--version','0.0.2','--out',out,
   ],{cwd:dir,encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
   const pack=JSON.parse(fs.readFileSync(checkLog,'utf8'));
@@ -3158,7 +3174,7 @@ cp.spawnSync=(cmd,args)=>{
     const bad=spawnSync(process.execPath,[
       '--import',preload,
       path.join(repo,'build/package-sdk.mjs'),
-      '--sdk',badSdk,'--platform','windows-x64','--compiler-source',compilerSrc,'--version','0.0.2','--out',path.join(dir,'dist-'+legacy.replace(/[^a-z0-9]/gi,'_')),
+      '--sdk',badSdk,'--platform','windows-x64','--version','0.0.2','--out',path.join(dir,'dist-'+legacy.replace(/[^a-z0-9]/gi,'_')),
     ],{cwd:dir,encoding:'utf8'});
     assert.equal(bad.status,1,'expected package-sdk to reject legacy '+legacy);
     assert.match(bad.stderr,/unexpected legacy (?:SDK directory|entry recipe)/);
