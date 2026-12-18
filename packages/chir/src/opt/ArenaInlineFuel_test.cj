@@ -1,0 +1,90 @@
+package cjcj::chir.opt
+
+import cjcj::chir.*
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class ArenaInlineFuelTest {
+    @TestCase
+    func tightFuelPrefersLoopAndSmallCallees(): Unit {
+        let f = OptPackageFixture()
+        let small = f.Fn("small")
+        small.Exit(small.entry)
+        small.Verify()
+
+        let large = f.Fn("large")
+        let literal = ArenaOptLiteral(large.body, f.int, LiteralKind.INT, bits: 1)
+        for (_ in 0..8) { large.body.AppendExpr(large.entry, ExprKind.CONSTANT, [literal], result: large.Value(f.int)) }
+        large.Exit(large.entry)
+        large.Verify()
+
+        let caller = f.Fn("caller")
+        let header = caller.Block()
+        let body = caller.Block()
+        let done = caller.Block()
+        caller.body.AppendExpr(caller.entry, ExprKind.BRANCH,
+            [caller.Value(f.bool), caller.Target(header), caller.Target(done)], payload: [0u64])
+        let largeCall = caller.Apply(header, large.id)
+        let smallCall = caller.Apply(header, small.id)
+        caller.Jump(header, body)
+        caller.Jump(body, header)
+        caller.Exit(done)
+        caller.Verify()
+
+        let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(fuelBudget: 1))
+        @Expect(pass.RunOnPackage(), 1)
+        @Assert(caller.body.IsDeleted(smallCall))
+        @Assert(!caller.body.IsDeleted(largeCall))
+        let reports = pass.GetFallbackDiagnostics()
+        @Assert(reports.size >= 1)
+        var sawFuel = false
+        for (report in reports) {
+            if (report.callee == large.id && report.reason == ArenaInlineFallbackReason.FUEL_EXHAUSTED) {
+                sawFuel = true
+                @Expect(report.functionName, "large")
+                @Expect(report.callerName, "caller")
+                @Expect(report.pass, "ArenaFunctionInline")
+                @Expect(report.stage, "quick-specialize")
+            }
+        }
+        @Assert(sawFuel)
+        caller.Verify()
+    }
+
+    @TestCase
+    func fallbackDiagnosticsDistinguishSizeAndCycle(): Unit {
+        let f = OptPackageFixture()
+        let large = f.Fn("tooLarge")
+        let literal = ArenaOptLiteral(large.body, f.int, LiteralKind.INT, bits: 2)
+        for (_ in 0..40) { large.body.AppendExpr(large.entry, ExprKind.CONSTANT, [literal], result: large.Value(f.int)) }
+        large.Exit(large.entry)
+        large.Verify()
+
+        let recursive = f.Fn("recursive")
+        recursive.Apply(recursive.entry, recursive.id)
+        recursive.Exit(recursive.entry)
+        recursive.Verify()
+
+        let caller = f.Fn("diagnosticCaller")
+        caller.Apply(caller.entry, large.id)
+        caller.Apply(caller.entry, recursive.id)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(fuelBudget: 4096))
+        pass.RunOnPackage()
+        let reports = pass.GetFallbacks()
+        var sawLarge = false
+        var sawCycle = false
+        for (report in reports) {
+            if (report.callee == large.id && report.reason == ArenaInlineFallbackReason.TOO_LARGE) { sawLarge = true }
+            if (report.callee == recursive.id && report.reason == ArenaInlineFallbackReason.CYCLE) { sawCycle = true }
+        }
+        @Assert(sawLarge)
+        @Assert(sawCycle)
+        caller.Verify()
+        recursive.Verify()
+    }
+}

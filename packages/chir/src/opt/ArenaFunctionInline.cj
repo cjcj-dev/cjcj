@@ -75,16 +75,30 @@ public struct ArenaInlinePolicy {
     public let optimizationLevel: OptimizationLevel
     public let arrayLambdaOpt: Bool
     public let dedupThrowHelpers: Bool
+    // A negative value selects the deterministic level-based default.
+    public let fuelBudget: Int64
+    // `fuel` is kept as a short spelling for integrations that expose policy
+    // knobs directly to users.
+    public let fuel: Int64
     // CHIR has no serialized ALWAYS_INLINE attribute. Feature wiring can
     // supply forced inline requests here without allocating declaration metadata.
     public let alwaysInline: Array<FuncId>
 
     public init(optimizationLevel!: OptimizationLevel = OptimizationLevel.O2, alwaysInline!: Array<FuncId> = [],
-        arrayLambdaOpt!: Bool = false, dedupThrowHelpers!: Bool = true) {
+        arrayLambdaOpt!: Bool = false, dedupThrowHelpers!: Bool = true,
+        fuelBudget!: Int64 = -1, fuel!: Int64 = -1) {
         this.optimizationLevel = optimizationLevel
         this.alwaysInline = alwaysInline
         this.arrayLambdaOpt = arrayLambdaOpt
         this.dedupThrowHelpers = dedupThrowHelpers
+        this.fuelBudget = fuelBudget
+        this.fuel = fuel
+    }
+
+    public func CallerFuel(): Int64 {
+        let selected = if (fuelBudget >= 0) { fuelBudget } else { fuel }
+        if (selected >= 0) { return selected }
+        ArenaInlineFuelFor(optimizationLevel)
     }
 }
 
@@ -118,6 +132,7 @@ public class ArenaFunctionInline {
     private let jobs: Int64
     private let arrayInitUnit: ChirTypeId
     private let throwHelperCache = HashMap<String, FuncId>()
+    private let fallbackByCaller: Array<ArrayList<ArenaInlineFallback>>
 
     public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy(), jobs!: Int64 = 1) {
         this.pkg = pkg
@@ -131,12 +146,31 @@ public class ArenaFunctionInline {
         } else { ARENA_INVALID_ID }
         concreteTypes = ArenaInlineConcreteTypes(pkg.typeArena)
         graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
+        fallbackByCaller = Array<ArrayList<ArenaInlineFallback>>(Int64(pkg.typeArena.FunctionCount()),
+            { _ => ArrayList<ArenaInlineFallback>() })
     }
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
 
+    // Entries are ordered by stable arena IDs, so parallel workers cannot
+    // change the order seen by opt-remarks consumers.
+    public func GetFallbackDiagnostics(): ArrayList<ArenaInlineFallback> {
+        let out = ArrayList<ArenaInlineFallback>()
+        for (entries in fallbackByCaller) { for (entry in entries) { out.add(entry) } }
+        sort(out, by: { a: ArenaInlineFallback, b: ArenaInlineFallback =>
+            if (a.caller != b.caller) { a.caller.compare(b.caller) }
+            else if (a.callee != b.callee) { a.callee.compare(b.callee) }
+            else if (a.site != b.site) { a.site.compare(b.site) }
+            else { ArenaInlineFallbackReasonIndex(a.reason).compare(ArenaInlineFallbackReasonIndex(b.reason)) }
+        })
+        out
+    }
+
+    public func GetFallbacks(): ArrayList<ArenaInlineFallback> { GetFallbackDiagnostics() }
+
     public func RunOnPackage(): Int64 {
         let types = pkg.typeArena
+        for (entries in fallbackByCaller) { entries.clear() }
         let bodies = pkg.SnapshotBodies()
         let preserve = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
         types.WithReadOnlyTypes({ =>
@@ -175,16 +209,19 @@ public class ArenaFunctionInline {
                 var budgetCount = 0i64
                 var expr = 0u32
                 var transitive = 0i64
+                let fuel = ArenaInlineFuelController(policy.CallerFuel())
                 for (depth in 0..3) {
                     let end = body.ExprCount()
                     if (expr == end) { break }
-                    while (expr < end) {
-                        let current = expr
-                        expr++
+                    let candidates = InlineCandidates(body, expr, end, fuel)
+                    expr = end
+                    for (current in candidates) {
+                        if (body.IsDeleted(current)) { continue }
                         if (depth != 0 && (transitive >= 32 ||
                             !CanRevisit(body, current, finished, allowTransitive))) { continue }
                         let (didInline, counted) = TryInlineInternal(body, current, budgetCount, false,
-                            localEffects: Some(local), waveBodies: Some(bodies))
+                            localEffects: Some(local), waveBodies: Some(bodies), fuel: Some(fuel),
+                            fallbacks: Some(fallbackByCaller[Int64(id)]))
                         if (didInline) {
                             results[index]++
                             if (counted) { budgetCount++ }
@@ -333,14 +370,19 @@ public class ArenaFunctionInline {
 
     private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
         localEffects!: Option<ArenaOptEffectMap> = None,
-        waveBodies!: Option<Array<Option<ChirFuncArena>>> = None): (Bool, Bool) {
+        waveBodies!: Option<Array<Option<ChirFuncArena>>> = None,
+        fuel!: Option<ArenaInlineFuelController> = None,
+        fallbacks!: Option<ArrayList<ArenaInlineFallback>> = None): (Bool, Bool) {
         if (body.IsDeleted(expr)) { return (false, false) }
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return (false, false) }
         let value = body.Operand(expr, 0)
         if (ArenaValueTag(value) != ARENA_FUNCTION) { return (false, false) }
         let target = body.ReadValue(value).meta
-        if (target == body.FunctionId() || graph.IsDirectRecursive(target)) { return (false, false) }
+        if (target == body.FunctionId() || graph.IsDirectRecursive(target)) {
+            RecordFallback(body, target, expr, ArenaInlineFallbackReason.CYCLE, fallbacks)
+            return (false, false)
+        }
         let callee: Option<ChirFuncArena> = if (let Some(bodies) <- waveBodies) {
             if (Int64(target) < bodies.size) { bodies[Int64(target)] } else { None }
         } else { pkg.GetBody(target) }
@@ -369,8 +411,24 @@ public class ArenaFunctionInline {
         let optimizeSize = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.Os)
         let unlimited = force || forced.contains(target) || Whitelisted(source, row) ||
             (!optimizeSize && FitsInlineSize(source, if (frozen.contains(target)) { 16 } else { 8 }, countDebug: false))
-        if (!unlimited && (count >= (if (optimizeSize) { 20 } else { 64 }) ||
-            !WithinCost(source, row, body, expr))) { return (false, false) }
+        let fuelLimited = !force && !forced.contains(target)
+        if (!unlimited && count >= (if (optimizeSize) { 20 } else { 64 })) {
+            RecordFallback(body, target, expr, ArenaInlineFallbackReason.FUEL_EXHAUSTED, fallbacks)
+            return (false, false)
+        }
+        if (!unlimited && !WithinCost(source, row, body, expr)) {
+            RecordFallback(body, target, expr, ArenaInlineFallbackReason.TOO_LARGE, fallbacks)
+            return (false, false)
+        }
+        let inlineCost = if (let Some(controller) <- fuel) { controller.Cost(source) } else { 0i64 }
+        if (fuelLimited) {
+            if (let Some(controller) <- fuel) {
+                if (!controller.CanAfford(inlineCost)) {
+                    RecordFallback(body, target, expr, ArenaInlineFallbackReason.FUEL_EXHAUSTED, fallbacks)
+                    return (false, false)
+                }
+            }
+        }
         let root = source.RootGroup()
         if (root == ARENA_INVALID_ID) { return (false, false) }
         let group = source.ReadGroup(root)
@@ -381,8 +439,54 @@ public class ArenaFunctionInline {
         if (largeBlock && !expansion.CanInlineStraightLine()) { return (false, false) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run(straightLine: largeBlock)
+        if (fuelLimited) {
+            if (let Some(controller) <- fuel) { controller.Spend(inlineCost) }
+        }
         RecordChange(body, target, localEffects)
         return (true, !unlimited)
+    }
+
+    private func RecordFallback(body: ChirFuncArena, target: FuncId, expr: ExprId,
+        reason: ArenaInlineFallbackReason, fallbacks: Option<ArrayList<ArenaInlineFallback>>): Unit {
+        if (let Some(entries) <- fallbacks) {
+            let types = pkg.typeArena
+            for (entry in entries) {
+                if (entry.caller == body.FunctionId() && entry.callee == target && entry.site == expr &&
+                    entry.reason == reason) { return }
+            }
+            entries.add(ArenaInlineFallback(
+                ArenaInlineFunctionName(types, target),
+                ArenaInlineFunctionName(types, body.FunctionId()), body.FunctionId(), target, expr,
+                "ArenaFunctionInline", "quick-specialize", reason))
+        }
+    }
+
+    private func InlineCandidates(body: ChirFuncArena, start: ExprId, end: ExprId,
+        fuel: ArenaInlineFuelController): ArrayList<ExprId> {
+        let candidates = ArrayList<ExprId>()
+        for (id in start..end) {
+            if (body.IsDeleted(id)) { continue }
+            let kind = ArenaKind(body, id)
+            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add(id) }
+        }
+        sort(candidates, by: { left: ExprId, right: ExprId =>
+            let leftScore = InlinePriority(body, left, fuel)
+            let rightScore = InlinePriority(body, right, fuel)
+            if (leftScore != rightScore) { rightScore.compare(leftScore) } else { left.compare(right) }
+        })
+        candidates
+    }
+
+    private func InlinePriority(body: ChirFuncArena, expr: ExprId,
+        fuel: ArenaInlineFuelController): Int64 {
+        let value = body.Operand(expr, 0)
+        if (ArenaValueTag(value) != ARENA_FUNCTION) { return 0 }
+        let target = body.ReadValue(value).meta
+        let source = pkg.GetBody(target)
+        let size = if (let Some(callee) <- source) { fuel.Cost(callee) } else { 1i64 }
+        let loop = ArenaInlineIsLoopBlock(body, body.ReadLink(expr).parent)
+        // Loop sites dominate under constrained fuel, then smaller callees.
+        (if (loop) { 1_000_000i64 } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
 
     private func RecordChange(body: ChirFuncArena, target: FuncId, localEffects: Option<ArenaOptEffectMap>): Unit {
