@@ -147,6 +147,7 @@ runs:
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE_PATH"
           echo "CANGJIE_COMPILER_LAUNCHER=$SCCACHE_PATH"
           echo "CMAKE_CANGJIE_COMPILER_LAUNCHER=$SCCACHE_PATH"
+          echo "CJPM_CJC_WRAPPER=$SCCACHE_PATH"
         } >> "$GITHUB_ENV"
 
     - name: Select the sccache storage backend

@@ -143,17 +143,11 @@ export function testWorkerArgs(testWorkers, jobCount) {
   return workers > 1 ? ['--parallel', String(Math.floor(workers))] : [];
 }
 
-// `cjpm test` compiles the workspace's dependency closure through the same launcher
-// as build-compiler.mjs's cjpmBuildEnvironment: route an sccache CANGJIE_COMPILER_LAUNCHER
-// through CJPM_CJC_WRAPPER (pinned cjcj-tools cjpm also falls back to the launcher itself;
-// older cjpm only reads the wrapper) and keep CJCJ_COMMIT out of the CJC* variables
-// sccache fingerprints. `cjpm test` takes no --opt-level at the pinned cjcj-tools (only
-// `cjpm build` does), so package test builds keep the manifests' optimization level.
+// Keep per-commit CJCJ_COMMIT out of the CJC* variables sccache fingerprints;
+// sccache/action.yml exports CJPM_CJC_WRAPPER directly for cjpm.
 export function packageTestEnvironment(env) {
   env = { ...env };
   delete env.CJCJ_COMMIT;
-  if (!env.CJPM_CJC_WRAPPER?.replaceAll(';', '').trim() && env.CANGJIE_COMPILER_LAUNCHER?.trim())
-    env.CJPM_CJC_WRAPPER = env.CANGJIE_COMPILER_LAUNCHER;
   return env;
 }
 

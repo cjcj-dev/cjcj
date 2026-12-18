@@ -2328,15 +2328,13 @@ test('an explicit CJCJ_HEAP_SIZE no longer serializes Java interop or the SDK to
   assert.match(extras, /const toolConcurrency = sdkToolConcurrency\(canSpawnAsync, toolBudget\.jobs, options\.jobs\);/);
 });
 
-test('package tests route cjpm test compiles through the sccache launcher', () => {
-  const launcher = '/opt/sccache/bin/sccache';
-  const env = packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJCJ_COMMIT: 'abc', PATH: '/bin' });
-  assert.equal(env.CJPM_CJC_WRAPPER, launcher);
+test('sccache action exports CJPM_CJC_WRAPPER directly and package tests strip CJCJ_COMMIT', () => {
+  const sccacheAction = fs.readFileSync(path.join(repo, '.github/actions/sccache/action.yml'), 'utf8');
+  assert.match(sccacheAction, /echo "CJPM_CJC_WRAPPER=\$SCCACHE_PATH"/);
+  const env = packageTestEnvironment({ CJPM_CJC_WRAPPER: '/opt/sccache/bin/sccache', CJCJ_COMMIT: 'abc', PATH: '/bin' });
+  assert.equal(env.CJPM_CJC_WRAPPER, '/opt/sccache/bin/sccache');
   assert.equal(env.CJCJ_COMMIT, undefined, 'a per-commit CJC* variable would defeat sccache across commits');
   assert.equal(env.PATH, '/bin');
-  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJPM_CJC_WRAPPER: '/w;--x' }).CJPM_CJC_WRAPPER, '/w;--x');
-  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: launcher, CJPM_CJC_WRAPPER: ' ; ' }).CJPM_CJC_WRAPPER, launcher);
-  assert.equal(packageTestEnvironment({ CANGJIE_COMPILER_LAUNCHER: '  ' }).CJPM_CJC_WRAPPER, undefined);
   const testSdk = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
   assert.match(testSdk, /run\(cjpm, argv, \{ cwd: tree, env: packageTestEnvironment\(env\) \}\)/);
   for (const argv of packageTestCommands('all', '/reports', '/target'))
