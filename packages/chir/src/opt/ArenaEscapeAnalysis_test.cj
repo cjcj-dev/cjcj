@@ -2,6 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::utils.REF_PACKAGE_NAME
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -259,9 +260,11 @@ class ArenaEscapeAnalysisTest {
         ChirArenaVerifier.Verify(fn.body)
 
         let facts = ArenaEscapeAnalysis.AnalyzePackage(pkg)
-        for (value in [a, b, c, d, e, f]) {
+        for (value in [a, b, c, d, f]) {
             @Expect(facts.EscapeState(fn.id, value.id), ArenaEscapeState.GlobalEscape)
         }
+        // Reading the TypeInfo header publishes nothing.
+        @Expect(facts.EscapeState(fn.id, e.id), ArenaEscapeState.NoEscape)
     }
 
     @TestCase
@@ -687,5 +690,123 @@ class ArenaEscapeAnalysisTest {
         let facts = ArenaEscapeAnalysis.AnalyzePackage(ir.Finish())
         @Expect(facts.FunctionFacts(cycle[0].id).getOrThrow().summary.widened)
         @Expect(facts.EscapeState(caller.id, local.id), ArenaEscapeState.GlobalEscape)
+    }
+
+    @TestCase
+    func RttiGuardKeepsReceiverLocal(): Unit {
+        let ir = OptIR("escape")
+        let bool = ir.types.GetBoolTy()
+        let unit = ir.types.GetUnitTy()
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Guarded")
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        let ref = ir.types.GetRefTy(ty)
+        let info = ir.types.GetCPointerTy(ir.types.GetInt64Ty())
+        let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+        // The guard ArenaDevirtualization emits: GET_RTTI(receiver) == GET_RTTI_STATIC(T).
+        let checker = ir.Declare(ir.types.GetFuncTy([ref], bool), "isGuarded")
+        let check = checker.Group().Block()
+        let actual = check.emit.CreateGetRTTI(info, checker.Param(0), check.id)
+        let expected = check.emit.CreateGetRTTIStatic(info, ty, check.id)
+        check.Exit(value: Some(check.Binary(ExprKind.EQUAL, bool, actual, expected)))
+
+        let caller = ir.Declare(ir.types.GetFuncTy([], unit), "guarded")
+        let entry = caller.Group().Block()
+        let probe = entry.Allocate(ref, ty)
+        entry.emit.CreateGetRTTI(info, probe, entry.id)
+        let local = entry.Allocate(ref, ty)
+        entry.Apply(bool, checker, args: [local])
+        let escaping = entry.Allocate(ref, ty)
+        entry.emit.CreateGetRTTI(info, escaping, entry.id)
+        entry.Store(escaping, sink)
+        entry.Exit()
+        let pkg = ir.Finish()
+        for (fn in [checker, caller]) { ChirArenaVerifier.Verify(fn.body) }
+
+        let own = ArenaEscapeAnalysis.AnalyzeFunction(caller.body)
+        @Expect(own.EscapeState(probe.id), ArenaEscapeState.NoEscape)
+        @Expect(own.EscapeState(escaping.id), ArenaEscapeState.GlobalEscape)
+        for (jobs in [1, 4]) {
+            let facts = ArenaEscapeAnalysis.AnalyzePackage(pkg, jobs: jobs)
+            @Expect(facts.FunctionFacts(checker.id).getOrThrow().summary.IsNonCapturing(0))
+            @Expect(facts.EscapeState(caller.id, probe.id), ArenaEscapeState.NoEscape)
+            @Expect(facts.EscapeState(caller.id, local.id), ArenaEscapeState.NoEscape)
+            @Expect(facts.EscapeState(caller.id, escaping.id), ArenaEscapeState.GlobalEscape)
+        }
+        // SROA must not drop an allocation whose header is still read.
+        @Expect(ArenaScalarReplacement.Run(caller.body), 0)
+        ChirArenaVerifier.Verify(caller.body)
+    }
+
+    @TestCase
+    func ParallelPackageAnalysisMatchesSequential(): Unit {
+        let ir = OptIR("escape")
+        let ty = ir.types.GetInt64Ty()
+        let ref = ir.types.GetRefTy(ty)
+        let unit = ir.types.GetUnitTy()
+        let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+        let signature = ir.types.GetFuncTy([ref, ref], ref)
+        // Enough independent leaves to take the parallel path at level 0.
+        let leaves = Array<OptFn>(12, { i => ir.Declare(signature, "leaf" + i.toString()) })
+        for (i in 0..leaves.size) {
+            let fn = leaves[i]
+            let block = fn.Group().Block()
+            if (i % 3 == 0) {
+                block.Store(fn.Param(0), sink)
+            } else if (i % 3 == 1) {
+                block.Load(ty, fn.Param(1))
+            }
+            block.Exit(value: Some(fn.Param(if (i % 3 == 2) { 1 } else { 0 })))
+        }
+        let a = ir.Declare(signature, "cycleA")
+        let b = ir.Declare(signature, "cycleB")
+        let blockA = a.Group().Block()
+        blockA.Exit(value: Some(blockA.Apply(ref, b, args: [a.Param(1), a.Param(0)])))
+        let blockB = b.Group().Block()
+        blockB.Store(b.Param(1), sink)
+        blockB.Exit(value: Some(blockB.Apply(ref, a, args: [b.Param(0), b.Param(1)])))
+
+        let callers = ArrayList<OptFn>()
+        let locals = ArrayList<(OptFn, IrVal)>()
+        for (i in 0..leaves.size) {
+            let caller = ir.Declare(ir.types.GetFuncTy([], unit), "caller" + i.toString())
+            let entry = caller.Group().Block()
+            let first = entry.Allocate(ref, ty)
+            let second = entry.Allocate(ref, ty)
+            let target = if (i % 4 == 3) { a } else { leaves[(i + 1) % leaves.size] }
+            let result = entry.Apply(ref, target, args: [first, second])
+            if (i % 2 == 0) { entry.Store(result, sink) }
+            entry.Exit()
+            callers.add(caller)
+            for (v in [first, second, result]) { locals.add((caller, v)) }
+        }
+        let pkg = ir.Finish()
+
+        let sequential = ArenaEscapeAnalysis.AnalyzePackage(pkg)
+        let parallel = ArenaEscapeAnalysis.AnalyzePackage(pkg, jobs: 8)
+        let all = ArrayList<OptFn>(leaves)
+        all.add(a)
+        all.add(b)
+        all.add(all: callers)
+        for (fn in all) {
+            let left = sequential.FunctionFacts(fn.id).getOrThrow().summary
+            let right = parallel.FunctionFacts(fn.id).getOrThrow().summary
+            @Expect(left.widened == right.widened)
+            @Expect(left.ParameterCount(), right.ParameterCount())
+            for (p in 0..left.ParameterCount()) {
+                @Expect(left.EscapesToHeap(p) == right.EscapesToHeap(p))
+                @Expect(left.FlowsToReturn(p) == right.FlowsToReturn(p))
+                @Expect(left.FlowsToCallerRegion(p) == right.FlowsToCallerRegion(p))
+                @Expect(left.IsNonCapturing(p) == right.IsNonCapturing(p))
+            }
+        }
+        var escaping = 0
+        for ((fn, v) in locals) {
+            let state = sequential.EscapeState(fn.id, v.id)
+            @Expect(parallel.EscapeState(fn.id, v.id), state)
+            if (state == ArenaEscapeState.GlobalEscape) { escaping++ }
+        }
+        // The fixture must exercise both outcomes to be a meaningful comparison.
+        @Expect(escaping > 0 && escaping < locals.size)
     }
 }

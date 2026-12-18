@@ -67,6 +67,8 @@ private const ESCAPE_UNKNOWN: UInt64 = 0xFFFF_FFFF_FFFF_FFFFu64
 private const ESCAPE_GRAPH_ITERATIONS: Int64 = 64
 private const ESCAPE_GRAPH_INSERT_ATTEMPTS: Int64 = 65_536
 private const ESCAPE_SCC_ITERATIONS: Int64 = 16
+// Below this many independent functions per level, spawning costs more than it saves.
+private const ESCAPE_PARALLEL_MIN_FUNCTIONS: Int64 = 8
 private const ESCAPE_LAYOUT_DEPTH: Int64 = 16
 private const ESCAPE_FIELD_LIMIT: UInt32 = 16
 private const ESCAPE_ANY_PROJECTION: UInt32 = ESCAPE_FIELD_LIMIT
@@ -171,53 +173,113 @@ public class ArenaEscapeAnalysis {
         ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
     }
 
+    // With jobs > 1, components are scheduled by call depth. A function's facts
+    // depend only on its body and the summaries of its direct callees, which all
+    // sit at lower levels, so the result matches the sequential bottom-up walk.
+    // Workers share `summaries` read-only and results are published in
+    // component order. Recursive components iterate on shared summaries and stay
+    // sequential after the parallel leaves of their level.
     public static func AnalyzePackage(pkg: ChirArenaPackage, closedOnly!: Bool = false,
-        closedExecutableFunctions!: Option<HashSet<FuncId>> = None): ArenaEscapeAnalysis {
+        closedExecutableFunctions!: Option<HashSet<FuncId>> = None, jobs!: Int64 = 1): ArenaEscapeAnalysis {
         let analysis = ArenaEscapeAnalysis()
-        let calls = ArenaCallGraph(pkg, directOnly: true)
+        let workers = if (jobs < 1) { 1 } else { jobs }
+        let calls = ArenaCallGraph(pkg, directOnly: true, jobs: workers)
         let summaries = HashMap<FuncId, ArenaEscapeSummary>()
-        for (component in calls.DirectBottomUpSCCs()) {
-            if (!calls.IsDirectRecursive(component[0])) {
-                let id = component[0]
-                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
-                let body = pkg.GetBody(id) ?? continue
-                let facts = ArenaEscapeGraph(body, summaries).Run()
-                analysis.functions[id] = facts
-                summaries[id] = facts.summary
-                continue
-            }
+        let components = calls.DirectBottomUpSCCs()
+        let included = { id: FuncId =>
+            !closedOnly || IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)
+        }
+        if (workers == 1) {
+            for (component in components) { analysis.AnalyzeComponent(pkg, calls, component, included, summaries) }
+            return analysis
+        }
 
-            let bodies = ArrayList<ChirFuncArena>()
-            for (id in component) {
-                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
+        let componentOf = HashMap<FuncId, Int64>()
+        for (i in 0..components.size) {
+            for (id in components[i]) { componentOf[id] = i }
+        }
+        let levels = Array<Int64>(components.size, repeat: 0)
+        var depth = 0i64
+        for (i in 0..components.size) {
+            var level = 0i64
+            for (id in components[i]) {
+                for (callee in calls.Callees(id)) {
+                    let j = componentOf.get(callee) ?? continue
+                    if (j != i && levels[j] + 1 > level) { level = levels[j] + 1 }
+                }
+            }
+            levels[i] = level
+            if (level > depth) { depth = level }
+        }
+        let buckets = Array<ArrayList<Int64>>(depth + 1, { _ => ArrayList<Int64>() })
+        for (i in 0..components.size) { buckets[levels[i]].add(i) }
+
+        for (bucket in buckets) {
+            let leaves = ArrayList<(FuncId, ChirFuncArena)>()
+            for (i in bucket) {
+                let id = components[i][0]
+                if (calls.IsDirectRecursive(id) || !included(id)) { continue }
                 let body = pkg.GetBody(id) ?? continue
-                bodies.add(body)
-                summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+                leaves.add((id, body))
             }
-            var converged = false
-            for (_ in 0..ESCAPE_SCC_ITERATIONS) {
-                let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
-                    ArenaEscapeGraph(bodies[i], summaries).Run()
-                })
-                converged = true
-                for (i in 0..bodies.size) {
-                    let id = bodies[i].FunctionId()
-                    converged = next[i].summary.SameEffects(summaries[id]) && converged
-                    analysis.functions[id] = next[i]
-                    summaries[id] = next[i].summary
-                }
-                if (converged) { break }
+            let results = Array<Option<ArenaEscapeFunctionFacts>>(leaves.size, repeat: None)
+            let width = if (leaves.size < ESCAPE_PARALLEL_MIN_FUNCTIONS) { 1 } else { workers }
+            ArenaRunSlotWorkers(leaves.size, width, { _ =>
+                { k: Int64 => results[k] = Some(ArenaEscapeGraph(leaves[k][1], summaries).Run()) }
+            })
+            for (k in 0..leaves.size) {
+                let facts = results[k].getOrThrow()
+                analysis.functions[leaves[k][0]] = facts
+                summaries[leaves[k][0]] = facts.summary
             }
-            if (!converged) {
-                for (body in bodies) {
-                    let id = body.FunctionId()
-                    let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
-                    analysis.functions[id] = facts
-                    summaries[id] = facts.summary
-                }
+            for (i in bucket where calls.IsDirectRecursive(components[i][0])) {
+                analysis.AnalyzeComponent(pkg, calls, components[i], included, summaries)
             }
         }
         return analysis
+    }
+
+    private func AnalyzeComponent(pkg: ChirArenaPackage, calls: ArenaCallGraph, component: Array<FuncId>,
+        included: (FuncId) -> Bool, summaries: HashMap<FuncId, ArenaEscapeSummary>): Unit {
+        if (!calls.IsDirectRecursive(component[0])) {
+            let id = component[0]
+            if (!included(id)) { return }
+            let body = pkg.GetBody(id) ?? return
+            let facts = ArenaEscapeGraph(body, summaries).Run()
+            functions[id] = facts
+            summaries[id] = facts.summary
+            return
+        }
+
+        let bodies = ArrayList<ChirFuncArena>()
+        for (id in component) {
+            if (!included(id)) { continue }
+            let body = pkg.GetBody(id) ?? continue
+            bodies.add(body)
+            summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+        }
+        var converged = false
+        for (_ in 0..ESCAPE_SCC_ITERATIONS) {
+            let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
+                ArenaEscapeGraph(bodies[i], summaries).Run()
+            })
+            converged = true
+            for (i in 0..bodies.size) {
+                let id = bodies[i].FunctionId()
+                converged = next[i].summary.SameEffects(summaries[id]) && converged
+                functions[id] = next[i]
+                summaries[id] = next[i].summary
+            }
+            if (converged) { break }
+        }
+        if (!converged) {
+            for (body in bodies) {
+                let id = body.FunctionId()
+                let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
+                functions[id] = facts
+                summaries[id] = facts.summary
+            }
+        }
     }
 
     private static func IsClosed(pkg: ChirArenaPackage, id: FuncId, closedExecutableFunction: Bool): Bool {
@@ -709,7 +771,9 @@ private class ArenaEscapeGraph {
                 ExprKind.AND | ExprKind.OR | ExprKind.TRY_NEG | ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL |
                 ExprKind.TRY_DIV | ExprKind.TRY_MOD | ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT =>
                 UnknownResult(result)
-            case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC => Opaque(expr, ArenaEscapeReason.Reflection)
+            // GET_RTTI loads the immutable TypeInfo header word; it neither stores nor
+            // publishes the receiver, so devirtualization guards keep it local.
+            case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC => UnknownResult(result)
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
                 let kind = ArenaPayloadIntrinsic(body, expr)
                 match (kind) {

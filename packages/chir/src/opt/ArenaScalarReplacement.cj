@@ -7,15 +7,18 @@ import std.sort.sort
 
 public class ArenaScalarReplacement {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Int64 {
-        let analysis = ArenaEscapeAnalysis.AnalyzePackage(pkg)
+        // Lock-free type reads for the parallel escape workers; the analysis
+        // never interns types.
+        let analysis = pkg.typeArena.WithReadOnlyTypes({ => ArenaEscapeAnalysis.AnalyzePackage(pkg, jobs: jobs) })
         let linear = pkg.typeArena.WithReadOnlyTypes({ =>
             RunArenaLocalPass(pkg, jobs, { body =>
                 let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
                 Rewrite(body, facts, acrossCFG: false)
             })
         })
-        // The CFG rewrite may intern new scalar slot types and zero constants.
-        // Visit bodies in declaration order so shared IDs are deterministic.
+        // The CFG rewrite may intern new scalar slot types and zero constants
+        // into the shared type arena. Visit bodies in declaration order on one
+        // worker so shared IDs do not depend on scheduling; keep jobs at 1.
         return linear + RunArenaLocalPass(pkg, 1, { body =>
             let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
             Rewrite(body, facts, acrossCFG: true)
