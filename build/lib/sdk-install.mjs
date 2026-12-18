@@ -3,6 +3,7 @@
  * validation, tool libraries, cjdb and envsetup scripts.
  */
 
+import crypto from 'node:crypto';
 import sync from 'node:fs';
 import path from 'node:path';
 import { copyTree, ensureDir, rmrf, run, runCapture } from '../common.mjs';
@@ -208,6 +209,71 @@ export function configureWindowsCpythonSccache(sccachePath, workDir, cpythonDir)
     '"/p:UseMultiToolTask=true"',
     '"/p:EnforceProcessCountAcrossBuilds=true"',
   ];
+}
+
+// Windows builds CPython from source with MSBuild (5-10 minutes) for LLDB's Python
+// bindings. native-base-windows-x64 caches the laid-out prefix (<work>/python) next to a
+// stamp holding this identity. Bump WINDOWS_CPYTHON_RECIPE whenever the Windows CPython
+// steps in build-llvm.mjs stageThirdPartyInputs() or configureWindowsCpythonSccache()
+// change what lands in that prefix: the pin alone cannot see a recipe change.
+export const WINDOWS_CPYTHON_RECIPE = 1;
+const WINDOWS_CPYTHON_STAMP = 'python.cjcj-cpython.json';
+// The files LLDB's configure and bundlePythonAndLldb() read from the prefix.
+const WINDOWS_CPYTHON_FILES = Object.freeze(['python.exe', 'libs/python311.lib', 'include/Python.h']);
+
+export function windowsCpythonIdentity(pin) {
+  if (typeof pin?.url !== 'string' || !pin.url || !/^[0-9a-f]{64}$/.test(pin?.sha256 ?? ''))
+    throw Error('toolchains.python.windows-x64-source needs a url and a 64-hex sha256');
+  return JSON.stringify({
+    recipe: WINDOWS_CPYTHON_RECIPE,
+    version: pin.version ?? null,
+    url: pin.url,
+    sha256: pin.sha256,
+  });
+}
+
+/** actions/cache key of the built Windows CPython prefix (prepare.yml native-base). */
+export function windowsCpythonCacheKey(pin) {
+  const digest = crypto.createHash('sha256').update(windowsCpythonIdentity(pin)).digest('hex');
+  return `cpython-windows-x64-r${WINDOWS_CPYTHON_RECIPE}-${digest}`;
+}
+
+/** Stamp file, a sibling of <work>/python so it never ships inside the SDK's Python. */
+export function windowsCpythonStampPath(work) {
+  return path.join(work, WINDOWS_CPYTHON_STAMP);
+}
+
+/** True when <work>/python is a complete prefix built from exactly this pin and recipe. */
+export function windowsCpythonReady(work, pin) {
+  let stamp;
+  try {
+    stamp = sync.readFileSync(windowsCpythonStampPath(work), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (stamp.trim() !== windowsCpythonIdentity(pin)) return false;
+  return WINDOWS_CPYTHON_FILES.every((file) => sync.existsSync(path.join(work, 'python', file)));
+}
+
+/** Record that <work>/python holds this pin's build; call only after the layout step succeeded. */
+export function writeWindowsCpythonStamp(work, pin) {
+  sync.writeFileSync(windowsCpythonStampPath(work), windowsCpythonIdentity(pin) + '\n');
+}
+
+/**
+ * Copy a complete <from>/python (and its stamp) to <to>, replacing what was there. Returns
+ * false, copying nothing, unless <from> is windowsCpythonReady for this pin. The stamp is
+ * copied last, so an interrupted copy is never mistaken for a complete prefix.
+ */
+export function copyWindowsCpython(from, to, pin) {
+  if (!windowsCpythonReady(from, pin)) return false;
+  rmrf(windowsCpythonStampPath(to));
+  rmrf(path.join(to, 'python'));
+  ensureDir(to);
+  copyTree(path.join(from, 'python'), path.join(to, 'python'));
+  copyTree(windowsCpythonStampPath(from), windowsCpythonStampPath(to));
+  return true;
 }
 
 function readTemplate(name) {

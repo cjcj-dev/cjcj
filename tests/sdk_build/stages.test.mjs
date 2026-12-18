@@ -23,6 +23,7 @@ import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../buil
 import {computeReleasePlan} from '../../build/release-plan.mjs';
 import {downloadOverlays} from '../../build/ci/artifacts.mjs';
 import {elfHeader,fixtureNativeTools,versionNeeds} from './fixtures/elf.mjs';
+import {windowsCpythonIdentity,windowsCpythonReady} from '../../build/lib/sdk-install.mjs';
 
 test('sema only imports the ArkTS pass inside NativeFFI',()=>{
   const cwd=path.join(repo,'packages/sema/src');
@@ -960,7 +961,7 @@ test('Linux runtime checks the installed ELF after runtime load probe',linux,t=>
 
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
 // The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
-function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null}={}){
+function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null,args=[]}={}){
   const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
   for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
@@ -984,13 +985,13 @@ registerHooks({resolve(specifier,ctx,next){
   return next(specifier==='./common.mjs' && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
     ? new URL('./fixture-common.mjs',import.meta.url).href : specifier,ctx);
 }});`);
-  const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out],respond,
+  const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out,...args],respond,
     {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader]);
   result.calls=result.calls.filter(c=>c.cmd!=='<seed>');
   const configure=result.calls.find(c=>c.cmd==='cmake');
   const childArgs=configure?configure.args.find(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')).slice(26).split(';'):null;
   const lldbArgs=configure?configure.args.find(a=>a.startsWith('-DCJCJ_LLDB_ARGS=')).slice(17).split(';'):null;
-  return {...result,childArgs,lldbArgs,vendorDir,out};
+  return {...result,childArgs,lldbArgs,vendorDir,out,dir,work,configure};
 }
 // LLVM 15 --dyldinfo-only returns no symbols for an LC_DYLD_EXPORTS_TRIE-only dylib.
 // Stripped ELF tools only have a dynamic symbol table. Mach-O tools still use nlist.
@@ -1123,6 +1124,96 @@ for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','
     assert.ok(lldbArgs.includes('-DLLDB_PYTHON_HOME=../../python'),lldbArgs.join(' '));
   });
 }
+// Windows CPython: LLVM shards never build it; native-base reuses a cached build.
+const winPyPin=loadPins().toolchains.python['windows-x64-source'];
+const cpythonBuildCalls=calls=>calls.filter(({cmd,args})=>/msbuild|where\.exe/i.test(cmd)||
+  args.some(arg=>/get_externals\.bat|build\.bat|PC\/layout/.test(String(arg))));
+const pythonExeArg=configure=>configure.args.filter(arg=>arg.startsWith('-DPython3_EXECUTABLE='));
+function fakeCpython(root,identity=windowsCpythonIdentity(winPyPin)){
+  for(const rel of ['python/python.exe','python/libs/python311.lib','python/include/Python.h'])put(root+'/'+rel);
+  put(root+'/python.cjcj-cpython.json',identity+'\n');
+}
+const shardListings=`
+  if(cmd==='ninja'&&args.at(-1)==='all'&&args[1].endsWith('/work/compiler'))
+    return {status:0,stdout:'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-configure: CUSTOM_COMMAND\\n'};
+  if(cmd==='ninja'&&args.at(-1)==='all')
+    return {status:0,stdout:'lib/libLLVMCore.a: AR\\nlib/IR/CMakeFiles/LLVMCore.dir/Core.cpp.o: CXX\\n'};`;
+test('Windows LLVM shard skips the CPython source build and configures with the host Python',{skip:process.platform==='win32'},t=>{
+  const {child,calls,configure,work}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:''},shardListings,{args:['--llvm-shard','1/1']});
+  assert.equal(child.status,0,child.stderr);
+  assert.match(child.stdout,/skipping the Windows CPython build/);
+  assert.deepEqual(cpythonBuildCalls(calls),[]);
+  // No EXT_SUFFIX probe: a 3.11 assertion would fail on a newer host Python.
+  assert.ok(!calls.some(({args})=>args.some(arg=>String(arg).includes('sysconfig'))));
+  const [python]=pythonExeArg(configure);
+  assert.ok(python,'Python3_EXECUTABLE missing');
+  assert.ok(!python.includes(work),python);
+  assert.ok(!fs.existsSync(work+'/python'));
+  // The shard still reaches its LLVM objects.
+  assert.ok(calls.some(({cmd,args})=>cmd==='cmake'&&args.includes('lib/IR/CMakeFiles/LLVMCore.dir/Core.cpp.o')));
+  // ...and stops before LLDB, the only CPython consumer (see build/lib/llvm-shards.mjs).
+  assert.ok(!calls.some(({cmd,args})=>cmd==='cmake'&&args.includes('lldb')));
+});
+for(const platform of ['linux-x64','darwin-arm64']){
+  test('LLVM shards outside Windows keep the pinned Python prefix: '+platform,{skip:process.platform==='win32'},t=>{
+    const {configure,work}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},shardListings,{args:['--llvm-shard','1/1']});
+    assert.ok(configure,'cmake configure was not reached');
+    assert.deepEqual(pythonExeArg(configure),['-DPython3_EXECUTABLE='+work+'/python/bin/python3']);
+  });
+}
+test('Windows native base builds CPython from source without a cache',{skip:process.platform==='win32'},t=>{
+  const {calls,configure,work}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:''});
+  assert.ok(configure,'cmake configure was not reached');
+  assert.ok(cpythonBuildCalls(calls).length>0);
+  assert.deepEqual(pythonExeArg(configure),['-DPython3_EXECUTABLE='+work+'/python/python.exe']);
+});
+test('Windows native base restores a cached CPython instead of running MSBuild',{skip:process.platform==='win32'},t=>{
+  const cache=fixture(t)+'/cpython';
+  fakeCpython(cache);
+  const {calls,configure,work}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:'',CJCJ_WINDOWS_CPYTHON_CACHE:cache});
+  assert.ok(configure,'cmake configure was not reached');
+  assert.deepEqual(cpythonBuildCalls(calls),[]);
+  assert.ok(fs.existsSync(work+'/python/libs/python311.lib'));
+  assert.equal(fs.readFileSync(work+'/python.cjcj-cpython.json','utf8'),fs.readFileSync(cache+'/python.cjcj-cpython.json','utf8'));
+  assert.deepEqual(pythonExeArg(configure),['-DPython3_EXECUTABLE='+work+'/python/python.exe']);
+});
+const fakeLayout=`
+  if(cmd.endsWith('/PCbuild/amd64/python.exe')){
+    const dst=args[args.indexOf('--copy')+1];
+    for(const rel of ['python.exe','libs/python311.lib','include/Python.h']){
+      const file=dst+'/'+rel;
+      fs.mkdirSync(file.slice(0,file.lastIndexOf('/')),{recursive:true});
+      fs.writeFileSync(file,'fresh');
+    }
+  }`;
+test('Windows native base fills a missing CPython cache directory after a source build',{skip:process.platform==='win32'},t=>{
+  // First run or pin bump: actions/cache restored nothing, so the directory does not exist.
+  const cache=fixture(t)+'/missing/cpython';
+  const {calls,configure,work}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:'',CJCJ_WINDOWS_CPYTHON_CACHE:cache},fakeLayout);
+  assert.ok(configure,'cmake configure was not reached');
+  assert.ok(cpythonBuildCalls(calls).length>0);
+  assert.equal(windowsCpythonReady(cache,winPyPin),true);
+  assert.equal(windowsCpythonReady(work,winPyPin),true);
+  assert.equal(fs.readFileSync(cache+'/python/python.exe','utf8'),'fresh');
+});
+test('Windows native base rebuilds over a cached CPython of another pin and refreshes the cache',{skip:process.platform==='win32'},t=>{
+  const cache=fixture(t)+'/cpython';
+  const layout=`
+    if(cmd.endsWith('/PCbuild/amd64/python.exe')){
+      const dst=args[args.indexOf('--copy')+1];
+      for(const rel of ['python.exe','libs/python311.lib','include/Python.h']){
+        const file=dst+'/'+rel;
+        fs.mkdirSync(file.slice(0,file.lastIndexOf('/')),{recursive:true});
+        fs.writeFileSync(file,'fresh');
+      }
+    }`;
+  fakeCpython(cache,JSON.stringify({recipe:0,version:'3.11.0',url:'https://example.invalid/Python.tgz',sha256:'0'.repeat(64)}));
+  const {calls,configure}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:'',CJCJ_WINDOWS_CPYTHON_CACHE:cache},layout);
+  assert.ok(configure,'cmake configure was not reached');
+  assert.ok(cpythonBuildCalls(calls).length>0);
+  assert.equal(fs.readFileSync(cache+'/python/python.exe','utf8'),'fresh');
+  assert.equal(fs.readFileSync(cache+'/python.cjcj-cpython.json','utf8').trim(),windowsCpythonIdentity(winPyPin));
+});
 for(const platform of ['linux-x64','darwin-arm64']){
   test('build-llvm rejects libLLVM missing WebAssembly target export: '+platform,{skip:process.platform==='win32'},t=>{
     const mac=platform.startsWith('darwin');

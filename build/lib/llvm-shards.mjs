@@ -18,6 +18,15 @@
 // Libraries and their object files are enumerated at run time from one
 // `ninja -t targets all` listing, which every shard of the same configure sees
 // identically, so all K runners compute the same partition independently.
+//
+// LLDB is deliberately not sharded. The compiler's third_party/cmake/BuildCJDB.cmake adds
+// it as `ExternalProject_Add(lldb ... DEPENDS cjnative)` with its own binary directory
+// (third_party/lldb-build) and LLVM_DIR/Clang_DIR/LLVM_TABLEGEN pointing into the cjnative
+// build tree. Its configure step, and so its ninja graph and object list, exists only
+// after the whole cjnative project (every LLVM/clang/lld library, tool and install step)
+// has been built. A shard would have to finish the complete cold LLVM build before it
+// could list a single LLDB object, which is the work the fan-out exists to split. LLDB
+// objects keep landing in the `native` sccache component through native-base instead.
 
 const CLANG = /^clang/;
 const LIBRARY = /^lib\/(?:lib)?([A-Za-z0-9_.+-]+)\.(?:a|lib)$/;

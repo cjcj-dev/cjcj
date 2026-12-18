@@ -1,0 +1,281 @@
+// Prepare/CI cache wiring: the Windows CPython cache (build-llvm.mjs, prepare.yml), the
+// cjpm-manifest-scoped incremental target cache keys and the shared ci-build sccache (ci.yml).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { loadPins, repo } from '../../build/common.mjs';
+import {
+  WINDOWS_CPYTHON_RECIPE,
+  copyWindowsCpython,
+  windowsCpythonCacheKey,
+  windowsCpythonIdentity,
+  windowsCpythonReady,
+  windowsCpythonStampPath,
+  writeWindowsCpythonStamp,
+} from '../../build/lib/sdk-install.mjs';
+import { buildFingerprint, listManifestFiles, manifestDigest } from '../../build/lib/source-stamps.mjs';
+
+const pin = loadPins().toolchains.python['windows-x64-source'];
+const linuxOnly = { skip: process.platform !== 'linux' };
+const PREFIX_FILES = ['python.exe', 'libs/python311.lib', 'include/Python.h'];
+
+function tempDir(t, prefix = 'ci-caches-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function put(file, data = '') {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, data);
+}
+function fakePrefix(root, files = PREFIX_FILES) {
+  for (const rel of files) put(path.join(root, 'python', rel), 'built ' + rel);
+}
+function ci(args, options = {}) {
+  return spawnSync(process.execPath, [path.join(repo, 'build/ci.mjs'), ...args], { encoding: 'utf8', ...options });
+}
+function outputs(file) {
+  return Object.fromEntries(fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => line.split(/=(.*)/s).slice(0, 2)));
+}
+function yaml(file) {
+  const result = spawnSync('/usr/bin/python3', ['-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))'],
+    { input: fs.readFileSync(path.join(repo, file)), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+function git(root, ...args) {
+  const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+}
+function gitTree(t) {
+  const root = tempDir(t, 'ci-manifests-');
+  git(root, 'init', '-q');
+  put(path.join(root, '.gitignore'), 'target/\n');
+  put(path.join(root, 'cjpm.toml'), '[workspace]\nmembers = ["packages/a"]\n');
+  put(path.join(root, 'cjpm.lock'), 'version = 1\n');
+  put(path.join(root, 'packages/a/cjpm.toml'), '[package]\nname = "a"\n');
+  put(path.join(root, 'packages/a/src/main.cj'), 'main() {}\n');
+  git(root, 'add', '-A');
+  return root;
+}
+
+// ---- Windows CPython identity, stamp and cache copy -------------------------------------
+
+test('Windows CPython identity covers the recipe and every pin field that selects the source', () => {
+  const identity = JSON.parse(windowsCpythonIdentity(pin));
+  assert.deepEqual(identity, { recipe: WINDOWS_CPYTHON_RECIPE, version: pin.version, url: pin.url, sha256: pin.sha256 });
+  const key = windowsCpythonCacheKey(pin);
+  assert.equal(key, windowsCpythonCacheKey({ ...pin }));
+  assert.match(key, new RegExp(`^cpython-windows-x64-r${WINDOWS_CPYTHON_RECIPE}-[0-9a-f]{64}$`));
+  assert.equal(key.split('-').at(-1), crypto.createHash('sha256').update(windowsCpythonIdentity(pin)).digest('hex'));
+  for (const changed of [
+    { ...pin, sha256: 'f'.repeat(64) },
+    { ...pin, url: pin.url.replace('3.11.17', '3.11.18') },
+    { ...pin, version: '3.11.18' },
+  ]) assert.notEqual(windowsCpythonCacheKey(changed), key);
+});
+
+test('Windows CPython identity rejects pins without a url or a sha256', () => {
+  for (const bad of [undefined, {}, { ...pin, url: '' }, { ...pin, sha256: 'abc' }, { ...pin, sha256: undefined }])
+    assert.throws(() => windowsCpythonIdentity(bad), /windows-x64-source needs a url and a 64-hex sha256/);
+});
+
+test('a Windows CPython prefix is ready only with a matching stamp and every file LLDB reads', (t) => {
+  const work = tempDir(t);
+  assert.equal(windowsCpythonReady(work, pin), false);
+  fakePrefix(work);
+  assert.equal(windowsCpythonReady(work, pin), false, 'no stamp yet');
+  writeWindowsCpythonStamp(work, pin);
+  assert.equal(windowsCpythonStampPath(work), path.join(work, 'python.cjcj-cpython.json'));
+  assert.ok(!fs.existsSync(path.join(work, 'python', 'python.cjcj-cpython.json')), 'the stamp must not ship inside python/');
+  assert.equal(windowsCpythonReady(work, pin), true);
+  assert.equal(windowsCpythonReady(work, { ...pin, sha256: '0'.repeat(64) }), false, 'another pin');
+  for (const rel of PREFIX_FILES) {
+    const file = path.join(work, 'python', rel);
+    fs.renameSync(file, file + '.gone');
+    assert.equal(windowsCpythonReady(work, pin), false, rel);
+    fs.renameSync(file + '.gone', file);
+  }
+  fs.writeFileSync(windowsCpythonStampPath(work), JSON.stringify({ recipe: WINDOWS_CPYTHON_RECIPE + 1 }) + '\n');
+  assert.equal(windowsCpythonReady(work, pin), false, 'another recipe');
+});
+
+test('copyWindowsCpython copies only a complete prefix and replaces a stale one', (t) => {
+  const root = tempDir(t);
+  const from = path.join(root, 'from'), to = path.join(root, 'to');
+  fakePrefix(from, PREFIX_FILES.slice(1));
+  writeWindowsCpythonStamp(from, pin);
+  assert.equal(copyWindowsCpython(from, to, pin), false);
+  assert.ok(!fs.existsSync(to), 'nothing copied from an incomplete prefix');
+  fakePrefix(from);
+  put(path.join(from, 'python/Lib/os.py'), 'stdlib');
+  put(path.join(to, 'python/stale.txt'), 'old');
+  put(windowsCpythonStampPath(to), '{"recipe":0}\n');
+  assert.equal(copyWindowsCpython(from, to, pin), true);
+  assert.equal(windowsCpythonReady(to, pin), true);
+  assert.equal(fs.readFileSync(path.join(to, 'python/Lib/os.py'), 'utf8'), 'stdlib');
+  assert.ok(!fs.existsSync(path.join(to, 'python/stale.txt')), 'the previous prefix is replaced, not merged');
+});
+
+test('ci.mjs cpython-key prints the cache key and, with --dir, whether the prefix is ready', (t) => {
+  const dir = tempDir(t);
+  const out = path.join(dir, 'github-output');
+  let result = ci(['cpython-key', '--platform', 'windows-x64', '--github-output', out]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(outputs(out), { key: windowsCpythonCacheKey(pin) });
+  const cache = path.join(dir, 'cpython');
+  fs.rmSync(out);
+  result = ci(['cpython-key', '--platform', 'windows-x64', '--dir', cache, '--github-output', out]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(outputs(out).ready, 'false');
+  fakePrefix(cache);
+  writeWindowsCpythonStamp(cache, pin);
+  fs.rmSync(out);
+  result = ci(['cpython-key', '--dir', cache, '--github-output', out], { env: { ...process.env, PLATFORM: 'windows-x64' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(outputs(out), { key: windowsCpythonCacheKey(pin), ready: 'true' });
+  for (const platform of ['linux-x64', 'darwin-arm64']) {
+    result = ci(['cpython-key', '--platform', platform]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /only windows-x64 builds CPython from source/);
+  }
+});
+
+// ---- cjpm manifest digest ---------------------------------------------------------------
+
+test('manifestDigest follows exactly the cjpm manifests the incremental fingerprint covers', (t) => {
+  const root = gitTree(t);
+  assert.deepEqual(listManifestFiles(root), ['cjpm.lock', 'cjpm.toml', 'packages/a/cjpm.toml']);
+  const digest = manifestDigest(root);
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  const fingerprint = buildFingerprint({ root });
+  // Sources, ignored target directories and non-manifest files never move it.
+  put(path.join(root, 'packages/a/src/main.cj'), 'main() { println("changed") }\n');
+  put(path.join(root, 'target/cjpm.toml'), 'ignored\n');
+  put(path.join(root, 'README.md'), 'docs\n');
+  assert.equal(manifestDigest(root), digest);
+  assert.equal(buildFingerprint({ root }), fingerprint);
+  // Every manifest edit moves both, so a target cache keyed by the digest always fails or
+  // passes the fingerprint together with it.
+  for (const [rel, body] of [
+    ['cjpm.toml', '[workspace]\nmembers = ["packages/a", "packages/b"]\n'],
+    ['cjpm.lock', 'version = 2\n'],
+    ['packages/a/cjpm.toml', '[package]\nname = "a"\nversion = "1.0.0"\n'],
+    ['packages/b/cjpm.toml', '[package]\nname = "b"\n'],
+  ]) {
+    const before = manifestDigest(root), fingerprintBefore = buildFingerprint({ root });
+    put(path.join(root, rel), body);
+    assert.notEqual(manifestDigest(root), before, rel);
+    assert.notEqual(buildFingerprint({ root }), fingerprintBefore, rel);
+  }
+});
+
+test('ci.mjs cjpm-manifest-digest writes the digest of --root to GITHUB_OUTPUT', (t) => {
+  const root = gitTree(t);
+  const out = path.join(tempDir(t), 'github-output');
+  const result = ci(['cjpm-manifest-digest', '--root', root, '--github-output', out]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(outputs(out), { sha256: manifestDigest(root) });
+});
+
+// ---- ci.yml -----------------------------------------------------------------------------
+
+const targetKey = (platform, ...rest) =>
+  ['cjcj-ci-target-v2', platform, '${{ steps.sdk_digest.outputs.sha256 }}', '${{ steps.manifests.outputs.sha256 }}', ...rest].join('-');
+const runKey = (platform) => targetKey(platform, '${{ github.sha }}', '${{ github.run_id }}');
+
+test('ci.yml keys every incremental target cache by SDK and cjpm manifest digests', linuxOnly, () => {
+  const { jobs } = yaml('.github/workflows/ci.yml');
+  const manifestStep = (steps) => steps.find((step) => step.id === 'manifests');
+  const plan = {
+    'build-and-smoke': ['${{ matrix.platform }}', [targetKey('${{ matrix.platform }}', '')]],
+    'package-tests-build': ['linux-x64', [targetKey('linux-x64', '${{ github.sha }}', ''), targetKey('linux-x64', '')]],
+    'package-tests': ['linux-x64', [targetKey('linux-x64', '${{ github.sha }}', ''), targetKey('linux-x64', '')]],
+  };
+  for (const [job, [platform, restoreKeys]] of Object.entries(plan)) {
+    const { steps } = jobs[job];
+    const digest = steps.find((step) => step.id === 'sdk_digest');
+    const manifests = manifestStep(steps);
+    assert.ok(manifests, job);
+    assert.equal(manifests.run, 'node build/ci.mjs cjpm-manifest-digest --github-output "$GITHUB_OUTPUT"', job);
+    assert.equal(manifests.if, digest.if, job);
+    const caches = steps.filter((step) => String(step.uses).startsWith('actions/cache'));
+    assert.ok(caches.length, job);
+    for (const cache of caches) {
+      assert.ok(steps.indexOf(manifests) < steps.indexOf(cache), job);
+      assert.equal(cache.with.key, runKey(platform), job);
+      if (cache.uses.startsWith('actions/cache/restore'))
+        assert.deepEqual(cache.with['restore-keys'].trim().split('\n'), restoreKeys, job);
+    }
+  }
+  assert.ok(!JSON.stringify(jobs).includes('cjcj-ci-target-v1'));
+});
+
+test('package-tests-build reuses build-and-smoke sccache objects without writing either cache', linuxOnly, () => {
+  const { jobs } = yaml('.github/workflows/ci.yml');
+  const session = (job) => jobs[job].steps.filter((step) => step.uses === './.github/actions/sccache');
+  const [start, report] = session('package-tests-build');
+  assert.equal(start.with['restore-from'], 'ci-build');
+  assert.equal(start.with.platform, 'linux-x64');
+  assert.equal(report.with.save, 'false');
+  const [smoke] = session('build-and-smoke');
+  assert.equal(smoke.with.component, 'ci-build');
+  assert.equal(smoke.with.pin, start.with.pin);
+  assert.equal(smoke.with['cache-size'], start.with['cache-size']);
+  assert.ok(!jobs['build-and-smoke'].steps.some((step) => step.with?.['restore-from']));
+  // Identical compile: same command, same SDK layout and the linux-x64 image (ubuntu-22.04).
+  const build = (job, name) => jobs[job].steps.find((step) => step.name === name).run;
+  const command = (text) => text.split('\n').find((line) => line.includes('build/build-compiler.mjs'));
+  assert.equal(command(build('package-tests-build', 'Build the shared compiler once on a cold target')),
+    command(build('build-and-smoke', 'Build and smoke test this checkout (fast incremental)')));
+  assert.equal(jobs['package-tests-build']['runs-on'], 'ubuntu-22.04');
+  // The test shards still compile test packages and keep saving their own component.
+  const [shard, shardReport] = session('package-tests');
+  assert.equal(shard.with.component, 'ci-package-tests');
+  assert.equal(shard.with['restore-from'], undefined);
+  assert.notEqual(shardReport.with.save, 'false');
+});
+
+// ---- prepare.yml ------------------------------------------------------------------------
+
+test('Windows native-base caches CPython by pin while every LLVM shard skips it', linuxOnly, () => {
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  const gate = "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'";
+  for (const host of ['linux-x64', 'linux-aarch64', 'windows-x64', 'darwin-arm64', 'darwin-x64']) {
+    const { steps } = jobs['native-base-' + host];
+    const index = (predicate) => steps.findIndex(predicate);
+    const key = index((step) => step.id === 'cpython_key');
+    const restore = index((step) => step.id === 'cpython_cache');
+    const build = index((step) => step.run?.includes('build/build-llvm.mjs'));
+    const ready = index((step) => step.id === 'cpython_ready');
+    const save = index((step) => step.uses === 'actions/cache/save@v6.1.0' && step.with.key === '${{ steps.cpython_key.outputs.key }}');
+    assert.ok(key >= 0 && key < restore && restore < build && build < ready && ready < save, host);
+    assert.equal(steps[key].if, `runner.os == 'Windows' && ${gate}`, host);
+    assert.equal(steps[key].run, 'node build/ci.mjs cpython-key --platform "$PLATFORM" --github-output "$GITHUB_OUTPUT"');
+    assert.equal(steps[restore].if, "steps.cpython_key.outcome == 'success'");
+    assert.deepEqual(steps[restore].with, { path: '${{ runner.temp }}/cpython', key: '${{ steps.cpython_key.outputs.key }}' });
+    assert.equal(steps[build].env.CJCJ_WINDOWS_CPYTHON_CACHE, steps[restore].with.path);
+    assert.equal(steps[build].if, gate);
+    assert.equal(steps[ready].if, "always() && steps.cpython_key.outcome == 'success' && steps.cpython_cache.outputs.cache-hit != 'true'");
+    assert.equal(steps[ready].run,
+      'node build/ci.mjs cpython-key --platform "$PLATFORM" --dir "$RUNNER_TEMP/cpython" --github-output "$GITHUB_OUTPUT"');
+    assert.equal(steps[save].if, "always() && steps.cpython_key.outcome == 'success' && steps.cpython_ready.outputs.ready == 'true'");
+    assert.deepEqual(steps[save].with, steps[restore].with);
+  }
+  for (const host of ['linux-x64', 'linux-aarch64', 'windows-x64', 'darwin-arm64', 'darwin-x64']) {
+    const text = JSON.stringify(jobs['llvm-shard-' + host].steps);
+    assert.ok(!/cpython/i.test(text), host);
+    assert.ok(text.includes('--llvm-shard'), host);
+  }
+});
+
+test('the LLVM cache key still hashes every module that decides the Windows CPython build', linuxOnly, () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
+  const llvmKey = text.match(/LLVM_KEY: &llvm_cache_key ([^\n]+)/)[1];
+  for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs'])
+    assert.ok(llvmKey.includes(`'${file}'`), file);
+});

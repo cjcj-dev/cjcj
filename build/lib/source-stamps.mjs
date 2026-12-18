@@ -78,12 +78,29 @@ export function buildFingerprint({ root, toolDirs = [], interfaceDirs = [], desc
   for (const dir of toolDirs) for (const file of walk(dir, () => true).sort()) add('tool', file, dir);
   for (const dir of interfaceDirs)
     for (const file of walk(dir, (name) => name.endsWith('.cjo')).sort()) add('interface', file, dir);
+  for (const rel of listManifestFiles(root)) add('manifest', path.join(root, rel), root);
+  return hash.digest('hex');
+}
+
+// The cjpm manifests buildFingerprint() covers, relative to root and sorted: every tracked or
+// untracked-but-not-ignored cjpm.toml / cjpm.lock that exists.
+export function listManifestFiles(root) {
   const manifests = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
     'cjpm.toml', '*/cjpm.toml', 'cjpm.lock', '*/cjpm.lock'], { encoding: 'utf8' });
   if (manifests.status !== 0) throw Error('git ls-files failed in ' + root);
-  for (const rel of [...new Set(manifests.stdout.split('\0').filter(Boolean))].sort()) {
-    const file = path.join(root, rel);
-    if (fs.existsSync(file)) add('manifest', file, root);
+  return [...new Set(manifests.stdout.split('\0').filter(Boolean))].sort()
+    .filter((rel) => fs.existsSync(path.join(root, rel)));
+}
+
+// Digest of exactly the manifests buildFingerprint() hashes. A target cache recorded under
+// other manifests fails the fingerprint and rebuilds every package, so CI keys its
+// incremental target caches by this value: such a cache is never selected (ci.yml).
+export function manifestDigest(root) {
+  const hash = crypto.createHash('sha256');
+  for (const rel of listManifestFiles(root)) {
+    hash.update(toPosix(rel) + '\0');
+    hash.update(fs.readFileSync(path.join(root, rel)));
+    hash.update('\0');
   }
   return hash.digest('hex');
 }

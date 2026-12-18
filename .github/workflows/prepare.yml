@@ -253,9 +253,26 @@ jobs:
         s3-region: ${{ vars.SCCACHE_REGION }}
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    # Windows builds CPython 3.11 from source with MSBuild for LLDB (5-10 minutes). Only this job
+    # needs it (the LLVM shards skip it, see build-llvm.mjs shardWithoutCpython), and its output
+    # depends only on the windows-x64-source pin and the recipe version, so cache the prefix.
+    # build-llvm.mjs copies it into ../native-work only when its identity stamp matches.
+    - name: Compute the Windows CPython cache key
+      id: cpython_key
+      if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
+      run: node build/ci.mjs cpython-key --platform "$PLATFORM" --github-output "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v6.1.0
+      id: cpython_cache
+      if: steps.cpython_key.outcome == 'success'
+      with:
+        path: &cpython_cache_path ${{ runner.temp }}/cpython
+        key: ${{ steps.cpython_key.outputs.key }}
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
+      env:
+        # Read on Windows only: restore source, and snapshot target of a fresh CPython build.
+        CJCJ_WINDOWS_CPYTHON_CACHE: ${{ runner.temp }}/cpython
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'
       with:
@@ -279,6 +296,18 @@ jobs:
         path: native-base.tar
         if-no-files-found: error
         compression-level: 0
+    # Save a fresh CPython even when the LLVM build failed after it: build-llvm.mjs fills the
+    # cache directory, stamp last, only from a complete layout, so ready=true never caches a
+    # partial prefix.
+    - name: Check the Windows CPython cache entry
+      id: cpython_ready
+      if: always() && steps.cpython_key.outcome == 'success' && steps.cpython_cache.outputs.cache-hit != 'true'
+      run: node build/ci.mjs cpython-key --platform "$PLATFORM" --dir "$RUNNER_TEMP/cpython" --github-output "$GITHUB_OUTPUT"
+    - uses: actions/cache/save@v6.1.0
+      if: always() && steps.cpython_key.outcome == 'success' && steps.cpython_ready.outputs.ready == 'true'
+      with:
+        path: *cpython_cache_path
+        key: ${{ steps.cpython_key.outputs.key }}
   native-base-linux-aarch64:
     needs:
     - plan

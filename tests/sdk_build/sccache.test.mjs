@@ -19,8 +19,8 @@ const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,
       "${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}"],
-    'package-tests-build': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null,
-      "${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}",
+    // Restores build-and-smoke's ci-build objects (restore-from), so it never saves.
+    'package-tests-build': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null, 'false',
       "steps.mode.outputs.shared_build == 'true'"],
     'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null,
       "${{ job.status == 'success' && matrix.shard == 'backend' && github.ref == 'refs/heads/master' }}"],

@@ -9,6 +9,7 @@ import {
   loadPins,
   parseCliArgs,
   repo,
+  rmrf,
   run,
   runCapture,
 } from './common.mjs';
@@ -27,15 +28,39 @@ import {
   parseNinjaObjectTargets,
   partitionLlvmTargets,
 } from './lib/llvm-shards.mjs';
-import { configureWindowsCpythonSccache, installCjdb } from './lib/sdk-install.mjs';
+import {
+  configureWindowsCpythonSccache,
+  copyWindowsCpython,
+  installCjdb,
+  windowsCpythonReady,
+  windowsCpythonStampPath,
+  writeWindowsCpythonStamp,
+} from './lib/sdk-install.mjs';
 
 const options = parseCliArgs();
 // --llvm-shard i/K: Prepare's distributed cold-LLVM fan-out. Configure exactly like the
 // full build, compile one disjoint slice of the LLVM static libraries through sccache, stop.
+// (A Windows shard only swaps in the host Python interpreter, see shardWithoutCpython.)
 const shard = options['llvm-shard'] === undefined ? null : parseLlvmShardSpec(options['llvm-shard']);
 const platform = sdkPlatform(options.platform);
 const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
+// A Windows LLVM shard never needs the source-built CPython. The compiler's
+// third_party/CMakeLists.txt hands LLVM_BUILD_ARG (the Python3_* arguments) to the cjnative
+// child only for NOT WIN32, so the LLVM objects a shard compiles see no CPython path. The
+// only consumer of CPython's headers, import library and EXT_SUFFIX is LLDB, whose
+// ExternalProject is DEPENDS cjnative (third_party/cmake/BuildCJDB.cmake) and is therefore
+// never configured by a shard. The outer configure only needs some Python 3 interpreter
+// (BuildCJDB.cmake: find_package(Python3 COMPONENTS Interpreter)), so the host one serves.
+// Linux and macOS keep unpacking their prebuilt Python: it is a download, not a build.
+const shardWithoutCpython = win && shard !== null;
+// Optional cache directory for the Windows CPython build (prepare.yml restores and saves it
+// with actions/cache, keyed by `node build/ci.mjs cpython-key`). It mirrors <work>: python/
+// plus the identity stamp. <work>/python itself stays where it was, so LLDB's compile
+// commands, and their sccache keys, do not depend on whether the cache hit.
+const cpythonCache = win && process.env.CJCJ_WINDOWS_CPYTHON_CACHE
+  ? path.resolve(process.env.CJCJ_WINDOWS_CPYTHON_CACHE)
+  : null;
 // cjcj-llvm links the vendored mimalloc privately into opt/llc/lld on Unix; libLLVM and MinGW stay untouched.
 const useMimalloc = !win && process.env.CJCJ_DISABLE_MIMALLOC !== '1';
 const mimallocDir = path.join(repo, 'runtime_shim/third_party/mimalloc');
@@ -107,7 +132,9 @@ function compilerRtBuiltins() {
 }
 const cc = hostCompiler('clang');
 const cxx = hostCompiler('clang++');
-const pyExe = python + (win ? '/python.exe' : '/bin/python3');
+const pyExe = shardWithoutCpython
+  ? await resolveHostPython()
+  : python + (win ? '/python.exe' : '/bin/python3');
 const libeditDirectory = systemLibeditDirectory();
 const env = {
   ...nativeBuildEnvironment(platform),
@@ -116,15 +143,18 @@ const env = {
 };
 env.PATH = [bin, python + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
 if (!win) env[platform.loader] = [python + '/lib', libeditDirectory].join(':');
-const conf = runCapture(
-  pyExe,
-  [
-    '-I',
-    '-c',
-    'import sys,sysconfig,ssl,_ctypes; assert sys.version_info[:2]==(3,11); print(sysconfig.get_config_var("EXT_SUFFIX"))',
-  ],
-  { env },
-).trim();
+// EXT_SUFFIX only reaches LLDB's configure, which a shard never runs (see shardWithoutCpython).
+const conf = shardWithoutCpython
+  ? ''
+  : runCapture(
+      pyExe,
+      [
+        '-I',
+        '-c',
+        'import sys,sysconfig,ssl,_ctypes; assert sys.version_info[:2]==(3,11); print(sysconfig.get_config_var("EXT_SUFFIX"))',
+      ],
+      { env },
+    ).trim();
 const pyArgs = [
   '-DPython3_EXECUTABLE=' + pyExe,
   '-DPython3_INCLUDE_DIR=' + python + (win ? '/include' : '/include/python3.11'),
@@ -168,7 +198,17 @@ async function stageThirdPartyInputs() {
   }
   await unpack(pins.libxml2, xml, true);
   const pyPin = pins.python[win ? 'windows-x64-source' : platform.key];
-  if (win) {
+  if (shardWithoutCpython) {
+    console.log('LLVM-SHARD: skipping the Windows CPython build; only LLDB (never built by a shard) uses it');
+  } else if (win && windowsCpythonReady(work, pyPin)) {
+    // Left by an earlier build in this --work.
+    console.log('Reusing the Windows CPython ' + pyPin.version + ' build in ' + python);
+  } else if (win && cpythonCache && copyWindowsCpython(cpythonCache, work, pyPin)) {
+    console.log('Restored the Windows CPython ' + pyPin.version + ' build from ' + cpythonCache);
+  } else if (win) {
+    // Never build on top of a partial or foreign prefix: the stamp is written only below.
+    rmrf(windowsCpythonStampPath(work));
+    rmrf(python);
     const cwd = work + '/cpython';
     const env = pathEnvironment(process.env, platform);
     const selected = {
@@ -237,6 +277,10 @@ async function stageThirdPartyInputs() {
       ],
       { cwd, env },
     );
+    writeWindowsCpythonStamp(work, pyPin);
+    // Snapshot the fresh layout before anything runs it (no __pycache__) for the cache save.
+    if (cpythonCache && !copyWindowsCpython(work, cpythonCache, pyPin))
+      console.log('::warning::not caching the Windows CPython build: ' + python + ' lacks an expected file');
   } else {
     await unpack(
       pyPin,

@@ -325,6 +325,25 @@ export const SUBCOMMANDS = Object.freeze({
       out.refs = [pins.repos.llvm.sha, pins.repos.runtime.sha].join('.');
     writeOutputs(options['github-output'], out);
   },
+  // Cache key of native-base-windows-x64's source-built CPython; with --dir, also whether
+  // <dir>/python holds a complete build of that key (gates the cache save).
+  async 'cpython-key'(options) {
+    const platform = options.platform || process.env.PLATFORM || '';
+    if (platform !== 'windows-x64') throw Error(`cpython-key: only windows-x64 builds CPython from source, got '${platform}'`);
+    const { windowsCpythonCacheKey, windowsCpythonReady } = await import('./lib/sdk-install.mjs');
+    const pin = loadPins().toolchains?.python?.['windows-x64-source'];
+    const out = { key: windowsCpythonCacheKey(pin) };
+    if (options.dir) out.ready = String(windowsCpythonReady(path.resolve(options.dir), pin));
+    console.log(Object.entries(out).map(([k, v]) => `${k}=${v}`).join(' '));
+    writeOutputs(options['github-output'], out);
+  },
+  // Digest of the cjpm manifests the incremental source fingerprint covers (ci.yml target caches).
+  async 'cjpm-manifest-digest'(options) {
+    const { manifestDigest } = await import('./lib/source-stamps.mjs');
+    const sha256 = manifestDigest(path.resolve(options.root || '.'));
+    console.log(`cjpm manifests sha256=${sha256}`);
+    writeOutputs(options['github-output'], { sha256 });
+  },
   async 'check-pins'() {
     const { PLATFORMS } = await import('./lib/platforms.mjs');
     const problems = checkPins(loadPins(), Object.keys(PLATFORMS));
