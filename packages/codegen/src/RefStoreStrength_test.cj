@@ -27,6 +27,7 @@ class RefStoreStrengthTest {
         def.SetType(nodeTy)
         c.pkg.definitions.add(def.id)
         let module = NewModule(c)
+        var out = ""
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
@@ -47,11 +48,12 @@ class RefStoreStrengthTest {
             }
             ir.CreateRetVoid()
             let ir2 = module.GetLLVMModule().getOrThrow().PrintToString()
-            return ir2.split("@store_slot(")[1].split("\n}")[0]
+            out = ir2.split("@store_slot(")[1].split("\n}")[0]
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
+        return out
     }
 
     private func StrengthWrites(body: String, strength: Int64): Int64 {
