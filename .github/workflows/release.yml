@@ -409,8 +409,7 @@ jobs:
     needs:
     - plan
     - stage2-darwin
-    - host-sdk-core-darwin
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && (needs.host-sdk-core-darwin.result == 'success' || (needs.plan.outputs.run_core_darwin != 'true' && needs.host-sdk-core-darwin.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
     uses: ./.github/workflows/release-host-sdk.yml
     with:
       platform: darwin-x64

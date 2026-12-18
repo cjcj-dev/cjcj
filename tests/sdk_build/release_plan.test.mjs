@@ -826,7 +826,7 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.deepEqual(jobs['host-sdk-core-darwin'].needs, ['plan', 'stage2-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin']);
-  assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
+  assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin']);
   assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);
   assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin']);
   assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-core-non-darwin']);
@@ -952,7 +952,7 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   const intelSeed = computeReleasePlan({mode: 'verify', bootstrap: 'seed', prepareRunId: '100', platforms: 'darwin-x64'});
   const simIntelSeed = simulateReleaseDag(workflow, intelSeed);
   assert.equal(simIntelSeed.results['stage2-darwin'], 'skipped');
-  assert.equal(simIntelSeed.results['host-sdk-core-darwin'], 'success');
+  assert.equal(simIntelSeed.results['host-sdk-core-darwin'], 'skipped');
   assert.equal(simIntelSeed.results['host-sdk-darwin-x64'], 'success');
   assert.equal(simIntelSeed.results.package, 'success');
 

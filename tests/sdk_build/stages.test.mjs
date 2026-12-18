@@ -2073,7 +2073,7 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
   assert.equal(intel.with.runner,'macos-15');
-  assert.deepEqual(intel.needs,['plan','stage2-darwin','host-sdk-core-darwin']);
+  assert.deepEqual(intel.needs,['plan','stage2-darwin']);
   assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
   assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
   const steps=releaseHosts().jobs['host-sdk-core'].steps;

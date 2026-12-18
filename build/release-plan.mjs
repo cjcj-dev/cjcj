@@ -102,8 +102,6 @@ export function computeReleasePlan(rawInputs = {}) {
     reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
   );
   const runDarwinX64 = wantDarwinX64 && !reuse.host;
-  // Even an Intel-only seeded release needs this commit's ARM64 compiler for stdx.
-  if (runDarwinX64 && seeded) coreHostNames.add('darwin-arm64');
   const prepareHostCores = new Set(
     publish || fast || resumed ? [] : CI_SDK_PLATFORMS.filter(
       (platform) => coreHostNames.has(platform) && rawInputs.prepareHostCores?.includes(platform),
@@ -121,9 +119,12 @@ export function computeReleasePlan(rawInputs = {}) {
     } else if (reuse.stage2) {
       darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
       darwinX64Stage2RunId = reuse.stage2;
-    } else if (seeded || reuse.core) {
+    } else if (seeded) {
+      darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
+      darwinX64Stage2RunId = seedRunId;
+    } else if (reuse.core) {
       darwinX64Stage2Artifact = 'host-sdk-core-darwin-arm64';
-      darwinX64Stage2RunId = reuse.core || '';
+      darwinX64Stage2RunId = reuse.core;
     }
   }
 

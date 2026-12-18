@@ -115,14 +115,15 @@ jobs:
     # the packed native-base.tar (and Linux runtime-tests.tar) directly instead of restoring ~2GB
     # of unpacked LLVM and re-archiving it. The key also pins the exact llvm/runtime HEADs written
     # to llvm.ref/runtime.ref and the host SDK (build/pins.json), which the subtree-scoped
-    # component keys deliberately ignore. On a miss every step below runs exactly as before.
+    # component keys deliberately ignore. On a miss the build steps below still reuse any
+    # legacy unpacked entries, while the packed native base remains the only new native cache save.
     # Runtime and LLVM stay sequential on a double miss: they use separate sccache sessions in
     # this job and each saturates the runner, so splitting them needs another job and artifact hop.
     - &native_base_key_step
       name: Compute packed native base key
       id: native_base_key
       env:
-        LLVM_KEY: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
+        LLVM_KEY: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'build/ci/source-keys.mjs') }}
         RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
@@ -159,9 +160,10 @@ jobs:
     - name: Stage cjbind
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: cp -R cjbind-cache ../base/tools
-    - uses: actions/cache@v6.1.0
+    - uses: actions/cache/restore@v6.1.0
       id: runtime_cache
       if: steps.native_base_cache.outputs.cache-hit != 'true'
+      # Restore-only compatibility path. The packed native base below supersedes this duplicate.
       with:
         path: runtime-native-cache
         key: *runtime_cache_key
@@ -208,10 +210,11 @@ jobs:
         path: runtime-tests.tar
         compression-level: 0
         if-no-files-found: error
-    - uses: actions/cache@v6.1.0
+    - uses: actions/cache/restore@v6.1.0
       id: llvm_cache
       if: steps.native_base_cache.outputs.cache-hit != 'true'
-      # LLVM configure reads only the runtime layout sources; runtime_layout keys exactly those.
+      # Restore-only compatibility path. LLVM configure reads only the runtime layout sources;
+      # runtime_layout keys exactly those.
       with:
         path: llvm-native-cache
         key: *llvm_cache_key
@@ -264,15 +267,6 @@ jobs:
     - name: Archive native base
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base
-    - name: Stage built runtime for caching
-      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
-      run: |-
-        mkdir -p runtime-native-cache
-        mv ../base/runtime runtime-native-cache/
-        if [[ "$RUNNER_OS" == Linux ]]; then mv ../language runtime-native-cache/; fi
-    - name: Stage built LLVM for caching
-      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
-      run: mv ../base/native llvm-native-cache
     - uses: actions/cache/save@v6.1.0
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:

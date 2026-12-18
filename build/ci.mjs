@@ -119,6 +119,8 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       runtime: repos.runtime?.sha ?? '',
       bounds: repos.bounds?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
+      compiler: repos.compiler?.sha ?? '',
+      flatbuffers: repos.flatbuffers?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin
         ? {

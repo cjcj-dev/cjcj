@@ -68,7 +68,7 @@ jobs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: &final_std_cache_path ${{ runner.temp }}/final-std-cache
-        key: &final_std_cache_key final-std-v3-${{ inputs.bootstrap_mode }}-${{ inputs.platform }}-${{ inputs.seed_run_id }}-${{ inputs.platform == 'darwin-x64' && format('{0}-', github.sha) || '' }}${{ steps.std_pins.outputs.refs }}-${{ steps.std_pins.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
+        key: &final_std_cache_key final-std-v3-${{ inputs.bootstrap_mode }}-${{ inputs.platform }}-${{ inputs.seed_run_id }}-${{ inputs.platform == 'darwin-x64' && format('{0}-', github.sha) || '' }}${{ steps.std_pins.outputs.refs }}-${{ steps.std_pins.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**') }}
         lookup-only: true
 
   stdlib-shard:
