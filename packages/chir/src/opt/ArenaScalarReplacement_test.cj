@@ -15,6 +15,14 @@ class ArenaScalarReplacementTest {
         return (def, ty)
     }
 
+    private func Subclass(ir: OptIR, base: ChirTypeId, name: String, fields: Array<ChirTypeId>): ChirTypeId {
+        let (def, ty) = Class(ir, name, fields)
+        var row = ir.types.ReadDefinition(def)
+        row.superClass = base
+        ir.types.SetDefinition(def, row)
+        return ty
+    }
+
     private func Def(caller: OptFn, value: IrVal): ExprId { caller.emit.DefExpr(value) }
 
     private func Exprs(caller: OptFn, kind: ExprKind): Array<ExprId> {
@@ -545,5 +553,120 @@ class ArenaScalarReplacementTest {
         CheckUnchanged(caller)
         CheckUnchanged(throwing)
         @Expect(Exprs(throwing, ExprKind.TRY_ALLOCATE).size, 1)
+    }
+
+    @TestCase
+    func SuperclassViewSharesInheritedFieldSlots(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, baseTy) = Class(ir, "Base", [int])
+        let ty = Subclass(ir, baseTy, "Derived", [int])
+        let caller = ir.Declare(ir.types.GetFuncTy([int, int], int), "upcast")
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let view = entry.emit.CreateClassStaticCast(ir.types.GetRefTy(baseTy), slot, entry.id)
+        let debug = entry.Debug(ir.types.GetUnitTy(), view, "base")
+        let inherited = entry.emit.CreateStoreElementRef(caller.Param(0), view, [0], entry.id)
+        let own = entry.emit.CreateStoreElementRef(caller.Param(1), slot, [1], entry.id)
+        let viaExact = entry.emit.CreateField(int, slot, [0], entry.id)
+        let ptr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(int), view, [0], entry.id)
+        let viaView = entry.Load(int, ptr)
+        // Casting the view back to the exact class still names the same object.
+        let back = entry.emit.CreateClassStaticCast(ir.types.GetRefTy(ty), view, entry.id)
+        let mine = entry.emit.CreateField(int, back, [1], entry.id)
+        let sum = entry.Binary(ExprKind.ADD, int, viaExact, viaView)
+        let total = entry.Binary(ExprKind.ADD, int, sum, mine)
+        entry.Exit(value: Some(total))
+        let pkg = ir.Finish()
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(slot.id), ArenaEscapeState.NoEscape)
+        let erased = [slot, view, debug, inherited, own, viaExact, ptr, viaView, back, mine].map({ v => Def(caller, v) })
+
+        let changed = ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2)
+        caller.Verify()
+        @Assert(changed, 1)
+        for (expr in erased) { @Expect(caller.body.IsDeleted(expr)) }
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 0)
+        @Expect(Exprs(caller, ExprKind.CLASS_STATIC_CAST).size, 0)
+        @Expect(caller.body.Operand(Def(caller, sum), 0), caller.Param(0).id)
+        @Expect(caller.body.Operand(Def(caller, sum), 1), caller.Param(0).id)
+        @Expect(caller.body.Operand(Def(caller, total), 1), caller.Param(1).id)
+    }
+
+    @TestCase
+    func SuperclassViewAcrossDiamondUsesEntrySlot(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, baseTy) = Class(ir, "Base", [int])
+        let ty = Subclass(ir, baseTy, "Derived", [])
+        let caller = ir.Declare(ir.types.GetFuncTy([ir.types.GetBoolTy(), int, int], int), "join")
+        let root = caller.Group()
+        let entry = root.Block()
+        let left = root.Block()
+        let right = root.Block()
+        let join = root.Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let view = entry.emit.CreateClassStaticCast(ir.types.GetRefTy(baseTy), slot, entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(1), view, [0], entry.id)
+        entry.Branch(caller.Param(0), left, right)
+        left.emit.CreateStoreElementRef(caller.Param(2), view, [0], left.id)
+        left.Jump(join)
+        right.Jump(join)
+        let read = join.emit.CreateField(int, view, [0], join.id)
+        join.Exit(value: Some(read))
+        ir.Finish()
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(slot.id), ArenaEscapeState.NoEscape)
+        let heap = Def(caller, slot)
+        let cast = Def(caller, view)
+
+        let changed = ArenaScalarReplacement.Run(caller.body)
+        caller.Verify()
+        @Assert(changed, 1)
+        @Expect(caller.body.IsDeleted(heap))
+        @Expect(caller.body.IsDeleted(cast))
+        @Expect(Exprs(caller, ExprKind.CLASS_STATIC_CAST).size, 0)
+        @Expect(Exprs(caller, ExprKind.FIELD).size, 0)
+        @Expect(Exprs(caller, ExprKind.STORE_ELEMENT_REF).size, 0)
+        let allocs = Exprs(caller, ExprKind.ALLOCATE)
+        @Assert(allocs.size, 1)
+        @Expect(ArenaPayloadType(caller.body, allocs[0]), int)
+        @Expect(caller.body.ReadLink(allocs[0]).parent, entry.id)
+    }
+
+    @TestCase
+    func ComparedDowncastAndPublishedViewsStay(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, baseTy) = Class(ir, "Base", [int])
+        let ty = Subclass(ir, baseTy, "Derived", [int])
+        let baseRef = ir.types.GetRefTy(baseTy)
+        let ref = ir.types.GetRefTy(ty)
+        let caller = ir.Declare(ir.types.GetFuncTy([int], ir.types.GetUnitTy()), "views")
+        let entry = caller.Group().Block()
+        let compared = entry.Allocate(ref, ty)
+        let narrowed = entry.Allocate(baseRef, baseTy)
+        let stored = entry.Allocate(ref, ty)
+        let memory = entry.Allocate(ir.types.GetRefTy(baseRef), baseRef)
+        let identity = entry.emit.CreateClassStaticCast(baseRef, compared, entry.id)
+        entry.Binary(ExprKind.EQUAL, ir.types.GetBoolTy(), identity, identity)
+        let downcast = entry.emit.CreateClassStaticCast(ref, narrowed, entry.id)
+        entry.emit.CreateField(int, downcast, [0], entry.id)
+        let published = entry.emit.CreateClassStaticCast(baseRef, stored, entry.id)
+        entry.Store(published, memory)
+        for (slot in [compared, narrowed, stored]) {
+            entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+            entry.emit.CreateField(int, slot, [0], entry.id)
+        }
+        entry.Exit()
+        ir.Finish()
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(caller.body)
+        for (slot in [compared, narrowed, stored]) {
+            @Expect(facts.EscapeState(slot.id), ArenaEscapeState.NoEscape)
+        }
+
+        CheckUnchanged(caller)
+        @Expect(Exprs(caller, ExprKind.CLASS_STATIC_CAST).size, 3)
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 4)
     }
 }

@@ -193,7 +193,7 @@ private class ArenaFieldScalarizer {
                 accesses.add((user, ""))
             } else if (boxed) {
                 if (!CollectUnbox(user, rootTy, accesses)) { return None }
-            } else if (!CollectField(user, value, rootTy, paths, prefixes, accesses)) {
+            } else if (!CollectObjectUse(user, value, rootTy, paths, prefixes, accesses)) {
                 return None
             }
         }
@@ -342,6 +342,51 @@ private class ArenaFieldScalarizer {
             case ExprKind.UNBOX_TO_REF => CollectAddress(expr, result, ty, "box/", accesses)
             case _ => false
         }
+    }
+
+    // An upcast only changes the static view of the same object. CHIR numbers
+    // inherited fields first, so a superclass view reaches the same field slots.
+    private func CollectObjectUse(expr: ExprId, base: ValId, rootTy: ChirTypeId, paths: HashSet<String>,
+        prefixes: HashSet<String>, accesses: ArrayList<(ExprId, String)>): Bool {
+        if (ArenaKind(body, expr) != ExprKind.CLASS_STATIC_CAST) {
+            return CollectField(expr, base, rootTy, paths, prefixes, accesses)
+        }
+        let view = body.ReadExpr(expr).result
+        if (view == ARENA_INVALID_ID || protectedValues.contains(view) || !IsClass(types, rootTy)) { return false }
+        let viewTy = body.ReadValue(view).typeId
+        if (!IsRef(types, viewTy) || !IsSuperclassOf(StripRef(types, viewTy), rootTy)) { return false }
+        let viewClass = StripRef(types, viewTy)
+        accesses.add((expr, ""))
+        for (i in 0..body.ReadValue(view).userLen) {
+            let user = body.User(view, i)
+            if (!ValidUse(expr, user)) { return false }
+            let kind = ArenaKind(body, user)
+            if (kind == ExprKind.DEBUGEXPR && Discardable(user)) {
+                accesses.add((user, ""))
+                continue
+            }
+            if (kind == ExprKind.FIELD || kind == ExprKind.GET_ELEMENT_REF || kind == ExprKind.STORE_ELEMENT_REF) {
+                let span = body.Payload(user)
+                if (span.len == 0) { return false }
+                let index = body.WordAt(span, 0)
+                let declared = MemberType(viewClass, index) ?? return false
+                if ((MemberType(rootTy, index) ?? return false) != declared) { return false }
+            } else if (kind != ExprKind.CLASS_STATIC_CAST) {
+                return false
+            }
+            if (!CollectObjectUse(user, view, rootTy, paths, prefixes, accesses)) { return false }
+        }
+        return true
+    }
+
+    private func IsSuperclassOf(target: ChirTypeId, ty: ChirTypeId): Bool {
+        var owner = ty
+        while (owner != ARENA_INVALID_ID) {
+            if (owner == target) { return true }
+            if (!IsClass(types, owner) || types.ReadType(owner).defId == ARENA_INVALID_ID) { return false }
+            owner = types.ReadDefinition(types.ReadType(owner).defId).superClass
+        }
+        return false
     }
 
     private func CollectField(expr: ExprId, base: ValId, rootTy: ChirTypeId, paths: HashSet<String>,
