@@ -384,6 +384,9 @@ public open class GlobalOptions <: Option {
     public var parseTest: Bool = false
     public var implicitPrelude: Bool = true
     public var enableTimer: Bool = false
+    // --time-trace[=<path>]: Chrome Trace Event Format spans of each compilation phase.
+    public var enableTimeTrace: Bool = false
+    public var timeTracePath: String = ""
     public var enableMemoryCollect: Bool = false
     public var linkStaticStd: CoreOption<Bool> = None
     public var ltoMod: LTOMode = LTOMode.NO_LTO
@@ -598,6 +601,8 @@ public open class GlobalOptions <: Option {
         parseTest = other.parseTest
         implicitPrelude = other.implicitPrelude
         enableTimer = other.enableTimer
+        enableTimeTrace = other.enableTimeTrace
+        timeTracePath = other.timeTracePath
         enableMemoryCollect = other.enableMemoryCollect
         linkStaticStd = other.linkStaticStd
         ltoMod = other.ltoMod

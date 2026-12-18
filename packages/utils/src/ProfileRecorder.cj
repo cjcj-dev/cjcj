@@ -1,5 +1,7 @@
 package cjcj::utils
 
+import cjcj::basic.TimeTrace
+
 public enum ProfileRecorderType {
     | INVALID_TYPE
     | TIMER
@@ -49,6 +51,7 @@ public class ProfileRecorder <: Resource {
         UserTimer.Instance().SetPackageName(name)
         UserMemoryUsage.Instance().SetPackageName(name)
         UserCodeInfo.Instance().SetPackageName(name)
+        TimeTrace.SetPackageName(name)
     }
 
     public static func SetOutputDir(path: String): Unit {
@@ -68,6 +71,7 @@ public class ProfileRecorder <: Resource {
     }
 
     public static func Start(title: String, subtitle: String, desc!: String = ""): Unit {
+        if (TimeTrace.IsEnabled()) { TimeTrace.Begin(TimeTrace.CanonicalPhase(title, subtitle), subtitle) }
         if (UserTimer.Instance().IsEnable()) {
             UserTimer.Instance().Start(title, subtitle, desc)
         }
@@ -77,6 +81,7 @@ public class ProfileRecorder <: Resource {
     }
 
     public static func Stop(title: String, subtitle: String, desc!: String = ""): Unit {
+        if (TimeTrace.IsEnabled()) { TimeTrace.End(TimeTrace.CanonicalPhase(title, subtitle), subtitle) }
         if (UserTimer.Instance().IsEnable()) {
             UserTimer.Instance().Stop(title, subtitle, desc)
         }

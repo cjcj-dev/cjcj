@@ -1,7 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
-import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, PrintVersion}
+import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, PrintVersion, TimeTrace}
 import cjcj::frontend.DiagnosticEngine
 import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.{ArgInstanceType, ArgList, ArgListEntry, CreateOptionTable, Group}
@@ -121,6 +121,9 @@ public class Driver {
         if (driverOptions.enableMemoryCollect) {
             ProfileRecorder.Enable(true, `type`: ProfileRecorderType.MEMORY)
         }
+        if (driverOptions.enableTimeTrace) {
+            TimeTrace.Enable(driverOptions.timeTracePath)
+        }
         if (!TempFileManager.Instance().Init(driverOptions, false)) {
             return false
         }
@@ -134,7 +137,7 @@ public class Driver {
         if (driverOptions.IsEmitCHIREnable() || driverOptions.outputMode == OutputMode.CHIR) {
             return true
         }
-        return InvokeCompileToolchain()
+        return TimeTrace.Scope<Bool>("llvm-opt+link", "compile toolchain", { => InvokeCompileToolchain() })
     }
 
     public func InvokeCompileToolchain(): Bool {

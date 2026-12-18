@@ -172,6 +172,11 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.MOCK) { return parseMockMode(opts, arg.value) }
     if (id == ID.NO_PRELUDE) { opts.implicitPrelude = false; return handled() }
     if (id == ID.PROFILE_COMPILE_TIME) { opts.enableTimer = true; return handled() }
+    if (id == ID.TIME_TRACE) {
+        opts.enableTimeTrace = true
+        opts.timeTracePath = if (arg.value.isEmpty()) { "cjc-time-trace.json" } else { arg.value }
+        return handled()
+    }
     if (id == ID.PROFILE_COMPILE_MEMORY) { opts.enableMemoryCollect = true; return handled() }
     if (id == ID.ENABLE_EFFECTS) { opts.enableEH = true; return handled() }
     if (id == ID.WASM_THREADS) { opts.wasmThreads = true; return handled() }

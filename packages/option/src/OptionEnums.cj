@@ -65,7 +65,7 @@ public enum ID {
     | CJCJ_DISABLE_PARSE_CONCURRENCY | CJCJ_DISABLE_CODEGEN_CONCURRENCY | CJCJ_DISABLE_LOWERING_CONCURRENCY | CJCJ_DISABLE_GENERIC_CONCURRENCY
     | ENABLE_LOCAL_MODE
     | WASM_THREADS | WASM_TAIL_CALL | WASM_RELAXED_SIMD | WASM_JS_ASSET
-    | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD
+    | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD | TIME_TRACE
 }
 
 
@@ -351,6 +351,7 @@ public func IDIndex(value: ID): Int64 {
         case ID.WASM_JS_ASSET => 180
         case ID.NO_CHIR_MERGE_BLOCKS => 181
         case ID.EXPERIMENTAL_WPD => 182
+        case ID.TIME_TRACE => 183
     }
 }
 
@@ -622,3 +623,6 @@ extend CandidateEmitCHIRPhase <: Equatable<CandidateEmitCHIRPhase> {
     }
     public operator func !=(right: CandidateEmitCHIRPhase): Bool { return !(this == right) }
 }
+
+// Default output of a bare --time-trace.
+public const TIME_TRACE_DEFAULT_PATH: String = "cjc-time-trace.json"
