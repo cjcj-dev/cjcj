@@ -279,6 +279,20 @@ export async function writeChecksums(out, [archive, ...checks]) {
   for (const file of checks) fs.writeFileSync(path.join(out, file), line);
 }
 
+/**
+ * A --ci-run-id must name a green push-triggered ci.yml run on exactly `sha`. release-plan
+ * already requires this; publish re-checks the live run record before tagging.
+ */
+export function assertCiRunAttestsCommit(check, sha) {
+  const problems = [];
+  if (check?.path !== '.github/workflows/ci.yml') problems.push(`path is '${check?.path}'`);
+  if (check?.conclusion !== 'success') problems.push(`conclusion is '${check?.conclusion}'`);
+  if (check?.head_sha !== sha) problems.push(`head_sha is '${check?.head_sha}'`);
+  if (check?.event !== 'push') problems.push(`event is '${check?.event}', expected 'push'`);
+  if (problems.length)
+    throw Error('CI run is not a successful CI check for ' + sha + ': ' + problems.join('; '));
+}
+
 /** Verifies every release archive against its checksum files; returns upload paths. */
 export async function verifiedReleaseAssets(out, version) {
   const assets = [];

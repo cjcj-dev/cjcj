@@ -498,6 +498,8 @@ jobs:
           node build/setup.mjs pack --dereference --archive "cross-artifacts/$target/cross.tar" --dir ../cross
           rm -rf ../runtime ../runtime.work ../cross ../cross.work
         done
+    # One upload per matrix.targets slot: consumers fetch cross-std-<target> by name. The plan
+    # rejects jobs with more targets than these slots (CROSS_STD_UPLOAD_SLOTS in release-plan.mjs).
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true

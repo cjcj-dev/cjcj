@@ -18,17 +18,33 @@ const PINS_FILE = new URL('./pins.json', import.meta.url);
 const isDarwinPlatform = (platform) => platform.startsWith('darwin-');
 
 /**
+ * release.yml's shared cross-std steps upload one cross-std-<target> artifact per
+ * matrix.targets[i] slot (consumers download them by name, possibly from another run),
+ * so a job can carry at most this many targets. Keep in sync with those upload steps.
+ */
+export const CROSS_STD_UPLOAD_SLOTS = 3;
+
+/**
  * One cross-std job per Linux-hosted target, so those targets build in parallel
  * instead of back to back in one job. The iOS targets stay grouped in a single
- * macOS job on purpose (27cbed52b0: macOS runner contention).
+ * macOS job on purpose (27cbed52b0: macOS runner contention). Fails closed when a
+ * grouped job would exceed the upload slots instead of silently dropping a target.
  * @param {ReadonlyArray<{targets: ReadonlyArray<string>, host: string}>} builds
  */
 export function crossStdJobs(builds) {
-  return builds.flatMap((build) =>
+  const jobs = builds.flatMap((build) =>
     isDarwinPlatform(build.host) || build.targets.length === 1
       ? [build]
       : build.targets.map((target) => ({ ...build, targets: [target] })),
   );
+  for (const { host, targets } of jobs) {
+    if (!targets.length || targets.length > CROSS_STD_UPLOAD_SLOTS)
+      throw Error(
+        `cross-std job on ${host} has ${targets.length} targets (${targets.join(', ')}); ` +
+          `release.yml uploads 1..${CROSS_STD_UPLOAD_SLOTS} cross-std-<target> artifacts per job`,
+      );
+  }
+  return jobs;
 }
 
 /**

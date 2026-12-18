@@ -20,7 +20,7 @@ import {
 } from '../../build/build-compiler.mjs';
 import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
-import {computeReleasePlan} from '../../build/release-plan.mjs';
+import {CROSS_STD_UPLOAD_SLOTS,computeReleasePlan} from '../../build/release-plan.mjs';
 import {downloadOverlays} from '../../build/ci/artifacts.mjs';
 import {elfHeader,fixtureNativeTools,versionNeeds} from './fixtures/elf.mjs';
 import {windowsCpythonIdentity,windowsCpythonReady} from '../../build/lib/sdk-install.mjs';
@@ -1480,6 +1480,10 @@ test('release produces exactly one overlay for every package dependency',linux,(
   }
   const uploads=cross.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@'));
   assert.deepEqual(uploads,crossDarwin.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@')));
+  // Every upload slot the planner may fill exists, in order, and no extra slot is dead weight.
+  assert.equal(uploads.length,CROSS_STD_UPLOAD_SLOTS);
+  for(const [i,upload] of uploads.entries())
+    assert.equal(upload.with.name,'cross-std-${{ matrix.targets['+i+'] }}');
   for(const {targets,host:platform} of fullPlan.cross_matrix.include){
     assert.ok(hosts.includes(platform));
     assert.ok(targets.length<=uploads.length);

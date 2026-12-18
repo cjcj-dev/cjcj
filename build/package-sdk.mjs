@@ -20,6 +20,7 @@ import { RELEASE_TARGETS, crossTuples, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import {
   alignHleLayout,
+  assertCiRunAttestsCommit,
   assertCleanSdkLayout,
   assertStdxInstall,
   extractZip,
@@ -54,12 +55,7 @@ async function publish() {
     const check = JSON.parse(
       runCapture('gh', ['api', 'repos/{owner}/{repo}/actions/runs/' + options['ci-run-id']]),
     );
-    if (
-      check.path !== '.github/workflows/ci.yml' ||
-      check.conclusion !== 'success' ||
-      check.head_sha !== sha
-    )
-      throw Error('CI run is not a successful CI check for ' + sha);
+    assertCiRunAttestsCommit(check, sha);
   }
   const tag = 'v' + version;
   run('gh', [

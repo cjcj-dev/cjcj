@@ -14,6 +14,7 @@ import {
   SELF_HOST_LLVM_HANDOFFS,
   SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
+  assertCiRunAttestsCommit,
   assertCleanSdkLayout,
   extractZip,
   isStdxHost,
@@ -801,4 +802,25 @@ test('relocated verification reports every missing cross overlay directory', (t)
   fs.writeFileSync(path.join(sdk, 'modules/linux_android_aarch64_cjnative/std/std.core.cjo'), 'cjo');
   assert.deepEqual(missingCrossOverlay(sdk, ['android-aarch64']), []);
   assert.throws(() => missingCrossOverlay(sdk, ['plan9-x64']), /unknown cross target plan9-x64/);
+});
+
+test('publish --ci-run-id accepts only a green push-triggered ci.yml run on the exact commit', () => {
+  const sha = 'a'.repeat(40);
+  const run = { path: '.github/workflows/ci.yml', conclusion: 'success', head_sha: sha, event: 'push' };
+  assert.doesNotThrow(() => assertCiRunAttestsCommit(run, sha));
+  for (const [field, value, detail] of [
+    ['event', 'pull_request', "event is 'pull_request', expected 'push'"],
+    ['event', 'workflow_dispatch', "event is 'workflow_dispatch', expected 'push'"],
+    ['event', undefined, "event is 'undefined', expected 'push'"],
+    ['path', '.github/workflows/release.yml', "path is '.github/workflows/release.yml'"],
+    ['conclusion', 'failure', "conclusion is 'failure'"],
+    ['head_sha', 'b'.repeat(40), `head_sha is '${'b'.repeat(40)}'`],
+  ]) {
+    assert.throws(
+      () => assertCiRunAttestsCommit({ ...run, [field]: value }, sha),
+      (error) => error.message === `CI run is not a successful CI check for ${sha}: ${detail}`,
+      `${field}=${value}`,
+    );
+  }
+  assert.throws(() => assertCiRunAttestsCommit(null, sha), /CI run is not a successful CI check/);
 });

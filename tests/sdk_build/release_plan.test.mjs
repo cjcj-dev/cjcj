@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
-import {computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
 import {CROSS_STD_BUILDS} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
@@ -1055,4 +1055,18 @@ test('crossStdJobs splits a grouped Linux entry per target and leaves macOS grou
     grouped[2],
   ]);
   assert.equal(crossStdJobs(grouped)[4], grouped[2], 'the macOS group is passed through unchanged');
+});
+
+test('crossStdJobs fails closed when a grouped job exceeds the cross-std upload slots', () => {
+  const ios = ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64', 'ios-extra'];
+  const darwin = (targets) => ({targets, host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'});
+  assert.equal(CROSS_STD_UPLOAD_SLOTS, 3);
+  assert.deepEqual(crossStdJobs([darwin(ios.slice(0, CROSS_STD_UPLOAD_SLOTS))]), [darwin(ios.slice(0, 3))]);
+  assert.throws(
+    () => crossStdJobs([darwin(ios)]),
+    /cross-std job on darwin-arm64 has 4 targets \(ios-aarch64, ios-simulator-aarch64, ios-simulator-x86_64, ios-extra\); release\.yml uploads 1\.\.3/,
+  );
+  assert.throws(() => crossStdJobs([darwin([])]), /has 0 targets/);
+  // Linux groups are split per target, so their size never hits the slot limit.
+  assert.equal(crossStdJobs([{...darwin(ios), host: 'linux-x64'}]).length, 4);
 });
