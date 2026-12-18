@@ -146,7 +146,7 @@ private class CGExtensionDef {
                     IsDirectSuperTypeOf(inheritedType, targetType, cgMod.GetCGContext().declarations)), 0)
         }
         content[6] = GenerateWhereConditionFn()
-        content[7] = GenerateFuncTableForType(methods)
+        content[7] = GenerateFuncTableForType(methods, inheritedType)
         content[3] = unsafe {
             LLVMConstInt(LLVMInt16TypeInContext(cgMod.GetLLVMContext().raw), UInt64(funcTableSize), 0)
         }
@@ -479,7 +479,7 @@ private class CGExtensionDef {
         return unsafe { LLVMConstBitCast(fn, i8PtrType) }
     }
 
-    private func GenerateFuncTableForType(methods: ArenaSpan): LLVMValueRef {
+    private func GenerateFuncTableForType(methods: ArenaSpan, inheritedType: ArenaTypeRef): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         if (methods.len == 0) {
             return unsafe { LLVMConstNull(i8PtrType) }
@@ -513,8 +513,21 @@ private class CGExtensionDef {
                 LLVMSetLinkage(table, LLVMLinkageValue(LLVMLinkage.Private))
             }
             addAttribute(table, CJED_FUNC_TABLE_ATTR)
+            if (NeedsWPDTypeMetadata(inheritedType)) {
+                AttachWPDTypeMetadata(cgMod.GetLLVMContext(), table, WPDClassVTableTypeId(inheritedType))
+            }
         }
         return unsafe { LLVMConstBitCast(table, i8PtrType) }
+    }
+
+    // Tier-3 WPD (docs/design/thinlto_wpd_devirtualization.md 3.2, 3.4): only
+    // class slot tables carry `!type`, only under LTO, and never for tables of
+    // externally defined types. Interface tables (`_CJT.mt.*`) are phase 3.
+    // Generic intro types are skipped until the erased type id is settled, so
+    // they stay out of any whole-program devirtualization (fail closed).
+    private func NeedsWPDTypeMetadata(inheritedType: ArenaTypeRef): Bool {
+        return cgMod.GetCGContext().GetCompileOptions().IsLTOEnabled() && !isForExternalType &&
+            !inheritedType.GetClassDef().IsInterface() && inheritedType.GetTypeArgs().isEmpty()
     }
 }
 
