@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -19,18 +20,41 @@ export function pgoProfilePath(value, option) {
   return file;
 }
 
+export function findStaticPgoProfile(root, platformKey) {
+  // A host-specific profile wins so one checked-in profile can cover hosts with
+  // different workload and code-generation characteristics.
+  const profiles = path.join(path.resolve(root), 'build', 'profiles');
+  const candidates = [
+    platformKey && path.join(profiles, `cjc-selfhost-${platformKey}.profdata`),
+    path.join(profiles, 'cjc-selfhost.profdata'),
+  ].filter(Boolean);
+  return candidates.find((file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile()) ?? null;
+}
+
+export function profileDigest(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
 export function profilePattern(dir) {
   return path.join(dir, 'cjc-%p.profraw');
 }
 
-export function pgoBuildOptions(options) {
-  const { 'pgo-generate': generate, 'pgo-profile': profile } = options;
-  if (generate === undefined && profile === undefined) return null;
-  if (generate !== undefined && profile !== undefined)
+export function pgoBuildOptions(options, { repoRoot = process.cwd(), platformKey, env = process.env } = {}) {
+  const { 'pgo-generate': generate, 'pgo-profile': explicitProfile } = options;
+  const disabled = options['no-pgo-profile'] !== undefined;
+  if (generate !== undefined && explicitProfile !== undefined)
     throw Error('--pgo-generate and --pgo-profile are mutually exclusive');
+  if (disabled && explicitProfile !== undefined)
+    throw Error('--no-pgo-profile cannot be combined with an explicit profile');
+  let profile = explicitProfile;
+  if (profile === undefined && !disabled && generate === undefined && options.stage === 'stage3') {
+    const environmentProfile = typeof env.CJCJ_PGO_PROFILE === 'string' && env.CJCJ_PGO_PROFILE.trim()
+      ? env.CJCJ_PGO_PROFILE
+      : undefined;
+    profile = environmentProfile ?? findStaticPgoProfile(repoRoot, platformKey) ?? undefined;
+  }
+  if (generate === undefined && profile === undefined) return null;
   if (options.stage !== 'stage3') throw Error('PGO requires --stage stage3');
-  if (profile !== undefined && options.incremental)
-    throw Error('--pgo-profile requires a non-incremental build because cjpm can reuse objects after the profile changes');
 
   const generateDir = generate === undefined ? null : pgoPath(generate, 'pgo-generate');
   const profileFile = profile === undefined ? null : pgoProfilePath(profile, 'pgo-profile');
@@ -38,7 +62,14 @@ export function pgoBuildOptions(options) {
   const flag = `--pgo-instr-${generateDir ? 'gen' : 'use'}=${file}`;
   // CJPM splits unquoted key=value options. The optional argument of
   // --pgo-instr-gen has to reach cjc in the same token as the flag.
-  return { generateDir, profileFile, compileOption: JSON.stringify(flag) };
+  return {
+    generateDir,
+    profileFile,
+    profileDigest: profileFile && fs.statSync(profileFile, { throwIfNoEntry: false })?.isFile()
+      ? profileDigest(profileFile)
+      : null,
+    compileOption: JSON.stringify(flag),
+  };
 }
 
 export function resolveLlvmProfdata(explicit, sdkRoots) {

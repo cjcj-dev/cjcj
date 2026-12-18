@@ -51,7 +51,12 @@ import {
   stripRpathPairs,
   workspaceLinkOptions,
 } from './compiler/link-options.mjs';
-import { pgoBuildOptions, resolveLlvmProfdata, validatePgoProfile } from './compiler/pgo.mjs';
+import {
+  pgoBuildOptions,
+  profileDigest,
+  resolveLlvmProfdata,
+  validatePgoProfile,
+} from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
 import { selfHostLlvmShim } from './package/layout.mjs';
 
@@ -641,12 +646,16 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
 }
 
 async function assemble(options) {
-  const pgo = pgoBuildOptions(options);
+  const platform = sdkPlatform(options.platform);
+  const source = path.resolve(options.source || repo);
+  const pgo = pgoBuildOptions(options, { repoRoot: source, platformKey: platform.key });
   if (pgo) {
     const tool = resolveLlvmProfdata(options['llvm-profdata'], [options.native, options.sdk, options['host-sdk']]);
-    if (pgo.profileFile) validatePgoProfile(pgo.profileFile, tool);
+    if (pgo.profileFile) {
+      validatePgoProfile(pgo.profileFile, tool);
+      pgo.profileDigest = profileDigest(pgo.profileFile);
+    }
   }
-  const platform = sdkPlatform(options.platform);
   if (options.stage === 'stage3' && (darwinX64OnArm(platform) || winX64OnLinux(platform)))
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
@@ -888,7 +897,8 @@ async function assembleStage(options, crossSdk, pgo) {
             interfaceDirs: [std || parent],
             description: {
               stage: options.stage, platform: platformName, crossTarget, version: options.version || null,
-              pgo: pgoOption || null, cliOverrides: Boolean(useCliOverrides),
+              pgo: pgoOption ? { option: pgoOption, profileDigest: pgo?.profileDigest || null } : null,
+              cliOverrides: Boolean(useCliOverrides),
             },
           }),
         })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -108,11 +109,31 @@ test('PGO build arguments accept separated and inline paths and reject malformed
     [['--pgo-generate'], /--pgo-generate requires a path/],
     [['--pgo-profile='], /--pgo-profile requires a path/],
     [['--pgo-profile=compiler.profraw'], /requires a \.profdata file/],
-    [['--pgo-profile=compiler.profdata', '--incremental'], /requires a non-incremental build/],
     [['--pgo-generate=one', '--pgo-generate=two'], /duplicate --pgo-generate/],
   ]) {
     assert.throws(() => pgo(...(args[0].startsWith('--stage') ? [] : ['--stage=stage3']), ...args), error);
   }
+});
+
+test('stage3 discovers platform static profiles, honors CJCJ_PGO_PROFILE, and supports opt-out', (t) => {
+  const root = fixture(t).file('checkout');
+  const generic = path.join(root, 'build/profiles/cjc-selfhost.profdata');
+  const platformProfile = path.join(root, 'build/profiles/cjc-selfhost-linux-x64.profdata');
+  put(generic, 'generic profile');
+  put(platformProfile, 'platform profile');
+  const options = { stage: 'stage3' };
+  const selected = pgoBuildOptions(options, { repoRoot: root, platformKey: 'linux-x64', env: {} });
+  assert.equal(selected.profileFile, platformProfile);
+  assert.equal(selected.profileDigest, crypto.createHash('sha256').update('platform profile').digest('hex'));
+  assert.match(selected.compileOption, /--pgo-instr-use=/);
+  const environment = path.join(root, 'env.profdata');
+  put(environment, 'environment profile');
+  assert.equal(pgoBuildOptions(options, { repoRoot: root, platformKey: 'linux-x64', env: { CJCJ_PGO_PROFILE: environment } }).profileFile, environment);
+  assert.equal(pgoBuildOptions({ ...options, 'no-pgo-profile': true }, { repoRoot: root, platformKey: 'linux-x64', env: {} }), null);
+  assert.equal(pgoBuildOptions({ stage: 'stage2' }, { repoRoot: root, platformKey: 'linux-x64', env: { CJCJ_PGO_PROFILE: environment } }), null);
+  assert.throws(() => pgoBuildOptions({ ...options, 'pgo-profile': environment, 'no-pgo-profile': true }, { repoRoot: root, platformKey: 'linux-x64', env: {} }), /cannot be combined/);
+  assert.equal(pgoBuildOptions({ ...options, 'pgo-profile': environment, incremental: true }, { repoRoot: root, platformKey: 'linux-x64', env: {} }).profileDigest,
+    crypto.createHash('sha256').update('environment profile').digest('hex'));
 });
 
 test('stage3 builds forward gen/use through legacy and modern cjpm, then train and merge with the generated SDK', linux, (t) => {
