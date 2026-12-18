@@ -1524,3 +1524,128 @@ class ArenaCapturedConstructorReturnTest {
         body.Freeze(verify: true)
     }
 }
+
+@Test
+class ArenaClosureZeroCaptureEnvSingletonTest {
+    // Package initializer shaped like the translated one: `$has_applied_pkg_init_func = ...`
+    // followed by the remaining initialization steps.
+    private func PackageInit(f: ArenaCCFixture): (ChirFuncArena, FuncId) {
+        let (body, entry, _) = f.Define("_CGP4test", f.Signature([], f.unit))
+        var row = GlobalSlot()
+        row.name = f.types.strings.Intern("@" + GV_PKG_INIT_ONCE_FLAG)
+        row.sourceName = f.types.strings.Intern(GV_PKG_INIT_ONCE_FLAG)
+        row.packageName = f.name
+        row.typeId = f.Ref(f.intType)
+        let flag = f.types.AddGlobal(row)
+        f.pkg.globals.add(flag)
+        let storage = body.CreateValue(ARENA_GLOBAL, row.typeId, meta: flag)
+        f.Result(body, entry, ExprKind.STORE, [f.Int(body, entry, 1), storage], f.unit)
+        let slot = f.Allocate(body, entry, f.unit)
+        body.SetGroupParameters(body.RootGroup(), [], returnValue: slot)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        f.types.SetPackageInitFuncIds(body.FunctionId(), ARENA_INVALID_ID)
+        return (body, body.FunctionId())
+    }
+
+    private func IsClosureEnv(f: ArenaCCFixture, ty: ChirTypeId): Bool {
+        let row = f.types.ReadType(ty)
+        if (row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))) { return false }
+        let name = f.types.ReadString(f.types.ReadDefinition(row.defId).name)
+        return name.startsWith("$Cl") || name.startsWith("$Cf")
+    }
+
+    private func EnvAllocations(f: ArenaCCFixture, body: ChirFuncArena): Int64 {
+        var count = 0
+        for (expr in f.Instructions(body, ExprKind.ALLOCATE)) {
+            if (IsClosureEnv(f, UInt32(body.WordAt(body.Payload(expr), 0)))) { count++ }
+        }
+        return count
+    }
+
+    private func SingletonLoads(f: ArenaCCFixture, body: ChirFuncArena): ArrayList<GlobalId> {
+        let found = ArrayList<GlobalId>()
+        for (expr in f.Instructions(body, ExprKind.LOAD)) {
+            let source = body.Operand(expr, 0)
+            if (ArenaValueTag(source) != ARENA_GLOBAL) { continue }
+            let global = body.ReadValue(source).meta
+            if (f.types.ReadString(f.types.ReadGlobal(global).sourceName).contains("$singleton$P")) { found.add(global) }
+        }
+        return found
+    }
+
+    @TestCase
+    func zeroCaptureClosureAndFunctionValueShareOneInitializedEnvironment(): Unit {
+        let f = ArenaCCFixture()
+        let (packageInit, _) = PackageInit(f)
+        let sig = f.Signature([f.intType], f.intType)
+        let (target, targetEntry, targetParams) = f.Define("_C6target", sig)
+        f.Return(target, target.RootGroup(), targetEntry, targetParams[0])
+        let (body, entry, _) = f.Define("_C4host", sig)
+        let (lambda, group, child, args) = f.Lambda(body, entry, "_CLzero", sig)
+        f.Return(body, group, child, args[0])
+        f.Result(body, entry, ExprKind.STORE, [lambda, f.Global(body, "lambdaSink", sig)], f.unit)
+        let fnValue = f.Reference(body, target.FunctionId())
+        f.Result(body, entry, ExprKind.STORE, [fnValue, f.Global(body, "functionSink", sig)], f.unit)
+        f.Return(body, body.RootGroup(), entry, f.Int(body, entry, 0))
+        f.Run()
+
+        // No per-execution environment allocation remains in the host.
+        @Expect(EnvAllocations(f, body), 0)
+        let loads = SingletonLoads(f, body)
+        @Assert(loads.size, 2)
+        @Expect(loads[0] != loads[1])
+        // Each singleton is created exactly once by an initializer called from package init
+        // before the rest of package initialization.
+        let calls = f.Instructions(packageInit, ExprKind.APPLY)
+        @Assert(calls.size, 1)
+        let initFn = packageInit.ReadValue(packageInit.Operand(calls[0], 0)).meta
+        let flagStore = f.Instructions(packageInit, ExprKind.STORE)[0]
+        @Expect(packageInit.ReadLink(flagStore).next, calls[0])
+        for (global in loads) {
+            let row = f.types.ReadGlobal(global)
+            @Expect(row.initializerKind, 2u8)
+            @Expect(row.initializer, initFn)
+            @Expect(row.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+        }
+        let initBody = f.pkg.GetBody(initFn).getOrThrow()
+        @Expect(EnvAllocations(f, initBody), 2)
+        @Expect(SingletonLoads(f, initBody).size, 0)
+        var stored = 0
+        for (store in f.Instructions(initBody, ExprKind.STORE)) {
+            let dest = initBody.Operand(store, 1)
+            if (ArenaValueTag(dest) == ARENA_GLOBAL && loads.contains(initBody.ReadValue(dest).meta)) { stored++ }
+        }
+        @Expect(stored, 2)
+    }
+
+    @TestCase
+    func capturingOrGenericClosuresKeepPerUseAllocation(): Unit {
+        let f = ArenaCCFixture()
+        let (packageInit, _) = PackageInit(f)
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, p) = f.Define("_C4host", sig)
+        // Captures the host parameter through a local slot.
+        let cell = f.Allocate(body, entry, f.intType)
+        f.Result(body, entry, ExprKind.STORE, [p[0], cell], f.unit)
+        f.StoreEscapingClosure(body, entry, cell, f.intType, "_CLcapture")
+        // Generic lambda escaping through an instantiation.
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        row.binderId = f.types.ReserveBinder()
+        row.nameId = f.types.strings.Intern("_CLgeneric_T")
+        row.auxBits = UInt64(f.types.strings.Intern("T"))
+        let generic = f.types.InternType(row, [])
+        let (lambda, group, child, params) = f.Lambda(body, entry, "_CLgeneric", f.Signature([generic], generic),
+            generics: [generic])
+        f.Return(body, group, child, params[0])
+        let inst = f.Result(body, entry, ExprKind.GET_INSTANTIATE_VALUE, [lambda], sig,
+            payload: [body.StoreIds([f.intType]).Pack()])
+        f.Result(body, entry, ExprKind.STORE, [inst, f.Global(body, "genericSink", sig)], f.unit)
+        f.Return(body, body.RootGroup(), entry, p[0])
+        f.Run()
+
+        @Expect(EnvAllocations(f, body), 2)
+        @Expect(SingletonLoads(f, body).size, 0)
+        @Expect(f.Instructions(packageInit, ExprKind.APPLY).size, 0)
+    }
+}
