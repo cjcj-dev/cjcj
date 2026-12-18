@@ -153,7 +153,9 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
           mode: 'report', component, platform, save: expectedSave,
-          'require-requests': job === 'stdlib-shard' ? 'false' : job === 'package-tests'
+          'require-requests': job.startsWith('cross-std-')
+            ? "${{ steps.cross_cache_restore.outputs.cache-hit != 'true' && job.status == 'success' }}"
+            : job === 'stdlib-shard' ? 'false' : job === 'package-tests'
             // A shard on the shared cold path only runs tests; package-tests-build compiled it.
             ? "${{ job.status == 'success' && needs.package-tests-build.outputs.shared_build != 'true' }}"
             : {

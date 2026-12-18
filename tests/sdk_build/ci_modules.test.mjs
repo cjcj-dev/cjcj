@@ -1484,7 +1484,10 @@ test('all seed publish modes consume only three old compilers and rebuild every 
       assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-darwin-arm64');
       assert.deepEqual(plan.core_matrix.include, CORE_HOSTS);
       assert.deepEqual(plan.extras_matrix.include, NATIVE_HOSTS);
-      assert.deepEqual(plan.cross_matrix.include, CROSS_STD_BUILDS);
+      assert.deepEqual(
+        plan.cross_matrix.include,
+        CROSS_STD_BUILDS.flatMap((build) => build.targets.map((target) => ({ ...build, targets: [target] }))),
+      );
       assert.equal(plan.cross_stage2_artifact_prefix, 'host-sdk-core-');
       assert.equal(plan.cross_stage2_run_id, '');
       assert.deepEqual(plan.required_artifacts['90'], [...RELEASE_SEEDS].sort());

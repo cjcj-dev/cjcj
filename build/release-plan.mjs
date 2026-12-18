@@ -25,17 +25,18 @@ const isDarwinPlatform = (platform) => platform.startsWith('darwin-');
 export const CROSS_STD_UPLOAD_SLOTS = 3;
 
 /**
- * One cross-std job per Linux-hosted target, so those targets build in parallel
- * instead of back to back in one job. The iOS targets stay grouped in a single
- * macOS job on purpose (27cbed52b0: macOS runner contention). Fails closed when a
- * grouped job would exceed the upload slots instead of silently dropping a target.
+ * One cross-std job per target, so independent targets build in parallel instead
+ * of back to back in one job. Fails closed when a grouped input would exceed the
+ * upload slots instead of silently dropping a target.
  * @param {ReadonlyArray<{targets: ReadonlyArray<string>, host: string}>} builds
  */
 export function crossStdJobs(builds) {
+  for (const { host, targets } of builds) {
+    if (!targets.length)
+      throw Error(`cross-std job on ${host} has 0 targets; release.yml uploads 1..${CROSS_STD_UPLOAD_SLOTS} cross-std-<target> artifacts per job`);
+  }
   const jobs = builds.flatMap((build) =>
-    isDarwinPlatform(build.host) || build.targets.length === 1
-      ? [build]
-      : build.targets.map((target) => ({ ...build, targets: [target] })),
+    build.targets.length === 1 ? [build] : build.targets.map((target) => ({ ...build, targets: [target] })),
   );
   for (const { host, targets } of jobs) {
     if (!targets.length || targets.length > CROSS_STD_UPLOAD_SLOTS)

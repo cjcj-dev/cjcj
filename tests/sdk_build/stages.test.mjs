@@ -1585,7 +1585,7 @@ test('release fetches and passes cross compiler inputs only for native std targe
   const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||s.run?.includes('build/build-stdlib.mjs')).map(s=>s.run).join('\n');
   // Execute the actual bash branches; intercept only the external producers.
   const plan=computeReleasePlan({bootstrap:'full'});
-  assert.equal(plan.cross_darwin_matrix.include.length,1);
+  assert.equal(plan.cross_darwin_matrix.include.length,3);
   for(const {targets,kind} of plan.cross_matrix.include){
     const result=spawnSync('bash',['-eu','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\n`+script],
       {cwd,env:{...process.env,TARGETS:targets.join(' '),KIND:kind},encoding:'utf8'});

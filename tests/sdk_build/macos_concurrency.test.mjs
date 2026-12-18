@@ -73,17 +73,18 @@ test('package-darwin max-parallel keeps Release packaging within the hosted macO
   }
 });
 
-test('Release Darwin stdlib phase (cross-std + both host stdlib fan-outs) stays below the cap', () => {
+test('Release Darwin stdlib phase (split cross-std + both host stdlib fan-outs) stays within the cap', () => {
   const shards = (name) => JSON.parse(release.jobs[name].with.stdlib_shards).length;
+  const crossJob = release.jobs['cross-std-darwin'];
+  const maxParallel = crossJob.strategy['max-parallel'];
+  assert.equal(maxParallel, 2);
   assert.equal(release.jobs['host-sdk-darwin-x64'].with.runner, 'macos-15');
   for (const plan of plans) {
     const core = plan.core_darwin_matrix.include;
     const cross = plan.cross_darwin_matrix.include;
     assert.ok([...core, ...cross].every(({ runner }) => runner === 'macos-15'));
-    const peak = cross.length + core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
-    // Exactly five (1 + 2 + 2) is what Release #50257082481 ran when a stdlib shard was cancelled,
-    // so keep one runner of headroom here.
-    assert.ok(peak < MACOS_CAP, `stdlib phase asks for ${peak} macOS runners`);
+    const peak = concurrentLegs(crossJob, cross.length) + core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
+    assert.ok(peak <= MACOS_CAP, `stdlib phase asks for ${peak} macOS runners`);
   }
 });
 

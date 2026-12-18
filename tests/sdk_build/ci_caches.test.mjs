@@ -18,10 +18,74 @@ import {
   writeWindowsCpythonStamp,
 } from '../../build/lib/sdk-install.mjs';
 import { buildFingerprint, listManifestFiles, manifestDigest } from '../../build/lib/source-stamps.mjs';
+import { compilerPackagesTreeHash, crossStdCacheKey } from '../../build/ci/caches.mjs';
 
 const pin = loadPins().toolchains.python['windows-x64-source'];
 const linuxOnly = { skip: process.platform !== 'linux' };
 const PREFIX_FILES = ['python.exe', 'libs/python311.lib', 'include/Python.h'];
+
+test('cross-std cache keys are deterministic and scoped to exact cross inputs', () => {
+  const pins = loadPins();
+  const input = {
+    platform: 'darwin-arm64',
+    target: 'ios-aarch64',
+    refs: `${pins.repos.llvm.sha}.${pins.repos.runtime.sha}`,
+    crossPinHash: 'c'.repeat(32),
+    compilerTreeHash: 'a'.repeat(40),
+    recipeHash: 'b'.repeat(40),
+    pins,
+  };
+  const key = crossStdCacheKey(input);
+  assert.equal(key, crossStdCacheKey(structuredClone(input)));
+  assert.match(key, /^cross-std-v1-darwin-arm64-ios-aarch64-[0-9a-f]{64}$/);
+  assert.notEqual(key, crossStdCacheKey({ ...input, target: 'ios-simulator-aarch64' }));
+  assert.notEqual(key, crossStdCacheKey({ ...input, crossPinHash: 'd'.repeat(32) }));
+  assert.notEqual(key, crossStdCacheKey({ ...input, refs: 'f'.repeat(40) + '.' + pins.repos.runtime.sha }));
+  const runtimeBump = structuredClone(pins);
+  runtimeBump.repos.runtime.sha = 'c'.repeat(40);
+  assert.notEqual(key, crossStdCacheKey({ ...input, pins: runtimeBump }));
+  const sdkBump = structuredClone(pins);
+  sdkBump.crossSdks.wasiSysroot.sha256 = 'd'.repeat(64);
+  assert.notEqual(key, crossStdCacheKey({ ...input, pins: sdkBump }));
+  const unrelated = structuredClone(pins);
+  unrelated.repos.tools.sha = 'e'.repeat(40);
+  unrelated.repos.stdx.sha = 'f'.repeat(40);
+  assert.equal(key, crossStdCacheKey({ ...input, pins: unrelated }));
+});
+
+test('compiler package tree hashes ignore mtimes and directory order', (t) => {
+  const root = tempDir(t, 'cross-tree-');
+  put(path.join(root, 'packages/b.cj'), 'b');
+  put(path.join(root, 'packages/a.cj'), 'a');
+  const first = compilerPackagesTreeHash(path.join(root, 'packages'));
+  fs.utimesSync(path.join(root, 'packages/a.cj'), 1, 1);
+  assert.equal(first, compilerPackagesTreeHash(path.join(root, 'packages')));
+  put(path.join(root, 'packages/a.cj'), 'changed');
+  assert.notEqual(first, compilerPackagesTreeHash(path.join(root, 'packages')));
+});
+
+test('Release cross-std jobs restore and save one cross.tar per target', () => {
+  const { jobs } = yaml('.github/workflows/release.yml');
+  for (const name of ['cross-std-linux', 'cross-std-darwin', 'cross-std-linux-from-core', 'cross-std-darwin-from-core']) {
+    const steps = jobs[name].steps;
+    const restore = steps.find((step) => step.id === 'cross_cache_restore');
+    const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0');
+    const key = steps.find((step) => step.id === 'cross_cache_key');
+    const build = steps.find((step) => step.name === 'Build cross runtime and stdlib');
+    assert.ok(key && restore && save && build, name);
+    assert.equal(restore.uses, 'actions/cache/restore@v6.1.0', name);
+    assert.equal(restore.with.key, '${{ steps.cross_cache_key.outputs.key }}', name);
+    assert.equal(save.with.key, restore.with.key, name);
+    assert.equal(restore.with.path, 'cross-artifacts/${{ matrix.targets[0] }}/cross.tar', name);
+    assert.equal(save.with.path, restore.with.path, name);
+    assert.match(String(key.run), /rev-parse HEAD:packages/);
+    assert.match(String(key.run), /cross-std-cache-key/);
+    assert.match(String(key.run), /steps\.pin_hash\.outputs\.cross/);
+    assert.equal(build.if, "steps.cross_cache_restore.outputs.cache-hit != 'true'");
+  }
+  assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 2);
+  assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 2);
+});
 
 function tempDir(t, prefix = 'ci-caches-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

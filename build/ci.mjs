@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { formatOutputs, loadPins, main, parseCliArgs, rmrf } from './common.mjs';
+import { crossStdCacheKey } from './ci/caches.mjs';
 import { runtimeSourceKeys } from './ci/source-keys.mjs';
 
 // The runner reads pins before setup-node. Keep the initial imports builtins-only.
@@ -324,6 +325,16 @@ export const SUBCOMMANDS = Object.freeze({
     if (parseBool(options['base-refs'], 'base-refs'))
       out.refs = [pins.repos.llvm.sha, pins.repos.runtime.sha].join('.');
     writeOutputs(options['github-output'], out);
+  },
+  'cross-std-cache-key'(options) {
+    const platform = options.platform || process.env.PLATFORM || '';
+    const target = options.target || process.env.TARGET || '';
+    const refs = options.refs || process.env.CROSS_STD_REFS || '';
+    const crossPinHash = options['pin-hash'] || process.env.CROSS_STD_PIN_HASH || '';
+    const compilerTreeHash = options['compiler-tree'] || process.env.COMPILER_TREE_HASH || '';
+    const recipeHash = options.recipe || process.env.CROSS_STD_RECIPE_HASH || '';
+    const key = crossStdCacheKey({ platform, target, refs, crossPinHash, compilerTreeHash, recipeHash });
+    writeOutputs(options['github-output'], { key });
   },
   // Cache key of native-base-windows-x64's source-built CPython; with --dir, also whether
   // <dir>/python holds a complete build of that key (gates the cache save).

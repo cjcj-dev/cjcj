@@ -1028,7 +1028,7 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   }
 });
 
-test('every Linux-hosted cross-std target gets its own job; the iOS targets stay in one macOS job', () => {
+test('every cross-std target gets its own job, including iOS targets', () => {
   const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '48219181432'});
   const linux = plan.cross_linux_matrix.include;
   const darwin = plan.cross_darwin_matrix.include;
@@ -1036,12 +1036,12 @@ test('every Linux-hosted cross-std target gets its own job; the iOS targets stay
   assert.ok(linuxTargets.length >= 4, 'fixture: android, ohos x2, wasi');
   for (const job of linux) assert.equal(job.targets.length, 1, `Linux cross-std job builds one target: ${job.targets}`);
   assert.deepEqual(linux.map(({targets}) => targets[0]).sort(), [...linuxTargets].sort());
-  assert.deepEqual(darwin.map(({targets}) => [...targets]), [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64']]);
+  assert.deepEqual(darwin.map(({targets}) => targets[0]).sort(), ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64']);
   // Every split job still names its own cross-std-<target> artifact for packaging.
   for (const target of linuxTargets) assert.equal(plan.cross_run_ids[target] ?? '', '', target);
 });
 
-test('crossStdJobs splits a grouped Linux entry per target and leaves macOS groups alone', () => {
+test('crossStdJobs splits every grouped entry per target', () => {
   const grouped = [
     {targets: ['ohos-aarch64', 'ohos-x86_64', 'wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
     {targets: ['android-aarch64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'android-ndk'},
@@ -1052,20 +1052,17 @@ test('crossStdJobs splits a grouped Linux entry per target and leaves macOS grou
     {targets: ['ohos-x86_64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
     {targets: ['wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
     grouped[1],
-    grouped[2],
+    {targets: ['ios-aarch64'], host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'},
+    {targets: ['ios-simulator-aarch64'], host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'},
   ]);
-  assert.equal(crossStdJobs(grouped)[4], grouped[2], 'the macOS group is passed through unchanged');
 });
 
 test('crossStdJobs fails closed when a grouped job exceeds the cross-std upload slots', () => {
   const ios = ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64', 'ios-extra'];
   const darwin = (targets) => ({targets, host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'});
   assert.equal(CROSS_STD_UPLOAD_SLOTS, 3);
-  assert.deepEqual(crossStdJobs([darwin(ios.slice(0, CROSS_STD_UPLOAD_SLOTS))]), [darwin(ios.slice(0, 3))]);
-  assert.throws(
-    () => crossStdJobs([darwin(ios)]),
-    /cross-std job on darwin-arm64 has 4 targets \(ios-aarch64, ios-simulator-aarch64, ios-simulator-x86_64, ios-extra\); release\.yml uploads 1\.\.3/,
-  );
+  assert.deepEqual(crossStdJobs([darwin(ios.slice(0, CROSS_STD_UPLOAD_SLOTS))]).map(({targets}) => targets[0]), ios.slice(0, 3));
+  assert.equal(crossStdJobs([darwin(ios)]).length, ios.length);
   assert.throws(() => crossStdJobs([darwin([])]), /has 0 targets/);
   // Linux groups are split per target, so their size never hits the slot limit.
   assert.equal(crossStdJobs([{...darwin(ios), host: 'linux-x64'}]).length, 4);

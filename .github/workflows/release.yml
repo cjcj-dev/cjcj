@@ -456,8 +456,9 @@ jobs:
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
 
-  # One job per Linux-hosted cross-std target (crossStdJobs in build/release-plan.mjs);
-  # the shared steps below still loop over matrix.targets for the grouped iOS job.
+  # One job per cross-std target (crossStdJobs in build/release-plan.mjs). Darwin is capped at
+  # two concurrent legs because the core Darwin shard and the two Rosetta stdlib shards can run
+  # beside it without exceeding GitHub's five-runner macOS limit.
   cross-std-linux:
     needs:
     - plan
@@ -500,9 +501,31 @@ jobs:
     - name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components cross --github-output "$GITHUB_OUTPUT"
+    - name: Compute cross-std artifact cache key
+      id: cross_cache_key
+      env:
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs') }}
+      run: |-
+        compiler_tree=$(git -C ../src/compiler rev-parse HEAD:packages)
+        node build/ci.mjs cross-std-cache-key \
+          --platform "$PLATFORM" \
+          --target "${TARGETS%% *}" \
+          --refs "${{ steps.base.outputs.refs }}" \
+          --pin-hash "${{ steps.pin_hash.outputs.cross }}" \
+          --compiler-tree "$compiler_tree" \
+          --recipe "$CROSS_STD_RECIPE" \
+          --github-output "$GITHUB_OUTPUT"
+    - name: Restore cross-std artifact cache
+      id: cross_cache_restore
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
+        key: ${{ steps.cross_cache_key.outputs.key }}
     - name: Install build dependencies
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode cross
     - name: Install cross SDK
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: node build/setup.mjs cross-sdk --kind "$KIND" --out ../cross-sdk
     - uses: ./.github/actions/sccache
       with:
@@ -512,6 +535,7 @@ jobs:
         cache-size: ${{ matrix.kind == 'xcode-ios' && '768M' || '256M' }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build cross runtime and stdlib
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
         include=()
         if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
@@ -523,6 +547,12 @@ jobs:
           node build/setup.mjs pack --dereference --archive "cross-artifacts/$target/cross.tar" --dir ../cross
           rm -rf ../runtime ../runtime.work ../cross ../cross.work
         done
+    - name: Save cross-std artifact cache
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && success()
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
+        key: ${{ steps.cross_cache_key.outputs.key }}
     # One upload per matrix.targets slot: consumers fetch cross-std-<target> by name. The plan
     # rejects jobs with more targets than these slots (CROSS_STD_UPLOAD_SLOTS in release-plan.mjs).
     - uses: actions/upload-artifact@v7.0.2
@@ -554,7 +584,7 @@ jobs:
         mode: report
         component: release-cross-std
         platform: ${{ matrix.host }}-${{ matrix.targets[0] }}
-        require-requests: ${{ job.status == 'success' }}
+        require-requests: ${{ steps.cross_cache_restore.outputs.cache-hit != 'true' && job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
   cross-std-darwin:
@@ -566,6 +596,7 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.cross_darwin_matrix) }}
     env: *cross_std_env
     steps: *cross_std_steps
@@ -592,6 +623,7 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.cross_darwin_matrix) }}
     env: *cross_std_env
     steps: *cross_std_steps
