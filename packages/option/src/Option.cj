@@ -440,6 +440,8 @@ public open class GlobalOptions <: Option {
     public var disableSemaVic: Bool = false
     public var enableChirRGetOrThrowE: Bool = false
     public var disableChirMergeBlocks: Bool = false
+    // Opt-in Tier-3 ThinLTO whole-program devirtualization (--experimental-wpd).
+    public var enableExperimentalWpd: Bool = false
     public var chirRenderMode: CHIRMode = CHIRMode.NA
     public var strictNumberMode: Bool = false
     public var fastMathMode: Bool = false
@@ -652,6 +654,7 @@ public open class GlobalOptions <: Option {
         disableSemaVic = other.disableSemaVic
         enableChirRGetOrThrowE = other.enableChirRGetOrThrowE
         disableChirMergeBlocks = other.disableChirMergeBlocks
+        enableExperimentalWpd = other.enableExperimentalWpd
         chirRenderMode = other.chirRenderMode
         strictNumberMode = other.strictNumberMode
         fastMathMode = other.fastMathMode
@@ -857,6 +860,10 @@ public open class GlobalOptions <: Option {
 
     public func IsLTOEnabled(): Bool { return ltoMod != LTOMode.NO_LTO }
     public func IsFullLTOEnabled(): Bool { return ltoMod == LTOMode.FULL_LTO }
+    // Tier-3 WPD type tests are only emitted for ThinLTO; full-LTO WPD (and
+    // virtual constant propagation) is deferred, and without LTO nothing can
+    // resolve llvm.public.type.test. Fail closed everywhere else.
+    public func ShouldEmitWPDTypeTests(): Bool { return enableExperimentalWpd && ltoMod == LTOMode.THIN_LTO }
     public func ShouldEmitStaticLibInLTO(): Bool {
         return (emitStaticLibInLTO ?? false) && outputMode == OutputMode.STATIC_LIB && IsLTOEnabled()
     }
@@ -1514,6 +1521,10 @@ public open class GlobalOptions <: Option {
                 return false
             }
         }
+        if (enableExperimentalWpd && ltoMod != LTOMode.THIN_LTO) {
+            Errorln("Option '--experimental-wpd' requires '--lto=thin'.")
+            return false
+        }
         if (IsCompileAsExeEnabled()) {
             if (!IsLTOEnabled()) {
                 emitOptionDiag(BasicDiagKindRefactor.driver_invalid_compile_as_exe)
@@ -1851,9 +1862,10 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
-        if (!target.IsWasm() && !disableChirMergeBlocks) { return compileArgs }
+        if (!target.IsWasm() && !disableChirMergeBlocks && !enableExperimentalWpd) { return compileArgs }
         let args = ArrayList<String>(compileArgs)
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
+        if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (!target.IsWasm()) { return args.toArray() }
         args.add("wasm-threads=" + BoolToSerializedString(wasmThreads))
         args.add("wasm-tail-call=" + BoolToSerializedString(wasmTailCall))

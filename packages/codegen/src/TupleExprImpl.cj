@@ -202,6 +202,8 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
     let allocArgs = ArrayList<LLVMValueRef>()
     allocArgs.add(enumCaseTi)
     allocArgs.add(irBuilder.GetSizeFromTypeInfo(enumCaseTi))
+    // Payload slots of the freshly allocated enum are never Reference._value
+    // referents, so ordinary writes into them are strong.
     let enumVal = irBuilder.CallClassIntrinsicAlloc(allocArgs, isLocal: enumType.IsLocalRegion())
     let writeKind = RegionWriteKind(enumType)
     if (genericArgs.isEmpty()) {
@@ -232,7 +234,8 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             let fieldPtr = irBuilder.CreateStructGEP(layoutType, castedEnumValPtr, UInt32(idx))
             cgCtx.SetBasePtr(fieldPtr, enumVal)
             let cgAddr = CGValue(fieldPtr, fieldAddrType)
-            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr,
+                strength: GCWriteStrength.STRONG, writeKind: writeKind)
             idx++
         }
     } else {
@@ -260,7 +263,8 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             }
             cgCtx.SetBasePtr(fieldAddr, enumVal)
             let cgAddr = CGValue(fieldAddr, fieldAddrType)
-            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr,
+                strength: GCWriteStrength.STRONG, writeKind: writeKind)
             idx++
         }
     }

@@ -433,6 +433,19 @@ public class ArenaConstAnalysis {
         return unknown
     }
 
+    // Every value is an instance of its own static type, so a test against exactly
+    // that concrete type is true. Subtype and negative answers stay unknown: an
+    // extension elsewhere can add an interface, and generic or This types bind late.
+    private func InstanceOf(expr: ExprId, operand: ValId): ArenaConstCell {
+        let types = body.Types()
+        let source = ArenaOptValueType(types, body.ReadValue(operand).typeId)
+        let target = ArenaOptValueType(types, ArenaPayloadType(body, expr))
+        if (source == ARENA_INVALID_ID || source != target || ArenaIsGenericOrThisType(types, source)) {
+            return unknown
+        }
+        return MakeBool(true)
+    }
+
     private func VArrayElement(expr: ExprId, operand: ValId): ArenaConstCell {
         if (ArenaPayloadIntrinsic(body, expr) != IntrinsicKind.VARRAY_GET) {
             return unknown
@@ -467,6 +480,7 @@ public class ArenaConstAnalysis {
             case ExprKind.TUPLE | ExprKind.VARRAY => return ArenaConstCell(ArenaConstCell.Aggregate, value: UInt64(expr))
             case ExprKind.FIELD => return Field(expr, row.op0)
             case ExprKind.CLASS_STATIC_CAST => return ClassCast(row)
+            case ExprKind.INSTANCEOF => return InstanceOf(expr, row.op0)
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC => return VArrayElement(expr, row.op0)
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 match (CoreCall(expr)) {

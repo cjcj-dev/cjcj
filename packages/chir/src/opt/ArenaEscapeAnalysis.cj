@@ -67,6 +67,8 @@ private const ESCAPE_UNKNOWN: UInt64 = 0xFFFF_FFFF_FFFF_FFFFu64
 private const ESCAPE_GRAPH_ITERATIONS: Int64 = 64
 private const ESCAPE_GRAPH_INSERT_ATTEMPTS: Int64 = 65_536
 private const ESCAPE_SCC_ITERATIONS: Int64 = 16
+// Below this many independent functions per level, spawning costs more than it saves.
+private const ESCAPE_PARALLEL_MIN_FUNCTIONS: Int64 = 8
 private const ESCAPE_LAYOUT_DEPTH: Int64 = 16
 private const ESCAPE_FIELD_LIMIT: UInt32 = 16
 private const ESCAPE_ANY_PROJECTION: UInt32 = ESCAPE_FIELD_LIMIT
@@ -171,53 +173,113 @@ public class ArenaEscapeAnalysis {
         ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
     }
 
+    // With jobs > 1, components are scheduled by call depth. A function's facts
+    // depend only on its body and the summaries of its direct callees, which all
+    // sit at lower levels, so the result matches the sequential bottom-up walk.
+    // Workers share `summaries` read-only and results are published in
+    // component order. Recursive components iterate on shared summaries and stay
+    // sequential after the parallel leaves of their level.
     public static func AnalyzePackage(pkg: ChirArenaPackage, closedOnly!: Bool = false,
-        closedExecutableFunctions!: Option<HashSet<FuncId>> = None): ArenaEscapeAnalysis {
+        closedExecutableFunctions!: Option<HashSet<FuncId>> = None, jobs!: Int64 = 1): ArenaEscapeAnalysis {
         let analysis = ArenaEscapeAnalysis()
-        let calls = ArenaCallGraph(pkg, directOnly: true)
+        let workers = if (jobs < 1) { 1 } else { jobs }
+        let calls = ArenaCallGraph(pkg, directOnly: true, jobs: workers)
         let summaries = HashMap<FuncId, ArenaEscapeSummary>()
-        for (component in calls.DirectBottomUpSCCs()) {
-            if (!calls.IsDirectRecursive(component[0])) {
-                let id = component[0]
-                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
-                let body = pkg.GetBody(id) ?? continue
-                let facts = ArenaEscapeGraph(body, summaries).Run()
-                analysis.functions[id] = facts
-                summaries[id] = facts.summary
-                continue
-            }
+        let components = calls.DirectBottomUpSCCs()
+        let included = { id: FuncId =>
+            !closedOnly || IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)
+        }
+        if (workers == 1) {
+            for (component in components) { analysis.AnalyzeComponent(pkg, calls, component, included, summaries) }
+            return analysis
+        }
 
-            let bodies = ArrayList<ChirFuncArena>()
-            for (id in component) {
-                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
+        let componentOf = HashMap<FuncId, Int64>()
+        for (i in 0..components.size) {
+            for (id in components[i]) { componentOf[id] = i }
+        }
+        let levels = Array<Int64>(components.size, repeat: 0)
+        var depth = 0i64
+        for (i in 0..components.size) {
+            var level = 0i64
+            for (id in components[i]) {
+                for (callee in calls.Callees(id)) {
+                    let j = componentOf.get(callee) ?? continue
+                    if (j != i && levels[j] + 1 > level) { level = levels[j] + 1 }
+                }
+            }
+            levels[i] = level
+            if (level > depth) { depth = level }
+        }
+        let buckets = Array<ArrayList<Int64>>(depth + 1, { _ => ArrayList<Int64>() })
+        for (i in 0..components.size) { buckets[levels[i]].add(i) }
+
+        for (bucket in buckets) {
+            let leaves = ArrayList<(FuncId, ChirFuncArena)>()
+            for (i in bucket) {
+                let id = components[i][0]
+                if (calls.IsDirectRecursive(id) || !included(id)) { continue }
                 let body = pkg.GetBody(id) ?? continue
-                bodies.add(body)
-                summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+                leaves.add((id, body))
             }
-            var converged = false
-            for (_ in 0..ESCAPE_SCC_ITERATIONS) {
-                let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
-                    ArenaEscapeGraph(bodies[i], summaries).Run()
-                })
-                converged = true
-                for (i in 0..bodies.size) {
-                    let id = bodies[i].FunctionId()
-                    converged = next[i].summary.SameEffects(summaries[id]) && converged
-                    analysis.functions[id] = next[i]
-                    summaries[id] = next[i].summary
-                }
-                if (converged) { break }
+            let results = Array<Option<ArenaEscapeFunctionFacts>>(leaves.size, repeat: None)
+            let width = if (leaves.size < ESCAPE_PARALLEL_MIN_FUNCTIONS) { 1 } else { workers }
+            ArenaRunSlotWorkers(leaves.size, width, { _ =>
+                { k: Int64 => results[k] = Some(ArenaEscapeGraph(leaves[k][1], summaries).Run()) }
+            })
+            for (k in 0..leaves.size) {
+                let facts = results[k].getOrThrow()
+                analysis.functions[leaves[k][0]] = facts
+                summaries[leaves[k][0]] = facts.summary
             }
-            if (!converged) {
-                for (body in bodies) {
-                    let id = body.FunctionId()
-                    let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
-                    analysis.functions[id] = facts
-                    summaries[id] = facts.summary
-                }
+            for (i in bucket where calls.IsDirectRecursive(components[i][0])) {
+                analysis.AnalyzeComponent(pkg, calls, components[i], included, summaries)
             }
         }
         return analysis
+    }
+
+    private func AnalyzeComponent(pkg: ChirArenaPackage, calls: ArenaCallGraph, component: Array<FuncId>,
+        included: (FuncId) -> Bool, summaries: HashMap<FuncId, ArenaEscapeSummary>): Unit {
+        if (!calls.IsDirectRecursive(component[0])) {
+            let id = component[0]
+            if (!included(id)) { return }
+            let body = pkg.GetBody(id) ?? return
+            let facts = ArenaEscapeGraph(body, summaries).Run()
+            functions[id] = facts
+            summaries[id] = facts.summary
+            return
+        }
+
+        let bodies = ArrayList<ChirFuncArena>()
+        for (id in component) {
+            if (!included(id)) { continue }
+            let body = pkg.GetBody(id) ?? continue
+            bodies.add(body)
+            summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+        }
+        var converged = false
+        for (_ in 0..ESCAPE_SCC_ITERATIONS) {
+            let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
+                ArenaEscapeGraph(bodies[i], summaries).Run()
+            })
+            converged = true
+            for (i in 0..bodies.size) {
+                let id = bodies[i].FunctionId()
+                converged = next[i].summary.SameEffects(summaries[id]) && converged
+                functions[id] = next[i]
+                summaries[id] = next[i].summary
+            }
+            if (converged) { break }
+        }
+        if (!converged) {
+            for (body in bodies) {
+                let id = body.FunctionId()
+                let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
+                functions[id] = facts
+                summaries[id] = facts.summary
+            }
+        }
     }
 
     private static func IsClosed(pkg: ChirArenaPackage, id: FuncId, closedExecutableFunction: Bool): Bool {
@@ -312,6 +374,7 @@ private class ArenaEscapeGraph {
     private let returnsReceiver: Bool
     private var changed = false
     private var insertAttemptsLeft = ESCAPE_GRAPH_INSERT_ATTEMPTS
+    private var frameRegions: Option<Array<Bool>> = None
 
     init(body: ChirFuncArena, summaries: HashMap<FuncId, ArenaEscapeSummary>) {
         this.body = body
@@ -454,17 +517,83 @@ private class ArenaEscapeGraph {
     }
 
     // A local allocation in a flattened exclave can lack a group or an
-    // attribute. A live marker earlier in its block proves frame ownership.
+    // attribute. The frame owns it only if START_REGION is the most recent
+    // marker on every path from a group entry, including paths through earlier
+    // blocks.
     private func HasFrameRegion(expr: ExprId): Bool {
-        var prior = body.ReadLink(expr).prev
-        for (_ in 0..ESCAPE_GRAPH_ITERATIONS) {
-            if (prior == ARENA_INVALID_ID) { break }
-            let kind = ArenaKind(body, prior)
-            if (kind == ExprKind.START_REGION) { return true }
-            if (kind == ExprKind.END_REGION) { return false }
-            prior = body.ReadLink(prior).prev
+        let open = frameRegions ?? FrameRegions()
+        frameRegions = Some(open)
+        return open[Int64(expr)]
+    }
+
+    // A must-analysis over blocks. Blocks without predecessors, flagged blocks
+    // and blocks that no such block reaches start closed. Every other block
+    // starts open and closes when a predecessor exits closed. A block closes at
+    // most once, so the worklist is linear in blocks and edges. One forward
+    // sweep per block then records the state before each expression.
+    private func FrameRegions(): Array<Bool> {
+        let count = Int64(body.BlockCount())
+        let marker = Array<Int8>(count, repeat: 0)
+        let successors = Array<ArrayList<Int64>>(count, { _ => ArrayList<Int64>() })
+        let entryOpen = Array<Bool>(count, repeat: false)
+        let reached = Array<Bool>(count, repeat: false)
+        let work = ArrayList<Int64>()
+        for (block in 0..count) {
+            let row = body.ReadBlock(UInt32(block))
+            var expr = row.lastExpr
+            while (expr != ARENA_INVALID_ID) {
+                let kind = ArenaKind(body, expr)
+                if (kind == ExprKind.START_REGION) {
+                    marker[block] = 1
+                    break
+                }
+                if (kind == ExprKind.END_REGION) {
+                    marker[block] = -1
+                    break
+                }
+                expr = body.ReadLink(expr).prev
+            }
+            for (i in 0..row.predLen) { successors[Int64(body.Predecessor(UInt32(block), i))].add(block) }
+            if (row.predLen == 0 || row.flags != 0) {
+                reached[block] = true
+                work.add(block)
+            }
         }
-        return false
+        var next = 0
+        while (next < work.size) {
+            let block = work[next]
+            next++
+            for (succ in successors[block] where !reached[succ]) {
+                reached[succ] = true
+                entryOpen[succ] = true
+                work.add(succ)
+            }
+        }
+
+        work.clear()
+        for (block in 0..count) { work.add(block) }
+        while (!work.isEmpty()) {
+            let block = work.remove(at: work.size - 1)
+            if (marker[block] == 1 || (marker[block] == 0 && entryOpen[block])) { continue }
+            for (succ in successors[block] where entryOpen[succ]) {
+                entryOpen[succ] = false
+                work.add(succ)
+            }
+        }
+
+        let open = Array<Bool>(Int64(body.ExprCount()), repeat: false)
+        for (block in 0..count) {
+            var state = entryOpen[block]
+            var expr = body.ReadBlock(UInt32(block)).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                open[Int64(expr)] = state
+                let kind = ArenaKind(body, expr)
+                if (kind == ExprKind.START_REGION) { state = true }
+                else if (kind == ExprKind.END_REGION) { state = false }
+                expr = body.ReadLink(expr).next
+            }
+        }
+        return open
     }
 
     // The group walk handles both explicit exclave groups and the function
@@ -709,7 +838,9 @@ private class ArenaEscapeGraph {
                 ExprKind.AND | ExprKind.OR | ExprKind.TRY_NEG | ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL |
                 ExprKind.TRY_DIV | ExprKind.TRY_MOD | ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT =>
                 UnknownResult(result)
-            case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC => Opaque(expr, ArenaEscapeReason.Reflection)
+            // GET_RTTI loads the immutable TypeInfo header word; it neither stores nor
+            // publishes the receiver, so devirtualization guards keep it local.
+            case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC => UnknownResult(result)
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
                 let kind = ArenaPayloadIntrinsic(body, expr)
                 match (kind) {
@@ -718,6 +849,32 @@ private class ArenaEscapeGraph {
                     case IntrinsicKind.OBJECT_AS =>
                         CopyResult(result, body.Operand(expr, 0))
                         return
+                    // Element accesses touch only the payload of the raw array in
+                    // operand 0. They neither publish nor retain the array itself,
+                    // so it keeps its state. Elements flow through the array's
+                    // contents exactly as for LOAD and STORE, so a stored value
+                    // escapes when the array does and a loaded element aliases
+                    // everything stored into the array. CodeGen tells gets from
+                    // sets by arity, so any other shape stays opaque.
+                    case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 2) {
+                            if (result != ARENA_INVALID_ID) { Read(result, body.Operand(expr, 0)) }
+                            return
+                        }
+                    case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 3) {
+                            Write(body.Operand(expr, 2), body.Operand(expr, 0), ARENA_INVALID_ID, Scope(expr)[1])
+                            return
+                        }
+                    // The element address is an imprecise projection of the array,
+                    // like GET_ELEMENT_REF, so loads and stores through it reach
+                    // the same contents as ARRAY_GET and ARRAY_SET.
+                    case IntrinsicKind.ARRAY_GET_REF_UNCHECKED =>
+                        if (body.FirstSuccessor(expr) == 2 && result != ARENA_INVALID_ID) {
+                            let base = body.Operand(expr, 0)
+                            for (place in Origins(base)) { Add(Origins(result), Project(place, ARENA_INVALID_ID, base)) }
+                            return
+                        }
                     case _ => ()
                 }
                 let intrinsic = ArenaIntrinsicOrdinal(kind)

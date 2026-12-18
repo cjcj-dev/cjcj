@@ -320,19 +320,38 @@ public class ArenaCGTypeLayouts {
 
     private func CanUseStructNiche(ty: ArenaCGTypeUse, def: DefSlot, payload: ArenaCGTypeUse,
         layout: ArenaCGTypeLayout, payloadIndex: UInt32): Bool {
-        // The runtime's enumKind2 reflection ABI reads a reference tag at offset zero.
-        // Reflective invocation also passes that reference instead of the aggregate.
-        // Keep shared and generic ABI layouts stable until their consumers support this form.
+        // Soundness: every party that materialises this layout must evaluate the same
+        // predicate on the same inputs -- static code in each unit that can name the enum,
+        // generic code that reaches it through TypeInfo, runtime-instantiated TypeInfo,
+        // and reflection. The runtime's enumKind2 reflection ABI reads a reference tag at
+        // offset zero, and reflective invocation passes that reference instead of the
+        // aggregate, so reflection must be off.
+        // Generic option-like enums stay tagged, including std.core.Option<String> and
+        // Option<Array<T>>: uninstantiated OPTION_LIKE_T code picks ref vs {i1, T} from
+        // TypeInfoIsReference(T), and the runtime builds that tagged shape from the type
+        // template, so a static niche layout would be misread once it reaches generic
+        // code. Supporting it needs a unit-independent gate, a niche branch in both
+        // OPTION_LIKE_T access paths, and runtime template instantiation that agrees.
+        // Output mode, reflection and package identity are per-unit inputs, so the enum
+        // must also be invisible outside this executable package. Internal enums follow
+        // the same exclusions as CanReorderStructFields.
         let context = owner ?? return false
         let options = context.GetCompileOptions()
         if (!options.disableReflection || options.outputMode != OutputMode.EXECUTABLE || ty.row.argLen != 0 ||
             def.genericDecl != ARENA_INVALID_ID || def.genericParams.len != 0 ||
-            !ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE) ||
-            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PUBLIC) ||
-            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.IMPORTED) ||
-            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.NON_RECOMPILE) ||
-            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.NO_REFLECT_INFO) ||
             declarations.Name(def.packageName) != declarations.GetName()) {
+            return false
+        }
+        let hasAttr = { attr: Attribute => ArenaDeclAttr(def.attrBits, def.attrHigh, attr) }
+        let isPrivate = hasAttr(Attribute.PRIVATE)
+        if (!(isPrivate || hasAttr(Attribute.INTERNAL)) || hasAttr(Attribute.PUBLIC) ||
+            hasAttr(Attribute.PROTECTED) || hasAttr(Attribute.IMPORTED) ||
+            hasAttr(Attribute.NON_RECOMPILE) || hasAttr(Attribute.NO_REFLECT_INFO)) {
+            return false
+        }
+        if (!isPrivate && (options.enIncrementalCompilation || context.GetCGPkgContext().IsIncrementEnabled() ||
+            options.exportForTest || hasAttr(Attribute.GENERIC) || hasAttr(Attribute.GENERIC_INSTANTIATED) ||
+            hasAttr(Attribute.FOREIGN) || hasAttr(Attribute.COMPILER_ADD))) {
             return false
         }
         let ctorName = declarations.Name(declarations.ConstructorAt(def.constructors, payloadIndex).name)

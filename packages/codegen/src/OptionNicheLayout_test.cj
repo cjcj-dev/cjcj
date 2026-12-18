@@ -11,10 +11,12 @@ private class NicheFixture {
     let decls = CGFixture("niche_test")
     let part = SubCHIRPackage(1)
 
-    func Record(name: String, fields: Array<ArenaTypeRef>, cStruct!: Bool = false): ArenaTypeRef {
+    func Record(name: String, fields: Array<ArenaTypeRef>, cStruct!: Bool = false,
+        publicType!: Bool = false): ArenaTypeRef {
         let def = decls.CreateStructDef(decls.pkg.name, name)
         let ty = decls.GetStructTy(def, ArrayList<ArenaTypeRef>())
         def.SetType(ty)
+        if (publicType) { def.EnableAttr(Attribute.PUBLIC) }
         for (i in 0..fields.size) { def.AddField("field${i}", fields[i]) }
         if (cStruct) {
             var row = def.row
@@ -38,7 +40,7 @@ private class NicheFixture {
     }
 
     func OptionType(name: String, payload: ArenaTypeRef, emptyFirst!: Bool = false, privateType!: Bool = true,
-        generic!: Bool = false): ArenaTypeRef {
+        generic!: Bool = false, internalType!: Bool = false): ArenaTypeRef {
         let def = decls.CreateEnumDef(decls.pkg.name, name)
         let args = ArrayList<ArenaTypeRef>()
         if (generic) {
@@ -49,7 +51,9 @@ private class NicheFixture {
         }
         let ty = decls.GetEnumTy(def, args)
         def.SetType(ty)
-        def.EnableAttr(if (privateType) { Attribute.PRIVATE } else { Attribute.PUBLIC })
+        def.EnableAttr(if (internalType) { Attribute.INTERNAL } else if (privateType) { Attribute.PRIVATE } else {
+            Attribute.PUBLIC
+        })
         let associated = ArrayList<ArenaTypeRef>([if (generic) { args[0] } else { payload }])
         let empty = ArrayList<ArenaTypeRef>()
         if (emptyFirst) {
@@ -63,8 +67,10 @@ private class NicheFixture {
         return if (generic) { decls.GetEnumTy(def, ArrayList<ArenaTypeRef>([payload])) } else { ty }
     }
 
-    func Module(reflection!: Bool = false, output!: OutputMode = OutputMode.EXECUTABLE): CGModule {
+    func Module(reflection!: Bool = false, output!: OutputMode = OutputMode.EXECUTABLE,
+        exportForTest!: Bool = false): CGModule {
         let options = GlobalOptions()
+        options.exportForTest = exportForTest
         options.target.arch = ArchType.X86_64
         options.disableReflection = !reflection
         options.outputMode = output
@@ -282,6 +288,49 @@ class OptionNicheLayoutTest {
         for (shared in [f.Module(reflection: true), f.Module(output: OutputMode.STATIC_LIB)]) {
             try {
                 @Expect(shared.GetArenaCGType(reflectionControl).IsOptionLikeNonRef())
+            } finally {
+                shared.Clear()
+                shared.GetCGContext().GetCGPkgContext().Clear()
+            }
+        }
+    }
+    @TestCase
+    func internalEnumsOverPublicStringAndArrayShapesUseNiche(): Unit {
+        let f = NicheFixture()
+        let word = f.decls.GetInt64Ty()
+        // Public payload structs shaped like std.core.String and Array<Int64>.
+        let stringShape = f.Record("PublicStringShape", [f.RawArrayRef(), f.decls.GetInt32Ty(), f.decls.GetInt32Ty()],
+            publicType: true)
+        let arrayShape = f.Record("PublicArrayShape", [f.RawArrayRef(), word, word], publicType: true)
+        let classShape = f.Record("PublicClassShape", [f.ClassRef(), word], publicType: true)
+        let stringOption = f.OptionType("InternalMaybeString", stringShape, internalType: true)
+        let arrayOption = f.OptionType("InternalMaybeArray", arrayShape, internalType: true, emptyFirst: true)
+        let classOption = f.OptionType("InternalMaybeClass", classShape, internalType: true)
+        let tag = f.Reader("tag_internal_array", arrayOption)
+        let module = f.Module()
+        try {
+            CheckNiche(module, stringOption, stringShape)
+            CheckNiche(module, arrayOption, arrayShape)
+            CheckNiche(module, classOption, classShape)
+            @Expect(module.GetArenaCGType(stringOption).GetSize(), Some(16i64))
+            @Expect(module.GetArenaCGType(arrayOption).GetSize(), Some(24i64))
+            @Expect(module.GetArenaCGType(classOption).GetSize(), Some(16i64))
+            @Expect(FunctionIR(module, tag).contains("icmp ne ptr addrspace(1) %enum.niche, null"))
+            @Assert(module.Verify())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+        // Internal enums can be seen by test packages built with --export-for-test,
+        // and shared or reflective builds keep the tagged ABI.
+        for (shared in [f.Module(exportForTest: true), f.Module(reflection: true),
+            f.Module(output: OutputMode.STATIC_LIB)]) {
+            try {
+                for (ty in [stringOption, arrayOption]) {
+                    let layout = shared.GetArenaCGType(ty)
+                    @Expect(layout.IsOptionLikeNonRef())
+                    @Expect(unsafe { LLVMCountStructElementTypes(layout.GetLLVMType()) }, 2u32)
+                }
             } finally {
                 shared.Clear()
                 shared.GetCGContext().GetCGPkgContext().Clear()

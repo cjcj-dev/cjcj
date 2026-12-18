@@ -191,6 +191,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         return handled()
     }
     if (id == ID.COMPILE_AS_EXE) { opts.enableCompileAsExe = true; return handled() }
+    if (id == ID.EXPERIMENTAL_WPD) { opts.enableExperimentalWpd = true; return handled() }
     if (id == ID.LTO_KEEP_PKG_VISIBILITY) {
         if (arg.value.isEmpty()) {
             opts.ltoHideAllPkgs = true

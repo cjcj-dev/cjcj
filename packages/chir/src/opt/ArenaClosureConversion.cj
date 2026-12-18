@@ -5,6 +5,9 @@ import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
+import cjcj::mangle.{MANGLE_CANGJIE_PREFIX as CcManglePrefix, MANGLE_FUNC_PARAM_TYPE_PREFIX as CcParamManglePrefix,
+    MANGLE_GLOBAL_VARIABLE_INIT_PREFIX as CcGlobalInitPrefix, MANGLE_VOID_TY_SUFFIX as CcVoidMangleSuffix,
+    MangleName as CcMangleName}
 
 // All executable state stays in the arena. The package owns the generated
 // declaration rows and the original lambda signatures used by debug emission.
@@ -62,6 +65,11 @@ private let ccTupleKind = UInt8(ExprKindIndex(ExprKind.TUPLE))
 private let ccRawArrayInitKind = UInt8(ExprKindIndex(ExprKind.RAW_ARRAY_INIT_BY_VALUE))
 private let ccSpawnKind = UInt8(ExprKindIndex(ExprKind.SPAWN))
 private let ccTrySpawnKind = UInt8(ExprKindIndex(ExprKind.TRY_SPAWN))
+
+// Zero-capture, non-generic closure environments are shared through one
+// package-internal global (see AllocateEnv). Kept as a single switch so the
+// optimization can be disabled in one place.
+private let ccShareZeroCaptureEnvs = true
 
 private let ccDefFlagClosure: UInt8 = 1u8
 private let ccDefFlagSpecialized: UInt8 = 2u8
@@ -149,6 +157,10 @@ private class ArenaClosureConversionPass {
     private let preExistingClosureDefs = HashMap<String, ArrayList<DefId>>()
     private let defFlags = ArrayList<UInt8>()
     private let globalEnvs = HashMap<FuncId, DefId>()
+    // Environment class type -> shared singleton global, in creation order.
+    private let envSingletons = HashMap<ChirTypeId, GlobalId>()
+    private let envSingletonOrder = ArrayList<(ChirTypeId, GlobalId)>()
+    private var envSingletonProbe: Option<Bool> = None
     private let lambdaNames = HashMap<String, Int64>()
     private let liftedDefaultHelpers = HashSet<FuncId>()
     private let existingDefaultHosts = HashMap<UInt64, ArrayList<FuncId>>()
@@ -290,6 +302,7 @@ private class ArenaClosureConversionPass {
         bodies = pkg.SnapshotBodies()
         ReconcileABIAll(beforeAdapters, bodies, skipBeforeAdapters)
         RegisterVTables(beforeAdapterDefs, types.DefinitionCount())
+        EmitEnvSingletonInitializer()
         let finalBodies = pkg.SnapshotBodies()
         let finalCount = types.FunctionCount()
         let toFreeze = ArrayList<ChirFuncArena>()
@@ -1762,7 +1775,119 @@ private class ArenaClosureConversionPass {
 
     private func AllocateEnv(body: ChirFuncArena, user: ExprId, def: DefId, args: Array<ChirTypeId>,
         captures: Array<ValId>, mode: UInt8): ValId {
-        return PopulateEnv(body, body.ReadLink(user).parent, user, ClassType(def, args, mode: mode), captures)
+        let ty = ClassType(def, args, mode: mode)
+        let block = body.ReadLink(user).parent
+        if (captures.size == 0 && args.size == 0 && mode == 0 && CanShareEnv(body, def)) {
+            let global = EnvSingleton(def, ty)
+            let storage = body.CreateValue(ARENA_GLOBAL, types.ReadGlobal(global).typeId, meta: global)
+            return Insert(body, block, user, ExprKind.LOAD, [storage], ty: Ref(ty))
+        }
+        return PopulateEnv(body, block, user, ty, captures)
+    }
+
+    // An environment without captured fields or type arguments is immutable and its
+    // exact class (and TypeInfo) is fixed at compile time, so all uses may share one
+    // instance. The instance is still built by an ordinary ALLOCATE (codegen writes the
+    // TypeInfo header and the callable method slots) in an INTERNAL initializer that the
+    // package initializer runs right after its once-flag store, i.e. before imported,
+    // annotation or file initializers can create a closure. The global holding it has an
+    // initializer function, so codegen emits it like a user global with a function
+    // initializer (zero-initialized, tagged with its GC type metadata).
+    // Fail closed: imported, const-evaluated or initializer hosts (which run once anyway),
+    // debug/incremental/CJMP builds and packages without a recognizable package
+    // initializer keep the per-use ALLOCATE.
+    private func CanShareEnv(body: ChirFuncArena, def: DefId): Bool {
+        if (!ccShareZeroCaptureEnvs || def == ARENA_INVALID_ID) { return false }
+        let defRow = types.ReadDefinition(def)
+        if (defRow.genericParams.len != 0) { return false }
+        let host = body.FunctionId()
+        let row = types.ReadFunction(host)
+        if (ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.CONST) || pkg.srcCodeImportedFuncs.contains(host) ||
+            pkg.initFuncsForConstVar.contains(host) || host == pkg.initFunc ||
+            row.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))) {
+            return false
+        }
+        if (let Some(ok) <- envSingletonProbe) { return ok }
+        let ok = !opts.enableCompileDebug && !opts.enIncrementalCompilation && opts.commonPartCjos.isEmpty() &&
+            EnvSingletonInitSite().isSome()
+        envSingletonProbe = Some(ok)
+        return ok
+    }
+
+    // The expression right after `$has_applied_pkg_init_func = true` in the package initializer.
+    private func EnvSingletonInitSite(): Option<(ChirFuncArena, BlockId, ExprId)> {
+        let initFn = pkg.initFunc
+        if (initFn == ARENA_INVALID_ID) { return None }
+        let packageInit = pkg.GetBody(initFn) ?? return None
+        for (expr in 0..packageInit.ExprCount()) {
+            if (packageInit.IsDeleted(expr) || ArenaKind(packageInit, expr) != ExprKind.STORE) { continue }
+            let location = packageInit.Operand(expr, 1)
+            if (ArenaValueTag(location) != ARENA_GLOBAL) { continue }
+            let flag = types.ReadGlobal(packageInit.ReadValue(location).meta)
+            if (Name(flag.sourceName) != GV_PKG_INIT_ONCE_FLAG) { continue }
+            let link = packageInit.ReadLink(expr)
+            if (link.next == ARENA_INVALID_ID) { return None }
+            return Some((packageInit, link.parent, link.next))
+        }
+        return None
+    }
+
+    private func EnvSingleton(def: DefId, ty: ChirTypeId): GlobalId {
+        if (let Some(existing) <- envSingletons.get(ty)) { return existing }
+        let name = StripGlobal(Name(types.ReadDefinition(def).name)) + "$singleton$P" + PackageSymbolTag()
+        var row = GlobalSlot()
+        row.name = types.strings.Intern("@" + name)
+        row.sourceName = types.strings.Intern(name)
+        row.linkageName = types.strings.Intern("")
+        row.packageName = packageName
+        row.typeId = Ref(Ref(ty))
+        row.attrBits = ArenaAttr(Attribute.READONLY) | ArenaAttr(Attribute.COMPILER_ADD) |
+            ArenaAttr(Attribute.NO_REFLECT_INFO)
+        row.linkage = UInt8(LinkageToInt(Linkage.INTERNAL))
+        let id = types.AddGlobal(row)
+        pkg.globals.add(id)
+        envSingletons[ty] = id
+        envSingletonOrder.add((ty, id))
+        return id
+    }
+
+    private func EmitEnvSingletonInitializer(): Unit {
+        if (envSingletonOrder.isEmpty()) { return }
+        let (packageInit, block, before) = EnvSingletonInitSite() ??
+            throw IllegalStateException("closure environment singletons need a package initializer")
+        let name = "zero_capture_closure_envs$P" + PackageSymbolTag()
+        let symbol = CcManglePrefix + CcGlobalInitPrefix + CcMangleName("default") + CcMangleName("0." + name) +
+            CcParamManglePrefix + CcVoidMangleSuffix
+        var fnRow = FuncSlot()
+        fnRow.name = types.strings.Intern("@" + symbol)
+        fnRow.sourceName = types.strings.Intern(symbol)
+        fnRow.linkageName = types.strings.Intern("")
+        fnRow.packageName = packageName
+        fnRow.signature = FunctionType([], ArenaPrimitive(types, TypeKind.TYPE_VOID))
+        fnRow.defined = true
+        fnRow.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+        fnRow.attrBits = ArenaAttr(Attribute.NO_INLINE) | ArenaAttr(Attribute.NO_REFLECT_INFO) |
+            ArenaAttr(Attribute.COMPILER_ADD)
+        fnRow.linkage = UInt8(LinkageToInt(Linkage.INTERNAL))
+        let initFn = types.AddFunction(fnRow)
+        ArenaSetFunctionLinkage(pkg, initFn, fnRow.linkage)
+        let (body, entry, _) = ArenaCreateFunctionBody(pkg, initFn)
+        for ((ty, global) in envSingletonOrder) {
+            let env = body.CreateValue(ARENA_LOCAL, Ref(ty))
+            body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: env, payload: [UInt64(ty)])
+            var row = types.ReadGlobal(global)
+            let storage = body.CreateValue(ARENA_GLOBAL, row.typeId, meta: global)
+            body.AppendExpr(entry, ExprKind.STORE, [env, storage], result: body.CreateValue(ARENA_LOCAL, unit))
+            row.initializerKind = 2
+            row.initializer = initFn
+            types.SetGlobal(global, row)
+        }
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        pkg.AddFunctionBody(initFn, body)
+        EnsureUnfrozen(packageInit)
+        RecordChange(types.ReadFunction(pkg.initFunc))
+        ArenaEmitCall(packageInit, block, initFn, [], before: before)
+        pkg.MarkGlobalUsesDirty()
     }
 
     private func PopulateEnv(body: ChirFuncArena, block: BlockId, before: ExprId, ty: ChirTypeId, fields: Array<ValId>): ValId {

@@ -771,6 +771,15 @@ public class ArenaSmallOpts {
     private func ConstantSuccessor(body: ChirBodyReader, expr: ExprId, pointerBits: UInt64): ValId {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
+        // Every edge reaching one block transfers control unconditionally; the
+        // selector is pure, so its definition is left to dead code elimination.
+        let data = body.FirstSuccessor(expr)
+        let first = body.Operand(expr, data)
+        var uniform = true
+        for (i in data + 1..body.OperandCount(expr)) {
+            if (body.Operand(expr, i) != first) { uniform = false; break }
+        }
+        if (uniform) { return first }
         var condition = body.Operand(expr, 0)
         let selectorKind = ArenaWireTypeKind(types.ReadType(body.ReadValue(condition).typeId).kind)
         if (kind == ExprKind.MULTIBRANCH) {
@@ -788,7 +797,6 @@ public class ArenaSmallOpts {
             condition = body.Operand(def, 0)
         }
         let literal = types.ReadConstant(body.ReadValue(condition).meta)
-        let data = body.FirstSuccessor(expr)
         if (kind == ExprKind.BRANCH) {
             if (literal.kind != UInt8(LiteralKindIndex(LiteralKind.BOOL))) { return ARENA_INVALID_ID }
             return body.Operand(expr, if (literal.bits != 0) { data } else { data + 1 })

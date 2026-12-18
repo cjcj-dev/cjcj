@@ -92,6 +92,23 @@ public func UnwindGenericRelateType(llvmCtx: LLVMContextHandle, ty: ArenaTypeRef
     return operands
 }
 
+// Type id of the class vtable slot table introduced by `introType`
+// (docs/design/thinlto_wpd_devirtualization.md 3.1). The name part is the same
+// ArenaQualifiedName that names the `.ft` global and the call site's `!IntroType`.
+public func WPDClassVTableTypeId(introType: ArenaTypeRef): String {
+    return "_CJT.vt." + ArenaQualifiedName(introType)
+}
+
+// Attaches `!type !{i64 0, !"<typeId>"}` to a `.ft` function table. The offset
+// is 0 because the slot index is applied to the `.ft` base pointer itself.
+public func AttachWPDTypeMetadata(context: LLVMContextHandle, table: LLVMValueRef, typeId: String): Unit {
+    let i64Ty = unsafe { LLVMInt64TypeInContext(context.raw) }
+    let operands = ArrayList<LLVMMetadataRef>()
+    operands.add(LLVMValueToMetadata(unsafe { LLVMConstInt(i64Ty, 0u64, 0) }))
+    operands.add(LLVMCreateMDString(context, typeId))
+    LLVMSetGlobalMetadata(context, table, "type", LLVMCreateMDTuple(context, operands))
+}
+
 public func GetClassObjLayoutName(className: String): String {
     return "ObjLayout." + className
 }
