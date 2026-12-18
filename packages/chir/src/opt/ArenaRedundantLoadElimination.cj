@@ -429,7 +429,9 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
             case ExprKind.LOAD => Load(expr, replay)
             case ExprKind.GET_ELEMENT_REF =>
                 if (!ImmutablePath(expr)) { KillStruct(arena.Operand(expr, 0)) }
-            case ExprKind.STORE_ELEMENT_REF =>
+            // Member stores that canonicalization has not yet resolved to indices
+            // write the same root as STORE_ELEMENT_REF and share its operand order.
+            case ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
                 InvalidateAliased()
                 Invalidate(Track(Root(arena.Operand(expr, 1))))
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>

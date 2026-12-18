@@ -235,6 +235,36 @@ public class ArenaLocalOptTest {
         FieldAliasing(false, true)
     }
 
+    // A by-name member store must kill the root slot's store fact, while an
+    // unrelated non-escaping slot keeps forwarding across it.
+    @TestCase public func storeElementByNameInvalidatesRoot(): Unit {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let c = f.context
+        let def = b.Nominal(CustomDefKind.TYPE_STRUCT, "arenaFixture", "NamedStorage")
+        let ty = c.GetStructTy(def, [])
+        b.SetNominalType(def, ty)
+        b.Field(def, "item", f.intTy)
+        let value = f.fn.AddParam(ty)
+        var row = f.context.ReadFunction(f.fn.id)
+        row.signature = c.GetFuncTy([c.GetBoolTy(), ty], c.GetUnitTy())
+        f.context.SetFunction(f.fn.id, row)
+        let address = f.entry.Allocate(c.GetRefTy(ty), ty)
+        let other = f.Allocate(f.entry)
+        let five = f.Constant(f.entry, 5)
+        f.entry.Store(value, address)
+        f.entry.Store(five, other)
+        f.entry.emit.CreateStoreElementByName(f.Constant(f.entry, 3), address, ["item"], f.entry.id)
+        let after = f.entry.Load(ty, address)
+        let kept = f.AppendLoad(f.entry, other)
+        let use = f.entry.Store(kept, other)
+        f.Exit(f.entry)
+        @Expect(f.Run("rle"), 1)
+        @Expect(f.Kept(after), true)
+        @Expect(f.Kept(kept), false)
+        @Expect(f.Body().Operand(f.Expr(use), 0), f.ValueId(five))
+    }
+
     @TestCase public func tupleElementStoreInvalidatesRoot(): Unit {
         CheckTupleElementStore(false)
     }
