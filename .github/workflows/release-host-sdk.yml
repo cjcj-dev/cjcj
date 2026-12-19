@@ -366,7 +366,7 @@ jobs:
         "$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
     - name: Cross-build Intel SDK tools on ARM64
       if: inputs.platform == 'darwin-x64'
-      run: node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --cjpm-sdk ../arm-host --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-x64-node/node"
+      run: node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --cjpm-sdk ../host-sdk --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-x64-node/node"
     - name: Archive the Intel host SDK
       if: inputs.platform == 'darwin-x64'
       run: |
