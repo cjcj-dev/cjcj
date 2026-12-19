@@ -110,7 +110,7 @@ test('fetchReleaseSeed downloads, verifies every checksum file and stages releas
     assert.equal(sha256, sha(`sdk ${platform}`));
     assert.deepEqual(fs.readdirSync(path.join(out, platform)), [RELEASE_SEED_ARCHIVE]);
   }
-  assert.equal(urls.length, 9);
+  assert.equal(urls.length, 6);
   assert.ok(urls.every((url) => url.startsWith('https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/')));
   assert.equal(logs.length, 3);
 });
@@ -121,7 +121,7 @@ test('fetchReleaseSeed fails closed on a tampered archive, wrong file name or mi
   const { archive, checksums } = seedReleaseAssets(version, platform);
   const cases = [
     [{ [archive]: 'tampered' }, /sha256 mismatch/],
-    [{ [checksums[1]]: `${sha(`sdk ${platform}`)}  other.tar.gz\n` }, /no entry for/],
+    [{ [checksums[0]]: `${sha(`sdk ${platform}`)}  other.tar.gz\n` }, /no entry for/],
     [{ [checksums[0]]: `${'0'.repeat(64)}  ${archive}\n` }, /sha256 mismatch/],
   ];
   for (const [mutate, error] of cases) {

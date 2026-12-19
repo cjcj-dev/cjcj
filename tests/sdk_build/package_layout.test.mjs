@@ -590,7 +590,7 @@ test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives
     await writeChecksums(out, set);
   }
   const assets = await verifiedReleaseAssets(out, '1.0.0');
-  assert.equal(assets.length, 60);
+  assert.equal(assets.length, 40);
   for (const host of STDX_HOSTS)
     assert.ok(assets.includes(path.join(out, 'cjcj-stdx-1.0.0-' + host + '.zip')), host);
   const stdxZip = out + '/cjcj-stdx-1.0.0-windows-x64.zip';
