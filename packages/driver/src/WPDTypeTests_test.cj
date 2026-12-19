@@ -1,12 +1,60 @@
 package cjcj::driver
 
+import cjcj::frontend.DiagnosticEngine
 import cjcj::option.*
+import cjcj::option.TempFileInfo as WpdFile
+import cjcj::option.OrderedInput as WpdInput
+import std.fs.Directory as WpdDirectory
+import std.fs.removeIfExists
 import std.collection.ArrayList
 import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 
 private let WPD_TYPE_TESTS = "-cj-wpd-type-tests"
+
+private func checkWpdLink(configure: (DriverOptions) -> Unit, library: String, visibility: Int64,
+    stripReflection!: Bool = true): Unit {
+    let root = WpdDirectory.createTemp(".").toString()
+    let opts = DriverOptions()
+    opts.output = root
+    opts.moduleName = "wpd"
+    opts.target.arch = ArchType.X86_64
+    opts.target.os = OSType.LINUX
+    opts.target.env = EnvironmentType.GNU
+    opts.ltoMod = LTOMode.THIN_LTO
+    opts.enableExperimentalWpd = true
+    opts.disableReflection = true
+    opts.indirectBuiltinDependencies.add("/sdk/std.core.cjo")
+    configure(opts)
+    let manager = TempFileManager.Instance()
+    try {
+        @Assert(manager.Init(opts, false))
+        let commands = ArrayList<ToolBatch>()
+        let modules = ArrayList<WpdFile>()
+        let path = FileUtil.JoinPath(manager.GetTempFolder(), "wpd.bc")
+        modules.add(WpdFile(fileName: "wpd", filePath: path, rawPath: path, isFrontendOutput: true))
+        try (diag = DiagnosticEngine()) {
+            let driver = Driver(["cjc"], diag)
+            driver.cangjieHome = root
+            let chain = Linux_CJNATIVE(driver, opts, commands)
+            chain.ldPath = "ld.lld"
+            @Assert(chain.ProcessGeneration(modules))
+            @Assert(commands.size, 1)
+            let args = ArrayList<String>(commands[0][0].GetArgs())
+            @Expect(args.contains(library))
+            @Expect(args.contains("--cj-disable-lto-reflection"), stripReflection)
+            var count: Int64 = 0
+            for (arg in args) {
+                if (arg == "-plugin-opt=whole-program-visibility") { count++ }
+            }
+            @Expect(count, visibility)
+        }
+    } finally {
+        manager.DeleteTempFiles()
+        let _ = removeIfExists(root, recursive: true)
+    }
+}
 
 private func optLtoArgs(options: DriverOptions): ArrayList<String> {
     let args = ArrayList<String>()
@@ -69,22 +117,36 @@ class WPDTypeTestsForwardingTest {
 
     @TestCase
     func wholeProgramVisibilityIsRestrictedToClosedExecutable(): Unit {
-        let executable = DriverOptions()
-        executable.ltoMod = LTOMode.THIN_LTO
-        executable.enableExperimentalWpd = true
-        executable.disableReflection = true
-        let exeArgs = ArrayList<String>()
-        LLDSetLTOOptions({ arg => exeArgs.add(arg) }, executable)
-        @Expect(exeArgs.contains("-plugin-opt=whole-program-visibility"), true)
+        let core = "/sdk/libstd.core.bc"
+        checkWpdLink({ o => o.linkStatic = false }, core, 1)
+        checkWpdLink({ o => o.outputMode = OutputMode.SHARED_LIB }, "-l:libcangjie-std-core.so", 0)
+        checkWpdLink({ o => o.linkStaticStd = Some(false) }, "-l:libcangjie-std-core.so", 0)
+        checkWpdLink({ o => o.disableReflection = false }, core, 0, stripReflection: false)
+        checkWpdLink({ o => o.enableExperimentalWpd = false }, core, 0)
+        checkWpdLink({ o => o.ltoMod = LTOMode.FULL_LTO }, core, 0)
+    }
 
-        let dylib = DriverOptions()
-        dylib.ltoMod = LTOMode.THIN_LTO
-        dylib.enableExperimentalWpd = true
-        dylib.disableReflection = true
-        dylib.outputMode = OutputMode.SHARED_LIB
-        let dylibArgs = ArrayList<String>()
-        LLDSetLTOOptions({ arg => dylibArgs.add(arg) }, dylib)
-        @Expect(dylibArgs.contains("-plugin-opt=whole-program-visibility"), false)
+    @TestCase
+    func visibilityFollowsSelectedBuiltinLibraries(): Unit {
+        checkWpdLink({ o =>
+            o.linkStatic = false
+            let _ = o.directBuiltinDependencies.add("/sdk/std.ast.cjo")
+        }, "-l:libcangjie-std-ast.so", 0)
+        checkWpdLink({ o =>
+            o.linkStatic = true
+            let _ = o.directBuiltinDependencies.add("/sdk/std.ast.cjo")
+        }, "/sdk/libstd.ast.bc", 1)
+        checkWpdLink({ o => let _ = o.directBuiltinDependencies.add("/sdk/std.reflect.cjo") },
+            "/sdk/libstd.reflect.bc", 0, stripReflection: false)
+        checkWpdLink({ o => let _ = o.indirectBuiltinDependencies.add("/sdk/std.reflect.cjo") },
+            "/sdk/libstd.reflect.bc", 0, stripReflection: false)
+    }
+
+    @TestCase
+    func opaqueLinkInputsPreventWholeProgramVisibility(): Unit {
+        checkWpdLink({ o => o.inputLibraryOrder.add(WpdInput("external", 1)) }, "-lexternal", 0)
+        checkWpdLink({ o => o.inputLinkOptionOrder.add(WpdInput("external.so.1", 1)) }, "external.so.1", 0)
+        checkWpdLink({ o => o.inputLinkOptionsOrder.add(WpdInput("--as-needed external.so", 1)) }, "external.so", 0)
     }
 
     @TestCase

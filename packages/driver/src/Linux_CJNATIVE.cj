@@ -109,7 +109,44 @@ public open class Linux_CJNATIVE <: Gnu {
         } else {
             tool.AppendArg("crtn.o")
         }
+        if (HasClosedWPDInputs(tool, objFiles)) {
+            tool.AppendArg("-plugin-opt=whole-program-visibility")
+        }
         backendCmds.add(MakeSingleToolBatch(tool))
+    }
+
+    private func HasClosedWPDInputs(tool: Tool, objects: ArrayList<TempFileInfo>): Bool {
+        let opts = driverOptions
+        if (!opts.ShouldEmitWPDTypeTests() || opts.outputMode != OutputMode.EXECUTABLE ||
+            !opts.IsStaticStdLink() || !DisablesLTOReflection(opts) || opts.EnableSanitizer()) {
+            return false
+        }
+        // External objects, search paths and opaque linker/backend overrides can
+        // introduce implementations or change the effective reflection policy.
+        if (!opts.bcInputFiles.isEmpty() || !opts.inputObjs.isEmpty() || !opts.inputLibraryOrder.isEmpty() ||
+            !opts.inputLinkOptionOrder.isEmpty() || !opts.inputLinkOptionsOrder.isEmpty() ||
+            !opts.librarySearchPaths.isEmpty() || !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() ||
+            !opts.optPassOptions.isEmpty() || objects.isEmpty() ||
+            (opts.directBuiltinDependencies.isEmpty() && opts.indirectBuiltinDependencies.isEmpty())) {
+            return false
+        }
+        for (obj in objects) {
+            if (!obj.isFrontendOutput || obj.isForeignInput || !obj.filePath.endsWith(".bc")) { return false }
+        }
+        // Check the selected inputs, not just -static-std: std.ast can move
+        // several packages to DSOs. The native runtime supplies no std types.
+        let args = HashSet<String>(tool.GetArgs())
+        for (arg in args) {
+            if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so") { return false }
+        }
+        for (deps in [opts.directBuiltinDependencies, opts.indirectBuiltinDependencies]) {
+            for (pkg in deps) {
+                if (!pkg.endsWith(".cjo") || !args.contains(FileUtil.ConvertFilenameToLtoLibCangjieFormat(pkg))) {
+                    return false
+                }
+            }
+        }
+        return args.contains("--cj-disable-lto-reflection")
     }
 
     protected override func AddSystemLibraryPaths(): Unit {

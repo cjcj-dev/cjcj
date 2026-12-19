@@ -137,12 +137,14 @@ public func LinksStdReflect(driverOptions: DriverOptions): Bool {
     return matchDeps(driverOptions.directBuiltinDependencies) || matchDeps(driverOptions.indirectBuiltinDependencies)
 }
 
+func DisablesLTOReflection(options: DriverOptions): Bool {
+    return options.IsLTOEnabled() && options.disableReflection && !LinksStdReflect(options)
+}
+
 public func OPTSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     setOptionHandler("--cangjie-pipeline")
     // Keep reflection metadata when the program links reflection APIs.
-    SetOptionIf(setOptionHandler,
-        driverOptions.IsLTOEnabled() && driverOptions.disableReflection && !LinksStdReflect(driverOptions),
-        "--cj-disable-lto-reflection")
+    SetOptionIf(setOptionHandler, DisablesLTOReflection(driverOptions), "--cj-disable-lto-reflection")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-cj-asan=true")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan=true")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan-instrument-atomics=false")
@@ -238,8 +240,6 @@ public func LLDSetLTOOptimizationLevelOptions(setOptionHandler: (String) -> Unit
 }
 
 public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    SetOptionIf(setOptionHandler, driverOptions.LtoWholeProgramVisibility(),
-        "-plugin-opt=whole-program-visibility")
     if (driverOptions.IsFullLTOEnabled()) {
         setOptionHandler("--mllvm")
         setOptionHandler("--cangjie-full-lto")
