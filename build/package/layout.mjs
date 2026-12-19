@@ -258,12 +258,12 @@ export const STDX_HOSTS = Object.freeze([
 export function sdkArchiveNames(version, target) {
   const stem = 'cjcj-' + version + '-' + target.archiveKey;
   const archive = stem + (target.host === 'windows-x64' ? '.zip' : '.tar.gz');
-  return [archive, archive + '.sha256', stem + '.SHA256SUMS'];
+  return [archive, archive + '.sha256'];
 }
 
 export function stdxArchiveNames(version, host) {
   const stem = 'cjcj-stdx-' + version + '-' + host;
-  return [stem + '.zip', stem + '.zip.sha256', stem + '.SHA256SUMS'];
+  return [stem + '.zip', stem + '.zip.sha256'];
 }
 
 /** Every release archive with its checksum files: 15 SDK targets + 5 stdx hosts. */

@@ -52,7 +52,7 @@ test('seed assets use the published archive and checksum names for every seed ho
   for (const platform of SEED_PLATFORMS) {
     const { archive, checksums } = seedReleaseAssets('v0.0.2', platform);
     assert.equal(archive, `cjcj-0.0.2-${platform}.tar.gz`);
-    assert.deepEqual(checksums, [`${archive}.sha256`, `cjcj-0.0.2-${platform}.SHA256SUMS`]);
+    assert.deepEqual(checksums, [`${archive}.sha256`]);
   }
   assert.equal(seedReleaseAssets('0.0.2', 'windows-x64').archive, 'cjcj-0.0.2-windows-x64.zip');
   assert.throws(() => seedReleaseAssets('0.0.2', 'android-aarch64'), /no published host SDK/);

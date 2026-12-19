@@ -3,7 +3,7 @@
  *
  * Instead of stage1 -> bootstrap-stdlib -> rebuild -> stage2, Release downloads the
  * previous release's host SDK archives (`cjcj-<version>-<platform>.tar.gz`), verifies
- * each against its published `<archive>.sha256` / `<stem>.SHA256SUMS` checksum files, and
+ * each against its published `<archive>.sha256` checksum file, and
  * re-uploads them as current-run `seed-sdk-<platform>` artifacts holding
  * RELEASE_SEED_ARCHIVE. host-sdk-core (final-stdlib + stage3) consumes them exactly like
  * a run seed. Only the RELEASE_SEEDS platforms are fetched: windows-x64 and darwin-x64

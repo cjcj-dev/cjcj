@@ -135,14 +135,12 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   assert.equal(result.status, 0, result.stderr);
   const main = dir + '/dist/cjcj-1.0.0-linux-x64.tar.gz';
   const zip = dir + '/dist/cjcj-stdx-1.0.0-linux-x64.zip';
-  for (const [archive, sums] of [
-    [main, dir + '/dist/cjcj-1.0.0-linux-x64.SHA256SUMS'],
-    [zip, dir + '/dist/cjcj-stdx-1.0.0-linux-x64.SHA256SUMS'],
-  ]) {
+  for (const archive of [main, zip]) {
     const line = sha256(archive) + '  ' + path.basename(archive) + '\n';
     assert.equal(fs.readFileSync(archive + '.sha256', 'utf8'), line);
-    assert.equal(fs.readFileSync(sums, 'utf8'), line);
   }
+  assert.equal(fs.existsSync(dir + '/dist/cjcj-1.0.0-linux-x64.SHA256SUMS'), false);
+  assert.equal(fs.existsSync(dir + '/dist/cjcj-stdx-1.0.0-linux-x64.SHA256SUMS'), false);
   fs.mkdirSync(dir + '/fresh');
   assert.equal(spawnSync('tar', ['-xzf', main, '-C', dir + '/fresh']).status, 0);
   const sdk = dir + '/fresh/cangjie';
