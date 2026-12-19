@@ -60,7 +60,13 @@ public func GenerateVArrayBuilder(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
     if (let Some(varrayBuilder) <- chirExpr.OfKind(ExprKind.VARRAY_BUILDER)) {
         let varrayTy = (RequiredVArrayBuilderResultType(varrayBuilder))
         let cgMod = irBuilder.GetCGModule()
-        let varrayLen = cgMod.GetMappedCGValue(varrayBuilder.Operand(0)).GetRawValue()
+        // Read the length from the VArray type: a zero-length VArray needs neither the
+        // initializer callback nor an element store, so return the empty storage directly.
+        let size = varrayTy.StripAllRefs().GetSize()
+        if (size == 0) {
+            return irBuilder.CreateEntryAlloca(cgMod.GetArenaCGType(varrayTy), name: "varray.empty")
+        }
+        let varrayLen = irBuilder.GetInt64(Int64(size))
         if (!IsVArrayBuilderInitedByItem(varrayBuilder)) {
             let autoEnvType = varrayBuilder.Operand(2).GetType().getOrThrow().StripAllRefs()
             CJC_ASSERT(IsAutoEnvBaseType(autoEnvType))
