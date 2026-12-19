@@ -68,6 +68,26 @@ class WPDTypeTestsForwardingTest {
     }
 
     @TestCase
+    func wholeProgramVisibilityIsRestrictedToClosedExecutable(): Unit {
+        let executable = DriverOptions()
+        executable.ltoMod = LTOMode.THIN_LTO
+        executable.enableExperimentalWpd = true
+        executable.disableReflection = true
+        let exeArgs = ArrayList<String>()
+        LLDSetLTOOptions({ arg => exeArgs.add(arg) }, executable)
+        @Expect(exeArgs.contains("-plugin-opt=whole-program-visibility"), true)
+
+        let dylib = DriverOptions()
+        dylib.ltoMod = LTOMode.THIN_LTO
+        dylib.enableExperimentalWpd = true
+        dylib.disableReflection = true
+        dylib.outputMode = OutputMode.SHARED_LIB
+        let dylibArgs = ArrayList<String>()
+        LLDSetLTOOptions({ arg => dylibArgs.add(arg) }, dylib)
+        @Expect(dylibArgs.contains("-plugin-opt=whole-program-visibility"), false)
+    }
+
+    @TestCase
     func experimentalWpdFlagParsesForThinLtoAndFailsClosedOtherwise(): Unit {
         let (defaultOk, defaultOpts) = parseDriverOptions(["--lto=thin"])
         @Expect(defaultOk, true)

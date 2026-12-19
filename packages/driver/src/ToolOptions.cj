@@ -238,6 +238,8 @@ public func LLDSetLTOOptimizationLevelOptions(setOptionHandler: (String) -> Unit
 }
 
 public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
+    SetOptionIf(setOptionHandler, driverOptions.LtoWholeProgramVisibility(),
+        "-plugin-opt=whole-program-visibility")
     if (driverOptions.IsFullLTOEnabled()) {
         setOptionHandler("--mllvm")
         setOptionHandler("--cangjie-full-lto")

@@ -869,6 +869,12 @@ public open class GlobalOptions <: Option {
     // virtual constant propagation) is deferred, and without LTO nothing can
     // resolve llvm.public.type.test. Fail closed everywhere else.
     public func ShouldEmitWPDTypeTests(): Bool { return enableExperimentalWpd && ltoMod == LTOMode.THIN_LTO }
+    // Only a complete executable link can safely resolve public type tests.
+    // Dynamic std, reflection, and library outputs remain open-world.
+    public func LtoWholeProgramVisibility(): Bool {
+        return ShouldEmitWPDTypeTests() && outputMode == OutputMode.EXECUTABLE &&
+            (linkStaticStd ?? true) && disableReflection
+    }
     public func ShouldEmitStaticLibInLTO(): Bool {
         return (emitStaticLibInLTO ?? false) && outputMode == OutputMode.STATIC_LIB && IsLTOEnabled()
     }
