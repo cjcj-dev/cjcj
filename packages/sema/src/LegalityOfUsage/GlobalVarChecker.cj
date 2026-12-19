@@ -155,8 +155,39 @@ private func IsInSameFile(left: Node, right: Node): Bool {
     return false
 }
 
-private func CanIgnoreTarget(decl: Decl): Bool {
-    return decl.TestAnyAttr(Attribute.UNSAFE, Attribute.IMPORTED) || IsExternalForeign(decl)
+/**
+ * Only functions whose bodies are not available here can be ignored: imported ones and foreign (FFI) ones.
+ * An `unsafe` function implemented in Cangjie is analyzed like any other function, since calling it during
+ * the initialization may read uninitialized global variables as well.
+ */
+func CanIgnoreTarget(decl: Decl): Bool {
+    return decl.TestAttr(Attribute.IMPORTED) || IsExternalForeign(decl)
+}
+
+/**
+ * Whether `decl` is a local variable, i.e. neither a global/static variable nor a member variable.
+ */
+func IsLocalVar(decl: Decl): Bool {
+    return decl.astKind == ASTKind.VAR_DECL && !decl.TestAnyAttr(Attribute.GLOBAL, Attribute.STATIC) &&
+        decl.outerDecl.isNone()
+}
+
+/**
+ * The lambda initializer of the local variable `refExpr` refers to, if any.
+ */
+func LocalVarLambdaInitializer(refExpr: RefExpr): Option<Expr> {
+    if (let Some(target) <- refExpr.ref.target) {
+        if (IsLocalVar(target)) {
+            if (let Some(varDecl) <- (target as VarDecl)) {
+                if (let Some(initExpr) <- varDecl.initializer) {
+                    if (initExpr.astKind == ASTKind.LAMBDA_EXPR) {
+                        return initExpr
+                    }
+                }
+            }
+        }
+    }
+    return None
 }
 
 private func GetTargetIfShouldCollect(expr: Expr): Option<Decl> {
@@ -210,6 +241,23 @@ private class VarWithPatternDeclMap {
 private class DefUseGraph {
     public let nodes: TreeMap<CmpNodeByPos, DefNode> = TreeMap<CmpNodeByPos, DefNode>()
     private let vpdMap: VarWithPatternDeclMap = VarWithPatternDeclMap()
+
+    public func RegisterPatternDecl(decl: Decl): Unit {
+        if (let Some(vpd) <- (decl as VarWithPatternDecl)) {
+            if (IsGlobalOrStaticOrConstVar(vpd)) {
+                vpdMap.Add(vpd)
+            }
+        }
+    }
+
+    public func RegisterPatterns(decl: Decl): Unit {
+        RegisterPatternDecl(decl)
+        if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.STRUCT_DECL) {
+            for (member in decl.GetMemberDeclPtrs()) {
+                RegisterPatternDecl(member)
+            }
+        }
+    }
 
     public func GetOrBuildNode(decl: Decl): DefNode {
         var owner = decl
@@ -268,6 +316,14 @@ public class GlobalVarInitializationChecker {
     }
 
     private func DoCollect(pkg: Package): Unit {
+        // Register all global and static pattern declarations (e.g. `let (a, b) = ...`) first, so that a
+        // variable bound by a pattern is mapped to its pattern declaration even when it is used before the
+        // pattern declaration is visited.
+        for (file in pkg.files) {
+            for (decl in file.decls) {
+                graph.RegisterPatterns(decl)
+            }
+        }
         for (file in pkg.files) {
             for (decl in file.decls) {
                 if (IsGlobalOrStaticOrConstVar(decl)) {
@@ -445,6 +501,12 @@ public class GlobalVarInitializationChecker {
                 CollectInRefExpr(refExpr)
                 if (let Some(target) <- GetTargetIfShouldCollect(refExpr)) {
                     worklist.add(target)
+                }
+                // If referring a local variable initialized by a lambda, collect the lambda. The lambda is
+                // analyzed where the variable is referred, since it may be called right away or escape the
+                // function and be called later.
+                if (let Some(lambda) <- LocalVarLambdaInitializer(refExpr)) {
+                    worklist.add(lambda)
                 }
                 return VisitAction.SKIP_CHILDREN
             }
