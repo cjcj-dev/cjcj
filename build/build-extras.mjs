@@ -318,9 +318,9 @@ async function buildExtras(options, darwinToolsSdk) {
       if (cross) {
         const libs = sdk + '/stdx/' + platform.tuple + '/dynamic/stdx';
         for (const name of [
-          'libstdx.syntaxFFI',
           'libstdx.syntax',
           'libstdx.chir',
+          'libstdx.plugin.manager',
           'lib-macro_stdx.chir.to_string_macro',
           'lib-macro_stdx.plugin',
         ])

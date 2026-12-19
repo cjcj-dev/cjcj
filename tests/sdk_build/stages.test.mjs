@@ -1978,7 +1978,7 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
 });
 
 test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget',linux,t=>{
-  const dylibs=['libstdx.syntaxFFI.dylib','libstdx.syntax.dylib','libstdx.chir.dylib',
+  const dylibs=['libstdx.syntax.dylib','libstdx.chir.dylib','libstdx.plugin.manager.dylib',
     'lib-macro_stdx.chir.to_string_macro.dylib','lib-macro_stdx.plugin.dylib'];
   for(const universal of [null,...dylibs]){
     const dir=fixture(t),{parent,src,native,out}=macInputs(dir);
