@@ -50,24 +50,6 @@ extend CompileStage <: Equatable<CompileStage> {
     }
 }
 
-private func StageFromIndex(idx: Int64): CompileStage {
-    if (idx == 0) { return CompileStage.LOAD_PLUGINS }
-    if (idx == 1) { return CompileStage.PARSE }
-    if (idx == 2) { return CompileStage.CONDITION_COMPILE }
-    if (idx == 3) { return CompileStage.IMPORT_PACKAGE }
-    if (idx == 4) { return CompileStage.MACRO_EXPAND }
-    if (idx == 5) { return CompileStage.AST_DIFF }
-    if (idx == 6) { return CompileStage.SEMA }
-    if (idx == 7) { return CompileStage.DESUGAR_AFTER_SEMA }
-    if (idx == 8) { return CompileStage.GENERIC_INSTANTIATION }
-    if (idx == 9) { return CompileStage.OVERFLOW_STRATEGY }
-    if (idx == 10) { return CompileStage.MANGLING }
-    if (idx == 11) { return CompileStage.SAVE_CJO }
-    if (idx == 12) { return CompileStage.CHIR }
-    if (idx == 13) { return CompileStage.CODEGEN }
-    return CompileStage.SAVE_RESULTS
-}
-
 // The tool supplies profiled, incremental and CJD overrides for the same stage sequence.
 public interface CompilerStages {
     func InitCompilerInstance(): Bool
@@ -93,11 +75,19 @@ public func RunCompileStages(core: CompilerInstance, stages: CompilerStages, sta
         core.diag.ReportErrorAndWarningCount()
         return false
     }
-    let endStageNum = CompileStageIndex(stage)
+    let pipeline = [
+        CompileStage.LOAD_PLUGINS, CompileStage.PARSE, CompileStage.CONDITION_COMPILE,
+        CompileStage.IMPORT_PACKAGE, CompileStage.MACRO_EXPAND, CompileStage.AST_DIFF, CompileStage.SEMA,
+        CompileStage.DESUGAR_AFTER_SEMA, CompileStage.GENERIC_INSTANTIATION, CompileStage.OVERFLOW_STRATEGY,
+        CompileStage.MANGLING, CompileStage.SAVE_CJO, CompileStage.CHIR, CompileStage.CODEGEN,
+        CompileStage.SAVE_RESULTS
+    ]
+    // COMPILE_STAGE_NUMBER is past the last real stage, so it runs the whole pipeline.
+    let endStageNum = if (stage == CompileStage.COMPILE_STAGE_NUMBER) { pipeline.size - 1 } else { CompileStageIndex(stage) }
     var idx: Int64 = 0
     var success = true
     while (idx <= endStageNum) {
-        if (!PerformStage(stages, StageFromIndex(idx))) {
+        if (!PerformStage(stages, pipeline[idx])) {
             success = false
             break
         }
@@ -111,20 +101,22 @@ public func RunCompileStages(core: CompilerInstance, stages: CompilerStages, sta
 }
 
 private func PerformStage(stages: CompilerStages, stage: CompileStage): Bool {
-    if (stage == CompileStage.LOAD_PLUGINS) { return stages.PerformPluginLoad() }
-    if (stage == CompileStage.PARSE) { return stages.PerformParse() }
-    if (stage == CompileStage.CONDITION_COMPILE) { return stages.PerformConditionCompile() }
-    if (stage == CompileStage.IMPORT_PACKAGE) { return stages.PerformImportPackage() }
-    if (stage == CompileStage.MACRO_EXPAND) { return stages.PerformMacroExpand() }
-    if (stage == CompileStage.AST_DIFF) { return stages.PerformIncrementalScopeAnalysis() }
-    if (stage == CompileStage.SEMA) { return stages.PerformSema() }
-    if (stage == CompileStage.DESUGAR_AFTER_SEMA) { return stages.PerformDesugarAfterSema() }
-    if (stage == CompileStage.GENERIC_INSTANTIATION) { return stages.PerformGenericInstantiation() }
-    if (stage == CompileStage.OVERFLOW_STRATEGY) { return stages.PerformOverflowStrategy() }
-    if (stage == CompileStage.MANGLING) { return stages.PerformMangling() }
-    if (stage == CompileStage.SAVE_CJO) { return stages.PerformCjoSaving() }
-    if (stage == CompileStage.CHIR) { return stages.PerformCHIRCompilation() }
-    if (stage == CompileStage.CODEGEN) { return stages.PerformCodeGen() }
-    if (stage == CompileStage.SAVE_RESULTS) { return stages.PerformResultsSaving() }
-    return true
+    return match (stage) {
+        case CompileStage.LOAD_PLUGINS => stages.PerformPluginLoad()
+        case CompileStage.PARSE => stages.PerformParse()
+        case CompileStage.CONDITION_COMPILE => stages.PerformConditionCompile()
+        case CompileStage.IMPORT_PACKAGE => stages.PerformImportPackage()
+        case CompileStage.MACRO_EXPAND => stages.PerformMacroExpand()
+        case CompileStage.AST_DIFF => stages.PerformIncrementalScopeAnalysis()
+        case CompileStage.SEMA => stages.PerformSema()
+        case CompileStage.DESUGAR_AFTER_SEMA => stages.PerformDesugarAfterSema()
+        case CompileStage.GENERIC_INSTANTIATION => stages.PerformGenericInstantiation()
+        case CompileStage.OVERFLOW_STRATEGY => stages.PerformOverflowStrategy()
+        case CompileStage.MANGLING => stages.PerformMangling()
+        case CompileStage.SAVE_CJO => stages.PerformCjoSaving()
+        case CompileStage.CHIR => stages.PerformCHIRCompilation()
+        case CompileStage.CODEGEN => stages.PerformCodeGen()
+        case CompileStage.SAVE_RESULTS => stages.PerformResultsSaving()
+        case CompileStage.COMPILE_STAGE_NUMBER => true
+    }
 }

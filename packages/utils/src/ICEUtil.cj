@@ -5,11 +5,6 @@ import cjcj::basic.ANSI_COLOR_RESET
 import cjcj::basic.CANGJIE_COMPILER_VERSION
 import std.sync.{AtomicBool, AtomicInt64}
 
-public enum CompileStage {
-    | FRONTEND
-    | COMPILE_STAGE_NUMBER
-}
-
 public class ICE {
     public static let EXIT_CODE: Int64 = 2
     public static let MSG_PART_ONE: String = ANSI_COLOR_RED + "Internal Compiler Error: " + ANSI_COLOR_RESET
@@ -69,10 +64,6 @@ public class TriggerPointSetter <: Resource {
     public static func GetTriggerPoint(): Int64 { return triggerPoint.load() }
     private var closed: Bool = false
 
-    public init(stage: CompileStage) {
-        SetICETriggerPoint(stage)
-    }
-
     public init(tp: Int64) {
         SetICETriggerPoint(tp: tp)
     }
@@ -87,16 +78,6 @@ public class TriggerPointSetter <: Resource {
         }
         SetICETriggerPoint()
         closed = true
-    }
-
-    public static func SetICETriggerPoint(stage: CompileStage): Unit {
-        if (triggerPoint.load() == ICE.LSP_TP) {
-            return
-        }
-        triggerPoint.store(match (stage) {
-            case CompileStage.FRONTEND => 0
-            case CompileStage.COMPILE_STAGE_NUMBER => 1
-        })
     }
 
     public static func SetICETriggerPoint(tp!: Int64 = ICE.FRONTEND_TP): Unit {
