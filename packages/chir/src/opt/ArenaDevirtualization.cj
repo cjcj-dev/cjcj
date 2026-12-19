@@ -55,8 +55,10 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
 func ArenaCastToConcreteNeedsBoxing(types: ChirTypeReader, from: ChirTypeId, to: ChirTypeId): Bool {
     if (from == ARENA_INVALID_ID || to == ARENA_INVALID_ID || ArenaOptRefDepth(types, to) == 0) { return false }
     let toBase = StripAllRefs(types, to)
+    // Only bypass the generic guard when the rewrite really produces a Box.
     return IsValueType(types, StripAllRefs(types, from)) &&
-        (ArenaTypeIs(types, toBase, TypeKind.TYPE_CLASS) || ArenaTypeIs(types, toBase, TypeKind.TYPE_BOXTYPE))
+        (ArenaTypeIs(types, toBase, TypeKind.TYPE_CLASS) || ArenaTypeIs(types, toBase, TypeKind.TYPE_BOXTYPE)) &&
+        ArenaCastKind(types, from, to)[0] == ExprKind.BOX
 }
 
 private func ArenaOptGeneric(types: ChirTypeReader, id: ChirTypeId): Bool {

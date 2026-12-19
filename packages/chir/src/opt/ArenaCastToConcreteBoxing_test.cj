@@ -19,6 +19,9 @@ class ArenaCastToConcreteBoxingTest {
         // reference must box it instead of retaining CastToConcrete.
         @Expect(ArenaCastToConcreteNeedsBoxing(types, st, classRef), true)
         @Expect(ArenaCastToConcreteNeedsBoxing(types, st, boxRef), true)
+        // The instantiated cast is rewritten to a Box in both cases.
+        @Expect(ArenaCastKind(types, st, classRef)[0] == ExprKind.BOX, true)
+        @Expect(ArenaCastKind(types, st, boxRef)[0] == ExprKind.BOX, true)
         // A bare generic source is not a value type, and a value target needs no box.
         @Expect(ArenaCastToConcreteNeedsBoxing(types, t, classRef), false)
         @Expect(ArenaCastToConcreteNeedsBoxing(types, st, types.GetStructTy(structDef, [types.GetBoolTy()])), false)
