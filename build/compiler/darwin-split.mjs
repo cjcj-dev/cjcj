@@ -7,13 +7,17 @@
 // macro dylibs.
 import sync from 'node:fs';
 import path from 'node:path';
+import { PLATFORMS } from '../lib/platforms.mjs';
 
 export const STAGE3_PHASES = Object.freeze(['staticlibs', 'link']);
 export const STAGE3_EXECUTABLE_MEMBER = 'packages/cjc';
-export const DARWIN_SPLIT_PLATFORMS = Object.freeze({
-  'darwin-arm64': 'aarch64-apple-darwin',
-  'darwin-x64': 'x86_64-apple-darwin',
-});
+export const DARWIN_SPLIT_PLATFORMS = Object.freeze(
+  Object.fromEntries(
+    Object.values(PLATFORMS)
+      .filter(({ os }) => os === 'darwin')
+      .map(({ key, triple }) => [key, triple]),
+  ),
+);
 export const STATICLIBS_MANIFEST = 'cjcj-staticlibs.json';
 
 export function validateStage3Phase(options, hostOs = process.platform) {

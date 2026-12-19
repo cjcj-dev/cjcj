@@ -11,13 +11,7 @@
 import { PLATFORMS } from '../lib/platforms.mjs';
 
 /** Every host SDK the project ships, in release order. */
-export const ALL_PLATFORMS = Object.freeze([
-  'linux-x64',
-  'linux-aarch64',
-  'darwin-arm64',
-  'darwin-x64',
-  'windows-x64',
-]);
+export const ALL_PLATFORMS = Object.freeze(Object.keys(PLATFORMS));
 
 const runner = (platform) => {
   const entry = PLATFORMS[platform];

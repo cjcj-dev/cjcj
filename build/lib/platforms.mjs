@@ -7,16 +7,17 @@
 import sync from 'node:fs';
 import { runCapture } from '../common.mjs';
 
+// Release order: key (hyphen), platform (underscore), node os/arch, runner, target triple.
 const hosts = [
-  ['linux-x64', 'linux_x86_64', 'linux', 'x64', 'ubuntu-22.04'],
-  ['linux-aarch64', 'linux_aarch64', 'linux', 'arm64', 'ubuntu-22.04-arm'],
-  ['darwin-arm64', 'darwin_aarch64', 'darwin', 'arm64', 'macos-15'],
-  ['darwin-x64', 'darwin_x86_64', 'darwin', 'x64', 'macos-15'],
-  ['windows-x64', 'windows_x86_64', 'win32', 'x64', 'windows-2025'],
+  ['linux-x64', 'linux_x86_64', 'linux', 'x64', 'ubuntu-22.04', 'x86_64-unknown-linux-gnu'],
+  ['linux-aarch64', 'linux_aarch64', 'linux', 'arm64', 'ubuntu-22.04-arm', 'aarch64-unknown-linux-gnu'],
+  ['darwin-arm64', 'darwin_aarch64', 'darwin', 'arm64', 'macos-15', 'aarch64-apple-darwin'],
+  ['darwin-x64', 'darwin_x86_64', 'darwin', 'x64', 'macos-15', 'x86_64-apple-darwin'],
+  ['windows-x64', 'windows_x86_64', 'win32', 'x64', 'windows-2025', 'x86_64-w64-mingw32'],
 ];
 
 export const PLATFORMS = Object.fromEntries(
-  hosts.map(([key, platform, os, arch, runner]) => [
+  hosts.map(([key, platform, os, arch, runner, triple]) => [
     key,
     {
       key,
@@ -24,6 +25,7 @@ export const PLATFORMS = Object.fromEntries(
       os,
       arch,
       runner,
+      triple,
       tuple: platform + '_cjnative',
       exe: os === 'win32' ? '.exe' : '',
       shared: { win32: '.dll', darwin: '.dylib', linux: '.so' }[os],

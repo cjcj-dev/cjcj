@@ -1,13 +1,11 @@
 // CJPM combines [package] link options with the selected [target.<triple>].
 import path from 'node:path';
+import { PLATFORMS } from '../lib/platforms.mjs';
 
-export const HOST_TRIPLES = Object.freeze({
-  linux_x86_64: 'x86_64-unknown-linux-gnu',
-  linux_aarch64: 'aarch64-unknown-linux-gnu',
-  darwin_x86_64: 'x86_64-apple-darwin',
-  darwin_aarch64: 'aarch64-apple-darwin',
-  windows_x86_64: 'x86_64-w64-mingw32',
-});
+/** Target triple per underscore platform name (e.g. linux_x86_64), not the hyphen key. */
+export const HOST_TRIPLES = Object.freeze(
+  Object.fromEntries(Object.values(PLATFORMS).map(({ platform, triple }) => [platform, triple])),
+);
 
 const LINK = /^(\s*link-option\s*=\s*)"([^"\r\n]*)"/;
 
