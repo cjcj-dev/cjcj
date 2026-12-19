@@ -473,7 +473,15 @@ async function setup(options) {
           env: cleanSdkEnvironment(buildSdk, cross ? 'darwin-arm64' : platform.key),
         };
         const uv = ['run', '--python', '3.13'];
-        run('uv', [...uv, './scripts/download.py'], opts);
+        for (let attempt = 1; ; attempt++) {
+          try {
+            run('uv', [...uv, './scripts/download.py'], opts);
+            break;
+          } catch (err) {
+            if (attempt >= 3) throw err;
+            console.warn(`cjbind download.py attempt ${attempt} failed (${err.message}); retrying...`);
+          }
+        }
         run('uv', [
           ...uv, './scripts/cjpm.py', 'build', '--cfg_verbose', '-V',
           ...(cross ? ['--target', triple] : []),
