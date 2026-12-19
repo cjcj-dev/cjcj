@@ -764,6 +764,27 @@ private func ArenaLocalMode(types: ChirTypeReader, ty: ChirTypeId): UInt8 {
     return if (mode == 0 || IsCopyable(types, base)) { 0 } else { mode }
 }
 
+/**
+ * Whether a CastToConcrete from `from` to the local-region type `to` may become a local Box after
+ * instantiation. Keeps the heap-box widening rules of boxing: a Copyable or non-modal value converted
+ * to a maybe-local interface does not allocate in the local region.
+ */
+func ArenaCastMayBoxInLocalRegion(types: ChirTypeReader, from: ChirTypeId, to: ChirTypeId): Bool {
+    if (from == ARENA_INVALID_ID || to == ARENA_INVALID_ID || ArenaOptRefDepth(types, to) == 0) { return false }
+    let source = ArenaStripRefs(types, from)
+    let target = ArenaStripRefs(types, to)
+    if (!ArenaTypeIs(types, source, TypeKind.TYPE_GENERIC) && !IsValueType(types, source)) { return false }
+    let targetIsClass = ArenaTypeIs(types, target, TypeKind.TYPE_CLASS)
+    if (!targetIsClass && !ArenaTypeIs(types, target, TypeKind.TYPE_BOXTYPE)) { return false }
+    if (ArenaLocalMode(types, to) == 0) { return false }
+    let targetRow = types.ReadType(target)
+    if (targetIsClass && types.ReadDefinition(targetRow.defId).isInterface && targetRow.modal == 1 &&
+        (IsCopyable(types, source) || types.ReadType(source).modal == 0)) {
+        return false
+    }
+    return true
+}
+
 public class ArenaSetMemRegion {
     public init() {}
 
@@ -892,6 +913,10 @@ private class ArenaRegionMarker {
                     !ArenaEnumTrivial(types, types.ReadDefinition(types.ReadType(base).defId)) &&
                     !ReturnOnlyInExclave(result, enclosing)
             case ExprKind.CONSTANT => mode == 2
+            // Instantiation during inlining or devirtualization can turn this conversion into a local Box.
+            // Reserve its region now, while exclave boundaries are still available.
+            case ExprKind.CAST_TO_CONCRETE => mode != 0 && ArenaCastMayBoxInLocalRegion(types,
+                body.ReadValue(body.Operand(expr, 0)).typeId, ty)
             case _ => false
         }
         if (needed) { owners.add(enclosing) }

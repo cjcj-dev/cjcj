@@ -15,7 +15,8 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
     let result = body.ReadExpr(expr).result
     let from = body.ReadValue(operand).typeId
     let to = body.ReadValue(result).typeId
-    if (IsGenericRelated(types, if (kind == ExprKind.CAST_TO_GENERIC) { to } else { from })) {
+    if (IsGenericRelated(types, if (kind == ExprKind.CAST_TO_GENERIC) { to } else { from }) &&
+        !(kind == ExprKind.CAST_TO_CONCRETE && ArenaCastToConcreteNeedsBoxing(types, from, to))) {
         return clonedSlot
     }
     if (from == to) {
@@ -45,6 +46,17 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
     let payload: Array<UInt64> = if (replacement == ExprKind.NUMERIC_CAST) { [0u64] } else { [] }
     ArenaOptRewrite(body, expr, replacement, [operand], payload)
     return clonedSlot
+}
+
+/**
+ * S<T> is already a value type even while T is generic. Converting it to a reference type
+ * (a class or a Box) must box the value instead of retaining CastToConcrete.
+ */
+func ArenaCastToConcreteNeedsBoxing(types: ChirTypeReader, from: ChirTypeId, to: ChirTypeId): Bool {
+    if (from == ARENA_INVALID_ID || to == ARENA_INVALID_ID || ArenaOptRefDepth(types, to) == 0) { return false }
+    let toBase = StripAllRefs(types, to)
+    return IsValueType(types, StripAllRefs(types, from)) &&
+        (ArenaTypeIs(types, toBase, TypeKind.TYPE_CLASS) || ArenaTypeIs(types, toBase, TypeKind.TYPE_BOXTYPE))
 }
 
 private func ArenaOptGeneric(types: ChirTypeReader, id: ChirTypeId): Bool {
