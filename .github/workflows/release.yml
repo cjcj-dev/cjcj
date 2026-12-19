@@ -576,7 +576,7 @@ jobs:
       env:
         CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs') }}
       run: |-
-        compiler_tree=$(git -C ../src/compiler rev-parse HEAD:packages)
+        compiler_tree=$(git rev-parse HEAD:packages)
         node build/ci.mjs cross-std-cache-key \
           --platform "$PLATFORM" \
           --target "$TARGET" \
