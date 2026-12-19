@@ -101,6 +101,13 @@ export function cjpmSupportsCliOverrides(cjpm, env) {
   );
 }
 
+// cjcj seed cjpm can pipeline package compilation (start a dependent package's
+// frontend while upstream codegen finishes). Older cjpm builds lack the flag.
+export function cjpmSupportsCompilePipelineParallel(cjpm, env) {
+  const result = spawnSync(cjpm, ['build', '--help'], { env, encoding: 'utf8' });
+  return result.status === 0 && `${result.stdout || ''}\n${result.stderr || ''}`.includes('--compile-pipeline-parallel');
+}
+
 export function compilerCliOverrideArgs({ stage, source, debug = false, linkOption = '', pgoOption = '' }) {
   const args = [];
   const compileOptions = [];
@@ -792,6 +799,8 @@ async function assembleStage(options, crossSdk, pgo) {
       delete cjpmEnv.CANGJIE_COMPILER_LAUNCHER;
     }
     const useCliOverrides = cjpmSupportsCliOverrides(cjpm, cjpmEnv);
+    const pipelineParallel =
+      options.bootstrap === 'seed' || cjpmSupportsCompilePipelineParallel(cjpm, cjpmEnv);
     let legacyHost = false;
     let stage1LlvmRelative = null;
     if (stage1) {
@@ -866,6 +875,7 @@ async function assembleStage(options, crossSdk, pgo) {
         [
           'build',
           ...(incremental ? ['--incremental'] : []),
+          ...(pipelineParallel ? ['--compile-pipeline-parallel'] : []),
           ...(crossTarget ? ['--target', crossTarget] : []),
           '--target-dir',
           target,

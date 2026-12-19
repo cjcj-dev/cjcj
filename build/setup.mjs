@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -301,6 +302,23 @@ async function crossSdk(kind, out) {
     appendGithubEnv('OHOS_SDK_HOME', sdk);
   } else throw Error('unknown cross SDK ' + kind);
 }
+/** Content hash over sorted relative paths and file bytes (portable across hosts). */
+export function treeHash(root, rels) {
+  const hash = crypto.createHash('sha256');
+  const walk = (rel) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return hash.update('missing:' + rel + '\0');
+    const stat = fs.statSync(abs);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(abs).sort()) walk(rel === '.' ? name : rel + '/' + name);
+      return;
+    }
+    hash.update('file:' + rel + '\0');
+    hash.update(fs.readFileSync(abs));
+  };
+  for (const rel of rels) walk(rel);
+  return hash.digest('hex').slice(0, 32);
+}
 async function setup(options) {
   const [sub, dest] = options._;
   const platform = sdkPlatform(options.platform);
@@ -308,9 +326,17 @@ async function setup(options) {
     const windows = options['windows-overlay'];
     const overlay = windows || options['linux-overlay'];
     const tuple = sdkPlatform(windows ? 'windows-x64' : 'linux-x64').tuple;
-    const members = overlay
+    let members = overlay
       ? ['modules/', 'lib/', 'runtime/lib/'].map((dir) => dir + tuple)
       : ['.'];
+    if (options['extras-overlay']) {
+      // Only the outputs build-extras.mjs adds on top of a host SDK: never bin/cjc or std.
+      const { javaInteropFiles } = await import('./extras/components.mjs');
+      members = ['stdx', 'tools', ...javaInteropFiles(platform.tuple)].filter((m) =>
+        fs.existsSync(path.join(options.dir, m)),
+      );
+      if (!members.length) throw Error('no extras overlay outputs under ' + options.dir);
+    }
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
     // --format=pax preserves sub-second mtimes for incremental cache archives.
@@ -325,6 +351,7 @@ async function setup(options) {
     ]);
   }
   if (sub === 'unpack') return extractArchive(options.archive, options.dir);
+  if (sub === 'tree-hash') return console.log(treeHash(options.dir, String(options.paths || '.').split(',')));
   if (sub === 'swap') {
     const file = '/mnt/cjcj-bootstrap.swap';
     if (runCapture('swapon', ['--noheadings', '--show=NAME']).trim().split(/\s+/).includes(file))

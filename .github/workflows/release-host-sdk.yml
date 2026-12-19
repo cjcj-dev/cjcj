@@ -44,6 +44,8 @@ env:
   SEED_PLATFORM: ${{ inputs.seed_platform }}
   BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
   INCREMENTAL: ${{ inputs.incremental }}
+  # The stage 3 target cache is restored and saved in seed, full and fast modes alike.
+  STAGE3_INCREMENTAL: 'true'
   CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
   VERSION: ${{ inputs.version }}
 
@@ -294,18 +296,16 @@ jobs:
     - name: Fetch Intel SDK extras sources and install ARM64 cjpm
       if: inputs.platform == 'darwin-x64'
       run: |-
-        node build/setup.mjs sources --repos tools,stdx,compiler --out ../src --parallel
+        node build/setup.mjs sources --repos tools,stdx --out ../src --parallel
         node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
     - name: Compute stage 3 target cache inputs
-      if: inputs.incremental
       id: stage3_key
       env:
         REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/compiler/**', 'build/lib/source-stamps.mjs', 'runtime_shim/**') }}
       # The release VERSION is compiled into runtime_shim/cjc_runtime_config.o, not into
       # tracked Cangjie sources, so it is deliberately not part of this key.
       run: node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../base/runtime.ref --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
-    - name: Restore incremental stage 3 target cache (fast mode)
-      if: inputs.incremental
+    - name: Restore incremental stage 3 target cache
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
@@ -314,7 +314,7 @@ jobs:
         restore-keys: |
           cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-
     - name: Unpack incremental stage 3 target cache
-      if: inputs.incremental && steps.target_cache.outputs.cache-matched-key != ''
+      if: steps.target_cache.outputs.cache-matched-key != ''
       run: |-
         mkdir -p ../stage3.target
         node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
@@ -323,7 +323,7 @@ jobs:
       if: inputs.platform != 'darwin-x64'
       run: |-
         inc=()
-        [[ "$INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        [[ "$STAGE3_INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         host_args=(--host-sdk ../base/host)
         if [[ "$PLATFORM" == windows-x64 && "$(uname -s)" == Linux ]]; then
           host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
@@ -334,7 +334,7 @@ jobs:
       if: inputs.platform == 'darwin-x64'
       run: |
         inc=()
-        [[ "${INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        [[ "${STAGE3_INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../final-std ../host-sdk.target
         node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
@@ -342,10 +342,10 @@ jobs:
       if: inputs.platform != 'darwin-x64'
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
-      if: inputs.incremental && steps.target_cache.outputs.cache-hit != 'true'
+      if: steps.target_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Save incremental stage 3 target cache (fast mode)
-      if: inputs.incremental && steps.target_cache.outputs.cache-hit != 'true'
+      if: steps.target_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar

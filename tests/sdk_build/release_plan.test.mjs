@@ -507,7 +507,7 @@ function loadReleaseWorkflow(name = 'release') {
 }
 
 for (const [workflow, job, fragment] of [
-  ['release-host-sdk', 'host-sdk-core', 'tools,stdx,compiler'],
+  ['release-host-sdk', 'host-sdk-core', 'tools,stdx --out'],
   ['release-host-sdk', 'stdlib-shard', 'runtime,bounds,pcre2'],
   ['release', 'host-sdk-extras-darwin', 'tools,stdx,compiler'],
   ['release', 'cross-std-linux', 'runtime,bounds,pcre2'],
