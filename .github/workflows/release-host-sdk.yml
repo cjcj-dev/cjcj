@@ -81,10 +81,11 @@ jobs:
         COMPILER_TREE: ${{ steps.compiler_tree.outputs.hash }}
         RUNTIME_REFS: ${{ steps.std_pins.outputs.refs }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
-        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**') }}
+        # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs') }}
       run: |
         runtime_sha=${RUNTIME_REFS#*.}
-        echo "key=final-std-v4-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE" >> "$GITHUB_OUTPUT"
+        echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Check for cached final std
       id: std_cache
       uses: actions/cache/restore@v6.1.0
@@ -203,7 +204,7 @@ jobs:
         component: &sccache_component ${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}
         platform: ${{ inputs.platform }}
         pin: ${{ steps.pins.outputs.sccache }}
-        cache-size: 512M
+        cache-size: ${{ github.job == 'host-sdk-core' && '2G' || '512M' }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build final stdlib shard
       run: &build_final_std |-
@@ -295,15 +296,23 @@ jobs:
       run: |-
         node build/setup.mjs sources --repos tools,stdx,compiler --out ../src --parallel
         node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
+    - name: Compute stage 3 target cache inputs
+      if: inputs.incremental
+      id: stage3_key
+      env:
+        REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/compiler/**', 'build/lib/source-stamps.mjs', 'runtime_shim/**') }}
+      # The release VERSION is compiled into runtime_shim/cjc_runtime_config.o, not into
+      # tracked Cangjie sources, so it is deliberately not part of this key.
+      run: node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../base/runtime.ref --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
     - name: Restore incremental stage 3 target cache (fast mode)
       if: inputs.incremental
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
-        key: cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
-          cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-
+          cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-
     - name: Unpack incremental stage 3 target cache
       if: inputs.incremental && steps.target_cache.outputs.cache-matched-key != ''
       run: |-
@@ -340,7 +349,7 @@ jobs:
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
-        key: cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
     - name: Smoke test stage 3 (fast mode)
       if: inputs.incremental && inputs.platform == inputs.seed_platform
       run: node build/ci.mjs smoke --sdk ../host-sdk --label stage3 --checks macro

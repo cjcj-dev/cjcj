@@ -1,6 +1,10 @@
 package cjcj::basic
 
-public let CANGJIE_VERSION: String = "1.2.0-alpha.20260721165458"
+// The release version lives in runtime_shim/cjc_runtime_config.c (CJCJ_CANGJIE_VERSION)
+// so a version bump only rebuilds that native object instead of every package.
+foreign func CjcjCangjieVersion(): CString
+
+public let CANGJIE_VERSION: String = unsafe { CjcjCangjieVersion().toString() }
 
 @When[arch == "x86_64" && os == "Linux"]
 private let VERSION_TAIL: String = " (cjnative)\nTarget: x86_64-unknown-linux-gnu"

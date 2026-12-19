@@ -259,9 +259,12 @@ test('build-compiler rejects --incremental on stage1 and clears release/bin befo
   put(preload, `import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
-cp.spawnSync = (cmd, args) => {
+cp.spawnSync = (cmd, args, opts = {}) => {
   if (cmd === 'git') return {status: 0, stdout: '0123456789abcdef0123456789abcdef01234567\\n'};
-  if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) return {status: 0};
+  if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) {
+    fs.writeFileSync(${JSON.stringify(log)} + '.shim', JSON.stringify({version: opts.env?.CJCJ_CANGJIE_VERSION ?? null}));
+    return {status: 0};
+  }
   if (cmd.endsWith('/tools/bin/cjpm')) {
     const staleBinExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))});
     const cachedCjoExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'))});
@@ -269,6 +272,8 @@ cp.spawnSync = (cmd, args) => {
     const stdlib = fs.statSync(${JSON.stringify(path.join(out, stdArchive))});
     fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({
       args, staleBinExists, cachedCjoExists, versionMtime: version.mtimeMs, stdlibMtime: stdlib.mtimeMs,
+      versionText: fs.readFileSync(${JSON.stringify(path.join(src, 'packages/basic/src/Version.cj'))}, 'utf8'),
+      cjpmVersionEnv: opts.env?.CJCJ_CANGJIE_VERSION ?? null,
     }));
     fs.mkdirSync(${JSON.stringify(path.join(target, 'release/bin'))}, {recursive: true});
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
@@ -289,7 +294,12 @@ cp.spawnSync = (cmd, args) => {
   const info = JSON.parse(fs.readFileSync(log, 'utf8'));
   assert.equal(info.staleBinExists, false, 'stale release/bin/cjc must be deleted before cjpm --incremental');
   assert.equal(info.cachedCjoExists, true, 'cached package cjo must remain intact for cjpm --incremental');
-  assert.equal(info.versionMtime, sourceEpoch * 1000);
+  // The version is compiled into runtime_shim/cjc_runtime_config.o; Version.cj stays untouched
+  // (content and mtime), so a VERSION bump never invalidates incremental package state.
+  assert.equal(info.versionText, 'public let CANGJIE_VERSION: String = "0.0.1"\n');
+  assert.notEqual(info.versionMtime, sourceEpoch * 1000);
+  assert.deepEqual(JSON.parse(fs.readFileSync(log + '.shim', 'utf8')), {version: '0.0.2'});
+  assert.equal(info.cjpmVersionEnv, null, 'CJCJ_CANGJIE_VERSION must not reach cjpm/sccache fingerprints');
   assert.equal(info.stdlibMtime, sourceEpoch * 1000);
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
@@ -684,7 +694,7 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
   assert.ok(compilerTree && stdKey);
   assert.match(compilerTree.run, /find \.\.\/stage2 -type f/);
   assert.match(stdKey.run, /runtime_sha=\$\{RUNTIME_REFS#\*\.\}/);
-  assert.match(stdKey.run, /final-std-v4-\$PLATFORM-\$COMPILER_TREE-\$runtime_sha-\$STDLIB_SHA-\$RECIPE/);
+  assert.match(stdKey.run, /final-std-v5-\$PLATFORM-\$COMPILER_TREE-\$runtime_sha-\$STDLIB_SHA-\$RECIPE/);
   assert.doesNotMatch(stdKey.run, /bootstrap_mode|seed_run_id|github\.sha/);
   assert.equal(stdKey.env.COMPILER_TREE, '${{ steps.compiler_tree.outputs.hash }}');
   assert.equal(stdKey.env.STDLIB_SHA, '${{ steps.std_pins.outputs.stdlib }}');

@@ -49,6 +49,13 @@ if (!/^[0-9A-Za-z._-]+$/.test(cjcjCommit)) {
   process.exit(1);
 }
 const commitDefine = `-DCJCJ_COMMIT="${cjcjCommit}"`;
+// Release version for cjcj::basic.CANGJIE_VERSION; unset keeps the C default.
+const cangjieVersion = (process.env.CJCJ_CANGJIE_VERSION || '').trim();
+if (cangjieVersion && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cangjieVersion)) {
+  console.error(`ERR: invalid CJCJ_CANGJIE_VERSION value: ${JSON.stringify(cangjieVersion)}`);
+  process.exit(1);
+}
+const versionDefines = cangjieVersion ? [`-DCJCJ_CANGJIE_VERSION="${cangjieVersion}"`] : [];
 
 async function isDirectory(target) {
   try { return (await fs.stat(target)).isDirectory(); } catch { return false; }
@@ -73,7 +80,7 @@ const configInputs = sourceBuiltObject && hasSupport
   ? ['-include', configSource, '-c', supportSource]
   : ['-c', configSource];
 compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', ...pic, '-D_POSIX_C_SOURCE=200809L',
-  commitDefine, ...configInputs, '-o', here + '/cjc_runtime_config.o']);
+  commitDefine, ...versionDefines, ...configInputs, '-o', here + '/cjc_runtime_config.o']);
 if (hasSupport) {
   buildSupport(repo, compileEnv, {cc, archArgs, targetWin, configIncludesSupport: Boolean(sourceBuiltObject)});
 }

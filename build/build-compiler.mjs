@@ -60,28 +60,23 @@ import {
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
 import { selfHostLlvmShim } from './package/layout.mjs';
 
-const VERSION_LINE = /^public let CANGJIE_VERSION: String = "([^"\n]*)"$/gm;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const VERSION_SOURCE = 'packages/basic/src/Version.cj';
 
-async function injectVersion(repoRoot, version, sourceEpoch) {
-  const versionFile = path.join(repoRoot, VERSION_SOURCE);
-  const source = await fs.readFile(versionFile, 'utf8');
+// CANGJIE_VERSION is compiled into runtime_shim/cjc_runtime_config.o (read by
+// packages/basic through a foreign func), exactly like CJCJ_COMMIT. Tracked
+// Cangjie sources never change, so a version bump leaves every package's
+// incremental/sccache state valid and only relinks bin/cjc.
+export function versionDefineEnvironment(version) {
+  if (!version) return {};
   if (!SEMVER.test(version)) throw new Error(`SOURCE_SDK_VERSION is not SemVer: ${version}`);
-  const matches = [...source.matchAll(VERSION_LINE)];
-  if (matches.length !== 1) {
-    throw new Error(
-      `expected exactly one CANGJIE_VERSION definition in ${versionFile}, found ${matches.length}`,
-    );
-  }
-  const updated = source.replace(VERSION_LINE, `public let CANGJIE_VERSION: String = "${version}"`);
-  await fs.writeFile(versionFile, updated);
-  if (sourceEpoch !== undefined) {
-    const seconds = Number(sourceEpoch);
-    if (!Number.isSafeInteger(seconds) || seconds <= 0) throw Error('invalid CJCJ_CACHE_SOURCE_EPOCH');
-    await fs.utimes(versionFile, seconds, seconds);
-  }
-  console.log(`Injected selfhost CANGJIE_VERSION=${version} into ${versionFile}`);
+  return { CJCJ_CANGJIE_VERSION: version };
+}
+
+export function runtimeConfigDefines(env) {
+  return [
+    '-DCJCJ_COMMIT="' + env.CJCJ_COMMIT + '"',
+    ...(env.CJCJ_CANGJIE_VERSION ? ['-DCJCJ_CANGJIE_VERSION="' + env.CJCJ_CANGJIE_VERSION + '"'] : []),
+  ];
 }
 
 export function withBootstrapOptimization(config) {
@@ -556,6 +551,7 @@ export function cjpmBuildEnvironment(stage, env) {
   // The commit has already been compiled into the native shim. sccache
   // fingerprints CJC* variables for every package in the workspace.
   delete env.CJCJ_COMMIT;
+  delete env.CJCJ_CANGJIE_VERSION;
   // Stage2 runs the stage1 compiler on the official CMC runtime.
   if (stage !== 'stage2') return env;
   return {
@@ -625,7 +621,7 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
     run(...compilerInvocation(cc, command, env.CMAKE_C_COMPILER_LAUNCHER), options);
   }
   compile('cjc_runtime_config', [
-    '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-DCJCJ_COMMIT="' + env.CJCJ_COMMIT + '"',
+    '-std=c11', '-D_POSIX_C_SOURCE=200809L', ...runtimeConfigDefines(env),
   ]);
   if (platform.os === 'linux')
     compile('cjc_heap_defaults', ['-std=c11', ...(legacyHost ? ['-DCJCJ_LEGACY_HOST_RUNTIME'] : [])]);
@@ -738,6 +734,7 @@ async function assembleStage(options, crossSdk, pgo) {
   const env = {
     ...cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey),
     CJCJ_COMMIT: commit,
+    ...(!stage1 ? versionDefineEnvironment(options.version) : {}),
     cjHeapSize: budget.cjHeapSize,
     ...(darwinSdk ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
@@ -749,7 +746,6 @@ async function assembleStage(options, crossSdk, pgo) {
     'cjpm.toml',
     'cjpm.lock',
     'packages/cjc/cjpm.toml',
-    ...(!stage1 && options.version ? [VERSION_SOURCE] : []),
   ];
   const saved = await Promise.all(
     files.map(async (file) => [
@@ -850,9 +846,7 @@ async function assembleStage(options, crossSdk, pgo) {
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
-      if (options.version) {
-        await injectVersion(source, options.version, incremental ? process.env.CJCJ_CACHE_SOURCE_EPOCH : undefined);
-      }
+      if (options.version) console.log(`Selfhost CANGJIE_VERSION=${options.version} (runtime_shim/cjc_runtime_config.o)`);
       if (!useCliOverrides && isDisposableCompilerStage(options.stage)) {
         // stage2 is a disposable bootstrap compiler discarded after building final-std
         // and stage3; compile it at -O1 (skips CHIR -O2 passes) while stage3 and
@@ -896,7 +890,7 @@ async function assembleStage(options, crossSdk, pgo) {
             toolDirs: [path.join(parent, 'bin'), ...(crossSdk ? [path.join(crossSdk, 'bin')] : [])],
             interfaceDirs: [std || parent],
             description: {
-              stage: options.stage, platform: platformName, crossTarget, version: options.version || null,
+              stage: options.stage, platform: platformName, crossTarget,
               pgo: pgoOption ? { option: pgoOption, profileDigest: pgo?.profileDigest || null } : null,
               cliOverrides: Boolean(useCliOverrides),
             },

@@ -1741,13 +1741,14 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   assert.equal(componentPinHash('cross', 'darwin-x64', toolsBump), initial.cross);
   assert.notEqual(componentPinHash('extras', 'darwin-x64', toolsBump), initial.extras);
 
-  // Mutating llvm.sha MUST invalidate llvm and cross, and MUST NOT invalidate runtime/stdlib/extras.
+  // Mutating llvm.sha MUST invalidate llvm, cross and stdlib (final std is LLVM code-generated),
+  // and MUST NOT invalidate runtime/extras.
   const llvmBump = structuredClone(base);
   llvmBump.repos.llvm.sha = SHA_A;
   assert.notEqual(componentPinHash('llvm', 'darwin-x64', llvmBump), initial.llvm);
   assert.notEqual(componentPinHash('cross', 'darwin-x64', llvmBump), initial.cross);
   assert.equal(componentPinHash('runtime', 'darwin-x64', llvmBump), initial.runtime);
-  assert.equal(componentPinHash('stdlib', 'darwin-x64', llvmBump), initial.stdlib);
+  assert.notEqual(componentPinHash('stdlib', 'darwin-x64', llvmBump), initial.stdlib);
   assert.equal(componentPinHash('extras', 'darwin-x64', llvmBump), initial.extras);
 
   // Extras must include cjbind, cmakeMacos (darwin), and windowsLlvmMingw (windows); cross must include cmakeMacos (darwin).

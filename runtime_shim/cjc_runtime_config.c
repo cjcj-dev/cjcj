@@ -197,6 +197,18 @@ size_t CJCJ_ReleaseFreeHeap(size_t keepBytes)
 #define CJCJ_COMMIT "unknown"
 #endif
 
+/* Default selfhost release version; build-compiler.mjs overrides it with
+ * -DCJCJ_CANGJIE_VERSION so packages/basic sources stay version-independent. */
+#ifndef CJCJ_CANGJIE_VERSION
+#define CJCJ_CANGJIE_VERSION "1.2.0-alpha.20260721165458"
+#endif
+
+/* Read by cjcj::basic.CANGJIE_VERSION through a foreign func. */
+const char* CjcjCangjieVersion(void)
+{
+    return CJCJ_CANGJIE_VERSION;
+}
+
 #ifdef _WIN32
 #if defined(__GNUC__)
 __declspec(dllexport) __attribute__((used))

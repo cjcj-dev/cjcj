@@ -385,7 +385,8 @@ echo stage1 > "$3/release/bin/cjc"
   put(selected,'stage2 shim');
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
-grep -Fx 'public let CANGJIE_VERSION: String = "9.8.7"' packages/basic/src/Version.cj
+! grep -F '9.8.7' packages/basic/src/Version.cj
+test -z "\${CJCJ_CANGJIE_VERSION:-}"
 mkdir -p "$3/release/bin"
 echo stage2 > "$3/release/bin/cjc"
 `,0o755);
