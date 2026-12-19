@@ -59,6 +59,15 @@ import {
 } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
 import { selfHostLlvmShim } from './package/layout.mjs';
+import {
+  checkStaticlibMembers,
+  packStaticlibs,
+  rewriteBuildMembers,
+  staticlibMembers,
+  staticlibReleaseDir,
+  unpackStaticlibs,
+  validateStage3Phase,
+} from './compiler/darwin-split.mjs';
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -659,16 +668,25 @@ async function assemble(options) {
       pgo.profileDigest = profileDigest(pgo.profileFile);
     }
   }
+  const split = validateStage3Phase(options);
+  // Phase staticlibs cross-compiles from Linux, so like the Windows cross path it
+  // needs a work SDK with the Darwin final-std tuple overlaid on the Linux stage2.
+  if (split?.phase === 'staticlibs')
+    return withDarwinWorkSdk(
+      path.resolve(options.sdk),
+      path.resolve(options.out) + '.stage2-',
+      (sdk) => assembleStage(options, sdk, pgo, split),
+    );
   if (options.stage === 'stage3' && (darwinX64OnArm(platform) || winX64OnLinux(platform)))
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
       path.resolve(options.out) + '.stage2-',
       (sdk) => assembleStage(options, sdk, pgo),
     );
-  return assembleStage(options, null, pgo);
+  return assembleStage(options, null, pgo, split);
 }
 
-async function assembleStage(options, crossSdk, pgo) {
+async function assembleStage(options, crossSdk, pgo, split = null) {
   const platform = sdkPlatform(options.platform);
   const platformName = platform.platform;
   const stage1 = options.stage === 'stage1';
@@ -678,7 +696,10 @@ async function assembleStage(options, crossSdk, pgo) {
   if (incremental && stage1) throw Error('--incremental is not supported for stage1');
   const darwinSdk = crossSdk && darwinX64OnArm(platform) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
-  const crossTarget = darwinSdk || winCrossSdk ? HOST_TRIPLES[platformName] : null;
+  const staticlibsSdk = crossSdk && split?.phase === 'staticlibs' ? crossSdk : null;
+  let crossTarget = null;
+  if (darwinSdk || winCrossSdk) crossTarget = HOST_TRIPLES[platformName];
+  else if (staticlibsSdk) crossTarget = split.triple;
   const host = path.resolve(options['host-sdk'] || options.sdk);
   const parent = path.resolve(options.sdk || host);
   const out = path.resolve(options.out);
@@ -692,6 +713,7 @@ async function assembleStage(options, crossSdk, pgo) {
   let hostPlatformKey = platformName;
   if (darwinSdk) hostPlatformKey = 'darwin-arm64';
   else if (winCrossSdk) hostPlatformKey = 'linux-x64';
+  else if (staticlibsSdk) hostPlatformKey = process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
   const hostExe = crossSdk ? '' : platform.exe;
   const budget = compilerStageBudget(options.stage, platform, options.jobs);
   if (
@@ -712,6 +734,10 @@ async function assembleStage(options, crossSdk, pgo) {
     copyTree(std, out);
     for (const file of ['LICENSE', 'Open_Source_Software_Notice.docx'])
       copyTree(parent + '/' + file, out + '/' + file);
+  } else if (staticlibsSdk) {
+    // Only .a + .cjo outputs are produced; nothing is installed into --out.
+    overlayDarwinStdTuple(std, sdk, platform.tuple);
+    copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
   } else if (winCrossSdk) {
     requireWindowsToolchain('Linux->Windows stage3 cross-build');
     overlayDarwinStdTuple(std, sdk, platform.tuple);
@@ -854,13 +880,32 @@ async function assembleStage(options, crossSdk, pgo) {
       await buildStage1Objects(source, native, platform, env, legacyHost, shim);
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
-      run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
+      // Phase staticlibs links nothing, so it skips the host-specific runtime_shim objects.
+      if (split?.phase !== 'staticlibs')
+        run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
       if (options.version) console.log(`Selfhost CANGJIE_VERSION=${options.version} (runtime_shim/cjc_runtime_config.o)`);
       if (!useCliOverrides && isDisposableCompilerStage(options.stage)) {
         // stage2 is a disposable bootstrap compiler discarded after building final-std
         // and stage3; compile it at -O1 (skips CHIR -O2 passes) while stage3 and
         // installed compilers stay at -O2.
         await fs.writeFile(manifest, withBootstrapOptimization(saved[0][1].toString()));
+      }
+    }
+    if (split) {
+      const members = staticlibMembers(saved[0][1].toString());
+      checkStaticlibMembers(source, members);
+      if (split.phase === 'staticlibs') {
+        // Drop packages/cjc so no Mach-O link (Apple ld) is attempted on Linux.
+        await fs.writeFile(manifest, rewriteBuildMembers(await fs.readFile(manifest, 'utf8'), members));
+      } else {
+        // Seed the native release dir with the Linux-built Darwin archives and
+        // interfaces before cjpm compiles packages/cjc and links bin/cjc.
+        unpackStaticlibs({
+          archiveDir: path.resolve(options.staticlibs),
+          releaseDir: release,
+          platform: platformName,
+          triple: split.triple,
+        });
       }
     }
     const pgoOption = pgo?.compileOption;
@@ -977,6 +1022,18 @@ async function assembleStage(options, crossSdk, pgo) {
       if (win && isFile(file) && (await fs.readFile(file)).equals(before)) continue;
       await fs.writeFile(file, before);
     }
+  }
+  if (split?.phase === 'staticlibs') {
+    const packages = checkStaticlibMembers(source, staticlibMembers(saved[0][1].toString()));
+    const manifestOut = packStaticlibs({
+      releaseDir: staticlibReleaseDir(target, split.triple, { cross: true }),
+      outDir: path.resolve(options['staticlibs-out']),
+      platform: platformName,
+      triple: split.triple,
+      packages,
+    });
+    console.log(`Packed ${manifestOut.files.length} Darwin staticlib outputs for ${manifestOut.packages.length} packages`);
+    return manifestOut;
   }
   const product = await resolveProductBinary(release + '/bin', options.stage, { windows: win });
   if (win) {
