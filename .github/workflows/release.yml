@@ -487,7 +487,8 @@ jobs:
         mode: report
         component: release-host-extras
         platform: ${{ matrix.platform }}
-        require-requests: ${{ job.status == 'success' }}
+        # A warm extras cache hit compiles nothing; do not fail it for zero sccache requests.
+        require-requests: ${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}
         save: ${{ job.status == 'success' }}
 
   host-sdk-extras-darwin:

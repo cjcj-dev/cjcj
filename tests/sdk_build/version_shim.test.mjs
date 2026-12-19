@@ -126,3 +126,9 @@ test('stage3CacheKeyHash changes with native refs and repo inputs only', (t) => 
   fs.writeFileSync(llvm, 'ccc\n');
   assert.notEqual(stage3CacheKeyHash({ refFiles: [llvm, runtime], repoInputs: '0123456789abcdef0123' }), base);
 });
+
+test('host extras sccache report tolerates a warm extras cache hit', () => {
+  const workflow = read('.github/workflows/release.yml');
+  assert.match(workflow, /component: release-host-extras\n\s*platform: \$\{\{ matrix\.platform \}\}\n(?:\s*#[^\n]*\n)?\s*require-requests: \$\{\{ job\.status == 'success' && steps\.extras_cache\.outputs\.cache-hit != 'true' \}\}/);
+  assert.match(workflow, /id: extras_cache\n/);
+});

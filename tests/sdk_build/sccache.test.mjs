@@ -161,6 +161,8 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             : {
               'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
               'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
+              // A warm extras cache hit compiles nothing.
+              'release-host-extras': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
             }[component] ?? (workflow === 'release' && job.startsWith('stage2-')
               ? "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"
               : succeeded),
