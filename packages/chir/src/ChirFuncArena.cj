@@ -248,7 +248,7 @@ class ArenaLocationTable {
     }
 }
 
-public class ChirFuncArena <: ChirArenaEditor {
+public class ChirFuncArena <: ChirBodyReader {
     private let typeArena: ChirTypeArena
     private let functionId: FuncId
     private var root: GroupId = ARENA_INVALID_ID

@@ -153,44 +153,6 @@ public interface ChirBodyReader {
     func DecodeLocation(packed: UInt64): DebugLocation
 }
 
-public interface ChirArenaEditor <: ChirBodyReader {
-    func CreateValue(tag: UInt8, typeId: ChirTypeId, meta!: UInt32): ValId
-    func CreateGroup(): GroupId
-    func CreateBlock(group: GroupId): BlockId
-    func SetRootGroup(group: GroupId): Unit
-    func SetGroupEntry(group: GroupId, block: BlockId): Unit
-    func SetGroupParameters(group: GroupId, parameters: Array<ValId>, returnValue!: ValId): Unit
-    func SetOwnedGroups(expr: ExprId, groups: Array<GroupId>): Unit
-    func SetValueMetadata(id: ValId, typeId: ChirTypeId, attrs: UInt64, high: UInt64,
-        name!: StrId, sourceName!: StrId, loc!: UInt64): Unit
-    func SetExprAnnotations(id: ExprId, annotations: Array<ArenaAnnotationSlot>): Unit
-    func SetValueAnnotations(id: ValId, annotations: Array<ArenaAnnotationSlot>): Unit
-    func SetExprAttributes(id: ExprId, low: UInt64, high: UInt64): Unit
-    func SetParameterDefaultValue(id: ValId, helper: ValId): Unit
-    func SetCatchTypes(block: BlockId, types: Array<ChirTypeId>, landingPad!: Bool): Unit
-    func StoreIds(ids: Array<UInt32>): ArenaSpan
-    func EncodeLocation(loc: DebugLocation): UInt64
-    func AppendExpr(block: BlockId, kind: ExprKind, operands: Array<ValId>,
-        result!: ValId, payload!: Array<UInt64>, loc!: UInt64): ExprId
-    func InsertBefore(before: ExprId, kind: ExprKind, operands: Array<ValId>,
-        result!: ValId, payload!: Array<UInt64>, loc!: UInt64): ExprId
-    func ReplaceOperand(expr: ExprId, index: UInt32, value: ValId): Unit
-    func ReplaceSuccessor(expr: ExprId, index: UInt32, block: BlockId): Unit
-    func ReplaceUses(from: ValId, to: ValId): Unit
-    func MoveExpr(expr: ExprId, block: BlockId, before!: ExprId): Unit
-    func RemoveExpr(expr: ExprId): Unit
-    func RemoveBlock(block: BlockId): Unit
-    func RemoveGroup(group: GroupId): Unit
-    func SetExprPayload(id: ExprId, payload: Array<UInt64>): Unit
-    func SetExprLocation(id: ExprId, loc: UInt64): Unit
-    func SetBlockAttributes(block: BlockId, low: UInt64, high: UInt64): Unit
-    func UpdateValueType(id: ValId, typeId: ChirTypeId): Unit
-    func DetachOwnedGroups(expr: ExprId): Array<GroupId>
-    func Freeze(): ChirBodyReader
-    func Freeze(verify!: Bool): ChirBodyReader
-    func Unfreeze(): Unit
-}
-
 func ArenaRequire(condition: Bool, message: String): Unit {
     if (!condition) { throw IllegalArgumentException(message) }
 }

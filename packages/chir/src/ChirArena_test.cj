@@ -983,7 +983,7 @@ class ChirArenaTest {
         return try { ChirArenaVerifier.Verify(arena); "" } catch (e: IllegalArgumentException) { e.message }
     }
 
-    private func FreezeError(arena: ChirArenaEditor): String {
+    private func FreezeError(arena: ChirFuncArena): String {
         return try { arena.Freeze(verify: true); "" } catch (e: IllegalArgumentException) { e.message }
     }
 
