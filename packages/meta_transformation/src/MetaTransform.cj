@@ -12,10 +12,6 @@ public struct ChirArenaFuncRef {
     }
 }
 
-public type NativeMetaTransformPluginBuilderRef = CPointer<NativeMetaTransformPluginBuilder>
-
-public let META_TRANSFORM_PLUGIN_INFO_SYMBOL: String = "getMetaTransformPluginInfo"
-
 public enum MetaTransformKind {
     | UNKNOWN
     | FOR_CHIR_FUNC
@@ -95,28 +91,5 @@ public interface MetaTransformRunner<DeclT> {
 public abstract class MetaTransform<DeclT> <: MetaTransformConcept & MetaTransformRunner<DeclT> {
     public init() {
         super()
-    }
-}
-
-@C
-public struct NativeMetaTransformPluginBuilder {
-    public init() {
-        throw Exception("NativeMetaTransformPluginBuilder is an opaque C++ MetaTransformPluginBuilder reference")
-    }
-}
-
-@C
-public struct MetaTransformPluginInfo {
-    public let cjcVersion: CString
-    public let registerTo: CFunc<(NativeMetaTransformPluginBuilderRef) -> Unit>
-
-    public init() {
-        cjcVersion = CString(CPointer<UInt8>())
-        registerTo = CFunc<(NativeMetaTransformPluginBuilderRef) -> Unit>(CPointer<Unit>())
-    }
-
-    public init(cjcVersion: CString, registerTo: CFunc<(NativeMetaTransformPluginBuilderRef) -> Unit>) {
-        this.cjcVersion = cjcVersion
-        this.registerTo = registerTo
     }
 }

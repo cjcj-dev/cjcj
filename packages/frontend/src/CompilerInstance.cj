@@ -17,7 +17,6 @@ import cjcj::sema.Desugar.DesugarBeforeTypeCheck as FaithfulDesugarBeforeTypeChe
 import cjcj::sema.TypeCheckExpr.TypeChecker as FaithfulSemaTypeChecker
 import cjcj::sema.TypeCheckReferenceRemoveTargetNotMeetExtendConstraint
 import cjcj::meta_transformation.MetaTransformPluginBuilder
-import cjcj::meta_transformation.NativeMetaTransformPlugin
 import cjcj::lex.Lexer as CangjieLexer
 import cjcj::lex.TokenKind as CangjieTokenKind
 import cjcj::lex.TokenKindValue
@@ -191,9 +190,6 @@ public class CompilerInstance <: CompilerStages {
     private var astResourcesDestroyed: Bool = false
     private var compileStrategy: Option<CompileStrategy> = None
     private var hasTypeCheckerFlag: Bool = false
-    private let loadedPluginPaths: ArrayList<String> = ArrayList<String>()
-    private let loadedNativeMetaTransformPlugins: ArrayList<NativeMetaTransformPlugin> =
-        ArrayList<NativeMetaTransformPlugin>()
 
     public init(invocation: CompilerInvocation, diag: DiagnosticEngine) {
         this.invocation = invocation
@@ -339,8 +335,7 @@ public class CompilerInstance <: CompilerStages {
         if (invocation.globalOptions.pluginPaths.isEmpty()) {
             return true
         }
-        loadedPluginPaths.clear()
-        CloseLoadedNativeMetaTransformPlugins()
+        let errorsBefore = diag.GetErrorCount()
         try {
             if (RegisterCjPlugin()) {
                 metaTransformPluginBuilder.SetIsCppPlugin(false)
@@ -349,30 +344,12 @@ public class CompilerInstance <: CompilerStages {
         } catch (e: Exception) {
             return false
         }
-        for (pluginPath in invocation.globalOptions.pluginPaths) {
-            try {
-                let metaTransformPlugin = NativeMetaTransformPlugin.Get(pluginPath)
-                if (!metaTransformPlugin.IsValid()) {
-                    let _ = metaTransformPlugin.Close()
-                    CloseLoadedNativeMetaTransformPlugins()
-                    DiagnoseInvalidPlugin(pluginPath)
-                    return false
-                }
-                loadedPluginPaths.add(pluginPath)
-                loadedNativeMetaTransformPlugins.add(metaTransformPlugin)
-            } catch (e: Exception) {
-                CloseLoadedNativeMetaTransformPlugins()
-                DiagnoseInvalidPlugin(pluginPath)
-                return false
-            }
+        // Only Cangjie CHIR plugins can run here: the managed builder cannot be
+        // passed as the opaque C++ builder a native MetaTransform plugin expects.
+        if (diag.GetErrorCount() == errorsBefore) {
+            diag.Diagnose(DiagCategory.CHIR, DEFAULT_POSITION,
+                "native C++ MetaTransform plugins are not supported by this frontend")
         }
-        // The managed builder cannot be passed as the opaque C++ builder expected
-        // by registerTo. Until that bridge exists, accepting these libraries
-        // would report success while executing none of their transformations.
-        CloseLoadedNativeMetaTransformPlugins()
-        loadedPluginPaths.clear()
-        diag.Diagnose(DiagCategory.CHIR, DEFAULT_POSITION,
-            "native C++ MetaTransform plugins are not supported by this frontend")
         return false
     }
 
@@ -380,6 +357,7 @@ public class CompilerInstance <: CompilerStages {
         let firstPlugin = invocation.globalOptions.pluginPaths[0]
         let temporaryHandle = OpenSymbolTable(firstPlugin)
         if (!temporaryHandle.opened) {
+            DiagnoseInvalidPlugin(firstPlugin)
             return false
         }
         let execute = GetMethodPointer(temporaryHandle, "executeCHIRPlugins")
@@ -418,13 +396,6 @@ public class CompilerInstance <: CompilerStages {
 
     private func DiagnoseInvalidPlugin(pluginPath: String): Unit {
         diag.DiagnoseRefactor(DiagKindRefactor.not_a_valid_plugin, DEFAULT_POSITION, arguments: [pluginPath])
-    }
-
-    private func CloseLoadedNativeMetaTransformPlugins(): Unit {
-        for (plugin in loadedNativeMetaTransformPlugins) {
-            let _ = plugin.Close()
-        }
-        loadedNativeMetaTransformPlugins.clear()
     }
 
     public func PerformParse(): Bool {
