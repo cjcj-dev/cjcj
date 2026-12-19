@@ -208,7 +208,7 @@ private class CGExtensionDef {
             entry.SetInsertPoint(block)
             let typeInfos = unsafe { LLVMGetParam(fn, 1u32) }
             innerTypeMap[targetType.id] = InnerTiInfo(typeInfos, false)
-            var retVal = CreateCompareArgs(entry, typeInfos, targetType.GetTypeArgs(), prefix: "")
+            var retVal = CreateCompareArgs(entry, typeInfos, DeRef(targetType), prefix: "")
             // A bound can use parameters nested in later arguments. Their
             // type argument arrays are valid only after all template checks.
             for ((argTypeInfo, upperBound) in pendingUpperBoundChecks) {
@@ -234,14 +234,22 @@ private class CGExtensionDef {
             }
             genericTypes.add(gt)
         }
+        // Upper bounds require runtime checks. Without upper bounds, distinct generic parameters impose no
+        // constraint on the target type arguments, regardless of their declaration order. A type extension
+        // with repeated parameters (e.g. D<W, W>) or any type argument that is not a bare generic parameter
+        // still needs a predicate.
+        let typeArgs = targetType.GetTypeArgs()
+        let typeArgIds = ArrayList<ChirTypeId>()
         var isAllTypeArgsGeneric = true
-        for (typeArg in targetType.GetTypeArgs()) {
+        for (typeArg in typeArgs) {
             if (!typeArg.IsGeneric()) {
                 isAllTypeArgsGeneric = false
                 break
             }
+            typeArgIds.add(typeArg.id)
         }
-        return !isAllTypeArgsGeneric && chirDef.IsExtend() &&
+        let isAllTypeArgsGenericDistinct = isAllTypeArgsGeneric && !HasRepeatedTypeArgIds(typeArgIds)
+        return !isAllTypeArgsGenericDistinct && chirDef.IsExtend() &&
             !IsSameTypeArgs(genericTypes, targetType.GetTypeArgs())
     }
 
@@ -281,13 +289,16 @@ private class CGExtensionDef {
         let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
         let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let typeInfos = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
-        return CreateCompareArgs(irBuilder, typeInfos, derefType.GetTypeArgs(), prefix: prefix)
+        if (derefType.IsFunc() || derefType.IsAutoEnvGenericBase() || derefType.IsTuple()) {
+            CheckTypeArgNum(irBuilder, typeInfo, typeInfos, derefType, prefix)
+        }
+        return CreateCompareArgs(irBuilder, typeInfos, derefType, prefix: prefix)
     }
 
-    private func CreateCompareArgs(irBuilder: IRBuilder2, typeInfos: LLVMValueRef, typeArgs: ArrayList<ArenaTypeRef>,
+    private func CreateCompareArgs(irBuilder: IRBuilder2, typeInfos: LLVMValueRef, typeWithArgs: ArenaTypeRef,
         prefix!: String = ""): LLVMValueRef {
+        let typeArgs = typeWithArgs.GetTypeArgs()
         CJC_ASSERT(!typeArgs.isEmpty())
-        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         var retVal = LLVMNullValue()
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
@@ -295,8 +306,7 @@ private class CGExtensionDef {
             if (idx != 0) {
                 HandleShortcutBranch(irBuilder, retVal, idxStr)
             }
-            let tiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeInfos, UInt32(idx))
-            let ti = irBuilder.CreateLoad(typeInfoPtrType, tiPtr, name: idx.toString() + "ti")
+            let ti = LoadRuntimeTypeArgInfo(irBuilder, typeWithArgs, typeInfos, idx, idxStr)
             let chirType = typeArgs[idx]
             innerTypeMap[chirType.id] = InnerTiInfo(ti, true)
             retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
@@ -365,24 +375,17 @@ private class CGExtensionDef {
 
     private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: ArenaTypeRef, entryTypeArgs: LLVMValueRef,
         remainPath: ArrayList<Int64>, innerTypeMap: HashMap<ChirTypeId, InnerTiInfo>): LLVMValueRef {
-        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(irBuilder.GetLLVMContext())
-        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
-        let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
         var curType = chirTy
         var typeArgs = entryTypeArgs
         var pathIdx: Int64 = 0
         while (pathIdx < remainPath.size) {
             let idx = remainPath[pathIdx]
-            let indices = ArrayList<LLVMValueRef>()
-            indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(idx), 0) })
-            let curTiPtr = irBuilder.CreateGEP(typeInfoPtrType, typeArgs, indices)
-            let curTi = irBuilder.CreateLoad(typeInfoPtrType, curTiPtr)
-            curType = DeRef(curType).GetTypeArgs()[idx]
-            innerTypeMap[curType.id] = InnerTiInfo(curTi, true)
+            let nextType = DeRef(curType).GetTypeArgs()[idx]
+            let curTi = LoadRuntimeTypeArgInfo(irBuilder, curType, typeArgs, idx, "path")
+            innerTypeMap[nextType.id] = InnerTiInfo(curTi, true)
+            curType = nextType
             if (pathIdx + 1 < remainPath.size) {
-                let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, UInt32(TypeInfoLayout.typeArgsIndex))
-                let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
-                typeArgs = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
+                typeArgs = irBuilder.GetTypeArgsFromTypeInfo(curTi)
             }
             pathIdx++
         }
@@ -529,6 +532,82 @@ private class CGExtensionDef {
         return cgMod.GetCGContext().GetCompileOptions().IsLTOEnabled() && !isForExternalType &&
             !inheritedType.GetClassDef().IsInterface() && inheritedType.GetTypeArgs().isEmpty()
     }
+}
+
+/**
+ * Returns true when the same CHIR type id occurs more than once. A repeated generic type argument
+ * (e.g. `extend<W> D<W, W>`) constrains the runtime type arguments to be equal, so the extension
+ * where-condition must be generated even though every type argument is generic.
+ */
+func HasRepeatedTypeArgIds(ids: ArrayList<ChirTypeId>): Bool {
+    let seen = HashSet<ChirTypeId>()
+    for (id in ids) {
+        if (!seen.add(id)) {
+            return true
+        }
+    }
+    return false
+}
+
+/**
+ * Runtime TypeInfo of a function type stores [return type, parameter types...], while CHIR stores
+ * [parameter types..., return type]. The last CHIR argument therefore maps to runtime slot 0.
+ */
+func GetRuntimeFuncTypeArgIndex(chirArgIdx: Int64, chirArgNum: Int64): Int64 {
+    CJC_ASSERT(chirArgIdx >= 0 && chirArgIdx < chirArgNum)
+    return if (chirArgIdx + 1 == chirArgNum) { 0 } else { chirArgIdx + 1 }
+}
+
+/**
+ * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType`.
+ * `typeArgs` is the runtime type-args array of `parentType`.
+ *
+ * A closure class TypeInfo only records the function TypeInfo at typeArgs[0], so the CHIR arguments
+ * of a closure type are stored one level deeper, in the type args of that function TypeInfo.
+ */
+private func LoadRuntimeTypeArgInfo(irBuilder: IRBuilder2, parentType: ArenaTypeRef, typeArgs: LLVMValueRef,
+    chirArgIdx: Int64, prefix: String): LLVMValueRef {
+    let derefType = DeRef(parentType)
+    let argNum = derefType.GetTypeArgs().size
+    CJC_ASSERT(chirArgIdx < argNum)
+    if (derefType.IsAutoEnvGenericBase()) {
+        let funcTi = irBuilder.GetTypeInfoFromTiArray(typeArgs, 0, name: prefix + "_fnTi")
+        let funcTypeArgs = irBuilder.GetTypeArgsFromTypeInfo(funcTi)
+        return irBuilder.GetTypeInfoFromTiArray(funcTypeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
+            name: prefix + "_ti")
+    }
+    if (derefType.IsFunc()) {
+        return irBuilder.GetTypeInfoFromTiArray(typeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
+            name: prefix + "_ti")
+    }
+    return irBuilder.GetTypeInfoFromTiArray(typeArgs, chirArgIdx, name: prefix + "_ti")
+}
+
+/**
+ * The source-generic comparison only proves that the runtime type uses the same type template, it does
+ * not prove that the number of type arguments is the same: tuples of different arities share Tuple.tt,
+ * and function types of different arities share Closure.tt/CFunc.tt. Validate the runtime type-args
+ * count before indexing the type-args array, otherwise a mismatched arity reads past the array or
+ * wrongly satisfies the extension where-condition.
+ */
+private func CheckTypeArgNum(irBuilder: IRBuilder2, typeInfo: LLVMValueRef, typeArgs: LLVMValueRef,
+    chirType: ArenaTypeRef, prefix: String): Unit {
+    let derefType = DeRef(chirType)
+    CJC_ASSERT(derefType.IsFunc() || derefType.IsAutoEnvGenericBase() || derefType.IsTuple())
+    // A closure class TypeInfo exposes its type arguments through the function TypeInfo.
+    let typeArgOwner = if (derefType.IsAutoEnvGenericBase()) {
+        irBuilder.GetTypeInfoFromTiArray(typeArgs, 0, name: prefix + "_fnTi")
+    } else {
+        typeInfo
+    }
+    let llvmCtx = irBuilder.GetLLVMContext()
+    let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(llvmCtx)
+    let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx.raw) }
+    let argNumPtr = irBuilder.CreateStructGEP(typeInfoType, typeArgOwner, UInt32(TypeInfoLayout.typeArgsNumIndex))
+    let runtimeArgNum = irBuilder.CreateLoad(i8Ty, argNumPtr, name: prefix + "_argNum")
+    let expectedArgNum = unsafe { LLVMConstInt(i8Ty, UInt64(derefType.GetTypeArgs().size), 0) }
+    HandleShortcutBranch(irBuilder, irBuilder.CreateICmp(LLVMIntPredicate.EQ, runtimeArgNum, expectedArgNum),
+        prefix + "_arity")
 }
 
 private func HandleShortcutBranch(irBuilder: IRBuilder2, condition: LLVMValueRef, prefix: String): Unit {
