@@ -85,7 +85,7 @@ export const RELEASE_TARGETS = [
   key,
   host,
   cross,
-  archiveKey: { 'linux-arm64': 'linux-aarch64', 'win32-x64': 'windows-x64' }[key] || key,
+  archiveKey: key.replace(/^linux-arm64(?=-|$)/, 'linux-aarch64').replace(/^win32-x64(?=-|$)/, 'windows-x64'),
   runner: PLATFORMS[host].runner,
 }));
 

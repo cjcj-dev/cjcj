@@ -582,6 +582,7 @@ test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives
   assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'linux-x64-ohos')), false);
   const sets = releaseArchiveSets('1.0.0');
   assert.equal(sets.length, 20);
+  assert.ok(sets.every(([name]) => !name.includes('win32-')), 'all Windows release archives use windows-x64-*');
   assert.equal(sets.filter(([name]) => name.startsWith('cjcj-stdx-')).length, 5);
   assert.ok(sets.every(([name]) => !name.startsWith('cjcj-stdx-') || name.endsWith('.zip')));
   const out = tmp(t, 'publish-');
