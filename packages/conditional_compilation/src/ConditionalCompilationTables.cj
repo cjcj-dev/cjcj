@@ -36,7 +36,7 @@ let CONDITION_OP: Array<(String, Array<TokenKind>)> = [
 ]
 
 let CONDITION_VALUES: Array<(String, Array<String>)> = [
-    (BACKEND_STR, ["cjnative"]),
+    (BACKEND_STR, ["cjcj", "cjnative"]),
     (ARCH_STR, ["x86_64", "aarch64", "arm", "wasm32"]),
     (OS_STR, ["Windows", "Linux", "macOS", "iOS", "WASI", "JS"]),
     (ENV_STR, ["", "gnu", "ohos", "simulator", "android"])
@@ -96,6 +96,15 @@ func SupportedValuesText(conditionStr: String): String {
         idx++
     }
     return out
+}
+
+// `backend == "cjcj"` is the branded spelling of the native backend; `"cjnative"` stays
+// accepted so existing stdlib/stdx/community sources keep compiling unchanged.
+func NormalizeConditionValue(conditionStr: String, value: String): String {
+    if (conditionStr == BACKEND_STR && value == "cjcj") {
+        return "cjnative"
+    }
+    return value
 }
 
 private func ConditionValues(conditionStr: String): Array<String> {

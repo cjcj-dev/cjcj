@@ -3287,8 +3287,8 @@ test('stageWindowsOpenSslPrefix rejects missing OpenSSL directory, headers, or l
 
 test('Version.cj reports mingw32 Windows target triples matching cjpm.toml conventions',()=>{
   const src=fs.readFileSync(path.join(repo,'packages/basic/src/Version.cj'),'utf8');
-  assert.match(src,/@When\[arch == "x86_64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjnative\)\\nTarget: x86_64-w64-mingw32"/);
-  assert.match(src,/@When\[arch == "aarch64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjnative\)\\nTarget: aarch64-w64-mingw32"/);
+  assert.match(src,/@When\[arch == "x86_64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjcj\)\\nTarget: x86_64-w64-mingw32"/);
+  assert.match(src,/@When\[arch == "aarch64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjcj\)\\nTarget: aarch64-w64-mingw32"/);
   assert.doesNotMatch(src,/unknown-windows-gnu/);
 });
 

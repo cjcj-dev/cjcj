@@ -20,7 +20,7 @@ internal enum OptionValueKind {
 private func optionValues(kind: OptionValueKind): Array<OptionValue> {
     return match (kind) {
         case OptionValueKind.BackendValue => [
-            value("llvm", "compile with cjnative backend (default)", [Backend.ALL], [Group.STABLE])
+            value("llvm", "compile with cjcj backend (default)", [Backend.ALL], [Group.STABLE])
         ]
         case OptionValueKind.WarnGroup => [
             value("all", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),

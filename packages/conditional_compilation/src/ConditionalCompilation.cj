@@ -303,7 +303,7 @@ public class ConditionalCompilation {
                 return false
             }
         } else {
-            Eval(be, relatedInfo, conditionInfo.rightValue)
+            Eval(be, relatedInfo, NormalizeConditionValue(conditionInfo.conditionStr, conditionInfo.rightValue))
         }
         judgeConditionCache.add(cacheKey, evalResult)
         return evalResult
