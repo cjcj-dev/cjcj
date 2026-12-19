@@ -98,7 +98,8 @@ test('stage 3 target cache key drops VERSION and covers native refs and build in
   const workflow = read('.github/workflows/release-host-sdk.yml');
   assert.doesNotMatch(workflow, /cjcj-target-v1-/);
   const keys = [...workflow.matchAll(/cjcj-stage3-v3-[^\n]*/g)].map((m) => m[0]);
-  assert.equal(keys.length, 3);
+  // host-sdk-core and darwin-staticlibs each restore (key + restore-key) and save.
+  assert.equal(keys.length, 6);
   for (const key of keys) {
     assert.doesNotMatch(key, /inputs\.version|env\.VERSION/);
     assert.match(key, /\$\{\{ steps\.stage3_key\.outputs\.hash \}\}/);

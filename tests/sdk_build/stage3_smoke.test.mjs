@@ -267,6 +267,8 @@ function stage3Gates(file, text) {
     const runs = (s) => String(s.run ?? '');
     for (const [index, step] of steps.entries()) {
       if (!STAGE3_BUILD.test(runs(step))) continue;
+      // Phase staticlibs only packs Mach-O archives; host-sdk-core links and self-checks cjc.
+      if (/--phase staticlibs\b/.test(runs(step))) continue;
       assert.match(runs(step), /--out \.\.\/host-sdk\b/, where);
       if (/--stage stage3 --platform darwin-x64\b/.test(runs(step))) {
         const gate = find((s) => runs(s).split('\n').includes(DARWIN_X64_GATE), index + 1);

@@ -86,7 +86,8 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
     { skip: process.platform !== 'linux' }, () => {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
-      assert.deepEqual(Object.keys(jobs).filter(job =>
+      // darwin-staticlibs (phase staticlibs) skips runtime_shim and compiles no C/C++ sources.
+      assert.deepEqual(Object.keys(jobs).filter(job => job !== 'darwin-staticlibs' &&
         jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');

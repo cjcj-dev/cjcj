@@ -83,9 +83,24 @@ test('Release Darwin stdlib phase (split cross-std + both host stdlib fan-outs) 
     const core = plan.core_darwin_matrix.include;
     const cross = plan.cross_darwin_matrix.include;
     assert.ok([...core, ...cross].every(({ runner }) => runner === 'macos-15'));
-    const peak = concurrentLegs(crossJob, cross.length) + core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
-    assert.ok(peak <= MACOS_CAP, `stdlib phase asks for ${peak} macOS runners`);
+    // cross-std-darwin waits for host-sdk-core-darwin, so its legs never overlap the stdlib shards.
+    assert.ok(crossJob.needs.includes('host-sdk-core-darwin'));
+    const stdlibPeak = core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
+    assert.ok(stdlibPeak <= MACOS_CAP, `stdlib phase asks for ${stdlibPeak} macOS runners`);
+    // Afterwards the cross legs can overlap host-sdk-extras-darwin and one darwin-x64 lane phase.
+    const x64Lane = Math.max(shards('host-sdk-darwin-x64'), 1);
+    const crossPeak = concurrentLegs(crossJob, cross.length) + core.length + x64Lane;
+    assert.ok(crossPeak <= MACOS_CAP, `cross phase asks for ${crossPeak} macOS runners`);
   }
+});
+
+test('darwin-arm64 stdlib builds in three shards and Darwin staticlibs run on Linux', () => {
+  assert.equal(release.jobs['host-sdk-core-darwin'].with.stdlib_shards, '[1,2,3]');
+  const hostSdk = yaml('.github/workflows/release-host-sdk.yml');
+  const job = hostSdk.jobs['darwin-staticlibs'];
+  assert.equal(job['runs-on'], 'ubuntu-24.04', 'phase staticlibs must not take a macOS runner');
+  assert.match(job.if, /startsWith\(inputs\.platform, 'darwin-'\)/);
+  assert.match(job.if, /inputs\.linux_sdk_artifact != ''/);
 });
 
 test('Release concurrency serialises publishes per version but isolates verify/fast runs', () => {

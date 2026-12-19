@@ -681,7 +681,7 @@ async function assemble(options) {
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
       path.resolve(options.out) + '.stage2-',
-      (sdk) => assembleStage(options, sdk, pgo),
+      (sdk) => assembleStage(options, sdk, pgo, split),
     );
   return assembleStage(options, null, pgo, split);
 }

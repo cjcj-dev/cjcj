@@ -35,6 +35,15 @@ name: Release host SDK
       seed_run_id:
         type: string
         required: true
+      # Linux stage 2 / seed SDK for two-phase Darwin stage 3; '' keeps the single-phase build.
+      linux_sdk_artifact:
+        type: string
+        required: false
+        default: ''
+      linux_sdk_run_id:
+        type: string
+        required: false
+        default: ''
 
 defaults:
   run:
@@ -242,10 +251,13 @@ jobs:
         save: 'false'
 
   host-sdk-core:
-    needs: [stdlib-cache-probe, stdlib-shard]
+    needs: [stdlib-cache-probe, stdlib-shard, darwin-staticlibs]
     if: ${{ !cancelled() }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.platform == 'darwin-x64' && 300 || 240 }}
+    env:
+      # Two-phase Darwin stage 3 when the Linux job packed the staticlibs; single-phase otherwise.
+      DARWIN_STATICLIBS: ${{ needs.darwin-staticlibs.outputs.ready == 'true' }}
     steps:
     - uses: actions/checkout@v7.0.1
     - *runner_setup
@@ -296,7 +308,8 @@ jobs:
     - name: Install the ARM64 host SDK for the Intel stage 3 cross-build
       if: inputs.platform == 'darwin-x64'
       run: node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
-    - name: Compute stage 3 target cache inputs
+    - &stage3_key
+      name: Compute stage 3 target cache inputs
       id: stage3_key
       env:
         REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/compiler/**', 'build/lib/source-stamps.mjs', 'runtime_shim/**') }}
@@ -317,24 +330,41 @@ jobs:
         mkdir -p ../stage3.target
         node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
         rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
+    - name: Download Linux-built Darwin staticlibs
+      if: needs.darwin-staticlibs.outputs.ready == 'true'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: darwin-staticlibs-${{ inputs.platform }}
     - name: Build stage 3
       if: inputs.platform != 'darwin-x64'
       run: |-
         inc=()
         [[ "$STAGE3_INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         host_args=(--host-sdk ../base/host)
+        if [[ "$DARWIN_STATICLIBS" == true ]]; then
+          # Phase link: only packages/cjc is compiled here; the libraries came from Linux.
+          mkdir -p ../darwin-staticlibs
+          node build/setup.mjs unpack --archive darwin-staticlibs.tar --dir ../darwin-staticlibs
+          host_args+=(--platform "$PLATFORM" --phase link --staticlibs ../darwin-staticlibs)
+        fi
         if [[ "$PLATFORM" == windows-x64 && "$(uname -s)" == Linux ]]; then
           host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../stage2 ../final-std ../linux-host
+        rm -rf ../stage2 ../final-std ../linux-host ../darwin-staticlibs darwin-staticlibs.tar
     - name: Cross-build stage 3 with the ARM64 compiler
       if: inputs.platform == 'darwin-x64'
       run: |
         inc=()
         [[ "${STAGE3_INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        if [[ "$DARWIN_STATICLIBS" == true ]]; then
+          # Phase link: only packages/cjc is compiled here; the libraries came from Linux.
+          mkdir -p ../darwin-staticlibs
+          node build/setup.mjs unpack --archive darwin-staticlibs.tar --dir ../darwin-staticlibs
+          inc+=(--phase link --staticlibs ../darwin-staticlibs)
+        fi
         node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../final-std ../host-sdk.target
+        rm -rf ../final-std ../host-sdk.target ../darwin-staticlibs darwin-staticlibs.tar
     - name: Self-check the stage 3 compiler
       if: inputs.platform != 'darwin-x64'
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
@@ -382,3 +412,93 @@ jobs:
         platform: ${{ inputs.platform }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
+
+  # Two-phase Darwin stage 3, phase staticlibs: a 4-core Linux runner cross-compiles every static
+  # library build-member to Mach-O from the Linux stage 2/seed SDK, so host-sdk-core on macOS only
+  # compiles packages/cjc and links it (--phase link). host-sdk-core falls back to the
+  # single-phase build whenever this job is skipped (no Linux SDK, e.g. a darwin-only subset or an
+  # incremental run, or a final std cache hit) or fails: it only consumes `ready == 'true'`.
+  darwin-staticlibs:
+    needs: [stdlib-cache-probe, stdlib-shard]
+    if: ${{ !cancelled() && inputs.linux_sdk_artifact != '' && startsWith(inputs.platform, 'darwin-') && needs.stdlib-shard.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+    outputs:
+      ready: ${{ steps.done.outputs.ready }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      with:
+        swap: 'true'
+    - *native_base
+    - *verify_base
+    - name: Download the Linux stage 2 or seed SDK
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ inputs.linux_sdk_artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.linux_sdk_run_id }}
+    - name: Unpack the Linux stage 2 or seed SDK
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required
+    - name: Install Linux build dependencies
+      run: node build/setup.mjs deps --platform linux-x64 --mode full
+    - name: Download Linux native base for the seed compiler
+      if: inputs.bootstrap_mode == 'seed'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-linux-x64
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.prepare_run_id }}
+        path: ${{ runner.temp }}/linux-base
+    - name: Stage current Linux tools for the seed compiler
+      if: inputs.bootstrap_mode == 'seed'
+      run: |-
+        node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
+        node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
+        rm -rf "$RUNNER_TEMP/linux-base"
+    - name: Download Darwin final std shards
+      uses: actions/download-artifact@v8.0.2
+      with:
+        pattern: final-std-shard-${{ inputs.platform }}-*
+        path: ${{ runner.temp }}/final-std
+        merge-multiple: true
+    - *stage3_key
+    - name: Restore incremental Darwin staticlibs target cache
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: cjcj-stage3-v3-${{ inputs.platform }}-staticlibs-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          cjcj-stage3-v3-${{ inputs.platform }}-staticlibs-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-
+    - name: Unpack incremental Darwin staticlibs target cache
+      if: steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../stage3.target
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+        rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
+    - name: Cross-compile the Darwin stage 3 staticlibs
+      run: |-
+        node build/build-compiler.mjs --stage stage3 --platform "$PLATFORM" --phase staticlibs --staticlibs-out ../darwin-staticlibs --sdk ../stage2 --std "$RUNNER_TEMP/final-std" --native ../base/native --out ../host-sdk --version "$VERSION" --incremental --target-dir ../stage3.target
+        node build/setup.mjs pack --archive darwin-staticlibs.tar --dir ../darwin-staticlibs
+    - name: Pack incremental Darwin staticlibs target cache (PAX nanosecond mtimes)
+      if: steps.target_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+    - name: Save incremental Darwin staticlibs target cache
+      if: steps.target_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: cjcj-stage3-v3-${{ inputs.platform }}-staticlibs-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        overwrite: true
+        name: darwin-staticlibs-${{ inputs.platform }}
+        path: darwin-staticlibs.tar
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 2
+    - name: Mark the Darwin staticlibs ready
+      id: done
+      run: echo ready=true >> "$GITHUB_OUTPUT"

@@ -664,11 +664,11 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
     'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
   ]);
   for (const { platform, runner, shards } of hosts) {
-    assert.deepEqual(shards, { 'darwin-arm64': [1], 'darwin-x64': [1, 2] }[platform] ?? [1, 2, 3], platform);
+    assert.deepEqual(shards, { 'darwin-x64': [1, 2] }[platform] ?? [1, 2, 3], platform);
     if (platform.startsWith('darwin-')) assert.equal(runner, 'macos-15', platform);
     if (platform === 'windows-x64') assert.equal(runner, 'ubuntu-24.04', platform);
   }
-  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 3);
+  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 5);
   const reused = computeReleasePlan({
     bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
   });
@@ -686,7 +686,7 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
   const [probe, shard, core] = names.map(name => jobs[name]);
   assert.ok(names.every(name => jobs[name]['runs-on'] === '${{ inputs.runner }}'));
   assert.equal(shard.needs, names[0]);
-  assert.deepEqual(core.needs, names.slice(0, 2));
+  assert.deepEqual(core.needs, [...names.slice(0, 2), 'darwin-staticlibs']);
   assert.equal(shard['continue-on-error'], true);
   assert.equal(shard.strategy['fail-fast'], false);
   assert.equal(shard.strategy.matrix.shard, '${{ fromJSON(inputs.stdlib_shards) }}');
@@ -849,12 +849,15 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.deepEqual(jobs['stage2-linux'].needs, 'plan');
   assert.deepEqual(jobs['stage2-darwin'].needs, 'plan');
   assert.deepEqual(jobs['host-sdk-core-non-darwin'].needs, ['plan', 'stage2-linux']);
-  assert.deepEqual(jobs['host-sdk-core-darwin'].needs, ['plan', 'stage2-darwin']);
+  // The darwin lane waits for stage2-linux only to hand its SDK to the optional Linux-built
+  // Darwin staticlibs; a failed stage2-linux passes '' and keeps the single-phase stage 3.
+  assert.deepEqual(jobs['host-sdk-core-darwin'].needs, ['plan', 'stage2-darwin', 'stage2-linux']);
   assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin']);
-  assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin']);
+  assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin', 'stage2-linux']);
   assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);
-  assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin']);
+  // cross-std-darwin waits for host-sdk-core-darwin (any result) to keep the macOS runner cap.
+  assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
   assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-core-darwin']);
 
@@ -928,8 +931,13 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   for (const [lane, core] of [['linux', 'non-darwin'], ['darwin', 'darwin']]) {
     assert.equal(simCold.results[`cross-std-${lane}`], 'success');
     assert.equal(simCold.results[`cross-std-${lane}-from-core`], 'skipped');
-    assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime[`stage2-${lane}`]);
-    assert.ok(simCold.startTime[`cross-std-${lane}`] < simCold.endTime[`host-sdk-core-${core}`]);
+    if (lane === 'linux') {
+      assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime[`stage2-${lane}`]);
+      assert.ok(simCold.startTime[`cross-std-${lane}`] < simCold.endTime[`host-sdk-core-${core}`]);
+    } else {
+      // cross-std-darwin waits for host-sdk-core-darwin so it never overlaps the Darwin stdlib shards.
+      assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime[`host-sdk-core-${core}`]);
+    }
   }
   assert.equal(simCold.results.package, 'success');
   assert.equal(simCold.results.publish, 'success');
@@ -1003,7 +1011,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
     assert.equal(plan.cross_stage2_run_id, '300');
     assert.equal(plan.cross_needs_core, false);
     assert.equal(sim.startTime['cross-std-linux'], sim.endTime.plan);
-    assert.equal(sim.startTime['cross-std-darwin'], sim.endTime.plan);
+    // cross-std-darwin waits for host-sdk-core-darwin (macOS runner cap).
+    assert.equal(sim.startTime['cross-std-darwin'], Math.max(sim.endTime.plan, sim.endTime['host-sdk-core-darwin'] ?? 0));
     assert.equal(sim.results.package, 'success');
   }
 
@@ -1160,4 +1169,21 @@ test('darwin-arm64 extras and packaging are never blocked by the darwin-x64 lane
   const pkg = jobs['package-darwin-x64'];
   assert.deepEqual(pkg.needs, ['plan', 'host-sdk-extras-darwin-x64']);
   assert.match(pkg.if, /needs\.plan\.outputs\.run_extras_darwin_x64 != 'true' && needs\.host-sdk-extras-darwin-x64\.result == 'skipped'/);
+});
+
+test('release plan hands the Linux SDK to two-phase Darwin stage 3 only when this run has it', () => {
+  const full = computeReleasePlan({ bootstrap: 'full' });
+  assert.equal(full.darwin_staticlibs_sdk_artifact, 'stage2-sdk-linux-x64');
+  assert.equal(full.darwin_staticlibs_sdk_run_id, full.core_input_run_id);
+  const seed = computeReleasePlan({ bootstrap: 'seed' });
+  assert.equal(seed.darwin_staticlibs_sdk_artifact, 'host-sdk-linux-x64');
+  // A darwin-only subset builds no Linux stage 2, so Darwin keeps the single-phase stage 3.
+  const subset = computeReleasePlan({ bootstrap: 'full', platforms: 'darwin-arm64' });
+  assert.equal(subset.run_stage2_linux, false);
+  assert.equal(subset.darwin_staticlibs_sdk_artifact, '');
+  assert.equal(subset.darwin_staticlibs_sdk_run_id, '');
+  const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
+  for (const name of ['darwin_staticlibs_sdk_artifact', 'darwin_staticlibs_sdk_run_id'])
+    assert.ok(release.includes(`${name}: \${{ steps.plan.outputs.${name} }}`), name);
+  assert.equal(release.match(/linux_sdk_artifact: \$\{\{ \(needs\.stage2-linux\.result == 'success' \|\| needs\.stage2-linux\.result == 'skipped'\) && needs\.plan\.outputs\.darwin_staticlibs_sdk_artifact \|\| '' \}\}/g)?.length, 2);
 });

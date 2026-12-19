@@ -1461,7 +1461,9 @@ test('seed downloads use the selected run and the repository token', () => {
     assert.match(job.with.sdk_artifact, /format\('\{0\}\{1\}', needs\.plan\.outputs\.core_input_artifact_prefix, matrix\.seed_platform\)/);
     assert.match(job.with.sdk_run_id, /needs\.plan\.outputs\.core_input_run_id \|\| github\.run_id/);
   }
-  for (const job of Object.values(workflow('release-host-sdk').jobs).filter(job => job.needs)) {
+  // darwin-staticlibs fetches the Linux SDK (inputs.linux_sdk_artifact) instead.
+  for (const job of Object.entries(workflow('release-host-sdk').jobs)
+    .filter(([name, job]) => job.needs && name !== 'darwin-staticlibs').map(([, job]) => job)) {
     const sdk = job.steps.find(s => s.with?.name === '${{ inputs.sdk_artifact }}');
     assert.equal(sdk.uses, 'actions/download-artifact@v8.0.2');
     assert.equal(sdk.with['github-token'], '${{ github.token }}');
@@ -1551,7 +1553,8 @@ test('Intel-only seed builds consume the prior ARM64 host SDK without a current 
   }
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
-  assert.deepEqual(intel.needs, ['plan', 'stage2-darwin']);
+  // stage2-linux only feeds the optional Linux-built Darwin staticlibs (any result is tolerated).
+  assert.deepEqual(intel.needs, ['plan', 'stage2-darwin', 'stage2-linux']);
   const core = workflow('release-host-sdk').jobs['host-sdk-core'];
   const unpack = core.steps.find(step => step.run?.includes('unpack-sdk'));
   assert.equal(unpack.if, undefined);

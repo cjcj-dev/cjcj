@@ -298,6 +298,7 @@ test('release.yml fetches, verifies and uploads seed-sdk-* in the plan job; rele
   }
   assert.match(release, /seed_version: \$\{\{ steps\.plan\.outputs\.seed_version \}\}/);
   assert.match(release, /INPUT_SEED_VERSION: \$\{\{ vars\.CJCJ_SEED_VERSION \}\}/);
-  assert.equal((host.match(/release-sdk\.tar\.gz/g) || []).length, 3);
+  // stdlib cache identity, stage 2/seed SDK unpack, and the darwin-staticlibs Linux SDK unpack.
+  assert.equal((host.match(/release-sdk\.tar\.gz/g) || []).length, 4);
   assert.match(host, /archives=stage2\.tar,host-sdk-core\.tar,host-sdk\.tar,release-sdk\.tar\.gz/);
 });

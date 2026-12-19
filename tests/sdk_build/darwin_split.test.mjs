@@ -131,3 +131,27 @@ test('MachO STATIC_LIB output archives directly and only OBJ uses Apple ld -r', 
   assert.match(machO, /driverOptions\.outputMode == OutputMode\.OBJ && !driverOptions\.IsLTOEnabled\(\)\) \{\s*return PerformPartialLinkAndContinue/);
   assert.match(machO, /OutputMode\.STATIC_LIB\) \{\s*return GenerateArchiveTool\(objFiles\)/);
 });
+
+test('assemble passes the stage 3 phase through the darwin-x64-on-arm64 cross path', async () => {
+  const fsMod = await import('node:fs');
+  const text = fsMod.readFileSync(new URL('../../build/build-compiler.mjs', import.meta.url), 'utf8');
+  const calls = [...text.matchAll(/\(sdk\) => assembleStage\(([^)]*)\)/g)].map((m) => m[1]);
+  assert.ok(calls.length >= 2);
+  for (const args of calls) assert.equal(args, 'options, sdk, pgo, split');
+});
+
+test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS with a fallback', async () => {
+  const fsMod = await import('node:fs');
+  const text = fsMod.readFileSync(new URL('../../.github/workflows/release-host-sdk.yml', import.meta.url), 'utf8');
+  assert.match(text, /--phase staticlibs --staticlibs-out \.\.\/darwin-staticlibs/);
+  assert.match(text, /host_args\+=\(--platform "\$PLATFORM" --phase link --staticlibs \.\.\/darwin-staticlibs\)/);
+  assert.match(text, /inc\+=\(--phase link --staticlibs \.\.\/darwin-staticlibs\)/);
+  assert.match(text, /DARWIN_STATICLIBS: \$\{\{ needs\.darwin-staticlibs\.outputs\.ready == 'true' \}\}/);
+  assert.match(text, /name: darwin-staticlibs-\$\{\{ inputs\.platform \}\}/);
+  assert.match(text, /cjcj-stage3-v3-\$\{\{ inputs\.platform \}\}-staticlibs-/);
+  assert.match(text, /needs: \[stdlib-cache-probe, stdlib-shard, darwin-staticlibs\]/);
+  // The single-phase build steps (and their self-check gates) stay unconditional fallbacks.
+  assert.match(text, /name: Build stage 3\n\s+if: inputs\.platform != 'darwin-x64'\n/);
+  assert.match(text, /name: Cross-build stage 3 with the ARM64 compiler\n\s+if: inputs\.platform == 'darwin-x64'\n/);
+  assert.match(text, /Self-check the Intel stage 3 compiler under Rosetta/);
+});

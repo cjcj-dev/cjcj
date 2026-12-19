@@ -371,6 +371,18 @@ export function computeReleasePlan(rawInputs = {}) {
   const extrasDarwinHosts = extrasHosts.filter((host) => isDarwinPlatform(host.platform));
   const crossLinuxBuilds = crossBuilds.filter(({ host }) => !isDarwinPlatform(host));
   const crossDarwinBuilds = crossBuilds.filter(({ host }) => isDarwinPlatform(host));
+  // Two-phase Darwin stage 3 cross-compiles the staticlibs on Linux, so it needs the Linux SDK that
+  // this run builds (full) or fetches (seed). Otherwise ('') Darwin keeps the single-phase build.
+  const linuxSdkAvailable =
+    !incrementalBootstrap &&
+    !prepareCiSdkSet.has('linux-x64') &&
+    (bootstrapMode === 'full'
+      ? stage2LinuxHosts.some((host) => host.platform === 'linux-x64')
+      : bootstrapMode === 'seed' && coreHosts.some((host) => host.seed_platform === 'linux-x64'));
+  const darwinSplit =
+    linuxSdkAvailable && (coreHosts.some((host) => isDarwinPlatform(host.platform)) || runDarwinX64);
+  const darwinStaticlibsSdkArtifact = darwinSplit ? `${coreInputArtifactPrefix}linux-x64` : '';
+  const darwinStaticlibsSdkRunId = darwinSplit ? coreInputRunId : '';
 
   return {
     mode,
@@ -398,6 +410,8 @@ export function computeReleasePlan(rawInputs = {}) {
     core_input_run_id: coreInputRunId,
     darwin_x64_stage2_artifact: darwinX64Stage2Artifact,
     darwin_x64_stage2_run_id: darwinX64Stage2RunId,
+    darwin_staticlibs_sdk_artifact: darwinStaticlibsSdkArtifact,
+    darwin_staticlibs_sdk_run_id: darwinStaticlibsSdkRunId,
     cross_stage2_artifact_prefix: crossStage2ArtifactPrefix,
     cross_stage2_run_id: crossStage2RunId,
     cross_needs_core: crossNeedsCore,
@@ -684,6 +698,8 @@ export const OUTPUT_KEYS = Object.freeze([
   'core_input_run_id',
   'darwin_x64_stage2_artifact',
   'darwin_x64_stage2_run_id',
+  'darwin_staticlibs_sdk_artifact',
+  'darwin_staticlibs_sdk_run_id',
   'cross_stage2_artifact_prefix',
   'cross_stage2_run_id',
   'cross_needs_core',

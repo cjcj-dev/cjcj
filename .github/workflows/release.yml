@@ -94,6 +94,8 @@ jobs:
       core_input_run_id: ${{ steps.plan.outputs.core_input_run_id }}
       darwin_x64_stage2_artifact: ${{ steps.plan.outputs.darwin_x64_stage2_artifact }}
       darwin_x64_stage2_run_id: ${{ steps.plan.outputs.darwin_x64_stage2_run_id }}
+      darwin_staticlibs_sdk_artifact: ${{ steps.plan.outputs.darwin_staticlibs_sdk_artifact }}
+      darwin_staticlibs_sdk_run_id: ${{ steps.plan.outputs.darwin_staticlibs_sdk_run_id }}
       cross_stage2_artifact_prefix: ${{ steps.plan.outputs.cross_stage2_artifact_prefix }}
       cross_stage2_run_id: ${{ steps.plan.outputs.cross_stage2_run_id }}
       cross_needs_core: ${{ steps.plan.outputs.cross_needs_core }}
@@ -317,14 +319,16 @@ jobs:
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
 
-  # GitHub caps concurrent hosted macOS runners at five per account. This job, host-sdk-darwin-x64
-  # and cross-std-darwin start together, and 2 + 2 + 1 stdlib/cross runners sat exactly at the
-  # cap, where a stdlib shard was cancelled. The native darwin-arm64 stdlib builds in one shard
-  # (the cross-built darwin-x64 SDK keeps two), so that phase asks for four macOS runners.
+  # GitHub caps concurrent hosted macOS runners at five per account. This job and
+  # host-sdk-darwin-x64 start together: 3 darwin-arm64 + 2 darwin-x64 stdlib shards fill the cap,
+  # so cross-std-darwin waits for this job instead of adding its two legs to that phase. The
+  # Darwin stage 3 staticlibs are cross-compiled on Linux (darwin-staticlibs in
+  # release-host-sdk.yml) whenever the Linux stage 2/seed SDK is available.
   host-sdk-core-darwin:
     needs:
     - plan
     - stage2-darwin
+    - stage2-linux
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && needs.plan.outputs.run_core_darwin == 'true' }}
     strategy:
       fail-fast: false
@@ -336,7 +340,9 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1]'
+      stdlib_shards: '[1,2,3]'
+      linux_sdk_artifact: ${{ (needs.stage2-linux.result == 'success' || needs.stage2-linux.result == 'skipped') && needs.plan.outputs.darwin_staticlibs_sdk_artifact || '' }}
+      linux_sdk_run_id: ${{ needs.plan.outputs.darwin_staticlibs_sdk_run_id || github.run_id }}
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
@@ -517,6 +523,7 @@ jobs:
     needs:
     - plan
     - stage2-darwin
+    - stage2-linux
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
     uses: ./.github/workflows/release-host-sdk.yml
     with:
@@ -526,6 +533,8 @@ jobs:
       sdk_artifact: ${{ needs.plan.outputs.darwin_x64_stage2_artifact }}
       sdk_run_id: ${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}
       stdlib_shards: '[1,2]'
+      linux_sdk_artifact: ${{ (needs.stage2-linux.result == 'success' || needs.stage2-linux.result == 'skipped') && needs.plan.outputs.darwin_staticlibs_sdk_artifact || '' }}
+      linux_sdk_run_id: ${{ needs.plan.outputs.darwin_staticlibs_sdk_run_id || github.run_id }}
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
@@ -767,10 +776,12 @@ jobs:
         require-requests: ${{ steps.cross_cache_restore.outputs.cache-hit != 'true' && job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
+  # Waits for host-sdk-core-darwin (any result) so its legs never overlap the Darwin stdlib shards.
   cross-std-darwin:
     needs:
     - plan
     - stage2-darwin
+    - host-sdk-core-darwin
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_darwin == 'true' && needs.plan.outputs.cross_needs_core == 'false' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.cross_stage2_run_id != '' && needs.stage2-darwin.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
