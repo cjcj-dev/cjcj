@@ -169,3 +169,26 @@ test('auto run discovery scans 100 runs in one bounded API page', () => {
   assert.equal(new URL(url, 'https://api.github.com/').searchParams.get('per_page'), '100');
   assert.ok(!calls[0].includes('--paginate'), 'listing must stay a single bounded request');
 });
+
+test('darwin-x64 lane (stdlib shards -> core -> extras -> package) never exceeds its modelled runner count', () => {
+  const jobs = release.jobs;
+  const x64StdlibShards = JSON.parse(jobs['host-sdk-darwin-x64'].with.stdlib_shards).length;
+  // Each phase strictly waits for the previous one, so the lane peak is the widest single phase.
+  assert.deepEqual(jobs['host-sdk-extras-darwin-x64'].needs, ['plan', 'host-sdk-darwin-x64']);
+  assert.deepEqual(jobs['package-darwin-x64'].needs, ['plan', 'host-sdk-extras-darwin-x64']);
+  assert.equal(jobs['host-sdk-extras-darwin-x64'].strategy, undefined, 'one Intel extras runner');
+  assert.equal(jobs['host-sdk-extras-darwin-x64']['runs-on'], 'macos-15');
+  for (const plan of plans) {
+    const phases = {
+      stdlibShards: x64StdlibShards,
+      core: plan.run_darwin_x64 ? 1 : 0,
+      extras: plan.run_extras_darwin_x64 ? 1 : 0,
+      package: concurrentLegs(jobs['package-darwin-x64'], plan.package_darwin_x64_matrix.include.length),
+    };
+    const lanePeak = Math.max(...Object.values(phases));
+    // The Darwin stdlib-phase and package-darwin cap checks above budget the x64 lane as its shard count.
+    assert.equal(lanePeak, x64StdlibShards, JSON.stringify(phases));
+    const armPeak = concurrentLegs(jobs['package-darwin'], plan.package_darwin_matrix.include.length);
+    assert.ok(armPeak + lanePeak <= MACOS_CAP, `package-darwin ${armPeak} + darwin-x64 lane ${lanePeak} > ${MACOS_CAP}`);
+  }
+});

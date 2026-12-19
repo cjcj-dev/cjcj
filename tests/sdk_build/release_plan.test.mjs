@@ -120,7 +120,10 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   const fullCoreReuseAll = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'core=300'});
   assert.equal(fullCoreReuseAll.run_stage2, false);
   assert.equal(fullCoreReuseAll.run_core, false);
-  assert.equal(fullCoreReuseAll.run_darwin_x64, true);
+  // resume=core skips the Intel core too; only host-sdk-extras-darwin-x64 runs and consumes it.
+  assert.equal(fullCoreReuseAll.run_darwin_x64, false);
+  assert.equal(fullCoreReuseAll.run_extras_darwin_x64, true);
+  assert.ok(fullCoreReuseAll.required_artifacts['300'].includes('host-sdk-core-darwin-x64'));
   assert.equal(fullCoreReuseAll.darwin_x64_stage2_artifact, 'host-sdk-core-darwin-arm64');
   assert.equal(fullCoreReuseAll.darwin_x64_stage2_run_id, '300');
   assert.equal(fullCoreReuseAll.run_cross, true);
@@ -507,7 +510,7 @@ function loadReleaseWorkflow(name = 'release') {
 }
 
 for (const [workflow, job, fragment] of [
-  ['release-host-sdk', 'host-sdk-core', 'tools,stdx --out'],
+  ['release', 'host-sdk-extras-darwin-x64', 'tools,stdx --out'],
   ['release-host-sdk', 'stdlib-shard', 'runtime,bounds,pcre2'],
   ['release', 'host-sdk-extras-darwin', 'tools,stdx,compiler'],
   ['release', 'cross-std-linux', 'runtime,bounds,pcre2'],
@@ -988,7 +991,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(simResumedCore.results['host-sdk-core-darwin'], 'skipped');
   assert.equal(simResumedCore.results['host-sdk-extras-non-darwin'], 'success');
   assert.equal(simResumedCore.results['host-sdk-extras-darwin'], 'success');
-  assert.equal(simResumedCore.results['host-sdk-darwin-x64'], 'success');
+  assert.equal(simResumedCore.results['host-sdk-darwin-x64'], 'skipped');
+  assert.equal(simResumedCore.results['host-sdk-extras-darwin-x64'], 'success');
   assert.equal(simResumedCore.results['cross-std-linux'], 'success');
   assert.equal(simResumedCore.results['cross-std-darwin'], 'success');
   assert.equal(simResumedCore.results.package, 'success');
@@ -1089,4 +1093,71 @@ test('crossStdJobs fails closed when a grouped job exceeds the cross-std upload 
   assert.throws(() => crossStdJobs([darwin([])]), /has 0 targets/);
   // Linux groups are split per target, so their size never hits the slot limit.
   assert.equal(crossStdJobs([{...darwin(ios), host: 'linux-x64'}]).length, 4);
+});
+
+test('darwin-x64 core and extras are planned independently across resume modes', () => {
+  const full = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'darwin-x64'});
+  assert.equal(full.run_darwin_x64, true);
+  assert.equal(full.run_extras_darwin_x64, true);
+  assert.equal(full.core_run_id, '');
+
+  const fromCore = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'darwin-x64', resume: 'core=300'});
+  assert.equal(fromCore.run_darwin_x64, false, 'resume=core must not rebuild the Intel core');
+  assert.equal(fromCore.run_extras_darwin_x64, true);
+  assert.equal(fromCore.core_run_id, '300');
+  assert.equal(fromCore.darwin_x64_stage2_artifact, 'host-sdk-core-darwin-arm64');
+  assert.equal(fromCore.darwin_x64_stage2_run_id, '300');
+  assert.deepEqual(fromCore.required_artifacts['300'], ['host-sdk-core-darwin-arm64', 'host-sdk-core-darwin-x64']);
+  assert.ok(fromCore.required_artifacts['100'].includes('native-base-darwin-x64'));
+
+  const fromHost = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'darwin-x64', resume: 'host=400'});
+  assert.equal(fromHost.run_darwin_x64, false);
+  assert.equal(fromHost.run_extras_darwin_x64, false);
+  assert.ok(fromHost.required_artifacts['400'].includes('host-sdk-darwin-x64'));
+
+  const fast = computeReleasePlan({mode: 'fast', prepareRunId: '100', platforms: 'darwin-x64', resume: 'seed=90'});
+  assert.equal(fast.run_darwin_x64, true);
+  assert.equal(fast.run_extras_darwin_x64, true);
+  assert.equal(fast.incremental, true);
+  assert.equal(fast.darwin_x64_stage2_artifact, 'host-sdk-darwin-arm64');
+  assert.equal(fast.darwin_x64_stage2_run_id, '90');
+});
+
+test('darwin-arm64 extras and packaging are never blocked by the darwin-x64 lane', () => {
+  const {jobs} = loadReleaseWorkflow('release');
+  for (const name of ['host-sdk-extras-darwin', 'package-darwin', 'cross-std-darwin', 'cross-std-darwin-from-core']) {
+    const needs = [jobs[name].needs].flat();
+    for (const x64 of ['host-sdk-darwin-x64', 'host-sdk-extras-darwin-x64', 'package-darwin-x64'])
+      assert.ok(!needs.includes(x64), `${name} must not wait for ${x64}`);
+    assert.doesNotMatch(String(jobs[name].if), /darwin-x64|darwin_x64/, name);
+  }
+  const extras = jobs['host-sdk-extras-darwin-x64'];
+  assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64']);
+  assert.match(extras.if, /needs\.host-sdk-darwin-x64\.result == 'success' \|\| \(needs\.plan\.outputs\.run_darwin_x64 != 'true' && needs\.host-sdk-darwin-x64\.result == 'skipped'\)/);
+  assert.match(extras.if, /needs\.plan\.outputs\.run_extras_darwin_x64 == 'true'/);
+  assert.equal(jobs.plan.outputs.run_extras_darwin_x64, '${{ steps.plan.outputs.run_extras_darwin_x64 }}');
+  // The Intel core and a resume=core stage 2 input are both host-sdk-core.tar: never share a directory.
+  const downloads = extras.steps.filter(s => s.uses?.startsWith('actions/download-artifact@'));
+  const core = downloads.find(s => s.with.name === 'host-sdk-core-darwin-x64');
+  const stage2 = downloads.find(s => s.with.name === '${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
+  assert.ok(core.with.path && stage2.with.path && core.with.path !== stage2.with.path);
+  assert.equal(core.with['run-id'], '${{ needs.plan.outputs.core_run_id || github.run_id }}');
+  assert.equal(stage2.with['run-id'], '${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
+  const unpack = extras.steps.find(s => s.id === 'base').run;
+  assert.ok(unpack.includes(`--archives ${core.with.path}/host-sdk-core.tar --dir ../host-sdk`));
+  assert.match(unpack, new RegExp(`archives=${stage2.with.path}/stage2\\.tar,${stage2.with.path}/host-sdk-core\\.tar`));
+  assert.match(unpack, /--dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"/);
+  assert.equal(extras.env.INCREMENTAL, "${{ needs.plan.outputs.incremental == 'true' }}");
+  // Overlay-only host-extras-v4 cache with sccache requests required only on a cold build.
+  const key = extras.steps.find(s => s.id === 'extras_cache_key').run;
+  assert.match(key, /key=host-extras-v4-\$PLATFORM-/);
+  const restore = extras.steps.find(s => s.id === 'extras_cache');
+  assert.equal(restore.with.path, 'host-sdk-extras-overlay.tar');
+  const report = extras.steps.find(s => s.with?.mode === 'report');
+  assert.equal(report.with['require-requests'], "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}");
+  for (const step of extras.steps.filter(s => /build-extras\.mjs/.test(s.run ?? '')))
+    assert.equal(step.if, "steps.extras_cache.outputs.cache-hit != 'true'", step.name);
+  const pkg = jobs['package-darwin-x64'];
+  assert.deepEqual(pkg.needs, ['plan', 'host-sdk-extras-darwin-x64']);
+  assert.match(pkg.if, /needs\.plan\.outputs\.run_extras_darwin_x64 != 'true' && needs\.host-sdk-extras-darwin-x64\.result == 'skipped'/);
 });

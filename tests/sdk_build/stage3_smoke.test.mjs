@@ -276,9 +276,9 @@ function stage3Gates(file, text) {
         assert.ok(rosetta >= 0 && rosetta < gateCommands.indexOf(DARWIN_X64_GATE),
           `${where}: darwin-x64 stage3 gate must run after the Rosetta probe`);
         assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever Intel stage3 is built`);
-        const pack = find((s) => /setup\.mjs pack --archive host-sdk\.tar\b/.test(runs(s)));
-        assert.ok(pack > gate, `${where}: darwin-x64 gate must precede archiving the host SDK`);
-        assert.ok(find((s) => /build-extras\.mjs --only tools\b/.test(runs(s))) > gate, `${where}: gate precedes the x64 tools build`);
+        const pack = find((s) => /setup\.mjs pack --archive host-sdk-core\.tar\b/.test(runs(s)));
+        assert.ok(pack > gate, `${where}: darwin-x64 gate must precede archiving the host SDK core`);
+        assert.equal(find((s) => /build-extras\.mjs\b/.test(runs(s))), -1, `${where}: darwin-x64 stdx/tools belong to host-sdk-extras-darwin-x64`);
         gates.push(`${job}:darwin-x64`);
         continue;
       }

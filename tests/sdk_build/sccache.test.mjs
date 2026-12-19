@@ -50,6 +50,7 @@ const workflowJobs = {
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
+    'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],

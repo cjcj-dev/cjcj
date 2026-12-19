@@ -132,7 +132,11 @@ export function computeReleasePlan(rawInputs = {}) {
   const coreHostNames = new Set(
     reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
   );
-  const runDarwinX64 = wantDarwinX64 && !reuse.host;
+  // darwin-x64 is split like the native hosts: host-sdk-darwin-x64 builds only the Intel core
+  // (stage 3 + Rosetta self-check) and host-sdk-extras-darwin-x64 adds stdx and tools. resume=core
+  // reuses a previous Intel core and only rebuilds the extras.
+  const runDarwinX64 = wantDarwinX64 && !reuse.core && !reuse.host;
+  const runExtrasDarwinX64 = wantDarwinX64 && !reuse.host;
   const prepareHostCores = new Set(
     publish || fast || resumed ? [] : CI_SDK_PLATFORMS.filter(
       (platform) => coreHostNames.has(platform) && rawInputs.prepareHostCores?.includes(platform),
@@ -143,7 +147,7 @@ export function computeReleasePlan(rawInputs = {}) {
   // Resolve input artifact + run ID for darwin-x64 and cross-std cleanly across all reuse modes.
   let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
   let darwinX64Stage2RunId = '';
-  if (runDarwinX64) {
+  if (runExtrasDarwinX64) {
     if (fast) {
       darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
       darwinX64Stage2RunId = seedRunId;
@@ -203,7 +207,7 @@ export function computeReleasePlan(rawInputs = {}) {
       }
     }
     if (
-      runDarwinX64 &&
+      runExtrasDarwinX64 &&
       darwinX64Stage2RunId === '' &&
       darwinX64Stage2Artifact === 'stage2-sdk-darwin-arm64'
     ) {
@@ -270,10 +274,11 @@ export function computeReleasePlan(rawInputs = {}) {
     if (host.platform === 'linux-x64') producedThisRun.add('cross-std-linux-x64');
     if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
   }
-  if (runDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
+  if (runDarwinX64) producedThisRun.add('host-sdk-core-darwin-x64');
+  if (runExtrasDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
   // Release seeds are fetched + checksum-verified by the plan job and re-uploaded in this run.
   const seedReleasePlatforms = releaseSeeded
-    ? [...new Set([...coreHosts.map((host) => host.seed_platform), ...(runDarwinX64 ? ['darwin-arm64'] : [])])].sort()
+    ? [...new Set([...coreHosts.map((host) => host.seed_platform), ...(runExtrasDarwinX64 ? ['darwin-arm64'] : [])])].sort()
     : [];
   for (const platform of seedReleasePlatforms) producedThisRun.add(`${SEED_SDK_ARTIFACT_PREFIX}${platform}`);
   for (const target of crossBuiltSet) producedThisRun.add(`cross-std-${target}`);
@@ -309,7 +314,7 @@ export function computeReleasePlan(rawInputs = {}) {
     ...coreHosts.map((host) => host.platform),
     ...(seeded ? coreHosts.map((host) => host.seed_platform) : []),
     ...extrasHosts.map((host) => host.platform),
-    ...(runDarwinX64 ? ['darwin-x64'] : []),
+    ...(runExtrasDarwinX64 ? ['darwin-x64'] : []),
   ]);
   for (const platform of preparePlatforms)
     requirePrepare(`native-base-${platform}`, 'prepare');
@@ -341,6 +346,10 @@ export function computeReleasePlan(rawInputs = {}) {
   }
   if (runDarwinX64) {
     requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
+  }
+  if (runExtrasDarwinX64) {
+    requireInput(reuse.core || '', 'host-sdk-core-darwin-x64', 'host-sdk-extras-darwin-x64');
+    requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-extras-darwin-x64');
   }
   for (const { host, targets } of crossBuilds) {
     const consumer = `cross-std(${targets.join(', ')})`;
@@ -402,6 +411,7 @@ export function computeReleasePlan(rawInputs = {}) {
     run_extras_non_darwin: extrasNonDarwinHosts.length > 0,
     run_extras_darwin: extrasDarwinHosts.length > 0,
     run_darwin_x64: runDarwinX64,
+    run_extras_darwin_x64: runExtrasDarwinX64,
     run_cross: crossBuilds.length > 0,
     run_cross_linux: crossLinuxBuilds.length > 0,
     run_cross_darwin: crossDarwinBuilds.length > 0,
@@ -639,7 +649,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
  * job-level, so a row cannot wait on a single upstream matrix row):
  *   non_darwin  linux/windows hosts: extras-non-darwin + linux cross-std
  *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std
- *   darwin_x64  darwin-x64 (no overlays): host-sdk-darwin-x64
+ *   darwin_x64  darwin-x64 (no overlays): host-sdk-extras-darwin-x64
  */
 export function packageFamilyOf(target) {
   if (target.host === 'darwin-x64') return 'darwin_x64';
@@ -687,6 +697,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_extras_non_darwin',
   'run_extras_darwin',
   'run_darwin_x64',
+  'run_extras_darwin_x64',
   'run_cross',
   'run_cross_linux',
   'run_cross_darwin',

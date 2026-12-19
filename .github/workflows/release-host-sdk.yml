@@ -293,11 +293,9 @@ jobs:
     - name: Save final std for caching
       if: needs.stdlib-cache-probe.outputs.key != '' && steps.std_cache.outputs.cache-hit != 'true'
       run: cp -a ../final-std "$RUNNER_TEMP/final-std-cache"
-    - name: Fetch Intel SDK extras sources and install ARM64 cjpm
+    - name: Install the ARM64 host SDK for the Intel stage 3 cross-build
       if: inputs.platform == 'darwin-x64'
-      run: |-
-        node build/setup.mjs sources --repos tools,stdx --out ../src --parallel
-        node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
+      run: node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
     - name: Compute stage 3 target cache inputs
       id: stage3_key
       env:
@@ -330,14 +328,13 @@ jobs:
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../stage2 ../final-std ../linux-host
-    - name: Cross-build stage 3 and stdx with the ARM64 compiler
+    - name: Cross-build stage 3 with the ARM64 compiler
       if: inputs.platform == 'darwin-x64'
       run: |
         inc=()
         [[ "${STAGE3_INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../final-std ../host-sdk.target
-        node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
     - name: Self-check the stage 3 compiler
       if: inputs.platform != 'darwin-x64'
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
@@ -353,41 +350,28 @@ jobs:
     - name: Smoke test stage 3 (fast mode)
       if: inputs.incremental && inputs.platform == inputs.seed_platform
       run: node build/ci.mjs smoke --sdk ../host-sdk --label stage3 --checks macro
-    - name: Archive host SDK core
-      if: inputs.platform != 'darwin-x64'
-      run: |-
-        mkdir -p ../host-sdk/.host
-        cp ../base/*.ref ../host-sdk/.host/
-        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
-    - uses: actions/upload-artifact@v7.0.2
-      if: inputs.platform != 'darwin-x64'
-      with:
-        overwrite: true
-        name: host-sdk-core-${{ inputs.platform }}
-        path: host-sdk-core.tar
-        if-no-files-found: error
-        compression-level: 0
     - name: Self-check the Intel stage 3 compiler under Rosetta
       if: inputs.platform == 'darwin-x64'
       run: |
         node build/setup.mjs darwin-x64-node --out "$RUNNER_TEMP/darwin-x64-node"
         node build/setup.mjs rosetta --platform darwin-x64
         "$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
-    - name: Cross-build Intel SDK tools on ARM64
-      if: inputs.platform == 'darwin-x64'
-      run: node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --cjpm-sdk ../host-sdk --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-x64-node/node"
-    - name: Archive the Intel host SDK
-      if: inputs.platform == 'darwin-x64'
-      run: |
+    - name: Archive host SDK core
+      run: |-
+        # Every platform (Intel included) publishes only host-sdk-core-<platform> here; darwin-x64
+        # stdx and tools are added by host-sdk-extras-darwin-x64 in release.yml.
         mkdir -p ../host-sdk/.host
-        cp ../base/llvm.ref ../base/runtime.ref ../host-sdk/.host/
-        node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk
+        if [[ "$PLATFORM" == darwin-x64 ]]; then
+          cp ../base/llvm.ref ../base/runtime.ref ../host-sdk/.host/
+        else
+          cp ../base/*.ref ../host-sdk/.host/
+        fi
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
     - uses: actions/upload-artifact@v7.0.2
-      if: inputs.platform == 'darwin-x64'
       with:
         overwrite: true
-        name: host-sdk-darwin-x64
-        path: host-sdk.tar
+        name: host-sdk-core-${{ inputs.platform }}
+        path: host-sdk-core.tar
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache

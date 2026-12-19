@@ -1545,6 +1545,9 @@ test('Intel-only seed builds consume the prior ARM64 host SDK without a current 
     assert.equal(resumed.run_core, false);
     assert.equal(resumed.darwin_x64_stage2_artifact, artifact);
     assert.equal(resumed.darwin_x64_stage2_run_id, '22');
+    // resume=core reuses the previous Intel core and rebuilds only the Intel extras.
+    assert.equal(resumed.run_extras_darwin_x64, true);
+    assert.equal(resumed.run_darwin_x64, resume.startsWith('stage2='));
   }
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
@@ -1553,7 +1556,10 @@ test('Intel-only seed builds consume the prior ARM64 host SDK without a current 
   const unpack = core.steps.find(step => step.run?.includes('unpack-sdk'));
   assert.equal(unpack.if, undefined);
   assert.ok(unpack.run.includes('metadata=(--match-base ../base)'));
-  const build = core.steps.find(step => step.run?.includes('--only stdx'));
+  assert.equal(core.steps.find(step => step.run?.includes('build-extras.mjs')), undefined);
+  const extras = jobs['host-sdk-extras-darwin-x64'];
+  assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64']);
+  const build = extras.steps.find(step => step.run?.includes('--only stdx'));
   assert.match(build.run, /--only stdx .*--host-sdk \.\.\/stage2/);
 });
 
@@ -1641,6 +1647,8 @@ test('Release guards every native base and SDK handoff', () => {
     'stage2-darwin': [verifiedBase],
     'host-sdk-extras-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-extras-darwin-x64': [verifiedBase, /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
+      /unpack-sdk --archives "\$archives" --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL" --match-base \.\.\/base/],
     'cross-std-linux': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
     'cross-std-darwin': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
   };
@@ -1669,7 +1677,7 @@ test('Release guards every native base and SDK handoff', () => {
       assert.doesNotMatch(run, /setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)(?:\.tar|\s|$)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['stdlib-shard', 'host-sdk-core'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['stdlib-shard', 'host-sdk-core', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
       }
     }
@@ -1681,8 +1689,11 @@ test('Release guards every native base and SDK handoff', () => {
   const darwin = host.jobs['host-sdk-core'];
   const [setup] = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner');
   assert.equal(setup.with.architecture, "${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
-  const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
-  assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
+  const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk-core\.tar/.test(s.run ?? ''));
+  assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\nif \[\[ "\$PLATFORM" == darwin-x64 \]\]; then\n  cp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nelse\n  cp \.\.\/base\/\*\.ref \.\.\/host-sdk\/\.host\/\nfi\nnode build\/setup\.mjs pack --archive host-sdk-core\.tar/);
+  assert.equal(pack.if, undefined);
+  const intelPack = release.jobs['host-sdk-extras-darwin-x64'].steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
+  assert.match(intelPack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
 });
 
 test('verifyNativeBaseRefs accepts matching refs and rejects either stale pin', t => {
