@@ -81,9 +81,16 @@ private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext): Int64 {
 // the package entry/reset phase reads their IR.
 internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
+    let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
     EmitTIOrTTForCustomDefs(cgMod)
     EmitGlobalVariableIR(cgMod, subCHIRPackage.chirGVs, subCHIRPackage.splitNum)
-    for (chirFunc in subCHIRPackage.chirFuncs) {
+    let functions = if (options.optimizationLevel == OptimizationLevel.O2 ||
+        options.optimizationLevel == OptimizationLevel.O3) {
+        CallerLocalityFunctionOrder(subCHIRPackage.chirFuncs, cgMod.GetCGContext().GetCGPkgContext().arenaDeclarations.pkg)
+    } else {
+        subCHIRPackage.chirFuncs
+    }
+    for (chirFunc in functions) {
         EmitFunctionIR(cgMod, chirFunc)
     }
     for (chirFunc in subCHIRPackage.chirImportedInlineFuncs) {
@@ -94,7 +101,6 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     for (chirFunc in subCHIRPackage.chirImportedCFuncs) {
         EmitImportedCFuncIR(cgMod, chirFunc)
     }
-    let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
     if (options.target.os == OSType.JS && (let Some(surface) <- options.wasmJsInterop)) {
         EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
             { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) })
