@@ -297,7 +297,10 @@ async function buildExtras(options, darwinToolsSdk) {
       let stdxTargetArgs = [];
       if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
       else if (platform.os === 'darwin') stdxTargetArgs = ['--target-toolchain', '/usr/bin'];
-      const localModeApi = 'on';
+      // Upstream cangjie-stdx has incomplete @When[local_mode_api == "on"] overrides
+      // (json_value.cj:279 calculateCapacity(this @local?)); keep stdx on local_mode_api=off
+      // while enabling --enable-local-mode so the parser accepts the conditional blocks.
+      const localModeApi = 'off';
       const args = [
         '-I',
         'build.py',
