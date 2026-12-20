@@ -41,12 +41,12 @@ test('source pins use full commit SHAs and select the expected tools revision',(
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
-  assert.equal(pins.repos.tools.sha,'1a8fa5afb34db25f277ae2b8af0f6f93c5515990');
+  assert.equal(pins.repos.tools.sha,'a6e94b20a6cfe84e3b95ba8691c72bd83ca8c282');
 });
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'3b7328c5ef69d1857609c4e238193eae34c966c4');
+  assert.equal(pins.repos.runtime.sha,'a87dc412851c4b5a84c8a39880b2369237ef0bf7');
 });
 
 test('source pins select Darwin cross stdx',()=>{
