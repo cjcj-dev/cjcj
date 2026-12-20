@@ -458,7 +458,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
     let valueTy = valueCGType.GetOriginal().StripAllRefs()
     let pointerBackedEnumValue = valueCGType.IsOptionLikeNonRef() || valueCGType.IsOptionLikeStructNiche()
     if (!(valueCGType.IsStructPtrType() || valueTy.IsString() ||
-        (valueCGType.IsReference() && valueTy.IsEnum()) ||
+        (valueCGType.IsReference() && valueTy.IsEnum() && !IsAddressSpacePointer(raw, 1u32)) ||
         (!valueCGType.IsReference() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsEnum() ||
             valueTy.IsVArray())) ||
         pointerBackedEnumValue)) {
