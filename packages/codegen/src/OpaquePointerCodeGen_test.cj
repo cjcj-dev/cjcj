@@ -262,6 +262,42 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func managedAggregateArrayCopyCarriesElementLayout(): Unit {
+        let b = CGFixture("managed_aggregate_array_copy")
+        let pkg = b.pkg
+        let object = b.CreateClassDef("std.core", "Object")
+        let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
+        object.SetType(objectTy)
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let element = b.GetTupleTy(ArrayList<ArenaTypeRef>([b.GetRefTy(objectTy), b.GetRefTy(objectTy)]))
+        let array = b.GetRawArrayTy(element)
+        let module = Module(pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = ArenaCGType.GetRefType(ctx)
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("managed_aggregate_copy",
+                ArenaCGType.GetCodeGenFunctionType(ctx, voidTy,
+                    ArrayList<LLVMTypeRef>([ref, ref, word])))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let src = unsafe { LLVMGetParam(fn, 0u32) }
+            let dst = unsafe { LLVMGetParam(fn, 1u32) }
+            ir.CallArrayIntrinsicCopyTo(array, src, dst, ir.GetInt64(0), ir.GetInt64(0), ir.GetInt64(1))
+            ir.CreateRetVoid()
+            let body = module.GetLLVMModule().getOrThrow().PrintToString()
+                .split("@managed_aggregate_copy(")[1].split("\n}")[0]
+            let copies = body.split("\n").filter({ line => line.contains("@llvm.cj.array.copy.struct") }).toArray()
+            @Assert(copies.size, 1)
+            @Expect(copies[0].contains("!AggType "))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func referenceArrayCastAndStaticStoreUseAggregateBarriers(): Unit {
         let b = CGFixture("reference_aggregate_copy")
         let pkg = b.pkg
