@@ -253,8 +253,7 @@ class ArenaCGCFunctionType {
                 builder.CreateStore(arg.GetValue(), builder.CreateStructGEP(pair, tmp, 0))
                 arg.Increment()
                 builder.CreateStore(arg.GetValue(), builder.CreateStructGEP(pair, tmp, 1))
-                CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder,
-                    copyType: pair)
+                CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder)
                 return place
             case _ => return arg.GetValue()
         }
@@ -279,15 +278,13 @@ class ArenaCGCFunctionType {
                         let arg = args[idx]
                         let ty = arg.GetCGType().getOrThrow()
                         let copy = builder.CreateEntryAlloca(ty.GetPointeeCGType().getOrThrow(), name: "arg.copy")
-                        CopyStorage(copy, arg.GetRawValue(), size, builder,
-                            copyType: ty.GetPointeeCGType().getOrThrow().GetLLVMType())
+                        CopyStorage(copy, arg.GetRawValue(), size, builder)
                         args[idx] = module.CreateGhostCFuncArgValue(copy, ty)
                     }
                 case ProcessKind.EXPAND(info, size) =>
                     let pair = LiteralStruct(ctx, [info[0], info[1]])
                     let tmp = builder.CreateEntryAlloca(pair, name: "arg.copy")
-                    CopyStorage(tmp, args[idx].GetRawValue(), min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder,
-                        copyType: pair)
+                    CopyStorage(tmp, args[idx].GetRawValue(), min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder)
                     let low = builder.CreateLoad(info[0], builder.CreateStructGEP(pair, tmp, 0))
                     let high = builder.CreateLoad(info[1], builder.CreateStructGEP(pair, tmp, 1))
                     args[idx] = module.CreateGhostCFuncArgValue(low, GetCGType(module, info[0]))
@@ -319,29 +316,16 @@ class ArenaCGCFunctionType {
         return builder.CreateBitCast(address, unsafe { LLVMPointerType(raw, space) })
     }
 
-    private func CopyStorage(dest: LLVMValueRef, src: LLVMValueRef, size: Int64, builder: IRBuilder2,
-        copyType!: LLVMTypeRef = LLVMNullType()): Unit {
-        let kind = if (copyType.isNull()) { 0i32 } else { unsafe { LLVMGetTypeKind(copyType) } }
-        if (!copyType.isNull() && (kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) &&
-            builder.GetCGModule().GetTypeSize(copyType) == UInt64(size)) {
-            if (builder.IsTypeContainsRef(copyType)) {
-                builder.CopyNativeAggregate(copyType, src, dest)
-            } else {
-                builder.CopyNoRefOrMemCpy(copyType, dest, src, builder.GetInt64(size))
-            }
-            return
-        }
-        CJC_ASSERT(size >= 0 && size <= Int64(UInt32.Max))
-        let byteType = unsafe { LLVMInt8TypeInContext(builder.GetLLVMContext().raw) }
-        let byteStorage = unsafe { LLVMArrayType(byteType, UInt32(size)) }
-        builder.CopyNoRefOrMemCpy(byteStorage, dest, src, builder.GetInt64(size))
+    private func CopyStorage(dest: LLVMValueRef, src: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {
+        builder.CreateMemCpy(dest, builder.GetAddressAlignment(dest), src, builder.GetAddressAlignment(src),
+            builder.GetInt64(size))
     }
 
     private func StoreCoercion(value: LLVMValueRef, place: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {
         let raw = unsafe { LLVMTypeOf(value) }
         let tmp = builder.CreateEntryAlloca(raw, name: "cffi")
         builder.CreateStore(value, tmp)
-        CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(raw))), builder, copyType: raw)
+        CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(raw))), builder)
     }
 
     private func LoadCoercion(raw: LLVMTypeRef, source: LLVMValueRef, size: Int64, builder: IRBuilder2): LLVMValueRef {
@@ -350,9 +334,7 @@ class ArenaCGCFunctionType {
         if (size < Int64(layouts.data.GetTypeAllocSize(raw))) {
             let tmp = builder.CreateEntryAlloca(raw, name: "cffi.coerce")
             builder.CreateStore(unsafe { LLVMConstNull(raw) }, tmp)
-            let byteType = unsafe { LLVMInt8TypeInContext(builder.GetLLVMContext().raw) }
-            let byteStorage = unsafe { LLVMArrayType(byteType, UInt32(size)) }
-            builder.CopyNoRefOrMemCpy(byteStorage, tmp, source, builder.GetInt64(size))
+            CopyStorage(tmp, source, size, builder)
             return builder.CreateLoad(raw, tmp, EMPTY_CSTRING)
         }
         return builder.CreateLoad(raw, ScalarAddress(source, raw, builder), EMPTY_CSTRING)
