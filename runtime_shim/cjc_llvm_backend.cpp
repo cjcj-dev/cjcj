@@ -202,6 +202,14 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     StandardInstrumentations si(m.getContext(), false, false);
     si.registerCallbacks(pic, &mam);
     PipelineTuningOptions pto;
+    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM 21's native
+    // optimizer defaults instead of relying on process-global command-line
+    // state.
+    pto.LoopVectorization = true;
+    pto.SLPVectorization = true;
+    pto.LoopInterleaving = true;
+    pto.LoopUnrolling = true;
+    pto.MergeFunctions = false;
     PassBuilder pb(tm, pto, std::nullopt, &pic);
     cjcj::registerCangjiePasses(pb);
     if (CJPipeline) {

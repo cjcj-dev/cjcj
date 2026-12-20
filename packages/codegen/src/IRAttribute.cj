@@ -266,6 +266,28 @@ public func AddParamAttr(callBase: LLVMValueRef, paramIdx: UInt32, attrName: Str
     AddAttributeAtIndex(callBase, paramIdx + 1u32, attrName)
 }
 
+// LLVM 21 represents non-capturing pointer arguments with the structured
+// captures attribute. Keep this in one helper so call sites cannot silently
+// fall back to the legacy nocapture spelling.
+public func AddCapturesNoneAttribute(callBase: LLVMValueRef, paramIdx: UInt32): Unit {
+    if (callBase.isNull()) { return }
+    let idx = paramIdx + 1u32
+    let kind = GetAttributeKind("captures")
+    let context = GetLLVMValueContext(callBase)
+    if (kind == 0u32 || context.isNull()) { return }
+    if (IsLLVMFunction(callBase) && HasAttributeAtIndex(callBase, idx, "captures")) {
+        RemoveAttributeAtIndex(callBase, idx, "nocapture")
+        return
+    }
+    let attr = unsafe { LLVMCreateEnumAttribute(context, kind, 0u64) }
+    if (IsLLVMFunction(callBase)) {
+        unsafe { LLVMAddAttributeAtIndex(callBase, idx, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(callBase, idx, attr) }
+    }
+    RemoveAttributeAtIndex(callBase, idx, "nocapture")
+}
+
 public func AddRetAttr(callBase: LLVMValueRef, attrName: String): Unit {
     AddAttributeAtIndex(callBase, 0u32, attrName)
 }
@@ -306,6 +328,10 @@ public func RemoveFnAttr(fn: LLVMValueRef, attrName: String): Unit {
 
 public func AddSRetAttribute(value: LLVMValueRef, sretType: LLVMTypeRef): Unit {
     AddTypeAttributeAtIndex(value, 1u32, "sret", sretType)
+    // Native aggregate return slots are initialized by the callee and are
+    // invalid to inspect after an exceptional exit.
+    AddParamAttr(value, 0u32, "writable")
+    AddParamAttr(value, 0u32, "dead_on_unwind")
 }
 
 // Inlining can expose constant fields in a caller's result slot to scalar replacement.

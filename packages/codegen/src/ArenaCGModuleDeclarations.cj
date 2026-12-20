@@ -247,7 +247,7 @@ public class ArenaCGFunctionSignature {
                 (sigParam.kind == TypeKind.TYPE_STRUCT && IsString(layouts.declarations.interner, sigParam.id) &&
                     unsafe { LLVMGetTypeKind(args[paramIdx]) } == 12)) {
                 AddParamAttr(fn, UInt32(paramIdx), "readonly")
-                AddParamAttr(fn, UInt32(paramIdx), "nocapture")
+                AddCapturesNoneAttribute(fn, UInt32(paramIdx))
             }
         }
         SetAggregateParamAttributes(fn)
@@ -277,7 +277,7 @@ public class ArenaCGFunctionSignature {
             let raw = args[index]
             if (unsafe { LLVMGetTypeKind(raw) == 12 && LLVMGetPointerAddressSpace(raw) == 1u32 }) {
                 // CJRewriteStatepoint keeps nocapture on managed pointers.
-                AddParamAttr(fn, UInt32(index), "nocapture")
+                AddCapturesNoneAttribute(fn, UInt32(index))
             }
         }
     }

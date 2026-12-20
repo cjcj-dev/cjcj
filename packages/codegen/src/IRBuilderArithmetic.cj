@@ -213,6 +213,16 @@ extend IRBuilder2 {
     }
 
     public func CreateBitCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "bitcast"): LLVMValueRef {
+        // Opaque pointers carry only their address space. A same-address-space
+        // pointer cast is therefore an identity and should not materialize a
+        // redundant bitcast instruction in the IR.
+        let sourceType = unsafe { LLVMTypeOf(value) }
+        if (name.isEmpty() && !sourceType.isNull() && !destType.isNull() &&
+            unsafe { LLVMGetTypeKind(sourceType) } == BUILDER_LLVM_POINTER_TYPE_KIND &&
+            unsafe { LLVMGetTypeKind(destType) } == BUILDER_LLVM_POINTER_TYPE_KIND &&
+            unsafe { LLVMGetPointerAddressSpace(sourceType) } == unsafe { LLVMGetPointerAddressSpace(destType) }) {
+            return value
+        }
         var result = LLVMNullValue()
         if (name.isEmpty() || (!nameAddressTemporaries && name == "bitcast")) {
             result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, EMPTY_CSTRING) }
