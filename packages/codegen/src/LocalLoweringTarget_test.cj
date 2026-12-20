@@ -91,10 +91,10 @@ public class LocalLoweringTargetTest {
     }
 
     @TestCase
-    public func LocalArrayRejectedOnAarch64Linux(): Unit {
+    public func LocalArrayPassesOnAarch64Linux(): Unit {
         let (rejected, reports) = Emit(Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU), true, false)
-        @Expect(rejected, true)
-        @Expect(reports.size, 1)
+        @Expect(rejected, false)
+        @Expect(reports.size, 0)
     }
 
     @TestCase
@@ -136,8 +136,7 @@ public class LocalLoweringTargetTest {
     @TestCase
     public func LocalAggregateWritesDiagnoseUnsupportedTargets(): Unit {
         let wasm = Target(ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE)
-        let arm = Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU)
-        for (target in [wasm, arm]) {
+        for (target in [wasm]) {
             for (kind in [ModalWriteKind.MAYBE_LOCAL, ModalWriteKind.DEMODE]) {
                 let (rejected, reports) = Emit(target, false, false, aggregate: Some(kind))
                 @Expect(rejected, true)

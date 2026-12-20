@@ -87,7 +87,7 @@ public class LocalLoweringDiagnosticsTest {
 
     @TestCase
     public func MissingReportStillPrintsTheRejection(): Unit {
-        let fallback = "local mode lowering is only supported on Linux x86_64 GNU targets: codegen requested 'x'"
+        let fallback = "local mode lowering is not supported on WebAssembly targets: codegen requested 'x'"
         let (errors, printed, out) = Run({ _ => ArrayList<LocalLoweringReport>() }, fallback)
         @Expect(errors, 1)
         @Expect(printed, 1)

@@ -2005,7 +2005,7 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
     const b=calls[1];assert.equal(b.lsp,out+'/tools/lib');assert.equal(b.path.split(':')[0],b.host+'/bin');assert.equal(b.heap,'4096MB');
     assert.deepEqual(b.args.slice(2),['build','-t','release','--target','darwin-x86_64','--target-toolchain','/usr/bin',
       '--target-sysroot','/fixture/MacOSX.sdk','--include='+native+'/include','--target-lib=/opt/homebrew/opt/openssl@3/lib',
-      '--build-args=--experimental','--build-args=--enable-local-mode','--build-args=--cfg','--build-args=local_mode_api=off','--jobs','3']);
+      '--build-args=--experimental','--build-args=--enable-local-mode','--build-args=--cfg','--build-args=local_mode_api=on','--jobs','3']);
     assert.deepEqual(calls[2].args.slice(2),['install','--prefix',out+'/stdx']);
     assert.deepEqual(calls.slice(3).map(c=>[c.cmd,...c.args]),dylibs.map(name=>['lipo','-archs',libs+name]));
     assert.ok(!fs.existsSync(parent+'/modules/'+macTuple));
@@ -2443,7 +2443,7 @@ rm(){ :; }
     assert.deepEqual(reuse.slice(-4),['--package-shards','/runner-temp/stdlib-shards','--out','../final-std']);
     assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
     assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
-    assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');
+    assert.equal(serial.includes('--local-mode-api'),true);
     assert.equal(serial[serial.indexOf('--stage')+1],'final-stdlib');
     if(['windows-x64','darwin-x64'].includes(platform)){
       assert.equal(serial[serial.indexOf('--platform')+1],platform);

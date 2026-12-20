@@ -297,8 +297,7 @@ async function buildExtras(options, darwinToolsSdk) {
       let stdxTargetArgs = [];
       if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
       else if (platform.os === 'darwin') stdxTargetArgs = ['--target-toolchain', '/usr/bin'];
-      const localModeApi =
-        !cross && platform.os === 'linux' && platform.arch === 'x64' ? 'on' : 'off';
+      const localModeApi = 'on';
       const args = [
         '-I',
         'build.py',

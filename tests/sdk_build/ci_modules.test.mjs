@@ -1220,7 +1220,7 @@ test('Prepare fans the final stdlib out with the Release package-shard mechanism
     assert.ok(names.includes('prepare-stage2-${{ env.PLATFORM }}'));
     const compile = shard.steps.find(s => /--package-shard "\$SHARD"/.test(s.run ?? ''));
     assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 --include \.\.\/base\/native\/include "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out "\$RUNNER_TEMP\/stdlib-shard"$/m);
-    assert.match(compile.run, /\[\[ "\$PLATFORM" != linux-x64 \]\] \|\| extra\+=\(--local-mode-api\)/);
+    assert.match(compile.run, /extra\+=\(--local-mode-api\)/);
     assert.match(shard.steps.find(s => s.name === 'Fetch stdlib sources').run, /--repos runtime,pcre2 --override "runtime=\$\(cat \.\.\/base\/runtime\.ref\)"/);
     const upload = shard.steps.find(s => s.uses?.startsWith('actions/upload-artifact'));
     assert.equal(upload.with.name, 'final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}');

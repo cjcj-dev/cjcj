@@ -315,7 +315,7 @@ public func IsLocalLoweringSymbol(name: String): Bool {
     return false
 }
 
-public const LOCAL_LOWERING_TARGET_MESSAGE: String = "local mode lowering is only supported on Linux x86_64 GNU targets"
+public const LOCAL_LOWERING_TARGET_MESSAGE: String = "local mode lowering is not supported on WebAssembly targets"
 
 // Thrown from the emission point so no unsupported symbol ever reaches LLVMLookupIntrinsicID.
 public class LocalLoweringUnsupportedException <: Exception {

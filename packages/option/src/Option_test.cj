@@ -1102,20 +1102,29 @@ class OptionTableTest {
     }
 
     @TestCase
-    func LocalModeApiOnRejectedOffHost(): Unit {
-        let targets = ["wasm32-wasi", "aarch64-linux-android", "x86_64-w64-mingw32", "aarch64-unknown-linux-ohos"]
+    func LocalModeApiOnSupportsAllNativeTargets(): Unit {
+        let targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
+            "x86_64-apple-darwin", "x86_64-w64-mingw32"]
+        for (target in targets) {
+            let opts = GlobalOptions()
+            let succ = runLocalModeApi("LocalModeApiOn " + target, target, "on", opts)
+            println("EXECUTED LocalModeApiOn target=" + target + " rc=" + if (succ) { "true" } else { "false" })
+            @Expect(succ, true)
+            @Expect(opts.enableLocalMode, true)
+            @Expect(opts.SupportsLocalModeLowering(), true)
+        }
+    }
+
+    @TestCase
+    func LocalModeApiOnRejectedOnWasm(): Unit {
+        let targets = ["wasm32-wasi", "wasm32-js"]
         for (target in targets) {
             let opts = GlobalOptions()
             let succ = runLocalModeApi("LocalModeApiOn " + target, target, "on", opts)
             println("EXECUTED LocalModeApiOn target=" + target + " rc=" + if (succ) { "true" } else { "false" })
             @Expect(succ, false)
+            @Expect(opts.SupportsLocalModeLowering(), false)
         }
-        let host = GlobalOptions()
-        let hostOk = runLocalModeApi("LocalModeApiOnHost", "x86_64-unknown-linux-gnu", "on", host)
-        println("EXECUTED LocalModeApiOnHost rc=" + if (hostOk) { "true" } else { "false" })
-        @Expect(hostOk, true)
-        @Expect(host.enableLocalMode, true)
-        @Expect(host.SupportsLocalModeLowering(), true)
     }
 
     @TestCase
