@@ -4114,8 +4114,13 @@ static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
       if (!F->isDeclaration()) {
         FAM.invalidate(*F, PreservedAnalyses::none());
         auto &TTI = FAM.getResult<TargetIRAnalysis>(*F);
-        for (BasicBlock &BB : *F)
-          Simplified |= simplifyCFG(&BB, TTI, nullptr, Options);
+        // simplifyCFG may erase or merge the block it is given. Advance the
+        // list iterator before invoking it so LLVM 21 cannot dereference an
+        // invalidated range-for iterator after a CFG rewrite.
+        for (auto BI = F->begin(); BI != F->end();) {
+          BasicBlock *BB = &*BI++;
+          Simplified |= simplifyCFG(BB, TTI, nullptr, Options);
+        }
       }
     }
   }

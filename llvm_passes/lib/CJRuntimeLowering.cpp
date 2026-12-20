@@ -741,7 +741,11 @@ public:
         Check->getTerminator()->eraseFromParent();
 
         CI->removeFromParent();
-        CI->insertBefore(Slow->getTerminator());
+        // Slow and Fast are new blocks without terminators yet.  In LLVM 21
+        // getTerminator() therefore returns null, so insertBefore(null)
+        // dereferences a null insertion point.  Insert at the end of each
+        // block and add the branch terminators below.
+        CI->insertInto(Slow, Slow->end());
         CI->setCalledFunction(Runtime);
         CI->setArgOperand(2, PoisonValue::get(Type::getInt64Ty(C)));
         CI->addRetAttr(Attribute::NoAlias);
@@ -757,7 +761,7 @@ public:
         // Runtime lowering precedes SimplifyCFG. Keep this call distinct from
         // the slow call so merging cannot discard its fast-path metadata.
         FastCall->addFnAttr(Attribute::NoMerge);
-        FastCall->insertBefore(Fast->getTerminator());
+        FastCall->insertInto(Fast, Fast->end());
 
         if (auto *Invoke = dyn_cast<InvokeInst>(CI)) {
           BasicBlock *Normal = Invoke->getNormalDest();
