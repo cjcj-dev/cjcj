@@ -518,7 +518,7 @@ public class DIBuilder {
 
     private func insertDeclare(storage: LLVMValueRef, varInfo: LLVMMetadataRef, expr: LLVMMetadataRef,
         debugLoc: LLVMMetadataRef, block: LLVMBasicBlockRef): LLVMValueRef {
-        return unsafe { LLVMDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
+        return unsafe { LLVMSelfhostDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
     }
 
     public func CreateDILoc(chirNode: ArenaExpr, removable!: Bool = false): LLVMMetadataRef {

@@ -59,7 +59,7 @@ private func BackendResult(status: Int32, error: CString): (Bool, String) {
     }
 }
 
-// argv contains the program name and process-wide LLVM options (such as --cangjie-pipeline).
+// argv contains the program name and process-wide LLVM options.
 // Set per-module options on InProcessBackendConfig before dispatching workers.
 public func InitInProcessLLVMBackend(argv: Array<String>): (Bool, String) {
     if (argv.isEmpty()) { return (false, "expected LLVM argv including the program name") }

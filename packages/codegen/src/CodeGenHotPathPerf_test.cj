@@ -249,7 +249,6 @@ public class CodeGenHotPathPerfTest {
     public func containedTypeAccessPreservesTheDefensiveCopy(): Unit {
         let chir = CGFixture("codegen_hot_path")
         let raw = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(raw, 0) }
         let module = NewModule(chir, llvmContext: LLVMContextHandle(raw))
         try {
             let tuple = chir.GetTupleTy(ArrayList<ArenaTypeRef>([chir.GetInt64Ty(), chir.GetBoolTy()]))
@@ -323,18 +322,12 @@ public class CodeGenHotPathPerfTest {
             @Assert(module.Verify())
             let text = module.GetLLVMModule().getOrThrow().PrintToString()
             @Expect(text.split("call void @llvm.cj.memset").size - 1, 2)
-            let opaque = unsafe { LLVMPointerTypeIsOpaque(LLVMTypeOf(plain)) } != 0
-            let memsetSignature = if (opaque) { "@llvm.cj.memset.p0(ptr" } else { "@llvm.cj.memset.p0i8(i8*" }
+            let memsetSignature = "@llvm.cj.memset.p0(ptr"
             @Expect(text.contains(memsetSignature + " align 1 "))
             @Expect(text.contains(memsetSignature + " align 8 "))
             @Expect(text.contains("store %RootSlot zeroinitializer"))
             @Expect(text.contains("store volatile %RootSlot zeroinitializer"))
             var dest = plain
-            if (!opaque) {
-                dest = unsafe { LLVMGetNextInstruction(plain) }
-                @Assert(!unsafe { LLVMIsABitCastInst(dest) }.isNull())
-                @Expect(unsafe { LLVMGetOperand(dest, 0u32) }.toUIntNative(), plain.toUIntNative())
-            }
             let clear = unsafe { LLVMGetNextInstruction(dest) }
             @Assert(!clear.isNull() && !unsafe { LLVMIsACallInst(clear) }.isNull())
             @Expect(unsafe { LLVMSelfhostCallBaseGetArgOperand(clear, 0u32) }.toUIntNative(), dest.toUIntNative())

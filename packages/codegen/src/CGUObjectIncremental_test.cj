@@ -35,7 +35,7 @@ private class CGUIncrementalStreamOptions <: GlobalOptions & FinalizedModuleStre
     }
 
     public func PrepareFinalizedBitcode(_: Int64): Unit {
-        let (ok, message) = InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"])
+        let (ok, message) = InitInProcessLLVMBackend(["backend"])
         if (!ok) {
             throw IllegalStateException("failed to initialize in-process LLVM backend: " + message)
         }
@@ -191,7 +191,6 @@ private func RunIncrementalCGUBuild(
         for (sub in subPackages) {
             sub.mainModule = false
             let ctx = LLVMContextHandle.Create()
-            unsafe { LLVMContextSetOpaquePointers(ctx.raw, 0) }
             cgPkgCtx.AddCGModule(CGModule(sub, cgPkgCtx, llvmContext: ctx))
         }
         GenSubCHIRPackages(cgPkgCtx)
@@ -429,7 +428,6 @@ public class CGUObjectIncrementalTest {
     @TestCase
     public func backendTargetCPUFlagsAndObfuscationInvalidateExternalCGUHash(): Unit {
         let ctx = LLVMContextHandle(unsafe { LLVMContextCreate() })
-        unsafe { LLVMContextSetOpaquePointers(ctx.raw, 0) }
         let mod = LLVMModuleHandle.Create("cgu_hash_opts", ctx)
         try {
             let baseOpts = { =>
@@ -490,7 +488,6 @@ public class CGUObjectIncrementalTest {
         Directory.create(cacheDir)
         let profPath = root + "/default.profdata"
         let ctx = LLVMContextHandle(unsafe { LLVMContextCreate() })
-        unsafe { LLVMContextSetOpaquePointers(ctx.raw, 0) }
         let mod = LLVMModuleHandle.Create("cgu_hash_pgo", ctx)
         try {
             let makeOpts = { path: String =>

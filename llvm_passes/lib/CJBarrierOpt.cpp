@@ -49,6 +49,18 @@
 
 using namespace llvm;
 
+namespace llvm {
+Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
+  if (!CI || CI->arg_size() < 2)
+    return nullptr;
+  Value *ValueArg = CI->getArgOperand(0);
+  Value *PtrArg = CI->getArgOperand(1);
+  if (ValueArg->getType()->isPointerTy() && PtrArg->getType()->isPointerTy())
+    return Builder.CreateStore(ValueArg, PtrArg);
+  return nullptr;
+}
+} // namespace llvm
+
 static cl::opt<bool> EnableStaticRefCSE(
     "cj-static-ref-cse",
     cl::desc("Forward dominating and merged gcread.static.ref values"),

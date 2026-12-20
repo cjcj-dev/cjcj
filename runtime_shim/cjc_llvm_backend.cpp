@@ -22,13 +22,14 @@
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
-#include "llvm/MC/SubtargetFeature.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
-#include "llvm/Support/Host.h"
+#include "llvm/TargetParser/Host.h"
+#include "cjcj/llvm/CJPasses.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/Target/TargetMachine.h"
@@ -58,77 +59,11 @@ void initializeTargetInfos()
 void initializeBackendPasses()
 {
     initializeTargetInfos();
-    // LLVM 15's InitializeAllTargets also calls InitializeAllTargetInfos.
     InitializeAllTargets();
     InitializeAllTargetMCs();
     InitializeAllAsmPrinters();
     InitializeAllAsmParsers();
     static codegen::RegisterCodeGenFlags flags;
-    auto &registry = *PassRegistry::getPassRegistry();
-    initializeCore(registry);
-    initializeScalarOpts(registry);
-    initializeObjCARCOpts(registry);
-    initializeVectorization(registry);
-    initializeIPO(registry);
-    initializeAnalysis(registry); // LLVMInitializeIPA also delegates here in LLVM 15.
-    initializeTransformUtils(registry);
-    initializeInstCombine(registry);
-    initializeAggressiveInstCombine(registry);
-    initializeInstrumentation(registry);
-    initializeTarget(registry);
-    initializeExpandMemCmpPassPass(registry);
-    initializeScalarizeMaskedMemIntrinLegacyPassPass(registry);
-    initializeSelectOptimizePass(registry);
-    initializeCodeGenPreparePass(registry);
-    initializeAtomicExpandPass(registry);
-    initializeRewriteSymbolsLegacyPassPass(registry);
-    initializeWinEHPreparePass(registry);
-    initializeDwarfEHPrepareLegacyPassPass(registry);
-    initializeSafeStackLegacyPassPass(registry);
-    initializeSjLjEHPreparePass(registry);
-    initializePreISelIntrinsicLoweringLegacyPassPass(registry);
-    initializeGlobalMergePass(registry);
-    initializeIndirectBrExpandPassPass(registry);
-    initializeInterleavedLoadCombinePass(registry);
-    initializeInterleavedAccessPass(registry);
-    initializeUnreachableBlockElimLegacyPassPass(registry);
-    initializeExpandReductionsPass(registry);
-    initializeExpandVectorPredicationPass(registry);
-    initializeWasmEHPreparePass(registry);
-    initializeWriteBitcodePassPass(registry);
-    initializeHardwareLoopsPass(registry);
-    initializeTypePromotionPass(registry);
-    initializeReplaceWithVeclibLegacyPass(registry);
-    initializeJMCInstrumenterPass(registry);
-    initializeCodeGen(registry);
-    initializeGlobalISel(registry);
-    initializeCJBarrierLoweringPass(registry);
-    initializeCJMemsetLoweringLegacyPassPass(registry);
-    initializeThreadSanitizerPassPass(registry);
-    initializeRegAllocScoringPass(registry);
-    initializeBreakFalseDepsPass(registry);
-    initializeLoopStrengthReducePass(registry);
-    initializeLowerIntrinsicsPass(registry);
-    initializeConstantHoistingLegacyPassPass(registry);
-    initializeTLSVariableHoistLegacyPassPass(registry);
-    initializeScavengerTestPass(registry);
-}
-
-// LLVM 15 omits AArch64CondBrTuning from target registration and keeps its
-// initializer private. Construct the optimized pipeline once to register it.
-void initializeAArch64Passes()
-{
-    constexpr auto triple = "aarch64-unknown-linux-gnu";
-    std::string error;
-    const Target *target = TargetRegistry::lookupTarget(triple, error);
-    if (!target)
-        return;
-    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "generic", "", TargetOptions(), Reloc::PIC_));
-    if (tm) {
-        raw_null_ostream sink;
-        legacy::PassManager pm;
-        tm->addPassesToEmitFile(pm, sink, nullptr, CGFT_Null);
-    }
 }
 
 int backendError(char **outError, const Twine &message)
@@ -242,16 +177,17 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     CGSCCAnalysisManager cgam;
     ModuleAnalysisManager mam;
     PassInstrumentationCallbacks pic;
-    StandardInstrumentations si(false, false);
-    si.registerCallbacks(pic, &fam);
+    StandardInstrumentations si(m.getContext(), false, false);
+    si.registerCallbacks(pic, &mam);
     PipelineTuningOptions pto;
-    PassBuilder pb(tm, pto, None, &pic);
+    PassBuilder pb(tm, pto, std::nullopt, &pic);
+    cjcj::registerCangjiePasses(pb);
     if (CJPipeline) {
         pb.registerPipelineStartEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
             if (Level.getSpeedupLevel() >= 2)
                 MPM.addPass(PromoteCJFieldDerefPass());
         });
-        pb.registerOptimizerLastEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
+        pb.registerOptimizerLastEPCallback([](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
             if (Level.getSpeedupLevel() >= 2)
                 MPM.addPass(StripCJGCLoadMetadataPass());
         });
@@ -365,7 +301,6 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
             initError = "incompatible Cangjie GC options";
             return;
         }
-        initializeAArch64Passes();
         succeeded = true;
     });
     if (backendState.load() == failed)
@@ -398,8 +333,9 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         return backendError(outError, "initialize the LLVM backend before compiling");
     Module &m = *unwrap(module);
     if (cfg->triple && *cfg->triple)
-        m.setTargetTriple(Triple::normalize(cfg->triple));
-    Triple tt(m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple());
+        m.setTargetTriple(Triple(Triple::normalize(cfg->triple)));
+    std::string targetTriple = m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple().str();
+    Triple tt(targetTriple);
 
     LLVMContext &ctx = m.getContext();
     ctx.enableDebugTypeODRUniquing();
@@ -419,10 +355,9 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     SubtargetFeatures features;
     if (cpu == "native") {
         cpu = sys::getHostCPUName();
-        StringMap<bool> host;
-        if (sys::getHostCPUFeatures(host))
-            for (const auto &f : host)
-                features.AddFeature(f.first(), f.second);
+        auto host = sys::getHostCPUFeatures();
+        for (const auto &f : host)
+            features.AddFeature(f.first(), f.second);
     }
     SmallVector<StringRef, 8> requested;
     StringRef(cfg->features).split(requested, ',', -1, false);
@@ -430,7 +365,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         features.AddFeature(f);
     std::string featureString = features.getString();
     {
-        // External opt -passes= keeps the module DataLayout and CodeGenOpt::None
+        // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
         // (llvm/tools/opt/opt.cpp:384, 705-720). Native targets pass -mcpu/-mattr
         // only to llc, whereas Wasm passes its -mattr list to both opt and llc
         // (packages/driver/src/ToolOptions.cj:34-42).
@@ -439,8 +374,8 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
             optCPU = codegen::getCPUStr();
             optFeatures = tt.isWasm() && !featureString.empty() ? featureString : codegen::getFeaturesStr();
-            optTM.reset(target->createTargetMachine(tt.str(), optCPU, optFeatures, options,
-                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOpt::None));
+            optTM.reset(target->createTargetMachine(tt, optCPU, optFeatures, options,
+                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
         }
@@ -457,14 +392,14 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     options.ObjectFilenameForDebug = objPath;
     options.MCOptions.AsmVerbose = true;
     options.MCOptions.PreserveAsmComments = true;
-    Optional<Reloc::Model> reloc;
+    std::optional<Reloc::Model> reloc;
     if (cfg->relocMode)
         reloc = cfg->relocMode == 1 ? Reloc::Static : Reloc::PIC_;
     auto model = m.getCodeModel();
     if (cfg->codeModel)
         model = CodeModel::Large;
-    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(tt.str(), cpu, featureString, options,
-        reloc, model, static_cast<CodeGenOpt::Level>(cfg->cgOptLevel)));
+    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(tt, cpu, featureString, options,
+        reloc, model, static_cast<CodeGenOptLevel>(cfg->cgOptLevel)));
     if (!tm)
         return backendError(outError, "could not create LLVM target machine");
     // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
@@ -490,9 +425,8 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         raw_fd_ostream os(tmp->FD, false);
         legacy::PassManager pm;
         pm.add(new TargetLibraryInfoWrapperPass(tli));
-        auto &llvmTM = static_cast<LLVMTargetMachine &>(*tm);
-        auto *mmi = new MachineModuleInfoWrapperPass(&llvmTM);
-        if (tm->addPassesToEmitFile(pm, os, nullptr, CGFT_ObjectFile, false, mmi))
+        auto *mmi = new MachineModuleInfoWrapperPass(tm.get());
+        if (tm->addPassesToEmitFile(pm, os, nullptr, CodeGenFileType::ObjectFile, false, mmi))
             return backendError(outError, "target cannot emit object files");
         const_cast<TargetLoweringObjectFile *>(tm->getObjFileLowering())->Initialize(mmi->getMMI().getContext(), *tm);
         pm.run(m);

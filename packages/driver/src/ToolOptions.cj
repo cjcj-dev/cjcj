@@ -43,8 +43,13 @@ public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: 
 }
 
 public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    let opt = backendOptimizationOption(GetEffectiveOptimizationLevel(driverOptions))
-    setOptionHandler("default<" + opt[1..] + ">")
+    let level = GetEffectiveOptimizationLevel(driverOptions)
+    let pipeline = match (level) {
+        case OptimizationLevel.O0 | OptimizationLevel.O1 => "cangjie-o0"
+        case OptimizationLevel.O2 | OptimizationLevel.Os | OptimizationLevel.Oz => "cangjie-o2"
+        case OptimizationLevel.O3 => "cangjie-o3"
+    }
+    setOptionHandler(pipeline)
 }
 
 public func OPTSetNewPassManagerOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
@@ -142,7 +147,6 @@ func DisablesLTOReflection(options: DriverOptions): Bool {
 }
 
 public func OPTSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    setOptionHandler("--cangjie-pipeline")
     // Keep reflection metadata when the program links reflection APIs.
     SetOptionIf(setOptionHandler, DisablesLTOReflection(driverOptions), "--cj-disable-lto-reflection")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-cj-asan=true")
@@ -187,7 +191,6 @@ public func LLCSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 }
 
 public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    setOptionHandler("--cangjie-pipeline")
     SetOptionIf(setOptionHandler, !driverOptions.enableCompileDebug && !driverOptions.enableCoverage &&
         driverOptions.displayLineInfo, "-disable-debug-info-print")
     // wasm32-wasi links one static module; PIC would require the dynamic-linking ABI.

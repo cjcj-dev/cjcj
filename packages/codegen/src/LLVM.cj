@@ -149,7 +149,6 @@ public func LLVMRealPredicateValue(predicate: LLVMRealPredicate): Int32 {
 foreign {
     func LLVMContextCreate(): LLVMContextRef
     func LLVMContextDispose(context: LLVMContextRef): Unit
-    func LLVMContextSetOpaquePointers(context: LLVMContextRef, opaquePointers: Int32): Unit
     func LLVMModuleCreateWithNameInContext(moduleID: CString, context: LLVMContextRef): LLVMModuleRef
     func LLVMDisposeModule(module: LLVMModuleRef): Unit
     func LLVMSetDataLayout(module: LLVMModuleRef, dataLayout: CString): Unit
@@ -711,7 +710,7 @@ foreign {
         scope: LLVMMetadataRef, inlinedAt: LLVMMetadataRef): LLVMMetadataRef
     func LLVMDIBuilderCreateExpression(builder: LLVMDIBuilderRef, addr: CPointer<UInt64>,
         length: UIntNative): LLVMMetadataRef
-    func LLVMDIBuilderInsertDeclareAtEnd(builder: LLVMDIBuilderRef, storage: LLVMValueRef,
+    func LLVMSelfhostDIBuilderInsertDeclareAtEnd(builder: LLVMDIBuilderRef, storage: LLVMValueRef,
         varInfo: LLVMMetadataRef, expr: LLVMMetadataRef, debugLoc: LLVMMetadataRef,
         block: LLVMBasicBlockRef): LLVMValueRef
     func LLVMDIBuilderCreateAutoVariable(builder: LLVMDIBuilderRef, scope: LLVMMetadataRef, name: CString,
@@ -967,7 +966,6 @@ public class LLVMContextHandle <: Resource {
 
     public static func Create(): LLVMContextHandle {
         let context = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(context, 1) }
         return LLVMContextHandle(context)
     }
 

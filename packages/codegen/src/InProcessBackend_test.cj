@@ -87,7 +87,7 @@ private func CheckSuccess(result: (Bool, String)): Unit {
 private func WithBackend(test: (String) -> Unit): Unit {
     let root = Directory.createTemp(".").toString()
     try {
-        CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
+        CheckSuccess(InitInProcessLLVMBackend(["backend"]))
         test(root)
     } finally {
         let _ = removeIfExists(root, recursive: true)
@@ -96,7 +96,7 @@ private func WithBackend(test: (String) -> Unit): Unit {
 
 private func Config(level: Int32): InProcessBackendConfig {
     let cfg = InProcessBackendConfig()
-    cfg.passes = "default<O${level}>"
+    cfg.passes = if (level == 0) { "cangjie-o0" } else { "cangjie-o2" }
     cfg.cgOptLevel = level
     cfg.relocMode = 2
     cfg.functionSections = true
@@ -141,8 +141,8 @@ class InProcessBackendTest {
             let expected = root + "/reference.o"
             let actual = root + "/typed.o"
             File.writeTo(input, BACKEND_VECTOR_IR.toArray())
-            Tool("opt", ["--cangjie-pipeline", "-passes=default<Oz>", "-function-sections", input, "-o", bc])
-            Tool("llc", ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+            Tool("opt", ["-passes=cangjie-o2", "-function-sections", input, "-o", bc])
+            Tool("llc", ["-O2", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-mcpu=x86-64", "-filetype=obj", bc, "-o", expected])
             CheckSuccess(Compile(InProcessBackendConfig(opts, "x86-64"), actual, ir: BACKEND_VECTOR_IR))
             @Expect(File.readFrom(actual) == File.readFrom(expected))
@@ -160,9 +160,9 @@ class InProcessBackendTest {
             let expected = root + "/reference.o"
             let actual = root + "/in-process.o"
             File.writeTo(input, BACKEND_REMAINDER_IR.toArray())
-            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "--only-verify-out", input, "-o", bc])
+            Tool("opt", ["-passes=" + cfg.passes, "--only-verify-out", input, "-o", bc])
             @Assert(!Tool("llvm-dis", [bc, "-o", "-"]).contains("urem i64"))
-            Tool("llc", ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+            Tool("llc", ["-O2", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-mcpu=generic", "-mattr=-avx", "-filetype=obj", bc, "-o", expected])
             try (ctx = LLVMContextHandle.Create(),
                 buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(BACKEND_REMAINDER_IR).getOrThrow()) {
@@ -186,8 +186,8 @@ class InProcessBackendTest {
             let expected = root + "/reference.o"
             let actual = root + "/in-process.o"
             File.writeTo(input, BACKEND_VECTOR_IR.toArray())
-            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, input, "-o", bc])
-            let llc = ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+            Tool("opt", ["-passes=" + cfg.passes, input, "-o", bc])
+            let llc = ["-O2", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", bc]
             let avx = Tool("llc", llc.concat(["-mcpu=x86-64", "-filetype=asm", "-o", "-"]))
             @Assert(avx.contains("vaddps"))
@@ -222,9 +222,9 @@ class InProcessBackendTest {
                 @Expect(sections.contains("cjmeta_methodinfo "))
                 let bc = root + "/reference.bc"
                 let refObj = root + "/reference.o"
-                Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
+                Tool("opt", ["-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
                 @Expect(Tool("llvm-dis", [bc, "-o", "-"]).contains("call cangjiegccc token (...) @llvm.cj.gc.statepoint"))
-                Tool("llc", ["--cangjie-pipeline", "-O${level}", "-function-sections", "--frame-pointer=non-leaf",
+                Tool("llc", ["-O${level}", "-function-sections", "--frame-pointer=non-leaf",
                     "--relocation-model=pic", "-filetype=obj", bc, "-o", refObj])
                 let symbols = Tool("llvm-nm", ["-a", "-S", obj])
                 @Expect(symbols.contains(" T gc_probe"))
@@ -244,13 +244,13 @@ class InProcessBackendTest {
             CheckSuccess(Compile(Config(0), obj, ir: BACKEND_GC_INVOKE_IR))
 
             let bc = root + "/reference.bc"
-            Tool("opt", ["--cangjie-pipeline", "-passes=default<O0>", "-function-sections", input, "-o", bc])
+            Tool("opt", ["-passes=cangjie-o0", "-function-sections", input, "-o", bc])
             let ir = Tool("llvm-dis", [bc, "-o", "-"])
             @Assert(ir.contains("invoke token (...) @llvm.cj.gc.statepoint"))
             @Assert(ir.contains("%pad = landingpad token"))
             @Assert(ir.contains("@llvm.cj.gc.relocate.p1(token %pad,"))
             let refObj = root + "/reference.o"
-            Tool("llc", ["--cangjie-pipeline", "-O0", "-function-sections", "--frame-pointer=non-leaf",
+            Tool("llc", ["-O0", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-filetype=obj", bc, "-o", refObj])
             @Expect(File.readFrom(obj) == File.readFrom(refObj))
         })
@@ -297,7 +297,7 @@ class InProcessBackendTest {
             let (ok, message) = InitInProcessLLVMBackend(["backend"])
             @Expect(!ok)
             @Expect(message.contains("fixed at initialization"))
-            CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
+            CheckSuccess(InitInProcessLLVMBackend(["backend"]))
             CheckSuccess(Compile(cfg, obj))
             @Expect(File.readFrom(obj) == reference)
         })
@@ -378,7 +378,7 @@ class InProcessBackendTest {
                 !8 = !{!"${gcno}", !"${gcda}", !0}
                 """
             let cfg = Config(0)
-            cfg.passes = "default<O0>,insert-gcov-profiling"
+            cfg.passes = "cangjie-o0,insert-gcov-profiling"
             let actual = root + "/cov_inproc.o"
             CheckSuccess(Compile(cfg, actual, ir: ir))
             let gcnoBytes = File.readFrom(gcno)
@@ -392,8 +392,8 @@ class InProcessBackendTest {
             let bc = root + "/cov_ref.bc"
             let expected = root + "/cov_ref.o"
             File.writeTo(input, refIr.toArray())
-            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
-            Tool("llc", ["--cangjie-pipeline", "-O0", "-function-sections", "--frame-pointer=non-leaf",
+            Tool("opt", ["-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
+            Tool("llc", ["-O0", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-filetype=obj", bc, "-o", expected])
             @Expect(gcnoBytes == File.readFrom(refGcno))
             @Expect(File.readFrom(actual) == File.readFrom(expected))
@@ -411,7 +411,7 @@ class InProcessBackendDestinationTest {
         opts.enableDataSections = true
         opts.fastMathMode = true
         let cfg = InProcessBackendConfig(opts, "generic")
-        @Expect(cfg.passes, "default<Oz>")
+        @Expect(cfg.passes, "cangjie-o2")
         @Expect(cfg.cgOptLevel, 2i32)
         @Expect(cfg.features, "")
         @Expect(cfg.cpu, "generic")
@@ -422,7 +422,7 @@ class InProcessBackendDestinationTest {
         opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
         let arm = InProcessBackendConfig(opts, "")
-        @Expect(arm.passes, "default<O0>")
+        @Expect(arm.passes, "cangjie-o0")
         @Expect(arm.cgOptLevel, 0i32)
         @Expect(arm.framePointer, "all")
         @Expect(arm.features, "")

@@ -107,8 +107,7 @@ export function installToolLibraries(prefixLibDir, sdk, platform) {
 }
 
 // Keep Linux third_party/llvm/lib out of global LD_LIBRARY_PATH so SDK
-// libclang-cpp.so.15/libLLVM-15.so cannot hijack system LLVM tools (e.g.
-// /usr/lib/llvm-15/bin/clang during java-interop or user builds). Instead,
+// libclang-cpp.so.21/libLLVM.so.21.1 cannot hijack system LLVM tools. Instead,
 // give LLVM-linked ELF tools under tools/bin/ a relocatable $ORIGIN DT_RPATH.
 export function ensureLinuxToolRunpath(
   binary,
@@ -126,8 +125,8 @@ export function ensureLinuxToolRunpath(
 }
 
 export const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS = Object.freeze([
-  'libLLVM-15.dll',
-  'libLLVM-Foundation-15.dll',
+  'LLVM-21.1.dll',
+  'LLVM-Foundation-21.1.dll',
   'libclang.dll',
   'libclang-cpp.dll',
   'libLTO.dll',
@@ -168,9 +167,9 @@ export function installCjdb(
           sync.symlinkSync('../../python/lib/' + entry, link);
         }
       }
-      // tools/lib/libcangjie-frontend.so is dlopen'd by lldb and links libLLVM-15.so
+      // tools/lib/libcangjie-frontend.so is dlopen'd by lldb and links libLLVM.so.21.1
       // without DT_RPATH; give any LLVM-linked shared library in tools/lib/ a
-      // relocatable $ORIGIN DT_RPATH so it never falls back to system libLLVM-15.so.
+      // relocatable $ORIGIN DT_RPATH so it never falls back to a system LLVM.
       const toolsLib = path.join(sdk, 'tools/lib');
       if (sync.existsSync(toolsLib)) {
         const rpath = [

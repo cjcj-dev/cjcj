@@ -159,7 +159,7 @@ class InProcessGateTest {
                 @Expect(opts.frontendOutputFiles.size, 0)
                 @Expect(driver.streamObjects.isEmpty())
                 @Assert(backend.attempts.size, 1)
-                @Expect(backend.attempts[0].contains("--cangjie-pipeline"))
+                @Expect(!backend.attempts[0].contains("--cangjie-pipeline"))
                 opts.PrepareFinalizedBitcode(2)
                 @Expect(backend.attempts.size, 1)
             }
@@ -269,19 +269,19 @@ class InProcessGateTest {
             opts.sanitizerType = SanitizerType.THREAD
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let thread = BuildInProcessBackendConfig(opts)
-            @Expect(thread.passes, "default<O2>,tsan")
+            @Expect(thread.passes, "cangjie-o2,tsan")
             for (flag in ["-cj-tsan=true", "-tsan-instrument-atomics=false", "--cj-tsan-support-for-mutexopt", "-tsan"]) {
                 @Expect(thread.clArgs.contains(flag))
             }
             opts.sanitizerType = SanitizerType.ADDRESS
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let address = BuildInProcessBackendConfig(opts)
-            @Expect(address.passes, "default<O2>,asan-module")
+            @Expect(address.passes, "cangjie-o2,asan-module")
             @Expect(address.clArgs.contains("-cj-asan=true") && !address.clArgs.contains("-tsan"))
             opts.sanitizerType = SanitizerType.HWADDRESS
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let hardware = BuildInProcessBackendConfig(opts)
-            @Expect(hardware.passes, "default<O2>,hwasan")
+            @Expect(hardware.passes, "cangjie-o2,hwasan")
             @Expect(hardware.clArgs.contains("-cj-hwasan=true") && hardware.features.contains("+tagged-globals"))
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
@@ -460,7 +460,7 @@ class InProcessGateTest {
             setVariable(key, "0")
             @Expect(!ShouldUseInProcessBackend(opts, 1))
             let cfg = BuildInProcessBackendConfig(opts)
-            @Expect(cfg.passes, "default<O2>,insert-gcov-profiling")
+            @Expect(cfg.passes, "cangjie-o2,insert-gcov-profiling")
             @Expect(!cfg.clArgs.contains("-disable-debug-info-print"))
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
@@ -516,7 +516,7 @@ class InProcessGateTest {
         opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
         let disabled = BuildInProcessBackendConfig(opts)
-        @Expect(disabled.passes, "default<O0>")
+        @Expect(disabled.passes, "cangjie-o0")
         @Expect(disabled.cgOptLevel, 0i32)
         @Expect(!disabled.clArgs.contains("--cj-safepoint-outline=false"))
     }
@@ -557,7 +557,7 @@ class InProcessGateTest {
         opts.fastMathMode = true
         opts.optimizationLevel = OptimizationLevel.Oz
         let cfg = BuildInProcessBackendConfig(opts)
-        @Expect(cfg.passes, "default<Oz>,insert-gcov-profiling,hwasan,instcombine")
+        @Expect(cfg.passes, "cangjie-o2,insert-gcov-profiling,hwasan,instcombine")
         @Expect(cfg.cgOptLevel, 2i32)
         @Expect(cfg.cpu, "x86-64")
         @Expect(cfg.features, "+tagged-globals")
@@ -606,7 +606,7 @@ class InProcessGateTest {
             let opt = ArrayList<String>()
             OPTSetOptions({ option => opt.add(option) }, opts)
             let cfg = BuildInProcessBackendConfig(opts)
-            @Expect(opt.toArray(), ["--cangjie-pipeline"])
+            @Expect(opt.toArray().isEmpty(), true)
             @Expect(cfg.cpu, cpu)
             @Expect(cfg.features, "")
             @Expect(cfg.framePointer, "non-leaf")

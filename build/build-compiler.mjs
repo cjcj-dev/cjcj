@@ -620,12 +620,14 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
     const shimArgs = [
       ...flags, '-std=c++17', '-DNDEBUG', '-fno-rtti', '-fno-exceptions',
       '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
+      '-I' + path.join(source, 'llvm_passes/include'),
       '-c', 'runtime_shim/cjselfhost_llvmshim.cpp', '-o', 'runtime_shim/cjselfhost_llvmshim.o',
     ];
     run(...compilerInvocation(cxx, shimArgs, env.CMAKE_CXX_COMPILER_LAUNCHER), options);
   }
   const backend = [
     ...flags, '-std=c++17', '-fno-rtti', '-fno-exceptions', '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
+    '-I' + path.join(source, 'llvm_passes/include'),
     '-c', 'runtime_shim/cjc_llvm_backend.cpp', '-o', 'runtime_shim/cjc_llvm_backend.o',
   ];
   run(...compilerInvocation(cxx, backend, env.CMAKE_CXX_COMPILER_LAUNCHER), options);

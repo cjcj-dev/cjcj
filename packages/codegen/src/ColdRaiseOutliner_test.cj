@@ -46,7 +46,7 @@ public class ColdNoReturnSignatureTest {
 @Test
 public class ColdRaiseOutlinerTest {
     private func NewModule(builder: ArenaCGDeclarations, level!: OptimizationLevel = OptimizationLevel.O2,
-        debug!: Bool = false, opaque!: Bool = true): CGModule {
+        debug!: Bool = false): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -55,7 +55,6 @@ public class ColdRaiseOutlinerTest {
         let diag = DiagnosticEngine()
         let data = builder.pkg
         let context = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(context, if (opaque) { 1 } else { 0 }) }
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(data), options, false, diag),
             llvmContext: LLVMContextHandle(context))
     }
@@ -701,7 +700,7 @@ public class ColdRaiseOutlinerTest {
     @TestCase
     public func skipsOutliningWhenColdBlockUsesRecordMutNonInt8GCParam(): Unit {
         let builder = CGFixture("cold_raise_outliner")
-        let module = NewModule(builder, opaque: false)
+        let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
@@ -760,7 +759,7 @@ public class ColdRaiseOutlinerTest {
     @TestCase
     public func skipsOutliningWhenColdBlockUsesNonInt8GCLoadOrCall(): Unit {
         let builder = CGFixture("cold_raise_outliner")
-        let module = NewModule(builder, opaque: false)
+        let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }

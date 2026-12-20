@@ -33,6 +33,13 @@ const cxxLauncher = process.env.CMAKE_CXX_COMPILER_LAUNCHER ? [process.env.CMAKE
 const sourceBuiltObject = norm(process.env.CJCJ_LLVM_SHIM_O || '');
 const shimObject = norm(path.join(here, 'cjselfhost_llvmshim.o'));
 const repo = norm(path.resolve(here, '..'));
+const llvmBuildInclude = process.env.CJCJ_LLVM_BUILD_INCLUDE_DIR || '';
+const passInclude = path.join(repo, 'llvm_passes/include');
+const llvmIncludeArgs = [
+  '-I' + llvmInclude,
+  ...(llvmBuildInclude ? ['-I' + llvmBuildInclude] : []),
+  '-I' + passInclude,
+];
 
 let cjcjCommit = (process.env.CJCJ_COMMIT || '').trim();
 if (!cjcjCommit) {
@@ -122,12 +129,12 @@ if (useInstalled) {
   console.log(`selected: ${shimObject}`);
 } else {
   compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-DNDEBUG',
-    '-fno-rtti', '-fno-exceptions', '-I' + llvmInclude, '-c', here + '/cjselfhost_llvmshim.cpp', '-o', shimObject]);
+    '-fno-rtti', '-fno-exceptions', ...llvmIncludeArgs, '-c', here + '/cjselfhost_llvmshim.cpp', '-o', shimObject]);
   console.log(`built: ${shimObject}`);
 }
 
-compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rtti', '-fno-exceptions',
-  '-I' + llvmInclude, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
+  compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rtti', '-fno-exceptions',
+  ...llvmIncludeArgs, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
 console.log(`built: ${here}/cjc_llvm_backend.o`);
 console.log(`built: ${here}/cjc_runtime_config.o`);
 const symbols = spawnSync(nm, ['-C', shimObject], {env: compileEnv, encoding: 'utf8'});
