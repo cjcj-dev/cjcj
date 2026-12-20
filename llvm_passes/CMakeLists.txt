@@ -11,6 +11,7 @@ include_directories(SYSTEM
   ${LLVM_INCLUDE_DIRS}
   ${LLVM_MAIN_INCLUDE_DIR}
 )
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include/cjcj)
 add_definitions(${LLVM_DEFINITIONS})
 
@@ -18,9 +19,16 @@ set(CJCJ_SOURCES
   lib/CJPlugin.cpp
   lib/CJPasses.cpp
   lib/CJAllocationSizeCheck.cpp
+  lib/PlaceSafepoints.cpp
+  lib/CJGCLiveAnalysis.cpp
+  lib/CJRewriteStatepoint.cpp
+  lib/CJRuntimeLowering.cpp
+  lib/CJSimpleGraphColoring.cpp
+  lib/CJSupport.cpp
 )
 
 add_library(cjcj-llvm-passes SHARED ${CJCJ_SOURCES})
-target_include_directories(cjcj-llvm-passes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/cjcj ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(cjcj-llvm-passes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/include/cjcj)
+target_compile_options(cjcj-llvm-passes PRIVATE -fno-rtti)
 target_link_libraries(cjcj-llvm-passes PRIVATE LLVM)
 set_target_properties(cjcj-llvm-passes PROPERTIES OUTPUT_NAME cjcj-llvm-passes)

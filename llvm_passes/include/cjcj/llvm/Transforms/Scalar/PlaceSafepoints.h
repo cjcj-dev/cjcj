@@ -1,4 +1,4 @@
-#ifndef CJCJ_PlaceSafepoints_H
-#define CJCJ_PlaceSafepoints_H
-#include "llvm/Transforms/Scalar/CJPasses.h"
+#ifndef CJCJ_PLACE_SAFEPOINTS_H
+#define CJCJ_PLACE_SAFEPOINTS_H
+#include <llvm/Transforms/Scalar/PlaceSafepoints.h>
 #endif

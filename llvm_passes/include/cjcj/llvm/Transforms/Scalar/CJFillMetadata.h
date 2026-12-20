@@ -1,4 +1,4 @@
-#ifndef CJCJ_CJFillMetadata_H
-#define CJCJ_CJFillMetadata_H
-#include "llvm/Transforms/Scalar/CJPasses.h"
+#ifndef CJCJ_CJ_FILL_METADATA_H
+#define CJCJ_CJ_FILL_METADATA_H
+#include <llvm/Transforms/Scalar/CJFillMetadata.h>
 #endif

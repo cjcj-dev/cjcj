@@ -1,4 +1,4 @@
-#ifndef CJCJ_LLVM_UTILS_CJ_SIMPLE_GRAPH_COLORING_H
-#define CJCJ_LLVM_UTILS_CJ_SIMPLE_GRAPH_COLORING_H
-namespace llvm { class InstrLiveIntervalConflictGraph {}; }
+#ifndef CJCJ_CJ_SIMPLE_GRAPH_COLORING_H
+#define CJCJ_CJ_SIMPLE_GRAPH_COLORING_H
+#include <llvm/Transforms/Utils/CJSimpleGraphColoring.h>
 #endif

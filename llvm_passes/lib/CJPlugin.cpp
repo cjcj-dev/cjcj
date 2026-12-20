@@ -15,8 +15,42 @@
 #include "llvm/Transforms/Scalar/InsertCJTBAA.h"
 #include "llvm/Transforms/Scalar/ManagedABIGateVerifier.h"
 #include "llvm/Transforms/Scalar/PlaceSafepoints.h"
+#include "llvm/Transforms/Utils/CJSimpleGraphColoring.h"
+#include "llvm/IR/Dominators.h"
 
 using namespace llvm;
+
+namespace {
+struct CJGCLiveAnalysisPass : PassInfoMixin<CJGCLiveAnalysisPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    for (Function &F : M) {
+      if (F.isDeclaration() || F.empty() || F.getGC() != "cangjie")
+        continue;
+      DominatorTree DT(F);
+      GCLiveAnalysis Analysis(F, DT);
+      Analysis.computeLiveness();
+    }
+    return PreservedAnalyses::all();
+  }
+};
+
+struct CJSimpleGraphColoringPass : PassInfoMixin<CJSimpleGraphColoringPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    for (Function &F : M) {
+      SmallVector<CallBase *, 4> Calls;
+      for (BasicBlock &BB : F)
+        for (Instruction &I : BB)
+          if (auto *CB = dyn_cast<CallBase>(&I))
+            Calls.push_back(CB);
+      SmallDenseMap<Value *, FunctionVarLifeTimeResult::LiveInterval, 16> Intervals;
+      InstrLiveIntervalConflictGraph Graph(Calls, Intervals);
+      SimpleGraphColoring<InstrLiveIntervalConflictGraph *> Coloring(&Graph);
+      Coloring.color();
+    }
+    return PreservedAnalyses::all();
+  }
+};
+} // namespace
 
 namespace cjcj {
 void registerCangjiePasses(PassBuilder &PB) {
@@ -37,8 +71,15 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }
         if (Name == "cj-rewrite-statepoint") { MPM.addPass(CJRewriteStatepoint()); return true; }
         if (Name == "cj-wasm-roots") { MPM.addPass(CJWasmRootsPass()); return true; }
-        if (Name == "cj-gc-live-analysis" || Name == "cj-simple-graph-coloring" ||
-            Name == "cj-string-attrs" || Name == "cj-alias-analysis") {
+        if (Name == "cj-gc-live-analysis") {
+          MPM.addPass(CJGCLiveAnalysisPass());
+          return true;
+        }
+        if (Name == "cj-simple-graph-coloring") {
+          MPM.addPass(CJSimpleGraphColoringPass());
+          return true;
+        }
+        if (Name == "cj-string-attrs" || Name == "cj-alias-analysis") {
           MPM.addPass(CJIRVerifier());
           return true;
         }
