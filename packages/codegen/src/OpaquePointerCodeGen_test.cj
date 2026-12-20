@@ -1046,7 +1046,7 @@ class OpaquePointerCodeGenTest {
         try {
             EmitFunctionIR(module, fn)
             let body = VerifiedIR(module).split("@init_constant_array(")[1].split("\n}")[0]
-            @Expect(body.contains("@llvm.cj.copy.no.ref.struct"))
+            @Expect(body.contains("store i64 ") && body.contains(", ptr addrspace(1)"))
             @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
             CheckCJIR(module)
         } finally {

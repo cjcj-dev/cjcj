@@ -932,6 +932,16 @@ extend IRBuilder2 {
         if (!IsTypeContainsRef(aggregateType) && cgMod.GetTypeSize(aggregateType) == 0u64) {
             return LLVMNullValue()
         }
+        // A heap-derived address must stay in AS1 so statepoint rewriting can
+        // replace it after a moving safepoint. The native no-ref intrinsic
+        // converts its operands to AS0; CSE can then retain an entry address
+        // across a call even when the managed base has been relocated.
+        if ((GetPointerAddressSpace(source) ?? 0u32) == 1u32 ||
+            (GetPointerAddressSpace(dest) ?? 0u32) == 1u32) {
+            CJC_ASSERT(!IsTypeContainsRef(aggregateType))
+            CopyNativeAggregate(aggregateType, source, dest)
+            return LLVMNullValue()
+        }
         let call = CallCopyNoRefStruct(aggregateType, dest, source, size)
         if (call.isNull()) {
             InternalError("llvm.cj.copy.no.ref.struct emission returned null")
@@ -1196,7 +1206,8 @@ extend IRBuilder2 {
             CopyNoRefOrMemCpy(payload, dest, address, size)
             return LLVMNullValue()
         }
-        return CallCopyNoRefStruct(payload, dest, address, size)
+        let align = cgMod.GetABITypeAlignment(payload)
+        return CreateMemCpy(dest, align, address, align, size)
     }
 
     public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
