@@ -246,11 +246,11 @@ class OpaquePointerCodeGenTest {
                 @Expect(primitive.contains("%" + side + ".arr.elem = getelementptr inbounds i64, ptr addrspace(1) %" +
                     side + ".arr.data,"))
             }
-            let move = primitive.split("\n").filter({ line => line.contains("call void @llvm.memmove.") }).toArray()
+            let move = primitive.split("\n").filter({ line => line.contains("call void @llvm.cj.array.copy.struct") }).toArray()
             @Assert(move.size, 1)
             @Expect(move[0].contains("%dst.arr.elem"))
             @Expect(move[0].contains("%src.arr.elem"))
-            @Expect(!primitive.contains("@llvm.cj.array.copy"))
+            @Expect(!primitive.contains("@llvm.memmove"))
             @Expect(managed.contains("call void @llvm.cj.array.copy.ref"))
             @Expect(!managed.contains("@llvm.memmove"))
 
@@ -1001,7 +1001,7 @@ class OpaquePointerCodeGenTest {
         let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let varray = b.GetVArrayTy(b.GetRuneTy(), 4096u64)
+            let varray = b.GetVArrayTy(b.GetInt64Ty(), 16u64)
             let array = module.GetArenaCGType(varray).GetLLVMType()
             let fn = module.GetOrInsertFunction("copy_arrays",
                 ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
@@ -1012,9 +1012,42 @@ class OpaquePointerCodeGenTest {
             let body = VerifiedIR(module).split("@copy_arrays(")[1].split("\n}")[0]
             let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
             @Expect(instructions.size <= 8)
-            let copies = instructions.filter({ line => line.contains("call void @llvm.memcpy.") }).toArray()
+            let copies = instructions.filter({ line => line.contains("call void @llvm.cj.copy.no.ref.struct") }).toArray()
             @Assert(copies.size, 1)
-            @Expect(copies[0].contains("memcpy.p0.p0.i64") && copies[0].contains("i64 16384,"))
+            @Expect(body.contains("@llvm.cj.copy.no.ref.struct"))
+            @Expect(body.contains("i64 128"))
+            @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
+            CheckCJIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func constantPrimitiveRawArrayInitUsesTypedCopy(): Unit {
+        let b = CGFixture("constant_primitive_raw_array")
+        let pkg = b.pkg
+        let elemTy = b.GetInt64Ty()
+        let arrayTy = b.GetRawArrayTy(elemTy)
+        let arrayRefTy = b.GetRefTy(arrayTy)
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([arrayRefTy]), b.GetVoidTy()),
+            "init_constant_array")
+        let array = fn.Param(arrayRefTy, INVALID_LOCATION)
+        let group = CGGroup(fn)
+        let bb = group.Block()
+        let values = ArrayList<CGOperand>()
+        for (index in 0..16) {
+            values.add(bb.Constant(elemTy, UInt64(index + 1)))
+        }
+        bb.RawArrayLiteralInit(b.GetUnitTy(), array, values.toArray())
+        bb.Exit()
+        let module = Module(pkg)
+        try {
+            EmitFunctionIR(module, fn)
+            let body = VerifiedIR(module).split("@init_constant_array(")[1].split("\n}")[0]
+            @Expect(body.contains("@llvm.cj.copy.no.ref.struct"))
+            @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
             CheckCJIR(module)
         } finally {
             module.Clear()

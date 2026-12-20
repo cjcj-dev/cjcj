@@ -153,7 +153,8 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
         // from the AS0 global into the indexed element address (0, 1, 0)
         // instead of reinterpreting the global as an AS1 object view.
         let dstElemPtr = irBuilder.GetArrayElementAddr(arrTy, array, irBuilder.GetInt64(0), false)
-        irBuilder.CreateMemCpy(dstElemPtr, 1u32, arrayConstant, 1u32, dataSize)
+        irBuilder.CopyNoRefOrMemCpy(unsafe { LLVMGlobalGetValueType(arrayConstant) }, dstElemPtr,
+            arrayConstant, dataSize)
         return array
     }
     let arrPayloadPtr = irBuilder.GetPayloadFromObject(array)
@@ -333,8 +334,9 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
                     LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
                         irBuilder.GetCGModule().GetTypeSize(valueType), 0)
                 }
-                let align = irBuilder.GetCGModule().GetABITypeAlignment(valueType)
-                return irBuilder.CreateMemCpy(addr.GetRawValue(), align, value.GetRawValue(), align, size)
+                irBuilder.CopyReferenceAggregateToNative(valueType, addr.GetRawValue(),
+                    value.GetRawValue(), size)
+                return LLVMNullValue()
             }
         }
     }
@@ -487,13 +489,11 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         }
         irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue, untrustedRef: untrusted)
     } else {
-        // Byte-array enum layouts are aggregates too. CopyNativeAggregate may
-        // bulk-copy a native array, which loses the source layout when the
-        // value originated as an opaque by-pointer argument.
-        if (destKind == LLVM_ARRAY_TYPE_KIND) {
-            return Some(irBuilder.CopyNoRefOrMemCpy(aggregateType, dest, raw, irBuilder.GetInt64(fieldSize)))
-        }
-        irBuilder.CopyNativeAggregate(aggregateType, raw, dest)
+        // Carry the aggregate layout through the no-reference intrinsic for
+        // both records and byte-array enum layouts. A typed load/store sequence
+        // can be folded back into an unproven memcpy when the source is an
+        // opaque by-pointer argument.
+        return Some(irBuilder.CopyNoRefOrMemCpy(aggregateType, dest, raw, irBuilder.GetInt64(fieldSize)))
     }
     return Some(LLVMNullValue())
 }

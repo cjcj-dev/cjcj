@@ -80,7 +80,7 @@ extend IRBuilder2 {
         if (count > unrollLimit && (GetPointerAddressSpace(source) ?? 1u32) == 0u32 &&
             (GetPointerAddressSpace(destination) ?? 1u32) == 0u32 && !IsTypeContainsRef(arrayType)) {
             let size = unsafe { LLVMConstInt(GetSizetLLVMType(), bytes, 0) }
-            CreateMemCpy(destination, 1u32, source, 1u32, size)
+            CallCopyNoRefStruct(arrayType, destination, source, size)
             return
         }
         let elementType = unsafe { LLVMGetElementType(arrayType) }
@@ -608,7 +608,7 @@ extend IRBuilder2 {
             // (EmitCjStringLiteralIR.cj:152): AS0 constant bytes into a fresh
             // UInt8 RawArray payload carry no managed slot to barrier.
             let dest = GetArrayElementAddr(ty, array, GetInt64(0), false)
-            CreateMemCpy(dest, 1u32, source, 1u32, GetInt64(value.size))
+            CopyNoRefOrMemCpy(unsafe { LLVMGlobalGetValueType(source) }, dest, source, GetInt64(value.size))
         }
         return CreateAggregateValue(GetCGContext().GetCjStringType(),
             ArrayList<LLVMValueRef>([array, GetInt32(0), GetInt32(value.size)]), name: "localstr")
