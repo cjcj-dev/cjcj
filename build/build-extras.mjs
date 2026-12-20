@@ -311,7 +311,7 @@ async function buildExtras(options, darwinToolsSdk) {
         '--build-args=--experimental',
         '--build-args=--enable-local-mode',
         '--build-args=--cfg',
-        '--build-args=local_mode_api=off',
+        '--build-args=local_mode_api=on',
         '--jobs',
         budget.jobs,
       ];
