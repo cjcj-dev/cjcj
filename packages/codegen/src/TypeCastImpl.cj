@@ -443,7 +443,7 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy),
                 untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
-            irBuilder.CreateMemCpy(tmp, 0u32, sourceValue, 0u32, irBuilder.GetLayoutSize_32(targetTy))
+            irBuilder.CopyNoRefOrMemCpy(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy))
         }
         return Some(tmp)
     } else if (sourceCGType.IsStaticStruct() && targetCGType.IsDynamicStruct()) {
@@ -471,7 +471,8 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             irBuilder.CallGCReadAgg(targetCGType.GetLayoutType(), args,
                 untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
-            irBuilder.CreateMemCpy(tmp, 0u32, dataPtr, 0u32, irBuilder.GetLayoutSize_32(targetTy))
+            irBuilder.CopyNoRefOrMemCpy(targetCGType.GetLLVMType(), tmp, dataPtr,
+                irBuilder.GetLayoutSize_64(targetTy))
         }
         return Some(tmp)
     } else if (sourceCGType.IsDynamicClass() && targetCGType.IsStaticClass()) {

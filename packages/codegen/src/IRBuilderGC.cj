@@ -1203,7 +1203,7 @@ extend IRBuilder2 {
         let address = MaterializeAggSource(source)
         let kind = unsafe { LLVMGetTypeKind(payload) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
-            CopyNativeAggregate(payload, address, dest)
+            CopyNoRefOrMemCpy(payload, dest, address, size)
             return LLVMNullValue()
         }
         let align = cgMod.GetABITypeAlignment(payload)

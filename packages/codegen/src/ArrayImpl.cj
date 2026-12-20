@@ -451,13 +451,16 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
     let valueCGType = value.GetCGType() ?? return None
     let addrCGType = addr.GetCGType() ?? return None
     let destCGType = addrCGType.GetPointeeCGType() ?? return None
-    if (!destCGType.IsStructType()) {
+    let destKind = unsafe { LLVMGetTypeKind(destCGType.GetLLVMType()) }
+    if (destKind != LLVM_STRUCT_TYPE_KIND && destKind != LLVM_ARRAY_TYPE_KIND) {
         return None
     }
     let valueTy = valueCGType.GetOriginal().StripAllRefs()
     let pointerBackedEnumValue = valueCGType.IsOptionLikeNonRef() || valueCGType.IsOptionLikeStructNiche()
     if (!(valueCGType.IsStructPtrType() || valueTy.IsString() ||
-        (!valueCGType.IsReference() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsVArray())) ||
+        (valueCGType.IsReference() && valueTy.IsEnum()) ||
+        (!valueCGType.IsReference() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsEnum() ||
+            valueTy.IsVArray())) ||
         pointerBackedEnumValue)) {
         return None
     }
@@ -484,6 +487,12 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         }
         irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue, untrustedRef: untrusted)
     } else {
+        // Byte-array enum layouts are aggregates too. CopyNativeAggregate may
+        // bulk-copy a native array, which loses the source layout when the
+        // value originated as an opaque by-pointer argument.
+        if (destKind == LLVM_ARRAY_TYPE_KIND) {
+            return Some(irBuilder.CopyNoRefOrMemCpy(aggregateType, dest, raw, irBuilder.GetInt64(fieldSize)))
+        }
         irBuilder.CopyNativeAggregate(aggregateType, raw, dest)
     }
     return Some(LLVMNullValue())
@@ -718,7 +727,12 @@ private func IsAddressSpacePointer(value: LLVMValueRef, addressSpace: UInt32): B
 private func StoreRawArrayElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef, elementCGType: ArenaCGType,
     elementValue: CGValue, elementPtr: LLVMValueRef, writeKind: ModalWriteKind): LLVMValueRef {
     let rawElementValue = elementValue.GetRawValue()
-    if (elementCGType.IsStructType() || elementCGType.IsVArrayType()) {
+    // Enums with associated non-reference values use a byte-array LLVM
+    // representation even though their CHIR kind is TYPE_ENUM. Treat every
+    // aggregate LLVM element as an aggregate copy so an opaque by-pointer
+    // value cannot fall through to a bare store/memcpy.
+    let elementKind = unsafe { LLVMGetTypeKind(elementCGType.GetLLVMType()) }
+    if (elementKind == LLVM_STRUCT_TYPE_KIND || elementKind == LLVM_ARRAY_TYPE_KIND) {
         return StoreRawArrayAggregateElement(irBuilder, rawArrayValue, elementCGType, elementValue, elementPtr,
             writeKind)
     }
@@ -736,6 +750,12 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
     let valueCGType = elementValue.GetCGType() ?? return irBuilder.CreateStore(rawElementValue, elementPtr)
     let elementType = elementCGType.GetLLVMType()
     if (!IsPointerBackedRawArrayAggregateValue(valueCGType, elementCGType)) {
+        if (!irBuilder.IsTypeContainsRef(elementType)) {
+            // First-class aggregates and enum byte-array values still need a
+            // typed source address before publication into the heap array.
+            return irBuilder.StoreHeapPayload(elementType, rawArrayValue, elementPtr, rawElementValue,
+                writeKind: writeKind)
+        }
         if (unsafe { LLVMTypeOf(rawElementValue) }.toUIntNative() == elementType.toUIntNative() &&
             irBuilder.IsTypeContainsRef(elementType)) {
             return irBuilder.StoreHeapPayload(elementType, rawArrayValue, elementPtr, rawElementValue,

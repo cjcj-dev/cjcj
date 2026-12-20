@@ -1062,6 +1062,43 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func enumValueStoreIntoRawArrayElementUsesTypedAggregateCopy(): Unit {
+        let b = CGFixture("enum_value_store")
+        let pkg = b.pkg
+        let enumDef = b.CreateEnumDef(pkg.name, "ArenaDeclRef")
+        let enumTy = b.GetEnumTy(enumDef, ArrayList<ArenaTypeRef>())
+        enumDef.SetType(enumTy)
+        enumDef.AddCtor("Func", ArrayList<ArenaTypeRef>([b.GetUInt32Ty()]))
+        enumDef.AddCtor("Global", ArrayList<ArenaTypeRef>([b.GetUInt32Ty()]))
+        enumDef.AddCtor("Param", ArrayList<ArenaTypeRef>([b.GetUInt32Ty(), b.GetUInt32Ty()]))
+        pkg.definitions.add(enumDef.id)
+        let module = Module(pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let layout = module.GetArenaCGType(enumTy).GetLLVMType()
+            let refEnumCGType = module.GetArenaCGType(b.GetRefTy(enumTy))
+            let arrayTy = b.GetRawArrayTy(enumTy)
+            let fn = module.GetOrInsertFunction("store_enum_value",
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([unsafe { LLVMPointerType(layout, 0u32) }])))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let value = unsafe { LLVMGetParam(fn, 0u32) }
+            let array = ir.AllocateArray(arrayTy, ir.GetInt64(1))
+            let slot = ir.GetArrayElementAddr(arrayTy, array, ir.GetInt64(0), false)
+            ir.CreateStore(CGValue(value, refEnumCGType), CGValue(slot, refEnumCGType))
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@store_enum_value(")[1].split("\n}")[0]
+            @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
+            @Expect(body.contains("load i8, ptr") && body.contains("store i8, ptr addrspace(1)"))
+            CheckCJIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func primitiveVArrayInsideManagedArrayUsesTypedCopies(): Unit {
         let b = CGFixture("heap_varray_copy")
         let pkg = b.pkg
