@@ -308,6 +308,10 @@ async function buildExtras(options, darwinToolsSdk) {
           '--without-unittest-concurrent'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
+        '--build-args=--experimental',
+        '--build-args=--enable-local-mode',
+        '--build-args=--cfg',
+        '--build-args=local_mode_api=off',
         '--jobs',
         budget.jobs,
       ];
