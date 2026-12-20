@@ -1674,7 +1674,6 @@ static bool runtimeLoweringFunc(
     }
     case Intrinsic::cj_get_obj_klass:
     case Intrinsic::cj_release_rawdata:
-    case Intrinsic::cj_set_location:
     case Intrinsic::cj_pre_initialize_package:
     case Intrinsic::cj_get_exception_wrapper:
     case Intrinsic::cj_get_exception_typeid:
@@ -1698,6 +1697,14 @@ static bool runtimeLoweringFunc(
     case Intrinsic::cj_blackhole:
     case Intrinsic::cj_get_lambda_addr:
       Lowering.replaceWithRuntimeFunc(CI, true, false);
+      Changed = true;
+      break;
+    case Intrinsic::cj_set_location:
+      // The custom runtime has no SetDebugLocation entry point.  The
+      // intrinsic only carries source-location state for the legacy runtime,
+      // so remove it before instruction selection instead of materializing an
+      // unresolved external call.
+      CI->eraseFromParent();
       Changed = true;
       break;
     case Intrinsic::cj_acquire_rawdata:
