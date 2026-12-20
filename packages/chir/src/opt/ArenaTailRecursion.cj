@@ -1,0 +1,214 @@
+package cjcj::chir.opt
+
+import cjcj::chir.*
+import cjcj::utils.OverflowStrategy
+import std.collection.*
+
+// Converts a deliberately small, fully tail-positioned subset of direct
+// recursion to a CFG back-edge.  Keeping the matcher narrow is important here
+// because a recursive call is also an observable allocation and safepoint.
+// The rewrite therefore refuses handlers, nested groups, checked arithmetic,
+// and calls whose result has more than the one use described below.
+public class ArenaTailRecursion {
+    public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64): Int64 {
+        RunArenaLocalPass(pkg, jobs, { body => Rewrite(body) })
+    }
+}
+
+private struct TailSite {
+    let call: ExprId
+    let store: ExprId
+    let combine: ExprId
+    let combineStore: ExprId
+    let op: ExprKind
+    let rhs: ValId
+
+    init(call: ExprId, store: ExprId, combine: ExprId, combineStore: ExprId,
+        op: ExprKind, rhs: ValId) {
+        this.call = call
+        this.store = store
+        this.combine = combine
+        this.combineStore = combineStore
+        this.op = op
+        this.rhs = rhs
+    }
+}
+
+private func SameFunction(body: ChirFuncArena, expr: ExprId): Bool {
+    let row = body.ReadExpr(expr)
+    let callee = row.op0
+    ArenaValueTag(callee) == ARENA_FUNCTION && body.ReadValue(callee).meta == body.FunctionId()
+}
+
+private func PureAccumulatorOperand(body: ChirFuncArena, value: ValId, call: ExprId): Bool {
+    let tag = ArenaValueTag(value)
+    if (tag == ARENA_PARAMETER || tag == ARENA_LITERAL) { return true }
+    if (tag != ARENA_LOCAL) { return false }
+    let def = body.ReadValue(value).defExpr
+    if (def == ARENA_INVALID_ID || body.ReadLink(def).parent != body.ReadLink(call).parent) { return false }
+    return ArenaKind(body, def) == ExprKind.CONSTANT
+}
+
+private func IdentityBits(kind: ExprKind): UInt64 {
+    match (kind) {
+        case ExprKind.MUL => 1u64
+        case ExprKind.BITAND => UInt64.Max
+        case _ => 0u64
+    }
+}
+
+private func ReturnStore(body: ChirFuncArena, expr: ExprId, slot: ValId): Bool {
+    ArenaKind(body, expr) == ExprKind.STORE && body.Operand(expr, 1) == slot
+}
+
+private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Option<TailSite> {
+    if (body.ReadExpr(call).result == ARENA_INVALID_ID) { return None }
+    let result = body.ReadExpr(call).result
+    if (body.ReadValue(result).userLen != 1) { return None }
+    let user = body.User(result, 0)
+    if (!ReturnStore(body, user, returnSlot)) {
+        if (ArenaKind(body, user) != ExprKind.ADD && ArenaKind(body, user) != ExprKind.MUL &&
+            ArenaKind(body, user) != ExprKind.BITAND && ArenaKind(body, user) != ExprKind.BITOR &&
+            ArenaKind(body, user) != ExprKind.BITXOR) { return None }
+        let combine = user
+        let operation = ArenaKind(body, combine)
+        let overflow = ArenaOverflow(body, combine)
+        if ((operation == ExprKind.ADD || operation == ExprKind.MUL) && overflow != OverflowStrategy.WRAPPING) {
+            return None
+        }
+        if ((operation == ExprKind.BITAND || operation == ExprKind.BITOR || operation == ExprKind.BITXOR) &&
+            overflow != OverflowStrategy.NA && overflow != OverflowStrategy.WRAPPING) { return None }
+        let lhs = body.Operand(combine, 0)
+        let rhs = body.Operand(combine, 1)
+        let other = if (lhs == result) { rhs } else if (rhs == result) { lhs } else { return None }
+        if (!PureAccumulatorOperand(body, other, call)) { return None }
+        if (body.ReadValue(body.ReadExpr(combine).result).userLen != 1) { return None }
+        let combinedStore = body.User(body.ReadExpr(combine).result, 0)
+        if (!ReturnStore(body, combinedStore, returnSlot)) { return None }
+        let term = body.ReadLink(combinedStore).next
+        if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT ||
+            body.ReadLink(call).parent != body.ReadLink(combine).parent) { return None }
+        return Some(TailSite(call, combinedStore, combine, combinedStore, ArenaKind(body, combine), other))
+    }
+    let term = body.ReadLink(user).next
+    if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { return None }
+    return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID, ARENA_INVALID_ID))
+}
+
+private func FindSites(body: ChirFuncArena, returnSlot: ValId): ArrayList<TailSite> {
+    let sites = ArrayList<TailSite>()
+    for (expr in 0..body.ExprCount()) {
+        if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.APPLY || !SameFunction(body, expr)) { continue }
+        if (let Some(site) <- FindSite(body, expr, returnSlot)) { sites.add(site) }
+    }
+    return sites
+}
+
+private func Rewrite(body: ChirFuncArena): Int64 {
+    let root = body.RootGroup()
+    if (root == ARENA_INVALID_ID || body.GroupCount() != 1) { return 0 }
+    let group = body.ReadGroup(root)
+    if (group.entry == ARENA_INVALID_ID || group.returnValue == ARENA_INVALID_ID) { return 0 }
+    let entry = group.entry
+    let fn = body.Types().ReadFunction(body.FunctionId())
+    if (fn.genericParams.len != 0 || ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.IMPORTED)) { return 0 }
+    let sites = FindSites(body, group.returnValue)
+    if (sites.isEmpty()) { return 0 }
+    // Every selected call must be the only recursive call in its tail.  An
+    // unhandled recursive call keeps the function unchanged.
+    var recursiveCalls = 0
+    for (expr in 0..body.ExprCount()) {
+        if (!body.IsDeleted(expr) && ArenaKind(body, expr) == ExprKind.APPLY && SameFunction(body, expr)) {
+            recursiveCalls++
+        }
+    }
+    if (recursiveCalls != sites.size) { return 0 }
+    let accumulator = sites.any({ s => s.combine != ARENA_INVALID_ID })
+    if (accumulator && !sites.all({ s => s.combine != ARENA_INVALID_ID })) { return 0 }
+    let params = Array<ValId>(Int64(group.paramLen), { i => body.IdAt(ArenaSpan(start: group.paramStart,
+        len: group.paramLen), UInt32(i)) })
+    let originalUses = ArrayList<(ValId, ExprId)>()
+    for (param in params) {
+        for (i in 0..body.ReadValue(param).userLen) { originalUses.add((param, body.User(param, i))) }
+    }
+
+    body.Unfreeze()
+    let header = body.CreateBlock(root)
+    var expr = body.ReadBlock(entry).firstExpr
+    while (expr != ARENA_INVALID_ID) {
+        let next = body.ReadLink(expr).next
+        body.MoveExpr(expr, header)
+        expr = next
+    }
+    let types = (body.Types() as ChirTypeArena).getOrThrow()
+    let slots = Array<ValId>(Int64(params.size), { i => body.CreateValue(ARENA_LOCAL, ArenaOptRef(types,
+        body.ReadValue(params[i]).typeId)) })
+    for (i in 0..params.size) {
+        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: slots[i], payload: [UInt64(body.ReadValue(params[i]).typeId)])
+        body.AppendExpr(entry, ExprKind.STORE, [params[i], slots[i]])
+    }
+    var accumulatorSlot = ARENA_INVALID_ID
+    if (accumulator) {
+        let resultType = body.ReadValue(body.ReadExpr(sites[0].call).result).typeId
+        accumulatorSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, resultType))
+        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: accumulatorSlot, payload: [UInt64(resultType)])
+        let identity = ArenaOptLiteral(body, resultType, LiteralKind.INT, bits: IdentityBits(sites[0].op))
+        let initial = body.CreateValue(ARENA_LOCAL, resultType)
+        body.AppendExpr(entry, ExprKind.CONSTANT, [identity], result: initial)
+        body.AppendExpr(entry, ExprKind.STORE, [initial, accumulatorSlot])
+    }
+    body.AppendExpr(entry, ExprKind.GOTO, [body.ReadBlock(header).value])
+
+    let loaded = Array<ValId>(params.size, { i =>
+        let value = body.CreateValue(ARENA_LOCAL, body.ReadValue(params[i]).typeId)
+        body.InsertBefore(body.ReadBlock(header).firstExpr, ExprKind.LOAD, [slots[i]], result: value)
+        value
+    })
+    for ((param, use) in originalUses) {
+        if (body.IsDeleted(use)) { continue }
+        for (i in 0..body.OperandCount(use)) {
+            if (body.Operand(use, i) == param) { body.ReplaceOperand(use, UInt32(i), loaded[params.indexOf(param).getOrThrow()]) }
+        }
+    }
+
+    for (site in sites) {
+        let call = site.call
+        let block = body.ReadLink(call).parent
+        if (site.combine != ARENA_INVALID_ID) {
+            let accLoad = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
+            body.InsertBefore(call, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
+            let combined = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
+            body.InsertBefore(call, site.op, [accLoad, site.rhs], result: combined,
+                payload: ArenaOptWords(body, site.combine))
+            body.InsertBefore(call, ExprKind.STORE, [combined, accumulatorSlot])
+            body.RemoveExpr(site.combineStore)
+            body.RemoveExpr(site.combine)
+        } else {
+            body.RemoveExpr(site.store)
+        }
+        let argCount = body.FirstSuccessor(call) - 1
+        for (i in 0..argCount) {
+            body.InsertBefore(call, ExprKind.STORE, [body.Operand(call, UInt32(i) + 1), slots[Int64(i)]])
+        }
+        body.RemoveExpr(call)
+        let term = body.ReadBlock(block).lastExpr
+        if (ArenaKind(body, term) != ExprKind.EXIT) { return 0 }
+        body.RedirectExit(term, header)
+    }
+    if (accumulator) {
+        let baseStores = ArrayList<ExprId>()
+        for (expr in 0..body.ExprCount()) {
+            if (!body.IsDeleted(expr) && ReturnStore(body, expr, group.returnValue)) { baseStores.add(expr) }
+        }
+        for (store in baseStores) {
+            let source = body.Operand(store, 0)
+            let accLoad = body.CreateValue(ARENA_LOCAL, body.ReadValue(source).typeId)
+            body.InsertBefore(store, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
+            let combined = body.CreateValue(ARENA_LOCAL, body.ReadValue(source).typeId)
+            body.InsertBefore(store, sites[0].op, [accLoad, source], result: combined,
+                payload: ArenaOptWords(body, sites[0].combine))
+            body.ReplaceOperand(store, 0, combined)
+        }
+    }
+    return Int64(sites.size)
+}

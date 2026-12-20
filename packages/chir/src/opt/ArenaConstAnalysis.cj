@@ -110,7 +110,7 @@ private func ScalarTag(ty: TypeKind): UInt8 {
         case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
             TypeKind.TYPE_INT_NATIVE => ArenaConstCell.Int
         case TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_UINT64 |
-            TypeKind.TYPE_UINT_NATIVE => ArenaConstCell.UInt
+            TypeKind.TYPE_UINT_NATIVE | TypeKind.TYPE_ENUM => ArenaConstCell.UInt
         case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => ArenaConstCell.Float
         case TypeKind.TYPE_BOOLEAN => ArenaConstCell.BoolValue
         case TypeKind.TYPE_RUNE => ArenaConstCell.RuneValue
@@ -129,6 +129,7 @@ private func IntegerWidth(ty: TypeKind): UInt64 {
         case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 16u64
         case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE => 32u64
         case TypeKind.TYPE_BOOLEAN => 1u64
+        case TypeKind.TYPE_ENUM => 32u64
         case _ => 64u64
     }
 }
@@ -308,7 +309,9 @@ public class ArenaConstAnalysis {
         let tag = ScalarTag(ty)
         if (tag == ArenaConstCell.Top || ty == TypeKind.TYPE_FLOAT16) { return unknown }
         let bits = if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty))) }
-            else if (tag == ArenaConstCell.UInt) { CutOffHighBits(literal.bits, ty) }
+            else if (tag == ArenaConstCell.UInt) {
+                if (ty == TypeKind.TYPE_ENUM) { literal.bits & 0xffffffffu64 } else { CutOffHighBits(literal.bits, ty) }
+            }
             else if (tag == ArenaConstCell.Float) { CutOffHighBits(Float64.fromBits(literal.bits), ty).toBits() }
             else { literal.bits }
         return ArenaConstCell(tag, value: bits)

@@ -175,6 +175,32 @@ class ArenaConstRlePerfTest {
     }
 
     @TestCase
+    func readonlyEnumTagGlobalScalarizes(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("enumGlobal")
+        let body = fn.body
+        let enumTy = f.Nominal("Tag", kind: TypeKind.TYPE_ENUM)
+        let refTy = ArenaOptRef(f.types, enumTy)
+        let seed = ArenaOptLiteral(body, f.Ty(TypeKind.TYPE_UINT32), LiteralKind.INT, bits: 2)
+        var global = GlobalSlot()
+        global.typeId = refTy
+        global.initializerKind = 1
+        global.initializer = body.ReadValue(seed).meta
+        global.attrBits = ArenaAttr(Attribute.READONLY)
+        let id = f.types.AddGlobal(global)
+        let loaded = fn.Value(enumTy)
+        body.AppendExpr(0, ExprKind.LOAD, [body.CreateValue(ARENA_GLOBAL, refTy, meta: id)], result: loaded)
+        DebugValue(fn, loaded)
+        fn.Exit(0)
+        fn.Verify()
+
+        Propagate(f)
+
+        ExpectLiteral(fn, loaded, 2)
+        fn.Verify()
+    }
+
+    @TestCase
     func importedNonConstReadonlyGlobalDoesNotFoldButImportedConstAndLocalDo(): Unit {
         let f = OptPackageFixture()
         let fn = f.Fn("importedGlobals")

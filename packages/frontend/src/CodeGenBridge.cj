@@ -6,6 +6,7 @@ import cjcj::chir.{ArenaPhase5BWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaP
     ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
     ArenaLocalOptRunner, ArenaOptEffectMap, ArenaPruneUnusedStdInits, ArenaRangePropagation, ArenaSmallOpts,
+    ArenaTailRecursion,
     ChirPassManager, RebindArenaPipelineMetadata}
 import cjcj::chir.ser.ChirArenaSerializer
 import cjcj::chir.Attribute as ChirAttribute
@@ -399,6 +400,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     let closedWorld = options.outputMode == OutputMode.EXECUTABLE
     small.RunUnit2Void()
     if (optimize) {
+        let tailRecursion = ArenaTailRecursion.RunOnPackage(arena, jobs)
+        if (tailRecursion != 0) { dump("TailRecursionToLoop") }
         small.RunArrayListOpt()
         dump("RunArrayListConstStartOpt")
         small.RunUnitUnify()
