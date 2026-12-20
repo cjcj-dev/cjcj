@@ -70,5 +70,4 @@ void llvm::getAllStructTypes(Value *V, SmallSet<StructType *,8> &STs) {
 namespace llvm {
 cl::opt<bool> CangjieLTOPreOpt("cangjie-lto-pre-opt", cl::Hidden, cl::init(false));
 cl::opt<bool> CJLTOOpt("cj-lto-opt", cl::Hidden, cl::init(false));
-cl::opt<bool> CangjieJIT("cangjie-jit", cl::Hidden, cl::init(false));
 }

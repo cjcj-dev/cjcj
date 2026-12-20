@@ -36,6 +36,21 @@ set(CJCJ_SOURCES
   lib/CJIRVerifier.cpp
   lib/CJWasmRoots.cpp
   lib/CJAliasAnalysis.cpp
+  lib/CJPipeline.cpp
+  lib/Analysis/CJFunctionVarLifeTime.cpp
+  lib/Transforms/IPO/CJPartialEscapeAnalysis.cpp
+  lib/Transforms/Scalar/CJSimpleOpt.cpp
+  lib/Transforms/Scalar/CJSpecificOpt.cpp
+  lib/Transforms/Scalar/CJDevirtualOpt.cpp
+  lib/Transforms/Scalar/CJObjectReuseOpt.cpp
+  lib/Transforms/Scalar/CJGenericIntrinsicOpt.cpp
+  lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
+  lib/Transforms/Scalar/CJRSSCE.cpp
+  lib/Transforms/Scalar/CJFrontendLoopOpt.cpp
+  lib/Transforms/Scalar/CJLoopFloatOpt.cpp
+  lib/Transforms/Scalar/CJExceptionTailOutline.cpp
+  lib/Transforms/Scalar/CJAnnotationOutline.cpp
+  lib/Transforms/Scalar/CJInsertRemoveLocalFinalizer.cpp
 )
 
 add_library(cjcj-llvm-passes SHARED ${CJCJ_SOURCES})

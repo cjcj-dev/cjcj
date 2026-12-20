@@ -3,5 +3,6 @@
 namespace llvm { class PassBuilder; }
 namespace cjcj {
 void registerCangjiePasses(llvm::PassBuilder &PB);
+void registerCangjiePipeline(llvm::PassBuilder &PB);
 }
 #endif

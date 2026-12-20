@@ -1,5 +1,6 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/Analysis/CJAliasAnalysis.h"
+#include "llvm/Analysis/CJFunctionVarLifeTime.h"
 #include "cjcj/llvm/CJPasses.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
@@ -12,6 +13,19 @@
 #include "llvm/Transforms/Scalar/CJRewriteStatepoint.h"
 #include "llvm/Transforms/Scalar/CJRuntimeLowering.h"
 #include "llvm/Transforms/Scalar/CJWasmRoots.h"
+#include "llvm/Transforms/Scalar/CJSimpleOpt.h"
+#include "llvm/Transforms/Scalar/CJSpecificOpt.h"
+#include "llvm/Transforms/Scalar/CJDevirtualOpt.h"
+#include "llvm/Transforms/Scalar/CJObjectReuseOpt.h"
+#include "llvm/Transforms/Scalar/CJGenericIntrinsicOpt.h"
+#include "llvm/Transforms/Scalar/CJSimpleRangeAnalysis.h"
+#include "llvm/Transforms/Scalar/CJRSSCE.h"
+#include "llvm/Transforms/Scalar/CJFrontendLoopOpt.h"
+#include "llvm/Transforms/Scalar/CJLoopFloatOpt.h"
+#include "llvm/Transforms/Scalar/CJExceptionTailOutline.h"
+#include "llvm/Transforms/Scalar/CJAnnotationOutline.h"
+#include "llvm/Transforms/Scalar/CJInsertRemoveLocalFinalizer.h"
+#include "llvm/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "llvm/Transforms/Scalar/InsertCJTBAA.h"
 #include "llvm/Transforms/Scalar/ManagedABIGateVerifier.h"
 #include "llvm/Transforms/Scalar/PlaceSafepoints.h"
@@ -56,6 +70,7 @@ namespace cjcj {
 void registerCangjiePasses(PassBuilder &PB) {
   PB.registerAnalysisRegistrationCallback([](FunctionAnalysisManager &FAM) {
     FAM.registerPass([] { return CangjieAA(); });
+    FAM.registerPass([] { return CJFunctionVarLifeTime(); });
   });
 
   PB.registerParseAACallback([](StringRef Name, AAManager &AA) {
@@ -87,18 +102,12 @@ void registerCangjiePasses(PassBuilder &PB) {
           MPM.addPass(CJSimpleGraphColoringPass());
           return true;
         }
-        if (Name == "cangjie-o0") {
-          MPM.addPass(CJIRVerifier());
-          MPM.addPass(createModuleToFunctionPassAdaptor(InsertCJTBAA()));
-          MPM.addPass(CJAllocationSizeCheck());
-          MPM.addPass(CJFillMetadata());
-          MPM.addPass(CJRuntimeLowering());
-          MPM.addPass(CJBarrierSplit());
-          MPM.addPass(ManagedABIGateVerifierPass());
-          MPM.addPass(PlaceSafepoints());
-          MPM.addPass(CJBarrierOpt());
-          MPM.addPass(CJRewriteStatepoint());
-          MPM.addPass(CJWasmRootsPass());
+        if (Name == "cj-specific-opt") { MPM.addPass(CJSpecificOpt()); return true; }
+        if (Name == "cj-type-info-context") { MPM.addPass(CJTypeInfoContext()); return true; }
+        if (Name == "cj-exception-tail-outline") { MPM.addPass(CJExceptionTailOutline()); return true; }
+        if (Name == "cj-annotation-outline") { MPM.addPass(CJAnnotationOutline()); return true; }
+        if (Name == "cj-partial-escape-analysis") {
+          MPM.addPass(createModuleToPostOrderCGSCCPassAdaptor(CJPartialEscapeAnalysisPass()));
           return true;
         }
         return false;
@@ -108,8 +117,26 @@ void registerCangjiePasses(PassBuilder &PB) {
       [](StringRef Name, FunctionPassManager &FPM,
          ArrayRef<PassBuilder::PipelineElement>) {
         if (Name == "insert-cj-tbaa") { FPM.addPass(InsertCJTBAA()); return true; }
+        if (Name == "cj-simple-opt") { FPM.addPass(CJSimpleOpt()); return true; }
+        if (Name == "cj-object-reuse-opt") { FPM.addPass(CJObjectReuseOpt()); return true; }
+        if (Name == "cj-generic-intrinsic-opt") { FPM.addPass(CJGenericIntrinsicOpt()); return true; }
+        if (Name == "cj-simple-range-analysis") { FPM.addPass(CJSimpleRangeAnalysisPass()); return true; }
+        if (Name == "cj-rssce") { FPM.addPass(CJRSSCEPass()); return true; }
+        if (Name == "cj-frontend-loop-opt") { FPM.addPass(CJFrontendLoopOptPass()); return true; }
+        if (Name == "cj-string-literal-opt") { FPM.addPass(CJStringLiteralOptPass()); return true; }
+        if (Name == "cj-loop-float-opt") { FPM.addPass(CJLoopFloatOpt()); return true; }
+        if (Name == "cj-insert-remove-local-finalizer") { FPM.addPass(CJInsertRemoveLocalFinalizer()); return true; }
         return false;
       });
+
+  PB.registerPipelineParsingCallback(
+      [](StringRef Name, CGSCCPassManager &CGPM,
+         ArrayRef<PassBuilder::PipelineElement>) {
+        if (Name == "cj-devirtual-opt") { CGPM.addPass(CJDevirtualOpt()); return true; }
+        return false;
+      });
+
+  registerCangjiePipeline(PB);
 }
 } // namespace cjcj
 
