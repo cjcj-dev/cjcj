@@ -148,6 +148,7 @@ private func Rewrite(body: ChirFuncArena): Int64 {
         body.AppendExpr(entry, ExprKind.STORE, [params[i], slots[i]])
     }
     var accumulatorSlot = ARENA_INVALID_ID
+    let combinePayload = if (accumulator) { ArenaOptWords(body, sites[0].combine) } else { Array<UInt64>() }
     if (accumulator) {
         let resultType = body.ReadValue(body.ReadExpr(sites[0].call).result).typeId
         accumulatorSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, resultType))
@@ -206,7 +207,7 @@ private func Rewrite(body: ChirFuncArena): Int64 {
             body.InsertBefore(store, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
             let combined = body.CreateValue(ARENA_LOCAL, body.ReadValue(source).typeId)
             body.InsertBefore(store, sites[0].op, [accLoad, source], result: combined,
-                payload: ArenaOptWords(body, sites[0].combine))
+                payload: combinePayload)
             body.ReplaceOperand(store, 0, combined)
         }
     }

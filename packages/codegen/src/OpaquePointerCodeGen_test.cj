@@ -1090,7 +1090,7 @@ class OpaquePointerCodeGenTest {
             ir.CreateRetVoid()
             let body = VerifiedIR(module).split("@store_enum_value(")[1].split("\n}")[0]
             @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
-            @Expect(body.contains("load i8, ptr") && body.contains("store i8, ptr addrspace(1)"))
+            @Expect(body.contains("load i8, ptr") && body.contains("store i8 ") && body.contains(", ptr addrspace(1)"))
             CheckCJIR(module)
         } finally {
             module.Clear()

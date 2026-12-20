@@ -19,7 +19,7 @@ class ArenaTailRecursionTest {
         let one = ArenaOptLiteral(body, f.int, LiteralKind.INT, bits: 1)
         let test = fn.Value(f.bool)
         body.AppendExpr(fn.entry, ExprKind.LE, [fn.params[0], one], result: test, payload: [0u64])
-        body.AppendExpr(fn.entry, ExprKind.BRANCH, [test, fn.Target(base), fn.Target(recurse)])
+        body.AppendExpr(fn.entry, ExprKind.BRANCH, [test, fn.Target(base), fn.Target(recurse)], payload: [0u64])
         let baseValue = if (accumulator) { one } else { zero }
         body.AppendExpr(base, ExprKind.STORE, [baseValue, ret])
         body.AppendExpr(base, ExprKind.EXIT, [])
