@@ -518,6 +518,9 @@ private class CGExtensionDef {
             addAttribute(table, CJED_FUNC_TABLE_ATTR)
             if (NeedsWPDTypeMetadata(inheritedType)) {
                 AttachWPDTypeMetadata(cgMod.GetLLVMContext(), table, WPDClassVTableTypeId(inheritedType))
+                if (NeedsWPDVCallVisibilityMetadata(table)) {
+                    AttachWPDVCallVisibilityMetadata(cgMod.GetLLVMContext(), table)
+                }
             }
         }
         return unsafe { LLVMConstBitCast(table, i8PtrType) }
@@ -531,6 +534,20 @@ private class CGExtensionDef {
     private func NeedsWPDTypeMetadata(inheritedType: ArenaTypeRef): Bool {
         return cgMod.GetCGContext().GetCompileOptions().IsLTOEnabled() && !isForExternalType &&
             !inheritedType.GetClassDef().IsInterface() && inheritedType.GetTypeArgs().isEmpty()
+    }
+
+    // Keep vcall visibility fail-closed.  Private tables are the normal
+    // ExtensionDef representation.  The linkage check also protects against a
+    // declaration supplied by an imported or externally visible table reusing
+    // this name.  Public type tests remain valid for private tables because the
+    // LLVM linker tightens this metadata only after whole-program visibility is
+    // proven for the final executable link.
+    private func NeedsWPDVCallVisibilityMetadata(table: LLVMValueRef): Bool {
+        let options = cgMod.GetCGContext().GetCompileOptions()
+        if (!options.ShouldEmitWPDVisibilityMetadata()) {
+            return false
+        }
+        return IsWPDVCallVisibilitySafe(table)
     }
 }
 

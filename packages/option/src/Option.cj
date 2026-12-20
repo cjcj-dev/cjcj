@@ -869,6 +869,14 @@ public open class GlobalOptions <: Option {
     // virtual constant propagation) is deferred, and without LTO nothing can
     // resolve llvm.public.type.test. Fail closed everywhere else.
     public func ShouldEmitWPDTypeTests(): Bool { return enableExperimentalWpd && ltoMod == LTOMode.THIN_LTO }
+    // VCall visibility is stronger than emitting a public type test. Keep it
+    // limited to the closed executable shape that can use the driver's final
+    // link proof. Shared libraries and dynamic-std/reflection builds remain
+    // open-world even when the experimental flag is present.
+    public func ShouldEmitWPDVisibilityMetadata(): Bool {
+        return ShouldEmitWPDTypeTests() && outputMode == OutputMode.EXECUTABLE &&
+            (linkStaticStd ?? true) && disableReflection && !EnableSanitizer()
+    }
     public func ShouldEmitStaticLibInLTO(): Bool {
         return (emitStaticLibInLTO ?? false) && outputMode == OutputMode.STATIC_LIB && IsLTOEnabled()
     }

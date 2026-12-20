@@ -109,6 +109,29 @@ public func AttachWPDTypeMetadata(context: LLVMContextHandle, table: LLVMValueRe
     LLVMSetGlobalMetadata(context, table, "type", LLVMCreateMDTuple(context, operands))
 }
 
+// WPD uses the vcall visibility on a vtable to decide whether a slot can have
+// callers outside the LTO unit.  Keep the value public in frontend IR.  The
+// linker upgrades it to linkage-unit visibility only when the closed-input
+// whole-program-visibility contract has been established.  Emitting a
+// non-zero value here would require llvm.type.checked.load at every call site,
+// which Cangjie's runtime lookup lowering does not use.
+public func AttachWPDVCallVisibilityMetadata(context: LLVMContextHandle, table: LLVMValueRef): Unit {
+    let i64Ty = unsafe { LLVMInt64TypeInContext(context.raw) }
+    let operands = ArrayList<LLVMMetadataRef>()
+    operands.add(LLVMValueToMetadata(unsafe { LLVMConstInt(i64Ty, 0u64, 0) }))
+    LLVMSetGlobalMetadata(context, table, "vcall_visibility", LLVMCreateMDTuple(context, operands))
+}
+
+public func IsWPDVCallVisibilitySafe(table: LLVMValueRef): Bool {
+    if (table.isNull()) {
+        return false
+    }
+    let linkage = unsafe { LLVMGetLinkage(table) }
+    let privateLinkage = LLVMLinkageValue(LLVMLinkage.Private)
+    let internalLinkage = LLVMLinkageValue(LLVMLinkage.Internal)
+    return linkage == privateLinkage || linkage == internalLinkage || unsafe { LLVMGetVisibility(table) } == 1
+}
+
 public func GetClassObjLayoutName(className: String): String {
     return "ObjLayout." + className
 }

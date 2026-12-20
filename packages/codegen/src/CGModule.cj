@@ -922,6 +922,13 @@ public class CGModule {
     private func InitModuleFlags(moduleHandle: LLVMModuleHandle): Unit {
         AddUInt32ModuleFlag(moduleHandle.raw, "CJBC", 1u64)
         AddUInt32ModuleFlag(moduleHandle.raw, "Cangjie_OPT", 0u64)
+        // CJRuntimeLowering consumes the class lookup's !IntroType metadata
+        // and inserts llvm.public.type.test + llvm.assume before the ThinLTO
+        // summary is built.  Keep the marker in the module as an audit trail
+        // and make the feature opt-in with the same predicate as the driver.
+        if (cgCtx.GetCompileOptions().ShouldEmitWPDTypeTests()) {
+            AddUInt32ModuleFlag(moduleHandle.raw, "CJ.WPD", 1u64)
+        }
         if (cgCtx.GetCompileOptions().target.IsMacOS()) {
             AddStringModuleFlag(moduleHandle.raw, "Cangjie_PACKAGE_ID",
                 CGModule.NormalizePackageIdentifier(cgCtx.GetCurrentPkgName()))

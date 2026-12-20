@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.Attribute
-import cjcj::option.{ArchType, GlobalOptions, LTOMode, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, LTOMode, OutputMode, TripleInfo}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -16,6 +16,17 @@ class WPDTypeMetadataTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.ltoMod = lto
+        let diag = DiagnosticEngine()
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(builder.pkg), options, false, diag))
+    }
+
+    private func NewWPDModule(builder: ArenaCGDeclarations): CGModule {
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.ltoMod = LTOMode.THIN_LTO
+        options.enableExperimentalWpd = true
+        options.disableReflection = true
         let diag = DiagnosticEngine()
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(builder.pkg), options, false, diag))
     }
@@ -152,6 +163,91 @@ class WPDTypeMetadataTest {
             @Assert(table.isNull(), false)
             @Expect(LLVMGlobalHasMetadata(module.GetLLVMContext(), table, "type"), false)
             @Expect(module.Verify(), true)
+        } finally {
+            Release(module)
+        }
+    }
+
+    @TestCase
+    func activeThinLtoWpdAddsPublicVCallVisibility(): Unit {
+        let context = CGFixture("wpd_visibility")
+        let def = context.CreateClassDef("wpd_visibility", "$wpd_class")
+        let inst = context.GetClassTy(def, ArrayList<ArenaTypeRef>())
+        def.SetType(inst)
+        let sig = context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy())
+        let impl = context.CreateFunction(sig, "wpd_visibility_slot", packageName: "wpd_visibility")
+        impl.EnableAttr(Attribute.STATIC)
+        def.SetDispatch(inst, [("slot", impl)])
+        context.pkg.definitions.add(def.id)
+        let module = NewWPDModule(context)
+        try {
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+            GenerateInterfaceExtensionDefs(module)
+            let name = ArenaQualifiedName(inst)
+            let table = NamedGlobal(module, name + "_ed_" + name + ".ft")
+            @Assert(table.isNull(), false)
+            let ctx = module.GetLLVMContext()
+            @Expect(LLVMGlobalHasMetadata(ctx, table, "type"), true)
+            @Expect(LLVMGlobalHasMetadata(ctx, table, "vcall_visibility"), true)
+            let visibility = LLVMGetGlobalMetadata(ctx, table, "vcall_visibility")
+            @Assert(visibility.isSome(), true)
+            let operands = LLVMGetMDNodeOperands(visibility.getOrThrow())
+            @Expect(operands.size, 1)
+            @Expect(unsafe { LLVMConstIntGetZExtValue(operands[0]) }, 0u64)
+            @Expect(module.Verify(), true)
+        } finally {
+            Release(module)
+        }
+    }
+
+    @TestCase
+    func disabledWpdDoesNotAddVCallVisibility(): Unit {
+        let (module, table, _) = EmitOwnTable("wpd_visibility_disabled", false, LTOMode.THIN_LTO)
+        try {
+            @Assert(table.isNull(), false)
+            @Expect(LLVMGlobalHasMetadata(module.GetLLVMContext(), table, "type"), true)
+            @Expect(LLVMGlobalHasMetadata(module.GetLLVMContext(), table, "vcall_visibility"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            Release(module)
+        }
+    }
+
+    @TestCase
+    func externallyVisibleTableIsRejectedForVCallVisibility(): Unit {
+        let context = CGFixture("wpd_external_visibility")
+        let module = NewWPDModule(context)
+        try {
+            let i8Type = unsafe { LLVMInt8TypeInContext(module.GetLLVMContext().raw) }
+            let table = GetOrInsertCodeGenGlobal(module, "wpd_external_table", i8Type)
+            unsafe { LLVMSetLinkage(table, LLVMLinkageValue(LLVMLinkage.External)) }
+            @Expect(IsWPDVCallVisibilitySafe(table), false)
+        } finally {
+            Release(module)
+        }
+    }
+
+    @TestCase
+    func openOutputDoesNotAddVCallVisibility(): Unit {
+        let context = CGFixture("wpd_shared")
+        let def = context.CreateClassDef("wpd_shared", "$wpd_class")
+        let inst = context.GetClassTy(def, ArrayList<ArenaTypeRef>())
+        def.SetType(inst)
+        let sig = context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy())
+        let impl = context.CreateFunction(sig, "wpd_shared_slot", packageName: "wpd_shared")
+        impl.EnableAttr(Attribute.STATIC)
+        def.SetDispatch(inst, [("slot", impl)])
+        context.pkg.definitions.add(def.id)
+        let module = NewWPDModule(context)
+        try {
+            module.GetCGContext().GetCompileOptions().outputMode = OutputMode.SHARED_LIB
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+            GenerateInterfaceExtensionDefs(module)
+            let name = ArenaQualifiedName(inst)
+            let table = NamedGlobal(module, name + "_ed_" + name + ".ft")
+            @Assert(table.isNull(), false)
+            @Expect(LLVMGlobalHasMetadata(module.GetLLVMContext(), table, "type"), true)
+            @Expect(LLVMGlobalHasMetadata(module.GetLLVMContext(), table, "vcall_visibility"), false)
         } finally {
             Release(module)
         }
