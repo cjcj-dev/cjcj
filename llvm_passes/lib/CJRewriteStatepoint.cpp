@@ -1609,6 +1609,11 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
     // gc_result intrinsic.
     SPCall->setAttributes(legalizeCallAttributes(CI, SPCall->getAttributes()));
 
+    SPCall->addParamAttr(
+        GCStatepointInst::CalledFunctionPos,
+        Attribute::get(Builder.getContext(), Attribute::ElementType,
+                       Call->getFunctionType()));
+
     Token = cast<GCStatepointInst>(SPCall);
 
     // Put the following gc_result and gc_relocate calls immediately after the
@@ -1632,6 +1637,11 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
     // gc_result intrinsic.
     SPInvoke->setAttributes(
         legalizeCallAttributes(II, SPInvoke->getAttributes()));
+
+    SPInvoke->addParamAttr(
+        GCStatepointInst::CalledFunctionPos,
+        Attribute::get(Builder.getContext(), Attribute::ElementType,
+                       Call->getFunctionType()));
 
     Token = cast<GCStatepointInst>(SPInvoke);
 
