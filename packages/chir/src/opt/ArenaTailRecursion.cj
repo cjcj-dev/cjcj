@@ -124,12 +124,33 @@ private func Rewrite(body: ChirFuncArena): Int64 {
     }
     if (recursiveCalls != sites.size) { return 0 }
     let accumulator = sites.any({ s => s.combine != ARENA_INVALID_ID })
-    if (accumulator && !sites.all({ s => s.combine != ARENA_INVALID_ID })) { return 0 }
+    if (accumulator && !sites.all({ s => s.combine != ARENA_INVALID_ID && s.op == sites[0].op })) { return 0 }
     let params = Array<ValId>(Int64(group.paramLen), { i => body.IdAt(ArenaSpan(start: group.paramStart,
         len: group.paramLen), UInt32(i)) })
+    // Reject RefType parameters that change across recursive calls: ALLOCATE of
+    // a RefType creates an AS0 pointer slot that cannot legally hold an AS1
+    // managed reference (e.g. a `mut` struct receiver). Invariant parameters
+    // (such as an unchanged `this`) need no slot at all.
+    let needsSlot = Array<Bool>(params.size, { _ => false })
+    for (site in sites) {
+        let argCount = Int64(body.FirstSuccessor(site.call) - 1)
+        if (argCount != params.size) { return 0 }
+        for (i in 0..params.size) {
+            if (body.Operand(site.call, UInt32(i) + 1) != params[i]) {
+                needsSlot[i] = true
+            }
+        }
+    }
+    for (i in 0..params.size) {
+        if (needsSlot[i] && ArenaOptKind(body.Types(), body.ReadValue(params[i]).typeId, TypeKind.TYPE_REFTYPE)) {
+            return 0
+        }
+    }
     let originalUses = ArrayList<(ValId, ExprId)>()
-    for (param in params) {
-        for (i in 0..body.ReadValue(param).userLen) { originalUses.add((param, body.User(param, i))) }
+    for (i in 0..params.size) {
+        if (!needsSlot[i]) { continue }
+        let param = params[i]
+        for (u in 0..body.ReadValue(param).userLen) { originalUses.add((param, body.User(param, u))) }
     }
 
     body.Unfreeze()
@@ -141,9 +162,12 @@ private func Rewrite(body: ChirFuncArena): Int64 {
         expr = next
     }
     let types = (body.Types() as ChirTypeArena).getOrThrow()
-    let slots = Array<ValId>(Int64(params.size), { i => body.CreateValue(ARENA_LOCAL, ArenaOptRef(types,
-        body.ReadValue(params[i]).typeId)) })
+    let slots = Array<ValId>(Int64(params.size), { i =>
+        if (!needsSlot[i]) { return ARENA_INVALID_ID }
+        body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, body.ReadValue(params[i]).typeId))
+    })
     for (i in 0..params.size) {
+        if (!needsSlot[i]) { continue }
         body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: slots[i], payload: [UInt64(body.ReadValue(params[i]).typeId)])
         body.AppendExpr(entry, ExprKind.STORE, [params[i], slots[i]])
     }
@@ -161,6 +185,7 @@ private func Rewrite(body: ChirFuncArena): Int64 {
     body.AppendExpr(entry, ExprKind.GOTO, [body.ReadBlock(header).value])
 
     let loaded = Array<ValId>(params.size, { i =>
+        if (!needsSlot[i]) { return params[i] }
         let value = body.CreateValue(ARENA_LOCAL, body.ReadValue(params[i]).typeId)
         body.InsertBefore(body.ReadBlock(header).firstExpr, ExprKind.LOAD, [slots[i]], result: value)
         value
@@ -189,6 +214,7 @@ private func Rewrite(body: ChirFuncArena): Int64 {
         }
         let argCount = body.FirstSuccessor(call) - 1
         for (i in 0..argCount) {
+            if (!needsSlot[Int64(i)]) { continue }
             body.InsertBefore(call, ExprKind.STORE, [body.Operand(call, UInt32(i) + 1), slots[Int64(i)]])
         }
         body.RemoveExpr(call)
