@@ -500,7 +500,9 @@ public class ArenaCGModuleDeclarations {
         }
         if (attr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(fn, "nounwind")
-            AddFnAttr(fn, "readonly")
+            // LLVM 21 represents function-wide read-only effects with the
+            // string memory attribute. The old enum `readonly` is parameter-only.
+            AddFnStringAttr(fn, "memory", attrValue: "read")
             AddFnAttr(fn, "willreturn")
         }
         if (!sig.cFunc || (row.defined && !row.isCFFIWrapper)) { SetCangjieGC(fn) }

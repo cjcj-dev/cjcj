@@ -191,8 +191,6 @@ public func LLCSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 }
 
 public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    SetOptionIf(setOptionHandler, !driverOptions.enableCompileDebug && !driverOptions.enableCoverage &&
-        driverOptions.displayLineInfo, "-disable-debug-info-print")
     // wasm32-wasi links one static module; PIC would require the dynamic-linking ABI.
     setOptionHandler(if (driverOptions.target.IsWasm()) { "--relocation-model=static" } else { "--relocation-model=pic" })
     SetOptionIf(setOptionHandler,
@@ -251,10 +249,6 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
         if (let Some(absolutePath) <- FileUtil.GetAbsPath(normalizedPath)) {
             setOptionHandler("--thinlto-cache-dir=" + FileUtil.TransferEscapeBacktick(absolutePath))
         }
-    }
-    if (GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O2) {
-        setOptionHandler("--mllvm")
-        setOptionHandler("--cj-safepoint-outline=false")
     }
     setOptionHandler("--mllvm")
     setOptionHandler("--cj-lto-opt")

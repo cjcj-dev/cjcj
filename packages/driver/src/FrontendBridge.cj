@@ -49,16 +49,10 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     // BackendOptions selects the IR pass. The late atomic instrumentation
     // in LLVM's code generator also needs llc's separate switch.
     if (opts.EnableTsan()) { args.add("-tsan") }
-    if (!opts.enableCompileDebug && !opts.enableCoverage && opts.displayLineInfo) {
-        args.add("-disable-debug-info-print")
-    }
     args.add(opts.GetStackTraceFormat())
     if (opts.target.os == OSType.DARWIN || opts.target.os == OSType.IOS ||
         opts.target.env == EnvironmentType.OHOS || opts.target.env == EnvironmentType.ANDROID) {
         args.add("--cj-stack-grow=false")
-    }
-    if (GetEffectiveOptimizationLevel(opts) == OptimizationLevel.O2) {
-        args.add("--cj-safepoint-outline=false")
     }
     cfg.clArgs = args.toArray()
     return cfg

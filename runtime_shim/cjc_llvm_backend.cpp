@@ -18,6 +18,7 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -169,6 +170,27 @@ struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
     }
 };
 
+struct StripCangjieResumePass : PassInfoMixin<StripCangjieResumePass> {
+    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
+    {
+        bool changed = false;
+        for (Function &F : M) {
+            if (!F.hasPersonalityFn() ||
+                classifyEHPersonality(F.getPersonalityFn()) != EHPersonality::Cangjie)
+                continue;
+            for (BasicBlock &BB : F) {
+                auto *resume = dyn_cast<ResumeInst>(BB.getTerminator());
+                if (!resume)
+                    continue;
+                new UnreachableInst(F.getContext(), resume);
+                resume->eraseFromParent();
+                changed = true;
+            }
+        }
+        return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
 {
@@ -204,7 +226,20 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     pb.crossRegisterProxies(lam, fam, cgam, mam);
 
     ModulePassManager pm;
-    if (auto err = pb.parsePassPipeline(pm, cfg.passes))
+    pm.addPass(StripCangjieResumePass());
+    // The frontend's in-process configuration historically used LLVM's
+    // default<O*> spelling, while the Cangjie lowering pipeline is required
+    // before LLVM 21 instruction selection. Keep the public configuration
+    // stable and route those two default spellings through the Cangjie
+    // pipeline registered above.
+    std::string pipeline = cfg.passes;
+    if (StringRef(pipeline).starts_with("default<O0>"))
+        pipeline.replace(0, 11, "cangjie-o0");
+    else if (StringRef(pipeline).starts_with("default<O2>"))
+        pipeline.replace(0, 11, "cangjie-o2");
+    else if (StringRef(pipeline).starts_with("default<O3>"))
+        pipeline.replace(0, 11, "cangjie-o3");
+    if (auto err = pb.parsePassPipeline(pm, pipeline))
         return err;
     if (cfg.verifyOut)
         pm.addPass(VerifierPass(/*FatalErrors=*/false));

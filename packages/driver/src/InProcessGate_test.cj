@@ -511,7 +511,7 @@ class InProcessGateTest {
             let cfg = BuildInProcessBackendConfig(opts)
             @Expect(cfg.passes, "default<" + names[i] + ">")
             @Expect(cfg.cgOptLevel, codeLevels[i])
-            @Expect(cfg.clArgs.contains("--cj-safepoint-outline=false"), levels[i] == OptimizationLevel.O2)
+            @Expect(!cfg.clArgs.contains("--cj-safepoint-outline=false"))
         }
         opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
