@@ -129,8 +129,8 @@ struct BaseInfo {
     Int16Ty = Type::getInt16Ty(C);
     Int32Ty = Type::getInt32Ty(C);
     Int64Ty = Type::getInt64Ty(C);
-    Int8PtrTy = Type::getInt8PtrTy(C);
-    Int32PtrTy = Type::getInt32PtrTy(C);
+    Int8PtrTy = PointerType::getUnqual(Type::getInt8Ty(C));
+    Int32PtrTy = PointerType::getUnqual(Type::getInt32Ty(C));
     Int8PtrNull = ConstantPointerNull::get(Int8PtrTy);
   }
 

@@ -49,7 +49,7 @@ bool isManagedAS1RefAccess(const Instruction &I);
 
 /// Return the pointee encoded in a typed pointer, if any.
 inline Type *getCJTypedPointeeType(PointerType *PT) {
-  return PT->isOpaque() ? nullptr : PT->getNonOpaquePointerElementType();
+  return nullptr;
 }
 
 /// Extract the StructType carried directly as ConstantAsMetadata
@@ -122,7 +122,7 @@ public:
   explicit CJStructTypeGCInfo(Module &Module) : CommonBitmap(Module) {
     PtrSize = DL.getPointerSize();
     assert(PtrSize ==
-               DL.getABITypeAlignment(Type::getInt8PtrTy(M.getContext())) &&
+               DL.getABITypeAlign(PointerType::getUnqual(Type::getInt8Ty(M.getContext()))) &&
            "PtrSize should be equal to PtrAlignment");
   }
   ~CJStructTypeGCInfo() = default;

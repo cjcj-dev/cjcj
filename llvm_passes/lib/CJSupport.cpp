@@ -9,49 +9,6 @@
 #include "llvm/Support/CommandLine.h"
 using namespace llvm;
 
-StructType *llvm::getTypeInfoLayout(LLVMContext &C) {
-  if (auto *ST = StructType::getTypeByName(C, "TypeInfo"))
-    if (!ST->isOpaque()) return ST;
-  Type *P = PointerType::get(C, 0);
-  Type *I8 = Type::getInt8Ty(C), *I16 = Type::getInt16Ty(C), *I32 = Type::getInt32Ty(C);
-  return StructType::get(C, {P,I8,I8,I16,I32,P,I32,I8,I8,I16,P,P,P,P,P,P,P,P});
-}
-StructType *llvm::getTypeLayoutType(GlobalVariable *GV) {
-  return getCJLayoutStructType(GV->getMetadata("RelatedType"));
-}
-std::string llvm::getPrimitiveTypeName(Type *Ty) {
-  if (auto *PT = dyn_cast<PointerType>(Ty)) return PT->getAddressSpace() == 1 ? "array_ref" : "array_cptr";
-  if (Ty->isIntegerTy()) switch (Ty->getIntegerBitWidth()) { case 1:return "array_bool"; case 8:return "array_int8"; case 16:return "array_int16"; case 32:return "array_int32"; case 64:return "array_int64"; default:break; }
-  if (Ty->is16bitFPTy()) return "array_float16";
-  if (Ty->isFloatTy()) return "array_float32";
-  if (Ty->isDoubleTy()) return "array_float64";
-  if (Ty->isStructTy()) return Ty->getStructName().str();
-  return "";
-}
-bool llvm::isPrimitiveTypeInfo(GlobalVariable *GV) { if (!GV) return false; static constexpr const char *Names[] = {"Unit.ti","Nothing.ti","Bool.ti","Rune.ti","Int8.ti","UInt8.ti","Int16.ti","UInt16.ti","Int32.ti","UInt32.ti","Int64.ti","UInt64.ti","Float16.ti","Float32.ti","Float64.ti","IntNative.ti","UIntNative.ti","CString.ti"}; for (const char *N : Names) if (GV->getName() == N) return true; return false; }
-unsigned llvm::getValueTypeSize(GlobalVariable *GV) {
-  if (!GV) return 0;
-  return StringSwitch<unsigned>(GV->getName())
-      .Cases("Unit.ti", "Nothing.ti", 0)
-      .Cases("Bool.ti", "Int8.ti", "UInt8.ti", 1)
-      .Cases("Int16.ti", "UInt16.ti", 2)
-      .Cases("Rune.ti", "Int32.ti", "UInt32.ti", 4)
-      .Cases("Int64.ti", "UInt64.ti", "Float64.ti", "IntNative.ti", "UIntNative.ti", "CString.ti", 8)
-      .Case("Float16.ti", 2).Case("Float32.ti", 4).Default(0);
-}
-std::pair<bool, TypeKind> llvm::getKnownTypeKind(GlobalVariable *GV) {
-  if (!GV) return {false, TK_MAX};
-  TypeKind K = StringSwitch<TypeKind>(GV->getName())
-      .Case("std.core:Object.ti", TK_CLASS).Case("std.core:String.ti", TK_STRUCT)
-      .Case("std.core:Thread.ti", TK_CLASS).Case("std.core:Any.ti", TK_INTERFACE)
-      .Case("std.core:Duration.ti", TK_STRUCT).Case("std.core:Hashable.ti", TK_INTERFACE)
-      .Case("std.core:Ordering.ti", TK_ENUM).Case("std.core:Resource.ti", TK_INTERFACE)
-      .Case("std.core:ToString.ti", TK_INTERFACE).Case("std.core:Exception.ti", TK_CLASS)
-      .Default(TK_MAX);
-  return {K != TK_MAX, K};
-}
-bool llvm::hasRunCangjieOpt(Module &M) { if (auto *V = mdconst::extract_or_null<ConstantInt>(M.getModuleFlag("Cangjie_OPT"))) return V->getZExtValue(); return false; }
-
 bool llvm::isHandledGCPointerType(Type *T) { return isGCPointerType(T) || (T->isStructTy() && containsGCPtrType(T)); }
 bool llvm::isMemoryContainsGCPtrType(Type *T) {
   // Opaque pointers carry no pointee type. Aggregate layouts are recovered
@@ -111,13 +68,7 @@ void llvm::getAllStructTypes(Value *V, SmallSet<StructType *,8> &STs) {
 }
 
 namespace llvm {
-cl::opt<bool> CJPipeline("cj-pipeline", cl::Hidden, cl::init(false));
-cl::opt<bool> DisableGCSupport("disable-gc-support", cl::Hidden, cl::init(false));
-cl::opt<bool> EnableBarrierOnly("enable-barrier-only", cl::Hidden, cl::init(false));
 cl::opt<bool> CangjieLTOPreOpt("cangjie-lto-pre-opt", cl::Hidden, cl::init(false));
 cl::opt<bool> CJLTOOpt("cj-lto-opt", cl::Hidden, cl::init(false));
 cl::opt<bool> CangjieJIT("cangjie-jit", cl::Hidden, cl::init(false));
-}
-PreservedAnalyses llvm::CJFillMetadata::run(Module &, ModuleAnalysisManager &) const {
-  return PreservedAnalyses::all();
 }

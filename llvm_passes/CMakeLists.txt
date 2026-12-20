@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(cjcj_llvm_passes LANGUAGES C CXX)
 
+if(NOT TARGET LibEdit::LibEdit)
+  add_library(LibEdit::LibEdit INTERFACE IMPORTED)
+endif()
 find_package(LLVM 21.1.8 CONFIG REQUIRED)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -25,6 +28,14 @@ set(CJCJ_SOURCES
   lib/CJRuntimeLowering.cpp
   lib/CJSimpleGraphColoring.cpp
   lib/CJSupport.cpp
+  lib/CJBarrierSplit.cpp
+  lib/CJBarrierOpt.cpp
+  lib/CJFillMetadata.cpp
+  lib/InsertCJTBAA.cpp
+  lib/ManagedABIGateVerifier.cpp
+  lib/CJIRVerifier.cpp
+  lib/CJWasmRoots.cpp
+  lib/CJAliasAnalysis.cpp
 )
 
 add_library(cjcj-llvm-passes SHARED ${CJCJ_SOURCES})

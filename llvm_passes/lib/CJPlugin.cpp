@@ -58,6 +58,14 @@ void registerCangjiePasses(PassBuilder &PB) {
     FAM.registerPass([] { return CangjieAA(); });
   });
 
+  PB.registerParseAACallback([](StringRef Name, AAManager &AA) {
+    if (Name == "cj-alias-analysis") {
+      AA.registerFunctionAnalysis<CangjieAA>();
+      return true;
+    }
+    return false;
+  });
+
   PB.registerPipelineParsingCallback(
       [](StringRef Name, ModulePassManager &MPM,
          ArrayRef<PassBuilder::PipelineElement>) {
@@ -79,10 +87,6 @@ void registerCangjiePasses(PassBuilder &PB) {
           MPM.addPass(CJSimpleGraphColoringPass());
           return true;
         }
-        if (Name == "cj-string-attrs" || Name == "cj-alias-analysis") {
-          MPM.addPass(CJIRVerifier());
-          return true;
-        }
         if (Name == "cangjie-o0") {
           MPM.addPass(CJIRVerifier());
           MPM.addPass(createModuleToFunctionPassAdaptor(InsertCJTBAA()));
@@ -94,6 +98,7 @@ void registerCangjiePasses(PassBuilder &PB) {
           MPM.addPass(PlaceSafepoints());
           MPM.addPass(CJBarrierOpt());
           MPM.addPass(CJRewriteStatepoint());
+          MPM.addPass(CJWasmRootsPass());
           return true;
         }
         return false;
