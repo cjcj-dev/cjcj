@@ -636,7 +636,15 @@ extend IRBuilder2 {
             ARRAY_COPY_STRUCT_INTRINSIC_NAME
         }
         let dataSize = CreateZExtOrTrunc(arrayCopyToInfo.dataSize, GetSizetLLVMType())
-        _ = CreateArrayCopyIntrinsic(intrinsicName, arrayCopyToInfo.dstBP, dst, arrayCopyToInfo.srcBP, src, dataSize)
+        let call = CreateArrayCopyIntrinsic(intrinsicName, arrayCopyToInfo.dstBP, dst, arrayCopyToInfo.srcBP, src,
+            dataSize)
+        if (intrinsicName == ARRAY_COPY_STRUCT_INTRINSIC_NAME) {
+            // Array-copy operands are byte-addressed, so the lowering cannot
+            // recover the managed fields from their LLVM pointer types. Carry
+            // the element layout explicitly for reference-bearing aggregates.
+            LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType",
+                LLVMCreateLayoutMetadata(GetLLVMContext(), elemLLVMType))
+        }
     }
 
     // Keep the final segment outside the loop so a single copy bypasses the
