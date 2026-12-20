@@ -627,7 +627,9 @@ extend IRBuilder2 {
         let intrinsicName = if (elemCGType.GetSize().isNone()) {
             ARRAY_COPY_GENERIC_INTRINSIC_NAME
         } else if (!IsTypeContainsRef(elemLLVMType)) {
-            ARRAY_COPY_STRUCT_INTRINSIC_NAME
+            let align = cgMod.GetPrefTypeAlignment(elemLLVMType)
+            CreateMemMove(dst, align, src, align, arrayCopyToInfo.dataSize)
+            return
         } else if (elemLLVMType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             ARRAY_COPY_REF_INTRINSIC_NAME
         } else {

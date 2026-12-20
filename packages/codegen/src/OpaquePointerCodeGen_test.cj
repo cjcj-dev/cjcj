@@ -246,11 +246,11 @@ class OpaquePointerCodeGenTest {
                 @Expect(primitive.contains("%" + side + ".arr.elem = getelementptr inbounds i64, ptr addrspace(1) %" +
                     side + ".arr.data,"))
             }
-            let move = primitive.split("\n").filter({ line => line.contains("call void @llvm.cj.array.copy.struct") }).toArray()
+            let move = primitive.split("\n").filter({ line => line.contains("call void @llvm.memmove.") }).toArray()
             @Assert(move.size, 1)
             @Expect(move[0].contains("%dst.arr.elem"))
             @Expect(move[0].contains("%src.arr.elem"))
-            @Expect(!primitive.contains("@llvm.memmove"))
+            @Expect(!primitive.contains("@llvm.cj.array.copy"))
             @Expect(managed.contains("call void @llvm.cj.array.copy.ref"))
             @Expect(!managed.contains("@llvm.memmove"))
 
