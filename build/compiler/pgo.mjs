@@ -3,9 +3,9 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-// The compiler SDK uses LLVM 15. Newer llvm-profdata versions can write
+// The compiler SDK uses LLVM 23. Newer llvm-profdata versions can write
 // indexed profiles that the SDK's opt cannot read.
-const LLVM_MAJOR = 15;
+const LLVM_MAJOR = 23;
 const INDEXED_PROFILE_MAGIC = 0x8169666f72706cffn;
 
 export function pgoPath(value, option) {

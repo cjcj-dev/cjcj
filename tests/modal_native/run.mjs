@@ -23,7 +23,7 @@ const schema=path.join(sdk,'schema/StdxChirFormat.fbs');
 const generated=path.join(sdk,'include/flatbuffers/StdxChirFormat_generated.h');
 const flatc=path.join(sdk,'third_party/flatbuffers/bin/flatc');
 const inputs = new Set([compiler,producer,schema,generated,flatc,path.join(sdk,'include/cangjie/CHIR/IR/AttributeInfo.h'),path.join(runtime,'libcangjie-runtime.so'),path.join(runtime,'libboundscheck.so'),
-  path.join(llvm,'libLLVM-15.so'),path.join(sdk,'modules',tuple,'std/std.runtime.cjo'),
+  path.join(llvm,'libLLVM.so.23.1'),path.join(sdk,'modules',tuple,'std/std.runtime.cjo'),
   path.join(sdk,'modules',tuple,'std/std.core.cjo'),path.join(sdk,'modules',tuple,'std/std.ast.cjo'),
   path.join(sdk,'lib',tuple,'libcangjie-ast-support.a'),path.join(sdk,'lib',tuple,'libcangjie-std-core.a')]);
 const identity = Object.fromEntries([...inputs].map(p => {

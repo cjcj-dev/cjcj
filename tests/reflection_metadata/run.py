@@ -76,7 +76,7 @@ try:
     for path in [a.compiler, a.sdk / 'bin/cjc', *archives, *native_objects,
                  *sorted((a.sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so')),
                  a.sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a',
-                 a.sdk / 'third_party/llvm/lib/libLLVM-15.so']:
+                 a.sdk / 'third_party/llvm/lib/libLLVM.so.23.1']:
         record['hashes'][str(path)] = sha(path)
     inspector = a.output / 'inspect'
     cmd = [a.sdk / 'bin/cjc', source / 'inspect.cj', '-O0', '-o', inspector]
@@ -84,7 +84,7 @@ try:
         cmd += ['--import-path', directory]
     cmd += ['--link-options', '--start-group ' + ' '.join(str(x) for x in archives) +
             ' --end-group ' + ' '.join(map(str, native_objects)) +
-            ' ' + str(a.sdk / 'third_party/llvm/lib/libLLVM-15.so') + ' -lstdc++']
+            ' ' + str(a.sdk / 'third_party/llvm/lib/libLLVM.so.23.1') + ' -lstdc++']
     if run(cmd, 'inspector-build'):
         raise RuntimeError('inspector build failed')
     record['hashes'][str(inspector)] = sha(inspector)

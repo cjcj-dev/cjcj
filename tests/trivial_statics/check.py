@@ -103,7 +103,7 @@ def main():
     record['input_hashes'] = {str(p): sha(p) for p in [
         sdk / 'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',
         sdk / 'runtime/lib/linux_x86_64_cjnative/libboundscheck.so',
-        sdk / 'third_party/llvm/lib/libLLVM-15.so',
+        sdk / 'third_party/llvm/lib/libLLVM.so.23.1',
         sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a']}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(sources)) as pool:
         results = list(pool.map(compile_one, sources))
