@@ -1626,9 +1626,27 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
     // Insert the new invoke into the old block.  We'll remove the old one in a
     // moment at which point this will become the new terminator for the
     // original block.
-    InvokeInst *SPInvoke = Builder.CreateGCStatepointInvoke(
-        StatepointID, NumPatchBytes, CallTarget, II->getNormalDest(),
-        II->getUnwindDest(), Flags, CallArgs, std::nullopt, std::nullopt, GCArgs, "token");
+    // Build the invoke on llvm.cj.gc.statepoint, matching the call path:
+    // same argument layout and the same "gc-live" and "struct-live" bundles.
+    // The generic gc.statepoint invoke dropped struct-live, so GC refs held in
+    // stack structs were not reported at invoke safepoints.
+    Function *SPFn = Intrinsic::getOrInsertDeclaration(
+        II->getModule(), Intrinsic::cj_gc_statepoint);
+    SmallVector<Value *, 8> SPArgs;
+    SPArgs.push_back(Builder.getInt64(StatepointID));
+    SPArgs.push_back(Builder.getInt32(NumPatchBytes));
+    SPArgs.push_back(CallTarget.getCallee());
+    SPArgs.push_back(Builder.getInt32(CallArgs.size()));
+    SPArgs.push_back(Builder.getInt32(Flags));
+    SPArgs.append(CallArgs.begin(), CallArgs.end());
+    SmallVector<OperandBundleDef, 2> SPBundles;
+    if (!GCArgs.empty())
+      SPBundles.emplace_back("gc-live", GCArgs);
+    if (!FieldArgs.empty())
+      SPBundles.emplace_back("struct-live", FieldArgs);
+    InvokeInst *SPInvoke =
+        Builder.CreateInvoke(SPFn, II->getNormalDest(), II->getUnwindDest(),
+                             SPArgs, SPBundles, "token");
 
     SPInvoke->setCallingConv(II->getCallingConv());
 
