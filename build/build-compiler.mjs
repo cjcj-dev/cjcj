@@ -744,8 +744,12 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       copyTree(parent + '/' + file, out + '/' + file);
   } else if (staticlibsSdk) {
     // Only .a + .cjo outputs are produced; nothing is installed into --out.
-    overlayDarwinStdTuple(std, sdk, platform.tuple);
-    copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
+    // Sharded final-std artifacts contain only modules/<tuple> (no lib/ or runtime/lib/).
+    copyTree(path.join(std, 'modules', platform.tuple), path.join(sdk, 'modules', platform.tuple));
+    for (const dir of ['lib/' + platform.tuple, 'runtime/lib/' + platform.tuple, 'third_party/flatbuffers/modules']) {
+      const srcDir = path.join(std, dir);
+      if (isDirectory(srcDir)) copyTree(srcDir, path.join(sdk, dir));
+    }
   } else if (winCrossSdk) {
     requireWindowsToolchain('Linux->Windows stage3 cross-build');
     overlayDarwinStdTuple(std, sdk, platform.tuple);
