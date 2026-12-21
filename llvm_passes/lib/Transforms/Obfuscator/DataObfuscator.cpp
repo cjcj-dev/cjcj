@@ -64,7 +64,7 @@ StringRef DataObfuscatorPass::getGlobalString(GlobalVariable &G) {
 }
 
 char *DataObfuscatorPass::getGlobalStringData(GlobalVariable &G,
-                                          unsigned int &Len,
+                                              unsigned int &Len,
                                               unsigned int &Offset) {
   char *Data = nullptr;
   uint64_t Num, ByteSize;
