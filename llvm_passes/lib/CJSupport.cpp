@@ -39,6 +39,11 @@ bool llvm::isSafepointCall(CallBase *CB) { return !CB->getCalledFunction() || !C
 bool llvm::isInt8AS1Pty(Type *T) { auto *P=dyn_cast<PointerType>(T); return P&&P->getAddressSpace()==1; }
 bool llvm::isInt8AS0Pty(Value *V) { auto *P=dyn_cast<PointerType>(V->getType()); return P&&P->getAddressSpace()==0; }
 namespace llvm {
-cl::opt<bool> CangjieLTOPreOpt("cangjie-lto-pre-opt", cl::Hidden, cl::init(false));
+// The cjc driver passes --cangjie-lto to the pre-link optimizer (ToolOptions.cj).
+cl::opt<bool> CangjieLTOPreOpt("cangjie-lto", cl::Hidden, cl::init(false));
+// Passed by the driver for LTO builds that neither link std.reflect nor keep
+// reflection. Accepted so the option parse matches the driver; reflection
+// metadata is still kept, which is the conservative behaviour.
+cl::opt<bool> CJDisableLTOReflection("cj-disable-lto-reflection", cl::Hidden, cl::init(false));
 cl::opt<bool> CJLTOOpt("cj-lto-opt", cl::Hidden, cl::init(false));
 }
