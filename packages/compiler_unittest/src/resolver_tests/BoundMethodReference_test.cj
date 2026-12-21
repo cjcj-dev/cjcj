@@ -179,6 +179,19 @@ public class BoundMethodReferenceTest {
     }
 
     @TestCase
+    public func unknownReceiverCallPrefersApplicableHalf(): Unit {
+        CheckUnknownReceiver("""
+            public class MethodRefBox {
+                public func probe(): Bool { false }
+                public func probe(this @local?): Bool { true }
+            }
+            public func check(opt: ?MethodRefBox, fallback: MethodRefBox @local!): Unit {
+                let _ = (opt ?? fallback).probe()
+            }
+            """, ASTMode.HALF)
+    }
+
+    @TestCase
     public func nestedLambdaUsesOuterThis(): Unit {
         let result = CompileResolverSource("""
             public class MethodRefBox {
