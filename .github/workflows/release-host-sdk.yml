@@ -443,6 +443,9 @@ jobs:
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required
     - name: Install Linux build dependencies
       run: node build/setup.mjs deps --platform linux-x64 --mode full
+    - name: Install Linux cjpm host SDK for full bootstrap
+      if: inputs.bootstrap_mode != 'seed'
+      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Download Linux native base for the seed compiler
       if: inputs.bootstrap_mode == 'seed'
       uses: actions/download-artifact@v8.0.2
@@ -480,7 +483,11 @@ jobs:
         rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
     - name: Cross-compile the Darwin stage 3 staticlibs
       run: |-
-        node build/build-compiler.mjs --stage stage3 --platform "$PLATFORM" --phase staticlibs --staticlibs-out ../darwin-staticlibs --sdk ../stage2 --std "$RUNNER_TEMP/final-std" --native ../base/native --out ../host-sdk --version "$VERSION" --incremental --target-dir ../stage3.target
+        host_args=()
+        if [[ "$BOOTSTRAP_MODE" != seed ]]; then
+          host_args=(--host-sdk ../linux-host)
+        fi
+        node build/build-compiler.mjs --stage stage3 --platform "$PLATFORM" --phase staticlibs --staticlibs-out ../darwin-staticlibs --sdk ../stage2 "${host_args[@]}" --std "$RUNNER_TEMP/final-std" --native ../base/native --out ../host-sdk --version "$VERSION" --incremental --target-dir ../stage3.target
         node build/setup.mjs pack --archive darwin-staticlibs.tar --dir ../darwin-staticlibs
     - name: Pack incremental Darwin staticlibs target cache (PAX nanosecond mtimes)
       if: steps.target_cache.outputs.cache-hit != 'true'
