@@ -483,6 +483,12 @@ void LayoutObfuscatorPass::recordDebugInfo(const Module &M) {
   }
 }
 
+// DI string operands are canonical only when non-empty; an empty string is
+// represented by a null operand (DIFile::getImpl asserts on MDString("")).
+static MDString *getCanonicalDIString(LLVMContext &Ctx, StringRef S) {
+  return S.empty() ? nullptr : MDString::get(Ctx, S);
+}
+
 bool LayoutObfuscatorPass::obfuscateDebugInfo(Module &M) {
   bool Changed = false;
   for (auto &F : M) {
@@ -494,11 +500,13 @@ bool LayoutObfuscatorPass::obfuscateDebugInfo(Module &M) {
       auto DL = dyn_cast<DILocation>(N);
 
       if (EnableObfSourcePath && DL->getFile()->getDirectory() != OBF_DEBUG_DIR_NAME) {
-        DL->getFile()->replaceOperandWith(1, MDString::get(M.getContext(), OBF_DEBUG_DIR_NAME));
+        DL->getFile()->replaceOperandWith(
+            1, getCanonicalDIString(M.getContext(), OBF_DEBUG_DIR_NAME));
         Changed = true;
       }
       if (EnableObfSourcePath && DL->getFile()->getFilename() != OBF_DEBUG_FILE_NAME) {
-        DL->getFile()->replaceOperandWith(0, MDString::get(M.getContext(), OBF_DEBUG_FILE_NAME));
+        DL->getFile()->replaceOperandWith(
+            0, getCanonicalDIString(M.getContext(), OBF_DEBUG_FILE_NAME));
         Changed = true;
       }
 
