@@ -158,11 +158,36 @@ export function linuxDepsForMode(mode, isUbuntu22) {
   ];
 }
 
-export function parseAptPrintUris(stdout) {
+export function resolveAptMirrorUri(url, readMirrorFile = (file) => fs.readFileSync(file, 'utf8')) {
+  const mirrorPrefix = 'mirror+file:';
+  if (!url.startsWith(mirrorPrefix)) return url;
+  const rest = url.slice(mirrorPrefix.length);
+  const split = rest.indexOf('/pool/');
+  if (split <= 0) return null;
+  const mirrorFile = rest.slice(0, split);
+  const relPath = rest.slice(split);
+  try {
+    const first = readMirrorFile(mirrorFile)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => /^https?:\/\//i.test(line));
+    if (!first) return null;
+    const base = first.split(/\s+/)[0].replace(/\/+$/, '');
+    return `${base}${relPath}`;
+  } catch {
+    return null;
+  }
+}
+
+export function parseAptPrintUris(stdout, readMirrorFile) {
   const entries = [];
   for (const line of String(stdout || '').split(/\r?\n/)) {
     const match = /^'([^']+)'\s+(\S+)\s+\d+\s+/.exec(line.trim());
-    if (match) entries.push({ url: match[1], file: match[2] });
+    if (!match) continue;
+    const resolved = resolveAptMirrorUri(match[1], readMirrorFile);
+    if (resolved && /^https?:\/\//i.test(resolved)) {
+      entries.push({ url: resolved, file: match[2] });
+    }
   }
   return entries;
 }

@@ -1895,12 +1895,18 @@ test('setup.mjs lean cross and ci dependency modes exclude heavy unrelated packa
   }
   const uris = parseAptPrintUris(
     "'http://archive.ubuntu.com/ubuntu/pool/main/n/ninja-build/ninja-build_1.11.1-2_amd64.deb' ninja-build_1.11.1-2_amd64.deb 12345 SHA256:abc\n" +
+      "'mirror+file:/etc/apt/apt-mirrors.txt/pool/main/b/binutils/binutils_2.42_amd64.deb' binutils_2.42_amd64.deb 999 SHA256:def\n" +
       "Reading package lists...\n",
+    () => '# comment\nhttp://azure.archive.ubuntu.com/ubuntu/ priority:1\n',
   );
   assert.deepEqual(uris, [
     {
       url: 'http://archive.ubuntu.com/ubuntu/pool/main/n/ninja-build/ninja-build_1.11.1-2_amd64.deb',
       file: 'ninja-build_1.11.1-2_amd64.deb',
+    },
+    {
+      url: 'http://azure.archive.ubuntu.com/ubuntu/pool/main/b/binutils/binutils_2.42_amd64.deb',
+      file: 'binutils_2.42_amd64.deb',
     },
   ]);
 

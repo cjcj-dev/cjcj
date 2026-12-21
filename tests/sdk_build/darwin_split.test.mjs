@@ -11,7 +11,10 @@ import {
   collectStaticlibArtifacts,
   packStaticlibs,
   rewriteBuildMembers,
+  rewriteLinkPhasePackage,
+  rewriteLinkPhaseWorkspace,
   staticlibMembers,
+  staticlibPackageDirs,
   staticlibReleaseDir,
   unpackStaticlibs,
   validateStage3Phase,
@@ -100,8 +103,20 @@ test('staticlib archives round-trip from the cross <triple>/release dir into the
     assert.ok(fs.existsSync(path.join(out, STATICLIBS_MANIFEST)));
     const native = staticlibReleaseDir(path.join(tmp, 'mac.target'), triple, { cross: false });
     assert.equal(native, path.join(tmp, 'mac.target', 'release'));
-    unpackStaticlibs({ archiveDir: out, releaseDir: native, platform: 'darwin-arm64', triple });
+    const unpacked = unpackStaticlibs({ archiveDir: out, releaseDir: native, platform: 'darwin-arm64', triple });
     assert.deepEqual(collectStaticlibArtifacts(native, names), manifest.files);
+    const pkgDirs = staticlibPackageDirs(out, unpacked);
+    assert.deepEqual(pkgDirs, names.slice().sort().map((n) => path.resolve(out, n)));
+    const linkWs = rewriteLinkPhaseWorkspace(workspace);
+    assert.deepEqual(workspaceBuildMembers(linkWs), ['packages/cjc']);
+    assert.doesNotMatch(linkWs, /"packages\/sema"/);
+    const cjcToml = fs.readFileSync(path.join(root, 'packages/cjc/cjpm.toml'), 'utf8');
+    const linkPkg = rewriteLinkPhasePackage(cjcToml, triple, pkgDirs);
+    assert.doesNotMatch(linkPkg, /^\[dependencies\]/m);
+    assert.doesNotMatch(linkPkg, /^\[test-dependencies\]/m);
+    assert.match(linkPkg, /\[target\.aarch64-apple-darwin\.bin-dependencies\]/);
+    assert.match(linkPkg, /path-option = \[/);
+    assert.match(linkPkg, /\[target\.aarch64-apple-darwin\]/);
     assert.throws(
       () => unpackStaticlibs({ archiveDir: out, releaseDir: native, platform: 'darwin-x64', triple: 'x86_64-apple-darwin' }),
       /built for darwin-arm64/,
@@ -122,6 +137,8 @@ test('build-compiler wires --phase staticlibs and --phase link through the split
   assert.match(text, /else if \(staticlibsSdk\) crossTarget = split\.triple/);
   assert.match(text, /rewriteBuildMembers\(await fs\.readFile\(manifest, 'utf8'\), members\)/);
   assert.match(text, /unpackStaticlibs\(\{/);
+  assert.match(text, /rewriteLinkPhaseWorkspace\(/);
+  assert.match(text, /rewriteLinkPhasePackage\(/);
   assert.match(text, /if \(split\?\.phase !== 'staticlibs'\)\s*run\(process\.execPath, \[source \+ '\/runtime_shim\/build_shim\.mjs'\]/);
   const packAt = text.indexOf('packStaticlibs({');
   assert.ok(packAt > 0 && packAt < text.indexOf("const product = await resolveProductBinary(release + '/bin'"), 'staticlibs returns before linking bin/cjc');
@@ -160,4 +177,6 @@ test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS w
   assert.match(staticlibsBlock, /if: inputs\.bootstrap_mode != 'seed'\n\s+run: node build\/setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/);
   assert.match(staticlibsBlock, /if \[\[ "\$BOOTSTRAP_MODE" != seed \]\]; then\n\s+host_args=\(--host-sdk \.\.\/linux-host\)/);
   assert.match(staticlibsBlock, /--sdk \.\.\/stage2 "\$\{host_args\[@\]\}"/);
+  assert.match(staticlibsBlock, /needs\.stdlib-cache-probe\.outputs\.hit == 'true' \|\| needs\.stdlib-shard\.result == 'success'/);
+  assert.match(staticlibsBlock, /name: Restore cached Darwin final std/);
 });

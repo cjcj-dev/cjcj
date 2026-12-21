@@ -63,7 +63,10 @@ import {
   checkStaticlibMembers,
   packStaticlibs,
   rewriteBuildMembers,
+  rewriteLinkPhasePackage,
+  rewriteLinkPhaseWorkspace,
   staticlibMembers,
+  staticlibPackageDirs,
   staticlibReleaseDir,
   unpackStaticlibs,
   validateStage3Phase,
@@ -914,27 +917,41 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         await fs.writeFile(manifest, rewriteBuildMembers(await fs.readFile(manifest, 'utf8'), members));
       } else {
         // Seed the native release dir with the Linux-built Darwin archives and
-        // interfaces before cjpm compiles packages/cjc and links bin/cjc.
-        unpackStaticlibs({
-          archiveDir: path.resolve(options.staticlibs),
+        // interfaces (retained for share/cjcj/cjo), and point packages/cjc at
+        // those prebuilt libraries via bin-dependencies.path-option so cjpm
+        // compiles only packages/cjc and links bin/cjc without recompiling the
+        // 19 library packages on macOS.
+        const archiveDir = path.resolve(options.staticlibs);
+        const unpacked = unpackStaticlibs({
+          archiveDir,
           releaseDir: release,
           platform: platformName,
           triple: split.triple,
         });
+        await fs.writeFile(manifest, rewriteLinkPhaseWorkspace(await fs.readFile(manifest, 'utf8')));
+        await fs.writeFile(
+          pkg,
+          rewriteLinkPhasePackage(
+            await fs.readFile(pkg, 'utf8'),
+            split.triple,
+            staticlibPackageDirs(archiveDir, unpacked),
+          ),
+        );
       }
     }
+    const useIncremental = incremental && split?.phase !== 'link';
     const pgoOption = pgo?.compileOption;
     if (!useCliOverrides) {
       if (!win) await prepareTrimpath(source, { pgoOption });
       // Legacy cjpm cannot track changes to the native shim or CJCJ_COMMIT.
-      if (incremental) rmrf(path.join(release, 'bin'));
+      if (useIncremental) rmrf(path.join(release, 'bin'));
     }
     const build = (extraArgs = []) => withCjpmLauncher(cjpm, cjpmEnv, target, (env) =>
       run(
         cjpm,
         [
           'build',
-          ...(incremental ? ['--incremental'] : []),
+          ...(useIncremental ? ['--incremental'] : []),
           ...(pipelineParallel ? ['--compile-pipeline-parallel'] : []),
           ...(crossTarget ? ['--target', crossTarget] : []),
           '--target-dir',
@@ -951,7 +968,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     // reused, but only when the compiler binaries, stdlib interfaces and cjpm
     // manifests are byte-identical; LLVM and runtime identity come from the
     // workflow cache keys that select the target cache.
-    const sourceStamps = incremental
+    const sourceStamps = useIncremental
       ? prepareSourceStamps({
           root: source,
           targetDir: target,
