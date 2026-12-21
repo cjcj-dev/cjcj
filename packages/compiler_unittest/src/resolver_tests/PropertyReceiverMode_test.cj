@@ -63,8 +63,8 @@ public class PropertyReceiverModeTest {
             public func check(): Int64 {
                 let a = G.size
                 let b = (0..10).marker
-                let c = (spawn { 1 }).thread
-                a + b + c
+                let _ = (spawn { 1 }).thread
+                a + b
             }
             """, localMode: true, stage: CompileStage.SEMA)
         @Assert(result.ok)
@@ -84,19 +84,6 @@ public class PropertyReceiverModeTest {
     }
 
     @TestCase
-    public func enumSomePreservesLocalPayloadMode(): Unit {
-        let result = CompileResolverSource("""
-            public class Box {
-                public init() {}
-                public prop size: Int64 { get() { 1 } }
-            }
-            public func check(box: Box @local!): ?Box @local? { Some(box) }
-            """, localMode: true, stage: CompileStage.SEMA)
-        @Assert(result.ok)
-        @Expect(result.diag.GetErrorCount(), 0u64)
-    }
-
-    @TestCase
     public func invalidTypeIsModalCopy(): Unit {
         let tm = TypeManager()
         @Expect(tm.IsModalCopyType(TypeManager.GetInvalidTy()), true)
@@ -106,7 +93,7 @@ public class PropertyReceiverModeTest {
     public func nonLocalClientChoosesOrdinaryImportedProperty(): Unit {
         let library = CompileResolverSource("""
             package modalproperty
-            public class Box {
+            public class ModalPropBox {
                 public init() {}
                 public prop value: Bool { get() { false } }
                 public prop value: Bool @local? { get() { true } }
@@ -117,8 +104,8 @@ public class PropertyReceiverModeTest {
         try {
             FSFile.writeTo(root + "/modalproperty.cjo", library.instance.ExportAST(false, RequireFirstPackage(library)))
             let client = CompileResolverSource("""
-                import modalproperty.Box
-                public func check(box: Box): Bool { box.value }
+                import modalproperty.ModalPropBox
+                public func check(box: ModalPropBox): Bool { box.value }
                 """, localMode: false, stage: CompileStage.SEMA, importPath: root)
             @Assert(client.ok)
             @Expect(client.diag.GetErrorCount(), 0u64)

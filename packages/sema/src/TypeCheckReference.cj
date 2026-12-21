@@ -672,7 +672,7 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
     let actualMode: Option<ASTMode> = if (let Some(obj) <- base) {
         CallSiteMode(tm, obj, enclosing, HashSet<Decl>())
     } else { Some(enclosing) }
-    let actual = if (!tm.localModeEnabled && actualMode.isNone()) { Some(ASTMode.NOT) } else { actualMode }
+    let actual = KnownReceiverMode(tm, actualMode)
     let receiverTy = if (let Some(obj) <- base) { obj.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
     let copy = IsModalCopyType(tm, receiverTy)
@@ -825,24 +825,30 @@ public func TypeCheckReferenceFilterTargetsInExtend(
 
 // A property's receiver is part of its overload identity. Filter before lookup
 // collapses duplicate declarations, for both implicit this and qualified access.
-private func IsModalCopyType(tm: TypeManager, ty: Option<Ty>): Bool {
+internal func IsModalCopyType(tm: TypeManager, ty: Option<Ty>): Bool {
     match (ty) {
         case Some(value) => tm.IsModalCopyType(value)
         case None => false
     }
 }
 
+// Without the local mode API every value is ordinary, so an unknown receiver is NOT.
+internal func KnownReceiverMode(tm: TypeManager, actual: Option<ASTMode>): Option<ASTMode> {
+    if (actual.isNone() && !tm.localModeEnabled) { return Some(ASTMode.NOT) }
+    return actual
+}
+
 private func PropertyReceiverMatches(actual: Option<ASTMode>, mode: ASTMode,
-    hasExactMatch: Bool, isCopyReceiver: Bool): Bool {
+    hasExactMatch: Bool, isCopyReceiver: Bool, preferHalf: Bool): Bool {
     match (actual) {
         case Some(actualMode) =>
             if (hasExactMatch) { return actualMode == mode }
             if (isCopyReceiver) { return true }
             return actualMode.IsSubMode(mode)
         case None =>
-            // An unknown receiver can still use ordinary or half-local properties.
-            // Keep the strict local overload for a later, more informed check.
-            return mode != ASTMode.FULL
+            // Same ranking as FilterBoundMethodReceivers: an unknown non-copy receiver may be
+            // local, so HALF wins when it competes; otherwise every candidate stays viable.
+            return !preferHalf || mode == ASTMode.HALF
     }
 }
 
@@ -855,20 +861,25 @@ private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Exp
     if (!hasProperty) { return }
     let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
     let actualMode = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
-    let actual = if (!tm.localModeEnabled && actualMode.isNone()) { Some(ASTMode.NOT) } else { actualMode }
+    let actual = KnownReceiverMode(tm, actualMode)
     let ty = if (let Some(b) <- base) { b.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
     let copy = IsModalCopyType(tm, ty)
     var exact = false
+    var hasHalf = false
     for (candidate in targets) {
-        if ((let Some(t) <- candidate) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t) &&
-            (let Some(actualMode) <- actual) && actualMode == PropertyMode(pd)) { exact = true }
+        if ((let Some(t) <- candidate) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t)) {
+            let mode = PropertyMode(pd)
+            if (mode == ASTMode.HALF) { hasHalf = true }
+            if ((let Some(m) <- actual) && m == mode) { exact = true }
+        }
     }
+    let preferHalf = !copy && hasHalf
     var i: Int64 = 0
     while (i < targets.size) {
         if ((let Some(t) <- targets[i]) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t)) {
             let mode = PropertyMode(pd)
-            if (!PropertyReceiverMatches(actual, mode, exact, copy)) {
+            if (!PropertyReceiverMatches(actual, mode, exact, copy, preferHalf)) {
                 targets.remove(at: i)
                 continue
             }

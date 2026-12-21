@@ -79,7 +79,10 @@ public class TypeChecker {
     }
 
     public init(ci: Option<CompilerInstance>) {
-        localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
+        localModeEnabled = match (ci) {
+            case Some(instance) => instance.globalOptions.enableLocalMode
+            case None => false
+        }
         let tm = if (let Some(instance) <- ci) { instance.typeManager } else { TypeManager() }
         tm.localModeEnabled = localModeEnabled
         if (let Some(instance) <- ci) {
