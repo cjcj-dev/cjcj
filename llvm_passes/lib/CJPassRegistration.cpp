@@ -1,6 +1,11 @@
 #include "llvm/IR/PassManager.h"
 #include "cjcj/Analysis/CJAliasAnalysis.h"
 #include "cjcj/Analysis/CJFunctionVarLifeTime.h"
+#include "cjcj/Analysis/ObfConfigAnalysis.h"
+#include "cjcj/Transforms/CJCFI/PtrAuthBackwardCFI.h"
+#include "cjcj/Transforms/Obfuscator/ControlFlowObfuscator.h"
+#include "cjcj/Transforms/Obfuscator/DataObfuscator.h"
+#include "cjcj/Transforms/Obfuscator/LayoutObfuscator.h"
 #include "cjcj/CJPasses.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
@@ -68,6 +73,10 @@ struct CJSimpleGraphColoringPass : PassInfoMixin<CJSimpleGraphColoringPass> {
 
 namespace cjcj {
 void registerCangjiePasses(PassBuilder &PB) {
+  PB.registerAnalysisRegistrationCallback([](ModuleAnalysisManager &MAM) {
+    MAM.registerPass([] { return ObfConfigAnalysis(); });
+  });
+
   PB.registerAnalysisRegistrationCallback([](FunctionAnalysisManager &FAM) {
     FAM.registerPass([] { return CangjieAA(); });
     FAM.registerPass([] { return CJFunctionVarLifeTime(); });
@@ -110,6 +119,10 @@ void registerCangjiePasses(PassBuilder &PB) {
           MPM.addPass(createModuleToPostOrderCGSCCPassAdaptor(CJPartialEscapeAnalysisPass()));
           return true;
         }
+        if (Name == "obf-controlflow") { MPM.addPass(ControlFlowObfuscatorPass()); return true; }
+        if (Name == "obf-data") { MPM.addPass(DataObfuscatorPass()); return true; }
+        if (Name == "obf-layout") { MPM.addPass(LayoutObfuscatorPass()); return true; }
+        if (Name == "cj-ptrauth-backward-cfi") { MPM.addPass(PtrAuthBackwardCFIPass()); return true; }
         return false;
       });
 

@@ -35,6 +35,11 @@ set(CJCJ_SOURCES
   lib/CJWasmRoots.cpp
   lib/CJAliasAnalysis.cpp
   lib/CJPipeline.cpp
+  lib/Analysis/ObfConfig.cpp
+  lib/Transforms/Obfuscator/ControlFlowObfuscator.cpp
+  lib/Transforms/Obfuscator/DataObfuscator.cpp
+  lib/Transforms/Obfuscator/LayoutObfuscator.cpp
+  lib/Transforms/CJCFI/PtrAuthBackwardCFI.cpp
   lib/Analysis/CJFunctionVarLifeTime.cpp
   lib/Transforms/IPO/CJPartialEscapeAnalysis.cpp
   lib/Transforms/Scalar/CJSimpleOpt.cpp

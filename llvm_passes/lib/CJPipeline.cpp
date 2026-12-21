@@ -29,9 +29,21 @@
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 #include "llvm/IR/InstIterator.h"
+#include "cjcj/Transforms/CJCFI/PtrAuthBackwardCFI.h"
+#include "cjcj/Transforms/Obfuscator/ControlFlowObfuscator.h"
+#include "cjcj/Transforms/Obfuscator/DataObfuscator.h"
+#include "cjcj/Transforms/Obfuscator/LayoutObfuscator.h"
+#include "llvm/Support/CommandLine.h"
 #include <iterator>
 
 using namespace llvm;
+
+extern cl::opt<bool> EnableConfigFlatten;
+extern cl::opt<bool> EnableConfigBcf;
+extern cl::opt<bool> EnableConfigObfString;
+extern cl::opt<bool> EnableConfigObfConst;
+extern cl::opt<bool> EnableObfLayout;
+extern cl::opt<bool> EnableCJPtrAuthBackwardCFI;
 
 namespace cjcj {
 namespace {
@@ -146,6 +158,12 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   MPM.addPass(PlaceSafepoints(Speed > 2 ? 64 : 16));
   MPM.addPass(CJBarrierOpt());
   MPM.addPass(CJRewriteStatepoint(Speed));
+  if (EnableConfigFlatten || EnableConfigBcf)
+    MPM.addPass(ControlFlowObfuscatorPass());
+  if (EnableConfigObfString || EnableConfigObfConst)
+    MPM.addPass(DataObfuscatorPass());
+  if (EnableObfLayout)
+    MPM.addPass(LayoutObfuscatorPass());
   MPM.addPass(CJWasmRootsPass());
 }
 
@@ -162,6 +180,8 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
                               OptimizationLevel Level) {
   addCangjieFrontend(MPM, Level);
   addCangjiePre(MPM, Level);
+  if (EnableCJPtrAuthBackwardCFI)
+    MPM.addPass(PtrAuthBackwardCFIPass());
   MPM.addPass(CJIRVerifier());
   if (Level.getSpeedupLevel() >= 2)
     addO2Extras(MPM);
@@ -225,6 +245,8 @@ void registerCangjiePipeline(PassBuilder &PB) {
           return true;
         }
         if (Name == "cangjie-lto-postlink") {
+          if (EnableCJPtrAuthBackwardCFI)
+            MPM.addPass(PtrAuthBackwardCFIPass());
           MPM.addPass(PB.buildLTODefaultPipeline(OptimizationLevel::O2, nullptr));
           addO2Extras(MPM);
           addCangjiePost(MPM, OptimizationLevel::O2);
