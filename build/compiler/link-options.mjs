@@ -125,6 +125,8 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
     const expected = [
       'runtime_shim/cjselfhost_llvmshim.o', 'runtime_shim/cjc_llvm_backend.o',
       'runtime_shim/libcjselfhost_support.a', 'runtime_shim/cjc_mimalloc.o',
+      // The Cangjie pass archive is linked from both [package] and the Darwin target section.
+      'runtime_shim/libcjcj-llvm-passes.a', 'runtime_shim/libcjcj-llvm-passes.a',
       '-headerpad_max_install_names', '-export_dynamic', link, '-lc++', '-rpath', nativeDirectory,
     ];
     if ([...effective].sort().join('\n') !== [...expected].sort().join('\n'))

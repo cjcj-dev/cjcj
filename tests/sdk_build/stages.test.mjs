@@ -55,7 +55,7 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'a4f906db5a5ce18ea7839d6e29f8da728af8233e');
+  assert.equal(pins.repos.llvm.sha,'bbce006d3c6a3d9a1b556b1bea4358e6e4b6b671');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
@@ -250,12 +250,12 @@ for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap
 
 for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
   test('stage1 uses checkout link and heap inputs: '+key,{skip:process.platform==='win32'},()=>{
-    const {platform,llvmDirectory,llvmLibrary,os}=sdkPlatform(key);
+    const {platform,llvmDirectory,llvmLibrary,llvmVersion,os}=sdkPlatform(key);
     const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
     const packageText=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
     const codegen=effectiveLinkOptions(fs.readFileSync(path.join(repo,'packages/codegen/cjpm.toml'),'utf8'),platform);
     assert.ok(codegen.includes('runtime_shim/cjc_llvm_backend.o'));
-    assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary));
+    assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary.replace(llvmVersion,'${LLVM_VERSION}')));
     const link='runtime_shim/stage1-'+llvmLibrary;
     const llvmLibraryFile=path.resolve(repo,'../native/third_party/llvm',llvmDirectory,llvmLibrary);
     for(const supports of [true,false]){
@@ -313,7 +313,8 @@ function compilerFixture(t){
   exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture']);
   const commit=exec('git',['rev-parse','HEAD']);
   put(native+'/third_party/llvm/include/llvm/IR/Module.h');
-  put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM-15.so');
+  put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM.so.23.1');
+  put(native+'/third_party/llvm/lib/libcjcj-llvm-passes.a','passes');
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
@@ -348,7 +349,7 @@ test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage1 shim'
-test -f runtime_shim/stage1-libLLVM-15.so
+test -f runtime_shim/stage1-libLLVM.so.23.1
 grep -Fq 'compile-option = "-O1' cjpm.toml
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
@@ -523,7 +524,7 @@ grep -F "compile-option = \\"$EXPECTED_OPT" cjpm.toml >/dev/null || exit 47
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
-  put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM-15.so','N LLVM');
+  put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
@@ -556,7 +557,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   const cjc=Buffer.concat([elfHeader(2),fs.readFileSync(parent+'/bin/cjc')]);
   put(parent+'/bin/cjc',cjc);
   put(parent+'/runtime/lib/'+tuple+'/libcangjie-runtime.so',elfHeader());
-  put(parent+'/third_party/llvm/lib/libLLVM-15.so',elfHeader());
+  put(parent+'/third_party/llvm/lib/libLLVM.so.23.1',elfHeader());
   cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist'],{},fixtureNativeTools(dir));
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const sdk=dir+'/fresh/cangjie';
@@ -570,7 +571,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',wasiTuple='wasm32_js_cjnative';
   for(const name of ['LICENSE','envsetup.sh','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
-  for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM-15.so'])
+  for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM.so.23.1'])
     put(sdk+'/'+name,elfHeader());
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
@@ -850,7 +851,7 @@ import cp from 'node:child_process';
 const spawn=cp.spawnSync;
 cp.spawnSync=(cmd,args,options)=>{
   if(cmd.endsWith('/gendef.exe')){
-    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll')})throw Error('wrong DLL');
+    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll')})throw Error('wrong DLL');
     return {status:0,stdout:'EXPORTS'};
   }
   if(cmd.endsWith('/llvm-dlltool.exe'))return spawn('ar',['rcs',args.at(-1),${JSON.stringify(dir+'/foundation-import.o')}]);
@@ -1058,7 +1059,7 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   const {child,calls,out}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
     if(cmd==='cmake' && args[0]==='--install' && args.length===2){
       const out=args[1].replace(/work\\/compiler$/,'out');
-      for(const rel of ['third_party/llvm/lib/libLLVM-15.so','third_party/python/bin/python3.11',
+      for(const rel of ['third_party/llvm/lib/libLLVM.so.23.1','third_party/python/bin/python3.11',
         'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
         const target=out+'/'+rel;
         fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
@@ -1080,7 +1081,7 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   ]);
   assert.deepEqual(nmArgs(calls,/\/cjselfhost_llvmshim\.o$/),[['--defined-only','--extern-only']]);
   assert.ok(calls.some(({cmd,args})=>cmd==='cmake' && args.includes('lldb') && args.includes('cangjie-ast-support')));
-  assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM-15.so'));
+  assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM.so.23.1'));
 });
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
 const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
@@ -2181,7 +2182,7 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
     const lines=fs.readFileSync(dir+'/log','utf8').trim().split('\n');
     assert.equal(lines.length,4);
     assert.ok(lines[3].includes('-arch x86_64'));
-    assert.ok(lines[3].includes('-I'+dir+'/sdk/third_party/llvm/include -c '+src+'/cjc_llvm_backend.cpp'));
+    assert.ok(lines[3].includes('-I'+dir+'/sdk/third_party/llvm/include -I'+dir+'/llvm_passes/include -c '+src+'/cjc_llvm_backend.cpp'));
     for(const [i,name] of ['cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].entries()){
       assert.ok(lines[i].includes('-arch x86_64'));assert.ok(lines[i].includes(name+'.c'));
     }
@@ -2204,8 +2205,8 @@ async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
   put(source+'/packages/cjc/cjpm.toml',fs.readFileSync(repo+'/packages/cjc/cjpm.toml','utf8'));
   put(source+'/runtime_shim/cjselfhost_llvmshim.o','shim');
   put(source+'/runtime_shim/cjc_mimalloc_win_shim.o','win-shim');
-  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','llvm');
-  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','llvm-f');
+  put(sdk+'/third_party/llvm/bin/LLVM-23.1.dll','llvm');
+  put(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll','llvm-f');
   if(importLib)put(sdk+'/third_party/llvm/lib/libmimalloc.dll.a','mimalloc-imp');
   if(dll)put(sdk+'/third_party/llvm/bin/libmimalloc.dll','mimalloc-dll');
   put(mingw+'/x86_64-w64-mingw32/lib/libc++.dll.a','cxx');
@@ -2547,7 +2548,8 @@ test('standalone Linux harness resolves both libraries from the member directory
     assert.ok(ffi.includes('cjselfhost_test = { path = "../../runtime_shim" }'));
     const flags=effectiveLinkOptions(manifest,'linux_'+arch);
     assert.ok(flags.includes('-lcjselfhost_support'));
-    assert.ok(!flags.some(arg=>arg.startsWith('runtime_shim/')));
+    assert.ok(flags.includes('runtime_shim/libcjcj-llvm-passes.a'));
+    assert.ok(!flags.some(arg=>arg.startsWith('runtime_shim/')&&arg!=='runtime_shim/libcjcj-llvm-passes.a'));
   }
 });
 
@@ -2555,8 +2557,8 @@ test('Darwin and MinGW link native test inputs for compiler_unittest and keep fr
   for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
     const windows=platform==='windows_x86_64';
     const flags=windows
-      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll',
-        '${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll',
+      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll',
+        '${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll',
         '${CANGJIE_HOME}/bin/libc++.dll','${CANGJIE_HOME}/bin/libunwind.dll']
       : ['-export_dynamic','-lc++','${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib',
         '-rpath','${CANGJIE_HOME}/third_party/llvm/lib'];
@@ -2576,8 +2578,8 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
   put(source+'/cjpm.toml',fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8'));
   put(source+'/packages/basic/src/Version.cj','package basic');
   const lib=path.join(mingw,'x86_64-w64-mingw32/lib');
-  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
-  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
+  put(sdk+'/third_party/llvm/bin/LLVM-23.1.dll','dll');
+  put(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll','dll');
   for(const name of ['libc++','libunwind']){
     put(path.join(lib,name+'.a'),'static');
     put(path.join(lib,name+'.dll.a'),'import');
@@ -2617,7 +2619,7 @@ test('Windows stage links are direct and leave package manifests intact during t
       const text=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const flags=effectiveLinkOptions(text,'windows_x86_64');
       assert.ok(!flags.some(arg=>arg.startsWith('@')),name);
-      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/libLLVM-15.dll').replaceAll('\\','/')),name);
+      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/LLVM-23.1.dll').replaceAll('\\','/')),name);
     }
   };
   await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
@@ -2780,7 +2782,7 @@ test('Windows response files link both shim objects and the exact C++ runtime im
     const args=changes['packages/'+name+'/cjpm.toml'].args;
     assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
     assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);
-    assert.ok(args.some(a=>a.endsWith('libLLVM-15.dll')),name);
+    assert.ok(args.some(a=>a.endsWith('LLVM-23.1.dll')),name);
     for(const dll of ['libc++.dll.a','libunwind.dll.a'])assert.ok(args.includes(fs.realpathSync(path.join(lib,dll))),name);
     for(const bare of ['-lc++','-lunwind'])assert.ok(!args.includes(bare),name+' '+bare);
   }
@@ -2886,15 +2888,15 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
   const winSrc=path.join(dir,'win-src'),winSdk=path.join(dir,'win-sdk'),winMingw=path.join(dir,'win-mingw');
   put(path.join(winSrc,'cjpm.toml'),workspaceToml);
   put(path.join(winSrc,'packages/cjc/cjpm.toml'),
-    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
-  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-15.dll'),'llvm');
-  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-Foundation-15.dll'),'llvmf');
+    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(winSdk,'third_party/llvm/bin/LLVM-23.1.dll'),'llvm');
+  put(path.join(winSdk,'third_party/llvm/bin/LLVM-Foundation-23.1.dll'),'llvmf');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),'cxx');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libunwind.dll.a'),'unwind');
   const winLink=await buildWindowsCompilerOverrideLinkOption(winSrc,winSdk,winMingw,path.join(winSrc,'.native-link'));
   assert.ok(winLink.includes('runtime_shim/cjc_runtime_config.o'),winLink);
   assert.match(winLink,/--stack=0x4000000/);
-  assert.match(winLink,/libLLVM-15\.dll/);
+  assert.match(winLink,/LLVM-23\.1\.dll/);
   assert.match(winLink,/libc\+\+\.dll\.a/);
 
   // Non-zero cjpm build --help exit must fail closed even if output mentions flag names.
@@ -2934,7 +2936,7 @@ mkdir -p "$tdir/release/bin"
 printf 'built' > "$tdir/release/bin/cjc"
 `,0o755);
   assert.equal(cjpmSupportsCliOverrides(host+'/tools/bin/cjpm',process.env),true);
-  put(native+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(native+'/third_party/llvm/lib/libLLVM.so.23.1','LLVM');
   put(native+'/third_party/llvm/bin/lldb');
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   const origToml='[workspace]\ncompile-option = "-O2"\n';
@@ -2948,7 +2950,7 @@ printf 'built' > "$tdir/release/bin/cjc"
   put(parent+'/bin/cjc-frontend','parent');
   put(parent+'/tools/bin/chir-dis','parent');
   put(parent+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
-  put(parent+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(parent+'/third_party/llvm/lib/libLLVM.so.23.1','LLVM');
   put(parent+'/third_party/llvm/bin/lldb');
   put(std+'/modules/'+tuple+'/current','std');
   put(std+'/lib/'+tuple+'/current','std');
@@ -3316,7 +3318,7 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
 
   if(process.platform!=='linux')return;
   const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
-  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/libLLVM-15.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/LLVM-23.1.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
@@ -3331,7 +3333,7 @@ cp.spawnSync=(cmd,args)=>{
       cjdb:fs.existsSync(path.join(root,'tools/bin/cjdb.exe')),
       xmlInLlvm:fs.existsSync(path.join(root,'third_party/llvm/bin/libxml2.dll')),
       xmlInTools:fs.existsSync(path.join(root,'tools/bin/libxml2.dll')),
-      dupLlvmInTools:fs.existsSync(path.join(root,'tools/bin/libLLVM-15.dll')),
+      dupLlvmInTools:fs.existsSync(path.join(root,'tools/bin/LLVM-23.1.dll')),
       dupLldbInTools:fs.existsSync(path.join(root,'tools/bin/liblldb.dll')),
       hasEntry:fs.existsSync(path.join(root,'bin/cjc.exe.entry')),
       hasLibexec:fs.existsSync(path.join(root,'libexec')),
@@ -3402,7 +3404,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const {installCjdb,ensureLinuxToolRunpath}=await import('../../build/lib/sdk-install.mjs');
   const dir=fixture(t),sdk=path.join(dir,'sdk');
   put(path.join(sdk,'third_party/llvm/bin/lldb'),'lldb',0o755);
-  put(path.join(sdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm');
+  put(path.join(sdk,'third_party/llvm/lib/libLLVM.so.23.1'),'llvm');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0'),'py10');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so'),'py');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0.bak'),'bak');
@@ -3415,7 +3417,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const cjdbPatchCalls=[];
   installCjdb(sdk,sdkPlatform('linux-x64'),{
     readelfCapture:(_cmd,args)=>args[1]===frontendSo
-      ? ' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n'
+      ? ' 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n'
       : ' 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]\n',
     patchelfRun:(cmd,args)=>cjdbPatchCalls.push([cmd,args]),
   });
@@ -3429,7 +3431,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const expectedToolsLibRpath='$ORIGIN:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib';
   installCjdb(sdk,sdkPlatform('linux-x64'),{
     readelfCapture:(_cmd,args)=>args[1]===frontendSo
-      ? ` 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n 0x000000000000000f (RPATH) Library rpath: [${expectedToolsLibRpath}]\n`
+      ? ` 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n 0x000000000000000f (RPATH) Library rpath: [${expectedToolsLibRpath}]\n`
       : '',
     patchelfRun:()=>{throw Error('must not invoke patchelf when DT_RPATH already matches');},
   });
@@ -3441,7 +3443,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const calls=[];
   const patchelfRun=(cmd,args)=>calls.push([cmd,args]);
   assert.equal(ensureLinuxToolRunpath(elfBin,sdkPlatform('linux-x64'),{
-    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n',
+    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n',
     patchelfRun,
   }),true);
   assert.deepEqual(calls,[['patchelf',['--force-rpath','--set-rpath','$ORIGIN/../lib:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib',elfBin]]]);
@@ -3492,7 +3494,7 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
     assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
   }
 
-  // Every workspace package linking Linux libLLVM-15.so must embed DT_RPATH to
+  // Every workspace package linking Linux libLLVM.so.${LLVM_VERSION} must embed DT_RPATH to
   // ${CANGJIE_HOME}/third_party/llvm/lib so cjpm test works without LD_LIBRARY_PATH pollution.
   for(const entry of fs.readdirSync(path.join(repo,'packages'),{withFileTypes:true})){
     if(!entry.isDirectory())continue;
@@ -3505,10 +3507,10 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
       assert.equal(seenTables.has(table),false,entry.name+' duplicate TOML table ['+table+']');
       seenTables.add(table);
     }
-    if(!text.includes('libLLVM-15.so'))continue;
+    if(!text.includes('/libLLVM.so.'))continue;
     for(const plat of ['linux_x86_64','linux_aarch64']){
       const flags=effectiveLinkOptions(text,plat);
-      assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so'),entry.name+' '+plat);
+      assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION}'),entry.name+' '+plat);
       assert.ok(flags.includes('--disable-new-dtags'),entry.name+' '+plat+' missing --disable-new-dtags');
       const rpathIdx=flags.indexOf('-rpath');
       assert.ok(rpathIdx>=0&&flags[rpathIdx+1]==='${CANGJIE_HOME}/third_party/llvm/lib',entry.name+' '+plat+' missing -rpath');
@@ -3571,7 +3573,7 @@ test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in 
   // startStage carries cjc-stage1 + symlinks even when native ships a regular tools/bin/chir-dis.
   const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
-  put(native+'/third_party/llvm/lib/libLLVM-15.so');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
+  put(native+'/third_party/llvm/lib/libLLVM.so.23.1');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
   put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
   startStage(out,host,native,std,next,p);
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage1'),'utf8'),'stage1-elf');
@@ -3691,7 +3693,7 @@ if [ "$FAIL_CJPM" = 1 ]; then exit 77; fi
 mkdir -p "$3/release/bin"
 printf 'built' > "$3/release/bin/cjc"
 `, 0o755);
-  put(native + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(native + '/third_party/llvm/lib/libLLVM.so.23.1', 'LLVM');
   put(native + '/third_party/llvm/bin/lldb');
   put(native + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
   const origToml = '[workspace]\ncompile-option = "-O2"\n';
@@ -3704,7 +3706,7 @@ printf 'built' > "$3/release/bin/cjc"
   put(parent + '/bin/cjc-frontend', 'parent');
   put(parent + '/tools/bin/chir-dis', 'parent');
   put(parent + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
-  put(parent + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(parent + '/third_party/llvm/lib/libLLVM.so.23.1', 'LLVM');
   put(parent + '/third_party/llvm/bin/lldb');
   put(std + '/modules/' + tuple + '/current', 'std');
   put(std + '/lib/' + tuple + '/current', 'std');

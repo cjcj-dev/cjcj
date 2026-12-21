@@ -73,7 +73,7 @@ OFFICIAL_TC="$REF" SELFHOST_TC="$SDK" SELFHOST_CJC="$SDK/bin/cjc" python3 tests/
 | 类型别名 | `typedefgate.mjs` | `typedefgate_corpus`、`typedefgate_meta` |
 | C 布局和内存 | `calign_gate.mjs`、`test_array_clone_metadata_unit.py` | — |
 | CJO 版本和依赖 | `cjo_version_gate.py`、`cjo_validation_diagnostic_test.py`、`test_cjo_dependencies.py` | `cjo_version_fixtures` |
-| 工作区和库 | `class_recovery_unit.py`、`bchir_linker_test.sh`、`std_concurrent_gate.py` | — |
+| 工作区和库 | `class_recovery_unit.py`、`bchir_linker_test.sh`、`std_concurrent_gate.py` | `llvm_library.py` |
 | ObjC | `objc_preamble_unit.py`、`objc_registry_before_gate.py`、`objc_interop_gate.sh` | `objc_registry_fixtures`、`objc_interop_fixtures` |
 | 继承和覆盖 | `abstract_redeclaration_gate.py`、`override_extend_gate.sh`、`override_extend_unit.py`、`override_resolver_gate.mjs`、`override_resolver_unit.py`、`override_top_gate.sh` | `abstract_redeclaration_fixtures`、`override_extend_fixtures`、`override_resolver_fixtures`、`override_top_fixtures` |
 | 注解、宏与诊断 | `anno_gate.mjs`、`calldiag_gate.mjs`、`generic_gate.mjs`、`macro_gate.mjs`、`test_gate.mjs`、`w4annot_gate.mjs` | `anno_fixtures`、`calldiag_fixtures`、`generic_fixtures`、`macro_fixtures`、`test_fixtures`、`w4annot_fixtures`、`zx_gate_lib.mjs` |
