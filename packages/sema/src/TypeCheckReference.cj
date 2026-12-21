@@ -644,7 +644,7 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
     return true
 }
 
-private func BoundMethodEnclosingMode(ctx: ASTContext, scopeName: String): ASTMode {
+internal func BoundMethodEnclosingMode(ctx: ASTContext, scopeName: String): ASTMode {
     // FUNC follows the lexical scope gates past anonymous lambda bodies.
     let owner = ScopeManager.GetCurSymbolByKind(SymbolKind.FUNC, ctx, scopeName)
         .flatMap({ sym => sym.node }).flatMap({ node => node as FuncDecl })
@@ -669,9 +669,10 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
     if (!hasMethod) { return }
     let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
     let base = (expr as MemberAccess).flatMap({ ma => ma.baseExpr })
-    let actual: Option<ASTMode> = if (let Some(obj) <- base) {
+    let actualMode: Option<ASTMode> = if (let Some(obj) <- base) {
         CallSiteMode(tm, obj, enclosing, HashSet<Decl>())
     } else { Some(enclosing) }
+    let actual = if (!tm.localModeEnabled && actualMode.isNone()) { Some(ASTMode.NOT) } else { actualMode }
     let receiverTy = if (let Some(obj) <- base) { obj.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
     let copy = IsModalCopyType(tm, receiverTy)
@@ -852,9 +853,9 @@ private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Exp
         if ((let Some(t) <- candidate) && t is PropDecl && IsInstanceMember(t)) { hasProperty = true; break }
     }
     if (!hasProperty) { return }
-    let owner = GetCurFuncBody(ctx, expr.scopeName).flatMap({ b => b.funcDecl })
-    let enclosing = owner.map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
-    let actual = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
+    let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
+    let actualMode = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
+    let actual = if (!tm.localModeEnabled && actualMode.isNone()) { Some(ASTMode.NOT) } else { actualMode }
     let ty = if (let Some(b) <- base) { b.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
     let copy = IsModalCopyType(tm, ty)

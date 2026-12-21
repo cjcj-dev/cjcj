@@ -27,7 +27,10 @@ private func JoinResultModesImpl(tm: TypeManager, values: ArrayList<Expr>, modeO
         if (ty.IsNothing()) { continue }
         let mode = match (modeOf(value)) {
             case Some(mode) => mode
-            case None => if (requireKnown) { return None } else { continue }
+            case None =>
+                if (tm.IsModalCopyType(ty)) { ASTMode.NOT }
+                else if (requireKnown) { return None }
+                else { continue }
         }
         if (tm.IsModalCopyType(ty)) {
             copy = if ((let Some(prior) <- copy) && prior != mode) { Some(ASTMode.HALF) } else { Some(mode) }

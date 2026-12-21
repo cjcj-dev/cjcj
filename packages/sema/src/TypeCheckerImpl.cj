@@ -157,6 +157,7 @@ public class TypeCheckerImpl {
         importManager!: Option<SemaImportManager> = None) {
         this.ci = ci
         this.typeManager = typeManager
+        typeManager.localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
         this.diag = diag
         this.importManager = importManager
     }

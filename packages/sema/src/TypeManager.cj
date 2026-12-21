@@ -928,6 +928,8 @@ public class TypeManager {
     private let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
     private let declToTypeAlias: HashMap<Int64, HashSet<String>>
     public var compileTestsOnly: Bool = false
+    // The checker shares this manager with reference and call filtering.
+    public var localModeEnabled: Bool = false
 
     public init() {
         builtinTyToExtendMap = ArrayList<TyExtendsEntry>()
@@ -966,6 +968,7 @@ public class TypeManager {
         anyTy = parent.anyTy
         ctypeTy = parent.ctypeTy
         compileTestsOnly = parent.compileTestsOnly
+        localModeEnabled = parent.localModeEnabled
         tyVarScopes.add(TyVarScope())
         memberNames = if (light) { parent.memberNames } else { HashMap<Decl, MemberNameIndex>() }
         constructorNames = if (light) { parent.constructorNames } else { HashMap<Decl, MemberNameIndex>() }
@@ -4297,6 +4300,7 @@ public class TypeManager {
 
     public func IsModalCopyType(ty: Ty): Bool {
         if (Ty.IsMetCType(ty)) { return true }
+        if (ty.kind == TypeKind.TYPE_INVALID) { return true }
         if (ty is PrimitiveTy) {
             // Primitive copyability is a language property. Keep this fallback independent
             // of Copyable declarations in std.core, which may be absent from an older CJO.
@@ -4307,7 +4311,7 @@ public class TypeManager {
                     TypeKind.TYPE_UINT32 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE |
                     TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 |
                     TypeKind.TYPE_IDEAL_FLOAT | TypeKind.TYPE_RUNE | TypeKind.TYPE_NOTHING |
-                    TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_INVALID => true
+                    TypeKind.TYPE_BOOLEAN => true
                 case _ => false
             }
         }
