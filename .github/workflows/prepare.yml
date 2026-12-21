@@ -273,6 +273,9 @@ jobs:
       with:
         path: &cpython_cache_path ${{ runner.temp }}/cpython
         key: ${{ steps.cpython_key.outputs.key }}
+    - name: Audit cjcj-llvm parity and minimal-invasive invariants
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
+      run: node build/ci/llvm-parity-audit.mjs --llvm-root ../sources/llvm
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work

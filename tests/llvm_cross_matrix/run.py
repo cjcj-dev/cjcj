@@ -10,6 +10,7 @@ and llvm-objdump.
 import argparse
 import os
 import re
+import struct
 import subprocess
 from pathlib import Path
 
@@ -76,31 +77,36 @@ def prepare_bitcodes(cjc, llvm_bin, source, out_dir, env):
     return bitcodes
 
 
-def parse_sections(readobj_out):
+def parse_objdump_sections(objdump_out):
     sections = []
-    cur = None
-    for line in readobj_out.splitlines():
-        s = line.strip()
-        if s == "Section {":
-            cur = {"name": "", "size": 0, "flags": []}
-        elif s == "}" and cur is not None:
-            sections.append(cur)
-            cur = None
-        elif cur is not None:
-            m = re.match(r"Name:\s*(\S+)", s)
-            if m:
-                cur["name"] = m.group(1)
-            m = re.match(r"(?:Size|RawDataSize):\s*(0x[0-9a-fA-F]+|\d+)", s)
-            if m:
-                cur["size"] = int(m.group(1), 0)
-            if "IMAGE_SCN_" in s or "SHF_" in s:
-                cur["flags"].append(s)
+    for line in objdump_out.splitlines():
+        m = re.match(r"^\s*\d+\s+(\S+)\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+(?:\s+(.*))?$", line)
+        if m:
+            sections.append({"name": m.group(1), "size": int(m.group(2), 16), "type": (m.group(3) or "").strip()})
     return sections
+
+
+def coff_section_characteristics(obj_path):
+    """Parse COFF section headers directly so IMAGE_SCN_MEM_WRITE is verified without llvm-readobj."""
+    data = obj_path.read_bytes()
+    _machine, num_sec, _ts, symtab_off, num_syms, opt_hdr_size, _chars = struct.unpack_from("<HHIIIHH", data, 0)
+    strtab_off = symtab_off + num_syms * 18
+    sec_off = 20 + opt_hdr_size
+    out = {}
+    for i in range(num_sec):
+        off = sec_off + i * 40
+        raw_name = data[off : off + 8].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        if raw_name.startswith("/") and raw_name[1:].isdigit() and symtab_off:
+            s_off = strtab_off + int(raw_name[1:])
+            raw_name = data[s_off : data.index(b"\x00", s_off)].decode("ascii", errors="replace")
+        characteristics = struct.unpack_from("<I", data, off + 36)[0]
+        out[raw_name] = characteristics
+    return out
 
 
 def verify_target(llvm_bin, target, opt, bc_path, out_dir, env):
     llc = llvm_bin / "llc"
-    readobj = llvm_bin / "llvm-readobj"
+    objdump = llvm_bin / "llvm-objdump"
     asm_path = out_dir / f"{target}.{opt}.s"
     obj_path = out_dir / f"{target}.{opt}.o"
 
@@ -115,23 +121,27 @@ def verify_target(llvm_bin, target, opt, bc_path, out_dir, env):
     if raw_sp:
         raise RuntimeError(f"{target} {opt}: found {len(raw_sp)} raw CJ_MCC_HandleSafepoint call(s)")
 
-    sec_out = run_checked([readobj, "--sections", obj_path], env=env)
-    sections = parse_sections(sec_out)
-    by_name = {sec["name"]: sec for sec in sections}
+    sec_out = run_checked([objdump, "-h", obj_path], env=env)
+    sections = parse_objdump_sections(sec_out)
+    by_name = {}
+    for sec in sections:
+        by_name[sec["name"]] = by_name.get(sec["name"], 0) + sec["size"]
 
     if "apple-darwin" in target:
         for req in ("__cjstackmap", "__cjfuncmap", "__cjinit_func"):
-            if req not in by_name or by_name[req]["size"] == 0:
+            if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty Mach-O section {req} (got {sorted(by_name)})")
     elif "mingw32" in target:
         for req in (".cjsm$m", ".cjfuncmap$m", ".cjinit_function"):
-            if req not in by_name or by_name[req]["size"] == 0:
+            if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty COFF section {req} (got {sorted(by_name)})")
-        if not any("IMAGE_SCN_MEM_WRITE" in f for f in by_name[".cjfuncmap$m"]["flags"]):
-            raise RuntimeError(f"{target} {opt}: COFF .cjfuncmap$m must carry IMAGE_SCN_MEM_WRITE")
+        chars = coff_section_characteristics(obj_path)
+        IMAGE_SCN_MEM_WRITE = 0x80000000
+        if not (chars.get(".cjfuncmap$m", 0) & IMAGE_SCN_MEM_WRITE):
+            raise RuntimeError(f"{target} {opt}: COFF .cjfuncmap$m must carry IMAGE_SCN_MEM_WRITE (0x{chars.get('.cjfuncmap$m', 0):x})")
     else:
         for req in ("cjmeta_stackmap", "cjmeta_funcmap"):
-            if req not in by_name or by_name[req]["size"] == 0:
+            if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty ELF section {req} (got {sorted(by_name)})")
 
     print(f"PASS {target:26s} {opt} (asm+obj, sections verified)", flush=True)
