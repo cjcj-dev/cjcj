@@ -4298,9 +4298,16 @@ public class TypeManager {
     public func IsModalCopyType(ty: Ty): Bool {
         if (Ty.IsMetCType(ty)) { return true }
         if (ty is PrimitiveTy) {
+            // Primitive copyability is a language property. Keep this fallback independent
+            // of Copyable declarations in std.core, which may be absent from an older CJO.
             return match (ty.kind) {
-                case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_RUNE | TypeKind.TYPE_NOTHING |
-                    TypeKind.TYPE_IDEAL_FLOAT | TypeKind.TYPE_IDEAL_INT | TypeKind.TYPE_INVALID => true
+                case TypeKind.TYPE_UNIT | TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 |
+                    TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 | TypeKind.TYPE_INT_NATIVE |
+                    TypeKind.TYPE_IDEAL_INT | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 |
+                    TypeKind.TYPE_UINT32 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE |
+                    TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 |
+                    TypeKind.TYPE_IDEAL_FLOAT | TypeKind.TYPE_RUNE | TypeKind.TYPE_NOTHING |
+                    TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_INVALID => true
                 case _ => false
             }
         }

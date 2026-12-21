@@ -646,9 +646,12 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
 
 private func BoundMethodEnclosingMode(ctx: ASTContext, scopeName: String): ASTMode {
     // FUNC follows the lexical scope gates past anonymous lambda bodies.
-    return ScopeManager.GetCurSymbolByKind(SymbolKind.FUNC, ctx, scopeName)
+    let owner = ScopeManager.GetCurSymbolByKind(SymbolKind.FUNC, ctx, scopeName)
         .flatMap({ sym => sym.node }).flatMap({ node => node as FuncDecl })
-        .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
+    match (owner) {
+        case Some(fd) => GetReceiverMode(fd)
+        case None => ASTMode.NOT
+    }
 }
 
 // Rank bound methods only after generic/type matching has established which
@@ -671,7 +674,7 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
     } else { Some(enclosing) }
     let receiverTy = if (let Some(obj) <- base) { obj.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
-    let copy = receiverTy.map({ ty => tm.IsModalCopyType(ty) }) ?? false
+    let copy = IsModalCopyType(tm, receiverTy)
     var best = 0
     let ranks = ArrayList<Int64>()
     for (fd in targets) {
@@ -821,6 +824,27 @@ public func TypeCheckReferenceFilterTargetsInExtend(
 
 // A property's receiver is part of its overload identity. Filter before lookup
 // collapses duplicate declarations, for both implicit this and qualified access.
+private func IsModalCopyType(tm: TypeManager, ty: Option<Ty>): Bool {
+    match (ty) {
+        case Some(value) => tm.IsModalCopyType(value)
+        case None => false
+    }
+}
+
+private func PropertyReceiverMatches(actual: Option<ASTMode>, mode: ASTMode,
+    hasExactMatch: Bool, isCopyReceiver: Bool): Bool {
+    match (actual) {
+        case Some(actualMode) =>
+            if (hasExactMatch) { return actualMode == mode }
+            if (isCopyReceiver) { return true }
+            return actualMode.IsSubMode(mode)
+        case None =>
+            // An unknown receiver can still use ordinary or half-local properties.
+            // Keep the strict local overload for a later, more informed check.
+            return mode != ASTMode.FULL
+    }
+}
+
 private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Expr,
     base: Option<Expr>, targets: ArrayList<Option<Decl>>): Unit {
     var hasProperty = false
@@ -833,18 +857,17 @@ private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Exp
     let actual = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
     let ty = if (let Some(b) <- base) { b.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
-    let copy = ty.map({ t => tm.IsModalCopyType(t) }) ?? false
+    let copy = IsModalCopyType(tm, ty)
     var exact = false
     for (candidate in targets) {
         if ((let Some(t) <- candidate) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t) &&
-            (actual.map({ m => m == PropertyMode(pd) }) ?? false)) { exact = true }
+            (let Some(actualMode) <- actual) && actualMode == PropertyMode(pd)) { exact = true }
     }
     var i: Int64 = 0
     while (i < targets.size) {
         if ((let Some(t) <- targets[i]) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t)) {
             let mode = PropertyMode(pd)
-            if (exact && !(actual.map({ m => m == mode }) ?? false) ||
-                !copy && !(actual.map({ m => m.IsSubMode(mode) }) ?? (mode == ASTMode.HALF))) {
+            if (!PropertyReceiverMatches(actual, mode, exact, copy)) {
                 targets.remove(at: i)
                 continue
             }

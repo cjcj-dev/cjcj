@@ -1267,6 +1267,11 @@ private class CallSiteModeQuery {
             }
             return target.resolvedMode
         }
+        if (let Some(unary) <- (expr as UnaryExpr)) {
+            if (let Some(lowered) <- unary.desugarExpr) { return Evaluate(lowered) }
+            if (let Some(operand) <- unary.expr) { return Evaluate(operand) }
+            return Some(unary.resolvedMode)
+        }
         if (let Some(be) <- (expr as BinaryExpr)) {
             // `a ?? b` yields the content of `a`, or `b`. A right side that cannot complete normally
             // (throw/return, type Nothing) contributes no value, so the result has the mode of `a`.
@@ -1279,6 +1284,43 @@ private class CallSiteModeQuery {
                 if ((let Some(l) <- leftMode) && (let Some(r) <- rightMode) && l == r) { return l }
                 return None
             }
+            if (let Some(lowered) <- be.desugarExpr) { return Evaluate(lowered) }
+            if ((let Some(ty) <- be.GetTy()) && typeManager.IsModalCopyType(ty)) {
+                return Some(ASTMode.NOT)
+            }
+            if (be.resolvedMode != ASTMode.NOT) { return Some(be.resolvedMode) }
+            let leftMode: Option<ASTMode> = if (let Some(left) <- be.leftExpr) { Evaluate(left) } else { None }
+            let rightMode: Option<ASTMode> = if (let Some(right) <- be.rightExpr) { Evaluate(right) } else { None }
+            if ((let Some(left) <- leftMode) && (let Some(right) <- rightMode)) {
+                return Some(if (left == right) { left } else { ASTMode.HALF })
+            }
+            return Some(ASTMode.NOT)
+        }
+        if (let Some(conv) <- (expr as TypeConvExpr)) {
+            if (let Some(lowered) <- conv.desugarExpr) { return Evaluate(lowered) }
+            if ((let Some(ty) <- conv.GetTy()) && typeManager.IsModalCopyType(ty)) {
+                return Some(ASTMode.NOT)
+            }
+            if (let Some(operand) <- conv.expr) { return Evaluate(operand) }
+            return Some(conv.resolvedMode)
+        }
+        if (let Some(isExpr) <- (expr as IsExpr)) {
+            if (let Some(lowered) <- isExpr.desugarExpr) { return Evaluate(lowered) }
+            return Some(ASTMode.NOT)
+        }
+        if (let Some(update) <- (expr as IncOrDecExpr)) {
+            if (let Some(lowered) <- update.desugarExpr) { return Evaluate(lowered) }
+            if (let Some(operand) <- update.expr) { return Evaluate(operand) }
+            return Some(update.resolvedMode)
+        }
+        if (let Some(range) <- (expr as RangeExpr)) {
+            if (let Some(lowered) <- range.desugarExpr) { return Evaluate(lowered) }
+            if (range.resolvedMode != ASTMode.NOT) { return Some(range.resolvedMode) }
+            return Some(ASTMode.NOT)
+        }
+        if (let Some(lambda) <- (expr as LambdaExpr)) {
+            if (let Some(lowered) <- lambda.desugarExpr) { return Evaluate(lowered) }
+            return Some(lambda.resolvedMode)
         }
         // An if/match/try yields one of its branches; a branch that cannot complete normally (type
         // Nothing) contributes no value. Differing branch modes join to HALF, as in
@@ -1338,6 +1380,27 @@ private func ReceiverAtCall(call: CallExpr, ctx: Option<ASTContext>): ASTMode {
     return ASTMode.NOT
 }
 
+private func IsModalCopyArgument(typeManager: TypeManager, value: Expr): Bool {
+    match (value.GetTy()) {
+        case Some(ty) => Ty.IsTyCorrect(ty) && typeManager.IsModalCopyType(ty)
+        case None => false
+    }
+}
+
+private func IsModalCopyReceiver(typeManager: TypeManager, receiverTy: Option<Ty>): Bool {
+    match (receiverTy) {
+        case Some(ty) => typeManager.IsModalCopyType(ty)
+        case None => false
+    }
+}
+
+private func ReceiverModePermits(actual: Option<ASTMode>, required: ASTMode, isCopyReceiver: Bool): Bool {
+    match (actual) {
+        case Some(mode) => mode.IsSubMode(required) || isCopyReceiver
+        case None => true
+    }
+}
+
 private func PermitsModalCall(typeManager: TypeManager, unit: FunctionMatchingUnit, call: CallExpr, receiver: ASTMode): Bool {
     let fd = unit.fd
     let base = call.baseFunc ?? return true;
@@ -1360,14 +1423,15 @@ private func PermitsModalCall(typeManager: TypeManager, unit: FunctionMatchingUn
             actual = CallSiteMode(typeManager, obj, receiver, HashSet<Decl>())
             receiverTy = obj.GetTy()
         }
-        if ((let Some(m) <- actual) && !m.IsSubMode(GetReceiverMode(fd)) &&
-            !(receiverTy.map({ t => typeManager.IsModalCopyType(t) }) ?? false)) { return false }
+        if (!ReceiverModePermits(actual, GetReceiverMode(fd), IsModalCopyReceiver(typeManager, receiverTy))) {
+            return false
+        }
     }
     for (i in 0..call.args.size) {
         if (let Some(value) <- call.args[i].expr) {
             // Candidate argument checking may have rolled back the speculative expression type.
             // Use the already matched, substituted parameter for Copyable conversions in that case.
-            if ((value.GetTy().map({ ty => Ty.IsTyCorrect(ty) && typeManager.IsModalCopyType(ty) }) ?? false) ||
+            if (IsModalCopyArgument(typeManager, value) ||
                 (i < unit.tysInArgOrder.size &&
                 typeManager.IsModalCopyType(typeManager.ApplySubstPack(unit.tysInArgOrder[i], unit.typeMapping)))) {
                 continue
@@ -1411,7 +1475,10 @@ private func FilterReceiverModes(typeManager: TypeManager, call: CallExpr, enclo
     if ((let Some(member) <- (base as MemberAccess)) && (let Some(obj) <- member.baseExpr)) {
         actual = CallSiteMode(typeManager, obj, enclosing, HashSet<Decl>())
     }
-    let m = actual ?? ASTMode.NOT
+    let m = match (actual) {
+        case Some(mode) => mode
+        case None => ASTMode.NOT
+    }
     var exact = false
     var sub = false
     for (i in 0..marks.size) {
