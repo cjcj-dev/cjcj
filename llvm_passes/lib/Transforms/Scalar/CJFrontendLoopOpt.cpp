@@ -665,9 +665,8 @@ bool foldCheckedSum(Loop &L, const CheckedSum &Sum, LoopInfo &LI,
     }
   });
   ValueToValueMapTy PeelMap;
-  if (!peelLoop(&L, 1, /*PeelLast=*/false, &LI, &SE, DT, &AC,
-                /*PreserveLCSSA=*/true, PeelMap))
-    return false;
+  peelLoop(&L, 1, /*PeelLast=*/false, &LI, &SE, DT, &AC,
+           /*PreserveLCSSA=*/true, PeelMap);
   Changed = true;
 
   auto *Exit = latchExit(L);
@@ -887,9 +886,9 @@ PreservedAnalyses CJFrontendLoopOptPass::run(Function &F,
     }
     if (LoopArrayView && shouldPeelArrayViewLoop(*L, DT, SE)) {
       ValueToValueMapTy PeelMap;
-      if (peelLoop(L, 1, /*PeelLast=*/false, &LI, &SE, DT, &AC,
-                   /*PreserveLCSSA=*/true, PeelMap))
-        Changed = true;
+      peelLoop(L, 1, /*PeelLast=*/false, &LI, &SE, DT, &AC,
+               /*PreserveLCSSA=*/true, PeelMap);
+      Changed = true;
     }
   }
 

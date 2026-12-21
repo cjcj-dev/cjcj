@@ -2185,7 +2185,8 @@ chainToBasePointerCost(SmallVectorImpl<Instruction *> &Chain,
     } else if (GetElementPtrInst *GEP = dyn_cast<GetElementPtrInst>(Instr)) {
       // Cost of the address calculation
       Type *ValTy = GEP->getSourceElementType();
-      Cost += TTI.getAddressComputationCost(ValTy);
+      Cost += TTI.getAddressComputationCost(
+          ValTy, nullptr, nullptr, TargetTransformInfo::TCK_SizeAndLatency);
 
       // And cost of the GEP itself
       // TODO: Use TTI->getGEPCost here (it exists, but appears to be not
@@ -2306,9 +2307,11 @@ static Instruction *rematerializeChain(ArrayRef<Instruction *> ChainToBase,
     Instruction *ClonedValue = Instr->clone();
     ClonedValue->insertBefore(InsertBefore);
     ClonedValue->setName(Instr->getName() + ".remat");
-    if (auto PrevInst = ClonedValue->getPrevNonDebugInstruction()) {
+    Instruction *PrevInst = ClonedValue->getPrevNode();
+    while (PrevInst && isa<DbgInfoIntrinsic>(PrevInst))
+      PrevInst = PrevInst->getPrevNode();
+    if (PrevInst)
       ClonedValue->setDebugLoc(PrevInst->getDebugLoc());
-    }
 
     // If it is not first instruction in the chain then it uses previously
     // cloned value. We should update it to use cloned value.
@@ -3125,7 +3128,7 @@ static bool markReceiverField(GetElementPtrInst &GEP, const DataLayout &DL) {
   if (!Arg || !Index || Index->isNegative() || Index->getBitWidth() != 64)
     return false;
   bool CanBeNull, CanBeFreed;
-  uint64_t Bytes = Arg->getPointerDereferenceableBytes(DL, CanBeNull, CanBeFreed);
+  uint64_t Bytes = Arg->getPointerDereferenceableBytes(DL, CanBeNull, &CanBeFreed);
   uint64_t Stride = DL.getTypeAllocSize(GEP.getSourceElementType());
   if (CanBeNull || CanBeFreed || Bytes > INT64_MAX ||
       Index->getZExtValue() >= Bytes / Stride)

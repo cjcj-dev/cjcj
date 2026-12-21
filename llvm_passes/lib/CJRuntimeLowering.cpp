@@ -699,7 +699,7 @@ public:
             .Case("CJ_MCC_NewArray8", 1)
             .Case("CJ_MCC_NewArray16", 2)
             .Case("CJ_MCC_NewArray32", 4)
-            .Cases("CJ_MCC_NewArray64", "CJ_MCC_NewObjArray", 8)
+            .Cases({"CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"}, 8)
             .Default(0);
         return ElemSizeOp->equalsInt(Stride) ? Stride : 0;
       };
@@ -740,7 +740,7 @@ public:
         Check->getTerminator()->eraseFromParent();
 
         CI->removeFromParent();
-        // Slow and Fast are new blocks without terminators yet.  In LLVM 21
+        // Slow and Fast are new blocks without terminators yet.
         // getTerminator() therefore returns null, so insertBefore(null)
         // dereferences a null insertion point.  Insert at the end of each
         // block and add the branch terminators below.

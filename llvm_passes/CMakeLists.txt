@@ -4,7 +4,7 @@ project(cjcj_llvm_passes LANGUAGES C CXX)
 if(NOT TARGET LibEdit::LibEdit)
   add_library(LibEdit::LibEdit INTERFACE IMPORTED)
 endif()
-find_package(LLVM 21.1.8 CONFIG REQUIRED)
+find_package(LLVM 23.1.8 CONFIG REQUIRED)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

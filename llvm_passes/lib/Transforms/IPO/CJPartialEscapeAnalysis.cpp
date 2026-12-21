@@ -319,7 +319,7 @@ public:
   NonEscapeRewriter(CallGraphUpdater *CGUpdater, Module *M,
                     CJEscapeAnalysis::PhiRewriteMap &RewritePhiIncoming)
       : CGUpdater(CGUpdater), M(M), RewritePhiIncoming(RewritePhiIncoming) {
-    CJMemset = Intrinsic::getDeclaration(
+    CJMemset = Intrinsic::getOrInsertDeclaration(
         M, Intrinsic::cj_memset,
         {PointerType::get(Type::getInt8Ty(M->getContext()), 0)});
   }
@@ -4115,7 +4115,7 @@ static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
         FAM.invalidate(*F, PreservedAnalyses::none());
         auto &TTI = FAM.getResult<TargetIRAnalysis>(*F);
         // simplifyCFG may erase or merge the block it is given. Advance the
-        // list iterator before invoking it so LLVM 21 cannot dereference an
+        // list iterator before invoking it so LLVM cannot dereference an
         // invalidated range-for iterator after a CFG rewrite.
         for (auto BI = F->begin(); BI != F->end();) {
           BasicBlock *BB = &*BI++;

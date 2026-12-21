@@ -5,7 +5,28 @@
  */
 
 import sync from 'node:fs';
+import path from 'node:path';
 import { runCapture } from '../common.mjs';
+
+// Keep the SDK link name in one place. CI and downstream SDK builds can select
+// another LLVM minor with LLVM_VERSION without changing platform metadata.
+function discoverLlvmVersion() {
+  const explicit = (process.env.LLVM_VERSION || '').trim().replace(/^v/, '');
+  if (explicit) return explicit;
+  const candidates = [
+    process.env.CJCJ_LLVM_LIBRARY_DIR,
+    process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/lib'),
+  ].filter(Boolean);
+  for (const directory of candidates) {
+    try {
+      const soname = sync.readdirSync(directory).find((name) => /^libLLVM\.so\.\d+\.\d+$/.test(name));
+      if (soname) return soname.slice('libLLVM.so.'.length);
+    } catch {}
+  }
+  return '23.1';
+}
+
+const LLVM_VERSION = discoverLlvmVersion();
 
 // Release order: key (hyphen), platform (underscore), node os/arch, runner, target triple.
 const hosts = [
@@ -31,8 +52,9 @@ export const PLATFORMS = Object.fromEntries(
       shared: { win32: '.dll', darwin: '.dylib', linux: '.so' }[os],
       loader: { win32: 'PATH', darwin: 'DYLD_FALLBACK_LIBRARY_PATH', linux: 'LD_LIBRARY_PATH' }[os],
       llvmDirectory: os === 'win32' ? 'bin' : 'lib',
-      llvmLibrary: { win32: 'LLVM-21.1.dll', darwin: 'libLLVM.dylib', linux: 'libLLVM.so.21.1' }[os],
-      llvmFoundationLibrary: os === 'win32' ? 'LLVM-Foundation-21.1.dll' : null,
+      llvmVersion: LLVM_VERSION,
+      llvmLibrary: { win32: `LLVM-${LLVM_VERSION}.dll`, darwin: 'libLLVM.dylib', linux: `libLLVM.so.${LLVM_VERSION}` }[os],
+      llvmFoundationLibrary: os === 'win32' ? `LLVM-Foundation-${LLVM_VERSION}.dll` : null,
       linker: os === 'darwin' ? 'ld64.lld' : 'ld.lld',
     },
   ]),

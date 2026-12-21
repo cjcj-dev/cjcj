@@ -384,9 +384,11 @@ static unsigned getCheckedBisectionBound(Loop *L, BasicBlock *Latch,
                                          PHINode *NextHi, Value *First,
                                          Value *Last) {
   using namespace PatternMatch;
+  Value *SumValue;
   PHINode *Sum;
   if (!match(First, m_Zero()) ||
-      !match(Mid, m_AShr(bind_ty<PHINode>(Sum), m_One())) ||
+      !match(Mid, m_AShr(m_Value(SumValue), m_One())) ||
+      !(Sum = dyn_cast<PHINode>(SumValue)) ||
       Sum->getParent() != L->getHeader() ||
       Sum->getIncomingValueForBlock(L->getLoopPreheader()) != Last)
     return 0;

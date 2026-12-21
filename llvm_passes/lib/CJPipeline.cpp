@@ -49,6 +49,10 @@ extern cl::opt<bool> EnableCJThreadSanitizer;
 
 namespace cjcj {
 namespace {
+unsigned speedupLevel(OptimizationLevel Level) {
+  return static_cast<unsigned>(Level);
+}
+
 template <typename PassT>
 void addFunctionPass(ModulePassManager &MPM, PassT Pass) {
   FunctionPassManager FPM;
@@ -60,10 +64,10 @@ void addCangjieFrontend(ModulePassManager &MPM, OptimizationLevel Level) {
   MPM.addPass(CJAllocationSizeCheck());
   if (Level != OptimizationLevel::O0)
     addFunctionPass(MPM, PromotePass());
-  if (Level.getSpeedupLevel() >= 2)
+  if (speedupLevel(Level) >= 2)
     addFunctionPass(MPM, InsertCJTBAA());
   MPM.addPass(CJFillMetadata());
-  if (Level.getSpeedupLevel() >= 2)
+  if (speedupLevel(Level) >= 2)
     MPM.addPass(CJTypeInfoContext());
 }
 
@@ -133,7 +137,7 @@ struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
 };
 
 void addCangjiePre(ModulePassManager &MPM, OptimizationLevel Level) {
-  const unsigned Speed = Level.getSpeedupLevel();
+  const unsigned Speed = speedupLevel(Level);
   MPM.addPass(CJRuntimeLowering(
       Speed >= 2 ? CJRuntimeLowering::Mode::DeferVTableFunc
                  : CJRuntimeLowering::Mode::LowerAll));
@@ -145,8 +149,8 @@ void addCangjiePre(ModulePassManager &MPM, OptimizationLevel Level) {
 }
 
 void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
-                    bool PreLink = false) {
-  const unsigned Speed = Level.getSpeedupLevel();
+                    bool PreLink = false, bool OptimizeForSize = false) {
+  const unsigned Speed = speedupLevel(Level);
   if (Speed >= 2)
     MPM.addPass(CJRuntimeLowering(CJRuntimeLowering::Mode::OnlyVTableFunc));
   if (!PreLink)
@@ -154,7 +158,7 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   if (PreLink)
     return;
   MPM.addPass(ManagedABIGateVerifierPass());
-  MPM.addPass(CJSpecificOpt(Speed, Level.isOptimizingForSize()));
+  MPM.addPass(CJSpecificOpt(Speed, OptimizeForSize));
   MPM.addPass(CJAnnotationOutline());
   addFunctionPass(MPM, CJInsertRemoveLocalFinalizer());
   MPM.addPass(PlaceSafepoints(Speed > 2 ? 64 : 16));
@@ -179,7 +183,8 @@ void addO2Extras(ModulePassManager &MPM) {
 }
 
 void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
-                              OptimizationLevel Level) {
+                              OptimizationLevel Level,
+                              bool OptimizeForSize = false) {
   addCangjieFrontend(MPM, Level);
   if (EnableCJThreadSanitizer)
     MPM.addPass(CJThreadSanitizerPass());
@@ -187,29 +192,29 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   if (EnableCJPtrAuthBackwardCFI)
     MPM.addPass(PtrAuthBackwardCFIPass());
   MPM.addPass(CJIRVerifier());
-  if (Level.getSpeedupLevel() >= 2)
+  if (speedupLevel(Level) >= 2)
     addO2Extras(MPM);
   MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
-  addCangjiePost(MPM, Level);
+  addCangjiePost(MPM, Level, false, OptimizeForSize);
 }
 } // namespace
 
 void registerCangjiePipeline(PassBuilder &PB) {
   PB.registerPipelineStartEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level) {
-        if (Level.getSpeedupLevel() >= 2)
+        if (speedupLevel(Level) >= 2)
           MPM.addPass(PromoteCJFieldDerefPass());
       });
   PB.registerCGSCCOptimizerLateEPCallback(
       [](CGSCCPassManager &CGPM, OptimizationLevel Level) {
-        if (Level.getSpeedupLevel() >= 2) {
+        if (speedupLevel(Level) >= 2) {
           CGPM.addPass(CJDevirtualOpt());
           CGPM.addPass(CJPartialEscapeAnalysisPass());
         }
       });
   PB.registerOptimizerLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
-        if (Level.getSpeedupLevel() >= 2)
+        if (speedupLevel(Level) >= 2)
           MPM.addPass(StripCJGCLoadMetadataPass());
       });
   PB.registerPipelineParsingCallback(
@@ -228,11 +233,11 @@ void registerCangjiePipeline(PassBuilder &PB) {
           return true;
         }
         if (Name == "cangjie-os") {
-          addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::Os);
+          addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::O2, true);
           return true;
         }
         if (Name == "cangjie-oz") {
-          addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::Oz);
+          addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::O2, true);
           return true;
         }
         if (Name == "cangjie-o3") {

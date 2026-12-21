@@ -488,7 +488,7 @@ struct FPToSIState {
     IRBuilder<> Builder(BCI);
 
     // insert call i64 @llvm.cj.get.fp.state
-    Function *GetFpStateFunc = Intrinsic::getDeclaration(
+    Function *GetFpStateFunc = Intrinsic::getOrInsertDeclaration(
         F.getParent(), Intrinsic::cj_get_fp_state, {FI->getType()});
     GetFpStateFunc->setDoesNotAccessMemory();
     CallInst *GetFpStateCI = Builder.CreateCall(GetFpStateFunc, {FI});

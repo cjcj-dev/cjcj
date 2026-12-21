@@ -95,7 +95,7 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     for (Function &f : m) {
         if (!framePointer.empty() && !f.hasFnAttribute("frame-pointer"))
             f.addFnAttr("frame-pointer", framePointer);
-        codegen::setFunctionAttributes(cpu, features, f);
+        codegen::setFunctionAttributes(f, cpu, features);
     }
 }
 
@@ -110,7 +110,7 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     StandardInstrumentations si(m.getContext(), false, false);
     si.registerCallbacks(pic, &mam);
     PipelineTuningOptions pto;
-    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM 21's native
+    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM's native
     // optimizer defaults instead of relying on process-global command-line
     // state.
     pto.LoopVectorization = true;
@@ -133,7 +133,7 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     ModulePassManager pm;
     // The frontend's in-process configuration historically used LLVM's
     // default<O*> spelling, while the Cangjie lowering pipeline is required
-    // before LLVM 21 instruction selection. Keep the public configuration
+    // before LLVM instruction selection. Keep the public configuration
     // stable and route every default optimization spelling through the
     // Cangjie pipeline registered above.
     std::string pipeline = cfg.passes;
@@ -259,7 +259,7 @@ extern "C" uint8_t CJCLLVMHasTargetForTriple(const char *triple)
     initializeTargetInfos();
     std::string normalized = (triple && *triple) ? Triple::normalize(triple) : sys::getDefaultTargetTriple();
     std::string error;
-    return TargetRegistry::lookupTarget(normalized, error) != nullptr ? 1u : 0u;
+    return TargetRegistry::lookupTarget(Triple(normalized), error) != nullptr ? 1u : 0u;
 }
 
 // M and its LLVMContext belong to the calling worker, and may be mutated.
@@ -289,7 +289,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     auto restoreHandler = make_scope_exit([&] { ctx.setDiagnosticHandler(std::move(prior)); });
 
     std::string lookupError;
-    const Target *target = TargetRegistry::lookupTarget(tt.str(), lookupError);
+    const Target *target = TargetRegistry::lookupTarget(tt, lookupError);
     if (!target)
         return backendError(outError, lookupError);
 
@@ -323,7 +323,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
         }
-        codegen::setFunctionAttributes(optCPU, optFeatures, m);
+        codegen::setFunctionAttributes(m, optCPU, optFeatures);
         if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
             return backendError(outError, toString(std::move(err)));
         if (!errors.empty())

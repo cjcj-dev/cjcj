@@ -22,6 +22,17 @@ const here = norm(import.meta.dirname);
 const llvmInclude = process.env.CJCJ_LLVM_INCLUDE_DIR ||
   (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/include'));
 if (!llvmInclude) throw Error('Set CJCJ_LLVM_INCLUDE_DIR or CANGJIE_HOME for the LLVM headers');
+const llvmLibraryDir = process.env.CJCJ_LLVM_LIBRARY_DIR ||
+  (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/lib'));
+let llvmVersion = (process.env.LLVM_VERSION || '').trim().replace(/^v/, '');
+if (!llvmVersion && llvmLibraryDir) {
+  try {
+    const names = await fs.readdir(llvmLibraryDir);
+    const match = names.find((name) => /^libLLVM\.so\.\d+\.\d+$/.test(name));
+    if (match) llvmVersion = match.slice('libLLVM.so.'.length);
+  } catch {}
+}
+if (llvmVersion) console.log(`LLVM_VERSION=${llvmVersion}`);
 const cxx = shimCxx(compileEnv);
 const nm = shimTool('nm', compileEnv, cxx, targetWin);
 const archArgs = process.platform === 'darwin' && process.env.CJCJ_TARGET_ARCH === 'x86_64' ? ['-arch','x86_64'] : [];

@@ -779,6 +779,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     cjHeapSize: budget.cjHeapSize,
     ...(darwinSdk ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
+    CJCJ_LLVM_LIBRARY_DIR: path.join(native, 'third_party/llvm/lib'),
+    LLVM_VERSION: platform.llvmVersion,
     CANGJIE_BUILD_JOBS: budget.jobs,
     CJCJ_LLVM_SHIM_O: shim,
     ...mingwCompilerEnvironment(mingw, { winCrossSdk, win }),

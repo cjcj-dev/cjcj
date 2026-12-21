@@ -196,8 +196,8 @@ buildLlvmShim();
 const tool = (name) => llvmBuild + '/bin/' + name + platform.exe;
 const nm = (...args) => runCapture(darwinCross ? 'llvm-nm' : tool('llvm-nm'), args, { env });
 const library = native + '/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
-// LLVM 21.1 uses the versioned ELF soname shipped by the SDK.
-if (platform.os === 'linux' && !library.endsWith('/libLLVM.so.21.1'))
+// Linux ships the versioned ELF soname selected by LLVM_VERSION.
+if (platform.os === 'linux' && !library.endsWith('/' + platform.llvmLibrary))
   throw Error('unexpected LLVM shared library name: ' + library);
 verifyNativeBinaries();
 verifyShimExports();

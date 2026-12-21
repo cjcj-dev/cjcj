@@ -101,14 +101,19 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
     throw Error('invalid stage1 LLVM directory: ' + nativeDirectory);
   const hostDirectory = '${CANGJIE_HOME}/third_party/llvm/' + platform.llvmDirectory;
   const hostLibrary = hostDirectory + '/' + platform.llvmLibrary;
+  const dynamicHostLibrary = platform.os === 'linux'
+    ? hostDirectory + '/libLLVM.so.${LLVM_VERSION}'
+    : platform.os === 'win32'
+      ? hostDirectory + '/LLVM-${LLVM_VERSION}.dll'
+      : hostLibrary;
   const flags = effectiveLinkOptions(text, platform.platform);
-  if (flags.filter((token) => token === hostLibrary).length !== 1)
+  if (flags.filter((token) => token === hostLibrary || token === dynamicHostLibrary).length !== 1)
     throw Error('expected one stage1 LLVM link input');
   const rewritten = rewriteEffectiveLinkOptions(text, platform.platform, (value) =>
     value.split(/\s+/)
       .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
       .map((token) => {
-        if (token === hostLibrary) return link;
+        if (token === hostLibrary || token === dynamicHostLibrary) return link;
         return token === hostDirectory ? nativeDirectory : token;
       })
       .join(' '),

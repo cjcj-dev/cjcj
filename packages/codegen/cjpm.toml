@@ -14,10 +14,10 @@
   package-configuration = {}
 
 [target.x86_64-unknown-linux-gnu]
-  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.21.1 -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION} -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.aarch64-unknown-linux-gnu]
-  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.21.1 -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION} -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.aarch64-apple-darwin]
   link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
@@ -26,7 +26,7 @@
   link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-w64-mingw32]
-  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-21.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-21.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
+  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
 
 [dependencies]
   "cjcj::basic" = { path = "../basic" }

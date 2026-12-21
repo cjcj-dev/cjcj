@@ -332,7 +332,7 @@ Constant *TypeInfo::getOffsets() {
 
 unsigned TypeInfo::getOffset(unsigned Idx) {
   Constant *OffsetsGV = getOffsets();
-  if (OffsetsGV->isZeroValue())
+  if (OffsetsGV->isNullValue())
     return 0;
 
   auto Offsets = dyn_cast<ConstantDataArray>(OffsetsGV);
@@ -797,8 +797,10 @@ static void describeClassReceiver(Function &F, GlobalVariable *Owner) {
     IRBuilder<> B(Pre->getTerminator());
     Value *Extent[] = {Receiver, B.getInt64(ObjectHeadSize + Payload)};
     Value *Alignment[] = {Receiver, B.getInt64(ObjectHeadSize)};
-    B.CreateAssumption(B.getTrue(), {OperandBundleDef("dereferenceable", Extent),
-                                     OperandBundleDef("align", Alignment)});
+    SmallVector<OperandBundleDef, 2> Bundles;
+    Bundles.emplace_back("dereferenceable", Extent);
+    Bundles.emplace_back("align", Alignment);
+    B.CreateAssumption(Bundles);
   }
 }
 

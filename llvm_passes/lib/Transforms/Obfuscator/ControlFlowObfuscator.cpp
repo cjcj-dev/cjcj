@@ -416,14 +416,14 @@ void ControlFlowObfuscatorPass::findBrInstWithType(
     Function &F, uint32_t Pre) {
   for (auto B = F.begin(); B != F.end(); B++) {
     Instruction *I = B->getTerminator();
-    if (I == nullptr || I->getOpcode() != Instruction::Br) {
+    if (I == nullptr || !isa<BranchInst>(I)) {
       continue;
     }
-    BranchInst *BrInst = reinterpret_cast<BranchInst *>(I);
+    BranchInst *BrInst = cast<BranchInst>(I);
     if (BrInst == nullptr || !BrInst->isConditional()) {
       continue;
     }
-    FCmpInst *C = reinterpret_cast<FCmpInst *>(BrInst->getCondition());
+    FCmpInst *C = dyn_cast<FCmpInst>(BrInst->getCondition());
     if (C == nullptr) {
       continue;
     }

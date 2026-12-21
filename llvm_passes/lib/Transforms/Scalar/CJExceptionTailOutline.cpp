@@ -61,6 +61,18 @@
 
 using namespace llvm;
 
+static Instruction *getNextNonDebugInstruction(Instruction *I) {
+  for (I = I ? I->getNextNode() : nullptr; I && isa<DbgInfoIntrinsic>(I);
+       I = I->getNextNode()) {}
+  return I;
+}
+
+static Instruction *getPrevNonDebugInstruction(Instruction *I) {
+  for (I = I ? I->getPrevNode() : nullptr; I && isa<DbgInfoIntrinsic>(I);
+       I = I->getPrevNode()) {}
+  return I;
+}
+
 namespace llvm {
 
 cl::opt<bool>
@@ -102,7 +114,7 @@ public:
         continue;
       if (CI->getCalledFunction()->getName() != "CJ_MCC_ThrowException")
         continue;
-      if (!isa_and_nonnull<UnreachableInst>(CI->getNextNonDebugInstruction()))
+      if (!isa_and_nonnull<UnreachableInst>(getNextNonDebugInstruction(CI)))
         continue;
       ThrowCalls.push_back(CI);
     }
@@ -603,7 +615,7 @@ private:
     // The helper moves the factory call next to the throw, so the tail has to
     // be one self contained cold block.
     if (FactoryCall->getParent() != ThrowCI->getParent() ||
-        FactoryCall->getNextNonDebugInstruction() != ThrowCI)
+        getNextNonDebugInstruction(FactoryCall) != ThrowCI)
       return false;
     if (ThrowCI->getArgOperand(0) != FactoryCall)
       return false;
@@ -672,7 +684,7 @@ private:
     // possibly updated receiver. Legacy void tails throw the allocation itself.
     // Both forms must remain adjacent and entirely owned by this tail.
     auto *CtorCall = dyn_cast_or_null<CallInst>(
-        ThrowCI->getPrevNonDebugInstruction());
+        getPrevNonDebugInstruction(ThrowCI));
     if (!CtorCall || !hasOrdinaryCallABI(CtorCall) ||
         CtorCall->arg_empty())
       return false;
@@ -702,8 +714,8 @@ private:
     // Only outline an adjacent sequence; debug records have no runtime effect.
     if (NewObjCall->getParent() != CtorCall->getParent() ||
         CtorCall->getParent() != ThrowCI->getParent() ||
-        NewObjCall->getNextNonDebugInstruction() != CtorCall ||
-        CtorCall->getNextNonDebugInstruction() != ThrowCI)
+        getNextNonDebugInstruction(NewObjCall) != CtorCall ||
+        getNextNonDebugInstruction(CtorCall) != ThrowCI)
       return false;
 
     if (CtorCall->getFunctionType()->getParamType(0) != RefTy)
@@ -711,9 +723,10 @@ private:
     unsigned Arity = CtorCall->arg_size();
     bool AllocationNoAlias =
         NewObjCall->getAttributes().hasRetAttr(Attribute::NoAlias);
-    SmallVector<Value *, 5> HelperArgs{NewObjCall->getArgOperand(0),
-                                       NewObjCall->getArgOperand(1),
-                                       CtorCall->getCalledOperand()};
+    SmallVector<Value *, 5> HelperArgs;
+    HelperArgs.push_back(NewObjCall->getArgOperand(0));
+    HelperArgs.push_back(NewObjCall->getArgOperand(1));
+    HelperArgs.push_back(CtorCall->getCalledOperand());
     Function *Helper = nullptr;
 
     // Canonical `(ref, [String*,] TypeInfo*)` constructors keep their helpers.

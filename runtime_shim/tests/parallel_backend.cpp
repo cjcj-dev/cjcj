@@ -1,4 +1,4 @@
-// Build with the shim's LLVM headers and flags, -pthread and libLLVM.so.21.1.
+// Build with the shim's LLVM headers and flags, -pthread and the selected libLLVM soname.
 // Run with --tsan to also instrument atomic operations in the emitted code.
 #include "llvm-c/Core.h"
 #include "llvm/ADT/StringExtras.h"

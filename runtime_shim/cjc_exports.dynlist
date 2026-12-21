@@ -7,7 +7,7 @@
   CJ_GetMacroPosition;
   CJ_SetItemInfo;
 
-  /* mimalloc C/C++ allocator interposition for LLVM 21, runtime, and libstdc++. */
+  /* mimalloc C/C++ allocator interposition for LLVM, runtime, and libstdc++. */
   malloc;
   calloc;
   realloc;

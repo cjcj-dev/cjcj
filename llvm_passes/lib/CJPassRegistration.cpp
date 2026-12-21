@@ -8,7 +8,7 @@
 #include "cjcj/Transforms/Obfuscator/LayoutObfuscator.h"
 #include "cjcj/CJPasses.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Plugins/PassPlugin.h"
 #include "cjcj/Transforms/Scalar/CJAllocationSizeCheck.h"
 #include "cjcj/Transforms/Scalar/CJBarrierOpt.h"
 #include "cjcj/Transforms/Scalar/CJBarrierSplit.h"

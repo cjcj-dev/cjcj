@@ -179,7 +179,7 @@ static void lowerCJMemset(CallInst *CI) {
       FT->getParamType(2)  // len
   };
   Function *NewFn =
-      Intrinsic::getDeclaration(CI->getModule(), Intrinsic::memset, ParamTypes);
+      Intrinsic::getOrInsertDeclaration(CI->getModule(), Intrinsic::memset, ParamTypes);
   CI->setCalledFunction(NewFn);
 }
 
@@ -236,13 +236,13 @@ static Value *tryFoldCJPowConstant(Function &F, CallInst *CI) {
     return B.CreateFMul(Base, Base, "pow.sq");
   if (Exp.isExactlyValue(0.5)) {
     Function *SqrtFn =
-        Intrinsic::getDeclaration(F.getParent(), Intrinsic::sqrt, Ty);
+        Intrinsic::getOrInsertDeclaration(F.getParent(), Intrinsic::sqrt, Ty);
     CallInst *Sqrt = B.CreateCall(SqrtFn, {Base}, "pow.sqrt");
     Sqrt->copyFastMathFlags(CI);
     Value *Res = Sqrt;
     if (!CI->hasNoSignedZeros()) {
       Function *FAbsFn =
-          Intrinsic::getDeclaration(F.getParent(), Intrinsic::fabs, Ty);
+          Intrinsic::getOrInsertDeclaration(F.getParent(), Intrinsic::fabs, Ty);
       CallInst *Abs = B.CreateCall(FAbsFn, {Res}, "pow.abs");
       Abs->copyFastMathFlags(CI);
       Res = Abs;
@@ -576,7 +576,7 @@ static bool replaceInvalidAddrpaceCast(Function &F) {
       if (IsTransfer)
         Overloads.push_back(cast<MemTransferInst>(MI)->getRawSource()->getType());
       Overloads.push_back(MI->getLength()->getType());
-      MI->setCalledFunction(Intrinsic::getDeclaration(MI->getModule(), ID,
+      MI->setCalledFunction(Intrinsic::getOrInsertDeclaration(MI->getModule(), ID,
                                                       Overloads));
       Changed = true;
     }
@@ -678,7 +678,7 @@ static bool insertResetFPState(Function &F, unsigned OptLevel) {
       continue;
     IRBuilder<> Builder(ExcepBB->getFirstNonPHI());
     // insert call void @llvm.cj.reset.fp.state()
-    Function *ResetFpStateFunc = Intrinsic::getDeclaration(
+    Function *ResetFpStateFunc = Intrinsic::getOrInsertDeclaration(
         F.getParent(), Intrinsic::cj_reset_fp_state);
     Builder.CreateCall(ResetFpStateFunc, {});
     Changed = true;

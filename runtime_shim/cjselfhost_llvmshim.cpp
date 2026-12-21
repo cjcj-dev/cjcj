@@ -3,7 +3,8 @@
 // Bridges LLVM C++ APIs that have NO LLVM-C (C ABI) equivalent, so the
 // self-hosted Cangjie CodeGen can faithfully mirror the C++ compiler.
 // Linked statically into the `cjc` executable (see packages/cjc/cjpm.toml
-// link-option). Undefined LLVM symbols resolve against libLLVM.so.21.1, which
+// link-option). Undefined LLVM symbols resolve against the versioned libLLVM
+// shared library selected by LLVM_VERSION, which
 // cjc already links at runtime.
 //
 // Build: runtime_shim/build_shim.mjs
@@ -211,7 +212,7 @@ extern "C" int LLVMSelfhostInitTargetComponent(const char *name, unsigned compon
 }
 
 // Mirror C++ `llvm::ArrayType::get(Type*, uint64_t)` as used by CGVArrayType::GenLLVMType
-// (src/CodeGen/Base/CGTypes/CGVArrayType.cpp:22-44). LLVM 21's LLVMArrayType2 C API is
+// (src/CodeGen/Base/CGTypes/CGVArrayType.cpp:22-44). LLVM's LLVMArrayType2 C API is
 // the C LLVMArrayType truncates to unsigned; VArray element counts are uint64_t in C++.
 extern "C" LLVMTypeRef LLVMSelfhostArrayType64(LLVMTypeRef ElementType, uint64_t ElementCount)
 {
@@ -687,7 +688,7 @@ extern "C" LLVMMetadataRef LLVMSelfhostDIBuilderCreateArrayType(LLVMDIBuilderRef
         SizeInBits, AlignInBits, unwrap<DIType>(Ty), DINodeArray(subscripts)));
 }
 
-// LLVM 21 may represent a declaration as a DbgRecord. The Cangjie binding only
+// LLVM may represent a declaration as a DbgRecord. The Cangjie binding only
 // uses the return value as an optional instruction handle, so preserve that ABI
 // while allowing LLVM to choose its native debug-info representation.
 extern "C" LLVMValueRef LLVMSelfhostDIBuilderInsertDeclareAtEnd(

@@ -37,6 +37,12 @@ using namespace llvm;
 
 namespace {
 
+static Instruction *getPrevNonDebugInstruction(Instruction *I) {
+  for (I = I ? I->getPrevNode() : nullptr; I && I->isDebugOrPseudoInst();
+       I = I->getPrevNode()) {}
+  return I;
+}
+
 constexpr StringRef AnnotationInitAttr = "cj.anno.init";
 constexpr StringRef AnnotationFactoryAttr = "cj.anno.factory";
 constexpr StringRef AnnotationOutlinedAttr = "cj.anno.outlined";
@@ -157,7 +163,7 @@ static bool matchAnnotationInit(Function &F,
     return false;
   }
 
-  Instruction *Last = Ret->getPrevNonDebugInstruction();
+  Instruction *Last = getPrevNonDebugInstruction(Ret);
   if (Last == nullptr || !isStaticRefWrite(*Last)) {
     return false;
   }

@@ -772,7 +772,7 @@ static Value *emitBoundsCheckGuard(IRBuilder<> &B, const GuardedBoundsCheck &C) 
   if (match(Init, m_Zero()))
     return B.CreateICmpULT(LastOffset, Len, "bc.ok");
 
-  Function *UAddOv = Intrinsic::getDeclaration(
+  Function *UAddOv = Intrinsic::getOrInsertDeclaration(
       B.GetInsertBlock()->getModule(), Intrinsic::uadd_with_overflow, {Ty});
   Value *Pair = B.CreateCall(UAddOv, {Init, LastOffset}, "bc.end.ov");
   Value *End = B.CreateExtractValue(Pair, 0, "bc.end");

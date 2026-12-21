@@ -49,6 +49,12 @@
 using namespace llvm;
 using namespace cangjie;
 
+static Instruction *getNextNonDebugInstruction(Instruction *I) {
+  for (I = I ? I->getNextNode() : nullptr; I && isa<DbgInfoIntrinsic>(I);
+       I = I->getNextNode()) {}
+  return I;
+}
+
 // Print the liveset found at the insert location
 static cl::opt<bool> PrintLiveSet("cj-spp-print-liveset", cl::Hidden,
                                   cl::init(false));
@@ -969,7 +975,10 @@ void StructLiveAnalysis::insertMemsetForStackStructs() {
     if (AllocaGCPtrs.contains(V)) {
       for (CallInst *Lifetime : P.second) {
         // A later null store may clear a live value or follow a safepoint.
-        auto Write = getGCWrite(*Lifetime->getNextNonDebugInstruction(), DL,
+        auto *Next = getNextNonDebugInstruction(Lifetime);
+        if (!Next)
+          continue;
+        auto Write = getGCWrite(*Next, DL,
                                 /*RequireZero=*/true);
         if (Write && Write->AI == V && Write->covers(0, DL.getPointerSize(1)))
           continue;
