@@ -452,19 +452,23 @@ private:
   bool optStackBarrier(CallBase *Barrier) {
     if (!isStackBarrier(Barrier))
       return false;
-    replaceBarrier(Barrier);
-    return true;
+    return replaceBarrier(Barrier);
   }
 
-  void replaceBarrier(CallBase *Barrier) {
+  // Returns false (and keeps the barrier) when the intrinsic has no plain
+  // memory equivalent, so an unhandled barrier is never silently dropped.
+  bool replaceBarrier(CallBase *Barrier) {
     IRBuilder<> Builder(Barrier);
     Builder.SetInsertPoint(Barrier);
     Instruction *NewInst = createStoreOrMems(Barrier, Builder);
-    if (NewInst && (isa<LoadInst>(NewInst) || isa<StoreInst>(NewInst))) {
+    if (!NewInst)
+      return false;
+    if (isa<LoadInst>(NewInst) || isa<StoreInst>(NewInst)) {
       NewInst->setMetadata("cj.plain.slot",
                            MDNode::get(Barrier->getContext(), {}));
     }
     Barrier->eraseFromParent();
+    return true;
   }
 
   bool optNativeStackAccess(Instruction *Access) {
@@ -700,8 +704,7 @@ private:
       // gcread/gcwrite to static pointer cannot be replace, even if base is
       // nullptr.
       if (IsBaseNull && IsFieldNotGV && IsFieldNonHeap) {
-        replaceBarrier(Barrier);
-        return true;
+        return replaceBarrier(Barrier);
       }
     }
 
@@ -712,8 +715,7 @@ private:
         return false;
 
       if (copyRangeContainsRef(Src, Barrier, Size->getZExtValue()) == false) {
-        replaceBarrier(Barrier);
-        return true;
+        return replaceBarrier(Barrier);
       }
     }
 
