@@ -14,8 +14,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLVM_TRANSFORMS_SCALAR_PLACE_SAFE_POINTS_H
-#define LLVM_TRANSFORMS_SCALAR_PLACE_SAFE_POINTS_H
+#ifndef CJCJ_PLACE_SAFEPOINTS_H
+#define CJCJ_PLACE_SAFEPOINTS_H
 
 #include "llvm/IR/PassManager.h"
 
@@ -31,4 +31,4 @@ private:
 };
 } // namespace llvm
 
-#endif // LLVM_TRANSFORMS_SCALAR_PLACE_SAFE_POINTS_H
+#endif // CJCJ_PLACE_SAFEPOINTS_H

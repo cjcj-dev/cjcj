@@ -72,12 +72,23 @@ async function isFile(target) {
   try { return (await fs.stat(target)).isFile(); } catch { return false; }
 }
 
+const passLibrary = norm(process.env.CJCJ_LLVM_PASSES_LIB ||
+  (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME,
+    'third_party/llvm/lib/libcjcj-llvm-passes.a')) || '');
+if (passLibrary && await isFile(passLibrary) && path.resolve(passLibrary) !==
+    path.resolve(here, 'libcjcj-llvm-passes.a')) {
+  await fs.copyFile(passLibrary, path.join(here, 'libcjcj-llvm-passes.a'));
+  console.log(`selected: ${here}/libcjcj-llvm-passes.a`);
+}
+
 const supportSource = here + '/cjselfhost_support.c';
 const hasSupport = await isFile(supportSource);
 if (hasSupport) {
   for (const header of ['llvm/IR/Module.h', 'llvm/Config/llvm-config.h']) {
-    const file = path.join(llvmInclude, header);
-    if (!(await isFile(file))) throw Error('Missing LLVM header: ' + file);
+    const candidates = [path.join(llvmInclude, header),
+      ...(llvmBuildInclude ? [path.join(llvmBuildInclude, header)] : [])];
+    if (!(await Promise.all(candidates.map(isFile))).some(Boolean))
+      throw Error('Missing LLVM header: ' + candidates.join(', '));
   }
 }
 // Installed frontend tools take a single native runtime object. Include the

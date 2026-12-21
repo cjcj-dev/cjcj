@@ -13,7 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include <llvm/Transforms/Utils/CJSimpleGraphColoring.h>
+#include <cjcj/Transforms/Utils/CJSimpleGraphColoring.h>
 
 using namespace llvm;
 

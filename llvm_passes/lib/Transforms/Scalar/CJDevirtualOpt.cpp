@@ -13,14 +13,14 @@
 // This pass converts cj virtual call into direct call if possible.
 //
 //===----------------------------------------------------------------------===//
-#include "llvm/Transforms/Scalar/CJDevirtualOpt.h"
+#include "cjcj/Transforms/Scalar/CJDevirtualOpt.h"
 
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
-#include "llvm/Transforms/IPO/CJPartialEscapeAnalysis.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/CallGraphUpdater.h"
 
 using namespace llvm;

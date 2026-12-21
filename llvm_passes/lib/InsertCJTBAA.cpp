@@ -12,7 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/InsertCJTBAA.h"
+#include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallVector.h"
@@ -38,14 +38,13 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include <cstdint>
 
 using namespace llvm;
 using namespace cangjie;
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline;
 } // namespace llvm
 
 static bool isUnnamedArrayLayout(StructType *ST);

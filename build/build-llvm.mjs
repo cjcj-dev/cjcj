@@ -186,6 +186,7 @@ if (shard) {
   console.log(`LLVM-SHARD ${shard.index}/${shard.count} done; the assemble job installs and verifies`);
   process.exit(0);
 }
+buildAndInstallCangjiePasses();
 bundlePythonAndLldb();
 // Internal self-host handoff that build-compiler.mjs links into cjc (CJCJ_LLVM_SHIM_O); it must
 // match SELF_HOST_LLVM_SHIM in build/package/layout.mjs.
@@ -488,6 +489,25 @@ function buildAndInstallLlvm() {
         fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
         native + '/bin/' + name + platform.exe,
       );
+}
+
+function buildAndInstallCangjiePasses() {
+  const source = fs.existsSync(sources + '/llvm_passes')
+    ? sources + '/llvm_passes'
+    : repo + '/llvm_passes';
+  if (!fs.existsSync(source + '/CMakeLists.txt'))
+    throw Error('missing llvm_passes CMake project: ' + source);
+  const passBuild = work + '/cjcj-llvm-passes';
+  run('cmake', [
+    '-G', 'Ninja', '-S', source, '-B', passBuild,
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DLLVM_DIR=' + llvmBuild + '/lib/cmake/llvm',
+    '-DCMAKE_PREFIX_PATH=' + llvmBuild,
+    '-DCMAKE_INSTALL_PREFIX=' + native,
+    ...launch,
+  ], { env });
+  run('cmake', ['--build', passBuild, '--parallel', jobsCount], { env });
+  run('cmake', ['--install', passBuild], { env });
 }
 
 // Shard mode: drive the outer build to the cjnative ExternalProject's configure step (found

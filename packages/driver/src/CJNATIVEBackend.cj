@@ -20,6 +20,7 @@ private func BackendPassPipeline(opts: DriverOptions): String {
 public class CJNATIVEBackend <: Backend {
     private var optPath: String = ""
     private var llcPath: String = ""
+    private var passPluginPath: String = ""
 
     public init(job: Job, driverOptions: DriverOptions, driver: Driver) {
         super(job, driverOptions, driver)
@@ -92,6 +93,18 @@ public class CJNATIVEBackend <: Backend {
         llcPath = FileUtil.FindProgramByName(ToolName(ToolID.LLC), cjnativeBinSearchPaths.toArray())
         if (llcPath.isEmpty()) {
             eprintln("error: not found `llc` in the Cangjie installation, CANGJIE_HOME")
+            return false
+        }
+        let llvmHome = if (driverOptions.environment.cangjieHome.hasValue) {
+            driverOptions.environment.cangjieHome.value
+        } else {
+            driver.cangjieHome
+        }
+        let pluginExtension = if (HostOS() == OSType.WINDOWS) { ".dll" }
+            else if (HostOS() == OSType.DARWIN) { ".dylib" } else { ".so" }
+        passPluginPath = FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin" + pluginExtension)
+        if (!FileUtil.FileExist(passPluginPath)) {
+            eprintln("error: not found Cangjie LLVM pass plugin: ${passPluginPath}")
             return false
         }
         return true
@@ -367,6 +380,7 @@ public class CJNATIVEBackend <: Backend {
         let batch = ArrayList<Tool>()
         for (bitCodeFile in bitCodeFiles) {
             let tool = GenerateCJNativeBaseTool(optPath)
+            tool.AppendArg("-load-pass-plugin=" + passPluginPath)
             tool.AppendArg(bitCodeFile.filePath)
             tool.AppendArg("-passes=" + BackendPassPipeline(driverOptions))
             OPTSetOptions({ option: String => tool.AppendArg(option) }, driverOptions)

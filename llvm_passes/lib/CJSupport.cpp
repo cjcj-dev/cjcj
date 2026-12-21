@@ -1,7 +1,8 @@
+#include "cjcj/CJSupport.h"
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/CJIntrinsics.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
@@ -37,36 +38,6 @@ bool llvm::isCJAtomicIntrinsic(Intrinsic::ID ID) { return ID==Intrinsic::cj_atom
 bool llvm::isSafepointCall(CallBase *CB) { return !CB->getCalledFunction() || !CB->getCalledFunction()->hasFnAttribute("gc-leaf-function"); }
 bool llvm::isInt8AS1Pty(Type *T) { auto *P=dyn_cast<PointerType>(T); return P&&P->getAddressSpace()==1; }
 bool llvm::isInt8AS0Pty(Value *V) { auto *P=dyn_cast<PointerType>(V->getType()); return P&&P->getAddressSpace()==0; }
-Type *llvm::getUniqueActualType(Value *V) {
-  Type *Common = nullptr;
-  for (Value *U : V->users()) {
-    auto *BC = dyn_cast<BitCastInst>(U);
-    auto *PT = BC ? dyn_cast<PointerType>(BC->getDestTy()) : nullptr;
-    Type *Pointee = PT ? getCJTypedPointeeType(PT) : nullptr;
-    if (!Pointee) continue;
-    if (!Common) Common = Pointee;
-    else if (Common != Pointee) return nullptr;
-  }
-  return Common;
-}
-StructType *llvm::getLastStructTypeContain(Value *V) {
-  if (auto *AI = dyn_cast<AllocaInst>(V->stripPointerCasts()))
-    return dyn_cast<StructType>(AI->getAllocatedType());
-  return nullptr;
-}
-void llvm::getAllStructTypes(Value *V, SmallSet<StructType *,8> &STs) {
-  SmallVector<Value *, 8> Work{V};
-  SmallPtrSet<Value *, 8> Seen;
-  while (!Work.empty()) {
-    Value *Cur = Work.pop_back_val();
-    if (!Seen.insert(Cur).second) continue;
-    if (auto *GEP = dyn_cast<GEPOperator>(Cur)) {
-      if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) STs.insert(ST);
-      Work.push_back(GEP->getPointerOperand());
-    } else if (auto *BC = dyn_cast<BitCastInst>(Cur)) Work.push_back(BC->getOperand(0));
-  }
-}
-
 namespace llvm {
 cl::opt<bool> CangjieLTOPreOpt("cangjie-lto-pre-opt", cl::Hidden, cl::init(false));
 cl::opt<bool> CJLTOOpt("cj-lto-opt", cl::Hidden, cl::init(false));

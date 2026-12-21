@@ -14,7 +14,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJRSSCE.h"
+#include "cjcj/Transforms/Scalar/CJRSSCE.h"
+#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"

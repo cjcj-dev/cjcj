@@ -16,7 +16,7 @@
 // of dead object to reduce the frequency of memory management overhead.
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJObjectReuseOpt.h"
+#include "cjcj/Transforms/Scalar/CJObjectReuseOpt.h"
 
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -36,8 +36,8 @@
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/Pass.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
-#include "llvm/Transforms/Utils/CJSimpleGraphColoring.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Utils/CJSimpleGraphColoring.h"
 
 #include <set>
 #include <unordered_map>

@@ -13,7 +13,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJBarrierOpt.h"
+#include "cjcj/Transforms/Scalar/CJBarrierOpt.h"
+#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include <optional>
@@ -43,7 +44,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include <cstdint>
 

@@ -11,7 +11,7 @@
 // Fill Cangjie Metadata for global varible such as TypeInfo and ReflectionInfo.
 //
 //===----------------------------------------------------------------------===//
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -25,7 +25,7 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/ReflectionInfo.h"
+#include "cjcj/Transforms/Scalar/ReflectionInfo.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 using namespace llvm;
 

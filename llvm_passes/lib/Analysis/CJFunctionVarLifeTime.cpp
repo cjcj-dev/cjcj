@@ -16,7 +16,7 @@
 //  the lastes use index for each SSA var.
 //===-----------------------------------------------------------------------------------===//
 
-#include "llvm/Analysis/CJFunctionVarLifeTime.h"
+#include "cjcj/Analysis/CJFunctionVarLifeTime.h"
 
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/Function.h"

@@ -15,7 +15,7 @@
 
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MathExtras.h"
-#include "llvm/Transforms/Scalar/CJRuntimeLowering.h"
+#include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 
 #include <optional>
 #include "llvm/ADT/SmallPtrSet.h"
@@ -43,7 +43,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include <unordered_map>
 
@@ -61,7 +61,6 @@ extern cl::opt<bool> CangjieLTOPreOpt;
 namespace llvm {
 extern cl::opt<bool> CJLTOOpt;
 extern cl::opt<bool> CangjieJIT;
-extern cl::opt<bool> CJPipeline;
 
 cl::opt<bool> EnableCJNewArrayFast("enable-cangjie-new-array-fastpath",
                                    cl::init(true), cl::ReallyHidden);
@@ -685,7 +684,7 @@ public:
     uint64_t Size = 0; // 0 is slowpath, others is fastpath.
     const Triple TT(M.getTargetTriple());
     if (EnableCJNewArrayFast && !IsLocalArray && !CangjieJIT &&
-        !(CJPipeline && TT.isARM())) {
+        !(TT.isARM())) {
       auto *LengthOp = dyn_cast<ConstantInt>(CI->getArgOperand(1));
       auto *ElemSizeOp = dyn_cast<ConstantInt>(CI->getArgOperand(2));
       auto *Call = dyn_cast<CallInst>(CI);

@@ -614,6 +614,12 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
   const cxx = env.CXX || shimCxx(compileEnv, platform.os);
   const nm = shimTool('nm', compileEnv, cxx, win);
   const shimDest = path.join(source, 'runtime_shim/cjselfhost_llvmshim.o');
+  const passLibrary = process.env.CJCJ_LLVM_PASSES_LIB ||
+    path.join(native, 'third_party/llvm/lib/libcjcj-llvm-passes.a');
+  if (sync.existsSync(passLibrary))
+    await fs.copyFile(passLibrary, path.join(source, 'runtime_shim/libcjcj-llvm-passes.a'));
+  else
+    throw Error('missing Cangjie LLVM pass archive: ' + passLibrary);
   if (cachedShim && sync.existsSync(cachedShim) && isValidCachedLlvmShim(nm, cachedShim, compileEnv)) {
     copyTree(cachedShim, shimDest);
   } else {
@@ -838,6 +844,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         'libcjselfhost_test.a',
         'cjselfhost_llvmshim.o',
         'cjc_llvm_backend.o',
+        'libcjcj-llvm-passes.a',
         'cjc_runtime_config.o',
         'cjc_heap_defaults.o',
         'cjc_mimalloc.o',

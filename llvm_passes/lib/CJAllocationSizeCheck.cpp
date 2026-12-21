@@ -40,10 +40,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJAllocationSizeCheck.h"
+#include "cjcj/Transforms/Scalar/CJAllocationSizeCheck.h"
 #include <optional>
 
-#include "CangjieDemangle.h"
+#include "cjcj/CangjieDemangle.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -52,7 +52,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CheckedArithmetic.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 
 using namespace llvm;
 

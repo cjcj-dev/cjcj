@@ -1,0 +1,20 @@
+#ifndef CJCJ_SUPPORT_H
+#define CJCJ_SUPPORT_H
+
+#include "llvm/ADT/SmallSet.h"
+#include "llvm/IR/InstrTypes.h"
+
+namespace llvm {
+bool isHandledGCPointerType(Type *T);
+bool isMemoryContainsGCPtrType(Type *T);
+Value *findMemoryBasePointer(Value *V);
+bool isCJWriteBarrierIntrinsic(Intrinsic::ID ID);
+bool isCJReadBarrierIntrinsic(Intrinsic::ID ID);
+bool isCJMemcpyIntrinsic(Intrinsic::ID ID);
+bool isCJAtomicIntrinsic(Intrinsic::ID ID);
+bool isSafepointCall(CallBase *CB);
+bool isInt8AS1Pty(Type *T);
+bool isInt8AS0Pty(Value *V);
+}
+
+#endif

@@ -12,7 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJBarrierSplit.h"
+#include "cjcj/Transforms/Scalar/CJBarrierSplit.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SetVector.h"
@@ -33,14 +33,13 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/InsertCJTBAA.h"
+#include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include <cstdint>
 
 using namespace llvm;
 using namespace cangjie;
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline;
 }
 
 namespace {
@@ -605,7 +604,7 @@ static bool splitModuleBarrier(Module &M) {
   // reference, so 32-bit modules keep the struct barriers, which
   // CJBarrierLowering turns into the CJ_MCC_*StructField/StaticStruct calls.
   if (M.getDataLayout().getPointerSize(1) != 8 ||
-      (CJPipeline && Triple(M.getTargetTriple()).isARM()))
+      (Triple(M.getTargetTriple()).isARM()))
     return false;
   auto C = &(M.getContext());
   int LongSize = M.getDataLayout().getPointerSizeInBits();

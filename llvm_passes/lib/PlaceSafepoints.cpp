@@ -47,7 +47,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/PlaceSafepoints.h"
+#include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
@@ -136,7 +136,6 @@ struct CountedLoopStripInfo {
 };
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline;
 extern cl::opt<bool> DisableGCSupport;
 extern cl::opt<bool> EnableBarrierOnly;
 }
@@ -324,7 +323,7 @@ static bool needsStatepoint(CallBase *Call, const TargetLibraryInfo &TLI) {
     if (CI->isInlineAsm())
       return false;
   }
-  if (CJPipeline && !isCangjieFunc(Call->getCalledFunction())) {
+  if (!isCangjieFunc(Call->getCalledFunction())) {
     // Return false, which means that the safepoint will not be inserted.
     // We assume that the safepoint is inserted only in the Cangjie function,
     // and other functions(e.g: std and runtime functions) do not.
@@ -1481,29 +1480,21 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
     // avoiding the runtime cost of the actual safepoint.
     if (!AllBackedges) {
       APInt LoopCount(64, 1);
-      if (CJPipeline) {
-        // Subloops are visited first. An unsplit latch poll also runs on
-        // exit, so a dominating poll inside this loop covers every path
-        // from the header to this backedge, including the first iteration.
-        if (!SplitBackedge && !L->isInnermost() &&
-            llvm::any_of(PollLocations, [&](Instruction *Poll) {
-              BasicBlock *BB = Poll->getParent();
-              return L->contains(BB) && DT->dominates(BB, Pred);
-            }))
-          continue;
-        if (mustBeCJFiniteCountedLoop(L, SE, Pred, LoopCount, TripWidth)) {
-          LLVM_DEBUG(dbgs() << "skipping safepoint placement in finite loop\n");
-          BoundedUnpolledTrips[L] =
-              std::max(BoundedUnpolledTrips[L], LoopCount.getZExtValue());
-          FiniteExecution++;
-          continue;
-        }
-      } else {
-        if (mustBeFiniteCountedLoop(L, SE, Pred, TripWidth)) {
-          LLVM_DEBUG(dbgs() << "skipping safepoint placement in finite loop\n");
-          FiniteExecution++;
-          continue;
-        }
+      // Subloops are visited first. An unsplit latch poll also runs on
+      // exit, so a dominating poll inside this loop covers every path
+      // from the header to this backedge, including the first iteration.
+      if (!SplitBackedge && !L->isInnermost() &&
+          llvm::any_of(PollLocations, [&](Instruction *Poll) {
+            BasicBlock *BB = Poll->getParent();
+            return L->contains(BB) && DT->dominates(BB, Pred);
+          }))
+        continue;
+      if (mustBeCJFiniteCountedLoop(L, SE, Pred, LoopCount, TripWidth)) {
+        LLVM_DEBUG(dbgs() << "skipping safepoint placement in finite loop\n");
+        BoundedUnpolledTrips[L] =
+            std::max(BoundedUnpolledTrips[L], LoopCount.getZExtValue());
+        FiniteExecution++;
+        continue;
       }
       if (CallSafepointsEnabled &&
           containsUnconditionalCallSafepoint(L, Header, Pred, *DT, *TLI)) {
@@ -1525,7 +1516,7 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
     // L's backedge poll entirely (and avoid strip.chunk overhead). Because L
     // is not added to PollLocations, the enclosing parent loop retains its own
     // safepoint poll (or call safepoint), guaranteeing bounded TTSP.
-    if (CJPipeline && !SplitBackedge && !AllBackedges && !InvokeGC &&
+    if (!SplitBackedge && !AllBackedges && !InvokeGC &&
         L->getParentLoop() != nullptr && isCangjieFunc(Header->getParent()) &&
         isCallFreeOwnedBlocks(L, LI, *TLI)) {
       if (std::optional<uint64_t> MaxTrips =
@@ -1562,7 +1553,7 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
       }
     }
 
-    if (CJPipeline && !SplitBackedge && !AllBackedges && !InvokeGC &&
+    if (!SplitBackedge && !AllBackedges && !InvokeGC &&
         CJStripMineChunkBits > 0 && CJStripMineChunkBits <= 30 &&
         TripWidth >= CJStripMineChunkBits &&
         isCangjieFunc(Header->getParent())) {

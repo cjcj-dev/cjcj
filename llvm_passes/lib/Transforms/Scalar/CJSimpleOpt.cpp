@@ -13,7 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/CangjieRuntimeLayout.h"
-#include "llvm/Transforms/Scalar/CJSimpleOpt.h"
+#include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/TargetParser/Triple.h"

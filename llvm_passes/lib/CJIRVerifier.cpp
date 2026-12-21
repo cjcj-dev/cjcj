@@ -13,7 +13,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJIRVerifier.h"
+#include "cjcj/Transforms/Scalar/CJIRVerifier.h"
+#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -48,9 +49,9 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
-#include "llvm/Transforms/Scalar/CJRuntimeLowering.h"
-#include "llvm/Transforms/Scalar/ReflectionInfo.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
+#include "cjcj/Transforms/Scalar/ReflectionInfo.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
@@ -63,7 +64,6 @@ using namespace llvm;
 using namespace cangjie;
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline;
 }
 
 #define Assert(C, ...)                                                         \
@@ -2485,7 +2485,7 @@ private:
 
     // CJRewriteStatepoint records live scalar slots in struct-live. Without
     // that guarantee, retain the standalone dominance and freshness checks.
-    if (CJPipeline && Load.getFunction()->hasCangjieGC())
+    if (Load.getFunction()->hasCangjieGC())
       return true;
     DominatorTree DT(*Load.getFunction());
     for (Instruction *Store : Stores)
@@ -3063,7 +3063,7 @@ private:
       // reaching root. A field GEP on that slot needs no unknown-root report.
       auto IsDeclarationOrSpill = [&](Value *Ptr) {
         return isAS0DeclaredRootRegion(Ptr) ||
-               (CJPipeline && isGCPointerType(Ptr->getType()) &&
+               (isGCPointerType(Ptr->getType()) &&
                 isa<LoadInst>(getUnderlyingObject(Ptr)));
       };
       KnownRoots = IsDeclarationOrSpill(Dst) && IsDeclarationOrSpill(Src);

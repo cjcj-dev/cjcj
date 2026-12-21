@@ -30,10 +30,11 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/TargetParser/Host.h"
-#include "cjcj/llvm/CJPasses.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/Target/TargetMachine.h"
+#include "cjcj/CJPasses.h"
+#include "cjcj/Analysis/CJAliasAnalysis.h"
 
 using namespace llvm;
 
@@ -44,7 +45,7 @@ struct LLVMSelfhostBackendConfig {
 };
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline, DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
+extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 }
 
 namespace {
@@ -98,99 +99,6 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     }
 }
 
-struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
-    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
-    {
-        LLVMContext &Ctx = M.getContext();
-        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
-        Type *I64Ty = Type::getInt64Ty(Ctx);
-        MDNode *Align8MD = MDNode::get(Ctx, ConstantAsMetadata::get(ConstantInt::get(I64Ty, 8)));
-        bool Changed = false;
-        for (Function &F : M) {
-            if (F.isDeclaration())
-                continue;
-            for (Instruction &I : instructions(F)) {
-                auto *LI = dyn_cast<LoadInst>(&I);
-                if (!LI)
-                    continue;
-                MDNode *MD = LI->getMetadata(CJDerefKind);
-                if (!MD)
-                    continue;
-                auto *PT = dyn_cast<PointerType>(LI->getType());
-                if (PT && PT->getAddressSpace() == 1 && MD->getNumOperands() == 1) {
-                    if (auto *CAM = dyn_cast<ConstantAsMetadata>(MD->getOperand(0))) {
-                        if (auto *CI = dyn_cast<ConstantInt>(CAM->getValue());
-                            CI && CI->getZExtValue() >= 8) {
-                            LI->setMetadata(LLVMContext::MD_dereferenceable,
-                                            MDNode::get(Ctx, ConstantAsMetadata::get(CI)));
-                            LI->setMetadata(LLVMContext::MD_align, Align8MD);
-                        }
-                    }
-                }
-                LI->setMetadata(CJDerefKind, nullptr);
-                Changed = true;
-            }
-        }
-        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-    }
-};
-
-struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
-    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
-    {
-        LLVMContext &Ctx = M.getContext();
-        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
-        bool Changed = false;
-        for (Function &F : M) {
-            if (F.isDeclaration())
-                continue;
-            for (Instruction &I : instructions(F)) {
-                auto *LI = dyn_cast<LoadInst>(&I);
-                if (!LI)
-                    continue;
-                auto *PT = dyn_cast<PointerType>(LI->getType());
-                if (!PT || PT->getAddressSpace() != 1)
-                    continue;
-                const unsigned Kinds[] = {
-                    LLVMContext::MD_dereferenceable,
-                    LLVMContext::MD_dereferenceable_or_null,
-                    LLVMContext::MD_align,
-                    LLVMContext::MD_nonnull,
-                    CJDerefKind,
-                };
-                for (unsigned Kind : Kinds) {
-                    if (LI->getMetadata(Kind)) {
-                        LI->setMetadata(Kind, nullptr);
-                        Changed = true;
-                    }
-                }
-            }
-        }
-        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-    }
-};
-
-struct StripCangjieResumePass : PassInfoMixin<StripCangjieResumePass> {
-    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
-    {
-        bool changed = false;
-        for (Function &F : M) {
-            if (!F.hasPersonalityFn() ||
-                classifyEHPersonality(F.getPersonalityFn()) != EHPersonality::Cangjie)
-                continue;
-            for (BasicBlock &BB : F) {
-                auto *resume = dyn_cast<ResumeInst>(BB.getTerminator());
-                if (!resume)
-                    continue;
-                new UnreachableInst(F.getContext(), resume);
-                resume->eraseFromParent();
-                changed = true;
-            }
-        }
-        return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-    }
-};
-
 Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
 {
@@ -212,19 +120,8 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     pto.MergeFunctions = false;
     PassBuilder pb(tm, pto, std::nullopt, &pic);
     cjcj::registerCangjiePasses(pb);
-    if (CJPipeline) {
-        pb.registerPipelineStartEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
-            if (Level.getSpeedupLevel() >= 2)
-                MPM.addPass(PromoteCJFieldDerefPass());
-        });
-        pb.registerOptimizerLastEPCallback([](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
-            if (Level.getSpeedupLevel() >= 2)
-                MPM.addPass(StripCJGCLoadMetadataPass());
-        });
-    }
-    AAManager aa;
-    if (auto err = pb.parseAAPipeline(aa, "default"))
-        return err;
+    AAManager aa = pb.buildDefaultAAPipeline();
+    aa.registerFunctionAnalysis<CangjieAA>();
     fam.registerPass([&] { return std::move(aa); });
     fam.registerPass([&] { return TargetLibraryAnalysis(tli); });
     pb.registerModuleAnalyses(mam);
@@ -234,19 +131,23 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     pb.crossRegisterProxies(lam, fam, cgam, mam);
 
     ModulePassManager pm;
-    pm.addPass(StripCangjieResumePass());
     // The frontend's in-process configuration historically used LLVM's
     // default<O*> spelling, while the Cangjie lowering pipeline is required
     // before LLVM 21 instruction selection. Keep the public configuration
-    // stable and route those two default spellings through the Cangjie
-    // pipeline registered above.
+    // stable and route every default optimization spelling through the
+    // Cangjie pipeline registered above.
     std::string pipeline = cfg.passes;
-    if (StringRef(pipeline).starts_with("default<O0>"))
-        pipeline.replace(0, 11, "cangjie-o0");
-    else if (StringRef(pipeline).starts_with("default<O2>"))
-        pipeline.replace(0, 11, "cangjie-o2");
-    else if (StringRef(pipeline).starts_with("default<O3>"))
-        pipeline.replace(0, 11, "cangjie-o3");
+    static constexpr StringRef Levels[] = {"O0", "O1", "O2", "O3", "Os", "Oz"};
+    static constexpr StringRef CangjieLevels[] = {"cangjie-o0", "cangjie-o1",
+                                                   "cangjie-o2", "cangjie-o3",
+                                                   "cangjie-os", "cangjie-oz"};
+    for (size_t I = 0; I < std::size(Levels); ++I) {
+        std::string Prefix = (Twine("default<") + Levels[I] + ">").str();
+        if (StringRef(pipeline).starts_with(Prefix)) {
+            pipeline.replace(0, Prefix.size(), CangjieLevels[I]);
+            break;
+        }
+    }
     if (auto err = pb.parsePassPipeline(pm, pipeline))
         return err;
     if (cfg.verifyOut)
@@ -446,8 +347,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     if (!tm)
         return backendError(outError, "could not create LLVM target machine");
     // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
-    if (CJPipeline)
-        tm->setGlobalISel(false);
+    tm->setGlobalISel(false);
     m.setDataLayout(tm->createDataLayout());
     applyBackendAttributes(m, cpu, featureString, framePointer);
 

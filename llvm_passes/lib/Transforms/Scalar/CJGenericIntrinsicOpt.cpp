@@ -13,7 +13,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/CangjieRuntimeLayout.h"
-#include "llvm/Transforms/Scalar/CJGenericIntrinsicOpt.h"
+#include "cjcj/CJSupport.h"
+#include "cjcj/Transforms/Scalar/CJGenericIntrinsicOpt.h"
 
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/DenseMap.h"
@@ -42,8 +43,8 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
-#include "llvm/Transforms/Scalar/CJRSSCE.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJRSSCE.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"

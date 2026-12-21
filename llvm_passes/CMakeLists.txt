@@ -15,12 +15,10 @@ include_directories(SYSTEM
   ${LLVM_MAIN_INCLUDE_DIR}
 )
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include/cjcj)
 add_definitions(${LLVM_DEFINITIONS})
 
 set(CJCJ_SOURCES
-  lib/CJPlugin.cpp
-  lib/CJPasses.cpp
+  lib/CJPassRegistration.cpp
   lib/CJAllocationSizeCheck.cpp
   lib/PlaceSafepoints.cpp
   lib/CJGCLiveAnalysis.cpp
@@ -53,8 +51,26 @@ set(CJCJ_SOURCES
   lib/Transforms/Scalar/CJInsertRemoveLocalFinalizer.cpp
 )
 
-add_library(cjcj-llvm-passes SHARED ${CJCJ_SOURCES})
-target_include_directories(cjcj-llvm-passes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/include/cjcj)
+add_library(cjcj-llvm-passes STATIC ${CJCJ_SOURCES})
+target_include_directories(cjcj-llvm-passes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(cjcj-llvm-passes PRIVATE -fno-rtti)
 target_link_libraries(cjcj-llvm-passes PRIVATE LLVM)
 set_target_properties(cjcj-llvm-passes PROPERTIES OUTPUT_NAME cjcj-llvm-passes)
+
+add_library(cjcj-llvm-passes-plugin MODULE lib/CJPlugin.cpp)
+target_include_directories(cjcj-llvm-passes-plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(cjcj-llvm-passes-plugin PRIVATE -fno-rtti)
+target_link_libraries(cjcj-llvm-passes-plugin PRIVATE cjcj-llvm-passes LLVM)
+set_target_properties(cjcj-llvm-passes-plugin PROPERTIES
+  OUTPUT_NAME cjcj-llvm-passes-plugin)
+if(APPLE)
+  set_property(TARGET cjcj-llvm-passes-plugin PROPERTY INSTALL_RPATH "@loader_path")
+elseif(UNIX)
+  set_property(TARGET cjcj-llvm-passes-plugin PROPERTY INSTALL_RPATH "$ORIGIN")
+endif()
+
+include(GNUInstallDirs)
+install(TARGETS cjcj-llvm-passes cjcj-llvm-passes-plugin
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR})

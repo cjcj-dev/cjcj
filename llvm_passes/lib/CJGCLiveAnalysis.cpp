@@ -10,7 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJGCLiveAnalysis.h"
+#include "cjcj/Transforms/Scalar/CJGCLiveAnalysis.h"
+#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include <optional>
@@ -28,6 +29,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
@@ -39,7 +41,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/Scalar/InsertCJTBAA.h"
+#include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include <limits>
 
 #define DEBUG_TYPE "gc-live-analysis"

@@ -11,7 +11,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/Scalar/CJRewriteStatepoint.h"
+#include "cjcj/Transforms/Scalar/CJRewriteStatepoint.h"
+#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -64,7 +65,7 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJGCLiveAnalysis.h"
+#include "cjcj/Transforms/Scalar/CJGCLiveAnalysis.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
@@ -105,10 +106,6 @@ static cl::opt<unsigned> StructContainGCFieldThreshold(
     "large-struct-size-threshold", cl::Hidden, cl::init(1024),
     cl::desc("In the struct live analysis, if the gcfield of the struct "
              "exceeds this value, the struct SSA is used for analysis."));
-
-namespace llvm {
-extern cl::opt<bool> CJPipeline;
-}
 
 /// The IR fed into CJRewriteStatepoint may have had attributes and metadata
 /// implying dereferenceability that are no longer valid/correct after
@@ -1418,7 +1415,7 @@ static AttributeList legalizeCallAttributes(CallBase *Call,
     AttributeSet AS = OrigAL.getParamAttrs(I);
     if (AS.hasAttribute(Attribute::ByVal) || AS.hasAttribute(Attribute::StructRet) ||
         AS.hasAttribute(Attribute::SExt) || AS.hasAttribute(Attribute::ZExt) ||
-        AS.hasAttribute(Attribute::NoUndef)) {
+        AS.hasAttribute(Attribute::NoUndef) || AS.hasAttribute(Attribute::Captures)) {
       StatepointAL = StatepointAL.addParamAttributes(
           Ctx, GCStatepointInst::CallArgsBeginPos + I, AttrBuilder(Ctx, AS));
     }
@@ -1578,6 +1575,8 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
                            const SmallVectorImpl<Value *> &LiveVariables,
                            SafepointRecord &Result,
                            std::vector<DeferredReplacement> &Replacements) {
+  if (isa<CallBrInst>(Call))
+    return;
   assert(BasePtrs.size() == LiveVariables.size());
 
   // Then go ahead and use the builder do actually do the inserts.  We insert
@@ -3144,7 +3143,7 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
 
   auto NeedsRewrite = [&TLI](Instruction &I) {
     const auto *Call = dyn_cast<CallBase>(&I);
-    if (!Call || isa<GCStatepointInst>(Call) ||
+    if (!Call || isa<CallBrInst>(Call) || isa<GCStatepointInst>(Call) ||
         callsGCLeafFunction(Call, TLI)) {
       return false;
     }

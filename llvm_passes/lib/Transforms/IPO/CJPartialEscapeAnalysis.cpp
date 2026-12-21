@@ -13,7 +13,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Transforms/IPO/CJPartialEscapeAnalysis.h"
+#include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
+#include "cjcj/CJSupport.h"
 
 #include "queue"
 #include "llvm/ADT/BitVector.h"
@@ -39,7 +40,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/Transforms/Scalar.h"
-#include "llvm/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/CallGraphUpdater.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -84,7 +85,6 @@ static cl::opt<unsigned> CJPEAMaxLivenessFacts(
     "cj-pea-max-liveness-facts", cl::Hidden, cl::init(1U << 18),
     cl::desc("Maximum local and incoming reaching definitions per CJ PEA SCC"));
 namespace llvm {
-extern cl::opt<bool> CJPipeline;
 cl::opt<bool> CJDisablePEA("cj-disable-partial-ea",
                                   cl::Hidden, cl::init(false));
 
@@ -4151,7 +4151,7 @@ PreservedAnalyses CJPartialEscapeAnalysisPass::run(LazyCallGraph::SCC &C,
     CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR) const {
   // Also cover explicit pipelines and PassBuilders without a TargetMachine.
   const Module &M = *C.begin()->getFunction().getParent();
-  if (CJPipeline && Triple(M.getTargetTriple()).isARM())
+  if (Triple(M.getTargetTriple()).isARM())
     return PreservedAnalyses::all();
   bool Changed = escapeAnalysisImpl(C, CG, AM, UR);
   if (Changed) {

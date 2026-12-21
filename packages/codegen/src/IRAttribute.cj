@@ -328,10 +328,7 @@ public func RemoveFnAttr(fn: LLVMValueRef, attrName: String): Unit {
 
 public func AddSRetAttribute(value: LLVMValueRef, sretType: LLVMTypeRef): Unit {
     AddTypeAttributeAtIndex(value, 1u32, "sret", sretType)
-    // Native aggregate return slots are initialized by the callee and are
-    // invalid to inspect after an exceptional exit.
     AddParamAttr(value, 0u32, "writable")
-    AddParamAttr(value, 0u32, "dead_on_unwind")
 }
 
 // Inlining can expose constant fields in a caller's result slot to scalar replacement.
