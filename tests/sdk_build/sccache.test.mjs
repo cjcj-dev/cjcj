@@ -490,5 +490,6 @@ test('only the hosted Windows cache restore gets a temporary scanning exclusion'
   assert.match(defender.run, /Add-MpPreference -ExclusionPath \$env:RUNNER_TEMP/);
   assert.match(defender.run, /catch/);
   assert.match(steps[cleanup].if, /always\(\).*outputs.added/);
+  assert.match(steps[cleanup].run, /catch/);
   assert.doesNotMatch(JSON.stringify(steps), /CJCJ_SCCACHE_KEY/);
 });

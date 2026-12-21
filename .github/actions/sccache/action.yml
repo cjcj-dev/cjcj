@@ -189,7 +189,10 @@ runs:
     - name: Restore Windows scanning settings
       if: always() && steps.defender.outputs.added == 'true'
       shell: pwsh
-      run: Remove-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction Stop
+      run: |
+        try {
+          Remove-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction Stop
+        } catch { Write-Host "Could not restore Windows scanning settings: $_" }
 
     - name: Start sccache server on the restored cache
       if: inputs.mode != 'report'
