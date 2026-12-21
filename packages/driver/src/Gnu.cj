@@ -476,6 +476,34 @@ public open class Gnu <: ToolChain {
         })
     }
 
+    private func HandleTsanDependencies(tool: Tool, sanitizerPath: String): Unit {
+        // Cangjie TSan must precede the stock archive because it carries the
+        // fiber-aware runtime overlay. Packaging has used both the legacy
+        // unsuffixed name and the LLVM compiler-rt-style arch-qualified name.
+        let arch = driverOptions.target.ArchToString()
+        let candidates = [
+            "libclang_rt-tsan.a",
+            "libclang_rt.tsan_cangjie-" + arch + ".a",
+            "libclang_rt.tsan_cangjie.a",
+            "libclang_rt.tsan-" + arch + ".a",
+            "libclang_rt.tsan.a"
+        ]
+        let searchPaths = ArrayList<String>()
+        searchPaths.add(sanitizerPath)
+        for (path in driverOptions.librarySearchPaths) { searchPaths.add(path) }
+        for (path in GetLibraryPaths()) { searchPaths.add(path) }
+        for (path in GetCRuntimeLibraryPath()) { searchPaths.add(path) }
+        for (candidate in candidates) {
+            if (let Some(found) <- FileUtil.FindFileByName(candidate, searchPaths.toArray())) {
+                LinkStaticLibrary(tool, found)
+                return
+            }
+        }
+        // Keep the normal compiler-rt fallback for installations that expose
+        // the archive only through the linker search path.
+        tool.AppendArg("-lclang_rt.tsan")
+    }
+
     protected func HandleSanitizer(tool: Tool, cangjieLibPath: String, gccLibPath: String): Unit {
         if (!driverOptions.EnableSanitizer()) {
             return
@@ -486,7 +514,7 @@ public open class Gnu <: ToolChain {
         } else if (driverOptions.EnableTsan()) {
             if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
                 tool.AppendArg("--export-dynamic")
-                LinkStaticLibrary(tool, FileUtil.JoinPath(sanitizerPath, "libclang_rt-tsan.a"))
+                HandleTsanDependencies(tool, sanitizerPath)
                 HandleSanitizerDependencies(tool)
             }
         } else if (driverOptions.EnableHwAsan()) {

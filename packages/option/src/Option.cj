@@ -1499,12 +1499,12 @@ public open class GlobalOptions <: Option {
                 Errorln("Hardware-Assisted Address Sanitizer is only supported on Linux")
                 return false
             }
-            if (EnableHwAsan() && target.arch != ArchType.X86_64 && target.arch != ArchType.AARCH64) {
-                Errorln("Hardware-Assisted Address Sanitizer is only supported on X86_64 or aarch64")
+            if (EnableHwAsan() && target.arch != ArchType.AARCH64) {
+                Errorln("Cangjie Hardware-Assisted Address Sanitizer is only supported on Linux AArch64; x86_64 page-alias runtime support is not available")
                 return false
             }
-            if (EnableTsan() && target.GetOSFamily() != OSType.LINUX && target.GetOSFamily() != OSType.WINDOWS) {
-                Errorln("Thread Sanitizer is only supported on Linux/Windows")
+            if (EnableTsan() && target.GetOSFamily() != OSType.LINUX) {
+                Errorln("Thread Sanitizer is only supported on Linux")
                 return false
             }
         }

@@ -269,8 +269,8 @@ class InProcessGateTest {
             opts.sanitizerType = SanitizerType.THREAD
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let thread = BuildInProcessBackendConfig(opts)
-            @Expect(thread.passes, "cangjie-o2,tsan")
-            for (flag in ["-cj-tsan=true", "-tsan-instrument-atomics=false", "--cj-tsan-support-for-mutexopt", "-tsan"]) {
+            @Expect(thread.passes, "cangjie-o2,cj-tsan")
+            for (flag in ["-cj-tsan=true", "--cj-tsan-support-for-mutexopt"]) {
                 @Expect(thread.clArgs.contains(flag))
             }
             opts.sanitizerType = SanitizerType.ADDRESS

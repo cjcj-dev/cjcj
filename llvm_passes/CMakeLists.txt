@@ -54,6 +54,7 @@ set(CJCJ_SOURCES
   lib/Transforms/Scalar/CJExceptionTailOutline.cpp
   lib/Transforms/Scalar/CJAnnotationOutline.cpp
   lib/Transforms/Scalar/CJInsertRemoveLocalFinalizer.cpp
+  lib/Transforms/Instrumentation/CJThreadSanitizer.cpp
 )
 
 add_library(cjcj-llvm-passes STATIC ${CJCJ_SOURCES})

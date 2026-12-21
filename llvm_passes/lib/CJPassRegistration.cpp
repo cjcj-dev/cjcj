@@ -34,10 +34,16 @@
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include "cjcj/Transforms/Scalar/ManagedABIGateVerifier.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
+#include "cjcj/Transforms/Instrumentation/CJThreadSanitizer.h"
 #include "cjcj/Transforms/Utils/CJSimpleGraphColoring.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
+
+cl::opt<bool> EnableCJThreadSanitizer(
+    "cj-tsan", cl::init(false), cl::Hidden,
+    cl::desc("Enable the Cangjie thread sanitizer pass"));
 
 namespace {
 struct CJGCLiveAnalysisPass : PassInfoMixin<CJGCLiveAnalysisPass> {
@@ -103,6 +109,7 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }
         if (Name == "cj-rewrite-statepoint") { MPM.addPass(CJRewriteStatepoint()); return true; }
         if (Name == "cj-wasm-roots") { MPM.addPass(CJWasmRootsPass()); return true; }
+        if (Name == "cj-tsan") { MPM.addPass(CJThreadSanitizerPass()); return true; }
         if (Name == "cj-gc-live-analysis") {
           MPM.addPass(CJGCLiveAnalysisPass());
           return true;

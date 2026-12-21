@@ -1,5 +1,6 @@
 #include "cjcj/CJPasses.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
+#include "cjcj/Transforms/Instrumentation/CJThreadSanitizer.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -44,6 +45,7 @@ extern cl::opt<bool> EnableConfigObfString;
 extern cl::opt<bool> EnableConfigObfConst;
 extern cl::opt<bool> EnableObfLayout;
 extern cl::opt<bool> EnableCJPtrAuthBackwardCFI;
+extern cl::opt<bool> EnableCJThreadSanitizer;
 
 namespace cjcj {
 namespace {
@@ -179,6 +181,8 @@ void addO2Extras(ModulePassManager &MPM) {
 void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
                               OptimizationLevel Level) {
   addCangjieFrontend(MPM, Level);
+  if (EnableCJThreadSanitizer)
+    MPM.addPass(CJThreadSanitizerPass());
   addCangjiePre(MPM, Level);
   if (EnableCJPtrAuthBackwardCFI)
     MPM.addPass(PtrAuthBackwardCFIPass());
@@ -237,6 +241,8 @@ void registerCangjiePipeline(PassBuilder &PB) {
         }
         if (Name == "cangjie-lto-prelink") {
           addCangjieFrontend(MPM, OptimizationLevel::O2);
+          if (EnableCJThreadSanitizer)
+            MPM.addPass(CJThreadSanitizerPass());
           addCangjiePre(MPM, OptimizationLevel::O2);
           MPM.addPass(CJIRVerifier());
           MPM.addPass(PB.buildLTOPreLinkDefaultPipeline(OptimizationLevel::O2));

@@ -55,7 +55,7 @@ public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 public func OPTSetNewPassManagerOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     SetOptionIf(setOptionHandler, driverOptions.enableCoverage, "-insert-gcov-profiling")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-asan-module")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan")
+    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-hwasan")
     SetOptionIf(setOptionHandler, !driverOptions.optPassOptions.isEmpty(), "-" + driverOptions.optPassOptions)
 }
@@ -151,7 +151,6 @@ public func OPTSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, DisablesLTOReflection(driverOptions), "--cj-disable-lto-reflection")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-cj-asan=true")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan=true")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan-instrument-atomics=false")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "--cj-tsan-support-for-mutexopt")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-cj-hwasan=true")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
@@ -205,7 +204,6 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.fastMathMode, "-fp-contract=fast")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
     SetOptionIf(setOptionHandler, driverOptions.enableDataSections, "-data-sections")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-mattr=+tagged-globals")
     SetOptionIf(setOptionHandler,
         driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS ||
