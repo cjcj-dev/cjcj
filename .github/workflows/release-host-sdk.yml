@@ -161,12 +161,11 @@ jobs:
       if: runner.os == 'Windows'
       with:
         native-compiler: 'true'
-    - &deps
-      name: Install build dependencies
+    - name: Install build dependencies
       run: |-
         deps_platform=$SEED_PLATFORM
         [[ "$PLATFORM" != darwin-x64 ]] || deps_platform=$PLATFORM
-        node build/setup.mjs deps --platform "$deps_platform" --mode full
+        node build/setup.mjs deps --platform "$deps_platform" --mode cross
     - &native_seed
       name: Stage current native inputs for the seed compiler
       if: inputs.bootstrap_mode == 'seed' && inputs.platform == inputs.seed_platform
@@ -286,7 +285,11 @@ jobs:
     - *unpack_sdk
     - *cross_tools
     - *windows_tools
-    - *deps
+    - name: Install build dependencies
+      run: |-
+        deps_platform=$SEED_PLATFORM
+        [[ "$PLATFORM" != darwin-x64 ]] || deps_platform=$PLATFORM
+        node build/setup.mjs deps --platform "$deps_platform" --mode full
     - *native_seed
     - *native_seed_incremental
     - *linux_base
@@ -442,7 +445,7 @@ jobs:
     - name: Unpack the Linux stage 2 or seed SDK
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required
     - name: Install Linux build dependencies
-      run: node build/setup.mjs deps --platform linux-x64 --mode full
+      run: node build/setup.mjs deps --platform linux-x64 --mode cross
     - name: Install Linux cjpm host SDK for full bootstrap
       if: inputs.bootstrap_mode != 'seed'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host

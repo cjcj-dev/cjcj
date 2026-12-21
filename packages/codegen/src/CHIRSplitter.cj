@@ -6,7 +6,7 @@ import std.fs.{File, removeIfExists}
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
-import cjcj::option.{OptimizationLevel, enumIndex}
+import cjcj::option.{OSType, OptimizationLevel, OutputMode, enumIndex}
 internal import cjcj::incremental_compilation.SplitCacheFile
 @When[test]
 internal import cjcj::incremental_compilation.ReadCodeGenSplitCounts
@@ -495,7 +495,13 @@ public class CHIRSplitter {
         }
         let options = cgPkgCtx.GetGlobalOptions()
         let bodyFuncCount = definedFuncs.size
-        splitNum = if (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT) {
+        // LLVM 23 ld64.lld still lacks `-r` and Apple's /usr/bin/ld -r hits internal
+        // errors (`atom is missing a symbolIndex`) when merging/localizing multi-partition
+        // Mach-O objects. Emit a single object module for non-incremental Mach-O
+        // `--output-type=obj` so no partial link is ever required.
+        let singleObjForDarwin = (options.target.os == OSType.DARWIN || options.target.os == OSType.IOS) &&
+            options.outputMode == OutputMode.OBJ && !options.enIncrementalCompilation
+        splitNum = if (singleObjForDarwin || (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT)) {
             1
         } else if (options.adaptiveOptimizedAPC) {
             var totalExprs: Int64 = 0
