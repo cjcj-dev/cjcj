@@ -215,6 +215,19 @@ public open class Linux_CJNATIVE <: Gnu {
         let passItems = ArrayList<String>()
         let handler = { option: String => passItems.add(option[1..]) }
         SetOptions(handler, driverOptions, OPTSetNewPassManagerOptions)
+        // The Cangjie post-link pipeline (safepoints, statepoints, barriers)
+        // lives in the pass plugin; ld.lld loads it and runs it as the LTO
+        // optimization pipeline.
+        let llvmHome = if (driverOptions.environment.cangjieHome.hasValue) {
+            driverOptions.environment.cangjieHome.value
+        } else {
+            driver.cangjieHome
+        }
+        tool.AppendArg("--load-pass-plugin=" +
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.so"))
+        if (passItems.size == 0) {
+            passItems.add("cangjie-lto-postlink")
+        }
         var passIndex: Int64 = 0
         while (passIndex < passItems.size) {
             passesCollector += passItems[passIndex]
