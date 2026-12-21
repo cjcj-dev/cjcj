@@ -41,6 +41,9 @@ const smokeSources = {
   ),
   '05_ffi.cj':
     'foreign func abs(i: Int32): Int32\n\nmain(): Int64 {\n    unsafe { println(abs(-7)) }\n    return 0\n}',
+  '06_stack_overflow.cj': sync.readFileSync(
+    path.join(repo, 'tests/native_programs/stack_overflow_alignment.cj'), 'utf8',
+  ),
   'macro_demo/app/main.cj':
     'import mymacros.*\n\nmain(): Int64 {\n    @Twice(println("tick"))\n    return 0\n}',
   'macro_demo/mymacros/def.cj':
@@ -357,7 +360,7 @@ async function test(options, work) {
       ensureDir(path.dirname(filePath));
       await fs.writeFile(filePath, source);
     }
-    const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7'];
+    const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7', 'SOFE_CAUGHT_OK'];
     for (const [index, file] of Object.keys(smokeSources)
       .filter((name) => name.startsWith('0'))
       .entries()) {

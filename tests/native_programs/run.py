@@ -20,6 +20,7 @@ def main():
         fixtures / "catch_unit_any.cj": [["unit"], ["control"]],
         fixtures / "for_in_finally.cj": [[]],
         fixtures / "subassign_r5_min.cj": [[]],
+        fixtures / "stack_overflow_alignment.cj": [[]],
         fixtures.parent / "constructor_receiver/consumer.cj": [[]],
     }
     failures = []
