@@ -96,7 +96,7 @@ function toggleArgs(args){
 }
 
 test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'a5a454f80bc6b4d4bb3c5f83cb7b13ba0efd1095');
+  assert.equal(loadPins().repos.runtime.sha,'d535ac412cb26df0e0d791bfbf16e6197c94b264');
 });
 
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{
