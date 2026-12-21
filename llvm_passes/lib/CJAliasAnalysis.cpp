@@ -211,7 +211,7 @@ ModRefInfo CJAAResult::getModRefInfo(const CallBase *Call,
     break;
   case Intrinsic::lifetime_end: {
     auto AR = alias(
-        MemoryLocation::getBeforeOrAfter(Call->getArgOperand(1)), Loc, AAQI);
+        MemoryLocation::getBeforeOrAfter(Call->getArgOperand(0)), Loc, AAQI);
     if (AR == AliasResult::NoAlias)
       MRI = ModRefInfo::NoModRef;
   } break;

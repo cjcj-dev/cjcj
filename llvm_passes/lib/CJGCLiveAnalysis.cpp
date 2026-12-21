@@ -208,10 +208,10 @@ static uint64_t getConstantMemorySize(Value *Size) {
 }
 
 static uint64_t getLifetimeStartSize(const CallBase *II) {
-  auto *Size = cast<ConstantInt>(II->getArgOperand(0));
-  if (Size->isMinusOne())
-    return std::numeric_limits<uint64_t>::max();
-  return Size->isNegative() ? 0 : getConstantMemorySize(Size);
+  // Since LLVM 22 lifetime markers take only the alloca pointer and always
+  // cover the whole object, which the old encoding expressed as size -1.
+  (void)II;
+  return std::numeric_limits<uint64_t>::max();
 }
 
 static std::optional<GCWrite> getGCWriteRange(Value *Ptr, uint64_t Size,
@@ -875,7 +875,7 @@ void StructLiveAnalysis::insertMemsetForStackStructs() {
   for (auto &I : instructions(F)) {
     if (CallInst *CI = dyn_cast<CallInst>(&I)) {
       if (CI->getIntrinsicID() == Intrinsic::lifetime_start) {
-        Value *Base = CI->getArgOperand(1)->stripPointerCasts();
+        Value *Base = CI->getArgOperand(0)->stripPointerCasts();
         auto *AI = dyn_cast<AllocaInst>(Base);
         if (AI && memoryContainsGCPtr(Base) &&
             getLifetimeStartSize(CI) >=
@@ -1798,7 +1798,7 @@ void StructLiveAnalysis::applyStackPointeeTransfer(Instruction *I,
     return;
   }
   case Intrinsic::lifetime_start: {
-    Value *Base = II->getArgOperand(1)->stripPointerCasts();
+    Value *Base = II->getArgOperand(0)->stripPointerCasts();
     if (isa<AllocaInst>(Base))
       clearStackPointees(State, Base, getLifetimeStartSize(II));
     return;
@@ -2002,7 +2002,7 @@ bool StructLiveAnalysis::visitMemoryIntrinsic(
     return true;
   }
   case Intrinsic::lifetime_start: {
-    Value *Base = II->getArgOperand(1)->stripPointerCasts();
+    Value *Base = II->getArgOperand(0)->stripPointerCasts();
     if (isa<AllocaInst>(Base))
       addGCFieldDefsByMemory(Base, AllocaDefs, getLifetimeStartSize(II));
     return true;
