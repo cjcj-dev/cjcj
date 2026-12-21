@@ -350,15 +350,21 @@ static bool simplifyGenericInst(Function &F, MemorySSAUpdater &MSSAU) {
     default:
       break;
     case Intrinsic::cj_assign_generic: {
+      if (CI->arg_size() < 3)
+        break;
       Changed |= processAssignGeneric(CI, MSSAU);
       break;
     }
     case Intrinsic::cj_gcread_generic: {
+      if (CI->arg_size() < 4)
+        break;
       Changed |= processGenericBarrier(CI, getDest(CI), getSource(CI),
                                        getDest(CI), MSSAU);
       break;
     }
     case Intrinsic::cj_gcwrite_generic: {
+      if (CI->arg_size() < 4)
+        break;
       Changed |= processGenericBarrier(CI, getDest(CI), getSource(CI),
                                        getSource(CI), MSSAU);
       break;
@@ -873,6 +879,11 @@ struct GenericCopyOpt {
     // Size: Also valid at gcread/gcwrite.
     // TI: TypeInfo.
     auto IID = CI->getIntrinsicID();
+    if ((IID == Intrinsic::cj_assign_generic && CI->arg_size() < 3) ||
+        ((IID == Intrinsic::cj_gcread_generic ||
+          IID == Intrinsic::cj_gcwrite_generic) && CI->arg_size() < 4) ||
+        (IID == Intrinsic::cj_gcread_ref && CI->arg_size() < 2))
+      return false;
     auto [Base, FPtr, TI, Size] = getFromPointerInfo(CI);
     if (!FPtr)
       return false;

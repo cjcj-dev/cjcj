@@ -591,6 +591,8 @@ static bool replaceInvalidAddrpaceCast(Function &F) {
 }
 
 static bool insertStackCheck(Function &F) {
+  if (!F.getParent()->getFunction("CJ_MCC_StackCheck"))
+    return false;
   if (CangjieJIT || F.hasFnAttribute("gc-leaf-function"))
     return false;
 
