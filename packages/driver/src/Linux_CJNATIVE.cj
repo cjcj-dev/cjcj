@@ -225,16 +225,13 @@ public open class Linux_CJNATIVE <: Gnu {
         }
         tool.AppendArg("--load-pass-plugin=" +
             FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.so"))
-        if (passItems.size == 0) {
-            passItems.add("cangjie-lto-postlink")
-        }
-        var passIndex: Int64 = 0
-        while (passIndex < passItems.size) {
-            passesCollector += passItems[passIndex]
-            if (passIndex != passItems.size - 1) {
-                passesCollector += ","
+        // Always run the Cangjie post-link pipeline first; user/coverage
+        // passes (--opt-pass, --coverage) are appended after it.
+        passesCollector += "cangjie-lto-postlink"
+        for (item in passItems) {
+            if (item != "cangjie-lto-postlink") {
+                passesCollector += "," + item
             }
-            passIndex++
         }
         tool.AppendArg(passesCollector)
 

@@ -1,4 +1,5 @@
 #include "llvm/IR/PassManager.h"
+#include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
 #include "cjcj/Analysis/CJAliasAnalysis.h"
 #include "cjcj/Analysis/CJFunctionVarLifeTime.h"
 #include "cjcj/Analysis/ObfConfigAnalysis.h"
@@ -45,37 +46,6 @@ cl::opt<bool> EnableCJThreadSanitizer(
     "cj-tsan", cl::init(false), cl::Hidden,
     cl::desc("Enable the Cangjie thread sanitizer pass"));
 
-namespace {
-struct CJGCLiveAnalysisPass : PassInfoMixin<CJGCLiveAnalysisPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
-    for (Function &F : M) {
-      if (F.isDeclaration() || F.empty() || F.getGC() != "cangjie")
-        continue;
-      DominatorTree DT(F);
-      GCLiveAnalysis Analysis(F, DT);
-      Analysis.computeLiveness();
-    }
-    return PreservedAnalyses::all();
-  }
-};
-
-struct CJSimpleGraphColoringPass : PassInfoMixin<CJSimpleGraphColoringPass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
-    for (Function &F : M) {
-      SmallVector<CallBase *, 4> Calls;
-      for (BasicBlock &BB : F)
-        for (Instruction &I : BB)
-          if (auto *CB = dyn_cast<CallBase>(&I))
-            Calls.push_back(CB);
-      SmallDenseMap<Value *, FunctionVarLifeTimeResult::LiveInterval, 16> Intervals;
-      InstrLiveIntervalConflictGraph Graph(Calls, Intervals);
-      SimpleGraphColoring<InstrLiveIntervalConflictGraph *> Coloring(&Graph);
-      Coloring.color();
-    }
-    return PreservedAnalyses::all();
-  }
-};
-} // namespace
 
 namespace cjcj {
 void registerCangjiePasses(PassBuilder &PB) {
@@ -110,12 +80,9 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "cj-rewrite-statepoint") { MPM.addPass(CJRewriteStatepoint()); return true; }
         if (Name == "cj-wasm-roots") { MPM.addPass(CJWasmRootsPass()); return true; }
         if (Name == "cj-tsan") { MPM.addPass(CJThreadSanitizerPass()); return true; }
-        if (Name == "cj-gc-live-analysis") {
-          MPM.addPass(CJGCLiveAnalysisPass());
-          return true;
-        }
-        if (Name == "cj-simple-graph-coloring") {
-          MPM.addPass(CJSimpleGraphColoringPass());
+        if (Name == "asan-module") {
+          // Legacy spelling used by the driver; maps to upstream "asan".
+          MPM.addPass(AddressSanitizerPass(AddressSanitizerOptions()));
           return true;
         }
         if (Name == "cj-specific-opt") { MPM.addPass(CJSpecificOpt()); return true; }

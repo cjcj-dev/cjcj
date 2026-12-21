@@ -43,6 +43,24 @@ public open class Darwin_CJNATIVE <: MachO {
         }
         tool.AppendArg("-mllvm")
         tool.AppendArg("--cj-lto-opt")
+        // Load the Cangjie pass plugin and run the Cangjie post-link pipeline
+        // as the LTO optimization pipeline, matching Linux.
+        let llvmHome = if (driverOptions.environment.cangjieHome.hasValue) {
+            driverOptions.environment.cangjieHome.value
+        } else {
+            driver.cangjieHome
+        }
+        tool.AppendArg("--load-pass-plugin=" +
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.dylib"))
+        var passesCollector = "--lto-newpm-passes=cangjie-lto-postlink"
+        let passItems = ArrayList<String>()
+        SetOptions({ option: String => passItems.add(option[1..]) }, driverOptions, OPTSetNewPassManagerOptions)
+        for (item in passItems) {
+            if (item != "cangjie-lto-postlink") {
+                passesCollector += "," + item
+            }
+        }
+        tool.AppendArg(passesCollector)
 
         if (driverOptions.IsLTOPkgVisibilityEnabled() || driverOptions.IsCompileAsExeEnabled()) {
             let visiblePackages = driverOptions.GetLtoVisiblePkgs()

@@ -1,3 +1,5 @@
+#include "llvm/ADT/StringSwitch.h"
+#include <optional>
 #include "cjcj/CJPasses.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 #include "cjcj/Transforms/Instrumentation/CJThreadSanitizer.h"
@@ -50,6 +52,8 @@ extern cl::opt<bool> EnableCJThreadSanitizer;
 namespace cjcj {
 namespace {
 unsigned speedupLevel(OptimizationLevel Level) {
+  // LLVM 23: OptimizationLevel is an enum class O0..O3 (Os/Oz were removed;
+  // size optimization is expressed via OptimizeForSize below).
   return static_cast<unsigned>(Level);
 }
 
@@ -197,29 +201,53 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
   addCangjiePost(MPM, Level, false, OptimizeForSize);
 }
+thread_local bool InCangjiePipeline = false;
+struct CangjiePipelineScope {
+  bool Saved;
+  CangjiePipelineScope() : Saved(InCangjiePipeline) { InCangjiePipeline = true; }
+  ~CangjiePipelineScope() { InCangjiePipeline = Saved; }
+};
+
+// Accepts "" or "<O0>".."<O3>"; empty defaults to O2.
+std::optional<OptimizationLevel> parsePostlinkLevel(StringRef Params) {
+  if (Params.empty())
+    return OptimizationLevel::O2;
+  if (!Params.consume_front("<") || !Params.consume_back(">"))
+    return std::nullopt;
+  return StringSwitch<std::optional<OptimizationLevel>>(Params)
+      .Case("O0", OptimizationLevel::O0)
+      .Case("O1", OptimizationLevel::O1)
+      .Case("O2", OptimizationLevel::O2)
+      .Case("O3", OptimizationLevel::O3)
+      .Default(std::nullopt);
+}
 } // namespace
 
 void registerCangjiePipeline(PassBuilder &PB) {
   PB.registerPipelineStartEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level) {
-        if (speedupLevel(Level) >= 2)
+        if (InCangjiePipeline && speedupLevel(Level) >= 2)
           MPM.addPass(PromoteCJFieldDerefPass());
       });
   PB.registerCGSCCOptimizerLateEPCallback(
       [](CGSCCPassManager &CGPM, OptimizationLevel Level) {
-        if (speedupLevel(Level) >= 2) {
+        if (InCangjiePipeline && speedupLevel(Level) >= 2) {
           CGPM.addPass(CJDevirtualOpt());
           CGPM.addPass(CJPartialEscapeAnalysisPass());
         }
       });
   PB.registerOptimizerLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
-        if (speedupLevel(Level) >= 2)
+        if (InCangjiePipeline && speedupLevel(Level) >= 2)
           MPM.addPass(StripCJGCLoadMetadataPass());
       });
   PB.registerPipelineParsingCallback(
       [&PB](StringRef Name, ModulePassManager &MPM,
             ArrayRef<PassBuilder::PipelineElement>) {
+        if (!Name.starts_with("cangjie-"))
+          return false;
+        // EP callbacks above only fire while a Cangjie pipeline is built.
+        CangjiePipelineScope Scope;
         if (Name == "cangjie-o0") {
           addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::O0);
           return true;
@@ -255,12 +283,24 @@ void registerCangjiePipeline(PassBuilder &PB) {
           addCangjiePost(MPM, OptimizationLevel::O2, true);
           return true;
         }
-        if (Name == "cangjie-lto-postlink") {
+        bool IsThin = false;
+        std::optional<OptimizationLevel> PostLevel;
+        if (Name.consume_front("cangjie-lto-postlink"))
+          PostLevel = parsePostlinkLevel(Name);
+        else if (Name.consume_front("cangjie-thinlto-postlink")) {
+          IsThin = true;
+          PostLevel = parsePostlinkLevel(Name);
+        }
+        if (PostLevel) {
           if (EnableCJPtrAuthBackwardCFI)
             MPM.addPass(PtrAuthBackwardCFIPass());
-          MPM.addPass(PB.buildLTODefaultPipeline(OptimizationLevel::O2, nullptr));
-          addO2Extras(MPM);
-          addCangjiePost(MPM, OptimizationLevel::O2);
+          if (IsThin)
+            MPM.addPass(PB.buildThinLTODefaultPipeline(*PostLevel, nullptr));
+          else
+            MPM.addPass(PB.buildLTODefaultPipeline(*PostLevel, nullptr));
+          if (speedupLevel(*PostLevel) >= 2)
+            addO2Extras(MPM);
+          addCangjiePost(MPM, *PostLevel);
           return true;
         }
         return false;
