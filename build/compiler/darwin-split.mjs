@@ -55,15 +55,25 @@ export function staticlibMembers(workspaceText) {
   return members.filter((member) => member !== STAGE3_EXECUTABLE_MEMBER);
 }
 
-export function rewriteBuildMembers(workspaceText, members) {
-  const { match } = tomlArray(workspaceText, 'build-members');
+function rewriteTomlArray(workspaceText, key, values) {
+  const { match } = tomlArray(workspaceText, key);
   const indent = match[1];
-  const body = members.map((member) => `${indent}  "${member}"`).join(',\n');
+  const body = values.map((member) => `${indent}  "${member}"`).join(',\n');
   return (
     workspaceText.slice(0, match.index) +
-    `${indent}build-members = [\n${body}\n${indent}]` +
+    `${indent}${key} = [\n${body}\n${indent}]` +
     workspaceText.slice(match.index + match[0].length)
   );
+}
+
+export function rewriteBuildMembers(workspaceText, members) {
+  let rewritten = rewriteTomlArray(workspaceText, 'build-members', members);
+  if (/^\s*test-members\s*=\s*\[/m.test(rewritten)) {
+    const allowed = new Set(members);
+    const keptTests = tomlArray(rewritten, 'test-members').values.filter((m) => allowed.has(m));
+    rewritten = rewriteTomlArray(rewritten, 'test-members', keptTests);
+  }
+  return rewritten;
 }
 
 export function memberOutputType(cjpmText) {
