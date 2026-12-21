@@ -995,6 +995,11 @@ namespace {
 // both writes and escapes anywhere in its lifetime (including after the query).
 static bool getContextArgs(CallInst &CI, DominatorTree &DT,
                            SmallVectorImpl<Value *> &Args) {
+  // Malformed or partially lowered type-info queries can reach this module
+  // pass while the frontend is still constructing their context operands.
+  // Treat them as non-matching instead of indexing absent operands.
+  if (CI.arg_size() < 3)
+    return false;
   auto *Count = dyn_cast<ConstantInt>(CI.getArgOperand(1));
   if (!Count || Count->getZExtValue() == 0 || Count->getZExtValue() > 8)
     return false;
@@ -1063,7 +1068,8 @@ static bool sameContextValue(Value *L, Value *R, CallInst &Site,
   L = L->stripPointerCasts();
   R = R->stripPointerCasts();
   if (auto *A = dyn_cast<Argument>(L))
-    if (A->getParent() == Site.getCalledFunction())
+    if (A->getParent() == Site.getCalledFunction() &&
+        A->getArgNo() < Site.arg_size())
       // Actual metadata values are opaque identities in this context. Do not
       // recursively compare two caller queries with the callee's DT or infer
       // an equivalence between independently acquired runtime contexts.
@@ -1094,7 +1100,8 @@ static bool sameContextValue(Value *L, Value *R, CallInst &Site,
     return false;
   auto &LQ = *cast<CallInst>(L), &RQ = *cast<CallInst>(R);
   // The template itself must be an exact global identity, not a mutable load.
-  if (!isa<GlobalVariable>(LQ.getArgOperand(0)->stripPointerCasts()) ||
+  if (LQ.arg_size() < 3 || RQ.arg_size() < 3 ||
+      !isa<GlobalVariable>(LQ.getArgOperand(0)->stripPointerCasts()) ||
       LQ.getArgOperand(0)->stripPointerCasts() !=
           RQ.getArgOperand(0)->stripPointerCasts())
     return false;
@@ -1169,6 +1176,7 @@ static bool remainsLiveAcross(CallInst &Query, CallInst &Site,
           (LI && LI->isSimple() && LI->getPointerOperand() == V &&
            LI->getMetadata(LLVMContext::MD_invariant_load)) ||
           (II && II->getIntrinsicID() == Intrinsic::cj_get_field_offset &&
+           II->arg_size() >= 1 &&
            II->getArgOperand(0) == V);
       if (LayoutUse && I != &Site &&
           (I->getParent() == Site.getParent()
