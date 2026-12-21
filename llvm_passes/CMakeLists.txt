@@ -18,6 +18,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 add_definitions(${LLVM_DEFINITIONS})
 
 set(CJCJ_SOURCES
+  lib/CangjieDemangle.cpp
   lib/CJPassRegistration.cpp
   lib/CJAllocationSizeCheck.cpp
   lib/PlaceSafepoints.cpp
