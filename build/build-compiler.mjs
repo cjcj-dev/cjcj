@@ -26,7 +26,7 @@ import {
   windowsToolchain,
 } from './lib/environment.mjs';
 import { checkDarwinX64, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
-import { WINDOWS_DUPLICATE_LLVM_TOOL_DLLS } from './lib/sdk-install.mjs';
+import { windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
@@ -325,7 +325,7 @@ export function copyHostExclusions(platform) {
     // The LLVM tool DLLs are the same set installCjdb drops from tools/bin (they
     // live in third_party/llvm/bin); the rest come from the native base.
     owned.push(
-      ...WINDOWS_DUPLICATE_LLVM_TOOL_DLLS,
+      ...windowsDuplicateLlvmToolDlls(platform),
       'libmimalloc.dll',
       'libxml2.dll',
       'libcangjie-frontend.dll',

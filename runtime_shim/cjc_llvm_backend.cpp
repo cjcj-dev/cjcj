@@ -281,11 +281,11 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     std::string targetTriple = m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple().str();
     Triple tt(targetTriple);
 
-    // Each backend invocation lowers one self-contained module and never links
-    // modules in this context, so debug-type ODR uniquing has nothing to merge.
-    // Leaving it off keeps member function definitions nested in their
-    // identified composite type, which the verifier only rejects under ODR.
+    // Match upstream tools (opt/llc/LTO): uniquing debug types by ODR identifier.
+    // Codegen gives every member definition scoped in an identified composite
+    // type a declaration, as the verifier requires in this mode.
     LLVMContext &ctx = m.getContext();
+    ctx.enableDebugTypeODRUniquing();
     std::string errors;
     auto prior = ctx.getDiagnosticHandler();
     ctx.setDiagnosticHandler(std::make_unique<BackendDiagnostics>(errors));

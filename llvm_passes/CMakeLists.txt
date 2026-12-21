@@ -71,6 +71,8 @@ target_link_libraries(cjcj-llvm-passes-plugin PRIVATE cjcj-llvm-passes LLVM)
 set_target_properties(cjcj-llvm-passes-plugin PROPERTIES
   OUTPUT_NAME cjcj-llvm-passes-plugin)
 if(APPLE)
+  # The Darwin driver loads libcjcj-llvm-passes-plugin.dylib; CMake MODULEs default to .so.
+  set_property(TARGET cjcj-llvm-passes-plugin PROPERTY SUFFIX ".dylib")
   set_property(TARGET cjcj-llvm-passes-plugin PROPERTY INSTALL_RPATH "@loader_path")
 elseif(UNIX)
   set_property(TARGET cjcj-llvm-passes-plugin PROPERTY INSTALL_RPATH "$ORIGIN")

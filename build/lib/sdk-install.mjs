@@ -107,7 +107,7 @@ export function installToolLibraries(prefixLibDir, sdk, platform) {
 }
 
 // Keep Linux third_party/llvm/lib out of global LD_LIBRARY_PATH so SDK
-// libclang-cpp.so.21/libLLVM.so.21.1 cannot hijack system LLVM tools. Instead,
+// libclang-cpp.so.23/libLLVM.so.23.1 cannot hijack system LLVM tools. Instead,
 // give LLVM-linked ELF tools under tools/bin/ a relocatable $ORIGIN DT_RPATH.
 export function ensureLinuxToolRunpath(
   binary,
@@ -124,9 +124,12 @@ export function ensureLinuxToolRunpath(
   return setLlvmRpath(binary, rpath, readelfCapture, patchelfRun);
 }
 
-export const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS = Object.freeze([
-  'LLVM-21.1.dll',
-  'LLVM-Foundation-21.1.dll',
+// The split libLLVM DLL names (LLVM-<ver>.dll, LLVM-Foundation-<ver>.dll) come from the
+// platform, so they follow the LLVM version instead of being hardcoded here.
+export const windowsDuplicateLlvmToolDlls = (platform) =>
+  Object.freeze([platform.llvmLibrary, platform.llvmFoundationLibrary, ...WINDOWS_DUPLICATE_LLVM_AUX_DLLS]);
+
+const WINDOWS_DUPLICATE_LLVM_AUX_DLLS = Object.freeze([
   'libclang.dll',
   'libclang-cpp.dll',
   'libLTO.dll',
@@ -150,7 +153,7 @@ export function installCjdb(
       if (!sync.existsSync(xmlInLlvm)) copyTree(xmlInTools, xmlInLlvm);
       rmrf(xmlInTools);
     }
-    for (const dll of WINDOWS_DUPLICATE_LLVM_TOOL_DLLS) rmrf(path.join(toolsBin, dll));
+    for (const dll of windowsDuplicateLlvmToolDlls(platform)) rmrf(path.join(toolsBin, dll));
     rmrf(cjdb);
     copyTree(lldb, cjdb);
   } else {
@@ -167,7 +170,7 @@ export function installCjdb(
           sync.symlinkSync('../../python/lib/' + entry, link);
         }
       }
-      // tools/lib/libcangjie-frontend.so is dlopen'd by lldb and links libLLVM.so.21.1
+      // tools/lib/libcangjie-frontend.so is dlopen'd by lldb and links libLLVM.so.23.1
       // without DT_RPATH; give any LLVM-linked shared library in tools/lib/ a
       // relocatable $ORIGIN DT_RPATH so it never falls back to a system LLVM.
       const toolsLib = path.join(sdk, 'tools/lib');

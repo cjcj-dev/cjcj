@@ -994,6 +994,8 @@ function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
   for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
   for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+  put(llvm+'/lib/libcjcj-llvm-passes.a');
+  put(llvm+'/lib/libcjcj-llvm-passes-plugin'+({'windows-x64':'.dll','darwin-arm64':'.dylib','darwin-x64':'.dylib'}[platform]??'.so'));
   put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
   if(cjMimalloc)put(src+'/llvm/llvm/cmake/modules/CJMimalloc.cmake');
   const root=vendor===null?repo:path.join(dir,vendor);
@@ -1383,6 +1385,7 @@ for(const platform of ['darwin-arm64','darwin-x64']){
     const llvm=out+'/third_party/llvm';
     for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','lldb'])put(llvm+'/bin/'+name);
     for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+    for(const rel of ['libcjcj-llvm-passes.a','libcjcj-llvm-passes-plugin.dylib'])put(llvm+'/lib/'+rel);
     put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
 
     // Skip downloading the pinned archives; the stage still constructs the real CMake command.
@@ -1428,7 +1431,7 @@ registerHooks({resolve(specifier,ctx,next){
     if(intel)assert.equal(shim[i+1],'x86_64');
     const slices=calls.filter(c=>c.cmd==='lipo').map(c=>c.args);
     assert.deepEqual(slices,intel?['../flatbuffers/bin/flatc','lib/libLLVM.dylib','lib/liblldb.dylib','bin/llc','lib/libxml2.dylib',
-      'runtime_shim/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
+      'lib/libcjcj-llvm-passes-plugin.dylib','runtime_shim/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
 
   });
 }
@@ -3750,7 +3753,8 @@ test('copyHost and installNative share one list of native-replaced host trees', 
   assert.ok(bc.copyHostExclusions(win).includes('tools/bin/' + win.llvmLibrary));
   // One Windows LLVM tool-DLL list: copyHost never copies what installCjdb would drop, and the
   // hardcoded names track the platform's LLVM major.
-  const { WINDOWS_DUPLICATE_LLVM_TOOL_DLLS } = await import('../../build/lib/sdk-install.mjs');
+  const { windowsDuplicateLlvmToolDlls } = await import('../../build/lib/sdk-install.mjs');
+  const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS = windowsDuplicateLlvmToolDlls(win);
   assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmLibrary));
   assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmFoundationLibrary));
   for (const dll of WINDOWS_DUPLICATE_LLVM_TOOL_DLLS)

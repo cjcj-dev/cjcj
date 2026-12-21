@@ -28,6 +28,8 @@ export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llv
  * (which ci.yml may still select) carry only this one, so build-compiler.mjs falls back to it and
  * user SDK packaging strips it. Drop it once no consumable Prepare run predates the rename.
  */
+/** Static pass archive (~54 MB) that build-compiler.mjs links into cjc: CI-only handoff. */
+export const CANGJIE_PASSES_ARCHIVE = 'third_party/llvm/lib/libcjcj-llvm-passes.a';
 export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
 /**
  * LLVM headers and the prebuilt cjselfhost_llvmshim.o that build-compiler.mjs reads
@@ -39,6 +41,8 @@ export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost
  */
 export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
   'third_party/llvm/include',
+  // User SDKs keep libcjcj-llvm-passes-plugin.{so,dylib,dll}, which the driver loads for opt/LTO.
+  CANGJIE_PASSES_ARCHIVE,
   path.posix.dirname(SELF_HOST_LLVM_SHIM),
   path.posix.dirname(LEGACY_SELF_HOST_LLVM_SHIM),
 ]);
@@ -169,7 +173,8 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
     const from = path.join(sourceRoot, rel);
     if (fs.existsSync(from)) copyTree(from, path.join(destRoot, rel));
   }
-  const filter = (rel) => !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel);
+  const filter = (rel) =>
+    !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel) && !SELF_HOST_LLVM_HANDOFFS.includes(rel);
   for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
   if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
   const parser = path.join(sourceRoot, HLE_SHARE, 'dtsparser');

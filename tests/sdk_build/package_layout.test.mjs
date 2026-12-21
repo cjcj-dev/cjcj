@@ -419,6 +419,7 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
 test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only', (t) => {
   assert.deepEqual(SELF_HOST_LLVM_HANDOFFS, [
     'third_party/llvm/include',
+    'third_party/llvm/lib/libcjcj-llvm-passes.a',
     'third_party/llvm/runtime_shim',
     'third_party/llvm/fixed-llc',
   ]);

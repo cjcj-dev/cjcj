@@ -181,12 +181,12 @@ const launch = [
 const ar = win
   ? ['-DCMAKE_AR=' + bin + '/llvm-ar.exe', '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib.exe']
   : [];
-buildAndInstallLlvm();
+const llvmTarget = buildAndInstallLlvm();
 if (shard) {
   console.log(`LLVM-SHARD ${shard.index}/${shard.count} done; the assemble job installs and verifies`);
   process.exit(0);
 }
-buildAndInstallCangjiePasses();
+buildAndInstallCangjiePasses(llvmTarget);
 bundlePythonAndLldb();
 // Internal self-host handoff that build-compiler.mjs links into cjc (CJCJ_LLVM_SHIM_O); it must
 // match SELF_HOST_LLVM_SHIM in build/package/layout.mjs.
@@ -384,6 +384,8 @@ function buildAndInstallLlvm() {
     '-DLLVM_TARGETS_TO_BUILD=' + (arm32 ? 'ARM|AArch64|X86|WebAssembly' : 'AArch64|X86|WebAssembly'),
     '-DCLANG_ENABLE_STATIC_ANALYZER=OFF',
     '-DCLANG_ENABLE_ARCMT=OFF',
+    // libLLVM must not depend on the system libxml2 (verifyNativeBinaries rejects it).
+    '-DLLVM_ENABLE_LIBXML2=OFF',
     '-DLLVM_ENABLE_BINDINGS=OFF',
     '-DLLVM_ENABLE_OCAMLDOC=OFF',
     '-DLLVM_INCLUDE_TESTS=OFF',
@@ -467,7 +469,7 @@ function buildAndInstallLlvm() {
   cmake(...args.map((arg) => arg.replaceAll('\\', '/')));
   if (shard) {
     warmLlvmShard();
-    return;
+    return { toolchain, targetArgs };
   }
   cmake(
     '--build',
@@ -489,9 +491,13 @@ function buildAndInstallLlvm() {
         fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
         native + '/bin/' + name + platform.exe,
       );
+  return { toolchain, targetArgs };
 }
 
-function buildAndInstallCangjiePasses() {
+// Build the passes with the same toolchain, compilers, archiver and target flags as LLVM, so
+// Darwin x64 cross builds and Windows MinGW builds produce libcjcj-llvm-passes.a and the
+// libcjcj-llvm-passes-plugin module for the target rather than the build host.
+function buildAndInstallCangjiePasses({ toolchain, targetArgs }) {
   const source = fs.existsSync(sources + '/llvm_passes')
     ? sources + '/llvm_passes'
     : repo + '/llvm_passes';
@@ -504,8 +510,13 @@ function buildAndInstallCangjiePasses() {
     '-DLLVM_DIR=' + llvmBuild + '/lib/cmake/llvm',
     '-DCMAKE_PREFIX_PATH=' + llvmBuild,
     '-DCMAKE_INSTALL_PREFIX=' + native,
+    '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
+    '-DCMAKE_C_COMPILER=' + cc,
+    '-DCMAKE_CXX_COMPILER=' + cxx,
+    ...targetArgs,
+    ...ar,
     ...launch,
-  ], { env });
+  ].map((arg) => arg.replaceAll('\\', '/')), { env });
   run('cmake', ['--build', passBuild, '--parallel', jobsCount], { env });
   run('cmake', ['--install', passBuild], { env });
 }
@@ -746,6 +757,9 @@ function buildLlvmShim() {
 
 // Check architectures, exported symbols and the mimalloc linkage of the installed binaries.
 function verifyNativeBinaries() {
+  // The driver loads the pass plugin for opt and LTO; the archive is a CI-only self-host handoff.
+  const passesPlugin = native + '/lib/' + platform.llvmPassesPlugin;
+  for (const file of [passesPlugin, native + '/lib/libcjcj-llvm-passes.a']) fs.accessSync(file);
   // The SDK ships flatc for downstream schema generation, including StdxChirFormat.
   if (darwinCross)
     for (const file of [
@@ -754,6 +768,7 @@ function verifyNativeBinaries() {
       native + '/lib/liblldb.dylib',
       native + '/bin/llc',
       native + '/lib/libxml2.dylib',
+      passesPlugin,
       object,
     ])
       checkDarwinX64(file, { thin: true });

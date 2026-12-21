@@ -55,6 +55,7 @@ export const PLATFORMS = Object.fromEntries(
       llvmVersion: LLVM_VERSION,
       llvmLibrary: { win32: `LLVM-${LLVM_VERSION}.dll`, darwin: 'libLLVM.dylib', linux: `libLLVM.so.${LLVM_VERSION}` }[os],
       llvmFoundationLibrary: os === 'win32' ? `LLVM-Foundation-${LLVM_VERSION}.dll` : null,
+      llvmPassesPlugin: 'libcjcj-llvm-passes-plugin' + { win32: '.dll', darwin: '.dylib', linux: '.so' }[os],
       linker: os === 'darwin' ? 'ld64.lld' : 'ld.lld',
     },
   ]),
