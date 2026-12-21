@@ -1,6 +1,8 @@
 package cjcj::codegen
 
 import cjcj::chir.*
+import std.collection.*
+import cjcj::utils.CJC_ASSERT
 
 private func AttachEnumTagRange(builder: IRBuilder2, value: LLVMValueRef, enumType: ArenaTypeRef): Unit {
     if (!enumType.GetEnumDef().row.isExhaustive) { return }
@@ -15,9 +17,6 @@ private func AttachEnumTagRange(builder: IRBuilder2, value: LLVMValueRef, enumTy
     let range = LLVMCreateMDTuple(builder.GetCGContext().GetLLVMContext(), ArrayList<LLVMMetadataRef>([low, high]))
     LLVMSetInstructionMetadata(builder.GetLLVMContext(), value, "range", range)
 }
-import std.collection.*
-import cjcj::utils.CJC_ASSERT
-
 extend IRBuilder2 {
     public func CreateAnonymousStructType(elementTypes: ArrayList<LLVMTypeRef>): LLVMTypeRef {
         if (elementTypes.isEmpty()) {
