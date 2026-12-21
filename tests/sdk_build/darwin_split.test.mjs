@@ -154,4 +154,9 @@ test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS w
   assert.match(text, /name: Build stage 3\n\s+if: inputs\.platform != 'darwin-x64'\n/);
   assert.match(text, /name: Cross-build stage 3 with the ARM64 compiler\n\s+if: inputs\.platform == 'darwin-x64'\n/);
   assert.match(text, /Self-check the Intel stage 3 compiler under Rosetta/);
+  // Full bootstrap stage2 lacks tools/bin/cjpm; darwin-staticlibs must install linux-host and pass --host-sdk.
+  const staticlibsBlock = text.slice(text.indexOf('\n  darwin-staticlibs:\n'));
+  assert.match(staticlibsBlock, /if: inputs\.bootstrap_mode != 'seed'\n\s+run: node build\/setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/);
+  assert.match(staticlibsBlock, /if \[\[ "\$BOOTSTRAP_MODE" != seed \]\]; then\n\s+host_args=\(--host-sdk \.\.\/linux-host\)/);
+  assert.match(staticlibsBlock, /--sdk \.\.\/stage2 "\$\{host_args\[@\]\}"/);
 });
