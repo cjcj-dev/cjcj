@@ -27,6 +27,7 @@ struct ObfVar {
   uint8_t Key;
   const char *Data;
   uint32_t Len;
+  uint32_t DataOffset = 16;
 };
 
 class DataObfuscatorPass : public PassInfoMixin<DataObfuscatorPass> {
@@ -38,7 +39,8 @@ private:
   bool stripGlobalString(Module &M);
   static StringRef getGlobalString(GlobalVariable &G);
   static bool cmpGlb(GlobalVariable *&FG, GlobalVariable *&SG);
-  char *getGlobalStringData(GlobalVariable &G, unsigned int &Len);
+  char *getGlobalStringData(GlobalVariable &G, unsigned int &Len,
+                            unsigned int &Offset);
   void replaceGlobalVariable(Module &M, GlobalVariable &G,
                              std::vector<std::unique_ptr<ObfVar>> &ObfGVec);
   bool doObfuseString(Module &M);

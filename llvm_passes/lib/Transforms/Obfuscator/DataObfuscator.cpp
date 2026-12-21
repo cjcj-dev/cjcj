@@ -37,26 +37,35 @@ const int COMPUTE_TIMES = 32;
 const int RAND_LEN = 8;
 } // end anonymous namespace
 
+// The cjcj code generator pools string literals as a plain [N x i8] array
+// (payload at offset 0). The C++ frontend emitted a struct whose element 2
+// holds the bytes behind a 16-byte header. Accept both layouts.
+static ConstantDataSequential *getStringPayload(Constant *C, unsigned &Offset) {
+  if (auto *CDS = dyn_cast<ConstantDataSequential>(C)) {
+    Offset = 0;
+    return CDS;
+  }
+  Offset = 16;
+  Constant *Elt = C->getAggregateElement(2);
+  return Elt == nullptr ? nullptr : dyn_cast<ConstantDataSequential>(Elt);
+}
+
 StringRef DataObfuscatorPass::getGlobalString(GlobalVariable &G) {
   Constant *C =
       dyn_cast<Constant>(G.getInitializer());
   if (C == nullptr) {
     return StringRef("", 0);
   }
-  // string data is stored at index 2
-  C = C->getAggregateElement(2);
-  if (C == nullptr) {
-    return StringRef("", 0);
-  }
-  ConstantDataSequential *CDS =
-      dyn_cast<ConstantDataSequential>(C);
+  unsigned Offset;
+  ConstantDataSequential *CDS = getStringPayload(C, Offset);
   if (CDS == nullptr)
     return StringRef("", 0);
   return CDS->isString() ? CDS->getAsString() : StringRef("", 0);
 }
 
 char *DataObfuscatorPass::getGlobalStringData(GlobalVariable &G,
-                                          unsigned int &Len) {
+                                          unsigned int &Len,
+                                              unsigned int &Offset) {
   char *Data = nullptr;
   uint64_t Num, ByteSize;
   Len = 0;
@@ -70,14 +79,7 @@ char *DataObfuscatorPass::getGlobalStringData(GlobalVariable &G,
     return nullptr;
   }
 
-  // string data is stored at index 2
-  C = C->getAggregateElement(2);
-  if (C == nullptr) {
-    return nullptr;
-  }
-
-  ConstantDataSequential *CDS =
-      dyn_cast<ConstantDataSequential>(C);
+  ConstantDataSequential *CDS = getStringPayload(C, Offset);
   if (CDS == nullptr) {
     return nullptr;
   }
@@ -97,7 +99,8 @@ bool DataObfuscatorPass::needObfuseString(GlobalVariable &G) {
   if (!G.isConstant() || !G.hasInitializer())
     return false;
   unsigned int Len;
-  char *Data = getGlobalStringData(G, Len);
+  unsigned int Offset;
+  char *Data = getGlobalStringData(G, Len, Offset);
   if (Data == nullptr || Len == 0) {
     return false;
   }
@@ -145,8 +148,9 @@ void DataObfuscatorPass::replaceGlobalVariable(
   std::unique_ptr<ObfVar> OV = nullptr;
   char *Data = nullptr;
   unsigned int Len;
+  unsigned int Offset;
 
-  Data = getGlobalStringData(G, Len);
+  Data = getGlobalStringData(G, Len, Offset);
   if (Data == nullptr || Len == 0)
     return;
 
@@ -169,6 +173,7 @@ void DataObfuscatorPass::replaceGlobalVariable(
   OV->Key = this->Config->getRandNum();
   OV->ReplaceName = G.getName().str();
   OV->Len = Len;
+  OV->DataOffset = Offset;
 
   for (unsigned int Index = 0; Index < Len; Index++) {
     Data[Index] = (static_cast<uint8_t>(Data[Index])) ^ OV->Key;
@@ -237,7 +242,7 @@ void DataObfuscatorPass::insertDecodeBlock(Module &M, Function &DecodeFunc,
   Value *CastValue =
       Builder.CreateBitCast(ObfGv->ObfVar, PointerType::get(Builder.getContext(), AS), "");
   // get string base
-  CastValue = Builder.CreateGEP(Builder.getInt8Ty(), CastValue, Builder.getInt32(16), "");
+  CastValue = Builder.CreateGEP(Builder.getInt8Ty(), CastValue, Builder.getInt32(ObfGv->DataOffset), "");
   Value *GEP = Builder.CreateGEP(Builder.getInt8Ty(), CastValue, CharIndex, "");
   if (GEP == nullptr)
     return;
