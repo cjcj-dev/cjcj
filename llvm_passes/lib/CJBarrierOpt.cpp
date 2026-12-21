@@ -51,14 +51,57 @@
 using namespace llvm;
 
 namespace llvm {
+// Lower a barrier intrinsic that CJBarrierOpt has proven to touch only
+// non-heap memory into the equivalent plain memory operation. The memory
+// operand is the field/slot pointer of the intrinsic, never its base-object
+// operand: for stack records the base object is null, and storing through it
+// writes to address 0.
 Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
-  if (!CI || CI->arg_size() < 2)
+  if (!CI)
     return nullptr;
-  Value *ValueArg = CI->getArgOperand(0);
-  Value *PtrArg = CI->getArgOperand(1);
-  if (ValueArg->getType()->isPointerTy() && PtrArg->getType()->isPointerTy())
-    return Builder.CreateStore(ValueArg, PtrArg);
-  return nullptr;
+  const DataLayout &DL = CI->getModule()->getDataLayout();
+  auto ABIAlign = [&DL](Type *Ty) {
+    if (auto *VecTy = dyn_cast<VectorType>(Ty))
+      return DL.getABITypeAlign(VecTy->getElementType());
+    return DL.getABITypeAlign(Ty);
+  };
+  Instruction *NewInst = nullptr;
+  switch (CI->getIntrinsicID()) {
+  case Intrinsic::cj_gcwrite_ref:
+  case Intrinsic::cj_gcwrite_static_ref: {
+    Value *Val = cangjie::getValueArg(CI);
+    NewInst = Builder.CreateAlignedStore(Val, cangjie::getPointerArg(CI),
+                                         ABIAlign(Val->getType()));
+    break;
+  }
+  case Intrinsic::cj_gcread_ref:
+  case Intrinsic::cj_gcread_static_ref:
+    NewInst = Builder.CreateAlignedLoad(CI->getType(),
+                                        cangjie::getPointerArg(CI),
+                                        ABIAlign(CI->getType()));
+    NewInst->takeName(CI);
+    CI->replaceAllUsesWith(NewInst);
+    break;
+  case Intrinsic::cj_gcwrite_struct:
+  case Intrinsic::cj_gcread_struct:
+  case Intrinsic::cj_gcwrite_static_struct:
+  case Intrinsic::cj_gcread_static_struct:
+    NewInst = Builder.CreateMemCpy(cangjie::getDest(CI), Align(8),
+                                   cangjie::getSource(CI), Align(8),
+                                   cangjie::getSize(CI));
+    break;
+  case Intrinsic::cj_array_copy_ref:
+  case Intrinsic::cj_array_copy_struct:
+    NewInst = Builder.CreateMemMove(
+        CI->getArgOperand(cangjie::ArrayCopy::DstPtr), Align(8),
+        CI->getArgOperand(cangjie::ArrayCopy::SrcPtr), Align(8),
+        CI->getArgOperand(cangjie::ArrayCopy::Size));
+    break;
+  default:
+    return nullptr;
+  }
+  NewInst->setDebugLoc(CI->getDebugLoc());
+  return NewInst;
 }
 } // namespace llvm
 
