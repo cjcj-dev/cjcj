@@ -58,34 +58,78 @@ export function auditLlvmTree(llvmRoot, { baseRef = null } = {}) {
     contents.set(file, stripComments(fs.readFileSync(file, 'utf8')));
   }
 
-  // 1. Detect peekCJ<X> / setCJ<X> read/write pairing imbalances.
-  const peekNames = new Set();
-  const setNames = new Set();
-  const declRe = /\b(peek|set)(CJ[A-Z][A-Za-z0-9_]*)\s*\(/g;
+  // 1. Detect CJ/Cangjie read/write accessor pairing imbalances:
+  //    - peekCJ<X> / setCJ<X> (e.g. peekCJStackSize <-> setCJStackSize)
+  //    - addCJ<X> / getCJ<X> (e.g. addCJReturnRootReg <-> getCJReturnRootRegs)
+  //    - set<X>Cangjie<Y> / need<X>Cangjie<Y> or get<X>Cangjie<Y> (e.g. setNeedCangjieReloadSP <-> needCangjieReloadSP)
+  const accessors = new Map(); // stem -> { writers: Set<string>, readers: Set<string> }
+  const ensureStem = (stem) => {
+    if (!accessors.has(stem)) accessors.set(stem, { writers: new Set(), readers: new Set() });
+    return accessors.get(stem);
+  };
+  const pairPatterns = [
+    { re: /\b(set)(CJ[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'writers', stemOf: (m) => m[2].replace(/s$/, '') },
+    { re: /\b(add)(CJ[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'writers', stemOf: (m) => m[2].replace(/s$/, '') },
+    { re: /\b(peek)(CJ[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'readers', stemOf: (m) => m[2].replace(/s$/, '') },
+    { re: /\b(get)(CJ[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'readers', stemOf: (m) => m[2].replace(/s$/, '') },
+    { re: /\b(set)(NeedCangjie[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'writers', stemOf: (m) => m[2] },
+    { re: /\b(need)(Cangjie[A-Z][A-Za-z0-9_]*)\s*\(/g, role: 'readers', stemOf: (m) => 'Need' + m[2] },
+  ];
   for (const [file, text] of contents) {
-    if (!file.includes(`${path.sep}include${path.sep}`)) continue;
-    let m;
-    while ((m = declRe.exec(text)) !== null) {
-      if (m[1] === 'peek') peekNames.add(m[2]);
-      else setNames.add(m[2]);
+    if (!file.includes(`${path.sep}include${path.sep}`) && !file.endsWith('.h')) continue;
+    for (const { re, role, stemOf } of pairPatterns) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        ensureStem(stemOf(m))[role].add(m[1] + m[2]);
+      }
     }
   }
-  const paired = [...peekNames].filter((name) => setNames.has(name));
-  for (const name of paired) {
-    const setCallRe = new RegExp(`(?:\\.|->|\\b)set${name}\\s*\\(`);
-    const peekCallRe = new RegExp(`(?:\\.|->|\\b)peek${name}\\s*\\(`);
-    let setCallers = 0;
-    let peekCallers = 0;
-    for (const [file, text] of contents) {
-      if (!file.includes(`${path.sep}lib${path.sep}`)) continue;
-      if (setCallRe.test(text)) setCallers++;
-      if (peekCallRe.test(text)) peekCallers++;
+  for (const [stem, { writers, readers }] of accessors) {
+    if (writers.size === 0 || readers.size === 0) continue;
+    const countCallers = (names) => {
+      let count = 0;
+      const callRes = [...names].map((n) => new RegExp(`(?:\\.|->|\\b)${n}\\s*\\(`));
+      // Definition lines in headers have a return type right before the identifier (e.g. `int getCJFoo(`).
+      const defLineRes = [...names].map((n) => new RegExp(`\\b(?:void|bool|int|unsigned|uint64_t|int64_t|const\\s+[\\w:<>&*]+|[A-Z][\\w:<>&*]*\\s*[*&]?)\\s+${n}\\s*\\(`));
+      for (const [file, text] of contents) {
+        if (!file.includes(`${path.sep}lib${path.sep}`)) continue;
+        if (!file.endsWith('.h')) {
+          if (callRes.some((r) => r.test(text))) count++;
+        } else {
+          // For header files, count only non-definition call sites (e.g. inline helper methods).
+          const hasCall = text.split(/\r?\n/).some(
+            (line) => callRes.some((r) => r.test(line)) && !defLineRes.some((d) => d.test(line)),
+          );
+          if (hasCall) count++;
+        }
+      }
+      return count;
+    };
+    const wCount = countCallers(writers);
+    const rCount = countCallers(readers);
+    if (rCount > 0 && wCount === 0) {
+      findings.push(
+        `unwritten-accessor: ${[...readers].join('/')}() is read in ${rCount} lib file(s) but ${[...writers].join('/')}() has 0 callers`,
+      );
     }
-    if (peekCallers > 0 && setCallers === 0) {
-      findings.push(`unwritten-accessor: peek${name}() is read in ${peekCallers} lib file(s) but set${name}() has 0 callers`);
-    }
-    if (setCallers > 0 && peekCallers === 0) {
-      findings.push(`unread-accessor: set${name}() is written in ${setCallers} lib file(s) but peek${name}() has 0 callers`);
+    if (wCount > 0 && rCount === 0) {
+      // Allow direct member reads of the backing field inside the owning class header
+      // (e.g. `CJMachOPCContextFrameIdx` read directly in AArch64MachineFunctionInfo.h).
+      const fieldRe = new RegExp(`\\b${stem}\\b`);
+      const fieldReadInHeader = [...contents.entries()].some(([file, text]) => {
+        if (!file.endsWith('.h')) return false;
+        const hits = text.split(/\r?\n/).filter(
+          (line) => fieldRe.test(line) && !/=\s*std::numeric_limits|=\s*0\b|=\s*false\b/.test(line) &&
+            !new RegExp(`\\b(?:set|add|get|peek|need)${stem}`).test(line),
+        );
+        return hits.length > 0;
+      });
+      if (!fieldReadInHeader) {
+        findings.push(
+          `unread-accessor: ${[...writers].join('/')}() is written in ${wCount} lib file(s) but ${[...readers].join('/')}() has 0 callers`,
+        );
+      }
     }
   }
 

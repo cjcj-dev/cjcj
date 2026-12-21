@@ -65,6 +65,12 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::option',
       'cjcj::lex',
       'cjcj::ast',
+    ]),
+  }),
+  Object.freeze({
+    shard: 'frontend-parse',
+    testWorkers: CI_TEST_WORKER_LIMIT,
+    modules: Object.freeze([
       'cjcj::parse',
       'cjcj::conditional_compilation',
       'cjcj::modules',
@@ -100,6 +106,16 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::meta_transformation',
     ]),
   }),
+  // Split incremental_compilation + frontend + frontend_tool off backend so driver + cjc
+  // run faster in parallel while 'backend' keeps 'cjc' for sccache saving.
+  Object.freeze({
+    shard: 'backend-frontend',
+    modules: Object.freeze([
+      'cjcj::incremental_compilation',
+      'cjcj::frontend',
+      'cjcj::frontend_tool',
+    ]),
+  }),
   // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
   // No testWorkers yet: the driver and cjc tests (many write fixtures under the shared
   // cwd and spawn real link/tool processes) have not been audited for cross-class
@@ -107,9 +123,6 @@ export const CI_TEST_SHARDS = Object.freeze([
   Object.freeze({
     shard: 'backend',
     modules: Object.freeze([
-      'cjcj::incremental_compilation',
-      'cjcj::frontend',
-      'cjcj::frontend_tool',
       'cjcj::driver',
       'cjc',
     ]),

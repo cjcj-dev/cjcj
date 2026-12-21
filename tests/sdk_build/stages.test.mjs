@@ -2447,7 +2447,7 @@ rm(){ :; }
     assert.deepEqual(reuse.slice(-4),['--package-shards','/runner-temp/stdlib-shards','--out','../final-std']);
     assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
     assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
-    assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');
+    assert.equal(serial.includes('--local-mode-api'),true);
     assert.equal(serial[serial.indexOf('--stage')+1],'final-stdlib');
     if(['windows-x64','darwin-x64'].includes(platform)){
       assert.equal(serial[serial.indexOf('--platform')+1],platform);

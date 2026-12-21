@@ -1828,7 +1828,7 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
     packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
     [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--parallel', '4', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
-  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'sema', 'chir', 'codegen', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'frontend-parse', 'sema', 'chir', 'codegen', 'backend-frontend', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
   assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'codegen').modules, ['cjcj::codegen', 'cjcj::meta_transformation'],
     'codegen (the heaviest backend test package) runs apart from the driver/cjc leg');
   assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'sema').modules, ['cjcj::sema'], 'sema runs alone');
@@ -1848,7 +1848,7 @@ test('package test shards pass a bounded cjpm test --parallel only where opted i
   assert.deepEqual(testWorkerArgs(1, 16), []);
 
   const parallelShards = CI_TEST_SHARDS.filter((s) => s.testWorkers).map((s) => s.shard);
-  assert.deepEqual(parallelShards, ['frontend', 'sema', 'chir', 'codegen', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(parallelShards, ['frontend', 'frontend-parse', 'sema', 'chir', 'codegen', 'compiler-unittest-1', 'compiler-unittest-2']);
   for (const spec of CI_TEST_SHARDS) {
     if (spec.testWorkers !== undefined) {
       assert.ok(Number.isInteger(spec.testWorkers) && spec.testWorkers > 1 && spec.testWorkers <= CI_TEST_WORKER_LIMIT, spec.shard);

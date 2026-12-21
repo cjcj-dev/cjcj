@@ -42,9 +42,15 @@ test('llvm-parity-audit catches unwritten peekCJStackSize, no-op preCJStackCheck
       'void AArch64AsmPrinter::emitCJSafepointInlineCheck(const MachineInstr &MI) { unsigned x = MI.peekCJStackSize(); (void)x; }\n',
     'llvm/lib/Target/AArch64/AArch64AsmPrinter.cpp':
       'void AArch64AsmPrinter::LowerSTATEPOINT() {}\n',
+    'llvm/lib/Target/X86/X86MachineFunctionInfo.h':
+      'void setNeedCangjieReloadSP(bool V) { Need = V; }\nbool needCangjieReloadSP() const { return Need; }\nvoid addCJReturnRootReg(unsigned R) { Regs.push_back(R); }\nconst int *getCJReturnRootRegs() const { return nullptr; }\n',
+    'llvm/lib/Target/X86/X86FrameLowering.cpp':
+      'void f(X86MachineFunctionInfo *FI) { if (FI->needCangjieReloadSP()) (void)FI->getCJReturnRootRegs(); }\n',
   });
   const findings = auditLlvmTree(root);
   assert.ok(findings.some((f) => f.includes('unwritten-accessor: peekCJStackSize()')), findings.join('\n'));
+  assert.ok(findings.some((f) => f.includes('unwritten-accessor: needCangjieReloadSP()')), findings.join('\n'));
+  assert.ok(findings.some((f) => f.includes('unwritten-accessor: getCJReturnRootRegs()')), findings.join('\n'));
   assert.ok(findings.some((f) => f.includes('noop-header-stub:') && f.includes('preCJStackCheck()')), findings.join('\n'));
   assert.ok(findings.some((f) => f.includes('unwired-helper:') && f.includes('emitCJSafepointInlineCheck()')), findings.join('\n'));
 });
