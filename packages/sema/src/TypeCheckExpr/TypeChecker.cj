@@ -72,6 +72,7 @@ public class TypeChecker {
 
     internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {
         localModeEnabled = parent.localModeEnabled
+        tm.localModeEnabled = localModeEnabled
         impl = TypeCheckerImpl(ci: parent.impl.ci, typeManager: tm, diag: Some(diag),
             importManager: parent.impl.importManager)
         mpImpl = MPTypeCheckerImpl(tm, diag)
@@ -80,6 +81,7 @@ public class TypeChecker {
     public init(ci: Option<CompilerInstance>) {
         localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
         let tm = if (let Some(instance) <- ci) { instance.typeManager } else { TypeManager() }
+        tm.localModeEnabled = localModeEnabled
         if (let Some(instance) <- ci) {
             tm.compileTestsOnly = instance.globalOptions.compileTestsOnly
         }

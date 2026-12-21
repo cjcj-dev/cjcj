@@ -580,7 +580,8 @@ extend TypeChecker {
             if ((let Some(instance) <- impl.ci) && instance.globalOptions.IsLocalModeAnalysis() &&
                 (let Some(typeNode) <- param.typeNode)) {
                 param.resolvedMode = typeNode.resolvedMode
-                if (targetParamTy.kind != TypeKind.TYPE_INT64 && !formal.ParamMode(idx).IsSubMode(param.resolvedMode)) {
+                if (!impl.typeManager.IsModalCopyType(targetParamTy) &&
+                    !formal.ParamMode(idx).IsSubMode(param.resolvedMode)) {
                     if (let Some(diag) <- impl.diag) {
                         let ty = targetParamTy.String()
                         DiagMismatchedTypesWithFoundTy(diag, param, ty + formal.ParamMode(idx).Suffix(),

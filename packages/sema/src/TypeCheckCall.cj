@@ -1221,6 +1221,13 @@ private class CallSiteModeQuery {
         if (let Some(call) <- (expr as CallExpr)) {
             if (let Some(m) <- call.modal) { return m.local }
             if (let Some(fd) <- call.resolvedFunction) {
+                if (fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
+                    let args = ArrayList<Expr>()
+                    for (arg in call.args) {
+                        if (let Some(value) <- arg.expr) { args.add(value) }
+                    }
+                    return call.expectedLocalMode ?? JoinKnownResultModes(typeManager, args, { e => Evaluate(e) })
+                }
                 if (fd.TestAttr(Attribute.CONSTRUCTOR)) { return GetReceiverMode(fd) }
                 if ((let Some(t) <- fd.GetTy()) && (let Some(ft) <- (t as FuncTy))) { return ft.retMode }
             } else if ((let Some(callee) <- call.baseFunc) && (let Some(t) <- callee.GetTy()) &&
@@ -1228,6 +1235,7 @@ private class CallSiteModeQuery {
                 // A call through a function-typed value has the result mode of that function type.
                 return ft.retMode
             }
+            if (let Some(lowered) <- call.desugarExpr) { return Evaluate(lowered) }
             return None
         }
         if (let Some(ma) <- (expr as MemberAccess)) {
@@ -1246,11 +1254,18 @@ private class CallSiteModeQuery {
             if (let Some(vd) <- (target as VarDeclAbstract)) {
                 if (IsInstanceMember(vd) && !HasLocalModifier(vd, TokenKind.DEMODE)) { return receiver }
                 // A setter value without a written modal has the property mode bound by the collector.
-                if ((let Some(fp) <- (vd as FuncParam)) && fp.isPropSetterValue && fp.resolvedMode != ASTMode.NOT &&
-                    (fp.typeNode.map({ t => t.modal.isNone() }) ?? true)) {
-                    return fp.resolvedMode
+                if (let Some(fp) <- (vd as FuncParam)) {
+                    var setterHasImplicitMode = true
+                    if (let Some(typeNode) <- fp.typeNode) { setterHasImplicitMode = typeNode.modal.isNone() }
+                    if (fp.isPropSetterValue && fp.resolvedMode != ASTMode.NOT && setterHasImplicitMode) {
+                        return fp.resolvedMode
+                    }
                 }
-                if (let Some(t) <- vd.typeNode) { return t.modal.map({ m => m.local }) ?? t.resolvedMode }
+                if (vd.TestAttr(Attribute.GLOBAL) || vd.TestAttr(Attribute.STATIC)) { return Some(ASTMode.NOT) }
+                if (let Some(t) <- vd.typeNode) {
+                    if (let Some(modal) <- t.modal) { return Some(modal.local) }
+                    return Some(t.resolvedMode)
+                }
                 if (let Some(initValue) <- vd.initializer) {
                     if (seen.contains(vd)) {
                         cycleCount++
@@ -1322,6 +1337,15 @@ private class CallSiteModeQuery {
             if (let Some(lowered) <- lambda.desugarExpr) { return Evaluate(lowered) }
             return Some(lambda.resolvedMode)
         }
+        if (let Some(spawnExpr) <- (expr as SpawnExpr)) {
+            let _ = spawnExpr
+            return Some(ASTMode.NOT)
+        }
+        if (let Some(sync) <- (expr as SynchronizedExpr)) {
+            if (let Some(body) <- sync.body) { return Evaluate(body) }
+            return Some(ASTMode.NOT)
+        }
+        if (let Some(array) <- (expr as ArrayExpr)) { return Some(array.resolvedMode) }
         // An if/match/try yields one of its branches; a branch that cannot complete normally (type
         // Nothing) contributes no value. Differing branch modes join to HALF, as in
         // LocalModeAnalysis.MergeBranchModes (std.fs file_info.cj:245 `let pathStr = if ...`,
@@ -1330,13 +1354,17 @@ private class CallSiteModeQuery {
             let branches = ArrayList<Expr>()
             if (let Some(ie) <- (expr as IfExpr)) {
                 branches.add(ie.thenBody ?? return None)
-                branches.add(ie.elseBody ?? return None)
+                if (ie.elseBody.isNone()) { return Some(ASTMode.NOT) }
+                branches.add(ie.elseBody.getOrThrow())
             } else if (let Some(me) <- (expr as MatchExpr)) {
                 for (c in me.matchCases) { branches.add(c.exprOrDecls ?? return None) }
                 for (c in me.matchCaseOthers) { branches.add(c.exprOrDecls ?? return None) }
             } else if (let Some(te) <- (expr as TryExpr)) {
                 branches.add(te.tryBlock ?? return None)
                 for (c in te.catchBlocks) { branches.add(c) }
+                for (handler in te.handlers) {
+                    if (let Some(block) <- handler.block) { branches.add(block) }
+                }
             }
             if (!branches.isEmpty()) {
                 var joined: Option<ASTMode> = None
@@ -1352,11 +1380,15 @@ private class CallSiteModeQuery {
         if (let Some(ae) <- (expr as AsExpr)) {
             if (let Some(inner) <- ae.leftExpr) { return Evaluate(inner) }
         }
-        if (expr is LitConstExpr || expr.resolvedMode != ASTMode.NOT) { return expr.resolvedMode }
+        if (let Some(lit) <- (expr as LitConstExpr)) { return lit.expectedLocalMode ?? lit.resolvedMode }
+        if (expr.resolvedMode != ASTMode.NOT) { return expr.resolvedMode }
         // Sugar lowered before or during type checking (a trailing closure, `|>`/`~>`, `quote(...)`,
         // `?.`) has the mode of its lowering: std.unittest entry_main.cj:48 `Framework.launch(...) { }`,
         // testmacro instrumentation.cj:690 `... |> collectHashSet`, macro_state.cj:23 `quote(@Attribute[)`.
         if (let Some(lowered) <- expr.desugarExpr) { return Evaluate(lowered) }
+        if ((let Some(ty) <- expr.GetTy()) && typeManager.IsModalCopyType(ty)) {
+            return Some(ASTMode.NOT)
+        }
         return None
     }
 }
@@ -1375,8 +1407,7 @@ private func ModeArgumentIndex(fd: FuncDecl, call: CallExpr, i: Int64): Int64 {
 }
 
 private func ReceiverAtCall(call: CallExpr, ctx: Option<ASTContext>): ASTMode {
-    if ((let Some(context) <- ctx) && (let Some(body) <- GetCurFuncBody(context, call.scopeName)) &&
-        (let Some(fd) <- body.funcDecl)) { return GetReceiverMode(fd) }
+    if (let Some(context) <- ctx) { return BoundMethodEnclosingMode(context, call.scopeName) }
     return ASTMode.NOT
 }
 
@@ -1468,32 +1499,37 @@ private func MoreSpecificModes(left: FuncDecl, right: FuncDecl, ce: CallExpr): B
 // Match the implicit or explicit receiver before comparing the ordinary parameter list.
 // A Copyable argument does not make a less specific receiver as good as an exact one.
 private func FilterReceiverModes(typeManager: TypeManager, call: CallExpr, enclosing: ASTMode,
-    candidates: ArrayList<FunctionMatchingUnit>, marks: ArrayList<Bool>): Unit {
+    candidates: ArrayList<FunctionMatchingUnit>, marks: ArrayList<Bool>, localModeEnabled: Bool): Unit {
     let base = call.baseFunc ?? return;
     if (!(base is NameReferenceExpr)) { return }
     var actual: Option<ASTMode> = Some(enclosing)
     if ((let Some(member) <- (base as MemberAccess)) && (let Some(obj) <- member.baseExpr)) {
         actual = CallSiteMode(typeManager, obj, enclosing, HashSet<Decl>())
     }
-    let m = match (actual) {
-        case Some(mode) => mode
-        case None => ASTMode.NOT
-    }
+    let normalizedActual = if (localModeEnabled) { actual } else { Some(ASTMode.NOT) }
     var exact = false
     var sub = false
     for (i in 0..marks.size) {
         let fd = candidates[i].fd
         if (!marks[i] || !IsInstanceMember(fd) || fd.TestAttr(Attribute.CONSTRUCTOR)) { continue }
         let param = GetReceiverMode(fd)
-        if (m == param) { exact = true }
-        if (actual.isSome() && m.IsSubMode(param)) { sub = true }
+        match (normalizedActual) {
+            case Some(mode) =>
+                if (mode == param) { exact = true }
+                if (mode.IsSubMode(param)) { sub = true }
+            case None => ()
+        }
     }
     if (!exact && !sub) { return }
     for (i in 0..marks.size) {
         let fd = candidates[i].fd
         if (!marks[i] || !IsInstanceMember(fd) || fd.TestAttr(Attribute.CONSTRUCTOR)) { continue }
         let param = GetReceiverMode(fd)
-        if ((exact && m != param) || (!exact && !m.IsSubMode(param))) { marks[i] = false }
+        let keep = match (normalizedActual) {
+            case Some(mode) => if (exact) { mode == param } else { mode.IsSubMode(param) }
+            case None => true
+        }
+        if (!keep) { marks[i] = false }
     }
 }
 
@@ -1530,7 +1566,7 @@ private func CompareRawArrayIntrinsicModes(tm: TypeManager, left: FunctionMatchi
 }
 
 private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<FunctionMatchingUnit>, ce: CallExpr,
-    ctx: Option<ASTContext>): ArrayList<Int64> {
+    ctx: Option<ASTContext>, localModeEnabled: Bool): ArrayList<Int64> {
     let targetMark = ArrayList<Bool>()
     for (_ in candidates) {
         targetMark.add(true)
@@ -1545,7 +1581,7 @@ private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<Fun
         for (i in 0..candidates.size) {
             if (targetMark[i]) { targetMark[i] = PermitsModalCall(typeManager, candidates[i], ce, receiver) }
         }
-        FilterReceiverModes(typeManager, ce, receiver, candidates, targetMark)
+        FilterReceiverModes(typeManager, ce, receiver, candidates, targetMark, localModeEnabled)
     }
     var idx: Int64 = 0
     while (idx < candidates.size) {
@@ -4287,7 +4323,7 @@ private func CheckEmptyMatchResult(diag: Option<BasicDiagnosticEngine>, ce: Call
 // Mirrors C++ TypeCheckCall.cpp:2147-2196.
 private func CheckMatchResult(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: Option<ASTContext>,
     ce: CallExpr, legals: ArrayList<FunctionMatchingUnit>, illegals: ArrayList<FunctionMatchingUnit>,
-    effectiveArgChecker: Option<CallArgChecker>): (ArrayList<FuncDecl>, SubstPack) {
+    effectiveArgChecker: Option<CallArgChecker>, localModeEnabled: Bool): (ArrayList<FuncDecl>, SubstPack) {
     let out = ArrayList<FuncDecl>()
     if (legals.isEmpty()) {
         CheckEmptyMatchResult(diag, ce, illegals)
@@ -4309,7 +4345,7 @@ private func CheckMatchResult(typeManager: TypeManager, diag: Option<BasicDiagno
             return (out, SubstPack())
         }
         InstantiatePartOfTheGenericParameters(typeManager, legals)
-        let resolved = ResolveOverload(typeManager, legals, ce, ctx)
+        let resolved = ResolveOverload(typeManager, legals, ce, ctx, localModeEnabled)
         if (resolved.size == 1) {
             selectedIdx = resolved[0]
         } else {
@@ -4377,6 +4413,10 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
     effectiveArgChecker!: Option<CallArgChecker> = None): (ArrayList<FuncDecl>, SubstPack) {
     // C++ src/Sema/TypeCheckCall.cpp:2011 MatchFunctionForCall.
     let tyVarScope = TyVarScope(typeManager, introducingNode: ce)
+    let localModeEnabled = match (ci) {
+        case Some(instance) => instance.globalOptions.enableLocalMode
+        case None => false
+    }
     let argCombinations = if (let Some(ctxValue) <- ctx) {
         GetArgsCombination(typeManager, diag, ctxValue, ce, argSynthesizer, exprSynthesizer, declSynthesizer)
     } else {
@@ -4473,7 +4513,8 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
             legals.add(unit)
             candidateIdx++
         }
-        result = CheckMatchResult(typeManager, diag, ctx, ce, legals, illegals, effectiveArgChecker)
+        result = CheckMatchResult(typeManager, diag, ctx, ce, legals, illegals, effectiveArgChecker,
+            localModeEnabled)
     }
     EndTyVarScope(tyVarScope)
     return (filterSum(result[0]), result[1])
