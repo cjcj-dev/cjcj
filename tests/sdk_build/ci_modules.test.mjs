@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
+import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode, parseAptPrintUris } from '../../build/setup.mjs';
 import { javaRunsBesideStdx, runToolsWithConcurrency, sdkToolConcurrency } from '../../build/build-extras.mjs';
 import { packageTestCommands, packageTestEnvironment, testWorkerArgs } from '../../build/test-sdk.mjs';
 import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
@@ -1887,6 +1887,22 @@ test('setup.mjs lean cross and ci dependency modes exclude heavy unrelated packa
   const ci22 = linuxDepsForMode('ci', true);
   assert.ok(ci22.includes('mingw-w64-x86-64-dev') && ci22.includes('libtinfo5'));
   assert.ok(!ci22.includes('libopenmpi-dev') && !ci22.includes('lldb'));
+
+  const full24 = linuxDepsForMode('full', false);
+  assert.ok(full24.includes('cmake') && full24.includes('clang-15') && full24.includes('mingw-w64-x86-64-dev'));
+  for (const bloat of ['libopenmpi-dev', 'libcups2-dev', 'nfs-common', 'vim', 'lldb', 'rpm', 'gdb', 'strace', 'texinfo']) {
+    assert.ok(!full24.includes(bloat), `full mode must not install legacy bloat ${bloat}`);
+  }
+  const uris = parseAptPrintUris(
+    "'http://archive.ubuntu.com/ubuntu/pool/main/n/ninja-build/ninja-build_1.11.1-2_amd64.deb' ninja-build_1.11.1-2_amd64.deb 12345 SHA256:abc\n" +
+      "Reading package lists...\n",
+  );
+  assert.deepEqual(uris, [
+    {
+      url: 'http://archive.ubuntu.com/ubuntu/pool/main/n/ninja-build/ninja-build_1.11.1-2_amd64.deb',
+      file: 'ninja-build_1.11.1-2_amd64.deb',
+    },
+  ]);
 
   const macPrepare = darwinDepsForMode('prepare', 'x64');
   const macRelease = darwinDepsForMode('full', 'x64');

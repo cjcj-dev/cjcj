@@ -112,20 +112,111 @@ export function linuxDepsForMode(mode, isUbuntu22) {
       ...tinfo,
     ];
   }
-  const packages =
-    'clang llvm lld cmake ninja-build make gdb coreutils swig libedit-dev libffi-dev patchelf binutils'.split(
-      ' ',
-    );
-  if (mode === 'full') {
-    packages.push(
-      ...'tar unzip wget curl libcurl4 expat openssl gcc g++ gettext nfs-common libtool sqlite3 zlib1g-dev libssl-dev libcurl4-openssl-dev autoconf build-essential rapidjson-dev texinfo libelf-dev libdwarf-dev openssh-client ssh dos2unix libxext-dev libxtst-dev libxt-dev libcups2-dev clang-15 libxrender-dev zip bzip2 libopenmpi-dev vim lldb libclang-15-dev libgtest-dev rpm patch cpio rpm2cpio strace net-tools python3-dev'.split(
-        ' ',
-      ),
-    );
-    // Linux SDK smoke runs the MinGW constructor regression alongside the POSIX checks.
-    packages.push('mingw-w64-x86-64-dev');
+  if (mode === 'prepare') {
+    return [
+      'clang',
+      'clang-15',
+      'libclang-15-dev',
+      'lld',
+      'cmake',
+      'ninja-build',
+      'make',
+      'coreutils',
+      'swig',
+      'libedit-dev',
+      'libffi-dev',
+      'zlib1g-dev',
+      'libssl-dev',
+      'python3-dev',
+      'patchelf',
+      'binutils',
+      ...tinfo,
+      ...ncurses,
+    ];
   }
-  return [...packages, ...tinfo, ...ncurses];
+  // Lean full mode for release stage2/core/extras: excludes legacy unrelated packages
+  // (openmpi, X11/cups, nfs-common, vim, lldb, rpm, gdb, etc.) that bloated apt-get.
+  return [
+    'clang',
+    'clang-15',
+    'lld',
+    'cmake',
+    'ninja-build',
+    'make',
+    'coreutils',
+    'patchelf',
+    'binutils',
+    'build-essential',
+    'zlib1g-dev',
+    'libssl-dev',
+    'libcurl4-openssl-dev',
+    'python3-dev',
+    // Linux SDK smoke runs the MinGW constructor regression alongside the POSIX checks.
+    'mingw-w64-x86-64-dev',
+    ...tinfo,
+    ...ncurses,
+  ];
+}
+
+export function parseAptPrintUris(stdout) {
+  const entries = [];
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const match = /^'([^']+)'\s+(\S+)\s+\d+\s+/.exec(line.trim());
+    if (match) entries.push({ url: match[1], file: match[2] });
+  }
+  return entries;
+}
+
+function commandExists(name) {
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+    const full = path.join(dir, name);
+    try {
+      fs.accessSync(full, fs.constants.X_OK);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function prefetchAptPackagesWithAria2(packages) {
+  if (!commandExists('aria2c')) return;
+  try {
+    const raw = runCapture('apt-get', [
+      'install',
+      '-y',
+      '--no-install-recommends',
+      '--print-uris',
+      ...packages,
+    ]);
+    const uris = parseAptPrintUris(raw);
+    if (!uris.length) return;
+    const listFile = path.join(os.tmpdir(), `cjcj-apt-uris-${process.pid}.txt`);
+    const body = uris.map(({ url, file }) => `${url}\n  out=${file}\n`).join('');
+    fs.writeFileSync(listFile, body);
+    try {
+      run('sudo', [
+        'aria2c',
+        '-j', '16',
+        '-x', '4',
+        '-s', '4',
+        '--min-split-size=1M',
+        '--connect-timeout=15',
+        '--timeout=30',
+        '--max-tries=3',
+        '--auto-file-renaming=false',
+        '--allow-overwrite=true',
+        '--summary-interval=0',
+        '--console-log-level=warn',
+        '-d', '/var/cache/apt/archives',
+        '-i', listFile,
+      ]);
+    } finally {
+      fs.rmSync(listFile, { force: true });
+    }
+  } catch (error) {
+    console.warn(`[deps] aria2c parallel prefetch fell back to apt-get: ${error.message}`);
+  }
 }
 
 export function darwinDepsForMode(mode, arch) {
@@ -154,10 +245,12 @@ async function deps(platform, mode) {
     const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
     const packages = linuxDepsForMode(mode, old);
     run('sudo', ['apt-get', 'update', '-qq', ...LINUX_APT_RETRIES]);
+    const installer = commandExists('apt-fast') ? 'apt-fast' : 'apt-get';
+    if (installer === 'apt-get') prefetchAptPackagesWithAria2(packages);
     run('sudo', [
       'env',
       'DEBIAN_FRONTEND=noninteractive',
-      'apt-get',
+      installer,
       'install',
       '-y',
       '--no-install-recommends',
