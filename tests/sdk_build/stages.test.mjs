@@ -41,7 +41,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
-  assert.equal(pins.repos.tools.sha,'fa949cba1785975d44dbe8abbc163da1b9252f04');
+  assert.equal(pins.repos.tools.sha,'0130d3992782cbff6f1caf7bf4cfeed5c6f44ab5');
 });
 
 test('source pins select the expected runtime revision',()=>{
