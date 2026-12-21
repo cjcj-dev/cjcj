@@ -219,8 +219,8 @@ jobs:
     - name: Build final stdlib shard
       run: &build_final_std |-
         args=(--stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include)
+        args+=(--local-mode-api)
         case "$PLATFORM" in
-          linux-x64) args+=(--local-mode-api) ;;
           windows-x64|darwin-x64) args+=(--platform "$PLATFORM" --native ../base/native) ;;
         esac
         if [[ -n "${SHARD:-}" ]]; then
