@@ -292,6 +292,30 @@ public func AddRetAttr(callBase: LLVMValueRef, attrName: String): Unit {
     AddAttributeAtIndex(callBase, 0u32, attrName)
 }
 
+private func IsNoundefScalarType(ty: LLVMTypeRef): Bool {
+    if (ty.isNull()) { return false }
+    let kind = unsafe { LLVMGetTypeKind(ty) }
+    if (kind == LLVM_INTEGER_TYPE_KIND) {
+        let width = unsafe { LLVMGetIntTypeWidth(ty) }
+        return width == 1u32 || width == 8u32 || width == 16u32 || width == 32u32 || width == 64u32
+    }
+    return kind == 2 || kind == 3
+}
+
+public func AddNoundefScalarAttributes(fn: LLVMValueRef, includeReturn!: Bool = true): Unit {
+    if (fn.isNull() || HasAttributeAtIndex(fn, 1u32, "sret") ||
+        unsafe { LLVMIsFunctionVarArg(LLVMGlobalGetValueType(fn)) } != 0) { return }
+    let count = unsafe { LLVMCountParams(fn) }
+    for (i in 0u32..count) {
+        if (IsNoundefScalarType(unsafe { LLVMTypeOf(LLVMGetParam(fn, i)) })) {
+            AddParamAttr(fn, i, "noundef")
+        }
+    }
+    if (includeReturn && IsNoundefScalarType(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(fn)) })) {
+        AddRetAttr(fn, "noundef")
+    }
+}
+
 public func AddFnAttr(fn: LLVMValueRef, attrName: String, attrValue!: String = ""): Unit {
     if (attrValue.isEmpty()) {
         AddAttributeAtIndex(fn, UInt32.Max, attrName)

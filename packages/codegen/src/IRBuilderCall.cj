@@ -5,6 +5,23 @@ import std.collection.*
 import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel}
 import cjcj::utils.CJC_ASSERT
 
+// Keep runtime attributes in one conservative table. Every entry here is a
+// total metadata query that neither allocates, polls a safepoint, nor throws.
+private func ApplyPreciseRuntimeAttributes(function: LLVMValueRef, name: String): Unit {
+    let isPureQuery = name == "CJ_MCC_IsInterface" || name == "CJ_MCC_IsClass" ||
+        name == "CJ_MCC_IsPrimitive" || name == "CJ_MCC_IsStruct" ||
+        name == "CJ_MCC_IsGeneric" || name == "CJ_MCC_IsTuple" ||
+        name == "CJ_MCC_IsFunction" || name == "CJ_MCC_IsEnum" ||
+        name == "CJ_MCC_IsBox" || name == "CJ_MCC_IsSubType" ||
+        name == "CJ_MCC_IsTupleTypeOf" || name == "CJ_MCC_IsTypeInfoEqual"
+    if (!isPureQuery) { return }
+    AddFnStringAttr(function, "memory", attrValue: "read")
+    AddFnAttr(function, "nofree")
+    AddFnAttr(function, "nosync")
+    AddFnAttr(function, "nounwind")
+    AddFnAttr(function, "willreturn")
+}
+
 private let PLAIN_SAFE_REPRESENTATION_CONTRACT: String = "plain_safe"
 private let PLAIN_SAFE_RETURN_CONTRACT: String = "cj.repr.ret"
 
@@ -802,6 +819,7 @@ extend IRBuilder2 {
                     result = unsafe { LLVMAddFunction(moduleHandle.raw, nameCString.value, functionType) }
                 }
             }
+            ApplyPreciseRuntimeAttributes(result, name)
             return result
         }
         throw IllegalStateException("cannot create runtime function without an LLVM module")

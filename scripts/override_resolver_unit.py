@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from llvm_library import discover_llvm_library
 import subprocess
 import time
 
@@ -96,7 +97,7 @@ def main():
     shim = tree / 'runtime_shim/cjselfhost_llvmshim.o'
     config = tree / 'runtime_shim/cjc_runtime_config.o'
     shims = [shim, tree / 'runtime_shim/cjc_llvm_backend.o', config]
-    llvm = sdk / 'third_party/llvm/lib/libLLVM-15.so'
+    llvm = discover_llvm_library(sdk)
     command += ['--link-options=' + ' '.join([
         '--export-dynamic', '--start-group', *map(str, archives), '--end-group', *map(str, shims),
         str(llvm), '-lstdc++'])]

@@ -236,6 +236,7 @@ public class ArenaCGFunctionSignature {
             abi.SetAttributes(fn, signature.Arg(signature.row.argLen - 1))
             return
         }
+        AddNoundefScalarAttributes(fn)
         SetSRetAttributes(fn)
         let count = min(declared.row.argLen - 1, UInt32(realArgs.size))
         for (i in 0..count) {

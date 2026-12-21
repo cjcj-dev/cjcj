@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from llvm_library import discover_llvm_library
 
 
 def sha(path):
@@ -20,6 +21,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
     tree, sdk, out = (p.resolve() for p in (args.build_tree, args.sdk, args.out))
+    llvm = discover_llvm_library(sdk)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'tmp').mkdir(exist_ok=True)
     env = dict(os.environ, CANGJIE_HOME=str(sdk), TMPDIR=str(out / 'tmp'),
@@ -41,7 +43,7 @@ def main():
     config = tree / 'runtime_shim/cjc_runtime_config.o'
     command += ['--link-options=' + ' '.join([
         '--start-group', *map(str, archives), '--end-group', str(shim), str(config),
-        '-L' + str(sdk / 'third_party/llvm/lib'), '-lLLVM-15', '-lstdc++'])]
+        '-L' + str(sdk / 'third_party/llvm/lib'), str(llvm), '-lstdc++'])]
     record = {'command': command, 'archives': [str(p) for p in archives],
               'source_sha256': sha(source), 'affinity': sorted(os.sched_getaffinity(0)),
               'uptime_before': subprocess.check_output(['uptime'], text=True).strip()}
