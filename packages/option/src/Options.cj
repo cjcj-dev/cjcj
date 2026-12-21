@@ -481,7 +481,7 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Specify the number of APC partitions independently of the job count",
             occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--sanitize", ID.SANITIZE, Kind.SEPARATED, Backend.CJNATIVE,
-            OptionGroups.GlobalStable, "Enable sanitizer: ",
+            OptionGroups.GlobalStableVisible, "Enable sanitizer: ",
             values: OptionValueKind.SanitizerType, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--sanitize-set-rpath", ID.SANITIZE_SET_RPATH, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStable, "Add -rpath with cangjie runtime directory to linker flags for sanitizer-enabled product"),
