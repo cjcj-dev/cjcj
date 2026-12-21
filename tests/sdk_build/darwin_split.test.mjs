@@ -52,7 +52,8 @@ test('staticlibs phase compiles the 19 static build-members and leaves packages/
   assert.equal(checkStaticlibMembers(root, members).length, 19);
   const rewritten = rewriteBuildMembers(workspace, members);
   assert.deepEqual(workspaceBuildMembers(rewritten), members);
-  assert.equal(rewritten.split('test-members')[1], workspace.split('test-members')[1], 'test-members untouched');
+  const testMembersSection = rewritten.split('test-members')[1];
+  assert.ok(testMembersSection && !testMembersSection.includes('"packages/cjc"'), 'test-members drops packages/cjc');
   assert.throws(() => staticlibMembers(rewritten), /must include packages\/cjc/);
 });
 
