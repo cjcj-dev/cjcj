@@ -1032,6 +1032,10 @@ public:
                            CB->getArgOperand(2)->getType(),
                            PointerType::get(C, 0)},
                           false));
+    // getOrInsertRuntimeFunc copies the intrinsic's memory effects, but unlike
+    // the intrinsic this callee writes the out-slot. Keeping them would let the
+    // optimizer treat the slot as unwritten and fold the outer TypeInfo to undef.
+    Callee->removeFnAttr(Attribute::Memory);
     Function *F = CB->getFunction();
     IRBuilder<> EntryIRB(&*F->getEntryBlock().getFirstInsertionPt());
     AllocaInst *OuterSlot =
