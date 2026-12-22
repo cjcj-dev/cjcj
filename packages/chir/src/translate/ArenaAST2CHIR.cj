@@ -846,6 +846,7 @@ public class ArenaAST2CHIR {
     private let directImportedPackages: ArrayList<AstPackage>
     private let inlinePackages = HashSet<String>([CORE_PACKAGE_NAME])
     private let inlineBodyCache = HashMap<Int64, Bool>()
+    private var currentPackageName = ""
     private let clonedDecls: ArrayList<AstDecl>
     private let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     private let overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>
@@ -1120,6 +1121,7 @@ public class ArenaAST2CHIR {
     }
 
     private func CollectImportedDecls(node: AstPackage, instances: ArrayList<AstDecl>): Unit {
+        currentPackageName = node.fullPackageName
         let mangledNameSet = HashSet<String>()
         let keptByMangledName = HashMap<String, AstDecl>()
         for (decl in instances) {
@@ -1162,7 +1164,7 @@ public class ArenaAST2CHIR {
                 let decl = RequireFuncDecl(item.genericDecl)
                 if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item) &&
                     !decl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
-                    if ((item.isConst || !required.RequireInstantiation(decl)) && !CanImportInlineBody(decl)) {
+                    if ((item.isConst || !required.RequireInstantiation(decl)) && !CanImportMonoItem(item, decl)) {
                         registry.useGenericSymbol.add(item.mangledName)
                     }
                     CollectImportedFuncDeclAndDesugarParams(decl)
@@ -3496,6 +3498,8 @@ public class ArenaAST2CHIR {
             (let Some(underlying) <- (aliasDecl.typeNode?.GetTy() ?? None)) &&
             !IsInlineTypeAvailable(underlying, visited)) { return false }
         let decl = AstTy.GetDeclPtrOfTy(ty) ?? return true
+        // This package emits its own TypeInfo, whatever its fields and ancestors use.
+        if (!currentPackageName.isEmpty() && decl.fullPackageName == currentPackageName) { return true }
         if (IsIndirectImport(decl)) { return false }
         if (ty.TypeArgCount() == 0) { return true }
 
@@ -3567,6 +3571,22 @@ public class ArenaAST2CHIR {
             }
         } else if (let Some(resolve) <- overrideSrcFuncResolver && (let Some(root) <- resolve(fn))) {
             return IsInlineOwnerAvailable(root, visited)
+        }
+        return true
+    }
+
+    // A template can satisfy the link boundary while its type arguments do not: lowering
+    // Array<Item> here references Item's TypeInfo even if only the provider imports Item.
+    private func CanImportMonoItem(item: MonoItem, decl: AstFuncDecl): Bool {
+        if (!CanImportInlineBody(decl)) { return false }
+        let visited = HashSet<Int64>()
+        var current = Some(item)
+        while (let Some(instance) <- current) {
+            if (!IsInlineTypeAvailable(instance.instTy, visited)) { return false }
+            for (i in 0..instance.subst.entries.size) {
+                if (!IsInlineTypeAvailable(instance.subst.entries.ValueAt(i), visited)) { return false }
+            }
+            current = instance.ownerMono
         }
         return true
     }

@@ -942,6 +942,8 @@ public class ArenaSmallOpts {
         return changed
     }
 
+    // Constructors stay even when they are unreferenced generic instances: this pass does not
+    // model their implicit uses, and imports must already satisfy the link boundary in lowering.
     private func KeepFunction(fn: FuncSlot, compileExecutable: Bool, usesReflection: Bool, sourceImport: Bool): Bool {
         let attrs = AttributeInfoBits(fn.attrBits, hi: fn.attrHigh)
         if ((attrs.Test(Attribute.IMPORTED) && !sourceImport) || attrs.Test(Attribute.NON_RECOMPILE) ||

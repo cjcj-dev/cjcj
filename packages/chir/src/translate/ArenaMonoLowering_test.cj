@@ -4,8 +4,8 @@ import cjcj::chir.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::ast.{ArrayExpr, TokenKind, Attribute as AstAttr, ClassBody, ClassDecl, CreateFuncArg, CreateRefExpr,
-    FuncDecl, MonoCatalog, MonoItem, SrcIdentifier, Ty, TypeSubst, VarDecl}
+import cjcj::ast.{ArrayExpr, TokenKind, Attribute as AstAttr, ClassBody, ClassDecl, ClassTy, CreateFuncArg,
+    CreateRefExpr, FuncDecl, FuncTy, MonoCatalog, MonoItem, Package as AstPackage, SrcIdentifier, Ty, TypeSubst, VarDecl}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 import cjcj::sema.TypeManager
 
@@ -264,5 +264,112 @@ class ArenaMonoLoweringTest {
         let aliases = ArenaMonoFunctions(arena, collision, fresh)
         aliases.Register(first, a)
         @Expect(aliases.Find(fn, second.subst).getOrThrow(), a)
+    }
+
+    private func ImportedClass(pkg: String, name: String, field!: Option<Ty> = None): ClassDecl {
+        let decl = ClassDecl()
+        decl.identifier = SrcIdentifier(name)
+        decl.body = ClassBody()
+        decl.fullPackageName = pkg
+        if (let Some(ty) <- field) {
+            let member = VarDecl()
+            member.fullPackageName = pkg
+            member.SetTy(ty)
+            decl.GetMemberDecls().add(member)
+        }
+        return decl
+    }
+
+    // Lower specializations of one pkgB template in a package that imports only pkgB.
+    private func LowerImported(m: MonoFixture, cases: Array<(String, Ty)>, isConst!: Bool = false,
+        owner!: Option<MonoItem> = None): HashMap<String, FuncSlot> {
+        let fn = m.f.Add("constant", [m.f.Integer(7)], m.f.intTy)
+        let t = m.Formal("T")
+        m.GenericDecl(fn, [t])
+        fn.fullPackageName = "pkgB"
+        fn.isConst = isConst
+        fn.EnableAttr(AstAttr.IMPORTED)
+        m.f.ast.files[0].decls.clear()
+        let catalog = MonoCatalog()
+        for ((name, ty) in cases) {
+            catalog.Add(MonoItem(fn, TypeSubst([(t, ty)]), name, fn.GetTy().getOrThrow(), owner))
+        }
+        m.f.ast.monoCatalog = catalog
+        let lower = ArenaAST2CHIR(m.f.sources, opts: m.opts, chirWFC: true,
+            directImportedPkgs: ArrayList<AstPackage>([AstPackage("pkgB")]))
+        let types = lower.BuildArenaPackage(m.f.ast).typeArena
+        let lowered = HashMap<String, FuncSlot>()
+        for (i in 0..types.FunctionCount()) {
+            let fn = types.ReadFunction(i)
+            lowered[types.ReadString(fn.name)] = fn
+        }
+        return lowered
+    }
+
+    @TestCase
+    func importedSpecializationsRequireAvailableTypes(): Unit {
+        let m = MonoFixture()
+        let current = m.f.ast.fullPackageName
+        let hidden = ClassTy("Item", ImportedClass("pkgC", "Item"), [])
+        let visible = ClassTy("Item", ImportedClass("pkgB", "Item"), [])
+        let local = ClassTy("Local", ImportedClass(current, "Local"), [])
+        let box = ImportedClass("pkgB", "Box")
+        let node = ImportedClass("pkgB", "Node")
+        let recursive = ClassTy("Node", node, [m.f.intTy])
+        let link = VarDecl()
+        link.SetTy(recursive)
+        node.GetMemberDecls().add(link)
+
+        let rejected: Array<(String, Ty)> = [
+            ("item", hidden),
+            ("box_item", ClassTy("Box", box, [hidden])),
+            ("nested_item", ClassTy("Box", box, [ClassTy("Box", box, [hidden])])),
+            ("tuple_item", m.tm.GetTupleTy([m.f.intTy, hidden])),
+            ("varray_item", m.tm.GetVArrayTy(hidden, 2)),
+            ("param_item", FuncTy([hidden], m.f.intTy)),
+            ("return_item", FuncTy([], hidden)),
+            ("field_item", ClassTy("Carrier", ImportedClass("pkgB", "Carrier", field: hidden), [m.f.intTy]))
+        ]
+        let accepted: Array<(String, Ty)> = [
+            ("int", m.f.intTy),
+            ("visible", visible),
+            ("box_visible", ClassTy("Box", box, [visible])),
+            ("local", local),
+            ("box_local", ClassTy("Box", box, [local])),
+            ("local_with_hidden_field", ClassTy("Own", ImportedClass(current, "Own", field: hidden), [m.f.intTy])),
+            ("recursive", recursive)
+        ]
+        let lowered = LowerImported(m, rejected.concat(accepted))
+        let leaked = ArrayList<String>()
+        for ((name, _) in rejected where lowered.contains(GLOBAL_VALUE_PREFIX + name)) { leaked.add(name) }
+        let missing = ArrayList<String>()
+        for ((name, _) in accepted where !lowered.contains(GLOBAL_VALUE_PREFIX + name)) { missing.add(name) }
+        @Expect(String.join(leaked.toArray(), delimiter: ","), "")
+        @Expect(String.join(missing.toArray(), delimiter: ","), "")
+    }
+
+    @TestCase
+    func importedConstSpecializationWithHiddenTypeIsEvaluationOnly(): Unit {
+        let m = MonoFixture()
+        let hidden = ClassTy("Item", ImportedClass("pkgC", "Item"), [])
+        let lowered = LowerImported(m, [("hidden", hidden), ("visible", m.f.intTy)], isConst: true)
+        let imported = { name: String =>
+            let fn = lowered[GLOBAL_VALUE_PREFIX + name]
+            ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.IMPORTED)
+        }
+        @Expect(imported("hidden"))
+        @Expect(!imported("visible"))
+    }
+
+    @TestCase
+    func importedMemberSpecializationChecksOwner(): Unit {
+        let m = MonoFixture()
+        let owner = ImportedClass("pkgB", "Box")
+        let t = m.Formal("O")
+        m.GenericDecl(owner, [t])
+        let hidden = ClassTy("Item", ImportedClass("pkgC", "Item"), [])
+        let host = MonoItem(owner, TypeSubst([(t, hidden)]), "host", ClassTy("Box", owner, [hidden]), None)
+        let lowered = LowerImported(m, [("member", m.f.intTy)], owner: host)
+        @Expect(!lowered.contains(GLOBAL_VALUE_PREFIX + "member"))
     }
 }
