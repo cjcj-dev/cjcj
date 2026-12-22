@@ -869,12 +869,6 @@ extend Parser {
         }
         if (expr.astKind == ASTKind.MEMBER_ACCESS) {
             if (let Some(member) <- (expr as MemberAccess)) {
-                // The field is the assignment target, not the coalescing expression itself.
-                if ((let Some(base) <- member.baseExpr) && (let Some(paren) <- (base as ParenExpr)) &&
-                    (let Some(inner) <- paren.expr) && (let Some(binary) <- (inner as BinaryExpr)) &&
-                    binary.op == TokenKind.COALESCING) {
-                    return true
-                }
                 return IsLeftAuxExpressionOption(member.baseExpr, tok)
             }
             return false
