@@ -997,7 +997,7 @@ function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0
   const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
   for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
-  for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+  put(llvm+'/lib/python3.11/site-packages/lldb/__init__.py');
   put(llvm+'/lib/libcjcj-llvm-passes.a');
   put(llvm+'/lib/libcjcj-llvm-passes-plugin'+({'windows-x64':'.dll','darwin-arm64':'.dylib','darwin-x64':'.dylib'}[platform]??'.so'));
   put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
@@ -1059,6 +1059,49 @@ test('build-llvm rejects a shim missing an LLVM export',linux,t=>{
   assert.equal(child.status,1);
   assert.match(child.stderr,/^Error: missing shim export LLVMSelfhostCreateAtomicLoad$/m);
 });
+// LLVM 23 LLDB ships no six.py and puts the _lldb extension in lldb/native/, one level below the
+// argument dumper. Unix installs links relative to the LLVM prefix; a Windows host installs copies.
+for(const [platform,lib,ext] of [['linux-x64','liblldb.so','.cpython-311-x86_64-linux-gnu.so'],
+  ['linux-aarch64','liblldb.so','.cpython-311-aarch64-linux-gnu.so'],['darwin-arm64','liblldb.dylib','.cpython-311-darwin.so'],
+  ['windows-x64','liblldb.dll','.cp311-win_amd64.pyd']]){
+  test('build-llvm bundles the LLVM 23 LLDB Python package: '+platform,{skip:process.platform==='win32'},t=>{
+    const win=platform==='windows-x64',exe=win?'.exe':'';
+    const {child,out}=llvmStage(t,platform,{},`
+      if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+        const llvm=args[1].replace(/work\\/compiler$/,'out')+'/third_party/llvm';
+        const pkg=llvm+'/lib/python3.11/site-packages/lldb';
+        for(const dir of [llvm+'/bin',pkg+'/native',pkg+'/utils'])fs.mkdirSync(dir,{recursive:true});
+        fs.writeFileSync(pkg+'/native/__init__.py','');fs.writeFileSync(pkg+'/utils/__init__.py','');
+        fs.writeFileSync(llvm+'/${win?'bin':'lib'}/${lib}','library');fs.writeFileSync(llvm+'/bin/lldb-argdumper${exe}','dumper');
+        const place=(rel,target,data)=>${win}?fs.writeFileSync(pkg+'/'+rel,data):fs.symlinkSync(target,pkg+'/'+rel);
+        place('native/_lldb${ext}','../../../../${lib}','library');
+        place('lldb-argdumper${exe}','../../../../bin/lldb-argdumper','dumper');
+      }
+      // The Windows CPython is built from source; its layout step creates the prefix.
+      if(cmd.endsWith('/PCbuild/amd64/python.exe'))fs.mkdirSync(args[args.indexOf('--copy')+1],{recursive:true});
+      if(cmd==='lipo')return {status:0,stdout:'x86_64'};
+      if(cmd==='dyld_info'||cmd.endsWith('llvm-nm')||/llvm-readobj/.test(cmd))return {status:42};
+    `);
+    // The run stops at the first symbol check, after bundling.
+    assert.match(child.stderr,/exited 42/);
+    assert.doesNotMatch(child.stderr,/six\.py|ENOENT/);
+    const llvm=fs.realpathSync(out+'/third_party/llvm');
+    const site=out+'/third_party/python/'+(win?'Lib':'lib/python3.11')+'/site-packages';
+    assert.ok(!fs.existsSync(site+'/six.py'));
+    for(const rel of ['__init__.py','native/__init__.py','utils/__init__.py'])assert.ok(fs.existsSync(site+'/lldb/'+rel),rel);
+    for(const [rel,target,data] of [['native/_lldb'+ext,'lib/'+lib,'library'],['lldb-argdumper'+exe,'bin/lldb-argdumper','dumper']]){
+      const file=site+'/lldb/'+rel;
+      assert.equal(fs.lstatSync(file).isSymbolicLink(),!win,rel);
+      if(!win){
+        assert.ok(!path.isAbsolute(fs.readlinkSync(file)),rel);
+        assert.ok(fs.existsSync(file),rel+' dangles: '+fs.readlinkSync(file));
+        assert.equal(fs.realpathSync(file),llvm+'/'+target);
+      }
+      assert.equal(fs.readFileSync(file,'utf8'),data);
+    }
+  });
+}
+
 test('Linux LLVM checks both the installed library and embedded Python ELF',linux,t=>{
   const {child,calls,out}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
     if(cmd==='cmake' && args[0]==='--install' && args.length===2){
@@ -1394,7 +1437,7 @@ for(const platform of ['darwin-arm64','darwin-x64']){
     put(src+'/bounds/header');put(src+'/flatbuffers/header');
     const llvm=out+'/third_party/llvm';
     for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','lldb'])put(llvm+'/bin/'+name);
-    for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+    put(llvm+'/lib/python3.11/site-packages/lldb/__init__.py');
     for(const rel of ['libcjcj-llvm-passes.a','libcjcj-llvm-passes-plugin.dylib'])put(llvm+'/lib/'+rel);
     put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
 
@@ -1414,6 +1457,8 @@ registerHooks({resolve(specifier,ctx,next){
     const value=key=>args.find(a=>a.startsWith('-D'+key+'=')).slice(key.length+3);
     for (const flag of ['LLDB_USE_SYSTEM_DEBUGSERVER','LLDB_SKIP_DSYM','LLDB_SKIP_STRIP','LLDB_ENABLE_PYTHON'])
       assert.ok(value('CJCJ_LLDB_ARGS').includes('-D'+flag+'=ON'));
+    // LLVM 23 defaults to a separate Python plugin on Darwin that never looks at the bundled Python.
+    assert.ok(value('CJCJ_LLDB_ARGS').includes('-DLLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=OFF'));
     const wrapper=value('CMAKE_TOOLCHAIN_FILE'),intel=platform==='darwin-x64';
     if(intel){
       assert.equal(configure.arch,undefined);

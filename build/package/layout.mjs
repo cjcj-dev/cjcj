@@ -108,7 +108,8 @@ const PYTHON_DEAD_STDLIB = new Set([
 ]);
 // build/build-llvm.mjs (bundlePythonAndLldb) installs the LLDB Python bindings
 // into site-packages; cjdb's `script` command imports them, so they stay while
-// everything else in site-packages (pip, setuptools, ...) is dropped.
+// everything else in site-packages (pip, setuptools, ...) is dropped. Only LLVM 15 native bases
+// have six.py; LLVM 23 LLDB neither ships nor imports it.
 const LLDB_SITE_PACKAGES = new Set(['lldb', 'six.py']);
 const prunedSitePackage = (entries) =>
   entries.length > 0 && !LLDB_SITE_PACKAGES.has(entries[0]);

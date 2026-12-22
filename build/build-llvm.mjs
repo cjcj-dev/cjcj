@@ -458,12 +458,15 @@ function buildAndInstallLlvm() {
   const lldb = [
     ...targetArgs,
     ...childToolchain,
-    ...(mac ? [...darwinLldbFlags, '-DLLDB_ENABLE_PYTHON=ON'] : []),
-    ...(linuxCrossDarwin ? [
-      '-DLLDB_ENABLE_SWIG=ON',
+    ...(mac ? [
+      ...darwinLldbFlags,
+      '-DLLDB_ENABLE_PYTHON=ON',
       // Link the interpreter into liblldb and resolve its Python dependency
       // via the sibling SDK prefix without probing host Python at runtime.
       '-DLLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=OFF',
+    ] : []),
+    ...(linuxCrossDarwin ? [
+      '-DLLDB_ENABLE_SWIG=ON',
       // Untyped values become absolute FILEPATHs when LLDB calls find_library.
       '-DSECURITY_FRAMEWORK:STRING=-framework Security',
       '-DCMAKE_INSTALL_RPATH=@loader_path/../lib|@loader_path/../../python/lib',
@@ -781,25 +784,24 @@ function bundlePythonAndLldb() {
   copyTree(python, pyOut);
   installCjdb(out, platform);
   const site = win ? 'Lib/site-packages' : 'lib/python3.11/site-packages';
-  for (const name of ['lldb', 'six.py']) {
-    const src = [
-      native + '/' + site,
-      native + '/lib/python3.11/site-packages',
-      build + '/third_party/lldb-build/' + site,
-    ]
-      .map((searchDir) => searchDir + '/' + name)
-      .find((candidate) => fs.existsSync(candidate));
-    if (!src) throw Error('missing LLDB Python module ' + name);
-    copyTree(src, pyOut + '/' + site + '/' + name);
-  }
+  const lldbPackage = pyOut + '/' + site + '/lldb';
+  const installed = [
+    native + '/' + site,
+    native + '/lib/python3.11/site-packages',
+    build + '/third_party/lldb-build/' + site,
+  ]
+    .map((searchDir) => searchDir + '/lldb')
+    .find((candidate) => fs.existsSync(candidate));
+  if (!installed) throw Error('missing LLDB Python module lldb');
+  copyTree(installed, lldbPackage);
   // Unix LLDB installs relative links to its library and argument dumper. The
-  // Python prefix is a sibling of LLVM, so rebase those links after the move.
+  // Python prefix is a sibling of LLVM, so rebase those links after the move. LLVM 23
+  // keeps the library link (_lldb) in the native/ subpackage, so visit every directory.
   if (!win) {
-    const pkg = pyOut + '/' + site + '/lldb';
     const built = build + '/third_party/lldb-build';
-    for (const member of fs.readdirSync(pkg)) {
-      const file = pkg + '/' + member;
-      if (!fs.lstatSync(file).isSymbolicLink()) continue;
+    for (const entry of fs.readdirSync(lldbPackage, { recursive: true, withFileTypes: true })) {
+      if (!entry.isSymbolicLink()) continue;
+      const file = path.join(entry.parentPath, entry.name);
       const name = path.basename(fs.readlinkSync(file));
       const locations = [
         native + '/lib/' + name,
@@ -813,7 +815,7 @@ function bundlePythonAndLldb() {
       const target = locations.find((location) => fs.existsSync(location));
       if (target) {
         fs.unlinkSync(file);
-        fs.symlinkSync(path.relative(pkg, target), file);
+        fs.symlinkSync(path.relative(entry.parentPath, target), file);
       }
       fs.accessSync(file);
     }
