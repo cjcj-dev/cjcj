@@ -26,8 +26,10 @@ public func ToolName(id: ToolID): String {
         case ToolID.LLVM_OBJCOPY => "llvm-objcopy.exe"
         case ToolID.WASM_LD => "wasm-ld.exe"
         case ToolID.DSYMUTIL => "dsymutil.exe"
+        case ToolID.LLVM_DSYMUTIL => "llvm-dsymutil.exe"
         case ToolID.CODESIGN => "codesign.exe"
         case ToolID.STRIP => "strip.exe"
+        case ToolID.LLVM_STRIP => "llvm-strip.exe"
         case ToolID.CMD => "cmd.exe"
     }
 }
@@ -48,8 +50,10 @@ public func ToolName(id: ToolID): String {
         case ToolID.LLVM_OBJCOPY => "llvm-objcopy"
         case ToolID.WASM_LD => "wasm-ld"
         case ToolID.DSYMUTIL => "dsymutil"
+        case ToolID.LLVM_DSYMUTIL => "llvm-dsymutil"
         case ToolID.CODESIGN => "codesign"
         case ToolID.STRIP => "strip"
+        case ToolID.LLVM_STRIP => "llvm-strip"
         case ToolID.CMD => "cmd"
     }
 }

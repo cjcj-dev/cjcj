@@ -65,6 +65,10 @@ func RenderMachOSymbolLocalizationFile(symbols: ArrayList<String>): String {
     return builder.toString()
 }
 
+// LLVM majors probed, newest first, for distribution-suffixed host tools such as `dsymutil-19`.
+private const NEWEST_SUFFIXED_LLVM_MAJOR: Int64 = 30
+private const OLDEST_SUFFIXED_LLVM_MAJOR: Int64 = 14
+
 public open class MachO <: ToolChain {
     protected var ldPath: String = ""
     // Apple system `ld` for Mach-O relocatable partial linking (`ld -r`); LLVM 15 `ld64.lld`
@@ -110,39 +114,102 @@ public open class MachO <: ToolChain {
         return FileUtil.GetFileName(arPath).startsWith("llvm-ar")
     }
 
+    protected func IsDarwinHost(): Bool {
+        return driverOptions.host.os == OSType.DARWIN
+    }
+
+    // Finds an LLVM tool that can process Mach-O on a non-Darwin host: `-B` directories, the SDK, then PATH.
+    // The sysroot is never searched because its executables are built for the target.
+    private func FindCrossHostLLVMToolPath(names: Array<String>): String {
+        let bundledPaths = ArrayList<String>()
+        bundledPaths.add(FileUtil.JoinPath(driver.cangjieHome, "third_party/llvm/bin"))
+        for (paths in [driverOptions.toolChainPaths, bundledPaths, driverOptions.environment.paths]) {
+            for (name in names) {
+                let toolPath = FindToolPath(name, paths)
+                if (!toolPath.isEmpty()) {
+                    return toolPath
+                }
+            }
+        }
+        for (major in NEWEST_SUFFIXED_LLVM_MAJOR..=OLDEST_SUFFIXED_LLVM_MAJOR : -1) {
+            for (name in names) {
+                let toolPath = FindToolPath("${name}-${major}", driverOptions.environment.paths)
+                if (!toolPath.isEmpty()) {
+                    return toolPath
+                }
+            }
+        }
+        return ""
+    }
+
+    private func FindDsymutilPath(required: Bool): String {
+        let name = ToolName(ToolID.DSYMUTIL)
+        if (IsDarwinHost()) {
+            return if (required) { FindUserToolPath(name) } else { FindOptionalUserToolPath(name) }
+        }
+        let toolPath = FindCrossHostLLVMToolPath([name, ToolName(ToolID.LLVM_DSYMUTIL)])
+        if (required && toolPath.isEmpty()) {
+            ReportMissingUserTool(name)
+        }
+        return toolPath
+    }
+
+    private func FindStripPath(required: Bool): String {
+        let name = ToolName(ToolID.STRIP)
+        if (IsDarwinHost()) {
+            return if (required) { FindUserToolPath(name) } else { FindOptionalUserToolPath(name) }
+        }
+        // An unprefixed `strip` on PATH is GNU binutils here, which cannot read Mach-O. Only trust it from `-B`.
+        let llvmName = ToolName(ToolID.LLVM_STRIP)
+        for (candidate in [llvmName, name]) {
+            let toolchainStrip = FindToolInToolchainDirs(candidate)
+            if (!toolchainStrip.isEmpty()) {
+                return toolchainStrip
+            }
+        }
+        let toolPath = FindCrossHostLLVMToolPath([llvmName])
+        if (required && toolPath.isEmpty()) {
+            ReportMissingUserTool(llvmName)
+        }
+        return toolPath
+    }
+
+    // GenerateDebugSymbolFile cannot run Apple codesign on a non-Darwin host, and ld64.lld only signs arm64 macOS
+    // and arm64 simulator images by default. Request the ad-hoc signature for every cross-linked image instead.
+    protected func AppendCodeSignatureArgs(tool: Tool): Unit {
+        tool.AppendArgIf(!IsDarwinHost(), "-adhoc_codesign")
+    }
+
     public open override func PrepareDependencyPath(): Bool {
         let userToolDirAr = FindToolInToolchainDirs(ToolName(ToolID.AR))
         if (!userToolDirAr.isEmpty()) {
             arPath = userToolDirAr
         } else {
             arPath = FindOptionalCangjieLLVMToolPath(ToolName(ToolID.LLVM_AR))
+            if (arPath.isEmpty() && !IsDarwinHost()) {
+                arPath = FindCrossHostLLVMToolPath([ToolName(ToolID.LLVM_AR)])
+            }
             if (arPath.isEmpty()) {
                 arPath = FindUserToolPath(ToolName(ToolID.AR))
             }
         }
         ldPath = FindCangjieLLVMToolPath(ToolName(ToolID.LD64_LLD))
-        partialLdPath = if (driverOptions.host.os == OSType.DARWIN) {
+        partialLdPath = if (IsDarwinHost()) {
             FindOptionalUserToolPath(ToolName(ToolID.LD))
         } else {
             ""
         }
         let linksBinary = driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB
-        if (driverOptions.enableCompileDebug && linksBinary) {
-            dsymutilPath = FindUserToolPath(ToolName(ToolID.DSYMUTIL))
-            if (dsymutilPath.isEmpty()) {
-                return false
-            }
-        } else {
-            dsymutilPath = FindOptionalUserToolPath(ToolName(ToolID.DSYMUTIL))
+        let needsDsymutil = driverOptions.enableCompileDebug && linksBinary
+        dsymutilPath = FindDsymutilPath(needsDsymutil)
+        if (needsDsymutil && dsymutilPath.isEmpty()) {
+            return false
         }
-        if (driverOptions.stripSymbolTable && linksBinary) {
-            stripPath = FindUserToolPath(ToolName(ToolID.STRIP))
-            if (stripPath.isEmpty()) {
-                return false
-            }
-        } else {
-            stripPath = FindOptionalUserToolPath(ToolName(ToolID.STRIP))
+        let needsStrip = driverOptions.stripSymbolTable && linksBinary
+        stripPath = FindStripPath(needsStrip)
+        if (needsStrip && stripPath.isEmpty()) {
+            return false
         }
         return !arPath.isEmpty() && !ldPath.isEmpty()
     }
@@ -448,6 +515,9 @@ public open class MachO <: ToolChain {
         tool.AppendArg("-o")
         tool.AppendArg(binaryFile.filePath + ".dSYM")
         backendCmds.add(MakeSingleToolBatch(tool))
+        if (!IsDarwinHost()) {
+            return
+        }
 
         let codesignTool = Tool(ToolName(ToolID.CODESIGN), ToolType.OTHER, driverOptions.environment.allVariables)
         codesignTool.AppendArg("-s")
@@ -461,7 +531,13 @@ public open class MachO <: ToolChain {
 
     protected func GenerateStripSymbolFile(binaryFile: TempFileInfo): Unit {
         let tool = Tool(stripPath, ToolType.BACKEND, driverOptions.environment.allVariables)
-        if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
+        if (driverOptions.outputMode == OutputMode.EXECUTABLE &&
+            FileUtil.GetFileName(stripPath).startsWith("llvm-strip")) {
+            // llvm-strip has no `-u -r`: it always keeps dynamically referenced symbols. It also rehashes the
+            // ad-hoc signature ld64.lld wrote, so the stripped image stays loadable on arm64.
+            tool.AppendArg("--strip-all")
+            tool.AppendArg("--keep-undefined")
+        } else if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg("-u")
             tool.AppendArg("-r")
         } else if (driverOptions.outputMode == OutputMode.SHARED_LIB) {

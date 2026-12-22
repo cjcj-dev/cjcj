@@ -44,14 +44,17 @@ public open class Darwin_CJNATIVE <: MachO {
         tool.AppendArg("-mllvm")
         tool.AppendArg("--cj-lto-opt")
         // Load the Cangjie pass plugin and run the Cangjie post-link pipeline
-        // as the LTO optimization pipeline, matching Linux.
+        // as the LTO optimization pipeline, matching Linux. The plugin is loaded
+        // into ld64.lld, so its file type follows the host rather than the target.
         let llvmHome = if (driverOptions.environment.cangjieHome.hasValue) {
             driverOptions.environment.cangjieHome.value
         } else {
             driver.cangjieHome
         }
+        let pluginExtension = if (driverOptions.host.os == OSType.WINDOWS) { ".dll" }
+            else if (IsDarwinHost()) { ".dylib" } else { ".so" }
         tool.AppendArg("--load-pass-plugin=" +
-            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.dylib"))
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin" + pluginExtension))
         var passesCollector = "--lto-newpm-passes=cangjie-lto-postlink"
         let passItems = ArrayList<String>()
         SetOptions({ option: String => passItems.add(option[1..]) }, driverOptions, OPTSetNewPassManagerOptions)
@@ -170,6 +173,7 @@ public open class Darwin_CJNATIVE <: MachO {
         tool.AppendArg("-arch")
         tool.AppendArg(GetTargetArchString())
         AppendPlatformVersionArgs(tool, darwinSDKVersion)
+        AppendCodeSignatureArgs(tool)
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         if (driverOptions.stripSymbolTable) {

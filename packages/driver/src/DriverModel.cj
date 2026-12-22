@@ -41,8 +41,10 @@ public enum ToolID {
     | LLVM_OBJCOPY
     | WASM_LD
     | DSYMUTIL
+    | LLVM_DSYMUTIL
     | CODESIGN
     | STRIP
+    | LLVM_STRIP
     | CMD
 }
 

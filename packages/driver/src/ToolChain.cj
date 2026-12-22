@@ -576,10 +576,14 @@ public open class ToolChain {
         return FindToolPath(toolName, paths)
     }
 
+    protected func ReportMissingUserTool(toolName: String): Unit {
+        eprintln("error: not found `" + toolName + "` in search paths. You may add search path by `-B` option.")
+    }
+
     protected func FindUserToolPath(toolName: String): String {
         let toolPath = FindOptionalUserToolPath(toolName)
         if (toolPath.isEmpty()) {
-            eprintln("error: not found `" + toolName + "` in search paths. You may add search path by `-B` option.")
+            ReportMissingUserTool(toolName)
         }
         return toolPath
     }

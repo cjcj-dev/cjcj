@@ -162,8 +162,8 @@ class MachOPartialLinkTest {
                         ["_CN3pkg5localE"],
                         ["0-pkg", "1-pkg"],
                         { commands, tempDir =>
-                            // [0] ld64.lld final link, [1] dsymutil, [2] codesign — ZERO `ld -r`.
-                            @Assert(commands.size, 3)
+                            // [0] ld64.lld final link, [1] dsymutil, [2] codesign (Darwin host only) — ZERO `ld -r`.
+                            @Assert(commands.size, if (hostOS == OSType.DARWIN) { 3 } else { 2 })
                             let part0 = FileUtil.JoinPath(tempDir, "0-pkg.o")
                             let part1 = FileUtil.JoinPath(tempDir, "1-pkg.o")
                             let foreignObject = FileUtil.JoinPath(tempDir, "user_foreign.o")
@@ -180,7 +180,9 @@ class MachOPartialLinkTest {
                             @Expect(dsym.name, "/usr/bin/dsymutil")
                             @Expect(dsym.GetArgs()[0] != part0 && dsym.GetArgs()[0] != part1, true)
                             @Expect(dsym.GetArgs()[2].endsWith(".dSYM"), true)
-                            @Expect(commands[2][0].name, ToolName(ToolID.CODESIGN))
+                            if (hostOS == OSType.DARWIN) {
+                                @Expect(commands[2][0].name, ToolName(ToolID.CODESIGN))
+                            }
                         },
                         hostOS: hostOS,
                         os: os,
