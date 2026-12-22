@@ -11,7 +11,7 @@ import cjcj::chir.{ARENA_INVALID_ID, ArenaEnumConstructorSlot, ArenaIsProvisiona
     ChirTypeArena, ChirTypeId, CustomDefKind, CustomDefKindIndex, DefId, DefSlot, FuncId, FuncSlot, GlobalSlot,
     Linkage, LinkageToInt, TypeKind, TypeKindIndex, TypeKindName, TypeSlot}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
-import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OptimizationLevel, OSType, TripleInfo, Vendor}
 
 private class DeclarationFixture {
     let types = ChirTypeArena()
@@ -537,6 +537,40 @@ class ArenaCGDeclarationsTest {
             let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, Target())
             @Expect(Print(layouts.TryGetLayout(ref).getOrThrow().valueType), "ptr")
             @Expect(Print(layouts.TryGetLayout(callback).getOrThrow().valueType), "ptr")
+        }
+    }
+
+    @TestCase
+    func sizeLevelsMarkDefinedFunctionsOnly(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_INT64)
+        let signature = f.Ty(TypeKind.TYPE_FUNC, args: [word, word])
+        let ids = [true, false].map({ defined =>
+            var fn = FuncSlot()
+            fn.name = f.types.strings.Intern(if (defined) { "@user" } else { "@external" })
+            fn.packageName = f.types.strings.Intern(f.pkg.name)
+            fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+            fn.signature = signature
+            fn.defined = defined
+            f.types.AddFunction(fn)
+        })
+        for ((level, optsize, minsize) in [(OptimizationLevel.O0, false, false), (OptimizationLevel.O2, false, false),
+            (OptimizationLevel.O3, false, false), (OptimizationLevel.Os, true, false),
+            (OptimizationLevel.Oz, true, true)]) {
+            let options = GlobalOptions()
+            options.target = Target()
+            options.optimizationLevel = level
+            try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("size", ctx),
+                data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+                let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+                let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+                let user = emitter.TryDeclareFunction(ids[0]).getOrThrow()
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "optsize"), optsize)
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "minsize"), minsize)
+                let external = emitter.TryDeclareFunction(ids[1]).getOrThrow()
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "optsize"))
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "minsize"))
+            }
         }
     }
 

@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::chir.opt.{ArenaEscapeAnalysis, ArenaEscapeSummary}
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::option.{GlobalOptions, MockMode}
+import cjcj::option.{GlobalOptions, MockMode, OptimizationLevel}
 
 public class ArenaCGFunctionSignature {
     let layouts: ArenaCGTypeLayouts
@@ -464,6 +464,7 @@ public class ArenaCGModuleDeclarations {
             SetCFFIStub(row.cffiWrapperKind, row.isCFFIWrapper, fn)
         }
         sig.SetAttributes(fn, declared, options)
+        if (row.defined) { SetSizeAttributes(fn) }
         if (linkage == BasicLinkage.INTERNAL && name == SymbolName(decls.FunctionName(id)) && ty == row.signature) {
             if (let Some(analysis) <- escapes && let Some(facts) <- analysis.FunctionFacts(id)) {
                 sig.SetEscapeAttributes(fn, facts.summary)
@@ -508,6 +509,17 @@ public class ArenaCGModuleDeclarations {
         }
         if (!sig.cFunc || (row.defined && !row.isCFFIWrapper)) { SetCangjieGC(fn) }
         return (fn, sig)
+    }
+
+    // LLVM 23 has no Os/Oz pipeline levels. Each function carries its size goal instead.
+    private func SetSizeAttributes(fn: LLVMValueRef): Unit {
+        match (options.optimizationLevel) {
+            case OptimizationLevel.Os => AddFnAttr(fn, "optsize")
+            case OptimizationLevel.Oz =>
+                AddFnAttr(fn, "optsize")
+                AddFnAttr(fn, "minsize")
+            case _ => ()
+        }
     }
 
     public func TryDeclareGlobal(id: GlobalId, referenceName!: StrId = ARENA_INVALID_ID): Option<LLVMValueRef> {
