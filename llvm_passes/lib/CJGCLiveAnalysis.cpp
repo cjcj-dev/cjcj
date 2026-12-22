@@ -483,6 +483,21 @@ void GCLiveAnalysis::analyzeParsePointLiveness(CallBase *Call,
 #endif
 }
 
+// Track unsupported vectors through the same dataflow (including PHI edges)
+// as scalar roots. Diagnose them only if they actually reach a safepoint.
+// Do not widen isHandledGCPointerType: relocation cannot handle these values.
+static bool containsGCVector(Type *Ty) {
+  if (auto *ST = dyn_cast<StructType>(Ty))
+    return llvm::any_of(ST->elements(), containsGCVector);
+  if (auto *AT = dyn_cast<ArrayType>(Ty))
+    return containsGCVector(AT->getElementType());
+  return Ty->isVectorTy() && isGCPointerType(Ty->getScalarType());
+}
+
+static bool trackForGCLiveness(Type *Ty) {
+  return isHandledGCPointerType(Ty) || containsGCVector(Ty);
+}
+
 // liveness computation via standard dataflow
 // -------------------------------------------------------------------
 // Compute the live-in set for the location rbegin starting from
@@ -504,7 +519,7 @@ void GCLiveAnalysis::computeLiveInValues(BasicBlock::reverse_iterator Begin,
       if (isa<Constant>(V))
         continue;
 
-      if (isHandledGCPointerType(V->getType()) && !FakeGCPtrs.count(V)) {
+      if (trackForGCLiveness(V->getType()) && !FakeGCPtrs.count(V)) {
         // The choice to exclude all things constant here is slightly subtle.
         // There are two independent reasons:
         // - We assume that things which are constant (from LLVM's definition)
@@ -530,7 +545,7 @@ void GCLiveAnalysis::computeLiveOutSeed(BasicBlock *BB,
         break;
 
       Value *V = PN->getIncomingValueForBlock(BB);
-      if (isHandledGCPointerType(V->getType()) && !isa<Constant>(V) &&
+      if (trackForGCLiveness(V->getType()) && !isa<Constant>(V) &&
           !FakeGCPtrs.count(V)) {
         LiveTmp.insert(V);
       }
@@ -541,7 +556,7 @@ void GCLiveAnalysis::computeLiveOutSeed(BasicBlock *BB,
 void GCLiveAnalysis::computeKillSet(BasicBlock *BB,
                                     SetVector<Value *> &KillSet) {
   for (Instruction &I : *BB) {
-    if (isHandledGCPointerType(I.getType())) {
+    if (trackForGCLiveness(I.getType())) {
       KillSet.insert(&I);
     }
   }
@@ -646,11 +661,16 @@ void GCLiveAnalysis::findLiveSetAtInst(Instruction *Inst,
       for (Value *Arg : Call->args()) {
         if (isa<Constant>(Arg))
           continue;
-        if (isHandledGCPointerType(Arg->getType()) && !FakeGCPtrs.count(Arg))
+        if (trackForGCLiveness(Arg->getType()) && !FakeGCPtrs.count(Arg))
           LiveOut.insert(Arg);
       }
     }
   }
+  for (Value *V : LiveOut)
+    if (containsGCVector(V->getType()))
+      report_fatal_error("GC pointer vector live across safepoint in " +
+                         F.getName() + ". Run cj-scalarize-gc-vectors before "
+                                       "cj-rewrite-statepoint");
   Out.insert(LiveOut.begin(), LiveOut.end());
   InstLiveSetCache[BB] = {Inst, Out};
 }

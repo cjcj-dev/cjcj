@@ -29,6 +29,7 @@ set(CJCJ_SOURCES
   lib/CJSupport.cpp
   lib/CJBarrierSplit.cpp
   lib/CJBarrierOpt.cpp
+  lib/CJScalarizeGCPtrVectors.cpp
   lib/CJFillMetadata.cpp
   lib/InsertCJTBAA.cpp
   lib/ManagedABIGateVerifier.cpp

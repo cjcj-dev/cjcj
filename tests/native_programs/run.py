@@ -19,6 +19,7 @@ def main():
     cases = {
         fixtures / "catch_unit_any.cj": [["unit"], ["control"]],
         fixtures / "debug_phi.cj": [[]],
+        fixtures / "slp_gc_relocate.cj": [[]],
         fixtures / "for_in_finally.cj": [[]],
         fixtures / "subassign_r5_min.cj": [[]],
         fixtures / "stack_overflow_alignment.cj": [[]],

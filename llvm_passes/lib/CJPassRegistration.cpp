@@ -17,6 +17,7 @@
 #include "cjcj/Transforms/Scalar/CJGCLiveAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJIRVerifier.h"
 #include "cjcj/Transforms/Scalar/CJRewriteStatepoint.h"
+#include "cjcj/Transforms/Scalar/CJScalarizeGCPtrVectors.h"
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 #include "cjcj/Transforms/Scalar/CJWasmRoots.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
@@ -74,6 +75,7 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "cj-fill-metadata") { MPM.addPass(CJFillMetadata()); return true; }
         if (Name == "cj-runtime-lowering") { MPM.addPass(CJRuntimeLowering()); return true; }
         if (Name == "cj-barrier-split") { MPM.addPass(CJBarrierSplit()); return true; }
+        if (Name == "cj-scalarize-gc-vectors") { MPM.addPass(CJScalarizeGCPtrVectors()); return true; }
         if (Name == "cj-barrier-opt") { MPM.addPass(CJBarrierOpt()); return true; }
         if (Name == "managed-abi-gate-verifier") { MPM.addPass(ManagedABIGateVerifierPass()); return true; }
         if (Name == "place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }

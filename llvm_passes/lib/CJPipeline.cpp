@@ -28,6 +28,7 @@
 #include "cjcj/Transforms/Scalar/ManagedABIGateVerifier.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 #include "cjcj/Transforms/Scalar/CJRewriteStatepoint.h"
+#include "cjcj/Transforms/Scalar/CJScalarizeGCPtrVectors.h"
 #include "cjcj/Transforms/Scalar/CJWasmRoots.h"
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
@@ -171,6 +172,9 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   MPM.addPass(CJAnnotationOutline());
   addFunctionPass(MPM, CJInsertRemoveLocalFinalizer());
   MPM.addPass(PlaceSafepoints(Speed > 2 ? 64 : 16));
+  // SLP may have packed references. Expose individual roots to barriers,
+  // native relocation and Wasm shadow frames after the last vectorizer.
+  MPM.addPass(CJScalarizeGCPtrVectors());
   MPM.addPass(CJBarrierOpt());
   MPM.addPass(CJRewriteStatepoint(Speed));
   if (EnableConfigFlatten || EnableConfigBcf)
