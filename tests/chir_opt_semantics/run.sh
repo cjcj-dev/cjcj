@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: run.sh /absolute/cjc /fresh/output-dir
-# CHIR optimizations must keep the result of tail recursion with an accumulator and of TypeInfo.of<T>() called from a
-# generic function.
+# CHIR optimizations must keep the program's result: tail recursion with an accumulator, TypeInfo.of<T>() called from a
+# generic function, and arrays constructed inside try, whose constant out-of-bounds access is a compile error.
 set -u
 cjc=$1; out=$2; here=$(cd "$(dirname "$0")" && pwd); mkdir "$out" || exit 2
 fail=0
@@ -23,5 +23,9 @@ for opt in -O0 -O2; do
   runs tail_recursion $opt "21 243 8 8 15 15 29 39 511 248 31 18 12"
   runs tail_recursion_flag $opt "105 1001003" --int-overflow wrapping
   runs type_info $opt "true true true String"
+  runs try_array_ok $opt "3 3 3 9"
+  rejects try_array_oob $opt "array index 7 is past the end of array (which contains 1 elements)"
+  rejects try_array_oob_expr $opt "array index 3 is past the end of array (which contains 3 elements)"
+  rejects try_array_oob_let $opt "array index 3 is past the end of array (which contains 3 elements)"
 done
 exit $fail

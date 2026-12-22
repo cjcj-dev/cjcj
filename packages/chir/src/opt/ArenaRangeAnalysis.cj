@@ -515,7 +515,9 @@ public class ArenaRangeAnalysis {
 
     private static func PrivateCell(body: ChirFuncArena, methods: Array<ArenaArrayMethod>,
         value: ValId, row: ValSlot): Bool {
-        if (row.defExpr == ARENA_INVALID_ID || ArenaKind(body, row.defExpr) != ExprKind.ALLOCATE) { return false }
+        if (row.defExpr == ARENA_INVALID_ID) { return false }
+        let kind = ArenaKind(body, row.defExpr)
+        if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { return false }
         let group = body.ReadBlock(body.ReadLink(row.defExpr).parent).group
         for (i in 0..row.userLen) {
             let e = body.User(value, i)
@@ -867,8 +869,7 @@ public class ArenaRangeAnalysis {
                     if (n >= 2) {
                         let i = ArenaIndexOfValue(body.Operand(e, 1))
                         if (cells[i] && arrayLengths[i]) {
-                            let length = if (kind == ExprKind.TRY_APPLY) { numbers[i].Top() }
-                                else if (n == 2) { ArenaInterval(numbers[i].sign, numbers[i].sign) }
+                            let length = if (n == 2) { ArenaInterval(numbers[i].sign, numbers[i].sign) }
                                 else if (n == 4 || n == 5) {
                                     let arg = body.Operand(e, if (n == 4) { 2u32 } else { 4u32 })
                                     if (Number(arg).kind == 4) { Range(arg) } else { numbers[i].Top() }
