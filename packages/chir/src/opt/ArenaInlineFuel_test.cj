@@ -87,4 +87,23 @@ class ArenaInlineFuelTest {
         caller.Verify()
         recursive.Verify()
     }
+
+    // Codegen takes the generic TypeInfo of GET_TYPE_BY_MANGLED_NAME from parameter 0 of the enclosing function.
+    @TestCase
+    func calleeReadingItsOwnTypeInfoParameterIsNeverInlined(): Unit {
+        for (kind in [IntrinsicKind.GET_TYPE_BY_MANGLED_NAME, IntrinsicKind.GET_TYPE_FOR_ANY]) {
+            let f = OptPackageFixture()
+            let callee = f.Fn("typeInfo")
+            callee.body.AppendExpr(callee.entry, ExprKind.INTRINSIC, [], result: callee.Value(f.int),
+                payload: [callee.body.StoreIds([f.int]).Pack(), UInt64(ArenaIntrinsicOrdinal(kind))])
+            callee.Exit(callee.entry)
+            let caller = f.Fn("caller")
+            let call = caller.Apply(caller.entry, callee.id)
+            caller.Exit(caller.entry)
+
+            let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(alwaysInline: [callee.id]))
+            pass.RunOnPackage()
+            @Expect(caller.body.IsDeleted(call), kind != IntrinsicKind.GET_TYPE_BY_MANGLED_NAME)
+        }
+    }
 }

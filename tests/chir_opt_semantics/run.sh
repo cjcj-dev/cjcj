@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: run.sh /absolute/cjc /fresh/output-dir
-# CHIR optimizations must keep the result of tail recursion with an accumulator.
+# CHIR optimizations must keep the result of tail recursion with an accumulator and of TypeInfo.of<T>() called from a
+# generic function.
 set -u
 cjc=$1; out=$2; here=$(cd "$(dirname "$0")" && pwd); mkdir "$out" || exit 2
 fail=0
@@ -21,5 +22,6 @@ rejects() { # name opt detail
 for opt in -O0 -O2; do
   runs tail_recursion $opt "21 243 8 8 15 15 29 39 511 248 31 18 12"
   runs tail_recursion_flag $opt "105 1001003" --int-overflow wrapping
+  runs type_info $opt "true true true String"
 done
 exit $fail
