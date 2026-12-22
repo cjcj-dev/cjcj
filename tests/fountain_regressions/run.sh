@@ -17,7 +17,8 @@ qualified() {
     # CJPM stores organization-qualified macro libraries beside their CJOs.
     mkdir example@demo
     "$cjc" --dy-std --compile-macro "$here/qualified/qualified.cj" --output-dir "$PWD/example@demo"
-    "$cjc" --dy-std "$here/qualified/client.cj" --import-path "$PWD" --output-type=obj -o client.o
+    "$cjc" --dy-std "$here/qualified/client.cj" --import-path "$PWD" \
+        --output-type=obj --compile-target=dylib -o client.o
     test -s client.o
 }
 
@@ -48,8 +49,14 @@ constructor() {
     done
 }
 
+receiver() {
+    # Observe which constructor was selected for untyped, explicit and typed calls.
+    "$cjc" --experimental --enable-local-mode -O2 "$here/local/receiver.cj" -o receiver
+    ./receiver
+}
+
 failed=0
-for name in annotation logbase symlink constructor qualified; do
+for name in annotation logbase symlink constructor receiver qualified; do
     mkdir "$out/$name"
     set +e
     (set -ex; cd "$out/$name"; "$name") >"$out/$name.log" 2>&1
