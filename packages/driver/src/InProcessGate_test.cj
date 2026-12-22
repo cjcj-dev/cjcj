@@ -577,7 +577,7 @@ class InProcessGateTest {
         @Expect(arm.triple, opts.target.GetEffectiveTripleString())
         @Expect(arm.framePointer, "all")
         @Expect(arm.clArgs.contains("--cj-stack-grow=false"))
-        @Expect(arm.clArgs.contains("--cj-safepoint-outline=false"))
+        @Expect(!arm.clArgs.contains("--cj-safepoint-outline=false"))
         opts.target.arch = ArchType.AARCH64
         opts.target.os = OSType.IOS
         let iosCfg = BuildInProcessBackendConfig(opts)

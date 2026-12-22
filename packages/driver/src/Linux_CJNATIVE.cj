@@ -110,7 +110,7 @@ public open class Linux_CJNATIVE <: Gnu {
             tool.AppendArg("crtn.o")
         }
         if (HasClosedWPDInputs(tool, objFiles)) {
-            tool.AppendArg("-plugin-opt=whole-program-visibility")
+            tool.AppendArg("--lto-whole-program-visibility")
         }
         backendCmds.add(MakeSingleToolBatch(tool))
     }
@@ -137,7 +137,10 @@ public open class Linux_CJNATIVE <: Gnu {
         // several packages to DSOs. The native runtime supplies no std types.
         let args = HashSet<String>(tool.GetArgs())
         for (arg in args) {
-            if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so") { return false }
+            // ld.lld loads the pass plugin into its own process.
+            if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so" && !arg.startsWith("--load-pass-plugin=")) {
+                return false
+            }
         }
         for (deps in [opts.directBuiltinDependencies, opts.indirectBuiltinDependencies]) {
             for (pkg in deps) {

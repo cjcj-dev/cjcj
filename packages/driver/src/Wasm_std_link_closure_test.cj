@@ -143,6 +143,7 @@ class WasmProductDriverTest {
             for (name in ["opt", "llc", "llvm-ar", "llvm-objcopy", "wasm-ld"]) {
                 @Assert(execute("ln", ["-s", "/bin/true", bin + name]), 0)
             }
+            @Assert(FileUtil.WriteToFile(root + "/third_party/llvm/lib/libcjcj-llvm-passes-plugin.so", ""))
             let js = target == "wasm32-js"
             let sysLib = root + "/third_party/wasi-sysroot/lib/wasm32-wasi" +
                 if (features) { "-threads" } else { "" }
