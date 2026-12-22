@@ -3776,7 +3776,8 @@ internal func CollectValidFuncTys(typeManager: TypeManager, diag: Option<BasicDi
                         if (let Some(classTy) <- classDecl2.GetTy()) {
                             let realThisTy = typeManager.GetInstantiatedTy(classTy, mapping)
                             if (let Some(instFuncTy2) <- (instTy as FuncTy)) {
-                                instTy = typeManager.GetFunctionTy(instFuncTy2.paramTys.toArray(), realThisTy)
+                                instTy = typeManager.GetFunctionTy(instFuncTy2.paramTys.toArray(), realThisTy,
+                                    cfg: instFuncTy2.CopyConfig())
                             }
                         }
                     }

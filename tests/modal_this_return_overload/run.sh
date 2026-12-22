@@ -8,9 +8,10 @@ cjc=$1; out=$2; here=$(cd "$(dirname "$0")" && pwd); mkdir "$out" || exit 2
 fail=0
 for opt in -O0 -O2; do
   rc=0; "$cjc" $opt --experimental --enable-local-mode "$here/local_overload.cj" -o "$out/pos$opt" > "$out/pos$opt.log" 2>&1 || rc=$?
-  got=$( [ $rc = 0 ] && "$out/pos$opt" 2>&1 )
-  if [ $rc = 0 ] && [ "$got" = "ililhp" ]; then r=PASS; else r=FAIL; fail=1; fi
-  echo "local_overload $opt rc=$rc stdout=[$got] want=[ililhp] $r"
+  got=
+  if [ "$rc" = 0 ]; then got=$("$out/pos$opt" 2>&1) || rc=$?; fi
+  if [ $rc = 0 ] && [ "$got" = "ililhpli" ]; then r=PASS; else r=FAIL; fail=1; fi
+  echo "local_overload $opt rc=$rc stdout=[$got] want=[ililhpli] $r"
 done
 rc=0; "$cjc" --experimental --enable-local-mode "$here/neg_plain_only.cj" -o "$out/neg" > "$out/neg.log" 2>&1 || rc=$?
 if [ $rc = 1 ] && grep -q "1 error generated" "$out/neg.log" && [ ! -e "$out/neg" ]; then r=PASS; else r=FAIL; fail=1; fi
