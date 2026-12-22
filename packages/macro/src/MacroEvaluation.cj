@@ -8,7 +8,6 @@ import cjcj::lex.{Lexer as RealLexer, StringPartKind}
 import cjcj::option.OSType
 import cjcj::parse.IsArkTSInteropAnnotationEnabled
 import cjcj::parse.IsBuiltinAnnotation as ParseIsBuiltinAnnotation
-import cjcj::parse.Parser as EvalParser
 import cjcj::parse.ScopeKind as EvalParsedScopeKind
 import cjcj::ast.{IsPureAnnotation, VisitAction, Walker}
 import cjcj::mangle.{GetOptPkgName, MANGLE_CANGJIE_PREFIX, MANGLE_FUNC_PARAM_TYPE_PREFIX,
@@ -440,8 +439,7 @@ private func CheckMacroCallArgs(macCall: MacroCall, diag: DiagnosticEngine, opts
     let parsePos = macCall.GetBeginPos() + macCall.GetIdentifier().size
     let refreshedTokens = refreshTokensPosForMacroArgCheck(invocation.args, parsePos, diag.GetSourceManager())
     let parserDiag = EvalParsedDiagnosticEngine()
-    let parser = EvalParser(refreshedTokens.toArray(), parserDiag, diag.GetSourceManager(), parseDeclFile: opts.compileCjd)
-    parser.SetWasmJsInteropEnabled(opts.target.os == OSType.JS)
+    let parser = CreateMacroParser(refreshedTokens.toArray(), parserDiag, diag.GetSourceManager(), opts)
     parser.SetPrimaryDecl(getPrimaryName(invocation))
     if (let Some(macroFile) <- macCall.RequireNode().curFile) {
         parser.SetCurFile(macroFile)
@@ -1099,15 +1097,13 @@ public class MacroEvaluation {
         if (reEval) {
             refreshNewTokensPosition(originPos, tokensToParse)
         }
-        let parser = EvalParser(tokensToParse.toArray(), diag, ci.GetDiag().GetSourceManager(),
-            parseDeclFile: ci.GetGlobalOptions().compileCjd)
+        let parser = CreateMacroParser(tokensToParse.toArray(), diag, ci.GetDiag().GetSourceManager(),
+            ci.GetGlobalOptions())
         parser.SetPrimaryDecl(primaryName)
         if (let Some(macroFile) <- macCall.RequireNode().curFile) {
             parser.SetCurFile(macroFile)
         }
         parser.SetForeignBlockModifiers(macCall.GetModifiers())
-        parser.SetCompileOptions(ci.GetGlobalOptions())
-        parser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
         let decl = parser.ParseDecl(toEvaluationParsedScopeKind(scopeKind))
         if (!decl.IsMacroCallNode()) {
             curIndex.value++
