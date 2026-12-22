@@ -785,13 +785,17 @@ jobs:
     - name: Fetch the Darwin node shipped with the SDK tools
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs "$PLATFORM-node" --out "$RUNNER_TEMP/darwin-node"
+    - name: Install Linux cjpm host SDK for the Darwin cross-build
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Cross-build stdx and SDK tools on Linux
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
         # Set here because a cached OpenSSL skips the setup step that exports it.
         export CJCJ_NATIVE_OPENSSL_LIB="$PWD/.darwin-openssl/lib"
-        # cjfmt links the frontend of the new Darwin SDK, never the one of the Linux compiler.
-        node build/build-extras.mjs --only stdx,tools --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../host-sdk --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"
+        # cjfmt runs the cjpm of --cjpm-sdk on this runner, so it must be a Linux SDK. The frontend it
+        # links comes from --sdk, the new Darwin SDK.
+        node build/build-extras.mjs --only stdx,tools --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"
     - name: Pack host SDK extras overlay cache (stdx, tools only)
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-overlay --platform "$PLATFORM" --archive host-sdk-extras-overlay.tar --dir ../host-sdk

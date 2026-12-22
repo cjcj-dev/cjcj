@@ -153,10 +153,6 @@ jobs:
       run: |-
         node build/setup.mjs windows-cross-toolchain --out ../win-mingw
         node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
-    - &darwin_cross_tools
-      name: Install Linux cjpm host SDK for the Darwin cross-build
-      if: startsWith(inputs.platform, 'darwin-')
-      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - &windows_tools
       uses: ./.github/actions/native-windows-tools
       if: runner.os == 'Windows'
@@ -289,7 +285,10 @@ jobs:
     - *sdk_artifact
     - *unpack_sdk
     - *cross_tools
-    - *darwin_cross_tools
+    - name: Install Linux cjpm host SDK for the Darwin cross-build
+      # Only stage 3 runs the Linux cjpm; the stdlib shards do not need this SDK.
+      if: startsWith(inputs.platform, 'darwin-')
+      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - *windows_tools
     - name: Install build dependencies
       run: |-
