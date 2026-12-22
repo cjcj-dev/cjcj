@@ -70,9 +70,12 @@ def check_optimized_view(ir):
     assert re.search(r"load i64, ptr addrspace\(1\)", body), "view fields are not scalar loads"
     # LLVM 23 canonicalizes the typed element address to a byte offset.
     assert re.search(
-        r"getelementptr (?:inbounds )?(?:nuw )?(?:%ArrayLayout\.Int64|i8), ptr addrspace\(1\)", body
-    ), \
-        "element access does not index the backing array"
+        r"getelementptr (?:(?:inbounds|nusw|nuw) )*(?:%ArrayLayout\.Int64, ptr addrspace\(1\)|i8, ptr addrspace\(1\) [^,\n]+, i64 %)",
+        body,
+    ), "element access does not index the backing array"
+    assert re.search(r"store (?:i64|<[0-9]+ x i64>) [^,\n]+, ptr addrspace\(1\)", body), (
+        "missing inlined array element store"
+    )
     assert "@llvm.memcpy" not in body, "array view is still copied as an aggregate"
     label = r'(?:"[^"\n]*"|[\w.$-]+)'
     blocks = dict(re.findall(rf"^({label}):[^\n]*\n(.*?)(?=^{label}:|\Z)", body, re.M | re.S))
