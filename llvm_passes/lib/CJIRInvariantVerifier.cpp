@@ -95,8 +95,9 @@ bool overlapsReference(Type *Ty, int64_t Begin, int64_t End,
     End = std::min(End, Size);
     if (!Stride || Begin >= End)
       return false;
-    Begin %= Stride;
-    End = std::min(End - (Begin / Stride) * Stride, 2 * Stride);
+    int64_t Base = (Begin / Stride) * Stride;
+    Begin -= Base;
+    End = std::min(End - Base, 2 * Stride);
     return overlapsReference(ElemTy, Begin, End, DL) ||
            overlapsReference(ElemTy, Begin - Stride, End - Stride, DL);
   }
@@ -168,14 +169,17 @@ class InvariantVerifier {
 
   // State for the current function.
   Function *F = nullptr;
-  DenseMap<const Value *, SmallVector<int64_t, 4>> ReferenceSlots;
-  DenseMap<const Instruction *, unsigned> Order;
-  DenseMap<const BasicBlock *, SmallVector<const Instruction *, 4>> Safepoints;
+  DenseMap<const Value *, SmallVector<int64_t, 4>> ReferenceSlots{};
+  DenseMap<const Instruction *, unsigned> Order{};
+  DenseMap<const BasicBlock *, SmallVector<const Instruction *, 4>>
+      Safepoints{};
 
 public:
   InvariantVerifier(const Module &M, CJIRVerifyStage Stage, bool HasStatepoints)
       : DL(M.getDataLayout()), Stage(Stage), HasStatepoints(HasStatepoints),
         MST(&M) {}
+  InvariantVerifier(const InvariantVerifier &) = delete;
+  InvariantVerifier &operator=(const InvariantVerifier &) = delete;
 
   unsigned getNumViolations() const { return NumViolations; }
 
@@ -196,7 +200,7 @@ public:
         checkCall(*CB, TLI);
       }
     }
-    if (HasStatepoints)
+    if (HasStatepoints && Stage != CJIRVerifyStage::PreStatepoint)
       checkRelocation();
   }
 
@@ -212,12 +216,16 @@ private:
   }
 
   void collect(const TargetLibraryInfo &TLI) {
+    // Before rewriting, plain calls are safepoints even if a stray statepoint
+    // is already present.
+    const bool CallsAreSafepoints =
+        Stage == CJIRVerifyStage::PreStatepoint || !HasStatepoints;
     unsigned Position = 0;
     for (Instruction &I : instructions(*F)) {
       Order[&I] = ++Position;
       auto *CB = dyn_cast<CallBase>(&I);
       if (CB && (isa<GCStatepointInst>(CB) ||
-                 (!HasStatepoints && !callsGCLeafFunction(CB, TLI))))
+                 (CallsAreSafepoints && !callsGCLeafFunction(CB, TLI))))
         Safepoints[I.getParent()].push_back(&I);
 
       if (isManagedAS1RefAccess(I)) {
@@ -364,7 +372,10 @@ private:
         auto *UI = cast<Instruction>(U);
         if (UI->getParent() != Root->getParent() || crossesSafepoint(Root, UI))
           return false;
-        if (isa<ICmpInst>(UI) || isa<IntToPtrInst>(UI))
+        // checkIntegerCasts covers a cast back to a managed reference. Any
+        // other pointer is one more copy that the collector does not see.
+        if (isa<ICmpInst>(UI) ||
+            (isa<IntToPtrInst>(UI) && isGCPtrOrVector(UI->getType())))
           continue;
         if (!isa<BinaryOperator>(UI) && !isa<CastInst>(UI) &&
             !isa<FreezeInst>(UI))
@@ -426,15 +437,12 @@ private:
   }
 
   void checkCall(const CallBase &CB, const TargetLibraryInfo &TLI) {
-    if (!HasStatepoints) {
-      // cj-rewrite-statepoint has no way to wrap a callbr and skips it.
-      if (isa<CallBrInst>(CB) && !callsGCLeafFunction(&CB, TLI))
-        report(InvariantD, "callbr cannot be rewritten into a statepoint", CB);
-      return;
-    }
-    if (Stage == CJIRVerifyStage::PreStatepoint) {
+    if (Stage == CJIRVerifyStage::PreStatepoint || !HasStatepoints) {
       if (isa<GCStatepointInst, GCRelocateInst, GCResultInst>(CB))
         report(InvariantD, "statepoint exists before statepoint rewriting", CB);
+      // cj-rewrite-statepoint has no way to wrap a callbr and skips it.
+      else if (isa<CallBrInst>(CB) && !callsGCLeafFunction(&CB, TLI))
+        report(InvariantD, "callbr cannot be rewritten into a statepoint", CB);
       return;
     }
 
@@ -460,7 +468,8 @@ private:
       report(InvariantD, "safepoint call is not wrapped in a statepoint", CB);
   }
 
-  /// Constants and stack addresses are not moved by the collector.
+  /// Constants and stack addresses are not moved by the collector. Any other
+  /// origin may be, including integers and pointers outside addrspace(1).
   static bool mayBeRelocated(const Value *V) {
     SmallPtrSet<const Value *, 8> Seen;
     SmallVector<const Value *, 8> Worklist{V};
@@ -468,14 +477,15 @@ private:
       V = Worklist.pop_back_val();
       if (!Seen.insert(V).second)
         continue;
-      if (isa<Constant, AllocaInst>(V) || !isGCPtrOrVector(V->getType()))
+      if (isa<Constant, AllocaInst>(V))
         continue;
       if (auto *Phi = dyn_cast<PHINode>(V)) {
         append_range(Worklist, Phi->incoming_values());
       } else if (auto *Sel = dyn_cast<SelectInst>(V)) {
         Worklist.push_back(Sel->getTrueValue());
         Worklist.push_back(Sel->getFalseValue());
-      } else if (isa<GetElementPtrInst, CastInst, FreezeInst>(V)) {
+      } else if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst,
+                     FreezeInst>(V)) {
         Worklist.push_back(cast<Instruction>(V)->getOperand(0));
       } else if (auto *Relocate = dyn_cast<GCRelocateInst>(V)) {
         Worklist.push_back(Relocate->getDerivedPtr());
