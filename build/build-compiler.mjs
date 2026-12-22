@@ -25,7 +25,20 @@ import {
   shimCxx,
   windowsToolchain,
 } from './lib/environment.mjs';
-import { checkDarwinX64, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
+import {
+  checkDarwinSignature,
+  darwinCrossConfig,
+  darwinCrossEnvironment,
+  darwinShimEnvironment,
+} from './lib/darwin-cross.mjs';
+import {
+  checkDarwinArch,
+  crossHostOnLinux,
+  darwinOnLinux,
+  darwinX64OnArm,
+  sdkPlatform,
+  winX64OnLinux,
+} from './lib/platforms.mjs';
 import { windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
@@ -58,7 +71,7 @@ import {
   validatePgoProfile,
 } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
-import { selfHostLlvmShim } from './package/layout.mjs';
+import { CANGJIE_PASSES_ARCHIVE, selfHostLlvmShim } from './package/layout.mjs';
 import {
   checkStaticlibMembers,
   packStaticlibs,
@@ -688,7 +701,7 @@ async function assemble(options) {
       path.resolve(options.out) + '.stage2-',
       (sdk) => assembleStage(options, sdk, pgo, split),
     );
-  if (options.stage === 'stage3' && (darwinX64OnArm(platform) || winX64OnLinux(platform)))
+  if (options.stage === 'stage3' && (darwinX64OnArm(platform) || crossHostOnLinux(platform)))
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
       path.resolve(options.out) + '.stage2-',
@@ -699,12 +712,12 @@ async function assemble(options) {
 
 /**
  * The machine that runs the compilers of a stage, which is not the --platform target when
- * Apple Silicon builds darwin-x64, or Linux builds windows-x64 or the Darwin staticlibs.
+ * Apple Silicon builds darwin-x64, or Linux builds windows-x64 or Darwin (fully or the staticlibs).
  */
-export function stageHostPlatformKey(platformName, { darwinSdk, winCrossSdk, staticlibsSdk, arch = process.arch } = {}) {
+export function stageHostPlatformKey(platformName, { darwinSdk, winCrossSdk, staticlibsSdk, linuxDarwinSdk, arch = process.arch } = {}) {
   if (darwinSdk) return 'darwin-arm64';
   if (winCrossSdk) return 'linux-x64';
-  if (staticlibsSdk) return arch === 'arm64' ? 'linux-aarch64' : 'linux-x64';
+  if (staticlibsSdk || linuxDarwinSdk) return arch === 'arm64' ? 'linux-aarch64' : 'linux-x64';
   return platformName;
 }
 
@@ -716,9 +729,10 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   if (!['stage1', 'stage2', 'stage3', 'installed'].includes(options.stage))
     throw Error('invalid compiler stage ' + options.stage);
   if (incremental && stage1) throw Error('--incremental is not supported for stage1');
-  const darwinSdk = crossSdk && darwinX64OnArm(platform) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
   const staticlibsSdk = crossSdk && split?.phase === 'staticlibs' ? crossSdk : null;
+  const linuxDarwinSdk = crossSdk && !staticlibsSdk && darwinOnLinux(platform) ? crossSdk : null;
+  const darwinSdk = linuxDarwinSdk || (crossSdk && darwinX64OnArm(platform) ? crossSdk : null);
   let crossTarget = null;
   if (darwinSdk || winCrossSdk) crossTarget = HOST_TRIPLES[platformName];
   else if (staticlibsSdk) crossTarget = split.triple;
@@ -732,7 +746,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   const rebuild = options.stage === 'installed';
   const std = !stage1 && !rebuild ? path.resolve(options.std) : null;
   const sdk = crossSdk || (std ? out : parent);
-  const hostPlatformKey = stageHostPlatformKey(platformName, { darwinSdk, winCrossSdk, staticlibsSdk });
+  const hostPlatformKey = stageHostPlatformKey(platformName, {
+    darwinSdk: linuxDarwinSdk ? null : darwinSdk, winCrossSdk, staticlibsSdk, linuxDarwinSdk,
+  });
   const hostExe = crossSdk ? '' : platform.exe;
   // RAM, swap and CPUs belong to the build host, never to the cross target.
   const budget = compilerStageBudget(options.stage, sdkPlatform(hostPlatformKey), options.jobs);
@@ -747,6 +763,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   if (pgo?.generateDir) await fs.mkdir(pgo.generateDir, { recursive: true });
   const win = platform.os === 'win32';
   const mingw = windowsToolchain();
+  const darwinCross = linuxDarwinSdk ? darwinCrossConfig(platform, out + '.work') : null;
   if (darwinSdk) {
     overlayDarwinStdTuple(std, sdk, platform.tuple);
     copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
@@ -788,12 +805,14 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   }
   const commit = runCapture('git', ['-C', source, 'rev-parse', 'HEAD']).trim();
   const shim = selfHostLlvmShim(native);
+  const stageEnv = cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey);
   const env = {
-    ...cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey),
+    ...(darwinCross ? darwinCrossEnvironment(darwinCross, stageEnv) : stageEnv),
     CJCJ_COMMIT: commit,
     ...(!stage1 ? versionDefineEnvironment(options.version) : {}),
     cjHeapSize: budget.cjHeapSize,
-    ...(darwinSdk ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
+    ...(darwinCross ? darwinCrossShimEnvironment(darwinCross, native) : {}),
+    ...(darwinSdk && !darwinCross ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
     CJCJ_LLVM_LIBRARY_DIR: path.join(native, 'third_party/llvm/lib'),
     LLVM_VERSION: platform.llvmVersion,
@@ -1124,9 +1143,13 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     ].map((name) => 'runtime_shim/' + name + '.o');
     for (const object of shimObjects)
       copyTree(path.join(source, object), path.join(out, 'share/cjcj', object));
-    if (darwinSdk)
+    if (darwinSdk) {
+      const arch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
       for (const rel of ['bin/cjc', ...shimObjects.map((obj) => 'share/cjcj/' + obj)])
-        checkDarwinX64(out + '/' + rel, { thin: true });
+        checkDarwinArch(out + '/' + rel, arch, { thin: true, lipo: darwinCross?.lipo });
+      // ld64.lld signs arm64 images itself and nothing edits cjc after the link.
+      if (darwinCross) checkDarwinSignature(out + '/bin/cjc', darwinCross);
+    }
     const schema = 'schema/StdxChirFormat.fbs';
     const header = out + '/include/cangjie/CHIR/IR/AttributeInfo.h';
     copyTree(source + '/' + schema, out + '/' + schema);
@@ -1142,6 +1165,13 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       { env },
     );
   }
+}
+
+// Without an explicit archive build_shim.mjs would link the Linux SDK's ELF passes.
+function darwinCrossShimEnvironment(config, native) {
+  const passes = path.join(native, CANGJIE_PASSES_ARCHIVE);
+  sync.accessSync(passes);
+  return { ...darwinShimEnvironment(config), CJCJ_LLVM_PASSES_LIB: passes };
 }
 
 // The Windows-cross stage targets MinGW from Linux; the native Windows stage uses MinGW's clang.

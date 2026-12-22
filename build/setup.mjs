@@ -23,10 +23,16 @@ import {
 } from './common.mjs';
 import { HOST_TRIPLES } from './compiler/link-options.mjs';
 import { jobs } from './lib/budget.mjs';
-import { darwinLlvmVersion, darwinTools } from './lib/darwin-cross.mjs';
+import {
+  checkDarwinSignature,
+  darwinClangArgs,
+  darwinCrossConfig,
+  darwinLlvmVersion,
+  darwinTools,
+} from './lib/darwin-cross.mjs';
 import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { checkDarwinArch, checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 
 const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 
@@ -286,15 +292,26 @@ async function installDarwinSigner() {
   appendGithubPath(dir);
 }
 
-async function deps(platform, mode) {
+/** Linux jobs that produce Mach-O: Darwin hosts, and the iOS targets named by `deps --target`. */
+export const needsDarwinCrossTools = (platform, targets = '') =>
+  darwinOnLinux(platform) ||
+  (platform.os === 'linux' && String(targets).split(',').some((target) => target.startsWith('ios-')));
+
+/** Prepare replaces the native package list; other modes also run Linux compilers and tools. */
+export function darwinCrossDepsForMode(mode, isUbuntu22, darwinPackages) {
+  if (mode === 'prepare') return darwinPackages;
+  return [...new Set([...linuxDepsForMode(mode, isUbuntu22), ...darwinPackages])];
+}
+
+async function deps(platform, mode, targets) {
   if (!['full', 'prepare', 'cross', 'ci'].includes(mode))
     throw Error('expected prepare, full, cross, or ci');
-  const cross = mode === 'prepare' && darwinOnLinux(platform);
+  const cross = needsDarwinCrossTools(platform, targets);
   if (platform.os === 'linux' || cross) {
     const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
     run('sudo', ['apt-get', 'update', '-qq', ...LINUX_APT_RETRIES]);
     const darwin = cross ? darwinCrossPackages() : null;
-    const packages = darwin?.packages ?? linuxDepsForMode(mode, old);
+    const packages = darwin ? darwinCrossDepsForMode(mode, old, darwin.packages) : linuxDepsForMode(mode, old);
     const installer = commandExists('apt-fast') ? 'apt-fast' : 'apt-get';
     if (installer === 'apt-get') prefetchAptPackagesWithAria2(packages);
     run('sudo', [
@@ -368,6 +385,51 @@ async function mingw(out) {
   run('make', ['-j' + jobs], opts);
   run('make', ['install'], opts);
   appendGithubEnv('MINGW_PATH', out);
+}
+// stdx records the install names of these dylibs, so they must be where users have them:
+// Homebrew's keg, which a native Darwin build links too. DESTDIR keeps the prefix off this host.
+export function darwinOpensslPlan(platform, config, stage) {
+  const brew = platform.arch === 'arm64' ? '/opt/homebrew' : '/usr/local';
+  const prefix = brew + '/opt/openssl@3';
+  return {
+    installed: stage + prefix,
+    configure: [
+      platform.arch === 'arm64' ? 'darwin64-arm64-cc' : 'darwin64-x86_64-cc',
+      'shared',
+      'no-tests',
+      '--prefix=' + prefix,
+      '--openssldir=' + brew + '/etc/openssl@3',
+      '--libdir=lib',
+      'CC=' + [config.cc, ...darwinClangArgs(config)].join(' '),
+      'AR=' + config.ar,
+      'RANLIB=' + config.ranlib,
+      'LDFLAGS=-fuse-ld=lld',
+    ],
+    // Only libraries and headers: the openssl program and the docs are not used.
+    make: [['-j' + jobs, 'build_libs'], ['install_dev', 'DESTDIR=' + stage]],
+  };
+}
+
+async function darwinOpenssl(platform, out) {
+  if (!darwinOnLinux(platform)) throw Error('darwin-openssl needs a Linux host and a Darwin --platform');
+  const config = darwinCrossConfig(platform, out + '.work');
+  const src = out + '.src';
+  const stage = out + '.stage';
+  await unpack({ url: toolchains.linuxCrossMingw.opensslUrl }, src, true);
+  rmrf(stage);
+  const { configure, installed, make } = darwinOpensslPlan(platform, config, stage);
+  const env = pathEnvironment();
+  for (const key of ['CC', 'CXX', 'AR', 'RANLIB', 'CFLAGS', 'LDFLAGS', 'CROSS_COMPILE']) delete env[key];
+  const opts = { cwd: src, env };
+  run('./Configure', configure, opts);
+  for (const args of make) run('make', args, opts);
+  for (const dir of ['include', 'lib']) copyTree(path.join(installed, dir), path.join(out, dir));
+  for (const name of ['libcrypto.3.dylib', 'libssl.3.dylib']) {
+    const file = path.join(out, 'lib', name);
+    checkDarwinArch(file, config.appleArch, { thin: true, lipo: config.lipo });
+    checkDarwinSignature(file, config);
+  }
+  appendGithubEnv('CJCJ_NATIVE_OPENSSL_LIB', path.join(out, 'lib'));
 }
 async function staticLibs(out) {
   const pin = toolchains.staticLibs;
@@ -469,6 +531,8 @@ export function treeHash(root, rels) {
 
 const appleSdks = { macosx: 'MacOSX.sdk', iphoneos: 'iPhoneOS.sdk', iphonesimulator: 'iPhoneSimulator.sdk' };
 
+const iosCompilerRt = ['libclang_rt.ios.a', 'libclang_rt.iossim.a'];
+
 function packAppleSdks(dir) {
   ensureDir(dir);
   const stage = fs.mkdtempSync(path.join(dir, 'stage-'));
@@ -486,10 +550,14 @@ function packAppleSdks(dir) {
       run('rsync', ['-a', '--include=SDKSettings.*', ...excludes.map((p) => '--exclude=' + p),
         root + '/', path.join(stage, name) + '/']);
     }
+    // No Linux package has Xcode's iOS builtins, which every iOS std dylib links.
+    const builtins = path.join(runCapture('xcrun', ['clang', '-print-resource-dir']).trim(), 'lib/darwin');
+    for (const name of iosCompilerRt)
+      copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
     fs.writeFileSync(path.join(stage, 'sdk-versions.json'), JSON.stringify(versions, null, 2) + '\n');
     const archive = path.join(stage, 'apple-sdks.tar');
     run('tar', ['--no-xattrs', '--no-mac-metadata', '-cf', archive, '-C', stage,
-      'sdk-versions.json', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+      'sdk-versions.json', 'compiler-rt', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     run('zstd', ['-T0', '-9', archive]);
     fs.renameSync(archive + '.zst', path.join(dir, 'apple-sdks.tar.zst'));
     fs.copyFileSync(path.join(stage, 'sdk-versions.json'), path.join(dir, 'sdk-versions.json'));
@@ -499,7 +567,7 @@ function packAppleSdks(dir) {
 }
 
 function unpackAppleSdks(dir) {
-  for (const name of [...Object.values(appleSdks), 'sdk-versions.json']) rmrf(path.join(dir, name));
+  for (const name of [...Object.values(appleSdks), 'compiler-rt', 'sdk-versions.json']) rmrf(path.join(dir, name));
   extractArchive(path.join(dir, 'apple-sdks.tar.zst'), dir);
   const versions = JSON.parse(fs.readFileSync(path.join(dir, 'sdk-versions.json'), 'utf8'));
   for (const [sdk, name] of Object.entries(appleSdks)) {
@@ -508,6 +576,20 @@ function unpackAppleSdks(dir) {
   }
   appendGithubEnv('MACOS_SDK_ROOT', path.join(dir, appleSdks.macosx));
   appendGithubEnv('MACOS_SDK_VERSION', versions.macosx);
+  appendGithubEnv('IPHONEOS_SDK_ROOT', path.join(dir, appleSdks.iphoneos));
+  appendGithubEnv('IPHONESIMULATOR_SDK_ROOT', path.join(dir, appleSdks.iphonesimulator));
+}
+
+// From https://nodejs.org/dist/v24.22.1/SHASUMS256.txt; toolchains.nodeDarwinArm64Sha256 overrides it.
+const nodeDarwinArm64 = { '24.22.1': '89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7' };
+
+export const darwinNodeSha256 = (arch, pins = toolchains) =>
+  arch === 'arm64' ? pins.nodeDarwinArm64Sha256 || nodeDarwinArm64[pins.node] : pins.nodeDarwinX64Sha256;
+
+// Ubuntu installs only versioned names such as llvm-lipo-19.
+function hostLipo() {
+  if (process.platform !== 'linux') return undefined;
+  return darwinTools(darwinLlvmVersion((v) => fs.existsSync(darwinTools(v).lipo))).lipo;
 }
 
 async function setup(options) {
@@ -561,7 +643,7 @@ async function setup(options) {
     return;
   }
   if (sub === 'rosetta') return ensureRosetta(platform);
-  if (sub === 'deps') return deps(platform, options.mode || 'full');
+  if (sub === 'deps') return deps(platform, options.mode || 'full', options.target);
   if (sub === 'cjbind-ref') return console.log(cjbindCacheRef(platform.key));
   if (sub === 'verify-native-base') {
     const { verifyNativeBaseRefs } = await import('./ci/artifacts.mjs');
@@ -646,16 +728,18 @@ async function setup(options) {
     appendGithubPath(path.join(out, 'bin'));
   } else if (sub === 'cross-sdk') await crossSdk(options.kind, out);
   else if (sub === 'static-libs') await staticLibs(out);
-  else if (sub === 'darwin-x64-node') {
-    const stem = 'node-v' + toolchains.node + '-darwin-x64';
+  else if (sub === 'darwin-openssl') await darwinOpenssl(platform, out);
+  else if (sub === 'darwin-x64-node' || sub === 'darwin-arm64-node') {
+    const arch = sub.split('-')[1];
+    const stem = 'node-v' + toolchains.node + '-darwin-' + arch;
     const archive = stem + '.tar.gz';
     const url = 'https://nodejs.org/dist/v' + toolchains.node + '/';
-    const sha256 = toolchains.nodeDarwinX64Sha256;
+    const sha256 = darwinNodeSha256(arch);
     if (!/^[a-f0-9]{64}$/.test(sha256 || '')) throw Error('missing checksum for ' + archive);
     const file = path.join(out + '.downloads', archive);
     await downloadFile(url + archive, file, { sha256 });
     extractArchive(file, out, ['--strip-components=2', stem + '/bin/node']);
-    checkDarwinX64(path.join(out, 'node'), { thin: true });
+    checkDarwinArch(path.join(out, 'node'), arch === 'arm64' ? 'arm64' : 'x86_64', { thin: true, lipo: hostLipo() });
   } else if (sub === 'cjbind') {
     const file = path.join(out, 'cjbind' + platform.exe);
     if (platform.key === 'darwin-x64') {

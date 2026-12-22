@@ -16,7 +16,8 @@ import {
 } from './common.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
-import { RELEASE_TARGETS, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { darwinPackagingExec } from './lib/darwin-cross.mjs';
+import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import { ensureRosetta } from './setup.mjs';
 import {
@@ -120,6 +121,8 @@ async function pack() {
   if (options.target && !target) throw Error('unknown release target ' + options.target);
   const platform = sdkPlatform(target?.host || options.platform);
   if (ci && platform.os !== 'linux') throw Error('--profile ci requires a Linux host');
+  if (darwinOnLinux(platform) && options['verify-relocated'])
+    throw Error('--verify-relocated runs the SDK, so a Darwin SDK needs a macOS host');
   const source = path.resolve(options.sdk);
   ensureDir(out);
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
@@ -131,7 +134,7 @@ async function pack() {
     // handoffs are installed only into the CI SDK, which ci.yml rebuilds the compiler on.
     stagePackagedSdk(source, sdk, platform, { ci });
     installCjdb(sdk, platform);
-    stripPackagedBinaries(sdk, platform);
+    stripPackagedBinaries(sdk, platform, darwinOnLinux(platform) ? { exec: darwinPackagingExec() } : {});
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
     const targets =
       target?.cross ??
