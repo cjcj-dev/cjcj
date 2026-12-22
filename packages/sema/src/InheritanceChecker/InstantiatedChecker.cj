@@ -142,12 +142,12 @@ private func GetVisibleExtendsForInstantiation(
     return out
 }
 
-private func MarkUpperBoundIgnored(node: Node, generic: Generic): Unit {
+private func CollectIgnoredUpperBounds(generic: Generic, ignored: HashSet<Int64>): Unit {
     for (constraint in generic.genericConstraints) {
         for (upperBound in constraint.upperBounds) {
             if (let Some(upperTy) <- upperBound.GetTy()) {
                 if (upperTy.HasGeneric()) {
-                    upperBound.visitedByWalkerID = node.visitedByWalkerID
+                    ignored.add(upperBound.objectId)
                 }
             }
         }
@@ -402,13 +402,19 @@ class InstantiationNodeCache {
             return
         }
         let nodes = ArrayList<Node>()
+        // Instantiating decl inside its own walk starts another walk over the same nodes and replaces their walker IDs.
+        // Each walk therefore keeps its own set of generic upper bounds to skip.
+        let ignored = HashSet<Int64>()
         let walker = Walker(decl, visitPre: { node: Node =>
+            if (!ignored.isEmpty() && ignored.contains(node.objectId)) { return VisitAction.SKIP_CHILDREN }
+            if (let Some(generic) <- (node as Generic)) { CollectIgnoredUpperBounds(generic, ignored) }
             if (record && node.GetTarget().isSome()) { nodes.add(node) }
             CheckInstDupFuncsRecursively(checker, this, node)
         })
         walker.Walk()
-        // An infinite instantiation stops the walk early, so its node list is incomplete.
-        if (record && !checker.HasInfiniteInstantiationOccurred()) {
+        // An infinite instantiation stops the walk early, so its node list is incomplete. A nested walk of the same
+        // declaration finishes first, and its list stays.
+        if (record && !checker.HasInfiniteInstantiationOccurred() && !recorded.contains(decl.objectId)) {
             recorded[decl.objectId] = nodes.toArray()
         }
     }
@@ -418,9 +424,6 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, cache: Inst
     node: Node): VisitAction {
     if (checker.HasInfiniteInstantiationOccurred()) {
         return VisitAction.STOP_NOW
-    }
-    if (let Some(generic) <- (node as Generic)) {
-        MarkUpperBoundIgnored(node, generic)
     }
     if (!Ty.IsTyCorrect(node.GetTy()) || node.TestAttr(Attribute.HAS_BROKEN)) {
         return VisitAction.WALK_CHILDREN
