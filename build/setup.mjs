@@ -552,12 +552,13 @@ function packAppleSdks(dir) {
     }
     // No Linux package has Xcode's iOS builtins, which every iOS std dylib links.
     const builtins = path.join(runCapture('xcrun', ['clang', '-print-resource-dir']).trim(), 'lib/darwin');
-    for (const name of iosCompilerRt)
-      copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
+    const packed = iosCompilerRt.filter((name) => fs.existsSync(path.join(builtins, name)));
+    for (const name of packed) copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
+    if (packed.length !== iosCompilerRt.length) console.warn('Xcode has no iOS compiler-rt in ' + builtins);
     fs.writeFileSync(path.join(stage, 'sdk-versions.json'), JSON.stringify(versions, null, 2) + '\n');
     const archive = path.join(stage, 'apple-sdks.tar');
     run('tar', ['--no-xattrs', '--no-mac-metadata', '-cf', archive, '-C', stage,
-      'sdk-versions.json', 'compiler-rt', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+      ...(packed.length ? ['compiler-rt'] : []), 'sdk-versions.json', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     run('zstd', ['-T0', '-9', archive]);
     fs.renameSync(archive + '.zst', path.join(dir, 'apple-sdks.tar.zst'));
     fs.copyFileSync(path.join(stage, 'sdk-versions.json'), path.join(dir, 'sdk-versions.json'));
@@ -576,8 +577,6 @@ function unpackAppleSdks(dir) {
   }
   appendGithubEnv('MACOS_SDK_ROOT', path.join(dir, appleSdks.macosx));
   appendGithubEnv('MACOS_SDK_VERSION', versions.macosx);
-  appendGithubEnv('IPHONEOS_SDK_ROOT', path.join(dir, appleSdks.iphoneos));
-  appendGithubEnv('IPHONESIMULATOR_SDK_ROOT', path.join(dir, appleSdks.iphonesimulator));
 }
 
 // From https://nodejs.org/dist/v24.22.1/SHASUMS256.txt; toolchains.nodeDarwinArm64Sha256 overrides it.
