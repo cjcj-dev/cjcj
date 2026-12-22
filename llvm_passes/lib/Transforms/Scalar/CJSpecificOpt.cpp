@@ -54,6 +54,11 @@ namespace llvm {
 extern cl::opt<bool> CangjieLTOPreOpt;
 }
 
+extern cl::opt<bool> EnableConfigFlatten;
+extern cl::opt<bool> EnableConfigBcf;
+extern cl::opt<bool> EnableConfigObfString;
+extern cl::opt<bool> EnableConfigObfConst;
+
 #define DEBUG_TYPE "cj-specific-opt"
 
 STATISTIC(NumLocalAliases, "Number of local ti/tt aliases created");
@@ -127,7 +132,88 @@ static bool markfastCall(Function &F) {
   return true;
 }
 
-// Intrinsics that every target expands inline, without a call or a poll.
+// Whether every scalar in Ty is a pointer, float, double or an integer of at
+// most MaxIntBits. Wider integers and other float types can need library calls.
+static bool hasOnlyInlineScalars(Type *Ty, unsigned MaxIntBits) {
+  if (auto *IntTy = dyn_cast<IntegerType>(Ty))
+    return IntTy->getBitWidth() <= MaxIntBits;
+  if (auto *VecTy = dyn_cast<FixedVectorType>(Ty))
+    return hasOnlyInlineScalars(VecTy->getElementType(), MaxIntBits);
+  if (auto *ArrayTy = dyn_cast<ArrayType>(Ty))
+    return hasOnlyInlineScalars(ArrayTy->getElementType(), MaxIntBits);
+  if (auto *StructTy = dyn_cast<StructType>(Ty))
+    return all_of(StructTy->elements(), [&](Type *Element) {
+      return hasOnlyInlineScalars(Element, MaxIntBits);
+    });
+  return Ty->isPointerTy() || Ty->isFloatTy() || Ty->isDoubleTy() ||
+         Ty->isVoidTy() || Ty->isLabelTy() || Ty->isMetadataTy();
+}
+
+static bool containsManagedRef(Type *Ty) {
+  if (auto *PtrTy = dyn_cast<PointerType>(Ty))
+    return PtrTy->getAddressSpace() == 1;
+  return any_of(Ty->subtypes(), containsManagedRef);
+}
+
+// Operations that a 32-bit target can turn into a library call at 64 bits.
+static bool needsNativeIntegerWidth(const Instruction &I) {
+  if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::smul_with_overflow:
+    case Intrinsic::umul_with_overflow:
+    case Intrinsic::fshl:
+    case Intrinsic::fshr:
+    case Intrinsic::ctlz:
+    case Intrinsic::cttz:
+    case Intrinsic::ctpop:
+      return true;
+    default:
+      return false;
+    }
+  }
+  switch (I.getOpcode()) {
+  case Instruction::Mul:
+  case Instruction::UDiv:
+  case Instruction::SDiv:
+  case Instruction::URem:
+  case Instruction::SRem:
+  case Instruction::Shl:
+  case Instruction::LShr:
+  case Instruction::AShr:
+  case Instruction::FPToUI:
+  case Instruction::FPToSI:
+  case Instruction::UIToFP:
+  case Instruction::SIToFP:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Whether code generation cannot turn I into a library or runtime call.
+static bool lowersInline(const Instruction &I, const DataLayout &DL) {
+  constexpr uint64_t MaxInlineAccessSize = 16;
+  if (I.getOpcode() == Instruction::FRem)
+    return false;
+  unsigned MaxIntBits = 64;
+  if (needsNativeIntegerWidth(I))
+    MaxIntBits = std::min(MaxIntBits, DL.getPointerSizeInBits());
+  if (!hasOnlyInlineScalars(I.getType(), MaxIntBits) ||
+      any_of(I.operand_values(), [&](const Value *Operand) {
+        return !hasOnlyInlineScalars(Operand->getType(), MaxIntBits);
+      }))
+    return false;
+  if (!isa<LoadInst, StoreInst>(I))
+    return true;
+  // Managed reference accesses become barrier calls after this pass.
+  Type *AccessTy = getLoadStoreType(&I);
+  return !isManagedAS1RefAccess(I) &&
+         !(getLoadStoreAddressSpace(&I) == 1 && containsManagedRef(AccessTy)) &&
+         DL.getTypeStoreSize(AccessTy).getFixedValue() <= MaxInlineAccessSize;
+}
+
+// Intrinsics that expand inline, without a call or a poll, for the operand
+// types that lowersInline accepts.
 static bool isInlineLeafIntrinsic(const CallBase &CB) {
   switch (CB.getIntrinsicID()) {
   case Intrinsic::lifetime_start:
@@ -156,7 +242,7 @@ static bool isInlineLeafIntrinsic(const CallBase &CB) {
   case Intrinsic::ctlz:
   case Intrinsic::cttz:
   case Intrinsic::ctpop:
-    return !CB.getType()->isIntegerTy(128);
+    return true;
   default:
     return isa<DbgInfoIntrinsic>(CB);
   }
@@ -171,6 +257,10 @@ static bool inferGCLeaf(Function &F, unsigned OptLevel) {
   constexpr uint64_t MaxLeafAllocaSize = 256;
   constexpr unsigned MaxLeafInstructions = 256;
   if (!EnableCJInferGCLeaf || CangjieJIT || CangjieLTOPreOpt || OptLevel < 2)
+    return false;
+  // These obfuscators run later and can add loops and calls to this body.
+  if (EnableConfigFlatten || EnableConfigBcf || EnableConfigObfString ||
+      EnableConfigObfConst)
     return false;
   // The attribute describes this body, so an interposable one is no evidence.
   if (F.isDeclaration() || !F.hasCangjieGC() || !F.hasExactDefinition() ||
@@ -189,7 +279,8 @@ static bool inferGCLeaf(Function &F, unsigned OptLevel) {
   unsigned Count = 0;
   for (Instruction &I : instructions(F)) {
     if (++Count > MaxLeafInstructions || I.isAtomic() || I.isVolatile() ||
-        I.isEHPad() || isa<ResumeInst, IndirectBrInst>(I))
+        I.isEHPad() || isa<ResumeInst, IndirectBrInst>(I) ||
+        !lowersInline(I, DL))
       return false;
     if (auto *AI = dyn_cast<AllocaInst>(&I)) {
       std::optional<TypeSize> Size = AI->getAllocationSize(DL);
@@ -201,8 +292,6 @@ static bool inferGCLeaf(Function &F, unsigned OptLevel) {
     } else if (auto *CB = dyn_cast<CallBase>(&I)) {
       if (!isInlineLeafIntrinsic(*CB))
         return false;
-    } else if (I.getType()->isIntegerTy(128)) {
-      return false; // Wide division and shifts can become library calls.
     }
   }
   F.addFnAttr("gc-leaf-function");

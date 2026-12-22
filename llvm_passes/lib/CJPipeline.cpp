@@ -201,11 +201,6 @@ constexpr StringRef ParamLayoutsMD = "cj.param.layouts";
 // attributes do take part in the comparison, so encode the metadata in one.
 struct CJMergeKeyPass : PassInfoMixin<CJMergeKeyPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
-    constexpr unsigned NumFixedKinds = 0
-#define LLVM_FIXED_MD_KIND(EnumID, Name, Value) +1
-#include "llvm/IR/FixedMetadataKinds.def"
-#undef LLVM_FIXED_MD_KIND
-        ;
     // First-seen numbering keeps the output independent of addresses.
     DenseMap<const MDNode *, unsigned> Ids;
     SmallVector<std::pair<unsigned, MDNode *>, 8> MDs;
@@ -215,7 +210,8 @@ struct CJMergeKeyPass : PassInfoMixin<CJMergeKeyPass> {
       std::string Key;
       auto Append = [&](unsigned Position) {
         for (auto &[Kind, Node] : MDs) {
-          if (Kind < NumFixedKinds)
+          // The fixed Cangjie kinds start at MD_cj_agg and carry layouts too.
+          if (Kind < LLVMContext::MD_cj_agg)
             continue;
           unsigned Id = Ids.try_emplace(Node, Ids.size()).first->second;
           Key += utostr(Position) + ":" + utostr(Kind) + ":" + utostr(Id) + ";";
@@ -239,32 +235,62 @@ struct CJMergeKeyPass : PassInfoMixin<CJMergeKeyPass> {
   static bool isRequired() { return true; }
 };
 
-// Finish the thunks MergeFunctions wrote. A thunk keeps G's attributes, so it
-// is recognizable as a function that calls an equal-key callee.
+// Return the forwarding call if F is a thunk that MergeFunctions wrote. It
+// copies the callee's attributes to that call, so only this call has a key.
+CallInst *getMergeThunkCall(Function &F) {
+  if (F.size() != 1)
+    return nullptr;
+  CallInst *Call = nullptr;
+  for (Instruction &I : F.front()) {
+    if (auto *CI = dyn_cast<CallInst>(&I)) {
+      if (Call)
+        return nullptr;
+      Call = CI;
+    } else if (!isa<CastInst, ExtractValueInst, InsertValueInst, ReturnInst>(I)) {
+      return nullptr;
+    }
+  }
+  if (!Call || Call->isMustTailCall() ||
+      !Call->getAttributes().hasFnAttr(MergeKeyAttr))
+    return nullptr;
+  Function *Callee = Call->getCalledFunction();
+  if (!Callee || Callee == &F || Call->arg_size() != F.arg_size() ||
+      Callee->getFnAttribute(MergeKeyAttr) != F.getFnAttribute(MergeKeyAttr))
+    return nullptr;
+  for (auto [Actual, Formal] : zip_equal(Call->args(), F.args()))
+    if (Actual->getType() == Formal.getType() && Actual.get() != &Formal)
+      return nullptr;
+  Value *Result = cast<ReturnInst>(F.front().getTerminator())->getReturnValue();
+  if (Result && Result->getType() == Call->getType() && Result != Call)
+    return nullptr;
+  return Call;
+}
+
+// Finish the thunks MergeFunctions wrote, then drop the keys.
 struct CJMergeKeyCleanupPass : PassInfoMixin<CJMergeKeyCleanupPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
     for (Function &F : M) {
       if (F.isDeclaration() || !F.hasFnAttribute(MergeKeyAttr))
         continue;
-      for (Instruction &I : instructions(F)) {
-        auto *CI = dyn_cast<CallInst>(&I);
-        Function *Callee = CI ? CI->getCalledFunction() : nullptr;
-        if (!Callee || Callee->arg_size() != F.arg_size() ||
-            Callee->getFnAttribute(MergeKeyAttr) != F.getFnAttribute(MergeKeyAttr))
-          continue;
-        // This call becomes a statepoint. Lowering a tail statepoint drops the
-        // caller's return sequence.
-        CI->setTailCallKind(CallInst::TCK_None);
-        // Metadata is not copied to a thunk. Equal keys mean equal layouts.
-        MDNode *Layouts = Callee->getMetadata(ParamLayoutsMD);
-        if (Layouts && !F.getMetadata(ParamLayoutsMD)) {
-          F.setMetadata(ParamLayoutsMD, Layouts);
-          CI->setMetadata(ParamLayoutsMD, Layouts);
-        }
+      CallInst *CI = getMergeThunkCall(F);
+      if (!CI)
+        continue;
+      // This call becomes a statepoint. Lowering a tail statepoint drops the
+      // caller's return sequence.
+      CI->setTailCallKind(CallInst::TCK_None);
+      // Metadata is not copied to a thunk. Equal keys mean equal layouts.
+      MDNode *Layouts = CI->getCalledFunction()->getMetadata(ParamLayoutsMD);
+      if (Layouts && !F.getMetadata(ParamLayoutsMD)) {
+        F.setMetadata(ParamLayoutsMD, Layouts);
+        CI->setMetadata(ParamLayoutsMD, Layouts);
       }
     }
-    for (Function &F : M)
+    for (Function &F : M) {
       F.removeFnAttr(MergeKeyAttr);
+      for (Instruction &I : instructions(F))
+        if (auto *CB = dyn_cast<CallBase>(&I))
+          CB->removeFnAttr(MergeKeyAttr);
+    }
     return PreservedAnalyses::none();
   }
   static bool isRequired() { return true; }
@@ -334,6 +360,14 @@ void registerCangjiePipeline(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [&PB](StringRef Name, ModulePassManager &MPM,
             ArrayRef<PassBuilder::PipelineElement>) {
+        if (Name == "cj-merge-key") {
+          MPM.addPass(CJMergeKeyPass());
+          return true;
+        }
+        if (Name == "cj-merge-key-cleanup") {
+          MPM.addPass(CJMergeKeyCleanupPass());
+          return true;
+        }
         if (!Name.starts_with("cangjie-"))
           return false;
         // EP callbacks above only fire while a Cangjie pipeline is built.

@@ -86,6 +86,7 @@ void registerCangjiePasses(PassBuilder &PB) {
           return true;
         }
         if (Name == "cj-specific-opt") { MPM.addPass(CJSpecificOpt()); return true; }
+        if (Name == "cj-specific-opt<O2>") { MPM.addPass(CJSpecificOpt(2)); return true; }
         if (Name == "cj-type-info-context") { MPM.addPass(CJTypeInfoContext()); return true; }
         if (Name == "cj-exception-tail-outline") { MPM.addPass(CJExceptionTailOutline()); return true; }
         if (Name == "cj-annotation-outline") { MPM.addPass(CJAnnotationOutline()); return true; }

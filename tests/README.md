@@ -14,7 +14,7 @@
 | `python3 tests/run.py primitive_loop_codegen "$SDK" "$OUT"` | 单独验证外部与进程内后端、前端 IR 一致性和 LLVM 断言 |
 | `python3 tests/run.py generic_tuple_payload "$SDK" "$OUT"` | `tests/generic_tuple_payload` 在 Linux x64 用当前源码构建的 stage2 SDK（含重建的 `std.collection`）验证泛型元组回调和跨库 TreeMap entry。CI 在 build-and-smoke 执行。 |
 | `python3 tests/run.py native_programs "$SDK" "$OUT"` | Linux x64，按 O0 和 O2 执行 catch、finally、赋值和构造器断言，并汇总失败 |
-| `python3 tests/run.py llvm_opt_inference "$SDK" "$OUT"` | Linux x64，在 O0、O2、Os、Oz 的进程内和外部后端上比较输出，并检查数组长度 range、GC leaf 推断和同体函数合并 |
+| `python3 tests/run.py llvm_opt_inference "$SDK" "$OUT"` | Linux x64，在 O0、O2、Os、Oz 的进程内和外部后端上比较输出，并检查数组长度 range、GC leaf 推断和同体函数合并；另用固定 IR 检查屏障、库调用和混淆会阻止 GC leaf 推断，布局不同的函数不会合并 |
 | `python3 tests/run.py objc_ast cpointer "$SDK/bin/cjc" "$OUT"` | ObjC 声明桩与 AST，另可选 `init_nil` 或 `regcomp`。先激活匹配的 SDK |
 | `python3 tests/run.py bchir_constant --sdk "$SDK" --arm candidate="$SDK/bin/cjc" --out "$OUT" --verify` | 标量、枚举、嵌套元组与常量折叠，声明检查见[套件说明](bchir_constant/README.md) |
 
