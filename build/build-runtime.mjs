@@ -11,9 +11,10 @@ import {
   runCapture,
 } from './common.mjs';
 import { jobs } from './lib/budget.mjs';
+import { darwinCrossConfig, finalizeDarwinBinary, verifyDarwinRuntime } from './lib/darwin-cross.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinX64, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { checkDarwinX64, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { ensureRosetta } from './setup.mjs';
 
 const options = parseCliArgs();
@@ -34,6 +35,8 @@ const env = {
   CANGJIE_BUILD_JOBS: options.jobs || jobs,
 };
 const darwinCross = !cross && darwinX64OnArm(platform);
+const linuxCrossDarwin = !cross && darwinOnLinux(platform);
+const darwin = linuxCrossDarwin ? darwinCrossConfig(platform, work) : null;
 const opts = { cwd, env };
 const python = await resolveHostPython(options.sdk, env);
 if (darwinCross) {
@@ -81,8 +84,8 @@ function buildNativeRuntime() {
   const windows = (cross || platform.key) === 'windows-x64';
   const ios = cross?.startsWith('ios-');
   const ohos = cross?.startsWith('ohos-');
-  const target =
-    cross === 'windows-x64' ? 'windows-x86_64' : cross || (windows ? 'windows-x86_64' : 'native');
+  const target = linuxCrossDarwin ? 'darwin-' + darwin.processor
+    : windows ? 'windows-x86_64' : cross || 'native';
   const args = [
     'build',
     '--target',
@@ -100,7 +103,22 @@ function buildNativeRuntime() {
   else if (ios || (!cross && platform.os === 'darwin')) suffix = '.dylib';
   const toolchain = path.join(work, 'runtime.cmake');
   let cmake = '';
-  if (!cross) {
+  if (linuxCrossDarwin) {
+    args.push('--target-sysroot', darwin.sdk, '--target-toolchain', darwin.prefix);
+    // build.py selects macos_<arch>.cmake for explicit Darwin targets and
+    // forwards the CMAKE_* environment variables to the nested cjthread build.
+    Object.assign(env, {
+      PATH: darwin.bin + ':' + darwin.prefix + '/bin:' + env.PATH,
+      SDKROOT: darwin.sdk, MACOSX_DEPLOYMENT_TARGET: '12.0',
+      CC: darwin.cc, CXX: darwin.cxx, LD: darwin.linker, LDFLAGS: '-fuse-ld=lld',
+      AR: darwin.ar, RANLIB: darwin.ranlib, STRIP: darwin.strip,
+      CMAKE_C_COMPILER: darwin.cc, CMAKE_CXX_COMPILER: darwin.cxx,
+      CMAKE_LINKER: darwin.linker, CMAKE_AR: darwin.ar, CMAKE_RANLIB: darwin.ranlib,
+      CMAKE_STRIP: darwin.strip, CMAKE_INSTALL_NAME_TOOL: darwin.installName,
+    });
+    if (env.SCCACHE_PATH)
+      env.CMAKE_C_COMPILER_LAUNCHER = env.CMAKE_CXX_COMPILER_LAUNCHER = env.SCCACHE_PATH;
+  } else if (!cross) {
     if (windows) cmake += 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n';
     if (platform.os === 'darwin')
       cmake +=
@@ -142,14 +160,14 @@ function buildNativeRuntime() {
     if (options['local-export']) cmake += 'set(GLOBAL_EXPORT_FLAG "0" CACHE STRING "" FORCE)\n';
   } else args.push('--target-toolchain', path.join(env.ANDROID_NDK_ROOT, 'toolchains'));
   // The runtime's auto-discovery prefers ccache. Use the job's selected cache.
-  if (env.SCCACHE_PATH)
+  if (!linuxCrossDarwin && env.SCCACHE_PATH)
     for (const key of [
       'CANGJIE_COMPILER_CACHE',
       'CMAKE_C_COMPILER_LAUNCHER',
       'CMAKE_CXX_COMPILER_LAUNCHER',
     ])
       cmake += 'set(' + key + ' "$ENV{SCCACHE_PATH}" CACHE STRING "" FORCE)\n';
-  if (!cross || cmake) {
+  if (!linuxCrossDarwin && (!cross || cmake)) {
     fs.writeFileSync(toolchain, cmake);
     env.CMAKE_TOOLCHAIN_FILE = toolchain.replaceAll('\\', '/');
   }
@@ -170,8 +188,7 @@ function buildNativeRuntime() {
         opts,
       );
     } else {
-      // The pinned runtime has no explicit macOS target. Substitute the target
-      // machine in its build entry so it picks the x64 install tuple.
+      // Apple Silicon still uses the native entry for its Intel build.
       const entry = darwinCross && args[0] === 'build' ? [
         '-c',
         'import platform, runpy, sys\n' +
@@ -182,7 +199,7 @@ function buildNativeRuntime() {
       run(python, ['-I', ...entry, 'build.py', ...args], opts);
     }
   }
-  if (cross) buildPy(['clean']);
+  if (cross || linuxCrossDarwin) buildPy(['clean']);
   buildPy(args);
   buildPy(['install', '--prefix', out]);
   const lib = out + '/runtime/lib/' + tuple;
@@ -203,6 +220,13 @@ function buildNativeRuntime() {
     for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
       const dest = out + '/lib/' + tuple + '/' + name;
       if (!fs.existsSync(dest)) throw Error('missing ' + name);
+    }
+    if (linuxCrossDarwin) {
+      // Sign after all strip and install steps, then verify without dlopen.
+      const file = lib + '/libcangjie-runtime.dylib';
+      finalizeDarwinBinary(file, darwin);
+      verifyDarwinRuntime(file, darwin);
+      return;
     }
     if (darwinCross)
       checkDarwinX64(lib + '/libcangjie-runtime' + suffix, { thin: true });

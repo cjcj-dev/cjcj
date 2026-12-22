@@ -17,6 +17,7 @@ const extrasMiss = "steps.extras_cache.outputs.cache-hit != 'true'";
 const crossMiss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
 const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
+const nativeCachePlatform = "${{ startsWith(env.PLATFORM, 'darwin-') && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}";
 const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,
@@ -33,11 +34,11 @@ const workflowJobs = {
     'native-base-windows-x64': ['native'],
     'native-base-darwin-arm64': ['native'],
     'native-base-darwin-x64': ['native'],
-    'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'stdlib-shard-x64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
@@ -119,9 +120,10 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             assert.equal(steps[build].if, start.if);
             assert.equal(end.if, `always() && steps.${start.id}.outcome == 'success'`);
             assert.equal(start.with.component, expectedComponent);
+            assert.equal(start.with.platform, nativeCachePlatform);
             assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}');
             assert.deepEqual(end.with, {
-              mode: 'report', component: start.with.component, platform: '${{ env.PLATFORM }}',
+              mode: 'report', component: start.with.component, platform: nativeCachePlatform,
               'require-requests': succeeded, save: succeeded,
             });
           }

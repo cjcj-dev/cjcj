@@ -47,7 +47,7 @@ test('verifyNativeBinaries requires the pass plugin and archive, and checks the 
   const body = functionBody(buildLlvm, 'verifyNativeBinaries');
   assert.ok(body.includes("const passesPlugin = native + '/lib/' + platform.llvmPassesPlugin;"));
   assert.ok(body.includes("for (const file of [passesPlugin, native + '/lib/libcjcj-llvm-passes.a']) fs.accessSync(file);"));
-  const darwin = body.slice(body.indexOf('if (darwinCross)'), body.indexOf('checkDarwinX64(file'));
+  const darwin = body.slice(body.indexOf('if (darwinCross)'), body.indexOf('checkDarwinArch(file'));
   assert.ok(darwin.includes('passesPlugin,'));
 });
 

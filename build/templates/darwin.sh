@@ -15,5 +15,14 @@ if [ -z "${SDKROOT+x}" ]; then
     unset _cj_sdkroot
 fi
 xattr -dr com.apple.quarantine "$CANGJIE_HOME"/* >/dev/null 2>&1 || true
-codesign -s - -f --preserve-metadata=entitlements,requirements,flags,runtime \
-    "$CANGJIE_HOME/third_party/llvm/bin/debugserver" >/dev/null 2>&1 || true
+if [ -z "${LLDB_DEBUGSERVER_PATH+x}" ]; then
+    for _cj_ds in \
+        /Library/Developer/CommandLineTools/Library/PrivateFrameworks/LLDB.framework/Versions/A/Resources/debugserver \
+        /Applications/Xcode.app/Contents/SharedFrameworks/LLDB.framework/Versions/A/Resources/debugserver; do
+        if [ -x "$_cj_ds" ]; then
+            export LLDB_DEBUGSERVER_PATH="$_cj_ds"
+            break
+        fi
+    done
+    unset _cj_ds
+fi

@@ -21,13 +21,15 @@ const runner = (platform) => {
 
 /**
  * Runner image overrides relative to PLATFORMS[*].runner.
+ * - prepare: Darwin native bases are cross-built on Linux.
  * - core: windows-x64 final std + stage 3 are cross-built on Linux.
  */
 export const RUNNER_OVERRIDES = Object.freeze({
+  prepare: Object.freeze({ 'darwin-arm64': 'ubuntu-24.04', 'darwin-x64': 'ubuntu-24.04' }),
   core: Object.freeze({ 'windows-x64': 'ubuntu-24.04' }),
 });
 
-export const prepareRunner = runner;
+export const prepareRunner = (platform) => RUNNER_OVERRIDES.prepare[platform] ?? runner(platform);
 
 /** Hosts whose native base feeds the CI SDKs built by Prepare. */
 export const CI_SDK_PLATFORM = 'linux-x64';

@@ -190,9 +190,9 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     build_ci_sdk_arm64: false,
     stdlib_shards: [1, 2, 3],
     build_darwin_arm64: false,
-    darwin_arm64_runner: 'macos-15',
+    darwin_arm64_runner: 'ubuntu-24.04',
     build_darwin_x64: true,
-    darwin_x64_runner: 'macos-15',
+    darwin_x64_runner: 'ubuntu-24.04',
     build_windows_x64: false,
     windows_x64_runner: 'windows-2025',
     llvm_ref: '',
@@ -336,7 +336,7 @@ test('only continue-on-error LLVM cache warmers in prepare.yml match the tolerat
     if (warmers.includes(id)) continue;
     assert.ok(!PREPARE_CACHE_WARMER_JOB_RE.test(id), id);
     if (id.startsWith('native-base-')) {
-      assert.match(job.if, /^\$\{\{ !cancelled\(\) && needs\.plan\.result == 'success'/, id);
+      assert.match(job.if, /^\$\{\{ (?:always\(\) && )?!cancelled\(\) && needs\.plan\.result == 'success'/, id);
       assert.doesNotMatch(job.if, /llvm-shard/, id);
     }
   }
@@ -934,9 +934,9 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'build_ci_sdk_arm64=false',
       'stdlib_shards=[1,2,3]',
       'build_darwin_arm64=false',
-      'darwin_arm64_runner=macos-15',
+      'darwin_arm64_runner=ubuntu-24.04',
       'build_darwin_x64=true',
-      'darwin_x64_runner=macos-15',
+      'darwin_x64_runner=ubuntu-24.04',
       'build_windows_x64=false',
       'windows_x64_runner=windows-2025',
       'llvm_ref=',
@@ -1255,7 +1255,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
     assert.equal(cache.uses, id === 'llvm_cache' || id === 'runtime_cache' ? 'actions/cache/restore@v6.1.0' : 'actions/cache@v6.1.0');
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
-    assert.ok(cache.with.key.startsWith(`${dir}-v4-`), cache.with.key);
+    assert.ok(cache.with.key.startsWith(`${dir}-${id === 'llvm_cache' ? 'v5' : 'v4'}-`), cache.with.key);
     // Surgical keys must NOT hash the monolithic build/pins.json file.
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
     for (const input of [...inputs, 'hashFiles(', 'build/common.mjs']) assert.ok(cache.with.key.includes(input), input);
@@ -1265,7 +1265,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
       // so retuning it (or other CI scheduling code) must never cold-start every LLVM cache.
       assert.ok(!cache.with.key.includes('build/lib/**'), 'llvm key must not glob build/lib');
       assert.ok(!cache.with.key.includes('budget.mjs'), 'llvm key must not hash budget.mjs');
-      for (const file of ['download', 'elf-glibc', 'environment', 'llvm-shards', 'platforms', 'sdk-install'])
+      for (const file of ['darwin-cross', 'download', 'elf-glibc', 'environment', 'llvm-shards', 'platforms', 'sdk-install'])
         assert.ok(cache.with.key.includes('build/lib/' + file + '.mjs'), file);
     }
   }
@@ -1729,6 +1729,10 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   );
   for (const hash of Object.values(initial)) assert.match(hash, /^[0-9a-f]{32}$/);
 
+  const hostPythonBump = structuredClone(base);
+  hostPythonBump.toolchains.python['linux-x64'].sha256 = '0'.repeat(64);
+  assert.notEqual(componentPinHash('llvm', 'darwin-x64', hostPythonBump), initial.llvm);
+
   // Mutating runtime.sha MUST NOT invalidate llvm or extras, MUST invalidate runtime/stdlib/cross.
   const rtBump = structuredClone(base);
   rtBump.repos.runtime.sha = SHA_B;
@@ -1880,6 +1884,8 @@ test('package test shards pass a bounded cjpm test --parallel only where opted i
 });
 
 test('setup.mjs lean cross and ci dependency modes exclude heavy unrelated packages', () => {
+  const prepare22 = linuxDepsForMode('prepare', true);
+  assert.ok(!prepare22.some(pkg => /^(clang|llvm|lld)-(18|19)$/.test(pkg)));
   const cross24 = linuxDepsForMode('cross', false);
   assert.ok(cross24.includes('ninja-build') && cross24.includes('cmake') && cross24.includes('libtinfo6'));
   for (const heavy of ['libopenmpi-dev', 'libcups2-dev', 'gdb', 'lldb', 'clang-15', 'vim', 'mingw-w64-x86-64-dev']) {
