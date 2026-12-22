@@ -35,12 +35,13 @@ template <typename T> T nextSymbol(const char *name)
 }
 } // namespace
 
-void llvm::codegen::setFunctionAttributes(StringRef cpu, StringRef features, Module &module)
+void llvm::codegen::setFunctionAttributes(Module &module, StringRef cpu, StringRef features, StringRef tuneCPU)
 {
-    using SetAttrs = void (*)(StringRef, StringRef, Module &);
-    static auto original = nextSymbol<SetAttrs>("_ZN4llvm7codegen21setFunctionAttributesENS_9StringRefES1_RNS_6ModuleE");
+    using SetAttrs = void (*)(Module &, StringRef, StringRef, StringRef);
+    static auto original =
+        nextSymbol<SetAttrs>("_ZN4llvm7codegen21setFunctionAttributesERNS_6ModuleENS_9StringRefES3_S3_");
     capture(module, "main.bc");
-    original(cpu, features, module);
+    original(module, cpu, features, tuneCPU);
 }
 
 bool llvm::legacy::PassManager::run(Module &module)

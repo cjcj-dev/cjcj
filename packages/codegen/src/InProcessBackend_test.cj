@@ -411,7 +411,7 @@ class InProcessBackendDestinationTest {
         opts.enableDataSections = true
         opts.fastMathMode = true
         let cfg = InProcessBackendConfig(opts, "generic")
-        @Expect(cfg.passes, "cangjie-o2")
+        @Expect(cfg.passes, "default<Oz>")
         @Expect(cfg.cgOptLevel, 2i32)
         @Expect(cfg.features, "")
         @Expect(cfg.cpu, "generic")
@@ -422,7 +422,7 @@ class InProcessBackendDestinationTest {
         opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
         let arm = InProcessBackendConfig(opts, "")
-        @Expect(arm.passes, "cangjie-o0")
+        @Expect(arm.passes, "default<O0>")
         @Expect(arm.cgOptLevel, 0i32)
         @Expect(arm.framePointer, "all")
         @Expect(arm.features, "")

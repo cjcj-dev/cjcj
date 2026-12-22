@@ -3,6 +3,7 @@
 `check-machine.mjs COMPILER_ELF MODE OUTPUT.json` checks the normally rebuilt
 compiler itself. Modes are `baseline` (all ordinary), `candidate` (five direct),
 and `cut` (only TypeOf ordinary). BuildNeg must remain ordinary in every mode.
+An ordinary call goes through `CJ_MCC_C2NStub` or its `CJ_MCC_C2NStubNoFP` entry.
 For the TypeOf annotation cut run the **candidate** assertion too: only TypeOf
 must fail; the cut classification is diagnostic, not the red assertion.
 

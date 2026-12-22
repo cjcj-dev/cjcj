@@ -29,7 +29,9 @@ for await (const line of readline.createInterface({input:p.stdout})) {
     else if (/\bmov\w*\s.*,%r11\b/.test(line)) pending = reference[1];
   }
   if (isCall) {
-    if (/\bCJ_MCC_C2NStub(?:@|>)/.test(line) && pending) { api = pending; kind = 'c2n'; }
+    // The X86 backend calls the NoFP entry of the same stub when no argument or
+    // result uses an XMM register, so an ordinary C2N call names either symbol.
+    if (/\bCJ_MCC_C2NStub(?:NoFP)?(?:@|>)/.test(line) && pending) { api = pending; kind = 'c2n'; }
     if (api) {
       counts[api][kind]++;
       const key = api + ':' + kind;
