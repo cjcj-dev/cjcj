@@ -68,7 +68,10 @@ def check_optimized_view(ir):
     # The view's start and size stay typed scalar loads, so the element update
     # indexes the backing array directly instead of copying the view through memory.
     assert re.search(r"load i64, ptr addrspace\(1\)", body), "view fields are not scalar loads"
-    assert re.search(r"getelementptr inbounds %ArrayLayout\.Int64, ptr addrspace\(1\)", body), \
+    # LLVM 23 canonicalizes the typed element address to a byte offset.
+    assert re.search(
+        r"getelementptr (?:inbounds )?(?:nuw )?(?:%ArrayLayout\.Int64|i8), ptr addrspace\(1\)", body
+    ), \
         "element access does not index the backing array"
     assert "@llvm.memcpy" not in body, "array view is still copied as an aggregate"
     label = r'(?:"[^"\n]*"|[\w.$-]+)'
