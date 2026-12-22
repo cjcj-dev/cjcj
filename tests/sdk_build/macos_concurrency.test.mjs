@@ -22,7 +22,7 @@ const prepare = yaml('.github/workflows/prepare.yml');
 const release = yaml('.github/workflows/release.yml');
 const hostSdk = yaml('.github/workflows/release-host-sdk.yml');
 const plans = ['seed', 'full'].map((bootstrap) => computeReleasePlan({ bootstrap }));
-const SDK_CACHE = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v1-macos15' };
+const SDK_CACHE = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v2-macos15' };
 
 /** Every runner label a Release job can request, with matrices and reusable workflows resolved. */
 function releaseRunners(plan) {
@@ -54,7 +54,7 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   assert.equal(pack.needs, 'apple-sdks-probe');
   assert.equal(pack.if, "needs.apple-sdks-probe.outputs.hit != 'true'");
   assert.match(probe.if, /build_darwin_arm64.*\|\|.*build_darwin_x64/);
-  const cache = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v1-macos15' };
+  const cache = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v2-macos15' };
   const lookup = probe.steps.find(s => s.id === 'sdks');
   assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
   assert.deepEqual(lookup.with, { ...cache, 'lookup-only': true });

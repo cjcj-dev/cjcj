@@ -86,7 +86,7 @@ jobs:
       id: sdks
       with:
         path: &apple_path .apple-sdks/apple-sdks.tar.zst
-        key: &apple_key apple-sdks-v1-macos15
+        key: &apple_key apple-sdks-v2-macos15
         lookup-only: true
     - uses: actions/checkout@v7.0.1
       if: needs.plan.outputs.build_darwin_x64 == 'true'
