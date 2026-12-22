@@ -10,7 +10,7 @@
 |---|---|
 | `python3 tests/run.py sdk_build` | 等价于 `node --test tests/sdk_build/*.test.mjs`，覆盖构建、缓存、打包与工作流 |
 | `python3 tests/run.py host` | Linux 上运行 SDK、runtime_shim、脚本自测与写屏障检查器，需 Node.js、Python 3、C/C++ 工具链、MinGW 头文件和 zx 8 |
-| `python3 tests/run.py codegen "$SDK" "$OUT"` | Linux x64 开发 SDK，需 LLVM 头文件、共享库、llvm-dis、llvm-objdump 和 C++ 编译器。逐套件输出到独立子目录 |
+| `python3 tests/run.py codegen "$SDK" "$OUT"` | Linux x64 开发 SDK，需 LLVM 头文件、共享库、llvm-dis、llvm-objdump、opt、FileCheck 和 C++ 编译器。逐套件输出到独立子目录 |
 | `python3 tests/run.py primitive_loop_codegen "$SDK" "$OUT"` | 单独验证外部与进程内后端、前端 IR 一致性和 LLVM 断言 |
 | `python3 tests/run.py generic_tuple_payload "$SDK" "$OUT"` | `tests/generic_tuple_payload` 在 Linux x64 用当前源码构建的 stage2 SDK（含重建的 `std.collection`）验证泛型元组回调和跨库 TreeMap entry。CI 在 build-and-smoke 执行。 |
 | `python3 tests/run.py native_programs "$SDK" "$OUT"` | Linux x64，按 O0 和 O2 执行 catch、finally、赋值和构造器断言，并汇总失败 |
@@ -40,11 +40,11 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | `tests/` | 前端、诊断与语义 | `canonical_upstream_cli`、`chir_warning_regressions`、`common_builtin_reuse`、`frontend_import_backports`、`generic_substitution_cli`、`invisible_extend_member`、`property_annotation`、`sealed_hierarchy`、`sema_type_alias_and_mock`、`warning_group` |
 | `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_guarded_calls`、`chir_iflet_enum_table`、`chir_import_dispatch`、`chir_opt_semantics`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
 | `tests/` | 泛型、模式与符号 | `inherit_member_parity`、`instantiate_value`、`mangle_direct_ast`、`mangle_task_ownership`、`modal_cjo`、`modal_default_compat`、`modal_iface_diamond`、`modal_inst_parent`、`modal_native`、`modal_prop_inherit`、`modal_sema_parity`、`modal_std_collection`、`modal_this_return_overload`、`modal_write_owner` |
-| `tests/` | 代码生成与运行 | `closure_adapter_fastpath`、`debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`generic_tuple_payload`、`import_default_param_o2`、`llvm_cross_matrix`、`llvm_leaf_queries`、`llvm_lifetime`、`llvm_opt_inference`、`lto_reflection`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_reuse`、`stage1_memory`、`string_codegen`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
+| `tests/` | 代码生成与运行 | `closure_adapter_fastpath`、`debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`generic_tuple_payload`、`import_default_param_o2`、`llvm_cross_matrix`、`llvm_leaf_queries`、`llvm_lifetime`、`llvm_opt_inference`、`lto_reflection`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_dse`、`sret_reuse`、`stage1_memory`、`string_codegen`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
 | `tests/` | 构建、打包与持续集成 | `sdk_build` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`windows_linker_response` |
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
-| `test/` | 代码生成组合（codegen 另含 fresh_array_fill） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
+| `test/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
 | `test/` | 布局与运行时 | `array_copy_size`、`fast_math_ir`、`get_type_by_mangled_name`、`heap_string_literals`、`lambda_alias_cache`、`opaque_pointers`、`runtime_param_layout`、`soft_heap_config`、`store_strength` |
 | `test/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
 | `test/` | ABI 与跨平台 | `ffi_abi`、`ios_lto_gate`、`macho_lto_staticlib`、`wasm_js_interop`、`wasm_roots` |

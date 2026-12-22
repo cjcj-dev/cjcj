@@ -404,12 +404,12 @@ private func FindForwardableSRetDestination(irBuilder: IRBuilder2, chirExpr: Are
     }
     // The real return slot: this function's own noalias sret parameter 0, mapped by Allocate(ret).
     let cgFunc = irBuilder.GetInsertCGFunction() ?? return None
-    if (!cgFunc.IsSRet()) {
+    if (!cgFunc.signature.unsizedSRet) {
         return None
     }
     let llvmFunc = cgFunc.GetRawFunction()
     let sretType = GetTypeAttributeValueAtIndex(llvmFunc, 1u32, "sret") ?? return None
-    if (sretType.toUIntNative() != unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) }.toUIntNative()) {
+    if (sretType.toUIntNative() != cgFunc.signature.sret.toUIntNative()) {
         return None
     }
     let retSlot = cgMod.GetMappedValue(retValue) ?? return None

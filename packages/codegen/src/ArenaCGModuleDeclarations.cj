@@ -67,7 +67,9 @@ public class ArenaCGFunctionSignature {
         } else if (kind == 10 || kind == 11 || layout.knownSize.isNone()) {
             let unsized = layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC
             unsizedSRet = unsized
-            sret = if (unsized) { unsafe { LLVMInt8TypeInContext(ctx.raw) } } else { result }
+            // Keep the native sret calling convention, but leave the headered object's size unknown.
+            // With sret(i8) LLVM DSE treats a one-byte enum tag as a write to the entire noalias object.
+            sret = if (unsized) { GetOrCreateNamedStructType(ctx, "CJ.DynamicResult") } else { result }
             args.add(unsafe { LLVMPointerType(result, if (unsized) { 1 } else { 0 }) })
             result = unsafe { LLVMVoidTypeInContext(ctx.raw) }
         }

@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEGEN = (
-    "primitive_loop_codegen", "fresh_array_fill", "short_string_equality",
+    "primitive_loop_codegen", "fresh_array_fill", "sret_dse", "short_string_equality",
     "startup_section_codegen", "wave2_codegen", "cross_package_inline", "wave4_inline_audit",
 )
 ENTRIES = (

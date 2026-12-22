@@ -451,11 +451,14 @@ public:
       if (ArgAttrs.hasAttribute(Attribute::StructRet)) {
         Assert(I == 0, "sret is not on the first parameter!", F.getArg(I));
         Type *SRetTy = F.getArg(I)->getParamStructRetType();
-        // Generic returns use i8 to describe a dynamically sized result slot.
+        // A managed result has a runtime layout. Older bitcode used i8.
+        auto *ST = dyn_cast<StructType>(SRetTy);
+        bool Dynamic = PT->getAddressSpace() == 1 && ST && ST->isOpaque();
         Assert(PT->getAddressSpace() == 0 ||
+                   Dynamic ||
                    (PT->getAddressSpace() == 1 && SRetTy->isIntegerTy(8)),
                "sret must use native storage.", F.getArg(I));
-        Assert(SRetTy->isSized(), "sret must describe sized storage.",
+        Assert(Dynamic || SRetTy->isSized(), "sret must describe sized storage.",
                F.getArg(I));
         HasSRet = true;
         continue;

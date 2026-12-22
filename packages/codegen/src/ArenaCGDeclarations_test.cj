@@ -771,7 +771,7 @@ class ArenaCGDeclarationsTest {
         }
     }
 
-    private func CheckIndirectReturn(arch: ArchType, fixedSize: Bool): Unit {
+    private func CheckIndirectReturn(arch: ArchType, os: OSType, fixedSize: Bool): Unit {
         let builder = CGFixture("indirect")
         let pkg = builder.pkg
         let word = builder.GetInt64Ty()
@@ -788,7 +788,7 @@ class ArenaCGDeclarationsTest {
         let producer = builder.CreateFunction(builder.GetFuncTy(ArrayList<ArenaTypeRef>(), result), "produce", packageName: pkg.name)
         let options = GlobalOptions()
         options.target.arch = arch
-        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
+        options.target.os = os
         let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), context)
         try {
@@ -798,10 +798,11 @@ class ArenaCGDeclarationsTest {
             let storage = GetTypeAttributeValueAtIndex(fn, 1u32, "sret")
             if (fixedSize) {
                 @Expect(storage.getOrThrow().toUIntNative(), module.GetArenaCGType(result).GetLLVMType().toUIntNative())
-            } else if (arch == ArchType.X86_64) {
-                @Expect(Print(storage.getOrThrow()), "i8")
-            } else {
+            } else if (arch == ArchType.WASM32) {
                 @Expect(storage.isNone())
+            } else {
+                @Expect(unsafe { LLVMTypeIsSized(storage.getOrThrow()) } == 0)
+                @Expect(!HasAttributeAtIndex(fn, 1u32, "dereferenceable"))
             }
             let bound = module.GetOrInsertCGFunction(producer)
             @Expect(bound.GetRawFunction().toUIntNative(), fn.toUIntNative())
@@ -810,13 +811,19 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
-    func wasmUnsizedReturnOmitsSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, false) }
+    func wasmUnsizedReturnOmitsSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, OSType.WASI, false) }
 
     @TestCase
-    func x86UnsizedReturnKeepsByteSRet(): Unit { CheckIndirectReturn(ArchType.X86_64, false) }
+    func nativeUnsizedReturnKeepsOpaqueSRet(): Unit {
+        for (os in [OSType.LINUX, OSType.DARWIN]) {
+            CheckIndirectReturn(ArchType.X86_64, os, false)
+            CheckIndirectReturn(ArchType.AARCH64, os, false)
+        }
+        CheckIndirectReturn(ArchType.X86_64, OSType.WINDOWS, false)
+    }
 
     @TestCase
-    func wasmFixedStructReturnKeepsTypedSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, true) }
+    func wasmFixedStructReturnKeepsTypedSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, OSType.WASI, true) }
 
     @TestCase
     func functionAttributesMatchSyncedDeclarations(): Unit {
@@ -1058,7 +1065,9 @@ class ArenaCGDeclarationsTest {
             @Expect(operand.unsizedSRet)
             @Expect(!call.unsizedSRet)
             @Expect(operand.LLVMType().toUIntNative(), unsafe { LLVMGlobalGetValueType(overridden) }.toUIntNative())
-            @Expect(Print(GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()), "i8")
+            let storage = GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()
+            @Expect(storage.toUIntNative(), operand.sret.toUIntNative())
+            @Expect(unsafe { LLVMTypeIsSized(storage) } == 0)
             let root = emitter.TryDeclareGlobal(gid).getOrThrow()
             @Assert(!root.isNull())
             let node = emitter.GetTypeInfo(leafTy)
