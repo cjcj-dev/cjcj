@@ -814,57 +814,6 @@ static bool insertStackCheck(Function &F) {
   return true;
 }
 
-static bool hasFPConvertCheckTag(const CondBrInst *BR, StringRef Tag) {
-  if (!BR)
-    return false;
-  const MDNode *MD = BR->getMetadata("cj.fp.convert.check");
-  if (!MD || MD->getNumOperands() != 1)
-    return false;
-  auto *S = dyn_cast_or_null<MDString>(MD->getOperand(0).get());
-  return S && S->getString() == Tag;
-}
-
-static BasicBlock *getFPConvertExceptionSucc(const CondBrInst *BR) {
-  if (!hasFPConvertCheckTag(BR, "fp.convert.exception"))
-    return nullptr;
-  auto *Cmp = dyn_cast<ICmpInst>(BR->getCondition());
-  if (!Cmp)
-    return nullptr;
-  auto *Zero = dyn_cast<ConstantInt>(Cmp->getOperand(1));
-  if (!Zero || !Zero->isZero())
-    return nullptr;
-  if (Cmp->getPredicate() == ICmpInst::ICMP_EQ)
-    return BR->getSuccessor(1);
-  if (Cmp->getPredicate() == ICmpInst::ICMP_NE)
-    return BR->getSuccessor(0);
-  return nullptr;
-}
-
-static bool insertResetFPState(Function &F, unsigned OptLevel) {
-  if (!Triple(F.getParent()->getTargetTriple()).isAArch64() ||
-      OptLevel < 2) { // 2: O2
-    return false;
-  }
-  bool Changed = false;
-  SmallPtrSet<BasicBlock *, 4> Seen;
-
-  for (BasicBlock &BB : F) {
-    auto *BR = dyn_cast<CondBrInst>(BB.getTerminator());
-    BasicBlock *ExcepBB = getFPConvertExceptionSucc(BR);
-    if (!ExcepBB || !Seen.insert(ExcepBB).second)
-      continue;
-    auto InsertPt = ExcepBB->getFirstNonPHIIt();
-    InsertPt.setHeadBit(false); // Keep the call after leading debug records.
-    IRBuilder<> Builder(ExcepBB, InsertPt);
-    // insert call void @llvm.cj.reset.fp.state()
-    Function *ResetFpStateFunc = Intrinsic::getOrInsertDeclaration(
-        F.getParent(), Intrinsic::cj_reset_fp_state);
-    Builder.CreateCall(ResetFpStateFunc, {});
-    Changed = true;
-  }
-  return Changed;
-}
-
 static bool lowerCJIntrinsics(Function &F) {
   bool Changed = false;
   for (auto I = inst_begin(F); I != inst_end(F);) {
@@ -1358,7 +1307,6 @@ static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
   Changed |= replaceInvalidAddrpaceCast(F);
   const Triple TT(F.getParent()->getTargetTriple());
   Changed |= insertStackCheck(F);
-  Changed |= insertResetFPState(F, OptLevel);
   if (!CangjieLTOPreOpt && OptLevel >= 2 && !OptForSize && !F.hasOptSize() &&
       !F.hasMinSize() && !hasStatepointOrRelocate(F)) {
     Changed |= inlineUpdateVMTFastPath(F);

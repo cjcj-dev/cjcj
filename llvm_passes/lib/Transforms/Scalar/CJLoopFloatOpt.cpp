@@ -70,105 +70,10 @@ static bool isNoDecimalDouble(Value *V) {
   return APF.isInteger();
 }
 
-struct FPConvertCheckChain {
-  IntrinsicInst *GetFpState = nullptr;
-  BinaryOperator *AndInst = nullptr;
-  ICmpInst *CmpInst = nullptr;
-  CondBrInst *BRInst = nullptr;
-  BasicBlock *NormalBB = nullptr;
-  BasicBlock *ExcepBB = nullptr;
-};
-
-static bool hasFPConvertCheckTag(const CondBrInst *BR, StringRef Tag) {
-  if (!BR)
-    return false;
-  const MDNode *MD = BR->getMetadata("cj.fp.convert.check");
-  if (!MD || MD->getNumOperands() != 1)
-    return false;
-  auto *S = dyn_cast_or_null<MDString>(MD->getOperand(0).get());
-  return S && S->getString() == Tag;
-}
-
-static bool matchFPToSICheckChain(Instruction *FPToSI,
-                                  FPConvertCheckChain &Out) {
-  if (!FPToSI || !FPToSI->getType()->isIntegerTy(64))
-    return false;
-  BasicBlock *BB = FPToSI->getParent();
-  for (User *U : FPToSI->users()) {
-    auto *CI = dyn_cast<IntrinsicInst>(U);
-    if (!CI || CI->getIntrinsicID() != Intrinsic::cj_get_fp_state ||
-        CI->getParent() != BB || !CI->hasOneUse())
-      continue;
-    auto *AndInst = dyn_cast<BinaryOperator>(*CI->user_begin());
-    if (!AndInst || AndInst->getOpcode() != Instruction::And ||
-        AndInst->getParent() != BB || !AndInst->hasOneUse())
-      continue;
-    auto *Mask = dyn_cast<ConstantInt>(AndInst->getOperand(1));
-    if (!Mask || !Mask->isOne())
-      continue;
-    auto *CmpInst = dyn_cast<ICmpInst>(*AndInst->user_begin());
-    if (!CmpInst || CmpInst->getParent() != BB || !CmpInst->hasOneUse())
-      continue;
-    auto *Zero = dyn_cast<ConstantInt>(CmpInst->getOperand(1));
-    if (!Zero || !Zero->isZero())
-      continue;
-    auto *BRInst = dyn_cast<CondBrInst>(*CmpInst->user_begin());
-    if (!BRInst || BRInst->getParent() != BB ||
-        !hasFPConvertCheckTag(BRInst, "fp.convert.exception"))
-      continue;
-    if (CmpInst->getPredicate() == ICmpInst::ICMP_EQ) {
-      Out.NormalBB = BRInst->getSuccessor(0);
-      Out.ExcepBB = BRInst->getSuccessor(1);
-    } else if (CmpInst->getPredicate() == ICmpInst::ICMP_NE) {
-      Out.NormalBB = BRInst->getSuccessor(1);
-      Out.ExcepBB = BRInst->getSuccessor(0);
-    } else {
-      continue;
-    }
-    Out.GetFpState = CI;
-    Out.AndInst = AndInst;
-    Out.CmpInst = CmpInst;
-    Out.BRInst = BRInst;
-    return true;
-  }
-  return false;
-}
-
 static bool checkFPUse(PHINode *PHI, Loop *L, Value *LatchVal,
                        bool &HasUnsignedSat) {
   bool hasSimpleFloatComputation = false;
   HasUnsignedSat = false;
-  SmallPtrSet<BasicBlock *, 4> ExcepBlocks;
-  SmallPtrSet<BasicBlock *, 4> BoundCheckBlocks;
-
-  // First collect exception-path blocks anchored by !cj.fp.convert.check
-  // chains on FPToSI users of PHI (zero BB-name dependence).
-  for (User *U : PHI->users()) {
-    auto *Inst = dyn_cast<Instruction>(U);
-    if (!Inst || Inst->getOpcode() != Instruction::FPToSI)
-      continue;
-    FPConvertCheckChain Chain;
-    if (!matchFPToSICheckChain(Inst, Chain))
-      return false;
-    ExcepBlocks.insert(Chain.ExcepBB);
-    if (auto *BR0 = dyn_cast<CondBrInst>(Chain.ExcepBB->getTerminator())) {
-      if (hasFPConvertCheckTag(BR0, "not.inf.nan")) {
-        for (unsigned I = 0; I < 2; ++I) {
-          BasicBlock *S1 = BR0->getSuccessor(I);
-          auto *BR1 = dyn_cast<CondBrInst>(S1->getTerminator());
-          if (!hasFPConvertCheckTag(BR1, "lower.bound.ok"))
-            continue;
-          BoundCheckBlocks.insert(S1);
-          for (unsigned J = 0; J < 2; ++J) {
-            BasicBlock *S2 = BR1->getSuccessor(J);
-            if (hasFPConvertCheckTag(dyn_cast<CondBrInst>(S2->getTerminator()),
-                                     "upper.bound.ok"))
-              BoundCheckBlocks.insert(S2);
-          }
-        }
-      }
-    }
-  }
 
   for (auto Use : PHI->users()) {
     auto *Inst = dyn_cast<Instruction>(Use);
@@ -191,25 +96,6 @@ static bool checkFPUse(PHINode *PHI, Loop *L, Value *LatchVal,
       }
       if (CI->getIntrinsicID() == Intrinsic::fptoui_sat) {
         HasUnsignedSat = true;
-      }
-      break;
-    }
-    case Instruction::FPToSI: {
-      FPConvertCheckChain Chain;
-      if (!matchFPToSICheckChain(Inst, Chain)) {
-        return false;
-      }
-      break;
-    }
-    case Instruction::BitCast: {
-      if (!ExcepBlocks.contains(Inst->getParent())) {
-        return false;
-      }
-      break;
-    }
-    case Instruction::FCmp: {
-      if (!BoundCheckBlocks.contains(Inst->getParent())) {
-        return false;
       }
       break;
     }
@@ -319,25 +205,6 @@ static void replaceFloatToInt(PHINode *PHI,
       RemoveInsts.insert(Inst); // fptosi.sat or fptoui.sat
       Inst->replaceAllUsesWith(NewPHI);
       break;
-    case Instruction::FPToSI: {
-      FPConvertCheckChain Chain;
-      bool Matched = matchFPToSICheckChain(Inst, Chain);
-      assert(Matched && "Expected verified FPToSI check chain");
-      (void)Matched;
-      RemoveInsts.insert(Chain.BRInst);
-      RemoveInsts.insert(Chain.CmpInst);
-      RemoveInsts.insert(Chain.AndInst);
-      RemoveInsts.insert(Chain.GetFpState);
-      RemoveInsts.insert(Inst);
-      IRBuilder<> Builder(Chain.BRInst);
-      Builder.CreateBr(Chain.NormalBB);
-      Inst->replaceAllUsesWith(NewPHI);
-      break;
-    }
-    case Instruction::BitCast:
-    case Instruction::FCmp:
-      // remove later by DCE
-      break;
     case Instruction::FAdd:
     case Instruction::FSub: {
       Value *Val = nullptr;
@@ -394,40 +261,23 @@ static void eraseInsts(SetVector<Instruction *> &RemoveInsts) {
  * ## before opt
  * ===========================================================
  * loop.header:
- * %fpVal = phi double [ 1.000000e+00, %preheader ], [ %faddVal, %loop.body ]
+ * %fpVal = phi double [ 1.000000e+00, %preheader ], [ %faddVal, %loop.header ]
+ * %26 = call i64 @llvm.fptosi.sat.i64.f64(double %fpVal)
  * ...
- * %26 = fptosi double %fpVal to i64
- * %27 = call i64 @llvm.cj.get.fp.state.i64(i64 %26)
- * %28 = and i64 %27, 1
- * %29 = icmp eq i64 %28, 0
- * br i1 %29, label %loop.body, label %fp.convert.exception
- *
- * fp.convert.exception:
- * %30 = bitcast double %fpVal to i64
- *
- * not.inf.nan:
- * %f2i.lt.min = fcmp ogt double %fpVal, 0xC3E0000000000001
- *
- * lower.bound.ok:
- * %f2i.gt.max = fcmp olt double %fpVal, 0x43E0000000000000
- *
- * loop.body:
  * %selectVal = select i1 %icmpeq, double 1.000000e+00, double 2.000000e+00
  * %faddVal = fadd double %fpVal, %selectVal
- * %exitcond.not = icmp eq i64 %25, 3000000
+ * %exitcond.not = icmp eq i64 %26, 3000000
  * br i1 %exitcond.not, label %exit, label %loop.header
  *
  * ## after opt
  * ===========================================================
  * loop.header:
- * %25 = phi i64 [ 1, %preheader ], [ %34, %loop.body ]
- * br label %loop.body
- *
- * loop.body:
+ * %25 = phi i64 [ 1, %preheader ], [ %34, %loop.header ]
+ * ...
  * %33 = select i1 %icmpeq, i64 1, i64 2
  * %34 = add i64 %25, %33
  * %35 = sitofp i64 %34 to double
- * %exitcond.not = icmp eq i64 %26, 3000000
+ * %exitcond.not = icmp eq i64 %25, 3000000
  * br i1 %exitcond.not, label %exit, label %loop.header
  */
 bool loopFPComputationOpt(Function &, LoopInfo &LI, ScalarEvolution &SE) {

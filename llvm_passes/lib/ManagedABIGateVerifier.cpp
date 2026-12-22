@@ -347,8 +347,6 @@ static bool isCangjiePrivateIntrinsic(Intrinsic::ID ID) {
   case Intrinsic::cj_atomic_load:
   case Intrinsic::cj_atomic_swap:
   case Intrinsic::cj_atomic_compare_swap:
-  case Intrinsic::cj_get_fp_state:
-  case Intrinsic::cj_reset_fp_state:
   case Intrinsic::cj_set_location:
   case Intrinsic::cj_blackhole:
   case Intrinsic::cj_get_type_info:
