@@ -78,7 +78,9 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "cj-scalarize-gc-vectors") { MPM.addPass(CJScalarizeGCPtrVectors()); return true; }
         if (Name == "cj-barrier-opt") { MPM.addPass(CJBarrierOpt()); return true; }
         if (Name == "managed-abi-gate-verifier") { MPM.addPass(ManagedABIGateVerifierPass()); return true; }
-        if (Name == "place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }
+        // LLVM's built-in "place-safepoints" function pass shadows our spelling in
+        // opt; "cj-place-safepoints" always selects this module pass.
+        if (Name == "place-safepoints" || Name == "cj-place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }
         if (Name == "cj-rewrite-statepoint") { MPM.addPass(CJRewriteStatepoint()); return true; }
         if (Name == "cj-wasm-roots") { MPM.addPass(CJWasmRootsPass()); return true; }
         if (Name == "cj-tsan") { MPM.addPass(CJThreadSanitizerPass()); return true; }

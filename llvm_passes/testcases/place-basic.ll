@@ -1,4 +1,4 @@
-; RUN: opt < %s -S -passes=place-safepoints,verify | FileCheck %s
+; RUN: opt < %s -S -passes=cj-place-safepoints,verify | FileCheck %s
 
 
 ; Do we insert a simple entry safepoint?

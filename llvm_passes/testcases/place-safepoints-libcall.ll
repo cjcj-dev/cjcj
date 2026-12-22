@@ -1,4 +1,4 @@
-; RUN: opt -S -passes=place-safepoints,verify < %s | FileCheck %s
+; RUN: opt -S -passes=cj-place-safepoints,verify < %s | FileCheck %s
 
 ; Libcalls will not contain a safepoint poll, so check that we insert
 ; a safepoint in a loop containing a libcall.

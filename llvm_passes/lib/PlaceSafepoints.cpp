@@ -970,7 +970,8 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
   unsigned HeaderBodyIdx = 0;
 
   // Pattern 1: Latch-counted loop (rotated form: latch tests Next vs Limit).
-  auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+  Instruction *LatchTerm = Latch->getTerminator();
+  auto *LatchBr = dyn_cast<CondBrInst>(LatchTerm);
   if (LatchBr && L->isLoopExiting(Latch)) {
     unsigned BackedgeIdx = 2;
     BasicBlock *Exit = nullptr;
@@ -1017,7 +1018,7 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
   // Header contains only PHIs + Cmp(IV, Limit) + Br(Body, HeaderExit), while
   // Latch updates IV by +/- 1 and branches back to Header (unconditionally or
   // on a data-dependent early exit).
-  if (!Next && Header != Latch && LatchBr) {
+  if (!Next && Header != Latch && isa<CondBrInst, UncondBrInst>(LatchTerm)) {
     if (auto *HeaderBr = dyn_cast<CondBrInst>(Header->getTerminator())) {
       BasicBlock *S0 = HeaderBr->getSuccessor(0);
       BasicBlock *S1 = HeaderBr->getSuccessor(1);
