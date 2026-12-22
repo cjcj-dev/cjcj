@@ -15,7 +15,7 @@ import cjcj::option.GlobalOptions
 import cjcj::basic.StringConvertor
 @When[os == "Windows"]
 import cjcj::utils.CJC_ASSERT
-import cjcj::utils.{FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
+import cjcj::utils.{ANNOTATION_VAR_POSTFIX, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
 
 @When[os != "Windows"]
 foreign func rename(source: CString, destination: CString): Int32
@@ -726,15 +726,18 @@ public class CHIRSplitter {
             // so they remain module-local (`internal`) without cross-partition promotion.
             let targetIndex = if (name == GV_PKG_INIT_ONCE_FLAG || name == "has_invoked_pkg_init_literal") {
                 mainIdx
+            } else if (name.contains(ANNOTATION_VAR_POSTFIX) && (let Some(initFn) <- globalVar.GetInitFunc()) &&
+                (let Some(owner) <- subCHIRPackagesCache.funcsCache.get(initFn.GetIdentifierWithoutPrefix()))) {
+                // The initializer is the only user of an annotation target. Keep both internal
+                // to its partition so the ELF linker never sees '@' as a version delimiter.
+                owner
             } else if (subCHIRPackagesCache.gvsCache.contains(name)) {
                 subCHIRPackagesCache.gvsCache[name]
             } else {
                 NextRoundRobinIndex(packages)
             }
             let _ = packages[targetIndex].AddGlobalVar(globalVar)
-            if (!subCHIRPackagesCache.gvsCache.contains(name)) {
-                subCHIRPackagesCache.gvsCache[name] = targetIndex
-            }
+            subCHIRPackagesCache.gvsCache[name] = targetIndex
         }
     }
 
