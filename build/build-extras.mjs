@@ -256,8 +256,10 @@ async function buildExtras(options, darwinToolsSdk) {
   const steps = (
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
-  // --host-sdk supplies compilers that run here; the Darwin SDK's own cannot.
-  const linuxCross = darwinOnLinux(platform) && Boolean(options['host-sdk']);
+  // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT. The Darwin SDK's own cjc cannot run here.
+  const linuxCross = darwinOnLinux(platform) && Boolean(process.env.MACOS_SDK_ROOT);
+  if (linuxCross && !options['host-sdk'])
+    throw Error('cross-compiling ' + platform.key + ' extras on Linux requires --host-sdk');
   const crossHost = darwinX64OnArm(platform) || linuxCross;
   if (steps.includes('tools') && crossHost && !darwinToolsSdk) {
     if (!options['host-sdk'] || !options['target-node'])
