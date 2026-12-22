@@ -34,8 +34,17 @@ private func InheritsInterface(sub: InheritableDecl, sup: InheritableDecl): Bool
     return false
 }
 
+// A property has a default implementation when its accessors do.
+private func HasDefaultImpl(decl: Decl): Bool {
+    if (let Some(propDecl) <- (decl as PropDecl)) {
+        if (!propDecl.getters.isEmpty()) { return propDecl.getters[0].TestAttr(Attribute.DEFAULT) }
+        if (!propDecl.setters.isEmpty()) { return propDecl.setters[0].TestAttr(Attribute.DEFAULT) }
+    }
+    return decl.TestAttr(Attribute.DEFAULT)
+}
+
 private func IsModalDefault(decl: Decl): Bool {
-    return HasModalInputs(decl) && decl.TestAttr(Attribute.DEFAULT)
+    return HasModalInputs(decl) && HasDefaultImpl(decl)
 }
 
 // The modal default `general` is overridden by `specific`, declared in a sub-interface of its interface.
@@ -56,7 +65,7 @@ private func GetModalDefaults(signature: MemberSignature): ArrayList<Decl> {
 }
 
 private func IsConcreteMember(decl: Decl): Bool {
-    return !decl.TestAttr(Attribute.DEFAULT) && !decl.TestAttr(Attribute.ABSTRACT)
+    return !HasDefaultImpl(decl) && !decl.TestAttr(Attribute.ABSTRACT)
 }
 
 private func OverridesModalDefault(signature: MemberSignature, general: Decl): Bool {
@@ -131,12 +140,23 @@ private func OrderedUniqueTypes(values: ArrayList<Ty>): ArrayList<Ty> {
     return ordered
 }
 
-private func StringifyInconsistentTypes(inconsistentTypes: TySet, childTy!: Option<Ty> = None): String {
-    let types = ArrayList<Ty>()
-    for (ty in inconsistentTypes.values) {
-        if (!SameTy(Some(ty), childTy)) { types.add(ty) }
+private func StringifyInconsistentTypes(inconsistentTypes: ModalTySet, childTy!: Option<FuncTy> = None): String {
+    let types = ArrayList<ModalMemberTy>()
+    for (value in inconsistentTypes.values) {
+        if ((let Some(child) <- childTy) && value.mode == child.retMode && SameTy(value.ty, child.retTy)) { continue }
+        types.add(value)
     }
-    return "'" + Ty.GetTypesToStableStr(OrderedUniqueTypes(types), "', '") + "'"
+    sort(types, by: { left: ModalMemberTy, right: ModalMemberTy =>
+        if (CompTyByNames(left.ty, right.ty)) { Ordering.LT }
+        else if (CompTyByNames(right.ty, left.ty)) { Ordering.GT }
+        else { left.mode.WireValue().compare(right.mode.WireValue()) }
+    }, stable: true)
+    let text = StringBuilder()
+    for (value in types) {
+        if (text.size > 0) { text.append("', '") }
+        text.append(Ty.GetTypesToStableStr(ArrayList<Ty>([value.ty]), "") + value.mode.Suffix())
+    }
+    return "'${text}'"
 }
 
 private func IsAstVisibleInRelation(node: Node, relation: PackageRelation): Bool {
@@ -1125,7 +1145,7 @@ public class StructInheritanceChecker {
         parent: MemberSignature,
         updated: MemberSignature,
         status: (Bool, Bool),
-        inconsistentTypes: TySet
+        inconsistentTypes: ModalTySet
     ): Bool {
         let parentTy = FuncTyFromOption(parent.ty)
         let childTy = FuncTyFromOption(child.ty)
@@ -1171,6 +1191,16 @@ public class StructInheritanceChecker {
         return true
     }
 
+    // Properties of one name and mode have to agree on the type.
+    private func ComputeInconsistentPropTypes(child: MemberSignature, parent: MemberSignature, inconsistentTypes: ModalTySet): Unit {
+        let parentTy = parent.ty ?? return ()
+        let childTy = child.ty ?? return ()
+        if (!Ty.IsTyCorrect(parentTy) || !Ty.IsTyCorrect(childTy)) { return }
+        if (!typeManager.IsTyEqual(parentTy, childTy)) {
+            SetPossibleInconsistentType(parent, child, inconsistentTypes)
+        }
+    }
+
     public func UpdateInheritedMemberIfNeeded(
         inheritedMembers: MemberMap,
         child: MemberSignature,
@@ -1185,7 +1215,7 @@ public class StructInheritanceChecker {
         if (let Some(outer) <- childDecl.outerDecl) {
             needImplement = needImplement || outer.astKind == ASTKind.INTERFACE_DECL
         }
-        let inconsistentTypes = TySet()
+        let inconsistentTypes = ModalTySet()
         for (entry in inheritedMembers.GetEntries(childDecl.identifier.Val())) {
             let parent = entry.signature.Clone()
             if (let None <- parent.decl) {
@@ -1222,6 +1252,13 @@ public class StructInheritanceChecker {
                     inconsistentTypes
                 )
                 inconsistentType = inconsistentType && !consistent
+            } else if (parentDecl.astKind == ASTKind.PROP_DECL) {
+                // Both have the same mode here. A different type is a conflict, not an override.
+                ComputeInconsistentPropTypes(child, parent, inconsistentTypes)
+                shouldUpdate = !TyOptionsDiffer(parent.ty, child.ty)
+                if (!inconsistentTypes.IsEmpty()) {
+                    UpdateInconsistentTypesForInheritance(entry.signature, parent, inconsistentTypes)
+                }
             } else if (inconsistentType) {
                 SetPossibleInconsistentType(parent, child, inconsistentTypes)
             }
@@ -1326,16 +1363,19 @@ public class StructInheritanceChecker {
         }
     }
 
-    private func AreReturnTypesCompatible(parentTy: FuncTy, childTy: FuncTy, inconsistentTypes!: TySet = TySet()): Bool {
-        for (ty in inconsistentTypes.values) {
-            if (!typeManager.IsSubtype(childTy.retTy, ty, implicitBoxed: false)) {
+    private func AreReturnTypesCompatible(parentTy: FuncTy, childTy: FuncTy, inconsistentTypes!: ModalTySet = ModalTySet()): Bool {
+        // Modes count for copy types too: an override must keep the signature callers see.
+        for (value in inconsistentTypes.values) {
+            if (!childTy.retMode.IsSubMode(value.mode) ||
+                !typeManager.IsSubtype(childTy.retTy, value.ty, implicitBoxed: false)) {
                 return false
             }
         }
         if (!CheckReturnOverrideByGeneric(parentTy, childTy)) {
             return false
         }
-        return typeManager.IsSubtype(childTy.retTy, parentTy.retTy, implicitBoxed: false)
+        return childTy.retMode.IsSubMode(parentTy.retMode) &&
+            typeManager.IsSubtype(childTy.retTy, parentTy.retTy, implicitBoxed: false)
     }
 
     private func CheckReturnOverrideByGeneric(parentTy: FuncTy, childTy: FuncTy): Bool {
@@ -1397,8 +1437,12 @@ public class StructInheritanceChecker {
                     return
                 }
                 if (parentDecl.astKind == ASTKind.PROP_DECL) {
-                    CheckInheritanceAttributes(parent, childDecl)
-                    CheckPropertyInheritance(parent, childDecl)
+                    if (CheckPropImplRelation(parent, child)) {
+                        CheckInheritanceAttributes(parent, childDecl)
+                        CheckPropertyInheritance(parent, child)
+                    } else {
+                        CheckInheritedPropOverload(parent, child)
+                    }
                 } else if (parentDecl.IsFunc()) {
                     if (CheckImplementationRelation(parent, child)) {
                         CheckInheritanceAttributes(parent, childDecl)
@@ -1418,8 +1462,12 @@ public class StructInheritanceChecker {
                         continue
                     }
                     if (interfaceDecl.astKind == ASTKind.PROP_DECL) {
-                        CheckInheritanceForInterface(interfaceSig, child)
-                        CheckPropertyInheritance(interfaceSig, childDecl)
+                        if (CheckPropImplRelation(interfaceSig, child)) {
+                            CheckInheritanceForInterface(interfaceSig, child)
+                            CheckPropertyInheritance(interfaceSig, child)
+                        } else {
+                            CheckInheritedPropOverload(interfaceSig, child)
+                        }
                     } else if (interfaceDecl.IsFunc()) {
                         if (CheckImplementationRelation(interfaceSig, child)) {
                             CheckIncompleteOverrideOrImplOfExtend(interfaceSig, child)
@@ -1778,19 +1826,52 @@ public class StructInheritanceChecker {
         }
     }
 
-    private func CheckPropertyInheritance(parent: MemberSignature, child: Decl): Unit {
+    // The signature types are instantiated for the checked declaration; those of the declarations are not.
+    private func HasSameDataType(parent: MemberSignature, child: MemberSignature): Bool {
+        let parentTy = parent.ty ?? return false
+        let childTy = child.ty ?? return false
+        return typeManager.IsTyEqual(parentTy, childTy)
+    }
+
+    // Properties of one name with different modes are overloads: neither implements the other.
+    private func CheckPropImplRelation(parent: MemberSignature, child: MemberSignature): Bool {
+        let parentProp = (parent.decl.getOrThrow() as PropDecl) ?? return false
+        let childProp = (child.decl.getOrThrow() as PropDecl) ?? return false
+        return HasSameDataType(parent, child) && PropertyMode(parentProp) == PropertyMode(childProp)
+    }
+
+    private func CheckInheritedPropOverload(parent: MemberSignature, child: MemberSignature): Unit {
+        let parentDecl = parent.decl.getOrThrow()
+        let childDecl = child.decl.getOrThrow()
+        // Instance properties can be overloaded by mode, but only with one data type.
+        if (HasSameDataType(parent, child) && !parentDecl.TestAttr(Attribute.STATIC) && !childDecl.TestAttr(Attribute.STATIC)) {
+            return
+        }
+        let builder = DiagnoseRefactor(diag, DiagKindRefactor.sema_property_override_implement_type_diff, childDecl)
+        builder.AddNote(DeclIdentifierRange(parentDecl), "'${parentDecl.identifier.Val()}' is previously declared here")
+        builder.Emit()
+    }
+
+    private func CheckPropertyInheritance(parent: MemberSignature, childSig: MemberSignature): Unit {
         if (let None <- parent.decl) {
             return
         }
         let parentDecl = parent.decl.getOrThrow()
+        let child = childSig.decl.getOrThrow()
         if (parentDecl.astKind != ASTKind.PROP_DECL) {
             return
         }
-        if (TyOptionsDiffer(parent.ty, child.GetTy()) || !parent.inconsistentTypes.IsEmpty()) {
-            DiagnoseRefactor(diag, DiagKindRefactor.sema_property_override_implement_type_diff, child).Emit()
-        }
         if (let Some(parentProp) <- (parentDecl as PropDecl)) {
             if (let Some(childProp) <- (child as PropDecl)) {
+                // The mode of an instance property is also its receiver mode, so copy types are exempt only when static.
+                var isStaticCopy = false
+                if (childProp.TestAttr(Attribute.STATIC) && (let Some(ty) <- childSig.ty)) {
+                    isStaticCopy = typeManager.IsModalCopyType(ty)
+                }
+                let sameMode = isStaticCopy || PropertyMode(parentProp) == PropertyMode(childProp)
+                if (!HasSameDataType(parent, childSig) || !sameMode || !parent.inconsistentTypes.IsEmpty()) {
+                    DiagnoseRefactor(diag, DiagKindRefactor.sema_property_override_implement_type_diff, child).Emit()
+                }
                 if (childProp.isVar != parentProp.isVar) {
                     let kind = if (parentProp.isVar) {
                         DiagKindRefactor.sema_property_have_same_declaration_in_inherit_mut
@@ -1894,17 +1975,17 @@ public class StructInheritanceChecker {
                                 CheckAccessVisibility(parentFunc, childFunc, diagNode)
                                 CheckGenericTypeArgInfo(parent, child)
                             } else if (inheritedByExtension || !CheckReturnOverrideByGeneric(parentFuncTy, childFuncTy)) {
-                                let builder = DiagnoseRefactor(diag, DiagKindRefactor.sema_return_type_invariance, childFunc, arguments: [childFunc.identifier.Val(), parentFuncTy.retTy.String()])
+                                let builder = DiagnoseRefactor(diag, DiagKindRefactor.sema_return_type_invariance, childFunc, arguments: [childFunc.identifier.Val(), parentFuncTy.retTy.String() + parentFuncTy.retMode.Suffix()])
                                 builder.AddNote(DeclRange(parentFunc), "cannot override/implement the following function")
                                 builder.Emit()
                             } else {
                                 var targetFunc: FuncDecl = parentFunc
-                                var inconsistentTypesText = "'" + parentFuncTy.retTy.String() + "'"
+                                var inconsistentTypesText = "'" + parentFuncTy.retTy.String() + parentFuncTy.retMode.Suffix() + "'"
                                 if (!parent.inconsistentTypes.IsEmpty()) {
                                     targetFunc = childFunc
                                     inconsistentTypesText = StringifyInconsistentTypes(
                                         parent.inconsistentTypes,
-                                        childTy: Some(childFuncTy.retTy)
+                                        childTy: Some(childFuncTy)
                                     )
                                 }
                                 let builder = diag.DiagnoseRefactor(
@@ -1914,7 +1995,7 @@ public class StructInheritanceChecker {
                                 )
                                 builder.AddNote(
                                     DeclIdentifierRange(targetFunc),
-                                    "'" + childFuncTy.retTy.String() + "' is not a subtype of " + inconsistentTypesText
+                                    "'" + childFuncTy.retTy.String() + childFuncTy.retMode.Suffix() + "' is not a subtype of " + inconsistentTypesText
                                 )
                                 builder.Emit()
                             }
@@ -2004,7 +2085,7 @@ public class StructInheritanceChecker {
         if (let Some(parentDecl) <- parent.decl) {
             if (!SameModalInputs(child, parentDecl)) { return false }
             if ((parentDecl.astKind != ASTKind.FUNC_DECL && parentDecl.astKind != ASTKind.PROP_DECL) ||
-                !parentDecl.TestAttr(Attribute.DEFAULT)) {
+                !HasDefaultImpl(parentDecl)) {
                 return false
             }
             if (let Some(parentOuter) <- parentDecl.outerDecl) {
