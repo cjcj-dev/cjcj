@@ -1367,11 +1367,7 @@ static BasicBlock *normalizeForInvokeSafepoint(BasicBlock *BB,
 // machine model for purposes of optimization.  We have to strip these on
 // both function declarations and call sites.
 static constexpr Attribute::AttrKind FnAttrsToStrip[] = {
-    Attribute::ReadNone,
-    Attribute::ReadOnly,
-    Attribute::WriteOnly,
-        Attribute::NoSync,
-    Attribute::NoFree};
+    Attribute::Memory, Attribute::NoSync, Attribute::NoFree};
 
 // Create new attribute set containing only attributes which can be transferred
 // from original call to the safepoint.
