@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/Transforms/Scalar/CJScalarizeGCPtrVectors.h"
+#include "cjcj/CJSupport.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -106,23 +107,26 @@ class Scalarizer {
     return Result;
   }
 
+  Value *laneAddress(IRBuilder<> &B, Value *Addr, uint64_t Offset) {
+    if (!Offset)
+      return Addr;
+    return B.CreatePtrAdd(
+        Addr, ConstantInt::get(DL.getIndexType(Addr->getType()), Offset));
+  }
+
   Value *lowerLane(IRBuilder<> &B, Instruction &I, unsigned N) {
     auto Op = [&](unsigned K) { return lane(B, I.getOperand(K), N); };
     Type *Ty = I.getType()->getScalarType();
     if (auto *L = dyn_cast<LoadInst>(&I)) {
       uint64_t Offset = N * uint64_t(DL.getPointerSize(1));
-      Value *Addr = L->getPointerOperand();
-      if (Offset)
-        Addr = B.CreatePtrAdd(Addr, B.getInt64(Offset));
+      Value *Addr = laneAddress(B, L->getPointerOperand(), Offset);
       auto *Load = B.CreateLoad(Ty, Addr, L->getName() + ".lane");
       copyMemoryProperties(*Load, *L, Offset);
       return Load;
     }
     if (auto *S = dyn_cast<StoreInst>(&I)) {
       uint64_t Offset = N * uint64_t(DL.getPointerSize(1));
-      Value *Addr = S->getPointerOperand();
-      if (Offset)
-        Addr = B.CreatePtrAdd(Addr, B.getInt64(Offset));
+      Value *Addr = laneAddress(B, S->getPointerOperand(), Offset);
       auto *Store = B.CreateStore(Op(0), Addr);
       copyMemoryProperties(*Store, *S, Offset);
       return nullptr;
@@ -197,6 +201,13 @@ class Scalarizer {
     if (Managed)
       Parts[&I] = std::move(Values);
     else if (!I.getType()->isVoidTy()) {
+      // A bitcast from a one-lane vector can return the scalar pointer.
+      if (!I.getType()->isVectorTy()) {
+        if (Width != 1 || I.getType() != Values[0]->getType())
+          unsupported(*I.getFunction(), I.getOpcodeName());
+        Replacements.emplace_back(&I, Values[0]);
+        return;
+      }
       // Reassemble only non-managed results (icmp, ptrtoint, AS0 casts).
       Value *Result = PoisonValue::get(I.getType());
       for (unsigned N = 0; N < Width; ++N)
@@ -218,7 +229,11 @@ public:
     bool Changed = false;
     for (Instruction &I : instructions(F)) {
       if (auto *AI = dyn_cast<AllocaInst>(&I)) {
-        if (isGCVector(AI->getAllocatedType())) {
+        if (containsGCVector(AI->getAllocatedType())) {
+          if (!AI->getAllocatedType()->isVectorTy())
+            report_fatal_error("cj-scalarize-gc-vectors: unsupported aggregate "
+                               "alloca containing GC pointer vector in " +
+                               F.getName());
           lowerAlloca(*AI, DL);
           Changed = true;
         }
@@ -286,8 +301,14 @@ public:
           cast<PHINode>(V)->addIncoming(lane(B, Phi->getIncomingValue(K), N),
                                         Phi->getIncomingBlock(K));
     }
-    for (auto &[I, Replacement] : Replacements)
-      I->replaceAllUsesWith(Replacement);
+    for (auto &[I, Replacement] : Replacements) {
+      // In unreachable code, a cycle can collapse to a self-reference
+      // either immediately or as WeakTrackingVH follows earlier replacements.
+      Value *New = Replacement;
+      if (New == I)
+        New = PoisonValue::get(I->getType());
+      I->replaceAllUsesWith(New);
+    }
     for (PHINode *Phi : Phis)
       Phi->dropAllReferences();
     for (Instruction *I : llvm::reverse(Dead))

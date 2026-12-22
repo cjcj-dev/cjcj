@@ -486,14 +486,6 @@ void GCLiveAnalysis::analyzeParsePointLiveness(CallBase *Call,
 // Track unsupported vectors through the same dataflow (including PHI edges)
 // as scalar roots. Diagnose them only if they actually reach a safepoint.
 // Do not widen isHandledGCPointerType: relocation cannot handle these values.
-static bool containsGCVector(Type *Ty) {
-  if (auto *ST = dyn_cast<StructType>(Ty))
-    return llvm::any_of(ST->elements(), containsGCVector);
-  if (auto *AT = dyn_cast<ArrayType>(Ty))
-    return containsGCVector(AT->getElementType());
-  return Ty->isVectorTy() && isGCPointerType(Ty->getScalarType());
-}
-
 static bool trackForGCLiveness(Type *Ty) {
   return isHandledGCPointerType(Ty) || containsGCVector(Ty);
 }

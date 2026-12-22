@@ -11,6 +11,15 @@
 using namespace llvm;
 
 bool llvm::isHandledGCPointerType(Type *T) { return isGCPointerType(T) || (T->isStructTy() && containsGCPtrType(T)); }
+
+bool llvm::containsGCVector(Type *Ty) {
+  if (auto *ST = dyn_cast<StructType>(Ty))
+    return llvm::any_of(ST->elements(), containsGCVector);
+  if (auto *AT = dyn_cast<ArrayType>(Ty))
+    return containsGCVector(AT->getElementType());
+  return Ty->isVectorTy() && isGCPointerType(Ty->getScalarType());
+}
+
 bool llvm::isMemoryContainsGCPtrType(Type *T) {
   // Opaque pointers carry no pointee type. Aggregate layouts are recovered
   // from site metadata by CJGCLiveAnalysis before this query is needed.

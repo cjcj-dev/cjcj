@@ -6,6 +6,7 @@
 
 namespace llvm {
 bool isHandledGCPointerType(Type *T);
+bool containsGCVector(Type *Ty);
 bool isMemoryContainsGCPtrType(Type *T);
 Value *findMemoryBasePointer(Value *V);
 bool isCJWriteBarrierIntrinsic(Intrinsic::ID ID);

@@ -3162,6 +3162,16 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
          "need function body to rewrite statepoints in");
   assert(shouldRewriteStatepointsIn(F) && "mismatch in rewrite decision");
 
+  // Opaque alloca pointers hide their payload from SSA liveness. Reject
+  // unlowered vector slots before any early return or stack layout analysis.
+  for (Instruction &I : instructions(F)) {
+    auto *AI = dyn_cast<AllocaInst>(&I);
+    if (AI && containsGCVector(AI->getAllocatedType()))
+      report_fatal_error("Unscalarized GC pointer vector alloca in " +
+                         F.getName() + ". Run cj-scalarize-gc-vectors before "
+                                       "cj-rewrite-statepoint");
+  }
+
   auto NeedsRewrite = [&TLI](Instruction &I) {
     const auto *Call = dyn_cast<CallBase>(&I);
     if (!Call || isa<CallBrInst>(Call) || isa<GCStatepointInst>(Call) ||

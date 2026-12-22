@@ -36,12 +36,13 @@ declare void @collect() gc "cangjie"
 ; WASM-LABEL: define void @pair(
 ; WASM: %wasm.root.frame = alloca { ptr, ptr, i32, [2 x ptr addrspace(1)] }
 ; WASM: %[[A:[^ ]+]] = load ptr addrspace(1), ptr %src, align 16
-; WASM: %[[SRC:[^ ]+]] = getelementptr i8, ptr %src, i64 4
+; WASM: %[[SRC:[^ ]+]] = getelementptr i8, ptr %src, i32 4
 ; WASM: %[[B:[^ ]+]] = load ptr addrspace(1), ptr %[[SRC]], align 4
 ; WASM-DAG: store ptr addrspace(1) %[[A]],
 ; WASM-DAG: store ptr addrspace(1) %[[B]],
 ; WASM: store i32 2,
 ; WASM-NEXT: call void @collect()
+; WASM: getelementptr i8, ptr %dst, i32 4
 define void @pair(ptr %src, ptr %dst) gc "cangjie" !dbg !11 {
   %v = load <2 x ptr addrspace(1)>, ptr %src, align 16, !dbg !12
   call void @collect(), !dbg !12
@@ -133,6 +134,40 @@ define void @casts(ptr %dest, <2 x ptr> %src, <2 x i1> %mask, <2 x i64> %offsets
   %again = inttoptr <4 x i64> %bits to <4 x ptr addrspace(1)>
   store <4 x ptr addrspace(1)> %again, ptr %dest
   ret void
+}
+
+; CHECK-LABEL: define ptr addrspace(1) @single_lane(
+; CHECK-NEXT: ret ptr addrspace(1) %p
+define ptr addrspace(1) @single_lane(ptr addrspace(1) %p) gc "cangjie" {
+  %v = insertelement <1 x ptr addrspace(1)> poison, ptr addrspace(1) %p, i32 0
+  %r = bitcast <1 x ptr addrspace(1)> %v to ptr addrspace(1)
+  ret ptr addrspace(1) %r
+}
+
+; Non-PHI cycles are valid in unreachable blocks.
+; CHECK-LABEL: define ptr addrspace(1) @self_cycle(
+; CHECK: dead:
+; CHECK-NEXT: ret ptr addrspace(1) poison
+define ptr addrspace(1) @self_cycle() gc "cangjie" {
+  ret ptr addrspace(1) null
+dead:
+  %v = insertelement <2 x ptr addrspace(1)> poison, ptr addrspace(1) %e, i32 0
+  %e = extractelement <2 x ptr addrspace(1)> %v, i32 0
+  ret ptr addrspace(1) %e
+}
+
+; Replacing either extract first makes the other's tracked replacement itself.
+; CHECK-LABEL: define ptr addrspace(1) @mutual_cycle(
+; CHECK: dead:
+; CHECK-NEXT: ret ptr addrspace(1) poison
+define ptr addrspace(1) @mutual_cycle() gc "cangjie" {
+  ret ptr addrspace(1) null
+dead:
+  %v = insertelement <2 x ptr addrspace(1)> poison, ptr addrspace(1) %b, i32 0
+  %a = extractelement <2 x ptr addrspace(1)> %v, i32 0
+  %w = insertelement <2 x ptr addrspace(1)> poison, ptr addrspace(1) %a, i32 1
+  %b = extractelement <2 x ptr addrspace(1)> %w, i32 1
+  ret ptr addrspace(1) %a
 }
 
 ; A wide index must not be truncated to a valid lane.
