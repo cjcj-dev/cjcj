@@ -1288,10 +1288,11 @@ private:
     return "";
   }
 
-  // These intrinsics are declared memory(inaccessiblemem: readwrite), but their
-  // runtime entry points access caller-visible memory, or publish or release a
-  // pointer the caller accesses. Copying the declared effects would let the
-  // optimizer drop, forward or reorder those accesses across the call.
+  // The declared effects of these intrinsics are narrower than what their
+  // runtime entry points do: access caller-visible memory, publish or release a
+  // pointer the caller accesses, or update runtime state along with the heap.
+  // Copying them would let the optimizer drop, forward or reorder accesses
+  // across the call.
   static bool accessesCallerMemory(Intrinsic::ID IID) {
     switch (IID) {
     case Intrinsic::cj_acquire_rawdata:            // Writes *isCopy.
@@ -1304,6 +1305,10 @@ private:
     case Intrinsic::cj_throw_exception:            // Publishes the exception.
     case Intrinsic::cj_post_throw_exception:       // Resets the wrapper.
     case Intrinsic::cj_get_mtable_func_outertype:  // Writes the outer TypeInfo.
+    case Intrinsic::cj_maybe_local_write_ref:      // Updates the local roots.
+    case Intrinsic::cj_maybe_local_write_generic:  // Updates the local roots.
+    case Intrinsic::cj_demode_write_ref:           // Updates the local roots.
+    case Intrinsic::cj_invoke_gc:                  // Clears weak references.
       return true;
     default:
       return false;

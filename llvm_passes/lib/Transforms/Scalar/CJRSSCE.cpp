@@ -50,6 +50,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Transforms/Scalar.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -62,31 +63,10 @@ static cl::opt<bool> EnableCJRSSCE("enable-cj-rssce", cl::Hidden,
 
 using Interval = std::pair<uint64_t, uint64_t>;
 
-static std::pair<Value *, uint64_t>
-getBasePtrAndOffset(const DataLayout &DL, Value *V, Instruction *I,
-                    Instruction **LastClobberI = nullptr) {
-  // For example:
-  //   %16 = llvm.cj.gcread.ref(%cmp, %15)
-  //   store i8 addrspace(1)* %16, %17
-  // The Ptr now is %16, and we need to find cmp to check if cmp is same as
-  // BasePtr. And if V is a load instruction, we need to ensure that the load
-  // pointer is not clobbered starting from here.
+// Split the address V into its base pointer and constant byte offset.
+static std::pair<Value *, uint64_t> getBasePtrAndOffset(const DataLayout &DL,
+                                                        Value *V) {
   V = V->stripPointerCasts();
-  if (isa<StoreInst>(I)) {
-    Instruction *StartI = I->getFunction()->getEntryBlock().getFirstNonPHI();
-    if (auto *II = dyn_cast<IntrinsicInst>(V)) {
-      if (II->getIntrinsicID() == Intrinsic::cj_gcread_ref)
-        V = II->getArgOperand(1)->stripPointerCasts();
-      else if (II->getIntrinsicID() == Intrinsic::cj_gcread_static_ref)
-        V = II->getArgOperand(0)->stripPointerCasts();
-      StartI = II;
-    } else if (auto *LI = dyn_cast<LoadInst>(V)) {
-      V = LI->getPointerOperand()->stripPointerCasts();
-      StartI = LI;
-    }
-    if (LastClobberI)
-      *LastClobberI = StartI;
-  }
   // V is not a memory object.
   if (!isa<PointerType>(V->getType()))
     return {nullptr, 0};
@@ -96,6 +76,38 @@ getBasePtrAndOffset(const DataLayout &DL, Value *V, Instruction *I,
   APInt Offset(BitWidth, OffsetRawValue);
   Value *BPtr = V->stripAndAccumulateConstantOffsets(DL, Offset, true);
   return {BPtr, Offset.getZExtValue()};
+}
+
+// Find the memory that the store or memcpy I copies. V is the stored value or
+// the source address, respectively.
+static std::pair<Value *, uint64_t>
+getSourceBasePtrAndOffset(const DataLayout &DL, Value *V, Instruction *I,
+                          Instruction **LastClobberI = nullptr) {
+  if (!isa<StoreInst>(I))
+    return getBasePtrAndOffset(DL, V);
+  // For example:
+  //   %16 = llvm.cj.gcread.ref(%cmp, %15)
+  //   store i8 addrspace(1)* %16, %17
+  // The Ptr now is %16, and we need to find cmp to check if cmp is same as
+  // BasePtr. And if V is a load instruction, we need to ensure that the load
+  // pointer is not clobbered starting from here.
+  V = V->stripPointerCasts();
+  Value *Ptr = nullptr;
+  if (auto *II = dyn_cast<IntrinsicInst>(V)) {
+    if (II->getIntrinsicID() == Intrinsic::cj_gcread_ref)
+      Ptr = II->getArgOperand(1);
+    else if (II->getIntrinsicID() == Intrinsic::cj_gcread_static_ref)
+      Ptr = II->getArgOperand(0);
+  } else if (auto *LI = dyn_cast<LoadInst>(V); LI && LI->isUnordered()) {
+    Ptr = LI->getPointerOperand();
+  }
+  // Any other stored value was not read from memory. In particular, storing a
+  // pointer writes the address and copies none of the bytes it points to.
+  if (!Ptr)
+    return {nullptr, 0};
+  if (LastClobberI)
+    *LastClobberI = cast<Instruction>(V);
+  return getBasePtrAndOffset(DL, Ptr);
 }
 
 static std::tuple<Value *, Value *, uint64_t>
@@ -143,6 +155,10 @@ static bool hasMemoryDefBetweenForLocation(
     MemorySSA &MSSA, DominatorTree &DT, const MemoryLocation &Loc,
     Instruction *FirstI, MemoryAccess *LastMA, bool LastClosure = true,
     bool EnableDiffBB = false) {
+  // MemorySSA has no access for an instruction that AA proves not to touch
+  // memory, or that is unreachable. Without an end point, assume a write.
+  if (!LastMA)
+    return true;
   assert(isa<MemoryUseOrDef>(LastMA));
   Instruction *LastI = cast<MemoryUseOrDef>(LastMA)->getMemoryInst();
   if (FirstI->getParent() == LastI->getParent() && !FirstI->comesBefore(LastI))
@@ -200,6 +216,22 @@ bool llvm::hasMemoryDefBetween(MemorySSA &MSSA, DominatorTree &DT,
       return true;
   }
   return false;
+}
+
+// Whether argument ArgNo of CB may be replaced by Base + Offset.
+static bool canReplaceCallArg(const DataLayout &DL, CallBase *CB,
+                              unsigned ArgNo, Value *Base, uint64_t Offset) {
+  // A managed reference cast to addrspace(0) is invisible to the collector, so
+  // never change the address space of an argument.
+  if (Base->getType()->getPointerAddressSpace() !=
+      CB->getArgOperand(ArgNo)->getType()->getPointerAddressSpace())
+    return false;
+  // CallBase::getParamAlign covers only the call-site attribute.
+  Align Required = CB->getParamAlign(ArgNo).valueOrOne();
+  if (Function *F = CB->getCalledFunction(); F && ArgNo < F->arg_size())
+    Required = std::max(Required, F->getParamAlign(ArgNo).valueOrOne());
+  return Required == Align(1) ||
+         commonAlignment(getKnownAlignment(Base, DL, CB), Offset) >= Required;
 }
 
 // This optimization achieves an effect similar to MemCpyOpt.
@@ -436,7 +468,8 @@ struct SourcePropagationState {
     return cast<Instruction>(GEP);
   }
 
-  Instruction *getCompleteClobbers(MemoryLocation &Loc, MemoryAccess *OriginMA,
+  Instruction *getCompleteClobbers(CallBase *CB, unsigned ArgNo,
+                                   MemoryLocation &Loc, MemoryAccess *OriginMA,
                                    uint64_t CopySize, uint64_t Limits = 5) {
     assert(isa<MemoryUseOrDef>(OriginMA));
     CaptureInfo *CI = &EI;
@@ -476,8 +509,8 @@ struct SourcePropagationState {
       }
       assert((isa<StoreInst>(I) || isa<MemCpyInst>(I)) &&
              "Only support to deal store or memcpy");
-      auto [SrcBPtr, SrcOff] = getBasePtrAndOffset(DL, Src, I);
-      auto [DstBPtr, DstOff] = getBasePtrAndOffset(DL, Dst, I);
+      auto [SrcBPtr, SrcOff] = getSourceBasePtrAndOffset(DL, Src, I);
+      auto [DstBPtr, DstOff] = getBasePtrAndOffset(DL, Dst);
       if (!SrcBPtr || DstBPtr != Loc.Ptr)
         break;
 
@@ -540,7 +573,7 @@ struct SourcePropagationState {
         // starting at that individual read, not at another copy's read.
         auto *SI = cast<StoreInst>(IV.DefI);
         Instruction *FirstReadI = nullptr;
-        getBasePtrAndOffset(DL, SI->getValueOperand(), SI, &FirstReadI);
+        getSourceBasePtrAndOffset(DL, SI->getValueOperand(), SI, &FirstReadI);
         if (hasMemoryDefBetweenForLocation(
                 MSSA, DT, getProvenSourceLocation(
                               MemoryLocation::getBeforeOrAfter(UnderObj)),
@@ -550,8 +583,13 @@ struct SourcePropagationState {
     }
     if (!filterValueCopySrc(UnderObj))
       return nullptr;
+    // Check before creating the GEP, so that a rejected copy leaves no trace.
+    IVInfo &First = Intervals.front();
+    if (!canReplaceCallArg(DL, CB, ArgNo, First.GEP ? First.GEP : UnderObj,
+                           First.GEP ? 0 : First.Src.first))
+      return nullptr;
     IRBuilder<> IRB(MemI);
-    return createIntervalBeginGEP(IRB, UnderObj, Intervals.front());
+    return createIntervalBeginGEP(IRB, UnderObj, First);
   }
 
   MemoryLocation getProvenSourceLocation(const MemoryLocation &Loc) {
@@ -586,6 +624,9 @@ struct SourcePropagationState {
   Instruction *getClobberMemoryAccess(CallBase *CB, unsigned Index) {
     MSSA.ensureOptimizedUses();
     MemoryAccess *OriginMA = MSSA.getMemoryAccess(CB);
+    // AA (e.g. GlobalsAA) may prove that a memory(read) call reads nothing.
+    if (!OriginMA)
+      return nullptr;
     Instruction *I = cast<Instruction>(CB->getArgOperand(Index));
     auto *AI = dyn_cast<AllocaInst>(I);
     assert(AI != nullptr);
@@ -596,20 +637,8 @@ struct SourcePropagationState {
       return nullptr;
     uint64_t Size = SizeInBits->getFixedValue() / 8;
     auto Loc = MemoryLocation(I, LocationSize::precise(Size));
-    Instruction *NewI = getCompleteClobbers(Loc, OriginMA, Size);
+    Instruction *NewI = getCompleteClobbers(CB, Index, Loc, OriginMA, Size);
     return NewI;
-  }
-
-  void replaceCallArg(CallBase *CB, unsigned ArgIndex, Instruction *NewI) {
-    IRBuilder<> Builder(cast<Instruction>(CB));
-    auto *Arg = CB->getArgOperand(ArgIndex);
-    Value *CastI = NewI;
-    if (NewI->getType()->getPointerAddressSpace() != 0) {
-      CastI = Builder.CreateAddrSpaceCast(
-          NewI, PointerType::get(NewI->getContext(), 0));
-    }
-    Value *Cast = Builder.CreateBitCast(CastI, Arg->getType());
-    CB->setArgOperand(ArgIndex, Cast);
   }
 
   bool optimizeCallInst(CallBase *CB) {
@@ -625,7 +654,7 @@ struct SourcePropagationState {
       if (!CB->doesNotCapture(Index))
         continue;
       if (Instruction *NewI = getClobberMemoryAccess(CB, Index)) {
-        replaceCallArg(CB, Index, NewI);
+        CB->setArgOperand(Index, NewI);
         Changed = true;
       }
     }
@@ -1027,8 +1056,8 @@ struct DestPropagationState {
     if (!Src || !Dst)
       return false;
     Instruction *ReadI = I;
-    auto [SrcBPtr, SrcOff] = getBasePtrAndOffset(DL, Src, I, &ReadI);
-    auto [DstBPtr, DstOff] = getBasePtrAndOffset(DL, Dst, I);
+    auto [SrcBPtr, SrcOff] = getSourceBasePtrAndOffset(DL, Src, I, &ReadI);
+    auto [DstBPtr, DstOff] = getBasePtrAndOffset(DL, Dst);
     if (!SrcBPtr || !DstBPtr)
       return false;
     auto *BB = I->getParent();
@@ -1071,26 +1100,18 @@ struct DestPropagationState {
 
   bool rewriteCallArg(CallBase *CB, unsigned ArgNo, Value *Base,
                       uint64_t Offset) {
+    if (!canReplaceCallArg(DL, CB, ArgNo, Base, Offset))
+      return false;
     // Current implementation may create many redundant GEP, which need to be
     // deleted by SimplifyCFG or InstCombine later.
-    Value *Ptr = nullptr;
-    IRBuilder<> IRB(CB);
-    if (Offset == 0) { // Just bitcast
-      Ptr = IRB.CreatePointerBitCastOrAddrSpaceCast(
-          Base, CB->getArgOperand(ArgNo)->getType());
-    } else {
-      auto *BC = IRB.CreateBitCast(
-          Base, PointerType::get(CB->getContext(),
-                                   Base->getType()->getPointerAddressSpace()));
-      auto *GEP =
-          IRB.CreateGEP(IRB.getInt8Ty(), BC,
-                        {ConstantInt::get(DL.getIndexType(Base->getType()),
-                                          Offset)},
-                        "", true);
-      Ptr = IRB.CreatePointerBitCastOrAddrSpaceCast(
-          GEP, CB->getArgOperand(ArgNo)->getType());
+    Value *Ptr = Base;
+    if (Offset != 0) {
+      IRBuilder<> IRB(CB);
+      Ptr = IRB.CreateGEP(
+          IRB.getInt8Ty(), Base,
+          {ConstantInt::get(DL.getIndexType(Base->getType()), Offset)}, "",
+          true);
     }
-    assert(Ptr != nullptr);
     CB->setArgOperand(ArgNo, Ptr);
     return true;
   }
