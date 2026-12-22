@@ -11,7 +11,7 @@
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
-      "sha": "a07ab938812a4bd76ff59a08bbff68a99bd285ee"
+      "sha": "8c7f2670975c1ccd0ccd069e89dbad30b9d82086"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
