@@ -28,6 +28,8 @@ export function darwinCrossConfig(platform, work, env = process.env) {
   const version = darwinLlvmVersion((v) => Object.values(darwinTools(v)).every((file) => fs.existsSync(file)));
   const binaries = darwinTools(version);
   const bin = path.join(work, 'darwin-tools-bin');
+  // Recreate the directory: rmSync keeps a dangling link left by a removed LLVM version.
+  fs.rmSync(bin, { recursive: true, force: true });
   ensureDir(bin);
   for (const [name, tool] of Object.entries({
     lipo: binaries.lipo, install_name_tool: binaries.installName, otool: binaries.otool,
@@ -35,7 +37,6 @@ export function darwinCrossConfig(platform, work, env = process.env) {
     strip: binaries.strip,
   })) {
     const link = path.join(bin, name);
-    fs.rmSync(link, { force: true });
     fs.symlinkSync(tool, link);
   }
   fs.writeFileSync(path.join(bin, 'xcrun'), `#!/bin/sh

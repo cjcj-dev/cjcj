@@ -1,0 +1,409 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { repo } from '../../build/common.mjs';
+import { buildSupport, shimTargetArgs, shimTool, supportArchive } from '../../build/compiler/support.mjs';
+import { effectiveLinkOptions } from '../../build/compiler/link-options.mjs';
+import { darwinPackagingExec, iosSdkRoot } from '../../build/lib/darwin-cross.mjs';
+import { crossHostOnLinux, sdkPlatform } from '../../build/lib/platforms.mjs';
+import {
+  darwinCrossDepsForMode, darwinNodeSha256, darwinOpensslPlan, linuxDepsForMode, needsDarwinCrossTools,
+} from '../../build/setup.mjs';
+
+const linux = { skip: process.platform !== 'linux' };
+const linuxX64 = { skip: process.platform !== 'linux' || process.arch !== 'x64' };
+const targets = [
+  { key: 'darwin-arm64', arch: 'arm64', python: 'darwin-aarch64', triple: 'aarch64-apple-darwin' },
+  { key: 'darwin-x64', arch: 'x86_64', python: 'darwin-x86_64', triple: 'x86_64-apple-darwin' },
+];
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-phase2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function put(file, content = 'fixture', mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content, { mode });
+}
+
+// Runs a build script on a simulated Linux x64 host with every subprocess recorded.
+function onLinux(dir, script, args, { respond = '', arch = 'arm64', env = {}, signed = true } = {}) {
+  const log = dir + '/calls';
+  put(log, '');
+  put(dir + '/MacOSX.sdk/SDKSettings.json', '{}');
+  put(dir + '/host.mjs', `
+import fs from 'node:fs';
+import cp from 'node:child_process';
+const exists = fs.existsSync;
+Object.defineProperty(process, 'arch', { value: 'x64' });
+Object.defineProperty(process, 'platform', { value: 'linux' });
+fs.existsSync = (file) => /^\\/usr\\/bin\\/.*-19$/.test(file) || exists(file);
+globalThis.fetch = async () => new Response('archive');
+const put = (file, text) => {
+  fs.mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+cp.spawnSync = (cmd, args, opts) => {
+  const env = opts?.env ?? process.env;
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ cmd, args, cwd: opts?.cwd, env }) + '\\n');
+  if (cmd === 'git' && args.includes('rev-parse')) return { status: 0, stdout: '12345' };
+  if (cmd === '/usr/bin/llvm-lipo-19') return { status: 0, stdout: '${arch}' };
+  if (cmd === '/usr/bin/llvm-otool-19')
+    return { status: 0, stdout: ${signed} ? ' cmd LC_CODE_SIGNATURE' : '' };
+  ${respond}
+  return { status: 0, stdout: '' };
+};
+`);
+  const child = spawnSync(process.execPath,
+    ['--import', dir + '/host.mjs', path.join(repo, script), ...args], {
+      cwd: repo, encoding: 'utf8',
+      env: {
+        ...process.env, cjHeapSize: '', CJCJ_HEAP_SIZE: '', GITHUB_ENV: '', LDFLAGS: '',
+        MACOS_SDK_ROOT: dir + '/MacOSX.sdk', MACOS_SDK_VERSION: '15.5', ...env,
+      },
+    });
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+  return { child, calls };
+}
+
+const option = (args, name, count = 1) => args.slice(args.indexOf(name) + 1, args.indexOf(name) + 1 + count);
+const signedFiles = (calls) => calls.filter((c) => c.cmd === 'rcodesign').map((c) => c.args[1]);
+
+function sdkInputs(dir, tuple) {
+  const input = (name) => dir + '/' + name;
+  const [parent, native, rt, src, out] = ['stage2', 'native', 'runtime', 'src', 'out'].map(input);
+  for (const rel of ['bin/cjc', 'third_party/flatbuffers/bin/flatc', 'schema/StdAstFormat.fbs',
+    'include/flatbuffers/StdAstFormat_generated.h', 'LICENSE', 'Open_Source_Software_Notice.docx',
+    'third_party/llvm/bin/llvm-ar']) put(parent + '/' + rel, 'linux');
+  put(native + '/lib/' + tuple + '/builtins');
+  put(native + '/libcangjie-ast-support.a');
+  put(native + '/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
+  put(rt + '/lib/' + tuple + '/thread');
+  put(rt + '/runtime/lib/' + tuple + '/runtime');
+  return { parent, native, rt, src, out };
+}
+
+test('Linux x64 is a cross host for Windows and both Darwin platforms', linuxX64, () => {
+  const cross = (key) => crossHostOnLinux(sdkPlatform(key));
+  assert.deepEqual(['windows-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-aarch64'].filter(cross),
+    ['windows-x64', 'darwin-arm64', 'darwin-x64']);
+});
+
+test('the shim selects a Darwin target only from complete cross settings', linux, () => {
+  const env = { CJCJ_TARGET_OS: 'darwin', CJCJ_TARGET_ARCH: 'arm64', CJCJ_TARGET_SYSROOT: '/sdk' };
+  assert.deepEqual(shimTargetArgs(env, 'linux'), ['--target=arm64-apple-macos12.0', '-isysroot', '/sdk']);
+  assert.deepEqual(shimTargetArgs({ ...env, CJCJ_TARGET_ARCH: 'x86_64' }, 'linux')[0], '--target=x86_64-apple-macos12.0');
+  assert.deepEqual(shimTargetArgs({ ...env, CJCJ_TARGET_ARCH: 'x86_64' }, 'darwin'), ['-arch', 'x86_64']);
+  assert.deepEqual(shimTargetArgs(env, 'darwin'), []);
+  assert.deepEqual(shimTargetArgs({ CJCJ_TARGET_OS: 'win32' }, 'linux'), []);
+  assert.throws(() => shimTargetArgs({ ...env, CJCJ_TARGET_SYSROOT: '' }, 'linux'), /CJCJ_TARGET_SYSROOT/);
+  assert.throws(() => shimTargetArgs({ ...env, CJCJ_TARGET_ARCH: 'x64' }, 'linux'), /CJCJ_TARGET_ARCH/);
+  // GNU ar and nm on PATH must never be used for Mach-O.
+  assert.throws(() => shimTool('ar', env, 'clang', false), /AR must name llvm-ar/);
+  assert.equal(shimTool('nm', { ...env, NM: '/llvm-nm' }, 'clang', false), '/llvm-nm');
+});
+
+test('a real clang and llvm-ar produce a Mach-O support archive', {
+  skip: !['clang', 'llvm-ar', 'llvm-nm', 'llvm-lipo'].every((tool) => fs.existsSync(`/usr/bin/${tool}-19`)),
+}, (t) => {
+  for (const { arch } of targets) {
+    const dir = fixture(t);
+    put(dir + '/runtime_shim/cjselfhost_support.c', 'int CJSelfhostProbe(void) { return 42; }\n');
+    fs.mkdirSync(dir + '/sdk');
+    const env = {
+      PATH: process.env.PATH, CJCJ_TARGET_OS: 'darwin', CJCJ_TARGET_ARCH: arch, CJCJ_TARGET_SYSROOT: dir + '/sdk',
+      AR: '/usr/bin/llvm-ar-19', NM: '/usr/bin/llvm-nm-19',
+    };
+    buildSupport(dir, env, { cc: '/usr/bin/clang-19', archArgs: shimTargetArgs(env) });
+    const read = (tool, ...args) => spawnSync(`/usr/bin/${tool}-19`, args, { cwd: dir, encoding: 'utf8' }).stdout;
+    assert.equal(read('llvm-lipo', '-archs', 'runtime_shim/cjselfhost_support.o').trim(), arch);
+    assert.match(read('llvm-nm', supportArchive), /T _CJSelfhostProbe/);
+    // Only a Linux target takes cjc_runtime_config.o as an archive member.
+    assert.equal(read('llvm-ar', 't', supportArchive).trim(), 'cjselfhost_support.o');
+  }
+});
+
+for (const { key, arch, python, triple } of targets) {
+  const { tuple } = sdkPlatform(key);
+  const arm = arch === 'arm64';
+
+  test('Linux builds and signs the final stdlib for ' + key, linux, (t) => {
+    const dir = fixture(t);
+    const { parent, native, rt, src, out } = sdkInputs(dir, tuple);
+    put(src + '/pcre2/p');
+    put(src + '/runtime/stdlib/build.py');
+    const dylibs = ['lib/libstdFFI.dylib', ...['core', 'unittest.testmacro', 'unittest.mock.mockmacro', 'deriving']
+      .map((n) => `runtime/lib/${tuple}/libcangjie-std-${n}.dylib`)];
+    const files = [...dylibs, `lib/${tuple}/libcangjie-std-core.a`, ...['core', 'ast', 'unittest.testmacro',
+      'unittest.mock.mockmacro', 'deriving'].map((n) => `modules/${tuple}/std/std.${n}.cjo`)];
+    const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', ['--platform', key, '--stage', 'final-stdlib',
+      '--sdk', parent, '--out', out, '--runtime', rt, '--native', native, '--include', native + '/include',
+      '--sources', src], { arch, respond: `
+  if (args.includes('install')) for (const rel of ${JSON.stringify(files)}) put(args.at(-1) + '/' + rel, 'std');` });
+    assert.equal(child.status, 0, child.stderr);
+    const { args, env } = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
+    assert.deepEqual(args.slice(args.indexOf('--target'), args.indexOf('--target') + 6), ['--target', python,
+      '--target-toolchain', '/usr/lib/llvm-19/bin', '--target-sysroot', dir + '/MacOSX.sdk']);
+    assert.ok(!args.some((arg) => /homebrew|\/usr\/local\/opt/.test(arg)));
+    assert.ok(args.some((arg) => arg.endsWith('/build/build-libs-' + triple + '/lib')));
+    assert.equal(env.SDKROOT, dir + '/MacOSX.sdk');
+    assert.equal(env.PATH.split(':')[0], out + '.work/darwin-tools-bin');
+    assert.ok(env.LD_LIBRARY_PATH.includes('linux_x86_64_cjnative'), 'the compiler runs on Linux');
+    // The recipe strips after the link, so every arm64 image is signed again.
+    const signed = signedFiles(calls).map((f) => f.replace(/^.*\/install-[^/]*\//, ''));
+    assert.deepEqual(signed.sort(), arm ? [...dylibs].sort() : []);
+    for (const rel of files) assert.ok(fs.existsSync(out + '/' + rel), rel);
+  });
+
+  test('Linux links stage 3 in one phase for ' + key, linux, (t) => {
+    for (const signed of arm ? [true, false] : [true]) {
+      const dir = fixture(t);
+      const { parent, native, out } = sdkInputs(dir, tuple);
+      const [std, source, host] = [dir + '/std', dir + '/source', dir + '/linux-host'];
+      const release = `${out}.target/${triple}/release`;
+      const manifest = fs.readFileSync(repo + '/packages/cjc/cjpm.toml', 'utf8');
+      put(source + '/packages/cjc/cjpm.toml', manifest);
+      put(source + '/cjpm.toml', 'compile-option = "-O2"\n');
+      put(source + '/packages/chir/src/Enums.cj', fs.readFileSync(repo + '/packages/chir/src/Enums.cj'));
+      put(source + '/schema/StdxChirFormat.fbs');
+      put(host + '/tools/bin/cjpm', 'linux');
+      put(native + '/third_party/llvm/lib/libLLVM.dylib');
+      put(native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
+      for (const rel of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple, 'third_party/flatbuffers/modules'])
+        put(`${std}/${rel}/current`);
+      const { child, calls } = onLinux(dir, 'build/build-compiler.mjs', ['--platform', key, '--stage', 'stage3',
+        '--sdk', parent, '--native', native, '--std', std, '--source', source, '--out', out, '--host-sdk', host],
+      { arch, signed, respond: `
+  if (args[0]?.endsWith('build_shim.mjs'))
+    for (const name of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc'])
+      put(opts.cwd + '/runtime_shim/' + name + '.o', 'macho');
+  if (cmd.endsWith('/cjpm') && args[0] === 'build') {
+    fs.copyFileSync(opts.cwd + '/packages/cjc/cjpm.toml', ${JSON.stringify(dir + '/during')});
+    put(${JSON.stringify(release)} + '/bin/cjc', 'macho');
+    put(${JSON.stringify(release)} + '/driver.cjo', 'macho');
+  }` });
+      assert.equal(child.status, signed ? 0 : 1, child.stderr);
+      if (!signed) {
+        assert.match(child.stderr, /missing arm64 signature: .*\/bin\/cjc/);
+        continue;
+      }
+      assert.equal(fs.readFileSync(source + '/packages/cjc/cjpm.toml', 'utf8'), manifest);
+      const flags = effectiveLinkOptions(fs.readFileSync(dir + '/during', 'utf8'), sdkPlatform(key).platform);
+      assert.ok(flags.includes(native + '/third_party/llvm/lib/libLLVM.dylib'));
+      assert.ok(flags.includes('@executable_path/../runtime/lib/' + tuple));
+      const shim = calls.find((c) => c.args[0]?.endsWith('build_shim.mjs')).env;
+      assert.deepEqual([shim.CJCJ_TARGET_OS, shim.CJCJ_TARGET_ARCH, shim.CJCJ_TARGET_SYSROOT, shim.CC, shim.AR, shim.NM],
+        ['darwin', arch, dir + '/MacOSX.sdk', '/usr/bin/clang-19', '/usr/bin/llvm-ar-19', '/usr/bin/llvm-nm-19']);
+      // CANGJIE_HOME is the Linux SDK, whose passes archive is ELF.
+      assert.equal(shim.CJCJ_LLVM_PASSES_LIB, native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
+      const build = calls.find((c) => c.cmd === host + '/tools/bin/cjpm' && c.args[0] === 'build');
+      assert.deepEqual(option(build.args, '--target'), [triple]);
+      assert.equal(build.env.SDKROOT, dir + '/MacOSX.sdk');
+      assert.equal(fs.readFileSync(out + '/bin/cjc', 'utf8'), 'macho');
+      assert.ok(calls.some((c) => c.cmd === build.env.CANGJIE_HOME + '/third_party/flatbuffers/bin/flatc'));
+      assert.ok(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args[1] === out + '/bin/cjc'));
+      // ld64.lld already signed cjc and nothing changed it afterwards.
+      assert.deepEqual(signedFiles(calls), []);
+      assert.ok(!calls.some((c) => ['lipo', 'otool', 'codesign', 'xcrun', 'install_name_tool'].includes(c.cmd)));
+    }
+  });
+
+  test('Linux builds stdx and all six tools for ' + key, linux, (t) => {
+    const dir = fixture(t);
+    const { parent, src, out, native } = sdkInputs(dir, tuple);
+    const ssl = dir + '/openssl/lib';
+    const tools = ['cjpm', 'cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'];
+    put(ssl + '/libcrypto.3.dylib');
+    for (const rel of ['lib', 'modules', 'runtime/lib']) put(`${out}/${rel}/${tuple}/marker`, 'macho');
+    put(out + '/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+    put(src + '/tools/packages/hle/src/dtsparser/package.json', '{}');
+    put(dir + '/cjbind');
+    put(dir + '/node', 'official node');
+    const args = ['--platform', key, '--only', 'stdx,tools', '--sdk', out, '--host-sdk', parent, '--sources', src,
+      '--include', native + '/include', '--cjbind', dir + '/cjbind', '--target-node', dir + '/node', '--jobs', '1'];
+    const respond = `
+  if (args.includes('build.py') && args.includes('install'))
+    for (const name of ['libstdx.syntax', 'libstdx.chir', 'libstdx.plugin.manager', 'lib-macro_stdx.chir.to_string_macro', 'lib-macro_stdx.plugin'])
+      put(args.at(-1) + '/${tuple}/dynamic/stdx/' + name + '.dylib', 'macho');
+  if (args[1] === 'install' && args.includes('--tool'))
+    put(args[args.indexOf('--prefix') + 1] + '/bin/' + args[args.indexOf('--tool') + 1], 'macho');
+  if (args[0]?.endsWith('build.mjs') && args[1] === 'build' && env.CMAKE_TOOLCHAIN_FILE)
+    fs.copyFileSync(env.CMAKE_TOOLCHAIN_FILE, ${JSON.stringify(dir + '/toolchain')});`;
+    const missing = onLinux(dir, 'build/build-extras.mjs', args, { arch, respond, env: { CJCJ_NATIVE_OPENSSL_LIB: '' } });
+    assert.equal(missing.child.status, 1);
+    assert.match(missing.child.stderr, /darwin-openssl first/);
+    const { child, calls } = onLinux(dir, 'build/build-extras.mjs', args, { arch, respond, env: { CJCJ_NATIVE_OPENSSL_LIB: ssl } });
+    assert.equal(child.status, 0, child.stderr);
+    const stdx = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
+    assert.deepEqual(option(stdx.args, '--target'), [python]);
+    assert.deepEqual(option(stdx.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
+    assert.ok(stdx.args.includes('--target-lib=' + ssl));
+    assert.equal(stdx.env.CMAKE_TOOLCHAIN_FILE, undefined);
+    const patch = calls.find((c) => c.cmd === 'git' && c.args[0] === 'apply');
+    assert.ok(patch.args[1].startsWith(repo + '/build/extras/'));
+    const builds = calls.filter((c) => c.args[0]?.endsWith('/tools-source/build.mjs') && c.args[1] === 'build');
+    assert.deepEqual(builds.map((c) => option(c.args, '--tool')[0]), tools);
+    for (const { env } of builds) {
+      assert.equal(env.CJCJ_DARWIN_TOOL_TARGET, triple);
+      assert.equal(env.SDKROOT, dir + '/MacOSX.sdk');
+      assert.notEqual(env.CANGJIE_HOME, out, 'the Darwin SDK has no compiler that runs on Linux');
+      assert.ok(!env.PATH.split(':').includes(out + '/bin'));
+    }
+    const toolchain = fs.readFileSync(dir + '/toolchain', 'utf8');
+    assert.ok(toolchain.includes(`set(CMAKE_OSX_ARCHITECTURES ${arch} `) && toolchain.includes(`set(CANGJIE_TRIPLE ${triple})`));
+    const signed = signedFiles(calls);
+    assert.deepEqual(signed.filter((f) => f.startsWith(out + '/tools/bin/')),
+      arm ? tools.map((name) => out + '/tools/bin/' + name) : []);
+    assert.equal(signed.filter((f) => f.endsWith('.dylib')).length, arm ? 5 : 0);
+    const checked = calls.filter((c) => c.cmd === '/usr/bin/llvm-lipo-19').map((c) => c.args[1]);
+    for (const name of [...tools, 'node']) assert.ok(checked.includes(out + '/tools/bin/' + name), name);
+    assert.equal(fs.readFileSync(out + '/tools/bin/node', 'utf8'), 'official node');
+    assert.equal(JSON.parse(fs.readFileSync(out + '.extras/hle-dependencies.json')).platform, sdkPlatform(key).platform);
+  });
+}
+
+for (const [cross, sdkName, rtName, triple] of [
+  ['ios-aarch64', 'iPhoneOS.sdk', 'libclang_rt.ios.a', 'arm64-apple-ios11'],
+  ['ios-simulator-aarch64', 'iPhoneSimulator.sdk', 'libclang_rt.iossim.a', 'arm64-apple-ios11-simulator'],
+  ['ios-simulator-x86_64', 'iPhoneSimulator.sdk', 'libclang_rt.iossim.a', 'x86_64-apple-ios11-simulator'],
+])
+  test('Linux builds the ' + cross + ' std from the unpacked SDKs', linux, (t) => {
+    const dir = fixture(t);
+    const tuple = cross.replaceAll('-', '_') + '_cjnative';
+    const { parent, rt, src, out, native } = sdkInputs(dir, tuple);
+    for (const rel of ['bounds/b', 'pcre2/p', 'flatbuffers/f', 'runtime/stdlib/build.py']) put(src + '/' + rel);
+    put(`${dir}/${sdkName}/SDKSettings.json`, '{}');
+    const files = [`modules/${tuple}/std/std.core.cjo`, `modules/${tuple}/std/std.ast.cjo`,
+      `lib/${tuple}/libcangjie-std-core.a`, `runtime/lib/${tuple}/libcangjie-std-core.dylib`];
+    const args = ['--platform', 'linux-x64', '--cross', cross, '--sdk', parent, '--runtime', rt, '--sources', src,
+      '--include', native + '/include', '--out', out];
+    const respond = `
+  if (cmd === 'cmake' && args[0] === '--install') put(${JSON.stringify(out)} + '.work/ast/lib/${tuple}/libcangjie-ast-support.a', 'ast');
+  if (args.includes('install')) for (const rel of ${JSON.stringify(files)}) put(args.at(-1) + '/' + rel, 'std');`;
+    const missing = onLinux(dir, 'build/build-stdlib.mjs', args, { respond });
+    assert.match(missing.child.stderr, /Missing iOS compiler-rt/);
+    put(dir + '/compiler-rt/' + rtName);
+    const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', args, { respond });
+    assert.equal(child.status, 0, child.stderr);
+    assert.ok(!calls.some((c) => c.cmd === 'xcrun'));
+    const build = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
+    assert.deepEqual(option(build.args, '--target'), [cross]);
+    assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
+    assert.deepEqual(option(build.args, '--target-sysroot'), [dir + '/' + sdkName]);
+    assert.ok(build.args.includes('--target-lib=' + dir + '/compiler-rt'));
+    assert.equal(build.env.SDKROOT, dir + '/' + sdkName);
+    assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
+    const configure = calls.find((c) => c.cmd === 'cmake' && c.args[0] === '-S').args;
+    for (const define of ['CMAKE_AR=/usr/bin/llvm-ar-19', 'CMAKE_C_COMPILER_TARGET=' + triple,
+      'CMAKE_OSX_ARCHITECTURES=' + triple.split('-')[0]]) assert.ok(configure.includes('-D' + define), define);
+    const wrapper = fs.readFileSync(out + '.work/ast-toolchain.cmake', 'utf8');
+    assert.match(wrapper, /CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld"[\s\S]*include\([\s\S]*set\(CMAKE_SYSTEM_NAME iOS\)/);
+  });
+
+test('an iOS SDK comes from its own variable or from beside the macOS SDK', (t) => {
+  const dir = fixture(t);
+  put(dir + '/iPhoneOS.sdk/SDKSettings.json');
+  assert.equal(iosSdkRoot('iphoneos', { MACOS_SDK_ROOT: dir + '/MacOSX.sdk' }), dir + '/iPhoneOS.sdk');
+  assert.equal(iosSdkRoot('iphonesimulator', { IPHONESIMULATOR_SDK_ROOT: dir }), dir);
+  assert.throws(() => iosSdkRoot('iphonesimulator', { MACOS_SDK_ROOT: dir + '/MacOSX.sdk' }), /unpack-apple-sdks/);
+  assert.throws(() => iosSdkRoot('iphoneos', {}), /unpack-apple-sdks/);
+});
+
+test('darwin-openssl configures, installs and checks a target OpenSSL', linux, (t) => {
+  for (const { key, arch } of targets) {
+    const dir = fixture(t);
+    const [out, github] = [dir + '/ssl', dir + '/github'];
+    const keg = arch === 'arm64' ? '/opt/homebrew/opt/openssl@3' : '/usr/local/opt/openssl@3';
+    const { child, calls } = onLinux(dir, 'build/setup.mjs', ['darwin-openssl', '--platform', key, '--out', out], {
+      arch, env: { GITHUB_ENV: github, CC: 'ambient-gcc', CFLAGS: '-march=native' }, respond: `
+  if (cmd === 'tar') fs.mkdirSync(args[args.indexOf('-C') + 1], { recursive: true });
+  if (cmd === 'make' && args[0] === 'install_dev') {
+    const root = args[1].slice('DESTDIR='.length) + '${keg}';
+    put(root + '/include/openssl/ssl.h', 'h');
+    for (const name of ['crypto', 'ssl']) put(root + '/lib/lib' + name + '.3.dylib', 'macho');
+  }` });
+    assert.equal(child.status, 0, child.stderr);
+    const { args, env } = calls.find((c) => c.cmd === './Configure');
+    assert.equal(args[0], `darwin64-${arch}-cc`);
+    assert.ok(args.includes('--prefix=' + keg));
+    assert.ok(args.includes(`CC=/usr/bin/clang-19 --target=${arch}-apple-macos12.0 -isysroot ${dir}/MacOSX.sdk`));
+    assert.equal(env.CC, undefined);
+    assert.equal(env.CFLAGS, undefined);
+    for (const rel of ['include/openssl/ssl.h', 'lib/libcrypto.3.dylib', 'lib/libssl.3.dylib'])
+      assert.ok(fs.existsSync(out + '/' + rel), rel);
+    assert.equal(fs.readFileSync(github, 'utf8'), 'CJCJ_NATIVE_OPENSSL_LIB=' + out + '/lib\n');
+  }
+});
+
+test('the OpenSSL install names match the Homebrew kegs users have', () => {
+  const config = { cc: 'clang-19', ar: 'llvm-ar-19', ranlib: 'llvm-ranlib-19', triple: 'T', sdk: '/sdk' };
+  for (const [key, brew] of [['darwin-arm64', '/opt/homebrew'], ['darwin-x64', '/usr/local']]) {
+    const { configure, installed, make } = darwinOpensslPlan(sdkPlatform(key), config, '/stage');
+    assert.ok(configure.includes('--prefix=' + brew + '/opt/openssl@3') && configure.includes('shared'));
+    assert.ok(configure.includes('AR=llvm-ar-19') && configure.includes('LDFLAGS=-fuse-ld=lld'));
+    assert.equal(installed, '/stage' + brew + '/opt/openssl@3');
+    assert.deepEqual(make.at(-1), ['install_dev', 'DESTDIR=/stage']);
+  }
+});
+
+test('Darwin Node checksums are pinned for both architectures', () => {
+  for (const arch of ['arm64', 'x64']) assert.match(darwinNodeSha256(arch), /^[a-f0-9]{64}$/);
+  assert.notEqual(darwinNodeSha256('arm64'), darwinNodeSha256('x64'));
+  assert.equal(darwinNodeSha256('arm64', { node: '99.0.0', nodeDarwinArm64Sha256: 'pin' }), 'pin');
+  // A Node bump without a new arm64 checksum must fail the download, not reuse the old one.
+  assert.equal(darwinNodeSha256('arm64', { node: '99.0.0' }), undefined);
+});
+
+test('Linux jobs install the Darwin tools for Darwin hosts and iOS targets', linux, () => {
+  const [mac, host] = [sdkPlatform('darwin-arm64'), sdkPlatform('linux-x64')];
+  assert.equal(needsDarwinCrossTools(mac), true);
+  assert.equal(needsDarwinCrossTools(host), false);
+  assert.equal(needsDarwinCrossTools(host, 'android-aarch64'), false);
+  assert.equal(needsDarwinCrossTools(host, 'ios-aarch64,ios-simulator-x86_64'), true);
+  const darwin = ['clang-19', 'lld-19', 'llvm-19', 'zstd', 'cmake'];
+  assert.deepEqual(darwinCrossDepsForMode('prepare', false, darwin), darwin);
+  for (const mode of ['full', 'cross', 'ci']) {
+    const packages = darwinCrossDepsForMode(mode, false, darwin);
+    for (const name of [...linuxDepsForMode(mode, false), ...darwin]) assert.ok(packages.includes(name), mode + ' ' + name);
+    assert.equal(new Set(packages).size, packages.length);
+  }
+});
+
+test('packaging a Darwin SDK on Linux strips and signs without Apple tools', (t) => {
+  const file = fixture(t) + '/cjc';
+  put(file, 'macho');
+  fs.chmodSync(file, 0o550);
+  const calls = [];
+  const exec = darwinPackagingExec((cmd, args) => {
+    assert.ok(fs.statSync(file).mode & 0o200, 'writable while a tool edits it');
+    calls.push([cmd, ...args]);
+  }, (tool) => tool.endsWith('-18'));
+  exec('strip', ['-x', file]);
+  exec('codesign', ['-s', '-', '-f', file]);
+  assert.deepEqual(calls, [['/usr/bin/llvm-strip-18', '-x', file], ['rcodesign', 'sign', file]]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o550);
+  assert.throws(() => exec('otool', [file]), /no Linux equivalent for otool/);
+  assert.throws(() => darwinPackagingExec(() => {}, () => false), /requires clang, lld and llvm/);
+});
+
+test('a relocation test of a Darwin SDK is refused on Linux before any work', linux, (t) => {
+  const dir = fixture(t);
+  const { child, calls } = onLinux(dir, 'build/package-sdk.mjs', ['--platform', 'darwin-arm64', '--version', '1.2.3',
+    '--sdk', dir + '/sdk', '--out', dir + '/dist', '--verify-relocated']);
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, /needs a macOS host/);
+  assert.deepEqual(calls, []);
+});
+
+test('the tools patch takes every Darwin linker choice from the target', () => {
+  const patch = fs.readFileSync(repo + '/build/extras/darwin-x64-tools.patch', 'utf8');
+  const added = patch.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).join('\n');
+  assert.doesNotMatch(added, /x86_64-apple-darwin/, 'must serve both architectures');
+  assert.match(added, /process\.platform==='linux'&&!darwinTarget/);
+  for (const tool of ['cjcompat', 'cjcov', 'cjpm', 'hle']) assert.ok(patch.includes(`b/packages/${tool}/build/build.mjs`), tool);
+});
