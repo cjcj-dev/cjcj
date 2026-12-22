@@ -96,6 +96,12 @@ static bool isGCPointerOrGlobalBase(const Value *V,
   return false;
 }
 
+static bool isHeapObject(const Value *O) {
+  const auto *CB = dyn_cast<CallBase>(O);
+  return CB && CB->getCalledFunction() &&
+         CB->getCalledFunction()->hasFnAttribute("cj-heapmalloc");
+}
+
 // Checking the alias relationship Between cj.malloc and V
 static AliasResult checkHeapMallocAlias(const CallBase *CB, const Value *O,
                                         const DominatorTree *DT) {
@@ -125,16 +131,19 @@ AliasResult CJAAResult::alias(const MemoryLocation &LocA,
     return AAResultBase::alias(LocA, LocB, AAQI, nullptr);
   // In cangjie, stack space and heap space has different addrspace, and they
   // can never be aliased.
-  bool IsStackValue1 = isa<AllocaInst>(O1) ||
-                       (isa<Argument>(O1) && !isGCPointerType(O1->getType()));
-  bool IsStackValue2 = isa<AllocaInst>(O2) ||
-                       (isa<Argument>(O2) && !isGCPointerType(O2->getType()));
-  if ((IsStackValue1 && isGCPointerOrGlobalBase(O2)) ||
-      (IsStackValue2 && isGCPointerOrGlobalBase(O1)))
+  if ((isa<AllocaInst>(O1) && isGCPointerOrGlobalBase(O2)) ||
+      (isa<AllocaInst>(O2) && isGCPointerOrGlobalBase(O1)))
     return AliasResult::NoAlias;
-  bool IsNotGV1 = isa<AllocaInst>(O1) || isGCPointerType(O1->getType());
-  bool IsNotGV2 = isa<AllocaInst>(O2) || isGCPointerType(O2->getType());
-  if ((IsNotGV1 && isa<GlobalValue>(O2)) || (IsNotGV2 && isa<GlobalValue>(O1)))
+  // The type of a pointer that comes from the caller does not show where it
+  // points: a global receiver is passed as addrspacecast (ptr @g to
+  // ptr addrspace(1)), and a plain ptr argument can also be a global. Only an
+  // object allocated in this function is known to differ from both.
+  auto IsGlobalOrPlainArg = [](const Value *O) {
+    return isa<GlobalValue>(O) ||
+           (isa<Argument>(O) && !isGCPointerType(O->getType()));
+  };
+  if ((isHeapObject(O1) && IsGlobalOrPlainArg(O2)) ||
+      (isHeapObject(O2) && IsGlobalOrPlainArg(O1)))
     return AliasResult::NoAlias;
 
   // %0 = load ...
