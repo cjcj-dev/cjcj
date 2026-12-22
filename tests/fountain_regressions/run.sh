@@ -13,6 +13,14 @@ annotation() {
     test -s lib-macro_use.so
 }
 
+qualified() {
+    # CJPM stores organization-qualified macro libraries beside their CJOs.
+    mkdir example@demo
+    "$cjc" --dy-std --compile-macro "$here/qualified/qualified.cj" --output-dir "$PWD/example@demo"
+    "$cjc" --dy-std "$here/qualified/client.cj" --import-path "$PWD" --output-type=obj -o client.o
+    test -s client.o
+}
+
 logbase() {
     # A private static field referenced by an exported default must have a valid declaration ID.
     local flags=(-O2 -Woff unused --dy-std --experimental --enable-local-mode --output-type=obj --compile-target=dylib)
@@ -41,7 +49,7 @@ constructor() {
 }
 
 failed=0
-for name in annotation logbase symlink constructor; do
+for name in annotation logbase symlink constructor qualified; do
     mkdir "$out/$name"
     set +e
     (set -ex; cd "$out/$name"; "$name") >"$out/$name.log" 2>&1
