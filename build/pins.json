@@ -3,7 +3,7 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "2173a59a48bb9f117be6ae81c8f9267d8062335a"
+      "sha": "ff1beb3c5540c50ab2622d8d1bf74c94c25e17c9"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
