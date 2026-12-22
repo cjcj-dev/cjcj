@@ -21,16 +21,14 @@ private struct TailSite {
     let combine: ExprId
     let combineStore: ExprId
     let op: ExprKind
-    let rhs: ValId
 
     init(call: ExprId, store: ExprId, combine: ExprId, combineStore: ExprId,
-        op: ExprKind, rhs: ValId) {
+        op: ExprKind) {
         this.call = call
         this.store = store
         this.combine = combine
         this.combineStore = combineStore
         this.op = op
-        this.rhs = rhs
     }
 }
 
@@ -88,11 +86,11 @@ private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Opt
         let term = body.ReadLink(combinedStore).next
         if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT ||
             body.ReadLink(call).parent != body.ReadLink(combine).parent) { return None }
-        return Some(TailSite(call, combinedStore, combine, combinedStore, ArenaKind(body, combine), other))
+        return Some(TailSite(call, combinedStore, combine, combinedStore, ArenaKind(body, combine)))
     }
     let term = body.ReadLink(user).next
     if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { return None }
-    return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID, ARENA_INVALID_ID))
+    return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID))
 }
 
 private func FindSites(body: ChirFuncArena, returnSlot: ValId): ArrayList<TailSite> {
@@ -201,12 +199,18 @@ private func Rewrite(body: ChirFuncArena): Int64 {
         let call = site.call
         let block = body.ReadLink(call).parent
         if (site.combine != ARENA_INVALID_ID) {
-            let accLoad = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
-            body.InsertBefore(call, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
-            let combined = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
-            body.InsertBefore(call, site.op, [accLoad, site.rhs], result: combined,
+            let result = body.ReadExpr(call).result
+            let resultType = body.ReadValue(result).typeId
+            // Read the operand after the parameter uses were rewritten: it is the value of this iteration.
+            let lhs = body.Operand(site.combine, 0)
+            let other = if (lhs == result) { body.Operand(site.combine, 1) } else { lhs }
+            // A constant operand may be defined between the call and the combine.
+            let accLoad = body.CreateValue(ARENA_LOCAL, resultType)
+            body.InsertBefore(site.combine, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
+            let combined = body.CreateValue(ARENA_LOCAL, resultType)
+            body.InsertBefore(site.combine, site.op, [accLoad, other], result: combined,
                 payload: ArenaOptWords(body, site.combine))
-            body.InsertBefore(call, ExprKind.STORE, [combined, accumulatorSlot])
+            body.InsertBefore(site.combine, ExprKind.STORE, [combined, accumulatorSlot])
             body.RemoveExpr(site.combineStore)
             body.RemoveExpr(site.combine)
         } else {

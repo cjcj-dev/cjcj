@@ -16,6 +16,7 @@
 | `python3 tests/run.py native_programs "$SDK" "$OUT"` | Linux x64，按 O0 和 O2 执行 catch、finally、赋值和构造器断言，并汇总失败 |
 | `python3 tests/run.py llvm_opt_inference "$SDK" "$OUT"` | Linux x64，在 O0、O2、Os、Oz 的进程内和外部后端上比较输出，并检查数组长度 range、GC leaf 推断和同体函数合并；另用固定 IR 检查屏障、库调用和混淆会阻止 GC leaf 推断，布局不同的函数不会合并 |
 | `python3 tests/run.py chir_import_dispatch "$SDK/bin/cjc" "$OUT"` | 在 O0 和 O2 下验证泛型复合赋值的虚调用，以及跨包读写属性时对内部函数的按需导入。输出目录须不存在。 |
+| `python3 tests/run.py chir_opt_semantics "$SDK/bin/cjc" "$OUT"` | 在 O0 和 O2 下验证累加尾递归、泛型函数内的 `TypeInfo.of<T>()`，以及 `try` 内构造的数组的编译期越界诊断。输出目录须不存在。 |
 | `python3 tests/run.py objc_ast cpointer "$SDK/bin/cjc" "$OUT"` | ObjC 声明桩与 AST，另可选 `init_nil` 或 `regcomp`。先激活匹配的 SDK |
 | `python3 tests/run.py bchir_constant --sdk "$SDK" --arm candidate="$SDK/bin/cjc" --out "$OUT" --verify` | 标量、枚举、嵌套元组与常量折叠，声明检查见[套件说明](bchir_constant/README.md) |
 
@@ -37,7 +38,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | 根目录 | 主题 | 套件名 |
 |---|---|---|
 | `tests/` | 前端、诊断与语义 | `canonical_upstream_cli`、`chir_warning_regressions`、`common_builtin_reuse`、`frontend_import_backports`、`generic_substitution_cli`、`invisible_extend_member`、`property_annotation`、`sealed_hierarchy`、`sema_type_alias_and_mock`、`warning_group` |
-| `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_guarded_calls`、`chir_iflet_enum_table`、`chir_import_dispatch`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
+| `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_guarded_calls`、`chir_iflet_enum_table`、`chir_import_dispatch`、`chir_opt_semantics`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
 | `tests/` | 泛型、模式与符号 | `inherit_member_parity`、`instantiate_value`、`mangle_direct_ast`、`mangle_task_ownership`、`modal_cjo`、`modal_default_compat`、`modal_iface_diamond`、`modal_inst_parent`、`modal_native`、`modal_prop_inherit`、`modal_sema_parity`、`modal_std_collection`、`modal_this_return_overload`、`modal_write_owner` |
 | `tests/` | 代码生成与运行 | `closure_adapter_fastpath`、`debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`import_default_param_o2`、`llvm_cross_matrix`、`llvm_leaf_queries`、`llvm_lifetime`、`llvm_opt_inference`、`lto_reflection`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_reuse`、`stage1_memory`、`string_codegen`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`windows_linker_response` |
