@@ -59,6 +59,51 @@ esac
   };
 }
 
+export const darwinClangArgs = ({ triple, sdk }) => ['--target=' + triple, '-isysroot', sdk];
+
+// cjc reads SDKROOT for -syslibroot. The LLVM directory comes last: the SDK's own
+// tools and the host's clang keep priority, and CMake can still find llvm-ar.
+export function darwinCrossEnvironment(config, env = process.env) {
+  return {
+    ...env,
+    SDKROOT: config.sdk,
+    MACOSX_DEPLOYMENT_TARGET: '12.0',
+    PATH: [config.bin, env.PATH, config.prefix + '/bin'].filter(Boolean).join(':'),
+  };
+}
+
+/** Selects the target of runtime_shim/build_shim.mjs and build/compiler/support.mjs. */
+export const darwinShimEnvironment = (config) => ({
+  CJCJ_TARGET_OS: 'darwin',
+  CJCJ_TARGET_ARCH: config.appleArch,
+  CJCJ_TARGET_SYSROOT: config.sdk,
+  CC: config.cc,
+  CXX: config.cxx,
+  AR: config.ar,
+  NM: config.nm,
+});
+
+/** Target options of the stdlib and stdx build.py; it looks for plain `clang` in the toolchain. */
+export const darwinBuildPyArgs = (config) => [
+  '--target', 'darwin-' + config.processor,
+  '--target-toolchain', config.prefix + '/bin',
+  '--target-sysroot', config.sdk,
+];
+
+const iosSdks = {
+  iphoneos: ['IPHONEOS_SDK_ROOT', 'iPhoneOS.sdk'],
+  iphonesimulator: ['IPHONESIMULATOR_SDK_ROOT', 'iPhoneSimulator.sdk'],
+};
+
+/** An unpacked iOS SDK: its own variable, or the sibling of MACOS_SDK_ROOT. */
+export function iosSdkRoot(id, env = process.env) {
+  const [name, dir] = iosSdks[id];
+  const root = env[name] || (env.MACOS_SDK_ROOT && path.join(path.dirname(env.MACOS_SDK_ROOT), dir));
+  if (!root || !fs.existsSync(root))
+    throw Error('Missing ' + dir + '. Run node build/setup.mjs unpack-apple-sdks first');
+  return root;
+}
+
 // Leave the compiler executable unwrapped so the CMake sccache launchers see real clang.
 export function darwinToolchain(config, compilerToolchain) {
   const { cc, cxx, triple, sdk, appleArch, processor } = config;
@@ -126,15 +171,45 @@ export function darwinCompilerRtArgs({ sdk, sdkVersion, appleArch, lipo }) {
 // and rcodesign need write access. Preserve the final installed permissions.
 export function finalizeDarwinBinary(file, config, changes = []) {
   if (config.appleArch !== 'arm64' && !changes.length) return;
+  withWritableFile(file, (target) => {
+    if (changes.length) run(config.installName, [...changes, target]);
+    if (config.appleArch !== 'arm64') return;
+    run('rcodesign', ['sign', target]);
+    checkDarwinSignature(target, config);
+  });
+}
+
+/** Apple Silicon refuses to run an arm64 image without a signature. */
+export function checkDarwinSignature(file, config) {
+  if (config.appleArch === 'arm64' &&
+      !/\bcmd LC_CODE_SIGNATURE\b/.test(runCapture(config.otool, ['-l', file])))
+    throw Error('missing arm64 signature: ' + file);
+}
+
+/** Finalizes every dylib directly inside `dir` (build recipes strip them after linking). */
+export function finalizeDarwinLibraries(dir, config) {
+  for (const name of fs.readdirSync(dir).sort())
+    if (name.endsWith('.dylib') && fs.lstatSync(path.join(dir, name)).isFile())
+      finalizeDarwinBinary(path.join(dir, name), config);
+}
+
+/** Runs the Apple tools used by stripPackagedBinaries with their Linux equivalents. */
+export function darwinPackagingExec(exec = run, exists = fs.existsSync) {
+  const { strip } = darwinTools(darwinLlvmVersion((v) => exists(darwinTools(v).strip)));
+  return (cmd, args) => {
+    const file = args.at(-1);
+    if (cmd === 'strip') return withWritableFile(file, () => exec(strip, args));
+    if (cmd === 'codesign') return withWritableFile(file, () => exec('rcodesign', ['sign', file]));
+    throw Error('no Linux equivalent for ' + cmd);
+  };
+}
+
+function withWritableFile(file, action) {
   const target = fs.realpathSync(file);
   const mode = fs.statSync(target).mode & 0o777;
   if (!(mode & 0o200)) fs.chmodSync(target, mode | 0o200);
   try {
-    if (changes.length) run(config.installName, [...changes, target]);
-    if (config.appleArch !== 'arm64') return;
-    run('rcodesign', ['sign', target]);
-    if (!/\bcmd LC_CODE_SIGNATURE\b/.test(runCapture(config.otool, ['-l', target])))
-      throw Error('missing arm64 signature after signing ' + target);
+    return action(target);
   } finally {
     if (!(mode & 0o200)) fs.chmodSync(target, mode);
   }

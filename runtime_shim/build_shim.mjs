@@ -7,10 +7,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import { shimCompileEnvironment, shimCxx } from '../build/lib/environment.mjs';
-import {buildSupport, isValidCachedLlvmShim, shimTool} from '../build/compiler/support.mjs';
+import {buildSupport, isValidCachedLlvmShim, shimTargetArgs, shimTargetOs, shimTool} from '../build/compiler/support.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);
-const targetWin = (process.env.CJCJ_TARGET_OS || process.platform) === 'win32';
+const targetOs = shimTargetOs();
+const targetWin = targetOs === 'win32';
 const pic = targetWin ? [] : ['-fPIC'];
 function compile(argv) {
   const result = spawnSync(argv[0], argv.slice(1), {env: compileEnv, stdio: 'inherit'});
@@ -35,7 +36,7 @@ if (!llvmVersion && llvmLibraryDir) {
 if (llvmVersion) console.log(`LLVM_VERSION=${llvmVersion}`);
 const cxx = shimCxx(compileEnv);
 const nm = shimTool('nm', compileEnv, cxx, targetWin);
-const archArgs = process.platform === 'darwin' && process.env.CJCJ_TARGET_ARCH === 'x86_64' ? ['-arch','x86_64'] : [];
+const archArgs = shimTargetArgs();
 const cc = process.env.CC || 'cc';
 // The same launcher cmake-driven builds use (sccache on GitHub Actions), so the
 // shim objects are cached alongside the runtime. Empty when unset.
@@ -118,7 +119,7 @@ const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
 const mimallocInc = `${here}/third_party/mimalloc/include`;
 const mimallocArgs = disableMimalloc || targetWin
   ? ['-DCJCJ_DISABLE_MIMALLOC=1']
-  : process.platform === 'darwin'
+  : targetOs === 'darwin'
     ? ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', `-I${mimallocInc}`]
     : ['-DMI_MALLOC_OVERRIDE=1', `-I${mimallocInc}`];
 compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', ...pic, ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);

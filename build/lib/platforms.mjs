@@ -122,6 +122,10 @@ export const darwinOnLinux = (platform) =>
 export const winX64OnLinux = (platform) =>
   platform.key === 'windows-x64' && process.platform === 'linux' && process.arch === 'x64';
 
+// Release hosts whose stdlib, compiler and SDK extras Linux x64 cross-compiles.
+export const crossHostOnLinux = (platform) =>
+  winX64OnLinux(platform) || (darwinOnLinux(platform) && process.arch === 'x64');
+
 export const homebrewPrefix = () =>
   sync.existsSync('/opt/homebrew/bin/brew') ? '/opt/homebrew' : '/usr/local';
 
