@@ -27,6 +27,7 @@ import {
   checkDarwinSignature,
   darwinClangArgs,
   darwinCrossConfig,
+  darwinLinkerFlags,
   darwinLlvmVersion,
   darwinTools,
 } from './lib/darwin-cross.mjs';
@@ -403,7 +404,7 @@ export function darwinOpensslPlan(platform, config, stage) {
       'CC=' + [config.cc, ...darwinClangArgs(config)].join(' '),
       'AR=' + config.ar,
       'RANLIB=' + config.ranlib,
-      'LDFLAGS=-fuse-ld=lld',
+      'LDFLAGS=' + darwinLinkerFlags(config),
     ],
     // Only libraries and headers: the openssl program and the docs are not used.
     make: [['-j' + jobs, 'build_libs'], ['install_dev', 'DESTDIR=' + stage]],
@@ -531,7 +532,7 @@ export function treeHash(root, rels) {
 
 const appleSdks = { macosx: 'MacOSX.sdk', iphoneos: 'iPhoneOS.sdk', iphonesimulator: 'iPhoneSimulator.sdk' };
 
-const iosCompilerRt = ['libclang_rt.ios.a', 'libclang_rt.iossim.a'];
+const appleCompilerRt = ['libclang_rt.osx.a', 'libclang_rt.ios.a', 'libclang_rt.iossim.a'];
 
 function packAppleSdks(dir) {
   ensureDir(dir);
@@ -550,11 +551,11 @@ function packAppleSdks(dir) {
       run('rsync', ['-a', '--include=SDKSettings.*', ...excludes.map((p) => '--exclude=' + p),
         root + '/', path.join(stage, name) + '/']);
     }
-    // No Linux package has Xcode's iOS builtins, which every iOS std dylib links.
+    // No Linux package has Xcode's builtins, which macOS links and every iOS std dylib need.
     const builtins = path.join(runCapture('xcrun', ['clang', '-print-resource-dir']).trim(), 'lib/darwin');
-    const missing = iosCompilerRt.filter((name) => !fs.existsSync(path.join(builtins, name)));
-    if (missing.length) throw Error('Xcode has no iOS compiler-rt in ' + builtins + ': ' + missing.join(', '));
-    for (const name of iosCompilerRt) copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
+    const missing = appleCompilerRt.filter((name) => !fs.existsSync(path.join(builtins, name)));
+    if (missing.length) throw Error('Xcode has no compiler-rt in ' + builtins + ': ' + missing.join(', '));
+    for (const name of appleCompilerRt) copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
     fs.writeFileSync(path.join(stage, 'sdk-versions.json'), JSON.stringify(versions, null, 2) + '\n');
     const archive = path.join(stage, 'apple-sdks.tar');
     run('tar', ['--no-xattrs', '--no-mac-metadata', '-cf', archive, '-C', stage,
@@ -575,6 +576,10 @@ function unpackAppleSdks(dir) {
     if (!/^\d+(\.\d+)*$/.test(versions[sdk])) throw Error('invalid cached SDK version for ' + sdk);
     fs.accessSync(path.join(dir, name, 'SDKSettings.json'));
   }
+  const missing = appleCompilerRt.filter((name) => !fs.existsSync(path.join(dir, 'compiler-rt', name)));
+  if (missing.length)
+    throw Error('The Apple SDK archive has no compiler-rt: ' + missing.join(', ') +
+      '. Delete its cache entry or change the cache key, then pack it again');
   appendGithubEnv('MACOS_SDK_ROOT', path.join(dir, appleSdks.macosx));
   appendGithubEnv('MACOS_SDK_VERSION', versions.macosx);
 }

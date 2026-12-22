@@ -7,7 +7,9 @@ import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { buildSupport, shimTargetArgs, shimTool, supportArchive } from '../../build/compiler/support.mjs';
 import { effectiveLinkOptions } from '../../build/compiler/link-options.mjs';
-import { darwinPackagingExec, iosSdkRoot, verifyIosRuntime } from '../../build/lib/darwin-cross.mjs';
+import {
+  darwinCrossConfig, darwinLinkerFlags, darwinPackagingExec, darwinToolchain, iosCrossConfig, iosSdkRoot, verifyIosRuntime,
+} from '../../build/lib/darwin-cross.mjs';
 import { crossHostOnLinux, sdkPlatform } from '../../build/lib/platforms.mjs';
 import {
   darwinCrossDepsForMode, darwinNodeSha256, darwinOpensslPlan, linuxDepsForMode, needsDarwinCrossTools,
@@ -36,6 +38,7 @@ function onLinux(dir, script, args, { respond = '', arch = 'arm64', env = {}, si
   const log = dir + '/calls';
   put(log, '');
   put(dir + '/MacOSX.sdk/SDKSettings.json', '{}');
+  put(dir + '/compiler-rt/libclang_rt.osx.a');
   put(dir + '/host.mjs', `
 import fs from 'node:fs';
 import cp from 'node:child_process';
@@ -152,6 +155,7 @@ for (const { key, arch, python, triple } of targets) {
     assert.ok(!args.some((arg) => /homebrew|\/usr\/local\/opt/.test(arg)));
     assert.ok(args.some((arg) => arg.endsWith('/build/build-libs-' + triple + '/lib')));
     assert.equal(env.SDKROOT, dir + '/MacOSX.sdk');
+    assert.equal(env.LDFLAGS, `-fuse-ld=lld ${dir}/compiler-rt/libclang_rt.osx.a`);
     assert.equal(env.PATH.split(':')[0], out + '.work/darwin-tools-bin');
     assert.ok(env.LD_LIBRARY_PATH.includes('linux_x86_64_cjnative'), 'the compiler runs on Linux');
     // The recipe strips after the link, so every arm64 image is signed again.
@@ -246,6 +250,8 @@ for (const { key, arch, python, triple } of targets) {
     assert.deepEqual(option(stdx.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
     assert.ok(stdx.args.includes('--target-lib=' + ssl));
     assert.equal(stdx.env.CMAKE_TOOLCHAIN_FILE, undefined);
+    assert.equal(stdx.env.LDFLAGS, `-fuse-ld=lld ${dir}/compiler-rt/libclang_rt.osx.a`);
+    assert.doesNotMatch(`${stdx.env.CFLAGS} ${stdx.env.CXXFLAGS}`, /libclang_rt/);
     const patch = calls.find((c) => c.cmd === 'git' && c.args[0] === 'apply');
     assert.ok(patch.args[1].startsWith(repo + '/build/extras/'));
     const builds = calls.filter((c) => c.args[0]?.endsWith('/tools-source/build.mjs') && c.args[1] === 'build');
@@ -414,9 +420,9 @@ test('real iOS images pass only as their own target', {
   }
 });
 
-test('Apple SDK packing fails without both iOS compiler-rt archives', linux, (t) => {
-  const names = ['libclang_rt.ios.a', 'libclang_rt.iossim.a'];
-  for (const present of [[], [names[0]], [names[1]], names]) {
+test('Apple SDK packing fails unless Xcode has the macOS and both iOS compiler-rt archives', linux, (t) => {
+  const names = ['libclang_rt.osx.a', 'libclang_rt.ios.a', 'libclang_rt.iossim.a'];
+  for (const present of [[], ...names.map((name) => names.filter((other) => other !== name)), names]) {
     const dir = fixture(t), cache = dir + '/cache';
     for (const sdk of ['macosx', 'iphoneos', 'iphonesimulator']) put(`${dir}/${sdk}/SDKSettings.json`, '{"Version":"18.3"}');
     for (const name of present) put(dir + '/clang/lib/darwin/' + name);
@@ -429,6 +435,126 @@ test('Apple SDK packing fails without both iOS compiler-rt archives', linux, (t)
     assert.equal(calls.some((c) => c.cmd === 'tar' && c.args.includes('compiler-rt')), complete);
     for (const name of names) assert.equal(child.stderr.includes(name), !present.includes(name), name);
     assert.ok(!fs.readdirSync(cache).some((name) => name.startsWith('stage-')));
+  }
+});
+
+test('Apple SDK unpacking rejects a cached archive without every compiler-rt archive', linux, (t) => {
+  const names = ['libclang_rt.osx.a', 'libclang_rt.ios.a', 'libclang_rt.iossim.a'];
+  for (const missing of [...names, null]) {
+    const dir = fixture(t), cache = dir + '/cache', github = dir + '/github';
+    const files = names.filter((name) => name !== missing).map((name) => 'compiler-rt/' + name);
+    // An archive left by an earlier unpack must not hide that the cached one lacks it.
+    for (const name of names) put(cache + '/compiler-rt/' + name, 'stale');
+    const { child } = onLinux(dir, 'build/setup.mjs', ['unpack-apple-sdks', '--dir', cache], {
+      env: { GITHUB_ENV: github }, respond: `
+  if (cmd === 'tar') {
+    put('${cache}/sdk-versions.json', '{"macosx":"15.3","iphoneos":"18.3","iphonesimulator":"18.3"}');
+    for (const sdk of ['MacOSX', 'iPhoneOS', 'iPhoneSimulator']) put('${cache}/' + sdk + '.sdk/SDKSettings.json', '{}');
+    for (const file of ${JSON.stringify(files)}) put('${cache}/' + file, 'rt');
+  }` });
+    assert.equal(child.status, missing ? 1 : 0, child.stderr);
+    assert.equal(fs.existsSync(github), !missing, 'a rejected archive must not export the SDK');
+    if (missing) assert.ok(child.stderr.includes('no compiler-rt: ' + missing) && child.stderr.includes('cache key'));
+  }
+});
+
+test('a Darwin cross build fails without the macOS compiler-rt, an iOS one does not need it', linux, (t) => {
+  const dir = fixture(t);
+  const env = { MACOS_SDK_ROOT: dir + '/MacOSX.sdk', MACOS_SDK_VERSION: '15.5', IPHONEOS_SDK_ROOT: dir + '/iPhoneOS.sdk' };
+  for (const sdk of ['MacOSX', 'iPhoneOS']) put(`${dir}/${sdk}.sdk/SDKSettings.json`, '{}');
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (file) => /^\/usr\/bin\/.*-19$/.test(file) || exists(file));
+  for (const { key } of targets)
+    assert.throws(() => darwinCrossConfig(sdkPlatform(key), dir + '/work', env),
+      (error) => error.message.includes(dir + '/compiler-rt/libclang_rt.osx.a') && /unpack-apple-sdks/.test(error.message));
+  assert.equal(iosCrossConfig('ios-aarch64', dir + '/work', env).compilerRt, undefined);
+  put(dir + '/compiler-rt/libclang_rt.osx.a');
+  for (const { key } of targets)
+    assert.equal(darwinCrossConfig(sdkPlatform(key), dir + '/work', env).compilerRt, dir + '/compiler-rt/libclang_rt.osx.a');
+});
+
+const toolchainConfig = { cc: '/clang', cxx: '/clang++', triple: 'arm64-apple-macos12.0', sdk: '/s/MacOSX.sdk',
+  appleArch: 'arm64', processor: 'aarch64', compilerRt: '/s/compiler-rt/libclang_rt.osx.a' };
+
+test('the Darwin toolchain names the macOS compiler-rt only in linker flags', () => {
+  const lines = darwinToolchain(toolchainConfig, '/c/cmake/darwin_aarch64_toolchain.cmake').split('\n')
+    .filter((line) => line.includes('libclang_rt'));
+  for (const kind of ['EXE', 'SHARED', 'MODULE'])
+    assert.ok(lines.includes(`set(CMAKE_${kind}_LINKER_FLAGS_INIT "${darwinLinkerFlags(toolchainConfig)}")`), kind);
+  // clang -c -Werror rejects the archive as an unused input; llvm-ar would add it to static libraries.
+  for (const line of lines) assert.match(line, /CMAKE_(EXE|SHARED|MODULE)_LINKER_FLAGS/);
+});
+
+test('CMake adds each Darwin linker flag once whatever a parent project passes', {
+  skip: spawnSync('cmake', ['--version']).status !== 0,
+}, (t) => {
+  const dir = fixture(t);
+  const { compilerRt } = toolchainConfig;
+  put(dir + '/toolchain.cmake', darwinToolchain(toolchainConfig));
+  put(dir + '/print.cmake', `include("${dir}/toolchain.cmake")
+foreach(kind EXE SHARED MODULE)
+  message(STATUS "\${kind}=\${CMAKE_\${kind}_LINKER_FLAGS}=\${CMAKE_\${kind}_LINKER_FLAGS_INIT}")
+endforeach()
+`);
+  // '-fuse-ld=lld' is what the compiler passes to its nested LLVM and LLDB projects.
+  for (const parent of [undefined, '', '-fuse-ld=lld', '-Wl,-x -fuse-ld=lld', '-Wl,-x', compilerRt, darwinLinkerFlags(toolchainConfig)]) {
+    const defines = parent === undefined ? [] :
+      ['EXE', 'SHARED', 'MODULE'].map((kind) => `-DCMAKE_${kind}_LINKER_FLAGS:STRING=${parent}`);
+    const { status, stdout, stderr } = spawnSync('cmake', [...defines, '-P', dir + '/print.cmake'], { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    for (const kind of ['EXE', 'SHARED', 'MODULE']) {
+      const [, flags, init] = stdout.match(new RegExp(`-- ${kind}=(.*)=(-fuse-ld=lld .*)$`, 'm'));
+      assert.equal(init, '-fuse-ld=lld ' + compilerRt);
+      const words = flags.split(' ').filter(Boolean);
+      if (parent === undefined) assert.deepEqual(words, [], 'CMake uses _INIT');
+      else for (const flag of ['-fuse-ld=lld', compilerRt])
+        assert.equal(words.filter((word) => word === flag).length, 1, `${kind} '${parent}': ${flags}`);
+    }
+  }
+});
+
+test('a real Darwin link needs the macOS compiler-rt that the linker flags add', {
+  skip: !['clang-19', 'llvm-ar-19', 'llvm-lipo-19', 'llvm-nm-19', 'ld64.lld-20'].every((tool) => fs.existsSync('/usr/bin/' + tool)),
+}, (t) => {
+  const dir = fixture(t);
+  const tool = (cmd, args) => spawnSync(cmd, args, { cwd: dir, encoding: 'utf8' });
+  const ok = (cmd, args) => { const result = tool(cmd, args); assert.equal(result.status, 0, result.stderr); return result.stdout; };
+  // Stand-ins for Xcode's builtins: hidden, like the real ones.
+  put(dir + '/rt.c', `#pragma GCC visibility push(hidden)
+unsigned model[4] __asm__("___cpu_model");
+int init(void) __asm__("___cpu_indicator_init");
+int init(void) { return 0; }
+__int128 divide(__int128 a, __int128 b) __asm__("___divti3");
+__int128 divide(__int128 a, __int128 b) { return a ^ b; }
+`);
+  put(dir + '/use.c', `#ifdef __x86_64__
+int simd(void) { __builtin_cpu_init(); return __builtin_cpu_supports("avx2"); }
+#endif
+__int128 quotient(__int128 a, __int128 b) { return a / b; }
+`);
+  const target = (arch) => ['--target=' + arch + '-apple-macos12.0', '-Wall', '-Werror'];
+  for (const { arch } of targets) {
+    ok('clang-19', [...target(arch), '-c', 'rt.c', '-o', arch + '.o']);
+    ok('llvm-ar-19', ['--format=darwin', 'rcs', arch + '.a', arch + '.o']);
+  }
+  const compilerRt = dir + '/compiler-rt/libclang_rt.osx.a';
+  fs.mkdirSync(path.dirname(compilerRt));
+  ok('llvm-lipo-19', ['-create', 'arm64.a', 'x86_64.a', '-output', compilerRt]);
+  const flags = darwinLinkerFlags({ compilerRt }).split(' ');
+  for (const { arch } of targets) {
+    ok('clang-19', [...target(arch), '-c', 'use.c', '-o', 'use.o']);
+    const compile = tool('clang-19', [...target(arch), '-c', 'use.c', compilerRt, '-o', 'junk.o']);
+    assert.match(compile.stderr, /input unused/, 'the archive cannot go into compile flags');
+    // CMake puts the linker flags before the objects.
+    const link = (args) => tool('clang-19', [...target(arch), '-nostdlib', '-dynamiclib', '-Wl,-undefined,error',
+      '--ld-path=/usr/bin/ld64.lld-20', ...args, 'use.o', '-o', arch + '.dylib']);
+    const without = link(['-fuse-ld=lld']);
+    assert.notEqual(without.status, 0);
+    for (const symbol of ['__divti3', ...(arch === 'x86_64' ? ['__cpu_model', '__cpu_indicator_init'] : [])])
+      assert.ok(without.stderr.includes('undefined symbol: ' + symbol), without.stderr);
+    const linked = link(flags);
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.doesNotMatch(ok('llvm-nm-19', ['-gU', arch + '.dylib']), /___(cpu|div)/, 'the builtins stay private');
   }
 });
 
@@ -468,11 +594,12 @@ test('darwin-openssl configures, installs and checks a target OpenSSL', linux, (
 });
 
 test('the OpenSSL install names match the Homebrew kegs users have', () => {
-  const config = { cc: 'clang-19', ar: 'llvm-ar-19', ranlib: 'llvm-ranlib-19', triple: 'T', sdk: '/sdk' };
+  const config = { cc: 'clang-19', ar: 'llvm-ar-19', ranlib: 'llvm-ranlib-19', triple: 'T', sdk: '/sdk', compilerRt: '/rt.a' };
   for (const [key, brew] of [['darwin-arm64', '/opt/homebrew'], ['darwin-x64', '/usr/local']]) {
     const { configure, installed, make } = darwinOpensslPlan(sdkPlatform(key), config, '/stage');
     assert.ok(configure.includes('--prefix=' + brew + '/opt/openssl@3') && configure.includes('shared'));
-    assert.ok(configure.includes('AR=llvm-ar-19') && configure.includes('LDFLAGS=-fuse-ld=lld'));
+    assert.ok(configure.includes('AR=llvm-ar-19') && configure.includes('LDFLAGS=-fuse-ld=lld /rt.a'));
+    assert.equal(configure.filter((arg) => arg.includes('/rt.a')).length, 1);
     assert.equal(installed, '/stage' + brew + '/opt/openssl@3');
     assert.deepEqual(make.at(-1), ['install_dev', 'DESTDIR=/stage']);
   }

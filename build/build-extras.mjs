@@ -23,6 +23,7 @@ import {
   darwinBuildPyArgs,
   darwinCrossConfig,
   darwinCrossEnvironment,
+  darwinLinkerFlags,
   darwinToolchain,
   finalizeDarwinBinary,
   finalizeDarwinLibraries,
@@ -340,7 +341,7 @@ async function buildExtras(options, darwinToolsSdk) {
       if (darwinCross) {
         Object.assign(stdEnv, darwinCrossEnvironment(darwinCross, stdEnv));
         stdEnv.OPENSSL_ROOT_DIR = path.dirname(openssl);
-        stdEnv.LDFLAGS = [stdEnv.LDFLAGS, '-fuse-ld=lld'].filter(Boolean).join(' ');
+        stdEnv.LDFLAGS = [stdEnv.LDFLAGS, darwinLinkerFlags(darwinCross)].filter(Boolean).join(' ');
       }
       Object.assign(stdEnv, { CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize });
       const opts = { cwd: src + '/stdx', env: stdEnv };

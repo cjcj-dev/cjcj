@@ -13,6 +13,7 @@ import {
 import { jobs } from './lib/budget.mjs';
 import {
   darwinCrossConfig,
+  darwinLinkerFlags,
   finalizeDarwinBinary,
   iosCrossConfig,
   iosOnLinux,
@@ -119,7 +120,7 @@ function buildNativeRuntime() {
     Object.assign(env, {
       PATH: darwin.bin + ':' + darwin.prefix + '/bin:' + env.PATH,
       SDKROOT: darwin.sdk, MACOSX_DEPLOYMENT_TARGET: '12.0',
-      CC: darwin.cc, CXX: darwin.cxx, LD: darwin.linker, LDFLAGS: '-fuse-ld=lld',
+      CC: darwin.cc, CXX: darwin.cxx, LD: darwin.linker, LDFLAGS: darwinLinkerFlags(darwin),
       AR: darwin.ar, RANLIB: darwin.ranlib, STRIP: darwin.strip,
       CMAKE_C_COMPILER: darwin.cc, CMAKE_CXX_COMPILER: darwin.cxx,
       CMAKE_LINKER: darwin.linker, CMAKE_AR: darwin.ar, CMAKE_RANLIB: darwin.ranlib,

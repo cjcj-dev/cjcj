@@ -21,10 +21,22 @@ export function darwinTools(version) {
   return Object.fromEntries(Object.entries(tools).map(([key, name]) => [key, `/usr/bin/${name}-${version}`]));
 }
 
+/** Xcode's macOS compiler-rt, packed beside the SDK by setup.mjs: no Linux clang package ships it. */
+export function darwinCompilerRt(sdk) {
+  const archive = path.join(path.dirname(sdk), 'compiler-rt', 'libclang_rt.osx.a');
+  if (!fs.existsSync(archive))
+    throw Error('Missing macOS compiler-rt: ' + archive + '. Run node build/setup.mjs unpack-apple-sdks first');
+  return archive;
+}
+
+// For link commands only: clang -c reports the archive as an unused input, an error under -Werror.
+export const darwinLinkerFlags = ({ compilerRt }) => '-fuse-ld=lld ' + compilerRt;
+
 export function darwinCrossConfig(platform, work, env = process.env, { macosSdk = true } = {}) {
   const { MACOS_SDK_ROOT: sdk, MACOS_SDK_VERSION: sdkVersion } = env;
   if (macosSdk && (!sdk || !/^\d+(\.\d+)*$/.test(sdkVersion)))
     throw Error('Missing macOS SDK or version. Run node build/setup.mjs unpack-apple-sdks first');
+  const compilerRt = macosSdk ? darwinCompilerRt(sdk) : undefined;
   const version = darwinLlvmVersion((v) => Object.values(darwinTools(v)).every((file) => fs.existsSync(file)));
   const binaries = darwinTools(version);
   const bin = path.join(work, 'darwin-tools-bin');
@@ -54,7 +66,7 @@ esac
   const appleArch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
   const processor = appleArch === 'arm64' ? 'aarch64' : 'x86_64';
   return {
-    ...binaries, bin, appleArch, processor, sdk, sdkVersion,
+    ...binaries, bin, appleArch, processor, sdk, sdkVersion, compilerRt,
     triple: appleArch + '-apple-macos12.0',
     prefix: '/usr/lib/llvm-' + version,
   };
@@ -167,10 +179,12 @@ export function darwinToolchain(config, compilerToolchain) {
   }
   for (const kind of ['EXE', 'SHARED', 'MODULE']) {
     const flags = 'CMAKE_' + kind + '_LINKER_FLAGS';
-    // ExternalProject can pass an explicit (even empty) cache entry, bypassing _INIT.
-    lines.push(`set(${flags}_INIT "-fuse-ld=lld")`,
-      `if(DEFINED ${flags} AND NOT ${flags} MATCHES "-fuse-ld=lld")`,
-      `  string(APPEND ${flags} " -fuse-ld=lld")`, 'endif()');
+    lines.push(`set(${flags}_INIT "${darwinLinkerFlags(config)}")`);
+    // ExternalProject can pass an explicit (even empty) cache entry, bypassing _INIT. Check each
+    // flag: the compiler's nested LLVM and LLDB projects already pass -fuse-ld=lld, but no compiler-rt.
+    for (const [flag, pattern] of [['-fuse-ld=lld', '-fuse-ld=lld'], [config.compilerRt, 'libclang_rt[.]osx[.]a']])
+      lines.push(`if(DEFINED ${flags} AND NOT ${flags} MATCHES "${pattern}")`,
+        `  string(APPEND ${flags} " ${flag}")`, 'endif()');
   }
   return lines.join('\n') + '\n';
 }

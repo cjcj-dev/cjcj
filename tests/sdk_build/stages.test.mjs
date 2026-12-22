@@ -956,10 +956,10 @@ const exists=fs.existsSync;
 fs.existsSync=file=>file==='/opt/homebrew/bin/brew'||exists(file);
 Object.defineProperty(process,'arch',{value:${JSON.stringify(arch)}});
 Object.defineProperty(process,'platform',{value:${JSON.stringify(host)}});
-if(process.platform==='linux')fs.existsSync=file=>/^\\/usr\\/bin\\/.*-19$/.test(file)||exists(file);
+if(process.platform==='linux')fs.existsSync=file=>file==='/fixture/compiler-rt/libclang_rt.osx.a'||/^\\/usr\\/bin\\/.*-19$/.test(file)||exists(file);
 cp.spawnSync=(cmd,args,opts)=>{
   const env=opts?.env??process.env;
-  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET,cc:env.CC,strip:env.CMAKE_STRIP,linker:env.CMAKE_LINKER,sdk:env.SDKROOT})+'\\n');
+  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET,cc:env.CC,strip:env.CMAKE_STRIP,linker:env.CMAKE_LINKER,sdk:env.SDKROOT,ldflags:env.LDFLAGS})+'\\n');
   ${respond}
   return {status:0,stdout:''};
 };
@@ -1496,7 +1496,7 @@ for(const [platform,arch,processor] of [['darwin-arm64','arm64','aarch64'],['dar
       'OSX_DEPLOYMENT_TARGET 12.0','OSX_SYSROOT "'+appleEnv.MACOS_SDK_ROOT+'"','C_COMPILER /usr/bin/clang-19',
       'CXX_COMPILER /usr/bin/clang++-19','OBJCXX_COMPILER_TARGET '+triple,'ASM_COMPILER_TARGET '+triple,
       'LINKER /usr/bin/ld64.lld-19','AR /usr/bin/llvm-ar-19','RANLIB /usr/bin/llvm-ranlib-19',
-      'EXE_LINKER_FLAGS_INIT "-fuse-ld=lld"','FIND_ROOT_PATH_MODE_PROGRAM NEVER','FIND_ROOT_PATH_MODE_LIBRARY ONLY'])
+      'EXE_LINKER_FLAGS_INIT "-fuse-ld=lld /fixture/compiler-rt/libclang_rt.osx.a"','FIND_ROOT_PATH_MODE_PROGRAM NEVER','FIND_ROOT_PATH_MODE_LIBRARY ONLY'])
       assert.ok(toolchain.includes('set(CMAKE_'+setting),setting);
     assert.ok(toolchain.includes('darwin_'+processor+'_toolchain.cmake'));
     assert.equal(fs.readlinkSync(work+'/darwin-tools-bin/lipo'),'/usr/bin/llvm-lipo-19');
@@ -1553,6 +1553,7 @@ for(const [platform,arch,processor] of [['darwin-arm64','arm64','aarch64'],['dar
     assert.equal(build.strip,'/usr/bin/llvm-strip-19');
     assert.equal(build.linker,'/usr/bin/ld64.lld-19');
     assert.equal(build.sdk,appleEnv.MACOS_SDK_ROOT);
+    assert.equal(build.ldflags,'-fuse-ld=lld /fixture/compiler-rt/libclang_rt.osx.a');
     assert.equal(calls.some(c=>c.cmd==='rcodesign'),arch==='arm64');
     assert.ok(!calls.some(c=>c.cmd.endsWith('/load') || c.cmd==='xcrun'));
     assert.equal(calls.at(-1).args[0],'-gU');
@@ -1564,7 +1565,7 @@ test('Apple SDK packing prunes all three SDKs and unpack exports the archived ve
   const versions={macosx:'15.3',iphoneos:'18.3',iphonesimulator:'18.3'};
   for(const [name,Version] of Object.entries(versions))
     put(dir+'/'+name+'/SDKSettings.json',JSON.stringify({Version}));
-  for(const name of ['ios','iossim'])put(dir+'/-print-resource-dir/lib/darwin/libclang_rt.'+name+'.a');
+  for(const name of ['osx','ios','iossim'])put(dir+'/-print-resource-dir/lib/darwin/libclang_rt.'+name+'.a');
   const {child,calls}=darwinStage(dir,'setup',['apple-sdks','--dir',cache],`
     if(cmd==='xcrun')return {status:0,stdout:${JSON.stringify(dir)}+'/'+args[1]};
     if(cmd==='tar'&&env.COPYFILE_DISABLE!=='1')return {status:17};
@@ -1594,6 +1595,8 @@ test('Apple SDK packing prunes all three SDKs and unpack exports the archived ve
       fs.mkdirSync(root+'/'+sdk+'.sdk');
       fs.writeFileSync(root+'/'+sdk+'.sdk/SDKSettings.json','{}');
     }
+    fs.mkdirSync(root+'/compiler-rt');
+    for(const name of ['osx','ios','iossim'])fs.writeFileSync(root+'/compiler-rt/libclang_rt.'+name+'.a','rt');
   `,{GITHUB_ENV:github},[],'x64','linux');
   assert.equal(unpack.child.status,0,unpack.child.stderr);
   assert.equal(fs.readFileSync(github,'utf8'),'MACOS_SDK_ROOT='+cache+'/MacOSX.sdk\nMACOS_SDK_VERSION=15.3\n');

@@ -30,6 +30,7 @@ import {
   darwinBuildPyArgs,
   darwinCrossConfig,
   darwinCrossEnvironment,
+  darwinLinkerFlags,
   finalizeDarwinLibraries,
   iosCrossConfig,
   iosOnLinux,
@@ -964,7 +965,7 @@ async function buildStdPass(options, crossSdk) {
   const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: jobCount });
   if (darwinCross) {
     Object.assign(env, darwinCrossEnvironment(darwinCross, env));
-    env.LDFLAGS = [env.LDFLAGS, '-fuse-ld=lld'].filter(Boolean).join(' ');
+    env.LDFLAGS = [env.LDFLAGS, darwinLinkerFlags(darwinCross)].filter(Boolean).join(' ');
   }
   const mingw = windowsToolchain();
   if (crossSdk) {
