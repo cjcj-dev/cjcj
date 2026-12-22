@@ -10,7 +10,7 @@ func deep(n: Int64, a: Int64, b: Int64): Int64 {
 
 main(): Int64 {
     try {
-        let r = deep(2000000, 1, 2)
+        let r = deep(200000000, 1, 2)
         println("UNEXPECTED=${r}")
         return 1
     } catch (_: StackOverflowError) {

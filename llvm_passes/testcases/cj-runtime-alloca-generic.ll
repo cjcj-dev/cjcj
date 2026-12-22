@@ -12,7 +12,7 @@ declare i8 addrspace(1)* @moo(i8 addrspace(1)*, %TypeInfo*) gc "cangjie"
 declare void @koo(i8 addrspace(1)* noalias sret(i8), %TypeInfo*) gc "cangjie"
 
 ; CHECK:  bb0:
-; CHECK:   %0 = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Int64.ti to i8*), i32 16)
+; CHECK:   %0 = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Int64.ti, i32 16)
 
 define i8 addrspace(1)* @foo(i64 %x) gc "cangjie" {
 bb0:
@@ -26,7 +26,7 @@ bb0:
 }
 
 ; CHECK:  bb0:
-; CHECK:   %0 = alloca { %TypeInfo*, i64 }, align 8
+; CHECK:   %0 = alloca { ptr, i64 }, align 8
 
 define i64 @foo2(i64 %x) gc "cangjie" {
 bb0:
@@ -40,7 +40,7 @@ bb0:
 }
 
 ; CHECK:  bb0:
-; CHECK:   %0 = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Int64.ti to i8*), i32 16)
+; CHECK:   %0 = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Int64.ti, i32 16)
 
 define i8 addrspace(1)* @foo3(i64 %x) gc "cangjie" {
 bb0:
@@ -54,7 +54,7 @@ bb0:
 }
 
 ; CHECK:  bb0:
-; CHECK:   %0 = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Int64.ti to i8*), i32 16)
+; CHECK:   %0 = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Int64.ti, i32 16)
 
 define void @foo4(%Record* noalias sret(%Record) %r, i64 %x) gc "cangjie" {
 bb0:

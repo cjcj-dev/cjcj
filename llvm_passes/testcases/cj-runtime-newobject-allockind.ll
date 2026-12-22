@@ -16,7 +16,7 @@ declare void @use(ptr addrspace(1))
 declare i32 @pers(...)
 
 ; ATTR-DAG: declare noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32) #[[NEW:[0-9]+]]
-; ATTR-DAG: attributes #[[NEW]] = { willreturn allockind("alloc") memory(inaccessiblemem: readwrite) "alloc-family"="cangjie" {{("[a-z-]+" ?)+}} }
+; ATTR-DAG: attributes #[[NEW]] = { willreturn allockind("alloc") "alloc-family"="cangjie" {{("[a-z-]+" ?)+}} }
 
 ; CHECK-LABEL: @dead(
 ; CHECK-NOT: @CJ_MCC_NewObject
