@@ -808,7 +808,7 @@ void StructLiveAnalysis::insertInitializerAfterLifetime(Value *V,
   Type *AllocaType = AI->getAllocatedType();
   if (AllocaType->isStructTy()) {
     uint64_t Size = DL.getTypeAllocSize(AllocaType).getFixedValue();
-    CallInst *Call = IRB.CreateMemSet(CI->getArgOperand(1), IRB.getInt8(0),
+    CallInst *Call = IRB.CreateMemSet(CI->getArgOperand(0), IRB.getInt8(0),
                                      Size, Align(8), false);
     Call->setDebugLoc(CI->getDebugLoc());
     InsertedMemset.insert(Call);
@@ -824,7 +824,7 @@ void StructLiveAnalysis::insertInitializerAfterLifetime(Value *V,
 void StructLiveAnalysis::moveInitializerAfterLifetime(Value *V, Instruction *I,
                                                       CallInst *CI) {
   if (CallInst *MI = dyn_cast<CallInst>(I)) {
-    MI->setArgOperand(0, CI->getArgOperand(1));
+    MI->setArgOperand(0, CI->getArgOperand(0));
     MI->moveAfter(CI);
     MI->setDebugLoc(CI->getDebugLoc());
   } else if (StoreInst *SI = dyn_cast<StoreInst>(I)) {
