@@ -17,6 +17,7 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
     }
     unsafe { LLVMSetGC(rawFunction, CANGJIE_GC_CSTRING) }
     // Cangjie stackmaps and StackGrow require fixed RBP-relative frames.
+    AddFnStringAttr(rawFunction, "frame-pointer", attrValue: "all")
     // Disallow dynamic stack realignment (e.g. `andq $-32, %rsp` for AVX YMM/ZMM spills).
     AddFnStringAttr(rawFunction, "no-realign-stack")
 }

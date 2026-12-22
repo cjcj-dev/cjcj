@@ -46,6 +46,9 @@ class CangjieGCNoRealignStackTest {
             let irText = handle.PrintToString()
             @Expect(irText.contains("gc \"cangjie\""))
             @Expect(irText.contains("\"no-realign-stack\""))
+            @Expect(HasAttributeAtIndex(managed, UInt32.Max, "frame-pointer"))
+            @Expect(!HasAttributeAtIndex(native, UInt32.Max, "frame-pointer"))
+            @Expect(irText.contains("\"frame-pointer\"=\"all\""))
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

@@ -366,6 +366,9 @@ private:
     Func.addFnAttr(Attribute::MinSize);
     Func.addFnAttr(ExceptionTailAttr);
     Func.setGC("cangjie");
+    // Keep in sync with SetCangjieGC in codegen.
+    Func.addFnAttr("frame-pointer", "all");
+    Func.addFnAttr("no-realign-stack");
     // Win64 stack walking requires unwind data for this new managed frame,
     // including when all direct calls are known not to unwind in LLVM IR.
     if (Triple(M.getTargetTriple()).isOSWindows())

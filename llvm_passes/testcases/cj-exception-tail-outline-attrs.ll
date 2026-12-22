@@ -1,4 +1,6 @@
 ; RUN: opt -passes=cj-exception-tail-outline -S %s | FileCheck %s
+; The helper is a managed frame, so it carries the attributes codegen puts on every
+; Cangjie function.
 ; Parameter facts inferred by LLVM 23 do not block outlining. ABI attributes do.
 target triple = "x86_64-unknown-linux-gnu"
 
@@ -28,3 +30,6 @@ define void @kept(ptr %ti) gc "cangjie" {
   call void @CJ_MCC_ThrowException(ptr addrspace(1) %e)
   unreachable
 }
+
+; CHECK: define internal void @"__cj$exception_tail_helper_args0_alloc_noalias"({{.*}} [[HELPER:#[0-9]+]] gc "cangjie"
+; CHECK: attributes [[HELPER]] = { {{.*}}"frame-pointer"="all"{{.*}}"no-realign-stack"{{.*}} }
