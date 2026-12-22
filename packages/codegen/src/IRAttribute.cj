@@ -288,6 +288,26 @@ public func AddCapturesNoneAttribute(callBase: LLVMValueRef, paramIdx: UInt32): 
     RemoveAttributeAtIndex(callBase, idx, "nocapture")
 }
 
+// Values of the `memory` attribute. MemoryEffects stores two ModRef bits for each
+// of its six locations (llvm/Support/ModRef.h). Ref is 1.
+let MEMORY_NONE: UInt64 = 0
+let MEMORY_READ: UInt64 = 0x555
+
+// `memory` is an integer attribute. LLVM ignores a string attribute with the same
+// name, and rejects `readnone` and `readonly` outside parameters.
+func AddMemoryAttribute(value: LLVMValueRef, effects: UInt64): Unit {
+    if (value.isNull()) { return }
+    let kind = GetAttributeKind("memory")
+    let context = GetLLVMValueContext(value)
+    if (kind == 0u32 || context.isNull()) { return }
+    let attr = unsafe { LLVMCreateEnumAttribute(context, kind, effects) }
+    if (IsLLVMFunction(value)) {
+        unsafe { LLVMAddAttributeAtIndex(value, UInt32.Max, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(value, UInt32.Max, attr) }
+    }
+}
+
 public func AddRetAttr(callBase: LLVMValueRef, attrName: String): Unit {
     AddAttributeAtIndex(callBase, 0u32, attrName)
 }

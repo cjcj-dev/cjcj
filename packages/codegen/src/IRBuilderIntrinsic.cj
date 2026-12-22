@@ -516,7 +516,7 @@ extend IRBuilder2 {
         if (!annotation.isNull()) {
             // This marker describes a value for the ABI verifier. It has no
             // runtime effect and can disappear when the value becomes dead.
-            AddFnAttr(annotation, "readnone")
+            AddMemoryAttribute(annotation, MEMORY_NONE)
             AddFnAttr(annotation, "willreturn")
         }
         return annotation

@@ -7,15 +7,19 @@ import cjcj::utils.CJC_ASSERT
 
 // Keep runtime attributes in one conservative table. Every entry here is a
 // total metadata query that neither allocates, polls a safepoint, nor throws.
-private func ApplyPreciseRuntimeAttributes(function: LLVMValueRef, name: String): Unit {
-    let isPureQuery = name == "CJ_MCC_IsInterface" || name == "CJ_MCC_IsClass" ||
+func ApplyPreciseRuntimeAttributes(function: LLVMValueRef, name: String): Unit {
+    // These only load the kind and flag fields of a TypeInfo.
+    let readsOnly = name == "CJ_MCC_IsInterface" || name == "CJ_MCC_IsClass" ||
         name == "CJ_MCC_IsPrimitive" || name == "CJ_MCC_IsStruct" ||
         name == "CJ_MCC_IsGeneric" || name == "CJ_MCC_IsTuple" ||
         name == "CJ_MCC_IsFunction" || name == "CJ_MCC_IsEnum" ||
-        name == "CJ_MCC_IsBox" || name == "CJ_MCC_IsSubType" ||
+        name == "CJ_MCC_IsBox"
+    // The subtype checks are not `memory(read)`: on a cache miss they fill the
+    // subtype cache and assign type UUIDs under a lock.
+    let isQuery = readsOnly || name == "CJ_MCC_IsSubType" ||
         name == "CJ_MCC_IsTupleTypeOf" || name == "CJ_MCC_IsTypeInfoEqual"
-    if (!isPureQuery) { return }
-    AddFnStringAttr(function, "memory", attrValue: "read")
+    if (!isQuery) { return }
+    if (readsOnly) { AddMemoryAttribute(function, MEMORY_READ) }
     AddFnAttr(function, "nofree")
     AddFnAttr(function, "nosync")
     AddFnAttr(function, "nounwind")
