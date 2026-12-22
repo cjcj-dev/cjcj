@@ -615,11 +615,15 @@ struct SourcePropagationState {
   bool optimizeCallInst(CallBase *CB) {
     bool Changed = false;
     Function *Func = CB->getCalledFunction();
-    if (Func == nullptr || !Func->hasFnAttribute(Attribute::ReadOnly))
+    if (Func == nullptr || !CB->onlyReadsMemory() || CB->doesNotAccessMemory())
       return Changed;
     SetVector<unsigned> CallIndexs;
     filterCallArgs(CB, CallIndexs);
     for (auto Index : CallIndexs) {
+      // A captured pointer (e.g. a returned argument) may be written through
+      // after the call, so it must keep designating the private copy.
+      if (!CB->doesNotCapture(Index))
+        continue;
       if (Instruction *NewI = getClobberMemoryAccess(CB, Index)) {
         replaceCallArg(CB, Index, NewI);
         Changed = true;
@@ -1269,8 +1273,7 @@ struct DestPropagationState {
   bool tryToReplaceCallArgs(CallBase *CB) {
     bool Changed = false;
     BasicBlock *BB = CB->getParent();
-    bool FnReadOnly = CB->hasFnAttr(Attribute::ReadOnly) ||
-                      CB->hasFnAttr(Attribute::ReadNone);
+    bool FnReadOnly = CB->onlyReadsMemory();
     for (auto &Arg : CB->args()) {
       bool ArgReadOnly =
           CB->paramHasAttr(Arg.getOperandNo(), Attribute::ReadOnly) ||

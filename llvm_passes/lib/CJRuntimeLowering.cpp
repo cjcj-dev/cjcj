@@ -511,6 +511,9 @@ public:
   }
 
   void replaceWithRuntimeFunc(CallBase *CI, bool GCLeafFunc, bool GCMalloc) {
+    // The call is retargeted in place, so its own effects must go as well.
+    if (accessesCallerMemory(CI->getIntrinsicID()))
+      CI->removeFnAttr(Attribute::Memory);
     CI->setCalledFunction(getOrInsertRuntimeFunc(CI, GCLeafFunc, GCMalloc));
   }
 
@@ -927,16 +930,15 @@ public:
     auto *Callee = getOrInsertRuntimeFunc(CB, true, false,
       // CJ_MCC_UpdateVMT: void(*)(i8*, i8*, i8*)
       FunctionType::get(Type::getVoidTy(C), {Int8PtrTy, Int8PtrTy, Int8PtrTy}, false));
-    // The intrinsic is readnone/willreturn, but CJ_MCC_UpdateVMT is the void
+    // The intrinsic is memory(none)/willreturn, but CJ_MCC_UpdateVMT is the void
     // slow path that publishes the extension's function table: it must never
     // be treated as pure (it would be DCE'd and the invariant table loads
     // below could be hoisted above it). Keep only nounwind.
     {
       AttributeMask Drop;
       for (Attribute::AttrKind K :
-           {Attribute::ReadNone, Attribute::ReadOnly, Attribute::WriteOnly,
-            Attribute::WillReturn,
-            Attribute::NoSync, Attribute::NoFree, Attribute::Speculatable})
+           {Attribute::Memory, Attribute::WillReturn, Attribute::NoSync,
+            Attribute::NoFree, Attribute::Speculatable})
         Drop.addAttribute(K);
       Callee->removeFnAttrs(Drop);
       Callee->addFnAttr(Attribute::NoUnwind);
@@ -1032,10 +1034,6 @@ public:
                            CB->getArgOperand(2)->getType(),
                            PointerType::get(C, 0)},
                           false));
-    // getOrInsertRuntimeFunc copies the intrinsic's memory effects, but unlike
-    // the intrinsic this callee writes the out-slot. Keeping them would let the
-    // optimizer treat the slot as unwritten and fold the outer TypeInfo to undef.
-    Callee->removeFnAttr(Attribute::Memory);
     Function *F = CB->getFunction();
     IRBuilder<> EntryIRB(&*F->getEntryBlock().getFirstInsertionPt());
     AllocaInst *OuterSlot =
@@ -1290,6 +1288,28 @@ private:
     return "";
   }
 
+  // These intrinsics are declared memory(inaccessiblemem: readwrite), but their
+  // runtime entry points access caller-visible memory, or publish or release a
+  // pointer the caller accesses. Copying the declared effects would let the
+  // optimizer drop, forward or reorder those accesses across the call.
+  static bool accessesCallerMemory(Intrinsic::ID IID) {
+    switch (IID) {
+    case Intrinsic::cj_acquire_rawdata:            // Writes *isCopy.
+    case Intrinsic::cj_release_rawdata:            // Ends raw-pointer access.
+    case Intrinsic::cj_get_obj_klass:              // Reads the object header.
+    case Intrinsic::cj_get_lambda_addr:            // Walks the wrapper chain.
+    case Intrinsic::cj_fill_in_stack_trace:        // Reads the message array.
+    case Intrinsic::cj_string_dedup_canonical:     // Reads the string data.
+    case Intrinsic::cj_create_export_handle:       // Publishes the object.
+    case Intrinsic::cj_throw_exception:            // Publishes the exception.
+    case Intrinsic::cj_post_throw_exception:       // Resets the wrapper.
+    case Intrinsic::cj_get_mtable_func_outertype:  // Writes the outer TypeInfo.
+      return true;
+    default:
+      return false;
+    }
+  }
+
   Function *getOrInsertRuntimeFunc(CallBase *CI, bool GCLeafFunc, bool GCMalloc,
                                    FunctionType *FuncType = nullptr) {
     StringRef Callee = getRuntimeFuncName(CI);
@@ -1315,9 +1335,10 @@ private:
     if (false)
       Func->setUnnamedAddr(GlobalValue::UnnamedAddr::Local);
     RTFuncMap[Callee] = Func;
-    if (CI->getIntrinsicID() == Intrinsic::cj_blackhole) {
-      Func->addFnAttr(Attribute::ReadOnly);
-    }
+    if (CI->getIntrinsicID() == Intrinsic::cj_blackhole)
+      Func->setOnlyReadsMemory();
+    else if (accessesCallerMemory(CI->getIntrinsicID()))
+      Func->removeFnAttr(Attribute::Memory);
     return Func;
   }
 
@@ -1841,12 +1862,11 @@ static bool runtimeLoweringFunc(
 // them before IPO can use them, and again before expanding surviving lookups.
 static void invalidateLookupEffects(Function &Lookup) {
   AttributeMask Args, Effects;
-  for (auto K : {Attribute::ReadNone, Attribute::ReadOnly, Attribute::WriteOnly}) {
+  // Function effects live in Attribute::Memory; these three are parameter-only.
+  for (auto K : {Attribute::ReadNone, Attribute::ReadOnly, Attribute::WriteOnly})
     Args.addAttribute(K);
-    Effects.addAttribute(K);
-  }
-  for (auto K : {Attribute::WillReturn,
-                 Attribute::NoSync, Attribute::NoFree, Attribute::Speculatable})
+  for (auto K : {Attribute::Memory, Attribute::WillReturn, Attribute::NoSync,
+                 Attribute::NoFree, Attribute::Speculatable})
     Effects.addAttribute(K);
 
   auto Clear = [&](auto &F) {
