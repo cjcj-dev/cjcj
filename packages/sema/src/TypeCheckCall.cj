@@ -1517,6 +1517,23 @@ private func MoreSpecificModes(typeManager: TypeManager, left: FuncDecl, right: 
     return better
 }
 
+// With no requested result mode, prefer an ordinary constructor receiver even
+// when every viable overload accepts local arguments (TypeCheckCall.cpp:711-735).
+private func FilterConstructorReceiverModes(call: CallExpr, candidates: ArrayList<FunctionMatchingUnit>,
+    marks: ArrayList<Bool>): Unit {
+    if (call.modal.isSome() || call.expectedLocalMode.isSome()) { return }
+    for (i in 0..marks.size) {
+        if (!marks[i] || !IsInstanceMember(candidates[i].fd) || GetReceiverMode(candidates[i].fd) != ASTMode.NOT) {
+            continue
+        }
+        for (j in 0..marks.size) {
+            let fd = candidates[j].fd
+            if (marks[j] && IsInstanceMember(fd) && GetReceiverMode(fd) != ASTMode.NOT) { marks[j] = false }
+        }
+        return
+    }
+}
+
 // Match the implicit or explicit receiver before comparing the ordinary parameter list.
 // A Copyable argument does not make a less specific receiver as good as an exact one.
 private func FilterReceiverModes(typeManager: TypeManager, call: CallExpr, enclosing: ASTMode,
@@ -1604,7 +1621,11 @@ private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<Fun
         for (i in 0..candidates.size) {
             if (targetMark[i]) { targetMark[i] = PermitsModalCall(typeManager, candidates[i], ce, receiver) }
         }
-        FilterReceiverModes(typeManager, ce, receiver, candidates, targetMark)
+        if (ce.callKind == CallKind.CALL_OBJECT_CREATION || ce.callKind == CallKind.CALL_STRUCT_CREATION) {
+            FilterConstructorReceiverModes(ce, candidates, targetMark)
+        } else {
+            FilterReceiverModes(typeManager, ce, receiver, candidates, targetMark)
+        }
     }
     var idx: Int64 = 0
     while (idx < candidates.size) {
