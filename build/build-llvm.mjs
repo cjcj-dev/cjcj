@@ -926,12 +926,17 @@ function verifyNativeBinaries() {
         ),
       )
     : null;
+  const hasTargetExport = (sym) => {
+    if (mac) return dyldExports.has('_' + sym);
+    // llvm-readobj --coff-exports prints one Name field per export.
+    if (win) return new RegExp('^[ \\t]*Name:[ \\t]+' + sym + '[ \\t]*\\r?$', 'm').test(symbols);
+    return symbols.includes(sym);
+  };
   for (const [target, sym] of [
     ['X86', 'LLVMInitializeX86TargetInfo'],
     ['WebAssembly', 'LLVMInitializeWebAssemblyTargetInfo'],
   ]) {
-    if (mac ? !dyldExports.has('_' + sym) : !symbols.includes(sym))
-      throw Error('missing libLLVM ' + target + ' target export');
+    if (!hasTargetExport(sym)) throw Error('missing libLLVM ' + target + ' target export');
   }
   // llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
   // C names with '_'. Any defined (non-U) entry with exactly that name matches.

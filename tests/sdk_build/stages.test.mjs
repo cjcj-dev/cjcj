@@ -853,7 +853,7 @@ import cp from 'node:child_process';
 const spawn=cp.spawnSync;
 cp.spawnSync=(cmd,args,options)=>{
   if(cmd.endsWith('/gendef.exe')){
-    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll')})throw Error('wrong DLL');
+    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll')})throw Error('wrong DLL');
     return {status:0,stdout:'EXPORTS'};
   }
   if(cmd.endsWith('/llvm-dlltool.exe'))return spawn('ar',['rcs',args.at(-1),${JSON.stringify(dir+'/foundation-import.o')}]);
@@ -1043,11 +1043,14 @@ const nmRespond=(library,tools={},dyld='')=>`const file=args.at(-1),data=${JSON.
     return {status:0,stdout:file.endsWith('.o')||args.includes('--dyldinfo-only')?'':data.library};
   }`;
 const nmArgs=(calls,pattern)=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&pattern.test(c.args.at(-1))).map(c=>c.args.slice(0,-1));
-function linuxShimNm(missing){
+function shimNmSymbols(missing){
   const shim=fs.readFileSync(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp'),'utf8');
-  const symbols=[...shim.matchAll(/^[ \t]*extern "C" [^\n(]*?\b(\w+)\s*\(/gm)]
+  return [...shim.matchAll(/^[ \t]*extern "C" [^\n(]*?\b(\w+)\s*\(/gm)]
     .filter(match=>match[1]!==missing)
     .map(match=>'0000 T '+match[1]).join('\n');
+}
+function linuxShimNm(missing){
+  const symbols=shimNmSymbols(missing);
   return `
     if(cmd.endsWith('/llvm-nm'))
       return {status:0,stdout:args.at(-1).endsWith('.o')?${JSON.stringify(symbols)}:
@@ -1276,6 +1279,50 @@ const fakeLayout=`
       fs.writeFileSync(file,'fresh');
     }
   }`;
+const windowsLlvmDlls=['libLLVM-23.1.dll','libLLVM-Foundation-23.1.dll',
+  'libclang.dll','libclang-cpp.dll','libLTO.dll','liblldb.dll'];
+
+function windowsLlvmStage(t,missing){
+  const exports=['X86','WebAssembly'].map((target,i)=>{
+    const name='LLVMInitialize'+target+'TargetInfo'+(target===missing?'Extra':'');
+    return 'Export {\r\n  Ordinal: '+(i+1)+'\r\n  Name: '+name+'\r\n  RVA: 0x1390\r\n}\r\n';
+  }).join('');
+  return llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:'',LLVM_VERSION:'23.1'},`
+    ${fakeLayout}
+    if(cmd==='cmake' && args[0]==='--install' && args[1].endsWith('/work/compiler')){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const name of ${JSON.stringify(windowsLlvmDlls)})
+        fs.writeFileSync(out+'/third_party/llvm/bin/'+name,'');
+      const lib=out+'/lib/windows_x86_64_cjnative';
+      fs.mkdirSync(lib,{recursive:true});
+      for(const name of ['libclang_rt-builtins.a','libclang_rt-profile.a'])fs.writeFileSync(lib+'/'+name,'');
+    }
+    if(cmd.endsWith('/llvm-readobj.exe')){
+      fs.accessSync(args[1]);
+      return {status:0,stdout:${JSON.stringify(exports)}};
+    }
+    if(cmd.endsWith('/llvm-nm.exe'))return {status:0,stdout:${JSON.stringify(shimNmSymbols())}};
+  `,{cjMimalloc:true});
+}
+
+test('Windows native verification reads the installed MinGW DLL and checks the COFF shim',{skip:process.platform==='win32'},t=>{
+  const {child,calls,out}=windowsLlvmStage(t);
+  assert.equal(child.status,0,child.stderr);
+  const llvm=out+'/third_party/llvm';
+  assert.deepEqual(calls.filter(c=>c.cmd.endsWith('/llvm-readobj.exe')).map(c=>c.args),
+    [['--coff-exports',llvm+'/bin/libLLVM-23.1.dll']]);
+  assert.deepEqual(calls.filter(c=>c.cmd.endsWith('/llvm-nm.exe')).map(c=>c.args),
+    [['--defined-only','--extern-only',llvm+'/runtime_shim/cjselfhost_llvmshim.o']]);
+});
+
+for(const target of ['X86','WebAssembly']){
+  test('Windows native verification rejects a partial COFF export name for '+target,{skip:process.platform==='win32'},t=>{
+    const {child}=windowsLlvmStage(t,target);
+    assert.equal(child.status,1);
+    assert.ok(child.stderr.includes('missing libLLVM '+target+' target export'),child.stderr);
+  });
+}
+
 test('Windows native base fills a missing CPython cache directory after a source build',{skip:process.platform==='win32'},t=>{
   // First run or pin bump: actions/cache restored nothing, so the directory does not exist.
   const cache=fixture(t)+'/missing/cpython';
@@ -2472,8 +2519,8 @@ async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
   put(source+'/packages/cjc/cjpm.toml',fs.readFileSync(repo+'/packages/cjc/cjpm.toml','utf8'));
   put(source+'/runtime_shim/cjselfhost_llvmshim.o','shim');
   put(source+'/runtime_shim/cjc_mimalloc_win_shim.o','win-shim');
-  put(sdk+'/third_party/llvm/bin/LLVM-23.1.dll','llvm');
-  put(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll','llvm-f');
+  put(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll','llvm');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll','llvm-f');
   if(importLib)put(sdk+'/third_party/llvm/lib/libmimalloc.dll.a','mimalloc-imp');
   if(dll)put(sdk+'/third_party/llvm/bin/libmimalloc.dll','mimalloc-dll');
   put(mingw+'/x86_64-w64-mingw32/lib/libc++.dll.a','cxx');
@@ -2816,8 +2863,8 @@ test('Darwin and MinGW link native test inputs for compiler_unittest and keep fr
   for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
     const windows=platform==='windows_x86_64';
     const flags=windows
-      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll',
-        '${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll',
+      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-${LLVM_VERSION}.dll',
+        '${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-${LLVM_VERSION}.dll',
         '${CANGJIE_HOME}/bin/libc++.dll','${CANGJIE_HOME}/bin/libunwind.dll']
       : ['-export_dynamic','-lc++','${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib',
         '-rpath','${CANGJIE_HOME}/third_party/llvm/lib'];
@@ -2837,8 +2884,8 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
   put(source+'/cjpm.toml',fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8'));
   put(source+'/packages/basic/src/Version.cj','package basic');
   const lib=path.join(mingw,'x86_64-w64-mingw32/lib');
-  put(sdk+'/third_party/llvm/bin/LLVM-23.1.dll','dll');
-  put(sdk+'/third_party/llvm/bin/LLVM-Foundation-23.1.dll','dll');
+  put(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll','dll');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll','dll');
   for(const name of ['libc++','libunwind']){
     put(path.join(lib,name+'.a'),'static');
     put(path.join(lib,name+'.dll.a'),'import');
@@ -2873,7 +2920,7 @@ test('MinGW pass archive links keep LLVM 23 system libraries in staged packages 
 
 test('Windows stages replace both LLVM version placeholders with the selected SDK DLLs',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
-  const expected=['LLVM-23.1.dll','LLVM-Foundation-23.1.dll'].map(name=>
+  const expected=['libLLVM-23.1.dll','libLLVM-Foundation-23.1.dll'].map(name=>
     fs.realpathSync(path.join(sdk,'third_party/llvm/bin',name)).replaceAll('\\','/'));
   const check=flags=>assert.deepEqual(flags.filter(arg=>arg.includes('/third_party/llvm/bin/')),expected);
   await withWindowsCompilerLinks(source,sdk,mingw,()=>{
@@ -2914,7 +2961,7 @@ test('Windows stage links are direct and leave package manifests intact during t
       const text=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const flags=effectiveLinkOptions(text,'windows_x86_64');
       assert.ok(!flags.some(arg=>arg.startsWith('@')),name);
-      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/LLVM-23.1.dll').replaceAll('\\','/')),name);
+      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll').replaceAll('\\','/')),name);
     }
   };
   await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
@@ -3077,7 +3124,7 @@ test('Windows response files link both shim objects and the exact C++ runtime im
     const args=changes['packages/'+name+'/cjpm.toml'].args;
     assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
     assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);
-    assert.ok(args.some(a=>a.endsWith('LLVM-23.1.dll')),name);
+    assert.ok(args.some(a=>a.endsWith('libLLVM-23.1.dll')),name);
     for(const dll of ['libc++.dll.a','libunwind.dll.a'])assert.ok(args.includes(fs.realpathSync(path.join(lib,dll))),name);
     for(const bare of ['-lc++','-lunwind'])assert.ok(!args.includes(bare),name+' '+bare);
   }
@@ -3183,15 +3230,15 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
   const winSrc=path.join(dir,'win-src'),winSdk=path.join(dir,'win-sdk'),winMingw=path.join(dir,'win-mingw');
   put(path.join(winSrc,'cjpm.toml'),workspaceToml);
   put(path.join(winSrc,'packages/cjc/cjpm.toml'),
-    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
-  put(path.join(winSdk,'third_party/llvm/bin/LLVM-23.1.dll'),'llvm');
-  put(path.join(winSdk,'third_party/llvm/bin/LLVM-Foundation-23.1.dll'),'llvmf');
+    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-23.1.dll'),'llvm');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'),'llvmf');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),'cxx');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libunwind.dll.a'),'unwind');
   const winLink=await buildWindowsCompilerOverrideLinkOption(winSrc,winSdk,winMingw,path.join(winSrc,'.native-link'));
   assert.ok(winLink.includes('runtime_shim/cjc_runtime_config.o'),winLink);
   assert.match(winLink,/--stack=0x4000000/);
-  assert.match(winLink,/LLVM-23\.1\.dll/);
+  assert.match(winLink,/libLLVM-23\.1\.dll/);
   assert.match(winLink,/libc\+\+\.dll\.a/);
 
   // Non-zero cjpm build --help exit must fail closed even if output mentions flag names.
@@ -3613,7 +3660,11 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
 
   if(process.platform!=='linux')return;
   const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
-  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/LLVM-23.1.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const name of windowsLlvmDlls){
+    put(path.join(sdk,'third_party/llvm/bin',name));
+    put(path.join(sdk,'tools/bin',name));
+  }
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
@@ -3628,8 +3679,8 @@ cp.spawnSync=(cmd,args)=>{
       cjdb:fs.existsSync(path.join(root,'tools/bin/cjdb.exe')),
       xmlInLlvm:fs.existsSync(path.join(root,'third_party/llvm/bin/libxml2.dll')),
       xmlInTools:fs.existsSync(path.join(root,'tools/bin/libxml2.dll')),
-      dupLlvmInTools:fs.existsSync(path.join(root,'tools/bin/LLVM-23.1.dll')),
-      dupLldbInTools:fs.existsSync(path.join(root,'tools/bin/liblldb.dll')),
+      llvmBin:fs.readdirSync(path.join(root,'third_party/llvm/bin')),
+      toolsBin:fs.readdirSync(path.join(root,'tools/bin')),
       hasEntry:fs.existsSync(path.join(root,'bin/cjc.exe.entry')),
       hasLibexec:fs.existsSync(path.join(root,'libexec')),
       hasTargetTools:fs.existsSync(path.join(root,'.target-tools')),
@@ -3649,8 +3700,10 @@ cp.spawnSync=(cmd,args)=>{
   assert.equal(pack.cjdb,true);
   assert.equal(pack.xmlInLlvm,true);
   assert.equal(pack.xmlInTools,false);
-  assert.equal(pack.dupLlvmInTools,false);
-  assert.equal(pack.dupLldbInTools,false);
+  for(const name of windowsLlvmDlls){
+    assert.ok(pack.llvmBin.includes(name),name);
+    assert.ok(!pack.toolsBin.includes(name),name);
+  }
   assert.equal(pack.hasEntry,false);
   assert.equal(pack.hasLibexec,false);
   assert.equal(pack.hasTargetTools,false);

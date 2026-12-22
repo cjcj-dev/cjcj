@@ -311,9 +311,9 @@ cp.spawnSync = (cmd, args, opts = {}) => {
 test('withWindowsCompilerLinks uses fixed .native-link response path and cleans up', async t => {
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'win sdk'), mingw = path.join(dir, 'mingw');
   put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\n');
-  put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o"\n[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
-  put(path.join(sdk, 'third_party/llvm/bin/LLVM-23.1.dll'), 'llvm');
-  put(path.join(sdk, 'third_party/llvm/bin/LLVM-Foundation-23.1.dll'), 'llvm-foundation');
+  put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o"\n[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(sdk, 'third_party/llvm/bin/libLLVM-23.1.dll'), 'llvm');
+  put(path.join(sdk, 'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'), 'llvm-foundation');
   put(path.join(mingw, 'x86_64-w64-mingw32/lib/libc++.dll.a'), 'cxx');
   put(path.join(mingw, 'x86_64-w64-mingw32/lib/libunwind.dll.a'), 'unwind');
 
@@ -335,7 +335,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   const log = path.join(dir, 'win-cross-log.json'), preload = path.join(dir, 'preload.mjs');
   const tuple = 'windows_x86_64_cjnative';
   put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\ncompile-option = "-O2"\n');
-  put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o"\n[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o"\n[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
   put(path.join(src, 'packages/basic/src/Version.cj'), 'public let CANGJIE_VERSION: String = "0.0.1"\n');
   put(path.join(src, 'packages/chir/src/Enums.cj'), fs.readFileSync(path.join(repo, 'packages/chir/src/Enums.cj'), 'utf8'));
   put(path.join(src, 'schema/StdxChirFormat.fbs'), 'table Dummy {}\n');
@@ -348,8 +348,8 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   put(path.join(linuxHost, 'tools/bin/cjpm'), 'linux-cjpm');
   put(path.join(winHost, 'LICENSE'), 'lic');
   put(path.join(winHost, 'Open_Source_Software_Notice.docx'), 'oss');
-  put(path.join(nat, 'third_party/llvm/bin/LLVM-23.1.dll'), 'llvm');
-  put(path.join(nat, 'third_party/llvm/bin/LLVM-Foundation-23.1.dll'), 'llvm-f');
+  put(path.join(nat, 'third_party/llvm/bin/libLLVM-23.1.dll'), 'llvm');
+  put(path.join(nat, 'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'), 'llvm-f');
   put(path.join(nat, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt');
   put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
@@ -408,7 +408,7 @@ cp.spawnSync = (cmd, args, opts) => {
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
   const options = JSON.parse(/compile-option = (.*)/.exec(cjpm.workspace)[1]);
   assert.equal(options, '-O2 --trimpath ' + JSON.stringify(path.join(src, '.native-link')));
-  assert.match(cjpm.manifest, /LLVM-23\.1\.dll/);
+  assert.match(cjpm.manifest, /libLLVM-23\.1\.dll/);
   assert.match(cjpm.manifest, /libc\+\+\.dll\.a/);
   assert.match(cjpm.manifest, /libunwind\.dll\.a/);
   assert.equal(cjpm.original, fs.readFileSync(path.join(src, 'packages/cjc/cjpm.toml'), 'utf8'));

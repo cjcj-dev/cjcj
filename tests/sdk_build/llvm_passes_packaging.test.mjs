@@ -59,8 +59,8 @@ test('platform metadata names the LLVM 23.1 libraries and the pass plugin', asyn
     const win = sdkPlatform('windows-x64');
     const linux = sdkPlatform('linux-x64');
     const mac = sdkPlatform('darwin-arm64');
-    assert.equal(win.llvmLibrary, 'LLVM-23.1.dll');
-    assert.equal(win.llvmFoundationLibrary, 'LLVM-Foundation-23.1.dll');
+    assert.equal(win.llvmLibrary, 'libLLVM-23.1.dll');
+    assert.equal(win.llvmFoundationLibrary, 'libLLVM-Foundation-23.1.dll');
     assert.equal(linux.llvmLibrary, 'libLLVM.so.23.1');
     assert.equal(linux.llvmFoundationLibrary, null);
     assert.equal(mac.llvmLibrary, 'libLLVM.dylib');
@@ -77,11 +77,11 @@ test('platform metadata names the LLVM 23.1 libraries and the pass plugin', asyn
 
 test('sdk-install derives the Windows split libLLVM DLL names from the platform', async () => {
   const { windowsDuplicateLlvmToolDlls } = await import('../../build/lib/sdk-install.mjs');
-  const dlls = windowsDuplicateLlvmToolDlls({ llvmLibrary: 'LLVM-23.1.dll', llvmFoundationLibrary: 'LLVM-Foundation-23.1.dll' });
-  assert.deepEqual(dlls.slice(0, 2), ['LLVM-23.1.dll', 'LLVM-Foundation-23.1.dll']);
+  const dlls = windowsDuplicateLlvmToolDlls({ llvmLibrary: 'libLLVM-23.1.dll', llvmFoundationLibrary: 'libLLVM-Foundation-23.1.dll' });
+  assert.deepEqual(dlls.slice(0, 2), ['libLLVM-23.1.dll', 'libLLVM-Foundation-23.1.dll']);
   assert.ok(dlls.includes('libclang.dll') && dlls.includes('liblldb.dll'));
-  const other = windowsDuplicateLlvmToolDlls({ llvmLibrary: 'LLVM-24.0.dll', llvmFoundationLibrary: 'LLVM-Foundation-24.0.dll' });
-  assert.deepEqual(other.slice(0, 2), ['LLVM-24.0.dll', 'LLVM-Foundation-24.0.dll']);
+  const other = windowsDuplicateLlvmToolDlls({ llvmLibrary: 'libLLVM-24.0.dll', llvmFoundationLibrary: 'libLLVM-Foundation-24.0.dll' });
+  assert.deepEqual(other.slice(0, 2), ['libLLVM-24.0.dll', 'libLLVM-Foundation-24.0.dll']);
   const source = fs.readFileSync(path.join(repo, 'build/lib/sdk-install.mjs'), 'utf8');
   assert.ok(!/LLVM(-Foundation)?-\d+\.\d+\.dll/.test(source), 'no hardcoded versioned LLVM DLL names');
 });

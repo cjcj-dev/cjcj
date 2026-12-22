@@ -26,7 +26,7 @@
   link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-w64-mingw32]
-  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll -lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll"
+  link-option = "runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll -lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll"
 
 [dependencies]
   "cjcj::basic" = { path = "../basic" }

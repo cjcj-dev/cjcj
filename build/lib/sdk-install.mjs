@@ -124,7 +124,7 @@ export function ensureLinuxToolRunpath(
   return setLlvmRpath(binary, rpath, readelfCapture, patchelfRun);
 }
 
-// The split libLLVM DLL names (LLVM-<ver>.dll, LLVM-Foundation-<ver>.dll) come from the
+// The split libLLVM DLL names (libLLVM-<ver>.dll, libLLVM-Foundation-<ver>.dll) come from the
 // platform, so they follow the LLVM version instead of being hardcoded here.
 export const windowsDuplicateLlvmToolDlls = (platform) =>
   Object.freeze([platform.llvmLibrary, platform.llvmFoundationLibrary, ...WINDOWS_DUPLICATE_LLVM_AUX_DLLS]);

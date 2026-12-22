@@ -104,7 +104,7 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
   const dynamicHostLibrary = platform.os === 'linux'
     ? hostDirectory + '/libLLVM.so.${LLVM_VERSION}'
     : platform.os === 'win32'
-      ? hostDirectory + '/LLVM-${LLVM_VERSION}.dll'
+      ? hostDirectory + '/libLLVM-${LLVM_VERSION}.dll'
       : hostLibrary;
   const flags = effectiveLinkOptions(text, platform.platform);
   if (flags.filter((token) => token === hostLibrary || token === dynamicHostLibrary).length !== 1)
