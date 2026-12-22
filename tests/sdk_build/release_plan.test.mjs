@@ -511,9 +511,11 @@ function loadReleaseWorkflow(name = 'release') {
 }
 
 for (const [workflow, job, fragment] of [
-  ['release', 'host-sdk-extras-darwin-x64', 'tools,stdx,compiler'],
+  ['release', 'host-sdk-extras-tools-darwin-x64', 'tools,stdx,compiler'],
+  ['release', 'host-sdk-extras-stdx-darwin-x64', 'repos stdx,compiler'],
   ['release-host-sdk', 'stdlib-shard', 'runtime,bounds,pcre2'],
-  ['release', 'host-sdk-extras-darwin', 'tools,stdx,compiler'],
+  ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx,compiler'],
+  ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx,compiler'],
   ['release', 'cross-std-linux', 'runtime,bounds,pcre2'],
 ]) {
   test(`parallel sources in ${job}`, () => {
@@ -771,7 +773,9 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     'host-sdk-extras-stdx-non-darwin': 8,
     'host-sdk-extras-tools-non-darwin': 8,
     'host-sdk-extras-non-darwin': 1,
-    'host-sdk-extras-darwin': 15,
+    'host-sdk-extras-stdx-darwin': 8,
+    'host-sdk-extras-tools-darwin': 8,
+    'host-sdk-extras-darwin': 1,
     'host-sdk-darwin-x64': 20,
     'cross-std-linux': 10,
     'cross-std-darwin': 10,
@@ -867,7 +871,14 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.deepEqual(jobs['host-sdk-extras-stdx-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-tools-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-extras-stdx-non-darwin', 'host-sdk-extras-tools-non-darwin']);
-  assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin', ...sdks]);
+  for (const half of ['stdx', 'tools']) {
+    assert.deepEqual(jobs[`host-sdk-extras-${half}-darwin`].needs, ['plan', 'host-sdk-core-darwin', ...sdks]);
+    assert.deepEqual(jobs[`host-sdk-extras-${half}-darwin-x64`].needs, ['plan', 'host-sdk-darwin-x64', ...sdks]);
+  }
+  for (const arch of ['', '-x64']) {
+    assert.deepEqual(jobs['host-sdk-extras-darwin' + arch].needs,
+      ['plan', 'host-sdk-extras-stdx-darwin' + arch, 'host-sdk-extras-tools-darwin' + arch]);
+  }
   assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-linux', ...sdks]);
   assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);
   assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-linux', ...sdks]);
@@ -876,7 +887,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-core-non-darwin', ...sdks]);
   // Only jobs that touch Mach-O wait for the Apple SDKs, so a cold SDK cache never delays the others.
   for (const [name, job] of Object.entries(jobs)) {
-    const wantsSdks = /darwin/.test(name) && !/non-darwin|smoke/.test(name);
+    const assembles = ['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].includes(name);
+    const wantsSdks = /darwin/.test(name) && !/non-darwin|smoke/.test(name) && !assembles;
     assert.equal([job.needs].flat().includes('apple-sdks-pack'), wantsSdks, name);
   }
 
@@ -1044,6 +1056,17 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(failExtrasDarwin.results.package, 'skipped');
   assert.equal(failExtrasDarwin.results['smoke-darwin'], 'skipped');
   assert.notEqual(failExtrasDarwin.results.publish, 'success');
+  // Losing either half of one architecture stops only that architecture's SDK, and always publishing.
+  for (const half of ['stdx', 'tools']) {
+    for (const [arch, other] of [['', '-x64'], ['-x64', '']]) {
+      const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [`host-sdk-extras-${half}-darwin${arch}`]});
+      assert.equal(results['host-sdk-extras-darwin' + arch], 'skipped');
+      assert.equal(results['package-darwin' + arch], 'skipped');
+      assert.equal(results['host-sdk-extras-darwin' + other], 'success');
+      assert.equal(results['package-darwin' + other], 'success');
+      assert.equal(results.publish, 'skipped');
+    }
+  }
   assert.equal(failStage2Linux.results.publish, 'skipped');
 
   // Missing Apple SDKs stop every Darwin job, never the others, and still block publishing.
@@ -1152,39 +1175,44 @@ test('darwin-x64 core and extras are planned independently across resume modes',
 
 test('darwin-arm64 extras and packaging are never blocked by the darwin-x64 lane', () => {
   const {jobs} = loadReleaseWorkflow('release');
-  for (const name of ['host-sdk-extras-darwin', 'package-darwin', 'cross-std-darwin', 'cross-std-darwin-from-core']) {
+  for (const name of ['host-sdk-extras-stdx-darwin', 'host-sdk-extras-tools-darwin', 'host-sdk-extras-darwin', 'package-darwin',
+    'cross-std-darwin', 'cross-std-darwin-from-core']) {
     const needs = [jobs[name].needs].flat();
-    for (const x64 of ['host-sdk-darwin-x64', 'host-sdk-extras-darwin-x64', 'package-darwin-x64'])
+    for (const x64 of ['host-sdk-darwin-x64', 'host-sdk-extras-stdx-darwin-x64', 'host-sdk-extras-tools-darwin-x64',
+      'host-sdk-extras-darwin-x64', 'package-darwin-x64'])
       assert.ok(!needs.includes(x64), `${name} must not wait for ${x64}`);
     assert.doesNotMatch(String(jobs[name].if), /darwin-x64|darwin_x64/, name);
   }
-  const extras = jobs['host-sdk-extras-darwin-x64'];
-  assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64', 'apple-sdks-probe', 'apple-sdks-pack']);
-  assert.deepEqual(extras.steps, jobs['host-sdk-extras-darwin'].steps, 'both Darwin extras run the same steps');
-  assert.match(extras.if, /needs\.host-sdk-darwin-x64\.result == 'success' \|\| \(needs\.plan\.outputs\.run_darwin_x64 != 'true' && needs\.host-sdk-darwin-x64\.result == 'skipped'\)/);
-  assert.match(extras.if, /needs\.plan\.outputs\.run_extras_darwin_x64 == 'true'/);
-  assert.equal(jobs.plan.outputs.run_extras_darwin_x64, '${{ steps.plan.outputs.run_extras_darwin_x64 }}');
-  // The core and a resume=core Linux SDK are both host-sdk-core.tar: never share a directory.
-  const downloads = extras.steps.filter(s => s.uses?.startsWith('actions/download-artifact@'));
-  const core = downloads.find(s => s.with.name === 'host-sdk-core-${{ env.PLATFORM }}');
-  const linuxSdk = downloads.find(s => s.with.name === '${{ needs.plan.outputs.linux_sdk_artifact }}');
-  assert.ok(core.with.path && linuxSdk.with.path && core.with.path !== linuxSdk.with.path);
-  assert.equal(core.with['run-id'], '${{ needs.plan.outputs.core_run_id || github.run_id }}');
-  assert.equal(linuxSdk.with['run-id'], '${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}');
-  const unpack = extras.steps.find(s => s.id === 'base').run;
-  assert.ok(unpack.includes(`--archives ${core.with.path}/host-sdk-core.tar --dir ../host-sdk`));
-  assert.match(unpack, new RegExp(`archives=${linuxSdk.with.path}/stage2\\.tar,${linuxSdk.with.path}/host-sdk-core\\.tar`));
-  assert.match(unpack, /--dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/);
-  assert.equal(extras.env.INCREMENTAL, "${{ needs.plan.outputs.incremental == 'true' }}");
-  // Overlay-only host-extras-v4 cache with sccache requests required only on a cold build.
-  const key = extras.steps.find(s => s.id === 'extras_cache_key').run;
-  assert.match(key, /key=host-extras-v4-\$PLATFORM-/);
-  const restore = extras.steps.find(s => s.id === 'extras_cache');
-  assert.equal(restore.with.path, 'host-sdk-extras-overlay.tar');
-  const report = extras.steps.find(s => s.with?.mode === 'report');
-  assert.equal(report.with['require-requests'], "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}");
-  for (const step of extras.steps.filter(s => /build-extras\.mjs/.test(s.run ?? '')))
-    assert.equal(step.if, "steps.extras_cache.outputs.cache-hit != 'true'", step.name);
+  for (const half of ['stdx', 'tools']) {
+    const extras = jobs[`host-sdk-extras-${half}-darwin-x64`];
+    assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64', 'apple-sdks-probe', 'apple-sdks-pack']);
+    assert.deepEqual(extras.steps, jobs[`host-sdk-extras-${half}-darwin`].steps, 'both Darwin extras run the same steps');
+    assert.match(extras.if, /needs\.host-sdk-darwin-x64\.result == 'success' \|\| \(needs\.plan\.outputs\.run_darwin_x64 != 'true' && needs\.host-sdk-darwin-x64\.result == 'skipped'\)/);
+    assert.match(extras.if, /needs\.plan\.outputs\.run_extras_darwin_x64 == 'true'/);
+    assert.equal(jobs.plan.outputs.run_extras_darwin_x64, '${{ steps.plan.outputs.run_extras_darwin_x64 }}');
+    // The core and a resume=core Linux SDK are both host-sdk-core.tar: never share a directory.
+    const downloads = extras.steps.filter(s => s.uses?.startsWith('actions/download-artifact@'));
+    const core = downloads.find(s => s.with.name === 'host-sdk-core-${{ env.PLATFORM }}');
+    const linuxSdk = downloads.find(s => s.with.name === '${{ needs.plan.outputs.linux_sdk_artifact }}');
+    assert.ok(core.with.path && linuxSdk.with.path && core.with.path !== linuxSdk.with.path);
+    assert.equal(core.with['run-id'], '${{ needs.plan.outputs.core_run_id || github.run_id }}');
+    assert.equal(linuxSdk.with['run-id'], '${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}');
+    const unpack = extras.steps.find(s => s.id === 'base').run;
+    assert.ok(unpack.includes(`--archives ${core.with.path}/host-sdk-core.tar --dir ../host-sdk`));
+    assert.match(unpack, new RegExp(`archives=${linuxSdk.with.path}/stage2\\.tar,${linuxSdk.with.path}/host-sdk-core\\.tar`));
+    assert.match(unpack, /--dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/);
+    assert.equal(extras.env.INCREMENTAL, "${{ needs.plan.outputs.incremental == 'true' }}");
+    // Overlay-only cache per half with sccache requests required only on a cold build.
+    const key = extras.steps.find(s => s.id === 'extras_cache_key').run;
+    assert.ok(key.includes(`key=host-extras-${half}-v1-$PLATFORM-`));
+    const restore = extras.steps.find(s => s.id === 'extras_cache');
+    assert.equal(restore.with.path, `extras-${half}-overlay.tar`);
+    const report = extras.steps.find(s => s.with?.mode === 'report');
+    assert.equal(report.with['require-requests'], "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}");
+    for (const step of extras.steps.filter(s => /build-extras\.mjs/.test(s.run ?? '')))
+      assert.equal(step.if, "steps.extras_cache.outputs.cache-hit != 'true'", step.name);
+  }
+  assert.deepEqual(jobs['host-sdk-extras-darwin-x64'].steps, jobs['host-sdk-extras-darwin'].steps, 'both assemble jobs run the same steps');
   const pkg = jobs['package-darwin-x64'];
   assert.deepEqual(pkg.needs, ['plan', 'host-sdk-extras-darwin-x64', 'apple-sdks-probe', 'apple-sdks-pack']);
   assert.match(pkg.if, /needs\.plan\.outputs\.run_extras_darwin_x64 != 'true' && needs\.host-sdk-extras-darwin-x64\.result == 'skipped'/);

@@ -240,6 +240,7 @@ for (const { key, arch, python, triple } of targets) {
     put(args[args.indexOf('--prefix') + 1] + '/bin/' + args[args.indexOf('--tool') + 1], 'macho');
   if (args[0]?.endsWith('build.mjs') && args[1] === 'build' && env.CMAKE_TOOLCHAIN_FILE)
     fs.copyFileSync(env.CMAKE_TOOLCHAIN_FILE, ${JSON.stringify(dir + '/toolchain')});`;
+    fs.cpSync(out, dir + '/core', { recursive: true });
     const missing = onLinux(dir, 'build/build-extras.mjs', args, { arch, respond, env: { CJCJ_NATIVE_OPENSSL_LIB: '' } });
     assert.equal(missing.child.status, 1);
     assert.match(missing.child.stderr, /darwin-openssl first/);
@@ -274,6 +275,34 @@ for (const { key, arch, python, triple } of targets) {
     for (const name of [...tools, 'node']) assert.ok(checked.includes(out + '/tools/bin/' + name), name);
     assert.equal(fs.readFileSync(out + '/tools/bin/node', 'utf8'), 'official node');
     assert.equal(JSON.parse(fs.readFileSync(out + '.extras/hle-dependencies.json')).platform, sdkPlatform(key).platform);
+
+    // Release builds stdx/ and tools/ in two jobs: together they must leave exactly the files of the build above.
+    const files = (root) => fs.readdirSync(root, { recursive: true }).filter((name) => fs.statSync(root + '/' + name).isFile());
+    const under = (root, top) => files(root).filter((name) => name.startsWith(top + '/')).sort();
+    const cut = args.indexOf('--cjbind');
+    const halves = {
+      stdx: ['--only', 'stdx', ...args.slice(args.indexOf('--sdk'), cut)],
+      tools: ['--only', 'stdx,tools', '--stdx-subset', 'minimal', ...args.slice(args.indexOf('--sdk'))],
+    };
+    // The stdx job does not fetch the tools sources.
+    fs.cpSync(src, dir + '/stdx-src', { recursive: true, filter: (file) => file !== src + '/tools' });
+    for (const [half, rest] of Object.entries(halves)) {
+      const sdk = `${dir}/half-${half}`;
+      const inputs = { [out]: sdk, ...(half === 'stdx' ? { [src]: dir + '/stdx-src' } : {}) };
+      fs.cpSync(dir + '/core', sdk, { recursive: true });
+      const split = onLinux(dir, 'build/build-extras.mjs', ['--platform', key, ...rest].map((arg) => inputs[arg] ?? arg),
+        { arch, respond, env: { CJCJ_NATIVE_OPENSSL_LIB: ssl } });
+      assert.equal(split.child.status, 0, split.child.stderr);
+      assert.ok(under(out, half).length > 0);
+      assert.deepEqual(under(sdk, half), under(out, half), half);
+      const signedUnder = (list, root) => list.filter((f) => f.startsWith(`${root}/${half}/`)).map((f) => f.slice(root.length)).sort();
+      assert.deepEqual(signedUnder(signedFiles(split.calls), sdk), signedUnder(signed, out), `${half}: signatures`);
+      if (arm) assert.ok(signedUnder(signed, out).length > 0, half);
+      if (half === 'stdx') assert.deepEqual(under(sdk, 'tools'), [], 'the stdx half must not write tools/');
+    }
+    // Outside the overlays the full build only adds envsetup.sh, which package-sdk.mjs regenerates.
+    const core = new Set(files(dir + '/core'));
+    assert.deepEqual(files(out).filter((name) => !core.has(name) && !/^(stdx|tools)\//.test(name)), ['envsetup.sh']);
   });
 }
 

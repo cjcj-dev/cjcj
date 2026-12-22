@@ -234,7 +234,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','host-sdk-extras-stdx-non-darwin','host-sdk-extras-tools-non-darwin','host-sdk-extras-darwin']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','host-sdk-extras-stdx-non-darwin','host-sdk-extras-tools-non-darwin','host-sdk-extras-stdx-darwin','host-sdk-extras-tools-darwin']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -2579,25 +2579,24 @@ test('Release cross-builds and packages both Darwin SDKs on Linux and ships the 
   const steps=releaseHosts().jobs['host-sdk-core'].steps;
   // The core job builds only stage 3: stdx and tools belong to the extras jobs.
   assert.ok(!steps.some(s=>s.run?.includes('build-extras.mjs')));
-  for(const [name,platform] of [['host-sdk-extras-darwin','${{ matrix.platform }}'],['host-sdk-extras-darwin-x64','darwin-x64']]){
+  for(const [name,platform] of [['host-sdk-extras-tools-darwin','${{ matrix.platform }}'],['host-sdk-extras-tools-darwin-x64','darwin-x64']]){
     const extras=jobs[name],at=s=>extras.steps.indexOf(s),run=text=>extras.steps.find(s=>s.run?.includes(text));
     assert.equal(extras.env.PLATFORM,platform);
     const node=run('setup.mjs "$PLATFORM-node"'),openssl=run('setup.mjs darwin-openssl'),build=run('build-extras.mjs'),linuxHost=run('setup.mjs host-sdk');
-    const cache=extras.steps.find(s=>s.id==='openssl_cache'),save=extras.steps.find(s=>s.name==='Save Darwin OpenSSL');
-    const upload=extras.steps.find(s=>s.with?.name==='host-sdk-${{ env.PLATFORM }}');
+    const cache=extras.steps.find(s=>s.id==='openssl_cache');
+    const upload=extras.steps.find(s=>s.with?.name==='extras-tools-${{ env.PLATFORM }}');
     assert.match(node.run,/--out "\$RUNNER_TEMP\/darwin-node"$/);
     // cjfmt runs the cjpm of --cjpm-sdk on the Linux runner; the frontend it links comes from --sdk.
-    assert.match(build.run,/build-extras\.mjs --only stdx,tools --platform "\$PLATFORM" --sdk \.\.\/host-sdk --host-sdk \.\.\/linux-sdk --cjpm-sdk \.\.\/linux-host .*--target-node "\$RUNNER_TEMP\/darwin-node\/node"$/);
+    assert.match(build.run,/build-extras\.mjs --only stdx,tools --stdx-subset minimal --platform "\$PLATFORM" --sdk \.\.\/host-sdk --host-sdk \.\.\/linux-sdk --cjpm-sdk \.\.\/linux-host .*--target-node "\$RUNNER_TEMP\/darwin-node\/node"$/);
     assert.equal(linuxHost.run,'node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host');
     assert.equal(linuxHost.if,"steps.extras_cache.outputs.cache-hit != 'true'");
     // One OpenSSL per architecture; a hit skips setup.mjs, so the build exports its library itself.
     assert.equal(cache.with.path,'.darwin-openssl');
     assert.match(cache.with.key,/^darwin-openssl-v1-\$\{\{ env\.PLATFORM \}\}-\$\{\{ hashFiles\('build\/setup\.mjs', 'build\/lib\/darwin-cross\.mjs', 'build\/pins\.json'\) \}\}$/);
-    assert.deepEqual(save.with,cache.with);
     assert.equal(openssl.run,'node build/setup.mjs darwin-openssl --platform "$PLATFORM" --out .darwin-openssl');
     assert.match(openssl.if,/steps\.openssl_cache\.outputs\.cache-hit != 'true'/);
     assert.match(build.run,/export CJCJ_NATIVE_OPENSSL_LIB="\$PWD\/\.darwin-openssl\/lib"/);
-    const order=[cache,openssl,save,node,linuxHost,build,upload].map(at);
+    const order=[cache,openssl,node,linuxHost,build,upload].map(at);
     assert.deepEqual(order,[...order].sort((a,b)=>a-b));
     assert.ok(order[0]>=0);
   }

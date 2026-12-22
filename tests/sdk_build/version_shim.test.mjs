@@ -131,6 +131,6 @@ test('stage3CacheKeyHash changes with native refs and repo inputs only', (t) => 
 
 test('host extras sccache report tolerates a warm extras cache hit', () => {
   const workflow = read('.github/workflows/release.yml');
-  assert.match(workflow, /component: release-host-extras\n\s*platform: \$\{\{ env\.PLATFORM \}\}\n(?:\s*#[^\n]*\n)?\s*require-requests: \$\{\{ job\.status == 'success' && steps\.extras_cache\.outputs\.cache-hit != 'true' \}\}/);
+  assert.match(workflow, /component: release-host-extras-tools\n\s*platform: \$\{\{ env\.PLATFORM \}\}\n(?:\s*#[^\n]*\n)?\s*require-requests: \$\{\{ job\.status == 'success' && steps\.extras_cache\.outputs\.cache-hit != 'true' \}\}/);
   assert.match(workflow, /id: extras_cache\n/);
 });

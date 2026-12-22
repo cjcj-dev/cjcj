@@ -111,8 +111,11 @@ test('Release shares the Apple SDK cache entry with Prepare and restores it in e
   assert.ok(pack.steps.some((s) => s.run === 'node build/setup.mjs apple-sdks'));
   assert.deepEqual(pack.steps.find((s) => s.uses === 'actions/cache/save@v6.1.0').with, SDK_CACHE);
   const ready = /needs\.apple-sdks-probe\.result == 'success' && \(needs\.apple-sdks-probe\.outputs\.hit == 'true' \|\| needs\.apple-sdks-pack\.result == 'success'\)/;
-  const darwin = Object.keys(release.jobs).filter((name) => /darwin/.test(name) && !/non-darwin|smoke/.test(name));
-  assert.equal(darwin.length, 8);
+  // The extras assemble jobs only unpack and repack overlays.
+  const assemble = ['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'];
+  const darwin = Object.keys(release.jobs).filter((name) =>
+    /darwin/.test(name) && !/non-darwin|smoke/.test(name) && !assemble.includes(name));
+  assert.equal(darwin.length, 10);
   for (const name of darwin) {
     const job = release.jobs[name];
     assert.match(job.if, ready, name);

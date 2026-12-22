@@ -1569,8 +1569,11 @@ test('Intel-only builds consume a Linux SDK without a current core', () => {
   const core = workflow('release-host-sdk').jobs['host-sdk-core'];
   assert.equal(core.steps.find(step => step.run?.includes('unpack-sdk')).if, undefined);
   assert.equal(core.steps.find(step => step.run?.includes('build-extras.mjs')), undefined);
-  const build = jobs['host-sdk-extras-darwin-x64'].steps.find(step => step.run?.includes('build-extras.mjs --only stdx'));
-  assert.match(build.run, /--only stdx,tools --platform "\$PLATFORM" .*--host-sdk \.\.\/linux-sdk/);
+  for (const [half, only] of [['stdx', '--only stdx'], ['tools', '--only stdx,tools --stdx-subset minimal']]) {
+    const build = jobs[`host-sdk-extras-${half}-darwin-x64`].steps.find(step => step.run?.includes('build-extras.mjs'));
+    assert.ok(build.run.includes(`build-extras.mjs ${only} --platform "$PLATFORM" `), half);
+    assert.match(build.run, /--host-sdk \.\.\/linux-sdk/);
+  }
 });
 
 test('Release validates seed selectors and refuses to emit unresolved seed plans', () => {
@@ -1656,7 +1659,7 @@ test('Release guards every native base and SDK handoff', () => {
     'stage2-linux': [verifiedBase],
     'host-sdk-extras-stdx-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-tools-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
-    ...Object.fromEntries(['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].map(name => [name, [verifiedBase,
+    ...Object.fromEntries(['host-sdk-extras-stdx-darwin', 'host-sdk-extras-stdx-darwin-x64', 'host-sdk-extras-tools-darwin', 'host-sdk-extras-tools-darwin-x64'].map(name => [name, [verifiedBase,
       /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
       /unpack-sdk --archives "\$archives" --dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/]])),
     'cross-std-linux': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
@@ -1685,12 +1688,12 @@ test('Release guards every native base and SDK handoff', () => {
       assert.doesNotMatch(run, /setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)(?:\.tar|\s|$)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['stdlib-shard', 'host-sdk-core', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['stdlib-shard', 'host-sdk-core'].includes(jobName) || /^host-sdk-extras-(stdx|tools)-darwin(-x64)?$/.test(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
       }
     }
   }
-  for (const jobName of ['host-sdk-extras-non-darwin', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
+  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
   // Every host ships its native-base refs in .host, and no job may force another Node architecture.
@@ -2194,7 +2197,8 @@ test('Release host extras restores an exact SDK cache and skips duplicate stdx/t
   for (const [name, keyRe, archive] of [
     ['host-sdk-extras-stdx-non-darwin', /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-stdx-overlay.tar'],
     ['host-sdk-extras-tools-non-darwin', /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-tools-overlay.tar'],
-    ['host-sdk-extras-darwin', /host-extras-v4-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'host-sdk-extras-overlay.tar'],
+    ['host-sdk-extras-stdx-darwin', /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-darwin', /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-tools-overlay.tar'],
   ]) {
     const steps = jobs[name].steps;
     const key = steps.find((step) => step.id === 'extras_cache_key');
@@ -2204,7 +2208,7 @@ test('Release host extras restores an exact SDK cache and skips duplicate stdx/t
     const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0' && step.with.path === archive);
     assert.ok(key && restore && build && pack && save, name);
     assert.match(key.run, /git -C \.\.\/src\/stdx rev-parse HEAD/);
-    if (name !== 'host-sdk-extras-stdx-non-darwin') {
+    if (!name.startsWith('host-sdk-extras-stdx-')) {
       assert.match(key.run, /git -C \.\.\/src\/tools rev-parse HEAD/);
     }
     assert.match(key.run, keyRe);
@@ -2219,8 +2223,6 @@ test('Release host extras restores an exact SDK cache and skips duplicate stdx/t
     assert.equal(save.with.path, restore.with.path);
     assert.equal(save.with.key, restore.with.key);
   }
-  const darwinUnpack = jobs['host-sdk-extras-darwin'].steps.find((step) => step.name === 'Overlay cached host SDK extras onto the fresh host SDK');
-  assert.equal(darwinUnpack.if, "steps.extras_cache.outputs.cache-hit == 'true'");
 });
 
 test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
