@@ -644,10 +644,16 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
     return true
 }
 
+public func OwnsThis(fd: FuncDecl): Bool {
+    let isMember = (fd.outerDecl.map({ d => d is InheritableDecl }) ?? false) || fd.propDecl.isSome()
+    return isMember && !fd.TestAttr(Attribute.STATIC)
+}
+
 internal func BoundMethodEnclosingMode(ctx: ASTContext, scopeName: String): ASTMode {
-    // FUNC follows the lexical scope gates past anonymous lambda bodies.
-    let owner = ScopeManager.GetCurSymbolByKind(SymbolKind.FUNC, ctx, scopeName)
-        .flatMap({ sym => sym.node }).flatMap({ node => node as FuncDecl })
+    // `this` belongs to the nearest instance member: lambdas, nested and static functions have none.
+    let owner = ScopeManager.GetCurSatisfiedSymbolUntilTopLevel(ctx, scopeName, { sym: Symbol =>
+        sym.node.flatMap({ node => node as FuncDecl }).map({ fd => OwnsThis(fd) }) ?? false
+    }).flatMap({ sym => sym.node }).flatMap({ node => node as FuncDecl })
     match (owner) {
         case Some(fd) => GetReceiverMode(fd)
         case None => ASTMode.NOT
@@ -685,9 +691,9 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
         } else if (let Some(m) <- actual) {
             if (m == mode) { 3 } else if (m.IsSubMode(mode)) { 2 } else if (copy) { 1 } else { 0 }
         } else {
-            // Without a known mode, preserve viable signatures. Prefer HALF on a
-            // non-copy receiver only when it actually competes with another mode.
-            if (!copy && mode == ASTMode.HALF) { 2 } else { 1 }
+            // Without a known mode every viable signature stays legal. Prefer the ordinary
+            // receiver when it competes, as constructor calls do.
+            if (mode == ASTMode.NOT) { 2 } else { 1 }
         }
         ranks.add(rank)
         if (rank > best) { best = rank }
@@ -838,20 +844,8 @@ internal func KnownReceiverMode(tm: TypeManager, actual: Option<ASTMode>): Optio
     return actual
 }
 
-private func PropertyReceiverMatches(actual: Option<ASTMode>, mode: ASTMode,
-    hasExactMatch: Bool, isCopyReceiver: Bool, preferHalf: Bool): Bool {
-    match (actual) {
-        case Some(actualMode) =>
-            if (hasExactMatch) { return actualMode == mode }
-            if (isCopyReceiver) { return true }
-            return actualMode.IsSubMode(mode)
-        case None =>
-            // Same ranking as FilterBoundMethodReceivers: an unknown non-copy receiver may be
-            // local, so HALF wins when it competes; otherwise every candidate stays viable.
-            return !preferHalf || mode == ASTMode.HALF
-    }
-}
-
+// Keep the properties which admit the receiver mode, then drop HALF next to a more specific one.
+// Unlike a method call, a Copyable receiver does not make a mismatched accessor viable.
 private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Expr,
     base: Option<Expr>, targets: ArrayList<Option<Decl>>): Unit {
     var hasProperty = false
@@ -862,30 +856,58 @@ private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Exp
     let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
     let actualMode = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
     let actual = KnownReceiverMode(tm, actualMode)
-    let ty = if (let Some(b) <- base) { b.GetTy() }
-        else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
-    let copy = IsModalCopyType(tm, ty)
-    var exact = false
-    var hasHalf = false
+    let admits = { mode: ASTMode => actual.map({ m => m.IsSubMode(mode) }) ?? true }
+    var hasSpecific = false
     for (candidate in targets) {
         if ((let Some(t) <- candidate) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t)) {
             let mode = PropertyMode(pd)
-            if (mode == ASTMode.HALF) { hasHalf = true }
-            if ((let Some(m) <- actual) && m == mode) { exact = true }
+            if (mode != ASTMode.HALF && admits(mode)) { hasSpecific = true }
         }
     }
-    let preferHalf = !copy && hasHalf
     var i: Int64 = 0
     while (i < targets.size) {
         if ((let Some(t) <- targets[i]) && (let Some(pd) <- (t as PropDecl)) && IsInstanceMember(t)) {
             let mode = PropertyMode(pd)
-            if (!PropertyReceiverMatches(actual, mode, exact, copy, preferHalf)) {
+            if (!admits(mode) || (mode == ASTMode.HALF && hasSpecific)) {
                 targets.remove(at: i)
                 continue
             }
         }
         i++
     }
+}
+
+// Report properties of the right name whose accessors all reject the receiver, or stay equally specific.
+private func CheckPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager, expr: Expr,
+    before: ArrayList<Option<Decl>>, after: ArrayList<Option<Decl>>): Bool {
+    let kept = ArrayList<PropDecl>()
+    for (candidate in after) {
+        let decl = candidate ?? continue
+        let pd = (decl as PropDecl) ?? return true
+        kept.add(pd)
+    }
+    var ambiguous = false
+    for (pd in kept) { if (PropertyMode(pd) != PropertyMode(kept[0])) { ambiguous = true } }
+    if (before.isEmpty() || (!kept.isEmpty() && !ambiguous)) { return true }
+    if (kept.isEmpty() && !tm.localModeEnabled) {
+        for (candidate in before) {
+            if ((let Some(decl) <- candidate) && IsDisabledLocalAPI(decl)) {
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_local_api_disabled, expr,
+                    arguments: [decl.identifier.Val()]).Emit()
+                return false
+            }
+        }
+    }
+    let kind = if (ambiguous) { BasicDiagKindRefactor.sema_ambiguous_match } else {
+        BasicDiagKindRefactor.sema_no_match_prop_accessor_for_call }
+    let builder = DiagnoseRefactor(diag, kind, expr, arguments: [before[0].getOrThrow().identifier.Val()])
+    for (candidate in (if (ambiguous) { after } else { before })) {
+        if (let Some(decl) <- candidate) {
+            AddNote(builder, decl, MakeRangeForDeclIdentifier(decl), "found candidate")
+        }
+    }
+    builder.Emit()
+    return false
 }
 
 public func FilterAndCheckTargetsOfRef(
@@ -896,7 +918,12 @@ public func FilterAndCheckTargetsOfRef(
     targets: ArrayList<Option<Decl>>,
     importManager: SemaImportManager
 ): Bool {
+    let named = ArrayList<Option<Decl>>(targets)
     FilterPropertyReceivers(tm, ctx, re, None, targets)
+    if (!CheckPropertyReceivers(diag, tm, re, named, targets)) {
+        targets.clear()
+        return false
+    }
     TypeCheckReferenceRemoveDuplicateTargets(tm, targets)
     TypeCheckReferenceFilterCandidatesForRef(tm, ctx, re, targets)
     if (targets.isEmpty()) {
@@ -1045,9 +1072,18 @@ public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
         return None
     }
     let baseExpr = ma.baseExpr.getOrThrow()
-    TypeCheckReferenceFilterPropertyReceivers(tm, ctx, ma, targets)
     if (!TypeCheckReferenceFilterTargetsInExtend(tm, ma, baseExpr.GetTy(), targets)) {
         DiagMemberAccessNotFound(diag, tm, ma, importManager)
+        return None
+    }
+    // Only members which exist on this instantiation compete by receiver mode.
+    let named = ArrayList<Option<Decl>>()
+    for (candidate in targets) { named.add(Some(candidate)) }
+    TypeCheckReferenceFilterPropertyReceivers(tm, ctx, ma, targets)
+    let kept = ArrayList<Option<Decl>>()
+    for (candidate in targets) { kept.add(Some(candidate)) }
+    if (!CheckPropertyReceivers(diag, tm, ma, named, kept)) {
+        targets.clear()
         return None
     }
     var idx: Int64 = 0
@@ -1679,6 +1715,18 @@ private func HasLocalSignature(ty: Ty, seen: HashSet<Ptr<Ty>>): Bool {
     return false
 }
 
+// An API which only a client with local mode enabled can name: its own mode or its signature is local.
+public func IsDisabledLocalAPI(decl: Decl): Bool {
+    let mode = if (let Some(pd) <- (decl as PropDecl)) {
+        PropertyMode(pd)
+    } else if (let Some(fd) <- (decl as FuncDecl)) {
+        GetReceiverMode(fd)
+    } else if (decl is VarDecl) {
+        decl.resolvedMode
+    } else { ASTMode.NOT }
+    return mode == ASTMode.FULL || (decl.GetTy().map({ ty => HasLocalSignature(ty) }) ?? false)
+}
+
 private func HasLocalSignatureCached(ty: Ty, signatures: HashMap<Ptr<Ty>, Bool>): Bool {
     if (ty.typeArgs.isEmpty() && !ty.IsFunc()) { return false }
     let key = Ptr<Ty>(ty)
@@ -1719,8 +1767,7 @@ private func CheckLegalityOfReferenceForNameReferenceExpr(
     ctx: ASTContext,
     nameRef: NameReferenceExpr
 ): Unit {
-    if (!LocalModeEnabled(impl) && (let Some(decl) <- nameRef.GetTarget()) && (let Some(ty) <- decl.GetTy()) &&
-        HasLocalSignature(ty)) {
+    if (!LocalModeEnabled(impl) && (let Some(decl) <- nameRef.GetTarget()) && IsDisabledLocalAPI(decl)) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_local_api_disabled, nameRef,
             arguments: [decl.identifier.Val()]).Emit()
     }

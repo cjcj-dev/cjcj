@@ -3,7 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::sema.{BindPatternMode, ResultBranches, JoinResultModes, DiagMismatchedTypesWithFoundTy, GenerateTypeMapping, TypeManager}
+import cjcj::sema.{BindPatternMode, ResultBranches, JoinResultModes, DiagMismatchedTypesWithFoundTy, OwnsThis, GenerateTypeMapping, TypeManager}
 
 // Resolve modes after overload and lambda selection, before AST rewrites lose lexical owners.
 class LocalModeAnalysis {
@@ -238,6 +238,27 @@ class LocalModeAnalysis {
         return target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && !(target is FuncDecl)
     }
 
+    // Operands which the result of an operator may be: both sides of `a ?? b`, the value of `a as T`.
+    private func AliasOperands(value: Expr): ArrayList<Expr> {
+        let out = ArrayList<Expr>()
+        if ((let Some(binary) <- (value as BinaryExpr)) && binary.op == TokenKind.COALESCING) {
+            if (let Some(left) <- binary.leftExpr) { out.add(left) }
+            if (let Some(right) <- binary.rightExpr) { out.add(right) }
+        } else if (let Some(cast) <- (value as AsExpr)) {
+            if (let Some(left) <- cast.leftExpr) { out.add(left) }
+        }
+        return out
+    }
+
+    // An operator which only tests its operand, or whose own mode accounts for it.
+    private func KeepsOperandMode(parent: Node, child: Node): Bool {
+        if (parent is IsExpr) { return true }
+        let expr = (parent as Expr) ?? return false
+        for (operand in AliasOperands(expr)) { if (refEq(operand, child)) { return true } }
+        return (expr is UnaryExpr || expr is BinaryExpr || expr is AsExpr) &&
+            (expr.desugarExpr.map({ e => refEq(e, child) }) ?? false)
+    }
+
     private func MergeBranchModes(value: Expr): Unit {
         value.resolvedMode = JoinResultModes(typeManager, ResultBranches(value), { e => Some(e.resolvedMode) })
     }
@@ -258,7 +279,8 @@ class LocalModeAnalysis {
         // A nullary enum value (e.g. `None`) holds no reference, so it lives in no region.
         if (IsNullaryEnumValue(value)) { return 0u8 }
         if (ExclaveOwner().isSome()) { return 1u8 }
-        let branches = ResultBranches(value)
+        let operands = AliasOperands(value)
+        let branches = if (operands.isEmpty()) { ResultBranches(value) } else { operands }
         if (!branches.isEmpty()) {
             var bits = 0u8
             for (branch in branches) { bits = bits | RegionOrigins(branch) }
@@ -383,14 +405,20 @@ class LocalModeAnalysis {
         return call.baseFunc.map({ base => refEq(base, expr) }) ?? false
     }
 
+    // The instance member whose `this` is in scope, and whether a nested function or lambda captures it.
+    private func EnclosingMethod(): Option<(FuncDecl, Bool)> {
+        for (i in 0..scopes.size) {
+            if ((let Some(fd) <- scopes[scopes.size - 1 - i].funcDecl) && OwnsThis(fd)) { return (fd, i > 0) }
+        }
+        return None
+    }
+
     private func ResolveRef(ref: RefExpr): Unit {
         if ((ref.isThis || ref.isSuper) && !scopes.isEmpty()) {
-            for (i in 0..scopes.size) {
-                if (let Some(fd) <- scopes[scopes.size - 1 - i].funcDecl) {
-                    ref.resolvedMode = GetReceiverMode(fd)
-                    if (i > 0 && ref.resolvedMode != ASTMode.NOT) { Check(ref, ASTMode.NOT) }
-                    return
-                }
+            if (let Some((fd, captured)) <- EnclosingMethod()) {
+                ref.resolvedMode = GetReceiverMode(fd)
+                if (captured && ref.resolvedMode != ASTMode.NOT) { Check(ref, ASTMode.NOT) }
+                return
             }
         }
         let decl = ref.GetTarget() ?? return;
@@ -400,24 +428,16 @@ class LocalModeAnalysis {
         }
         ref.resolvedMode = decl.resolvedMode
         if (decl is FuncDecl && IsInstanceMember(decl) && !IsCallTarget(ref)) {
-            for (i in 0..scopes.size) {
-                if (let Some(owner) <- scopes[scopes.size - 1 - i].funcDecl) {
-                    if (GetReceiverMode(owner) != ASTMode.NOT) {
-                        DiagMismatchedTypesWithFoundTy(diag, ref, "an unbound method or non-local receiver", "bound local receiver")
-                    }
-                    break
-                }
+            if ((let Some((owner, _)) <- EnclosingMethod()) && GetReceiverMode(owner) != ASTMode.NOT) {
+                DiagMismatchedTypesWithFoundTy(diag, ref, "an unbound method or non-local receiver", "bound local receiver")
             }
         }
         if (let Some(pd) <- (decl as PropDecl)) {
             ref.resolvedMode = PropertyMode(pd)
         } else if (decl is VarDecl && IsInstanceMember(decl) && !HasLocalModifier(decl, TokenKind.DEMODE)) {
-            for (i in 0..scopes.size) {
-                if (let Some(fd) <- scopes[scopes.size - 1 - i].funcDecl) {
-                    ref.resolvedMode = GetReceiverMode(fd)
-                    if (i > 0) { Check(ref, ASTMode.NOT) }
-                    break
-                }
+            if (let Some((fd, captured)) <- EnclosingMethod()) {
+                ref.resolvedMode = GetReceiverMode(fd)
+                if (captured) { Check(ref, ASTMode.NOT) }
             }
         }
         if ((let Some(region) <- ExclaveOwner()) && !(decl is FuncParam) && !decl.IsMemberDecl() &&
@@ -487,8 +507,14 @@ class LocalModeAnalysis {
                     ExclaveOwner().isNone() && External(receiver)) {
                     DiagMismatchedTypesWithFoundTy(diag, receiver, "an internal local receiver", "an external local value")
                 }
-            } else if (!scopes.isEmpty() && (let Some(owner) <- scopes[scopes.size - 1].funcDecl)) {
+            } else if (!scopes.isEmpty() && (let Some(inner) <- scopes[scopes.size - 1].funcDecl) &&
+                (let Some((owner, captured)) <- EnclosingMethod())) {
                 let actual = GetReceiverMode(owner)
+                if (captured && actual != ASTMode.NOT && !(owner.outerDecl.map({ d => CopyNode(d) }) ?? false)) {
+                    // The nested function would have to capture the local receiver.
+                    DiagMismatchedTypesWithFoundTy(diag, call, "a non-local receiver", "captured this" + actual.Suffix())
+                    return
+                }
                 // The implicit `super()` (COMPILER_ADD) of a constructor runs before its written
                 // `exclave { ... }` body; it is part of the constructor, not a call outside the exclave.
                 let prologue = call.TestAttr(Attribute.COMPILER_ADD) && owner.TestAttr(Attribute.CONSTRUCTOR)
@@ -675,7 +701,15 @@ class LocalModeAnalysis {
             // An overloaded operator is lowered to a member call (`a.+(b)`); the operator expression
             // carries the mode of the selected overload's result, as a lowered subscript does
             // (HLT local_mode h02: `s = s + "x"` with `s: String @local!`).
-            if (let Some(call) <- binary.desugarExpr) { binary.resolvedMode = call.resolvedMode }
+            if (let Some(call) <- binary.desugarExpr) {
+                binary.resolvedMode = call.resolvedMode
+            } else if (binary.op == TokenKind.COALESCING) {
+                binary.resolvedMode = JoinResultModes(typeManager, AliasOperands(binary), { e => Some(e.resolvedMode) })
+            }
+        } else if (let Some(unary) <- (node as UnaryExpr)) {
+            if (let Some(call) <- unary.desugarExpr) { unary.resolvedMode = call.resolvedMode }
+        } else if (let Some(cast) <- (node as AsExpr)) {
+            if (let Some(value) <- cast.leftExpr) { cast.resolvedMode = value.resolvedMode }
         } else if (let Some(paren) <- (node as ParenExpr)) {
             if (let Some(inner) <- paren.expr) { node.resolvedMode = inner.resolvedMode }
         } else if (let Some(arg) <- (node as FuncArg)) {
@@ -724,7 +758,7 @@ class LocalModeAnalysis {
         // construction or a store into a global/field. Never infer a region from spelling.
         if (node.resolvedMode == ASTMode.NOT || !(node is Expr) || parents.size < 2) { return }
         let parent = parents[parents.size - 2]
-        if (IsBranchChild(parent, node) || parent is TupleLit || parent is ArrayLit) { return }
+        if (IsBranchChild(parent, node) || KeepsOperandMode(parent, node) || parent is TupleLit || parent is ArrayLit) { return }
         if ((let Some(me) <- (parent as MatchExpr)) && (me.selector.map({ e => refEq(e, node) }) ?? false)) {
             for (arm in me.matchCases) { for (pat in arm.patterns) { BindProjection(pat, (node as Expr).getOrThrow()) } }
             return

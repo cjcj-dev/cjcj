@@ -87,6 +87,16 @@ public func DesugarAsExpr(typeManager: TypeManager, expr: AsExpr): Unit {
                                                 let matchExpr = CreateMatchExpr(left, matchCases, optionTy, SugarKind.AS)
                                                 CopyBasicInfo(expr, matchExpr)
                                                 AddCurFile(matchExpr, file: expr.curFile)
+                                                // The operand's mode reaches the bound value, the result's mode the new option.
+                                                let bound: Array<Node> = [varPattern, varDecl, typePattern, wildcard, someCall.args[0],
+                                                    someCall.args[0].expr.getOrThrow()]
+                                                for (node in bound) { node.resolvedMode = left.resolvedMode }
+                                                let results: Array<Node> = [someCall, noneRef, matchExpr]
+                                                for (node in results) { node.resolvedMode = expr.resolvedMode }
+                                                for (matchCase in matchCases) {
+                                                    matchCase.resolvedMode = expr.resolvedMode
+                                                    if (let Some(block) <- matchCase.exprOrDecls) { block.resolvedMode = expr.resolvedMode }
+                                                }
                                                 expr.desugarExpr = matchExpr
                                             }
                                         }

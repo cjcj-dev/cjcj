@@ -561,7 +561,8 @@ extend TypeCheckerImpl {
             if (isIncompleteInterface || isInstByNothing) {
                 let diagNode: Node = if ((let Some(args) <- typeArgs) && !args.isEmpty()) {
                     let indexMap = GetTyArgsIndexMap(expr.GetInstantiationTypesOrNone() ?? ArrayList<Ty>(0))
-                    args[indexMap[ty]]
+                    // The type may come from an outer declaration, without a written argument here.
+                    if ((let Some(i) <- indexMap.get(ty)) && i < args.size) { args[i] } else { expr }
                 } else {
                     expr
                 }

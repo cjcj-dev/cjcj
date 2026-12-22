@@ -136,13 +136,14 @@ public class BoundMethodReferenceTest {
         @Expect(matches, 1)
     }
 
-    private func CheckUnknownReceiver(source: String, expected: ASTMode): Unit {
+    // `a ?? b` may be either operand, so different operand modes join to HALF.
+    private func CheckJoinedReceiver(source: String, expected: ASTMode): Unit {
         let result = CompileResolverSource(source, localMode: true, stage: CompileStage.SEMA)
         let tm = result.instance.faithfulSemaInstance.getOrThrow().typeManager
         let seen = [0]
         Walker(RequireFirstPackage(result), visitPre: { node: Node =>
             if ((let Some(ma) <- (node as MemberAccess)) && ma.field.Val() == "probe") {
-                @Expect(CallSiteMode(tm, ma.baseExpr.getOrThrow(), ASTMode.NOT, HashSet<Decl>()).isNone())
+                @Expect(CallSiteMode(tm, ma.baseExpr.getOrThrow(), ASTMode.NOT, HashSet<Decl>()) == Some(ASTMode.HALF))
                 let fd = ma.GetTarget().flatMap({ d => d as FuncDecl })
                 @Expect(fd.map({ d => GetReceiverMode(d) == expected }) ?? false)
                 seen[0]++
@@ -153,8 +154,8 @@ public class BoundMethodReferenceTest {
     }
 
     @TestCase
-    public func unknownReceiverPreservesOnlyMatchingFull(): Unit {
-        CheckUnknownReceiver("""
+    public func joinedReceiverRejectsFull(): Unit {
+        let result = CompileResolverSource("""
             public class MethodRefBox {
                 public func probe(this @local!): Bool { true }
                 public func probe(x: Int64): Bool { false }
@@ -162,12 +163,13 @@ public class BoundMethodReferenceTest {
             public func check(opt: ?MethodRefBox, fallback: MethodRefBox @local!): Unit {
                 let f: () -> Bool = (opt ?? fallback).probe
             }
-            """, ASTMode.FULL)
+            """, localMode: true, stage: CompileStage.SEMA)
+        @Expect(result.diag.GetErrorCount() > 0)
     }
 
     @TestCase
-    public func unknownReceiverPrefersApplicableHalf(): Unit {
-        CheckUnknownReceiver("""
+    public func joinedReceiverSelectsHalf(): Unit {
+        CheckJoinedReceiver("""
             public class MethodRefBox {
                 public func probe(): Bool { false }
                 public func probe(this @local?): Bool { true }
@@ -179,8 +181,8 @@ public class BoundMethodReferenceTest {
     }
 
     @TestCase
-    public func unknownReceiverCallPrefersApplicableHalf(): Unit {
-        CheckUnknownReceiver("""
+    public func joinedReceiverCallSelectsHalf(): Unit {
+        CheckJoinedReceiver("""
             public class MethodRefBox {
                 public func probe(): Bool { false }
                 public func probe(this @local?): Bool { true }

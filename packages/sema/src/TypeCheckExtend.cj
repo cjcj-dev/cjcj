@@ -1192,6 +1192,11 @@ extend TypeCheckerImpl {
                         DiagnoseRefactor(diag.getOrThrow(),
                             BasicDiagKindRefactor.sema_interface_is_not_extendable, interfaceType,
                             arguments: [interfaceName]).Emit()
+                    } else if (typeManager.IsCopyInterface(interfaceTy) && !typeManager.localModeEnabled &&
+                        !(Ty.GetDeclPtrOfTy(ty).map({ d => d is StructDecl }) ?? false)) {
+                        // With local mode enabled, the marker check of LocalModeAnalysis reports every misuse.
+                        DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_copy_type_usage,
+                            interfaceType).Emit()
                     }
                 }
             }

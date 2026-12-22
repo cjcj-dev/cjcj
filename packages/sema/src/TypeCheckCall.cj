@@ -1033,7 +1033,8 @@ private func IsInterfaceFuncWithSameSignature(typeManager: TypeManager, left: Fu
     let leftOuter = left.fd.outerDecl.getOrThrow()
     let rightOuter = right.fd.outerDecl.getOrThrow()
     if (leftOuter.astKind != ASTKind.INTERFACE_DECL || rightOuter.astKind != ASTKind.INTERFACE_DECL ||
-        !left.fd.TestAttr(Attribute.ABSTRACT) || !right.fd.TestAttr(Attribute.ABSTRACT)) {
+        !left.fd.TestAttr(Attribute.ABSTRACT) || !right.fd.TestAttr(Attribute.ABSTRACT) ||
+        !SameModalInputs(left.fd, right.fd)) {
         return false
     }
     if (let Some(leftTy) <- left.fd.GetTy()) {
@@ -1043,6 +1044,33 @@ private func IsInterfaceFuncWithSameSignature(typeManager: TypeManager, left: Fu
         }
     }
     return false
+}
+
+// A mode which only a subset of the arguments satisfies makes the left candidate no better.
+private func HasWorseParameterMode(typeManager: TypeManager, left: FunctionMatchingUnit, right: FunctionMatchingUnit,
+    ce: CallExpr): Bool {
+    for (i in 0..left.tysInArgOrder.size) {
+        let l = LocalParameterMode(left.fd, ModeArgumentIndex(left.fd, ce, i))
+        let r = LocalParameterMode(right.fd, ModeArgumentIndex(right.fd, ce, i))
+        if (!l.IsSubMode(r) && !typeManager.IsModalCopyType(left.tysInArgOrder[i])) { return true }
+    }
+    return false
+}
+
+private func HasWorseReceiverMode(typeManager: TypeManager, left: FuncDecl, right: FuncDecl, ce: CallExpr): Bool {
+    let a = GetReceiverMode(left)
+    let b = GetReceiverMode(right)
+    if (a == b || !IsInstanceMember(left) || !IsInstanceMember(right)) { return false }
+    if (left.TestAttr(Attribute.CONSTRUCTOR) && right.TestAttr(Attribute.CONSTRUCTOR)) {
+        // Without a written or expected mode, constructors are equally good.
+        let created = ce.modal.map({ m => m.local }) ?? (ce.expectedLocalMode ?? return false)
+        if (a == created) { return false }
+        if (b == created) { return true }
+    } else if (IsModalCopyType(typeManager, left.outerDecl.flatMap({ d => d.GetTy() })) &&
+        IsModalCopyType(typeManager, right.outerDecl.flatMap({ d => d.GetTy() }))) {
+        return false
+    }
+    return !a.IsSubMode(b)
 }
 
 private func CompareFuncCandidates(typeManager: TypeManager, left: FunctionMatchingUnit, right: FunctionMatchingUnit,
@@ -1088,7 +1116,7 @@ private func CompareFuncCandidates(typeManager: TypeManager, left: FunctionMatch
             }
             pos++
         }
-        return true
+        return !HasWorseReceiverMode(typeManager, left.fd, right.fd, ce)
     }
     if (let Some(leftOuter) <- left.fd.outerDecl) {
         if (let Some(rightOuter) <- right.fd.outerDecl) {
@@ -1104,7 +1132,9 @@ private func CompareFuncCandidates(typeManager: TypeManager, left: FunctionMatch
             }
         }
     }
-    return CompareParamTys(typeManager, left.tysInArgOrder, right.tysInArgOrder)
+    return CompareParamTys(typeManager, left.tysInArgOrder, right.tysInArgOrder) &&
+        !HasWorseParameterMode(typeManager, left, right, ce) &&
+        !HasWorseReceiverMode(typeManager, left.fd, right.fd, ce)
 }
 
 private func GenerateTypeMappingBetweenFuncs(typeManager: TypeManager, src: FuncDecl, target: FuncDecl): MultiTypeSubst {
@@ -1296,7 +1326,10 @@ private class CallSiteModeQuery {
                 let rightMode = if (let Some(right) <- be.rightExpr) {
                     if ((let Some(rt) <- right.GetTy()) && rt.IsNothing()) { leftMode } else { Evaluate(right) }
                 } else { leftMode }
-                if ((let Some(l) <- leftMode) && (let Some(r) <- rightMode) && l == r) { return l }
+                // Either operand may be the result, so different modes join as for branches.
+                if ((let Some(l) <- leftMode) && (let Some(r) <- rightMode)) {
+                    return if (l == r) { l } else { ASTMode.HALF }
+                }
                 return None
             }
             // Any other operator produces a fresh result, not an operand alias: the generic tail
@@ -1483,35 +1516,33 @@ private func FilterReceiverModes(typeManager: TypeManager, call: CallExpr, enclo
     let base = call.baseFunc ?? return;
     if (!(base is NameReferenceExpr)) { return }
     var actualMode: Option<ASTMode> = Some(enclosing)
-    var copy = false
     if ((let Some(member) <- (base as MemberAccess)) && (let Some(obj) <- member.baseExpr)) {
         actualMode = CallSiteMode(typeManager, obj, enclosing, HashSet<Decl>())
-        copy = IsModalCopyType(typeManager, obj.GetTy())
     }
     let actual = KnownReceiverMode(typeManager, actualMode)
     var exact = false
     var sub = false
-    var hasHalf = false
+    var hasNot = false
     for (i in 0..marks.size) {
         let fd = candidates[i].fd
         if (!marks[i] || !IsInstanceMember(fd) || fd.TestAttr(Attribute.CONSTRUCTOR)) { continue }
         let param = GetReceiverMode(fd)
-        if (param == ASTMode.HALF) { hasHalf = true }
+        if (param == ASTMode.NOT) { hasNot = true }
         if (let Some(mode) <- actual) {
             if (mode == param) { exact = true }
             if (mode.IsSubMode(param)) { sub = true }
         }
     }
-    // An unknown non-copy receiver may be local: prefer HALF when it competes, as for bound methods.
-    let preferHalf = actual.isNone() && !copy && hasHalf
-    if (!exact && !sub && !preferHalf) { return }
+    // Every mode unifies with an undetermined receiver: prefer the ordinary one, as for bound methods.
+    let preferNot = actual.isNone() && hasNot
+    if (!exact && !sub && !preferNot) { return }
     for (i in 0..marks.size) {
         let fd = candidates[i].fd
         if (!marks[i] || !IsInstanceMember(fd) || fd.TestAttr(Attribute.CONSTRUCTOR)) { continue }
         let param = GetReceiverMode(fd)
         let keep = match (actual) {
             case Some(mode) => if (exact) { mode == param } else { mode.IsSubMode(param) }
-            case None => param == ASTMode.HALF
+            case None => param == ASTMode.NOT
         }
         if (!keep) { marks[i] = false }
     }
@@ -4737,6 +4768,17 @@ private func GetErrorKindForCall(candidatesBeforeCheck: ArrayList<FuncDecl>,
     return BasicDiagKindRefactor.sema_ambiguous_match
 }
 
+private func DiagnoseDisabledLocalCall(diag: BasicDiagnosticEngine, candidates: ArrayList<FuncDecl>, ce: CallExpr,
+    baseFunc: Expr): Bool {
+    for (fd in candidates) { if (!IsDisabledLocalAPI(fd)) { return false } }
+    var api: Option<Decl> = if (candidates.isEmpty()) { baseFunc.GetTarget() } else { Some(candidates[0]) }
+    if (!(api.map({ d => IsDisabledLocalAPI(d) }) ?? false)) { return false }
+    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_local_api_disabled, baseFunc,
+        arguments: [api.getOrThrow().identifier.Val()]).Emit()
+    ce.callKind = CallKind.CALL_INVALID
+    return true
+}
+
 internal func DiagnoseForCall(diag: Option<BasicDiagnosticEngine>, typeManager: TypeManager,
     importManager: SemaImportManager, candidatesBeforeCheck: ArrayList<FuncDecl>,
     candidatesAfterCheck: ArrayList<FuncDecl>, ce: CallExpr, decl: Decl): Unit {
@@ -4754,6 +4796,10 @@ internal func DiagnoseForCall(diag: Option<BasicDiagnosticEngine>, typeManager: 
                 return
             }
         }
+    }
+    // With local mode disabled, name the unusable API rather than the mismatch it causes.
+    if (!typeManager.localModeEnabled && DiagnoseDisabledLocalCall(diagValue, candidatesBeforeCheck, ce, baseFunc)) {
+        return
     }
     let isSuperCreation = ce.callKind == CallKind.CALL_SUPER_FUNCTION && decl.astKind != ASTKind.FUNC_DECL
     var identifier = if (isSuperCreation) { "super" } else { decl.identifier.Val() }

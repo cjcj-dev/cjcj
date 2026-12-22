@@ -1057,6 +1057,8 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(ChirMessages.chir_sancov_illegal_usage_of_level),
     ErrorData(ChirMessages.interp_cannot_interp_node),
     ErrorData(ChirMessages.const_eval_exception),
+    ErrorData(SemaMessages.sema_no_match_prop_accessor_for_call),
+    ErrorData(SemaMessages.sema_illegal_copy_type_usage),
 ] })
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
@@ -2108,6 +2110,8 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
@@ -3171,6 +3175,8 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
 ]
 
 public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
@@ -4228,8 +4234,10 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "chir_sancov_illegal_usage_of_level",
     "interp_cannot_interp_node",
     "const_eval_exception",
+    "sema_no_match_prop_accessor_for_call",
+    "sema_illegal_copy_type_usage",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 1054
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 1056
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -5287,5 +5295,7 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.chir_sancov_illegal_usage_of_level => 1051
         case DiagKindRefactor.interp_cannot_interp_node => 1052
         case DiagKindRefactor.const_eval_exception => 1053
+        case DiagKindRefactor.sema_no_match_prop_accessor_for_call => 1054
+        case DiagKindRefactor.sema_illegal_copy_type_usage => 1055
     }
 }

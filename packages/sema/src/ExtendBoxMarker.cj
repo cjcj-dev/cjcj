@@ -269,6 +269,11 @@ public class ExtendBoxMarker {
         if (!Ty.IsTyCorrect(arrayExpr.GetTy()) || arrayExpr.args.isEmpty()) {
             return VisitAction.WALK_CHILDREN
         }
+        // `RawArray(size, initializer)` stores the results of the function, not the function itself.
+        if (arrayExpr.args.size == 2 && (let Some(second) <- arrayExpr.args[1].expr) &&
+            (let Some(secondTy) <- second.GetTy()) && Ty.IsTyCorrect(secondTy) && secondTy.IsFunc()) {
+            return VisitAction.WALK_CHILDREN
+        }
         if (let Some(arrayTy) <- arrayExpr.GetTy()) {
             let initFuncOpt = arrayExpr.initFunc
             match (initFuncOpt) {
@@ -289,7 +294,7 @@ public class ExtendBoxMarker {
             }
             match (initFuncOpt) {
                 case None =>
-                    if (let Some(argExpr) <- arrayExpr.args[1].expr) {
+                    if (arrayExpr.args.size > 1 && (let Some(argExpr) <- arrayExpr.args[1].expr)) {
                         if (NeedAutoBox(argExpr.GetTy(), Some(typeArgs[0]))) {
                             arrayExpr.EnableAttr(Attribute.NEED_AUTO_BOX)
                         }
