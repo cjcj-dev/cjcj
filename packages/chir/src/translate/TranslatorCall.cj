@@ -664,7 +664,7 @@ extend Translator {
                     if (outerDecl.IsNominalDecl()) {
                         let outerDef = types.ReadFunction(CurrentFunction()).owner
                         if (outerDef != ARENA_INVALID_ID) {
-                            callerType = DeclReceiverType(types.ReadDefinition(outerDef))
+                            callerType = ConcreteOwnerType() ?? DeclReceiverType(types.ReadDefinition(outerDef))
                             if (let Some(curCallerType) <- callerType) {
                                 if (IsClassOrArray(pool, curCallerType)) {
                                     callerType = Some(pool.GetRefTy(curCallerType))

@@ -187,6 +187,14 @@ extend Translator {
             funcInstArgs, virtualCall, originalFuncDecl)
     }
 
+    // A specialized body is lowered from the generic declaration. Its implicit receiver is the
+    // instantiated owner, which C++ reads from the GENERIC_INSTANTIATED outer declaration.
+    internal func ConcreteOwnerType(): Option<ChirTypeId> {
+        if (subst.isNone()) { return None }
+        let owner = currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) }) ?? return None
+        return GetDeclTy(owner).map({ ty => TranslateType(ty) })
+    }
+
     internal func GetInstCalleeInfoFromRefExpr(expr: AstRefExpr, calleeDecl: AstFuncDecl): FaithfulInstCalleeInfo {
         let currentFunc = CurrentFunction()
         let current = types.ReadFunction(currentFunc)
@@ -195,11 +203,9 @@ extend Translator {
             return GetInstCalleeInfoFromVarInit(expr, calleeDecl)
         }
 
-        let concreteOwner = subst.flatMap({ _ => currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) })
-            .flatMap({ owner => GetDeclTy(owner) }).map({ ty => TranslateType(ty) }) })
         var caller = types.ReadFunction(currentFunc).owner
         let owner = types.ReadDefinition(caller)
-        let thisType = concreteOwner ?? DeclReceiverType(owner)
+        let thisType = ConcreteOwnerType() ?? DeclReceiverType(owner)
         let thisTypeRef = GetThisTypeWithModal(thisType, calleeDecl)
         if (IsCustom(pool, thisType)) { caller = DefOf(pool, thisType) }
         let isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(pool, caller, calleeDecl, false)
