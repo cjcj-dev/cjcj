@@ -748,6 +748,18 @@ extend IRBuilder2 {
         RestoreInsertPoint(block, insertPoint)
     }
 
+    // Position for a phi in a block that already has instructions. Debug
+    // records belong to the instruction they precede, and a phi may not follow
+    // them, so SetInsertPointBefore is only valid here when inst is a phi.
+    public func SetInsertPointForPHI(block: LLVMBasicBlockRef): Unit {
+        let first = unsafe { LLVMGetFirstInstruction(block) }
+        if (first.isNull()) {
+            SetInsertPoint(block)
+        } else {
+            unsafe { LLVMPositionBuilderBeforeInstrAndDbgRecords(builder.raw, first) }
+        }
+    }
+
     public func GetInsertBlock(): LLVMBasicBlockRef {
         return unsafe { LLVMGetInsertBlock(builder.raw) }
     }

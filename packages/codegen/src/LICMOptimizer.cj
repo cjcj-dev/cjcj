@@ -159,8 +159,7 @@ class LICMOptimizer {
         }
         irBuilder.CreateBr(prepForVirtualCallEndBB)
 
-        irBuilder.SetInsertPoint(prepForVirtualCallEndBB,
-            unsafe { LLVMGetFirstInstruction(prepForVirtualCallEndBB) })
+        irBuilder.SetInsertPointForPHI(prepForVirtualCallEndBB)
         let vmPHI = irBuilder.CreatePHI(i8PtrTy)
         unsafe { LLVMReplaceAllUsesWith(lookupVirtualInst, vmPHI) }
         irBuilder.AddIncoming(vmPHI, ArrayList<LLVMValueRef>([lookupVirtualInst, vmCacheLoaded]),

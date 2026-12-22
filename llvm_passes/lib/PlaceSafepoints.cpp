@@ -1312,7 +1312,10 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
     for (SavedPhi &SP : SavedPhis) {
       Twine Name = SP.PN == Info.IV ? Twine("strip.start")
                                     : Twine(SP.PN->getName(), ".strip");
-      PHINode *OuterPN = B.CreatePHI(SP.PN->getType(), 2, Name);
+      // Ahead of any debug records on the terminator.
+      PHINode *OuterPN = PHINode::Create(SP.PN->getType(), 2, Name,
+                                         Chunk->getFirstNonPHIIt());
+      OuterPN->setDebugLoc(DL);
       OuterPN->addIncoming(SP.PreVal, Pre);
       OuterPN->addIncoming(SP.PN, PollBackedge);
       if (SP.PN == Info.IV)
@@ -1383,7 +1386,10 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
   for (SavedPhi &SP : SavedPhis) {
     Twine Name = SP.PN == Info.IV ? Twine("strip.start")
                                   : Twine(SP.PN->getName(), ".strip");
-    PHINode *OuterPN = B.CreatePHI(SP.PN->getType(), 2, Name);
+    // Ahead of any debug records on the terminator.
+    PHINode *OuterPN = PHINode::Create(SP.PN->getType(), 2, Name,
+                                       Chunk->getFirstNonPHIIt());
+    OuterPN->setDebugLoc(DL);
     OuterPN->addIncoming(SP.PreVal, Pre);
     OuterPN->addIncoming(SP.LatchVal, PollBackedge);
     if (SP.PN == Info.IV)

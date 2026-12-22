@@ -1334,7 +1334,7 @@ static bool inlineIsSubTypeFastPath(Function &F) {
     CI->moveBefore(SlowTerm);
 
     PHINode *Res =
-        PHINode::Create(B.getInt1Ty(), 2, "subtype.res", &ContBB->front());
+        PHINode::Create(B.getInt1Ty(), 2, "subtype.res", ContBB->begin());
     Res->setDebugLoc(CI->getDebugLoc());
     CI->replaceAllUsesWith(Res);
     Res->addIncoming(ConstantInt::getTrue(C), OrigBB);

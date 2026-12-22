@@ -1887,7 +1887,7 @@ static bool optimizeStaticRefReads(Function &F) {
         return nullptr;
 
       PHINode *NewPhi = PHINode::Create(ExpectedTy, Preds.size(),
-                                        "cj.static.phi", &MBB->front());
+                                        "cj.static.phi", MBB->begin());
       Pending[MBB] = NewPhi;
       PendingOrder.push_back(MBB);
       PendingPhis.push_back(NewPhi);

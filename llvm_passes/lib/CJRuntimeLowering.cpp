@@ -786,7 +786,7 @@ public:
           BranchInst::Create(Continue, Slow);
         }
         auto *Result = PHINode::Create(CI->getType(), 2, "array.result",
-                                      &Continue->front());
+                                      Continue->begin());
         CI->replaceAllUsesWith(Result);
         Result->addIncoming(FastCall, Fast);
         Result->addIncoming(CI, Slow);
