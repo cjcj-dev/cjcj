@@ -101,7 +101,8 @@ jobs:
       id: std_cache
       uses: actions/cache/restore@v6.1.0
       with:
-        path: &final_std_cache_path ${{ runner.temp }}/final-std-cache
+        # actions/cache hashes this literal path. Keep it identical on macOS and Linux.
+        path: &final_std_cache_path .final-std-cache
         key: ${{ steps.std_key.outputs.key }}
         lookup-only: true
 
@@ -249,13 +250,17 @@ jobs:
     # above to succeed; without the cache host-sdk-core still builds from the shard artifact.
     - name: Stage the complete final std for caching
       if: strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''
-      run: mv ../final-std "$RUNNER_TEMP/final-std-cache"
+      run: mv ../final-std .final-std-cache
     - name: Save the complete final std
       if: strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''
       uses: actions/cache/save@v6.1.0
       with:
         path: *final_std_cache_path
         key: ${{ needs.stdlib-cache-probe.outputs.key }}
+    - &clean_final_std_cache
+      name: Remove final std cache staging directory
+      if: always()
+      run: rm -rf .final-std-cache
     - uses: ./.github/actions/sccache
       if: always() && steps.sccache.outcome == 'success'
       with:
@@ -281,13 +286,14 @@ jobs:
     - name: Restore final std
       if: needs.stdlib-cache-probe.outputs.key != ''
       id: std_cache
-      uses: actions/cache@v6.1.0
+      uses: actions/cache/restore@v6.1.0
       with:
         path: *final_std_cache_path
         key: ${{ needs.stdlib-cache-probe.outputs.key }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
-      run: mv "$RUNNER_TEMP/final-std-cache" ../final-std
+      run: mv .final-std-cache ../final-std
+    - *clean_final_std_cache
     - name: Download final std shards
       id: std_shards
       if: steps.std_cache.outputs.cache-hit != 'true' && needs.stdlib-shard.result != 'skipped'
@@ -321,9 +327,16 @@ jobs:
       env:
         SHARDS_DOWNLOADED: ${{ steps.std_shards.outcome == 'success' }}
       run: *build_final_std
-    - name: Save final std for caching
-      if: needs.stdlib-cache-probe.outputs.key != '' && steps.std_cache.outputs.cache-hit != 'true'
-      run: cp -a ../final-std "$RUNNER_TEMP/final-std-cache"
+    - name: Stage final std for caching
+      if: &save_final_std needs.stdlib-cache-probe.outputs.key != '' && steps.std_cache.outputs.cache-hit != 'true'
+      run: cp -a ../final-std .final-std-cache
+    - name: Save final std
+      if: *save_final_std
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: *final_std_cache_path
+        key: ${{ needs.stdlib-cache-probe.outputs.key }}
+    - *clean_final_std_cache
     - name: Install the ARM64 host SDK for the Intel stage 3 cross-build
       if: inputs.platform == 'darwin-x64'
       run: node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
@@ -489,7 +502,8 @@ jobs:
         key: ${{ needs.stdlib-cache-probe.outputs.key }}
     - name: Stage cached Darwin final std
       if: steps.darwin_std_cache.outputs.cache-hit == 'true'
-      run: mv "$RUNNER_TEMP/final-std-cache" "$RUNNER_TEMP/final-std"
+      run: mv .final-std-cache "$RUNNER_TEMP/final-std"
+    - *clean_final_std_cache
     - name: Download Darwin final std shards
       if: steps.darwin_std_cache.outputs.cache-hit != 'true'
       uses: actions/download-artifact@v8.0.2

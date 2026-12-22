@@ -326,12 +326,24 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
     path.join(repo, '.github/workflows/release-host-sdk.yml')]);
   ok(workflow);
   const steps = JSON.parse(workflow.stdout);
-  const commands = ['Build final std', 'Save final std for caching', 'Build stage 3'].map(name => {
+  const cacheDir = 'checkout/.final-std-cache';
+  const restore = steps.find(s => s.id === 'std_cache');
+  const saveAtCore = steps.findIndex(s => s.name === 'Save final std');
+  const save = steps[saveAtCore];
+  const cleanup = steps[saveAtCore + 1];
+  assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
+  assert.equal(save.uses, 'actions/cache/save@v6.1.0');
+  assert.deepEqual(save.with, restore.with);
+  assert.equal(save.if, steps[saveAtCore - 1].if);
+  assert.equal(cleanup.if, 'always()');
+  const commands = ['Build final std', 'Stage final std for caching', 'Build stage 3'].map(name => {
     const step = steps.find(s => s.name === name);
     assert.ok(!step['continue-on-error']);
     assert.doesNotMatch(step.if, /always\(|failure\(|cancelled\(/);
     return step.run;
   });
+  // Stand in for actions/cache/save, then run the workflow cleanup before stage 3.
+  commands.splice(2, 0, 'test -d .final-std-cache', cleanup.run);
   put('checkout/build/build-compiler.mjs', `import fs from 'node:fs'; fs.writeFileSync('../stage3', 'ran');`);
   put('checkout/build/build-stdlib.mjs', `import { spawnSync } from 'node:child_process';
 const child = spawnSync(process.execPath, [${JSON.stringify(path.join(repo, 'build/build-stdlib.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });
@@ -344,7 +356,7 @@ process.exit(child.status ?? 1);`);
     fs.symlinkSync(target, path.join(dir, link));
   for (const mode of ['unavailable', 'complete', 'build', 'install', 'check', 'partial']) {
     await t.test('Release final std: ' + mode, () => {
-      for (const file of ['stage2', 'final-std', 'final-std.work', 'final-std-cache', 'stage3'])
+      for (const file of ['stage2', 'final-std', 'final-std.work', cacheDir, 'stage3'])
         fs.rmSync(path.join(dir, file), { recursive: true, force: true });
       fs.symlinkSync('sdk', path.join(dir, 'stage2'));
       fs.writeFileSync(invocations, '');
@@ -360,14 +372,14 @@ process.exit(child.status ?? 1);`);
       });
       if (mode === 'partial') fs.writeFileSync(missing, original);
       const compiled = fs.readFileSync(invocations, 'utf8');
-      const cache = fs.existsSync(path.join(dir, 'final-std-cache'));
+      const cache = fs.existsSync(path.join(dir, cacheDir));
       const stage3 = fs.existsSync(path.join(dir, 'stage3'));
       const exits = result.stderr.match(/stdlib rc=\d+/g);
       t.diagnostic(`${mode} ${exits} rc=${result.status} cache=${cache} stage3=${stage3} compiles=${compiled.split('\n').length - 1}`);
       if (failure) assert.match(result.stderr, mode === 'check' ? /ENOENT.*libstdFFI\.so/ : new RegExp('injected ' + mode));
       assert.equal(result.status, failure ? 1 : 0, result.stderr);
       assert.deepEqual(exits, ['stdlib rc=' + result.status]);
-      assert.equal(cache, !failure);
+      assert.equal(cache, false, 'cache staging directory must be removed');
       assert.equal(stage3, !failure);
       if (mode === 'unavailable') assert.match(compiled, /std.core.a/);
       else assert.equal(compiled, mode === 'partial' ? 'std.core.a\n' : '');
@@ -398,14 +410,14 @@ process.exit(child.status ?? 1);`);
   }
   for (const i of [stageAt, saveAt])
     assert.equal(shardSteps[i].if, "strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''");
-  const restore = steps.find(s => s.id === 'std_cache');
+  assert.deepEqual(shardSteps[saveAt + 1], cleanup);
   assert.equal(shardSteps[saveAt].with.path, restore.with.path);
   assert.equal(shardSteps[saveAt].with.key, restore.with.key);
   for (const name of ['Fetch stdlib sources', 'Build final std'])
     assert.equal(steps.find(s => s.name === name).if, "steps.std_cache.outputs.cache-hit != 'true'");
   for (const mode of ['complete', 'build', 'install', 'check']) {
     await t.test('Release single stdlib shard: ' + mode, () => {
-      for (const file of ['stage2', 'final-std', 'final-std.work', 'final-std-cache', 'stdlib-shard'])
+      for (const file of ['stage2', 'final-std', 'final-std.work', cacheDir, 'stdlib-shard'])
         fs.rmSync(path.join(dir, file), { recursive: true, force: true });
       fs.symlinkSync('sdk', path.join(dir, 'stage2'));
       const failure = mode !== 'complete';
@@ -417,10 +429,10 @@ process.exit(child.status ?? 1);`);
       assert.equal(result.status, failure ? 1 : 0, result.stderr);
       assert.deepEqual(result.stderr.match(/stdlib rc=\d+/g), ['stdlib rc=' + result.status]);
       // Nothing to upload and nothing to cache unless the whole std was verified.
-      for (const file of ['stdlib-shard', 'final-std-cache'])
+      for (const file of ['stdlib-shard', cacheDir])
         assert.equal(fs.existsSync(path.join(dir, file)), !failure, file);
       if (failure) return;
-      assert.deepEqual(files('final-std-cache'), files('serial'));
+      assert.deepEqual(files(cacheDir), files('serial'));
       assert.deepEqual(files('stdlib-shard'), files('packages'), 'same artifact as the sharded build');
     });
   }

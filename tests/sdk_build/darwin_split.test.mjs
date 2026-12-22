@@ -158,6 +158,14 @@ test('assemble passes the stage 3 phase through the darwin-x64-on-arm64 cross pa
   for (const args of calls) assert.equal(args, 'options, sdk, pgo, split');
 });
 
+test('macOS and Linux share a workspace-relative final std cache path', () => {
+  const text = fs.readFileSync(path.join(root, '.github/workflows/release-host-sdk.yml'), 'utf8');
+  // actions/cache hashes the literal path, so even equivalent runner.temp paths differ by OS.
+  assert.match(text, /^ +path: &final_std_cache_path \.final-std-cache$/m);
+  const restore = text.slice(text.indexOf('id: darwin_std_cache'), text.indexOf('- name: Stage cached Darwin final std'));
+  assert.match(restore, /^ +path: \*final_std_cache_path$/m);
+});
+
 test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS with a fallback', async () => {
   const fsMod = await import('node:fs');
   const text = fsMod.readFileSync(new URL('../../.github/workflows/release-host-sdk.yml', import.meta.url), 'utf8');
