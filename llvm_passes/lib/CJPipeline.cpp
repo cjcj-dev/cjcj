@@ -447,6 +447,9 @@ void registerCangjiePipeline(PassBuilder &PB) {
         if (PostLevel) {
           if (EnableCJPtrAuthBackwardCFI)
             MPM.addPass(PtrAuthBackwardCFIPass());
+          // Prelink SLP may have packed references. Unpack them before escape
+          // analysis, and before ArgumentPromotion can make them parameters.
+          MPM.addPass(CJScalarizeGCPtrVectors());
           if (speedupLevel(*PostLevel) >= 2)
             addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", *PostLevel);
           else if (IsThin)

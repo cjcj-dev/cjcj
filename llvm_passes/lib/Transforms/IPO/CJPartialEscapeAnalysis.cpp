@@ -34,6 +34,7 @@
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstVisitor.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
@@ -1467,12 +1468,18 @@ public:
         LoopInfo &LI = LookupLoopInfo(*I->getParent()->getParent());
         LoopDepth = getPointerLoopDepth(I, LI);
       }
-      ObjectLocation *NewLoc = new ObjectLocation(
-          Base, dyn_cast<Instruction>(V)->getParent()->getParent(), LoopDepth);
+      auto *Arg = dyn_cast<Argument>(V);
+      Function *Parent =
+          Arg ? Arg->getParent() : cast<Instruction>(V)->getFunction();
+      ObjectLocation *NewLoc = new ObjectLocation(Base, Parent, LoopDepth);
       AllLocations.push_back(NewLoc);
       ValueToLocMap[Base] = NewLoc;
       ValueToLocMap[V] = NewLoc;
       Loc = NewLoc;
+      // Only pointer parameters have a ParamLocation. References in any other
+      // parameter come from the caller, so they may already be on the heap.
+      if (isa<Argument>(Base))
+        markEscaped(NewLoc, &Parent->getEntryBlock().front());
       // we will do enqueueUsers in visitLoadInst later.
       if (isa<LoadInst>(Base) || isa<PHINode>(Base) ||
           isa<ExtractValueInst>(Base) || isGCReadIntrinsic(Base)) {
@@ -4119,9 +4126,32 @@ static bool removeDeadBlocks(LazyCallGraph::SCC &C) {
   return Changed;
 }
 
+// Both analyses track one reference per value and per memory offset, so they
+// miss every lane but the first of a GC pointer vector. Leave such functions
+// unanalysed. Their callers then treat all call operands as escaping.
+static bool usesGCVector(const Function &F) {
+  if (containsGCVector(F.getReturnType()) ||
+      llvm::any_of(F.args(), [](const Argument &A) {
+        return containsGCVector(A.getType());
+      }))
+    return true;
+  return llvm::any_of(instructions(F), [](const Instruction &I) {
+    if (auto *AI = dyn_cast<AllocaInst>(&I))
+      return containsGCVector(AI->getAllocatedType());
+    return containsGCVector(I.getType()) ||
+           llvm::any_of(I.operands(), [](const Use &U) {
+             return containsGCVector(U->getType());
+           });
+  });
+}
+
 static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
                                CGSCCAnalysisManager &AM,
                                CGSCCUpdateResult &UR) {
+  if (llvm::any_of(C, [](LazyCallGraph::Node &N) {
+        return usesGCVector(N.getFunction());
+      }))
+    return false;
   FunctionAnalysisManager &FAM =
       AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
   auto LookLoop = [&](Function &F) -> LoopInfo & {
@@ -4198,6 +4228,8 @@ PreservedAnalyses CJPartialEscapeAnalysisPass::run(LazyCallGraph::SCC &C,
 namespace llvm {
 bool escapeAnalysisFuncImpl(Function *F,
                             function_ref<LoopInfo &(Function &)> LookLoop) {
+  if (usesGCVector(*F))
+    return false;
   EADepthImpl EA(nullptr, F->getParent(), LookLoop);
   EA.insertSCCFunctions(F);
   EA.initialize();
