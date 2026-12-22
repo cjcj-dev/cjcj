@@ -844,7 +844,11 @@ public class CGModule {
             if (chirFunc.IsConstructor() && idx == 0) {
                 AddParamAttr(cgFunc.GetRawFunction(), UInt32(rawArgIdx), "noalias")
             }
-            if (paramCGType.IsStructPtrType() || paramCGType.IsVArrayPtrType()) {
+            // A reference-typed struct or VArray parameter (the receiver of a `mut` function) is
+            // the caller's own storage. It can also be a global or an object field that the body
+            // accesses directly, so only by-value parameters may be `noalias`.
+            if (!param.GetType().getOrThrow().IsRef() &&
+                (paramCGType.IsStructPtrType() || paramCGType.IsVArrayPtrType())) {
                 AddParamAttr(cgFunc.GetRawFunction(), UInt32(rawArgIdx), "noalias")
             }
             idx++
