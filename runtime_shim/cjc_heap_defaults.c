@@ -16,6 +16,10 @@ typedef struct {
 
 /* Compiler policy only; the runtime default and child environment stay intact. */
 #define CJC_DEFAULT_HARD "4GB"
+/* A compiler process is short-lived. Heap memory that ZGC gives back during a
+ * run is soon committed and cleared again, and that costs more CPU than the
+ * uncommit saves. Keep the heap committed; process exit releases it. */
+#define CJC_DEFAULT_UNCOMMIT "0"
 
 extern int CJCJ_CompilerHeapBelowMinimum(const char* hard);
 /* Runtime heap arguments are consumed synchronously during init. Restore the
@@ -60,6 +64,7 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
     const char* envHard = getenv("cjHeapSize");
 
     const char* tableHard = NULL;
+    int uncommitChosen = getenv("cjUncommit") != NULL || getenv("cjUncommitDelay") != NULL;
     int tableMalformed = 0;
 
     for (size_t i = 0; i < count; ++i) {
@@ -69,6 +74,8 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
         }
         if (strcmp(entries[i].name, "cjHeapSize") == 0)
             tableHard = entries[i].value;
+        else if (strcmp(entries[i].name, "cjUncommit") == 0 || strcmp(entries[i].name, "cjUncommitDelay") == 0)
+            uncommitChosen = 1;
     }
 
     /* Leave malformed tables to the runtime validator. */
@@ -83,15 +90,18 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
      * Sizing enabled (zArguments.cpp:22-41, zHeuristics.cpp:68-72,113-117). */
     const char* hard = envHard ? envHard : tableHard;
     int minimum = CJCJ_CompilerHeapBelowMinimum(hard);
-    if (!minimum) {
+    /* Any explicit uncommit setting, from either source, wins. Uncommit does not
+     * depend on the heap size, so an explicit cjHeapSize still gets this default. */
+    int needUncommit = !uncommitChosen;
+    if (!minimum && !needUncommit) {
         __real_CJ_MRT_CjRuntimeInitWithConfigV1(entries, count);
         return;
     }
 
-    int needHard = tableHard == NULL;
-    int raiseEnv = envHard != NULL;
+    int needHard = minimum && tableHard == NULL;
+    int raiseEnv = minimum && envHard != NULL;
 
-    size_t extra = needHard ? 1 : 0;
+    size_t extra = (needHard ? 1 : 0) + (needUncommit ? 1 : 0);
     if (count > SIZE_MAX / sizeof(RuntimeConfigEntryV1) - extra) {
         abort();
     }
@@ -100,12 +110,14 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
     if (defaults == NULL) abort();
     for (size_t i = 0; i < count; ++i) {
         defaults[i] = entries[i];
-        if (strcmp(defaults[i].name, "cjHeapSize") == 0)
+        if (minimum && strcmp(defaults[i].name, "cjHeapSize") == 0)
             defaults[i].value = CJC_DEFAULT_HARD;
     }
     size_t n = count;
     if (needHard)
         defaults[n++] = (RuntimeConfigEntryV1){"cjHeapSize", CJC_DEFAULT_HARD};
+    if (needUncommit)
+        defaults[n++] = (RuntimeConfigEntryV1){"cjUncommit", CJC_DEFAULT_UNCOMMIT};
 
     /* The runtime retains this table until process exit. */
     char* saved = raiseEnv ? RaiseEnvironment() : NULL;

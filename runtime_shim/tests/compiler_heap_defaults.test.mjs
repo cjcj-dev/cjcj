@@ -146,7 +146,12 @@ test('compiler init defaults are local, respect explicit sources, and survive re
 typedef struct {const char* name; const char* value;} Entry;
 const char* seen;
 const char* seenHard;
+const char* seenUncommit;
 void CJ_MRT_CjRuntimeInitWithConfigV1(const Entry* e, size_t n) {
+    // The runtime aborts on a duplicate name.
+    for (size_t i=0; i<n; ++i) for (size_t j=0; j<i; ++j) assert(strcmp(e[i].name,e[j].name));
+    seenUncommit = getenv("cjUncommit");
+    for (size_t i=0; i<n; ++i) if (!seenUncommit && !strcmp(e[i].name,"cjUncommit")) seenUncommit=e[i].value;
     seenHard = getenv("cjHeapSize");
     seen = getenv("cjSoftMaxHeapSize");
     for (size_t i=0; i<n; ++i) if (!seenHard && !strcmp(e[i].name,"cjHeapSize")) seenHard=e[i].value;
@@ -165,12 +170,14 @@ void CJ_MRT_CjRuntimeInit(void) {CJ_MRT_CjRuntimeInitWithConfigV1(NULL,0);}
 typedef struct {const char* name; const char* value;} Entry;
 extern const char* seen;
 extern const char* seenHard;
+extern const char* seenUncommit;
 extern void CJ_MRT_CjRuntimeInit(void);
 extern void CJ_MRT_CjRuntimeInitWithConfigV1(const Entry*, size_t);
 int main(int argc,char** argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"env-only-child")) {
         assert(!getenv("cjHeapSize")); assert(!getenv("cjSoftMaxHeapSize"));
+        assert(!getenv("cjUncommit"));
         puts("CHILD_ENV_UNSET_OK"); return 0;
     }
     if (!strcmp(argv[1],"child")) {
@@ -202,6 +209,12 @@ int main(int argc,char** argv) {
     } else if (!strcmp(argv[1],"linked-hard")) {
         const Entry entries[]={{"cjHeapSize","16GB"}};
         CJ_MRT_CjRuntimeInitWithConfigV1(entries,1); hardExpected="16GB";
+    } else if (!strcmp(argv[1],"linked-uncommit")) {
+        const Entry entries[]={{"cjUncommit","1"}};
+        CJ_MRT_CjRuntimeInitWithConfigV1(entries,1);
+    } else if (!strcmp(argv[1],"linked-uncommit-delay")) {
+        const Entry entries[]={{"cjUncommitDelay","5s"}};
+        CJ_MRT_CjRuntimeInitWithConfigV1(entries,1);
     } else if (!strcmp(argv[1],"linked-hard-explicit-soft")) {
         const Entry entries[]={{"cjHeapSize","16GB"},{"cjSoftMaxHeapSize","12GB"}};
         CJ_MRT_CjRuntimeInitWithConfigV1(entries,2); expected="12GB"; hardExpected="16GB";
@@ -210,7 +223,7 @@ int main(int argc,char** argv) {
         if (!strcmp(argv[1],"explicit")) expected="12GB";
     }
     assert(seenHard && !strcmp(hardExpected,seenHard));
-    if (!getenv("cjHeapSize") && !getenv("cjSoftMaxHeapSize")) {
+    if (!getenv("cjHeapSize") && !getenv("cjSoftMaxHeapSize") && !getenv("cjUncommit")) {
         assert(!getenv("cjHeapSize"));
         pid_t c=fork(); assert(c>=0);
         if (!c) {execl(argv[0],argv[0],"env-only-child",NULL); _exit(99);}
@@ -223,7 +236,8 @@ int main(int argc,char** argv) {
         if (!child) {assert(!setenv("cjHeapSize","2GB",1)); execl(argv[0],argv[0],"child",NULL); _exit(99);}
         int status; assert(waitpid(child,&status,0)==child); assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
     }
-    printf("CONFIG %s hard=%s soft=%s\\n",argv[1],seenHard,seen?seen:"unset"); return 0;
+    printf("CONFIG %s hard=%s soft=%s uncommit=%s\\n",argv[1],seenHard,seen?seen:"unset",
+        seenUncommit?seenUncommit:"unset"); return 0;
 }
 `);
   const cc = process.env.CC ?? 'cc';
@@ -235,6 +249,7 @@ int main(int argc,char** argv) {
   run('link',[cc,dir+'/main.o',dir+'/runtime.o',dir+'/config.o',dir+'/defaults.o','-pthread',
     '-Wl,--wrap=CJ_MRT_CjRuntimeInit','-Wl,--wrap=CJ_MRT_CjRuntimeInitWithConfigV1','-o',exe]);
   const env={...process.env,cjHeapSize:'16GB'}; delete env.cjSoftMaxHeapSize;
+  delete env.cjUncommit; delete env.cjUncommitDelay;
   // Unset cjSoftMaxHeapSize must remain unset even when cjHeapSize > 8 GiB,
   // so ZGC Automatic Heap Sizing stays enabled (zArguments.cpp:22-41).
   assert.match(run('default',[exe,'default'],env), /CONFIG default hard=16GB soft=unset/);
@@ -269,5 +284,17 @@ int main(int argc,char** argv) {
     run('preserve-table-'+hard,[exe,'linked-preserved-hard'],
       {...linked,CJCJ_TEST_TABLE_HARD:hard});
   }
+  // Uncommit is off by default whatever the heap size, and any explicit setting wins.
+  for (const [name, mode, extra, uncommit] of [
+    ['uncommit-default','unset',{},'0'],
+    ['uncommit-explicit-heap','default',{cjHeapSize:'16GB'},'0'],
+    ['uncommit-env','unset',{cjUncommit:'1'},'1'],
+    ['uncommit-env-explicit-heap','default',{cjHeapSize:'16GB',cjUncommit:'1'},'1'],
+    ['uncommit-env-delay','low',{cjHeapSize:'2GB',cjUncommitDelay:'5s'},'unset'],
+    ['uncommit-table','linked-uncommit',{},'1'],
+    ['uncommit-table-delay','linked-uncommit-delay',{},'unset'],
+    ['uncommit-env-over-table','linked-uncommit',{cjHeapSize:'2GB',cjUncommit:'0'},'0'],
+  ])
+    assert.match(run(name,[exe,mode],{...linked,...extra}), new RegExp(`uncommit=${uncommit}\\n`), name);
   console.log('COMPILER_HEAP_DEFAULTS_EVIDENCE '+dir);
 });
