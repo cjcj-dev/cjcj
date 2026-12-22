@@ -5,13 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { AUTO_SCAN_LIMIT, resolveSeedRun } from '../../build/ci/runs.mjs';
+import { DARWIN_SMOKE_RUNNER } from '../../build/ci/config.mjs';
 import { planPrepare } from '../../build/ci/plans.mjs';
 import { computeReleasePlan } from '../../build/release-plan.mjs';
 import { installRosetta, ROSETTA_INSTALL_ATTEMPTS } from '../../build/setup.mjs';
-
-// GitHub caps concurrent hosted macOS runners at five per account; a job asking for a sixth can
-// be cancelled ("The job was not acquired by Runner of type hosted").
-const MACOS_CAP = 5;
 
 function yaml(file) {
   const result = spawnSync('/usr/bin/python3', [
@@ -23,10 +20,25 @@ function yaml(file) {
 
 const prepare = yaml('.github/workflows/prepare.yml');
 const release = yaml('.github/workflows/release.yml');
+const hostSdk = yaml('.github/workflows/release-host-sdk.yml');
 const plans = ['seed', 'full'].map((bootstrap) => computeReleasePlan({ bootstrap }));
+const SDK_CACHE = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v1-macos15' };
 
-/** Concurrent legs of a matrix job: its leg count, bounded by strategy.max-parallel. */
-const concurrentLegs = (job, legs) => Math.min(legs, job.strategy?.['max-parallel'] ?? Infinity);
+/** Every runner label a Release job can request, with matrices and reusable workflows resolved. */
+function releaseRunners(plan) {
+  const runners = {};
+  for (const [name, job] of Object.entries(release.jobs)) {
+    const matrix = /plan\.outputs\.(\w+)/.exec(job.strategy?.matrix ?? '')?.[1];
+    const resolve = (label) => {
+      if (label !== '${{ matrix.runner }}') return [label];
+      return plan[matrix].include.map(({ runner }) => runner);
+    };
+    if (job.uses) for (const [inner, { 'runs-on': label }] of Object.entries(hostSdk.jobs))
+      runners[`${name}/${inner}`] = resolve(label === '${{ inputs.runner }}' ? job.with.runner : label);
+    else runners[name] = resolve(job['runs-on']);
+  }
+  return runners;
+}
 
 test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   const plan = planPrepare({});
@@ -66,57 +78,106 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   }
 });
 
-test('package-darwin max-parallel keeps Release packaging within the hosted macOS cap', () => {
-  const job = release.jobs['package-darwin'];
-  const x64StdlibShards = JSON.parse(release.jobs['host-sdk-darwin-x64'].with.stdlib_shards).length;
-  assert.ok(!job.needs.includes('host-sdk-darwin-x64'), 'update the overlap model below if this changes');
-  const maxParallel = job.strategy['max-parallel'];
-  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= MACOS_CAP,
-    `package-darwin max-parallel must be 1..${MACOS_CAP}, got ${maxParallel}`);
-  assert.equal(job.strategy['fail-fast'], false);
-  for (const plan of plans) {
-    const arm = plan.package_darwin_matrix.include;
-    const x64 = plan.package_darwin_x64_matrix.include;
-    assert.ok([...arm, ...x64].every(({ runner }) => runner === 'macos-15'));
-    assert.equal(arm.length, 2, 'darwin-arm64 packages batch into native + cross (2 legs = 1 wave)');
-    assert.ok(maxParallel <= arm.length, `max-parallel (${maxParallel}) must not exceed leg count (${arm.length})`);
-    // package-darwin does not wait for host-sdk-darwin-x64, so its legs can overlap the
-    // darwin-x64 lane (1 runner per phase); 2 + 1 = 3 <= 5 leaves headroom against allocation timeouts.
-    const peak = concurrentLegs(job, arm.length) + Math.max(x64StdlibShards, 1, x64.length);
-    assert.ok(peak <= MACOS_CAP, `package phase asks for ${peak} macOS runners`);
+test('Release reserves macOS only for smoke-darwin, plus apple-sdks-pack on a cold cache', () => {
+  for (const plan of [...plans, computeReleasePlan({ mode: 'fast', resume: 'seed=1' }), computeReleasePlan({ resume: 'core=1' })]) {
+    const runners = releaseRunners(plan);
+    for (const [name, labels] of Object.entries(runners))
+      for (const label of labels) assert.match(label, /^(ubuntu-2[24]\.04(-arm)?|windows-2025|macos-15)$/, name);
+    const mac = Object.keys(runners).filter((name) => runners[name].some((label) => label.startsWith('macos-')));
+    assert.deepEqual(mac, ['apple-sdks-pack', 'smoke-darwin']);
+    assert.ok(mac.every((name) => runners[name].length === 1), 'one runner each, no matrix');
+    assert.ok(plan.stage2_matrix.include.every(({ platform }) => platform.startsWith('linux-')));
+    // Darwin shards, core, extras, iOS and packages are all planned on Linux.
+    for (const matrix of ['core_darwin_matrix', 'extras_darwin_matrix', 'cross_darwin_matrix', 'package_darwin_matrix', 'package_darwin_x64_matrix'])
+      for (const { runner } of plan[matrix].include) assert.equal(runner, 'ubuntu-24.04', matrix);
   }
+  assert.equal(release.jobs['stage2-darwin'], undefined);
+  assert.deepEqual(Object.keys(hostSdk.jobs), ['stdlib-cache-probe', 'stdlib-shard', 'host-sdk-core']);
+  for (const name of ['host-sdk-core-darwin', 'host-sdk-darwin-x64'])
+    assert.equal(release.jobs[name].with.stdlib_shards, '[1,2,3,4,5]', name);
+  // The former macOS runner cap no longer throttles these matrices.
+  for (const name of ['cross-std-darwin', 'cross-std-darwin-from-core', 'package-darwin'])
+    assert.equal(release.jobs[name].strategy['max-parallel'], undefined, name);
 });
 
-test('Release Darwin stdlib phase (split cross-std + both host stdlib fan-outs) stays within the cap', () => {
-  const shards = (name) => JSON.parse(release.jobs[name].with.stdlib_shards).length;
-  const crossJob = release.jobs['cross-std-darwin'];
-  const crossFromCore = release.jobs['cross-std-darwin-from-core'];
-  assert.equal(crossJob.strategy['max-parallel'], 3);
-  assert.equal(crossFromCore.strategy['max-parallel'], 3);
-  assert.equal(release.jobs['host-sdk-darwin-x64'].with.runner, 'macos-15');
-  for (const plan of plans) {
-    const core = plan.core_darwin_matrix.include;
-    const cross = plan.cross_darwin_matrix.include;
-    assert.ok([...core, ...cross].every(({ runner }) => runner === 'macos-15'));
-    // cross-std-darwin waits for host-sdk-core-darwin, so its legs never overlap the stdlib shards.
-    assert.ok(crossJob.needs.includes('host-sdk-core-darwin'));
-    const stdlibPeak = core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
-    assert.ok(stdlibPeak <= MACOS_CAP, `stdlib phase asks for ${stdlibPeak} macOS runners`);
-    // Afterwards all 3 iOS cross legs overlap host-sdk-extras-darwin (1) and darwin-x64 lane (1): 3 + 1 + 1 = 5.
-    const x64Lane = Math.max(shards('host-sdk-darwin-x64'), 1);
-    const crossPeak = concurrentLegs(crossJob, cross.length) + core.length + x64Lane;
-    assert.ok(crossPeak <= MACOS_CAP, `cross phase asks for ${crossPeak} macOS runners`);
+test('Release shares the Apple SDK cache entry with Prepare and restores it in every Darwin build', () => {
+  const probe = release.jobs['apple-sdks-probe'], pack = release.jobs['apple-sdks-pack'];
+  assert.equal(probe['runs-on'], 'ubuntu-24.04');
+  assert.equal(probe.outputs.hit, '${{ steps.sdks.outputs.cache-hit }}');
+  assert.deepEqual(probe.steps.map((s) => s.with), [{ ...SDK_CACHE, 'lookup-only': true }]);
+  assert.deepEqual(probe.steps[0].with, prepare.jobs['apple-sdks-probe'].steps.find((s) => s.id === 'sdks').with);
+  assert.equal(pack.needs, 'apple-sdks-probe');
+  assert.equal(pack.if, "needs.apple-sdks-probe.outputs.hit != 'true'");
+  assert.ok(pack.steps.some((s) => s.run === 'node build/setup.mjs apple-sdks'));
+  assert.deepEqual(pack.steps.find((s) => s.uses === 'actions/cache/save@v6.1.0').with, SDK_CACHE);
+  const ready = /needs\.apple-sdks-probe\.result == 'success' && \(needs\.apple-sdks-probe\.outputs\.hit == 'true' \|\| needs\.apple-sdks-pack\.result == 'success'\)/;
+  const darwin = Object.keys(release.jobs).filter((name) => /darwin/.test(name) && !/non-darwin|smoke/.test(name));
+  assert.equal(darwin.length, 8);
+  for (const name of darwin) {
+    const job = release.jobs[name];
+    assert.match(job.if, ready, name);
+    const groups = job.uses ? [hostSdk.jobs['stdlib-shard'].steps, hostSdk.jobs['host-sdk-core'].steps] : [job.steps];
+    for (const steps of groups) {
+      const at = steps.findIndex((s) => s.with?.key === SDK_CACHE.key);
+      assert.equal(steps[at]?.uses, 'actions/cache/restore@v6.1.0', name);
+      assert.deepEqual(steps[at].with, { ...SDK_CACHE, 'fail-on-cache-miss': true }, name);
+      assert.equal(steps[at + 1].run, 'node build/setup.mjs unpack-apple-sdks', name);
+      assert.equal(steps[at + 1].if, steps[at].if, name);
+      // setup.mjs reads the exported SDK roots, so nothing may build or install before this.
+      const build = steps.findIndex((s) => /build\/(build-|package-sdk|setup\.mjs deps)/.test(s.run ?? ''));
+      assert.ok(at < build, name);
+    }
   }
+  const crossSteps = release.jobs['cross-std-darwin'].steps;
+  assert.equal(crossSteps.find((s) => s.with?.key === SDK_CACHE.key).if, "matrix.kind == 'xcode-ios'");
+  assert.match(crossSteps.find((s) => s.name === 'Install cross SDK').if, /&& matrix\.kind != 'xcode-ios'$/, 'no Xcode on Linux');
+  assert.match(crossSteps.find((s) => s.name === 'Install build dependencies').run, /--target "\$TARGET"$/);
 });
 
-test('darwin-arm64 stdlib builds in four shards and Darwin staticlibs run on Linux', () => {
-  assert.equal(release.jobs['host-sdk-core-darwin'].with.stdlib_shards, '[1,2,3,4]');
-  assert.equal(release.jobs['host-sdk-darwin-x64'].with.stdlib_shards, '[1]');
-  const hostSdk = yaml('.github/workflows/release-host-sdk.yml');
-  const job = hostSdk.jobs['darwin-staticlibs'];
-  assert.equal(job['runs-on'], 'ubuntu-24.04', 'phase staticlibs must not take a macOS runner');
-  assert.match(job.if, /startsWith\(inputs\.platform, 'darwin-'\)/);
-  assert.match(job.if, /inputs\.linux_sdk_artifact != ''/);
+test('every downstream Release job propagates failures through always() && !cancelled()', () => {
+  for (const [name, job] of Object.entries(release.jobs)) {
+    if (['plan', 'stage2-linux', 'apple-sdks-probe', 'apple-sdks-pack'].includes(name)) continue;
+    assert.match(job.if, /^\$\{\{ always\(\) && !cancelled\(\) && needs\.plan\.result == 'success' && /, name);
+    // Each need must be judged by its result; a bare 'skipped' is accepted only when the plan skipped it.
+    for (const need of [job.needs].flat().filter((n) => n !== 'plan'))
+      assert.ok(job.if.includes(`needs.${need}.result == 'success'`), `${name} ignores ${need}`);
+    const skips = job.if.match(/needs\.[\w-]+\.result == 'skipped'/g) ?? [];
+    const planned = job.if.match(/\(needs\.plan\.outputs\.\w+ != '(?:true)?' && needs\.[\w-]+\.result == 'skipped'\)/g) ?? [];
+    assert.equal(skips.length, planned.length, name);
+  }
+  for (const name of ['stdlib-shard', 'host-sdk-core']) assert.match(hostSdk.jobs[name].if, /always\(\) && !cancelled\(\)/, name);
+});
+
+test('smoke-darwin runs both packaged Darwin SDKs on Apple Silicon and gates publish', () => {
+  const smoke = release.jobs['smoke-darwin'];
+  assert.equal(smoke['runs-on'], DARWIN_SMOKE_RUNNER);
+  assert.equal(smoke.strategy, undefined);
+  assert.ok(smoke['timeout-minutes'] <= 30);
+  assert.deepEqual(smoke.needs, ['plan', 'package-darwin', 'package-darwin-x64']);
+  assert.match(smoke.if, /needs\.plan\.outputs\.run_smoke_darwin == 'true'/);
+  assert.ok(!smoke.steps.some((s) => s['continue-on-error']));
+  const downloads = smoke.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);
+  assert.deepEqual(downloads, ['pkg-darwin-arm64', 'pkg-darwin-x64']);
+  const run = (name) => smoke.steps.find((s) => s.name === name);
+  const arm = run('Test the darwin-arm64 SDK'), x64 = run('Test the darwin-x64 SDK under Rosetta');
+  for (const [step, platform, node] of [[arm, 'darwin-arm64', 'node'], [x64, 'darwin-x64', '"$RUNNER_TEMP/darwin-x64-node/node"']]) {
+    const sdk = `"$RUNNER_TEMP/smoke/${platform}`;
+    const lines = step.run.split('\n');
+    assert.ok(lines.includes(`${node} build/ci.mjs stage3-smoke --sdk ${sdk}/cangjie" --platform ${platform} --require-run`), platform);
+    assert.ok(lines.includes(`${node} build/test-sdk.mjs --mode installed --platform ${platform} --sdk ${sdk}/cangjie" --stdx-dir ${sdk}-stdx"`), platform);
+  }
+  assert.equal(arm.if, "env.RUN_ARM64 == 'true'");
+  assert.equal(x64.if, "env.RUN_X64 == 'true'");
+  assert.ok(x64.run.indexOf('setup.mjs rosetta') < x64.run.indexOf('stage3-smoke'));
+  assert.match(run('Extract the packaged SDKs and check the system debugserver').run, /envsetup\.sh.*-x "\$\{LLDB_DEBUGSERVER_PATH:-\}"/);
+  assert.ok(release.jobs.publish.needs.includes('smoke-darwin'));
+  assert.match(release.jobs.publish.if, /needs\.smoke-darwin\.result == 'success' \|\| \(needs\.plan\.outputs\.run_smoke_darwin != 'true' && needs\.smoke-darwin\.result == 'skipped'\)/);
+  for (const [platforms, expected] of [['', true], ['darwin-arm64', true], ['darwin-x64', true], ['linux-x64,windows-x64', false]]) {
+    const plan = computeReleasePlan({ platforms });
+    assert.equal(plan.run_smoke_darwin, expected, platforms);
+    assert.equal(plan.run_apple_sdks, expected, platforms);
+  }
+  assert.throws(() => computeReleasePlan({ mode: 'publish-release', platforms: 'linux-x64' }), /forbidden/, 'publishing always smokes Darwin');
 });
 
 test('Release concurrency serialises publishes per version but isolates verify/fast runs', () => {
@@ -199,27 +260,4 @@ test('auto run discovery scans 100 runs in one bounded API page', () => {
   assert.match(url, /^repos\/o\/r\/actions\/workflows\/release\.yml\/runs\?/);
   assert.equal(new URL(url, 'https://api.github.com/').searchParams.get('per_page'), '100');
   assert.ok(!calls[0].includes('--paginate'), 'listing must stay a single bounded request');
-});
-
-test('darwin-x64 lane (stdlib shards -> core -> extras -> package) never exceeds its modelled runner count', () => {
-  const jobs = release.jobs;
-  const x64StdlibShards = JSON.parse(jobs['host-sdk-darwin-x64'].with.stdlib_shards).length;
-  // Each phase strictly waits for the previous one, so the lane peak is the widest single phase.
-  assert.deepEqual(jobs['host-sdk-extras-darwin-x64'].needs, ['plan', 'host-sdk-darwin-x64']);
-  assert.deepEqual(jobs['package-darwin-x64'].needs, ['plan', 'host-sdk-extras-darwin-x64']);
-  assert.equal(jobs['host-sdk-extras-darwin-x64'].strategy, undefined, 'one Intel extras runner');
-  assert.equal(jobs['host-sdk-extras-darwin-x64']['runs-on'], 'macos-15');
-  for (const plan of plans) {
-    const phases = {
-      stdlibShards: x64StdlibShards,
-      core: plan.run_darwin_x64 ? 1 : 0,
-      extras: plan.run_extras_darwin_x64 ? 1 : 0,
-      package: concurrentLegs(jobs['package-darwin-x64'], plan.package_darwin_x64_matrix.include.length),
-    };
-    const lanePeak = Math.max(...Object.values(phases));
-    // The Darwin stdlib-phase and package-darwin cap checks above budget the x64 lane as its shard count.
-    assert.equal(lanePeak, x64StdlibShards, JSON.stringify(phases));
-    const armPeak = concurrentLegs(jobs['package-darwin'], plan.package_darwin_matrix.include.length);
-    assert.ok(armPeak + lanePeak <= MACOS_CAP, `package-darwin ${armPeak} + darwin-x64 lane ${lanePeak} > ${MACOS_CAP}`);
-  }
 });

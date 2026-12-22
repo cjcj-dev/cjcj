@@ -371,7 +371,7 @@ test('Prepare shard import seeds only after a successful download and never bloc
   assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
-test('Darwin LLVM probes and four-way builds use Ubuntu while cross-std stays on Xcode', () => {
+test('Darwin LLVM probes and four-way builds and the iOS cross-std use Ubuntu', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
@@ -384,8 +384,8 @@ test('Darwin LLVM probes and four-way builds use Ubuntu while cross-std stays on
       assert.ok(job['timeout-minutes'] >= (kind === 'llvm-probe' ? 30 : 240));
     }
   }
-  assert.deepEqual(CROSS_STD_BUILDS.filter(({ host }) => host.startsWith('darwin-')), [{
-    host: 'darwin-arm64', kind: 'xcode-ios', runner: 'macos-15',
+  assert.deepEqual(CROSS_STD_BUILDS.filter(({ kind }) => kind === 'xcode-ios'), [{
+    host: 'linux-x64', kind: 'xcode-ios', runner: 'ubuntu-24.04', release_host: 'darwin-arm64',
     targets: ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],
   }]);
 });

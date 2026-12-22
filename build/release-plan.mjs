@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
-import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
+import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS, NATIVE_HOSTS, RELEASE_SEEDS, packageRunner } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
 import { SEED_SDK_ARTIFACT_PREFIX, compareVersions, defaultSeedVersion, parseSeedVersion, seedReleaseAvailable, seedReleaseTag } from './ci/release-seed.mjs';
 import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
@@ -115,13 +115,13 @@ export function computeReleasePlan(rawInputs = {}) {
 
   const prepareArtifacts = new Set();
   const selectedSet = new Set(selectedPlatforms);
-  const nativeSelected = NATIVE_HOSTS.filter((host) => selectedSet.has(host.platform));
+  const nativeSelected = EXTRAS_HOSTS.filter((host) => selectedSet.has(host.platform));
   const wantDarwinX64 = selectedSet.has('darwin-x64');
 
   // Determine which cross-std targets to build in this run.
   const crossBuilds = reuse.cross
     ? []
-    : crossStdJobs(CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host)));
+    : crossStdJobs(CROSS_STD_BUILDS.filter(({ release_host }) => selectedSet.has(release_host)));
   const crossBuiltSet = new Set(crossBuilds.flatMap(({ targets }) => targets));
 
   // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).
@@ -132,8 +132,16 @@ export function computeReleasePlan(rawInputs = {}) {
   const coreHostNames = new Set(
     reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
   );
+  // Seed, fast, incremental and Prepare-SDK runs compile the cross stds with this run's stage 3
+  // (its .host refs match the native base). iOS uses the linux-x64 one, so a darwin-only subset
+  // pulls in that core too. A cold full bootstrap, or a resume, already has a matching SDK.
+  const crossFromCore =
+    fast || seeded || incrementalBootstrap ||
+    Boolean(rawInputs.prepareCiSdks?.length || rawInputs.prepareHostCores?.length);
+  if (crossFromCore && !reuse.stage2 && !reuse.core && !reuse.host)
+    for (const { host } of crossBuilds) coreHostNames.add(host);
   // darwin-x64 is split like the native hosts: host-sdk-darwin-x64 builds only the Intel core
-  // (stage 3 + Rosetta self-check) and host-sdk-extras-darwin-x64 adds stdx and tools. resume=core
+  // (final std + stage 3) and host-sdk-extras-darwin-x64 adds stdx and tools. resume=core
   // reuses a previous Intel core and only rebuilds the extras.
   const runDarwinX64 = wantDarwinX64 && !reuse.core && !reuse.host;
   const runExtrasDarwinX64 = wantDarwinX64 && !reuse.host;
@@ -144,26 +152,17 @@ export function computeReleasePlan(rawInputs = {}) {
   );
   const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform) && !prepareHostCores.has(host.platform));
 
-  // Resolve input artifact + run ID for darwin-x64 and cross-std cleanly across all reuse modes.
-  let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
-  let darwinX64Stage2RunId = '';
-  if (runExtrasDarwinX64) {
-    if (fast) {
-      darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
-      darwinX64Stage2RunId = seedRunId;
-    } else if (reuse.stage2) {
-      darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
-      darwinX64Stage2RunId = reuse.stage2;
-    } else if (seeded) {
-      darwinX64Stage2Artifact = `${seedArtifactPrefix}darwin-arm64`;
-      darwinX64Stage2RunId = seedRunId;
-    } else if (reuse.core) {
-      darwinX64Stage2Artifact = 'host-sdk-core-darwin-arm64';
-      darwinX64Stage2RunId = reuse.core;
-    }
-  }
-
-  const coreSeedPlatforms = new Set(coreHosts.map((host) => host.seed_platform));
+  // Compiler SDKs this run takes as input: core seeds, plus the Linux SDK that cross-compiles Darwin.
+  const darwinCoreHosts = [
+    ...coreHosts.filter((host) => isDarwinPlatform(host.platform)),
+    ...(runDarwinX64 ? [DARWIN_X64_CORE_HOST] : []),
+  ];
+  const runDarwinExtras = runExtrasDarwinX64 || extrasHosts.some((host) => isDarwinPlatform(host.platform));
+  const needsLinuxSdk = darwinCoreHosts.length > 0 || runDarwinExtras;
+  const coreSeedPlatforms = new Set([
+    ...coreHosts.map((host) => host.seed_platform),
+    ...(needsLinuxSdk ? [DARWIN_X64_CORE_HOST.seed_platform] : []),
+  ]);
   const incrementalCiSdks = incrementalBootstrap
     ? [...new Set((rawInputs.incrementalCiSdks ?? CI_SDK_PLATFORMS)
       .filter((platform) => CI_SDK_PLATFORMS.includes(platform) && coreSeedPlatforms.has(platform)))].sort()
@@ -174,11 +173,7 @@ export function computeReleasePlan(rawInputs = {}) {
       : [];
   const prepareCiSdkSet = new Set(prepareCiSdks);
 
-  const allCrossHostsInCore =
-    crossBuilds.length > 0 && crossBuilds.every(({ host }) => coreHostNames.has(host));
-  let crossStage2ArtifactPrefix =
-    fast || seeded || incrementalBootstrap || ((prepareHostCores.size > 0 || prepareCiSdkSet.size > 0) && allCrossHostsInCore)
-      ? 'host-sdk-core-' : 'stage2-sdk-';
+  let crossStage2ArtifactPrefix = crossFromCore ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossBuilds.length > 0) {
     if (reuse.stage2) {
@@ -192,10 +187,23 @@ export function computeReleasePlan(rawInputs = {}) {
       crossStage2RunId = reuse.host;
     }
   }
+  // Linux SDK whose cjc cross-compiles Darwin: the final std and stage 3 of both Darwin cores and
+  // both Darwin extras. Same choice as sdk_artifact/sdk_run_id of the core matrices in release.yml.
+  let linuxSdk = ['', ''];
+  if (needsLinuxSdk) {
+    if (fast) linuxSdk = ['host-sdk-linux-x64', seedRunId];
+    else if (incrementalCiSdks.includes('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', incrementalCiRunId];
+    else if (reuse.stage2) linuxSdk = ['stage2-sdk-linux-x64', reuse.stage2];
+    else if (reuse.core) linuxSdk = ['host-sdk-core-linux-x64', reuse.core];
+    else if (seeded) linuxSdk = [`${seedArtifactPrefix}linux-x64`, seedRunId];
+    else if (prepareCiSdkSet.has('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', prepareRunId];
+    else linuxSdk = ['stage2-sdk-linux-x64', ''];
+  }
+  const [linuxSdkArtifact, linuxSdkRunId] = linuxSdk;
   const crossNeedsCore = crossBuilds.length > 0 && !crossStage2RunId && crossStage2ArtifactPrefix === 'host-sdk-core-';
 
   // Determine which native hosts need stage2 (full mode only, when a current-run consumer needs stage2-sdk-*).
-  // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
+  // Windows, Darwin and iOS are cross-compiled from linux-x64 stage2, so stage2 only runs on Linux.
   // Platforms already satisfied by exact-commit Prepare ci-sdk-* artifacts skip redundant stage2.
   const stage2HostNames = new Set();
   if ((bootstrapMode === 'full' || bootstrapMode === 'incremental') && !reuse.stage2) {
@@ -206,13 +214,7 @@ export function computeReleasePlan(rawInputs = {}) {
         } else if (!prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
       }
     }
-    if (
-      runExtrasDarwinX64 &&
-      darwinX64Stage2RunId === '' &&
-      darwinX64Stage2Artifact === 'stage2-sdk-darwin-arm64'
-    ) {
-      stage2HostNames.add('darwin-arm64');
-    }
+    if (linuxSdkArtifact === 'stage2-sdk-linux-x64' && !linuxSdkRunId) stage2HostNames.add('linux-x64');
     if (
       crossBuilds.length > 0 &&
       crossStage2RunId === '' &&
@@ -255,7 +257,7 @@ export function computeReleasePlan(rawInputs = {}) {
     }
     if (ok) {
       for (const [dep, src] of resolved) crossRunIds[dep] = src;
-      packageTargets.push(target);
+      packageTargets.push({ ...target, runner: packageRunner(target) });
     }
   }
 
@@ -278,7 +280,7 @@ export function computeReleasePlan(rawInputs = {}) {
   if (runExtrasDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
   // Release seeds are fetched + checksum-verified by the plan job and re-uploaded in this run.
   const seedReleasePlatforms = releaseSeeded
-    ? [...new Set([...coreHosts.map((host) => host.seed_platform), ...(runExtrasDarwinX64 ? ['darwin-arm64'] : [])])].sort()
+    ? [...coreSeedPlatforms].sort()
     : [];
   for (const platform of seedReleasePlatforms) producedThisRun.add(`${SEED_SDK_ARTIFACT_PREFIX}${platform}`);
   for (const target of crossBuiltSet) producedThisRun.add(`cross-std-${target}`);
@@ -313,7 +315,7 @@ export function computeReleasePlan(rawInputs = {}) {
     ...stage2Hosts.map((host) => host.platform),
     ...coreHosts.map((host) => host.platform),
     // Seed, fast and incremental compilers get this run's native base staged on top.
-    ...(seeded || fast || incrementalBootstrap ? coreHosts.map((host) => host.seed_platform) : []),
+    ...(seeded || fast || incrementalBootstrap ? coreSeedPlatforms : []),
     ...extrasHosts.map((host) => host.platform),
     ...(runExtrasDarwinX64 ? ['darwin-x64'] : []),
   ]);
@@ -345,12 +347,14 @@ export function computeReleasePlan(rawInputs = {}) {
   for (const host of extrasHosts) {
     requireCore(host.platform, `host-sdk-extras(${host.platform})`);
   }
-  if (runDarwinX64) {
-    requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
-  }
-  if (runExtrasDarwinX64) {
+  if (runExtrasDarwinX64)
     requireInput(reuse.core || '', 'host-sdk-core-darwin-x64', 'host-sdk-extras-darwin-x64');
-    requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-extras-darwin-x64');
+  if (needsLinuxSdk) {
+    const consumer = 'darwin cross-build';
+    if (prepareCiSdkSet.has('linux-x64')) {
+      usedPrepareCiSdks.add('linux-x64');
+      requirePrepare(linuxSdkArtifact, consumer);
+    } else requireInput(linuxSdkRunId, linuxSdkArtifact, consumer);
   }
   for (const { host, targets } of crossBuilds) {
     const consumer = `cross-std(${targets.join(', ')})`;
@@ -364,28 +368,15 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const stage2LinuxHosts = stage2Hosts.filter((host) => !isDarwinPlatform(host.platform));
-  const stage2DarwinHosts = stage2Hosts.filter((host) => isDarwinPlatform(host.platform));
   const coreNonDarwinHosts = coreHosts.filter((host) => !isDarwinPlatform(host.platform));
   const coreDarwinHosts = coreHosts.filter((host) => isDarwinPlatform(host.platform));
   const extrasNonDarwinHosts = extrasHosts.filter((host) => !isDarwinPlatform(host.platform));
   const extrasDarwinHosts = extrasHosts.filter((host) => isDarwinPlatform(host.platform));
-  const crossLinuxBuilds = crossBuilds.filter(({ host }) => !isDarwinPlatform(host));
-  const crossDarwinBuilds = crossBuilds.filter(({ host }) => isDarwinPlatform(host));
-  // Two-phase Darwin stage 3 cross-compiles the staticlibs on Linux, so it needs the Linux SDK that
-  // this run builds, or that a core host already consumes (and the plan has therefore verified):
-  // a Prepare or CI ci-sdk, or the seed of seed/fast mode. A subset without one gets '' and keeps
-  // the single-phase Darwin build.
-  const linuxSdkAvailable =
-    coreHosts.some((host) => host.seed_platform === 'linux-x64') ||
-    stage2LinuxHosts.some((host) => host.platform === 'linux-x64');
-  const darwinSplit =
-    linuxSdkAvailable && (coreHosts.some((host) => isDarwinPlatform(host.platform)) || runDarwinX64);
-  // Same choice as the core host inputs above and sdk_artifact/sdk_run_id in release.yml.
-  let linuxSdk = [`${coreInputArtifactPrefix}linux-x64`, coreInputRunId];
-  if (prepareCiSdkSet.has('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', prepareRunId];
-  else if (incrementalBootstrap && !incrementalCiSdks.includes('linux-x64')) linuxSdk = ['stage2-sdk-linux-x64', ''];
-  const [darwinStaticlibsSdkArtifact, darwinStaticlibsSdkRunId] = darwinSplit ? linuxSdk : ['', ''];
+  const crossLinuxBuilds = crossBuilds.filter(({ release_host }) => !isDarwinPlatform(release_host));
+  const crossDarwinBuilds = crossBuilds.filter(({ release_host }) => isDarwinPlatform(release_host));
+  const packageDarwinTargets = packageFamily(packageTargets, 'darwin');
+  const packageDarwinX64Targets = packageFamily(packageTargets, 'darwin_x64');
+  const runPackageDarwin = packageDarwinTargets.length > 0 || packageDarwinX64Targets.length > 0;
 
   return {
     mode,
@@ -411,16 +402,13 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_run_id: reuse.cross || '',
     core_input_artifact_prefix: coreInputArtifactPrefix,
     core_input_run_id: coreInputRunId,
-    darwin_x64_stage2_artifact: darwinX64Stage2Artifact,
-    darwin_x64_stage2_run_id: darwinX64Stage2RunId,
-    darwin_staticlibs_sdk_artifact: darwinStaticlibsSdkArtifact,
-    darwin_staticlibs_sdk_run_id: darwinStaticlibsSdkRunId,
+    linux_sdk_artifact: linuxSdkArtifact,
+    linux_sdk_run_id: linuxSdkRunId,
     cross_stage2_artifact_prefix: crossStage2ArtifactPrefix,
     cross_stage2_run_id: crossStage2RunId,
     cross_needs_core: crossNeedsCore,
     run_stage2: stage2Hosts.length > 0,
-    run_stage2_linux: stage2LinuxHosts.length > 0,
-    run_stage2_darwin: stage2DarwinHosts.length > 0,
+    run_apple_sdks: needsLinuxSdk || crossDarwinBuilds.length > 0 || runPackageDarwin,
     run_core: coreHosts.length > 0,
     run_core_non_darwin: coreNonDarwinHosts.length > 0,
     run_core_darwin: coreDarwinHosts.length > 0,
@@ -434,11 +422,10 @@ export function computeReleasePlan(rawInputs = {}) {
     run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
     run_package_non_darwin: packageFamily(packageTargets, 'non_darwin').length > 0,
-    run_package_darwin: packageFamily(packageTargets, 'darwin').length > 0,
-    run_package_darwin_x64: packageFamily(packageTargets, 'darwin_x64').length > 0,
+    run_package_darwin: packageDarwinTargets.length > 0,
+    run_package_darwin_x64: packageDarwinX64Targets.length > 0,
+    run_smoke_darwin: runPackageDarwin,
     stage2_matrix: { include: stage2Hosts },
-    stage2_linux_matrix: { include: stage2LinuxHosts },
-    stage2_darwin_matrix: { include: stage2DarwinHosts },
     core_matrix: { include: coreHosts },
     core_non_darwin_matrix: { include: coreNonDarwinHosts },
     core_darwin_matrix: { include: coreDarwinHosts },
@@ -450,8 +437,8 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
     package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
-    package_darwin_matrix: { include: packageDarwinLegs(packageFamily(packageTargets, 'darwin')) },
-    package_darwin_x64_matrix: { include: packageFamily(packageTargets, 'darwin_x64') },
+    package_darwin_matrix: { include: packageDarwinLegs(packageDarwinTargets) },
+    package_darwin_x64_matrix: { include: packageDarwinX64Targets },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
       [...requiredArtifacts.entries()].map(([id, set]) => [id, [...set].sort()]),
@@ -679,10 +666,8 @@ function packageFamily(targets, family) {
 
 /**
  * Batches lightweight darwin-arm64 cross-target packaging (android, ohos, ios, wasm:
- * ~1m work each) into one macos-15 runner while keeping the native darwin-arm64
- * package + stdx zip + self-compile check on its own leg. Cuts package-darwin from
- * 5 competing macos-15 jobs (2 waves + frequent allocation timeouts) to at most 2
- * legs (1 wave) while producing the exact same Release archives.
+ * ~1m work each) into one runner while keeping the native darwin-arm64 package + stdx
+ * zip, which smoke-darwin consumes, on its own leg.
  */
 export function packageDarwinLegs(targets) {
   const native = targets.filter((target) => target.cross.length === 0);
@@ -725,16 +710,13 @@ export const OUTPUT_KEYS = Object.freeze([
   'cross_run_id',
   'core_input_artifact_prefix',
   'core_input_run_id',
-  'darwin_x64_stage2_artifact',
-  'darwin_x64_stage2_run_id',
-  'darwin_staticlibs_sdk_artifact',
-  'darwin_staticlibs_sdk_run_id',
+  'linux_sdk_artifact',
+  'linux_sdk_run_id',
   'cross_stage2_artifact_prefix',
   'cross_stage2_run_id',
   'cross_needs_core',
   'run_stage2',
-  'run_stage2_linux',
-  'run_stage2_darwin',
+  'run_apple_sdks',
   'run_core',
   'run_core_non_darwin',
   'run_core_darwin',
@@ -750,9 +732,8 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_package_non_darwin',
   'run_package_darwin',
   'run_package_darwin_x64',
+  'run_smoke_darwin',
   'stage2_matrix',
-  'stage2_linux_matrix',
-  'stage2_darwin_matrix',
   'core_matrix',
   'core_non_darwin_matrix',
   'core_darwin_matrix',

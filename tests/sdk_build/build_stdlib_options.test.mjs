@@ -339,7 +339,7 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
   const commands = ['Build final std', 'Stage final std for caching', 'Build stage 3'].map(name => {
     const step = steps.find(s => s.name === name);
     assert.ok(!step['continue-on-error']);
-    assert.doesNotMatch(step.if, /always\(|failure\(|cancelled\(/);
+    assert.doesNotMatch(step.if ?? '', /always\(|failure\(|cancelled\(/);
     return step.run;
   });
   // Stand in for actions/cache/save, then run the workflow cleanup before stage 3.
@@ -386,68 +386,8 @@ process.exit(child.status ?? 1);`);
     });
   }
 
-  // darwin-x64 has one shard. Its job finishes the std, exports the packages and only then saves
-  // the cache that lets host-sdk-core skip the sources and the final build.
-  const single = run('/usr/bin/python3', ['-c',
-    'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["stdlib-shard"]["steps"]))',
-    path.join(repo, '.github/workflows/release-host-sdk.yml')]);
-  ok(single);
-  const shardSteps = JSON.parse(single.stdout);
-  const at = (match) => {
-    const found = shardSteps.filter(match);
-    assert.equal(found.length, 1);
-    return shardSteps.indexOf(found[0]);
-  };
-  const buildAt = at(s => s.name === 'Build final stdlib shard');
-  const uploadAt = at(s => s.uses?.startsWith('actions/upload-artifact@'));
-  const stageAt = at(s => s.name === 'Stage the complete final std for caching');
-  const saveAt = at(s => s.uses?.startsWith('actions/cache/save@'));
-  assert.ok(buildAt < uploadAt && uploadAt < stageAt && stageAt < saveAt);
-  for (const i of [buildAt, uploadAt, stageAt, saveAt]) {
-    // No status function and no continue-on-error: a failed step stops everything after it.
-    assert.equal(shardSteps[i]['continue-on-error'], undefined);
-    assert.doesNotMatch(String(shardSteps[i].if ?? ''), /always\(|failure\(|cancelled\(/);
-  }
-  for (const i of [stageAt, saveAt])
-    assert.equal(shardSteps[i].if, "strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''");
-  assert.deepEqual(shardSteps[saveAt + 1], cleanup);
-  assert.equal(shardSteps[saveAt].with.path, restore.with.path);
-  assert.equal(shardSteps[saveAt].with.key, restore.with.key);
   for (const name of ['Fetch stdlib sources', 'Build final std'])
     assert.equal(steps.find(s => s.name === name).if, "steps.std_cache.outputs.cache-hit != 'true'");
-  for (const mode of ['complete', 'build', 'install', 'check']) {
-    await t.test('Release single stdlib shard: ' + mode, () => {
-      for (const file of ['stage2', 'final-std', 'final-std.work', cacheDir, 'stdlib-shard'])
-        fs.rmSync(path.join(dir, file), { recursive: true, force: true });
-      fs.symlinkSync('sdk', path.join(dir, 'stage2'));
-      const failure = mode !== 'complete';
-      put('sources/runtime/stdlib/fault', failure ? mode : '');
-      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', [buildAt, stageAt].map(i => shardSteps[i].run).join('\n')], {
-        cwd: path.join(dir, 'checkout'), encoding: 'utf8',
-        env: { ...process.env, RUNNER_TEMP: dir, PLATFORM: 'linux-x64', SHARD: '1/1' },
-      });
-      assert.equal(result.status, failure ? 1 : 0, result.stderr);
-      assert.deepEqual(result.stderr.match(/stdlib rc=\d+/g), ['stdlib rc=' + result.status]);
-      // Nothing to upload and nothing to cache unless the whole std was verified.
-      for (const file of ['stdlib-shard', cacheDir])
-        assert.equal(fs.existsSync(path.join(dir, file)), !failure, file);
-      if (failure) return;
-      assert.deepEqual(files(cacheDir), files('serial'));
-      assert.deepEqual(files('stdlib-shard'), files('packages'), 'same artifact as the sharded build');
-    });
-  }
-  const both = build('--out', 'both', '--package-shard', '1/3', '--package-shard-out', 'exported');
-  assert.notEqual(both.status, 0);
-  assert.match(both.stderr, /choose one stdlib shard option/);
-
-  fs.unlinkSync(path.join(dir, 'sources'));
-  fs.renameSync(path.join(dir, 'src'), path.join(dir, 'sources'));
-  fs.writeFileSync(invocations, '');
-  // A partial native package must fall back as a unit. The dependent bitcode can still be reused.
-  fs.rmSync(path.join(dir, 'packages', modules, 'std.core.cjo'));
-  ok(build('--out', 'partial', '--package-shards', 'packages'));
-  assert.equal(fs.readFileSync(invocations, 'utf8'), 'std.core.a\n');
-  assert.deepEqual(files('partial'), files('serial'));
 });
 
 test('partitionStdlibTargets keeps real CMake .a/.bc pairs together and spreads the non-core heavyweights', async () => {

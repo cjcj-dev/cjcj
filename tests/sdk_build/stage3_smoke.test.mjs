@@ -254,7 +254,8 @@ const CORE_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "
 const PREPARE_GATE = CORE_GATE + ' --require-run';
 const WINDOWS_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform windows-x64 --require-run';
 const DARWIN_ROSETTA = 'node build/setup.mjs rosetta --platform darwin-x64';
-const DARWIN_X64_GATE = '"$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run';
+const DARWIN_ARM64_GATE = 'node build/ci.mjs stage3-smoke --sdk "$RUNNER_TEMP/smoke/darwin-arm64/cangjie" --platform darwin-arm64 --require-run';
+const DARWIN_X64_GATE = '"$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk "$RUNNER_TEMP/smoke/darwin-x64/cangjie" --platform darwin-x64 --require-run';
 const NATIVE_WINDOWS_SMOKE = 'node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64';
 
 /** Validate every stage3 self-check gate of one workflow; returns the sorted `job:kind` list. */
@@ -267,29 +268,27 @@ function stage3Gates(file, text) {
     const runs = (s) => String(s.run ?? '');
     for (const [index, step] of steps.entries()) {
       if (!STAGE3_BUILD.test(runs(step))) continue;
-      // Phase staticlibs only packs Mach-O archives; host-sdk-core links and self-checks cjc.
-      if (/--phase staticlibs\b/.test(runs(step))) continue;
       assert.match(runs(step), /--out \.\.\/host-sdk\b/, where);
-      if (/--stage stage3 --platform darwin-x64\b/.test(runs(step))) {
-        const gate = find((s) => runs(s).split('\n').includes(DARWIN_X64_GATE), index + 1);
-        assert.ok(gate > index, `${where}: missing darwin-x64 stage3 gate`);
-        const gateCommands = runs(steps[gate]).split('\n');
-        const rosetta = gateCommands.indexOf(DARWIN_ROSETTA);
-        assert.ok(rosetta >= 0 && rosetta < gateCommands.indexOf(DARWIN_X64_GATE),
-          `${where}: darwin-x64 stage3 gate must run after the Rosetta probe`);
-        assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever Intel stage3 is built`);
-        const pack = find((s) => /setup\.mjs pack --archive host-sdk-core\.tar\b/.test(runs(s)));
-        assert.ok(pack > gate, `${where}: darwin-x64 gate must precede archiving the host SDK core`);
-        assert.equal(find((s) => /build-extras\.mjs\b/.test(runs(s))), -1, `${where}: darwin-x64 stdx/tools belong to host-sdk-extras-darwin-x64`);
-        gates.push(`${job}:darwin-x64`);
-        continue;
-      }
       const gate = find((s) => s.name === 'Self-check the stage 3 compiler', index + 1);
       assert.ok(gate > index, `${where}: missing Self-check the stage 3 compiler step`);
       assert.equal(steps[gate].run, file.endsWith('prepare.yml') ? PREPARE_GATE : CORE_GATE, where);
       assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever stage3 is built`);
       assert.ok(gate < find((s) => /setup\.mjs pack --archive host-sdk-core\.tar\b/.test(runs(s)), index + 1), where);
       gates.push(`${job}:core`);
+    }
+    // Darwin is cross-built on Linux: each packaged SDK is probed on macOS before its full test.
+    for (const [platform, command] of [['darwin-arm64', DARWIN_ARM64_GATE], ['darwin-x64', DARWIN_X64_GATE]]) {
+      const test = find((s) => runs(s).includes(`test-sdk.mjs --mode installed --platform ${platform} `));
+      if (test < 0) continue;
+      const lines = runs(steps[test]).split('\n');
+      const gate = lines.findIndex((line) => line.trim() === command);
+      assert.ok(gate >= 0, `${where}: missing ${platform} stage3 gate`);
+      assert.ok(gate < lines.findIndex((line) => line.includes('test-sdk.mjs')), `${where}: probe ${platform} before its full test`);
+      if (platform === 'darwin-x64') {
+        const rosetta = lines.findIndex((line) => line.trim() === DARWIN_ROSETTA);
+        assert.ok(rosetta >= 0 && rosetta < gate, `${where}: darwin-x64 stage3 gate must run after the Rosetta probe`);
+      }
+      gates.push(`${job}:${platform}`);
     }
     const smoke = find((s) => runs(s).startsWith(NATIVE_WINDOWS_SMOKE));
     if (smoke >= 0) {
@@ -327,21 +326,24 @@ test('Prepare and Release gate all five host platforms on the stage3 bootstrap s
   const releaseGates = stage3Gates(WORKFLOWS[1].file, text('release'));
   assert.deepEqual(releaseGates, [
     'host-sdk-extras-tools-non-darwin:windows-x64',
+    'smoke-darwin:darwin-arm64',
+    'smoke-darwin:darwin-x64',
   ]);
   const coreGates = stage3Gates(WORKFLOWS[2].file, text('release-host-sdk'));
-  assert.deepEqual(coreGates, ['host-sdk-core:core', 'host-sdk-core:darwin-x64']);
+  assert.deepEqual(coreGates, ['host-sdk-core:core']);
   // Which platform each gate actually executes on (the core gate SKIPs where the runner cannot run
-  // the target compiler, so windows-x64 core on Linux needs the native Windows extras gate).
+  // the target compiler, so cores cross-built on Linux need the native Windows extras gate or smoke-darwin).
   const covered = new Set();
   for (const { platform, runner } of CORE_HOSTS) {
     const native = runner === PLATFORMS[platform].runner;
     if (native) covered.add(platform);
-    else assert.equal(platform, 'windows-x64', `${platform} core is cross-built on ${runner}`);
+    else assert.ok(['windows-x64', 'darwin-arm64'].includes(platform), `${platform} core is cross-built on ${runner}`);
   }
   // host-sdk-extras-tools-non-darwin: native Windows runner, --require-run.
   if (releaseGates.includes('host-sdk-extras-tools-non-darwin:windows-x64')) covered.add('windows-x64');
-  // host-sdk-darwin-x64: --require-run in the Intel smoke test process.
-  if (coreGates.includes('host-sdk-core:darwin-x64')) covered.add('darwin-x64');
+  // smoke-darwin: both packaged SDKs on Apple Silicon, --require-run (the Intel one under Rosetta).
+  for (const platform of ['darwin-arm64', 'darwin-x64'])
+    if (releaseGates.includes(`smoke-darwin:${platform}`)) covered.add(platform);
   assert.deepEqual([...covered].sort(), ['darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64']);
   assert.ok(/^windows/.test(PLATFORMS['windows-x64'].runner), 'extras windows-x64 runs on a native Windows runner');
 });
@@ -359,11 +361,12 @@ test('stage3 gate checker rejects missing, conditional and misplaced gates', () 
   const coreGate = `    - name: Self-check the stage 3 compiler\n      run: ${CORE_GATE}\n`;
   const toolsAnchor = '    - name: Compute host tools cache key\n';
   const cases = [
-    ['release without the darwin-x64 gate', 'release-host-sdk', mutate(host, darwinCommands, ''), /missing darwin-x64 stage3 gate/],
-    ['darwin-x64 gate before Rosetta', 'release-host-sdk', mutate(host, darwinCommands, `        ${DARWIN_X64_GATE}\n        ${DARWIN_ROSETTA}\n`), /must run after the Rosetta probe/],
+    ['release without the darwin-arm64 gate', 'release', mutate(release, `        ${DARWIN_ARM64_GATE}\n`, ''), /missing darwin-arm64 stage3 gate/],
+    ['release without the darwin-x64 gate', 'release', mutate(release, darwinCommands, ''), /missing darwin-x64 stage3 gate/],
+    ['darwin-x64 gate before Rosetta', 'release', mutate(release, darwinCommands, `        ${DARWIN_X64_GATE}\n        ${DARWIN_ROSETTA}\n`), /must run after the Rosetta probe/],
     ['release without the Windows gate', 'release', mutate(release, windowsGate, ''), /native Windows stage3 gate is missing/],
     ['Windows gate after the macro smoke', 'release', mutate(mutate(release, windowsGate, ''), toolsAnchor, windowsGate + toolsAnchor), /before the macro smoke/],
-    ['conditional core gate', 'release-host-sdk', mutate(host, coreGate.replace('\n      run:', "\n      if: inputs.platform != 'darwin-x64'\n      run:"), coreGate.replace('\n      run:', "\n      if: inputs.skip_gate != true\n      run:")), /run the gate whenever stage3 is built/],
+    ['conditional core gate', 'release-host-sdk', mutate(host, coreGate, coreGate.replace('\n      run:', "\n      if: inputs.skip_gate != true\n      run:")), /run the gate whenever stage3 is built/],
     ['prepare without the core gate', 'prepare', mutate(prepare, coreGate.replace(CORE_GATE, PREPARE_GATE), ''), /Self-check the stage 3 compiler/],
     ['direct smoke.mjs call', 'prepare', mutate(prepare, CORE_GATE, 'node build/ci/smoke.mjs --sdk ../host-sdk --platform "$PLATFORM"'), /through build\/ci\.mjs stage3-smoke/],
   ];

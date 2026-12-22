@@ -29,6 +29,7 @@ import {
   RELEASE_SEEDS,
   RELEASE_MODES,
   RESUME_KEYS,
+  CORE_SEED, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS, RUNNER_OVERRIDES,
 } from '../../build/ci/config.mjs';
 import {
   isPlatformSubset,
@@ -131,11 +132,22 @@ test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(ALL_PLATFORMS, ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']);
   assert.equal(planPrepare({}).linux_runner, 'ubuntu-22.04');
   assert.equal(planPrepare({}).arm64_runner, 'ubuntu-22.04-arm');
-  // darwin-x64 has its own cross-build job; the other four are native hosts.
+  // darwin-x64 has its own jobs; the other four share the matrices.
   assert.deepEqual(NATIVE_HOSTS.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64']);
   assert.deepEqual(CORE_HOSTS.find((h) => h.platform === 'windows-x64'), { platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64' });
   assert.equal(NATIVE_HOSTS.find((h) => h.platform === 'windows-x64').runner, 'windows-2025');
+  // Every Darwin and iOS job builds on Linux from the linux-x64 SDK, like windows-x64 core.
+  const linux = 'ubuntu-24.04';
+  for (const platform of ['darwin-arm64', 'darwin-x64']) {
+    for (const stage of ['prepare', 'core', 'extras', 'cross', 'package']) assert.equal(RUNNER_OVERRIDES[stage][platform], linux, `${stage} ${platform}`);
+    assert.equal(CORE_SEED[platform], 'linux-x64');
+  }
+  assert.deepEqual(CORE_HOSTS.find((h) => h.platform === 'darwin-arm64'), { platform: 'darwin-arm64', runner: linux, seed_platform: 'linux-x64' });
+  assert.deepEqual(DARWIN_X64_CORE_HOST, { platform: 'darwin-x64', runner: linux, seed_platform: 'linux-x64' });
+  assert.equal(EXTRAS_HOSTS.find((h) => h.platform === 'darwin-arm64').runner, linux);
+  assert.deepEqual(RELEASE_SEEDS, ['host-sdk-linux-x64', 'host-sdk-linux-aarch64']);
   assert.equal(CROSS_STD_BUILDS.length, 5);
+  for (const target of CROSS_STD_BUILDS.at(-1).targets) assert.equal(RUNNER_OVERRIDES.cross[target], linux, target);
   assert.deepEqual(
     CROSS_STD_BUILDS.filter(({ host }) => host === 'linux-x64')
       .map(({ targets, runner }) => [targets, runner]),
@@ -144,6 +156,7 @@ test('config owns the runner topology the workflows consume', () => {
       [['ohos-aarch64'], 'ubuntu-24.04'],
       [['ohos-x86_64'], 'ubuntu-24.04'],
       [['wasm32-wasi'], 'ubuntu-24.04'],
+      [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'], 'ubuntu-24.04'],
     ],
   );
   assert.deepEqual(planCi().build_matrix.include, CI_HOSTS.map((h) => ({ ...h })));
@@ -535,7 +548,7 @@ test('incremental Release reuses push CI SDKs on both Linux lanes and fails clos
   assert.equal(plan.incremental_ci_run_id, '42');
   assert.deepEqual(plan.incremental_ci_sdks, ['linux-aarch64', 'linux-x64']);
   assert.deepEqual(plan.required_artifacts['42'], [...ciArtifacts].sort());
-  assert.deepEqual(plan.stage2_matrix.include.map(({ platform }) => platform), ['darwin-arm64']);
+  assert.deepEqual(plan.stage2_matrix.include, []);
   assert.deepEqual(plan.core_input_artifact_prefix, 'ci-sdk-');
   assert.equal(plan.core_input_run_id, '42');
 
@@ -1461,9 +1474,8 @@ test('seed downloads use the selected run and the repository token', () => {
     assert.match(job.with.sdk_artifact, /format\('\{0\}\{1\}', needs\.plan\.outputs\.core_input_artifact_prefix, matrix\.seed_platform\)/);
     assert.match(job.with.sdk_run_id, /needs\.plan\.outputs\.core_input_run_id \|\| github\.run_id/);
   }
-  // darwin-staticlibs fetches the Linux SDK (inputs.linux_sdk_artifact) instead.
   for (const job of Object.entries(workflow('release-host-sdk').jobs)
-    .filter(([name, job]) => job.needs && name !== 'darwin-staticlibs').map(([, job]) => job)) {
+    .filter(([, job]) => job.needs).map(([, job]) => job)) {
     const sdk = job.steps.find(s => s.with?.name === '${{ inputs.sdk_artifact }}');
     assert.equal(sdk.uses, 'actions/download-artifact@v8.0.2');
     assert.equal(sdk.with['github-token'], '${{ github.token }}');
@@ -1471,7 +1483,7 @@ test('seed downloads use the selected run and the repository token', () => {
   }
 });
 
-test('all seed publish modes consume only three old compilers and rebuild every target', () => {
+test('all seed publish modes consume only the two old Linux compilers and rebuild every target', () => {
   const gh = seedFixture('release', RELEASE_SEEDS);
   for (const mode of Object.keys(RELEASE_MODES).filter(mode => mode.startsWith('publish-'))) {
     for (const seedRunId of ['', '90']) {
@@ -1482,10 +1494,9 @@ test('all seed publish modes consume only three old compilers and rebuild every 
       assert.equal(plan.incremental, false);
       assert.equal(plan.run_stage2, false);
       assert.equal(plan.core_input_run_id, '90');
-      assert.equal(plan.darwin_x64_stage2_run_id, '90');
-      assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-darwin-arm64');
+      assert.deepEqual([plan.linux_sdk_artifact, plan.linux_sdk_run_id], ['host-sdk-linux-x64', '90']);
       assert.deepEqual(plan.core_matrix.include, CORE_HOSTS);
-      assert.deepEqual(plan.extras_matrix.include, NATIVE_HOSTS);
+      assert.deepEqual(plan.extras_matrix.include, EXTRAS_HOSTS);
       assert.deepEqual(
         plan.cross_matrix.include,
         CROSS_STD_BUILDS.flatMap((build) => build.targets.map((target) => ({ ...build, targets: [target] }))),
@@ -1501,13 +1512,15 @@ test('all seed publish modes consume only three old compilers and rebuild every 
   }
   const release = workflow('release').jobs;
   assert.match(release['package-non-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
-  for (const job of ['package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
+  // Linux cannot run the relocated Darwin SDKs: smoke-darwin does, and publishing requires it.
+  assert.doesNotMatch(release['package-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
+  for (const job of ['package-non-darwin', 'package-darwin', 'package-darwin-x64', 'smoke-darwin']) {
     assert.ok(release.publish.needs.includes(job), job);
     assert.match(release.publish.if, new RegExp(`needs\\.${job}\\.result == 'success'`), job);
   }
 });
 
-test('Windows-only seed builds stage verified Linux tools before final std and stage 3', () => {
+test('Cross-built hosts stage verified Linux tools before final std and stage 3', () => {
   const inputs = { platforms: 'windows-x64', seedRunId: '90' };
   const plan = computeReleasePlan({ ...inputs, prepareRunId: '100' });
   assert.deepEqual(plan.required_artifacts['100'], ['native-base-linux-x64', 'native-base-windows-x64']);
@@ -1518,7 +1531,7 @@ test('Windows-only seed builds stage verified Linux tools before final std and s
   for (const [job, builds] of [['stdlib-shard', ['Build final stdlib shard']], ['host-sdk-core', ['Build final std', 'Build stage 3']]]) {
     const { steps } = jobs[job];
     const download = steps.find(step => step.with?.name === 'native-base-linux-x64');
-    assert.equal(download.if, "inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'");
+    assert.equal(download.if, "inputs.bootstrap_mode == 'seed' && inputs.platform != inputs.seed_platform");
     assert.equal(download.with['run-id'], '${{ inputs.prepare_run_id }}');
     assert.equal(download.with.path, '${{ runner.temp }}/linux-base');
     const stage = steps.find(step => step.run?.includes('--native "$RUNNER_TEMP/linux-base/native"'));
@@ -1533,37 +1546,31 @@ test('Windows-only seed builds stage verified Linux tools before final std and s
   }
 });
 
-test('Intel-only seed builds consume the prior ARM64 host SDK without a current core', () => {
+test('Intel-only builds consume a Linux SDK without a current core', () => {
   const inputs = { platforms: 'darwin-x64', prepareRunId: '100' };
   const plan = computeReleasePlan({ ...inputs, seedRunId: '90' });
-  assert.deepEqual(plan.required_artifacts['100'], ['native-base-darwin-x64']);
+  assert.deepEqual(plan.required_artifacts['100'], ['native-base-darwin-x64', 'native-base-linux-x64']);
+  assert.deepEqual(plan.required_artifacts['90'], ['host-sdk-linux-x64']);
   assert.deepEqual(plan.core_matrix.include, []);
   assert.equal(plan.run_extras, false);
   assert.equal(plan.run_stage2, false);
-  assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-darwin-arm64');
-  assert.equal(plan.darwin_x64_stage2_run_id, '90');
-  for (const [resume, artifact] of [['stage2=22', 'stage2-sdk-darwin-arm64'], ['core=22', 'host-sdk-core-darwin-arm64']]) {
+  for (const [resume, artifact] of [['stage2=22', 'stage2-sdk-linux-x64'], ['core=22', 'host-sdk-core-linux-x64']]) {
     const resumed = computeReleasePlan({ ...inputs, resume });
     assert.equal(resumed.run_core, false);
-    assert.equal(resumed.darwin_x64_stage2_artifact, artifact);
-    assert.equal(resumed.darwin_x64_stage2_run_id, '22');
+    assert.deepEqual([resumed.linux_sdk_artifact, resumed.linux_sdk_run_id], [artifact, '22']);
+    assert.ok(resumed.required_artifacts['22'].includes(artifact));
     // resume=core reuses the previous Intel core and rebuilds only the Intel extras.
     assert.equal(resumed.run_extras_darwin_x64, true);
     assert.equal(resumed.run_darwin_x64, resume.startsWith('stage2='));
   }
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
-  // stage2-linux only feeds the optional Linux-built Darwin staticlibs (any result is tolerated).
-  assert.deepEqual(intel.needs, ['plan', 'stage2-darwin', 'stage2-linux']);
+  assert.deepEqual(intel.needs, ['plan', 'stage2-linux', 'apple-sdks-probe', 'apple-sdks-pack']);
   const core = workflow('release-host-sdk').jobs['host-sdk-core'];
-  const unpack = core.steps.find(step => step.run?.includes('unpack-sdk'));
-  assert.equal(unpack.if, undefined);
-  assert.ok(unpack.run.includes('metadata=(--match-base ../base)'));
+  assert.equal(core.steps.find(step => step.run?.includes('unpack-sdk')).if, undefined);
   assert.equal(core.steps.find(step => step.run?.includes('build-extras.mjs')), undefined);
-  const extras = jobs['host-sdk-extras-darwin-x64'];
-  assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64']);
-  const build = extras.steps.find(step => step.run?.includes('build-extras.mjs --only stdx'));
-  assert.match(build.run, /--only stdx,tools .*--host-sdk \.\.\/stage2/);
+  const build = jobs['host-sdk-extras-darwin-x64'].steps.find(step => step.run?.includes('build-extras.mjs --only stdx'));
+  assert.match(build.run, /--only stdx,tools --platform "\$PLATFORM" .*--host-sdk \.\.\/linux-sdk/);
 });
 
 test('Release validates seed selectors and refuses to emit unresolved seed plans', () => {
@@ -1647,12 +1654,11 @@ test('Release guards every native base and SDK handoff', () => {
   const verifiedBase = /node build\/ci\.mjs unpack-base --dir \.\.\/base --verify --github-output "\$GITHUB_OUTPUT"/;
   const expectations = {
     'stage2-linux': [verifiedBase],
-    'stage2-darwin': [verifiedBase],
     'host-sdk-extras-stdx-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-tools-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
-    'host-sdk-extras-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
-    'host-sdk-extras-darwin-x64': [verifiedBase, /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
-      /unpack-sdk --archives "\$archives" --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL" --match-base \.\.\/base/],
+    ...Object.fromEntries(['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].map(name => [name, [verifiedBase,
+      /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
+      /unpack-sdk --archives "\$archives" --dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/]])),
     'cross-std-linux': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
     'cross-std-darwin': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
   };
@@ -1669,9 +1675,7 @@ test('Release guards every native base and SDK handoff', () => {
   for (const name of ['stdlib-shard', 'host-sdk-core']) {
     const commands = host.jobs[name].steps.map(step => step.run).join('\n');
     assert.match(commands, /unpack-base --dir \.\.\/base --verify\b/);
-    assert.match(commands, /archives=stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz/);
-    assert.match(commands, /archives=stage2\.tar,host-sdk-core\.tar,host-sdk\.tar/);
-    assert.match(commands, /unpack-sdk --archives "\$archives" --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL" "\$\{metadata\[@\]\}"/);
+    assert.match(commands, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz,release-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"/);
   }
   // No Release job may unpack a native base without verification or opt out of SDK verification.
   for (const [jobName, job] of Object.entries({ ...release.jobs, ...host.jobs })) {
@@ -1681,23 +1685,20 @@ test('Release guards every native base and SDK handoff', () => {
       assert.doesNotMatch(run, /setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)(?:\.tar|\s|$)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['stdlib-shard', 'darwin-staticlibs', 'host-sdk-core', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['stdlib-shard', 'host-sdk-core', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
       }
     }
   }
-  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
+  for (const jobName of ['host-sdk-extras-non-darwin', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
-  // darwin-x64 ships its native-base refs in .host like host-sdk-core.
-  const darwin = host.jobs['host-sdk-core'];
-  const [setup] = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner');
-  assert.equal(setup.with.architecture, "${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
-  const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk-core\.tar/.test(s.run ?? ''));
-  assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\nif \[\[ "\$PLATFORM" == darwin-x64 \]\]; then\n  cp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nelse\n  cp \.\.\/base\/\*\.ref \.\.\/host-sdk\/\.host\/\nfi\nnode build\/setup\.mjs pack --archive host-sdk-core\.tar/);
+  // Every host ships its native-base refs in .host, and no job may force another Node architecture.
+  const pack = host.jobs['host-sdk-core'].steps.find(s => /setup\.mjs pack --archive host-sdk-core\.tar/.test(s.run ?? ''));
+  assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/\*\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack/);
   assert.equal(pack.if, undefined);
-  const intelPack = release.jobs['host-sdk-extras-darwin-x64'].steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
-  assert.match(intelPack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
+  for (const [name, job] of Object.entries({ ...release.jobs, ...host.jobs }))
+    for (const step of job.steps ?? []) assert.equal(step.with?.architecture, undefined, name);
 });
 
 test('verifyNativeBaseRefs accepts matching refs and rejects either stale pin', t => {
@@ -1964,17 +1965,17 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
   const fullPlan = computeReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100', prepareCiSdks: ['linux-x64', 'linux-aarch64'] });
   assert.deepEqual(fullPlan.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
-  assert.deepEqual(fullPlan.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64'], 'only darwin-arm64 still needs stage2');
+  assert.deepEqual(fullPlan.stage2_matrix.include, [], 'the reused Linux SDKs also cross-build Darwin');
   assert.ok(fullPlan.prepare_artifacts.includes('ci-sdk-linux-x64'));
   assert.ok(fullPlan.prepare_artifacts.includes('ci-sdk-linux-aarch64'));
   assert.equal(fullPlan.cross_stage2_artifact_prefix, 'host-sdk-core-');
 
-  // Platform subset without Linux core hosts must filter out unrelated prepareCiSdks without breaking invariants.
+  // A Darwin-only subset is cross-built by the reused linux-x64 SDK; unrelated ones are filtered out.
   const darwinOnly = computeReleasePlan({
-    mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64', prepareCiSdks: ['linux-x64'],
+    mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64', prepareCiSdks: ['linux-x64', 'linux-aarch64'],
   });
-  assert.deepEqual(darwinOnly.prepare_ci_sdks, []);
-  assert.deepEqual(darwinOnly.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+  assert.deepEqual(darwinOnly.prepare_ci_sdks, ['linux-x64']);
+  assert.deepEqual(darwinOnly.stage2_matrix.include, []);
 
   const allArtifacts = [
     ...computeReleasePlan({ bootstrap: 'full', prepareRunId: '100' }).prepare_artifacts,
@@ -1999,7 +2000,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   // Exact commit match + clean master + full stage2 step succeeded -> skips Linux x64 and arm64 stage2!
   const matched = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh: ghFull });
   assert.deepEqual(matched.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
-  assert.deepEqual(matched.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+  assert.deepEqual(matched.stage2_matrix.include, []);
 
   // Seeded Prepare (Build stage 2 skipped) -> fail closed, keep full stage2!
   const ghSeeded = fakeGh({
@@ -2011,7 +2012,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   });
   const seededRejected = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh: ghSeeded });
   assert.deepEqual(seededRejected.prepare_ci_sdks, []);
-  assert.deepEqual(seededRejected.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+  assert.deepEqual(seededRejected.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
 
   // source_refs override Prepare -> fail closed, keep full stage2!
   const ghOverride = fakeGh({
@@ -2023,12 +2024,12 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   });
   const overrideRejected = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh: ghOverride });
   assert.deepEqual(overrideRejected.prepare_ci_sdks, []);
-  assert.deepEqual(overrideRejected.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+  assert.deepEqual(overrideRejected.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
 
   // Commit differs with no compare entry (API 404) -> fail closed, keep full stage2 for all 3 native hosts!
   const mismatched = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghFull });
   assert.deepEqual(mismatched.prepare_ci_sdks, []);
-  assert.deepEqual(mismatched.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+  assert.deepEqual(mismatched.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
 
   const readme = { filename: 'README.md', status: 'modified' };
   const ahead = { status: 'ahead', ahead_by: 1, behind_by: 0, files: [readme] };
@@ -2045,7 +2046,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   };
   const docs = comparePlan(ahead);
   assert.deepEqual(docs.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
-  assert.deepEqual(docs.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+  assert.deepEqual(docs.stage2_matrix.include, []);
 
   // git diff --name-status 63133fd873 44add09ba0 (all modified).
   const recipe = [
@@ -2056,7 +2057,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   ].map((filename) => ({ filename, status: 'modified' }));
   const changed = comparePlan({ ...ahead, files: recipe });
   assert.deepEqual(changed.prepare_ci_sdks, [], '63133fd873..44add09ba0 changed bootstrap recipes');
-  assert.deepEqual(changed.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+  assert.deepEqual(changed.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
 
   // Docs/tests-only commits after a green Prepare: only paths no build reads (allowlist).
   const inert = [
@@ -2068,7 +2069,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   ];
   const inertPlan = comparePlan({ ...ahead, ahead_by: 3, files: inert });
   assert.deepEqual(inertPlan.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
-  assert.deepEqual(inertPlan.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+  assert.deepEqual(inertPlan.stage2_matrix.include, []);
 
   // git diff --name-status 27e0de2df9 7e54db31c2: a compiler source edit rides along with
   // test and workflow edits, so Release #50053229825 correctly rebuilt stage 2.
@@ -2105,7 +2106,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   ]) {
     const blocked = comparePlan({ ...ahead, files: [{ status: 'modified', ...sensitive }] });
     assert.deepEqual(blocked.prepare_ci_sdks, [], `must fail closed on ${JSON.stringify(sensitive)}`);
-    assert.deepEqual(blocked.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+    assert.deepEqual(blocked.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
   }
 
   // Diverged, behind, truncated (>=300 files), or invalid SHA -> sameCompilerTree fails closed.
@@ -2200,7 +2201,7 @@ test('Release host extras restores an exact SDK cache and skips duplicate stdx/t
     const restore = steps.find((step) => step.id === 'extras_cache');
     const build = steps.find((step) => /build-extras\.mjs/.test(step.run ?? ''));
     const pack = steps.find((step) => /setup\.mjs pack --pax --extras-/.test(step.run ?? ''));
-    const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0');
+    const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0' && step.with.path === archive);
     assert.ok(key && restore && build && pack && save, name);
     assert.match(key.run, /git -C \.\.\/src\/stdx rev-parse HEAD/);
     if (name !== 'host-sdk-extras-stdx-non-darwin') {

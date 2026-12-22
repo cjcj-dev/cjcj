@@ -93,8 +93,6 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.deepEqual(order, [...order].sort((a, b) => a - b), `${name}: restore the cache before fetching sources`);
     assert.doesNotMatch(String(key.run) + steps[order[0]].run, /\.\.\/src/, name);
   }
-  assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 3);
-  assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 3);
 });
 
 function tempDir(t, prefix = 'ci-caches-') {
@@ -366,9 +364,8 @@ test('every multi-repo source fetch in ci/prepare/release runs with --parallel',
   assert.ok(fetches.length >= 10, 'expected the workflow source fetches to be found');
   const serial = fetches.filter(({ repos, line }) => (repos.includes(',') || repos === '"$repos"') && !/\s--parallel\b/.test(line));
   assert.deepEqual(serial, []);
-  // The release stage2 anchor is shared with stage2-darwin, so one fetch covers both.
   const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
-  assert.match(release, /steps: &stage2_steps[\s\S]*?sources --out \.\.\/src --repos runtime,bounds,pcre2 [^\n]* --parallel\n/);
+  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos runtime,bounds,pcre2 [^\n]* --parallel\n/);
 });
 
 test('package-tests-build enables the bootstrap swap only on the build-once path', () => {

@@ -89,7 +89,8 @@ test('final-std-v5 RECIPE hashes exactly build-stdlib.mjs and its transitive imp
   assert.ok(recipe, 'final std RECIPE line not found');
   const files = [...recipe[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
   assert.ok(!files.some((f) => f.includes('*')), 'final std RECIPE must not glob');
-  assert.deepEqual(files, [...localImports('build/build-stdlib.mjs')].sort());
+  // darwin-cross.mjs selects the Mach-O toolchain of the Linux-hosted Darwin std.
+  assert.deepEqual(files, [...new Set([...localImports('build/build-stdlib.mjs'), 'build/lib/darwin-cross.mjs'])].sort());
   assert.match(workflow, /key=final-std-v5-\$PLATFORM-/);
   assert.doesNotMatch(workflow, /final-std-v4-/);
 });
@@ -98,8 +99,8 @@ test('stage 3 target cache key drops VERSION and covers native refs and build in
   const workflow = read('.github/workflows/release-host-sdk.yml');
   assert.doesNotMatch(workflow, /cjcj-target-v1-/);
   const keys = [...workflow.matchAll(/cjcj-stage3-v3-[^\n]*/g)].map((m) => m[0]);
-  // host-sdk-core and darwin-staticlibs each restore (key + restore-key) and save.
-  assert.equal(keys.length, 6);
+  // host-sdk-core restores (key + restore-key) and saves.
+  assert.equal(keys.length, 3);
   for (const key of keys) {
     assert.doesNotMatch(key, /inputs\.version|env\.VERSION/);
     assert.match(key, /\$\{\{ steps\.stage3_key\.outputs\.hash \}\}/);
@@ -130,6 +131,6 @@ test('stage3CacheKeyHash changes with native refs and repo inputs only', (t) => 
 
 test('host extras sccache report tolerates a warm extras cache hit', () => {
   const workflow = read('.github/workflows/release.yml');
-  assert.match(workflow, /component: release-host-extras\n\s*platform: \$\{\{ matrix\.platform \}\}\n(?:\s*#[^\n]*\n)?\s*require-requests: \$\{\{ job\.status == 'success' && steps\.extras_cache\.outputs\.cache-hit != 'true' \}\}/);
+  assert.match(workflow, /component: release-host-extras\n\s*platform: \$\{\{ env\.PLATFORM \}\}\n(?:\s*#[^\n]*\n)?\s*require-requests: \$\{\{ job\.status == 'success' && steps\.extras_cache\.outputs\.cache-hit != 'true' \}\}/);
   assert.match(workflow, /id: extras_cache\n/);
 });

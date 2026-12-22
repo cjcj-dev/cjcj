@@ -49,12 +49,10 @@ const workflowJobs = {
   release: {
     'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
-    'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
-      "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
     'host-sdk-extras-stdx-non-darwin': ['release-host-extras-stdx', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
     'host-sdk-extras-tools-non-darwin': ['release-host-extras-tools', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
-    'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
-    'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-darwin': ['release-host-extras', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-darwin-x64': ['release-host-extras', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
     'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
     'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
@@ -90,8 +88,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
     { skip: process.platform !== 'linux' }, () => {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
-      // darwin-staticlibs (phase staticlibs) skips runtime_shim and compiles no C/C++ sources.
-      assert.deepEqual(Object.keys(jobs).filter(job => job !== 'darwin-staticlibs' &&
+      assert.deepEqual(Object.keys(jobs).filter(job =>
         jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');

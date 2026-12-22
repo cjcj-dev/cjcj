@@ -158,38 +158,21 @@ test('assemble passes the stage 3 phase through the darwin-x64-on-arm64 cross pa
   for (const args of calls) assert.equal(args, 'options, sdk, pgo, split');
 });
 
-test('macOS and Linux share a workspace-relative final std cache path', () => {
-  const text = fs.readFileSync(path.join(root, '.github/workflows/release-host-sdk.yml'), 'utf8');
-  // actions/cache hashes the literal path, so even equivalent runner.temp paths differ by OS.
-  assert.match(text, /^ +path: &final_std_cache_path \.final-std-cache$/m);
-  const restore = text.slice(text.indexOf('id: darwin_std_cache'), text.indexOf('- name: Stage cached Darwin final std'));
-  assert.match(restore, /^ +path: \*final_std_cache_path$/m);
-});
-
-test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS with a fallback', async () => {
-  const fsMod = await import('node:fs');
-  const text = fsMod.readFileSync(new URL('../../.github/workflows/release-host-sdk.yml', import.meta.url), 'utf8');
-  assert.match(text, /--phase staticlibs --staticlibs-out \.\.\/darwin-staticlibs/);
-  assert.match(text, /host_args\+=\(--platform "\$PLATFORM" --phase link --staticlibs \.\.\/darwin-staticlibs\)/);
-  assert.match(text, /inc\+=\(--phase link --staticlibs \.\.\/darwin-staticlibs\)/);
-  assert.match(text, /DARWIN_STATICLIBS: \$\{\{ needs\.darwin-staticlibs\.outputs\.ready == 'true' \}\}/);
-  assert.match(text, /name: darwin-staticlibs-\$\{\{ inputs\.platform \}\}/);
-  assert.match(text, /cjcj-stage3-v3-\$\{\{ inputs\.platform \}\}-staticlibs-/);
-  assert.match(text, /needs: \[stdlib-cache-probe, stdlib-shard, darwin-staticlibs\]/);
-  // The single-phase build steps (and their self-check gates) stay unconditional fallbacks.
-  assert.match(text, /name: Build stage 3\n\s+if: inputs\.platform != 'darwin-x64'\n/);
-  assert.match(text, /name: Cross-build stage 3 with the ARM64 compiler\n\s+if: inputs\.platform == 'darwin-x64'\n/);
-  assert.match(text, /Self-check the Intel stage 3 compiler under Rosetta/);
-  // Full bootstrap stage2 lacks tools/bin/cjpm; darwin-staticlibs must install linux-host and pass --host-sdk.
-  const staticlibsBlock = text.slice(text.indexOf('\n  darwin-staticlibs:\n'));
-  assert.match(staticlibsBlock, /if: inputs\.bootstrap_mode != 'seed'\n\s+run: node build\/setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/);
-  assert.match(staticlibsBlock, /if \[\[ "\$BOOTSTRAP_MODE" != seed \]\]; then\n\s+host_args=\(--host-sdk \.\.\/linux-host\)/);
-  assert.match(staticlibsBlock, /--sdk \.\.\/stage2 "\$\{host_args\[@\]\}"/);
-  assert.match(staticlibsBlock, /needs\.stdlib-cache-probe\.outputs\.hit == 'true' \|\| needs\.stdlib-shard\.result == 'success'/);
-  assert.match(staticlibsBlock, /name: Restore cached Darwin final std/);
-  // Fast and incremental runs feed an older Linux SDK: accept the fast seed and stage this run's
-  // Linux native inputs, exactly like the Linux and Windows stage 3 builds do.
-  assert.match(staticlibsBlock, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz,release-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"\n/);
-  for (const name of ['Download Linux native base', 'Stage current Linux tools'])
-    assert.match(staticlibsBlock, new RegExp(`name: ${name} for the seed or incremental compiler\\n\\s+if: inputs\\.bootstrap_mode == 'seed' \\|\\| inputs\\.incremental\\n`));
+test('Release builds each Darwin core in one Linux phase, without the staticlibs split', () => {
+  const read = (name) => fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
+  const host = read('release-host-sdk.yml'), release = read('release.yml');
+  for (const text of [host, release]) assert.doesNotMatch(text, /staticlibs|--phase\b|arm-host/i);
+  // Stage 3 has a single build step for every platform; Darwin runs the Linux cjpm and compiler.
+  assert.equal(host.match(/build-compiler\.mjs --stage stage3/g).length, 1);
+  assert.match(host, /name: Build stage 3\n\s+run: \|-\n/);
+  assert.match(host, /\[\[ "\$PLATFORM" != darwin-\* \]\] \|\| host_args=\(--platform "\$PLATFORM" --host-sdk \.\.\/linux-host\)/);
+  assert.match(host, /windows-x64\|darwin-\*\) args\+=\(--platform "\$PLATFORM" --native \.\.\/base\/native\)/);
+  assert.match(host, /if: startsWith\(inputs\.platform, 'darwin-'\)\n\s+run: node build\/setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/);
+  // Darwin asks setup.mjs for its own dependencies (Linux compilers plus the Mach-O tools).
+  assert.equal(host.match(/\[\[ "\$PLATFORM" != darwin-\* \]\] \|\| deps_platform=\$PLATFORM/g).length, 2);
+  // actions/cache hashes the literal path, so equivalent runner.temp paths would not share an entry.
+  assert.match(host, /^ +path: &final_std_cache_path \.final-std-cache$/m);
+  // An older seed or CI compiler gets this run's Linux native inputs, like the Windows build.
+  for (const condition of ["inputs.bootstrap_mode == 'seed'", 'inputs.incremental'])
+    assert.ok(host.includes(`if: ${condition} && inputs.platform != inputs.seed_platform`), condition);
 });
