@@ -479,7 +479,7 @@ class LocalModeAnalysis {
         let enumCtor = decl.map({ fd => fd.TestAttr(Attribute.ENUM_CONSTRUCTOR) }) ?? false
         var createdMode = if (ctor) { decl.map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT } else { ASTMode.NOT }
         if (let Some(postfix) <- call.modal) {
-            if ((!ctor && !enumCtor) || (ctor && createdMode != postfix.local)) {
+            if ((!ctor && !enumCtor) || (ctor && createdMode != postfix.local && !CopyNode(call))) {
                 DiagMismatchedTypesWithFoundTy(diag, call, "a matching constructor receiver", postfix.local.Suffix())
                 return
             }
@@ -507,7 +507,7 @@ class LocalModeAnalysis {
                     ExclaveOwner().isNone() && External(receiver)) {
                     DiagMismatchedTypesWithFoundTy(diag, receiver, "an internal local receiver", "an external local value")
                 }
-            } else if (!scopes.isEmpty() && (let Some(inner) <- scopes[scopes.size - 1].funcDecl) &&
+            } else if (!scopes.isEmpty() && (let Some(_) <- scopes[scopes.size - 1].funcDecl) &&
                 (let Some((owner, captured)) <- EnclosingMethod())) {
                 let actual = GetReceiverMode(owner)
                 if (captured && actual != ASTMode.NOT && !(owner.outerDecl.map({ d => CopyNode(d) }) ?? false)) {

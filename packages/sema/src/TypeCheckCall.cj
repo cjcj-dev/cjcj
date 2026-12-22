@@ -1061,14 +1061,14 @@ private func HasWorseReceiverMode(typeManager: TypeManager, left: FuncDecl, righ
     let a = GetReceiverMode(left)
     let b = GetReceiverMode(right)
     if (a == b || !IsInstanceMember(left) || !IsInstanceMember(right)) { return false }
-    if (left.TestAttr(Attribute.CONSTRUCTOR) && right.TestAttr(Attribute.CONSTRUCTOR)) {
-        // Without a written or expected mode, constructors are equally good.
-        let created = ce.modal.map({ m => m.local }) ?? (ce.expectedLocalMode ?? return false)
-        if (a == created) { return false }
-        if (b == created) { return true }
-    } else if (IsModalCopyType(typeManager, left.outerDecl.flatMap({ d => d.GetTy() })) &&
+    if (IsModalCopyType(typeManager, left.outerDecl.flatMap({ d => d.GetTy() })) &&
         IsModalCopyType(typeManager, right.outerDecl.flatMap({ d => d.GetTy() }))) {
         return false
+    }
+    if (left.TestAttr(Attribute.CONSTRUCTOR) && right.TestAttr(Attribute.CONSTRUCTOR)) {
+        // Only an exact match breaks a tie. For @local?, ordinary and @local! tie.
+        let created = ce.modal.map({ m => m.local }) ?? (ce.expectedLocalMode ?? return false)
+        return b == created
     }
     return !a.IsSubMode(b)
 }
@@ -1077,7 +1077,7 @@ private func CompareFuncCandidates(typeManager: TypeManager, left: FunctionMatch
     ce: CallExpr): Bool {
     if (!SameModalInputs(left.fd, right.fd) &&
         typeManager.IsFuncParameterTypesIdentical(left.tysInArgOrder, right.tysInArgOrder)) {
-        return MoreSpecificModes(left.fd, right.fd, ce)
+        return MoreSpecificModes(typeManager, left.fd, right.fd, ce)
     }
     var hasGeneric = false
     for (ty in right.tysInArgOrder) {
@@ -1455,11 +1455,17 @@ private func PermitsModalCall(typeManager: TypeManager, unit: FunctionMatchingUn
         return false
     }
     if (fd.TestAttr(Attribute.CONSTRUCTOR) && !fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-        if ((let Some(m) <- call.modal) && m.local != GetReceiverMode(fd)) { return false }
-        if (call.modal.isNone() && (let Some(expected) <- call.expectedLocalMode) &&
-            !GetReceiverMode(fd).IsSubMode(expected)) { return false }
-        if ((let Some(r) <- (base as RefExpr)) && (r.isThis || r.isSuper) &&
-            !receiver.IsSubMode(GetReceiverMode(fd))) { return false }
+        let copy = IsModalCopyType(typeManager, fd.outerDecl.flatMap({ d => d.GetTy() }))
+        if (!copy) {
+            let mode = GetReceiverMode(fd)
+            if ((let Some(r) <- (base as RefExpr)) && (r.isThis || r.isSuper)) {
+                if (receiver != mode) { return false }
+            } else if (let Some(m) <- call.modal) {
+                if (m.local != mode) { return false }
+            } else if ((let Some(expected) <- call.expectedLocalMode) && !mode.IsSubMode(expected)) {
+                return false
+            }
+        }
     } else if (IsInstanceMember(fd)) {
         var actual: Option<ASTMode> = Some(receiver)
         var receiverTy = fd.outerDecl.flatMap({ d => d.GetTy() })
@@ -1489,16 +1495,18 @@ private func PermitsModalCall(typeManager: TypeManager, unit: FunctionMatchingUn
     return true
 }
 
-private func MoreSpecificModes(left: FuncDecl, right: FuncDecl, ce: CallExpr): Bool {
+private func MoreSpecificModes(typeManager: TypeManager, left: FuncDecl, right: FuncDecl, ce: CallExpr): Bool {
     let a = GetReceiverMode(left)
     let b = GetReceiverMode(right)
     var better = false
     if (a != b) {
-        if (left.TestAttr(Attribute.CONSTRUCTOR) && ce.modal.isNone() &&
-            (a == (ce.expectedLocalMode ?? ASTMode.NOT) || b == (ce.expectedLocalMode ?? ASTMode.NOT))) {
-            if (b == (ce.expectedLocalMode ?? ASTMode.NOT)) { return false }
-        } else if (!a.IsSubMode(b)) { return false }
-        better = true
+        if (left.TestAttr(Attribute.CONSTRUCTOR) && right.TestAttr(Attribute.CONSTRUCTOR)) {
+            if (HasWorseReceiverMode(typeManager, left, right, ce)) { return false }
+            better = HasWorseReceiverMode(typeManager, right, left, ce)
+        } else {
+            if (!a.IsSubMode(b)) { return false }
+            better = true
+        }
     }
     for (i in 0..ce.args.size) {
         let l = LocalParameterMode(left, ModeArgumentIndex(left, ce, i))

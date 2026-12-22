@@ -88,3 +88,20 @@ public func CreateRuntimePreparedTypePattern(typeManager: TypeManager, pattern: 
     }
     return typePattern
 }
+
+// Both `as` and `??` specialize Some for the operand's payload mode.
+func GetSomeConstructorTy(typeManager: TypeManager, payload: Ty, payloadMode: ASTMode,
+    optionTy: Ty, optionMode: ASTMode): FuncTy {
+    let cfg = FuncTyConfig()
+    cfg.paramModes = [payloadMode]
+    cfg.retMode = optionMode
+    return typeManager.GetFunctionTy([payload], optionTy, cfg: cfg)
+}
+
+func CreateTypeTestCase(pattern: Pattern, result: Expr, mode: ASTMode): MatchCase {
+    result.resolvedMode = mode
+    let matchCase = CreateMatchCase(pattern, result)
+    matchCase.resolvedMode = mode
+    if (let Some(block) <- matchCase.exprOrDecls) { block.resolvedMode = mode }
+    return matchCase
+}

@@ -26,12 +26,16 @@ public func DesugarIsExpr(typeManager: TypeManager, expr: IsExpr): Unit {
                     falseExpr.begin = expr.isPos
                     let wildcard = WildcardPattern()
                     let typePattern = CreateRuntimePreparedTypePattern(typeManager, wildcard, typeNode, left)
+                    wildcard.resolvedMode = typeNode.resolvedMode
+                    typePattern.resolvedMode = typeNode.resolvedMode
                     let matchCases = ArrayList<MatchCase>()
-                    matchCases.add(CreateMatchCase(typePattern, trueExpr))
+                    matchCases.add(CreateTypeTestCase(typePattern, trueExpr, expr.resolvedMode))
                     let falseWildcard = WildcardPattern()
                     falseWildcard.SetTy(selectorTy)
-                    matchCases.add(CreateMatchCase(falseWildcard, falseExpr))
+                    falseWildcard.resolvedMode = left.resolvedMode
+                    matchCases.add(CreateTypeTestCase(falseWildcard, falseExpr, expr.resolvedMode))
                     let matchExpr = CreateMatchExpr(left, matchCases, boolTy, SugarKind.IS)
+                    matchExpr.resolvedMode = expr.resolvedMode
                     AddCurFile(matchExpr, file: expr.curFile)
                     expr.desugarExpr = matchExpr
                 }

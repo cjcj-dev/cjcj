@@ -829,8 +829,6 @@ public func TypeCheckReferenceFilterTargetsInExtend(
     return !targets.isEmpty()
 }
 
-// A property's receiver is part of its overload identity. Filter before lookup
-// collapses duplicate declarations, for both implicit this and qualified access.
 internal func IsModalCopyType(tm: TypeManager, ty: Option<Ty>): Bool {
     match (ty) {
         case Some(value) => tm.IsModalCopyType(value)
@@ -846,13 +844,21 @@ internal func KnownReceiverMode(tm: TypeManager, actual: Option<ASTMode>): Optio
 
 // Keep the properties which admit the receiver mode, then drop HALF next to a more specific one.
 // Unlike a method call, a Copyable receiver does not make a mismatched accessor viable.
-private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Expr,
-    base: Option<Expr>, targets: ArrayList<Option<Decl>>): Unit {
-    var hasProperty = false
+private func FilterPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager, ctx: ASTContext, expr: Expr,
+    base: Option<Expr>, targets: ArrayList<Option<Decl>>): Bool {
+    var firstProperty: Option<Decl> = None
     for (candidate in targets) {
-        if ((let Some(t) <- candidate) && t is PropDecl && IsInstanceMember(t)) { hasProperty = true; break }
+        if ((let Some(t) <- candidate) && t is PropDecl && IsInstanceMember(t)) {
+            firstProperty = Some(t)
+            break
+        }
     }
-    if (!hasProperty) { return }
+    let first = firstProperty ?? return true
+    // Diagnose a missing implicit receiver before ranking its accessor overloads.
+    if ((let Some(re) <- (expr as RefExpr)) && !IsLegalAccessFromStaticFunc(tm, Some(diag), ctx, re, first)) {
+        return false
+    }
+    let before = ArrayList<Option<Decl>>(targets)
     let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
     let actualMode = if (let Some(b) <- base) { CallSiteMode(tm, b, enclosing, HashSet<Decl>()) } else { Some(enclosing) }
     let actual = KnownReceiverMode(tm, actualMode)
@@ -875,10 +881,11 @@ private func FilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, expr: Exp
         }
         i++
     }
+    return CheckPropertyReceivers(diag, tm, expr, first, before, targets)
 }
 
 // Report properties of the right name whose accessors all reject the receiver, or stay equally specific.
-private func CheckPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager, expr: Expr,
+private func CheckPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager, expr: Expr, first: Decl,
     before: ArrayList<Option<Decl>>, after: ArrayList<Option<Decl>>): Bool {
     let kept = ArrayList<PropDecl>()
     for (candidate in after) {
@@ -888,7 +895,7 @@ private func CheckPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager
     }
     var ambiguous = false
     for (pd in kept) { if (PropertyMode(pd) != PropertyMode(kept[0])) { ambiguous = true } }
-    if (before.isEmpty() || (!kept.isEmpty() && !ambiguous)) { return true }
+    if (!kept.isEmpty() && !ambiguous) { return true }
     if (kept.isEmpty() && !tm.localModeEnabled) {
         for (candidate in before) {
             if ((let Some(decl) <- candidate) && IsDisabledLocalAPI(decl)) {
@@ -900,7 +907,7 @@ private func CheckPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager
     }
     let kind = if (ambiguous) { BasicDiagKindRefactor.sema_ambiguous_match } else {
         BasicDiagKindRefactor.sema_no_match_prop_accessor_for_call }
-    let builder = DiagnoseRefactor(diag, kind, expr, arguments: [before[0].getOrThrow().identifier.Val()])
+    let builder = DiagnoseRefactor(diag, kind, expr, arguments: [first.identifier.Val()])
     for (candidate in (if (ambiguous) { after } else { before })) {
         if (let Some(decl) <- candidate) {
             AddNote(builder, decl, MakeRangeForDeclIdentifier(decl), "found candidate")
@@ -918,16 +925,14 @@ public func FilterAndCheckTargetsOfRef(
     targets: ArrayList<Option<Decl>>,
     importManager: SemaImportManager
 ): Bool {
-    let named = ArrayList<Option<Decl>>(targets)
-    FilterPropertyReceivers(tm, ctx, re, None, targets)
-    if (!CheckPropertyReceivers(diag, tm, re, named, targets)) {
-        targets.clear()
-        return false
-    }
     TypeCheckReferenceRemoveDuplicateTargets(tm, targets)
     TypeCheckReferenceFilterCandidatesForRef(tm, ctx, re, targets)
     if (targets.isEmpty()) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_undeclared_identifier, re, arguments: [re.ref.identifier.Val()]).Emit()
+        return false
+    }
+    if (!FilterPropertyReceivers(diag, tm, ctx, re, None, targets)) {
+        targets.clear()
         return false
     }
     if (targets.size == 1 && targets[0].getOrThrow().astKind == ASTKind.PACKAGE_DECL && re.isAlone) {
@@ -1050,13 +1055,15 @@ public func FilterAndCheckTargetsOfNameAccess(
 }
 
 // Member access on a value receiver, including a generic receiver resolved through its upper bounds.
-public func TypeCheckReferenceFilterPropertyReceivers(tm: TypeManager, ctx: ASTContext, ma: MemberAccess,
-    targets: ArrayList<Decl>): Unit {
+public func TypeCheckReferenceFilterPropertyReceivers(diag: BasicDiagnosticEngine, tm: TypeManager, ctx: ASTContext,
+    ma: MemberAccess, targets: ArrayList<Decl>): Bool {
     let candidates = ArrayList<Option<Decl>>()
     for (candidate in targets) { candidates.add(Some(candidate)) }
-    FilterPropertyReceivers(tm, ctx, ma, ma.baseExpr, candidates)
+    let valid = FilterPropertyReceivers(diag, tm, ctx, ma, ma.baseExpr, candidates)
     targets.clear()
-    for (candidate in candidates) { targets.add(candidate.getOrThrow()) }
+    if (!valid) { return false }
+    for (candidate in candidates) { if (let Some(decl) <- candidate) { targets.add(decl) } }
+    return true
 }
 
 public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
@@ -1077,15 +1084,7 @@ public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
         return None
     }
     // Only members which exist on this instantiation compete by receiver mode.
-    let named = ArrayList<Option<Decl>>()
-    for (candidate in targets) { named.add(Some(candidate)) }
-    TypeCheckReferenceFilterPropertyReceivers(tm, ctx, ma, targets)
-    let kept = ArrayList<Option<Decl>>()
-    for (candidate in targets) { kept.add(Some(candidate)) }
-    if (!CheckPropertyReceivers(diag, tm, ma, named, kept)) {
-        targets.clear()
-        return None
-    }
+    if (!TypeCheckReferenceFilterPropertyReceivers(diag, tm, ctx, ma, targets)) { return None }
     var idx: Int64 = 0
     while (idx < targets.size) {
         let decl = targets[idx]

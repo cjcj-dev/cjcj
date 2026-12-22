@@ -138,11 +138,13 @@ extend TypeChecker {
         }
         let nullableCandidates = if (target.IsStructOrClassDecl()) {
             let ctorCandidates = ArrayList<Option<FuncDecl>>()
+            let filterReceiver = ce.modal.isSome() &&
+                !(target.GetTy().map({ ty => impl.typeManager.IsModalCopyType(ty) }) ?? false)
             for (member in target.GetMemberDeclPtrs()) {
                 let originalCtor = IsInstanceConstructor(member) && member.astKind == ASTKind.FUNC_DECL &&
                     member.identifier.Val() == "init"
                 if (originalCtor) {
-                    if ((let Some(modal) <- ce.modal) &&
+                    if (filterReceiver && (let Some(modal) <- ce.modal) &&
                         GetReceiverMode((member as FuncDecl).getOrThrow()) != modal.local) { continue }
                     ctorCandidates.add(Some((member as FuncDecl).getOrThrow()))
                 }
