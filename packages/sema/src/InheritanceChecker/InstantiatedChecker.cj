@@ -388,14 +388,34 @@ private func BuildInstantiationTypeMap(decl: Decl, instTys: ArrayList<Ty>): Type
     return GenerateTypeMapping(decl, instTys)
 }
 
-private func WalkInstDupFuncsInDecl(checker: StructInheritanceChecker, decl: Decl): Unit {
-    let walker = Walker(decl, visitPre: { node: Node =>
-        CheckInstDupFuncsRecursively(checker, node)
-    })
-    walker.Walk()
+// Traversal order and reference targets stay fixed while instantiations are checked, so one complete walk of
+// a declaration finds every node that later type arguments can affect. Later checks replay those nodes in walk
+// order. Node types and attributes are still read on each replay.
+class InstantiationNodeCache {
+    private let recorded = HashMap<Int64, Array<Node>>()
+
+    func Check(checker: StructInheritanceChecker, decl: Decl, record!: Bool): Unit {
+        if (let Some(nodes) <- recorded.get(decl.objectId)) {
+            for (node in nodes) {
+                if (CheckInstDupFuncsRecursively(checker, this, node).isStopNow()) { return }
+            }
+            return
+        }
+        let nodes = ArrayList<Node>()
+        let walker = Walker(decl, visitPre: { node: Node =>
+            if (record && node.GetTarget().isSome()) { nodes.add(node) }
+            CheckInstDupFuncsRecursively(checker, this, node)
+        })
+        walker.Walk()
+        // An infinite instantiation stops the walk early, so its node list is incomplete.
+        if (record && !checker.HasInfiniteInstantiationOccurred()) {
+            recorded[decl.objectId] = nodes.toArray()
+        }
+    }
 }
 
-func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node): VisitAction {
+func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, cache: InstantiationNodeCache,
+    node: Node): VisitAction {
     if (checker.HasInfiniteInstantiationOccurred()) {
         return VisitAction.STOP_NOW
     }
@@ -416,7 +436,7 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
                     let emptyKey = DeclTySeqKey(target, emptyInstTys.toArray())
                     if (!checker.HasInstantiatedKey(emptyKey)) {
                         checker.AddInstantiatedKey(emptyKey)
-                        WalkInstDupFuncsInDecl(checker, target)
+                        cache.Check(checker, target, record: true)
                     }
             }
             checker.CheckInstWithCStructTypeArg(node)
@@ -451,7 +471,7 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
             }
             if (!checker.HasInstantiatedKey(targetKey)) {
                 checker.AddInstantiatedKey(targetKey)
-                CheckInstantiatedDecl(checker, target, instTys)
+                CheckInstantiatedDecl(checker, cache, target, instTys)
             }
             if (shouldUpdateTrigger) {
                 checker.PopInstantiationTrigger()
@@ -461,27 +481,26 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
     return VisitAction.WALK_CHILDREN
 }
 
-func CheckInstantiatedDecl(checker: StructInheritanceChecker, decl: Decl, instTys: ArrayList<Ty>): Unit {
+func CheckInstantiatedDecl(checker: StructInheritanceChecker, cache: InstantiationNodeCache, decl: Decl,
+    instTys: ArrayList<Ty>): Unit {
     if (decl.IsBuiltIn()) {
         return
     }
     let typeMapping = BuildInstantiationTypeMap(decl, instTys)
     checker.PushInstantiationTypeMap(typeMapping)
-    let walker = Walker(decl, visitPre: { node: Node =>
-        CheckInstDupFuncsRecursively(checker, node)
-    })
-    walker.Walk()
+    cache.Check(checker, decl, record: true)
     checker.PopInstantiationTypeMap()
 }
 
 func CheckInstDupFuncsInNominalDecls(checker: StructInheritanceChecker): Unit {
+    let cache = InstantiationNodeCache()
     for (file in checker.pkg.files) {
         for (decl in file.decls) {
             let empty = ArrayList<Ty>()
             let emptyKey = DeclTySeqKey(decl, empty.toArray())
             if (!checker.HasInstantiatedKey(emptyKey)) {
                 checker.AddInstantiatedKey(emptyKey)
-                WalkInstDupFuncsInDecl(checker, decl)
+                cache.Check(checker, decl, record: decl.TestAttr(Attribute.GENERIC))
             }
         }
     }

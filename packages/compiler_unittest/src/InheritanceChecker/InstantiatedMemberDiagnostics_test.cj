@@ -167,6 +167,44 @@ public class InstantiatedMemberDiagnosticsTest {
     }
 
     @TestCase
+    public func LaterInstantiationsReportNestedConflictsInOrder(): Unit {
+        // The String use visits Outer first without a conflict. Int64 and Bool then conflict in different members.
+        let result = CompileSource("""
+class Box<T> {
+    public func pick(x: T): Unit {}
+    public func pick(x: Int64): Unit {}
+}
+class Pair<K, V> {
+    public func put(k: K): Unit {}
+    public func put(v: V): Unit {}
+}
+class Outer<T> {
+    public func hold(x: Box<T>): Unit {}
+    public func both(x: Pair<T, Bool>): Unit {}
+}
+func one(x: Outer<String>): Unit {}
+func two(x: Outer<Int64>): Unit {}
+func three(x: Outer<Bool>): Unit {}
+func four(x: Outer<Int64>, y: Pair<Int8, Int8>): Unit {}
+""", stage: CompileStage.SEMA)
+        let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(!result.ok)
+        @Assert(errors.size, 3)
+        let sites = ArrayList<(Int64, Int64)>()
+        for (error in errors) {
+            @Expect(error.isRefactor && error.rKind == DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+            @Assert(error.subDiags.size, 2)
+            sites.add((error.mainHint.range.begin.line, error.subDiags[0].mainHint.range.begin.line))
+        }
+        // The engine lists the last use first: Pair.put, Pair.put, then Box.pick four lines above it.
+        @Expect(sites[0][0] - sites[1][0], 1)
+        @Expect(sites[1][0] - sites[2][0], 1)
+        @Expect(sites[0][1], sites[1][1])
+        @Expect(sites[1][1] - sites[2][1], 4)
+    }
+
+    @TestCase
     public func RepeatedExtendScanKeepsOneConflict(): Unit {
         // Instantiate explicitly so the checker and its cache remain observable after each use.
         let result = CompileSource("""
