@@ -664,7 +664,7 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
     'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
   ]);
   for (const { platform, runner, shards } of hosts) {
-    assert.deepEqual(shards, { 'darwin-x64': [1, 2], 'darwin-arm64': [1, 2, 3] }[platform] ?? [1, 2, 3, 4, 5], platform);
+    assert.deepEqual(shards, { 'darwin-x64': [1], 'darwin-arm64': [1, 2, 3, 4] }[platform] ?? [1, 2, 3, 4, 5], platform);
     if (platform.startsWith('darwin-')) assert.equal(runner, 'macos-15', platform);
     if (platform === 'windows-x64') assert.equal(runner, 'ubuntu-24.04', platform);
   }
@@ -765,7 +765,9 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     'stage2-darwin': 30,
     'host-sdk-core-non-darwin': 15,
     'host-sdk-core-darwin': 15,
-    'host-sdk-extras-non-darwin': 15,
+    'host-sdk-extras-stdx-non-darwin': 8,
+    'host-sdk-extras-tools-non-darwin': 8,
+    'host-sdk-extras-non-darwin': 1,
     'host-sdk-extras-darwin': 15,
     'host-sdk-darwin-x64': 20,
     'cross-std-linux': 10,
@@ -829,9 +831,9 @@ test('release package families partition package_matrix', () => {
     computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64'}),
     computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64'}),
   ]) {
-    const keys = (m) => m.include.map((r) => r.key);
+    const keys = (m) => m.include.flatMap((r) => r.targets ?? [r.key]);
     const families = [plan.package_non_darwin_matrix, plan.package_darwin_matrix, plan.package_darwin_x64_matrix];
-    assert.deepEqual(families.flatMap(keys).sort(), keys(plan.package_matrix).sort());
+    assert.deepEqual(families.flatMap(keys).sort(), plan.package_matrix.include.map((r) => r.key).sort());
     assert.ok(plan.package_non_darwin_matrix.include.every((r) => !r.host.startsWith('darwin-')));
     assert.ok(plan.package_darwin_matrix.include.every((r) => r.host === 'darwin-arm64'));
     assert.ok(plan.package_darwin_x64_matrix.include.every((r) => r.host === 'darwin-x64'));
@@ -839,6 +841,11 @@ test('release package families partition package_matrix', () => {
     assert.equal(plan.run_package_darwin, plan.package_darwin_matrix.include.length > 0);
     assert.equal(plan.run_package_darwin_x64, plan.package_darwin_x64_matrix.include.length > 0);
   }
+  const full = computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'});
+  assert.deepEqual(full.package_darwin_matrix.include.map((r) => ({ key: r.key, targets: r.targets })), [
+    { key: 'darwin-arm64', targets: ['darwin-arm64'] },
+    { key: 'darwin-arm64-cross', targets: ['darwin-arm64-android', 'darwin-arm64-wasm', 'darwin-arm64-ohos', 'darwin-arm64-ios'] },
+  ]);
 });
 
 test('release.yml decouples non-darwin and darwin lanes across full (with/without prepare reuse), seed, fast, subset, and failure scenarios', linux, () => {
@@ -852,7 +859,9 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   // The darwin lane waits for stage2-linux only to hand its SDK to the optional Linux-built
   // Darwin staticlibs; a failed stage2-linux passes '' and keeps the single-phase stage 3.
   assert.deepEqual(jobs['host-sdk-core-darwin'].needs, ['plan', 'stage2-darwin', 'stage2-linux']);
-  assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['host-sdk-extras-stdx-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['host-sdk-extras-tools-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-extras-stdx-non-darwin', 'host-sdk-extras-tools-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin']);
   assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin', 'stage2-linux']);
   assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);

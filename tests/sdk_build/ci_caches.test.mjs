@@ -86,8 +86,8 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.match(String(key.run), /steps\.pin_hash\.outputs\.cross/);
     assert.equal(build.if, "steps.cross_cache_restore.outputs.cache-hit != 'true'");
   }
-  assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 2);
-  assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 2);
+  assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 3);
+  assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 3);
 });
 
 function tempDir(t, prefix = 'ci-caches-') {

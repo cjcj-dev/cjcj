@@ -79,7 +79,7 @@ test('Release downloads the pinned Lombok jar for interop',()=>{
   assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
   assert.doesNotMatch(yaml,/\bmvn\b|--profile ci|--only cjpm/);
   assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
-  assert.match(yaml,/repos=tools,stdx,compiler/);
+  assert.match(yaml,/--repos tools,stdx,compiler/);
   assert.match(yaml,/repos\+=,javaInterop/);
 });
 
@@ -233,7 +233,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-extras-stdx-non-darwin','host-sdk-extras-tools-non-darwin','host-sdk-extras-darwin']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -1597,8 +1597,15 @@ test('release produces exactly one overlay for every package dependency',linux,(
     const job=workflow[name];
     assert.deepEqual([...job.needs].sort(),needs,name);
     assert.equal(job.strategy.matrix,`\${{ fromJSON(needs.plan.outputs.package_${name.slice('package-'.length).replaceAll('-','_')}_matrix) }}`,name);
-    assert.deepEqual(job.steps,pkg.steps,name);
-    assert.deepEqual(job.env,pkg.env,name);
+    if(name==='package-darwin'){
+      assert.equal(job.env.TARGETS,'${{ join(matrix.targets, \',\') }}',name);
+      assert.equal(job.env.CROSS,pkg.env.CROSS,name);
+      assert.equal(job.env.CROSS_RUN_IDS,pkg.env.CROSS_RUN_IDS,name);
+      assert.ok(job.steps.some(s=>/for target in "\$\{targets\[@\]\}"; do/.test(s.run??'')),name);
+    }else{
+      assert.deepEqual(job.steps,pkg.steps,name);
+      assert.deepEqual(job.env,pkg.env,name);
+    }
   }
   assert.equal(workflow.package,undefined,'no global package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
@@ -2390,17 +2397,15 @@ test('Release builds and packages the Intel SDK on Apple Silicon with x64 Node f
   assert.deepEqual(extras.needs,['plan','host-sdk-darwin-x64']);
   assert.equal(extras['runs-on'],'macos-15');
   assert.equal(extras.steps.find(s=>s.uses===setupRunner).with.architecture,'arm64');
-  const stdx=extras.steps.find(s=>s.run?.includes('build-extras.mjs --only stdx'));
   const rosetta=extras.steps.find(s=>s.run?.includes('setup.mjs rosetta --platform darwin-x64'));
-  const tools=extras.steps.find(s=>s.run?.includes('build-extras.mjs --only tools'));
+  const buildAll=extras.steps.find(s=>s.run?.includes('build-extras.mjs --only stdx,tools'));
   const upload=extras.steps.find(s=>s.with?.name==='host-sdk-darwin-x64');
-  assert.match(stdx.run,/^node build\/build-extras\.mjs --only stdx --platform darwin-x64 --sdk \.\.\/host-sdk --host-sdk \.\.\/stage2 /);
   assert.match(rosetta.run,/darwin-x64-node --out "\$RUNNER_TEMP\/darwin-x64-node"/);
   // cjfmt must use the freshly built Intel cjpm, never a legacy ARM64 host SDK.
-  assert.match(tools.run,/^node build\/build-extras\.mjs --only tools --platform darwin-x64 .*--host-sdk \.\.\/stage2 --cjpm-sdk \.\.\/host-sdk .*--target-node "\$RUNNER_TEMP\/darwin-x64-node\/node"$/);
+  assert.match(buildAll.run,/^node build\/build-extras\.mjs --only stdx,tools --platform darwin-x64 --sdk \.\.\/host-sdk --host-sdk \.\.\/stage2 --cjpm-sdk \.\.\/host-sdk .*--target-node "\$RUNNER_TEMP\/darwin-x64-node\/node"$/);
   assert.doesNotMatch(JSON.stringify(extras),/arm-host/);
   const at=s=>extras.steps.indexOf(s);
-  assert.ok(at(stdx)<at(rosetta)&&at(rosetta)<at(tools)&&at(tools)<at(upload));
+  assert.ok(at(rosetta)<at(buildAll)&&at(buildAll)<at(upload));
   assert.deepEqual(pkg.needs,['plan','host-sdk-extras-darwin-x64']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
   const runner=pkg.steps.findIndex(s=>s.uses===setupRunner);

@@ -5,6 +5,84 @@ import { ensureDir, main, run, runCapture } from '../common.mjs';
 
 export const STDLIB_SHARDS = Object.freeze([1, 2, 3]);
 
+// Measured .cj source counts for the heaviest stdlib packages so LPT sharding
+// spreads std.unittest* and other large dependency roots across separate shards
+// instead of stacking them on one shard via alphabetical modulo slicing.
+const PACKAGE_WEIGHTS = Object.freeze({
+  'std.core': 67,
+  'std.unittest': 54,
+  'std.net': 36,
+  'std.unittest.mock': 31,
+  'std.unittest.testmacro': 30,
+  'std.ast': 22,
+  'std.database.sql': 18,
+  'std.collection': 18,
+  'std.reflect': 17,
+  'std.unittest.common': 15,
+  'std.unittest.prop_test': 14,
+  'std.sync': 14,
+  'std.io': 11,
+  'std.deriving.api': 11,
+  'std.fs': 10,
+  'std.deriving.impl': 10,
+  'std.time': 9,
+  'std.unittest.diff': 8,
+  'std.unittest.mock.mockmacro': 7,
+  'std.unittest.mock.internal': 7,
+  'std.process': 7,
+  'std.math': 7,
+  'std.deriving.builtins': 7,
+  'std.runtime': 6,
+  'std.regex': 6,
+});
+
+function packageStem(target) {
+  const base = path.posix.basename(target);
+  if (base.startsWith('lib') && base.endsWith('.a')) return base.slice(3, -2);
+  if (base.endsWith('.bc')) return base.slice(0, -3);
+  return base;
+}
+
+/**
+ * Partitions stdlib Ninja targets into `count` balanced shards (1-indexed).
+ * Keeps each package's `.a` and `.bc` outputs on the same shard so two shards
+ * never duplicate compiling the same native package just to feed its bitcode,
+ * and distributes heavy package groups via deterministic LPT scheduling.
+ */
+export function partitionStdlibTargets(packages, count, index) {
+  if (!(index >= 1 && index <= count && count <= packages.length)) {
+    throw Error(`invalid --package-shard ${index}/${count}`);
+  }
+  const byStem = new Map();
+  for (const target of packages) {
+    const stem = packageStem(target);
+    if (!byStem.has(stem)) byStem.set(stem, []);
+    byStem.get(stem).push(target);
+  }
+  // Small synthetic fixtures can have fewer unique stems than shards; fall back
+  // to target-level round-robin so every shard stays non-empty.
+  if (byStem.size < count) {
+    return packages.filter((_, i) => i % count === index - 1);
+  }
+  const groups = [...byStem.entries()]
+    .map(([stem, targets]) => ({
+      stem,
+      targets,
+      weight: (PACKAGE_WEIGHTS[stem] ?? 3) * targets.length,
+    }))
+    .sort((a, b) => b.weight - a.weight || (a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0));
+  const buckets = Array.from({ length: count }, () => ({ weight: 0, targets: [] }));
+  for (const group of groups) {
+    let best = 0;
+    for (let i = 1; i < count; i++) {
+      if (buckets[i].weight < buckets[best].weight) best = i;
+    }
+    buckets[best].weight += group.weight;
+    buckets[best].targets.push(...group.targets);
+  }
+  return buckets[index - 1].targets;
+}
+
 function stdlibNinjaTargets(build) {
   // CMake emits relative and absolute aliases for these custom commands.
   // Use the declared output files so Ninja also builds their exact dependencies.
@@ -54,7 +132,7 @@ function compilePackages(tuple, shard, out, jobs) {
   const build = process.cwd();
   const packages = stdlibNinjaTargets(build).filter(target => packageOutputs(target, tuple).length);
   if (!(index <= count && count <= packages.length)) throw Error('invalid --package-shard ' + shard);
-  const targets = packages.filter((_, i) => i % count === index - 1);
+  const targets = partitionStdlibTargets(packages, count, index);
   run('ninja', ['-j', jobs, ...targets]);
   for (const target of targets) {
     for (const file of packageOutputs(target, tuple)) {

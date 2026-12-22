@@ -447,7 +447,7 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
     package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
-    package_darwin_matrix: { include: packageFamily(packageTargets, 'darwin') },
+    package_darwin_matrix: { include: packageDarwinLegs(packageFamily(packageTargets, 'darwin')) },
     package_darwin_x64_matrix: { include: packageFamily(packageTargets, 'darwin_x64') },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
@@ -672,6 +672,32 @@ export function packageFamilyOf(target) {
 
 function packageFamily(targets, family) {
   return targets.filter((target) => packageFamilyOf(target) === family);
+}
+
+/**
+ * Batches lightweight darwin-arm64 cross-target packaging (android, ohos, ios, wasm:
+ * ~1m work each) into one macos-15 runner while keeping the native darwin-arm64
+ * package + stdx zip + self-compile check on its own leg. Cuts package-darwin from
+ * 5 competing macos-15 jobs (2 waves + frequent allocation timeouts) to at most 2
+ * legs (1 wave) while producing the exact same Release archives.
+ */
+export function packageDarwinLegs(targets) {
+  const native = targets.filter((target) => target.cross.length === 0);
+  const cross = targets.filter((target) => target.cross.length > 0);
+  const legs = native.map((target) => ({ ...target, targets: [target.key] }));
+  if (cross.length === 1) {
+    legs.push({ ...cross[0], targets: [cross[0].key] });
+  } else if (cross.length > 1) {
+    legs.push({
+      key: 'darwin-arm64-cross',
+      archiveKey: 'darwin-arm64-cross',
+      host: cross[0].host,
+      runner: cross[0].runner,
+      cross: [...new Set(cross.flatMap((target) => target.cross))],
+      targets: cross.map((target) => target.key),
+    });
+  }
+  return legs;
 }
 
 export const OUTPUT_KEYS = Object.freeze([

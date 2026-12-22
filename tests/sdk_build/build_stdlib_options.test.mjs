@@ -382,3 +382,28 @@ process.exit(child.status ?? 1);`);
   assert.equal(fs.readFileSync(invocations, 'utf8'), 'std.core.a\n');
   assert.deepEqual(files('partial'), files('serial'));
 });
+
+test('partitionStdlibTargets keeps .a/.bc stems together and spreads heavyweight std.unittest packages', async () => {
+  const { partitionStdlibTargets } = await import('../../build/ci/stdlib-shards.mjs');
+  const tuple = 'linux_x86_64_cjnative';
+  const stems = [
+    'std.core', 'std.unittest', 'std.net', 'std.unittest.mock', 'std.unittest.testmacro',
+    'std.ast', 'std.database.sql', 'std.collection', 'std.reflect', 'std.unittest.common',
+    'std.unittest.prop_test', 'std.sync', 'std.io', 'std.fs', 'std.time', 'std.math',
+  ];
+  const packages = stems.flatMap((stem) => [
+    `modules/${tuple}/std/lib${stem}.a`,
+    `modules/${tuple}_bc/std/${stem}.bc`,
+  ]).sort();
+  const shards = [1, 2, 3, 4].map((i) => partitionStdlibTargets(packages, 4, i));
+  assert.deepEqual(shards.flat().sort(), packages, 'exact partition with no drops or duplicates');
+  for (const stem of stems) {
+    const owners = shards
+      .map((s, idx) => (s.some((t) => t.includes(`lib${stem}.a`) || t.endsWith(`/${stem}.bc`)) ? idx : -1))
+      .filter((idx) => idx >= 0);
+    assert.equal(owners.length, 1, `${stem} .a and .bc must stay on the same shard`);
+  }
+  const heavy = ['std.core', 'std.unittest', 'std.net', 'std.unittest.mock'];
+  const heavyOwners = new Set(heavy.map((stem) => shards.findIndex((s) => s.some((t) => t.endsWith(`/${stem}.bc`)))));
+  assert.equal(heavyOwners.size, 4, 'top 4 heavyweight stems must land on 4 distinct shards');
+});

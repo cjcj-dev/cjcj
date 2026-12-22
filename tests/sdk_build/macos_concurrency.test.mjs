@@ -64,10 +64,10 @@ test('package-darwin max-parallel keeps Release packaging within the hosted macO
     const arm = plan.package_darwin_matrix.include;
     const x64 = plan.package_darwin_x64_matrix.include;
     assert.ok([...arm, ...x64].every(({ runner }) => runner === 'macos-15'));
-    assert.ok(arm.length > maxParallel, 'the bound must actually limit the darwin-arm64 legs');
+    assert.equal(arm.length, 2, 'darwin-arm64 packages batch into native + cross (2 legs = 1 wave)');
+    assert.ok(maxParallel <= arm.length, `max-parallel (${maxParallel}) must not exceed leg count (${arm.length})`);
     // package-darwin does not wait for host-sdk-darwin-x64, so its legs can overlap the
-    // darwin-x64 stdlib shards (e.g. a darwin-arm64 stdlib cache hit next to a darwin-x64 miss),
-    // the darwin-x64 core job, or package-darwin-x64; those darwin-x64 phases never overlap.
+    // darwin-x64 lane (1 runner per phase); 2 + 1 = 3 <= 5 leaves headroom against allocation timeouts.
     const peak = concurrentLegs(job, arm.length) + Math.max(x64StdlibShards, 1, x64.length);
     assert.ok(peak <= MACOS_CAP, `package phase asks for ${peak} macOS runners`);
   }
@@ -76,8 +76,9 @@ test('package-darwin max-parallel keeps Release packaging within the hosted macO
 test('Release Darwin stdlib phase (split cross-std + both host stdlib fan-outs) stays within the cap', () => {
   const shards = (name) => JSON.parse(release.jobs[name].with.stdlib_shards).length;
   const crossJob = release.jobs['cross-std-darwin'];
-  const maxParallel = crossJob.strategy['max-parallel'];
-  assert.equal(maxParallel, 2);
+  const crossFromCore = release.jobs['cross-std-darwin-from-core'];
+  assert.equal(crossJob.strategy['max-parallel'], 3);
+  assert.equal(crossFromCore.strategy['max-parallel'], 3);
   assert.equal(release.jobs['host-sdk-darwin-x64'].with.runner, 'macos-15');
   for (const plan of plans) {
     const core = plan.core_darwin_matrix.include;
@@ -87,15 +88,16 @@ test('Release Darwin stdlib phase (split cross-std + both host stdlib fan-outs) 
     assert.ok(crossJob.needs.includes('host-sdk-core-darwin'));
     const stdlibPeak = core.length * shards('host-sdk-core-darwin') + shards('host-sdk-darwin-x64');
     assert.ok(stdlibPeak <= MACOS_CAP, `stdlib phase asks for ${stdlibPeak} macOS runners`);
-    // Afterwards the cross legs can overlap host-sdk-extras-darwin and one darwin-x64 lane phase.
+    // Afterwards all 3 iOS cross legs overlap host-sdk-extras-darwin (1) and darwin-x64 lane (1): 3 + 1 + 1 = 5.
     const x64Lane = Math.max(shards('host-sdk-darwin-x64'), 1);
     const crossPeak = concurrentLegs(crossJob, cross.length) + core.length + x64Lane;
     assert.ok(crossPeak <= MACOS_CAP, `cross phase asks for ${crossPeak} macOS runners`);
   }
 });
 
-test('darwin-arm64 stdlib builds in three shards and Darwin staticlibs run on Linux', () => {
-  assert.equal(release.jobs['host-sdk-core-darwin'].with.stdlib_shards, '[1,2,3]');
+test('darwin-arm64 stdlib builds in four shards and Darwin staticlibs run on Linux', () => {
+  assert.equal(release.jobs['host-sdk-core-darwin'].with.stdlib_shards, '[1,2,3,4]');
+  assert.equal(release.jobs['host-sdk-darwin-x64'].with.stdlib_shards, '[1]');
   const hostSdk = yaml('.github/workflows/release-host-sdk.yml');
   const job = hostSdk.jobs['darwin-staticlibs'];
   assert.equal(job['runs-on'], 'ubuntu-24.04', 'phase staticlibs must not take a macOS runner');

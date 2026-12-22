@@ -244,6 +244,10 @@ async function buildExtras(options, darwinToolsSdk) {
     });
   const cjpmOnly = options.only === 'cjpm';
   if (cjpmOnly && platform.os !== 'linux') throw Error('--only cjpm requires a Linux host');
+  const minimalStdx = cjpmOnly || options['stdx-subset'] === 'minimal';
+  if (options['stdx-subset'] !== undefined && !['full', 'minimal'].includes(options['stdx-subset'])) {
+    throw Error(`unsupported --stdx-subset '${options['stdx-subset']}' (expected full or minimal)`);
+  }
   const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
   const parallelJava = javaRunsBesideStdx(steps, budget.jobs, options.jobs);
   let java;
@@ -304,7 +308,7 @@ async function buildExtras(options, darwinToolsSdk) {
         '-t',
         'release',
         ...stdxTargetArgs,
-        ...(cjpmOnly ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers',
+        ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers',
           '--without-unittest-concurrent'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
@@ -319,7 +323,7 @@ async function buildExtras(options, darwinToolsSdk) {
       else run(py, args, opts);
       // Pinned build.py discovers the build-libs-* directory after clean.
       run(py, ['-I', 'build.py', 'install', '--prefix', sdk + '/stdx'], opts);
-      if (cross) {
+      if (cross && !minimalStdx) {
         const libs = sdk + '/stdx/' + platform.tuple + '/dynamic/stdx';
         for (const name of [
           'libstdx.syntax',
@@ -331,8 +335,10 @@ async function buildExtras(options, darwinToolsSdk) {
           checkDarwinX64(libs + '/' + name + '.dylib', { thin: true });
       }
     };
-    if (cross) await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
-    else await buildStdX(sdk);
+    if (cross) {
+      if (darwinToolsSdk) await buildStdX(darwinToolsSdk);
+      else await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
+    } else await buildStdX(sdk);
   }
   const toolsSource = src + '/tools';
   const tools = darwinToolsSdk ? darwinToolsSdk + '/tools-source' : toolsSource;

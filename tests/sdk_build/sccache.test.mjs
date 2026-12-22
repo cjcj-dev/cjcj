@@ -48,7 +48,8 @@ const workflowJobs = {
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
     'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
-    'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
+    'host-sdk-extras-stdx-non-darwin': ['release-host-extras-stdx', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
+    'host-sdk-extras-tools-non-darwin': ['release-host-extras-tools', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
@@ -165,6 +166,8 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
               'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
               // A warm extras cache hit compiles nothing.
               'release-host-extras': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
+              'release-host-extras-stdx': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
+              'release-host-extras-tools': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
             }[component] ?? (workflow === 'release' && job.startsWith('stage2-')
               ? "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"
               : succeeded),

@@ -448,10 +448,15 @@ async function setup(options) {
     let members = overlay
       ? ['modules/', 'lib/', 'runtime/lib/'].map((dir) => dir + tuple)
       : ['.'];
-    if (options['extras-overlay']) {
+    if (options['extras-overlay'] || options['extras-stdx-overlay'] || options['extras-tools-overlay']) {
       // Only the outputs build-extras.mjs adds on top of a host SDK: never bin/cjc or std.
       const { javaInteropFiles } = await import('./extras/components.mjs');
-      members = ['stdx', 'tools', ...javaInteropFiles(platform.tuple)].filter((m) =>
+      const candidates = options['extras-tools-overlay']
+        ? ['tools']
+        : options['extras-stdx-overlay']
+          ? ['stdx', ...javaInteropFiles(platform.tuple)]
+          : ['stdx', 'tools', ...javaInteropFiles(platform.tuple)];
+      members = candidates.filter((m) =>
         fs.existsSync(path.join(options.dir, m)),
       );
       if (!members.length) throw Error('no extras overlay outputs under ' + options.dir);

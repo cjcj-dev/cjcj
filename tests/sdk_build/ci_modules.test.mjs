@@ -1562,8 +1562,8 @@ test('Intel-only seed builds consume the prior ARM64 host SDK without a current 
   assert.equal(core.steps.find(step => step.run?.includes('build-extras.mjs')), undefined);
   const extras = jobs['host-sdk-extras-darwin-x64'];
   assert.deepEqual(extras.needs, ['plan', 'host-sdk-darwin-x64']);
-  const build = extras.steps.find(step => step.run?.includes('--only stdx'));
-  assert.match(build.run, /--only stdx .*--host-sdk \.\.\/stage2/);
+  const build = extras.steps.find(step => step.run?.includes('build-extras.mjs --only stdx'));
+  assert.match(build.run, /--only stdx,tools .*--host-sdk \.\.\/stage2/);
 });
 
 test('Release validates seed selectors and refuses to emit unresolved seed plans', () => {
@@ -1648,7 +1648,8 @@ test('Release guards every native base and SDK handoff', () => {
   const expectations = {
     'stage2-linux': [verifiedBase],
     'stage2-darwin': [verifiedBase],
-    'host-sdk-extras-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-extras-stdx-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-extras-tools-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-darwin-x64': [verifiedBase, /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
       /unpack-sdk --archives "\$archives" --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL" --match-base \.\.\/base/],
@@ -2183,30 +2184,36 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
 
 test('Release host extras restores an exact SDK cache and skips duplicate stdx/tools compiles', () => {
   const { jobs } = workflow('release');
-  for (const name of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin']) {
+  for (const [name, keyRe, archive] of [
+    ['host-sdk-extras-stdx-non-darwin', /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-non-darwin', /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-darwin', /host-extras-v4-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'host-sdk-extras-overlay.tar'],
+  ]) {
     const steps = jobs[name].steps;
     const key = steps.find((step) => step.id === 'extras_cache_key');
     const restore = steps.find((step) => step.id === 'extras_cache');
-    const unpack = steps.find((step) => step.name === 'Overlay cached host SDK extras onto the fresh host SDK');
-    const build = steps.find((step) => step.name === 'Build stdx, SDK tools and applicable interop libraries');
-    const pack = steps.find((step) => step.name === 'Pack host SDK extras overlay cache (stdx, tools, javaInterop only)');
-    const save = steps.find((step) => step.name === 'Save host SDK extras cache');
-    assert.ok(key && restore && unpack && build && pack && save, name);
+    const build = steps.find((step) => /build-extras\.mjs/.test(step.run ?? ''));
+    const pack = steps.find((step) => /setup\.mjs pack --pax --extras-/.test(step.run ?? ''));
+    const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0');
+    assert.ok(key && restore && build && pack && save, name);
     assert.match(key.run, /git -C \.\.\/src\/stdx rev-parse HEAD/);
-    assert.match(key.run, /git -C \.\.\/src\/tools rev-parse HEAD/);
-    assert.match(key.run, /host-extras-v4-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/);
+    if (name !== 'host-sdk-extras-stdx-non-darwin') {
+      assert.match(key.run, /git -C \.\.\/src\/tools rev-parse HEAD/);
+    }
+    assert.match(key.run, keyRe);
     assert.match(key.env.RECIPE, /build-extras\.mjs/);
     assert.match(key.env.RECIPE, /build\/extras/);
     assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
-    assert.equal(restore.with.path, 'host-sdk-extras-overlay.tar');
+    assert.equal(restore.with.path, archive);
     assert.equal(restore.with.key, '${{ steps.extras_cache_key.outputs.key }}');
-    assert.equal(unpack.if, "steps.extras_cache.outputs.cache-hit == 'true'");
     assert.equal(build.if, "steps.extras_cache.outputs.cache-hit != 'true'");
     assert.equal(pack.if, build.if);
     assert.equal(save.if, "steps.extras_cache.outputs.cache-hit != 'true' && success()");
     assert.equal(save.with.path, restore.with.path);
     assert.equal(save.with.key, restore.with.key);
   }
+  const darwinUnpack = jobs['host-sdk-extras-darwin'].steps.find((step) => step.name === 'Overlay cached host SDK extras onto the fresh host SDK');
+  assert.equal(darwinUnpack.if, "steps.extras_cache.outputs.cache-hit == 'true'");
 });
 
 test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
