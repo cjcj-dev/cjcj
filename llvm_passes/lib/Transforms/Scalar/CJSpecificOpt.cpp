@@ -468,7 +468,8 @@ static void lowerCJPow(Function &F, CallInst *CI) {
       ExpFP->getValueAPF().isFinite() && TT.isOSLinux() &&
       TT.getEnvironment() == Triple::GNU &&
       (ExpFP->getValueAPF().isInteger() ||
-       isKnownNonNegative(CI->getArgOperand(0), SimplifyQuery(F.getParent()->getDataLayout())));
+       cannotBeOrderedLessThanZero(
+           CI->getArgOperand(0), SimplifyQuery(F.getParent()->getDataLayout())));
   if (ParamTypes[1]->isDoubleTy()) {
     if (CanBypassCPowGuard) {
       CJPowFuncStr = "pow";
