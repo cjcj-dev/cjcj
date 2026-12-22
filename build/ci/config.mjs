@@ -248,7 +248,7 @@ export const RELEASE_SEEDS = Object.freeze(
  * green master Release run seed, then to the full bootstrap. Override with --seed-version
  * (INPUT_SEED_VERSION); bootstrap=full / bootstrap=incremental never use it.
  */
-export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.2' });
+export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.3' });
 
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({
