@@ -2810,6 +2810,21 @@ test('MinGW pass archive links keep LLVM 23 system libraries in staged packages 
   check(override.split(/\s+/),'--override-link-option');
 });
 
+test('Windows stages replace both LLVM version placeholders with the selected SDK DLLs',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const expected=['LLVM-23.1.dll','LLVM-Foundation-23.1.dll'].map(name=>
+    fs.realpathSync(path.join(sdk,'third_party/llvm/bin',name)).replaceAll('\\','/'));
+  const check=flags=>assert.deepEqual(flags.filter(arg=>arg.includes('/third_party/llvm/bin/')),expected);
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    for(const name of windowsLinkMembers){
+      const manifest=fs.readFileSync(path.join(source,'.native-link/packages',name,'cjpm.toml'),'utf8');
+      check(effectiveLinkOptions(manifest,'windows_x86_64'));
+    }
+  });
+  const override=await buildWindowsCompilerOverrideLinkOption(source,sdk,mingw,path.join(source,'.native-link'));
+  check(override.split(/\s+/));
+});
+
 test('Windows stage links are direct and leave package manifests intact during the build',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
   const listenerCounts = () => ['exit', 'SIGINT', 'SIGTERM'].map(event => process.listenerCount(event));

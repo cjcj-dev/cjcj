@@ -94,11 +94,7 @@ function renameWorkspace(from, to) {
 }
 
 export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prepareWorkspace } = {}) {
-  const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
-  const sdkLibraries = new Set([
-    ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
-    ...WINDOWS_CXX_RUNTIME_DLLS.map((dll) => '${CANGJIE_HOME}/bin/' + dll),
-  ]);
+  const { llvm, isSdkLibrary } = await windowsCompilerLibraries(sdk);
   const cxx = path.join(mingw, 'x86_64-w64-mingw32/lib');
   // The compiler driver searches the SDK's MinGW lib directory before user link options.
   const cxxImportLibraries = await Promise.all(
@@ -157,12 +153,12 @@ export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prep
       const options = effectiveLinkOptions(manifest, 'windows_x86_64');
       const isCompiler = member.name === 'cjc';
       const oldResponse = '@.native-link/' + member.name + '.rsp';
-      const stageLibrary = (arg) => sdkLibraries.has(arg) || arg === oldResponse;
+      const stageLibrary = (arg) => isSdkLibrary(arg) || arg === oldResponse;
       if (!options.some(stageLibrary)) continue;
       const inputs = options
         .filter((arg) => !stageLibrary(arg))
         .map((arg) => arg.startsWith('runtime_shim/') ? path.join(source, arg) : arg);
-      const args = [...llvm.map((row) => row.file), ...cxxImportLibraries];
+      const args = [...llvm, ...cxxImportLibraries];
       if (isCompiler && useWindowsMimalloc) {
         args.push(
           winMimallocShim,
@@ -232,23 +228,26 @@ export function verifyWindowsCxxRuntimeImports(importsText, binaryPath, required
     );
 }
 
-async function compilerLlvmLibraries(sdk, platform) {
-  return Promise.all(
-    [platform.llvmLibrary, platform.llvmFoundationLibrary].filter(Boolean).map(async (name) => {
-      const relative = 'third_party/llvm/' + platform.llvmDirectory + '/' + name;
-      return { relative, file: await fs.realpath(path.join(sdk, relative)) };
-    }),
-  );
+async function windowsCompilerLibraries(sdk) {
+  const platform = sdkPlatform('windows_x86_64');
+  const relative = [platform.llvmLibrary, platform.llvmFoundationLibrary]
+    .filter(Boolean)
+    .map((name) => 'third_party/llvm/' + platform.llvmDirectory + '/' + name);
+  const sdkLibraries = new Set([
+    ...relative.map((file) => '${CANGJIE_HOME}/' + file),
+    ...WINDOWS_CXX_RUNTIME_DLLS.map((dll) => '${CANGJIE_HOME}/bin/' + dll),
+  ]);
+  return {
+    llvm: await Promise.all(relative.map((file) => fs.realpath(path.join(sdk, file)))),
+    // CJPM expands the version after staging. Match both templated and literal DLL names.
+    isSdkLibrary: (arg) => sdkLibraries.has(arg.replace('${LLVM_VERSION}', platform.llvmVersion)),
+  };
 }
 
 // Compute the exact --override-link-option string for our cjcj-tools cjpm without
 // copying packages/ or mutating cjpm.toml on disk.
 export async function buildWindowsCompilerOverrideLinkOption(source, sdk, mingw, temp) {
-  const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
-  const sdkLibraries = new Set([
-    ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
-    ...WINDOWS_CXX_RUNTIME_DLLS.map((dll) => '${CANGJIE_HOME}/bin/' + dll),
-  ]);
+  const { llvm, isSdkLibrary } = await windowsCompilerLibraries(sdk);
   const cxx = path.join(mingw, 'x86_64-w64-mingw32/lib');
   const cxxImportLibraries = await Promise.all(
     WINDOWS_CXX_RUNTIME_DLLS.map((dll) => windowsCxxImportLibrary(cxx, dll)),
@@ -263,13 +262,13 @@ export async function buildWindowsCompilerOverrideLinkOption(source, sdk, mingw,
     ? workspaceLinkOptions(await fs.readFile(rootManifestPath, 'utf8'))
     : [];
   const options = effectiveLinkOptions(manifest, 'windows_x86_64');
-  const stageLibrary = (arg) => sdkLibraries.has(arg) || arg === '@.native-link/cjc.rsp';
+  const stageLibrary = (arg) => isSdkLibrary(arg) || arg === '@.native-link/cjc.rsp';
   const pkgPrefix = options.filter((arg) => !stageLibrary(arg));
   const prefix = [
     ...workspaceTokens.filter((token) => !pkgPrefix.includes(token)),
     ...pkgPrefix,
   ];
-  const args = [...llvm.map((row) => row.file), ...cxxImportLibraries];
+  const args = [...llvm, ...cxxImportLibraries];
   if (useWindowsMimalloc) {
     args.push(
       winMimallocShim,
