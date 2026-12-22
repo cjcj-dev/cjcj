@@ -24,3 +24,8 @@ extend<T> Option<T> <: Read<Option<T>> where T <: Read<T> {
 // OPT-NOT: }
 // OPT: call void @llvm.cj.gcwrite.generic(
 // OPT: store i1 false
+
+// VERIFY: module function rule
+// VERIFY-NOT: sret must
+// VERIFY-NOT: Struct barrier
+// VERIFY-NOT: Array copy

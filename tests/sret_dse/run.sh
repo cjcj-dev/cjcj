@@ -25,6 +25,21 @@ check_ir() {
 check_ir lib/dep.bc lib LIB
 check_ir use/use.bc use USE
 check_ir lib/dep.opt.bc lib OPT
-"$llvm/bin/opt" -load-pass-plugin="$llvm/lib/libcjcj-llvm-passes-plugin.so" \
-    -passes=cj-ir-verifier -disable-output use/use.bc
+
+unset CJ_IR_VERIFIER_MODE CJ_IR_VERIFIER_REPORT
+verify=("$llvm/bin/opt" -load-pass-plugin="$llvm/lib/libcjcj-llvm-passes-plugin.so"
+        -passes=cj-ir-verifier -disable-output)
+"${verify[@]}" use/use.bc
+"${verify[@]}" lib/dep.opt.bc
+
+# The verifier skips Cangjie_OPT modules. Recheck a disassembled copy for
+# layout errors in report mode, since lowering also changes store metadata.
+"$llvm/bin/llvm-dis" lib/dep.opt.bc -o - |
+    sed 's/!"Cangjie_OPT", i32 1/!"Cangjie_OPT", i32 0/' |
+    "${verify[@]}" -cj-ir-verifier-mode=report - 2>&1 |
+    "$llvm/bin/FileCheck" "$here/lib.cj" --check-prefix=VERIFY
+
+fixture="$here/../../llvm_passes/testcases/cj-ir-verifier-dynamic-sret.ll"
+"${verify[@]}" -cj-ir-verifier-mode=report "$fixture" 2>&1 |
+    "$llvm/bin/FileCheck" "$fixture"
 exit "$failed"

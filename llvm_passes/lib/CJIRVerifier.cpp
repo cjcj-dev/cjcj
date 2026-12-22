@@ -128,11 +128,26 @@ static std::string printReportValue(const Value *V, const Module &M) {
   return OS.str();
 }
 
+// An opaque managed sret marks runtime-sized storage, not a payload layout.
+static bool isDynamicManagedSRet(const Value *V) {
+  auto *Arg = dyn_cast<Argument>(V);
+  if (!Arg || !Arg->getType()->isPointerTy() ||
+      Arg->getType()->getPointerAddressSpace() != 1)
+    return false;
+  auto *ST = dyn_cast_or_null<StructType>(Arg->getParamStructRetType());
+  return ST && ST->isOpaque();
+}
+
+static StructType *getSizedStructType(Type *Ty) {
+  auto *ST = dyn_cast_or_null<StructType>(Ty);
+  return ST && ST->isSized() ? ST : nullptr;
+}
+
 // A typed bitcast can deliberately change the verifier's view of a value.
 // In opaque IR the declaration or selecting instruction supplies that view.
 static Type *getAccessType(const Value *V) {
   auto *PT = dyn_cast<PointerType>(V->getType());
-  if (!PT)
+  if (!PT || isDynamicManagedSRet(V))
     return nullptr;
   if (Type *Ty = getCJTypedPointeeType(PT))
     return Ty;
@@ -452,8 +467,7 @@ public:
         Assert(I == 0, "sret is not on the first parameter!", F.getArg(I));
         Type *SRetTy = F.getArg(I)->getParamStructRetType();
         // A managed result has a runtime layout. Older bitcode used i8.
-        auto *ST = dyn_cast<StructType>(SRetTy);
-        bool Dynamic = PT->getAddressSpace() == 1 && ST && ST->isOpaque();
+        bool Dynamic = isDynamicManagedSRet(F.getArg(I));
         Assert(PT->getAddressSpace() == 0 ||
                    Dynamic ||
                    (PT->getAddressSpace() == 1 && SRetTy->isIntegerTy(8)),
@@ -745,7 +759,7 @@ public:
     if (!Ptr->getType()->isPointerTy())
       return true;
     Ptr = stripOuterBitCasts(Ptr);
-    if (auto *ST = dyn_cast_or_null<StructType>(getCJPointeeType(Ptr)))
+    if (auto *ST = getSizedStructType(getCJPointeeType(Ptr)))
       if (!startsWithBarrierPayload(ST, Payload))
         return false;
 
@@ -943,10 +957,10 @@ public:
         Assert(ST && ST->isSized(),
                "Struct barrier AggType must resolve to a sized struct.", &Call);
       } else if (Dst->getType()->isPointerTy()) {
-        ST = dyn_cast_or_null<StructType>(getCJPointeeType(Dst));
-        auto *SrcST = dyn_cast_or_null<StructType>(getCJPointeeType(Src));
+        ST = getSizedStructType(getCJPointeeType(Dst));
+        auto *SrcST = getSizedStructType(getCJPointeeType(Src));
         // Either end may describe an enclosing record at offset zero.
-        if (!ST || (SrcST && SrcST->isSized() && Size &&
+        if (!ST || (SrcST && Size &&
                     Size->getValue().getActiveBits() <= 64 &&
                     DL.getTypeAllocSize(SrcST) ==
                         TypeSize::getFixed(Size->getZExtValue())))
@@ -2010,7 +2024,7 @@ private:
   }
 
   Type *getArrayLayoutElementType(Type *Ty) {
-    auto *Layout = dyn_cast_or_null<StructType>(Ty);
+    auto *Layout = getSizedStructType(Ty);
     if (!Layout || !Layout->hasName() ||
         !Layout->getName().starts_with("ArrayLayout.") ||
         Layout->getNumElements() != 2)
@@ -2097,7 +2111,7 @@ private:
         if (getKnownHeapAllocation(Root, Layout))
           Known = Layout;
       }
-      if (auto *ST = dyn_cast_or_null<StructType>(Known))
+      if (auto *ST = getSizedStructType(Known))
         if (!hasIdenticalStructLayout(ST, View))
           return true;
     }

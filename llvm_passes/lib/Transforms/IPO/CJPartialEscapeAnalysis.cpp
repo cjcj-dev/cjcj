@@ -3479,7 +3479,8 @@ public:
         // origin and lets us use offsets relative to that origin instead.
         if (isa<CallBase>(BaseV) && isGCPointerType(BaseV->getType()))
           CopyType = nullptr;
-        if (!isa_and_nonnull<StructType>(CopyType)) {
+        // An opaque sret supplies no layout. Prefer the selected GEP view.
+        if (!isa_and_nonnull<StructType>(CopyType) || !CopyType->isSized()) {
           Value *Access = V;
           while (isa<BitCastOperator, AddrSpaceCastOperator>(Access))
             Access = cast<Operator>(Access)->getOperand(0);
