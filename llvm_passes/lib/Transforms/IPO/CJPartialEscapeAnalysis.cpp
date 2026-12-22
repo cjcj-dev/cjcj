@@ -227,6 +227,19 @@ void setEscapeMeta(Instruction *I) {
   I->setMetadata("ea_val", MDNode::get(I->getContext(), {}));
 }
 
+// Loop depth at which the pointer produced by I lives. A loop-header PHI holds
+// a value from the previous iteration, so it outlives the iteration that is
+// executing and belongs to the enclosing depth. An allocation inside the loop
+// that reaches it needs distinct storage per iteration and must not share the
+// single alloca hoisted to the loop preheader.
+static unsigned getPointerLoopDepth(const Instruction *I, const LoopInfo &LI) {
+  const BasicBlock *BB = I->getParent();
+  unsigned Depth = LI.getLoopDepth(BB);
+  if (Depth != 0 && isa<PHINode>(I) && LI.isLoopHeader(BB))
+    --Depth;
+  return Depth;
+}
+
 Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
                     Instruction *Val) {
   Module *M = Klass->getParent();
@@ -1434,7 +1447,7 @@ public:
         }
       } else if (Instruction *I = dyn_cast<Instruction>(Base)) {
         LoopInfo &LI = LookupLoopInfo(*I->getParent()->getParent());
-        LoopDepth = LI.getLoopDepth(I->getParent());
+        LoopDepth = getPointerLoopDepth(I, LI);
       }
       ObjectLocation *NewLoc = new ObjectLocation(
           Base, dyn_cast<Instruction>(V)->getParent()->getParent(), LoopDepth);
@@ -1750,6 +1763,19 @@ public:
     auto Loc = getOrCreateLocation(&PI);
     for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
       updateLoc(Loc, PI.getIncomingValue(Idx));
+    }
+    // A header PHI that also merges an object allocated outside the loop stays
+    // escaped, as it was when it was modelled at the depth of the loop body.
+    LoopInfo &LI = LookupLoopInfo(*PI.getFunction());
+    if (Loop *L = LI.getLoopFor(PI.getParent());
+        L && L->getHeader() == PI.getParent()) {
+      for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
+        if (L->contains(PI.getIncomingBlock(Idx)))
+          continue;
+        ObjectLocation *In = getOrCreateLocation(PI.getIncomingValue(Idx));
+        if (In && In->LoopDepth < L->getLoopDepth())
+          Loc->Escaped = true;
+      }
     }
     enqueueUsers(&PI);
   }
@@ -2176,7 +2202,7 @@ public:
       }
     } else if (Instruction *I = dyn_cast<Instruction>(Val)) {
       if (LI != nullptr) {
-        LD = LI->getLoopDepth(I->getParent());
+        LD = getPointerLoopDepth(I, *LI);
       }
     }
     GCPtr *New = new GCPtr(Val, LD, EAImpl);
