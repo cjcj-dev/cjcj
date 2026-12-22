@@ -81,6 +81,7 @@ const static StringRef ArithmeticExceptionMangleStr =
     "CJ_MCC_ThrowArithmeticException";
 const static StringRef C2NStubStr = "CJ_MCC_C2NStub";
 const static StringRef N2CStubStr = "CJ_MCC_N2CStub";
+const static StringRef NewObjectStr = "CJ_MCC_NewObject";
 const static StringRef FinalizerStr = "CJ_MCC_OnFinalizerCreated";
 
 struct RuntimeLoweringInfo {
@@ -1315,6 +1316,17 @@ private:
     }
   }
 
+  // Let LLVM remove allocations whose result is unused. The kind omits
+  // "zeroed" because the object header already holds the TypeInfo, and the
+  // function is not nounwind because it can throw OutOfMemoryError.
+  void markRemovableAllocation(Function *Func) {
+    AttrBuilder B(C);
+    B.addAttribute(Attribute::WillReturn);
+    B.addAllocKindAttr(AllocFnKind::Alloc);
+    B.addAttribute("alloc-family", "cangjie");
+    Func->addFnAttrs(B);
+  }
+
   Function *getOrInsertRuntimeFunc(CallBase *CI, bool GCLeafFunc, bool GCMalloc,
                                    FunctionType *FuncType = nullptr) {
     StringRef Callee = getRuntimeFuncName(CI);
@@ -1344,6 +1356,8 @@ private:
       Func->setOnlyReadsMemory();
     else if (accessesCallerMemory(CI->getIntrinsicID()))
       Func->removeFnAttr(Attribute::Memory);
+    if (Callee == NewObjectStr)
+      markRemovableAllocation(Func);
     return Func;
   }
 
