@@ -2463,7 +2463,7 @@ private:
             break;
           }
         } else if (I->isLifetimeStartOrEnd() &&
-                   I->getOperand(1)->stripPointerCasts() == AI) {
+                   cast<CallBase>(I)->getArgOperand(0)->stripPointerCasts() == AI) {
           return false;
         }
       }
