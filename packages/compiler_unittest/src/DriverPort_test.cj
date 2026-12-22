@@ -109,15 +109,14 @@ public class DriverToolOptionsTest {
 
     // Positive control for the extractor used below. Without it, a broken `optionNamesFor` would
     // make every forbidden-name count 0 and the real assertion would pass vacuously.
-    // `cangjie-pipeline` is passed bare at both levels; `cj-safepoint-outline` is passed as
-    // `--cj-safepoint-outline=false` at O2 only -- so this also proves the `=value` strip works
-    // and that the count actually moves between levels.
+    // `--relocation-model=pic` is passed at both levels; `--cj-safepoint-outline=false` at O2 only -- so this
+    // also proves the `=value` strip works and that the count actually moves between levels.
     @TestCase
     public func optionNameExtractorActuallyFindsThings(): Unit {
         let o0 = optionNamesFor(OptimizationLevel.O0)
         let o2 = optionNamesFor(OptimizationLevel.O2)
-        @Expect(countOption(o0, "cangjie-pipeline"), 1)
-        @Expect(countOption(o2, "cangjie-pipeline"), 1)
+        @Expect(countOption(o0, "relocation-model"), 1)
+        @Expect(countOption(o2, "relocation-model"), 1)
         @Expect(countOption(o0, "cj-safepoint-outline"), 0)
         @Expect(countOption(o2, "cj-safepoint-outline"), 1)
     }

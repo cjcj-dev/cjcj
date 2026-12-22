@@ -75,10 +75,53 @@ class ModalWriteTest {
         let (holder, holderTy) = Class("Holder")
         let (heap, heapTy) = Class("Heap")
         let (_, payloadTy) = Class("Payload")
-        // A modal final field exposes whether the classifier uses the pointee's heap mode.
+        // This write takes the checked barrier under either owner; HeapHopPlainField tells the two owners apart.
         heap.AddField("payload", c.GetRefTy(c.WithModal(payloadTy, ModalInfo(CHIRMode.MAYBE))))
         holder.AddField("heap", c.GetRefTy(heapTy), demode: true)
+        Check(c.WithModal(holderTy, ModalInfo(CHIRMode.MUST)), [0u64, 0u64], ModalWriteKind.MAYBE_LOCAL)
+    }
+
+    @TestCase
+    func HeapHopPlainField(): Unit {
+        let (holder, holderTy) = Class("Holder")
+        let (heap, heapTy) = Class("Heap")
+        let (_, payloadTy) = Class("Payload")
+        heap.AddField("payload", c.GetRefTy(payloadTy))
+        holder.AddField("heap", c.GetRefTy(heapTy), demode: true)
         Check(c.WithModal(holderTy, ModalInfo(CHIRMode.MUST)), [0u64, 0u64], ModalWriteKind.ORDINARY)
+    }
+
+    @TestCase
+    func HeapOwnerModalFieldUsesMaybeLocalBarrier(): Unit {
+        for (mode in [CHIRMode.MAYBE, CHIRMode.MUST]) {
+            let (holder, holderTy) = Class("Holder")
+            let (_, payloadTy) = Class("Payload")
+            holder.AddField("payload", c.GetRefTy(c.WithModal(payloadTy, ModalInfo(mode))))
+            Check(holderTy, [0u64], ModalWriteKind.MAYBE_LOCAL)
+        }
+    }
+
+    // Every row of the official decision table, plus the region-storage exception.
+    @TestCase
+    func DecisionTableMatchesOfficial(): Unit {
+        for (owner in [0u8, 1u8, 2u8]) {
+            for (member in [0u8, 1u8, 2u8]) {
+                for (inlineGeneric in [false, true]) {
+                    let regional = owner != 0
+                    func select(copyable: Bool, demode: Bool): String {
+                        KindName(SelectModalWrite(owner, member, copyable: copyable, demode: demode,
+                            inlineGeneric: inlineGeneric, regionStorageOnly: false))
+                    }
+                    @Expect(select(true, false), if (regional) { "maybe-local" } else { "ordinary" })
+                    @Expect(select(true, true), if (regional) { "maybe-local" } else { "ordinary" })
+                    @Expect(select(false, true), if (regional) { "demode" } else { "ordinary" })
+                    let proven = member == 0 || (owner == 2 && member == 2 && !inlineGeneric)
+                    @Expect(select(false, false), if (proven) { "ordinary" } else { "maybe-local" })
+                }
+            }
+        }
+        @Expect(KindName(SelectModalWrite(2, 0, copyable: false, demode: false, inlineGeneric: false,
+            regionStorageOnly: true)), "demode")
     }
 
     @TestCase
