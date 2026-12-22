@@ -196,6 +196,15 @@ void addO2Extras(ModulePassManager &MPM) {
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
 }
 
+// PassBuilder only enables SLP vectorization by itself when it parses a
+// pipeline alias. Building through the alias gives `opt` the same tuning
+// options as the in-process backend, which already sets them.
+void addLLVMPipeline(ModulePassManager &MPM, PassBuilder &PB, StringRef Alias,
+                     OptimizationLevel Level) {
+  cantFail(PB.parsePassPipeline(
+      MPM, (Alias + "<O" + Twine(speedupLevel(Level)) + ">").str()));
+}
+
 thread_local bool InCangjiePipeline = false;
 thread_local bool InCangjieSizePipeline = false;
 
@@ -317,7 +326,10 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
     addO2Extras(MPM);
   bool SavedSizePipeline = InCangjieSizePipeline;
   InCangjieSizePipeline = OptimizeForSize;
-  MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
+  if (speedupLevel(Level) >= 2)
+    addLLVMPipeline(MPM, PB, "default", Level);
+  else
+    MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
   InCangjieSizePipeline = SavedSizePipeline;
   if (OptimizeForSize)
     MPM.addPass(CJMergeKeyCleanupPass());
@@ -409,7 +421,7 @@ void registerCangjiePipeline(PassBuilder &PB) {
             MPM.addPass(CJThreadSanitizerPass());
           addCangjiePre(MPM, OptimizationLevel::O2);
           MPM.addPass(CJIRVerifier());
-          MPM.addPass(PB.buildLTOPreLinkDefaultPipeline(OptimizationLevel::O2));
+          addLLVMPipeline(MPM, PB, "lto-pre-link", OptimizationLevel::O2);
           addO2Extras(MPM);
           addCangjiePost(MPM, OptimizationLevel::O2, true);
           return true;
@@ -425,7 +437,9 @@ void registerCangjiePipeline(PassBuilder &PB) {
         if (PostLevel) {
           if (EnableCJPtrAuthBackwardCFI)
             MPM.addPass(PtrAuthBackwardCFIPass());
-          if (IsThin)
+          if (speedupLevel(*PostLevel) >= 2)
+            addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", *PostLevel);
+          else if (IsThin)
             MPM.addPass(PB.buildThinLTODefaultPipeline(*PostLevel, nullptr));
           else
             MPM.addPass(PB.buildLTODefaultPipeline(*PostLevel, nullptr));
