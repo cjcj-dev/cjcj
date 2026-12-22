@@ -3,15 +3,15 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "bbce006d3c6a3d9a1b556b1bea4358e6e4b6b671"
+      "sha": "d0429743024b16bae557e6da2dace23f6070b66b"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "e76fd7f18b8ae844f907e874c76e2406742c61b3"
+      "sha": "6160ea6d2336606a38526ccb6d5fd1210c300ee1"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
-      "sha": "9d35bf5db9368929591783f9934dffbd686d482b"
+      "sha": "5664dec964c6ec2c7a4016606c5f092c9bf22a65"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
@@ -19,7 +19,7 @@
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "b8d4c6599a952851af18c65535238606ad6271c0"
+      "sha": "042a4f41ee7b90c46cdb9afba4a1a1762ddbeeb4"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
@@ -97,7 +97,7 @@
     },
     "wasiSysroot": {
       "version": "21.0",
-      "llvmMajor": 15,
+      "llvmMajor": 23,
       "nodeMinMajor": 20,
       "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-21/wasi-sysroot-21.0.tar.gz",
       "sha256": "6aac42fc29474f052ac8fb92f45658a9fedf196857eba2493e14216667fff524"
