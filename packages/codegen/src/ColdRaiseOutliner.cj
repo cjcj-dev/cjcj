@@ -590,7 +590,7 @@ private func CollectEntryInitCall(user: LLVMValueRef, address: LLVMValueRef,
     let name = ColdRaiseCalleeName(user)
     let count = unsafe { LLVMGetNumOperands(user) }
     if (name.startsWith("llvm.lifetime.start.") || name.startsWith("llvm.lifetime.end.")) {
-        return count == 3 && unsafe { LLVMGetOperand(user, 1u32) }.toUIntNative() == address.toUIntNative()
+        return count == 2 && unsafe { LLVMGetOperand(user, 0u32) }.toUIntNative() == address.toUIntNative()
     }
     if (!(name == "llvm.cj.memset" || name.startsWith("llvm.cj.memset.") || name.startsWith("llvm.memset.")) ||
         count != 5 || unsafe { LLVMGetOperand(user, 0u32) }.toUIntNative() != address.toUIntNative()) {

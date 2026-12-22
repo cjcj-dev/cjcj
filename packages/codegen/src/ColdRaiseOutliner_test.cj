@@ -565,6 +565,26 @@ public class ColdRaiseOutlinerTest {
     }
 
     @TestCase
+    public func allowsEntryLifetimeMarkersOnRecreatedAlloca(): Unit {
+        let module = NewModule(CGFixture("cold_raise_outliner"))
+        try (ir = IRBuilder2(module)) {
+            let (function, _) = EmitColdRaiseReadingEntryAlloca(ir, module, "cold.raise.test.lifetime", { slot =>
+                let types = ArrayList<LLVMTypeRef>([unsafe { LLVMTypeOf(slot) }])
+                let args = ArrayList<LLVMValueRef>([slot])
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.start", types, args)
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.end", types, args)
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.start", types, args)
+                let _ = ir.CreateStore(ir.GetInt64(0), slot)
+            })
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, function), 1)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func replaysEntryZeroMemsetWithItsOriginalLength(): Unit {
         let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
