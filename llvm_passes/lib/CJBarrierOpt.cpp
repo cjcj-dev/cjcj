@@ -43,6 +43,7 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Scalar.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -388,15 +389,13 @@ public:
         continue;
 
       if (barriersCheckFail(SI->getPointerOperand(), SI)) {
-        report_fatal_error("Need write barrier in function: " +
-                           Twine(F->getName()) + "!!!");
+        reportMissingBarrier(SI);
       }
     }
 
     for (auto Mem : MemSet) {
       if (barriersCheckFail(Mem->getArgOperand(0), Mem)) {
-        report_fatal_error("Need write barrier in function: " +
-                           Twine(F->getName()) + "!!!");
+        reportMissingBarrier(Mem);
       }
     }
 
@@ -416,6 +415,19 @@ public:
   }
 
 private:
+  // Name the offending access and its pointer operands, so that a failure in a
+  // large package can be diagnosed from the build log alone.
+  [[noreturn]] void reportMissingBarrier(Instruction *I) {
+    std::string Msg;
+    raw_string_ostream OS(Msg);
+    OS << "Need write barrier in function: " << F->getName() << "!!!\n"
+       << "  instruction:" << *I;
+    for (Value *Op : I->operands())
+      if (isa<Instruction>(Op) && Op->getType()->isPointerTy())
+        OS << "\n  operand:" << *Op;
+    report_fatal_error(Twine(Msg));
+  }
+
   Function *F;
   LoopInfo *LI;
   const DataLayout &DL;
@@ -886,17 +898,28 @@ private:
       return containsRefInStruct(ST, Offset, Offset + Bytes);
     };
 
-    auto Payload = Check(getCJPointeeType(Ptr, Site), 0);
-    if (Payload.has_value() || Site->getMetadata(LLVMContext::MD_cj_agg))
-      return Payload;
+    // The layout of a managed object describes its payload, which starts behind
+    // the object header.
+    auto IsManagedObject = [](Value *V) {
+      return isa<CallBase>(V) && isGCPointerType(V->getType());
+    };
 
-    // Use the GEP's explicit source layout even for a bare opaque argument.
     // Do not strip zero-index GEPs along with the pointer casts.
     while (isa<BitCastOperator, AddrSpaceCastOperator>(Ptr))
       Ptr = cast<Operator>(Ptr)->getOperand(0);
+
+    // Without AggType, a bare object points at its header, not at its payload.
+    bool HasAggType = Site->getMetadata(LLVMContext::MD_cj_agg) != nullptr;
+    if (HasAggType || !IsManagedObject(Ptr)) {
+      auto Payload = Check(getCJPointeeType(Ptr, Site), 0);
+      if (Payload.has_value() || HasAggType)
+        return Payload;
+    }
+
+    // Use the GEP's explicit source layout even for a bare opaque argument.
     APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
     if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
-      if (GEP->accumulateConstantOffset(DL, Offset)) {
+      if (GEP->accumulateConstantOffset(DL, Offset) && !Offset.isNegative()) {
         auto Range = Check(GEP->getSourceElementType(), Offset.getZExtValue());
         if (Range.has_value())
           return Range;
@@ -905,7 +928,15 @@ private:
 
     Offset = 0;
     Value *Base = Ptr->stripAndAccumulateConstantOffsets(DL, Offset, true);
-    return Check(getCJPointeeType(Base), Offset.getZExtValue());
+    if (Offset.isNegative())
+      return std::nullopt;
+    uint64_t PayloadOffset = Offset.getZExtValue();
+    if (IsManagedObject(Base)) {
+      if (PayloadOffset < ObjectHeadSize)
+        return std::nullopt;
+      PayloadOffset -= ObjectHeadSize;
+    }
+    return Check(getCJPointeeType(Base), PayloadOffset);
   }
 
   // Returns true when should be a barrier, false otherwise. Note that you need
