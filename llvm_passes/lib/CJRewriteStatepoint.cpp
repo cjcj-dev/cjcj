@@ -271,20 +271,6 @@ using RematCandTy = MapVector<Value *, RematerizlizationCandidateRecord>;
 
 char CJRewriteStatepointLegacyPass::ID = 0;
 
-// Return true, if it is the this argument of a function.
-
-static bool isMutThisArg(Argument *Arg) {
-  Function *CallFunc = Arg->getParent();
-  if (!CallFunc->hasFnAttribute("record_mut"))
-    return false;
-
-  if (CallFunc->hasParamAttribute(0, Attribute::StructRet)) {
-    return Arg->getArgNo() == 1;
-  } else {
-    return Arg->getArgNo() == 0;
-  }
-}
-
 static bool isAddrspaceCastToGCPointer(Value *V, Value *Def) {
   if (!isGCPointerType(V->getType())) {
     return false;
@@ -444,9 +430,9 @@ static Value *findBaseDefiningValue(Value *I, DefiningValueMapTy &Cache,
     return findBaseDefiningValueOfVector(I, Cache, KnownBases);
 
   if (auto *Arg = dyn_cast<Argument>(I)) {
-    // A record_mut receiver can be derived. Its companion argument carries
-    // the GC base in both pointer modes.
-    if (isGCPointerType(Arg->getType()) && isMutThisArg(Arg)) {
+    // Dead argument elimination can drop the companion base while leaving
+    // record_mut on the function. Only use a surviving managed pointer pair.
+    if (isCJMutThisArg(Arg)) {
       Value *ArgBase = Arg->getParent()->getArg(Arg->getArgNo() + 1);
       Cache[I] = ArgBase;
       setKnownBase(ArgBase, /* IsKnownBase */ true, KnownBases);
