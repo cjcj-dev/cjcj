@@ -55,8 +55,17 @@ receiver() {
     ./receiver
 }
 
+generic() {
+    # The local overload forwards to the half-local overload with the same type arguments.
+    local flags=(-O2 --experimental --enable-local-mode --dy-std)
+    export LD_LIBRARY_PATH="$PWD:${LD_LIBRARY_PATH:-}"
+    "$cjc" "${flags[@]}" --output-type=dylib "$here/generic/forms.cj" -o libforms.so
+    "$cjc" "${flags[@]}" --import-path . -L . -lforms "$here/generic/client.cj" -o client
+    ./client
+}
+
 failed=0
-for name in annotation logbase symlink constructor receiver qualified; do
+for name in annotation logbase symlink constructor receiver qualified generic; do
     mkdir "$out/$name"
     set +e
     (set -ex; cd "$out/$name"; "$name") >"$out/$name.log" 2>&1
