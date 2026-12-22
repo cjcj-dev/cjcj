@@ -9,7 +9,10 @@ export const STDLIB_SHARDS = Object.freeze([1, 2, 3]);
 // spreads std.unittest* and other large dependency roots across separate shards
 // instead of stacking them on one shard via alphabetical modulo slicing.
 const PACKAGE_WEIGHTS = Object.freeze({
-  'std.core': 67,
+  // std.core has the most sources (67), but every other package depends on std.core.cjo,
+  // so every shard compiles it as a Ninja prerequisite whoever owns the target. Charging
+  // its owner for that shared cost would only leave the shard short of real work.
+  'std.core': 1,
   'std.unittest': 54,
   'std.net': 36,
   'std.unittest.mock': 31,
@@ -36,11 +39,10 @@ const PACKAGE_WEIGHTS = Object.freeze({
   'std.regex': 6,
 });
 
-function packageStem(target) {
-  const base = path.posix.basename(target);
-  if (base.startsWith('lib') && base.endsWith('.a')) return base.slice(3, -2);
-  if (base.endsWith('.bc')) return base.slice(0, -3);
-  return base;
+// AddCangjieSource.cmake names the native archive modules/<tuple>/std/std.<pkg>.a and its
+// bitcode modules/<tuple>_bc/std/libstd.<pkg>.bc. Accept the prefix on either one.
+export function packageStem(target) {
+  return path.posix.basename(target).replace(/^lib(?=.*\.(?:a|bc)$)/, '').replace(/\.(?:a|bc)$/, '');
 }
 
 /**
@@ -134,6 +136,17 @@ function compilePackages(tuple, shard, out, jobs) {
   if (!(index <= count && count <= packages.length)) throw Error('invalid --package-shard ' + shard);
   const targets = partitionStdlibTargets(packages, count, index);
   run('ninja', ['-j', jobs, ...targets]);
+  copyPackageOutputs(build, targets, tuple, out);
+}
+
+/** Copies every package of a finished stdlib build in the layout of `--package-shard 1/1`. */
+export function exportStdlibPackages({ build, tuple, out }) {
+  const targets = stdlibNinjaTargets(build).filter((target) => packageOutputs(target, tuple).length);
+  if (!targets.length) throw Error('no stdlib packages to export from ' + build);
+  copyPackageOutputs(build, targets, tuple, path.resolve(out));
+}
+
+function copyPackageOutputs(build, targets, tuple, out) {
   for (const target of targets) {
     for (const file of packageOutputs(target, tuple)) {
       const source = path.join(build, file);

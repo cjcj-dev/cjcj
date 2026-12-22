@@ -312,7 +312,8 @@ export function computeReleasePlan(rawInputs = {}) {
   const preparePlatforms = new Set([
     ...stage2Hosts.map((host) => host.platform),
     ...coreHosts.map((host) => host.platform),
-    ...(seeded ? coreHosts.map((host) => host.seed_platform) : []),
+    // Seed, fast and incremental compilers get this run's native base staged on top.
+    ...(seeded || fast || incrementalBootstrap ? coreHosts.map((host) => host.seed_platform) : []),
     ...extrasHosts.map((host) => host.platform),
     ...(runExtrasDarwinX64 ? ['darwin-x64'] : []),
   ]);
@@ -372,17 +373,19 @@ export function computeReleasePlan(rawInputs = {}) {
   const crossLinuxBuilds = crossBuilds.filter(({ host }) => !isDarwinPlatform(host));
   const crossDarwinBuilds = crossBuilds.filter(({ host }) => isDarwinPlatform(host));
   // Two-phase Darwin stage 3 cross-compiles the staticlibs on Linux, so it needs the Linux SDK that
-  // this run builds (full) or fetches (seed). Otherwise ('') Darwin keeps the single-phase build.
+  // this run builds, or that a core host already consumes (and the plan has therefore verified):
+  // a Prepare or CI ci-sdk, or the seed of seed/fast mode. A subset without one gets '' and keeps
+  // the single-phase Darwin build.
   const linuxSdkAvailable =
-    !incrementalBootstrap &&
-    !prepareCiSdkSet.has('linux-x64') &&
-    (bootstrapMode === 'full'
-      ? stage2LinuxHosts.some((host) => host.platform === 'linux-x64')
-      : bootstrapMode === 'seed' && coreHosts.some((host) => host.seed_platform === 'linux-x64'));
+    coreHosts.some((host) => host.seed_platform === 'linux-x64') ||
+    stage2LinuxHosts.some((host) => host.platform === 'linux-x64');
   const darwinSplit =
     linuxSdkAvailable && (coreHosts.some((host) => isDarwinPlatform(host.platform)) || runDarwinX64);
-  const darwinStaticlibsSdkArtifact = darwinSplit ? `${coreInputArtifactPrefix}linux-x64` : '';
-  const darwinStaticlibsSdkRunId = darwinSplit ? coreInputRunId : '';
+  // Same choice as the core host inputs above and sdk_artifact/sdk_run_id in release.yml.
+  let linuxSdk = [`${coreInputArtifactPrefix}linux-x64`, coreInputRunId];
+  if (prepareCiSdkSet.has('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', prepareRunId];
+  else if (incrementalBootstrap && !incrementalCiSdks.includes('linux-x64')) linuxSdk = ['stage2-sdk-linux-x64', ''];
+  const [darwinStaticlibsSdkArtifact, darwinStaticlibsSdkRunId] = darwinSplit ? linuxSdk : ['', ''];
 
   return {
     mode,

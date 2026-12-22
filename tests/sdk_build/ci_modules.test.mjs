@@ -1681,7 +1681,7 @@ test('Release guards every native base and SDK handoff', () => {
       assert.doesNotMatch(run, /setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)(?:\.tar|\s|$)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['stdlib-shard', 'host-sdk-core', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['stdlib-shard', 'darwin-staticlibs', 'host-sdk-core', 'host-sdk-extras-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
       }
     }

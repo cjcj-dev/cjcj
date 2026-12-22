@@ -223,7 +223,11 @@ jobs:
         case "$PLATFORM" in
           windows-x64|darwin-x64) args+=(--platform "$PLATFORM" --native ../base/native) ;;
         esac
-        if [[ -n "${SHARD:-}" ]]; then
+        if [[ "${SHARD:-}" == 1/1 ]]; then
+          # The only shard compiles everything, so let it finish the final std too. It still exports
+          # the packages: darwin-staticlibs and an uncached host-sdk-core consume the shard artifact.
+          node build/build-stdlib.mjs "${args[@]}" --package-shard-out "$RUNNER_TEMP/stdlib-shard" --out ../final-std
+        elif [[ -n "${SHARD:-}" ]]; then
           node build/build-stdlib.mjs "${args[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
         else
           # The launcher compiles missing packages. Never retry a failed final build.
@@ -240,6 +244,18 @@ jobs:
         if-no-files-found: error
         compression-level: 0
         retention-days: 2
+    # Single-shard platforms (darwin-x64): hand the finished std to host-sdk-core through the cache,
+    # so it neither fetches the stdlib sources nor builds them again. Both steps need every step
+    # above to succeed; without the cache host-sdk-core still builds from the shard artifact.
+    - name: Stage the complete final std for caching
+      if: strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''
+      run: mv ../final-std "$RUNNER_TEMP/final-std-cache"
+    - name: Save the complete final std
+      if: strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: *final_std_cache_path
+        key: ${{ needs.stdlib-cache-probe.outputs.key }}
     - uses: ./.github/actions/sccache
       if: always() && steps.sccache.outcome == 'success'
       with:
@@ -420,8 +436,8 @@ jobs:
   # Two-phase Darwin stage 3, phase staticlibs: a 4-core Linux runner cross-compiles every static
   # library build-member to Mach-O from the Linux stage 2/seed SDK, so host-sdk-core on macOS only
   # compiles packages/cjc and links it (--phase link). host-sdk-core falls back to the
-  # single-phase build whenever this job is skipped (no Linux SDK, e.g. a darwin-only subset or an
-  # incremental run) or fails: it only consumes `ready == 'true'`.
+  # single-phase build whenever this job is skipped (no Linux SDK, e.g. a darwin-only subset) or
+  # fails: it only consumes `ready == 'true'`.
   darwin-staticlibs:
     needs: [stdlib-cache-probe, stdlib-shard]
     if: ${{ !cancelled() && inputs.linux_sdk_artifact != '' && startsWith(inputs.platform, 'darwin-') && (needs.stdlib-cache-probe.outputs.hit == 'true' || needs.stdlib-shard.result == 'success') }}
@@ -437,29 +453,29 @@ jobs:
         swap: 'true'
     - *native_base
     - *verify_base
-    - name: Download the Linux stage 2 or seed SDK
+    - name: Download the Linux stage 2, CI or seed SDK
       uses: actions/download-artifact@v8.0.2
       with:
         name: ${{ inputs.linux_sdk_artifact }}
         github-token: ${{ github.token }}
         run-id: ${{ inputs.linux_sdk_run_id }}
-    - name: Unpack the Linux stage 2 or seed SDK
-      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required
+    - name: Unpack the Linux stage 2, CI or seed SDK
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - name: Install Linux build dependencies
       run: node build/setup.mjs deps --platform linux-x64 --mode cross
-    - name: Install Linux cjpm host SDK for full bootstrap
+    - name: Install Linux cjpm host SDK
       if: inputs.bootstrap_mode != 'seed'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
-    - name: Download Linux native base for the seed compiler
-      if: inputs.bootstrap_mode == 'seed'
+    - name: Download Linux native base for the seed or incremental compiler
+      if: inputs.bootstrap_mode == 'seed' || inputs.incremental
       uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-linux-x64
         github-token: ${{ github.token }}
         run-id: ${{ inputs.prepare_run_id }}
         path: ${{ runner.temp }}/linux-base
-    - name: Stage current Linux tools for the seed compiler
-      if: inputs.bootstrap_mode == 'seed'
+    - name: Stage current Linux tools for the seed or incremental compiler
+      if: inputs.bootstrap_mode == 'seed' || inputs.incremental
       run: |-
         node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
         node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64

@@ -308,8 +308,7 @@ async function buildExtras(options, darwinToolsSdk) {
         '-t',
         'release',
         ...stdxTargetArgs,
-        ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers',
-          '--without-unittest-concurrent'] : []),
+        ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
         '--build-args=--experimental',
@@ -348,7 +347,8 @@ async function buildExtras(options, darwinToolsSdk) {
   if (darwinTarget) {
     // Keep the pinned checkout and the runnable ARM64 SDK intact. The tool recipes
     // use the staged compiler and both tuples, and link against the final x64 frontend.
-    overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
+    // The stdx step above already overlaid the target tuple onto this same SDK copy.
+    if (!steps.includes('stdx')) overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
     copyTree(toolsSource, tools, {
       filter: (file) => path.basename(file) !== '.git',
       mode: fs.constants.COPYFILE_FICLONE,

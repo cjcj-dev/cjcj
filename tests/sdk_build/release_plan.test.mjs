@@ -1180,12 +1180,48 @@ test('darwin-arm64 extras and packaging are never blocked by the darwin-x64 lane
   assert.match(pkg.if, /needs\.plan\.outputs\.run_extras_darwin_x64 != 'true' && needs\.host-sdk-extras-darwin-x64\.result == 'skipped'/);
 });
 
-test('release plan hands the Linux SDK to two-phase Darwin stage 3 only when this run has it', () => {
+test('release plan hands the Linux SDK to two-phase Darwin stage 3 whenever one is available', () => {
   const full = computeReleasePlan({ bootstrap: 'full' });
   assert.equal(full.darwin_staticlibs_sdk_artifact, 'stage2-sdk-linux-x64');
   assert.equal(full.darwin_staticlibs_sdk_run_id, full.core_input_run_id);
   const seed = computeReleasePlan({ bootstrap: 'seed' });
   assert.equal(seed.darwin_staticlibs_sdk_artifact, 'host-sdk-linux-x64');
+  assert.equal(seed.darwin_staticlibs_sdk_run_id, seed.core_input_run_id);
+
+  const linuxSdk = (inputs) => {
+    const plan = computeReleasePlan(inputs);
+    // Seed, fast and incremental compilers get the current Linux native base staged on top.
+    assert.ok(plan.prepare_artifacts.includes('native-base-linux-x64'));
+    return { plan, sdk: [plan.darwin_staticlibs_sdk_artifact, plan.darwin_staticlibs_sdk_run_id] };
+  };
+  // A reused Prepare SDK replaces the Linux stage 2 build, whether or not other hosts are reused.
+  for (const prepareCiSdks of [['linux-x64'], ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64']]) {
+    const prepare = linuxSdk({ bootstrap: 'full', prepareRunId: '555', prepareCiSdks });
+    assert.deepEqual(prepare.sdk, ['ci-sdk-linux-x64', '555']);
+    assert.ok(prepare.plan.prepare_artifacts.includes('ci-sdk-linux-x64'), 'the plan must verify the Prepare SDK');
+  }
+  // Prepare supplies only Darwin: Linux stage 2 is still built by this run.
+  assert.deepEqual(linuxSdk({ bootstrap: 'full', prepareRunId: '555', prepareCiSdks: ['darwin-arm64'] }).sdk, ['stage2-sdk-linux-x64', '']);
+  const incremental = linuxSdk({ bootstrap: 'incremental', ciRunId: '888', incrementalCiSdks: ['linux-x64', 'darwin-arm64'] });
+  assert.deepEqual(incremental.sdk, ['ci-sdk-linux-x64', incremental.plan.incremental_ci_run_id]);
+  assert.equal(incremental.plan.incremental_ci_run_id, '888');
+  assert.ok(incremental.plan.required_artifacts['888'].some((need) => JSON.stringify(need).includes('ci-sdk-linux-x64')));
+  // The CI run has no Linux SDK: use the stage 2 this run builds, never a missing ci-sdk.
+  const rebuilt = linuxSdk({ bootstrap: 'incremental', ciRunId: '888', incrementalCiSdks: ['darwin-arm64'] });
+  assert.deepEqual(rebuilt.sdk, ['stage2-sdk-linux-x64', '']);
+  assert.ok(rebuilt.plan.stage2_linux_matrix.include.some((host) => host.platform === 'linux-x64'));
+  const fast = linuxSdk({ mode: 'fast', resume: 'seed=999' });
+  assert.deepEqual(fast.sdk, ['host-sdk-linux-x64', '999']);
+  assert.ok(fast.plan.required_artifacts['999'].some((need) => JSON.stringify(need).includes('host-sdk-linux-x64')));
+
+  // Windows is cross-built from Linux, so the subset still needs (and verifies) the Linux inputs.
+  const platforms = 'windows-x64,darwin-arm64';
+  assert.deepEqual(linuxSdk({ mode: 'fast', resume: 'seed=999', platforms }).sdk, ['host-sdk-linux-x64', '999']);
+  assert.deepEqual(linuxSdk({ bootstrap: 'incremental', ciRunId: '888', incrementalCiSdks: ['linux-x64', 'darwin-arm64'], platforms }).sdk,
+    ['ci-sdk-linux-x64', '888']);
+
+  // No Darwin core to build: no Linux SDK is requested for it.
+  assert.equal(computeReleasePlan({ mode: 'fast', resume: 'seed=999', platforms: 'linux-x64' }).darwin_staticlibs_sdk_artifact, '');
   // A darwin-only subset builds no Linux stage 2, so Darwin keeps the single-phase stage 3.
   const subset = computeReleasePlan({ bootstrap: 'full', platforms: 'darwin-arm64' });
   assert.equal(subset.run_stage2_linux, false);

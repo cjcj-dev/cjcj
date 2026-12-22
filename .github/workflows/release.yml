@@ -427,6 +427,8 @@ jobs:
         path: extras-stdx-overlay.tar
         key: ${{ steps.extras_cache_key.outputs.key }}
     - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras-stdx
         platform: ${{ matrix.platform }}
@@ -457,7 +459,7 @@ jobs:
         compression-level: 0
         retention-days: 2
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.sccache.outcome == 'success'
       with:
         mode: report
         component: release-host-extras-stdx
@@ -547,6 +549,8 @@ jobs:
         path: extras-tools-overlay.tar
         key: ${{ steps.extras_cache_key.outputs.key }}
     - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras-tools
         platform: ${{ matrix.platform }}
@@ -577,7 +581,7 @@ jobs:
         compression-level: 0
         retention-days: 2
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.sccache.outcome == 'success'
       with:
         mode: report
         component: release-host-extras-tools
@@ -719,6 +723,8 @@ jobs:
       if: steps.extras_cache.outputs.cache-hit == 'true'
       run: node build/setup.mjs unpack --archive host-sdk-extras-overlay.tar --dir ../host-sdk
     - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras
         platform: ${{ matrix.platform }}
@@ -747,7 +753,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.sccache.outcome == 'success'
       with:
         mode: report
         component: release-host-extras
@@ -781,8 +787,8 @@ jobs:
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
 
   # Intel stdx and tools, split out of the core like the native hosts. Neither host-sdk-extras-darwin
-  # nor package-darwin waits for this lane. The darwin-x64 phases (stdlib shards, core, extras,
-  # package) run one after another, so the lane never holds more than two macOS runners at a time.
+  # nor package-darwin waits for this lane. The darwin-x64 phases (one stdlib shard, core, extras,
+  # package) run one after another, so the lane never holds more than one macOS runner at a time.
   host-sdk-extras-darwin-x64:
     needs:
     - plan
@@ -857,6 +863,8 @@ jobs:
       if: steps.extras_cache.outputs.cache-hit == 'true'
       run: node build/setup.mjs unpack --archive host-sdk-extras-overlay.tar --dir ../host-sdk
     - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras
         platform: darwin-x64
@@ -894,7 +902,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.sccache.outcome == 'success'
       with:
         mode: report
         component: release-host-extras
@@ -903,9 +911,9 @@ jobs:
         require-requests: ${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}
         save: ${{ job.status == 'success' }}
 
-  # One job per cross-std target (crossStdJobs in build/release-plan.mjs). Darwin is capped at
-  # two concurrent legs because the core Darwin shard and the two Rosetta stdlib shards can run
-  # beside it without exceeding GitHub's five-runner macOS limit.
+  # One job per cross-std target (crossStdJobs in build/release-plan.mjs). Darwin runs its three iOS
+  # targets in one wave: beside host-sdk-extras-darwin and the one-runner darwin-x64 lane that is
+  # GitHub's five-runner macOS limit.
   cross-std-linux:
     needs:
     - plan
@@ -937,14 +945,6 @@ jobs:
         metadata=()
         [[ "$FROM_PREPARE" != true ]] || metadata=(--compiler-sha "$GITHUB_SHA" --version "$VERSION")
         node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --github-output "$GITHUB_OUTPUT" "${metadata[@]}"
-    - name: Fetch matching sources
-      run: |-
-        ref_dir=../stage2
-        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
-        repos=runtime,bounds,pcre2
-        overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
-        if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
-        node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
     - name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components cross --github-output "$GITHUB_OUTPUT"
@@ -968,6 +968,15 @@ jobs:
       with:
         path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
         key: ${{ steps.cross_cache_key.outputs.key }}
+    - name: Fetch matching sources
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
+      run: |-
+        ref_dir=../stage2
+        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
+        repos=runtime,bounds,pcre2
+        overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
+        if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
+        node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
     - name: Install build dependencies
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode cross
@@ -975,6 +984,8 @@ jobs:
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: node build/setup.mjs cross-sdk --kind "$KIND" --out ../cross-sdk
     - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       with:
         component: release-cross-std
         platform: ${{ matrix.host }}-${{ matrix.targets[0] }}
@@ -1004,7 +1015,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.sccache.outcome == 'success'
       with:
         mode: report
         component: release-cross-std
@@ -1155,10 +1166,6 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: ./.github/actions/native-windows-tools
-      with:
-        native-compiler: 'true'
-      if: runner.os == 'Windows'
     - uses: actions/download-artifact@v8.0.2
       with:
         name: host-sdk-${{ matrix.host }}
@@ -1170,21 +1177,9 @@ jobs:
         node build/ci.mjs overlays
       env:
         GH_TOKEN: ${{ github.token }}
-    - uses: actions/setup-java@v5
-      if: matrix.host == 'linux-x64' || matrix.host == 'windows-x64'
-      with:
-        distribution: temurin
-        java-version: '17'
-    - uses: actions/download-artifact@v8.0.2
-      if: runner.os == 'Linux'
-      with:
-        name: runtime-tests-${{ matrix.host }}
-        github-token: ${{ github.token }}
-        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Package and test relocated SDK
       run: |-
         overlays=()
-        if [[ -f runtime-tests.tar ]]; then mkdir ../language; node build/setup.mjs unpack --archive runtime-tests.tar --dir ../language; overlays+=(--language-inputs ../language); fi
         for dir in ../overlays/*; do [[ ! -d "$dir" ]] || overlays+=(--cross-dir "$dir"); done
         IFS=',' read -ra targets <<< "$TARGETS"
         for target in "${targets[@]}"; do

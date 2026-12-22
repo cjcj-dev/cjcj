@@ -13,6 +13,8 @@ import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.
 
 const actionPath = './.github/actions/sccache';
 const succeeded = "${{ job.status == 'success' }}";
+const extrasMiss = "steps.extras_cache.outputs.cache-hit != 'true'";
+const crossMiss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
 const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
 const workflowJobs = {
@@ -48,14 +50,14 @@ const workflowJobs = {
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
     'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
-    'host-sdk-extras-stdx-non-darwin': ['release-host-extras-stdx', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-extras-tools-non-darwin': ['release-host-extras-tools', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras'],
-    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'host-sdk-extras-stdx-non-darwin': ['release-host-extras-stdx', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-tools-non-darwin': ['release-host-extras-tools', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
   },
   'release-host-sdk': {
     'stdlib-shard': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache', null, 'false'],

@@ -373,6 +373,61 @@ process.exit(child.status ?? 1);`);
       else assert.equal(compiled, mode === 'partial' ? 'std.core.a\n' : '');
     });
   }
+
+  // darwin-x64 has one shard. Its job finishes the std, exports the packages and only then saves
+  // the cache that lets host-sdk-core skip the sources and the final build.
+  const single = run('/usr/bin/python3', ['-c',
+    'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["stdlib-shard"]["steps"]))',
+    path.join(repo, '.github/workflows/release-host-sdk.yml')]);
+  ok(single);
+  const shardSteps = JSON.parse(single.stdout);
+  const at = (match) => {
+    const found = shardSteps.filter(match);
+    assert.equal(found.length, 1);
+    return shardSteps.indexOf(found[0]);
+  };
+  const buildAt = at(s => s.name === 'Build final stdlib shard');
+  const uploadAt = at(s => s.uses?.startsWith('actions/upload-artifact@'));
+  const stageAt = at(s => s.name === 'Stage the complete final std for caching');
+  const saveAt = at(s => s.uses?.startsWith('actions/cache/save@'));
+  assert.ok(buildAt < uploadAt && uploadAt < stageAt && stageAt < saveAt);
+  for (const i of [buildAt, uploadAt, stageAt, saveAt]) {
+    // No status function and no continue-on-error: a failed step stops everything after it.
+    assert.equal(shardSteps[i]['continue-on-error'], undefined);
+    assert.doesNotMatch(String(shardSteps[i].if ?? ''), /always\(|failure\(|cancelled\(/);
+  }
+  for (const i of [stageAt, saveAt])
+    assert.equal(shardSteps[i].if, "strategy.job-total == 1 && needs.stdlib-cache-probe.outputs.key != ''");
+  const restore = steps.find(s => s.id === 'std_cache');
+  assert.equal(shardSteps[saveAt].with.path, restore.with.path);
+  assert.equal(shardSteps[saveAt].with.key, restore.with.key);
+  for (const name of ['Fetch stdlib sources', 'Build final std'])
+    assert.equal(steps.find(s => s.name === name).if, "steps.std_cache.outputs.cache-hit != 'true'");
+  for (const mode of ['complete', 'build', 'install', 'check']) {
+    await t.test('Release single stdlib shard: ' + mode, () => {
+      for (const file of ['stage2', 'final-std', 'final-std.work', 'final-std-cache', 'stdlib-shard'])
+        fs.rmSync(path.join(dir, file), { recursive: true, force: true });
+      fs.symlinkSync('sdk', path.join(dir, 'stage2'));
+      const failure = mode !== 'complete';
+      put('sources/runtime/stdlib/fault', failure ? mode : '');
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', [buildAt, stageAt].map(i => shardSteps[i].run).join('\n')], {
+        cwd: path.join(dir, 'checkout'), encoding: 'utf8',
+        env: { ...process.env, RUNNER_TEMP: dir, PLATFORM: 'linux-x64', SHARD: '1/1' },
+      });
+      assert.equal(result.status, failure ? 1 : 0, result.stderr);
+      assert.deepEqual(result.stderr.match(/stdlib rc=\d+/g), ['stdlib rc=' + result.status]);
+      // Nothing to upload and nothing to cache unless the whole std was verified.
+      for (const file of ['stdlib-shard', 'final-std-cache'])
+        assert.equal(fs.existsSync(path.join(dir, file)), !failure, file);
+      if (failure) return;
+      assert.deepEqual(files('final-std-cache'), files('serial'));
+      assert.deepEqual(files('stdlib-shard'), files('packages'), 'same artifact as the sharded build');
+    });
+  }
+  const both = build('--out', 'both', '--package-shard', '1/3', '--package-shard-out', 'exported');
+  assert.notEqual(both.status, 0);
+  assert.match(both.stderr, /choose one stdlib shard option/);
+
   fs.unlinkSync(path.join(dir, 'sources'));
   fs.renameSync(path.join(dir, 'src'), path.join(dir, 'sources'));
   fs.writeFileSync(invocations, '');
@@ -383,27 +438,36 @@ process.exit(child.status ?? 1);`);
   assert.deepEqual(files('partial'), files('serial'));
 });
 
-test('partitionStdlibTargets keeps .a/.bc stems together and spreads heavyweight std.unittest packages', async () => {
-  const { partitionStdlibTargets } = await import('../../build/ci/stdlib-shards.mjs');
+test('partitionStdlibTargets keeps real CMake .a/.bc pairs together and spreads the non-core heavyweights', async () => {
+  const { packageStem, partitionStdlibTargets } = await import('../../build/ci/stdlib-shards.mjs');
   const tuple = 'linux_x86_64_cjnative';
+  // The names stdlib/cmake/modules/AddCangjieSource.cmake declares: only the bitcode has a lib prefix.
+  const native = (stem) => `modules/${tuple}/std/${stem}.a`;
+  const bitcode = (stem) => `modules/${tuple}_bc/std/lib${stem}.bc`;
   const stems = [
     'std.core', 'std.unittest', 'std.net', 'std.unittest.mock', 'std.unittest.testmacro',
     'std.ast', 'std.database.sql', 'std.collection', 'std.reflect', 'std.unittest.common',
     'std.unittest.prop_test', 'std.sync', 'std.io', 'std.fs', 'std.time', 'std.math',
   ];
-  const packages = stems.flatMap((stem) => [
-    `modules/${tuple}/std/lib${stem}.a`,
-    `modules/${tuple}_bc/std/${stem}.bc`,
-  ]).sort();
-  const shards = [1, 2, 3, 4].map((i) => partitionStdlibTargets(packages, 4, i));
-  assert.deepEqual(shards.flat().sort(), packages, 'exact partition with no drops or duplicates');
   for (const stem of stems) {
-    const owners = shards
-      .map((s, idx) => (s.some((t) => t.includes(`lib${stem}.a`) || t.endsWith(`/${stem}.bc`)) ? idx : -1))
-      .filter((idx) => idx >= 0);
-    assert.equal(owners.length, 1, `${stem} .a and .bc must stay on the same shard`);
+    for (const target of [native(stem), bitcode(stem), `x/lib${stem}.a`, `x/${stem}.bc`])
+      assert.equal(packageStem(target), stem, target);
   }
-  const heavy = ['std.core', 'std.unittest', 'std.net', 'std.unittest.mock'];
-  const heavyOwners = new Set(heavy.map((stem) => shards.findIndex((s) => s.some((t) => t.endsWith(`/${stem}.bc`)))));
-  assert.equal(heavyOwners.size, 4, 'top 4 heavyweight stems must land on 4 distinct shards');
+  const packages = stems.flatMap((stem) => [native(stem), bitcode(stem)]).sort();
+  for (const count of [1, 2, 3, 4, 5]) {
+    const shards = Array.from({ length: count }, (_, i) => partitionStdlibTargets(packages, count, i + 1));
+    assert.deepEqual(shards.flat().sort(), packages, `${count} shards: exact partition with no drops or duplicates`);
+    for (const stem of stems) {
+      const owner = shards.findIndex((shard) => shard.includes(native(stem)));
+      assert.ok(owner >= 0 && shards[owner].includes(bitcode(stem)),
+        `${count} shards: ${stem} .a and .bc must stay on the same shard`);
+    }
+    if (count < 4) continue;
+    const heavy = ['std.unittest', 'std.net', 'std.unittest.mock', 'std.unittest.testmacro'];
+    const owners = new Set(heavy.map((stem) => shards.findIndex((shard) => shard.includes(native(stem)))));
+    assert.equal(owners.size, 4, `${count} shards: the top 4 non-core heavyweights must land on 4 distinct shards`);
+    // Every shard builds std.core anyway, so owning it must not cost a shard its other packages.
+    const coreOwner = shards.find((shard) => shard.includes(native('std.core')));
+    assert.ok(coreOwner.length > 2, `${count} shards: the std.core owner must also own other packages`);
+  }
 });

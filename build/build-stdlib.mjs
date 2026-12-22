@@ -18,7 +18,7 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
-import { runStdlibPackageShard, useStdlibPackageShards } from './ci/stdlib-shards.mjs';
+import { runStdlibPackageShard, useStdlibPackageShards, exportStdlibPackages } from './ci/stdlib-shards.mjs';
 import {
   cleanSdkEnvironment,
   pathEnvironment,
@@ -903,8 +903,10 @@ async function buildStdPass(options, crossSdk) {
   const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
-  const { 'package-shard': packageShard, 'package-shards': packageShards } = options;
-  const shardOptions = [packageShard, packageShards].filter(option => option !== undefined);
+  const {
+    'package-shard': packageShard, 'package-shards': packageShards, 'package-shard-out': packageShardOut,
+  } = options;
+  const shardOptions = [packageShard, packageShards, packageShardOut].filter(option => option !== undefined);
   if (shardOptions.length && (shardOptions.length > 1 || cross || options.stage !== 'final-stdlib'))
     throw Error('choose one stdlib shard option for a host final-stdlib build');
   const runtime = path.resolve(options.runtime || options.native);
@@ -1151,6 +1153,9 @@ async function buildStdPass(options, crossSdk) {
     useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });
   buildPy(...buildArgs);
   finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk });
+  // Only a std whose install and required-output checks passed may supply other jobs.
+  if (packageShardOut !== undefined)
+    exportStdlibPackages({ build: stdlibBuildDir, tuple, out: packageShardOut });
 }
 
 function finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk }) {

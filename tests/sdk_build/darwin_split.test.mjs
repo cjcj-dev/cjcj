@@ -179,4 +179,9 @@ test('release-host-sdk wires phase staticlibs on Linux and phase link on macOS w
   assert.match(staticlibsBlock, /--sdk \.\.\/stage2 "\$\{host_args\[@\]\}"/);
   assert.match(staticlibsBlock, /needs\.stdlib-cache-probe\.outputs\.hit == 'true' \|\| needs\.stdlib-shard\.result == 'success'/);
   assert.match(staticlibsBlock, /name: Restore cached Darwin final std/);
+  // Fast and incremental runs feed an older Linux SDK: accept the fast seed and stage this run's
+  // Linux native inputs, exactly like the Linux and Windows stage 3 builds do.
+  assert.match(staticlibsBlock, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz,release-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"\n/);
+  for (const name of ['Download Linux native base', 'Stage current Linux tools'])
+    assert.match(staticlibsBlock, new RegExp(`name: ${name} for the seed or incremental compiler\\n\\s+if: inputs\\.bootstrap_mode == 'seed' \\|\\| inputs\\.incremental\\n`));
 });

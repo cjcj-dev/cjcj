@@ -84,7 +84,14 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.match(String(key.run), /rev-parse HEAD:packages/);
     assert.match(String(key.run), /cross-std-cache-key/);
     assert.match(String(key.run), /steps\.pin_hash\.outputs\.cross/);
-    assert.equal(build.if, "steps.cross_cache_restore.outputs.cache-hit != 'true'");
+    const miss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
+    assert.equal(build.if, miss);
+    // A cache hit must not pay for the source checkout, so the key cannot depend on ../src.
+    const fetch = steps.find((step) => step.name === 'Fetch matching sources');
+    assert.equal(fetch.if, miss, name);
+    const order = [steps.find((step) => step.id === 'pin_hash'), key, restore, fetch, build].map((step) => steps.indexOf(step));
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), `${name}: restore the cache before fetching sources`);
+    assert.doesNotMatch(String(key.run) + steps[order[0]].run, /\.\.\/src/, name);
   }
   assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 3);
   assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 3);

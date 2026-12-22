@@ -3786,3 +3786,33 @@ test('copyHost and installNative share one list of native-replaced host trees', 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('cross-compiled compiler stages use the budget of the Linux build host, not of the target', async () => {
+  const { stageHostPlatformKey } = await import('../../build/build-compiler.mjs');
+  const { compilerStageBudget } = await import('../../build/lib/budget.mjs');
+  const { sdkPlatform } = await import('../../build/lib/platforms.mjs');
+  // A "16 GB" hosted runner reports slightly less, which a macOS host would treat as a small Mac.
+  const memory = 15.6 * 1024 ** 3;
+  const budget = (key) => compilerStageBudget('stage3', sdkPlatform(key), undefined, {}, memory, 4);
+  const linux = budget('linux-x64');
+  const cross = {
+    'darwin-arm64': { staticlibsSdk: '../stage2' },
+    'darwin-x64': { staticlibsSdk: '../stage2' },
+    'windows-x64': { winCrossSdk: '../stage2' },
+  };
+  for (const [target, options] of Object.entries(cross)) {
+    const key = stageHostPlatformKey(target, { ...options, arch: 'x64' });
+    assert.equal(key, 'linux-x64', target);
+    assert.deepEqual(budget(key), linux, target);
+    assert.notDeepEqual(budget(target), linux, `${target}: the target budget differs, so this test can fail`);
+  }
+  // Every key must be one sdkPlatform accepts, including on an ARM64 Linux host.
+  const arm = stageHostPlatformKey('darwin-arm64', { staticlibsSdk: '../stage2', arch: 'arm64' });
+  assert.equal(sdkPlatform(arm).os, sdkPlatform('linux-x64').os);
+  // Apple Silicon builds Intel stage 3 under its own budget; native builds keep their platform.
+  assert.equal(stageHostPlatformKey('darwin-x64', { darwinSdk: '../stage2' }), 'darwin-arm64');
+  for (const native of ['linux-x64', 'darwin-arm64', 'windows-x64']) assert.equal(stageHostPlatformKey(native), native);
+  const source = fs.readFileSync(new URL('../../build/build-compiler.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/compilerStageBudget\(options.*$/gm),
+    ['compilerStageBudget(options.stage, sdkPlatform(hostPlatformKey), options.jobs);']);
+});

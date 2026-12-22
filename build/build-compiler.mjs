@@ -697,6 +697,17 @@ async function assemble(options) {
   return assembleStage(options, null, pgo, split);
 }
 
+/**
+ * The machine that runs the compilers of a stage, which is not the --platform target when
+ * Apple Silicon builds darwin-x64, or Linux builds windows-x64 or the Darwin staticlibs.
+ */
+export function stageHostPlatformKey(platformName, { darwinSdk, winCrossSdk, staticlibsSdk, arch = process.arch } = {}) {
+  if (darwinSdk) return 'darwin-arm64';
+  if (winCrossSdk) return 'linux-x64';
+  if (staticlibsSdk) return arch === 'arm64' ? 'linux-aarch64' : 'linux-x64';
+  return platformName;
+}
+
 async function assembleStage(options, crossSdk, pgo, split = null) {
   const platform = sdkPlatform(options.platform);
   const platformName = platform.platform;
@@ -721,12 +732,10 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   const rebuild = options.stage === 'installed';
   const std = !stage1 && !rebuild ? path.resolve(options.std) : null;
   const sdk = crossSdk || (std ? out : parent);
-  let hostPlatformKey = platformName;
-  if (darwinSdk) hostPlatformKey = 'darwin-arm64';
-  else if (winCrossSdk) hostPlatformKey = 'linux-x64';
-  else if (staticlibsSdk) hostPlatformKey = process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+  const hostPlatformKey = stageHostPlatformKey(platformName, { darwinSdk, winCrossSdk, staticlibsSdk });
   const hostExe = crossSdk ? '' : platform.exe;
-  const budget = compilerStageBudget(options.stage, platform, options.jobs);
+  // RAM, swap and CPUs belong to the build host, never to the cross target.
+  const budget = compilerStageBudget(options.stage, sdkPlatform(hostPlatformKey), options.jobs);
   if (
     [parent, host, native, std]
       .filter(Boolean)
