@@ -802,6 +802,16 @@ public:
     return Src.setInfoEscaped(Path);
   }
 
+  // Keep a temporary's loop lifetime separate from a heap escape. A merge
+  // can also have inputs allocated outside the loop, which already have
+  // distinct storage for the lifetime of the function.
+  void markLoopEscape() {
+    if (isTemp())
+      EscapeState |= EscapeLoop;
+    else
+      Escaped = true;
+  }
+
   void insertEdge(ObjectLocation *Loc, int Path) {
     if (Loc == this) {
       // An opaque reader can obtain this pointer from one of its own fields.
@@ -813,15 +823,16 @@ public:
       return;
     }
 
+    // A second edge can shorten an existing positive path to a copy.
+    if (Path <= 0 && LoopDepth > Loc->LoopDepth)
+      markLoopEscape();
+
     if (EdgesSet.contains(Loc)) {
       assert(EdgesMap.count(Loc) && "The EdgesMap and EdgesSet do not match.");
       if (EdgesMap[Loc] > Path) {
         EdgesMap[Loc] = Path;
       }
     } else {
-      if (Path <= 0 && LoopDepth > Loc->LoopDepth) {
-        Escaped = true;
-      }
       EdgesSet.insert(Loc);
       EdgesMap[Loc] = Path;
     }
@@ -954,9 +965,20 @@ public:
     for (unsigned i = 0; i < EdgeCount; i++) {
       ObjectLocation *IL = EdgesSet[i];
       assert(EdgesMap.count(IL) && "The EdgesMap and EdgesSet do not match.");
-      if (EscapeDepth != INT32_MAX)
-        IL->setInfoEscaped(EscapeDepth + EdgesMap[IL]);
       int ILPath = EdgesMap[IL];
+      // The header PHI may already be gone. Forward the temporary's own
+      // escape (depth -1) even when it has no finite field escape depth.
+      // Keep loop-only escapes local to loop allocations across copy edges.
+      if (ShouldClear && Escaped)
+        IL->setInfoEscaped(ILPath - 1);
+      else if ((EscapeState & EscapeLoop) && IL->LoopDepth != 0) {
+        if (ILPath <= 0)
+          IL->markLoopEscape();
+        else
+          IL->setInfoEscaped(ILPath - 1);
+      }
+      if (EscapeDepth != INT32_MAX)
+        IL->setInfoEscaped(EscapeDepth + ILPath);
       int ILPathFromThis = IL->EdgesMap[this];
       int ILPathMax = std::max(ILPath, -ILPathFromThis);
       int ILPathMin = std::min(ILPath, -ILPathFromThis);
@@ -1764,8 +1786,8 @@ public:
     for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
       updateLoc(Loc, PI.getIncomingValue(Idx));
     }
-    // A header PHI that also merges an object allocated outside the loop stays
-    // escaped, as it was when it was modelled at the depth of the loop body.
+    // A preheader input gives the PHI a lifetime spanning iterations.
+    // This alone does not publish the preheader object to the heap.
     LoopInfo &LI = LookupLoopInfo(*PI.getFunction());
     if (Loop *L = LI.getLoopFor(PI.getParent());
         L && L->getHeader() == PI.getParent()) {
@@ -1774,7 +1796,7 @@ public:
           continue;
         ObjectLocation *In = getOrCreateLocation(PI.getIncomingValue(Idx));
         if (In && In->LoopDepth < L->getLoopDepth())
-          Loc->Escaped = true;
+          Loc->markLoopEscape();
       }
     }
     enqueueUsers(&PI);
@@ -3719,43 +3741,33 @@ public:
       P->LoopDepth = LD;
       SmallSet<Value *, 8> VisitedInsts;
       SmallVector<Value *, 8> Phis;
-      for (unsigned Idx = 0; Idx < PN.getNumIncomingValues(); Idx++) {
-        Value *PhiIn = PN.getIncomingValue(Idx);
+      auto Enqueue = [&](Value *V) {
         int Offset = 0;
-        Phis.push_back(PhiIn);
-        VisitedInsts.insert(PhiIn);
-        while (!Phis.empty()) {
-          Value *CurVal = Phis.pop_back_val();
-          Value *BasePhiIn = getBaseValue(CurVal, Offset);
-          if (auto CurPN = dyn_cast<PHINode>(CurVal)) {
-            for (unsigned I = 0; I < CurPN->getNumIncomingValues(); I++) {
-              Value *CurPhiIn = CurPN->getIncomingValue(I);
-              if (VisitedInsts.insert(CurPhiIn).second) {
-                Phis.push_back(CurPhiIn);
-              }
-            }
-          } else if (auto CurSI = dyn_cast<SelectInst>(CurVal)) {
-            Value *BaseTrue = getBaseValue(CurSI->getTrueValue(), Offset);
-            if (VisitedInsts.insert(BaseTrue).second) {
-              Phis.push_back(BaseTrue);
-            }
-            Value *BaseFalse = getBaseValue(CurSI->getFalseValue(), Offset);
-            if (VisitedInsts.insert(BaseFalse).second) {
-              Phis.push_back(BaseFalse);
-            }
-          } else {
-            BasePhiIn = getBaseValue(CurVal, Offset);
-            GCPtr *PhiInPtr = GCPtr::create(BasePhiIn, *this, LI);
-            // It is only possible to consider setting PhiInPtr to escape if it
-            // is inside a loop.
-            if (PhiInPtr != nullptr &&
-                (LD < PhiInPtr->LoopDepth ||
-                 (LD != 0 && isInSameLoop(P, PhiInPtr)))) {
-              assert(P->LoopDepth <= PhiInPtr->LoopDepth);
-              setEscaped(PhiInPtr, PN.getParent());
-            }
-            break;
-          }
+        Value *Base = getBaseValue(V, Offset);
+        if (VisitedInsts.insert(Base).second)
+          Phis.push_back(Base);
+      };
+      Enqueue(&PN);
+      while (!Phis.empty()) {
+        Value *BasePhiIn = Phis.pop_back_val();
+        if (auto *CurPN = dyn_cast<PHINode>(BasePhiIn)) {
+          for (Value *Incoming : CurPN->incoming_values())
+            Enqueue(Incoming);
+          continue;
+        }
+        if (auto *CurSI = dyn_cast<SelectInst>(BasePhiIn)) {
+          Enqueue(CurSI->getTrueValue());
+          Enqueue(CurSI->getFalseValue());
+          continue;
+        }
+        // A null or outer-loop leaf says nothing about the other inputs.
+        GCPtr *PhiInPtr = GCPtr::create(BasePhiIn, *this, LI);
+        if (!PhiInPtr)
+          continue;
+        if (LD < PhiInPtr->LoopDepth ||
+            (LD != 0 && isInSameLoop(P, PhiInPtr))) {
+          assert(P->LoopDepth <= PhiInPtr->LoopDepth);
+          setEscaped(PhiInPtr, PN.getParent());
         }
       }
     }
