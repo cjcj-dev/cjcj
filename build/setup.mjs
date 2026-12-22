@@ -128,6 +128,7 @@ export function linuxDepsForMode(mode, isUbuntu22) {
       'zlib1g-dev',
       'libssl-dev',
       'python3-dev',
+      'gdb',
       'patchelf',
       'binutils',
       ...tinfo,
