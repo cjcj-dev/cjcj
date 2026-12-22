@@ -5,6 +5,7 @@ import std.fs.Directory as FSDirectory
 import std.fs.File
 import std.fs.FileInfo
 import std.fs.Path
+import std.fs.canonicalize
 import std.fs.exists
 import std.fs.remove
 
@@ -1180,7 +1181,10 @@ public class FileUtil {
             let tmpPath = queue[head]
             head++
             try {
-                for (info in FSDirectory.readFrom(tmpPath)) {
+                // Follow a symlink at the search root like opendir, but keep the
+                // caller's spelling in results and skip symlinks encountered below it.
+                let dir = if (head == 1) { canonicalize(tmpPath) } else { Path(tmpPath) }
+                for (info in FSDirectory.readFrom(dir)) {
                     if (!info.isDirectory() || (skipSymlinkInRecursiveDirectorySearch() && info.isSymbolicLink())) {
                         continue
                     }
@@ -1203,7 +1207,7 @@ public class FileUtil {
     ): Array<String> {
         let allFiles = ArrayList<String>()
         try {
-            for (info in FSDirectory.readFrom(path)) {
+            for (info in FSDirectory.readFrom(canonicalize(path))) {
                 let fileName = info.name
                 if (!info.isRegular() || fileName.isEmpty() || fileName[0] == b'.' || !HasExtension(fileName, extension)) {
                     continue
