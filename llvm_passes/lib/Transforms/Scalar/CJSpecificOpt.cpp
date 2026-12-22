@@ -942,8 +942,11 @@ static bool isPlainMetadataCall(CallInst &CI, StringRef Name,
           continue;
         }
         switch (A.getKindAsEnum()) {
-        case Attribute::ReadNone:
-        case Attribute::ReadOnly:
+        case Attribute::Memory:
+          // The lookups may be declared read-only or readnone, nothing else.
+          if (!A.getMemoryEffects().onlyReadsMemory())
+            return false;
+          break;
         case Attribute::NoUnwind:
         case Attribute::WillReturn:
         case Attribute::Speculatable:
