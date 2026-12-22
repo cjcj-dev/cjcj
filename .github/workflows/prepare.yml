@@ -431,11 +431,13 @@ jobs:
   # The probe computes the native job's exact LLVM cache key (same anchored steps and key)
   # and looks it up without downloading. A hit skips every shard runner. On a miss each
   # shard configures exactly like native-base and compiles a disjoint subset of the
-  # LLVM static libraries (build/lib/llvm-shards.mjs) through sccache; native-base then
+  # LLVM, compiler-rt, libclang, tool and cangjie-compiler objects
+  # (build/lib/llvm-shards.mjs) through sccache; native-base then
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
-  # shard objects are only hits for the same compiler, flags and paths. All hosts use
-  # four shards. Probes and shards are optional cache warmers. The native base can
+  # shard objects are only hits for the same compiler, flags and paths. Linux and
+  # Windows use four shards; the Darwin cross builds, whose shards took 48-75 minutes at
+  # four, use eight. Probes and shards are optional cache warmers. The native base can
   # rebuild on its own, but Darwin must have a successful SDK probe and cache fill.
   llvm-probe-linux-x64:
     needs: plan
@@ -623,7 +625,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: darwin-arm64
     steps: *llvm_shard_steps
@@ -651,7 +653,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps

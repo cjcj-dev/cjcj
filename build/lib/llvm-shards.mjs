@@ -15,6 +15,13 @@
 // the core and codegen/transforms shards as well: 45m18s against 19m10s for the
 // codegen/transforms shard in Prepare #50127611622 (linux-aarch64).
 //
+// Objects outside any static library (command-line tools, libclang, compiler-rt, the tablegens)
+// form units of their own, spelled `objects:<cmake target>`, and cangjie-compiler's own C++ objects
+// are dealt out one by one. Units whose objects wait for the linked libLLVM (every lld library) and
+// compiler objects that wait for the finished cjnative project are left to native-base: with one lld
+// library each, four shards of 835 objects used to compile about 2500 objects apiece.
+// `ninja -t commands` tells, see linksSharedLibrary and needsExternalProjectBuild.
+//
 // Libraries and their object files are enumerated at run time from one
 // `ninja -t targets all` listing, which every shard of the same configure sees
 // identically, so all K runners compute the same partition independently.
@@ -28,13 +35,16 @@
 // could list a single LLDB object, which is the work the fan-out exists to split. LLDB
 // objects keep landing in the `native` sccache component through native-base instead.
 
-const CLANG = /^clang/;
+const COMPILER_RT = /^(?:clang_rt\.|RT[A-Z])/;
+const CLANG = /^(?:clang|libclang$|SSAF)/;
+const OBJECT_GROUP = 'objects:';
 const LIBRARY = /^lib\/(?:lib)?([A-Za-z0-9_.+-]+)\.(?:a|lib)$/;
 // `tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/SemaExpr.cpp.o` -> clangSema
 const OBJECT = /\/CMakeFiles\/(?:obj\.)?([A-Za-z0-9_.+-]+)\.dir\/.+\.(?:o|obj)$/;
 
-/** Library name of a static-library ninja target (`lib/libLLVMCore.a` -> `LLVMCore`). */
+/** Library or object-group name of a shard unit (`lib/libLLVMCore.a` -> `LLVMCore`, `objects:llc` -> `llc`). */
 export function llvmLibraryName(target) {
+  if (String(target).startsWith(OBJECT_GROUP)) return target.slice(OBJECT_GROUP.length);
   const match = LIBRARY.exec(String(target).replaceAll('\\', '/'));
   if (!match) throw Error('not a static library target: ' + target);
   return match[1];
@@ -69,6 +79,38 @@ export function parseNinjaObjectTargets(text) {
   return objects;
 }
 
+/** Shard units for the listed objects that no static library of the same name covers. */
+export function objectGroupUnits(libraries, objectTargets) {
+  const covered = new Set(libraries.map(llvmLibraryName));
+  return [...objectTargets.keys()].filter((name) => !covered.has(name)).sort().map((name) => OBJECT_GROUP + name);
+}
+
+/** Whether `ninja -t commands <object>` links a shared library before it compiles the object. */
+export function linksSharedLibrary(commands) {
+  return /\s-(?:shared|dynamiclib)\s/.test(commands);
+}
+
+/**
+ * The units for which `isCostly([unit])` is false, in order. A list is costly when any member is,
+ * so clean halves are settled by one ninja query instead of one query per unit.
+ */
+export function rejectCostlyUnits(units, isCostly) {
+  if (units.length === 1) return isCostly(units) ? [] : units;
+  const middle = Math.ceil(units.length / 2);
+  return [units.slice(0, middle), units.slice(middle)].flatMap((half) =>
+    half.length && isCostly(half) ? rejectCostlyUnits(half, isCostly) : half);
+}
+
+/** Whether `ninja -t commands <object>` runs an ExternalProject's whole build step first. */
+export function needsExternalProjectBuild(commands, name) {
+  return String(commands).replaceAll('\\', '/').includes(`/${name}-stamp/${name}-build`);
+}
+
+/** Every count-th object, so each shard gets an even part of every group however costly it is. */
+export function shardObjects(objects, { index, count }) {
+  return [...new Set(objects)].sort().filter((_, i) => i % count === index - 1);
+}
+
 /** Compile weight of a library: its object count, or 1 when the listing names none. */
 export function llvmLibraryWeight(target, objectTargets = new Map()) {
   return Math.max(1, objectTargets.get(llvmLibraryName(target))?.length ?? 0);
@@ -91,22 +133,31 @@ function longestFirst(targets, count, objectTargets) {
   return bins;
 }
 
+function family(target) {
+  const name = llvmLibraryName(target);
+  return COMPILER_RT.test(name) ? 'compiler-rt' : CLANG.test(name) ? 'clang' : 'llvm';
+}
+
 /**
- * Split `targets` into `count` disjoint, sorted shards whose union is `targets`. clang
- * and LLVM/lld objects differ in compile cost, so each family is balanced on its own by
- * object count and the heaviest clang bin is paired with the lightest LLVM bin. Every
- * shard then carries about 1/K of each family whatever the cost ratio between them.
+ * Split `targets` into `count` disjoint, sorted shards whose union is `targets`. clang, LLVM/lld
+ * and compiler-rt objects differ in compile cost, so each family is balanced on its own by object
+ * count and its heaviest bin goes to the shard that is lightest so far. Every shard then carries
+ * about 1/K of each family whatever the cost ratio between them.
  */
 export function partitionLlvmTargets(targets, count, objectTargets = new Map()) {
   if (!Number.isInteger(count) || count < 1) throw Error('invalid LLVM shard count: ' + count);
   const unique = [...new Set(targets)];
-  const clang = longestFirst(unique.filter((t) => CLANG.test(llvmLibraryName(t))), count, objectTargets);
-  const llvm = longestFirst(unique.filter((t) => !CLANG.test(llvmLibraryName(t))), count, objectTargets);
-  const order = (bins, sign) =>
-    bins.map((bin, index) => ({ bin, index })).sort((a, b) => sign * (a.bin.load - b.bin.load) || a.index - b.index);
-  const heavyClang = order(clang, -1);
-  const lightLlvm = order(llvm, 1);
-  return heavyClang.map(({ bin }, i) => [...bin.targets, ...lightLlvm[i].bin.targets].sort());
+  const shards = Array.from({ length: count }, () => ({ targets: [], load: 0 }));
+  for (const name of ['clang', 'llvm', 'compiler-rt']) {
+    const bins = longestFirst(unique.filter((t) => family(t) === name), count, objectTargets);
+    const heaviestBin = bins.map((bin, index) => ({ bin, index })).sort((a, b) => b.bin.load - a.bin.load || a.index - b.index);
+    const lightestShard = shards.map((shard, index) => ({ shard, index })).sort((a, b) => a.shard.load - b.shard.load || a.index - b.index);
+    heaviestBin.forEach(({ bin }, i) => {
+      lightestShard[i].shard.targets.push(...bin.targets);
+      lightestShard[i].shard.load += bin.load;
+    });
+  }
+  return shards.map((shard) => shard.targets.sort());
 }
 
 /** Object count of each shard, for the shard log line. */
@@ -158,4 +209,14 @@ export function externalProjectConfigureStamp(text, name) {
     if (target.replaceAll('\\', '/').endsWith(suffix)) return target;
   }
   throw Error(`no ${name}-configure ExternalProject stamp target in the outer build`);
+}
+
+/**
+ * Tools the Darwin cross builds compile for the build machine. The cjnative configure finds them
+ * through LLVM_NATIVE_TOOL_DIR; any tool LLVM needs but does not find there makes it configure and
+ * build a second, nested NATIVE/ tree, so llvm-config belongs here as much as the tablegens.
+ * A shard never configures LLDB, so it does not need lldb-tblgen.
+ */
+export function llvmHostTools(isShard) {
+  return ['llvm-tblgen', 'clang-tblgen', 'llvm-config', ...(isShard ? [] : ['lldb-tblgen'])];
 }

@@ -9,13 +9,19 @@ import { repo } from '../../build/common.mjs';
 import {
   batchNinjaTargets,
   externalProjectConfigureStamp,
+  linksSharedLibrary,
+  llvmHostTools,
   llvmLibraryWeight,
   llvmShardBuildTargets,
   llvmShardWeights,
+  needsExternalProjectBuild,
+  objectGroupUnits,
   parseLlvmShardSpec,
   parseNinjaLibraryTargets,
   parseNinjaObjectTargets,
   partitionLlvmTargets,
+  rejectCostlyUnits,
+  shardObjects,
 } from '../../build/lib/llvm-shards.mjs';
 import { sccacheBackend } from '../../build/ci/sccache-backend.mjs';
 import { collectNewCacheFiles, listCacheFiles, manifestEntry, seedCache, snapshotCache } from '../../build/ci/llvm-shard-cache.mjs';
@@ -233,6 +239,74 @@ test('sccache action selects the backend and skips actions/cache when S3/R2 is a
   assert.match(save.if, /env\.SCCACHE_BACKEND != 's3'/);
 });
 
+test('shards also cover the objects no static library owns: tools, libclang, compiler-rt', () => {
+  const groups = { libclang: 23, 'llvm-cov': 12, 'llvm-tblgen': 42, 'clang_rt.builtins-x86_64': 173, 'RTAsan.x86_64': 31 };
+  const listing = WEIGHTED_NINJA + '\n' + Object.entries(groups).flatMap(([name, n]) =>
+    Array.from({ length: n }, (_, i) => `x/CMakeFiles/${name}.dir/F${i}.cpp.o: CXX_COMPILER__${name}_Release`)).join('\n');
+  const libraries = parseNinjaLibraryTargets(listing);
+  const objects = parseNinjaObjectTargets(listing);
+  const units = objectGroupUnits(libraries, objects);
+  assert.deepEqual(units, Object.keys(groups).map((name) => 'objects:' + name).sort());
+  for (const k of [4, 8]) {
+    const shards = partitionLlvmTargets([...libraries, ...units], k, objects);
+    const built = shards.flatMap((shard) => llvmShardBuildTargets(shard, objects)).filter((t) => t.endsWith('.o'));
+    assert.deepEqual(built.sort(), [...objects.values()].flat().sort(), `K=${k}: every listed object is built exactly once`);
+    // The cheap C builtins must not displace clang objects: clang alone stays balanced.
+    const clang = shards.map((shard) => llvmShardBuildTargets(shard, objects).filter((t) => /obj\.clang|libclang/.test(t)).length);
+    const largest = Math.max(...[...objects].filter(([name]) => /^(clang[A-Z]|libclang$)/.test(name)).map(([, list]) => list.length));
+    const total = clang.reduce((a, b) => a + b, 0);
+    assert.ok(Math.max(...clang) <= Math.max(largest, Math.ceil(total / k) + 30), `K=${k}: ${clang}`);
+  }
+});
+
+test('a shard never links libLLVM or runs the cjnative build to reach an object', () => {
+  assert.equal(linksSharedLibrary('clang++ -fPIC -O3 -shared -Wl,-soname,libLLVM.so.23.1 -o lib/libLLVM.so.23.1'), true);
+  assert.equal(linksSharedLibrary('clang++ -dynamiclib -o lib/libLLVM.dylib'), true);
+  assert.equal(linksSharedLibrary('clang++ -o bin/llvm-tblgen a.o\nclang++ -DX=-shared-ish -c a.cpp'), false);
+  const stamp = 'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-';
+  assert.equal(needsExternalProjectBuild(`cmake -E touch /w/${stamp}build`, 'cjnative'), true);
+  assert.equal(needsExternalProjectBuild(('touch D:/w/' + stamp + 'build').replaceAll('/', '\\'), 'cjnative'), true);
+  assert.equal(needsExternalProjectBuild(`touch /w/${stamp}configure`, 'cjnative'), false);
+  const source = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
+  const warm = source.slice(source.indexOf('function warmLlvmShard()'), source.indexOf('function unusedToolFlags()'));
+  assert.match(warm, /linksSharedLibrary\(ninjaCommands\(llvmBuild,/);
+  assert.match(warm, /!needsExternalProjectBuild\(ninjaCommands\(build, \[group\[0\]\]\), 'cjnative'\)/);
+  // The guard covers libraries too: lld objects depend on the linked libLLVM.
+  assert.match(warm, /units = rejectCostlyUnits\(\[\.\.\.libraries, \.\.\.objectGroupUnits\(libraries, objectTargets\)\],/);
+  assert.match(warm, /partitionLlvmTargets\(units, shard\.count, objectTargets\)/);
+  assert.match(warm, /\n  warmCompilerObjects\(\);\n\}/);
+});
+
+test('one lld library cannot make a shard compile the libLLVM it links', () => {
+  const units = LIBS.map((name) => `lib/lib${name}.a`);
+  let queries = 0;
+  const lld = (some) => { queries++; return some.some((unit) => unit.includes('/liblld')); };
+  const kept = rejectCostlyUnits(units, lld);
+  assert.deepEqual(kept, units.filter((unit) => !unit.includes('/liblld')));
+  assert.ok(queries < units.length, `${queries} queries for ${units.length} units`);
+  assert.deepEqual(rejectCostlyUnits(units, () => false), units);
+  assert.deepEqual(rejectCostlyUnits(units, () => true), []);
+  assert.deepEqual(rejectCostlyUnits([], () => true), []);
+});
+
+test('cangjie-compiler objects are dealt evenly out of every group', () => {
+  const objects = ['Sema', 'CHIRBase', 'CHIRExtra'].flatMap((name, g) =>
+    Array.from({ length: [232, 77, 72][g] }, (_, i) => `src/${name}/CMakeFiles/Cangjie${name}.dir/F${i}.cpp.o`));
+  for (const count of [1, 4, 8]) {
+    const shards = Array.from({ length: count }, (_, i) => shardObjects([...objects].reverse(), { index: i + 1, count }));
+    assert.deepEqual(shards.flat().sort(), [...objects].sort());
+    for (const name of ['Sema', 'CHIRBase', 'CHIRExtra']) {
+      const sizes = shards.map((shard) => shard.filter((t) => t.includes(`src/${name}/`)).length);
+      assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `K=${count} ${name}: ${sizes}`);
+    }
+  }
+});
+
+test('the Darwin cross host tools leave LLVM no reason to build a nested NATIVE tree', () => {
+  assert.deepEqual(llvmHostTools(true), ['llvm-tblgen', 'clang-tblgen', 'llvm-config']);
+  assert.deepEqual(llvmHostTools(false), ['llvm-tblgen', 'clang-tblgen', 'llvm-config', 'lldb-tblgen']);
+});
+
 test('Prepare probes the LLVM cache and fans out its shards only on a miss', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const native = jobs['native-base-linux-x64'].steps;
@@ -273,7 +347,7 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
     const apple = platform.startsWith('darwin-') ? ['apple-sdks-probe', 'apple-sdks-pack'] : [];
     assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`, ...apple]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    const expectedShards = [1, 2, 3, 4];
+    const expectedShards = platform.startsWith('darwin-') ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4];
     assert.deepEqual(shard.strategy.matrix, { shard: expectedShards });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
@@ -371,7 +445,7 @@ test('Prepare shard import seeds only after a successful download and never bloc
   assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
-test('Darwin LLVM probes and four-way builds and the iOS cross-std use Ubuntu', () => {
+test('Darwin LLVM probes and eight-way builds and the iOS cross-std use Ubuntu', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());

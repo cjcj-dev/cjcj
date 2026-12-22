@@ -1264,7 +1264,7 @@ test('Windows native base rebuilds over a cached CPython of another pin and refr
 // Tools the SDK installs (cangjie-compiler LLVM_BIN_INSTALL_PATTERN), compile_rtlib/build-llvm run,
 // or other LLVM targets depend on. None of them may be switched off.
 const requiredLlvmTools=['opt','llc','lli','llvm-ar','llvm-as','llvm-dis','llvm-link','llvm-lto','llvm-lto2','llvm-cov',
-  'llvm-profdata','llvm-profgen','llvm-nm','llvm-objcopy','llvm-objdump','llvm-symbolizer','llvm-config','llvm-dwarfdump',
+  'llvm-profdata','llvm-profgen','llvm-nm','llvm-objcopy','llvm-objdump','llvm-symbolizer','llvm-config',
   'lto','llvm-shlib','remarks-shlib','gold','llvm-driver','llvm-jitlistener'];
 const requiredClangTools=['driver','libclang','clang-shlib'];
 const unusedLlvmTools=['bugpoint','bugpoint-passes','dsymutil','dxil-dis','llvm-as-fuzzer','llvm-bcanalyzer','llvm-c-test',
@@ -1275,10 +1275,13 @@ const unusedLlvmTools=['bugpoint','bugpoint-passes','dsymutil','dxil-dis','llvm-
   'llvm-modextract','llvm-mt','llvm-opt-fuzzer','llvm-opt-report','llvm-pdbutil','llvm-rc','llvm-reduce','llvm-remark-size-diff',
   'llvm-rtdyld','llvm-rust-demangle-fuzzer','llvm-sim','llvm-size','llvm-special-case-list-fuzzer','llvm-split','llvm-stress',
   'llvm-strings','llvm-tapi-diff','llvm-tli-checker','llvm-undname','llvm-xray','llvm-yaml-numeric-parser-fuzzer',
-  'llvm-yaml-parser-fuzzer','obj2yaml','sancov','sanstats','split-file','verify-uselistorder','vfabi-demangle-fuzzer','yaml2obj'];
+  'llvm-yaml-parser-fuzzer','obj2yaml','sancov','sanstats','split-file','verify-uselistorder','vfabi-demangle-fuzzer','yaml2obj',
+  'llubi','llvm-cas','llvm-cas-fuzzer','llvm-cgdata','llvm-ctxprof-util','llvm-debuginfo-analyzer','llvm-dwarfdump',
+  'llvm-gpu-loader','llvm-ir2vec','llvm-offload-binary','llvm-offload-wrapper','llvm-readtapi','llvm-remarkutil'];
 const unusedClangTools=['amdgpu-arch','apinotes-test','c-index-test','clang-diff','clang-format','clang-format-vs','clang-fuzzer',
   'clang-import-test','clang-linker-wrapper','clang-nvlink-wrapper','clang-offload-bundler','clang-offload-packager',
-  'clang-offload-wrapper','clang-refactor','clang-rename','clang-repl','clang-scan-deps','diagtool'];
+  'clang-offload-wrapper','clang-refactor','clang-rename','clang-repl','clang-scan-deps','diagtool',
+  'clang-check','clang-extdef-mapping','clang-installapi','clang-ssaf-analyzer','clang-ssaf-format','clang-ssaf-linker','clang-sycl-linker','offload-arch'];
 const toolOption=(project,name)=>`-D${project}_TOOL_${name.toUpperCase().replaceAll('-','_')}_BUILD`;
 test('build-llvm unused tool lists never overlap the required SDK tools',()=>{
   for(const name of [...requiredLlvmTools,'llvm-readobj'])assert.ok(!unusedLlvmTools.includes(name),name);
@@ -1303,6 +1306,8 @@ for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','
     for(const name of requiredClangTools)
       assert.ok(!childArgs.some(arg=>arg.startsWith(toolOption('CLANG',name)+'=')),'required Clang tool disabled: '+name);
     // LLVM_BUILD_TOOLS=OFF would also drop the install rules of opt, llc, llvm-ar and the other shipped tools.
+    // llvm-locstats depends on llvm-dwarfdump, so dropping that tool needs the utilities off as well.
+    for(const flag of ['-DLLVM_INCLUDE_UTILS=OFF','-DLLVM_BUILD_UTILS=OFF','-DLLVM_INCLUDE_TESTS=OFF'])assert.ok(childArgs.includes(flag),flag);
     assert.ok(!childArgs.some(arg=>/^-D(LLVM_BUILD_TOOLS|LLVM_INCLUDE_TOOLS|LLVM_INSTALL_TOOLCHAIN_ONLY)=/.test(arg)),childArgs.join(' '));
   });
 }
@@ -1423,6 +1428,8 @@ registerHooks({resolve(specifier,ctx,next){
       assert.ok(value('CJCJ_LLDB_ARGS').includes('-DPython3_LIBRARY='+work+'/python/lib/libpython3.11.dylib'));
       assert.ok(value('CANGJIE_LLVM_BUILD_ARGS').includes('-DCLANG_TABLEGEN='+work+'/host-tablegen/bin/clang-tblgen'));
       assert.ok(value('CJCJ_LLDB_ARGS').includes('-DLLDB_TABLEGEN_EXE='+work+'/host-tablegen/bin/lldb-tblgen'));
+      assert.ok(value('CANGJIE_LLVM_BUILD_ARGS').includes('-DLLVM_NATIVE_TOOL_DIR='+work+'/host-tablegen/bin'));
+      assert.ok(calls.some(c=>c.cmd==='cmake'&&c.args.includes(work+'/host-tablegen')&&c.args.includes('llvm-config')));
       assert.ok(!calls.some(c=>c.cmd==='arch'||c.cmd===work+'/python/bin/python3'));
     }
     else assert.equal(wrapper,src+'/compiler/cmake/darwin_aarch64_toolchain.cmake');
@@ -1510,6 +1517,10 @@ for(const [platform,arch,processor] of [['darwin-arm64','arm64','aarch64'],['dar
     assert.ok(host && !host.args.some(a=>/OSX_ARCHITECTURES|TOOLCHAIN_FILE/.test(a)));
     assert.ok(calls.some(c=>c.cmd==='tar'&&c.args.some(a=>a.includes('x86_64-unknown-linux-gnu'))));
     assert.ok(!calls.some(c=>c.cmd.startsWith(work+'/python/') || c.cmd==='dyld_info'));
+    // Every host tool LLVM looks for must exist in this directory, or it builds a nested NATIVE/ tree.
+    assert.ok(childArgs.includes('-DLLVM_NATIVE_TOOL_DIR='+work+'/host-tablegen/bin'));
+    const hostTools=calls.find(c=>c.cmd==='cmake'&&c.args.includes('--build')&&c.args.includes(work+'/host-tablegen')).args;
+    for(const name of ['llvm-tblgen','clang-tblgen','llvm-config'])assert.ok(hostTools.includes(name),name);
     for(const arg of ['DARWIN_osx_CACHED_SYSROOT='+appleEnv.MACOS_SDK_ROOT,'DARWIN_macosx_CACHED_SYSROOT='+appleEnv.MACOS_SDK_ROOT,
       'DARWIN_macosx_OVERRIDE_SDK_VERSION=15.2',
       'DARWIN_osx_ARCHS='+arch,'DARWIN_osx_BUILTIN_ARCHS='+arch,'CMAKE_LIPO=/usr/bin/llvm-lipo-19',

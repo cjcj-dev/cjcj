@@ -72,7 +72,7 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
       assert.deepEqual(restore.with, { ...cache, 'fail-on-cache-miss': true });
       assert.match(restore.if, /startsWith\(env.PLATFORM, 'darwin-'\)/);
       assert.equal(job.steps[job.steps.indexOf(restore) + 1].run, 'node build/setup.mjs unpack-apple-sdks');
-      if (kind === 'llvm-shard') assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
+      if (kind === 'llvm-shard') assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8]);
       else assert.match(job.steps.find(s => s.with?.path === 'runtime-tests.tar').if, /env.PLATFORM, 'linux-'/);
     }
   }

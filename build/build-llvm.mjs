@@ -27,12 +27,18 @@ import { checkDarwinArch, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './l
 import {
   batchNinjaTargets,
   externalProjectConfigureStamp,
+  linksSharedLibrary,
+  llvmHostTools,
   llvmShardBuildTargets,
   llvmShardWeights,
+  needsExternalProjectBuild,
+  objectGroupUnits,
   parseLlvmShardSpec,
   parseNinjaLibraryTargets,
   parseNinjaObjectTargets,
   partitionLlvmTargets,
+  rejectCostlyUnits,
+  shardObjects,
 } from './lib/llvm-shards.mjs';
 import {
   configureWindowsCpythonSccache,
@@ -370,7 +376,7 @@ function buildHostTablegens() {
     ...launch,
   ], { env });
   run('cmake', [
-    '--build', nativeBuild, '--target', 'llvm-tblgen', 'clang-tblgen', ...(shard ? [] : ['lldb-tblgen']),
+    '--build', nativeBuild, '--target', ...llvmHostTools(shard !== null),
     '-j', jobsCount,
   ], { env });
   return nativeBuild + '/bin';
@@ -421,6 +427,8 @@ function buildAndInstallLlvm() {
     ...(hostTablegen ? [
       '-DLLVM_TABLEGEN=' + hostTablegen + '/llvm-tblgen',
       '-DCLANG_TABLEGEN=' + hostTablegen + '/clang-tblgen',
+      // Without this LLVM configures and builds a second, nested NATIVE/ tree for llvm-config.
+      '-DLLVM_NATIVE_TOOL_DIR=' + hostTablegen,
     ] : []),
     ...launch,
     '-DLLVM_PARALLEL_LINK_JOBS=1',
@@ -435,6 +443,9 @@ function buildAndInstallLlvm() {
     '-DLLVM_INCLUDE_EXAMPLES=OFF',
     '-DLLVM_INCLUDE_BENCHMARKS=OFF',
     '-DLLVM_INCLUDE_DOCS=OFF',
+    // FileCheck, not, count, llvm-lit, llvm-locstats: only the (disabled) tests use them.
+    '-DLLVM_INCLUDE_UTILS=OFF',
+    '-DLLVM_BUILD_UTILS=OFF',
     '-DCLANG_INCLUDE_TESTS=OFF',
     '-DCLANG_INCLUDE_DOCS=OFF',
     ...unusedToolFlags(),
@@ -576,23 +587,46 @@ function buildAndInstallCangjiePasses({ toolchain, targetArgs }) {
 }
 
 // Shard mode: drive the outer build to the cjnative ExternalProject's configure step (found
-// in the generated ninja graph, not guessed), then compile this shard's LLVM libraries.
+// in the generated ninja graph, not guessed), then compile this shard's LLVM objects and its part of
+// cangjie-compiler's own objects.
 function warmLlvmShard() {
   const stamp = externalProjectConfigureStamp(runCapture('ninja', ['-C', build, '-t', 'targets', 'all'], { env }), 'cjnative');
   run('cmake', ['--build', build, '--target', stamp, '-j', String(jobsCount)], { env });
   const listing = runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all'], { env });
   const libraries = parseNinjaLibraryTargets(listing);
   const objectTargets = parseNinjaObjectTargets(listing);
-  const shards = partitionLlvmTargets(libraries, shard.count, objectTargets);
+  // lld's objects wait for the linked libLLVM, so one lld library in a shard made that shard compile
+  // nearly all of LLVM again. native-base, which links libLLVM anyway, compiles those few objects.
+  const units = rejectCostlyUnits([...libraries, ...objectGroupUnits(libraries, objectTargets)], (some) =>
+    linksSharedLibrary(ninjaCommands(llvmBuild, some.map((unit) => llvmShardBuildTargets([unit], objectTargets)[0]))));
+  const shards = partitionLlvmTargets(units, shard.count, objectTargets);
   const mine = shards[shard.index - 1];
   // Object targets, not archives: an archive target would also build every library it links.
   const targets = llvmShardBuildTargets(mine, objectTargets);
   console.log(
-    `LLVM-SHARD ${shard.index}/${shard.count}: ${mine.length} of ${libraries.length} static libraries, ` +
+    `LLVM-SHARD ${shard.index}/${shard.count}: ${mine.length} of ${units.length} libraries and object groups, ` +
       `${targets.length} targets (objects per shard: ${llvmShardWeights(shards, objectTargets).join(' ')})`,
   );
   for (const batch of batchNinjaTargets(targets))
     run('cmake', ['--build', llvmBuild, '--target', ...batch, '-j', String(jobsCount)], { env });
+  warmCompilerObjects();
+}
+
+// cangjie-compiler's parser, sema, CHIR and support objects do not include LLVM headers. The targets
+// that do (CodeGen, Driver, Macro, ...) depend on the finished cjnative project and stay in native-base.
+function warmCompilerObjects() {
+  const groups = parseNinjaObjectTargets(runCapture('ninja', ['-C', build, '-t', 'targets', 'all'], { env }));
+  const objects = [...groups.values()]
+    .filter((group) => !needsExternalProjectBuild(ninjaCommands(build, [group[0]]), 'cjnative'))
+    .flat();
+  const targets = shardObjects(objects, shard);
+  console.log(`LLVM-SHARD ${shard.index}/${shard.count}: ${targets.length} of ${objects.length} cangjie-compiler objects`);
+  for (const batch of batchNinjaTargets(targets))
+    run('cmake', ['--build', build, '--target', ...batch, '-j', String(jobsCount)], { env });
+}
+
+function ninjaCommands(directory, targets) {
+  return runCapture('ninja', ['-C', directory, '-t', 'commands', ...targets], { env });
 }
 
 // LLVM/Clang command-line tools that nothing installs or runs. The default `all` target would
@@ -601,8 +635,8 @@ function warmLlvmShard() {
 // llvm-as, llvm-dis, llvm-link, llvm-lto, llvm-lto2, llvm-cov, llvm-profdata, llvm-profgen,
 // llvm-objcopy, llvm-objdump, llvm-symbolizer), llvm-nm/llvm-config for compile_rtlib and the checks
 // below, libLLVM/libLTO/libRemarks, and the clang driver with libclang/libclang-cpp.
-// llvm-readobj stays on Windows for the libLLVM COFF export check, and llvm-dwarfdump stays because
-// LLVM's utils/llvm-locstats target always depends on it.
+// llvm-readobj stays on Windows for the libLLVM COFF export check. llvm-dwarfdump can go because
+// LLVM_INCLUDE_UTILS=OFF drops its only dependent, utils/llvm-locstats.
 // LLVM_TOOL_<NAME>_BUILD=OFF skips the tool's subdirectory on every platform.
 function unusedToolFlags() {
   const llvmTools = [
@@ -610,26 +644,35 @@ function unusedToolFlags() {
     'bugpoint-passes',
     'dsymutil',
     'dxil-dis',
+    'llubi',
     'llvm-as-fuzzer',
     'llvm-bcanalyzer',
     'llvm-c-test',
+    'llvm-cas',
+    'llvm-cas-fuzzer',
     'llvm-cat',
     'llvm-cfi-verify',
+    'llvm-cgdata',
+    'llvm-ctxprof-util',
     'llvm-cvtres',
     'llvm-cxxdump',
     'llvm-cxxfilt',
     'llvm-cxxmap',
+    'llvm-debuginfo-analyzer',
     'llvm-debuginfod',
     'llvm-debuginfod-find',
     'llvm-diff',
     'llvm-dis-fuzzer',
     'llvm-dlang-demangle-fuzzer',
+    'llvm-dwarfdump',
     'llvm-dwarfutil',
     'llvm-dwp',
     'llvm-exegesis',
     'llvm-extract',
+    'llvm-gpu-loader',
     'llvm-gsymutil',
     'llvm-ifs',
+    'llvm-ir2vec',
     'llvm-isel-fuzzer',
     'llvm-itanium-demangle-fuzzer',
     'llvm-jitlink',
@@ -643,13 +686,17 @@ function unusedToolFlags() {
     'llvm-ml',
     'llvm-modextract',
     'llvm-mt',
+    'llvm-offload-binary',
+    'llvm-offload-wrapper',
     'llvm-opt-fuzzer',
     'llvm-opt-report',
     'llvm-pdbutil',
     'llvm-rc',
     ...(win ? [] : ['llvm-readobj']),
+    'llvm-readtapi',
     'llvm-reduce',
     'llvm-remark-size-diff',
+    'llvm-remarkutil',
     'llvm-rtdyld',
     'llvm-rust-demangle-fuzzer',
     'llvm-sim',
@@ -676,11 +723,14 @@ function unusedToolFlags() {
     'amdgpu-arch',
     'apinotes-test',
     'c-index-test',
+    'clang-check',
     'clang-diff',
+    'clang-extdef-mapping',
     'clang-format',
     'clang-format-vs',
     'clang-fuzzer',
     'clang-import-test',
+    'clang-installapi',
     'clang-linker-wrapper',
     'clang-nvlink-wrapper',
     'clang-offload-bundler',
@@ -690,7 +740,12 @@ function unusedToolFlags() {
     'clang-rename',
     'clang-repl',
     'clang-scan-deps',
+    'clang-ssaf-analyzer',
+    'clang-ssaf-format',
+    'clang-ssaf-linker',
+    'clang-sycl-linker',
     'diagtool',
+    'offload-arch',
   ];
   const off = (project) => (name) =>
     '-D' + project + '_TOOL_' + name.toUpperCase().replaceAll('-', '_') + '_BUILD=OFF';
