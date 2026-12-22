@@ -30,7 +30,7 @@
   link-option = "-headerpad_max_install_names -export_dynamic runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib runtime_shim/cjc_mimalloc.o -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-w64-mingw32]
-  link-option = "--stack=0x4000000 runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
+  link-option = "--stack=0x4000000 runtime_shim/libcjcj-llvm-passes.a ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/LLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll -lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll"
 
 [dependencies]
   "cjcj::driver" = { path = "../driver" }

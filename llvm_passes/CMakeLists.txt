@@ -63,6 +63,10 @@ add_library(cjcj-llvm-passes STATIC ${CJCJ_SOURCES})
 target_include_directories(cjcj-llvm-passes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(cjcj-llvm-passes PRIVATE -fno-rtti)
 target_link_libraries(cjcj-llvm-passes PRIVATE LLVM)
+if(MINGW)
+  # Keep LLVM 23's Windows support libraries on links consuming the pass archive.
+  target_link_libraries(cjcj-llvm-passes PRIVATE psapi shell32 ole32 uuid advapi32 ws2_32 ntdll)
+endif()
 set_target_properties(cjcj-llvm-passes PROPERTIES OUTPUT_NAME cjcj-llvm-passes)
 
 add_library(cjcj-llvm-passes-plugin MODULE lib/CJPlugin.cpp)

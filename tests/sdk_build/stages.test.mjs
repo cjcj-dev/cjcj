@@ -2789,6 +2789,27 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
   return {source,sdk,mingw,lib};
 }
 
+test('MinGW pass archive links keep LLVM 23 system libraries in staged packages and CLI overrides',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+  const archive='runtime_shim/libcjcj-llvm-passes.a';
+  const libraries=['-lntdll','-lpsapi','-lshell32','-lole32','-luuid','-ladvapi32','-lws2_32'];
+  function check(flags,name){
+    const last=flags.lastIndexOf(archive);
+    assert.ok(last>=0,name+' missing pass archive');
+    for(const lib of libraries) assert.ok(flags.indexOf(lib)>last,name+' missing '+lib+' after pass archive');
+  }
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    for(const name of windowsLinkMembers){
+      const manifest=fs.readFileSync(path.join(source,'.native-link/packages',name,'cjpm.toml'),'utf8');
+      check(effectiveLinkOptions(manifest,'windows_x86_64'),name);
+      for(const platform of ['linux_x86_64','darwin_aarch64'])
+        assert.ok(!effectiveLinkOptions(manifest,platform).includes('-lntdll'),name+' '+platform);
+    }
+  });
+  const override=await buildWindowsCompilerOverrideLinkOption(source,sdk,mingw,path.join(source,'.native-link'));
+  check(override.split(/\s+/),'--override-link-option');
+});
+
 test('Windows stage links are direct and leave package manifests intact during the build',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
   const listenerCounts = () => ['exit', 'SIGINT', 'SIGTERM'].map(event => process.listenerCount(event));
