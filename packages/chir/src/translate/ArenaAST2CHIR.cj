@@ -1266,13 +1266,24 @@ public class ArenaAST2CHIR {
                 CollectDeclToList(outer, importedNominalDecls, importedNominalDeclSet)
             }
         }
+        CollectImportedFuncDecl(funcDecl)
+        // A default parameter function is also reached as a member of its own, so it must be classified by itself:
+        // following the owner's choice would put it in both lists and declare it twice.
+        if (let Some(body) <- funcDecl.funcBody) {
+            if (!body.paramLists.isEmpty()) {
+                for (param in body.paramLists[0].params) {
+                    if (let Some(desugarDecl) <- param.desugarDecl) { CollectImportedFuncDecl(desugarDecl) }
+                }
+            }
+        }
+    }
+
+    private func CollectImportedFuncDecl(funcDecl: AstFuncDecl): Unit {
         if (NeedsImportedFunctionBody(funcDecl)) {
             CollectDeclToList(funcDecl, globalAndMemberFuncs, globalAndMemberFuncSet)
-            CollectDesugaredDefaultParams(funcDecl, globalAndMemberFuncs, globalAndMemberFuncSet)
-            return
+        } else {
+            CollectDeclToList(funcDecl, importedGlobalAndMemberFuncs, importedGlobalAndMemberFuncSet)
         }
-        CollectDeclToList(funcDecl, importedGlobalAndMemberFuncs, importedGlobalAndMemberFuncSet)
-        CollectDesugaredDefaultParams(funcDecl, importedGlobalAndMemberFuncs, importedGlobalAndMemberFuncSet)
     }
 
     private func CollectImportedPropDecl(propDecl: AstPropDecl): Unit {
