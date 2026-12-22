@@ -198,6 +198,9 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
     - name: Ensure zstd is available
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
       run: command -v zstd || brew install zstd
     - name: Pack pruned macOS and iOS SDKs
       run: node build/setup.mjs apple-sdks

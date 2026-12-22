@@ -1767,13 +1767,17 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
 
 test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk';
+  const uvBin=dir+'/setup-uv/bin';
   put(out+'.src/target/release/bin/main');
   const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,'--out',out],`
-    if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{},[],'x64');
+    if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{PATH:uvBin+':'+process.env.PATH},[],'x64');
   assert.equal(child.status,0,child.stderr);
   const uv=calls.filter(c=>c.cmd==='uv');
   assert.deepEqual(uv.map(c=>c.args[3]),['./scripts/download.py','./scripts/cjpm.py']);
-  for(const c of uv)assert.equal(c.home,sdk);
+  for(const c of uv){
+    assert.equal(c.home,sdk);
+    assert.ok(c.path.split(':').includes(uvBin),'cjbind must preserve setup-uv on PATH');
+  }
   assert.ok(!uv[1].args.includes('--target'));
   assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
 });

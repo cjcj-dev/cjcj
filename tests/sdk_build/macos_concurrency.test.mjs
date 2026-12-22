@@ -50,10 +50,25 @@ test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin stays on Ap
     const pack = steps.findIndex((s) => s.run === 'node build/setup.mjs apple-sdks');
     assert.ok(zstd >= 0 && zstd < pack, `${name} ensures zstd before packing`);
     assert.equal(steps[zstd].if, steps[pack].if, name);
+    assert.equal(steps[zstd].env?.HOMEBREW_NO_AUTO_UPDATE, '1', name);
+    assert.equal(steps[zstd].env?.HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK, '1', name);
     // An Intel host cannot execute the arm64 bootstrap SDK, so cjbind has to build natively.
     for (const { run = '' } of steps) assert.doesNotMatch(run, /darwin-arm64|--build-sdk/, name);
   }
   assert.equal(release.jobs['smoke-darwin']['runs-on'], DARWIN_SMOKE_RUNNER);
+});
+
+test('Intel Apple SDK jobs avoid building uv with Homebrew and Prepare sets it up only for cjbind', () => {
+  for (const [name, workflow] of Object.entries({ prepare, release })) {
+    for (const { run = '' } of workflow.jobs['apple-sdks-pack'].steps)
+      assert.doesNotMatch(run, /\bbrew\s+install\b[^\n]*\buv\b/, name);
+  }
+  const { steps } = prepare.jobs['apple-sdks-pack'];
+  const uv = steps.findIndex(s => s.uses?.startsWith('astral-sh/setup-uv@'));
+  const build = steps.findIndex(s => s.run?.includes('setup.mjs cjbind --platform darwin-x64'));
+  assert.ok(uv >= 0 && uv < build, 'prebuilt uv must be on PATH before cjbind');
+  assert.match(steps[uv].if, /cjbind_key != '' && .*cjbind_hit != 'true'/);
+  assert.equal(steps[uv].if, steps[build].if);
 });
 
 test('Prepare reserves macOS only to fill missing Apple inputs', () => {
@@ -76,7 +91,6 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   assert.deepEqual(lookup.with, { ...cache, 'lookup-only': true });
   assert.ok(pack.steps.some(s => s.run === 'node build/setup.mjs apple-sdks'));
   assert.deepEqual(pack.steps.find(s => s.uses === 'actions/cache/save@v6.1.0').with, cache);
-  assert.ok(pack.steps.some(s => s.run?.includes('setup.mjs cjbind --platform darwin-x64')));
   for (const arch of ['arm64', 'x64']) {
     for (const kind of ['llvm-shard', 'native-base']) {
       const job = prepare.jobs[`${kind}-darwin-${arch}`];

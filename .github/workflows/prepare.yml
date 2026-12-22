@@ -112,6 +112,9 @@ jobs:
     - uses: ./.github/actions/setup-runner
     - name: Ensure zstd is available
       if: needs.apple-sdks-probe.outputs.sdk_hit != 'true'
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
       run: command -v zstd || brew install zstd
     - name: Pack pruned macOS and iOS SDKs
       if: needs.apple-sdks-probe.outputs.sdk_hit != 'true'
@@ -121,10 +124,15 @@ jobs:
       with:
         path: *apple_path
         key: *apple_key
-    - name: Build Intel cjbind natively with the Intel bootstrap SDK
+    # Homebrew builds uv and its dependencies from source on Intel macOS.
+    - uses: astral-sh/setup-uv@v10.4.2
       if: &need_intel needs.apple-sdks-probe.outputs.cjbind_key != '' && needs.apple-sdks-probe.outputs.cjbind_hit != 'true'
+      with:
+        version: '0.13.12'
+        enable-cache: false
+    - name: Build Intel cjbind natively with the Intel bootstrap SDK
+      if: *need_intel
       run: |
-        command -v uv || brew install uv
         node build/setup.mjs host-sdk --platform darwin-x64 --out ../cjbind-host
         node build/setup.mjs cjbind --platform darwin-x64 --host-sdk ../cjbind-host --out cjbind-cache
     - uses: actions/cache/save@v6.1.0
