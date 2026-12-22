@@ -19,6 +19,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -2984,18 +2985,7 @@ static bool shouldRewriteStatepointsIn(Function &F) { return F.hasCangjieGC(); }
 // a slot whose payload is itself a GC pointer participates in pointer
 // liveness.  In particular, array payloads and zero-offset array elements are
 // not whole registered slots even when their address equals an allocation.
-static bool isRegisteredSRetCallArgument(Value *Ptr, Type *SRetTy,
-                                         const DataLayout &DL) {
-  auto *PtrTy = dyn_cast<PointerType>(Ptr->getType());
-  if (!PtrTy || PtrTy->getAddressSpace() != 0 || !SRetTy ||
-      (!isa<StructType>(SRetTy) && !isGCPointerType(SRetTy)))
-    return false;
-
-  APInt Offset(DL.getIndexSizeInBits(0), 0);
-  Value *Base = Ptr->stripAndAccumulateConstantOffsets(DL, Offset, true);
-  if (!Offset.isZero())
-    return false;
-
+static bool isRegisteredSRetSlot(Value *Base, Type *SRetTy) {
   if (auto *AI = dyn_cast<AllocaInst>(Base))
     return AI->getParent() == &AI->getFunction()->getEntryBlock() &&
            AI->isStaticAlloca() && !AI->isArrayAllocation() &&
@@ -3016,6 +3006,35 @@ static bool isRegisteredSRetCallArgument(Value *Ptr, Type *SRetTy,
          getCJPointeeType(Arg) == SRetTy;
 }
 
+static bool isRegisteredSRetCallArgument(Value *Ptr, Type *SRetTy) {
+  auto *PtrTy = dyn_cast<PointerType>(Ptr->getType());
+  if (!PtrTy || PtrTy->getAddressSpace() != 0 || !SRetTy ||
+      (!isa<StructType>(SRetTy) && !isGCPointerType(SRetTy)))
+    return false;
+
+  // SimplifyCFG can merge calls with different result slots. Keep visited
+  // values in the worklist so loop backedges never enqueue a value twice.
+  SmallSetVector<Value *, 8> Worklist;
+  Worklist.insert(Ptr);
+  bool FoundSlot = false;
+  for (size_t I = 0; I < Worklist.size(); ++I) {
+    Value *V = Worklist[I];
+    if (auto *Phi = dyn_cast<PHINode>(V)) {
+      Worklist.insert_range(Phi->incoming_values());
+    } else if (auto *Sel = dyn_cast<SelectInst>(V)) {
+      Worklist.insert(Sel->getTrueValue());
+      Worklist.insert(Sel->getFalseValue());
+    } else if (isa<BitCastInst, AddrSpaceCastInst>(V)) {
+      Worklist.insert(cast<CastInst>(V)->getOperand(0));
+    } else {
+      if (!isRegisteredSRetSlot(V, SRetTy))
+        return false;
+      FoundSlot = true;
+    }
+  }
+  return FoundSlot;
+}
+
 static bool calleeHasNoAliasSRet(const CallBase &Call, unsigned ArgNo) {
   if (!Call.paramHasAttr(ArgNo, Attribute::StructRet))
     return false;
@@ -3026,7 +3045,6 @@ static bool calleeHasNoAliasSRet(const CallBase &Call, unsigned ArgNo) {
 }
 
 static void diagnoseUnregisteredSRetArguments(Function &F) {
-  const DataLayout &DL = F.getParent()->getDataLayout();
   for (Instruction &I : instructions(F)) {
     auto *Call = dyn_cast<CallBase>(&I);
     if (!Call)
@@ -3036,7 +3054,7 @@ static void diagnoseUnregisteredSRetArguments(Function &F) {
         continue;
       Type *SRetTy = Call->getParamStructRetType(ArgNo);
       if (!SRetTy || !containsGCPtrType(SRetTy) ||
-          isRegisteredSRetCallArgument(Call->getArgOperand(ArgNo), SRetTy, DL))
+          isRegisteredSRetCallArgument(Call->getArgOperand(ArgNo), SRetTy))
         continue;
 
       const Function *Callee = Call->getCalledFunction();
