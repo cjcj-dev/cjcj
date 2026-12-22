@@ -1,5 +1,6 @@
 #include "llvm/ADT/StringSwitch.h"
 #include <optional>
+#include "cjcj/CJIRVerifier.h"
 #include "cjcj/CJPasses.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 #include "cjcj/Transforms/Instrumentation/CJThreadSanitizer.h"
@@ -175,8 +176,13 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   // SLP may have packed references. Expose individual roots to barriers,
   // native relocation and Wasm shadow frames after the last vectorizer.
   MPM.addPass(CJScalarizeGCPtrVectors());
+  const bool VerifyIR = CJIRVerifierPass::isEnabledInPipelines();
+  if (VerifyIR)
+    MPM.addPass(CJIRVerifierPass(CJIRVerifyStage::PreStatepoint));
   MPM.addPass(CJBarrierOpt());
   MPM.addPass(CJRewriteStatepoint(Speed));
+  if (VerifyIR)
+    MPM.addPass(CJIRVerifierPass(CJIRVerifyStage::PostStatepoint));
   if (EnableConfigFlatten || EnableConfigBcf)
     MPM.addPass(ControlFlowObfuscatorPass());
   if (EnableConfigObfString || EnableConfigObfConst)

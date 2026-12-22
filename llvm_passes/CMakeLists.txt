@@ -34,6 +34,7 @@ set(CJCJ_SOURCES
   lib/InsertCJTBAA.cpp
   lib/ManagedABIGateVerifier.cpp
   lib/CJIRVerifier.cpp
+  lib/CJIRInvariantVerifier.cpp
   lib/CJWasmRoots.cpp
   lib/CJAliasAnalysis.cpp
   lib/CJPipeline.cpp

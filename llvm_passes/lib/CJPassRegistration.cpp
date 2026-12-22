@@ -7,6 +7,7 @@
 #include "cjcj/Transforms/Obfuscator/ControlFlowObfuscator.h"
 #include "cjcj/Transforms/Obfuscator/DataObfuscator.h"
 #include "cjcj/Transforms/Obfuscator/LayoutObfuscator.h"
+#include "cjcj/CJIRVerifier.h"
 #include "cjcj/CJPasses.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Plugins/PassPlugin.h"
@@ -70,6 +71,7 @@ void registerCangjiePasses(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [](StringRef Name, ModulePassManager &MPM,
          ArrayRef<PassBuilder::PipelineElement>) {
+        if (auto Stage = CJIRVerifierPass::parsePassName(Name)) { MPM.addPass(CJIRVerifierPass(*Stage)); return true; }
         if (Name == "cj-ir-verifier") { MPM.addPass(CJIRVerifier()); return true; }
         if (Name == "cj-allocation-size-check") { MPM.addPass(CJAllocationSizeCheck()); return true; }
         if (Name == "cj-fill-metadata") { MPM.addPass(CJFillMetadata()); return true; }
