@@ -30,6 +30,8 @@
 #include "cjcj/Transforms/Scalar/CJRewriteStatepoint.h"
 #include "cjcj/Transforms/Scalar/CJWasmRoots.h"
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/LoopRotation.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/ADT/DenseMap.h"
@@ -186,7 +188,12 @@ void addO2Extras(ModulePassManager &MPM) {
   addFunctionPass(MPM, CJSimpleRangeAnalysisPass());
   addFunctionPass(MPM, CJRSSCEPass());
   addFunctionPass(MPM, CJLoopFloatOpt());
-  addFunctionPass(MPM, CJFrontendLoopOptPass());
+  // CJFrontendLoopOpt matches loops whose latch exits, so rotate them first.
+  FunctionPassManager FPM;
+  FPM.addPass(PromotePass());
+  FPM.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass()));
+  FPM.addPass(CJFrontendLoopOptPass());
+  MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
 }
 
 thread_local bool InCangjiePipeline = false;
