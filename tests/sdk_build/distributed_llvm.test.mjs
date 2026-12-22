@@ -270,9 +270,10 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
     assert.equal(probe['continue-on-error'], true);
     assert.equal(shard['continue-on-error'], true);
     // Zero shard runners on a cache hit.
-    assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`]);
+    const apple = platform.startsWith('darwin-') ? ['apple-sdks-probe', 'apple-sdks-pack'] : [];
+    assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`, ...apple]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    const expectedShards = platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3, 4];
+    const expectedShards = [1, 2, 3, 4];
     assert.deepEqual(shard.strategy.matrix, { shard: expectedShards });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
@@ -299,7 +300,7 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
     assert.match(upload.if, /steps\.shard_session\.outputs\.backend == 'local'/);
     // Fan-in: the assemble job waits for the shards but never because of them.
     assert.ok(base.needs.includes(`llvm-shard-${platform}`));
-    assert.match(base.if, /^\$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && /);
+    assert.match(base.if, /^\$\{\{ (?:always\(\) && )?!cancelled\(\) && needs\.plan\.result == 'success' && /);
     assert.doesNotMatch(base.if, /llvm-shard.*result/);
   }
   assert.equal(jobs['native-base-other'], undefined);
@@ -370,22 +371,19 @@ test('Prepare shard import seeds only after a successful download and never bloc
   assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
-test('macOS fan-out uses four cold LLVM shard jobs (two per darwin host) and one Xcode cross-std job', () => {
+test('Darwin LLVM probes and four-way builds use Ubuntu while cross-std stays on Xcode', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
   const plan = planPrepare({});
-  const mac = Object.entries(jobs).filter(([, job]) => {
-    const match = /needs\.plan\.outputs\.(\w+_runner)/.exec(String(job['runs-on']));
-    return match && /^macos-/.test(plan[match[1]]);
-  });
-  assert.deepEqual(mac.map(([name]) => name).sort(), [
-    'llvm-probe-darwin-arm64', 'llvm-probe-darwin-x64', 'llvm-shard-darwin-arm64', 'llvm-shard-darwin-x64',
-    'native-base-darwin-arm64', 'native-base-darwin-x64',
-  ]);
-  for (const [name, job] of mac) assert.ok(job['timeout-minutes'] >= (name.startsWith('llvm-probe') ? 30 : 240), name);
-  assert.equal(mac.filter(([name]) => name.startsWith('llvm-shard-'))
-    .reduce((total, [, job]) => total + job.strategy.matrix.shard.length, 0), 4);
+  for (const arch of ['arm64', 'x64']) {
+    for (const kind of ['llvm-probe', 'llvm-shard', 'native-base']) {
+      const job = jobs[`${kind}-darwin-${arch}`];
+      const [, runner] = /needs\.plan\.outputs\.(\w+_runner)/.exec(job['runs-on']);
+      assert.equal(plan[runner], 'ubuntu-24.04');
+      assert.ok(job['timeout-minutes'] >= (kind === 'llvm-probe' ? 30 : 240));
+    }
+  }
   assert.deepEqual(CROSS_STD_BUILDS.filter(({ host }) => host.startsWith('darwin-')), [{
     host: 'darwin-arm64', kind: 'xcode-ios', runner: 'macos-15',
     targets: ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],
@@ -396,8 +394,8 @@ test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host',
   assert.deepEqual(SHARDED_OTHER_PLATFORMS, ['darwin-arm64', 'darwin-x64', 'windows-x64']);
   const all = planPrepare({});
   assert.equal(all.windows_x64_runner, 'windows-2025');
-  assert.equal(all.darwin_arm64_runner, 'macos-15');
-  assert.equal(all.darwin_x64_runner, 'macos-15');
+  assert.equal(all.darwin_arm64_runner, 'ubuntu-24.04');
+  assert.equal(all.darwin_x64_runner, 'ubuntu-24.04');
   const only = planPrepare({ platforms: 'windows-x64' });
   assert.deepEqual([only.build_windows_x64, only.build_darwin_arm64, only.build_darwin_x64], [true, false, false]);
   const { jobs } = yaml('.github/workflows/prepare.yml');
@@ -408,7 +406,10 @@ test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host',
     const base = jobs[`native-base-${platform}`];
     assert.equal(base.env.PLATFORM, platform);
     assert.equal(base['runs-on'], `\${{ needs.plan.outputs.${id}_runner }}`);
-    assert.equal(base.if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_${id} == 'true' }}`);
+    if (platform.startsWith('darwin-')) {
+      assert.ok(base.if.includes(`needs.plan.outputs.build_${id} == 'true'`));
+      assert.ok(base.if.includes('always() && !cancelled()'));
+    } else assert.equal(base.if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_${id} == 'true' }}`);
     assert.deepEqual(base.steps, jobs['native-base-linux-x64'].steps);
   }
 });

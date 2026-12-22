@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
@@ -15,6 +15,7 @@ import {
   main,
   overlayDarwinStdTuple,
   parseCliArgs,
+  rmrf,
   run,
   runCapture,
   tar,
@@ -22,9 +23,10 @@ import {
 } from './common.mjs';
 import { HOST_TRIPLES } from './compiler/link-options.mjs';
 import { jobs } from './lib/budget.mjs';
+import { darwinLlvmVersion, darwinTools } from './lib/darwin-cross.mjs';
 import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 
 const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 
@@ -264,13 +266,35 @@ export function darwinDepsForMode(mode, arch) {
   return ['ninja', 'openssl@3', 'gnu-tar', 'coreutils'];
 }
 
+function darwinCrossPackages() {
+  const packages = (v) => ['clang-' + v, 'lld-' + v, 'llvm-' + v];
+  const version = darwinLlvmVersion((v) =>
+    spawnSync('apt-get', ['-s', 'install', '--no-install-recommends', ...packages(v)],
+      { stdio: 'ignore' }).status === 0);
+  console.log('Darwin cross build using LLVM ' + version);
+  return { version, packages: [...packages(version), 'zstd', 'build-essential', 'cmake',
+    'ninja-build', 'swig', 'python3-dev', 'libssl-dev', 'zlib1g-dev', 'libedit-dev', 'libffi-dev'] };
+}
+
+async function installDarwinSigner() {
+  const dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'apple-codesign-0.29.0');
+  await unpack({
+    url: 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz',
+    sha256: 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002',
+  }, dir, true);
+  run(path.join(dir, 'rcodesign'), ['--version']);
+  appendGithubPath(dir);
+}
+
 async function deps(platform, mode) {
   if (!['full', 'prepare', 'cross', 'ci'].includes(mode))
     throw Error('expected prepare, full, cross, or ci');
-  if (platform.os === 'linux') {
+  const cross = mode === 'prepare' && darwinOnLinux(platform);
+  if (platform.os === 'linux' || cross) {
     const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
-    const packages = linuxDepsForMode(mode, old);
     run('sudo', ['apt-get', 'update', '-qq', ...LINUX_APT_RETRIES]);
+    const darwin = cross ? darwinCrossPackages() : null;
+    const packages = darwin?.packages ?? linuxDepsForMode(mode, old);
     const installer = commandExists('apt-fast') ? 'apt-fast' : 'apt-get';
     if (installer === 'apt-get') prefetchAptPackagesWithAria2(packages);
     run('sudo', [
@@ -283,6 +307,10 @@ async function deps(platform, mode) {
       ...LINUX_APT_RETRIES,
       ...packages,
     ]);
+    if (darwin) {
+      for (const tool of Object.values(darwinTools(darwin.version))) fs.accessSync(tool, fs.constants.X_OK);
+      await installDarwinSigner();
+    }
   } else if (platform.os === 'darwin') {
     const pkgs = darwinDepsForMode(mode, platform.arch);
     const pyDeps = runCapture('brew', ['deps', '--formula', '--union', ...pkgs])
@@ -438,9 +466,55 @@ export function treeHash(root, rels) {
   for (const rel of rels) walk(rel);
   return hash.digest('hex').slice(0, 32);
 }
+
+const appleSdks = { macosx: 'MacOSX.sdk', iphoneos: 'iPhoneOS.sdk', iphonesimulator: 'iPhoneSimulator.sdk' };
+
+function packAppleSdks(dir) {
+  ensureDir(dir);
+  const stage = fs.mkdtempSync(path.join(dir, 'stage-'));
+  const versions = {};
+  const excludes = ['/usr/lib/swift', '/usr/share', '/usr/bin', '/usr/libexec',
+    '*.swiftmodule', '*.swiftinterface', '*.swiftdoc', '*.abi.json', '*.docc',
+    'Documentation', '**/Resources/*'];
+  try {
+    for (const [sdk, name] of Object.entries(appleSdks)) {
+      const root = fs.realpathSync(runCapture('xcrun', ['--sdk', sdk, '--show-sdk-path']).trim());
+      const { Version } = JSON.parse(fs.readFileSync(path.join(root, 'SDKSettings.json'), 'utf8'));
+      if (!/^\d+(\.\d+)*$/.test(Version)) throw Error('invalid SDK version for ' + sdk);
+      versions[sdk] = String(Version);
+      // Follow the SDK alias itself but preserve relative framework symlinks inside it.
+      run('rsync', ['-a', '--include=SDKSettings.*', ...excludes.map((p) => '--exclude=' + p),
+        root + '/', path.join(stage, name) + '/']);
+    }
+    fs.writeFileSync(path.join(stage, 'sdk-versions.json'), JSON.stringify(versions, null, 2) + '\n');
+    const archive = path.join(stage, 'apple-sdks.tar');
+    run('tar', ['--no-xattrs', '--no-mac-metadata', '-cf', archive, '-C', stage,
+      'sdk-versions.json', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    run('zstd', ['-T0', '-9', archive]);
+    fs.renameSync(archive + '.zst', path.join(dir, 'apple-sdks.tar.zst'));
+    fs.copyFileSync(path.join(stage, 'sdk-versions.json'), path.join(dir, 'sdk-versions.json'));
+  } finally {
+    rmrf(stage);
+  }
+}
+
+function unpackAppleSdks(dir) {
+  for (const name of [...Object.values(appleSdks), 'sdk-versions.json']) rmrf(path.join(dir, name));
+  extractArchive(path.join(dir, 'apple-sdks.tar.zst'), dir);
+  const versions = JSON.parse(fs.readFileSync(path.join(dir, 'sdk-versions.json'), 'utf8'));
+  for (const [sdk, name] of Object.entries(appleSdks)) {
+    if (!/^\d+(\.\d+)*$/.test(versions[sdk])) throw Error('invalid cached SDK version for ' + sdk);
+    fs.accessSync(path.join(dir, name, 'SDKSettings.json'));
+  }
+  appendGithubEnv('MACOS_SDK_ROOT', path.join(dir, appleSdks.macosx));
+  appendGithubEnv('MACOS_SDK_VERSION', versions.macosx);
+}
+
 async function setup(options) {
   const [sub, dest] = options._;
   const platform = sdkPlatform(options.platform);
+  if (sub === 'apple-sdks') return packAppleSdks(path.resolve(options.dir || '.apple-sdks'));
+  if (sub === 'unpack-apple-sdks') return unpackAppleSdks(path.resolve(options.dir || '.apple-sdks'));
   if (sub === 'pack') {
     const windows = options['windows-overlay'];
     const overlay = windows || options['linux-overlay'];

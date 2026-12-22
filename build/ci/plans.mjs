@@ -118,7 +118,7 @@ export function planPrepare(inputs = {}) {
     build_ci_sdk_arm64: platforms.includes('linux-aarch64'),
     stdlib_shards: STDLIB_SHARDS,
     // Per-platform native-base gates and runners for the non-CI-SDK hosts. Each one has its
-    // own probe -> K=4 shard -> native-base chain, so a job-level `if` needs a scalar flag.
+    // own probe -> K=4 shard -> native-base chain. Only Prepare uses the cross-host overrides.
     ...Object.fromEntries(SHARDED_OTHER_PLATFORMS.flatMap((platform) => {
       const id = platform.replaceAll('-', '_');
       return [[`build_${id}`, platforms.includes(platform)], [`${id}_runner`, prepareRunner(platform)]];

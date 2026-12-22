@@ -14,6 +14,7 @@ import {
   runCapture,
 } from './common.mjs';
 import { jobs } from './lib/budget.mjs';
+import { darwinCompilerRtArgs, darwinCrossConfig, darwinToolchain, finalizeDarwinBinary } from './lib/darwin-cross.mjs';
 import { downloadFile } from './lib/download.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import {
@@ -22,7 +23,7 @@ import {
   requireWindowsToolchain,
   resolveHostPython,
 } from './lib/environment.mjs';
-import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { checkDarwinArch, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import {
   batchNinjaTargets,
   externalProjectConfigureStamp,
@@ -56,7 +57,13 @@ const shard = options['llvm-shard'] === undefined ? null : parseLlvmShardSpec(op
 const platform = sdkPlatform(options.platform);
 const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
-const darwinCross = darwinX64OnArm(platform);
+const linuxCrossDarwin = darwinOnLinux(platform);
+const darwinCross = linuxCrossDarwin || darwinX64OnArm(platform);
+const darwinLldbFlags = [
+  '-DLLDB_USE_SYSTEM_DEBUGSERVER=ON',
+  '-DLLDB_SKIP_DSYM=ON',
+  '-DLLDB_SKIP_STRIP=ON',
+];
 // A Windows LLVM shard never needs the source-built CPython. The compiler's
 // third_party/CMakeLists.txt hands LLVM_BUILD_ARG (the Python3_* arguments) to the cjnative
 // child only for NOT WIN32, so the LLVM objects a shard compiles see no CPython path. The
@@ -87,6 +94,7 @@ if (useMimalloc && !fs.existsSync(mimallocStatic))
 const sources = path.resolve(options.sources);
 const out = path.resolve(options.out);
 const work = path.resolve(options.work || out + '.build');
+const darwin = linuxCrossDarwin ? darwinCrossConfig(platform, work) : null;
 // The compiler checkout under --sources supplies CMake toolchains, LLDB/CJDB targets
 // and cangjie-ast-support. Stdlib and extras builds that take --include use
 // its C++ definition of AttributeInfo in include/cangjie/CHIR/IR/AttributeInfo.h.
@@ -108,12 +116,13 @@ const mingw = win ? requireWindowsToolchain('the Windows LLVM build') : null;
 const bin = win ? path.join(mingw, 'bin') : null;
 function hostCompiler(name) {
   if (win) return `${bin}/${name}.exe`;
+  if (linuxCrossDarwin) return name === 'clang' ? darwin.cc : darwin.cxx;
   if (mac) return `/usr/bin/${name}`;
   return name;
 }
-// System directory holding the libedit that LLDB links against (none on Windows).
+// System directory holding libedit when it can be bundled from the host.
 function systemLibeditDirectory() {
-  if (win) return null;
+  if (win || linuxCrossDarwin) return null;
   if (mac) return '/usr/lib';
   for (const [cmd, args] of [
     ['clang', ['-print-file-name=libedit.so']],
@@ -155,10 +164,26 @@ const env = {
   TARGET_PYTHON_PATH: hostPython,
   CMAKE_BUILD_PARALLEL_LEVEL: jobsCount,
 };
-env.PATH = [bin, hostPython + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
-if (!win) env[platform.loader] = [hostPython + '/lib', libeditDirectory].join(':');
+env.PATH = [bin, darwin?.bin, darwin && darwin.prefix + '/bin', hostPython + (win ? '' : '/bin'), env.PATH]
+  .filter(Boolean).join(path.delimiter);
+if (!win) env[linuxCrossDarwin ? 'LD_LIBRARY_PATH' : platform.loader] =
+  [hostPython + '/lib', libeditDirectory].filter(Boolean).join(':');
+if (linuxCrossDarwin) {
+  const lib = python + pythonLibrarySuffix();
+  const id = runCapture(darwin.otool, ['-D', lib]).trim().split('\n').at(-1);
+  if (id !== '@rpath/libpython3.11.dylib')
+    finalizeDarwinBinary(lib, darwin, ['-id', '@rpath/libpython3.11.dylib']);
+}
+
+function darwinPythonSuffix() {
+  const config = python + '/lib/python3.11/_sysconfigdata__darwin_darwin.py';
+  const data = fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : '';
+  return /['"]EXT_SUFFIX['"]\s*:\s*['"](\.[\w.-]+-darwin\.so)['"]/.exec(data)?.[1]
+    ?? '.cpython-311-darwin.so';
+}
+
 // EXT_SUFFIX only reaches LLDB's configure, which a shard never runs (see shardWithoutCpython).
-const conf = shardWithoutCpython
+const conf = linuxCrossDarwin ? darwinPythonSuffix() : shardWithoutCpython
   ? ''
   : runCapture(
       pyExe,
@@ -173,6 +198,10 @@ const pyArgs = [
   '-DPython3_EXECUTABLE=' + pyExe,
   '-DPython3_INCLUDE_DIR=' + python + (win ? '/include' : '/include/python3.11'),
   '-DPython3_LIBRARY=' + python + pythonLibrarySuffix(),
+  ...(linuxCrossDarwin ? [
+    '-DPython3_INCLUDE_DIRS=' + python + '/include/python3.11',
+    '-DPython3_LIBRARIES=' + python + pythonLibrarySuffix(),
+  ] : []),
 ];
 const launch = [
   '-DCMAKE_C_COMPILER_LAUNCHER=' + (env.CMAKE_C_COMPILER_LAUNCHER || ''),
@@ -187,6 +216,7 @@ if (shard) {
   process.exit(0);
 }
 buildAndInstallCangjiePasses(llvmTarget);
+if (darwin?.appleArch === 'arm64') signInstalledMachO(out);
 bundlePythonAndLldb();
 // Internal self-host handoff that build-compiler.mjs links into cjc (CJCJ_LLVM_SHIM_O); it must
 // match SELF_HOST_LLVM_SHIM in build/package/layout.mjs.
@@ -194,7 +224,7 @@ const shimDirectory = native + '/runtime_shim';
 const object = shimDirectory + '/cjselfhost_llvmshim.o';
 buildLlvmShim();
 const tool = (name) => llvmBuild + '/bin/' + name + platform.exe;
-const nm = (...args) => runCapture(darwinCross ? 'llvm-nm' : tool('llvm-nm'), args, { env });
+const nm = (...args) => runCapture(darwin?.nm ?? (darwinCross ? 'llvm-nm' : tool('llvm-nm')), args, { env });
 const library = native + '/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
 // Linux ships the versioned ELF soname selected by LLVM_VERSION.
 if (platform.os === 'linux' && !library.endsWith('/' + platform.llvmLibrary))
@@ -309,7 +339,7 @@ async function stageThirdPartyInputs() {
       ['bin', 'lib', 'include', 'share'].map((dir) => (pyPin.prefix || '.') + '/' + dir),
     );
     if (darwinCross) {
-      const hostPin = pins.python['darwin-arm64'];
+      const hostPin = pins.python[linuxCrossDarwin ? 'linux-x64' : 'darwin-arm64'];
       await unpack(hostPin, hostPython, true, [
         ...['bin', 'lib', 'include', 'share'].map((dir) => hostPin.prefix + '/' + dir),
       ]);
@@ -317,12 +347,12 @@ async function stageThirdPartyInputs() {
   }
 }
 
-function buildDarwinTablegens() {
+function buildHostTablegens() {
   const nativeBuild = work + '/host-tablegen';
   run('cmake', [
     '-G', 'Ninja', '-S', llvm + '/llvm', '-B', nativeBuild,
     '-DCMAKE_BUILD_TYPE=Release',
-    '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    ...(linuxCrossDarwin ? [] : ['-DCMAKE_OSX_ARCHITECTURES=arm64', ...darwinLldbFlags]),
     '-DCMAKE_C_COMPILER=' + cc,
     '-DCMAKE_CXX_COMPILER=' + cxx,
     '-DLLVM_ENABLE_PROJECTS=' + (shard ? 'clang' : 'clang;lldb'),
@@ -351,7 +381,10 @@ function buildAndInstallLlvm() {
   const triple = 'x86_64-apple-darwin';
   let toolchain =
     compiler + '/cmake/' + (win ? 'mingw_x86_64' : platform.platform) + '_toolchain.cmake';
-  const targetArgs = darwinCross
+  const targetArgs = linuxCrossDarwin ? [
+    '-DLLVM_HOST_TRIPLE=' + platform.triple,
+    '-DLLVM_DEFAULT_TARGET_TRIPLE=' + platform.triple,
+  ] : darwinCross
     ? [
         '-DCMAKE_OSX_ARCHITECTURES=x86_64',
         '-DCMAKE_APPLE_SILICON_PROCESSOR=x86_64',
@@ -360,7 +393,11 @@ function buildAndInstallLlvm() {
         '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
       ]
     : [];
-  if (darwinCross) {
+  if (linuxCrossDarwin) {
+    const wrapper = work + '/linux_cross_darwin_' + platform.arch + '_toolchain.cmake';
+    fs.writeFileSync(wrapper, darwinToolchain(darwin, toolchain));
+    toolchain = wrapper;
+  } else if (darwinCross) {
     // Keep the target architecture in the target toolchain. The compiler CMake
     // tree will build a second, host-native flatc for its schema generators.
     const wrapper = work + '/darwin_x86_64_cross_toolchain.cmake';
@@ -372,9 +409,15 @@ function buildAndInstallLlvm() {
     );
     toolchain = wrapper;
   }
-  const hostTablegen = darwinCross ? buildDarwinTablegens() : null;
+  const hostTablegen = darwinCross ? buildHostTablegens() : null;
+  const childToolchain = linuxCrossDarwin ? ['-DCMAKE_TOOLCHAIN_FILE=' + toolchain] : [];
   const child = [
     ...targetArgs,
+    ...childToolchain,
+    ...(linuxCrossDarwin ? [
+      ...darwinCompilerRtArgs(darwin),
+      '-DCROSS_TOOLCHAIN_FLAGS_LLVM_NATIVE=-Wno-dev|-Wno-deprecated',
+    ] : []),
     ...(hostTablegen ? [
       '-DLLVM_TABLEGEN=' + hostTablegen + '/llvm-tblgen',
       '-DCLANG_TABLEGEN=' + hostTablegen + '/clang-tblgen',
@@ -403,6 +446,17 @@ function buildAndInstallLlvm() {
   ];
   const lldb = [
     ...targetArgs,
+    ...childToolchain,
+    ...(mac ? [...darwinLldbFlags, '-DLLDB_ENABLE_PYTHON=ON'] : []),
+    ...(linuxCrossDarwin ? [
+      '-DLLDB_ENABLE_SWIG=ON',
+      // Link the interpreter into liblldb and resolve its Python dependency
+      // via the sibling SDK prefix without probing host Python at runtime.
+      '-DLLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=OFF',
+      // Untyped values become absolute FILEPATHs when LLDB calls find_library.
+      '-DSECURITY_FRAMEWORK:STRING=-framework Security',
+      '-DCMAKE_INSTALL_RPATH=@loader_path/../lib|@loader_path/../../python/lib',
+    ] : []),
     ...ar,
     ...pyArgs,
     ...launch,
@@ -643,6 +697,28 @@ function unusedToolFlags() {
   return [...llvmTools.map(off('LLVM')), ...clangTools.map(off('CLANG'))];
 }
 
+// CMake install rules in the child projects can edit rpaths or strip binaries.
+// A stale signature still has LC_CODE_SIGNATURE, so sign every installed thin
+// Mach-O executable, dylib and bundle after those rules have finished.
+function signInstalledMachO(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (file !== out + '/third_party/python') signInstalledMachO(file);
+    } else if (entry.isFile() && (/\.(dylib|so)$/.test(file) || (fs.statSync(file).mode & 0o111))) {
+      const header = Buffer.alloc(16);
+      const fd = fs.openSync(file, 'r');
+      try {
+        fs.readSync(fd, header);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (header.readUInt32LE(0) === 0xfeedfacf && [2, 6, 8].includes(header.readUInt32LE(12)))
+        finalizeDarwinBinary(file, darwin);
+    }
+  }
+}
+
 // Bundle Python, the LLDB Python bindings, cjdb and libedit next to LLVM and fix their library
 // references.
 function bundlePythonAndLldb() {
@@ -675,8 +751,10 @@ function bundlePythonAndLldb() {
         native + '/bin/' + name,
         pyOut + '/' + site + '/' + name,
       ];
-      if (name === 'lldb-argdumper' && !fs.existsSync(native + '/bin/' + name))
+      if (name === 'lldb-argdumper' && !fs.existsSync(native + '/bin/' + name)) {
         copyTree(built + '/bin/' + name, native + '/bin/' + name);
+        if (linuxCrossDarwin) finalizeDarwinBinary(native + '/bin/' + name, darwin);
+      }
       const target = locations.find((location) => fs.existsSync(location));
       if (target) {
         fs.unlinkSync(file);
@@ -692,7 +770,7 @@ function bundlePythonAndLldb() {
       copyTree(path.join(libeditDirectory, name), native + '/lib/' + name);
   if (mac) {
     const lib = pyOut + '/lib/libpython3.11.dylib';
-    run('install_name_tool', ['-id', '@rpath/libpython3.11.dylib', lib]);
+    if (!linuxCrossDarwin) run('install_name_tool', ['-id', '@rpath/libpython3.11.dylib', lib]);
     for (const file of [
       native + '/bin/lldb',
       ...fs
@@ -700,15 +778,14 @@ function bundlePythonAndLldb() {
         .filter((name) => /^liblldb.*\.dylib$/.test(name))
         .map((name) => native + '/lib/' + name),
     ]) {
-      for (const line of runCapture('otool', ['-L', file]).split('\n').slice(1)) {
+      for (const line of runCapture(darwin?.otool ?? 'otool', ['-L', file]).split('\n').slice(1)) {
         const dep = line.trim().split(' (')[0];
-        if (/3\.11/.test(dep) && /\/(Python3?|libpython3\.11.*\.dylib)$/.test(dep))
-          run('install_name_tool', [
-            '-change',
-            dep,
-            '@loader_path/' + path.relative(path.dirname(file), lib),
-            file,
-          ]);
+        if (linuxCrossDarwin && dep === '@rpath/libpython3.11.dylib') continue;
+        if (/3\.11/.test(dep) && /\/(Python3?|libpython3\.11.*\.dylib)$/.test(dep)) {
+          const changes = ['-change', dep, '@loader_path/' + path.relative(path.dirname(file), lib)];
+          if (linuxCrossDarwin) finalizeDarwinBinary(file, darwin, changes);
+          else run('install_name_tool', [...changes, file]);
+        }
       }
     }
   }
@@ -733,7 +810,8 @@ function buildLlvmShim() {
     launcher || cxx,
     [
       ...(launcher ? [cxx] : []),
-      ...(darwinCross ? ['-arch', 'x86_64'] : []),
+      ...(linuxCrossDarwin ? ['--target=' + darwin.triple, '-isysroot', darwin.sdk, '-stdlib=libc++']
+        : darwinCross ? ['-arch', 'x86_64'] : []),
       '-std=c++17',
       '-O2',
       ...(!win ? ['-fPIC'] : []),
@@ -771,11 +849,13 @@ function verifyNativeBinaries() {
       passesPlugin,
       object,
     ])
-      checkDarwinX64(file, { thin: true });
+      checkDarwinArch(file, darwin?.appleArch ?? 'x86_64', { thin: true, lipo: darwin?.lipo });
   // Xcode's dyld_info reads both Mach-O export trie load commands and excludes private externals.
   // Its export rows start with an offset or [re-export], followed by the exported name.
   const dynamicSymbolArgs = ['--dynamic', '--defined-only', '--extern-only'];
-  const symbols = mac
+  const symbols = linuxCrossDarwin
+    ? runCapture(darwin.objdump, ['--macho', '--exports-trie', library])
+    : mac
     ? runCapture('dyld_info', ['-exports', library])
     : runCapture(
         tool(win ? 'llvm-readobj' : 'llvm-nm'),

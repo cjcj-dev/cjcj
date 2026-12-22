@@ -1,7 +1,6 @@
 /**
  * Host platform, cross-target and release-target metadata, plus predicates for
- * the two emulated/cross host configurations (darwin-x64 built on arm64 and
- * windows-x64 built on linux-x64).
+ * emulated and cross-built hosts.
  */
 
 import sync from 'node:fs';
@@ -115,7 +114,10 @@ export const RELEASE_TARGETS = [
 }));
 
 export const darwinX64OnArm = (platform) =>
-  platform.key === 'darwin-x64' && process.arch === 'arm64';
+  platform.key === 'darwin-x64' && process.platform === 'darwin' && process.arch === 'arm64';
+
+export const darwinOnLinux = (platform) =>
+  platform.os === 'darwin' && process.platform === 'linux';
 
 export const winX64OnLinux = (platform) =>
   platform.key === 'windows-x64' && process.platform === 'linux' && process.arch === 'x64';
@@ -123,8 +125,11 @@ export const winX64OnLinux = (platform) =>
 export const homebrewPrefix = () =>
   sync.existsSync('/opt/homebrew/bin/brew') ? '/opt/homebrew' : '/usr/local';
 
-export function checkDarwinX64(file, { thin = false } = {}) {
-  const archs = runCapture('lipo', ['-archs', file]).trim();
-  if (!(thin ? archs === 'x86_64' : archs.split(/\s+/).includes('x86_64')))
-    throw Error(file + ': expected ' + (thin ? 'only ' : '') + 'x86_64, got ' + archs);
+export function checkDarwinArch(file, arch, { thin = false, lipo } = {}) {
+  const tool = lipo || (process.platform === 'linux' ? 'llvm-lipo' : 'lipo');
+  const archs = runCapture(tool, ['-archs', file]).trim();
+  if (!(thin ? archs === arch : archs.split(/\s+/).includes(arch)))
+    throw Error(file + ': expected ' + (thin ? 'only ' : '') + arch + ', got ' + archs);
 }
+
+export const checkDarwinX64 = (file, options) => checkDarwinArch(file, 'x86_64', options);

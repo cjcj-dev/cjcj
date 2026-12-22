@@ -28,28 +28,42 @@ const plans = ['seed', 'full'].map((bootstrap) => computeReleasePlan({ bootstrap
 /** Concurrent legs of a matrix job: its leg count, bounded by strategy.max-parallel. */
 const concurrentLegs = (job, legs) => Math.min(legs, job.strategy?.['max-parallel'] ?? Infinity);
 
-test('Prepare cold-LLVM macOS shard fan-out stays within the hosted macOS cap', () => {
+test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   const plan = planPrepare({});
-  const onMac = (job) => {
-    const match = /needs\.plan\.outputs\.(\w+_runner)/.exec(String(job['runs-on']));
-    return Boolean(match && /^macos-/.test(plan[match[1]]));
-  };
-  const legs = (name) => {
-    const job = prepare.jobs[name];
-    assert.ok(onMac(job), `${name} must run on macOS`);
-    return concurrentLegs(job, job.strategy.matrix.shard.length);
-  };
-  // Both hosts' probes start together, then both shard fan-outs; native-base-darwin-arm64 can
-  // overlap the darwin-x64 shards once its own shards are done.
-  const phases = {
-    probes: 2,
-    shards: legs('llvm-shard-darwin-arm64') + legs('llvm-shard-darwin-x64'),
-    armBaseWithX64Shards: 1 + legs('llvm-shard-darwin-x64'),
-    x64BaseWithArmShards: 1 + legs('llvm-shard-darwin-arm64'),
-  };
-  for (const [phase, runners] of Object.entries(phases))
-    assert.ok(runners <= MACOS_CAP, `Prepare ${phase} asks for ${runners} macOS runners`);
-  assert.equal(phases.shards, 4, 'two shards per darwin host leave one runner of headroom');
+  const mac = Object.entries(prepare.jobs).filter(([, job]) => {
+    const runner = job['runs-on'];
+    const key = /needs\.plan\.outputs\.(\w+_runner)/.exec(runner)?.[1];
+    return /^macos-/.test(key ? plan[key] : runner);
+  });
+  assert.deepEqual(mac.map(([name]) => name), ['apple-sdks-pack']);
+  const probe = prepare.jobs['apple-sdks-probe'], pack = prepare.jobs['apple-sdks-pack'];
+  assert.equal(probe['runs-on'], 'ubuntu-24.04');
+  assert.equal(pack['runs-on'], 'macos-15');
+  assert.equal(pack.needs, 'apple-sdks-probe');
+  assert.equal(pack.if, "needs.apple-sdks-probe.outputs.hit != 'true'");
+  assert.match(probe.if, /build_darwin_arm64.*\|\|.*build_darwin_x64/);
+  const cache = { path: '.apple-sdks/apple-sdks.tar.zst', key: 'apple-sdks-v1-macos15' };
+  const lookup = probe.steps.find(s => s.id === 'sdks');
+  assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
+  assert.deepEqual(lookup.with, { ...cache, 'lookup-only': true });
+  assert.ok(pack.steps.some(s => s.run === 'node build/setup.mjs apple-sdks'));
+  assert.deepEqual(pack.steps.find(s => s.uses === 'actions/cache/save@v6.1.0').with, cache);
+  assert.ok(pack.steps.some(s => s.run?.includes('setup.mjs cjbind --platform darwin-x64')));
+  for (const arch of ['arm64', 'x64']) {
+    for (const kind of ['llvm-shard', 'native-base']) {
+      const job = prepare.jobs[`${kind}-darwin-${arch}`];
+      assert.ok(job.needs.includes('apple-sdks-probe') && job.needs.includes('apple-sdks-pack'));
+      assert.match(job.if, /always\(\) && !cancelled\(\)/);
+      assert.match(job.if, /needs.apple-sdks-probe.outputs.hit == 'true' \|\| needs.apple-sdks-pack.result == 'success'/);
+      const restore = job.steps.find(s => s.with?.key === cache.key);
+      assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
+      assert.deepEqual(restore.with, { ...cache, 'fail-on-cache-miss': true });
+      assert.match(restore.if, /startsWith\(env.PLATFORM, 'darwin-'\)/);
+      assert.equal(job.steps[job.steps.indexOf(restore) + 1].run, 'node build/setup.mjs unpack-apple-sdks');
+      if (kind === 'llvm-shard') assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
+      else assert.match(job.steps.find(s => s.with?.path === 'runtime-tests.tar').if, /env.PLATFORM, 'linux-'/);
+    }
+  }
 });
 
 test('package-darwin max-parallel keeps Release packaging within the hosted macOS cap', () => {

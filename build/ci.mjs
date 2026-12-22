@@ -111,6 +111,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       flatbuffers: repos.flatbuffers?.sha ?? '',
       libxml2: toolchains.libxml2 ?? null,
       python: toolchains.python?.[pyKey] ?? null,
+      ...(isMac ? { hostPython: toolchains.python?.['linux-x64'] ?? null } : {}),
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
     };
