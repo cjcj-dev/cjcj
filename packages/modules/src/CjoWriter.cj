@@ -173,7 +173,7 @@ public open class ASTWriter <: Resource {
     let savedTypeMap: HashMap<Ptr<Ty>, UInt32> = HashMap<Ptr<Ty>, UInt32>()
     let allTypes: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     let declKeyToIndex: HashMap<Node, UInt32> = HashMap<Node, UInt32>()
-    let preSavedDecls: HashSet<Node> = HashSet<Node>()
+    let preSavedDecls = HashSet<Decl>()
     let allDecls: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     let allExprs: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     let topLevelDecls: HashSet<Decl> = HashSet<Decl>()
@@ -418,6 +418,16 @@ extend ASTWriter {
         }
         for (decl in topLevelDeclsOrdered) {
             let _ = GetDeclIndex(decl)
+        }
+        // An exported body can reference a private static member omitted from the
+        // nominal body. Complete its reserved slot before finalizing imports, since
+        // saving it can discover both further declarations and imported packages.
+        while (!preSavedDecls.isEmpty()) {
+            let pending = preSavedDecls.toArray()
+            sort(pending, by: { a: Decl, b: Decl => declKeyToIndex[a].compare(declKeyToIndex[b]) })
+            for (decl in pending) {
+                let _ = GetDeclIndex(decl)
+            }
         }
         MarkImplicitExportOfImportSpec(pkg)
     }
@@ -720,15 +730,15 @@ extend ASTWriter {
         let key: Node = decl
         if (let Some(existing) <- declKeyToIndex.get(key)) {
             // Hot hit path (every reference to an already-saved decl): no attribute/set probes.
-            if (preSavedDecls.contains(key)) {
-                SaveDecl(decl, key, existing, IsTopLevelForSave(decl))
+            if (preSavedDecls.contains(decl)) {
+                SaveDecl(decl, existing, IsTopLevelForSave(decl))
             }
             return existing
         }
         let next = UInt32(allDecls.size + 1)
         declKeyToIndex[key] = next
         allDecls.add(0u32)
-        SaveDecl(decl, key, next, IsTopLevelForSave(decl))
+        SaveDecl(decl, next, IsTopLevelForSave(decl))
         return next
     }
 
@@ -745,7 +755,7 @@ extend ASTWriter {
         let next = UInt32(allDecls.size + 1)
         declKeyToIndex[key] = next
         allDecls.add(0u32)
-        preSavedDecls.add(key)
+        preSavedDecls.add(decl)
         return next
     }
 
