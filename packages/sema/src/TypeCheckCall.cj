@@ -4108,18 +4108,21 @@ private func DynamicBindingThisType(typeManager: TypeManager, ce: CallExpr, fd: 
         return None
     }
     let funcTy = baseTy as FuncTy
+    // Rebuild only the result type: the parameter modes live in the config, not in paramTys.
     if (let Some(member) <- (base as MemberAccess)) {
         if (let Some(memberBase) <- member.baseExpr) {
             let memberBaseTy = memberBase.GetTy() ?? TypeManager.GetInvalidTy()
             if (let Some(genericTy) <- (memberBaseTy as GenericsTy)) {
-                base.SetTy(typeManager.GetFunctionTy(funcTy.getOrThrow().paramTys.toArray(), genericTy))
+                base.SetTy(typeManager.GetFunctionTy(funcTy.getOrThrow().paramTys.toArray(), genericTy,
+                    cfg: funcTy.getOrThrow().CopyConfig()))
                 return Some(genericTy)
             }
             if (let Some(classTy) <- (memberBaseTy as ClassTy)) {
                 if (let Some(classDecl) <- classTy.declPtr) {
                     let thisTy = typeManager.ApplySubstPack(
                         typeManager.GetClassThisTy(classDecl, classTy.typeArgs.toArray()), typeMapping)
-                    base.SetTy(typeManager.GetFunctionTy(funcTy.getOrThrow().paramTys.toArray(), thisTy))
+                    base.SetTy(typeManager.GetFunctionTy(funcTy.getOrThrow().paramTys.toArray(), thisTy,
+                        cfg: funcTy.getOrThrow().CopyConfig()))
                     return Some(thisTy)
                 }
             }
