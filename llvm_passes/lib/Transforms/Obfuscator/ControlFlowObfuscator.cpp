@@ -278,7 +278,7 @@ BasicBlock *ControlFlowObfuscatorPass::createAlterBasicBlock(BasicBlock &B,
     return nullptr;
   }
   I->eraseFromParent();
-  if (BranchInst::Create(&B, BcfBlock) == nullptr) {
+  if (UncondBrInst::Create(&B, BcfBlock) == nullptr) {
     return nullptr;
   }
   return BcfBlock;
@@ -303,8 +303,7 @@ bool ControlFlowObfuscatorPass::createBrForBasicBlock(Type &GT, BasicBlock &Fath
   if (C == nullptr) {
     return false;
   }
-  if (BranchInst::Create(&LChild, &RChild, static_cast<Value *>(C), &Father) ==
-      nullptr) {
+  if (CondBrInst::Create(C, &LChild, &RChild, &Father) == nullptr) {
     return false;
   }
   return true;
@@ -416,11 +415,8 @@ void ControlFlowObfuscatorPass::findBrInstWithType(
     Function &F, uint32_t Pre) {
   for (auto B = F.begin(); B != F.end(); B++) {
     Instruction *I = B->getTerminator();
-    if (I == nullptr || !isa<BranchInst>(I)) {
-      continue;
-    }
-    BranchInst *BrInst = cast<BranchInst>(I);
-    if (BrInst == nullptr || !BrInst->isConditional()) {
+    auto *BrInst = dyn_cast_or_null<CondBrInst>(I);
+    if (!BrInst) {
       continue;
     }
     FCmpInst *C = dyn_cast<FCmpInst>(BrInst->getCondition());
@@ -475,11 +471,8 @@ void ControlFlowObfuscatorPass::createBrExpressFema(Function &F, Instruction &I)
   ICmpInst *C =
       std::make_unique<ICmpInst>(I.getIterator(), ICmpInst::ICMP_NE, OP, OP1).release();
 
-  if (BranchInst::Create(static_cast<BranchInst *>(&I)->getSuccessor(0),
-                         static_cast<BranchInst *>(&I)->getSuccessor(1),
-                         static_cast<Value *>(C),
-                         static_cast<BranchInst *>(&I)->getParent()) ==
-      nullptr) {
+  if (!CondBrInst::Create(C, I.getSuccessor(0), I.getSuccessor(1),
+                          I.getParent())) {
     return;
   }
   I.eraseFromParent();
@@ -525,11 +518,8 @@ void ControlFlowObfuscatorPass::createBrExpressFema2(Function &F, Instruction &I
   ICmpInst *C =
       std::make_unique<ICmpInst>(I.getIterator(), ICmpInst::ICMP_NE, OP, OP2).release();
 
-  if (BranchInst::Create(static_cast<BranchInst *>(&I)->getSuccessor(0),
-                         static_cast<BranchInst *>(&I)->getSuccessor(1),
-                         static_cast<Value *>(C),
-                         static_cast<BranchInst *>(&I)->getParent()) ==
-      nullptr) {
+  if (!CondBrInst::Create(C, I.getSuccessor(0), I.getSuccessor(1),
+                          I.getParent())) {
     return;
   }
   I.eraseFromParent();
@@ -724,14 +714,11 @@ bool ControlFlowObfuscatorPass::initOrigBlock(Function &F) {
   BlockVec.erase(BlockVec.begin());
   BasicBlock *Temp = &*(F.begin());
 
-  if (isa<BranchInst>(Temp->getTerminator())) {
-    BranchInst *BI = dyn_cast<BranchInst>(Temp->getTerminator());
-    if (BI->isConditional() && Temp->size() > 1) {
-      BasicBlock::iterator Iter = --Temp->end();
-      Iter--;
-      BasicBlock *SB = Temp->splitBasicBlock(Iter, "obfuscatorInit");
-      BlockVec.insert(BlockVec.begin(), SB);
-    }
+  if (isa<CondBrInst>(Temp->getTerminator()) && Temp->size() > 1) {
+    BasicBlock::iterator Iter = --Temp->end();
+    Iter--;
+    BasicBlock *SB = Temp->splitBasicBlock(Iter, "obfuscatorInit");
+    BlockVec.insert(BlockVec.begin(), SB);
   }
 
   // generate a disorder set
@@ -776,7 +763,7 @@ Value *ControlFlowObfuscatorPass::getFuncConstInt(Function &F, uint32_t Index,
 }
 
 bool ControlFlowObfuscatorPass::updateCaseInst(SwitchInst &CaseInst,
-                                           BasicBlock &Router) {
+                                           BasicBlock &) {
   for (uint32_t Index : BlockSet) {
     BasicBlock *B = BlockVec[Index];
     ConstantInt *CaseValue = dyn_cast<ConstantInt>(ConstantInt::get(
@@ -797,11 +784,11 @@ Value *ControlFlowObfuscatorPass::getBranches(uint32_t &Fbran, uint32_t &Tbran,
     Fbran = getBlockIndex(*B.getTerminator()->getSuccessor(0));
     Tbran = Index;
   } else if (B.getTerminator()->getNumSuccessors() == TWO_SUCC) {
-    BranchInst *BI = dyn_cast<BranchInst>(B.getTerminator());
+    CondBrInst *BI = dyn_cast<CondBrInst>(B.getTerminator());
     if (BI == nullptr) {
       return nullptr;
     }
-    ConstBool = dyn_cast<BranchInst>(B.getTerminator())->getCondition();
+    ConstBool = BI->getCondition();
     Fbran = getBlockIndex(*B.getTerminator()->getSuccessor(1));
     Tbran = getBlockIndex(*B.getTerminator()->getSuccessor(0));
   } else {
@@ -888,7 +875,7 @@ bool ControlFlowObfuscatorPass::updateTags(Function &F, LoadInst &OptTag,
       return false;
     }
 
-    if (BranchInst::Create(&Router, B) == nullptr) {
+    if (UncondBrInst::Create(&Router, B) == nullptr) {
       return false;
     }
   }
@@ -1007,7 +994,7 @@ void ControlFlowObfuscatorPass::doFltObfuse(Function &F) {
   BasicBlock *Router =
       BasicBlock::Create(F.getContext(), "obfuscatorFlt", &F, B);
   B->moveBefore(Router);
-  BranchInst::Create(Router, B);
+  UncondBrInst::Create(Router, B);
 
   // Store `MAP_CHANGE` in `Values`
   Store = std::make_unique<StoreInst>(BasisConst, Values, Router).release();

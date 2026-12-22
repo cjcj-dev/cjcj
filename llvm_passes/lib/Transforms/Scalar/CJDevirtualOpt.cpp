@@ -660,7 +660,8 @@ PreservedAnalyses CJDevirtualOpt::run(LazyCallGraph::SCC &C,
       if (L && Header == L->getHeader() && L->getLoopPreheader() &&
           &*Header->getFirstNonPHIOrDbg() == Update &&
           L->hasLoopInvariantOperands(Update)) {
-        Update->moveBefore(L->getLoopPreheader()->getTerminator());
+        Update->moveBefore(
+            L->getLoopPreheader()->getTerminator()->getIterator());
         Changed = true;
       }
     }

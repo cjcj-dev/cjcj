@@ -463,8 +463,8 @@ bool mayFoldCheckedSum(const Loop &L) {
         return false;
       }
     }
-    const auto *Branch = dyn_cast<BranchInst>(BB->getTerminator());
-    if (Branch && Branch->isConditional() && L.isLoopExiting(BB)) {
+    const auto *Branch = dyn_cast<CondBrInst>(BB->getTerminator());
+    if (Branch && L.isLoopExiting(BB)) {
       const auto *Compare = dyn_cast<ICmpInst>(Branch->getCondition());
       HasConstantExit |=
           Compare && (isa<ConstantInt>(Compare->getOperand(0)) ||
@@ -497,8 +497,8 @@ IntrinsicInst *getCheckedAdd(Value *Val, unsigned Component) {
 BasicBlock *latchExit(Loop &L) {
   auto *Latch = L.getLoopLatch();
   auto *Branch =
-      dyn_cast_or_null<BranchInst>(Latch ? Latch->getTerminator() : nullptr);
-  if (!Branch || !Branch->isConditional() || !L.isLoopExiting(Latch))
+      dyn_cast_or_null<CondBrInst>(Latch ? Latch->getTerminator() : nullptr);
+  if (!Branch || !L.isLoopExiting(Latch))
     return nullptr;
   auto *First = Branch->getSuccessor(0);
   auto *Second = Branch->getSuccessor(1);
@@ -601,10 +601,10 @@ std::optional<CheckedSum> matchCheckedSum(Loop &L, ScalarEvolution &SE,
       return std::nullopt;
   }
   for (auto *BB : L.blocks()) {
-    const auto *Branch = dyn_cast<BranchInst>(BB->getTerminator());
-    if (!Branch)
+    const auto *Branch = dyn_cast<CondBrInst>(BB->getTerminator());
+    if (!Branch && !isa<UncondBrInst>(BB->getTerminator()))
       return std::nullopt;
-    if (BB != Latch && Branch->isConditional()) {
+    if (BB != Latch && Branch) {
       auto *Flag = Branch->getCondition();
       auto *Expect = dyn_cast<IntrinsicInst>(Flag);
       if (Expect && Expect->getIntrinsicID() == Intrinsic::expect)
@@ -658,7 +658,7 @@ bool foldCheckedSum(Loop &L, const CheckedSum &Sum, LoopInfo &LI,
       cast<Instruction>(Term)->setMetadata(Kind, Marker);
     }
   }
-  auto ClearMarkers = make_scope_exit([&] {
+  scope_exit ClearMarkers([&] {
     for (auto &Inst : instructions(F)) {
       if (Inst.getMetadata(Kind))
         Inst.setMetadata(Kind, nullptr);
@@ -724,8 +724,8 @@ bool foldCheckedSum(Loop &L, const CheckedSum &Sum, LoopInfo &LI,
   auto *Slow = BasicBlock::Create(Ctx, "checked.sum.loop", &F, L.getHeader());
   Builder.CreateCondBr(Valid, Fast, Slow);
   Branch->eraseFromParent();
-  BranchInst::Create(L.getHeader(), Slow);
-  BranchInst::Create(Exit, Fast);
+  UncondBrInst::Create(L.getHeader(), Slow);
+  UncondBrInst::Create(Exit, Fast);
   for (auto &PHI : L.getHeader()->phis())
     PHI.setIncomingBlock(PHI.getBasicBlockIndex(Preheader), Slow);
   Value *FastAgg = nullptr;
@@ -806,7 +806,7 @@ PreservedAnalyses CJStringLiteralOptPass::run(Function &F,
       }
       if (Slot->AI->getParent() == DomAI->getParent() &&
           Slot->AI->comesBefore(DomAI))
-        DomAI->moveBefore(Slot->AI);
+        DomAI->moveBefore(Slot->AI->getIterator());
       if (Slot->AI->getAlign() > DomAI->getAlign())
         DomAI->setAlignment(Slot->AI->getAlign());
       Slot->AI->replaceAllUsesWith(DomAI);

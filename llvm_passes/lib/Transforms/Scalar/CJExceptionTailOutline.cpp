@@ -296,7 +296,7 @@ private:
     // addrspacecast can produce a derived address even with type i8 addrspace(1)*.
     while (auto *Cast = dyn_cast<BitCastOperator>(V))
       V = Cast->getOperand(0);
-    if (V->getType() != PointerType::get(Type::getInt8Ty(C), 1))
+    if (V->getType() != PointerType::get(C, 1))
       return nullptr;
     if (auto *Arg = dyn_cast<Argument>(V)) {
       Function *Parent = Arg->getParent();
@@ -383,9 +383,9 @@ private:
   }
 
   Function *getOrInsertNewObjectFunc() {
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     auto *NewObjTy = FunctionType::get(
-        RefTy, {PointerType::get(Type::getInt8Ty(C), 0), Type::getInt32Ty(C)}, false);
+        RefTy, {PointerType::get(C, 0), Type::getInt32Ty(C)}, false);
     Function *NewObjFunc = M.getFunction("CJ_MCC_NewObject");
     if (NewObjFunc == nullptr)
       NewObjFunc =
@@ -394,7 +394,7 @@ private:
   }
 
   Function *getOrInsertThrowExceptionFunc() {
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     auto *ThrowTy = FunctionType::get(Type::getVoidTy(C), {RefTy}, false);
     Function *ThrowFunc = M.getFunction("CJ_MCC_ThrowException");
     if (ThrowFunc == nullptr)
@@ -408,7 +408,7 @@ private:
                                     PointerType *TypeInfoTy, Type *MsgTy,
                                     Type *CtorRetTy, bool AllocationNoAlias,
                                     StructType *MsgLayout) {
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     Function *NewObjFunc = getOrInsertNewObjectFunc();
     Function *ThrowFunc = getOrInsertThrowExceptionFunc();
 
@@ -461,7 +461,7 @@ private:
                                          Type *CtorRetTy, bool AllocationNoAlias,
                                          StructType *MsgLayout,
                                          Function &Caller) {
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     SmallVector<Type *, 3> CtorArgTys{RefTy};
     if (Kind == ExceptionTailHelperKind::CtorString)
       CtorArgTys.push_back(MsgTy);
@@ -471,9 +471,9 @@ private:
     //   helper0(i8* allocTI, i32 size, void (ref, TypeInfo*)*, TypeInfo*)
     //   helper_string(i8* allocTI, i32 size,
     //                 void (ref, String*, TypeInfo*)*, TypeInfo*, String*)
-    SmallVector<Type *, 5> HelperArgTys{PointerType::get(Type::getInt8Ty(C), 0),
+    SmallVector<Type *, 5> HelperArgTys{PointerType::get(C, 0),
                                        Type::getInt32Ty(C),
-                                       PointerType::getUnqual(CtorTy), TypeInfoTy};
+                                       PointerType::getUnqual(C), TypeInfoTy};
     SmallVector<StructType *, 5> HelperLayouts(4, nullptr);
     if (Kind == ExceptionTailHelperKind::CtorString) {
       HelperArgTys.push_back(MsgTy);
@@ -499,7 +499,7 @@ private:
   /// throw of whatever object it handed back.
   void buildFactoryTailHelperBody(Function &Func, FunctionType *FactoryTy,
                                   ArrayRef<StructType *> ParamLayouts) {
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     Function *ThrowFunc = getOrInsertThrowExceptionFunc();
     BasicBlock *Entry = BasicBlock::Create(C, "entry", &Func);
     IRBuilder<> IRB(Entry);
@@ -532,8 +532,8 @@ private:
                                         FactoryTy->param_end());
     for (Type *&Ty : HelperArgTys)
       if (Ty->isPointerTy() && Ty->getPointerAddressSpace() == 1)
-        Ty = PointerType::get(Type::getInt8Ty(C), 1);
-    HelperArgTys.push_back(PointerType::getUnqual(FactoryTy));
+        Ty = PointerType::get(C, 1);
+    HelperArgTys.push_back(PointerType::getUnqual(C));
     SmallVector<StructType *, 5> HelperLayouts(FactoryLayouts.begin(),
                                                FactoryLayouts.end());
     HelperLayouts.push_back(nullptr); // factory pointer itself
@@ -556,9 +556,9 @@ private:
                                         bool AllocationNoAlias,
                                         ArrayRef<StructType *> TrailingLayouts,
                                         Function &Caller) {
-    SmallVector<Type *, 6> HelperArgTys{PointerType::get(Type::getInt8Ty(C), 0),
+    SmallVector<Type *, 6> HelperArgTys{PointerType::get(C, 0),
                                        Type::getInt32Ty(C),
-                                       PointerType::getUnqual(CtorTy)};
+                                       PointerType::getUnqual(C)};
     HelperArgTys.append(std::next(CtorTy->param_begin()), CtorTy->param_end());
     SmallVector<StructType *, 6> HelperLayouts(3, nullptr);
     HelperLayouts.append(TrailingLayouts.begin(), TrailingLayouts.end());
@@ -673,7 +673,7 @@ private:
     //
     // Replacing the tail with a helper call keeps the hot path small and lets
     // the backend see one shared cold sequence instead of N duplicated blocks.
-    auto *RefTy = PointerType::get(Type::getInt8Ty(C), 1);
+    auto *RefTy = PointerType::get(C, 1);
     auto *ThrowTy = FunctionType::get(Type::getVoidTy(C), {RefTy}, false);
     if (!hasOrdinaryCallABI(ThrowCI) ||
         ThrowCI->getFunctionType() != ThrowTy)
@@ -700,7 +700,7 @@ private:
         NewObjCall->getCalledFunction()->getName() != "CJ_MCC_NewObject" ||
         NewObjCall->getFunctionType() !=
             FunctionType::get(RefTy,
-                              {PointerType::get(Type::getInt8Ty(C), 0), Type::getInt32Ty(C)},
+                              {PointerType::get(C, 0), Type::getInt32Ty(C)},
                               false) ||
         !hasOrdinaryCallABI(NewObjCall))
       return false;
@@ -841,7 +841,7 @@ private:
 } // namespace
 
 PreservedAnalyses CJExceptionTailOutline::run(Module &M,
-                                              ModuleAnalysisManager &AM) const {
+                                              ModuleAnalysisManager &) const {
   if (!EnableCJExceptionTailExtract)
     return PreservedAnalyses::all();
 

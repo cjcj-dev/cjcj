@@ -524,7 +524,7 @@ void RefValue::getTypeInfoGVLoad(Value *V) {
     // store i8 addrspace(1)* %obj, i8 addrspace(1)** %ins, align 8
     // %ref = load i8 addrspace(1)*, i8 addrspace(1)** %ins, align 8
     if (AI->getAllocatedType() ==
-        PointerType::get(Type::getInt8Ty(AI->getFunction()->getContext()), 1)) {
+        PointerType::get(AI->getFunction()->getContext(), 1)) {
       bool SawStore = false;
       for (User *U : AI->users()) {
         if (isa<LoadInst, DbgInfoIntrinsic, PseudoProbeInst>(U))
@@ -1613,7 +1613,7 @@ static Value *analysisGVType(Value *V) {
 
 static bool setDefiniteTypeGV(GlobalVariable *GV) {
   // first support only gcptr.
-  auto *I8PtrTy = Type::getInt8Ty(GV->getContext())->getPointerTo(1);
+  auto *I8PtrTy = PointerType::get(GV->getContext(), 1);
   if (GV->getAddressSpace() != 0 || GV->getValueType() != I8PtrTy ||
       !GV->hasInternalLinkage()) {
     return false;

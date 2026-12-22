@@ -446,7 +446,8 @@ bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
               Bases.push_back({Base, RP->getIncomingBlock(I)});
             }
             BasePhi = PHINode::Create(RP->getType(), Bases.size(),
-                                      RP->getName() + ".base", &*RP);
+                                      RP->getName() + ".base",
+                                      RP->getParent()->begin());
             for (const auto &Base : Bases)
               BasePhi->addIncoming(Base.first, Base.second);
             unsigned BaseId = L.Values.size();
@@ -609,7 +610,7 @@ bool emitFrame(Function &F, Constant *RootTop) {
     Instruction *Top = &*Entry.getFirstInsertionPt();
     for (AllocaInst *AI : Ranges) {
       if (AI != Top)
-        AI->moveBefore(Top);
+        AI->moveBefore(Top->getIterator());
       else
         Top = AI->getNextNode();
     }
@@ -618,8 +619,8 @@ bool emitFrame(Function &F, Constant *RootTop) {
   while (isa<AllocaInst>(AfterAllocas))
     AfterAllocas = AfterAllocas->getNextNode();
   IRBuilder<> B(AfterAllocas);
-  auto *Raw = PointerType::getUnqual(Type::getInt8Ty(F.getContext()));
-  auto *Ref = PointerType::get(Type::getInt8Ty(F.getContext()), 1);
+  auto *Raw = PointerType::getUnqual(F.getContext());
+  auto *Ref = PointerType::get(F.getContext(), 1);
   auto *FrameTy = StructType::get(
       Raw, Raw, B.getInt32Ty(), ArrayType::get(Ref, std::max<size_t>(Capacity, 1)));
   AllocaInst *Frame = B.CreateAlloca(FrameTy, nullptr, "wasm.root.frame");
@@ -716,7 +717,7 @@ static bool registerExtensionDefs(Module &M) {
   if (Defs.empty())
     return false;
   LLVMContext &C = M.getContext();
-  Type *I8P = PointerType::getUnqual(Type::getInt8Ty(C));
+  Type *I8P = PointerType::getUnqual(C);
   Type *I32 = Type::getInt32Ty(C);
   FunctionCallee Reg = M.getOrInsertFunction(
       ExtDefsRegisterFn,
@@ -755,7 +756,7 @@ static bool restoreRootTopAtLandingPads(Function &F, Constant *RootTop) {
         Own = AI;
         break;
       }
-  Type *Raw = PointerType::getUnqual(Type::getInt8Ty(F.getContext()));
+  Type *Raw = PointerType::getUnqual(F.getContext());
   if (Own) {
     IRBuilder<> B(cast<AllocaInst>(Own)->getNextNode());
     Own = B.CreateBitCast(Own, Raw, "wasm.root.own");
@@ -790,7 +791,7 @@ PreservedAnalyses CJWasmRootsPass::run(Module &M, ModuleAnalysisManager &) {
       continue;
     if (!RootTop)
       RootTop = M.getOrInsertGlobal(
-          "__cj_root_top", PointerType::getUnqual(Type::getInt8Ty(M.getContext())));
+          "__cj_root_top", PointerType::getUnqual(M.getContext()));
     emitFrame(F, RootTop);
     restoreRootTopAtLandingPads(F, RootTop);
     F.addFnAttr(DoneAttr);

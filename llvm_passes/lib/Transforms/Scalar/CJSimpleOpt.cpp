@@ -257,9 +257,9 @@ struct CallRetState {
         auto *CallRetWithoutCast =
             dyn_cast<Instruction>(CRU.CB->getArgOperand(0));
         if (CallRetWithoutCast == CRU.CallRet) {
-          GEP->moveBefore(CRU.CB);
+          GEP->moveBefore(CRU.CB->getIterator());
         } else {
-          GEP->moveBefore(CallRetWithoutCast);
+          GEP->moveBefore(CallRetWithoutCast->getIterator());
         }
       } else
         return false;
@@ -316,8 +316,8 @@ struct FPToSIState {
   Function &F;
   explicit FPToSIState(Function &F) : F(F) {}
 
-  static bool hasCheckTag(const BranchInst *BR, StringRef Tag) {
-    if (!BR || !BR->isConditional())
+  static bool hasCheckTag(const CondBrInst *BR, StringRef Tag) {
+    if (!BR)
       return false;
     const MDNode *MD = BR->getMetadata("cj.fp.convert.check");
     if (!MD || MD->getNumOperands() != 1)
@@ -326,7 +326,7 @@ struct FPToSIState {
     return S && S->getString() == Tag;
   }
 
-  static void setCheckTag(BranchInst *BR, StringRef Tag) {
+  static void setCheckTag(CondBrInst *BR, StringRef Tag) {
     LLVMContext &C = BR->getContext();
     BR->setMetadata("cj.fp.convert.check",
                     MDNode::get(C, {MDString::get(C, Tag)}));
@@ -334,7 +334,7 @@ struct FPToSIState {
 
   static bool isFPConvertExceptionBlock(const BasicBlock *BB) {
     for (const BasicBlock *Pred : predecessors(BB)) {
-      auto *BR = dyn_cast<BranchInst>(Pred->getTerminator());
+      auto *BR = dyn_cast<CondBrInst>(Pred->getTerminator());
       if (!hasCheckTag(BR, "fp.convert.exception"))
         continue;
       auto *Cmp = dyn_cast<ICmpInst>(BR->getCondition());
@@ -361,7 +361,7 @@ struct FPToSIState {
   // inversion.
   static BasicBlock *matchNotInfNanSucc(BitCastInst *BCI) {
     BasicBlock *BB = BCI->getParent();
-    auto *BR = dyn_cast<BranchInst>(BB->getTerminator());
+    auto *BR = dyn_cast<CondBrInst>(BB->getTerminator());
     if (!hasCheckTag(BR, "not.inf.nan"))
       return nullptr;
     auto *Cmp = dyn_cast<ICmpInst>(BR->getCondition());
@@ -398,12 +398,12 @@ struct FPToSIState {
 
   static BasicBlock *matchNextTaggedSucc(BasicBlock *BB, StringRef CurTag,
                                          StringRef NextTag) {
-    auto *BR = dyn_cast<BranchInst>(BB->getTerminator());
+    auto *BR = dyn_cast<CondBrInst>(BB->getTerminator());
     if (!hasCheckTag(BR, CurTag))
       return nullptr;
     for (unsigned I = 0; I < 2; ++I) {
       BasicBlock *Succ = BR->getSuccessor(I);
-      if (hasCheckTag(dyn_cast<BranchInst>(Succ->getTerminator()), NextTag))
+      if (hasCheckTag(dyn_cast<CondBrInst>(Succ->getTerminator()), NextTag))
         return Succ;
     }
     return nullptr;
@@ -411,7 +411,7 @@ struct FPToSIState {
 
   static BasicBlock *matchUpperBoundOkSucc(BasicBlock *BB, Value *FPVal,
                                            Instruction *&FoundFPToInt) {
-    auto *BR = dyn_cast<BranchInst>(BB->getTerminator());
+    auto *BR = dyn_cast<CondBrInst>(BB->getTerminator());
     if (!hasCheckTag(BR, "upper.bound.ok"))
       return nullptr;
     for (unsigned I = 0; I < 2; ++I) {
@@ -476,7 +476,7 @@ struct FPToSIState {
       if (!UpperBoundOkBB || !FI)
         continue;
 
-      FI->moveBefore(BCI);
+      FI->moveBefore(BCI->getIterator());
       replaceThreeOverflowCmp(BCI, FI, UpperBoundOkBB, F);
       Changed = true;
     }
@@ -507,7 +507,7 @@ struct FPToSIState {
         CmpEQ->getNextNode(), "fp.convert.exception");
     Instruction *OldBr = CmpEQ->getParent()->getTerminator();
     IRBuilder<> BuilderBr(OldBr);
-    BranchInst *FastBr =
+    CondBrInst *FastBr =
         BuilderBr.CreateCondBr(CmpEQ, UpperBoundOkBB, ConvertExcepBB);
     setCheckTag(FastBr, "fp.convert.exception");
     OldBr->eraseFromParent();
@@ -538,19 +538,19 @@ struct MutexLockLower {
     Value *MutexPtr = F->getArg(0);
     // The runtime publishes byte offsets from the object header.
     Value *Bytes = IRB.CreateBitCast(
-        MutexPtr, PointerType::get(Type::getInt8Ty(F->getContext()), 1));
+        MutexPtr, PointerType::get(F->getContext(), 1));
     Value *MutexCjthreadIdPtr =
         IRB.CreateBitCast(IRB.CreateGEP(IRB.getInt8Ty(), Bytes,
                                       IRB.getInt32(CangjieRuntimeLayout::MutexOwnerOffset)),
-                          PointerType::get(Type::getInt64Ty(F->getContext()), 1));
+                          PointerType::get(F->getContext(), 1));
     Value *MutexOwnCountPtr =
         IRB.CreateBitCast(IRB.CreateGEP(IRB.getInt8Ty(), Bytes,
                                       IRB.getInt32(CangjieRuntimeLayout::MutexCountOffset)),
-                          PointerType::get(Type::getInt64Ty(F->getContext()), 1));
+                          PointerType::get(F->getContext(), 1));
     Value *MutexStatePtr =
         IRB.CreateBitCast(IRB.CreateGEP(IRB.getInt8Ty(), Bytes,
                                       IRB.getInt32(CangjieRuntimeLayout::MutexStateOffset)),
-                          PointerType::get(Type::getInt64Ty(F->getContext()), 1));
+                          PointerType::get(F->getContext(), 1));
     Value *Expected = ConstantInt::get(IRB.getInt64Ty(), 0);
     // LOCKED flag from the runtime layout contract.
     Value *Desired = ConstantInt::get(IRB.getInt64Ty(),
@@ -619,7 +619,7 @@ struct MutexLockLower {
         {CallBases.front()->getArgOperand(0)->getType()}, false);
     Function *Stub = createMutexLockStub(FT, F->getParent());
     for (auto *CB : CallBases) {
-      CallInst::Create(Stub, {CB->getArgOperand(0)}, "", CB);
+      CallInst::Create(Stub, {CB->getArgOperand(0)}, "", CB->getIterator());
       CB->eraseFromParent();
     }
     return true;
@@ -637,15 +637,15 @@ struct ICmpOptimization {
 
   ICmpOptimization(Function &F, DominatorTree &DT) : F(F), DT(DT) {}
 
-  BranchInst *brAndICmpConditional(BasicBlock *BB) {
-    BranchInst *BI = dyn_cast<BranchInst>(BB->getTerminator());
-    if (!BI || BI->isUnconditional() || !isa<ICmpInst>(BI->getCondition()))
+  CondBrInst *brAndICmpConditional(BasicBlock *BB) {
+    CondBrInst *BI = dyn_cast<CondBrInst>(BB->getTerminator());
+    if (!BI || !isa<ICmpInst>(BI->getCondition()))
       return nullptr;
     return BI;
   }
 
   // A range endpoint bounds every value of a load, even without !noundef.
-  Value *getDefinedBound(Value *V, bool Upper, BranchInst *BI) {
+  Value *getDefinedBound(Value *V, bool Upper, CondBrInst *BI) {
     if (auto *I = dyn_cast<Instruction>(V))
       if (auto *MD = I->getMetadata(LLVMContext::MD_range)) {
         ConstantRange R = getConstantRangeFromMetadata(*MD);
@@ -656,7 +656,7 @@ struct ICmpOptimization {
   }
 
   bool provesBound(ICmpInst::Predicate Pred, Value *Limit, Value *Bound,
-                   BranchInst *BI, const DataLayout &DL, bool LimitNonNeg) {
+                   CondBrInst *BI, const DataLayout &DL, bool LimitNonNeg) {
     using namespace PatternMatch;
     // The check can reuse the guard's value of Limit, including when it is
     // an argument without noundef. Unsigned addition can only increase it on
@@ -698,7 +698,7 @@ struct ICmpOptimization {
     return C && C->isOne();
   }
 
-  bool tryEliminateICmp(BranchInst *BI, BasicBlock *BB, unsigned Times = 3) {
+  bool tryEliminateICmp(CondBrInst *BI, BasicBlock *BB, unsigned Times = 3) {
     auto *Check = cast<ICmpInst>(BI->getCondition());
     Value *Index = Check->getOperand(0);
     if (Check->getPredicate() != ICmpInst::ICMP_ULT ||
@@ -872,8 +872,8 @@ static bool simplifyLandingPad(Function &F) {
     if (LPI->getNumOperands() != 1 ||
         isa<ConstantPointerNull>(LPI->getOperand(0)))
       continue;
-    auto *BI = dyn_cast<BranchInst>(LPI->getParent()->getTerminator());
-    if (!BI || !BI->isConditional())
+    auto *BI = dyn_cast<CondBrInst>(LPI->getParent()->getTerminator());
+    if (!BI)
       continue;
     auto *CB = dyn_cast<CallBase>(BI->getCondition());
     if (!CB || !CB->getCalledFunction() ||
@@ -894,7 +894,7 @@ static bool simplifyLandingPad(Function &F) {
 }
 
 PreservedAnalyses
-CJAfterInlineSimpleOpt::run(Function &F, FunctionAnalysisManager &FAM) const {
+CJAfterInlineSimpleOpt::run(Function &F, FunctionAnalysisManager &) const {
   if (simplifyLandingPad(F)) {
     return PreservedAnalyses::none();
   }

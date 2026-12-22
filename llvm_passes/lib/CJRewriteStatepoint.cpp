@@ -996,7 +996,7 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
 
   // Return a phi state for a base defining value.  We'll generate a new
   // base state for known bases and expect to find a cached state otherwise.
-  auto GetStateForBDV = [&](Value *BaseValue, Value *Input) {
+  auto GetStateForBDV = [&](Value *BaseValue, [[maybe_unused]] Value *Input) {
     auto I = States.find(BaseValue);
     if (I != States.end())
       return I->second;
@@ -1074,8 +1074,9 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
       // TODO: In many cases, the new instruction is just EE itself.  We should
       // exploit this, but can't do it here since it would break the invariant
       // about the BDV not being known to be a base.
-      auto *BaseInst = ExtractElementInst::Create(
-          State.getBaseValue(), EE->getIndexOperand(), "base_ee", EE);
+      auto *BaseInst = ExtractElementInst::Create(State.getBaseValue(),
+                                                  EE->getIndexOperand(),
+                                                  "base_ee", EE->getIterator());
       BaseInst->setMetadata("is_base_value", MDNode::get(I->getContext(), {}));
       States[I] = BDVState(I, BDVState::Base, BaseInst);
       setKnownBase(BaseInst, /* IsKnownBase */ true, KnownBases);
@@ -1129,7 +1130,9 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
     };
 
     Instruction *BaseInst = I->clone();
-    BaseInst->insertBefore(I);
+    // Base PHIs must precede any debug records at the join.
+    BaseInst->insertBefore(isa<PHINode>(I) ? I->getParent()->begin()
+                                           : I->getIterator());
     BaseInst->setName(getMangledName(I));
     // Add metadata marking this as a base value
     BaseInst->setMetadata("is_base_value", MDNode::get(I->getContext(), {}));
@@ -1163,7 +1166,8 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
     assert(Base && "Can't be null");
     // The cast is needed since base traversal may strip away bitcasts
     if (Base->getType() != Input->getType() && InsertPt)
-      Base = new BitCastInst(Base, Input->getType(), "cast", InsertPt);
+      Base = new BitCastInst(Base, Input->getType(), "cast",
+                             InsertPt->getIterator());
     return Base;
   };
 
@@ -1313,7 +1317,8 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
 // pointer in live.  Note that derived can be equal to base if the original
 // pointer was a base pointer.
 static void findBasePointers(const LiveSetTy &live,
-                             PointerToBaseTy &PointerToBase, DominatorTree *DT,
+                             PointerToBaseTy &PointerToBase,
+                             [[maybe_unused]] DominatorTree *DT,
                              DefiningValueMapTy &DVCache,
                              IsKnownBaseMapTy &KnownBases) {
   for (Value *ptr : live) {
@@ -1704,7 +1709,7 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
 // WARNING: Does not do any fixup to adjust users of the original live
 // values.  That's the callers responsibility.
 static void
-makeStatepointExplicit(DominatorTree &DT, CallBase *Call,
+makeStatepointExplicit(CallBase *Call,
                        SafepointRecord &Result,
                        std::vector<DeferredReplacement> &Replacements,
                        const PointerToBaseTy &PointerToBase) {
@@ -1735,7 +1740,7 @@ makeStatepointExplicit(DominatorTree &DT, CallBase *Call,
 static void
 insertRelocationStores(iterator_range<Value::user_iterator> GCRelocs,
                        DenseMap<Value *, AllocaInst *> &AllocaMap,
-                       DenseSet<Value *> &VisitedLiveValues) {
+                       [[maybe_unused]] DenseSet<Value *> &VisitedLiveValues) {
   auto insertStore = [&](Value *OriginalValue, Instruction *Relocate) {
     assert(AllocaMap.count(OriginalValue));
     Value *Alloca = AllocaMap[OriginalValue];
@@ -1750,8 +1755,8 @@ insertRelocationStores(iterator_range<Value::user_iterator> GCRelocs,
         Relocate, cast<AllocaInst>(Alloca)->getAllocatedType(),
         suffixed_name_or(Relocate, ".casted", ""));
 
-    new StoreInst(CastedRelocatedValue, Alloca,
-                  cast<Instruction>(CastedRelocatedValue)->getNextNode());
+    auto RelocIt = cast<Instruction>(CastedRelocatedValue)->getIterator();
+    new StoreInst(CastedRelocatedValue, Alloca, std::next(RelocIt));
 
 #ifndef NDEBUG
     VisitedLiveValues.insert(OriginalValue);
@@ -1770,7 +1775,7 @@ insertRelocationStores(iterator_range<Value::user_iterator> GCRelocs,
 static void insertRematerializationStores(
     const RematerializedValueMapTy &RematerializedValues,
     DenseMap<Value *, AllocaInst *> &AllocaMap,
-    DenseSet<Value *> &VisitedLiveValues) {
+    [[maybe_unused]] DenseSet<Value *> &VisitedLiveValues) {
   for (auto RematerializedValuePair : RematerializedValues) {
     Instruction *RematerializedValue = RematerializedValuePair.first;
     Value *OriginalValue = RematerializedValuePair.second;
@@ -1780,7 +1785,7 @@ static void insertRematerializationStores(
     Value *Alloca = AllocaMap[OriginalValue];
 
     new StoreInst(RematerializedValue, Alloca,
-                  RematerializedValue->getNextNode());
+                  std::next(RematerializedValue->getIterator()));
 
 #ifndef NDEBUG
     VisitedLiveValues.insert(OriginalValue);
@@ -1825,6 +1830,13 @@ static void replaceUsesOfWith(Instruction *I, Value *From, Value *To) {
   }
 }
 
+// Block insertion points include leading debug records. Keep ordinary
+// instructions after those records, as with Instruction::getIterator().
+static BasicBlock::iterator afterDebugRecords(BasicBlock::iterator Pos) {
+  Pos.setHeadBit(false);
+  return Pos;
+}
+
 /// Do all the relocation update via allocas and mem2reg
 static void relocationViaAlloca(Function &F, DominatorTree &DT,
                                 ArrayRef<Value *> Live,
@@ -1857,7 +1869,7 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
   auto emitAllocaFor = [&](Value *LiveValue) {
     AllocaInst *Alloca =
         new AllocaInst(LiveValue->getType(), DL.getAllocaAddrSpace(), "",
-                       F.getEntryBlock().getFirstNonPHI());
+                       afterDebugRecords(F.getEntryBlock().getFirstNonPHIIt()));
     AllocaMap[LiveValue] = Alloca;
     PromotableAllocas.push_back(Alloca);
   };
@@ -1940,15 +1952,15 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
         PHINode *Phi = cast<PHINode>(Use);
         for (unsigned i = 0; i < Phi->getNumIncomingValues(); i++) {
           if (Def == Phi->getIncomingValue(i)) {
-            LoadInst *Load =
-                new LoadInst(Alloca->getAllocatedType(), Alloca, "",
-                             Phi->getIncomingBlock(i)->getTerminator());
+            LoadInst *Load = new LoadInst(
+                Alloca->getAllocatedType(), Alloca, "",
+                Phi->getIncomingBlock(i)->getTerminator()->getIterator());
             Phi->setIncomingValue(i, Load);
           }
         }
       } else {
-        LoadInst *Load =
-            new LoadInst(Alloca->getAllocatedType(), Alloca, "", Use);
+        LoadInst *Load = new LoadInst(Alloca->getAllocatedType(), Alloca, "",
+                                      Use->getIterator());
         replaceUsesOfWith(Use, Def, Load);
       }
     }
@@ -1963,7 +1975,7 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
         // InvokeInst is a terminator so the store need to be inserted into its
         // normal destination block.
         BasicBlock *NormalDest = Invoke->getNormalDest();
-        Store->insertBefore(NormalDest->getFirstNonPHI());
+        Store->insertBefore(afterDebugRecords(NormalDest->getFirstNonPHIIt()));
       } else {
         assert(!Inst->isTerminator() &&
                "The only terminator that can produce a value is "
@@ -2015,16 +2027,15 @@ static void insertUseHolderAfter(CallBase *Call, const ArrayRef<Value *> Values,
   if (isa<CallInst>(Call)) {
     // For call safepoints insert dummy calls right after safepoint
     Holders.push_back(
-        CallInst::Create(Func, Values, "", &*++Call->getIterator()));
+        CallInst::Create(Func, Values, "", std::next(Call->getIterator())));
     return;
   }
   // For invoke safepooints insert dummy calls both in normal and
   // exceptional destination blocks
   auto *II = cast<InvokeInst>(Call);
-  Holders.push_back(CallInst::Create(
-      Func, Values, "", &*II->getNormalDest()->getFirstInsertionPt()));
-  Holders.push_back(CallInst::Create(
-      Func, Values, "", &*II->getUnwindDest()->getFirstInsertionPt()));
+  for (BasicBlock *Dest : {II->getNormalDest(), II->getUnwindDest()})
+    Holders.push_back(CallInst::Create(
+        Func, Values, "", afterDebugRecords(Dest->getFirstInsertionPt())));
 }
 
 static unsigned computeArrayTypeOffsets(ArrayType *AT,
@@ -2306,7 +2317,7 @@ static Instruction *rematerializeChain(ArrayRef<Instruction *> ChainToBase,
     // otherwise not used after this statepoint.
     assert(isa<GetElementPtrInst>(Instr) || isa<CastInst>(Instr));
     Instruction *ClonedValue = Instr->clone();
-    ClonedValue->insertBefore(InsertBefore);
+    ClonedValue->insertBefore(InsertBefore->getIterator());
     ClonedValue->setName(Instr->getName() + ".remat");
     Instruction *PrevInst = ClonedValue->getPrevNode();
     while (PrevInst && isa<DbgInfoIntrinsic>(PrevInst))
@@ -2781,7 +2792,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   // previous statepoint can not be a live variable, thus we can and remove
   // the old statepoint calls as we go.)
   for (size_t i = 0; i < Records.size(); i++)
-    makeStatepointExplicit(DT, ToUpdate[i], Records[i], Replacements,
+    makeStatepointExplicit(ToUpdate[i], Records[i], Replacements,
                            PointerToBase);
 
   ToUpdate.clear(); // prevent accident use of invalid calls.
@@ -3266,9 +3277,8 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
   // as long as all statepoints are in rare blocks.  If we had in-register
   // lowering for live values this would be a much safer transform.
   auto getConditionInst = [](Instruction *TI) -> Instruction * {
-    if (auto *BI = dyn_cast<BranchInst>(TI))
-      if (BI->isConditional())
-        return dyn_cast<Instruction>(BI->getCondition());
+    if (auto *BI = dyn_cast<CondBrInst>(TI))
+      return dyn_cast<Instruction>(BI->getCondition());
     // TODO: Extend this to handle switches
     return nullptr;
   };
@@ -3279,7 +3289,7 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
       // most instructions without side effects or memory access.
       if (isa<ICmpInst>(Cond) && Cond->hasOneUse()) {
         MadeChange = true;
-        Cond->moveBefore(TI);
+        Cond->moveBefore(TI->getIterator());
       }
   }
 

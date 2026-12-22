@@ -489,14 +489,14 @@ public:
         auto *BasePtrTy = dyn_cast<PointerType>(FT->getParamType(BaseIdx));
         Assert(BasePtrTy, "The base pointer of this should be pointer type",
                F.getArg(BaseIdx));
-        Assert(BasePtrTy == PointerType::get(Type::getInt8Ty(C), 1),
+        Assert(BasePtrTy == PointerType::get(C, 1),
                "The base pointer should be i8 addrspace(1)*",
                F.getArg(BaseIdx));
         continue;
       }
 
       if (isGCPointerType(PT))
-        Assert(PT == PointerType::get(Type::getInt8Ty(C), 1),
+        Assert(PT == PointerType::get(C, 1),
                "The gc pointer parameter should be i8 addrspace(1)*",
                F.getArg(I));
     }
@@ -733,8 +733,8 @@ public:
     for (auto *Node = TypeGuardDT->getNode(UseBB); Node; Node = Node->getIDom()) {
       const BasicBlock *Succ = Node->getBlock();
       for (const BasicBlock *Pred : predecessors(Succ)) {
-        auto *Branch = dyn_cast<BranchInst>(Pred->getTerminator());
-        if (!Branch || !Branch->isConditional() ||
+        auto *Branch = dyn_cast<CondBrInst>(Pred->getTerminator());
+        if (!Branch ||
             Branch->getSuccessor(0) == Branch->getSuccessor(1) ||
             !TypeGuardDT->dominates(BasicBlockEdge(Pred, Succ), UseBB))
           continue;
@@ -906,7 +906,7 @@ public:
       Value *Slot = IID == Intrinsic::cj_gcread_weakref
                         ? Call.getArgOperand(GCReadRef::FieldPtr)
                         : getPointerArg(&Call);
-      Assert(matchesPointerSlot(Slot, PointerType::get(Type::getInt8Ty(C), 1)),
+      Assert(matchesPointerSlot(Slot, PointerType::get(C, 1)),
              "Reference barrier requires an addrspace(1) reference slot.",
              &Call);
       break;
@@ -1470,7 +1470,7 @@ public:
     // Typed IR marks the byte view with a cast. In opaque IR the load/store
     // visitor checks the access against the registered stack layout.
     if (I.getType()->isPointerTy() ||
-        I.getType() != PointerType::getUnqual(Type::getInt8Ty(C))) {
+        I.getType() != PointerType::getUnqual(C)) {
       return;
     }
 
@@ -1911,7 +1911,7 @@ private:
       return ReferencePayloadKind::Unknown;
 
     uint64_t HeaderSize =
-        DL.getTypeAllocSize(PointerType::getUnqual(Type::getInt8Ty(C))).getFixedValue();
+        DL.getTypeAllocSize(PointerType::getUnqual(C)).getFixedValue();
     if (Offset.isNegative() || Offset.getActiveBits() > 64 ||
         Offset.getZExtValue() != HeaderSize)
       return ReferencePayloadKind::Unknown;
@@ -1943,20 +1943,20 @@ private:
   Value *getObjectBeforeHeader(Value *Payload) {
     auto *GEP = dyn_cast_or_null<GEPOperator>(Payload);
     if (!GEP || GEP->getPointerAddressSpace() != 1 ||
-        GEP->getSourceElementType() != PointerType::getUnqual(Type::getInt8Ty(C)) ||
+        GEP->getSourceElementType() != PointerType::getUnqual(C) ||
         GEP->getNumIndices() != 1)
       return nullptr;
     auto *Index = dyn_cast<ConstantInt>(GEP->idx_begin()->get());
     if (!Index || !Index->isOne())
       return nullptr;
     Value *Base = getPointerBeforeCast(
-        GEP->getPointerOperand(), PointerType::get(PointerType::getUnqual(Type::getInt8Ty(C)), 1));
-    return Base && Base->getType() == PointerType::get(Type::getInt8Ty(C), 1) ? Base : nullptr;
+        GEP->getPointerOperand(), PointerType::get(C, 1));
+    return Base && Base->getType() == PointerType::get(C, 1) ? Base : nullptr;
   }
 
   ReferencePayloadKind classifyTypedHeapPayload(Value *Ptr, Value *SizeValue) {
     auto *CopySize = dyn_cast<ConstantInt>(SizeValue);
-    Value *View = getPointerBeforeCast(Ptr, PointerType::get(Type::getInt8Ty(C), 1));
+    Value *View = getPointerBeforeCast(Ptr, PointerType::get(C, 1));
     if (!CopySize || !View)
       return ReferencePayloadKind::Unknown;
     Type *PayloadTy = getAccessType(View);
@@ -2236,12 +2236,12 @@ private:
   // gcread.struct, followed by a load of its AS1 data field.  The read is a
   // barriered snapshot of the array reference; the subsequent dynamic FAM
   // element access may therefore use the raw primitive copy path.
-  bool isGcreadStructArrayDataRoot(Value *LayoutPtr, StructType *LayoutTy) {
+  bool isGcreadStructArrayDataRoot(Value *LayoutPtr) {
     Value *Header =
-        getPointerBeforeCast(LayoutPtr, PointerType::get(LayoutTy, 1));
+        getPointerBeforeCast(LayoutPtr, PointerType::get(C, 1));
     auto *DataLoad = dyn_cast_or_null<LoadInst>(getObjectBeforeHeader(Header));
     if (!DataLoad || DataLoad->isVolatile() ||
-        DataLoad->getType() != PointerType::get(Type::getInt8Ty(C), 1))
+        DataLoad->getType() != PointerType::get(C, 1))
       return false;
 
     auto *DataGEP = dyn_cast<GEPOperator>(DataLoad->getPointerOperand());
@@ -2353,7 +2353,7 @@ private:
     // The source must retain the complete typed pointee through the i8
     // intrinsic carrier; erased byte arrays and partial subobjects are not a
     // provenance proof.
-    Value *Storage = getPointerBeforeCast(Src, PointerType::getUnqual(Type::getInt8Ty(C)));
+    Value *Storage = getPointerBeforeCast(Src, PointerType::getUnqual(C));
     if (!Storage)
       return false;
     Type *SrcElementTy = getAccessType(Storage);
@@ -2411,7 +2411,7 @@ private:
           Value *Root = GEP->getPointerOperand();
           Type *Canonical = getCanonicalTypedHeapRootType(Root, LayoutTy);
           if (Canonical != LayoutTy &&
-              !isGcreadStructArrayDataRoot(Root, LayoutTy))
+              !isGcreadStructArrayDataRoot(Root))
             return false;
         }
       }
@@ -2443,7 +2443,7 @@ private:
     if (auto *LI = dyn_cast<LoadInst>(Base))
       return isManagedAS1RefLoad(*LI);
     auto *II = dyn_cast<IntrinsicInst>(Base);
-    if (!II || II->getType() != PointerType::get(Type::getInt8Ty(C), 1))
+    if (!II || II->getType() != PointerType::get(C, 1))
       return false;
     switch (II->getIntrinsicID()) {
     case Intrinsic::cj_gcread_ref:
@@ -2463,7 +2463,7 @@ private:
     auto *AI = dyn_cast<AllocaInst>(Load.getPointerOperand());
     if (!AI || Load.getPointerAddressSpace() != 0 || !AI->isStaticAlloca() ||
         AI->isArrayAllocation() ||
-        AI->getAllocatedType() != PointerType::get(Type::getInt8Ty(C), 1) ||
+        AI->getAllocatedType() != PointerType::get(C, 1) ||
         !isAllocaPromotable(AI))
       return false;
 
@@ -2547,7 +2547,7 @@ private:
       return true;
 
     auto *BaseArg = dyn_cast<Argument>(Base);
-    if (!BaseArg || BaseArg->getType() != PointerType::get(Type::getInt8Ty(C), 1))
+    if (!BaseArg || BaseArg->getType() != PointerType::get(C, 1))
       return false;
     Function *Parent = BaseArg->getParent();
     bool HasSRet = Parent->arg_size() != 0 &&
@@ -2757,12 +2757,12 @@ private:
 
   bool isNativeByteArgumentDestination(Value *Ptr) {
     auto *PtrTy = dyn_cast<PointerType>(Ptr->getType());
-    if (PtrTy != PointerType::getUnqual(Type::getInt8Ty(C)))
+    if (PtrTy != PointerType::getUnqual(C))
       return false;
     APInt Offset(DL.getIndexSizeInBits(0), 0);
     Value *Base = Ptr->stripAndAccumulateConstantOffsets(DL, Offset, true);
     auto *Arg = dyn_cast<Argument>(Base);
-    if (!Arg || Arg->getType() != PointerType::getUnqual(Type::getInt8Ty(C)))
+    if (!Arg || Arg->getType() != PointerType::getUnqual(C))
       return false;
     Type *ArgTy = getAccessType(Arg);
     // An opaque sret/byval argument can carry registered reference slots.
@@ -2835,7 +2835,7 @@ private:
         AllocSize.getFixedValue() != CopySize->getZExtValue())
       return false;
 
-    Value *TypedPtr = getPointerBeforeCast(Src, PointerType::get(Type::getInt8Ty(C), 1));
+    Value *TypedPtr = getPointerBeforeCast(Src, PointerType::get(C, 1));
     if (!TypedPtr)
       return false;
     // A one-pointer step over the object header has an AS0 pointer stride
@@ -3150,7 +3150,7 @@ private:
 
     bool WholePayload = (Rel == 0 && Sz == PayloadSize);
     uint64_t RefSize =
-        DL.getTypeAllocSize(PointerType::get(Type::getInt8Ty(C), 1)).getFixedValue();
+        DL.getTypeAllocSize(PointerType::get(C, 1)).getFixedValue();
     bool OneElement =
         !WholePayload && Stride != 0 && Stride >= RefSize &&
         !ElementTy->isIntegerTy(8) && Sz == Stride && Rel % Stride == 0 &&
@@ -3401,7 +3401,7 @@ private:
     if (!StringTy || !StringTy->hasName() ||
         StringTy->getName() != "record.std.core:String" ||
         StringTy->getNumElements() != 3 ||
-        StringTy->getElementType(0) != PointerType::get(Type::getInt8Ty(C), 1) ||
+        StringTy->getElementType(0) != PointerType::get(C, 1) ||
         !StringTy->getElementType(1)->isIntegerTy(32) ||
         !StringTy->getElementType(2)->isIntegerTy(32) || !StringTy->isSized())
       return false;
@@ -3418,10 +3418,10 @@ private:
     // or inttoptr can satisfy this exact ConstantExpr chain.
     auto *ASCast = dyn_cast<ConstantExpr>(StringInit->getOperand(0));
     if (!ASCast || ASCast->getOpcode() != Instruction::AddrSpaceCast ||
-        ASCast->getType() != PointerType::get(Type::getInt8Ty(C), 1))
+        ASCast->getType() != PointerType::get(C, 1))
       return false;
     auto *DataGV = dyn_cast_or_null<GlobalVariable>(
-        getPointerBeforeCast(ASCast->getOperand(0), PointerType::getUnqual(Type::getInt8Ty(C))));
+        getPointerBeforeCast(ASCast->getOperand(0), PointerType::getUnqual(C)));
     if (!DataGV || DataGV->getType()->getAddressSpace() != 0)
       return false;
 
@@ -3438,7 +3438,7 @@ private:
       return false;
     auto *DataTy = dyn_cast<StructType>(DataGV->getValueType());
     if (!DataTy || DataTy->getNumElements() != 3 ||
-        DataTy->getElementType(0) != PointerType::get(Type::getInt8Ty(C), 0) ||
+        DataTy->getElementType(0) != PointerType::get(C, 0) ||
         !DataTy->getElementType(1)->isIntegerTy(64))
       return false;
     auto *BytesTy = dyn_cast<ArrayType>(DataTy->getElementType(2));
@@ -3458,8 +3458,8 @@ private:
     // The header must be the compiler's RawArray<UInt8> type-info global.  Its
     // concrete TypeInfo shape plus RelatedType metadata bind the type contract;
     // the symbol spelling is intentionally not used as the proof.
-    auto *HeaderGV = dyn_cast_or_null<GlobalVariable>(
-        getPointerBeforeCast(DataInit->getOperand(0), PointerType::getUnqual(Type::getInt8Ty(C))));
+    auto *HeaderGV = dyn_cast_or_null<GlobalVariable>(getPointerBeforeCast(
+        DataInit->getOperand(0), PointerType::getUnqual(C)));
     if (!HeaderGV)
       return false;
     auto *HeaderTy = dyn_cast<StructType>(HeaderGV->getValueType());

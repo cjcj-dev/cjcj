@@ -227,7 +227,7 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     std::call_once(passesOnce, initializeBackendPasses);
     std::call_once(optionsOnce, [&] {
         bool succeeded = false;
-        auto publish = make_scope_exit([&] {
+        scope_exit publish([&] {
             if (!succeeded)
                 cl::ResetAllOptionOccurrences();
             backendState.store(succeeded ? ready : failed, std::memory_order_release);
@@ -291,7 +291,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     std::string errors;
     auto prior = ctx.getDiagnosticHandler();
     ctx.setDiagnosticHandler(std::make_unique<BackendDiagnostics>(errors));
-    auto restoreHandler = make_scope_exit([&] { ctx.setDiagnosticHandler(std::move(prior)); });
+    scope_exit restoreHandler([&] { ctx.setDiagnosticHandler(std::move(prior)); });
 
     std::string lookupError;
     const Target *target = TargetRegistry::lookupTarget(tt, lookupError);
@@ -368,7 +368,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     auto tmp = sys::fs::TempFile::create(Twine(objPath) + ".tmp-%%%%%%");
     if (!tmp)
         return backendError(outError, toString(tmp.takeError()));
-    auto discard = make_scope_exit([&] { consumeError(tmp->discard()); });
+    scope_exit discard([&] { consumeError(tmp->discard()); });
     {
         raw_fd_ostream os(tmp->FD, false);
         legacy::PassManager pm;

@@ -231,7 +231,7 @@ void DataObfuscatorPass::insertDecodeBlock(Module &M, Function &DecodeFunc,
   if (Builder.CreateBr(NewBlock) == nullptr)
     return;
 
-  Builder.SetInsertPoint(NewBlock);
+  Builder.SetInsertPoint(NewBlock, NewBlock->begin());
 
   PHINode *CharIndex =
       Builder.CreatePHI(Type::getInt32Ty(CTX), BUILD_GEP_NUM, "");
@@ -324,7 +324,6 @@ static void appendToGlobalCtorArray(Module &M, Function *F,
                                     int Priority, Constant *Data) {
   std::string GlobalCtorName = "llvm.global_ctors";
   IRBuilder<> IRB(M.getContext());
-  FunctionType *FnTy = FunctionType::get(IRB.getVoidTy(), false);
 
   // Get the current set of static global constructors and add the new ctor
   // to the list.
@@ -623,7 +622,7 @@ void DataObfuscatorPass::handleInstWithZero(Instruction &I,
   }
 }
 
-void DataObfuscatorPass::doObfuseConst(Function &F, BasicBlock &B,
+void DataObfuscatorPass::doObfuseConst(Function &, BasicBlock &B,
                                    std::vector<Value *> &FunctionLocalVariables,
                                    std::vector<Value *> &CandidateValues) {
   // Record candidate values from predecessor blocks.

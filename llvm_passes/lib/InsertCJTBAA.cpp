@@ -239,7 +239,7 @@ getTBAAStructMetadata(TBAAProcessUnit &TBAAUnit, StructType *ST,
         return false;
       }
     }
-    if (auto AET = dyn_cast<ArrayType>(ET)) {
+    if (isa<ArrayType>(ET)) {
       unsigned ETOffset = SL->getElementOffset(It) + Offset;
       unsigned ETSize = TBAAUnit.DL.getTypeSizeInBits(ET) / 8;
       MDNode *MDRoot = TBAAUnit.MDB.createTBAARoot("Simple Cangjie TBAA");
@@ -462,7 +462,7 @@ static bool getSrcTyAndOffset(TBAAProcessUnit &TBAAUnit, Value *OP,
         auto *Idx = dyn_cast<ConstantInt>(GEP->getOperand(I + 1));
         if (auto *STy = dyn_cast<StructType>(Ty))
           Ty = STy->getStructElementType(Idx->getZExtValue());
-        else if (auto *ATy = dyn_cast<ArrayType>(Ty)) {
+        else if (isa<ArrayType>(Ty)) {
           CanAccuOffset = false;
           break;
         }

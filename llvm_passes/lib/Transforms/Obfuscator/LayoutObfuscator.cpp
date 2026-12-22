@@ -124,7 +124,7 @@ void SymbolMapping::loadMappingFiles(const std::string &FileNames) {
 }
 
 void SymbolMapping::loadUserMappingFile(const std::string &FileName) {
-  loadMappingFile(FileName, [&](const std::string &OldName, const std::string &NewName, const std::string &Path) {
+  loadMappingFile(FileName, [&](const std::string &OldName, const std::string &NewName, const std::string &) {
     if (OldName.size() == 0 || NewName.size() == 0) {
       report_fatal_error("Invalid mapping file: " + StringRef(FileName));
     }

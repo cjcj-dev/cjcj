@@ -32,9 +32,6 @@ FunctionVarLifeTimeResult
 CJFunctionVarLifeTime::run(Function &F, FunctionAnalysisManager &FAM) {
   FunctionVarLifeTimeResult Res = FunctionVarLifeTimeResult();
   auto &AA = FAM.getResult<AAManager>(F);
-  auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
-  auto &LI = FAM.getResult<LoopAnalysis>(F);
-  SmallPtrSet<const Value *, 32> EphValues;
   BatchAAResults BatchAA(AA);
   linerByRPOT(F, Res);
   analysisLiveInterval(F, Res, BatchAA);

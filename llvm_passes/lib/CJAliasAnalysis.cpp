@@ -117,7 +117,7 @@ static AliasResult checkHeapMallocAlias(const CallBase *CB, const Value *O,
 
 AliasResult CJAAResult::alias(const MemoryLocation &LocA,
                               const MemoryLocation &LocB, AAQueryInfo &AAQI,
-                              const Instruction *I) {
+                              const Instruction *) {
   const Value *O1 = getUnderlyingObject(LocA.Ptr, CJMaxLookupSearchDepth);
   const Value *O2 = getUnderlyingObject(LocB.Ptr, CJMaxLookupSearchDepth);
   // A PEA-degraded alloca can be read back through a heap field (gcwrite stores

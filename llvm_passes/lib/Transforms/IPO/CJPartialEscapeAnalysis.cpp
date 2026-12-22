@@ -149,7 +149,7 @@ static bool nativeStackLayoutFits(const Module &M, Type *LayoutType,
     return true;
   LLVMContext &C = M.getContext();
   StructType *Natural =
-      StructType::get(C, {PointerType::get(Type::getInt8Ty(C), 0), LayoutType});
+      StructType::get(C, {PointerType::get(C, 0), LayoutType});
   const StructLayout *SL = M.getDataLayout().getStructLayout(Natural);
   return SL->getElementOffset(1) >= ObjectHeadSize &&
          SL->getSizeInBytes() >= AllocaSize;
@@ -334,7 +334,7 @@ public:
       : CGUpdater(CGUpdater), M(M), RewritePhiIncoming(RewritePhiIncoming) {
     CJMemset = Intrinsic::getOrInsertDeclaration(
         M, Intrinsic::cj_memset,
-        {PointerType::get(Type::getInt8Ty(M->getContext()), 0)});
+        {PointerType::get(M->getContext(), 0)});
   }
 
   void rewrite(Instruction *Old, BasicBlock *NewInstInsertBB,
@@ -377,7 +377,7 @@ private:
     }
   }
 
-  void visitInstruction(Instruction &I) {
+  void visitInstruction([[maybe_unused]] Instruction &I) {
     LLVM_DEBUG(dbgs() << "rewrite path:" << I << "\n");
   }
 
@@ -413,12 +413,11 @@ private:
     if (!isGCPointerType(LI.getOperand(0)->getType())) {
       return;
     }
-    Type *StackObjPtr = LI.getType()->getPointerTo(0);
     IRBuilder<> Builder(&LI);
     Value *AS1ToAS0 =
-        Builder.CreateAddrSpaceCast(LI.getOperand(0), StackObjPtr);
-    Instruction *Load =
-        new LoadInst(LI.getType(), AS1ToAS0, "", false, LI.getAlign(), &LI);
+        Builder.CreateAddrSpaceCast(LI.getOperand(0), Builder.getPtrTy());
+    Instruction *Load = new LoadInst(LI.getType(), AS1ToAS0, "", false,
+                                     LI.getAlign(), LI.getIterator());
     LI.replaceAllUsesWith(Load);
     Load->setDebugLoc(LI.getDebugLoc());
     eraseInstr(&LI);
@@ -511,7 +510,6 @@ private:
     if (const Function *F = CI.getCalledFunction()) {
       Instruction *NewInst = nullptr;
       Value *AS1ToAS0 = nullptr;
-      Type *StackObjPtr = nullptr;
       IRBuilder<> Builder(&CI);
       switch (F->getIntrinsicID()) {
       default:
@@ -520,23 +518,21 @@ private:
         if (!canReplaceBarrierCall(CI, 1)) {
           return;
         }
-        StackObjPtr = CI.getArgOperand(0)->getType()->getPointerTo(0);
         // 2: value operands number
-        AS1ToAS0 =
-            Builder.CreateAddrSpaceCast(CI.getArgOperand(2), StackObjPtr);
+        AS1ToAS0 = Builder.CreateAddrSpaceCast(CI.getArgOperand(2),
+                                               Builder.getPtrTy());
         NewInst = new StoreInst(CI.getArgOperand(0), AS1ToAS0, false,
-                                getRefSlotAlign(*M), &CI);
+                                getRefSlotAlign(*M), CI.getIterator());
         break;
       case Intrinsic::cj_gcread_ref:
         if (!canReplaceBarrierCall(CI, 0)) {
           return;
         }
-        StackObjPtr = CI.getType()->getPointerTo(0);
         // 2: value operands number
-        AS1ToAS0 =
-            Builder.CreateAddrSpaceCast(CI.getArgOperand(1), StackObjPtr);
+        AS1ToAS0 = Builder.CreateAddrSpaceCast(CI.getArgOperand(1),
+                                               Builder.getPtrTy());
         NewInst = new LoadInst(CI.getType(), AS1ToAS0, "", false,
-                               getRefSlotAlign(*M), &CI);
+                               getRefSlotAlign(*M), CI.getIterator());
         break;
       case Intrinsic::cj_gcwrite_struct:
         if (!canReplaceBarrierCall(CI, 0)) {
@@ -592,7 +588,7 @@ private:
   Type *getObjAllocaType(Type *LayoutType) {
     LLVMContext &C = M->getContext();
     const DataLayout &DL = M->getDataLayout();
-    Type *HeaderType = PointerType::get(Type::getInt8Ty(C), 0);
+    Type *HeaderType = PointerType::get(C, 0);
     SmallVector<Type *, 3> Elems{HeaderType};
     if (isWasm32Module(*M))
       Elems.push_back(Type::getInt32Ty(C));
@@ -620,7 +616,8 @@ private:
 
   void createAllocaInst(IRBuilder<> &IRB, bool IsArray, CallBase *I) {
     BasicBlock *EntryBB = &I->getParent()->getParent()->getEntryBlock();
-    Instruction *InsertPos = &*EntryBB->getFirstInsertionPt();
+    auto InsertPos = EntryBB->getFirstInsertionPt();
+    InsertPos.setHeadBit(false); // Keep the alloca after leading debug records.
     const DebugLoc &CurDbg = OldInst->getDebugLoc();
     const DataLayout &DL = M->getDataLayout();
     Align ObjAlign = std::max(Align(8), DL.getPrefTypeAlign(AllocaType));
@@ -651,8 +648,8 @@ private:
     }
     NewInst->setDebugLoc(CurDbg);
     setEscapeMeta(NewInst);
-    Type *PI8Ty = PointerType::get(Type::getInt8Ty(I->getContext()), 0);
-    Value *PI = IRB.CreateBitCast(NewInst, PI8Ty->getPointerTo(0));
+    Type *PI8Ty = PointerType::get(I->getContext(), 0);
+    Value *PI = IRB.CreateBitCast(NewInst, PI8Ty);
     IRB.CreateStore(I->getOperand(0), PI);
     if (isWasm32Module(*M))
       IRB.CreateStore(IRB.getInt32(0),
@@ -681,7 +678,7 @@ private:
       auto FuncName = F->getName();
       if (FuncName.starts_with("CJ_MCC_NewArray")) {
         CallInst *NewMemset = cast<CallInst>(MemsetCI->clone());
-        NewMemset->insertBefore(I);
+        NewMemset->insertBefore(I->getIterator());
       }
     }
   }
@@ -690,7 +687,7 @@ private:
     // replace old inst
     // collect origin used point, replace them with addrspace 0
     // maybe change record type.
-    Type *PI8AS1Ty = PointerType::get(Type::getInt8Ty(I->getContext()), 1);
+    Type *PI8AS1Ty = PointerType::get(I->getContext(), 1);
     Value *BI = IRB.CreateAddrSpaceCast(NewInst, PI8AS1Ty);
     OldInst->replaceAllUsesWith(BI);
     if (auto II = dyn_cast<InvokeInst>(OldInst)) {
@@ -722,8 +719,7 @@ private:
     // Keep the preheader initialization for GC and restore it on each reuse.
     if (RefreshHeader) {
       IRBuilder<> AtAlloc(I);
-      auto *Ptr = AtAlloc.CreateBitCast(
-          NewInst, I->getOperand(0)->getType()->getPointerTo());
+      auto *Ptr = AtAlloc.CreateBitCast(NewInst, AtAlloc.getPtrTy());
       AtAlloc.CreateStore(I->getOperand(0), Ptr);
       if (isWasm32Module(*M))
         AtAlloc.CreateStore(AtAlloc.getInt32(0), AtAlloc.CreateStructGEP(
@@ -1664,7 +1660,7 @@ public:
 
     auto Src = I.getPointerOperand();
     if (isa<StructType>(I.getType())) {
-      handleMemcpyOrWriteAgg(&I, &I, Src);
+      handleMemcpyOrWriteAgg(&I, Src);
       return;
     }
 
@@ -1687,7 +1683,7 @@ public:
       return;
     }
     if (isa<StructType>(V->getType())) {
-      handleMemcpyOrWriteAgg(&I, P, V);
+      handleMemcpyOrWriteAgg(P, V);
       return;
     }
     auto Loc = getOrCreateLocation(P);
@@ -1749,7 +1745,7 @@ public:
   void visitMemCpyOrMove(Instruction &I) {
     Value *P = I.getOperand(0);
     Value *V = I.getOperand(1);
-    handleMemcpyOrWriteAgg(&I, P, V);
+    handleMemcpyOrWriteAgg(P, V);
   }
 
   void visitReturnInst(ReturnInst &I) {
@@ -1814,7 +1810,7 @@ public:
     }
     Value *Src = EVT.getAggregateOperand();
     if (isa<StructType>(EVT.getType())) {
-      handleMemcpyOrWriteAgg(&EVT, &EVT, Src);
+      handleMemcpyOrWriteAgg(&EVT, Src);
       return;
     }
     ObjectLocation *SrcLoc = getOrCreateLocation(Src);
@@ -1925,7 +1921,7 @@ private:
     }
   }
 
-  void handleMemcpyOrWriteAgg(Instruction *I, Value *P, Value *V) {
+  void handleMemcpyOrWriteAgg(Value *P, Value *V) {
     auto VLoc = getOrCreateLocation(V);
     auto PLoc = getOrCreateLocation(P);
     if (!VLoc || !PLoc) {
@@ -1998,19 +1994,19 @@ private:
   void handleGCWriteAgg(Instruction *I, bool IsStatic) {
     Value *P = I->getOperand(IsStatic ? 0 : 1);
     Value *V = I->getOperand(IsStatic ? 1 : 2);
-    handleMemcpyOrWriteAgg(I, P, V);
+    handleMemcpyOrWriteAgg(P, V);
   }
 
   void handleGCReadAgg(Instruction *I, bool IsStatic) {
     Value *P = I->getOperand(0);
     Value *V = I->getOperand(IsStatic ? 1 : 2);
-    handleMemcpyOrWriteAgg(I, P, V);
+    handleMemcpyOrWriteAgg(P, V);
   }
 
   void handleArrayCopyto(Instruction *I) {
     Value *P = I->getOperand(0);
     Value *V = I->getOperand(2);
-    handleMemcpyOrWriteAgg(I, P, V);
+    handleMemcpyOrWriteAgg(P, V);
   }
 
   bool handleCangjieSL(Instruction *I) {
@@ -3358,7 +3354,7 @@ public:
     if (!GP || !GV)
       return;
     if (isEscapedValue(P) || GP->LoopDepth < GV->LoopDepth) {
-      if (auto VI = dyn_cast<Instruction>(V)) {
+      if (isa<Instruction>(V)) {
         setEscaped(GV, BB);
       }
     }
@@ -3987,13 +3983,13 @@ public:
     if (GEP.getType()->isVectorTy())
       escapeAllOperand(&GEP);
   }
-  void visitBitCastInst(BitCastInst &BC) {}
-  void visitAddrSpaceCastInst(AddrSpaceCastInst &ASC) {}
+  void visitBitCastInst(BitCastInst &) {}
+  void visitAddrSpaceCastInst(AddrSpaceCastInst &) {}
 
   // An integer-to-pointer cast is not a use of any object by itself. When
   // getBaseValue maps it back to a tracked pointer (see visitPtrToIntInst),
   // consumers of the result are checked against that pointer.
-  void visitIntToPtrInst(IntToPtrInst &I) {}
+  void visitIntToPtrInst(IntToPtrInst &) {}
 
   // Converting an object address to an integer exposes it to integer
   // arithmetic, comparisons and stores that this analysis does not track. In
@@ -4008,10 +4004,11 @@ public:
   }
 
   // Control flow that cannot consume a managed pointer.
-  void visitBranchInst(BranchInst &I) {}
-  void visitSwitchInst(SwitchInst &I) {}
-  void visitIndirectBrInst(IndirectBrInst &I) {}
-  void visitUnreachableInst(UnreachableInst &I) {}
+  void visitCondBrInst(CondBrInst &) {}
+  void visitUncondBrInst(UncondBrInst &) {}
+  void visitSwitchInst(SwitchInst &) {}
+  void visitIndirectBrInst(IndirectBrInst &) {}
+  void visitUnreachableInst(UnreachableInst &) {}
 
   // Fail closed: any instruction without a dedicated handler above (for
   // example atomicrmw, cmpxchg, freeze, insertvalue, insertelement, va_arg or
@@ -4113,8 +4110,7 @@ static bool skipLargeFunction(Function *F) {
   return false;
 }
 
-static bool removeDeadBlocks(LazyCallGraph::SCC &C,
-                             FunctionAnalysisManager &FAM) {
+static bool removeDeadBlocks(LazyCallGraph::SCC &C) {
   bool Changed = false;
   for (auto &N : C) {
     auto &F = N.getFunction();
@@ -4182,7 +4178,7 @@ static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
   // manner, incorrect results may be generated during subsequent optimization
   // based on correct analysis.
   if (Changed)
-    removeDeadBlocks(C, FAM);
+    removeDeadBlocks(C);
   return Changed;
 }
 

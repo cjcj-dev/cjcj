@@ -150,7 +150,7 @@ Value *CJSimpleRangeAnalysisPass::getFPRangeFromInitValue(
 }
 
 CJSimpleRangeAnalysisPass::ConditionState
-CJSimpleRangeAnalysisPass::extractConditionState(BranchInst *BI,
+CJSimpleRangeAnalysisPass::extractConditionState(CondBrInst *BI,
                                                  ConditionResult CR,
                                                  BasicBlock *BB) {
   if (auto *ICmp = dyn_cast<ICmpInst>(BI->getCondition())) {
@@ -224,10 +224,9 @@ CJSimpleRangeAnalysisPass::findMostRecentConditionBr(BasicBlock *BB,
     Succ = BB;
     BB = Pred;
   }
-  auto *BI = dyn_cast<BranchInst>(BB->getTerminator());
+  auto *BI = dyn_cast<CondBrInst>(BB->getTerminator());
   if (!BI || !isa<CmpInst>(BI->getCondition()))
     return ConditionState();
-  assert(BI->isConditional());
   ConditionResult CR = BI->getSuccessor(0) == Succ ? ConditionResult::TRUE
                                                    : ConditionResult::FALSE;
   return extractConditionState(BI, CR);
@@ -386,7 +385,8 @@ void CJSimpleRangeAnalysisPass::createJumpBB(BasicBlock *Pred, BasicBlock *BB,
   // Clone phi node of BB into NewBB.
   for (; PHINode *PN = dyn_cast<PHINode>(BI); ++BI) {
     auto *NewPN =
-        PHINode::Create(PN->getType(), 1, PN->getName() + ".split", NewBB);
+        PHINode::Create(PN->getType(), 1, PN->getName() + ".split",
+                        NewBB->getFirstNonPHIIt());
     NewPN->addIncoming(PN->getIncomingValueForBlock(Pred), Pred);
     InstMapping[PN] = NewPN;
   }
@@ -409,7 +409,7 @@ void CJSimpleRangeAnalysisPass::createJumpBB(BasicBlock *Pred, BasicBlock *BB,
   }
   // Create terminator instruction of NewBB, and add incoming value of phi in
   // Succ.
-  BranchInst::Create(Succ, NewBB);
+  UncondBrInst::Create(Succ, NewBB);
   for (auto &PN : Succ->phis()) {
     Value *V = PN.getIncomingValueForBlock(BB);
     if (auto *I = dyn_cast<Instruction>(V)) {
@@ -516,8 +516,8 @@ void CJSimpleRangeAnalysisPass::updateBBValueCRs(
 }
 
 bool CJSimpleRangeAnalysisPass::processBasicBlock(BasicBlock &BB) {
-  auto *BI = dyn_cast<BranchInst>(BB.getTerminator());
-  if (!BI || BI->isUnconditional())
+  auto *BI = dyn_cast<CondBrInst>(BB.getTerminator());
+  if (!BI)
     return false;
   // Loop header can not be jumped.
   if (auto *Loop = LI->getLoopFor(&BB))
@@ -605,7 +605,8 @@ bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
     // converting sub -> add can introduce overflow where intermediate steps
     // did not wrap.
     auto *CV = ConstantInt::get(Base->getType(), Info.second);
-    auto *New = BinaryOperator::Create(Instruction::Add, Base, CV, "", I);
+    auto *New = BinaryOperator::Create(Instruction::Add, Base, CV, "",
+                                       I->getIterator());
     I->replaceAllUsesWith(New);
     Replaced[I] = New;
     ToErase.push_back(I);
@@ -617,7 +618,8 @@ bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
     Value *Base = ResolveBase(Info.first);
     auto *CV =
         ConstantFP::get(Base->getType(), static_cast<double>(Info.second));
-    auto *New = BinaryOperator::Create(Instruction::FAdd, Base, CV, "", I);
+    auto *New = BinaryOperator::Create(Instruction::FAdd, Base, CV, "",
+                                       I->getIterator());
     I->replaceAllUsesWith(New);
     Replaced[I] = New;
     ToErase.push_back(I);
@@ -646,7 +648,7 @@ struct UnitStepLoopInfo {
 };
 
 struct GuardedBoundsCheck {
-  BranchInst *BI = nullptr;
+  CondBrInst *BI = nullptr;
   BasicBlock *InLoopSucc = nullptr;
   BasicBlock *ThrowSucc = nullptr;
   Value *Init = nullptr;
@@ -672,8 +674,8 @@ static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
   BasicBlock *Latch = L->getLoopLatch();
   if (!Header || !Pre || !Latch || !L->isLoopExiting(Latch))
     return false;
-  auto *LatchBr = dyn_cast<BranchInst>(Latch->getTerminator());
-  if (!LatchBr || !LatchBr->isConditional())
+  auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+  if (!LatchBr)
     return false;
   unsigned BackedgeIdx =
       LatchBr->getSuccessor(0) == Header
@@ -853,8 +855,8 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
     BasicBlock *Latch = L->getLoopLatch();
     if (!Pre || !Latch || !L->isLoopExiting(Latch))
       continue;
-    auto *LatchBr = dyn_cast<BranchInst>(Latch->getTerminator());
-    if (!LatchBr || !LatchBr->isConditional())
+    auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+    if (!LatchBr)
       continue;
     BasicBlock *NormalExit = LatchBr->getSuccessor(0) == Header
                                  ? LatchBr->getSuccessor(1)
@@ -875,7 +877,7 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
 
     // Helper to match a bounds-check branch exiting to an unreachable throw
     // block.
-    auto MatchBoundsCheck = [&](BasicBlock *BB, BranchInst *BI,
+    auto MatchBoundsCheck = [&](CondBrInst *BI,
                                 BasicBlock *InSucc, BasicBlock *ThrowSucc,
                                 const UnitStepLoopInfo &LInfo,
                                 bool IsSub) -> std::optional<GuardedBoundsCheck> {
@@ -937,8 +939,8 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
       }
       if (OutsideSuccs.empty())
         continue;
-      auto *BI = dyn_cast<BranchInst>(Term);
-      if (!BI || !BI->isConditional() || OutsideSuccs.size() != 1) {
+      auto *BI = dyn_cast<CondBrInst>(Term);
+      if (!BI || OutsideSuccs.size() != 1) {
         CanVersion = false;
         break;
       }
@@ -955,11 +957,11 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
       std::optional<GuardedBoundsCheck> Matched;
       if (InSub) {
         if (HasUsableSubLoop)
-          Matched = MatchBoundsCheck(BB, BI, InSucc, ThrowSucc, SubInfo, true);
+          Matched = MatchBoundsCheck(BI, InSucc, ThrowSucc, SubInfo, true);
         if (!Matched)
-          Matched = MatchBoundsCheck(BB, BI, InSucc, ThrowSucc, MainInfo, false);
+          Matched = MatchBoundsCheck(BI, InSucc, ThrowSucc, MainInfo, false);
       } else {
-        Matched = MatchBoundsCheck(BB, BI, InSucc, ThrowSucc, MainInfo, false);
+        Matched = MatchBoundsCheck(BI, InSucc, ThrowSucc, MainInfo, false);
       }
       if (!Matched) {
         CanVersion = false;
@@ -1004,9 +1006,9 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
     // Fold every guarded bounds check inside FastLoop to unconditional
     // in-loop branches, severing all FastLoop -> ThrowSucc edges.
     for (const GuardedBoundsCheck &C : Checks) {
-      auto *FastBI = cast<BranchInst>(VMap[C.BI]);
+      auto *FastBI = cast<CondBrInst>(VMap[C.BI]);
       auto *FastInSucc = cast<BasicBlock>(VMap[C.InLoopSucc]);
-      BranchInst::Create(FastInSucc, FastBI);
+      UncondBrInst::Create(FastInSucc, FastBI->getIterator());
       FastBI->eraseFromParent();
     }
 

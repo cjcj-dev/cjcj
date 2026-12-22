@@ -154,11 +154,11 @@ int main(int argc, char **argv)
     RegistrationCheck registrations;
     auto *registry = PassRegistry::getPassRegistry();
     registry->addRegistrationListener(&registrations);
-    auto removeListener = make_scope_exit([&] { registry->removeRegistrationListener(&registrations); });
+    scope_exit removeListener([&] { registry->removeRegistrationListener(&registrations); });
     SmallString<128> dir;
     if (sys::fs::createUniqueDirectory("parallel-backend", dir))
         return 1;
-    auto cleanup = make_scope_exit([&] { sys::fs::remove_directories(dir); });
+    scope_exit cleanup([&] { sys::fs::remove_directories(dir); });
     std::array<std::string, cases> references;
     for (unsigned i = 0; i < cases; ++i) {
         references[i] = compile(i, (dir + "/reference.o").str(), tsan);

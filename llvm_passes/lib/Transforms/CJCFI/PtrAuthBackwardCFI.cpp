@@ -22,7 +22,7 @@ using namespace llvm;
 #define DEBUG_TYPE "cj-pac-backward-cfi"
 
 PreservedAnalyses PtrAuthBackwardCFIPass::run(Module &M,
-                                          ModuleAnalysisManager &AM) {
+                                          ModuleAnalysisManager &) {
   M.setModuleFlag(Module::ModFlagBehavior::Override, "sign-return-address",
                   ConstantAsMetadata::get(ConstantInt::get(Type::getInt32Ty(M.getContext()), 1)));
   return PreservedAnalyses::none();

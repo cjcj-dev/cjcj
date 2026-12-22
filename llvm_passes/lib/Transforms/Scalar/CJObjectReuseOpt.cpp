@@ -98,7 +98,7 @@ void CJObjectReuseOpt::clearMap() {
 bool CJObjectReuseOpt::runImpl(Function &F,
                                FunctionVarLifeTimeResult &LifeTimeResult,
                                AliasAnalysis &AA, DominatorTree &DT,
-                               LoopInfo &LI) {
+                               LoopInfo &) {
   clearMap();
   CandidateReuseMap HeapVars;
   CandidateReuseMap StackVars;

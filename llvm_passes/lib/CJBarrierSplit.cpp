@@ -468,11 +468,11 @@ public:
 
   void createReadRefByOffset(uint64_t RefPos) {
     auto [DstPtr, SrcPtr] = maybeCreateGEPByOffset(RefPos);
-    Type *Int8AS1Ty = PointerType::get(Type::getInt8Ty(M->getContext()), 1);
+    Type *Int8AS1Ty = PointerType::get(M->getContext(), 1);
     Instruction *ReadRef = nullptr;
     Value *SrcCast = nullptr;
     if (BaseObj) {
-      SrcCast = IRB.CreateBitCast(SrcPtr, Int8AS1Ty->getPointerTo(1));
+      SrcCast = IRB.CreateBitCast(SrcPtr, Int8AS1Ty);
       if (keepsIntrinsicBaseObj(BaseObj, SrcPtr)) {
         Function *Callee =
             Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcread_ref);
@@ -482,7 +482,7 @@ public:
       }
       propagateHeapSlot(ReadRef);
     } else {
-      SrcCast = IRB.CreateBitCast(SrcPtr, Int8AS1Ty->getPointerTo(0));
+      SrcCast = IRB.CreateBitCast(SrcPtr, IRB.getPtrTy());
       Function *Callee =
           Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcread_static_ref);
       ReadRef = IRB.CreateCall(Callee, {SrcCast});
@@ -496,7 +496,7 @@ public:
       updateTBAA(DL, ReadRef);
 
     ReadRef->setDebugLoc(Barrier->getDebugLoc());
-    Value *DstCast = IRB.CreateBitCast(DstPtr, Int8AS1Ty->getPointerTo(0));
+    Value *DstCast = IRB.CreateBitCast(DstPtr, IRB.getPtrTy());
     StoreInst *SI = IRB.CreateStore(ReadRef, DstCast);
     SI->setDebugLoc(Barrier->getDebugLoc());
     // Since we know the type of Dst, this doesn't fail.
@@ -507,8 +507,8 @@ public:
   void createWriteRefByOffset(uint64_t RefPos) {
     auto [DstPtr, SrcPtr] = maybeCreateGEPByOffset(RefPos);
     // Create load
-    Type *Int8AS1Ty = PointerType::get(Type::getInt8Ty(M->getContext()), 1);
-    Value *SrcCast = IRB.CreateBitCast(SrcPtr, Int8AS1Ty->getPointerTo());
+    Type *Int8AS1Ty = PointerType::get(M->getContext(), 1);
+    Value *SrcCast = IRB.CreateBitCast(SrcPtr, IRB.getPtrTy());
     LoadInst *LI = IRB.CreateLoad(Int8AS1Ty, SrcCast);
     LI->setDebugLoc(Barrier->getDebugLoc());
     // Since we know the type of Src, this doesn't fail.
@@ -519,7 +519,7 @@ public:
     Value *DstCast = nullptr;
     Instruction *WriteRef = nullptr;
     if (BaseObj) {
-      DstCast = IRB.CreateBitCast(DstPtr, Int8AS1Ty->getPointerTo(1));
+      DstCast = IRB.CreateBitCast(DstPtr, Int8AS1Ty);
       // Value-record slots are statically strong, even when BaseObj is an
       // interior record address. ZGC zBarrierSet.inline.hpp:232-242 selects
       // known strength before the store; only unknown oop accesses inspect
@@ -536,7 +536,7 @@ public:
       }
       propagateHeapSlot(WriteRef);
     } else {
-      DstCast = IRB.CreateBitCast(DstPtr, Int8AS1Ty->getPointerTo());
+      DstCast = IRB.CreateBitCast(DstPtr, IRB.getPtrTy());
       Function *Callee =
           Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcwrite_static_ref);
       WriteRef = IRB.CreateCall(Callee, {LI, DstCast});
@@ -611,13 +611,15 @@ static bool splitModuleBarrier(Module &M) {
   auto IntptrTy = Type::getIntNTy(*C, LongSize);
 
   SmallVector<Function *> AggBarrierIntrinsics = {
-      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcread_struct, {IntptrTy}),
-      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcwrite_struct,
-                                {PointerType::getUnqual(Type::getInt8Ty(M.getContext())), IntptrTy}),
+      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcread_struct,
+                                        {IntptrTy}),
+      Intrinsic::getOrInsertDeclaration(
+          &M, Intrinsic::cj_gcwrite_struct,
+          {PointerType::getUnqual(M.getContext()), IntptrTy}),
       Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcread_static_struct,
-                                {IntptrTy}),
+                                        {IntptrTy}),
       Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcwrite_static_struct,
-                                {IntptrTy})};
+                                        {IntptrTy})};
   bool Changed = false;
   for (auto *F : AggBarrierIntrinsics)
     Changed |= simplySplit(F);

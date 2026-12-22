@@ -79,7 +79,7 @@ struct CJSimpleRangeAnalysisPass
   Value *getFPRangeFromInitValue(Value *V, int64_t &Diff,
                                  SmallSet<Value *, 8> &Visited);
 
-  ConditionState extractConditionState(BranchInst *BI, ConditionResult CR,
+  ConditionState extractConditionState(CondBrInst *BI, ConditionResult CR,
                                        BasicBlock *BB = nullptr);
 
   ConditionState findMostRecentConditionBr(BasicBlock *BB, BasicBlock *Succ);

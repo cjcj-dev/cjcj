@@ -1903,7 +1903,7 @@ void StructLiveAnalysis::visitMemoryLoad(LoadInst *LI,
     return;
 
   Value *Base = findMemoryBasePointer(Ptr);
-  if (auto *BaseLI = dyn_cast<LoadInst>(Base)) {
+  if ([[maybe_unused]] auto *BaseLI = dyn_cast<LoadInst>(Base)) {
     assert(isa<Constant>(findMemoryBasePointer(BaseLI->getPointerOperand())) &&
            "If load inst is nested, its source must be a global variable!");
     return;
@@ -2121,7 +2121,7 @@ MemoryAccessKind StructLiveAnalysis::hasMemoryDefineOrUseValue(
 
 void StructLiveAnalysis::combineStructGCField(StructLiveSetTy &FieldInfos,
                                               SetVector<Value *> &Structs,
-                                              CallBase *Call) {
+                                              CallBase *) {
   StructLayoutGCPtrTy &StructDL = AllocaData.StructLayoutGCPtrMap;
   MapVector<Value *, unsigned> RecordGCFieldNum;
   for (FieldInfo *FI : FieldInfos) {
@@ -2413,7 +2413,7 @@ static void sinkEntryStructInitializers(Function &F, DominatorTree &DT,
       }
     }
     for (Instruction *Init : Inits)
-      Init->moveBefore(InsertPt);
+      Init->moveBefore(InsertPt->getIterator());
   }
 }
 

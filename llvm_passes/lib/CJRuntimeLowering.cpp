@@ -209,7 +209,7 @@ struct LowerGetFieldOffset {
     if (isRawArrayOrVArray(TI)) {
       Result = getArrayFieldOffset(CI, IRB);
     } else {
-      Result = getObjectFieldOffset(CI, IRB);
+      Result = getObjectFieldOffset(IRB);
     }
     replaceInstWith(CI, Result);
   }
@@ -268,7 +268,7 @@ struct LowerGetFieldOffset {
   // %Offset.ptr = getelementptr inbounds i32, i32* %Offsets, i64 i
   // %Offset = load i32, i32* %Offset.ptr, align 4
   // %Offset = add i64 j, i32 %Offset
-  Value *getObjectFieldOffset(CallBase *CI, IRBuilder<> &IRB) {
+  Value *getObjectFieldOffset(IRBuilder<> &IRB) {
     Type *I32Ty = IRB.getInt32Ty();
     SmallVector<Value *> Idxs;
     Value *Offset = nullptr;
@@ -469,7 +469,7 @@ static bool isAllocaGenericEscaped(CallBase *Root) {
       if (isa<LoadInst>(Usr) || isa<ICmpInst>(Usr))
         continue;
 
-      if (auto *SI = dyn_cast<StoreInst>(Usr)) {
+      if (isa<StoreInst>(Usr)) {
         // Storing *into* the alloca (pointer operand) is non-escaping; storing
         // the alloca pointer *as a value* into any slot escapes it.
         if (U.getOperandNo() != StoreInst::getPointerOperandIndex())
@@ -728,7 +728,7 @@ public:
         Check->splice(Check->end(), Continue, Continue->begin(), CI->getIterator());
         for (BasicBlock *Pred : Preds)
           Pred->getTerminator()->replaceSuccessorWith(Continue, Check);
-        BranchInst::Create(Continue, Check);
+        UncondBrInst::Create(Continue, Check);
         BasicBlock *Fast = BasicBlock::Create(C, "array.fast", F, Continue);
         BasicBlock *Slow = BasicBlock::Create(C, "array.slow", F, Continue);
         IRBuilder<> B(Check->getTerminator());
@@ -780,10 +780,10 @@ public:
               PN.addIncoming(V, Fast);
             }
           }
-          BranchInst::Create(Normal, Continue);
+          UncondBrInst::Create(Normal, Continue);
         } else {
-          BranchInst::Create(Continue, Fast);
-          BranchInst::Create(Continue, Slow);
+          UncondBrInst::Create(Continue, Fast);
+          UncondBrInst::Create(Continue, Slow);
         }
         auto *Result = PHINode::Create(CI->getType(), 2, "array.result",
                                       Continue->begin());
@@ -1105,7 +1105,7 @@ public:
     Type *TypeOfOperand = CI->getOperand(1)->getType();
 
     ICmpInst *DivisorCmp =
-        new ICmpInst(CI, ICmpInst::ICMP_EQ, CI->getOperand(1),
+        new ICmpInst(CI->getIterator(), ICmpInst::ICMP_EQ, CI->getOperand(1),
                      ConstantInt::get(TypeOfOperand, 0), "divisor_is_0");
     Instruction *ThenTerm = nullptr;
     Instruction *ElseTerm = nullptr;
@@ -1133,7 +1133,7 @@ public:
       //    br label %NormalDest
       Arithmetic = Builder.CreateInvoke(ArithmeticFn, II->getParent(),
                                         II->getUnwindDest());
-      Arithmetic->moveBefore(ThenBB->getTerminator());
+      Arithmetic->moveBefore(ThenBB->getTerminator()->getIterator());
       dyn_cast<InvokeInst>(Arithmetic)
           ->getUnwindDest()
           ->replacePhiUsesWith(CI->getParent(), ThenBB);
@@ -1149,7 +1149,7 @@ public:
       // 1:
       //    %0 = sdiv/udiv/srem/urem a, b
       Arithmetic = Builder.CreateCall(ArithmeticFn);
-      Arithmetic->moveBefore(ThenBB->getTerminator());
+      Arithmetic->moveBefore(ThenBB->getTerminator()->getIterator());
       auto Unreach = Builder.CreateUnreachable();
       Unreach->moveAfter(Arithmetic);
     }
@@ -1918,7 +1918,7 @@ static void invalidateLookupEffects(Function &Lookup) {
 }
 
 PreservedAnalyses CJRuntimeLowering::run(Module &M,
-                                         ModuleAnalysisManager &AM) const {
+                                         ModuleAnalysisManager &) const {
   if (!CJLTOOpt)
     if (auto *VF = M.getFunction(
             Intrinsic::getName(Intrinsic::cj_get_vtable_func)))

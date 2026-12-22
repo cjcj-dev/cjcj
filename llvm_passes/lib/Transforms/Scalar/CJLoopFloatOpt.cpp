@@ -74,13 +74,13 @@ struct FPConvertCheckChain {
   IntrinsicInst *GetFpState = nullptr;
   BinaryOperator *AndInst = nullptr;
   ICmpInst *CmpInst = nullptr;
-  BranchInst *BRInst = nullptr;
+  CondBrInst *BRInst = nullptr;
   BasicBlock *NormalBB = nullptr;
   BasicBlock *ExcepBB = nullptr;
 };
 
-static bool hasFPConvertCheckTag(const BranchInst *BR, StringRef Tag) {
-  if (!BR || !BR->isConditional())
+static bool hasFPConvertCheckTag(const CondBrInst *BR, StringRef Tag) {
+  if (!BR)
     return false;
   const MDNode *MD = BR->getMetadata("cj.fp.convert.check");
   if (!MD || MD->getNumOperands() != 1)
@@ -112,7 +112,7 @@ static bool matchFPToSICheckChain(Instruction *FPToSI,
     auto *Zero = dyn_cast<ConstantInt>(CmpInst->getOperand(1));
     if (!Zero || !Zero->isZero())
       continue;
-    auto *BRInst = dyn_cast<BranchInst>(*CmpInst->user_begin());
+    auto *BRInst = dyn_cast<CondBrInst>(*CmpInst->user_begin());
     if (!BRInst || BRInst->getParent() != BB ||
         !hasFPConvertCheckTag(BRInst, "fp.convert.exception"))
       continue;
@@ -151,17 +151,17 @@ static bool checkFPUse(PHINode *PHI, Loop *L, Value *LatchVal,
     if (!matchFPToSICheckChain(Inst, Chain))
       return false;
     ExcepBlocks.insert(Chain.ExcepBB);
-    if (auto *BR0 = dyn_cast<BranchInst>(Chain.ExcepBB->getTerminator())) {
+    if (auto *BR0 = dyn_cast<CondBrInst>(Chain.ExcepBB->getTerminator())) {
       if (hasFPConvertCheckTag(BR0, "not.inf.nan")) {
         for (unsigned I = 0; I < 2; ++I) {
           BasicBlock *S1 = BR0->getSuccessor(I);
-          auto *BR1 = dyn_cast<BranchInst>(S1->getTerminator());
+          auto *BR1 = dyn_cast<CondBrInst>(S1->getTerminator());
           if (!hasFPConvertCheckTag(BR1, "lower.bound.ok"))
             continue;
           BoundCheckBlocks.insert(S1);
           for (unsigned J = 0; J < 2; ++J) {
             BasicBlock *S2 = BR1->getSuccessor(J);
-            if (hasFPConvertCheckTag(dyn_cast<BranchInst>(S2->getTerminator()),
+            if (hasFPConvertCheckTag(dyn_cast<CondBrInst>(S2->getTerminator()),
                                      "upper.bound.ok"))
               BoundCheckBlocks.insert(S2);
           }
@@ -269,7 +269,7 @@ static bool checkInt64Bound(unsigned Opcode, double Base, double Num,
   return Val < MaxExactDoubleInt && Val > -MaxExactDoubleInt;
 }
 
-static bool checkIntOverflow(PHINode *PHI, Loop *L, uint64_t LoopCount,
+static bool checkIntOverflow(PHINode *PHI, uint64_t LoopCount,
                              Value *InitialVal, bool RequireNonNegative) {
   double Base = convertToDouble(InitialVal);
   for (auto Use : PHI->users()) {
@@ -294,7 +294,8 @@ static bool checkIntOverflow(PHINode *PHI, Loop *L, uint64_t LoopCount,
 
 static PHINode *replacePHI(PHINode *PHI, Value *InitialVal) {
   ConstantInt *Val = getConstIntByDouble(InitialVal);
-  IRBuilder<> Builder(PHI);
+  IRBuilder<> Builder(PHI->getParent(), PHI->getParent()->begin());
+  Builder.SetCurrentDebugLocation(PHI->getDebugLoc());
   Type *Int64Type = Type::getInt64Ty(PHI->getContext());
   PHINode *NewPHI = Builder.CreatePHI(Int64Type, 2);
   if (isa<ConstantFP>(PHI->getIncomingValue(0))) {
@@ -429,7 +430,7 @@ static void eraseInsts(SetVector<Instruction *> &RemoveInsts) {
  * %exitcond.not = icmp eq i64 %26, 3000000
  * br i1 %exitcond.not, label %exit, label %loop.header
  */
-bool loopFPComputationOpt(Function &F, LoopInfo &LI, ScalarEvolution &SE) {
+bool loopFPComputationOpt(Function &, LoopInfo &LI, ScalarEvolution &SE) {
   bool Changed = false;
   SetVector<Instruction *> RemoveInsts;
   for (Loop *L : LI) {
@@ -488,7 +489,7 @@ bool loopFPComputationOpt(Function &F, LoopInfo &LI, ScalarEvolution &SE) {
             MaxCount.getZExtValue() == UINT64_MAX) {
           continue;
         }
-        if (!checkIntOverflow(PHI, L, MaxCount.getZExtValue() + 1,
+        if (!checkIntOverflow(PHI, MaxCount.getZExtValue() + 1,
                               InitialVal, HasUnsignedSat)) {
           continue;
         }

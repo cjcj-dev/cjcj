@@ -472,7 +472,6 @@ struct SourcePropagationState {
                                    MemoryLocation &Loc, MemoryAccess *OriginMA,
                                    uint64_t CopySize, uint64_t Limits = 5) {
     assert(isa<MemoryUseOrDef>(OriginMA));
-    CaptureInfo *CI = &EI;
     auto *StartDef = dyn_cast<MemoryDef>(
         cast<MemoryUseOrDef>(OriginMA)->getDefiningAccess());
     if (!StartDef || !StartDef->getMemoryInst())

@@ -352,7 +352,7 @@ extern "C" LLVMBasicBlockRef LLVMSelfhostBasicBlockGetUniqueSuccessor(LLVMBasicB
 
 extern "C" int LLVMSelfhostIsBranchInst(LLVMValueRef Inst)
 {
-    return isa<BranchInst>(unwrap<Value>(Inst)) ? 1 : 0;
+    return isa<CondBrInst, UncondBrInst>(unwrap<Value>(Inst)) ? 1 : 0;
 }
 
 extern "C" LLVMBasicBlockRef LLVMSelfhostSplitBasicBlock(
@@ -806,7 +806,6 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
         FailConvertArgsType("llvm.cj.copy.no.ref.struct size must be a nonzero constant");
     }
     LLVMContext &ctx = module->getContext();
-    Type *i8 = Type::getInt8Ty(ctx);
     Type *ptrTy = PointerType::get(ctx, 0);
     auto *callee = Intrinsic::getOrInsertDeclaration(module, Intrinsic::cj_copy_no_ref_struct, {sizeType});
     callee->setDoesNotThrow();

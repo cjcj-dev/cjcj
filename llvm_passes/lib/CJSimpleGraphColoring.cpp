@@ -61,7 +61,7 @@ template <typename GraphT> unsigned SimpleGraphColoring<GraphT>::color() {
     ++ColorNum;
     Temp.clear();
     std::sort(
-        UnColorNodes.begin(), UnColorNodes.end(), [this](NodeRef A, NodeRef B) {
+        UnColorNodes.begin(), UnColorNodes.end(), [](NodeRef A, NodeRef B) {
           return GraphTraits<GraphT>::size(A) > GraphTraits<GraphT>::size(B);
         });
     NodeRef FirstNode = *UnColorNodes.begin();

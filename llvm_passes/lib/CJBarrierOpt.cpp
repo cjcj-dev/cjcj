@@ -1629,11 +1629,11 @@ static bool optimizeStaticRefReads(Function &F) {
     };
 
     Instruction *Term = BB->getTerminator();
-    if (auto *BI = dyn_cast<BranchInst>(Term)) {
-      if (BI->isUnconditional()) {
-        PropagateEdge(BI->getSuccessor(0), Cur);
-        continue;
-      }
+    if (auto *BI = dyn_cast<UncondBrInst>(Term)) {
+      PropagateEdge(BI->getSuccessor(), Cur);
+      continue;
+    }
+    if (auto *BI = dyn_cast<CondBrInst>(Term)) {
       if (auto *ConstCond = dyn_cast<ConstantInt>(BI->getCondition())) {
         BasicBlock *Target =
             ConstCond->isZero() ? BI->getSuccessor(1) : BI->getSuccessor(0);
@@ -1752,8 +1752,8 @@ static bool optimizeStaticRefReads(Function &F) {
   for (BasicBlock &BB : F) {
     if (!ExecutableBlocks.contains(&BB))
       continue;
-    auto *BI = dyn_cast<BranchInst>(BB.getTerminator());
-    if (!BI || !BI->isConditional())
+    auto *BI = dyn_cast<CondBrInst>(BB.getTerminator());
+    if (!BI)
       continue;
     BasicBlock *T = BI->getSuccessor(0);
     BasicBlock *Fa = BI->getSuccessor(1);
@@ -1775,7 +1775,7 @@ static bool optimizeStaticRefReads(Function &F) {
     }
     Value *OldCond = BI->getCondition();
     DeadSucc->removePredecessor(&BB);
-    BranchInst::Create(LiveSucc, BI);
+    UncondBrInst::Create(LiveSucc, BI->getIterator());
     BI->eraseFromParent();
     if (auto *OldCondI = dyn_cast<Instruction>(OldCond))
       if (OldCondI->use_empty() && !OldCondI->mayHaveSideEffects())

@@ -234,7 +234,7 @@ static bool processAssignGeneric(CallInst *CI, MemorySSAUpdater &MSSAU) {
     } else {
       auto *TIType = getTypeInfoLayout(CI->getContext());
       IRBuilder<> IRB(CI);
-      Value *TIPtr = IRB.CreateBitCast(TIOp, TIType->getPointerTo());
+      Value *TIPtr = IRB.CreateBitCast(TIOp, IRB.getPtrTy());
       SmallVector<Value *> Idxs;
       Idxs.push_back(IRB.getInt32(0));
       Idxs.push_back(IRB.getInt32(CIT_SIZE));
@@ -441,7 +441,7 @@ struct GenericCopyOpt {
 
   // 0: base ptr, 1: derived ptr, 2: size
   std::tuple<Value *, Value *, Value *>
-  processMemoryPhi(MemoryPhi *Phi, MemoryAccess *End, MemoryAccess *InitEnd,
+  processMemoryPhi(MemoryPhi *Phi, MemoryAccess *InitEnd,
                    MemoryLocation &Loc, Value *TI, bool IncludeEnd,
                    bool &Changed) {
     SmallVector<Value *, 4> Bases;
@@ -644,7 +644,7 @@ struct GenericCopyOpt {
         if (Base || !TI)
           break;
         auto [AB, AV, AS] =
-            processMemoryPhi(Phi, End, InitEnd, Loc, TI, IncludeEnd, Changed);
+            processMemoryPhi(Phi, InitEnd, Loc, TI, IncludeEnd, Changed);
         if (AV && AV->stripPointerCasts() != Loc.Ptr->stripPointerCasts()) {
           Base = AB;
           Loc = MemoryLocation::getAfter(AV);
@@ -813,7 +813,7 @@ struct GenericCopyOpt {
       else {
         Base = Base ? Base : const_cast<Value *>(Loc.Ptr);
         auto *BC =
-            IRB.CreateBitOrPointerCast(Base, IRB.getInt8Ty()->getPointerTo(1));
+            IRB.CreateBitOrPointerCast(Base, IRB.getPtrTy(1));
         // GEP sign-extends or truncates its index before address arithmetic.
         // Compose byte offsets in that same width, including the box header.
         Type *IndexTy = DL.getIndexType(BC->getType());
@@ -1137,16 +1137,15 @@ static SmallVector<CallInst *, 8> contextPrologue(Function &F) {
           continue;
       } else if (isa<AllocaInst>(I) || isa<CastInst>(I) ||
                  isa<GetElementPtrInst>(I) || isa<DbgInfoIntrinsic>(I) ||
-                 isa<BranchInst>(I)) {
+                 isa<CondBrInst, UncondBrInst>(I)) {
         continue;
       }
       return Queries;
     }
-    auto *BI = dyn_cast<BranchInst>(BB->getTerminator());
-    if (!BI || !BI->isUnconditional() ||
-        BI->getSuccessor(0)->getSinglePredecessor() != BB)
+    auto *BI = dyn_cast<UncondBrInst>(BB->getTerminator());
+    if (!BI || BI->getSuccessor()->getSinglePredecessor() != BB)
       break;
-    BB = BI->getSuccessor(0);
+    BB = BI->getSuccessor();
   }
   return Queries;
 }
@@ -1270,7 +1269,7 @@ static bool forwardTypeContext(CallInst &Site, FunctionAnalysisManager &AM) {
     Q->replaceAllUsesWith(&*NewArg++);
     Q->eraseFromParent();
   }
-  auto *Call = CallInst::Create(Clone, Args, "", &Site);
+  auto *Call = CallInst::Create(Clone, Args, "", Site.getIterator());
   Call->setCallingConv(Site.getCallingConv());
   Call->setAttributes(Site.getAttributes());
   Call->setDebugLoc(Site.getDebugLoc());

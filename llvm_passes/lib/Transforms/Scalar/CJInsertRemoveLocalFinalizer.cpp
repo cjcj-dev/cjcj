@@ -296,7 +296,7 @@ void LocalFinalizerRemover::emitRemoveOnEdges(Value *Obj,
       if (Succ->isEHPad()) {
         // SplitEdge/ehAwareSplitEdge build funclet pads, which do not fit the
         // landing-pad EH the Cangjie runtime uses.
-        if (!isa<LandingPadInst>(Succ->getFirstNonPHI())) {
+        if (!Succ->isLandingPad()) {
           LLVM_DEBUG(dbgs() << DEBUG_TYPE ": cannot split edge into "
                             << Succ->getName() << ", no "
                             << RemoveLocalFinalizerName << " there\n");
@@ -453,7 +453,7 @@ bool LocalFinalizerRemover::run() {
     IRBuilder<> Decl(F.getContext());
     FunctionType *FT =
         FunctionType::get(Decl.getVoidTy(),
-                          {PointerType::get(Type::getInt8Ty(F.getContext()), 1)}, false);
+                          {PointerType::get(F.getContext(), 1)}, false);
     RemoveFunc = M.declareCJRuntimeFunc(RemoveLocalFinalizerName, FT, false);
   }
 

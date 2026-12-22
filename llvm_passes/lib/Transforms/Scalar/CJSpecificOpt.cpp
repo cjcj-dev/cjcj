@@ -561,7 +561,7 @@ static bool markInObjectBarrierGEPs(Function &F) {
       auto *Clone = cast<GetElementPtrInst>(GEP->clone());
       Clone->setIsInBounds(true);
       Clone->setDebugLoc(GEP->getDebugLoc());
-      Clone->insertBefore(Access);
+      Clone->insertBefore(Access->getIterator());
       Access->setOperand(OpIdx, Clone);
     }
     Changed = true;
@@ -645,17 +645,17 @@ static bool markInObjectBarrierGEPs(Function &F) {
         auto *OuterClone = cast<GetElementPtrInst>(Outer->clone());
         OuterClone->setIsInBounds(true);
         OuterClone->setDebugLoc(Outer->getDebugLoc());
-        OuterClone->insertBefore(GEP);
+        OuterClone->insertBefore(GEP->getIterator());
         GEP->setOperand(0, OuterClone);
       } else {
         auto *OuterClone = cast<GetElementPtrInst>(Outer->clone());
         OuterClone->setIsInBounds(true);
         OuterClone->setDebugLoc(Outer->getDebugLoc());
-        OuterClone->insertBefore(Access);
+        OuterClone->insertBefore(Access->getIterator());
         auto *InnerClone = cast<GetElementPtrInst>(GEP->clone());
         InnerClone->setOperand(0, OuterClone);
         InnerClone->setDebugLoc(GEP->getDebugLoc());
-        InnerClone->insertBefore(Access);
+        InnerClone->insertBefore(Access->getIterator());
         Access->setOperand(SlotOpIdx, InnerClone);
       }
       Changed = true;
@@ -808,13 +808,14 @@ static bool insertStackCheck(Function &F) {
     Func->addFnAttr("cj-stack-check");
     Func->setUnnamedAddr(GlobalValue::UnnamedAddr::Local);
   }
-  auto *CI = CallInst::Create(Func->getFunctionType(), Func, "", InsertBefore);
+  auto *CI = CallInst::Create(Func->getFunctionType(), Func, "",
+                              InsertBefore->getIterator());
   CI->setCallingConv(CallingConv::CangjieGC);
   return true;
 }
 
-static bool hasFPConvertCheckTag(const BranchInst *BR, StringRef Tag) {
-  if (!BR || !BR->isConditional())
+static bool hasFPConvertCheckTag(const CondBrInst *BR, StringRef Tag) {
+  if (!BR)
     return false;
   const MDNode *MD = BR->getMetadata("cj.fp.convert.check");
   if (!MD || MD->getNumOperands() != 1)
@@ -823,7 +824,7 @@ static bool hasFPConvertCheckTag(const BranchInst *BR, StringRef Tag) {
   return S && S->getString() == Tag;
 }
 
-static BasicBlock *getFPConvertExceptionSucc(const BranchInst *BR) {
+static BasicBlock *getFPConvertExceptionSucc(const CondBrInst *BR) {
   if (!hasFPConvertCheckTag(BR, "fp.convert.exception"))
     return nullptr;
   auto *Cmp = dyn_cast<ICmpInst>(BR->getCondition());
@@ -848,11 +849,13 @@ static bool insertResetFPState(Function &F, unsigned OptLevel) {
   SmallPtrSet<BasicBlock *, 4> Seen;
 
   for (BasicBlock &BB : F) {
-    auto *BR = dyn_cast<BranchInst>(BB.getTerminator());
+    auto *BR = dyn_cast<CondBrInst>(BB.getTerminator());
     BasicBlock *ExcepBB = getFPConvertExceptionSucc(BR);
     if (!ExcepBB || !Seen.insert(ExcepBB).second)
       continue;
-    IRBuilder<> Builder(ExcepBB->getFirstNonPHI());
+    auto InsertPt = ExcepBB->getFirstNonPHIIt();
+    InsertPt.setHeadBit(false); // Keep the call after leading debug records.
+    IRBuilder<> Builder(ExcepBB, InsertPt);
     // insert call void @llvm.cj.reset.fp.state()
     Function *ResetFpStateFunc = Intrinsic::getOrInsertDeclaration(
         F.getParent(), Intrinsic::cj_reset_fp_state);
@@ -983,11 +986,7 @@ static bool isMTableSlotLoad(LoadInst &LI, CallInst &MTable,
     Address = GEP->getPointerOperand();
   } else if (!MethodIndex.isZero())
     return false;
-  if (PtrTy->isPointerTy())
-    return Address == &MTable;
-  auto *Cast = dyn_cast<BitCastInst>(Address);
-  return Cast && Cast->getType() == PtrTy->getPointerTo() &&
-         Cast->getOperand(0) == &MTable;
+  return Address == &MTable;
 }
 
 static bool fuseResidualMTableOuterTIPairs(Function &F) {
@@ -997,12 +996,12 @@ static bool fuseResidualMTableOuterTIPairs(Function &F) {
     return false;
   Module &M = *F.getParent();
   auto &C = F.getContext();
-  Type *PtrTy = PointerType::get(Type::getInt8Ty(C), 0);
+  Type *PtrTy = PointerType::get(C, 0);
   auto *MTy = FunctionType::get(PtrTy, {PtrTy, PtrTy}, false);
   auto *OTy = FunctionType::get(PtrTy, {PtrTy, PtrTy, Type::getInt64Ty(C)},
                                 false);
   auto *FTy = FunctionType::get(
-      PtrTy, {PtrTy, PtrTy, Type::getInt64Ty(C), PtrTy->getPointerTo()}, false);
+      PtrTy, {PtrTy, PtrTy, Type::getInt64Ty(C), PtrTy}, false);
   // This pass runs after devirtualization/optimization and before statepoints
   // in both optimizer PMs and the LTO backend. Do not retrofit already-rewritten
   // input, or invent an out-slot ABI for a nonzero alloca address space.
@@ -1160,7 +1159,7 @@ static bool inlineUpdateVMTFastPath(Function &F) {
     return false;
 
   LLVMContext &C = F.getContext();
-  Type *Int8PtrTy = PointerType::get(Type::getInt8Ty(C), 0);
+  Type *Int8PtrTy = PointerType::get(C, 0);
   SmallVector<CallInst *, 8> Candidates;
   for (Instruction &I : instructions(F)) {
     auto *CI = dyn_cast<CallInst>(&I);
@@ -1201,7 +1200,7 @@ static bool inlineUpdateVMTFastPath(Function &F) {
         MDBuilder(C).createBranchWeights(1, 1000));
     SlowTerm->getParent()->setName("vmt.slow");
     CI->getParent()->setName("vmt.cont");
-    CI->moveBefore(SlowTerm);
+    CI->moveBefore(SlowTerm->getIterator());
     CI->addFnAttr(Attribute::Cold);
   }
   return true;
@@ -1224,7 +1223,7 @@ static bool inlineIsSubTypeFastPath(Function &F) {
 
   LLVMContext &C = F.getContext();
   const DataLayout &DL = M.getDataLayout();
-  Type *Int8PtrTy = PointerType::get(Type::getInt8Ty(C), 0);
+  Type *Int8PtrTy = PointerType::get(C, 0);
   SmallVector<CallInst *, 8> Candidates;
   for (Instruction &I : instructions(F)) {
     auto *CI = dyn_cast<CallInst>(&I);
@@ -1304,9 +1303,9 @@ static bool inlineIsSubTypeFastPath(Function &F) {
     }
 
     BasicBlock *OrigBB = CI->getParent();
-    auto *BI = dyn_cast_or_null<BranchInst>(CI->getNextNode());
+    auto *BI = dyn_cast_or_null<CondBrInst>(CI->getNextNode());
     if (CI->hasOneUse() && !CI->isUsedByMetadata() && BI &&
-        BI->isConditional() && BI->getCondition() == CI &&
+        BI->getCondition() == CI &&
         BI->getSuccessor(0) != BI->getSuccessor(1)) {
       BasicBlock *TrueBB = BI->getSuccessor(0);
       BasicBlock *FalseBB = BI->getSuccessor(1);
@@ -1315,7 +1314,7 @@ static bool inlineIsSubTypeFastPath(Function &F) {
       CI->moveBefore(*SlowBB, SlowBB->end());
       BI->moveBefore(*SlowBB, SlowBB->end());
       B.SetInsertPoint(OrigBB);
-      BranchInst *FastBr = B.CreateCondBr(NeedSlow, SlowBB, TrueBB);
+      CondBrInst *FastBr = B.CreateCondBr(NeedSlow, SlowBB, TrueBB);
       FastBr->setMetadata(LLVMContext::MD_prof,
                           MDBuilder(C).createBranchWeights(1, 8));
       for (PHINode &PN : TrueBB->phis())
@@ -1331,7 +1330,7 @@ static bool inlineIsSubTypeFastPath(Function &F) {
     BasicBlock *ContBB = CI->getParent();
     SlowBB->setName("subtype.slow");
     ContBB->setName("subtype.cont");
-    CI->moveBefore(SlowTerm);
+    CI->moveBefore(SlowTerm->getIterator());
 
     PHINode *Res =
         PHINode::Create(B.getInt1Ty(), 2, "subtype.res", ContBB->begin());

@@ -20,7 +20,7 @@ bool llvm::containsGCVector(Type *Ty) {
   return Ty->isVectorTy() && isGCPointerType(Ty->getScalarType());
 }
 
-bool llvm::isMemoryContainsGCPtrType(Type *T) {
+bool llvm::isMemoryContainsGCPtrType(Type *) {
   // Opaque pointers carry no pointee type. Aggregate layouts are recovered
   // from site metadata by CJGCLiveAnalysis before this query is needed.
   return false;

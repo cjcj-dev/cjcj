@@ -337,7 +337,7 @@ static bool needsStatepoint(CallBase *Call, const TargetLibraryInfo &TLI) {
 /// must unconditionally execute on any iteration of the loop which returns
 /// to the loop header via an edge from Pred.  Returns a conservative correct
 /// answer; i.e. false is always valid.
-static bool containsUnconditionalCallSafepoint(Loop *L, BasicBlock *Header,
+static bool containsUnconditionalCallSafepoint(BasicBlock *Header,
                                                BasicBlock *Pred,
                                                DominatorTree &DT,
                                                const TargetLibraryInfo &TLI) {
@@ -393,9 +393,9 @@ static unsigned getCheckedBisectionBound(Loop *L, BasicBlock *Latch,
       Sum->getIncomingValueForBlock(L->getLoopPreheader()) != Last)
     return 0;
 
-  auto *Guard = dyn_cast<BranchInst>(NextLo->getParent()->getTerminator());
+  auto *Guard = dyn_cast<CondBrInst>(NextLo->getParent()->getTerminator());
   Value *Pair;
-  if (!Guard || !Guard->isConditional() || L->contains(Guard->getSuccessor(0)) ||
+  if (!Guard || L->contains(Guard->getSuccessor(0)) ||
       !match(Guard->getCondition(), m_ExtractValue<1>(m_Value(Pair))) ||
       !match(Pair, m_Intrinsic<Intrinsic::sadd_with_overflow>(
                        m_Specific(NextLo), m_Specific(NextHi))) ||
@@ -418,8 +418,8 @@ static unsigned getCheckedBisectionBound(Loop *L, BasicBlock *Latch,
 static unsigned getBisectionTripBound(Loop *L, BasicBlock *Latch) {
   using namespace PatternMatch;
   BasicBlock *Pre = L->getLoopPreheader();
-  auto *Br = dyn_cast<BranchInst>(Latch->getTerminator());
-  if (!Pre || L->getLoopLatch() != Latch || !Br || !Br->isConditional() ||
+  auto *Br = dyn_cast<CondBrInst>(Latch->getTerminator());
+  if (!Pre || L->getLoopLatch() != Latch || !Br ||
       !L->isLoopExiting(Latch))
     return 0;
 
@@ -523,7 +523,7 @@ static bool mustBeCJFiniteCountedLoop(Loop *L, ScalarEvolution *SE,
     }
     if (!CJAggressiveSafepoint)
       return false;
-    BranchInst *BI = dyn_cast<BranchInst>(Pred->getTerminator());
+    CondBrInst *BI = dyn_cast<CondBrInst>(Pred->getTerminator());
     if (!BI) {
       return false;
     }
@@ -543,35 +543,6 @@ static bool mustBeCJFiniteCountedLoop(Loop *L, ScalarEvolution *SE,
         return true;
       }
     }
-  }
-
-  return /* not finite */ false;
-}
-
-/// Returns true if this loop is known to terminate in a finite number of
-/// iterations.  Note that this function may return false for a loop which
-/// does actual terminate in a finite constant number of iterations due to
-/// conservatism in the analysis.
-static bool mustBeFiniteCountedLoop(Loop *L, ScalarEvolution *SE,
-                                    BasicBlock *Pred, unsigned TripWidth) {
-  // A conservative bound on the loop as a whole.
-  const SCEV *MaxTrips = SE->getConstantMaxBackedgeTakenCount(L);
-  if (!isa<SCEVCouldNotCompute>(MaxTrips) &&
-      SE->getUnsignedRange(MaxTrips).getUnsignedMax().isIntN(
-          TripWidth))
-    return true;
-
-  // If this is a conditional branch to the header with the alternate path
-  // being outside the loop, we can ask questions about the execution frequency
-  // of the exit block.
-  if (L->isLoopExiting(Pred)) {
-    // This returns an exact expression only.  TODO: We really only need an
-    // upper bound here, but SE doesn't expose that.
-    const SCEV *MaxExec = SE->getExitCount(L, Pred);
-    if (!isa<SCEVCouldNotCompute>(MaxExec) &&
-        SE->getUnsignedRange(MaxExec).getUnsignedMax().isIntN(
-            TripWidth))
-        return true;
   }
 
   return /* not finite */ false;
@@ -675,8 +646,8 @@ static bool isProvablyPositiveAt(Value *X, BasicBlock *AtBB,
     BasicBlock *CurDst = Dst;
     BasicBlock *CurSrc = Src;
     for (unsigned Hops = 0; Hops < 6 && CurSrc; ++Hops) {
-      if (auto *Br = dyn_cast<BranchInst>(CurSrc->getTerminator())) {
-        if (Br->isConditional() && Br->getSuccessor(0) != Br->getSuccessor(1)) {
+      if (auto *Br = dyn_cast<CondBrInst>(CurSrc->getTerminator())) {
+        if (Br->getSuccessor(0) != Br->getSuccessor(1)) {
           bool TakenTrue = (Br->getSuccessor(0) == CurDst);
           if (TakenTrue || Br->getSuccessor(1) == CurDst) {
             if (auto *ICmp = dyn_cast<ICmpInst>(Br->getCondition())) {
@@ -772,8 +743,8 @@ getBoundedLoopMaxTrips(Loop *L, ScalarEvolution *SE, BasicBlock *Pred,
   BasicBlock *Pre = L->getLoopPredecessor();
   if (!Pre || L->getLoopLatch() != Pred || !L->isLoopExiting(Pred))
     return std::nullopt;
-  auto *Br = dyn_cast<BranchInst>(Pred->getTerminator());
-  if (!Br || !Br->isConditional())
+  auto *Br = dyn_cast<CondBrInst>(Pred->getTerminator());
+  if (!Br)
     return std::nullopt;
   unsigned BackedgeIdx =
       Br->getSuccessor(0) == Header ? 0 : (Br->getSuccessor(1) == Header ? 1 : 2);
@@ -861,7 +832,7 @@ static bool isCallFreeOwnedBlocks(Loop *L, const LoopInfo *LI,
     if (BB->isEHPad())
       return false;
     Instruction *Term = BB->getTerminator();
-    if (!isa<BranchInst>(Term) && !isa<SwitchInst>(Term))
+    if (!isa<CondBrInst, UncondBrInst, SwitchInst>(Term))
       return false;
     for (Instruction &I : *BB) {
       if (isa<DbgInfoIntrinsic>(I))
@@ -897,16 +868,14 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
   if (F->hasOptSize() || F->hasMinSize())
     return std::nullopt;
 
-  auto *PreBr = dyn_cast<BranchInst>(Pre->getTerminator());
-  if (!PreBr)
-    return std::nullopt;
-  if (PreBr->isConditional()) {
+  auto *PreBr = Pre->getTerminator();
+  if (isa<CondBrInst>(PreBr)) {
     // Allow conditional entry guards (e.g. SimplifyCFG-folded preheaders) as
     // long as exactly one outgoing edge targets Header.
     if ((PreBr->getSuccessor(0) == Header) ==
         (PreBr->getSuccessor(1) == Header))
       return std::nullopt;
-  } else if (PreBr->getSuccessor(0) != Header) {
+  } else if (!isa<UncondBrInst>(PreBr) || PreBr->getSuccessor(0) != Header) {
     return std::nullopt;
   }
 
@@ -1001,8 +970,8 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
   unsigned HeaderBodyIdx = 0;
 
   // Pattern 1: Latch-counted loop (rotated form: latch tests Next vs Limit).
-  auto *LatchBr = dyn_cast<BranchInst>(Latch->getTerminator());
-  if (LatchBr && LatchBr->isConditional() && L->isLoopExiting(Latch)) {
+  auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+  if (LatchBr && L->isLoopExiting(Latch)) {
     unsigned BackedgeIdx = 2;
     BasicBlock *Exit = nullptr;
     if (LatchBr->getSuccessor(0) == Header) {
@@ -1049,8 +1018,7 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
   // Latch updates IV by +/- 1 and branches back to Header (unconditionally or
   // on a data-dependent early exit).
   if (!Next && Header != Latch && LatchBr) {
-    auto *HeaderBr = dyn_cast<BranchInst>(Header->getTerminator());
-    if (HeaderBr && HeaderBr->isConditional()) {
+    if (auto *HeaderBr = dyn_cast<CondBrInst>(Header->getTerminator())) {
       BasicBlock *S0 = HeaderBr->getSuccessor(0);
       BasicBlock *S1 = HeaderBr->getSuccessor(1);
       unsigned BodyIdx = 2;
@@ -1144,7 +1112,7 @@ getStripMineableCountedLoop(Loop *L, const TargetLibraryInfo &TLI,
     if (BB->isEHPad())
       return std::nullopt;
     Instruction *Term = BB->getTerminator();
-    if (!isa<BranchInst>(Term) && !isa<SwitchInst>(Term))
+    if (!isa<CondBrInst, UncondBrInst, SwitchInst>(Term))
       return std::nullopt;
     for (Instruction &I : *BB) {
       if (isa<DbgInfoIntrinsic>(I))
@@ -1235,11 +1203,10 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
   // If Pre ends in a conditional branch (e.g. SimplifyCFG-folded entry guard),
   // split the Pre -> Header edge into a dedicated preheader so Freeze runs once
   // on loop entry and strip.chunk has a clean Pre predecessor.
-  auto *PreBr = cast<BranchInst>(Pre->getTerminator());
-  if (PreBr->isConditional()) {
+  if (auto *PreBr = dyn_cast<CondBrInst>(Pre->getTerminator())) {
     BasicBlock *DedicatedPre = BasicBlock::Create(
         Header->getContext(), "strip.pre", Header->getParent(), Header);
-    BranchInst::Create(Header, DedicatedPre)->setDebugLoc(DL);
+    UncondBrInst::Create(Header, DedicatedPre)->setDebugLoc(DL);
     for (unsigned I = 0; I < PreBr->getNumSuccessors(); ++I) {
       if (PreBr->getSuccessor(I) == Header)
         PreBr->setSuccessor(I, DedicatedPre);
@@ -1280,7 +1247,7 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
 
   if (Info.IsHeaderCounted) {
     assert(Info.StepLog2 == 0 && "header-counted strip-mining requires |step|=1");
-    auto *HeaderBr = cast<BranchInst>(Header->getTerminator());
+    auto *HeaderBr = cast<CondBrInst>(Header->getTerminator());
     unsigned BodyIdx = Info.HeaderBodyIdx;
     BasicBlock *Body = HeaderBr->getSuccessor(BodyIdx);
     BasicBlock *HeaderExit = HeaderBr->getSuccessor(1 - BodyIdx);
@@ -1291,7 +1258,7 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
     BasicBlock *PollBackedge = BasicBlock::Create(
         Header->getContext(), "strip.poll.backedge", Header->getParent(),
         Poll->getNextNode());
-    BranchInst *BackedgeBr = BranchInst::Create(Chunk, PollBackedge);
+    UncondBrInst *BackedgeBr = UncondBrInst::Create(Chunk, PollBackedge);
     BackedgeBr->setDebugLoc(DL);
 
     // Move original header Cmp and Br into strip.poll: if ContinuePred still
@@ -1362,14 +1329,14 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
     return BackedgeBr;
   }
 
-  auto *Br = cast<BranchInst>(Latch->getTerminator());
+  auto *Br = cast<CondBrInst>(Latch->getTerminator());
   BasicBlock *Poll = Latch->splitBasicBlock(Br, "strip.poll");
-  Info.Cmp->moveBefore(Br);
+  Info.Cmp->moveBefore(Br->getIterator());
 
   BasicBlock *PollBackedge = BasicBlock::Create(
       Header->getContext(), "strip.poll.backedge", Header->getParent(),
       Poll->getNextNode());
-  BranchInst *BackedgeBr = BranchInst::Create(Chunk, PollBackedge);
+  UncondBrInst *BackedgeBr = UncondBrInst::Create(Chunk, PollBackedge);
   BackedgeBr->setDebugLoc(DL);
   unsigned PollBackedgeIdx = Br->getSuccessor(0) == Header ? 0 : 1;
   Br->replaceSuccessorWith(Header, PollBackedge);
@@ -1505,7 +1472,7 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
         continue;
       }
       if (CallSafepointsEnabled &&
-          containsUnconditionalCallSafepoint(L, Header, Pred, *DT, *TLI)) {
+          containsUnconditionalCallSafepoint(Header, Pred, *DT, *TLI)) {
         // Note: This is only semantically legal since we won't do any further
         // IPO or inlining before the actual call insertion..  If we hadn't, we
         // might latter loose this call safepoint.
@@ -1627,8 +1594,7 @@ static bool doesNotRequireEntrySafepointBefore(CallBase *Call) {
   return false;
 }
 
-static Instruction *findLocationForEntrySafepoint(Function &F,
-                                                  DominatorTree &DT) {
+static Instruction *findLocationForEntrySafepoint(Function &F) {
 
   // Conceptually, this poll needs to be on method entry, but in
   // practice, we place it as late in the entry block as possible.  We
@@ -1708,9 +1674,9 @@ static bool shouldRewriteFunction(Function &F) {
 
 // TODO: These should become properties of the GCStrategy, possibly with
 // command line overrides.
-static bool enableEntrySafepoints(Function &F) { return !NoEntry; }
-static bool enableBackedgeSafepoints(Function &F) { return !NoBackedge; }
-static bool enableCallSafepoints(Function &F) { return !NoCall; }
+static bool enableEntrySafepoints() { return !NoEntry; }
+static bool enableBackedgeSafepoints() { return !NoBackedge; }
+static bool enableCallSafepoints() { return !NoCall; }
 
 static void InsertFunctionCheck(Instruction *InsertBefore,
                                 const char *FunctionStr) {
@@ -1726,7 +1692,8 @@ static void InsertFunctionCheck(Instruction *InsertBefore,
   }
 
   assert(Func && FunctionStr && "function is missing");
-  CallInst::Create(Func->getFunctionType(), Func, "", InsertBefore);
+  CallInst::Create(Func->getFunctionType(), Func, "",
+                   InsertBefore->getIterator());
 }
 
 static bool placeSafepoint(Function &F, const TargetLibraryInfo &TLI,
@@ -1765,13 +1732,13 @@ static bool placeSafepoint(Function &F, const TargetLibraryInfo &TLI,
   SmallVector<Instruction *, 16> PollsNeeded;
   std::vector<CallBase *> ParsePointNeeded;
 
-  if (enableBackedgeSafepoints(F)) {
+  if (enableBackedgeSafepoints()) {
     // Construct a pass manager to run the LoopPass backedge logic.  We
     // need the pass manager to handle scheduling all the loop passes
     // appropriately.  Doing this by hand is painful and just not worth messing
     // with for the moment.
     legacy::FunctionPassManager FPM(F.getParent());
-    bool CanAssumeCallSafepoints = enableCallSafepoints(F);
+    bool CanAssumeCallSafepoints = enableCallSafepoints();
     auto *PBS = new PlaceBackedgeSafepointsImpl(
         CanAssumeCallSafepoints, TripWidth ? TripWidth : CountedLoopTripWidth);
     FPM.add(PBS);
@@ -1847,8 +1814,8 @@ static bool placeSafepoint(Function &F, const TargetLibraryInfo &TLI,
     }
   }
 
-  if (enableEntrySafepoints(F)) {
-    if (Instruction *Location = findLocationForEntrySafepoint(F, DT)) {
+  if (enableEntrySafepoints()) {
+    if (Instruction *Location = findLocationForEntrySafepoint(F)) {
       PollsNeeded.push_back(Location);
       Modified = true;
       NumEntrySafepoints++;
@@ -1947,7 +1914,7 @@ InsertSafepointPoll(Instruction *InsertBefore,
          FunctionType::get(Type::getVoidTy(M->getContext()), false) &&
          "gc.safepoint_poll declared with wrong type");
   assert(!F->empty() && "gc.safepoint_poll must be a non-empty function");
-  CallInst *PollCall = CallInst::Create(F, "", InsertBefore);
+  CallInst *PollCall = CallInst::Create(F, "", InsertBefore->getIterator());
   BasicBlock::iterator FindDL(PollCall);
   auto *DL = FindDL->getDebugLoc().get();
   while (!DL) {

@@ -727,8 +727,8 @@ unsigned int ObfConfig::getRandNum() {
 
 AnalysisKey ObfConfigAnalysis::Key;
 
-std::shared_ptr<ObfConfig> ObfConfigAnalysis::run(Module &M,
-                                                  ModuleAnalysisManager &AM) {
+std::shared_ptr<ObfConfig> ObfConfigAnalysis::run(Module &,
+                                                  ModuleAnalysisManager &) {
   if (ObfConfigInstance == nullptr) {
     this->ObfConfigInstance = std::make_shared<ObfConfig>();
   }
