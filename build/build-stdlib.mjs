@@ -31,7 +31,9 @@ import {
   darwinCrossConfig,
   darwinCrossEnvironment,
   finalizeDarwinLibraries,
-  iosSdkRoot,
+  iosCrossConfig,
+  iosOnLinux,
+  setIosCrossEnvironment,
 } from './lib/darwin-cross.mjs';
 import {
   checkDarwinArch,
@@ -682,16 +684,13 @@ const crossAstTargets = {
 };
 // iOS links compiler-rt from Xcode's clang, which no Linux clang package ships.
 // setup.mjs packs those archives beside the SDKs.
-function iosToolchainOnLinux(cross, env, work, target) {
-  const simulator = cross.includes('simulator');
-  const [, triple] = target;
-  const sysroot = iosSdkRoot(simulator ? 'iphonesimulator' : 'iphoneos', env);
-  const config = darwinCrossConfig({ arch: triple.startsWith('arm64') ? 'arm64' : 'x64' }, work, env);
+function iosToolchainOnLinux(cross, env, work) {
+  const config = iosCrossConfig(cross, work, env);
+  const sysroot = config.sdk;
   const rt = path.join(path.dirname(sysroot), 'compiler-rt');
-  const archive = path.join(rt, simulator ? 'libclang_rt.iossim.a' : 'libclang_rt.ios.a');
+  const archive = path.join(rt, config.simulator ? 'libclang_rt.iossim.a' : 'libclang_rt.ios.a');
   if (!fs.existsSync(archive)) throw Error('Missing iOS compiler-rt: ' + archive);
-  Object.assign(env, darwinCrossEnvironment(config, env), { SDKROOT: sysroot });
-  delete env.MACOSX_DEPLOYMENT_TARGET;
+  setIosCrossEnvironment(config, env);
   return { config, sysroot, tool: config.prefix + '/bin', libs: [rt] };
 }
 function crossToolchain(cross, env, work) {
@@ -703,9 +702,9 @@ function crossToolchain(cross, env, work) {
   const defs = {};
   const libs = [];
   let config;
-  // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT; only a Mac has xcrun.
-  if (cross.startsWith('ios-') && process.platform === 'linux' && env.MACOS_SDK_ROOT) {
-    const linux = iosToolchainOnLinux(cross, env, work, crossAstTargets[cross]);
+  // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT; an iOS SDK can also be set on its own.
+  if (iosOnLinux(cross, env)) {
+    const linux = iosToolchainOnLinux(cross, env, work);
     ({ config, sysroot, tool } = linux);
     ({ ar, ranlib } = config);
     libs.push(...linux.libs);

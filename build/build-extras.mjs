@@ -384,7 +384,12 @@ async function buildExtras(options, darwinToolsSdk) {
         ])
           checkTarget(libs + '/' + name + '.dylib');
       }
-      if (darwinCross) finalizeDarwinLibraries(sdk + '/stdx/' + platform.tuple + '/dynamic/stdx', darwinCross);
+      if (darwinCross)
+        for (const kind of ['dynamic', 'static']) {
+          // The macro packages of static stdx are dylibs too.
+          const libs = sdk + '/stdx/' + platform.tuple + '/' + kind + '/stdx';
+          if (kind === 'dynamic' || fs.existsSync(libs)) finalizeDarwinLibraries(libs, darwinCross);
+        }
     };
     if (cross) {
       if (darwinToolsSdk) await buildStdX(darwinToolsSdk);

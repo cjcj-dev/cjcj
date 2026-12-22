@@ -7,7 +7,7 @@ import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { buildSupport, shimTargetArgs, shimTool, supportArchive } from '../../build/compiler/support.mjs';
 import { effectiveLinkOptions } from '../../build/compiler/link-options.mjs';
-import { darwinPackagingExec, iosSdkRoot } from '../../build/lib/darwin-cross.mjs';
+import { darwinPackagingExec, iosSdkRoot, verifyIosRuntime } from '../../build/lib/darwin-cross.mjs';
 import { crossHostOnLinux, sdkPlatform } from '../../build/lib/platforms.mjs';
 import {
   darwinCrossDepsForMode, darwinNodeSha256, darwinOpensslPlan, linuxDepsForMode, needsDarwinCrossTools,
@@ -52,10 +52,10 @@ cp.spawnSync = (cmd, args, opts) => {
   const env = opts?.env ?? process.env;
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ cmd, args, cwd: opts?.cwd, env }) + '\\n');
   if (cmd === 'git' && args.includes('rev-parse')) return { status: 0, stdout: '12345' };
+  ${respond}
   if (cmd === '/usr/bin/llvm-lipo-19') return { status: 0, stdout: '${arch}' };
   if (cmd === '/usr/bin/llvm-otool-19')
     return { status: 0, stdout: ${signed} ? ' cmd LC_CODE_SIGNATURE' : '' };
-  ${respond}
   return { status: 0, stdout: '' };
 };
 `);
@@ -230,6 +230,8 @@ for (const { key, arch, python, triple } of targets) {
   if (args.includes('build.py') && args.includes('install'))
     for (const name of ['libstdx.syntax', 'libstdx.chir', 'libstdx.plugin.manager', 'lib-macro_stdx.chir.to_string_macro', 'lib-macro_stdx.plugin'])
       put(args.at(-1) + '/${tuple}/dynamic/stdx/' + name + '.dylib', 'macho');
+  if (args.includes('build.py') && args.includes('install') && ${JSON.stringify(arm)})
+    put(args.at(-1) + '/${tuple}/static/stdx/lib-macro_stdx.plugin.dylib', 'macho');
   if (args[1] === 'install' && args.includes('--tool'))
     put(args[args.indexOf('--prefix') + 1] + '/bin/' + args[args.indexOf('--tool') + 1], 'macho');
   if (args[0]?.endsWith('build.mjs') && args[1] === 'build' && env.CMAKE_TOOLCHAIN_FILE)
@@ -259,7 +261,9 @@ for (const { key, arch, python, triple } of targets) {
     const signed = signedFiles(calls);
     assert.deepEqual(signed.filter((f) => f.startsWith(out + '/tools/bin/')),
       arm ? tools.map((name) => out + '/tools/bin/' + name) : []);
-    assert.equal(signed.filter((f) => f.endsWith('.dylib')).length, arm ? 5 : 0);
+    const libraries = signed.filter((f) => f.endsWith('.dylib'));
+    assert.equal(libraries.filter((f) => f.includes('/dynamic/stdx/')).length, arm ? 5 : 0);
+    assert.equal(libraries.filter((f) => f.endsWith('/static/stdx/lib-macro_stdx.plugin.dylib')).length, arm ? 1 : 0);
     const checked = calls.filter((c) => c.cmd === '/usr/bin/llvm-lipo-19').map((c) => c.args[1]);
     for (const name of [...tools, 'node']) assert.ok(checked.includes(out + '/tools/bin/' + name), name);
     assert.equal(fs.readFileSync(out + '/tools/bin/node', 'utf8'), 'official node');
@@ -267,11 +271,16 @@ for (const { key, arch, python, triple } of targets) {
   });
 }
 
-for (const [cross, sdkName, rtName, triple] of [
+const iosTargets = [
   ['ios-aarch64', 'iPhoneOS.sdk', 'libclang_rt.ios.a', 'arm64-apple-ios11'],
   ['ios-simulator-aarch64', 'iPhoneSimulator.sdk', 'libclang_rt.iossim.a', 'arm64-apple-ios11-simulator'],
   ['ios-simulator-x86_64', 'iPhoneSimulator.sdk', 'libclang_rt.iossim.a', 'x86_64-apple-ios11-simulator'],
-])
+];
+const iosSdkVariable = (sdkName) => sdkName === 'iPhoneOS.sdk' ? 'IPHONEOS_SDK_ROOT' : 'IPHONESIMULATOR_SDK_ROOT';
+const noMacosSdk = { MACOS_SDK_ROOT: '', MACOS_SDK_VERSION: '', IPHONEOS_SDK_ROOT: '', IPHONESIMULATOR_SDK_ROOT: '' };
+const appleTools = ['xcrun', 'otool', 'lipo', 'codesign', 'strip', 'install_name_tool'];
+
+for (const [cross, sdkName, rtName, triple] of iosTargets) {
   test('Linux builds the ' + cross + ' std from the unpacked SDKs', linux, (t) => {
     const dir = fixture(t);
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
@@ -288,22 +297,140 @@ for (const [cross, sdkName, rtName, triple] of [
     const missing = onLinux(dir, 'build/build-stdlib.mjs', args, { respond });
     assert.match(missing.child.stderr, /Missing iOS compiler-rt/);
     put(dir + '/compiler-rt/' + rtName);
-    const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', args, { respond });
-    assert.equal(child.status, 0, child.stderr);
-    assert.ok(!calls.some((c) => c.cmd === 'xcrun'));
-    const build = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
-    assert.deepEqual(option(build.args, '--target'), [cross]);
-    assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
-    assert.deepEqual(option(build.args, '--target-sysroot'), [dir + '/' + sdkName]);
-    assert.ok(build.args.includes('--target-lib=' + dir + '/compiler-rt'));
-    assert.equal(build.env.SDKROOT, dir + '/' + sdkName);
-    assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
-    const configure = calls.find((c) => c.cmd === 'cmake' && c.args[0] === '-S').args;
-    for (const define of ['CMAKE_AR=/usr/bin/llvm-ar-19', 'CMAKE_C_COMPILER_TARGET=' + triple,
-      'CMAKE_OSX_ARCHITECTURES=' + triple.split('-')[0]]) assert.ok(configure.includes('-D' + define), define);
-    const wrapper = fs.readFileSync(out + '.work/ast-toolchain.cmake', 'utf8');
-    assert.match(wrapper, /CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld"[\s\S]*include\([\s\S]*set\(CMAKE_SYSTEM_NAME iOS\)/);
+    // The archived SDKs beside MacOSX.sdk, or only the SDK of this target.
+    const alone = { ...noMacosSdk, [iosSdkVariable(sdkName)]: dir + '/' + sdkName };
+    for (const env of [{}, alone]) {
+      fs.rmSync(out, { recursive: true, force: true });
+      const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', args, { respond, env });
+      assert.equal(child.status, 0, child.stderr);
+      assert.ok(!calls.some((c) => appleTools.includes(c.cmd)));
+      const build = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
+      assert.deepEqual(option(build.args, '--target'), [cross]);
+      assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
+      assert.deepEqual(option(build.args, '--target-sysroot'), [dir + '/' + sdkName]);
+      assert.ok(build.args.includes('--target-lib=' + dir + '/compiler-rt'));
+      assert.equal(build.env.SDKROOT, dir + '/' + sdkName);
+      assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
+      const configure = calls.find((c) => c.cmd === 'cmake' && c.args[0] === '-S').args;
+      for (const define of ['CMAKE_AR=/usr/bin/llvm-ar-19', 'CMAKE_C_COMPILER_TARGET=' + triple,
+        'CMAKE_OSX_ARCHITECTURES=' + triple.split('-')[0]]) assert.ok(configure.includes('-D' + define), define);
+      const wrapper = fs.readFileSync(out + '.work/ast-toolchain.cmake', 'utf8');
+      assert.match(wrapper, /CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld"[\s\S]*include\([\s\S]*set\(CMAKE_SYSTEM_NAME iOS\)/);
+    }
   });
+
+  test('Linux builds and checks the ' + cross + ' runtime with LLVM tools', linux, (t) => {
+    const dir = fixture(t), out = dir + '/out', sdk = dir + '/' + sdkName;
+    const tuple = cross.replaceAll('-', '_') + '_cjnative';
+    const library = `${out}/runtime/lib/${tuple}/libcangjie-runtime.dylib`;
+    const arch = triple.split('-')[0];
+    put(sdk + '/SDKSettings.json', '{}');
+    put(dir + '/bin/python3', '', 0o755);
+    const args = ['--platform', 'linux-x64', '--cross', cross, '--sources', dir + '/src', '--out', out];
+    const respond = `
+  if (cmd === '/usr/bin/llvm-otool-19') return { status: 0, stdout: ${JSON.stringify(iosLoads(cross))} };`;
+    const env = { PATH: dir + '/bin:' + process.env.PATH, SCCACHE_PATH: '/fixture/sccache', MACOSX_DEPLOYMENT_TARGET: '12.0' };
+    for (const sdks of [{}, { ...noMacosSdk, [iosSdkVariable(sdkName)]: sdk }]) {
+      const { child, calls } = onLinux(dir, 'build/build-runtime.mjs', args, { arch, respond, env: { ...env, ...sdks } });
+      assert.equal(child.status, 0, child.stderr);
+      assert.ok(!calls.some((c) => appleTools.includes(c.cmd) || c.cmd === 'rcodesign'));
+      assert.deepEqual(calls.filter((c) => c.args.includes('build.py')).map((c) => c.args[c.args.indexOf('build.py') + 1]),
+        ['clean', 'build', 'install']);
+      const build = calls.find((c) => c.args.includes('--target'));
+      assert.deepEqual(option(build.args, '--target'), [cross]);
+      assert.deepEqual(option(build.args, '--target-sysroot'), [sdk]);
+      // The iOS branch of build.py adds /bin itself.
+      assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19']);
+      const tools = { LINKER: 'ld64.lld', AR: 'llvm-ar', RANLIB: 'llvm-ranlib', STRIP: 'llvm-strip',
+        INSTALL_NAME_TOOL: 'llvm-install-name-tool' };
+      const toolchain = fs.readFileSync(build.env.CMAKE_TOOLCHAIN_FILE, 'utf8');
+      for (const [name, tool] of Object.entries(tools)) {
+        assert.equal(build.env['CMAKE_' + name], `/usr/bin/${tool}-19`);
+        assert.ok(toolchain.includes(`set(CMAKE_${name} "/usr/bin/${tool}-19" CACHE FILEPATH "" FORCE)`), name);
+      }
+      assert.match(toolchain, /set\(CMAKE_C_COMPILER_LAUNCHER "\$ENV\{SCCACHE_PATH\}"/);
+      assert.deepEqual([build.env.CC, build.env.CXX, build.env.CMAKE_C_COMPILER, build.env.CMAKE_CXX_COMPILER],
+        ['/usr/bin/clang-19', '/usr/bin/clang++-19', '/usr/bin/clang-19', '/usr/bin/clang++-19']);
+      assert.equal(build.env.SDKROOT, sdk);
+      assert.equal(build.env.LDFLAGS, '-fuse-ld=lld');
+      assert.equal(build.env.CMAKE_CXX_COMPILER_LAUNCHER, '/fixture/sccache');
+      assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
+      const checks = calls.slice(calls.findIndex((c) => c.args.includes('install')) + 1).map((c) => [c.cmd, ...c.args]);
+      assert.deepEqual(checks, [['/usr/bin/llvm-lipo-19', '-archs', library], ['/usr/bin/llvm-otool-19', '-l', library]]);
+    }
+  });
+}
+
+// `llvm-otool -l` of dylibs linked by ld64.lld for the iOS 11 minimum of the runtime.
+function iosLoads(cross, { name = '@rpath/libcangjie-runtime.dylib', platform = 7, signed = true } = {}) {
+  const commands = [`cmd LC_ID_DYLIB\n  cmdsize 64\n  name ${name} (offset 24)`];
+  if (cross !== 'ios-simulator-aarch64') commands.push('cmd LC_VERSION_MIN_IPHONEOS\n  cmdsize 16\n  version 11.0\n  sdk 11.0');
+  else {
+    commands.push(`cmd LC_BUILD_VERSION\n  cmdsize 32\n  platform ${platform}\n  sdk 14.0\n  minos 14.0\n  ntools 1`);
+    if (signed) commands.push('cmd LC_CODE_SIGNATURE\n  cmdsize 16');
+  }
+  return commands.map((command, i) => `Load command ${i}\n      ${command}\n`).join('');
+}
+
+test('Linux rejects an iOS runtime for another architecture, platform or install name', linux, (t) => {
+  const cross = 'ios-simulator-aarch64';
+  for (const [arch, loads, error] of [
+    ['x86_64', {}, /expected only arm64, got x86_64/],
+    ['arm64', { name: '/tmp/libcangjie-runtime.dylib' }, /wrong iOS runtime install name/],
+    ['arm64', { platform: 1 }, /expected iOS simulator LC_BUILD_VERSION/],
+    ['arm64', { platform: 2 }, /expected iOS simulator LC_BUILD_VERSION/],
+    ['arm64', { signed: false }, /missing LC_CODE_SIGNATURE/],
+  ]) {
+    const dir = fixture(t);
+    put(dir + '/iPhoneSimulator.sdk/SDKSettings.json', '{}');
+    put(dir + '/bin/python3', '', 0o755);
+    const { child } = onLinux(dir, 'build/build-runtime.mjs', ['--platform', 'linux-x64', '--cross', cross,
+      '--sources', dir + '/src', '--out', dir + '/out'], { arch, env: { PATH: dir + '/bin:' + process.env.PATH }, respond: `
+  if (cmd === '/usr/bin/llvm-otool-19') return { status: 0, stdout: ${JSON.stringify(iosLoads(cross, loads))} };` });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, error);
+  }
+});
+
+test('real iOS images pass only as their own target', {
+  skip: !['llvm-lipo-19', 'llvm-otool-19', 'clang-20', 'ld64.lld-20'].every((tool) => fs.existsSync('/usr/bin/' + tool)),
+}, (t) => {
+  const dir = fixture(t);
+  put(dir + '/runtime.c', 'int CJ_MCC_HandleReturnSafepoint(void) { return 0; }\n');
+  const images = [...iosTargets.map(([, , , triple]) => triple), 'arm64-apple-macos12.0'];
+  for (const triple of images) {
+    const link = spawnSync('clang-20', ['-target', triple, '-fuse-ld=lld', '-nostdlib', '-dynamiclib',
+      '-Wl,-install_name,@rpath/libcangjie-runtime.dylib', 'runtime.c', '-o', triple], { cwd: dir, encoding: 'utf8' });
+    assert.equal(link.status, 0, link.stderr);
+  }
+  for (const [, , , target] of iosTargets) {
+    const config = { appleArch: target.split('-')[0], simulator: target.endsWith('-simulator'),
+      lipo: '/usr/bin/llvm-lipo-19', otool: '/usr/bin/llvm-otool-19' };
+    for (const image of images) {
+      const check = () => verifyIosRuntime(dir + '/' + image, config);
+      if (image === target) check();
+      else assert.throws(check, undefined, image + ' is not ' + target);
+    }
+  }
+});
+
+test('Apple SDK packing fails without both iOS compiler-rt archives', linux, (t) => {
+  const names = ['libclang_rt.ios.a', 'libclang_rt.iossim.a'];
+  for (const present of [[], [names[0]], [names[1]], names]) {
+    const dir = fixture(t), cache = dir + '/cache';
+    for (const sdk of ['macosx', 'iphoneos', 'iphonesimulator']) put(`${dir}/${sdk}/SDKSettings.json`, '{"Version":"18.3"}');
+    for (const name of present) put(dir + '/clang/lib/darwin/' + name);
+    const { child, calls } = onLinux(dir, 'build/setup.mjs', ['apple-sdks', '--dir', cache], { respond: `
+  if (cmd === 'xcrun') return { status: 0, stdout: ${JSON.stringify(dir + '/')} + (args[0] === 'clang' ? 'clang' : args[1]) };
+  if (cmd === 'zstd') put(args.at(-1) + '.zst', 'archive');` });
+    const complete = present.length === names.length;
+    assert.equal(child.status, complete ? 0 : 1, child.stderr);
+    assert.equal(fs.existsSync(cache + '/apple-sdks.tar.zst'), complete);
+    assert.equal(calls.some((c) => c.cmd === 'tar' && c.args.includes('compiler-rt')), complete);
+    for (const name of names) assert.equal(child.stderr.includes(name), !present.includes(name), name);
+    assert.ok(!fs.readdirSync(cache).some((name) => name.startsWith('stage-')));
+  }
+});
 
 test('an iOS SDK comes from its own variable or from beside the macOS SDK', (t) => {
   const dir = fixture(t);

@@ -11,7 +11,15 @@ import {
   runCapture,
 } from './common.mjs';
 import { jobs } from './lib/budget.mjs';
-import { darwinCrossConfig, finalizeDarwinBinary, verifyDarwinRuntime } from './lib/darwin-cross.mjs';
+import {
+  darwinCrossConfig,
+  finalizeDarwinBinary,
+  iosCrossConfig,
+  iosOnLinux,
+  setIosCrossEnvironment,
+  verifyDarwinRuntime,
+  verifyIosRuntime,
+} from './lib/darwin-cross.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinX64, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
@@ -83,6 +91,7 @@ function buildWasmRuntime() {
 function buildNativeRuntime() {
   const windows = (cross || platform.key) === 'windows-x64';
   const ios = cross?.startsWith('ios-');
+  const iosCross = iosOnLinux(cross, env) ? iosCrossConfig(cross, work, env) : null;
   const ohos = cross?.startsWith('ohos-');
   const target = linuxCrossDarwin ? 'darwin-' + darwin.processor
     : windows ? 'windows-x86_64' : cross || 'native';
@@ -146,6 +155,24 @@ function buildNativeRuntime() {
       LDFLAGS: '-fuse-ld=lld',
       PATH: env.MINGW_PATH + '/bin:' + env.PATH,
     });
+  } else if (iosCross) {
+    // build.py appends /bin to the toolchain of an iOS target, and prepends it to PATH.
+    args.push('--target-sysroot', iosCross.sdk, '--target-toolchain', iosCross.prefix);
+    const tools = {
+      CMAKE_LINKER: iosCross.linker, CMAKE_AR: iosCross.ar, CMAKE_RANLIB: iosCross.ranlib,
+      CMAKE_STRIP: iosCross.strip, CMAKE_INSTALL_NAME_TOOL: iosCross.installName,
+    };
+    setIosCrossEnvironment(iosCross, env);
+    Object.assign(env, tools, {
+      CC: iosCross.cc, CXX: iosCross.cxx, LD: iosCross.linker, LDFLAGS: '-fuse-ld=lld',
+      AR: iosCross.ar, RANLIB: iosCross.ranlib, STRIP: iosCross.strip,
+      CMAKE_C_COMPILER: iosCross.cc, CMAKE_CXX_COMPILER: iosCross.cxx,
+    });
+    if (env.SCCACHE_PATH)
+      env.CMAKE_C_COMPILER_LAUNCHER = env.CMAKE_CXX_COMPILER_LAUNCHER = env.SCCACHE_PATH;
+    // CMake itself ignores these environment variables, so also name the tools in the toolchain file.
+    for (const [name, tool] of Object.entries(tools))
+      cmake += `set(${name} "${tool}" CACHE FILEPATH "" FORCE)\n`;
   } else if (ios) {
     const sdk = cross.includes('simulator') ? 'iphonesimulator' : 'iphoneos';
     env.SDKROOT = runCapture('xcrun', ['--sdk', sdk, '--show-sdk-path']).trim();
@@ -203,7 +230,8 @@ function buildNativeRuntime() {
   buildPy(args);
   buildPy(['install', '--prefix', out]);
   const lib = out + '/runtime/lib/' + tuple;
-  if (ios)
+  if (iosCross) verifyIosRuntime(lib + '/libcangjie-runtime.dylib', iosCross);
+  else if (ios)
     for (const name of ['libcangjie-runtime']) {
       const file = lib + '/' + name + suffix;
       const info = runCapture('otool', ['-l', file]);

@@ -21,9 +21,9 @@ export function darwinTools(version) {
   return Object.fromEntries(Object.entries(tools).map(([key, name]) => [key, `/usr/bin/${name}-${version}`]));
 }
 
-export function darwinCrossConfig(platform, work, env = process.env) {
+export function darwinCrossConfig(platform, work, env = process.env, { macosSdk = true } = {}) {
   const { MACOS_SDK_ROOT: sdk, MACOS_SDK_VERSION: sdkVersion } = env;
-  if (!sdk || !/^\d+(\.\d+)*$/.test(sdkVersion))
+  if (macosSdk && (!sdk || !/^\d+(\.\d+)*$/.test(sdkVersion)))
     throw Error('Missing macOS SDK or version. Run node build/setup.mjs unpack-apple-sdks first');
   const version = darwinLlvmVersion((v) => Object.values(darwinTools(v)).every((file) => fs.existsSync(file)));
   const binaries = darwinTools(version);
@@ -45,8 +45,8 @@ if [ "$1" = --sdk ]; then
   shift 2
 fi
 case "$1" in
-  --show-sdk-path) echo "$MACOS_SDK_ROOT" ;;
-  --show-sdk-version) echo "$MACOS_SDK_VERSION" ;;
+  --show-sdk-path) echo "\${MACOS_SDK_ROOT:?}" ;;
+  --show-sdk-version) echo "\${MACOS_SDK_VERSION:?}" ;;
   --find|-f) command -v "$2" ;;
   *) exit 1 ;;
 esac
@@ -103,6 +103,29 @@ export function iosSdkRoot(id, env = process.env) {
   if (!root || !fs.existsSync(root))
     throw Error('Missing ' + dir + '. Run node build/setup.mjs unpack-apple-sdks first');
   return root;
+}
+
+/** Only a Mac has xcrun: a Linux host builds iOS targets from the unpacked SDKs. */
+export const iosOnLinux = (cross, env = process.env) => Boolean(
+  cross?.startsWith('ios-') && process.platform === 'linux' &&
+  (env.MACOS_SDK_ROOT || env.IPHONEOS_SDK_ROOT || env.IPHONESIMULATOR_SDK_ROOT));
+
+/** LLVM tools and the SDK of an iOS target. The macOS SDK may be absent. */
+export function iosCrossConfig(cross, work, env = process.env) {
+  const simulator = cross.includes('simulator');
+  const sdk = iosSdkRoot(simulator ? 'iphonesimulator' : 'iphoneos', env);
+  const arch = cross.endsWith('-aarch64') ? 'arm64' : 'x64';
+  const config = darwinCrossConfig({ arch }, work, env, { macosSdk: false });
+  return {
+    ...config, simulator, sdk, sdkVersion: undefined,
+    triple: config.appleArch + '-apple-ios11' + (simulator ? '-simulator' : ''),
+  };
+}
+
+/** Updates `env` in place. A macOS deployment target conflicts with an iOS one. */
+export function setIosCrossEnvironment(config, env) {
+  Object.assign(env, darwinCrossEnvironment(config, env));
+  delete env.MACOSX_DEPLOYMENT_TARGET;
 }
 
 // Leave the compiler executable unwrapped so the CMake sccache launchers see real clang.
@@ -229,4 +252,24 @@ export function verifyDarwinRuntime(file, config) {
     throw Error('missing LC_CODE_SIGNATURE: ' + file);
   if (!/\bT _CJ_MCC_HandleReturnSafepoint$/m.test(runCapture(config.nm, ['-gU', file])))
     throw Error('missing CJ_MCC_HandleReturnSafepoint export: ' + file);
+}
+
+/** Checks an iOS runtime without loading it. */
+export function verifyIosRuntime(file, config) {
+  checkDarwinArch(file, config.appleArch, { thin: true, lipo: config.lipo });
+  const loads = runCapture(config.otool, ['-l', file]).split(/Load command \d+/);
+  if (!loads.some((cmd) => /cmd LC_ID_DYLIB\b/.test(cmd) &&
+    /name @rpath\/libcangjie-runtime\.dylib\s/.test(cmd)))
+    throw Error('wrong iOS runtime install name: ' + file);
+  const armSimulator = config.simulator && config.appleArch === 'arm64';
+  const platform = config.simulator ? /platform\s+(?:7|iossimulator)\b/i : /platform\s+(?:2|ios)\b/i;
+  const builds = loads.filter((cmd) => /cmd LC_BUILD_VERSION\b/.test(cmd));
+  // The linker writes LC_VERSION_MIN_IPHONEOS for the iOS 11 minimum, on the x86_64 simulator
+  // too. The arm64 simulator starts at iOS 14 and always has LC_BUILD_VERSION.
+  const legacy = !armSimulator && loads.some((cmd) => /cmd LC_VERSION_MIN_IPHONEOS\b/.test(cmd));
+  if (!(builds.length ? builds.every((cmd) => platform.test(cmd)) : legacy))
+    throw Error('expected ' + (config.simulator ? 'iOS simulator' : 'iOS') + ' LC_BUILD_VERSION: ' + file);
+  // Xcode signs device libraries when it embeds them in an app.
+  if (armSimulator && !loads.some((cmd) => /cmd LC_CODE_SIGNATURE\b/.test(cmd)))
+    throw Error('missing LC_CODE_SIGNATURE: ' + file);
 }

@@ -552,13 +552,13 @@ function packAppleSdks(dir) {
     }
     // No Linux package has Xcode's iOS builtins, which every iOS std dylib links.
     const builtins = path.join(runCapture('xcrun', ['clang', '-print-resource-dir']).trim(), 'lib/darwin');
-    const packed = iosCompilerRt.filter((name) => fs.existsSync(path.join(builtins, name)));
-    for (const name of packed) copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
-    if (packed.length !== iosCompilerRt.length) console.warn('Xcode has no iOS compiler-rt in ' + builtins);
+    const missing = iosCompilerRt.filter((name) => !fs.existsSync(path.join(builtins, name)));
+    if (missing.length) throw Error('Xcode has no iOS compiler-rt in ' + builtins + ': ' + missing.join(', '));
+    for (const name of iosCompilerRt) copyTree(path.join(builtins, name), path.join(stage, 'compiler-rt', name));
     fs.writeFileSync(path.join(stage, 'sdk-versions.json'), JSON.stringify(versions, null, 2) + '\n');
     const archive = path.join(stage, 'apple-sdks.tar');
     run('tar', ['--no-xattrs', '--no-mac-metadata', '-cf', archive, '-C', stage,
-      ...(packed.length ? ['compiler-rt'] : []), 'sdk-versions.json', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+      'compiler-rt', 'sdk-versions.json', ...Object.values(appleSdks)], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     run('zstd', ['-T0', '-9', archive]);
     fs.renameSync(archive + '.zst', path.join(dir, 'apple-sdks.tar.zst'));
     fs.copyFileSync(path.join(stage, 'sdk-versions.json'), path.join(dir, 'sdk-versions.json'));

@@ -1564,6 +1564,7 @@ test('Apple SDK packing prunes all three SDKs and unpack exports the archived ve
   const versions={macosx:'15.3',iphoneos:'18.3',iphonesimulator:'18.3'};
   for(const [name,Version] of Object.entries(versions))
     put(dir+'/'+name+'/SDKSettings.json',JSON.stringify({Version}));
+  for(const name of ['ios','iossim'])put(dir+'/-print-resource-dir/lib/darwin/libclang_rt.'+name+'.a');
   const {child,calls}=darwinStage(dir,'setup',['apple-sdks','--dir',cache],`
     if(cmd==='xcrun')return {status:0,stdout:${JSON.stringify(dir)}+'/'+args[1]};
     if(cmd==='tar'&&env.COPYFILE_DISABLE!=='1')return {status:17};
@@ -1581,7 +1582,7 @@ test('Apple SDK packing prunes all three SDKs and unpack exports the archived ve
   }
   const tar=calls.find(c=>c.cmd==='tar').args;
   assert.ok(tar.includes('--no-xattrs') && tar.includes('--no-mac-metadata'));
-  assert.deepEqual(tar.slice(-4),['sdk-versions.json','MacOSX.sdk','iPhoneOS.sdk','iPhoneSimulator.sdk']);
+  assert.deepEqual(tar.slice(-5),['compiler-rt','sdk-versions.json','MacOSX.sdk','iPhoneOS.sdk','iPhoneSimulator.sdk']);
   assert.deepEqual(calls.find(c=>c.cmd==='zstd').args.slice(0,2),['-T0','-9']);
   put(cache+'/MacOSX.sdk/stale');
   const unpack=darwinStage(dir,'setup',['unpack-apple-sdks','--dir',cache],`
