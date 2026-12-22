@@ -14,6 +14,8 @@ public class MemberSignature {
     public var shouldBeImplemented: Bool = false
     public var replaceOther: Bool = false
     public var isInheritedInterface: Bool = false
+    // Unrelated modal interface defaults competing for this entry, `decl` included. Empty unless they conflict.
+    public let modalConflicts: ArrayList<Decl> = ArrayList<Decl>()
 
     public init() {}
 
@@ -34,6 +36,7 @@ public class MemberSignature {
         out.shouldBeImplemented = shouldBeImplemented
         out.replaceOther = replaceOther
         out.isInheritedInterface = isInheritedInterface
+        out.modalConflicts.add(all: modalConflicts)
         return out
     }
 

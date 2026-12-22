@@ -12,31 +12,15 @@ import cjcj::sema.Test.TestManager
 import cjcj::sema.NativeFFI.Java.GenerateJavaForeignAbstractStub
 import cjcj::sema.NativeFFI.ObjC.GenerateObjCForeignAbstractStub
 
-// How two DEFAULT modal interface members merged into one entry relate. A std built with --local-mode-api adds
+// Modal interface defaults merge by specificity instead of by the plain rule. A std built with --local-mode-api adds
 // `@local!`/`@local?` defaults next to plain members (Equatable<T>'s `!=`, Comparable<T>'s `==` over Equal<T>'s,
 // Collection<T>'s `isEmpty`, InputStream's `read`, ...), and a type listing a sub-interface together with one of
 // its supers (cjcj utils' UnicodeCharRange <: Comparable & Equatable, packages/utils/src/Unicode.cj:109) reaches
 // them twice. Code outside local mode cannot spell an override, so only unrelated modal defaults conflict; the
 // upstream rule (cangjie_compiler src/Sema/InheritanceChecker/MergeInheritedMemberHelper.cpp:191) stays for
 // plain members.
-private enum ModalDefaultOverride <: Equatable<ModalDefaultOverride> {
-    | NONE // not two modal defaults of one interface chain: the plain rule applies
-    | CHILD // the same declaration, or the child's interface inherits the parent's
-    | PARENT // the parent's interface inherits the child's: keep the more specific parent
-
-    public operator func ==(other: ModalDefaultOverride): Bool {
-        match ((this, other)) {
-            case (ModalDefaultOverride.NONE, ModalDefaultOverride.NONE) | (ModalDefaultOverride.CHILD, ModalDefaultOverride.CHILD) |
-                (ModalDefaultOverride.PARENT, ModalDefaultOverride.PARENT) => true
-            case _ => false
-        }
-    }
-
-    public operator func !=(other: ModalDefaultOverride): Bool {
-        !(this == other)
-    }
-}
-
+// The unresolved defaults are kept as a set (MemberSignature.modalConflicts): supers merge in name order, so whether
+// a later interface settles an earlier conflict depends on every default involved, not only on the selected one.
 private func InterfaceOuter(decl: Decl): Option<InheritableDecl> {
     let outer = decl.outerDecl ?? return None
     if (outer.astKind != ASTKind.INTERFACE_DECL) { return None }
@@ -50,16 +34,48 @@ private func InheritsInterface(sub: InheritableDecl, sup: InheritableDecl): Bool
     return false
 }
 
-private func GetModalDefaultOverride(child: Decl, parent: Decl): ModalDefaultOverride {
-    if (!HasModalInputs(child) || !child.TestAttr(Attribute.DEFAULT) || !parent.TestAttr(Attribute.DEFAULT)) {
-        return ModalDefaultOverride.NONE
+private func IsModalDefault(decl: Decl): Bool {
+    return HasModalInputs(decl) && decl.TestAttr(Attribute.DEFAULT)
+}
+
+// The modal default `general` is overridden by `specific`, declared in a sub-interface of its interface.
+private func IsOverriddenModalDefault(general: Decl, specific: Decl): Bool {
+    if (!IsModalDefault(general) || !IsModalDefault(specific)) { return false }
+    let generalOuter = InterfaceOuter(general) ?? return false
+    let specificOuter = InterfaceOuter(specific) ?? return false
+    return InheritsInterface(specificOuter, generalOuter)
+}
+
+private func GetModalDefaults(signature: MemberSignature): ArrayList<Decl> {
+    if (!signature.modalConflicts.isEmpty()) { return signature.modalConflicts }
+    let defaults = ArrayList<Decl>()
+    if (let Some(decl) <- signature.decl) {
+        if (IsModalDefault(decl)) { defaults.add(decl) }
     }
-    if (SameDecl(child, parent)) { return ModalDefaultOverride.CHILD }
-    let childOuter = InterfaceOuter(child) ?? return ModalDefaultOverride.NONE
-    let parentOuter = InterfaceOuter(parent) ?? return ModalDefaultOverride.NONE
-    if (InheritsInterface(childOuter, parentOuter)) { return ModalDefaultOverride.CHILD }
-    if (InheritsInterface(parentOuter, childOuter)) { return ModalDefaultOverride.PARENT }
-    return ModalDefaultOverride.NONE
+    return defaults
+}
+
+private func IsConcreteMember(decl: Decl): Bool {
+    return !decl.TestAttr(Attribute.DEFAULT) && !decl.TestAttr(Attribute.ABSTRACT)
+}
+
+private func OverridesModalDefault(signature: MemberSignature, general: Decl): Bool {
+    return GetModalDefaults(signature).any({ specific => IsOverriddenModalDefault(general, specific) })
+}
+
+// Distinct modal defaults of both signatures that no other one of them overrides. More than one is a conflict.
+private func MergeModalDefaults(parent: MemberSignature, child: MemberSignature): ArrayList<Decl> {
+    let all = ArrayList<Decl>()
+    for (defaults in [GetModalDefaults(parent), GetModalDefaults(child)]) {
+        for (decl in defaults) {
+            if (!all.any({ other => SameDecl(decl, other) })) { all.add(decl) }
+        }
+    }
+    let result = ArrayList<Decl>()
+    for (decl in all) {
+        if (!all.any({ other => IsOverriddenModalDefault(decl, other) })) { result.add(decl) }
+    }
+    return result
 }
 
 private func DeclRange(decl: Decl): BasicRange {
@@ -1211,9 +1227,9 @@ public class StructInheritanceChecker {
             }
             CheckNativeFFI(parent, child)
             if (shouldUpdate) {
-                let modalOverride = GetModalDefaultOverride(childDecl, parentDecl)
-                if ((parentDecl.TestAttr(Attribute.ABSTRACT) || !childDecl.TestAttr(Attribute.ABSTRACT)) &&
-                    modalOverride != ModalDefaultOverride.PARENT) {
+                // A more specific modal default stays selected, whichever interface is merged first.
+                let keepParent = OverridesModalDefault(parent, childDecl)
+                if ((parentDecl.TestAttr(Attribute.ABSTRACT) || !childDecl.TestAttr(Attribute.ABSTRACT)) && !keepParent) {
                     entry.signature = updated.Clone()
                 }
                 entry.signature.replaceOther = true
@@ -1227,12 +1243,24 @@ public class StructInheritanceChecker {
                 }
                 entry.signature.isInheritedInterface = child.isInheritedInterface && inheritedInterfaces
                 let relationExtend = IsRelationExtend(child)
-                if (modalOverride != ModalDefaultOverride.NONE) {
-                    entry.signature.shouldBeImplemented = parent.shouldBeImplemented
+                let modalConflicts = ArrayList<Decl>()
+                if (HasModalInputs(childDecl) && !IsConcreteMember(parentDecl) && !IsConcreteMember(childDecl) &&
+                    (keepParent || entry.signature.isInheritedInterface || !relationExtend)) {
+                    // Another interface contributes a default: only a default overriding all the others settles them.
+                    let defaults = if (entry.signature.isInheritedInterface || !relationExtend) {
+                        MergeModalDefaults(parent, child)
+                    } else {
+                        GetModalDefaults(parent)
+                    }
+                    if (defaults.size > 1) { modalConflicts.add(all: defaults) }
+                    entry.signature.shouldBeImplemented = !modalConflicts.isEmpty()
                 } else {
+                    // A member of the declaration itself or of its superclass implements whatever was inherited.
                     entry.signature.shouldBeImplemented = (entry.signature.isInheritedInterface || !relationExtend) &&
                         childDecl.TestAttr(Attribute.DEFAULT) && parentDecl.TestAttr(Attribute.DEFAULT)
                 }
+                entry.signature.modalConflicts.clear()
+                entry.signature.modalConflicts.add(all: modalConflicts)
                 return entry.signature
             }
         }

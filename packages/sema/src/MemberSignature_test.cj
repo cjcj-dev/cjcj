@@ -8,6 +8,24 @@ import std.unittest.testmacro.*
 @Test
 class MemberSignatureTest {
     @TestCase
+    func cloneCopiesModalConflicts(): Unit {
+        let first = FuncDecl()
+        let second = FuncDecl()
+        let original = MemberSignature(decl: first)
+        original.shouldBeImplemented = true
+        original.modalConflicts.add(first)
+        original.modalConflicts.add(second)
+        let copy = original.Clone()
+
+        @Expect(copy.shouldBeImplemented)
+        @Assert(copy.modalConflicts.size, 2)
+        @Expect(refEq(copy.modalConflicts[0], first))
+        @Expect(refEq(copy.modalConflicts[1], second))
+        copy.modalConflicts.clear()
+        @Expect(original.modalConflicts.size, 2)
+    }
+
+    @TestCase
     func cloneKeepsIndependentEntriesAndSignatureState(): Unit {
         let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
         let boolTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
