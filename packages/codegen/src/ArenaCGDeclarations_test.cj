@@ -554,9 +554,9 @@ class ArenaCGDeclarationsTest {
             fn.defined = defined
             f.types.AddFunction(fn)
         })
-        for ((level, optsize, minsize) in [(OptimizationLevel.O0, false, false), (OptimizationLevel.O2, false, false),
-            (OptimizationLevel.O3, false, false), (OptimizationLevel.Os, true, false),
-            (OptimizationLevel.Oz, true, true)]) {
+        for ((level, optsize, minsize) in [(OptimizationLevel.O0, false, false), (OptimizationLevel.O1, false, false),
+            (OptimizationLevel.O2, false, false), (OptimizationLevel.O3, false, false),
+            (OptimizationLevel.Os, true, false), (OptimizationLevel.Oz, true, true)]) {
             let options = GlobalOptions()
             options.target = Target()
             options.optimizationLevel = level
@@ -567,9 +567,11 @@ class ArenaCGDeclarationsTest {
                 let user = emitter.TryDeclareFunction(ids[0]).getOrThrow()
                 @Expect(HasAttributeAtIndex(user, UInt32.Max, "optsize"), optsize)
                 @Expect(HasAttributeAtIndex(user, UInt32.Max, "minsize"), minsize)
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "nooutline"), minsize)
                 let external = emitter.TryDeclareFunction(ids[1]).getOrThrow()
                 @Expect(!HasAttributeAtIndex(external, UInt32.Max, "optsize"))
                 @Expect(!HasAttributeAtIndex(external, UInt32.Max, "minsize"))
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "nooutline"))
             }
         }
     }

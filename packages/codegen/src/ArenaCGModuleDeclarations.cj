@@ -512,12 +512,15 @@ public class ArenaCGModuleDeclarations {
     }
 
     // LLVM 23 has no Os/Oz pipeline levels. Each function carries its size goal instead.
+    // AArch64 runs MachineOutliner on minsize functions by default. An outlined call loses the "cjstub" or
+    // gc "cangjie" context of its caller and moves SP under a recorded stack map, so Oz also disables outlining.
     private func SetSizeAttributes(fn: LLVMValueRef): Unit {
         match (options.optimizationLevel) {
             case OptimizationLevel.Os => AddFnAttr(fn, "optsize")
             case OptimizationLevel.Oz =>
                 AddFnAttr(fn, "optsize")
                 AddFnAttr(fn, "minsize")
+                AddFnAttr(fn, "nooutline")
             case _ => ()
         }
     }
