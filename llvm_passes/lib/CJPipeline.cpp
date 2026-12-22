@@ -32,6 +32,9 @@
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/IR/LLVMContext.h"
 #include "cjcj/Transforms/CJCFI/PtrAuthBackwardCFI.h"
 #include "cjcj/Transforms/Obfuscator/ControlFlowObfuscator.h"
 #include "cjcj/Transforms/Obfuscator/DataObfuscator.h"
@@ -186,6 +189,87 @@ void addO2Extras(ModulePassManager &MPM) {
   addFunctionPass(MPM, CJFrontendLoopOptPass());
 }
 
+thread_local bool InCangjiePipeline = false;
+thread_local bool InCangjieSizePipeline = false;
+
+constexpr StringRef MergeKeyAttr = "cj-merge-key";
+constexpr StringRef ParamLayoutsMD = "cj.param.layouts";
+
+// LLVM's FunctionComparator ignores Cangjie metadata, yet the GC lowering that
+// runs after MergeFunctions reads struct layouts from it. Two bodies with equal
+// instructions but different reference maps must stay separate. Function
+// attributes do take part in the comparison, so encode the metadata in one.
+struct CJMergeKeyPass : PassInfoMixin<CJMergeKeyPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    constexpr unsigned NumFixedKinds = 0
+#define LLVM_FIXED_MD_KIND(EnumID, Name, Value) +1
+#include "llvm/IR/FixedMetadataKinds.def"
+#undef LLVM_FIXED_MD_KIND
+        ;
+    // First-seen numbering keeps the output independent of addresses.
+    DenseMap<const MDNode *, unsigned> Ids;
+    SmallVector<std::pair<unsigned, MDNode *>, 8> MDs;
+    for (Function &F : M) {
+      if (F.isDeclaration() || !F.hasCangjieGC())
+        continue;
+      std::string Key;
+      auto Append = [&](unsigned Position) {
+        for (auto &[Kind, Node] : MDs) {
+          if (Kind < NumFixedKinds)
+            continue;
+          unsigned Id = Ids.try_emplace(Node, Ids.size()).first->second;
+          Key += utostr(Position) + ":" + utostr(Kind) + ":" + utostr(Id) + ";";
+        }
+        MDs.clear();
+      };
+      F.getAllMetadata(MDs);
+      Append(0);
+      unsigned Position = 0;
+      for (Instruction &I : instructions(F)) {
+        ++Position;
+        if (!I.hasMetadataOtherThanDebugLoc())
+          continue;
+        I.getAllMetadataOtherThanDebugLoc(MDs);
+        Append(Position);
+      }
+      F.addFnAttr(MergeKeyAttr, Key);
+    }
+    return PreservedAnalyses::none();
+  }
+  static bool isRequired() { return true; }
+};
+
+// Finish the thunks MergeFunctions wrote. A thunk keeps G's attributes, so it
+// is recognizable as a function that calls an equal-key callee.
+struct CJMergeKeyCleanupPass : PassInfoMixin<CJMergeKeyCleanupPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    for (Function &F : M) {
+      if (F.isDeclaration() || !F.hasFnAttribute(MergeKeyAttr))
+        continue;
+      for (Instruction &I : instructions(F)) {
+        auto *CI = dyn_cast<CallInst>(&I);
+        Function *Callee = CI ? CI->getCalledFunction() : nullptr;
+        if (!Callee || Callee->arg_size() != F.arg_size() ||
+            Callee->getFnAttribute(MergeKeyAttr) != F.getFnAttribute(MergeKeyAttr))
+          continue;
+        // This call becomes a statepoint. Lowering a tail statepoint drops the
+        // caller's return sequence.
+        CI->setTailCallKind(CallInst::TCK_None);
+        // Metadata is not copied to a thunk. Equal keys mean equal layouts.
+        MDNode *Layouts = Callee->getMetadata(ParamLayoutsMD);
+        if (Layouts && !F.getMetadata(ParamLayoutsMD)) {
+          F.setMetadata(ParamLayoutsMD, Layouts);
+          CI->setMetadata(ParamLayoutsMD, Layouts);
+        }
+      }
+    }
+    for (Function &F : M)
+      F.removeFnAttr(MergeKeyAttr);
+    return PreservedAnalyses::none();
+  }
+  static bool isRequired() { return true; }
+};
+
 void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
                               OptimizationLevel Level,
                               bool OptimizeForSize = false) {
@@ -198,10 +282,14 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   MPM.addPass(CJIRVerifier());
   if (speedupLevel(Level) >= 2)
     addO2Extras(MPM);
+  bool SavedSizePipeline = InCangjieSizePipeline;
+  InCangjieSizePipeline = OptimizeForSize;
   MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
+  InCangjieSizePipeline = SavedSizePipeline;
+  if (OptimizeForSize)
+    MPM.addPass(CJMergeKeyCleanupPass());
   addCangjiePost(MPM, Level, false, OptimizeForSize);
 }
-thread_local bool InCangjiePipeline = false;
 struct CangjiePipelineScope {
   bool Saved;
   CangjiePipelineScope() : Saved(InCangjiePipeline) { InCangjiePipeline = true; }
@@ -240,6 +328,8 @@ void registerCangjiePipeline(PassBuilder &PB) {
       [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
         if (InCangjiePipeline && speedupLevel(Level) >= 2)
           MPM.addPass(StripCJGCLoadMetadataPass());
+        if (InCangjieSizePipeline)
+          MPM.addPass(CJMergeKeyPass());
       });
   PB.registerPipelineParsingCallback(
       [&PB](StringRef Name, ModulePassManager &MPM,

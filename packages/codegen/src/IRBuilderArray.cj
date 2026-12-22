@@ -9,6 +9,10 @@ private let ARRAY_COPY_REF_INTRINSIC_NAME: String = "llvm.cj.array.copy.ref"
 private let ARRAY_COPY_STRUCT_INTRINSIC_NAME: String = "llvm.cj.array.copy.struct"
 private let ARRAY_COPY_GENERIC_INTRINSIC_NAME: String = "llvm.cj.array.copy.generic"
 
+// struct Array<T> { rawptr; start; len } in std.core.
+private let STRUCT_ARRAY_TYPE_PREFIX: String = "record.std.core:Array<"
+private let STRUCT_ARRAY_LENGTH_FIELD: UInt32 = 2
+
 private class ByteArrayInfo {
     public let arrPtr: LLVMValueRef
     public let arrType: LLVMTypeRef
@@ -229,6 +233,48 @@ extend IRBuilder2 {
 
     public func CallArrayIntrinsicGetSize(array: LLVMValueRef): LLVMValueRef {
         return LoadArrayLength(GetPayloadFromObject(array))
+    }
+
+    // Array<T>.len is written only by the std.core initializers. Each of them
+    // either allocates a RawArray of that length first, which throws for a
+    // negative size, or has already rejected a negative length. Zero-filled
+    // storage reads as length 0. A violated !range is poison, not UB, so a
+    // speculated load stays sound.
+    func TryAttachStructArrayLengthRange(loaded: LLVMValueRef, addr: LLVMValueRef): Unit {
+        if (loaded.isNull() || unsafe { LLVMIsALoadInst(loaded) }.isNull() ||
+            unsafe { LLVMIsAGetElementPtrInst(addr) }.isNull()) {
+            return
+        }
+        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        if (unsafe { LLVMTypeOf(loaded) }.toUIntNative() != i64Type.toUIntNative()) {
+            return
+        }
+        let operandCount = unsafe { LLVMGetNumOperands(addr) }
+        if (operandCount < 3) {
+            return
+        }
+        // Walk to the struct that directly contains the addressed field.
+        var owner = unsafe { LLVMGetGEPSourceElementType(addr) }
+        for (i in 2..operandCount) {
+            if (owner.isNull() || unsafe { LLVMGetTypeKind(owner) } != BUILDER_LLVM_STRUCT_TYPE_KIND) {
+                return
+            }
+            let index = unsafe { LLVMGetOperand(addr, UInt32(i)) }
+            if (unsafe { LLVMIsAConstantInt(index) }.isNull()) {
+                return
+            }
+            let field = UInt32(unsafe { LLVMConstIntGetZExtValue(index) })
+            if (i + 1 < operandCount) {
+                owner = unsafe { LLVMStructGetTypeAtIndex(owner, field) }
+            } else if (field != STRUCT_ARRAY_LENGTH_FIELD) {
+                return
+            }
+        }
+        let name = unsafe { LLVMGetStructName(owner) }
+        if (name.isNull() || !name.toString().startsWith(STRUCT_ARRAY_TYPE_PREFIX)) {
+            return
+        }
+        LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "range", GetCGContext().GetArrayLengthRange())
     }
 
     private func LoadArrayLength(payload: LLVMValueRef): LLVMValueRef {

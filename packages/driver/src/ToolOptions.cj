@@ -46,8 +46,10 @@ public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
     let level = GetEffectiveOptimizationLevel(driverOptions)
     let pipeline = match (level) {
         case OptimizationLevel.O0 | OptimizationLevel.O1 => "cangjie-o0"
-        case OptimizationLevel.O2 | OptimizationLevel.Os | OptimizationLevel.Oz => "cangjie-o2"
+        case OptimizationLevel.O2 => "cangjie-o2"
         case OptimizationLevel.O3 => "cangjie-o3"
+        case OptimizationLevel.Os => "cangjie-os"
+        case OptimizationLevel.Oz => "cangjie-oz"
     }
     setOptionHandler(pipeline)
 }

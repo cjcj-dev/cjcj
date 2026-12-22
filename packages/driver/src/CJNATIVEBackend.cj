@@ -382,7 +382,12 @@ public class CJNATIVEBackend <: Backend {
             let tool = GenerateCJNativeBaseTool(optPath)
             tool.AppendArg("-load-pass-plugin=" + passPluginPath)
             tool.AppendArg(bitCodeFile.filePath)
-            tool.AppendArg("-passes=" + BackendPassPipeline(driverOptions))
+            let passPipeline = BackendPassPipeline(driverOptions)
+            tool.AppendArg("-passes=" + passPipeline)
+            // The in-process backend derives this from the same pipeline name.
+            if (passPipeline.startsWith("cangjie-os") || passPipeline.startsWith("cangjie-oz")) {
+                tool.AppendArg("-enable-merge-functions")
+            }
             OPTSetOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetVerifyOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetTripleOptions({ option: String => tool.AppendArg(option) }, driverOptions)

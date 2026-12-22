@@ -78,6 +78,10 @@ static cl::opt<bool> EnableCJFoldPow(
     cl::desc("Fold bit-exact constant-exponent llvm.pow/powi calls before "
              "lowering to CJ_CORE_CPow"));
 
+static cl::opt<bool> EnableCJInferGCLeaf(
+    "cj-infer-gc-leaf", cl::Hidden, cl::init(true),
+    cl::desc("Mark small call-free Cangjie functions gc-leaf-function"));
+
 static cl::opt<bool> EnableCJMarkInObjectGEP(
     "cj-mark-inobject-gep", cl::Hidden, cl::init(true),
     cl::desc("Preserve in-object GEP inbounds proofs from ObjLayout/ArrayLayout "
@@ -120,6 +124,88 @@ static bool markfastCall(Function &F) {
   }
   // mark cj_fast_call attribute
   F.addFnAttr(Attribute::get(F.getContext(), "cj_fast_call"));
+  return true;
+}
+
+// Intrinsics that every target expands inline, without a call or a poll.
+static bool isInlineLeafIntrinsic(const CallBase &CB) {
+  switch (CB.getIntrinsicID()) {
+  case Intrinsic::lifetime_start:
+  case Intrinsic::lifetime_end:
+  case Intrinsic::assume:
+  case Intrinsic::expect:
+  case Intrinsic::experimental_noalias_scope_decl:
+  case Intrinsic::sadd_with_overflow:
+  case Intrinsic::uadd_with_overflow:
+  case Intrinsic::ssub_with_overflow:
+  case Intrinsic::usub_with_overflow:
+  case Intrinsic::smul_with_overflow:
+  case Intrinsic::umul_with_overflow:
+  case Intrinsic::sadd_sat:
+  case Intrinsic::uadd_sat:
+  case Intrinsic::ssub_sat:
+  case Intrinsic::usub_sat:
+  case Intrinsic::smin:
+  case Intrinsic::smax:
+  case Intrinsic::umin:
+  case Intrinsic::umax:
+  case Intrinsic::abs:
+  case Intrinsic::bswap:
+  case Intrinsic::fshl:
+  case Intrinsic::fshr:
+  case Intrinsic::ctlz:
+  case Intrinsic::cttz:
+  case Intrinsic::ctpop:
+    return !CB.getType()->isIntegerTy(128);
+  default:
+    return isa<DbgInfoIntrinsic>(CB);
+  }
+}
+
+// A caller emits no statepoint for a gc-leaf-function, so its references are
+// invisible to the collector until the callee returns. Only accept a body that
+// provably cannot poll, throw, call or run for long. Recursion is excluded
+// because no call is accepted; loops are excluded even when the trip count is
+// known. The callee skips its own stack check, hence the small frame limit.
+static bool inferGCLeaf(Function &F, unsigned OptLevel) {
+  constexpr uint64_t MaxLeafAllocaSize = 256;
+  constexpr unsigned MaxLeafInstructions = 256;
+  if (!EnableCJInferGCLeaf || CangjieJIT || CangjieLTOPreOpt || OptLevel < 2)
+    return false;
+  // The attribute describes this body, so an interposable one is no evidence.
+  if (F.isDeclaration() || !F.hasCangjieGC() || !F.hasExactDefinition() ||
+      F.hasOptNone() || F.isVarArg() || F.hasFnAttribute(Attribute::Naked) ||
+      F.hasFnAttribute("gc-leaf-function") || F.hasFnAttribute("cj-runtime") ||
+      !F.hasFnAttribute("cj_fast_call") ||
+      F.hasFnAttribute(Attribute::SanitizeAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeHWAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeThread))
+    return false;
+  if (hasLoopInCangjieFunc(F))
+    return false;
+
+  const DataLayout &DL = F.getParent()->getDataLayout();
+  uint64_t AllocaSize = 0;
+  unsigned Count = 0;
+  for (Instruction &I : instructions(F)) {
+    if (++Count > MaxLeafInstructions || I.isAtomic() || I.isVolatile() ||
+        I.isEHPad() || isa<ResumeInst, IndirectBrInst>(I))
+      return false;
+    if (auto *AI = dyn_cast<AllocaInst>(&I)) {
+      std::optional<TypeSize> Size = AI->getAllocationSize(DL);
+      if (!AI->isStaticAlloca() || !Size || Size->isScalable())
+        return false;
+      AllocaSize += alignTo(Size->getFixedValue(), 8);
+      if (AllocaSize > MaxLeafAllocaSize)
+        return false;
+    } else if (auto *CB = dyn_cast<CallBase>(&I)) {
+      if (!isInlineLeafIntrinsic(*CB))
+        return false;
+    } else if (I.getType()->isIntegerTy(128)) {
+      return false; // Wide division and shifts can become library calls.
+    }
+  }
+  F.addFnAttr("gc-leaf-function");
   return true;
 }
 
@@ -1474,6 +1560,10 @@ static bool processCangjieIR(Module &M, unsigned OptLevel, bool OptForSize) {
   for (Function &F : M) {
     Changed |= runOnFunction(F, OptLevel, OptForSize);
   }
+  // Runs last so that calls inserted above are visible, and so that no
+  // decision in runOnFunction depends on the order of functions.
+  for (Function &F : M)
+    Changed |= inferGCLeaf(F, OptLevel);
   return Changed;
 }
 

@@ -109,28 +109,6 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     PassInstrumentationCallbacks pic;
     StandardInstrumentations si(m.getContext(), false, false);
     si.registerCallbacks(pic, &mam);
-    PipelineTuningOptions pto;
-    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM's native
-    // optimizer defaults instead of relying on process-global command-line
-    // state.
-    pto.LoopVectorization = true;
-    pto.SLPVectorization = true;
-    pto.LoopInterleaving = true;
-    pto.LoopUnrolling = true;
-    pto.MergeFunctions = false;
-    PassBuilder pb(tm, pto, std::nullopt, &pic);
-    cjcj::registerCangjiePasses(pb);
-    AAManager aa = pb.buildDefaultAAPipeline();
-    aa.registerFunctionAnalysis<CangjieAA>();
-    fam.registerPass([&] { return std::move(aa); });
-    fam.registerPass([&] { return TargetLibraryAnalysis(tli); });
-    pb.registerModuleAnalyses(mam);
-    pb.registerCGSCCAnalyses(cgam);
-    pb.registerFunctionAnalyses(fam);
-    pb.registerLoopAnalyses(lam);
-    pb.crossRegisterProxies(lam, fam, cgam, mam);
-
-    ModulePassManager pm;
     // The frontend's in-process configuration historically used LLVM's
     // default<O*> spelling, while the Cangjie lowering pipeline is required
     // before LLVM instruction selection. Keep the public configuration
@@ -148,6 +126,30 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
             break;
         }
     }
+    PipelineTuningOptions pto;
+    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM's native
+    // optimizer defaults instead of relying on process-global command-line
+    // state.
+    pto.LoopVectorization = true;
+    pto.SLPVectorization = true;
+    pto.LoopInterleaving = true;
+    pto.LoopUnrolling = true;
+    // Only the size pipelines trade stack-trace identity for smaller code.
+    pto.MergeFunctions = StringRef(pipeline).starts_with("cangjie-os") ||
+                         StringRef(pipeline).starts_with("cangjie-oz");
+    PassBuilder pb(tm, pto, std::nullopt, &pic);
+    cjcj::registerCangjiePasses(pb);
+    AAManager aa = pb.buildDefaultAAPipeline();
+    aa.registerFunctionAnalysis<CangjieAA>();
+    fam.registerPass([&] { return std::move(aa); });
+    fam.registerPass([&] { return TargetLibraryAnalysis(tli); });
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+
+    ModulePassManager pm;
     if (auto err = pb.parsePassPipeline(pm, pipeline))
         return err;
     if (cfg.verifyOut)

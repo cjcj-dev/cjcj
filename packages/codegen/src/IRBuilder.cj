@@ -625,6 +625,7 @@ extend IRBuilder2 {
                 GetCGContext().GetEmptyMDTuple())
         } else {
             TryAttachClassFieldDerefMetadata(loaded, cgVal.GetRawValue(), originalType)
+            TryAttachStructArrayLengthRange(loaded, cgVal.GetRawValue())
         }
         return loaded
     }
