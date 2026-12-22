@@ -44,6 +44,12 @@ export const RUNNER_OVERRIDES = Object.freeze({
 /** The only macOS image Release uses to run (never build) the packaged Darwin SDKs. */
 export const DARWIN_SMOKE_RUNNER = 'macos-15';
 
+/**
+ * apple-sdks-pack only copies Xcode's SDKs and universal compiler-rt (Prepare also builds Intel cjbind),
+ * so it stays off the capacity-limited arm64 macOS pool that smoke-darwin needs.
+ */
+export const APPLE_SDKS_PACK_RUNNER = 'macos-15-intel';
+
 export const prepareRunner = (platform) => RUNNER_OVERRIDES.prepare[platform] ?? runner(platform);
 
 /** Hosts whose native base feeds the CI SDKs built by Prepare. */

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { AUTO_SCAN_LIMIT, resolveSeedRun } from '../../build/ci/runs.mjs';
-import { DARWIN_SMOKE_RUNNER } from '../../build/ci/config.mjs';
+import { APPLE_SDKS_PACK_RUNNER, DARWIN_SMOKE_RUNNER } from '../../build/ci/config.mjs';
 import { planPrepare } from '../../build/ci/plans.mjs';
 import { computeReleasePlan } from '../../build/release-plan.mjs';
 import { installRosetta, ROSETTA_INSTALL_ATTEMPTS } from '../../build/setup.mjs';
@@ -40,6 +40,22 @@ function releaseRunners(plan) {
   return runners;
 }
 
+test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin stays on Apple Silicon', () => {
+  assert.equal(APPLE_SDKS_PACK_RUNNER, 'macos-15-intel');
+  assert.equal(DARWIN_SMOKE_RUNNER, 'macos-15');
+  for (const [name, workflow] of Object.entries({ prepare, release })) {
+    const { 'runs-on': runner, steps } = workflow.jobs['apple-sdks-pack'];
+    assert.equal(runner, APPLE_SDKS_PACK_RUNNER, name);
+    const zstd = steps.findIndex((s) => s.run === 'command -v zstd || brew install zstd');
+    const pack = steps.findIndex((s) => s.run === 'node build/setup.mjs apple-sdks');
+    assert.ok(zstd >= 0 && zstd < pack, `${name} ensures zstd before packing`);
+    assert.equal(steps[zstd].if, steps[pack].if, name);
+    // An Intel host cannot execute the arm64 bootstrap SDK, so cjbind has to build natively.
+    for (const { run = '' } of steps) assert.doesNotMatch(run, /darwin-arm64|--build-sdk/, name);
+  }
+  assert.equal(release.jobs['smoke-darwin']['runs-on'], DARWIN_SMOKE_RUNNER);
+});
+
 test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   const plan = planPrepare({});
   const mac = Object.entries(prepare.jobs).filter(([, job]) => {
@@ -50,7 +66,7 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   assert.deepEqual(mac.map(([name]) => name), ['apple-sdks-pack']);
   const probe = prepare.jobs['apple-sdks-probe'], pack = prepare.jobs['apple-sdks-pack'];
   assert.equal(probe['runs-on'], 'ubuntu-24.04');
-  assert.equal(pack['runs-on'], 'macos-15');
+  assert.equal(pack['runs-on'], APPLE_SDKS_PACK_RUNNER);
   assert.equal(pack.needs, 'apple-sdks-probe');
   assert.equal(pack.if, "needs.apple-sdks-probe.outputs.hit != 'true'");
   assert.match(probe.if, /build_darwin_arm64.*\|\|.*build_darwin_x64/);
@@ -82,10 +98,12 @@ test('Release reserves macOS only for smoke-darwin, plus apple-sdks-pack on a co
   for (const plan of [...plans, computeReleasePlan({ mode: 'fast', resume: 'seed=1' }), computeReleasePlan({ resume: 'core=1' })]) {
     const runners = releaseRunners(plan);
     for (const [name, labels] of Object.entries(runners))
-      for (const label of labels) assert.match(label, /^(ubuntu-2[24]\.04(-arm)?|windows-2025|macos-15)$/, name);
+      for (const label of labels) assert.match(label, /^(ubuntu-2[24]\.04(-arm)?|windows-2025|macos-15(-intel)?)$/, name);
     const mac = Object.keys(runners).filter((name) => runners[name].some((label) => label.startsWith('macos-')));
     assert.deepEqual(mac, ['apple-sdks-pack', 'smoke-darwin']);
-    assert.ok(mac.every((name) => runners[name].length === 1), 'one runner each, no matrix');
+    // One runner each, no matrix.
+    assert.deepEqual(runners['apple-sdks-pack'], [APPLE_SDKS_PACK_RUNNER]);
+    assert.deepEqual(runners['smoke-darwin'], [DARWIN_SMOKE_RUNNER]);
     assert.ok(plan.stage2_matrix.include.every(({ platform }) => platform.startsWith('linux-')));
     // Darwin shards, core, extras, iOS and packages are all planned on Linux.
     for (const matrix of ['core_darwin_matrix', 'extras_darwin_matrix', 'cross_darwin_matrix', 'package_darwin_matrix', 'package_darwin_x64_matrix'])

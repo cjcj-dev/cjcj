@@ -1720,6 +1720,19 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
   }
 });
 
+test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:process.platform==='win32'},t=>{
+  const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk';
+  put(out+'.src/target/release/bin/main');
+  const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,'--out',out],`
+    if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{},[],'x64');
+  assert.equal(child.status,0,child.stderr);
+  const uv=calls.filter(c=>c.cmd==='uv');
+  assert.deepEqual(uv.map(c=>c.args[3]),['./scripts/download.py','./scripts/cjpm.py']);
+  for(const c of uv)assert.equal(c.home,sdk);
+  assert.ok(!uv[1].args.includes('--target'));
+  assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
+});
+
 test('Intel runtime loads thin runtime library without boundscheck',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),src=dir+'/sources',out=dir+'/runtime',tuple='darwin_x86_64_cjnative';
   const lib=out+'/runtime/lib/'+tuple;

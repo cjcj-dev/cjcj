@@ -190,11 +190,15 @@ jobs:
   apple-sdks-pack:
     needs: apple-sdks-probe
     if: needs.apple-sdks-probe.outputs.hit != 'true'
-    runs-on: macos-15
+    # Intel on purpose: hosted arm64 macOS runners queue out under capacity limits, and the
+    # macOS 15 images carry the same Xcode SDKs and universal compiler-rt on both architectures.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
+    - name: Ensure zstd is available
+      run: command -v zstd || brew install zstd
     - name: Pack pruned macOS and iOS SDKs
       run: node build/setup.mjs apple-sdks
     - uses: actions/cache/save@v6.1.0
