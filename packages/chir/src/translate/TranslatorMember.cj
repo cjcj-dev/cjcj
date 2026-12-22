@@ -351,7 +351,15 @@ extend Translator {
         // not GetExpectedFunc on the receiver type.
         let originalFuncDecl = instFuncType.originalFuncDecl
         let method = GetSymbolTable(originalFuncDecl)
-        let overflow = if (IsOverflowOpCall(originalFuncDecl)) { strategy } else { OverflowStrategy.NA }
+        // Split interface operators have no unprefixed slot. As in GenerateInvokeCallContext
+        // in TranslateRefExpr.cpp, an explicit NA selects the saturating slot.
+        let overflow = if (!IsOverflowOpCall(originalFuncDecl)) {
+            OverflowStrategy.NA
+        } else if (strategy == OverflowStrategy.NA) {
+            OverflowStrategy.SATURATING
+        } else {
+            strategy
+        }
         return ArenaInvokeContext(method, caller, Call(args: args,
             instTypeArgs: instFuncType.instantiatedTypeArgs, thisType: Some(instFuncType.thisType)),
             overflow: overflow)

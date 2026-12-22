@@ -3627,7 +3627,10 @@ public class ArenaAST2CHIR {
             return false
         }
         if (let Some(fn) <- (decl as AstFuncDecl)) {
-            return (decl.IsConst() || (chirOptOverO2 && (fn.isFrozen || fn.isInline))) &&
+            // Properties, generic owners and default parameters can bring in signatures
+            // whose bodies Sema never visited. Only marked imports have their body
+            // dependencies collected and mangled. Const evaluation still needs source.
+            return (decl.IsConst() || (chirOptOverO2 && fn.isUsedImports && (fn.isFrozen || fn.isInline))) &&
                 !fn.TestAttr(AstAttribute.ABSTRACT) && CanImportInlineBody(fn)
         }
         if (decl.IsConst()) { return true }

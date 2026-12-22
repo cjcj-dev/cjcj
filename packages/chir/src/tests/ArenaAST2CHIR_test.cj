@@ -71,6 +71,26 @@ func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): I
 @Test
 class ArenaAST2CHIRTest {
     @TestCase
+    func unusedImportedSignaturesDoNotScheduleOptionalBodies(): Unit {
+        let f = ArenaASTFixture()
+        let lower = ArenaAST2CHIR(f.sources,
+            directImportedPkgs: ArrayList<AstPackage>([AstPackage("provider")]), chirOptOverO2: true)
+        let getter = f.Add("getter", [f.Integer(1)], f.intTy)
+        let frozen = f.Add("frozen", [f.Integer(2)], f.intTy)
+        let constant = f.Add("constant", [f.Integer(3)], f.intTy)
+        for (fn in [getter, frozen, constant]) {
+            fn.EnableAttr(AstAttr.IMPORTED)
+            fn.fullPackageName = "provider"
+        }
+        getter.isInline = true
+        frozen.isFrozen = true
+        constant.isConst = true
+        @Expect(!lower.NeedsImportedFunctionBody(getter))
+        @Expect(!lower.NeedsImportedFunctionBody(frozen))
+        @Expect(lower.NeedsImportedFunctionBody(constant))
+    }
+
+    @TestCase
     func inlineSourceRequiresDirectDependencies(): Unit {
         let f = ArenaASTFixture()
         let leaf = f.Add("leaf", [f.Integer(1)], f.intTy)
@@ -92,6 +112,7 @@ class ArenaAST2CHIRTest {
         ctor.outerDecl = owner
         for (fn in [leaf, wrapper, simple, read, ctor]) {
             fn.EnableAttr(AstAttr.IMPORTED)
+            fn.isUsedImports = true
             fn.isInline = true
             fn.fullPackageName = "pkgB"
         }
@@ -147,6 +168,7 @@ class ArenaAST2CHIRTest {
         let functions = [wrapper, method, union, intersection, recursive]
         for (fn in functions) {
             fn.EnableAttr(AstAttr.IMPORTED)
+            fn.isUsedImports = true
             fn.isInline = true
             fn.fullPackageName = "pkgB"
         }
