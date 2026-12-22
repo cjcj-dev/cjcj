@@ -153,6 +153,10 @@ private:
       case Attribute::DereferenceableOrNull:
       case Attribute::NoAlias:
       case Attribute::NoFree:
+      case Attribute::Captures:
+      case Attribute::Initializes:
+      case Attribute::NoFPClass:
+      case Attribute::Range:
       case Attribute::ReadNone:
       case Attribute::ReadOnly:
       case Attribute::WriteOnly:
