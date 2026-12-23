@@ -368,7 +368,7 @@ public open class GlobalOptions <: Option {
     public func IsLocalModeAnalysis(): Bool { return enableLocalMode }
 
     public func SupportsLocalModeLowering(): Bool {
-        return target.os == OSType.LINUX && target.arch == ArchType.X86_64 && target.env == EnvironmentType.GNU
+        return !target.IsWasm()
     }
 
     private func PassedLocalModeApiOn(): Bool {
@@ -1389,7 +1389,7 @@ public open class GlobalOptions <: Option {
             return false
         }
         if (enableLocalMode && !SupportsLocalModeLowering() && PassedLocalModeApiOn()) {
-            Errorln("local mode lowering is only supported on Linux x86_64 GNU targets")
+            Errorln("local mode lowering is not supported on WebAssembly targets")
             return false
         }
         if (outputMode == OutputMode.CJO && (backend != BackendType.CJNATIVE || enIncrementalCompilation ||

@@ -143,6 +143,7 @@ public class LocalLoweringDiagnosticsTest {
         @Assert(reports.size, 1)
         @Expect(reports[0].position[0], false)
         @Expect(reports[0].functionName, "<module>")
+        @Expect(out.contains("local mode lowering is not supported on WebAssembly targets"), true)
         @Expect(errors, 1)
         @Expect(printed, 1)
         @Expect(out.contains(reports[0].Message()), true)
