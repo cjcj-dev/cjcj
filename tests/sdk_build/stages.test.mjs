@@ -1214,6 +1214,49 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   assert.ok(calls.some(({cmd,args})=>cmd==='cmake' && args.includes('lldb') && args.includes('cangjie-ast-support')));
   assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM.so.23.1'));
 });
+
+test('Linux build-llvm guards LLDB RPATH and launches native lldb --version without LD_LIBRARY_PATH',linux,t=>{
+  const installStub=`
+    if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const rel of ['third_party/llvm/lib/libLLVM.so.23.1','third_party/llvm/lib/liblldb.so.23.1',
+        'third_party/python/bin/python3.11',
+        'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
+        const target=out+'/'+rel;
+        fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
+        fs.writeFileSync(target,rel.endsWith('.a')?'':Buffer.from(${JSON.stringify([...elfHeader()])}));
+      }
+    }
+    ${linuxShimNm()}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-V')
+      return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.35'))}};
+  `;
+
+  // RED: escaped \$ORIGIN/../lib fails closed before launching lldb --version.
+  const bad=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1',LD_LIBRARY_PATH:'/poison/lib'},`
+    ${installStub}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
+      return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [\\\\$ORIGIN/../lib]\\n'};
+  `,{host:'linux'});
+  assert.equal(bad.child.status,1,bad.child.stderr);
+  assert.match(bad.child.stderr,/backslash-escaped entry \[\\\$ORIGIN\/\.\.\/lib\]/);
+  assert.ok(!bad.calls.some(({cmd})=>cmd.endsWith('/bin/lldb')));
+
+  // GREEN: valid $ORIGIN/../lib passes and native lldb --version runs with LD_LIBRARY_PATH removed.
+  const good=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1',LD_LIBRARY_PATH:'/poison/lib'},`
+    ${installStub}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
+      return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN/../lib]\\n'};
+    if(cmd.endsWith('/third_party/llvm/bin/lldb')){
+      if(env.LD_LIBRARY_PATH!==undefined)return {status:99,stdout:'',stderr:'LD_LIBRARY_PATH leaked: '+env.LD_LIBRARY_PATH};
+      return {status:0,stdout:'lldb version 23.1.0\\n'};
+    }
+  `,{host:'linux'});
+  assert.equal(good.child.status,0,good.child.stderr);
+  assert.ok(good.calls.some(({cmd,args})=>cmd===good.out+'/third_party/llvm/bin/lldb' && args.join(' ')==='--version'));
+  assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===good.out+'/third_party/llvm/bin/lldb'));
+  assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===fs.realpathSync(good.out+'/third_party/llvm/lib/liblldb.so.23.1')));
+});
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
 const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
 for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){

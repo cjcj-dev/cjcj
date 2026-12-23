@@ -44,6 +44,7 @@ import {
   configureWindowsCpythonSccache,
   copyWindowsCpython,
   installCjdb,
+  verifyLinuxLldbRpath,
   windowsCpythonReady,
   windowsCpythonStampPath,
   writeWindowsCpythonStamp,
@@ -1036,13 +1037,19 @@ function verifyShimExports() {
     if (!defined.has(name)) throw Error('missing shim export ' + name);
 }
 
-// Reject a libxml2 dependency on Linux and require the compiler-rt archives.
+// Reject a libxml2 dependency on Linux, verify LLDB RPATH/launch, and require compiler-rt archives.
 function verifyInstalledLibraries() {
   if (platform.os === 'linux') {
     for (const file of [library, ...['llc', 'opt', 'lld'].map((tool) => native + '/bin/' + tool)])
       if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
         throw Error('unexpected libxml2 dependency: ' + file);
     verifyLinuxElfGlibcCeiling(out, { hostTuple: platform.tuple, requireAnchors: [library] });
+    verifyLinuxLldbRpath(out, platform);
+    if (process.platform === 'linux' && process.arch === platform.arch) {
+      const clean = { ...process.env };
+      delete clean.LD_LIBRARY_PATH;
+      run(native + '/bin/lldb', ['--version'], { env: clean });
+    }
   }
   for (const name of [
     ...compilerRtBuiltins(),

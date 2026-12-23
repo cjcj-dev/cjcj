@@ -38,6 +38,74 @@ function setLlvmRpath(file, rpath, readelfCapture, patchelfRun) {
   return true;
 }
 
+/** Extract colon-separated DT_RPATH / DT_RUNPATH entries from `readelf -d` output. */
+export function parseElfDynamicRpaths(readelfOutput) {
+  const entries = [];
+  for (const line of readelfOutput.split(/\r?\n/)) {
+    const match = /\((?:RPATH|RUNPATH)\)[^\[]*\[([^\]]*)\]/.exec(line);
+    if (!match) continue;
+    for (const entry of match[1].split(':')) {
+      if (entry) entries.push(entry);
+    }
+  }
+  return entries;
+}
+
+/**
+ * Assert that a Linux LLDB ELF's `readelf -d` dynamic section carries an exact, unescaped
+ * `$ORIGIN/../lib` RPATH/RUNPATH entry and no backslash-escaped `\$ORIGIN` entry.
+ */
+export function assertLinuxLldbRpath(file, readelfOutput) {
+  const entries = parseElfDynamicRpaths(readelfOutput);
+  const escaped = entries.filter((entry) => entry.includes('\\$ORIGIN'));
+  if (escaped.length) {
+    throw Error(
+      `Linux LLDB RPATH/RUNPATH check failed for ${file}: backslash-escaped entry ` +
+        `[${escaped.join(', ')}] (expected unescaped $ORIGIN/../lib)`,
+    );
+  }
+  if (!entries.includes('$ORIGIN/../lib')) {
+    const found = entries.length ? `[${entries.join(':')}]` : 'none';
+    throw Error(
+      `Linux LLDB RPATH/RUNPATH check failed for ${file}: missing exact $ORIGIN/../lib entry (found: ${found})`,
+    );
+  }
+  return entries;
+}
+
+/**
+ * Verify that Linux `third_party/llvm/bin/lldb` and `third_party/llvm/lib/liblldb.so*`
+ * each carry an exact `$ORIGIN/../lib` DT_RPATH or DT_RUNPATH entry (catching CMake
+ * CMP0095=NEW double-escaped `\$ORIGIN/../lib` regressions fail-fast in Prepare).
+ */
+export function verifyLinuxLldbRpath(
+  sdk,
+  platform,
+  { readelfCapture = runCapture } = {},
+) {
+  if (platform.os !== 'linux') return [];
+  const lldbBin = path.join(sdk, 'third_party/llvm/bin/lldb');
+  sync.accessSync(lldbBin);
+  const llvmLib = path.join(sdk, 'third_party/llvm/lib');
+  const liblldbTargets = new Set();
+  if (sync.existsSync(llvmLib)) {
+    for (const name of sync.readdirSync(llvmLib).sort()) {
+      if (!/^liblldb\.so(?:\.|$)/.test(name)) continue;
+      liblldbTargets.add(sync.realpathSync(path.join(llvmLib, name)));
+    }
+  }
+  if (!liblldbTargets.size) {
+    throw Error(`Linux LLDB RPATH/RUNPATH check failed: missing liblldb.so* in ${llvmLib}`);
+  }
+  const checked = [lldbBin, ...liblldbTargets];
+  const env = { ...process.env, LC_ALL: 'C' };
+  for (const file of checked) {
+    const dynamic = readelfCapture('readelf', ['-W', '-d', file], { env });
+    assertLinuxLldbRpath(file, dynamic);
+  }
+  return checked;
+}
+
 const SHARED_LIB_FILE = /\.(?:dll|dylib|so(?:\.\d+)*)$/i;
 
 export function sdkProvidedSharedLibs(sdk, platform) {
