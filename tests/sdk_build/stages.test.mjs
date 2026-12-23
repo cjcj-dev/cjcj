@@ -343,6 +343,36 @@ echo stage1 > "$3/release/bin/cjc"
   exec(process.execPath,args(out+'-current'),{EXPECT_SHIM:'current shim'});
 });
 
+test('stage1 compiles at -O2 only when the host cjc is cjcj',linux,async t=>{
+  const {cjcIsSelfHosted}=await import('../../build/build-compiler.mjs');
+  const {dir,src,host,native,exec}=compilerFixture(t);
+  const cjc=host+'/bin/cjc',seen=dir+'/seen.toml';
+  put(host+'/tools/bin/cjpm','#!/bin/sh\nset -eu\ncp cjpm.toml "$SEEN"\nmkdir -p "$3/release/bin"\necho stage1 > "$3/release/bin/cjc"\n',0o755);
+  const original=fs.readFileSync(src+'/cjpm.toml','utf8');
+  const help=(text,status=0)=>`#!/bin/sh\necho '${text}'\nexit ${status}\n`;
+  for(const [name,script,selfHosted] of [
+    ['missing',null,false],['upstream',help('--apc, --aggressive-parallel-compile'),false],
+    ['broken',help('--apc-split-num <value>',1),false],['cjcj',help('--apc-split-num <value>'),true],
+  ]){
+    if(script)put(cjc,script,0o755);
+    assert.equal(cjcIsSelfHosted(cjc,process.env),selfHosted,name);
+    exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',dir+'/out-'+name],{SEEN:seen});
+    const options=/^\s*compile-option\s*=\s*(.*)$/m.exec(fs.readFileSync(seen,'utf8'))[1];
+    assert.match(options,selfHosted?/^"-O2 --trimpath /:/^"-O1 --trimpath /,name);
+    assert.doesNotMatch(options,/--apc/,name+' leaves partitioning to cjc');
+    assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),original,name);
+  }
+});
+
+test('only a stage1 built by upstream cjc drops to -O1',async()=>{
+  const {usesBootstrapO1}=await import('../../build/build-compiler.mjs');
+  assert.equal(usesBootstrapO1('stage1'),true);
+  assert.equal(usesBootstrapO1('stage1',{selfHostedHost:false}),true);
+  assert.equal(usesBootstrapO1('stage1',{selfHostedHost:true}),false);
+  for(const stage of ['stage2','stage3','installed'])for(const selfHostedHost of [false,true])
+    assert.equal(usesBootstrapO1(stage,{selfHostedHost}),false,stage);
+});
+
 test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   const {dir,src,host,native,out,shim,selected,commit,exec}=compilerFixture(t);
   const support=['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'];
@@ -352,6 +382,7 @@ set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage1 shim'
 test -f runtime_shim/stage1-libLLVM.so.23.1
 grep -Fq 'compile-option = "-O1' cjpm.toml
+! grep -q -- '--apc' cjpm.toml || exit 49
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
@@ -521,7 +552,8 @@ test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "
 if [ "$EXPECTED_HEAP" = 6144MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
-grep -F "compile-option = \\"$EXPECTED_OPT" cjpm.toml >/dev/null || exit 47
+grep -F 'compile-option = "-O2' cjpm.toml >/dev/null || exit 47
+! grep -q -- --apc cjpm.toml || exit 48
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
@@ -540,8 +572,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'2':'3',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB',
-        EXPECTED_OPT:stage==='stage2'?'-O1':'-O2'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'2':'4',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
@@ -615,10 +646,10 @@ for(const [platform,tuple,suffix,osName,arch] of [
     const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
-    assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'4096MB');
+    assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'3072MB');
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
     assert.equal(build[build.indexOf('-t')+1],'relwithdebinfo');
-    assert.equal(build[build.indexOf('--jobs')+1],'3');
+    assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
     assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'validated R',platform+' std overwrote R');
     assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
@@ -651,7 +682,7 @@ test('stdlib installs runtime libboundscheck when runtime omits it (needed by cj
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   for(const stage of ['bootstrap-stdlib','final-stdlib']){
     const expectedType=stage==='final-stdlib'?'release':'relwithdebinfo';
-    for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'3','4096MB'],[128,32,'24','4096MB']]){
+    for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'4','3072MB'],[128,32,'32','3072MB']]){
       const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so');
       cli('build-stdlib',['--stage',stage,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],noHeap,hardware(dir,gib,cpus));
       const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
@@ -2101,8 +2132,8 @@ for(const row of crossRows){
     assert.deepEqual(build.filter(arg=>arg.startsWith('--build-args=')),[
       ...(target.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]),'--build-args=--warn-off=deprecated',
     ]);
-    assert.equal(build[build.indexOf('--jobs')+1],'3');
-    assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'4096MB');
+    assert.equal(build[build.indexOf('--jobs')+1],'4');
+    assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'3072MB');
     assert.deepEqual(build.filter(v=>v.startsWith('--include=')),['--include='+include]);
     for(const [arg,value] of [['--target',target],['--target-toolchain',tool],['--target-sysroot',sysroot]])assert.equal(build[build.indexOf(arg)+1],value);
     const libs=build.filter(v=>v.startsWith('--target-lib=')).map(v=>v.slice(13));
@@ -2144,7 +2175,7 @@ test('WASI builds std.core without compiler sources or an include argument',linu
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
   put(src+'/bounds/include/b.h');put(src+'/bounds/src/b.c');put(src+'/pcre2/p.h');
   put(dir+'/sysroot/marker');put(rt+'/runtime/lib/'+tuple+'/libcangjie-runtime.a','runtime');
-  put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 4096MB/3 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
+  put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 3072MB/4 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
   put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo obj > "$2"\n',0o755);
   put(bin+'/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
   put(dir+'/cache wrapper',`#!/bin/sh
@@ -2211,10 +2242,10 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stage3Jobs,stage3Mb,stage2Jobs,stage2Mb] of [
-    [7,3,2,2688,1,5376,1,6737],[16,4,3,4096,3,6144,2,6144],[128,32,24,4096,16,6144,16,6144]
+    [7,3,2,2688,1,5376,1,6737],[16,4,4,3072,4,6144,2,6144],[128,32,32,3072,16,6144,16,6144]
   ]){
     const mem=gib*GiB;
-    assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
+    assert.deepEqual(parallelCompilerBudget(cpus,{},mem,undefined,'linux'),{jobs:String(jobs),cjHeapSize:mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stage3Jobs),cjHeapSize:stage3Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stage2Jobs),cjHeapSize:stage2Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage1',p,undefined,{},mem,cpus),
@@ -2225,8 +2256,8 @@ test('compiler budgets divide the host memory across active processes',()=>{
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
     // An explicit heap is a per-compiler ceiling: it must not serialize the stdlib (fcd148fbe1 regression).
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'3',cjHeapSize:'6GB'});
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:'16GB'},mem),{jobs:'3',cjHeapSize:'16GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem,undefined,'linux'),{jobs:'4',cjHeapSize:'6GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:'16GB'},mem,undefined,'linux'),{jobs:'4',cjHeapSize:'16GB'});
     for(const stage of ['stage2','stage3']){
       const auto=compilerStageBudget(stage,p,undefined,{},mem,4);
       const got=compilerStageBudget(stage,p,undefined,{[key]:'16GB'},mem,4);
@@ -3202,11 +3233,11 @@ test('build-runtime relies on runtime install for cjthread/aio archives without 
 test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI overrides without mutating manifests',async t=>{
   const dir=fixture(t);
   assert.deepEqual(
-    compilerCliOverrideArgs({stage:'stage2',source:dir,linkOption:'-rpath $ORIGIN'}),
+    compilerCliOverrideArgs({bootstrapO1:true,source:dir,linkOption:'-rpath $ORIGIN'}),
     ['--opt-level','1','--override-compile-option',`--trimpath ${JSON.stringify(path.resolve(dir).replaceAll('\\','/'))}`,'--override-link-option','-rpath $ORIGIN'],
   );
   assert.deepEqual(
-    compilerCliOverrideArgs({stage:'installed',source:dir,debug:true,linkOption:''}),
+    compilerCliOverrideArgs({source:dir,debug:true,linkOption:''}),
     [],
   );
   const workspaceToml='[workspace]\nlink-option = "runtime_shim/cjc_runtime_config.o"\n';
@@ -3306,8 +3337,8 @@ printf 'built' > "$tdir/release/bin/cjc"
     {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),
       RECORD_ARGS:seenArgs,RECORD_TOML:seenToml,RECORD_PKG_TOML:seenPkgToml,RECORD_BIN_STATE:binState});
   const argv=fs.readFileSync(seenArgs,'utf8').trim().split('\n');
-  assert.ok(argv.includes('--opt-level')&&argv[argv.indexOf('--opt-level')+1]==='1',JSON.stringify(argv));
-  assert.ok(argv.includes('--override-compile-option'),JSON.stringify(argv));
+  assert.ok(!argv.includes('--opt-level'),'stage2 is built by our stage1 and keeps -O2');
+  assert.match(argv[argv.indexOf('--override-compile-option')+1],/^--trimpath "[^"]*"$/,'nothing but --trimpath is overridden');
   assert.ok(argv.includes('--override-link-option'),JSON.stringify(argv));
   assert.equal(fs.readFileSync(seenToml,'utf8'),origToml,'workspace cjpm.toml must not be mutated');
   assert.equal(fs.readFileSync(seenPkgToml,'utf8'),origPkgToml,'packages/cjc/cjpm.toml must not be mutated');
@@ -3954,20 +3985,20 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
         ? { jobs: '2', cjHeapSize: '5120MB' }
         : { jobs: '2', cjHeapSize: '5376MB' });
       assert.deepEqual(budget(16, 4), platform === 'linux-x64' && stage === 'stage3'
-        ? { jobs: '3', cjHeapSize: '6144MB' }
+        ? { jobs: '4', cjHeapSize: '6144MB' }
         : { jobs: '2', cjHeapSize: '6144MB' });
       if (platform === 'linux-x64') {
         // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap:
-        // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage1 at -j 2.
+        // stage3 runs slim ZGC stage2 at -j 4; stage2 runs heavier official CMC stage1 at -j 2.
         assert.deepEqual(
           budget(15.6, 4),
-          stage === 'stage3' ? { jobs: '3', cjHeapSize: '5990MB' } : { jobs: '2', cjHeapSize: '5990MB' },
+          stage === 'stage3' ? { jobs: '4', cjHeapSize: '5990MB' } : { jobs: '2', cjHeapSize: '5990MB' },
         );
       }
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '4MB' });
       assert.deepEqual(budget(16, 4, undefined, { cjHeapSize: '4GB' }),
-        { jobs: platform === 'linux-x64' && stage === 'stage3' ? '3' : '2', cjHeapSize: '4GB' });
+        { jobs: platform === 'linux-x64' && stage === 'stage3' ? '4' : '2', cjHeapSize: '4GB' });
       { // An explicit heap is a ceiling: keep the parallel tier and clamp each compiler's share.
         const got = budget(14, 4, undefined, { cjHeapSize: '8GB' });
         assert.equal(got.jobs, '2');
@@ -4020,13 +4051,7 @@ test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc us
   assert.ok(!cjcManifest.includes('--export-dynamic'));
 });
 
-test('disposable stage2 restores cjpm.toml even when cjpm build fails; installed keeps -O2', linux, async t => {
-  const { isDisposableCompilerStage } = await import('../../build/build-compiler.mjs');
-  assert.equal(isDisposableCompilerStage('stage1'), true);
-  assert.equal(isDisposableCompilerStage('stage2'), true);
-  assert.equal(isDisposableCompilerStage('stage3'), false);
-  assert.equal(isDisposableCompilerStage('installed'), false);
-
+test('stage2 and installed build at -O2 and restore cjpm.toml, even when cjpm build fails', linux, async t => {
   const dir = fixture(t), host = dir + '/host', native = dir + '/native', src = dir + '/src';
   const parent = dir + '/parent', std = dir + '/std';
   const git = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: repo, encoding: 'utf8' });
@@ -4060,7 +4085,7 @@ printf 'built' > "$3/release/bin/cjc"
   put(std + '/lib/' + tuple + '/current', 'std');
   put(std + '/runtime/lib/' + tuple + '/current', 'R');
 
-  // stage2 fails mid-build: must have seen -O1 during cjpm build AND restored -O2 on disk afterwards.
+  // stage2 fails mid-build: must have seen -O2 during cjpm build AND restored the manifest on disk afterwards.
   const seenStage2 = dir + '/seen-stage2.toml';
   const failed = spawnSync(
     process.execPath,
@@ -4073,7 +4098,7 @@ printf 'built' > "$3/release/bin/cjc"
     },
   );
   assert.notEqual(failed.status, 0);
-  assert.match(fs.readFileSync(seenStage2, 'utf8'), /compile-option = "-O1 /);
+  assert.match(fs.readFileSync(seenStage2, 'utf8'), /compile-option = "-O2 --trimpath (?!.*--apc)/);
   assert.equal(fs.readFileSync(src + '/cjpm.toml', 'utf8'), origToml);
 
   // installed stage succeeds: must keep -O2 during cjpm build and restore original manifest afterwards.

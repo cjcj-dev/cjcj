@@ -108,8 +108,20 @@ export function withBootstrapOptimization(config) {
   return config.replace(/^(\s*compile-option\s*=\s*")-O2(?=[\s"])/m, '$1-O1');
 }
 
-export function isDisposableCompilerStage(stage) {
-  return stage === 'stage1' || stage === 'stage2';
+// cjcj's cjc lists --apc-split-num (since 0.0.2); the upstream C++ cjc has only --apc.
+// The version string cannot tell them apart. Any probe failure counts as upstream.
+export function cjcIsSelfHosted(cjc, env) {
+  const result = spawnSync(cjc, ['--help'], { env, encoding: 'utf8' });
+  return result.status === 0 && `${result.stdout || ''}\n${result.stderr || ''}`.includes('--apc-split-num');
+}
+
+// Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
+// concrete-to-interface upcast loss), causing stage1 to hit signal 11 during
+// stdlib bootstrap, so only a stage1 built by upstream cjc stays at -O1. Every
+// other stage is compiled by cjcj (stage2 always by our own stage1) at the
+// manifest's -O2.
+export function usesBootstrapO1(stage, { selfHostedHost = false } = {}) {
+  return stage === 'stage1' && !selfHostedHost;
 }
 
 // Detect whether cjpm supports our first-class CLI overrides (cjcj-tools c9c85b66)
@@ -133,10 +145,12 @@ export function cjpmSupportsCompilePipelineParallel(cjpm, env) {
   return result.status === 0 && `${result.stdout || ''}\n${result.stderr || ''}`.includes('--compile-pipeline-parallel');
 }
 
-export function compilerCliOverrideArgs({ stage, source, debug = false, linkOption = '', pgoOption = '' }) {
+export function compilerCliOverrideArgs({
+  bootstrapO1 = false, source, debug = false, linkOption = '', pgoOption = '',
+}) {
   const args = [];
   const compileOptions = [];
-  if (isDisposableCompilerStage(stage)) {
+  if (bootstrapO1) {
     args.push('--opt-level', '1');
   }
   if (!debug && source) {
@@ -872,6 +886,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     const useCliOverrides = cjpmSupportsCliOverrides(cjpm, cjpmEnv);
     const pipelineParallel =
       options.bootstrap === 'seed' || cjpmSupportsCompilePipelineParallel(cjpm, cjpmEnv);
+    const bootstrapO1 = usesBootstrapO1(options.stage, {
+      selfHostedHost: stage1 && cjcIsSelfHosted(path.join(host, 'bin/cjc' + hostExe), cjpmEnv),
+    });
     let legacyHost = false;
     let stage1LlvmRelative = null;
     if (stage1) {
@@ -916,11 +933,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
           );
         }
       }
-      if (!useCliOverrides) {
-        // Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
-        // concrete-to-interface upcast loss), causing stage1 to hit signal 11
-        // during stdlib bootstrap. Keep stage1 (and disposable stage2) at -O1;
-        // stage3 and installed compilers stay at -O2.
+      if (!useCliOverrides && bootstrapO1) {
         await fs.writeFile(manifest, withBootstrapOptimization(rootText));
       }
       await buildStage1Objects(source, native, platform, env, legacyHost, shim);
@@ -930,12 +943,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       if (split?.phase !== 'staticlibs')
         run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
       if (options.version) console.log(`Selfhost CANGJIE_VERSION=${options.version} (runtime_shim/cjc_runtime_config.o)`);
-      if (!useCliOverrides && isDisposableCompilerStage(options.stage)) {
-        // stage2 is a disposable bootstrap compiler discarded after building final-std
-        // and stage3; compile it at -O1 (skips CHIR -O2 passes) while stage3 and
-        // installed compilers stay at -O2.
-        await fs.writeFile(manifest, withBootstrapOptimization(saved[0][1].toString()));
-      }
     }
     if (split) {
       const members = staticlibMembers(saved[0][1].toString());
@@ -1007,7 +1014,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
             description: {
               stage: options.stage, platform: platformName, crossTarget,
               pgo: pgoOption ? { option: pgoOption, profileDigest: pgo?.profileDigest || null } : null,
-              cliOverrides: Boolean(useCliOverrides),
+              cliOverrides: Boolean(useCliOverrides), bootstrapO1,
             },
           }),
         })
@@ -1040,7 +1047,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         }
         await build(
           compilerCliOverrideArgs({
-            stage: options.stage,
+            bootstrapO1,
             source,
             linkOption,
             pgoOption,
