@@ -36,6 +36,17 @@ test('buildAndInstallCangjiePasses forwards the LLVM toolchain and target flags'
   assert.match(llvm, /'-DCMAKE_OSX_ARCHITECTURES=x86_64'/);
 });
 
+test('the pass archive and plugin build without exceptions and RTTI, like LLVM itself', () => {
+  // EH tables would leave _Unwind_Resume undefined when cjcompat/cjhead link the archive on Linux.
+  const cmake = fs.readFileSync(path.join(repo, 'llvm_passes/CMakeLists.txt'), 'utf8');
+  for (const target of ['cjcj-llvm-passes', 'cjcj-llvm-passes-plugin']) {
+    const options = cmake.match(new RegExp('^target_compile_options\\(' + target + ' PRIVATE ([^)]*)\\)', 'm'));
+    assert.ok(options, target);
+    const flags = options[1].trim().split(/\s+/);
+    for (const flag of ['-fno-exceptions', '-fno-rtti']) assert.ok(flags.includes(flag), target + ' ' + flag);
+  }
+});
+
 test('the cjnative LLVM configure disables libxml2 so libLLVM never NEEDs libxml2.so.2', () => {
   const llvm = functionBody(buildLlvm, 'buildAndInstallLlvm');
   const child = llvm.slice(llvm.indexOf('const child = ['), llvm.indexOf('const lldb = ['));
