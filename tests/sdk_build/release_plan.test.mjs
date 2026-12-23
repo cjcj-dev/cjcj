@@ -352,6 +352,9 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   put(path.join(nat, 'third_party/llvm/bin/libLLVM-23.1.dll'), 'llvm');
   put(path.join(nat, 'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'), 'llvm-f');
   put(path.join(nat, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o'), 'shim');
+  const passes = 'third_party/llvm/lib/libcjcj-llvm-passes.a';
+  put(path.join(nat, passes), 'coff-passes');
+  put(path.join(parent, passes), 'elf-passes');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt');
   put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
   put(path.join(std, 'modules/' + tuple + '/std/std.core.cjo'), 'cjo');
@@ -367,7 +370,8 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
 import cp from 'node:child_process';
 const calls = [];
 cp.spawnSync = (cmd, args, opts) => {
-  calls.push({cmd, args, targetOs: opts?.env?.CJCJ_TARGET_OS, cc: opts?.env?.CC, cxx: opts?.env?.CXX});
+  calls.push({cmd, args, targetOs: opts?.env?.CJCJ_TARGET_OS, cc: opts?.env?.CC, cxx: opts?.env?.CXX,
+    passes: opts?.env?.CJCJ_LLVM_PASSES_LIB});
   if (cmd === 'git') return {status: 0, stdout: '0123456789abcdef0123456789abcdef01234567\\n'};
   if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) return {status: 0};
   if (cmd.endsWith('/tools/bin/cjpm')) {
@@ -406,6 +410,8 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(shim.targetOs, 'win32');
   assert.equal(shim.cc, path.join(mingw, 'bin/x86_64-w64-mingw32-clang'));
   assert.equal(shim.cxx, path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'));
+  // CANGJIE_HOME is the Linux SDK, whose passes archive is ELF.
+  assert.equal(shim.passes, path.join(nat, passes));
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
   const options = JSON.parse(/compile-option = (.*)/.exec(cjpm.workspace)[1]);
   assert.equal(options, '-O2 --trimpath ' + JSON.stringify(path.join(src, '.native-link')));

@@ -85,12 +85,13 @@ async function isFile(target) {
 }
 
 const passLibrary = norm(process.env.CJCJ_LLVM_PASSES_LIB ||
-  (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME,
-    'third_party/llvm/lib/libcjcj-llvm-passes.a')) || '');
+  (llvmLibraryDir && path.join(llvmLibraryDir, 'libcjcj-llvm-passes.a')) || '');
+if (process.env.CJCJ_LLVM_PASSES_LIB && !(await isFile(passLibrary)))
+  throw Error('CJCJ_LLVM_PASSES_LIB does not exist: ' + passLibrary);
 if (passLibrary && await isFile(passLibrary) && path.resolve(passLibrary) !==
     path.resolve(here, 'libcjcj-llvm-passes.a')) {
   await fs.copyFile(passLibrary, path.join(here, 'libcjcj-llvm-passes.a'));
-  console.log(`selected: ${here}/libcjcj-llvm-passes.a`);
+  console.log(`selected: ${here}/libcjcj-llvm-passes.a (from ${passLibrary})`);
 }
 
 const supportSource = here + '/cjselfhost_support.c';

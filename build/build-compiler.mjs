@@ -825,13 +825,14 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     CJCJ_COMMIT: commit,
     ...(!stage1 ? versionDefineEnvironment(options.version) : {}),
     cjHeapSize: budget.cjHeapSize,
-    ...(darwinCross ? darwinCrossShimEnvironment(darwinCross, native) : {}),
+    ...(darwinCross ? darwinShimEnvironment(darwinCross) : {}),
     ...(darwinSdk && !darwinCross ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
     CJCJ_LLVM_LIBRARY_DIR: path.join(native, 'third_party/llvm/lib'),
     LLVM_VERSION: platform.llvmVersion,
     CANGJIE_BUILD_JOBS: budget.jobs,
     CJCJ_LLVM_SHIM_O: shim,
+    ...(darwinSdk || winCrossSdk ? crossPassesEnvironment(native) : {}),
     ...mingwCompilerEnvironment(mingw, { winCrossSdk, win }),
   };
   const files = [
@@ -1174,11 +1175,11 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   }
 }
 
-// Without an explicit archive build_shim.mjs would link the Linux SDK's ELF passes.
-function darwinCrossShimEnvironment(config, native) {
+// CANGJIE_HOME is the build host's SDK in a cross build, so its passes archive has the wrong format.
+function crossPassesEnvironment(native) {
   const passes = path.join(native, CANGJIE_PASSES_ARCHIVE);
   sync.accessSync(passes);
-  return { ...darwinShimEnvironment(config), CJCJ_LLVM_PASSES_LIB: passes };
+  return { CJCJ_LLVM_PASSES_LIB: passes };
 }
 
 // The Windows-cross stage targets MinGW from Linux; the native Windows stage uses MinGW's clang.

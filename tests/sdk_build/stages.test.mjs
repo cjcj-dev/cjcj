@@ -990,7 +990,7 @@ Object.defineProperty(process,'platform',{value:${JSON.stringify(host)}});
 if(process.platform==='linux')fs.existsSync=file=>file==='/fixture/compiler-rt/libclang_rt.osx.a'||/^\\/usr\\/bin\\/.*-19$/.test(file)||exists(file);
 cp.spawnSync=(cmd,args,opts)=>{
   const env=opts?.env??process.env;
-  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET,cc:env.CC,strip:env.CMAKE_STRIP,linker:env.CMAKE_LINKER,sdk:env.SDKROOT,ldflags:env.LDFLAGS})+'\\n');
+  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,passes:env.CJCJ_LLVM_PASSES_LIB,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET,cc:env.CC,strip:env.CMAKE_STRIP,linker:env.CMAKE_LINKER,sdk:env.SDKROOT,ldflags:env.LDFLAGS})+'\\n');
   ${respond}
   return {status:0,stdout:''};
 };
@@ -2369,7 +2369,9 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     put(source+'/packages/cjc/cjpm.toml',manifest);put(source+'/cjpm.toml','compile-option = "-O2"\n');
     put(source+'/packages/chir/src/Enums.cj',fs.readFileSync(repo+'/packages/chir/src/Enums.cj'));
     put(source+'/schema/StdxChirFormat.fbs');
-    for(const rel of ['third_party/llvm/lib/libLLVM.dylib','third_party/llvm/bin/opt','third_party/flatbuffers/bin/flatc'])
+    const passes='third_party/llvm/lib/libcjcj-llvm-passes.a';
+    put(parent+'/'+passes,'arm');
+    for(const rel of ['third_party/llvm/lib/libLLVM.dylib',passes,'third_party/llvm/bin/opt','third_party/flatbuffers/bin/flatc'])
       put(native+'/'+rel,'intel');
     for(const dir of ['lib/'+macTuple,'runtime/lib/'+macTuple,'modules/'+macTuple,'third_party/flatbuffers/modules'])
       put(std+'/'+dir+'/current','final');
@@ -2399,7 +2401,10 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.deepEqual(effectiveLinkOptions(during,'darwin_aarch64'),effectiveLinkOptions(manifest,'darwin_aarch64'));
     const build=calls.find(c=>c.cmd===host+'/tools/bin/cjpm');
     assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','2']);assert.equal(build.heap,'6144MB');
-    assert.equal(calls.find(c=>c.args[0]?.endsWith('build_shim.mjs')).targetArch,'x86_64');
+    const shim=calls.find(c=>c.args[0]?.endsWith('build_shim.mjs'));
+    assert.equal(shim.targetArch,'x86_64');
+    // CANGJIE_HOME is the arm64 SDK, whose passes archive is arm64.
+    assert.equal(shim.passes,native+'/'+passes);
     if(fail){assert.match(child.stderr,/exited 42/);continue;}
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
@@ -2540,6 +2545,29 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
       assert.ok(lines[2].includes('-DMI_OSX_INTERPOSE=0'));
     }
   }
+});
+
+test('build_shim selects the target LLVM pass archive over CANGJIE_HOME and rejects a missing explicit one',linux,t=>{
+  const {dir,src,host,native,selected,exec}=compilerFixture(t);
+  const archive='third_party/llvm/lib/libcjcj-llvm-passes.a',output=src+'/runtime_shim/libcjcj-llvm-passes.a';
+  const explicit=dir+'/explicit/passes.a',missing=dir+'/missing/passes.a';
+  put(host+'/'+archive,'host');put(native+'/'+archive,'native');put(explicit,'explicit');
+  const env={CANGJIE_HOME:host,CJCJ_TARGET_OS:'',CJCJ_LLVM_INCLUDE_DIR:native+'/third_party/llvm/include',
+    CJCJ_LLVM_LIBRARY_DIR:native+'/third_party/llvm/lib',CJCJ_LLVM_SHIM_O:selected,CJCJ_LLVM_PASSES_LIB:''};
+  for(const [extra,source,contents] of [
+    [{CJCJ_LLVM_PASSES_LIB:explicit},explicit,'explicit'],
+    [{},native+'/'+archive,'native'],
+    [{CJCJ_LLVM_LIBRARY_DIR:''},host+'/'+archive,'host'],
+  ]){
+    fs.rmSync(output,{force:true});
+    const log=exec(process.execPath,['runtime_shim/build_shim.mjs'],{...env,...extra});
+    assert.equal(fs.readFileSync(output,'utf8'),contents);
+    assert.ok(log.split('\n').includes(`selected: ${output} (from ${source})`),log);
+  }
+  fs.rmSync(output);
+  const error=exec(process.execPath,['runtime_shim/build_shim.mjs'],{...env,CJCJ_LLVM_PASSES_LIB:missing},1);
+  assert.ok(error.includes('CJCJ_LLVM_PASSES_LIB does not exist: '+missing),error);
+  assert.equal(fs.existsSync(output),false);
 });
 
 // Windows mimalloc wrapping needs the paired import library AND runtime DLL;
