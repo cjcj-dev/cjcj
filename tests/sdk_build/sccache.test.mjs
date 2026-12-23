@@ -38,6 +38,11 @@ const workflowJobs = {
     'native-base-windows-x64': ['native'],
     'native-base-darwin-arm64': ['native'],
     'native-base-darwin-x64': ['native'],
+    'native-runtime-linux-x64': ['native-runtime'],
+    'native-runtime-linux-aarch64': ['native-runtime'],
+    'native-runtime-windows-x64': ['native-runtime'],
+    'native-runtime-darwin-arm64': ['native-runtime'],
+    'native-runtime-darwin-x64': ['native-runtime'],
     'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
@@ -108,14 +113,13 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded, expectedStartIf = undefined]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
-        if (component === 'native') {
-          const [runtime, runtimeReport, llvm, llvmReport] = sessions;
-          assert.equal(sessions.length, 4);
-          assert.equal(runtime.with.pin, '${{ steps.refs.outputs.runtime }}');
-          assert.equal(runtime.with['cache-size'], '512M');
-          assert.equal(llvm.with.pin, '${{ steps.refs.outputs.llvm }}');
-          assert.equal(llvm.with['cache-size'], '2G');
-          for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
+        if (component === 'native' || component === 'native-runtime') {
+          // native-base compiles only LLVM; native-runtime-<platform> compiles only the runtime.
+          const name = component === 'native' ? 'llvm' : 'runtime';
+          assert.equal(sessions.length, 2);
+          assert.equal(sessions[0].with.pin, `\${{ steps.refs.outputs.${name} }}`);
+          assert.equal(sessions[0].with['cache-size'], name === 'llvm' ? '2G' : '512M');
+          for (const [expectedComponent, start, end] of [[component, ...sessions]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
             assert.equal(start.id, name + '_session');

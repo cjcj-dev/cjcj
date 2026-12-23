@@ -420,6 +420,9 @@ export function resolveSeedRun({
 }
 
 export function resolvePreparePlan(plan, options) {
+  // No CI SDK is built, so no seed is needed: never scan runs, not even for bootstrap_mode=seed.
+  if (plan.native_only)
+    return { ...plan, bootstrap_mode: 'full', seed: null, bootstrap_mode_arm64: 'full', seed_arm64: null };
   let bootstrap_mode = 'full';
   let seed = null;
   if (plan.build_ci_sdk && plan.bootstrap_mode !== 'full') {

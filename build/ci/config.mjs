@@ -294,6 +294,9 @@ export const RELEASE_SEEDS = Object.freeze(
  */
 export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.3' });
 
+/** Final-stdlib package shards of Prepare's CI SDK lane (Release plans its own counts). */
+export const PREPARE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({
   release: Object.freeze({
@@ -302,6 +305,7 @@ export const DISPATCH_DEFAULTS = Object.freeze({
   }),
   prepare: Object.freeze({
     version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '',
+    native_only: 'false',
   }),
   ci: Object.freeze({ prepare_run_id: '', full_bootstrap: 'false' }),
 });

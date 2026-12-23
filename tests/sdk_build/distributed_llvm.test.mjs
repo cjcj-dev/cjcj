@@ -373,8 +373,7 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
     const apple = platform.startsWith('darwin-') ? ['apple-sdks-probe', 'apple-sdks-pack'] : [];
     assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`, ...apple]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    const expectedShards = platform.startsWith('darwin-') ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4];
-    assert.deepEqual(shard.strategy.matrix, { shard: expectedShards });
+    assert.deepEqual(shard.strategy.matrix, { shard: [1, 2, 3, 4, 5, 6, 7, 8] });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
     assert.match(warm.run, /--llvm-shard "\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}"/);
@@ -509,7 +508,7 @@ test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host',
     if (platform.startsWith('darwin-')) {
       assert.ok(base.if.includes(`needs.plan.outputs.build_${id} == 'true'`));
       assert.ok(base.if.includes('always() && !cancelled()'));
-    } else assert.equal(base.if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_${id} == 'true' }}`);
+    } else assert.equal(base.if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.native-runtime-${platform}.result == 'success' && needs.plan.outputs.build_${id} == 'true' }}`);
     assert.deepEqual(base.steps, jobs['native-base-linux-x64'].steps);
   }
 });
