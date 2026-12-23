@@ -55,6 +55,11 @@ run-name: >-
         type: string
         required: false
         default: ''
+      promote_run_id:
+        description: 'Optional green Release (mode=verify) run ID whose verified pkg-* artifacts to publish directly without rebuilding (publish-* modes only).'
+        type: string
+        required: false
+        default: ''
 # Publishing modes share one group per version so two publishes of the same version never race.
 # Other modes (verify, fast) add their mode and ref, so a branch rehearsal neither waits behind
 # nor queues ahead of a master publish of the same version.
@@ -81,6 +86,7 @@ jobs:
       incremental_ci_sdks: ${{ steps.plan.outputs.incremental_ci_sdks }}
       bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
       incremental: ${{ steps.plan.outputs.incremental }}
+      promote_run_id: ${{ steps.plan.outputs.promote_run_id }}
       prepare_run_id: ${{ steps.plan.outputs.prepare_run_id }}
       prepare_ci_sdks: ${{ steps.plan.outputs.prepare_ci_sdks }}
       prepare_host_cores: ${{ steps.plan.outputs.prepare_host_cores }}
@@ -134,7 +140,7 @@ jobs:
       id: pins
     - name: Compute release plan and validate referenced runs
       id: plan
-      run: node build/release-plan.mjs --github-output "$GITHUB_OUTPUT"
+      run: node build/release-plan.mjs --github-output "$GITHUB_OUTPUT" --promote-run-id "$INPUT_PROMOTE_RUN_ID"
       env:
         GH_TOKEN: ${{ github.token }}
         INPUT_BOOTSTRAP: ${{ inputs.bootstrap }}
@@ -144,6 +150,7 @@ jobs:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
+        INPUT_PROMOTE_RUN_ID: ${{ inputs.promote_run_id }}
         INPUT_RESUME: ${{ inputs.resume }}
         INPUT_VERSION: ${{ inputs.version }}
     # bootstrap=seed from a published release: fetch each seed host SDK from GitHub Releases,
@@ -1487,16 +1494,19 @@ jobs:
     - uses: actions/download-artifact@v8.0.2
       with:
         pattern: pkg-*
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.promote_run_id || github.run_id }}
         merge-multiple: true
         path: archives
     - name: Verify all assets and publish tag
       run: |-
-        [[ -n "$CI_RUN" ]] || { echo '::error::publish requires the plan CI attestation'; exit 1; }
-        node build/package-sdk.mjs --publish --version "$VERSION" --out archives --prerelease="$PRERELEASE" --draft="$DRAFT" --ci-run-id "$CI_RUN"
+        [[ -n "$CI_RUN" || -n "$PROMOTE_RUN" ]] || { echo '::error::publish requires the plan CI attestation or a verified promote_run_id'; exit 1; }
+        node build/package-sdk.mjs --publish --version "$VERSION" --out archives --prerelease="$PRERELEASE" --draft="$DRAFT" ${CI_RUN:+--ci-run-id "$CI_RUN"}
       env:
         GH_TOKEN: ${{ github.token }}
         VERSION: ${{ inputs.version }}
         CI_RUN: ${{ needs.plan.outputs.ci_run_id }}
+        PROMOTE_RUN: ${{ needs.plan.outputs.promote_run_id }}
         PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         DRAFT: ${{ needs.plan.outputs.draft }}
     environment: release-publish

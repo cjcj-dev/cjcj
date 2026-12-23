@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { parseCliArgs, repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
-import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs, resolveReleasePlan} from '../../build/release-plan.mjs';
 import {CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
@@ -25,14 +25,14 @@ function put(file, content = 'fixture') {
 
 const linux = {skip: process.platform !== 'linux'};
 
-test('release.yml keeps at most 7 workflow_dispatch inputs, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
+test('release.yml keeps at most 8 workflow_dispatch inputs, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
     'import json,sys,yaml; w=yaml.safe_load(sys.stdin); print(json.dumps({"inputs": list(w["on"]["workflow_dispatch"]["inputs"].keys()), "jobs": w["jobs"]}))',
   ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);
-  assert.ok(parsed.inputs.length <= 7, `expected <=7 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
+  assert.ok(parsed.inputs.length <= 8, `expected <=8 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
   assert.match(parsed.jobs.publish.if, /startsWith\(inputs\.mode, 'publish-'\)/);
   assert.match(parsed.jobs.publish.if, /needs\.plan\.outputs\.publish_allowed == 'true'/);
   for (const [name, job] of Object.entries(parsed.jobs)) {
@@ -1429,4 +1429,166 @@ test('release plan hands one verified Linux SDK to every Darwin cross-build', ()
   const arm = computeReleasePlan({ bootstrap: 'seed', platforms: 'darwin-arm64' });
   assert.deepEqual(arm.package_matrix.include.map(({ key }) => key), ['darwin-arm64', 'darwin-arm64-ios']);
   assert.equal(computeReleasePlan({ bootstrap: 'seed', platforms: 'linux-x64' }).run_cross_darwin, false, 'iOS ships only in Darwin packages');
+});
+
+const PROMOTE_SHA = 'a'.repeat(40);
+const promoteInputs = {mode: 'publish-release', version: '0.0.2', promoteRunId: '500'};
+const PROMOTE_ARTIFACTS = [
+  'linux-x64', 'linux-aarch64', 'windows-x64',
+  'linux-x64-android', 'windows-x64-android', 'linux-x64-wasm', 'windows-x64-wasm', 'linux-x64-ohos', 'windows-x64-ohos',
+  'darwin-arm64', 'darwin-arm64-cross', 'darwin-x64',
+].map(key => `pkg-${key}`);
+
+/** Job names as GitHub renders them: matrix values joined, the whole name cut to 100 characters. */
+function promoteJobs() {
+  const full = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '1'});
+  const matrixJobs = Object.entries({
+    'package-non-darwin': full.package_non_darwin_matrix,
+    'package-darwin-native': full.package_darwin_native_matrix,
+    'package-darwin': full.package_darwin_matrix,
+    'package-darwin-x64': full.package_darwin_x64_matrix,
+  }).flatMap(([id, {include}]) => include.map(row => `${id} (${Object.values(row).flat().join(', ')})`));
+  return ['plan', ...matrixJobs, 'smoke-darwin'].map(name =>
+    ({name: name.length > 100 ? name.slice(0, 97) + '...' : name, conclusion: 'success', steps: []}));
+}
+
+/** Serves only the promoted run, its jobs and its artifacts: any Prepare, seed or CI lookup throws. */
+function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACTS.map(name => ({name, expired: false}))} = {}) {
+  return (args) => {
+    const url = args.find(arg => arg.startsWith('repos/'));
+    if (url === 'repos/o/r/actions/runs/500')
+      return JSON.stringify({
+        path: '.github/workflows/release.yml', name: 'Release    [override: prepare] ', display_title: 'Release    [override: prepare] ',
+        status: 'completed', conclusion: 'success', head_sha: PROMOTE_SHA, ...run,
+      });
+    if (url === 'repos/o/r/actions/runs/500/jobs') return jobs.map(job => JSON.stringify(job)).join('\n');
+    if (url === 'repos/o/r/actions/runs/500/artifacts') {
+      assert.match(args.at(-1), /select\(\.expired == false\)/);
+      return artifacts.filter(({expired}) => !expired).map(({name}) => name).join('\n');
+    }
+    throw Error(`unexpected gh ${args.join(' ')}`);
+  };
+}
+const promote = (gh = {}, options = {}) =>
+  resolveReleasePlan(promoteInputs, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh(gh), ...options});
+
+test('promote_run_id publishes a green Release run without building anything', linux, () => {
+  const workflow = loadReleaseWorkflow();
+  for (const [mode, prerelease, draft] of [
+    ['publish-release', false, false], ['publish-prerelease', true, false],
+    ['publish-draft', true, true], ['publish-draft-release', false, true],
+  ]) {
+    const plan = resolveReleasePlan({...promoteInputs, mode, seedVersion: '0.0.1'}, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh()});
+    assert.deepEqual([plan.publish_allowed, plan.prerelease, plan.draft], [true, prerelease, draft], mode);
+    for (const [key, value] of Object.entries(plan)) {
+      if (key.startsWith('run_')) assert.equal(value, false, key);
+      if (key.endsWith('_matrix')) assert.deepEqual(value, {include: []}, key);
+    }
+    // No CI run was looked up, and the outputs are accepted without one.
+    assert.equal(plan.ci_run_id, '');
+    const outputs = formatGithubOutputs(plan);
+    assert.match(outputs, /^publish_allowed=true$/m);
+    assert.match(outputs, /^promote_run_id=500$/m);
+    assert.match(outputs, /^ci_run_id=$/m);
+    // The plan job downloads seed SDKs whenever seed_version is set.
+    assert.match(outputs, /^seed_version=$/m);
+
+    const {results} = simulateReleaseDag(workflow, plan);
+    for (const job of Object.keys(workflow.jobs))
+      assert.equal(results[job], ['plan', 'publish'].includes(job) ? 'success' : 'skipped', job);
+    assert.equal(simulateReleaseDag(workflow, plan, {cancelled: true}).results.publish, 'skipped');
+  }
+});
+
+test('promote_run_id rejects bad ids, non-publish modes, resume and platform subsets', () => {
+  const plan = (inputs) => computeReleasePlan({...promoteInputs, ...inputs});
+  for (const promoteRunId of ['abc', '0', '12x', '-1', '1 2', 'auto'])
+    assert.throws(() => plan({promoteRunId}), /invalid promote_run_id/, promoteRunId);
+  for (const inputs of [{mode: 'verify'}, {mode: 'fast', resume: 'seed=2'}])
+    assert.throws(() => plan(inputs), /promote_run_id requires a publish-\* mode/, inputs.mode);
+  for (const resume of ['host=2', 'ci=2']) assert.throws(() => plan({resume}), /promote_run_id cannot be combined with resume/);
+  assert.throws(() => plan({platforms: 'linux-x64'}), /promote_run_id cannot be combined with a platforms filter/);
+  assert.equal(plan({platforms: 'all'}).promote_run_id, '500');
+
+  // Empty means a normal build, and a promote plan that skipped the API checks is never emitted.
+  assert.equal(computeReleasePlan({mode: 'publish-release', promoteRunId: ' '}).promote_run_id, '');
+  assert.throws(() => formatGithubOutputs(plan({})), /unverified promote plan/);
+});
+
+test('promote_run_id rejects runs that are not a finished green all-platform Release build', () => {
+  assert.equal(promote().promote_verified, true);
+  assert.throws(() => promote({run: {path: '.github/workflows/ci.yml', name: 'Release'}}), /expected '\.github\/workflows\/release\.yml'/);
+  for (const conclusion of ['failure', 'cancelled', null]) assert.throws(() => promote({run: {conclusion}}), /expected 'success'/);
+  assert.throws(() => promote({run: {status: 'in_progress'}}), /status is 'in_progress'/);
+  for (const tag of ['[fast]', '[resume: enabled]', '[subset: platforms]'])
+    assert.throws(() => promote({run: {display_title: `Release ${tag} [override: prepare]`}}), /not a clean all-platform build/, tag);
+});
+
+test('promote_run_id requires every package matrix job and smoke-darwin to have succeeded', () => {
+  const jobs = promoteJobs();
+  const required = jobs.filter(({name}) => name !== 'plan');
+  assert.equal(required.length, PROMOTE_ARTIFACTS.length + 1);
+  for (const target of required) {
+    const id = target.name.split(' (')[0];
+    assert.throws(() => promote({jobs: jobs.filter(job => job !== target)}), new RegExp(`has \\d+ ${id} jobs, expected \\d+$`), target.name);
+    for (const conclusion of ['failure', 'skipped', 'cancelled', null])
+      assert.throws(() => promote({jobs: jobs.map(job => job === target ? {...job, conclusion} : job)}), /has unsuccessful jobs/, target.name);
+  }
+});
+
+test('promote_run_id requires every pkg-* artifact to be present and unexpired', () => {
+  for (const missing of PROMOTE_ARTIFACTS) {
+    const artifacts = PROMOTE_ARTIFACTS.map(name => ({name, expired: false}));
+    const reason = new RegExp(`missing non-expired artifacts: ${missing}$`);
+    assert.throws(() => promote({artifacts: artifacts.filter(({name}) => name !== missing)}), reason, missing);
+    assert.throws(() => promote({artifacts: artifacts.map(a => a.name === missing ? {...a, expired: true} : a)}), reason, missing);
+  }
+});
+
+test('promote_run_id warns when the promoted packages were built from another commit', () => {
+  const logs = (sha) => { const lines = []; promote({}, {sha, log: line => lines.push(line)}); return lines.join('\n'); };
+  assert.doesNotMatch(logs(PROMOTE_SHA), /::warning::/);
+  const other = 'b'.repeat(40);
+  assert.match(logs(other), new RegExp(`::warning::the release tag will point at ${other}, .* built from ${PROMOTE_SHA}`));
+});
+
+test('a publish without promote_run_id still needs a resolved Prepare run and a CI attestation', () => {
+  const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'});
+  assert.equal(plan.promote_run_id, '');
+  assert.throws(() => formatGithubOutputs(plan), /without a CI attestation/);
+  assert.throws(() => formatGithubOutputs({...plan, ci_run_id: '7', prepare_run_id: ''}), /unresolved prepare_run_id/);
+  assert.match(formatGithubOutputs({...plan, ci_run_id: '7'}), /^promote_run_id=$/m);
+});
+
+test('release.yml wires promote_run_id into plan and publish', linux, (t) => {
+  const {on, jobs} = loadReleaseWorkflow();
+  assert.deepEqual(on.workflow_dispatch.inputs.promote_run_id, {
+    description: 'Optional green Release (mode=verify) run ID whose verified pkg-* artifacts to publish directly without rebuilding (publish-* modes only).',
+    type: 'string', required: false, default: '',
+  });
+  const plan = jobs.plan.steps.find(step => step.id === 'plan');
+  assert.match(plan.run, /--promote-run-id "\$INPUT_PROMOTE_RUN_ID"/);
+  assert.equal(plan.env.INPUT_PROMOTE_RUN_ID, '${{ inputs.promote_run_id }}');
+  assert.equal(jobs.plan.outputs.promote_run_id, '${{ steps.plan.outputs.promote_run_id }}');
+  const download = jobs.publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.deepEqual(download.with, {
+    pattern: 'pkg-*', 'github-token': '${{ github.token }}',
+    'run-id': '${{ needs.plan.outputs.promote_run_id || github.run_id }}', 'merge-multiple': true, path: 'archives',
+  });
+
+  const step = jobs.publish.steps.find(({name}) => name === 'Verify all assets and publish tag');
+  assert.equal(step.env.PROMOTE_RUN, '${{ needs.plan.outputs.promote_run_id }}');
+  const dir = fixture(t);
+  const bin = path.join(dir, 'bin');
+  put(path.join(bin, 'node'), '#!/bin/sh\nprintf "[%s]" "$@"\n');
+  fs.chmodSync(path.join(bin, 'node'), 0o755);
+  const publish = (CI_RUN, PROMOTE_RUN) => runStep(step, dir, {
+    PATH: `${bin}:${process.env.PATH}`, VERSION: '0.0.2', PRERELEASE: 'false', DRAFT: 'false', CI_RUN, PROMOTE_RUN,
+  });
+  const args = '[build/package-sdk.mjs][--publish][--version][0.0.2][--out][archives][--prerelease=false][--draft=false]';
+  const refused = publish('', '');
+  assert.equal(refused.status, 1);
+  assert.match(refused.log, /::error::publish requires/);
+  assert.deepEqual([publish('', '500').status, publish('', '500').log], [0, args]);
+  assert.deepEqual([publish('777', '').status, publish('777', '').log], [0, args + '[--ci-run-id][777]']);
 });

@@ -1087,7 +1087,7 @@ test('dispatch inputs mirror DISPATCH_DEFAULTS and RELEASE_MODES', () => {
     }
   }
   const release = dispatchInputs('release');
-  assert.ok(Object.keys(release).length <= 7);
+  assert.ok(Object.keys(release).length <= 8);
   assert.deepEqual(release.bootstrap.options, RELEASE_BOOTSTRAPS);
   assert.deepEqual(dispatchInputs('prepare').bootstrap_mode.options, PREPARE_BOOTSTRAPS);
   assert.equal(release.mode.type, 'choice');

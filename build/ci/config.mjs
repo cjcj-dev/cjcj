@@ -301,7 +301,7 @@ export const PREPARE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 export const DISPATCH_DEFAULTS = Object.freeze({
   release: Object.freeze({
     version: '0.0.2', mode: 'verify', bootstrap: RELEASE_BOOTSTRAPS[0],
-    seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '',
+    seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '', promote_run_id: '',
   }),
   prepare: Object.freeze({
     version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '',

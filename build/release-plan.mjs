@@ -6,6 +6,9 @@
  * Fail-closed publish invariant: every `publish-*` mode rejects any shortcut
  * (platform subset, incremental build, any resume pointer) and requires a green
  * ci.yml run for the exact commit being released.
+ *
+ * promote_run_id is the one zero-build publish path: it republishes the pkg-* artifacts of a green
+ * all-platform Release run, whose own package and smoke-darwin jobs replace the CI attestation.
  */
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
@@ -57,6 +60,7 @@ export function crossStdJobs(builds) {
  * @param {string} [rawInputs.prepareRunId] 'auto' or a numeric Prepare run id
  * @param {string} [rawInputs.platforms] '' / 'all' or a CSV subset (non-publish modes only)
  * @param {string} [rawInputs.resume] CSV of seed|stage2|core|host|cross|ci=<run_id> (non-publish modes only)
+ * @param {string} [rawInputs.promoteRunId] green Release run whose pkg-* artifacts to publish (publish modes only)
  */
 export function computeReleasePlan(rawInputs = {}) {
   const { mode, publish, prerelease, draft } = parseReleaseMode(rawInputs.mode);
@@ -76,6 +80,15 @@ export function computeReleasePlan(rawInputs = {}) {
   const requestedCiRun = String(rawInputs.ciRunId ?? resume.ci ?? '').trim();
   if (requestedCiRun && !RUN_ID_RE.test(requestedCiRun))
     throw Error(`invalid ci_run_id '${requestedCiRun}'`);
+
+  const promoteRunId = String(rawInputs.promoteRunId ?? '').trim();
+  if (promoteRunId) {
+    if (!RUN_ID_RE.test(promoteRunId)) throw Error(`invalid promote_run_id '${promoteRunId}' (expected a numeric run id)`);
+    if (!publish) throw Error(`promote_run_id requires a publish-* mode (got mode=${mode})`);
+    if (Object.keys(resume).length) throw Error('promote_run_id cannot be combined with resume');
+    if (isPlatformSubset(rawPlatforms)) throw Error('promote_run_id cannot be combined with a platforms filter');
+    return promotePlan(mode, promoteRunId);
+  }
 
   if (publish) {
     if (isPlatformSubset(rawPlatforms)) throw Error(`platforms filter is forbidden in mode=${mode}`);
@@ -389,6 +402,7 @@ export function computeReleasePlan(rawInputs = {}) {
     bootstrap_mode: bootstrapMode,
     incremental: fast || incrementalBootstrap,
     seed: null,
+    promote_run_id: '',
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
     prepare_ci_sdks: [...usedPrepareCiSdks].sort(),
@@ -451,6 +465,61 @@ export function computeReleasePlan(rawInputs = {}) {
   };
 }
 
+/** The full publish plan with nothing left to build: every run_* flag false and every matrix empty. */
+function promotePlan(mode, promoteRunId) {
+  const full = computeReleasePlan({ mode, bootstrap: 'full' });
+  const idle = Object.entries(full).map(([key, value]) =>
+    [key, key.startsWith('run_') ? false : key.endsWith('_matrix') ? { include: [] } : value]);
+  return {
+    ...Object.fromEntries(idle),
+    bootstrap_mode: 'promote',
+    promote_run_id: promoteRunId,
+    promote_verified: false,
+    prepare_run_id: promoteRunId,
+    prepare_artifacts: [],
+    required_artifacts: {},
+    cross_run_ids: {},
+  };
+}
+
+// Run-name tags of builds that publish modes forbid ([override: ...] is allowed there too).
+const SHORTCUT_RUN_RE = /\[(?:fast\]|resume:|subset:)/;
+
+/**
+ * Throws unless `runId` is a completed, successful release.yml run in which every package job this
+ * checkout plans for a full release, and smoke-darwin, succeeded, and which still holds every pkg-*
+ * artifact those jobs upload.
+ */
+function assertPromotableRun({ repo, runId, mode, api }) {
+  const fail = (reason) => { throw Error(`promote_run_id run ${runId} ${reason}`); };
+  const run = assertWorkflowRun({ repo, runId, workflow: 'release', label: 'promote_run_id', ...api });
+  if (run.status !== 'completed') fail(`status is '${run.status}', expected 'completed'`);
+  if (SHORTCUT_RUN_RE.test(run.display_title ?? '')) fail(`is not a clean all-platform build: '${run.display_title.trim()}'`);
+
+  const full = computeReleasePlan({ mode, bootstrap: 'full' });
+  const packages = {
+    'package-non-darwin': full.package_non_darwin_matrix.include,
+    'package-darwin-native': full.package_darwin_native_matrix.include,
+    'package-darwin': full.package_darwin_matrix.include,
+    'package-darwin-x64': full.package_darwin_x64_matrix.include,
+  };
+  const jobs = listRunJobs({ repo, runId, ...api });
+  // GitHub names a matrix job "<job> (<value>, <value>, ...)", cut to 100 characters, and other jobs "<job>".
+  const checkJobs = (id, expected) => {
+    const found = jobs.filter(({ name }) => name === id || name.startsWith(`${id} (`));
+    const bad = found.filter(({ conclusion }) => conclusion !== 'success');
+    if (bad.length) fail(`has unsuccessful jobs: ${bad.map((job) => `${job.name}: ${job.conclusion}`).join('; ')}`);
+    if (found.length !== expected) fail(`has ${found.length} ${id} jobs, expected ${expected}`);
+  };
+  for (const [id, rows] of Object.entries(packages)) checkJobs(id, rows.length);
+  checkJobs('smoke-darwin', 1);
+
+  const available = listRunArtifacts({ repo, runId, ...api });
+  const missing = Object.values(packages).flat().map((row) => `pkg-${row.archiveKey}`).filter((name) => !available.has(name));
+  if (missing.length) fail(`is missing non-expired artifacts: ${missing.join(', ')}`);
+  return run;
+}
+
 const stepOk = (job, name) => (job?.steps ?? []).some((step) => step.name === name && step.conclusion === 'success');
 const prepareArch = (platform) => platform === 'linux-aarch64' ? 'arm64' : 'x64';
 const successfulJob = (jobs, name) => jobs?.find((job) => job.name === name && job.conclusion === 'success');
@@ -499,6 +568,12 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   const api = gh ? { gh } : {};
   const explicitSeed = Boolean(inputs.seedRunId);
   let plan = computeReleasePlan(inputs);
+  if (plan.promote_run_id) {
+    const run = assertPromotableRun({ repo, runId: plan.promote_run_id, mode: plan.mode, api });
+    log(`promote_run_id=${plan.promote_run_id} built from ${run.head_sha}`);
+    if (run.head_sha !== sha) log(`::warning::the release tag will point at ${sha}, but the promoted packages were built from ${run.head_sha}`);
+    return { ...plan, promote_verified: true };
+  }
   let seed = null;
   let seedFallback = false;
   let prepareReason = '';
@@ -702,6 +777,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'draft',
   'bootstrap_mode',
   'incremental',
+  'promote_run_id',
   'prepare_run_id',
   'prepare_ci_sdks',
   'prepare_host_cores',
@@ -763,7 +839,9 @@ export function formatGithubOutputs(plan) {
   if (!RUN_ID_RE.test(String(plan.prepare_run_id))) {
     throw Error(`refusing to emit unresolved prepare_run_id '${plan.prepare_run_id}'`);
   }
-  if (plan.publish_allowed && !RUN_ID_RE.test(String(plan.ci_run_id))) {
+  if (plan.promote_run_id) {
+    if (!plan.promote_verified) throw Error('refusing to emit an unverified promote plan');
+  } else if (plan.publish_allowed && !RUN_ID_RE.test(String(plan.ci_run_id))) {
     throw Error('refusing to emit a publish plan without a CI attestation run id');
   }
   if (plan.bootstrap_mode === 'incremental' && !RUN_ID_RE.test(String(plan.incremental_ci_run_id))) {
@@ -790,6 +868,7 @@ if (main(import.meta.url)) {
     prepareRunId: options['prepare-run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? 'auto',
     platforms: options.platforms ?? process.env.INPUT_PLATFORMS ?? '',
     resume: options.resume ?? process.env.INPUT_RESUME ?? '',
+    promoteRunId: options['promote-run-id'] ?? '',
   };
   // --seed-version / INPUT_SEED_VERSION pins the release seed explicitly (missing => error);
   // otherwise DEFAULT_SEED_RELEASE applies when it predates the version being built.
