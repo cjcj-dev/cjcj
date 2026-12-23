@@ -86,6 +86,8 @@ jobs:
       prepare_host_cores: ${{ steps.plan.outputs.prepare_host_cores }}
       seed_run_id: ${{ steps.plan.outputs.seed_run_id }}
       seed_version: ${{ steps.plan.outputs.seed_version }}
+      # JSON map seed platform -> sha256 of the verified archive; empty without a release seed.
+      seed_sha256: ${{ steps.seed_sdks.outputs.sha256 }}
       stage2_run_id: ${{ steps.plan.outputs.stage2_run_id }}
       core_run_id: ${{ steps.plan.outputs.core_run_id }}
       host_run_id: ${{ steps.plan.outputs.host_run_id }}
@@ -117,10 +119,12 @@ jobs:
       cross_darwin_matrix: ${{ steps.plan.outputs.cross_darwin_matrix }}
       package_matrix: ${{ steps.plan.outputs.package_matrix }}
       run_package_non_darwin: ${{ steps.plan.outputs.run_package_non_darwin }}
+      run_package_darwin_native: ${{ steps.plan.outputs.run_package_darwin_native }}
       run_package_darwin: ${{ steps.plan.outputs.run_package_darwin }}
       run_package_darwin_x64: ${{ steps.plan.outputs.run_package_darwin_x64 }}
       run_smoke_darwin: ${{ steps.plan.outputs.run_smoke_darwin }}
       package_non_darwin_matrix: ${{ steps.plan.outputs.package_non_darwin_matrix }}
+      package_darwin_native_matrix: ${{ steps.plan.outputs.package_darwin_native_matrix }}
       package_darwin_matrix: ${{ steps.plan.outputs.package_darwin_matrix }}
       package_darwin_x64_matrix: ${{ steps.plan.outputs.package_darwin_x64_matrix }}
       cross_run_ids: ${{ steps.plan.outputs.cross_run_ids }}
@@ -145,11 +149,15 @@ jobs:
     # bootstrap=seed from a published release: fetch each seed host SDK from GitHub Releases,
     # verify it against the release checksum files, and hand it to host-sdk-core as seed-sdk-*.
     - name: Fetch and verify the published seed SDKs
+      id: seed_sdks
       if: steps.plan.outputs.seed_version != ''
       env:
         SEED_VERSION: ${{ steps.plan.outputs.seed_version }}
         SEED_PLATFORMS: ${{ steps.plan.outputs.seed_release_platforms }}
-      run: node build/ci.mjs fetch-release-seed --version "$SEED_VERSION" --platforms "$SEED_PLATFORMS" --out "$RUNNER_TEMP/seed-sdk"
+      run: |-
+        node build/ci.mjs fetch-release-seed --version "$SEED_VERSION" --platforms "$SEED_PLATFORMS" --out "$RUNNER_TEMP/seed-sdk"
+        sha256=$(cd "$RUNNER_TEMP/seed-sdk" && sha256sum -- */release-sdk.tar.gz | jq -Rnc '[inputs | capture("^(?<value>[0-9a-f]{64})  (?<key>[^/]+)/")] | from_entries')
+        echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
     - name: Upload the linux-x64 release seed SDK
       if: steps.plan.outputs.seed_version != '' && contains(fromJSON(steps.plan.outputs.seed_release_platforms), 'linux-x64')
       uses: actions/upload-artifact@v7.0.2
@@ -324,12 +332,14 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5]'
+      stdlib_shards: '[1,2,3,4,5,6,7,8]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
+      seed_version: ${{ needs.plan.outputs.seed_version }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')[matrix.seed_platform] || '' }}
 
   # Both Darwin cores are cross-built on Linux from the linux-x64 SDK, like windows-x64. They keep
   # their own jobs so neither Darwin host waits for the other, nor for the non-Darwin hosts.
@@ -350,12 +360,14 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5]'
+      stdlib_shards: '[1,2,3,4,5,6,7,8]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
+      seed_version: ${{ needs.plan.outputs.seed_version }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')[matrix.seed_platform] || '' }}
 
   # Non-darwin extras split stdx (+ javaInterop on linux-x64) and tools (with minimal stdx subset)
   # across two parallel runners per platform, then assemble host-sdk-<platform> on Linux in ~40s.
@@ -996,12 +1008,14 @@ jobs:
       seed_platform: linux-x64
       sdk_artifact: ${{ needs.plan.outputs.linux_sdk_artifact }}
       sdk_run_id: ${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5]'
+      stdlib_shards: '[1,2,3,4,5,6,7,8]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
+      seed_version: ${{ needs.plan.outputs.seed_version }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')['linux-x64'] || '' }}
 
   # Intel stdx and tools. Neither host-sdk-extras-darwin nor package-darwin waits for this lane.
   host-sdk-extras-stdx-darwin-x64:
@@ -1300,7 +1314,8 @@ jobs:
       && (needs.plan.outputs.run_cross_darwin != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-darwin-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-darwin.result == 'success')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    # packageDarwinLegs batches the 4 lightweight cross packages into one leg beside the native one.
+    # packageDarwinLegs batches the 4 lightweight cross packages into one leg; the native package,
+    # which needs no cross std, is package-darwin-native.
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.package_darwin_matrix) }}
@@ -1346,6 +1361,30 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
+  # The native package has no overlays, so neither it nor smoke-darwin waits for cross-std-*.
+  package-darwin-native:
+    needs:
+    - plan
+    - host-sdk-extras-darwin
+    - apple-sdks-probe
+    - apple-sdks-pack
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_darwin_native == 'true'
+      && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success')
+      && (needs.host-sdk-extras-darwin.result == 'success' || (needs.plan.outputs.run_extras_darwin != 'true' && needs.host-sdk-extras-darwin.result == 'skipped')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_darwin_native_matrix) }}
+    env:
+      PLATFORM: ${{ matrix.host }}
+      CROSS: ${{ join(matrix.cross, ',') }}
+      CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
+      TARGETS: ${{ matrix.key }}
+      VERSION: ${{ inputs.version }}
+    steps: *package_darwin_steps
+
   package-darwin-x64:
     needs:
     - plan
@@ -1374,16 +1413,16 @@ jobs:
   smoke-darwin:
     needs:
     - plan
-    - package-darwin
+    - package-darwin-native
     - package-darwin-x64
     if: >-
       ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_smoke_darwin == 'true'
-      && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
+      && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
-      RUN_ARM64: ${{ needs.plan.outputs.run_package_darwin }}
+      RUN_ARM64: ${{ needs.plan.outputs.run_package_darwin_native }}
       RUN_X64: ${{ needs.plan.outputs.run_package_darwin_x64 }}
     steps:
     - uses: actions/checkout@v7.0.1
@@ -1428,12 +1467,14 @@ jobs:
     needs:
     - plan
     - package-non-darwin
+    - package-darwin-native
     - package-darwin
     - package-darwin-x64
     - smoke-darwin
     if: >-
       ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-')
       && (needs.package-non-darwin.result == 'success' || (needs.plan.outputs.run_package_non_darwin != 'true' && needs.package-non-darwin.result == 'skipped'))
+      && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
       && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped'))
       && (needs.smoke-darwin.result == 'success' || (needs.plan.outputs.run_smoke_darwin != 'true' && needs.smoke-darwin.result == 'skipped')) }}

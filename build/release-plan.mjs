@@ -12,7 +12,7 @@ import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
 import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS, NATIVE_HOSTS, RELEASE_SEEDS, packageRunner } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
-import { SEED_SDK_ARTIFACT_PREFIX, compareVersions, defaultSeedVersion, parseSeedVersion, seedReleaseAvailable, seedReleaseTag } from './ci/release-seed.mjs';
+import { SEED_SDK_ARTIFACT_PREFIX, compareVersions, defaultSeedVersion, parseSeedVersion, seedLlvmIncompatibility, seedReleaseAvailable, seedReleaseTag } from './ci/release-seed.mjs';
 import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
@@ -376,6 +376,9 @@ export function computeReleasePlan(rawInputs = {}) {
   const crossDarwinBuilds = crossBuilds.filter(({ release_host }) => isDarwinPlatform(release_host));
   const packageDarwinTargets = packageFamily(packageTargets, 'darwin');
   const packageDarwinX64Targets = packageFamily(packageTargets, 'darwin_x64');
+  const packageDarwinLegRows = packageDarwinLegs(packageDarwinTargets);
+  const packageDarwinNative = packageDarwinLegRows.filter((leg) => leg.cross.length === 0);
+  const packageDarwinCross = packageDarwinLegRows.filter((leg) => leg.cross.length > 0);
   const runPackageDarwin = packageDarwinTargets.length > 0 || packageDarwinX64Targets.length > 0;
 
   return {
@@ -422,7 +425,8 @@ export function computeReleasePlan(rawInputs = {}) {
     run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
     run_package_non_darwin: packageFamily(packageTargets, 'non_darwin').length > 0,
-    run_package_darwin: packageDarwinTargets.length > 0,
+    run_package_darwin_native: packageDarwinNative.length > 0,
+    run_package_darwin: packageDarwinCross.length > 0,
     run_package_darwin_x64: packageDarwinX64Targets.length > 0,
     run_smoke_darwin: runPackageDarwin,
     stage2_matrix: { include: stage2Hosts },
@@ -437,7 +441,8 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
     package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
-    package_darwin_matrix: { include: packageDarwinLegs(packageDarwinTargets) },
+    package_darwin_native_matrix: { include: packageDarwinNative },
+    package_darwin_matrix: { include: packageDarwinCross },
     package_darwin_x64_matrix: { include: packageDarwinX64Targets },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
@@ -652,7 +657,9 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
  * waits for the jobs that produce its host SDK and overlays (GitHub `needs` is
  * job-level, so a row cannot wait on a single upstream matrix row):
  *   non_darwin  linux/windows hosts: extras-non-darwin + linux cross-std
- *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std
+ *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std. The native package has no
+ *               overlays, so it is a job of its own (package_darwin_native_matrix) that waits only
+ *               for extras-darwin; package_darwin_matrix holds the cross-target packages.
  *   darwin_x64  darwin-x64 (no overlays): host-sdk-extras-darwin-x64
  */
 export function packageFamilyOf(target) {
@@ -730,6 +737,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_cross_darwin',
   'run_package',
   'run_package_non_darwin',
+  'run_package_darwin_native',
   'run_package_darwin',
   'run_package_darwin_x64',
   'run_smoke_darwin',
@@ -745,6 +753,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'cross_darwin_matrix',
   'package_matrix',
   'package_non_darwin_matrix',
+  'package_darwin_native_matrix',
   'package_darwin_matrix',
   'package_darwin_x64_matrix',
   'cross_run_ids',
@@ -763,6 +772,8 @@ export function formatGithubOutputs(plan) {
   if (plan.bootstrap_mode === 'seed' && plan.seed_version) {
     if (plan.seed?.source !== 'release' || plan.seed.version !== plan.seed_version || plan.seed_run_id)
       throw Error('refusing to emit an unverified release seed plan');
+    const incompatible = seedLlvmIncompatibility(plan.seed_version);
+    if (incompatible) throw Error(`refusing to emit an incompatible release seed plan: ${incompatible}`);
   } else if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id)) {
     throw Error('refusing to emit an unresolved seed plan');
   }

@@ -33,8 +33,8 @@ export function parseSeedVersion(raw) {
   return version;
 }
 
-/** Semver precedence (numeric core; a prerelease sorts before its release). */
-export function compareVersions(a, b) {
+/** Compares only the numeric X.Y.Z core; prerelease suffixes are ignored. */
+function compareCoreVersions(a, b) {
   const pa = VERSION_RE.exec(a);
   const pb = VERSION_RE.exec(b);
   if (!pa || !pb) throw Error(`cannot compare versions '${a}' and '${b}'`);
@@ -42,6 +42,15 @@ export function compareVersions(a, b) {
     const diff = Number(pa[i]) - Number(pb[i]);
     if (diff) return Math.sign(diff);
   }
+  return 0;
+}
+
+/** Semver precedence (numeric core; a prerelease sorts before its release). */
+export function compareVersions(a, b) {
+  const core = compareCoreVersions(a, b);
+  if (core) return core;
+  const pa = VERSION_RE.exec(a);
+  const pb = VERSION_RE.exec(b);
   if (pa[4] === pb[4]) return 0;
   if (!pa[4]) return 1;
   if (!pb[4]) return -1;
@@ -60,6 +69,38 @@ export function defaultSeedVersion(version, pin = DEFAULT_SEED_RELEASE.version) 
 }
 
 export const seedReleaseTag = (version) => 'v' + parseSeedVersion(version);
+
+/** LLVM major this checkout builds and links the compiler against (libLLVM.so.23.1). */
+export const TARGET_LLVM_MAJOR = 23;
+
+/**
+ * LLVM major linked by published releases, newest first: a release uses the first entry whose X.Y.Z
+ * core it is not older than. A prerelease links the same LLVM as its release, so 0.0.4-rc.1 is LLVM 23.
+ */
+const RELEASE_LLVM_MAJORS = Object.freeze([
+  { since: '0.0.4', major: 23 },
+  { since: '0.0.0', major: 15 },
+]);
+
+export function seedLlvmMajor(version) {
+  const seed = parseSeedVersion(version);
+  const entry = seed && RELEASE_LLVM_MAJORS.find(({ since }) => compareCoreVersions(seed, since) >= 0);
+  return entry ? entry.major : RELEASE_LLVM_MAJORS.at(-1).major;
+}
+
+/**
+ * '' when the published release can seed this checkout, otherwise an actionable reason. native-seed
+ * overlays the current LLVM onto the seed SDK, so a seed compiler linked against another libLLVM
+ * major cannot start.
+ */
+export function seedLlvmIncompatibility(version, target = TARGET_LLVM_MAJOR) {
+  const major = seedLlvmMajor(version);
+  if (major === target) return '';
+  const oldest = RELEASE_LLVM_MAJORS.findLast((entry) => entry.major === target)?.since;
+  return `release ${seedReleaseTag(version)} links libLLVM.so.${major} but this checkout builds LLVM ${target}; `
+    + (oldest ? `use a seed_version >= ${oldest}, ` : 'use ')
+    + 'a seed_run_id of a Release run with matching pins, or bootstrap=full';
+}
 
 /** The release target that ships `platform`'s own host SDK archive. */
 function hostTarget(platform) {
@@ -97,8 +138,10 @@ export function checksumFor(text, archive) {
   return [...found][0];
 }
 
-/** Planner gate: the release exists, is published (not a draft) and carries every seed archive and checksum. */
+/** Planner gate: the release links this checkout's LLVM major, exists, is published (not a draft) and carries every seed archive and checksum. */
 export function seedReleaseAvailable({ repo = DEFAULT_SEED_RELEASE.repo, version, platforms, gh }) {
+  const incompatible = seedLlvmIncompatibility(version);
+  if (incompatible) return { ok: false, reason: incompatible };
   let info;
   try {
     info = JSON.parse(gh(['api', `repos/${repo}/releases/tags/${seedReleaseTag(version)}`]));
@@ -123,6 +166,8 @@ export function seedReleaseAvailable({ repo = DEFAULT_SEED_RELEASE.repo, version
 export async function fetchReleaseSeed({ repo = DEFAULT_SEED_RELEASE.repo, version, platforms, out, download, log = () => {} }) {
   if (!out) throw Error('fetch-release-seed requires --out');
   if (!platforms?.length) throw Error('fetch-release-seed requires at least one platform');
+  const incompatible = seedLlvmIncompatibility(version);
+  if (incompatible) throw Error(`refusing to fetch the release seed: ${incompatible}`);
   const results = [];
   for (const platform of platforms) {
     const { archive, checksums } = seedReleaseAssets(version, platform);

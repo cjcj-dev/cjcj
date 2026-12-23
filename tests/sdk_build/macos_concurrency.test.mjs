@@ -120,15 +120,15 @@ test('Release reserves macOS only for smoke-darwin, plus apple-sdks-pack on a co
     assert.deepEqual(runners['smoke-darwin'], [DARWIN_SMOKE_RUNNER]);
     assert.ok(plan.stage2_matrix.include.every(({ platform }) => platform.startsWith('linux-')));
     // Darwin shards, core, extras, iOS and packages are all planned on Linux.
-    for (const matrix of ['core_darwin_matrix', 'extras_darwin_matrix', 'cross_darwin_matrix', 'package_darwin_matrix', 'package_darwin_x64_matrix'])
+    for (const matrix of ['core_darwin_matrix', 'extras_darwin_matrix', 'cross_darwin_matrix', 'package_darwin_native_matrix', 'package_darwin_matrix', 'package_darwin_x64_matrix'])
       for (const { runner } of plan[matrix].include) assert.equal(runner, 'ubuntu-24.04', matrix);
   }
   assert.equal(release.jobs['stage2-darwin'], undefined);
   assert.deepEqual(Object.keys(hostSdk.jobs), ['stdlib-cache-probe', 'stdlib-shard', 'host-sdk-core']);
   for (const name of ['host-sdk-core-darwin', 'host-sdk-darwin-x64'])
-    assert.equal(release.jobs[name].with.stdlib_shards, '[1,2,3,4,5]', name);
+    assert.equal(release.jobs[name].with.stdlib_shards, '[1,2,3,4,5,6,7,8]', name);
   // The former macOS runner cap no longer throttles these matrices.
-  for (const name of ['cross-std-darwin', 'cross-std-darwin-from-core', 'package-darwin'])
+  for (const name of ['cross-std-darwin', 'cross-std-darwin-from-core', 'package-darwin-native', 'package-darwin'])
     assert.equal(release.jobs[name].strategy['max-parallel'], undefined, name);
 });
 
@@ -147,7 +147,7 @@ test('Release shares the Apple SDK cache entry with Prepare and restores it in e
   const assemble = ['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'];
   const darwin = Object.keys(release.jobs).filter((name) =>
     /darwin/.test(name) && !/non-darwin|smoke/.test(name) && !assemble.includes(name));
-  assert.equal(darwin.length, 10);
+  assert.equal(darwin.length, 11);
   for (const name of darwin) {
     const job = release.jobs[name];
     assert.match(job.if, ready, name);
@@ -188,7 +188,11 @@ test('smoke-darwin runs both packaged Darwin SDKs on Apple Silicon and gates pub
   assert.equal(smoke['runs-on'], DARWIN_SMOKE_RUNNER);
   assert.equal(smoke.strategy, undefined);
   assert.ok(smoke['timeout-minutes'] <= 30);
-  assert.deepEqual(smoke.needs, ['plan', 'package-darwin', 'package-darwin-x64']);
+  // Only the packages tested below: the Darwin cross packages wait for cross-std-*, the smoke does not.
+  assert.deepEqual(smoke.needs, ['plan', 'package-darwin-native', 'package-darwin-x64']);
+  assert.deepEqual(release.jobs['package-darwin-native'].needs, ['plan', 'host-sdk-extras-darwin', 'apple-sdks-probe', 'apple-sdks-pack']);
+  assert.deepEqual(release.jobs['package-darwin-native'].steps, release.jobs['package-darwin'].steps);
+  for (const need of ['package-darwin-native', 'package-darwin']) assert.ok(release.jobs.publish.needs.includes(need), need);
   assert.match(smoke.if, /needs\.plan\.outputs\.run_smoke_darwin == 'true'/);
   assert.ok(!smoke.steps.some((s) => s['continue-on-error']));
   const downloads = smoke.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);

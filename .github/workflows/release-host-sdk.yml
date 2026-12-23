@@ -35,6 +35,15 @@ name: Release host SDK
       seed_run_id:
         type: string
         required: true
+      # Published-release seed only: its version and the verified sha256 of the seed_platform archive.
+      seed_version:
+        type: string
+        required: false
+        default: ''
+      seed_sha256:
+        type: string
+        required: false
+        default: ''
 
 defaults:
   run:
@@ -57,21 +66,35 @@ jobs:
     outputs:
       hit: ${{ steps.std_cache.outputs.cache-hit }}
       key: ${{ steps.std_key.outputs.key }}
+    env:
+      # The plan job verified this archive's sha256 and uploaded it as sdk_artifact, so the digest
+      # identifies the compiler without downloading it. Any other artifact is hashed below.
+      RELEASE_SEED: ${{ inputs.seed_version != '' && inputs.seed_sha256 != '' && inputs.sdk_artifact == format('seed-sdk-{0}', inputs.seed_platform) }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
     - name: Fetch the compiler SDK for the cache identity
+      if: env.RELEASE_SEED != 'true'
       uses: actions/download-artifact@v8.0.2
       with:
         name: ${{ inputs.sdk_artifact }}
         github-token: ${{ github.token }}
         run-id: ${{ inputs.sdk_run_id }}
     - name: Unpack the compiler SDK for the cache identity
+      if: env.RELEASE_SEED != 'true'
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify if-present
-    - name: Hash the compiler SDK tree
+    - name: Identify the compiler SDK
       id: compiler_tree
+      env:
+        SEED_VERSION: ${{ inputs.seed_version }}
+        SEED_SHA256: ${{ inputs.seed_sha256 }}
       run: |
-        digest=$(find ../stage2 -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
+        if [[ "$RELEASE_SEED" == true ]]; then
+          [[ "$SEED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::invalid seed sha256 '$SEED_SHA256'"; exit 1; }
+          digest=$(printf 'release-seed %s %s\n' "$SEED_VERSION" "$SEED_SHA256" | sha256sum)
+        else
+          digest=$(find ../stage2 -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
+        fi
         echo "hash=${digest%% *}" >> "$GITHUB_OUTPUT"
     - name: Compute final std cache inputs
       id: std_pins
@@ -148,11 +171,9 @@ jobs:
       name: Unpack stage 2 or the seed SDK
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - &cross_tools
-      name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
+      name: Install Linux->Windows cross toolchain
       if: inputs.platform == 'windows-x64' && runner.os == 'Linux'
-      run: |-
-        node build/setup.mjs windows-cross-toolchain --out ../win-mingw
-        node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
+      run: node build/setup.mjs windows-cross-toolchain --out ../win-mingw
     - &windows_tools
       uses: ./.github/actions/native-windows-tools
       if: runner.os == 'Windows'
@@ -284,7 +305,23 @@ jobs:
         merge-multiple: true
     - *sdk_artifact
     - *unpack_sdk
+    - name: Check whether the compiler SDK ships a current cjpm
+      id: sdk_cjpm
+      # Packaged SDKs (release seed, Release run, ci-sdk) carry cjpm and the legal files that
+      # build-compiler.mjs takes from --host-sdk; stage2.tar does not. The pinned official cjpm
+      # lacks --compile-pipeline-parallel, so support for it marks the newer one.
+      run: |
+        sdk=$(cd ../stage2 && pwd)
+        usable=false
+        if [[ "$(uname -s)" == Linux && -x "$sdk/tools/bin/cjpm" && -f "$sdk/LICENSE" && -f "$sdk/Open_Source_Software_Notice.docx" ]]; then
+          help=$(CANGJIE_HOME="$sdk" LD_LIBRARY_PATH="$sdk/runtime/lib/linux_$(uname -m)_cjnative:$sdk/tools/lib" "$sdk/tools/bin/cjpm" build --help 2>&1) || help=
+          [[ "$help" != *--compile-pipeline-parallel* ]] || usable=true
+        fi
+        echo "usable=$usable" | tee -a "$GITHUB_OUTPUT"
     - *cross_tools
+    - name: Install Linux cjpm host SDK for the Windows cross-build
+      if: inputs.platform == 'windows-x64' && runner.os == 'Linux' && steps.sdk_cjpm.outputs.usable != 'true'
+      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Install Linux cjpm host SDK for the Darwin cross-build
       # Only stage 3 runs the Linux cjpm; the stdlib shards do not need this SDK.
       if: startsWith(inputs.platform, 'darwin-')
@@ -351,8 +388,16 @@ jobs:
         if [[ "$PLATFORM" == windows-x64 && "$(uname -s)" == Linux ]]; then
           host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
         fi
+        # Prefer the newer cjpm that came with the compiler SDK; a repeated --host-sdk is rejected.
+        if [[ "${SDK_CJPM:-}" == true ]]; then
+          for i in "${!host_args[@]}"; do
+            [[ "${host_args[i]}" != --host-sdk ]] || host_args[i+1]=../stage2
+          done
+        fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../stage2 ../final-std ../linux-host
+      env:
+        SDK_CJPM: ${{ steps.sdk_cjpm.outputs.usable }}
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
       # Skips itself for cross-built targets: release.yml runs the Windows compiler on Windows and

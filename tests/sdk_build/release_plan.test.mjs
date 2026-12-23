@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { repo } from '../../build/common.mjs';
+import { parseCliArgs, repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
 import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
 import {CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST} from '../../build/ci/config.mjs';
@@ -667,7 +668,7 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
     'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
   ]);
   for (const { platform, runner, shards } of hosts) {
-    assert.deepEqual(shards, [1, 2, 3, 4, 5], platform);
+    assert.deepEqual(shards, [1, 2, 3, 4, 5, 6, 7, 8], platform);
     if (!platform.startsWith('linux-')) assert.equal(runner, 'ubuntu-24.04', platform);
   }
   // The dedicated Intel job and the planner's core matrix must stay in sync.
@@ -734,6 +735,142 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
   assert.equal(core.steps.find(s => s.id === 'std_shards')['continue-on-error'], true);
 });
 
+const hostSdkSteps = (job) => loadReleaseWorkflow('release-host-sdk').jobs[job].steps;
+
+function runStep(step, cwd, env) {
+  const output = path.join(cwd, 'github-output');
+  fs.writeFileSync(output, '');
+  const res = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
+    cwd, encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...env },
+  });
+  return { status: res.status, log: res.stdout + res.stderr, output: fs.readFileSync(output, 'utf8') };
+}
+
+test('a release seed identifies the stdlib cache by version and sha256 without downloading the SDK', linux, (t) => {
+  const { jobs } = loadReleaseWorkflow('release-host-sdk');
+  const probe = jobs['stdlib-cache-probe'];
+  // ci-sdk-* and seed-run artifacts are not the hashed archive, so the gate checks the artifact name too.
+  assert.equal(probe.env.RELEASE_SEED,
+    "${{ inputs.seed_version != '' && inputs.seed_sha256 != '' && inputs.sdk_artifact == format('seed-sdk-{0}', inputs.seed_platform) }}");
+  const heavy = probe.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@') || /unpack-sdk/.test(s.run ?? ''));
+  assert.equal(heavy.length, 2);
+  for (const step of heavy) assert.equal(step.if, "env.RELEASE_SEED != 'true'", step.name);
+  const tree = probe.steps.find((s) => s.id === 'compiler_tree');
+  assert.equal(tree.if, undefined);
+  assert.deepEqual(tree.env, { SEED_VERSION: '${{ inputs.seed_version }}', SEED_SHA256: '${{ inputs.seed_sha256 }}' });
+  // Only the probe computes the key; restore and save reuse its output.
+  for (const id of ['cache/restore', 'cache/save']) {
+    const step = jobs['host-sdk-core'].steps.find((s) => s.uses?.startsWith(`actions/${id}@`) && s.with.path === '.final-std-cache');
+    assert.equal(step.with.key, '${{ needs.stdlib-cache-probe.outputs.key }}', id);
+  }
+
+  const cwd = path.join(fixture(t), 'repo');
+  fs.mkdirSync(cwd);
+  const hash = (env) => {
+    const { status, output, log } = runStep(tree, cwd, env);
+    assert.equal(status, 0, log);
+    return /^hash=([0-9a-f]{64})\n$/.exec(output)[1];
+  };
+  const seed = { RELEASE_SEED: 'true', SEED_VERSION: '0.0.4', SEED_SHA256: 'a'.repeat(64) };
+  const base = hash(seed); // ../stage2 does not exist here.
+  assert.equal(hash(seed), base);
+  assert.notEqual(hash({ ...seed, SEED_VERSION: '0.0.5' }), base);
+  assert.notEqual(hash({ ...seed, SEED_SHA256: 'b'.repeat(64) }), base);
+  for (const bad of ['', 'A'.repeat(64), 'a'.repeat(63)])
+    assert.notEqual(runStep(tree, cwd, { ...seed, SEED_SHA256: bad }).status, 0, `accepted '${bad}'`);
+  put(path.join(cwd, '../stage2/bin/cjc'), 'one');
+  const treeHash = hash({ RELEASE_SEED: 'false' });
+  put(path.join(cwd, '../stage2/bin/cjc'), 'two');
+  assert.notEqual(hash({ RELEASE_SEED: 'false' }), treeHash);
+});
+
+test('the plan job exports the verified seed digests and every host SDK caller forwards its own', linux, (t) => {
+  const { jobs } = loadReleaseWorkflow();
+  const fetch = jobs.plan.steps.find((s) => s.id === 'seed_sdks');
+  assert.equal(jobs.plan.outputs.seed_sha256, '${{ steps.seed_sdks.outputs.sha256 }}');
+  const callers = Object.entries(jobs).filter(([, job]) => job.uses?.endsWith('/release-host-sdk.yml'));
+  assert.equal(callers.length, 3);
+  for (const [name, job] of callers) {
+    const platform = name === 'host-sdk-darwin-x64' ? "'linux-x64'" : 'matrix.seed_platform';
+    assert.equal(job.with.seed_version, '${{ needs.plan.outputs.seed_version }}', name);
+    assert.equal(job.with.seed_sha256, `\${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')[${platform}] || '' }}`, name);
+  }
+  // Run the real step with a stubbed download.
+  const cwd = fixture(t), temp = path.join(cwd, 'temp');
+  put(path.join(cwd, 'build/ci.mjs'), '');
+  put(path.join(temp, 'seed-sdk/linux-x64/release-sdk.tar.gz'), 'x64');
+  put(path.join(temp, 'seed-sdk/linux-aarch64/release-sdk.tar.gz'), 'arm');
+  const { status, output, log } = runStep(fetch, cwd, { RUNNER_TEMP: temp, SEED_VERSION: '0.0.4', SEED_PLATFORMS: 'linux-x64,linux-aarch64' });
+  assert.equal(status, 0, log);
+  const digest = (text) => createHash('sha256').update(text).digest('hex');
+  assert.deepEqual(JSON.parse(/^sha256=(.*)\n$/.exec(output)[1]), { 'linux-x64': digest('x64'), 'linux-aarch64': digest('arm') });
+});
+
+test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supports the pipeline flag', linux, (t) => {
+  const steps = hostSdkSteps('host-sdk-core');
+  const probe = steps.find((s) => s.id === 'sdk_cjpm');
+  const at = (test) => steps.findIndex(test);
+  const windowsHost = at((s) => s.name === 'Install Linux cjpm host SDK for the Windows cross-build');
+  assert.ok(at((s) => /--fast-seed/.test(s.run ?? '')) < at((s) => s === probe) && at((s) => s === probe) < windowsHost);
+  assert.match(steps[windowsHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
+  assert.ok(!hostSdkSteps('stdlib-shard').some((s) => /setup\.mjs host-sdk/.test(s.run ?? '')), 'shards never run cjpm');
+
+  const usable = (files, help = 'Options: --compile-pipeline-parallel') => {
+    const dir = fixture(t), cwd = path.join(dir, 'repo');
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(path.join(dir, 'stage2'));
+    for (const file of files) put(path.join(dir, 'stage2', file), `#!/bin/sh\necho '${help}'\n`);
+    if (files.includes('tools/bin/cjpm')) fs.chmodSync(path.join(dir, 'stage2/tools/bin/cjpm'), 0o755);
+    const { status, output, log } = runStep(probe, cwd);
+    assert.equal(status, 0, log);
+    return output.trim();
+  };
+  const packaged = ['tools/bin/cjpm', 'LICENSE', 'Open_Source_Software_Notice.docx'];
+  assert.equal(usable(packaged), 'usable=true');
+  assert.equal(usable(packaged, 'Options: --jobs'), 'usable=false', 'an older cjpm');
+  for (const missing of packaged) assert.equal(usable(packaged.filter((f) => f !== missing)), 'usable=false', missing);
+
+  const build = steps.find((s) => s.name === 'Build stage 3');
+  assert.equal(build.env.SDK_CJPM, '${{ steps.sdk_cjpm.outputs.usable }}');
+  const args = (platform, sdkCjpm) => {
+    const dir = fixture(t), cwd = path.join(dir, 'repo');
+    put(path.join(cwd, 'build/build-compiler.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+    const { status, log } = runStep(build, cwd, { PLATFORM: platform, SDK_CJPM: sdkCjpm, VERSION: '0.0.5' });
+    assert.equal(status, 0, log);
+    return parseCliArgs(JSON.parse(log)); // Rejects a repeated flag, like the real CLI.
+  };
+  for (const [platform, fallback, windows] of [
+    ['linux-x64', '../base/host'], ['darwin-arm64', '../linux-host'], ['darwin-x64', '../linux-host'],
+    ['windows-x64', '../linux-host', '../base/host'],
+  ]) {
+    for (const [flag, host] of [['true', '../stage2'], ['false', fallback], ['', fallback]]) {
+      const parsed = args(platform, flag);
+      assert.equal(parsed['host-sdk'], host, `${platform} ${flag}`);
+      assert.equal(parsed['windows-host'], windows, `${platform} ${flag}`);
+    }
+  }
+});
+
+test('publish-draft verifies and publishes a draft in one Release run', linux, () => {
+  const workflow = loadReleaseWorkflow();
+  for (const inputs of [{ bootstrap: 'full' }, { bootstrap: 'seed', seedRunId: '90' }]) {
+    const plan = computeReleasePlan({ mode: 'publish-draft', prepareRunId: '100', ...inputs });
+    assert.equal(plan.publish_allowed, true);
+    assert.equal(plan.draft, true);
+    const { results } = simulateReleaseDag(workflow, plan);
+    // Everything verify runs also runs here, then publish follows in the same run.
+    const verify = simulateReleaseDag(workflow, computeReleasePlan({ mode: 'verify', prepareRunId: '100', ...inputs })).results;
+    for (const [job, result] of Object.entries(verify)) if (job !== 'publish') assert.equal(results[job], result, job);
+    assert.equal(verify.publish, 'skipped');
+    for (const job of ['package', 'smoke-darwin', 'publish']) assert.equal(results[job], 'success', job);
+    for (const failed of ['smoke-darwin', 'package-darwin', 'package-darwin-native', 'package-non-darwin'])
+      assert.equal(simulateReleaseDag(workflow, plan, { failJobs: [failed] }).results.publish, 'skipped', failed);
+  }
+  const publish = JSON.stringify(workflow.jobs.publish);
+  assert.match(publish, /needs\.plan\.outputs\.draft/);
+  assert.match(publish, /--draft/);
+});
+
 test('workflow, build, and SDK test sources use descriptive stage names', () => {
   const retiredStage = /(?<![a-z0-9])h\x31(?![a-z0-9])/i;
   assert.match(String.fromCharCode(72, 49) + '-bootstrap', retiredStage);
@@ -759,9 +896,9 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
       return [line.slice(0, eq), line.slice(eq + 1)];
     }),
   );
-  // Every output exposed by plan job in release.yml must be emitted by formatGithubOutputs().
-  for (const key of Object.keys(planJobOutputs)) {
-    assert.ok(Object.hasOwn(rawOutputs, key), `release.yml plan.outputs.${key} is not emitted by formatGithubOutputs`);
+  // Every planner output exposed by plan job in release.yml must be emitted by formatGithubOutputs().
+  for (const [key, value] of Object.entries(planJobOutputs)) {
+    if (value.includes('steps.plan.outputs.')) assert.ok(Object.hasOwn(rawOutputs, key), `release.yml plan.outputs.${key} is not emitted by formatGithubOutputs`);
   }
   const durations = {
     plan: 1,
@@ -829,7 +966,7 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     assert.ok(progressed, `cyclic or unresolved needs among: ${[...remaining].join(', ')}`);
   }
   // Aggregate of the per-family package jobs: 'success' only if every planned family packaged.
-  const families = ['package-non-darwin', 'package-darwin', 'package-darwin-x64'];
+  const families = ['package-non-darwin', 'package-darwin-native', 'package-darwin', 'package-darwin-x64'];
   results.package = families.every((job) => results[job] === 'success'
     || (plan[`run_${job.replaceAll('-', '_')}`] !== true && results[job] === 'skipped')) ? 'success' : 'skipped';
   return {results, startTime, endTime};
@@ -842,18 +979,21 @@ test('release package families partition package_matrix', () => {
     computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64'}),
   ]) {
     const keys = (m) => m.include.flatMap((r) => r.targets ?? [r.key]);
-    const families = [plan.package_non_darwin_matrix, plan.package_darwin_matrix, plan.package_darwin_x64_matrix];
+    const families = [plan.package_non_darwin_matrix, plan.package_darwin_native_matrix, plan.package_darwin_matrix, plan.package_darwin_x64_matrix];
     assert.deepEqual(families.flatMap(keys).sort(), plan.package_matrix.include.map((r) => r.key).sort());
     assert.ok(plan.package_non_darwin_matrix.include.every((r) => !r.host.startsWith('darwin-')));
     assert.ok(plan.package_darwin_matrix.include.every((r) => r.host === 'darwin-arm64'));
     assert.ok(plan.package_darwin_x64_matrix.include.every((r) => r.host === 'darwin-x64'));
     assert.equal(plan.run_package_non_darwin, plan.package_non_darwin_matrix.include.length > 0);
+    assert.ok(plan.package_darwin_native_matrix.include.every((r) => r.host === 'darwin-arm64' && r.cross.length === 0), 'needs no cross std');
+    assert.equal(plan.run_package_darwin_native, plan.package_darwin_native_matrix.include.length > 0);
     assert.equal(plan.run_package_darwin, plan.package_darwin_matrix.include.length > 0);
     assert.equal(plan.run_package_darwin_x64, plan.package_darwin_x64_matrix.include.length > 0);
   }
   const full = computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'});
-  assert.deepEqual(full.package_darwin_matrix.include.map((r) => ({ key: r.key, targets: r.targets })), [
-    { key: 'darwin-arm64', targets: ['darwin-arm64'] },
+  const legs = (matrix) => matrix.include.map((r) => ({ key: r.key, targets: r.targets }));
+  assert.deepEqual(legs(full.package_darwin_native_matrix), [{ key: 'darwin-arm64', targets: ['darwin-arm64'] }]);
+  assert.deepEqual(legs(full.package_darwin_matrix), [
     { key: 'darwin-arm64-cross', targets: ['darwin-arm64-android', 'darwin-arm64-wasm', 'darwin-arm64-ohos', 'darwin-arm64-ios'] },
   ]);
 });
@@ -962,7 +1102,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   }
   assert.equal(simCold.results.package, 'success');
   assert.equal(simCold.results.publish, 'success');
-  assert.equal(simCold.startTime['smoke-darwin'], Math.max(simCold.endTime['package-darwin'], simCold.endTime['package-darwin-x64']));
+  assert.equal(simCold.startTime['smoke-darwin'], Math.max(simCold.endTime['package-darwin-native'], simCold.endTime['package-darwin-x64']));
+  assert.ok(simCold.startTime.publish >= simCold.endTime['package-darwin'], 'publish waits for the Darwin cross packages');
   assert.ok(simCold.startTime.publish >= simCold.endTime['smoke-darwin'], 'publish waits for the macOS smoke');
 
   // 3. bootstrap=seed and mode=fast: both stage2 jobs skipped, both core lanes start immediately in parallel.
@@ -1046,12 +1187,14 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   // Darwin is cross-built from the Linux stage 2 as well.
   assert.equal(failStage2Linux.results['package-non-darwin'], 'skipped');
   assert.equal(failStage2Linux.results['package-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['package-darwin-native'], 'skipped');
   assert.equal(failStage2Linux.results['package-darwin-x64'], 'skipped');
   assert.equal(failStage2Linux.results['smoke-darwin'], 'skipped');
   assert.notEqual(failStage2Linux.results.publish, 'success');
   const failExtrasDarwin = simulateReleaseDag(workflow, fullCold, {failJobs: ['host-sdk-extras-darwin']});
   assert.equal(failExtrasDarwin.results['package-non-darwin'], 'success');
   assert.equal(failExtrasDarwin.results['package-darwin'], 'skipped');
+  assert.equal(failExtrasDarwin.results['package-darwin-native'], 'skipped');
   assert.equal(failExtrasDarwin.results['package-darwin-x64'], 'success');
   assert.equal(failExtrasDarwin.results.package, 'skipped');
   assert.equal(failExtrasDarwin.results['smoke-darwin'], 'skipped');
@@ -1073,16 +1216,25 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   for (const options of [{failJobs: ['apple-sdks-probe']}, {failJobs: ['apple-sdks-pack'], sdkHit: false}]) {
     const {results} = simulateReleaseDag(workflow, fullCold, options);
     for (const job of ['host-sdk-core-darwin', 'host-sdk-darwin-x64', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64',
-      'cross-std-darwin', 'package-darwin', 'package-darwin-x64', 'smoke-darwin', 'publish']) assert.equal(results[job], 'skipped', job);
+      'cross-std-darwin', 'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin', 'publish']) assert.equal(results[job], 'skipped', job);
     assert.equal(results['package-non-darwin'], 'success');
   }
   // The macOS smoke is a publish gate: a failure never counts as "not planned".
   const failSmoke = simulateReleaseDag(workflow, fullCold, {failJobs: ['smoke-darwin']});
   assert.equal(failSmoke.results.package, 'success');
   assert.equal(failSmoke.results.publish, 'skipped');
-  for (const failed of ['package-darwin', 'package-darwin-x64']) {
+  for (const failed of ['package-darwin-native', 'package-darwin-x64']) {
     const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
     assert.equal(results['smoke-darwin'], 'skipped', failed);
+    assert.equal(results.publish, 'skipped', failed);
+  }
+
+  // The smoke tests only the native packages, so a lost cross package blocks publishing but not the smoke.
+  for (const failed of ['package-darwin', 'cross-std-darwin', 'cross-std-linux']) {
+    const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
+    assert.equal(results['package-darwin-native'], 'success', failed);
+    assert.equal(results['smoke-darwin'], 'success', failed);
+    assert.notEqual(results['package-darwin'], 'success', failed);
     assert.equal(results.publish, 'skipped', failed);
   }
 
