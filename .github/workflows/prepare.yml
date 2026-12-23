@@ -205,7 +205,7 @@ jobs:
       id: native_base_key
       env:
         LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**', 'build/ci/source-keys.mjs') }}
-        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}

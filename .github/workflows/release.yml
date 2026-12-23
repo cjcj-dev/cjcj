@@ -455,7 +455,8 @@ jobs:
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/package-sdk.mjs', '.github/workflows/release.yml') }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
@@ -576,12 +577,13 @@ jobs:
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/package-sdk.mjs', '.github/workflows/release.yml') }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
         tools_sha=$(git -C ../src/tools rev-parse HEAD)
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
-        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
+        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$tools_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
       id: extras_cache
@@ -790,7 +792,8 @@ jobs:
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/lib/darwin-cross.mjs', 'build/package-sdk.mjs', '.github/workflows/release.yml') }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
@@ -905,14 +908,15 @@ jobs:
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/lib/darwin-cross.mjs', 'build/package-sdk.mjs', '.github/workflows/release.yml') }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
         tools_sha=$(git -C ../src/tools rev-parse HEAD)
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
-        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
+        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$tools_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
       id: extras_cache
