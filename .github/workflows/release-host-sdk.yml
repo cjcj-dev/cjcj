@@ -309,13 +309,13 @@ jobs:
       id: sdk_cjpm
       # Packaged SDKs (release seed, Release run, ci-sdk) carry cjpm and the legal files that
       # build-compiler.mjs takes from --host-sdk; stage2.tar does not. The pinned official cjpm
-      # lacks --compile-pipeline-parallel, so support for it marks the newer one.
+      # lacks the CLI overrides (see cjpmSupportsCliOverrides), so they mark the newer cjcj-tools one.
       run: |
         sdk=$(cd ../stage2 && pwd)
         usable=false
         if [[ "$(uname -s)" == Linux && -x "$sdk/tools/bin/cjpm" && -f "$sdk/LICENSE" && -f "$sdk/Open_Source_Software_Notice.docx" ]]; then
           help=$(CANGJIE_HOME="$sdk" LD_LIBRARY_PATH="$sdk/runtime/lib/linux_$(uname -m)_cjnative:$sdk/tools/lib" "$sdk/tools/bin/cjpm" build --help 2>&1) || help=
-          [[ "$help" != *--compile-pipeline-parallel* ]] || usable=true
+          if [[ "$help" == *--override-compile-option* && "$help" == *--override-link-option* ]]; then usable=true; fi
         fi
         echo "usable=$usable" | tee -a "$GITHUB_OUTPUT"
     - *cross_tools

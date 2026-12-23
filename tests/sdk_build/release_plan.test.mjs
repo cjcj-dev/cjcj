@@ -806,7 +806,7 @@ test('the plan job exports the verified seed digests and every host SDK caller f
   assert.deepEqual(JSON.parse(/^sha256=(.*)\n$/.exec(output)[1]), { 'linux-x64': digest('x64'), 'linux-aarch64': digest('arm') });
 });
 
-test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supports the pipeline flag', linux, (t) => {
+test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supports the CLI overrides', linux, (t) => {
   const steps = hostSdkSteps('host-sdk-core');
   const probe = steps.find((s) => s.id === 'sdk_cjpm');
   const at = (test) => steps.findIndex(test);
@@ -815,11 +815,13 @@ test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supp
   assert.match(steps[windowsHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
   assert.ok(!hostSdkSteps('stdlib-shard').some((s) => /setup\.mjs host-sdk/.test(s.run ?? '')), 'shards never run cjpm');
 
-  const usable = (files, help = 'Options: --compile-pipeline-parallel') => {
+  // The flags a real cjcj-tools cjpm lists. compile-pipeline-parallel is a [profile.build] key, never a CLI flag.
+  const overrides = ['--override-compile-option <value>', '--override-link-option <value>'];
+  const usable = (files, help = `Options: ${overrides.join(' ')}`, exit = 0) => {
     const dir = fixture(t), cwd = path.join(dir, 'repo');
     fs.mkdirSync(cwd);
     fs.mkdirSync(path.join(dir, 'stage2'));
-    for (const file of files) put(path.join(dir, 'stage2', file), `#!/bin/sh\necho '${help}'\n`);
+    for (const file of files) put(path.join(dir, 'stage2', file), `#!/bin/sh\necho '${help}'\nexit ${exit}\n`);
     if (files.includes('tools/bin/cjpm')) fs.chmodSync(path.join(dir, 'stage2/tools/bin/cjpm'), 0o755);
     const { status, output, log } = runStep(probe, cwd);
     assert.equal(status, 0, log);
@@ -827,7 +829,10 @@ test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supp
   };
   const packaged = ['tools/bin/cjpm', 'LICENSE', 'Open_Source_Software_Notice.docx'];
   assert.equal(usable(packaged), 'usable=true');
-  assert.equal(usable(packaged, 'Options: --jobs'), 'usable=false', 'an older cjpm');
+  for (const help of ['--jobs <N>', '--compile-pipeline-parallel', ...overrides])
+    assert.equal(usable(packaged, `Options: ${help}`), 'usable=false', help);
+  assert.equal(usable(packaged, undefined, 1), 'usable=false', 'a cjpm that fails to run');
+  assert.doesNotMatch(probe.run, /compile-pipeline-parallel/);
   for (const missing of packaged) assert.equal(usable(packaged.filter((f) => f !== missing)), 'usable=false', missing);
 
   const build = steps.find((s) => s.name === 'Build stage 3');
