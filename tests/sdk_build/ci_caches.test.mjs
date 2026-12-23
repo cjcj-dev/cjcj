@@ -352,6 +352,15 @@ test('the LLVM cache key still hashes every module that decides the Windows CPyt
     assert.ok(llvmKey.includes(`'${file}'`), file);
 });
 
+// build-llvm.mjs compiles llvm_passes into libcjcj-llvm-passes.a inside the cached native base. The .ll
+// cases never reach that archive, so the exact list also rejects a broad llvm_passes/** glob.
+test('the LLVM cache key hashes the llvm_passes build inputs but not their testcases', () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
+  const [, patterns] = text.match(/LLVM_KEY: &llvm_cache_key [^\n]*hashFiles\(([^)]*)\)/);
+  const passes = [...patterns.matchAll(/'([^']+)'/g)].map((match) => match[1]).filter((file) => file.includes('llvm_passes'));
+  assert.deepEqual(passes.sort(), ['llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**']);
+});
+
 test('every multi-repo source fetch in ci/prepare/release runs with --parallel', () => {
   const fetches = [];
   for (const name of ['ci.yml', 'prepare.yml', 'release.yml', 'release-host-sdk.yml']) {
