@@ -350,7 +350,7 @@ static bool isSameType(TBAAProcessUnit &TBAAUnit, uint64_t Offset = 0) {
 static bool insertCJTBAAMeta(TBAAProcessUnit &TBAAUnit, APInt Offset,
                              bool IsSameTy = false) {
   // Offset = -1 means dst type is different of src type
-  if (TBAAUnit.IsPrimitiveMetadata && Offset != -1) {
+  if (TBAAUnit.IsPrimitiveMetadata && !Offset.isAllOnes()) {
     if (MDNode *MD = getTBAAPrimitiveMetadata(TBAAUnit, TBAAUnit.DstTy)) {
       TBAAUnit.I->setMetadata(LLVMContext::MD_tbaa, MD);
       return true;
@@ -415,7 +415,7 @@ static bool IsArrayLayoutElement(TBAAProcessUnit &TBAAUnit,
     return false;
   }
   APInt Offset(TBAAUnit.DL.getIndexSizeInBits(0u), SL->getElementOffset(1));
-  APInt SubOffset(TBAAUnit.DL.getIndexSizeInBits(0u), -1);
+  APInt SubOffset(TBAAUnit.DL.getIndexSizeInBits(0u), -1, /*isSigned=*/true);
   // 3: ArrayLayout.xxx = type { %ArrayBase, [0 * xxx] },
   // indices of gep is 0, 1 and x
   if (GEP->getNumIndices() == 3) {

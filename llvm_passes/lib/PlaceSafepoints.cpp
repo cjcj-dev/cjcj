@@ -1389,7 +1389,8 @@ static Instruction *stripMineCountedLoop(const CountedLoopStripInfo &Info) {
   if (Info.StepLog2 > 0 && !Info.AlignmentGuaranteed) {
     // Preserve Step % S == 0 unconditionally even if Freeze materialized an
     // unaligned value from undef/poison, guaranteeing bounded inner TTSP.
-    Constant *AlignMask = ConstantInt::get(IVTy, ~(StepStride - 1));
+    Constant *AlignMask =
+        ConstantInt::get(IVTy, ~(StepStride - 1), /*IsSigned=*/true);
     RawDist = B.CreateAnd(RawDist, AlignMask, "strip.dist.aligned");
   }
   Value *Step = nullptr;
