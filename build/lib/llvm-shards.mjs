@@ -15,6 +15,13 @@
 // the core and codegen/transforms shards as well: 45m18s against 19m10s for the
 // codegen/transforms shard in Prepare #50127611622 (linux-aarch64).
 //
+// Equal object counts alone do not make equal shards. In Prepare #51192585381 the windows-x64 shards
+// held 954 to 1017 objects each and took 133s to 276s. On the slowest, the 242 objects of LLVMCodeGen
+// passed in 16s, as sccache hits do, and the 68 of LLVMAArch64CodeGen took 103s. A library of more than
+// MAX_UNIT_OBJECTS objects is therefore dealt out over all shards, as chunk units spelled `<unit>#i/n`.
+// Each shard then repeats the library's tablegen, 12s in the same log. `#i/n` never reaches ninja:
+// llvmShardBuildTargets turns a chunk into its object files.
+//
 // Objects outside any static library (command-line tools, libclang, compiler-rt, the tablegens)
 // form units of their own, spelled `objects:<cmake target>`, and cangjie-compiler's own C++ objects
 // are dealt out one by one. Units whose objects wait for the linked libLLVM (every lld library) and
@@ -38,12 +45,16 @@
 const COMPILER_RT = /^(?:clang_rt\.|RT[A-Z])/;
 const CLANG = /^(?:clang|libclang$|SSAF)/;
 const OBJECT_GROUP = 'objects:';
+const MAX_UNIT_OBJECTS = 60;
+// `lib/libLLVMCodeGen.a#2/8`: every 8th object of the library, starting at the second.
+const CHUNK = /^(.+)#([1-9]\d*)\/([1-9]\d*)$/;
 const LIBRARY = /^lib\/(?:lib)?([A-Za-z0-9_.+-]+)\.(?:a|lib)$/;
 // `tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/SemaExpr.cpp.o` -> clangSema
 const OBJECT = /\/CMakeFiles\/(?:obj\.)?([A-Za-z0-9_.+-]+)\.dir\/.+\.(?:o|obj)$/;
 
-/** Library or object-group name of a shard unit (`lib/libLLVMCore.a` -> `LLVMCore`, `objects:llc` -> `llc`). */
-export function llvmLibraryName(target) {
+/** Library or object-group name of a shard unit (`lib/libLLVMCore.a` or a chunk of it -> `LLVMCore`, `objects:llc` -> `llc`). */
+export function llvmLibraryName(unit) {
+  const target = CHUNK.exec(unit)?.[1] ?? unit;
   if (String(target).startsWith(OBJECT_GROUP)) return target.slice(OBJECT_GROUP.length);
   const match = LIBRARY.exec(String(target).replaceAll('\\', '/'));
   if (!match) throw Error('not a static library target: ' + target);
@@ -111,9 +122,25 @@ export function shardObjects(objects, { index, count }) {
   return [...new Set(objects)].sort().filter((_, i) => i % count === index - 1);
 }
 
-/** Compile weight of a library: its object count, or 1 when the listing names none. */
+// The listed objects of a library, object group or chunk of either; undefined when none are listed.
+function unitObjects(unit, objectTargets) {
+  const objects = objectTargets.get(llvmLibraryName(unit));
+  const chunk = CHUNK.exec(unit);
+  return objects && chunk ? shardObjects(objects, { index: Number(chunk[2]), count: Number(chunk[3]) }) : objects;
+}
+
+/** Compile weight of a shard unit: its object count, or 1 when the listing names none. */
 export function llvmLibraryWeight(target, objectTargets = new Map()) {
-  return Math.max(1, objectTargets.get(llvmLibraryName(target))?.length ?? 0);
+  return Math.max(1, unitObjects(target, objectTargets)?.length ?? 0);
+}
+
+// A library of more than MAX_UNIT_OBJECTS objects as chunks of at most that many. Their number is a
+// multiple of `count`, so every shard gets the same share of the library.
+function splitLargeUnit(unit, count, objectTargets) {
+  const weight = llvmLibraryWeight(unit, objectTargets);
+  if (count === 1 || weight <= MAX_UNIT_OBJECTS) return [unit];
+  const chunks = Math.min(weight, count * Math.ceil(weight / (count * MAX_UNIT_OBJECTS)));
+  return Array.from({ length: chunks }, (_, i) => `${unit}#${i + 1}/${chunks}`);
 }
 
 function byWeightThenName(objectTargets) {
@@ -121,14 +148,29 @@ function byWeightThenName(objectTargets) {
     llvmLibraryWeight(b, objectTargets) - llvmLibraryWeight(a, objectTargets) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-// Longest-processing-time-first: heaviest library onto the lightest bin (lowest index on ties).
+// Large libraries go round the bins chunk by chunk, each starting where the last one stopped. Then
+// longest-processing-time-first: heaviest whole unit onto the lightest bin (lowest index on ties).
 function longestFirst(targets, count, objectTargets) {
   const bins = Array.from({ length: count }, () => ({ targets: [], load: 0 }));
+  const add = (bin, target) => {
+    bin.targets.push(target);
+    bin.load += llvmLibraryWeight(target, objectTargets);
+  };
+  const whole = [];
+  let next = 0;
   for (const target of [...targets].sort(byWeightThenName(objectTargets))) {
+    const chunks = splitLargeUnit(target, count, objectTargets);
+    if (chunks.length === 1) whole.push(target);
+    // The first chunks are the ones with an object more, so the next library starts after them.
+    else {
+      for (const [i, chunk] of chunks.entries()) add(bins[(next + i) % count], chunk);
+      next = (next + llvmLibraryWeight(target, objectTargets)) % count;
+    }
+  }
+  for (const target of whole) {
     let lightest = 0;
     for (let i = 1; i < count; i++) if (bins[i].load < bins[lightest].load) lightest = i;
-    bins[lightest].targets.push(target);
-    bins[lightest].load += llvmLibraryWeight(target, objectTargets);
+    add(bins[lightest], target);
   }
   return bins;
 }
@@ -139,7 +181,8 @@ function family(target) {
 }
 
 /**
- * Split `targets` into `count` disjoint, sorted shards whose union is `targets`. clang, LLVM/lld
+ * Split `targets` into `count` disjoint, sorted shards that together hold every object of `targets`,
+ * large libraries as `<unit>#i/n` chunks and everything else as the unit itself. clang, LLVM/lld
  * and compiler-rt objects differ in compile cost, so each family is balanced on its own by object
  * count and its heaviest bin goes to the shard that is lightest so far. Every shard then carries
  * about 1/K of each family whatever the cost ratio between them.
@@ -167,7 +210,7 @@ export function llvmShardWeights(shards, objectTargets = new Map()) {
 
 /** What a shard asks ninja for: its libraries' object files, or the archive when none are listed. */
 export function llvmShardBuildTargets(libraries, objectTargets = new Map()) {
-  return libraries.flatMap((target) => objectTargets.get(llvmLibraryName(target)) ?? [target]);
+  return libraries.flatMap((target) => unitObjects(target, objectTargets) ?? [target]);
 }
 
 /** Group ninja targets into command lines of at most `maxChars` characters (Windows caps at 32767). */

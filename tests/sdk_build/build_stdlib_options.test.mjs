@@ -415,11 +415,44 @@ test('partitionStdlibTargets keeps real CMake .a/.bc pairs together and spreads 
         `${count} shards: ${stem} .a and .bc must stay on the same shard`);
     }
     if (count < 4) continue;
-    const heavy = ['std.unittest', 'std.net', 'std.unittest.mock', 'std.unittest.testmacro'];
+    const heavy = ['std.unittest', 'std.unittest.mock', 'std.collection', 'std.ast'];
     const owners = new Set(heavy.map((stem) => shards.findIndex((shard) => shard.includes(native(stem)))));
     assert.equal(owners.size, 4, `${count} shards: the top 4 non-core heavyweights must land on 4 distinct shards`);
     // Every shard builds std.core anyway, so owning it must not cost a shard its other packages.
     const coreOwner = shards.find((shard) => shard.includes(native('std.core')));
     assert.ok(coreOwner.length > 2, `${count} shards: the std.core owner must also own other packages`);
   }
+});
+
+test('partitionStdlibTargets levels the measured compile seconds and leaves std.unittest alone on one of 8 shards', async () => {
+  const { DEFAULT_STDLIB_SHARDS, PACKAGE_WEIGHTS, packageStem, partitionStdlibTargets } =
+    await import('../../build/ci/stdlib-shards.mjs');
+  assert.deepEqual(DEFAULT_STDLIB_SHARDS, [1, 2, 3, 4, 5, 6, 7, 8]);
+  const tuple = 'linux_x86_64_cjnative';
+  const stems = Object.keys(PACKAGE_WEIGHTS);
+  const natives = stems.map((stem) => `modules/${tuple}/std/${stem}.a`);
+  const pairs = [...natives, ...stems.map((stem) => `modules/${tuple}_bc/std/lib${stem}.bc`)];
+  const partition = (packages, count) =>
+    Array.from({ length: count }, (_, i) => partitionStdlibTargets(packages, count, i + 1));
+  const owned = (shard) => [...new Set(shard.map(packageStem))].sort();
+  const seconds = (shard) => owned(shard).reduce((sum, stem) => sum + PACKAGE_WEIGHTS[stem], 0);
+  const total = seconds(pairs);
+  for (let count = 1; count <= 16; count++) {
+    const shards = partition(pairs, count);
+    assert.deepEqual(shards.flat().sort(), [...pairs].sort(), `${count} shards: exact partition`);
+    assert.equal(shards.flatMap(owned).length, stems.length, `${count} shards: a package split from its bitcode`);
+    assert.deepEqual(partition([...pairs].reverse(), count).map(owned), shards.map(owned), `${count} shards: order dependent`);
+    // Darwin builds no bitcode. The same packages must still go together.
+    assert.deepEqual(partition(natives, count).map(owned), shards.map(owned), `${count} shards: .a only`);
+  }
+  // The counts Prepare and Release run today, and the one the weights are tuned for.
+  for (const count of [3, 5, 8]) {
+    const loads = partition(pairs, count).map(seconds).sort((a, b) => b - a);
+    // No split can beat an even share or the largest single package.
+    const bound = Math.max(total / count, PACKAGE_WEIGHTS['std.unittest']);
+    assert.ok(loads[0] <= bound * 1.02, `${count} shards: ${loads}`);
+    if (count > 3) assert.ok(loads[1] <= loads.at(-1) * 1.1, `${count} shards: ${loads}`);
+  }
+  const alone = partition(pairs, DEFAULT_STDLIB_SHARDS.length).map(owned).find((shard) => shard.includes('std.unittest'));
+  assert.deepEqual(alone, ['std.unittest']);
 });

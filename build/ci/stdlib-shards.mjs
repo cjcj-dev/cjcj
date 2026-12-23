@@ -4,40 +4,66 @@ import { fileURLToPath } from 'node:url';
 import { ensureDir, main, run, runCapture } from '../common.mjs';
 
 export const STDLIB_SHARDS = Object.freeze([1, 2, 3]);
+// The fan-out PACKAGE_WEIGHTS is tuned for: std.unittest alone, the rest level over seven shards.
+export const DEFAULT_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 
-// Measured .cj source counts for the heaviest stdlib packages so LPT sharding
-// spreads std.unittest* and other large dependency roots across separate shards
-// instead of stacking them on one shard via alphabetical modulo slicing.
-const PACKAGE_WEIGHTS = Object.freeze({
-  // std.core has the most sources (67), but every other package depends on std.core.cjo,
-  // so every shard compiles it as a Ninja prerequisite whoever owns the target. Charging
-  // its owner for that shared cost would only leave the shard short of real work.
-  'std.core': 1,
-  'std.unittest': 54,
-  'std.net': 36,
-  'std.unittest.mock': 31,
-  'std.unittest.testmacro': 30,
-  'std.ast': 22,
-  'std.database.sql': 18,
-  'std.collection': 18,
-  'std.reflect': 17,
-  'std.unittest.common': 15,
-  'std.unittest.prop_test': 14,
-  'std.sync': 14,
-  'std.io': 11,
-  'std.deriving.api': 11,
-  'std.fs': 10,
-  'std.deriving.impl': 10,
-  'std.time': 9,
-  'std.unittest.diff': 8,
-  'std.unittest.mock.mockmacro': 7,
-  'std.unittest.mock.internal': 7,
-  'std.process': 7,
+// Seconds to compile each package's .a and .bc together, from the step timestamps of the three
+// linux-x64 stdlib shards of Prepare #51192585381: the slowest .a of the shards that built it plus
+// its .bc. Source counts used to stand in for this, but std.unittest takes 7 times as long as
+// std.net with only 1.5 times the files.
+export const PACKAGE_WEIGHTS = Object.freeze({
+  'std.unittest': 323,
+  'std.unittest.mock': 87,
+  'std.collection': 82,
+  'std.ast': 78,
+  'std.reflect': 67,
+  'std.unittest.prop_test': 64,
+  'std.math.numeric': 49,
+  'std.unittest.common': 48,
+  'std.deriving.api': 48,
+  'std.net': 45,
+  'std.unittest.testmacro': 44,
+  'std.deriving.impl': 43,
+  'std.deriving.resolve': 42,
+  'std.unicode': 34,
+  'std.argopt': 31,
+  'std.time': 27,
+  'std.unittest.diff': 25,
+  'std.process': 25,
+  'std.deriving': 20,
+  'std.deriving.builtins': 20,
+  'std.database.sql': 19,
+  'std.fs': 19,
+  'std.collection.concurrent': 19,
+  'std.unittest.mock.mockmacro': 18,
+  'std.env': 16,
+  'std.regex': 15,
+  'std.sync': 15,
+  'std.sort': 15,
+  'std.unittest.mock.internal': 13,
+  'std.runtime': 13,
+  'std.overflow': 12,
+  'std.convert': 11,
+  'std.binary': 10,
+  'std.random': 10,
+  'std.concurrent': 9,
+  'std.console': 9,
+  'std.posix': 8,
+  'std.objectpool': 8,
+  'std.crypto.digest': 7,
   'std.math': 7,
-  'std.deriving.builtins': 7,
-  'std.runtime': 6,
-  'std.regex': 6,
+  'std.crypto': 6,
+  'std.database': 6,
+  'std.interop': 6,
+  'std.crypto.cipher': 6,
+  'std.ref': 6,
+  'std.io': 6,
+  // Every other package depends on std.core.cjo, so each shard compiles its .a as a Ninja
+  // prerequisite whoever owns the target. Only the .bc is extra work for the owner.
+  'std.core': 3,
 });
+// A package without a measurement is assumed to be as small as most of the measured ones.
+const DEFAULT_WEIGHT = 10;
 
 // AddCangjieSource.cmake names the native archive modules/<tuple>/std/std.<pkg>.a and its
 // bitcode modules/<tuple>_bc/std/libstd.<pkg>.bc. Accept the prefix on either one.
@@ -70,7 +96,7 @@ export function partitionStdlibTargets(packages, count, index) {
     .map(([stem, targets]) => ({
       stem,
       targets,
-      weight: (PACKAGE_WEIGHTS[stem] ?? 3) * targets.length,
+      weight: PACKAGE_WEIGHTS[stem] ?? DEFAULT_WEIGHT,
     }))
     .sort((a, b) => b.weight - a.weight || (a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0));
   const buckets = Array.from({ length: count }, () => ({ weight: 0, targets: [] }));
