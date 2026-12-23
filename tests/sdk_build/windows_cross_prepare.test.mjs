@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { componentPinHash } from '../../build/ci.mjs';
+import { NATIVE_HOSTS, RUNNER_OVERRIDES, prepareRunner } from '../../build/ci/config.mjs';
+import { planPrepare } from '../../build/ci/plans.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
+
+const linux = { skip: process.platform !== 'linux' };
+const linuxX64 = { skip: process.platform !== 'linux' || process.arch !== 'x64' };
+const triple = 'x86_64-w64-mingw32';
+const tuple = 'windows_x86_64_cjnative';
+const jobKinds = ['llvm-probe', 'llvm-shard', 'native-runtime', 'native-base'];
+const buildKinds = jobKinds.slice(1);
+const toolchainStep = 'Install Linux->Windows cross toolchain';
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-windows-prepare-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function put(file, content = 'fixture', mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content, { mode });
+}
+
+function prepareJobs() {
+  const result = spawnSync('/usr/bin/python3', ['-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))'],
+    { input: fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml')), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).jobs;
+}
+
+// Evaluates the subset of GitHub expressions that prepare.yml's steps use.
+function evaluate(expression, context) {
+  const body = String(expression).replace(/^\$\{\{|\}\}$/g, '')
+    .replace(/'[^']*'|\b(?:env|runner|steps|needs|matrix|job)\.[\w.-]+/g, (token) => token[0] === "'" ? token : `get('${token}')`)
+    .replaceAll('==', '===').replaceAll('!=', '!==').replaceAll('!====', '!==');
+  const get = (name) => name.split('.').reduce((value, key) => value?.[key], context) ?? '';
+  return Function('get', 'always', 'startsWith', 'format', 'return (' + body + ')')(
+    get, () => true, (text, prefix) => text.startsWith(prefix), (text, value) => text.replace('{0}', value));
+}
+
+// Walks a job's steps on one runner OS and returns those that run, with every cache lookup a miss
+// except the step ids in `hits`.
+function runningSteps(job, os, hits = []) {
+  const context = { env: job.env, runner: { os }, steps: {} };
+  const running = job.steps.filter((step) => {
+    const runs = step.if === undefined || Boolean(evaluate(step.if, context));
+    if (step.id) {
+      context.steps[step.id] = {
+        outcome: runs ? 'success' : 'skipped',
+        outputs: { 'cache-hit': runs && hits.includes(step.id) ? 'true' : '', backend: 'local', ready: 'true' },
+      };
+    }
+    return runs;
+  });
+  return { running, context };
+}
+const windowsOnly = (step) => step.uses === './.github/actions/native-windows-tools' ||
+  /cpython/.test(step.id ?? '') || /cpython-key/.test(step.run ?? '') || step.with?.key === '${{ steps.cpython_key.outputs.key }}';
+
+// A Linux-hosted llvm-mingw, as `setup.mjs windows-cross-toolchain` leaves it.
+function mingwTree(dir) {
+  for (const name of [...['clang', 'clang++', 'gcc', 'g++', 'windres'].map((tool) => triple + '-' + tool),
+    'llvm-ar', 'llvm-ranlib', 'llvm-nm', 'llvm-strip', 'llvm-objcopy', 'llvm-readobj'])
+    put(dir + '/bin/' + name, '', 0o755);
+  for (const name of ['libc++', 'libunwind']) {
+    put(`${dir}/${triple}/bin/${name}.dll`);
+    put(`${dir}/${triple}/lib/${name}.dll.a`);
+  }
+  return dir;
+}
+
+// Records every subprocess of a build script and downloads nothing.
+function preload(dir, respond = '') {
+  put(dir + '/calls', '');
+  put(dir + '/preload.mjs', `
+import fs from 'node:fs';
+import cp from 'node:child_process';
+import { registerHooks } from 'node:module';
+registerHooks({ resolve: (name, context, next) => name.endsWith('/lib/download.mjs')
+  ? next('data:text/javascript,export const downloadFile = async () => {}; export const gitFetchCommit = () => {}', context) : next(name, context) });
+const put = (file, text) => {
+  fs.mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+cp.spawnSync = (cmd, args, opts) => {
+  fs.appendFileSync(${JSON.stringify(dir + '/calls')}, JSON.stringify({ cmd, args, env: opts?.env ?? process.env }) + '\\n');
+  if (cmd === 'git' && args.includes('rev-parse')) return { status: 0, stdout: '12345' };
+  ${respond}
+  return { status: 0, stdout: '' };
+};
+`);
+  return dir + '/preload.mjs';
+}
+const readCalls = (dir) => fs.readFileSync(dir + '/calls', 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+
+function runBuild(dir, script, args, { respond, env = {} } = {}) {
+  const child = spawnSync(process.execPath, ['--import', preload(dir, respond), path.join(repo, script), ...args], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...process.env, SCCACHE_PATH: '', CJCJ_NATIVE_LLVM_BIN: '', GITHUB_ENV: '', GITHUB_PATH: '',
+      CJCJ_WINDOWS_TOOLCHAIN: dir + '/mingw', ...env },
+  });
+  return { child, calls: readCalls(dir) };
+}
+
+test('every windows-x64 Prepare job runs on ubuntu-24.04', linux, () => {
+  assert.equal(RUNNER_OVERRIDES.prepare['windows-x64'], 'ubuntu-24.04');
+  assert.equal(prepareRunner('windows-x64'), 'ubuntu-24.04');
+  assert.equal(planPrepare({ platforms: 'windows-x64' }).windows_x64_runner, 'ubuntu-24.04');
+  const jobs = prepareJobs();
+  for (const kind of jobKinds)
+    assert.equal(jobs[kind + '-windows-x64']['runs-on'], '${{ needs.plan.outputs.windows_x64_runner }}', kind);
+  // Only Prepare moves: Release still builds the Windows extras and packages on Windows.
+  assert.equal(NATIVE_HOSTS.find(({ platform }) => platform === 'windows-x64').runner, 'windows-2025');
+  for (const stage of ['extras', 'package']) assert.equal(RUNNER_OVERRIDES[stage]['windows-x64'], undefined, stage);
+});
+
+test('Prepare installs llvm-mingw only for windows-x64 on Linux, before anything uses it', linux, () => {
+  const jobs = prepareJobs();
+  for (const kind of buildKinds) {
+    const job = jobs[kind + '-windows-x64'];
+    const { running } = runningSteps(job, 'Linux');
+    const index = (match) => running.findIndex(match);
+    const install = index((step) => step.name === toolchainStep);
+    assert.ok(install > 0, kind);
+    assert.equal(running[install].run, 'node build/setup.mjs windows-cross-toolchain --out ../win-mingw', kind);
+    assert.ok(install < index((step) => step.name === 'Install build dependencies'), kind);
+    assert.ok(install < index((step) => /build\/build-(llvm|runtime)\.mjs/.test(step.run ?? '')), kind);
+    assert.ok(!runningSteps(job, 'Windows').running.some((step) => step.name === toolchainStep), kind);
+    for (const platform of ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64'])
+      assert.ok(!runningSteps(jobs[`${kind}-${platform}`], 'Linux').running.some((step) => step.name === toolchainStep), kind + ' ' + platform);
+  }
+  // A packed native-base hit builds nothing, so it must not download the toolchain either.
+  for (const kind of ['native-runtime', 'native-base'])
+    assert.ok(!runningSteps(jobs[kind + '-windows-x64'], 'Linux', ['native_base_cache']).running
+      .some((step) => step.name === toolchainStep), kind);
+});
+
+test('Windows-only Prepare steps are skipped on Linux and kept for a Windows host', linux, () => {
+  const jobs = prepareJobs();
+  for (const kind of jobKinds) {
+    const job = jobs[kind + '-windows-x64'];
+    assert.deepEqual(runningSteps(job, 'Linux').running.filter(windowsOnly), [], kind);
+    // The evaluator must see these steps, or the check above proves nothing.
+    const expected = { 'llvm-probe': 0, 'llvm-shard': 1, 'native-runtime': 1, 'native-base': 5 }[kind];
+    assert.equal(runningSteps(job, 'Windows').running.filter(windowsOnly).length, expected, kind);
+  }
+});
+
+test('Prepare keeps Linux-built Windows objects in their own sccache namespace', linux, () => {
+  const jobs = prepareJobs();
+  for (const kind of buildKinds) {
+    for (const [platform, os, expected] of [
+      ['windows-x64', 'Linux', 'v5-linux-cross-windows-x64'], ['windows-x64', 'Windows', 'windows-x64'],
+      ['darwin-arm64', 'Linux', 'v5-linux-cross-darwin-arm64'], ['linux-x64', 'Linux', 'linux-x64'],
+    ]) {
+      const { running, context } = runningSteps(jobs[`${kind}-${platform}`], os);
+      const sessions = running.filter((step) => step.uses === './.github/actions/sccache');
+      assert.equal(sessions.length, 2, kind);
+      for (const { with: inputs } of sessions) assert.equal(evaluate(inputs.platform, context), expected, `${kind} ${platform} ${os}`);
+    }
+  }
+});
+
+test('the LLVM cache key hashes windows-cross.mjs wherever it hashes darwin-cross.mjs', () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
+  const keys = text.split('\n').filter((line) => line.includes('build/lib/darwin-cross.mjs'));
+  assert.ok(keys.some((line) => line.includes('&llvm_cache_key')));
+  for (const line of keys) assert.ok(line.includes("'build/lib/windows-cross.mjs'"), line);
+});
+
+test('the Prepare toolchain step exports CJCJ_WINDOWS_TOOLCHAIN and PATH', linuxX64, (t) => {
+  const dir = fixture(t);
+  const step = prepareJobs()['native-base-windows-x64'].steps.find(({ name }) => name === toolchainStep);
+  assert.ok(step, 'missing step: ' + toolchainStep);
+  const mingw = mingwTree(dir + '/win-mingw');
+  fs.mkdirSync(dir + '/checkout');
+  for (const file of ['env', 'path']) put(dir + '/' + file, '');
+  const child = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run.replace('build/setup.mjs', path.join(repo, 'build/setup.mjs'))], {
+    cwd: dir + '/checkout', encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--import=' + preload(dir), GITHUB_ENV: dir + '/env', GITHUB_PATH: dir + '/path' },
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(fs.readFileSync(dir + '/env', 'utf8'), new RegExp(`^CJCJ_WINDOWS_TOOLCHAIN(=|<<.*\\n)${mingw}$`, 'm'));
+  assert.equal(fs.readFileSync(dir + '/path', 'utf8').trim(), mingw + '/bin');
+});
+
+test('windows-x64 pin hashes follow the Linux cross toolchain', () => {
+  const base = loadPins();
+  const changed = (component, platform, mutate) => {
+    const pins = structuredClone(base);
+    mutate(pins.toolchains);
+    return componentPinHash(component, platform, pins) !== componentPinHash(component, platform, base);
+  };
+  const sha = 'f'.repeat(64);
+  const mutations = {
+    mingw: (tools) => { tools.linuxWindowsLlvmMingw.sha256 = sha; },
+    python: (tools) => { tools.python['windows-x64-pbs'].sha256 = sha; },
+    hostPython: (tools) => { tools.python['linux-x64'].sha256 = sha; },
+    nativeMingw: (tools) => { tools.windowsLlvmMingw.sha256 = sha; },
+    sourcePython: (tools) => { tools.python['windows-x64-source'].sha256 = sha; },
+  };
+  const affecting = (component, platform) => Object.keys(mutations)
+    .filter((name) => changed(component, platform, mutations[name]));
+  assert.deepEqual(affecting('llvm', 'windows-x64'), ['mingw', 'python', 'hostPython']);
+  // Like Darwin, the runtime takes the host's python3 and no pinned Python.
+  for (const component of ['runtime', 'runtime_core']) assert.deepEqual(affecting(component, 'windows-x64'), ['mingw'], component);
+  assert.deepEqual(affecting('llvm', 'linux-x64'), ['hostPython']);
+  assert.deepEqual(affecting('runtime_core', 'linux-x64'), []);
+  // Release still builds the extras with the Windows-hosted toolchain.
+  assert.deepEqual(affecting('extras', 'windows-x64'), ['nativeMingw']);
+});
+
+test('build-runtime passes the llvm-mingw root, to which build.py appends /bin', linuxX64, (t) => {
+  const dir = fixture(t), src = dir + '/src', out = dir + '/out';
+  const mingw = mingwTree(dir + '/mingw');
+  put(src + '/bounds/header');
+  put(src + '/runtime/runtime/src/windows_x86_64_exports.def');
+  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) put(`${out}/lib/${tuple}/${name}`);
+  put(`${out}/runtime/lib/${tuple}/libcangjie-runtime.dll`);
+  put(dir + '/tools/python3', '', 0o755);
+  const readobj = ['  Machine: IMAGE_FILE_MACHINE_AMD64 (0x8664)', '  Magic: 0x20B', 'Export {', '  Ordinal: 1',
+    '  Name: CJ_MCC_HandleReturnSafepoint', '}', 'Import {', '  Name: KERNEL32.dll', '}', ''].join('\n');
+  const { child, calls } = runBuild(dir, 'build/build-runtime.mjs',
+    ['--platform', 'windows-x64', '--sources', src, '--out', out], {
+      env: { PATH: dir + '/tools:' + process.env.PATH },
+      respond: `if (cmd.endsWith('/llvm-readobj')) return { status: 0, stdout: ${JSON.stringify(readobj)} };`,
+    });
+  assert.equal(child.status, 0, child.stderr);
+  const build = calls.find(({ args }) => args.includes('build.py') && args.includes('build'));
+  assert.equal(build.args[build.args.indexOf('--target-toolchain') + 1], mingw);
+  // build.py runs plain clang, which must still be llvm-mingw's.
+  assert.equal(build.env.PATH.split(':')[0], mingw + '/bin');
+});
+
+test('build-llvm bundles the Windows CPython without its debug symbols', linuxX64, (t) => {
+  const dir = fixture(t), src = dir + '/src', work = dir + '/work', out = dir + '/out';
+  mingwTree(dir + '/mingw');
+  put(src + '/bounds/header');
+  put(src + '/flatbuffers/header');
+  const kept = ['python.exe', 'python311.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'DLLs/_ssl.pyd', 'Lib/pdb.py', 'libs/python311.lib'];
+  const symbols = ['python311.pdb', 'DLLs/_ssl.pdb', 'DLLs/UPPER.PDB'];
+  for (const file of [...kept, ...symbols]) put(work + '/python/' + file);
+  put(out + '/third_party/llvm/bin/lldb.exe');
+  put(out + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py');
+  put(work + '/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
+  for (const tool of ['clang', 'llvm-ar', 'llvm-ranlib', 'llvm-nm', 'wasm-ld', 'lld'])
+    put(`${work}/compiler/third_party/cjnative-prefix/src/cjnative-build/bin/${tool}.exe`);
+  const { child } = runBuild(dir, 'build/build-llvm.mjs',
+    ['--platform', 'windows-x64', '--sources', src, '--work', work, '--out', out]);
+  const python = out + '/third_party/python/';
+  // The fake compilers build nothing, so the script stops at a later output check.
+  assert.ok(fs.existsSync(python + 'Lib/site-packages/lldb/__init__.py'), 'bundling did not run: ' + child.stderr);
+  for (const file of kept) assert.ok(fs.existsSync(python + file), file);
+  assert.deepEqual(fs.readdirSync(python, { recursive: true }).filter((file) => /\.pdb$/i.test(file)), []);
+});

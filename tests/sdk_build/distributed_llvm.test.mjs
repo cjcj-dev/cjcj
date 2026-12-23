@@ -408,6 +408,9 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
   const tools = shardSteps.findIndex((s) => s.uses === './.github/actions/native-windows-tools');
   assert.ok(tools > 0 && tools < shardSteps.findIndex((s) => s.name === 'Install build dependencies'));
   assert.equal(shardSteps[tools].if, "runner.os == 'Windows'");
+  const cross = shardSteps.findIndex((s) => s.name === 'Install Linux->Windows cross toolchain');
+  assert.ok(cross > 0 && cross < shardSteps.findIndex((s) => s.name === 'Install build dependencies'));
+  assert.equal(shardSteps[cross].if, "env.PLATFORM == 'windows-x64' && runner.os == 'Linux'");
   // Every assemble job seeds its sccache dir from the shard artifacts before the server starts.
   for (const platform of ALL_PLATFORMS) {
     const steps = jobs[`native-base-${platform}`].steps;
@@ -492,7 +495,7 @@ test('Darwin LLVM probes and eight-way builds and the iOS cross-std use Ubuntu',
 test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host', () => {
   assert.deepEqual(SHARDED_OTHER_PLATFORMS, ['darwin-arm64', 'darwin-x64', 'windows-x64']);
   const all = planPrepare({});
-  assert.equal(all.windows_x64_runner, 'windows-2025');
+  assert.equal(all.windows_x64_runner, 'ubuntu-24.04');
   assert.equal(all.darwin_arm64_runner, 'ubuntu-24.04');
   assert.equal(all.darwin_x64_runner, 'ubuntu-24.04');
   const only = planPrepare({ platforms: 'windows-x64' });

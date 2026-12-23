@@ -348,7 +348,7 @@ test('Windows native-base caches CPython by pin while every LLVM shard skips it'
 test('the LLVM cache key still hashes every module that decides the Windows CPython build', linuxOnly, () => {
   const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
   const llvmKey = text.match(/LLVM_KEY: &llvm_cache_key ([^\n]+)/)[1];
-  for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs'])
+  for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/windows-cross.mjs'])
     assert.ok(llvmKey.includes(`'${file}'`), file);
 });
 

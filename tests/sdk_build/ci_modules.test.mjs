@@ -210,7 +210,7 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     build_darwin_x64: true,
     darwin_x64_runner: 'ubuntu-24.04',
     build_windows_x64: false,
-    windows_x64_runner: 'windows-2025',
+    windows_x64_runner: 'ubuntu-24.04',
     llvm_commit: loadPins().repos.llvm.sha,
     bounds_commit: loadPins().repos.bounds.sha,
     llvm_ref: '',
@@ -960,7 +960,7 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'build_darwin_x64=true',
       'darwin_x64_runner=ubuntu-24.04',
       'build_windows_x64=false',
-      'windows_x64_runner=windows-2025',
+      'windows_x64_runner=ubuntu-24.04',
       `llvm_commit=${loadPins().repos.llvm.sha}`,
       `bounds_commit=${loadPins().repos.bounds.sha}`,
       'llvm_ref=',
@@ -1292,7 +1292,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
       // so retuning it (or other CI scheduling code) must never cold-start every LLVM cache.
       assert.ok(!cache.with.key.includes('build/lib/**'), 'llvm key must not glob build/lib');
       assert.ok(!cache.with.key.includes('budget.mjs'), 'llvm key must not hash budget.mjs');
-      for (const file of ['darwin-cross', 'download', 'elf-glibc', 'environment', 'llvm-shards', 'platforms', 'sdk-install'])
+      for (const file of ['darwin-cross', 'download', 'elf-glibc', 'environment', 'llvm-shards', 'platforms', 'sdk-install', 'windows-cross'])
         assert.ok(cache.with.key.includes('build/lib/' + file + '.mjs'), file);
     }
   }

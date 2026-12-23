@@ -25,11 +25,12 @@ const DARWIN_ON_LINUX = Object.freeze({ 'darwin-arm64': 'ubuntu-24.04', 'darwin-
  * Runner image overrides relative to PLATFORMS[*].runner. Every Darwin and iOS build and package
  * job is cross-compiled on Linux against the cached Apple SDKs; Release reserves macOS only for
  * smoke-darwin (and for apple-sdks-pack when that cache is empty).
+ * - prepare: every windows-x64 job is cross-built on Linux with llvm-mingw too.
  * - core: windows-x64 final std + stage 3 are cross-built on Linux too.
  * - cross: keyed by host or by cross-std target.
  */
 export const RUNNER_OVERRIDES = Object.freeze({
-  prepare: DARWIN_ON_LINUX,
+  prepare: Object.freeze({ 'windows-x64': 'ubuntu-24.04', ...DARWIN_ON_LINUX }),
   core: Object.freeze({ 'windows-x64': 'ubuntu-24.04', ...DARWIN_ON_LINUX }),
   extras: DARWIN_ON_LINUX,
   cross: Object.freeze({

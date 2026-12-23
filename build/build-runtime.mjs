@@ -137,7 +137,8 @@ function buildNativeRuntime() {
   } else if (linuxCrossWindows) {
     // Same contract as --cross windows-x64: build.py and the runtime's CMake files name plain
     // `clang`, which must be llvm-mingw's here, so its bin directory leads PATH.
-    args.push('--target-toolchain', windowsCross.bin);
+    // build.py appends /bin to --target-toolchain itself.
+    args.push('--target-toolchain', windowsCross.mingw);
     const tools = {
       CMAKE_AR: windowsCross.ar, CMAKE_RANLIB: windowsCross.ranlib, CMAKE_STRIP: windowsCross.strip,
       CMAKE_RC_COMPILER: windowsCross.windres, WINDOWS_EXPORT_READOBJ: windowsCross.readobj,

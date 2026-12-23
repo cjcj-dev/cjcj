@@ -21,7 +21,7 @@ const extrasMiss = "steps.extras_cache.outputs.cache-hit != 'true'";
 const crossMiss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
 const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
-const nativeCachePlatform = "${{ startsWith(env.PLATFORM, 'darwin-') && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}";
+const nativeCachePlatform = "${{ (startsWith(env.PLATFORM, 'darwin-') || (env.PLATFORM == 'windows-x64' && runner.os == 'Linux')) && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}";
 const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,

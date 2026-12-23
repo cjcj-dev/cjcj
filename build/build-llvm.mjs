@@ -827,7 +827,8 @@ function signInstalledMachO(dir) {
 // references.
 function bundlePythonAndLldb() {
   const pyOut = out + '/third_party/python';
-  copyTree(python, pyOut);
+  // python-build-standalone's Windows archive ships debug symbols that the SDK does not need.
+  copyTree(python, pyOut, linuxCrossWindows ? { filter: (file) => !/\.pdb$/i.test(file) } : {});
   installCjdb(out, platform);
   const site = win ? 'Lib/site-packages' : 'lib/python3.11/site-packages';
   const lldbPackage = pyOut + '/' + site + '/lldb';
