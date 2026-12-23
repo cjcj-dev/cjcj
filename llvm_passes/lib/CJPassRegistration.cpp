@@ -85,6 +85,7 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "place-safepoints" || Name == "cj-place-safepoints") { MPM.addPass(PlaceSafepoints()); return true; }
         if (Name == "cj-rewrite-statepoint") { MPM.addPass(CJRewriteStatepoint()); return true; }
         if (Name == "cj-wasm-roots") { MPM.addPass(CJWasmRootsPass()); return true; }
+        if (Name == "cj-wasm-lower-addrspace") { MPM.addPass(CJWasmLowerAddrSpacePass()); return true; }
         if (Name == "cj-tsan") { MPM.addPass(CJThreadSanitizerPass()); return true; }
         if (Name == "asan-module") {
           // Legacy spelling used by the driver; maps to upstream "asan".

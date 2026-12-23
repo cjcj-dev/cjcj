@@ -36,6 +36,7 @@ set(CJCJ_SOURCES
   lib/CJIRVerifier.cpp
   lib/CJIRInvariantVerifier.cpp
   lib/CJWasmRoots.cpp
+  lib/CJWasmLowerAddrSpace.cpp
   lib/CJAliasAnalysis.cpp
   lib/CJPipeline.cpp
   lib/Analysis/ObfConfig.cpp

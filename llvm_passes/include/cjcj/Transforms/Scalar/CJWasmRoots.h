@@ -7,8 +7,9 @@
 //===----------------------------------------------------------------------===//
 //
 // The root pass of the wasm32-wasi managed ABI. It is the last IR pass of the
-// Cangjie pipeline (I-BACKEND: only the code generator runs after it), so the
-// liveness it computes is the liveness of the final IR.
+// Cangjie pipeline that sees managed pointers (I-BACKEND: only address space
+// lowering and the code generator run after it), so the liveness it computes is
+// the liveness of the final IR.
 //
 //===----------------------------------------------------------------------===//
 
@@ -21,6 +22,14 @@ namespace llvm {
 class Module;
 
 struct CJWasmRootsPass : public PassInfoMixin<CJWasmRootsPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &AM);
+};
+
+// Rewrites managed addrspace(1) pointers to addrspace(0) on Wasm targets, where
+// the backend reserves addrspace(1) for Wasm globals and locals. It runs after
+// CJWasmRootsPass, the last pass that needs to recognize managed pointers.
+struct CJWasmLowerAddrSpacePass
+    : public PassInfoMixin<CJWasmLowerAddrSpacePass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &AM);
 };
 } // namespace llvm

@@ -190,6 +190,7 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   if (EnableObfLayout)
     MPM.addPass(LayoutObfuscatorPass());
   MPM.addPass(CJWasmRootsPass());
+  MPM.addPass(CJWasmLowerAddrSpacePass());
 }
 
 void addO2Extras(ModulePassManager &MPM) {
