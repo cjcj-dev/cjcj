@@ -59,6 +59,10 @@ runs:
         msystem: MINGW64
         # MINGW64 is intentional: the source stages build against the MSVCRT ABI.
         suppress-deprecation-warnings: msystem-mingw64
+        # Keep update: true. setup-msys2 caches only the downloaded packages, so every job still
+        # extracts the base system, upgrades it and installs the list below; a cache hit exposes
+        # no output to skip on. Without the upgrade pacman installs from the package database
+        # frozen in the installer, which would silently change the compiler and runtime versions.
         update: true
         path-type: inherit
         # clang 23.1.5 depends on neither compiler-rt nor libc++/libunwind, while
