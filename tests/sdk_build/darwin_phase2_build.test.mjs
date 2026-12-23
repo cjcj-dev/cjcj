@@ -225,6 +225,7 @@ for (const { key, arch, python, triple } of targets) {
     put(ssl + '/libcrypto.3.dylib');
     for (const rel of ['lib', 'modules', 'runtime/lib']) put(`${out}/${rel}/${tuple}/marker`, 'macho');
     put(out + '/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+    put(out + '/third_party/llvm/lib/libcjcj-llvm-passes.a', 'macho');
     put(src + '/tools/packages/hle/src/dtsparser/package.json', '{}');
     put(dir + '/cjbind');
     put(dir + '/node', 'official node');
@@ -263,6 +264,15 @@ for (const { key, arch, python, triple } of targets) {
       assert.notEqual(env.CANGJIE_HOME, out, 'the Darwin SDK has no compiler that runs on Linux');
       assert.ok(!env.PATH.split(':').includes(out + '/bin'));
     }
+    // cjcompat force-loads the frontend archive, so the backend's Mach-O passes must be inside it.
+    const ar = calls.filter((c) => c.cmd === builds[0].env.CANGJIE_HOME + '/third_party/llvm/bin/llvm-ar');
+    assert.deepEqual(ar.map((c) => [c.args[0], c.args[2]]), [
+      ['rs', out + '/share/cjcj/runtime_shim/cjc_llvm_backend.o'],
+      ['qLs', out + '/third_party/llvm/lib/libcjcj-llvm-passes.a'],
+    ]);
+    assert.match(ar[0].args[1], /\/frontend-cjo\/codegen@cjcj\/libcodegen@cjcj\.a$/);
+    assert.equal(ar[1].args[1], ar[0].args[1]);
+    assert.ok(calls.indexOf(ar[1]) < calls.indexOf(builds[0]));
     const toolchain = fs.readFileSync(dir + '/toolchain', 'utf8');
     assert.ok(toolchain.includes(`set(CMAKE_OSX_ARCHITECTURES ${arch} `) && toolchain.includes(`set(CANGJIE_TRIPLE ${triple})`));
     const signed = signedFiles(calls);

@@ -870,8 +870,9 @@ test('whitespace-only cjHeapSize preserves the trimmed repository override in st
 
 // Drive the tools-only CLI and record its child commands for each LSP host.
 // Stand in for git, npm and tools/build.mjs; the stage copies real fixture outputs.
-for(const platform of ['linux-x64','windows-x64']){
-  test('frontend tools link the backend and LSP selects the stdx JSON layout for '+platform,linux,t=>{
+for(const platform of ['linux-x64','windows-x64'])for(const passes of [true,false]){
+  test(passes?'frontend tools link the backend with its LLVM passes and LSP selects the stdx JSON layout for '+platform:
+    'frontend tools fail before any build without the LLVM passes archive for '+platform,linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',p=sdkPlatform(platform);
     const windows=p.os==='win32',tools=src+'/tools',log=dir+'/tools.jsonl',preload=dir+'/children.mjs';
     put(tools+'/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');put(dir+'/lombok.jar');
@@ -879,6 +880,11 @@ for(const platform of ['linux-x64','windows-x64']){
     const emptyArchive='!<arch>\n';
     put(sdk+'/share/cjcj/cjo/'+archive,emptyArchive);put(backend,'backend');
     put(dir+'/foundation-import.o','import record');
+    if(passes){
+      const lib=sdk+'/third_party/llvm/lib/libcjcj-llvm-passes.a';
+      put(dir+'/passes-marker.o','cangjie passes');fs.mkdirSync(path.dirname(lib),{recursive:true});
+      assert.equal(spawnSync('ar',['rcs',lib,dir+'/passes-marker.o']).status,0);
+    }
     put(preload,`import fs from 'node:fs';
 import cp from 'node:child_process';
 const spawn=cp.spawnSync;
@@ -912,8 +918,18 @@ cp.spawnSync=(cmd,args,options)=>{
   }
   return {status:0};
 };`);
-    cli('build-extras',['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
-      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{...mockLaunchers,JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'},['--import',preload]);
+    const args=['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
+      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'];
+    const env={...mockLaunchers,JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'};
+    if(!passes){
+      const child=spawnSync(process.execPath,['--import',preload,repo+'/build/build-extras.mjs',...args],
+        {cwd:repo,encoding:'utf8',env:{...process.env,...env}});
+      assert.equal(child.status,1,child.stderr);
+      assert.match(child.stderr,/ENOENT.*libcjcj-llvm-passes\.a/);
+      assert.equal(fs.existsSync(log),false,'no tool build may start');
+      return;
+    }
+    cli('build-extras',args,env,['--import',preload]);
     const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
     for(const {tool,launchers} of calls)assert.deepEqual(launchers,mockLaunchers,tool);
     function option(tool,key){
@@ -925,6 +941,8 @@ cp.spawnSync=(cmd,args,options)=>{
       ['cjhead','--frontend-dir'],['cjlint','--frontend-artifacts']]){
       const member=spawnSync('ar',['p',option(tool,flag)+'/'+archive,'cjc_llvm_backend.o'],{encoding:'utf8'});
       assert.equal(member.status,0,member.stderr);assert.equal(member.stdout,'backend',tool);
+      const pass=spawnSync('ar',['p',option(tool,flag)+'/'+archive,'passes-marker.o'],{encoding:'utf8'});
+      assert.equal(pass.status,0,pass.stderr);assert.equal(pass.stdout,'cangjie passes',tool);
       const members=spawnSync('ar',['t',option(tool,flag)+'/'+archive],{encoding:'utf8'});
       assert.equal(members.stdout.includes('foundation-import.o'),windows,tool);
       const shimFlag=['cjcompat','cjhead'].includes(tool)?'--shim':'--llvm-shim';
@@ -2280,6 +2298,16 @@ function hardware(dir,gib,cpus){
 }
 const noHeap={cjHeapSize:'',CJCJ_HEAP_SIZE:''},macTuple='darwin_x86_64_cjnative';
 const macros=['unittest.testmacro','unittest.mock.mockmacro','deriving'];
+// The backend object needs the target SDK's pass archive in the same frontend archive: Darwin cjcompat force-loads it.
+function assertPassesMerged(calls,sdk){
+  const ar=calls.filter(c=>c.cmd.endsWith('/llvm-ar'));
+  assert.deepEqual(ar.map(c=>[c.args[0],c.args[2]]),[
+    ['rs',sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o'],
+    ['qLs',sdk+'/third_party/llvm/lib/libcjcj-llvm-passes.a']]);
+  assert.match(ar[0].args[1],/\/frontend-cjo\/codegen@cjcj\/libcodegen@cjcj\.a$/);
+  assert.equal(ar[1].args[1],ar[0].args[1]);
+  assert.ok(calls.indexOf(ar[1])<calls.findIndex(c=>c.args[1]==='build'));
+}
 function macInputs(dir) {
   const parent=dir+'/stage2',src=dir+'/src',native=dir+'/native',rt=dir+'/runtime',out=dir+'/out';
   for(const bin of ['opt','llc','ld64.lld'])put(parent+'/third_party/llvm/bin/'+bin,'arm');
@@ -2617,6 +2645,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
 test('Native Intel tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(out+'/third_party/llvm/lib/libcjcj-llvm-passes.a','intel passes');
   put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--sources',src,'--cjbind',dir+'/cjbind'],`
@@ -2629,6 +2658,7 @@ test('Native Intel tools validate the copied Node and all six installed executab
   assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),[
     out+'/tools/bin/node',...['cjpm','cjfmt','hle','cjcov','cjtrace-recover','cjcompat'].map(n=>out+'/tools/bin/'+n)
   ].map(f=>['-archs',f]));
+  assertPassesMerged(calls,out);
   assert.equal(fs.existsSync(out+'/.target-tools'),false);
   assert.ok(!calls.some(c=>c.args.includes('build.py')));
 });
@@ -2642,6 +2672,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   put(out+'/bin/cjc','intel');
   for(const rel of ['lib','modules','runtime/lib'])put(out+'/'+rel+'/'+macTuple+'/marker','intel');
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(out+'/third_party/llvm/lib/libcjcj-llvm-passes.a','intel passes');
   put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');
   put(dir+'/cjbind','intel');
   put(node,'intel node');
@@ -2665,6 +2696,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   for(const c of builds)assert.equal(c.toolTarget,triple);
   const ar=calls.find(c=>c.cmd.endsWith('/llvm-ar'));
   assert.equal(ar.cmd,builds[0].home+'/third_party/llvm/bin/llvm-ar');
+  assertPassesMerged(calls,out);
   assert.equal(builds[1].args[builds[1].args.indexOf('--cjpm-sdk')+1],cjpm);
   assert.deepEqual(builds[1].args.slice(-2),['--target',triple]);
   assert.match(fs.readFileSync(builds[4].toolchain,'utf8'),/set\(CANGJIE_TRIPLE x86_64-apple-darwin\)/);

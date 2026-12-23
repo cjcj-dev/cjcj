@@ -43,6 +43,7 @@ import {
   installToolLibraries,
   requireCompilerInclude,
 } from './lib/sdk-install.mjs';
+import { CANGJIE_PASSES_ARCHIVE } from './package/layout.mjs';
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -103,6 +104,11 @@ export function prepareToolsFrontend(sdk, work, platform, env, buildSdk = sdk) {
   fs.accessSync(codegen); // llvm-ar would create a missing archive
   const ar = buildSdk + '/third_party/llvm/bin/llvm-ar' + platform.exe;
   run(ar, ['rs', codegen, sdk + '/share/cjcj/runtime_shim/cjc_llvm_backend.o'], { env });
+  // The backend registers the Cangjie passes and alias analysis. Tools that load the
+  // whole archive (Darwin cjcompat uses -force_load) need those definitions beside it.
+  const passes = path.join(sdk, CANGJIE_PASSES_ARCHIVE);
+  fs.accessSync(passes);
+  run(ar, ['qLs', codegen, passes], { env });
   // The tools accept one LLVM DLL. Include the split Foundation DLL's import
   // records for LLVMCore and LLVMSupport so MinGW can resolve them as well.
   if (platform.llvmFoundationLibrary) {
