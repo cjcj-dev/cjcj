@@ -428,6 +428,148 @@ static void SuppressWindowsErrorDialogs(void)
     (void)SetErrorMode(prev | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 }
 
+/* Crash diagnostics begin. No heap, stdio or managed code. The buffers are static
+ * because a stack overflow leaves the filter almost no stack; crashDetailsEntered
+ * gives them a single owner and stops a fault in here from recursing. Each line is
+ * written as soon as it is complete, so a later fault keeps the earlier ones. */
+#define CRASH_MAX_FRAMES 16
+static volatile LONG crashDetailsEntered;
+static char crashLine[MAX_PATH + 128];
+static size_t crashLineLength;
+static char crashModulePath[MAX_PATH];
+static void* crashFrames[CRASH_MAX_FRAMES];
+
+static void CrashText(const char* text)
+{
+    /* Reserve the last byte for the newline. */
+    while (*text != '\0' && crashLineLength < sizeof(crashLine) - 1) {
+        crashLine[crashLineLength++] = *text++;
+    }
+}
+
+static void CrashHex(uint64_t value)
+{
+    char digits[17];
+    size_t pos = sizeof(digits) - 1;
+    digits[pos] = '\0';
+    do {
+        digits[--pos] = "0123456789abcdef"[value & 0xFu];
+        value >>= 4;
+    } while (value != 0);
+    CrashText("0x");
+    CrashText(digits + pos);
+}
+
+static void CrashDecimal(uint32_t value)
+{
+    char digits[11];
+    size_t pos = sizeof(digits) - 1;
+    digits[pos] = '\0';
+    do {
+        digits[--pos] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value != 0);
+    CrashText(digits + pos);
+}
+
+static void CrashField(const char* label, uint64_t value)
+{
+    CrashText(label);
+    CrashHex(value);
+}
+
+static void CrashEndLine(void)
+{
+    crashLine[crashLineLength++] = '\n';
+    WriteWindowsStderrRaw(crashLine, crashLineLength);
+    crashLineLength = 0;
+}
+
+/* Append module+0xRVA, or the raw address when no loaded module owns it. */
+static void CrashAddress(const void* address, int fullPath)
+{
+    HMODULE module = NULL;
+    if (address == NULL ||
+        !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (LPCSTR)address, &module) || module == NULL) {
+        CrashHex((uint64_t)(uintptr_t)address);
+        return;
+    }
+    const DWORD length = GetModuleFileNameA(module, crashModulePath, (DWORD)sizeof(crashModulePath));
+    crashModulePath[sizeof(crashModulePath) - 1] = '\0';
+    const char* name = length == 0 ? "<unknown module>" : crashModulePath;
+    if (!fullPath) {
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (*p == '\\' || *p == '/') {
+                name = p + 1;
+            }
+        }
+    }
+    CrashText(name);
+    CrashField("+", (uint64_t)((uintptr_t)address - (uintptr_t)module));
+}
+
+static void WriteWindowsCrashDetails(const EXCEPTION_POINTERS* ep)
+{
+    if (InterlockedExchange(&crashDetailsEntered, 1) != 0) {
+        return;
+    }
+    const EXCEPTION_RECORD* record = ep != NULL ? ep->ExceptionRecord : NULL;
+    if (record != NULL) {
+        CrashField("  ExceptionCode: ", record->ExceptionCode);
+        CrashField(" ExceptionAddress: ", (uint64_t)(uintptr_t)record->ExceptionAddress);
+        CrashText(" NumberParameters: ");
+        CrashDecimal(record->NumberParameters);
+        CrashEndLine();
+        if (record->NumberParameters >= 2) {
+            const ULONG_PTR kind = record->ExceptionInformation[0];
+            CrashField("  ExceptionInformation[0]: ", kind);
+            /* Only these two codes define the parameters as access kind and address. */
+            const int isAccess = record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
+                record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
+            if (isAccess) {
+                CrashText(kind == 0 ? " (read)" : kind == 1 ? " (write)" : kind == 8 ? " (DEP)" : " (unknown)");
+            }
+            CrashField(" ExceptionInformation[1]: ", record->ExceptionInformation[1]);
+            if (isAccess) {
+                CrashText(" (faulting address)");
+            }
+            CrashEndLine();
+        }
+        CrashText("  Faulting module: ");
+        CrashAddress(record->ExceptionAddress, 1);
+        CrashEndLine();
+    }
+#if defined(_M_X64) || defined(__x86_64__)
+    const CONTEXT* context = ep != NULL ? ep->ContextRecord : NULL;
+    if (context != NULL) {
+        CrashField("  Rip: ", context->Rip);
+        CrashField(" Rsp: ", context->Rsp);
+        CrashField(" Rbp: ", context->Rbp);
+        CrashField(" R15: ", context->R15);
+        CrashEndLine();
+    }
+#endif
+    /* Rsp outside these bounds means the fault happened on a coroutine stack. */
+    const NT_TIB* tib = (const NT_TIB*)NtCurrentTeb();
+    CrashField("  TEB StackBase: ", (uint64_t)(uintptr_t)tib->StackBase);
+    CrashField(" StackLimit: ", (uint64_t)(uintptr_t)tib->StackLimit);
+    CrashEndLine();
+
+    const uint32_t count = RtlCaptureStackBackTrace(0, CRASH_MAX_FRAMES, crashFrames, NULL);
+    CrashText("  Stack frames: ");
+    CrashDecimal(count);
+    CrashEndLine();
+    for (uint32_t i = 0; i < count; ++i) {
+        CrashText("    #");
+        CrashDecimal(i);
+        CrashText(" ");
+        CrashAddress(crashFrames[i], 0);
+        CrashEndLine();
+    }
+}
+/* Crash diagnostics end. */
+
 /* Pure-C SEH filter: never allocates, never calls managed code, never returns
  * a negative raw NTSTATUS (which Windows can treat as EXCEPTION_CONTINUE_EXECUTION). */
 static LONG WINAPI CjcjWindowsUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
@@ -436,6 +578,7 @@ static LONG WINAPI CjcjWindowsUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
     char buf[128];
     size_t len = CJCJ_FormatWindowsExceptionMessage((uint32_t)code, buf, sizeof(buf));
     WriteWindowsStderrRaw(buf, len);
+    WriteWindowsCrashDetails(ep);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 

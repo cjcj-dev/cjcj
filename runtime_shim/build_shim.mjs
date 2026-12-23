@@ -157,8 +157,8 @@ if (useInstalled) {
   console.log(`built: ${shimObject}`);
 }
 
-  compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rtti', '-fno-exceptions',
-  ...llvmIncludeArgs, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
+compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-DNDEBUG',
+  '-fno-rtti', '-fno-exceptions', ...llvmIncludeArgs, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
 console.log(`built: ${here}/cjc_llvm_backend.o`);
 console.log(`built: ${here}/cjc_runtime_config.o`);
 const symbols = spawnSync(nm, ['-C', shimObject], {env: compileEnv, encoding: 'utf8'});
