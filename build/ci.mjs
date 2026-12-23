@@ -466,6 +466,7 @@ export const SUBCOMMANDS = Object.freeze({
       compilerSha: options['compiler-sha'],
       version: options.version,
       fastSeed: parseBool(options['fast-seed'], 'fast-seed'),
+      keepArchive: parseBool(options['keep-archive'], 'keep-archive'),
     });
     console.log(
       result.seeded

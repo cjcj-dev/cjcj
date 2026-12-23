@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { RELEASE_STDLIB_SHARDS } from '../../build/ci/config.mjs';
 import { parseCliArgs, repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
 import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs, resolveReleasePlan} from '../../build/release-plan.mjs';
@@ -673,8 +674,10 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
   assert.deepEqual(hosts.map(({ platform }) => platform).sort(), [
     'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
   ]);
+  // Five hosts share GitHub's 20 concurrent runners: more shards than that queue in a second wave.
+  assert.equal(hosts.reduce((jobs, { shards }) => jobs + shards.length, 0), 20);
   for (const { platform, runner, shards } of hosts) {
-    assert.deepEqual(shards, [1, 2, 3, 4, 5, 6, 7, 8], platform);
+    assert.deepEqual(shards, [...RELEASE_STDLIB_SHARDS], platform);
     if (!platform.startsWith('linux-')) assert.equal(runner, 'ubuntu-24.04', platform);
   }
   // The dedicated Intel job and the planner's core matrix must stay in sync.

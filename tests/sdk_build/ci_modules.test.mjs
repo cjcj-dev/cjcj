@@ -999,6 +999,47 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
 });
 
 // ---------------------------------------------------------------- workflow contracts
+test('a stage 2 cache hit unpacks stage2.tar and keeps it for the artifact upload', () => {
+  const steps = workflow('release').jobs['stage2-linux'].steps;
+  const index = steps.findIndex((step) => step.name === 'Unpack cached stage 2 SDK');
+  const { run } = steps[index];
+  assert.match(run, / --keep-archive true$/);
+  // The upload runs on hits too, where nothing repacks the archive.
+  const upload = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@') && step.with.path === 'stage2.tar');
+  assert.ok(upload > index);
+  assert.equal(steps[upload].if, undefined);
+  assert.equal(steps[upload].with['if-no-files-found'], 'error');
+
+  const { repos } = loadPins();
+  const files = { 'llvm.ref': `${repos.llvm.sha}\n`, 'runtime.ref': `${repos.runtime.sha}\n`, 'bin/cjc': 'cjc' };
+  const unpack = (command) => {
+    const dir = tmp('ci-stage2-hit-');
+    try {
+      const cwd = path.join(dir, 'repo');
+      fs.mkdirSync(cwd);
+      const archive = makeTar(cwd, 'stage2.tar', files);
+      const before = fs.readFileSync(archive);
+      const script = command.replace('node build/ci.mjs', `'${process.execPath}' '${repo}/build/ci.mjs'`);
+      const { status, stderr } = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8' });
+      const cjc = path.join(dir, 'stage2/bin/cjc');
+      return {
+        status,
+        stderr,
+        unpacked: fs.existsSync(cjc) && fs.readFileSync(cjc, 'utf8') === 'cjc',
+        kept: fs.existsSync(archive) && fs.readFileSync(archive).equals(before),
+      };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const flagless = run.replace(' --keep-archive true', '');
+  for (const [command, kept] of [[flagless, false], [`${flagless} --keep-archive false`, false], [run, true]])
+    assert.deepEqual(unpack(command), { status: 0, stderr: '', unpacked: true, kept }, command);
+  const invalid = unpack(`${flagless} --keep-archive yes`);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /::error::invalid --keep-archive 'yes'/);
+});
+
 test('unpack-sdk --fast-seed and unpack-base --verify are strict booleans end to end', () => {
   const dir = tmp('ci-cli-seed-');
   const stale = { '.host/llvm.ref': `${SHA_C}\n`, '.host/runtime.ref': `${SHA_C}\n`, 'bin/cjc': '' };
@@ -2330,6 +2371,21 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   const rel = workflow('release');
   const stage2Cache = rel.jobs['stage2-linux'].steps.find((s) => s.id === 'stage2_cache');
   assert.equal(stage2Cache.uses, 'actions/cache/restore@v6.1.0');
+  // A full bootstrap rerun may reuse stage 2, but only for the same commit, version and native base.
+  assert.equal(stage2Cache.if, "(needs.plan.outputs.bootstrap_mode == 'full' || needs.plan.outputs.bootstrap_mode == 'incremental')");
+  assert.equal(stage2Cache.with['restore-keys'], undefined);
+  for (const input of ['matrix.platform', 'github.sha', 'inputs.version', 'steps.base.outputs.refs', "hashFiles('build/pins.json', 'llvm_passes/**')", 'steps.base_tree.outputs.hash'])
+    assert.ok(stage2Cache.with.key.includes(input), input);
+  // actions/cache also prefix-matches the primary key: end with a fixed-length digest, never the version.
+  assert.ok(stage2Cache.with.key.endsWith('-${{ steps.base_tree.outputs.hash }}'));
+  // Prepare's stage2-v1 archives carry no *.ref files, which `unpack-sdk --verify required` rejects.
+  assert.ok(stage2Cache.with.key.startsWith('release-stage2-v2-'));
+  const stage2Steps = rel.jobs['stage2-linux'].steps;
+  assert.ok(stage2Steps.findIndex((s) => s.id === 'base_tree') > stage2Steps.findIndex((s) => s.id === 'base'));
+  const stage2Save = stage2Steps.findIndex((s) => s.uses?.startsWith('actions/cache/save@'));
+  assert.equal(stage2Steps[stage2Save].if, `${stage2Cache.if} && steps.stage2_cache.outputs.cache-hit != 'true'`);
+  assert.equal(stage2Steps[stage2Save].with.key, '${{ steps.stage2_cache.outputs.cache-primary-key }}');
+  assert.ok(stage2Save > stage2Steps.findIndex((s) => s.name === 'Smoke test stage 2'), 'only a smoke-tested stage 2 is saved');
   assert.match(rel.jobs['stage2-linux'].steps.find((s) => s.name === 'Build stage 2').if, /stage2_cache/);
   const stdCache = workflow('release-host-sdk').jobs['host-sdk-core'].steps.find(s => s.id === 'std_cache');
   assert.match(stdCache.if, /needs\.stdlib-cache-probe\.outputs\.key/);

@@ -250,19 +250,34 @@ jobs:
     - name: Unpack native base
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+    # The base comes from another run, so neither github.sha nor its LLVM and runtime refs identify
+    # the passes, shims and official SDK inside it.
+    - name: Identify the native base
+      id: base_tree
+      run: |-
+        # Not inside $(...): bash drops errexit there, which would hide a failed first pipeline.
+        {
+          find ../base -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+          find ../base -type l -printf '%p -> %l\n' | LC_ALL=C sort
+        } > ../base-tree.sha256
+        digest=$(sha256sum < ../base-tree.sha256)
+        echo "hash=${digest%% *}" >> "$GITHUB_OUTPUT"
+    # Reruns only: every step below ignores anything but an exact hit, and there are no restore-keys.
+    # Prepare's stage2-v1 archives lack the *.ref files verified here, so the names must differ.
     - name: Restore cached stage 2 SDK
       id: stage2_cache
-      if: needs.plan.outputs.bootstrap_mode == 'incremental'
+      if: (needs.plan.outputs.bootstrap_mode == 'full' || needs.plan.outputs.bootstrap_mode == 'incremental')
       uses: actions/cache/restore@v6.1.0
       with:
         path: stage2.tar
-        key: stage2-v1-${{ matrix.platform }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ inputs.version }}
+        key: release-stage2-v2-${{ matrix.platform }}-${{ github.sha }}-${{ inputs.version }}-${{ steps.base.outputs.refs }}-${{ hashFiles('build/pins.json', 'llvm_passes/**') }}-${{ steps.base_tree.outputs.hash }}
     - name: Fetch bootstrap sources
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Unpack cached stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit == 'true'
-      run: node build/ci.mjs unpack-sdk --archives stage2.tar --dir ../stage2 --verify required
+      # The artifact upload below still needs stage2.tar.
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar --dir ../stage2 --verify required --keep-archive true
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -310,7 +325,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
     - uses: actions/cache/save@v6.1.0
-      if: needs.plan.outputs.bootstrap_mode == 'incremental' && steps.stage2_cache.outputs.cache-hit != 'true'
+      if: (needs.plan.outputs.bootstrap_mode == 'full' || needs.plan.outputs.bootstrap_mode == 'incremental') && steps.stage2_cache.outputs.cache-hit != 'true'
       with:
         path: stage2.tar
         key: ${{ steps.stage2_cache.outputs.cache-primary-key }}
@@ -339,7 +354,7 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5,6,7,8]'
+      stdlib_shards: '[1,2,3,4]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
@@ -367,7 +382,7 @@ jobs:
       seed_platform: ${{ matrix.seed_platform }}
       sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
       sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5,6,7,8]'
+      stdlib_shards: '[1,2,3,4]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
@@ -1015,7 +1030,7 @@ jobs:
       seed_platform: linux-x64
       sdk_artifact: ${{ needs.plan.outputs.linux_sdk_artifact }}
       sdk_run_id: ${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}
-      stdlib_shards: '[1,2,3,4,5,6,7,8]'
+      stdlib_shards: '[1,2,3,4]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
       bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}

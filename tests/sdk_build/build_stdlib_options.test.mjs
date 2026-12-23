@@ -445,8 +445,10 @@ test('partitionStdlibTargets levels the measured compile seconds and leaves std.
     // Darwin builds no bitcode. The same packages must still go together.
     assert.deepEqual(partition(natives, count).map(owned), shards.map(owned), `${count} shards: .a only`);
   }
-  // The counts Prepare and Release run today, and the one the weights are tuned for.
-  for (const count of [3, 5, 8]) {
+  const { PREPARE_STDLIB_SHARDS, RELEASE_STDLIB_SHARDS } = await import('../../build/ci/config.mjs');
+  assert.deepEqual([RELEASE_STDLIB_SHARDS.length, PREPARE_STDLIB_SHARDS.length], [4, 8]);
+  // The counts Release and Prepare run today, and two others.
+  for (const count of [3, RELEASE_STDLIB_SHARDS.length, 5, PREPARE_STDLIB_SHARDS.length]) {
     const loads = partition(pairs, count).map(seconds).sort((a, b) => b - a);
     // No split can beat an even share or the largest single package.
     const bound = Math.max(total / count, PACKAGE_WEIGHTS['std.unittest']);

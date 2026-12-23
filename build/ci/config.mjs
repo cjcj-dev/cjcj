@@ -295,7 +295,9 @@ export const RELEASE_SEEDS = Object.freeze(
  */
 export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.3' });
 
-/** Final-stdlib package shards of Prepare's CI SDK lane (Release plans its own counts). */
+/** Final-stdlib package shards per Release host: 5 hosts x 4 fill GitHub's 20 concurrent runners in one wave. */
+export const RELEASE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4]);
+/** Final-stdlib package shards of Prepare's CI SDK lane. */
 export const PREPARE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */

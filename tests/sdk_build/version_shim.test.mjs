@@ -11,6 +11,7 @@ import {
 } from '../../build/build-compiler.mjs';
 import { stage3CacheKeyHash } from '../../build/ci.mjs';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
@@ -76,7 +77,7 @@ function localImports(entry, seen = new Set()) {
   if (seen.has(entry)) return seen;
   seen.add(entry);
   const text = read(entry);
-  for (const match of text.matchAll(/from '(\.{1,2}\/[^']+\.mjs)'/g)) {
+  for (const match of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+\.mjs)['"]/g)) {
     const next = path.posix.normalize(path.posix.join(path.posix.dirname(entry), match[1]));
     localImports(next, seen);
   }
@@ -98,16 +99,106 @@ test('final-std-v5 RECIPE hashes exactly build-stdlib.mjs and its transitive imp
 test('stage 3 target cache key drops VERSION and covers native refs and build inputs', () => {
   const workflow = read('.github/workflows/release-host-sdk.yml');
   assert.doesNotMatch(workflow, /cjcj-target-v1-/);
-  const keys = [...workflow.matchAll(/cjcj-stage3-v3-[^\n]*/g)].map((m) => m[0]);
+  const keys = [...workflow.matchAll(/cjcj-stage3-v4-[^\n]*/g)].map((m) => m[0]);
   // host-sdk-core restores (key + restore-key) and saves.
   assert.equal(keys.length, 3);
   for (const key of keys) {
     assert.doesNotMatch(key, /inputs\.version|env\.VERSION/);
-    assert.match(key, /\$\{\{ steps\.stage3_key\.outputs\.hash \}\}/);
+    assert.match(key, /^cjcj-stage3-v4-\$\{\{ inputs\.platform \}\}-\$\{\{ steps\.stage3_key\.outputs\.hash \}\}-/);
+    // A run ID says nothing about content: a new Prepare run with identical outputs must still hit.
+    assert.doesNotMatch(key, /prepare_run_id|seed_run_id/);
   }
   const step = workflow.slice(workflow.indexOf('id: stage3_key'), workflow.indexOf('id: target_cache'));
-  for (const input of ["'cjpm.lock'", "'packages/*/cjpm.toml'", "'build/compiler/**'", "'runtime_shim/**'", '../base/llvm.ref', '../base/runtime.ref'])
+  for (const input of ["'cjpm.lock'", "'packages/*/cjpm.toml'", "'build/compiler/**'", "'runtime_shim/**'", "'llvm_passes/**'", '../base/llvm.ref', '../base/runtime.ref'])
     assert.ok(step.includes(input), `stage 3 key must include ${input}`);
+});
+
+test('stage 3 key hashes every build-compiler.mjs import that can change its output', () => {
+  const workflow = read('.github/workflows/release-host-sdk.yml');
+  const step = workflow.slice(workflow.indexOf('id: stage3_key'), workflow.indexOf('id: target_cache'));
+  for (const file of localImports('build/build-compiler.mjs')) {
+    // budget.mjs only sets parallelism.
+    if (file === 'build/lib/budget.mjs' || file.startsWith('build/compiler/')) continue;
+    assert.ok(step.includes(`'${file}'`), file);
+  }
+});
+
+test('stage 3 key follows the staged compiler, stdlib and native bytes', { skip: process.platform !== 'linux' }, (t) => {
+  const workflow = read('.github/workflows/release-host-sdk.yml');
+  const step = workflow.slice(workflow.indexOf('id: stage3_key'), workflow.indexOf('- name: Restore incremental stage 3 target cache'));
+  const script = step.slice(step.indexOf('run: |-\n') + 8).replaceAll(/^ {8}/gm, '')
+    .replaceAll('node build/ci.mjs', `'${process.execPath}' '${repo}/build/ci.mjs'`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage3-trees-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  fs.mkdirSync(path.join(dir, 'repo'));
+  // The seed's passes come from Prepare; neither llvm.ref nor buildFingerprint() sees them change.
+  const files = ['stage2/bin/cjc', 'stage2/third_party/llvm/lib/libpasses.a', 'final-std/modules/std.core.cjo',
+    'base/native/lib/shim.a', 'base/llvm.ref', 'base/runtime.ref', 'linux-host/tools/bin/cjpm'];
+  for (const file of files) write(file, file);
+  const link = path.join(dir, 'stage2/third_party/llvm/lib/libLLVM.so');
+  fs.symlinkSync('libLLVM.so.1', link);
+  const output = path.join(dir, 'output');
+  const run = () => {
+    fs.rmSync(output, { force: true });
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+      { cwd: path.join(dir, 'repo'), encoding: 'utf8', env: { ...process.env, PLATFORM: 'linux-x64', REPO_INPUTS: '0123456789abcdef0123', GITHUB_OUTPUT: output } });
+    return result.status === 0 ? fs.readFileSync(output, 'utf8') : null;
+  };
+  const base = run();
+  assert.match(base, /^hash=[0-9a-f]{16}-0123456789abcdef$/m);
+  fs.utimesSync(path.join(dir, files[0]), 1, 1);
+  assert.equal(run(), base, 'timestamps are not content');
+  for (const file of files) {
+    write(file, 'changed');
+    assert.notEqual(run(), base, file);
+    write(file, file);
+  }
+  assert.equal(run(), base);
+  fs.unlinkSync(link);
+  fs.symlinkSync('libLLVM.so.2', link);
+  assert.notEqual(run(), base, 'symlink target');
+  fs.rmSync(path.join(dir, 'final-std'), { recursive: true });
+  assert.equal(run(), null, 'a missing tree fails the step');
+});
+
+test('stage 2 base digest fails when any part of the listing fails', { skip: process.platform !== 'linux' }, (t) => {
+  const workflow = read('.github/workflows/release.yml');
+  const step = workflow.slice(workflow.indexOf('id: base_tree'));
+  const script = step.slice(step.indexOf('run: |-\n') + 8).match(/^(?: {8}.*\n)+/)[0].replaceAll(/^ {8}/gm, '');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-tree-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const base = path.join(dir, 'base'), bin = path.join(dir, 'bin'), output = path.join(dir, 'output');
+  fs.mkdirSync(path.join(dir, 'repo'));
+  fs.mkdirSync(bin);
+  const run = (PATH = process.env.PATH) => {
+    fs.rmSync(output, { force: true });
+    const { status } = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+      { cwd: path.join(dir, 'repo'), encoding: 'utf8', env: { ...process.env, PATH, GITHUB_OUTPUT: output } });
+    return { status, output: fs.existsSync(output) ? fs.readFileSync(output, 'utf8') : '' };
+  };
+  const missing = run();
+  assert.notEqual(missing.status, 0, 'missing ../base');
+  assert.equal(missing.output, '');
+
+  fs.mkdirSync(base);
+  fs.writeFileSync(path.join(base, 'llvm.ref'), 'a');
+  fs.symlinkSync('llvm.ref', path.join(base, 'link'));
+  const good = run();
+  assert.equal(good.status, 0);
+  assert.match(good.output, /^hash=[0-9a-f]{64}\n$/);
+  assert.deepEqual(run(), good, 'the digest is stable');
+  fs.writeFileSync(path.join(base, 'llvm.ref'), 'b');
+  assert.notEqual(run().output, good.output);
+
+  // Hashing the files fails while listing the symlinks still succeeds.
+  fs.writeFileSync(path.join(bin, 'sha256sum'), '#!/bin/sh\ncase "$*" in *../base/*) exit 1;; esac\nPATH=${PATH#*:} exec sha256sum "$@"\n', { mode: 0o755 });
+  const failed = run(`${bin}:${process.env.PATH}`);
+  assert.notEqual(failed.status, 0, 'a failed sha256sum must fail the step');
+  assert.equal(failed.output, '');
 });
 
 test('host-sdk-core sccache uses a 2G cache while stdlib shards keep 512M', () => {

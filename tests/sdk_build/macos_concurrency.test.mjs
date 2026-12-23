@@ -126,7 +126,7 @@ test('Release reserves macOS only for smoke-darwin, plus apple-sdks-pack on a co
   assert.equal(release.jobs['stage2-darwin'], undefined);
   assert.deepEqual(Object.keys(hostSdk.jobs), ['stdlib-cache-probe', 'stdlib-shard', 'host-sdk-core']);
   for (const name of ['host-sdk-core-darwin', 'host-sdk-darwin-x64'])
-    assert.equal(release.jobs[name].with.stdlib_shards, '[1,2,3,4,5,6,7,8]', name);
+    assert.equal(release.jobs[name].with.stdlib_shards, '[1,2,3,4]', name);
   // The former macOS runner cap no longer throttles these matrices.
   for (const name of ['cross-std-darwin', 'cross-std-darwin-from-core', 'package-darwin-native', 'package-darwin'])
     assert.equal(release.jobs[name].strategy['max-parallel'], undefined, name);

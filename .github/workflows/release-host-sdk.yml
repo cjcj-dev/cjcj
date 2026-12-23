@@ -360,18 +360,29 @@ jobs:
     - name: Compute stage 3 target cache inputs
       id: stage3_key
       env:
-        REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/compiler/**', 'build/lib/source-stamps.mjs', 'runtime_shim/**') }}
+        REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/common.mjs', 'build/compiler/**', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/source-stamps.mjs', 'build/package/layout.mjs', 'llvm_passes/**', 'runtime_shim/**') }}
       # The release VERSION is compiled into runtime_shim/cjc_runtime_config.o, not into
       # tracked Cangjie sources, so it is deliberately not part of this key.
-      run: node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../base/runtime.ref --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
+      # Run IDs are not part of it either: the digest below covers every byte stage 3 compiles and
+      # links with. build-compiler.mjs fingerprints only bin/ and the .cjo files, so the LLVM tools
+      # and passes that native-seed copies into ../stage2 must select the cache here.
+      run: |-
+        trees=(../stage2 ../final-std ../base)
+        [[ ! -d ../linux-host/tools ]] || trees+=(../linux-host/tools)
+        {
+          find "${trees[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+          find "${trees[@]}" -type l -printf '%p -> %l\n' | LC_ALL=C sort
+        } > ../stage3-inputs.sha256
+        node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm --github-output ../stage3-inputs.sha256
+        node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../base/runtime.ref,../stage3-inputs.sha256 --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
     - name: Restore incremental stage 3 target cache
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
-        key: cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-stage3-v4-${{ inputs.platform }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
-          cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-
+          cjcj-stage3-v4-${{ inputs.platform }}-${{ steps.stage3_key.outputs.hash }}-
     - name: Unpack incremental stage 3 target cache
       if: steps.target_cache.outputs.cache-matched-key != ''
       run: |-
@@ -410,7 +421,7 @@ jobs:
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
-        key: cjcj-stage3-v3-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-stage3-v4-${{ inputs.platform }}-${{ steps.stage3_key.outputs.hash }}-${{ github.sha }}-${{ github.run_id }}
     - name: Smoke test stage 3 (fast mode)
       if: inputs.incremental && inputs.platform == inputs.seed_platform
       run: node build/ci.mjs smoke --sdk ../host-sdk --label stage3 --checks macro
