@@ -18,6 +18,7 @@
 
 #include <stdlib.h>
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,7 +29,6 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -159,7 +159,8 @@ static BOOL CALLBACK ResolveReleaseFreeHeap(PINIT_ONCE once, PVOID parameter, PV
     (void)context;
     HMODULE runtime = GetModuleHandleA("libcangjie-runtime.dll");
     if (runtime != NULL) {
-        releaseFreeHeap = (ReleaseFreeHeapFn)GetProcAddress(runtime, "CJ_MCC_ReleaseFreeHeap");
+        FARPROC proc = GetProcAddress(runtime, "CJ_MCC_ReleaseFreeHeap");
+        memcpy(&releaseFreeHeap, &proc, sizeof(releaseFreeHeap));
     }
     return TRUE;
 }
@@ -300,11 +301,14 @@ static size_t GetStackSizeFromEnv(const char* name)
     return stackSize;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
 /* Heap syntax follows the consumed runtime's CString::ParseSizeFromEnv,
  * not the independent coroutine-stack parser above. In particular, positive
  * digit strings are converted with base 0 (a leading zero means octal). */
-static int CompilerHeapKilobytes(const char* hard, size_t* result)
+#ifndef _WIN32
+__attribute__((visibility("hidden")))
+#endif
+int CJCJ_CompilerHeapKilobytes(const char* hard, size_t* result)
 {
     if (hard == NULL) return 0;
     char* compact = malloc(strlen(hard) + 1);
@@ -328,26 +332,33 @@ static int CompilerHeapKilobytes(const char* hard, size_t* result)
     }
     /* Preserve runtime base-0 conversion (including partial conversion), but
      * never turn zero or overflowing requests into valid compiler defaults.
+     * Use 64-bit strtoull so LLP64 Windows does not truncate >32-bit counts.
      * Unrecognized requests must reach the original runtime unchanged. */
     const int savedErrno = errno;
     errno = 0;
-    const unsigned long parsed = strtoul(compact, NULL, 0);
+    const unsigned long long parsed = strtoull(compact, NULL, 0);
     const int overflow = errno == ERANGE;
     errno = savedErrno;
     free(compact);
-    if (overflow || parsed == 0 || parsed > SIZE_MAX) return 0;
+    if (overflow || parsed == 0) return 0;
+#if ULLONG_MAX > SIZE_MAX
+    if (parsed > SIZE_MAX) return 0;
+#endif
     const size_t scale = unit == 'g' ? MB : unit == 'm' ? KB : 1;
-    if (parsed > SIZE_MAX / scale) return 0;
+    if ((size_t)parsed > SIZE_MAX / scale) return 0;
     const size_t kilobytes = (size_t)parsed * scale;
     if (kilobytes > SIZE_MAX / KB) return 0;
     *result = kilobytes;
     return 1;
 }
 
-__attribute__((visibility("hidden"))) int CJCJ_CompilerHeapBelowMinimum(const char* hard)
+#ifndef _WIN32
+__attribute__((visibility("hidden")))
+#endif
+int CJCJ_CompilerHeapBelowMinimum(const char* hard)
 {
     size_t size;
-    return hard == NULL || (CompilerHeapKilobytes(hard, &size) && size < 4 * MB);
+    return hard == NULL || (CJCJ_CompilerHeapKilobytes(hard, &size) && size < (size_t)4 * MB);
 }
 #endif
 
@@ -624,7 +635,9 @@ __attribute__((constructor)) static void CallRuntime(void)
     HMODULE msvcrt = GetModuleHandleA("msvcrt.dll");
     if (msvcrt != NULL) {
         typedef int (__cdecl *PutEnvFn)(const char*);
-        PutEnvFn putEnv = (PutEnvFn)GetProcAddress(msvcrt, "_putenv");
+        PutEnvFn putEnv = NULL;
+        FARPROC proc = GetProcAddress(msvcrt, "_putenv");
+        memcpy(&putEnv, &proc, sizeof(putEnv));
         if (putEnv != NULL) {
             char entry[sizeof("cjStackSize=") + sizeof(stackSize)];
             (void)snprintf(entry, sizeof(entry), "cjStackSize=%s", stackSize);
@@ -634,7 +647,9 @@ __attribute__((constructor)) static void CallRuntime(void)
     HMODULE ucrt = GetModuleHandleA("ucrtbase.dll");
     if (ucrt != NULL) {
         typedef errno_t (__cdecl *PutEnvSecureFn)(const char*, const char*);
-        PutEnvSecureFn putEnvSecure = (PutEnvSecureFn)GetProcAddress(ucrt, "_putenv_s");
+        PutEnvSecureFn putEnvSecure = NULL;
+        FARPROC proc = GetProcAddress(ucrt, "_putenv_s");
+        memcpy(&putEnvSecure, &proc, sizeof(putEnvSecure));
         if (putEnvSecure != NULL) {
             (void)putEnvSecure("cjStackSize", stackSize);
         }

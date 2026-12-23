@@ -678,8 +678,7 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
   compile('cjc_runtime_config', [
     '-std=c11', '-D_POSIX_C_SOURCE=200809L', ...runtimeConfigDefines(env),
   ]);
-  if (platform.os === 'linux')
-    compile('cjc_heap_defaults', ['-std=c11', ...(legacyHost ? ['-DCJCJ_LEGACY_HOST_RUNTIME'] : [])]);
+  compile('cjc_heap_defaults', ['-std=c11', ...(legacyHost ? ['-DCJCJ_LEGACY_HOST_RUNTIME'] : [])]);
   buildSupport(source, compileEnv, { cc, archArgs, targetWin: win });
 
   const disabled = env.CJCJ_DISABLE_MIMALLOC === '1';
@@ -918,10 +917,21 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       }
       const rootText = saved[0][1].toString();
       const pkgText = saved[2][1].toString();
-      // The pinned Linux host exports only CJ_MRT_CjRuntimeInit.
-      legacyHost = platform.os === 'linux' && !runCapture('nm', [
-        '-D', path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.so'),
-      ]).includes('CJ_MRT_CjRuntimeInitWithConfigV1');
+      // The pinned Linux/Windows official hosts export only CJ_MRT_CjRuntimeInit.
+      if (platform.os === 'linux') {
+        legacyHost = !runCapture('nm', [
+          '-D', path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.so'),
+        ]).includes('CJ_MRT_CjRuntimeInitWithConfigV1');
+      } else if (platform.os === 'win32') {
+        const hostRuntime = path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.dll');
+        const readobj = [
+          path.join(mingw, 'bin/llvm-readobj' + hostExe),
+          path.join(native, 'third_party/llvm/bin/llvm-readobj' + hostExe),
+        ].find(isFile);
+        legacyHost = !readobj || !isFile(hostRuntime) || !runCapture(readobj, [
+          '--coff-exports', hostRuntime,
+        ]).includes('CJ_MRT_CjRuntimeInitWithConfigV1');
+      }
       if (!win) {
         const directory = path.join(native, 'third_party/llvm', platform.llvmDirectory);
         stage1LlvmRelative = 'runtime_shim/stage1-' + platform.llvmLibrary;
@@ -1027,7 +1037,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         if (win) {
           cliTempDir = path.join(source, '.native-link');
           rmrf(cliTempDir);
-          linkOption = await buildWindowsCompilerOverrideLinkOption(source, native, mingw, cliTempDir);
+          linkOption = await buildWindowsCompilerOverrideLinkOption(source, native, mingw, cliTempDir, {
+            supportsConfigV1: !legacyHost,
+          });
         } else {
           const unixOverride = await buildUnixCompilerOverrideLinkOption(
             source,
@@ -1058,6 +1070,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       } else if (win) {
         await withWindowsCompilerLinks(source, native, mingw, build, {
           prepareWorkspace: (workspace) => prepareTrimpath(workspace, { pgoOption }),
+          supportsConfigV1: !legacyHost,
         });
       } else {
         await withUnixCompilerRpath(

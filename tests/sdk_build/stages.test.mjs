@@ -265,16 +265,48 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
       assert.ok(flags.includes(path.normalize(link)));
       assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
       assert.ok(flags.includes('runtime_shim/libcjselfhost_support.a'));
-      assert.equal(flags.includes('runtime_shim/cjc_heap_defaults.o'),os==='linux');
+      assert.ok(flags.includes('runtime_shim/cjc_heap_defaults.o'),key+' must link cjc_heap_defaults.o');
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInit'),os==='linux');
       assert.ok(flags.includes('runtime_shim/cjc_llvm_backend.o'));
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),os==='linux'&&supports);
     }
-    if(os==='linux')assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c')));
+    assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c')));
     assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_mimalloc.c')));
     assert.ok(!workspaceText.includes('cjc_mimalloc.o'),'workspace cjpm.toml must not link cjc_mimalloc.o');
+    assert.ok(!workspaceText.includes('cjc_heap_defaults.o'),'workspace cjpm.toml must not link cjc_heap_defaults.o');
   });
 }
+
+test('Windows compiler links cjc_heap_defaults and --wrap for packages/cjc only, honoring supportsConfigV1',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
+  assert.ok(!workspaceText.includes('cjc_heap_defaults.o'));
+  assert.ok(!workspaceText.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+  for(const nonCompiler of ['packages/utils/cjpm.toml','packages/compiler_unittest/cjpm.toml']){
+    const text=fs.readFileSync(path.join(repo,nonCompiler),'utf8');
+    assert.ok(!text.includes('cjc_heap_defaults.o'),nonCompiler);
+    assert.ok(!text.includes('--wrap=CJ_MRT_CjRuntimeInit'),nonCompiler);
+  }
+  for(const supportsConfigV1 of [true,false]){
+    await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+      const cjcManifest=fs.readFileSync(path.join(source,'.native-link/packages/cjc/cjpm.toml'),'utf8');
+      const flags=effectiveLinkOptions(cjcManifest,'windows_x86_64');
+      assert.ok(flags.includes('runtime_shim/cjc_heap_defaults.o'));
+      assert.ok(flags.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+      assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),supportsConfigV1);
+      const unittestManifest=fs.readFileSync(path.join(source,'.native-link/packages/compiler_unittest/cjpm.toml'),'utf8');
+      const unittestFlags=effectiveLinkOptions(unittestManifest,'windows_x86_64');
+      assert.ok(!unittestFlags.includes('runtime_shim/cjc_heap_defaults.o'));
+      assert.ok(!unittestFlags.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+    },{supportsConfigV1});
+    const override=await buildWindowsCompilerOverrideLinkOption(
+      source,sdk,mingw,path.join(source,'.native-link'),{supportsConfigV1});
+    const tokens=override.split(/\s+/);
+    assert.ok(tokens.includes('runtime_shim/cjc_heap_defaults.o'));
+    assert.ok(tokens.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+    assert.equal(tokens.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),supportsConfigV1);
+  }
+});
 
 const tuple='linux_x86_64_cjnative';
 function fixture(t){
