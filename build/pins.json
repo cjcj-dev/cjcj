@@ -7,11 +7,11 @@
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "ded2eb36b815d1cab4ad4238dda2aa5a7eb3b7d9"
+      "sha": "26ce9bebf25bb7519fc1a13b3c2d53d0bdbd9dc4"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
-      "sha": "8c7f2670975c1ccd0ccd069e89dbad30b9d82086"
+      "sha": "18e539906097255dbbb406576bf932b29e4adf73"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
