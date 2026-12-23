@@ -4,8 +4,8 @@
 Generates post-opt Cangjie bitcode (classes, arrays, invoke/EH, recursion stack
 checks, loop safepoint, FFI call, -g debug info, Cangjie_PACKAGE_ID) once on
 Linux x86-64, then lowers it with llc at -O0 and -O2 to both .s and .o across
-all 5 shipped native targets and validates ABI/section invariants via llvm-readobj
-and llvm-objdump.
+all 5 shipped native targets and validates ABI/section invariants via llvm-objdump
+and the object files' own section headers.
 """
 import argparse
 import os
@@ -86,22 +86,74 @@ def parse_objdump_sections(objdump_out):
     return sections
 
 
-def coff_section_characteristics(obj_path):
-    """Parse COFF section headers directly so IMAGE_SCN_MEM_WRITE is verified without llvm-readobj."""
-    data = obj_path.read_bytes()
+def coff_section_characteristics(data):
+    """Return (name, Characteristics) for every COFF section; names may repeat."""
     _machine, num_sec, _ts, symtab_off, num_syms, opt_hdr_size, _chars = struct.unpack_from("<HHIIIHH", data, 0)
     strtab_off = symtab_off + num_syms * 18
     sec_off = 20 + opt_hdr_size
-    out = {}
+    out = []
     for i in range(num_sec):
         off = sec_off + i * 40
         raw_name = data[off : off + 8].split(b"\x00", 1)[0].decode("ascii", errors="replace")
         if raw_name.startswith("/") and raw_name[1:].isdigit() and symtab_off:
             s_off = strtab_off + int(raw_name[1:])
             raw_name = data[s_off : data.index(b"\x00", s_off)].decode("ascii", errors="replace")
-        characteristics = struct.unpack_from("<I", data, off + 36)[0]
-        out[raw_name] = characteristics
+        out.append((raw_name, struct.unpack_from("<I", data, off + 36)[0]))
     return out
+
+
+def elf_section_flags(data):
+    """Return (name, sh_flags) for every ELF64 little-endian section; names may repeat."""
+    shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    headers = [struct.unpack_from("<IIQQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    names_off = headers[shstrndx][4]
+    out = []
+    for name, _type, flags, _addr, _offset in headers:
+        off = names_off + name
+        out.append((data[off : data.index(b"\x00", off)].decode("ascii", errors="replace"), flags))
+    return out
+
+
+def macho_section_segments(data):
+    """Return (section, segment) for every section of a 64-bit little-endian Mach-O object."""
+    LC_SEGMENT_64 = 0x19
+    out = []
+    off = 32
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd == LC_SEGMENT_64:
+            for i in range(struct.unpack_from("<I", data, off + 64)[0]):
+                names = struct.unpack_from("<16s16s", data, off + 72 + i * 80)
+                out.append(tuple(n.rstrip(b"\x00").decode("ascii", errors="replace") for n in names))
+        off += cmdsize
+    return out
+
+
+def verify_funcmap_read_only(obj_path, target, opt):
+    """Check every function-map section, since ELF and COFF may emit one per function."""
+    data = obj_path.read_bytes()
+    if "apple-darwin" in target:
+        name = "__cjfuncmap3"
+        found = [segment for sec, segment in macho_section_segments(data) if sec == name]
+        bad = [segment for segment in found if segment != "__DATA_CONST"]
+        rule = "be in segment __DATA_CONST"
+    elif "mingw32" in target:
+        IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE = 0x40000000, 0x80000000
+        name = ".cjfuncmap3$m"
+        found = [chars for sec, chars in coff_section_characteristics(data) if sec == name]
+        bad = [hex(c) for c in found if c & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE) != IMAGE_SCN_MEM_READ]
+        rule = "carry IMAGE_SCN_MEM_READ and not IMAGE_SCN_MEM_WRITE"
+    else:
+        SHF_WRITE, SHF_ALLOC = 0x1, 0x2
+        name = "cjmeta_funcmap3"
+        found = [flags for sec, flags in elf_section_flags(data) if sec == name]
+        bad = [hex(f) for f in found if f & (SHF_WRITE | SHF_ALLOC) != SHF_ALLOC]
+        rule = "carry SHF_ALLOC and not SHF_WRITE"
+    if not found:
+        raise RuntimeError(f"{target} {opt}: no {name} section header found")
+    if bad:
+        raise RuntimeError(f"{target} {opt}: {len(bad)}/{len(found)} {name} section(s) must {rule} (got {bad})")
 
 
 def verify_target(llvm_bin, target, opt, bc_path, out_dir, env):
@@ -128,21 +180,19 @@ def verify_target(llvm_bin, target, opt, bc_path, out_dir, env):
         by_name[sec["name"]] = by_name.get(sec["name"], 0) + sec["size"]
 
     if "apple-darwin" in target:
-        for req in ("__cjstackmap", "__cjfuncmap", "__cjinit_func"):
+        for req in ("__cjstackmap", "__cjfuncmap3", "__cjinit_func"):
             if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty Mach-O section {req} (got {sorted(by_name)})")
     elif "mingw32" in target:
-        for req in (".cjsm$m", ".cjfuncmap$m", ".cjinit_function"):
+        for req in (".cjsm$m", ".cjfuncmap3$m", ".cjinit_function"):
             if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty COFF section {req} (got {sorted(by_name)})")
-        chars = coff_section_characteristics(obj_path)
-        IMAGE_SCN_MEM_WRITE = 0x80000000
-        if not (chars.get(".cjfuncmap$m", 0) & IMAGE_SCN_MEM_WRITE):
-            raise RuntimeError(f"{target} {opt}: COFF .cjfuncmap$m must carry IMAGE_SCN_MEM_WRITE (0x{chars.get('.cjfuncmap$m', 0):x})")
     else:
-        for req in ("cjmeta_stackmap", "cjmeta_funcmap"):
+        for req in ("cjmeta_stackmap", "cjmeta_funcmap3"):
             if by_name.get(req, 0) == 0:
                 raise RuntimeError(f"{target} {opt}: missing or empty ELF section {req} (got {sorted(by_name)})")
+
+    verify_funcmap_read_only(obj_path, target, opt)
 
     print(f"PASS {target:26s} {opt} (asm+obj, sections verified)", flush=True)
 
@@ -152,7 +202,7 @@ def main():
     parser.add_argument("sdk", type=Path, help="Linux x64 SDK root")
     parser.add_argument("out", type=Path, help="Output directory")
     parser.add_argument("--cjc", type=Path, default=None, help="Override cjc executable")
-    parser.add_argument("--llvm-bin", type=Path, default=None, help="Override LLVM bin dir (llc/llvm-dis/llvm-as/llvm-readobj)")
+    parser.add_argument("--llvm-bin", type=Path, default=None, help="Override LLVM bin dir (llc/llvm-dis/llvm-as/llvm-objdump)")
     parser.add_argument("--llvm-lib", type=Path, default=None, help="Override LLVM lib dir for LD_LIBRARY_PATH")
     args = parser.parse_args()
 
