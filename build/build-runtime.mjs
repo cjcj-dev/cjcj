@@ -22,8 +22,9 @@ import {
   verifyIosRuntime,
 } from './lib/darwin-cross.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
-import { nativeBuildEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinX64, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { nativeBuildEnvironment, requireWindowsToolchain, resolveHostPython } from './lib/environment.mjs';
+import { checkDarwinX64, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
+import { verifyWindowsRuntime, windowsCrossConfig } from './lib/windows-cross.mjs';
 import { ensureRosetta } from './setup.mjs';
 
 const options = parseCliArgs();
@@ -46,6 +47,11 @@ const env = {
 const darwinCross = !cross && darwinX64OnArm(platform);
 const linuxCrossDarwin = !cross && darwinOnLinux(platform);
 const darwin = linuxCrossDarwin ? darwinCrossConfig(platform, work) : null;
+// CJCJ_NATIVE_LLVM_BIN selects the native MSYS2 build; only the native-windows-tools action sets it.
+const linuxCrossWindows = !cross && winX64OnLinux(platform) && !env.CJCJ_NATIVE_LLVM_BIN;
+const windowsCross = linuxCrossWindows
+  ? windowsCrossConfig(options['windows-toolchain'] || requireWindowsToolchain('the Windows runtime build'))
+  : null;
 const opts = { cwd, env };
 const python = await resolveHostPython(options.sdk, env);
 if (darwinCross) {
@@ -128,6 +134,26 @@ function buildNativeRuntime() {
     });
     if (env.SCCACHE_PATH)
       env.CMAKE_C_COMPILER_LAUNCHER = env.CMAKE_CXX_COMPILER_LAUNCHER = env.SCCACHE_PATH;
+  } else if (linuxCrossWindows) {
+    // Same contract as --cross windows-x64: build.py and the runtime's CMake files name plain
+    // `clang`, which must be llvm-mingw's here, so its bin directory leads PATH.
+    args.push('--target-toolchain', windowsCross.bin);
+    const tools = {
+      CMAKE_AR: windowsCross.ar, CMAKE_RANLIB: windowsCross.ranlib, CMAKE_STRIP: windowsCross.strip,
+      CMAKE_RC_COMPILER: windowsCross.windres, WINDOWS_EXPORT_READOBJ: windowsCross.readobj,
+    };
+    Object.assign(env, tools, {
+      PATH: windowsCross.bin + ':' + env.PATH,
+      CMAKE_PREFIX_PATH: windowsCross.sysroot,
+      CC: windowsCross.cc, CXX: windowsCross.cxx, LDFLAGS: '-fuse-ld=lld',
+      AR: windowsCross.ar, RANLIB: windowsCross.ranlib, STRIP: windowsCross.strip,
+      CMAKE_C_COMPILER: windowsCross.cc, CMAKE_CXX_COMPILER: windowsCross.cxx,
+    });
+    if (env.SCCACHE_PATH)
+      env.CMAKE_C_COMPILER_LAUNCHER = env.CMAKE_CXX_COMPILER_LAUNCHER = env.SCCACHE_PATH;
+    // CMake itself ignores these environment variables, so also name the tools in the toolchain file.
+    for (const [name, tool] of Object.entries(tools))
+      cmake += `set(${name} "${tool}" CACHE FILEPATH "" FORCE)\n`;
   } else if (!cross) {
     if (windows) cmake += 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n';
     if (platform.os === 'darwin')
@@ -200,7 +226,7 @@ function buildNativeRuntime() {
     env.CMAKE_TOOLCHAIN_FILE = toolchain.replaceAll('\\', '/');
   }
   function buildPy(args) {
-    if (!cross && windows) {
+    if (!cross && windows && !linuxCrossWindows) {
       run(
         env.MSYS2_BASH,
         [
@@ -227,7 +253,7 @@ function buildNativeRuntime() {
       run(python, ['-I', ...entry, 'build.py', ...args], opts);
     }
   }
-  if (cross || linuxCrossDarwin) buildPy(['clean']);
+  if (cross || linuxCrossDarwin || linuxCrossWindows) buildPy(['clean']);
   buildPy(args);
   buildPy(['install', '--prefix', out]);
   const lib = out + '/runtime/lib/' + tuple;
@@ -255,6 +281,11 @@ function buildNativeRuntime() {
       const file = lib + '/libcangjie-runtime.dylib';
       finalizeDarwinBinary(file, darwin);
       verifyDarwinRuntime(file, darwin);
+      return;
+    }
+    if (linuxCrossWindows) {
+      // Linux cannot load the DLL, so check its headers, exports and imports instead.
+      verifyWindowsRuntime(lib + '/libcangjie-runtime.dll', windowsCross);
       return;
     }
     if (darwinCross)

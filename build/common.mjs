@@ -130,8 +130,39 @@ export function tar() {
     : 'tar';
 }
 
+// GNU tar cannot read .zip files; Windows' bsdtar can. unzip has no --strip-components, so unpack
+// beside the final files (renames must stay on one filesystem) and move the wanted level up.
+function extractZip(archive, dest, args) {
+  let strip = 0;
+  for (const arg of args) {
+    const count = /^--strip-components=(\d+)$/.exec(arg)?.[1];
+    if (count === undefined) throw Error('unsupported .zip extraction argument: ' + arg);
+    strip = Number(count);
+  }
+  if (!strip) return run('unzip', ['-q', '-o', archive, '-d', dest]);
+  const stage = sync.mkdtempSync(path.join(dest, '.unzip-'));
+  try {
+    run('unzip', ['-q', '-o', archive, '-d', stage]);
+    let roots = [stage];
+    for (let level = 0; level < strip; level++)
+      roots = roots.flatMap((root) => sync.readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(root, entry.name)));
+    const files = roots.flatMap((root) => sync.readdirSync(root).map((name) => path.join(root, name)));
+    if (!files.length) throw Error(`nothing left in ${archive} after stripping ${strip} path components`);
+    for (const file of files) {
+      const target = path.join(dest, path.basename(file));
+      if (sync.existsSync(target)) copyTree(file, target);
+      else sync.renameSync(file, target);
+    }
+  } finally {
+    rmrf(stage);
+  }
+}
+
 export function extractArchive(archive, dest, args = []) {
   ensureDir(dest);
+  if (process.platform !== 'win32' && /\.zip$/i.test(archive)) return extractZip(archive, dest, args);
   run(tar(), ['-xf', archive, '-C', dest, ...args]);
 }
 

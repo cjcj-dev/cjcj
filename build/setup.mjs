@@ -33,7 +33,7 @@ import {
 } from './lib/darwin-cross.mjs';
 import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinArch, checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { checkDarwinArch, checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 
 const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 
@@ -304,15 +304,29 @@ export function darwinCrossDepsForMode(mode, isUbuntu22, darwinPackages) {
   return [...new Set([...linuxDepsForMode(mode, isUbuntu22), ...darwinPackages])];
 }
 
+// Host tools of a Linux-hosted Windows build. llvm-mingw itself comes from `windows-cross-toolchain`.
+const windowsCrossPackages = [
+  'clang', 'lld', 'cmake', 'ninja-build', 'make', 'coreutils', 'binutils', 'build-essential',
+  'swig', 'unzip', 'python3-dev',
+];
+
+/** Prepare replaces the native package list; other modes also run Linux compilers and tools. */
+export function windowsCrossDepsForMode(mode, isUbuntu22) {
+  if (mode === 'prepare') return [...windowsCrossPackages];
+  return [...new Set([...linuxDepsForMode(mode, isUbuntu22), ...windowsCrossPackages])];
+}
+
 async function deps(platform, mode, targets) {
   if (!['full', 'prepare', 'cross', 'ci'].includes(mode))
     throw Error('expected prepare, full, cross, or ci');
   const cross = needsDarwinCrossTools(platform, targets);
-  if (platform.os === 'linux' || cross) {
+  const windowsCross = winX64OnLinux(platform);
+  if (platform.os === 'linux' || cross || windowsCross) {
     const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
     run('sudo', ['apt-get', 'update', '-qq', ...LINUX_APT_RETRIES]);
     const darwin = cross ? darwinCrossPackages() : null;
-    const packages = darwin ? darwinCrossDepsForMode(mode, old, darwin.packages) : linuxDepsForMode(mode, old);
+    const packages = darwin ? darwinCrossDepsForMode(mode, old, darwin.packages)
+      : windowsCross ? windowsCrossDepsForMode(mode, old) : linuxDepsForMode(mode, old);
     const installer = commandExists('apt-fast') ? 'apt-fast' : 'apt-get';
     if (installer === 'apt-get') prefetchAptPackagesWithAria2(packages);
     run('sudo', [
