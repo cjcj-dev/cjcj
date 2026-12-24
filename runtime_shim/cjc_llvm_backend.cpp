@@ -95,7 +95,9 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     for (Function &f : m) {
         if (!framePointer.empty() && !f.hasFnAttribute("frame-pointer"))
             f.addFnAttr("frame-pointer", framePointer);
-        codegen::setFunctionAttributes(f, cpu, features);
+        // Optimization may already have set these features; LLVM appends duplicates.
+        bool applied = f.getFnAttribute("target-features").getValueAsString() == features;
+        codegen::setFunctionAttributes(f, cpu, applied ? StringRef() : features);
     }
 }
 
@@ -315,14 +317,16 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     std::string featureString = features.getString();
     {
         // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
-        // (llvm/tools/opt/opt.cpp:384, 705-720). Native targets pass -mcpu/-mattr
-        // only to llc, whereas Wasm passes its -mattr list to both opt and llc
-        // (packages/driver/src/ToolOptions.cj:34-42).
+        // (llvm/tools/opt/opt.cpp:384, 705-720). Wasm passes its -mattr list to both
+        // opt and llc (packages/driver/src/ToolOptions.cj:34-42). An explicit CPU also
+        // reaches the optimizer, so its cost models match instruction selection. The
+        // driver spells an unspecified CPU as "generic"; keep the opt defaults for it.
         std::unique_ptr<TargetMachine> optTM;
         std::string optCPU, optFeatures;
         if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
-            optCPU = codegen::getCPUStr();
-            optFeatures = tt.isWasm() && !featureString.empty() ? featureString : codegen::getFeaturesStr();
+            bool explicitCPU = !cpu.empty() && cpu != "generic";
+            optCPU = explicitCPU ? cpu.str() : codegen::getCPUStr();
+            optFeatures = (explicitCPU || tt.isWasm()) && !featureString.empty() ? featureString : codegen::getFeaturesStr();
             optTM.reset(target->createTargetMachine(tt, optCPU, optFeatures, options,
                 codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
