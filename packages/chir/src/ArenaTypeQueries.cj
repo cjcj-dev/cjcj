@@ -872,6 +872,19 @@ private func ArenaMethodMatches(types: ChirTypeInterner, declared: ChirTypeId, a
 public func ArenaGetExpectedFunc(types: ChirTypeInterner, owner: DefId, name: String, signature: ChirTypeId,
     isStatic: Bool, bindings: HashMap<ChirTypeId, ChirTypeId>, args: Array<ChirTypeId>, checkAbstractMethod: Bool,
     pkg!: Option<ChirArenaPackage> = None): Option<FuncId> {
+    if (let Some(index) <- pkg.flatMap({ p => p.methodIndex })) {
+        let candidates = index.Candidates(ArenaMethodKey(owner, name, isStatic, args.size,
+            Int64(types.ReadType(signature).argLen))) ?? return None
+        for (relaxed in [false, true]) {
+            for ((id, raw) in candidates) {
+                if (ArenaMethodAccepts(types, id, signature, isStatic, bindings, args, relaxed)) {
+                    return ArenaMethodResult(types, owner, id, raw, checkAbstractMethod)
+                }
+            }
+        }
+        return None
+    }
+    // Declarations are still growing (or no package is known): scan the owner.
     let methods = types.ReadDefinition(owner).methods
     for (relaxed in [false, true]) {
         for (i in 0..methods.len) {
@@ -883,18 +896,28 @@ public func ArenaGetExpectedFunc(types: ChirTypeInterner, owner: DefId, name: St
             let original = types.ReadFunction(raw)
             if (original.sourceName == ARENA_INVALID_ID || types.ReadString(original.sourceName) != name ||
                 types.ReadType(method.signature).argLen != types.ReadType(signature).argLen) { continue }
-            let local = bindings.clone()
-            for (j in 0..method.genericParams.len) {
-                local[types.DeclarationIdAt(method.genericParams, j)] = args[Int64(j)]
+            if (ArenaMethodAccepts(types, id, signature, isStatic, bindings, args, relaxed)) {
+                return ArenaMethodResult(types, owner, id, raw, checkAbstractMethod)
             }
-            if (!ArenaMethodMatches(types, method.signature, signature, local, isStatic, relaxed)) { continue }
-            let result = if (original.owner == owner) { raw } else { id }
-            let fn = types.ReadFunction(result)
-            if (!checkAbstractMethod && ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.ABSTRACT)) { return None }
-            return result
         }
     }
     return None
+}
+
+private func ArenaMethodAccepts(types: ChirTypeInterner, id: FuncId, signature: ChirTypeId, isStatic: Bool,
+    bindings: HashMap<ChirTypeId, ChirTypeId>, args: Array<ChirTypeId>, relaxed: Bool): Bool {
+    let method = types.ReadFunction(id)
+    let local = bindings.clone()
+    for (j in 0..method.genericParams.len) { local[types.DeclarationIdAt(method.genericParams, j)] = args[Int64(j)] }
+    return ArenaMethodMatches(types, method.signature, signature, local, isStatic, relaxed)
+}
+
+private func ArenaMethodResult(types: ChirTypeInterner, owner: DefId, id: FuncId, raw: FuncId,
+    checkAbstractMethod: Bool): Option<FuncId> {
+    let result = if (types.ReadFunction(raw).owner == owner) { raw } else { id }
+    let fn = types.ReadFunction(result)
+    if (!checkAbstractMethod && ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.ABSTRACT)) { return None }
+    return result
 }
 
 public func ArenaGetExpectedFunc(types: ChirTypeInterner, receiver: ChirTypeId, name: String, signature: ChirTypeId,

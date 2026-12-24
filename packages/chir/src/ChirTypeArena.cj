@@ -328,6 +328,40 @@ public abstract class ChirTypeInterner <: ChirTypeReader {
     public func InternNullConstant(ty: ChirTypeId): ConstId { InternConstant(ArenaLiteral(LiteralKind.NULL, ty, 0)) }
 }
 
+// Collects one definition's methods so its immutable span is written once. A span
+// that was already read keeps its contents: later publications either fill the
+// unused tail of the builder's own region or move to a larger region.
+class DefMethodBuilder {
+    let ids = ArrayList<FuncId>()
+    var span: ArenaSpan
+    private var capacity: UInt32
+
+    init(previous: ArenaSpan, declIds: ArenaBuffer<UInt32>) {
+        span = previous
+        capacity = previous.len
+        for (i in 0..previous.len) { ids.add(declIds[previous.start + i]) }
+    }
+
+    func Holds(methods: ArenaSpan): Bool {
+        methods.start == span.start && methods.len == span.len && Int64(methods.len) == ids.size
+    }
+
+    func Publish(declIds: ArenaBuffer<UInt32>): ArenaSpan {
+        let size = UInt32(ids.size)
+        var first = span.len
+        var start = span.start
+        if (size > capacity) {
+            // The usual single publication is exact; only repeated ones reserve slack.
+            capacity = if (span.len == 0) { size } else { max(size, span.len * 2) }
+            start = declIds.Reserve(capacity)
+            first = 0
+        }
+        for (i in first..size) { declIds[start + i] = ids[Int64(i)] }
+        span = ArenaSpan(start: start, len: size)
+        return span
+    }
+}
+
 // Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
 public class ChirTypeArena <: ChirTypeInterner {
     // Even epochs have clean secondary readers. The first shared edit makes the epoch odd.
@@ -377,6 +411,8 @@ public class ChirTypeArena <: ChirTypeInterner {
     private var vtables = ArenaBuffer<ArenaVTableSlot>(ArenaVTableSlot())
     private var virtualMethods = ArenaBuffer<ArenaVirtualMethodSlot>(ArenaVirtualMethodSlot())
     private var declIds = ArenaBuffer<UInt32>(ARENA_INVALID_ID)
+    // Methods added since the last read-only phase, guarded by mutex.
+    private let methodBuilders = HashMap<DefId, DefMethodBuilder>()
     private let constantHeads = HashMap<Int64, ConstId>()
     private var constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
     // Coalesced imports share an ABI declaration but bind their own generic parameters.
@@ -403,6 +439,7 @@ public class ChirTypeArena <: ChirTypeInterner {
 
     public func Clone(): ChirTypeArena {
         synchronized(mutex) {
+            PublishAllMethods()
             let newPhase = ChirTypeReadPhase()
             let newStrings = strings.Clone(newPhase)
             let newLocations = functionLocations.Clone(newStrings)
@@ -453,6 +490,7 @@ public class ChirTypeArena <: ChirTypeInterner {
         synchronized(mutex) {
             RequireWritable()
             IndexExtensions()
+            PublishAllMethods()
             phase.readOnly = true
         }
         try {
@@ -508,7 +546,10 @@ public class ChirTypeArena <: ChirTypeInterner {
     }
     public func ReadDefinition(id: DefId): DefSlot {
         if (readOnly) { return defs[id] }
-        synchronized(mutex) { defs[id] }
+        synchronized(mutex) {
+            if (let Some(builder) <- methodBuilders.get(id)) { PublishMethods(id, builder) }
+            defs[id]
+        }
     }
     public func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot {
         if (readOnly) { return constructors[id] }
@@ -973,6 +1014,22 @@ public class ChirTypeArena <: ChirTypeInterner {
             extensionsDirty = true
         }
         defs[id] = row
+        // The row is authoritative. Keep the builder only when it holds exactly this list.
+        if ((let Some(builder) <- methodBuilders.get(id)) && !builder.Holds(row.methods)) {
+            methodBuilders.remove(id)
+        }
+    }
+
+    private func PublishMethods(id: DefId, builder: DefMethodBuilder): Unit {
+        if (builder.Holds(builder.span)) { return }
+        var row = defs[id]
+        row.methods = builder.Publish(declIds)
+        defs[id] = row
+    }
+
+    private func PublishAllMethods(): Unit {
+        for ((id, builder) in methodBuilders) { PublishMethods(id, builder) }
+        methodBuilders.clear()
     }
 
     public func StoreDeclarationIds(ids: Array<UInt32>): ArenaSpan {
@@ -1002,14 +1059,11 @@ public class ChirTypeArena <: ChirTypeInterner {
     public func AddDefMethod(def: DefId, method: FuncId): Unit {
         synchronized(mutex) {
             RequireWritable()
-            var row = defs[def]
+            let previous = defs[def].methods
             ArenaIndex(method, funcs.size)
-            let previous = row.methods
-            let ids = Array<FuncId>(Int64(previous.len) + 1, { i =>
-                if (i == Int64(previous.len)) { method } else { declIds[previous.start + UInt32(i)] }
-            })
-            row.methods = declIds.Append(ids)
-            defs[def] = row
+            let builder = methodBuilders.get(def) ?? DefMethodBuilder(previous, declIds)
+            builder.ids.add(method)
+            methodBuilders[def] = builder
         }
     }
 

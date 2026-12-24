@@ -94,9 +94,7 @@ public class TyVarScope {
             return
         }
         if (let Some(typeManager) <- manager) {
-            for (tyVar in tyVars) {
-                typeManager.ReleaseTyVar(tyVar)
-            }
+            typeManager.ReleaseTyVars(tyVars)
             typeManager.PopTyVarScope(this)
         }
         closed = true
@@ -569,7 +567,7 @@ private class CanonicalTypeStore {
         let (generation, snapshot) = if ((let Some(gen) <- (ty as GenericsTy)) &&
             gen.IsPlaceholder() && !gen.HasTypeArgs()) {
             (gen.placeholderGeneration, noPlaceholderSnapshot)
-        } else if (snapshotChildren) {
+        } else if (snapshotChildren && ty.HasPlaceholder()) {
             ty.PlaceholderGenerationSnapshot()
         } else {
             (0u64, noPlaceholderSnapshot)
@@ -777,7 +775,8 @@ private class CanonicalTypeStore {
         }
     }
 
-    public func ForgetPlaceholder(placeholder: GenericsTy): Unit {
+    public func ForgetPlaceholders(placeholders: ArrayList<GenericsTy>): Unit {
+        if (placeholders.isEmpty()) { return }
         let shard = shards[0]
         synchronized(shard.mutex) {
             if (shard.entries.isEmpty()) { return }
@@ -785,7 +784,7 @@ private class CanonicalTypeStore {
             for (i in 0..shard.entries.size) {
                 let entry = shard.entries[i]
                 let ty = entry.ty ?? continue
-                if (ty.Contains(placeholder)) {
+                if (ty.ContainsAny(placeholders)) {
                     // Keep the links and slot indices of live types intact.
                     shard.entries[i] = CanonicalTyEntry(None, next: entry.next)
                 } else {
@@ -795,7 +794,9 @@ private class CanonicalTypeStore {
             if (!retained) {
                 ClearLocked()
             } else {
-                synchronized(idMutex) { externalIds.remove(placeholder.objectId) }
+                synchronized(idMutex) {
+                    for (placeholder in placeholders) { externalIds.remove(placeholder.objectId) }
+                }
             }
         }
     }
@@ -3507,11 +3508,20 @@ public class TypeManager {
         }
     }
 
-    public func ReleaseTyVar(tv: GenericsTy): Unit {
-        RequireOwnedBodyPlaceholder(tv)
+    public func ReleaseTyVar(tv: GenericsTy): Unit { ReleaseTyVars(ArrayList<GenericsTy>([tv])) }
+
+    // Scans the ephemeral types once for the whole group.
+    func ReleaseTyVars(tyVars: ArrayList<GenericsTy>): Unit {
+        for (tv in tyVars) {
+            RequireOwnedBodyPlaceholder(tv)
+            CJC_ASSERT(!tyVarPool.contains(Ptr<GenericsTy>(tv)))
+        }
+        ephemeralTypes.ForgetPlaceholders(tyVars)
+        for (tv in tyVars) { ReleaseForgottenTyVar(tv) }
+    }
+
+    private func ReleaseForgottenTyVar(tv: GenericsTy): Unit {
         let pooled = Ptr<GenericsTy>(tv)
-        CJC_ASSERT(!tyVarPool.contains(pooled))
-        ephemeralTypes.ForgetPlaceholder(tv)
         if (tv.HasUpperBounds()) { tv.upperBounds.clear() }
         tyVarPool.add(pooled)
         removeTyVarScopeDepth(tv)

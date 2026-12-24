@@ -2123,7 +2123,7 @@ public class ArenaAST2CHIR {
         let owners = Array<Int64>(itemCount, repeat: -1)
         let errors = Array<Option<(Int64, Exception)>>(slots, repeat: None)
         let next = AtomicInt64(0)
-        arena.typeArena.WithReadOnlyTypes({ =>
+        arena.WithMethodIndex({ =>
             ArenaRunSlotWorkers(slots, slots, { _ =>
                 { slot: Int64 =>
                     let ctx = contexts[slot]

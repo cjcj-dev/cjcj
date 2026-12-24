@@ -106,8 +106,6 @@ extend ImportManager {
         if (globalOptions.GetJobs() <= 1u64) { return window }
         let paths = window.paths
         let seen = HashSet<String>()
-        let searchPaths = searchPath.toArray()
-        let candidatePaths = HashMap<String, String>()
         // Name binding and dependency discovery remain ordered: speculation only reads bytes,
         // never registers a package, updates an alias, or reports an error.
         for (file in pkg.files) {
@@ -115,13 +113,7 @@ extend ImportManager {
                 if (spec.IsImportMulti() || !spec.withImplicitExport) { continue }
                 for (name in spec.content.GetPossiblePackageNames()) {
                     if (GetPackage(name).isSome()) { break }
-                    let path = if (let Some(cached) <- candidatePaths.get(name)) {
-                        cached
-                    } else {
-                        let found = FileUtil.FindSerializationFile(name, ".cjo", searchPaths)
-                        candidatePaths[name] = found
-                        found
-                    }
+                    let path = FindCjoPath(name)
                     if (path.isEmpty()) { continue }
                     if (!prefetchedCjoData.contains(path) && seen.add(path)) {
                         paths.add(path)

@@ -493,6 +493,177 @@ class ArenaFoundationTest {
     }
 
     @TestCase
+    func MethodIndexMatchesDeclarationScan(): Unit {
+        let env = FoundationLookup()
+        let types = env.types
+        let pkg = ChirArenaPackage(types)
+        let intTy = types.GetInt64Ty()
+        let boolTy = types.GetBoolTy()
+        let owner = DefOf(types, env.Nominal())
+        let sibling = DefOf(types, env.Nominal())
+        let t = types.InternGenericType("m.T", "T")
+
+        let relaxedFirst = env.Method(owner, "pick", params: [types.WithModal(intTy, 1)])
+        let exact = env.Method(owner, "pick", params: [intTy])
+        env.Method(owner, "pick", params: [intTy])
+        let other = env.Method(owner, "pick", params: [boolTy])
+        let nullary = env.Method(owner, "pick")
+        let elsewhere = env.Method(sibling, "pick", params: [intTy])
+        let generic = env.Method(owner, "pick", params: [t])
+        var row = types.ReadFunction(generic)
+        row.genericParams = types.StoreDeclarationIds([t])
+        types.SetFunction(generic, row)
+        let instance = env.Method(owner, "pick", params: [intTy])
+        row = types.ReadFunction(instance)
+        row.attrBits = 0
+        types.SetFunction(instance, row)
+        let abstractFirst = env.Method(owner, "gap")
+        row = types.ReadFunction(abstractFirst)
+        row.attrBits = row.attrBits | ArenaAttr(Attribute.ABSTRACT)
+        types.SetFunction(abstractFirst, row)
+        env.Method(owner, "gap")
+        env.Method(owner, "unsigned")
+        // A wrapper is found by the name of the method it wraps, and yields that
+        // method only when the queried owner declares it.
+        let ownRaw = env.Method(owner, "ownRaw")
+        let foreignRaw = env.Method(sibling, "foreignRaw")
+        let wrappers = [(env.Method(owner, "w0"), ownRaw), (env.Method(owner, "w1"), foreignRaw)]
+        for ((wrapper, raw) in wrappers) {
+            var extra = WireDeclExtra()
+            extra.annotations = pkg.wireMetadata.annotations.Append([
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(raw))])
+            pkg.wireMetadata.funcs[wrapper] = extra
+        }
+
+        let unit = types.GetUnitTy()
+        let signatures = [types.GetFuncTy([], unit), types.GetFuncTy([intTy], unit), types.GetFuncTy([boolTy], unit),
+            types.GetFuncTy([types.WithModal(intTy, 2)], unit), types.GetFuncTy([t], unit),
+            types.GetFuncTy([intTy, intTy], unit)]
+        let empty = HashMap<ChirTypeId, ChirTypeId>()
+        let answers = { reader: ChirTypeInterner =>
+            let out = ArrayList<Option<FuncId>>()
+            for (def in [owner, sibling]) {
+                for (name in ["pick", "gap", "w0", "w1", "ownRaw", "foreignRaw", "absent"]) {
+                    for (signature in signatures) {
+                        for (isStatic in [true, false]) {
+                            for (args in [Array<ChirTypeId>(), [intTy], [boolTy]]) {
+                                for (allowAbstract in [true, false]) {
+                                    out.add(ArenaGetExpectedFunc(reader, def, name, signature, isStatic, empty, args,
+                                        allowAbstract, pkg: pkg))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+        let check = { reader: ChirTypeInterner =>
+            let find = { def: DefId, name: String, signature: ChirTypeId, args: Array<ChirTypeId>, allowAbstract: Bool =>
+                ArenaGetExpectedFunc(reader, def, name, signature, true, empty, args, allowAbstract, pkg: pkg)
+            }
+            // The exact pass sees every overload before a modal is relaxed.
+            @Expect(find(owner, "pick", signatures[1], [], false), Some(exact))
+            @Expect(find(owner, "pick", signatures[3], [], false), Some(relaxedFirst))
+            @Expect(find(owner, "pick", signatures[2], [], false), Some(other))
+            @Expect(find(owner, "pick", signatures[0], [], false), Some(nullary))
+            @Expect(find(owner, "pick", signatures[2], [boolTy], false), Some(generic))
+            @Expect(find(sibling, "pick", signatures[1], [], false), Some(elsewhere))
+            @Expect(find(sibling, "pick", signatures[2], [], false).isNone())
+            // The first match decides, even when it is an unwanted abstract method.
+            @Expect(find(owner, "gap", signatures[0], [], false).isNone())
+            @Expect(find(owner, "gap", signatures[0], [], true), Some(abstractFirst))
+            @Expect(find(owner, "foreignRaw", signatures[0], [], false), Some(wrappers[1][0]))
+            @Expect(find(owner, "w1", signatures[0], [], false).isNone())
+        }
+        @Expect(pkg.methodIndex.isNone())
+        check(types)
+        let scanned = answers(types)
+        let indexed = pkg.WithMethodIndex({ =>
+            @Expect(pkg.methodIndex.isSome())
+            let pool = ArenaLocalInternPool(types)
+            check(pool)
+            answers(pool)
+        })
+        @Expect(indexed, scanned)
+
+        // The index must not outlive the freeze: later declarations are visible.
+        @Expect(pkg.methodIndex.isNone())
+        let late = env.Method(owner, "late")
+        @Expect(ArenaGetExpectedFunc(types, owner, "late", signatures[0], true, empty, [], false, pkg: pkg), Some(late))
+    }
+
+    @TestCase
+    func DefinitionMethodsAccumulateInOrder(): Unit {
+        let env = FoundationLookup()
+        let types = env.types
+        let read = { from: ChirTypeArena, def: DefId =>
+            let methods = from.ReadDefinition(def).methods
+            Array<FuncId>(Int64(methods.len), { i => from.DeclarationIdAt(methods, UInt32(i)) })
+        }
+        let first = DefOf(types, env.Nominal())
+        let second = DefOf(types, env.Nominal())
+        let expected = [ArrayList<FuncId>(), ArrayList<FuncId>()]
+        for (i in 0..7) {
+            expected[0].add(env.Method(first, "a${i}"))
+            expected[1].add(env.Method(second, "b${i}"))
+        }
+        let early = types.ReadDefinition(first)
+        @Expect(read(types, first), expected[0].toArray())
+        for (i in 0..5) {
+            expected[0].add(env.Method(first, "c${i}"))
+            @Expect(read(types, first), expected[0].toArray())
+        }
+        // A span handed out earlier is immutable.
+        @Expect(early.methods.len, 7u32)
+        @Expect(types.DeclarationIdAt(early.methods, 6), expected[0][6])
+
+        // Rewriting another column keeps the list; a stale row replaces it.
+        var row = types.ReadDefinition(first)
+        row.isInterface = true
+        types.SetDefinition(first, row)
+        expected[0].add(env.Method(first, "d"))
+        @Expect(read(types, first), expected[0].toArray())
+        env.Method(first, "dropped")
+        types.SetDefinition(first, early)
+        @Expect(read(types, first), expected[0].toArray().slice(0, 7))
+        // Two definitions that start from one span grow independently.
+        types.SetDefinition(second, early)
+        let left = env.Method(first, "left")
+        let right = env.Method(second, "right")
+        @Expect(read(types, first)[7], left)
+        @Expect(read(types, second)[7], right)
+
+        let pending = env.Method(second, "pending")
+        let copy = types.Clone()
+        @Expect(read(copy, second)[8], pending)
+        let last = env.Method(second, "last")
+        @Expect(read(copy, second).size, 9)
+        types.WithReadOnlyTypes({ => @Expect(read(types, second)[9], last) })
+        let after = env.Method(second, "after")
+        @Expect(read(types, second)[10], after)
+    }
+
+    @TestCase
+    func DefinitionMethodStorageGrowsLinearly(): Unit {
+        for (readBack in [false, true]) {
+            let env = FoundationLookup()
+            let types = env.types
+            let owner = DefOf(types, env.Nominal())
+            let fn = env.Method(owner, "m")
+            let before = types.StoreDeclarationIds([0]).start
+            for (_ in 1..1000) {
+                types.AddDefMethod(owner, fn)
+                if (readBack) { types.ReadDefinition(owner) }
+            }
+            @Expect(types.ReadDefinition(owner).methods.len, 1000u32)
+            let used = types.StoreDeclarationIds([0]).start - before
+            // Copying the list on every addition would take about 500000 slots.
+            @Expect(used <= if (readBack) { 4000u32 } else { 1001u32 })
+        }
+    }
+
+    @TestCase
     func MissingDefinitionsAndSpecificImplementations(): Unit {
         let lookup = FoundationLookup()
         let types = lookup.types

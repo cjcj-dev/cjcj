@@ -44,6 +44,8 @@ public class ChirArenaPackage {
     private var wireFuncIds: Option<Array<FuncId>> = None
     private var wireDeclIds: Option<Array<DefId>> = None
     var wireMetadata = WireMetadata()
+    // Present only while declarations are frozen; see WithMethodIndex.
+    var methodIndex: Option<ArenaMethodIndex> = None
     private var reflectionParameters: Option<HashMap<FuncId, Array<ArenaParameterMetadata>>> = None
     private var reflectionReleased = false
 
@@ -79,6 +81,15 @@ public class ChirArenaPackage {
 
     public func DefinitionLinkTypeInfo(id: DefId): BasicLinkage {
         LinkageOf(wireMetadata.defs.get(id), 1)
+    }
+
+    // Freezes declarations, indexes their methods and runs body, which must join
+    // every worker it starts.
+    func WithMethodIndex<T>(body: () -> T): T {
+        typeArena.WithReadOnlyTypes({ =>
+            methodIndex = ArenaMethodIndex(this)
+            try { body() } finally { methodIndex = None }
+        })
     }
 
     public func WrappedRawMethod(id: FuncId): Option<FuncId> {

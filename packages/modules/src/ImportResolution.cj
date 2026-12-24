@@ -24,7 +24,7 @@ extend ImportManager {
     func GetPackageCjo(importSpec: ImportSpec): (String, String) {
         let mapped = GetPackageNameByImport(importSpec)
         if (!mapped.isEmpty()) {
-            return (mapped, FileUtil.FindSerializationFile(mapped, ".cjo", searchPath.toArray()))
+            return (mapped, FindCjoPath(mapped))
         }
         var cjoPath = ""
         var cjoPackageName = ""
@@ -34,7 +34,7 @@ extend ImportManager {
             if (inGroupPackageName.isEmpty() && GetPackageInfo(cjoPackageName).isSome()) {
                 inGroupPackageName = cjoPackageName
             }
-            cjoPath = FileUtil.FindSerializationFile(cjoPackageName, ".cjo", searchPath.toArray())
+            cjoPath = FindCjoPath(cjoPackageName)
             if (!cjoPath.isEmpty()) {
                 break
             }
@@ -51,6 +51,8 @@ extend ImportManager {
     }
 
     func ResolveImportedPackages(packages: ArrayList<Package>): Bool {
+        // Files may have appeared or gone since the previous resolution.
+        ClearCjoPathCache()
         var success = true
         for (pkg in packages) {
             curPackage = Some(pkg)
@@ -439,7 +441,7 @@ extend ImportManager {
         if (let Some(cachedPath) <- cjoFilePaths.get(fullPackageName)) {
             return cachedPath
         }
-        let cjoPath = FileUtil.FindSerializationFile(fullPackageName, ".cjo", searchPath.toArray())
+        let cjoPath = FindCjoPath(fullPackageName)
         if (!cjoPath.isEmpty()) {
             cjoFilePaths[fullPackageName] = cjoPath
         }

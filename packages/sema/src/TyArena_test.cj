@@ -516,6 +516,46 @@ class TyArenaTest {
     }
 
     @TestCase
+    func scopeCloseForgetsEveryPlaceholderAndKeepsOthers(): Unit {
+        let worker = TypeManager().ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let outer = TyVarScope(worker)
+        let live = worker.AllocTyVar()
+        let kept = worker.GetTupleTy([live, integer])
+        let scope = TyVarScope(worker)
+        let vars = [worker.AllocTyVar(), worker.AllocTyVar(), worker.AllocTyVar()]
+        let stale = vars.map({ v => worker.GetTupleTy([v, integer]) })
+        let mixed = worker.GetTupleTy([live, vars[2]])
+        for (i in 0..vars.size) { @Expect(refEq(worker.GetTupleTy([vars[i], integer]), stale[i])) }
+        scope.Close()
+        for (i in 0..vars.size) { @Expect(!refEq(worker.GetTupleTy([vars[i], integer]), stale[i])) }
+        @Expect(!refEq(worker.GetTupleTy([live, vars[2]]), mixed))
+        @Expect(refEq(worker.GetTupleTy([live, integer]), kept))
+        // Closing an empty scope must not disturb the live types either.
+        TyVarScope(worker).Close()
+        @Expect(refEq(worker.GetTupleTy([live, integer]), kept))
+        outer.Close()
+        @Expect(!refEq(worker.GetTupleTy([live, integer]), kept))
+    }
+
+    @TestCase
+    func ephemeralIdentityTracksPlaceholdersEnteringRawChildren(): Unit {
+        let worker = TypeManager().ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar()
+        let inner = worker.AllocTyVar()
+        let raw = TupleTy([integer])
+        let plain = worker.GetTupleTy([raw, v])
+        @Expect(refEq(worker.GetTupleTy([raw, v]), plain))
+        raw.typeArgs[0] = inner
+        let changed = worker.GetTupleTy([raw, v])
+        @Expect(!refEq(changed, plain))
+        @Expect(refEq(worker.GetTupleTy([raw, v]), changed))
+        scope.Close()
+    }
+
+    @TestCase
     func canonicalTupleWithMutatedRawChildMissesAfterPlaceholderReuse(): Unit {
         let parent = TypeManager()
         let worker = parent.ForkForBodyLight(1)

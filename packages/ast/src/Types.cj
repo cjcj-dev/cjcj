@@ -647,6 +647,15 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
             (typeArgs[0].IsSignedInteger() || typeArgs[0].IsUnsignedInteger())
     }
 
+    public func ContainsAny(tys: ArrayList<GenericsTy>): Bool {
+        return containsMatch(this, { child: Ty =>
+            for (ty in tys) {
+                if (refEq(child, ty)) { return true }
+            }
+            false
+        })
+    }
+
     public func Contains(ty: Ty): Bool {
         return containsMatch(this, { child: Ty => refEq(child, ty) })
     }

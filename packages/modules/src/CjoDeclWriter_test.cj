@@ -6,6 +6,8 @@ import cjcj::ast.Attribute as AstAttribute
 import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import std.collection.ArrayList
+import std.fs.{Directory, remove}
+import std.fs.File as DiskFile
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -235,5 +237,59 @@ class CjoDeclWriterTest {
             }
         }
         @Expect(kinds.toArray(), [MF_DECL_KIND_FUNC_DECL, MF_DECL_KIND_FUNC_PARAM])
+    }
+}
+
+@Test
+class CjoPathCacheTest {
+    @TestCase
+    func LookupsIncludingMissesLastUntilTheNextResolution(): Unit {
+        let services = WriterTestServices()
+        let options = GlobalOptions()
+        let imports = ImportManager(services, services, options)
+        let root = Directory.createTemp("/tmp")
+        try {
+            let file = root.join("cached.cjo")
+            options.importPaths.add(root.toString())
+            imports.UpdateSearchPath("")
+
+            @Expect(imports.FindCjoPath("cached"), "")
+            DiskFile.create(file).close()
+            @Expect(imports.FindCjoPath("cached"), "")
+            @Expect(imports.ResolveImportedPackages(ArrayList<Package>()))
+            let found = imports.FindCjoPath("cached")
+            @Expect(found.endsWith("cached.cjo"))
+
+            remove(file)
+            @Expect(imports.FindCjoPath("cached"), found)
+            imports.UpdateSearchPath("")
+            @Expect(imports.FindCjoPath("cached"), "")
+        } finally {
+            remove(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func MutatingSearchPathAndClearForReBuildIndexInvalidateCache(): Unit {
+        let services = WriterTestServices()
+        let options = GlobalOptions()
+        let imports = ImportManager(services, services, options)
+        let root = Directory.createTemp("/tmp")
+        try {
+            let file = root.join("cached.cjo")
+            DiskFile.create(file).close()
+
+            @Expect(imports.FindCjoPath("cached"), "")
+            imports.GetSearchPath().add(root.toString())
+            let found = imports.FindCjoPath("cached")
+            @Expect(found.endsWith("cached.cjo"))
+
+            remove(file)
+            @Expect(imports.FindCjoPath("cached"), found)
+            imports.ClearForReBuildIndex()
+            @Expect(imports.FindCjoPath("cached"), "")
+        } finally {
+            remove(root, recursive: true)
+        }
     }
 }

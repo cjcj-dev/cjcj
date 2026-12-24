@@ -28,6 +28,9 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     let typeManager: CjoTypeManager
     let globalOptions: GlobalOptions
     let searchPath: ArrayList<String> = ArrayList<String>()
+    // Resolved .cjo paths; "" records a miss. Only the resolving thread uses it.
+    private let cjoPathCache = HashMap<String, String>()
+    private var cjoPathCacheSearchPath: Array<String> = Array<String>()
     let importedPackages: ArrayList<Package> = ArrayList<Package>()
     let packageDecls: HashMap<String, PackageDecl> = HashMap<String, PackageDecl>()
     let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>> =
@@ -82,7 +85,38 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
 
     public func HasIndexedLoader(name: String): Bool { return indexedLoaders.contains(name) }
 
+    // Import resolution asks for the same names once per import spec, and each
+    // lookup probes every search directory.
+    private func CjoPathCacheMatchesSearchPath(): Bool {
+        if (cjoPathCacheSearchPath.size != searchPath.size) {
+            return false
+        }
+        for (i in 0..searchPath.size) {
+            if (cjoPathCacheSearchPath[i] != searchPath[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func FindCjoPath(fullPackageName: String): String {
+        if (!CjoPathCacheMatchesSearchPath()) {
+            ClearCjoPathCache()
+            cjoPathCacheSearchPath = searchPath.toArray()
+        }
+        if (let Some(path) <- cjoPathCache.get(fullPackageName)) { return path }
+        let path = FileUtil.FindSerializationFile(fullPackageName, ".cjo", cjoPathCacheSearchPath)
+        cjoPathCache[fullPackageName] = path
+        return path
+    }
+
+    func ClearCjoPathCache(): Unit {
+        cjoPathCache.clear()
+        cjoPathCacheSearchPath = Array<String>()
+    }
+
     public func UpdateSearchPath(cangjieModules: String): Unit {
+        ClearCjoPathCache()
         searchPath.clear()
         for (path in globalOptions.importPaths) {
             searchPath.add(path)
@@ -225,6 +259,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     }
     public func ClearPackageBCHIRCache(): Unit {}
     public func ClearForReBuildIndex(): Unit {
+        ClearCjoPathCache()
         indexedLoaders.clear()
         commonPartLoaders.clear()
         for (packageName in packageNameMap.keys()) {
@@ -249,6 +284,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     private func ClearCachesForRebuild(): Unit {
         let manager = this
         ClearForReBuildIndex()
+        ClearCjoPathCache()
         typeManager.Clear()
         typeManager.ClearMapCache()
         cjoFilePaths.clear()
