@@ -11,8 +11,9 @@ import std.unittest.testmacro.*
 
 @Test
 class BackportCodeGen1129Test {
-    private func NewModule(builder: ArenaCGDeclarations): CGModule {
+    private func NewModule(builder: ArenaCGDeclarations, incremental!: Bool = false): CGModule {
         let options = GlobalOptions()
+        options.enIncrementalCompilation = incremental
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
@@ -57,11 +58,10 @@ class BackportCodeGen1129Test {
         }
     }
 
-    @TestCase
-    func allocationSizeIsTrustedOnlyWithinTheSameRoot(): Unit {
+    private func TrustedAllocationSizes(incremental: Bool): Array<Bool> {
         let builder = CGFixture("foo")
         let types = ArrayList<ArenaTypeRef>()
-        for (owner in ["foo.bar", "foobar"]) {
+        for (owner in ["foo", "foo.bar", "foobar"]) {
             let def = builder.CreateClassDef(owner, "$SizedClass_" + owner)
             let ty = builder.GetClassTy(def, ArrayList<ArenaTypeRef>())
             def.SetType(ty)
@@ -69,16 +69,76 @@ class BackportCodeGen1129Test {
             builder.pkg.definitions.add(def.id)
             types.add(ty)
         }
-        let module = NewModule(builder)
+        let module = NewModule(builder, incremental: incremental)
         try {
-            @Assert(module.GetArenaCGType(types[0]).GetSize().isSome())
-            @Assert(module.GetArenaCGType(types[1]).GetSize().isSome())
-            @Expect(IsSizeTrustedInCompileUnit(module, types[0]), true)
-            @Expect(IsSizeTrustedInCompileUnit(module, types[1]), false)
+            return types.toArray().map({ ty => IsSizeTrustedInCompileUnit(module, ty) })
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
+    }
+
+    @TestCase
+    func allocationSizeIsTrustedOnlyInTheDefiningPackage(): Unit {
+        @Expect(TrustedAllocationSizes(false), [true, false, false])
+    }
+
+    @TestCase
+    func allocationSizeIsNotTrustedInIncrementalBuilds(): Unit {
+        @Expect(TrustedAllocationSizes(true), [false, false, false])
+    }
+
+    // Each function table holds the method pointers first and the outer type info entries after them.
+    private func PureAbstractSlotIsNull(owner: String, generic: Bool): (Bool, Bool) {
+        let builder = CGFixture(owner)
+        let def = builder.CreateClassDef(owner, "$abstract_slot")
+        let args = ArrayList<ArenaTypeRef>()
+        if (generic) {
+            args.add(builder.GetInt64Ty())
+        }
+        let inst = builder.GetClassTy(def, args)
+        def.SetType(inst)
+        let method = builder.CreateFunction(
+            builder.GetFuncTy(ArrayList<ArenaTypeRef>(), builder.GetUnitTy()), "abstract_slot_method", packageName: owner)
+        method.EnableAttr(Attribute.ABSTRACT)
+        def.SetDispatch(inst, [("slot", method)])
+        builder.pkg.definitions.add(def.id)
+        let module = NewModule(builder)
+        try {
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+            GenerateInterfaceExtensionDefs(module)
+            let name = ArenaQualifiedName(inst)
+            var table = LLVMNullValue()
+            try (cName = unsafe { LibC.mallocCString(name + "_ed_" + name + ".ft") }.asResource()) {
+                table = unsafe { LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value) }
+            }
+            @Assert(table.isNull(), false)
+            let entries = unsafe { LLVMGetInitializer(table) }
+            // LLVM folds an all-null table into a zero initializer, which has no operands.
+            if (unsafe { LLVMIsNull(entries) } != 0) {
+                return (true, true)
+            }
+            return unsafe {
+                (LLVMIsNull(LLVMGetOperand(entries, 0u32)) != 0, LLVMIsNull(LLVMGetOperand(entries, 1u32)) != 0)
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func genericTargetHasNoOuterTypeFunctionForPureAbstractMethod(): Unit {
+        let (methodIsNull, outerIsNull) = PureAbstractSlotIsNull("abstract_generic", true)
+        @Expect(methodIsNull, true)
+        @Expect(outerIsNull, true)
+    }
+
+    @TestCase
+    func plainTargetKeepsOuterTypeSentinelForPureAbstractMethod(): Unit {
+        let (methodIsNull, outerIsNull) = PureAbstractSlotIsNull("abstract_plain", false)
+        @Expect(methodIsNull, true)
+        @Expect(outerIsNull, false)
     }
 
     @TestCase

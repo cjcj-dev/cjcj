@@ -532,15 +532,17 @@ public func IsWeakRefClass(classDef: ArenaDefinition): Bool {
 }
 
 public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: ArenaTypeRef): Bool {
-    if (!IsModifiableClass(chirTy)) {
+    let context = cgMod.GetCGContext()
+    // An incremental build can keep an allocation site whose class layout has changed since.
+    if (context.GetCompileOptions().enIncrementalCompilation || !IsModifiableClass(chirTy) ||
+        IsExternalDefinedType(chirTy)) {
         return false
     }
-    if (cgMod.GetArenaCGType(chirTy).GetSize().isNone()) {
+    // A generic instantiated here is not marked IMPORTED, so compare the defining package as well.
+    if (chirTy.GetClassDef().GetPackageName() != context.GetDeclarations().GetName()) {
         return false
     }
-    let typePackageName = chirTy.GetClassDef().GetPackageName()
-    let compileUnitPkgName = cgMod.GetCGContext().GetDeclarations().GetName()
-    return IsSameRootPackage(typePackageName, compileUnitPkgName)
+    return cgMod.GetArenaCGType(chirTy).GetSize().isSome()
 }
 
 func IsSameRootPackage(left: String, right: String): Bool {

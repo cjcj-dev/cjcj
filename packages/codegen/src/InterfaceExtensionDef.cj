@@ -457,7 +457,8 @@ private class CGExtensionDef {
     private func GenerateOuterTiFn(method: ArenaFunction, parentType: ArenaTypeRef): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         if (method.IsPureAbstract()) {
-            return SentinelI8Ptr(cgMod, i8PtrType)
+            // The runtime calls any non-null entry of a generic target as a function.
+            return unsafe { LLVMConstNull(i8PtrType) }
         }
         let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
