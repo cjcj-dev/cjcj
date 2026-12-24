@@ -56,7 +56,7 @@ func BuildWindowsCommandLine(arguments: Array<String>): String {
 func SerializeWindowsResponseFile(arguments: Array<String>): String {
     if (arguments.size < 2) { return "" }
     let bytes = ArrayList<UInt8>()
-    // argv[0] is supplied by CreateProcessA, not by the response file.
+    // argv[0] is supplied by CreateProcessW, not by the response file.
     for (i in 1..arguments.size) {
         AppendWindowsQuotedArgument(bytes, arguments[i])
         bytes.add(0x0au8)

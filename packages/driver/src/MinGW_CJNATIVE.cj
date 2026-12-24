@@ -83,14 +83,12 @@ public class MinGW_CJNATIVE <: Gnu {
             return false
         }
         tool.AppendArg(outputFile)
-        if (objFiles.isEmpty()) {
-            for (inputObj in driverOptions.inputObjs) {
-                tool.AppendArg(inputObj)
-            }
-        } else {
-            for (objFile in objFiles) {
-                tool.AppendArg(objFile.filePath)
-            }
+        for (objFile in objFiles) {
+            tool.AppendArg(objFile.filePath)
+        }
+        // User `.o`/`.a` inputs belong in the archive with or without `.cj` sources.
+        for (inputObj in driverOptions.inputObjs) {
+            tool.AppendArg(inputObj)
         }
         backendCmds.add(MakeSingleToolBatch(tool))
         return true

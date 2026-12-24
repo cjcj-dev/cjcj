@@ -32,11 +32,11 @@ private let CP_UTF8: UInt32 = 65001u32
 
 @When[os == "Windows"]
 @C
-struct STARTUPINFOA {
+struct STARTUPINFOW {
     var cb: UInt32
-    var lpReserved: CString
-    var lpDesktop: CString
-    var lpTitle: CString
+    var lpReserved: CPointer<UInt16>
+    var lpDesktop: CPointer<UInt16>
+    var lpTitle: CPointer<UInt16>
     var dwX: UInt32
     var dwY: UInt32
     var dwXSize: UInt32
@@ -53,10 +53,10 @@ struct STARTUPINFOA {
     var hStdError: CPointer<Unit>
 
     init() {
-        cb = UInt32(sizeOf<STARTUPINFOA>())
-        lpReserved = CString(CPointer<UInt8>())
-        lpDesktop = CString(CPointer<UInt8>())
-        lpTitle = CString(CPointer<UInt8>())
+        cb = UInt32(sizeOf<STARTUPINFOW>())
+        lpReserved = CPointer<UInt16>()
+        lpDesktop = CPointer<UInt16>()
+        lpTitle = CPointer<UInt16>()
         dwX = 0u32
         dwY = 0u32
         dwXSize = 0u32
@@ -92,9 +92,9 @@ struct PROCESS_INFORMATION {
 
 @When[os == "Windows"]
 foreign {
-    func CreateProcessA(applicationName: CString, commandLine: CString, processAttributes: CPointer<Unit>,
+    func CreateProcessW(applicationName: CPointer<UInt16>, commandLine: CPointer<UInt16>, processAttributes: CPointer<Unit>,
         threadAttributes: CPointer<Unit>, inheritHandles: Int32, creationFlags: UInt32, environment: CPointer<Unit>,
-        currentDirectory: CString, startupInfo: CPointer<STARTUPINFOA>,
+        currentDirectory: CPointer<UInt16>, startupInfo: CPointer<STARTUPINFOW>,
         processInformation: CPointer<PROCESS_INFORMATION>): Int32
     func GetLastError(): UInt32
     func FormatMessageW(flags: UInt32, source: CPointer<Unit>, messageId: UInt32, languageId: UInt32,
@@ -103,6 +103,24 @@ foreign {
     func WideCharToMultiByte(codePage: UInt32, flags: UInt32, wideChars: CPointer<UInt16>,
         wideCharCount: Int32, multiByteChars: CPointer<UInt8>, multiByteCount: Int32,
         defaultChar: CString, usedDefaultChar: CPointer<Int32>): Int32
+}
+
+// Strings are UTF-8 here, but the ANSI Win32 calls decode them with the active code page. Returns a
+// NUL-terminated UTF-16 copy that the caller frees, or null when conversion or allocation fails.
+@When[os == "Windows"]
+func Utf8ToWideString(text: String): CPointer<UInt16> {
+    var wide = CPointer<UInt16>()
+    try (utf8 = unsafe { LibC.mallocCString(text) }.asResource()) {
+        if (utf8.value.isNull()) { return wide }
+        let count = unsafe { MultiByteToWideChar(65001u32, 8u32, utf8.value, -1, CPointer<UInt16>(), 0) }
+        if (count <= 0) { return wide }
+        wide = LibC.malloc<UInt16>(count: Int64(count))
+        if (!wide.isNull() && unsafe { MultiByteToWideChar(65001u32, 8u32, utf8.value, -1, wide, count) } != count) {
+            unsafe { LibC.free(wide) }
+            wide = CPointer<UInt16>()
+        }
+    }
+    return wide
 }
 
 public func MakeSingleToolBatch(tool: Tool): ToolBatch {
@@ -404,25 +422,25 @@ public class Tool {
             return ErrorFuture("temporary files were deleted before command execution")
         }
         var processInfo = PROCESS_INFORMATION()
-        try (startupInfo = LibC.malloc<STARTUPINFOA>().asResource(),
+        try (startupInfo = LibC.malloc<STARTUPINFOW>().asResource(),
             processInformation = LibC.malloc<PROCESS_INFORMATION>().asResource(),
-            nameCString = unsafe { LibC.mallocCString(name) }.asResource(),
-            commandLineCString = unsafe { LibC.mallocCString(commandLine) }.asResource()) {
-            if (startupInfo.value.isNull() || processInformation.value.isNull() || nameCString.value.isNull() ||
-                commandLineCString.value.isNull()) {
+            wideName = Utf8ToWideString(name).asResource(),
+            wideCommandLine = Utf8ToWideString(commandLine).asResource()) {
+            if (startupInfo.value.isNull() || processInformation.value.isNull() || wideName.value.isNull() ||
+                wideCommandLine.value.isNull()) {
                 ReleaseLeaseIfPresent(lease)
-                return ErrorFuture("failed to allocate process launch buffers")
+                return ErrorFuture("failed to prepare process launch buffers")
             }
             unsafe {
-                startupInfo.value.write(STARTUPINFOA())
+                startupInfo.value.write(STARTUPINFOW())
                 processInformation.value.write(PROCESS_INFORMATION())
             }
             if (let None <- lease) {
                 Semaphore.Get().Acquire()
             }
             if (unsafe {
-                CreateProcessA(nameCString.value, commandLineCString.value, CPointer<Unit>(), CPointer<Unit>(),
-                    0, 0u32, CPointer<Unit>(), CString(CPointer<UInt8>()), startupInfo.value,
+                CreateProcessW(wideName.value, wideCommandLine.value, CPointer<Unit>(), CPointer<Unit>(),
+                    0, 0u32, CPointer<Unit>(), CPointer<UInt16>(), startupInfo.value,
                     processInformation.value)
             } == 0) {
                 let error = unsafe { GetLastError() }

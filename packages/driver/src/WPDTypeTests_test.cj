@@ -32,6 +32,7 @@ private func checkWpdLink(configure: (DriverOptions) -> Unit, library: String, v
     let opts = DriverOptions()
     opts.output = root
     opts.moduleName = "wpd"
+    opts.host.os = OSType.LINUX
     opts.target.arch = ArchType.X86_64
     opts.target.os = OSType.LINUX
     opts.target.env = EnvironmentType.GNU
@@ -60,7 +61,8 @@ private func checkWpdLink(configure: (DriverOptions) -> Unit, library: String, v
             @Assert(commands.size, 1)
             let args = ArrayList<String>(commands[0][0].GetArgs())
             @Expect(args.contains(library))
-            @Expect(args.any({ arg => arg.startsWith("--load-pass-plugin=") && arg.endsWith(".so") }))
+            @Expect(args.any({ arg => arg.startsWith("--load-pass-plugin=") &&
+                arg.endsWith("/" + GetPassPluginFileName(opts.host.os)) }))
             @Expect(args.contains("/external/libextra.so"), externalLibrary)
             @Expect(args.contains("--cj-disable-lto-reflection"), stripReflection)
             var count: Int64 = 0

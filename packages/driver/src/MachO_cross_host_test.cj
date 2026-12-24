@@ -172,6 +172,97 @@ class MachOCrossHostLinkTest {
         }
     }
 
+    // `--strip-all` links into a temporary image. The dSYM belongs beside the file the user asked for,
+    // its input keeps the final basename so LLDB auto-loads Contents/Resources/DWARF/<finalBasename>,
+    // and on Darwin hosts codesign runs on the final binary after strip.
+    @TestCase
+    func DebugSymbolsFollowTheFinalOutput(): Unit {
+        WithSdkRoot { root =>
+            for (target in AppleTargets()) {
+                for (hostOS in [OSType.LINUX, OSType.DARWIN]) {
+                    for (mode in [OutputMode.EXECUTABLE, OutputMode.SHARED_LIB]) {
+                        for (strip in [false, true]) {
+                            WithAppleChain(root, target, hostOS,
+                                { o => o.outputMode = mode; o.enableCompileDebug = true; o.stripSymbolTable = strip },
+                                { chain, commands =>
+                                    LinkOneObject(chain, "/sdk/llvm-strip")
+                                    let linked = commands[0][0].GetArgs()
+                                    let image = linked[ArgIndex(linked, "-o") + 1]
+                                    @Expect(commands[1][0].name, "/sdk/third_party/llvm/bin/dsymutil")
+                                    let dsymArgs = commands[1][0].GetArgs()
+                                    @Assert(dsymArgs.size, 3)
+                                    @Expect(dsymArgs[0], image)
+                                    @Expect(dsymArgs[1], "-o")
+                                    let finalOutput = if (strip) {
+                                        @Assert(commands.size, if (hostOS == OSType.DARWIN) { 4 } else { 3 })
+                                        @Expect(commands[2][0].name, "/sdk/llvm-strip")
+                                        let stripped = commands[2][0].GetArgs()
+                                        let output = stripped[ArgIndex(stripped, "-o") + 1]
+                                        @Expect(output != image, true)
+                                        output
+                                    } else {
+                                        @Assert(commands.size, if (hostOS == OSType.DARWIN) { 3 } else { 2 })
+                                        image
+                                    }
+                                    @Expect(dsymArgs[2], finalOutput + ".dSYM")
+                                    @Expect(FileUtil.GetFileName(dsymArgs[0]), FileUtil.GetFileName(finalOutput))
+                                    if (hostOS == OSType.DARWIN) {
+                                        let codesign = commands[commands.size - 1][0]
+                                        @Expect(codesign.name, ToolName(ToolID.CODESIGN))
+                                        let codesignArgs = codesign.GetArgs()
+                                        @Expect(codesignArgs[codesignArgs.size - 1], finalOutput)
+                                    }
+                                })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Even with explicit `-o` and `--save-temps` pointing at the output directory, the unstripped
+    // temporary image keeps the final basename without colliding with the final output path.
+    @TestCase
+    func StrippedTempImageMatchesExplicitOutputBasenameUnderSaveTemps(): Unit {
+        WithSdkRoot { root =>
+            for (target in AppleTargets()) {
+                for ((mode, fileName) in [(OutputMode.EXECUTABLE, "custom_app"),
+                    (OutputMode.SHARED_LIB, "custom_lib.dylib")]) {
+                    let explicitOutput = FileUtil.JoinPath(root, fileName)
+                    WithAppleChain(root, target, OSType.DARWIN,
+                        { o =>
+                            o.output = explicitOutput
+                            o.outputMode = mode
+                            o.enableCompileDebug = true
+                            o.stripSymbolTable = true
+                            o.saveTemps = true
+                            o.tempFolderPath = root
+                        },
+                        { chain, commands =>
+                            LinkOneObject(chain, "/usr/bin/strip")
+                            @Assert(commands.size, 4)
+                            let linked = commands[0][0].GetArgs()
+                            let image = linked[ArgIndex(linked, "-o") + 1]
+                            let dsymArgs = commands[1][0].GetArgs()
+                            @Assert(dsymArgs.size, 3)
+                            let stripped = commands[2][0].GetArgs()
+                            let finalOutput = stripped[ArgIndex(stripped, "-o") + 1]
+                            @Expect(finalOutput, explicitOutput)
+                            @Expect(image != finalOutput, true)
+                            @Expect(dsymArgs[0], image)
+                            @Expect(dsymArgs[2], finalOutput + ".dSYM")
+                            @Expect(FileUtil.GetFileName(dsymArgs[0]), fileName)
+                            @Expect(FileUtil.GetFileName(finalOutput), fileName)
+                            let codesign = commands[3][0]
+                            @Expect(codesign.name, ToolName(ToolID.CODESIGN))
+                            let codesignArgs = codesign.GetArgs()
+                            @Expect(codesignArgs[codesignArgs.size - 1], finalOutput)
+                        })
+                }
+            }
+        }
+    }
+
     // ld64.lld loads the pass plugin into its own process, so the file type follows the host.
     @TestCase
     func LtoPassPluginFollowsTheHost(): Unit {

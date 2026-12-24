@@ -77,8 +77,60 @@ private func CheckArchiveOutput(platform: String, kind: String): Unit {
     }
 }
 
+// Returns the arguments of the archive command for `withSource` compiled objects plus the user inputs.
+private func ArchiveCommandArgs(platform: String, withSource: Bool, check: (Array<String>) -> Unit): Unit {
+    let root = FSDirectory.createTemp(".").toString()
+    let options = DriverOptions()
+    options.output = root
+    options.outputMode = OutputMode.STATIC_LIB
+    options.moduleName = "archive_inputs"
+    options.inputObjs.add("/user/extra.o")
+    options.inputObjs.add("/user/libdep.a")
+    let manager = TempFileManager.Instance()
+    try {
+        @Assert(manager.Init(options, false), true)
+        let objects = ArrayList<ArchiveTempFileInfo>()
+        if (withSource) {
+            let path = FileUtil.JoinPath(manager.GetTempFolder(), "pkg.o")
+            objects.add(ArchiveTempFileInfo(fileName: "pkg", filePath: path, rawPath: path, isFrontendOutput: true))
+        }
+        let commands = ArrayList<ToolBatch>()
+        try (diag = DiagnosticEngine()) {
+            let driver = Driver(["cjc"], diag)
+            let chain: ToolChain = match (platform) {
+                case "gnu" => Gnu(driver, options, commands)
+                case "mingw" => MinGW_CJNATIVE(driver, options, commands)
+                case "darwin" => Darwin_CJNATIVE(driver, options, commands)
+                case _ => MachO(driver, options, commands)
+            }
+            @Assert(chain.ProcessGeneration(objects), true)
+            @Assert(commands.isEmpty(), false)
+            check(commands[commands.size - 1][0].GetArgs())
+        }
+    } finally {
+        manager.DeleteTempFiles()
+        let _ = removeIfExists(root, recursive: true)
+    }
+}
+
 @Test
 class ArchiveOutputTest {
+    @TestCase
+    func UserObjectsAreArchivedWithAndWithoutSources(): Unit {
+        for (platform in ["gnu", "mingw", "darwin", "macho"]) {
+            for (withSource in [true, false]) {
+                ArchiveCommandArgs(platform, withSource) { args =>
+                    @Assert(args.size, if (withSource) { 5 } else { 4 })
+                    if (withSource) {
+                        @Expect(args[2].endsWith("pkg.o"), true)
+                    }
+                    @Expect(args[args.size - 2], "/user/extra.o")
+                    @Expect(args[args.size - 1], "/user/libdep.a")
+                }
+            }
+        }
+    }
+
     @TestCase
     func DarwinLtoKeepsDeferredFileRemoval(): Unit {
         let root = FSDirectory.createTemp(".").toString()

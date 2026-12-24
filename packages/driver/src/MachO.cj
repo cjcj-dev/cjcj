@@ -174,7 +174,7 @@ public open class MachO <: ToolChain {
         return toolPath
     }
 
-    // GenerateDebugSymbolFile cannot run Apple codesign on a non-Darwin host, and ld64.lld only signs arm64 macOS
+    // Apple codesign does not exist on a non-Darwin host, and ld64.lld only signs arm64 macOS
     // and arm64 simulator images by default. Request the ad-hoc signature for every cross-linked image instead.
     protected func AppendCodeSignatureArgs(tool: Tool): Unit {
         tool.AppendArgIf(!IsDarwinHost(), "-adhoc_codesign")
@@ -238,12 +238,20 @@ public open class MachO <: ToolChain {
             GenerateObjTool(objFiles)
             return true
         }
-        let output = GenerateLinking(objFiles)
+        let linkedImage = GenerateLinking(objFiles)
+        let finalOutput = if (driverOptions.stripSymbolTable) {
+            GetOutputFileInfo(objFiles)
+        } else {
+            linkedImage
+        }
         if (driverOptions.enableCompileDebug) {
-            GenerateDebugSymbolFile(output)
+            GenerateDebugSymbolFile(linkedImage, finalOutput)
         }
         if (driverOptions.stripSymbolTable) {
-            GenerateStripSymbolFile(output)
+            GenerateStripSymbolFile(linkedImage, finalOutput)
+        }
+        if (driverOptions.enableCompileDebug && IsDarwinHost()) {
+            GenerateCodeSignTool(finalOutput)
         }
         return true
     }
@@ -413,14 +421,12 @@ public open class MachO <: ToolChain {
             return false
         }
         tool.AppendArg(outputFile)
-        if (objFiles.isEmpty()) {
-            for (inputObj in driverOptions.inputObjs) {
-                tool.AppendArg(inputObj)
-            }
-        } else {
-            for (objFile in objFiles) {
-                tool.AppendArg(objFile.filePath)
-            }
+        for (objFile in objFiles) {
+            tool.AppendArg(objFile.filePath)
+        }
+        // User `.o`/`.a` inputs belong in the archive with or without `.cj` sources.
+        for (inputObj in driverOptions.inputObjs) {
+            tool.AppendArg(inputObj)
         }
         backendCmds.add(MakeSingleToolBatch(tool))
         return true
@@ -428,6 +434,20 @@ public open class MachO <: ToolChain {
 
     protected open func DefaultDarwinSDKVersion(): String {
         return "12"
+    }
+
+    // With `--strip-all`, the linker writes an unstripped image in a private temporary
+    // subdirectory using the exact basename of the final output. That keeps the temporary
+    // out of outputDir (even when `--save-temps` sets tempDir == outputDir) while letting
+    // `dsymutil` embed `Contents/Resources/DWARF/<finalBasename>` so LLDB can auto-load it.
+    protected func GetLinkOutputFileInfo(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
+        let finalOutput = GetOutputFileInfo(objFiles)
+        if (!driverOptions.stripSymbolTable) {
+            return finalOutput
+        }
+        let exactName = FileUtil.GetFileName(finalOutput.filePath)
+        return TempFileManager.Instance().CreateTempFileWithExactName(exactName,
+            logicalName: finalOutput.fileName)
     }
 
     protected open func GenerateLinking(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
@@ -509,16 +529,17 @@ public open class MachO <: ToolChain {
         let _ = tool
     }
 
-    protected open func GenerateDebugSymbolFile(binaryFile: TempFileInfo): Unit {
+    protected open func GenerateDebugSymbolFile(binaryFile: TempFileInfo, finalOutput: TempFileInfo): Unit {
         let tool = Tool(dsymutilPath, ToolType.OTHER, driverOptions.environment.allVariables)
+        // With `--strip-all`, binaryFile is the unstripped temporary image with the same basename as
+        // finalOutput, so dsymutil writes Contents/Resources/DWARF/<finalBasename> into <finalOutput>.dSYM.
         tool.AppendArg(binaryFile.filePath)
         tool.AppendArg("-o")
-        tool.AppendArg(binaryFile.filePath + ".dSYM")
+        tool.AppendArg(finalOutput.filePath + ".dSYM")
         backendCmds.add(MakeSingleToolBatch(tool))
-        if (!IsDarwinHost()) {
-            return
-        }
+    }
 
+    protected func GenerateCodeSignTool(binaryFile: TempFileInfo): Unit {
         let codesignTool = Tool(ToolName(ToolID.CODESIGN), ToolType.OTHER, driverOptions.environment.allVariables)
         codesignTool.AppendArg("-s")
         codesignTool.AppendArg("-")
@@ -529,7 +550,7 @@ public open class MachO <: ToolChain {
         backendCmds.add(MakeSingleToolBatch(codesignTool))
     }
 
-    protected func GenerateStripSymbolFile(binaryFile: TempFileInfo): Unit {
+    protected func GenerateStripSymbolFile(binaryFile: TempFileInfo, finalOutput: TempFileInfo): Unit {
         let tool = Tool(stripPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE &&
             FileUtil.GetFileName(stripPath).startsWith("llvm-strip")) {
@@ -543,12 +564,9 @@ public open class MachO <: ToolChain {
         } else if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-x")
         }
-        let binaryFiles = ArrayList<TempFileInfo>()
-        binaryFiles.add(binaryFile)
-        let newBinaryFile = GetOutputFileInfo(binaryFiles)
         tool.AppendArg(binaryFile.filePath)
         tool.AppendArg("-o")
-        tool.AppendArg(newBinaryFile.filePath)
+        tool.AppendArg(finalOutput.filePath)
         backendCmds.add(MakeSingleToolBatch(tool))
     }
 

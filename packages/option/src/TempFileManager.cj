@@ -165,6 +165,22 @@ public class TempFileManager {
         return TempFileInfo(fileName: stem, filePath: path)
     }
 
+    // Places a temporary file with the exact basename of a final output inside a fresh
+    // subdirectory of tempDir, so it cannot collide with outputDir even under --save-temps
+    // (where tempDir may equal outputDir) while preserving the exact basename for tools
+    // such as dsymutil that derive bundle member names from the input file name.
+    public func CreateTempFileWithExactName(exactFileName: String, logicalName!: String = ""): TempFileInfo {
+        let directory = FSDirectory.createTemp(tempDir).toString()
+        let path = FileUtil.JoinPath(directory, exactFileName)
+        if (!opts.saveTemps) {
+            // Reverse-order cleanup removes the file before its directory, including on signals.
+            deletedFiles.add(unsafe { LibC.mallocCString(directory) })
+            deletedFiles.add(unsafe { LibC.mallocCString(path) })
+        }
+        let name = if (logicalName.isEmpty()) { exactFileName } else { logicalName }
+        return TempFileInfo(fileName: name, filePath: path)
+    }
+
     public func CreateResponseFile(content: String): CoreOption<String> {
         if (tempDir.isEmpty() || IsDeleted()) { return None }
         var directory = ""

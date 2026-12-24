@@ -54,9 +54,9 @@ struct SecurityAttributes {
 @C
 struct StartupInfo {
     var cb: UInt32
-    var reserved: CString
-    var desktop: CString
-    var title: CString
+    var reserved: CPointer<UInt16>
+    var desktop: CPointer<UInt16>
+    var title: CPointer<UInt16>
     var x: UInt32
     var y: UInt32
     var xSize: UInt32
@@ -74,9 +74,9 @@ struct StartupInfo {
 
     init() {
         cb = UInt32(sizeOf<StartupInfo>())
-        reserved = CString(CPointer<UInt8>())
-        desktop = CString(CPointer<UInt8>())
-        title = CString(CPointer<UInt8>())
+        reserved = CPointer<UInt16>()
+        desktop = CPointer<UInt16>()
+        title = CPointer<UInt16>()
         x = 0u32
         y = 0u32
         xSize = 0u32
@@ -187,9 +187,11 @@ foreign {
     func CreatePipe(readPipe: CPointer<CPointer<Unit>>, writePipe: CPointer<CPointer<Unit>>,
         attributes: CPointer<SecurityAttributes>, size: UInt32): Int32
     func SetHandleInformation(handle: CPointer<Unit>, mask: UInt32, flags: UInt32): Int32
-    func CreateProcessA(applicationName: CString, commandLine: CString,
+    func MultiByteToWideChar(codePage: UInt32, flags: UInt32, input: CString, inputLength: Int32,
+        output: CPointer<UInt16>, outputLength: Int32): Int32
+    func CreateProcessW(applicationName: CPointer<UInt16>, commandLine: CPointer<UInt16>,
         processAttributes: CPointer<SecurityAttributes>, threadAttributes: CPointer<SecurityAttributes>,
-        inheritHandles: Int32, creationFlags: UInt32, environment: CPointer<Unit>, currentDirectory: CString,
+        inheritHandles: Int32, creationFlags: UInt32, environment: CPointer<Unit>, currentDirectory: CPointer<UInt16>,
         startupInfo: CPointer<StartupInfo>, processInformation: CPointer<ProcessInformation>): Int32
 }
 
@@ -286,6 +288,24 @@ private func CreateJobObjectForMacroSrv(): Unit {
     if (unsafe { AssignProcessToJobObject(job, MacroProcMsger.GetInstance().hProcess) } == 0) {
         Errorln("Assign process to JobObject fail!")
     }
+}
+
+// The command is UTF-8, but the ANSI Win32 calls decode it with the active code page. Returns a
+// NUL-terminated UTF-16 copy that the caller frees, or null when conversion or allocation fails.
+@When[os == "Windows"]
+private func Utf8ToWideString(text: String): CPointer<UInt16> {
+    var wide = CPointer<UInt16>()
+    try (utf8 = unsafe { LibC.mallocCString(text) }.asResource()) {
+        if (utf8.value.isNull()) { return wide }
+        let count = unsafe { MultiByteToWideChar(65001u32, 8u32, utf8.value, -1, CPointer<UInt16>(), 0) }
+        if (count <= 0) { return wide }
+        wide = LibC.malloc<UInt16>(count: Int64(count))
+        if (!wide.isNull() && unsafe { MultiByteToWideChar(65001u32, 8u32, utf8.value, -1, wide, count) } != count) {
+            unsafe { LibC.free(wide) }
+            wide = CPointer<UInt16>()
+        }
+    }
+    return wide
 }
 
 @When[os == "Windows"]
@@ -593,10 +613,10 @@ func CreateMacroSrvProcess(evaluation: MacroEvaluation): Unit {
                 RedirectStdOutForMarcoSrv(startupInfo.value)
                 let command = GetMacroSrvCmd(evaluation.enableParallelMacro,
                     evaluation.ci.GetGlobalOptions().executablePath)
-                try (commandLine = unsafe { LibC.mallocCString(command) }.asResource()) {
-                    if (unsafe { CreateProcessA(CString(CPointer<UInt8>()), commandLine.value,
+                try (commandLine = Utf8ToWideString(command).asResource()) {
+                    if (commandLine.value.isNull() || unsafe { CreateProcessW(CPointer<UInt16>(), commandLine.value,
                         CPointer<SecurityAttributes>(), CPointer<SecurityAttributes>(), 1, 0u32, CPointer<Unit>(),
-                        CString(CPointer<UInt8>()), startupInfo.value, processInformation.value) } == 0) {
+                        CPointer<UInt16>(), startupInfo.value, processInformation.value) } == 0) {
                         CloseSrvPipe()
                         msger.CloseClientResource()
                         Errorln("Create " + MACRO_SRV_NAME + " fail!")

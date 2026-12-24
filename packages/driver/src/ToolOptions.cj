@@ -14,6 +14,38 @@ func GetEffectiveOptimizationLevel(driverOptions: DriverOptions): OptimizationLe
     return if (driverOptions.disableBackendOpt) { OptimizationLevel.O0 } else { driverOptions.optimizationLevel }
 }
 
+// The Cangjie pass plugin is loaded into opt or the linker, so its file type follows the host, not the target.
+func GetPassPluginFileName(hostOS: OSType): String {
+    let extension = if (hostOS == OSType.WINDOWS) {
+        ".dll"
+    } else if (hostOS == OSType.DARWIN) {
+        ".dylib"
+    } else {
+        ".so"
+    }
+    return "libcjcj-llvm-passes-plugin" + extension
+}
+
+// The plugin pipeline that the linker runs after LTO symbol resolution, with the requested level.
+//
+// ThinLTO with --experimental-wpd stays on the regular LTO pipeline. The plugin builds the ThinLTO pipeline without
+// an ImportSummary, and in that form LLVM drops the type tests without devirtualizing. The regular pipeline
+// still devirtualizes the calls it can resolve inside each module. Remove this exception once the linker
+// passes the ImportSummary to the plugin.
+func GetLTOPostlinkPipeline(driverOptions: DriverOptions): String {
+    let isThin = driverOptions.IsLTOEnabled() && !driverOptions.IsFullLTOEnabled() &&
+        !driverOptions.ShouldEmitWPDTypeTests()
+    let level = match (GetEffectiveOptimizationLevel(driverOptions)) {
+        case OptimizationLevel.O0 => "O0"
+        case OptimizationLevel.O1 => "O1"
+        case OptimizationLevel.O2 => "O2"
+        case OptimizationLevel.O3 => "O3"
+        case OptimizationLevel.Os => "Os"
+        case OptimizationLevel.Oz => "Oz"
+    }
+    return (if (isThin) { "cangjie-thinlto-postlink<" } else { "cangjie-lto-postlink<" }) + level + ">"
+}
+
 public func SetOptionStringArgs(setOptionHandler: (String) -> Unit, stringArg: String): Unit {
     for (item in SplitString(stringArg, " ")) {
         if (!item.isEmpty()) {

@@ -56,16 +56,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         objFiles: ArrayList<TempFileInfo>,
         darwinSDKVersion: String
     ): TempFileInfo {
-        let outputFileInfo = if (driverOptions.stripSymbolTable) {
-            let kind = if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
-                TempFileKind.T_DYLIB_MAC
-            } else {
-                TempFileKind.T_EXE_MAC
-            }
-            CreateNewFileInfoWrapper(objFiles, kind)
-        } else {
-            GetOutputFileInfo(objFiles)
-        }
+        let outputFileInfo = GetLinkOutputFileInfo(objFiles)
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         tool.AppendArg("-o")
         tool.AppendArg(outputFileInfo.filePath)

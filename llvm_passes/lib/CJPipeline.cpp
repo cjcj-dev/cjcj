@@ -352,17 +352,25 @@ struct CangjiePipelineScope {
   ~CangjiePipelineScope() { InCangjiePipeline = Saved; }
 };
 
-// Accepts "" or "<O0>".."<O3>"; empty defaults to O2.
-std::optional<OptimizationLevel> parsePostlinkLevel(StringRef Params) {
+struct PostlinkLevel {
+  OptimizationLevel Speed;
+  bool OptimizeForSize = false;
+};
+
+// Accepts "", "<O0>".."<O3>", "<Os>" or "<Oz>"; empty defaults to O2. The size
+// levels use the O2 pipeline with OptimizeForSize, like cangjie-os/cangjie-oz.
+std::optional<PostlinkLevel> parsePostlinkLevel(StringRef Params) {
   if (Params.empty())
-    return OptimizationLevel::O2;
+    return PostlinkLevel{OptimizationLevel::O2};
   if (!Params.consume_front("<") || !Params.consume_back(">"))
     return std::nullopt;
-  return StringSwitch<std::optional<OptimizationLevel>>(Params)
-      .Case("O0", OptimizationLevel::O0)
-      .Case("O1", OptimizationLevel::O1)
-      .Case("O2", OptimizationLevel::O2)
-      .Case("O3", OptimizationLevel::O3)
+  return StringSwitch<std::optional<PostlinkLevel>>(Params)
+      .Case("O0", PostlinkLevel{OptimizationLevel::O0})
+      .Case("O1", PostlinkLevel{OptimizationLevel::O1})
+      .Case("O2", PostlinkLevel{OptimizationLevel::O2})
+      .Case("O3", PostlinkLevel{OptimizationLevel::O3})
+      .Case("Os", PostlinkLevel{OptimizationLevel::O2, true})
+      .Case("Oz", PostlinkLevel{OptimizationLevel::O2, true})
       .Default(std::nullopt);
 }
 } // namespace
@@ -438,7 +446,7 @@ void registerCangjiePipeline(PassBuilder &PB) {
           return true;
         }
         bool IsThin = false;
-        std::optional<OptimizationLevel> PostLevel;
+        std::optional<PostlinkLevel> PostLevel;
         if (Name.consume_front("cangjie-lto-postlink"))
           PostLevel = parsePostlinkLevel(Name);
         else if (Name.consume_front("cangjie-thinlto-postlink")) {
@@ -451,15 +459,16 @@ void registerCangjiePipeline(PassBuilder &PB) {
           // Prelink SLP may have packed references. Unpack them before escape
           // analysis, and before ArgumentPromotion can make them parameters.
           MPM.addPass(CJScalarizeGCPtrVectors());
-          if (speedupLevel(*PostLevel) >= 2)
-            addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", *PostLevel);
+          const OptimizationLevel Speed = PostLevel->Speed;
+          if (speedupLevel(Speed) >= 2)
+            addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", Speed);
           else if (IsThin)
-            MPM.addPass(PB.buildThinLTODefaultPipeline(*PostLevel, nullptr));
+            MPM.addPass(PB.buildThinLTODefaultPipeline(Speed, nullptr));
           else
-            MPM.addPass(PB.buildLTODefaultPipeline(*PostLevel, nullptr));
-          if (speedupLevel(*PostLevel) >= 2)
+            MPM.addPass(PB.buildLTODefaultPipeline(Speed, nullptr));
+          if (speedupLevel(Speed) >= 2)
             addO2Extras(MPM);
-          addCangjiePost(MPM, *PostLevel);
+          addCangjiePost(MPM, Speed, false, PostLevel->OptimizeForSize);
           return true;
         }
         return false;

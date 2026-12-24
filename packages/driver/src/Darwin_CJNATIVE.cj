@@ -51,15 +51,14 @@ public open class Darwin_CJNATIVE <: MachO {
         } else {
             driver.cangjieHome
         }
-        let pluginExtension = if (driverOptions.host.os == OSType.WINDOWS) { ".dll" }
-            else if (IsDarwinHost()) { ".dylib" } else { ".so" }
         tool.AppendArg("--load-pass-plugin=" +
-            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin" + pluginExtension))
-        var passesCollector = "--lto-newpm-passes=cangjie-lto-postlink"
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/" + GetPassPluginFileName(driverOptions.host.os)))
+        let postlinkPipeline = GetLTOPostlinkPipeline(driverOptions)
+        var passesCollector = "--lto-newpm-passes=" + postlinkPipeline
         let passItems = ArrayList<String>()
         SetOptions({ option: String => passItems.add(option[1..]) }, driverOptions, OPTSetNewPassManagerOptions)
         for (item in passItems) {
-            if (item != "cangjie-lto-postlink") {
+            if (item != postlinkPipeline) {
                 passesCollector += "," + item
             }
         }
@@ -148,16 +147,7 @@ public open class Darwin_CJNATIVE <: MachO {
         objFiles: ArrayList<TempFileInfo>,
         darwinSDKVersion: String
     ): TempFileInfo {
-        let outputFileInfo = if (driverOptions.stripSymbolTable) {
-            let kind = if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
-                TempFileKind.T_DYLIB_MAC
-            } else {
-                TempFileKind.T_EXE_MAC
-            }
-            CreateNewFileInfoWrapper(objFiles, kind)
-        } else {
-            GetOutputFileInfo(objFiles)
-        }
+        let outputFileInfo = GetLinkOutputFileInfo(objFiles)
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         tool.AppendArg("-o")
         tool.AppendArg(outputFileInfo.filePath)

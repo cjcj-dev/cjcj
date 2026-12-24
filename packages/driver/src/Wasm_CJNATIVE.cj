@@ -51,7 +51,8 @@ public class Wasm_CJNATIVE <: Gnu {
     // ProcessGeneration is inherited from Gnu: staticlib, exe, and dylib pass partition objects
     // directly without `wasm-ld -r` (codegen pins package-init flags to mainModule, hides
     // cross-partition symbols, deduplicates generics via WeakODR, and links partitions with an
-    // archive anchor cycle). Only `--output-type=obj` still uses `wasm-ld -r` + llvm-objcopy.
+    // archive anchor cycle). Only `--output-type=obj` still uses `wasm-ld -r` when merging
+    // multiple objects (skipping llvm-objcopy symbol localization, which does not support Wasm).
 
     protected override func GenerateArchiveTool(objFiles: ArrayList<TempFileInfo>): Bool {
         if (!super.GenerateArchiveTool(objFiles)) { return false }

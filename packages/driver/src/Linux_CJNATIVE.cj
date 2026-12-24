@@ -227,12 +227,13 @@ public open class Linux_CJNATIVE <: Gnu {
             driver.cangjieHome
         }
         tool.AppendArg("--load-pass-plugin=" +
-            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.so"))
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/" + GetPassPluginFileName(driverOptions.host.os)))
         // Always run the Cangjie post-link pipeline first; user/coverage
         // passes (--opt-pass, --coverage) are appended after it.
-        passesCollector += "cangjie-lto-postlink"
+        let postlinkPipeline = GetLTOPostlinkPipeline(driverOptions)
+        passesCollector += postlinkPipeline
         for (item in passItems) {
-            if (item != "cangjie-lto-postlink") {
+            if (item != postlinkPipeline) {
                 passesCollector += "," + item
             }
         }

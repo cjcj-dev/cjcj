@@ -198,7 +198,8 @@ public open class Gnu <: ToolChain {
             return false
         }
         let needsPartialLink = !(modules.size == 1 && modules[0].filePath == outputFile)
-        let needsLocalization = !symbolsToLocalize.isEmpty()
+        // llvm-objcopy rejects --localize-symbols for Wasm objects.
+        let needsLocalization = !symbolsToLocalize.isEmpty() && !driverOptions.target.IsWasm()
         if (needsLocalization && objcopyPath.isEmpty()) {
             eprintln("error: not found `objcopy` in search paths. You may add search path by `-B` option.")
             return false

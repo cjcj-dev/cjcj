@@ -1646,7 +1646,7 @@ public open class GlobalOptions <: Option {
         limitDefaultAPCForSmallPackages = false
         let isAppleTarget = target.os == OSType.DARWIN || target.os == OSType.IOS
         let needsUnsupportedObjPartialLink = outputMode == OutputMode.OBJ &&
-            (target.os == OSType.WINDOWS || (isAppleTarget && host.os != OSType.DARWIN))
+            (target.os == OSType.WINDOWS || target.IsWasm() || (isAppleTarget && host.os != OSType.DARWIN))
         if (needsUnsupportedObjPartialLink) {
             if ((aggressiveParallelCompile.ToOption() ?? 0u64) > 1u64 || aggressiveParallelCompileWithoutArg) {
                 Warningln("'--apc' is not supported for '--output-type=obj' when targeting " + target.OSToString() + ".")

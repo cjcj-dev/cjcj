@@ -100,9 +100,7 @@ public class CJNATIVEBackend <: Backend {
         } else {
             driver.cangjieHome
         }
-        let pluginExtension = if (HostOS() == OSType.WINDOWS) { ".dll" }
-            else if (HostOS() == OSType.DARWIN) { ".dylib" } else { ".so" }
-        passPluginPath = FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin" + pluginExtension)
+        passPluginPath = FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/" + GetPassPluginFileName(HostOS()))
         if (!FileUtil.FileExist(passPluginPath)) {
             eprintln("error: not found Cangjie LLVM pass plugin: ${passPluginPath}")
             return false

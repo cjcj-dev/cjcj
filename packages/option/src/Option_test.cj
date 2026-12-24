@@ -387,6 +387,25 @@ class OptionTest {
     }
 
     @TestCase
+    func WasmObjectOutputUsesOnePartition(): Unit {
+        // Partitions would need llvm-objcopy localization, which does not support Wasm objects.
+        for (target in ["wasm32-wasi", "wasm32-js"]) {
+            for (apc in [Array<String>(), ["--apc"], ["--apc=3"], ["--apc-split-num", "5"]]) {
+                let extra = ArrayList<String>()
+                extra.add(all: ["--target", target, "--output-type=obj", "-O0", "-j", "7"])
+                extra.add(all: apc)
+                let parsed = parseArgs(iosLtoArgs(srcFile, extra.toArray()))
+                @Assert(parsed[0], true)
+                let opts = GlobalOptions()
+                @Assert(opts.ParseFromArgs(parsed[1]), true)
+                @Expect(opts.aggressiveParallelCompile.hasValue, true)
+                @Expect(opts.aggressiveParallelCompile.value, 1u64)
+                @Expect(opts.adaptiveOptimizedAPC, false)
+            }
+        }
+    }
+
+    @TestCase
     func ApcUniversalPlatformAndObjModeNormalization(): Unit {
         let hardware = GetHardwareConcurrency()
         let makeHostOpts = { hostOS: OSType =>

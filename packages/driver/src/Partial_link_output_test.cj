@@ -40,12 +40,13 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
 
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>, toolDirs: Array<String>,
     check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false,
-    mode!: OutputMode = OutputMode.OBJ, partitionMode!: Int64 = -1): Unit {
+    mode!: OutputMode = OutputMode.OBJ, partitionMode!: Int64 = -1, wasm!: Bool = false): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
     options.outputMode = mode
     options.moduleName = "partial_link"
+    if (wasm) { options.target.arch = ArchType.WASM32 }
     options.enIncrementalCompilation = incremental
     options.aggressiveParallelCompile = MaybeUInt64(4u64)
     for (symbol in symbols) {
@@ -125,6 +126,17 @@ class PartitionCommandTest {
 
 @Test
 class PartialLinkOutputTest {
+    @TestCase
+    func WasmPartialLinkSkipsObjcopyLocalization(): Unit {
+        // llvm-objcopy rejects --localize-symbols for Wasm, so ld writes the package object directly.
+        BuildPartialLinkGraph(["_CN3pkg5localE"], ["0-pkg", "1-pkg"], [], { roots, _, tempDir =>
+            @Assert(roots.size, 1)
+            @Expect(roots[0].name, "/usr/bin/ld")
+            @Expect(PartialLinkArgs(roots[0])[1], FileUtil.JoinPath(tempDir, "pkg.o"))
+            @Expect(roots[0].successors.isEmpty(), true)
+        }, wasm: true)
+    }
+
     @TestCase
     func LocalizationCreatesThePackageObjectFromATemporary(): Unit {
         BuildPartialLinkGraph(["_CN3pkg5localE"], ["0-pkg", "1-pkg"], { roots, archive, tempDir =>
