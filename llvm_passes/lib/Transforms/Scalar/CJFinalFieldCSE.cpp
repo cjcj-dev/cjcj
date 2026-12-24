@@ -116,40 +116,28 @@ std::optional<FinalFieldKey> getFinalFieldKey(const DataLayout &DL,
   return FinalFieldKey{Base, Offset.getSExtValue(), LI->getType()};
 }
 
-// Ordinary Cangjie calls cannot update a constructed object's let fields.
-// Constructors and lowered runtime helpers can still write through arguments.
-bool isInitializationOrWriteHelper(StringRef Name) {
-  if (Name.contains("6<init>") || Name == "init")
-    return true;
-  if (!Name.consume_front("CJ_MCC_"))
-    return false;
-  return Name.contains("Write") || Name.contains("Assign") ||
-         Name.contains("Store") || Name.contains("Copy") ||
-         Name.contains("Init") || Name.contains("Swap") ||
-         Name.contains_insensitive("memset") ||
-         Name.contains_insensitive("memcpy") ||
-         Name.contains_insensitive("memmove");
-}
-
 bool isDirectMemoryWrite(const Instruction *I, const MemoryLocation &Loc,
                          AAResults &AA) {
   if (!I->mayWriteToMemory())
     return false;
   const auto *CB = dyn_cast<CallBase>(I);
-  if (!CB || CB->isInlineAsm())
+  if (!CB)
     return true;
 
-  const auto *Callee =
-      dyn_cast<Function>(CB->getCalledOperand()->stripPointerCastsAndAliases());
-  if (!Callee)
-    return false;
-  // Include every writing intrinsic, even those with vector destinations.
-  if (Callee->isIntrinsic())
+  // Indirect calls can target runtime helpers. Even a helper named ReadGeneric
+  // writes its destination, so let ModRef decide whether the field is modified.
+  const auto *Callee = CB->getCalledFunction();
+  if (!Callee || Callee->isIntrinsic())
     return true;
-  if (!isInitializationOrWriteHelper(Callee->getName()))
+  StringRef Name = Callee->getName();
+  if (Name.starts_with("CJ_MCC_") || Name.starts_with("MCC_"))
+    return true;
+
+  // Ordinary Cangjie calls cannot update a constructed object's let fields.
+  if (!Name.contains("6<init>") && Name != "init")
     return false;
 
-  // Helpers may also modify unrelated global state. Check for an argument
+  // Constructors may also modify unrelated global state. Check for an argument
   // pointing into the object, including its base and interior pointers.
   return any_of(CB->args(), [&](const Value *Arg) {
     return Arg->getType()->isPointerTy() &&

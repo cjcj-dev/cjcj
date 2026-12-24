@@ -7,6 +7,9 @@ target triple = "x86_64-unknown-linux-gnu"
 
 declare void @opaque_call(ptr addrspace(1)) gc "cangjie"
 declare void @opaque_scalar_call(i64) gc "cangjie"
+declare void @CJ_MCC_MaybeLocalWriteGeneric(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32)
+declare void @CJ_MCC_WriteGeneric(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32)
+declare void @CJ_MCC_ReadGeneric(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32)
 
 ; 1. Positive: cross-call CSE on the same !cj.final scalar field (duplicate GEPs).
 ; CHECK-LABEL: define i64 @cse_across_call(
@@ -253,6 +256,38 @@ entry:
   call void @opaque_call(ptr addrspace(1) %obj)
   %v2 = load volatile i64, ptr addrspace(1) %p, align 8, !cj.final !0
   %sum = add i64 %v1, %v2
+  ret i64 %sum
+}
+
+; Either indirect target can overwrite the field.
+; CHECK-LABEL: define i64 @no_cse_across_indirect_write(
+; CHECK: %a = load i64, ptr addrspace(1) %p
+; CHECK: call void %write(ptr addrspace(1) %obj, ptr addrspace(1) %p,
+; CHECK: %b = load i64, ptr addrspace(1) %p
+; CHECK: add i64 %a, %b
+define i64 @no_cse_across_indirect_write(ptr addrspace(1) %obj, ptr addrspace(1) %src, i1 %c) {
+  %p = getelementptr i8, ptr addrspace(1) %obj, i64 8
+  %write = select i1 %c, ptr @CJ_MCC_MaybeLocalWriteGeneric, ptr @CJ_MCC_WriteGeneric
+  %a = load i64, ptr addrspace(1) %p, !cj.final !0
+  call void %write(ptr addrspace(1) %obj, ptr addrspace(1) %p, ptr addrspace(1) %src, i32 8)
+  %b = load i64, ptr addrspace(1) %p, !cj.final !0
+  %sum = add i64 %a, %b
+  ret i64 %sum
+}
+
+; ReadGeneric copies into the payload of its first argument.
+; CHECK-LABEL: define i64 @no_cse_across_read_generic(
+; CHECK: %a = load i64, ptr addrspace(1) %p
+; CHECK: call void @CJ_MCC_ReadGeneric(ptr addrspace(1) %obj,
+; CHECK: %b = load i64, ptr addrspace(1) %p
+; CHECK: add i64 %a, %b
+define i64 @no_cse_across_read_generic(ptr addrspace(1) %obj, ptr addrspace(1) %src) {
+  %p = getelementptr i8, ptr addrspace(1) %obj, i64 8
+  %field = getelementptr i8, ptr addrspace(1) %src, i64 8
+  %a = load i64, ptr addrspace(1) %p, !cj.final !0
+  call void @CJ_MCC_ReadGeneric(ptr addrspace(1) %obj, ptr addrspace(1) %src, ptr addrspace(1) %field, i32 8)
+  %b = load i64, ptr addrspace(1) %p, !cj.final !0
+  %sum = add i64 %a, %b
   ret i64 %sum
 }
 
