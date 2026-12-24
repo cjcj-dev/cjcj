@@ -241,7 +241,10 @@ public class ArenaConstEval {
         let pending = ArrayList<(BlockId, Bool)>([(entry, false)])
         let finished = HashMap<BlockId, Bool>()
         while (!pending.isEmpty()) {
-            let (block, leaving) = pending.remove(at: pending.size - 1)
+            // Read before removing: upstream cjc -O2 yields zeros for `let (a, b) = list.remove(at: i)`.
+            let last = pending.size - 1
+            let (block, leaving) = pending[last]
+            pending.remove(at: last)
             if (block == avoid) { continue }
             if (leaving) {
                 finished[block] = true
@@ -410,7 +413,10 @@ public class ArenaConstEval {
             for (global in globals) { pendingReads.add((id, global)) }
         }
         while (!pendingReads.isEmpty()) {
-            let (id, global) = pendingReads.remove(at: pendingReads.size - 1)
+            // Read before removing, as in VisitInitPaths.
+            let last = pendingReads.size - 1
+            let (id, global) = pendingReads[last]
+            pendingReads.remove(at: last)
             let incoming = callers.get(id) ?? continue
             for (caller in incoming) {
                 if (reads[caller].add(global)) { pendingReads.add((caller, global)) }
