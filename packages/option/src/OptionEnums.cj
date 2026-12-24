@@ -66,6 +66,7 @@ public enum ID {
     | ENABLE_LOCAL_MODE
     | WASM_THREADS | WASM_TAIL_CALL | WASM_RELAXED_SIMD | WASM_JS_ASSET
     | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD | TIME_TRACE
+    | WASM_JSPI | WASM_STACK_SWITCHING | WASM_WIDE_ARITHMETIC | WASM_FP16
 }
 
 
@@ -352,6 +353,10 @@ public func IDIndex(value: ID): Int64 {
         case ID.NO_CHIR_MERGE_BLOCKS => 181
         case ID.EXPERIMENTAL_WPD => 182
         case ID.TIME_TRACE => 183
+        case ID.WASM_JSPI => 184
+        case ID.WASM_STACK_SWITCHING => 185
+        case ID.WASM_WIDE_ARITHMETIC => 186
+        case ID.WASM_FP16 => 187
     }
 }
 

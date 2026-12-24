@@ -539,8 +539,12 @@ class InProcessGateTest {
         opts.wasmThreads = true
         opts.wasmTailCall = true
         opts.wasmRelaxedSimd = true
+        opts.wasmJspi = true
+        opts.wasmStackSwitching = true
+        opts.wasmWideArithmetic = true
+        opts.wasmFp16 = true
         let extCfg = BuildInProcessBackendConfig(opts)
-        @Expect(extCfg.features, baseFeatures + ",+atomics,+tail-call,+relaxed-simd")
+        @Expect(extCfg.features, baseFeatures + ",+atomics,+tail-call,+relaxed-simd,+wide-arithmetic,+fp16")
         @Expect(!ShouldUseInProcessBackend(opts, 1))
     }
 

@@ -6,7 +6,14 @@ private let jsAdapterRuntime = """
 const api = Object.create(null);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
-const node = typeof process === 'object' && !!process.versions?.node;
+const browserWorker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
+const node = !browserWorker && typeof document === 'undefined' &&
+  globalThis.process?.release?.name === 'node' && !!globalThis.process.versions?.node;
+const browserMain = !node && !browserWorker;
+// Keep host-only modules out of browser bundlers' dependency graphs.
+const hostImport = spec => import(/* webpackIgnore: true */ /* @vite-ignore */ spec);
+const nowNs = id => id === 0 ? BigInt(Date.now())*1000000n :
+  BigInt(Math.floor((globalThis.performance?.now() ?? Date.now())*1e6));
 let phase = 'new', startup, wasm, moduleObject, memory, exitCode = 0, depth = 0;
 let hostTag, shared, workers, mainThread = true;
 const pending = new Set(), owned = new Set(), wrappers = new Map();
@@ -580,8 +587,8 @@ function invocationImports(options) {
       for (let i=0;i<n;i++) {
         const start=vec.getUint32(i*8,true), len=vec.getUint32(i*8+4,true);
         region(start,len); const bytes = new Uint8Array(memory.buffer,start,len);
-        if (node) (fd === 1 ? process.stdout : process.stderr).write(bytes);
-        else (fd === 1 ? console.log : console.error)(decoder.decode(sharedBytes(bytes) ? bytes.slice() : bytes));
+        if (node) (fd === 1 ? globalThis.process.stdout : globalThis.process.stderr).write(bytes);
+        else globalThis.console?.[fd === 1 ? 'log' : 'error']?.(decoder.decode(sharedBytes(bytes) ? bytes.slice() : bytes));
         total += len;
       }
       region(out >>> 0,4).setUint32(0,total,true); return 0;
@@ -592,8 +599,7 @@ function invocationImports(options) {
     },
     clock_time_get(id,precision,out) {
       if (id !== 0 && id !== 1) return 28;
-      const ns = id === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6));
-      region(out >>> 0,8).setBigUint64(0,ns,true); return 0;
+      region(out >>> 0,8).setBigUint64(0,nowNs(id),true); return 0;
     },
     // W4 uses one clock subscription when a guest sleeps. A browser window
     // cannot block, and reports WASI NOTSUP for a pending synchronous wait.
@@ -603,12 +609,12 @@ function invocationImports(options) {
       if (sub.getUint8(8) !== 0) return 58;
       const id = sub.getUint32(16,true), flags = sub.getUint16(40,true);
       if (id > 1 || flags > 1) return 28;
-      const now = () => id === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6));
+      const now = () => nowNs(id);
       const timeout = sub.getBigUint64(24,true);
       const end = flags ? timeout : now() + timeout;
       let remaining = end - now();
       if (remaining > 0n) {
-        if (typeof SharedArrayBuffer === 'undefined' || (!node && typeof document !== 'undefined')) return 58;
+        if (browserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return 58;
         const wait = new Int32Array(new SharedArrayBuffer(4));
         while (remaining > 0n) {
           Atomics.wait(wait,0,0,Number(remaining)/1e6);
@@ -622,12 +628,12 @@ function invocationImports(options) {
       return 0;
     },
     random_get(p,n) {
-      if (!globalThis.crypto) return 52;
+      if (typeof globalThis.crypto?.getRandomValues !== 'function') return 52;
       region(p >>> 0,n >>> 0);
       for (let i=0;i<(n>>>0);i+=65536) {
         const bytes = new Uint8Array(memory.buffer,(p>>>0)+i,Math.min(65536,(n>>>0)-i));
-        if (sharedBytes(bytes)) bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));
-        else crypto.getRandomValues(bytes);
+        if (sharedBytes(bytes)) bytes.set(globalThis.crypto.getRandomValues(new Uint8Array(bytes.length)));
+        else globalThis.crypto.getRandomValues(bytes);
       }
       return 0;
     },
@@ -718,15 +724,18 @@ async function importsFor(options) {
     cjw_subscription_cancel(id) { lookup(id,'subscription')(); }
   });
   if (threads) {
-    mainThread = node ? (await import('node:worker_threads')).isMainThread : typeof document !== 'undefined';
+    mainThread = node ? nodeThreads.isMainThread : browserMain;
     workers = await workerPool(options);
     Object.assign(ns('cangjie_threads'),{spawn:workers.spawn,is_main_thread:() => +mainThread,join:workers.join});
     Object.assign(env,{cjw_thread_spawn:workers.spawn,cjw_thread_join:workers.join});
     for (const d of needed.filter(d => d.kind === 'memory')) ns(d.module)[d.name] = shared;
   }
   const modules = new Map();
-  for (const [id,pkg,spec] of providers) {
-    try { modules.set(id,await import(spec)); }
+  for (const [id,pkg,spec,loadProvider] of providers) {
+    try {
+      check(node || !spec.startsWith('node:'),'Node provider unavailable in browser');
+      modules.set(id,await (loadProvider ? loadProvider() : hostImport(spec)));
+    }
     catch (cause) { throw new Error('Cannot load provider ' + pkg + ' ' + spec,{cause}); }
   }
   for (const f of ops) {
@@ -777,64 +786,91 @@ async function importsFor(options) {
 """
 
 private let jsAdapterLoader = """
-async function compile(input) {
-  if (input instanceof WebAssembly.Module) return input;
-  if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return WebAssembly.compile(input);
-  let url = input ?? new URL(binary,import.meta.url);
-  if (node && typeof url === 'string' && ((await import('node:path')).isAbsolute(url) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)))
-    return WebAssembly.compile(await (await import('node:fs/promises')).readFile(url));
-  url = new URL(url,import.meta.url);
-  if (node && url.protocol === 'file:') return WebAssembly.compile(await (await import('node:fs/promises')).readFile(url));
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Loading ' + url + ' failed: ' + response.status);
+const isResponse = value => typeof Response === 'function' && value instanceof Response;
+async function compileResponse(response, url = response.url) {
+  if (!response.ok) throw new Error('Loading ' + (url || 'Wasm response') + ' failed: ' + response.status);
+  const mime = response.headers.get('content-type')?.trim().toLowerCase();
+  if (typeof WebAssembly.compileStreaming === 'function' && mime === 'application/wasm') {
+    // Streaming can consume the body even on failure. Keep the original for a single-fetch retry.
+    try {
+      const compiled = await WebAssembly.compileStreaming(response.clone());
+      response.body?.cancel().catch(() => {});
+      return compiled;
+    } catch { /* Fall through to buffered compilation. */ }
+  }
   return WebAssembly.compile(await response.arrayBuffer());
+}
+async function compile(input) {
+  input = await input;
+  if (input instanceof WebAssembly.Module) return input;
+  // Some engines reject DataView as a Wasm buffer source. Respect the view's exact byte range.
+  if (ArrayBuffer.isView(input)) return WebAssembly.compile(new Uint8Array(input.buffer,input.byteOffset,input.byteLength));
+  if (input instanceof ArrayBuffer) return WebAssembly.compile(input);
+  if (isResponse(input)) return compileResponse(input);
+  const file = async path => WebAssembly.compile(await (await hostImport('node:fs/promises')).readFile(path));
+  if (node && typeof input === 'string' &&
+      ((await hostImport('node:path')).isAbsolute(input) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input))) return file(input);
+  const url = input == null ? binaryURL() : new URL(input,import.meta.url);
+  if (node && url.protocol === 'file:') return file(url);
+  return compileResponse(await fetch(url),url);
 }
 let threadSequence;
 async function workerPool(options) {
-  const WorkerClass = node ? (await import('node:worker_threads')).Worker : globalThis.Worker;
+  const WorkerClass = node ? nodeThreads.Worker : globalThis.Worker;
   check(typeof WorkerClass === 'function' && shared.buffer instanceof SharedArrayBuffer,'Shared Wasm workers unavailable');
   const pool = new Set(), idle = [], jobs = new Map();
-  const url = new URL(import.meta.url); url.searchParams.set('cj-worker','1');
+  const url = new URL(moduleURL); url.searchParams.set('cj-worker','1');
   function spawn(arg) {
     let w = idle.pop();
     if (!w) {
-      w = new WorkerClass(url,{type:'module',workerData:{cjWorker:url.pathname}}); pool.add(w);
-      const done = () => { if (pool.has(w)) { idle.push(w); w.unref?.(); } };
+      const config = node ? {workerData:{cjWorker:url.pathname}} : {type:'module'};
+      w = new WorkerClass(url,config); pool.add(w);
       if (node) {
+        const done = () => { if (pool.has(w)) { idle.push(w); w.unref(); } };
         w.on('message',done); w.on('error',() => { pool.delete(w); });
-      } else { w.onmessage = done; w.onerror = () => pool.delete(w); }
+      }
     }
     const tid = Atomics.add(threadSequence,0,1) + 1;
     const status = new Int32Array(new SharedArrayBuffer(4));
-    jobs.set(tid,status); w.ref?.();
+    const job = {status};
+    if (!node) {
+      // Message completion works on window agents even without Atomics.waitAsync.
+      w.onmessage = () => { job.finish?.(); if (pool.has(w)) idle.push(w); };
+      w.onerror = () => {
+        pool.delete(w); Atomics.store(status,0,-1); Atomics.notify(status,0); job.finish?.();
+      };
+    }
+    jobs.set(tid,job); w.ref?.();
     w.postMessage({module:moduleObject,memory:shared,sequence:threadSequence,status,tid,arg,
       args:options.args,env:options.env});
     return tid;
   }
   function join(tid) {
-    const s = jobs.get(tid); check(s,'Unknown worker thread ' + tid);
+    const s = jobs.get(tid)?.status; check(s,'Unknown worker thread ' + tid);
     for (;;) {
       const state = Atomics.load(s,0);
       if (state === 1 || state === -1) break;
       // Browser window agents cannot block. The threaded runtime must join on a worker.
-      if (!node && typeof document !== 'undefined') throw new Error('Blocking Wasm join requires a Worker');
+      if (browserMain) throw new Error('Blocking Wasm join requires a Worker or --wasm-jspi');
       if (state === 0 && Atomics.wait(s,0,0,30000) === 'timed-out') throw new Error('Wasm worker failed to start');
       if (state === -2) Atomics.wait(s,0,-2);
     }
     jobs.delete(tid); return Atomics.load(s,0) === 1 ? 0 : -1;
   }
-  const joinAsync = async tid => {
-    const s = jobs.get(tid); check(s,'Unknown worker thread ' + tid);
-    for (;;) {
-      const state = Atomics.load(s,0);
-      if (state === -1 || state === 1) break;
-      await Atomics.waitAsync(s,0,state).value;
+  async function joinAsync(tid) {
+    const job = jobs.get(tid); check(job,'Unknown worker thread ' + tid);
+    if (Math.abs(Atomics.load(job.status,0)) !== 1) await new Promise(resolve => { job.finish = resolve; });
+    jobs.delete(tid);
+    return Atomics.load(job.status,0) === 1 ? 0 : -1;
+  }
+  function stop() {
+    for (const w of pool) w.terminate();
+    for (const {status,finish} of jobs.values()) {
+      Atomics.store(status,0,-1); Atomics.notify(status,0); finish?.();
     }
-    jobs.delete(tid); return Atomics.load(s,0) === 1 ? 0 : -1;
-  };
-  return {spawn,join:jspi && !node && typeof document !== 'undefined' ? new WebAssembly.Suspending(joinAsync) : join,stop() { for (const w of pool) w.terminate();
-    for (const status of jobs.values()) { Atomics.store(status,0,-1); Atomics.notify(status,0); }
-    pool.clear(); idle.length = 0; jobs.clear(); }};
+    pool.clear(); idle.length = 0; jobs.clear();
+  }
+  return {spawn,join:jspi && browserMain ? new WebAssembly.Suspending(joinAsync) : join,stop};
 }
 async function startWorker(packet) {
   const {status,tid,arg} = packet;
@@ -849,15 +885,16 @@ async function startWorker(packet) {
   } catch (e) { Atomics.store(status,0,-1); }
   finally { Atomics.notify(status,0); phase = 'disposed'; close(new Error('Worker finished')); }
 }
-const location = new URL(import.meta.url);
-const workerEntry = threads && (node ? (await import('node:worker_threads')).workerData?.cjWorker === location.pathname
-  : location.searchParams.has('cj-worker'));
+const nodeThreads = threads && node ? await hostImport('node:worker_threads') : null;
+const moduleURL = new URL(import.meta.url);
+const workerEntry = threads && (node ? nodeThreads.workerData?.cjWorker === moduleURL.pathname
+  : browserWorker && moduleURL.searchParams.get('cj-worker') === '1');
 if (threads && workerEntry) {
   if (node) {
-    const {parentPort} = await import('node:worker_threads');
+    const {parentPort} = nodeThreads;
     parentPort.on('message',async packet => { await startWorker(packet); parentPort.postMessage(1); });
   } else {
-    self.onmessage = async ({data}) => { await startWorker(data); self.postMessage(1); };
+    globalThis.onmessage = async ({data}) => { await startWorker(data); globalThis.postMessage(1); };
   }
 }
 async function initialize(options) {
@@ -901,7 +938,8 @@ export function load(input) {
   phase = 'starting';
   const options = input === undefined ? {} :
     input !== null && typeof input === 'object' && !(input instanceof URL) && !(input instanceof WebAssembly.Module)
-      && !(input instanceof ArrayBuffer) && !ArrayBuffer.isView(input) ? input : {module:input};
+      && !(input instanceof ArrayBuffer) && !ArrayBuffer.isView(input) && !isResponse(input)
+      && typeof input.then !== 'function' ? input : {module:input};
   startup = initialize(options).catch(e => { const error = mapped(e); phase = 'failed'; close(error); throw error; });
   return startup;
 }
@@ -913,8 +951,9 @@ export async function run(argsOrOptions) {
   return exitCode;
 }
 export default run;
-if (node && !workerEntry && process.argv[1] && (await import('node:url')).pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try { process.exitCode = await run({args:process.argv.slice(1),env:process.env}); }
+const cli = node && !workerEntry && globalThis.process;
+if (cli?.argv?.[1] && (await hostImport('node:url')).pathToFileURL(cli.argv[1]).href === import.meta.url) {
+  try { cli.exitCode = await run({args:cli.argv.slice(1),env:cli.env}); }
   finally { dispose(); }
 }
 """
@@ -926,7 +965,7 @@ private func jsStrings(xs: Array<String>): String {
 public class WasmJsAdapterGenerator {
     public static func Generate(api: WasmJsExportRecord, stem: String): String {
         let out = StringBuilder()
-        out.append("const binary = " + jsQuote("./" + jsUrlPart(stem) + ".wasm") + ";\n")
+        out.append("const binaryURL = () => new URL(" + jsQuote("./" + jsUrlPart(stem) + ".wasm") + ",import.meta.url);\n")
         out.append("const mode = " + jsQuote(api.mode) + ", entry = " + jsQuote(api.entry) + ";\n")
         out.append("const threads = " + api.features.contains("threads").toString() + ";\n")
         out.append("const nativeEH = " + api.features.contains("eh").toString() + ";\n")
@@ -935,10 +974,10 @@ public class WasmJsAdapterGenerator {
         out.append("const futureResults = new Map([")
         for ((symbol, row) in api.futureResults) { out.append("[" + jsQuote(symbol) + "," + jsStrings(row) + "],") }
         out.append("]);\n")
-        var suspends = api.features.contains("jspi")
+        var suspends = api.features.contains("jspi") || api.features.contains("stack-switching")
         let ops = ArrayList<String>()
         for (f in api.operations) {
-            let result = api.resolveType(f.result)
+            let result = jsAdapterResult(api, f)
             suspends = suspends || jsOuter(result) == "Async"
             let args = Array<String>(f.params.size, { i => api.resolveType(f.params[i]) })
             ops.add("{op:" + jsQuote(f.op) + ",owner:" + jsQuote(f.owner) + ",name:" + jsQuote(f.name) +
@@ -954,7 +993,10 @@ public class WasmJsAdapterGenerator {
         }
         out.append("]);\nconst providers = [\n")
         for (r in api.rows where r[0] == "provider") {
-            out.append(jsStrings([r[1], r[2], jsProviderSpecifier(stem, r)]) + ",\n")
+            let spec = jsProviderSpecifier(stem, r)
+            // A literal relative import lets bundlers follow the packaged provider and its dependencies.
+            let loader = if (spec.startsWith("./")) { ",() => import(" + jsQuote(spec) + ")" } else { "" }
+            out.append("[" + jsQuote(r[1]) + "," + jsQuote(r[2]) + "," + jsQuote(spec) + loader + "],\n")
         }
         out.append("];\nconst globals = [\n")
         for (r in api.rows where r[0] == "global") { out.append(jsStrings(r[1..]) + ",\n") }

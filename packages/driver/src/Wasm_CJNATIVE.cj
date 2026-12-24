@@ -152,6 +152,12 @@ public class Wasm_CJNATIVE <: Gnu {
                 deps.Collect(tool.GetArgs())
                 let record = MergeWasmJsRecords(WasmJsExportRecord.Parse(source), deps.records.toArray())
                 source = record.Serialize()
+                if (driverOptions.wasmStackSwitching || record.features.contains("stack-switching")) {
+                    // Keep W2's entry and suspension trampolines internal to the Wasm link.
+                    tool.AppendArg("--undefined=cjw_jspi_entry")
+                    tool.AppendArg("--undefined=cjw_jspi_fiber_call")
+                    tool.AppendArg("--undefined=cjw_jspi_call")
+                }
                 tool.AppendArgIf(!record.futureResults.isEmpty(), "--export=cjw_sched_drain_one")
                 for (symbol in deps.exports) { tool.AppendArg("--export=" + symbol) }
             } catch (e: Exception) {
@@ -183,10 +189,13 @@ public class Wasm_CJNATIVE <: Gnu {
         }
         try {
             if (archive) {
-                WasmJsBundleEmitter.EmitArchive(output, WasmJsExportRecord.Parse(source), packages.toArray())
+                let record = WasmJsBundleEmitter.RuntimeFeatures(WasmJsExportRecord.Parse(source),
+                    driverOptions.wasmJspi, driverOptions.wasmStackSwitching)
+                WasmJsBundleEmitter.EmitArchive(output, record, packages.toArray())
             } else {
                 WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(),
-                    threads: driverOptions.wasmThreads, mode: mode, manifest: true)
+                    threads: driverOptions.wasmThreads, mode: mode, manifest: true,
+                    jspi: driverOptions.wasmJspi, stackSwitching: driverOptions.wasmStackSwitching)
             }
             return true
         } catch (e: Exception) {

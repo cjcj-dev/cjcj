@@ -32,6 +32,20 @@ public func LLVMRelocModeValue(mode: LLVMRelocMode): Int32 {
     }
 }
 
+// Shared by opt, llc and the in-process target machine. JSPI and stack switching
+// belong to the host/runtime ABI, not the LLVM subtarget.
+public func WasmTargetFeatures(opts: GlobalOptions): String {
+    // Wasm i128 libcalls return through a hidden result pointer on both WASI and JS.
+    var features = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+        "-multivalue,+reference-types,+extended-const,+exception-handling"
+    if (opts.wasmThreads) { features += ",+atomics" }
+    if (opts.wasmTailCall) { features += ",+tail-call" }
+    if (opts.wasmRelaxedSimd) { features += ",+relaxed-simd" }
+    if (opts.wasmWideArithmetic) { features += ",+wide-arithmetic" }
+    if (opts.wasmFp16) { features += ",+fp16" }
+    return features
+}
+
 // Resolve target-machine policy before translating to the shim's integer ABI.
 public struct BackendOptions {
     public let level: OptimizationLevel
@@ -58,14 +72,7 @@ public struct BackendOptions {
         } else { "" }
         this.cpu = cpu
         let attrs = ArrayList<String>()
-        if (opts.target.IsWasm()) {
-            // Mirror ToolOptions.cj SetMtripleOption so Wasm in-process configs match opt+llc.
-            attrs.add(all: ["+bulk-memory", "+sign-ext", "+nontrapping-fptoint", "+mutable-globals", "+simd128",
-                "-multivalue", "+reference-types", "+extended-const", "+exception-handling"])
-            if (opts.wasmThreads) { attrs.add("+atomics") }
-            if (opts.wasmTailCall) { attrs.add("+tail-call") }
-            if (opts.wasmRelaxedSimd) { attrs.add("+relaxed-simd") }
-        }
+        if (opts.target.IsWasm()) { attrs.add(WasmTargetFeatures(opts)) }
         if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
         features = String.join(attrs.toArray(), delimiter: ",")
         functionSections = opts.enableFuncSections

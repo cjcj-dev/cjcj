@@ -214,7 +214,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                             jsRequire(initialPages >= 0 && initialPages <= maximumPages && maximumPages <= 65536 &&
                                 flag == "memory=${initialPages}:${maximumPages}", "invalid shared-memory limits")
                         } else {
-                            jsRequire(["threads", "jspi", "eh"].contains(flag), "invalid feature " + flag)
+                            jsRequire(["threads", "jspi", "stack-switching", "eh"].contains(flag), "invalid feature " + flag)
                         }
                         jsRequire(features.add(flag), "duplicate feature " + flag)
                     }

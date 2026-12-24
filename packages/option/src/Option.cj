@@ -297,6 +297,10 @@ public open class GlobalOptions <: Option {
     public var wasmThreads: Bool = false
     public var wasmTailCall: Bool = false
     public var wasmRelaxedSimd: Bool = false
+    public var wasmJspi: Bool = false
+    public var wasmStackSwitching: Bool = false
+    public var wasmWideArithmetic: Bool = false
+    public var wasmFp16: Bool = false
     public let wasmJsAssets: ArrayList<String>
     public var target: TripleInfo
     public let passedWhenKeyValue: HashMap<String, String>
@@ -532,6 +536,10 @@ public open class GlobalOptions <: Option {
         wasmThreads = other.wasmThreads
         wasmTailCall = other.wasmTailCall
         wasmRelaxedSimd = other.wasmRelaxedSimd
+        wasmJspi = other.wasmJspi
+        wasmStackSwitching = other.wasmStackSwitching
+        wasmWideArithmetic = other.wasmWideArithmetic
+        wasmFp16 = other.wasmFp16
         wasmJsAssets = other.wasmJsAssets.clone()
         passedWhenKeyValue = other.passedWhenKeyValue.clone()
         passedWhenCfgPaths = other.passedWhenCfgPaths.clone()
@@ -1371,12 +1379,19 @@ public open class GlobalOptions <: Option {
         return true
     }
 
+    private func WasmFeatureFlags(): Array<(String, Bool)> {
+        return [("wasm-threads", wasmThreads), ("wasm-tail-call", wasmTailCall),
+            ("wasm-relaxed-simd", wasmRelaxedSimd), ("wasm-jspi", wasmJspi),
+            ("wasm-stack-switching", wasmStackSwitching), ("wasm-wide-arithmetic", wasmWideArithmetic),
+            ("wasm-fp16", wasmFp16)]
+    }
+
     protected open func PerformPostActions(): Bool {
-        if (!target.IsWasm() && (wasmThreads || wasmTailCall || wasmRelaxedSimd)) {
-            let flag = if (wasmThreads) { "--wasm-threads" } else if (wasmTailCall) { "--wasm-tail-call" }
-                else { "--wasm-relaxed-simd" }
-            Errorln("Option '" + flag + "' requires a Wasm target.")
-            return false
+        if (!target.IsWasm()) {
+            for ((flag, enabled) in WasmFeatureFlags() where enabled) {
+                Errorln("Option '--" + flag + "' requires a Wasm target.")
+                return false
+            }
         }
         if (!wasmJsAssets.isEmpty() && target.os != OSType.JS) {
             Errorln("Option '--wasm-js-asset' requires the wasm32-js target.")
@@ -1880,9 +1895,7 @@ public open class GlobalOptions <: Option {
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (!target.IsWasm()) { return args.toArray() }
-        args.add("wasm-threads=" + BoolToSerializedString(wasmThreads))
-        args.add("wasm-tail-call=" + BoolToSerializedString(wasmTailCall))
-        args.add("wasm-relaxed-simd=" + BoolToSerializedString(wasmRelaxedSimd))
+        for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
         for (asset in wasmJsAssets) { args.add("wasm-js-asset=" + asset) }
         return args.toArray()
     }

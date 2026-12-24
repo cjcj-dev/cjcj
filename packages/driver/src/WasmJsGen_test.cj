@@ -73,7 +73,7 @@ private let jsGlobalFixture = [
 ]
 
 // The guest re-exports its imports, so each call crosses the generated adapter in both directions.
-private let jsGlobalNodeFixture = #"
+private let jsGlobalModule = #"
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 const u = n => { const b = []; do { const x = n & 127; n >>>= 7; b.push(x | (n ? 128 : 0)); } while (n); return b; };
@@ -98,6 +98,9 @@ const section = (id, body) => [id, ...u(body.length), ...body];
 await writeFile(new URL('globals.wasm', import.meta.url), Uint8Array.from([0,97,115,109,1,0,0,0,
   ...section(1, vec(types)), ...section(2, vec(imports)), ...section(3, vec(funcs)), ...section(5, [1,0,1]),
   ...section(7, vec(exports)), ...section(10, vec(bodies))]));
+"#
+
+private let jsGlobalNodeFixture = #"
 const {load} = await import('./globals.mjs');
 const api = await load();
 // No host global exists yet: a missing one must fail at its use, not stop the module from starting.
@@ -133,6 +136,72 @@ let lookups = 0;
 Object.defineProperty(root, 'globalThis', {configurable: true, get() { lookups++; return root; }});
 assert.equal(api.scale(2), 20);
 assert.equal(lookups, 1);
+"#
+
+private let jsBrowserFixture = #"
+import {readFile} from 'node:fs/promises';
+import {SourceTextModule, createContext} from 'node:vm';
+import {webcrypto} from 'node:crypto';
+const bytes = await readFile(new URL('./globals.wasm',import.meta.url));
+const source = await readFile(new URL('./globals.mjs',import.meta.url),'utf8');
+const provider = await readFile(new URL('./globals.providers/demo/host.mjs',import.meta.url),'utf8');
+const base = 'https://example.test/assets/';
+const response = (mime = 'application/wasm') => new Response(bytes,{headers:{'Content-Type':mime}});
+const nodeImports = [];
+// Every input gets a new module instance. A cached first load must not mask a bad input.
+async function browser(input, {path, mode, streams = 0, buffers = 0, failure} = {}) {
+  let streamed = 0, buffered = 0, loaded = 0;
+  const fetched = [];
+  const wa = Object.create(WebAssembly);
+  wa.compile = data => { ++buffered; return WebAssembly.compile(data); };
+  wa.compileStreaming = mode === 'absent' ? undefined : async res => {
+    ++streamed;
+    if (mode === 'throw') { await res.arrayBuffer(); throw Error('consumed'); }
+    return WebAssembly.compileStreaming(res);
+  };
+  const context = createContext({URL, Response, TextEncoder, TextDecoder, crypto:webcrypto, console,
+    ArrayBuffer, WebAssembly:wa, performance, setTimeout, clearTimeout, document:{},
+    hostScale:n => n * 10, fetch: async url => {
+      fetched.push(url.href);
+      return response(mode === 'mime' ? 'application/octet-stream' : 'application/wasm');
+    }});
+  assert.equal('process' in context,false);
+  const link = spec => assert.fail('unexpected static import ' + spec);
+  const adapter = new SourceTextModule(source,{context,
+    initializeImportMeta(meta) { meta.url = base + 'globals.mjs?rev=2'; },
+    async importModuleDynamically(spec,ref) {
+      if (spec.startsWith('node:')) nodeImports.push(spec);
+      assert.equal(new URL(spec,base).href,base+'globals.providers/demo/host.mjs');
+      const mod = new SourceTextModule(provider,{context});
+      await mod.link(link); await mod.evaluate(); ++loaded; return mod;
+    }});
+  await adapter.link(link); await adapter.evaluate();
+  const pending = adapter.namespace.load(input);
+  if (failure) await assert.rejects(pending,failure);
+  else {
+    const api = await pending;
+    assert.equal(api.twice(6),12);
+    assert.equal(adapter.namespace.scale(7),70);
+    api.dispose();
+  }
+  assert.deepEqual(fetched,path ? [base+path] : []);
+  assert.equal(loaded,failure ? 0 : 1);
+  assert.equal(streamed,streams,'compileStreaming calls');
+  assert.equal(buffered,buffers,'buffered compilations');
+}
+await browser(undefined,{path:'globals.wasm',streams:1});
+await browser('./app.wasm',{path:'app.wasm',mode:'mime',buffers:1});
+await browser(new URL(base+'alt.wasm'),{path:'alt.wasm',mode:'throw',streams:1,buffers:1});
+await browser(response(),{mode:'absent',buffers:1});
+await browser(Promise.resolve(response()),{streams:1});
+await browser({module:response()},{streams:1});
+await browser(Uint8Array.from(bytes).buffer,{buffers:1});
+const padded = new Uint8Array(bytes.length+4); padded.set(bytes,2);
+await browser(new DataView(padded.buffer,2,bytes.length),{buffers:1});
+await browser(await WebAssembly.compile(bytes));
+await browser(new Response(null,{status:404}),{failure:/404/});
+assert.deepEqual(nodeImports,[]);
+console.log('Browser loader passed: streamed, consumed fallback, MIME, missing API, inputs, globals and provider');
 "#
 
 private let jsNodeFixture = """
@@ -305,6 +374,48 @@ if (typeof WebAssembly.Suspending==='function' && typeof WebAssembly.promising==
   const a=await asyncModule.load(); assert.equal(await a.ask(6),18); a.dispose();
   console.log('native JSPI suspend/resume passed');
 } else { await assert.rejects(asyncModule.load(),/requires WebAssembly JSPI/); console.log('JSPI capability diagnostic passed'); }
+// Run the actual worker entry in a second, process-free module realm.
+// The queue deliberately delays delivery past the initial Wasm activation.
+const {SourceTextModule,createContext} = await import('node:vm');
+const {readFile} = await import('node:fs/promises');
+const threaded = await readFile(here('window.mjs'),'utf8');
+const url = 'https://example.test/pkg/window.mjs';
+const imported = [];
+let completed = 0;
+async function realm(location, globals) {
+  const context = createContext({URL,TextEncoder,TextDecoder,WebAssembly,SharedArrayBuffer,Int32Array,
+    Atomics:{load:Atomics.load,store:Atomics.store,add:Atomics.add,notify:Atomics.notify}, Worker, ...globals});
+  const mod = new SourceTextModule(threaded,{context,initializeImportMeta:m => { m.url=location; },
+    importModuleDynamically:spec => { imported.push(spec); assert.fail(spec); }});
+  await mod.link(spec => assert.fail(spec)); await mod.evaluate();
+  return {api:mod.namespace,context};
+}
+class Worker {
+  constructor(location,options) {
+    assert.equal(location.href,url+'?cj-worker=1');
+    assert.equal(options.type,'module');
+    this.worker = realm(location.href,{
+      WorkerGlobalScope:class { static [Symbol.hasInstance]() { return true; } },
+      postMessage:() => { ++completed; this.onmessage(); }
+    });
+  }
+  postMessage(data) {
+    setTimeout(async () => { const {context}=await this.worker; await context.onmessage({data}); },0);
+  }
+  terminate() {}
+}
+const windowRealm = await realm(url,{document:{}});
+if (typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function') {
+  const instance = await windowRealm.api.load(fixture('thread'));
+  const joining = instance.parallel(37);
+  assert.equal(completed,0);
+  assert.equal(await joining,37);
+  assert.equal(await instance.parallel(23),23);
+  assert.equal(completed,2);
+  instance.dispose();
+  console.log('JSPI window join and module worker passed');
+} else await assert.rejects(windowRealm.api.load(fixture('thread')),/requires WebAssembly JSPI/);
+assert.deepEqual(imported,[]);
 console.log('Node '+process.version+' verified library, CLI, Wasm EH, worker spawn/join, transports and lifetimes');
 """
 
@@ -582,8 +693,25 @@ await import('./browser.mjs');
             let adapter = String.fromUtf8(File.readFrom(root.join("globals.mjs")))
             for (code in ["eval(","new Function"]) { @Expect(adapter.contains(code),false) }
             let script = root.join("verify.mjs").toString()
-            File.writeTo(script,jsGlobalNodeFixture.toArray())
+            File.writeTo(script,(jsGlobalModule + jsGlobalNodeFixture).toArray())
             let (rc, stdout, stderr) = executeWithOutput("node",[script])
+            println(String.fromUtf8(stdout) + String.fromUtf8(stderr))
+            @Assert(rc,0)
+        } finally { remove(root,recursive:true) }
+    }
+
+    @TestCase
+    func BrowserModuleInputsAndStreaming(): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            File.writeTo(root.join("host.mjs"),"export const twice = n => n * 2;".toArray())
+            WasmJsBundleEmitter.EmitBundle(root.join("globals.wasm").toString(),jsRecords(jsGlobalFixture),
+                [WasmJsAssetPackage("demo",root.toString(),assets:[])])
+            let adapter = String.fromUtf8(File.readFrom(root.join("globals.mjs")))
+            for (literal in ["import('node:", "import(\"node:"]) { @Expect(adapter.contains(literal),false) }
+            let script = root.join("browser.mjs").toString()
+            File.writeTo(script,(jsGlobalModule + jsBrowserFixture).toArray())
+            let (rc, stdout, stderr) = executeWithOutput("node",["--experimental-vm-modules",script])
             println(String.fromUtf8(stdout) + String.fromUtf8(stderr))
             @Assert(rc,0)
         } finally { remove(root,recursive:true) }
@@ -602,6 +730,11 @@ await import('./browser.mjs');
             WasmJsBundleEmitter.EmitBundle(root.join("app.wasm").toString(),wasmJsHeader,[],mode:"exe")
             WasmJsBundleEmitter.EmitBundle(root.join("thread.wasm").toString(),jsRecords(["features|threads|memory=1:2",
                 "func|demo|parallel|parallel|parallel|Int32|1|n|Int32"]).Serialize(),[],threads:true)
+            WasmJsBundleEmitter.EmitBundle(root.join("window.wasm").toString(),jsRecords(["features|threads|memory=1:2",
+                "func|demo|parallel|parallel|parallel|Int32|1|n|Int32"]).Serialize(),[],jspi:true)
+            let ts = String.fromUtf8(File.readFrom(root.join("window.d.mts")))
+            @Expect(ts.contains("parallel(n: number): Promise<number>"))
+            @Expect(ts.contains("Response | Promise<Response>"))
             WasmJsBundleEmitter.EmitBundle(root.join("async.wasm").toString(),jsRecords(["features|jspi",
                 "provider|p|demo|./host.mjs","import|p|triple|host|async|Async<Int32>|1|n|Int32",
                 "func|demo|ask|ask|ask|Async<Int32>|1|n|Int32"]),pkgs)
@@ -612,9 +745,9 @@ await import('./browser.mjs');
                 println(String.fromUtf8(stdout) + String.fromUtf8(stderr))
                 @Assert(rc,0)
             }
-            runNode("node",[script])
+            runNode("node",["--experimental-vm-modules",script])
             if (let Some(node) <- getVariable("WASM_JS_JSPINODE")) {
-                runNode(node,["--experimental-wasm-jspi",script])
+                runNode(node,["--experimental-vm-modules","--experimental-wasm-jspi",script])
             }
             if (let Some(tsc) <- getVariable("WASM_JS_TSC")) {
                 File.writeTo(root.join("consumer.mts"),"""

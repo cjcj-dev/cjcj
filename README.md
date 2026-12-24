@@ -46,6 +46,32 @@
 
 所有 `-wasm` 变体共用同一个静态 `stdx` 包 `cjcj-stdx-<ver>-wasm.zip`，内含 `wasm32-wasi` 与 `wasm32-js` 两个目标。
 
+### Wasm 功能开关与浏览器加载
+
+以下选项仅适用于 Wasm 目标，默认关闭。JSPI 的宿主检查和适配器仅用于 `wasm32-js`。
+
+| 选项 | 用途 |
+|---|---|
+| `--wasm-jspi` | 即使没有 `@JS[async: true]` 也启用原生 JSPI。宿主必须提供 `WebAssembly.Suspending` 和 `WebAssembly.promising`。异步声明仍会自动启用 JSPI。 |
+| `--experimental --wasm-stack-switching` | **实验性、不稳定**。启用 `@When[wasm_stack_switching]` 和多栈运行时链接，JS 产物同时启用 JSPI。重叠挂起需要配套运行时和使用 `cjw_jspi_entry`、`cjw_jspi_fiber_call` 的入口与调用桩。 |
+| `--wasm-wide-arithmetic` | 启用 LLVM 的 `+wide-arithmetic`。 |
+| `--wasm-fp16` | 启用 LLVM 的 `+fp16`。 |
+
+```sh
+cjc --target=wasm32-js --output-type=dylib demo.cj -o demo.wasm
+```
+
+用 HTTP 服务发布同目录的 `demo.mjs`、`demo.wasm` 和生成的 `demo.providers/`。在页面的 `<script type="module">` 或模块 Worker 中可直接加载。
+
+```js
+import { load } from './demo.mjs'
+const api = await load()
+```
+
+默认二进制和相对路径以适配器 URL 为基准。也可传入 URL、字符串、`Response`、`fetch()` 的返回值、`ArrayBuffer`、缓冲区视图或预编译模块。服务端使用 `application/wasm` 可启用流式编译。打包时请保留 ES 模块和顶层 `await` 支持，并确保部署了对应的 Wasm 文件。
+
+浏览器线程需要跨源隔离和 `SharedArrayBuffer`。同时启用 `--wasm-threads` 与 JSPI 时，导出函数和类方法返回 Promise，主线程可在等待 Worker 时继续处理事件。同步构造器和属性访问器应避免等待 Worker。
+
 ---
 
 ## 快速安装

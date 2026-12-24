@@ -202,14 +202,21 @@ public class WasmJsBundleEmitter {
         } finally { remove(stage, recursive: true) }
     }
 
-    // W2 can pass the frontend's unmodified Level 1 sidecar together with the final link
-    // mode, --wasm-threads and JSPI selection. W5 can pass a fully resolved record instead.
+    // Apply explicit runtime requirements even to object-only links and archives
+    // without an interop surface. Archive consumers inherit these through the sidecar.
+    static func RuntimeFeatures(api: WasmJsExportRecord, jspi: Bool, stackSwitching: Bool): WasmJsExportRecord {
+        if (!jspi && !stackSwitching) { return api }
+        let flags = if (stackSwitching) { "jspi\tstack-switching" } else { "jspi" }
+        return MergeWasmJsRecords(api, [WasmJsExportRecord.Parse(wasmJsHeader + "\nfeatures\t" + flags)])
+    }
+
     public static func EmitBundle(output: String, source: String, packages: Array<WasmJsAssetPackage>,
-        mode!: ?String = None, threads!: Bool = false, jspi!: Bool = false, manifest!: Bool = false): Unit {
-        let api = WasmJsExportRecord.Parse(source)
+        mode!: ?String = None, threads!: Bool = false, jspi!: Bool = false, stackSwitching!: Bool = false,
+        manifest!: Bool = false): Unit {
+        let api = RuntimeFeatures(WasmJsExportRecord.Parse(source), jspi, stackSwitching)
         let useThreads = threads || api.features.contains("threads")
         let hasMemoryLimit = api.features.any { f => f.startsWith("memory=") }
-        if (mode.isNone() && !threads && !jspi && !(useThreads && !hasMemoryLimit)) {
+        if (mode.isNone() && !threads && !(useThreads && !hasMemoryLimit)) {
             EmitBundle(output, api, packages, manifest: manifest)
             return
         }
@@ -228,14 +235,13 @@ public class WasmJsBundleEmitter {
             lines.add("module\t" + selected)
         }
         let flags = ArrayList<String>(["features"])
-        for (flag in api.features where flag != "jspi" && flag != "threads") { flags.add(flag) }
+        for (flag in api.features where flag != "threads") { flags.add(flag) }
         if (useThreads) { flags.add("threads") }
         if (useThreads && !hasMemoryLimit) {
             if (let Some((minPages, maxPages)) <- readWasmImportedMemoryLimits(output)) {
                 flags.add("memory=${minPages}:${maxPages}")
             }
         }
-        if (jspi || api.features.contains("jspi")) { flags.add("jspi") }
         if (flags.size > 1) { lines.add(String.join(flags.toArray(), delimiter: "\t")) }
         EmitBundle(output, WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")), packages, manifest: manifest)
     }

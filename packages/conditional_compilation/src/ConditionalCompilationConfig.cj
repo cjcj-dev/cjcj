@@ -17,6 +17,7 @@ public class ConditionalCompilationConfig {
     public var cjcVersion: String = CANGJIE_VERSION
     public var debug: Bool = false
     public var test: Bool = false
+    public var wasmStackSwitching: Bool = false
     public let passedCondition: HashMap<String, String> = HashMap<String, String>()
     public let expectedConditionNames: HashSet<String> = HashSet<String>()
     public var checkUnexpectedCfgNames: Bool = false
@@ -38,6 +39,7 @@ public class ConditionalCompilationConfig {
         target = CopyTripleInfo(options.target)
         debug = options.enableCompileDebug
         test = options.enableCompileTest
+        wasmStackSwitching = options.wasmStackSwitching
         passedCondition.clear()
         for ((key, value) in options.passedWhenKeyValue) {
             passedCondition.add(key, value)

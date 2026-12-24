@@ -1,6 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
+import cjcj::option.WasmTargetFeatures
 
 public let OPTIMIZATION_LEVEL_TO_BACKEND_OPTION: Array<String> = ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"]
 public type SetFuncType = (String) -> Unit
@@ -64,13 +65,7 @@ public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: 
     let canSetMtriple = driverOptions.IsCrossCompiling() || driverOptions.target.IsMinGW()
     SetOptionIf(setOptionHandler, canSetMtriple, "--mtriple=" + driverOptions.target.GetEffectiveTripleString())
     if (driverOptions.target.IsWasm()) {
-        // Wasm runtime i128 libcalls return through a hidden result pointer on both WASI and JS.
-        var features = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
-            "-multivalue,+reference-types,+extended-const,+exception-handling"
-        if (driverOptions.wasmThreads) { features += ",+atomics" }
-        if (driverOptions.wasmTailCall) { features += ",+tail-call" }
-        if (driverOptions.wasmRelaxedSimd) { features += ",+relaxed-simd" }
-        setOptionHandler("-mattr=" + features)
+        setOptionHandler("-mattr=" + WasmTargetFeatures(driverOptions))
     }
 }
 

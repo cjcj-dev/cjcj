@@ -183,6 +183,9 @@ extend Parser {
                     }
                     if (bareFlag) {
                         key = if (importing) { name } else { "ignore" }
+                        // Keep bare JS options out of ordinary name resolution (e.g. @JS[global]).
+                        arg.name = reference.ref.identifier
+                        arg.expr = LitConstExpr(LitConstKind.BOOL, Token(TokenKind.BOOL_LITERAL, "true", expr.begin, expr.end))
                     }
                 }
                 if (!bareFlag) { key = "name" }

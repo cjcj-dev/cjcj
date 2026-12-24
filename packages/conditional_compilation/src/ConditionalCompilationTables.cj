@@ -11,6 +11,7 @@ let TARGET_CONDITION: Array<String> = [
     TEST_STR,
     ENV_STR,
     WASM_STR,
+    STACK_SWITCHING_STR,
     WASI_STR,
     JS_STR
 ]
@@ -30,6 +31,7 @@ let CONDITION_OP: Array<(String, Array<TokenKind>)> = [
     (DEBUG_STR, []),
     (TEST_STR, []),
     (WASM_STR, []),
+    (STACK_SWITCHING_STR, []),
     (WASI_STR, []),
     (JS_STR, []),
     (ENV_STR, [TokenKind.EQUAL, TokenKind.NOTEQ])

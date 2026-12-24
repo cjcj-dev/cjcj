@@ -311,6 +311,13 @@ func identity<T>(x: T): T { x }
 
     @TestCase
     func bareHostAccessFlags(): Unit {
+        let (file, diag) = wasmJsFile("@JS[global, getter] foreign func read(): Int32")
+        @Assert(diag.GetErrorCount(), 0u64)
+        let args = file.decls[0].annotations[0].args
+        for ((i, key) in ["global", "getter"].enumerate()) {
+            @Expect(args[i].name.Val(), key)
+            @Expect(args[i].expr.getOrThrow().astKind == ASTKind.LIT_CONST_EXPR, true)
+        }
         match (importWasmJs("[global]").globalObject.getOrThrow()) {
             case WasmJsGlobal.ROOT => ()
             case _ => @Expect(false, true)

@@ -198,6 +198,30 @@ class OptionTest {
     }
 
     @TestCase
+    func WasmFeatureCacheKeys(): Unit {
+        let keys = ["wasm-jspi", "wasm-stack-switching", "wasm-wide-arithmetic", "wasm-fp16"]
+        for (target in ["wasm32-wasi", "wasm32-js", "x86_64-unknown-linux-gnu"]) {
+            for (key in keys) {
+                let args = ArrayList<String>(["--target", target, "--" + key])
+                if (key == "wasm-stack-switching") { args.add("--experimental") }
+                let (ok, parsed) = parseArgs(iosLtoArgs(srcFile, args.toArray()))
+                @Assert(ok)
+                let opts = GlobalOptions()
+                @Assert(opts.ParseFromArgs(parsed), target.startsWith("wasm"))
+                if (target.startsWith("wasm")) {
+                    let serialized = GlobalOptions(opts).ToSerialized()
+                    for (feature in keys) {
+                        @Expect(serialized.contains(feature + "=" + BoolToSerializedString(feature == key)))
+                    }
+                }
+            }
+        }
+        let (ok, parsed) = parseArgs(iosLtoArgs(srcFile, ["--target", "wasm32-js", "--wasm-stack-switching"]))
+        @Assert(ok)
+        @Expect(GlobalOptions().ParseFromArgs(parsed), false)
+    }
+
+    @TestCase
     func ObjectCompilationIsStable(): Unit {
         for ((target, expected) in [("exe", CompileTarget.EXECUTABLE), ("staticlib", CompileTarget.STATIC_LIB),
             ("dylib", CompileTarget.SHARED_LIB)]) {

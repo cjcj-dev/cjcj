@@ -18,6 +18,7 @@ let ARCH_STR: String = "arch"
 let OS_STR: String = "os"
 let CJC_VERSION_STR: String = "cjc_version"
 let WASM_STR: String = "wasm"
+let STACK_SWITCHING_STR: String = "wasm_stack_switching"
 let WASI_STR: String = "wasm32_wasi"
 let JS_STR: String = "wasm32_js"
 let DEBUG_STR: String = "debug"
@@ -94,6 +95,7 @@ public class ConditionalCompilation {
         builtinConditionCache.add(TEST_STR, if (config.test) { "1" } else { "0" })
         builtinConditionCache.add(OS_STR, GetOSType(triple))
         builtinConditionCache.add(WASM_STR, if (triple.IsWasm()) { "1" } else { "0" })
+        builtinConditionCache.add(STACK_SWITCHING_STR, if (config.wasmStackSwitching) { "1" } else { "0" })
         builtinConditionCache.add(WASI_STR, if (triple.os == OSType.WASI) { "1" } else { "0" })
         builtinConditionCache.add(JS_STR, if (triple.os == OSType.JS) { "1" } else { "0" })
     }

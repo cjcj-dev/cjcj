@@ -4,7 +4,7 @@ import std.collection.*
 
 let jsDtsPreamble = """
 /// <reference lib="esnext.disposable" />
-export type CangjieWasmInput = WebAssembly.Module | ArrayBuffer | ArrayBufferView | URL | string;
+export type CangjieWasmInput = WebAssembly.Module | ArrayBuffer | ArrayBufferView | URL | string | Response | Promise<Response>;
 export interface LoadOptions {
   module?: CangjieWasmInput;
   imports?: WebAssembly.Imports;
@@ -91,8 +91,8 @@ private class JsDeclarations {
                 for (f in api.operations where f.owner == name && f.op != "import") {
                     match (f.op) {
                         case "ctor" => hasCtor = true; out.append("  constructor" + params(f) + ";\n")
-                        case "method" => out.append("  " + f.name + params(f) + ": " + ts(f.result) + ";\n")
-                        case "static-method" => out.append("  static " + f.name + params(f) + ": " + ts(f.result) + ";\n")
+                        case "method" => out.append("  " + f.name + params(f) + ": " + ts(jsAdapterResult(api, f)) + ";\n")
+                        case "static-method" => out.append("  static " + f.name + params(f) + ": " + ts(jsAdapterResult(api, f)) + ";\n")
                         case "field" => out.append("  " + f.name + ": " + ts(f.result) + ";\n")
                         case "get" =>
                             var mutable = false
@@ -128,7 +128,7 @@ private class JsDeclarations {
         for (f in api.operations where f.op == "func" && emitted.add(f.name)) {
             let local = "cjFn" + emitted.size.toString()
             for (g in api.operations where g.op == "func" && g.name == f.name) {
-                let signature = params(g) + ": " + ts(g.result) + ";\n"
+                let signature = params(g) + ": " + ts(jsAdapterResult(api, g)) + ";\n"
                 out.append("declare function " + local + signature)
                 surface.append("  " + f.name + signature)
             }

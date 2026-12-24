@@ -182,6 +182,10 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.WASM_THREADS) { opts.wasmThreads = true; return handled() }
     if (id == ID.WASM_TAIL_CALL) { opts.wasmTailCall = true; return handled() }
     if (id == ID.WASM_RELAXED_SIMD) { opts.wasmRelaxedSimd = true; return handled() }
+    if (id == ID.WASM_JSPI) { opts.wasmJspi = true; return handled() }
+    if (id == ID.WASM_STACK_SWITCHING) { opts.wasmStackSwitching = true; return handled() }
+    if (id == ID.WASM_WIDE_ARITHMETIC) { opts.wasmWideArithmetic = true; return handled() }
+    if (id == ID.WASM_FP16) { opts.wasmFp16 = true; return handled() }
     if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
     if (id == ID.ENABLE_LOCAL_MODE) {
         opts.enableLocalMode = true
@@ -618,7 +622,8 @@ private func isCfgPathMode(value: String): Bool {
 
 private func isBuiltinCondition(key: String): Bool {
     return key == "os" || key == "backend" || key == "arch" || key == "debug" ||
-        key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" || key == "wasm32_js"
+        key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" ||
+        key == "wasm32_js" || key == "wasm_stack_switching"
 }
 
 private func normalizeCfgName(rawName: String, diag: ?BasicDiagnosticEngine): ?String {

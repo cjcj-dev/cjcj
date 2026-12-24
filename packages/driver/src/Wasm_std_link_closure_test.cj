@@ -6,6 +6,7 @@ import cjcj::option.MaybeString as OptionString
 import cjcj::option.TempFileInfo as WasmTempFileInfo
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
+import std.fs.File
 import std.collection.*
 @When[os == "Linux"]
 import std.process.execute
@@ -136,7 +137,7 @@ class WasmFinalLinkTest {
 class WasmProductDriverTest {
     // `sysroots` are the WASI library directories that exist; `selected` is the one the link must use.
     private func checkProduct(target: String, product: String, features: Bool,
-        sysroots!: Array<String> = ["wasm32-wasi"], selected!: String = "wasm32-wasi"): Unit {
+        jspi!: Bool = false, stack!: Bool = false, sysroots!: Array<String> = ["wasm32-wasi"], selected!: String = "wasm32-wasi"): Unit {
         let root = FSDirectory.createTemp(".").toString()
         let manager = TempFileManager.Instance()
         try (diag = DiagnosticEngine()) {
@@ -159,7 +160,12 @@ class WasmProductDriverTest {
             let source = root + "/input.cj"
             @Assert(FileUtil.WriteToFile(source, ""))
             let args = ArrayList<String>(["cjc", "--target", target, "--output-type", product, "-o", root + "/app.wasm"])
-            if (features) { args.add(all: ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd"]) }
+            if (features) {
+                args.add(all: ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd",
+                    "--wasm-wide-arithmetic", "--wasm-fp16"])
+            }
+            if (jspi) { args.add("--wasm-jspi") }
+            if (stack) { args.add(all: ["--experimental", "--wasm-stack-switching"]) }
             args.add(source)
             let driver = Driver(args.toArray(), diag)
             @Assert(driver.ParseArgs())
@@ -185,7 +191,9 @@ class WasmProductDriverTest {
             let baseline = "-mattr=+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
                 "-multivalue,+reference-types,+extended-const,+exception-handling"
             for (tool in [opt, llc]) {
-                @Expect(tool.GetArgs().contains(baseline + if (features) { ",+atomics,+tail-call,+relaxed-simd" } else { "" }))
+                let extra = if (features) { ",+atomics,+tail-call,+relaxed-simd,+wide-arithmetic,+fp16" } else { "" }
+                @Expect(tool.GetArgs().contains(baseline + extra))
+                @Expect(tool.GetArgs().any { a => a.contains("stack-switching") || a.contains("jspi") }, false)
                 @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + if (js) { "unknown" } else { "wasi" }))
             }
             @Expect(link.successors.size, if (js) { 1 } else { 0 })
@@ -193,9 +201,17 @@ class WasmProductDriverTest {
                 @Assert(Job().ExecuteBatch(MakeSingleToolBatch(link), false))
                 @Expect(FileUtil.FileExist(root + "/app.mjs"))
                 @Expect(FileUtil.FileExist(root + "/app.d.mts"))
-                @Expect(FileUtil.FileExist(root + "/app.wasm.wasm-js-exports"))
+                let manifest = String.fromUtf8(File.readFrom(root + "/app.wasm.wasm-js-exports"))
+                let flags = WasmJsExportRecord.Parse(manifest).features
+                @Expect(flags.contains("jspi"), jspi || stack)
+                @Expect(flags.contains("stack-switching"), stack)
+                let adapter = String.fromUtf8(File.readFrom(root + "/app.mjs"))
+                @Expect(adapter.contains("const jspi = " + (jspi || stack).toString() + ";"))
             }
             let ld = link.GetArgs()
+            @Expect(ld.contains("--undefined=cjw_jspi_entry"), js && stack)
+            @Expect(ld.contains("--undefined=cjw_jspi_fiber_call"), js && stack)
+            @Expect(ld.contains("--undefined=cjw_jspi_call"), js && stack)
             let reactor = js || product == "dylib"
             @Expect(ld.contains("--no-entry"), reactor)
             @Expect(ld.contains("--export=_initialize"), product == "dylib")
@@ -231,6 +247,16 @@ class WasmProductDriverTest {
 
     @TestCase
     func JsLibrary(): Unit { checkProduct("wasm32-js", "dylib", false) }
+
+    @TestCase
+    func ExplicitJspiWithoutAsyncImports(): Unit {
+        checkProduct("wasm32-js", "exe", true, jspi: true)
+    }
+
+    @TestCase
+    func StackSwitchingImpliesJspi(): Unit {
+        checkProduct("wasm32-js", "dylib", false, stack: true)
+    }
 
     @TestCase
     func ThreadedProducts(): Unit {
