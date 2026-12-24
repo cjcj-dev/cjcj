@@ -495,7 +495,11 @@ async function staticLibs(out) {
     [libeditTarball, ncursesDir + '/usr', process.env.CMAKE_PREFIX_PATH].filter(Boolean).join(':'),
   );
 }
-async function crossSdk(kind, out) {
+async function crossSdk(kind, out, sdk) {
+  if (kind === 'wasip2') {
+    const { setupWasiP2 } = await import('./wasip2/setup.mjs');
+    return setupWasiP2(out, sdk, unpack);
+  }
   if (kind === 'mingw') return mingw(out);
   if (kind === 'wasi') {
     await unpack(crossSdks.wasiSysroot, out);
@@ -746,7 +750,7 @@ async function setup(options) {
       fs.accessSync(path.join(out, file));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN', out);
     appendGithubPath(path.join(out, 'bin'));
-  } else if (sub === 'cross-sdk') await crossSdk(options.kind, out);
+  } else if (sub === 'cross-sdk') await crossSdk(options.kind, out, options.sdk);
   else if (sub === 'static-libs') await staticLibs(out);
   else if (sub === 'darwin-openssl') await darwinOpenssl(platform, out);
   else if (sub === 'darwin-x64-node' || sub === 'darwin-arm64-node') {

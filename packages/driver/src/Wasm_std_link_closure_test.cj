@@ -148,6 +148,7 @@ class WasmProductDriverTest {
             }
             @Assert(FileUtil.WriteToFile(root + "/third_party/llvm/lib/libcjcj-llvm-passes-plugin.so", ""))
             let js = target == "wasm32-js"
+            let p2 = target.endsWith("wasip2")
             let suffix = if (features) { "-threads" } else { "" }
             let sysLib = root + "/third_party/wasi-sysroot/lib/" + selected + suffix
             if (!js) {
@@ -167,6 +168,16 @@ class WasmProductDriverTest {
             if (jspi) { args.add("--wasm-jspi") }
             if (stack) { args.add(all: ["--experimental", "--wasm-stack-switching"]) }
             args.add(source)
+            let kind = if (product == "exe") { "command" } else { "reactor" }
+            let adapter = sysLib + "/wasi_snapshot_preview1." + kind + ".wasm"
+            if (p2) {
+                @Assert(execute("ln", ["-s", "/bin/true", bin + "wasm-tools"]), 0)
+                args.add(all: ["-B", bin])
+                for (file in [adapter, sysLib + "/libcjcj-network.a", sysLib + "/crt1-command.o"]) {
+                    @Assert(FileUtil.WriteToFile(file, ""))
+                }
+                if (product == "dylib") { args.add(all: ["--wasm-wit", "a b.wit", "--wasm-world", "demo"]) }
+            }
             let driver = Driver(args.toArray(), diag)
             @Assert(driver.ParseArgs())
             driver.cangjieHome = root
@@ -175,7 +186,8 @@ class WasmProductDriverTest {
             options.frontendOutputFiles.add(WasmTempFileInfo(fileName: "input", filePath: root + "/input.bc",
                 isFrontendOutput: true))
             @Assert(manager.Init(options, false))
-            let layout = if (js) { "wasm32_js_cjnative" } else { "wasm32_wasi_cjnative" }
+            let layout = if (js) { "wasm32_js_cjnative" } else if (p2) { "wasm32_wasip2_cjnative" }
+                else { "wasm32_wasi_cjnative" }
             let envArchive = root + "/lib/" + layout + "/libcangjie-std-env.a"
             @Assert(FileUtil.WriteToFile(envArchive, ""))
             options.directBuiltinDependencies.add("std.env.cjo")
@@ -190,13 +202,39 @@ class WasmProductDriverTest {
             @Expect(FileUtil.GetFileName(link.name), "wasm-ld")
             let baseline = "-mattr=+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
                 "-multivalue,+reference-types,+extended-const,+exception-handling"
+            let os = if (js) { "unknown" } else if (p2) { "wasip2" } else { "wasi" }
+            @Expect(llc.GetArgs().contains("--wasm-use-legacy-eh=false"), p2)
+            @Expect(BuildInProcessBackendConfig(options).clArgs.contains("--wasm-use-legacy-eh=false"), p2)
             for (tool in [opt, llc]) {
                 let extra = if (features) { ",+atomics,+tail-call,+relaxed-simd,+wide-arithmetic,+fp16" } else { "" }
                 @Expect(tool.GetArgs().contains(baseline + extra))
                 @Expect(tool.GetArgs().any { a => a.contains("stack-switching") || a.contains("jspi") }, false)
-                @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + if (js) { "unknown" } else { "wasi" }))
+                @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + os))
             }
-            @Expect(link.successors.size, if (js) { 1 } else { 0 })
+            @Assert(link.successors.size, if (js || p2) { 1 } else { 0 })
+            if (p2) {
+                @Expect(link.GetArgs().contains(sysLib + "/libc.a"))
+                @Expect(link.GetArgs().contains(sysLib + "/libcjcj-network.a"))
+                @Expect(link.GetArgs().contains("-lc"), false)
+                var input = link.GetArgs()[1]
+                @Expect(input.endsWith("/core.wasm"))
+                var encoder = link.successors[0]
+                if (product == "dylib") {
+                    let args = encoder.GetArgs()
+                    @Assert(args.size, 8)
+                    @Expect(args, ["component", "embed", "a b.wit", input, "--world", "demo", "-o", args[7]])
+                    input = args[7]
+                    encoder = encoder.successors[0]
+                }
+                @Expect(FileUtil.GetFileName(encoder.name), "wasm-tools")
+                let encode = encoder.GetArgs()
+                @Assert(encode.size, 7)
+                @Expect(encode, ["component", "new", input, "--adapt", "wasi_snapshot_preview1=" + adapter,
+                    "-o", encode[6]])
+                let validate = encoder.successors[0]
+                @Expect(validate.GetArgs(), ["validate", encode[6]])
+                @Expect(validate.successors[0].name, "PublishWasiComponent")
+            }
             if (js) {
                 @Assert(Job().ExecuteBatch(MakeSingleToolBatch(link), false))
                 @Expect(FileUtil.FileExist(root + "/app.mjs"))
@@ -232,6 +270,58 @@ class WasmProductDriverTest {
             @Expect(ld.contains(runtime + "/libc.a"), js && features)
         } finally {
             manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func WasiP2Command(): Unit {
+        checkProduct("wasm32-wasip2", "exe", false, sysroots: ["wasm32-wasip1", "wasm32-wasip2"],
+            selected: "wasm32-wasip2")
+    }
+
+    @TestCase
+    func WasiP2ReactorWithWit(): Unit {
+        checkProduct("wasm32-unknown-wasip2", "dylib", false, sysroots: ["wasm32-wasi", "wasm32-wasip2"],
+            selected: "wasm32-wasip2")
+    }
+
+    @TestCase
+    func WasiP2RequiresComponentToolsOnlyAtFinalLink(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        try (diag = DiagnosticEngine()) {
+            let bin = root + "/third_party/llvm/bin/"
+            @Assert(FileUtil.CreateDirs(bin), 0)
+            for (name in ["llvm-ar", "wasm-ld"]) {
+                @Assert(execute("ln", ["-s", "/bin/true", bin + name]), 0)
+            }
+            let opts = DriverOptions()
+            @Assert(ParseTargetTriple(opts, "wasm32-wasip2"))
+            opts.customizedSysroot = true
+            opts.sysroot = root + "/custom"
+            opts.environment.paths.clear()
+            opts.toolChainPaths.add(bin)
+            let driver = Driver(["cjc"], diag)
+            driver.cangjieHome = root
+            let chain = Wasm_CJNATIVE(driver, opts, ArrayList<ToolBatch>())
+            for (mode in [OutputMode.OBJ, OutputMode.STATIC_LIB]) {
+                opts.outputMode = mode
+                @Expect(chain.PrepareDependencyPath())
+            }
+            opts.outputMode = OutputMode.EXECUTABLE
+            @Assert(FileUtil.WriteToFile(opts.sysroot + "/lib/wasm32-wasip1/libc.a", ""))
+            @Expect(chain.PrepareDependencyPath(), false)
+            let lib = opts.sysroot + "/lib/wasm32-wasip2/"
+            @Assert(FileUtil.WriteToFile(lib + "libc.a", ""))
+            @Assert(FileUtil.WriteToFile(lib + "crt1-command.o", ""))
+            opts.wasmAdapter = root + "/adapter.wasm"
+            @Assert(FileUtil.WriteToFile(opts.wasmAdapter, ""))
+            @Expect(chain.PrepareDependencyPath(), false)
+            @Assert(execute("ln", ["-s", "/bin/true", bin + "wasm-tools"]), 0)
+            @Expect(chain.PrepareDependencyPath())
+            opts.wasmAdapter = ""
+            @Expect(chain.PrepareDependencyPath(), false)
+        } finally {
             let _ = removeIfExists(root, recursive: true)
         }
     }

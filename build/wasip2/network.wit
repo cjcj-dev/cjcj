@@ -1,0 +1,5 @@
+package cjcj:guest@0.1.0;
+world cjcj-network {
+    include wasi:sockets/imports@0.2.1;
+    import wasi:http/outgoing-handler@0.2.1;
+}

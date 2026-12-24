@@ -95,6 +95,32 @@
         "sha256": "72c4deef4a343a110cf3aa52b4db390a9d3d614073908bc3fc141e32756b25a7"
       }
     },
+    "wasip2": {
+      "sysroot": {
+        "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sysroot-25.0.tar.gz",
+        "sha256": "d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb"
+      },
+      "command": {
+        "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.1/wasi_snapshot_preview1.command.wasm",
+        "sha256": "6114c2a17f48b096a38554a7d0ba9380b268e41898ecd762f5b1019f3cb97ede"
+      },
+      "reactor": {
+        "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.1/wasi_snapshot_preview1.reactor.wasm",
+        "sha256": "c3a95e605ed68e6cee8482f742c9ec6ef85ce86ceacfc1e040a5d2112a6434c9"
+      },
+      "wasiHttp": {
+        "url": "https://github.com/WebAssembly/wasi-http/archive/refs/tags/v0.2.1.tar.gz",
+        "sha256": "3d14f23e5449871e13017fb750a97b5221e1c4dc96617ca9472a20de0c6f1d07"
+      },
+      "witBindgen": {
+        "url": "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.32.0/wit-bindgen-0.32.0-x86_64-linux.tar.gz",
+        "sha256": "58ec773c503ceaa3704e1df5159dabf6f21bbd200ce948656abdd18141268f86"
+      },
+      "wasmTools": {
+        "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-x86_64-linux.tar.gz",
+        "sha256": "0f24de7ce52ecbb20a712e83ea4a1240ccdcba2b568ffc7cf1b4cbd5ab962e0c"
+      }
+    },
     "wasiSysroot": {
       "version": "21.0",
       "llvmMajor": 23,

@@ -77,6 +77,7 @@ export const crossTuples = {
   'ios-simulator-aarch64': 'ios_simulator_aarch64_cjnative',
   'ios-simulator-x86_64': 'ios_simulator_x86_64_cjnative',
   'wasm32-wasi': 'wasm32_wasi_cjnative',
+  'wasm32-wasip2': 'wasm32_wasip2_cjnative',
   'wasm32-js': 'wasm32_js_cjnative',
   'ohos-aarch64': 'linux_ohos_aarch64_cjnative',
   'ohos-x86_64': 'linux_ohos_x86_64_cjnative',

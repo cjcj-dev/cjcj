@@ -272,7 +272,7 @@ const WASM_STDX_COMPILE_ARGS = Object.freeze([
   '--build-args=--cfg',
   '--build-args=local_mode_api=off',
 ]);
-const WASM_STDX_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-js']);
+const WASM_STDX_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-js']);
 const WASM_STDX_TOOLS = Object.freeze(['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']);
 
 /**
@@ -311,7 +311,7 @@ async function buildWasmStdx(options) {
     const args = wasmStdxBuildArgs({ target, sdk, sysroot, jobs: budget.jobs });
     const required = [
       sdk + '/modules/' + tuple + '/std/std.core.cjo',
-      sysroot + '/include/wasi/api.h',
+      sysroot + (target === 'wasm32-wasip2' ? '/include/wasm32-wasip2/cjcj_network.h' : '/include/wasi/api.h'),
       ...WASM_STDX_TOOLS.map((tool) => sdk + '/third_party/llvm/bin/' + tool + platform.exe),
     ];
     const missing = required.filter((file) => !fs.existsSync(file));

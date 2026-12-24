@@ -294,6 +294,9 @@ public open class GlobalOptions <: Option {
     public let environment: EnvironmentOptions
     public var host: TripleInfo
     public var wasmJsInterop: CoreOption<WasmJsInterop> = None
+    public var wasmWit: String = ""
+    public var wasmWorld: String = ""
+    public var wasmAdapter: String = ""
     public var wasmThreads: Bool = false
     public var wasmTailCall: Bool = false
     public var wasmRelaxedSimd: Bool = false
@@ -534,6 +537,9 @@ public open class GlobalOptions <: Option {
         host = TripleInfo(other.host)
         target = TripleInfo(other.target)
         wasmJsInterop = other.wasmJsInterop
+        wasmWit = other.wasmWit
+        wasmWorld = other.wasmWorld
+        wasmAdapter = other.wasmAdapter
         wasmThreads = other.wasmThreads
         wasmTailCall = other.wasmTailCall
         wasmRelaxedSimd = other.wasmRelaxedSimd
@@ -1184,7 +1190,7 @@ public open class GlobalOptions <: Option {
             case OSType.DARWIN => ".dylib"
             case OSType.IOS => ".dylib"
             case OSType.LINUX => ".so"
-            case OSType.WASI | OSType.JS => ".a"
+            case OSType.WASI | OSType.WASIP2 | OSType.JS => ".a"
             case OSType.UNKNOWN => ".so"
         }
     }
@@ -1392,6 +1398,21 @@ public open class GlobalOptions <: Option {
         if (!target.IsWasm()) {
             for ((flag, enabled) in WasmFeatureFlags() where enabled) {
                 Errorln("Option '--" + flag + "' requires a Wasm target.")
+                return false
+            }
+        }
+        if (target.os == OSType.WASIP2 && wasmThreads) {
+            Errorln("WASI 0.2 components do not support --wasm-threads.")
+            return false
+        }
+        if (!wasmWit.isEmpty() || !wasmWorld.isEmpty() || !wasmAdapter.isEmpty()) {
+            if (target.os != OSType.WASIP2 ||
+                (outputMode != OutputMode.EXECUTABLE && outputMode != OutputMode.SHARED_LIB)) {
+                Errorln("--wasm-wit, --wasm-world and --wasm-adapter require a wasm32-wasip2 executable or dylib.")
+                return false
+            }
+            if (!wasmWorld.isEmpty() && wasmWit.isEmpty()) {
+                Errorln("--wasm-world requires --wasm-wit.")
                 return false
             }
         }
@@ -1901,6 +1922,9 @@ public open class GlobalOptions <: Option {
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (!target.IsWasm()) { return args.toArray() }
         for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
+        if (!wasmWit.isEmpty()) { args.add("wasm-wit=" + wasmWit) }
+        if (!wasmWorld.isEmpty()) { args.add("wasm-world=" + wasmWorld) }
+        if (!wasmAdapter.isEmpty()) { args.add("wasm-adapter=" + wasmAdapter) }
         for (asset in wasmJsAssets) { args.add("wasm-js-asset=" + asset) }
         return args.toArray()
     }

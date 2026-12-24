@@ -410,6 +410,8 @@ async function test(options, work) {
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
     // The overlay check above only proves the wasm32 files exist; link and run one per target.
     if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
+    if (crossKeys.includes('wasm32-wasip2'))
+      run(process.execPath, [repo + '/tests/wasip2/run.mjs', sdk], opts);
     if (crossKeys.includes('wasm32-js')) verifyWasmJsHello({ sdk, platform, work, env });
     await testCjpm(cjpm, work, platform, opts);
     await macroInstall({ sdk, work, platform: platformName });

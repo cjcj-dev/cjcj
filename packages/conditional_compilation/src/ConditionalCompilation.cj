@@ -20,6 +20,7 @@ let CJC_VERSION_STR: String = "cjc_version"
 let WASM_STR: String = "wasm"
 let STACK_SWITCHING_STR: String = "wasm_stack_switching"
 let WASI_STR: String = "wasm32_wasi"
+let WASIP2_STR: String = "wasm32_wasip2"
 let JS_STR: String = "wasm32_js"
 let DEBUG_STR: String = "debug"
 let TEST_STR: String = "test"
@@ -96,7 +97,10 @@ public class ConditionalCompilation {
         builtinConditionCache.add(OS_STR, GetOSType(triple))
         builtinConditionCache.add(WASM_STR, if (triple.IsWasm()) { "1" } else { "0" })
         builtinConditionCache.add(STACK_SWITCHING_STR, if (config.wasmStackSwitching) { "1" } else { "0" })
-        builtinConditionCache.add(WASI_STR, if (triple.os == OSType.WASI) { "1" } else { "0" })
+        // Existing std.env and std.unittest use wasm32_wasi for both WASI profiles.
+        let p2 = triple.os == OSType.WASIP2
+        builtinConditionCache.add(WASIP2_STR, if (p2) { "1" } else { "0" })
+        builtinConditionCache.add(WASI_STR, if (triple.os == OSType.WASI || p2) { "1" } else { "0" })
         builtinConditionCache.add(JS_STR, if (triple.os == OSType.JS) { "1" } else { "0" })
     }
 
@@ -106,7 +110,7 @@ public class ConditionalCompilation {
             case OSType.IOS => return "iOS"
             case OSType.WINDOWS => return "Windows"
             case OSType.LINUX => return "Linux"
-            case OSType.WASI => return "WASI"
+            case OSType.WASI | OSType.WASIP2 => return "WASI"
             case OSType.JS => return "JS"
             case OSType.UNKNOWN => return triple.OSToString()
         }

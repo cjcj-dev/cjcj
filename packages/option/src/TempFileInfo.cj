@@ -55,7 +55,7 @@ public func GetDylibSuffix(os: OSType): String {
         case OSType.DARWIN => ".dylib"
         case OSType.IOS => ".dylib"
         case OSType.LINUX => ".so"
-        case OSType.WASI | OSType.JS => ".wasm"
+        case OSType.WASI | OSType.WASIP2 | OSType.JS => ".wasm"
         case OSType.UNKNOWN => ".so"
     }
 }

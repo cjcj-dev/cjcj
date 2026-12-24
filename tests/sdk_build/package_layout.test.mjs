@@ -982,3 +982,26 @@ test('publish --ci-run-id accepts only a green push-triggered ci.yml run on the 
   }
   assert.throws(() => assertCiRunAttestsCommit(null, sha), /CI run is not a successful CI check/);
 });
+
+test('wasip2 overlay requires its own sysroot, adapters and guest bindings, without threads', t => {
+  const sdk = tmp(t, 'p2-overlay-');
+  const tuple = 'wasm32_wasip2_cjnative';
+  const root = 'third_party/wasi-sysroot/';
+  const lib = root + 'lib/wasm32-wasip2/';
+  const files = [
+    'modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple + '/libcangjie-std-core.a',
+    'runtime/lib/' + tuple + '/libcangjie-runtime.a', root + 'include/wasm32-wasip2/cjcj_network.h',
+    root + 'share/wasm32-wasip2/wit/network.wit', lib + 'libc.a', lib + 'crt1-command.o',
+    root + 'share/wasm32-wasip2/wit/deps/http/handler.wit', root + 'share/wasm32-wasip2/wit/deps/sockets/world.wit',
+    lib + 'libcjcj-network.a', lib + 'wasi_snapshot_preview1.command.wasm', lib + 'wasi_snapshot_preview1.reactor.wasm',
+  ];
+  const missing = () => missingCrossOverlay(sdk, ['wasm32-wasip2']);
+  put(sdk + '/' + root + 'lib/wasm32-wasip1/libc.a', 'legacy');
+  for (const rel of files) put(sdk + '/' + rel, 'p2');
+  assert.deepEqual(missing(), []);
+  for (const rel of files) {
+    fs.unlinkSync(sdk + '/' + rel);
+    assert.deepEqual(missing(), [rel]);
+    put(sdk + '/' + rel, 'p2');
+  }
+});

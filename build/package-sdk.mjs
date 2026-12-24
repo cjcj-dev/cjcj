@@ -20,6 +20,7 @@ import { darwinPackagingExec } from './lib/darwin-cross.mjs';
 import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import { ensureRosetta } from './setup.mjs';
+import { wasip2Directories } from './wasip2/layout.mjs';
 import {
   WASM_STDX_KEY,
   alignHleLayout,
@@ -129,7 +130,7 @@ function overlay(sdk, dirs, targets, platform) {
     if (cross === 'windows-x64')
       for (const file of ['libstdFFI.dll', 'libstdFFI.dll.a'])
         copyTree(from + '/lib/' + file, sdk + '/lib/' + file);
-    if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
+    if (cross === 'wasm32-wasi' || cross === 'wasm32-wasip2' || cross === 'wasm32-js') {
       const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + platform.exe);
       const wasm = sdk + '/third_party/llvm/bin/wasm-ld' + platform.exe;
       if (!fs.existsSync(wasm)) copyTree(lld, wasm);
@@ -138,6 +139,11 @@ function overlay(sdk, dirs, targets, platform) {
         rmrf(sdk + '/' + rel);
         if (fs.existsSync(from + '/' + rel)) copyTree(from + '/' + rel, sdk + '/' + rel);
       }
+    }
+    if (cross === 'wasm32-wasip2') {
+      for (const rel of wasip2Directories) copyTree(from + '/' + rel, sdk + '/' + rel);
+      const missing = missingCrossOverlay(sdk, [cross]);
+      if (missing.length) throw Error('incomplete wasip2 overlay: ' + missing.join(', '));
     }
     if (cross === 'wasm32-wasi') {
       for (const rel of ['third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs'])

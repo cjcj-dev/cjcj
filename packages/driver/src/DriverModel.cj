@@ -40,6 +40,7 @@ public enum ToolID {
     | OBJCOPY
     | LLVM_OBJCOPY
     | WASM_LD
+    | WASM_TOOLS
     | DSYMUTIL
     | LLVM_DSYMUTIL
     | CODESIGN

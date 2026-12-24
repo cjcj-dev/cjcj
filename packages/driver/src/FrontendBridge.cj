@@ -46,6 +46,7 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     // LLVM parses these process-wide flags once. Each module gets its target settings from cfg.
     let args = ArrayList<String>(["cjc"])
     OPTSetOptions({ option => args.add(option) }, opts)
+    if (opts.target.os == OSType.WASIP2) { args.add("--wasm-use-legacy-eh=false") }
     // BackendOptions selects the complete sanitizer IR pass pipeline.
     args.add(opts.GetStackTraceFormat())
     if (opts.target.os == OSType.DARWIN || opts.target.os == OSType.IOS ||

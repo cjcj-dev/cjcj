@@ -229,6 +229,8 @@ public func LLCSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 }
 
 public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
+    // Component encoders reject legacy try/catch. Keep core-module targets unchanged.
+    SetOptionIf(setOptionHandler, driverOptions.target.os == OSType.WASIP2, "--wasm-use-legacy-eh=false")
     // wasm32-wasi links one static module; PIC would require the dynamic-linking ABI.
     setOptionHandler(if (driverOptions.target.IsWasm()) { "--relocation-model=static" } else { "--relocation-model=pic" })
     SetOptionIf(setOptionHandler,

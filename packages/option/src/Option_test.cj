@@ -144,7 +144,7 @@ class OptionTest {
     @TestCase
     func DefaultOutputLengthFollowsTarget(): Unit {
         for ((target, name) in [("x86_64-unknown-linux-gnu", "main"), ("x86_64-w64-mingw32", "main.exe"),
-            ("wasm32-wasi", "main.wasm"), ("wasm32-js", "main.wasm")]) {
+            ("wasm32-wasi", "main.wasm"), ("wasm32-wasip2", "main.wasm"), ("wasm32-js", "main.wasm")]) {
             let opts = GlobalOptions()
             @Assert(ParseTargetTriple(opts, target))
             @Expect(GetDefaultOutputNameLength(target: opts.target), name.size)
@@ -177,6 +177,54 @@ class OptionTest {
             @Expect(TempFileKindSuffix(TempFileKind.O_STATICLIB, opts), ".a")
         }
         @Expect(ParseTargetTriple(GlobalOptions(), "wasm32-apple-js"), false)
+    }
+
+    @TestCase
+    func WasiP2UsesSeparateTargetAndLibraries(): Unit {
+        let legacy = GlobalOptions()
+        @Assert(ParseTargetTriple(legacy, "wasm32-wasip1"))
+        for (name in ["wasm32-wasip2", "wasm32-unknown-wasip2"]) {
+            let opts = GlobalOptions()
+            @Assert(ParseTargetTriple(opts, name))
+            let copy = GlobalOptions(opts)
+            @Expect(copy.target.IsWasm())
+            @Expect(copy.target.Equal(legacy.target), false)
+            @Expect(copy.target.GetEffectiveTripleString(), "wasm32-unknown-wasip2")
+            @Expect(copy.target.ToFullTripleString(), "wasm32-unknown-wasip2")
+            @Expect(copy.GetCangjieLibTargetPathName(), "wasm32_wasip2_cjnative")
+            @Expect(TempFileKindSuffix(TempFileKind.O_DYLIB, copy), ".wasm")
+            @Expect(GetSharedLibraryExtension(copy.target.os), ".a")
+        }
+        for (bad in ["wasm32-apple-wasip2", "wasm32-wasip2-threads", "wasm32-wasip20"]) {
+            @Expect(ParseTargetTriple(GlobalOptions(), bad), false)
+        }
+    }
+
+    @TestCase
+    func WasiP2ComponentOptions(): Unit {
+        let flags = ["--wasm-wit", "app.wit", "--wasm-world", "app", "--wasm-adapter", "custom.wasm"]
+        for (target in ["wasm32-wasip2", "wasm32-js", "wasm32-wasi"]) {
+            let args = ArrayList<String>(flags)
+            args.add("--target=" + target)
+            let parsed = parseArgs(iosLtoArgs(srcFile, args.toArray()))
+            @Assert(parsed[0])
+            let opts = GlobalOptions()
+            @Expect(opts.ParseFromArgs(parsed[1]), target == "wasm32-wasip2")
+            if (target == "wasm32-wasip2") {
+                let copy = GlobalOptions(opts)
+                @Expect(copy.wasmWorld, "app")
+                @Expect(copy.wasmWit, "app.wit")
+                @Expect(copy.wasmAdapter, "custom.wasm")
+            }
+        }
+        for (flags in [["--wasm-threads"], ["--wasm-world", "app"],
+            ["--output-type=staticlib", "--wasm-wit", "app.wit"], ["--cfg", "wasm32_wasip2=0"]]) {
+            let args = ArrayList<String>(flags)
+            args.add("--target=wasm32-wasip2")
+            let parsed = parseArgs(iosLtoArgs(srcFile, args.toArray()))
+            @Assert(parsed[0])
+            @Expect(GlobalOptions().ParseFromArgs(parsed[1]), false)
+        }
     }
 
     @TestCase

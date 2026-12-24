@@ -186,6 +186,9 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.WASM_STACK_SWITCHING) { opts.wasmStackSwitching = true; return handled() }
     if (id == ID.WASM_WIDE_ARITHMETIC) { opts.wasmWideArithmetic = true; return handled() }
     if (id == ID.WASM_FP16) { opts.wasmFp16 = true; return handled() }
+    if (id == ID.WASM_WIT) { opts.wasmWit = arg.value; return handled() }
+    if (id == ID.WASM_WORLD) { opts.wasmWorld = arg.value; return handled() }
+    if (id == ID.WASM_ADAPTER) { opts.wasmAdapter = arg.value; return handled() }
     if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
     if (id == ID.ENABLE_LOCAL_MODE) {
         opts.enableLocalMode = true
@@ -623,7 +626,7 @@ private func isCfgPathMode(value: String): Bool {
 private func isBuiltinCondition(key: String): Bool {
     return key == "os" || key == "backend" || key == "arch" || key == "debug" ||
         key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" ||
-        key == "wasm32_js" || key == "wasm_stack_switching"
+        key == "wasm32_wasip2" || key == "wasm32_js" || key == "wasm_stack_switching"
 }
 
 private func normalizeCfgName(rawName: String, diag: ?BasicDiagnosticEngine): ?String {
@@ -990,17 +993,21 @@ private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: 
     return handled()
 }
 
-// Both host profiles accept an optional unknown vendor.
+// All Wasm host profiles accept an optional unknown vendor.
 private func ParseWasmTargetTriple(opts: GlobalOptions, parts: Array<String>): Bool {
     let sys = parts[parts.size - 1]
     let vendorOk = parts.size == 2 || (parts.size == 3 && parts[1] == "unknown")
-    if (!vendorOk || (sys != "wasi" && sys != "wasip1" && sys != "js")) {
-        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1, wasm32-js, wasm32-unknown-js.")
+    if (!vendorOk || (sys != "wasi" && sys != "wasip1" && sys != "wasip2" && sys != "js")) {
+        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1, wasm32-wasip2, wasm32-unknown-wasip2, wasm32-js, wasm32-unknown-js.")
         return false
     }
     opts.target.arch = ArchType.WASM32
     opts.target.vendor = Vendor.UNKNOWN
-    opts.target.os = if (sys == "js") { OSType.JS } else { OSType.WASI }
+    opts.target.os = match (sys) {
+        case "js" => OSType.JS
+        case "wasip2" => OSType.WASIP2
+        case _ => OSType.WASI
+    }
     opts.target.apiLevel = ""
     opts.target.env = EnvironmentType.NOT_AVAILABLE
     return true

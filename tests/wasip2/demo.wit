@@ -1,0 +1,9 @@
+package cjcj:smoke;
+
+world demo {
+    export ping: func() -> u32;
+}
+
+world incompatible {
+    export missing: func();
+}

@@ -67,11 +67,11 @@ test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjp
   assert.equal(fs.readFileSync(sdk + '/tools/bin/cjpm', 'utf8'), 'cjpm');
 });
 
-test('wasm32 stdx arguments pass local_mode_api=off and an explicit target sysroot for both targets', () => {
+test('wasm32 stdx arguments pass local_mode_api=off and an explicit target sysroot for all Wasm targets', () => {
   const args = (target) => wasmStdxBuildArgs({ target, sdk: '/sdk', sysroot: '/sysroot', jobs: '4' });
   const common = ['--build-args=--experimental', '--build-args=--enable-local-mode', '--build-args=--cfg', '--build-args=local_mode_api=off', '--jobs', '4'];
   const head = (target) => ['-I', 'build.py', 'build', '-t', 'release', '--target', target, '--target-toolchain', '/sdk/third_party/llvm/bin', '--target-sysroot', '/sysroot'];
-  for (const target of ['wasm32-wasi', 'wasm32-js']) {
+  for (const target of ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-js']) {
     const actual = args(target);
     assert.deepEqual(actual, [...head(target), ...common]);
     assert.ok(actual.includes('--build-args=local_mode_api=off'));
@@ -81,11 +81,11 @@ test('wasm32 stdx arguments pass local_mode_api=off and an explicit target sysro
 });
 
 test('--only stdx --target wasm32-* builds on a private SDK copy and installs next to the cross std', t => {
-  for (const target of ['wasm32-wasi', 'wasm32-js']) {
+  for (const target of ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-js']) {
     const dir = fixture(t), sdk = dir + '/stage2', out = dir + '/cross', tuple = target.replace('-', '_') + '_cjnative';
     for (const tool of ['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']) put(sdk + '/third_party/llvm/bin/' + tool);
     for (const rel of ['modules', 'lib', 'runtime/lib']) put(out + '/' + rel + '/' + tuple + '/std/std.core.cjo');
-    put(dir + '/sysroot/include/wasi/api.h');
+    put(dir + (target === 'wasm32-wasip2' ? '/sysroot/include/wasm32-wasip2/cjcj_network.h' : '/sysroot/include/wasi/api.h'));
     put(dir + '/preload.mjs', `
       import fs from 'node:fs';
       import path from 'node:path';
