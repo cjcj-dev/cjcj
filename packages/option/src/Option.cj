@@ -1940,8 +1940,12 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
-        if (!target.IsWasm() && !disableChirMergeBlocks && !enableExperimentalWpd) { return compileArgs }
+        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !disableChirMergeBlocks && !enableExperimentalWpd) {
+            return compileArgs
+        }
         let args = ArrayList<String>(compileArgs)
+        // The same APC count can be a fixed partition count or an adaptive default.
+        if (adaptiveUnoptimizedAPC) { args.add("adaptive-unoptimized-apc", at: args.size - 1) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (!target.IsWasm()) { return args.toArray() }

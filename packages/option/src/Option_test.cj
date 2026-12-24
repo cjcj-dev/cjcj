@@ -215,6 +215,10 @@ class OptionTest {
                 @Expect(copy.wasmWorld, "app")
                 @Expect(copy.wasmWit, "app.wit")
                 @Expect(copy.wasmAdapter, "custom.wasm")
+                let serialized = copy.ToSerialized()
+                @Expect(serialized.contains("wasm-wit=app.wit"))
+                @Expect(serialized.contains("wasm-world=app"))
+                @Expect(serialized.contains("wasm-adapter=custom.wasm"))
             }
         }
         for (flags in [["--wasm-threads"], ["--wasm-world", "app"],
@@ -482,6 +486,9 @@ class OptionTest {
             let optsPkg = GlobalOptions()
             @Assert(optsPkg.ParseFromArgs(parsedPkg[1]), true)
             @Expect(optsPkg.adaptiveUnoptimizedAPC, true)
+            let fixed = GlobalOptions(optsPkg)
+            fixed.adaptiveUnoptimizedAPC = false
+            @Expect(fixed.ToSerialized() == optsPkg.ToSerialized(), false)
             @Expect(optsPkg.adaptiveOptimizedAPC, false)
             @Expect(optsPkg.limitDefaultAPCForSmallPackages, false)
             @Expect(optsPkg.aggressiveParallelCompile.value, 4u64)
