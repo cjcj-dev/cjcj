@@ -1107,6 +1107,16 @@ public class TypeManager {
         return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
     }
 
+    internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>): Unit {
+        resolvedImportedDeclsMap[fileHash] = fileMap
+    }
+
+    internal func RecordResolvedImportedTypeAliases(name: String, decls: ArrayList<Decl>): Unit {
+        for (decl in decls) {
+            RecordTypeAlias(decl, name)
+        }
+    }
+
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
         if (!resolvedImportedDeclsMap.contains(fileHash)) {
             resolvedImportedDeclsMap[fileHash] = HashMap<String, ArrayList<Decl>>()

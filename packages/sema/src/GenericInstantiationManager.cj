@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sort.sort
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::incremental_compilation.IncreKind
@@ -63,6 +64,7 @@ public class CompilerInstance {
         HashMap<String, HashMap<String, ArrayList<Decl>>>()
     public let resolvedUsedMacroDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>> =
         HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+    private var resolvedImportsShared: Bool = false
     public let pkgCtxMap: HashMap<Node, ASTContext> = HashMap<Node, ASTContext>()
     public var cacheSemaUsage: Option<(SemanticInfo) -> Unit> = None
     public init() {}
@@ -105,32 +107,64 @@ public class CompilerInstance {
         return pkgCtxMap.get(pkg.getOrThrow())
     }
 
-    public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
-        if (!resolvedImportedDeclsMap.contains(fileHash)) {
-            resolvedImportedDeclsMap[fileHash] = HashMap<String, ArrayList<Decl>>()
-        }
-        if (let Some(fileMap) <- resolvedImportedDeclsMap.get(fileHash)) {
-            AddDeclsToNamedMap(fileMap, name, decls)
-        }
-        typeManager.AddResolvedImportedDecls(fileHash, name, decls)
+    public func MarkResolvedImportsShared(): Unit {
+        resolvedImportsShared = true
     }
 
-    public func AddResolvedPackageMemberDecls(packageName: String, name: String, decls: ArrayList<Decl>): Unit {
-        if (!resolvedPackageMemberDeclsMap.contains(packageName)) {
-            resolvedPackageMemberDeclsMap[packageName] = HashMap<String, ArrayList<Decl>>()
+    public func RegisterSharedImportedTypeAliases(sharedGlobals: HashMap<String, ArrayList<Decl>>): Unit {
+        for ((name, decls) in sharedGlobals) {
+            typeManager.RecordResolvedImportedTypeAliases(name, decls)
         }
-        if (let Some(packageMap) <- resolvedPackageMemberDeclsMap.get(packageName)) {
+    }
+
+    public func SeedSharedImportedDeclMap(fileHash: UInt64, sharedGlobals: HashMap<String, ArrayList<Decl>>): Unit {
+        if (sharedGlobals.isEmpty()) { return }
+        if (!resolvedImportedDeclsMap.contains(fileHash)) {
+            let fileMap = HashMap<String, ArrayList<Decl>>()
+            for ((name, decls) in sharedGlobals) {
+                fileMap[name] = decls
+            }
+            resolvedImportedDeclsMap[fileHash] = fileMap
+            typeManager.BindResolvedImportedFileMap(fileHash, fileMap)
+            return
+        }
+        let fileMap = EnsureOwnedNamedMap(resolvedImportedDeclsMap, fileHash)
+        for ((name, decls) in sharedGlobals) {
+            if (!fileMap.contains(name)) {
+                fileMap[name] = decls
+            } else {
+                AddDeclsToNamedMap(fileMap, name, decls)
+            }
+        }
+        typeManager.BindResolvedImportedFileMap(fileHash, fileMap)
+    }
+
+    public func SeedResolvedPackageMemberMap(packageName: String, members: HashMap<String, ArrayList<Decl>>): Unit {
+        if (!resolvedPackageMemberDeclsMap.contains(packageName)) {
+            resolvedPackageMemberDeclsMap[packageName] = members
+            return
+        }
+        let packageMap = EnsureOwnedNamedMap(resolvedPackageMemberDeclsMap, packageName)
+        for ((name, decls) in members) {
             AddDeclsToNamedMap(packageMap, name, decls)
         }
     }
 
+    public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
+        let fileMap = EnsureOwnedNamedMap(resolvedImportedDeclsMap, fileHash)
+        AddDeclsToNamedMap(fileMap, name, decls)
+        typeManager.BindResolvedImportedFileMap(fileHash, fileMap)
+        typeManager.RecordResolvedImportedTypeAliases(name, decls)
+    }
+
+    public func AddResolvedPackageMemberDecls(packageName: String, name: String, decls: ArrayList<Decl>): Unit {
+        let packageMap = EnsureOwnedNamedMap(resolvedPackageMemberDeclsMap, packageName)
+        AddDeclsToNamedMap(packageMap, name, decls)
+    }
+
     public func AddResolvedImplicitPackageMemberDecl(packageName: String, name: String, decl: Decl): Unit {
-        if (!resolvedImplicitPackageMemberDeclsMap.contains(packageName)) {
-            resolvedImplicitPackageMemberDeclsMap[packageName] = HashMap<String, Decl>()
-        }
-        if (let Some(packageMap) <- resolvedImplicitPackageMemberDeclsMap.get(packageName)) {
-            packageMap[name] = decl
-        }
+        let packageMap = EnsureOwnedDeclMap(resolvedImplicitPackageMemberDeclsMap, packageName)
+        packageMap[name] = decl
     }
 
     public func AddResolvedImportPackageName(importSpec: ImportSpec, packageName: String, isImportPackage: Bool): Unit {
@@ -142,50 +176,96 @@ public class CompilerInstance {
     }
 
     public func AddResolvedCjoPackageMemberDecls(packageName: String, name: String, decls: ArrayList<Decl>): Unit {
-        if (!resolvedCjoPackageMemberDeclsMap.contains(packageName)) {
-            resolvedCjoPackageMemberDeclsMap[packageName] = HashMap<String, ArrayList<Decl>>()
-        }
-        if (let Some(packageMap) <- resolvedCjoPackageMemberDeclsMap.get(packageName)) {
-            AddDeclsToNamedMap(packageMap, name, decls)
-        }
+        let packageMap = EnsureOwnedNamedMap(resolvedCjoPackageMemberDeclsMap, packageName)
+        AddDeclsToNamedMap(packageMap, name, decls)
     }
 
     public func AddResolvedUsedMacroDecls(fileIndex: UInt64, packageName: String, decls: ArrayList<Decl>): Unit {
-        if (!resolvedUsedMacroDeclsMap.contains(fileIndex)) {
-            resolvedUsedMacroDeclsMap[fileIndex] = HashMap<String, ArrayList<Decl>>()
+        let fileMap = EnsureOwnedNamedMap(resolvedUsedMacroDeclsMap, fileIndex)
+        AddDeclsToNamedMap(fileMap, packageName, decls)
+    }
+
+    private func EnsureOwnedNamedMap<K>(outer: HashMap<K, HashMap<String, ArrayList<Decl>>>,
+        key: K): HashMap<String, ArrayList<Decl>> where K <: Hashable & Equatable<K> {
+        if (let Some(existing) <- outer.get(key)) {
+            if (!resolvedImportsShared) { return existing }
+            let detached = HashMap<String, ArrayList<Decl>>()
+            for ((k, v) in existing) { detached[k] = v }
+            outer[key] = detached
+            return detached
         }
-        if (let Some(fileMap) <- resolvedUsedMacroDeclsMap.get(fileIndex)) {
-            AddDeclsToNamedMap(fileMap, packageName, decls)
+        let created = HashMap<String, ArrayList<Decl>>()
+        outer[key] = created
+        return created
+    }
+
+    private func EnsureOwnedDeclMap(outer: HashMap<String, HashMap<String, Decl>>,
+        key: String): HashMap<String, Decl> {
+        if (let Some(existing) <- outer.get(key)) {
+            if (!resolvedImportsShared) { return existing }
+            let detached = HashMap<String, Decl>()
+            for ((k, v) in existing) { detached[k] = v }
+            outer[key] = detached
+            return detached
         }
+        let created = HashMap<String, Decl>()
+        outer[key] = created
+        return created
+    }
+
+    private func IsStrictlySortedByPos(decls: ArrayList<Decl>): Bool {
+        var i: Int64 = 1
+        while (i < decls.size) {
+            if (!CompNodeByPos(decls[i - 1], decls[i])) {
+                return false
+            }
+            i++
+        }
+        return true
     }
 
     private func AddDeclsToNamedMap(map: HashMap<String, ArrayList<Decl>>, name: String,
         decls: ArrayList<Decl>): Unit {
-        if (!map.contains(name)) {
-            map[name] = ArrayList<Decl>()
-        }
-        if (let Some(values) <- map.get(name)) {
+        if (let Some(existing) <- map.get(name)) {
+            if (decls.isEmpty()) { return }
+            let seen = HashSet<Decl>(existing)
+            var merged: Option<ArrayList<Decl>> = None
             for (decl in decls) {
-                AddDeclIfMissing(values, decl)
+                if (seen.add(decl)) {
+                    let target = merged ?? ArrayList<Decl>(existing)
+                    target.add(decl)
+                    merged = Some(target)
+                }
             }
-        }
-    }
-
-    private func AddDeclIfMissing(values: ArrayList<Decl>, decl: Decl): Unit {
-        for (value in values) {
-            if (value == decl) {
-                return
+            if (let Some(updated) <- merged) {
+                sort(updated, by: { left: Decl, right: Decl =>
+                    if (CompNodeByPos(left, right)) { Ordering.LT }
+                    else if (CompNodeByPos(right, left)) { Ordering.GT }
+                    else { Ordering.EQ }
+                })
+                map[name] = updated
             }
+            return
         }
-        var idx: Int64 = 0
-        while (idx < values.size) {
-            if (CompNodeByPos(decl, values[idx])) {
-                values.add(decl, at: idx)
-                return
-            }
-            idx++
+        if (decls.isEmpty()) {
+            map[name] = ArrayList<Decl>()
+            return
         }
-        values.add(decl)
+        if (IsStrictlySortedByPos(decls)) {
+            map[name] = ArrayList<Decl>(decls)
+            return
+        }
+        let unique = ArrayList<Decl>()
+        let seen = HashSet<Decl>()
+        for (decl in decls) {
+            if (seen.add(decl)) { unique.add(decl) }
+        }
+        sort(unique, by: { left: Decl, right: Decl =>
+            if (CompNodeByPos(left, right)) { Ordering.LT }
+            else if (CompNodeByPos(right, left)) { Ordering.GT }
+            else { Ordering.EQ }
+        })
+        map[name] = unique
     }
 
     private func CompNodeByPos(left: Decl, right: Decl): Bool {

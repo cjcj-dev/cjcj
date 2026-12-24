@@ -100,7 +100,8 @@ private class IndexFixture {
         for (i in 0..4) { bytes[field + i] = 255 }
     }
 
-    func Loader(name!: String = "indexed", importSrcCode!: Bool = false): CjoSignatureMaterializer {
+    func Loader(name!: String = "indexed", importSrcCode!: Bool = false, canInline!: Bool = false,
+        canLoadFrozen!: Bool = true): CjoSignatureMaterializer {
         let core = producer.importManager.getOrThrow().GetPackage("std.core").getOrThrow()
         let dependencies = HashMap<String, PackageDecl>()
         dependencies["std.core"] = PackageDecl(core)
@@ -111,7 +112,8 @@ private class IndexFixture {
         exports["std.core"] = coreDecls
         return CjoSignatureMaterializer(name, Package(name), HashMap<UInt32, File>(),
             HashMap<UInt64, File>(), ArrayList<Package>([core]), dependencies, exports, producer.diag,
-            producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: importSrcCode)
+            producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: importSrcCode,
+            canInline: canInline, canLoadFrozen: canLoadFrozen)
     }
 
     func Close(): Unit { let _ = removeIfExists(root, recursive: true) }
@@ -172,8 +174,8 @@ class CjoExportFingerprintTest {
             for (name in ["hidden", "plain", "frozen"]) {
                 @Expect(SourceDecl(before, name).hash.bodyHash != SourceDecl(after, name).hash.bodyHash, true)
             }
-            let first = before.Loader(importSrcCode: true)
-            let second = after.Loader(importSrcCode: true)
+            let first = before.Loader(importSrcCode: true, canInline: true)
+            let second = after.Loader(importSrcCode: true, canInline: true)
             @Assert(first.LoadPackageDependencies(before.bytes))
             @Assert(second.LoadPackageDependencies(after.bytes))
             @Expect(first.MaterializeByName("hidden").isEmpty(), true)
@@ -214,8 +216,8 @@ class CjoExportFingerprintTest {
             @Frozen public func frozen(): Int64 { 8 }
             """)
         try {
-            let first = before.Loader(importSrcCode: true)
-            let second = after.Loader(importSrcCode: true)
+            let first = before.Loader(importSrcCode: true, canInline: true)
+            let second = after.Loader(importSrcCode: true, canInline: true)
             @Assert(first.LoadPackageDependencies(before.bytes))
             @Assert(second.LoadPackageDependencies(after.bytes))
             @Expect(first.MaterializeByName("result")[0].hash.sig != second.MaterializeByName("result")[0].hash.sig,
@@ -232,6 +234,151 @@ class CjoExportFingerprintTest {
         } finally {
             before.Close()
             after.Close()
+        }
+    }
+
+    private func StripAlwaysFlags(source: Array<UInt8>): Array<UInt8> {
+        let legacy = source.clone()
+        let reader = CjoFlatBuffer(legacy)
+        let decls = reader.VectorField(reader.RootTable(), 20)
+        for (i in 0..reader.VectorLength(decls)) {
+            let table = reader.VectorOffsetElement(decls, i)
+            if (reader.U16Field(table, 4, 0u16) != 3u16) { continue }
+            let info = reader.OffsetField(table, 38)
+            if (info < 0) { continue }
+            let body = reader.OffsetField(info, 4)
+            if (body < 0) { continue }
+            let alwaysField = reader.TableField(body, 10)
+            if (alwaysField >= 0) { legacy[alwaysField] = 0u8 }
+        }
+        return legacy
+    }
+
+    private func HasNestedFuncBody(fn: FuncDecl, nestedName: String): Bool {
+        let block = fn.funcBody.flatMap({ b => b.body }) ?? return false
+        for (node in block.body) {
+            if (let Some(nested) <- (node as FuncDecl)) {
+                if (nested.identifier.Val() == nestedName) {
+                    return nested.funcBody.flatMap({ b => b.body }).isSome()
+                }
+            }
+        }
+        return false
+    }
+
+    private func FirstParamDesugarHasBody(fn: FuncDecl): Bool {
+        let body = fn.funcBody ?? return false
+        if (body.paramLists.isEmpty() || body.paramLists[0].params.isEmpty()) { return false }
+        let desugar = body.paramLists[0].params[0].desugarDecl ?? return false
+        return desugar.funcBody.flatMap({ b => b.body }).isSome()
+    }
+
+    @TestCase
+    func LazyFuncBodyGatingAndLegacyAlwaysCompatibility(): Unit {
+        let fixture = IndexFixture(optimize: true, extraSource: """
+            public const func constHelper(x!: Int64 = 10): Int64 { x + 1 }
+            public interface Greeter {
+                func greet(): Int64 {
+                    func inner(): Int64 { 9 }
+                    return inner() + 33
+                }
+            }
+            @Frozen public func frozenHelper(x!: Int64 = 3): Int64 { x * 2 }
+            public func inlineGeneric<T>(x: T): T { x }
+            public func inlinePlain(x!: Int64 = 5): Int64 { x + 7 }
+            """)
+        try {
+            // 1. O0 consumer (canInline=false, canLoadFrozen=false) on new v0.0.7 CJO and legacy v0.0.6 CJO (always=0).
+            for (cjoBytes in [fixture.bytes, StripAlwaysFlags(fixture.bytes)]) {
+                fixture.exports.remove("indexed")
+                let o0Loader = fixture.Loader(importSrcCode: true, canInline: false, canLoadFrozen: false)
+                @Assert(o0Loader.LoadPackageDependencies(cjoBytes))
+
+                let constFn = (o0Loader.MaterializeByName("constHelper")[0] as FuncDecl).getOrThrow()
+                @Expect(constFn.funcBody.getOrThrow().body.isSome(), true)
+                @Expect(FirstParamDesugarHasBody(constFn), true)
+
+                let iface = (o0Loader.MaterializeByName("Greeter")[0] as InterfaceDecl).getOrThrow()
+                let greet = (NamedDecl(iface.GetMemberDeclPtrs(), "greet") as FuncDecl).getOrThrow()
+                @Expect(greet.funcBody.getOrThrow().body.isSome(), true)
+                @Expect(HasNestedFuncBody(greet, "inner"), true)
+
+                let inlineGen = (o0Loader.MaterializeByName("inlineGeneric")[0] as FuncDecl).getOrThrow()
+                @Expect(inlineGen.funcBody.getOrThrow().body.isSome(), false)
+                @Expect(inlineGen.TestAttr(Attribute.SRC_IMPORTED), false)
+
+                let inlinePlain = (o0Loader.MaterializeByName("inlinePlain")[0] as FuncDecl).getOrThrow()
+                @Expect(inlinePlain.funcBody.getOrThrow().body.isSome(), false)
+                @Expect(FirstParamDesugarHasBody(inlinePlain), false)
+
+                let frozenFn = (o0Loader.MaterializeByName("frozenHelper")[0] as FuncDecl).getOrThrow()
+                @Expect(frozenFn.funcBody.getOrThrow().body.isSome(), false)
+                @Expect(FirstParamDesugarHasBody(frozenFn), false)
+            }
+
+            // 2. O2 --test consumer (canInline=false, canLoadFrozen=true): @Frozen loads, pure inline stays skipped.
+            fixture.exports.remove("indexed")
+            let frozenLoader = fixture.Loader(importSrcCode: true, canInline: false, canLoadFrozen: true)
+            @Assert(frozenLoader.LoadPackageDependencies(fixture.bytes))
+            let frozenO2Test = (frozenLoader.MaterializeByName("frozenHelper")[0] as FuncDecl).getOrThrow()
+            @Expect(frozenO2Test.funcBody.getOrThrow().body.isSome(), true)
+            @Expect(FirstParamDesugarHasBody(frozenO2Test), true)
+            let inlineGenO2Test = (frozenLoader.MaterializeByName("inlineGeneric")[0] as FuncDecl).getOrThrow()
+            @Expect(inlineGenO2Test.funcBody.getOrThrow().body.isSome(), false)
+
+            // 3. O2 consumer (canInline=true, canLoadFrozen=true): all exported bodies load.
+            fixture.exports.remove("indexed")
+            let o2Loader = fixture.Loader(importSrcCode: true, canInline: true, canLoadFrozen: true)
+            @Assert(o2Loader.LoadPackageDependencies(fixture.bytes))
+            let inlineGenO2 = (o2Loader.MaterializeByName("inlineGeneric")[0] as FuncDecl).getOrThrow()
+            @Expect(inlineGenO2.funcBody.getOrThrow().body.isSome(), true)
+            let inlinePlainO2 = (o2Loader.MaterializeByName("inlinePlain")[0] as FuncDecl).getOrThrow()
+            @Expect(inlinePlainO2.funcBody.getOrThrow().body.isSome(), true)
+            @Expect(FirstParamDesugarHasBody(inlinePlainO2), true)
+        } finally {
+            fixture.Close()
+        }
+    }
+
+    @TestCase
+    func SemaSeedingSharesResolvedMapsAndRestrictsCjoMembersToCore(): Unit {
+        let fixture = IndexFixture(optimize: true, extraSource: """
+            public const func constAdd(x!: Int64 = 4): Int64 { x + 1 }
+            public interface Greeter { func greet(): Int64 { 42 } }
+            @Frozen public func frozenTwice(x!: Int64 = 3): Int64 { x * 2 }
+            public func inlineId<T>(x: T): T { x }
+            """)
+        try {
+            SourceFile.writeTo(fixture.root + "/indexed.cjo", fixture.bytes)
+            let client = IndexCompiler(fixture.root, "client.cj", """
+                package client
+                import indexed.*
+                class Impl <: Greeter {}
+                public const val = constAdd()
+                public func useAll(): Int64 {
+                    var sum = val + Impl().greet() + frozenTwice() + inlineId(5)
+                    for (i in 0..3) { sum += i }
+                    return sum
+                }
+                """)
+            client.invocation.globalOptions.chirLLVM = true
+            client.invocation.globalOptions.optimizationLevel = OptimizationLevel.O0
+            @Assert(client.Compile(stage: CompileStage.SEMA))
+            let sema = client.faithfulSemaInstance.getOrThrow()
+            // Only std.core is seeded into resolvedCjoPackageMemberDeclsMap (for GetCoreDecl).
+            @Expect(sema.resolvedCjoPackageMemberDeclsMap.contains("std.core"), true)
+            @Expect(sema.resolvedCjoPackageMemberDeclsMap.contains("indexed"), false)
+            @Expect(sema.resolvedCjoPackageMemberDeclsMap.contains("client"), false)
+
+            let pkg = client.GetSourcePackages()[0]
+            let ctx = sema.GetASTContextByPackage(Some(pkg)).getOrThrow()
+            @Expect(refEq(ctx.resolvedPackageMemberDeclsMap.get("indexed").getOrThrow(),
+                sema.resolvedPackageMemberDeclsMap.get("indexed").getOrThrow()), true)
+            let fileHash = pkg.files[0].fileHash
+            @Expect(refEq(ctx.resolvedImportedDeclsMap.get(fileHash).getOrThrow(),
+                sema.resolvedImportedDeclsMap.get(fileHash).getOrThrow()), true)
+        } finally {
+            fixture.Close()
         }
     }
 }

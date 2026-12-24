@@ -25,10 +25,12 @@ public class CjoSignatureMaterializer <: ModuleLoader {
         packageDecls: HashMap<String, PackageDecl>, exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>,
         diag: DiagnosticEngine, typeManager: SemaTypeManager,
         importSrcCode!: Bool = true, deserializingCommon!: Bool = false, canInline!: Bool = false,
-        isLoadCache!: Bool = false, data!: Option<Array<UInt8>> = None, recordDecodeJobs!: Int64 = 1) {
+        canLoadFrozen!: Bool = true, isLoadCache!: Bool = false, data!: Option<Array<UInt8>> = None,
+        recordDecodeJobs!: Int64 = 1) {
         super(packageName, pkg, filesByIndex, idToFileMap, importedPackages, packageDecls, exportIdDeclMaps,
             diag, TypeManager(typeManager), importSrcCode: importSrcCode, deserializingCommon: deserializingCommon,
-            canInline: canInline, isLoadCache: isLoadCache, data: data, recordDecodeJobs: recordDecodeJobs)
+            canInline: canInline, canLoadFrozen: canLoadFrozen, isLoadCache: isLoadCache, data: data,
+            recordDecodeJobs: recordDecodeJobs)
     }
 }
 

@@ -2,7 +2,7 @@ package cjcj::modules
 
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
-import cjcj::utils.CJC_ASSERT
+import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
 
@@ -599,7 +599,8 @@ extend CjoSignatureMaterializer {
         if (bodyTable < 0) {
             throw IllegalStateException("FlatBuffer FuncDecl '${reader.StringField(record.table, 18)}' has no FuncBody")
         }
-        let body = LoadFlatFuncBody(reader, bodyTable, Some(funcDecl), funcDecl.isInline, true)
+        let shouldImportBody = ShouldImportFlatFuncBody(reader, bodyTable, funcDecl)
+        let body = LoadFlatFuncBody(reader, bodyTable, Some(funcDecl), funcDecl.isInline, shouldImportBody)
         body.funcDecl = Some(funcDecl)
         funcDecl.funcBody = Some(body)
         SetFlatGeneric(reader, record, funcDecl)
@@ -632,6 +633,34 @@ extend CjoSignatureMaterializer {
         }
     }
 
+    private func ShouldImportFlatFuncBody(reader: CjoFlatBuffer, bodyTable: Int64, funcDecl: FuncDecl): Bool {
+        if (!importSrcCode) { return false }
+        let always = reader.U8Field(bodyTable, 10, 0u8) != 0u8
+        if (always || funcDecl.isInline || funcDecl.isConst) { return true }
+        if (loadingExprBodyDepth > 0 || ownerForcedBodyImport) { return true }
+        if (funcDecl.TestAttr(Attribute.DEFAULT)) { return true }
+        if (deserializingCommon || funcDecl.TestAttr(Attribute.FROM_COMMON_PART)) { return true }
+        if (funcDecl.isFrozen && (canLoadFrozen || inCPointerExtend ||
+            funcDecl.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL))) {
+            return true
+        }
+        // Compatibility with legacy .cjo files (e.g. v0.0.6 seed) where FuncBody.always was never set:
+        // a default-param helper referenced directly outside its owner's param list belongs to an
+        // actively deserialized expression and must keep its body.
+        if (!inParamDesugarLoad && funcDecl.TestAttr(Attribute.HAS_INITIAL)) { return true }
+        return false
+    }
+
+    private func IsFlatCPointerExtend(reader: CjoFlatBuffer, record: CjoFlatDecl): Bool {
+        if (flatAllTypes < 0) { return false }
+        let tyIdx = reader.U32Field(record.table, 26, 0u32)
+        if (tyIdx == 0u32) { return false }
+        let elem = Int64(tyIdx) - 1
+        if (elem < 0 || elem >= reader.VectorLength(flatAllTypes)) { return false }
+        let typeTable = reader.VectorOffsetElement(flatAllTypes, elem)
+        return typeTable >= 0 && reader.U16Field(typeTable, 4, 0u16) == MF_TYPE_KIND_C_POINTER
+    }
+
     // Loads FuncBody.body (fbs FuncBody field 2 / slot 8 = body expr index), gated by the current
     // selfhost shouldImportBody path. On import, the loaded Block is the un-wrapped funcBody.body
     // (LoadExpr<Block>, no dummy-RefExpr wrap), and every nested ReturnExpr's refFuncBody is set to
@@ -639,43 +668,55 @@ extend CjoSignatureMaterializer {
     func LoadFlatFuncBody(reader: CjoFlatBuffer, bodyTable: Int64, funcDecl: Option<FuncDecl>,
         isInline: Bool, isConst: Bool): FuncBody {
         let body = FuncBody()
-        LoadFlatFuncParamLists(reader, bodyTable, body)
+        let always = reader.U8Field(bodyTable, 10, 0u8) != 0u8
+        let shouldImportBody = importSrcCode && (always || isInline || isConst)
+        LoadFlatFuncParamLists(reader, bodyTable, body, shouldImportBody)
         body.captureKind = FlatCaptureKind(reader.U8Field(bodyTable, 12, 0u8))
         if (let Some(fd) <- funcDecl) {
             body.funcDecl = Some(fd)
         }
-        LoadFlatFuncBodyContent(reader, bodyTable, isInline, isConst, body)
+        LoadFlatFuncBodyContent(reader, bodyTable, shouldImportBody, body)
         body.EnableAttr(Attribute.IMPORTED)
         return body
     }
 
-    private func LoadFlatFuncBodyContent(reader: CjoFlatBuffer, bodyTable: Int64, isInline: Bool, isConst: Bool,
+    private func LoadFlatFuncBodyContent(reader: CjoFlatBuffer, bodyTable: Int64, shouldImportBody: Bool,
         body: FuncBody): Unit {
-        let always = reader.U8Field(bodyTable, 10, 0u8) != 0u8
-        let shouldImportBody = always || isInline || isConst
-        if (!importSrcCode || !shouldImportBody) {
+        if (!shouldImportBody) {
             return
         }
         // FuncBody field 2 (slot 8) = body expr index.
         let bodyIndex = reader.U32Field(bodyTable, 8, 0u32)
-        if (let Some(loaded) <- LoadFlatExprRaw(reader, bodyIndex)) {
-            if (let Some(block) <- (loaded as Block)) {
-                body.body = Some(block)
-                let setRefFuncBody = { node: Node =>
-                    if (node.astKind == ASTKind.FUNC_BODY) {
-                        return VisitAction.SKIP_CHILDREN
+        let prevForced = ownerForcedBodyImport
+        let prevInDesugar = inParamDesugarLoad
+        ownerForcedBodyImport = false
+        inParamDesugarLoad = false
+        loadingExprBodyDepth++
+        try {
+            if (let Some(loaded) <- LoadFlatExprRaw(reader, bodyIndex)) {
+                if (let Some(block) <- (loaded as Block)) {
+                    body.body = Some(block)
+                    let setRefFuncBody = { node: Node =>
+                        if (node.astKind == ASTKind.FUNC_BODY) {
+                            return VisitAction.SKIP_CHILDREN
+                        }
+                        if (let Some(re) <- (node as ReturnExpr)) {
+                            re.refFuncBody = Some(body)
+                        }
+                        return VisitAction.WALK_CHILDREN
                     }
-                    if (let Some(re) <- (node as ReturnExpr)) {
-                        re.refFuncBody = Some(body)
-                    }
-                    return VisitAction.WALK_CHILDREN
+                    Walker(block, visitPre: setRefFuncBody).Walk()
                 }
-                Walker(block, visitPre: setRefFuncBody).Walk()
             }
+        } finally {
+            loadingExprBodyDepth--
+            ownerForcedBodyImport = prevForced
+            inParamDesugarLoad = prevInDesugar
         }
     }
 
-    private func LoadFlatFuncParamLists(reader: CjoFlatBuffer, bodyTable: Int64, body: FuncBody): Unit {
+    private func LoadFlatFuncParamLists(reader: CjoFlatBuffer, bodyTable: Int64, body: FuncBody,
+        ownerShouldImportBody: Bool): Unit {
         let lists = reader.VectorField(bodyTable, 4)
         if (lists < 0) {
             return
@@ -683,12 +724,14 @@ extend CjoSignatureMaterializer {
         var idx: Int64 = 0
         let count = reader.VectorLength(lists)
         while (idx < count) {
-            body.paramLists.add(LoadFlatFuncParamList(reader, reader.VectorOffsetElement(lists, idx)))
+            body.paramLists.add(LoadFlatFuncParamList(reader, reader.VectorOffsetElement(lists, idx),
+                ownerShouldImportBody))
             idx++
         }
     }
 
-    private func LoadFlatFuncParamList(reader: CjoFlatBuffer, listTable: Int64): FuncParamList {
+    private func LoadFlatFuncParamList(reader: CjoFlatBuffer, listTable: Int64,
+        ownerShouldImportBody: Bool): FuncParamList {
         let list = FuncParamList()
         let receiverIndex = reader.U32Field(listTable, 8, 0u32)
         if (receiverIndex != 0u32) {
@@ -715,10 +758,19 @@ extend CjoSignatureMaterializer {
                             let desugarIndex = reader.VectorU32(desugars, idx)
                             if (desugarIndex != 0u32) {
                                 if (let Some(desugarRecord) <- GetFormatDeclByIndexImpl(desugarIndex)) {
-                                    if (let Some(desugarDecl) <- EnsureFlatDecl(desugarRecord)) {
-                                        if (let Some(desugarFunc) <- (desugarDecl as FuncDecl)) {
-                                            param.desugarDecl = Some(desugarFunc)
+                                    let prevForced = ownerForcedBodyImport
+                                    let prevInDesugar = inParamDesugarLoad
+                                    ownerForcedBodyImport = ownerShouldImportBody
+                                    inParamDesugarLoad = true
+                                    try {
+                                        if (let Some(desugarDecl) <- EnsureFlatDecl(desugarRecord)) {
+                                            if (let Some(desugarFunc) <- (desugarDecl as FuncDecl)) {
+                                                param.desugarDecl = Some(desugarFunc)
+                                            }
                                         }
+                                    } finally {
+                                        ownerForcedBodyImport = prevForced
+                                        inParamDesugarLoad = prevInDesugar
                                     }
                                 }
                             }
@@ -746,8 +798,19 @@ extend CjoSignatureMaterializer {
         // VarInfo field 3 (vtable slot 10) = initializer expr index. Mirrors ASTLoader.cpp:719-720.
         let initIndex = reader.U32Field(infoTable, 10, 0u32)
         if ((importSrcCode && !varDecl.TestAttr(Attribute.COMMON)) || deserializingCommon) {
-            if (let Some(initializer) <- LoadFlatExpr(reader, initIndex)) {
-                varDecl.initializer = Some(initializer)
+            let prevForced = ownerForcedBodyImport
+            let prevInDesugar = inParamDesugarLoad
+            ownerForcedBodyImport = false
+            inParamDesugarLoad = false
+            loadingExprBodyDepth++
+            try {
+                if (let Some(initializer) <- LoadFlatExpr(reader, initIndex)) {
+                    varDecl.initializer = Some(initializer)
+                }
+            } finally {
+                loadingExprBodyDepth--
+                ownerForcedBodyImport = prevForced
+                inParamDesugarLoad = prevInDesugar
             }
         }
         if (varDecl.initializer.isSome() && IsGlobalOrMember(varDecl)) {
@@ -776,8 +839,17 @@ extend CjoSignatureMaterializer {
         }
         propDecl.isConst = reader.U8Field(infoTable, 4, 0u8) != 0u8
         propDecl.isVar = reader.U8Field(infoTable, 6, 0u8) != 0u8
-        LoadFlatPropAccessors(reader, propDecl, reader.VectorField(infoTable, 8), true)
-        LoadFlatPropAccessors(reader, propDecl, reader.VectorField(infoTable, 10), false)
+        let prevForced = ownerForcedBodyImport
+        let prevInDesugar = inParamDesugarLoad
+        ownerForcedBodyImport = propDecl.isConst
+        inParamDesugarLoad = false
+        try {
+            LoadFlatPropAccessors(reader, propDecl, reader.VectorField(infoTable, 8), true)
+            LoadFlatPropAccessors(reader, propDecl, reader.VectorField(infoTable, 10), false)
+        } finally {
+            ownerForcedBodyImport = prevForced
+            inParamDesugarLoad = prevInDesugar
+        }
     }
 
     private func LoadFlatPropAccessors(reader: CjoFlatBuffer, propDecl: PropDecl, accessors: Int64,
@@ -846,14 +918,21 @@ extend CjoSignatureMaterializer {
         }
         let body = reader.VectorField(infoTable, 6)
         CJC_ASSERT(body >= 0)
-        var idx: Int64 = 0
-        let count = reader.VectorLength(body)
-        while (idx < count) {
-            let memberIndex = reader.VectorU32(body, idx)
-            let memberRecord = GetFormatDeclByIndexImpl(memberIndex).getOrThrow()
-            let member = EnsureFlatDecl(memberRecord).getOrThrow()
-            AddFlatMember(parent, member)
-            idx++
+        let prevCPointerExtend = inCPointerExtend
+        inCPointerExtend = packageName == CORE_PACKAGE_NAME && record.kind == 10u16 &&
+            IsFlatCPointerExtend(reader, record)
+        try {
+            var idx: Int64 = 0
+            let count = reader.VectorLength(body)
+            while (idx < count) {
+                let memberIndex = reader.VectorU32(body, idx)
+                let memberRecord = GetFormatDeclByIndexImpl(memberIndex).getOrThrow()
+                let member = EnsureFlatDecl(memberRecord).getOrThrow()
+                AddFlatMember(parent, member)
+                idx++
+            }
+        } finally {
+            inCPointerExtend = prevCPointerExtend
         }
     }
 

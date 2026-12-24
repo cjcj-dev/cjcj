@@ -53,6 +53,11 @@ public open class CjoSignatureMaterializer {
     let importSrcCode: Bool
     let deserializingCommon: Bool
     let canInline: Bool
+    let canLoadFrozen: Bool
+    var loadingExprBodyDepth: Int64 = 0
+    var ownerForcedBodyImport: Bool = false
+    var inParamDesugarLoad: Bool = false
+    var inCPointerExtend: Bool = false
     var isLoadCache: Bool
     var isChirNow: Bool = false
     let recordDecodeJobs: Int64
@@ -81,7 +86,8 @@ public open class CjoSignatureMaterializer {
         packageDecls: HashMap<String, PackageDecl>, exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>,
         diag: CjoDiagnostics, typeManager: CjoTypeManager,
         importSrcCode!: Bool = true, deserializingCommon!: Bool = false, canInline!: Bool = false,
-        isLoadCache!: Bool = false, data!: Option<Array<UInt8>> = None, recordDecodeJobs!: Int64 = 1) {
+        canLoadFrozen!: Bool = true, isLoadCache!: Bool = false, data!: Option<Array<UInt8>> = None,
+        recordDecodeJobs!: Int64 = 1) {
         this.packageName = packageName
         this.pkg = pkg
         this.filesByIndex = filesByIndex
@@ -94,6 +100,7 @@ public open class CjoSignatureMaterializer {
         this.importSrcCode = importSrcCode
         this.deserializingCommon = deserializingCommon
         this.canInline = canInline
+        this.canLoadFrozen = canLoadFrozen
         this.isLoadCache = isLoadCache
         this.data = if (let Some(bytes) <- data) { Some(bytes.clone()) } else { None }
         this.recordDecodeJobs = recordDecodeJobs

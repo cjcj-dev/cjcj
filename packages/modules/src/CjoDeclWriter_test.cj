@@ -5,7 +5,7 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashMap}
 import std.fs.{Directory, remove}
 import std.fs.File as DiskFile
 import std.unittest.*
@@ -290,6 +290,152 @@ class CjoPathCacheTest {
             @Expect(imports.FindCjoPath("cached"), "")
         } finally {
             remove(root, recursive: true)
+        }
+    }
+}
+
+@Test
+class CjoFuncBodyAlwaysFlagTest {
+    private func MakeFunc(name: String, file: File, pkgName: String, ty: Ty): FuncDecl {
+        let block = Block()
+        block.SetTy(ty)
+        block.begin = file.begin
+        let body = CreateFuncBody(ArrayList<FuncParamList>([FuncParamList()]), None, Some(block), ty)
+        body.SetTy(FuncTy([], ty))
+        let fn = CreateFuncDecl(name, body, FuncTy([], ty))
+        fn.begin = file.begin
+        fn.curFile = file
+        fn.fullPackageName = pkgName
+        fn.linkage = Linkage.EXTERNAL
+        fn.EnableAttr(AstAttribute.PUBLIC)
+        fn.EnableAttr(AstAttribute.GLOBAL)
+        return fn
+    }
+
+    private func ReadAlwaysAndBodyIdx(data: Array<UInt8>): HashMap<String, (Bool, UInt32)> {
+        let reader = CjoFlatBuffer(data)
+        let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))
+        let out = HashMap<String, (Bool, UInt32)>()
+        for (i in 0..reader.VectorLength(decls)) {
+            let declTable = reader.VectorOffsetElement(decls, i)
+            if (PackageFormat_Decl(data, declTable).GetKind() != MF_DECL_KIND_FUNC_DECL) { continue }
+            let name = reader.StringField(declTable, Int64(MF_DECL_VT_IDENTIFIER))
+            let infoTable = reader.OffsetField(declTable, Int64(MF_DECL_VT_INFO))
+            let bodyTable = reader.OffsetField(infoTable, Int64(MF_FUNC_INFO_VT_FUNCBODY))
+            let bodyIdx = reader.U32Field(bodyTable, Int64(MF_FUNC_BODY_VT_BODY), 0u32)
+            let always = reader.U8Field(bodyTable, Int64(MF_FUNC_BODY_VT_ALWAYS), 0u8) != 0u8
+            out[name] = (always, bodyIdx)
+        }
+        return out
+    }
+
+    @TestCase
+    func WriterPersistsAlwaysOnlyForRequiredFunctionBodies(): Unit {
+        let pkg = Package("std.core")
+        let file = File()
+        file.filePath = "sample.cj"
+        file.begin = Position(7, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let intTy = PrimitiveTy(TypeKind.TYPE_INT64)
+
+        // 1. const func -> always = true
+        let constFn = MakeFunc("constFn", file, pkg.fullPackageName, intTy)
+        constFn.isConst = true
+        file.decls.add(constFn)
+
+        // 2. const func default-param desugar -> always = true
+        let constDesugar = MakeFunc("constDesugar", file, pkg.fullPackageName, intTy)
+        constDesugar.ownerFunc = Some(constFn)
+        constDesugar.EnableAttr(AstAttribute.HAS_INITIAL)
+        constDesugar.isInline = true
+        let constParam = CreateFuncParam("x", None, None, intTy)
+        constParam.begin = file.begin
+        constParam.curFile = file
+        constParam.fullPackageName = pkg.fullPackageName
+        constParam.desugarDecl = Some(constDesugar)
+        constFn.funcBody.getOrThrow().paramLists[0].params.add(constParam)
+
+        // 3. pure auto-inline func -> always = false, bodyIdx != 0
+        let inlineOnly = MakeFunc("inlineOnly", file, pkg.fullPackageName, intTy)
+        inlineOnly.isInline = true
+        file.decls.add(inlineOnly)
+
+        // 4. pure auto-inline default-param desugar -> always = false, bodyIdx != 0
+        let inlineDesugar = MakeFunc("inlineDesugar", file, pkg.fullPackageName, intTy)
+        inlineDesugar.ownerFunc = Some(inlineOnly)
+        inlineDesugar.EnableAttr(AstAttribute.HAS_INITIAL)
+        inlineDesugar.isInline = true
+        let inlineParam = CreateFuncParam("y", None, None, intTy)
+        inlineParam.begin = file.begin
+        inlineParam.curFile = file
+        inlineParam.fullPackageName = pkg.fullPackageName
+        inlineParam.desugarDecl = Some(inlineDesugar)
+        inlineOnly.funcBody.getOrThrow().paramLists[0].params.add(inlineParam)
+
+        // 5. ordinary @Frozen func (non-const, non-CPointer, non-mock) -> always = false, bodyIdx != 0
+        let frozenOnly = MakeFunc("frozenOnly", file, pkg.fullPackageName, intTy)
+        frozenOnly.isFrozen = true
+        file.decls.add(frozenOnly)
+
+        // 6. @Frozen with CONTAINS_MOCK_CREATION_CALL -> always = true
+        let frozenMock = MakeFunc("frozenMock", file, pkg.fullPackageName, intTy)
+        frozenMock.isFrozen = true
+        frozenMock.EnableAttr(AstAttribute.CONTAINS_MOCK_CREATION_CALL)
+        file.decls.add(frozenMock)
+
+        // 7. interface DEFAULT method -> always = true
+        let iface = InterfaceDecl()
+        iface.identifier = SrcIdentifier("Iface")
+        iface.body = InterfaceBody()
+        iface.begin = file.begin
+        iface.curFile = file
+        iface.fullPackageName = pkg.fullPackageName
+        iface.linkage = Linkage.EXTERNAL
+        iface.EnableAttr(AstAttribute.PUBLIC)
+        iface.SetTy(InterfaceTy("Iface", iface, []))
+        let defaultMethod = MakeFunc("defaultMethod", file, pkg.fullPackageName, intTy)
+        defaultMethod.DisableAttr(AstAttribute.GLOBAL)
+        defaultMethod.EnableAttr(AstAttribute.DEFAULT)
+        defaultMethod.outerDecl = iface
+        iface.GetMemberDecls().add(defaultMethod)
+        file.decls.add(iface)
+
+        // 8. std.core extend CPointer @Frozen member -> always = true
+        let ext = ExtendDecl()
+        ext.identifier = SrcIdentifier("")
+        ext.begin = file.begin
+        ext.curFile = file
+        ext.fullPackageName = pkg.fullPackageName
+        ext.linkage = Linkage.EXTERNAL
+        ext.EnableAttr(AstAttribute.PUBLIC)
+        let ptrTy = PointerTy(intTy)
+        let extType = RefType()
+        extType.SetTy(ptrTy)
+        ext.extendedType = Some(extType)
+        ext.SetTy(ptrTy)
+        let ptrRead = MakeFunc("ptrRead", file, pkg.fullPackageName, intTy)
+        ptrRead.DisableAttr(AstAttribute.GLOBAL)
+        ptrRead.isFrozen = true
+        ptrRead.outerDecl = ext
+        ext.members.add(ptrRead)
+        file.decls.add(ext)
+
+        let services = WriterTestServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O2,
+            diag: services, typeManager: services)
+        let flags = ReadAlwaysAndBodyIdx(data)
+
+        for (name in ["constFn", "constDesugar", "frozenMock", "defaultMethod", "ptrRead"]) {
+            let (always, bodyIdx) = flags.get(name).getOrThrow()
+            @Expect(bodyIdx != 0u32, true)
+            @Expect(always, true)
+        }
+        for (name in ["inlineOnly", "inlineDesugar", "frozenOnly"]) {
+            let (always, bodyIdx) = flags.get(name).getOrThrow()
+            @Expect(bodyIdx != 0u32, true)
+            @Expect(always, false)
         }
     }
 }

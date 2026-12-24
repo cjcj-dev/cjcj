@@ -2,7 +2,7 @@ package cjcj::modules
 
 import cjcj::ast.*
 import cjcj::flatbuffers.FlatBufferOffset
-import cjcj::utils.STATIC_INIT_FUNC
+import cjcj::utils.{CORE_PACKAGE_NAME, STATIC_INIT_FUNC}
 import cjcj::mangle.ASTMangler
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
@@ -327,18 +327,67 @@ extend ASTWriter {
         // subtree is serialized before the FuncBody table is opened below.
         var bodyIdx = 0u32
         var captureKind = 0u8
+        var always = false
         if (ShouldSaveFunctionBody(body, funcDecl)) {
             bodyIdx = SaveExpr(body.body.getOrThrow())
             captureKind = CaptureKindToFlat(body.captureKind)
+            always = ShouldAlwaysLoadFunctionBody(body, funcDecl)
         }
         let retMode = OptionalMode(body.retType.map({ t => t.resolvedMode }) ?? ASTMode.NOT)
         builder.StartTable(6)
         builder.AddOffset(5, retMode)
         builder.AddU8(4, captureKind)
+        builder.AddBool(3, always)
         builder.AddU32(2, bodyIdx)
         builder.AddU32(1, retType)
         builder.AddOffset(0, paramListsVec)
         return builder.EndTable()
+    }
+
+    func ShouldAlwaysLoadFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {
+        let _ = body
+        let fd = funcDecl ?? return true
+        if (IsGenericInCommonSerialization(fd)) { return true }
+        var current: Option<FuncDecl> = Some(fd)
+        while (let Some(fn) <- current) {
+            if (NeedsAlwaysLoadedBody(fn)) { return true }
+            if (let Some(owner) <- fn.ownerFunc) {
+                current = Some(owner)
+            } else if (fn.outerDecl.flatMap({ decl => decl as FuncDecl }).isSome()) {
+                // Nested functions inside a serialized body are only materialized while
+                // deserializing their enclosing block, so always materialize once reached.
+                return true
+            } else {
+                current = None
+            }
+        }
+        return false
+    }
+
+    private func NeedsAlwaysLoadedBody(fn: FuncDecl): Bool {
+        if (fn.isConst || (fn.propDecl.map({ p => p.isConst }) ?? false)) { return true }
+        if (fn.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL) && fn.isFrozen) { return true }
+        if (IsCPointerFrozenMemberDecl(fn)) { return true }
+        let ownerDecl = fn.ownerFunc ?? fn
+        if (!IsInDeclWithAttribute(ownerDecl, Attribute.GENERIC_INSTANTIATED) &&
+            IsDefaultImplementation(ownerDecl)) {
+            return true
+        }
+        return IsGenericInCommonSerialization(fn)
+    }
+
+    private func IsCPointerFrozenMemberDecl(fn: FuncDecl): Bool {
+        let pkgName = if (fn.fullPackageName.isEmpty()) { currentPackageName } else { fn.fullPackageName }
+        if (pkgName != CORE_PACKAGE_NAME || !fn.isFrozen) { return false }
+        if (let Some(ext) <- fn.outerDecl.flatMap({ d => d as ExtendDecl })) {
+            if (let Some(ty) <- ext.extendedType.flatMap({ t => t.GetTy() })) {
+                return ty.IsPointer()
+            }
+            if (let Some(ty) <- ext.GetTy()) {
+                return ty.IsPointer()
+            }
+        }
+        return false
     }
 
     func ShouldSaveFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {

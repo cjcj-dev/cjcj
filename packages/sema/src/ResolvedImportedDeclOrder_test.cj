@@ -1,7 +1,7 @@
 package cjcj::sema
 
 import cjcj::ast.*
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashMap}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -45,5 +45,86 @@ class ResolvedImportedDeclOrderTest {
             for (i in 0..actual.size) { @Expect(refEq(actual[i], expected[i])) }
         }
         @Expect(tm.getResolvedImportedDeclsByName(file, "other").isEmpty())
+    }
+
+    @TestCase
+    func sharedGlobalImportsCopyOnWriteWithoutAliasing(): Unit {
+        let instance = CompilerInstance()
+        let fileA = File()
+        fileA.fileHash = 101u64
+        let fileB = File()
+        fileB.fileHash = 202u64
+
+        let sharedDecl = FuncDecl()
+        sharedDecl.identifier = SrcIdentifier("shared")
+        sharedDecl.begin = Position(1, 1, 1)
+        let localBDecl = FuncDecl()
+        localBDecl.identifier = SrcIdentifier("shared")
+        localBDecl.begin = Position(2, 1, 1)
+
+        let sharedGlobals = HashMap<String, ArrayList<Decl>>()
+        sharedGlobals["shared"] = ArrayList<Decl>([sharedDecl])
+        instance.RegisterSharedImportedTypeAliases(sharedGlobals)
+        instance.SeedSharedImportedDeclMap(fileA.fileHash, sharedGlobals)
+        instance.SeedSharedImportedDeclMap(fileB.fileHash, sharedGlobals)
+
+        let mapA = instance.resolvedImportedDeclsMap.get(fileA.fileHash).getOrThrow()
+        let mapB = instance.resolvedImportedDeclsMap.get(fileB.fileHash).getOrThrow()
+        let sharedListA = mapA.get("shared").getOrThrow()
+        let sharedListB = mapB.get("shared").getOrThrow()
+        // Before any per-file merge, both files share the immutable decl list instance.
+        @Expect(refEq(sharedListA, sharedListB), true)
+
+        // Adding a file-local overload to fileB copy-on-writes fileB's entry without mutating fileA.
+        instance.AddResolvedImportedDecls(fileB.fileHash, "shared", ArrayList<Decl>([localBDecl]))
+        @Expect(mapA.get("shared").getOrThrow().size, 1)
+        @Expect(mapB.get("shared").getOrThrow().size, 2)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileA, "shared").size, 1)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "shared").size, 2)
+
+        // Sharing maps with an ASTContext and then mutating CompilerInstance must detach without polluting ctx.
+        let ctx = ASTContext(Package("demo"))
+        instance.MarkResolvedImportsShared()
+        for ((hash, fileMap) in instance.resolvedImportedDeclsMap) {
+            ctx.resolvedImportedDeclsMap[hash] = fileMap
+        }
+        @Expect(refEq(ctx.resolvedImportedDeclsMap.get(fileA.fileHash).getOrThrow(),
+            instance.resolvedImportedDeclsMap.get(fileA.fileHash).getOrThrow()), true)
+
+        let postSeedDecl = FuncDecl()
+        postSeedDecl.identifier = SrcIdentifier("late")
+        postSeedDecl.begin = Position(3, 1, 1)
+        instance.AddResolvedImportedDecls(fileA.fileHash, "late", ArrayList<Decl>([postSeedDecl]))
+        @Expect(instance.resolvedImportedDeclsMap.get(fileA.fileHash).getOrThrow().contains("late"), true)
+        @Expect(ctx.resolvedImportedDeclsMap.get(fileA.fileHash).getOrThrow().contains("late"), false)
+    }
+
+    @TestCase
+    func seedResolvedPackageMemberMapAdoptsAndDetachesOnMutation(): Unit {
+        let instance = CompilerInstance()
+        let d1 = FuncDecl()
+        d1.identifier = SrcIdentifier("alpha")
+        d1.begin = Position(1, 1, 1)
+        let d2 = FuncDecl()
+        d2.identifier = SrcIdentifier("beta")
+        d2.begin = Position(1, 2, 1)
+
+        let members = HashMap<String, ArrayList<Decl>>()
+        members["alpha"] = ArrayList<Decl>([d1])
+        instance.SeedResolvedPackageMemberMap("dep.pkg", members)
+        // First seed adopts the map directly with zero copy.
+        @Expect(refEq(instance.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow(), members), true)
+
+        let ctx = ASTContext(Package("demo"))
+        instance.MarkResolvedImportsShared()
+        for ((pkgName, pkgMap) in instance.resolvedPackageMemberDeclsMap) {
+            ctx.resolvedPackageMemberDeclsMap[pkgName] = pkgMap
+        }
+        @Expect(refEq(ctx.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow(), members), true)
+
+        // Post-seed mutation detaches the shared inner map so ctx stays isolated.
+        instance.AddResolvedPackageMemberDecls("dep.pkg", "beta", ArrayList<Decl>([d2]))
+        @Expect(instance.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow().contains("beta"), true)
+        @Expect(ctx.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow().contains("beta"), false)
     }
 }

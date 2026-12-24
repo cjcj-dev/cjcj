@@ -16,87 +16,29 @@ extend TypeChecker {
         ctx.resolvedCjoPackageMemberDeclsMap.clear()
         ctx.resolvedUsedMacroDeclsMap.clear()
         if (let Some(instance) <- impl.ci) {
-            for (fileHash in instance.resolvedImportedDeclsMap.keys()) {
-                if (let Some(fileMap) <- instance.resolvedImportedDeclsMap.get(fileHash)) {
-                    let ctxFileMap = HashMap<String, ArrayList<Decl>>()
-                    for (name in fileMap.keys()) {
-                        if (let Some(decls) <- fileMap.get(name)) {
-                            let copiedDecls = ArrayList<Decl>()
-                            for (decl in decls) {
-                                copiedDecls.add(decl)
-                            }
-                            ctxFileMap[name] = copiedDecls
-                        }
-                    }
-                    ctx.resolvedImportedDeclsMap[fileHash] = ctxFileMap
-                }
+            // Inner maps and decl lists are read-only once seeded; ASTContext body overlays
+            // already share them, and CompilerInstance copy-on-writes any post-seed mutations.
+            instance.MarkResolvedImportsShared()
+            for ((fileHash, fileMap) in instance.resolvedImportedDeclsMap) {
+                ctx.resolvedImportedDeclsMap[fileHash] = fileMap
             }
-            for (packageName in instance.resolvedPackageMemberDeclsMap.keys()) {
-                if (let Some(packageMap) <- instance.resolvedPackageMemberDeclsMap.get(packageName)) {
-                    let ctxPackageMap = HashMap<String, ArrayList<Decl>>()
-                    for (name in packageMap.keys()) {
-                        if (let Some(decls) <- packageMap.get(name)) {
-                            let copiedDecls = ArrayList<Decl>()
-                            for (decl in decls) {
-                                copiedDecls.add(decl)
-                            }
-                            ctxPackageMap[name] = copiedDecls
-                        }
-                    }
-                    ctx.resolvedPackageMemberDeclsMap[packageName] = ctxPackageMap
-                }
+            for ((packageName, packageMap) in instance.resolvedPackageMemberDeclsMap) {
+                ctx.resolvedPackageMemberDeclsMap[packageName] = packageMap
             }
-            for (implicitPackageName in instance.resolvedImplicitPackageMemberDeclsMap.keys()) {
-                if (let Some(implicitPackageMap) <- instance.resolvedImplicitPackageMemberDeclsMap.get(
-                    implicitPackageName)) {
-                    let ctxImplicitPackageMap = HashMap<String, Decl>()
-                    for (name in implicitPackageMap.keys()) {
-                        if (let Some(decl) <- implicitPackageMap.get(name)) {
-                            ctxImplicitPackageMap[name] = decl
-                        }
-                    }
-                    ctx.resolvedImplicitPackageMemberDeclsMap[implicitPackageName] = ctxImplicitPackageMap
-                }
+            for ((implicitPackageName, implicitPackageMap) in instance.resolvedImplicitPackageMemberDeclsMap) {
+                ctx.resolvedImplicitPackageMemberDeclsMap[implicitPackageName] = implicitPackageMap
             }
-            for (importSpec in instance.resolvedImportPackageNameMap.keys()) {
-                if (let Some(packageNamePair) <- instance.resolvedImportPackageNameMap.get(importSpec)) {
-                    ctx.resolvedImportPackageNameMap[importSpec] = packageNamePair
-                }
+            for ((importSpec, packageNamePair) in instance.resolvedImportPackageNameMap) {
+                ctx.resolvedImportPackageNameMap[importSpec] = packageNamePair
             }
-            for (packageDeclName in instance.resolvedPackageDeclMap.keys()) {
-                if (let Some(packageDecl) <- instance.resolvedPackageDeclMap.get(packageDeclName)) {
-                    ctx.resolvedPackageDeclMap[packageDeclName] = packageDecl
-                }
+            for ((packageDeclName, packageDecl) in instance.resolvedPackageDeclMap) {
+                ctx.resolvedPackageDeclMap[packageDeclName] = packageDecl
             }
-            for (cjoPackageName in instance.resolvedCjoPackageMemberDeclsMap.keys()) {
-                if (let Some(packageMap) <- instance.resolvedCjoPackageMemberDeclsMap.get(cjoPackageName)) {
-                    let ctxPackageMap = HashMap<String, ArrayList<Decl>>()
-                    for (name in packageMap.keys()) {
-                        if (let Some(decls) <- packageMap.get(name)) {
-                            let copiedDecls = ArrayList<Decl>()
-                            for (decl in decls) {
-                                copiedDecls.add(decl)
-                            }
-                            ctxPackageMap[name] = copiedDecls
-                        }
-                    }
-                    ctx.resolvedCjoPackageMemberDeclsMap[cjoPackageName] = ctxPackageMap
-                }
+            for ((cjoPackageName, packageMap) in instance.resolvedCjoPackageMemberDeclsMap) {
+                ctx.resolvedCjoPackageMemberDeclsMap[cjoPackageName] = packageMap
             }
-            for (fileIndex in instance.resolvedUsedMacroDeclsMap.keys()) {
-                if (let Some(usedMacroDeclMap) <- instance.resolvedUsedMacroDeclsMap.get(fileIndex)) {
-                    let ctxUsedMacroDeclMap = HashMap<String, ArrayList<Decl>>()
-                    for (packageName in usedMacroDeclMap.keys()) {
-                        if (let Some(decls) <- usedMacroDeclMap.get(packageName)) {
-                            let copiedDecls = ArrayList<Decl>()
-                            for (decl in decls) {
-                                copiedDecls.add(decl)
-                            }
-                            ctxUsedMacroDeclMap[packageName] = copiedDecls
-                        }
-                    }
-                    ctx.resolvedUsedMacroDeclsMap[fileIndex] = ctxUsedMacroDeclMap
-                }
+            for ((fileIndex, usedMacroDeclMap) in instance.resolvedUsedMacroDeclsMap) {
+                ctx.resolvedUsedMacroDeclsMap[fileIndex] = usedMacroDeclMap
             }
         }
     }

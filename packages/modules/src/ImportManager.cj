@@ -73,6 +73,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     // GetImportedPkgsForMacro for the macro-expansion pipeline.
     private let directMacroDeps: HashMap<String, Package> = HashMap<String, Package>()
     var canInlineImportedSource: Bool = false
+    var canLoadFrozenImportedSource: Bool = false
     var importSrcCode: Bool = true
     private var hasBuildIndex: Bool = false
     var curPackage: Option<Package> = None
@@ -161,6 +162,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
         AddArkTSSupportImports(pkgs)
         canInlineImportedSource = manager.CanInlineImportedSource(opts)
+        canLoadFrozenImportedSource = manager.CanLoadFrozenImportedSource(opts)
         importedPackages.clear()
         packageDecls.clear()
         indexedLoaders.clear()
@@ -580,17 +582,41 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return out
     }
 
+    public func ForEachGlobalImportedDecl(visit: (String, ArrayList<Decl>) -> Unit): Unit {
+        for ((name, decls) in importedDeclsMap) {
+            visit(name, decls)
+        }
+    }
+
+    public func ForEachFileImportedDecl(file: File, visit: (String, ArrayList<Decl>) -> Unit): Unit {
+        if (let Some(fileMap) <- fileImportedDeclsMap.get(file.fileHash)) {
+            for ((name, decls) in fileMap) {
+                visit(name, decls)
+            }
+        }
+    }
+
+    public func ForEachUsedMacroDecls(file: File, visit: (String, ArrayList<Decl>) -> Unit): Unit {
+        if (let Some(usedDeclMap) <- fileUsedMacroDeclsMap.get(file.indexOfPackage)) {
+            for ((packageName, decls) in usedDeclMap) {
+                visit(packageName, decls)
+            }
+        }
+    }
+
+    public func ForEachPackageMember(fullPackageName: String, visit: (String, ArrayList<Decl>) -> Unit): Unit {
+        if (let Some(info) <- GetPackageInfo(fullPackageName)) {
+            for ((name, decls) in info.declMap) {
+                visit(name, decls)
+            }
+        }
+    }
+
     public func GetUsedMacroDecls(file: File): HashMap<String, ArrayList<Decl>> {
         let out = HashMap<String, ArrayList<Decl>>()
         if (let Some(usedDeclMap) <- fileUsedMacroDeclsMap.get(file.indexOfPackage)) {
-            for (packageName in usedDeclMap.keys()) {
-                if (let Some(decls) <- usedDeclMap.get(packageName)) {
-                    let copiedDecls = ArrayList<Decl>()
-                    for (decl in decls) {
-                        AddDeclIfMissing(copiedDecls, decl)
-                    }
-                    out[packageName] = copiedDecls
-                }
+            for ((packageName, decls) in usedDeclMap) {
+                out[packageName] = ArrayList<Decl>(decls)
             }
         }
         return out
@@ -599,14 +625,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     public func GetPackageMembers(fullPackageName: String): HashMap<String, ArrayList<Decl>> {
         let out = HashMap<String, ArrayList<Decl>>()
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
-            for (name in info.declMap.keys()) {
-                if (let Some(decls) <- info.declMap.get(name)) {
-                    let copiedDecls = ArrayList<Decl>()
-                    for (decl in decls) {
-                        AddDeclIfMissing(copiedDecls, decl)
-                    }
-                    out[name] = copiedDecls
-                }
+            for ((name, decls) in info.declMap) {
+                out[name] = ArrayList<Decl>(decls)
             }
         }
         return out
@@ -647,17 +667,15 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
         let relation = GetPackageRelation(srcFullPackageName, targetFullPackageName)
         if (let Some(info) <- GetPackageInfo(targetFullPackageName)) {
-            for (name in info.declMap.keys()) {
-                if (let Some(decls) <- info.declMap.get(name)) {
-                    let visibleDecls = ArrayList<Decl>()
-                    for (decl in decls) {
-                        if (IsVisibleFromPackage(decl, relation)) {
-                            AddDeclIfMissing(visibleDecls, decl)
-                        }
+            for ((name, decls) in info.declMap) {
+                let visibleDecls = ArrayList<Decl>()
+                for (decl in decls) {
+                    if (IsVisibleFromPackage(decl, relation)) {
+                        visibleDecls.add(decl)
                     }
-                    if (!visibleDecls.isEmpty()) {
-                        out[name] = visibleDecls
-                    }
+                }
+                if (!visibleDecls.isEmpty()) {
+                    out[name] = visibleDecls
                 }
             }
         }

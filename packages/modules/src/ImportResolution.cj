@@ -245,6 +245,7 @@ extend ImportManager {
         let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
             deserializingCommon: sourcePackage.isNone(), canInline: canInlineImportedSource,
+            canLoadFrozen: canLoadFrozenImportedSource,
             recordDecodeJobs: Int64(globalOptions.GetJobs()))
         materializer.SetOwnedData(data)
         materializer.SetCjoPath(cjoPath)
@@ -416,7 +417,8 @@ extend ImportManager {
         let idToFileMap = HashMap<UInt64, File>()
         let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
-            canInline: canInlineImportedSource, recordDecodeJobs: Int64(globalOptions.GetJobs()))
+            canInline: canInlineImportedSource, canLoadFrozen: canLoadFrozenImportedSource,
+            recordDecodeJobs: Int64(globalOptions.GetJobs()))
         materializer.SetCjoPath(cjoPath)
         if (!materializer.LoadOwnedPackageDependencies(data, prebuilt)) {
             loadingPackages.remove(fullPackageName)
@@ -435,6 +437,10 @@ extend ImportManager {
     func CanInlineImportedSource(opts: GlobalOptions): Bool {
         return opts.chirLLVM && enumIndex(opts.optimizationLevel) > enumIndex(OptimizationLevel.O1) &&
             !opts.enableCompileTest && !opts.enableHotReload
+    }
+
+    func CanLoadFrozenImportedSource(opts: GlobalOptions): Bool {
+        return opts.IsCHIROptimizationLevelOverO2()
     }
 
     private func FindAndSaveDepStdCjoPath(fullPackageName: String): String {

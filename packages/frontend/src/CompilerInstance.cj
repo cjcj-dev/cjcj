@@ -32,6 +32,7 @@ import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
+import cjcj::utils.CORE_PACKAGE_NAME
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::chir.ser.ChirArenaDeserializer
@@ -669,49 +670,60 @@ public class CompilerInstance <: CompilerStages {
                 semaInstance.AddResolvedPackageDecl(importedPackage.fullPackageName, packageDecl)
             }
         }
+        let manager = importManager.getOrThrow()
+        let sharedGlobalImports = HashMap<String, ArrayList<Decl>>()
+        manager.ForEachGlobalImportedDecl({ name, decls =>
+            sharedGlobalImports[name] = ArrayList<Decl>(decls)
+        })
+        if (!sharedGlobalImports.isEmpty()) {
+            semaInstance.RegisterSharedImportedTypeAliases(sharedGlobalImports)
+        }
         for (pkg in srcPkgs) {
             for (file in pkg.files) {
                 for (importSpec in file.imports) {
-                    let packageName = importManager.getOrThrow().GetPackageNameByImport(importSpec)
+                    let packageName = manager.GetPackageNameByImport(importSpec)
                     if (!packageName.isEmpty()) {
                         semaInstance.AddResolvedImportPackageName(importSpec, packageName,
-                            importManager.getOrThrow().IsImportPackage(importSpec))
+                            manager.IsImportPackage(importSpec))
                     }
                 }
-                for (group in importManager.getOrThrow().GetImportedDecls(file)) {
-                    semaInstance.AddResolvedImportedDecls(file.fileHash, group.name, group.decls)
+                if (!sharedGlobalImports.isEmpty()) {
+                    semaInstance.SeedSharedImportedDeclMap(file.fileHash, sharedGlobalImports)
                 }
-                let usedMacroDeclsMap = importManager.getOrThrow().GetUsedMacroDecls(file)
-                for (macroPackageName in usedMacroDeclsMap.keys()) {
-                    if (let Some(decls) <- usedMacroDeclsMap.get(macroPackageName)) {
-                        semaInstance.AddResolvedUsedMacroDecls(file.indexOfPackage, macroPackageName, decls)
-                    }
+                manager.ForEachFileImportedDecl(file, { name, decls =>
+                    semaInstance.AddResolvedImportedDecls(file.fileHash, name, decls)
+                })
+                manager.ForEachUsedMacroDecls(file, { macroPackageName, decls =>
+                    semaInstance.AddResolvedUsedMacroDecls(file.indexOfPackage, macroPackageName, decls)
+                })
+            }
+        }
+        // Only std.core is queried through ctx.resolvedCjoPackageMemberDeclsMap (GetCoreDecl).
+        var seededCoreCjo = false
+        for (srcPkg in srcPkgs) {
+            if (srcPkg.fullPackageName == CORE_PACKAGE_NAME) {
+                manager.ForEachPackageMember(CORE_PACKAGE_NAME, { name, decls =>
+                    semaInstance.AddResolvedCjoPackageMemberDecls(CORE_PACKAGE_NAME, name, decls)
+                })
+                seededCoreCjo = true
+                break
+            }
+        }
+        if (!seededCoreCjo) {
+            for (importedPackage in manager.GetAllImportedPackages()) {
+                if (importedPackage.fullPackageName == CORE_PACKAGE_NAME) {
+                    manager.ForEachPackageMember(CORE_PACKAGE_NAME, { name, decls =>
+                        semaInstance.AddResolvedCjoPackageMemberDecls(CORE_PACKAGE_NAME, name, decls)
+                    })
+                    break
                 }
             }
         }
         for (srcPkg in srcPkgs) {
-            let members = importManager.getOrThrow().GetPackageMembers(srcPkg.fullPackageName)
-            for (name in members.keys()) {
-                if (let Some(decls) <- members.get(name)) {
-                    semaInstance.AddResolvedCjoPackageMemberDecls(srcPkg.fullPackageName, name, decls)
-                }
-            }
-        }
-        for (importedPackage in importManager.getOrThrow().GetAllImportedPackages()) {
-            let members = importManager.getOrThrow().GetPackageMembers(importedPackage.fullPackageName)
-            for (name in members.keys()) {
-                if (let Some(decls) <- members.get(name)) {
-                    semaInstance.AddResolvedCjoPackageMemberDecls(importedPackage.fullPackageName, name, decls)
-                }
-            }
-        }
-        for (srcPkg in srcPkgs) {
-            for (importedPackage in importManager.getOrThrow().GetAllImportedPackages()) {
-                let members = importManager.getOrThrow().GetPackageMembers(srcPkg.fullPackageName, importedPackage.fullPackageName)
-                for (name in members.keys()) {
-                    if (let Some(decls) <- members.get(name)) {
-                        semaInstance.AddResolvedPackageMemberDecls(importedPackage.fullPackageName, name, decls)
-                    }
+            for (importedPackage in manager.GetAllImportedPackages()) {
+                let members = manager.GetPackageMembers(srcPkg.fullPackageName, importedPackage.fullPackageName)
+                if (!members.isEmpty()) {
+                    semaInstance.SeedResolvedPackageMemberMap(importedPackage.fullPackageName, members)
                 }
             }
         }
