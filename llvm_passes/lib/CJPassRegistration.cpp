@@ -21,6 +21,7 @@
 #include "cjcj/Transforms/Scalar/CJScalarizeGCPtrVectors.h"
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 #include "cjcj/Transforms/Scalar/CJWasmRoots.h"
+#include "cjcj/Transforms/Scalar/CJBoolSlotOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
 #include "cjcj/Transforms/Scalar/CJDevirtualOpt.h"
@@ -112,6 +113,7 @@ void registerCangjiePasses(PassBuilder &PB) {
       [](StringRef Name, FunctionPassManager &FPM,
          ArrayRef<PassBuilder::PipelineElement>) {
         if (Name == "insert-cj-tbaa") { FPM.addPass(InsertCJTBAA()); return true; }
+        if (Name == "cj-bool-slot-opt") { FPM.addPass(CJBoolSlotOpt()); return true; }
         if (Name == "cj-simple-opt") { FPM.addPass(CJSimpleOpt()); return true; }
         if (Name == "cj-object-reuse-opt") { FPM.addPass(CJObjectReuseOpt()); return true; }
         if (Name == "cj-generic-intrinsic-opt") { FPM.addPass(CJGenericIntrinsicOpt()); return true; }
