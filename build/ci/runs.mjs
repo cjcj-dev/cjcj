@@ -23,11 +23,72 @@
  *    push-triggered ci.yml run for exactly this commit.
  */
 
-import { loadPins, runCapture } from '../common.mjs';
+import childProcess from 'node:child_process';
+import { loadPins } from '../common.mjs';
 import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
-const defaultGh = (args) => runCapture('gh', args);
+const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
+// Smaller pages and filter=latest keep /actions/runs/{id}/jobs below GitHub's 10s backend
+// timeout on large multi-attempt Release runs (observed HTTP 502 on 73-job 3-attempt runs).
+export const JOBS_PER_PAGE = 20;
+export const GH_RETRY_MAX_ATTEMPTS = 3;
+const TRANSIENT_GH_HTTP_RE = /\bHTTP(?:\/[\d.]+)?\s+50[0234]\b/i;
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+export function isTransientGhError(error) {
+  const text = `${error?.message ?? error ?? ''}\n${error?.stderr ?? ''}`;
+  return TRANSIENT_GH_HTTP_RE.test(text);
+}
+
+export function runGhOnce(args, { cmd = 'gh', env } = {}) {
+  const result = childProcess.spawnSync(cmd, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    maxBuffer: MAX_CAPTURE_BYTES,
+    ...(env ? { env } : {}),
+  });
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = (result.stderr ?? '').trim();
+    const error = Error(
+      [cmd, ...args].join(' ') +
+        ' exited ' +
+        (result.signal || result.status) +
+        (detail ? `: ${detail}` : ''),
+    );
+    error.stderr = result.stderr ?? '';
+    error.stdout = result.stdout ?? '';
+    error.status = result.status;
+    throw error;
+  }
+  return result.stdout;
+}
+
+export function createGh({
+  exec = runGhOnce,
+  maxAttempts = GH_RETRY_MAX_ATTEMPTS,
+  backoffMs = (attempt) => 2000 * 2 ** (attempt - 1),
+  sleep = sleepSync,
+  log = (msg) => process.stderr.write(`${msg}\n`),
+} = {}) {
+  return (args) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return exec(args);
+      } catch (error) {
+        if (!isTransientGhError(error) || attempt >= maxAttempts) throw error;
+        const delay = backoffMs(attempt);
+        const target = args.find((arg) => arg.startsWith('repos/')) ?? args.join(' ');
+        log(`gh api ${target} failed with transient HTTP 5xx (attempt ${attempt}/${maxAttempts}), retrying in ${delay}ms`);
+        sleep(delay);
+      }
+    }
+  };
+}
+
+export const defaultGh = createGh();
 // Newest runs scanned per auto-selection query. A streak of fast/subset Release runs (or red
 // Prepare runs) longer than this would hide the last eligible run, so use the REST maximum
 // page size: one request, no unbounded --paginate walk.
@@ -76,7 +137,7 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
   const out = gh([
     'api',
     '--paginate',
-    `repos/${repo}/actions/runs/${runId}/jobs`,
+    `repos/${repo}/actions/runs/${runId}/jobs?per_page=${JOBS_PER_PAGE}&filter=latest`,
     '--jq',
     '.jobs[] | {name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
   ]);

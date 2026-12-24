@@ -1470,7 +1470,7 @@ function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACT
         path: '.github/workflows/release.yml', name: 'Release    [override: prepare] ', display_title: 'Release    [override: prepare] ',
         status: 'completed', conclusion: 'success', head_sha: PROMOTE_SHA, ...run,
       });
-    if (url === 'repos/o/r/actions/runs/500/jobs') return jobs.map(job => JSON.stringify(job)).join('\n');
+    if (url === 'repos/o/r/actions/runs/500/jobs?per_page=20&filter=latest') return jobs.map(job => JSON.stringify(job)).join('\n');
     if (url === 'repos/o/r/actions/runs/500/artifacts') {
       assert.match(args.at(-1), /select\(\.expired == false\)/);
       return artifacts.filter(({expired}) => !expired).map(({name}) => name).join('\n');

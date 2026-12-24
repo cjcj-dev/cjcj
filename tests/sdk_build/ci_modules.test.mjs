@@ -40,7 +40,22 @@ import {
   planCi,
   planPrepare,
 } from '../../build/ci/plans.mjs';
-import { canonicalJson, isOverrideRun, PREPARE_CACHE_WARMER_JOB_RE, prepareRunConclusionError, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun, sameCompilerTree } from '../../build/ci/runs.mjs';
+import {
+  canonicalJson,
+  createGh,
+  isOverrideRun,
+  isTransientGhError,
+  JOBS_PER_PAGE,
+  listRunJobs,
+  PREPARE_CACHE_WARMER_JOB_RE,
+  prepareRunConclusionError,
+  resolveCiAttestation,
+  resolvePrepareRun,
+  resolvePreparePlan,
+  resolveSeedRun,
+  runGhOnce,
+  sameCompilerTree,
+} from '../../build/ci/runs.mjs';
 import { overlayPlan, prepareNativeSeed, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
 import {
   PIN_HASH_COMPONENTS, SUBCOMMANDS, checkPins, componentPinHash, parseBool, parseChecks, pinOutputs,
@@ -94,7 +109,7 @@ function fakeGh({ runs = {}, lists = {}, artifacts = {}, jobs = {}, pins = {}, c
     if ((m = url.match(/^repos\/o\/r\/actions\/runs\/(\d+)\/artifacts$/))) {
       return (artifacts[m[1]] ?? artifacts['*'] ?? []).join('\n') + '\n';
     }
-    if ((m = url.match(/^repos\/o\/r\/actions\/runs\/(\d+)\/jobs$/))) {
+    if ((m = url.match(/^repos\/o\/r\/actions\/runs\/(\d+)\/jobs\?per_page=20&filter=latest$/))) {
       const list = jobs[m[1]] ?? jobs['*'] ?? [];
       return list.map((j) => JSON.stringify(j)).join('\n') + (list.length ? '\n' : '');
     }
@@ -334,6 +349,101 @@ test('a Prepare run red only because LLVM cache warmers were never acquired stay
   assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: 'auto', requiredArtifacts: required, gh }), { runId: '300', reason: 'auto-latest' });
   assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: 'auto', publish: true, requiredArtifacts: required, gh }), { runId: '100', reason: 'auto-latest' });
   assert.ok(gh.calls.some((args) => args.some((arg) => /prepare\.yml\/runs\?branch=master&status=success&/.test(arg))), 'publishing lists only green runs');
+});
+
+test('listRunJobs uses per_page=20&filter=latest and createGh retries transient HTTP 5xx while failing fast on 4xx', (t) => {
+  assert.equal(JOBS_PER_PAGE, 20);
+  const job = { name: 'package-non-darwin (linux-x64)', conclusion: 'success', steps: [] };
+
+  // Transient 502 recovers on retry and passes the paginated per_page=20&filter=latest query.
+  for (const status of [500, 502, 503, 504]) {
+    let calls = 0;
+    const sleeps = [];
+    const logs = [];
+    const urls = [];
+    const gh = createGh({
+      exec: (args) => {
+        calls++;
+        urls.push(args.find((arg) => arg.startsWith('repos/')));
+        if (calls < 3) throw Error(`gh api ... exited 1: gh: Server Error (HTTP ${status})`);
+        return JSON.stringify(job) + '\n';
+      },
+      sleep: (ms) => sleeps.push(ms),
+      log: (msg) => logs.push(msg),
+    });
+    assert.deepEqual(listRunJobs({ repo: OWNER, runId: '51388430605', gh }), [job]);
+    assert.equal(calls, 3, `HTTP ${status} should retry until attempt 3`);
+    assert.deepEqual(sleeps, [2000, 4000]);
+    assert.equal(logs.length, 2);
+    assert.ok(urls.every((url) => url === 'repos/o/r/actions/runs/51388430605/jobs?per_page=20&filter=latest'));
+  }
+
+  // Exhausting maxAttempts rethrows the last transient 502 error.
+  {
+    let calls = 0;
+    const sleeps = [];
+    const gh = createGh({
+      maxAttempts: 3,
+      exec: () => {
+        calls++;
+        throw Error(`gh: Bad Gateway (HTTP 502) attempt ${calls}`);
+      },
+      sleep: (ms) => sleeps.push(ms),
+      log: () => {},
+    });
+    assert.throws(() => listRunJobs({ repo: OWNER, runId: '51388430605', gh }), /HTTP 502.*attempt 3/);
+    assert.equal(calls, 3);
+    assert.deepEqual(sleeps, [2000, 4000]);
+  }
+
+  // Non-retryable 404/403 errors fail fast with zero retries, even when the run ID itself is 500 or 502.
+  for (const [runId, status, label] of [
+    ['500', 404, 'Not Found'],
+    ['502', 403, 'Forbidden'],
+  ]) {
+    let calls = 0;
+    const sleeps = [];
+    const gh = createGh({
+      exec: (args) => {
+        calls++;
+        throw Error(`gh ${args.join(' ')} exited 1: gh: ${label} (HTTP ${status})`);
+      },
+      sleep: (ms) => sleeps.push(ms),
+      log: () => {},
+    });
+    assert.throws(() => listRunJobs({ repo: OWNER, runId, gh }), new RegExp(`HTTP ${status}`));
+    assert.equal(calls, 1, `HTTP ${status} must not retry`);
+    assert.deepEqual(sleeps, []);
+  }
+  assert.equal(isTransientGhError(Error('gh api repos/o/r/actions/runs/502/jobs exited 1: gh: Not Found (HTTP 404)')), false);
+  assert.equal(isTransientGhError(Error('gh: Server Error (HTTP 502)')), true);
+
+  // End-to-end subprocess check: runGhOnce captures stderr so real gh HTTP 502 triggers createGh retry.
+  if (process.platform !== 'win32') {
+    const dir = tmp('cjcj-fake-gh-');
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const stateFile = path.join(dir, 'count');
+    const fakeBin = path.join(dir, 'gh');
+    fs.writeFileSync(
+      fakeBin,
+      `#!${process.execPath}\n` +
+        `const fs = require('node:fs');\n` +
+        `const n = (fs.existsSync(${JSON.stringify(stateFile)}) ? Number(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8')) : 0) + 1;\n` +
+        `fs.writeFileSync(${JSON.stringify(stateFile)}, String(n));\n` +
+        `if (n === 1) { process.stderr.write('gh: Server Error (HTTP 502)\\n'); process.exit(1); }\n` +
+        `process.stdout.write(${JSON.stringify(JSON.stringify(job) + '\n')});\n`,
+      { mode: 0o755 },
+    );
+    const sleeps = [];
+    const gh = createGh({
+      exec: (args) => runGhOnce(args, { cmd: fakeBin }),
+      sleep: (ms) => sleeps.push(ms),
+      log: () => {},
+    });
+    assert.deepEqual(listRunJobs({ repo: OWNER, runId: '51388430605', gh }), [job]);
+    assert.equal(Number(fs.readFileSync(stateFile, 'utf8')), 2);
+    assert.deepEqual(sleeps, [2000]);
+  }
 });
 
 test('only continue-on-error LLVM cache warmers in prepare.yml match the tolerated job names', () => {
