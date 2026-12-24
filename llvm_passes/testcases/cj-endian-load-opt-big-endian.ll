@@ -5,6 +5,7 @@
 target datalayout = "E-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
 target triple = "aarch64_be-unknown-linux-gnu"
 
+%Array = type { ptr addrspace(1), i64, i64 }
 @UInt64.ti = external global i8
 declare i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr)
 
@@ -39,7 +40,7 @@ define i32 @big_endian_target_no_le_combine(ptr addrspace(1) %p) {
 ; CHECK-NOT:     load i64
 ; CHECK:         call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
 ; CHECK:         ret i64
-define i64 @big_endian_target_no_std_binary_fastpath(ptr %buf) {
+define i64 @big_endian_target_no_std_binary_fastpath(ptr byval(%Array) %buf) {
   %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
   ret i64 %v
 }

@@ -19,6 +19,12 @@ declare i32 @_CNarXj16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr)
 declare i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr)
 declare i32 @_CNarXj13readBigEndianHRNat5ArrayIhE(ptr, ptr, ptr)
 declare i64 @_CNarXm13readBigEndianHRNat5ArrayIhE(ptr, ptr, ptr)
+declare i32 @_CNarXi16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr, ...)
+declare fastcc i64 @_CNarXl16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr)
+declare i16 @_CNarXs16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr inalloca(i8))
+declare !cj.param.layouts !1 i8 @_CNarXa16readLittleEndianHRNat5ArrayIhE(ptr, ptr, ptr)
+declare void @llvm.assume(i1)
+declare ptr @unknown_view()
 declare void @throw_oob() noreturn
 declare void @may_throw() readonly
 declare i32 @__cj_personality()
@@ -195,7 +201,7 @@ define i32 @le32_noalias_store(ptr noalias %p, ptr noalias %other) {
 ; CHECK:       endian.slow:
 ; CHECK:         call i16 @_CNarXt16readLittleEndianHRNat5ArrayIhE(
 ; CHECK-NOT:   endian.fast1:
-define i16 @std_binary_u16_le(ptr %buf) {
+define i16 @std_binary_u16_le(ptr byval(%Array) %buf) {
   %v = call i16 @_CNarXt16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt16.ti, ptr @UInt16.ti)
   ret i16 %v
 }
@@ -206,7 +212,7 @@ define i16 @std_binary_u16_le(ptr %buf) {
 ; CHECK:         %endian.load = load i32, ptr addrspace(1) %endian.elem, align 1
 ; CHECK:       endian.slow:
 ; CHECK:         call i32 @_CNarXj16readLittleEndianHRNat5ArrayIhE(
-define i32 @std_binary_u32_le(ptr %buf) {
+define i32 @std_binary_u32_le(ptr byval(%Array) %buf) {
   %v = call i32 @_CNarXj16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt32.ti, ptr @UInt32.ti)
   ret i32 %v
 }
@@ -217,7 +223,8 @@ define i32 @std_binary_u32_le(ptr %buf) {
 ; CHECK:         %endian.load = load i64, ptr addrspace(1) %endian.elem, align 1
 ; CHECK:       endian.slow:
 ; CHECK:         call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
-define i64 @std_binary_u64_le(ptr %buf) {
+; Native pass-by-value Array parameter, as emitted by AddAggregateParamAttribute.
+define i64 @std_binary_u64_le(ptr readonly captures(none) dereferenceable(24) %buf) gc "cangjie" !cj.param.layouts !0 {
   %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
   ret i64 %v
 }
@@ -229,7 +236,7 @@ define i64 @std_binary_u64_le(ptr %buf) {
 ; CHECK:         %endian.bswap = call i32 @llvm.bswap.i32(i32 %endian.load)
 ; CHECK:       endian.slow:
 ; CHECK:         call i32 @_CNarXj13readBigEndianHRNat5ArrayIhE(
-define i32 @std_binary_u32_be(ptr %buf) {
+define i32 @std_binary_u32_be(ptr byval(%Array) %buf) {
   %v = call i32 @_CNarXj13readBigEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt32.ti, ptr @UInt32.ti)
   ret i32 %v
 }
@@ -241,7 +248,7 @@ define i32 @std_binary_u32_be(ptr %buf) {
 ; CHECK:         %endian.bswap = call i64 @llvm.bswap.i64(i64 %endian.load)
 ; CHECK:       endian.slow:
 ; CHECK:         call i64 @_CNarXm13readBigEndianHRNat5ArrayIhE(
-define i64 @std_binary_u64_be(ptr %buf) {
+define i64 @std_binary_u64_be(ptr byval(%Array) %buf) {
   %v = call i64 @_CNarXm13readBigEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
   ret i64 %v
 }
@@ -261,7 +268,7 @@ define i64 @std_binary_u64_be(ptr %buf) {
 ; CHECK:       endian.cont:
 ; CHECK:         %endian.val = phi i64 [ %endian.load, %endian.fast ], [ %v, %endian.slow ]
 ; CHECK:         br label %ok
-define i64 @std_binary_u64_le_invoke(ptr %buf, i1 %flag) personality ptr @__cj_personality {
+define i64 @std_binary_u64_le_invoke(ptr byval(%Array) %buf, i1 %flag) personality ptr @__cj_personality {
 entry:
   br i1 %flag, label %do_call, label %ok
 
@@ -616,7 +623,7 @@ define i64 @neg_std_binary_wrong_alloca() {
 ; CHECK-LABEL: define i64 @neg_std_binary_optsize(
 ; CHECK-NOT:     endian.fast
 ; CHECK:         call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
-define i64 @neg_std_binary_optsize(ptr %buf) optsize {
+define i64 @neg_std_binary_optsize(ptr byval(%Array) %buf) optsize {
   %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
   ret i64 %v
 }
@@ -624,9 +631,212 @@ define i64 @neg_std_binary_optsize(ptr %buf) optsize {
 ; CHECK-LABEL: define i64 @neg_std_binary_already_cold(
 ; CHECK-NOT:     endian.fast
 ; CHECK:         call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
-define i64 @neg_std_binary_already_cold(ptr %buf) {
+define i64 @neg_std_binary_already_cold(ptr byval(%Array) %buf) {
   %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti) #0
   ret i64 %v
 }
 
+; The assume in %separate does not dominate %work. When p == q, widening
+; after the store would use 0x99 instead of the original low byte.
+; CHECK-LABEL: define i16 @neg_assume_on_other_path(
+; CHECK:       endian.fast:
+; CHECK:       endian.cont:
+; CHECK-NOT:     le.wide
+; CHECK:         %b0 = load i8, ptr %p, align 1
+; CHECK-NEXT:    store i8 -103, ptr %q, align 1
+; CHECK-NEXT:    %b1 = load i8, ptr %p1, align 1
+; CHECK:         %r = or i16
+; CHECK-NEXT:    ret i16 %r
+define i16 @neg_assume_on_other_path(i1 %flag, ptr %p, ptr %q, ptr byval(%Array) %buf, ptr %ti) {
+entry:
+  br i1 %flag, label %separate, label %work
+
+separate:
+  call void @llvm.assume(i1 true) [ "separate_storage"(ptr %p, ptr %q) ]
+  ret i16 0
+
+work:
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr %ti, ptr %ti)
+  %p1 = getelementptr i8, ptr %p, i64 1
+  %b0 = load i8, ptr %p
+  store i8 -103, ptr %q
+  %b1 = load i8, ptr %p1
+  %z0 = zext i8 %b0 to i16
+  %z1 = zext i8 %b1 to i16
+  %s1 = shl i16 %z1, 8
+  %r = or i16 %z0, %s1
+  ret i16 %r
+}
+
+; CHECK-LABEL: define i64 @typed_stack_view(
+; CHECK:       endian.fast:
+; CHECK:         %endian.raw = load ptr addrspace(1), ptr %buf
+define i64 @typed_stack_view() {
+  %buf = alloca %Array, align 8
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; Both paths have a typed view at the selected offset.
+; CHECK-LABEL: define i64 @typed_merged_views(
+; CHECK:       endian.fast:
+; CHECK:         %endian.raw = load ptr addrspace(1), ptr %buf
+define i64 @typed_merged_views(i1 %flag) {
+entry:
+  %a = alloca %Array
+  %b = alloca [2 x %Array]
+  %second = getelementptr [2 x %Array], ptr %b, i64 0, i64 1
+  %sel = select i1 %flag, ptr %a, ptr %second
+  br i1 %flag, label %other, label %join
+other:
+  br label %join
+join:
+  %buf = phi ptr [ %sel, %entry ], [ %a, %other ]
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_select_global(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_select_global(i1 %flag) {
+  %stack = alloca %Array
+  %buf = select i1 %flag, ptr @MutableGlobalArray, ptr %stack
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_phi_global(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_phi_global(i1 %flag) {
+entry:
+  %stack = alloca %Array
+  br i1 %flag, label %other, label %join
+other:
+  br label %join
+join:
+  %buf = phi ptr [ @MutableGlobalArray, %entry ], [ %stack, %other ]
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_loaded_view(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_loaded_view(ptr %slot) {
+  %buf = load ptr, ptr %slot
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_untyped_storage(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_untyped_storage() {
+  %buf = alloca [24 x i8], align 8
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; The same base occurs twice. Checking only the first visited offset is unsafe.
+; CHECK-LABEL: define i64 @neg_mixed_offsets(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_mixed_offsets(i1 %flag) {
+  %stack = alloca [2 x %Array]
+  %wrong = getelementptr i8, ptr %stack, i64 8
+  %buf = select i1 %flag, ptr %wrong, ptr %stack
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_unknown_arg(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_unknown_arg(ptr %buf) {
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; readonly and dereferenceable alone do not identify a GC-visible Array slot.
+; CHECK-LABEL: define i64 @neg_missing_param_layout(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_missing_param_layout(ptr noalias readonly dereferenceable(24) %buf) gc "cangjie" {
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_call_view(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_call_view() {
+  %buf = call ptr @unknown_view()
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_inttoptr_view(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+define i64 @neg_inttoptr_view(i64 %addr) {
+  %buf = inttoptr i64 %addr to ptr
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_nobuiltin(
+; CHECK-NOT:     endian.
+; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
+; CHECK-NEXT:    ret i64 %v
+define i64 @neg_nobuiltin(ptr byval(%Array) %buf) {
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti) nobuiltin
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i32 @neg_vararg(
+; CHECK-NOT:     endian.
+; CHECK:         ret i32 %v
+define i32 @neg_vararg(ptr byval(%Array) %buf) {
+  %v = call i32 (ptr, ptr, ptr, ...) @_CNarXi16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt32.ti, ptr @UInt32.ti)
+  ret i32 %v
+}
+
+; CHECK-LABEL: define i64 @neg_fastcc(
+; CHECK-NOT:     endian.
+; CHECK:         ret i64 %v
+define i64 @neg_fastcc(ptr byval(%Array) %buf) {
+  %v = call fastcc i64 @_CNarXl16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @neg_cc_mismatch(
+; CHECK-NOT:     endian.
+; CHECK:         ret i64 %v
+define i64 @neg_cc_mismatch(ptr byval(%Array) %buf) {
+  %v = call fastcc i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i16 @neg_inalloca(
+; CHECK-NOT:     endian.
+; CHECK:         ret i16 %v
+define i16 @neg_inalloca(ptr byval(%Array) %buf) {
+  %ti = alloca inalloca i8
+  %v = call i16 @_CNarXs16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt16.ti, ptr inalloca(i8) %ti)
+  ret i16 %v
+}
+
+; CHECK-LABEL: define i8 @neg_decl_layout(
+; CHECK-NOT:     endian.
+; CHECK:         ret i8 %v
+define i8 @neg_decl_layout(ptr byval(%Array) %buf) {
+  %v = call i8 @_CNarXa16readLittleEndianHRNat5ArrayIhE(ptr %buf, ptr @UInt16.ti, ptr @UInt16.ti)
+  ret i8 %v
+}
+
 attributes #0 = { cold }
+
+!0 = !{i32 0, %Array undef}
+!1 = !{i32 0, %WrongAlloca undef}

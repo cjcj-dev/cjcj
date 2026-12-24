@@ -9,9 +9,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/Transforms/Scalar/CJEndianLoadOpt.h"
-#include "cjcj/CJSupport.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -23,7 +23,6 @@
 #include "llvm/CodeGen/CangjieRuntimeLayout.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Constants.h"
-#include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -32,6 +31,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -139,6 +139,8 @@ matchStdBinaryRead(StringRef Name, Type *RetTy) {
 
 static bool hasArrayViewFieldsAt(Type *Ty, uint64_t Offset,
                                  const DataLayout &DL) {
+  if (!Ty || !Ty->isSized() || DL.getTypeAllocSize(Ty).isScalable())
+    return false;
   while (true) {
     if (auto *AT = dyn_cast<ArrayType>(Ty)) {
       Type *ElemTy = AT->getElementType();
@@ -156,7 +158,7 @@ static bool hasArrayViewFieldsAt(Type *Ty, uint64_t Offset,
     if (!ST)
       return false;
     const StructLayout *SL = DL.getStructLayout(ST);
-    if (Offset == 0 && ST->getNumElements() >= 3) {
+    if (Offset == 0 && ST->getNumElements() == 3) {
       auto *F0 = dyn_cast<PointerType>(ST->getElementType(0));
       if (F0 && F0->getAddressSpace() == 1 && SL->getElementOffset(0) == 0 &&
           ST->getElementType(1)->isIntegerTy(64) &&
@@ -173,44 +175,107 @@ static bool hasArrayViewFieldsAt(Type *Ty, uint64_t Offset,
   }
 }
 
-// Check that loading { ptr addrspace(1) @ 0, i64 @ 8, i64 @ 16 } from Buf is
-// legal under Cangjie's GC-barrier and stack-slot verifier rules.
+// AS0 alone does not rule out a global or a pointer obtained from the heap.
+// Like isCJPlainStorage, prove every incoming path, but also track the view
+// offset and recognize the native Array value-parameter ABI.
 static bool isSafeArrayViewStorage(Value *Buf, const DataLayout &DL) {
-  auto *PtrTy = dyn_cast<PointerType>(Buf->getType());
-  if (!PtrTy || PtrTy->getAddressSpace() != 0 || isa<UndefValue>(Buf) ||
-      isa<ConstantPointerNull>(Buf))
-    return false;
-
-  Value *MemBase = findMemoryBasePointer(Buf);
-  if (!MemBase)
-    return false;
-  // Loading a GC reference from an addrspace(1) object requires a read barrier.
-  if (isHandledGCPointerType(MemBase->getType()))
-    return false;
-  // Loading a GC reference from a mutable global requires a static barrier.
-  if (isa<Constant>(MemBase)) {
-    auto *GV = dyn_cast<GlobalVariable>(MemBase);
-    if (!GV || !GV->isConstant())
+  using State = std::pair<Value *, APInt>;
+  SmallVector<State, 8> Worklist;
+  SmallDenseSet<State, 16> Seen;
+  unsigned Budget = 64;
+  auto Enqueue = [&](Value *V, const APInt &Offset) {
+    // Bound edges too, including repeated inputs of a large PHI.
+    if (!Budget)
       return false;
-  }
+    --Budget;
+    if (Seen.insert({V, Offset}).second)
+      Worklist.emplace_back(V, Offset);
+    return true;
+  };
 
-  // If Buf derives from a stack alloca, ensure it is large enough and, when
-  // the alloca carries typed GC slots or struct layout, that offsets 0/8/16
-  // match Array<UInt8>.
-  APInt Offset(DL.getIndexTypeSizeInBits(PtrTy), 0);
-  Value *Root = Buf->stripAndAccumulateConstantOffsets(
-      DL, Offset, /*AllowNonInbounds=*/true);
-  if (auto *AI = dyn_cast<AllocaInst>(Root)) {
-    Type *AllocTy = AI->getAllocatedType();
-    TypeSize AllocSize = DL.getTypeAllocSize(AllocTy);
-    if (AllocSize.isScalable() || Offset.isNegative() ||
-        Offset.getZExtValue() + 24 > AllocSize.getFixedValue())
+  Enqueue(Buf, APInt(DL.getIndexSizeInBits(0), 0));
+  bool SawStorage = false;
+  while (!Worklist.empty()) {
+    auto [V, Offset] = Worklist.pop_back_val();
+    auto *PT = dyn_cast<PointerType>(V->getType());
+    if (!PT || PT->getAddressSpace() != 0)
       return false;
-    if (containsGCPtrType(AllocTy) || isa<StructType>(AllocTy)) {
-      if (!hasArrayViewFieldsAt(AllocTy, Offset.getZExtValue(), DL))
+
+    if (auto *Phi = dyn_cast<PHINode>(V)) {
+      if (!Phi->getNumIncomingValues())
         return false;
+      for (Value *Incoming : Phi->incoming_values())
+        if (!Enqueue(Incoming, Offset))
+          return false;
+      continue;
     }
+    if (auto *Sel = dyn_cast<SelectInst>(V)) {
+      if (!Enqueue(Sel->getTrueValue(), Offset) ||
+          !Enqueue(Sel->getFalseValue(), Offset))
+        return false;
+      continue;
+    }
+    if (auto *GEP = dyn_cast<GEPOperator>(V)) {
+      if (!GEP->accumulateConstantOffset(DL, Offset) ||
+          !Enqueue(GEP->getPointerOperand(), Offset))
+        return false;
+      continue;
+    }
+
+    Type *StorageTy = nullptr;
+    if (auto *AI = dyn_cast<AllocaInst>(V)) {
+      if (AI->isArrayAllocation() || AI->isUsedWithInAlloca())
+        return false;
+      StorageTy = AI->getAllocatedType();
+    } else if (auto *Arg = dyn_cast<Argument>(V)) {
+      if (Arg->hasByValAttr()) {
+        StorageTy = Arg->getParamByValType();
+      } else {
+        // CodeGen marks a native Array value parameter readonly and records
+        // both its full view size and its typed layout in !cj.param.layouts.
+        Function *F = Arg->getParent();
+        if (!F->hasCangjieGC() || Arg->hasStructRetAttr() ||
+            !Arg->hasAttribute(Attribute::ReadOnly) ||
+            Arg->getDereferenceableBytes() < 24 || !Offset.isZero())
+          return false;
+        StorageTy = getCJParamLayout(F, Arg->getArgNo());
+      }
+    } else {
+      return false;
+    }
+    if (Offset.isNegative() || !Offset.isIntN(64) ||
+        !hasArrayViewFieldsAt(StorageTy, Offset.getZExtValue(), DL))
+      return false;
+    SawStorage = true;
   }
+  return SawStorage;
+}
+
+// std.binary uses the C calling convention with an Array view followed by
+// outerTI and thisTI. CangjieGC is reserved for runtime calls.
+static bool hasStdBinaryReadABI(const CallBase &CB, const Function &Callee,
+                                const DataLayout &DL) {
+  const FunctionType *FTy = Callee.getFunctionType();
+  if (CB.isNoBuiltin() || FTy->isVarArg() || FTy->getNumParams() != 3 ||
+      CB.getCallingConv() != Callee.getCallingConv() ||
+      Callee.getCallingConv() != CallingConv::C)
+    return false;
+  for (unsigned I = 0; I != FTy->getNumParams(); ++I) {
+    auto *PT = dyn_cast<PointerType>(FTy->getParamType(I));
+    // paramHasAttr checks both the call site and the direct callee.
+    if (!PT || PT->getAddressSpace() != 0 ||
+        CB.paramHasAttr(I, Attribute::StructRet) ||
+        CB.paramHasAttr(I, Attribute::InAlloca) ||
+        CB.paramHasAttr(I, Attribute::Preallocated) ||
+        CB.paramHasAttr(I, Attribute::ByVal) ||
+        CB.paramHasAttr(I, Attribute::ByRef) ||
+        CB.paramHasAttr(I, Attribute::InReg))
+      return false;
+  }
+  for (Type *Layout : {getCJParamLayout(&Callee, 0),
+                       getCJCallParamLayout(&CB, 0)})
+    if (Layout && !hasArrayViewFieldsAt(Layout, 0, DL))
+      return false;
   return true;
 }
 
@@ -303,17 +368,7 @@ static bool inlineStdBinaryEndianReads(Function &F, const DataLayout &DL,
       auto Spec = matchStdBinaryRead(Callee->getName(), CB->getType());
       if (!Spec)
         continue;
-      if (CB->arg_size() < 1 || CB->arg_size() > 3)
-        continue;
-      bool AllAS0Ptrs = true;
-      for (const Value *Arg : CB->args()) {
-        auto *ArgPT = dyn_cast<PointerType>(Arg->getType());
-        if (!ArgPT || ArgPT->getAddressSpace() != 0) {
-          AllAS0Ptrs = false;
-          break;
-        }
-      }
-      if (!AllAS0Ptrs)
+      if (!hasStdBinaryReadABI(*CB, *Callee, DL))
         continue;
       Value *Buf = CB->getArgOperand(0);
       if (!isSafeArrayViewStorage(Buf, DL))
@@ -722,8 +777,10 @@ PreservedAnalyses CJEndianLoadOpt::run(Function &F,
   const auto &TTI = AM.getResult<TargetIRAnalysis>(F);
   auto &AA = AM.getResult<AAManager>(F);
 
-  bool ChangedCFG = inlineStdBinaryEndianReads(F, DL, TTI);
+  // BasicAA can consult the dominator tree for separate_storage assumes.
+  // Finish all AA queries before splitting blocks invalidates that tree.
   bool ChangedLoads = combineLittleEndianLoads(F, DL, TTI, AA);
+  bool ChangedCFG = inlineStdBinaryEndianReads(F, DL, TTI);
 
   if (ChangedCFG)
     return PreservedAnalyses::none();
