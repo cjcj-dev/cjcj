@@ -36,6 +36,10 @@
 //   stack-allocated object (an alloca cast to AS1) needs no heap base: the
 //   object is not collected, its bytes are scanned as a range, and the runtime
 //   ignores non-heap slot words; the base PHI then selects that stack object.
+//   Jump threading and loop rotation leave whole webs of such PHIs, where a
+//   derived PHI feeds another one, possibly around a loop. A base PHI covers
+//   its derived PHI there when the two webs run in parallel: on every edge the
+//   base web selects the object start of what the derived web selects.
 // I-BACKEND: this is the last IR pass; only llc follows, and the calls it
 //   introduces are libc/compiler-rt leaves that do not allocate managed memory.
 //
@@ -47,6 +51,7 @@
 
 #include "cjcj/Transforms/Scalar/CJWasmRoots.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/TargetParser/Triple.h"
@@ -308,28 +313,58 @@ bool baseNamesLeafObject(Value *BaseIn, Value *Leaf) {
 }
 
 // SimplifyCFG can sink both an object and its field address into parallel
-// PHIs. An incoming base need only dominate its edge if the published base
-// PHI selects that same object on every edge.
-bool hasPublishedBasePhi(PHINode &Derived, const BitVector &Pub,
-                         const RootLiveness &L) {
+// PHIs. An incoming base need only dominate its edge if the base PHI selects
+// that same object on every edge.
+//
+// An incoming address may itself be derived from a PHI, e.g. around a loop or
+// through a jump-threaded join. The base must then be a PHI of the same block
+// that covers it in turn. PHIs of one block are assigned together, so a pair
+// that is already being checked can be assumed: if every edge of every pair
+// reached holds, each step of the execution preserves "Base is the object
+// start of Derived". Any failing edge rejects the whole web.
+bool basePhiCovers(PHINode &Derived, PHINode &Base) {
+  using PhiPair = std::pair<PHINode *, PHINode *>;
+  if (&Derived == &Base)
+    return false;
+  SmallDenseSet<PhiPair, 8> Seen;
+  SmallVector<PhiPair, 8> Work;
+  auto Assume = [&](PHINode *D, PHINode *B) {
+    if (D->getParent() != B->getParent() || !managed(B->getType()))
+      return false;
+    if (Seen.insert({D, B}).second)
+      Work.push_back({D, B});
+    return true;
+  };
+  if (!Assume(&Derived, &Base))
+    return false;
+  while (!Work.empty()) {
+    auto [D, B] = Work.pop_back_val();
+    for (unsigned I = 0, E = D->getNumIncomingValues(); I != E; ++I) {
+      Value *Leaf = D->getIncomingValue(I);
+      Value *BaseIn = B->getIncomingValueForBlock(D->getIncomingBlock(I));
+      if (baseNamesLeafObject(BaseIn, Leaf))
+        continue;
+      auto *LeafPhi = dyn_cast<PHINode>(rootOf(Leaf));
+      auto *BaseInPhi = dyn_cast<PHINode>(BaseIn);
+      if (!LeafPhi || !BaseInPhi || !Assume(LeafPhi, BaseInPhi))
+        return false;
+    }
+  }
+  return true;
+}
+
+// The base PHI next to Derived that covers it, or null. Pub restricts the
+// search to PHIs published at the site.
+PHINode *findBasePhi(PHINode &Derived, const RootLiveness &L,
+                     const BitVector *Pub) {
   for (PHINode &Base : Derived.getParent()->phis()) {
     unsigned Id = L.indexOf(&Base);
-    if (&Base == &Derived || !managed(Base.getType()) || Id == ~0u ||
-        !published(Pub, Id))
+    if (Id == ~0u || (Pub && !published(*Pub, Id)))
       continue;
-    bool Matches = true;
-    for (unsigned I = 0; I < Derived.getNumIncomingValues(); ++I) {
-      if (!baseNamesLeafObject(
-              Base.getIncomingValueForBlock(Derived.getIncomingBlock(I)),
-              Derived.getIncomingValue(I))) {
-        Matches = false;
-        break;
-      }
-    }
-    if (Matches)
-      return true;
+    if (basePhiCovers(Derived, Base))
+      return &Base;
   }
-  return false;
+  return nullptr;
 }
 
 // I-INB residue: a published PHI/select whose (transitive) incoming chain
@@ -341,14 +376,9 @@ bool hasPublishedBasePhi(PHINode &Derived, const BitVector &Pub,
 // merge, a predecessor-local base can be represented by a newly created base
 // PHI when all incoming leaves are derived addresses and their object starts
 // dominate their incoming edges.
-bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
-                         const DominatorTree *DT = nullptr,
-                         const Instruction *At = nullptr,
-                         SmallVectorImpl<unsigned> *Publish = nullptr) {
-  if (auto *P = dyn_cast<PHINode>(R))
-    if (hasPublishedBasePhi(*P, Pub, L))
-      return true;
-
+bool leavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
+                   const DominatorTree *DT, const Instruction *At,
+                   SmallVectorImpl<unsigned> *Publish) {
   struct ArmValue {
     Value *V;
     Value *Merge;
@@ -410,16 +440,7 @@ bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
             unsigned PId = L.indexOf(&P);
             if (&P == RP || !managed(P.getType()) || PId == ~0u)
               continue;
-            bool Matches = true;
-            for (unsigned I = 0; I < RP->getNumIncomingValues(); ++I) {
-              if (!baseNamesLeafObject(
-                      P.getIncomingValueForBlock(RP->getIncomingBlock(I)),
-                      RP->getIncomingValue(I))) {
-                Matches = false;
-                break;
-              }
-            }
-            if (Matches) {
+            if (basePhiCovers(*RP, P)) {
               BasePhi = &P;
               break;
             }
@@ -463,6 +484,30 @@ bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
     if (Seen.insert(Cur).second || Cur == V)
       Push(Cur);
   }
+  return true;
+}
+
+// Whether the object of every address the published PHI/select R can hold is
+// published at the site too: through a base PHI next to R, or leaf by leaf.
+// With DT, a base that is missing from Pub is appended to Publish if possible.
+bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
+                         const DominatorTree *DT = nullptr,
+                         const Instruction *At = nullptr,
+                         SmallVectorImpl<unsigned> *Publish = nullptr) {
+  auto *P = dyn_cast<PHINode>(R);
+  if (P && findBasePhi(*P, L, &Pub))
+    return true;
+  if (leavesCovered(R, Pub, L, DT, At, Publish))
+    return true;
+  // The base PHI may be dead at the site. It is defined together with R, so it
+  // is available wherever R is.
+  PHINode *Base = P && Publish ? findBasePhi(*P, L, nullptr) : nullptr;
+  if (!Base)
+    return false;
+  unsigned Id = L.indexOf(Base);
+  Pub.resize(std::max(Pub.size(), Id + 1));
+  Pub.set(Id);
+  Publish->push_back(Id);
   return true;
 }
 
