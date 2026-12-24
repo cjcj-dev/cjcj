@@ -1007,8 +1007,7 @@ jobs:
     # prerequisite build runs first; ci-sdk links the slices with --package-shards.
     - name: Compile a slice of the final stdlib packages
       run: |-
-        extra=()
-        [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
+        extra=(--local-mode-api)
         node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
     - uses: actions/upload-artifact@v7.0.2
       with:
@@ -1097,8 +1096,7 @@ jobs:
         if [[ -f final-stdlib.tar ]]; then
           node build/setup.mjs unpack --archive final-stdlib.tar --dir ../final-std
         else
-          extra=()
-          [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
+          extra=(--local-mode-api)
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
           [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
           node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
