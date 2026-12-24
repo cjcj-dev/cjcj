@@ -1474,8 +1474,21 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.equal(native.find(s => s.name === 'Stage built runtime for caching'), undefined);
   const refs = native.find(s => s.id === 'refs');
   assert.match(refs.run, /node build\/ci\.mjs source-keys --runtime \.\.\/sources\/runtime --github-output "\$GITHUB_OUTPUT"/);
-  // The exact HEAD provenance (llvm.ref/runtime.ref) is still recorded for --verify.
-  assert.match(refs.run, /git -C \.\.\/sources\/runtime rev-parse HEAD > \.\.\/base\/runtime\.ref/);
+  // Exact packed native-base hits must restore before cloning LLVM (~1 GB / 180k files).
+  assert.match(refs.run, /--repos runtime\b/);
+  assert.doesNotMatch(refs.run, /--repos [^\n]*llvm/);
+  const packedCacheIdx = native.findIndex(s => s.id === 'native_base_cache');
+  const llvmCacheIdx = native.findIndex(s => s.id === 'llvm_cache');
+  const provenanceStep = native.find(s => s.name === 'Record source provenance refs');
+  const fetchLlvmStep = native.find(s => s.name === 'Fetch LLVM build sources');
+  assert.ok(provenanceStep && fetchLlvmStep);
+  assert.ok(native.indexOf(refs) < packedCacheIdx && packedCacheIdx < native.indexOf(provenanceStep));
+  assert.ok(llvmCacheIdx < native.indexOf(fetchLlvmStep));
+  assert.equal(provenanceStep.if, "steps.native_base_cache.outputs.cache-hit != 'true'");
+  assert.match(provenanceStep.run, /git -C \.\.\/sources\/runtime rev-parse HEAD > \.\.\/base\/runtime\.ref/);
+  assert.equal(fetchLlvmStep.if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'");
+  assert.match(fetchLlvmStep.run, /--repos compiler,llvm,bounds,flatbuffers/);
+  assert.match(fetchLlvmStep.run, /git -C \.\.\/sources\/llvm rev-parse HEAD > \.\.\/base\/llvm\.ref/);
   assert.match(native.find(s => s.id === 'pin_hash').run, /--components llvm,runtime_core /);
 });
 
@@ -1778,10 +1791,15 @@ test('seed downloads use the selected run and the repository token', () => {
   }
   const release = workflow('release');
   assert.equal(release.permissions.actions, 'read');
-  for (const name of ['host-sdk-core-non-darwin', 'host-sdk-core-darwin']) {
+  for (const [name, seedExpr] of [
+    ['host-sdk-linux-x64', "'linux-x64'"],
+    ['host-sdk-linux-aarch64', "'linux-aarch64'"],
+    ['host-sdk-windows-x64', "'linux-x64'"],
+    ['host-sdk-core-darwin', 'matrix.seed_platform'],
+  ]) {
     const job = release.jobs[name];
-    assert.match(job.with.sdk_artifact, /format\('\{0\}\{1\}', needs\.plan\.outputs\.core_input_artifact_prefix, matrix\.seed_platform\)/);
-    assert.match(job.with.sdk_run_id, /needs\.plan\.outputs\.core_input_run_id \|\| github\.run_id/);
+    assert.match(job.with.sdk_artifact, new RegExp(`format\\('\\{0\\}\\{1\\}', needs\\.plan\\.outputs\\.core_input_artifact_prefix, ${seedExpr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`), name);
+    assert.match(job.with.sdk_run_id, /needs\.plan\.outputs\.core_input_run_id \|\| github\.run_id/, name);
   }
   for (const job of Object.entries(workflow('release-host-sdk').jobs)
     .filter(([, job]) => job.needs).map(([, job]) => job)) {
@@ -1820,10 +1838,15 @@ test('all seed publish modes consume only the two old Linux compilers and rebuil
     }
   }
   const release = workflow('release').jobs;
-  assert.match(release['package-non-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
+  for (const pkgJob of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64']) {
+    assert.match(release[pkgJob].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/, pkgJob);
+  }
   // Linux cannot run the relocated Darwin SDKs: smoke-darwin does, and publishing requires it.
   assert.doesNotMatch(release['package-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
-  for (const job of ['package-non-darwin', 'package-darwin', 'package-darwin-x64', 'smoke-darwin']) {
+  for (const job of [
+    'package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64',
+    'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin',
+  ]) {
     assert.ok(release.publish.needs.includes(job), job);
     assert.match(release.publish.if, new RegExp(`needs\\.${job}\\.result == 'success'`), job);
   }
@@ -1835,7 +1858,7 @@ test('Cross-built hosts stage verified Linux tools before final std and stage 3'
   assert.deepEqual(plan.required_artifacts['100'], ['native-base-linux-x64', 'native-base-windows-x64']);
   assert.deepEqual(computeReleasePlan(inputs).prepare_artifacts, plan.required_artifacts['100']);
   assert.deepEqual(plan.core_matrix.include.map(row => row.seed_platform), ['linux-x64']);
-  assert.deepEqual(workflow('release').jobs['host-sdk-core-non-darwin'].needs, ['plan', 'stage2-linux']);
+  assert.deepEqual(workflow('release').jobs['host-sdk-windows-x64'].needs, ['plan', 'stage2-linux']);
   const jobs = workflow('release-host-sdk').jobs;
   for (const [job, builds] of [['stdlib-shard', ['Build final stdlib shard']], ['host-sdk-core', ['Build final std', 'Build stage 3']]]) {
     const { steps } = jobs[job];
@@ -1964,10 +1987,14 @@ test('source-built Intel cjbind cache depends on the source and both Darwin SDK 
 test('Release guards every native base and SDK handoff', () => {
   const release = workflow('release');
   const verifiedBase = /node build\/ci\.mjs unpack-base --dir \.\.\/base --verify --github-output "\$GITHUB_OUTPUT"/;
+  const nonDarwinExtrasJobs = [
+    'host-sdk-extras-stdx-linux-x64', 'host-sdk-extras-tools-linux-x64',
+    'host-sdk-extras-stdx-linux-aarch64', 'host-sdk-extras-tools-linux-aarch64',
+    'host-sdk-extras-stdx-windows-x64', 'host-sdk-extras-tools-windows-x64',
+  ];
   const expectations = {
     'stage2-linux': [verifiedBase],
-    'host-sdk-extras-stdx-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
-    'host-sdk-extras-tools-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    ...Object.fromEntries(nonDarwinExtrasJobs.map(name => [name, [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/]])),
     ...Object.fromEntries(['host-sdk-extras-stdx-darwin', 'host-sdk-extras-stdx-darwin-x64', 'host-sdk-extras-tools-darwin', 'host-sdk-extras-tools-darwin-x64'].map(name => [name, [verifiedBase,
       /unpack-sdk --archives core\/host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/,
       /unpack-sdk --archives "\$archives" --dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/]])),
@@ -1980,8 +2007,10 @@ test('Release guards every native base and SDK handoff', () => {
     const commands = release.jobs[jobName].steps.map(step => step.run).join('\n');
     for (const pattern of patterns) assert.match(commands, pattern, jobName);
   }
-  const pkgUnpack = release.jobs['package-non-darwin'].steps.find(s => s.name === 'Unpack host and required target libraries');
-  assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
+  for (const pkgJob of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64']) {
+    const pkgUnpack = release.jobs[pkgJob].steps.find(s => s.name === 'Unpack host and required target libraries');
+    assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/, pkgJob);
+  }
   const host = workflow('release-host-sdk');
   assert.equal(host.env.INCREMENTAL, '${{ inputs.incremental }}');
   for (const name of ['stdlib-shard', 'host-sdk-core']) {
@@ -2002,7 +2031,13 @@ test('Release guards every native base and SDK handoff', () => {
       }
     }
   }
-  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
+  for (const jobName of [
+    'host-sdk-extras-linux-x64', 'host-sdk-extras-linux-aarch64', 'host-sdk-extras-windows-x64',
+    'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64',
+    'cross-std-linux', 'cross-std-darwin',
+    'package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64',
+    'package-darwin-native', 'package-darwin', 'package-darwin-x64',
+  ]) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
   // Every host ships its native-base refs in .host, and no job may force another Node architecture.
@@ -2516,24 +2551,35 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   }
 });
 
-test('Release host extras restores an exact SDK cache and skips duplicate stdx/tools compiles', () => {
+test('Release host extras restores an exact SDK cache before provisioning and skips duplicate stdx/tools compiles', () => {
   const { jobs } = workflow('release');
+  const stdxKeyRe = /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$STDX_SHA-\$EXTRAS_SHA-\$VERSION-\$RECIPE/;
+  const toolsKeyRe = /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$STDX_SHA-\$TOOLS_SHA-\$EXTRAS_SHA-\$VERSION-\$RECIPE/;
   for (const [name, keyRe, archive] of [
-    ['host-sdk-extras-stdx-non-darwin', /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-stdx-overlay.tar'],
-    ['host-sdk-extras-tools-non-darwin', /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-tools-overlay.tar'],
-    ['host-sdk-extras-stdx-darwin', /host-extras-stdx-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-stdx-overlay.tar'],
-    ['host-sdk-extras-tools-darwin', /host-extras-tools-v1-\$PLATFORM-\$final_std_hash-\$frontend_cjo_hash-\$stdx_sha-\$tools_sha-\$EXTRAS_SHA-\$VERSION-\$RECIPE/, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-stdx-linux-x64', stdxKeyRe, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-linux-x64', toolsKeyRe, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-stdx-linux-aarch64', stdxKeyRe, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-linux-aarch64', toolsKeyRe, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-stdx-windows-x64', stdxKeyRe, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-windows-x64', toolsKeyRe, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-stdx-darwin', stdxKeyRe, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-darwin', toolsKeyRe, 'extras-tools-overlay.tar'],
+    ['host-sdk-extras-stdx-darwin-x64', stdxKeyRe, 'extras-stdx-overlay.tar'],
+    ['host-sdk-extras-tools-darwin-x64', toolsKeyRe, 'extras-tools-overlay.tar'],
   ]) {
     const steps = jobs[name].steps;
+    const pinHash = steps.find((step) => step.id === 'pin_hash');
     const key = steps.find((step) => step.id === 'extras_cache_key');
     const restore = steps.find((step) => step.id === 'extras_cache');
     const build = steps.find((step) => /build-extras\.mjs/.test(step.run ?? ''));
     const pack = steps.find((step) => /setup\.mjs pack --pax --extras-/.test(step.run ?? ''));
     const save = steps.find((step) => step.uses === 'actions/cache/save@v6.1.0' && step.with.path === archive);
-    assert.ok(key && restore && build && pack && save, name);
-    assert.match(key.run, /git -C \.\.\/src\/stdx rev-parse HEAD/);
+    assert.ok(pinHash && key && restore && build && pack && save, name);
+    assert.match(pinHash.run, /--repo-shas stdx/, name);
+    assert.equal(key.env.STDX_SHA, '${{ steps.pin_hash.outputs.stdx_sha }}', name);
     if (!name.startsWith('host-sdk-extras-stdx-')) {
-      assert.match(key.run, /git -C \.\.\/src\/tools rev-parse HEAD/);
+      assert.match(pinHash.run, /--repo-shas stdx,tools/, name);
+      assert.equal(key.env.TOOLS_SHA, '${{ steps.pin_hash.outputs.tools_sha }}', name);
     }
     assert.match(key.run, keyRe);
     assert.match(key.env.RECIPE, /build-extras\.mjs/);
@@ -2546,7 +2592,28 @@ test('Release host extras restores an exact SDK cache and skips duplicate stdx/t
     assert.equal(save.if, "steps.extras_cache.outputs.cache-hit != 'true' && success()");
     assert.equal(save.with.path, restore.with.path);
     assert.equal(save.with.key, restore.with.key);
+    // Cache-first probing: source clones, build deps, native-windows-tools, java/lombok and
+    // non-Prepare native-base/Apple SDK/linux-sdk downloads must run only AFTER an overlay cache miss.
+    const restoreIdx = steps.indexOf(restore);
+    const missGate = "steps.extras_cache.outputs.cache-hit != 'true'";
+    for (const [idx, step] of steps.entries()) {
+      const heavy = /setup\.mjs (?:sources|deps|lombok|unpack-apple-sdks)/.test(step.run ?? '')
+        || step.uses === './.github/actions/native-windows-tools'
+        || step.uses?.startsWith('actions/setup-java@')
+        || (step.id === 'base');
+      if (heavy) {
+        assert.ok(idx > restoreIdx, `${name}: ${step.name ?? step.uses} must run after extras_cache restore`);
+        assert.ok(step.if?.includes(missGate), `${name}: ${step.name ?? step.uses} must skip on an extras cache hit`);
+      }
+    }
   }
+  // pin-hash --repo-shas exposes exact pinned SHAs without cloning and rejects unknown repos.
+  const pins = loadPins();
+  const out = cli(['pin-hash', '--platform', 'linux-x64', '--components', 'extras', '--repo-shas', 'stdx,tools']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, new RegExp(`^stdx_sha=${pins.repos.stdx.sha}$`, 'm'));
+  assert.match(out.stdout, new RegExp(`^tools_sha=${pins.repos.tools.sha}$`, 'm'));
+  assert.equal(cli(['pin-hash', '--components', 'extras', '--repo-shas', 'nonexistent']).status, 1);
 });
 
 test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {

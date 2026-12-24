@@ -234,7 +234,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','host-sdk-extras-stdx-non-darwin','host-sdk-extras-tools-non-darwin','host-sdk-extras-stdx-darwin','host-sdk-extras-tools-darwin']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','host-sdk-extras-stdx-linux-x64','host-sdk-extras-tools-linux-x64','host-sdk-extras-stdx-linux-aarch64','host-sdk-extras-tools-linux-aarch64','host-sdk-extras-stdx-windows-x64','host-sdk-extras-tools-windows-x64','host-sdk-extras-stdx-darwin','host-sdk-extras-tools-darwin','host-sdk-extras-stdx-darwin-x64','host-sdk-extras-tools-darwin-x64']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -2013,14 +2013,18 @@ function releaseJobs(){return parseYaml('.github/workflows/release.yml').jobs;}
 function releaseHosts(){return parseYaml('.github/workflows/release-host-sdk.yml');}
 const setupRunner='./.github/actions/setup-runner';
 
-test('release produces exactly one overlay for every package dependency',linux,()=>{
-  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,'package-non-darwin':pkg}=workflow;
+test('release produces exactly one overlay for every package dependency',linux,async ()=>{
+  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'host-sdk-linux-x64':coreLinuxX64,'host-sdk-linux-aarch64':coreLinuxArm64,'host-sdk-windows-x64':coreWin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-linux-x64':extrasLinuxX64,'host-sdk-extras-linux-aarch64':extrasLinuxArm64,'host-sdk-extras-windows-x64':extrasWin,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,'package-windows-native':pkg}=workflow;
   assert.ok(plan?.steps.some(s=>s.run?.includes('build/release-plan.mjs')));
-  assert.ok(stage2Linux&&!workflow['stage2-darwin']&&coreNonDarwin&&coreDarwin&&extras&&extrasDarwin&&cross&&crossDarwin);
+  assert.ok(stage2Linux&&!workflow['stage2-darwin']&&coreLinuxX64&&coreLinuxArm64&&coreWin&&coreDarwin&&extrasLinuxX64&&extrasLinuxArm64&&extrasWin&&extrasDarwin&&cross&&crossDarwin);
   // Packaging is split per upstream family; each family needs only its own producers.
   const packageNeeds={
-    'package-non-darwin':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-non-darwin','plan'],
+    'package-windows-native':['host-sdk-extras-windows-x64','plan'],
+    'package-windows-cross':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-windows-x64','plan'],
+    'package-linux-x64':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-windows-x64','plan'],
+    'package-linux-aarch64':['host-sdk-extras-linux-aarch64','host-sdk-extras-windows-x64','plan'],
     'package-darwin':['apple-sdks-pack','apple-sdks-probe','cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],
+    'package-darwin-native':['apple-sdks-pack','apple-sdks-probe','host-sdk-extras-darwin','plan'],
     'package-darwin-x64':['apple-sdks-pack','apple-sdks-probe','host-sdk-extras-darwin-x64','plan'],
   };
   for(const [name,needs] of Object.entries(packageNeeds)){
@@ -2039,16 +2043,17 @@ test('release produces exactly one overlay for every package dependency',linux,(
     }
   }
   assert.equal(workflow.package,undefined,'no global package barrier');
+  assert.equal(workflow['package-non-darwin'],undefined,'no non-darwin package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi'].sort());
   const hosts=fullPlan.extras_matrix.include.map(r=>r.platform);
   const producers=[];
-  for(const platform of ['windows-x64','linux-x64']){
-    const condition="matrix.platform == '"+platform+"'";
-    const upload=extras.steps.find(s=>s.with?.name==='cross-std-'+platform);
+  for(const [platform,job] of [['windows-x64',extrasWin],['linux-x64',extrasLinuxX64]]){
+    const condition="env.PLATFORM == '"+platform+"'";
+    const upload=job.steps.find(s=>s.with?.name==='cross-std-'+platform);
     assert.equal(upload?.if,condition);assert.match(upload.uses,/actions\/upload-artifact@/);
     const flag=platform==='windows-x64'?'--windows-overlay':'--linux-overlay';
-    const pack=extras.steps.find(s=>s.run?.includes(flag));
+    const pack=job.steps.find(s=>s.run?.includes(flag));
     assert.equal(pack?.if,condition);
     assert.equal(pack.run,'node build/setup.mjs pack '+flag+' --archive '+upload.with.path+' --dir ../host-sdk');
     assert.equal(upload.with.path,'cross.tar');assert.ok(hosts.includes(platform));
@@ -2086,12 +2091,22 @@ test('release produces exactly one overlay for every package dependency',linux,(
   // Drive the real downloader with every planned package row: exactly one cross-std-<dep> per dependency.
   for(const row of fullPlan.package_matrix.include){
     const calls=[],extracted=[];
-    const plan=downloadOverlays({cross:row.cross.join(','),runIds:JSON.stringify(fullPlan.cross_run_ids),currentRunId:'999',
+    const plan=await downloadOverlays({cross:row.cross.join(','),runIds:JSON.stringify(fullPlan.cross_run_ids),currentRunId:'999',
       gh:args=>calls.push(args),extract:(archive,dir)=>extracted.push([archive,dir])});
     assert.deepEqual(plan.map(p=>p.target),row.cross,row.key);
     assert.deepEqual(calls,row.cross.map(t=>['run','download','999','--name','cross-std-'+t,'--dir',path.join('../downloads',t)]),row.key);
     assert.deepEqual(extracted,row.cross.map(t=>[path.join('../downloads',t,'cross.tar'),path.join('../overlays',t)]),row.key);
   }
+  // Verify multi-overlay downloads execute concurrently via Promise.all.
+  let inFlight=0,maxInFlight=0;
+  await downloadOverlays({
+    cross:'ohos-aarch64,ohos-x86_64,windows-x64',
+    runIds:JSON.stringify({}),
+    currentRunId:'999',
+    gh:async ()=>{inFlight++;if(inFlight>maxInFlight)maxInFlight=inFlight;await new Promise(r=>setTimeout(r,20));inFlight--;},
+    extract:()=>{},
+  });
+  assert.ok(maxInFlight>=3,`expected parallel overlay downloads, got maxInFlight=${maxInFlight}`);
 });
 
 test('release fetches and passes cross compiler inputs only for native std targets',linux,t=>{

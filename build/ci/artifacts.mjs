@@ -12,10 +12,11 @@
  *   and extract them under ../overlays/<target> for package --cross-dir.
  */
 
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyTree, extractArchive, loadPins, rmrf, run } from '../common.mjs';
+import { copyTree, ensureDir, extractArchive, loadPins, rmrf, run, tar } from '../common.mjs';
 import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
@@ -168,21 +169,43 @@ export function overlayPlan({ cross = '', runIds = '{}', currentRunId = '' }) {
     });
 }
 
-export function downloadOverlays({
+function runAsync(cmd, args = [], opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = childProcess.spawn(cmd, args, { stdio: 'inherit', ...opts });
+    child.on('error', reject);
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(Error([cmd, ...args].join(' ') + ' exited ' + (signal || code)));
+    });
+  });
+}
+
+async function extractArchiveAsync(archive, dest) {
+  ensureDir(dest);
+  if (process.platform !== 'win32' && /\.zip$/i.test(archive)) {
+    extractArchive(archive, dest);
+    return;
+  }
+  await runAsync(tar(), ['-xf', archive, '-C', dest]);
+}
+
+export async function downloadOverlays({
   cross,
   runIds,
   currentRunId = process.env.GITHUB_RUN_ID,
   downloads = '../downloads',
   overlays = '../overlays',
-  gh = (args) => run('gh', args),
-  extract = extractArchive,
+  gh = (args) => runAsync('gh', args),
+  extract = extractArchiveAsync,
 }) {
   const plan = overlayPlan({ cross, runIds, currentRunId });
-  for (const { target, runId, artifact } of plan) {
-    const dir = path.join(downloads, target);
-    gh(['run', 'download', runId, '--name', artifact, '--dir', dir]);
-    extract(path.join(dir, 'cross.tar'), path.join(overlays, target));
-  }
+  await Promise.all(
+    plan.map(async ({ target, runId, artifact }) => {
+      const dir = path.join(downloads, target);
+      await gh(['run', 'download', runId, '--name', artifact, '--dir', dir]);
+      await extract(path.join(dir, 'cross.tar'), path.join(overlays, target));
+    }),
+  );
   return plan;
 }
 

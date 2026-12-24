@@ -294,13 +294,13 @@ function stage3Gates(file, text) {
     if (smoke >= 0) {
       const gate = find((s) => s.run === WINDOWS_GATE);
       assert.ok(gate >= 0, `${where}: native Windows stage3 gate is missing`);
-      assert.equal(steps[gate].if, "matrix.platform == 'windows-x64'", where);
+      assert.equal(steps[gate].if, "env.PLATFORM == 'windows-x64'", where);
       assert.equal(steps[smoke].if, steps[gate].if, `${where}: gate runs exactly where the native Windows smoke runs`);
       assert.ok(gate < smoke, `${where}: probe the compiler before the macro smoke`);
       const extras = find((s) => /build-extras\.mjs\b/.test(runs(s)));
       const pack = find((s) => /setup\.mjs pack (?:--pax --extras-tools-overlay|--archive host-sdk\.tar)\b/.test(runs(s)));
       assert.ok(extras > gate && pack > gate, `${where}: Windows gate must precede stdx/tools and packaging`);
-      gates.push(`${job}:windows-x64`);
+      if (job.endsWith('-windows-x64')) gates.push(`${job}:windows-x64`);
     }
   }
   return gates.sort();
@@ -325,7 +325,7 @@ test('Prepare and Release gate all five host platforms on the stage3 bootstrap s
   assert.deepEqual(stage3Gates(WORKFLOWS[0].file, text('prepare')), ['ci-sdk-arm64:core', 'ci-sdk-x64:core']);
   const releaseGates = stage3Gates(WORKFLOWS[1].file, text('release'));
   assert.deepEqual(releaseGates, [
-    'host-sdk-extras-tools-non-darwin:windows-x64',
+    'host-sdk-extras-tools-windows-x64:windows-x64',
     'smoke-darwin:darwin-arm64',
     'smoke-darwin:darwin-x64',
   ]);
@@ -339,8 +339,8 @@ test('Prepare and Release gate all five host platforms on the stage3 bootstrap s
     if (native) covered.add(platform);
     else assert.ok(['windows-x64', 'darwin-arm64'].includes(platform), `${platform} core is cross-built on ${runner}`);
   }
-  // host-sdk-extras-tools-non-darwin: native Windows runner, --require-run.
-  if (releaseGates.includes('host-sdk-extras-tools-non-darwin:windows-x64')) covered.add('windows-x64');
+  // host-sdk-extras-tools-windows-x64: native Windows runner, --require-run.
+  if (releaseGates.includes('host-sdk-extras-tools-windows-x64:windows-x64')) covered.add('windows-x64');
   // smoke-darwin: both packaged SDKs on Apple Silicon, --require-run (the Intel one under Rosetta).
   for (const platform of ['darwin-arm64', 'darwin-x64'])
     if (releaseGates.includes(`smoke-darwin:${platform}`)) covered.add(platform);
@@ -357,7 +357,7 @@ test('stage3 gate checker rejects missing, conditional and misplaced gates', () 
     return source.replace(from, () => to);
   };
   const darwinCommands = `        ${DARWIN_ROSETTA}\n        ${DARWIN_X64_GATE}\n`;
-  const windowsGate = `    - name: Self-check the native Windows stage 3 compiler\n      if: matrix.platform == 'windows-x64'\n      run: ${WINDOWS_GATE}\n`;
+  const windowsGate = `    - name: Self-check the native Windows stage 3 compiler\n      if: env.PLATFORM == 'windows-x64'\n      run: ${WINDOWS_GATE}\n`;
   const coreGate = `    - name: Self-check the stage 3 compiler\n      run: ${CORE_GATE}\n`;
   const toolsAnchor = '    - name: Compute host tools cache key\n';
   const cases = [

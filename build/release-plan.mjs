@@ -381,12 +381,15 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const coreNonDarwinHosts = coreHosts.filter((host) => !isDarwinPlatform(host.platform));
   const coreDarwinHosts = coreHosts.filter((host) => isDarwinPlatform(host.platform));
-  const extrasNonDarwinHosts = extrasHosts.filter((host) => !isDarwinPlatform(host.platform));
   const extrasDarwinHosts = extrasHosts.filter((host) => isDarwinPlatform(host.platform));
+  const coreHostSet = new Set(coreHosts.map((host) => host.platform));
   const crossLinuxBuilds = crossBuilds.filter(({ release_host }) => !isDarwinPlatform(release_host));
   const crossDarwinBuilds = crossBuilds.filter(({ release_host }) => isDarwinPlatform(release_host));
+  const packageWindowsNativeTargets = packageFamily(packageTargets, 'windows_native');
+  const packageWindowsCrossTargets = packageFamily(packageTargets, 'windows_cross');
+  const packageLinuxX64Targets = packageFamily(packageTargets, 'linux_x64');
+  const packageLinuxAarch64Targets = packageFamily(packageTargets, 'linux_aarch64');
   const packageDarwinTargets = packageFamily(packageTargets, 'darwin');
   const packageDarwinX64Targets = packageFamily(packageTargets, 'darwin_x64');
   const packageDarwinLegRows = packageDarwinLegs(packageDarwinTargets);
@@ -427,10 +430,14 @@ export function computeReleasePlan(rawInputs = {}) {
     run_stage2: stage2Hosts.length > 0,
     run_apple_sdks: needsLinuxSdk || crossDarwinBuilds.length > 0 || runPackageDarwin,
     run_core: coreHosts.length > 0,
-    run_core_non_darwin: coreNonDarwinHosts.length > 0,
+    run_core_linux_x64: coreHostSet.has('linux-x64'),
+    run_core_linux_aarch64: coreHostSet.has('linux-aarch64'),
+    run_core_windows_x64: coreHostSet.has('windows-x64'),
     run_core_darwin: coreDarwinHosts.length > 0,
     run_extras: extrasHosts.length > 0,
-    run_extras_non_darwin: extrasNonDarwinHosts.length > 0,
+    run_extras_linux_x64: extrasBuiltSet.has('linux-x64'),
+    run_extras_linux_aarch64: extrasBuiltSet.has('linux-aarch64'),
+    run_extras_windows_x64: extrasBuiltSet.has('windows-x64'),
     run_extras_darwin: extrasDarwinHosts.length > 0,
     run_darwin_x64: runDarwinX64,
     run_extras_darwin_x64: runExtrasDarwinX64,
@@ -438,23 +445,27 @@ export function computeReleasePlan(rawInputs = {}) {
     run_cross_linux: crossLinuxBuilds.length > 0,
     run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
-    run_package_non_darwin: packageFamily(packageTargets, 'non_darwin').length > 0,
+    run_package_windows_native: packageWindowsNativeTargets.length > 0,
+    run_package_windows_cross: packageWindowsCrossTargets.length > 0,
+    run_package_linux_x64: packageLinuxX64Targets.length > 0,
+    run_package_linux_aarch64: packageLinuxAarch64Targets.length > 0,
     run_package_darwin_native: packageDarwinNative.length > 0,
     run_package_darwin: packageDarwinCross.length > 0,
     run_package_darwin_x64: packageDarwinX64Targets.length > 0,
     run_smoke_darwin: runPackageDarwin,
     stage2_matrix: { include: stage2Hosts },
     core_matrix: { include: coreHosts },
-    core_non_darwin_matrix: { include: coreNonDarwinHosts },
     core_darwin_matrix: { include: coreDarwinHosts },
     extras_matrix: { include: extrasHosts },
-    extras_non_darwin_matrix: { include: extrasNonDarwinHosts },
     extras_darwin_matrix: { include: extrasDarwinHosts },
     cross_matrix: { include: crossBuilds },
     cross_linux_matrix: { include: crossLinuxBuilds },
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
-    package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
+    package_windows_native_matrix: { include: packageWindowsNativeTargets },
+    package_windows_cross_matrix: { include: packageWindowsCrossTargets },
+    package_linux_x64_matrix: { include: packageLinuxX64Targets },
+    package_linux_aarch64_matrix: { include: packageLinuxAarch64Targets },
     package_darwin_native_matrix: { include: packageDarwinNative },
     package_darwin_matrix: { include: packageDarwinCross },
     package_darwin_x64_matrix: { include: packageDarwinX64Targets },
@@ -497,21 +508,37 @@ function assertPromotableRun({ repo, runId, mode, api }) {
   if (SHORTCUT_RUN_RE.test(run.display_title ?? '')) fail(`is not a clean all-platform build: '${run.display_title.trim()}'`);
 
   const full = computeReleasePlan({ mode, bootstrap: 'full' });
-  const packages = {
-    'package-non-darwin': full.package_non_darwin_matrix.include,
+  const nonDarwinPackages = {
+    'package-windows-native': full.package_windows_native_matrix.include,
+    'package-windows-cross': full.package_windows_cross_matrix.include,
+    'package-linux-x64': full.package_linux_x64_matrix.include,
+    'package-linux-aarch64': full.package_linux_aarch64_matrix.include,
+  };
+  const darwinPackages = {
     'package-darwin-native': full.package_darwin_native_matrix.include,
     'package-darwin': full.package_darwin_matrix.include,
     'package-darwin-x64': full.package_darwin_x64_matrix.include,
   };
+  const packages = { ...nonDarwinPackages, ...darwinPackages };
   const jobs = listRunJobs({ repo, runId, ...api });
   // GitHub names a matrix job "<job> (<value>, <value>, ...)", cut to 100 characters, and other jobs "<job>".
+  const matchingJobs = (id) => jobs.filter(({ name }) => name === id || name.startsWith(`${id} (`));
   const checkJobs = (id, expected) => {
-    const found = jobs.filter(({ name }) => name === id || name.startsWith(`${id} (`));
+    const found = matchingJobs(id);
     const bad = found.filter(({ conclusion }) => conclusion !== 'success');
     if (bad.length) fail(`has unsuccessful jobs: ${bad.map((job) => `${job.name}: ${job.conclusion}`).join('; ')}`);
     if (found.length !== expected) fail(`has ${found.length} ${id} jobs, expected ${expected}`);
   };
-  for (const [id, rows] of Object.entries(packages)) checkJobs(id, rows.length);
+  const legacyNonDarwin = matchingJobs('package-non-darwin');
+  const splitNonDarwinCount = Object.keys(nonDarwinPackages).reduce((n, id) => n + matchingJobs(id).length, 0);
+  if (legacyNonDarwin.length > 0 && splitNonDarwinCount === 0) {
+    const expectedLegacy = Object.values(nonDarwinPackages).reduce((n, rows) => n + rows.length, 0);
+    checkJobs('package-non-darwin', expectedLegacy);
+  } else {
+    if (legacyNonDarwin.length > 0) checkJobs('package-non-darwin', 0);
+    for (const [id, rows] of Object.entries(nonDarwinPackages)) checkJobs(id, rows.length);
+  }
+  for (const [id, rows] of Object.entries(darwinPackages)) checkJobs(id, rows.length);
   checkJobs('smoke-darwin', 1);
 
   const available = listRunArtifacts({ repo, runId, ...api });
@@ -731,15 +758,21 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
  * Release `package` runs as one job per upstream family so each family only
  * waits for the jobs that produce its host SDK and overlays (GitHub `needs` is
  * job-level, so a row cannot wait on a single upstream matrix row):
- *   non_darwin  linux/windows hosts: extras-non-darwin + linux cross-std
- *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std. The native package has no
- *               overlays, so it is a job of its own (package_darwin_native_matrix) that waits only
- *               for extras-darwin; package_darwin_matrix holds the cross-target packages.
- *   darwin_x64  darwin-x64 (no overlays): host-sdk-extras-darwin-x64
+ *   windows_native  windows-x64 native (no overlays): host-sdk-extras-windows-x64 only
+ *   windows_cross   windows-x64 cross targets: extras-windows-x64 + extras-linux-x64 + linux cross-std
+ *   linux_x64       linux-x64 targets: extras-linux-x64 + extras-windows-x64 + linux cross-std
+ *   linux_aarch64   linux-aarch64 native (windows overlay only): extras-linux-aarch64 + extras-windows-x64
+ *   darwin          darwin-arm64: extras-darwin + linux and darwin cross-std. The native package has no
+ *                   overlays, so it is a job of its own (package_darwin_native_matrix) that waits only
+ *                   for extras-darwin; package_darwin_matrix holds the cross-target packages.
+ *   darwin_x64      darwin-x64 (no overlays): host-sdk-extras-darwin-x64
  */
 export function packageFamilyOf(target) {
   if (target.host === 'darwin-x64') return 'darwin_x64';
-  return target.host.startsWith('darwin-') ? 'darwin' : 'non_darwin';
+  if (target.host.startsWith('darwin-')) return 'darwin';
+  if (target.host === 'windows-x64') return target.cross.length === 0 ? 'windows_native' : 'windows_cross';
+  if (target.host === 'linux-aarch64') return 'linux_aarch64';
+  return 'linux_x64';
 }
 
 function packageFamily(targets, family) {
@@ -801,10 +834,14 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_stage2',
   'run_apple_sdks',
   'run_core',
-  'run_core_non_darwin',
+  'run_core_linux_x64',
+  'run_core_linux_aarch64',
+  'run_core_windows_x64',
   'run_core_darwin',
   'run_extras',
-  'run_extras_non_darwin',
+  'run_extras_linux_x64',
+  'run_extras_linux_aarch64',
+  'run_extras_windows_x64',
   'run_extras_darwin',
   'run_darwin_x64',
   'run_extras_darwin_x64',
@@ -812,23 +849,27 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_cross_linux',
   'run_cross_darwin',
   'run_package',
-  'run_package_non_darwin',
+  'run_package_windows_native',
+  'run_package_windows_cross',
+  'run_package_linux_x64',
+  'run_package_linux_aarch64',
   'run_package_darwin_native',
   'run_package_darwin',
   'run_package_darwin_x64',
   'run_smoke_darwin',
   'stage2_matrix',
   'core_matrix',
-  'core_non_darwin_matrix',
   'core_darwin_matrix',
   'extras_matrix',
-  'extras_non_darwin_matrix',
   'extras_darwin_matrix',
   'cross_matrix',
   'cross_linux_matrix',
   'cross_darwin_matrix',
   'package_matrix',
-  'package_non_darwin_matrix',
+  'package_windows_native_matrix',
+  'package_windows_cross_matrix',
+  'package_linux_x64_matrix',
+  'package_linux_aarch64_matrix',
   'package_darwin_native_matrix',
   'package_darwin_matrix',
   'package_darwin_x64_matrix',

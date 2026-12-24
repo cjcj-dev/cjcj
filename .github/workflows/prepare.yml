@@ -171,34 +171,32 @@ jobs:
       name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime_core --github-output "$GITHUB_OUTPUT"
-    - &refs_step
-      name: Fetch selected source commits
+    - &runtime_refs_step
+      name: Fetch the runtime and resolve source commits
+      id: refs
       run: |-
+        [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ && "$BOUNDS_COMMIT" =~ ^[0-9a-f]{40}$ ]]
         overrides=()
-        [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
         [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos compiler,llvm,runtime,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
-        mkdir -p ../base
-        git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
-        git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
+        node build/setup.mjs sources --repos runtime --out ../sources "${overrides[@]}"
         {
-          echo "llvm=$(cat ../base/llvm.ref)"
-          echo "runtime=$(cat ../base/runtime.ref)"
-          echo "bounds=$(git -C ../sources/bounds rev-parse HEAD)"
+          echo "llvm=$LLVM_COMMIT"
+          echo "runtime=$(git -C ../sources/runtime rev-parse HEAD)"
+          echo "bounds=$BOUNDS_COMMIT"
           echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
         } >> "$GITHUB_OUTPUT"
-        # runtime_tree / runtime_layout: subtree-scoped cache inputs (see build/ci/source-keys.mjs).
         node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
       env:
-        LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
+        LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
+        BOUNDS_COMMIT: ${{ needs.plan.outputs.bounds_commit }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
-      id: refs
     # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
-    # the packed native-base.tar (and Linux runtime-tests.tar) directly instead of restoring ~2GB
-    # of unpacked LLVM and re-archiving it. The key also pins the exact llvm/runtime HEADs written
-    # to llvm.ref/runtime.ref and the host SDK (build/pins.json), which the subtree-scoped
-    # component keys deliberately ignore. On a miss the build steps below still reuse any
-    # legacy unpacked entries, while the packed native base remains the only new native cache save.
+    # the packed native-base.tar (and Linux runtime-tests.tar) directly BEFORE cloning LLVM
+    # (~1 GB / 180k files) instead of restoring ~2GB of unpacked LLVM and re-archiving it. The key
+    # also pins the exact llvm/runtime HEADs written to llvm.ref/runtime.ref and the host SDK
+    # (build/pins.json), which the subtree-scoped component keys deliberately ignore. On a miss
+    # the build steps below still reuse any legacy unpacked entries, while the packed native base
+    # remains the only new native cache save.
     # The runtime comes from native-runtime-<platform>, which builds in parallel with the LLVM shards.
     - &native_base_key_step
       name: Compute packed native base key
@@ -219,6 +217,14 @@ jobs:
           native-base.tar
           runtime-tests.tar
         key: ${{ steps.native_base_key.outputs.key }}
+    - name: Record source provenance refs
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      run: |-
+        mkdir -p ../base
+        printf '%s\n' "$LLVM_COMMIT" > ../base/llvm.ref
+        git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
+      env:
+        LLVM_COMMIT: ${{ steps.refs.outputs.llvm }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -329,6 +335,15 @@ jobs:
       with:
         path: &cpython_cache_path ${{ runner.temp }}/cpython
         key: ${{ steps.cpython_key.outputs.key }}
+    - name: Fetch LLVM build sources
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
+      run: |-
+        overrides=()
+        [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
+        node build/setup.mjs sources --repos compiler,llvm,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
+        git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
+      env:
+        LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
     - name: Audit cjcj-llvm parity and minimal-invasive invariants
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/ci/llvm-parity-audit.mjs --llvm-root ../sources/llvm
@@ -444,28 +459,9 @@ jobs:
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
-    # Same outputs as native-base's refs step, so every cache key matches, but only the runtime is
-    # fetched: `setup.mjs sources` checks out exactly the override or pinned SHA, so the llvm and
-    # bounds commits are known without cloning them (cjcj-llvm alone is about 1 GB).
-    - &runtime_refs_step
-      name: Fetch the runtime and resolve source commits
-      id: refs
-      run: |-
-        [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ && "$BOUNDS_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-        overrides=()
-        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos runtime --out ../sources "${overrides[@]}"
-        {
-          echo "llvm=$LLVM_COMMIT"
-          echo "runtime=$(git -C ../sources/runtime rev-parse HEAD)"
-          echo "bounds=$BOUNDS_COMMIT"
-          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
-        } >> "$GITHUB_OUTPUT"
-        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
-      env:
-        LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
-        BOUNDS_COMMIT: ${{ needs.plan.outputs.bounds_commit }}
-        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
+    # Same step as native-base's refs step: only the runtime is fetched so every cache key
+    # matches without cloning LLVM (~1 GB / 180k files).
+    - *runtime_refs_step
     - *native_base_key_step
     - uses: actions/cache/restore@v6.1.0
       id: native_base_cache
@@ -656,7 +652,27 @@ jobs:
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
-    - *refs_step
+    - name: Fetch selected source commits
+      run: |-
+        overrides=()
+        [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
+        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
+        node build/setup.mjs sources --repos compiler,llvm,runtime,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
+        mkdir -p ../base
+        git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
+        git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
+        {
+          echo "llvm=$(cat ../base/llvm.ref)"
+          echo "runtime=$(cat ../base/runtime.ref)"
+          echo "bounds=$(git -C ../sources/bounds rev-parse HEAD)"
+          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
+        } >> "$GITHUB_OUTPUT"
+        # runtime_tree / runtime_layout: subtree-scoped cache inputs (see build/ci/source-keys.mjs).
+        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
+      env:
+        LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
+        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
+      id: refs
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'

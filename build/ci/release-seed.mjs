@@ -168,28 +168,30 @@ export async function fetchReleaseSeed({ repo = DEFAULT_SEED_RELEASE.repo, versi
   if (!platforms?.length) throw Error('fetch-release-seed requires at least one platform');
   const incompatible = seedLlvmIncompatibility(version);
   if (incompatible) throw Error(`refusing to fetch the release seed: ${incompatible}`);
-  const results = [];
-  for (const platform of platforms) {
-    const { archive, checksums } = seedReleaseAssets(version, platform);
-    const dir = path.join(out, platform);
-    fs.mkdirSync(dir, { recursive: true });
-    const archivePath = path.join(dir, archive);
-    await download(seedReleaseUrl({ repo, version, name: archive }), archivePath);
-    const actual = await sha256File(archivePath);
-    let verified = 0;
-    for (const name of checksums) {
-      const file = path.join(dir, name);
-      await download(seedReleaseUrl({ repo, version, name }), file);
-      const expected = checksumFor(fs.readFileSync(file, 'utf8'), archive);
-      if (expected !== actual) throw Error(`sha256 mismatch for ${archive} (${name}): expected ${expected}, got ${actual}`);
-      fs.rmSync(file, { force: true });
-      verified++;
-    }
-    if (!verified) throw Error(`no checksum file verified ${archive}`);
-    const dest = path.join(dir, RELEASE_SEED_ARCHIVE);
-    fs.renameSync(archivePath, dest);
-    log(`seed ${platform}: ${archive} sha256=${actual} (verified by ${checksums.join(', ')})`);
-    results.push({ platform, archive, sha256: actual, path: dest });
-  }
-  return results;
+  return Promise.all(
+    platforms.map(async (platform) => {
+      const { archive, checksums } = seedReleaseAssets(version, platform);
+      const dir = path.join(out, platform);
+      fs.mkdirSync(dir, { recursive: true });
+      const archivePath = path.join(dir, archive);
+      const checksumFiles = checksums.map((name) => ({ name, file: path.join(dir, name) }));
+      await Promise.all([
+        download(seedReleaseUrl({ repo, version, name: archive }), archivePath),
+        ...checksumFiles.map(({ name, file }) => download(seedReleaseUrl({ repo, version, name }), file)),
+      ]);
+      const actual = await sha256File(archivePath);
+      let verified = 0;
+      for (const { name, file } of checksumFiles) {
+        const expected = checksumFor(fs.readFileSync(file, 'utf8'), archive);
+        if (expected !== actual) throw Error(`sha256 mismatch for ${archive} (${name}): expected ${expected}, got ${actual}`);
+        fs.rmSync(file, { force: true });
+        verified++;
+      }
+      if (!verified) throw Error(`no checksum file verified ${archive}`);
+      const dest = path.join(dir, RELEASE_SEED_ARCHIVE);
+      fs.renameSync(archivePath, dest);
+      log(`seed ${platform}: ${archive} sha256=${actual} (verified by ${checksums.join(', ')})`);
+      return { platform, archive, sha256: actual, path: dest };
+    }),
+  );
 }

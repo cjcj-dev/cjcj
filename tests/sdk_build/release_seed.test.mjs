@@ -38,8 +38,12 @@ test('seed versions parse strictly and compare by semver precedence', () => {
 });
 
 test('the default seed pin only applies to strictly newer versions', () => {
-  assert.match(DEFAULT_SEED_RELEASE.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(DEFAULT_SEED_RELEASE.version, '0.0.5');
+  assert.equal(seedLlvmIncompatibility(DEFAULT_SEED_RELEASE.version), '');
   assert.equal(DEFAULT_SEED_RELEASE.repo, 'cjcj-dev/cjcj');
+  assert.equal(defaultSeedVersion('0.0.6'), '0.0.5');
+  assert.equal(defaultSeedVersion('0.0.5'), '', 'never seed a release from itself');
+  assert.equal(defaultSeedVersion('0.0.4'), '');
   assert.equal(defaultSeedVersion('0.0.5', '0.0.4'), '0.0.4');
   assert.equal(defaultSeedVersion('0.1.0', '0.0.4'), '0.0.4');
   assert.equal(defaultSeedVersion('0.0.4', '0.0.4'), '', 'never seed a release from itself');
@@ -114,6 +118,25 @@ test('fetchReleaseSeed downloads, verifies every checksum file and stages releas
   assert.equal(urls.length, 2 * SEED_PLATFORMS.length);
   assert.ok(urls.every((url) => url.startsWith('https://github.com/cjcj-dev/cjcj/releases/download/v0.0.4/')));
   assert.equal(logs.length, SEED_PLATFORMS.length);
+});
+
+test('fetchReleaseSeed downloads seed archives and checksums in parallel across platforms', async (t) => {
+  const out = tmp(t);
+  const files = publishedFiles('0.0.5', SEED_PLATFORMS);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const download = async (url, dest) => {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const name = url.split('/').pop();
+    fs.writeFileSync(dest, files[name]);
+    inFlight--;
+    return dest;
+  };
+  const results = await fetchReleaseSeed({ version: '0.0.5', platforms: SEED_PLATFORMS, out, download });
+  assert.deepEqual(results.map((r) => r.platform), SEED_PLATFORMS);
+  assert.ok(maxInFlight >= SEED_PLATFORMS.length, `expected concurrent seed downloads across platforms, got maxInFlight=${maxInFlight}`);
 });
 
 test('fetchReleaseSeed fails closed on a tampered archive, wrong file name or missing checksum file', async (t) => {

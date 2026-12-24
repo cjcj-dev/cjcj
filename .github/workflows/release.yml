@@ -107,9 +107,13 @@ jobs:
       cross_needs_core: ${{ steps.plan.outputs.cross_needs_core }}
       run_stage2: ${{ steps.plan.outputs.run_stage2 }}
       run_apple_sdks: ${{ steps.plan.outputs.run_apple_sdks }}
-      run_core_non_darwin: ${{ steps.plan.outputs.run_core_non_darwin }}
+      run_core_linux_x64: ${{ steps.plan.outputs.run_core_linux_x64 }}
+      run_core_linux_aarch64: ${{ steps.plan.outputs.run_core_linux_aarch64 }}
+      run_core_windows_x64: ${{ steps.plan.outputs.run_core_windows_x64 }}
       run_core_darwin: ${{ steps.plan.outputs.run_core_darwin }}
-      run_extras_non_darwin: ${{ steps.plan.outputs.run_extras_non_darwin }}
+      run_extras_linux_x64: ${{ steps.plan.outputs.run_extras_linux_x64 }}
+      run_extras_linux_aarch64: ${{ steps.plan.outputs.run_extras_linux_aarch64 }}
+      run_extras_windows_x64: ${{ steps.plan.outputs.run_extras_windows_x64 }}
       run_extras_darwin: ${{ steps.plan.outputs.run_extras_darwin }}
       run_darwin_x64: ${{ steps.plan.outputs.run_darwin_x64 }}
       run_extras_darwin_x64: ${{ steps.plan.outputs.run_extras_darwin_x64 }}
@@ -117,19 +121,23 @@ jobs:
       run_cross_darwin: ${{ steps.plan.outputs.run_cross_darwin }}
       run_package: ${{ steps.plan.outputs.run_package }}
       stage2_matrix: ${{ steps.plan.outputs.stage2_matrix }}
-      core_non_darwin_matrix: ${{ steps.plan.outputs.core_non_darwin_matrix }}
       core_darwin_matrix: ${{ steps.plan.outputs.core_darwin_matrix }}
-      extras_non_darwin_matrix: ${{ steps.plan.outputs.extras_non_darwin_matrix }}
       extras_darwin_matrix: ${{ steps.plan.outputs.extras_darwin_matrix }}
       cross_linux_matrix: ${{ steps.plan.outputs.cross_linux_matrix }}
       cross_darwin_matrix: ${{ steps.plan.outputs.cross_darwin_matrix }}
       package_matrix: ${{ steps.plan.outputs.package_matrix }}
-      run_package_non_darwin: ${{ steps.plan.outputs.run_package_non_darwin }}
+      run_package_windows_native: ${{ steps.plan.outputs.run_package_windows_native }}
+      run_package_windows_cross: ${{ steps.plan.outputs.run_package_windows_cross }}
+      run_package_linux_x64: ${{ steps.plan.outputs.run_package_linux_x64 }}
+      run_package_linux_aarch64: ${{ steps.plan.outputs.run_package_linux_aarch64 }}
       run_package_darwin_native: ${{ steps.plan.outputs.run_package_darwin_native }}
       run_package_darwin: ${{ steps.plan.outputs.run_package_darwin }}
       run_package_darwin_x64: ${{ steps.plan.outputs.run_package_darwin_x64 }}
       run_smoke_darwin: ${{ steps.plan.outputs.run_smoke_darwin }}
-      package_non_darwin_matrix: ${{ steps.plan.outputs.package_non_darwin_matrix }}
+      package_windows_native_matrix: ${{ steps.plan.outputs.package_windows_native_matrix }}
+      package_windows_cross_matrix: ${{ steps.plan.outputs.package_windows_cross_matrix }}
+      package_linux_x64_matrix: ${{ steps.plan.outputs.package_linux_x64_matrix }}
+      package_linux_aarch64_matrix: ${{ steps.plan.outputs.package_linux_aarch64_matrix }}
       package_darwin_native_matrix: ${{ steps.plan.outputs.package_darwin_native_matrix }}
       package_darwin_matrix: ${{ steps.plan.outputs.package_darwin_matrix }}
       package_darwin_x64_matrix: ${{ steps.plan.outputs.package_darwin_x64_matrix }}
@@ -338,22 +346,20 @@ jobs:
         require-requests: ${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}
         save: ${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}
 
-  # Each matrix row probes, shards and assembles its own final stdlib.
-  host-sdk-core-non-darwin:
+  # Each non-Darwin host runs in its own independent core -> extras -> assembly chain so
+  # windows-x64 extras and cross-std-*-from-core never wait for unrelated hosts.
+  host-sdk-linux-x64:
     needs:
     - plan
     - stage2-linux
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2-linux.result == 'skipped')) && needs.plan.outputs.run_core_non_darwin == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.core_non_darwin_matrix) }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2-linux.result == 'skipped')) && needs.plan.outputs.run_core_linux_x64 == 'true' }}
     uses: ./.github/workflows/release-host-sdk.yml
     with:
-      platform: ${{ matrix.platform }}
-      runner: ${{ matrix.runner }}
-      seed_platform: ${{ matrix.seed_platform }}
-      sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && format('ci-sdk-{0}', matrix.seed_platform) || needs.plan.outputs.bootstrap_mode == 'incremental' && format('stage2-sdk-{0}', matrix.seed_platform) || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, matrix.seed_platform) }}
-      sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), matrix.seed_platform) && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), matrix.seed_platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
+      platform: linux-x64
+      runner: ubuntu-22.04
+      seed_platform: linux-x64
+      sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-x64') && 'ci-sdk-linux-x64' || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-x64') && 'ci-sdk-linux-x64' || needs.plan.outputs.bootstrap_mode == 'incremental' && 'stage2-sdk-linux-x64' || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, 'linux-x64') }}
+      sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-x64') && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-x64') && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
       stdlib_shards: '[1,2,3,4]'
       prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
       version: ${{ inputs.version }}
@@ -361,7 +367,49 @@ jobs:
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
       seed_version: ${{ needs.plan.outputs.seed_version }}
-      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')[matrix.seed_platform] || '' }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')['linux-x64'] || '' }}
+
+  host-sdk-linux-aarch64:
+    needs:
+    - plan
+    - stage2-linux
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2-linux.result == 'skipped')) && needs.plan.outputs.run_core_linux_aarch64 == 'true' }}
+    uses: ./.github/workflows/release-host-sdk.yml
+    with:
+      platform: linux-aarch64
+      runner: ubuntu-22.04-arm
+      seed_platform: linux-aarch64
+      sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-aarch64') && 'ci-sdk-linux-aarch64' || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-aarch64') && 'ci-sdk-linux-aarch64' || needs.plan.outputs.bootstrap_mode == 'incremental' && 'stage2-sdk-linux-aarch64' || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, 'linux-aarch64') }}
+      sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-aarch64') && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-aarch64') && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
+      stdlib_shards: '[1,2,3,4]'
+      prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
+      version: ${{ inputs.version }}
+      bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
+      incremental: ${{ needs.plan.outputs.incremental == 'true' }}
+      seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
+      seed_version: ${{ needs.plan.outputs.seed_version }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')['linux-aarch64'] || '' }}
+
+  host-sdk-windows-x64:
+    needs:
+    - plan
+    - stage2-linux
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2-linux.result == 'skipped')) && needs.plan.outputs.run_core_windows_x64 == 'true' }}
+    uses: ./.github/workflows/release-host-sdk.yml
+    with:
+      platform: windows-x64
+      runner: ubuntu-24.04
+      seed_platform: linux-x64
+      sdk_artifact: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-x64') && 'ci-sdk-linux-x64' || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-x64') && 'ci-sdk-linux-x64' || needs.plan.outputs.bootstrap_mode == 'incremental' && 'stage2-sdk-linux-x64' || format('{0}{1}', needs.plan.outputs.core_input_artifact_prefix, 'linux-x64') }}
+      sdk_run_id: ${{ contains(fromJSON(needs.plan.outputs.incremental_ci_sdks), 'linux-x64') && needs.plan.outputs.incremental_ci_run_id || contains(fromJSON(needs.plan.outputs.prepare_ci_sdks), 'linux-x64') && needs.plan.outputs.prepare_run_id || needs.plan.outputs.bootstrap_mode == 'incremental' && github.run_id || needs.plan.outputs.core_input_run_id || github.run_id }}
+      stdlib_shards: '[1,2,3,4]'
+      prepare_run_id: ${{ needs.plan.outputs.prepare_run_id }}
+      version: ${{ inputs.version }}
+      bootstrap_mode: ${{ needs.plan.outputs.bootstrap_mode }}
+      incremental: ${{ needs.plan.outputs.incremental == 'true' }}
+      seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
+      seed_version: ${{ needs.plan.outputs.seed_version }}
+      seed_sha256: ${{ fromJSON(needs.plan.outputs.seed_sha256 || '{}')['linux-x64'] || '' }}
 
   # Both Darwin cores are cross-built on Linux from the linux-x64 SDK, like windows-x64. They keep
   # their own jobs so neither Darwin host waits for the other, nor for the non-Darwin hosts.
@@ -393,46 +441,85 @@ jobs:
 
   # Non-darwin extras split stdx (+ javaInterop on linux-x64) and tools (with minimal stdx subset)
   # across two parallel runners per platform, then assemble host-sdk-<platform> on Linux in ~40s.
-  host-sdk-extras-stdx-non-darwin:
+  # Each host is its own job chain so no platform waits for another, and each extras half probes
+  # its overlay cache BEFORE downloading native-base, cloning sources or provisioning build tools.
+  host-sdk-extras-stdx-linux-x64:
     needs:
     - plan
-    - host-sdk-core-non-darwin
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.plan.outputs.run_extras_non_darwin == 'true' }}
-    runs-on: ${{ matrix.runner }}
+    - host-sdk-linux-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) && needs.plan.outputs.run_extras_linux_x64 == 'true' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.extras_non_darwin_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
-      PLATFORM: ${{ matrix.platform }}
+      PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
-    steps:
+    steps: &stdx_non_darwin_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
       with:
         swap: 'true'
-    - uses: actions/download-artifact@v8.0.2
+    - name: Download native base for Prepare core verification
+      if: contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      uses: actions/download-artifact@v8.0.2
       with:
-        name: native-base-${{ matrix.platform }}
+        name: native-base-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Unpack native base for Prepare core verification
+      if: contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      run: node build/ci.mjs unpack-base --dir ../base --verify
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: host-sdk-core-${{ matrix.platform }}
+        name: host-sdk-core-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
-        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
-    - name: Unpack native base and host SDK core
-      id: base
+        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
+    - name: Unpack host SDK core
       env:
-        FROM_PREPARE: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.platform) }}
+        FROM_PREPARE: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM) }}
       run: |-
-        node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
         metadata=()
         [[ "$FROM_PREPARE" != true ]] || metadata=(--match-base ../base --compiler-sha "$GITHUB_SHA" --version "$VERSION")
         node build/ci.mjs unpack-sdk --archives host-sdk-core.tar --dir ../host-sdk --verify if-present "${metadata[@]}"
+    - name: Compute component pin hashes
+      id: pin_hash
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --repo-shas stdx --github-output "$GITHUB_OUTPUT"
+    - name: Compute host stdx cache key
+      id: extras_cache_key
+      env:
+        EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
+        STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
+      run: |
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
+        echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
+    - name: Restore cached host stdx overlay
+      id: extras_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: extras-stdx-overlay.tar
+        key: ${{ steps.extras_cache_key.outputs.key }}
+    - name: Download native base
+      if: steps.extras_cache.outputs.cache-hit != 'true' && !contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Unpack native base
+      id: base
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: |-
+        if [[ -f native-base.tar ]]; then
+          node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+        else
+          echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        fi
     - name: Fetch stdx sources
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
         repos=stdx,compiler
         [[ "$PLATFORM" != linux-x64 ]] || repos+=,javaInterop
@@ -440,40 +527,21 @@ jobs:
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && steps.extras_cache.outputs.cache-hit != 'true'
     - name: Install build dependencies
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - uses: actions/setup-java@v5
       with:
         distribution: temurin
         java-version: '17'
-      if: env.PLATFORM == 'linux-x64'
-    - name: Compute component pin hashes
-      id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --github-output "$GITHUB_OUTPUT"
-    - name: Compute host stdx cache key
-      id: extras_cache_key
-      env:
-        EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
-      run: |
-        stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
-        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
-        echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
-    - name: Restore cached host stdx overlay
-      id: extras_cache
-      uses: actions/cache/restore@v6.1.0
-      with:
-        path: extras-stdx-overlay.tar
-        key: ${{ steps.extras_cache_key.outputs.key }}
+      if: env.PLATFORM == 'linux-x64' && steps.extras_cache.outputs.cache-hit != 'true'
     - uses: ./.github/actions/sccache
       id: sccache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras-stdx
-        platform: ${{ matrix.platform }}
+        platform: ${{ env.PLATFORM }}
         pin: ${{ format('{0}.{1}', steps.base.outputs.refs, steps.pin_hash.outputs.extras) }}
         cache-size: 512M
         sccache-version: ${{ steps.pins.outputs.sccache }}
@@ -495,7 +563,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
-        name: extras-stdx-${{ matrix.platform }}
+        name: extras-stdx-${{ env.PLATFORM }}
         path: extras-stdx-overlay.tar
         if-no-files-found: error
         compression-level: 0
@@ -505,98 +573,116 @@ jobs:
       with:
         mode: report
         component: release-host-extras-stdx
-        platform: ${{ matrix.platform }}
+        platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}
         save: ${{ job.status == 'success' }}
 
-  host-sdk-extras-tools-non-darwin:
+  host-sdk-extras-tools-linux-x64:
     needs:
     - plan
-    - host-sdk-core-non-darwin
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.plan.outputs.run_extras_non_darwin == 'true' }}
-    runs-on: ${{ matrix.runner }}
+    - host-sdk-linux-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) && needs.plan.outputs.run_extras_linux_x64 == 'true' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.extras_non_darwin_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
-      PLATFORM: ${{ matrix.platform }}
+      PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
-    steps:
+    steps: &tools_non_darwin_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
       with:
         swap: 'true'
-    - uses: actions/download-artifact@v8.0.2
+    - name: Download native base for Prepare core verification
+      if: contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      uses: actions/download-artifact@v8.0.2
       with:
-        name: native-base-${{ matrix.platform }}
+        name: native-base-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Unpack native base for Prepare core verification
+      if: contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      run: node build/ci.mjs unpack-base --dir ../base --verify
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: host-sdk-core-${{ matrix.platform }}
+        name: host-sdk-core-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
-        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
-    - name: Unpack native base and host SDK core
-      id: base
+        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
+    - name: Unpack host SDK core
       env:
-        FROM_PREPARE: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.platform) }}
+        FROM_PREPARE: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM) }}
       run: |-
-        node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
         metadata=()
         [[ "$FROM_PREPARE" != true ]] || metadata=(--match-base ../base --compiler-sha "$GITHUB_SHA" --version "$VERSION")
         node build/ci.mjs unpack-sdk --archives host-sdk-core.tar --dir ../host-sdk --verify if-present "${metadata[@]}"
-    - name: Fetch tools sources
-      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
-    - uses: ./.github/actions/native-windows-tools
-      with:
-        native-compiler: 'true'
-      if: runner.os == 'Windows'
-    - name: Install build dependencies
-      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
-    - uses: actions/setup-java@v5
-      with:
-        distribution: temurin
-        java-version: '17'
-      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
-    - name: Prepare the Java annotation processor
-      run: node build/setup.mjs lombok --out ../jars
-      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Self-check the native Windows stage 3 compiler
-      if: matrix.platform == 'windows-x64'
+      if: env.PLATFORM == 'windows-x64'
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform windows-x64 --require-run
     - name: Smoke test cross-built Windows stage 3
-      if: matrix.platform == 'windows-x64'
+      if: env.PLATFORM == 'windows-x64'
       run: node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64 --label win-cross --checks macro
     - name: Compute component pin hashes
       id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --github-output "$GITHUB_OUTPUT"
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --repo-shas stdx,tools --github-output "$GITHUB_OUTPUT"
     - name: Compute host tools cache key
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
+        STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
+        TOOLS_SHA: ${{ steps.pin_hash.outputs.tools_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
-        tools_sha=$(git -C ../src/tools rev-parse HEAD)
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
-        echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$tools_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
+        echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
       id: extras_cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: extras-tools-overlay.tar
         key: ${{ steps.extras_cache_key.outputs.key }}
+    - name: Download native base
+      if: steps.extras_cache.outputs.cache-hit != 'true' && !contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM)
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Unpack native base
+      id: base
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: |-
+        if [[ -f native-base.tar ]]; then
+          node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+        else
+          echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Fetch tools sources
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows' && steps.extras_cache.outputs.cache-hit != 'true'
+    - name: Install build dependencies
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '17'
+      if: (env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64') && steps.extras_cache.outputs.cache-hit != 'true'
+    - name: Prepare the Java annotation processor
+      run: node build/setup.mjs lombok --out ../jars
+      if: (env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64') && steps.extras_cache.outputs.cache-hit != 'true'
     - uses: ./.github/actions/sccache
       id: sccache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       with:
         component: release-host-extras-tools
-        platform: ${{ matrix.platform }}
+        platform: ${{ env.PLATFORM }}
         pin: ${{ format('{0}.{1}', steps.base.outputs.refs, steps.pin_hash.outputs.extras) }}
         cache-size: 512M
         sccache-version: ${{ steps.pins.outputs.sccache }}
@@ -618,7 +704,7 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
-        name: extras-tools-${{ matrix.platform }}
+        name: extras-tools-${{ env.PLATFORM }}
         path: extras-tools-overlay.tar
         if-no-files-found: error
         compression-level: 0
@@ -628,39 +714,36 @@ jobs:
       with:
         mode: report
         component: release-host-extras-tools
-        platform: ${{ matrix.platform }}
+        platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}
         save: ${{ job.status == 'success' }}
 
-  host-sdk-extras-non-darwin:
+  host-sdk-extras-linux-x64:
     needs:
     - plan
-    - host-sdk-extras-stdx-non-darwin
-    - host-sdk-extras-tools-non-darwin
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.host-sdk-extras-stdx-non-darwin.result == 'success' && needs.host-sdk-extras-tools-non-darwin.result == 'success' && needs.plan.outputs.run_extras_non_darwin == 'true' }}
+    - host-sdk-extras-stdx-linux-x64
+    - host-sdk-extras-tools-linux-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.host-sdk-extras-stdx-linux-x64.result == 'success' && needs.host-sdk-extras-tools-linux-x64.result == 'success' && needs.plan.outputs.run_extras_linux_x64 == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.extras_non_darwin_matrix) }}
     env:
-      PLATFORM: ${{ matrix.platform }}
+      PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
-    steps:
+    steps: &assemble_non_darwin_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: host-sdk-core-${{ matrix.platform }}
+        name: host-sdk-core-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
-        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.platform) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
+        run-id: ${{ contains(fromJSON(needs.plan.outputs.prepare_host_cores), env.PLATFORM) && needs.plan.outputs.prepare_run_id || needs.plan.outputs.core_run_id || github.run_id }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: extras-stdx-${{ matrix.platform }}
+        name: extras-stdx-${{ env.PLATFORM }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: extras-tools-${{ matrix.platform }}
+        name: extras-tools-${{ env.PLATFORM }}
     - name: Assemble host SDK with stdx and tools overlays
       run: |-
         node build/ci.mjs unpack-sdk --archives host-sdk-core.tar --dir ../host-sdk --verify if-present
@@ -670,15 +753,15 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
-        name: host-sdk-${{ matrix.platform }}
+        name: host-sdk-${{ env.PLATFORM }}
         path: host-sdk.tar
         if-no-files-found: error
         compression-level: 0
     - name: Archive Linux libraries for the Windows Android package
-      if: matrix.platform == 'linux-x64'
+      if: env.PLATFORM == 'linux-x64'
       run: node build/setup.mjs pack --linux-overlay --archive cross.tar --dir ../host-sdk
     - uses: actions/upload-artifact@v7.0.2
-      if: matrix.platform == 'linux-x64'
+      if: env.PLATFORM == 'linux-x64'
       with:
         overwrite: true
         name: cross-std-linux-x64
@@ -686,16 +769,94 @@ jobs:
         if-no-files-found: error
         compression-level: 0
     - name: Archive Windows libraries for cross packages
-      if: matrix.platform == 'windows-x64'
+      if: env.PLATFORM == 'windows-x64'
       run: node build/setup.mjs pack --windows-overlay --archive cross.tar --dir ../host-sdk
     - uses: actions/upload-artifact@v7.0.2
-      if: matrix.platform == 'windows-x64'
+      if: env.PLATFORM == 'windows-x64'
       with:
         overwrite: true
         name: cross-std-windows-x64
         path: cross.tar
         if-no-files-found: error
         compression-level: 0
+
+  host-sdk-extras-stdx-linux-aarch64:
+    needs:
+    - plan
+    - host-sdk-linux-aarch64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-linux-aarch64.result == 'success' || (needs.plan.outputs.run_core_linux_aarch64 != 'true' && needs.host-sdk-linux-aarch64.result == 'skipped')) && needs.plan.outputs.run_extras_linux_aarch64 == 'true' }}
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 180
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-aarch64
+      VERSION: ${{ inputs.version }}
+    steps: *stdx_non_darwin_steps
+
+  host-sdk-extras-tools-linux-aarch64:
+    needs:
+    - plan
+    - host-sdk-linux-aarch64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-linux-aarch64.result == 'success' || (needs.plan.outputs.run_core_linux_aarch64 != 'true' && needs.host-sdk-linux-aarch64.result == 'skipped')) && needs.plan.outputs.run_extras_linux_aarch64 == 'true' }}
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 180
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-aarch64
+      VERSION: ${{ inputs.version }}
+    steps: *tools_non_darwin_steps
+
+  host-sdk-extras-linux-aarch64:
+    needs:
+    - plan
+    - host-sdk-extras-stdx-linux-aarch64
+    - host-sdk-extras-tools-linux-aarch64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.host-sdk-extras-stdx-linux-aarch64.result == 'success' && needs.host-sdk-extras-tools-linux-aarch64.result == 'success' && needs.plan.outputs.run_extras_linux_aarch64 == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PLATFORM: linux-aarch64
+      VERSION: ${{ inputs.version }}
+    steps: *assemble_non_darwin_steps
+
+  host-sdk-extras-stdx-windows-x64:
+    needs:
+    - plan
+    - host-sdk-windows-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-windows-x64.result == 'success' || (needs.plan.outputs.run_core_windows_x64 != 'true' && needs.host-sdk-windows-x64.result == 'skipped')) && needs.plan.outputs.run_extras_windows_x64 == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: windows-x64
+      VERSION: ${{ inputs.version }}
+    steps: *stdx_non_darwin_steps
+
+  host-sdk-extras-tools-windows-x64:
+    needs:
+    - plan
+    - host-sdk-windows-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-windows-x64.result == 'success' || (needs.plan.outputs.run_core_windows_x64 != 'true' && needs.host-sdk-windows-x64.result == 'skipped')) && needs.plan.outputs.run_extras_windows_x64 == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: windows-x64
+      VERSION: ${{ inputs.version }}
+    steps: *tools_non_darwin_steps
+
+  host-sdk-extras-windows-x64:
+    needs:
+    - plan
+    - host-sdk-extras-stdx-windows-x64
+    - host-sdk-extras-tools-windows-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.host-sdk-extras-stdx-windows-x64.result == 'success' && needs.host-sdk-extras-tools-windows-x64.result == 'success' && needs.plan.outputs.run_extras_windows_x64 == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PLATFORM: windows-x64
+      VERSION: ${{ inputs.version }}
+    steps: *assemble_non_darwin_steps
 
   # The Darwin extras are cross-built on Linux in two parallel halves. stdx/ comes from the full
   # stdx build, tools/ from a build that compiles only the stdx subset the tools link.
@@ -723,22 +884,6 @@ jobs:
       id: pins
       with:
         swap: 'true'
-    - &apple_sdks
-      name: Restore Apple SDKs
-      uses: actions/cache/restore@v6.1.0
-      with:
-        path: *apple_path
-        key: *apple_key
-        fail-on-cache-miss: true
-    - &unpack_apple_sdks
-      name: Unpack Apple SDKs
-      run: node build/setup.mjs unpack-apple-sdks
-    - &darwin_native_base
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: native-base-${{ env.PLATFORM }}
-        github-token: ${{ github.token }}
-        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - &darwin_host_core
       uses: actions/download-artifact@v8.0.2
       # The core and a resume=core Linux SDK both ship host-sdk-core.tar: keep them apart.
@@ -747,7 +892,53 @@ jobs:
         path: core
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_run_id || github.run_id }}
+    - &unpack_darwin_host_core
+      name: Unpack host SDK core
+      run: node build/ci.mjs unpack-sdk --archives core/host-sdk-core.tar --dir ../host-sdk --verify if-present
+    - &darwin_extras_pin_hash
+      name: Compute component pin hashes
+      id: pin_hash
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --repo-shas stdx,tools --github-output "$GITHUB_OUTPUT"
+    - name: Compute stdx extras cache key
+      id: extras_cache_key
+      env:
+        EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
+        STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
+        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
+      run: |
+        # Key on the fresh SDK's content, not the commit: the overlay depends only on
+        # the final std and the frontend cjo/runtime shim it was compiled against.
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
+        echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
+    - name: Restore cached host stdx overlay
+      id: extras_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: extras-stdx-overlay.tar
+        key: ${{ steps.extras_cache_key.outputs.key }}
+    - &darwin_extras_apple_sdks
+      name: Restore Apple SDKs
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: *apple_path
+        key: *apple_key
+        fail-on-cache-miss: true
+    - &darwin_extras_unpack_apple_sdks
+      name: Unpack Apple SDKs
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs unpack-apple-sdks
+    - &darwin_native_base
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - &linux_cross_sdk
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       uses: actions/download-artifact@v8.0.2
       with:
         name: ${{ needs.plan.outputs.linux_sdk_artifact }}
@@ -755,17 +946,17 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}
     - &unpack_darwin_extras_inputs
-      name: Unpack native base, host SDK core and the Linux cross compiler
+      name: Unpack native base and the Linux cross compiler
       id: base
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
         node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
-        node build/ci.mjs unpack-sdk --archives core/host-sdk-core.tar --dir ../host-sdk --verify if-present
         # --fast-seed: a seed's native-base refs may predate pin changes since then.
         archives=linux-sdk/stage2.tar,linux-sdk/host-sdk-core.tar,linux-sdk/host-sdk.tar,linux-sdk/ci-sdk.tar.gz,linux-sdk/release-sdk.tar.gz
         node build/ci.mjs unpack-sdk --archives "$archives" --dir ../linux-sdk --verify required --fast-seed "$INCREMENTAL"
     - &linux_seed_base
       name: Download Linux native base for the seed or incremental compiler
-      if: env.BOOTSTRAP_MODE == 'seed' || env.INCREMENTAL == 'true'
+      if: steps.extras_cache.outputs.cache-hit != 'true' && (env.BOOTSTRAP_MODE == 'seed' || env.INCREMENTAL == 'true')
       uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-linux-x64
@@ -774,39 +965,18 @@ jobs:
         path: ${{ runner.temp }}/linux-base
     - &stage_linux_seed
       name: Stage current Linux tools for the seed or incremental compiler
-      if: env.BOOTSTRAP_MODE == 'seed' || env.INCREMENTAL == 'true'
+      if: steps.extras_cache.outputs.cache-hit != 'true' && (env.BOOTSTRAP_MODE == 'seed' || env.INCREMENTAL == 'true')
       run: |-
         node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
         node build/ci.mjs native-seed --dir ../linux-sdk --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
         rm -rf "$RUNNER_TEMP/linux-base"
     - name: Fetch stdx sources
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs sources --out ../src --repos stdx,compiler --parallel
     - &darwin_extras_deps
       name: Install build dependencies
+      if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
-    - &darwin_extras_pin_hash
-      name: Compute component pin hashes
-      id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras --github-output "$GITHUB_OUTPUT"
-    - name: Compute stdx extras cache key
-      id: extras_cache_key
-      env:
-        EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
-        # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
-      run: |
-        stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
-        # Key on the fresh SDK's content, not the commit: the overlay depends only on
-        # the final std and the frontend cjo/runtime shim it was compiled against.
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
-        frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
-        echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
-    - name: Restore cached host stdx overlay
-      id: extras_cache
-      uses: actions/cache/restore@v6.1.0
-      with:
-        path: extras-stdx-overlay.tar
-        key: ${{ steps.extras_cache_key.outputs.key }}
     - uses: ./.github/actions/sccache
       id: sccache
       if: steps.extras_cache.outputs.cache-hit != 'true'
@@ -892,38 +1062,40 @@ jobs:
       id: pins
       with:
         swap: 'true'
-    - *apple_sdks
-    - *unpack_apple_sdks
-    - *darwin_native_base
     - *darwin_host_core
-    - *linux_cross_sdk
-    - *unpack_darwin_extras_inputs
-    - *linux_seed_base
-    - *stage_linux_seed
-    - name: Fetch extras sources
-      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
-    - *darwin_extras_deps
+    - *unpack_darwin_host_core
     - *darwin_extras_pin_hash
     - name: Compute tools extras cache key
       id: extras_cache_key
       env:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
+        STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
+        TOOLS_SHA: ${{ steps.pin_hash.outputs.tools_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        stdx_sha=$(git -C ../src/stdx rev-parse HEAD)
-        tools_sha=$(git -C ../src/tools rev-parse HEAD)
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
-        echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$stdx_sha-$tools_sha-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
+        echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
       id: extras_cache
       uses: actions/cache/restore@v6.1.0
       with:
         path: extras-tools-overlay.tar
         key: ${{ steps.extras_cache_key.outputs.key }}
+    - *darwin_extras_apple_sdks
+    - *darwin_extras_unpack_apple_sdks
+    - *darwin_native_base
+    - *linux_cross_sdk
+    - *unpack_darwin_extras_inputs
+    - *linux_seed_base
+    - *stage_linux_seed
+    - name: Fetch extras sources
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
+    - *darwin_extras_deps
     - uses: ./.github/actions/sccache
       id: sccache
       if: steps.extras_cache.outputs.cache-hit != 'true'
@@ -1230,8 +1402,8 @@ jobs:
   cross-std-linux-from-core:
     needs:
     - plan
-    - host-sdk-core-non-darwin
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) }}
+    - host-sdk-linux-x64
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -1243,10 +1415,10 @@ jobs:
   cross-std-darwin-from-core:
     needs:
     - plan
-    - host-sdk-core-non-darwin
+    - host-sdk-linux-x64
     - apple-sdks-probe
     - apple-sdks-pack
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_darwin == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_darwin == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     strategy:
@@ -1257,28 +1429,25 @@ jobs:
 
   # Release packaging runs per upstream family (packageFamilyOf in build/release-plan.mjs):
   # each family waits only for its own host SDK and overlay producers, not the slowest host.
-  package-non-darwin:
+  package-windows-native:
     needs:
     - plan
-    - host-sdk-extras-non-darwin
-    - cross-std-linux
-    - cross-std-linux-from-core
+    - host-sdk-extras-windows-x64
     if: >-
-      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_non_darwin == 'true'
-      && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped'))
-      && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success')) }}
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_windows_native == 'true'
+      && (needs.host-sdk-extras-windows-x64.result == 'success' || (needs.plan.outputs.run_extras_windows_x64 != 'true' && needs.host-sdk-extras-windows-x64.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.package_non_darwin_matrix) }}
-    env:
+      matrix: ${{ fromJSON(needs.plan.outputs.package_windows_native_matrix) }}
+    env: &package_non_darwin_env
       PLATFORM: ${{ matrix.host }}
       CROSS: ${{ join(matrix.cross, ',') }}
       CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
       TARGET: ${{ matrix.key }}
       VERSION: ${{ inputs.version }}
-    steps:
+    steps: &package_non_darwin_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -1322,6 +1491,63 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
+  package-windows-cross:
+    needs:
+    - plan
+    - host-sdk-extras-windows-x64
+    - host-sdk-extras-linux-x64
+    - cross-std-linux
+    - cross-std-linux-from-core
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_windows_cross == 'true'
+      && (needs.host-sdk-extras-windows-x64.result == 'success' || (needs.plan.outputs.run_extras_windows_x64 != 'true' && needs.host-sdk-extras-windows-x64.result == 'skipped'))
+      && (needs.host-sdk-extras-linux-x64.result == 'success' || (needs.plan.outputs.run_extras_linux_x64 != 'true' && needs.host-sdk-extras-linux-x64.result == 'skipped'))
+      && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_windows_cross_matrix) }}
+    env: *package_non_darwin_env
+    steps: *package_non_darwin_steps
+
+  package-linux-x64:
+    needs:
+    - plan
+    - host-sdk-extras-linux-x64
+    - host-sdk-extras-windows-x64
+    - cross-std-linux
+    - cross-std-linux-from-core
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_linux_x64 == 'true'
+      && (needs.host-sdk-extras-linux-x64.result == 'success' || (needs.plan.outputs.run_extras_linux_x64 != 'true' && needs.host-sdk-extras-linux-x64.result == 'skipped'))
+      && (needs.host-sdk-extras-windows-x64.result == 'success' || (needs.plan.outputs.run_extras_windows_x64 != 'true' && needs.host-sdk-extras-windows-x64.result == 'skipped'))
+      && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_linux_x64_matrix) }}
+    env: *package_non_darwin_env
+    steps: *package_non_darwin_steps
+
+  package-linux-aarch64:
+    needs:
+    - plan
+    - host-sdk-extras-linux-aarch64
+    - host-sdk-extras-windows-x64
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_linux_aarch64 == 'true'
+      && (needs.host-sdk-extras-linux-aarch64.result == 'success' || (needs.plan.outputs.run_extras_linux_aarch64 != 'true' && needs.host-sdk-extras-linux-aarch64.result == 'skipped'))
+      && (needs.host-sdk-extras-windows-x64.result == 'success' || (needs.plan.outputs.run_extras_windows_x64 != 'true' && needs.host-sdk-extras-windows-x64.result == 'skipped')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_linux_aarch64_matrix) }}
+    env: *package_non_darwin_env
+    steps: *package_non_darwin_steps
+
   package-darwin:
     needs:
     - plan
@@ -1356,8 +1582,14 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-    - *apple_sdks
-    - *unpack_apple_sdks
+    - name: Restore Apple SDKs
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: *apple_path
+        key: *apple_key
+        fail-on-cache-miss: true
+    - name: Unpack Apple SDKs
+      run: node build/setup.mjs unpack-apple-sdks
     - name: Install packaging dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode cross
     - uses: actions/download-artifact@v8.0.2
@@ -1492,14 +1724,20 @@ jobs:
   publish:
     needs:
     - plan
-    - package-non-darwin
+    - package-windows-native
+    - package-windows-cross
+    - package-linux-x64
+    - package-linux-aarch64
     - package-darwin-native
     - package-darwin
     - package-darwin-x64
     - smoke-darwin
     if: >-
       ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-')
-      && (needs.package-non-darwin.result == 'success' || (needs.plan.outputs.run_package_non_darwin != 'true' && needs.package-non-darwin.result == 'skipped'))
+      && (needs.package-windows-native.result == 'success' || (needs.plan.outputs.run_package_windows_native != 'true' && needs.package-windows-native.result == 'skipped'))
+      && (needs.package-windows-cross.result == 'success' || (needs.plan.outputs.run_package_windows_cross != 'true' && needs.package-windows-cross.result == 'skipped'))
+      && (needs.package-linux-x64.result == 'success' || (needs.plan.outputs.run_package_linux_x64 != 'true' && needs.package-linux-x64.result == 'skipped'))
+      && (needs.package-linux-aarch64.result == 'success' || (needs.plan.outputs.run_package_linux_aarch64 != 'true' && needs.package-linux-aarch64.result == 'skipped'))
       && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
       && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped'))

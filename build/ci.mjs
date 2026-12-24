@@ -339,6 +339,13 @@ export const SUBCOMMANDS = Object.freeze({
     const out = Object.fromEntries(selected.map((name) => [name, componentPinHash(name, platform, pins)]));
     if (parseBool(options['base-refs'], 'base-refs'))
       out.refs = [pins.repos.llvm.sha, pins.repos.runtime.sha].join('.');
+    if (options['repo-shas']) {
+      for (const name of csv(options['repo-shas'])) {
+        const sha = pins.repos?.[name]?.sha;
+        if (!sha) throw Error(`unknown repo '${name}' for --repo-shas`);
+        out[`${name}_sha`] = sha;
+      }
+    }
     writeOutputs(options['github-output'], out);
   },
   'cross-std-cache-key'(options) {
@@ -553,7 +560,7 @@ export const SUBCOMMANDS = Object.freeze({
   },
   async overlays(options) {
     const { downloadOverlays } = await import('./ci/artifacts.mjs');
-    const plan = downloadOverlays({
+    const plan = await downloadOverlays({
       cross: options.cross ?? process.env.CROSS ?? '',
       runIds: options['run-ids'] ?? process.env.CROSS_RUN_IDS ?? '{}',
     });
