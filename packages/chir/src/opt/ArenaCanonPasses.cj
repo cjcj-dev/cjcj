@@ -757,6 +757,20 @@ public class ArenaBoxRecursionValueType {
     }
 }
 
+func ArenaHasGenericValueLayout(types: ChirTypeReader, ty: ChirTypeId): Bool {
+    if (ty == ARENA_INVALID_ID) { return false }
+    let row = types.ReadType(ty)
+    return match (ArenaWireTypeKind(row.kind)) {
+        case TypeKind.TYPE_GENERIC => true
+        case TypeKind.TYPE_ENUM | TypeKind.TYPE_STRUCT | TypeKind.TYPE_TUPLE | TypeKind.TYPE_VARRAY =>
+            for (i in 0..row.argLen) {
+                if (ArenaHasGenericValueLayout(types, types.TypeArgument(ty, i))) { return true }
+            }
+            false
+        case _ => false
+    }
+}
+
 private func ArenaLocalMode(types: ChirTypeReader, ty: ChirTypeId): UInt8 {
     let base = ArenaStripRefs(types, ty)
     if (base == ARENA_INVALID_ID) { return 0 }
@@ -948,8 +962,20 @@ private class ArenaRegionMarker {
         return ArenaLocalMode(types, ty) != 0 && !IsInExclave(parent)
     }
 
+    // A value passed to a generic-sized `@local?` parameter is boxed by the caller, in the caller's region.
+    private func BoxesLocalArgument(expr: ExprId, index: UInt32, argOffset: UInt32, declared: ChirTypeId): Bool {
+        let declaredBase = ArenaStripRefs(types, declared)
+        let operandIndex = index + argOffset
+        if (!ArenaHasGenericValueLayout(types, declaredBase) || operandIndex >= body.FirstSuccessor(expr)) {
+            return false
+        }
+        let actualBase = ArenaStripRefs(types, body.ReadValue(body.Operand(expr, operandIndex)).typeId)
+        return IsValueType(types, actualBase) && !IsCopyable(types, actualBase)
+    }
+
     private func CallNeedsRegion(expr: ExprId, kind: ExprKind): Bool {
         let callee = body.Operand(expr, 0)
+        let argOffset = if (kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC) { 2u32 } else { 1u32 }
         if (ArenaValueTag(callee) == ARENA_FUNCTION) {
             let raw = types.ReadFunction(body.ReadValue(callee).meta)
             if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) && raw.kind >= 4 && raw.kind <= 7 &&
@@ -958,7 +984,9 @@ private class ArenaRegionMarker {
             let row = if (raw.genericDecl != ARENA_INVALID_ID) { types.ReadFunction(raw.genericDecl) } else { raw }
             if (ArenaLocalMode(types, ArenaFuncResult(types, row.signature)) != 0) { return true }
             for (i in 0..(types.ReadType(row.signature).argLen - 1)) {
-                let mode = ArenaLocalMode(types, types.TypeArgument(row.signature, i))
+                let declared = types.TypeArgument(row.signature, i)
+                let mode = ArenaLocalMode(types, declared)
+                if (mode == 1 && BoxesLocalArgument(expr, i, argOffset, declared)) { return true }
                 if (mode == 2 || (mode == 1 && i < row.defaultHelpers.len &&
                     types.DeclarationIdAt(row.defaultHelpers, i) != ARENA_INVALID_ID)) { return true }
             }
@@ -972,7 +1000,9 @@ private class ArenaRegionMarker {
             let params = body.LambdaParameters(lambda)
             for (i in 0..params.len) {
                 let value = body.IdAt(params, i)
-                let mode = ArenaLocalMode(types, body.ReadValue(value).typeId)
+                let declared = body.ReadValue(value).typeId
+                let mode = ArenaLocalMode(types, declared)
+                if (mode == 1 && BoxesLocalArgument(expr, i, argOffset, declared)) { return true }
                 if (mode == 2 || (mode == 1 && body.ParameterDefaultValue(value) != ARENA_INVALID_ID)) { return true }
             }
         }

@@ -8,6 +8,7 @@ import cjcj::sema.{GenerateTypeMapping, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr}
 import cjcj::ast.{IsInDeclWithAttribute, MonoItem}
 import cjcj::ast.{ASTKind, TypeSubst}
 import cjcj::ast.IsValidCFuncConstructorCall
+import cjcj::ast.GetReceiverMode
 import cjcj::ast.BuiltInDecl
 import cjcj::ast.BuiltInType
 import cjcj::ast.Attribute as AstAttribute
@@ -687,7 +688,9 @@ extend Translator {
                 if (let Some(resolvedFunction) <- expr.resolvedFunction) {
                     var (paramInstTys, retInstTy) = GetMemberFuncParamAndRetInstTypes(expr)
                     if (!resolvedFunction.TestAttr(AstAttribute.STATIC)) {
-                        paramInstTys.add(curCallerType, at: 0)
+                        // The declared signature carries the receiver mode, so the call must match it.
+                        paramInstTys.add(pool.WithModal(curCallerType,
+                            UInt8(ASTModal2CHIRModal(GetReceiverMode(resolvedFunction)).HashIndex())), at: 0)
                     }
                     let instFuncType = pool.GetFuncTy(paramInstTys.toArray(), retInstTy)
                     let funcInstTypeArgs = ArrayList<ChirTypeId>()

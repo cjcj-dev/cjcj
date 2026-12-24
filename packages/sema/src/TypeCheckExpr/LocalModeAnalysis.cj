@@ -26,6 +26,7 @@ class LocalModeAnalysis {
                 scopes.add(body)
                 BindSlots(body)
             }
+            if (let Some(call) <- (node as CallExpr)) { ExpectNestedEnumMode(call) }
             if ((let Some(decl) <- (node as VarDecl)) && !scopes.isEmpty()) {
                 owners[decl] = scopes[scopes.size - 1]
                 if (let Some(region) <- ExclaveOwner()) { declaredIn[decl] = region }
@@ -66,6 +67,28 @@ class LocalModeAnalysis {
         }).Walk()
         if (diag.GetErrorCount() == 0u64) {
             for (rewrite in copyReturns) { rewrite() }
+        }
+    }
+
+    private func IsEnumCtorCall(call: CallExpr): Bool {
+        let decl: Option<Decl> = if (let Some(fd) <- call.resolvedFunction) { fd } else {
+            call.baseFunc.flatMap({ b => b.GetTarget() })
+        }
+        return decl.map({ d => d.TestAttr(Attribute.ENUM_CONSTRUCTOR) }) ?? false
+    }
+
+    // An enum value built for a `@local!` slot is built there as a whole: the constructor
+    // calls nested in its arguments allocate in the same region.
+    private func ExpectNestedEnumMode(call: CallExpr): Unit {
+        let mode = call.modal.map({ m => m.local }) ?? (call.expectedLocalMode ?? ASTMode.NOT)
+        if (mode != ASTMode.FULL || !IsEnumCtorCall(call)) { return }
+        for (arg in call.args) {
+            var value = arg.expr ?? continue
+            while (let Some(paren) <- (value as ParenExpr)) { value = paren.expr ?? break }
+            if ((let Some(inner) <- (value as CallExpr)) && inner.modal.isNone() &&
+                inner.expectedLocalMode.isNone() && IsEnumCtorCall(inner)) {
+                inner.expectedLocalMode = Some(ASTMode.FULL)
+            }
         }
     }
 
@@ -255,7 +278,7 @@ class LocalModeAnalysis {
         if (parent is IsExpr) { return true }
         let expr = (parent as Expr) ?? return false
         for (operand in AliasOperands(expr)) { if (refEq(operand, child)) { return true } }
-        return (expr is UnaryExpr || expr is BinaryExpr || expr is AsExpr) &&
+        return (expr is UnaryExpr || expr is BinaryExpr || expr is AsExpr || expr is OptionalChainExpr) &&
             (expr.desugarExpr.map({ e => refEq(e, child) }) ?? false)
     }
 
@@ -413,11 +436,31 @@ class LocalModeAnalysis {
         return None
     }
 
+    // `this` is captured like any other local value: `@local!` never, `@local?` only by a
+    // `@local?` closure. Returns false when the current scope may not capture it.
+    private func CaptureReceiver(method: FuncDecl): Bool {
+        let mode = GetReceiverMode(method)
+        if (mode == ASTMode.NOT || (method.outerDecl.map({ d => CopyNode(d) }) ?? false)) { return true }
+        for (i in 0..scopes.size) {
+            let body = scopes[scopes.size - 1 - i]
+            if (body.funcDecl.map({ f => refEq(f, method) }) ?? false) { break }
+            if (mode == ASTMode.FULL || body.funcDecl.isSome()) { return false }
+            body.resolvedMode = ASTMode.HALF
+        }
+        return true
+    }
+
+    private func CheckImplicitCapture(ref: RefExpr): Unit {
+        if ((let Some((method, captured)) <- EnclosingMethod()) && captured && !CaptureReceiver(method)) {
+            DiagMismatchedTypesWithFoundTy(diag, ref, "a non-local receiver", "captured this" + GetReceiverMode(method).Suffix())
+        }
+    }
+
     private func ResolveRef(ref: RefExpr): Unit {
         if ((ref.isThis || ref.isSuper) && !scopes.isEmpty()) {
             if (let Some((fd, captured)) <- EnclosingMethod()) {
                 ref.resolvedMode = GetReceiverMode(fd)
-                if (captured && ref.resolvedMode != ASTMode.NOT) { Check(ref, ASTMode.NOT) }
+                if (captured && !CaptureReceiver(fd)) { Check(ref, ASTMode.NOT) }
                 return
             }
         }
@@ -434,10 +477,11 @@ class LocalModeAnalysis {
         }
         if (let Some(pd) <- (decl as PropDecl)) {
             ref.resolvedMode = PropertyMode(pd)
-        } else if (decl is VarDecl && IsInstanceMember(decl) && !HasLocalModifier(decl, TokenKind.DEMODE)) {
-            if (let Some((fd, captured)) <- EnclosingMethod()) {
+            if (IsInstanceMember(pd)) { CheckImplicitCapture(ref) }
+        } else if (decl is VarDecl && IsInstanceMember(decl)) {
+            CheckImplicitCapture(ref)
+            if (!HasLocalModifier(decl, TokenKind.DEMODE) && (let Some((fd, _)) <- EnclosingMethod())) {
                 ref.resolvedMode = GetReceiverMode(fd)
-                if (captured) { Check(ref, ASTMode.NOT) }
             }
         }
         if ((let Some(region) <- ExclaveOwner()) && !(decl is FuncParam) && !decl.IsMemberDecl() &&
@@ -507,11 +551,9 @@ class LocalModeAnalysis {
                     ExclaveOwner().isNone() && External(receiver)) {
                     DiagMismatchedTypesWithFoundTy(diag, receiver, "an internal local receiver", "an external local value")
                 }
-            } else if (!scopes.isEmpty() && (let Some(_) <- scopes[scopes.size - 1].funcDecl) &&
-                (let Some((owner, captured)) <- EnclosingMethod())) {
+            } else if (!scopes.isEmpty() && (let Some((owner, captured)) <- EnclosingMethod())) {
                 let actual = GetReceiverMode(owner)
-                if (captured && actual != ASTMode.NOT && !(owner.outerDecl.map({ d => CopyNode(d) }) ?? false)) {
-                    // The nested function would have to capture the local receiver.
+                if (captured && !CaptureReceiver(owner)) {
                     DiagMismatchedTypesWithFoundTy(diag, call, "a non-local receiver", "captured this" + actual.Suffix())
                     return
                 }
@@ -708,6 +750,8 @@ class LocalModeAnalysis {
             }
         } else if (let Some(unary) <- (node as UnaryExpr)) {
             if (let Some(call) <- unary.desugarExpr) { unary.resolvedMode = call.resolvedMode }
+        } else if (let Some(chain) <- (node as OptionalChainExpr)) {
+            if (let Some(lowered) <- chain.desugarExpr) { chain.resolvedMode = lowered.resolvedMode }
         } else if (let Some(cast) <- (node as AsExpr)) {
             if (let Some(value) <- cast.leftExpr) { cast.resolvedMode = value.resolvedMode }
         } else if (let Some(paren) <- (node as ParenExpr)) {

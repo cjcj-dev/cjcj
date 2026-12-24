@@ -459,6 +459,36 @@ class ArenaScalarReplacementTest {
         @Expect(ir.types.ReadConstant(literal.meta).kind, UInt8(LiteralKindIndex(LiteralKind.NULL)))
     }
 
+    // Rewriting the owner stores the child through a new expression, which the child's own
+    // candidate check then looks up by id.
+    @TestCase
+    func LaterCandidateUsedByInsertedStoreKeepsItsPosition(): Unit {
+        let ir = OptIR("scalar")
+        let (_, child) = Class(ir, "Child", [])
+        let ref = ir.types.GetRefTy(child)
+        let (_, ty) = Class(ir, "Parent", [ref])
+        let bool = ir.types.GetBoolTy()
+        let caller = ir.Declare(ir.types.GetFuncTy([bool], bool), "insertedUse")
+        let root = caller.Group()
+        let entry = root.Block()
+        let read = root.Block()
+        let done = root.Block()
+        let owner = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let value = entry.Allocate(ref, child)
+        let allocations = [Def(caller, owner), Def(caller, value)]
+        entry.emit.CreateStoreElementRef(value, owner, [0], entry.id)
+        entry.Branch(caller.Param(0), read, done)
+        read.emit.CreateField(ref, owner, [0], read.id)
+        read.Jump(done)
+        done.Exit(value: Some(caller.Param(0)))
+        ir.Finish()
+
+        @Assert(ArenaScalarReplacement.RunOnPackage(ir.pkg), 1)
+        caller.Verify()
+        @Expect(caller.body.IsDeleted(allocations[0]))
+        @Expect(caller.body.IsDeleted(allocations[1]), false)
+    }
+
     @TestCase
     func LandingPadFieldAccessBlocksScalarization(): Unit {
         let ir = OptIR("scalar")

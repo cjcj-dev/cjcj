@@ -84,8 +84,8 @@ private class ArenaFieldScalarizer {
     private let acrossCFG: Bool
     private let params: HashSet<ValId>
     private let protectedValues: HashSet<ValId>
-    private let order: Array<Int64>
-    private let segment: Array<ExprId>
+    private let order: ArrayList<Int64>
+    private let segment: ArrayList<ExprId>
 
     init(body: ChirFuncArena, root: GroupId, acrossCFG: Bool) {
         this.body = body
@@ -96,8 +96,8 @@ private class ArenaFieldScalarizer {
         entry = group.entry
         params = HashSet<ValId>(ArenaOptParameters(body, group))
         protectedValues = ArenaOptProtectedValues(body)
-        order = Array<Int64>(Int64(body.ExprCount()), repeat: -1)
-        segment = Array<ExprId>(order.size, repeat: ARENA_INVALID_ID)
+        order = ArrayList<Int64>(Int64(body.ExprCount()), { _ => -1 })
+        segment = ArrayList<ExprId>(order.size, { _ => ARENA_INVALID_ID })
         IndexPaths(group)
     }
 
@@ -126,6 +126,18 @@ private class ArenaFieldScalarizer {
                 block = next
             }
         }
+    }
+
+    // Later candidates look up every expression by id, including the ones inserted here.
+    private func InsertAt(anchor: ExprId, kind: ExprKind, operands: Array<ValId>, result!: ValId = ARENA_INVALID_ID,
+        payload!: Array<UInt64> = [], loc!: UInt64 = 0): Unit {
+        let expr = body.InsertBefore(anchor, kind, operands, result: result, payload: payload, loc: loc)
+        while (order.size < Int64(body.ExprCount())) {
+            order.add(-1)
+            segment.add(ARENA_INVALID_ID)
+        }
+        order[Int64(expr)] = order[Int64(anchor)]
+        segment[Int64(expr)] = segment[Int64(anchor)]
     }
 
     private func LinearPredecessor(block: BlockId, entry: BlockId): BlockId {
@@ -268,22 +280,22 @@ private class ArenaFieldScalarizer {
         for ((expr, path) in accesses where !path.isEmpty() && !slots.contains(path)) {
             let ty = AccessType(expr)
             let slot = body.CreateValue(ARENA_LOCAL, ArenaOptRef((types as ChirTypeArena).getOrThrow(), ty))
-            body.InsertBefore(anchor, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(ty)], loc: loc)
+            InsertAt(anchor, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(ty)], loc: loc)
             let initial = if (boxed) { body.Operand(alloc, 0) } else { ZeroBefore(alloc, ty, loc) }
             // Execute the initialization at the original allocation site,
             // including on each iteration when that site is inside a loop.
-            body.InsertBefore(alloc, ExprKind.STORE, [initial, slot], loc: loc)
+            InsertAt(alloc, ExprKind.STORE, [initial, slot], loc: loc)
             slots[path] = slot
         }
         for ((expr, path) in accesses where !path.isEmpty()) {
             let slot = slots[path]
             let loc = body.ReadExpr(expr).packedLoc
             if (IsStoreAccess(expr)) {
-                body.InsertBefore(expr, ExprKind.STORE, [body.Operand(expr, 0), slot], loc: loc)
+                InsertAt(expr, ExprKind.STORE, [body.Operand(expr, 0), slot], loc: loc)
             } else {
                 let old = body.ReadExpr(expr).result
                 let result = body.CreateValue(ARENA_LOCAL, AccessType(expr))
-                body.InsertBefore(expr, ExprKind.LOAD, [slot], result: result, loc: loc)
+                InsertAt(expr, ExprKind.LOAD, [slot], result: result, loc: loc)
                 body.ReplaceUses(old, result)
             }
             body.RemoveExpr(expr)
@@ -348,7 +360,7 @@ private class ArenaFieldScalarizer {
             case _ => LiteralKind.INT
         }
         let zero = body.CreateValue(ARENA_LOCAL, ty)
-        body.InsertBefore(alloc, ExprKind.CONSTANT, [ArenaOptLiteral(body, ty, kind)], result: zero, loc: loc)
+        InsertAt(alloc, ExprKind.CONSTANT, [ArenaOptLiteral(body, ty, kind)], result: zero, loc: loc)
         return zero
     }
 
