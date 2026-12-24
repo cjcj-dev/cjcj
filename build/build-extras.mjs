@@ -255,19 +255,30 @@ function runAsync(cmd, args, opts) {
   });
 }
 
-/** cjc options of every stdx build: host and wasm32 stdx must expose the same local-mode API. */
+/** cjc options of host stdx builds: native targets expose the local-mode API. */
 const STDX_COMPILE_ARGS = Object.freeze([
   '--build-args=--experimental',
   '--build-args=--enable-local-mode',
   '--build-args=--cfg',
   '--build-args=local_mode_api=on',
 ]);
+/**
+ * cjc options of wasm32 stdx builds: WebAssembly targets forbid local-mode lowering
+ * (ArenaRuntimeChecks / IRBuilder) and match Wasm32 stdlib's local_mode_api=off.
+ */
+const WASM_STDX_COMPILE_ARGS = Object.freeze([
+  '--build-args=--experimental',
+  '--build-args=--enable-local-mode',
+  '--build-args=--cfg',
+  '--build-args=local_mode_api=off',
+]);
 const WASM_STDX_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-js']);
 const WASM_STDX_TOOLS = Object.freeze(['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']);
 
 /**
- * stdx/build.py arguments for a wasm32 `target`. Only wasm32-wasi compiles against a WASI target
- * sysroot; wasm32-js finds the WASI headers of its libc through CJCJ_WASI_SYSROOT.
+ * stdx/build.py arguments for a wasm32 `target`. Both wasm32-wasi and wasm32-js pass
+ * `--target-sysroot` explicitly because wasm32_toolchain.cmake and Zlib.cmake consume
+ * CANGJIE_TARGET_SYSROOT for both targets.
  */
 export function wasmStdxBuildArgs({ target, sdk, sysroot, jobs: jobCount }) {
   if (!WASM_STDX_TARGETS.includes(target))
@@ -276,8 +287,8 @@ export function wasmStdxBuildArgs({ target, sdk, sysroot, jobs: jobCount }) {
     '-I', 'build.py', 'build', '-t', 'release',
     '--target', target,
     '--target-toolchain', sdk + '/third_party/llvm/bin',
-    ...(target === 'wasm32-wasi' ? ['--target-sysroot', sysroot] : []),
-    ...STDX_COMPILE_ARGS,
+    '--target-sysroot', sysroot,
+    ...WASM_STDX_COMPILE_ARGS,
     '--jobs', jobCount,
   ];
 }

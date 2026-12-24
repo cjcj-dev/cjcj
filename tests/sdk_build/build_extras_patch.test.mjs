@@ -56,6 +56,8 @@ test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjp
   assert.equal(calls.length, 5);
   assert.deepEqual(calls.slice(0, 3).map(c => c.args[2]), ['clean', 'build', 'install']);
   assert.ok(calls[1].args.includes('--skip-chir') && calls[1].args.includes('--skip-syntax'));
+  assert.ok(calls[1].args.includes('--build-args=local_mode_api=on'));
+  assert.equal(calls[1].args.some(arg => arg.includes('local_mode_api=off')), false);
   for (const [i, phase] of ['build', 'install'].entries()) {
     const { args, stdx } = calls[i + 3];
     assert.deepEqual(args.slice(0, 4), [src + '/tools/build.mjs', phase, '--tool', 'cjpm']);
@@ -65,12 +67,16 @@ test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjp
   assert.equal(fs.readFileSync(sdk + '/tools/bin/cjpm', 'utf8'), 'cjpm');
 });
 
-test('wasm32 stdx arguments pass a target sysroot for WASI only', () => {
+test('wasm32 stdx arguments pass local_mode_api=off and an explicit target sysroot for both targets', () => {
   const args = (target) => wasmStdxBuildArgs({ target, sdk: '/sdk', sysroot: '/sysroot', jobs: '4' });
-  const common = ['--build-args=--experimental', '--build-args=--enable-local-mode', '--build-args=--cfg', '--build-args=local_mode_api=on', '--jobs', '4'];
-  const head = (target) => ['-I', 'build.py', 'build', '-t', 'release', '--target', target, '--target-toolchain', '/sdk/third_party/llvm/bin'];
-  assert.deepEqual(args('wasm32-wasi'), [...head('wasm32-wasi'), '--target-sysroot', '/sysroot', ...common]);
-  assert.deepEqual(args('wasm32-js'), [...head('wasm32-js'), ...common]);
+  const common = ['--build-args=--experimental', '--build-args=--enable-local-mode', '--build-args=--cfg', '--build-args=local_mode_api=off', '--jobs', '4'];
+  const head = (target) => ['-I', 'build.py', 'build', '-t', 'release', '--target', target, '--target-toolchain', '/sdk/third_party/llvm/bin', '--target-sysroot', '/sysroot'];
+  for (const target of ['wasm32-wasi', 'wasm32-js']) {
+    const actual = args(target);
+    assert.deepEqual(actual, [...head(target), ...common]);
+    assert.ok(actual.includes('--build-args=local_mode_api=off'));
+    assert.equal(actual.some(arg => arg.includes('local_mode_api=on')), false);
+  }
   assert.throws(() => args('ohos-aarch64'), /unsupported stdx --target 'ohos-aarch64'/);
 });
 
@@ -113,7 +119,11 @@ test('--only stdx --target wasm32-* builds on a private SDK copy and installs ne
       assert.equal(call.std, true, 'the target std is visible to cjc');
       assert.notEqual(call.home, sdk);
     }
-    assert.equal(calls[1].args.includes('--target-sysroot'), target === 'wasm32-wasi');
+    const sysrootIdx = calls[1].args.indexOf('--target-sysroot');
+    assert.notEqual(sysrootIdx, -1, `${target} must pass --target-sysroot`);
+    assert.equal(calls[1].args[sysrootIdx + 1], dir + '/sysroot');
+    assert.ok(calls[1].args.includes('--build-args=local_mode_api=off'));
+    assert.equal(calls[1].args.some(arg => arg.includes('local_mode_api=on')), false);
     assert.deepEqual(calls[2].args.slice(3), ['--prefix', out + '/stdx']);
     assert.equal(fs.existsSync(sdk + '/modules/' + tuple), false, 'the stage 2 SDK is unchanged');
     assert.equal(fs.existsSync(calls[0].home), false, 'the SDK copy is removed');
