@@ -456,9 +456,19 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
     if (devirtualize) {
+        let changed = HashSet<FuncId>()
         let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena,
-            closedWorld: closedWorld, jobs: jobs, inlineFrozen: inline, inlineDirect: optimize && inline)
+            closedWorld: closedWorld, jobs: jobs, inlineFrozen: inline, inlineDirect: optimize && inline,
+            optimizationLevel: options.optimizationLevel, changedBodies: changed)
         if (hadCandidates) { dump("Devirtualization") }
+        // Inlining after the main cleanup leaves argument slots and jumps behind.
+        if (optimize && !changed.isEmpty()) {
+            let selected = { id: FuncId => changed.contains(id) }
+            if (mergeBlocks) { small.RunMergeBlocks(selected: selected) }
+            ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow, allocates: true,
+                debugLoads: options.chirDebugOptimizer, selected: selected)
+            dump("DevirtualizationCleanup")
+        }
     }
     if (arrayLambdaOpt) {
         small.RunArrayLambdaOpt()

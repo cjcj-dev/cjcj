@@ -665,7 +665,7 @@ public class ArenaSmallOpts {
         })
     }
 
-    public func RunMergeBlocks(): Int64 {
+    public func RunMergeBlocks(selected!: (FuncId) -> Bool = { _ => true }): Int64 {
         RunLocal({ body =>
             let blocks = Int64(body.BlockCount())
             let revisit = ArrayList<BlockId>()
@@ -682,7 +682,7 @@ public class ArenaSmallOpts {
                 }
             }
             changed
-        })
+        }, selected: selected)
     }
 
     private func CanRemoveMergedBlock(body: ChirFuncArena, id: BlockId, block: BlockSlot): Bool {

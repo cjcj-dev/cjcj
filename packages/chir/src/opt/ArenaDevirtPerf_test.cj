@@ -2,6 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
+import cjcj::option.OptimizationLevel
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -464,6 +465,100 @@ class ArenaDevirtPerfTest {
             }
         }
         caller.Verify()
+    }
+
+    @TestCase
+    func lateInliningReportsBodiesForSelectiveCleanup(): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let root = f.Nominal("Op", interfaceDef: true)
+        let ref = ArenaOptRef(f.types, root)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
+        let cls = f.Nominal("Impl", parents: [root])
+        let method = f.Fn("eval", params: [ArenaOptRef(f.types, cls), f.int], ret: f.int,
+            owner: f.types.ReadType(cls).defId)
+        method.Exit(method.entry, args: [method.params[1]])
+        f.Table(cls, root, slot, method.id)
+        let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
+        let result = caller.Value(f.int)
+        caller.body.AppendExpr(caller.entry, ExprKind.INVOKE, [caller.Ref(slot), caller.params[0], caller.params[1]],
+            result: result, payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [result])
+        let outer = f.Fn("outer", params: [ref, f.int], ret: f.int)
+        let returned = outer.Value(f.int)
+        outer.Apply(outer.entry, caller.id, args: outer.params, result: returned)
+        outer.Exit(outer.entry, args: [returned])
+        // Not touched by devirtualization, but every cleanup pass could change it.
+        let idle = f.Fn("idle", params: [f.int], ret: f.int)
+        let unused = idle.Value(ArenaOptRef(f.types, f.int))
+        idle.body.AppendExpr(idle.entry, ExprKind.ALLOCATE, [], result: unused, payload: [UInt64(f.int)])
+        idle.body.AppendExpr(idle.entry, ExprKind.STORE, [idle.params[0], unused])
+        let next = idle.body.CreateBlock(idle.body.RootGroup())
+        idle.body.AppendExpr(idle.entry, ExprKind.GOTO, [idle.body.ReadBlock(next).value])
+        idle.Exit(next, args: [idle.params[0]])
+        idle.Verify()
+
+        let changed = HashSet<FuncId>()
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 2, inlineDirect: true, inlineFrozen: true,
+            changedBodies: changed)
+        @Expect(changed.contains(caller.id))
+        @Expect(changed.contains(outer.id))
+        @Expect(changed.contains(idle.id), false)
+        @Expect(changed.contains(method.id), false)
+
+        let jumps = outer.Count(ExprKind.GOTO)
+        let selected = { id: FuncId => changed.contains(id) }
+        let small = ArenaSmallOpts(f.pkg, jobs: 2)
+        @Expect(small.RunMergeBlocks(selected: selected) > 0)
+        ArenaLocalOptRunner.RunOnPackage(f.pkg, 2, selected: selected)
+        @Expect(outer.Count(ExprKind.GOTO) < jumps)
+        @Expect(outer.Count(ExprKind.INVOKE), 1)
+        @Expect(idle.Count(ExprKind.GOTO), 1)
+        @Expect(idle.Count(ExprKind.ALLOCATE), 1)
+        outer.Verify()
+        caller.Verify()
+
+        small.RunMergeBlocks()
+        ArenaLocalOptRunner.RunOnPackage(f.pkg, 2)
+        @Expect(idle.Count(ExprKind.GOTO), 0)
+        @Expect(idle.Count(ExprKind.ALLOCATE), 0)
+        idle.Verify()
+    }
+
+    private func LateCallsLeft(level: OptimizationLevel): Int64 {
+        let f = OptPackageFixture()
+        let root = f.Nominal("Op", interfaceDef: true)
+        let ref = ArenaOptRef(f.types, root)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
+        let cls = f.Nominal("Impl", parents: [root])
+        let implRef = ArenaOptRef(f.types, cls)
+        let method = f.Fn("eval", params: [implRef, f.int], ret: f.int, owner: f.types.ReadType(cls).defId)
+        method.Exit(method.entry, args: [method.params[1]])
+        f.Table(cls, root, slot, method.id)
+        let caller = f.Fn("apply", params: [implRef, f.int], ret: f.int)
+        var last = caller.params[1]
+        for (_ in 0..25) {
+            let receiver = caller.Value(ref)
+            caller.body.AppendExpr(caller.entry, ExprKind.CLASS_STATIC_CAST, [caller.params[0]], result: receiver)
+            let result = caller.Value(f.int)
+            caller.body.AppendExpr(caller.entry, ExprKind.INVOKE, [caller.Ref(slot), receiver, last],
+                result: result, payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+            last = result
+        }
+        caller.Exit(caller.entry, args: [last])
+        caller.Verify()
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 2, inlineDirect: true,
+            inlineFrozen: true, optimizationLevel: level)
+        caller.Verify()
+        @Expect(caller.Count(ExprKind.INVOKE), 0)
+        return caller.Count(ExprKind.APPLY)
+    }
+
+    @TestCase
+    func lateInliningUsesTheRequestedOptimizationLevel(): Unit {
+        @Expect(LateCallsLeft(OptimizationLevel.O2), 0)
+        // Size levels stop after 20 calls in one caller.
+        @Expect(LateCallsLeft(OptimizationLevel.Os), 5)
     }
 
     private func CheckGuardedDispatch(count: Int64, executable: Bool, guards: Int64,

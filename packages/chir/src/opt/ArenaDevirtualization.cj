@@ -6,7 +6,7 @@ import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
 import cjcj::utils.OverflowStrategy
-import cjcj::option.GetHardwareConcurrency
+import cjcj::option.{GetHardwareConcurrency, OptimizationLevel}
 
 func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr: ExprId, kind: ExprKind,
     clonedSlot!: ValId = ARENA_INVALID_ID): ValId {
@@ -657,9 +657,12 @@ public class ArenaDevirtualization {
         return changed
     }
 
+    // `changedBodies` receives every function whose body this pass edited.
     public static func RunOnPackageWithCandidates(pkg: ChirArenaPackage, instantiatedOnly!: Bool = false,
         closedWorld!: Bool = false, jobs!: Int64 = Int64(GetHardwareConcurrency()),
-        inlineFrozen!: Bool = false, inlineDirect!: Bool = false): (Int64, Bool) {
+        inlineFrozen!: Bool = false, inlineDirect!: Bool = false,
+        optimizationLevel!: OptimizationLevel = OptimizationLevel.O2,
+        changedBodies!: HashSet<FuncId> = HashSet<FuncId>()): (Int64, Bool) {
         let types = pkg.typeArena
         let candidates = Array<Option<ArrayList<ExprId>>>(Int64(types.FunctionCount()), repeat: None)
         types.WithReadOnlyTypes({ =>
@@ -751,6 +754,7 @@ public class ArenaDevirtualization {
             if (edits.isEmpty()) { continue }
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
             ArenaOptClearWirePredecessors(pkg, body)
+            changedBodies.add(UInt32(i))
             let specialized = ArrayList<ExprId>()
             let direct = ArrayList<ExprId>()
             for (expr in edits) {
@@ -767,13 +771,18 @@ public class ArenaDevirtualization {
         for (id in frozen.functions) {
             let body = pkg.GetBody(id).getOrThrow()
             let sites = DispatchCalls(body) ?? continue
-            changed += Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns).size
+            let edits = Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns).size
+            if (edits != 0) { changedBodies.add(id) }
+            changed += edits
         }
         if (inlineFrozen && (!callers.isEmpty() || !directCallers.isEmpty())) {
-            let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
+            let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(optimizationLevel: optimizationLevel,
+                alwaysInline: frozen.functions.toArray()), jobs: jobs)
             for (id in frozen.functions) {
                 let body = pkg.GetBody(id).getOrThrow()
-                for (expr in 0..body.ExprCount()) { inliner.TryInline(body, expr) }
+                for (expr in 0..body.ExprCount()) {
+                    if (inliner.TryInline(body, expr)) { changedBodies.add(id) }
+                }
                 body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                 body.Unfreeze()
             }
@@ -791,10 +800,13 @@ public class ArenaDevirtualization {
                 changed
             })
             for (i in 0..edited.size) {
-                if (edited[i]) { ArenaOptClearWirePredecessors(pkg, callers[i][0]) }
+                if (edited[i]) {
+                    ArenaOptClearWirePredecessors(pkg, callers[i][0])
+                    changedBodies.add(callers[i][0].FunctionId())
+                }
             }
             // A callee can also contain edited sites. Clone these bodies serially.
-            if (!guarded.isEmpty()) { inliner.InlineGuardedDispatch(guarded) }
+            if (!guarded.isEmpty()) { inliner.InlineGuardedDispatch(guarded, changedBodies) }
             for ((body, expressions) in directCallers) {
                 let effects = ArenaOptEffectMap()
                 var inlined = 0i64
@@ -803,6 +815,7 @@ public class ArenaDevirtualization {
                     if (inliner.TryInline(body, expr, count: inlined, localEffects: Some(effects))) { inlined++ }
                 }
                 if (inlined != 0) {
+                    changedBodies.add(body.FunctionId())
                     body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                     body.Unfreeze()
                     ArenaOptClearWirePredecessors(pkg, body)

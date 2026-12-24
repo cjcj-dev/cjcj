@@ -328,7 +328,8 @@ public class ArenaFunctionInline {
     // Guard expansion can push a small single-use dispatcher over the backend
     // inline threshold. Keep it in its caller, with a bounded budget for arms
     // that have no other direct call site. TryInline still checks legality.
-    func InlineGuardedDispatch(guarded: ArrayList<(ChirFuncArena, ArrayList<ExprId>)>): Unit {
+    func InlineGuardedDispatch(guarded: ArrayList<(ChirFuncArena, ArrayList<ExprId>)>,
+        changedBodies: HashSet<FuncId>): Unit {
         pkg.MarkGlobalUsesDirty()
         pkg.EnsureGlobalUses(jobs: jobs)
         let uses = pkg.funcUses
@@ -349,12 +350,13 @@ public class ArenaFunctionInline {
                 let source = pkg.GetBody(target) ?? continue
                 if (graph.DirectCallCount(target) == 1 && FitsInlineSize(source, 384, countDebug: false) &&
                     FitsInlineSize(dispatch, 512, countDebug: false)) {
-                    TryInline(dispatch, arm, force: true)
+                    if (TryInline(dispatch, arm, force: true)) { changedBodies.add(id) }
                 }
             }
             dispatch.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
             dispatch.Unfreeze()
             if (TryInline(caller, call, force: true)) {
+                changedBodies.add(callerId)
                 caller.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                 caller.Unfreeze()
             }
