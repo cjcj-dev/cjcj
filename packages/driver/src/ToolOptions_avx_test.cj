@@ -57,4 +57,21 @@ class ToolOptionsAvxUnlockTest {
         @Expect(args.contains("-mattr=+tagged-globals"))
         @Expect(!args.contains("-mattr=-avx"))
     }
+
+    @TestCase
+    func externalOptGetsTheSelectedCpu(): Unit {
+        let opts = DriverOptions()
+        opts.target.arch = ArchType.X86_64
+        for ((cpu, expected) in [("skylake", ["-mcpu=skylake"]), ("native", ["-mcpu=native"]),
+            ("generic", Array<String>()), ("", Array<String>())]) {
+            opts.targetCPU = Some(cpu)
+            let args = ArrayList<String>()
+            OPTSetTargetCPUOptions({ arg => args.add(arg) }, opts)
+            @Expect(args.toArray(), expected)
+        }
+        opts.targetCPU = None
+        let args = ArrayList<String>()
+        OPTSetTargetCPUOptions({ arg => args.add(arg) }, opts)
+        @Expect(args.size, 0)
+    }
 }

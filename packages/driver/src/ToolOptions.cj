@@ -192,6 +192,16 @@ public func OPTSetTripleOptions(setOptionHandler: (String) -> Unit, driverOption
     SetMtripleOption(setOptionHandler, driverOptions)
 }
 
+// The in-process backend gives its optimizer the CPU directly, so this serves the external opt only.
+public func OPTSetTargetCPUOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
+    if (let Some(cpu) <- driverOptions.targetCPU) {
+        // "generic" is the default of opt. Naming it would add a target-cpu attribute to every function.
+        if (!cpu.isEmpty() && cpu != "generic") {
+            setOptionHandler("-mcpu=" + cpu)
+        }
+    }
+}
+
 public func OPTSetTransparentOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     SetOptionStringArgs(setOptionHandler, driverOptions.optArg)
 }
