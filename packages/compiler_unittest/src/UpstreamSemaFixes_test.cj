@@ -1,7 +1,9 @@
 package cjcj::compiler_unittest
 
 import cjcj::basic.{DiagCategory, DiagKindRefactor, GetDiagnoseCategory}
+import cjcj::chir.{ArenaExprKind, ExprKind}
 import cjcj::frontend.CompileStage
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -419,5 +421,166 @@ class UpstreamSemaFixesTest {
             """)
         @Expect(CountKind(result, DiagKindRefactor.sema_use_mutable_func_alone), 1)
         @Expect(result.diag.GetErrorCount(), 1u64)
+    }
+
+    // 7d504534, 8328f4ef
+    @TestCase
+    func parenthesizedMutationNeedsMutMethod(): Unit {
+        let immutable = CompileSema("""
+            struct Inner {
+                var n = 0
+                mut func bump(): Unit { n = 1 }
+            }
+            struct S {
+                var a = Inner()
+                var arr: VArray<Int64, $3> = VArray<Int64, $3>(repeat: 0)
+                var v = 0
+                func f0(): Unit { (a).bump() }
+                func f1(): Unit { (this.a).bump() }
+                func f2(): Unit { (this).a.bump() }
+                func f3(): Unit { ((this).a).bump() }
+                func f4(): Unit { (this).v++ }
+                func f5(): Unit { (this).arr[0]++ }
+                func f6(): Unit { ((this).arr)[0]++ }
+                func f7(): Unit { (this).a.n++ }
+                func f8(): Unit { (a).n++ }
+                func f9(): Unit { (this.a).n++ }
+            }
+            """)
+        @Expect(CountKind(immutable, DiagKindRefactor.sema_cannot_modify_var), 10)
+        @Expect(immutable.diag.GetErrorCount(), 10u64)
+        let mutable = CompileSema("""
+            struct Inner {
+                var n = 0
+                mut func bump(): Unit { n = 1 }
+            }
+            struct S {
+                var a = Inner()
+                var arr: VArray<Int64, $3> = VArray<Int64, $3>(repeat: 0)
+                var v = 0
+                mut func f0(): Unit { (a).bump() }
+                mut func f1(): Unit { (this.a).bump() }
+                mut func f2(): Unit { (this).a.bump() }
+                mut func f3(): Unit { ((this).a).bump() }
+                mut func f4(): Unit { (this).v++ }
+                mut func f5(): Unit { (this).arr[0]++ }
+                mut func f6(): Unit { ((this).arr)[0]++ }
+                mut func f7(): Unit { (this).a.n++ }
+                mut func f8(): Unit { (a).n++ }
+                mut func f9(): Unit { (this.a).n++ }
+            }
+            """)
+        @Expect(mutable.ok, true)
+        // The parser already rejects a parenthesized receiver on the left of an assignment.
+        let assignment = CompileSema("""
+            struct S {
+                var arr: VArray<Int64, $3> = VArray<Int64, $3>(repeat: 0)
+                var v = 0
+                func f(): Unit { (this).arr[0] = 1 }
+                func g(): Unit { (this).v = 1 }
+            }
+            """)
+        @Expect(assignment.ok, false)
+        @Expect(assignment.diag.GetErrorCount() > 0u64, true)
+    }
+
+    // 8328f4ef
+    @TestCase
+    func closureRejectsParenthesizedReceiver(): Unit {
+        // Struct captures are reported at both `this` and the member access. The two constructor diagnostics are
+        // identical, so they collapse into one when they also start at the same position, as in `this.x`.
+        for ((receiver, constructorErrors) in [("this", 1), ("(this)", 2), ("((this))", 2)]) {
+            let mutMethod = CompileSema("""
+                struct S {
+                    var x = 1
+                    mut func f(): Int64 { let l = { => ${receiver}.x }; l() }
+                }
+                """)
+            @Expect(CountKind(mutMethod, DiagKindRefactor.sema_capture_this_or_instance_field_in_func), 2)
+            @Expect(mutMethod.diag.GetErrorCount(), 2u64)
+            let constructor = CompileSema("""
+                struct S {
+                    let x: Int64
+                    init() { x = 1; let l = { => ${receiver}.x }; l() }
+                }
+                """)
+            @Expect(CountKind(constructor, DiagKindRefactor.sema_illegal_capture_this), constructorErrors)
+            @Expect(constructor.diag.GetErrorCount(), UInt64(constructorErrors))
+            let finalizer = CompileSema("""
+                class C {
+                    var x = 1
+                    ~init() { let l = { => ${receiver}.x }; l() }
+                }
+                """)
+            @Expect(CountKind(finalizer, DiagKindRefactor.sema_capture_this_or_instance_field_in_func), 1)
+            @Expect(finalizer.diag.GetErrorCount(), 1u64)
+        }
+    }
+
+    // 8328f4ef
+    @TestCase
+    func parenthesizedReceiverCallReturnsThis(): Unit {
+        let declared = CompileSema("""
+            open class C {
+                public func returnsThis(): This { this }
+                public func plain(): This { this.returnsThis() }
+                public func wrapped(): This { (this).returnsThis() }
+                public func nested(): This { return ((this)).returnsThis() }
+            }
+            """)
+        @Expect(declared.ok, true)
+        @Expect(declared.diag.GetErrorCount(), 0u64)
+        let inferred = CompileSema("""
+            open class C {
+                public func returnsThis(): This { this }
+                public func wrapped() { (this).returnsThis() }
+            }
+            class D <: C {}
+            func use(d: D): D { d.wrapped() }
+            """)
+        @Expect(inferred.ok, true)
+        @Expect(inferred.diag.GetErrorCount(), 0u64)
+        // Another instance is still not the receiver.
+        let other = CompileSema("""
+            open class C {
+                public func returnsThis(): This { this }
+                public func bad(c: C): This { (c).returnsThis() }
+            }
+            """)
+        @Expect(other.ok, false)
+    }
+
+    // 8328f4ef
+    @TestCase
+    func parenthesizedSuperCallIsNotVirtual(): Unit {
+        let result = CompileSource("""
+            package paren_super
+            public open class Base {
+                public open func plain(): Int64 { 1 }
+                public open func wrapped(): Int64 { 1 }
+                public open func hook(): Int64 { 1 }
+            }
+            public open class Derived <: Base {
+                public override func plain(): Int64 { super.plain() }
+                public override func wrapped(): Int64 { (super).wrapped() }
+                public func control(): Int64 { (this).hook() }
+            }
+            """, stage: CompileStage.CHIR)
+        @Assert(result.ok)
+        let arena = result.instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
+        let types = arena.typeArena
+        let virtualCallers = ArrayList<String>()
+        for (id in 0..arena.FunctionCount()) {
+            if (let Some(body) <- arena.GetBody(id)) {
+                for (e in 0..body.ExprCount() where !body.IsDeleted(e)) {
+                    match (ArenaExprKind(body.ReadExpr(e).kind)) {
+                        case ExprKind.INVOKE | ExprKind.TRY_INVOKE =>
+                            virtualCallers.add(types.ReadString(types.ReadFunction(id).sourceName))
+                        case _ => ()
+                    }
+                }
+            }
+        }
+        @Expect(virtualCallers.toArray(), ["control"])
     }
 }

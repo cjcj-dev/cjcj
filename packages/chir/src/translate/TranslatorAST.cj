@@ -29,6 +29,7 @@ import cjcj::ast.FuncTy as AstFuncTy
 import cjcj::ast.IfExpr as AstIfExpr
 import cjcj::ast.InterfaceTy as AstInterfaceTy
 import cjcj::ast.InterfaceDecl as AstInterfaceDecl
+import cjcj::ast.IsThisOrSuper
 import cjcj::ast.JumpExpr as AstJumpExpr
 import cjcj::ast.LambdaExpr as AstLambdaExpr
 import cjcj::ast.LetPatternDestructor as AstLetPatternDestructor
@@ -555,10 +556,7 @@ class TranslatorAST {
     }
 
     static func IsThisOrSuperRef(expr: AstExpr): Bool {
-        if (let Some(refExpr) <- (expr as AstRefExpr)) {
-            return refExpr.isThis || refExpr.isSuper
-        }
-        return false
+        return IsThisOrSuper(expr)
     }
 
     static func IsStructOrClassCtorCall(expr: AstCallExpr, calleeDecl: AstFuncDecl): Bool {

@@ -352,15 +352,6 @@ public func UnwrapParenExpr(expr: Expr): Expr {
     return current
 }
 
-// Return the `this` or `super` reference behind any number of parentheses.
-public func GetThisOrSuper(expr: Option<Expr>): Option<RefExpr> {
-    let inner = UnwrapParenExpr(expr ?? return None)
-    if (let Some(refExpr) <- (inner as RefExpr)) {
-        return if (refExpr.isThis || refExpr.isSuper) { Some(refExpr) } else { None }
-    }
-    return None
-}
-
 // Parentheses around `this` or `super` do not turn a member receiver into a standalone value.
 public func SetReceiverIsNotAlone(baseExpr: Expr): Unit {
     if (let Some(receiver) <- GetThisOrSuper(baseExpr)) {

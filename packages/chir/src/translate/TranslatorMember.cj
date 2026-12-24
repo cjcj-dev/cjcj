@@ -6,6 +6,7 @@ import cjcj::utils.{CJC_ABORT, CJC_ASSERT, InternalError, OverflowStrategy}
 import cjcj::sema.GenericInstantiation.{GetDeclTy, GetOuterStructDecl}
 import cjcj::ast.ASTKind
 import cjcj::ast.GetReceiverMode
+import cjcj::ast.GetThisOrSuper
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::ast.CallExpr as AstCallExpr
 import cjcj::ast.ClassDecl as AstClassDecl
@@ -83,10 +84,7 @@ extend Translator {
 
         let thisDerefTy = StripAllRefs(pool, thisType)
         var isVirtualFuncCall = false
-        var isSuper = false
-        if (let Some(base) <- (baseExpr as AstRefExpr)) {
-            isSuper = base.isSuper
-        }
+        let isSuper = GetThisOrSuper(baseExpr).map({receiver => receiver.isSuper}) ?? false
         if (IsCustom(pool, thisDerefTy)) {
             if (!funcDecl.TestAttr(AstAttribute.STATIC)) {
                 isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(pool, DefOf(pool, thisDerefTy), funcDecl, isSuper)

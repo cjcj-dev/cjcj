@@ -498,12 +498,26 @@ public func CheckIfUseInout(decl: FuncDecl): Bool {
 
 }
 
-private func CheckMutationInStruct(diag: BasicDiagnosticEngine, ctx: ASTContext, expr: Expr): Unit {
-    if (let None <- expr.GetTarget()) {
+// Strip parentheses and VArray subscripts to find the expression whose value is being modified.
+private func GetMutationBase(expr: Expr): Expr {
+    var base = UnwrapParenExpr(expr)
+    while (let Some(subscript) <- (base as SubscriptExpr)) {
+        if (!subscript.IsVArrayAccess()) {
+            break
+        }
+        base = UnwrapParenExpr(subscript.baseExpr.getOrThrow())
+    }
+    return base
+}
+
+public func CheckMutationInStruct(diag: BasicDiagnosticEngine, ctx: ASTContext, expr: Expr): Unit {
+    let base = GetMutationBase(expr)
+    let target = base.GetTarget() ?? (return)
+    if (target.astKind != ASTKind.VAR_DECL || target.TestAttr(Attribute.STATIC)) {
         return
     }
-    let target = expr.GetTarget().getOrThrow()
-    if (target.astKind != ASTKind.VAR_DECL || target.TestAttr(Attribute.STATIC)) {
+    // Immutable VArray bindings already have an assignment diagnostic.
+    if (!refEq(base, expr) && !((target as VarDecl).getOrThrow().isVar)) {
         return
     }
     if (let None <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, expr.scopeName)) {
@@ -529,7 +543,7 @@ private func CheckMutationInStruct(diag: BasicDiagnosticEngine, ctx: ASTContext,
         if (Ty.IsTyCorrect(outDeclTy) && outDeclTy.IsStruct()) {
             if (let Some(structTy) <- (outDeclTy as StructTy)) {
                 if (let Some(structDecl) <- structTy.declPtr) {
-                    CheckMutationInStructNonMut(diag, structDecl, expr)
+                    CheckMutationInStructNonMut(diag, structDecl, base)
                 }
             }
         }
@@ -738,7 +752,7 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
                         break
                     }
                 }
-                if (let Some(refExpr) <- (baseExpr as RefExpr)) {
+                if (let Some(refExpr) <- GetThisOrSuper(baseExpr)) {
                     if (refExpr.isThis) {
                         if (let Some(target) <- memberAccess.GetTarget()) {
                             if (ContainsDeclKey(forbiddenVars, target)) {
@@ -749,7 +763,7 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
                         }
                     }
                 }
-                current = Some(baseExpr)
+                current = Some(UnwrapParenExpr(baseExpr))
                 continue
             }
         }

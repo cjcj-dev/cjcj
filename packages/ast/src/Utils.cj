@@ -425,11 +425,20 @@ private func getExprTarget(expr: Expr): Option<Decl> {
     return None
 }
 
-public func IsThisOrSuper(expr: Expr): Bool {
-    if (let Some(refExpr) <- (expr as RefExpr)) {
-        return refExpr.isThis || refExpr.isSuper
+// Return the `this` or `super` reference behind any number of parentheses.
+public func GetThisOrSuper(expr: Option<Expr>): Option<RefExpr> {
+    var inner = expr ?? return None
+    while (let Some(paren) <- (inner as ParenExpr)) {
+        inner = paren.expr ?? return None
     }
-    return false
+    if (let Some(refExpr) <- (inner as RefExpr)) {
+        return if (refExpr.isThis || refExpr.isSuper) { Some(refExpr) } else { None }
+    }
+    return None
+}
+
+public func IsThisOrSuper(expr: Expr): Bool {
+    return GetThisOrSuper(expr).isSome()
 }
 
 public func GetAccessLevel(node: Node): AccessLevel {

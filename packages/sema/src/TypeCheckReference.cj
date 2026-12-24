@@ -401,62 +401,6 @@ public func CheckInvalidRefInCFunc(
     }
 }
 
-// Strip parentheses and VArray subscripts to find the expression whose value is being modified.
-private func GetMutationBase(expr: Expr): Expr {
-    var base = UnwrapParenExpr(expr)
-    while (let Some(subscript) <- (base as SubscriptExpr)) {
-        if (!subscript.IsVArrayAccess()) {
-            break
-        }
-        base = UnwrapParenExpr(subscript.baseExpr.getOrThrow())
-    }
-    return base
-}
-
-private func TypeCheckReferenceCheckMutationInStruct(
-    diag: BasicDiagnosticEngine,
-    ctx: ASTContext,
-    expr: Expr
-): Unit {
-    let base = GetMutationBase(expr)
-    let target = base.GetTarget() ?? (return)
-    if (target.astKind != ASTKind.VAR_DECL || target.TestAttr(Attribute.STATIC)) {
-        return
-    }
-    // Immutable VArray bindings already have an assignment diagnostic.
-    if (!refEq(base, expr) && !((target as VarDecl).getOrThrow().isVar)) {
-        return
-    }
-    if (let None <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, expr.scopeName)) {
-        return
-    }
-    let outFuncSymbol = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, expr.scopeName).getOrThrow()
-    if (let None <- outFuncSymbol.node) {
-        return
-    }
-    let outFuncNode = outFuncSymbol.node.getOrThrow()
-    if (outFuncNode.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.MUT)) {
-        return
-    }
-    if (let None <- ScopeManager.GetCurOuterDeclOfScopeLevelX(ctx, expr, 0u32)) {
-        return
-    }
-    let outDeclSymbol = ScopeManager.GetCurOuterDeclOfScopeLevelX(ctx, expr, 0u32).getOrThrow()
-    if (let None <- outDeclSymbol.node) {
-        return
-    }
-    let outDeclNode = outDeclSymbol.node.getOrThrow()
-    if (let Some(outDeclTy) <- outDeclNode.GetTy()) {
-        if (Ty.IsTyCorrect(outDeclTy) && outDeclTy.IsStruct()) {
-            if (let Some(structTy) <- (outDeclTy as StructTy)) {
-                if (let Some(structDecl) <- structTy.declPtr) {
-                    CheckMutationInStructNonMut(diag, structDecl, base)
-                }
-            }
-        }
-    }
-}
-
 internal func RecommendImportForMemberAccess(
     tm: TypeManager,
     importManager: Option<SemaImportManager>,
@@ -1941,11 +1885,11 @@ private func TypeCheckReferenceCheckLegalityForExpr(
     }
     if (let Some(assignExpr) <- (expr as AssignExpr)) {
         if (let Some(leftValue) <- assignExpr.leftValue) {
-            TypeCheckReferenceCheckMutationInStruct(diag, ctx, leftValue)
+            CheckMutationInStruct(diag, ctx, leftValue)
         }
     } else if (let Some(incOrDecExpr) <- (expr as IncOrDecExpr)) {
         if (let Some(targetExpr) <- incOrDecExpr.expr) {
-            TypeCheckReferenceCheckMutationInStruct(diag, ctx, targetExpr)
+            CheckMutationInStruct(diag, ctx, targetExpr)
         }
     }
     return VisitAction.WALK_CHILDREN
@@ -1987,7 +1931,7 @@ private func TypeCheckReferenceCheckLegalityOfReferenceInternal(
         if (let Some(funcArg) <- (current as FuncArg)) {
             if (funcArg.withInout) {
                 if (let Some(argExpr) <- funcArg.expr) {
-                    TypeCheckReferenceCheckMutationInStruct(diag, ctx, argExpr)
+                    CheckMutationInStruct(diag, ctx, argExpr)
                 }
             }
         } else if (let Some(funcDecl) <- (current as FuncDecl)) {
