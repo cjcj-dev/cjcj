@@ -175,6 +175,12 @@ static bool hasArrayViewFieldsAt(Type *Ty, uint64_t Offset,
   }
 }
 
+// These ABI attributes also disqualify the caller's Array storage, even
+// when the argument otherwise has a valid byval or native Array layout.
+static constexpr Attribute::AttrKind UnsupportedArrayABIAttrs[] = {
+    Attribute::SwiftError, Attribute::SwiftSelf, Attribute::SwiftAsync,
+    Attribute::Nest, Attribute::StackAlignment};
+
 // AS0 alone does not rule out a global or a pointer obtained from the heap.
 // Like isCJPlainStorage, prove every incoming path, but also track the view
 // offset and recognize the native Array value-parameter ABI.
@@ -228,6 +234,9 @@ static bool isSafeArrayViewStorage(Value *Buf, const DataLayout &DL) {
         return false;
       StorageTy = AI->getAllocatedType();
     } else if (auto *Arg = dyn_cast<Argument>(V)) {
+      for (auto Kind : UnsupportedArrayABIAttrs)
+        if (Arg->hasAttribute(Kind))
+          return false;
       if (Arg->hasByValAttr()) {
         StorageTy = Arg->getParamByValType();
       } else {
@@ -271,6 +280,9 @@ static bool hasStdBinaryReadABI(const CallBase &CB, const Function &Callee,
         CB.paramHasAttr(I, Attribute::ByRef) ||
         CB.paramHasAttr(I, Attribute::InReg))
       return false;
+    for (auto Kind : UnsupportedArrayABIAttrs)
+      if (CB.paramHasAttr(I, Kind))
+        return false;
   }
   for (Type *Layout : {getCJParamLayout(&Callee, 0),
                        getCJCallParamLayout(&CB, 0)})

@@ -768,6 +768,16 @@ define i64 @neg_missing_param_layout(ptr noalias readonly dereferenceable(24) %b
   ret i64 %v
 }
 
+; The fast path's field GEPs are invalid uses of a swifterror argument.
+; Keep O2 statepoint rewriting from dropping the call's swifterror attribute.
+; CHECK-LABEL: define i64 @neg_swifterror(
+; CHECK-NEXT:    %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr swifterror %buf, ptr @UInt64.ti, ptr @UInt64.ti)
+; CHECK-NEXT:    ret i64 %v
+define i64 @neg_swifterror(ptr swifterror readonly dereferenceable(24) %buf) gc "cangjie" !cj.param.layouts !0 {
+  %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(ptr swifterror %buf, ptr @UInt64.ti, ptr @UInt64.ti) "gc-leaf-function"
+  ret i64 %v
+}
+
 ; CHECK-LABEL: define i64 @neg_call_view(
 ; CHECK-NOT:     endian.
 ; CHECK:         %v = call i64 @_CNarXm16readLittleEndianHRNat5ArrayIhE(
