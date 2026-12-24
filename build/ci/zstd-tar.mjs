@@ -20,19 +20,30 @@ function exited(child, label) {
   });
 }
 
-async function packZstd(archive, tar, args) {
+export async function packZstd(archive, tar, args) {
+  // Level 1: the reader is a runner a few MB/s of network away, not long-term storage.
+  const compress = zlib.createZstdCompress({
+    chunkSize: CHUNK,
+    params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 },
+  });
   const child = childProcess.spawn(tar, args, { stdio: ['ignore', 'pipe', 'inherit'] });
   const done = exited(child, tar);
+  const out = fs.createWriteStream(archive);
+  const closed = new Promise((resolve) => out.once('close', resolve));
+  const pipe = pipeline(child.stdout, compress, out);
   try {
-    // Level 1: the reader is a runner a few MB/s of network away, not long-term storage.
-    const compress = zlib.createZstdCompress({
-      chunkSize: CHUNK,
-      params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 },
-    });
-    await Promise.all([done, pipeline(child.stdout, compress, fs.createWriteStream(archive))]);
+    await Promise.all([done, pipe]);
   } catch (error) {
+    // Windows cannot delete the archive while it is open, and an open still in flight would recreate
+    // it afterwards: let everything that touches the file finish first.
     child.kill();
-    fs.rmSync(archive, { force: true });
+    out.destroy();
+    await Promise.allSettled([done, pipe, closed]);
+    try {
+      fs.rmSync(archive, { force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (cleanup) {
+      console.error(`cannot remove the partial ${archive}: ${cleanup.message}`);
+    }
     throw error;
   }
 }
@@ -63,7 +74,9 @@ async function extractZstd(archive, tar, args) {
   await done;
 }
 
-const [mode, archive, tar, ...args] = process.argv.slice(2);
-if (mode === 'pack') await packZstd(archive, tar, args);
-else if (mode === 'extract') await extractZstd(archive, tar, args);
-else throw Error('usage: zstd-tar.mjs pack|extract <archive> <tar> <args>');
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(import.meta.filename)) {
+  const [mode, archive, tar, ...args] = process.argv.slice(2);
+  if (mode === 'pack') await packZstd(archive, tar, args);
+  else if (mode === 'extract') await extractZstd(archive, tar, args);
+  else throw Error('usage: zstd-tar.mjs pack|extract <archive> <tar> <args>');
+}

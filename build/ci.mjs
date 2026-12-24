@@ -544,6 +544,7 @@ export const SUBCOMMANDS = Object.freeze({
   async 'sccache-artifact-restore'(options) {
     const { restoreSccacheArtifact } = await import('./ci/sccache-artifact.mjs');
     const run = restoreSccacheArtifact({ name: options.name, dir: options.dir });
+    if (options['github-output']) writeOutputs(options['github-output'], { run });
     console.log(run ? `sccache: started from ${options.name} of Prepare run ${run}` : `sccache: no usable ${options.name} artifact`);
   },
   async 'sccache-backend'(options) {

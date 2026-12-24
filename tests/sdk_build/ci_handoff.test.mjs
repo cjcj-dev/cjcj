@@ -4,14 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { extractArchive, extractTarCommand, isZstdFile, repo, tar, zstdExtractCommand, zstdPackCommand } from '../../build/common.mjs';
 import { restoreSccacheArtifact, selectSccacheArtifacts } from '../../build/ci/sccache-artifact.mjs';
 import { parseArtifactList, startDownload, waitDownload } from '../../build/ci/background-download.mjs';
+import { packZstd } from '../../build/ci/zstd-tar.mjs';
 import { parallelZipCommand, sevenZip } from '../../build/package/layout.mjs';
 
 const scratch = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-handoff-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 };
 const read = (file) => fs.readFileSync(path.join(repo, file), 'utf8');
@@ -125,6 +127,8 @@ test('Prepare publishes the artifact its sessions fall back to', () => {
   const step = action.slice(action.indexOf('- name: Start from the newest sccache artifact'));
   assert.match(step, /^.*\n\s+if: .*steps\.restore\.outputs\.cache-matched-key == ''\n\s+continue-on-error: true/);
   assert.ok(action.indexOf('Start from the newest sccache artifact') < action.indexOf('id: server'));
+  assert.match(action, /ARTIFACT_RUN: \$\{\{ steps\.artifact\.outputs\.run \}\}/);
+  assert.match(prepare, / && steps\.sccache_archive\.outcome != 'skipped'\n\s+run: rm -f "\$RUNNER_TEMP\/sccache-artifact\/sccache\.tar"/);
 });
 
 test('the multi-GB hand-offs are packed with zstd', () => {
@@ -163,19 +167,106 @@ test('artifact lists skip the entries a workflow leaves out and reject anything 
   for (const bad of ['host-sdk', '12', '0 a', '12 a b', '12 a;b']) assert.throws(() => parseArtifactList(bad), /artifact list/);
 });
 
-test('a background download finishes on its own and reports every failure to wait', { skip: process.platform === 'win32' }, async (t) => {
+// Stands in for `gh run download <run> --name <artifact> --dir <dir>`; the artifact picks the outcome.
+function fakeGh(temp) {
+  const file = path.join(temp, 'gh.mjs');
+  fs.writeFileSync(file, `import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+const [run, , artifact, , dir] = process.argv.slice(4);
+if (artifact === 'broken') { console.log('no such artifact'); process.exit(3); }
+if (artifact === 'crash') { console.log('taking the worker down'); process.kill(process.ppid, 'SIGKILL'); process.exit(); }
+if (artifact === 'held') {
+  console.log('still downloading');
+  while (fs.existsSync(dir) && !fs.existsSync(path.join(dir, 'release'))) await sleep(20);
+}
+await sleep(100);
+fs.writeFileSync(path.join(dir, artifact), run);
+`);
+  return [process.execPath, file];
+}
+
+function downloads(t) {
   const temp = scratch(t);
-  const gh = path.join(temp, 'gh');
-  fs.writeFileSync(gh, '#!/bin/sh\n[ "$5" != broken ] || { echo no such artifact; exit 3; }\nsleep 0.2\necho "$3" > "$7/$5"\n', { mode: 0o755 });
   const dir = path.join(temp, 'out');
-  startDownload({ name: 'ok', artifacts: '7 a\n8 b', dir, temp, gh });
-  await waitDownload({ name: 'ok', temp, pollMs: 20 });
-  assert.equal(fs.readFileSync(path.join(dir, 'a'), 'utf8'), '7\n');
-  assert.equal(fs.readFileSync(path.join(dir, 'b'), 'utf8'), '8\n');
-  startDownload({ name: 'bad', artifacts: '7 a\n8 broken', dir, temp, gh });
-  await assert.rejects(waitDownload({ name: 'bad', temp, pollMs: 20 }), /broken of run 8: gh exited 3/);
-  await assert.rejects(waitDownload({ name: 'never', temp, pollMs: 5, timeoutMs: 20 }), /did not finish/);
-  assert.throws(() => startDownload({ name: 'none', artifacts: '\n', dir, temp, gh }), /no artifacts/);
+  const gh = fakeGh(temp);
+  const printed = [];
+  return {
+    temp, dir, gh, printed,
+    start: (name, artifacts) => startDownload({ name, artifacts, dir, temp, gh }),
+    wait: (name, options) => waitDownload({ name, temp, pollMs: 20, timeoutMs: 60_000, print: (text) => printed.push(text), ...options }),
+    release: () => fs.writeFileSync(path.join(dir, 'release'), ''),
+  };
+}
+
+test('a background download finishes on its own and reports every failure to wait', async (t) => {
+  const { dir, printed, start, wait } = downloads(t);
+  start('ok', '7 a\n8 b');
+  await wait('ok');
+  assert.equal(fs.readFileSync(path.join(dir, 'a'), 'utf8'), '7');
+  assert.equal(fs.readFileSync(path.join(dir, 'b'), 'utf8'), '8');
+  start('bad', '7 a\n8 broken');
+  await assert.rejects(wait('bad'), /broken of run 8: gh exited 3/);
+  assert.match(printed.join(''), /no such artifact/);
+  await assert.rejects(wait('never', { timeoutMs: 20 }), /did not finish/);
+  assert.throws(() => start('none', '\n'), /no artifacts/);
+});
+
+test('a background download whose worker dies fails at once, with its log', async (t) => {
+  const { printed, start, wait } = downloads(t);
+  start('crash', '7 crash');
+  await assert.rejects(wait('crash'), /died without reporting a result/);
+  assert.match(printed.join(''), /taking the worker down/);
+});
+
+test('a background download that takes too long fails with its log', async (t) => {
+  const { temp, printed, start, wait, release } = downloads(t);
+  start('slow', '7 held');
+  const log = path.join(temp, 'download-slow.log');
+  while (!fs.readFileSync(log, 'utf8').includes('still downloading')) await sleep(20);
+  await assert.rejects(wait('slow', { timeoutMs: 50 }), /did not finish/);
+  assert.match(printed.join(''), /still downloading/);
+  release();
+  await wait('slow');
+});
+
+test('an unexpected exception in the worker is reported as a failure', async (t) => {
+  const { temp, wait } = downloads(t);
+  const worker = path.join(repo, 'build/ci/background-download.mjs');
+  assert.equal(exec([process.execPath, [worker, 'lost', temp]]).status, 0);
+  await assert.rejects(wait('lost'), /failed: Error: ENOENT.*download-lost\.request\.json/);
+});
+
+// The Actions runner reads a step until its pipes close and then kills what still holds them. The shell
+// redirection matters on Windows: cmd keeps the original pipe as an extra inheritable handle, which
+// reaches the step's process outside of its stdio, where Node does not stop it from being passed on.
+test('a background download does not keep the output pipes of its step open', async (t) => {
+  const { temp, dir, gh, wait, release } = downloads(t);
+  const step = path.join(temp, 'step.mjs');
+  fs.writeFileSync(step, `import { startDownload } from ${JSON.stringify(new URL('../../build/ci/background-download.mjs', import.meta.url).href)};
+startDownload(${JSON.stringify({ name: 'pipes', artifacts: '7 held', dir, temp, gh })});
+`);
+  const output = path.join(temp, 'step.log');
+  const { status, error } = childProcess.spawnSync(`"${process.execPath}" "${step}" > "${output}" 2>&1`, { shell: true, timeout: 30_000 });
+  const finished = fs.existsSync(path.join(temp, 'download-pipes.json'));
+  release();
+  assert.equal(error, undefined);
+  assert.equal(status, 0, fs.readFileSync(output, 'utf8'));
+  assert.equal(finished, false, 'the step ended while the download was still running');
+  await wait('pipes');
+});
+
+test('packing removes the partial archive and reports what failed first', async (t) => {
+  const dir = scratch(t);
+  const archive = path.join(dir, 'a.tar');
+  const failing = `process.stdout.write(require('node:crypto').randomBytes(1 << 20), () => process.exit(3))`;
+  await assert.rejects(packZstd(archive, process.execPath, ['-e', failing]), /exited 3$/);
+  assert.ok(!fs.existsSync(archive));
+  await assert.rejects(packZstd(archive, path.join(dir, 'no-such-tar'), []), /no-such-tar failed to start/);
+  assert.ok(!fs.existsSync(archive));
+  // The archive cannot be written, and tar would run forever.
+  await assert.rejects(packZstd(path.join(dir, 'missing/a.tar'), process.execPath, ['-e', 'setInterval(() => {}, 1000)']), { code: 'ENOENT' });
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('Windows packages assemble the SDK from the overlays instead of waiting for the merge job', () => {

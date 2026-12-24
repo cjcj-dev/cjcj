@@ -384,6 +384,10 @@ jobs:
         compression-level: 0
         if-no-files-found: error
         retention-days: 30
+    # It holds 600-800 MB that archiving the native base may need, whether or not the upload succeeded.
+    - name: Remove the uploaded sccache archive
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.sccache_archive.outcome != 'skipped'
+      run: rm -f "$RUNNER_TEMP/sccache-artifact/sccache.tar"
     # The only upload of this artifact: from native-runtime on a miss, from the packed cache on a hit.
     - uses: actions/upload-artifact@v7.0.2
       if: startsWith(env.PLATFORM, 'linux-')
