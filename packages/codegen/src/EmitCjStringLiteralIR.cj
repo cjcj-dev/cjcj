@@ -205,8 +205,6 @@ public func InitializeCjStringLiteral(cgMod: CGModule): Unit {
         let entry = irBuilder.CreateEntryBasicBlock(function, "entry")
         irBuilder.SetInsertPoint(entry)
         cgMod.SetExceptionIntrinsicPersonality(function)
-        // DwarfEHPrepare selects the existing Cangjie FP cleanup protocol by this marker.
-        AddFnAttr(function, "cangjie")
         let tokenSlot = irBuilder.CreateEntryAlloca(pointerType, name: "cache.owner.token")
         irBuilder.CreateStore(unsafe { LLVMConstNull(pointerType) }, tokenSlot)
         let phase = irBuilder.GetInt32(0) // Literal, also when entered from ordinary/reset.

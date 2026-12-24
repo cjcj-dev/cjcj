@@ -399,10 +399,6 @@ private func parseCustomOptimization(opts: GlobalOptions, value: String): Action
         if (level == 0) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O0)) }
         if (level == 1) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O1)) }
         if (level == 2) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O2)) }
-        if (CANGJIE_VISIBLE_OPTIONS_ONLY) {
-            Errorln("Optimization level " + value + " is invalid")
-            return handled(success: false)
-        }
         return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O3))
     }
     Errorln("Optimization level " + value + " is invalid")

@@ -37,6 +37,8 @@ neg_case() { # name arm cjc-flags...
   (cd "$out" && "$cjc" "$@" "$here/$name.cj" -o "$out/$tag" > "$out/$tag.log" 2>&1) || rc=$?
   [ "$rc" = 1 ] || ok=0
   grep -q "local mode is disabled" "$out/$tag.log" || ok=0
+  # The hint must name the flags that enable the feature, as the C++ frontend does.
+  grep -q -e "--experimental --enable-local-mode" "$out/$tag.log" || ok=0
   crashed "$out/$tag.log" && ok=0
   [ -e "$out/$tag" ] && ok=0
   if [ $ok = 1 ]; then pass=$((pass + 1)); else fail=1; fi

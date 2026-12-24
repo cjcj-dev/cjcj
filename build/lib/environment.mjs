@@ -147,7 +147,7 @@ function appendMacBinutils(clean, native) {
 
 export function nativeBuildEnvironment(native, base = process.env) {
   const env = pathEnvironment(base, native);
-  if (native.os === 'darwin') {
+  if (native.os === 'darwin' && process.platform === 'darwin') {
     // runtime/build.py selects clang by name. Keep the selected CMake on PATH.
     env.CC = '/usr/bin/clang';
     env.CXX = '/usr/bin/clang++';

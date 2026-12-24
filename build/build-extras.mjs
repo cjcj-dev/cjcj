@@ -19,8 +19,23 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { jobs, parallelCompilerBudget } from './lib/budget.mjs';
+import {
+  darwinBuildPyArgs,
+  darwinCrossConfig,
+  darwinCrossEnvironment,
+  darwinLinkerFlags,
+  darwinToolchain,
+  finalizeDarwinBinary,
+  finalizeDarwinLibraries,
+} from './lib/darwin-cross.mjs';
 import { cleanSdkEnvironment, resolveHostPython } from './lib/environment.mjs';
-import { checkDarwinX64, darwinX64OnArm, homebrewPrefix, sdkPlatform } from './lib/platforms.mjs';
+import {
+  checkDarwinArch,
+  darwinOnLinux,
+  darwinX64OnArm,
+  homebrewPrefix,
+  sdkPlatform,
+} from './lib/platforms.mjs';
 import {
   ensureLinuxToolRunpath,
   installCjdb,
@@ -28,6 +43,7 @@ import {
   installToolLibraries,
   requireCompilerInclude,
 } from './lib/sdk-install.mjs';
+import { CANGJIE_PASSES_ARCHIVE } from './package/layout.mjs';
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -88,6 +104,11 @@ export function prepareToolsFrontend(sdk, work, platform, env, buildSdk = sdk) {
   fs.accessSync(codegen); // llvm-ar would create a missing archive
   const ar = buildSdk + '/third_party/llvm/bin/llvm-ar' + platform.exe;
   run(ar, ['rs', codegen, sdk + '/share/cjcj/runtime_shim/cjc_llvm_backend.o'], { env });
+  // The backend registers the Cangjie passes and alias analysis. Tools that load the
+  // whole archive (Darwin cjcompat uses -force_load) need those definitions beside it.
+  const passes = path.join(sdk, CANGJIE_PASSES_ARCHIVE);
+  fs.accessSync(passes);
+  run(ar, ['qLs', codegen, passes], { env });
   // The tools accept one LLVM DLL. Include the split Foundation DLL's import
   // records for LLVMCore and LLVMSupport so MinGW can resolve them as well.
   if (platform.llvmFoundationLibrary) {
@@ -201,6 +222,27 @@ export async function runToolsWithConcurrency(entries, worker, concurrency = 1) 
   if (errors.length > 1) throw new AggregateError(errors, errors.map(e => e.message).join('\n'));
 }
 
+/** A prefixed Darwin OpenSSL 3 library directory; Linux has no Homebrew to fall back to. */
+export function darwinOpensslLibrary(env, linuxCross) {
+  if (env.CJCJ_NATIVE_OPENSSL_LIB) return env.CJCJ_NATIVE_OPENSSL_LIB;
+  if (linuxCross)
+    throw Error('Missing CJCJ_NATIVE_OPENSSL_LIB. Run node build/setup.mjs darwin-openssl first');
+  return homebrewPrefix() + '/opt/openssl@3/lib';
+}
+
+/** CMake toolchain of the cjtrace-recover project, whose only compiler is cjc. */
+function cjtraceToolchain(platform, triple, config, env) {
+  if (config) return darwinToolchain(config) + `set(CANGJIE_TRIPLE ${triple})\n`;
+  return [
+    'set(CMAKE_SYSTEM_NAME Darwin)',
+    'set(CMAKE_SYSTEM_PROCESSOR x86_64)',
+    'set(CMAKE_OSX_ARCHITECTURES x86_64)',
+    'set(CANGJIE_TRIPLE ' + triple + ')',
+    'set(CMAKE_SYSROOT [[' + env.SDKROOT + ']])',
+    '',
+  ].join('\n');
+}
+
 function runAsync(cmd, args, opts) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { ...opts, stdio: 'inherit' });
@@ -221,15 +263,25 @@ async function buildExtras(options, darwinToolsSdk) {
   const steps = (
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
-  if (steps.includes('tools') && darwinX64OnArm(platform) && !darwinToolsSdk) {
+  // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT. The Darwin SDK's own cjc cannot run here.
+  const linuxCross = darwinOnLinux(platform) && Boolean(process.env.MACOS_SDK_ROOT);
+  if (linuxCross && !options['host-sdk'])
+    throw Error('cross-compiling ' + platform.key + ' extras on Linux requires --host-sdk');
+  const crossHost = darwinX64OnArm(platform) || linuxCross;
+  if (steps.includes('tools') && crossHost && !darwinToolsSdk) {
     if (!options['host-sdk'] || !options['target-node'])
-      throw Error('darwin-x64 tools on Apple Silicon require --host-sdk and --target-node');
-    return withDarwinWorkSdk(host, work + '/tools-arm64-', (buildSdk) => buildExtras(options, buildSdk));
+      throw Error('cross-compiled ' + platform.key + ' tools require --host-sdk and --target-node');
+    return withDarwinWorkSdk(host, work + (linuxCross ? '/tools-linux-' : '/tools-arm64-'), (buildSdk) => buildExtras(options, buildSdk));
   }
+  // The compilers and macros run on this key's platform, never on the target.
+  const hostKey = linuxCross ? 'linux-x64' : 'darwin-arm64';
+  const appleArch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
   let env = cleanSdkEnvironment(sdk, platform.key);
   const py = await resolveHostPython(sdk);
   const jobCount = options.jobs || jobs;
   ensureDir(work);
+  const darwinCross = linuxCross ? darwinCrossConfig(platform, work) : null;
+  const checkTarget = (file) => checkDarwinArch(file, appleArch, { thin: true, lipo: darwinCross?.lipo });
   installEnvsetup(sdk, src + '/compiler', platform);
   Object.assign(env, { CANGJIE_BUILD_JOBS: jobCount, STDX_HOST_CANGJIE_HOME: sdk });
   for (const key of ['CFLAGS', 'CXXFLAGS'])
@@ -244,6 +296,10 @@ async function buildExtras(options, darwinToolsSdk) {
     });
   const cjpmOnly = options.only === 'cjpm';
   if (cjpmOnly && platform.os !== 'linux') throw Error('--only cjpm requires a Linux host');
+  const minimalStdx = cjpmOnly || options['stdx-subset'] === 'minimal';
+  if (options['stdx-subset'] !== undefined && !['full', 'minimal'].includes(options['stdx-subset'])) {
+    throw Error(`unsupported --stdx-subset '${options['stdx-subset']}' (expected full or minimal)`);
+  }
   const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
   const parallelJava = javaRunsBesideStdx(steps, budget.jobs, options.jobs);
   let java;
@@ -272,21 +328,26 @@ async function buildExtras(options, darwinToolsSdk) {
     if (platform.os === 'linux')
       opensslRaw = '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
     else if (platform.os === 'win32') opensslRaw = env.CJCJ_NATIVE_OPENSSL_LIB;
-    else opensslRaw = env.CJCJ_NATIVE_OPENSSL_LIB || homebrewPrefix() + '/opt/openssl@3/lib';
+    else opensslRaw = darwinOpensslLibrary(env, linuxCross);
     const openssl =
       platform.os === 'win32'
         ? stageWindowsOpenSslPrefix(opensslRaw, work + '/openssl-win')
         : opensslRaw;
     const compilerInclude = requireCompilerInclude(options.include);
-    const cross = darwinX64OnArm(platform);
+    const cross = crossHost;
     const buildStdX = async (stage2) => {
       // The private stage2 copy must contain both tuples for host macros and target imports.
-      const stdEnv = cross ? cleanSdkEnvironment(stage2, 'darwin-arm64', env) : { ...env };
+      const stdEnv = cross ? cleanSdkEnvironment(stage2, hostKey, env) : { ...env };
       if (cross) {
         overlayDarwinStdTuple(sdk, stage2, platform.tuple);
         stdEnv.CANGJIE_LSP_PATH = sdk + '/tools/lib';
         stdEnv.STDX_HOST_CANGJIE_HOME = stage2;
         delete stdEnv.CMAKE_TOOLCHAIN_FILE;
+      }
+      if (darwinCross) {
+        Object.assign(stdEnv, darwinCrossEnvironment(darwinCross, stdEnv));
+        stdEnv.OPENSSL_ROOT_DIR = path.dirname(openssl);
+        stdEnv.LDFLAGS = [stdEnv.LDFLAGS, darwinLinkerFlags(darwinCross)].filter(Boolean).join(' ');
       }
       Object.assign(stdEnv, { CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize });
       const opts = { cwd: src + '/stdx', env: stdEnv };
@@ -295,12 +356,9 @@ async function buildExtras(options, darwinToolsSdk) {
       // stdx/build.py:481-512 searches PATH for clang/clang++ unless --target-toolchain
       // is set; select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
       let stdxTargetArgs = [];
-      if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
+      if (darwinCross) stdxTargetArgs = darwinBuildPyArgs(darwinCross);
+      else if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
       else if (platform.os === 'darwin') stdxTargetArgs = ['--target-toolchain', '/usr/bin'];
-      // Upstream cangjie-stdx has incomplete @When[local_mode_api == "on"] overrides
-      // (json_value.cj:279 calculateCapacity(this @local?)); keep stdx on local_mode_api=off
-      // while enabling --enable-local-mode so the parser accepts the conditional blocks.
-      const localModeApi = 'off';
       const args = [
         '-I',
         'build.py',
@@ -308,14 +366,13 @@ async function buildExtras(options, darwinToolsSdk) {
         '-t',
         'release',
         ...stdxTargetArgs,
-        ...(cjpmOnly ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers',
-          '--without-unittest-concurrent'] : []),
+        ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
         '--build-args=--experimental',
         '--build-args=--enable-local-mode',
         '--build-args=--cfg',
-        '--build-args=local_mode_api=' + localModeApi,
+        '--build-args=local_mode_api=on',
         '--jobs',
         budget.jobs,
       ];
@@ -323,7 +380,7 @@ async function buildExtras(options, darwinToolsSdk) {
       else run(py, args, opts);
       // Pinned build.py discovers the build-libs-* directory after clean.
       run(py, ['-I', 'build.py', 'install', '--prefix', sdk + '/stdx'], opts);
-      if (cross) {
+      if (cross && !minimalStdx) {
         const libs = sdk + '/stdx/' + platform.tuple + '/dynamic/stdx';
         for (const name of [
           'libstdx.syntax',
@@ -332,11 +389,19 @@ async function buildExtras(options, darwinToolsSdk) {
           'lib-macro_stdx.chir.to_string_macro',
           'lib-macro_stdx.plugin',
         ])
-          checkDarwinX64(libs + '/' + name + '.dylib', { thin: true });
+          checkTarget(libs + '/' + name + '.dylib');
       }
+      if (darwinCross)
+        for (const kind of ['dynamic', 'static']) {
+          // The macro packages of static stdx are dylibs too.
+          const libs = sdk + '/stdx/' + platform.tuple + '/' + kind + '/stdx';
+          if (kind === 'dynamic' || fs.existsSync(libs)) finalizeDarwinLibraries(libs, darwinCross);
+        }
     };
-    if (cross) await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
-    else await buildStdX(sdk);
+    if (cross) {
+      if (darwinToolsSdk) await buildStdX(darwinToolsSdk);
+      else await withDarwinWorkSdk(host, work + (darwinCross ? '/stage2-linux-' : '/stage2-arm64-'), buildStdX);
+    } else await buildStdX(sdk);
   }
   const toolsSource = src + '/tools';
   const tools = darwinToolsSdk ? darwinToolsSdk + '/tools-source' : toolsSource;
@@ -344,27 +409,22 @@ async function buildExtras(options, darwinToolsSdk) {
   const darwinTarget = darwinToolsSdk && HOST_TRIPLES[platform.platform];
   const targetNode = darwinTarget ? path.resolve(options['target-node']) : process.execPath;
   if (darwinTarget) {
-    // Keep the pinned checkout and the runnable ARM64 SDK intact. The tool recipes
-    // use the staged compiler and both tuples, and link against the final x64 frontend.
-    overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
+    // Keep the pinned checkout and the runnable host SDK intact. The tool recipes
+    // use the staged compiler and both tuples, and link against the final target frontend.
+    // The stdx step above already overlaid the target tuple onto this same SDK copy.
+    if (!(cjpmOnly || steps.includes('stdx'))) overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
     copyTree(toolsSource, tools, {
       filter: (file) => path.basename(file) !== '.git',
       mode: fs.constants.COPYFILE_FICLONE,
     });
     run('git', ['init', '-q'], { cwd: tools });
     run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
-    env = cleanSdkEnvironment(buildSdk, 'darwin-arm64', env);
+    env = cleanSdkEnvironment(buildSdk, hostKey, env);
+    if (darwinCross) env = darwinCrossEnvironment(darwinCross, env);
     env.CJCJ_DARWIN_TOOL_TARGET = darwinTarget;
     // cjtrace-recover's CMake project already supports a cross-toolchain file.
-    env.CMAKE_TOOLCHAIN_FILE = work + '/cjtrace-darwin-x64.cmake';
-    fs.writeFileSync(env.CMAKE_TOOLCHAIN_FILE, [
-      'set(CMAKE_SYSTEM_NAME Darwin)',
-      'set(CMAKE_SYSTEM_PROCESSOR x86_64)',
-      'set(CMAKE_OSX_ARCHITECTURES x86_64)',
-      'set(CANGJIE_TRIPLE ' + darwinTarget + ')',
-      'set(CMAKE_SYSROOT [[' + env.SDKROOT + ']])',
-      '',
-    ].join('\n'));
+    env.CMAKE_TOOLCHAIN_FILE = work + '/cjtrace-' + platform.key + '.cmake';
+    fs.writeFileSync(env.CMAKE_TOOLCHAIN_FILE, cjtraceToolchain(platform, darwinTarget, darwinCross, env));
   }
   const origin = platform.os === 'darwin' ? '@loader_path' : '$ORIGIN';
   env.CANGJIE_STDX_PATH = sdk + '/stdx/' + platform.tuple + '/static/stdx';
@@ -382,8 +442,8 @@ async function buildExtras(options, darwinToolsSdk) {
     if (!installed) throw Error('missing installed ' + name + ' binary under ' + prefix);
     copyTree(installed, sdk + '/tools/bin/' + publicName + platform.exe);
     ensureLinuxToolRunpath(sdk + '/tools/bin/' + publicName + platform.exe, platform);
-    if (platform.key === 'darwin-x64')
-      checkDarwinX64(sdk + '/tools/bin/' + publicName, { thin: true });
+    if (darwinCross) finalizeDarwinBinary(sdk + '/tools/bin/' + publicName, darwinCross);
+    if (platform.key === 'darwin-x64' || darwinCross) checkTarget(sdk + '/tools/bin/' + publicName);
     for (const part of ['config', 'share'])
       if (fs.existsSync(prefix + '/' + part))
         copyTree(prefix + '/' + part, sdk + '/tools/' + part);
@@ -591,14 +651,15 @@ async function buildExtras(options, darwinToolsSdk) {
       });
     copyTree(path.resolve(options.cjbind), parser + '/node_modules/.bin/cjbind' + platform.exe);
     copyTree(targetNode, sdk + '/tools/bin/node' + platform.exe);
-    if (platform.key === 'darwin-x64') checkDarwinX64(sdk + '/tools/bin/node', { thin: true });
+    // Node keeps the signature of its official distribution.
+    if (platform.key === 'darwin-x64' || darwinCross) checkTarget(sdk + '/tools/bin/node');
     env.CJCJ_HLE_DEPENDENCIES = work + '/hle-dependencies.json';
     fs.writeFileSync(
       env.CJCJ_HLE_DEPENDENCIES,
       JSON.stringify({
         platform: platform.platform,
         node: {
-          source: darwinTarget ? 'Node.js darwin-x64 distribution' : 'host node',
+          source: darwinTarget ? 'Node.js ' + platform.key + ' distribution' : 'host node',
           version: darwinTarget ? 'v' + loadPins().toolchains.node : process.version,
           path: targetNode,
         },

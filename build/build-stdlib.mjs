@@ -18,7 +18,7 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
-import { runStdlibPackageShard, useStdlibPackageShards } from './ci/stdlib-shards.mjs';
+import { runStdlibPackageShard, useStdlibPackageShards, exportStdlibPackages } from './ci/stdlib-shards.mjs';
 import {
   cleanSdkEnvironment,
   pathEnvironment,
@@ -27,8 +27,20 @@ import {
   windowsToolchain,
 } from './lib/environment.mjs';
 import {
-  checkDarwinX64,
+  darwinBuildPyArgs,
+  darwinCrossConfig,
+  darwinCrossEnvironment,
+  darwinLinkerFlags,
+  finalizeDarwinLibraries,
+  iosCrossConfig,
+  iosOnLinux,
+  setIosCrossEnvironment,
+} from './lib/darwin-cross.mjs';
+import {
+  checkDarwinArch,
+  crossHostOnLinux,
   crossTuples,
+  darwinOnLinux,
   darwinX64OnArm,
   homebrewPrefix,
   sdkPlatform,
@@ -671,7 +683,18 @@ const crossAstTargets = {
   'ios-simulator-aarch64': ['ios_simulator_arm64', 'arm64-apple-ios11-simulator'],
   'ios-simulator-x86_64': ['ios_simulator_x86_64', 'x86_64-apple-ios11-simulator'],
 };
-function crossToolchain(cross, env) {
+// iOS links compiler-rt from Xcode's clang, which no Linux clang package ships.
+// setup.mjs packs those archives beside the SDKs.
+function iosToolchainOnLinux(cross, env, work) {
+  const config = iosCrossConfig(cross, work, env);
+  const sysroot = config.sdk;
+  const rt = path.join(path.dirname(sysroot), 'compiler-rt');
+  const archive = path.join(rt, config.simulator ? 'libclang_rt.iossim.a' : 'libclang_rt.ios.a');
+  if (!fs.existsSync(archive)) throw Error('Missing iOS compiler-rt: ' + archive);
+  setIosCrossEnvironment(config, env);
+  return { config, sysroot, tool: config.prefix + '/bin', libs: [rt] };
+}
+function crossToolchain(cross, env, work) {
   const [name, triple] = crossAstTargets[cross];
   let tool;
   let sysroot;
@@ -679,7 +702,15 @@ function crossToolchain(cross, env) {
   let ranlib;
   const defs = {};
   const libs = [];
-  if (cross.startsWith('ios-')) {
+  let config;
+  // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT; an iOS SDK can also be set on its own.
+  if (iosOnLinux(cross, env)) {
+    const linux = iosToolchainOnLinux(cross, env, work);
+    ({ config, sysroot, tool } = linux);
+    ({ ar, ranlib } = config);
+    libs.push(...linux.libs);
+    defs.CMAKE_OSX_ARCHITECTURES = triple.split('-')[0];
+  } else if (cross.startsWith('ios-')) {
     const id = cross.includes('simulator') ? 'iphonesimulator' : 'iphoneos';
     const xcrun = (...args) => runCapture('xcrun', ['--sdk', id, ...args]).trim();
     sysroot = xcrun('--show-sdk-path');
@@ -704,8 +735,9 @@ function crossToolchain(cross, env) {
     defs.CMAKE_C_COMPILER_TARGET = triple;
     defs.CMAKE_CXX_COMPILER_TARGET = triple;
     const resource = runCapture(tool + '/clang', ['-print-resource-dir']).trim();
-    if (cross.startsWith('ios-')) libs.push(resource + '/lib/darwin');
-    else libs.push(resource + '/lib/' + triple, path.dirname(tool) + '/lib/' + triple);
+    if (cross.startsWith('ios-')) {
+      if (!config) libs.push(resource + '/lib/darwin');
+    } else libs.push(resource + '/lib/' + triple, path.dirname(tool) + '/lib/' + triple);
   }
   Object.assign(defs, {
     CANGJIE_TARGET_TOOLCHAIN: tool,
@@ -715,10 +747,11 @@ function crossToolchain(cross, env) {
     CMAKE_AR: ar ?? tool + '/llvm-ar',
     CMAKE_RANLIB: ranlib ?? tool + '/llvm-ranlib',
   });
-  return { name, triple, tool, sysroot, defs, libs };
+  return { name, triple, tool, sysroot, defs, libs, config };
 }
-function crossAst(src, { name, sysroot, defs }, out, jobCount) {
+function crossAst(src, { name, sysroot, defs, config }, out, jobCount) {
   const env = pathEnvironment();
+  if (config) env.PATH = darwinCrossEnvironment(config, env).PATH;
   // The ExternalProject also builds a flatc that must run on the host.
   delete env.CMAKE_TOOLCHAIN_FILE;
   delete env.SDKROOT;
@@ -731,9 +764,14 @@ function crossAst(src, { name, sysroot, defs }, out, jobCount) {
   if (name.startsWith('ios_')) {
     // The pinned toolchains set both paths to SDK 17.5, overriding cache arguments.
     const wrapper = out + '-toolchain.cmake';
+    // CMake's platform file is iOS.cmake, which "ios" finds only on a case-insensitive disk.
+    const linux = config
+      ? ['EXE', 'SHARED', 'MODULE'].map((kind) => `set(CMAKE_${kind}_LINKER_FLAGS_INIT "-fuse-ld=lld")\n`).join('')
+      : '';
     fs.writeFileSync(
       wrapper,
-      `include([[${toolchain}]])\nset(CMAKE_IOS_SDK_ROOT [[${sysroot}]])\nset(CMAKE_OSX_SYSROOT [[${sysroot}]])\n`,
+      `${linux}include([[${toolchain}]])\nset(CMAKE_IOS_SDK_ROOT [[${sysroot}]])\nset(CMAKE_OSX_SYSROOT [[${sysroot}]])\n` +
+        (config ? 'set(CMAKE_SYSTEM_NAME iOS)\n' : ''),
     );
     toolchain = wrapper;
   }
@@ -811,7 +849,7 @@ async function buildStd(options) {
   if (
     options.stage === 'final-stdlib' &&
     !options.cross &&
-    (darwinX64OnArm(platform) || (winX64OnLinux(platform) && Boolean(options.native)))
+    (darwinX64OnArm(platform) || (crossHostOnLinux(platform) && Boolean(options.native)))
   )
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
@@ -884,7 +922,7 @@ async function buildStdPass(options, crossSdk) {
   const cross = options.cross;
   const platform = sdkPlatform(options.platform);
   const tuple = cross ? crossTuples[cross] : platform.tuple;
-  const darwinSdk = crossSdk && darwinX64OnArm(platform) ? crossSdk : null;
+  const darwinSdk = crossSdk && (darwinX64OnArm(platform) || darwinOnLinux(platform)) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
   const wasm = cross === 'wasm32-wasi' || cross === 'wasm32-js';
   if (
@@ -903,8 +941,10 @@ async function buildStdPass(options, crossSdk) {
   const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
-  const { 'package-shard': packageShard, 'package-shards': packageShards } = options;
-  const shardOptions = [packageShard, packageShards].filter(option => option !== undefined);
+  const {
+    'package-shard': packageShard, 'package-shards': packageShards, 'package-shard-out': packageShardOut,
+  } = options;
+  const shardOptions = [packageShard, packageShards, packageShardOut].filter(option => option !== undefined);
   if (shardOptions.length && (shardOptions.length > 1 || cross || options.stage !== 'final-stdlib'))
     throw Error('choose one stdlib shard option for a host final-stdlib build');
   const runtime = path.resolve(options.runtime || options.native);
@@ -919,9 +959,14 @@ async function buildStdPass(options, crossSdk) {
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
   let hostKey = platform.key;
-  if (darwinSdk) hostKey = 'darwin-arm64';
-  else if (winCrossSdk) hostKey = 'linux-x64';
+  const darwinCross = darwinSdk && darwinOnLinux(platform) ? darwinCrossConfig(platform, work) : null;
+  if (winCrossSdk || darwinCross) hostKey = 'linux-x64';
+  else if (darwinSdk) hostKey = 'darwin-arm64';
   const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: jobCount });
+  if (darwinCross) {
+    Object.assign(env, darwinCrossEnvironment(darwinCross, env));
+    env.LDFLAGS = [env.LDFLAGS, darwinLinkerFlags(darwinCross)].filter(Boolean).join(' ');
+  }
   const mingw = windowsToolchain();
   if (crossSdk) {
     const native = path.resolve(options.native || runtime);
@@ -1066,16 +1111,16 @@ async function buildStdPass(options, crossSdk) {
         throw Error('missing standard-library input: ' + rel);
     if (darwinSdk) {
       delete env.CMAKE_TOOLCHAIN_FILE;
-      stdlibBuildDir = stdlib + '/build/build-libs-x86_64-apple-darwin';
+      stdlibBuildDir = stdlib + '/build/build-libs-' + platform.triple;
       const modules = stdlibBuildDir + '/modules/' + tuple;
       ensureDir(modules);
       ensureDir(sdk + '/modules');
       rmrf(sdk + '/modules/' + tuple);
       fs.symlinkSync(modules, sdk + '/modules/' + tuple, 'dir');
       buildArgs.push(
-        ...darwinStdTargetArgs(env),
+        ...(darwinCross ? darwinBuildPyArgs(darwinCross) : darwinStdTargetArgs(env)),
         '--target-lib=' + stdlibBuildDir + '/lib',
-        '--target-lib=' + homebrewPrefix() + '/opt/openssl@3/lib',
+        ...(darwinCross ? [] : ['--target-lib=' + homebrewPrefix() + '/opt/openssl@3/lib']),
         ...runtimeFirst.map((rel) => '--target-lib=' + sdk + '/' + rel),
       );
     } else if (winCrossSdk) {
@@ -1117,7 +1162,7 @@ async function buildStdPass(options, crossSdk) {
     if (options['local-mode-api']) buildArgs.push('--local_mode_api');
   } else {
     delete env.CMAKE_TOOLCHAIN_FILE;
-    const target = crossToolchain(cross, env);
+    const target = crossToolchain(cross, env, work);
     const ast = work + '/ast';
     crossAst(src, target, ast, jobCount);
     const rel = roots[0] + '/libcangjie-ast-support.a';
@@ -1150,10 +1195,13 @@ async function buildStdPass(options, crossSdk) {
   if (packageShards !== undefined)
     useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });
   buildPy(...buildArgs);
-  finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk });
+  finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, darwinCross, winCrossSdk });
+  // Only a std whose install and required-output checks passed may supply other jobs.
+  if (packageShardOut !== undefined)
+    exportStdlibPackages({ build: stdlibBuildDir, tuple, out: packageShardOut });
 }
 
-function finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk }) {
+function finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, darwinCross, winCrossSdk }) {
   const cross = options.cross;
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const install = fs.mkdtempSync(out + '.work/install-');
@@ -1172,7 +1220,11 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, bu
       required.push('modules/' + tuple + '/std/std.' + name + '.cjo');
       dylibs.push('runtime/lib/' + tuple + '/libcangjie-std-' + name + '.dylib');
     }
-    for (const rel of dylibs) checkDarwinX64(install + '/' + rel, { thin: true });
+    const arch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
+    for (const rel of dylibs) checkDarwinArch(install + '/' + rel, arch, { thin: true, lipo: darwinCross?.lipo });
+    // The std recipe extracts debug info and strips after ld64.lld has signed the images.
+    if (darwinCross)
+      for (const dir of ['lib', 'runtime/lib/' + tuple]) finalizeDarwinLibraries(install + '/' + dir, darwinCross);
     copyTree(sdk + '/' + roots[0], out + '/' + roots[0]);
   } else if (winCrossSdk) {
     for (const name of ['unittest.testmacro', 'unittest.mock.mockmacro', 'deriving']) {

@@ -52,7 +52,7 @@ function fakeProfdata(tool) {
   script(tool, record + `
 log('profdata');
 if (args.includes('--version')) {
-  console.log('LLVM version ' + (env.PGO_TEST_LLVM_VERSION ?? '15.0.7'));
+  console.log('LLVM version ' + (env.PGO_TEST_LLVM_VERSION ?? '23.1.8'));
 } else if (args[0] === 'merge') {
   const dst = args.find(arg => arg.startsWith('-output=')).slice(8);
   switch (env.PGO_TEST_MERGE) {
@@ -237,7 +237,7 @@ test('stage3 profile use fails before assembling an SDK with missing, empty or i
     ['empty', {}, /missing or empty PGO profile/],
     ['invalid', {}, /invalid PGO profile/],
     ['indexed', { PGO_TEST_SHOW: 'invalid' }, /llvm-profdata show .* failed: truncated indexed profile/],
-    ['indexed', { PGO_TEST_LLVM_VERSION: '20.1.2' }, /llvm-profdata from LLVM 15 is required/],
+    ['indexed', { PGO_TEST_LLVM_VERSION: '20.1.2' }, /llvm-profdata from LLVM 23 is required/],
   ]) {
     const out = file('out');
     const result = cli('build-compiler', [
@@ -250,7 +250,7 @@ test('stage3 profile use fails before assembling an SDK with missing, empty or i
   const raw = file('raw');
   const result = cli('build-compiler', ['--stage=stage3', '--pgo-generate', raw, '--llvm-profdata', file('missing-tool')]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /llvm-profdata from LLVM 15 is required/);
+  assert.match(result.stderr, /llvm-profdata from LLVM 23 is required/);
   assert.ok(!fs.existsSync(raw));
 });
 
@@ -272,7 +272,7 @@ test('pgo-train fails closed for missing tools, failed workloads, and unusable r
 
   const missingTool = train(file('missing-tool'), {});
   assert.equal(missingTool.status, 1);
-  assert.match(missingTool.stderr, /llvm-profdata from LLVM 15 is required/);
+  assert.match(missingTool.stderr, /llvm-profdata from LLVM 23 is required/);
   assert.deepEqual(calls(), []);
   assert.ok(!fs.existsSync(rawDir));
   const cross = cli('ci', ['pgo-train', '--sdk', sdk, '--profraw-dir', rawDir, '--out', profile,

@@ -21,16 +21,14 @@ private struct TailSite {
     let combine: ExprId
     let combineStore: ExprId
     let op: ExprKind
-    let rhs: ValId
 
     init(call: ExprId, store: ExprId, combine: ExprId, combineStore: ExprId,
-        op: ExprKind, rhs: ValId) {
+        op: ExprKind) {
         this.call = call
         this.store = store
         this.combine = combine
         this.combineStore = combineStore
         this.op = op
-        this.rhs = rhs
     }
 }
 
@@ -61,6 +59,24 @@ private func ReturnStore(body: ChirFuncArena, expr: ExprId, slot: ValId): Bool {
     ArenaKind(body, expr) == ExprKind.STORE && body.Operand(expr, 1) == slot
 }
 
+// Whether `from` is followed by `to` in the same block, with nothing in between that has an effect.
+// The rewrite drops the call and moves the work after it to the loop, so any other expression would be reordered.
+private func OnlyInertBetween(body: ChirFuncArena, from: ExprId, to: ExprId, constants!: Bool): Bool {
+    if (body.ReadLink(from).parent != body.ReadLink(to).parent) { return false }
+    var expr = body.ReadLink(from).next
+    while (expr != ARENA_INVALID_ID && expr != to) {
+        let kind = ArenaKind(body, expr)
+        if (kind != ExprKind.DEBUGEXPR && !(constants && kind == ExprKind.CONSTANT)) { return false }
+        expr = body.ReadLink(expr).next
+    }
+    return expr == to
+}
+
+private func ExitsAfter(body: ChirFuncArena, store: ExprId): Bool {
+    let term = body.ReadBlock(body.ReadLink(store).parent).lastExpr
+    ArenaKind(body, term) == ExprKind.EXIT && OnlyInertBetween(body, store, term, constants: true)
+}
+
 private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Option<TailSite> {
     if (body.ReadExpr(call).result == ARENA_INVALID_ID) { return None }
     let result = body.ReadExpr(call).result
@@ -78,6 +94,9 @@ private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Opt
         }
         if ((operation == ExprKind.BITAND || operation == ExprKind.BITOR || operation == ExprKind.BITXOR) &&
             overflow != OverflowStrategy.NA && overflow != OverflowStrategy.WRAPPING) { return None }
+        // Float arithmetic also carries the wrapping strategy, but it is not associative.
+        if (!IsInteger(body.Types(), body.ReadValue(result).typeId) ||
+            !IsInteger(body.Types(), body.ReadValue(body.ReadExpr(combine).result).typeId)) { return None }
         let lhs = body.Operand(combine, 0)
         let rhs = body.Operand(combine, 1)
         let other = if (lhs == result) { rhs } else if (rhs == result) { lhs } else { return None }
@@ -85,14 +104,13 @@ private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Opt
         if (body.ReadValue(body.ReadExpr(combine).result).userLen != 1) { return None }
         let combinedStore = body.User(body.ReadExpr(combine).result, 0)
         if (!ReturnStore(body, combinedStore, returnSlot)) { return None }
-        let term = body.ReadLink(combinedStore).next
-        if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT ||
-            body.ReadLink(call).parent != body.ReadLink(combine).parent) { return None }
-        return Some(TailSite(call, combinedStore, combine, combinedStore, ArenaKind(body, combine), other))
+        if (!OnlyInertBetween(body, call, combine, constants: true) ||
+            !OnlyInertBetween(body, combine, combinedStore, constants: false) ||
+            !ExitsAfter(body, combinedStore)) { return None }
+        return Some(TailSite(call, combinedStore, combine, combinedStore, ArenaKind(body, combine)))
     }
-    let term = body.ReadLink(user).next
-    if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { return None }
-    return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID, ARENA_INVALID_ID))
+    if (!OnlyInertBetween(body, call, user, constants: false) || !ExitsAfter(body, user)) { return None }
+    return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID))
 }
 
 private func FindSites(body: ChirFuncArena, returnSlot: ValId): ArrayList<TailSite> {
@@ -201,12 +219,18 @@ private func Rewrite(body: ChirFuncArena): Int64 {
         let call = site.call
         let block = body.ReadLink(call).parent
         if (site.combine != ARENA_INVALID_ID) {
-            let accLoad = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
-            body.InsertBefore(call, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
-            let combined = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(call).result).typeId)
-            body.InsertBefore(call, site.op, [accLoad, site.rhs], result: combined,
+            let result = body.ReadExpr(call).result
+            let resultType = body.ReadValue(result).typeId
+            // Read the operand after the parameter uses were rewritten: it is the value of this iteration.
+            let lhs = body.Operand(site.combine, 0)
+            let other = if (lhs == result) { body.Operand(site.combine, 1) } else { lhs }
+            // A constant operand may be defined between the call and the combine.
+            let accLoad = body.CreateValue(ARENA_LOCAL, resultType)
+            body.InsertBefore(site.combine, ExprKind.LOAD, [accumulatorSlot], result: accLoad)
+            let combined = body.CreateValue(ARENA_LOCAL, resultType)
+            body.InsertBefore(site.combine, site.op, [accLoad, other], result: combined,
                 payload: ArenaOptWords(body, site.combine))
-            body.InsertBefore(call, ExprKind.STORE, [combined, accumulatorSlot])
+            body.InsertBefore(site.combine, ExprKind.STORE, [combined, accumulatorSlot])
             body.RemoveExpr(site.combineStore)
             body.RemoveExpr(site.combine)
         } else {

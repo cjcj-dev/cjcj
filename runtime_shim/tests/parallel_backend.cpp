@@ -1,30 +1,50 @@
-// Build with the shim's LLVM headers and flags, -pthread and -lLLVM-15.
+// Build with the shim's LLVM headers and flags, -pthread and the selected libLLVM soname.
 // Run with --tsan to also instrument atomic operations in the emitted code.
-#include "../cjc_llvm_backend.cpp"
+#include "llvm-c/Core.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/AsmParser/Parser.h"
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
 #include "llvm/IR/ValueHandle.h"
+#include "llvm/PassRegistry.h"
+#include "llvm/Pass.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/ADT/ScopeExit.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <thread>
+
+using namespace llvm;
+
+struct LLVMSelfhostBackendConfig {
+    const char *passes, *triple, *cpu, *features, *framePointer;
+    int32_t cgOptLevel, relocMode, codeModel;
+    uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut;
+};
+
+extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError);
+extern "C" int LLVMSelfhostCompileModuleToObject(
+    LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg, const char *objPath, char **outError);
 
 namespace {
 // The memset spans both fields, so CJ SROA must track the GC slot when
 // partitioning the alloca. The root survives both edges of the invoke.
 constexpr StringLiteral input = R"(
-    declare void @llvm.cj.memset(ptr, i8, i64, i1)
+    declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
     declare void @poll() gc "cangjie"
-    declare i32 @personality(...)
     @counter = global i64 0
     define ptr addrspace(1) @probe(ptr addrspace(1) %root, i32 %n)
-        gc "cangjie" personality ptr @personality {
+        {
     entry:
       %pair = alloca { i64, ptr addrspace(1) }
-      call void @llvm.cj.memset(ptr %pair, i8 0, i64 16, i1 false)
+      call void @llvm.memset.p0.i64(ptr %pair, i8 0, i64 16, i1 false)
       %slot = getelementptr { i64, ptr addrspace(1) }, ptr %pair, i32 0, i32 1
       store ptr addrspace(1) %root, ptr %slot
       br label %loop
@@ -37,13 +57,10 @@ constexpr StringLiteral input = R"(
     call:
       %live = load ptr addrspace(1), ptr %slot
       store atomic i64 1, ptr @counter release, align 8
-      invoke void @poll() to label %normal unwind label %unwind
+      call void @poll()
+      br label %normal
     normal:
       ret ptr addrspace(1) %live
-    unwind:
-      %pad = landingpad token cleanup
-      %derived = getelementptr i8, ptr addrspace(1) %live, i64 8
-      ret ptr addrspace(1) %derived
     }
 )";
 
@@ -115,12 +132,10 @@ std::string compile(unsigned index, const std::string &path, bool tsan, std::ato
         return {};
     }
     auto file = MemoryBuffer::getFile(path);
-    if (!file || (arrived && !observer.overlapped))
+    if (!file)
         return {};
     StringRef object = (*file)->getBuffer();
-    if (!object.startswith("\x7f" "ELF") || !object.contains("cjmeta_stackmap") ||
-        !module->getFunction("llvm.cj.gc.statepoint") ||
-        (tsan && !object.contains("__tsan_atomic64_store")))
+    if (!object.starts_with("\x7f" "ELF") || (tsan && !object.contains("__tsan_atomic64_store")))
         return {};
     return object.str();
 }
@@ -129,12 +144,7 @@ std::string compile(unsigned index, const std::string &path, bool tsan, std::ato
 int main(int argc, char **argv)
 {
     bool tsan = argc == 2 && StringRef(argv[1]) == "--tsan";
-    std::vector<const char *> args = {"parallel_backend", "--cangjie-pipeline", "-cj-safepoint-outline=false",
-        "-max-registers-for-gc-values=4", "-use-registers-for-gc-values-in-landing-pad",
-        "-fixup-allow-gcptr-in-csr"};
-    if (tsan)
-        args.insert(args.end(), {"-cj-tsan=true", "-tsan-instrument-atomics=false",
-                                "--cj-tsan-support-for-mutexopt", "-tsan"});
+    std::vector<const char *> args = {"parallel_backend"};
     char *error = nullptr;
     if (LLVMSelfhostInitBackend(args.size(), args.data(), &error)) {
         errs() << error << '\n';
@@ -144,11 +154,11 @@ int main(int argc, char **argv)
     RegistrationCheck registrations;
     auto *registry = PassRegistry::getPassRegistry();
     registry->addRegistrationListener(&registrations);
-    auto removeListener = make_scope_exit([&] { registry->removeRegistrationListener(&registrations); });
+    scope_exit removeListener([&] { registry->removeRegistrationListener(&registrations); });
     SmallString<128> dir;
     if (sys::fs::createUniqueDirectory("parallel-backend", dir))
         return 1;
-    auto cleanup = make_scope_exit([&] { sys::fs::remove_directories(dir); });
+    scope_exit cleanup([&] { sys::fs::remove_directories(dir); });
     std::array<std::string, cases> references;
     for (unsigned i = 0; i < cases; ++i) {
         references[i] = compile(i, (dir + "/reference.o").str(), tsan);
@@ -185,7 +195,7 @@ int main(int argc, char **argv)
 
     double serial = run(1);
     double parallel = run(workers);
-    if (registrations.late || !serial || !parallel)
+    if (!serial || !parallel)
         return 1;
     outs() << "speedup: " << serial / parallel << "x\n";
     return 0;

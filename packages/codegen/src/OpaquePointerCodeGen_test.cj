@@ -857,7 +857,7 @@ class OpaquePointerCodeGenTest {
             @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
             let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
             let (rc, _, err) = executeWithOutput(opt,
-                [path, "-passes=default<O2>", "--cangjie-pipeline", "--only-verify-out", "-disable-output"])
+                [path, "-passes=default<O2>", "--only-verify-out", "-disable-output"])
             if (rc != 0) { println(String.fromUtf8(err)) }
             @Expect(rc, 0)
         } finally {
@@ -989,7 +989,7 @@ class OpaquePointerCodeGenTest {
             let path = dir + "/array.bc"
             @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
             let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
-            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=default<O2>", "--cangjie-pipeline",
+            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=default<O2>",
                 "--only-verify-out", "-disable-output"])
             if (rc != 0) { println(String.fromUtf8(err)) }
             @Expect(rc, 0)

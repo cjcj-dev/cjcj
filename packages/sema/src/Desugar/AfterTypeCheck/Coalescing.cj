@@ -1,6 +1,5 @@
 package cjcj::sema.Desugar.AfterTypeCheck
 
-import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
 
@@ -23,28 +22,30 @@ private func GetValueMatchCase(ctor: RefExpr, someExpr: Block, someVar: RefExpr,
                 someVar.ref.identifier.Val(), someVar.ref.identifier.Begin(),
                 someVar.ref.identifier.End(), someVar.ref.identifier.IsRaw())
             varDecl.SetTy(innerTy)
+            varDecl.resolvedMode = selector.resolvedMode
             varDecl.EnableAttr(Attribute.COMPILER_ADD)
             someVar.ref.target = varDecl
             someVar.SetTy(innerTy)
+            someVar.resolvedMode = selector.resolvedMode
         }
         someArg.SetTy(innerTy)
+        someArg.resolvedMode = selector.resolvedMode
         someArg.EnableAttr(Attribute.COMPILER_ADD)
         let enumPattern = EnumPattern()
         CopyBasicInfo(someExpr, enumPattern)
         enumPattern.constructor = ctor
         enumPattern.patterns.add(someArg)
         enumPattern.SetTy(selectorTy)
+        enumPattern.resolvedMode = selector.resolvedMode
         someExpr.SetTy(innerTy)
+        someExpr.resolvedMode = selector.resolvedMode
         someExpr.curFile = selector.curFile
         valMatchCase.patterns.add(enumPattern)
         valMatchCase.SetCtxExprForPatterns(selector)
         valMatchCase.patternGuard = None
         valMatchCase.exprOrDecls = someExpr
-        if (let Some(body) <- valMatchCase.exprOrDecls) {
-            if (let Some(bodyTy) <- body.GetTy()) {
-                valMatchCase.SetTy(bodyTy)
-            }
-        }
+        valMatchCase.SetTy(innerTy)
+        valMatchCase.resolvedMode = someExpr.resolvedMode
         return valMatchCase
     }
     return None
@@ -73,11 +74,10 @@ public func ConstructOptionMatch(selector: Expr, someExpr: Block, otherExpr: Blo
                             wildMatchCase.SetCtxExprForPatterns(selector)
                             wildMatchCase.patternGuard = None
                             wildMatchCase.exprOrDecls = otherExpr
-                            if (let Some(body) <- wildMatchCase.exprOrDecls) {
-                                if (let Some(bodyTy) <- body.GetTy()) {
-                                    wildMatchCase.SetTy(bodyTy)
-                                }
+                            if (let Some(bodyTy) <- otherExpr.GetTy()) {
+                                wildMatchCase.SetTy(bodyTy)
                             }
+                            wildMatchCase.resolvedMode = otherExpr.resolvedMode
                             CopyBasicInfo(selector, wildMatchCase)
                             matchExpr.matchCases.add(wildMatchCase)
                             return matchExpr
@@ -108,13 +108,14 @@ public func DesugarForCoalescing(typeManager: TypeManager, expr: BinaryExpr): Un
                 if (let Some(rightTy) <- right.GetTy()) {
                     wildBody.SetTy(rightTy)
                 }
-                let paramTys = ArrayList<Ty>()
-                paramTys.add(leftTy.typeArgs[0])
-                let someTy = typeManager.GetFunctionTy(paramTys.toArray(), leftTy)
+                wildBody.resolvedMode = right.resolvedMode
+                let someTy = GetSomeConstructorTy(typeManager, leftTy.typeArgs[0], left.resolvedMode,
+                    leftTy, left.resolvedMode)
                 if (let Some(desugar) <- ConstructOptionMatch(left, caseBody, wildBody, someVar, someTy)) {
                     if (let Some(exprTy) <- expr.GetTy()) {
                         desugar.SetTy(exprTy)
                     }
+                    desugar.resolvedMode = expr.resolvedMode
                     expr.desugarExpr = desugar
                     AddCurFile(desugar, file: expr.curFile)
                 }

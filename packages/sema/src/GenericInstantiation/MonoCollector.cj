@@ -299,15 +299,16 @@ private class MonoCollector {
         if (let Some(fn) <- (ty as FuncTy)) {
             let params = Array<Ty>(fn.paramTys.size, { i => Normalize(fn.paramTys[i]) })
             let ret = Normalize(fn.retTy)
-            var changed = fn.isClosureTy || fn.noCast ||
-                fn.retMode != ASTMode.NOT || !refEq(ret, fn.retTy)
+            var changed = fn.isClosureTy || fn.noCast || !refEq(ret, fn.retTy)
             for (i in 0..params.size) {
-                changed = changed || fn.ParamMode(i) != ASTMode.NOT || !refEq(params[i], fn.paramTys[i])
+                changed = changed || !refEq(params[i], fn.paramTys[i])
             }
             if (!changed) { return ty }
-            let cfg = FuncTyConfig()
-            cfg.isC = fn.isC
-            cfg.hasVariableLenArg = fn.hasVariableLenArg
+            // Parameter and return modes are part of a specialized signature.
+            // Dropping them can make a forwarding overload call itself.
+            let cfg = fn.CopyConfig()
+            cfg.isClosureTy = false
+            cfg.noCast = false
             return tm.GetFunctionTy(params, ret, cfg: cfg)
         }
         let args = Array<Ty>(ty.TypeArgCount(), { i => Normalize(ty.TypeArgAt(i)) })

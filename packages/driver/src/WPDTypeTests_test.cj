@@ -13,8 +13,21 @@ import std.unittest.testmacro.*
 
 private let WPD_TYPE_TESTS = "-cj-wpd-type-tests"
 
+// Append a DSO directly so the earlier opaque-option checks cannot mask
+// a regression in the scan of the actual linker arguments.
+private class WpdExternalLibraryChain <: Linux_CJNATIVE {
+    init(driver: Driver, options: DriverOptions, commands: ArrayList<ToolBatch>) {
+        super(driver, options, commands)
+    }
+
+    protected override func GenerateLinkOptions(tool: Tool): Unit {
+        super.GenerateLinkOptions(tool)
+        tool.AppendArg("/external/libextra.so")
+    }
+}
+
 private func checkWpdLink(configure: (DriverOptions) -> Unit, library: String, visibility: Int64,
-    stripReflection!: Bool = true): Unit {
+    stripReflection!: Bool = true, externalLibrary!: Bool = false): Unit {
     let root = WpdDirectory.createTemp(".").toString()
     let opts = DriverOptions()
     opts.output = root
@@ -37,16 +50,22 @@ private func checkWpdLink(configure: (DriverOptions) -> Unit, library: String, v
         try (diag = DiagnosticEngine()) {
             let driver = Driver(["cjc"], diag)
             driver.cangjieHome = root
-            let chain = Linux_CJNATIVE(driver, opts, commands)
+            let chain = if (externalLibrary) {
+                WpdExternalLibraryChain(driver, opts, commands)
+            } else {
+                Linux_CJNATIVE(driver, opts, commands)
+            }
             chain.ldPath = "ld.lld"
             @Assert(chain.ProcessGeneration(modules))
             @Assert(commands.size, 1)
             let args = ArrayList<String>(commands[0][0].GetArgs())
             @Expect(args.contains(library))
+            @Expect(args.any({ arg => arg.startsWith("--load-pass-plugin=") && arg.endsWith(".so") }))
+            @Expect(args.contains("/external/libextra.so"), externalLibrary)
             @Expect(args.contains("--cj-disable-lto-reflection"), stripReflection)
             var count: Int64 = 0
             for (arg in args) {
-                if (arg == "-plugin-opt=whole-program-visibility") { count++ }
+                if (arg == "--lto-whole-program-visibility") { count++ }
             }
             @Expect(count, visibility)
         }
@@ -124,6 +143,13 @@ class WPDTypeTestsForwardingTest {
         checkWpdLink({ o => o.disableReflection = false }, core, 0, stripReflection: false)
         checkWpdLink({ o => o.enableExperimentalWpd = false }, core, 0)
         checkWpdLink({ o => o.ltoMod = LTOMode.FULL_LTO }, core, 0)
+    }
+
+    @TestCase
+    func externalSharedLibraryDisablesWholeProgramVisibility(): Unit {
+        let core = "/sdk/libstd.core.bc"
+        checkWpdLink({ o => o.linkStatic = false }, core, 1)
+        checkWpdLink({ o => o.linkStatic = false }, core, 0, externalLibrary: true)
     }
 
     @TestCase

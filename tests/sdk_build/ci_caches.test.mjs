@@ -84,10 +84,15 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.match(String(key.run), /rev-parse HEAD:packages/);
     assert.match(String(key.run), /cross-std-cache-key/);
     assert.match(String(key.run), /steps\.pin_hash\.outputs\.cross/);
-    assert.equal(build.if, "steps.cross_cache_restore.outputs.cache-hit != 'true'");
+    const miss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
+    assert.equal(build.if, miss);
+    // A cache hit must not pay for the source checkout, so the key cannot depend on ../src.
+    const fetch = steps.find((step) => step.name === 'Fetch matching sources');
+    assert.equal(fetch.if, miss, name);
+    const order = [steps.find((step) => step.id === 'pin_hash'), key, restore, fetch, build].map((step) => steps.indexOf(step));
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), `${name}: restore the cache before fetching sources`);
+    assert.doesNotMatch(String(key.run) + steps[order[0]].run, /\.\.\/src/, name);
   }
-  assert.equal(jobs['cross-std-darwin'].strategy['max-parallel'], 2);
-  assert.equal(jobs['cross-std-darwin-from-core'].strategy['max-parallel'], 2);
 });
 
 function tempDir(t, prefix = 'ci-caches-') {
@@ -343,8 +348,17 @@ test('Windows native-base caches CPython by pin while every LLVM shard skips it'
 test('the LLVM cache key still hashes every module that decides the Windows CPython build', linuxOnly, () => {
   const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
   const llvmKey = text.match(/LLVM_KEY: &llvm_cache_key ([^\n]+)/)[1];
-  for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs'])
+  for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/windows-cross.mjs'])
     assert.ok(llvmKey.includes(`'${file}'`), file);
+});
+
+// build-llvm.mjs compiles llvm_passes into libcjcj-llvm-passes.a inside the cached native base. The .ll
+// cases never reach that archive, so the exact list also rejects a broad llvm_passes/** glob.
+test('the LLVM cache key hashes the llvm_passes build inputs but not their testcases', () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/prepare.yml'), 'utf8');
+  const [, patterns] = text.match(/LLVM_KEY: &llvm_cache_key [^\n]*hashFiles\(([^)]*)\)/);
+  const passes = [...patterns.matchAll(/'([^']+)'/g)].map((match) => match[1]).filter((file) => file.includes('llvm_passes'));
+  assert.deepEqual(passes.sort(), ['llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**']);
 });
 
 test('every multi-repo source fetch in ci/prepare/release runs with --parallel', () => {
@@ -359,9 +373,8 @@ test('every multi-repo source fetch in ci/prepare/release runs with --parallel',
   assert.ok(fetches.length >= 10, 'expected the workflow source fetches to be found');
   const serial = fetches.filter(({ repos, line }) => (repos.includes(',') || repos === '"$repos"') && !/\s--parallel\b/.test(line));
   assert.deepEqual(serial, []);
-  // The release stage2 anchor is shared with stage2-darwin, so one fetch covers both.
   const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
-  assert.match(release, /steps: &stage2_steps[\s\S]*?sources --out \.\.\/src --repos runtime,bounds,pcre2 [^\n]* --parallel\n/);
+  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos runtime,bounds,pcre2 [^\n]* --parallel\n/);
 });
 
 test('package-tests-build enables the bootstrap swap only on the build-once path', () => {

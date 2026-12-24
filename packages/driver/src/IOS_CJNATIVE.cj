@@ -82,6 +82,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         tool.AppendArg("-arch")
         tool.AppendArg(GetTargetArchString())
         AppendPlatformVersionArgs(tool, darwinSDKVersion)
+        AppendCodeSignatureArgs(tool)
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {

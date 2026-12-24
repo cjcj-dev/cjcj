@@ -69,8 +69,8 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-runtime.dll'),'sdk-rt');
   put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-std-core.dll'),'sdk-std');
   put(path.join(sdk,'runtime/lib',win.tuple,'libboundscheck.dll'),'sdk-bc');
-  put(path.join(sdk,'third_party/llvm/bin/libLLVM-15.dll'),'sdk-llvm');
-  put(path.join(sdk,'third_party/llvm/bin/libLLVM-Foundation-15.dll'),'sdk-llvm-f');
+  put(path.join(sdk,'third_party/llvm/bin/libLLVM-23.1.dll'),'sdk-llvm');
+  put(path.join(sdk,'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'),'sdk-llvm-f');
   put(path.join(sdk,'stdx',win.tuple,'dynamic/stdx/libstdx.chir.dll'),'sdk-stdx');
   if(process.platform!=='win32'){
     fs.mkdirSync(path.join(sdk,'runtime/lib',win.tuple),{recursive:true});
@@ -78,14 +78,14 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   }
   const provided=sdkProvidedSharedLibs(sdk,win);
   assert.ok(provided.has('libc++.dll'));
-  assert.ok(provided.has('libllvm-15.dll'));
+  assert.ok(provided.has('libllvm-23.1.dll'));
   assert.ok(provided.has('libcangjie-std-core.dll'));
   // stdx ships as a standalone archive, so the SDK never provides stdx DLLs to tools.
   assert.equal(provided.has('libstdx.chir.dll'),false);
   assert.equal(provided.has('libbroken.dll'),false);
 
   const profLib=path.join(dir,'install/cjprof/lib');
-  put(path.join(profLib,'libllvm-15.dll'),'dup');
+  put(path.join(profLib,'libllvm-23.1.dll'),'dup');
   put(path.join(profLib,'libc++.dll'),'dup');
   put(path.join(profLib,'libcangjie-runtime.dll'),'dup');
   put(path.join(profLib,'libcjprof-cangjie.dll'),'priv-cj');
@@ -93,22 +93,22 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   installToolLibraries(profLib,sdk,win);
   assert.equal(fs.existsSync(path.join(sdk,'tools/lib/libcjprof-cangjie.dll')),true);
   assert.equal(fs.existsSync(path.join(sdk,'tools/lib/cjprof-jni.dll')),true);
-  assert.equal(fs.existsSync(path.join(sdk,'tools/lib/libllvm-15.dll')),false);
+  assert.equal(fs.existsSync(path.join(sdk,'tools/lib/libllvm-23.1.dll')),false);
   assert.equal(fs.existsSync(path.join(sdk,'tools/lib/libc++.dll')),false);
   assert.equal(fs.existsSync(path.join(sdk,'tools/lib/libcangjie-runtime.dll')),false);
 
   const lin=sdkPlatform('linux-x64'),linSdk=path.join(dir,'lin-sdk');
   put(path.join(linSdk,'runtime/lib',lin.tuple,'libcangjie-runtime.so'),'rt-so');
   put(path.join(linSdk,'runtime/lib',lin.tuple,'pcre2/libpcre2-8.so.0'),'pcre2-so');
-  put(path.join(linSdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm-so');
+  put(path.join(linSdk,'third_party/llvm/lib/libLLVM.so.23.1'),'llvm-so');
   const lintLib=path.join(dir,'install/cjlint/lib');
   put(path.join(lintLib,'libcangjie-runtime.so'),'dup');
   put(path.join(lintLib,'pcre2/libpcre2-8.so.0'),'dup-pcre2');
-  put(path.join(lintLib,'libLLVM-15.so'),'dup');
+  put(path.join(lintLib,'libLLVM.so.23.1'),'dup');
   put(path.join(lintLib,'liblint-private.so'),'priv');
   installToolLibraries(lintLib,linSdk,lin);
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/liblint-private.so')),true);
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/libcangjie-runtime.so')),false);
-  assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/libLLVM-15.so')),false);
+  assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/libLLVM.so.23.1')),false);
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/pcre2')),false,'nested SDK pcre2 subdir must not leak into tools/lib');
 });

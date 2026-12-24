@@ -54,8 +54,11 @@ func nestedReturn(n: Int64): Int64 {
     return 0
 }
 
-func overrideException(n: Int64): Int64 {
+// A jump out of a finally clause replaces a pending return or jump, but a pending
+// exception still propagates once the clause has run, as in the reference compiler.
+func returnInExceptionalFinally(n: Int64): Int64 {
     try { fail() } finally {
+        mark(1)
         for (i in 0..n) { return i + 42 }
     }
     return 0
@@ -76,13 +79,21 @@ func jumps(n: Int64, stop: Bool): Int64 {
     return count
 }
 
-func jumpOverridesException(n: Int64, stop: Bool): Int64 {
+func returnOverridesReturn(n: Int64): Int64 {
+    try { return n } finally {
+        for (i in 0..n) { return i + 42 }
+    }
+    return 0
+}
+
+func jumpInExceptionalFinally(n: Int64, stop: Bool): Int64 {
     var count: Int64 = 0
     while (count < 2) {
         try {
             for (_ in 0..n) { fail() }
         } finally {
             count++
+            mark(count)
             if (stop) { break }
             continue
         }
@@ -125,6 +136,13 @@ func catchInMatchArm(n: Int64): Int64 {
     return result
 }
 
+func rethrows(body: () -> Int64): Bool {
+    try {
+        body()
+        return false
+    } catch (e: Exception) { return e.message == "original" }
+}
+
 main(): Int64 {
     directThrow(1)
     nestedCall(1)
@@ -133,12 +151,16 @@ main(): Int64 {
     if (trace != 12345) { return 1 }
     trace = 0
     if (nestedReturn(2) != 40 || trace != 667) { return 2 }
-    if (overrideException(1) != 42) { return 3 }
+    trace = 0
+    if (!rethrows({ => returnInExceptionalFinally(1) }) || trace != 1) { return 3 }
+    if (returnOverridesReturn(1) != 42) { return 10 }
     trace = 0
     if (jumps(2, true) != 2 || trace != 11) { return 4 }
     trace = 0
     if (jumps(2, false) != 2 || trace != 1111) { return 5 }
-    if (jumpOverridesException(1, true) != 1 || jumpOverridesException(1, false) != 2) { return 6 }
+    trace = 0
+    if (!rethrows({ => jumpInExceptionalFinally(1, true) }) || trace != 1) { return 6 }
+    if (!rethrows({ => jumpInExceptionalFinally(1, false) }) || trace != 11) { return 6 }
     trace = 0
     catchBetweenLoops(2)
     if (trace != 88) { return 7 }

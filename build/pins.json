@@ -3,23 +3,23 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "bbce006d3c6a3d9a1b556b1bea4358e6e4b6b671"
+      "sha": "4399077f05a5ad09150c04b38bec3ee055cc9c62"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "e76fd7f18b8ae844f907e874c76e2406742c61b3"
+      "sha": "0e8a152e67eb499486f740311ee76d999132288f"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
-      "sha": "9d35bf5db9368929591783f9934dffbd686d482b"
+      "sha": "29652e3e6fcd498613a4a292d701af5aacde99c6"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
-      "sha": "a140def5dbd639ca0d6ad92a93b119fbe392c053"
+      "sha": "1bfdac8e19ce9afc5f483ef8d0cf57853fd4332e"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "b8d4c6599a952851af18c65535238606ad6271c0"
+      "sha": "b2d81e398517c5e6abb8128dcc88d6700a32393b"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
@@ -39,37 +39,37 @@
     }
   },
   "hostSdk": {
-    "version": "0.0.2",
+    "version": "0.0.3",
     "platforms": {
       "linux-x64": {
-        "archive": "cjcj-0.0.2-linux-x64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-linux-x64.tar.gz",
-        "size": 370887188,
-        "sha256": "63b60b1e79a435848fdadb9135c8ea6838f245ef47089a3d1c366866f8a7bc04"
+        "archive": "cjcj-0.0.3-linux-x64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-linux-x64.tar.gz",
+        "size": 382205129,
+        "sha256": "870b83dbb45a7bdb0f73bfd9201fabfc1d3fcd8f94b6108ad1219908068830f4"
       },
       "linux-aarch64": {
-        "archive": "cjcj-0.0.2-linux-aarch64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-linux-aarch64.tar.gz",
-        "size": 278320132,
-        "sha256": "06a3672911efdb906715c19ff602d1aa2c249a7f95d6c425ce038251f4d9c1cc"
+        "archive": "cjcj-0.0.3-linux-aarch64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-linux-aarch64.tar.gz",
+        "size": 289149402,
+        "sha256": "59c7ce2b36bc34cd1c704570039a2840d26e47b468edfacd5a90c58441c40334"
       },
       "darwin-arm64": {
-        "archive": "cjcj-0.0.2-darwin-arm64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-darwin-arm64.tar.gz",
-        "size": 220453280,
-        "sha256": "0e0e0e3ea072f7668afa18ac072a09c5c2138cbd63b7ab736ad0b93d021c2e50"
+        "archive": "cjcj-0.0.3-darwin-arm64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-darwin-arm64.tar.gz",
+        "size": 220525843,
+        "sha256": "52fee4a988d26efcd9d863ebf461c544ac1838d21a063e72c40b8bb63b3021a3"
       },
       "darwin-x64": {
-        "archive": "cjcj-0.0.2-darwin-x64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-darwin-x64.tar.gz",
-        "size": 234000301,
-        "sha256": "c6138de61484a6f9af18014374bf3748d491242e33fb8f9a31204a8527063d31"
+        "archive": "cjcj-0.0.3-darwin-x64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-darwin-x64.tar.gz",
+        "size": 234274125,
+        "sha256": "762d657003e011d6c8fc75348cc323981da73e8740eff11f68cbcb502fe0d4f4"
       },
       "windows-x64": {
-        "archive": "cjcj-0.0.2-windows-x64.zip",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-windows-x64.zip",
-        "size": 410031077,
-        "sha256": "54ae9e4cc52f66aa824f3e1fe2d85c8e6420744657e0b8cfca4f8ccfe864cab1"
+        "archive": "cjcj-0.0.3-windows-x64.zip",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-windows-x64.zip",
+        "size": 425395856,
+        "sha256": "382413ab0d22c8d2262daf42212f4990c857005b5bca6ea2ac49c38465677faf"
       }
     }
   },
@@ -97,7 +97,7 @@
     },
     "wasiSysroot": {
       "version": "21.0",
-      "llvmMajor": 15,
+      "llvmMajor": 23,
       "nodeMinMajor": 20,
       "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-21/wasi-sysroot-21.0.tar.gz",
       "sha256": "6aac42fc29474f052ac8fb92f45658a9fedf196857eba2493e14216667fff524"

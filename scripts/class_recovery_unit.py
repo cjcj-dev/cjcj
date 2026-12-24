@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from llvm_library import discover_llvm_library
 
 
 def digest(path):
@@ -24,6 +25,7 @@ def main():
     parser.add_argument('--source-dir', type=Path, help='Existing common fixture directory for arm identity')
     args = parser.parse_args()
     tree, sdk, out = (p.resolve() for p in (args.build_tree, args.sdk, args.out))
+    llvm = discover_llvm_library(sdk)
     out.mkdir(parents=True, exist_ok=True)
     temporary = out / 'tmp'
     temporary.mkdir(exist_ok=True)
@@ -56,8 +58,8 @@ def main():
     shim = tree / 'runtime_shim/cjselfhost_llvmshim.o'
     command += ['--link-options=' + ' '.join([
         '--start-group', *map(str, archives), '--end-group', str(shim),
-        '-L' + str(sdk / 'third_party/llvm/lib'), '-lLLVM-15', '-lstdc++'])]
-    inputs += archives + [shim, sdk / 'bin/cjc', sdk / 'third_party/llvm/lib/libLLVM-15.so']
+        '-L' + str(sdk / 'third_party/llvm/lib'), str(llvm), '-lstdc++'])]
+    inputs += archives + [shim, sdk / 'bin/cjc', llvm]
     inputs += sorted((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))
     inputs += [sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a']
     (out / 'inputs.sha256').write_text(''.join(f'{digest(p)}  {p}\n' for p in inputs))

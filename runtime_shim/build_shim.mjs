@@ -7,10 +7,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import { shimCompileEnvironment, shimCxx } from '../build/lib/environment.mjs';
-import {buildSupport, isValidCachedLlvmShim, shimTool} from '../build/compiler/support.mjs';
+import {buildSupport, isValidCachedLlvmShim, shimTargetArgs, shimTargetOs, shimTool} from '../build/compiler/support.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);
-const targetWin = (process.env.CJCJ_TARGET_OS || process.platform) === 'win32';
+const targetOs = shimTargetOs();
+const targetWin = targetOs === 'win32';
 const pic = targetWin ? [] : ['-fPIC'];
 function compile(argv) {
   const result = spawnSync(argv[0], argv.slice(1), {env: compileEnv, stdio: 'inherit'});
@@ -22,9 +23,20 @@ const here = norm(import.meta.dirname);
 const llvmInclude = process.env.CJCJ_LLVM_INCLUDE_DIR ||
   (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/include'));
 if (!llvmInclude) throw Error('Set CJCJ_LLVM_INCLUDE_DIR or CANGJIE_HOME for the LLVM headers');
+const llvmLibraryDir = process.env.CJCJ_LLVM_LIBRARY_DIR ||
+  (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/lib'));
+let llvmVersion = (process.env.LLVM_VERSION || '').trim().replace(/^v/, '');
+if (!llvmVersion && llvmLibraryDir) {
+  try {
+    const names = await fs.readdir(llvmLibraryDir);
+    const match = names.find((name) => /^libLLVM\.so\.\d+\.\d+$/.test(name));
+    if (match) llvmVersion = match.slice('libLLVM.so.'.length);
+  } catch {}
+}
+if (llvmVersion) console.log(`LLVM_VERSION=${llvmVersion}`);
 const cxx = shimCxx(compileEnv);
 const nm = shimTool('nm', compileEnv, cxx, targetWin);
-const archArgs = process.platform === 'darwin' && process.env.CJCJ_TARGET_ARCH === 'x86_64' ? ['-arch','x86_64'] : [];
+const archArgs = shimTargetArgs();
 const cc = process.env.CC || 'cc';
 // The same launcher cmake-driven builds use (sccache on GitHub Actions), so the
 // shim objects are cached alongside the runtime. Empty when unset.
@@ -33,6 +45,13 @@ const cxxLauncher = process.env.CMAKE_CXX_COMPILER_LAUNCHER ? [process.env.CMAKE
 const sourceBuiltObject = norm(process.env.CJCJ_LLVM_SHIM_O || '');
 const shimObject = norm(path.join(here, 'cjselfhost_llvmshim.o'));
 const repo = norm(path.resolve(here, '..'));
+const llvmBuildInclude = process.env.CJCJ_LLVM_BUILD_INCLUDE_DIR || '';
+const passInclude = path.join(repo, 'llvm_passes/include');
+const llvmIncludeArgs = [
+  '-I' + llvmInclude,
+  ...(llvmBuildInclude ? ['-I' + llvmBuildInclude] : []),
+  '-I' + passInclude,
+];
 
 let cjcjCommit = (process.env.CJCJ_COMMIT || '').trim();
 if (!cjcjCommit) {
@@ -65,12 +84,24 @@ async function isFile(target) {
   try { return (await fs.stat(target)).isFile(); } catch { return false; }
 }
 
+const passLibrary = norm(process.env.CJCJ_LLVM_PASSES_LIB ||
+  (llvmLibraryDir && path.join(llvmLibraryDir, 'libcjcj-llvm-passes.a')) || '');
+if (process.env.CJCJ_LLVM_PASSES_LIB && !(await isFile(passLibrary)))
+  throw Error('CJCJ_LLVM_PASSES_LIB does not exist: ' + passLibrary);
+if (passLibrary && await isFile(passLibrary) && path.resolve(passLibrary) !==
+    path.resolve(here, 'libcjcj-llvm-passes.a')) {
+  await fs.copyFile(passLibrary, path.join(here, 'libcjcj-llvm-passes.a'));
+  console.log(`selected: ${here}/libcjcj-llvm-passes.a (from ${passLibrary})`);
+}
+
 const supportSource = here + '/cjselfhost_support.c';
 const hasSupport = await isFile(supportSource);
 if (hasSupport) {
   for (const header of ['llvm/IR/Module.h', 'llvm/Config/llvm-config.h']) {
-    const file = path.join(llvmInclude, header);
-    if (!(await isFile(file))) throw Error('Missing LLVM header: ' + file);
+    const candidates = [path.join(llvmInclude, header),
+      ...(llvmBuildInclude ? [path.join(llvmBuildInclude, header)] : [])];
+    if (!(await Promise.all(candidates.map(isFile))).some(Boolean))
+      throw Error('Missing LLVM header: ' + candidates.join(', '));
   }
 }
 // Installed frontend tools take a single native runtime object. Include the
@@ -89,7 +120,7 @@ const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
 const mimallocInc = `${here}/third_party/mimalloc/include`;
 const mimallocArgs = disableMimalloc || targetWin
   ? ['-DCJCJ_DISABLE_MIMALLOC=1']
-  : process.platform === 'darwin'
+  : targetOs === 'darwin'
     ? ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', `-I${mimallocInc}`]
     : ['-DMI_MALLOC_OVERRIDE=1', `-I${mimallocInc}`];
 compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', ...pic, ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);
@@ -122,12 +153,12 @@ if (useInstalled) {
   console.log(`selected: ${shimObject}`);
 } else {
   compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-DNDEBUG',
-    '-fno-rtti', '-fno-exceptions', '-I' + llvmInclude, '-c', here + '/cjselfhost_llvmshim.cpp', '-o', shimObject]);
+    '-fno-rtti', '-fno-exceptions', ...llvmIncludeArgs, '-c', here + '/cjselfhost_llvmshim.cpp', '-o', shimObject]);
   console.log(`built: ${shimObject}`);
 }
 
-compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rtti', '-fno-exceptions',
-  '-I' + llvmInclude, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
+compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-DNDEBUG',
+  '-fno-rtti', '-fno-exceptions', ...llvmIncludeArgs, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
 console.log(`built: ${here}/cjc_llvm_backend.o`);
 console.log(`built: ${here}/cjc_runtime_config.o`);
 const symbols = spawnSync(nm, ['-C', shimObject], {env: compileEnv, encoding: 'utf8'});

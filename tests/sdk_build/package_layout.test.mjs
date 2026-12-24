@@ -102,7 +102,7 @@ function fakeHostSdk(root) {
   for (const rel of [
     'bin/cjc',
     'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',
-    'third_party/llvm/lib/libLLVM-15.so',
+    'third_party/llvm/lib/libLLVM.so.23.1',
   ]) put(root + '/' + rel, elfHeader());
   put(root + '/share/cjcj/cjo/.build-logs/build.log', 'log');
   put(root + '/share/cjcj/cjo/compiler_unittest@cjcj/x.cjo', 'cjo');
@@ -146,7 +146,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   const sdk = dir + '/fresh/cangjie';
   for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle', ...SELF_HOST_LLVM_HANDOFFS])
     assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
-  assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM-15.so') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
+  assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM.so.23.1') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
   for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
     assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/' + name, 'utf8'), name);
   assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'download-binary.js', 'package.json']);
@@ -195,7 +195,7 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'include/cangjie/Cangjie.h',
     'runtime/include/Cangjie.h',
     'third_party/llvm/bin/lldb',
-    'third_party/llvm/lib/libLLVM-15.so',
+    'third_party/llvm/lib/libLLVM.so.23.1',
     'tools/share/java/cjprof.jar',
     'tools/dtsparser/analysis.js',
   ]) assert.equal(exists(dest, rel), true, rel);
@@ -419,6 +419,7 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
 test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only', (t) => {
   assert.deepEqual(SELF_HOST_LLVM_HANDOFFS, [
     'third_party/llvm/include',
+    'third_party/llvm/lib/libcjcj-llvm-passes.a',
     'third_party/llvm/runtime_shim',
     'third_party/llvm/fixed-llc',
   ]);
@@ -458,7 +459,7 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'bin/cjc',
     'third_party/llvm/bin/lldb',
     'third_party/llvm/bin/llvm-strip',
-    'third_party/llvm/lib/libLLVM-15.so',
+    'third_party/llvm/lib/libLLVM.so.23.1',
     'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py',
     'third_party/llvm/lib/include/x.h',
     'include/cangjie/Cangjie.h',
@@ -495,7 +496,7 @@ test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI 
   for (const rel of SELF_HOST_HANDOFF_FILES) {
     const sdk = tmp(t, 'handoff-');
     put(sdk + '/bin/cjc');
-    put(sdk + '/third_party/llvm/lib/libLLVM-15.so');
+    put(sdk + '/third_party/llvm/lib/libLLVM.so.23.1');
     put(sdk + '/' + rel, 'x');
     assert.throws(
       () => assertCleanSdkLayout(sdk),
@@ -508,7 +509,7 @@ test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI 
     assert.throws(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), /forbidden packaged SDK path: share$/);
   }
   const clean = tmp(t, 'handoff-clean-');
-  put(clean + '/third_party/llvm/lib/libLLVM-15.so');
+  put(clean + '/third_party/llvm/lib/libLLVM.so.23.1');
   put(clean + '/third_party/llvm/include-extra/x.h');
   assert.doesNotThrow(() => assertCleanSdkLayout(clean));
 });

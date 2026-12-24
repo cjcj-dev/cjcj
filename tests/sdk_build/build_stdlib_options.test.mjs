@@ -96,7 +96,7 @@ function toggleArgs(args){
 }
 
 test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'e76fd7f18b8ae844f907e874c76e2406742c61b3');
+  assert.equal(loadPins().repos.runtime.sha,'0e8a152e67eb499486f740311ee76d999132288f');
 });
 
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{
@@ -326,12 +326,24 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
     path.join(repo, '.github/workflows/release-host-sdk.yml')]);
   ok(workflow);
   const steps = JSON.parse(workflow.stdout);
-  const commands = ['Build final std', 'Save final std for caching', 'Build stage 3'].map(name => {
+  const cacheDir = 'checkout/.final-std-cache';
+  const restore = steps.find(s => s.id === 'std_cache');
+  const saveAtCore = steps.findIndex(s => s.name === 'Save final std');
+  const save = steps[saveAtCore];
+  const cleanup = steps[saveAtCore + 1];
+  assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
+  assert.equal(save.uses, 'actions/cache/save@v6.1.0');
+  assert.deepEqual(save.with, restore.with);
+  assert.equal(save.if, steps[saveAtCore - 1].if);
+  assert.equal(cleanup.if, 'always()');
+  const commands = ['Build final std', 'Stage final std for caching', 'Build stage 3'].map(name => {
     const step = steps.find(s => s.name === name);
     assert.ok(!step['continue-on-error']);
-    assert.doesNotMatch(step.if, /always\(|failure\(|cancelled\(/);
+    assert.doesNotMatch(step.if ?? '', /always\(|failure\(|cancelled\(/);
     return step.run;
   });
+  // Stand in for actions/cache/save, then run the workflow cleanup before stage 3.
+  commands.splice(2, 0, 'test -d .final-std-cache', cleanup.run);
   put('checkout/build/build-compiler.mjs', `import fs from 'node:fs'; fs.writeFileSync('../stage3', 'ran');`);
   put('checkout/build/build-stdlib.mjs', `import { spawnSync } from 'node:child_process';
 const child = spawnSync(process.execPath, [${JSON.stringify(path.join(repo, 'build/build-stdlib.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });
@@ -344,7 +356,7 @@ process.exit(child.status ?? 1);`);
     fs.symlinkSync(target, path.join(dir, link));
   for (const mode of ['unavailable', 'complete', 'build', 'install', 'check', 'partial']) {
     await t.test('Release final std: ' + mode, () => {
-      for (const file of ['stage2', 'final-std', 'final-std.work', 'final-std-cache', 'stage3'])
+      for (const file of ['stage2', 'final-std', 'final-std.work', cacheDir, 'stage3'])
         fs.rmSync(path.join(dir, file), { recursive: true, force: true });
       fs.symlinkSync('sdk', path.join(dir, 'stage2'));
       fs.writeFileSync(invocations, '');
@@ -360,25 +372,89 @@ process.exit(child.status ?? 1);`);
       });
       if (mode === 'partial') fs.writeFileSync(missing, original);
       const compiled = fs.readFileSync(invocations, 'utf8');
-      const cache = fs.existsSync(path.join(dir, 'final-std-cache'));
+      const cache = fs.existsSync(path.join(dir, cacheDir));
       const stage3 = fs.existsSync(path.join(dir, 'stage3'));
       const exits = result.stderr.match(/stdlib rc=\d+/g);
       t.diagnostic(`${mode} ${exits} rc=${result.status} cache=${cache} stage3=${stage3} compiles=${compiled.split('\n').length - 1}`);
       if (failure) assert.match(result.stderr, mode === 'check' ? /ENOENT.*libstdFFI\.so/ : new RegExp('injected ' + mode));
       assert.equal(result.status, failure ? 1 : 0, result.stderr);
       assert.deepEqual(exits, ['stdlib rc=' + result.status]);
-      assert.equal(cache, !failure);
+      assert.equal(cache, false, 'cache staging directory must be removed');
       assert.equal(stage3, !failure);
       if (mode === 'unavailable') assert.match(compiled, /std.core.a/);
       else assert.equal(compiled, mode === 'partial' ? 'std.core.a\n' : '');
     });
   }
-  fs.unlinkSync(path.join(dir, 'sources'));
-  fs.renameSync(path.join(dir, 'src'), path.join(dir, 'sources'));
-  fs.writeFileSync(invocations, '');
-  // A partial native package must fall back as a unit. The dependent bitcode can still be reused.
-  fs.rmSync(path.join(dir, 'packages', modules, 'std.core.cjo'));
-  ok(build('--out', 'partial', '--package-shards', 'packages'));
-  assert.equal(fs.readFileSync(invocations, 'utf8'), 'std.core.a\n');
-  assert.deepEqual(files('partial'), files('serial'));
+
+  for (const name of ['Fetch stdlib sources', 'Build final std'])
+    assert.equal(steps.find(s => s.name === name).if, "steps.std_cache.outputs.cache-hit != 'true'");
+});
+
+test('partitionStdlibTargets keeps real CMake .a/.bc pairs together and spreads the non-core heavyweights', async () => {
+  const { packageStem, partitionStdlibTargets } = await import('../../build/ci/stdlib-shards.mjs');
+  const tuple = 'linux_x86_64_cjnative';
+  // The names stdlib/cmake/modules/AddCangjieSource.cmake declares: only the bitcode has a lib prefix.
+  const native = (stem) => `modules/${tuple}/std/${stem}.a`;
+  const bitcode = (stem) => `modules/${tuple}_bc/std/lib${stem}.bc`;
+  const stems = [
+    'std.core', 'std.unittest', 'std.net', 'std.unittest.mock', 'std.unittest.testmacro',
+    'std.ast', 'std.database.sql', 'std.collection', 'std.reflect', 'std.unittest.common',
+    'std.unittest.prop_test', 'std.sync', 'std.io', 'std.fs', 'std.time', 'std.math',
+  ];
+  for (const stem of stems) {
+    for (const target of [native(stem), bitcode(stem), `x/lib${stem}.a`, `x/${stem}.bc`])
+      assert.equal(packageStem(target), stem, target);
+  }
+  const packages = stems.flatMap((stem) => [native(stem), bitcode(stem)]).sort();
+  for (const count of [1, 2, 3, 4, 5]) {
+    const shards = Array.from({ length: count }, (_, i) => partitionStdlibTargets(packages, count, i + 1));
+    assert.deepEqual(shards.flat().sort(), packages, `${count} shards: exact partition with no drops or duplicates`);
+    for (const stem of stems) {
+      const owner = shards.findIndex((shard) => shard.includes(native(stem)));
+      assert.ok(owner >= 0 && shards[owner].includes(bitcode(stem)),
+        `${count} shards: ${stem} .a and .bc must stay on the same shard`);
+    }
+    if (count < 4) continue;
+    const heavy = ['std.unittest', 'std.unittest.mock', 'std.collection', 'std.ast'];
+    const owners = new Set(heavy.map((stem) => shards.findIndex((shard) => shard.includes(native(stem)))));
+    assert.equal(owners.size, 4, `${count} shards: the top 4 non-core heavyweights must land on 4 distinct shards`);
+    // Every shard builds std.core anyway, so owning it must not cost a shard its other packages.
+    const coreOwner = shards.find((shard) => shard.includes(native('std.core')));
+    assert.ok(coreOwner.length > 2, `${count} shards: the std.core owner must also own other packages`);
+  }
+});
+
+test('partitionStdlibTargets levels the measured compile seconds and leaves std.unittest alone on one of 8 shards', async () => {
+  const { DEFAULT_STDLIB_SHARDS, PACKAGE_WEIGHTS, packageStem, partitionStdlibTargets } =
+    await import('../../build/ci/stdlib-shards.mjs');
+  assert.deepEqual(DEFAULT_STDLIB_SHARDS, [1, 2, 3, 4, 5, 6, 7, 8]);
+  const tuple = 'linux_x86_64_cjnative';
+  const stems = Object.keys(PACKAGE_WEIGHTS);
+  const natives = stems.map((stem) => `modules/${tuple}/std/${stem}.a`);
+  const pairs = [...natives, ...stems.map((stem) => `modules/${tuple}_bc/std/lib${stem}.bc`)];
+  const partition = (packages, count) =>
+    Array.from({ length: count }, (_, i) => partitionStdlibTargets(packages, count, i + 1));
+  const owned = (shard) => [...new Set(shard.map(packageStem))].sort();
+  const seconds = (shard) => owned(shard).reduce((sum, stem) => sum + PACKAGE_WEIGHTS[stem], 0);
+  const total = seconds(pairs);
+  for (let count = 1; count <= 16; count++) {
+    const shards = partition(pairs, count);
+    assert.deepEqual(shards.flat().sort(), [...pairs].sort(), `${count} shards: exact partition`);
+    assert.equal(shards.flatMap(owned).length, stems.length, `${count} shards: a package split from its bitcode`);
+    assert.deepEqual(partition([...pairs].reverse(), count).map(owned), shards.map(owned), `${count} shards: order dependent`);
+    // Darwin builds no bitcode. The same packages must still go together.
+    assert.deepEqual(partition(natives, count).map(owned), shards.map(owned), `${count} shards: .a only`);
+  }
+  const { PREPARE_STDLIB_SHARDS, RELEASE_STDLIB_SHARDS } = await import('../../build/ci/config.mjs');
+  assert.deepEqual([RELEASE_STDLIB_SHARDS.length, PREPARE_STDLIB_SHARDS.length], [4, 8]);
+  // The counts Release and Prepare run today, and two others.
+  for (const count of [3, RELEASE_STDLIB_SHARDS.length, 5, PREPARE_STDLIB_SHARDS.length]) {
+    const loads = partition(pairs, count).map(seconds).sort((a, b) => b - a);
+    // No split can beat an even share or the largest single package.
+    const bound = Math.max(total / count, PACKAGE_WEIGHTS['std.unittest']);
+    assert.ok(loads[0] <= bound * 1.02, `${count} shards: ${loads}`);
+    if (count > 3) assert.ok(loads[1] <= loads.at(-1) * 1.1, `${count} shards: ${loads}`);
+  }
+  const alone = partition(pairs, DEFAULT_STDLIB_SHARDS.length).map(owned).find((shard) => shard.includes('std.unittest'));
+  assert.deepEqual(alone, ['std.unittest']);
 });

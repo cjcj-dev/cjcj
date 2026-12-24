@@ -8,13 +8,20 @@ import test from 'node:test';
 import { javaInteropBuildEnvironment, prepareJavaInteropCjcShim } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
+import { listCacheFiles } from '../../build/ci/llvm-shard-cache.mjs';
+import {
+  extractArgs, packCache, parseBytes, pruneCache, tarCommand, unpackCache,
+} from '../../build/ci/sccache-winpack.mjs';
 import { configureWindowsCpythonSccache } from '../../build/lib/sdk-install.mjs';
 import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.mjs';
 
 const actionPath = './.github/actions/sccache';
 const succeeded = "${{ job.status == 'success' }}";
+const extrasMiss = "steps.extras_cache.outputs.cache-hit != 'true'";
+const crossMiss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";
 const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
+const nativeCachePlatform = "${{ (startsWith(env.PLATFORM, 'darwin-') || (env.PLATFORM == 'windows-x64' && runner.os == 'Linux')) && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}";
 const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,
@@ -31,11 +38,16 @@ const workflowJobs = {
     'native-base-windows-x64': ['native'],
     'native-base-darwin-arm64': ['native'],
     'native-base-darwin-x64': ['native'],
-    'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'native-runtime-linux-x64': ['native-runtime'],
+    'native-runtime-linux-aarch64': ['native-runtime'],
+    'native-runtime-windows-x64': ['native-runtime'],
+    'native-runtime-darwin-arm64': ['native-runtime'],
+    'native-runtime-darwin-x64': ['native-runtime'],
+    'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'stdlib-shard-x64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
@@ -46,15 +58,16 @@ const workflowJobs = {
   release: {
     'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
       "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
-    'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
-      "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
-    'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-extras-darwin-x64': ['release-host-extras', 'darwin-x64', 'base', 'refs', 'extras'],
-    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'host-sdk-extras-stdx-non-darwin': ['release-host-extras-stdx', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-tools-non-darwin': ['release-host-extras-tools', '${{ matrix.platform }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-stdx-darwin': ['release-host-extras-stdx', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-tools-darwin': ['release-host-extras-tools', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-stdx-darwin-x64': ['release-host-extras-stdx', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'host-sdk-extras-tools-darwin-x64': ['release-host-extras-tools', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
+    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
   },
   'release-host-sdk': {
     'stdlib-shard': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache', null, 'false'],
@@ -86,8 +99,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
     { skip: process.platform !== 'linux' }, () => {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
-      // darwin-staticlibs (phase staticlibs) skips runtime_shim and compiles no C/C++ sources.
-      assert.deepEqual(Object.keys(jobs).filter(job => job !== 'darwin-staticlibs' &&
+      assert.deepEqual(Object.keys(jobs).filter(job =>
         jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
@@ -101,14 +113,13 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded, expectedStartIf = undefined]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
-        if (component === 'native') {
-          const [runtime, runtimeReport, llvm, llvmReport] = sessions;
-          assert.equal(sessions.length, 4);
-          assert.equal(runtime.with.pin, '${{ steps.refs.outputs.runtime }}');
-          assert.equal(runtime.with['cache-size'], '512M');
-          assert.equal(llvm.with.pin, '${{ steps.refs.outputs.llvm }}');
-          assert.equal(llvm.with['cache-size'], '2G');
-          for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
+        if (component === 'native' || component === 'native-runtime') {
+          // native-base compiles only LLVM; native-runtime-<platform> compiles only the runtime.
+          const name = component === 'native' ? 'llvm' : 'runtime';
+          assert.equal(sessions.length, 2);
+          assert.equal(sessions[0].with.pin, `\${{ steps.refs.outputs.${name} }}`);
+          assert.equal(sessions[0].with['cache-size'], name === 'llvm' ? '2G' : '512M');
+          for (const [expectedComponent, start, end] of [[component, ...sessions]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
             assert.equal(start.id, name + '_session');
@@ -116,9 +127,10 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             assert.equal(steps[build].if, start.if);
             assert.equal(end.if, `always() && steps.${start.id}.outcome == 'success'`);
             assert.equal(start.with.component, expectedComponent);
+            assert.equal(start.with.platform, nativeCachePlatform);
             assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}');
             assert.deepEqual(end.with, {
-              mode: 'report', component: start.with.component, platform: '${{ env.PLATFORM }}',
+              mode: 'report', component: start.with.component, platform: nativeCachePlatform,
               'require-requests': succeeded, save: succeeded,
             });
           }
@@ -165,6 +177,8 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
               'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
               // A warm extras cache hit compiles nothing.
               'release-host-extras': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
+              'release-host-extras-stdx': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
+              'release-host-extras-tools': "${{ job.status == 'success' && steps.extras_cache.outputs.cache-hit != 'true' }}",
             }[component] ?? (workflow === 'release' && job.startsWith('stage2-')
               ? "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"
               : succeeded),
@@ -486,6 +500,10 @@ test('only the hosted Windows cache restore gets a temporary scanning exclusion'
   const restore = steps.findIndex(step => step.id === 'restore');
   const cleanup = steps.findIndex(step => step.run?.includes('Remove-MpPreference'));
   assert.ok(steps.indexOf(defender) < restore && restore < cleanup);
+  for (const name of ['Restore the packed Windows sccache disk cache', 'Unpack the Windows sccache disk cache']) {
+    const index = steps.findIndex(step => step.name === name);
+    assert.ok(steps.indexOf(defender) < index && index < cleanup, name);
+  }
   assert.match(defender.if, /Windows.*github-hosted/);
   assert.match(defender.run, /Add-MpPreference -ExclusionPath \$env:RUNNER_TEMP/);
   assert.match(defender.run, /catch/);
@@ -493,3 +511,204 @@ test('only the hosted Windows cache restore gets a temporary scanning exclusion'
   assert.match(steps[cleanup].run, /catch/);
   assert.doesNotMatch(JSON.stringify(steps), /CJCJ_SCCACHE_KEY/);
 });
+
+// ---- Windows single-file cache (build/ci/sccache-winpack.mjs) ----
+
+const winpack = path.join(repo, 'build/ci/sccache-winpack.mjs');
+const runWinpack = (...args) => spawnSync(process.execPath, [winpack, ...args], { encoding: 'utf8' });
+
+/** Writes `count` objects in sccache's nested hex layout, one second apart, oldest first. */
+function cacheObjects(dir, count, size = 1000) {
+  return Array.from({ length: count }, (_, i) => {
+    const key = crypto.createHash('sha256').update(String(i)).digest('hex');
+    const name = `${key[0]}/${key[1]}/${key}`;
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, crypto.createHash('shake256', { outputLength: size }).update(key).digest());
+    fs.utimesSync(file, 1700000000 + i, 1700000000 + i);
+    return name;
+  });
+}
+const snapshot = (dir) => Object.fromEntries(listCacheFiles(dir).map((name) => {
+  const file = path.join(dir, name);
+  return [name, [fs.readFileSync(file, 'hex'), Math.floor(fs.statSync(file).mtimeMs / 1000)]];
+}));
+
+test('sccache-winpack round-trips nested objects, bytes and mtimes through one tar', t => {
+  const dir = fixture(t);
+  const cache = path.join(dir, 'cache');
+  const archive = path.join(dir, 'pack', 'native.tar');
+  cacheObjects(cache, 40, 1337);
+  fs.writeFileSync(path.join(cache, 'empty'), '');
+  const output = path.join(dir, 'output');
+  const packed = runWinpack('pack', cache, archive, '--max-bytes', '1200M', '--github-output', output);
+  assert.equal(packed.status, 0, packed.stderr);
+  assert.match(packed.stdout, /packed 41 files \(0\.1 MiB\), pruned 0, in \d+\.\ds/);
+  assert.equal(fs.readFileSync(output, 'utf8'), 'packed=true\n');
+  assert.deepEqual(fs.readdirSync(path.dirname(archive)), ['native.tar']);
+
+  const restored = path.join(dir, 'restored');
+  const unpacked = runWinpack('unpack', archive, restored);
+  assert.equal(unpacked.status, 0, unpacked.stderr);
+  assert.match(unpacked.stdout, /^sccache-winpack: unpacked 41 files in \d+\.\ds$/m);
+  assert.deepEqual(snapshot(restored), snapshot(cache));
+  // The reader used when Windows has no System32 tar.exe agrees with the native one.
+  const fallback = path.join(dir, 'fallback');
+  assert.deepEqual(unpackCache(archive, fallback, { tar: null }), { files: 41, error: null });
+  assert.deepEqual(snapshot(fallback), snapshot(cache));
+});
+
+test('sccache-winpack prunes the oldest objects first', t => {
+  const dir = fixture(t);
+  const cache = path.join(dir, 'cache');
+  const names = cacheObjects(cache, 10);
+  const archive = path.join(dir, 'native.tar');
+  assert.deepEqual(packCache(cache, archive, { maxBytes: 4500 }), { files: 4, bytes: 4000, pruned: 6, error: null });
+  assert.deepEqual(listCacheFiles(cache), names.slice(6).sort());
+  const restored = path.join(dir, 'restored');
+  assert.equal(unpackCache(archive, restored).files, 4);
+  assert.deepEqual(listCacheFiles(restored), names.slice(6).sort());
+  assert.deepEqual(pruneCache(cache, { minMtimeMs: 1700000008000 }), { files: 2, bytes: 2000, pruned: 2 });
+  const pruned = runWinpack('prune', cache, '--max-bytes', '1K');
+  assert.equal(pruned.status, 0, pruned.stderr);
+  assert.deepEqual(listCacheFiles(cache), [names[9]]);
+  assert.equal(parseBytes('1200M'), 1200 * 1024 * 1024);
+  assert.equal(parseBytes('2G'), 2 * 1024 ** 3);
+  assert.throws(() => parseBytes('1.5G'), /invalid byte count/);
+});
+
+test('sccache-winpack ignores unusable archives and keeps the seeded shard objects', t => {
+  const dir = fixture(t);
+  const cache = path.join(dir, 'cache');
+  const names = cacheObjects(cache, 20);
+  const archive = path.join(dir, 'native.tar');
+  packCache(cache, archive);
+  // Half an archive: tar extracts some objects before it notices.
+  const truncated = path.join(dir, 'truncated.tar');
+  fs.writeFileSync(truncated, fs.readFileSync(archive).subarray(0, 20000));
+  const junk = path.join(dir, 'junk.tar');
+  fs.writeFileSync(junk, 'not a tar archive\n'.repeat(100));
+  for (const [index, bad] of [truncated, junk, path.join(dir, 'missing.tar')].entries()) {
+    const seeded = path.join(dir, `seeded-${index}`);
+    const seed = path.join(seeded, names[0]);
+    fs.mkdirSync(path.dirname(seed), { recursive: true });
+    fs.writeFileSync(seed, 'compiled by a shard');
+    for (const tar of [undefined, null]) {
+      const { files, error } = unpackCache(bad, seeded, { tar });
+      assert.equal(files, 0, bad);
+      assert.ok(error, bad);
+    }
+    const result = runWinpack('unpack', bad, seeded);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^::warning::sccache-winpack: cache archive ignored, nothing restored: .+$/m);
+    assert.deepEqual(listCacheFiles(seeded), [names[0]], bad);
+    assert.equal(fs.readFileSync(seed, 'utf8'), 'compiled by a shard');
+  }
+  // A good archive adds to the seeded objects and never overwrites one.
+  for (const tar of [undefined, null]) {
+    const seeded = path.join(dir, `good-${tar}`);
+    fs.mkdirSync(path.join(seeded, path.dirname(names[0])), { recursive: true });
+    fs.writeFileSync(path.join(seeded, names[0]), 'compiled by a shard');
+    assert.deepEqual(unpackCache(archive, seeded, { tar }), { files: 19, error: null });
+    assert.equal(fs.readFileSync(path.join(seeded, names[0]), 'utf8'), 'compiled by a shard');
+  }
+});
+
+test('sccache-winpack never leaves an archive to save for an empty cache or a failed tar', t => {
+  const dir = fixture(t);
+  const archive = path.join(dir, 'native.tar');
+  const output = path.join(dir, 'output');
+  fs.mkdirSync(path.join(dir, 'empty'));
+  for (const cache of ['empty', 'absent']) {
+    fs.writeFileSync(archive, 'archive restored at the start of the job');
+    const result = runWinpack('pack', path.join(dir, cache), archive, '--github-output', output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(archive), false, cache);
+  }
+  assert.equal(fs.readFileSync(output, 'utf8'), 'packed=false\npacked=false\n');
+  cacheObjects(path.join(dir, 'cache'), 2);
+  for (const tar of [null, path.join(dir, 'no-such-tar')]) {
+    fs.writeFileSync(archive, 'stale');
+    assert.ok(packCache(path.join(dir, 'cache'), archive, { tar }).error);
+    assert.deepEqual([fs.existsSync(archive), fs.existsSync(archive + '.tmp')], [false, false]);
+  }
+});
+
+test('sccache-winpack runs only the System32 tar on Windows', () => {
+  const env = { SystemRoot: 'D:\\Windows', PATH: 'C:\\Program Files\\Git\\usr\\bin' };
+  assert.equal(tarCommand({ platform: 'win32', env, exists: () => true }), 'D:\\Windows\\System32\\tar.exe');
+  assert.equal(tarCommand({ platform: 'win32', env: {}, exists: () => true }), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarCommand({ platform: 'win32', env, exists: () => false }), null);
+  assert.equal(tarCommand({ platform: 'linux' }), 'tar');
+  // bsdtar has no --skip-old-files; GNU tar fails on existing files with -k.
+  assert.deepEqual(extractArgs('a.tar', 'd', 'win32'), ['-xf', 'a.tar', '-k', '-C', 'd']);
+  assert.deepEqual(extractArgs('a.tar', 'd', 'linux'), ['-xf', 'a.tar', '--skip-old-files', '-C', 'd']);
+});
+
+test('the sccache action caches one tar on Windows and the plain directory elsewhere',
+  { skip: process.platform !== 'linux' }, t => {
+    const { outputs, runs: { steps } } = yaml(action);
+    const caches = steps.filter(step => step.uses?.startsWith('actions/cache'));
+    const component = '${{ inputs.restore-from || inputs.component }}';
+    const start = "inputs.mode != 'report' && steps.backend.outputs.backend == 'local' && runner.os";
+    const report = "inputs.mode == 'report' && inputs.save == 'true' && steps.stats.outputs.save == 'true' && env.SCCACHE_BACKEND != 's3' && runner.os";
+    const pin = '${{ inputs.platform }}-${{ inputs.pin }}-';
+    const restore = (id, os, prefix, cached) => ({
+      id, if: `${start} ${os} 'Windows'`, uses: 'actions/cache/restore@v6.1.0', path: cached,
+      key: `${prefix}${component}-${pin}\${{ github.run_id }}-\${{ github.run_attempt }}`,
+      keys: [`${prefix}${component}-${pin}`, `${prefix}${component}-\${{ inputs.platform }}-`],
+    });
+    const save = (condition, cached) => ({
+      id: undefined, if: condition, uses: 'actions/cache/save@v6.1.0', path: cached, key: '${{ env.SCCACHE_PRIMARY_KEY }}', keys: undefined,
+    });
+    assert.deepEqual(caches.map(step => ({
+      id: step.id, if: step.if, uses: step.uses, path: step.with.path, key: step.with.key,
+      keys: step.with['restore-keys']?.trim().split('\n'),
+    })), [
+      restore('restore', '!=', 'sccache-', `\${{ runner.temp }}/sccache-${component}`),
+      restore('winpack_restore', '==', 'sccache-winpack-v1-', `\${{ runner.temp }}/sccache-winpack/${component}.tar`),
+      save(`${report} != 'Windows'`, '${{ runner.temp }}/sccache-${{ inputs.component }}'),
+      save("inputs.mode == 'report' && steps.winpack.outputs.packed == 'true'",
+        '${{ runner.temp }}/sccache-winpack/${{ inputs.component }}.tar'),
+    ]);
+    // The save key and the restored key come from whichever restore step ran.
+    const either = (name) => `\${{ steps.restore.outputs.${name} || steps.winpack_restore.outputs.${name} }}`;
+    const server = steps.find(step => step.name === 'Start sccache server on the restored cache');
+    assert.equal(server.env.PRIMARY_KEY, either('cache-primary-key'));
+    assert.equal(server.env.RESTORED_KEY, either('cache-matched-key'));
+    for (const name of ['primary-key', 'restored-key']) {
+      assert.equal(outputs[name].value, `\${{ steps.${server.id}.outputs.${name} }}`);
+      assert.ok(server.run.includes(`echo "${name}=$${name.replace('-', '_').toUpperCase()}"`), name);
+    }
+
+    const unpack = steps.find(step => step.name === 'Unpack the Windows sccache disk cache');
+    const pack = steps.find(step => step.id === 'winpack');
+    assert.equal(unpack.if, "inputs.mode != 'report' && steps.winpack_restore.outputs.cache-matched-key != ''");
+    assert.equal(pack.if, `${report} == 'Windows'`);
+    assert.ok(steps.indexOf(caches[1]) < steps.indexOf(unpack) && steps.indexOf(unpack) < steps.indexOf(server));
+    assert.ok(steps.findIndex(step => step.id === 'stats') < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(caches[3]));
+
+    // Run both scripts as the action does: what the report packs, a restore-from session unpacks.
+    const dir = fixture(t);
+    const output = path.join(dir, 'output');
+    const run = (step, env) => {
+      const result = spawnSync('bash', ['-c', step.run], {
+        cwd: repo, encoding: 'utf8',
+        env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCCACHE_CACHE_SIZE: '2K', ...env },
+      });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    for (const [name, kept] of [['native', 5], ['release-host-core', 2]]) {
+      const cache = path.join(dir, 'cache-' + name);
+      const restored = path.join(dir, 'restored-' + name);
+      cacheObjects(cache, 5);
+      fs.writeFileSync(output, '');
+      run(pack, { COMPONENT: name, SCCACHE_DIR: cache });
+      assert.equal(fs.readFileSync(output, 'utf8'), 'packed=true\n');
+      const archive = path.join(dir, 'sccache-winpack', name + '.tar');
+      assert.ok(fs.existsSync(archive));
+      run(unpack, { COMPONENT: name + '-shard1', RESTORE_FROM: name, SCCACHE_DIR: restored });
+      assert.equal(listCacheFiles(restored).length, kept, 'native has its own 1200M cap, others SCCACHE_CACHE_SIZE');
+      assert.equal(fs.existsSync(archive), false);
+    }
+  });

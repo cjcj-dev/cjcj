@@ -528,7 +528,7 @@ extend IRBuilder2 {
         let rawFn = GetOrInsertRuntimeFunction(funcName, fallbackType)
         AddFnAttr(rawFn, "cj.exception.factory")
         AddParamAttr(rawFn, 0u32, "readonly")
-        AddParamAttr(rawFn, 0u32, "nocapture")
+        AddCapturesNoneAttribute(rawFn, 0u32)
         return (rawFn, fallbackType)
     }
 

@@ -4,7 +4,7 @@ import std.collection.*
 import std.sync.Mutex
 import cjcj::basic.{DiagCategory, DiagEngineErrorCode}
 import cjcj::lex.{Len, Lexer as RealLexer}
-import cjcj::parse.{Parser as RealParser, ScopeKind as ParsedScopeKind}
+import cjcj::parse.ScopeKind as ParsedScopeKind
 import cjcj::utils.{CJC_ASSERT, TriggerPointSetter}
 
 private enum ParseKind {
@@ -27,11 +27,14 @@ public struct ParseRes {
     }
 }
 
-private func GetCompileCjd(fptr: CPointer<Unit>): Bool {
-    if (fptr.isNull()) {
-        return false
+private func GetMacroOptions(fptr: CPointer<Unit>): CompilerGlobalOptions {
+    if (!fptr.isNull()) {
+        return lookupMacroCtx(fptr).ci.getOrThrow().GetGlobalOptions()
     }
-    return lookupMacroCtx(fptr).ci.getOrThrow().GetGlobalOptions().compileCjd
+    // Like ParserImpl::IsLocalModeEnabled, allow local syntax in context-free std.ast parsing.
+    let opts = CompilerGlobalOptions()
+    opts.enableLocalMode = true
+    return opts
 }
 
 @When[os == "Windows"]
@@ -137,7 +140,7 @@ private func ParseWithError(fptr: CPointer<Unit>, oldTokens: ArrayList<Token>, k
         diag.DisableScopeCheck()
     }
     diag.SetDisableWarning(true)
-    let parser = RealParser(fileID, tokenStr, diag, sm, parseDeclFile: GetCompileCjd(fptr))
+    let parser = CreateMacroParser(fileID, tokenStr, diag, sm, GetMacroOptions(fptr))
     match (kind) {
         case ParseKind.PROGRAM => let _ = parser.ParseTopLevel()
         case ParseKind.EXPR => let _ = parser.ParseExprLibast()
@@ -153,7 +156,6 @@ private func ParseWithError(fptr: CPointer<Unit>, oldTokens: ArrayList<Token>, k
 }
 
 private func LexWithError(fptr: CPointer<Unit>, code: String): String {
-    let _ = fptr
     let diag = DiagnosticEngine()
     diag.EnableCheckRangeErrorCodeRatherICE()
     let sm = SourceManager()
@@ -162,6 +164,7 @@ private func LexWithError(fptr: CPointer<Unit>, code: String): String {
     diag.SetDiagnoseStatus(true)
     diag.SetDisableWarning(true)
     let lexer = RealLexer(fileID, code, diag, sm)
+    lexer.SetEHEnabled(GetMacroOptions(fptr).enableEH)
     let _ = lexer.GetTokens()
     let (ret, outStr) = diag.GetCategoryDiagnosticsString(DiagCategory.LEX)
     if (ret != DiagEngineErrorCode.NO_ERRORS) {
@@ -254,6 +257,9 @@ public func CJ_AST_Lex(fptr: CPointer<Unit>, code: CString, codeLen: Int64): CPo
         let lexer = RealLexer(cangjieCode, diag, sm, splitAmbi: false)
         let tokens = ArrayList<Token>()
         let macCall: Option<MacroCall> = if (fptr.isNull()) { None } else { Some(lookupMacroCtx(fptr)) }
+        if (let Some(call) <- macCall) {
+            lexer.SetEHEnabled(call.ci.getOrThrow().GetGlobalOptions().enableEH)
+        }
         while (true) {
             if (lexer.Seeing([TokenKind.GE, TokenKind.GT], skipNewline: false, skipComments: false) ||
                 lexer.Seeing([TokenKind.RSHIFT_ASSIGN, TokenKind.GT], skipNewline: false, skipComments: false)) {
@@ -310,7 +316,7 @@ public func CJ_AST_ParseExpr(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>,
         diag.DisableScopeCheck()
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(fptr))
         let expr = parser.ParseExprLibast()
         while (parser.Skip(TokenKind.NL) || parser.Skip(TokenKind.SEMI)) {
             ()
@@ -358,7 +364,7 @@ public func CJ_AST_ParsePattern(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt
         diag.DisableScopeCheck()
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(fptr))
         let node = parser.ParsePattern()
         result = AllocCrtParseRes()
         if (!result.isNull()) {
@@ -403,7 +409,7 @@ public func CJ_AST_ParseType(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>,
         diag.DisableScopeCheck()
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(fptr))
         diag.EmitCategoryDiagnostics(DiagCategory.PARSE)
         let node = parser.ParseType()
         result = AllocCrtParseRes()
@@ -445,7 +451,7 @@ private func CJ_ParseDeclCommon(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt
         }
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(fptr))
         let decl = parser.ParseDecl(scopeKind)
         result = AllocCrtParseRes()
         if (!result.isNull()) {
@@ -508,7 +514,7 @@ public func CJ_AST_ParseTopLevel(fptr: CPointer<Unit>, tokensBytes: CPointer<UIn
         diag.DisableScopeCheck()
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(fptr))
         let file = parser.ParseTopLevel()
         result = AllocCrtParseRes()
         if (!result.isNull()) {
@@ -549,7 +555,7 @@ public func CJ_AST_ParseAnnotationArguments(tokensBytes: CPointer<UInt8>): CPoin
         diag.DisableScopeCheck()
         diag.SetDisableWarning(true)
         diag.EnableCheckRangeErrorCodeRatherICE()
-        let parser = RealParser(tokens.toArray(), diag, sm)
+        let parser = CreateMacroParser(tokens.toArray(), diag, sm, GetMacroOptions(CPointer<Unit>()))
         let annotation = parser.ParseCustomAnnotation()
         result = AllocCrtParseRes()
         if (!result.isNull()) {

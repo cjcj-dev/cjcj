@@ -4,6 +4,8 @@ import cjcj::basic.GetLineTerminator
 import cjcj::lex.GetContextualKeyword
 import cjcj::lex.Lexer as RealLexer
 import cjcj::lex.IsModalSpecifierPair
+import cjcj::option.OSType
+import cjcj::parse.Parser
 import std.collection.*
 
 public let SOURCE_PACKAGE: String = "sourcePackage"
@@ -20,6 +22,24 @@ public let LIB_SUFFIX: String = ".dylib"
 
 @When[os != "Windows" && os != "macOS"]
 public let LIB_SUFFIX: String = ".so"
+
+// Keep token reparsing and source reparsing on the invoking compiler's language options.
+private func ConfigureMacroParser(parser: Parser, opts: CompilerGlobalOptions): Parser {
+    parser.SetCompileOptions(opts)
+    return parser.SetWasmJsInteropEnabled(opts.target.os == OSType.JS)
+}
+
+func CreateMacroParser(tokens: Array<Token>, diag: DiagnosticEngine, sm: SourceManager,
+    opts: CompilerGlobalOptions, attachComment!: Bool = false): Parser {
+    let parser = Parser(tokens, diag, sm, attachComment: attachComment, parseDeclFile: opts.compileCjd)
+    return ConfigureMacroParser(parser, opts)
+}
+
+func CreateMacroParser(fileID: UInt64, source: String, diag: DiagnosticEngine, sm: SourceManager,
+    opts: CompilerGlobalOptions, attachComment!: Bool = false): Parser {
+    let parser = Parser(fileID, source, diag, sm, attachComment: attachComment, parseDeclFile: opts.compileCjd)
+    return ConfigureMacroParser(parser, opts)
+}
 
 public class MacroCollector {
     public let macroDefFuncs: ArrayList<MacroDecl> = ArrayList<MacroDecl>()

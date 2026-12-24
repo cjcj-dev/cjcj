@@ -259,7 +259,7 @@ class BundledToolDefaultsTest {
             let bundledLd64 = InstallFakeExecutable(llvmBin, "ld64.lld")
             let bundledAr = InstallFakeExecutable(llvmBin, "llvm-ar")
             let userDsym = InstallFakeExecutable(debugUserBin, "dsymutil")
-            let userStrip = InstallFakeExecutable(debugUserBin, "strip")
+            let userStrip = InstallFakeExecutable(debugUserBin, "llvm-strip")
             let overrideAr = InstallFakeExecutable(overrideBin, "ar")
 
             let makeOpts = { mode: OutputMode, debug: Bool, strip: Bool =>

@@ -4,6 +4,19 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::utils.CJC_ASSERT
 
+private func AttachEnumTagRange(builder: IRBuilder2, value: LLVMValueRef, enumType: ArenaTypeRef): Unit {
+    if (!enumType.GetEnumDef().row.isExhaustive) { return }
+    let count = enumType.GetEnumDef().row.constructors.len
+    if (count < 2 || value.isNull()) { return }
+    let ty = unsafe { LLVMTypeOf(value) }
+    if (unsafe { LLVMGetTypeKind(ty) } != BUILDER_LLVM_INTEGER_TYPE_KIND) { return }
+    let width = unsafe { LLVMGetIntTypeWidth(ty) }
+    if (width < 2u32 || (width < 64u32 && UInt64(count) >= (1u64 << width))) { return }
+    let low = LLVMValueToMetadata(unsafe { LLVMConstInt(ty, 0u64, 0) })
+    let high = LLVMValueToMetadata(unsafe { LLVMConstInt(ty, UInt64(count), 0) })
+    let range = LLVMCreateMDTuple(builder.GetCGContext().GetLLVMContext(), ArrayList<LLVMMetadataRef>([low, high]))
+    LLVMSetInstructionMetadata(builder.GetLLVMContext(), value, "range", range)
+}
 extend IRBuilder2 {
     public func CreateAnonymousStructType(elementTypes: ArrayList<LLVMTypeRef>): LLVMTypeRef {
         if (elementTypes.isEmpty()) {
@@ -205,11 +218,15 @@ extend IRBuilder2 {
             enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
             let payload = GetPayloadFromObject(enumValue)
             let tagType = cgMod.ResolveType(field.Result().getOrThrow().TypeId()).GetLLVMType()
-            return CreateLoad(tagType, CreateBitCast(payload, unsafe { LLVMPointerType(tagType, 1u32) }))
+            let result = CreateLoad(tagType, CreateBitCast(payload, unsafe { LLVMPointerType(tagType, 1u32) }))
+            AttachEnumTagRange(this, result, chirType)
+            return result
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF) {
             let tagType = cgMod.ResolveType(field.Result().getOrThrow().TypeId()).GetLLVMType()
-            return CreateLoad(tagType, CreateBitCast(enumValue, unsafe { LLVMPointerType(tagType, 0u32) }))
+            let result = CreateLoad(tagType, CreateBitCast(enumValue, unsafe { LLVMPointerType(tagType, 0u32) }))
+            AttachEnumTagRange(this, result, chirType)
+            return result
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T) {
             let i1Type = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }

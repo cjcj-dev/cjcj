@@ -75,7 +75,7 @@ def main():
                               sorted(Path(__file__).resolve().parent.glob('*.cj'))))
     libraries = {}
     for directory in os.environ.get('LD_LIBRARY_PATH', '').split(':'):
-        for name in ('libcangjie-runtime.so', 'libboundscheck.so', 'libLLVM-15.so'):
+        for name in ('libcangjie-runtime.so', 'libboundscheck.so', 'libLLVM.so.23.1'):
             path = Path(directory) / name
             if name not in libraries and path.is_file():
                 libraries[name] = dict(path=str(path.resolve()), sha256=hashlib.sha256(path.read_bytes()).hexdigest())

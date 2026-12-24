@@ -17,7 +17,7 @@ class CrossPackageLinkTest {
     }
 
     private func CheckLink(leaf: String, provider: String, caller: String, requiredSymbol!: String = "",
-        checkO0!: Bool = false, expectedIR!: String = ""): Unit {
+        checkO0!: Bool = false, expectedIR!: String = "", definedSymbol!: String = ""): Unit {
         let cjc = getVariable("CJCJ_CUTOVER_TEST_CJC") ?? return
         let sdk = getVariable("CANGJIE_HOME").getOrThrow()
         let target = GlobalOptions().GetCangjieLibHostPathName()
@@ -41,10 +41,15 @@ class CrossPackageLinkTest {
                 let undefined = Run("nm", ["-u", dir + "/libpkgA.a"])
                 @Expect(!undefined.contains("pkgC"))
                 if (!requiredSymbol.isEmpty()) { @Expect(undefined.contains(requiredSymbol)) }
+                // CHIR inlining can absorb every instance, so look for one only without it.
+                if (!definedSymbol.isEmpty() && flags.contains("--fno-chir-function-inlining")) {
+                    @Expect(Run("nm", ["--defined-only", dir + "/libpkgA.a"]).contains(definedSymbol))
+                }
                 Run("cc", ["-shared", "-Wl,--no-undefined", "-Wl,--no-copy-dt-needed-entries",
                     lib + "/cjstart.o", "-Wl,--whole-archive",
                     dir + "/libpkgA.a", "-Wl,--no-whole-archive", "-L", dir, "-lpkgB",
-                    "-L", sdk + "/runtime/lib/" + target, "-lcangjie-std-core", "-lcangjie-runtime",
+                    "-L", sdk + "/runtime/lib/" + target, "-lcangjie-std-collection", "-lcangjie-std-core",
+                    "-lcangjie-runtime",
                     "-o", dir + "/libpkgA.so"])
             }
         } finally {
@@ -185,5 +190,42 @@ class CrossPackageLinkTest {
             public struct Item <: Marker {}
             public class Container { public let item: Marker = Item() }
             """, "public func run(): Any { Container() }", requiredSymbol: "pkgB9Container6<init>")
+    }
+
+    @TestCase
+    func hiddenGenericArgumentStaysInProvider(): Unit {
+        // pkgA can instantiate ArrayList, but only pkgB can name Item's TypeInfo.
+        CheckLink("""
+            import std.collection.ArrayList
+            public class Item { public init() {} }
+            public interface Recorder {
+                func count(): Int64 {
+                    let items = ArrayList<Item>()
+                    items.add(Item())
+                    items.size
+                }
+            }
+            """, """
+            public class Session <: Recorder { public init() {} }
+            public func open(): Int64 { Session().count() }
+            """, """
+            import std.collection.ArrayList
+            public func run(): Int64 { ArrayList<Int64>().size + open() }
+            """, requiredSymbol: "pkgB")
+    }
+
+    @TestCase
+    func directGenericArgumentIsInstantiated(): Unit {
+        CheckLink("", "public class Item { public init() {} }", """
+            import std.collection.ArrayList
+            public class Local {}
+            public func run(): Int64 {
+                let imported = ArrayList<Item>()
+                imported.add(Item())
+                let local = ArrayList<Local>()
+                local.add(Local())
+                imported.size + local.size
+            }
+            """, requiredSymbol: "pkgB:Item.ti", definedSymbol: "pkgB4Item")
     }
 }

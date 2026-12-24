@@ -142,12 +142,12 @@ private func GetVisibleExtendsForInstantiation(
     return out
 }
 
-private func MarkUpperBoundIgnored(node: Node, generic: Generic): Unit {
+private func CollectIgnoredUpperBounds(generic: Generic, ignored: HashSet<Int64>): Unit {
     for (constraint in generic.genericConstraints) {
         for (upperBound in constraint.upperBounds) {
             if (let Some(upperTy) <- upperBound.GetTy()) {
                 if (upperTy.HasGeneric()) {
-                    upperBound.visitedByWalkerID = node.visitedByWalkerID
+                    ignored.add(upperBound.objectId)
                 }
             }
         }
@@ -388,19 +388,42 @@ private func BuildInstantiationTypeMap(decl: Decl, instTys: ArrayList<Ty>): Type
     return GenerateTypeMapping(decl, instTys)
 }
 
-private func WalkInstDupFuncsInDecl(checker: StructInheritanceChecker, decl: Decl): Unit {
-    let walker = Walker(decl, visitPre: { node: Node =>
-        CheckInstDupFuncsRecursively(checker, node)
-    })
-    walker.Walk()
+// Traversal order and reference targets stay fixed while instantiations are checked, so one complete walk of
+// a declaration finds every node that later type arguments can affect. Later checks replay those nodes in walk
+// order. Node types and attributes are still read on each replay.
+class InstantiationNodeCache {
+    private let recorded = HashMap<Int64, Array<Node>>()
+
+    func Check(checker: StructInheritanceChecker, decl: Decl, record!: Bool): Unit {
+        if (let Some(nodes) <- recorded.get(decl.objectId)) {
+            for (node in nodes) {
+                if (CheckInstDupFuncsRecursively(checker, this, node).isStopNow()) { return }
+            }
+            return
+        }
+        let nodes = ArrayList<Node>()
+        // Instantiating decl inside its own walk starts another walk over the same nodes and replaces their walker IDs.
+        // Each walk therefore keeps its own set of generic upper bounds to skip.
+        let ignored = HashSet<Int64>()
+        let walker = Walker(decl, visitPre: { node: Node =>
+            if (!ignored.isEmpty() && ignored.contains(node.objectId)) { return VisitAction.SKIP_CHILDREN }
+            if (let Some(generic) <- (node as Generic)) { CollectIgnoredUpperBounds(generic, ignored) }
+            if (record && node.GetTarget().isSome()) { nodes.add(node) }
+            CheckInstDupFuncsRecursively(checker, this, node)
+        })
+        walker.Walk()
+        // An infinite instantiation stops the walk early, so its node list is incomplete. A nested walk of the same
+        // declaration finishes first, and its list stays.
+        if (record && !checker.HasInfiniteInstantiationOccurred() && !recorded.contains(decl.objectId)) {
+            recorded[decl.objectId] = nodes.toArray()
+        }
+    }
 }
 
-func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node): VisitAction {
+func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, cache: InstantiationNodeCache,
+    node: Node): VisitAction {
     if (checker.HasInfiniteInstantiationOccurred()) {
         return VisitAction.STOP_NOW
-    }
-    if (let Some(generic) <- (node as Generic)) {
-        MarkUpperBoundIgnored(node, generic)
     }
     if (!Ty.IsTyCorrect(node.GetTy()) || node.TestAttr(Attribute.HAS_BROKEN)) {
         return VisitAction.WALK_CHILDREN
@@ -416,7 +439,7 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
                     let emptyKey = DeclTySeqKey(target, emptyInstTys.toArray())
                     if (!checker.HasInstantiatedKey(emptyKey)) {
                         checker.AddInstantiatedKey(emptyKey)
-                        WalkInstDupFuncsInDecl(checker, target)
+                        cache.Check(checker, target, record: true)
                     }
             }
             checker.CheckInstWithCStructTypeArg(node)
@@ -451,7 +474,7 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
             }
             if (!checker.HasInstantiatedKey(targetKey)) {
                 checker.AddInstantiatedKey(targetKey)
-                CheckInstantiatedDecl(checker, target, instTys)
+                CheckInstantiatedDecl(checker, cache, target, instTys)
             }
             if (shouldUpdateTrigger) {
                 checker.PopInstantiationTrigger()
@@ -461,27 +484,26 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
     return VisitAction.WALK_CHILDREN
 }
 
-func CheckInstantiatedDecl(checker: StructInheritanceChecker, decl: Decl, instTys: ArrayList<Ty>): Unit {
+func CheckInstantiatedDecl(checker: StructInheritanceChecker, cache: InstantiationNodeCache, decl: Decl,
+    instTys: ArrayList<Ty>): Unit {
     if (decl.IsBuiltIn()) {
         return
     }
     let typeMapping = BuildInstantiationTypeMap(decl, instTys)
     checker.PushInstantiationTypeMap(typeMapping)
-    let walker = Walker(decl, visitPre: { node: Node =>
-        CheckInstDupFuncsRecursively(checker, node)
-    })
-    walker.Walk()
+    cache.Check(checker, decl, record: true)
     checker.PopInstantiationTypeMap()
 }
 
 func CheckInstDupFuncsInNominalDecls(checker: StructInheritanceChecker): Unit {
+    let cache = InstantiationNodeCache()
     for (file in checker.pkg.files) {
         for (decl in file.decls) {
             let empty = ArrayList<Ty>()
             let emptyKey = DeclTySeqKey(decl, empty.toArray())
             if (!checker.HasInstantiatedKey(emptyKey)) {
                 checker.AddInstantiatedKey(emptyKey)
-                WalkInstDupFuncsInDecl(checker, decl)
+                cache.Check(checker, decl, record: decl.TestAttr(Attribute.GENERIC))
             }
         }
     }

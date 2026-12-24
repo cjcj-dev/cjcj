@@ -18,7 +18,7 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         - seed
         - full
       platforms:
-        description: 'Native base platforms (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64); Linux CI SDKs are built when linux-x64 or linux-aarch64 is selected'
+        description: 'Native base platforms (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64); Linux CI SDKs are built when linux-x64 or linux-aarch64 is selected, unless native_only is set'
         type: string
         required: false
         default: ''
@@ -27,6 +27,11 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         type: string
         required: false
         default: ''
+      native_only:
+        description: 'Build only the native bases and Linux runtime tests that Release consumes; skip the seed scan, bootstrap, stdlib and CI SDK jobs'
+        type: boolean
+        required: false
+        default: false
 concurrency:
   group: prepare-${{ github.ref }}
   cancel-in-progress: false
@@ -47,6 +52,9 @@ jobs:
       seed_arm64: ${{ steps.plan.outputs.seed_arm64 }}
       linux_runner: ${{ steps.plan.outputs.linux_runner }}
       arm64_runner: ${{ steps.plan.outputs.arm64_runner }}
+      # build_<platform> gates the native lane; build_ci_sdk* gates bootstrap, stdlib and CI SDK jobs.
+      build_linux_x64: ${{ steps.plan.outputs.build_linux_x64 }}
+      build_linux_aarch64: ${{ steps.plan.outputs.build_linux_aarch64 }}
       build_windows_x64: ${{ steps.plan.outputs.build_windows_x64 }}
       windows_x64_runner: ${{ steps.plan.outputs.windows_x64_runner }}
       build_darwin_arm64: ${{ steps.plan.outputs.build_darwin_arm64 }}
@@ -55,6 +63,8 @@ jobs:
       darwin_x64_runner: ${{ steps.plan.outputs.darwin_x64_runner }}
       build_ci_sdk: ${{ steps.plan.outputs.build_ci_sdk }}
       build_ci_sdk_arm64: ${{ steps.plan.outputs.build_ci_sdk_arm64 }}
+      llvm_commit: ${{ steps.plan.outputs.llvm_commit }}
+      bounds_commit: ${{ steps.plan.outputs.bounds_commit }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
       stdlib_shards: ${{ steps.plan.outputs.stdlib_shards }}
@@ -70,13 +80,85 @@ jobs:
         INPUT_BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_SOURCE_REFS: ${{ inputs.source_refs }}
+        INPUT_NATIVE_ONLY: ${{ inputs.native_only }}
+  apple-sdks-probe:
+    needs: plan
+    if: needs.plan.outputs.build_darwin_arm64 == 'true' || needs.plan.outputs.build_darwin_x64 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      # Intel cjbind is the only other macOS-only input. Its cache can expire independently.
+      hit: ${{ steps.sdks.outputs.cache-hit == 'true' && (needs.plan.outputs.build_darwin_x64 != 'true' || steps.cjbind.outputs.cache-hit == 'true') }}
+      sdk_hit: ${{ steps.sdks.outputs.cache-hit }}
+      cjbind_hit: ${{ steps.cjbind.outputs.cache-hit }}
+      cjbind_key: ${{ steps.intel.outputs.key }}
+    steps:
+    - uses: actions/cache/restore@v6.1.0
+      id: sdks
+      with:
+        path: &apple_path .apple-sdks/apple-sdks.tar.zst
+        key: &apple_key apple-sdks-v2-macos15
+        lookup-only: true
+    - uses: actions/checkout@v7.0.1
+      if: needs.plan.outputs.build_darwin_x64 == 'true'
+    - id: intel
+      if: needs.plan.outputs.build_darwin_x64 == 'true'
+      run: echo "key=cjbind-v1-darwin-x64-$(node build/setup.mjs cjbind-ref --platform darwin-x64)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v6.1.0
+      id: cjbind
+      if: needs.plan.outputs.build_darwin_x64 == 'true'
+      with:
+        path: cjbind-cache
+        key: ${{ steps.intel.outputs.key }}
+        lookup-only: true
+  apple-sdks-pack:
+    needs: apple-sdks-probe
+    if: needs.apple-sdks-probe.outputs.hit != 'true'
+    # Intel on purpose: hosted arm64 macOS runners queue out under capacity limits, and the
+    # macOS 15 images carry the same Xcode SDKs and universal compiler-rt on both architectures.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+    - name: Ensure zstd is available
+      if: needs.apple-sdks-probe.outputs.sdk_hit != 'true'
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      run: command -v zstd || brew install zstd
+    - name: Pack pruned macOS and iOS SDKs
+      if: needs.apple-sdks-probe.outputs.sdk_hit != 'true'
+      run: node build/setup.mjs apple-sdks
+    - uses: actions/cache/save@v6.1.0
+      if: needs.apple-sdks-probe.outputs.sdk_hit != 'true'
+      with:
+        path: *apple_path
+        key: *apple_key
+    # Homebrew builds uv and its dependencies from source on Intel macOS.
+    - uses: astral-sh/setup-uv@v10.4.2
+      if: &need_intel needs.apple-sdks-probe.outputs.cjbind_key != '' && needs.apple-sdks-probe.outputs.cjbind_hit != 'true'
+      with:
+        version: '0.13.12'
+        enable-cache: false
+    - name: Build Intel cjbind natively with the Intel bootstrap SDK
+      if: *need_intel
+      run: |
+        node build/setup.mjs host-sdk --platform darwin-x64 --out ../cjbind-host
+        node build/setup.mjs cjbind --platform darwin-x64 --host-sdk ../cjbind-host --out cjbind-cache
+    - uses: actions/cache/save@v6.1.0
+      if: *need_intel
+      with:
+        path: cjbind-cache
+        key: ${{ needs.apple-sdks-probe.outputs.cjbind_key }}
   native-base-linux-x64:
     # Fan-in of the cold-LLVM shards. They are skipped on an LLVM cache hit and are
     # continue-on-error cache warmers, so this job never waits on or fails because of them.
     needs:
     - plan
     - llvm-shard-linux-x64
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_ci_sdk == 'true' }}
+    - native-runtime-linux-x64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-runtime-linux-x64.result == 'success' && needs.plan.outputs.build_linux_x64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     timeout-minutes: 240
     env:
@@ -117,14 +199,13 @@ jobs:
     # to llvm.ref/runtime.ref and the host SDK (build/pins.json), which the subtree-scoped
     # component keys deliberately ignore. On a miss the build steps below still reuse any
     # legacy unpacked entries, while the packed native base remains the only new native cache save.
-    # Runtime and LLVM stay sequential on a double miss: they use separate sccache sessions in
-    # this job and each saturates the runner, so splitting them needs another job and artifact hop.
+    # The runtime comes from native-runtime-<platform>, which builds in parallel with the LLVM shards.
     - &native_base_key_step
       name: Compute packed native base key
       id: native_base_key
       env:
-        LLVM_KEY: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'build/ci/source-keys.mjs') }}
-        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
+        LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**', 'build/ci/source-keys.mjs') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
@@ -142,9 +223,21 @@ jobs:
       with:
         native-compiler: 'true'
       if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true'
+    - name: Install Linux->Windows cross toolchain
+      if: env.PLATFORM == 'windows-x64' && runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs windows-cross-toolchain --out ../win-mingw
     - name: Install build dependencies
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
+    - uses: actions/cache/restore@v6.1.0
+      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      with:
+        path: *apple_path
+        key: *apple_key
+        fail-on-cache-miss: true
+    - name: Unpack Apple SDKs
+      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs unpack-apple-sdks
     - name: Install bootstrap SDK
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../base/host
@@ -157,65 +250,14 @@ jobs:
     - name: Install cjbind
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.cjbind.outputs.cache-hit != 'true'
       run: |
-        build_sdk=()
-        if [[ "$PLATFORM" == darwin-x64 && "$RUNNER_ARCH" == ARM64 ]]; then
-          node build/setup.mjs host-sdk --platform darwin-arm64 --out ../cjbind-host
-          build_sdk=(--build-sdk ../cjbind-host)
+        if [[ "$PLATFORM" == darwin-x64 ]]; then
+          echo "::error::Intel cjbind was evicted after the Apple cache probe. Retry Prepare."
+          exit 1
         fi
-        node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache "${build_sdk[@]}"
+        node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
     - name: Stage cjbind
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: cp -R cjbind-cache ../base/tools
-    - uses: actions/cache/restore@v6.1.0
-      id: runtime_cache
-      if: steps.native_base_cache.outputs.cache-hit != 'true'
-      # Restore-only compatibility path. The packed native base below supersedes this duplicate.
-      with:
-        path: runtime-native-cache
-        key: *runtime_cache_key
-    - name: Stage cached runtime and Linux test inputs
-      if: steps.runtime_cache.outputs.cache-hit == 'true'
-      run: |-
-        mv runtime-native-cache/runtime ../base/runtime
-        if [[ "$RUNNER_OS" == Linux ]]; then mv runtime-native-cache/language ../language; fi
-    - uses: ./.github/actions/sccache
-      id: runtime_session
-      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
-      with:
-        component: native-runtime
-        platform: ${{ env.PLATFORM }}
-        pin: ${{ steps.refs.outputs.runtime }}
-        sccache-version: ${{ steps.pins.outputs.sccache }}
-        cache-size: 512M
-        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
-        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-        s3-region: ${{ vars.SCCACHE_REGION }}
-        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
-        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
-    - name: Build the runtime
-      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
-      run: |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
-        rm -rf ../base/runtime.work
-    - uses: ./.github/actions/sccache
-      if: always() && steps.runtime_session.outcome == 'success'
-      with:
-        mode: report
-        component: native-runtime
-        platform: ${{ env.PLATFORM }}
-        require-requests: ${{ job.status == 'success' }}
-        save: ${{ job.status == 'success' }}
-    - name: Archive deferred runtime test inputs
-      if: runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
-    - uses: actions/upload-artifact@v7.0.2
-      if: runner.os == 'Linux'
-      with:
-        overwrite: true
-        name: runtime-tests-${{ env.PLATFORM }}
-        path: runtime-tests.tar
-        compression-level: 0
-        if-no-files-found: error
     - uses: actions/cache/restore@v6.1.0
       id: llvm_cache
       if: steps.native_base_cache.outputs.cache-hit != 'true'
@@ -245,12 +287,25 @@ jobs:
       if: steps.shard_download.outcome == 'success'
       continue-on-error: true
       run: node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"
+    # native-runtime-<platform> built this tree next to the LLVM shards. It skips its upload when it
+    # finds the packed base, so an entry evicted between the two lookups fails here, before the LLVM
+    # build: rerun all jobs.
+    - name: Download the native runtime
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-runtime-${{ env.PLATFORM }}
+    - name: Stage the native runtime
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      run: |-
+        node build/setup.mjs unpack --archive native-runtime.tar --dir ../base/runtime
+        rm -f native-runtime.tar
     - uses: ./.github/actions/sccache
       id: llvm_session
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       with:
         component: native
-        platform: ${{ env.PLATFORM }}
+        platform: &native_sccache_platform ${{ (startsWith(env.PLATFORM, 'darwin-') || (env.PLATFORM == 'windows-x64' && runner.os == 'Linux')) && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 2G
@@ -259,10 +314,11 @@ jobs:
         s3-region: ${{ vars.SCCACHE_REGION }}
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
-    # Windows builds CPython 3.11 from source with MSBuild for LLDB (5-10 minutes). Only this job
+    # A Windows host builds CPython 3.11 from source with MSBuild for LLDB (5-10 minutes). Only this job
     # needs it (the LLVM shards skip it, see build-llvm.mjs shardWithoutCpython), and its output
     # depends only on the windows-x64-source pin and the recipe version, so cache the prefix.
     # build-llvm.mjs copies it into ../native-work only when its identity stamp matches.
+    # On Linux build-llvm.mjs unpacks the pinned windows-x64-pbs archive instead and these steps skip.
     - name: Compute the Windows CPython cache key
       id: cpython_key
       if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
@@ -273,6 +329,9 @@ jobs:
       with:
         path: &cpython_cache_path ${{ runner.temp }}/cpython
         key: ${{ steps.cpython_key.outputs.key }}
+    - name: Audit cjcj-llvm parity and minimal-invasive invariants
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
+      run: node build/ci/llvm-parity-audit.mjs --llvm-root ../sources/llvm
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
@@ -284,9 +343,18 @@ jobs:
       with:
         mode: report
         component: native
-        platform: ${{ env.PLATFORM }}
+        platform: *native_sccache_platform
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
+    # The only upload of this artifact: from native-runtime on a miss, from the packed cache on a hit.
+    - uses: actions/upload-artifact@v7.0.2
+      if: startsWith(env.PLATFORM, 'linux-')
+      with:
+        overwrite: true
+        name: runtime-tests-${{ env.PLATFORM }}
+        path: runtime-tests.tar
+        compression-level: 0
+        if-no-files-found: error
     - name: Archive native base
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base
@@ -318,7 +386,8 @@ jobs:
     needs:
     - plan
     - llvm-shard-linux-aarch64
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_ci_sdk_arm64 == 'true' }}
+    - native-runtime-linux-aarch64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-runtime-linux-aarch64.result == 'success' && needs.plan.outputs.build_linux_aarch64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
     timeout-minutes: 240
     env:
@@ -328,7 +397,8 @@ jobs:
     needs:
     - plan
     - llvm-shard-windows-x64
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_windows_x64 == 'true' }}
+    - native-runtime-windows-x64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-runtime-windows-x64.result == 'success' && needs.plan.outputs.build_windows_x64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.windows_x64_runner }}
     timeout-minutes: 300
     env:
@@ -338,7 +408,10 @@ jobs:
     needs:
     - plan
     - llvm-shard-darwin-arm64
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_darwin_arm64 == 'true' }}
+    - native-runtime-darwin-arm64
+    - apple-sdks-probe
+    - apple-sdks-pack
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.native-runtime-darwin-arm64.result == 'success' && needs.plan.outputs.build_darwin_arm64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.darwin_arm64_runner }}
     timeout-minutes: 300
     env:
@@ -348,35 +421,180 @@ jobs:
     needs:
     - plan
     - llvm-shard-darwin-x64
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_darwin_x64 == 'true' }}
+    - native-runtime-darwin-x64
+    - apple-sdks-probe
+    - apple-sdks-pack
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.native-runtime-darwin-x64.result == 'success' && needs.plan.outputs.build_darwin_x64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.darwin_x64_runner }}
     timeout-minutes: 300
     env:
       PLATFORM: darwin-x64
     steps: *native_steps
+  # ---- Native runtime: built beside the LLVM probe and shards, never after them. native-base
+  # packs the result. The jobs look up the packed native base themselves and stop there on a hit.
+  native-runtime-linux-x64:
+    needs: [plan]
+    if: needs.plan.outputs.build_linux_x64 == 'true'
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: linux-x64
+    steps: &native_runtime_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - *pin_hash_step
+    # Same outputs as native-base's refs step, so every cache key matches, but only the runtime is
+    # fetched: `setup.mjs sources` checks out exactly the override or pinned SHA, so the llvm and
+    # bounds commits are known without cloning them (cjcj-llvm alone is about 1 GB).
+    - &runtime_refs_step
+      name: Fetch the runtime and resolve source commits
+      id: refs
+      run: |-
+        [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ && "$BOUNDS_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+        overrides=()
+        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
+        node build/setup.mjs sources --repos runtime --out ../sources "${overrides[@]}"
+        {
+          echo "llvm=$LLVM_COMMIT"
+          echo "runtime=$(git -C ../sources/runtime rev-parse HEAD)"
+          echo "bounds=$BOUNDS_COMMIT"
+          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
+        } >> "$GITHUB_OUTPUT"
+        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
+      env:
+        LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
+        BOUNDS_COMMIT: ${{ needs.plan.outputs.bounds_commit }}
+        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
+    - *native_base_key_step
+    - uses: actions/cache/restore@v6.1.0
+      id: native_base_cache
+      with:
+        path: *native_base_cache_path
+        key: ${{ steps.native_base_key.outputs.key }}
+        lookup-only: true
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true'
+    - name: Install Linux->Windows cross toolchain
+      if: env.PLATFORM == 'windows-x64' && runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs windows-cross-toolchain --out ../win-mingw
+    - name: Install build dependencies
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
+    - uses: actions/cache/restore@v6.1.0
+      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      with:
+        path: *apple_path
+        key: *apple_key
+        fail-on-cache-miss: true
+    - name: Unpack Apple SDKs
+      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs unpack-apple-sdks
+    - uses: actions/cache/restore@v6.1.0
+      id: runtime_cache
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      # Restore-only compatibility path. The packed native base supersedes this duplicate.
+      with:
+        path: runtime-native-cache
+        key: *runtime_cache_key
+    - name: Stage cached runtime and Linux test inputs
+      if: steps.runtime_cache.outputs.cache-hit == 'true'
+      run: |-
+        mkdir -p ../base
+        mv runtime-native-cache/runtime ../base/runtime
+        if [[ "$PLATFORM" == linux-* ]]; then mv runtime-native-cache/language ../language; fi
+    - uses: ./.github/actions/sccache
+      id: runtime_session
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
+      with:
+        component: native-runtime
+        platform: *native_sccache_platform
+        pin: ${{ steps.refs.outputs.runtime }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+        cache-size: 512M
+        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
+        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+        s3-region: ${{ vars.SCCACHE_REGION }}
+        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    - name: Build the runtime
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
+      run: |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
+        rm -rf ../base/runtime.work
+    - uses: ./.github/actions/sccache
+      if: always() && steps.runtime_session.outcome == 'success'
+      with:
+        mode: report
+        component: native-runtime
+        platform: *native_sccache_platform
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
+    - name: Archive deferred runtime test inputs
+      if: startsWith(env.PLATFORM, 'linux-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
+    - name: Archive the native runtime
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --archive native-runtime.tar --dir ../base/runtime
+    - uses: actions/upload-artifact@v7.0.2
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      with:
+        overwrite: true
+        name: native-runtime-${{ env.PLATFORM }}
+        path: |-
+          native-runtime.tar
+          runtime-tests.tar
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+  native-runtime-linux-aarch64:
+    needs: [plan]
+    if: needs.plan.outputs.build_linux_aarch64 == 'true'
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: linux-aarch64
+    steps: *native_runtime_steps
+  native-runtime-windows-x64:
+    needs: [plan]
+    if: needs.plan.outputs.build_windows_x64 == 'true'
+    runs-on: ${{ needs.plan.outputs.windows_x64_runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: windows-x64
+    steps: *native_runtime_steps
+  native-runtime-darwin-arm64:
+    needs: [plan, apple-sdks-probe, apple-sdks-pack]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_arm64 == 'true' }}
+    runs-on: ${{ needs.plan.outputs.darwin_arm64_runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: darwin-arm64
+    steps: *native_runtime_steps
+  native-runtime-darwin-x64:
+    needs: [plan, apple-sdks-probe, apple-sdks-pack]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_x64 == 'true' }}
+    runs-on: ${{ needs.plan.outputs.darwin_x64_runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: darwin-x64
+    steps: *native_runtime_steps
   # ---- Distributed cold-LLVM build: probe -> shard fan-out -> native-base fan-in.
   # The probe computes the native job's exact LLVM cache key (same anchored steps and key)
   # and looks it up without downloading. A hit skips every shard runner. On a miss each
   # shard configures exactly like native-base and compiles a disjoint subset of the
-  # LLVM static libraries (build/lib/llvm-shards.mjs) through sccache; native-base then
+  # LLVM, compiler-rt, libclang, tool and cangjie-compiler objects
+  # (build/lib/llvm-shards.mjs) through sccache; native-base then
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
-  # shard objects are only hits for the same compiler, flags and paths. Linux and Windows use
-  # four shards per host. Each Darwin host uses two: GitHub caps concurrent hosted macOS runners
-  # at five per account, and the old 2 + 4 split asked for six at once. 2 + 2 keeps this fan-out
-  # at four, leaving one runner for a Release or CI macOS job started alongside it.
-  # Probes and shards are optional cache warmers: native-base-<host> waits for them with
-  # !cancelled() and rebuilds anything they did not cache. Their continue-on-error only covers a
-  # job that ran; a job GitHub never hands to a hosted runner ("The job was not acquired by Runner
-  # of type hosted even after multiple attempts", seen on macOS) still ends the run red. CI and
-  # non-publishing Release therefore accept a Prepare run that is red only because of these jobs
-  # once native-base succeeded for the same host (prepareRunConclusionError in
-  # build/ci/runs.mjs). A publishing Release still needs a green run. The macOS bound comes from
-  # the shard counts, not max-parallel: max-parallel caps legs inside one matrix only, so it
-  # cannot span the two darwin shard jobs, and it would only queue legs behind each other.
+  # shard objects are only hits for the same compiler, flags and paths. Every platform
+  # uses eight shards. Probes and shards are optional cache warmers. The native base can
+  # rebuild on its own, but Darwin must have a successful SDK probe and cache fill.
   llvm-probe-linux-x64:
     needs: plan
-    if: needs.plan.outputs.build_ci_sdk == 'true'
+    if: needs.plan.outputs.build_linux_x64 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Advisory only: a failed probe leaves hit empty, so the shards simply run.
@@ -390,7 +608,7 @@ jobs:
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
-    - *refs_step
+    - *runtime_refs_step
     # A packed native-base hit restores the whole base without touching LLVM, so it must
     # skip the shards too even when the unpacked LLVM entry has been evicted.
     - *native_base_key_step
@@ -409,7 +627,7 @@ jobs:
         lookup-only: true
   llvm-probe-linux-aarch64:
     needs: plan
-    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    if: needs.plan.outputs.build_linux_aarch64 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: true
@@ -422,7 +640,7 @@ jobs:
     needs:
     - plan
     - llvm-probe-linux-x64
-    if: needs.plan.outputs.build_ci_sdk == 'true' && needs.llvm-probe-linux-x64.outputs.hit != 'true'
+    if: needs.plan.outputs.build_linux_x64 == 'true' && needs.llvm-probe-linux-x64.outputs.hit != 'true'
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     timeout-minutes: 180
     # A cache warmer: a failed shard only leaves more for native-base to compile.
@@ -430,7 +648,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: linux-x64
     steps: &llvm_shard_steps
@@ -443,14 +661,26 @@ jobs:
       with:
         native-compiler: 'true'
       if: runner.os == 'Windows'
+    - name: Install Linux->Windows cross toolchain
+      if: env.PLATFORM == 'windows-x64' && runner.os == 'Linux'
+      run: node build/setup.mjs windows-cross-toolchain --out ../win-mingw
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
+    - uses: actions/cache/restore@v6.1.0
+      if: startsWith(env.PLATFORM, 'darwin-')
+      with:
+        path: *apple_path
+        key: *apple_key
+        fail-on-cache-miss: true
+    - name: Unpack Apple SDKs
+      if: startsWith(env.PLATFORM, 'darwin-')
+      run: node build/setup.mjs unpack-apple-sdks
     - uses: ./.github/actions/sccache
       id: shard_session
       with:
         component: native-shard${{ matrix.shard }}
         restore-from: native
-        platform: ${{ env.PLATFORM }}
+        platform: *native_sccache_platform
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 2G
@@ -469,7 +699,7 @@ jobs:
       with:
         mode: report
         component: native-shard${{ matrix.shard }}
-        platform: ${{ env.PLATFORM }}
+        platform: *native_sccache_platform
         require-requests: ${{ job.status == 'success' }}
         save: 'false'
     # Only objects written by this shard: native-base restores the previous pin itself.
@@ -490,14 +720,14 @@ jobs:
     needs:
     - plan
     - llvm-probe-linux-aarch64
-    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true' && needs.llvm-probe-linux-aarch64.outputs.hit != 'true'
+    if: needs.plan.outputs.build_linux_aarch64 == 'true' && needs.llvm-probe-linux-aarch64.outputs.hit != 'true'
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
     timeout-minutes: 180
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: linux-aarch64
     steps: *llvm_shard_steps
@@ -523,7 +753,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: windows-x64
     steps: *llvm_shard_steps
@@ -542,14 +772,16 @@ jobs:
     needs:
     - plan
     - llvm-probe-darwin-arm64
-    if: needs.plan.outputs.build_darwin_arm64 == 'true' && needs.llvm-probe-darwin-arm64.outputs.hit != 'true'
+    - apple-sdks-probe
+    - apple-sdks-pack
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_arm64 == 'true' && needs.llvm-probe-darwin-arm64.outputs.hit != 'true' }}
     runs-on: ${{ needs.plan.outputs.darwin_arm64_runner }}
     timeout-minutes: 240
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: darwin-arm64
     steps: *llvm_shard_steps
@@ -568,14 +800,16 @@ jobs:
     needs:
     - plan
     - llvm-probe-darwin-x64
-    if: needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true'
+    - apple-sdks-probe
+    - apple-sdks-pack
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true' }}
     runs-on: ${{ needs.plan.outputs.darwin_x64_runner }}
     timeout-minutes: 300
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps
@@ -758,7 +992,7 @@ jobs:
     - name: Compile a slice of the final stdlib packages
       run: |-
         extra=()
-        extra+=(--local-mode-api)
+        [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
         node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
     - uses: actions/upload-artifact@v7.0.2
       with:
@@ -848,7 +1082,7 @@ jobs:
           node build/setup.mjs unpack --archive final-stdlib.tar --dir ../final-std
         else
           extra=()
-          extra+=(--local-mode-api)
+          [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
           [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
           node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel

@@ -2,7 +2,7 @@ package cjcj::macro_pkg
 
 import std.collection.*
 import std.fs.exists
-import cjcj::utils.FileUtil
+import cjcj::utils.{FileUtil, SplitQualifiedName}
 
 private let MACRO_COMMON_ARGS: Int64 = 1
 private let MACRO_ATTR_ARGS: Int64 = 2
@@ -12,21 +12,6 @@ private let DIR_SEPARATOR: String = "/"
 public func GetMacroFuncName(fullPackageName: String, isAttr: Bool, ident: String): String {
     let prefix = if (isAttr) { "macroCall_a_" } else { "macroCall_c_" }
     return (prefix + ident + "_" + fullPackageName).replace(".", "_").replace(":", "_")
-}
-
-private func splitQualifiedName(name: String): ArrayList<String> {
-    let parts = ArrayList<String>()
-    var start: Int64 = 0
-    var idx: Int64 = 0
-    while (idx < name.size) {
-        if (name[idx] == b'.') {
-            parts.add(name[start..idx])
-            start = idx + 1
-        }
-        idx++
-    }
-    parts.add(name[start..])
-    return parts
 }
 
 private func joinPath(base: String, append: String): String {
@@ -64,13 +49,6 @@ private func findFileByName(fileName: String, searchPaths: ArrayList<String>): S
         return fileName
     }
     return ""
-}
-
-private func toCjoFileName(fullPackageName: String): String {
-    if (let Some(pos) <- fullPackageName.indexOf("::")) {
-        return fullPackageName[(pos + 2)..] + "_" + fullPackageName[0..pos]
-    }
-    return fullPackageName
 }
 
 private func collectParentMacroName(macCall: MacroCall): Unit {
@@ -212,10 +190,10 @@ private func findMacroDefPkg(macCall: MacroCall, instance: MacroHost, fd: FuncDe
             return
         }
     }
-    let libName = "lib-macro_" + toCjoFileName(fd.fullPackageName) + LIB_SUFFIX
-    let names = splitQualifiedName(fd.fullPackageName)
+    let libName = "lib-macro_" + FileUtil.ToCjoFileName(fd.fullPackageName) + LIB_SUFFIX
+    let names = SplitQualifiedName(fd.fullPackageName)
     if (!names.isEmpty()) {
-        let nestedName = toCjoFileName(names[0]) + DIR_SEPARATOR + libName
+        let nestedName = FileUtil.ToCjoFileName(names[0]) + DIR_SEPARATOR + libName
         let nestedPath = findFileByName(nestedName, instance.importManager.GetSearchPath())
         if (!nestedPath.isEmpty()) {
             macCall.libPath = nestedPath
@@ -237,7 +215,7 @@ private func bindInvokeFunc(macCall: MacroCall): Bool {
                 findMacroDefPkg(macCall, instance, fd)
             }
         } else if (macCall.libPath.isEmpty()) {
-            macCall.libPath = "lib-macro_" + toCjoFileName(fd.fullPackageName) + LIB_SUFFIX
+            macCall.libPath = "lib-macro_" + FileUtil.ToCjoFileName(fd.fullPackageName) + LIB_SUFFIX
         }
         return macCall.FindMacroDefMethod()
     }

@@ -17,6 +17,7 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
     }
     unsafe { LLVMSetGC(rawFunction, CANGJIE_GC_CSTRING) }
     // Cangjie stackmaps and StackGrow require fixed RBP-relative frames.
+    AddFnStringAttr(rawFunction, "frame-pointer", attrValue: "all")
     // Disallow dynamic stack realignment (e.g. `andq $-32, %rsp` for AVX YMM/ZMM spills).
     AddFnStringAttr(rawFunction, "no-realign-stack")
 }
@@ -844,7 +845,11 @@ public class CGModule {
             if (chirFunc.IsConstructor() && idx == 0) {
                 AddParamAttr(cgFunc.GetRawFunction(), UInt32(rawArgIdx), "noalias")
             }
-            if (paramCGType.IsStructPtrType() || paramCGType.IsVArrayPtrType()) {
+            // A reference-typed struct or VArray parameter (the receiver of a `mut` function) is
+            // the caller's own storage. It can also be a global or an object field that the body
+            // accesses directly, so only by-value parameters may be `noalias`.
+            if (!param.GetType().getOrThrow().IsRef() &&
+                (paramCGType.IsStructPtrType() || paramCGType.IsVArrayPtrType())) {
                 AddParamAttr(cgFunc.GetRawFunction(), UInt32(rawArgIdx), "noalias")
             }
             idx++

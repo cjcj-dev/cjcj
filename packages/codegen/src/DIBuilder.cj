@@ -164,8 +164,20 @@ public class DIBuilder {
             // To properly step in to the closure function body, need to set a valid value for scopeLine.
             scopeLine = 1u32
         }
+        // With debug-type ODR uniquing, a definition scoped in an identified composite
+        // type must reference an in-type declaration. Synthesize one when the type has
+        // no matching member subprogram.
+        let memberDecl = if (isDefinition && declaration.isNull() &&
+            scope.toUIntNative() != namespaceScope.toUIntNative()) {
+            let decl = CreateFunction(scope, funcIdentifier, funcName, diFile, scopeLine, funcType, scopeLine,
+                flags, 0u32, LLVMNullMetadata(), LLVMNullMetadata())
+            unsafe { LLVMDIBuilderFinalizeSubprogram(raw, decl) }
+            decl
+        } else {
+            declaration
+        }
         let subprogram = CreateFunction(scope, funcIdentifier, funcName, diFile, scopeLine, funcType, scopeLine,
-            flags, if (isDefinition) { SPFlagDefinition } else { 0u32 }, LLVMNullMetadata(), declaration)
+            flags, if (isDefinition) { SPFlagDefinition } else { 0u32 }, LLVMNullMetadata(), memberDecl)
         unsafe { LLVMSetSubprogram(function, subprogram) }
         if (isDefinition) {
             curScope = subprogram
@@ -518,7 +530,7 @@ public class DIBuilder {
 
     private func insertDeclare(storage: LLVMValueRef, varInfo: LLVMMetadataRef, expr: LLVMMetadataRef,
         debugLoc: LLVMMetadataRef, block: LLVMBasicBlockRef): LLVMValueRef {
-        return unsafe { LLVMDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
+        return unsafe { LLVMSelfhostDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
     }
 
     public func CreateDILoc(chirNode: ArenaExpr, removable!: Bool = false): LLVMMetadataRef {

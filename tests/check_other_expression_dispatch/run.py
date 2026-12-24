@@ -50,7 +50,7 @@ def main():
     command += ['--link-options=' + ' '.join([
         '--start-group', *map(str, archives), '--end-group', *map(str, native_objects),
         '-L' + str(sdk / 'third_party/llvm/lib'), '-lLLVM-15', '-lstdc++'])]
-    inputs += archives + native_objects + [sdk / 'bin/cjc', sdk / 'third_party/llvm/lib/libLLVM-15.so']
+    inputs += archives + native_objects + [sdk / 'bin/cjc', sdk / 'third_party/llvm/lib/libLLVM.so.23.1']
     inputs += sorted((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))
     inputs += [sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a']
     (out / 'inputs.sha256').write_text(''.join(f'{digest(p)}  {p}\n' for p in inputs))

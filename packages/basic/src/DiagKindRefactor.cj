@@ -1055,6 +1055,8 @@ public enum DiagKindRefactor {
     | chir_sancov_illegal_usage_of_level
     | interp_cannot_interp_node
     | const_eval_exception
+    | sema_no_match_prop_accessor_for_call
+    | sema_illegal_copy_type_usage
 }
 
 public func DiagKindRefactorName(kind: DiagKindRefactor): String {
@@ -1062,7 +1064,9 @@ public func DiagKindRefactorName(kind: DiagKindRefactor): String {
 }
 
 public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
-    if (diagKind == DiagKindRefactor.sema_local_api_disabled) { return DiagCategory.SEMA }
+    if (diagKind == DiagKindRefactor.sema_local_api_disabled ||
+        diagKind == DiagKindRefactor.sema_no_match_prop_accessor_for_call ||
+        diagKind == DiagKindRefactor.sema_illegal_copy_type_usage) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.parse_deprecated_interop_annotation ||

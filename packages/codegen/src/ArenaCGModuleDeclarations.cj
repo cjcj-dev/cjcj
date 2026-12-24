@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::chir.opt.{ArenaEscapeAnalysis, ArenaEscapeSummary}
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::option.{GlobalOptions, MockMode}
+import cjcj::option.{GlobalOptions, MockMode, OptimizationLevel}
 
 public class ArenaCGFunctionSignature {
     let layouts: ArenaCGTypeLayouts
@@ -67,7 +67,9 @@ public class ArenaCGFunctionSignature {
         } else if (kind == 10 || kind == 11 || layout.knownSize.isNone()) {
             let unsized = layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC
             unsizedSRet = unsized
-            sret = if (unsized) { unsafe { LLVMInt8TypeInContext(ctx.raw) } } else { result }
+            // Keep the native sret calling convention, but leave the headered object's size unknown.
+            // With sret(i8) LLVM DSE treats a one-byte enum tag as a write to the entire noalias object.
+            sret = if (unsized) { GetOrCreateNamedStructType(ctx, "CJ.DynamicResult") } else { result }
             args.add(unsafe { LLVMPointerType(result, if (unsized) { 1 } else { 0 }) })
             result = unsafe { LLVMVoidTypeInContext(ctx.raw) }
         }
@@ -236,6 +238,7 @@ public class ArenaCGFunctionSignature {
             abi.SetAttributes(fn, signature.Arg(signature.row.argLen - 1))
             return
         }
+        AddNoundefScalarAttributes(fn)
         SetSRetAttributes(fn)
         let count = min(declared.row.argLen - 1, UInt32(realArgs.size))
         for (i in 0..count) {
@@ -247,7 +250,7 @@ public class ArenaCGFunctionSignature {
                 (sigParam.kind == TypeKind.TYPE_STRUCT && IsString(layouts.declarations.interner, sigParam.id) &&
                     unsafe { LLVMGetTypeKind(args[paramIdx]) } == 12)) {
                 AddParamAttr(fn, UInt32(paramIdx), "readonly")
-                AddParamAttr(fn, UInt32(paramIdx), "nocapture")
+                AddCapturesNoneAttribute(fn, UInt32(paramIdx))
             }
         }
         SetAggregateParamAttributes(fn)
@@ -277,7 +280,7 @@ public class ArenaCGFunctionSignature {
             let raw = args[index]
             if (unsafe { LLVMGetTypeKind(raw) == 12 && LLVMGetPointerAddressSpace(raw) == 1u32 }) {
                 // CJRewriteStatepoint keeps nocapture on managed pointers.
-                AddParamAttr(fn, UInt32(index), "nocapture")
+                AddCapturesNoneAttribute(fn, UInt32(index))
             }
         }
     }
@@ -463,6 +466,7 @@ public class ArenaCGModuleDeclarations {
             SetCFFIStub(row.cffiWrapperKind, row.isCFFIWrapper, fn)
         }
         sig.SetAttributes(fn, declared, options)
+        if (row.defined) { SetSizeAttributes(fn) }
         if (linkage == BasicLinkage.INTERNAL && name == SymbolName(decls.FunctionName(id)) && ty == row.signature) {
             if (let Some(analysis) <- escapes && let Some(facts) <- analysis.FunctionFacts(id)) {
                 sig.SetEscapeAttributes(fn, facts.summary)
@@ -500,11 +504,26 @@ public class ArenaCGModuleDeclarations {
         }
         if (attr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(fn, "nounwind")
-            AddFnAttr(fn, "readonly")
+            // Not `memory(read)`: these are Cangjie functions whose bodies can reach
+            // safepoints and read barriers, and barriers can write to the heap.
             AddFnAttr(fn, "willreturn")
         }
         if (!sig.cFunc || (row.defined && !row.isCFFIWrapper)) { SetCangjieGC(fn) }
         return (fn, sig)
+    }
+
+    // LLVM 23 has no Os/Oz pipeline levels. Each function carries its size goal instead.
+    // AArch64 runs MachineOutliner on minsize functions by default. An outlined call loses the "cjstub" or
+    // gc "cangjie" context of its caller and moves SP under a recorded stack map, so Oz also disables outlining.
+    private func SetSizeAttributes(fn: LLVMValueRef): Unit {
+        match (options.optimizationLevel) {
+            case OptimizationLevel.Os => AddFnAttr(fn, "optsize")
+            case OptimizationLevel.Oz =>
+                AddFnAttr(fn, "optsize")
+                AddFnAttr(fn, "minsize")
+                AddFnAttr(fn, "nooutline")
+            case _ => ()
+        }
     }
 
     public func TryDeclareGlobal(id: GlobalId, referenceName!: StrId = ARENA_INVALID_ID): Option<LLVMValueRef> {

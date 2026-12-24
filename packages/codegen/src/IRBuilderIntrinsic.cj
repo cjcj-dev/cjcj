@@ -497,6 +497,9 @@ extend IRBuilder2 {
         if (valueType.isNull() || unsafe { LLVMGetTypeKind(valueType) } != BUILDER_LLVM_POINTER_TYPE_KIND) {
             return value
         }
+        if (unsafe { LLVMGetPointerAddressSpace(valueType) } == 1u32) {
+            return value
+        }
         let context = GetLLVMContext().raw
         let i8Type = unsafe { LLVMInt8TypeInContext(context) }
         let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
@@ -509,11 +512,11 @@ extend IRBuilder2 {
             unsafe { LLVMConstNull(i8PtrType) }
         ])
         let annotation = CreateIntrinsicCallNoInvoke(PTR_ANNOTATION_INTRINSIC_NAME,
-            ArrayList<LLVMTypeRef>([valueType]), args, name: "repr.plain_safe")
+            ArrayList<LLVMTypeRef>([valueType, i8PtrType]), args, name: "repr.plain_safe")
         if (!annotation.isNull()) {
             // This marker describes a value for the ABI verifier. It has no
             // runtime effect and can disappear when the value becomes dead.
-            AddFnAttr(annotation, "readnone")
+            AddMemoryAttribute(annotation, MEMORY_NONE)
             AddFnAttr(annotation, "willreturn")
         }
         return annotation

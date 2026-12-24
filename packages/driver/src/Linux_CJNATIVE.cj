@@ -110,7 +110,7 @@ public open class Linux_CJNATIVE <: Gnu {
             tool.AppendArg("crtn.o")
         }
         if (HasClosedWPDInputs(tool, objFiles)) {
-            tool.AppendArg("-plugin-opt=whole-program-visibility")
+            tool.AppendArg("--lto-whole-program-visibility")
         }
         backendCmds.add(MakeSingleToolBatch(tool))
     }
@@ -137,7 +137,10 @@ public open class Linux_CJNATIVE <: Gnu {
         // several packages to DSOs. The native runtime supplies no std types.
         let args = HashSet<String>(tool.GetArgs())
         for (arg in args) {
-            if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so") { return false }
+            // ld.lld loads the pass plugin into its own process.
+            if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so" && !arg.startsWith("--load-pass-plugin=")) {
+                return false
+            }
         }
         for (deps in [opts.directBuiltinDependencies, opts.indirectBuiltinDependencies]) {
             for (pkg in deps) {
@@ -215,13 +218,23 @@ public open class Linux_CJNATIVE <: Gnu {
         let passItems = ArrayList<String>()
         let handler = { option: String => passItems.add(option[1..]) }
         SetOptions(handler, driverOptions, OPTSetNewPassManagerOptions)
-        var passIndex: Int64 = 0
-        while (passIndex < passItems.size) {
-            passesCollector += passItems[passIndex]
-            if (passIndex != passItems.size - 1) {
-                passesCollector += ","
+        // The Cangjie post-link pipeline (safepoints, statepoints, barriers)
+        // lives in the pass plugin; ld.lld loads it and runs it as the LTO
+        // optimization pipeline.
+        let llvmHome = if (driverOptions.environment.cangjieHome.hasValue) {
+            driverOptions.environment.cangjieHome.value
+        } else {
+            driver.cangjieHome
+        }
+        tool.AppendArg("--load-pass-plugin=" +
+            FileUtil.JoinPath(llvmHome, "third_party/llvm/lib/libcjcj-llvm-passes-plugin.so"))
+        // Always run the Cangjie post-link pipeline first; user/coverage
+        // passes (--opt-pass, --coverage) are appended after it.
+        passesCollector += "cangjie-lto-postlink"
+        for (item in passItems) {
+            if (item != "cangjie-lto-postlink") {
+                passesCollector += "," + item
             }
-            passIndex++
         }
         tool.AppendArg(passesCollector)
 

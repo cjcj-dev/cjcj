@@ -106,12 +106,12 @@ public class OverflowDefaultTest {
 
     @TestCase
     public func StaticExplicitNA(): Unit {
-        @Expect(ObserveExplicit(true, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.NA))
+        @Expect(ObserveExplicit(true, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.SATURATING))
     }
 
     @TestCase
     public func InstanceExplicitNA(): Unit {
-        @Expect(ObserveExplicit(false, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.NA))
+        @Expect(ObserveExplicit(false, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.SATURATING))
     }
 
     @TestCase

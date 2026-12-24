@@ -141,9 +141,6 @@ extend TypeChecker {
                 idx++
             }
         }
-        if (!isStaticAccess) {
-            TypeCheckReferenceFilterPropertyReceivers(impl.typeManager, ctx, ma, targets)
-        }
         return targets
     }
 
@@ -441,6 +438,10 @@ extend TypeChecker {
                 Ordering.EQ
             }
         })
+        // Compare properties across all bounds before merging declarations with the same data type.
+        if (!TypeCheckReferenceFilterPropertyReceivers(impl.diag.getOrThrow(), impl.typeManager, ctx, ma, upperDecls)) {
+            return None
+        }
         let tempTargets = ArrayList<Decl>()
         for (decl in upperDecls) {
             var found: Option<Int64> = None

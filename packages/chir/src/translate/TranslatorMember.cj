@@ -187,6 +187,14 @@ extend Translator {
             funcInstArgs, virtualCall, originalFuncDecl)
     }
 
+    // A specialized body is lowered from the generic declaration. Its implicit receiver is the
+    // instantiated owner, which C++ reads from the GENERIC_INSTANTIATED outer declaration.
+    internal func ConcreteOwnerType(): Option<ChirTypeId> {
+        if (subst.isNone()) { return None }
+        let owner = currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) }) ?? return None
+        return GetDeclTy(owner).map({ ty => TranslateType(ty) })
+    }
+
     internal func GetInstCalleeInfoFromRefExpr(expr: AstRefExpr, calleeDecl: AstFuncDecl): FaithfulInstCalleeInfo {
         let currentFunc = CurrentFunction()
         let current = types.ReadFunction(currentFunc)
@@ -195,11 +203,9 @@ extend Translator {
             return GetInstCalleeInfoFromVarInit(expr, calleeDecl)
         }
 
-        let concreteOwner = subst.flatMap({ _ => currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) })
-            .flatMap({ owner => GetDeclTy(owner) }).map({ ty => TranslateType(ty) }) })
         var caller = types.ReadFunction(currentFunc).owner
         let owner = types.ReadDefinition(caller)
-        let thisType = concreteOwner ?? DeclReceiverType(owner)
+        let thisType = ConcreteOwnerType() ?? DeclReceiverType(owner)
         let thisTypeRef = GetThisTypeWithModal(thisType, calleeDecl)
         if (IsCustom(pool, thisType)) { caller = DefOf(pool, thisType) }
         let isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(pool, caller, calleeDecl, false)
@@ -351,7 +357,15 @@ extend Translator {
         // not GetExpectedFunc on the receiver type.
         let originalFuncDecl = instFuncType.originalFuncDecl
         let method = GetSymbolTable(originalFuncDecl)
-        let overflow = if (IsOverflowOpCall(originalFuncDecl)) { strategy } else { OverflowStrategy.NA }
+        // Split interface operators have no unprefixed slot. As in GenerateInvokeCallContext
+        // in TranslateRefExpr.cpp, an explicit NA selects the saturating slot.
+        let overflow = if (!IsOverflowOpCall(originalFuncDecl)) {
+            OverflowStrategy.NA
+        } else if (strategy == OverflowStrategy.NA) {
+            OverflowStrategy.SATURATING
+        } else {
+            strategy
+        }
         return ArenaInvokeContext(method, caller, Call(args: args,
             instTypeArgs: instFuncType.instantiatedTypeArgs, thisType: Some(instFuncType.thisType)),
             overflow: overflow)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from llvm_library import discover_llvm_library
 import re
 import subprocess
 import time
@@ -90,7 +91,8 @@ def main():
     command = [args.host_sdk / 'bin/cjc', FIXTURES / 'registration.cj',
                '--import-path', args.products, '-o', args.out / 'registration']
     archives = ' '.join(str(p) for p in sorted(args.products.glob('*/*.a')))
-    command += ['--link-options', f'--start-group {archives} --end-group {args.shim} {args.host_sdk}/third_party/llvm/lib/libLLVM-15.so -lstdc++']
+    llvm = discover_llvm_library(args.host_sdk)
+    command += ['--link-options', f'--start-group {archives} --end-group {args.shim} {llvm} -lstdc++']
     compiled = run(command, args.out / 'registration-compile', env)
     check('registration:compile', compiled.returncode == 0, f'rc={compiled.returncode}')
     if compiled.returncode == 0:

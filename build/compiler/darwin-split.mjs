@@ -76,6 +76,41 @@ export function rewriteBuildMembers(workspaceText, members) {
   return rewritten;
 }
 
+export function rewriteLinkPhaseWorkspace(workspaceText) {
+  const only = [STAGE3_EXECUTABLE_MEMBER];
+  let rewritten = rewriteTomlArray(workspaceText, 'members', only);
+  rewritten = rewriteTomlArray(rewritten, 'build-members', only);
+  if (/^\s*test-members\s*=\s*\[/m.test(rewritten)) {
+    rewritten = rewriteTomlArray(rewritten, 'test-members', only);
+  }
+  return rewritten;
+}
+
+export function staticlibPackageDirs(archiveDir, manifest) {
+  const dirs = new Set();
+  for (const rel of manifest.files) {
+    if (!rel.endsWith('.cjo') || rel.endsWith('_chir.cjo')) continue;
+    dirs.add(path.resolve(archiveDir, path.posix.dirname(rel)));
+  }
+  const sorted = [...dirs].sort();
+  if (!sorted.length) throw Error(`no staticlib .cjo directories found in ${archiveDir}`);
+  return sorted;
+}
+
+function stripTomlSection(text, sectionHeader) {
+  const pattern = new RegExp(`^\\s*\\[${sectionHeader.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*$(?:\\r?\\n(?![\\t ]*\\[).*)*`, 'gm');
+  return text.replace(pattern, '');
+}
+
+export function rewriteLinkPhasePackage(pkgText, triple, packageDirs) {
+  if (!packageDirs.length) throw Error('phase link requires at least one staticlib package directory');
+  let rewritten = stripTomlSection(pkgText, 'dependencies');
+  rewritten = stripTomlSection(rewritten, 'test-dependencies');
+  rewritten = stripTomlSection(rewritten, `target.${triple}.bin-dependencies`).trimEnd();
+  const quoted = packageDirs.map((dir) => `    ${JSON.stringify(dir.split(path.sep).join('/'))}`).join(',\n');
+  return `${rewritten}\n\n[target.${triple}.bin-dependencies]\n  path-option = [\n${quoted}\n  ]\n`;
+}
+
 export function memberOutputType(cjpmText) {
   return /^\s*output-type\s*=\s*"([^"]+)"/m.exec(cjpmText)?.[1] ?? null;
 }

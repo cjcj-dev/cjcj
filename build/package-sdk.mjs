@@ -16,7 +16,8 @@ import {
 } from './common.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
-import { RELEASE_TARGETS, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { darwinPackagingExec } from './lib/darwin-cross.mjs';
+import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import { ensureRosetta } from './setup.mjs';
 import {
@@ -47,6 +48,38 @@ const version = options.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
   throw Error('expected --version <SemVer>');
 const filenames = (target) => sdkArchiveNames(version, target);
+/**
+ * Tags `sha`. A retry after a failed upload finds the tag of the earlier attempt: it is reused
+ * only when it points at exactly `sha`. Any other existing tag, or none, fails the publish.
+ */
+function createTag(tag, sha) {
+  const ref = 'refs/tags/' + tag;
+  try {
+    run('gh', [
+      'api',
+      '--method',
+      'POST',
+      'repos/{owner}/{repo}/git/refs',
+      '-f',
+      'ref=' + ref,
+      '-f',
+      'sha=' + sha,
+    ]);
+    return;
+  } catch (error) {
+    let existing;
+    try {
+      existing = JSON.parse(runCapture('gh', ['api', 'repos/{owner}/{repo}/git/ref/tags/' + tag]));
+    } catch {
+      throw error;
+    }
+    if (existing?.ref !== ref) throw Error(`unexpected ref '${existing?.ref}' for tag ${tag}`);
+    const target = existing.object;
+    if (target?.type !== 'commit' || target.sha !== sha)
+      throw Error(`tag ${tag} already exists at ${target?.type} ${target?.sha}, expected commit ${sha}`);
+  }
+  console.log(`tag ${tag} already points at ${sha}; continuing with the release`);
+}
 async function publish() {
   // All 15 SDK archives plus the 5 standalone per-host stdx zips, checksum-verified.
   const assets = await verifiedReleaseAssets(out, version);
@@ -59,16 +92,9 @@ async function publish() {
     assertCiRunAttestsCommit(check, sha);
   }
   const tag = 'v' + version;
-  run('gh', [
-    'api',
-    '--method',
-    'POST',
-    'repos/{owner}/{repo}/git/refs',
-    '-f',
-    'ref=refs/tags/' + tag,
-    '-f',
-    'sha=' + sha,
-  ]);
+  const prerelease = options.prerelease !== 'false';
+  const draft = options.draft === true || options.draft === 'true';
+  createTag(tag, sha);
   run('gh', [
     'release',
     'create',
@@ -77,9 +103,10 @@ async function publish() {
     '--title',
     tag,
     '--generate-notes',
-    '--latest=' + (options.latest === true ? 'true' : 'false'),
-    ...(options.prerelease === 'false' ? [] : ['--prerelease']),
-    ...(options.draft === true || options.draft === 'true' ? ['--draft'] : []),
+    // README links /releases/latest, so every stable release takes the flag.
+    '--latest=' + (!prerelease && !draft),
+    ...(prerelease ? ['--prerelease'] : []),
+    ...(draft ? ['--draft'] : []),
     ...assets,
   ]);
 }
@@ -120,6 +147,8 @@ async function pack() {
   if (options.target && !target) throw Error('unknown release target ' + options.target);
   const platform = sdkPlatform(target?.host || options.platform);
   if (ci && platform.os !== 'linux') throw Error('--profile ci requires a Linux host');
+  if (darwinOnLinux(platform) && options['verify-relocated'])
+    throw Error('--verify-relocated runs the SDK, so a Darwin SDK needs a macOS host');
   const source = path.resolve(options.sdk);
   ensureDir(out);
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
@@ -131,7 +160,7 @@ async function pack() {
     // handoffs are installed only into the CI SDK, which ci.yml rebuilds the compiler on.
     stagePackagedSdk(source, sdk, platform, { ci });
     installCjdb(sdk, platform);
-    stripPackagedBinaries(sdk, platform);
+    stripPackagedBinaries(sdk, platform, darwinOnLinux(platform) ? { exec: darwinPackagingExec() } : {});
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
     const targets =
       target?.cross ??

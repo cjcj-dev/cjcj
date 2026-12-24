@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{CHIRMode, IsLocalLoweringSymbol, LOCAL_LOWERING_TARGET_MESSAGE, LocalLoweringReport,
     LocalLoweringTargetChecker, LocalLoweringUnsupportedException, ModalInfo}
-import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
 
 // Drive the real IRBuilder2 emitters so the gate observes the symbol selected by CodeGen.
 @Test
@@ -16,7 +16,21 @@ public class LocalLoweringTargetTest {
         triple.arch = arch
         triple.os = os
         triple.env = env
+        if (os == OSType.DARWIN || os == OSType.IOS) { triple.vendor = Vendor.APPLE }
         return triple
+    }
+
+    private func NativeTargets(): Array<TripleInfo> {
+        return [
+            Target(ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU),
+            Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU),
+            Target(ArchType.AARCH64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE),
+            Target(ArchType.X86_64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE),
+            Target(ArchType.X86_64, OSType.WINDOWS, EnvironmentType.GNU),
+            Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID),
+            Target(ArchType.AARCH64, OSType.IOS, EnvironmentType.NOT_AVAILABLE),
+            Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.OHOS)
+        ]
     }
 
     private func Emit(target: TripleInfo, local: Bool, region: Bool,
@@ -91,10 +105,14 @@ public class LocalLoweringTargetTest {
     }
 
     @TestCase
-    public func LocalArrayPassesOnAarch64Linux(): Unit {
-        let (rejected, reports) = Emit(Target(ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU), true, false)
-        @Expect(rejected, false)
-        @Expect(reports.size, 0)
+    public func NativeTargetsKeepLocalLowering(): Unit {
+        for (target in NativeTargets()) {
+            for ((local, region) in [(true, false), (false, true)]) {
+                let (rejected, reports) = Emit(target, local, region)
+                @Expect(rejected, false)
+                @Expect(reports.size, 0)
+            }
+        }
     }
 
     @TestCase
@@ -113,30 +131,21 @@ public class LocalLoweringTargetTest {
     }
 
     @TestCase
-    public func LinuxX64GnuKeepsLocalLowering(): Unit {
-        let linux = Target(ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU)
-        let (arrayRejected, arrayReports) = Emit(linux, true, false)
-        @Expect(arrayRejected, false)
-        @Expect(arrayReports.size, 0)
-        let (regionRejected, regionReports) = Emit(linux, false, true)
-        @Expect(regionRejected, false)
-        @Expect(regionReports.size, 0)
-    }
-
-    @TestCase
-    public func LinuxX64GnuEmitsLocalAggregateBarriers(): Unit {
-        let linux = Target(ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU)
-        for (kind in [ModalWriteKind.MAYBE_LOCAL, ModalWriteKind.DEMODE]) {
-            let (rejected, reports) = Emit(linux, false, false, aggregate: Some(kind))
-            @Expect(rejected, false)
-            @Expect(reports.size, 0)
+    public func NativeTargetsEmitLocalAggregateBarriers(): Unit {
+        for (target in NativeTargets()) {
+            for (kind in [ModalWriteKind.MAYBE_LOCAL, ModalWriteKind.DEMODE]) {
+                let (rejected, reports) = Emit(target, false, false, aggregate: Some(kind))
+                @Expect(rejected, false)
+                @Expect(reports.size, 0)
+            }
         }
     }
 
     @TestCase
     public func LocalAggregateWritesDiagnoseUnsupportedTargets(): Unit {
-        let wasm = Target(ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE)
-        for (target in [wasm]) {
+        let wasi = Target(ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE)
+        let js = Target(ArchType.WASM32, OSType.JS, EnvironmentType.NOT_AVAILABLE)
+        for (target in [wasi, js]) {
             for (kind in [ModalWriteKind.MAYBE_LOCAL, ModalWriteKind.DEMODE]) {
                 let (rejected, reports) = Emit(target, false, false, aggregate: Some(kind))
                 @Expect(rejected, true)

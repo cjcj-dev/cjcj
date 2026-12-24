@@ -6,7 +6,7 @@ import std.fs.{File, removeIfExists}
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
-import cjcj::option.{OptimizationLevel, enumIndex}
+import cjcj::option.{OSType, OptimizationLevel, OutputMode, enumIndex}
 internal import cjcj::incremental_compilation.SplitCacheFile
 @When[test]
 internal import cjcj::incremental_compilation.ReadCodeGenSplitCounts
@@ -15,7 +15,7 @@ import cjcj::option.GlobalOptions
 import cjcj::basic.StringConvertor
 @When[os == "Windows"]
 import cjcj::utils.CJC_ASSERT
-import cjcj::utils.{FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
+import cjcj::utils.{ANNOTATION_VAR_POSTFIX, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
 
 @When[os != "Windows"]
 foreign func rename(source: CString, destination: CString): Int32
@@ -495,7 +495,13 @@ public class CHIRSplitter {
         }
         let options = cgPkgCtx.GetGlobalOptions()
         let bodyFuncCount = definedFuncs.size
-        splitNum = if (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT) {
+        // LLVM 23 ld64.lld still lacks `-r` and Apple's /usr/bin/ld -r hits internal
+        // errors (`atom is missing a symbolIndex`) when merging/localizing multi-partition
+        // Mach-O objects. Emit a single object module for non-incremental Mach-O
+        // `--output-type=obj` so no partial link is ever required.
+        let singleObjForDarwin = (options.target.os == OSType.DARWIN || options.target.os == OSType.IOS) &&
+            options.outputMode == OutputMode.OBJ && !options.enIncrementalCompilation
+        splitNum = if (singleObjForDarwin || (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT)) {
             1
         } else if (options.adaptiveOptimizedAPC) {
             var totalExprs: Int64 = 0
@@ -720,15 +726,18 @@ public class CHIRSplitter {
             // so they remain module-local (`internal`) without cross-partition promotion.
             let targetIndex = if (name == GV_PKG_INIT_ONCE_FLAG || name == "has_invoked_pkg_init_literal") {
                 mainIdx
+            } else if (name.contains(ANNOTATION_VAR_POSTFIX) && (let Some(initFn) <- globalVar.GetInitFunc()) &&
+                (let Some(owner) <- subCHIRPackagesCache.funcsCache.get(initFn.GetIdentifierWithoutPrefix()))) {
+                // The initializer is the only user of an annotation target. Keep both internal
+                // to its partition so the ELF linker never sees '@' as a version delimiter.
+                owner
             } else if (subCHIRPackagesCache.gvsCache.contains(name)) {
                 subCHIRPackagesCache.gvsCache[name]
             } else {
                 NextRoundRobinIndex(packages)
             }
             let _ = packages[targetIndex].AddGlobalVar(globalVar)
-            if (!subCHIRPackagesCache.gvsCache.contains(name)) {
-                subCHIRPackagesCache.gvsCache[name] = targetIndex
-            }
+            subCHIRPackagesCache.gvsCache[name] = targetIndex
         }
     }
 

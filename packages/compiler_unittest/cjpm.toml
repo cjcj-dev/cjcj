@@ -16,27 +16,27 @@
 # CJPM propagates ffi.c to integration tests importing this harness.
 # The macro library calls back into the test executable, just as it does into cjc.
 [target.x86_64-unknown-linux-gnu]
-  link-option = "-lcjselfhost_support --export-dynamic --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "-lcjselfhost_support runtime_shim/libcjcj-llvm-passes.a --export-dynamic --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-unknown-linux-gnu.ffi.c]
   cjselfhost_test = { path = "../../runtime_shim" }
-  LLVM-15 = { path = "${CANGJIE_HOME}/third_party/llvm/lib" }
+  LLVM-23.1 = { path = "${CANGJIE_HOME}/third_party/llvm/lib" }
 
 [target.aarch64-unknown-linux-gnu]
-  link-option = "-lcjselfhost_support --export-dynamic --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "-lcjselfhost_support runtime_shim/libcjcj-llvm-passes.a --export-dynamic --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.aarch64-unknown-linux-gnu.ffi.c]
   cjselfhost_test = { path = "../../runtime_shim" }
-  LLVM-15 = { path = "${CANGJIE_HOME}/third_party/llvm/lib" }
+  LLVM-23.1 = { path = "${CANGJIE_HOME}/third_party/llvm/lib" }
 
 [target.aarch64-apple-darwin]
-  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjcj-llvm-passes.a -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-apple-darwin]
-  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjcj-llvm-passes.a -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-w64-mingw32]
-  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o --stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
+  link-option = "runtime_shim/libcjselfhost_support.a runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjcj-llvm-passes.a --stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-${LLVM_VERSION}.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-${LLVM_VERSION}.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll -lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll"
 
 [dependencies]
   "cjcj::modules" = { path = "../modules" }

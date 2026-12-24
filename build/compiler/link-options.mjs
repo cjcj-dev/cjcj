@@ -101,14 +101,19 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
     throw Error('invalid stage1 LLVM directory: ' + nativeDirectory);
   const hostDirectory = '${CANGJIE_HOME}/third_party/llvm/' + platform.llvmDirectory;
   const hostLibrary = hostDirectory + '/' + platform.llvmLibrary;
+  const dynamicHostLibrary = platform.os === 'linux'
+    ? hostDirectory + '/libLLVM.so.${LLVM_VERSION}'
+    : platform.os === 'win32'
+      ? hostDirectory + '/libLLVM-${LLVM_VERSION}.dll'
+      : hostLibrary;
   const flags = effectiveLinkOptions(text, platform.platform);
-  if (flags.filter((token) => token === hostLibrary).length !== 1)
+  if (flags.filter((token) => token === hostLibrary || token === dynamicHostLibrary).length !== 1)
     throw Error('expected one stage1 LLVM link input');
   const rewritten = rewriteEffectiveLinkOptions(text, platform.platform, (value) =>
     value.split(/\s+/)
       .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
       .map((token) => {
-        if (token === hostLibrary) return link;
+        if (token === hostLibrary || token === dynamicHostLibrary) return link;
         return token === hostDirectory ? nativeDirectory : token;
       })
       .join(' '),
@@ -119,7 +124,10 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
   if (platform.os === 'darwin') {
     const expected = [
       'runtime_shim/cjselfhost_llvmshim.o', 'runtime_shim/cjc_llvm_backend.o',
-      'runtime_shim/libcjselfhost_support.a', 'runtime_shim/cjc_mimalloc.o',
+      'runtime_shim/libcjselfhost_support.a', 'runtime_shim/cjc_heap_defaults.o',
+      'runtime_shim/cjc_mimalloc.o',
+      // The Cangjie pass archive is linked from both [package] and the Darwin target section.
+      'runtime_shim/libcjcj-llvm-passes.a', 'runtime_shim/libcjcj-llvm-passes.a',
       '-headerpad_max_install_names', '-export_dynamic', link, '-lc++', '-rpath', nativeDirectory,
     ];
     if ([...effective].sort().join('\n') !== [...expected].sort().join('\n'))

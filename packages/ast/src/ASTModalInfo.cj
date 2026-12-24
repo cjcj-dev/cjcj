@@ -102,6 +102,13 @@ public func LocalParameterMode(fd: FuncDecl, i: Int64): ASTMode {
     return ASTMode.NOT
 }
 
+// A declaration whose parameter list was not materialized still has its function type.
+private func ModalParameterCount(fd: FuncDecl): Int64 {
+    if ((let Some(body) <- fd.funcBody) && !body.paramLists.isEmpty()) { return body.paramLists[0].params.size }
+    if ((let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy))) { return ft.paramTys.size }
+    return 0
+}
+
 // Return modes participate in function types, but do not introduce overloads.
 public func SameModalInputs(left: Decl, right: Decl): Bool {
     if ((let Some(a) <- (left as PropDecl)) && (let Some(b) <- (right as PropDecl))) {
@@ -110,9 +117,9 @@ public func SameModalInputs(left: Decl, right: Decl): Bool {
     let a = (left as FuncDecl) ?? return true;
     let b = (right as FuncDecl) ?? return true;
     if (GetReceiverMode(a) != GetReceiverMode(b)) { return false }
-    let body = a.funcBody ?? return true;
-    if (body.paramLists.isEmpty()) { return true }
-    for (i in 0..body.paramLists[0].params.size) {
+    let count = ModalParameterCount(a)
+    if (count != ModalParameterCount(b)) { return false }
+    for (i in 0..count) {
         if (LocalParameterMode(a, i) != LocalParameterMode(b, i)) { return false }
     }
     return true
@@ -123,9 +130,7 @@ public func HasModalInputs(decl: Decl): Bool {
     if (let Some(pd) <- (decl as PropDecl)) { return PropertyMode(pd) != ASTMode.NOT }
     let fd = (decl as FuncDecl) ?? return false;
     if (GetReceiverMode(fd) != ASTMode.NOT) { return true }
-    let body = fd.funcBody ?? return false;
-    if (body.paramLists.isEmpty()) { return false }
-    for (i in 0..body.paramLists[0].params.size) {
+    for (i in 0..ModalParameterCount(fd)) {
         if (LocalParameterMode(fd, i) != ASTMode.NOT) { return true }
     }
     return false

@@ -4,6 +4,112 @@ import { fileURLToPath } from 'node:url';
 import { ensureDir, main, run, runCapture } from '../common.mjs';
 
 export const STDLIB_SHARDS = Object.freeze([1, 2, 3]);
+// The fan-out PACKAGE_WEIGHTS is tuned for: std.unittest alone, the rest level over seven shards.
+export const DEFAULT_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+
+// Seconds to compile each package's .a and .bc together, from the step timestamps of the three
+// linux-x64 stdlib shards of Prepare #51192585381: the slowest .a of the shards that built it plus
+// its .bc. Source counts used to stand in for this, but std.unittest takes 7 times as long as
+// std.net with only 1.5 times the files.
+export const PACKAGE_WEIGHTS = Object.freeze({
+  'std.unittest': 323,
+  'std.unittest.mock': 87,
+  'std.collection': 82,
+  'std.ast': 78,
+  'std.reflect': 67,
+  'std.unittest.prop_test': 64,
+  'std.math.numeric': 49,
+  'std.unittest.common': 48,
+  'std.deriving.api': 48,
+  'std.net': 45,
+  'std.unittest.testmacro': 44,
+  'std.deriving.impl': 43,
+  'std.deriving.resolve': 42,
+  'std.unicode': 34,
+  'std.argopt': 31,
+  'std.time': 27,
+  'std.unittest.diff': 25,
+  'std.process': 25,
+  'std.deriving': 20,
+  'std.deriving.builtins': 20,
+  'std.database.sql': 19,
+  'std.fs': 19,
+  'std.collection.concurrent': 19,
+  'std.unittest.mock.mockmacro': 18,
+  'std.env': 16,
+  'std.regex': 15,
+  'std.sync': 15,
+  'std.sort': 15,
+  'std.unittest.mock.internal': 13,
+  'std.runtime': 13,
+  'std.overflow': 12,
+  'std.convert': 11,
+  'std.binary': 10,
+  'std.random': 10,
+  'std.concurrent': 9,
+  'std.console': 9,
+  'std.posix': 8,
+  'std.objectpool': 8,
+  'std.crypto.digest': 7,
+  'std.math': 7,
+  'std.crypto': 6,
+  'std.database': 6,
+  'std.interop': 6,
+  'std.crypto.cipher': 6,
+  'std.ref': 6,
+  'std.io': 6,
+  // Every other package depends on std.core.cjo, so each shard compiles its .a as a Ninja
+  // prerequisite whoever owns the target. Only the .bc is extra work for the owner.
+  'std.core': 3,
+});
+// A package without a measurement is assumed to be as small as most of the measured ones.
+const DEFAULT_WEIGHT = 10;
+
+// AddCangjieSource.cmake names the native archive modules/<tuple>/std/std.<pkg>.a and its
+// bitcode modules/<tuple>_bc/std/libstd.<pkg>.bc. Accept the prefix on either one.
+export function packageStem(target) {
+  return path.posix.basename(target).replace(/^lib(?=.*\.(?:a|bc)$)/, '').replace(/\.(?:a|bc)$/, '');
+}
+
+/**
+ * Partitions stdlib Ninja targets into `count` balanced shards (1-indexed).
+ * Keeps each package's `.a` and `.bc` outputs on the same shard so two shards
+ * never duplicate compiling the same native package just to feed its bitcode,
+ * and distributes heavy package groups via deterministic LPT scheduling.
+ */
+export function partitionStdlibTargets(packages, count, index) {
+  if (!(index >= 1 && index <= count && count <= packages.length)) {
+    throw Error(`invalid --package-shard ${index}/${count}`);
+  }
+  const byStem = new Map();
+  for (const target of packages) {
+    const stem = packageStem(target);
+    if (!byStem.has(stem)) byStem.set(stem, []);
+    byStem.get(stem).push(target);
+  }
+  // Small synthetic fixtures can have fewer unique stems than shards; fall back
+  // to target-level round-robin so every shard stays non-empty.
+  if (byStem.size < count) {
+    return packages.filter((_, i) => i % count === index - 1);
+  }
+  const groups = [...byStem.entries()]
+    .map(([stem, targets]) => ({
+      stem,
+      targets,
+      weight: PACKAGE_WEIGHTS[stem] ?? DEFAULT_WEIGHT,
+    }))
+    .sort((a, b) => b.weight - a.weight || (a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0));
+  const buckets = Array.from({ length: count }, () => ({ weight: 0, targets: [] }));
+  for (const group of groups) {
+    let best = 0;
+    for (let i = 1; i < count; i++) {
+      if (buckets[i].weight < buckets[best].weight) best = i;
+    }
+    buckets[best].weight += group.weight;
+    buckets[best].targets.push(...group.targets);
+  }
+  return buckets[index - 1].targets;
+}
 
 function stdlibNinjaTargets(build) {
   // CMake emits relative and absolute aliases for these custom commands.
@@ -54,8 +160,19 @@ function compilePackages(tuple, shard, out, jobs) {
   const build = process.cwd();
   const packages = stdlibNinjaTargets(build).filter(target => packageOutputs(target, tuple).length);
   if (!(index <= count && count <= packages.length)) throw Error('invalid --package-shard ' + shard);
-  const targets = packages.filter((_, i) => i % count === index - 1);
+  const targets = partitionStdlibTargets(packages, count, index);
   run('ninja', ['-j', jobs, ...targets]);
+  copyPackageOutputs(build, targets, tuple, out);
+}
+
+/** Copies every package of a finished stdlib build in the layout of `--package-shard 1/1`. */
+export function exportStdlibPackages({ build, tuple, out }) {
+  const targets = stdlibNinjaTargets(build).filter((target) => packageOutputs(target, tuple).length);
+  if (!targets.length) throw Error('no stdlib packages to export from ' + build);
+  copyPackageOutputs(build, targets, tuple, path.resolve(out));
+}
+
+function copyPackageOutputs(build, targets, tuple, out) {
   for (const target of targets) {
     for (const file of packageOutputs(target, tuple)) {
       const source = path.join(build, file);

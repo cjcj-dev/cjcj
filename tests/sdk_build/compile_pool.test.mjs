@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { repo } from '../../build/common.mjs';
+import { compilerStageBudget, parallelCompilerBudget } from '../../build/lib/budget.mjs';
 import {
   RELOCATED_COMPILER_PACKAGES,
   RELOCATED_HEAVY_PACKAGES,
@@ -82,7 +83,7 @@ test('a failed heavy compile stops the pool before any light compile starts', as
   assert.deepEqual(state.started, ['codegen']);
 });
 
-test('relocated compile budget follows the stage3 host limits and caps each heap at 4 GiB', () => {
+test('relocated compile budget stays within the stage3 host limits and caps each heap at 4 GiB', () => {
   const budget = (os, gib, cpus, explicitJobs) => relocatedCompileBudget({ os, totalMemory: gib * GiB, cpus, explicitJobs });
   // 16 GiB Linux runner (12 GiB swap file), 4 vCPU: 3 compilers sharing the 12 GiB budget.
   assert.deepEqual(budget('linux', 16, 4), { slots: 3, heapMiB: 4096 });
@@ -99,6 +100,40 @@ test('relocated compile budget follows the stage3 host limits and caps each heap
   assert.equal(budget('linux', 64, 32).slots, 12);
   assert.deepEqual(budget('linux', 16, 4, '1'), { slots: 1, heapMiB: 4096 });
   assert.throws(() => budget('linux', 16, 4, '0'), /invalid relocated compile --compile-jobs/);
+});
+
+test('Linux runners get four compilers without the heap ceilings exceeding 75% of RAM', () => {
+  const parallel = (gib, cpus, platform) => {
+    const { jobs, cjHeapSize } = parallelCompilerBudget(cpus, {}, gib * GiB, undefined, platform);
+    return { jobs: Number(jobs), heap: parseInt(cjHeapSize) };
+  };
+  // A hosted "16 GB" runner reports ~15.6 GiB; 4 GiB shares gave it -j 2.
+  assert.deepEqual(parallel(15.6, 4, 'linux'), { jobs: 3, heap: 3993 });
+  assert.deepEqual(parallel(16, 4, 'linux'), { jobs: 4, heap: 3072 });
+  // No swap file elsewhere: keep 4 GiB per compiler.
+  for (const platform of ['darwin', 'win32']) {
+    assert.deepEqual(parallel(15.6, 4, platform), { jobs: 2, heap: 5990 });
+    assert.deepEqual(parallel(16, 4, platform), { jobs: 3, heap: 4096 });
+  }
+  for (const platform of ['linux', 'darwin', 'win32'])
+    for (let gib = 4; gib <= 64; gib += 0.4)
+      for (const cpus of [1, 3, 4, 16]) {
+        const { jobs, heap } = parallel(gib, cpus, platform);
+        assert.ok(jobs >= 1 && jobs <= cpus, `${platform} ${gib} GiB ${cpus} CPUs: ${jobs} jobs`);
+        assert.ok(jobs * heap <= gib * 768, `${platform} ${gib} GiB: ${jobs} x ${heap} MiB`);
+      }
+  // stage3 keeps all four vCPUs busy on the 15..20 GiB Linux runners only.
+  const stage3Jobs = (os, gib) => compilerStageBudget('stage3', { os }, undefined, {}, gib * GiB, 4).jobs;
+  for (const gib of [15, 15.6, 16, 19.9]) assert.equal(stage3Jobs('linux', gib), '4', `linux ${gib} GiB`);
+  assert.equal(stage3Jobs('linux', 14.9), '2');
+  for (const os of ['darwin', 'win32']) assert.equal(stage3Jobs(os, 16), '2', os);
+  // On runner-sized hosts the relocated-package pool starts no more compilers than stage3.
+  for (const os of ['linux', 'darwin', 'win32'])
+    for (const gib of [7, 11, 12, 14, 15.6, 16]) {
+      const { slots } = relocatedCompileBudget({ os, totalMemory: gib * GiB, cpus: 4 });
+      const stage3 = Number(compilerStageBudget('stage3', { os }, undefined, {}, gib * GiB, 4).jobs);
+      assert.ok(slots <= stage3, `${os} ${gib} GiB: ${slots} slots, stage3 ${stage3}`);
+    }
 });
 
 test('shared compiler env clamps the heap ceiling and keeps a smaller explicit one', () => {

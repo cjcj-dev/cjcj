@@ -18,20 +18,23 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
-#include "llvm/MC/SubtargetFeature.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
-#include "llvm/Support/Host.h"
+#include "llvm/TargetParser/Host.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/Target/TargetMachine.h"
+#include "cjcj/CJPasses.h"
+#include "cjcj/Analysis/CJAliasAnalysis.h"
 
 using namespace llvm;
 
@@ -42,7 +45,7 @@ struct LLVMSelfhostBackendConfig {
 };
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline, DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
+extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 }
 
 namespace {
@@ -58,77 +61,11 @@ void initializeTargetInfos()
 void initializeBackendPasses()
 {
     initializeTargetInfos();
-    // LLVM 15's InitializeAllTargets also calls InitializeAllTargetInfos.
     InitializeAllTargets();
     InitializeAllTargetMCs();
     InitializeAllAsmPrinters();
     InitializeAllAsmParsers();
     static codegen::RegisterCodeGenFlags flags;
-    auto &registry = *PassRegistry::getPassRegistry();
-    initializeCore(registry);
-    initializeScalarOpts(registry);
-    initializeObjCARCOpts(registry);
-    initializeVectorization(registry);
-    initializeIPO(registry);
-    initializeAnalysis(registry); // LLVMInitializeIPA also delegates here in LLVM 15.
-    initializeTransformUtils(registry);
-    initializeInstCombine(registry);
-    initializeAggressiveInstCombine(registry);
-    initializeInstrumentation(registry);
-    initializeTarget(registry);
-    initializeExpandMemCmpPassPass(registry);
-    initializeScalarizeMaskedMemIntrinLegacyPassPass(registry);
-    initializeSelectOptimizePass(registry);
-    initializeCodeGenPreparePass(registry);
-    initializeAtomicExpandPass(registry);
-    initializeRewriteSymbolsLegacyPassPass(registry);
-    initializeWinEHPreparePass(registry);
-    initializeDwarfEHPrepareLegacyPassPass(registry);
-    initializeSafeStackLegacyPassPass(registry);
-    initializeSjLjEHPreparePass(registry);
-    initializePreISelIntrinsicLoweringLegacyPassPass(registry);
-    initializeGlobalMergePass(registry);
-    initializeIndirectBrExpandPassPass(registry);
-    initializeInterleavedLoadCombinePass(registry);
-    initializeInterleavedAccessPass(registry);
-    initializeUnreachableBlockElimLegacyPassPass(registry);
-    initializeExpandReductionsPass(registry);
-    initializeExpandVectorPredicationPass(registry);
-    initializeWasmEHPreparePass(registry);
-    initializeWriteBitcodePassPass(registry);
-    initializeHardwareLoopsPass(registry);
-    initializeTypePromotionPass(registry);
-    initializeReplaceWithVeclibLegacyPass(registry);
-    initializeJMCInstrumenterPass(registry);
-    initializeCodeGen(registry);
-    initializeGlobalISel(registry);
-    initializeCJBarrierLoweringPass(registry);
-    initializeCJMemsetLoweringLegacyPassPass(registry);
-    initializeThreadSanitizerPassPass(registry);
-    initializeRegAllocScoringPass(registry);
-    initializeBreakFalseDepsPass(registry);
-    initializeLoopStrengthReducePass(registry);
-    initializeLowerIntrinsicsPass(registry);
-    initializeConstantHoistingLegacyPassPass(registry);
-    initializeTLSVariableHoistLegacyPassPass(registry);
-    initializeScavengerTestPass(registry);
-}
-
-// LLVM 15 omits AArch64CondBrTuning from target registration and keeps its
-// initializer private. Construct the optimized pipeline once to register it.
-void initializeAArch64Passes()
-{
-    constexpr auto triple = "aarch64-unknown-linux-gnu";
-    std::string error;
-    const Target *target = TargetRegistry::lookupTarget(triple, error);
-    if (!target)
-        return;
-    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "generic", "", TargetOptions(), Reloc::PIC_));
-    if (tm) {
-        raw_null_ostream sink;
-        legacy::PassManager pm;
-        tm->addPassesToEmitFile(pm, sink, nullptr, CGFT_Null);
-    }
 }
 
 int backendError(char **outError, const Twine &message)
@@ -158,81 +95,9 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     for (Function &f : m) {
         if (!framePointer.empty() && !f.hasFnAttribute("frame-pointer"))
             f.addFnAttr("frame-pointer", framePointer);
-        codegen::setFunctionAttributes(cpu, features, f);
+        codegen::setFunctionAttributes(f, cpu, features);
     }
 }
-
-struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
-    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
-    {
-        LLVMContext &Ctx = M.getContext();
-        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
-        Type *I64Ty = Type::getInt64Ty(Ctx);
-        MDNode *Align8MD = MDNode::get(Ctx, ConstantAsMetadata::get(ConstantInt::get(I64Ty, 8)));
-        bool Changed = false;
-        for (Function &F : M) {
-            if (F.isDeclaration())
-                continue;
-            for (Instruction &I : instructions(F)) {
-                auto *LI = dyn_cast<LoadInst>(&I);
-                if (!LI)
-                    continue;
-                MDNode *MD = LI->getMetadata(CJDerefKind);
-                if (!MD)
-                    continue;
-                auto *PT = dyn_cast<PointerType>(LI->getType());
-                if (PT && PT->getAddressSpace() == 1 && MD->getNumOperands() == 1) {
-                    if (auto *CAM = dyn_cast<ConstantAsMetadata>(MD->getOperand(0))) {
-                        if (auto *CI = dyn_cast<ConstantInt>(CAM->getValue());
-                            CI && CI->getZExtValue() >= 8) {
-                            LI->setMetadata(LLVMContext::MD_dereferenceable,
-                                            MDNode::get(Ctx, ConstantAsMetadata::get(CI)));
-                            LI->setMetadata(LLVMContext::MD_align, Align8MD);
-                        }
-                    }
-                }
-                LI->setMetadata(CJDerefKind, nullptr);
-                Changed = true;
-            }
-        }
-        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-    }
-};
-
-struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
-    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
-    {
-        LLVMContext &Ctx = M.getContext();
-        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
-        bool Changed = false;
-        for (Function &F : M) {
-            if (F.isDeclaration())
-                continue;
-            for (Instruction &I : instructions(F)) {
-                auto *LI = dyn_cast<LoadInst>(&I);
-                if (!LI)
-                    continue;
-                auto *PT = dyn_cast<PointerType>(LI->getType());
-                if (!PT || PT->getAddressSpace() != 1)
-                    continue;
-                const unsigned Kinds[] = {
-                    LLVMContext::MD_dereferenceable,
-                    LLVMContext::MD_dereferenceable_or_null,
-                    LLVMContext::MD_align,
-                    LLVMContext::MD_nonnull,
-                    CJDerefKind,
-                };
-                for (unsigned Kind : Kinds) {
-                    if (LI->getMetadata(Kind)) {
-                        LI->setMetadata(Kind, nullptr);
-                        Changed = true;
-                    }
-                }
-            }
-        }
-        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
-    }
-};
 
 Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
@@ -242,23 +107,40 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     CGSCCAnalysisManager cgam;
     ModuleAnalysisManager mam;
     PassInstrumentationCallbacks pic;
-    StandardInstrumentations si(false, false);
-    si.registerCallbacks(pic, &fam);
-    PipelineTuningOptions pto;
-    PassBuilder pb(tm, pto, None, &pic);
-    if (CJPipeline) {
-        pb.registerPipelineStartEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
-            if (Level.getSpeedupLevel() >= 2)
-                MPM.addPass(PromoteCJFieldDerefPass());
-        });
-        pb.registerOptimizerLastEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
-            if (Level.getSpeedupLevel() >= 2)
-                MPM.addPass(StripCJGCLoadMetadataPass());
-        });
+    StandardInstrumentations si(m.getContext(), false, false);
+    si.registerCallbacks(pic, &mam);
+    // The frontend's in-process configuration historically used LLVM's
+    // default<O*> spelling, while the Cangjie lowering pipeline is required
+    // before LLVM instruction selection. Keep the public configuration
+    // stable and route every default optimization spelling through the
+    // Cangjie pipeline registered above.
+    std::string pipeline = cfg.passes;
+    static constexpr StringRef Levels[] = {"O0", "O1", "O2", "O3", "Os", "Oz"};
+    static constexpr StringRef CangjieLevels[] = {"cangjie-o0", "cangjie-o1",
+                                                   "cangjie-o2", "cangjie-o3",
+                                                   "cangjie-os", "cangjie-oz"};
+    for (size_t I = 0; I < std::size(Levels); ++I) {
+        std::string Prefix = (Twine("default<") + Levels[I] + ">").str();
+        if (StringRef(pipeline).starts_with(Prefix)) {
+            pipeline.replace(0, Prefix.size(), CangjieLevels[I]);
+            break;
+        }
     }
-    AAManager aa;
-    if (auto err = pb.parseAAPipeline(aa, "default"))
-        return err;
+    PipelineTuningOptions pto;
+    // Keep Cangjie's in-process O2/O3 pipelines aligned with LLVM's native
+    // optimizer defaults instead of relying on process-global command-line
+    // state.
+    pto.LoopVectorization = true;
+    pto.SLPVectorization = true;
+    pto.LoopInterleaving = true;
+    pto.LoopUnrolling = true;
+    // Only the size pipelines trade stack-trace identity for smaller code.
+    pto.MergeFunctions = StringRef(pipeline).starts_with("cangjie-os") ||
+                         StringRef(pipeline).starts_with("cangjie-oz");
+    PassBuilder pb(tm, pto, std::nullopt, &pic);
+    cjcj::registerCangjiePasses(pb);
+    AAManager aa = pb.buildDefaultAAPipeline();
+    aa.registerFunctionAnalysis<CangjieAA>();
     fam.registerPass([&] { return std::move(aa); });
     fam.registerPass([&] { return TargetLibraryAnalysis(tli); });
     pb.registerModuleAnalyses(mam);
@@ -268,7 +150,7 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     pb.crossRegisterProxies(lam, fam, cgam, mam);
 
     ModulePassManager pm;
-    if (auto err = pb.parsePassPipeline(pm, cfg.passes))
+    if (auto err = pb.parsePassPipeline(pm, pipeline))
         return err;
     if (cfg.verifyOut)
         pm.addPass(VerifierPass(/*FatalErrors=*/false));
@@ -345,7 +227,7 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     std::call_once(passesOnce, initializeBackendPasses);
     std::call_once(optionsOnce, [&] {
         bool succeeded = false;
-        auto publish = make_scope_exit([&] {
+        scope_exit publish([&] {
             if (!succeeded)
                 cl::ResetAllOptionOccurrences();
             backendState.store(succeeded ? ready : failed, std::memory_order_release);
@@ -365,7 +247,6 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
             initError = "incompatible Cangjie GC options";
             return;
         }
-        initializeAArch64Passes();
         succeeded = true;
     });
     if (backendState.load() == failed)
@@ -380,7 +261,7 @@ extern "C" uint8_t CJCLLVMHasTargetForTriple(const char *triple)
     initializeTargetInfos();
     std::string normalized = (triple && *triple) ? Triple::normalize(triple) : sys::getDefaultTargetTriple();
     std::string error;
-    return TargetRegistry::lookupTarget(normalized, error) != nullptr ? 1u : 0u;
+    return TargetRegistry::lookupTarget(Triple(normalized), error) != nullptr ? 1u : 0u;
 }
 
 // M and its LLVMContext belong to the calling worker, and may be mutated.
@@ -398,18 +279,22 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         return backendError(outError, "initialize the LLVM backend before compiling");
     Module &m = *unwrap(module);
     if (cfg->triple && *cfg->triple)
-        m.setTargetTriple(Triple::normalize(cfg->triple));
-    Triple tt(m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple());
+        m.setTargetTriple(Triple(Triple::normalize(cfg->triple)));
+    std::string targetTriple = m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple().str();
+    Triple tt(targetTriple);
 
+    // Match upstream tools (opt/llc/LTO): uniquing debug types by ODR identifier.
+    // Codegen gives every member definition scoped in an identified composite
+    // type a declaration, as the verifier requires in this mode.
     LLVMContext &ctx = m.getContext();
     ctx.enableDebugTypeODRUniquing();
     std::string errors;
     auto prior = ctx.getDiagnosticHandler();
     ctx.setDiagnosticHandler(std::make_unique<BackendDiagnostics>(errors));
-    auto restoreHandler = make_scope_exit([&] { ctx.setDiagnosticHandler(std::move(prior)); });
+    scope_exit restoreHandler([&] { ctx.setDiagnosticHandler(std::move(prior)); });
 
     std::string lookupError;
-    const Target *target = TargetRegistry::lookupTarget(tt.str(), lookupError);
+    const Target *target = TargetRegistry::lookupTarget(tt, lookupError);
     if (!target)
         return backendError(outError, lookupError);
 
@@ -419,10 +304,9 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     SubtargetFeatures features;
     if (cpu == "native") {
         cpu = sys::getHostCPUName();
-        StringMap<bool> host;
-        if (sys::getHostCPUFeatures(host))
-            for (const auto &f : host)
-                features.AddFeature(f.first(), f.second);
+        auto host = sys::getHostCPUFeatures();
+        for (const auto &f : host)
+            features.AddFeature(f.first(), f.second);
     }
     SmallVector<StringRef, 8> requested;
     StringRef(cfg->features).split(requested, ',', -1, false);
@@ -430,7 +314,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         features.AddFeature(f);
     std::string featureString = features.getString();
     {
-        // External opt -passes= keeps the module DataLayout and CodeGenOpt::None
+        // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
         // (llvm/tools/opt/opt.cpp:384, 705-720). Native targets pass -mcpu/-mattr
         // only to llc, whereas Wasm passes its -mattr list to both opt and llc
         // (packages/driver/src/ToolOptions.cj:34-42).
@@ -439,12 +323,12 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
             optCPU = codegen::getCPUStr();
             optFeatures = tt.isWasm() && !featureString.empty() ? featureString : codegen::getFeaturesStr();
-            optTM.reset(target->createTargetMachine(tt.str(), optCPU, optFeatures, options,
-                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOpt::None));
+            optTM.reset(target->createTargetMachine(tt, optCPU, optFeatures, options,
+                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
         }
-        codegen::setFunctionAttributes(optCPU, optFeatures, m);
+        codegen::setFunctionAttributes(m, optCPU, optFeatures);
         if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
             return backendError(outError, toString(std::move(err)));
         if (!errors.empty())
@@ -457,19 +341,18 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     options.ObjectFilenameForDebug = objPath;
     options.MCOptions.AsmVerbose = true;
     options.MCOptions.PreserveAsmComments = true;
-    Optional<Reloc::Model> reloc;
+    std::optional<Reloc::Model> reloc;
     if (cfg->relocMode)
         reloc = cfg->relocMode == 1 ? Reloc::Static : Reloc::PIC_;
     auto model = m.getCodeModel();
     if (cfg->codeModel)
         model = CodeModel::Large;
-    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(tt.str(), cpu, featureString, options,
-        reloc, model, static_cast<CodeGenOpt::Level>(cfg->cgOptLevel)));
+    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(tt, cpu, featureString, options,
+        reloc, model, static_cast<CodeGenOptLevel>(cfg->cgOptLevel)));
     if (!tm)
         return backendError(outError, "could not create LLVM target machine");
     // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
-    if (CJPipeline)
-        tm->setGlobalISel(false);
+    tm->setGlobalISel(false);
     m.setDataLayout(tm->createDataLayout());
     applyBackendAttributes(m, cpu, featureString, framePointer);
 
@@ -485,14 +368,13 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     auto tmp = sys::fs::TempFile::create(Twine(objPath) + ".tmp-%%%%%%");
     if (!tmp)
         return backendError(outError, toString(tmp.takeError()));
-    auto discard = make_scope_exit([&] { consumeError(tmp->discard()); });
+    scope_exit discard([&] { consumeError(tmp->discard()); });
     {
         raw_fd_ostream os(tmp->FD, false);
         legacy::PassManager pm;
         pm.add(new TargetLibraryInfoWrapperPass(tli));
-        auto &llvmTM = static_cast<LLVMTargetMachine &>(*tm);
-        auto *mmi = new MachineModuleInfoWrapperPass(&llvmTM);
-        if (tm->addPassesToEmitFile(pm, os, nullptr, CGFT_ObjectFile, false, mmi))
+        auto *mmi = new MachineModuleInfoWrapperPass(tm.get());
+        if (tm->addPassesToEmitFile(pm, os, nullptr, CodeGenFileType::ObjectFile, false, mmi))
             return backendError(outError, "target cannot emit object files");
         const_cast<TargetLoweringObjectFile *>(tm->getObjFileLowering())->Initialize(mmi->getMMI().getContext(), *tm);
         pm.run(m);

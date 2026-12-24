@@ -46,7 +46,7 @@ public class ColdNoReturnSignatureTest {
 @Test
 public class ColdRaiseOutlinerTest {
     private func NewModule(builder: ArenaCGDeclarations, level!: OptimizationLevel = OptimizationLevel.O2,
-        debug!: Bool = false, opaque!: Bool = true): CGModule {
+        debug!: Bool = false): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -55,7 +55,6 @@ public class ColdRaiseOutlinerTest {
         let diag = DiagnosticEngine()
         let data = builder.pkg
         let context = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(context, if (opaque) { 1 } else { 0 }) }
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(data), options, false, diag),
             llvmContext: LLVMContextHandle(context))
     }
@@ -566,6 +565,26 @@ public class ColdRaiseOutlinerTest {
     }
 
     @TestCase
+    public func allowsEntryLifetimeMarkersOnRecreatedAlloca(): Unit {
+        let module = NewModule(CGFixture("cold_raise_outliner"))
+        try (ir = IRBuilder2(module)) {
+            let (function, _) = EmitColdRaiseReadingEntryAlloca(ir, module, "cold.raise.test.lifetime", { slot =>
+                let types = ArrayList<LLVMTypeRef>([unsafe { LLVMTypeOf(slot) }])
+                let args = ArrayList<LLVMValueRef>([slot])
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.start", types, args)
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.end", types, args)
+                let _ = ir.CreateIntrinsicCallNoInvoke("llvm.lifetime.start", types, args)
+                let _ = ir.CreateStore(ir.GetInt64(0), slot)
+            })
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, function), 1)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func replaysEntryZeroMemsetWithItsOriginalLength(): Unit {
         let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
@@ -701,7 +720,7 @@ public class ColdRaiseOutlinerTest {
     @TestCase
     public func skipsOutliningWhenColdBlockUsesRecordMutNonInt8GCParam(): Unit {
         let builder = CGFixture("cold_raise_outliner")
-        let module = NewModule(builder, opaque: false)
+        let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
@@ -757,46 +776,46 @@ public class ColdRaiseOutlinerTest {
         }
     }
 
+    // Opaque AS1 pointers carry no pointee type, so only the recorded base tells a derived pointer from a reference.
+    // Each pair below differs in nothing but the SetBasePtr call.
     @TestCase
-    public func skipsOutliningWhenColdBlockUsesNonInt8GCLoadOrCall(): Unit {
+    public func skipsOutliningWhenColdBlockUsesDerivedGCLoadOrCall(): Unit {
         let builder = CGFixture("cold_raise_outliner")
-        let module = NewModule(builder, opaque: false)
+        let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
-            let recordTy = MakeNamedRecordType(llvmContext, "record.cold.raise:NonInt8Holder", ArrayList<LLVMTypeRef>([i64]))
-            let recordAs1 = unsafe { LLVMPointerType(recordTy, 1u32) }
-            let recordAs1Slot = unsafe { LLVMPointerType(recordAs1, 0u32) }
-            let produceRecordAs1 = module.GetOrInsertFunction("cold.raise.test.produce.record.as1", MakeType(recordAs1, [i64]))
-            let consumeRecordAs1 = module.GetOrInsertFunction("cold.raise.test.consume.record.as1", MakeType(i64, [recordAs1]))
+            let ptrAs1 = unsafe { LLVMPointerType(i64, 1u32) }
+            let ptrAs0 = unsafe { LLVMPointerType(i64, 0u32) }
+            let produce = module.GetOrInsertFunction("cold.raise.test.produce.as1", MakeType(ptrAs1, [i64]))
+            let consume = module.GetOrInsertFunction("cold.raise.test.consume.as1", MakeType(i64, [ptrAs1]))
 
-            let callProduced = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.nonint8.call",
-                [i64], 0u32, { fn, entry, ctor, throwFn =>
-                    let idx = unsafe { LLVMGetParam(fn, 0u32) }
-                    let coldBlock = ir.GetInsertBlock()
-                    let entryTerm = unsafe { LLVMGetBasicBlockTerminator(entry) }
-                    ir.SetInsertPointBefore(entryTerm)
-                    let nonInt8FromCall = ir.CreateCallOrInvoke(produceRecordAs1, ArrayList<LLVMValueRef>([idx]))
-                    ir.SetInsertPoint(coldBlock)
-                    let v = ir.CreateCallOrInvoke(consumeRecordAs1, ArrayList<LLVMValueRef>([nonInt8FromCall]))
-                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
-                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
-                })
-            @Expect(OutlineColdRaiseBlocksUnchecked(module, callProduced), 0)
-
-            let loadProduced = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.nonint8.load",
-                [recordAs1Slot, i64], 1u32, { fn, entry, ctor, throwFn =>
-                    let slot = unsafe { LLVMGetParam(fn, 0u32) }
-                    let coldBlock = ir.GetInsertBlock()
-                    let entryTerm = unsafe { LLVMGetBasicBlockTerminator(entry) }
-                    ir.SetInsertPointBefore(entryTerm)
-                    let nonInt8FromLoad = ir.CreateLoad(recordAs1, slot)
-                    ir.SetInsertPoint(coldBlock)
-                    let v = ir.CreateCallOrInvoke(consumeRecordAs1, ArrayList<LLVMValueRef>([nonInt8FromLoad]))
-                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
-                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
-                })
-            @Expect(OutlineColdRaiseBlocksUnchecked(module, loadProduced), 0)
+            for (fromCall in [true, false]) {
+                for (derived in [true, false]) {
+                    let name = "cold.raise.test.${if (fromCall) { "call" } else { "load" }}.${if (derived) { "derived" } else { "base" }}"
+                    let parent = EmitGuardedColdRaiseWithLiveIns(ir, module, name,
+                        [ptrAs1, ptrAs0, i64], 2u32, { fn, entry, ctor, throwFn =>
+                            let base = unsafe { LLVMGetParam(fn, 0u32) }
+                            let slot = unsafe { LLVMGetParam(fn, 1u32) }
+                            let idx = unsafe { LLVMGetParam(fn, 2u32) }
+                            let coldBlock = ir.GetInsertBlock()
+                            ir.SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(entry) })
+                            let value = if (fromCall) {
+                                ir.CreateCallOrInvoke(produce, ArrayList<LLVMValueRef>([idx]))
+                            } else {
+                                ir.CreateLoad(ptrAs1, slot)
+                            }
+                            if (derived) {
+                                module.GetCGContext().SetBasePtr(value, base)
+                            }
+                            ir.SetInsertPoint(coldBlock)
+                            let v = ir.CreateCallOrInvoke(consume, ArrayList<LLVMValueRef>([value]))
+                            let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                            let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                        })
+                    @Expect(OutlineColdRaiseBlocksUnchecked(module, parent), if (derived) { 0 } else { 1 })
+                }
+            }
             @Expect(module.Verify(), true)
         } finally {
             module.Clear()

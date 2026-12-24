@@ -18,15 +18,20 @@ def main():
     env = dict(os.environ, CANGJIE_HOME=str(sdk), LD_LIBRARY_PATH=os.pathsep.join(map(str, libraries)))
     cases = {
         fixtures / "catch_unit_any.cj": [["unit"], ["control"]],
+        fixtures / "debug_phi.cj": [[]],
+        fixtures / "slp_gc_relocate.cj": [[]],
         fixtures / "for_in_finally.cj": [[]],
         fixtures / "subassign_r5_min.cj": [[]],
+        fixtures / "stack_overflow_alignment.cj": [[]],
         fixtures.parent / "constructor_receiver/consumer.cj": [[]],
     }
+    options = {"debug_phi.cj": ["-g"]}
     failures = []
     for source, runs in cases.items():
         for level in ["-O0", "-O2"]:
             binary = out / (source.stem + level)
-            result = subprocess.run([sdk / "bin/cjc", source, level, "-o", binary], env=env, cwd=out)
+            result = subprocess.run([sdk / "bin/cjc", *options.get(source.name, []), source, level, "-o", binary],
+                                    env=env, cwd=out)
             if result.returncode:
                 failures.append(f"{binary.name} compile rc={result.returncode}")
                 continue

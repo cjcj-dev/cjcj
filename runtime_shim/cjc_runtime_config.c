@@ -18,6 +18,7 @@
 
 #include <stdlib.h>
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,7 +29,6 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -159,7 +159,8 @@ static BOOL CALLBACK ResolveReleaseFreeHeap(PINIT_ONCE once, PVOID parameter, PV
     (void)context;
     HMODULE runtime = GetModuleHandleA("libcangjie-runtime.dll");
     if (runtime != NULL) {
-        releaseFreeHeap = (ReleaseFreeHeapFn)GetProcAddress(runtime, "CJ_MCC_ReleaseFreeHeap");
+        FARPROC proc = GetProcAddress(runtime, "CJ_MCC_ReleaseFreeHeap");
+        memcpy(&releaseFreeHeap, &proc, sizeof(releaseFreeHeap));
     }
     return TRUE;
 }
@@ -300,11 +301,14 @@ static size_t GetStackSizeFromEnv(const char* name)
     return stackSize;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
 /* Heap syntax follows the consumed runtime's CString::ParseSizeFromEnv,
  * not the independent coroutine-stack parser above. In particular, positive
  * digit strings are converted with base 0 (a leading zero means octal). */
-static int CompilerHeapKilobytes(const char* hard, size_t* result)
+#ifndef _WIN32
+__attribute__((visibility("hidden")))
+#endif
+int CJCJ_CompilerHeapKilobytes(const char* hard, size_t* result)
 {
     if (hard == NULL) return 0;
     char* compact = malloc(strlen(hard) + 1);
@@ -328,26 +332,33 @@ static int CompilerHeapKilobytes(const char* hard, size_t* result)
     }
     /* Preserve runtime base-0 conversion (including partial conversion), but
      * never turn zero or overflowing requests into valid compiler defaults.
+     * Use 64-bit strtoull so LLP64 Windows does not truncate >32-bit counts.
      * Unrecognized requests must reach the original runtime unchanged. */
     const int savedErrno = errno;
     errno = 0;
-    const unsigned long parsed = strtoul(compact, NULL, 0);
+    const unsigned long long parsed = strtoull(compact, NULL, 0);
     const int overflow = errno == ERANGE;
     errno = savedErrno;
     free(compact);
-    if (overflow || parsed == 0 || parsed > SIZE_MAX) return 0;
+    if (overflow || parsed == 0) return 0;
+#if ULLONG_MAX > SIZE_MAX
+    if (parsed > SIZE_MAX) return 0;
+#endif
     const size_t scale = unit == 'g' ? MB : unit == 'm' ? KB : 1;
-    if (parsed > SIZE_MAX / scale) return 0;
+    if ((size_t)parsed > SIZE_MAX / scale) return 0;
     const size_t kilobytes = (size_t)parsed * scale;
     if (kilobytes > SIZE_MAX / KB) return 0;
     *result = kilobytes;
     return 1;
 }
 
-__attribute__((visibility("hidden"))) int CJCJ_CompilerHeapBelowMinimum(const char* hard)
+#ifndef _WIN32
+__attribute__((visibility("hidden")))
+#endif
+int CJCJ_CompilerHeapBelowMinimum(const char* hard)
 {
     size_t size;
-    return hard == NULL || (CompilerHeapKilobytes(hard, &size) && size < 4 * MB);
+    return hard == NULL || (CJCJ_CompilerHeapKilobytes(hard, &size) && size < (size_t)4 * MB);
 }
 #endif
 
@@ -428,6 +439,148 @@ static void SuppressWindowsErrorDialogs(void)
     (void)SetErrorMode(prev | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 }
 
+/* Crash diagnostics begin. No heap, stdio or managed code. The buffers are static
+ * because a stack overflow leaves the filter almost no stack; crashDetailsEntered
+ * gives them a single owner and stops a fault in here from recursing. Each line is
+ * written as soon as it is complete, so a later fault keeps the earlier ones. */
+#define CRASH_MAX_FRAMES 16
+static volatile LONG crashDetailsEntered;
+static char crashLine[MAX_PATH + 128];
+static size_t crashLineLength;
+static char crashModulePath[MAX_PATH];
+static void* crashFrames[CRASH_MAX_FRAMES];
+
+static void CrashText(const char* text)
+{
+    /* Reserve the last byte for the newline. */
+    while (*text != '\0' && crashLineLength < sizeof(crashLine) - 1) {
+        crashLine[crashLineLength++] = *text++;
+    }
+}
+
+static void CrashHex(uint64_t value)
+{
+    char digits[17];
+    size_t pos = sizeof(digits) - 1;
+    digits[pos] = '\0';
+    do {
+        digits[--pos] = "0123456789abcdef"[value & 0xFu];
+        value >>= 4;
+    } while (value != 0);
+    CrashText("0x");
+    CrashText(digits + pos);
+}
+
+static void CrashDecimal(uint32_t value)
+{
+    char digits[11];
+    size_t pos = sizeof(digits) - 1;
+    digits[pos] = '\0';
+    do {
+        digits[--pos] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value != 0);
+    CrashText(digits + pos);
+}
+
+static void CrashField(const char* label, uint64_t value)
+{
+    CrashText(label);
+    CrashHex(value);
+}
+
+static void CrashEndLine(void)
+{
+    crashLine[crashLineLength++] = '\n';
+    WriteWindowsStderrRaw(crashLine, crashLineLength);
+    crashLineLength = 0;
+}
+
+/* Append module+0xRVA, or the raw address when no loaded module owns it. */
+static void CrashAddress(const void* address, int fullPath)
+{
+    HMODULE module = NULL;
+    if (address == NULL ||
+        !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (LPCSTR)address, &module) || module == NULL) {
+        CrashHex((uint64_t)(uintptr_t)address);
+        return;
+    }
+    const DWORD length = GetModuleFileNameA(module, crashModulePath, (DWORD)sizeof(crashModulePath));
+    crashModulePath[sizeof(crashModulePath) - 1] = '\0';
+    const char* name = length == 0 ? "<unknown module>" : crashModulePath;
+    if (!fullPath) {
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (*p == '\\' || *p == '/') {
+                name = p + 1;
+            }
+        }
+    }
+    CrashText(name);
+    CrashField("+", (uint64_t)((uintptr_t)address - (uintptr_t)module));
+}
+
+static void WriteWindowsCrashDetails(const EXCEPTION_POINTERS* ep)
+{
+    if (InterlockedExchange(&crashDetailsEntered, 1) != 0) {
+        return;
+    }
+    const EXCEPTION_RECORD* record = ep != NULL ? ep->ExceptionRecord : NULL;
+    if (record != NULL) {
+        CrashField("  ExceptionCode: ", record->ExceptionCode);
+        CrashField(" ExceptionAddress: ", (uint64_t)(uintptr_t)record->ExceptionAddress);
+        CrashText(" NumberParameters: ");
+        CrashDecimal(record->NumberParameters);
+        CrashEndLine();
+        if (record->NumberParameters >= 2) {
+            const ULONG_PTR kind = record->ExceptionInformation[0];
+            CrashField("  ExceptionInformation[0]: ", kind);
+            /* Only these two codes define the parameters as access kind and address. */
+            const int isAccess = record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
+                record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
+            if (isAccess) {
+                CrashText(kind == 0 ? " (read)" : kind == 1 ? " (write)" : kind == 8 ? " (DEP)" : " (unknown)");
+            }
+            CrashField(" ExceptionInformation[1]: ", record->ExceptionInformation[1]);
+            if (isAccess) {
+                CrashText(" (faulting address)");
+            }
+            CrashEndLine();
+        }
+        CrashText("  Faulting module: ");
+        CrashAddress(record->ExceptionAddress, 1);
+        CrashEndLine();
+    }
+#if defined(_M_X64) || defined(__x86_64__)
+    const CONTEXT* context = ep != NULL ? ep->ContextRecord : NULL;
+    if (context != NULL) {
+        CrashField("  Rip: ", context->Rip);
+        CrashField(" Rsp: ", context->Rsp);
+        CrashField(" Rbp: ", context->Rbp);
+        CrashField(" R15: ", context->R15);
+        CrashEndLine();
+    }
+#endif
+    /* Rsp outside these bounds means the fault happened on a coroutine stack. */
+    const NT_TIB* tib = (const NT_TIB*)NtCurrentTeb();
+    CrashField("  TEB StackBase: ", (uint64_t)(uintptr_t)tib->StackBase);
+    CrashField(" StackLimit: ", (uint64_t)(uintptr_t)tib->StackLimit);
+    CrashEndLine();
+
+    const uint32_t count = RtlCaptureStackBackTrace(0, CRASH_MAX_FRAMES, crashFrames, NULL);
+    CrashText("  Stack frames: ");
+    CrashDecimal(count);
+    CrashEndLine();
+    for (uint32_t i = 0; i < count; ++i) {
+        CrashText("    #");
+        CrashDecimal(i);
+        CrashText(" ");
+        CrashAddress(crashFrames[i], 0);
+        CrashEndLine();
+    }
+}
+/* Crash diagnostics end. */
+
 /* Pure-C SEH filter: never allocates, never calls managed code, never returns
  * a negative raw NTSTATUS (which Windows can treat as EXCEPTION_CONTINUE_EXECUTION). */
 static LONG WINAPI CjcjWindowsUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
@@ -436,6 +589,7 @@ static LONG WINAPI CjcjWindowsUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
     char buf[128];
     size_t len = CJCJ_FormatWindowsExceptionMessage((uint32_t)code, buf, sizeof(buf));
     WriteWindowsStderrRaw(buf, len);
+    WriteWindowsCrashDetails(ep);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -481,7 +635,9 @@ __attribute__((constructor)) static void CallRuntime(void)
     HMODULE msvcrt = GetModuleHandleA("msvcrt.dll");
     if (msvcrt != NULL) {
         typedef int (__cdecl *PutEnvFn)(const char*);
-        PutEnvFn putEnv = (PutEnvFn)GetProcAddress(msvcrt, "_putenv");
+        PutEnvFn putEnv = NULL;
+        FARPROC proc = GetProcAddress(msvcrt, "_putenv");
+        memcpy(&putEnv, &proc, sizeof(putEnv));
         if (putEnv != NULL) {
             char entry[sizeof("cjStackSize=") + sizeof(stackSize)];
             (void)snprintf(entry, sizeof(entry), "cjStackSize=%s", stackSize);
@@ -491,7 +647,9 @@ __attribute__((constructor)) static void CallRuntime(void)
     HMODULE ucrt = GetModuleHandleA("ucrtbase.dll");
     if (ucrt != NULL) {
         typedef errno_t (__cdecl *PutEnvSecureFn)(const char*, const char*);
-        PutEnvSecureFn putEnvSecure = (PutEnvSecureFn)GetProcAddress(ucrt, "_putenv_s");
+        PutEnvSecureFn putEnvSecure = NULL;
+        FARPROC proc = GetProcAddress(ucrt, "_putenv_s");
+        memcpy(&putEnvSecure, &proc, sizeof(putEnvSecure));
         if (putEnvSecure != NULL) {
             (void)putEnvSecure("cjStackSize", stackSize);
         }

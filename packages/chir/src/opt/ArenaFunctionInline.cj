@@ -1053,7 +1053,23 @@ class ArenaInlineExpansion {
         argCasts = Array<ExprKind>(Int64(source.paramLen), repeat: ExprKind.INVALID)
     }
 
+    // Codegen reads the generic argument of GET_TYPE_BY_MANGLED_NAME from the first parameter of the enclosing
+    // function, so the intrinsic is only valid in the function that declares it. C++ never meets this case here:
+    // it imports the body of @Frozen functions only (AST2CHIR/Utils.cpp).
+    private func UsesOwnTypeInfoParameter(): Bool {
+        for (expr in 0..src.ExprCount()) {
+            if (src.IsDeleted(expr)) { continue }
+            let kind = ArenaKind(src, expr)
+            if ((kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) &&
+                ArenaPayloadIntrinsic(src, expr) == IntrinsicKind.GET_TYPE_BY_MANGLED_NAME) {
+                return true
+            }
+        }
+        return false
+    }
+
     func Prepare(concreteBody!: Bool = false): Bool {
+        if (UsesOwnTypeInfoParameter()) { return false }
         let fn = types.ReadFunction(src.FunctionId())
         let payload = ArenaCallPayload(dst, dst.Payload(call))
         let signature = types.ReadType(fn.signature)

@@ -292,6 +292,8 @@ struct SemaMessages {
     static const sema_diag_end = ""
     static const sema_objc_mirror_interface_subtype_must_be_annotated = ("only '@ObjC' foreign interface can inherit super '@ObjC' foreign interface", "'%s' must be annotated with '@ObjC foreign'")
     static const sema_java_impl_prop_must_be_java_compatible = ("type of member property in exported '@Java' declaration must be java-compatible", "'%s' is not java-compatible type")
+    static const sema_no_match_prop_accessor_for_call = "no matching prop accessor for call '%s'"
+    static const sema_illegal_copy_type_usage = "'Copyable' can only be used as a struct supertype or a generic upper bound"
     static const sema_local_api_disabled = "cannot use local API '%s' when local mode is disabled"
     static const sema_arkts_requires_experimental = "ArkTS interop is an experimental feature and requires the '--experimental' compiler option"
     static const sema_arkts_requires_ohos_target = "ArkTS interop is only available when targeting OHOS; the current target is not OHOS"

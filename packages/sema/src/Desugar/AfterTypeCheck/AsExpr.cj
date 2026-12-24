@@ -29,18 +29,15 @@ private func CreateAsExprSomeCall(someDecl: FuncDecl, asType: Type, varDecl: Var
     }
     let args = ArrayList<FuncArg>()
     let someArgTy = if (!someCtorTy.paramTys.isEmpty()) { someCtorTy.paramTys[0] } else { TypeManager.GetInvalidTy() }
-    args.add(CreateFuncArg(newVarRef, "", someArgTy))
+    newVarRef.resolvedMode = varDecl.resolvedMode
+    let arg = CreateFuncArg(newVarRef, "", someArgTy)
+    arg.resolvedMode = newVarRef.resolvedMode
+    args.add(arg)
     let callExpr = CreateCallExpr(someRef, args, someDecl, someCtorTy.retTy, CallKind.CALL_DECLARED_FUNCTION)
     callExpr.resolvedFunction = someDecl
     callExpr.callKind = CallKind.CALL_DECLARED_FUNCTION
     callExpr.SetTy(someCtorTy.retTy)
     return callExpr
-}
-
-private func GetSingleParamFunctionTy(typeManager: TypeManager, paramTy: Ty, retTy: Ty): FuncTy {
-    let params = ArrayList<Ty>()
-    params.add(paramTy)
-    return typeManager.GetFunctionTy(params.toArray(), retTy)
 }
 
 public func DesugarAsExpr(typeManager: TypeManager, expr: AsExpr): Unit {
@@ -62,19 +59,25 @@ public func DesugarAsExpr(typeManager: TypeManager, expr: AsExpr): Unit {
                             if (let Some(optionDecl) <- optionEnumTy.decl) {
                                 if (let Some(someDeclNode) <- LookupEnumMember(optionDecl, OPTION_VALUE_CTOR)) {
                                     if (let Some(someDecl) <- (someDeclNode as FuncDecl)) {
+                                        typeNode.resolvedMode = left.resolvedMode
                                         let varPattern = CreateVarPattern(V_COMPILER, asTy)
+                                        varPattern.resolvedMode = left.resolvedMode
                                         varPattern.begin = expr.asPos
                                         varPattern.end = expr.asPos
                                         if (let Some(varDecl) <- varPattern.varDecl) {
                                             varDecl.fullPackageName = expr.GetFullPackageName()
+                                            varDecl.resolvedMode = left.resolvedMode
                                             let matchCases = ArrayList<MatchCase>()
-                                            let someCtorTy = GetSingleParamFunctionTy(typeManager, asTy, optionTy)
+                                            let someCtorTy = GetSomeConstructorTy(typeManager, asTy,
+                                                left.resolvedMode, optionTy, expr.resolvedMode)
                                             let someCall = CreateAsExprSomeCall(someDecl, typeNode, varDecl, someCtorTy)
                                             let typePattern = CreateRuntimePreparedTypePattern(
                                                 typeManager, varPattern, typeNode, left)
-                                            matchCases.add(CreateMatchCase(typePattern, someCall))
+                                            typePattern.resolvedMode = left.resolvedMode
+                                            matchCases.add(CreateTypeTestCase(typePattern, someCall, expr.resolvedMode))
                                             let wildcard = WildcardPattern()
                                             wildcard.SetTy(selectorTy)
+                                            wildcard.resolvedMode = left.resolvedMode
                                             if (let Some(noneDecl) <- LookupEnumMember(optionDecl, OPTION_NONE_CTOR)) {
                                                 let noneRef = CreateRefExpr(noneDecl)
                                                 CopyBasicInfo(expr, noneRef)
@@ -83,10 +86,11 @@ public func DesugarAsExpr(typeManager: TypeManager, expr: AsExpr): Unit {
                                                 }
                                                 noneRef.instTys.add(asTy)
                                                 noneRef.SetTy(optionTy)
-                                                matchCases.add(CreateMatchCase(wildcard, noneRef))
+                                                matchCases.add(CreateTypeTestCase(wildcard, noneRef, expr.resolvedMode))
                                                 let matchExpr = CreateMatchExpr(left, matchCases, optionTy, SugarKind.AS)
                                                 CopyBasicInfo(expr, matchExpr)
                                                 AddCurFile(matchExpr, file: expr.curFile)
+                                                matchExpr.resolvedMode = expr.resolvedMode
                                                 expr.desugarExpr = matchExpr
                                             }
                                         }

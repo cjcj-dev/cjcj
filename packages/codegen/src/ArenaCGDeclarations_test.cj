@@ -11,7 +11,7 @@ import cjcj::chir.{ARENA_INVALID_ID, ArenaEnumConstructorSlot, ArenaIsProvisiona
     ChirTypeArena, ChirTypeId, CustomDefKind, CustomDefKindIndex, DefId, DefSlot, FuncId, FuncSlot, GlobalSlot,
     Linkage, LinkageToInt, TypeKind, TypeKindIndex, TypeKindName, TypeSlot}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
-import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OptimizationLevel, OSType, TripleInfo, Vendor}
 
 private class DeclarationFixture {
     let types = ChirTypeArena()
@@ -541,6 +541,42 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func sizeLevelsMarkDefinedFunctionsOnly(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_INT64)
+        let signature = f.Ty(TypeKind.TYPE_FUNC, args: [word, word])
+        let ids = [true, false].map({ defined =>
+            var fn = FuncSlot()
+            fn.name = f.types.strings.Intern(if (defined) { "@user" } else { "@external" })
+            fn.packageName = f.types.strings.Intern(f.pkg.name)
+            fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+            fn.signature = signature
+            fn.defined = defined
+            f.types.AddFunction(fn)
+        })
+        for ((level, optsize, minsize) in [(OptimizationLevel.O0, false, false), (OptimizationLevel.O1, false, false),
+            (OptimizationLevel.O2, false, false), (OptimizationLevel.O3, false, false),
+            (OptimizationLevel.Os, true, false), (OptimizationLevel.Oz, true, true)]) {
+            let options = GlobalOptions()
+            options.target = Target()
+            options.optimizationLevel = level
+            try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("size", ctx),
+                data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+                let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+                let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+                let user = emitter.TryDeclareFunction(ids[0]).getOrThrow()
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "optsize"), optsize)
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "minsize"), minsize)
+                @Expect(HasAttributeAtIndex(user, UInt32.Max, "nooutline"), minsize)
+                let external = emitter.TryDeclareFunction(ids[1]).getOrThrow()
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "optsize"))
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "minsize"))
+                @Expect(!HasAttributeAtIndex(external, UInt32.Max, "nooutline"))
+            }
+        }
+    }
+
+    @TestCase
     func recursiveRecordCallbackMatchesSyncedLLVM(): Unit {
         let f = DeclarationFixture()
         let (id, record) = f.Nominal("Callback", CustomDefKind.TYPE_STRUCT)
@@ -735,7 +771,7 @@ class ArenaCGDeclarationsTest {
         }
     }
 
-    private func CheckIndirectReturn(arch: ArchType, fixedSize: Bool): Unit {
+    private func CheckIndirectReturn(arch: ArchType, os: OSType, fixedSize: Bool): Unit {
         let builder = CGFixture("indirect")
         let pkg = builder.pkg
         let word = builder.GetInt64Ty()
@@ -752,7 +788,7 @@ class ArenaCGDeclarationsTest {
         let producer = builder.CreateFunction(builder.GetFuncTy(ArrayList<ArenaTypeRef>(), result), "produce", packageName: pkg.name)
         let options = GlobalOptions()
         options.target.arch = arch
-        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
+        options.target.os = os
         let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), context)
         try {
@@ -762,10 +798,11 @@ class ArenaCGDeclarationsTest {
             let storage = GetTypeAttributeValueAtIndex(fn, 1u32, "sret")
             if (fixedSize) {
                 @Expect(storage.getOrThrow().toUIntNative(), module.GetArenaCGType(result).GetLLVMType().toUIntNative())
-            } else if (arch == ArchType.X86_64) {
-                @Expect(Print(storage.getOrThrow()), "i8")
-            } else {
+            } else if (arch == ArchType.WASM32) {
                 @Expect(storage.isNone())
+            } else {
+                @Expect(unsafe { LLVMTypeIsSized(storage.getOrThrow()) } == 0)
+                @Expect(!HasAttributeAtIndex(fn, 1u32, "dereferenceable"))
             }
             let bound = module.GetOrInsertCGFunction(producer)
             @Expect(bound.GetRawFunction().toUIntNative(), fn.toUIntNative())
@@ -774,13 +811,19 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
-    func wasmUnsizedReturnOmitsSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, false) }
+    func wasmUnsizedReturnOmitsSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, OSType.WASI, false) }
 
     @TestCase
-    func x86UnsizedReturnKeepsByteSRet(): Unit { CheckIndirectReturn(ArchType.X86_64, false) }
+    func nativeUnsizedReturnKeepsOpaqueSRet(): Unit {
+        for (os in [OSType.LINUX, OSType.DARWIN]) {
+            CheckIndirectReturn(ArchType.X86_64, os, false)
+            CheckIndirectReturn(ArchType.AARCH64, os, false)
+        }
+        CheckIndirectReturn(ArchType.X86_64, OSType.WINDOWS, false)
+    }
 
     @TestCase
-    func wasmFixedStructReturnKeepsTypedSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, true) }
+    func wasmFixedStructReturnKeepsTypedSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, OSType.WASI, true) }
 
     @TestCase
     func functionAttributesMatchSyncedDeclarations(): Unit {
@@ -1022,7 +1065,9 @@ class ArenaCGDeclarationsTest {
             @Expect(operand.unsizedSRet)
             @Expect(!call.unsizedSRet)
             @Expect(operand.LLVMType().toUIntNative(), unsafe { LLVMGlobalGetValueType(overridden) }.toUIntNative())
-            @Expect(Print(GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()), "i8")
+            let storage = GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()
+            @Expect(storage.toUIntNative(), operand.sret.toUIntNative())
+            @Expect(unsafe { LLVMTypeIsSized(storage) } == 0)
             let root = emitter.TryDeclareGlobal(gid).getOrThrow()
             @Assert(!root.isNull())
             let node = emitter.GetTypeInfo(leafTy)

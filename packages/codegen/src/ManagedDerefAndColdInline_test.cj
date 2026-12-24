@@ -687,7 +687,7 @@ public class ManagedDerefAndColdInlineTest {
         let tmpDir = Directory.createTemp(".").toString()
         let objPath = tmpDir + "/cj_deref_promote.o"
         try (ir = IRBuilder2(module)) {
-            let (initOk, initErr) = InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"])
+            let (initOk, initErr) = InitInProcessLLVMBackend(["backend"])
             @Assert(initOk, true)
             let _ = initErr
 
@@ -740,7 +740,7 @@ public class ManagedDerefAndColdInlineTest {
             @Expect(preIR.contains("!cj.deref"), true)
 
             let cfg = InProcessBackendConfig()
-            cfg.passes = "default<O2>"
+            cfg.passes = "cangjie-o2"
             cfg.triple = "x86_64-unknown-linux-gnu"
             cfg.cpu = "x86-64"
             cfg.cgOptLevel = 2

@@ -24,6 +24,7 @@ foreign func LLVMInstructionGetAllMetadataOtherThanDebugLoc(inst: LLVMValueRef, 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
 private const COLD_RAISE_OPCODE_RET: Int32 = 1
 private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
+private const COLD_RAISE_OPCODE_ALLOCA: Int32 = 26
 private const COLD_RAISE_OPCODE_LOAD: Int32 = 27
 private const COLD_RAISE_OPCODE_STORE: Int32 = 28
 private const COLD_RAISE_OPCODE_GEP: Int32 = 29
@@ -33,6 +34,9 @@ private const COLD_RAISE_OPCODE_PHI: Int32 = 44
 private const COLD_RAISE_OPCODE_CALL: Int32 = 45
 private const COLD_RAISE_OPCODE_EXTRACTVALUE: Int32 = 53
 private const COLD_RAISE_OPCODE_LANDINGPAD: Int32 = 59
+private const COLD_RAISE_OPCODE_ADDRSPACECAST: Int32 = 60
+// LLVM 23 split LLVMBr (2) into LLVMUncondBr (70) and LLVMCondBr (71).
+private const LLVM_UNCOND_BR_OPCODE: Int32 = 70
 private const COLD_RAISE_TYPE_HALF: Int32 = 1
 private const COLD_RAISE_TYPE_FLOAT: Int32 = 2
 private const COLD_RAISE_TYPE_DOUBLE: Int32 = 3
@@ -546,7 +550,7 @@ private func ParentAllowsABIForwardedNoAlias(rawFunction: LLVMValueRef): Bool {
 // A live-in may cross the call boundary only when the helper sees the same
 // value with the same GC meaning: scalars, canonical AS1 base references
 // (`ptr addrspace(1)` or `i8 addrspace(1)*`), and ordinary AS0 pointer arguments.
-private func IsTransferableLiveIn(rawFunction: LLVMValueRef, value: LLVMValueRef): Bool {
+private func IsTransferableLiveIn(cgCtx: CGContext, rawFunction: LLVMValueRef, value: LLVMValueRef): Bool {
     let ty = unsafe { LLVMTypeOf(value) }
     let kind = unsafe { LLVMGetTypeKind(ty) }
     if (kind == COLD_RAISE_TYPE_INTEGER || kind == COLD_RAISE_TYPE_HALF || kind == COLD_RAISE_TYPE_FLOAT ||
@@ -573,6 +577,12 @@ private func IsTransferableLiveIn(rawFunction: LLVMValueRef, value: LLVMValueRef
     if (!IsManagedBasePointerType(ty)) {
         return false
     }
+    // Opaque pointers no longer tell a derived pointer from a base reference by type. The helper would treat its
+    // parameter as a base, so a derived value must stay in the parent. The builder records a loaded reference as its
+    // own base, so only a base other than the value itself marks a derived pointer.
+    if (let Some(base) <- cgCtx.GetBasePtrOf(value) && base.toUIntNative() != value.toUIntNative()) {
+        return false
+    }
     if (isArgument) {
         let paramIdx = FindParamIndex(rawFunction, value)
         return paramIdx >= 0 && !IsRecordMutThisParam(rawFunction, paramIdx)
@@ -590,7 +600,7 @@ private func CollectEntryInitCall(user: LLVMValueRef, address: LLVMValueRef,
     let name = ColdRaiseCalleeName(user)
     let count = unsafe { LLVMGetNumOperands(user) }
     if (name.startsWith("llvm.lifetime.start.") || name.startsWith("llvm.lifetime.end.")) {
-        return count == 3 && unsafe { LLVMGetOperand(user, 1u32) }.toUIntNative() == address.toUIntNative()
+        return count == 2 && unsafe { LLVMGetOperand(user, 0u32) }.toUIntNative() == address.toUIntNative()
     }
     if (!(name == "llvm.cj.memset" || name.startsWith("llvm.cj.memset.") || name.startsWith("llvm.memset.")) ||
         count != 5 || unsafe { LLVMGetOperand(user, 0u32) }.toUIntNative() != address.toUIntNative()) {
@@ -753,8 +763,13 @@ private func StripColdRaiseHelperDebugInfo(cgMod: CGModule, helper: LLVMValueRef
     }
 }
 
+// Opcodes a helper may contain and still be deduplicated; any other opcode only disables dedup for that helper.
+// A helper is an entry block ending in an unconditional `br` plus one cold block ending in `unreachable`, so
+// LLVMCondBr (71) cannot occur and is deliberately not listed.
 private func IsColdRaiseDedupOpcode(opcode: Int32): Bool {
-    return opcode == 2 || opcode == 7 || (opcode >= 26 && opcode <= 41) || opcode == 45 || opcode == 60
+    return opcode == LLVM_UNCOND_BR_OPCODE || opcode == COLD_RAISE_OPCODE_UNREACHABLE ||
+        (opcode >= COLD_RAISE_OPCODE_ALLOCA && opcode <= COLD_RAISE_OPCODE_BITCAST) ||
+        opcode == COLD_RAISE_OPCODE_CALL || opcode == COLD_RAISE_OPCODE_ADDRSPACECAST
 }
 
 private func AppendCallSiteAttrs(builder: StringBuilder, call: LLVMValueRef, idx: UInt32): Unit {
@@ -923,7 +938,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                     }
                     continue
                 }
-                if (!IsTransferableLiveIn(rawFunction, operand)) {
+                if (!IsTransferableLiveIn(cgMod.GetCGContext(), rawFunction, operand)) {
                     return false
                 }
                 if (IndexOfValue(liveIns, operand) < 0) {

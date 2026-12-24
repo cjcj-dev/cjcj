@@ -1,7 +1,5 @@
 package cjcj::macro_pkg
 
-import cjcj::option.OSType
-
 import std.collection.*
 import std.sort.*
 import cjcj::ast.{AddCurFile, DiagnoseRefactor}
@@ -9,7 +7,6 @@ import cjcj::conditional_compilation.ConditionalCompilation
 import cjcj::ast.AnnotationKind as RealAnnotationKind
 import cjcj::ast.VisitAction
 import cjcj::ast.Walker
-import cjcj::parse.Parser as GeneratedParser
 import cjcj::parse.ExprKind as ParsedExprKind
 import cjcj::parse.ScopeKind as ParsedScopeKind
 import cjcj::utils.SplitQualifiedName
@@ -520,10 +517,9 @@ public class MacroExpansion {
     public func ReplaceEachFileNode(file: File): Unit {
         if (let Some(debugFileID) <- ci.GetSourceManager().TryGetFileID(file.macroCallFilePath)) {
             let newBuffer = ci.GetSourceManager().GetSource(debugFileID).buffer
-            let newParser = GeneratedParser(debugFileID, newBuffer, ci.GetDiag(), ci.GetDiag().GetSourceManager(),
-                attachComment: ci.GetGlobalOptions().enableAddCommentToAst)
-            newParser.SetCompileOptions(ci.GetGlobalOptions())
-            newParser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
+            let opts = ci.GetGlobalOptions()
+            let newParser = CreateMacroParser(debugFileID, newBuffer, ci.GetDiag(), ci.GetDiag().GetSourceManager(),
+                opts, attachComment: opts.enableAddCommentToAst)
             let names = SplitQualifiedName(file.curPackage.getOrThrow().fullPackageName)
             let moduleName = if (names.size > 1) { names[0] } else { "" }
             newParser.SetModuleName(moduleName).EnableCustomAnno()
@@ -543,12 +539,9 @@ public class MacroExpansion {
         }
         let nodes = ArrayList<Node>()
         if (!invocation.newTokens.isEmpty()) {
-            let generatedParser = GeneratedParser(invocation.newTokens.toArray(), ci.GetDiag(),
-                ci.GetDiag().GetSourceManager(),
-                attachComment: ci.GetGlobalOptions().enableAddCommentToAst,
-                parseDeclFile: ci.GetGlobalOptions().compileCjd)
-            generatedParser.SetCompileOptions(ci.GetGlobalOptions())
-            generatedParser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
+            let opts = ci.GetGlobalOptions()
+            let generatedParser = CreateMacroParser(invocation.newTokens.toArray(), ci.GetDiag(),
+                ci.GetDiag().GetSourceManager(), opts, attachComment: opts.enableAddCommentToAst)
             generatedParser.SetPrimaryDecl(macCall.RequireInvocation().outerDeclIdent)
             generatedParser.EnableCustomAnno()
             let parsedNodes = if (let Some(scopeKind) <- invocation.scopeKind) {

@@ -68,7 +68,7 @@ def main():
         out=r/('gc-'+tag);out.mkdir()
         env['TMPDIR']=str(out)
         cmd=[str(sdk/'bin/cjc'),'-g','--apc=1','--output-type=staticlib','-p',str(r/'ast'),'--lto=full','--profile-compile-time','--output',str(out/'libstd.ast.bc'),'-O2']
-        objects=[sdk/'bin/cjcj-stage1',sdk/'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',sdk/'runtime/lib/linux_x86_64_cjnative/libboundscheck.so',sdk/'third_party/llvm/lib/libLLVM-15.so']
+        objects=[sdk/'bin/cjcj-stage1',sdk/'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',sdk/'runtime/lib/linux_x86_64_cjnative/libboundscheck.so',sdk/'third_party/llvm/lib/libLLVM.so.23.1']
         ident=dict(command=cmd,hashes={str(x):sha(x) for x in objects},affinity=sorted(os.sched_getaffinity(0)),uptime_before=subprocess.check_output(['uptime'],text=True),start_epoch=time.time(),environment=env)
         # Only retain recipe variables, not unrelated environment values.
         ident['environment']={key:env[key] for key in ('CANGJIE_HOME','PATH','LD_LIBRARY_PATH','CANGJIE_PATH','cjHeapSize','MRT_LOG_LEVEL','TMPDIR')}

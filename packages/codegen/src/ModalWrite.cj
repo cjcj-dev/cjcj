@@ -34,18 +34,32 @@ func ClassifyMemberWrite(ir: IRBuilder2, base: ArenaVal, path: ArrayList<UInt64>
         let (member, demode) = ResolveWriteProjection(declarations, current, path[i]) ?? return ModalWriteKind.ORDINARY
         let data = member.StripAllRefs()
         if (i + 1 == path.size) {
-            if (ownerMode == 0) { return ModalWriteKind.ORDINARY }
-            if (data.IsCopyable()) { return ModalWriteKind.MAYBE_LOCAL }
-            if (demode || !data.IsModal()) { return ModalWriteKind.DEMODE }
-            if (ownerMode == 2 && data.row.modal == 2 &&
-                (member.IsRef() || !data.IsGenericRelated())) { return ModalWriteKind.ORDINARY }
-            return ModalWriteKind.MAYBE_LOCAL
+            // `current` directly declares the member; it lost its mode while its storage stayed in a region only when an
+            // inline demode hop was crossed.
+            let regionStorageOnly = ownerMode != 0 && current.row.modal == 0
+            return SelectModalWrite(ownerMode, data.row.modal, copyable: data.IsCopyable(), demode: demode,
+                inlineGeneric: !member.IsRef() && data.IsGenericRelated(), regionStorageOnly: regionStorageOnly)
         }
         // Inline projections can change the semantic mode while keeping the same storage owner.
         if (member.IsRef()) { ownerMode = data.row.modal }
         current = data
     }
     return ModalWriteKind.ORDINARY
+}
+
+// Decision table of the official ClassifyModalWrite (CodeGen/Utils/ModalWrite.cpp); modes are 0 none, 1 maybe, 2 must.
+// `regionStorageOnly` is the one case the official walk does not see: a plain member of an inline demode aggregate
+// that is physically stored in a regional owner. The ordinary barrier would not register the region slot as a root
+// of its heap referent, so that store keeps the demode barrier.
+func SelectModalWrite(ownerMode: UInt8, memberMode: UInt8, copyable!: Bool, demode!: Bool, inlineGeneric!: Bool,
+    regionStorageOnly!: Bool): ModalWriteKind {
+    if (copyable) { return if (ownerMode == 0) { ModalWriteKind.ORDINARY } else { ModalWriteKind.MAYBE_LOCAL } }
+    if (demode) { return if (ownerMode == 0) { ModalWriteKind.ORDINARY } else { ModalWriteKind.DEMODE } }
+    if (memberMode == 0) {
+        return if (regionStorageOnly) { ModalWriteKind.DEMODE } else { ModalWriteKind.ORDINARY }
+    }
+    if (ownerMode == 2 && memberMode == 2 && !inlineGeneric) { return ModalWriteKind.ORDINARY }
+    return ModalWriteKind.MAYBE_LOCAL
 }
 
 private func ResolveWriteProjection(declarations: ArenaCGDeclarations, current: ArenaTypeRef,

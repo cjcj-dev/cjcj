@@ -159,7 +159,7 @@ class InProcessGateTest {
                 @Expect(opts.frontendOutputFiles.size, 0)
                 @Expect(driver.streamObjects.isEmpty())
                 @Assert(backend.attempts.size, 1)
-                @Expect(backend.attempts[0].contains("--cangjie-pipeline"))
+                @Expect(!backend.attempts[0].contains("--cangjie-pipeline"))
                 opts.PrepareFinalizedBitcode(2)
                 @Expect(backend.attempts.size, 1)
             }
@@ -269,8 +269,8 @@ class InProcessGateTest {
             opts.sanitizerType = SanitizerType.THREAD
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let thread = BuildInProcessBackendConfig(opts)
-            @Expect(thread.passes, "default<O2>,tsan")
-            for (flag in ["-cj-tsan=true", "-tsan-instrument-atomics=false", "--cj-tsan-support-for-mutexopt", "-tsan"]) {
+            @Expect(thread.passes, "default<O2>,cj-tsan")
+            for (flag in ["-cj-tsan=true", "--cj-tsan-support-for-mutexopt"]) {
                 @Expect(thread.clArgs.contains(flag))
             }
             opts.sanitizerType = SanitizerType.ADDRESS
@@ -511,7 +511,7 @@ class InProcessGateTest {
             let cfg = BuildInProcessBackendConfig(opts)
             @Expect(cfg.passes, "default<" + names[i] + ">")
             @Expect(cfg.cgOptLevel, codeLevels[i])
-            @Expect(cfg.clArgs.contains("--cj-safepoint-outline=false"), levels[i] == OptimizationLevel.O2)
+            @Expect(!cfg.clArgs.contains("--cj-safepoint-outline=false"))
         }
         opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
@@ -577,7 +577,7 @@ class InProcessGateTest {
         @Expect(arm.triple, opts.target.GetEffectiveTripleString())
         @Expect(arm.framePointer, "all")
         @Expect(arm.clArgs.contains("--cj-stack-grow=false"))
-        @Expect(arm.clArgs.contains("--cj-safepoint-outline=false"))
+        @Expect(!arm.clArgs.contains("--cj-safepoint-outline=false"))
         opts.target.arch = ArchType.AARCH64
         opts.target.os = OSType.IOS
         let iosCfg = BuildInProcessBackendConfig(opts)
@@ -606,7 +606,7 @@ class InProcessGateTest {
             let opt = ArrayList<String>()
             OPTSetOptions({ option => opt.add(option) }, opts)
             let cfg = BuildInProcessBackendConfig(opts)
-            @Expect(opt.toArray(), ["--cangjie-pipeline"])
+            @Expect(opt.toArray().isEmpty(), true)
             @Expect(cfg.cpu, cpu)
             @Expect(cfg.features, "")
             @Expect(cfg.framePointer, "non-leaf")

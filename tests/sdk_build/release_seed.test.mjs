@@ -9,7 +9,8 @@ import { ALL_PLATFORMS, DEFAULT_SEED_RELEASE, RELEASE_SEEDS } from '../../build/
 import { RELEASE_SEED_ARCHIVE as ARTIFACTS_RELEASE_SEED, SDK_ARCHIVES, unpackSdk } from '../../build/ci/artifacts.mjs';
 import {
   RELEASE_SEED_ARCHIVE, SEED_SDK_ARTIFACT_PREFIX, checksumFor, compareVersions, defaultSeedVersion,
-  fetchReleaseSeed, parseSeedVersion, seedReleaseAssets, seedReleaseAvailable, seedReleaseTag, seedReleaseUrl,
+  fetchReleaseSeed, parseSeedVersion, seedReleaseAssets, seedLlvmIncompatibility, seedLlvmMajor, seedReleaseAvailable, seedReleaseTag, seedReleaseUrl,
+  TARGET_LLVM_MAJOR,
 } from '../../build/ci/release-seed.mjs';
 import { OUTPUT_KEYS, computeReleasePlan, formatGithubOutputs, resolveReleasePlan } from '../../build/release-plan.mjs';
 
@@ -23,44 +24,44 @@ const SEED_PLATFORMS = RELEASE_SEEDS.map((name) => name.replace(/^host-sdk-/, ''
 
 test('seed versions parse strictly and compare by semver precedence', () => {
   assert.equal(parseSeedVersion(''), '');
-  assert.equal(parseSeedVersion(' v0.0.2 '), '0.0.2');
+  assert.equal(parseSeedVersion(' v0.0.4 '), '0.0.4');
   assert.equal(parseSeedVersion('1.2.3-rc.1'), '1.2.3-rc.1');
-  for (const bad of ['latest', '0.2', 'v', '1.2.3.4', '../0.0.2', '0.0.2 ']) {
-    if (bad.trim() === '0.0.2') continue;
+  for (const bad of ['latest', '0.2', 'v', '1.2.3.4', '../0.0.4', '0.0.4 ']) {
+    if (bad.trim() === '0.0.4') continue;
     assert.throws(() => parseSeedVersion(bad), /invalid seed_version/);
   }
-  assert.equal(compareVersions('0.0.2', '0.0.3'), -1);
+  assert.equal(compareVersions('0.0.4', '0.0.5'), -1);
   assert.equal(compareVersions('0.0.10', '0.0.9'), 1);
   assert.equal(compareVersions('0.1.0-rc.1', '0.1.0'), -1);
-  assert.equal(compareVersions('0.0.2', '0.0.2'), 0);
-  assert.equal(seedReleaseTag('0.0.2'), 'v0.0.2');
+  assert.equal(compareVersions('0.0.4', '0.0.4'), 0);
+  assert.equal(seedReleaseTag('0.0.4'), 'v0.0.4');
 });
 
 test('the default seed pin only applies to strictly newer versions', () => {
   assert.match(DEFAULT_SEED_RELEASE.version, /^\d+\.\d+\.\d+$/);
   assert.equal(DEFAULT_SEED_RELEASE.repo, 'cjcj-dev/cjcj');
-  assert.equal(defaultSeedVersion('0.0.3', '0.0.2'), '0.0.2');
-  assert.equal(defaultSeedVersion('0.1.0', '0.0.2'), '0.0.2');
-  assert.equal(defaultSeedVersion('0.0.2', '0.0.2'), '', 'never seed a release from itself');
-  assert.equal(defaultSeedVersion('0.0.1', '0.0.2'), '');
-  assert.equal(defaultSeedVersion('', '0.0.2'), '');
-  assert.equal(defaultSeedVersion('garbage', '0.0.2'), '');
+  assert.equal(defaultSeedVersion('0.0.5', '0.0.4'), '0.0.4');
+  assert.equal(defaultSeedVersion('0.1.0', '0.0.4'), '0.0.4');
+  assert.equal(defaultSeedVersion('0.0.4', '0.0.4'), '', 'never seed a release from itself');
+  assert.equal(defaultSeedVersion('0.0.1', '0.0.4'), '');
+  assert.equal(defaultSeedVersion('', '0.0.4'), '');
+  assert.equal(defaultSeedVersion('garbage', '0.0.4'), '');
 });
 
 test('seed assets use the published archive and checksum names for every seed host', () => {
-  assert.deepEqual(SEED_PLATFORMS, ['darwin-arm64', 'linux-aarch64', 'linux-x64']);
+  assert.deepEqual(SEED_PLATFORMS, ['linux-aarch64', 'linux-x64']);
   for (const platform of SEED_PLATFORMS) {
-    const { archive, checksums } = seedReleaseAssets('v0.0.2', platform);
-    assert.equal(archive, `cjcj-0.0.2-${platform}.tar.gz`);
+    const { archive, checksums } = seedReleaseAssets('v0.0.4', platform);
+    assert.equal(archive, `cjcj-0.0.4-${platform}.tar.gz`);
     assert.deepEqual(checksums, [`${archive}.sha256`]);
   }
-  assert.equal(seedReleaseAssets('0.0.2', 'windows-x64').archive, 'cjcj-0.0.2-windows-x64.zip');
-  assert.throws(() => seedReleaseAssets('0.0.2', 'android-aarch64'), /no published host SDK/);
+  assert.equal(seedReleaseAssets('0.0.4', 'windows-x64').archive, 'cjcj-0.0.4-windows-x64.zip');
+  assert.throws(() => seedReleaseAssets('0.0.4', 'android-aarch64'), /no published host SDK/);
   assert.equal(
-    seedReleaseUrl({ version: '0.0.2', name: 'cjcj-0.0.2-linux-x64.tar.gz' }),
-    'https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/cjcj-0.0.2-linux-x64.tar.gz',
+    seedReleaseUrl({ version: '0.0.4', name: 'cjcj-0.0.4-linux-x64.tar.gz' }),
+    'https://github.com/cjcj-dev/cjcj/releases/download/v0.0.4/cjcj-0.0.4-linux-x64.tar.gz',
   );
-  assert.throws(() => seedReleaseUrl({ repo: 'evil/../x y', version: '0.0.2', name: 'a' }), /invalid seed release repo/);
+  assert.throws(() => seedReleaseUrl({ repo: 'evil/../x y', version: '0.0.4', name: 'a' }), /invalid seed release repo/);
 });
 
 test('checksumFor parses sha256sum lines strictly, including the file name', () => {
@@ -100,23 +101,23 @@ function publishedFiles(version, platforms, mutate = {}) {
 
 test('fetchReleaseSeed downloads, verifies every checksum file and stages release-sdk.tar.gz', async (t) => {
   const out = tmp(t);
-  const { urls, download } = fakeRelease(publishedFiles('0.0.2', SEED_PLATFORMS));
+  const { urls, download } = fakeRelease(publishedFiles('0.0.4', SEED_PLATFORMS));
   const logs = [];
-  const results = await fetchReleaseSeed({ version: 'v0.0.2', platforms: SEED_PLATFORMS, out, download, log: (l) => logs.push(l) });
-  assert.equal(results.length, 3);
+  const results = await fetchReleaseSeed({ version: 'v0.0.4', platforms: SEED_PLATFORMS, out, download, log: (l) => logs.push(l) });
+  assert.equal(results.length, SEED_PLATFORMS.length);
   for (const { platform, path: file, sha256 } of results) {
     assert.equal(file, path.join(out, platform, RELEASE_SEED_ARCHIVE));
     assert.equal(fs.readFileSync(file, 'utf8'), `sdk ${platform}`);
     assert.equal(sha256, sha(`sdk ${platform}`));
     assert.deepEqual(fs.readdirSync(path.join(out, platform)), [RELEASE_SEED_ARCHIVE]);
   }
-  assert.equal(urls.length, 6);
-  assert.ok(urls.every((url) => url.startsWith('https://github.com/cjcj-dev/cjcj/releases/download/v0.0.2/')));
-  assert.equal(logs.length, 3);
+  assert.equal(urls.length, 2 * SEED_PLATFORMS.length);
+  assert.ok(urls.every((url) => url.startsWith('https://github.com/cjcj-dev/cjcj/releases/download/v0.0.4/')));
+  assert.equal(logs.length, SEED_PLATFORMS.length);
 });
 
 test('fetchReleaseSeed fails closed on a tampered archive, wrong file name or missing checksum file', async (t) => {
-  const version = '0.0.2';
+  const version = '0.0.4';
   const [platform] = SEED_PLATFORMS;
   const { archive, checksums } = seedReleaseAssets(version, platform);
   const cases = [
@@ -138,27 +139,27 @@ test('fetchReleaseSeed fails closed on a tampered archive, wrong file name or mi
 });
 
 const releaseApi = (assets, { draft = false } = {}) => (args) => {
-  if (args[0] === 'api' && args[1] === 'repos/cjcj-dev/cjcj/releases/tags/v0.0.2') {
+  if (args[0] === 'api' && args[1] === 'repos/cjcj-dev/cjcj/releases/tags/v0.0.4') {
     return JSON.stringify({ draft, assets: assets.map((name) => ({ name })) });
   }
   throw Error(`unexpected gh ${args.join(' ')}`);
 };
 const allAssets = (platforms = SEED_PLATFORMS) =>
-  platforms.flatMap((p) => { const { archive, checksums } = seedReleaseAssets('0.0.2', p); return [archive, ...checksums]; });
+  platforms.flatMap((p) => { const { archive, checksums } = seedReleaseAssets('0.0.4', p); return [archive, ...checksums]; });
 
 test('seedReleaseAvailable requires a published release with every seed archive and checksum', () => {
-  assert.deepEqual(seedReleaseAvailable({ version: '0.0.2', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets()) }), { ok: true, reason: '' });
-  assert.match(seedReleaseAvailable({ version: '0.0.2', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets(), { draft: true }) }).reason, /draft/);
-  assert.match(seedReleaseAvailable({ version: '0.0.2', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets().slice(1)) }).reason, /missing cjcj-0\.0\.2-darwin-arm64\.tar\.gz/);
-  assert.match(seedReleaseAvailable({ version: '0.0.2', platforms: SEED_PLATFORMS, gh: () => { throw Error('404'); } }).reason, /not found/);
+  assert.deepEqual(seedReleaseAvailable({ version: '0.0.4', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets()) }), { ok: true, reason: '' });
+  assert.match(seedReleaseAvailable({ version: '0.0.4', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets(), { draft: true }) }).reason, /draft/);
+  assert.match(seedReleaseAvailable({ version: '0.0.4', platforms: SEED_PLATFORMS, gh: releaseApi(allAssets().slice(1)) }).reason, /missing cjcj-0\.0\.4-linux-aarch64\.tar\.gz/);
+  assert.match(seedReleaseAvailable({ version: '0.0.4', platforms: SEED_PLATFORMS, gh: () => { throw Error('404'); } }).reason, /not found/);
 });
 
-const SEED_INPUTS = { version: '0.0.3', seedVersion: '0.0.2', prepareRunId: '100' };
+const SEED_INPUTS = { version: '0.0.5', seedVersion: '0.0.4', prepareRunId: '100' };
 
 test('a release seed skips stage2 on all five hosts and feeds current-run seed-sdk-* artifacts to core', () => {
   const plan = computeReleasePlan(SEED_INPUTS);
   assert.equal(plan.bootstrap_mode, 'seed');
-  assert.equal(plan.seed_version, '0.0.2');
+  assert.equal(plan.seed_version, '0.0.4');
   assert.equal(plan.seed_run_id, '');
   assert.deepEqual(plan.seed_release_platforms, SEED_PLATFORMS);
   assert.equal(plan.run_stage2, false);
@@ -167,8 +168,8 @@ test('a release seed skips stage2 on all five hosts and feeds current-run seed-s
   assert.equal(plan.run_darwin_x64, true);
   assert.equal(plan.core_input_artifact_prefix, SEED_SDK_ARTIFACT_PREFIX);
   assert.equal(plan.core_input_run_id, '');
-  assert.equal(plan.darwin_x64_stage2_artifact, 'seed-sdk-darwin-arm64');
-  assert.equal(plan.darwin_x64_stage2_run_id, '');
+  assert.equal(plan.linux_sdk_artifact, 'seed-sdk-linux-x64');
+  assert.equal(plan.linux_sdk_run_id, '');
   assert.equal(plan.incremental, false);
   for (const names of Object.values(plan.required_artifacts))
     assert.ok(names.every((name) => !name.startsWith('seed-sdk-') && !name.startsWith('host-sdk-')), names.join(','));
@@ -177,7 +178,7 @@ test('a release seed skips stage2 on all five hosts and feeds current-run seed-s
 
 test('platform subsets fetch only the seeds their core hosts need', () => {
   assert.deepEqual(computeReleasePlan({ ...SEED_INPUTS, platforms: 'windows-x64' }).seed_release_platforms, ['linux-x64']);
-  assert.deepEqual(computeReleasePlan({ ...SEED_INPUTS, platforms: 'darwin-x64' }).seed_release_platforms, ['darwin-arm64']);
+  assert.deepEqual(computeReleasePlan({ ...SEED_INPUTS, platforms: 'darwin-x64' }).seed_release_platforms, ['linux-x64']);
   assert.deepEqual(computeReleasePlan({ ...SEED_INPUTS, platforms: 'linux-aarch64' }).seed_release_platforms, ['linux-aarch64']);
 });
 
@@ -190,22 +191,22 @@ test('full, incremental, fast and explicit seed_run_id plans ignore seed_version
     { prepareRunId: '100', seedRunId: '90' },
     { prepareRunId: '100', resume: 'stage2=12' },
   ]) {
-    const without = computeReleasePlan({ ...inputs, version: '0.0.3' });
-    const withSeed = computeReleasePlan({ ...inputs, version: '0.0.3', seedVersion: '0.0.2' });
+    const without = computeReleasePlan({ ...inputs, version: '0.0.5' });
+    const withSeed = computeReleasePlan({ ...inputs, version: '0.0.5', seedVersion: '0.0.4' });
     assert.deepEqual(withSeed, without, JSON.stringify(inputs));
     assert.equal(withSeed.seed_version, '');
     assert.deepEqual(strip(withSeed), strip(without));
   }
-  assert.equal(computeReleasePlan({ prepareRunId: '100', seedRunId: '90', version: '0.0.3', seedVersion: '0.0.2' }).seed_run_id, '90');
+  assert.equal(computeReleasePlan({ prepareRunId: '100', seedRunId: '90', version: '0.0.5', seedVersion: '0.0.4' }).seed_run_id, '90');
 });
 
 test('a release seed must predate the version being built and be well-formed', () => {
-  assert.throws(() => computeReleasePlan({ ...SEED_INPUTS, seedVersion: '0.0.3' }), /must be older than version/);
+  assert.throws(() => computeReleasePlan({ ...SEED_INPUTS, seedVersion: '0.0.5' }), /must be older than version/);
   assert.throws(() => computeReleasePlan({ ...SEED_INPUTS, seedVersion: '0.1.0' }), /must be older/);
   assert.throws(() => computeReleasePlan({ ...SEED_INPUTS, seedVersion: 'latest' }), /invalid seed_version/);
   for (const mode of ['publish-release', 'publish-prerelease']) {
     const plan = computeReleasePlan({ ...SEED_INPUTS, mode });
-    assert.equal(plan.seed_version, '0.0.2', `${mode} may bootstrap from a checksum-verified release`);
+    assert.equal(plan.seed_version, '0.0.4', `${mode} may bootstrap from a checksum-verified release`);
     assert.equal(plan.run_stage2, false);
   }
 });
@@ -215,16 +216,16 @@ test('release seed outputs are emitted only after the planner verified the relea
   const plan = computeReleasePlan(SEED_INPUTS);
   assert.throws(() => formatGithubOutputs({ ...plan, seed: null }), /unverified release seed/);
   assert.throws(() => formatGithubOutputs({ ...plan, seed: { source: 'release', version: '0.0.1', runId: '' } }), /unverified/);
-  const out = formatGithubOutputs({ ...plan, seed: { source: 'release', version: '0.0.2', tag: 'v0.0.2', runId: '' } });
-  assert.match(out, /^seed_version=0\.0\.2$/m);
-  assert.match(out, /^seed_release_platforms=\["darwin-arm64","linux-aarch64","linux-x64"\]$/m);
+  const out = formatGithubOutputs({ ...plan, seed: { source: 'release', version: '0.0.4', tag: 'v0.0.4', runId: '' } });
+  assert.match(out, /^seed_version=0\.0\.4$/m);
+  assert.match(out, /^seed_release_platforms=\["linux-aarch64","linux-x64"\]$/m);
   assert.match(out, /^core_input_artifact_prefix=seed-sdk-$/m);
   assert.match(out, /^seed_run_id=$/m);
 });
 
 const ghFor = ({ release = true } = {}) => (args) => {
   const joined = args.join(' ');
-  if (joined === 'api repos/cjcj-dev/cjcj/releases/tags/v0.0.2') {
+  if (joined === 'api repos/cjcj-dev/cjcj/releases/tags/v0.0.4') {
     if (!release) throw Error('HTTP 404');
     return JSON.stringify({ draft: false, assets: allAssets().map((name) => ({ name })) });
   }
@@ -244,18 +245,18 @@ test('resolveReleasePlan verifies the release seed and never looks up a seed run
   const gh = (args) => { calls.push(args.join(' ')); return ghFor()(args); };
   const logs = [];
   const plan = resolveReleasePlan({ ...SEED_INPUTS, seedVersionExplicit: true }, { repo: 'cjcj-dev/cjcj', gh, log: (l) => logs.push(l) });
-  assert.deepEqual(plan.seed, { source: 'release', version: '0.0.2', tag: 'v0.0.2', runId: '' });
+  assert.deepEqual(plan.seed, { source: 'release', version: '0.0.4', tag: 'v0.0.4', runId: '' });
   assert.equal(plan.bootstrap_mode, 'seed');
   assert.ok(!calls.some((call) => /workflows\/release\.yml/.test(call)), calls.join('\n'));
-  assert.ok(logs.some((line) => /seed_version=0\.0\.2/.test(line)));
-  assert.match(formatGithubOutputs(plan), /^seed_version=0\.0\.2$/m);
+  assert.ok(logs.some((line) => /seed_version=0\.0\.4/.test(line)));
+  assert.match(formatGithubOutputs(plan), /^seed_version=0\.0\.4$/m);
 });
 
 test('an explicit but unpublished seed_version fails; the default pin falls back to the run-seed chain', () => {
   const gh = ghFor({ release: false });
   assert.throws(
     () => resolveReleasePlan({ ...SEED_INPUTS, seedVersionExplicit: true }, { repo: 'cjcj-dev/cjcj', gh }),
-    /seed_version 0\.0\.2 is unusable: release v0\.0\.2 not found/,
+    /seed_version 0\.0\.4 is unusable: release v0\.0\.4 not found/,
   );
   const logs = [];
   let plan;
@@ -298,7 +299,62 @@ test('release.yml fetches, verifies and uploads seed-sdk-* in the plan job; rele
   }
   assert.match(release, /seed_version: \$\{\{ steps\.plan\.outputs\.seed_version \}\}/);
   assert.match(release, /INPUT_SEED_VERSION: \$\{\{ vars\.CJCJ_SEED_VERSION \}\}/);
-  // stdlib cache identity, stage 2/seed SDK unpack, and the darwin-staticlibs Linux SDK unpack.
-  assert.equal((host.match(/release-sdk\.tar\.gz/g) || []).length, 4);
-  assert.match(host, /archives=stage2\.tar,host-sdk-core\.tar,host-sdk\.tar,release-sdk\.tar\.gz/);
+  // stdlib cache identity and the shared stage 2/seed SDK unpack step.
+  assert.equal((host.match(/release-sdk\.tar\.gz/g) || []).length, 2);
+});
+
+test('the seed LLVM major guard follows the pinned LLVM and rejects releases before 0.0.4', () => {
+  const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
+  assert.equal(TARGET_LLVM_MAJOR, pins.crossSdks.wasiSysroot.llvmMajor);
+  assert.match(fs.readFileSync(path.join(repo, 'build/compiler/pgo.mjs'), 'utf8'), new RegExp(`const LLVM_MAJOR = ${TARGET_LLVM_MAJOR}\\b`));
+  for (const [version, major] of [
+    ['0.0.1', 15], ['0.0.2-platformmatrix-rc1', 15], ['0.0.2', 15], ['0.0.3-rc.1', 15], ['0.0.3', 15], ['v0.0.3', 15],
+    ['0.0.4-rc.1', 23], ['v0.0.4-rc.1', 23], ['0.0.4-alpha.1', 23], ['0.0.4', 23], ['0.0.5', 23], ['0.0.10', 23], ['1.0.0', 23],
+  ]) {
+    assert.equal(seedLlvmMajor(version), major, version);
+    const reason = seedLlvmIncompatibility(version);
+    if (major === TARGET_LLVM_MAJOR) assert.equal(reason, '', version);
+    else assert.match(reason, /libLLVM\.so\.15 but this checkout builds LLVM 23; use a seed_version >= 0\.0\.4, a seed_run_id .* or bootstrap=full/, version);
+  }
+});
+
+test('a 0.0.4 prerelease seed passes the LLVM guard but must still be published', () => {
+  const calls = [];
+  const gh = (args) => { calls.push(args.join(' ')); throw Error('HTTP 404'); };
+  const check = seedReleaseAvailable({ version: '0.0.4-rc.1', platforms: SEED_PLATFORMS, gh });
+  assert.deepEqual(check, { ok: false, reason: 'release v0.0.4-rc.1 not found in cjcj-dev/cjcj' });
+  assert.deepEqual(calls, ['api repos/cjcj-dev/cjcj/releases/tags/v0.0.4-rc.1']);
+  for (const version of ['0.0.4-rc.2', '0.0.4'])
+    assert.equal(computeReleasePlan({ ...SEED_INPUTS, version, seedVersion: '0.0.4-rc.1' }).seed_version, '0.0.4-rc.1', version);
+});
+
+test('an LLVM-incompatible seed is rejected before any GitHub call, download or plan output', async (t) => {
+  const never = () => assert.fail('must be rejected first');
+  const old = { version: '0.0.3', platforms: SEED_PLATFORMS };
+  const check = seedReleaseAvailable({ ...old, gh: never });
+  assert.equal(check.ok, false);
+  assert.match(check.reason, /libLLVM\.so\.15/);
+  const out = tmp(t);
+  await assert.rejects(fetchReleaseSeed({ ...old, out, download: never }), /refusing to fetch the release seed: .*libLLVM\.so\.15/);
+  assert.deepEqual(fs.readdirSync(out), []);
+  const plan = computeReleasePlan({ ...SEED_INPUTS, seedVersion: '0.0.3' });
+  assert.throws(() => formatGithubOutputs({ ...plan, seed: { source: 'release', version: '0.0.3', tag: 'v0.0.3', runId: '' } }),
+    /refusing to emit an incompatible release seed plan: .*libLLVM\.so\.15/);
+});
+
+test('an explicit LLVM-incompatible seed_version fails the plan; as the default pin it falls back to a run seed', () => {
+  const calls = [], logs = [];
+  const gh = (args) => { calls.push(args.join(' ')); return ghFor()(args); };
+  const options = { repo: 'cjcj-dev/cjcj', gh, pinsText: '{}', log: (l) => logs.push(l) };
+  const inputs = { ...SEED_INPUTS, seedVersion: '0.0.3' };
+  assert.throws(() => resolveReleasePlan({ ...inputs, seedVersionExplicit: true }, options), /seed_version 0\.0\.3 is unusable: .*libLLVM\.so\.15.*bootstrap=full/);
+  let plan;
+  try {
+    plan = resolveReleasePlan(inputs, options);
+  } catch (error) {
+    assert.doesNotMatch(String(error), /seed_version/);
+  }
+  assert.ok(logs.some((line) => /Default seed release unusable .*libLLVM\.so\.15/.test(line)), logs.join('\n'));
+  if (plan) assert.equal(plan.seed_version, '');
+  assert.ok(!calls.some((call) => /releases\/tags/.test(call)), calls.join('\n'));
 });

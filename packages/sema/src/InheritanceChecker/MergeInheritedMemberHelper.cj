@@ -126,29 +126,27 @@ func MergeUpperBoundsForInheritance(
     }
 }
 
-func SetPossibleInconsistentType(target: MemberSignature, src: MemberSignature, inconsistentTypes: TySet): Unit {
-    if (let Some(targetTy) <- GetMemberComparableTy(target)) {
-        inconsistentTypes.Add(targetTy)
-    }
-    if (let Some(srcTy) <- GetMemberComparableTy(src)) {
-        inconsistentTypes.Add(srcTy)
+func SetPossibleInconsistentType(target: MemberSignature, src: MemberSignature, inconsistentTypes: ModalTySet): Unit {
+    for (member in [target, src]) {
+        if (let Some(value) <- GetMemberComparableTy(member)) { inconsistentTypes.Add(value.ty, mode: value.mode) }
     }
 }
 
-private func GetMemberComparableTy(member: MemberSignature): Option<Ty> {
-    if (let Some(ty) <- member.ty) {
-        if (let Some(funcTy) <- (ty as FuncTy)) {
-            return funcTy.retTy
-        }
-        return ty
+private func GetMemberComparableTy(member: MemberSignature): Option<ModalMemberTy> {
+    let ty = member.ty ?? return None
+    if (let Some(funcTy) <- (ty as FuncTy)) { return ModalMemberTy(funcTy.retTy, funcTy.retMode) }
+    let mode = if ((let Some(decl) <- member.decl) && (let Some(propDecl) <- (decl as PropDecl))) {
+        PropertyMode(propDecl)
+    } else {
+        ASTMode.NOT
     }
-    return None
+    return ModalMemberTy(ty, mode)
 }
 
 func UpdateInconsistentTypesForInheritance(
     member: MemberSignature,
     parent: MemberSignature,
-    inconsistentTypes: TySet
+    inconsistentTypes: ModalTySet
 ): Unit {
     member.inconsistentTypes.AddAll(parent.inconsistentTypes)
     member.inconsistentTypes.AddAll(inconsistentTypes)

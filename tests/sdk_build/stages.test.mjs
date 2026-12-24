@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import { loadPins, repo } from '../../build/common.mjs';
 import { compilerHeap, compilerStageBudget, parallelCompilerBudget } from '../../build/lib/budget.mjs';
+import { darwinLlvmVersion } from '../../build/lib/darwin-cross.mjs';
 import { downloadFile } from '../../build/lib/download.mjs';
 import { cleanSdkEnvironment, sdkEnvironment } from '../../build/lib/environment.mjs';
 import { RELEASE_TARGETS, homebrewPrefix, sdkPlatform } from '../../build/lib/platforms.mjs';
@@ -41,21 +42,21 @@ test('source pins use full commit SHAs and select the expected tools revision',(
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
-  assert.equal(pins.repos.tools.sha,'b8d4c6599a952851af18c65535238606ad6271c0');
+  assert.equal(pins.repos.tools.sha,'b2d81e398517c5e6abb8128dcc88d6700a32393b');
 });
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'e76fd7f18b8ae844f907e874c76e2406742c61b3');
+  assert.equal(pins.repos.runtime.sha,'0e8a152e67eb499486f740311ee76d999132288f');
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'a140def5dbd639ca0d6ad92a93b119fbe392c053');
+  assert.equal(loadPins().repos.stdx.sha,'1bfdac8e19ce9afc5f483ef8d0cf57853fd4332e');
 });
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'bbce006d3c6a3d9a1b556b1bea4358e6e4b6b671');
+  assert.equal(pins.repos.llvm.sha,'4399077f05a5ad09150c04b38bec3ee055cc9c62');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
@@ -79,7 +80,7 @@ test('Release downloads the pinned Lombok jar for interop',()=>{
   assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
   assert.doesNotMatch(yaml,/\bmvn\b|--profile ci|--only cjpm/);
   assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
-  assert.match(yaml,/repos=tools,stdx,compiler/);
+  assert.match(yaml,/--repos tools,stdx,compiler/);
   assert.match(yaml,/repos\+=,javaInterop/);
 });
 
@@ -233,7 +234,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','host-sdk-extras-stdx-non-darwin','host-sdk-extras-tools-non-darwin','host-sdk-extras-stdx-darwin','host-sdk-extras-tools-darwin']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -250,12 +251,12 @@ for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap
 
 for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
   test('stage1 uses checkout link and heap inputs: '+key,{skip:process.platform==='win32'},()=>{
-    const {platform,llvmDirectory,llvmLibrary,os}=sdkPlatform(key);
+    const {platform,llvmDirectory,llvmLibrary,llvmVersion,os}=sdkPlatform(key);
     const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
     const packageText=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
     const codegen=effectiveLinkOptions(fs.readFileSync(path.join(repo,'packages/codegen/cjpm.toml'),'utf8'),platform);
     assert.ok(codegen.includes('runtime_shim/cjc_llvm_backend.o'));
-    assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary));
+    assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary.replace(llvmVersion,'${LLVM_VERSION}')));
     const link='runtime_shim/stage1-'+llvmLibrary;
     const llvmLibraryFile=path.resolve(repo,'../native/third_party/llvm',llvmDirectory,llvmLibrary);
     for(const supports of [true,false]){
@@ -264,16 +265,48 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
       assert.ok(flags.includes(path.normalize(link)));
       assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
       assert.ok(flags.includes('runtime_shim/libcjselfhost_support.a'));
-      assert.equal(flags.includes('runtime_shim/cjc_heap_defaults.o'),os==='linux');
+      assert.ok(flags.includes('runtime_shim/cjc_heap_defaults.o'),key+' must link cjc_heap_defaults.o');
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInit'),os==='linux');
       assert.ok(flags.includes('runtime_shim/cjc_llvm_backend.o'));
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),os==='linux'&&supports);
     }
-    if(os==='linux')assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c')));
+    assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c')));
     assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_mimalloc.c')));
     assert.ok(!workspaceText.includes('cjc_mimalloc.o'),'workspace cjpm.toml must not link cjc_mimalloc.o');
+    assert.ok(!workspaceText.includes('cjc_heap_defaults.o'),'workspace cjpm.toml must not link cjc_heap_defaults.o');
   });
 }
+
+test('Windows compiler links cjc_heap_defaults and --wrap for packages/cjc only, honoring supportsConfigV1',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
+  assert.ok(!workspaceText.includes('cjc_heap_defaults.o'));
+  assert.ok(!workspaceText.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+  for(const nonCompiler of ['packages/utils/cjpm.toml','packages/compiler_unittest/cjpm.toml']){
+    const text=fs.readFileSync(path.join(repo,nonCompiler),'utf8');
+    assert.ok(!text.includes('cjc_heap_defaults.o'),nonCompiler);
+    assert.ok(!text.includes('--wrap=CJ_MRT_CjRuntimeInit'),nonCompiler);
+  }
+  for(const supportsConfigV1 of [true,false]){
+    await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+      const cjcManifest=fs.readFileSync(path.join(source,'.native-link/packages/cjc/cjpm.toml'),'utf8');
+      const flags=effectiveLinkOptions(cjcManifest,'windows_x86_64');
+      assert.ok(flags.includes('runtime_shim/cjc_heap_defaults.o'));
+      assert.ok(flags.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+      assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),supportsConfigV1);
+      const unittestManifest=fs.readFileSync(path.join(source,'.native-link/packages/compiler_unittest/cjpm.toml'),'utf8');
+      const unittestFlags=effectiveLinkOptions(unittestManifest,'windows_x86_64');
+      assert.ok(!unittestFlags.includes('runtime_shim/cjc_heap_defaults.o'));
+      assert.ok(!unittestFlags.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+    },{supportsConfigV1});
+    const override=await buildWindowsCompilerOverrideLinkOption(
+      source,sdk,mingw,path.join(source,'.native-link'),{supportsConfigV1});
+    const tokens=override.split(/\s+/);
+    assert.ok(tokens.includes('runtime_shim/cjc_heap_defaults.o'));
+    assert.ok(tokens.includes('--wrap=CJ_MRT_CjRuntimeInit'));
+    assert.equal(tokens.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),supportsConfigV1);
+  }
+});
 
 const tuple='linux_x86_64_cjnative';
 function fixture(t){
@@ -313,7 +346,8 @@ function compilerFixture(t){
   exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture']);
   const commit=exec('git',['rev-parse','HEAD']);
   put(native+'/third_party/llvm/include/llvm/IR/Module.h');
-  put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM-15.so');
+  put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM.so.23.1');
+  put(native+'/third_party/llvm/lib/libcjcj-llvm-passes.a','passes');
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
@@ -341,6 +375,36 @@ echo stage1 > "$3/release/bin/cjc"
   exec(process.execPath,args(out+'-current'),{EXPECT_SHIM:'current shim'});
 });
 
+test('stage1 compiles at -O2 only when the host cjc is cjcj',linux,async t=>{
+  const {cjcIsSelfHosted}=await import('../../build/build-compiler.mjs');
+  const {dir,src,host,native,exec}=compilerFixture(t);
+  const cjc=host+'/bin/cjc',seen=dir+'/seen.toml';
+  put(host+'/tools/bin/cjpm','#!/bin/sh\nset -eu\ncp cjpm.toml "$SEEN"\nmkdir -p "$3/release/bin"\necho stage1 > "$3/release/bin/cjc"\n',0o755);
+  const original=fs.readFileSync(src+'/cjpm.toml','utf8');
+  const help=(text,status=0)=>`#!/bin/sh\necho '${text}'\nexit ${status}\n`;
+  for(const [name,script,selfHosted] of [
+    ['missing',null,false],['upstream',help('--apc, --aggressive-parallel-compile'),false],
+    ['broken',help('--apc-split-num <value>',1),false],['cjcj',help('--apc-split-num <value>'),true],
+  ]){
+    if(script)put(cjc,script,0o755);
+    assert.equal(cjcIsSelfHosted(cjc,process.env),selfHosted,name);
+    exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',dir+'/out-'+name],{SEEN:seen});
+    const options=/^\s*compile-option\s*=\s*(.*)$/m.exec(fs.readFileSync(seen,'utf8'))[1];
+    assert.match(options,selfHosted?/^"-O2 --trimpath /:/^"-O1 --trimpath /,name);
+    assert.doesNotMatch(options,/--apc/,name+' leaves partitioning to cjc');
+    assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),original,name);
+  }
+});
+
+test('only a stage1 built by upstream cjc drops to -O1',async()=>{
+  const {usesBootstrapO1}=await import('../../build/build-compiler.mjs');
+  assert.equal(usesBootstrapO1('stage1'),true);
+  assert.equal(usesBootstrapO1('stage1',{selfHostedHost:false}),true);
+  assert.equal(usesBootstrapO1('stage1',{selfHostedHost:true}),false);
+  for(const stage of ['stage2','stage3','installed'])for(const selfHostedHost of [false,true])
+    assert.equal(usesBootstrapO1(stage,{selfHostedHost}),false,stage);
+});
+
 test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   const {dir,src,host,native,out,shim,selected,commit,exec}=compilerFixture(t);
   const support=['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'];
@@ -348,8 +412,9 @@ test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage1 shim'
-test -f runtime_shim/stage1-libLLVM-15.so
+test -f runtime_shim/stage1-libLLVM.so.23.1
 grep -Fq 'compile-option = "-O1' cjpm.toml
+! grep -q -- '--apc' cjpm.toml || exit 49
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
@@ -519,11 +584,12 @@ test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "
 if [ "$EXPECTED_HEAP" = 6144MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
-grep -F "compile-option = \\"$EXPECTED_OPT" cjpm.toml >/dev/null || exit 47
+grep -F 'compile-option = "-O2' cjpm.toml >/dev/null || exit 47
+! grep -q -- --apc cjpm.toml || exit 48
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
-  put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM-15.so','N LLVM');
+  put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
@@ -538,8 +604,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'2':'3',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB',
-        EXPECTED_OPT:stage==='stage2'?'-O1':'-O2'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'2':'4',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
@@ -556,7 +621,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   const cjc=Buffer.concat([elfHeader(2),fs.readFileSync(parent+'/bin/cjc')]);
   put(parent+'/bin/cjc',cjc);
   put(parent+'/runtime/lib/'+tuple+'/libcangjie-runtime.so',elfHeader());
-  put(parent+'/third_party/llvm/lib/libLLVM-15.so',elfHeader());
+  put(parent+'/third_party/llvm/lib/libLLVM.so.23.1',elfHeader());
   cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist'],{},fixtureNativeTools(dir));
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const sdk=dir+'/fresh/cangjie';
@@ -570,7 +635,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',wasiTuple='wasm32_js_cjnative';
   for(const name of ['LICENSE','envsetup.sh','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
-  for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM-15.so'])
+  for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM.so.23.1'])
     put(sdk+'/'+name,elfHeader());
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
@@ -613,10 +678,10 @@ for(const [platform,tuple,suffix,osName,arch] of [
     const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
-    assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'4096MB');
+    assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'3072MB');
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
     assert.equal(build[build.indexOf('-t')+1],'relwithdebinfo');
-    assert.equal(build[build.indexOf('--jobs')+1],'3');
+    assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
     assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'validated R',platform+' std overwrote R');
     assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
@@ -649,7 +714,7 @@ test('stdlib installs runtime libboundscheck when runtime omits it (needed by cj
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   for(const stage of ['bootstrap-stdlib','final-stdlib']){
     const expectedType=stage==='final-stdlib'?'release':'relwithdebinfo';
-    for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'3','4096MB'],[128,32,'24','4096MB']]){
+    for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'4','3072MB'],[128,32,'32','3072MB']]){
       const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so');
       cli('build-stdlib',['--stage',stage,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],noHeap,hardware(dir,gib,cpus));
       const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
@@ -696,7 +761,8 @@ if(args[0]==='deps' && args.includes('--union'))console.log('mpdecimal python@3.
 // Stop after both installs, before the unrelated CMake download.
 if(args[0]==='--prefix')process.exit(42);
 `,0o755);
-  const child=spawnSync(process.execPath,[path.join(repo,'build/setup.mjs'),'deps','--platform','darwin-x64','--mode','prepare'],
+  put(dir+'/mac.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});");
+  const child=spawnSync(process.execPath,['--import',dir+'/mac.mjs',path.join(repo,'build/setup.mjs'),'deps','--platform','darwin-x64','--mode','prepare'],
     {env:{...process.env,PATH:dir,BREW_LOG:log},encoding:'utf8'});
   assert.equal(child.status,1,child.error?.message||child.stderr);
   assert.match(child.stderr,/brew --prefix python@3\.11 exited 42/);
@@ -836,8 +902,9 @@ test('whitespace-only cjHeapSize preserves the trimmed repository override in st
 
 // Drive the tools-only CLI and record its child commands for each LSP host.
 // Stand in for git, npm and tools/build.mjs; the stage copies real fixture outputs.
-for(const platform of ['linux-x64','windows-x64']){
-  test('frontend tools link the backend and LSP selects the stdx JSON layout for '+platform,linux,t=>{
+for(const platform of ['linux-x64','windows-x64'])for(const passes of [true,false]){
+  test(passes?'frontend tools link the backend with its LLVM passes and LSP selects the stdx JSON layout for '+platform:
+    'frontend tools fail before any build without the LLVM passes archive for '+platform,linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',p=sdkPlatform(platform);
     const windows=p.os==='win32',tools=src+'/tools',log=dir+'/tools.jsonl',preload=dir+'/children.mjs';
     put(tools+'/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');put(dir+'/lombok.jar');
@@ -845,12 +912,17 @@ for(const platform of ['linux-x64','windows-x64']){
     const emptyArchive='!<arch>\n';
     put(sdk+'/share/cjcj/cjo/'+archive,emptyArchive);put(backend,'backend');
     put(dir+'/foundation-import.o','import record');
+    if(passes){
+      const lib=sdk+'/third_party/llvm/lib/libcjcj-llvm-passes.a';
+      put(dir+'/passes-marker.o','cangjie passes');fs.mkdirSync(path.dirname(lib),{recursive:true});
+      assert.equal(spawnSync('ar',['rcs',lib,dir+'/passes-marker.o']).status,0);
+    }
     put(preload,`import fs from 'node:fs';
 import cp from 'node:child_process';
 const spawn=cp.spawnSync;
 cp.spawnSync=(cmd,args,options)=>{
   if(cmd.endsWith('/gendef.exe')){
-    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll')})throw Error('wrong DLL');
+    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll')})throw Error('wrong DLL');
     return {status:0,stdout:'EXPORTS'};
   }
   if(cmd.endsWith('/llvm-dlltool.exe'))return spawn('ar',['rcs',args.at(-1),${JSON.stringify(dir+'/foundation-import.o')}]);
@@ -878,8 +950,18 @@ cp.spawnSync=(cmd,args,options)=>{
   }
   return {status:0};
 };`);
-    cli('build-extras',['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
-      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{...mockLaunchers,JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'},['--import',preload]);
+    const args=['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
+      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'];
+    const env={...mockLaunchers,JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'};
+    if(!passes){
+      const child=spawnSync(process.execPath,['--import',preload,repo+'/build/build-extras.mjs',...args],
+        {cwd:repo,encoding:'utf8',env:{...process.env,...env}});
+      assert.equal(child.status,1,child.stderr);
+      assert.match(child.stderr,/ENOENT.*libcjcj-llvm-passes\.a/);
+      assert.equal(fs.existsSync(log),false,'no tool build may start');
+      return;
+    }
+    cli('build-extras',args,env,['--import',preload]);
     const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
     for(const {tool,launchers} of calls)assert.deepEqual(launchers,mockLaunchers,tool);
     function option(tool,key){
@@ -891,6 +973,8 @@ cp.spawnSync=(cmd,args,options)=>{
       ['cjhead','--frontend-dir'],['cjlint','--frontend-artifacts']]){
       const member=spawnSync('ar',['p',option(tool,flag)+'/'+archive,'cjc_llvm_backend.o'],{encoding:'utf8'});
       assert.equal(member.status,0,member.stderr);assert.equal(member.stdout,'backend',tool);
+      const pass=spawnSync('ar',['p',option(tool,flag)+'/'+archive,'passes-marker.o'],{encoding:'utf8'});
+      assert.equal(pass.status,0,pass.stderr);assert.equal(pass.stdout,'cangjie passes',tool);
       const members=spawnSync('ar',['t',option(tool,flag)+'/'+archive],{encoding:'utf8'});
       assert.equal(members.stdout.includes('foundation-import.o'),windows,tool);
       const shimFlag=['cjcompat','cjhead'].includes(tool)?'--shim':'--llvm-shim';
@@ -942,9 +1026,9 @@ test('Windows runtime load probes preserve a Path-only host environment',linux,t
   }
 });
 
-// Run the stage entry on a simulated Apple Silicon host. Record the arguments at
+// Run the stage entry on a simulated host. Record the arguments at
 // the subprocess boundary; these fixtures do not compile or execute Mach-O code.
-function darwinStage(dir,name,args,respond,extra={},options=[],arch='arm64'){
+function darwinStage(dir,name,args,respond,extra={},options=[],arch='arm64',host='darwin'){
   const preload=dir+'/host.mjs',log=dir+'/calls';
   put(preload,`
 import fs from 'node:fs';
@@ -952,10 +1036,11 @@ import cp from 'node:child_process';
 const exists=fs.existsSync;
 fs.existsSync=file=>file==='/opt/homebrew/bin/brew'||exists(file);
 Object.defineProperty(process,'arch',{value:${JSON.stringify(arch)}});
-Object.defineProperty(process,'platform',{value:'darwin'});
+Object.defineProperty(process,'platform',{value:${JSON.stringify(host)}});
+if(process.platform==='linux')fs.existsSync=file=>file==='/fixture/compiler-rt/libclang_rt.osx.a'||/^\\/usr\\/bin\\/.*-19$/.test(file)||exists(file);
 cp.spawnSync=(cmd,args,opts)=>{
   const env=opts?.env??process.env;
-  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET})+'\\n');
+  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,cwd:opts?.cwd,path:env.PATH,home:env.CANGJIE_HOME,host:env.STDX_HOST_CANGJIE_HOME,lsp:env.CANGJIE_LSP_PATH,heap:env.cjHeapSize,jobs:env.CANGJIE_BUILD_JOBS,targetArch:env.CJCJ_TARGET_ARCH,passes:env.CJCJ_LLVM_PASSES_LIB,arch:env.CMAKE_OSX_ARCHITECTURES,processor:env.CMAKE_APPLE_SILICON_PROCESSOR,toolchain:env.CMAKE_TOOLCHAIN_FILE,toolTarget:env.CJCJ_DARWIN_TOOL_TARGET,cc:env.CC,strip:env.CMAKE_STRIP,linker:env.CMAKE_LINKER,sdk:env.SDKROOT,ldflags:env.LDFLAGS})+'\\n');
   ${respond}
   return {status:0,stdout:''};
 };
@@ -989,13 +1074,16 @@ test('Linux runtime checks the installed ELF after runtime load probe',linux,t=>
 
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
 // The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
-function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'x86_64'}; if(cmd==='llvm-nm'||cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null,args=[]}={}){
+function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'x86_64'}; if(cmd==='llvm-nm'||cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null,args=[],host='darwin'}={}){
   const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
   for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
-  for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+  put(llvm+'/lib/python3.11/site-packages/lldb/__init__.py');
+  put(llvm+'/lib/libcjcj-llvm-passes.a');
+  put(llvm+'/lib/libcjcj-llvm-passes-plugin'+({'windows-x64':'.dll','darwin-arm64':'.dylib','darwin-x64':'.dylib'}[platform]??'.so'));
   put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
   if(cjMimalloc)put(src+'/llvm/llvm/cmake/modules/CJMimalloc.cmake');
+  if(host==='linux')put(work+'/python/lib/libpython3.11.dylib','',0o555);
   const root=vendor===null?repo:path.join(dir,vendor);
   const vendorDir=path.join(root,'runtime_shim/third_party/mimalloc');
   if(vendor!==null)put(vendorDir+'/src/static.c');
@@ -1014,7 +1102,7 @@ registerHooks({resolve(specifier,ctx,next){
     ? new URL('./fixture-common.mjs',import.meta.url).href : specifier,ctx);
 }});`);
   const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out,...args],respond,
-    {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader]);
+    {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader],host==='linux'?'x64':'arm64',host);
   result.calls=result.calls.filter(c=>c.cmd!=='<seed>');
   const configure=result.calls.find(c=>c.cmd==='cmake'&&c.args.some(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')));
   const childArgs=configure?configure.args.find(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')).slice(26).split(';'):null;
@@ -1036,11 +1124,14 @@ const nmRespond=(library,tools={},dyld='')=>`const file=args.at(-1),data=${JSON.
     return {status:0,stdout:file.endsWith('.o')||args.includes('--dyldinfo-only')?'':data.library};
   }`;
 const nmArgs=(calls,pattern)=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&pattern.test(c.args.at(-1))).map(c=>c.args.slice(0,-1));
-function linuxShimNm(missing){
+function shimNmSymbols(missing){
   const shim=fs.readFileSync(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp'),'utf8');
-  const symbols=[...shim.matchAll(/^[ \t]*extern "C" [^\n(]*?\b(\w+)\s*\(/gm)]
+  return [...shim.matchAll(/^[ \t]*extern "C" [^\n(]*?\b(\w+)\s*\(/gm)]
     .filter(match=>match[1]!==missing)
     .map(match=>'0000 T '+match[1]).join('\n');
+}
+function linuxShimNm(missing){
+  const symbols=shimNmSymbols(missing);
   return `
     if(cmd.endsWith('/llvm-nm'))
       return {status:0,stdout:args.at(-1).endsWith('.o')?${JSON.stringify(symbols)}:
@@ -1052,11 +1143,54 @@ test('build-llvm rejects a shim missing an LLVM export',linux,t=>{
   assert.equal(child.status,1);
   assert.match(child.stderr,/^Error: missing shim export LLVMSelfhostCreateAtomicLoad$/m);
 });
+// LLVM 23 LLDB ships no six.py and puts the _lldb extension in lldb/native/, one level below the
+// argument dumper. Unix installs links relative to the LLVM prefix; a Windows host installs copies.
+for(const [platform,lib,ext] of [['linux-x64','liblldb.so','.cpython-311-x86_64-linux-gnu.so'],
+  ['linux-aarch64','liblldb.so','.cpython-311-aarch64-linux-gnu.so'],['darwin-arm64','liblldb.dylib','.cpython-311-darwin.so'],
+  ['windows-x64','liblldb.dll','.cp311-win_amd64.pyd']]){
+  test('build-llvm bundles the LLVM 23 LLDB Python package: '+platform,{skip:process.platform==='win32'},t=>{
+    const win=platform==='windows-x64',exe=win?'.exe':'';
+    const {child,out}=llvmStage(t,platform,{},`
+      if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+        const llvm=args[1].replace(/work\\/compiler$/,'out')+'/third_party/llvm';
+        const pkg=llvm+'/lib/python3.11/site-packages/lldb';
+        for(const dir of [llvm+'/bin',pkg+'/native',pkg+'/utils'])fs.mkdirSync(dir,{recursive:true});
+        fs.writeFileSync(pkg+'/native/__init__.py','');fs.writeFileSync(pkg+'/utils/__init__.py','');
+        fs.writeFileSync(llvm+'/${win?'bin':'lib'}/${lib}','library');fs.writeFileSync(llvm+'/bin/lldb-argdumper${exe}','dumper');
+        const place=(rel,target,data)=>${win}?fs.writeFileSync(pkg+'/'+rel,data):fs.symlinkSync(target,pkg+'/'+rel);
+        place('native/_lldb${ext}','../../../../${lib}','library');
+        place('lldb-argdumper${exe}','../../../../bin/lldb-argdumper','dumper');
+      }
+      // The Windows CPython is built from source; its layout step creates the prefix.
+      if(cmd.endsWith('/PCbuild/amd64/python.exe'))fs.mkdirSync(args[args.indexOf('--copy')+1],{recursive:true});
+      if(cmd==='lipo')return {status:0,stdout:'x86_64'};
+      if(cmd==='dyld_info'||cmd.endsWith('llvm-nm')||/llvm-readobj/.test(cmd))return {status:42};
+    `);
+    // The run stops at the first symbol check, after bundling.
+    assert.match(child.stderr,/exited 42/);
+    assert.doesNotMatch(child.stderr,/six\.py|ENOENT/);
+    const llvm=fs.realpathSync(out+'/third_party/llvm');
+    const site=out+'/third_party/python/'+(win?'Lib':'lib/python3.11')+'/site-packages';
+    assert.ok(!fs.existsSync(site+'/six.py'));
+    for(const rel of ['__init__.py','native/__init__.py','utils/__init__.py'])assert.ok(fs.existsSync(site+'/lldb/'+rel),rel);
+    for(const [rel,target,data] of [['native/_lldb'+ext,'lib/'+lib,'library'],['lldb-argdumper'+exe,'bin/lldb-argdumper','dumper']]){
+      const file=site+'/lldb/'+rel;
+      assert.equal(fs.lstatSync(file).isSymbolicLink(),!win,rel);
+      if(!win){
+        assert.ok(!path.isAbsolute(fs.readlinkSync(file)),rel);
+        assert.ok(fs.existsSync(file),rel+' dangles: '+fs.readlinkSync(file));
+        assert.equal(fs.realpathSync(file),llvm+'/'+target);
+      }
+      assert.equal(fs.readFileSync(file,'utf8'),data);
+    }
+  });
+}
+
 test('Linux LLVM checks both the installed library and embedded Python ELF',linux,t=>{
   const {child,calls,out}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
     if(cmd==='cmake' && args[0]==='--install' && args.length===2){
       const out=args[1].replace(/work\\/compiler$/,'out');
-      for(const rel of ['third_party/llvm/lib/libLLVM-15.so','third_party/python/bin/python3.11',
+      for(const rel of ['third_party/llvm/lib/libLLVM.so.23.1','third_party/python/bin/python3.11',
         'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
         const target=out+'/'+rel;
         fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
@@ -1078,7 +1212,50 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   ]);
   assert.deepEqual(nmArgs(calls,/\/cjselfhost_llvmshim\.o$/),[['--defined-only','--extern-only']]);
   assert.ok(calls.some(({cmd,args})=>cmd==='cmake' && args.includes('lldb') && args.includes('cangjie-ast-support')));
-  assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM-15.so'));
+  assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM.so.23.1'));
+});
+
+test('Linux build-llvm guards LLDB RPATH and launches native lldb --version without LD_LIBRARY_PATH',linux,t=>{
+  const installStub=`
+    if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const rel of ['third_party/llvm/lib/libLLVM.so.23.1','third_party/llvm/lib/liblldb.so.23.1',
+        'third_party/python/bin/python3.11',
+        'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
+        const target=out+'/'+rel;
+        fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
+        fs.writeFileSync(target,rel.endsWith('.a')?'':Buffer.from(${JSON.stringify([...elfHeader()])}));
+      }
+    }
+    ${linuxShimNm()}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-V')
+      return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.35'))}};
+  `;
+
+  // RED: escaped \$ORIGIN/../lib fails closed before launching lldb --version.
+  const bad=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1',LD_LIBRARY_PATH:'/poison/lib'},`
+    ${installStub}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
+      return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [\\\\$ORIGIN/../lib]\\n'};
+  `,{host:'linux'});
+  assert.equal(bad.child.status,1,bad.child.stderr);
+  assert.match(bad.child.stderr,/backslash-escaped entry \[\\\$ORIGIN\/\.\.\/lib\]/);
+  assert.ok(!bad.calls.some(({cmd})=>cmd.endsWith('/bin/lldb')));
+
+  // GREEN: valid $ORIGIN/../lib passes and native lldb --version runs with LD_LIBRARY_PATH removed.
+  const good=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1',LD_LIBRARY_PATH:'/poison/lib'},`
+    ${installStub}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
+      return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN/../lib]\\n'};
+    if(cmd.endsWith('/third_party/llvm/bin/lldb')){
+      if(env.LD_LIBRARY_PATH!==undefined)return {status:99,stdout:'',stderr:'LD_LIBRARY_PATH leaked: '+env.LD_LIBRARY_PATH};
+      return {status:0,stdout:'lldb version 23.1.0\\n'};
+    }
+  `,{host:'linux'});
+  assert.equal(good.child.status,0,good.child.stderr);
+  assert.ok(good.calls.some(({cmd,args})=>cmd===good.out+'/third_party/llvm/bin/lldb' && args.join(' ')==='--version'));
+  assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===good.out+'/third_party/llvm/bin/lldb'));
+  assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===fs.realpathSync(good.out+'/third_party/llvm/lib/liblldb.so.23.1')));
 });
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
 const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
@@ -1226,6 +1403,50 @@ const fakeLayout=`
       fs.writeFileSync(file,'fresh');
     }
   }`;
+const windowsLlvmDlls=['libLLVM-23.1.dll','libLLVM-Foundation-23.1.dll',
+  'libclang.dll','libclang-cpp.dll','libLTO.dll','liblldb.dll'];
+
+function windowsLlvmStage(t,missing){
+  const exports=['X86','WebAssembly'].map((target,i)=>{
+    const name='LLVMInitialize'+target+'TargetInfo'+(target===missing?'Extra':'');
+    return 'Export {\r\n  Ordinal: '+(i+1)+'\r\n  Name: '+name+'\r\n  RVA: 0x1390\r\n}\r\n';
+  }).join('');
+  return llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:'',LLVM_VERSION:'23.1'},`
+    ${fakeLayout}
+    if(cmd==='cmake' && args[0]==='--install' && args[1].endsWith('/work/compiler')){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const name of ${JSON.stringify(windowsLlvmDlls)})
+        fs.writeFileSync(out+'/third_party/llvm/bin/'+name,'');
+      const lib=out+'/lib/windows_x86_64_cjnative';
+      fs.mkdirSync(lib,{recursive:true});
+      for(const name of ['libclang_rt-builtins.a','libclang_rt-profile.a'])fs.writeFileSync(lib+'/'+name,'');
+    }
+    if(cmd.endsWith('/llvm-readobj.exe')){
+      fs.accessSync(args[1]);
+      return {status:0,stdout:${JSON.stringify(exports)}};
+    }
+    if(cmd.endsWith('/llvm-nm.exe'))return {status:0,stdout:${JSON.stringify(shimNmSymbols())}};
+  `,{cjMimalloc:true});
+}
+
+test('Windows native verification reads the installed MinGW DLL and checks the COFF shim',{skip:process.platform==='win32'},t=>{
+  const {child,calls,out}=windowsLlvmStage(t);
+  assert.equal(child.status,0,child.stderr);
+  const llvm=out+'/third_party/llvm';
+  assert.deepEqual(calls.filter(c=>c.cmd.endsWith('/llvm-readobj.exe')).map(c=>c.args),
+    [['--coff-exports',llvm+'/bin/libLLVM-23.1.dll']]);
+  assert.deepEqual(calls.filter(c=>c.cmd.endsWith('/llvm-nm.exe')).map(c=>c.args),
+    [['--defined-only','--extern-only',llvm+'/runtime_shim/cjselfhost_llvmshim.o']]);
+});
+
+for(const target of ['X86','WebAssembly']){
+  test('Windows native verification rejects a partial COFF export name for '+target,{skip:process.platform==='win32'},t=>{
+    const {child}=windowsLlvmStage(t,target);
+    assert.equal(child.status,1);
+    assert.ok(child.stderr.includes('missing libLLVM '+target+' target export'),child.stderr);
+  });
+}
+
 test('Windows native base fills a missing CPython cache directory after a source build',{skip:process.platform==='win32'},t=>{
   // First run or pin bump: actions/cache restored nothing, so the directory does not exist.
   const cache=fixture(t)+'/missing/cpython';
@@ -1257,7 +1478,7 @@ test('Windows native base rebuilds over a cached CPython of another pin and refr
 // Tools the SDK installs (cangjie-compiler LLVM_BIN_INSTALL_PATTERN), compile_rtlib/build-llvm run,
 // or other LLVM targets depend on. None of them may be switched off.
 const requiredLlvmTools=['opt','llc','lli','llvm-ar','llvm-as','llvm-dis','llvm-link','llvm-lto','llvm-lto2','llvm-cov',
-  'llvm-profdata','llvm-profgen','llvm-nm','llvm-objcopy','llvm-objdump','llvm-symbolizer','llvm-config','llvm-dwarfdump',
+  'llvm-profdata','llvm-profgen','llvm-nm','llvm-objcopy','llvm-objdump','llvm-symbolizer','llvm-config',
   'lto','llvm-shlib','remarks-shlib','gold','llvm-driver','llvm-jitlistener'];
 const requiredClangTools=['driver','libclang','clang-shlib'];
 const unusedLlvmTools=['bugpoint','bugpoint-passes','dsymutil','dxil-dis','llvm-as-fuzzer','llvm-bcanalyzer','llvm-c-test',
@@ -1268,10 +1489,13 @@ const unusedLlvmTools=['bugpoint','bugpoint-passes','dsymutil','dxil-dis','llvm-
   'llvm-modextract','llvm-mt','llvm-opt-fuzzer','llvm-opt-report','llvm-pdbutil','llvm-rc','llvm-reduce','llvm-remark-size-diff',
   'llvm-rtdyld','llvm-rust-demangle-fuzzer','llvm-sim','llvm-size','llvm-special-case-list-fuzzer','llvm-split','llvm-stress',
   'llvm-strings','llvm-tapi-diff','llvm-tli-checker','llvm-undname','llvm-xray','llvm-yaml-numeric-parser-fuzzer',
-  'llvm-yaml-parser-fuzzer','obj2yaml','sancov','sanstats','split-file','verify-uselistorder','vfabi-demangle-fuzzer','yaml2obj'];
+  'llvm-yaml-parser-fuzzer','obj2yaml','sancov','sanstats','split-file','verify-uselistorder','vfabi-demangle-fuzzer','yaml2obj',
+  'llubi','llvm-cas','llvm-cas-fuzzer','llvm-cgdata','llvm-ctxprof-util','llvm-debuginfo-analyzer','llvm-dwarfdump',
+  'llvm-gpu-loader','llvm-ir2vec','llvm-offload-binary','llvm-offload-wrapper','llvm-readtapi','llvm-remarkutil'];
 const unusedClangTools=['amdgpu-arch','apinotes-test','c-index-test','clang-diff','clang-format','clang-format-vs','clang-fuzzer',
   'clang-import-test','clang-linker-wrapper','clang-nvlink-wrapper','clang-offload-bundler','clang-offload-packager',
-  'clang-offload-wrapper','clang-refactor','clang-rename','clang-repl','clang-scan-deps','diagtool'];
+  'clang-offload-wrapper','clang-refactor','clang-rename','clang-repl','clang-scan-deps','diagtool',
+  'clang-check','clang-extdef-mapping','clang-installapi','clang-ssaf-analyzer','clang-ssaf-format','clang-ssaf-linker','clang-sycl-linker','offload-arch'];
 const toolOption=(project,name)=>`-D${project}_TOOL_${name.toUpperCase().replaceAll('-','_')}_BUILD`;
 test('build-llvm unused tool lists never overlap the required SDK tools',()=>{
   for(const name of [...requiredLlvmTools,'llvm-readobj'])assert.ok(!unusedLlvmTools.includes(name),name);
@@ -1296,6 +1520,8 @@ for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','
     for(const name of requiredClangTools)
       assert.ok(!childArgs.some(arg=>arg.startsWith(toolOption('CLANG',name)+'=')),'required Clang tool disabled: '+name);
     // LLVM_BUILD_TOOLS=OFF would also drop the install rules of opt, llc, llvm-ar and the other shipped tools.
+    // llvm-locstats depends on llvm-dwarfdump, so dropping that tool needs the utilities off as well.
+    for(const flag of ['-DLLVM_INCLUDE_UTILS=OFF','-DLLVM_BUILD_UTILS=OFF','-DLLVM_INCLUDE_TESTS=OFF'])assert.ok(childArgs.includes(flag),flag);
     assert.ok(!childArgs.some(arg=>/^-D(LLVM_BUILD_TOOLS|LLVM_INCLUDE_TOOLS|LLVM_INSTALL_TOOLCHAIN_ONLY)=/.test(arg)),childArgs.join(' '));
   });
 }
@@ -1382,7 +1608,8 @@ for(const platform of ['darwin-arm64','darwin-x64']){
     put(src+'/bounds/header');put(src+'/flatbuffers/header');
     const llvm=out+'/third_party/llvm';
     for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','lldb'])put(llvm+'/bin/'+name);
-    for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+    put(llvm+'/lib/python3.11/site-packages/lldb/__init__.py');
+    for(const rel of ['libcjcj-llvm-passes.a','libcjcj-llvm-passes-plugin.dylib'])put(llvm+'/lib/'+rel);
     put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
 
     // Skip downloading the pinned archives; the stage still constructs the real CMake command.
@@ -1399,6 +1626,10 @@ registerHooks({resolve(specifier,ctx,next){
     assert.ok(configure.path.endsWith(':/opt/homebrew/opt/llvm@16/bin'));
     assert.ok(args.includes('-DCMAKE_CXX_COMPILER=/usr/bin/clang++'));
     const value=key=>args.find(a=>a.startsWith('-D'+key+'=')).slice(key.length+3);
+    for (const flag of ['LLDB_USE_SYSTEM_DEBUGSERVER','LLDB_SKIP_DSYM','LLDB_SKIP_STRIP','LLDB_ENABLE_PYTHON'])
+      assert.ok(value('CJCJ_LLDB_ARGS').includes('-D'+flag+'=ON'));
+    // LLVM 23 defaults to a separate Python plugin on Darwin that never looks at the bundled Python.
+    assert.ok(value('CJCJ_LLDB_ARGS').includes('-DLLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=OFF'));
     const wrapper=value('CMAKE_TOOLCHAIN_FILE'),intel=platform==='darwin-x64';
     if(intel){
       assert.equal(configure.arch,undefined);
@@ -1413,6 +1644,8 @@ registerHooks({resolve(specifier,ctx,next){
       assert.ok(value('CJCJ_LLDB_ARGS').includes('-DPython3_LIBRARY='+work+'/python/lib/libpython3.11.dylib'));
       assert.ok(value('CANGJIE_LLVM_BUILD_ARGS').includes('-DCLANG_TABLEGEN='+work+'/host-tablegen/bin/clang-tblgen'));
       assert.ok(value('CJCJ_LLDB_ARGS').includes('-DLLDB_TABLEGEN_EXE='+work+'/host-tablegen/bin/lldb-tblgen'));
+      assert.ok(value('CANGJIE_LLVM_BUILD_ARGS').includes('-DLLVM_NATIVE_TOOL_DIR='+work+'/host-tablegen/bin'));
+      assert.ok(calls.some(c=>c.cmd==='cmake'&&c.args.includes(work+'/host-tablegen')&&c.args.includes('llvm-config')));
       assert.ok(!calls.some(c=>c.cmd==='arch'||c.cmd===work+'/python/bin/python3'));
     }
     else assert.equal(wrapper,src+'/compiler/cmake/darwin_aarch64_toolchain.cmake');
@@ -1428,10 +1661,194 @@ registerHooks({resolve(specifier,ctx,next){
     if(intel)assert.equal(shim[i+1],'x86_64');
     const slices=calls.filter(c=>c.cmd==='lipo').map(c=>c.args);
     assert.deepEqual(slices,intel?['../flatbuffers/bin/flatc','lib/libLLVM.dylib','lib/liblldb.dylib','bin/llc','lib/libxml2.dylib',
-      'runtime_shim/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
+      'lib/libcjcj-llvm-passes-plugin.dylib','runtime_shim/cjselfhost_llvmshim.o'].map(rel=>['-archs',path.join(llvm,rel)]):[]);
 
   });
 }
+
+test('Darwin cross tools prefer LLVM 19 and fall back to a complete LLVM 18 suite',()=>{
+  assert.equal(darwinLlvmVersion(()=>true),19);
+  assert.equal(darwinLlvmVersion(v=>v===18),18);
+  assert.throws(()=>darwinLlvmVersion(()=>false),/requires clang/);
+});
+
+test('Darwin environment discovers a system debugserver and preserves explicit overrides',linux,t=>{
+  const source=fs.readFileSync(path.join(repo,'build/templates/darwin.sh'),'utf8');
+  assert.doesNotMatch(source,/codesign|third_party\/llvm\/bin\/debugserver/);
+  const root=fixture(t),script=source.slice(source.indexOf('if [ -z "${LLDB_DEBUGSERVER_PATH+x}"'));
+  const paths=script.match(/\/[^\s]+\/debugserver/g);
+  assert.equal(paths.length,2);
+  assert.ok(paths[0].startsWith('/Library/Developer/CommandLineTools/'));
+  assert.ok(paths[1].startsWith('/Applications/Xcode.app/'));
+  const discover=(override)=>{
+    const env={LLDB_DEBUGSERVER_PATH:override};
+    const result=spawnSync('sh',['-eu','-c',script.replaceAll('    /','    '+root+'/')+
+      'printf "%s" "${LLDB_DEBUGSERVER_PATH-unset}"'],{env,encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout;
+  };
+  assert.equal(discover(),'unset');
+  put(root+paths[1],'',0o755);
+  assert.equal(discover(),root+paths[1]);
+  put(root+paths[0],'',0o755);
+  assert.equal(discover(),root+paths[0]);
+  assert.equal(discover(''),'');
+  assert.equal(discover('/custom'),'/custom');
+});
+
+const appleEnv={MACOS_SDK_ROOT:'/fixture/MacOSX.sdk',MACOS_SDK_VERSION:'15.2'};
+for(const [platform,arch,processor] of [['darwin-arm64','arm64','aarch64'],['darwin-x64','x86_64','x86_64']]){
+  test('Linux configures Darwin LLVM, host TableGen and target Python for '+platform,linux,t=>{
+    const {child,calls,childArgs,lldbArgs,work,configure}=llvmStage(t,platform,
+      {...appleEnv,CMAKE_CXX_COMPILER_LAUNCHER:'sccache'},`
+      if(cmd.endsWith('/llvm-otool-19')){
+        if(args[0]==='-D')return {status:0,stdout:'/install/lib/libpython3.11.dylib'};
+        if(args[0]==='-L')return {status:0,stdout:'lldb:\\n/install/lib/libpython3.11.dylib (compatibility version)'};
+        return {status:0,stdout:'cmd LC_CODE_SIGNATURE'};
+      }
+      if(cmd.endsWith('/llvm-lipo-19'))return {status:0,stdout:'${arch}'};
+      if(cmd.endsWith('/llvm-objdump-19'))return {status:0,stdout:
+        '0x00000012  _LLVMInitializeX86TargetInfo\\n0x00000015  _LLVMInitializeWebAssemblyTargetInfo'};
+      if(cmd.endsWith('/llvm-nm-19'))return {status:42};
+    `,{host:'linux'});
+    assert.equal(child.status,1);
+    assert.match(child.stderr,/llvm-nm-19 --defined-only --extern-only .* exited 42/);
+    const wrapper=work+'/linux_cross_darwin_'+sdkPlatform(platform).arch+'_toolchain.cmake';
+    const toolchain=fs.readFileSync(wrapper,'utf8'),triple=arch+'-apple-macos12.0';
+    for(const setting of ['SYSTEM_NAME Darwin','SYSTEM_PROCESSOR '+processor,'OSX_ARCHITECTURES '+arch,
+      'OSX_DEPLOYMENT_TARGET 12.0','OSX_SYSROOT "'+appleEnv.MACOS_SDK_ROOT+'"','C_COMPILER /usr/bin/clang-19',
+      'CXX_COMPILER /usr/bin/clang++-19','OBJCXX_COMPILER_TARGET '+triple,'ASM_COMPILER_TARGET '+triple,
+      'LINKER /usr/bin/ld64.lld-19','AR /usr/bin/llvm-ar-19','RANLIB /usr/bin/llvm-ranlib-19',
+      'EXE_LINKER_FLAGS_INIT "-fuse-ld=lld /fixture/compiler-rt/libclang_rt.osx.a"','FIND_ROOT_PATH_MODE_PROGRAM NEVER','FIND_ROOT_PATH_MODE_LIBRARY ONLY'])
+      assert.ok(toolchain.includes('set(CMAKE_'+setting),setting);
+    assert.ok(toolchain.includes('darwin_'+processor+'_toolchain.cmake'));
+    assert.equal(fs.readlinkSync(work+'/darwin-tools-bin/lipo'),'/usr/bin/llvm-lipo-19');
+    for(const [option,value] of [['path',appleEnv.MACOS_SDK_ROOT],['version','15.2']])
+      assert.equal(spawnSync(work+'/darwin-tools-bin/xcrun',['--sdk','macosx','--show-sdk-'+option],
+        {env:appleEnv,encoding:'utf8'}).stdout.trim(),value);
+    assert.doesNotMatch(configure.path,/homebrew/);
+    for(const args of [configure.args,childArgs,lldbArgs])
+      assert.ok(args.includes('-DCMAKE_TOOLCHAIN_FILE='+wrapper));
+    const host=calls.find(c=>c.args.includes(work+'/host-tablegen') && c.args.includes('-G'));
+    assert.ok(host && !host.args.some(a=>/OSX_ARCHITECTURES|TOOLCHAIN_FILE/.test(a)));
+    assert.ok(calls.some(c=>c.cmd==='tar'&&c.args.some(a=>a.includes('x86_64-unknown-linux-gnu'))));
+    assert.ok(!calls.some(c=>c.cmd.startsWith(work+'/python/') || c.cmd==='dyld_info'));
+    // Every host tool LLVM looks for must exist in this directory, or it builds a nested NATIVE/ tree.
+    assert.ok(childArgs.includes('-DLLVM_NATIVE_TOOL_DIR='+work+'/host-tablegen/bin'));
+    const hostTools=calls.find(c=>c.cmd==='cmake'&&c.args.includes('--build')&&c.args.includes(work+'/host-tablegen')).args;
+    for(const name of ['llvm-tblgen','clang-tblgen','llvm-config'])assert.ok(hostTools.includes(name),name);
+    for(const arg of ['DARWIN_osx_CACHED_SYSROOT='+appleEnv.MACOS_SDK_ROOT,'DARWIN_macosx_CACHED_SYSROOT='+appleEnv.MACOS_SDK_ROOT,
+      'DARWIN_macosx_OVERRIDE_SDK_VERSION=15.2',
+      'DARWIN_osx_ARCHS='+arch,'DARWIN_osx_BUILTIN_ARCHS='+arch,'CMAKE_LIPO=/usr/bin/llvm-lipo-19',
+      'COMPILER_RT_ENABLE_IOS=OFF','COMPILER_RT_BUILD_SANITIZERS=OFF','COMPILER_RT_BUILD_BUILTINS=ON',
+      'COMPILER_RT_BUILD_PROFILE=ON','COMPILER_RT_BUILD_LIBFUZZER=ON','CLANG_TABLEGEN='+work+'/host-tablegen/bin/clang-tblgen'])
+      assert.ok(childArgs.includes('-D'+arg),arg);
+    assert.ok(!childArgs.includes('-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON'));
+    for(const arg of ['LLDB_USE_SYSTEM_DEBUGSERVER=ON','LLDB_SKIP_DSYM=ON','LLDB_SKIP_STRIP=ON',
+      'LLDB_ENABLE_PYTHON=ON','LLDB_ENABLE_SWIG=ON','LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=OFF',
+      'LLDB_PYTHON_EXT_SUFFIX=.cpython-311-darwin.so',
+      'Python3_EXECUTABLE='+work+'/host-python/bin/python3','Python3_INCLUDE_DIRS='+work+'/python/include/python3.11',
+      'Python3_LIBRARIES='+work+'/python/lib/libpython3.11.dylib','SECURITY_FRAMEWORK:STRING=-framework Security'])
+      assert.ok(lldbArgs.includes('-D'+arg),arg);
+    assert.deepEqual(calls.find(c=>c.cmd==='sccache').args.slice(0,5),
+      ['/usr/bin/clang++-19','--target='+triple,'-isysroot',appleEnv.MACOS_SDK_ROOT,'-stdlib=libc++']);
+    const edits=calls.filter(c=>c.cmd.endsWith('/llvm-install-name-tool-19'));
+    assert.deepEqual(edits.map(c=>c.args[0]),['-id','-change']);
+    assert.ok(calls.indexOf(edits[0])<calls.indexOf(configure));
+    const signed=calls.filter(c=>c.cmd==='rcodesign').map(c=>c.args);
+    assert.deepEqual(signed,arch==='arm64'?edits.map(c=>['sign',c.args.at(-1)]):[]);
+    assert.equal(fs.statSync(work+'/python/lib/libpython3.11.dylib').mode&0o777,0o555);
+    assert.ok(calls.some(c=>c.cmd.endsWith('/llvm-objdump-19')&&c.args.includes('--exports-trie')));
+  });
+
+  test('Linux validates the stripped Darwin runtime without dlopen for '+platform,linux,t=>{
+    const dir=fixture(t),out=dir+'/out',tuple=sdkPlatform(platform).tuple;
+    put(out+'/runtime/lib/'+tuple+'/libcangjie-runtime.dylib');
+    for(const name of ['thread','aio'])put(out+'/lib/'+tuple+'/libcangjie-'+name+'.a');
+    put(dir+'/bin/python3','',0o755);
+    const {child,calls}=darwinStage(dir,'build-runtime',['--platform',platform,'--sources',dir+'/src','--out',out],`
+      if(cmd.endsWith('/llvm-lipo-19'))return {status:0,stdout:'${arch}'};
+      if(cmd.endsWith('/llvm-otool-19'))return {status:0,stdout:
+        'cmd LC_ID_DYLIB name @rpath/libcangjie-runtime.dylib (offset 24) Load command 2 cmd LC_BUILD_VERSION platform 1 minos 12.0 ${arch==='arm64'?'Load command 3 cmd LC_CODE_SIGNATURE':''}'};
+      if(cmd.endsWith('/llvm-nm-19'))return {status:0,stdout:'000000 T _CJ_MCC_HandleReturnSafepoint'};
+    `,{...appleEnv,PATH:dir+'/bin'},[],'x64','linux');
+    assert.equal(child.status,0,child.stderr);
+    const build=calls.find(c=>c.args.includes('--target'));
+    assert.equal(build.args[build.args.indexOf('--target')+1],'darwin-'+processor);
+    assert.equal(build.args[build.args.indexOf('--target-sysroot')+1],appleEnv.MACOS_SDK_ROOT);
+    assert.equal(build.cc,'/usr/bin/clang-19');
+    assert.equal(build.strip,'/usr/bin/llvm-strip-19');
+    assert.equal(build.linker,'/usr/bin/ld64.lld-19');
+    assert.equal(build.sdk,appleEnv.MACOS_SDK_ROOT);
+    assert.equal(build.ldflags,'-fuse-ld=lld /fixture/compiler-rt/libclang_rt.osx.a');
+    assert.equal(calls.some(c=>c.cmd==='rcodesign'),arch==='arm64');
+    assert.ok(!calls.some(c=>c.cmd.endsWith('/load') || c.cmd==='xcrun'));
+    assert.equal(calls.at(-1).args[0],'-gU');
+  });
+}
+
+test('Apple SDK packing prunes all three SDKs and unpack exports the archived version',linux,t=>{
+  const dir=fixture(t),cache=dir+'/cache',github=dir+'/github';
+  const versions={macosx:'15.3',iphoneos:'18.3',iphonesimulator:'18.3'};
+  for(const [name,Version] of Object.entries(versions))
+    put(dir+'/'+name+'/SDKSettings.json',JSON.stringify({Version}));
+  for(const name of ['osx','ios','iossim'])put(dir+'/-print-resource-dir/lib/darwin/libclang_rt.'+name+'.a');
+  const {child,calls}=darwinStage(dir,'setup',['apple-sdks','--dir',cache],`
+    if(cmd==='xcrun')return {status:0,stdout:${JSON.stringify(dir)}+'/'+args[1]};
+    if(cmd==='tar'&&env.COPYFILE_DISABLE!=='1')return {status:17};
+    if(cmd==='zstd')fs.writeFileSync(args.at(-1)+'.zst','archive');
+  `);
+  assert.equal(child.status,0,child.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cache+'/sdk-versions.json')),versions);
+  const copies=calls.filter(c=>c.cmd==='rsync');
+  assert.equal(copies.length,3);
+  for(const {args} of copies){
+    for(const pattern of ['/usr/lib/swift','/usr/share','/usr/bin','/usr/libexec','*.swiftmodule',
+      '*.swiftinterface','*.swiftdoc','*.abi.json','*.docc','Documentation','**/Resources/*'])
+      assert.ok(args.includes('--exclude='+pattern),pattern);
+    assert.ok(args.includes('--include=SDKSettings.*'));
+  }
+  const tar=calls.find(c=>c.cmd==='tar').args;
+  assert.ok(tar.includes('--no-xattrs') && tar.includes('--no-mac-metadata'));
+  assert.deepEqual(tar.slice(-5),['compiler-rt','sdk-versions.json','MacOSX.sdk','iPhoneOS.sdk','iPhoneSimulator.sdk']);
+  assert.deepEqual(calls.find(c=>c.cmd==='zstd').args.slice(0,2),['-T0','-9']);
+  put(cache+'/MacOSX.sdk/stale');
+  const unpack=darwinStage(dir,'setup',['unpack-apple-sdks','--dir',cache],`
+    const root=${JSON.stringify(cache)};
+    if(cmd!=='tar'||args[1]!==root+'/apple-sdks.tar.zst'||fs.existsSync(root+'/MacOSX.sdk/stale'))
+      return {status:17};
+    fs.writeFileSync(root+'/sdk-versions.json',${JSON.stringify(JSON.stringify(versions))});
+    for(const sdk of ['MacOSX','iPhoneOS','iPhoneSimulator']){
+      fs.mkdirSync(root+'/'+sdk+'.sdk');
+      fs.writeFileSync(root+'/'+sdk+'.sdk/SDKSettings.json','{}');
+    }
+    fs.mkdirSync(root+'/compiler-rt');
+    for(const name of ['osx','ios','iossim'])fs.writeFileSync(root+'/compiler-rt/libclang_rt.'+name+'.a','rt');
+  `,{GITHUB_ENV:github},[],'x64','linux');
+  assert.equal(unpack.child.status,0,unpack.child.stderr);
+  assert.equal(fs.readFileSync(github,'utf8'),'MACOS_SDK_ROOT='+cache+'/MacOSX.sdk\nMACOS_SDK_VERSION=15.3\n');
+});
+
+test('Darwin runtime rejects incorrect Mach-O metadata and missing exports',linux,t=>{
+  for(const [bad,error] of [['arch',/expected only arm64/],['signature',/missing arm64 signature/],
+    ['id',/wrong Darwin runtime install name/],['version',/expected macOS 12.0/],['symbol',/missing CJ_MCC/]]){
+    const dir=fixture(t),out=dir+'/out',tuple=sdkPlatform('darwin-arm64').tuple;
+    put(out+'/runtime/lib/'+tuple+'/libcangjie-runtime.dylib');
+    for(const name of ['thread','aio'])put(out+'/lib/'+tuple+'/libcangjie-'+name+'.a');
+    put(dir+'/bin/python3','',0o755);
+    const {child}=darwinStage(dir,'build-runtime',['--platform','darwin-arm64','--sources',dir+'/src','--out',out],`
+      const bad='${bad}';
+      if(cmd.endsWith('/llvm-lipo-19'))return {status:0,stdout:bad==='arch'?'arm64 x86_64':'arm64'};
+      if(cmd.endsWith('/llvm-otool-19'))return {status:0,stdout:
+        'cmd '+(bad==='id'?'LC_LOAD_DYLIB':'LC_ID_DYLIB')+' name @rpath/libcangjie-runtime.dylib (offset 24) '+
+        'Load command 2 cmd LC_BUILD_VERSION platform 1 minos '+(bad==='version'?'13.0':'12.0')+
+        (bad==='signature'?'':' Load command 3 cmd LC_CODE_SIGNATURE')};
+      if(cmd.endsWith('/llvm-nm-19'))return {status:0,stdout:'000000 T _CJ_MCC_HandleReturnSafepointHelper'};
+    `,{...appleEnv,PATH:dir+'/bin'},[],'x64','linux');
+    assert.equal(child.status,1,bad);
+    assert.match(child.stderr,error,bad);
+  }
+});
 
 test('Rosetta is probed before the first Intel binary runs',{skip:process.platform==='win32'},t=>{
   for(const installed of [true,false]){
@@ -1519,6 +1936,23 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
   }
 });
 
+test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:process.platform==='win32'},t=>{
+  const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk';
+  const uvBin=dir+'/setup-uv/bin';
+  put(out+'.src/target/release/bin/main');
+  const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,'--out',out],`
+    if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{PATH:uvBin+':'+process.env.PATH},[],'x64');
+  assert.equal(child.status,0,child.stderr);
+  const uv=calls.filter(c=>c.cmd==='uv');
+  assert.deepEqual(uv.map(c=>c.args[3]),['./scripts/download.py','./scripts/cjpm.py']);
+  for(const c of uv){
+    assert.equal(c.home,sdk);
+    assert.ok(c.path.split(':').includes(uvBin),'cjbind must preserve setup-uv on PATH');
+  }
+  assert.ok(!uv[1].args.includes('--target'));
+  assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
+});
+
 test('Intel runtime loads thin runtime library without boundscheck',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),src=dir+'/sources',out=dir+'/runtime',tuple='darwin_x86_64_cjnative';
   const lib=out+'/runtime/lib/'+tuple;
@@ -1580,21 +2014,29 @@ function releaseHosts(){return parseYaml('.github/workflows/release-host-sdk.yml
 const setupRunner='./.github/actions/setup-runner';
 
 test('release produces exactly one overlay for every package dependency',linux,()=>{
-  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'stage2-darwin':stage2Darwin,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,'package-non-darwin':pkg}=workflow;
+  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,'package-non-darwin':pkg}=workflow;
   assert.ok(plan?.steps.some(s=>s.run?.includes('build/release-plan.mjs')));
-  assert.ok(stage2Linux&&stage2Darwin&&coreNonDarwin&&coreDarwin&&extras&&extrasDarwin&&cross&&crossDarwin);
+  assert.ok(stage2Linux&&!workflow['stage2-darwin']&&coreNonDarwin&&coreDarwin&&extras&&extrasDarwin&&cross&&crossDarwin);
   // Packaging is split per upstream family; each family needs only its own producers.
   const packageNeeds={
     'package-non-darwin':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-non-darwin','plan'],
-    'package-darwin':['cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],
-    'package-darwin-x64':['host-sdk-extras-darwin-x64','plan'],
+    'package-darwin':['apple-sdks-pack','apple-sdks-probe','cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],
+    'package-darwin-x64':['apple-sdks-pack','apple-sdks-probe','host-sdk-extras-darwin-x64','plan'],
   };
   for(const [name,needs] of Object.entries(packageNeeds)){
     const job=workflow[name];
     assert.deepEqual([...job.needs].sort(),needs,name);
     assert.equal(job.strategy.matrix,`\${{ fromJSON(needs.plan.outputs.package_${name.slice('package-'.length).replaceAll('-','_')}_matrix) }}`,name);
-    assert.deepEqual(job.steps,pkg.steps,name);
-    assert.deepEqual(job.env,pkg.env,name);
+    if(name.startsWith('package-darwin')){
+      assert.equal(job.env.TARGETS,name==='package-darwin'?'${{ join(matrix.targets, \',\') }}':'${{ matrix.key }}',name);
+      assert.deepEqual(job.steps,workflow['package-darwin'].steps,name);
+      assert.equal(job.env.CROSS,pkg.env.CROSS,name);
+      assert.equal(job.env.CROSS_RUN_IDS,pkg.env.CROSS_RUN_IDS,name);
+      assert.ok(job.steps.some(s=>/for target in "\$\{targets\[@\]\}"; do/.test(s.run??'')),name);
+    }else{
+      assert.deepEqual(job.steps,pkg.steps,name);
+      assert.deepEqual(job.env,pkg.env,name);
+    }
   }
   assert.equal(workflow.package,undefined,'no global package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
@@ -1635,7 +2077,7 @@ test('release produces exactly one overlay for every package dependency',linux,(
   };
   assert.deepEqual(RELEASE_TARGETS.map(p=>p.key).sort(),Object.keys(expected).sort());
   assert.deepEqual([...new Set(Object.values(expected).flat())].sort(),producers.sort());
-  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-extras-'+p.host]?.steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
+  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-extras-'+p.host]?.env.PLATFORM===p.host&&workflow['host-sdk-extras-'+p.host].steps.some(s=>s.with?.name==='host-sdk-${{ env.PLATFORM }}'&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
   assert.equal(pkg.env.CROSS,'${{ join(matrix.cross, \',\') }}');
   assert.equal(pkg.env.CROSS_RUN_IDS,'${{ needs.plan.outputs.cross_run_ids }}');
   const download=pkg.steps.find(s=>/^node build\/ci\.mjs overlays$/m.test(s.run??''));
@@ -1783,8 +2225,8 @@ for(const row of crossRows){
     assert.deepEqual(build.filter(arg=>arg.startsWith('--build-args=')),[
       ...(target.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]),'--build-args=--warn-off=deprecated',
     ]);
-    assert.equal(build[build.indexOf('--jobs')+1],'3');
-    assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'4096MB');
+    assert.equal(build[build.indexOf('--jobs')+1],'4');
+    assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'3072MB');
     assert.deepEqual(build.filter(v=>v.startsWith('--include=')),['--include='+include]);
     for(const [arg,value] of [['--target',target],['--target-toolchain',tool],['--target-sysroot',sysroot]])assert.equal(build[build.indexOf(arg)+1],value);
     const libs=build.filter(v=>v.startsWith('--target-lib=')).map(v=>v.slice(13));
@@ -1826,7 +2268,7 @@ test('WASI builds std.core without compiler sources or an include argument',linu
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
   put(src+'/bounds/include/b.h');put(src+'/bounds/src/b.c');put(src+'/pcre2/p.h');
   put(dir+'/sysroot/marker');put(rt+'/runtime/lib/'+tuple+'/libcangjie-runtime.a','runtime');
-  put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 4096MB/3 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
+  put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 3072MB/4 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
   put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo obj > "$2"\n',0o755);
   put(bin+'/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
   put(dir+'/cache wrapper',`#!/bin/sh
@@ -1893,10 +2335,10 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stage3Jobs,stage3Mb,stage2Jobs,stage2Mb] of [
-    [7,3,2,2688,1,5376,1,6737],[16,4,3,4096,3,6144,2,6144],[128,32,24,4096,16,6144,16,6144]
+    [7,3,2,2688,1,5376,1,6737],[16,4,4,3072,4,6144,2,6144],[128,32,32,3072,16,6144,16,6144]
   ]){
     const mem=gib*GiB;
-    assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
+    assert.deepEqual(parallelCompilerBudget(cpus,{},mem,undefined,'linux'),{jobs:String(jobs),cjHeapSize:mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stage3Jobs),cjHeapSize:stage3Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stage2Jobs),cjHeapSize:stage2Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage1',p,undefined,{},mem,cpus),
@@ -1907,8 +2349,8 @@ test('compiler budgets divide the host memory across active processes',()=>{
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
     // An explicit heap is a per-compiler ceiling: it must not serialize the stdlib (fcd148fbe1 regression).
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'3',cjHeapSize:'6GB'});
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:'16GB'},mem),{jobs:'3',cjHeapSize:'16GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem,undefined,'linux'),{jobs:'4',cjHeapSize:'6GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:'16GB'},mem,undefined,'linux'),{jobs:'4',cjHeapSize:'16GB'});
     for(const stage of ['stage2','stage3']){
       const auto=compilerStageBudget(stage,p,undefined,{},mem,4);
       const got=compilerStageBudget(stage,p,undefined,{[key]:'16GB'},mem,4);
@@ -1931,6 +2373,16 @@ function hardware(dir,gib,cpus){
 }
 const noHeap={cjHeapSize:'',CJCJ_HEAP_SIZE:''},macTuple='darwin_x86_64_cjnative';
 const macros=['unittest.testmacro','unittest.mock.mockmacro','deriving'];
+// The backend object needs the target SDK's pass archive in the same frontend archive: Darwin cjcompat force-loads it.
+function assertPassesMerged(calls,sdk){
+  const ar=calls.filter(c=>c.cmd.endsWith('/llvm-ar'));
+  assert.deepEqual(ar.map(c=>[c.args[0],c.args[2]]),[
+    ['rs',sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o'],
+    ['qLs',sdk+'/third_party/llvm/lib/libcjcj-llvm-passes.a']]);
+  assert.match(ar[0].args[1],/\/frontend-cjo\/codegen@cjcj\/libcodegen@cjcj\.a$/);
+  assert.equal(ar[1].args[1],ar[0].args[1]);
+  assert.ok(calls.indexOf(ar[1])<calls.findIndex(c=>c.args[1]==='build'));
+}
 function macInputs(dir) {
   const parent=dir+'/stage2',src=dir+'/src',native=dir+'/native',rt=dir+'/runtime',out=dir+'/out';
   for(const bin of ['opt','llc','ld64.lld'])put(parent+'/third_party/llvm/bin/'+bin,'arm');
@@ -2005,7 +2457,7 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
     const b=calls[1];assert.equal(b.lsp,out+'/tools/lib');assert.equal(b.path.split(':')[0],b.host+'/bin');assert.equal(b.heap,'4096MB');
     assert.deepEqual(b.args.slice(2),['build','-t','release','--target','darwin-x86_64','--target-toolchain','/usr/bin',
       '--target-sysroot','/fixture/MacOSX.sdk','--include='+native+'/include','--target-lib=/opt/homebrew/opt/openssl@3/lib',
-      '--build-args=--experimental','--build-args=--enable-local-mode','--build-args=--cfg','--build-args=local_mode_api=off','--jobs','3']);
+      '--build-args=--experimental','--build-args=--enable-local-mode','--build-args=--cfg','--build-args=local_mode_api=on','--jobs','3']);
     assert.deepEqual(calls[2].args.slice(2),['install','--prefix',out+'/stdx']);
     assert.deepEqual(calls.slice(3).map(c=>[c.cmd,...c.args]),dylibs.map(name=>['lipo','-archs',libs+name]));
     assert.ok(!fs.existsSync(parent+'/modules/'+macTuple));
@@ -2020,7 +2472,9 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     put(source+'/packages/cjc/cjpm.toml',manifest);put(source+'/cjpm.toml','compile-option = "-O2"\n');
     put(source+'/packages/chir/src/Enums.cj',fs.readFileSync(repo+'/packages/chir/src/Enums.cj'));
     put(source+'/schema/StdxChirFormat.fbs');
-    for(const rel of ['third_party/llvm/lib/libLLVM.dylib','third_party/llvm/bin/opt','third_party/flatbuffers/bin/flatc'])
+    const passes='third_party/llvm/lib/libcjcj-llvm-passes.a';
+    put(parent+'/'+passes,'arm');
+    for(const rel of ['third_party/llvm/lib/libLLVM.dylib',passes,'third_party/llvm/bin/opt','third_party/flatbuffers/bin/flatc'])
       put(native+'/'+rel,'intel');
     for(const dir of ['lib/'+macTuple,'runtime/lib/'+macTuple,'modules/'+macTuple,'third_party/flatbuffers/modules'])
       put(std+'/'+dir+'/current','final');
@@ -2050,7 +2504,10 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.deepEqual(effectiveLinkOptions(during,'darwin_aarch64'),effectiveLinkOptions(manifest,'darwin_aarch64'));
     const build=calls.find(c=>c.cmd===host+'/tools/bin/cjpm');
     assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','2']);assert.equal(build.heap,'6144MB');
-    assert.equal(calls.find(c=>c.args[0]?.endsWith('build_shim.mjs')).targetArch,'x86_64');
+    const shim=calls.find(c=>c.args[0]?.endsWith('build_shim.mjs'));
+    assert.equal(shim.targetArch,'x86_64');
+    // CANGJIE_HOME is the arm64 SDK, whose passes archive is arm64.
+    assert.equal(shim.passes,native+'/'+passes);
     if(fail){assert.match(child.stderr,/exited 42/);continue;}
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
@@ -2178,7 +2635,7 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
     const lines=fs.readFileSync(dir+'/log','utf8').trim().split('\n');
     assert.equal(lines.length,4);
     assert.ok(lines[3].includes('-arch x86_64'));
-    assert.ok(lines[3].includes('-I'+dir+'/sdk/third_party/llvm/include -c '+src+'/cjc_llvm_backend.cpp'));
+    assert.ok(lines[3].includes('-I'+dir+'/sdk/third_party/llvm/include -I'+dir+'/llvm_passes/include -c '+src+'/cjc_llvm_backend.cpp'));
     for(const [i,name] of ['cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].entries()){
       assert.ok(lines[i].includes('-arch x86_64'));assert.ok(lines[i].includes(name+'.c'));
     }
@@ -2193,6 +2650,29 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
   }
 });
 
+test('build_shim selects the target LLVM pass archive over CANGJIE_HOME and rejects a missing explicit one',linux,t=>{
+  const {dir,src,host,native,selected,exec}=compilerFixture(t);
+  const archive='third_party/llvm/lib/libcjcj-llvm-passes.a',output=src+'/runtime_shim/libcjcj-llvm-passes.a';
+  const explicit=dir+'/explicit/passes.a',missing=dir+'/missing/passes.a';
+  put(host+'/'+archive,'host');put(native+'/'+archive,'native');put(explicit,'explicit');
+  const env={CANGJIE_HOME:host,CJCJ_TARGET_OS:'',CJCJ_LLVM_INCLUDE_DIR:native+'/third_party/llvm/include',
+    CJCJ_LLVM_LIBRARY_DIR:native+'/third_party/llvm/lib',CJCJ_LLVM_SHIM_O:selected,CJCJ_LLVM_PASSES_LIB:''};
+  for(const [extra,source,contents] of [
+    [{CJCJ_LLVM_PASSES_LIB:explicit},explicit,'explicit'],
+    [{},native+'/'+archive,'native'],
+    [{CJCJ_LLVM_LIBRARY_DIR:''},host+'/'+archive,'host'],
+  ]){
+    fs.rmSync(output,{force:true});
+    const log=exec(process.execPath,['runtime_shim/build_shim.mjs'],{...env,...extra});
+    assert.equal(fs.readFileSync(output,'utf8'),contents);
+    assert.ok(log.split('\n').includes(`selected: ${output} (from ${source})`),log);
+  }
+  fs.rmSync(output);
+  const error=exec(process.execPath,['runtime_shim/build_shim.mjs'],{...env,CJCJ_LLVM_PASSES_LIB:missing},1);
+  assert.ok(error.includes('CJCJ_LLVM_PASSES_LIB does not exist: '+missing),error);
+  assert.equal(fs.existsSync(output),false);
+});
+
 // Windows mimalloc wrapping needs the paired import library AND runtime DLL;
 // each case is its own test so a cut guard reports exactly which case turned red.
 async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
@@ -2201,8 +2681,8 @@ async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
   put(source+'/packages/cjc/cjpm.toml',fs.readFileSync(repo+'/packages/cjc/cjpm.toml','utf8'));
   put(source+'/runtime_shim/cjselfhost_llvmshim.o','shim');
   put(source+'/runtime_shim/cjc_mimalloc_win_shim.o','win-shim');
-  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','llvm');
-  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','llvm-f');
+  put(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll','llvm');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll','llvm-f');
   if(importLib)put(sdk+'/third_party/llvm/lib/libmimalloc.dll.a','mimalloc-imp');
   if(dll)put(sdk+'/third_party/llvm/bin/libmimalloc.dll','mimalloc-dll');
   put(mingw+'/x86_64-w64-mingw32/lib/libc++.dll.a','cxx');
@@ -2240,6 +2720,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
 test('Native Intel tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(out+'/third_party/llvm/lib/libcjcj-llvm-passes.a','intel passes');
   put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--sources',src,'--cjbind',dir+'/cjbind'],`
@@ -2252,6 +2733,7 @@ test('Native Intel tools validate the copied Node and all six installed executab
   assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),[
     out+'/tools/bin/node',...['cjpm','cjfmt','hle','cjcov','cjtrace-recover','cjcompat'].map(n=>out+'/tools/bin/'+n)
   ].map(f=>['-archs',f]));
+  assertPassesMerged(calls,out);
   assert.equal(fs.existsSync(out+'/.target-tools'),false);
   assert.ok(!calls.some(c=>c.args.includes('build.py')));
 });
@@ -2265,6 +2747,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   put(out+'/bin/cjc','intel');
   for(const rel of ['lib','modules','runtime/lib'])put(out+'/'+rel+'/'+macTuple+'/marker','intel');
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(out+'/third_party/llvm/lib/libcjcj-llvm-passes.a','intel passes');
   put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');
   put(dir+'/cjbind','intel');
   put(node,'intel node');
@@ -2288,6 +2771,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   for(const c of builds)assert.equal(c.toolTarget,triple);
   const ar=calls.find(c=>c.cmd.endsWith('/llvm-ar'));
   assert.equal(ar.cmd,builds[0].home+'/third_party/llvm/bin/llvm-ar');
+  assertPassesMerged(calls,out);
   assert.equal(builds[1].args[builds[1].args.indexOf('--cjpm-sdk')+1],cjpm);
   assert.deepEqual(builds[1].args.slice(-2),['--target',triple]);
   assert.match(fs.readFileSync(builds[4].toolchain,'utf8'),/set\(CANGJIE_TRIPLE x86_64-apple-darwin\)/);
@@ -2360,47 +2844,39 @@ await installedLanguage(inputs,sdk,sdkPlatform(platform),work,cleanSdkEnvironmen
   });
 }
 
-test('Release builds and packages the Intel SDK on Apple Silicon with x64 Node for smoke only',linux,()=>{
+test('Release cross-builds and packages both Darwin SDKs on Linux and ships the Darwin node',linux,()=>{
   const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs['package-darwin-x64'];
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
-  assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
-  assert.equal(intel.with.runner,'macos-15');
-  assert.deepEqual(intel.needs,['plan','stage2-darwin','stage2-linux']);
-  assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
-  assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
+  assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform.startsWith('darwin-')));
+  assert.equal(intel.with.runner,'ubuntu-24.04');
+  assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.linux_sdk_artifact }}');
+  assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}');
   const steps=releaseHosts().jobs['host-sdk-core'].steps;
-  const [arm,...setups]=steps.filter(s=>s.uses===setupRunner);
-  assert.equal(arm.with.architecture,"${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
-  assert.deepEqual(setups,[]);
-  const intelSteps=steps.filter(s=>s.if==="inputs.platform == 'darwin-x64'");
-  const cross=steps.find(s=>s.name==='Cross-build stage 3 with the ARM64 compiler');
-  const gate=intelSteps.find(s=>s.run?.includes('stage3-smoke'));
-  const archive=steps.find(s=>s.with?.name==='host-sdk-core-${{ inputs.platform }}');
-  assert.match(cross.run,/--stage stage3 --platform darwin-x64/);
-  // The Intel core job builds only stage 3: stdx and tools moved to host-sdk-extras-darwin-x64.
+  // The core job builds only stage 3: stdx and tools belong to the extras jobs.
   assert.ok(!steps.some(s=>s.run?.includes('build-extras.mjs')));
-  assert.ok(!steps.some(s=>s.with?.name==='host-sdk-darwin-x64'));
-  assert.match(gate.run,/darwin-x64-node --out.*\nnode build\/setup\.mjs rosetta --platform darwin-x64\n"\$RUNNER_TEMP\/darwin-x64-node\/node" .*stage3-smoke/);
-  assert.ok(steps.indexOf(cross)<steps.indexOf(gate)&&steps.indexOf(gate)<steps.indexOf(archive));
-  const extras=jobs['host-sdk-extras-darwin-x64'];
-  assert.deepEqual(extras.needs,['plan','host-sdk-darwin-x64']);
-  assert.equal(extras['runs-on'],'macos-15');
-  assert.equal(extras.steps.find(s=>s.uses===setupRunner).with.architecture,'arm64');
-  const stdx=extras.steps.find(s=>s.run?.includes('build-extras.mjs --only stdx'));
-  const rosetta=extras.steps.find(s=>s.run?.includes('setup.mjs rosetta --platform darwin-x64'));
-  const tools=extras.steps.find(s=>s.run?.includes('build-extras.mjs --only tools'));
-  const upload=extras.steps.find(s=>s.with?.name==='host-sdk-darwin-x64');
-  assert.match(stdx.run,/^node build\/build-extras\.mjs --only stdx --platform darwin-x64 --sdk \.\.\/host-sdk --host-sdk \.\.\/stage2 /);
-  assert.match(rosetta.run,/darwin-x64-node --out "\$RUNNER_TEMP\/darwin-x64-node"/);
-  // cjfmt must use the freshly built Intel cjpm, never a legacy ARM64 host SDK.
-  assert.match(tools.run,/^node build\/build-extras\.mjs --only tools --platform darwin-x64 .*--host-sdk \.\.\/stage2 --cjpm-sdk \.\.\/host-sdk .*--target-node "\$RUNNER_TEMP\/darwin-x64-node\/node"$/);
-  assert.doesNotMatch(JSON.stringify(extras),/arm-host/);
-  const at=s=>extras.steps.indexOf(s);
-  assert.ok(at(stdx)<at(rosetta)&&at(rosetta)<at(tools)&&at(tools)<at(upload));
-  assert.deepEqual(pkg.needs,['plan','host-sdk-extras-darwin-x64']);
-  assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
+  for(const [name,platform] of [['host-sdk-extras-tools-darwin','${{ matrix.platform }}'],['host-sdk-extras-tools-darwin-x64','darwin-x64']]){
+    const extras=jobs[name],at=s=>extras.steps.indexOf(s),run=text=>extras.steps.find(s=>s.run?.includes(text));
+    assert.equal(extras.env.PLATFORM,platform);
+    const node=run('setup.mjs "$PLATFORM-node"'),openssl=run('setup.mjs darwin-openssl'),build=run('build-extras.mjs'),linuxHost=run('setup.mjs host-sdk');
+    const cache=extras.steps.find(s=>s.id==='openssl_cache');
+    const upload=extras.steps.find(s=>s.with?.name==='extras-tools-${{ env.PLATFORM }}');
+    assert.match(node.run,/--out "\$RUNNER_TEMP\/darwin-node"$/);
+    // cjfmt runs the cjpm of --cjpm-sdk on the Linux runner; the frontend it links comes from --sdk.
+    assert.match(build.run,/build-extras\.mjs --only stdx,tools --stdx-subset minimal --platform "\$PLATFORM" --sdk \.\.\/host-sdk --host-sdk \.\.\/linux-sdk --cjpm-sdk \.\.\/linux-host .*--target-node "\$RUNNER_TEMP\/darwin-node\/node"$/);
+    assert.equal(linuxHost.run,'node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host');
+    assert.equal(linuxHost.if,"steps.extras_cache.outputs.cache-hit != 'true'");
+    // One OpenSSL per architecture; a hit skips setup.mjs, so the build exports its library itself.
+    assert.equal(cache.with.path,'.darwin-openssl');
+    assert.match(cache.with.key,/^darwin-openssl-v1-\$\{\{ env\.PLATFORM \}\}-\$\{\{ hashFiles\('build\/setup\.mjs', 'build\/lib\/darwin-cross\.mjs', 'build\/pins\.json'\) \}\}$/);
+    assert.equal(openssl.run,'node build/setup.mjs darwin-openssl --platform "$PLATFORM" --out .darwin-openssl');
+    assert.match(openssl.if,/steps\.openssl_cache\.outputs\.cache-hit != 'true'/);
+    assert.match(build.run,/export CJCJ_NATIVE_OPENSSL_LIB="\$PWD\/\.darwin-openssl\/lib"/);
+    const order=[cache,openssl,node,linuxHost,build,upload].map(at);
+    assert.deepEqual(order,[...order].sort((a,b)=>a-b));
+    assert.ok(order[0]>=0);
+  }
   const runner=pkg.steps.findIndex(s=>s.uses===setupRunner);
-  assert.ok(runner>=0 && runner<pkg.steps.findIndex(s=>s.run?.includes('--verify-relocated')));
+  assert.ok(runner>=0 && runner<pkg.steps.findIndex(s=>s.run?.includes('package-sdk.mjs')));
   assert.equal(pkg.steps[runner].with,undefined);
   const action=parseYaml('.github/actions/setup-runner/action.yml').runs.steps;
   const node=action.findIndex(s=>s.uses?.startsWith('actions/setup-node@'));
@@ -2544,7 +3020,8 @@ test('standalone Linux harness resolves both libraries from the member directory
     assert.ok(ffi.includes('cjselfhost_test = { path = "../../runtime_shim" }'));
     const flags=effectiveLinkOptions(manifest,'linux_'+arch);
     assert.ok(flags.includes('-lcjselfhost_support'));
-    assert.ok(!flags.some(arg=>arg.startsWith('runtime_shim/')));
+    assert.ok(flags.includes('runtime_shim/libcjcj-llvm-passes.a'));
+    assert.ok(!flags.some(arg=>arg.startsWith('runtime_shim/')&&arg!=='runtime_shim/libcjcj-llvm-passes.a'));
   }
 });
 
@@ -2552,8 +3029,8 @@ test('Darwin and MinGW link native test inputs for compiler_unittest and keep fr
   for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
     const windows=platform==='windows_x86_64';
     const flags=windows
-      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll',
-        '${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll',
+      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-${LLVM_VERSION}.dll',
+        '${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-${LLVM_VERSION}.dll',
         '${CANGJIE_HOME}/bin/libc++.dll','${CANGJIE_HOME}/bin/libunwind.dll']
       : ['-export_dynamic','-lc++','${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib',
         '-rpath','${CANGJIE_HOME}/third_party/llvm/lib'];
@@ -2573,8 +3050,8 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
   put(source+'/cjpm.toml',fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8'));
   put(source+'/packages/basic/src/Version.cj','package basic');
   const lib=path.join(mingw,'x86_64-w64-mingw32/lib');
-  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
-  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
+  put(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll','dll');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-23.1.dll','dll');
   for(const name of ['libc++','libunwind']){
     put(path.join(lib,name+'.a'),'static');
     put(path.join(lib,name+'.dll.a'),'import');
@@ -2585,6 +3062,42 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
   }
   return {source,sdk,mingw,lib};
 }
+
+test('MinGW pass archive links keep LLVM 23 system libraries in staged packages and CLI overrides',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+  const archive='runtime_shim/libcjcj-llvm-passes.a';
+  const libraries=['-lntdll','-lpsapi','-lshell32','-lole32','-luuid','-ladvapi32','-lws2_32'];
+  function check(flags,name){
+    const last=flags.lastIndexOf(archive);
+    assert.ok(last>=0,name+' missing pass archive');
+    for(const lib of libraries) assert.ok(flags.indexOf(lib)>last,name+' missing '+lib+' after pass archive');
+  }
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    for(const name of windowsLinkMembers){
+      const manifest=fs.readFileSync(path.join(source,'.native-link/packages',name,'cjpm.toml'),'utf8');
+      check(effectiveLinkOptions(manifest,'windows_x86_64'),name);
+      for(const platform of ['linux_x86_64','darwin_aarch64'])
+        assert.ok(!effectiveLinkOptions(manifest,platform).includes('-lntdll'),name+' '+platform);
+    }
+  });
+  const override=await buildWindowsCompilerOverrideLinkOption(source,sdk,mingw,path.join(source,'.native-link'));
+  check(override.split(/\s+/),'--override-link-option');
+});
+
+test('Windows stages replace both LLVM version placeholders with the selected SDK DLLs',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const expected=['libLLVM-23.1.dll','libLLVM-Foundation-23.1.dll'].map(name=>
+    fs.realpathSync(path.join(sdk,'third_party/llvm/bin',name)).replaceAll('\\','/'));
+  const check=flags=>assert.deepEqual(flags.filter(arg=>arg.includes('/third_party/llvm/bin/')),expected);
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    for(const name of windowsLinkMembers){
+      const manifest=fs.readFileSync(path.join(source,'.native-link/packages',name,'cjpm.toml'),'utf8');
+      check(effectiveLinkOptions(manifest,'windows_x86_64'));
+    }
+  });
+  const override=await buildWindowsCompilerOverrideLinkOption(source,sdk,mingw,path.join(source,'.native-link'));
+  check(override.split(/\s+/));
+});
 
 test('Windows stage links are direct and leave package manifests intact during the build',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
@@ -2614,7 +3127,7 @@ test('Windows stage links are direct and leave package manifests intact during t
       const text=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const flags=effectiveLinkOptions(text,'windows_x86_64');
       assert.ok(!flags.some(arg=>arg.startsWith('@')),name);
-      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/libLLVM-15.dll').replaceAll('\\','/')),name);
+      assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/libLLVM-23.1.dll').replaceAll('\\','/')),name);
     }
   };
   await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
@@ -2777,7 +3290,7 @@ test('Windows response files link both shim objects and the exact C++ runtime im
     const args=changes['packages/'+name+'/cjpm.toml'].args;
     assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
     assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);
-    assert.ok(args.some(a=>a.endsWith('libLLVM-15.dll')),name);
+    assert.ok(args.some(a=>a.endsWith('libLLVM-23.1.dll')),name);
     for(const dll of ['libc++.dll.a','libunwind.dll.a'])assert.ok(args.includes(fs.realpathSync(path.join(lib,dll))),name);
     for(const bare of ['-lc++','-lunwind'])assert.ok(!args.includes(bare),name+' '+bare);
   }
@@ -2855,11 +3368,11 @@ test('build-runtime relies on runtime install for cjthread/aio archives without 
 test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI overrides without mutating manifests',async t=>{
   const dir=fixture(t);
   assert.deepEqual(
-    compilerCliOverrideArgs({stage:'stage2',source:dir,linkOption:'-rpath $ORIGIN'}),
+    compilerCliOverrideArgs({bootstrapO1:true,source:dir,linkOption:'-rpath $ORIGIN'}),
     ['--opt-level','1','--override-compile-option',`--trimpath ${JSON.stringify(path.resolve(dir).replaceAll('\\','/'))}`,'--override-link-option','-rpath $ORIGIN'],
   );
   assert.deepEqual(
-    compilerCliOverrideArgs({stage:'installed',source:dir,debug:true,linkOption:''}),
+    compilerCliOverrideArgs({source:dir,debug:true,linkOption:''}),
     [],
   );
   const workspaceToml='[workspace]\nlink-option = "runtime_shim/cjc_runtime_config.o"\n';
@@ -2883,15 +3396,15 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
   const winSrc=path.join(dir,'win-src'),winSdk=path.join(dir,'win-sdk'),winMingw=path.join(dir,'win-mingw');
   put(path.join(winSrc,'cjpm.toml'),workspaceToml);
   put(path.join(winSrc,'packages/cjc/cjpm.toml'),
-    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
-  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-15.dll'),'llvm');
-  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-Foundation-15.dll'),'llvmf');
+    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-23.1.dll'),'llvm');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'),'llvmf');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),'cxx');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libunwind.dll.a'),'unwind');
   const winLink=await buildWindowsCompilerOverrideLinkOption(winSrc,winSdk,winMingw,path.join(winSrc,'.native-link'));
   assert.ok(winLink.includes('runtime_shim/cjc_runtime_config.o'),winLink);
   assert.match(winLink,/--stack=0x4000000/);
-  assert.match(winLink,/libLLVM-15\.dll/);
+  assert.match(winLink,/libLLVM-23\.1\.dll/);
   assert.match(winLink,/libc\+\+\.dll\.a/);
 
   // Non-zero cjpm build --help exit must fail closed even if output mentions flag names.
@@ -2931,7 +3444,7 @@ mkdir -p "$tdir/release/bin"
 printf 'built' > "$tdir/release/bin/cjc"
 `,0o755);
   assert.equal(cjpmSupportsCliOverrides(host+'/tools/bin/cjpm',process.env),true);
-  put(native+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(native+'/third_party/llvm/lib/libLLVM.so.23.1','LLVM');
   put(native+'/third_party/llvm/bin/lldb');
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   const origToml='[workspace]\ncompile-option = "-O2"\n';
@@ -2945,7 +3458,7 @@ printf 'built' > "$tdir/release/bin/cjc"
   put(parent+'/bin/cjc-frontend','parent');
   put(parent+'/tools/bin/chir-dis','parent');
   put(parent+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
-  put(parent+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(parent+'/third_party/llvm/lib/libLLVM.so.23.1','LLVM');
   put(parent+'/third_party/llvm/bin/lldb');
   put(std+'/modules/'+tuple+'/current','std');
   put(std+'/lib/'+tuple+'/current','std');
@@ -2959,8 +3472,8 @@ printf 'built' > "$tdir/release/bin/cjc"
     {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),
       RECORD_ARGS:seenArgs,RECORD_TOML:seenToml,RECORD_PKG_TOML:seenPkgToml,RECORD_BIN_STATE:binState});
   const argv=fs.readFileSync(seenArgs,'utf8').trim().split('\n');
-  assert.ok(argv.includes('--opt-level')&&argv[argv.indexOf('--opt-level')+1]==='1',JSON.stringify(argv));
-  assert.ok(argv.includes('--override-compile-option'),JSON.stringify(argv));
+  assert.ok(!argv.includes('--opt-level'),'stage2 is built by our stage1 and keeps -O2');
+  assert.match(argv[argv.indexOf('--override-compile-option')+1],/^--trimpath "[^"]*"$/,'nothing but --trimpath is overridden');
   assert.ok(argv.includes('--override-link-option'),JSON.stringify(argv));
   assert.equal(fs.readFileSync(seenToml,'utf8'),origToml,'workspace cjpm.toml must not be mutated');
   assert.equal(fs.readFileSync(seenPkgToml,'utf8'),origPkgToml,'packages/cjc/cjpm.toml must not be mutated');
@@ -3313,7 +3826,11 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
 
   if(process.platform!=='linux')return;
   const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
-  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/libLLVM-15.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const name of windowsLlvmDlls){
+    put(path.join(sdk,'third_party/llvm/bin',name));
+    put(path.join(sdk,'tools/bin',name));
+  }
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
@@ -3328,8 +3845,8 @@ cp.spawnSync=(cmd,args)=>{
       cjdb:fs.existsSync(path.join(root,'tools/bin/cjdb.exe')),
       xmlInLlvm:fs.existsSync(path.join(root,'third_party/llvm/bin/libxml2.dll')),
       xmlInTools:fs.existsSync(path.join(root,'tools/bin/libxml2.dll')),
-      dupLlvmInTools:fs.existsSync(path.join(root,'tools/bin/libLLVM-15.dll')),
-      dupLldbInTools:fs.existsSync(path.join(root,'tools/bin/liblldb.dll')),
+      llvmBin:fs.readdirSync(path.join(root,'third_party/llvm/bin')),
+      toolsBin:fs.readdirSync(path.join(root,'tools/bin')),
       hasEntry:fs.existsSync(path.join(root,'bin/cjc.exe.entry')),
       hasLibexec:fs.existsSync(path.join(root,'libexec')),
       hasTargetTools:fs.existsSync(path.join(root,'.target-tools')),
@@ -3349,8 +3866,10 @@ cp.spawnSync=(cmd,args)=>{
   assert.equal(pack.cjdb,true);
   assert.equal(pack.xmlInLlvm,true);
   assert.equal(pack.xmlInTools,false);
-  assert.equal(pack.dupLlvmInTools,false);
-  assert.equal(pack.dupLldbInTools,false);
+  for(const name of windowsLlvmDlls){
+    assert.ok(pack.llvmBin.includes(name),name);
+    assert.ok(!pack.toolsBin.includes(name),name);
+  }
   assert.equal(pack.hasEntry,false);
   assert.equal(pack.hasLibexec,false);
   assert.equal(pack.hasTargetTools,false);
@@ -3399,7 +3918,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const {installCjdb,ensureLinuxToolRunpath}=await import('../../build/lib/sdk-install.mjs');
   const dir=fixture(t),sdk=path.join(dir,'sdk');
   put(path.join(sdk,'third_party/llvm/bin/lldb'),'lldb',0o755);
-  put(path.join(sdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm');
+  put(path.join(sdk,'third_party/llvm/lib/libLLVM.so.23.1'),'llvm');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0'),'py10');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so'),'py');
   put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0.bak'),'bak');
@@ -3412,7 +3931,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const cjdbPatchCalls=[];
   installCjdb(sdk,sdkPlatform('linux-x64'),{
     readelfCapture:(_cmd,args)=>args[1]===frontendSo
-      ? ' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n'
+      ? ' 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n'
       : ' 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]\n',
     patchelfRun:(cmd,args)=>cjdbPatchCalls.push([cmd,args]),
   });
@@ -3426,7 +3945,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const expectedToolsLibRpath='$ORIGIN:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib';
   installCjdb(sdk,sdkPlatform('linux-x64'),{
     readelfCapture:(_cmd,args)=>args[1]===frontendSo
-      ? ` 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n 0x000000000000000f (RPATH) Library rpath: [${expectedToolsLibRpath}]\n`
+      ? ` 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n 0x000000000000000f (RPATH) Library rpath: [${expectedToolsLibRpath}]\n`
       : '',
     patchelfRun:()=>{throw Error('must not invoke patchelf when DT_RPATH already matches');},
   });
@@ -3438,7 +3957,7 @@ test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensure
   const calls=[];
   const patchelfRun=(cmd,args)=>calls.push([cmd,args]);
   assert.equal(ensureLinuxToolRunpath(elfBin,sdkPlatform('linux-x64'),{
-    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n',
+    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libLLVM.so.23.1]\n',
     patchelfRun,
   }),true);
   assert.deepEqual(calls,[['patchelf',['--force-rpath','--set-rpath','$ORIGIN/../lib:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib',elfBin]]]);
@@ -3489,7 +4008,7 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
     assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
   }
 
-  // Every workspace package linking Linux libLLVM-15.so must embed DT_RPATH to
+  // Every workspace package linking Linux libLLVM.so.${LLVM_VERSION} must embed DT_RPATH to
   // ${CANGJIE_HOME}/third_party/llvm/lib so cjpm test works without LD_LIBRARY_PATH pollution.
   for(const entry of fs.readdirSync(path.join(repo,'packages'),{withFileTypes:true})){
     if(!entry.isDirectory())continue;
@@ -3502,10 +4021,10 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
       assert.equal(seenTables.has(table),false,entry.name+' duplicate TOML table ['+table+']');
       seenTables.add(table);
     }
-    if(!text.includes('libLLVM-15.so'))continue;
+    if(!text.includes('/libLLVM.so.'))continue;
     for(const plat of ['linux_x86_64','linux_aarch64']){
       const flags=effectiveLinkOptions(text,plat);
-      assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so'),entry.name+' '+plat);
+      assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION}'),entry.name+' '+plat);
       assert.ok(flags.includes('--disable-new-dtags'),entry.name+' '+plat+' missing --disable-new-dtags');
       const rpathIdx=flags.indexOf('-rpath');
       assert.ok(rpathIdx>=0&&flags[rpathIdx+1]==='${CANGJIE_HOME}/third_party/llvm/lib',entry.name+' '+plat+' missing -rpath');
@@ -3568,7 +4087,7 @@ test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in 
   // startStage carries cjc-stage1 + symlinks even when native ships a regular tools/bin/chir-dis.
   const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
-  put(native+'/third_party/llvm/lib/libLLVM-15.so');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
+  put(native+'/third_party/llvm/lib/libLLVM.so.23.1');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
   put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
   startStage(out,host,native,std,next,p);
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage1'),'utf8'),'stage1-elf');
@@ -3601,20 +4120,20 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
         ? { jobs: '2', cjHeapSize: '5120MB' }
         : { jobs: '2', cjHeapSize: '5376MB' });
       assert.deepEqual(budget(16, 4), platform === 'linux-x64' && stage === 'stage3'
-        ? { jobs: '3', cjHeapSize: '6144MB' }
+        ? { jobs: '4', cjHeapSize: '6144MB' }
         : { jobs: '2', cjHeapSize: '6144MB' });
       if (platform === 'linux-x64') {
         // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap:
-        // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage1 at -j 2.
+        // stage3 runs slim ZGC stage2 at -j 4; stage2 runs heavier official CMC stage1 at -j 2.
         assert.deepEqual(
           budget(15.6, 4),
-          stage === 'stage3' ? { jobs: '3', cjHeapSize: '5990MB' } : { jobs: '2', cjHeapSize: '5990MB' },
+          stage === 'stage3' ? { jobs: '4', cjHeapSize: '5990MB' } : { jobs: '2', cjHeapSize: '5990MB' },
         );
       }
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '4MB' });
       assert.deepEqual(budget(16, 4, undefined, { cjHeapSize: '4GB' }),
-        { jobs: platform === 'linux-x64' && stage === 'stage3' ? '3' : '2', cjHeapSize: '4GB' });
+        { jobs: platform === 'linux-x64' && stage === 'stage3' ? '4' : '2', cjHeapSize: '4GB' });
       { // An explicit heap is a ceiling: keep the parallel tier and clamp each compiler's share.
         const got = budget(14, 4, undefined, { cjHeapSize: '8GB' });
         assert.equal(got.jobs, '2');
@@ -3667,13 +4186,7 @@ test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc us
   assert.ok(!cjcManifest.includes('--export-dynamic'));
 });
 
-test('disposable stage2 restores cjpm.toml even when cjpm build fails; installed keeps -O2', linux, async t => {
-  const { isDisposableCompilerStage } = await import('../../build/build-compiler.mjs');
-  assert.equal(isDisposableCompilerStage('stage1'), true);
-  assert.equal(isDisposableCompilerStage('stage2'), true);
-  assert.equal(isDisposableCompilerStage('stage3'), false);
-  assert.equal(isDisposableCompilerStage('installed'), false);
-
+test('stage2 and installed build at -O2 and restore cjpm.toml, even when cjpm build fails', linux, async t => {
   const dir = fixture(t), host = dir + '/host', native = dir + '/native', src = dir + '/src';
   const parent = dir + '/parent', std = dir + '/std';
   const git = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: repo, encoding: 'utf8' });
@@ -3688,7 +4201,7 @@ if [ "$FAIL_CJPM" = 1 ]; then exit 77; fi
 mkdir -p "$3/release/bin"
 printf 'built' > "$3/release/bin/cjc"
 `, 0o755);
-  put(native + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(native + '/third_party/llvm/lib/libLLVM.so.23.1', 'LLVM');
   put(native + '/third_party/llvm/bin/lldb');
   put(native + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
   const origToml = '[workspace]\ncompile-option = "-O2"\n';
@@ -3701,13 +4214,13 @@ printf 'built' > "$3/release/bin/cjc"
   put(parent + '/bin/cjc-frontend', 'parent');
   put(parent + '/tools/bin/chir-dis', 'parent');
   put(parent + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
-  put(parent + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(parent + '/third_party/llvm/lib/libLLVM.so.23.1', 'LLVM');
   put(parent + '/third_party/llvm/bin/lldb');
   put(std + '/modules/' + tuple + '/current', 'std');
   put(std + '/lib/' + tuple + '/current', 'std');
   put(std + '/runtime/lib/' + tuple + '/current', 'R');
 
-  // stage2 fails mid-build: must have seen -O1 during cjpm build AND restored -O2 on disk afterwards.
+  // stage2 fails mid-build: must have seen -O2 during cjpm build AND restored the manifest on disk afterwards.
   const seenStage2 = dir + '/seen-stage2.toml';
   const failed = spawnSync(
     process.execPath,
@@ -3720,7 +4233,7 @@ printf 'built' > "$3/release/bin/cjc"
     },
   );
   assert.notEqual(failed.status, 0);
-  assert.match(fs.readFileSync(seenStage2, 'utf8'), /compile-option = "-O1 /);
+  assert.match(fs.readFileSync(seenStage2, 'utf8'), /compile-option = "-O2 --trimpath (?!.*--apc)/);
   assert.equal(fs.readFileSync(src + '/cjpm.toml', 'utf8'), origToml);
 
   // installed stage succeeds: must keep -O2 during cjpm build and restore original manifest afterwards.
@@ -3750,7 +4263,8 @@ test('copyHost and installNative share one list of native-replaced host trees', 
   assert.ok(bc.copyHostExclusions(win).includes('tools/bin/' + win.llvmLibrary));
   // One Windows LLVM tool-DLL list: copyHost never copies what installCjdb would drop, and the
   // hardcoded names track the platform's LLVM major.
-  const { WINDOWS_DUPLICATE_LLVM_TOOL_DLLS } = await import('../../build/lib/sdk-install.mjs');
+  const { windowsDuplicateLlvmToolDlls } = await import('../../build/lib/sdk-install.mjs');
+  const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS = windowsDuplicateLlvmToolDlls(win);
   assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmLibrary));
   assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmFoundationLibrary));
   for (const dll of WINDOWS_DUPLICATE_LLVM_TOOL_DLLS)
@@ -3774,4 +4288,34 @@ test('copyHost and installNative share one list of native-replaced host trees', 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('cross-compiled compiler stages use the budget of the Linux build host, not of the target', async () => {
+  const { stageHostPlatformKey } = await import('../../build/build-compiler.mjs');
+  const { compilerStageBudget } = await import('../../build/lib/budget.mjs');
+  const { sdkPlatform } = await import('../../build/lib/platforms.mjs');
+  // A "16 GB" hosted runner reports slightly less, which a macOS host would treat as a small Mac.
+  const memory = 15.6 * 1024 ** 3;
+  const budget = (key) => compilerStageBudget('stage3', sdkPlatform(key), undefined, {}, memory, 4);
+  const linux = budget('linux-x64');
+  const cross = {
+    'darwin-arm64': { staticlibsSdk: '../stage2' },
+    'darwin-x64': { staticlibsSdk: '../stage2' },
+    'windows-x64': { winCrossSdk: '../stage2' },
+  };
+  for (const [target, options] of Object.entries(cross)) {
+    const key = stageHostPlatformKey(target, { ...options, arch: 'x64' });
+    assert.equal(key, 'linux-x64', target);
+    assert.deepEqual(budget(key), linux, target);
+    assert.notDeepEqual(budget(target), linux, `${target}: the target budget differs, so this test can fail`);
+  }
+  // Every key must be one sdkPlatform accepts, including on an ARM64 Linux host.
+  const arm = stageHostPlatformKey('darwin-arm64', { staticlibsSdk: '../stage2', arch: 'arm64' });
+  assert.equal(sdkPlatform(arm).os, sdkPlatform('linux-x64').os);
+  // Apple Silicon builds Intel stage 3 under its own budget; native builds keep their platform.
+  assert.equal(stageHostPlatformKey('darwin-x64', { darwinSdk: '../stage2' }), 'darwin-arm64');
+  for (const native of ['linux-x64', 'darwin-arm64', 'windows-x64']) assert.equal(stageHostPlatformKey(native), native);
+  const source = fs.readFileSync(new URL('../../build/build-compiler.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/compilerStageBudget\(options.*$/gm),
+    ['compilerStageBudget(options.stage, sdkPlatform(hostPlatformKey), options.jobs);']);
 });

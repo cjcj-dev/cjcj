@@ -36,7 +36,7 @@ def main():
               'checker_sha256': sha(Path(__file__).with_name('check.py'))}
     result['libraries'] = {}
     for directory in result['ld_library_path'].split(':'):
-        for name in ('libcangjie-runtime.so', 'libboundscheck.so', 'libLLVM-15.so'):
+        for name in ('libcangjie-runtime.so', 'libboundscheck.so', 'libLLVM.so.23.1'):
             path = Path(directory) / name
             if directory and path.is_file() and name not in result['libraries']:
                 result['libraries'][name] = {'path': str(path), 'sha256': sha(path)}

@@ -11,16 +11,24 @@ import {
   CI_SDK_PLATFORMS,
   CI_TEST_SHARDS,
   PREPARE_BOOTSTRAPS,
+  PREPARE_STDLIB_SHARDS,
   RELEASE_BOOTSTRAPS,
   RELEASE_MODES,
   RESUME_KEYS,
   SOURCE_REF_KEYS,
   prepareRunner,
 } from './config.mjs';
-import { STDLIB_SHARDS } from './stdlib-shards.mjs';
+import { loadPins } from '../common.mjs';
 
 export const RUN_ID_RE = /^[1-9][0-9]*$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
+
+/** Parses a boolean dispatch input; empty means false. */
+function parseFlag(value, name) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (raw && raw !== 'true' && raw !== 'false') throw Error(`invalid ${name} '${value}' (expected true or false)`);
+  return raw === 'true';
+}
 
 /** Parses a CSV of `key=value` pairs, rejecting unknown, duplicate and malformed keys. */
 export function parseKeyValueCsv(raw, { label, keys, validate, expected }) {
@@ -108,21 +116,32 @@ export const SHARDED_OTHER_PLATFORMS = Object.freeze(ALL_PLATFORMS.filter((platf
 
 /** Prepare platform selection, runner labels and source overrides. */
 export function planPrepare(inputs = {}) {
+  // ci.mjs plan-prepare forwards the other inputs; this one is read from the same workflow env.
+  const nativeOnly = parseFlag(inputs.nativeOnly ?? process.env.INPUT_NATIVE_ONLY, 'native_only');
   const platforms = parsePlatforms(inputs.platforms);
   const refs = parseSourceRefs(inputs.sourceRefs);
+  const { repos } = loadPins();
   return {
     bootstrap_mode: parseBootstrap(inputs.bootstrapMode, 'prepare'),
     linux_runner: prepareRunner(CI_SDK_PLATFORM),
     arm64_runner: prepareRunner('linux-aarch64'),
-    build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
-    build_ci_sdk_arm64: platforms.includes('linux-aarch64'),
-    stdlib_shards: STDLIB_SHARDS,
+    native_only: nativeOnly,
+    // The Linux native lane has its own gates: native_only drops bootstrap, stdlib and CI SDK
+    // jobs (build_ci_sdk*) but still builds every selected native base.
+    build_linux_x64: platforms.includes('linux-x64'),
+    build_linux_aarch64: platforms.includes('linux-aarch64'),
+    build_ci_sdk: !nativeOnly && platforms.includes(CI_SDK_PLATFORM),
+    build_ci_sdk_arm64: !nativeOnly && platforms.includes('linux-aarch64'),
+    stdlib_shards: PREPARE_STDLIB_SHARDS,
     // Per-platform native-base gates and runners for the non-CI-SDK hosts. Each one has its
-    // own probe -> K=4 shard -> native-base chain, so a job-level `if` needs a scalar flag.
+    // own probe -> K=8 shard -> native-base chain. Only Prepare uses the cross-host overrides.
     ...Object.fromEntries(SHARDED_OTHER_PLATFORMS.flatMap((platform) => {
       const id = platform.replaceAll('-', '_');
       return [[`build_${id}`, platforms.includes(platform)], [`${id}_runner`, prepareRunner(platform)]];
     })),
+    // The exact commits a checkout would report, so cache lookups need no llvm or bounds clone.
+    llvm_commit: refs.llvm ?? repos.llvm.sha,
+    bounds_commit: repos.bounds.sha,
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',
   };
@@ -130,13 +149,9 @@ export function planPrepare(inputs = {}) {
 
 /** ci.yml: build-and-smoke matrix, package-tests shard matrix, and bootstrap mode. */
 export function planCi(inputs = {}) {
-  const rawFull = String(inputs.fullBootstrap ?? '').trim().toLowerCase();
-  if (rawFull && rawFull !== 'true' && rawFull !== 'false') {
-    throw Error(`invalid full_bootstrap '${inputs.fullBootstrap}' (expected true or false)`);
-  }
   return {
     build_matrix: { include: CI_HOSTS.map((host) => ({ ...host })) },
     test_shards: { include: CI_TEST_SHARDS.map(({ shard }) => ({ shard })) },
-    full_bootstrap: rawFull === 'true',
+    full_bootstrap: parseFlag(inputs.fullBootstrap, 'full_bootstrap'),
   };
 }

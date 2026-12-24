@@ -293,7 +293,7 @@ struct LexParseMessages {
     static const parse_query_diag_end = ""
     static const parse_deprecated_interop_annotation = "'%s' annotation is deprecated; use '%s' instead"
     static const parse_objc_func_must_be_foreign = ("top-level '@ObjC' function '%s' must be 'foreign'", "top-level '@ObjC' function cannot be exported")
-    static const parse_local_mode_disabled = ("local mode is disabled", "local mode is not available in this compiler build")
+    static const parse_local_mode_disabled = ("local mode is disabled", "compile with the '--experimental --enable-local-mode' option to enable it")
     static const parse_unexpected_modal_type = ("unexpected modal type here", "this type cannot carry a local-mode suffix")
     static const parse_foreign_name_on_arkts_constructor = ("'@ForeignName' cannot be used on an '@ArkTS foreign' constructor", "the constructor maps to 'new'")
     static const parse_arkts_rest_param_on_block = "'@RestParam' cannot be applied to a foreign block; annotate the final parameter of a member function instead"

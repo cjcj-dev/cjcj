@@ -694,14 +694,16 @@ private func stdLibFieldLookup(ctx: ASTContext, node: Node, fieldName: String,
     importManager!: Option<SemaImportManager> = None): ArrayList<Decl> {
     let results = ArrayList<Decl>()
     if (let Some(manager) <- importManager) {
-        var target: Option<Decl> = None
-        if (node.TestAttr(Attribute.IN_CORE)) {
-            target = manager.GetCoreDecl<Decl>(fieldName)
-        } else if (node.TestAttr(Attribute.IN_MACRO)) {
-            target = manager.GetAstDecl<Decl>(fieldName)
+        let inCore = node.TestAttr(Attribute.IN_CORE)
+        if (!inCore && !node.TestAttr(Attribute.IN_MACRO)) { return results }
+        // Overload resolution picks among all members of that name, e.g. the modal variants of a helper.
+        let fullPackageName = if (inCore) { LOOKUP_CORE_PACKAGE_NAME } else { LOOKUP_AST_PACKAGE_NAME }
+        if (let Some(pkg) <- manager.GetPackage(fullPackageName)) {
+            for (decl in manager.GetPackageMembersByName(pkg, fieldName)) { addDeclUnique(results, decl) }
         }
-        if (let Some(decl) <- target) {
-            results.add(decl)
+        if (results.isEmpty()) {
+            let implicitDecl = if (inCore) { manager.GetCoreDecl<Decl>(fieldName) } else { manager.GetAstDecl<Decl>(fieldName) }
+            if (let Some(decl) <- implicitDecl) { results.add(decl) }
         }
         return results
     }
@@ -969,10 +971,11 @@ private func processStructDeclBody(typeManager: TypeManager, ctx: ASTContext, na
                 let info = LookupInfo(baseTy: currentTy, file: node.curFile,
                     lookupExtend: currentDecl.astKind == ASTKind.EXTEND_DECL)
                 let fields = if (let Some(typeDecl) <- Ty.GetDeclPtrOfTy(currentTy)) {
-                    FieldLookup(typeManager, Some(typeDecl), name, info: info)
+                    FieldLookup(typeManager, Some(typeDecl), name, info: info, importManager: importManager)
                 } else if (let Some(ty) <- currentTy) {
                     let extendResults = ArrayList<Decl>()
-                    FieldLookupExtend(LookUpImpl(typeManager), typeManager, ty, name, extendResults, info)
+                    FieldLookupExtend(LookUpImpl(typeManager, importManager: importManager), typeManager, ty, name,
+                        extendResults, info)
                     extendResults
                 } else {
                     ArrayList<Decl>()

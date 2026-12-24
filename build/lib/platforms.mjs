@@ -1,11 +1,31 @@
 /**
  * Host platform, cross-target and release-target metadata, plus predicates for
- * the two emulated/cross host configurations (darwin-x64 built on arm64 and
- * windows-x64 built on linux-x64).
+ * emulated and cross-built hosts.
  */
 
 import sync from 'node:fs';
+import path from 'node:path';
 import { runCapture } from '../common.mjs';
+
+// Keep the SDK link name in one place. CI and downstream SDK builds can select
+// another LLVM minor with LLVM_VERSION without changing platform metadata.
+function discoverLlvmVersion() {
+  const explicit = (process.env.LLVM_VERSION || '').trim().replace(/^v/, '');
+  if (explicit) return explicit;
+  const candidates = [
+    process.env.CJCJ_LLVM_LIBRARY_DIR,
+    process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/lib'),
+  ].filter(Boolean);
+  for (const directory of candidates) {
+    try {
+      const soname = sync.readdirSync(directory).find((name) => /^libLLVM\.so\.\d+\.\d+$/.test(name));
+      if (soname) return soname.slice('libLLVM.so.'.length);
+    } catch {}
+  }
+  return '23.1';
+}
+
+const LLVM_VERSION = discoverLlvmVersion();
 
 // Release order: key (hyphen), platform (underscore), node os/arch, runner, target triple.
 const hosts = [
@@ -31,8 +51,10 @@ export const PLATFORMS = Object.fromEntries(
       shared: { win32: '.dll', darwin: '.dylib', linux: '.so' }[os],
       loader: { win32: 'PATH', darwin: 'DYLD_FALLBACK_LIBRARY_PATH', linux: 'LD_LIBRARY_PATH' }[os],
       llvmDirectory: os === 'win32' ? 'bin' : 'lib',
-      llvmLibrary: { win32: 'libLLVM-15.dll', darwin: 'libLLVM.dylib', linux: 'libLLVM-15.so' }[os],
-      llvmFoundationLibrary: os === 'win32' ? 'libLLVM-Foundation-15.dll' : null,
+      llvmVersion: LLVM_VERSION,
+      llvmLibrary: { win32: `libLLVM-${LLVM_VERSION}.dll`, darwin: 'libLLVM.dylib', linux: `libLLVM.so.${LLVM_VERSION}` }[os],
+      llvmFoundationLibrary: os === 'win32' ? `libLLVM-Foundation-${LLVM_VERSION}.dll` : null,
+      llvmPassesPlugin: 'libcjcj-llvm-passes-plugin' + { win32: '.dll', darwin: '.dylib', linux: '.so' }[os],
       linker: os === 'darwin' ? 'ld64.lld' : 'ld.lld',
     },
   ]),
@@ -92,16 +114,26 @@ export const RELEASE_TARGETS = [
 }));
 
 export const darwinX64OnArm = (platform) =>
-  platform.key === 'darwin-x64' && process.arch === 'arm64';
+  platform.key === 'darwin-x64' && process.platform === 'darwin' && process.arch === 'arm64';
+
+export const darwinOnLinux = (platform) =>
+  platform.os === 'darwin' && process.platform === 'linux';
 
 export const winX64OnLinux = (platform) =>
   platform.key === 'windows-x64' && process.platform === 'linux' && process.arch === 'x64';
 
+// Release hosts whose stdlib, compiler and SDK extras Linux x64 cross-compiles.
+export const crossHostOnLinux = (platform) =>
+  winX64OnLinux(platform) || (darwinOnLinux(platform) && process.arch === 'x64');
+
 export const homebrewPrefix = () =>
   sync.existsSync('/opt/homebrew/bin/brew') ? '/opt/homebrew' : '/usr/local';
 
-export function checkDarwinX64(file, { thin = false } = {}) {
-  const archs = runCapture('lipo', ['-archs', file]).trim();
-  if (!(thin ? archs === 'x86_64' : archs.split(/\s+/).includes('x86_64')))
-    throw Error(file + ': expected ' + (thin ? 'only ' : '') + 'x86_64, got ' + archs);
+export function checkDarwinArch(file, arch, { thin = false, lipo } = {}) {
+  const tool = lipo || (process.platform === 'linux' ? 'llvm-lipo' : 'lipo');
+  const archs = runCapture(tool, ['-archs', file]).trim();
+  if (!(thin ? archs === arch : archs.split(/\s+/).includes(arch)))
+    throw Error(file + ': expected ' + (thin ? 'only ' : '') + arch + ', got ' + archs);
 }
+
+export const checkDarwinX64 = (file, options) => checkDarwinArch(file, 'x86_64', options);

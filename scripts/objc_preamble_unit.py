@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import time
+from llvm_library import discover_llvm_library
 
 
 def digest(path):
@@ -22,6 +23,7 @@ def digest(path):
 def prepare(tree, sdk, out, producer=None, stub_imports=None):
     """Produce declaration inputs only; publish identity even on failure."""
     tree, sdk, out = (Path(p).resolve() for p in (tree, sdk, out))
+    llvm = discover_llvm_library(sdk)
     out.mkdir(parents=True, exist_ok=True)
     record = {'tree': str(tree), 'sdk': str(sdk), 'stubs': {},
               'phase': 'copy', 'rc': None, 'argv': None, 'logs': {}, 'error': None}
@@ -39,7 +41,7 @@ def prepare(tree, sdk, out, producer=None, stub_imports=None):
         inputs = [product, sdk / 'bin/cjc', sdk / 'tools/bin/cjpm',
                   tree / 'runtime_shim/cjselfhost_llvmshim.o',
                   sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a',
-                  sdk / 'third_party/llvm/lib/libLLVM-15.so']
+                  llvm]
         inputs += sorted((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))
         sources = [tree / 'tests/objc_ast/stubs' / (n + '.cj') for n in ('internal', 'lang')]
         record['inputs'] = {str(p): digest(p) for p in inputs + sources}
@@ -114,6 +116,7 @@ def main():
     parser.add_argument('--producer', type=Path)
     args = parser.parse_args()
     tree, sdk, out = (p.resolve() for p in (args.build_tree, args.sdk, args.out))
+    llvm = discover_llvm_library(sdk)
     if args.prepare_only:
         prepare(tree, sdk, out, args.producer)
         return 0
@@ -144,8 +147,8 @@ def main():
     shim = tree / 'runtime_shim/cjselfhost_llvmshim.o'
     command += ['--link-options=' + ' '.join([
         '--start-group', *map(str, archives), '--end-group', str(shim),
-        str(sdk / 'third_party/llvm/lib/libLLVM-15.so'), '-lstdc++'])]
-    inputs += archives + [shim, sdk / 'bin/cjc', sdk / 'third_party/llvm/lib/libLLVM-15.so']
+        str(llvm), '-lstdc++'])]
+    inputs += archives + [shim, sdk / 'bin/cjc', llvm]
     inputs += sorted((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))
     inputs += [sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a']
     (out / 'inputs.sha256').write_text(''.join(f'{digest(p)}  {p}\n' for p in inputs))
@@ -167,7 +170,7 @@ def main():
         for line in loader.stdout.splitlines():
             fields = line.split()
             if len(fields) >= 3 and fields[1] == '=>' and fields[0].startswith(
-                    ('libLLVM-', 'libcangjie-runtime', 'libboundscheck')):
+                    ('libLLVM', 'libcangjie-runtime', 'libboundscheck')):
                 library = Path(fields[2])
                 record['loaded_product_libraries'][fields[0]] = {
                     'path': str(library), 'sha256': digest(library) if library.is_file() else None}

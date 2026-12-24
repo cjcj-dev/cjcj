@@ -41,6 +41,12 @@ const smokeSources = {
   ),
   '05_ffi.cj':
     'foreign func abs(i: Int32): Int32\n\nmain(): Int64 {\n    unsafe { println(abs(-7)) }\n    return 0\n}',
+  '06_stack_overflow.cj': sync.readFileSync(
+    path.join(repo, 'tests/native_programs/stack_overflow_alignment.cj'), 'utf8',
+  ),
+  // std.ast.cjo depends on flatbuffers.cjo, so an SDK packaged without it cannot compile this file.
+  '07_std_ast.cj':
+    'import std.ast.*\n\nmain(): Int64 {\n    let decl = parseDecl(quote(func answer(): Int64 { 42 }))\n    println((decl as FuncDecl).getOrThrow().identifier.value)\n    return 0\n}',
   'macro_demo/app/main.cj':
     'import mymacros.*\n\nmain(): Int64 {\n    @Twice(println("tick"))\n    return 0\n}',
   'macro_demo/mymacros/def.cj':
@@ -357,7 +363,7 @@ async function test(options, work) {
       ensureDir(path.dirname(filePath));
       await fs.writeFile(filePath, source);
     }
-    const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7'];
+    const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7', 'SOFE_CAUGHT_OK', 'answer'];
     for (const [index, file] of Object.keys(smokeSources)
       .filter((name) => name.startsWith('0'))
       .entries()) {
@@ -375,6 +381,7 @@ async function test(options, work) {
     if (platform.os === 'linux' && platform.arch === 'x64') {
       run(python, [repo + '/test/primitive_loop_codegen/check.py', sdk, work + '/primitive-loop'], opts);
       run(python, [repo + '/tests/fresh_array_fill/run.py', sdk, work + '/fresh-array-fill'], opts);
+      run(python, [repo + '/tests/llvm_cross_matrix/run.py', sdk, work + '/llvm-cross-matrix'], opts);
     }
     run(python, ['test/store_strength/test_checker.py'], { cwd: repo });
     run(process.execPath, ['--test', 'runtime_shim/tests/compiler_heap_defaults.test.mjs'], {

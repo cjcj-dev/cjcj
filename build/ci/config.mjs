@@ -19,15 +19,39 @@ const runner = (platform) => {
   return entry.runner;
 };
 
+const DARWIN_ON_LINUX = Object.freeze({ 'darwin-arm64': 'ubuntu-24.04', 'darwin-x64': 'ubuntu-24.04' });
+
 /**
- * Runner image overrides relative to PLATFORMS[*].runner.
- * - core: windows-x64 final std + stage 3 are cross-built on Linux.
+ * Runner image overrides relative to PLATFORMS[*].runner. Every Darwin and iOS build and package
+ * job is cross-compiled on Linux against the cached Apple SDKs; Release reserves macOS only for
+ * smoke-darwin (and for apple-sdks-pack when that cache is empty).
+ * - prepare: every windows-x64 job is cross-built on Linux with llvm-mingw too.
+ * - core: windows-x64 final std + stage 3 are cross-built on Linux too.
+ * - cross: keyed by host or by cross-std target.
  */
 export const RUNNER_OVERRIDES = Object.freeze({
-  core: Object.freeze({ 'windows-x64': 'ubuntu-24.04' }),
+  prepare: Object.freeze({ 'windows-x64': 'ubuntu-24.04', ...DARWIN_ON_LINUX }),
+  core: Object.freeze({ 'windows-x64': 'ubuntu-24.04', ...DARWIN_ON_LINUX }),
+  extras: DARWIN_ON_LINUX,
+  cross: Object.freeze({
+    ...DARWIN_ON_LINUX,
+    'ios-aarch64': 'ubuntu-24.04',
+    'ios-simulator-aarch64': 'ubuntu-24.04',
+    'ios-simulator-x86_64': 'ubuntu-24.04',
+  }),
+  package: DARWIN_ON_LINUX,
 });
 
-export const prepareRunner = runner;
+/** The only macOS image Release uses to run (never build) the packaged Darwin SDKs. */
+export const DARWIN_SMOKE_RUNNER = 'macos-15';
+
+/**
+ * apple-sdks-pack only copies Xcode's SDKs and universal compiler-rt (Prepare also builds Intel cjbind),
+ * so it stays off the capacity-limited arm64 macOS pool that smoke-darwin needs.
+ */
+export const APPLE_SDKS_PACK_RUNNER = 'macos-15-intel';
+
+export const prepareRunner = (platform) => RUNNER_OVERRIDES.prepare[platform] ?? runner(platform);
 
 /** Hosts whose native base feeds the CI SDKs built by Prepare. */
 export const CI_SDK_PLATFORM = 'linux-x64';
@@ -65,6 +89,12 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::option',
       'cjcj::lex',
       'cjcj::ast',
+    ]),
+  }),
+  Object.freeze({
+    shard: 'frontend-parse',
+    testWorkers: CI_TEST_WORKER_LIMIT,
+    modules: Object.freeze([
       'cjcj::parse',
       'cjcj::conditional_compilation',
       'cjcj::modules',
@@ -100,6 +130,16 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::meta_transformation',
     ]),
   }),
+  // Split incremental_compilation + frontend + frontend_tool off backend so driver + cjc
+  // run faster in parallel while 'backend' keeps 'cjc' for sccache saving.
+  Object.freeze({
+    shard: 'backend-frontend',
+    modules: Object.freeze([
+      'cjcj::incremental_compilation',
+      'cjcj::frontend',
+      'cjcj::frontend_tool',
+    ]),
+  }),
   // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
   // No testWorkers yet: the driver and cjc tests (many write fixtures under the shared
   // cwd and spawn real link/tool processes) have not been audited for cross-class
@@ -107,9 +147,6 @@ export const CI_TEST_SHARDS = Object.freeze([
   Object.freeze({
     shard: 'backend',
     modules: Object.freeze([
-      'cjcj::incremental_compilation',
-      'cjcj::frontend',
-      'cjcj::frontend_tool',
       'cjcj::driver',
       'cjc',
     ]),
@@ -159,26 +196,44 @@ export const CI_PREPARE_ARTIFACTS = Object.freeze([
   `ci-sdk-${CI_SDK_PLATFORM}`,
 ]);
 
-/** Hosts that build stage 2 / extras natively (darwin-x64 is cross-built from darwin-arm64). */
+/** Hosts sharing the matrix lanes; darwin-x64 has its own jobs so neither Darwin lane blocks the other. */
 export const NATIVE_HOSTS = Object.freeze(
   ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64'].map((platform) =>
     Object.freeze({ platform, runner: runner(platform) }),
   ),
 );
 
-// Core (final-std + stage3) builds windows-x64 on Linux using linux-x64's
-// stage2/seed SDK and llvm-mingw, eliminating Windows bootstrap passes.
-const CORE_SEED = Object.freeze({ 'windows-x64': 'linux-x64' });
-export const CORE_HOSTS = Object.freeze(
-  NATIVE_HOSTS.map(({ platform }) =>
-    Object.freeze({
-      platform,
-      runner: RUNNER_OVERRIDES.core[platform] ?? runner(platform),
-      seed_platform: CORE_SEED[platform] ?? platform,
-    }),
+/** Extras (stdx + tools) runners: Darwin extras are cross-built on Linux. */
+export const EXTRAS_HOSTS = Object.freeze(
+  NATIVE_HOSTS.map((host) =>
+    Object.freeze({ ...host, runner: RUNNER_OVERRIDES.extras[host.platform] ?? host.runner }),
   ),
 );
 
+// Core (final-std + stage3) builds windows-x64 and both Darwin hosts on Linux using linux-x64's
+// stage2/seed SDK (with llvm-mingw or the Apple SDKs), eliminating their own bootstrap passes.
+export const CORE_SEED = Object.freeze({
+  'windows-x64': 'linux-x64',
+  'darwin-arm64': 'linux-x64',
+  'darwin-x64': 'linux-x64',
+});
+const coreHost = (platform) =>
+  Object.freeze({
+    platform,
+    runner: RUNNER_OVERRIDES.core[platform] ?? runner(platform),
+    seed_platform: CORE_SEED[platform] ?? platform,
+  });
+export const CORE_HOSTS = Object.freeze(NATIVE_HOSTS.map(({ platform }) => coreHost(platform)));
+/** Row built by release.yml's dedicated host-sdk-darwin-x64 job (sync-tested). */
+export const DARWIN_X64_CORE_HOST = coreHost('darwin-x64');
+
+/** RELEASE_TARGETS runner for the packaging job of a target. */
+export const packageRunner = (target) => RUNNER_OVERRIDES.package[target.host] ?? target.runner;
+
+/**
+ * `host` is the SDK whose compiler builds the target; `release_host` is the host whose packages
+ * ship it, so selecting that platform schedules the build.
+ */
 export const CROSS_STD_BUILDS = Object.freeze(
   [
     // Android uses the newer image's preinstalled ANDROID_HOME.
@@ -186,9 +241,12 @@ export const CROSS_STD_BUILDS = Object.freeze(
     [['ohos-aarch64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
     [['ohos-x86_64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
     [['wasm32-wasi'], 'linux-x64', 'wasi', 'ubuntu-24.04'],
-    [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'], 'darwin-arm64', 'xcode-ios'],
-  ].map(([targets, host, kind, image = runner(host)]) =>
-    Object.freeze({ targets: Object.freeze(targets), host, runner: image, kind }),
+    [
+      ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],
+      'linux-x64', 'xcode-ios', RUNNER_OVERRIDES.cross['ios-aarch64'], 'darwin-arm64',
+    ],
+  ].map(([targets, host, kind, image, releaseHost = host]) =>
+    Object.freeze({ targets: Object.freeze(targets), host, runner: image, kind, release_host: releaseHost }),
   ),
 );
 
@@ -235,16 +293,22 @@ export const RELEASE_SEEDS = Object.freeze(
  * green master Release run seed, then to the full bootstrap. Override with --seed-version
  * (INPUT_SEED_VERSION); bootstrap=full / bootstrap=incremental never use it.
  */
-export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.2' });
+export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.3' });
+
+/** Final-stdlib package shards per Release host: 5 hosts x 4 fill GitHub's 20 concurrent runners in one wave. */
+export const RELEASE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4]);
+/** Final-stdlib package shards of Prepare's CI SDK lane. */
+export const PREPARE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({
   release: Object.freeze({
     version: '0.0.2', mode: 'verify', bootstrap: RELEASE_BOOTSTRAPS[0],
-    seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '',
+    seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '', promote_run_id: '',
   }),
   prepare: Object.freeze({
     version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '',
+    native_only: 'false',
   }),
   ci: Object.freeze({ prepare_run_id: '', full_bootstrap: 'false' }),
 });

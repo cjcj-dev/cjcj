@@ -266,8 +266,74 @@ public func AddParamAttr(callBase: LLVMValueRef, paramIdx: UInt32, attrName: Str
     AddAttributeAtIndex(callBase, paramIdx + 1u32, attrName)
 }
 
+// LLVM 21 represents non-capturing pointer arguments with the structured
+// captures attribute. Keep this in one helper so call sites cannot silently
+// fall back to the legacy nocapture spelling.
+public func AddCapturesNoneAttribute(callBase: LLVMValueRef, paramIdx: UInt32): Unit {
+    if (callBase.isNull()) { return }
+    let idx = paramIdx + 1u32
+    let kind = GetAttributeKind("captures")
+    let context = GetLLVMValueContext(callBase)
+    if (kind == 0u32 || context.isNull()) { return }
+    if (IsLLVMFunction(callBase) && HasAttributeAtIndex(callBase, idx, "captures")) {
+        RemoveAttributeAtIndex(callBase, idx, "nocapture")
+        return
+    }
+    let attr = unsafe { LLVMCreateEnumAttribute(context, kind, 0u64) }
+    if (IsLLVMFunction(callBase)) {
+        unsafe { LLVMAddAttributeAtIndex(callBase, idx, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(callBase, idx, attr) }
+    }
+    RemoveAttributeAtIndex(callBase, idx, "nocapture")
+}
+
+// Values of the `memory` attribute. MemoryEffects stores two ModRef bits for each
+// of its six locations (llvm/Support/ModRef.h). Ref is 1.
+let MEMORY_NONE: UInt64 = 0
+let MEMORY_READ: UInt64 = 0x555
+
+// `memory` is an integer attribute. LLVM ignores a string attribute with the same
+// name, and rejects `readnone` and `readonly` outside parameters.
+func AddMemoryAttribute(value: LLVMValueRef, effects: UInt64): Unit {
+    if (value.isNull()) { return }
+    let kind = GetAttributeKind("memory")
+    let context = GetLLVMValueContext(value)
+    if (kind == 0u32 || context.isNull()) { return }
+    let attr = unsafe { LLVMCreateEnumAttribute(context, kind, effects) }
+    if (IsLLVMFunction(value)) {
+        unsafe { LLVMAddAttributeAtIndex(value, UInt32.Max, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(value, UInt32.Max, attr) }
+    }
+}
+
 public func AddRetAttr(callBase: LLVMValueRef, attrName: String): Unit {
     AddAttributeAtIndex(callBase, 0u32, attrName)
+}
+
+private func IsNoundefScalarType(ty: LLVMTypeRef): Bool {
+    if (ty.isNull()) { return false }
+    let kind = unsafe { LLVMGetTypeKind(ty) }
+    if (kind == LLVM_INTEGER_TYPE_KIND) {
+        let width = unsafe { LLVMGetIntTypeWidth(ty) }
+        return width == 1u32 || width == 8u32 || width == 16u32 || width == 32u32 || width == 64u32
+    }
+    return kind == 2 || kind == 3
+}
+
+public func AddNoundefScalarAttributes(fn: LLVMValueRef, includeReturn!: Bool = true): Unit {
+    if (fn.isNull() || HasAttributeAtIndex(fn, 1u32, "sret") ||
+        unsafe { LLVMIsFunctionVarArg(LLVMGlobalGetValueType(fn)) } != 0) { return }
+    let count = unsafe { LLVMCountParams(fn) }
+    for (i in 0u32..count) {
+        if (IsNoundefScalarType(unsafe { LLVMTypeOf(LLVMGetParam(fn, i)) })) {
+            AddParamAttr(fn, i, "noundef")
+        }
+    }
+    if (includeReturn && IsNoundefScalarType(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(fn)) })) {
+        AddRetAttr(fn, "noundef")
+    }
 }
 
 public func AddFnAttr(fn: LLVMValueRef, attrName: String, attrValue!: String = ""): Unit {
@@ -306,6 +372,7 @@ public func RemoveFnAttr(fn: LLVMValueRef, attrName: String): Unit {
 
 public func AddSRetAttribute(value: LLVMValueRef, sretType: LLVMTypeRef): Unit {
     AddTypeAttributeAtIndex(value, 1u32, "sret", sretType)
+    AddParamAttr(value, 0u32, "writable")
 }
 
 // Inlining can expose constant fields in a caller's result slot to scalar replacement.

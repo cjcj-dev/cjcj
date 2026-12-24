@@ -3,15 +3,13 @@
 // Bridges LLVM C++ APIs that have NO LLVM-C (C ABI) equivalent, so the
 // self-hosted Cangjie CodeGen can faithfully mirror the C++ compiler.
 // Linked statically into the `cjc` executable (see packages/cjc/cjpm.toml
-// link-option). Undefined LLVM symbols resolve against libLLVM-15.so, which
+// link-option). Undefined LLVM symbols resolve against the versioned libLLVM
+// shared library selected by LLVM_VERSION, which
 // cjc already links at runtime.
 //
 // Build: runtime_shim/build_shim.mjs
 //
-// Entries (grow as more LLVM-C gaps surface during the port):
-//   LLVM 15 C API gaps consumed by packages/codegen/src/LLVM.cj:406,529,530
-//   (foreign relocations; bodies are LLVM 20 Core.cpp:1055-1057,3824-3831):
-//         LLVMGetValueContext, LLVMCanValueUseFastMathFlags, LLVMSetFastMathFlags.
+// Entries grow as more LLVM-C gaps surface during the port.
 //   R-A': GlobalVariable::addAttribute(StringRef,StringRef)  -- no LLVM-C ABI.
 //         C++ use: src/CodeGen/CJNative/EmitPackageIR.cpp:701  gv->addAttribute(GC_KLASS_ATTR)
 //         GC_KLASS_ATTR = "CFileKlass"  (src/CodeGen/Utils/Constants.h:35)
@@ -154,7 +152,7 @@ LLVMValueRef CreateGCStaticAggCall(LLVMBuilderRef Builder, LLVMModuleRef Module,
         size == nullptr) {
         FailConvertArgsType("unwrap produced a null LLVM object");
     }
-    auto *func = Intrinsic::getDeclaration(module, ID, {sizeType});
+    auto *func = Intrinsic::getOrInsertDeclaration(module, ID, {sizeType});
     if (func == nullptr) {
         FailConvertArgsType("intrinsic declaration is null");
     }
@@ -214,7 +212,7 @@ extern "C" int LLVMSelfhostInitTargetComponent(const char *name, unsigned compon
 }
 
 // Mirror C++ `llvm::ArrayType::get(Type*, uint64_t)` as used by CGVArrayType::GenLLVMType
-// (src/CodeGen/Base/CGTypes/CGVArrayType.cpp:22-44). LLVM 15 has no LLVMArrayType2 C API and
+// (src/CodeGen/Base/CGTypes/CGVArrayType.cpp:22-44). LLVM's LLVMArrayType2 C API is
 // the C LLVMArrayType truncates to unsigned; VArray element counts are uint64_t in C++.
 extern "C" LLVMTypeRef LLVMSelfhostArrayType64(LLVMTypeRef ElementType, uint64_t ElementCount)
 {
@@ -226,60 +224,6 @@ extern "C" LLVMTypeRef LLVMSelfhostArrayType64(LLVMTypeRef ElementType, uint64_t
 extern "C" void LLVMGlobalObjectAddStringAttribute(
         LLVMValueRef GV, const char *K, unsigned KLen, const char *V, unsigned VLen) {
     unwrap<GlobalVariable>(GV)->addAttribute(StringRef(K, KLen), StringRef(V, VLen));
-}
-
-// LLVM 15 llvm-c/Core.h has no LLVMFastMathFlags. Bits match LLVM 18 Core.h
-// (LLVMFastMathAllowReassoc = 1<<0 .. LLVMFastMathApproxFunc = 1<<6) and
-// llvm_rebase llvm/include/llvm/IR/FMF.h:40-47. Setters stay public;
-// FastMathFlags(unsigned) is private (FMF.h:27).
-namespace {
-enum {
-    LLVMFastMathAllowReassoc = (1 << 0),
-    LLVMFastMathNoNaNs = (1 << 1),
-    LLVMFastMathNoInfs = (1 << 2),
-    LLVMFastMathNoSignedZeros = (1 << 3),
-    LLVMFastMathAllowReciprocal = (1 << 4),
-    LLVMFastMathAllowContract = (1 << 5),
-    LLVMFastMathApproxFunc = (1 << 6),
-};
-
-// LLVM 20 llvm/lib/IR/Core.cpp:3583-3593 (same body as LLVM 18 Core.cpp:3322-3332).
-FastMathFlags mapFromLLVMFastMathFlags(unsigned FMF)
-{
-    FastMathFlags NewFMF;
-    NewFMF.setAllowReassoc((FMF & LLVMFastMathAllowReassoc) != 0);
-    NewFMF.setNoNaNs((FMF & LLVMFastMathNoNaNs) != 0);
-    NewFMF.setNoInfs((FMF & LLVMFastMathNoInfs) != 0);
-    NewFMF.setNoSignedZeros((FMF & LLVMFastMathNoSignedZeros) != 0);
-    NewFMF.setAllowReciprocal((FMF & LLVMFastMathAllowReciprocal) != 0);
-    NewFMF.setAllowContract((FMF & LLVMFastMathAllowContract) != 0);
-    NewFMF.setApproxFunc((FMF & LLVMFastMathApproxFunc) != 0);
-    return NewFMF;
-}
-} // namespace
-
-// LLVM 20 llvm/lib/IR/Core.cpp:1055-1057. C++ Value::getContext is llvm_rebase Value.h:258.
-extern "C" LLVMContextRef LLVMGetValueContext(LLVMValueRef Val)
-{
-    return wrap(&unwrap(Val)->getContext());
-}
-
-// LLVM 20 llvm/lib/IR/Core.cpp:3829-3831. FPMathOperator is llvm_rebase Operator.h:167.
-// LLVMBool is int, matching packages/codegen/src/LLVM.cj:529 Int32.
-extern "C" int LLVMCanValueUseFastMathFlags(LLVMValueRef V)
-{
-    Value *Val = unwrap<Value>(V);
-    return isa<FPMathOperator>(Val);
-}
-
-// LLVM 20 llvm/lib/IR/Core.cpp:3824-3826. Instruction::setFastMathFlags asserts
-// isa<FPMathOperator> (llvm_rebase Instruction.cpp:239-241); keep that assert.
-// flags is UInt32 at packages/codegen/src/LLVM.cj:530; LLVM 18 typedefs
-// LLVMFastMathFlags as unsigned.
-extern "C" void LLVMSetFastMathFlags(LLVMValueRef FPMathInst, unsigned FMF)
-{
-    Value *P = unwrap<Value>(FPMathInst);
-    cast<Instruction>(P)->setFastMathFlags(mapFromLLVMFastMathFlags(FMF));
 }
 
 // Mirror C++ `rawGV->addAttribute(llvm::Attribute::ReadOnly)`
@@ -408,7 +352,7 @@ extern "C" LLVMBasicBlockRef LLVMSelfhostBasicBlockGetUniqueSuccessor(LLVMBasicB
 
 extern "C" int LLVMSelfhostIsBranchInst(LLVMValueRef Inst)
 {
-    return isa<BranchInst>(unwrap<Value>(Inst)) ? 1 : 0;
+    return isa<CondBrInst, UncondBrInst>(unwrap<Value>(Inst)) ? 1 : 0;
 }
 
 extern "C" LLVMBasicBlockRef LLVMSelfhostSplitBasicBlock(
@@ -433,7 +377,7 @@ extern "C" int LLVMSelfhostInstructionComesBefore(LLVMValueRef Inst, LLVMValueRe
 
 extern "C" void LLVMSelfhostInstructionMoveBefore(LLVMValueRef Inst, LLVMValueRef Other)
 {
-    unwrap<Instruction>(Inst)->moveBefore(unwrap<Instruction>(Other));
+    unwrap<Instruction>(Inst)->moveBefore(unwrap<Instruction>(Other)->getIterator());
 }
 
 extern "C" int LLVMSelfhostIsCallInst(LLVMValueRef Inst)
@@ -539,7 +483,7 @@ extern "C" void LLVMSelfhostSetStructBodyForCJ(LLVMTypeRef type, LLVMTypeRef *el
     }
 }
 
-// The region stub identifies the owner by its caller frame. LLVM 15's
+// The region stub identifies the owner by its caller frame. LLVM's
 // LLVMSetTailCall(false) clears a hint but does not forbid tail calls.
 extern "C" void LLVMSelfhostMarkNoTail(LLVMValueRef call)
 {
@@ -744,6 +688,21 @@ extern "C" LLVMMetadataRef LLVMSelfhostDIBuilderCreateArrayType(LLVMDIBuilderRef
         SizeInBits, AlignInBits, unwrap<DIType>(Ty), DINodeArray(subscripts)));
 }
 
+// LLVM may represent a declaration as a DbgRecord. The Cangjie binding only
+// uses the return value as an optional instruction handle, so preserve that ABI
+// while allowing LLVM to choose its native debug-info representation.
+extern "C" LLVMValueRef LLVMSelfhostDIBuilderInsertDeclareAtEnd(
+    LLVMDIBuilderRef Builder, LLVMValueRef Storage, LLVMMetadataRef VarInfo,
+    LLVMMetadataRef Expr, LLVMMetadataRef DebugLoc, LLVMBasicBlockRef Block)
+{
+    auto result = unwrap(Builder)->insertDeclare(
+        unwrap(Storage), unwrap<DILocalVariable>(VarInfo), unwrap<DIExpression>(Expr),
+        unwrap<DILocation>(DebugLoc), unwrap(Block));
+    if (auto *instruction = result.dyn_cast<Instruction *>())
+        return wrap(instruction);
+    return nullptr;
+}
+
 extern "C" LLVMMetadataRef LLVMSelfhostMDNodeReplaceWithDistinct(LLVMMetadataRef Composite)
 {
     auto *composite = unwrap<DICompositeType>(Composite);
@@ -763,7 +722,7 @@ extern "C" LLVMMetadataRef LLVMSelfhostDIBuilderCreateEnumerationType(LLVMDIBuil
     }
     return wrap(builder->createEnumerationType(unwrap<DIScope>(Scope), StringRef(Name, NameLen),
         unwrap<DIFile>(File), LineNo, SizeInBits, AlignInBits, builder->getOrCreateArray(elements),
-        unwrap<DIType>(UnderlyingType), StringRef(UniqueIdentifier, UniqueIdentifierLen), IsScoped));
+        unwrap<DIType>(UnderlyingType), 0u, StringRef(UniqueIdentifier, UniqueIdentifierLen), IsScoped));
 }
 
 extern "C" size_t LLVMSelfhostDICompositeTypeGetElements(
@@ -805,7 +764,7 @@ extern "C" LLVMMetadataRef LLVMSelfhostDILocationGet(LLVMContextRef Context, uns
 
 static Intrinsic::ID LookupCJIntrinsicOr(const char *name, Intrinsic::ID fallback)
 {
-    unsigned iid = Function::lookupIntrinsicID(name);
+    unsigned iid = Intrinsic::lookupIntrinsicID(name);
     if (iid != Intrinsic::not_intrinsic) {
         return static_cast<Intrinsic::ID>(iid);
     }
@@ -847,14 +806,13 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
         FailConvertArgsType("llvm.cj.copy.no.ref.struct size must be a nonzero constant");
     }
     LLVMContext &ctx = module->getContext();
-    Type *i8 = Type::getInt8Ty(ctx);
-    Type *ptrTy = PointerType::get(i8, 0);
-    auto *callee = Intrinsic::getDeclaration(module, Intrinsic::cj_copy_no_ref_struct, {sizeType});
+    Type *ptrTy = PointerType::get(ctx, 0);
+    auto *callee = Intrinsic::getOrInsertDeclaration(module, Intrinsic::cj_copy_no_ref_struct, {sizeType});
     callee->setDoesNotThrow();
     callee->addFnAttr("gc-leaf-function");
     auto as0i8 = [&](Value *p) -> Value * {
         unsigned as = p->getType()->getPointerAddressSpace();
-        Value *i8p = builder->CreateBitCast(p, PointerType::get(i8, as));
+        Value *i8p = builder->CreateBitCast(p, PointerType::get(ctx, as));
         if (as == 0) {
             return i8p;
         }
@@ -878,14 +836,14 @@ extern "C" void LLVMSelfhostConvertArgsTypeFailClosedProbe(LLVMBuilderRef Builde
         FailConvertArgsType("unwrap produced a null LLVM object");
     }
     auto *sizeType = Type::getInt64Ty(module->getContext());
-    auto *func = Intrinsic::getDeclaration(module, Intrinsic::cj_gcwrite_static_struct, {sizeType});
+    auto *func = Intrinsic::getOrInsertDeclaration(module, Intrinsic::cj_gcwrite_static_struct, {sizeType});
     std::vector<Value*> args;
     ConvertArgsType(*builder, func, args);
 }
 
 extern "C" uint64_t LLVMSelfhostGetPrimitiveSizeInBits(LLVMTypeRef Ty)
 {
-    return unwrap<Type>(Ty)->getPrimitiveSizeInBits().getFixedSize();
+    return unwrap<Type>(Ty)->getPrimitiveSizeInBits().getFixedValue();
 }
 
 extern "C" LLVMUseRef LLVMSelfhostGetFirstUse(LLVMValueRef Val)

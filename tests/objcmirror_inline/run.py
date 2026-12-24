@@ -39,7 +39,7 @@ def main():
         archives += sorted(directory.glob('*.a'))
         inputs += sorted(directory.glob('*.cjo'))
     extra = sorted((deps / 'runtime_shim').glob('*.o'))
-    llvm = sdk / 'third_party/llvm/lib/libLLVM-15.so'
+    llvm = sdk / 'third_party/llvm/lib/libLLVM.so.23.1'
     command += ['--link-options=--start-group ' + ' '.join(map(str, archives + extra)) +
                 ' --end-group ' + str(llvm) + ' -lstdc++ --export-dynamic']
     inputs += archives + extra + [llvm] + list((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))

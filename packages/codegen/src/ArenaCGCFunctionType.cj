@@ -602,11 +602,7 @@ func SameLLVMType(left: LLVMTypeRef, right: LLVMTypeRef): Bool {
         return unsafe { LLVMGetIntTypeWidth(left) } == unsafe { LLVMGetIntTypeWidth(right) }
     }
     if (isPointerTy(left)) {
-        if (unsafe { LLVMGetPointerAddressSpace(left) != LLVMGetPointerAddressSpace(right) }) { return false }
-        if (unsafe { LLVMPointerTypeIsOpaque(left) != 0 || LLVMPointerTypeIsOpaque(right) != 0 }) {
-            return unsafe { LLVMPointerTypeIsOpaque(left) == LLVMPointerTypeIsOpaque(right) }
-        }
-        return SameLLVMType(unsafe { LLVMGetElementType(left) }, unsafe { LLVMGetElementType(right) })
+        return unsafe { LLVMGetPointerAddressSpace(left) == LLVMGetPointerAddressSpace(right) }
     }
     if (isArrayTy(left)) {
         return unsafe { LLVMGetArrayLength(left) } == unsafe { LLVMGetArrayLength(right) } &&

@@ -102,7 +102,8 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
   const isMac = platform.startsWith('darwin-');
   let slice;
   if (component === 'llvm') {
-    const pyKey = isWin ? 'windows-x64-source' : platform;
+    // Prepare cross-builds windows-x64 and darwin-* on Linux, so the host's Python counts as well.
+    const pyKey = isWin ? 'windows-x64-pbs' : platform;
     slice = {
       platform,
       llvm: repos.llvm?.sha ?? '',
@@ -111,8 +112,9 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       flatbuffers: repos.flatbuffers?.sha ?? '',
       libxml2: toolchains.libxml2 ?? null,
       python: toolchains.python?.[pyKey] ?? null,
+      ...(isMac || isWin ? { hostPython: toolchains.python?.['linux-x64'] ?? null } : {}),
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
-      ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
+      ...(isWin ? { linuxWindowsLlvmMingw: toolchains.linuxWindowsLlvmMingw ?? null } : {}),
     };
   } else if (component === 'runtime' || component === 'runtime_core') {
     slice = {
@@ -121,7 +123,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
       bounds: repos.bounds?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
-      ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
+      ...(isWin ? { linuxWindowsLlvmMingw: toolchains.linuxWindowsLlvmMingw ?? null } : {}),
     };
   } else if (component === 'stdlib') {
     slice = {
@@ -464,6 +466,7 @@ export const SUBCOMMANDS = Object.freeze({
       compilerSha: options['compiler-sha'],
       version: options.version,
       fastSeed: parseBool(options['fast-seed'], 'fast-seed'),
+      keepArchive: parseBool(options['keep-archive'], 'keep-archive'),
     });
     console.log(
       result.seeded

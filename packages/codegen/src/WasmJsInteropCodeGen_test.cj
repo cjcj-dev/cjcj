@@ -11,11 +11,9 @@ import std.unittest.testmacro.*
 @Test
 class WasmJsInteropCodeGenTest {
     @TestCase
-    func exactSymbolsAndCallsInBothPointerModes(): Unit {
-        for (opaque in [0i32, 1i32]) {
+    func exactSymbolsAndCallsWithOpaquePointers(): Unit {
             let raw = unsafe { LLVMContextCreate() }
-            unsafe { LLVMContextSetOpaquePointers(raw, opaque) }
-            let pointer = if (opaque == 0) { "%Unit*" } else { "ptr" }
+            let pointer = "ptr"
             let source = "%Unit = type {}\n" +
                 "declare i32 @host(i32)\n" +
                 "define i32 @guest(i32 %n) { %a = call i32 @host(i32 %n) ret i32 %a }\n" +
@@ -48,17 +46,16 @@ class WasmJsInteropCodeGenTest {
                     @Expect(text.contains("call i32 @guest(i32"))
                     @Expect(text.contains("define void @exact_action()"))
                     @Expect(text.contains(" sret(%Unit) "))
-                    @Expect(text.contains(if (opaque == 0) { "load i32, i32* @counter" } else { "load i32, ptr @counter" }))
+                    @Expect(text.contains("load i32, ptr @counter"))
                     @Expect(text.contains("store i32 "))
                     if (let Some(bin) <- getVariable("WASM_JS_LLVM_BIN")) {
-                        exerciseLinkedGuest(bin, opaque, text)
+                        exerciseLinkedGuest(bin, text)
                     }
                 }
             }
-        }
     }
 
-    private func exerciseLinkedGuest(bin: String, opaque: Int32, ir: String): Unit {
+    private func exerciseLinkedGuest(bin: String, ir: String): Unit {
         let root = Directory.createTemp(".")
         try {
             let src = root.join("guest.ll").toString()
@@ -70,8 +67,7 @@ class WasmJsInteropCodeGenTest {
                 if (rc != 0) { throw IllegalStateException(command + ": " + String.fromUtf8(err)) }
                 print(String.fromUtf8(out))
             }
-            run(bin + "/llc", ["-mtriple=wasm32-unknown-unknown", "-opaque-pointers=" + opaque.toString(),
-                "-filetype=obj", src, "-o", obj])
+            run(bin + "/llc", ["-mtriple=wasm32-unknown-unknown", "-filetype=obj", src, "-o", obj])
             run(bin + "/wasm-ld", ["--no-entry", obj, "-o", wasm])
             run("node", ["-e", #"
 const assert = require('node:assert/strict');
@@ -85,5 +81,5 @@ assert.equal(e.read_counter(),-70);
 console.log('linked scalar guest passed');
 "#, wasm])
         } finally { remove(root, recursive: true) }
-    }
+}
 }

@@ -43,19 +43,23 @@ export function compilerHeap(env = process.env, totalMemory = os.totalmem(), boo
 }
 
 // requestedJobs is the CPU limit; explicitJobs is a caller's --jobs override.
+// Every compiler gets an equal share of 75% of RAM as its heap ceiling. Linux
+// runners add a 12 GiB swap file for native allocations, so they accept a 3 GiB
+// share: a "16 GB" runner reports ~15.6 GiB, which 4 GiB shares cut to -j 2.
 export function parallelCompilerBudget(
   requestedJobs,
   env = process.env,
   totalMemory = os.totalmem(),
   explicitJobs,
+  platform = process.platform,
 ) {
   const { cjHeapSize } = compilerHeap(env, totalMemory);
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   if (explicitJobs !== undefined) return { jobs: String(explicitJobs), cjHeapSize };
-  const count = Math.max(
-    1,
-    Math.min(requestedJobs, Math.floor(budget / (totalMemory < 12 * GiB ? 2560 : 4096))),
-  );
+  let share = 4096;
+  if (totalMemory < 12 * GiB) share = 2560;
+  else if (platform === 'linux') share = 3072;
+  const count = Math.max(1, Math.min(requestedJobs, Math.floor(budget / share)));
   if (explicitHeap(env)) return { jobs: String(count), cjHeapSize };
   return {
     jobs: String(count),
@@ -78,13 +82,13 @@ export function compilerStageBudget(
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   let limit = 1;
   // On 15-16 GiB Linux runners (which carry a 12 GiB swap file via setup-runner),
-  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers keep 75% of
+  // stage3 runs our slim ZGC stage2 compiler so 4 concurrent compilers keep all
   // vCPUs busy in the wide part of the package graph (see stage3HeapCeiling).
   // stage2 runs the heavier official CMC stage1 compiler, so keep 12..20 GiB
   // hosts at 2 concurrent compilers to avoid swap thrashing.
   // On >= 20 GiB hosts, allocate 6 GiB per compiler with a floor of 4.
   if (totalMemory >= 20 * GiB) limit = Math.max(4, Math.floor(budget / 6144));
-  else if (stage === 'stage3' && native.os === 'linux' && totalMemory >= 15 * GiB) limit = 3;
+  else if (stage === 'stage3' && native.os === 'linux' && totalMemory >= 15 * GiB) limit = 4;
   else if (totalMemory >= 12 * GiB) limit = 2;
   // The 14 GiB macOS runners lack the Linux swap file. Reserve 4 GiB for
   // native allocations and the OS before dividing the heap between compilers.
@@ -107,8 +111,8 @@ export function compilerStageBudget(
 // -> frontend -> frontend_tool -> driver -> cjc. sema and chir (the ~15 min package; the
 // 11/28 stage3 CHIR heap verdict was 11,990 MB) only ever compile alone, and after chir
 // at most two large packages overlap (codegen beside frontend/frontend_tool/driver);
-// three-wide parallelism only happens among the small leaf packages. Splitting the
-// heap ceiling across all 3 cjpm jobs capped chir at ~4 GB on the 15-16 GiB Linux
+// wider parallelism only happens among the small leaf packages. Splitting the heap
+// ceiling across all 4 cjpm jobs would cap chir at ~3 GB on the 15-16 GiB Linux
 // runners. Divide it by at most two compilers there instead, so the two overlapping
 // large packages still fit the 75% RAM budget; the runners also carry a 12 GiB swap
 // file for the small packages, whose lazily grown heaps stay far below the ceiling.

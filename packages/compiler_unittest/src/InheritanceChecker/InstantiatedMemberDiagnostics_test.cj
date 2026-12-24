@@ -167,6 +167,73 @@ public class InstantiatedMemberDiagnosticsTest {
     }
 
     @TestCase
+    public func LaterInstantiationsReportNestedConflictsInOrder(): Unit {
+        // The walk of the Outer declaration records its nodes, and every use replays them. String has no conflict.
+        // Int64 and Bool conflict in different members.
+        let result = CompileSource("""
+class Box<T> {
+    public func pick(x: T): Unit {}
+    public func pick(x: Int64): Unit {}
+}
+class Pair<K, V> {
+    public func put(k: K): Unit {}
+    public func put(v: V): Unit {}
+}
+class Outer<T> {
+    public func hold(x: Box<T>): Unit {}
+    public func both(x: Pair<T, Bool>): Unit {}
+}
+func one(x: Outer<String>): Unit {}
+func two(x: Outer<Int64>): Unit {}
+func three(x: Outer<Bool>): Unit {}
+func four(x: Outer<Int64>, y: Pair<Int8, Int8>): Unit {}
+""", stage: CompileStage.SEMA)
+        let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(!result.ok)
+        @Assert(errors.size, 3)
+        let sites = ArrayList<(Int64, Int64)>()
+        for (error in errors) {
+            @Expect(error.isRefactor && error.rKind == DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+            @Assert(error.subDiags.size, 2)
+            sites.add((error.mainHint.range.begin.line, error.subDiags[0].mainHint.range.begin.line))
+        }
+        // The engine lists the last use first: Pair.put, Pair.put, then Box.pick four lines above it.
+        @Expect(sites[0][0] - sites[1][0], 1)
+        @Expect(sites[1][0] - sites[2][0], 1)
+        @Expect(sites[0][1], sites[1][1])
+        @Expect(sites[1][1] - sites[2][1], 4)
+    }
+
+    @TestCase
+    public func RecursiveInstantiationKeepsGenericUpperBoundsSkipped(): Unit {
+        // The bound I<A<Good>> starts a second walk of A before the first walk reaches the generic bound J<Box<T>>.
+        // Both walks must skip that bound, or A<Bad> replays it and reports the conflict of Box<Bad> again.
+        let result = CompileSource("""
+interface I<T> {}
+interface J<T> {}
+class Box<T> {
+    public func pick(x: T): Unit {}
+    public func pick(x: Bad): Unit {}
+}
+class A<T> where T <: I<A<Good>> & J<Box<T>> {}
+class Good <: I<A<Good>> & J<Box<Good>> {}
+class Bad <: I<A<Good>> & J<Box<Bad>> {}
+func first(x: A<Good>): Unit {}
+func second(x: A<Bad>): Unit {}
+func third(x: A<Bad>): Unit {}
+""", stage: CompileStage.SEMA)
+        let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(!result.ok)
+        @Assert(errors.size, 1)
+        @Expect(errors[0].rKind, DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+        @Assert(errors[0].subDiags.size, 2)
+        // The only conflict is in the supertype list of Bad, five lines below the first pick.
+        @Expect(errors[0].mainHint.range.begin.line - errors[0].subDiags[0].mainHint.range.begin.line, 5)
+    }
+
+    @TestCase
     public func RepeatedExtendScanKeepsOneConflict(): Unit {
         // Instantiate explicitly so the checker and its cache remain observable after each use.
         let result = CompileSource("""

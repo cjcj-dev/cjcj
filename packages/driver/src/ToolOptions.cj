@@ -43,14 +43,21 @@ public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: 
 }
 
 public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    let opt = backendOptimizationOption(GetEffectiveOptimizationLevel(driverOptions))
-    setOptionHandler("default<" + opt[1..] + ">")
+    let level = GetEffectiveOptimizationLevel(driverOptions)
+    let pipeline = match (level) {
+        case OptimizationLevel.O0 | OptimizationLevel.O1 => "cangjie-o0"
+        case OptimizationLevel.O2 => "cangjie-o2"
+        case OptimizationLevel.O3 => "cangjie-o3"
+        case OptimizationLevel.Os => "cangjie-os"
+        case OptimizationLevel.Oz => "cangjie-oz"
+    }
+    setOptionHandler(pipeline)
 }
 
 public func OPTSetNewPassManagerOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     SetOptionIf(setOptionHandler, driverOptions.enableCoverage, "-insert-gcov-profiling")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-asan-module")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan")
+    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-hwasan")
     SetOptionIf(setOptionHandler, !driverOptions.optPassOptions.isEmpty(), "-" + driverOptions.optPassOptions)
 }
@@ -142,12 +149,10 @@ func DisablesLTOReflection(options: DriverOptions): Bool {
 }
 
 public func OPTSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    setOptionHandler("--cangjie-pipeline")
     // Keep reflection metadata when the program links reflection APIs.
     SetOptionIf(setOptionHandler, DisablesLTOReflection(driverOptions), "--cj-disable-lto-reflection")
     SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-cj-asan=true")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan=true")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan-instrument-atomics=false")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "--cj-tsan-support-for-mutexopt")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-cj-hwasan=true")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
@@ -187,9 +192,6 @@ public func LLCSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 }
 
 public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
-    setOptionHandler("--cangjie-pipeline")
-    SetOptionIf(setOptionHandler, !driverOptions.enableCompileDebug && !driverOptions.enableCoverage &&
-        driverOptions.displayLineInfo, "-disable-debug-info-print")
     // wasm32-wasi links one static module; PIC would require the dynamic-linking ABI.
     setOptionHandler(if (driverOptions.target.IsWasm()) { "--relocation-model=static" } else { "--relocation-model=pic" })
     SetOptionIf(setOptionHandler,
@@ -204,7 +206,6 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.fastMathMode, "-fp-contract=fast")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
     SetOptionIf(setOptionHandler, driverOptions.enableDataSections, "-data-sections")
-    SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-tsan")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-mattr=+tagged-globals")
     SetOptionIf(setOptionHandler,
         driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS ||
@@ -248,10 +249,6 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
         if (let Some(absolutePath) <- FileUtil.GetAbsPath(normalizedPath)) {
             setOptionHandler("--thinlto-cache-dir=" + FileUtil.TransferEscapeBacktick(absolutePath))
         }
-    }
-    if (GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O2) {
-        setOptionHandler("--mllvm")
-        setOptionHandler("--cj-safepoint-outline=false")
     }
     setOptionHandler("--mllvm")
     setOptionHandler("--cj-lto-opt")

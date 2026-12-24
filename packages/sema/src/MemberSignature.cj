@@ -4,16 +4,52 @@ import std.collection.*
 import std.sort.sort
 import cjcj::ast.*
 
+// A member type together with its local mode: the mode of a function's return or of a property.
+public class ModalMemberTy {
+    public let ty: Ty
+    public let mode: ASTMode
+
+    public init(ty: Ty, mode: ASTMode) {
+        this.ty = ty
+        this.mode = mode
+    }
+}
+
+// Types differing only in mode are distinct. The sets hold the few types two supers disagree on.
+public class ModalTySet {
+    public let values: ArrayList<ModalMemberTy> = ArrayList<ModalMemberTy>(0)
+
+    public init() {}
+
+    public func Contains(ty: Ty, mode!: ASTMode = ASTMode.NOT): Bool {
+        return values.any({ value => value.mode == mode && SameTy(value.ty, ty) })
+    }
+
+    public func Add(ty: Ty, mode!: ASTMode = ASTMode.NOT): Unit {
+        if (!Contains(ty, mode: mode)) { values.add(ModalMemberTy(ty, mode)) }
+    }
+
+    public func AddAll(other: ModalTySet): Unit {
+        for (value in other.values) { Add(value.ty, mode: value.mode) }
+    }
+
+    public func IsEmpty(): Bool { return values.isEmpty() }
+
+    public func Clear(): Unit { values.clear() }
+}
+
 public class MemberSignature {
     public var decl: Option<Decl> = None
     public var ty: Option<Ty> = None
     public var structTy: Option<Ty> = None
     public var extendDecl: Option<ExtendDecl> = None
     public let upperBounds: ArrayList<TySet> = ArrayList<TySet>()
-    public let inconsistentTypes: TySet = TySet()
+    public let inconsistentTypes: ModalTySet = ModalTySet()
     public var shouldBeImplemented: Bool = false
     public var replaceOther: Bool = false
     public var isInheritedInterface: Bool = false
+    // Unrelated modal interface defaults competing for this entry, `decl` included. Empty unless they conflict.
+    public let modalConflicts: ArrayList<Decl> = ArrayList<Decl>()
 
     public init() {}
 
@@ -34,6 +70,7 @@ public class MemberSignature {
         out.shouldBeImplemented = shouldBeImplemented
         out.replaceOther = replaceOther
         out.isInheritedInterface = isInheritedInterface
+        out.modalConflicts.add(all: modalConflicts)
         return out
     }
 

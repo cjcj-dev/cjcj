@@ -8,7 +8,7 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
 
 extend ASTWriter {
-    func SaveDecl(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
+    func SaveDecl(decl: Decl, index: UInt32, isTopLevel: Bool): Unit {
         // File ID zero is shared by synthetic declarations, even across files.
         let enclosing = syntheticFileIndex
         try {
@@ -17,7 +17,7 @@ extend ASTWriter {
             } else if (decl.begin.fileID != 0u64) {
                 syntheticFileIndex = None
             }
-            SaveDeclBody(decl, key, index, isTopLevel)
+            SaveDeclBody(decl, index, isTopLevel)
         } finally {
             syntheticFileIndex = enclosing
         }
@@ -30,8 +30,8 @@ extend ASTWriter {
         return (SavePackageName(pkg.fullPackageName) + 1u32, fileIndex)
     }
 
-    private func SaveDeclBody(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
-        preSavedDecls.remove(key)
+    private func SaveDeclBody(decl: Decl, index: UInt32, isTopLevel: Bool): Unit {
+        preSavedDecls.remove(decl)
         let fullPkgName = builder.CreateSharedString(if (decl.fullPackageName.isEmpty()) { currentPackageName } else {
             decl.fullPackageName
         })

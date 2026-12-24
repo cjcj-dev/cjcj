@@ -46,19 +46,11 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     // LLVM parses these process-wide flags once. Each module gets its target settings from cfg.
     let args = ArrayList<String>(["cjc"])
     OPTSetOptions({ option => args.add(option) }, opts)
-    // BackendOptions selects the IR pass. The late atomic instrumentation
-    // in LLVM's code generator also needs llc's separate switch.
-    if (opts.EnableTsan()) { args.add("-tsan") }
-    if (!opts.enableCompileDebug && !opts.enableCoverage && opts.displayLineInfo) {
-        args.add("-disable-debug-info-print")
-    }
+    // BackendOptions selects the complete sanitizer IR pass pipeline.
     args.add(opts.GetStackTraceFormat())
     if (opts.target.os == OSType.DARWIN || opts.target.os == OSType.IOS ||
         opts.target.env == EnvironmentType.OHOS || opts.target.env == EnvironmentType.ANDROID) {
         args.add("--cj-stack-grow=false")
-    }
-    if (GetEffectiveOptimizationLevel(opts) == OptimizationLevel.O2) {
-        args.add("--cj-safepoint-outline=false")
     }
     cfg.clArgs = args.toArray()
     return cfg
