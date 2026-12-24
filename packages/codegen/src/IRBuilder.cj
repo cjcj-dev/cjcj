@@ -625,6 +625,7 @@ extend IRBuilder2 {
                 GetCGContext().GetEmptyMDTuple())
         } else {
             TryAttachClassFieldDerefMetadata(loaded, cgVal.GetRawValue(), originalType)
+            TryAttachClassFinalFieldMetadata(loaded, cgVal.GetRawValue(), originalType)
             TryAttachStructArrayLengthRange(loaded, cgVal.GetRawValue())
         }
         return loaded
@@ -682,6 +683,69 @@ extend IRBuilder2 {
         let bytesVal = unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), derefBytes, 0) }
         let md = LLVMCreateMDTuple(GetLLVMContext(), LLVMValueToMetadata(bytesVal))
         LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "cj.deref", md)
+    }
+
+    // Tag plain scalar loads of immutable (`let` / `const`) direct fields on heap
+    // class instances outside constructors and finalizers with `!cj.final !{}`.
+    // Reference fields (addrspace(1) GC pointers) are intentionally excluded so
+    // ZGC load barriers and safepoint relocation invariants are never altered.
+    private func TryAttachClassFinalFieldMetadata(loaded: LLVMValueRef, slotAddress: LLVMValueRef,
+        originalType: ArenaTypeRef): Unit {
+        let options = GetCGContext().GetCompileOptions()
+        if (options.mock == MockMode.ON || options.enableCompileTest || options.exportForTest) {
+            return
+        }
+        if (loaded.isNull() || unsafe { LLVMIsALoadInst(loaded) }.isNull()) { return }
+        if (unsafe { LLVMGetVolatile(loaded) } != 0 || unsafe { LLVMGetOrdering(loaded) } != 0) { return }
+        if (!(originalType.IsInteger() || originalType.IsFloat() ||
+            originalType.IsBoolean() || originalType.IsRune())) {
+            return
+        }
+        let loadedTy = unsafe { LLVMTypeOf(loaded) }
+        if (loadedTy.isNull()) { return }
+        let loadedKind = unsafe { LLVMGetTypeKind(loadedTy) }
+        // LLVMTypeKind: Half=1, Float=2, Double=3, Integer=8, BFloat=18
+        if (loadedKind != BUILDER_LLVM_INTEGER_TYPE_KIND &&
+            loadedKind != 1 && loadedKind != 2 && loadedKind != 3 && loadedKind != 18) {
+            return
+        }
+        if (slotAddress.isNull() || GetPointerAddressSpace(slotAddress) != Some(1u32) ||
+            unsafe { LLVMIsAGetElementPtrInst(slotAddress) }.isNull()) {
+            return
+        }
+        let expr = if (let Some(current) <- chirExpr) { current } else { return }
+        let fn = expr.TopLevelFunc()
+        let fnKind = fn.GetFuncKind()
+        if (fnKind == FuncKind.CLASS_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR ||
+            fnKind == FuncKind.STRUCT_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_STRUCT_CONSTRUCTOR ||
+            fnKind == FuncKind.FINALIZER) {
+            return
+        }
+        let (baseVal, path) = if (expr.Kind() == ExprKind.LOAD) {
+            let localVar = expr.Operand(0).AsLocalVar() ?? return ()
+            let defExpr = localVar.DefExpr() ?? return ()
+            if (defExpr.Kind() != ExprKind.GET_ELEMENT_REF) { return }
+            (defExpr.Operand(0), defExpr.IndexPath())
+        } else if (expr.Kind() == ExprKind.FIELD) {
+            (expr.Operand(0), expr.IndexPath())
+        } else {
+            return
+        }
+        if (path.size != 1) { return }
+        let baseTy = (baseVal.GetType() ?? return ()).StripAllRefs()
+        if (!baseTy.IsClass() || baseTy.IsAutoEnv()) { return }
+        let classDef = baseTy.GetClassDef()
+        if (classDef.IsInterface() ||
+            classDef.TestAttr(Attribute.JAVA_FOREIGN) || classDef.TestAttr(Attribute.JAVA_EXPORT) ||
+            classDef.TestAttr(Attribute.OBJ_C_FOREIGN) || classDef.TestAttr(Attribute.OBJ_C_EXPORT)) {
+            return
+        }
+        let fieldIndex = Int64(path[0])
+        let allFields = classDef.GetAllInstanceVars()
+        if (fieldIndex < 0 || fieldIndex >= allFields.size) { return }
+        let field = allFields[fieldIndex]
+        if (!field.TestAttr(Attribute.READONLY) && !field.TestAttr(Attribute.CONST)) { return }
+        LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "cj.final", GetCGContext().GetEmptyMDTuple())
     }
 
     private func IsDirectNonGenericClassFieldAccess(expr: ArenaExpr): Bool {

@@ -572,6 +572,34 @@ bool CJObjectReuseOpt::transformForMemReuse(
                 dbgs() << "=================================" << "\n";
               });
 #endif
+              // Reusing an allocation across two object lifetimes invalidates
+              // single-lifetime !cj.final immutability on loads derived from
+              // either allocation.
+              auto StripFinalMD = [](Value *Root) {
+                const unsigned FinalKind =
+                    Root->getContext().getMDKindID("cj.final");
+                SmallVector<Value *, 8> Worklist = {Root};
+                SmallPtrSet<Value *, 16> Seen;
+                while (!Worklist.empty()) {
+                  Value *V = Worklist.pop_back_val();
+                  if (!Seen.insert(V).second)
+                    continue;
+                  for (User *U : V->users()) {
+                    auto *UI = dyn_cast<Instruction>(U);
+                    if (!UI)
+                      continue;
+                    if (auto *LI = dyn_cast<LoadInst>(UI)) {
+                      if (LI->getMetadata(FinalKind))
+                        LI->setMetadata(FinalKind, nullptr);
+                    } else if (isa<GetElementPtrInst, BitCastInst,
+                                   AddrSpaceCastInst, PHINode, SelectInst>(UI)) {
+                      Worklist.push_back(UI);
+                    }
+                  }
+                }
+              };
+              StripFinalMD(ReuseAddr);
+              StripFinalMD(BeReplacedAddr);
               ReplaceUseBetweenCJValLifeTime(BeReplacedAddr, ReuseAddr,
                                              BeReplacedCB, CJVarLifeTimeMap);
               auto &BeReplacedMemEquivalence =

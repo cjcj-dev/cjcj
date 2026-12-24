@@ -51,6 +51,7 @@ set(CJCJ_SOURCES
   lib/Transforms/Scalar/CJWideMulOpt.cpp
   lib/Transforms/Scalar/CJEndianLoadOpt.cpp
   lib/Transforms/Scalar/CJSpecificOpt.cpp
+  lib/Transforms/Scalar/CJFinalFieldCSE.cpp
   lib/Transforms/Scalar/CJDevirtualOpt.cpp
   lib/Transforms/Scalar/CJObjectReuseOpt.cpp
   lib/Transforms/Scalar/CJGenericIntrinsicOpt.cpp

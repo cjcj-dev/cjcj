@@ -429,8 +429,10 @@ private:
   void removeInvariantLoad(Instruction *I) {
     if (!(isa<PHINode>(I) || isa<LoadInst>(I) || isa<SelectInst>(I)))
       return;
+    const unsigned FinalKind = I->getContext().getMDKindID("cj.final");
     if (isa<LoadInst>(I)) {
       I->setMetadata(LLVMContext::MD_invariant_load, nullptr);
+      I->setMetadata(FinalKind, nullptr);
       return;
     }
     SmallVector<User *, 4> Worklist = {I->user_begin(), I->user_end()};
@@ -455,6 +457,8 @@ private:
       case Instruction::Load:
         if (UI->hasMetadata(LLVMContext::MD_invariant_load))
           UI->setMetadata(LLVMContext::MD_invariant_load, nullptr);
+        if (UI->getMetadata(FinalKind))
+          UI->setMetadata(FinalKind, nullptr);
         break;
       }
     }

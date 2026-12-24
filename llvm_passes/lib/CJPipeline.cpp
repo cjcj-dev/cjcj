@@ -26,6 +26,7 @@
 #include "cjcj/Transforms/Scalar/CJEndianLoadOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleRangeAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
+#include "cjcj/Transforms/Scalar/CJFinalFieldCSE.h"
 #include "cjcj/Transforms/Scalar/CJAllocationSizeCheck.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "cjcj/Transforms/Scalar/CJIRVerifier.h"
@@ -123,15 +124,26 @@ struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
 };
 
 struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
+  bool StripFinalFieldMD;
+  explicit StripCJGCLoadMetadataPass(bool StripFinalFieldMD = true)
+      : StripFinalFieldMD(StripFinalFieldMD) {}
+
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
     const unsigned CJDerefKind = M.getContext().getMDKindID("cj.deref");
+    const unsigned CJFinalKind = M.getContext().getMDKindID("cj.final");
     bool Changed = false;
     for (Function &F : M) {
       if (F.isDeclaration())
         continue;
       for (Instruction &I : instructions(F)) {
         auto *LI = dyn_cast<LoadInst>(&I);
-        auto *PT = LI ? dyn_cast<PointerType>(LI->getType()) : nullptr;
+        if (!LI)
+          continue;
+        if (StripFinalFieldMD && LI->getMetadata(CJFinalKind)) {
+          LI->setMetadata(CJFinalKind, nullptr);
+          Changed = true;
+        }
+        auto *PT = dyn_cast<PointerType>(LI->getType());
         if (!PT || PT->getAddressSpace() != 1)
           continue;
         const unsigned Kinds[] = {LLVMContext::MD_dereferenceable,
@@ -399,6 +411,11 @@ void registerCangjiePipeline(PassBuilder &PB) {
           FPM.addPass(CJWideMulOpt());
         }
       });
+  PB.registerScalarOptimizerLateEPCallback(
+      [](FunctionPassManager &FPM, OptimizationLevel Level) {
+        if (InCangjiePipeline && speedupLevel(Level) >= 2)
+          FPM.addPass(CJFinalFieldCSEPass());
+      });
   PB.registerCGSCCOptimizerLateEPCallback(
       [](CGSCCPassManager &CGPM, OptimizationLevel Level) {
         if (InCangjiePipeline && speedupLevel(Level) >= 2) {
@@ -407,9 +424,14 @@ void registerCangjiePipeline(PassBuilder &PB) {
         }
       });
   PB.registerOptimizerLastEPCallback(
-      [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
-        if (InCangjiePipeline && speedupLevel(Level) >= 2)
-          MPM.addPass(StripCJGCLoadMetadataPass());
+      [](ModulePassManager &MPM, OptimizationLevel Level,
+         ThinOrFullLTOPhase Phase) {
+        if (InCangjiePipeline && speedupLevel(Level) >= 2) {
+          addFunctionPass(MPM, CJFinalFieldCSEPass());
+          bool IsPreLink = Phase == ThinOrFullLTOPhase::ThinLTOPreLink ||
+                           Phase == ThinOrFullLTOPhase::FullLTOPreLink;
+          MPM.addPass(StripCJGCLoadMetadataPass(!IsPreLink));
+        }
         if (InCangjieSizePipeline)
           MPM.addPass(CJMergeKeyPass());
       });
