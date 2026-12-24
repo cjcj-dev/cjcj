@@ -1620,11 +1620,24 @@ static void declareRuntimeFunc(Module &M) {
   M.declareCJRuntimeFunc(FinalizerStr, FinalizerFT, false);
 }
 
+// Whether a reference-free copy of Length bytes fits in Storage. The storage and
+// payload types may differ, as for a VArray copied as the struct that holds it,
+// but storage with a managed slot must keep its typed barrier contract.
+static bool isNativeCopyStorage(Type *Storage, uint64_t Length,
+                                const DataLayout &DL) {
+  if (!Storage || !Storage->isSized() || containsGCPtrType(Storage))
+    return false;
+  TypeSize Size = DL.getTypeAllocSize(Storage);
+  return !Size.isScalable() && Size.getFixedValue() >= Length;
+}
+
 // A copy intrinsic is a typed contract, not permission to erase arbitrary
-// pointer provenance. Admit only complete native objects with disjoint owners.
+// pointer provenance. Admit only the start of a native object that covers the
+// whole copy, so that disjoint owners imply disjoint byte ranges.
 // Keeping this check local also makes the standalone/legacy pass safe when the
 // Cangjie verifier has not run (including targets that skip that verifier).
-static Value *getNativeCopyObject(Value *Pointer, StructType *Payload) {
+static Value *getNativeCopyObject(Value *Pointer, uint64_t Length,
+                                  const DataLayout &DL) {
   for (;;) {
     auto *PT = dyn_cast<PointerType>(Pointer->getType());
     if (!PT || PT->getAddressSpace() != 0)
@@ -1643,13 +1656,14 @@ static Value *getNativeCopyObject(Value *Pointer, StructType *Payload) {
   }
   if (auto *AI = dyn_cast<AllocaInst>(Pointer)) {
     auto *Count = dyn_cast<ConstantInt>(AI->getArraySize());
-    if (AI->isStaticAlloca() && AI->getAllocatedType() == Payload && Count &&
-        Count->isOne())
+    if (AI->isStaticAlloca() && Count && Count->isOne() &&
+        isNativeCopyStorage(AI->getAllocatedType(), Length, DL))
       return AI;
   }
   if (auto *Arg = dyn_cast<Argument>(Pointer)) {
     if (Arg->hasNoAliasAttr() && Arg->hasStructRetAttr() &&
-        !Arg->hasByValAttr() && Arg->getParamStructRetType() == Payload)
+        !Arg->hasByValAttr() &&
+        isNativeCopyStorage(Arg->getParamStructRetType(), Length, DL))
       return Arg;
   }
   return nullptr;
@@ -1669,8 +1683,10 @@ static bool lowerNativeCopyEarly(CallBase *Call) {
   TypeSize Size = DL.getTypeAllocSize(Payload);
   if (Size.isScalable() || Size.getFixedValue() != Length->getZExtValue())
     return false;
-  Value *Destination = getNativeCopyObject(CI->getArgOperand(0), Payload);
-  Value *Source = getNativeCopyObject(CI->getArgOperand(1), Payload);
+  Value *Destination =
+      getNativeCopyObject(CI->getArgOperand(0), Size.getFixedValue(), DL);
+  Value *Source =
+      getNativeCopyObject(CI->getArgOperand(1), Size.getFixedValue(), DL);
   // Distinct local allocations cannot overlap. A typed noalias sret owner is
   // also disjoint from this function's local object. Do not infer disjointness
   // from AS0 alone, or admit two arbitrary/forwarded argument pointers.
