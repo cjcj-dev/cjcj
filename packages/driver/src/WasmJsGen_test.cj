@@ -140,7 +140,7 @@ assert.equal(lookups, 1);
 
 private let jsBrowserFixture = #"
 import {readFile} from 'node:fs/promises';
-import {SourceTextModule, createContext} from 'node:vm';
+import {SourceTextModule, createContext, runInNewContext} from 'node:vm';
 import {webcrypto} from 'node:crypto';
 const bytes = await readFile(new URL('./globals.wasm',import.meta.url));
 const source = await readFile(new URL('./globals.mjs',import.meta.url),'utf8');
@@ -193,6 +193,14 @@ await browser(undefined,{path:'globals.wasm',streams:1});
 await browser('./app.wasm',{path:'app.wasm',mode:'mime',buffers:1});
 await browser(new URL(base+'alt.wasm'),{path:'alt.wasm',mode:'throw',streams:1,buffers:1});
 await browser(response(),{mode:'absent',buffers:1});
+const foreign = runInNewContext(`({
+  ok:true, headers:res.headers, clone:() => res.clone(), arrayBuffer:() => res.arrayBuffer()
+})`,{res:response()});
+assert.equal(foreign instanceof Response,false);
+await browser(foreign,{mode:'throw',streams:1,buffers:1});
+await browser({href:base+'foreign.wasm',protocol:'https:'},{path:'foreign.wasm',streams:1});
+await browser(runInNewContext('Uint8Array.from(bytes).buffer',{bytes}),{buffers:1});
+await browser(runInNewContext('new WebAssembly.Module(bytes)',{bytes}));
 await browser(Promise.resolve(response()),{streams:1});
 await browser({module:response()},{streams:1});
 await browser(Uint8Array.from(bytes).buffer,{buffers:1});
@@ -270,7 +278,11 @@ function fixture(product) {
     fn('bad',[],[i],[constant,0x7f]); fn('trap',[],[],[0x00]);
   } else if (product==='thread') {
     fn('wasi_thread_start',[i,i],[],[constant,0,get,1,0x36,2,0]);
-    fn('parallel',[i],[i],[get,0,call,spawn,call,join,0x1a,constant,0,0x28,2,0]);
+    for (const name of ['parallel','later']) {
+      fn(name,[i],[i],[get,0,call,spawn,call,join,0x1a,constant,0,0x28,2,0]);
+    }
+    fn('cjw_sched_drain_one',[],[i],[constant,0]);
+    fn('futureValue',[i],[i],[get,0,constant,1,0x6a]);
   } else if (product==='async') fn('ask',[i],[i],[get,0,call,asyncFn]);
   else fn('_start',[],[i],[constant,0,constant,4,call,argc,0x1a,constant,0,0x28,2,0]);
   exports.push([...str('memory'),2,0]);
@@ -381,9 +393,9 @@ const {readFile} = await import('node:fs/promises');
 const threaded = await readFile(here('window.mjs'),'utf8');
 const url = 'https://example.test/pkg/window.mjs';
 const imported = [];
-let completed = 0;
+let completed = 0, created = 0;
 async function realm(location, globals) {
-  const context = createContext({URL,TextEncoder,TextDecoder,WebAssembly,SharedArrayBuffer,Int32Array,
+  const context = createContext({URL,TextEncoder,TextDecoder,WebAssembly,SharedArrayBuffer,Int32Array,setTimeout,clearTimeout,
     Atomics:{load:Atomics.load,store:Atomics.store,add:Atomics.add,notify:Atomics.notify}, Worker, ...globals});
   const mod = new SourceTextModule(threaded,{context,initializeImportMeta:m => { m.url=location; },
     importModuleDynamically:spec => { imported.push(spec); assert.fail(spec); }});
@@ -392,29 +404,80 @@ async function realm(location, globals) {
 }
 class Worker {
   constructor(location,options) {
+    ++created;
     assert.equal(location.href,url+'?cj-worker=1');
     assert.equal(options.type,'module');
     this.worker = realm(location.href,{
       WorkerGlobalScope:class { static [Symbol.hasInstance]() { return true; } },
-      postMessage:() => { ++completed; this.onmessage(); }
+      postMessage:data => {
+        if (data.progress) return this.onmessage({data});
+        assert.equal(data.__cjWorkerDone,this.tid,'completion tag must match the assigned task');
+        // Even with terminal status, a stale completion must not unblock the current join.
+        this.onmessage({data:{__cjWorkerDone:this.tid-1}});
+        setTimeout(() => {
+          ++completed;
+          this.onmessage({data});
+          this.onmessage({data}); // Duplicate must not pool twice.
+        },0);
+      }
     });
   }
   postMessage(data) {
-    setTimeout(async () => { const {context}=await this.worker; await context.onmessage({data}); },0);
+    this.tid = data.tid;
+    setTimeout(async () => {
+      const {context}=await this.worker;
+      context.postMessage({progress:1});
+      this.onmessage({data:{__cjWorkerDone:data.tid}}); // Still running.
+      await new Promise(resolve => setTimeout(resolve,0));
+      await context.onmessage({data});
+    },0);
   }
   terminate() {}
 }
-const windowRealm = await realm(url,{document:{}});
-if (typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function') {
-  const instance = await windowRealm.api.load(fixture('thread'));
-  const joining = instance.parallel(37);
-  assert.equal(completed,0);
-  assert.equal(await joining,37);
-  assert.equal(await instance.parallel(23),23);
-  assert.equal(completed,2);
-  instance.dispose();
-  console.log('JSPI window join and module worker passed');
-} else await assert.rejects(windowRealm.api.load(fixture('thread')),/requires WebAssembly JSPI/);
+const native = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
+if (!native) {
+  const unsupported = await realm(url,{document:{}});
+  await assert.rejects(unsupported.api.load(fixture('thread')),/requires WebAssembly JSPI/);
+}
+// On hosts without JSPI, simulate only the suspending calls in the window.
+// Both paths run the generated pool, worker entry and Future transport.
+const wa = Object.create(WebAssembly), promised = new Set();
+if (!native) wa.Suspending = function(fn) { return fn; };
+wa.promising = fn => {
+  promised.add(fn);
+  return native ? WebAssembly.promising(fn) : async (...args) => fn(...args);
+};
+let core;
+wa.instantiate = async (module,imports) => {
+  const instance = await WebAssembly.instantiate(module,imports);
+  core = instance.exports;
+  if (native) return instance;
+  const join = async n => {
+    await imports.env.cjw_thread_join(imports.env.cjw_thread_spawn(n));
+    return new Int32Array(core.memory.buffer)[0];
+  };
+  core = {...core,parallel:join,later:n => join(n)};
+  return {exports:core};
+};
+const windowRealm = await realm(url,{document:{},WebAssembly:wa,Promise});
+const instance = await windowRealm.api.load(fixture('thread'));
+const joining = instance.parallel(37);
+assert.equal(completed,0);
+assert.equal(await joining,37,'progress must not complete a join');
+assert.equal(completed,1,'wait for the matching completion tag');
+assert.equal(await instance.parallel(23),23);
+assert.equal(completed,2);
+assert.equal(created,1,'reuse the completed Worker');
+const concurrent = Promise.all([instance.parallel(2),instance.parallel(2)]);
+assert.equal(created,2,'concurrent jobs require distinct Workers');
+await concurrent;
+assert.ok(promised.has(core.later),'Future producer must use WebAssembly.promising');
+assert.equal(await instance.later(41),42);
+assert.equal(core.getCount(),41,'release the returned Future handle');
+assert.ok(promised.has(core.id),'JSPromise producer must use WebAssembly.promising');
+assert.equal(await instance.echo(Promise.resolve(19)),19);
+instance.dispose();
+console.log('JSPI window join, Worker reuse and Future transport passed');
 assert.deepEqual(imported,[]);
 console.log('Node '+process.version+' verified library, CLI, Wasm EH, worker spawn/join, transports and lifetimes');
 """
@@ -731,9 +794,13 @@ await import('./browser.mjs');
             WasmJsBundleEmitter.EmitBundle(root.join("thread.wasm").toString(),jsRecords(["features|threads|memory=1:2",
                 "func|demo|parallel|parallel|parallel|Int32|1|n|Int32"]).Serialize(),[],threads:true)
             WasmJsBundleEmitter.EmitBundle(root.join("window.wasm").toString(),jsRecords(["features|threads|memory=1:2",
-                "func|demo|parallel|parallel|parallel|Int32|1|n|Int32"]).Serialize(),[],jspi:true)
+                "func|demo|parallel|parallel|parallel|Int32|1|n|Int32",
+                "func|demo|echo|echo|id|JSPromise<Int32>|1|p|JSPromise<Int32>",
+                "func|demo|later|later|later|Future<Int32>|1|n|Int32",
+                "future-result|later|id|futureValue|setCount"]).Serialize(),[],jspi:true)
             let ts = String.fromUtf8(File.readFrom(root.join("window.d.mts")))
             @Expect(ts.contains("parallel(n: number): Promise<number>"))
+            @Expect(ts.contains("later(n: number): Promise<number>"))
             @Expect(ts.contains("Response | Promise<Response>"))
             WasmJsBundleEmitter.EmitBundle(root.join("async.wasm").toString(),jsRecords(["features|jspi",
                 "provider|p|demo|./host.mjs","import|p|triple|host|async|Async<Int32>|1|n|Int32",

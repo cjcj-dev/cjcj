@@ -25,7 +25,7 @@ const finalizer = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry(key => { if (phase === 'ready') releaseWrapper(key); }) : null;
 const outer = t => t.split('<', 1)[0];
 const inner = t => t.slice(t.indexOf('<') + 1, -1);
-const isAsync = t => ['Async', 'Future', 'JSPromise'].includes(outer(t));
+const isAsync = f => f.suspends || ['Future', 'JSPromise'].includes(outer(f.result));
 const members = name => ops.filter(f => f.owner === name && !['import','callback'].includes(f.op));
 function check(ok, message) { if (!ok) throw new TypeError(message); }
 function bounds(ok, message) { if (!ok) throw new RangeError(message); }
@@ -352,6 +352,15 @@ function exportResult(symbol,t,v) {
   try { return lift(t,v); }
   finally { if (copiedTransports.has(symbol)) freeTransport(t,v); }
 }
+async function resumeExport(raw,symbol,result,clean) {
+  try {
+    const value = await raw;
+    ready();
+    // Lift the handle before releasing borrowed arguments. The Future owns its own lifetime.
+    return exportResult(symbol,result,value);
+  } catch (e) { throw mapped(e); }
+  finally { unwind(clean); }
+}
 function invoke(f, args, prefix = [], symbol = f.symbol) {
   ready(); check(args.length === f.args.length, 'Incorrect arity for ' + f.name);
   const clean = [];
@@ -359,14 +368,13 @@ function invoke(f, args, prefix = [], symbol = f.symbol) {
   ++depth;
   try {
     const values = args.map((v,i) => lower(f.args[i],v,clean,copiedTransports.has(symbol)));
-    if (outer(f.result) === 'Async') {
+    if (f.suspends) {
       const raw = functions.get(symbol)(...prefix,...values);
       suspended = true;
-      return observe(raw.then(v => { ready(); return exportResult(symbol,inner(f.result),v); })
-        .catch(e => { throw mapped(e); }).finally(() => unwind(clean)));
+      return observe(resumeExport(raw,symbol,f.result,clean));
     }
     const value = exportResult(symbol,f.result,exact(symbol)(...prefix,...values));
-    return isAsync(f.result) ? observe(value) : value;
+    return isAsync(f) ? observe(value) : value;
   } catch (e) { throw mapped(e); }
   finally { --depth; if (!suspended) unwind(clean); }
 }
@@ -374,10 +382,10 @@ function dispatch(fs,args,prefix = []) {
   const f = fs.find(f => f.args.length === args.length && f.args.every((t,i) => kind(t,args[i])));
   if (!f) {
     const err = new TypeError('No matching signature for ' + (fs[0]?.name ?? 'constructor'));
-    if (fs.length && fs.every(f => isAsync(f.result))) return Promise.reject(err);
+    if (fs.length && fs.every(isAsync)) return Promise.reject(err);
     throw err;
   }
-  if (isAsync(f.result)) { try { return Promise.resolve(invoke(f,args,prefix)); } catch (e) { return Promise.reject(e); } }
+  if (isAsync(f)) { try { return Promise.resolve(invoke(f,args,prefix)); } catch (e) { return Promise.reject(e); } }
   return invoke(f,args,prefix);
 }
 function expose() {
@@ -486,9 +494,9 @@ function hostBinding(f,call,receiverType) {
     const receiver = receiverType && lookup(raw.shift(),receiverType);
     const values = raw.map((v,i) => lift(f.args[i],v));
     const result = receiverType ? call(receiver,...values) : call(...values);
-    if (outer(f.result) === 'Async') {
+    if (f.suspends) {
       return Promise.resolve(result).then(v => {
-        check(wasm,'Instance closed during suspended import'); return importedResult(inner(f.result),v,copiedTransports.has(f.symbol));
+        check(wasm,'Instance closed during suspended import'); return importedResult(f.result,v,copiedTransports.has(f.symbol));
       }).catch(e => marshall(e,f.symbol));
     }
     if (result && typeof result.then === 'function' && outer(f.result) !== 'JSPromise')
@@ -499,7 +507,7 @@ function hostBinding(f,call,receiverType) {
     ++depth;
     try { return convert(...raw); } catch (e) { marshall(e,f.symbol); } finally { --depth; }
   };
-  return outer(f.result) === 'Async' ? new WebAssembly.Suspending(fn) : fn;
+  return f.suspends ? new WebAssembly.Suspending(fn) : fn;
 }
 
 let listenerId = 0, turnScheduled = false;
@@ -786,7 +794,12 @@ async function importsFor(options) {
 """
 
 private let jsAdapterLoader = """
-const isResponse = value => typeof Response === 'function' && value instanceof Response;
+// Inputs may come from another window with its own constructors.
+const isResponse = x => typeof x?.arrayBuffer === 'function' && typeof x?.clone === 'function' &&
+  typeof x?.headers === 'object';
+const isURL = x => typeof x?.href === 'string' && typeof x?.protocol === 'string';
+const isBuffer = x => Object.prototype.toString.call(x) === '[object ArrayBuffer]';
+const isModule = x => x instanceof WebAssembly.Module || Object.prototype.toString.call(x) === '[object WebAssembly.Module]';
 async function compileResponse(response, url = response.url) {
   if (!response.ok) throw new Error('Loading ' + (url || 'Wasm response') + ' failed: ' + response.status);
   const mime = response.headers.get('content-type')?.trim().toLowerCase();
@@ -802,15 +815,15 @@ async function compileResponse(response, url = response.url) {
 }
 async function compile(input) {
   input = await input;
-  if (input instanceof WebAssembly.Module) return input;
+  if (isModule(input)) return input;
   // Some engines reject DataView as a Wasm buffer source. Respect the view's exact byte range.
   if (ArrayBuffer.isView(input)) return WebAssembly.compile(new Uint8Array(input.buffer,input.byteOffset,input.byteLength));
-  if (input instanceof ArrayBuffer) return WebAssembly.compile(input);
+  if (isBuffer(input)) return WebAssembly.compile(input);
   if (isResponse(input)) return compileResponse(input);
   const file = async path => WebAssembly.compile(await (await hostImport('node:fs/promises')).readFile(path));
   if (node && typeof input === 'string' &&
       ((await hostImport('node:path')).isAbsolute(input) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input))) return file(input);
-  const url = input == null ? binaryURL() : new URL(input,import.meta.url);
+  const url = input == null ? binaryURL() : new URL(isURL(input) ? input.href : input,import.meta.url);
   if (node && url.protocol === 'file:') return file(url);
   return compileResponse(await fetch(url),url);
 }
@@ -818,29 +831,43 @@ let threadSequence;
 async function workerPool(options) {
   const WorkerClass = node ? nodeThreads.Worker : globalThis.Worker;
   check(typeof WorkerClass === 'function' && shared.buffer instanceof SharedArrayBuffer,'Shared Wasm workers unavailable');
-  const pool = new Set(), idle = [], jobs = new Map();
+  // A synchronous join may remove the job before its completion message arrives.
+  // Keep the assignment until the Worker itself reports that it is ready for reuse.
+  const pool = new Map(), idle = [], jobs = new Map();
   const url = new URL(moduleURL); url.searchParams.set('cj-worker','1');
   function spawn(arg) {
     let w = idle.pop();
     if (!w) {
       const config = node ? {workerData:{cjWorker:url.pathname}} : {type:'module'};
-      w = new WorkerClass(url,config); pool.add(w);
+      w = new WorkerClass(url,config);
+      const done = data => {
+        const job = pool.get(w);
+        if (!job || data?.__cjWorkerDone !== job.tid) return;
+        const state = Atomics.load(job.status,0);
+        if (state !== 1 && state !== -1) return;
+        pool.set(w,null);
+        idle.push(w);
+        if (node) w.unref();
+        job.finish?.();
+      };
+      const failed = () => {
+        const job = pool.get(w);
+        if (!pool.delete(w)) return;
+        if (job) {
+          Atomics.store(job.status,0,-1); Atomics.notify(job.status,0); job.finish?.();
+        } else idle.splice(idle.indexOf(w),1);
+      };
       if (node) {
-        const done = () => { if (pool.has(w)) { idle.push(w); w.unref(); } };
-        w.on('message',done); w.on('error',() => { pool.delete(w); });
+        w.on('message',done); w.on('error',failed);
+      } else {
+        w.onmessage = ({data}) => done(data);
+        w.onerror = failed;
       }
     }
     const tid = Atomics.add(threadSequence,0,1) + 1;
     const status = new Int32Array(new SharedArrayBuffer(4));
-    const job = {status};
-    if (!node) {
-      // Message completion works on window agents even without Atomics.waitAsync.
-      w.onmessage = () => { job.finish?.(); if (pool.has(w)) idle.push(w); };
-      w.onerror = () => {
-        pool.delete(w); Atomics.store(status,0,-1); Atomics.notify(status,0); job.finish?.();
-      };
-    }
-    jobs.set(tid,job); w.ref?.();
+    const job = {tid,status};
+    pool.set(w,job); jobs.set(tid,job); w.ref?.();
     w.postMessage({module:moduleObject,memory:shared,sequence:threadSequence,status,tid,arg,
       args:options.args,env:options.env});
     return tid;
@@ -864,7 +891,7 @@ async function workerPool(options) {
     return Atomics.load(job.status,0) === 1 ? 0 : -1;
   }
   function stop() {
-    for (const w of pool) w.terminate();
+    for (const w of pool.keys()) w.terminate();
     for (const {status,finish} of jobs.values()) {
       Atomics.store(status,0,-1); Atomics.notify(status,0); finish?.();
     }
@@ -892,9 +919,9 @@ const workerEntry = threads && (node ? nodeThreads.workerData?.cjWorker === modu
 if (threads && workerEntry) {
   if (node) {
     const {parentPort} = nodeThreads;
-    parentPort.on('message',async packet => { await startWorker(packet); parentPort.postMessage(1); });
+    parentPort.on('message',async packet => { await startWorker(packet); parentPort.postMessage({__cjWorkerDone:packet.tid}); });
   } else {
-    globalThis.onmessage = async ({data}) => { await startWorker(data); globalThis.postMessage(1); };
+    globalThis.onmessage = async ({data}) => { await startWorker(data); globalThis.postMessage({__cjWorkerDone:data.tid}); };
   }
 }
 async function initialize(options) {
@@ -914,7 +941,7 @@ async function initialize(options) {
     if (f.op === 'import' || types.get(f.owner)?.[0] === 'export-interface') continue;
     if (f.op === 'callback') { exact(f.row[2]); exact(f.row[3]); continue; }
     const fn = exact(f.symbol);
-    if (outer(f.result) === 'Async') functions.set(f.symbol,WebAssembly.promising(fn));
+    if (f.suspends) functions.set(f.symbol,WebAssembly.promising(fn));
   }
   for (const [,r] of types) {
     if (['export-class','export-struct'].includes(r[0])) exact(r[4]);
@@ -937,8 +964,8 @@ export function load(input) {
   }
   phase = 'starting';
   const options = input === undefined ? {} :
-    input !== null && typeof input === 'object' && !(input instanceof URL) && !(input instanceof WebAssembly.Module)
-      && !(input instanceof ArrayBuffer) && !ArrayBuffer.isView(input) && !isResponse(input)
+    input !== null && typeof input === 'object' && !isURL(input) && !isModule(input)
+      && !isBuffer(input) && !ArrayBuffer.isView(input) && !isResponse(input)
       && typeof input.then !== 'function' ? input : {module:input};
   startup = initialize(options).catch(e => { const error = mapped(e); phase = 'failed'; close(error); throw error; });
   return startup;
@@ -977,12 +1004,13 @@ public class WasmJsAdapterGenerator {
         var suspends = api.features.contains("jspi") || api.features.contains("stack-switching")
         let ops = ArrayList<String>()
         for (f in api.operations) {
-            let result = jsAdapterResult(api, f)
-            suspends = suspends || jsOuter(result) == "Async"
+            let result = jsTransportResult(api, f)
+            let coreSuspends = jsCoreSuspends(api, f)
+            suspends = suspends || coreSuspends
             let args = Array<String>(f.params.size, { i => api.resolveType(f.params[i]) })
             ops.add("{op:" + jsQuote(f.op) + ",owner:" + jsQuote(f.owner) + ",name:" + jsQuote(f.name) +
                 ",symbol:" + jsQuote(f.symbol) + ",result:" + jsQuote(result) + ",args:" + jsStrings(args) +
-                ",row:" + jsStrings(f.row) + "}")
+                ",suspends:" + coreSuspends.toString() + ",row:" + jsStrings(f.row) + "}")
         }
         out.append("const jspi = " + suspends.toString() + ";\n")
         out.append("const ops = [" + String.join(ops.toArray(), delimiter: ",\n") + "];\n")
