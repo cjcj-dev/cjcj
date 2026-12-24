@@ -186,9 +186,16 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.WASM_STACK_SWITCHING) { opts.wasmStackSwitching = true; return handled() }
     if (id == ID.WASM_WIDE_ARITHMETIC) { opts.wasmWideArithmetic = true; return handled() }
     if (id == ID.WASM_FP16) { opts.wasmFp16 = true; return handled() }
-    if (id == ID.WASM_WIT) { opts.wasmWit = arg.value; return handled() }
-    if (id == ID.WASM_WORLD) { opts.wasmWorld = arg.value; return handled() }
-    if (id == ID.WASM_ADAPTER) { opts.wasmAdapter = arg.value; return handled() }
+    if (id == ID.WASM_WIT || id == ID.WASM_WORLD || id == ID.WASM_ADAPTER) {
+        if (arg.value.isEmpty()) {
+            Errorln("Option '" + arg.name + "' requires a non-empty value.")
+            return handled(success: false)
+        }
+        if (id == ID.WASM_WIT) { opts.wasmWit = arg.value }
+        else if (id == ID.WASM_WORLD) { opts.wasmWorld = arg.value }
+        else { opts.wasmAdapter = arg.value }
+        return handled()
+    }
     if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
     if (id == ID.ENABLE_LOCAL_MODE) {
         opts.enableLocalMode = true

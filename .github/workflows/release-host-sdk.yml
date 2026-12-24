@@ -107,7 +107,7 @@ jobs:
         RUNTIME_REFS: ${{ steps.std_pins.outputs.refs }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
         # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs') }}
       run: |
         runtime_sha=${RUNTIME_REFS#*.}
         echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE" >> "$GITHUB_OUTPUT"
@@ -360,7 +360,7 @@ jobs:
     - name: Compute stage 3 target cache inputs
       id: stage3_key
       env:
-        REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/common.mjs', 'build/compiler/**', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/source-stamps.mjs', 'build/package/layout.mjs', 'llvm_passes/**', 'runtime_shim/**') }}
+        REPO_INPUTS: ${{ hashFiles('cjpm.toml', 'cjpm.lock', 'packages/*/cjpm.toml', 'build/build-compiler.mjs', 'build/common.mjs', 'build/compiler/**', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/source-stamps.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'llvm_passes/**', 'runtime_shim/**') }}
       # The release VERSION is compiled into runtime_shim/cjc_runtime_config.o, not into
       # tracked Cangjie sources, so it is deliberately not part of this key.
       # Run IDs are not part of it either: the digest below covers every byte stage 3 compiles and

@@ -77,6 +77,40 @@ main() {
   const plain = await run('wasmtime', ['run', '-W', 'exceptions=y', 'hello.wasm']);
   assert.equal(plain.stdout.trim(), 'p2 caught');
   console.log('PASS standard Wasm EH without WIT, HTTP imports or network permissions');
+
+  const reject = async (flags, diagnostic, preserved = 'hello.wasm', destination = preserved) => {
+    const file = path.join(work, preserved);
+    const before = fs.readFileSync(file);
+    await assert.rejects(run(path.join(sdk, 'bin/cjc'), [...flags, 'hello.cj', '-o', destination]),
+      error => Number.isInteger(error.code) && error.code !== 0 && diagnostic.test(error.stderr));
+    assert.ok(fs.readFileSync(file).equals(before), `changed ${preserved} after rejecting ${flags.join(' ')}`);
+  };
+  const lib = path.join(sysroot, 'lib/wasm32-wasip2');
+  const command = 'wasi_snapshot_preview1.command.wasm';
+  // The filename must not determine whether a valid component is runnable.
+  fs.copyFileSync(path.join(lib, 'wasi_snapshot_preview1.reactor.wasm'), path.join(work, 'custom.wasm'));
+  await reject([target, '--output-type=exe', '--wasm-adapter=custom.wasm'], /must export wasi:cli\/run/);
+  console.log('PASS reactor adapter rejected for exe with prior command preserved');
+
+  // Only disposable copies may be overwritten by a regression.
+  const collision = /would be overwritten/;
+  fs.copyFileSync(path.join(lib, command), path.join(work, 'main.wasm'));
+  await reject([target, '--wasm-adapter=./main.wasm'], collision, 'main.wasm', path.join(work, 'main.wasm'));
+  await reject([target, '--wasm-adapter=main.wasm'], collision, 'main.wasm', '.');
+  fs.writeFileSync(path.join(work, 'empty.wit'), 'package cjcj:empty; world empty {}\n');
+  await reject([target, '--wasm-wit=empty.wit'], collision, 'empty.wit', './empty.wit');
+  const localLib = 'sysroot/lib/wasm32-wasip2';
+  fs.mkdirSync(path.join(work, localLib), { recursive: true });
+  for (const name of [command, 'libc.a', 'crt1-command.o'])
+    fs.copyFileSync(path.join(lib, name), path.join(work, localLib, name));
+  await reject([target, '--sysroot=sysroot'], collision, path.join(localLib, command));
+  console.log('PASS explicit and default adapters and WIT input protected from output collisions');
+
+  await reject(['--sysroot=missing', target], /Invalid --sysroot/);
+  await reject(['--target=wasm32-js', '--wasm-wit='], /--wasm-wit.*non-empty/);
+  await reject([target, '--wasm-adapter='], /--wasm-adapter.*non-empty/);
+  await reject([target, '--output-type=obj', '--wasm-world='], /--wasm-world.*non-empty/);
+  console.log('PASS invalid explicit sysroot and empty component options rejected');
 } finally {
   tcp.close();
   server.close();

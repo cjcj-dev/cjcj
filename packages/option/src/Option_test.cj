@@ -228,6 +228,17 @@ class OptionTest {
     }
 
     @TestCase
+    func EmptyWasmComponentOptions(): Unit {
+        for (flags in [["--target=wasm32-js", "--wasm-wit="],
+            ["--target=wasm32-wasip2", "--wasm-adapter="],
+            ["--target=wasm32-wasip2", "--output-type=obj", "--wasm-world="]]) {
+            let parsed = parseArgs(iosLtoArgs(srcFile, flags))
+            @Assert(parsed[0])
+            @Expect(GlobalOptions().ParseFromArgs(parsed[1]), false)
+        }
+    }
+
+    @TestCase
     func WasmFeatureOptionsAndProviderAssets(): Unit {
         for (target in ["wasm32-wasi", "wasm32-js", "x86_64-unknown-linux-gnu"]) {
             for (flag in ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd"]) {

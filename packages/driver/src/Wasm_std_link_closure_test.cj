@@ -233,7 +233,15 @@ class WasmProductDriverTest {
                     "-o", encode[6]])
                 let validate = encoder.successors[0]
                 @Expect(validate.GetArgs(), ["validate", encode[6]])
-                @Expect(validate.successors[0].name, "PublishWasiComponent")
+                var publish = validate.successors[0]
+                if (product == "exe") {
+                    let inspect = publish.GetArgs()
+                    @Assert(inspect.size, 6)
+                    @Expect(inspect, ["component", "wit", encode[6], "--no-docs", "-o", inspect[5]])
+                    @Expect(inspect[5].endsWith("/component.wit"))
+                    publish = publish.successors[0]
+                }
+                @Expect(publish.name, "PublishWasiComponent")
             }
             if (js) {
                 @Assert(Job().ExecuteBatch(MakeSingleToolBatch(link), false))
@@ -284,6 +292,23 @@ class WasmProductDriverTest {
     func WasiP2ReactorWithWit(): Unit {
         checkProduct("wasm32-unknown-wasip2", "dylib", false, sysroots: ["wasm32-wasi", "wasm32-wasip2"],
             selected: "wasm32-wasip2")
+    }
+
+    @TestCase
+    func WasiP2RejectsInvalidExplicitSysroot(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        try (diag = DiagnosticEngine()) {
+            let source = root + "/input.cj"
+            @Assert(FileUtil.WriteToFile(source, ""))
+            for (path in [root + "/missing", source, ""]) {
+                let args = ["cjc", "--sysroot=" + path, "--target=wasm32-wasip2", source]
+                @Expect(Driver(args, diag).ParseArgs(), false)
+            }
+            @Expect(Driver(["cjc", "--target=wasm32-wasip2", "--sysroot", root, source], diag).ParseArgs())
+            @Expect(Driver(["cjc", "--target=wasm32-wasi", "--sysroot", root + "/missing", source], diag).ParseArgs())
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 
     @TestCase

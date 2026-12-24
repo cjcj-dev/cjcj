@@ -1364,8 +1364,27 @@ public open class GlobalOptions <: Option {
         return true
     }
 
+    // The driver also checks the resolved filename and SDK adapter when either was implicit.
+    public func CheckWasmComponentOutput(file: String, adapter: String): Bool {
+        let destination = GetAbsPath(file) ?? return true
+        for (input in [adapter, wasmWit] where !input.isEmpty()) {
+            if (let Some(source) <- GetAbsPath(input)) {
+                @When[os == "Windows"]
+                let same = source.toAsciiLower() == destination.toAsciiLower()
+                @When[os != "Windows"]
+                let same = source == destination
+                if (same) {
+                    emitOptionDiag(BasicDiagKindRefactor.input_file_overwritten_by_generated_output, input)
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     private func ReprocessInputs(): Bool {
         if (IsDir(output)) { return true }
+        if (target.os == OSType.WASIP2 && !CheckWasmComponentOutput(output, wasmAdapter)) { return false }
         let inputsToCheck = ArrayList<String>()
         for (input in argList.GetInputs()) { inputsToCheck.add(input) }
         if (compilePackage) {

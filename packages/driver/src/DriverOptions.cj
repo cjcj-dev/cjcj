@@ -26,6 +26,7 @@ public class DriverOptions <: FrontendOutputs {
     @When[os != "Windows"]
     public var sysroot: String = "/"
     public var customizedSysroot: Bool = false
+    private var invalidSysroot: Bool = false
     public var useRuntimeRpath: Bool = false
     public var sanitizerEnableRpath: Bool = false
     public var enableObfAll: Bool = false
@@ -77,6 +78,8 @@ public class DriverOptions <: FrontendOutputs {
             if (maybePath.hasValue) {
                 sysroot = maybePath.value
                 customizedSysroot = true
+            } else {
+                invalidSysroot = true
             }
             return Some(true)
         }
@@ -218,6 +221,11 @@ public class DriverOptions <: FrontendOutputs {
     }
 
     private func SetupSysroot(): Bool {
+        // --target can follow --sysroot. Never substitute the bundled P2 libraries on error.
+        if (target.os == OSType.WASIP2 && invalidSysroot) {
+            Errorln("Invalid --sysroot for wasm32-wasip2.")
+            return false
+        }
         if (!customizedSysroot && target.IsMacOS() && environment.macOSSDKRoot.hasValue) {
             sysroot = environment.macOSSDKRoot.value
         }

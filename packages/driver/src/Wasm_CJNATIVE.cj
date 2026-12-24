@@ -69,6 +69,17 @@ public class Wasm_CJNATIVE <: Gnu {
         return TempFileManager.Instance().CreateUniqueTempFileInfo(TempFileKind.O_EXE, stem: stem).filePath
     }
 
+    private func ExportsWasiRun(path: String): Bool {
+        let wit = FileUtil.ReadFileContent(path, Box<String>("")) ?? return false
+        for (line in wit.split("\n")) {
+            let declaration = line.trimAscii()
+            if (declaration == "export wasi:cli/run;" || declaration.startsWith("export wasi:cli/run@")) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func AppendComponent(link: Tool, core: String, output: String): Unit {
         let env = driverOptions.environment.allVariables
         var previous = link
@@ -91,8 +102,23 @@ public class Wasm_CJNATIVE <: Gnu {
         let validate = Tool(wasmTools, ToolType.BACKEND, env)
         validate.AppendArgs(["validate", component])
         encode.successors.add(validate)
+        // A reactor is a valid component too. Check the encoded world's exports for commands.
+        let command = driverOptions.outputMode == OutputMode.EXECUTABLE
+        let wit = if (command) { TempFileManager.Instance().CreateTempFileWithExactName("component.wit").filePath }
+            else { "" }
+        var last = validate
+        if (command) {
+            let inspect = Tool(wasmTools, ToolType.BACKEND, env)
+            inspect.AppendArgs(["component", "wit", component, "--no-docs", "-o", wit])
+            validate.successors.add(inspect)
+            last = inspect
+        }
         // Keep the prior output intact if any stage fails. A core module is never a P2 product.
-        validate.successors.add(Tool("PublishWasiComponent", env, { =>
+        last.successors.add(Tool("PublishWasiComponent", env, { =>
+            if (command && !ExportsWasiRun(wit)) {
+                eprintln("error: wasm32-wasip2 executable must export wasi:cli/run (check --wasm-adapter)")
+                return false
+            }
             let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(component)
             if (!ok || bytes.isEmpty() || !AtomicWriteBytes(output, bytes)) {
                 eprintln("error: cannot publish WASI component " + output)
@@ -159,6 +185,7 @@ public class Wasm_CJNATIVE <: Gnu {
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         let output = GetOutputFileInfo(objFiles).filePath
         let p2 = driverOptions.target.os == OSType.WASIP2
+        if (p2 && !driverOptions.CheckWasmComponentOutput(output, adapter)) { return false }
         let core = if (p2) { ComponentTemp("core") } else { output }
         tool.AppendArg("-o", core)
         // wasm-ld turns signature mismatches into warnings plus trapping stubs; never accept that.

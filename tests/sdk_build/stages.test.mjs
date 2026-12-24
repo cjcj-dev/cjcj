@@ -330,7 +330,7 @@ const mockLaunchers=Object.fromEntries(launcherNames.map((name,index)=>[name,'/m
 function compilerFixture(t){
   const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage1';
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
-  for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
+  for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs','build/wasip2/layout.mjs',
     ...['lib','compiler','package'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
     'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
