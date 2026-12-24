@@ -1764,6 +1764,39 @@ class ArenaClosureDirectCaptureLiftTest {
         @Expect(RunHostInt(f, "_C4host"), 123)
     }
 
+    private func CheckModalVarEnvironments(count: Int64): Unit {
+        let f = ArenaCCFixture()
+        let localInt = f.types.WithModal(f.intType, UInt8(ModalInfo(CHIRMode.MAYBE).HashIndex()))
+        let (body, entry, params) = f.Define("_C4host", f.Signature([localInt], f.intType))
+        let cell = f.Allocate(body, entry, localInt)
+        body.AppendExpr(entry, ExprKind.STORE, [params[0], cell])
+        // Only the captured var has a mode. Each lambda is () -> Int64.
+        let results = Array<ValId>(count, { i =>
+            let (lambda, group, child, _) = f.Lambda(body, entry, "_CLmodalVar" + i.toString(),
+                f.Signature([], f.intType), localFunc: true)
+            let cur = f.Result(body, child, ExprKind.LOAD, [cell], localInt)
+            let sum = f.Result(body, child, ExprKind.ADD, [cur, f.Int(body, child, 1)], f.intType,
+                payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
+            f.Return(body, group, child, sum)
+            f.Result(body, entry, ExprKind.APPLY, [lambda], f.intType, payload: ccCall)
+        })
+        f.Return(body, body.RootGroup(), entry, results[count - 1])
+
+        f.Run(opts: O2Opts())
+        @Assert(f.FindDefinition("$Captured_Int64 @local?") != ARENA_INVALID_ID)
+        @Expect(ClosureEnvCount(f), count)
+    }
+
+    @TestCase
+    func directCallCopyableModalVarKeepsClosureEnvironment(): Unit {
+        CheckModalVarEnvironments(1)
+    }
+
+    @TestCase
+    func directCallsSharingCopyableModalVarKeepBothEnvironments(): Unit {
+        CheckModalVarEnvironments(2)
+    }
+
     @TestCase
     func directCallRecursiveLambdaForwardsLiftedCaptures(): Unit {
         let f = ArenaCCFixture()

@@ -195,6 +195,8 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   if (VerifyIR)
     MPM.addPass(CJIRVerifierPass(CJIRVerifyStage::PreStatepoint));
   MPM.addPass(CJBarrierOpt());
+  // Also cover levels that skip the optimizer extension points.
+  MPM.addPass(StripCJGCLoadMetadataPass());
   MPM.addPass(CJRewriteStatepoint(Speed));
   if (VerifyIR)
     MPM.addPass(CJIRVerifierPass(CJIRVerifyStage::PostStatepoint));
@@ -434,6 +436,11 @@ void registerCangjiePipeline(PassBuilder &PB) {
         }
         if (InCangjieSizePipeline)
           MPM.addPass(CJMergeKeyPass());
+      });
+  PB.registerFullLinkTimeOptimizationLastEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel) {
+        if (InCangjiePipeline)
+          MPM.addPass(StripCJGCLoadMetadataPass());
       });
   PB.registerPipelineParsingCallback(
       [&PB](StringRef Name, ModulePassManager &MPM,

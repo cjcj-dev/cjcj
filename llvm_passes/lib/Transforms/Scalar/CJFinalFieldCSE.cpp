@@ -9,7 +9,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Eliminates redundant scalar loads of immutable (`let` / `const`) class fields
-// tagged with `!cj.final` across arbitrary function calls, and hoists
+// tagged with `!cj.final` across ordinary function calls, and hoists
 // loop-invariant `!cj.final` scalar loads out of loops containing calls.
 //
 // Unlike `!invariant.load`, this pass explicitly checks that no direct memory
@@ -25,6 +25,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -38,10 +39,9 @@
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -116,46 +116,50 @@ std::optional<FinalFieldKey> getFinalFieldKey(const DataLayout &DL,
   return FinalFieldKey{Base, Offset.getSExtValue(), LI->getType()};
 }
 
-// Return true if I performs a direct memory write (not an opaque call to a
-// normal Cangjie function). Direct writes include stores, atomics,
-// memcpy/memmove/memset, Cangjie write/copy intrinsics, and inline asm.
-bool isDirectMemoryWrite(const Instruction *I) {
+// Ordinary Cangjie calls cannot update a constructed object's let fields.
+// Constructors and lowered runtime helpers can still write through arguments.
+bool isInitializationOrWriteHelper(StringRef Name) {
+  if (Name.contains("6<init>") || Name == "init")
+    return true;
+  if (!Name.consume_front("CJ_MCC_"))
+    return false;
+  return Name.contains("Write") || Name.contains("Assign") ||
+         Name.contains("Store") || Name.contains("Copy") ||
+         Name.contains("Init") || Name.contains("Swap") ||
+         Name.contains_insensitive("memset") ||
+         Name.contains_insensitive("memcpy") ||
+         Name.contains_insensitive("memmove");
+}
+
+bool isDirectMemoryWrite(const Instruction *I, const MemoryLocation &Loc,
+                         AAResults &AA) {
   if (!I->mayWriteToMemory())
     return false;
   const auto *CB = dyn_cast<CallBase>(I);
-  if (!CB)
+  if (!CB || CB->isInlineAsm())
     return true;
-  if (CB->isInlineAsm())
+
+  const auto *Callee =
+      dyn_cast<Function>(CB->getCalledOperand()->stripPointerCastsAndAliases());
+  if (!Callee)
+    return false;
+  // Include every writing intrinsic, even those with vector destinations.
+  if (Callee->isIntrinsic())
     return true;
-  if (isa<MemIntrinsic>(CB))
-    return true;
-  if (const auto *II = dyn_cast<IntrinsicInst>(CB)) {
-    switch (II->getIntrinsicID()) {
-    case Intrinsic::cj_gcwrite_ref:
-    case Intrinsic::cj_gcwrite_static_ref:
-    case Intrinsic::cj_gcwrite_struct:
-    case Intrinsic::cj_gcwrite_static_struct:
-    case Intrinsic::cj_gcwrite_generic:
-    case Intrinsic::cj_gcwrite_generic_payload:
-    case Intrinsic::cj_assign_generic:
-    case Intrinsic::cj_assign_local_generic:
-    case Intrinsic::cj_memset:
-    case Intrinsic::cj_array_copy_ref:
-    case Intrinsic::cj_array_copy_struct:
-    case Intrinsic::cj_array_copy_generic:
-      return true;
-    default:
-      break;
-    }
-  }
-  return false;
+  if (!isInitializationOrWriteHelper(Callee->getName()))
+    return false;
+
+  // Helpers may also modify unrelated global state. Check for an argument
+  // pointing into the object, including its base and interior pointers.
+  return any_of(CB->args(), [&](const Value *Arg) {
+    return Arg->getType()->isPointerTy() &&
+           !AA.isNoAlias(MemoryLocation::getBeforeOrAfter(Arg), Loc);
+  });
 }
 
 bool directWriteClobbers(const Instruction *I, const MemoryLocation &Loc,
-                         BatchAAResults &AA) {
-  if (!isDirectMemoryWrite(I))
-    return false;
-  return isModSet(AA.getModRefInfo(I, Loc));
+                         AAResults &AA) {
+  return isDirectMemoryWrite(I, Loc, AA) && isModSet(AA.getModRefInfo(I, Loc));
 }
 
 // Check whether any direct memory write aliasing Loc can execute on any path
@@ -163,7 +167,7 @@ bool directWriteClobbers(const Instruction *I, const MemoryLocation &Loc,
 // Precondition: DT.dominates(DomLoad, RedundantLoad) and DomLoad != RedundantLoad.
 bool hasDirectClobberBetween(const LoadInst *DomLoad,
                              const LoadInst *RedundantLoad,
-                             const MemoryLocation &Loc, BatchAAResults &AA) {
+                             const MemoryLocation &Loc, AAResults &AA) {
   const BasicBlock *DomBB = DomLoad->getParent();
   const BasicBlock *CurBB = RedundantLoad->getParent();
 
@@ -233,7 +237,7 @@ bool isGuaranteedToExecuteInLoopHeader(const LoadInst *LI, const Loop *L) {
   return false;
 }
 
-bool runDominatingCSE(Function &F, DominatorTree &DT, BatchAAResults &AA,
+bool runDominatingCSE(Function &F, DominatorTree &DT, AAResults &AA,
                       unsigned FinalKind) {
   const DataLayout &DL = F.getDataLayout();
   DenseMap<FinalFieldKey, SmallVector<LoadInst *, 4>, FinalFieldKeyInfo>
@@ -282,6 +286,9 @@ bool runDominatingCSE(Function &F, DominatorTree &DT, BatchAAResults &AA,
           }
         }
         if (Replacement) {
+          combineMetadataForCSE(Replacement, LI, /*DoesKMove=*/false);
+          // LLVM drops unknown metadata. Both loads describe this final field.
+          Replacement->setMetadata(FinalKind, LI->getMetadata(FinalKind));
           LI->replaceAllUsesWith(Replacement);
           DeadLoads.push_back(LI);
         } else {
@@ -311,7 +318,7 @@ bool runDominatingCSE(Function &F, DominatorTree &DT, BatchAAResults &AA,
 }
 
 bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
-                     AssumptionCache &AC, BatchAAResults &AA,
+                     AssumptionCache &AC, AAResults &AA,
                      unsigned FinalKind) {
   const DataLayout &DL = F.getDataLayout();
   SmallVector<Loop *, 8> Loops = LI.getLoopsInPreorder();
@@ -370,7 +377,8 @@ bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
         continue;
 
       if (!Guaranteed) {
-        // Drop control-dependent metadata (like !range) when speculating.
+        // The field is still final, but the loop body may never execute.
+        Load->dropUBImplyingAttrsAndMetadata({FinalKind});
         Load->setMetadata(LLVMContext::MD_range, nullptr);
       }
       Load->moveBefore(InsertPt->getIterator());
@@ -407,13 +415,12 @@ PreservedAnalyses CJFinalFieldCSEPass::run(Function &F,
   auto &AA = AM.getResult<AAManager>(F);
   auto &LI = AM.getResult<LoopAnalysis>(F);
   auto &AC = AM.getResult<AssumptionAnalysis>(F);
-  BatchAAResults BatchAA(AA);
 
   bool Changed = false;
-  Changed |= runDominatingCSE(F, DT, BatchAA, FinalKind);
-  Changed |= runLoopHoisting(F, DT, LI, AC, BatchAA, FinalKind);
+  Changed |= runDominatingCSE(F, DT, AA, FinalKind);
+  Changed |= runLoopHoisting(F, DT, LI, AC, AA, FinalKind);
   if (Changed)
-    Changed |= runDominatingCSE(F, DT, BatchAA, FinalKind);
+    Changed |= runDominatingCSE(F, DT, AA, FinalKind);
 
   if (!Changed)
     return PreservedAnalyses::all();

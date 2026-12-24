@@ -82,7 +82,8 @@ exit:
 ; 4. Positive: dereferenceable conditional !cj.final scalar load in loop body hoisted out.
 ; CHECK-LABEL: define void @hoist_deref_body_final(
 ; CHECK: entry:
-; CHECK: %v = load i64, ptr addrspace(1) %p, align 8, !cj.final !0
+; The body can execute zero times. Speculation must not assume a defined value.
+; CHECK: %v = load i64, ptr addrspace(1) %p, align 8, !cj.final !0{{$}}
 ; CHECK: br label %loop
 ; CHECK: body:
 ; CHECK-NOT: load i64
@@ -95,7 +96,7 @@ loop:
   %cmp = icmp slt i64 %i, %n
   br i1 %cmp, label %body, label %exit
 body:
-  %v = load i64, ptr addrspace(1) %p, align 8, !cj.final !0
+  %v = load i64, ptr addrspace(1) %p, align 8, !noundef !0, !cj.final !0
   call void @opaque_scalar_call(i64 %v)
   %next = add i64 %i, 1
   br label %loop
@@ -255,4 +256,17 @@ entry:
   ret i64 %sum
 }
 
+; The first load's range cannot restrict uses of the second load.
+; CHECK-LABEL: define i64 @combine_range(
+; CHECK: %a = load i64, ptr addrspace(1) %p, align 8, !cj.final !0{{$}}
+; CHECK-NOT: load i64
+; CHECK: add i64 %a, %a
+define i64 @combine_range(ptr addrspace(1) %p) {
+  %a = load i64, ptr addrspace(1) %p, align 8, !range !1, !cj.final !0
+  %b = load i64, ptr addrspace(1) %p, align 8, !cj.final !0
+  %sum = add i64 %a, %b
+  ret i64 %sum
+}
+
 !0 = !{}
+!1 = !{i64 0, i64 10}

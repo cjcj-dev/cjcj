@@ -80,6 +80,7 @@ private let ccMaxLiftedCaptures = 6
 private let ccDefFlagClosure: UInt8 = 1u8
 private let ccDefFlagSpecialized: UInt8 = 2u8
 private let ccDefFlagGeneric: UInt8 = 4u8
+private let ccDefFlagModalBox: UInt8 = 8u8
 
 private enum ClosureClassKind {
     | GENERIC_BASE
@@ -1519,6 +1520,9 @@ private class ArenaClosureConversionPass {
         if (ty == ARENA_INVALID_ID) { return false }
         let row = types.ReadType(ty)
         if (row.modal != 0) { return true }
+        // A previous lambda may already have rewritten this capture to its shared box.
+        if (row.kind == ccClassKind && Int64(row.defId) < defFlags.size &&
+            (defFlags[Int64(row.defId)] & ccDefFlagModalBox) != 0) { return true }
         for (i in 0..row.argLen) {
             if (HasModalType(types.TypeArgument(ty, i))) { return true }
         }
@@ -1571,10 +1575,11 @@ private class ArenaClosureConversionPass {
         let groups = ArrayList<GroupId>()
         let rawCaptures = CollectCaptures(source, group, value, groups)
         ArenaRequire(!cfunc || rawCaptures.size == 0, "CFunc lambda cannot capture local values")
+        // A copyable @local? var is boxed with a non-modal reference.
+        let liftCaptures = !cfunc && CanLiftDirectCaptures(source, value, sig, rawCaptures, defaults, payload)
         let captures = rawCaptures.map({ capture => BoxMutableCapture(source, capture) })
         let inLambda = HashSet<GroupId>()
         for (child in groups) { inLambda.add(child) }
-        let liftCaptures = !cfunc && CanLiftDirectCaptures(source, value, sig, captures, defaults, payload)
         let hasEnv = (!liftCaptures && captures.size != 0) ||
             (!cfunc && LambdaEscapes(source, value, scope: Some(inLambda)))
         let requiresClass = !cfunc && (hasEnv || LambdaEscapes(source, value))
@@ -2181,6 +2186,7 @@ private class ArenaClosureConversionPass {
         let def = if (let Some(existing) <- classes.get(name)) { existing } else {
             let id = AddClass(name, visible.toArray(), object, ClosureClassKind.CAPTURED_BOX)
             AddMember(id, "value", valueType)
+            if (HasModalType(valueType)) { defFlags[Int64(id)] |= ccDefFlagModalBox }
             id
         }
         let block = body.ReadLink(alloc).parent
