@@ -21,6 +21,7 @@
 #include "cjcj/Transforms/Scalar/CJRSSCE.h"
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 #include "cjcj/Transforms/Scalar/CJBoolSlotOpt.h"
+#include "cjcj/Transforms/Scalar/CJWideMulOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleRangeAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
@@ -385,8 +386,10 @@ void registerCangjiePipeline(PassBuilder &PB) {
   // The first peephole point follows the SROA that splits aggregate copies.
   PB.registerPeepholeEPCallback(
       [](FunctionPassManager &FPM, OptimizationLevel Level) {
-        if (InCangjiePipeline && speedupLevel(Level) >= 2)
+        if (InCangjiePipeline && speedupLevel(Level) >= 2) {
           FPM.addPass(CJBoolSlotOpt());
+          FPM.addPass(CJWideMulOpt());
+        }
       });
   PB.registerCGSCCOptimizerLateEPCallback(
       [](CGSCCPassManager &CGPM, OptimizationLevel Level) {
