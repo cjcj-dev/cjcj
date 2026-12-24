@@ -703,21 +703,33 @@ private func GetOrderedParentTypesRecusively(classType: ArenaTypeRef, parents: A
     let classDef = classType.GetClassDef()
     let res = classDef.GetType().getOrThrow().CalculateGenericTyMapping(classType)
     CJC_ASSERT(res[0])
-    for (interfaceTy in classDef.GetImplementedInterfaceTys()) {
-        let instType = (SubstituteArenaType(interfaceTy, res[1], builder))
-        var found = false
-        for (parentType in parents) {
-            if (parentType == instType) {
-                found = true
-                break
-            }
-        }
-        if (found) {
+    // A subclass also inherits the interface extensions declared on its parent classes.
+    // Extensions with generic constraints are intentionally left out of this traversal.
+    for (extendDef in classDef.GetExtends()) {
+        if (extendDef.GetGenericTypeParams().any({ param => !param.GetUpperBounds().isEmpty() })) {
             continue
         }
-        parents.add(instType)
-        GetOrderedParentTypesRecusively(instType, parents, builder)
+        let extendedType = extendDef.GetExtendedType() ?? continue
+        let (matched, mapping) = extendedType.CalculateGenericTyMapping(classType)
+        if (!matched) {
+            continue
+        }
+        for (interfaceTy in extendDef.GetImplementedInterfaceTys()) {
+            AddOrderedParentType(SubstituteArenaType(interfaceTy, mapping, builder), parents, builder)
+        }
     }
+    for (interfaceTy in classDef.GetImplementedInterfaceTys()) {
+        AddOrderedParentType(SubstituteArenaType(interfaceTy, res[1], builder), parents, builder)
+    }
+}
+
+private func AddOrderedParentType(parentType: ArenaTypeRef, parents: ArrayList<ArenaTypeRef>,
+    builder: ArenaCGDeclarations): Unit {
+    if (parents.any({ existing => existing == parentType })) {
+        return
+    }
+    parents.add(parentType)
+    GetOrderedParentTypesRecusively(parentType, parents, builder)
 }
 
 private func GetOrderedParentTypesRecusively(def: ArenaDefinition, parents: ArrayList<ArenaTypeRef>,
