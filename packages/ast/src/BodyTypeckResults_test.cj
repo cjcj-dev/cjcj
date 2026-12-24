@@ -33,6 +33,47 @@ public class BodyTypeckResultsStorageTest {
     }
 
     @TestCase
+    public func expectedLocalModeIsolatesOwnedWritesAndRejectsForeignWrites(): Unit {
+        let ctx = ASTContext(Package("expectedmodes"))
+        let own = RefExpr()
+        let sibling = RefExpr()
+        let deferred = RefExpr()
+        let nodes: Array<Node> = [own, sibling, deferred]
+        for (node in nodes) { ctx.AssignNodeId(node) }
+        let slots = [0i32, 1i32, 2i32]
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 3)
+        let ownResults = BodyTypeckResults(own, 0, 1, 0, slots)
+        let deferredResults = BodyTypeckResults(deferred, 2, 1, 2, slots)
+        table.RunBodyWorkers({ =>
+            try (guard = table.BeginSlotWrite(0)) {
+                ownResults.Run<Unit>({ =>
+                    own.expectedLocalMode = None
+                    @Expect(ownResults.edits.isEmpty())
+                    var rejected = false
+                    try { sibling.expectedLocalMode = Some(ASTMode.FULL) } catch (_: ForeignBodyWriteException) { rejected = true }
+                    @Expect(rejected)
+                    own.expectedLocalMode = Some(ASTMode.FULL)
+                    @Expect(own.expectedLocalMode == Some(ASTMode.FULL))
+                    own.expectedLocalMode = Some(ASTMode.HALF)
+                    @Expect(own.expectedLocalMode == Some(ASTMode.HALF))
+                })
+            }
+            try (guard = table.BeginSlotWrite(2)) {
+                deferredResults.Run<Unit>({ =>
+                    deferred.expectedLocalMode = Some(ASTMode.FULL)
+                    @Expect(deferred.expectedLocalMode == Some(ASTMode.FULL))
+                })
+            }
+        })
+        // Apply only ownResults; deferredResults simulates a deferred/rolled-back body.
+        ownResults.ApplyToAST()
+        ctx.DetachPackageSemaTable(nodes)
+        @Expect(own.expectedLocalMode == Some(ASTMode.HALF))
+        @Expect(sibling.expectedLocalMode.isNone())
+        @Expect(deferred.expectedLocalMode.isNone())
+    }
+
+    @TestCase
     public func workerCannotMutateForeignSyntaxOrTableFacts(): Unit {
         let ctx = ASTContext(Package("ownership"))
         let own = RefExpr()

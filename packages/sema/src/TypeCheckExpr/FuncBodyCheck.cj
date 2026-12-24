@@ -245,7 +245,9 @@ extend TypeChecker {
             // PreCheck sets the constructor's FuncTy without creating its AST return node.
             let ty = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
             AddRetTypeNode(body)
-            body.retType.getOrThrow().SetTy(ty.retTy)
+            let retNode = body.retType.getOrThrow()
+            retNode.SetTy(ty.retTy)
+            if (ty.retMode != ASTMode.NOT) { retNode.resolvedMode = ty.retMode }
         }
     }
 

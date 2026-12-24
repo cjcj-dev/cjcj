@@ -234,7 +234,7 @@ extend TypeChecker {
     internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
         if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() || impl.ci.isNone() ||
-            impl.ci.getOrThrow().sourcePackages.size > 1 || localModeEnabled || pkg.TestAttr(Attribute.IMPORTED) ||
+            impl.ci.getOrThrow().sourcePackages.size > 1 || pkg.TestAttr(Attribute.IMPORTED) ||
             !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
             impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
             if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }

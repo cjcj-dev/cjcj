@@ -39,10 +39,16 @@ private func exprJoinFuncArgs(values: ArrayList<FuncArg>, delimiter: String): St
 }
 
 public open class Expr <: Node {
+    private static let bodyExpectedLocalMode = BodyField<Expr, Option<ASTMode>>(
+        { node, value => node.storedExpectedLocalMode = value })
     private var storedExpectedLocalMode: Option<ASTMode> = None
     public mut prop expectedLocalMode: Option<ASTMode> {
-        get() { return storedExpectedLocalMode }
-        set(value) { RequirePrivateBodySyntax(this); storedExpectedLocalMode = value }
+        get() { return bodyExpectedLocalMode.Read(this, storedExpectedLocalMode) }
+        set(value) {
+            if (!bodyExpectedLocalMode.Write(this, this, value, matchesStored: value == storedExpectedLocalMode)) {
+                storedExpectedLocalMode = value
+            }
+        }
     }
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {

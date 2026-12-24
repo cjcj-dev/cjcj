@@ -9,7 +9,7 @@ import cjcj::frontend.CompileStage
 import cjcj::option.OutputMode
 import cjcj::sema.{FilterCandidatesForTest, SynPos, TypeManager}
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarTokenCallExpr
-import cjcj::sema.TypeCheckExpr.CanScheduleBody
+import cjcj::sema.TypeCheckExpr.{CanScheduleBody, WithBodySemaObserver}
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.sync.SyncCounter
 import std.fs.{Directory, removeIfExists}
@@ -321,6 +321,225 @@ public class ParallelBodyOrderTest {
         return SignatureAttributes(body)
     }
 
+    private func SnapshotWithModes(result: TestCompileResult): ArrayList<String> {
+        let out = ArrayList<String>()
+        let _ = Walker(RequireFirstPackage(result), localVisits: true, visitPre: { node: Node =>
+            let ty = node.GetTy().map({ t => t.String() }) ?? "<none>"
+            let name = (node as Decl).map({ d => d.mangledName }) ?? ""
+            let expected = (node as Expr).flatMap({ e => e.expectedLocalMode }).map({ m => "${m.WireValue()}" }) ?? "-"
+            let checked = (node as FuncArg).flatMap({ a => a.checkedMode }).map({ m => "${m.WireValue()}" }) ?? "-"
+            out.add("${ASTKindName(node.astKind)}:${ty}:${name}:${node.resolvedMode.WireValue()}:${expected}:${checked}")
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        return out
+    }
+
+    @TestCase
+    public func localModeValidBodiesRunInParallelAndMatchSerial(): Unit {
+        let source = """
+            package localmodeparvalid
+
+            public struct Pair <: Copyable {
+                public let left: Int64
+                public let right: Int64
+                public init(left: Int64, right: Int64) {
+                    this.left = left
+                    this.right = right
+                }
+            }
+
+            public class Box {
+                public var value: Int64
+                public init(value: Int64) { this.value = value }
+                public init(this @local!, value: Int64) {
+                    exclave { this.value = value }
+                }
+                public func read(this @local?): Int64 { value }
+                public func read(): Int64 { value + 1 }
+                public func selfRef(): This { this }
+            }
+
+            public class Holder {
+                public var box: Box
+                public init(box: Box) { this.box = box }
+                public prop current: Box {
+                    get() { box }
+                }
+            }
+
+            public enum MaybeBox {
+                | Empty | Full(Box)
+            }
+
+            public func consumeLocal(b: Box @local!): Int64 { b.read() }
+            public func acceptHalf(b: Box @local?, fallback!: Int64 = 10): Int64 { b.read() + fallback }
+            public func makeLocal(n: Int64): Box @local! {
+                exclave { Box(n) @local! }
+            }
+            public func makeCopy(n: Int64): Pair @local! {
+                Pair(n, n + 1)
+            }
+            public func identity<T>(x: T): T { x }
+            public func useConditional(flag: Bool): Int64 {
+                let b: Box @local! = if (flag) { Box(1) @local! } else { Box(2) @local! }
+                let m: MaybeBox @local! = MaybeBox.Full(Box(3) @local!)
+                let viaMatch = match (m) {
+                    case Empty => 0
+                    case Full(inner) => acceptHalf(inner)
+                }
+                let s: String @local! = "hello"
+                let arr: Array<String> @local! = ["a", "b"]
+                var total = consumeLocal(b) + viaMatch + s.size + arr.size
+                for (item in arr) { total += item.size }
+                total
+            }
+            public func useHeapAndOverloads(): Int64 {
+                let h = Holder(Box(5))
+                let p = makeCopy(4)
+                let b = Box(7)
+                let same = b.selfRef()
+                h.current.read() + acceptHalf(same, fallback: p.left) + identity<Int64>(p.right)
+            }
+            public func useExternalReturn(b: Box @local!): Box @local! { b }
+            """
+        let serial = CompileResolverSource(source, localMode: true, jobs: 1u64, stage: CompileStage.MANGLING)
+        @Assert(serial.ok)
+        let expectedSnap = SnapshotWithModes(serial)
+        let expectedTrash = Trash(serial)
+
+        for (_ in 0..6) {
+            let counts = [0, 0]
+            let parallel = WithBodySemaObserver<TestCompileResult>(
+                { => CompileResolverSource(source, localMode: true, jobs: 8u64, stage: CompileStage.MANGLING) },
+                { _, _, _ => () },
+                { checked, deferred =>
+                    counts[0] = checked
+                    counts[1] = deferred
+                }
+            )
+            @Assert(parallel.ok)
+            @Assert(counts[0] >= 6)
+            @Expect(counts[1], 0)
+            ExpectSame(SnapshotWithModes(parallel), expectedSnap)
+            ExpectSame(Trash(parallel), expectedTrash)
+        }
+    }
+
+    @TestCase
+    public func localModeAnalysisDiagnosticsMatchSerialAcrossRepeatedParallelRuns(): Unit {
+        // Zero Sema type errors so CheckPackageBodies completes in parallel and LocalModeAnalysis
+        // runs on the joined AST, reporting multiple distinct local-mode violations in source order.
+        let invalidLocal = """
+            package localmodeparerrors
+
+            public class Item {
+                public var n: Int64
+                public init(n: Int64) { this.n = n }
+                public init(this @local!, n: Int64) {
+                    exclave { this.n = n }
+                }
+                public func heapOnly(): Int64 { n }
+            }
+
+            public func escapeLocalReturn(): Item {
+                let x: Item @local! = Item(1) @local!
+                x
+            }
+
+            public func internalLocalReturn(): Item @local! {
+                let x: Item @local! = Item(2) @local!
+                x
+            }
+
+            public func invalidExclave(): Int64 {
+                exclave { 42 }
+            }
+
+            public func captureLocalInLambda(): Int64 {
+                let x: Item @local! = Item(3) @local!
+                let f = { => x.n }
+                f()
+            }
+
+            public func badReceiverCall(): Int64 {
+                let x: Item @local! = Item(4) @local!
+                x.heapOnly()
+            }
+            """
+        let serial = CompileResolverSource(invalidLocal, localMode: true, jobs: 1u64, stage: CompileStage.SEMA)
+        let expected = Diagnostics(serial)
+        @Assert(expected.size >= 5)
+        var sawExclaveDiag = false
+        var sawExternalDiag = false
+        for (msg in expected) {
+            if (msg.contains("exclave")) { sawExclaveDiag = true }
+            if (msg.contains("external local")) { sawExternalDiag = true }
+        }
+        @Assert(sawExclaveDiag && sawExternalDiag)
+
+        for (_ in 0..6) {
+            let counts = [0, 0]
+            let parallel = WithBodySemaObserver<TestCompileResult>(
+                { => CompileResolverSource(invalidLocal, localMode: true, jobs: 8u64, stage: CompileStage.SEMA) },
+                { _, _, _ => () },
+                { checked, deferred =>
+                    counts[0] = checked
+                    counts[1] = deferred
+                }
+            )
+            @Assert(counts[0] >= 5)
+            ExpectSame(Diagnostics(parallel), expected)
+        }
+    }
+
+    @TestCase
+    public func localModeSemaPhaseDiagnosticsMatchSerialAcrossRepeatedParallelRuns(): Unit {
+        // Errors emitted inside CheckPackageBodies workers while localMode is enabled.
+        let invalidSema = """
+            package localmodeparsemaerrors
+
+            public class Node {
+                public var v: Int64
+                public init(v: Int64) { this.v = v }
+                public init(this @local!, v: Int64) {
+                    exclave { this.v = v }
+                }
+            }
+
+            public func badOne(x: Node @local!): Int64 {
+                let n: Int64 = "wrong"
+                n + x.v
+            }
+
+            public func badTwo(): Node @local! {
+                let x: Bool = 123
+                if (x) { exclave { Node(1) @local! } } else { exclave { Node(2) @local! } }
+            }
+
+            public func badLambdaParam(f: (Node @local?) -> Int64): Int64 {
+                let cb: (Node @local?) -> Int64 = { x: Node => x.v }
+                f(Node(1)) + cb(Node(2))
+            }
+            """
+        let serial = CompileResolverSource(invalidSema, localMode: true, jobs: 1u64, stage: CompileStage.SEMA)
+        let expected = Diagnostics(serial)
+        @Assert(expected.size >= 3)
+
+        for (_ in 0..6) {
+            let counts = [0, 0]
+            let parallel = WithBodySemaObserver<TestCompileResult>(
+                { => CompileResolverSource(invalidSema, localMode: true, jobs: 8u64, stage: CompileStage.SEMA) },
+                { _, _, _ => () },
+                { checked, deferred =>
+                    counts[0] = checked
+                    counts[1] = deferred
+                }
+            )
+            @Assert(counts[0] >= 3)
+            ExpectSame(Diagnostics(parallel), expected)
+        }
+    }
+
     @TestCase
     public func diagnosticsFollowSourceOrderAcrossContainers(): Unit {
         let invalid = """
@@ -483,7 +702,8 @@ public class ParallelBodyOrderTest {
         let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
         for (d in diag.GetCategoryDiagnostic(DiagCategory.SEMA)) {
             let pos = if (d.isRefactor) { d.mainHint.range.begin } else { d.start }
-            var row = "${pos.line}:${pos.column}:${d.GetDiagKind()}:${d.errorMessage}"
+            let hint = if (d.isRefactor) { d.mainHint.str } else { "" }
+            var row = "${pos.line}:${pos.column}:${d.GetDiagKind()}:${d.errorMessage}:${hint}"
             for (note in d.subDiags) { row += ":" + note.subDiagMessage }
             out.add(row)
         }

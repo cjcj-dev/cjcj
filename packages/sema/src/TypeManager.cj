@@ -931,6 +931,7 @@ public class TypeManager {
     public var compileTestsOnly: Bool = false
     // The checker shares this manager with reference and call filtering.
     public var localModeEnabled: Bool = false
+    internal let candidateSigCache: CandidateSignatureCache
 
     public init() {
         builtinTyToExtendMap = ArrayList<TyExtendsEntry>()
@@ -941,6 +942,7 @@ public class TypeManager {
         declToTypeAlias = HashMap<Int64, HashSet<String>>()
         memberNames = HashMap<Decl, MemberNameIndex>()
         constructorNames = HashMap<Decl, MemberNameIndex>()
+        candidateSigCache = CandidateSignatureCache()
         tyVarScopes.add(TyVarScope())
         canonicalTypes = CanonicalTypeStore()
         allowLocalCache = false
@@ -975,6 +977,7 @@ public class TypeManager {
         tyVarScopes.add(TyVarScope())
         memberNames = if (light) { parent.memberNames } else { HashMap<Decl, MemberNameIndex>() }
         constructorNames = if (light) { parent.constructorNames } else { HashMap<Decl, MemberNameIndex>() }
+        candidateSigCache = if (light) { parent.candidateSigCache.ForkReadOnly() } else { CandidateSignatureCache() }
         CopyBodyConstraints(parent)
         enumConstructorsFrozen = parent.enumConstructorsFrozen
         if (light) {
@@ -2915,6 +2918,7 @@ public class TypeManager {
         noSubstSuperTysWithExtended.clear()
         overrideCache.clear()
         declInstantiationStatus.clear()
+        candidateSigCache.Clear()
         ClearSubtypeCache()
         ClearRecordUsedExtends()
     }
@@ -2954,13 +2958,19 @@ public class TypeManager {
     public func SemaQueryCacheSize(): Int64 {
         return overrideCache.size + tyExtendInterfaceTyMap.size + tyToSuperTysMap.size +
             noSubstSuperTys.size + noSubstSuperTysWithExtended.size +
-            subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size
+            subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size +
+            candidateSigCache.Size()
+    }
+
+    public func GetCandidateSigCacheStats(): CandidateSigCacheStats {
+        return candidateSigCache.Stats()
     }
 
     public func TrimWorkerCachesIfLarge(limit!: Int64 = 16384): Unit {
         if (subtypeIdCache.size + subtypeCache.size + tyToSuperTysMap.size > limit) {
             ReleasePairQueryCaches()
         }
+        candidateSigCache.TrimIfLarge(limit)
         if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
             ephemeralTypes.Clear()
             if (tyVarPool.size > 64) {
@@ -2993,6 +3003,7 @@ public class TypeManager {
         noSubstSuperTys = HashMap<Int64, TySet>()
         noSubstSuperTysWithExtended = HashMap<Int64, TySet>()
         declInstantiationStatus = HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
+        candidateSigCache.Clear()
         if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
             ephemeralTypes.Clear()
         }
