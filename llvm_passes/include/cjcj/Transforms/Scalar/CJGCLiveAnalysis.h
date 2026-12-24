@@ -151,13 +151,17 @@ bool findAllocaInsts(Value *V, SetVector<Value *> &BaseSet,
                      bool HasArg = false);
 } // end namespace llvm
 
+using NativeArgLeavesMapTy = DenseMap<CallBase *, SmallVector<Value *, 4>>;
+
 /// Abstract method class for livenses variable analysis
 class GCLiveAnalysis {
 public:
   Function &F;
   __attribute__((unused)) DominatorTree &DT;
 
-  GCLiveAnalysis(Function &F, DominatorTree &DT) : F(F), DT(DT) {
+  GCLiveAnalysis(Function &F, DominatorTree &DT,
+                 const NativeArgLeavesMapTy *NativeArgLeaves = nullptr)
+      : F(F), DT(DT), NativeArgLeaves(NativeArgLeaves) {
     computeFakeGCPtrs();
   }
   virtual ~GCLiveAnalysis() = default;
@@ -212,6 +216,9 @@ private:
   // Avoid duplicate liveness analysis in the BB.
   MapVector<BasicBlock *, std::pair<Instruction *, SetVector<Value *>>>
       InstLiveSetCache;
+  // Scalar GC pointer leaves extracted from aggregate arguments of non-Cangjie
+  // calls so they can be kept live without placing aggregates in gc-live.
+  const NativeArgLeavesMapTy *NativeArgLeaves = nullptr;
 };
 
 /// Abstract method class for livenses variable analysis
@@ -403,10 +410,11 @@ struct LivenessData {
 
   LivenessData(Function &F, DominatorTree &DT, unsigned OptLevel,
                AllocaAnalysisData &AllocaData,
-               SmallVectorImpl<CallBase *> &ToUpdate)
+               SmallVectorImpl<CallBase *> &ToUpdate,
+               const NativeArgLeavesMapTy *NativeArgLeaves = nullptr)
       : F(F), DT(DT), OptLevel(OptLevel), AllocaData(AllocaData),
         ToUpdate(ToUpdate) {
-    GCLA = new GCLiveAnalysis(F, DT);
+    GCLA = new GCLiveAnalysis(F, DT, NativeArgLeaves);
   }
 
   ~LivenessData() { deleteGCLA(); }

@@ -83,8 +83,9 @@ try {
       break;
     }
   }
-  if (result.exitCode === 0 && managedLeafFound && managedLeafHasAttribute && !managedLeafHasSafepoint) {
-    pass('managed NoHeapAlloc FastNative emits gc-leaf-function without safepoint');
+  // Leaf status of a managed body is proven by the LLVM passes, never asserted by codegen.
+  if (result.exitCode === 0 && managedLeafFound && !managedLeafHasAttribute && !managedLeafHasSafepoint) {
+    pass('managed NoHeapAlloc FastNative emits neither gc-leaf-function nor safepoint');
   } else {
     fail(`managed NoHeapAlloc FastNative rc=${result.exitCode} found=${managedLeafFound} attr=${managedLeafHasAttribute} safepoint=${managedLeafHasSafepoint}`);
     await firstLines(result.stdout + result.stderr, 30);
@@ -93,6 +94,7 @@ try {
   result = await $({cwd: work, nothrow: true, quiet: true})`${cjc} ${fixtures}/nostackgrow.cj --output-type=staticlib --save-temps ${work} -o ${work}/libnostackgrow.a`;
   await fs.writeFile(`${work}/nostackgrow.out`, result.stdout + result.stderr);
   let found = false;
+  let noGrowIsLeaf = false;
   if (result.exitCode === 0) {
     let cached = [];
     try { cached = (await fs.readdir(work)).filter(file => file.endsWith('-nostackgrow.bc')); } catch {}
@@ -100,11 +102,14 @@ try {
     for (const file of cached.map(file => `${file}.ll`)) {
       const ir = await fs.readFile(`${work}/${file}`, 'utf8');
       const definition = ir.match(/define .*noGrow.*#([0-9]+)/);
-      if (definition && new RegExp(`attributes #${definition[1]} = .*"gc-leaf-function"`).test(ir)) { found = true; break; }
+      if (!definition) continue;
+      found = new RegExp(`attributes #${definition[1]} = .*"cj-no-stack-grow"`).test(ir);
+      noGrowIsLeaf = new RegExp(`attributes #${definition[1]} = .*"gc-leaf-function"`).test(ir);
+      break;
     }
   }
-  if (found) pass('NoStackGrow emits gc-leaf-function');
-  else { fail('NoStackGrow LLVM attribute'); await firstLines(result.stdout + result.stderr, 30); }
+  if (found && !noGrowIsLeaf) pass('NoStackGrow emits cj-no-stack-grow without gc-leaf-function');
+  else { fail(`NoStackGrow LLVM attribute found=${found} gcLeaf=${noGrowIsLeaf}`); await firstLines(result.stdout + result.stderr, 30); }
 
   console.log(`W4ANNOT: PASS=${passCount} FAIL=${failCount}`);
   process.exitCode = failCount === 0 ? 0 : 1;

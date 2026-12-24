@@ -483,11 +483,17 @@ void GCLiveAnalysis::analyzeParsePointLiveness(CallBase *Call,
 #endif
 }
 
-// Track unsupported vectors through the same dataflow (including PHI edges)
-// as scalar roots. Diagnose them only if they actually reach a safepoint.
-// Do not widen isHandledGCPointerType: relocation cannot handle these values.
+// Track unsupported vectors and aggregates through the same dataflow (including
+// PHI edges) as scalar roots. Diagnose them only if they actually reach a
+// safepoint. Do not widen isHandledGCPointerType: relocation cannot handle
+// these values.
+static bool isGCAggregate(Type *Ty) {
+  return Ty->isAggregateType() && containsGCPtrType(Ty);
+}
+
 static bool trackForGCLiveness(Type *Ty) {
-  return isHandledGCPointerType(Ty) || containsGCVector(Ty);
+  return isHandledGCPointerType(Ty) || containsGCVector(Ty) ||
+         isGCAggregate(Ty);
 }
 
 // liveness computation via standard dataflow
@@ -637,6 +643,13 @@ void GCLiveAnalysis::findLiveSetAtInst(Instruction *Inst,
   // call and are dead afterwards.
   computeLiveInValues(BI, Inst->getIterator().getReverse(), LiveOut);
   LiveOut.remove(Inst);
+  // CJRewriteStatepoint splits these into scalar leaves first. One that is
+  // still live would keep stale pointers, since gc.relocate has no aggregate
+  // form.
+  for (Value *V : LiveOut)
+    if (isGCAggregate(V->getType()) && !containsGCVector(V->getType()))
+      report_fatal_error("GC pointer aggregate live across safepoint in " +
+                         F.getName());
   // For FFI/runtime calls (callee does not have cangjie GC), the callee has
   // no cangjie safepoint and cannot relocate GC pointer arguments itself.
   // The caller must record these pointers in gc-live so the runtime updates
@@ -653,8 +666,29 @@ void GCLiveAnalysis::findLiveSetAtInst(Instruction *Inst,
       for (Value *Arg : Call->args()) {
         if (isa<Constant>(Arg))
           continue;
+        if (isGCAggregate(Arg->getType()) &&
+            !containsGCVector(Arg->getType())) {
+          // Scalar GC pointer leaves were extracted by CJRewriteStatepoint
+          // before liveness and are kept live below via NativeArgLeaves.
+          if (!NativeArgLeaves)
+            report_fatal_error(
+                "GC pointer aggregate passed to a native call in " +
+                F.getName());
+          continue;
+        }
         if (trackForGCLiveness(Arg->getType()) && !FakeGCPtrs.count(Arg))
           LiveOut.insert(Arg);
+      }
+      if (NativeArgLeaves) {
+        if (auto It = NativeArgLeaves->find(Call);
+            It != NativeArgLeaves->end()) {
+          for (Value *Leaf : It->second) {
+            if (isa<Constant>(Leaf))
+              continue;
+            if (trackForGCLiveness(Leaf->getType()) && !FakeGCPtrs.count(Leaf))
+              LiveOut.insert(Leaf);
+          }
+        }
       }
     }
   }
@@ -1771,6 +1805,23 @@ void StructLiveAnalysis::applyStackPointeeTransfer(Instruction *I,
     return;
   }
 
+  // An atomic may store a stack address too. Keep the previous pointees: the
+  // write can be conditional.
+  if (isa<AtomicRMWInst, AtomicCmpXchgInst>(I)) {
+    auto *RMW = dyn_cast<AtomicRMWInst>(I);
+    Value *Ptr = RMW ? RMW->getPointerOperand()
+                     : cast<AtomicCmpXchgInst>(I)->getPointerOperand();
+    Value *New = RMW ? RMW->getValOperand()
+                     : cast<AtomicCmpXchgInst>(I)->getNewValOperand();
+    if (New->getType()->isPointerTy() && isStackContainGCPtr(Ptr))
+      if (FieldInfo *Field = getStackFieldInfo(Ptr)) {
+        SetVector<Value *> Pointees;
+        collectStackObjectPointees(New, Pointees);
+        addStackPointees(State, Field, Pointees);
+      }
+    return;
+  }
+
   auto *CB = dyn_cast<CallBase>(I);
   if (!CB)
     return;
@@ -1899,7 +1950,15 @@ void StructLiveAnalysis::visitMemoryLoad(LoadInst *LI,
   Value *Ptr = LI->getPointerOperand()->stripPointerCasts();
   Type *ValType = LI->getType();
 
-  if (!ValType->isPointerTy() || !isStackContainGCPtr(Ptr))
+  if (!ValType->isPointerTy()) {
+    if (containsGCPtrType(ValType)) {
+      TypeSize StoreSize = DL.getTypeStoreSize(ValType);
+      uint64_t Size = StoreSize.isScalable() ? 0 : StoreSize.getFixedValue();
+      addGCFieldsByMemory(LI->getPointerOperand(), AllocaUses, Size);
+    }
+    return;
+  }
+  if (!isStackContainGCPtr(Ptr))
     return;
 
   Value *Base = findMemoryBasePointer(Ptr);
@@ -2099,6 +2158,22 @@ MemoryAccessKind StructLiveAnalysis::hasMemoryDefineOrUseValue(
   case Instruction::Store:
     visitMemoryStore(cast<StoreInst>(I), AllocaDefs, AllocaUses);
     break;
+  case Instruction::AtomicRMW:
+  case Instruction::AtomicCmpXchg: {
+    // Both read the slot, so its old value must survive earlier safepoints.
+    // The write is not a kill: it follows the read, and cmpxchg may skip it.
+    auto *RMW = dyn_cast<AtomicRMWInst>(I);
+    Value *Ptr = RMW ? RMW->getPointerOperand()
+                     : cast<AtomicCmpXchgInst>(I)->getPointerOperand();
+    Value *New = RMW ? RMW->getValOperand()
+                     : cast<AtomicCmpXchgInst>(I)->getNewValOperand();
+    addGCFieldsByMemory(Ptr, AllocaUses,
+                        DL.getTypeStoreSize(New->getType()).getFixedValue());
+    if (New->getType()->isPointerTy() && isStackContainGCPtr(Ptr) &&
+        getStackFieldInfo(Ptr))
+      addStoredPointeeFields(New, AllocaUses);
+    break;
+  }
   case Instruction::Call:
   case Instruction::Invoke:
     visitMemoryCallBase(cast<CallBase>(I), AllocaDefs, AllocaUses);

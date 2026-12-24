@@ -106,7 +106,17 @@ static bool hasLoopInCangjieFunc(Function &F) {
   return !Backedges.empty();
 }
 
+static bool isInlineLeafIntrinsic(const CallBase &CB);
+
 static bool markfastCall(Function &F) {
+  // The runtime calls these through a bare function pointer
+  // (TypeTemplate::ExecuteGenericFunc), without the native-to-managed stub that
+  // publishes a managed frame. Neither a safepoint nor a return poll may run
+  // here; cj_fast_call suppresses both in PlaceSafepoints and in CodeGen.
+  if (F.hasFnAttribute("native-interface-fn")) {
+    F.addFnAttr("cj_fast_call");
+    return true;
+  }
   // The function cannot be fastcall if it contains a loop.
   if (hasLoopInCangjieFunc(F)) {
     return false;
@@ -121,7 +131,8 @@ static bool markfastCall(Function &F) {
       return false;
 
     if (Callee->isCangjieIntrinsic() || Callee->hasFnAttribute("cj-runtime") ||
-        Callee->hasFnAttribute("gc-leaf-function")) {
+        Callee->hasFnAttribute("gc-leaf-function") ||
+        isInlineLeafIntrinsic(*CI)) {
       continue;
     } else {
       return false;
@@ -793,6 +804,10 @@ static bool insertStackCheck(Function &F) {
       break;
     }
   }
+  // These functions still need the slot alignment above: they have statepoints.
+  if (F.hasFnAttribute("cj-no-stack-grow") ||
+      F.hasFnAttribute("native-interface-fn"))
+    return false;
   if (!HasCJCall && ApproximateSize < CangjieStackCheckSize)
     return false;
 

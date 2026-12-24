@@ -475,10 +475,10 @@ public class ArenaCGModuleDeclarations {
         if (forWrapper) { AddFnAttr(fn, "wrapper") }
         if (forWithTIWrapper) { AddFnAttr(fn, THIS_PARAM_HAS_TI_ATTR) }
         let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
-        if (attr(Attribute.FAST_NATIVE)) {
-            AddFnAttr(fn, FAST_NATIVE_ATTR)
-        } else if (attr(Attribute.FOREIGN)) {
-            AddFnAttr(fn, CJ2C_ATTR)
+        // Only a native callee is a GC leaf by contract. A managed @FastNative body
+        // can reach a safepoint, so the LLVM passes must prove it is a leaf.
+        if (attr(Attribute.FOREIGN)) {
+            AddFnAttr(fn, if (attr(Attribute.FAST_NATIVE)) { FAST_NATIVE_ATTR } else { CJ2C_ATTR })
         }
         if (attr(Attribute.DOES_NOT_THROW)) { AddFnAttr(fn, "nounwind") }
         if (attr(Attribute.NO_STACK_GROW)) { AddFnAttr(fn, NO_STACK_GROW_ATTR) }

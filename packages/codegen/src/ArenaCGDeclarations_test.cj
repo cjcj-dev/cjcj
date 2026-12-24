@@ -838,6 +838,8 @@ class ArenaCGDeclarationsTest {
         foreignFn.EnableAttr(Attribute.DOES_NOT_THROW)
         let leaf = builder.CreateFunction(signature, "leaf", packageName: pkg.name)
         leaf.EnableAttr(Attribute.NO_STACK_GROW)
+        let managedFast = builder.CreateFunction(signature, "managedFast", packageName: pkg.name)
+        managedFast.EnableAttr(Attribute.FAST_NATIVE)
         let options = GlobalOptions()
         options.target = Target()
         try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("attributes", ctx),
@@ -845,10 +847,11 @@ class ArenaCGDeclarationsTest {
             let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(ArenaCGDeclarations(pkg), ctx, data, options.target), mod, options)
             let (decls, module) = FixtureModule(pkg)
             try {
-                // Both FAST_NATIVE and NO_STACK_GROW currently lower to gc-leaf-function.
-                // Exercise each flag in isolation and FAST_NATIVE's precedence over FOREIGN.
+                // Only a foreign FAST_NATIVE callee is a GC leaf; NO_STACK_GROW and a
+                // managed FAST_NATIVE body must not hide safepoints from their callers.
                 for ((original, leafAttr, cj2c, nounwind) in [(fast, FAST_NATIVE_ATTR, false, false),
-                    (foreignFn, "", true, true), (leaf, NO_STACK_GROW_ATTR, false, false)]) {
+                    (foreignFn, "", true, true), (leaf, NO_STACK_GROW_ATTR, false, false),
+                    (managedFast, "", false, false)]) {
                     let id = original.id
                     let fn = emitter.TryDeclareFunction(id).getOrThrow()
                     let synced = decls.FindFunction(original.GetIdentifier())

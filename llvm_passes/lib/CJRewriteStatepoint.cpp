@@ -28,6 +28,7 @@
 #include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Argument.h"
 #include "llvm/IR/Attributes.h"
@@ -2636,6 +2637,235 @@ normalizeUndefOrPoisonInLiveValues(ArrayRef<SafepointRecord> Records) {
       normalizeUndefOrPoisonInLiveValue(LiveV, Visited);
 }
 
+// Stack liveness and the stack map describe struct slots only. A one-element
+// struct has the same size, alignment and field offsets as the array it wraps,
+// so retyping the slot registers the array's references without touching uses.
+static void wrapGCArrayAllocas(Function &F) {
+  const DataLayout &DL = F.getParent()->getDataLayout();
+  for (Instruction &I : instructions(F)) {
+    auto *AI = dyn_cast<AllocaInst>(&I);
+    if (!AI || !containsGCPtrType(AI->getAllocatedType()))
+      continue;
+    Type *Ty = AI->getAllocatedType();
+    if (AI->isArrayAllocation()) {
+      auto *Count = dyn_cast<ConstantInt>(AI->getArraySize());
+      if (!Count || Count->getValue().getActiveBits() > 32)
+        report_fatal_error("Variable-length GC pointer alloca in " +
+                           F.getName());
+      if (Count->isZero() || DL.getTypeAllocSize(Ty).isZero())
+        continue;
+      Ty = ArrayType::get(Ty, Count->getZExtValue());
+      AI->setOperand(0, ConstantInt::get(Count->getType(), 1));
+    }
+    if (Ty->isArrayTy() && Ty->getArrayNumElements() > 0 &&
+        !DL.getTypeAllocSize(Ty).isZero())
+      AI->setAllocatedType(StructType::get(F.getContext(), ArrayRef<Type *>(Ty)));
+  }
+}
+
+static void
+collectAggregateGCPtrLeaves(Type *Ty, SmallVectorImpl<unsigned> &Path,
+                            SmallVectorImpl<SmallVector<unsigned, 4>> &Leaves) {
+  if (!Ty->isAggregateType()) {
+    if (isGCPointerType(Ty))
+      Leaves.emplace_back(Path.begin(), Path.end());
+    return;
+  }
+  if (!containsGCPtrType(Ty))
+    return;
+  auto *ST = dyn_cast<StructType>(Ty);
+  uint64_t Num = ST ? ST->getNumElements() : Ty->getArrayNumElements();
+  for (unsigned Idx = 0; Idx < Num; ++Idx) {
+    Path.push_back(Idx);
+    collectAggregateGCPtrLeaves(
+        ST ? ST->getElementType(Idx) : Ty->getArrayElementType(), Path, Leaves);
+    Path.pop_back();
+  }
+}
+
+static void collectAggregateLeaves(Type *Ty, SmallVectorImpl<unsigned> &Path,
+                                   SmallVectorImpl<SmallVector<unsigned, 4>> &Leaves) {
+  if (!Ty->isAggregateType()) {
+    Leaves.emplace_back(Path.begin(), Path.end());
+    return;
+  }
+  auto *ST = dyn_cast<StructType>(Ty);
+  uint64_t Num = ST ? ST->getNumElements() : Ty->getArrayNumElements();
+  for (unsigned Idx = 0; Idx < Num; ++Idx) {
+    Path.push_back(Idx);
+    collectAggregateLeaves(ST ? ST->getElementType(Idx)
+                              : Ty->getArrayElementType(),
+                           Path, Leaves);
+    Path.pop_back();
+  }
+}
+
+// gc.relocate has no aggregate form, so an SSA struct or array that lives across
+// a safepoint would keep stale references. Carry its scalar leaves across
+// instead, and rebuild the aggregate right before each use. GCLiveAnalysis
+// rejects any aggregate this cannot split.
+static void splitLiveGCAggregates(Function &F, DominatorTree &DT,
+                                  ArrayRef<CallBase *> ParsePoints) {
+  auto IsCandidate = [](Type *Ty) {
+    return Ty->isAggregateType() && containsGCPtrType(Ty);
+  };
+
+  // An invoke result is split in its normal destination, which must therefore
+  // be reached only through that invoke.
+  SmallVector<InvokeInst *, 4> Invokes;
+  for (Instruction &I : instructions(F))
+    if (auto *II = dyn_cast<InvokeInst>(&I))
+      if (IsCandidate(II->getType()))
+        Invokes.push_back(II);
+  for (InvokeInst *II : Invokes)
+    normalizeForInvokeSafepoint(II->getNormalDest(), II->getParent(), DT);
+
+  SmallVector<Value *, 8> Aggregates;
+  for (Argument &A : F.args())
+    if (IsCandidate(A.getType()))
+      Aggregates.push_back(&A);
+  for (Instruction &I : instructions(F))
+    if (IsCandidate(I.getType()))
+      Aggregates.push_back(&I);
+  if (Aggregates.empty())
+    return;
+
+  DenseMap<BasicBlock *, SmallVector<CallBase *, 4>> BlockParsePoints;
+  for (CallBase *Call : ParsePoints)
+    BlockParsePoints[Call->getParent()].push_back(Call);
+
+  for (Value *V : Aggregates) {
+    auto *Def = dyn_cast<Instruction>(V);
+    BasicBlock *DefBB = Def ? Def->getParent() : &F.getEntryBlock();
+    // A PHI reads its operand at the end of the incoming block.
+    auto GetUsePoint = [](Use &U) -> Instruction * {
+      auto *UserI = cast<Instruction>(U.getUser());
+      if (auto *PN = dyn_cast<PHINode>(UserI))
+        return PN->getIncomingBlock(U)->getTerminator();
+      return UserI;
+    };
+
+    SmallVector<Use *, 8> CrossingUses;
+    for (Use &U : V->uses()) {
+      Instruction *UsePoint = GetUsePoint(U);
+      bool Crosses = UsePoint->getParent() != DefBB ||
+                     any_of(BlockParsePoints[DefBB], [&](CallBase *Call) {
+                       return (!Def || Def->comesBefore(Call)) &&
+                              Call->comesBefore(UsePoint);
+                     });
+      if (Crosses && !UsePoint->isEHPad())
+        CrossingUses.push_back(&U);
+    }
+    if (CrossingUses.empty())
+      continue;
+
+    BasicBlock::iterator InsertPt = F.getEntryBlock().getFirstNonPHIOrDbgOrAlloca();
+    if (Def) {
+      auto AfterDef = Def->getInsertionPointAfterDef();
+      if (!AfterDef)
+        continue;
+      InsertPt = *AfterDef;
+    }
+    IRBuilder<> DefBuilder(InsertPt->getParent(), InsertPt);
+    if (Def)
+      DefBuilder.SetCurrentDebugLocation(Def->getDebugLoc());
+
+    SmallVector<unsigned, 4> Path;
+    SmallVector<SmallVector<unsigned, 4>, 4> Leaves;
+    collectAggregateLeaves(V->getType(), Path, Leaves);
+    SmallVector<Value *, 4> Scalars;
+    for (ArrayRef<unsigned> Leaf : Leaves) {
+      // Prefer the inserted scalar: its base pointer is known, whereas an
+      // extracted reference is assumed to be its own base.
+      Value *Scalar = FindInsertedValue(V, Leaf);
+      Scalars.push_back(Scalar ? Scalar
+                               : DefBuilder.CreateExtractValue(
+                                     V, Leaf, V->getName() + ".leaf"));
+    }
+
+    // Entries of one PHI for the same predecessor must agree.
+    DenseMap<BasicBlock *, Value *> RebuiltForPHI;
+    for (Use *U : CrossingUses) {
+      Instruction *UsePoint = GetUsePoint(*U);
+      if (auto *EV = dyn_cast<ExtractValueInst>(U->getUser())) {
+        auto It = find_if(Leaves, [&](ArrayRef<unsigned> Leaf) {
+          return Leaf == EV->getIndices();
+        });
+        if (It != Leaves.end()) {
+          EV->replaceAllUsesWith(Scalars[It - Leaves.begin()]);
+          EV->eraseFromParent();
+          continue;
+        }
+      }
+      bool IsPHI = isa<PHINode>(U->getUser());
+      Value *Rebuilt = IsPHI ? RebuiltForPHI.lookup(UsePoint->getParent()) : nullptr;
+      if (!Rebuilt) {
+        IRBuilder<> Builder(UsePoint);
+        Rebuilt = PoisonValue::get(V->getType());
+        for (auto [Leaf, Scalar] : zip_equal(Leaves, Scalars))
+          Rebuilt = Builder.CreateInsertValue(Rebuilt, Scalar, Leaf);
+        if (IsPHI)
+          RebuiltForPHI[UsePoint->getParent()] = Rebuilt;
+      }
+      U->set(Rebuilt);
+    }
+  }
+}
+
+// Non-Cangjie (native/runtime/indirect) calls cannot relocate GC pointer
+// arguments themselves, so the caller must keep those pointers in gc-live.
+// For an aggregate argument, extract its scalar GC pointer leaves (reusing
+// inserted or already-extracted leaves when available) so liveness and
+// gc.relocate track scalars instead of the aggregate itself.
+static void
+extractNativeCallAggregateLeaves(DominatorTree &DT,
+                                 ArrayRef<CallBase *> ParsePoints,
+                                 NativeArgLeavesMapTy &NativeArgLeaves) {
+  for (CallBase *Call : ParsePoints) {
+    Function *Callee = Call->getCalledFunction();
+    bool CalleeHasCangjieGC =
+        Callee && Callee->hasGC() && Callee->getGC() == "cangjie";
+    if (CalleeHasCangjieGC)
+      continue;
+
+    SmallSetVector<Value *, 4> LeavesForCall;
+    for (Value *Arg : Call->args()) {
+      if (isa<Constant>(Arg))
+        continue;
+      Type *ArgTy = Arg->getType();
+      if (!ArgTy->isAggregateType() || !containsGCPtrType(ArgTy) ||
+          containsGCVector(ArgTy))
+        continue;
+
+      SmallVector<unsigned, 4> Path;
+      SmallVector<SmallVector<unsigned, 4>, 4> LeafPaths;
+      collectAggregateGCPtrLeaves(ArgTy, Path, LeafPaths);
+      for (ArrayRef<unsigned> LeafPath : LeafPaths) {
+        Value *Scalar = FindInsertedValue(Arg, LeafPath);
+        if (!Scalar) {
+          for (User *U : Arg->users()) {
+            auto *EV = dyn_cast<ExtractValueInst>(U);
+            if (EV && EV->getIndices() == LeafPath && DT.dominates(EV, Call)) {
+              Scalar = EV;
+              break;
+            }
+          }
+        }
+        if (!Scalar) {
+          IRBuilder<> Builder(Call);
+          Builder.SetCurrentDebugLocation(Call->getDebugLoc());
+          Scalar = Builder.CreateExtractValue(Arg, LeafPath,
+                                              Arg->getName() + ".leaf");
+        }
+        if (!isa<Constant>(Scalar))
+          LeavesForCall.insert(Scalar);
+      }
+    }
+    if (!LeavesForCall.empty())
+      NativeArgLeaves[Call].assign(LeavesForCall.begin(), LeavesForCall.end());
+  }
+}
+
 static bool insertParsePoints(Function &F, DominatorTree &DT,
                               TargetTransformInfo &TTI,
                               SmallVectorImpl<CallBase *> &ToUpdate,
@@ -2663,6 +2893,11 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
     normalizeForInvokeSafepoint(II->getUnwindDest(), II->getParent(), DT);
   }
 
+  wrapGCArrayAllocas(F);
+  splitLiveGCAggregates(F, DT, ToUpdate);
+  NativeArgLeavesMapTy NativeArgLeaves;
+  extractNativeCallAggregateLeaves(DT, ToUpdate, NativeArgLeaves);
+
   // A list of dummy calls added to the IR to keep various values obviously
   // live in the IR.  We'll remove all of these when done.
   SmallVector<CallInst *, 64> Holders;
@@ -2676,7 +2911,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   SmallVector<SafepointRecord, 64> Records(ToUpdate.size());
 
   // Prepare records for Liveness Variable Analysis
-  LivenessData Data(F, DT, OptLevel, AllocaData, ToUpdate);
+  LivenessData Data(F, DT, OptLevel, AllocaData, ToUpdate, &NativeArgLeaves);
 
   // A) Identify all gc pointers which are statically live at the given call
   // site.

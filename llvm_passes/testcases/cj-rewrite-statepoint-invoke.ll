@@ -7,13 +7,19 @@ declare void @g() #0 gc "cangjie"
 define %record @foo1(%record %arg) #0 gc "cangjie" personality i32 8  {
 ; CHECK-LABEL: @foo1(
 ; CHECK-NEXT:  entry:
-; CHECK-NEXT:    [[TOKEN:%.*]] = invoke token (i64, i32, ptr, i32, i32, ...) @llvm.cj.gc.statepoint(i64 0, i32 0, ptr elementtype(void ()) @g, i32 0, i32 0) [ "gc-live"(%record [[ARG:%.*]]) ]
+; CHECK-NEXT:    [[LEN:%.*]] = extractvalue %record %arg, 0
+; CHECK-NEXT:    [[REF:%.*]] = extractvalue %record %arg, 1
+; CHECK-NEXT:    [[TOKEN:%.*]] = invoke token (i64, i32, ptr, i32, i32, ...) @llvm.cj.gc.statepoint(i64 0, i32 0, ptr elementtype(void ()) @g, i32 0, i32 0) [ "gc-live"(ptr addrspace(1) [[REF]]) ]
 ; CHECK-NEXT:    to label [[NORMAL_DEST:%.*]] unwind label [[UNWIND_DEST:%.*]]
 ; CHECK:       normal_dest:
-; CHECK-NEXT:    ret %record [[ARG:%.*]]
+; CHECK-NEXT:    [[REF_RELOC:%.*]] = call coldcc ptr addrspace(1) @llvm.cj.gc.relocate.p1(token [[TOKEN]], i32 0, i32 0)
+; CHECK-NEXT:    [[PARTIAL:%.*]] = insertvalue %record poison, i64 [[LEN]], 0
+; CHECK-NEXT:    [[WHOLE:%.*]] = insertvalue %record [[PARTIAL]], ptr addrspace(1) [[REF_RELOC]], 1
+; CHECK-NEXT:    ret %record [[WHOLE]]
 ; CHECK:       unwind_dest:
 ; CHECK-NEXT:    [[LPAD:%.*]] = landingpad token
 ; CHECK-NEXT:    cleanup
+; CHECK-NEXT:    {{%.*}} = call coldcc ptr addrspace(1) @llvm.cj.gc.relocate.p1(token [[LPAD]], i32 0, i32 0)
 ; CHECK-NEXT:    resume token undef
 ;
 entry:
