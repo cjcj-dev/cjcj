@@ -1393,6 +1393,10 @@ class OpaquePointerCodeGenTest {
         }
     }
 
+    private func CallCount(text: String, symbol: String): Int64 {
+        text.split("\n").filter({ line => line.contains("call ") && line.contains("@${symbol}(") }).toArray().size
+    }
+
     private func ByteSwapIR(symbol: String, packageName: String, bits: Int64, runtime!: Bool = true): String {
         let b = CGFixture("byte_swap")
         let ty = match (bits) {
@@ -1423,7 +1427,7 @@ class OpaquePointerCodeGenTest {
         for (bits in [16, 32, 64]) {
             let text = ByteSwapIR("CJ_Bswap${bits}", "std.binary", bits)
             @Expect(text.contains("call i${bits} @llvm.bswap.i${bits}(i${bits} "))
-            @Expect(text.contains("@CJ_Bswap${bits}("), false)
+            @Expect(CallCount(text, "CJ_Bswap${bits}"), 0)
         }
     }
 
@@ -1434,7 +1438,7 @@ class OpaquePointerCodeGenTest {
             ("CJ_Bswap8", "std.binary", 32, true)]) {
             let text = ByteSwapIR(symbol, packageName, bits, runtime: runtime)
             @Expect(text.contains("@llvm.bswap"), false)
-            @Expect(text.contains("@${symbol}("))
+            @Expect(CallCount(text, symbol), 1)
         }
     }
 
