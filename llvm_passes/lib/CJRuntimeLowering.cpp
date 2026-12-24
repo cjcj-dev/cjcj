@@ -1399,46 +1399,51 @@ private:
     IRBuilder<> IRB(InsertPos);
     auto *TIPtrTy = GV->getType();
     const Triple TT(CI->getModule()->getTargetTriple());
-    // Wasm32 boxes keep the payload right after the 4-byte TypeInfo pointer
-    // (CJW_OBJECT_HEADER_SIZE), which the generic read/write/assign entries
-    // rely on; use a packed 8-byte aligned slot instead of the natural layout.
+    // The object header takes 8 bytes on every target. A 32-bit TypeInfo
+    // pointer is followed by an i32 word, so the payload stays @8 where the
+    // generic read/write/assign entries expect it. Wasm32 slots also keep the
+    // 8-byte object alignment and, like heap objects, a zero header word.
     const bool IsWasm = TT.isWasm();
+    const bool IsWasm32 = IsWasm && TT.isArch32Bit();
     if (isPrimitiveTypeInfo(GV)) {
       SmallVector<Type *> ElemTypes;
       ElemTypes.push_back(TIPtrTy);
-      if (TT.isArch32Bit() && !IsWasm)
+      if (TT.isArch32Bit())
         ElemTypes.push_back(IRB.getInt32Ty());
       ElemTypes.push_back(IRB.getInt64Ty());
-      AI = IRB.CreateAlloca(StructType::get(C, ElemTypes, /*isPacked=*/IsWasm));
+      AI = IRB.CreateAlloca(StructType::get(C, ElemTypes));
       if (IsWasm)
         AI->setAlignment(Align(8));
       Value *BC = IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0));
       Value *GVExpr = ConstantExpr::getBitCast(GV, PointerType::get(IRB.getContext(), 0));
       IRB.SetInsertPoint(CI);
       IRB.CreateStore(GVExpr, BC);
+      if (IsWasm32)
+        IRB.CreateStore(IRB.getInt32(0),
+                        IRB.CreateStructGEP(AI->getAllocatedType(), AI, 1));
     } else {
       StructType *ST = getTypeLayoutType(GV);
       assert(ST && "alloca.generic layout info missing!");
       SmallVector<Type *> ElemTypes;
       ElemTypes.push_back(TIPtrTy);
-      if (TT.isArch32Bit() && !IsWasm)
+      if (TT.isArch32Bit())
         ElemTypes.push_back(IRB.getInt32Ty());
       ElemTypes.push_back(ST);
-      StructType *AllocaTy = StructType::get(C, ElemTypes, /*isPacked=*/IsWasm);
+      StructType *AllocaTy = StructType::get(C, ElemTypes);
       AI = IRB.CreateAlloca(AllocaTy);
       if (IsWasm)
         AI->setAlignment(Align(8));
       Value *BC = IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0));
       Value *GVExpr = ConstantExpr::getBitCast(GV, PointerType::get(IRB.getContext(), 0));
       IRB.CreateStore(GVExpr, BC);
+      if (IsWasm32)
+        IRB.CreateStore(IRB.getInt32(0), IRB.CreateStructGEP(AllocaTy, AI, 1));
       const StructLayout *AllocaSL = DL.getStructLayout(AllocaTy);
-      // Count the arm32 i32 padding (see ElemTypes above) so the memset
-      // starts at the payload @8, not the padding @4. Wasm32 has no padding:
-      // like the heap object from CJ_MCC_NewObject, the payload follows the
-      // 4-byte TypeInfo pointer.
+      // Count the 32-bit i32 header word (see ElemTypes above) so the memset
+      // starts at the payload @8, not the header word @4.
       uint64_t HeaderSize =
           DL.getTypeAllocSize(TIPtrTy).getFixedValue() +
-          (TT.isArch32Bit() && !IsWasm ? 4 : 0);
+          (TT.isArch32Bit() ? 4 : 0);
       uint64_t MemSize = AllocaSL->getSizeInBytes() - HeaderSize;
       // %x.payload = getelementptr i8*, %x.i, HeaderSize
       // call @memset(%x.payload, 0, MemSize)

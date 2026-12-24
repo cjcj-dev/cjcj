@@ -68,16 +68,6 @@ static void updateMSSA(MemorySSAUpdater &MSSAU, Instruction *Old,
   MSSAU.removeMemoryAccess(Old);
 }
 
-// The generic copy intrinsics address the payload right after the object
-// header, as the runtime fallbacks do. Only the Wasm runtime uses the compact
-// 4-byte header (the TypeInfo pointer, CJW_OBJECT_HEADER_SIZE); every native
-// runtime, including ARM32 (sizeof(TypeInfo *) + 4), uses 8 bytes.
-static uint32_t getObjectHeadSize(const Module &M) {
-  if (!Triple(M.getTargetTriple()).isWasm())
-    return CangjieRuntimeLayout::ObjectHeaderSize;
-  return M.getDataLayout().getPointerSize(0);
-}
-
 static bool isStackToStackCopy(Value *Src, Value *Dst) {
   Type *DstBaseTy = findMemoryBasePointer(Dst)->getType();
   Type *SrcBaseTy = findMemoryBasePointer(Src)->getType();
@@ -108,7 +98,11 @@ static void lowerToMemcpy(CallInst *CI, Value *SizeOp,
   Instruction *NewInst = CI;
   Type *I8Ty = IRB.getInt8Ty();
   Type *I32Ty = IRB.getInt32Ty();
-  const uint32_t HeadSize = getObjectHeadSize(*CI->getModule());
+  // The generic copy intrinsics address the payload right after the object
+  // header, as the runtime fallbacks do. Every runtime reserves 8 bytes, also
+  // where the TypeInfo pointer only takes 4 of them: ARM32
+  // (sizeof(TypeInfo *) + 4) and Wasm32 (CJW_OBJECT_HEADER_SIZE).
+  const uint32_t HeadSize = CangjieRuntimeLayout::ObjectHeaderSize;
   // The payload is only as aligned as the 8-byte object start allows.
   const Align PayloadAlign = commonAlignment(Align(8), HeadSize);
   const DataLayout &DL = CI->getModule()->getDataLayout();

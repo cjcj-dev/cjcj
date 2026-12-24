@@ -1892,7 +1892,7 @@ private:
   enum class ReferencePayloadKind { ContainsReference, NoReference, Unknown };
 
   // Recover the complete payload layout of the canonical
-  //   alloca.generic -> bitcast -> GEP(one TypeInfo pointer) -> bitcast
+  //   alloca.generic -> bitcast -> GEP(object header) -> bitcast
   // chain.  Any dynamic/interior carrier or inconsistent size remains
   // unknown.  A recovered reference-bearing layout is reported explicitly so
   // the caller retains the ContainsReference diagnostic.
@@ -1910,8 +1910,7 @@ private:
         Allocation->getIntrinsicID() != Intrinsic::cj_alloca_generic)
       return ReferencePayloadKind::Unknown;
 
-    uint64_t HeaderSize =
-        DL.getTypeAllocSize(PointerType::getUnqual(C)).getFixedValue();
+    uint64_t HeaderSize = getObjectHeaderSize();
     if (Offset.isNegative() || Offset.getActiveBits() > 64 ||
         Offset.getZExtValue() != HeaderSize)
       return ReferencePayloadKind::Unknown;
@@ -1939,7 +1938,8 @@ private:
                : ReferencePayloadKind::NoReference;
   }
 
-  // The heap payload starts one native pointer past its AS1 object base.
+  // The heap payload starts one object header past its AS1 object base. The
+  // header is one pointer slot on native targets and two on Wasm32.
   Value *getObjectBeforeHeader(Value *Payload) {
     auto *GEP = dyn_cast_or_null<GEPOperator>(Payload);
     if (!GEP || GEP->getPointerAddressSpace() != 1 ||
@@ -1947,7 +1947,8 @@ private:
         GEP->getNumIndices() != 1)
       return nullptr;
     auto *Index = dyn_cast<ConstantInt>(GEP->idx_begin()->get());
-    if (!Index || !Index->isOne())
+    if (!Index ||
+        !Index->equalsInt(getObjectHeaderSize() / DL.getPointerSize()))
       return nullptr;
     Value *Base = getPointerBeforeCast(
         GEP->getPointerOperand(), PointerType::get(C, 1));
@@ -2838,7 +2839,7 @@ private:
     Value *TypedPtr = getPointerBeforeCast(Src, PointerType::get(C, 1));
     if (!TypedPtr)
       return false;
-    // A one-pointer step over the object header has an AS0 pointer stride
+    // A step over the object header has an AS0 pointer stride
     // even when the payload itself holds references.
     if (TypedPtr->getType()->isPointerTy() &&
         getObjectBeforeHeader(TypedPtr))

@@ -105,6 +105,8 @@ bool llvm::isPrimitiveTypeInfo(GlobalVariable *GV) {
 
 unsigned llvm::getValueTypeSize(GlobalVariable *GV) {
   assert(isPrimitiveTypeInfo(GV) && "Not primitive type!");
+  // Native-width integers and CString are as wide as a target pointer.
+  const unsigned NativeSize = GV->getDataLayout().getPointerSize(0);
   return StringSwitch<unsigned>(GV->getName())
       .Case("Unit.ti", 0)
       .Case("Nothing.ti", 0)
@@ -121,9 +123,9 @@ unsigned llvm::getValueTypeSize(GlobalVariable *GV) {
       .Case("Float16.ti", 2)
       .Case("Float32.ti", 4)
       .Case("Float64.ti", 8)
-      .Case("IntNative.ti", 8)
-      .Case("UIntNative.ti", 8)
-      .Case("CString.ti", 8)
+      .Case("IntNative.ti", NativeSize)
+      .Case("UIntNative.ti", NativeSize)
+      .Case("CString.ti", NativeSize)
       .Default(0);
 }
 
