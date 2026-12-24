@@ -36,6 +36,7 @@ public open class CjoSignatureMaterializer {
     var prebuiltArtifacts: Option<PrebuiltCjoArtifacts> = None
     let pendingDecls = ArrayList<UInt32>()
     let pendingExprs = ArrayList<UInt32>()
+    let pendingBodyBackfills = ArrayList<(UInt32, FuncDecl, Bool, Int64)>(0)
     let pendingTypes = ArrayList<(Array<Option<Ty>>, Int64)>()
     let pendingCacheExports = ArrayList<String>()
     let pendingAnnotationBases = ArrayList<RefExpr>()
@@ -48,7 +49,7 @@ public open class CjoSignatureMaterializer {
     let flatGenericParamDecls: HashMap<UInt32, GenericParamDecl> = HashMap<UInt32, GenericParamDecl>()
     let allLoadedDecls: HashMap<UInt32, Decl> = HashMap<UInt32, Decl>()
     // A cached signature may later be reached as part of a required legacy body.
-    let skippedFuncBodies = HashMap<FuncDecl, Int64>(0)
+    let skippedFuncBodies = HashMap<FuncDecl, (UInt32, Int64)>(0)
     let allLoadedExprs: HashMap<UInt32, Expr> = HashMap<UInt32, Expr>()
     let allDummyExprs: HashSet<Node> = HashSet<Node>()
     let importNonGenericSrcFuncDecls: ArrayList<Decl> = ArrayList<Decl>()
@@ -993,6 +994,7 @@ extend CjoSignatureMaterializer {
     private func ClearPending(): Unit {
         pendingDecls.clear()
         pendingExprs.clear()
+        pendingBodyBackfills.clear()
         pendingDummies.clear()
         pendingTypes.clear()
         pendingCacheExports.clear()
@@ -1012,6 +1014,16 @@ extend CjoSignatureMaterializer {
     }
 
     func DiscardPendingDecls(): Unit {
+        // Backfills can mutate signatures published by an earlier batch.
+        for ((wire, fn, priorSrcImported, bodyTable) in pendingBodyBackfills) {
+            fn.funcBody.getOrThrow().body = None
+            if (priorSrcImported) {
+                fn.EnableAttr(Attribute.SRC_IMPORTED)
+            } else {
+                fn.DisableAttr(Attribute.SRC_IMPORTED)
+            }
+            skippedFuncBodies[fn] = (wire, bodyTable)
+        }
         for ((types, index) in pendingTypes) { types[index] = None }
         let exports = GetCurrentExportIdDeclMap()
         // Export entries may be removed below: drop every loader's remembered imported references.
@@ -1038,6 +1050,8 @@ extend CjoSignatureMaterializer {
             EraseIf<Decl>(file.exportedInternalDecls, { decl => failed.contains(decl) })
         }
         EraseIf<Decl>(pkg.genericInstantiatedDecls, { decl => failed.contains(decl) })
+        // Keep previously published declarations, but drop their reverted source bodies.
+        for ((_, fn, _, _) in pendingBodyBackfills) { failed.add(fn) }
         EraseIf<Decl>(importNonGenericSrcFuncDecls, { decl => failed.contains(decl) })
         for (wire in pendingExprs) { allLoadedExprs.remove(wire) }
         for (dummy in pendingDummies) { allDummyExprs.remove(dummy) }

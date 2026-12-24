@@ -131,6 +131,11 @@ class ResolvedImportedDeclOrderTest {
         @Expect(globals["other"].size, 1)
         @Expect(ctx.resolvedImportedDeclsMap[fileB.fileHash].contains("late"), false)
         @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "late").size, 1)
+
+        instance.AddResolvedImportedDecls(fileB.fileHash, "later", ArrayList<Decl>([FuncDecl()]))
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "late").size, 1)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "shared").size, 2)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "later").size, 1)
     }
 
     @TestCase

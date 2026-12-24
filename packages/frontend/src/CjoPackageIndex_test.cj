@@ -351,9 +351,8 @@ class CjoExportFingerprintTest {
         }
     }
 
-    @TestCase
-    func LegacyNestedBodyLoadsAfterDirectWireLookup(): Unit {
-        let fixture = IndexFixture(optimize: true, extraSource: """
+    private func LegacyNestedBodyFixture(): IndexFixture {
+        return IndexFixture(optimize: true, extraSource: """
             public interface Greeter {
                 func greet(): Int64 {
                     func inner(): Int64 { 9 }
@@ -361,6 +360,11 @@ class CjoExportFingerprintTest {
                 }
             }
             """)
+    }
+
+    @TestCase
+    func LegacyNestedBodyLoadsAfterDirectWireLookup(): Unit {
+        let fixture = LegacyNestedBodyFixture()
         try {
             let loader = fixture.Loader(importSrcCode: true, canInline: false, canLoadFrozen: false)
             @Assert(loader.LoadPackageDependencies(StripAlwaysFlags(fixture.bytes)))
@@ -373,6 +377,31 @@ class CjoExportFingerprintTest {
             @Expect(HasNestedFuncBody(greet, "inner"), true)
             @Expect(inner.TestAttr(Attribute.SRC_IMPORTED), true)
             @Expect(refEq(signature, inner.funcBody.getOrThrow()))
+        } finally {
+            fixture.Close()
+        }
+    }
+
+    @TestCase
+    func FailedBatchRollsBackLegacyNestedBody(): Unit {
+        let fixture = LegacyNestedBodyFixture()
+        try {
+            fixture.CorruptReturnType("BY")
+            let loader = fixture.Loader(importSrcCode: true, canInline: false, canLoadFrozen: false)
+            @Assert(loader.LoadPackageDependencies(StripAlwaysFlags(fixture.bytes)))
+            let wire = fixture.DeclWireIndex("inner")
+            let inner = (loader.MaterializeDeclByWireIndex(wire).getOrThrow() as FuncDecl).getOrThrow()
+            let priorSrcImported = inner.TestAttr(Attribute.SRC_IMPORTED)
+            @Assert(inner.funcBody.getOrThrow().body.isNone())
+
+            loader.ReserveNamedImports(HashSet<String>(["Greeter", "BY"]))
+            @Assert(inner.funcBody.getOrThrow().body.isSome())
+            @Assert(inner.TestAttr(Attribute.SRC_IMPORTED))
+            @Assert(fixture.producer.diag.GetErrorCount(), 0u64)
+            loader.LoadRefs()
+            @Assert(fixture.producer.diag.GetErrorCount(), 1u64)
+            @Expect(inner.funcBody.getOrThrow().body.isNone())
+            @Expect(inner.TestAttr(Attribute.SRC_IMPORTED), priorSrcImported)
         } finally {
             fixture.Close()
         }

@@ -153,7 +153,7 @@ public class CompilerInstance {
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
         let fileMap = EnsureOwnedNamedMap(resolvedImportedDeclsMap, fileHash)
         AddDeclsToNamedMap(fileMap, name, decls)
-        typeManager.BindResolvedImportedFileMap(fileHash, fileMap)
+        typeManager.BindResolvedImportedFileMap(fileHash, fileMap, delta: Some((name, decls)))
         typeManager.RecordResolvedImportedTypeAliases(name, decls)
     }
 

@@ -1109,7 +1109,20 @@ public class TypeManager {
         return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
     }
 
-    internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>): Unit {
+    internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>,
+        delta!: Option<(String, ArrayList<Decl>)> = None): Unit {
+        // A private map can contain TypeManager-only imports. Merge subsequent writes into it.
+        if (!sharedResolvedFileHashes.contains(fileHash) && resolvedImportedDeclsMap.contains(fileHash)) {
+            let owned = resolvedImportedDeclsMap[fileHash]
+            if (let Some((name, decls)) <- delta) {
+                CompilerInstance.AddDeclsToNamedMap(owned, name, decls)
+            } else {
+                for ((name, decls) in fileMap) {
+                    CompilerInstance.AddDeclsToNamedMap(owned, name, decls)
+                }
+            }
+            return
+        }
         resolvedImportedDeclsMap[fileHash] = fileMap
         sharedResolvedFileHashes.add(fileHash)
     }

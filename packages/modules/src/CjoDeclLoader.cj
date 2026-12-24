@@ -610,17 +610,18 @@ extend CjoSignatureMaterializer {
         funcDecl.funcBody = Some(body)
         SetFlatGeneric(reader, record, funcDecl)
         if (importSrcCode && !shouldImportBody && body.hasSerializedBody) {
-            skippedFuncBodies[funcDecl] = bodyTable
+            skippedFuncBodies[funcDecl] = (record.index, bodyTable)
         }
         FinishFlatFuncBody(funcDecl, body)
     }
 
     private func BackfillFlatFuncBody(funcDecl: FuncDecl): Unit {
-        let bodyTable = skippedFuncBodies.get(funcDecl) ?? return
+        let (wire, bodyTable) = skippedFuncBodies.get(funcDecl) ?? return
         let reader = flat.getOrThrow()
         if (!ShouldImportFlatFuncBody(reader, bodyTable, funcDecl)) { return }
 
         // Remove before decoding: a recursive reference must reuse the same signature.
+        pendingBodyBackfills.add((wire, funcDecl, funcDecl.TestAttr(Attribute.SRC_IMPORTED), bodyTable))
         skippedFuncBodies.remove(funcDecl)
         let body = funcDecl.funcBody.getOrThrow()
         for (list in body.paramLists) {
