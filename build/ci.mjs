@@ -355,7 +355,8 @@ export const SUBCOMMANDS = Object.freeze({
     const crossPinHash = options['pin-hash'] || process.env.CROSS_STD_PIN_HASH || '';
     const compilerTreeHash = options['compiler-tree'] || process.env.COMPILER_TREE_HASH || '';
     const recipeHash = options.recipe || process.env.CROSS_STD_RECIPE_HASH || '';
-    const key = crossStdCacheKey({ platform, target, refs, crossPinHash, compilerTreeHash, recipeHash });
+    const stdxRecipeHash = options['stdx-recipe'] || '';
+    const key = crossStdCacheKey({ platform, target, refs, crossPinHash, compilerTreeHash, recipeHash, stdxRecipeHash });
     writeOutputs(options['github-output'], { key });
   },
   // Stage 3 target-cache key component: native LLVM/runtime refs plus the repo-side build

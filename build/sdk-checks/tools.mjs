@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { releaseTools } from '../extras/components.mjs';
+import { crossTuples } from '../lib/platforms.mjs';
 
 /**
  * Per-tool control invocation and expected result. Only stable prefixes are
@@ -92,8 +93,8 @@ function checkedStdout(smoke, label, result) {
   return normalise(result.stdout);
 }
 
-/** Compiles `source` to hello.wasm under work/<name> with the SDK's own cjc. */
-function compileWasmHello({ smoke, target, source, name, sdk, platform, work, env, exec }) {
+/** Compiles `source` to hello.wasm under work/<name> with the SDK's own cjc and extra `flags`. */
+function compileWasmHello({ smoke, target, source, name, sdk, platform, work, env, exec, flags = [] }) {
   const dir = path.join(work, name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'hello.cj'), source);
@@ -101,7 +102,7 @@ function compileWasmHello({ smoke, target, source, name, sdk, platform, work, en
   checkedStdout(
     smoke,
     'compile',
-    exec(path.join(sdk, 'bin', 'cjc' + platform.exe), ['--target=' + target, 'hello.cj', '-o', wasm], {
+    exec(path.join(sdk, 'bin', 'cjc' + platform.exe), ['--target=' + target, 'hello.cj', ...flags, '-o', wasm], {
       cwd: dir,
       env,
       encoding: 'utf8',
@@ -124,11 +125,18 @@ function expectHello(smoke, stdout, expected) {
  * print experimental warnings on stderr.
  */
 export function verifyWasiHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
-  const smoke = 'WASI_SMOKE';
+  runWasiProgram({
+    smoke: 'WASI_SMOKE', source: WASI_HELLO_SOURCE, expected: WASI_HELLO_OUTPUT, name: 'wasi-hello', sdk, platform, work, env, exec,
+  });
+  log('PASS cross wasm32-wasi hello via tools/wasm/run_wasi.mjs');
+}
+
+/** Compiles `source` for wasm32-wasi, runs it through the SDK's run_wasi.mjs and compares stdout. */
+function runWasiProgram({ smoke, source, expected, name, sdk, platform, work, env, exec, flags }) {
   const runner = path.join(sdk, 'tools/wasm/run_wasi.mjs');
   if (!fs.existsSync(runner)) throw Error(smoke + ' missing tools/wasm/run_wasi.mjs');
   const { dir, wasm } = compileWasmHello({
-    smoke, target: 'wasm32-wasi', source: WASI_HELLO_SOURCE, name: 'wasi-hello', sdk, platform, work, env, exec,
+    smoke, target: 'wasm32-wasi', source, name, sdk, platform, work, env, exec, flags,
   });
   const stdout = checkedStdout(
     smoke,
@@ -140,8 +148,39 @@ export function verifyWasiHello({ sdk, platform, work, env, exec = spawnSync, lo
       timeout: 120000,
     }),
   );
-  expectHello(smoke, stdout, WASI_HELLO_OUTPUT);
-  log('PASS cross wasm32-wasi hello via tools/wasm/run_wasi.mjs');
+  expectHello(smoke, stdout, expected);
+}
+
+export const WASM_STDX_SOURCE = `import stdx.encoding.json.*
+main() {
+    let value = JsonValue.fromStr("{\\"answer\\": 42}").asObject()["answer"].asInt().getValue()
+    println("stdx.encoding.json answer=\${value}")
+}
+`;
+export const WASM_STDX_OUTPUT = 'stdx.encoding.json answer=42';
+/**
+ * Link closure of stdx.encoding.json: outside std it imports only stdx.serialization.serialization,
+ * and libstdx.encoding.json.a already contains its native FFI objects.
+ */
+export const WASM_STDX_LIBRARIES = Object.freeze(['stdx.encoding.json', 'stdx.serialization.serialization']);
+
+/** The static stdx directory for wasm32-wasi under an extracted stdx zip. */
+export const wasiStdxDir = (stdxDir) => path.join(stdxDir, crossTuples['wasm32-wasi'], 'static', 'stdx');
+
+/**
+ * Compiles a program that parses JSON with stdx.encoding.json against the standalone wasm32 stdx
+ * and runs it under Node's WASI, so the published zip is proven to import, link and execute.
+ */
+export function verifyWasmStdx({ sdk, stdxDir, platform, work, env, exec = spawnSync, log = console.log }) {
+  const smoke = 'WASM_STDX_SMOKE';
+  const stdx = wasiStdxDir(stdxDir);
+  for (const file of ['stdx.encoding.json.cjo', ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a')])
+    if (!fs.existsSync(path.join(stdx, file))) throw Error(`${smoke} missing ${path.join(stdx, file)}`);
+  runWasiProgram({
+    smoke, source: WASM_STDX_SOURCE, expected: WASM_STDX_OUTPUT, name: 'wasm-stdx', sdk, platform, work, env, exec,
+    flags: ['--import-path', stdx, '-L', stdx, ...WASM_STDX_LIBRARIES.map((name) => '-l' + name)],
+  });
+  log('PASS standalone wasm32-wasi stdx.encoding.json via tools/wasm/run_wasi.mjs');
 }
 
 /**

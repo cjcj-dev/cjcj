@@ -2109,7 +2109,7 @@ test('release produces exactly one overlay for every package dependency',linux,a
   assert.ok(maxInFlight>=3,`expected parallel overlay downloads, got maxInFlight=${maxInFlight}`);
 });
 
-test('release fetches and passes cross compiler inputs only for native std targets',linux,t=>{
+test('release fetches cross compiler inputs only for native std targets and stdx only for wasm32',linux,t=>{
   const dir=fixture(t),jobs=releaseJobs(),steps=jobs['cross-std-linux'].steps,cwd=dir+'/checkout';
   assert.deepEqual(jobs['cross-std-darwin'].steps,steps);
   assert.deepEqual(jobs['cross-std-linux-from-core'].steps,steps);
@@ -2129,12 +2129,13 @@ test('release fetches and passes cross compiler inputs only for native std targe
     const [sources,...builds]=calls,native=kind!=='wasi';
     assert.equal(sources[1],'sources');
     assert.deepEqual(sources[sources.indexOf('--repos')+1].split(',').sort(),
-      ['runtime','bounds','pcre2',...(native?['compiler','llvm','flatbuffers']:[])].sort());
+      ['runtime','bounds','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
     assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),['runtime=selected-runtime',...(native?['llvm=selected-llvm']:[])]);
     assert.deepEqual(builds,[
       ['build/build-runtime.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--out','../runtime'],
       ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
         ...(native?['--include','../src/compiler/include']:[])],
+      ...(native?[]:[['build/build-extras.mjs','--only','stdx','--target',target,'--sdk','../stage2','--sources','../src','--out','../cross']]),
       ['build/setup.mjs','pack','--dereference','--archive',`cross-artifacts/${target}/cross.tar`,'--dir','../cross'],
     ]);
   }

@@ -14,10 +14,13 @@ import {
   SELF_HOST_LLVM_HANDOFFS,
   SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
+  WASM_STDX_FILES,
   assertCiRunAttestsCommit,
   assertCleanSdkLayout,
+  assertWasmStdxInstall,
   extractZip,
   isStdxHost,
+  isWasmStdxPackTarget,
   nativeBinaryKind,
   prunedPythonPath,
   missingCrossOverlay,
@@ -343,20 +346,68 @@ test('linux-x64-wasm ships both wasm32 overlays and rejects one without its thre
         prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
       );
     for (const rel of files) put(dir + '/overlays/' + target + '/' + rel, target);
+    for (const rel of WASM_STDX_FILES) put(dir + '/overlays/' + target + '/stdx/' + tuple + '/' + rel, target);
   }
-  const pack = () =>
+  // Record the relocated check instead of running it: this fixture SDK has no real compiler.
+  put(dir + '/relocated.mjs', `
+    import fs from 'node:fs';
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const real = cp.spawnSync;
+    cp.spawnSync = (cmd, args, opts) => {
+      if (!args?.[0]?.endsWith('build/test-sdk.mjs')) return real(cmd, args, opts);
+      const stdx = args[args.indexOf('--stdx-dir') + 1];
+      fs.writeFileSync(${JSON.stringify(dir + '/relocated.json')},
+        JSON.stringify({ args, tuples: fs.readdirSync(stdx).sort(), sdk: fs.readdirSync(args[args.indexOf('--sdk') + 1]) }));
+      return { status: 0 };
+    };
+    syncBuiltinESMExports();
+  `);
+  const pack = (...extra) =>
     spawnSync(process.execPath, [
-      ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs',
+      ...fixtureNativeTools(dir), '--import', dir + '/relocated.mjs', repo + '/build/package-sdk.mjs', ...extra,
       '--sdk', sdk, '--target', 'linux-x64-wasm', '--version', '1.0.0', '--out', dir + '/dist',
       ...Object.keys(overlays).flatMap((target) => ['--cross-dir', dir + '/overlays/' + target]),
     ], { encoding: 'utf8' });
-  const packed = pack();
+  const packed = pack('--verify-relocated');
   assert.equal(packed.status, 0, packed.stderr);
+  assert.deepEqual(fs.readdirSync(dir + '/dist').sort(), [
+    'cjcj-1.0.0-linux-x64-wasm.tar.gz', 'cjcj-1.0.0-linux-x64-wasm.tar.gz.sha256',
+    'cjcj-stdx-1.0.0-wasm.zip', 'cjcj-stdx-1.0.0-wasm.zip.sha256',
+  ]);
+  const stdxZip = dir + '/dist/cjcj-stdx-1.0.0-wasm.zip';
+  assert.equal(
+    fs.readFileSync(stdxZip + '.sha256', 'utf8'),
+    createHash('sha256').update(fs.readFileSync(stdxZip)).digest('hex') + '  cjcj-stdx-1.0.0-wasm.zip\n',
+  );
+  const tuples = ['wasm32_js_cjnative', 'wasm32_wasi_cjnative'];
+  fs.mkdirSync(dir + '/stdx');
+  extractZip(stdxZip, dir + '/stdx');
+  assert.deepEqual(fs.readdirSync(dir + '/stdx').sort(), tuples, 'no host tuple in the wasm zip');
+  for (const target of Object.keys(overlays))
+    for (const rel of WASM_STDX_FILES)
+      assert.equal(fs.readFileSync(`${dir}/stdx/${target.replace('-', '_')}_cjnative/${rel}`, 'utf8'), target, rel);
+  const relocated = JSON.parse(fs.readFileSync(dir + '/relocated.json', 'utf8'));
+  assert.deepEqual(relocated.tuples, tuples, 'the relocated check gets the extracted wasm zip as --stdx-dir');
+  assert.ok(!relocated.sdk.includes('stdx'));
+  assert.equal(relocated.args[relocated.args.indexOf('--cross') + 1], 'wasm32-wasi,wasm32-js');
   fs.mkdirSync(dir + '/fresh');
   const untar = spawnSync('tar', ['-xzf', dir + '/dist/cjcj-1.0.0-linux-x64-wasm.tar.gz', '-C', dir + '/fresh'], { encoding: 'utf8' });
   assert.equal(untar.status, 0, untar.stderr);
   for (const [target, files] of Object.entries(overlays))
     for (const rel of files) assert.equal(fs.readFileSync(dir + '/fresh/cangjie/' + rel, 'utf8'), target, rel);
+  assert.equal(fs.existsSync(dir + '/fresh/cangjie/stdx'), false, 'stdx never enters the SDK archive');
+  for (const target of Object.keys(overlays)) {
+    const tuple = target.replace('-', '_') + '_cjnative';
+    const stdx = dir + '/overlays/' + target + '/stdx';
+    fs.rmSync(dir + '/dist', { recursive: true });
+    fs.renameSync(stdx, stdx + '.bak');
+    const missing = pack();
+    assert.equal(missing.status, 1, target);
+    assert.match(missing.stderr, new RegExp('no --cross-dir has the wasm32 stdx stdx/' + tuple + '/static/stdx'));
+    assert.deepEqual(fs.readdirSync(dir + '/dist'), [], target + ': nothing is written without its stdx');
+    fs.renameSync(stdx + '.bak', stdx);
+  }
   fs.rmSync(dir + '/overlays/wasm32-js/install-ON', { recursive: true });
   const rejected = pack();
   assert.equal(rejected.status, 1);
@@ -623,16 +674,34 @@ test('the self-host LLVM shim prefers the current handoff and falls back to a pr
   assert.equal(selfHostLlvmShim(native), current);
 });
 
-test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives', async (t) => {
+test('assertWasmStdxInstall names every missing file of every tuple and needs no dynamic stdx', (t) => {
+  const root = tmp(t, 'wasm-stdx-');
+  const tuples = ['wasm32_wasi_cjnative', 'wasm32_js_cjnative'];
+  for (const tuple of tuples) for (const rel of WASM_STDX_FILES) put(root + '/' + tuple + '/' + rel);
+  assertWasmStdxInstall(root, tuples);
+  for (const tuple of tuples)
+    for (const rel of WASM_STDX_FILES) {
+      const file = root + '/' + tuple + '/' + rel;
+      fs.renameSync(file, file + '.bak');
+      assert.throws(() => assertWasmStdxInstall(root, tuples), (error) => error.message.includes(`is missing ${tuple}/${rel} under`));
+      fs.renameSync(file + '.bak', file);
+    }
+  assert.throws(() => assertWasmStdxInstall(root, []), /no wasm32 stdx tuples/);
+});
+
+test('stdx is packed once per host, plus one wasm32 zip, and publish verifies 15 SDK + 6 stdx archives', async (t) => {
+  assert.deepEqual(RELEASE_TARGETS.filter(isWasmStdxPackTarget).map((x) => x.key), ['linux-x64-wasm']);
+  assert.equal(RELEASE_TARGETS.some((x) => isStdxHost(x) && isWasmStdxPackTarget(x)), false);
   assert.deepEqual([...STDX_HOSTS].sort(), ['darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64']);
   assert.equal(RELEASE_TARGETS.filter(isStdxHost).length, 5);
   assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'linux-arm64')), true);
   assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'win32-x64')), true);
   assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'linux-x64-ohos')), false);
   const sets = releaseArchiveSets('1.0.0');
-  assert.equal(sets.length, 20);
+  assert.equal(sets.length, 21);
+  assert.deepEqual(sets.at(-1), ['cjcj-stdx-1.0.0-wasm.zip', 'cjcj-stdx-1.0.0-wasm.zip.sha256']);
   assert.ok(sets.every(([name]) => !name.includes('win32-')), 'all Windows release archives use windows-x64-*');
-  assert.equal(sets.filter(([name]) => name.startsWith('cjcj-stdx-')).length, 5);
+  assert.equal(sets.filter(([name]) => name.startsWith('cjcj-stdx-')).length, 6);
   assert.ok(sets.every(([name]) => !name.startsWith('cjcj-stdx-') || name.endsWith('.zip')));
   const out = tmp(t, 'publish-');
   for (const set of sets) {
@@ -640,9 +709,13 @@ test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives
     await writeChecksums(out, set);
   }
   const assets = await verifiedReleaseAssets(out, '1.0.0');
-  assert.equal(assets.length, 40);
-  for (const host of STDX_HOSTS)
+  assert.equal(assets.length, 42);
+  for (const host of [...STDX_HOSTS, 'wasm'])
     assert.ok(assets.includes(path.join(out, 'cjcj-stdx-1.0.0-' + host + '.zip')), host);
+  const wasmZip = out + '/cjcj-stdx-1.0.0-wasm.zip';
+  fs.renameSync(wasmZip, wasmZip + '.bak');
+  await assert.rejects(verifiedReleaseAssets(out, '1.0.0'), /missing release asset: cjcj-stdx-1\.0\.0-wasm\.zip/);
+  fs.renameSync(wasmZip + '.bak', wasmZip);
   const stdxZip = out + '/cjcj-stdx-1.0.0-windows-x64.zip';
   fs.renameSync(stdxZip, stdxZip + '.bak');
   await assert.rejects(verifiedReleaseAssets(out, '1.0.0'), /missing release asset: cjcj-stdx-1\.0\.0-windows-x64\.zip/);

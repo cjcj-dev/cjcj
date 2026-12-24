@@ -44,6 +44,8 @@
 | **macOS Intel** | `cjcj-<ver>-darwin-x64.tar.gz` | — | `cjcj-stdx-<ver>-darwin-x64.zip` |
 | **Windows x64** | `cjcj-<ver>-windows-x64.zip` | `-android` · `-ohos` · `-wasm` | `cjcj-stdx-<ver>-windows-x64.zip` |
 
+所有 `-wasm` 变体共用同一个静态 `stdx` 包 `cjcj-stdx-<ver>-wasm.zip`，内含 `wasm32-wasi` 与 `wasm32-js` 两个目标。
+
 ---
 
 ## 快速安装

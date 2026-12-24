@@ -12,10 +12,15 @@ import {
   WASI_HELLO_OUTPUT,
   WASM_JS_HELLO_OUTPUT,
   WASM_JS_HELLO_SOURCE,
+  WASM_STDX_LIBRARIES,
+  WASM_STDX_OUTPUT,
+  WASM_STDX_SOURCE,
   smokedTools,
   verifyInstalledTools,
   verifyWasiHello,
   verifyWasmJsHello,
+  verifyWasmStdx,
+  wasiStdxDir,
 } from '../../build/sdk-checks/tools.mjs';
 
 const tmp = (t, prefix) => {
@@ -241,6 +246,51 @@ test('verifyWasiHello links with --target=wasm32-wasi and runs it through the re
   );
 });
 
+test('verifyWasmStdx links the standalone stdx, runs it on Node WASI and fails closed', posixOnly, (t) => {
+  const dir = tmp(t, 'wasm-stdx-smoke-');
+  const sdk = dir + '/sdk';
+  const stdxDir = dir + '/stdx';
+  const stdx = wasiStdxDir(stdxDir);
+  assert.equal(stdx, path.join(stdxDir, 'wasm32_wasi_cjnative/static/stdx'));
+  fs.mkdirSync(stdx, { recursive: true });
+  const inputs = ['stdx.encoding.json.cjo', ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a')];
+  for (const file of inputs) fs.writeFileSync(path.join(stdx, file), '');
+  const module = dir + '/prebuilt.wasm';
+  fs.writeFileSync(module, wasiHelloModule(WASM_STDX_OUTPUT));
+  fs.mkdirSync(sdk + '/bin', { recursive: true });
+  fs.writeFileSync(
+    sdk + '/bin/cjc',
+    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\n[ -n "$FAKE_CJC_FAIL" ] && { echo "undefined symbol: CJ_JSON" >&2; exit 1; }\n' +
+      'out=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\n/bin/cp "$FAKE_WASM" "$out"\n',
+    { mode: 0o755 },
+  );
+  fs.mkdirSync(sdk + '/tools/wasm', { recursive: true });
+  fs.writeFileSync(sdk + '/tools/wasm/run_wasi.mjs', wasiRunner, { mode: 0o755 });
+  const base = { PATH: '', FAKE_CJC_LOG: dir + '/cjc.log', FAKE_WASM: module };
+  const lines = [];
+  const verify = (env = {}) =>
+    verifyWasmStdx({ sdk, stdxDir, platform: sdkPlatform('linux-x64'), work: dir + '/work', env: { ...base, ...env }, log: (line) => lines.push(line) });
+  verify();
+  assert.deepEqual(fs.readFileSync(dir + '/cjc.log', 'utf8').trim().split(' '), [
+    '--target=wasm32-wasi', 'hello.cj', '--import-path', stdx, '-L', stdx,
+    '-lstdx.encoding.json', '-lstdx.serialization.serialization', '-o', path.join(dir, 'work/wasm-stdx/hello.wasm'),
+  ]);
+  assert.match(WASM_STDX_SOURCE, /^import stdx\.encoding\.json\.\*$/m);
+  assert.ok(WASM_STDX_SOURCE.includes('JsonValue.fromStr("{\\"answer\\": 42}")'), WASM_STDX_SOURCE);
+  assert.ok(WASM_STDX_SOURCE.includes('answer=${value}"'), WASM_STDX_SOURCE);
+  assert.equal(lines.length, 1);
+
+  assert.throws(() => verify({ FAKE_CJC_FAIL: '1' }), /WASM_STDX_SMOKE compile: status=1[\s\S]*undefined symbol: CJ_JSON/);
+  fs.writeFileSync(module, wasiHelloModule('stdx.encoding.json answer=41'));
+  assert.throws(() => verify(), /WASM_STDX_SMOKE run: expected "stdx\.encoding\.json answer=42", got "stdx\.encoding\.json answer=41\\n"/);
+  for (const file of inputs) {
+    fs.renameSync(path.join(stdx, file), dir + '/moved');
+    assert.throws(() => verify(), (error) => error.message === 'WASM_STDX_SMOKE missing ' + path.join(stdx, file));
+    fs.renameSync(dir + '/moved', path.join(stdx, file));
+  }
+  assert.equal(lines.length, 1, 'no red control reports PASS');
+});
+
 test('verifyWasiHello compares stdout only and fails closed on compile or run errors', (t) => {
   const dir = tmp(t, 'wasi-fake-');
   const sdk = dir + '/sdk';
@@ -357,4 +407,7 @@ test('test-sdk --mode installed wires the tool smokes on every host and the wasm
   // Not nested in the Windows-only block that keeps the deep LSP/lint/profiler sessions.
   assert.ok(tools < installed.indexOf("if (platform.os === 'win32') {"));
   assert.match(installed, /missingCrossOverlay\(sdk, crossKeys\)/);
+  // The wasm zip gets its own smoke; a --stdx-dir with the host tuple still gets every host check.
+  assert.match(installed, /const wasmStdx = Boolean\(stdx\) && !sync\.existsSync\(path\.join\(stdx, platform\.tuple\)\) && sync\.existsSync\(wasiStdxDir\(stdx\)\);/);
+  assert.match(installed, /if \(wasmStdx\) \{[\s\S]*?verifyWasmStdx\(\{ sdk, stdxDir: stdx, platform, work, env \}\);\n    \} else if \(stdx\) \{[\s\S]*?precompiledStdxMacros/);
 });

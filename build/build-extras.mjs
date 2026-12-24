@@ -31,6 +31,7 @@ import {
 import { cleanSdkEnvironment, resolveHostPython } from './lib/environment.mjs';
 import {
   checkDarwinArch,
+  crossTuples,
   darwinOnLinux,
   darwinX64OnArm,
   homebrewPrefix,
@@ -43,7 +44,7 @@ import {
   installToolLibraries,
   requireCompilerInclude,
 } from './lib/sdk-install.mjs';
-import { CANGJIE_PASSES_ARCHIVE } from './package/layout.mjs';
+import { CANGJIE_PASSES_ARCHIVE, assertWasmStdxInstall } from './package/layout.mjs';
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -254,7 +255,79 @@ function runAsync(cmd, args, opts) {
   });
 }
 
+/** cjc options of every stdx build: host and wasm32 stdx must expose the same local-mode API. */
+const STDX_COMPILE_ARGS = Object.freeze([
+  '--build-args=--experimental',
+  '--build-args=--enable-local-mode',
+  '--build-args=--cfg',
+  '--build-args=local_mode_api=on',
+]);
+const WASM_STDX_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-js']);
+const WASM_STDX_TOOLS = Object.freeze(['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']);
+
+/**
+ * stdx/build.py arguments for a wasm32 `target`. Only wasm32-wasi compiles against a WASI target
+ * sysroot; wasm32-js finds the WASI headers of its libc through CJCJ_WASI_SYSROOT.
+ */
+export function wasmStdxBuildArgs({ target, sdk, sysroot, jobs: jobCount }) {
+  if (!WASM_STDX_TARGETS.includes(target))
+    throw Error(`unsupported stdx --target '${target}' (expected ${WASM_STDX_TARGETS.join(' or ')})`);
+  return [
+    '-I', 'build.py', 'build', '-t', 'release',
+    '--target', target,
+    '--target-toolchain', sdk + '/third_party/llvm/bin',
+    ...(target === 'wasm32-wasi' ? ['--target-sysroot', sysroot] : []),
+    ...STDX_COMPILE_ARGS,
+    '--jobs', jobCount,
+  ];
+}
+
+/**
+ * Builds the static stdx of one wasm32 target into <out>/stdx (default <sdk>/stdx). `--out` is the
+ * build-stdlib.mjs --cross output: its std is overlaid on a private copy of `--sdk`, which has only
+ * the host one. Macro dylibs, cjpm, the tools and java-interop are host programs and never built here.
+ */
+async function buildWasmStdx(options) {
+  const { target } = options;
+  if (options.only !== 'stdx') throw Error('--target ' + target + ' only supports --only stdx');
+  const parent = path.resolve(options.sdk);
+  const out = path.resolve(options.out || parent);
+  const tuple = crossTuples[target];
+  const platform = sdkPlatform(options.platform);
+  const build = async (sdk) => {
+    const sysroot = path.resolve(process.env.CJCJ_WASI_SYSROOT || sdk + '/third_party/wasi-sysroot');
+    const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
+    const args = wasmStdxBuildArgs({ target, sdk, sysroot, jobs: budget.jobs });
+    const required = [
+      sdk + '/modules/' + tuple + '/std/std.core.cjo',
+      sysroot + '/include/wasi/api.h',
+      ...WASM_STDX_TOOLS.map((tool) => sdk + '/third_party/llvm/bin/' + tool + platform.exe),
+    ];
+    const missing = required.filter((file) => !fs.existsSync(file));
+    if (missing.length) throw Error(target + ' stdx build inputs are missing: ' + missing.join(', '));
+    const env = Object.assign(cleanSdkEnvironment(sdk, platform.key), {
+      CANGJIE_BUILD_JOBS: budget.jobs,
+      cjHeapSize: budget.cjHeapSize,
+      CJCJ_WASI_SYSROOT: sysroot,
+      STDX_HOST_CANGJIE_HOME: sdk,
+    });
+    const opts = { cwd: path.resolve(options.sources) + '/stdx', env };
+    const py = await resolveHostPython(parent);
+    run(py, ['-I', 'build.py', 'clean'], opts);
+    run(py, args, opts);
+    run(py, ['-I', 'build.py', 'install', '--prefix', out + '/stdx'], opts);
+  };
+  if (out === parent) await build(parent);
+  else
+    await withDarwinWorkSdk(parent, out + '.stdx-work/sdk-', async (sdk) => {
+      overlayDarwinStdTuple(out, sdk, tuple);
+      await build(sdk);
+    });
+  assertWasmStdxInstall(out + '/stdx', [tuple]);
+}
+
 async function buildExtras(options, darwinToolsSdk) {
+  if (options.target !== undefined) return buildWasmStdx(options);
   const platform = sdkPlatform(options.platform);
   const src = path.resolve(options.sources);
   const sdk = path.resolve(options.sdk);
@@ -369,10 +442,7 @@ async function buildExtras(options, darwinToolsSdk) {
         ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
-        '--build-args=--experimental',
-        '--build-args=--enable-local-mode',
-        '--build-args=--cfg',
-        '--build-args=local_mode_api=on',
+        ...STDX_COMPILE_ARGS,
         '--jobs',
         budget.jobs,
       ];

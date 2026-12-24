@@ -1313,6 +1313,8 @@ jobs:
       id: cross_cache_key
       env:
         CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs') }}
+        # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
+        STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/package/layout.mjs') }}
       run: |-
         compiler_tree=$(git rev-parse HEAD:packages)
         node build/ci.mjs cross-std-cache-key \
@@ -1322,6 +1324,7 @@ jobs:
           --pin-hash "${{ steps.pin_hash.outputs.cross }}" \
           --compiler-tree "$compiler_tree" \
           --recipe "$CROSS_STD_RECIPE" \
+          --stdx-recipe "$STDX_RECIPE" \
           --github-output "$GITHUB_OUTPUT"
     - name: Restore cross-std artifact cache
       id: cross_cache_restore
@@ -1337,6 +1340,7 @@ jobs:
         repos=runtime,bounds,pcre2
         overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
         if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
+        if [[ "$TARGET" == wasm32-* ]]; then repos+=,stdx; fi
         node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
     - name: Install build dependencies
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
@@ -1360,6 +1364,8 @@ jobs:
         if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
         node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
         node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
+        # package-linux-x64 packs ../cross/stdx of both wasm32 targets into cjcj-stdx-<version>-wasm.zip.
+        if [[ "$TARGET" == wasm32-* ]]; then node build/build-extras.mjs --only stdx --target "$TARGET" --sdk ../stage2 --sources ../src --out ../cross; fi
         mkdir -p "cross-artifacts/$TARGET"
         node build/setup.mjs pack --dereference --archive "cross-artifacts/$TARGET/cross.tar" --dir ../cross
     - name: Save cross-std artifact cache

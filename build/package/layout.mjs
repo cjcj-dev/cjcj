@@ -4,6 +4,8 @@
  *  - no build-internal handoffs (`share/cjcj` CJO/runtime-shim objects, logs);
  *  - stdx ships as one standalone `cjcj-stdx-<version>-<host>.zip` per host
  *    (`<tuple>/{static,dynamic}/stdx` at the zip root), never inside the SDK;
+ *  - the wasm32 stdx is static only and the same for every host, so both
+ *    tuples ship in one `cjcj-stdx-<version>-wasm.zip`;
  *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
  *    binary or `node_modules`;
  *  - the embedded Python keeps only what LLDB/cjdb loads at runtime;
@@ -261,6 +263,11 @@ export const STDX_HOSTS = Object.freeze([
   ...new Set(RELEASE_TARGETS.filter(isStdxHost).map((target) => target.host)),
 ]);
 
+/** Host-independent archive key of the wasm32 stdx zip: cjcj-stdx-<version>-wasm.zip. */
+export const WASM_STDX_KEY = 'wasm';
+/** Every -wasm SDK overlays the same two wasm32 builds; linux-x64-wasm alone packs their stdx. */
+export const isWasmStdxPackTarget = (target) => target.archiveKey === 'linux-x64-wasm';
+
 export function sdkArchiveNames(version, target) {
   const stem = 'cjcj-' + version + '-' + target.archiveKey;
   const archive = stem + (target.host === 'windows-x64' ? '.zip' : '.tar.gz');
@@ -272,11 +279,12 @@ export function stdxArchiveNames(version, host) {
   return [stem + '.zip', stem + '.zip.sha256'];
 }
 
-/** Every release archive with its checksum files: 15 SDK targets + 5 stdx hosts. */
+/** Every release archive with its checksum files: 15 SDK targets + 5 stdx hosts + the wasm32 stdx. */
 export function releaseArchiveSets(version) {
   return [
     ...RELEASE_TARGETS.map((target) => sdkArchiveNames(version, target)),
     ...STDX_HOSTS.map((host) => stdxArchiveNames(version, host)),
+    stdxArchiveNames(version, WASM_STDX_KEY),
   ];
 }
 
@@ -320,6 +328,43 @@ export function assertStdxInstall(stdx, tuple) {
   for (const kind of ['static', 'dynamic'])
     if (!fs.existsSync(path.join(stdx, tuple, kind, 'stdx')))
       throw Error('stdx install is missing ' + tuple + '/' + kind + '/stdx under ' + stdx);
+}
+
+/**
+ * One file per separately wired part of the wasm32 stdx build, relative to its tuple directory; a
+ * partial install lacks some of them. stdx installs package.json next to static/, not inside it.
+ */
+export const WASM_STDX_FILES = Object.freeze([
+  'package.json',
+  'static/stdx/stdx.encoding.json.cjo',
+  'static/stdx/libstdx.encoding.json.a',
+  'static/stdx/stdx.compress.zlib.cjo',
+  'static/stdx/stdx.crypto.digest.cjo',
+  'static/stdx/stdx.crypto.crypto.cjo',
+]);
+
+/** Fails closed unless `stdxRoot` holds the static stdx of every wasm32 tuple (there is no dynamic one). */
+export function assertWasmStdxInstall(stdxRoot, tuples) {
+  if (!tuples.length) throw Error('no wasm32 stdx tuples to check under ' + stdxRoot);
+  const missing = tuples.flatMap((tuple) =>
+    WASM_STDX_FILES.map((file) => tuple + '/' + file).filter(
+      (rel) => !fs.existsSync(path.join(stdxRoot, rel)),
+    ),
+  );
+  if (missing.length) throw Error('wasm32 stdx is missing ' + missing.join(', ') + ' under ' + stdxRoot);
+}
+
+/** Copies each tuple's stdx install from the cross overlay that built it into `stage`. */
+export function stageWasmStdx(crossDirs, tuples, stage) {
+  for (const tuple of tuples) {
+    const from = crossDirs
+      .map((dir) => path.join(dir, 'stdx', tuple))
+      .find((dir) => fs.existsSync(path.join(dir, 'static', 'stdx')));
+    if (!from) throw Error('no --cross-dir has the wasm32 stdx stdx/' + tuple + '/static/stdx');
+    copyTree(from, path.join(stage, tuple));
+  }
+  assertWasmStdxInstall(stage, tuples);
+  return stage;
 }
 
 /** Zips the contents of `dir` (tuple directories at the zip root, like official cangjie-stdx). */

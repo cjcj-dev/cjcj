@@ -21,17 +21,20 @@ import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatfor
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import { ensureRosetta } from './setup.mjs';
 import {
+  WASM_STDX_KEY,
   alignHleLayout,
   assertCiRunAttestsCommit,
   assertCleanSdkLayout,
   assertStdxInstall,
   extractZip,
   isStdxHost,
+  isWasmStdxPackTarget,
   missingCrossOverlay,
   relocatedSelfCompile,
   relocatedTestArgs,
   sdkArchiveNames,
   stagePackagedSdk,
+  stageWasmStdx,
   stdxArchiveNames,
   verifiedReleaseAssets,
   writeChecksums,
@@ -82,7 +85,7 @@ function createTag(tag, sha) {
   console.log(`tag ${tag} already points at ${sha}; continuing with the release`);
 }
 async function publish() {
-  // All 15 SDK archives plus the 5 standalone per-host stdx zips, checksum-verified.
+  // All 15 SDK archives, the 5 standalone per-host stdx zips and the wasm32 stdx zip, checksum-verified.
   const assets = await verifiedReleaseAssets(out, version);
   const sha = process.env.GITHUB_SHA || runCapture('git', ['rev-parse', 'HEAD']).trim();
   if (options['ci-run-id']) {
@@ -202,6 +205,12 @@ async function pack() {
     if (target || ci) assertSdkComponents(sdk, platform, ci ? 'ci' : 'release');
     if (packStdx && platform.os === 'linux')
       verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
+    // The wasm32 stdx has no ELF content, so the glibc ceiling does not apply. Stage it before
+    // any archive is written: an overlay without its stdx must not leave a half-packed target.
+    const wasmStdx =
+      target && isWasmStdxPackTarget(target)
+        ? stageWasmStdx(dirs, target.cross.map((key) => crossTuples[key]), work + '/wasm-stdx')
+        : null;
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
     // Linux and macOS archives deflate through pigz when the runner has it: the bytes
@@ -212,12 +221,13 @@ async function pack() {
     if (compressor) await pipeTarThroughCompressor(tar(), tarArgs, compressor, archive);
     else run(tar(), tarArgs);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
-    // release target whose archive key is the host itself.
+    // release target whose archive key is the host itself. linux-x64-wasm is never a
+    // stdx host; it packs the zip with both wasm32 tuples instead.
     let stdxArchive = null;
-    if (packStdx) {
-      const stdxNames = stdxArchiveNames(version, platform.key);
+    if (packStdx || wasmStdx) {
+      const stdxNames = stdxArchiveNames(version, wasmStdx ? WASM_STDX_KEY : platform.key);
       stdxArchive = path.join(out, stdxNames[0]);
-      zipDirectoryContents(stdxSource, stdxArchive);
+      zipDirectoryContents(wasmStdx ?? stdxSource, stdxArchive);
       await writeChecksums(out, stdxNames);
     }
     if (options['verify-relocated']) {

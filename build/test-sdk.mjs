@@ -28,7 +28,13 @@ import {
   runCompilePool,
   sharedCompilerEnv,
 } from './sdk-checks/compile-pool.mjs';
-import { verifyInstalledTools, verifyWasiHello, verifyWasmJsHello } from './sdk-checks/tools.mjs';
+import {
+  verifyInstalledTools,
+  verifyWasiHello,
+  verifyWasmJsHello,
+  verifyWasmStdx,
+  wasiStdxDir,
+} from './sdk-checks/tools.mjs';
 
 const smokeSources = {
   '01_hello.cj': 'main(): Int64 {\n    println("hello from cjcj")\n    return 0\n}',
@@ -414,7 +420,13 @@ async function test(options, work) {
       : sync.existsSync(sdk + '/stdx')
         ? sdk + '/stdx'
         : null;
-    if (stdx) {
+    // cjcj-stdx-<version>-wasm.zip holds wasm32 tuples only: it has its own smoke and none of the
+    // host checks apply. Any other --stdx-dir must hold the host tuple, or those checks fail.
+    const wasmStdx = Boolean(stdx) && !sync.existsSync(path.join(stdx, platform.tuple)) && sync.existsSync(wasiStdxDir(stdx));
+    if (wasmStdx) {
+      if (!crossKeys.includes('wasm32-wasi')) throw Error('--stdx-dir holds the wasm32 stdx, which needs --cross wasm32-wasi');
+      verifyWasmStdx({ sdk, stdxDir: stdx, platform, work, env });
+    } else if (stdx) {
       if (platform.os === 'linux') verifyLinuxElfGlibcCeiling(stdx, { hostTuple: platform.tuple });
       await precompiledStdxMacros({ sdk, stdx, work, platform: platformName });
     }
