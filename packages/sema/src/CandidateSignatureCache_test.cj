@@ -96,6 +96,131 @@ private func MakePositionalCall(name: String, argTys: Array<Ty>, typeArgTys!: Ar
 @Test
 public class CandidateSignatureCacheTest {
     @TestCase
+    public func callCacheTracksFunctionShapeAndLiveParameters(): Unit {
+        let tm = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let p = MakeTypedParam("x", intTy, isNamed: true)
+        let fd = MakeConcreteFuncDecl(tm, "f", [p], intTy)
+        let call = MakePositionalCall("f", [])
+        let ctx = BuildCallSiteSigContext(None, call)
+        let lookup = { => GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).getOrThrow()[0] }
+        let original = lookup()
+        fd.hasVariableLenArg = true
+        @Expect(lookup().hasVariableLenArg)
+        fd.EnableAttr(Attribute.C)
+        @Expect(lookup().isC)
+        let params = fd.funcBody.getOrThrow().paramLists[0].params
+        params.add(MakeTypedParam("y", boolTy))
+        @Expect(lookup().ParamCount(), 2)
+        @Expect(tm.GetCandidateSigCacheStats().callEntries, 4)
+        params.remove(at: 1)
+        fd.DisableAttr(Attribute.C)
+        fd.hasVariableLenArg = false
+
+        // Same declaration and FuncTy, but reordering now sees a default value.
+        p.EnableAttr(Attribute.HAS_INITIAL)
+        let impl = TypeCheckerImpl(typeManager: tm)
+        let matched = impl.MatchFunctionForCall(None, ArrayList<FuncDecl>([fd]), call, Some(intTy))
+        @Expect(matched[0].size, 1)
+        @Expect(lookup().ParamHasInitial(0))
+        @Expect(lookup().TailHasInitialFrom(0))
+        @Expect(!original.ParamHasInitial(0))
+        p.isNamedParam = false
+        @Expect(!lookup().ParamIsNamed(0))
+        p.SetTy(boolTy)
+        @Expect(lookup().ParamTy(0).objectId, boolTy.objectId)
+        @Expect(original.ParamTy(0).objectId, intTy.objectId)
+    }
+
+    @TestCase
+    public func receiverTypeIsReadAgainBetweenCandidates(): Unit {
+        let tm = TypeManager()
+        let base = ClassDecl()
+        let baseTy = tm.GetClassTy(base, [])
+        base.SetTy(baseTy)
+        let sub = ClassDecl()
+        let subTy = tm.GetClassTy(sub, [])
+        sub.SetTy(subTy)
+        let fd = MakeConcreteFuncDecl(tm, "self", [], tm.GetClassThisTy(base, []), outerDecl: Some(base))
+        let call = MakePositionalCall("self", [], baseReceiver: Some(("b", baseTy)))
+        let ctx = BuildCallSiteSigContext(None, call)
+        let receiver = (call.baseFunc.getOrThrow() as MemberAccess).getOrThrow().baseExpr.getOrThrow()
+        let lookup = { => GetOrBuildCandidateCallSig(tm, None, call, fd, ctx) }
+        @Assert(lookup().getOrThrow()[1].callRetTy.objectId, baseTy.objectId)
+        receiver.SetTy(subTy)
+        @Expect(lookup().getOrThrow()[1].callRetTy.objectId, subTy.objectId)
+        receiver.SetTy(TypeManager.GetQuestTy())
+        @Expect(!ctx.IsContextCacheable())
+        @Expect(lookup().isNone())
+    }
+
+    @TestCase
+    public func questTypesNeverPopulateEitherCache(): Unit {
+        let tm = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let quest = TypeManager.GetQuestTy()
+        let p = MakeTypedParam("x", intTy)
+        let fd = MakeConcreteFuncDecl(tm, "f", [p], intTy)
+        for (call in [MakePositionalCall("f", [intTy], baseReceiver: Some(("r", quest))),
+            MakePositionalCall("f", [intTy], typeArgTys: [quest])]) {
+            let ctx = BuildCallSiteSigContext(None, call)
+            @Expect(!ctx.IsContextCacheable())
+            @Expect(GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).isNone())
+        }
+        let scope = ASTContext(Package("pending"))
+        let owner = ClassDecl()
+        owner.SetTy(quest)
+        owner.scopeName = "a_gate"
+        let gate = Symbol("gate", node: Some(owner))
+        owner.symbol = Some(gate)
+        scope.invertedIndex.Index(gate, withTrie: false)
+        let scopedCall = MakePositionalCall("f", [intTy])
+        scopedCall.scopeName = "a0gate"
+        let scopedCtx = BuildCallSiteSigContext(Some(scope), scopedCall)
+        @Assert(scopedCtx.curStructSym.isSome())
+        @Expect(!scopedCtx.IsContextCacheable())
+        @Expect(GetOrBuildCandidateCallSig(tm, Some(scope), scopedCall, fd, scopedCtx).isNone())
+
+        let call = MakePositionalCall("f", [intTy])
+        let ctx = BuildCallSiteSigContext(None, call)
+        let pending = MakeConcreteFuncDecl(tm, "f", [p], quest)
+        @Expect(GetOrBuildCandidateCallSig(tm, None, call, pending, ctx).isNone())
+        p.SetTy(quest)
+        @Expect(GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).isNone())
+        let outer = ClassDecl()
+        outer.SetTy(quest)
+        let staticFd = MakeConcreteFuncDecl(tm, "self", [], tm.GetClassThisTy(outer, []), outerDecl: Some(outer))
+        staticFd.EnableAttr(Attribute.STATIC)
+        let member = MakePositionalCall("self", [], baseReceiver: Some(("r", intTy)))
+        let memberCtx = BuildCallSiteSigContext(None, member)
+        @Assert(memberCtx.IsContextCacheable())
+        @Expect(GetOrBuildCandidateCallSig(tm, None, member, staticFd, memberCtx).isNone())
+        @Expect(tm.GetCandidateSigCacheStats().funcEntries, 0)
+        @Expect(tm.GetCandidateSigCacheStats().callEntries, 0)
+        p.SetTy(intTy)
+        @Assert(GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).isSome())
+        @Expect(tm.GetCandidateSigCacheStats().funcEntries, 1)
+        @Expect(tm.GetCandidateSigCacheStats().callEntries, 1)
+    }
+
+    @TestCase
+    public func callKeyOwnsSyntaxTypeArgumentIds(): Unit {
+        let tm = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let fd = MakeConcreteFuncDecl(tm, "f", [], intTy)
+        let call = MakePositionalCall("f", [], typeArgTys: [intTy])
+        let ctx = BuildCallSiteSigContext(None, call)
+        @Assert(GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).isSome())
+        ctx.syntaxTypeArgIds[0] = boolTy.objectId
+        let fresh = BuildCallSiteSigContext(None, call)
+        @Assert(GetOrBuildCandidateCallSig(tm, None, call, fd, fresh).isSome())
+        @Expect(tm.GetCandidateSigCacheStats().callHits, 1)
+        @Expect(tm.GetCandidateSigCacheStats().callEntries, 1)
+    }
+
+    @TestCase
     public func cacheHitsOnRepeatedCallsAndIsolatesLocalModeThisTyAndTypeArgs(): Unit {
         let tm = TypeManager()
         let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
@@ -135,10 +260,11 @@ public class CandidateSignatureCacheTest {
 
         // 2. localModeEnabled is part of the cache key: toggling must not reuse stale entry.
         tm.localModeEnabled = true
-        let ctxOff = BuildCandidateCallContextKey(tm, addFd, sig, callCtx)
+        let localSig = GetOrBuildCandidateFuncSig(tm, addFd).getOrThrow()
+        let ctxLocal = BuildCandidateCallContextKey(addFd, localSig, callCtx)
         tm.localModeEnabled = false
-        let ctxOnOff = BuildCandidateCallContextKey(tm, addFd, sig, callCtx)
-        @Expect(ctxOff != ctxOnOff)
+        let ctxOnOff = BuildCandidateCallContextKey(addFd, sig, callCtx)
+        @Expect(ctxLocal != ctxOnOff)
         tm.localModeEnabled = true
         let statsBeforeToggle = tm.GetCandidateSigCacheStats()
         let _ = impl.MatchFunctionForCall(None, cands, call1, Some(intTy))
@@ -164,9 +290,9 @@ public class CandidateSignatureCacheTest {
             BuildCallSiteSigContext(None, callOnBase)).getOrThrow()
         let subSig = GetOrBuildCandidateCallSig(tm, None, callOnSub, selfFd,
             BuildCallSiteSigContext(None, callOnSub)).getOrThrow()
-        @Expect(baseSig.callRetTy.objectId, baseTy.objectId)
-        @Expect(subSig.callRetTy.objectId, subTy.objectId)
-        @Expect(baseSig.callRetTy.objectId != subSig.callRetTy.objectId)
+        @Expect(baseSig[1].callRetTy.objectId, baseTy.objectId)
+        @Expect(subSig[1].callRetTy.objectId, subTy.objectId)
+        @Expect(baseSig[1].callRetTy.objectId != subSig[1].callRetTy.objectId)
 
         // 4. Explicit generic syntax type arguments are part of the cache key.
         let genericFd = MakeConcreteFuncDecl(tm, "id", [MakeTypedParam("x", intTy)], intTy, isGeneric: true)
@@ -174,9 +300,9 @@ public class CandidateSignatureCacheTest {
         let callIntTyArgs = MakePositionalCall("id", [intTy], typeArgTys: [intTy])
         let callBoolTyArgs = MakePositionalCall("id", [intTy], typeArgTys: [boolTy])
         let gBaseSig = GetOrBuildCandidateFuncSig(tm, genericFd).getOrThrow()
-        let kNone = BuildCandidateCallContextKey(tm, genericFd, gBaseSig, BuildCallSiteSigContext(None, callNoTyArgs))
-        let kInt = BuildCandidateCallContextKey(tm, genericFd, gBaseSig, BuildCallSiteSigContext(None, callIntTyArgs))
-        let kBool = BuildCandidateCallContextKey(tm, genericFd, gBaseSig, BuildCallSiteSigContext(None, callBoolTyArgs))
+        let kNone = BuildCandidateCallContextKey(genericFd, gBaseSig, BuildCallSiteSigContext(None, callNoTyArgs))
+        let kInt = BuildCandidateCallContextKey(genericFd, gBaseSig, BuildCallSiteSigContext(None, callIntTyArgs))
+        let kBool = BuildCandidateCallContextKey(genericFd, gBaseSig, BuildCallSiteSigContext(None, callBoolTyArgs))
         @Expect(kNone != kInt)
         @Expect(kInt != kBool)
         @Expect(kNone != kBool)
@@ -215,8 +341,9 @@ public class CandidateSignatureCacheTest {
             BuildCallSiteSigContext(None, warmCallPos)).getOrThrow()
         let warmSigA = GetOrBuildCandidateCallSig(parent, None, warmCallA, sharedThis,
             BuildCallSiteSigContext(None, warmCallA)).getOrThrow()
-        @Assert(warmSigA.callRetTy.objectId, tyA.objectId)
-        @Assert(warmSigPos.baseSig.retMode == ASTMode.FULL)
+        @Assert(warmSigA[1].callRetTy.objectId, tyA.objectId)
+        @Assert(warmSigPos[0].retMode == ASTMode.FULL)
+        @Assert(warmSigPos[0].ParamMode(0) == ASTMode.FULL)
 
         let parentSnapshotBefore = parent.GetCandidateSigCacheStats()
         let workers = 8
@@ -239,7 +366,7 @@ public class CandidateSignatureCacheTest {
                     let cMe = MakePositionalCall("me", [], baseReceiver: Some(("r", receiverTy)))
                     let sigMe = GetOrBuildCandidateCallSig(workerTm, None, cMe, sharedThis,
                         BuildCallSiteSigContext(None, cMe)).getOrThrow()
-                    if (sigMe.callRetTy.objectId == receiverTy.objectId) { matched++ }
+                    if (sigMe[1].callRetTy.objectId == receiverTy.objectId) { matched++ }
 
                     let cW = MakePositionalCall("workerOnly", [intTy])
                     let rW = workerImpl.MatchFunctionForCall(None, ArrayList<FuncDecl>([workerOnly]), cW, Some(boolTy))

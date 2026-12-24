@@ -541,6 +541,22 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func forwardInferredReturnDiagnosticsMatchSerialInBothModes(): Unit {
+        let source = """
+            package forwarddiagnostics
+            func first(): Int64 { later(); true }
+            func later() { let bad: Int64 = false; false }
+            """
+        for (localMode in [false, true]) {
+            let serial = CompileResolverSource(source, localMode: localMode, jobs: 1u64, stage: CompileStage.SEMA)
+            let parallel = CompileResolverSource(source, localMode: localMode, jobs: 8u64, stage: CompileStage.SEMA)
+            let expected = Diagnostics(serial)
+            @Assert(expected.size, 2)
+            ExpectSame(Diagnostics(parallel), expected)
+        }
+    }
+
+    @TestCase
     public func diagnosticsFollowSourceOrderAcrossContainers(): Unit {
         let invalid = """
 

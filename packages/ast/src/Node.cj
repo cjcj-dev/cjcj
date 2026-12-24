@@ -162,6 +162,9 @@ public open class Node <: Hashable & Equatable<Node> {
     public let astKindIndex: UInt8
     public var isInMacroCall: Bool = false
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
+    // Owned syntax without a table still needs rollback on worker deferral.
+    private static let bodyResolvedMode = BodyField<Node, ASTMode>(
+        { node, value => node.storedResolvedMode = value })
     private var storedResolvedMode: ASTMode = ASTMode.NOT
     func StoredResolvedMode(): ASTMode { storedResolvedMode }
     func SetStoredResolvedMode(mode: ASTMode): Unit { storedResolvedMode = mode }
@@ -171,11 +174,11 @@ public open class Node <: Hashable & Equatable<Node> {
     public mut prop resolvedMode: ASTMode {
         get() {
             if (let Some(table) <- ReadSemaTable()) { return table.FindResolvedMode(this) ?? storedResolvedMode }
-            return storedResolvedMode
+            return bodyResolvedMode.Read(this, storedResolvedMode)
         }
         set(value) {
             if (let Some(table) <- semaStorage) { table.SetResolvedMode(this, value) }
-            else { storedResolvedMode = value }
+            else if (!bodyResolvedMode.Write(this, this, value)) { storedResolvedMode = value }
         }
     }
     private var attributes: ASTAttributeBits = ASTAttributeBits()

@@ -250,7 +250,17 @@ extend TypeChecker {
             planner.PreparePackageEnumLookups(ctx, pkg)
             FreezePackageFuncParams(pkg)
             for (decl in decls) {
-                if (!planner.ScheduleBody(ctx, decl)) { planner.TypeCheckTopLevelDecl(ctx, decl) }
+                if (planner.ScheduleBody(ctx, decl)) { continue }
+                // A forward call can synthesize an inferred return and emit diagnostics
+                // in the middle of its caller. Leave the callee unresolved so workers
+                // defer such callers and serial replay visits the dependency on demand.
+                if (!plan.work.isEmpty() && (let Some(fd) <- (decl as FuncDecl)) &&
+                    (let Some(body) <- fd.funcBody) && body.body.isSome() && body.retType.isNone() &&
+                    !fd.TestAttr(Attribute.CONSTRUCTOR) && NeedSynOnUsed(fd)) {
+                    planner.AfterPackageBodies({ => planner.TypeCheckTopLevelDecl(ctx, fd) })
+                } else {
+                    planner.TypeCheckTopLevelDecl(ctx, decl)
+                }
             }
             plan.FlushDiagnostics()
         } finally {

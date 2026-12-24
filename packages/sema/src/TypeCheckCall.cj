@@ -3459,10 +3459,7 @@ internal func BuildCallSiteSigContext(ctx: Option<ASTContext>, ce: CallExpr): Ca
     var hasSyntaxTypeArgs = false
     var syntaxTypeArgIds: Array<Int64> = []
     var syntaxTypeArgsCacheable = true
-    var hasBaseExpr = false
-    var baseExprTy: Option<Ty> = None
-    var baseExprTyId: Int64 = 0
-    var baseExprTyCacheable = true
+    var baseExpr: Option<Expr> = None
     if (let Some(base) <- ce.baseFunc) {
         hasBaseFunc = true
         baseIsRefExpr = base.astKind == ASTKind.REF_EXPR
@@ -3472,7 +3469,7 @@ internal func BuildCallSiteSigContext(ctx: Option<ASTContext>, ce: CallExpr): Ca
                 let ids = Array<Int64>(typeArgs.size, repeat: 0)
                 for (i in 0..typeArgs.size) {
                     if (let Some(argTy) <- typeArgs[i].GetTy()) {
-                        if (Ty.IsTyCorrect(argTy) && !argTy.HasPlaceholder()) {
+                        if (IsCacheableTy(argTy)) {
                             ids[i] = argTy.objectId
                         } else {
                             syntaxTypeArgsCacheable = false
@@ -3488,152 +3485,62 @@ internal func BuildCallSiteSigContext(ctx: Option<ASTContext>, ce: CallExpr): Ca
         }
         if (let Some(ma) <- (base as MemberAccess)) {
             baseIsMemberAccess = true
-            if (let Some(baseExpr) <- ma.baseExpr) {
-                hasBaseExpr = true
-                if (let Some(ty) <- baseExpr.GetTy()) {
-                    baseExprTy = Some(ty)
-                    if (Ty.IsTyCorrect(ty) && !ty.HasPlaceholder()) {
-                        baseExprTyId = ty.objectId
-                    } else {
-                        baseExprTyCacheable = false
-                    }
-                }
-            }
+            baseExpr = ma.baseExpr
         }
     }
     let isSuper = IsSuperCall(ce)
     var hasCtx = false
     var curStructSym: Option<Symbol> = None
     var curStructSymId: Int64 = 0
-    var curStructTy: Option<Ty> = None
-    var curStructTyId: Int64 = 0
-    var curStructTyCacheable = true
     if (let Some(ctxValue) <- ctx) {
         hasCtx = true
         if (let Some(sym) <- TypeCheckCallGetCurStructSymbol(ctxValue, ce.scopeName)) {
             curStructSym = Some(sym)
             curStructSymId = Int64(sym.symbolId.raw)
-            if (let Some(symNode) <- sym.node) {
-                if (let Some(symTy) <- symNode.GetTy()) {
-                    curStructTy = Some(symTy)
-                    if (Ty.IsTyCorrect(symTy) && !symTy.HasPlaceholder()) {
-                        curStructTyId = symTy.objectId
-                    } else {
-                        curStructTyCacheable = false
-                    }
-                }
-            }
         }
     }
     return CallSiteSigContext(
         argCount, positionalArgCount, allPositionalArgs, hasImplicitLastArg,
         hasBaseFunc, baseIsMemberAccess, baseIsRefExpr, isSuper,
         hasSyntaxTypeArgs, syntaxTypeArgIds, syntaxTypeArgsCacheable,
-        hasBaseExpr, baseExprTy, baseExprTyId, baseExprTyCacheable,
-        hasCtx, curStructSym, curStructSymId, curStructTy, curStructTyId, curStructTyCacheable
+        baseExpr, hasCtx, curStructSym, curStructSymId
     )
 }
 
 internal func GetOrBuildCandidateFuncSig(typeManager: TypeManager, fd: FuncDecl): Option<CandidateFuncSignature> {
-    if (NeedSynOnUsed(fd)) { return None }
     let fdTyRaw = fd.GetTy() ?? return None
-    if (!Ty.IsTyCorrect(fdTyRaw) || fdTyRaw.HasQuestTy() || fdTyRaw.HasPlaceholder()) { return None }
+    if (!IsCacheableTy(fdTyRaw)) { return None }
     let funcTy = (fdTyRaw as FuncTy) ?? return None
     let paramList = BodyParamList(fd) ?? return None
     let params = paramList.params
-    let paramCount = params.size
-    let isC = fd.TestAttr(Attribute.C)
     let key = CandidateFuncSigKey(fd.objectId, fdTyRaw.objectId, typeManager.localModeEnabled,
-        fd.hasVariableLenArg, isC, paramCount)
-    if (let Some(cached) <- typeManager.candidateSigCache.GetFuncSig(key)) {
-        return Some(cached)
-    }
+        fd.hasVariableLenArg, fd.TestAttr(Attribute.C), params.size)
+    var cached = typeManager.candidateSigCache.GetFuncSig(key)
     let isWorkerNonImported = !fd.TestAttr(Attribute.IMPORTED) && typeManager.IsBodyWorker()
-    let paramTys = Array<Ty>(paramCount, { _ => TypeManager.GetInvalidTy() })
-    let paramIsNamed = Array<Bool>(paramCount, repeat: false)
-    let paramHasInitial = Array<Bool>(paramCount, repeat: false)
-    let paramModes = Array<ASTMode>(paramCount, repeat: ASTMode.NOT)
-    for (i in 0..paramCount) {
+    // Reordering reads live HAS_INITIAL. Check the same parameter metadata on
+    // hits, including hits in the coordinator's read-only snapshot.
+    for (i in 0..params.size) {
         let param = params[i]
-        let pTyOpt = param.GetTy()
-        if (Ty.IsInitialTy(pTyOpt) || !Ty.IsTyCorrect(pTyOpt)) { return None }
-        let pTy = pTyOpt.getOrThrow()
-        if (pTy.HasPlaceholder()) { return None }
-        if (!isWorkerNonImported) {
-            if ((let Some(tn) <- param.typeNode) && (let Some(tnTy) <- tn.GetTy()) && tnTy.objectId != pTy.objectId) {
-                return None
-            }
-        }
-        paramTys[i] = pTy
-        paramIsNamed[i] = param.isNamedParam
-        paramHasInitial[i] = param.TestAttr(Attribute.HAS_INITIAL)
-        paramModes[i] = LocalParameterMode(fd, i)
+        let pTy = param.GetTy() ?? return None
+        if (!IsCacheableTy(pTy)) { return None }
+        if (!isWorkerNonImported && (let Some(tn) <- param.typeNode) &&
+            (let Some(tnTy) <- tn.GetTy()) && tnTy.objectId != pTy.objectId) { return None }
+        if ((let Some(sig) <- cached) && !sig.MatchesParam(fd, i, param, pTy)) { cached = None }
     }
-    var namedTailCount: Int64 = 0
-    var idx = paramCount - 1
-    while (idx >= 0) {
-        if (paramIsNamed[idx]) { namedTailCount++ } else { break }
-        idx--
-    }
-    let positionalParamCount = paramCount - namedTailCount
-    let hasTrailingNamedParam = paramCount > 0 && paramIsNamed[paramCount - 1]
-    let lastNamedParamName = if (hasTrailingNamedParam) { params[paramCount - 1].identifier.Val() } else { "" }
-    let tailHasInitialFrom = Array<Bool>(paramCount + 1, repeat: true)
-    var allTailInit = true
-    idx = paramCount - 1
-    while (idx >= 0) {
-        allTailInit = allTailInit && paramHasInitial[idx]
-        tailHasInitialFrom[idx] = allTailInit
-        idx--
-    }
-    let paramNameIndex: Option<HashMap<String, Int64>> = if (paramCount > 0) {
-        let map = HashMap<String, Int64>(paramCount)
-        for (i in 0..paramCount) {
-            let name = params[i].identifier.Val()
-            if (!name.isEmpty() && !map.contains(name)) { map[name] = i }
-        }
-        Some(map)
-    } else {
-        None
-    }
-    let retIsClassThis = (funcTy.retTy as ClassThisTy).isSome()
-    let nonThisRetTy: Option<Ty> = if (retIsClassThis) {
+    if (cached.isSome()) { return cached }
+    let nonThisRetTy: Option<Ty> = if (funcTy.retTy is ClassThisTy) {
         None
     } else {
         let subRet = typeManager.SubstituteTypeAliasInTy(funcTy.retTy)
-        if (subRet.HasPlaceholder()) { return None }
+        if (!IsCacheableTy(subRet)) { return None }
         Some(subRet)
     }
-    let sig = CandidateFuncSignature(
-        paramCount,
-        positionalParamCount,
-        hasTrailingNamedParam,
-        lastNamedParamName,
-        paramTys,
-        paramIsNamed,
-        paramHasInitial,
-        tailHasInitialFrom,
-        paramModes,
-        GetReceiverMode(fd),
-        paramNameIndex,
-        funcTy,
-        fd.TestAttr(Attribute.GENERIC) || fdTyRaw.HasGeneric(),
-        IsInGenericStructDecl(fd),
-        isC,
-        fd.hasVariableLenArg,
-        fd.TestAttr(Attribute.CONSTRUCTOR),
-        fd.TestAttr(Attribute.ENUM_CONSTRUCTOR),
-        fd.TestAttr(Attribute.STATIC),
-        IsInstanceMember(fd),
-        retIsClassThis,
-        nonThisRetTy,
-        funcTy.retMode
-    )
+    let sig = CandidateFuncSignature(key, fd, funcTy, params, IsInGenericStructDecl(fd), nonThisRetTy)
     typeManager.candidateSigCache.PutFuncSig(key, sig)
     return Some(sig)
 }
 
-internal func BuildCandidateCallContextKey(typeManager: TypeManager, fd: FuncDecl,
+internal func BuildCandidateCallContextKey(fd: FuncDecl,
     baseSig: CandidateFuncSignature, callCtx: CallSiteSigContext): CandidateCallContextKey {
     var flags: UInt8 = 0u8
     if (callCtx.hasBaseFunc) { flags |= 1u8 }
@@ -3642,58 +3549,56 @@ internal func BuildCandidateCallContextKey(typeManager: TypeManager, fd: FuncDec
     if (callCtx.isSuperCall) { flags |= 8u8 }
     if (callCtx.hasSyntaxTypeArgs) { flags |= 16u8 }
     if (callCtx.hasCtx) { flags |= 32u8 }
-    if (callCtx.hasBaseExpr) { flags |= 64u8 }
+    if (callCtx.baseExpr.isSome()) { flags |= 64u8 }
     let needsEnclosingStruct = callCtx.hasCtx && (baseSig.retIsClassThis ||
         (callCtx.baseIsRefExpr && !fd.scopeName.isEmpty() && fd.scopeName != "a"))
-    let thisTyId = if (callCtx.baseIsMemberAccess && callCtx.hasBaseExpr) {
-        callCtx.baseExprTyId
+    let thisTy: Option<Ty> = if (let Some(expr) <- callCtx.baseExpr) {
+        expr.GetTy()
     } else if (needsEnclosingStruct) {
-        callCtx.curStructTyId
+        callCtx.EnclosingTy()
     } else {
-        0
+        None
     }
     let enclosingStructSymId = if (needsEnclosingStruct) { callCtx.curStructSymId } else { 0 }
-    return CandidateCallContextKey(
-        fd.objectId,
-        baseSig.fdTy.objectId,
-        typeManager.localModeEnabled,
-        thisTyId,
-        enclosingStructSymId,
-        flags,
-        callCtx.syntaxTypeArgIds
-    )
+    return CandidateCallContextKey(baseSig.key, thisTy.map({ ty => ty.objectId }) ?? 0,
+        enclosingStructSymId, flags, callCtx.syntaxTypeArgIds)
 }
 
+// Only context-dependent facts live in the second cache. Always pair them
+// with the function signature validated for this lookup.
 internal func GetOrBuildCandidateCallSig(typeManager: TypeManager, ctx: Option<ASTContext>, ce: CallExpr,
-    fd: FuncDecl, callCtx: CallSiteSigContext): Option<CandidateCallContextSig> {
+    fd: FuncDecl, callCtx: CallSiteSigContext): Option<(CandidateFuncSignature, CandidateCallContextSig)> {
     if (!callCtx.IsContextCacheable()) { return None }
+    // Static This can resolve through the outer declaration, independently of the receiver.
+    var resolvedThis: Option<Ty> = None
+    if ((let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy)) && ft.retTy is ClassThisTy) {
+        let ret = GetCallTy(typeManager, ctx, ce, fd)
+        if (!IsCacheableTy(ret)) { return None }
+        resolvedThis = Some(ret)
+    }
     let baseSig = GetOrBuildCandidateFuncSig(typeManager, fd) ?? return None
-    let ctxKey = BuildCandidateCallContextKey(typeManager, fd, baseSig, callCtx)
-    if (let Some(cached) <- typeManager.candidateSigCache.GetCallSig(ctxKey)) {
-        return Some(cached)
+    let ctxKey = BuildCandidateCallContextKey(fd, baseSig, callCtx)
+    let callRetTy = baseSig.nonThisRetTy ?? resolvedThis.getOrThrow()
+    if (!IsCacheableTy(callRetTy)) { return None }
+    if ((let Some(cached) <- typeManager.candidateSigCache.GetCallSig(ctxKey)) &&
+        cached.callRetTy.objectId == callRetTy.objectId) {
+        return Some((baseSig, cached))
     }
-    let isGeneric = IsGenericCall(ctx, ce, fd)
-    let callRetTy = if (let Some(ret) <- baseSig.nonThisRetTy) {
-        ret
-    } else {
-        GetCallTy(typeManager, ctx, ce, fd)
-    }
-    if (callRetTy.HasPlaceholder()) { return None }
-    let entry = CandidateCallContextSig(baseSig, isGeneric, callRetTy)
+    let entry = CandidateCallContextSig(IsGenericCall(ctx, ce, fd), callRetTy)
     typeManager.candidateSigCache.PutCallSig(ctxKey, entry)
-    return Some(entry)
+    return Some((baseSig, entry))
 }
 
 private func CheckArgsWithParamNameWithSig(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>,
     ce: CallExpr, fd: FuncDecl, sig: CandidateFuncSignature, callCtx: CallSiteSigContext): Bool {
     if (callCtx.allPositionalArgs) {
         let argCount = callCtx.argCount
-        if (argCount == sig.paramCount && sig.allPositional) { return true }
-        if (argCount <= sig.positionalParamCount && sig.tailHasInitialFrom[argCount]) { return true }
-        if (argCount > sig.paramCount && sig.allPositional && sig.isC) { return true }
+        if (argCount == sig.ParamCount() && sig.allPositional) { return true }
+        if (argCount <= sig.positionalParamCount && sig.TailHasInitialFrom(argCount)) { return true }
+        if (argCount > sig.ParamCount() && sig.allPositional && sig.isC) { return true }
     }
-    let paramCount = sig.paramCount
-    let hasTy = Array<Bool>(paramCount, { i => sig.paramHasInitial[i] })
+    let paramCount = sig.ParamCount()
+    let hasTy = Array<Bool>(paramCount, { i => sig.ParamHasInitial(i) })
     let marks = Array<Bool>(paramCount, repeat: false)
     var namedArgFound = false
     var pos: Int64 = 0
@@ -3708,7 +3613,7 @@ private func CheckArgsWithParamNameWithSig(typeManager: TypeManager, diag: Optio
                 }
                 return false
             }
-            if (pos < paramCount && sig.paramIsNamed[pos]) {
+            if (pos < paramCount && sig.ParamIsNamed(pos)) {
                 if (let Some(diagValue) <- diag) {
                     DiagNeedNamedArgument(diagValue, ce, fd, pos, argIdx)
                 }
@@ -3718,7 +3623,7 @@ private func CheckArgsWithParamNameWithSig(typeManager: TypeManager, diag: Optio
             pos++
         } else {
             if (let Some(argIndex) <- sig.FindParamIndex(argName)) {
-                if (!sig.paramIsNamed[argIndex]) {
+                if (!sig.ParamIsNamed(argIndex)) {
                     if (let Some(diagValue) <- diag) {
                         DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_invalid_named_arguments, arg, arguments: [argName]).Emit()
                     }
@@ -3767,13 +3672,11 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
     let ce = candidate.ce
     let fd = candidate.fd
     let resolvedCallCtx = callCtx ?? BuildCallSiteSigContext(ctx, ce)
-    let cachedCtxSig = GetOrBuildCandidateCallSig(typeManager, ctx, ce, fd, resolvedCallCtx)
-    let cachedBaseSig: Option<CandidateFuncSignature> = match (cachedCtxSig) {
-        case Some(entry) => Some(entry.baseSig)
-        case None => GetOrBuildCandidateFuncSig(typeManager, fd)
-    }
+    let signatures = GetOrBuildCandidateCallSig(typeManager, ctx, ce, fd, resolvedCallCtx)
+    let cachedBaseSig = signatures.map({ pair => pair[0] })
+    let cachedCtxSig = signatures.map({ pair => pair[1] })
     let wrongNormalArgSize = if (let Some(sig) <- cachedBaseSig) {
-        !sig.hasVariableLenArg && sig.paramCount != resolvedCallCtx.argCount &&
+        !sig.hasVariableLenArg && sig.ParamCount() != resolvedCallCtx.argCount &&
             !sig.HasSamePositionalArgs(resolvedCallCtx)
     } else {
         !fd.hasVariableLenArg && (if (let Some(params) <- BodyParamList(
@@ -3835,8 +3738,8 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
         return None
     }
     if (let Some(targetTy) <- target) {
-        let retTy = if (let Some(ctxSig) <- cachedCtxSig) {
-            ctxSig.callRetTy
+        let retTy = if ((let Some(pair) <- signatures) && !pair[0].retIsClassThis) {
+            pair[1].callRetTy
         } else {
             GetCallTy(typeManager, ctx, ce, fd)
         }

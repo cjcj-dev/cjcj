@@ -127,6 +127,49 @@ class PackageSemaTableTest {
     }
 
     @TestCase
+    func unattachedResolvedModeRequiresOwnershipAndCommitsAfterJoin(): Unit {
+        let ctx = ASTContext(Package("mode"))
+        let root = RefExpr()
+        ctx.AssignNodeId(root)
+        let results = BodyTypeckResults(root, 0, 1, 0, [0i32])
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                root.resolvedMode = ASTMode.HALF
+                @Expect(root.resolvedMode == ASTMode.HALF)
+            })
+        })
+        @Expect(root.resolvedMode == ASTMode.NOT)
+        results.ApplyToAST()
+        @Expect(root.resolvedMode == ASTMode.HALF)
+    }
+
+    @TestCase
+    func workerRejectsForeignResolvedModeButAllowsFreshSyntax(): Unit {
+        let f = SemaFixture(1, 1)
+        let shared = RefExpr()
+        let root = f.nodes[2]
+        let results = BodyTypeckResults(root, Int64(root.nodeId.raw), 1, 0, [-1i32, -1i32, 0i32])
+        f.table.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = f.table.BeginSlotWrite(0)) {
+                    results.Run<Unit>({ =>
+                        let fresh = RefExpr()
+                        fresh.resolvedMode = ASTMode.HALF
+                        @Expect(fresh.resolvedMode == ASTMode.HALF)
+                        var rejected = false
+                        try { shared.resolvedMode = ASTMode.FULL } catch (_: ForeignBodyWriteException) {
+                            rejected = true
+                        }
+                        @Expect(rejected)
+                    })
+                }
+            }
+            worker.get()
+        })
+        @Expect(shared.resolvedMode == ASTMode.NOT)
+    }
+
+    @TestCase
     func joinedPackageLazyReadsIgnoreAnotherPackagesBodyPhase(): Unit {
         let active = SemaFixture(1, 1)
         let pkg = Package("joined")

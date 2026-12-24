@@ -50,19 +50,36 @@ public struct CandidateFuncSigKey <: Hashable & Equatable<CandidateFuncSigKey> {
     public operator func !=(other: CandidateFuncSigKey): Bool { return !(this == other) }
 }
 
-// Immutable per-FuncDecl signature metadata cached once the declaration's parameter
-// and function types are concrete. Safe for lock-free concurrent reads across workers.
+internal func IsCacheableTy(ty: Ty): Bool {
+    return Ty.IsTyCorrect(ty) && !ty.HasPlaceholder() && !ty.HasQuestTy()
+}
+
+private struct CandidateParam {
+    let name: String
+    let ty: Ty
+    let isNamed: Bool
+    let hasInitial: Bool
+    let mode: ASTMode
+
+    init(fd: FuncDecl, param: FuncParam, index: Int64) {
+        name = param.identifier.Val()
+        ty = param.GetTy().getOrThrow()
+        isNamed = param.isNamedParam
+        hasInitial = param.TestAttr(Attribute.HAS_INITIAL)
+        mode = LocalParameterMode(fd, index)
+    }
+}
+
+// Build the arrays and name index here so no caller retains mutable storage.
 public class CandidateFuncSignature {
-    public let paramCount: Int64
+    internal let key: CandidateFuncSigKey
+    private let params: Array<CandidateParam>
+    private let paramCount: Int64
+    private let tailHasInitialFrom: Array<Bool>
     public let positionalParamCount: Int64
     public let allPositional: Bool
     public let hasTrailingNamedParam: Bool
     public let lastNamedParamName: String
-    public let paramTys: Array<Ty>
-    public let paramIsNamed: Array<Bool>
-    public let paramHasInitial: Array<Bool>
-    public let tailHasInitialFrom: Array<Bool>
-    public let paramModes: Array<ASTMode>
     public let receiverMode: ASTMode
     private let paramNameIndex: Option<HashMap<String, Int64>>
     public let fdTy: FuncTy
@@ -78,55 +95,66 @@ public class CandidateFuncSignature {
     public let nonThisRetTy: Option<Ty>
     public let retMode: ASTMode
 
-    internal init(
-        paramCount: Int64,
-        positionalParamCount: Int64,
-        hasTrailingNamedParam: Bool,
-        lastNamedParamName: String,
-        paramTys: Array<Ty>,
-        paramIsNamed: Array<Bool>,
-        paramHasInitial: Array<Bool>,
-        tailHasInitialFrom: Array<Bool>,
-        paramModes: Array<ASTMode>,
-        receiverMode: ASTMode,
-        paramNameIndex: Option<HashMap<String, Int64>>,
-        fdTy: FuncTy,
-        fdHasGeneric: Bool,
-        isInGenericStructDecl: Bool,
-        isC: Bool,
-        hasVariableLenArg: Bool,
-        isConstructor: Bool,
-        isEnumConstructor: Bool,
-        isStatic: Bool,
-        isInstanceMember: Bool,
-        retIsClassThis: Bool,
-        nonThisRetTy: Option<Ty>,
-        retMode: ASTMode
-    ) {
-        this.paramCount = paramCount
-        this.positionalParamCount = positionalParamCount
-        this.allPositional = positionalParamCount == paramCount
-        this.hasTrailingNamedParam = hasTrailingNamedParam
-        this.lastNamedParamName = lastNamedParamName
-        this.paramTys = paramTys
-        this.paramIsNamed = paramIsNamed
-        this.paramHasInitial = paramHasInitial
-        this.tailHasInitialFrom = tailHasInitialFrom
-        this.paramModes = paramModes
-        this.receiverMode = receiverMode
-        this.paramNameIndex = paramNameIndex
+    internal init(key: CandidateFuncSigKey, fd: FuncDecl, fdTy: FuncTy, source: ArrayList<FuncParam>,
+        inGenericStruct: Bool, nonThisRetTy: Option<Ty>) {
+        this.key = key
+        let count = source.size
+        let snapshot = Array<CandidateParam>(count, { i => CandidateParam(fd, source[i], i) })
+        let tail = Array<Bool>(count + 1, repeat: true)
+        var positional = count
+        var i = count
+        while (i > 0) {
+            i--
+            if (positional == i + 1 && snapshot[i].isNamed) { positional-- }
+            tail[i] = tail[i + 1] && snapshot[i].hasInitial
+        }
+        params = snapshot
+        paramCount = count
+        tailHasInitialFrom = tail
+        positionalParamCount = positional
+        allPositional = positional == count
+        hasTrailingNamedParam = positional < count
+        lastNamedParamName = if (positional < count) { snapshot[count - 1].name } else { "" }
+        paramNameIndex = if (count > 0) {
+            let map = HashMap<String, Int64>(count)
+            for (index in 0..count) {
+                let name = snapshot[index].name
+                if (!name.isEmpty() && !map.contains(name)) { map[name] = index }
+            }
+            Some(map)
+        } else {
+            None
+        }
+        receiverMode = GetReceiverMode(fd)
         this.fdTy = fdTy
-        this.fdHasGeneric = fdHasGeneric
-        this.isInGenericStructDecl = isInGenericStructDecl
-        this.isC = isC
-        this.hasVariableLenArg = hasVariableLenArg
-        this.isConstructor = isConstructor
-        this.isEnumConstructor = isEnumConstructor
-        this.isStatic = isStatic
-        this.isInstanceMember = isInstanceMember
-        this.retIsClassThis = retIsClassThis
+        fdHasGeneric = fd.TestAttr(Attribute.GENERIC) || fdTy.HasGeneric()
+        isInGenericStructDecl = inGenericStruct
+        isC = fd.TestAttr(Attribute.C)
+        hasVariableLenArg = fd.hasVariableLenArg
+        isConstructor = fd.TestAttr(Attribute.CONSTRUCTOR)
+        isEnumConstructor = fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)
+        isStatic = fd.TestAttr(Attribute.STATIC)
+        isInstanceMember = IsInstanceMember(fd)
+        retIsClassThis = fdTy.retTy is ClassThisTy
         this.nonThisRetTy = nonThisRetTy
-        this.retMode = retMode
+        retMode = fdTy.retMode
+    }
+
+    public func ParamCount(): Int64 { paramCount }
+    public func ParamTy(i: Int64): Ty { params[i].ty }
+    public func ParamIsNamed(i: Int64): Bool { params[i].isNamed }
+    public func ParamHasInitial(i: Int64): Bool { params[i].hasInitial }
+    public func TailHasInitialFrom(i: Int64): Bool { tailHasInitialFrom[i] }
+    public func ParamMode(i: Int64): ASTMode {
+        return if (i >= 0 && i < paramCount) { params[i].mode } else { ASTMode.NOT }
+    }
+
+    // Parameter syntax can change without replacing the interned FuncTy.
+    internal func MatchesParam(fd: FuncDecl, index: Int64, param: FuncParam, ty: Ty): Bool {
+        let saved = params[index]
+        return saved.ty.objectId == ty.objectId && saved.isNamed == param.isNamedParam &&
+            saved.hasInitial == param.TestAttr(Attribute.HAS_INITIAL) &&
+            saved.name == param.identifier.Val() && saved.mode == LocalParameterMode(fd, index)
     }
 
     public func ArgName(arg: FuncArg): String {
@@ -143,13 +171,6 @@ public class CandidateFuncSignature {
         return None
     }
 
-    public func ParamModeAt(index: Int64): ASTMode {
-        if (index >= 0 && index < paramModes.size) {
-            return paramModes[index]
-        }
-        return ASTMode.NOT
-    }
-
     public func HasSamePositionalArgs(callCtx: CallSiteSigContext): Bool {
         var posArgs = callCtx.positionalArgCount
         if (callCtx.hasImplicitLastArg && hasTrailingNamedParam && posArgs == callCtx.argCount) {
@@ -159,25 +180,25 @@ public class CandidateFuncSignature {
     }
 
     // Returns a fresh ArrayList<Ty> matching TypeCheckUtil.GetParamTysInArgsOrder so callers
-    // may freely mutate the returned list without affecting the cached immutable Array<Ty>.
+    // may freely mutate the returned list without affecting the cached parameter snapshot.
     public func CopyParamTysInArgsOrder(typeManager: TypeManager, ce: CallExpr,
         callCtx: CallSiteSigContext): ArrayList<Ty> {
         let argCount = callCtx.argCount
         if (callCtx.allPositionalArgs) {
             if (argCount == paramCount) {
                 let out = ArrayList<Ty>(paramCount)
-                for (i in 0..paramCount) { out.add(paramTys[i]) }
+                for (i in 0..paramCount) { out.add(ParamTy(i)) }
                 return out
             }
             if (argCount < paramCount) {
                 if (!tailHasInitialFrom[argCount]) { return ArrayList<Ty>(0) }
                 let out = ArrayList<Ty>(argCount)
-                for (i in 0..argCount) { out.add(paramTys[i]) }
+                for (i in 0..argCount) { out.add(ParamTy(i)) }
                 return out
             }
             if (isC) {
                 let out = ArrayList<Ty>(argCount)
-                for (i in 0..paramCount) { out.add(paramTys[i]) }
+                for (i in 0..paramCount) { out.add(ParamTy(i)) }
                 let ctypeTy = typeManager.GetCTypeTy()
                 for (_ in paramCount..argCount) { out.add(ctypeTy) }
                 return out
@@ -192,7 +213,7 @@ public class CandidateFuncSignature {
             if (argName.isEmpty()) {
                 if (namedCoverage.isSome()) { return ArrayList<Ty>(0) }
                 if (argIdx < paramCount) {
-                    out.add(paramTys[argIdx])
+                    out.add(ParamTy(argIdx))
                 } else if (isC) {
                     out.add(typeManager.GetCTypeTy())
                 } else {
@@ -203,11 +224,11 @@ public class CandidateFuncSignature {
                 let covered = if (let Some(existing) <- namedCoverage) {
                     existing
                 } else {
-                    let created = Array<Bool>(paramCount, { i => i < argIdx || paramHasInitial[i] })
+                    let created = Array<Bool>(paramCount, { i => i < argIdx || ParamHasInitial(i) })
                     namedCoverage = Some(created)
                     created
                 }
-                out.add(paramTys[pIdx])
+                out.add(ParamTy(pIdx))
                 covered[pIdx] = true
             }
         }
@@ -222,7 +243,8 @@ public class CandidateFuncSignature {
     }
 }
 
-// Call-site-invariant context hoisted once per CallExpr across all overload candidates.
+// Argument shape is shared across overloads. Inference can update a member
+// receiver in place, so read its current type for each candidate.
 public class CallSiteSigContext {
     public let argCount: Int64
     public let positionalArgCount: Int64
@@ -235,16 +257,10 @@ public class CallSiteSigContext {
     public let hasSyntaxTypeArgs: Bool
     public let syntaxTypeArgIds: Array<Int64>
     public let syntaxTypeArgsCacheable: Bool
-    public let hasBaseExpr: Bool
-    public let baseExprTy: Option<Ty>
-    public let baseExprTyId: Int64
-    public let baseExprTyCacheable: Bool
+    internal let baseExpr: Option<Expr>
     public let hasCtx: Bool
     public let curStructSym: Option<Symbol>
     public let curStructSymId: Int64
-    public let curStructTy: Option<Ty>
-    public let curStructTyId: Int64
-    public let curStructTyCacheable: Bool
 
     internal init(
         argCount: Int64,
@@ -258,16 +274,10 @@ public class CallSiteSigContext {
         hasSyntaxTypeArgs: Bool,
         syntaxTypeArgIds: Array<Int64>,
         syntaxTypeArgsCacheable: Bool,
-        hasBaseExpr: Bool,
-        baseExprTy: Option<Ty>,
-        baseExprTyId: Int64,
-        baseExprTyCacheable: Bool,
+        baseExpr: Option<Expr>,
         hasCtx: Bool,
         curStructSym: Option<Symbol>,
-        curStructSymId: Int64,
-        curStructTy: Option<Ty>,
-        curStructTyId: Int64,
-        curStructTyCacheable: Bool
+        curStructSymId: Int64
     ) {
         this.argCount = argCount
         this.positionalArgCount = positionalArgCount
@@ -280,51 +290,47 @@ public class CallSiteSigContext {
         this.hasSyntaxTypeArgs = hasSyntaxTypeArgs
         this.syntaxTypeArgIds = syntaxTypeArgIds
         this.syntaxTypeArgsCacheable = syntaxTypeArgsCacheable
-        this.hasBaseExpr = hasBaseExpr
-        this.baseExprTy = baseExprTy
-        this.baseExprTyId = baseExprTyId
-        this.baseExprTyCacheable = baseExprTyCacheable
+        this.baseExpr = baseExpr
         this.hasCtx = hasCtx
         this.curStructSym = curStructSym
         this.curStructSymId = curStructSymId
-        this.curStructTy = curStructTy
-        this.curStructTyId = curStructTyId
-        this.curStructTyCacheable = curStructTyCacheable
+    }
+
+    internal func EnclosingTy(): Option<Ty> {
+        return curStructSym.flatMap({ sym => sym.node }).flatMap({ node => node.GetTy() })
     }
 
     public func IsContextCacheable(): Bool {
-        return syntaxTypeArgsCacheable && baseExprTyCacheable && curStructTyCacheable
+        if (!syntaxTypeArgsCacheable) { return false }
+        if (let Some(expr) <- baseExpr) {
+            if (!IsCacheableTy(expr.GetTy() ?? return false)) { return false }
+        }
+        if (curStructSym.isSome() && !IsCacheableTy(EnclosingTy() ?? return false)) { return false }
+        return true
     }
 }
 
-// Contextual candidate signature cache key capturing the complete call-site semantic context:
-// candidate decl + concrete FuncTy + localMode + receiver/thisTy + enclosing struct + syntax type args + call shape flags.
 public struct CandidateCallContextKey <: Hashable & Equatable<CandidateCallContextKey> {
-    public let fdId: Int64
-    public let fdTyId: Int64
-    public let localModeEnabled: Bool
+    private let funcKey: CandidateFuncSigKey
     public let thisTyId: Int64
     public let enclosingStructSymId: Int64
     public let flags: UInt8
-    public let syntaxTypeArgIds: Array<Int64>
+    private let syntaxTypeArgIds: Array<Int64>
     private let cachedHash: Int64
 
-    public init(fdId: Int64, fdTyId: Int64, localModeEnabled: Bool, thisTyId: Int64,
+    public init(funcKey: CandidateFuncSigKey, thisTyId: Int64,
         enclosingStructSymId: Int64, flags: UInt8, syntaxTypeArgIds: Array<Int64>) {
-        this.fdId = fdId
-        this.fdTyId = fdTyId
-        this.localModeEnabled = localModeEnabled
+        this.funcKey = funcKey
         this.thisTyId = thisTyId
         this.enclosingStructSymId = enclosingStructSymId
         this.flags = flags
-        this.syntaxTypeArgIds = syntaxTypeArgIds
-        var h = MixCandidateSigHash(0x9E3779B97F4A7C15u64, fdId)
-        h = MixCandidateSigHash(h, fdTyId)
+        let ids = syntaxTypeArgIds.clone()
+        this.syntaxTypeArgIds = ids
+        var h = MixCandidateSigHash(0x9E3779B97F4A7C15u64, funcKey.hashCode())
         h = MixCandidateSigHash(h, thisTyId)
         h = MixCandidateSigHash(h, enclosingStructSymId)
-        let modeBit: UInt64 = if (localModeEnabled) { 1u64 } else { 0u64 }
-        h = MixCandidateSigHashU64(h, (UInt64(flags) << 1) | modeBit)
-        for (argId in syntaxTypeArgIds) {
+        h = MixCandidateSigHashU64(h, UInt64(flags))
+        for (argId in ids) {
             h = MixCandidateSigHash(h, argId)
         }
         this.cachedHash = FinishCandidateSigHash(h)
@@ -333,7 +339,7 @@ public struct CandidateCallContextKey <: Hashable & Equatable<CandidateCallConte
     public func hashCode(): Int64 { return cachedHash }
 
     public operator func ==(other: CandidateCallContextKey): Bool {
-        if (fdId != other.fdId || fdTyId != other.fdTyId || localModeEnabled != other.localModeEnabled ||
+        if (funcKey != other.funcKey ||
             thisTyId != other.thisTyId || enclosingStructSymId != other.enclosingStructSymId ||
             flags != other.flags || syntaxTypeArgIds.size != other.syntaxTypeArgIds.size) {
             return false
@@ -349,12 +355,10 @@ public struct CandidateCallContextKey <: Hashable & Equatable<CandidateCallConte
 
 // Immutable contextual candidate signature result safe for lock-free concurrent reads.
 public class CandidateCallContextSig {
-    public let baseSig: CandidateFuncSignature
     public let isGenericCall: Bool
     public let callRetTy: Ty
 
-    public init(baseSig: CandidateFuncSignature, isGenericCall: Bool, callRetTy: Ty) {
-        this.baseSig = baseSig
+    public init(isGenericCall: Bool, callRetTy: Ty) {
         this.isGenericCall = isGenericCall
         this.callRetTy = callRetTy
     }
