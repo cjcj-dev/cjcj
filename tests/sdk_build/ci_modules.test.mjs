@@ -1997,6 +1997,23 @@ test("native seed installs the checkout's StdxChirFormat.fbs over the native bas
   assert.equal(fs.readFileSync(path.join(native, chir), 'utf8'), older);
 });
 
+// Release Verify #51553637260: the Windows runner's C:\mingw64 is on PATH, so its
+// lib directory became the MinGW sysroot and hid the SDK's own import libraries
+// from the SDK's crt2.o (undefined symbol: _XcptFilter).
+test('MinGW links search the bundled CRT libraries before a MinGW found on PATH', () => {
+  const source = fs.readFileSync(path.join(repo, 'packages/driver/src/MinGW_CJNATIVE.cj'), 'utf8');
+  const body = source.match(/func AddSystemLibraryPaths\(\): Unit \{\n([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(body, 'AddSystemLibraryPaths not found');
+  const bundled = body.indexOf('AddLibraryPath(mingwLibPath)');
+  assert.notEqual(bundled, -1, 'the bundled MinGW library directory is not a system library path');
+  for (const later of ['AddLibraryPaths(ComputeLibPaths())', 'super.AddSystemLibraryPaths()']) {
+    assert.notEqual(body.indexOf(later), -1, later);
+    assert.ok(bundled < body.indexOf(later), `bundled libraries must precede ${later}`);
+  }
+  // The startup objects always come from the bundle, so its libraries must win.
+  assert.match(source, /JoinPath\(mingwLibPath, crtObjName\)/);
+});
+
 test('source-built Intel cjbind cache depends on the source and both Darwin SDK pins', () => {
   const pins = loadPins();
   const intel = cjbindCacheRef('darwin-x64', pins);

@@ -46,6 +46,9 @@ public class MinGW_CJNATIVE <: Gnu {
     }
 
     protected override func AddSystemLibraryPaths(): Unit {
+        // The startup objects always come from the bundled directory, so its CRT import
+        // libraries must be searched first: a UCRT MinGW on PATH lacks their symbols.
+        AddLibraryPath(mingwLibPath)
         AddLibraryPaths(ComputeLibPaths())
         super.AddSystemLibraryPaths()
     }

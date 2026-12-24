@@ -621,6 +621,46 @@ class BundledToolDefaultsTest {
     }
 
     @TestCase
+    func MinGWSearchesBundledLibrariesBeforeMinGWFoundOnPath(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let mingwLib = FileUtil.JoinPath(root, "third_party/mingw/lib")
+        let userLib = FileUtil.JoinPath(root, "user_mingw_lib")
+        let cangjieLib = FileUtil.JoinPath(root, "lib/windows_x86_64_cjnative")
+        let hostBin = FileUtil.JoinPath(root, "mingw64/bin")
+        let hostLib = FileUtil.JoinPath(root, "mingw64/lib")
+        let hostTargetLib = FileUtil.JoinPath(root, "mingw64/x86_64-w64-mingw32/lib")
+        for (dir in [mingwLib, userLib, cangjieLib, hostBin, hostLib, hostTargetLib]) {
+            FSDirectory.create(dir, recursive: true)
+        }
+        let _ = InstallFakeExecutable(hostBin, "x86_64-w64-mingw32-gcc.exe")
+        try (diag = DiagnosticEngine()) {
+            let opts = DriverOptions()
+            opts.target.arch = ArchType.X86_64
+            opts.target.os = OSType.WINDOWS
+            opts.target.env = EnvironmentType.GNU
+            opts.librarySearchPaths.add(userLib)
+            opts.environment.paths.add(hostBin)
+            let driver = Driver(["cjc"], diag)
+            driver.cangjieHome = root
+            let chain = MinGW_CJNATIVE(driver, opts, ArrayList<ToolBatch>())
+            chain.InitializeLibraryPaths()
+            let tool = Tool("ld.lld", ToolType.BACKEND, opts.environment.allVariables)
+            chain.HandleLibrarySearchPaths(tool, cangjieLib)
+            let args = tool.GetArgs()
+            let userIdx = FindLinkArgIndex(args, "-L" + userLib)
+            let mingwIdx = FindLinkArgIndex(args, "-L" + mingwLib)
+            let hostIdx = FindLinkArgIndex(args, "-L" + hostLib)
+            let hostTargetIdx = FindLinkArgIndex(args, "-L" + hostTargetLib)
+            @Assert(userIdx >= 0, true)
+            @Assert(mingwIdx > userIdx, true)
+            @Assert(hostIdx > mingwIdx, true)
+            @Assert(hostTargetIdx > mingwIdx, true)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func GetDarwinSDKVersionParsesTopLevelJsonVersionAndIgnoresNestedKeys(): Unit {
         let root = FSDirectory.createTemp(".").toString()
         try {
