@@ -14,8 +14,8 @@
 #include "cjcj/Transforms/Scalar/CJWideMulOpt.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
-#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/ValueHandle.h"
@@ -35,7 +35,8 @@ struct LowHalf {
 };
 } // namespace
 
-// Matches ((Cross1 + Cross2) << 32) + Low and finds the factors X and Y.
+// Matches ((Cross1 + Cross2) << 32) + Low and finds the factors X and Y. The
+// partial products need other users, without them there is no high half.
 static bool matchLowHalf(Instruction &I, Value *&X, Value *&Y, Value *&Low,
                          Value *&Cross1, Value *&Cross2) {
   if (!I.getType()->isIntegerTy(64) ||
@@ -54,8 +55,10 @@ static bool matchLowHalf(Instruction &I, Value *&X, Value *&Y, Value *&Low,
     return match(V, m_c_Mul(m_Specific(LowPart),
                             m_LShr(m_Specific(Whole), m_SpecificInt(32))));
   };
-  return (IsCross(Cross1, X0, Y) && IsCross(Cross2, Y0, X)) ||
-         (IsCross(Cross2, X0, Y) && IsCross(Cross1, Y0, X));
+  if (!(IsCross(Cross1, X0, Y) && IsCross(Cross2, Y0, X)) &&
+      !(IsCross(Cross2, X0, Y) && IsCross(Cross1, Y0, X)))
+    return false;
+  return !Low->hasOneUse() && !Cross1->hasOneUse() && !Cross2->hasOneUse();
 }
 
 PreservedAnalyses CJWideMulOpt::run(Function &F,
@@ -65,20 +68,32 @@ PreservedAnalyses CJWideMulOpt::run(Function &F,
   if (!TT.isX86_64() && !TT.isAArch64())
     return PreservedAnalyses::all();
 
-  SmallVector<LowHalf, 4> Rewritten;
-  for (Instruction &I : make_early_inc_range(instructions(F))) {
-    Value *X, *Y, *Low, *Cross1, *Cross2;
-    // Without other users of the partial products there is no high half.
-    if (!matchLowHalf(I, X, Y, Low, Cross1, Cross2) || Low->hasOneUse() ||
-        Cross1->hasOneUse() || Cross2->hasOneUse())
+  // Collect first, so that deleting operands cannot invalidate the traversal.
+  // In unreachable code an operand may even follow its user.
+  const auto &DT = AM.getResult<DominatorTreeAnalysis>(F);
+  SmallVector<Instruction *, 4> Candidates;
+  Value *X, *Y, *Low, *Cross1, *Cross2;
+  for (BasicBlock &BB : F) {
+    if (!DT.isReachableFromEntry(&BB))
       continue;
-    IRBuilder<> Builder(&I);
+    for (Instruction &I : BB)
+      if (matchLowHalf(I, X, Y, Low, Cross1, Cross2))
+        Candidates.push_back(&I);
+  }
+
+  SmallVector<LowHalf, 4> Rewritten;
+  for (Instruction *I : Candidates) {
+    // An earlier rewrite may have replaced a factor or removed a user. It never
+    // deletes another candidate: it deletes only the shift, the sum and the
+    // partial products with their operands, while X and Y stay in use.
+    if (!matchLowHalf(*I, X, Y, Low, Cross1, Cross2))
+      continue;
+    IRBuilder<> Builder(I);
     Value *Product = Builder.CreateMul(X, Y);
-    Product->takeName(&I);
-    I.replaceAllUsesWith(Product);
+    Product->takeName(I);
+    I->replaceAllUsesWith(Product);
     Rewritten.push_back({Product, Low, Cross1, Cross2});
-    // The shift and the sum are operands, so they precede I.
-    RecursivelyDeleteTriviallyDeadInstructions(&I);
+    RecursivelyDeleteTriviallyDeadInstructions(I);
   }
   if (Rewritten.empty())
     return PreservedAnalyses::all();

@@ -1,6 +1,7 @@
 ; RUN: opt -passes='function(instcombine,cj-wide-mul-opt,instcombine)' -S < %s | FileCheck %s
 ; RUN: opt -passes=cangjie-o2 -S < %s | FileCheck %s --check-prefix=O2
 ; RUN: opt -passes='function(instcombine,cj-wide-mul-opt,instcombine)' -mtriple=armv7-unknown-linux-gnueabihf -S < %s | FileCheck %s --check-prefix=ARM
+; RUN: opt -passes=cj-wide-mul-opt -S < %s | FileCheck %s --check-prefix=UNREACHABLE
 
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
@@ -159,4 +160,34 @@ define void @signed_high_part(i64 %a, i64 %b, ptr %r) {
   %r8 = getelementptr i8, ptr %r, i64 8
   store i64 %high, ptr %r8
   ret void
+}
+
+; In unreachable code an operand may follow its user. Such code is left alone.
+; UNREACHABLE-LABEL: define void @unreachable_order(
+; UNREACHABLE: dead:
+; UNREACHABLE-NEXT: %low = add i64 %shl, %p0
+; UNREACHABLE-NEXT: %shl = shl i64 %sum, 32
+; UNREACHABLE-NEXT: %sum = add i64 %p1, %p2
+define void @unreachable_order(i64 %a, i64 %b, ptr %r) {
+entry:
+  %al = and i64 %a, 4294967295
+  %ah = lshr i64 %a, 32
+  %bl = and i64 %b, 4294967295
+  %bh = lshr i64 %b, 32
+  %p0 = mul i64 %al, %bl
+  %p1 = mul i64 %al, %bh
+  %p2 = mul i64 %ah, %bl
+  %r8 = getelementptr i8, ptr %r, i64 8
+  %r16 = getelementptr i8, ptr %r, i64 16
+  store i64 %p0, ptr %r
+  store i64 %p1, ptr %r8
+  store i64 %p2, ptr %r16
+  ret void
+
+dead:
+  %low = add i64 %shl, %p0
+  %shl = shl i64 %sum, 32
+  %sum = add i64 %p1, %p2
+  store i64 %low, ptr %r
+  br label %dead
 }
