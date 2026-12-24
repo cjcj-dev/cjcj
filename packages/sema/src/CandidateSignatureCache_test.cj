@@ -134,6 +134,45 @@ public class CandidateSignatureCacheTest {
     }
 
     @TestCase
+    public func inPlaceReturnChangeFromInt64ToBoolInvalidatesBothSignatures(): Unit {
+        let tm = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let fd = MakeConcreteFuncDecl(tm, "f", [], intTy)
+        let call = MakePositionalCall("f", [])
+        let ctx = BuildCallSiteSigContext(None, call)
+        let lookup = { => GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).getOrThrow() }
+        let (original, initialCall) = lookup()
+        @Assert(initialCall.callRetTy.objectId, intTy.objectId)
+
+        original.fdTy.retTy = boolTy
+        let (updated, updatedCall) = lookup()
+        @Expect(updated.nonThisRetTy.getOrThrow().objectId, boolTy.objectId)
+        @Expect(updatedCall.callRetTy.objectId, boolTy.objectId)
+    }
+
+    @TestCase
+    public func inPlaceReturnChangeFromClassThisToInt64StopsUsingReceiver(): Unit {
+        let tm = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let base = ClassDecl()
+        let baseTy = tm.GetClassTy(base, [])
+        base.SetTy(baseTy)
+        let fd = MakeConcreteFuncDecl(tm, "self", [], tm.GetClassThisTy(base, []), outerDecl: Some(base))
+        let call = MakePositionalCall("self", [], baseReceiver: Some(("b", baseTy)))
+        let ctx = BuildCallSiteSigContext(None, call)
+        let lookup = { => GetOrBuildCandidateCallSig(tm, None, call, fd, ctx).getOrThrow() }
+        let (original, initialCall) = lookup()
+        @Assert(original.retIsClassThis)
+        @Assert(initialCall.callRetTy.objectId, baseTy.objectId)
+
+        original.fdTy.retTy = intTy
+        let (updated, updatedCall) = lookup()
+        @Expect(!updated.retIsClassThis)
+        @Expect(updatedCall.callRetTy.objectId, intTy.objectId)
+    }
+
+    @TestCase
     public func receiverTypeIsReadAgainBetweenCandidates(): Unit {
         let tm = TypeManager()
         let base = ClassDecl()

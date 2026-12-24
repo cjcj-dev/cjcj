@@ -3513,8 +3513,8 @@ internal func GetOrBuildCandidateFuncSig(typeManager: TypeManager, fd: FuncDecl)
     let funcTy = (fdTyRaw as FuncTy) ?? return None
     let paramList = BodyParamList(fd) ?? return None
     let params = paramList.params
-    let key = CandidateFuncSigKey(fd.objectId, fdTyRaw.objectId, typeManager.localModeEnabled,
-        fd.hasVariableLenArg, fd.TestAttr(Attribute.C), params.size)
+    let key = CandidateFuncSigKey(fd.objectId, fdTyRaw.objectId, UInt64(funcTy.retTy.objectId),
+        typeManager.localModeEnabled, fd.hasVariableLenArg, fd.TestAttr(Attribute.C), params.size)
     var cached = typeManager.candidateSigCache.GetFuncSig(key)
     let isWorkerNonImported = !fd.TestAttr(Attribute.IMPORTED) && typeManager.IsBodyWorker()
     // Reordering reads live HAS_INITIAL. Check the same parameter metadata on

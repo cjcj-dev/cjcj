@@ -20,14 +20,17 @@ private func FinishCandidateSigHash(h: UInt64): Int64 {
 public struct CandidateFuncSigKey <: Hashable & Equatable<CandidateFuncSigKey> {
     public let fdId: Int64
     public let fdTyId: Int64
+    // Inference can replace FuncTy.retTy without replacing the FuncTy.
+    public let rawRetTyId: UInt64
     public let flags: UInt8
     public let paramCount: Int64
     private let cachedHash: Int64
 
-    public init(fdId: Int64, fdTyId: Int64, localModeEnabled: Bool, hasVariableLenArg: Bool,
-        isC: Bool, paramCount: Int64) {
+    public init(fdId: Int64, fdTyId: Int64, rawRetTyId: UInt64, localModeEnabled: Bool,
+        hasVariableLenArg: Bool, isC: Bool, paramCount: Int64) {
         this.fdId = fdId
         this.fdTyId = fdTyId
+        this.rawRetTyId = rawRetTyId
         var f: UInt8 = 0u8
         if (localModeEnabled) { f |= 1u8 }
         if (hasVariableLenArg) { f |= 2u8 }
@@ -36,6 +39,7 @@ public struct CandidateFuncSigKey <: Hashable & Equatable<CandidateFuncSigKey> {
         this.paramCount = paramCount
         var h = MixCandidateSigHash(0x517CC1B727220A95u64, fdId)
         h = MixCandidateSigHash(h, fdTyId)
+        h = MixCandidateSigHashU64(h, rawRetTyId)
         h = MixCandidateSigHashU64(h, (UInt64(paramCount) << 8) | UInt64(f))
         this.cachedHash = FinishCandidateSigHash(h)
     }
@@ -43,7 +47,7 @@ public struct CandidateFuncSigKey <: Hashable & Equatable<CandidateFuncSigKey> {
     public func hashCode(): Int64 { return cachedHash }
 
     public operator func ==(other: CandidateFuncSigKey): Bool {
-        return fdId == other.fdId && fdTyId == other.fdTyId &&
+        return fdId == other.fdId && fdTyId == other.fdTyId && rawRetTyId == other.rawRetTyId &&
             flags == other.flags && paramCount == other.paramCount
     }
 

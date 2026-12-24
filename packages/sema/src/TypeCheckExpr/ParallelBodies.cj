@@ -250,15 +250,7 @@ extend TypeChecker {
             planner.PreparePackageEnumLookups(ctx, pkg)
             FreezePackageFuncParams(pkg)
             for (decl in decls) {
-                if (planner.ScheduleBody(ctx, decl)) { continue }
-                // A forward call can synthesize an inferred return and emit diagnostics
-                // in the middle of its caller. Leave the callee unresolved so workers
-                // defer such callers and serial replay visits the dependency on demand.
-                if (!plan.work.isEmpty() && (let Some(fd) <- (decl as FuncDecl)) &&
-                    (let Some(body) <- fd.funcBody) && body.body.isSome() && body.retType.isNone() &&
-                    !fd.TestAttr(Attribute.CONSTRUCTOR) && NeedSynOnUsed(fd)) {
-                    planner.AfterPackageBodies({ => planner.TypeCheckTopLevelDecl(ctx, fd) })
-                } else {
+                if (!planner.ScheduleBody(ctx, decl)) {
                     planner.TypeCheckTopLevelDecl(ctx, decl)
                 }
             }
@@ -308,7 +300,16 @@ extend TypeChecker {
         let plan = bodyPlan ?? return false
         if (currentFuncBody.isSome()) { return false }
         let fd = (decl as FuncDecl) ?? return false
-        if (!CanScheduleBody(fd)) { return false }
+        if (!CanScheduleBody(fd)) {
+            // Leave inferred returns unresolved so an earlier caller can trigger
+            // synthesis and its diagnostics at the call site during serial replay.
+            if (!plan.work.isEmpty() && (let Some(body) <- fd.funcBody) && body.body.isSome() &&
+                body.retType.isNone() && !fd.TestAttr(Attribute.CONSTRUCTOR) && NeedSynOnUsed(fd)) {
+                AfterPackageBodies({ => TypeCheckTopLevelDecl(ctx, fd) })
+                return true
+            }
+            return false
+        }
         if (fd.TestAttr(Attribute.CONSTRUCTOR)) { PrepareParallelConstructor(fd) }
         let item = BodyWork(fd, plan.work.size)
         plan.work.add(item)
@@ -330,7 +331,7 @@ extend TypeChecker {
     }
 
     internal func SynthesizeBodyMember(ctx: ASTContext, decl: Decl): Ty {
-        if (ScheduleBody(ctx, decl)) { return decl.GetTy().getOrThrow() }
+        if (ScheduleBody(ctx, decl)) { return tyOrInvalid(decl) }
         return SynthesizeDecl(ctx, decl)
     }
 
