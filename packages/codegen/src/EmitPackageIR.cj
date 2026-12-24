@@ -208,7 +208,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         let streamPaths = ArrayList<String>()
         let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
-        FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths)
+        FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths, priorities)
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
@@ -243,7 +243,7 @@ private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
 // linkage and DCE now touch only the worker's module and read that immutable set.
 private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
     stream: Option<FinalizedModuleStream>,
-    streamPaths: ArrayList<String>): Unit {
+    streamPaths: ArrayList<String>, priorities: Array<UInt64>): Unit {
     let modules = pkgCtx.GetCGModules()
     let options = pkgCtx.GetGlobalOptions()
     let pkgName = pkgCtx.GetCurrentPkgName()
@@ -291,9 +291,10 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
         let path = if (streamed) { streamPaths[i] } else { "" }
         let idx = i
         let total = modules.size
+        let prio = if (i < priorities.size) { priorities[i] } else { UInt64(modules.size - i) }
         results.add(queue.AddTask<(ArrayList<String>, Bool)>(
             { => FinalizeSplitModule(module, streamed, path, cfg, cguCache, pkgName, idx, total) },
-            priority: UInt64(modules.size - i)))
+            priority: prio))
     }
     queue.RunInBackground()
     try {

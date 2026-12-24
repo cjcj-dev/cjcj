@@ -3,7 +3,7 @@ package cjcj::codegen
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{Attribute, ChirArenaPackage}
-import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OSType, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -34,6 +34,18 @@ private class SplitterPerfFixture {
         options.jobs = MaybeUInt64(jobs)
         options.adaptiveOptimizedAPC = adaptive
         if (!adaptive) { options.aggressiveParallelCompile = MaybeUInt64(jobs) }
+        return SplitWithOptions(options)
+    }
+
+    func SplitUnoptimized(jobs: UInt64, adaptive!: Bool = true): ArrayList<SubCHIRPackage> {
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.outputMode = OutputMode.STATIC_LIB
+        options.optimizationLevel = OptimizationLevel.O0
+        options.jobs = MaybeUInt64(jobs)
+        options.aggressiveParallelCompile = MaybeUInt64(4u64)
+        options.adaptiveUnoptimizedAPC = adaptive
         return SplitWithOptions(options)
     }
 
@@ -78,13 +90,69 @@ class CHIRSplitterPerfTest {
     }
 
     @TestCase func smallExpressionCountStaysInOneModule(): Unit {
-        // Each body includes an exit expression. 79 * 75 = 5925 after
-        // discounting the largest body, while 79 * 76 = 6004.
-        @Expect(Fixture(80, 74).Split(8).size, 1)
+        // Each body includes an exit expression. 79 * 25 = 1975 after
+        // discounting the largest body, while 79 * 26 = 2054.
+        @Expect(Fixture(80, 24).Split(8).size, 1)
     }
 
     @TestCase func workAboveExpressionFloorStillSplits(): Unit {
-        @Expect(Fixture(80, 75).Split(8).size, 2)
+        @Expect(Fixture(80, 25).Split(8).size, 2)
+    }
+
+    @TestCase func mediumO2PackageDoesNotDegradeToOneModule(): Unit {
+        // Mirrors f_random -O2 (~456 bodies, ~5,500 remaining expressions), which previously fell
+        // below the 6,000 hard cutoff and degraded to 1 serial module.
+        let parts = Fixture(456, 11).Split(16)
+        @Expect(parts.size, 4)
+        let names = HashSet<String>()
+        for (part in parts) {
+            @Expect(part.chirFuncs.isEmpty(), false)
+            for (fn in part.chirFuncs) {
+                let name = fn.GetIdentifierWithoutPrefix()
+                @Expect(names.contains(name), false)
+                names.add(name)
+            }
+        }
+        @Expect(names.size, 456)
+    }
+
+    @TestCase func adaptiveUnoptimizedSplitsSmallToOneAndScalesLargePastFour(): Unit {
+        // Tiny -O0 package stays in 1 module instead of over-splitting into 4.
+        @Expect(Fixture(32, 20).SplitUnoptimized(16).size, 1)
+        @Expect(Fixture(80, 24).SplitUnoptimized(16).size, 1)
+        // Medium -O0 packages scale gradually: 2, 3, 4.
+        @Expect(Fixture(80, 25).SplitUnoptimized(16).size, 2)
+        @Expect(Fixture(96, 42).SplitUnoptimized(16).size, 3)
+        @Expect(Fixture(128, 47).SplitUnoptimized(16).size, 4)
+        // Large -O0 packages scale past the old fixed 4-module cap up to 8, 12, 16.
+        @Expect(Fixture(256, 47).SplitUnoptimized(16).size, 8)
+        @Expect(Fixture(512, 47).SplitUnoptimized(16).size, 12)
+        @Expect(Fixture(1024, 47).SplitUnoptimized(24).size, 16)
+        // Respects explicit -j cap and single-thread (-j 1) mode.
+        @Expect(Fixture(512, 47).SplitUnoptimized(6).size, 6)
+        @Expect(Fixture(512, 47).SplitUnoptimized(1).size, 1)
+        // Non-adaptive -O0 (e.g., incremental or explicit --apc=4) keeps configured count.
+        @Expect(Fixture(32, 20).SplitUnoptimized(16, adaptive: false).size, 4)
+        // Darwin non-incremental --output-type=obj stays single-module even when adaptive is enabled.
+        let darwinObj = GlobalOptions()
+        darwinObj.target = TripleInfo()
+        darwinObj.target.arch = ArchType.AARCH64
+        darwinObj.target.os = OSType.DARWIN
+        darwinObj.outputMode = OutputMode.OBJ
+        darwinObj.optimizationLevel = OptimizationLevel.O0
+        darwinObj.jobs = MaybeUInt64(16u64)
+        darwinObj.adaptiveUnoptimizedAPC = true
+        @Expect(Fixture(512, 47).SplitWithOptions(darwinObj).size, 1)
+    }
+
+    @TestCase func adaptiveUnoptimizedProducesDeterministicLayouts(): Unit {
+        let first = OwnerLayout(Fixture(256, 47).SplitUnoptimized(16))
+        let second = OwnerLayout(Fixture(256, 47).SplitUnoptimized(16))
+        @Expect(first.size, 256)
+        @Expect(second.size, first.size)
+        for (i in 0..first.size) {
+            if (i < second.size) { @Expect(second[i], first[i]) }
+        }
     }
 
     @TestCase func largePackageKeepsParallelWidthAndUniqueOwners(): Unit {

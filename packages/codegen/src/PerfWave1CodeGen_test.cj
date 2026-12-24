@@ -147,13 +147,13 @@ public class PerfWave1CodeGenTest {
         @Expect(TestAdaptiveSplitNum(opts, smallPkg), 1)
 
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
-        // The remaining work is below the 6000-expression floor.
+        // The remaining work is below the 2000-expression floor and <15% of total expressions.
         let amdahlPkg = MakeSyntheticPackage(70, 10)
         AddLargeFunction(amdahlPkg, 20000)
         @Expect(TestAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
-        // Even with remaining work above 6000, a <15% remaining share keeps the package in one module.
+        // Even with remaining work above 2000, a <15% remaining share keeps the package in one module.
         let monoPkg = MakeSyntheticPackage(70, 100)
         AddLargeFunction(monoPkg, 50000)
         @Expect(TestAdaptiveSplitNum(opts, monoPkg), 1)
@@ -162,13 +162,16 @@ public class PerfWave1CodeGenTest {
         @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 1)
 
         // Each synthetic body also has one exit expression.
-        // Floor: >=64 body funcs, >=6000 remaining exprs, and >=15% remaining share.
+        // Floor: >=64 body funcs, >=2000 remaining exprs, and >=15% remaining share.
         @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(63, 100)), 1)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 94)), 1)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 95)), 2)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 63)), 3)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 47)), 4)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 4)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 30)), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 31)), 2)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 31)), 3)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 31)), 4)
+        // Medium -O2 package with ~5,500 remaining exprs (f_random shape) splits to 4 instead of 1.
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(456, 11)), 4)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(192, 31)), 6)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 31)), 8)
 
         // Large multi-function package splits to 4 modules (160 funcs, 16000 exprs).
         let mediumLargePkg = MakeSyntheticPackage(160, 100)
@@ -181,16 +184,33 @@ public class PerfWave1CodeGenTest {
         opts.jobs = MaybeUInt64(32u64)
         @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 8)
         @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(384, 31)), 12)
-
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(512, 47)), 16)
         @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 50)), 24)
 
         // Respects jobs cap.
         opts.jobs = MaybeUInt64(3u64)
         @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 3)
 
-        // Disabled when adaptiveOptimizedAPC is false.
+        // Disabled when both adaptive flags are false.
         opts.adaptiveOptimizedAPC = false
+        opts.adaptiveUnoptimizedAPC = false
         @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 1)
+
+        // Unoptimized adaptive mode (-O0/-O1): small stays 1, Amdahl stays 1, large scales to 16.
+        opts.optimizationLevel = OptimizationLevel.O0
+        opts.adaptiveUnoptimizedAPC = true
+        opts.jobs = MaybeUInt64(32u64)
+        @Expect(TestAdaptiveSplitNum(opts, smallPkg), 1)
+        @Expect(TestAdaptiveSplitNum(opts, monoPkg), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 30)), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 31)), 2)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 42)), 3)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 47)), 4)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 8)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(512, 47)), 12)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 47)), 16)
+        opts.jobs = MaybeUInt64(4u64)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 47)), 4)
     }
 
     @TestCase

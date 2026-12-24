@@ -70,6 +70,7 @@ class OptionTest {
         original.frontendOutputFiles.add(TempFileInfo(fileName: "unit", isFrontendOutput: true, isPartitionOutput: true))
         original.symbolsNeedLocalizedPerPkg.add("pkg", ArrayList<String>(["symbol"]))
         original.sancovOption.traceCmp = true
+        original.adaptiveUnoptimizedAPC = true
 
         let copy = GlobalOptions(original)
         @Expect(refEq(original.argList, copy.argList))
@@ -82,6 +83,7 @@ class OptionTest {
         @Expect(copy.frontendOutputFiles[0].isFrontendOutput)
         @Expect(copy.frontendOutputFiles[0].isPartitionOutput)
         @Expect(copy.sancovOption.traceCmp)
+        @Expect(copy.adaptiveUnoptimizedAPC, true)
 
         copy.importPaths[0] = "changed"
         copy.environment.allVariables["key"] = "changed"
@@ -91,8 +93,10 @@ class OptionTest {
         copy.frontendOutputFiles[0] = TempFileInfo(fileName: "changed")
         copy.symbolsNeedLocalizedPerPkg["pkg"][0] = "changed"
         copy.sancovOption.traceCmp = false
+        copy.adaptiveUnoptimizedAPC = false
         @Expect(original.importPaths[0], "original")
         @Expect(original.environment.allVariables["key"], "value")
+        @Expect(original.adaptiveUnoptimizedAPC, true)
         @Expect(original.target.arch, ArchType.WASM32)
         @Expect(original.outputDir.value, "stored without a presence flag")
         @Expect(original.printBCHIR[2])
@@ -379,6 +383,84 @@ class OptionTest {
         let optsInc = GlobalOptions()
         @Expect(optsInc.ParseFromArgs(parsedInc[1]), true)
         @Expect(optsInc.adaptiveOptimizedAPC, false)
+        @Expect(optsInc.adaptiveUnoptimizedAPC, false)
+    }
+
+    @TestCase
+    func AdaptiveUnoptimizedApcFlagGuardsAndDefaults(): Unit {
+        let projectPath = getVariable("PROJECT_SOURCE_DIR") ?? "."
+        let pkgDir = FileUtil.JoinPath(projectPath, "packages/option/testdata")
+        for (level in ["-O0", "-O1"]) {
+            let parsedFile = parseArgs(iosLtoArgs(srcFile, [level, "-j", "7"]))
+            @Assert(parsedFile[0], true)
+            let optsFile = GlobalOptions()
+            @Assert(optsFile.ParseFromArgs(parsedFile[1]), true)
+            @Expect(optsFile.adaptiveUnoptimizedAPC, true)
+            @Expect(optsFile.adaptiveOptimizedAPC, false)
+            @Expect(optsFile.aggressiveParallelCompile.value, 4u64)
+
+            let parsedPkg = parseArgs(["cjc", "-p", pkgDir, level, "-j", "7"])
+            @Assert(parsedPkg[0], true)
+            let optsPkg = GlobalOptions()
+            @Assert(optsPkg.ParseFromArgs(parsedPkg[1]), true)
+            @Expect(optsPkg.adaptiveUnoptimizedAPC, true)
+            @Expect(optsPkg.adaptiveOptimizedAPC, false)
+            @Expect(optsPkg.limitDefaultAPCForSmallPackages, false)
+            @Expect(optsPkg.aggressiveParallelCompile.value, 4u64)
+        }
+
+        // Explicit APC / split-num options must always take precedence over adaptive low-opt splitting.
+        for (apc in [["--apc"], ["--apc=1"], ["--apc=3"], ["--apc-split-num", "5"]]) {
+            let extra = ArrayList<String>(["-O0", "-j", "7"])
+            extra.add(all: apc)
+            let parsed = parseArgs(iosLtoArgs(srcFile, extra.toArray()))
+            @Assert(parsed[0], true)
+            let opts = GlobalOptions()
+            @Assert(opts.ParseFromArgs(parsed[1]), true)
+            @Expect(opts.adaptiveUnoptimizedAPC, false)
+            @Expect(opts.adaptiveOptimizedAPC, false)
+        }
+
+        // Incremental compilation, coverage, frontendMode, and Wasm stay non-adaptive at -O0.
+        let parsedInc = parseArgs(iosLtoArgs(srcFile, ["--experimental", "-O0", "--incremental-compile", "-j", "7"]))
+        @Assert(parsedInc[0], true)
+        let optsInc = GlobalOptions()
+        @Assert(optsInc.ParseFromArgs(parsedInc[1]), true)
+        @Expect(optsInc.adaptiveUnoptimizedAPC, false)
+        @Expect(optsInc.aggressiveParallelCompile.value, 4u64)
+
+        let parsedCov = parseArgs(iosLtoArgs(srcFile, ["-O0", "--coverage", "-j", "7"]))
+        @Assert(parsedCov[0], true)
+        let optsCov = GlobalOptions()
+        @Assert(optsCov.ParseFromArgs(parsedCov[1]), true)
+        @Expect(optsCov.adaptiveUnoptimizedAPC, false)
+        @Expect(optsCov.aggressiveParallelCompile.value, 1u64)
+
+        let parsedFe = parseArgs(iosLtoArgs(srcFile, ["-O0", "-j", "7", "-o", pkgDir]), frontendMode: true)
+        @Assert(parsedFe[0], true)
+        let optsFe = GlobalOptions()
+        optsFe.SetFrontendMode()
+        @Assert(optsFe.ParseFromArgs(parsedFe[1]), true)
+        @Expect(optsFe.adaptiveUnoptimizedAPC, false)
+
+        for (target in ["wasm32-wasi", "wasm32-js"]) {
+            let parsedWasm = parseArgs(iosLtoArgs(srcFile, ["--target", target, "-O0", "-j", "7"]))
+            @Assert(parsedWasm[0], true)
+            let optsWasm = GlobalOptions()
+            @Assert(optsWasm.ParseFromArgs(parsedWasm[1]), true)
+            @Expect(optsWasm.adaptiveUnoptimizedAPC, false)
+            @Expect(optsWasm.adaptiveOptimizedAPC, false)
+        }
+
+        // Windows --output-type=obj hits needsUnsupportedObjPartialLink and must stay single-module.
+        let parsedWinObj = parseArgs(iosLtoArgs(srcFile,
+            ["--target", "x86_64-w64-mingw32", "--output-type=obj", "-O0", "-j", "7"]))
+        @Assert(parsedWinObj[0], true)
+        let optsWinObj = GlobalOptions()
+        @Assert(optsWinObj.ParseFromArgs(parsedWinObj[1]), true)
+        @Expect(optsWinObj.aggressiveParallelCompile.value, 1u64)
+        @Expect(optsWinObj.adaptiveUnoptimizedAPC, false)
+        @Expect(optsWinObj.adaptiveOptimizedAPC, false)
     }
 
     @TestCase
@@ -425,6 +507,7 @@ class OptionTest {
                 @Expect(opts.aggressiveParallelCompile.hasValue, true)
                 @Expect(opts.aggressiveParallelCompile.value, 1u64)
                 @Expect(opts.adaptiveOptimizedAPC, false)
+                @Expect(opts.adaptiveUnoptimizedAPC, false)
             }
         }
     }

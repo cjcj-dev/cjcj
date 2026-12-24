@@ -468,6 +468,7 @@ public open class GlobalOptions <: Option {
     public var aggressiveParallelCompileWithoutArg: Bool = false
     public var aggressiveParallelCompileSplitNum: MaybeUInt64
     public var adaptiveOptimizedAPC: Bool = false
+    public var adaptiveUnoptimizedAPC: Bool = false
     public var limitDefaultAPCForSmallPackages: Bool = false
     public let bitcodeFilesName: ArrayList<String>
     public let symbolsNeedLocalized: ArrayList<String>
@@ -687,6 +688,7 @@ public open class GlobalOptions <: Option {
         aggressiveParallelCompileWithoutArg = other.aggressiveParallelCompileWithoutArg
         aggressiveParallelCompileSplitNum = MaybeUInt64(other.aggressiveParallelCompileSplitNum)
         adaptiveOptimizedAPC = other.adaptiveOptimizedAPC
+        adaptiveUnoptimizedAPC = other.adaptiveUnoptimizedAPC
         limitDefaultAPCForSmallPackages = other.limitDefaultAPCForSmallPackages
         bitcodeFilesName = other.bitcodeFilesName.clone()
         symbolsNeedLocalized = other.symbolsNeedLocalized.clone()
@@ -1658,6 +1660,7 @@ public open class GlobalOptions <: Option {
 
     private func RefactAggressiveParallelCompileOption(jobCount: UInt64): Unit {
         adaptiveOptimizedAPC = false
+        adaptiveUnoptimizedAPC = false
         limitDefaultAPCForSmallPackages = false
         let isAppleTarget = target.os == OSType.DARWIN || target.os == OSType.IOS
         let needsUnsupportedObjPartialLink = outputMode == OutputMode.OBJ &&
@@ -1696,7 +1699,7 @@ public open class GlobalOptions <: Option {
             aggressiveParallelCompile = MaybeUInt64(1u64)
         } else if (enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2)) {
             // Keep option normalization compatible with single-partition defaults while allowing
-            // CHIRSplitter to adaptively partition very large packages in non-incremental native -O2 builds.
+            // CHIRSplitter to adaptively partition packages in non-incremental native -O2+ builds.
             aggressiveParallelCompile = MaybeUInt64(1u64)
             if (!enIncrementalCompilation && !target.IsWasm()) {
                 adaptiveOptimizedAPC = true
@@ -1706,9 +1709,11 @@ public open class GlobalOptions <: Option {
             }
         } else {
             aggressiveParallelCompile = MaybeUInt64(4u64)
+            let canAdaptLowOpt = backend == BackendType.CJNATIVE && !target.IsWasm() &&
+                !enIncrementalCompilation && !frontendMode && !compileCjd
+            adaptiveUnoptimizedAPC = canAdaptLowOpt
             // Small single-file builds can use the in-process backend when codegen emits one module.
-            limitDefaultAPCForSmallPackages = backend == BackendType.CJNATIVE && !target.IsWasm() &&
-                !enIncrementalCompilation && !frontendMode && !compilePackage && !compileCjd && srcFiles.size == 1
+            limitDefaultAPCForSmallPackages = canAdaptLowOpt && !compilePackage && srcFiles.size == 1
             UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
         }
     }

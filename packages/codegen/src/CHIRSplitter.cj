@@ -421,7 +421,7 @@ public class CHIRSplitter {
 
     private static func ComputeAdaptiveSplitNumFromStats(options: GlobalOptions, bodyFuncCount: Int64,
         totalExprs: Int64, maxFuncExprs: Int64): Int64 {
-        if (!options.adaptiveOptimizedAPC) {
+        if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
             return 1
         }
         let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
@@ -439,20 +439,44 @@ public class CHIRSplitter {
         }
         // Discount the largest body: its work cannot be split across modules.
         let rest = totalExprs - maxFuncExprs
-        let target = if (rest < 6000 || rest * 100 < totalExprs * 15) {
+        let target = if (rest < 2000 || rest * 100 < totalExprs * 15) {
             1
-        } else if (bodyFuncCount >= 1024 && rest >= 50000) {
-            24
-        } else if (bodyFuncCount >= 384 && rest >= 12000) {
-            12
-        } else if (bodyFuncCount >= 256 && rest >= 16000) {
-            8
-        } else if (bodyFuncCount >= 128) {
-            4
-        } else if (bodyFuncCount >= 96) {
-            3
+        } else if (options.adaptiveOptimizedAPC) {
+            // In-process zero-ld-r emission keeps per-module overhead small; scale smoothly from
+            // ~1,000 remaining expressions per partition so medium -O2 packages stay parallel.
+            if (bodyFuncCount >= 1024 && rest >= 50000) {
+                24
+            } else if (bodyFuncCount >= 512 && rest >= 24000) {
+                16
+            } else if (bodyFuncCount >= 384 && rest >= 12000) {
+                12
+            } else if (bodyFuncCount >= 256 && rest >= 8000) {
+                8
+            } else if (bodyFuncCount >= 192 && rest >= 6000) {
+                6
+            } else if (bodyFuncCount >= 128 && rest >= 4000) {
+                4
+            } else if (bodyFuncCount >= 96 && rest >= 3000) {
+                3
+            } else {
+                2
+            }
         } else {
-            2
+            // Unoptimized/low-opt builds (-O0/-O1) spend less LLVM time per expression and skip
+            // cross-module inline imports; avoid over-splitting tiny packages and scale large ones past 4.
+            if (bodyFuncCount >= 1024 && rest >= 48000) {
+                16
+            } else if (bodyFuncCount >= 512 && rest >= 24000) {
+                12
+            } else if (bodyFuncCount >= 256 && rest >= 12000) {
+                8
+            } else if (bodyFuncCount >= 128 && rest >= 6000) {
+                4
+            } else if (bodyFuncCount >= 96 && rest >= 4000) {
+                3
+            } else {
+                2
+            }
         }
         let count = SplitMin(target, availJobs)
         if (options.enableTimer) {
@@ -465,7 +489,7 @@ public class CHIRSplitter {
 
     public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: ArenaCGDeclarations,
         arenaPackage: ChirArenaPackage): Int64 {
-        if (!options.adaptiveOptimizedAPC) {
+        if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
             return 1
         }
         let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
@@ -503,7 +527,7 @@ public class CHIRSplitter {
             options.outputMode == OutputMode.OBJ && !options.enIncrementalCompilation
         splitNum = if (singleObjForDarwin || (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT)) {
             1
-        } else if (options.adaptiveOptimizedAPC) {
+        } else if (options.adaptiveOptimizedAPC || options.adaptiveUnoptimizedAPC) {
             var totalExprs: Int64 = 0
             var maxFuncExprs: Int64 = 0
             for (info in definedFuncs) {
