@@ -1,5 +1,5 @@
 /**
- * Installed-SDK smokes for the shipped tools and the wasm32-wasi cross overlay.
+ * Installed-SDK smokes for the shipped tools and the wasm32-wasi and wasm32-js cross overlays.
  * The tool contracts mirror the control flags of the pinned cjcj-tools sources
  * (build/pins.json "tools"); there is no uniform --version across them.
  */
@@ -79,6 +79,43 @@ export function verifyInstalledTools({
 
 export const WASI_HELLO_SOURCE = 'main() { println("Hello, wasm32-wasi") }\n';
 export const WASI_HELLO_OUTPUT = 'Hello, wasm32-wasi';
+export const WASM_JS_HELLO_SOURCE = 'main() { println("Hello, wasm32-js") }\n';
+export const WASM_JS_HELLO_OUTPUT = 'Hello, wasm32-js';
+
+/** Stdout of a successful step; anything else throws with the step's full output. */
+function checkedStdout(smoke, label, result) {
+  if (result.error || result.signal || result.status !== 0)
+    throw Error(
+      `${smoke} ${label}: status=${result.status} signal=${result.signal} error=${result.error?.message || ''}\n` +
+        `stdout:\n${normalise(result.stdout)}\nstderr:\n${normalise(result.stderr)}`,
+    );
+  return normalise(result.stdout);
+}
+
+/** Compiles `source` to hello.wasm under work/<name> with the SDK's own cjc. */
+function compileWasmHello({ smoke, target, source, name, sdk, platform, work, env, exec }) {
+  const dir = path.join(work, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'hello.cj'), source);
+  const wasm = path.join(dir, 'hello.wasm');
+  checkedStdout(
+    smoke,
+    'compile',
+    exec(path.join(sdk, 'bin', 'cjc' + platform.exe), ['--target=' + target, 'hello.cj', '-o', wasm], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+      timeout: 600000,
+    }),
+  );
+  if (!fs.existsSync(wasm)) throw Error(`${smoke} compile produced no ${wasm}`);
+  return { dir, wasm };
+}
+
+function expectHello(smoke, stdout, expected) {
+  if (stdout.trim() !== expected)
+    throw Error(`${smoke} run: expected ${JSON.stringify(expected)}, got ${JSON.stringify(stdout)}`);
+}
 
 /**
  * Compiles a hello world with `--target=wasm32-wasi` and runs it through the
@@ -87,31 +124,14 @@ export const WASI_HELLO_OUTPUT = 'Hello, wasm32-wasi';
  * print experimental warnings on stderr.
  */
 export function verifyWasiHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
-  const dir = path.join(work, 'wasi-hello');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'hello.cj'), WASI_HELLO_SOURCE);
+  const smoke = 'WASI_SMOKE';
   const runner = path.join(sdk, 'tools/wasm/run_wasi.mjs');
-  if (!fs.existsSync(runner)) throw Error('WASI_SMOKE missing tools/wasm/run_wasi.mjs');
-  const wasm = path.join(dir, 'hello.wasm');
-  const check = (label, result) => {
-    if (result.error || result.signal || result.status !== 0)
-      throw Error(
-        `WASI_SMOKE ${label}: status=${result.status} signal=${result.signal} error=${result.error?.message || ''}\n` +
-          `stdout:\n${normalise(result.stdout)}\nstderr:\n${normalise(result.stderr)}`,
-      );
-    return normalise(result.stdout);
-  };
-  check(
-    'compile',
-    exec(path.join(sdk, 'bin', 'cjc' + platform.exe), ['--target=wasm32-wasi', 'hello.cj', '-o', wasm], {
-      cwd: dir,
-      env,
-      encoding: 'utf8',
-      timeout: 600000,
-    }),
-  );
-  if (!fs.existsSync(wasm)) throw Error('WASI_SMOKE compile produced no ' + wasm);
-  const stdout = check(
+  if (!fs.existsSync(runner)) throw Error(smoke + ' missing tools/wasm/run_wasi.mjs');
+  const { dir, wasm } = compileWasmHello({
+    smoke, target: 'wasm32-wasi', source: WASI_HELLO_SOURCE, name: 'wasi-hello', sdk, platform, work, env, exec,
+  });
+  const stdout = checkedStdout(
+    smoke,
     'run',
     exec(process.execPath, [runner, wasm], {
       cwd: dir,
@@ -120,7 +140,28 @@ export function verifyWasiHello({ sdk, platform, work, env, exec = spawnSync, lo
       timeout: 120000,
     }),
   );
-  if (stdout.trim() !== WASI_HELLO_OUTPUT)
-    throw Error(`WASI_SMOKE run: expected ${JSON.stringify(WASI_HELLO_OUTPUT)}, got ${JSON.stringify(stdout)}`);
+  expectHello(smoke, stdout, WASI_HELLO_OUTPUT);
   log('PASS cross wasm32-wasi hello via tools/wasm/run_wasi.mjs');
+}
+
+/**
+ * Compiles a hello world with `--target=wasm32-js` and runs the generated
+ * hello.mjs directly under this Node; the adapter loads hello.wasm next to it.
+ */
+export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
+  const smoke = 'WASM_JS_SMOKE';
+  const { dir } = compileWasmHello({
+    smoke, target: 'wasm32-js', source: WASM_JS_HELLO_SOURCE, name: 'wasm-js-hello', sdk, platform, work, env, exec,
+  });
+  const adapter = path.join(dir, 'hello.mjs');
+  if (!fs.existsSync(adapter)) throw Error(`${smoke} compile produced no ${adapter}`);
+  // The adapter runs main only when argv[1] equals its import.meta.url, which Node resolves through
+  // symlinks. Pass the real path so a symlinked temp directory (macOS /var) still runs it.
+  const stdout = checkedStdout(
+    smoke,
+    'run',
+    exec(process.execPath, [fs.realpathSync.native(adapter)], { cwd: dir, env, encoding: 'utf8', timeout: 120000 }),
+  );
+  expectHello(smoke, stdout, WASM_JS_HELLO_OUTPUT);
+  log('PASS cross wasm32-js hello via the generated hello.mjs');
 }

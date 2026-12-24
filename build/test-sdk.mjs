@@ -28,7 +28,7 @@ import {
   runCompilePool,
   sharedCompilerEnv,
 } from './sdk-checks/compile-pool.mjs';
-import { verifyInstalledTools, verifyWasiHello } from './sdk-checks/tools.mjs';
+import { verifyInstalledTools, verifyWasiHello, verifyWasmJsHello } from './sdk-checks/tools.mjs';
 
 const smokeSources = {
   '01_hello.cj': 'main(): Int64 {\n    println("hello from cjcj")\n    return 0\n}',
@@ -402,8 +402,9 @@ async function test(options, work) {
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
-    // The overlay check above only proves the wasm32-wasi files exist; link and run one.
+    // The overlay check above only proves the wasm32 files exist; link and run one per target.
     if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
+    if (crossKeys.includes('wasm32-js')) verifyWasmJsHello({ sdk, platform, work, env });
     await testCjpm(cjpm, work, platform, opts);
     await macroInstall({ sdk, work, platform: platformName });
     // Packaged SDKs ship stdx as a standalone archive: --stdx-dir points at its

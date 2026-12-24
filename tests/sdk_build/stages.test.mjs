@@ -2045,7 +2045,7 @@ test('release produces exactly one overlay for every package dependency',linux,a
   assert.equal(workflow.package,undefined,'no global package barrier');
   assert.equal(workflow['package-non-darwin'],undefined,'no non-darwin package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
-  assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi'].sort());
+  assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi','wasm32-js'].sort());
   const hosts=fullPlan.extras_matrix.include.map(r=>r.platform);
   const producers=[];
   for(const [platform,job] of [['windows-x64',extrasWin],['linux-x64',extrasLinuxX64]]){
@@ -2076,7 +2076,7 @@ test('release produces exactly one overlay for every package dependency',linux,a
   const expected={
     'linux-x64':['windows-x64'],'linux-arm64':['windows-x64'],'win32-x64':[],'darwin-arm64':[],'darwin-x64':[],
     'linux-x64-android':['android-aarch64'],'darwin-arm64-android':['android-aarch64'],'win32-x64-android':['android-aarch64','linux-x64'],
-    'linux-x64-wasm':['wasm32-wasi'],'darwin-arm64-wasm':['wasm32-wasi'],'win32-x64-wasm':['wasm32-wasi'],
+    'linux-x64-wasm':['wasm32-wasi','wasm32-js'],'darwin-arm64-wasm':['wasm32-wasi','wasm32-js'],'win32-x64-wasm':['wasm32-wasi','wasm32-js'],
     'linux-x64-ohos':['ohos-aarch64','ohos-x86_64','windows-x64'],'darwin-arm64-ohos':['ohos-aarch64'],
     'win32-x64-ohos':['ohos-aarch64','ohos-x86_64'],'darwin-arm64-ios':['ios-aarch64','ios-simulator-aarch64','ios-simulator-x86_64'],
   };

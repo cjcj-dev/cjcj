@@ -27,6 +27,7 @@ import {
   assertStdxInstall,
   extractZip,
   isStdxHost,
+  missingCrossOverlay,
   relocatedSelfCompile,
   relocatedTestArgs,
   sdkArchiveNames,
@@ -170,6 +171,11 @@ async function pack() {
         ),
       );
     overlay(sdk, dirs, targets, platform);
+    // Darwin packages are packed on Linux, where the relocated check cannot run.
+    if (target) {
+      const missing = missingCrossOverlay(sdk, target.cross);
+      if (missing.length) throw Error(target.key + ' is missing cross overlay files: ' + missing.join(', '));
+    }
     // Regenerate envsetup from build/templates so a host SDK's copy (possibly from an older
     // build) never ships; the templates expose no stdx paths, matching the standalone zip.
     installEnvsetup(sdk, platform);

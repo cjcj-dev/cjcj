@@ -170,7 +170,7 @@ test('config owns the runner topology the workflows consume', () => {
       [['android-aarch64'], 'ubuntu-24.04'],
       [['ohos-aarch64'], 'ubuntu-24.04'],
       [['ohos-x86_64'], 'ubuntu-24.04'],
-      [['wasm32-wasi'], 'ubuntu-24.04'],
+      [['wasm32-wasi', 'wasm32-js'], 'ubuntu-24.04'],
       [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'], 'ubuntu-24.04'],
     ],
   );

@@ -433,14 +433,31 @@ export function relocatedTestArgs({
   ];
 }
 
+/** Files the driver links for a wasm32 target, beyond the directories every cross target ships. */
+function wasmOverlayFiles(key, tuple) {
+  const js = key === 'wasm32-js';
+  const files = ['', 'install-ON/'].flatMap((prefix) => [
+    ...(prefix ? [prefix + 'modules/' + tuple + '/std/std.core.cjo'] : []),
+    prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
+    prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
+  ]);
+  // wasm32-js links libc from its own directories, wasm32-wasi from the shipped sysroot.
+  if (js) files.push('lib/' + tuple + '/libc.a', 'install-ON/runtime/lib/' + tuple + '/libc.a');
+  else files.push('third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs');
+  return files;
+}
+
 // Every overlaid cross target must ship its std interfaces, static libraries and
-// runtime in the relocated archive. Returns the missing SDK-relative paths.
+// runtime in the relocated archive. wasm32 targets also ship the --wasm-threads build under
+// install-ON/. Returns the missing SDK-relative paths.
 export function missingCrossOverlay(sdk, keys) {
   const missing = [];
   for (const key of keys) {
     const tuple = crossTuples[key];
     if (!tuple) throw Error('unknown cross target ' + key);
-    for (const rel of ['modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple, 'runtime/lib/' + tuple])
+    const required = ['modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple, 'runtime/lib/' + tuple];
+    if (key.startsWith('wasm32-')) required.push(...wasmOverlayFiles(key, tuple));
+    for (const rel of required)
       if (!fs.existsSync(path.join(sdk, rel))) missing.push(rel);
   }
   return missing;

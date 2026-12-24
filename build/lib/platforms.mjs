@@ -92,9 +92,9 @@ export const RELEASE_TARGETS = [
   ['linux-x64-android', 'linux-x64', 'android-aarch64'],
   ['darwin-arm64-android', 'darwin-arm64', 'android-aarch64'],
   ['win32-x64-android', 'windows-x64', 'android-aarch64', 'linux-x64'],
-  ['linux-x64-wasm', 'linux-x64', 'wasm32-wasi'],
-  ['darwin-arm64-wasm', 'darwin-arm64', 'wasm32-wasi'],
-  ['win32-x64-wasm', 'windows-x64', 'wasm32-wasi'],
+  ['linux-x64-wasm', 'linux-x64', 'wasm32-wasi', 'wasm32-js'],
+  ['darwin-arm64-wasm', 'darwin-arm64', 'wasm32-wasi', 'wasm32-js'],
+  ['win32-x64-wasm', 'windows-x64', 'wasm32-wasi', 'wasm32-js'],
   ['linux-x64-ohos', 'linux-x64', 'ohos-aarch64', 'ohos-x86_64', 'windows-x64'],
   ['darwin-arm64-ohos', 'darwin-arm64', 'ohos-aarch64'],
   [

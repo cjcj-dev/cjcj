@@ -10,9 +10,12 @@ import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import {
   TOOL_SMOKES,
   WASI_HELLO_OUTPUT,
+  WASM_JS_HELLO_OUTPUT,
+  WASM_JS_HELLO_SOURCE,
   smokedTools,
   verifyInstalledTools,
   verifyWasiHello,
+  verifyWasmJsHello,
 } from '../../build/sdk-checks/tools.mjs';
 
 const tmp = (t, prefix) => {
@@ -267,10 +270,88 @@ test('verifyWasiHello compares stdout only and fails closed on compile or run er
   assert.throws(() => run({ run: { status: 139, stdout: '', stderr: 'wasm trap: unreachable' } }), /WASI_SMOKE run: status=139/);
 });
 
-test('test-sdk --mode installed wires the tool smokes on every host and the WASI smoke behind --cross', () => {
+// The generated adapter runs main only when argv[1] is its own real path, like this fixture.
+const wasmJsAdapter = (text) =>
+  `import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (readFileSync(new URL('./hello.wasm', import.meta.url), 'utf8') !== 'wasm') throw Error('wrong module');
+  console.log(${JSON.stringify(text)});
+}
+`;
+
+test('verifyWasmJsHello links with --target=wasm32-js and runs the generated hello.mjs, also below a symlink', posixOnly, (t) => {
+  const dir = tmp(t, 'wasm-js-smoke-');
+  const sdk = dir + '/sdk';
+  const log = dir + '/cjc.log';
+  fs.writeFileSync(dir + '/adapter.mjs', wasmJsAdapter(WASM_JS_HELLO_OUTPUT));
+  // The fake cjc records its argv and emits hello.wasm plus the adapter next to it.
+  fs.mkdirSync(sdk + '/bin', { recursive: true });
+  fs.writeFileSync(
+    sdk + '/bin/cjc',
+    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\nout=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\nprintf wasm > "$out"\n/bin/cp "$FAKE_ADAPTER" "${out%.wasm}.mjs"\n',
+    { mode: 0o755 },
+  );
+  fs.mkdirSync(dir + '/real');
+  fs.symlinkSync('real', dir + '/link');
+  const env = { PATH: '', FAKE_CJC_LOG: log, FAKE_ADAPTER: dir + '/adapter.mjs' };
+  const run = (work, log = quiet) => verifyWasmJsHello({ sdk, platform: sdkPlatform('linux-x64'), work, env, log });
+  const lines = [];
+  run(dir + '/link', (line) => lines.push(line));
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split(' '), [
+    '--target=wasm32-js', 'hello.cj', '-o', path.join(dir, 'link/wasm-js-hello/hello.wasm'),
+  ]);
+  assert.equal(fs.readFileSync(dir + '/real/wasm-js-hello/hello.cj', 'utf8'), WASM_JS_HELLO_SOURCE);
+  assert.ok(lines.some((line) => line.startsWith('PASS cross wasm32-js')));
+
+  fs.writeFileSync(dir + '/adapter.mjs', wasmJsAdapter('Goodbye'));
+  assert.throws(() => run(dir + '/work2'), /WASM_JS_SMOKE run: expected "Hello, wasm32-js", got "Goodbye\\n"/);
+  // An adapter that never reaches main exits 0 without output and must not pass.
+  fs.writeFileSync(dir + '/adapter.mjs', '');
+  assert.throws(() => run(dir + '/work3'), /WASM_JS_SMOKE run: expected "Hello, wasm32-js", got ""/);
+});
+
+test('verifyWasmJsHello fails closed on compile errors, missing outputs and run errors', (t) => {
+  const dir = tmp(t, 'wasm-js-fake-');
+  const sdk = dir + '/sdk';
+  const ok = { status: 0, stdout: '', stderr: '' };
+  let attempt = 0;
+  const run = ({ compile = ok, outputs = ['.wasm', '.mjs'], run }) => {
+    const calls = [];
+    verifyWasmJsHello({
+      sdk,
+      platform: sdkPlatform('windows-x64'),
+      work: dir + '/w' + attempt++,
+      env: { KEEP: '1' },
+      log: quiet,
+      exec: (file, args, options) => {
+        calls.push({ file, args, env: options.env });
+        if (args[0] !== '--target=wasm32-js') return run;
+        for (const ext of outputs) fs.writeFileSync(args.at(-1).replace(/\.wasm$/, ext), '');
+        return compile;
+      },
+    });
+    return calls;
+  };
+  const calls = run({ run: { status: 0, stdout: WASM_JS_HELLO_OUTPUT + '\r\n', stderr: 'warning\n' } });
+  assert.equal(calls[0].file, path.join(sdk, 'bin', 'cjc.exe'));
+  assert.equal(calls[1].file, process.execPath);
+  assert.deepEqual(calls[1].args, [fs.realpathSync.native(path.join(dir, 'w0/wasm-js-hello/hello.mjs'))]);
+  assert.deepEqual(calls[1].env, { KEEP: '1' });
+  assert.throws(
+    () => run({ compile: { status: 1, stdout: '', stderr: 'error: wasm-ld not found' } }),
+    /WASM_JS_SMOKE compile: status=1[\s\S]*wasm-ld not found/,
+  );
+  assert.throws(() => run({ outputs: ['.mjs'] }), /WASM_JS_SMOKE compile produced no .*hello\.wasm/);
+  assert.throws(() => run({ outputs: ['.wasm'] }), /WASM_JS_SMOKE compile produced no .*hello\.mjs/);
+  assert.throws(() => run({ run: { status: 7, stdout: '', stderr: 'RuntimeError: unreachable' } }), /WASM_JS_SMOKE run: status=7/);
+});
+
+test('test-sdk --mode installed wires the tool smokes on every host and the wasm smokes behind --cross', () => {
   const source = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
   const installed = source.slice(source.indexOf("options.mode === 'installed'"), source.indexOf("options.mode === 'packages'"));
   assert.match(installed, /if \(crossKeys\.includes\('wasm32-wasi'\)\) verifyWasiHello\(\{ sdk, platform, work, env \}\);/);
+  assert.match(installed, /if \(crossKeys\.includes\('wasm32-js'\)\) verifyWasmJsHello\(\{ sdk, platform, work, env \}\);/);
   const tools = installed.indexOf('verifyInstalledTools({ sdk, platform, env, cwd: work });');
   assert.ok(tools > 0, 'installed mode runs the tool smokes');
   // Not nested in the Windows-only block that keeps the deep LSP/lint/profiler sessions.

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
-import { assertSdkComponents } from '../../build/extras/components.mjs';
+import { assertSdkComponents, javaInteropFiles, releaseTools } from '../../build/extras/components.mjs';
 import {
   LEGACY_SELF_HOST_LLVM_SHIM,
   SELF_HOST_LLVM_HANDOFFS,
@@ -313,6 +313,54 @@ test('package-sdk fails closed when a per-host stdx release target has no stdx i
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /stdx install is missing linux_x86_64_cjnative\/static\/stdx/);
+});
+
+test('linux-x64-wasm ships both wasm32 overlays and rejects one without its threaded build', (t) => {
+  const dir = tmp(t, 'pkg-wasm-');
+  const sdk = dir + '/host-sdk';
+  const host = sdkPlatform('linux-x64');
+  fakeHostSdk(sdk);
+  const components = [
+    'modules/' + host.tuple + '/std/std.core.cjo',
+    'tools/config/cangjie-repo.toml',
+    ...['cjpm', ...releaseTools(host)].map((tool) => 'tools/bin/' + tool),
+    ...javaInteropFiles(host.tuple).filter((rel) => !rel.endsWith('.so')),
+    'third_party/llvm/bin/lld',
+  ];
+  for (const rel of components) put(sdk + '/' + rel, rel);
+  for (const rel of javaInteropFiles(host.tuple).filter((rel) => rel.endsWith('.so'))) put(sdk + '/' + rel, elfHeader());
+  const js = 'wasm32_js_cjnative';
+  const overlays = {
+    'wasm32-wasi': ['third_party/wasi-sysroot/lib/wasm32-wasi/libc.a', 'tools/wasm/run_wasi.mjs'],
+    'wasm32-js': ['lib/' + js + '/libc.a', 'install-ON/runtime/lib/' + js + '/libc.a'],
+  };
+  for (const [target, files] of Object.entries(overlays)) {
+    const tuple = target.replace('-', '_') + '_cjnative';
+    for (const prefix of ['', 'install-ON/'])
+      files.push(
+        prefix + 'modules/' + tuple + '/std/std.core.cjo',
+        prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
+        prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
+      );
+    for (const rel of files) put(dir + '/overlays/' + target + '/' + rel, target);
+  }
+  const pack = () =>
+    spawnSync(process.execPath, [
+      ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs',
+      '--sdk', sdk, '--target', 'linux-x64-wasm', '--version', '1.0.0', '--out', dir + '/dist',
+      ...Object.keys(overlays).flatMap((target) => ['--cross-dir', dir + '/overlays/' + target]),
+    ], { encoding: 'utf8' });
+  const packed = pack();
+  assert.equal(packed.status, 0, packed.stderr);
+  fs.mkdirSync(dir + '/fresh');
+  const untar = spawnSync('tar', ['-xzf', dir + '/dist/cjcj-1.0.0-linux-x64-wasm.tar.gz', '-C', dir + '/fresh'], { encoding: 'utf8' });
+  assert.equal(untar.status, 0, untar.stderr);
+  for (const [target, files] of Object.entries(overlays))
+    for (const rel of files) assert.equal(fs.readFileSync(dir + '/fresh/cangjie/' + rel, 'utf8'), target, rel);
+  fs.rmSync(dir + '/overlays/wasm32-js/install-ON', { recursive: true });
+  const rejected = pack();
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /linux-x64-wasm is missing cross overlay files: install-ON\/modules\/wasm32_js_cjnative/);
 });
 
 test('Linux packaging rejects an incompatible ELF before writing the SDK archive', (t) => {
@@ -802,6 +850,43 @@ test('relocated verification reports every missing cross overlay directory', (t)
   fs.writeFileSync(path.join(sdk, 'modules/linux_android_aarch64_cjnative/std/std.core.cjo'), 'cjo');
   assert.deepEqual(missingCrossOverlay(sdk, ['android-aarch64']), []);
   assert.throws(() => missingCrossOverlay(sdk, ['plan9-x64']), /unknown cross target plan9-x64/);
+});
+
+test('relocated verification requires the threaded build and libc source of each wasm32 target', (t) => {
+  const common = (tuple) => [
+    'modules/' + tuple + '/std/std.core.cjo',
+    'lib/' + tuple,
+    'runtime/lib/' + tuple,
+    'lib/' + tuple + '/libcangjie-std-core.a',
+    'runtime/lib/' + tuple + '/libcangjie-runtime.a',
+    'install-ON/modules/' + tuple + '/std/std.core.cjo',
+    'install-ON/lib/' + tuple + '/libcangjie-std-core.a',
+    'install-ON/runtime/lib/' + tuple + '/libcangjie-runtime.a',
+  ];
+  const js = 'wasm32_js_cjnative';
+  const required = {
+    'wasm32-wasi': [...common('wasm32_wasi_cjnative'), 'third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs'],
+    'wasm32-js': [...common(js), 'lib/' + js + '/libc.a', 'install-ON/runtime/lib/' + js + '/libc.a'],
+  };
+  const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-overlay-'));
+  t.after(() => fs.rmSync(sdk, { recursive: true, force: true }));
+  const keys = Object.keys(required);
+  assert.deepEqual(missingCrossOverlay(sdk, keys), keys.flatMap((key) => required[key]));
+  for (const key of keys) {
+    for (const rel of required[key].filter((rel) => path.extname(rel))) {
+      fs.mkdirSync(path.join(sdk, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(sdk, rel), '');
+    }
+  }
+  assert.deepEqual(missingCrossOverlay(sdk, keys), ['third_party/wasi-sysroot']);
+  fs.mkdirSync(path.join(sdk, 'third_party/wasi-sysroot'), { recursive: true });
+  assert.deepEqual(missingCrossOverlay(sdk, keys), []);
+  // One target's files never satisfy the other.
+  fs.rmSync(path.join(sdk, 'install-ON/runtime/lib', js), { recursive: true });
+  assert.deepEqual(missingCrossOverlay(sdk, keys), [
+    'install-ON/runtime/lib/' + js + '/libcangjie-runtime.a',
+    'install-ON/runtime/lib/' + js + '/libc.a',
+  ]);
 });
 
 test('publish --ci-run-id accepts only a green push-triggered ci.yml run on the exact commit', () => {

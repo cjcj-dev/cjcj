@@ -168,7 +168,7 @@ test('fast 1-stage mode skips stage2, enables incremental cache, and requires re
   assert.equal(fast.run_extras, true);
   assert.equal(fast.core_input_artifact_prefix, 'host-sdk-');
   assert.equal(fast.core_input_run_id, '500');
-  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-wasi', 'host-sdk-linux-x64']);
+  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-js', 'cross-std-wasm32-wasi', 'host-sdk-linux-x64']);
   const out = formatGithubOutputs(fast);
   assert.match(out, /^incremental=true$/m);
   assert.match(out, /^run_stage2=false$/m);
@@ -1765,4 +1765,19 @@ test('promote_run_id accepts green pre-split package-non-darwin runs and fails c
 
   const mixed = [...promoteJobs(), {name: 'package-non-darwin (linux-x64)', conclusion: 'failure', steps: []}];
   assert.throws(() => promote({jobs: mixed}), /unsuccessful jobs:.*package-non-darwin.*failure/);
+});
+
+test('every wasm package overlays wasm32-wasi and wasm32-js, each built by its own wasi-kind job', () => {
+  const targets = ['wasm32-wasi', 'wasm32-js'];
+  const plan = computeReleasePlan({mode: 'publish-release', prepareRunId: '100'});
+  const packages = plan.package_matrix.include.filter(({key}) => key.endsWith('-wasm'));
+  assert.deepEqual(packages.map(({key, cross}) => [key, cross]), [
+    ['linux-x64-wasm', targets],
+    ['darwin-arm64-wasm', targets],
+    ['win32-x64-wasm', targets],
+  ]);
+  const jobs = plan.cross_matrix.include.filter(({targets: [target]}) => target.startsWith('wasm32-'));
+  // The wasi kind is what makes the job install the WASI sysroot; wasm32-js takes its libc from there.
+  assert.deepEqual(jobs.map(({targets, kind, host}) => [targets, kind, host]), targets.map(target => [[target], 'wasi', 'linux-x64']));
+  for (const target of targets) assert.ok(plan.cross_linux_matrix.include.some(({targets}) => targets.includes(target)), target);
 });
