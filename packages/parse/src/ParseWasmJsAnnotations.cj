@@ -308,8 +308,10 @@ extend Parser {
     private func IsWasmJsMemberAccess(anno: Annotation, scope: ScopeKind): Bool {
         if (!ScopeKindEquals(scope, ScopeKind.CLASS_BODY) && !ScopeKindEquals(scope, ScopeKind.INTERFACE_BODY)) { return false }
         if (!SeeingAny([TokenKind.FUNC, TokenKind.PROP])) { return false }
+        // The owner fixes the module or global object, so even a false value has no meaning on a member.
+        if (anno.args.toArray().any { arg => ["module", "global", "async"].contains(arg.name.Val()) }) { return false }
         return anno.wasmJsInfo.map({ info => (info.property || info.getter || info.setter) &&
-            info.moduleName.isNone() && info.globalObject.isNone() && !info.isAsync }) ?? false
+            info.globalObject.isNone() }) ?? false
     }
 
     func DiagnoseWasmJsPlacement(anno: Annotation, supported: String): Unit {

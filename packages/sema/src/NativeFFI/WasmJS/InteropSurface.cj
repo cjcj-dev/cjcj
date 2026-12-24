@@ -276,7 +276,11 @@ public class WasmJsSurface {
         jsRequire(d.GetGeneric().isNone(), "generic boundary declaration " + cj)
         let prefix = "cjw_" + symbolPart(pkg) + symbolPart(cj)
         let host = info.globalObject.isSome()
-        if (host || accessesProperty(info)) { jsRequire(jsIdentifier(name), "invalid JS property identifier " + name) }
+        jsRequire(d is FuncDecl || !info.isAsync, "async requires a function or method")
+        if (host || accessesProperty(info)) {
+            jsRequire(jsIdentifier(name), "invalid JS property identifier " + name)
+            jsValidateProperty(name, host)
+        }
         if (let Some(problem) <- foreignClasses.problems.get(d)) { throw IllegalArgumentException(problem) }
         if (let Some(imports) <- foreignClasses.entries.get(d)) {
             jsRequire(d is FuncDecl || !accessesProperty(info),
@@ -294,6 +298,7 @@ public class WasmJsSurface {
                     jsRequire(jsIdentifier(entry.name), "invalid JS property identifier " + entry.name)
                     jsRequire(entry.operation != "write" || host, readOnlyModule + cj)
                 }
+                if (host || jsPropertyOperations.contains(entry.operation)) { jsValidateProperty(entry.name, host) }
                 let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
                     String.join(params.map(symbolPart), delimiter: "")
                 let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
@@ -312,10 +317,8 @@ public class WasmJsSurface {
             return
         }
         if (!imported && classes.entries.contains(d)) {
-            jsRequire(!info.isAsync, "async requires a function or method")
             classMembers(pkg, d, name, prefix)
         } else if (!imported && (let Some(st) <- (d as StructDecl))) {
-            jsRequire(!info.isAsync, "async requires a function or method")
             classNames.add(name)
             row(["export-struct",pkg,cj,name,prefix + "_construct",prefix + "_release"])
             for (entry in structs.entries[st]) {
@@ -336,7 +339,6 @@ public class WasmJsSurface {
                 }
             }
         } else if (!imported && (let Some(intf) <- (d as InterfaceDecl))) {
-            jsRequire(!info.isAsync, "async requires a function or method")
             interfaceMembers(pkg, intf, name)
         } else if (let Some(f) <- (d as FuncDecl)) {
             let ty = (d.GetTy().getOrThrow() as FuncTy).getOrThrow()
@@ -370,11 +372,12 @@ public class WasmJsSurface {
             asyncCalls = asyncCalls || info.isAsync
             pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params))
         } else if (imported && (let Some(property) <- (d as PropDecl))) {
-            jsRequire(!info.isAsync, "async requires a function or method")
+            jsRequire(!isLocalType(property.typeNode), "unsupported local boundary type in " + cj)
             let t = property.GetTy().getOrThrow().String()
             jsRequire(coreScalar(t) && t != "Unit", "unsupported boundary type " + t + " in " + cj)
             checkVariableAccess(info, property.isVar, cj)
             jsRequire(host || !property.isVar || !accessesProperty(info), readOnlyModule + cj)
+            if (!property.isVar) { jsValidateProperty(name, host) }
             let id = provider(pkg, info)
             let get = prefix + "_get"
             row(["import",id,name,"cangjie_js",get,t,"0",if (property.isVar && !host) { "as=get" } else { "as=read" }])
@@ -385,7 +388,7 @@ public class WasmJsSurface {
                 pending.add(PendingBinding("import", property.setters[0], set, "Unit", [t]))
             }
         } else if (let Some(v) <- (d as VarDecl)) {
-            jsRequire(!imported && !info.isAsync, "unsupported import or async global " + cj)
+            jsRequire(!imported, "unsupported import global " + cj)
             let t = d.GetTy().getOrThrow().String()
             jsRequire(coreScalar(t) && t != "Unit", "unsupported boundary type " + t + " in " + cj)
             let get = prefix + "_get"

@@ -146,7 +146,7 @@ class JsForeignBridges {
                             let mapped = accessesProperty(info)
                             check<Unit>(d, (), { =>
                                 checkVariableAccess(info, propertyDecl.isVar, propertyDecl.identifier.Val())
-                                jsRequire(!isLocalType(propertyDecl.typeNode) && !(mapped && propertyDecl.TestAttr(Attribute.STATIC)),
+                                jsRequire(!isLocalType(propertyDecl.typeNode) && !propertyDecl.TestAttr(Attribute.STATIC),
                                     "unsupported local or static property " + propertyDecl.identifier.Val())
                             })
                             InsertPropGetterSignature(propertyDecl, Attribute.COMPILER_ADD)

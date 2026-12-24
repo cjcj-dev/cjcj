@@ -12,7 +12,8 @@ flags=(--target=wasm32-js --output-type=dylib --wasm-js-asset host.mjs)
 "$node" --experimental-wasm-jspi check-class.mjs
 "$compiler" "${flags[@]}" matrix.cj -o matrix.wasm
 "$node" --experimental-wasm-jspi check-matrix.mjs
-"$compiler" "${flags[@]}" globals.cj -o globals.wasm
+# Global imports need no provider asset.
+"$compiler" --target=wasm32-js --output-type=dylib globals.cj -o globals.wasm
 "$node" check-globals.mjs
 "$compiler" "${flags[@]}" future.cj -o future.wasm
 "$node" check-future.mjs

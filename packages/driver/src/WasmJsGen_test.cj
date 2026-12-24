@@ -127,6 +127,12 @@ assert.equal(api.sum(3, 4), 7);
 assert.throws(() => api.absent(), e => /Missing global function/.test(e.message + e.cause?.message));
 globalThis.hostApi.counter = {total: 1};
 assert.equal(api.readTotal(), 1);
+// The root path is globalThis itself, not a second lookup through its own property.
+const root = globalThis;
+let lookups = 0;
+Object.defineProperty(root, 'globalThis', {configurable: true, get() { lookups++; return root; }});
+assert.equal(api.scale(2), 20);
+assert.equal(lookups, 1);
 "#
 
 private let jsNodeFixture = """
@@ -513,6 +519,49 @@ await import('./browser.mjs');
         @Expect(merged.operations.size,2)
         @Expect(merged.globals["g_a"][3],"Math")
         @Expect(merged.globals["g_b"][3],"console")
+    }
+
+    @TestCase
+    func RejectsUnsafeGlobalNames(): Unit {
+        for (path in ["Object.constructor", "host.__proto__", "Array.prototype", "class", "a.return", "eval"]) {
+            @Expect(jsFails({ => jsRecords(["global|g|demo|" + path]) },"invalid global path"),true)
+        }
+        let accesses = ["Int32|0", "Int32|0|as=read", "Unit|1|n|Int32|as=write", "Int32|1|r|JSObject|as=get-property",
+            "Unit|2|r|JSObject|n|Int32|as=set-property", "JSObject|0|as=construct", "Int32|1|r|JSObject|as=method",
+            "Int32|0|as=static-method:Box"]
+        for (name in ["__proto__", "constructor", "prototype", "eval"]) {
+            for (access in accesses) {
+                @Expect(jsFails({ => jsRecords(["global|g|demo|globalThis","import|g|${name}|cangjie_js|f|${access}"]) },
+                    "unsafe JS property"),true)
+            }
+            @Expect(jsFails({ => jsRecords(["global|g|demo|a","import|g|f|cangjie_js|f|Int32|0|as=static-method:" + name]) },
+                "unsafe JS property"),true)
+        }
+        for (name in ["__proto__", "constructor", "prototype"]) {
+            for (access in ["Int32|0|as=read", "Int32|1|r|JSObject|as=get-property", "Unit|2|r|JSObject|n|Int32|as=set-property"]) {
+                @Expect(jsFails({ => jsRecords(["provider|p|demo|./host.mjs","import|p|${name}|cangjie_js|f|${access}"]) },
+                    "unsafe JS property"),true)
+            }
+        }
+        // An exported class keeps its constructor member, and a module may export its own eval.
+        jsRecords(["export-class|demo|Box|Box|release","member|Box|ctor|constructor|make|Box|0"])
+        jsRecords(["provider|p|demo|./host.mjs","import|p|eval|cangjie_js|f|Int32|0|as=read"])
+    }
+
+    @TestCase
+    func RejectsMalformedAccessorResults(): Unit {
+        for ((owner, access, params) in [("g", "read", "0"), ("p", "read", "0"), ("p", "get", "0"),
+            ("g", "get-property", "1|r|JSObject"), ("p", "get-property", "1|r|JSObject")]) {
+            for (result in ["Unit", "Async<Int32>", "Async<Unit>"]) {
+                @Expect(jsFails({ => jsRecords(["provider|p|demo|./host.mjs","global|g|demo|app",
+                    "import|${owner}|x|cangjie_js|f|${result}|${params}|as=${access}"]) },"getter must return a value"),true)
+            }
+        }
+        for ((owner, access, params) in [("g", "write", "1|n|Int32"), ("p", "set", "1|n|Int32"),
+            ("g", "set-property", "2|r|JSObject|n|Int32")]) {
+            @Expect(jsFails({ => jsRecords(["provider|p|demo|./host.mjs","global|g|demo|app",
+                "import|${owner}|x|cangjie_js|f|Async<Unit>|${params}|as=${access}"]) },"setter"),true)
+        }
     }
 
     @TestCase

@@ -640,9 +640,11 @@ class CommandExit extends Error { constructor(code) { super('Command exited'); t
 function globalBinding(path,kind,name,label) {
   const owner = () => {
     let value = globalThis;
-    for (const part of path.split('.')) {
-      value = value[part];
-      check(value !== null && (typeof value === 'object' || typeof value === 'function'),'Missing global ' + label);
+    if (path !== 'globalThis') {
+      for (const part of path.split('.')) {
+        value = value[part];
+        check(value !== null && (typeof value === 'object' || typeof value === 'function'),'Missing global ' + label);
+      }
     }
     return value;
   };

@@ -352,6 +352,47 @@ class WasmJsSurfaceTest {
     }
 
     @TestCase
+    func unsafeGlobalPathsAreReported(): Unit {
+        for (path in ["Object.constructor", "host.__proto__", "Array.prototype", "constructor", "class", "a.return", "eval", "a.eval"]) {
+            expectProblem("@JS[global: \"${path}\"] foreign func f(): Int32", "invalid global path")
+            expectProblem("@JS[global: \"${path}\", setter, name: \"x\"] foreign func f(n: Int32): Unit", "invalid global path")
+            expectProblem("@JS[global: \"${path}\"] foreign class T {\nfunc f(): Int32\n}", "invalid global path")
+        }
+    }
+
+    @TestCase
+    func unsafePropertyNamesAreReported(): Unit {
+        for (name in ["__proto__", "constructor", "prototype", "eval"]) {
+            expectProblem("@JS[global, name: \"${name}\"] foreign func f(): Int32", "unsafe JS property")
+            expectProblem("@JS[global, setter, name: \"${name}\"] foreign func f(n: Int32): Unit", "unsafe JS property")
+            expectProblem("@JS[global: \"app\", name: \"${name}\"] foreign var v: Int32", "unsafe JS property")
+            expectProblem("@JS[global, name: \"${name}\"] foreign class T {\nfunc f(): Int32\n}", "unsafe JS property")
+            expectProblem("@JS[global] foreign class T {\n@JS[getter, name: \"${name}\"] func f(): Int32\n}", "unsafe JS property")
+            expectProblem("@JS[global] foreign class T {\nfunc ${name}(): Int32\n}", "unsafe JS property")
+        }
+        for (name in ["__proto__", "constructor", "prototype"]) {
+            expectProblem("@JS[module: \"./m.mjs\", getter, name: \"${name}\"] foreign func f(): Int32", "unsafe JS property")
+            expectProblem("@JS[module: \"./m.mjs\", name: \"${name}\"] foreign let v: Int32", "unsafe JS property")
+            expectProblem("@JS[module: \"./m.mjs\"] foreign class T {\nprop ${name}: Int32\n}", "unsafe JS property")
+            expectProblem("@JS[module: \"./m.mjs\"] foreign class T {\n@JS[setter, name: \"${name}\"] func f(n: Int32): Unit\n}",
+                "unsafe JS property")
+        }
+        // Reserved words are ordinary property names, and a module may export its own eval.
+        expectRows(#"@JS[global: "app", name: "delete"] foreign func f(): Int32"#, ["global|app|delete|Int32"])
+        expectRows(#"@JS[module: "./m.mjs", getter, name: "eval"] foreign func f(): Int32"#, ["provider|./m.mjs|eval|Int32|as=read"])
+    }
+
+    @TestCase
+    func asyncRequiresFunction(): Unit {
+        for (kind in ["class", "interface"]) {
+            expectProblem("@JS[global, async: true] foreign ${kind} T {\n@JS[getter] func getX(): Int32\n}", "async requires a function")
+            expectProblem("@JS[module: \"./m.mjs\", async: true] foreign ${kind} T {\nfunc f(): Int32\n}", "async requires a function")
+        }
+        expectProblem("@JS[global, async: true] foreign let v: Int32", "async requires a function")
+        expectRows("@JS[global, async: true] foreign func f(): Int32", ["global|globalThis|f|Async<Int32>"])
+    }
+
+    @TestCase
     func invalidAccessorSignaturesAreReported(): Unit {
         let cases = [
             ("getter", "func f(n: Int32): Int32", "must not take parameters"),
@@ -382,5 +423,17 @@ class WasmJsSurfaceTest {
         expectProblem("@JS[global] foreign class T {\n@JS[getter] func f<U>(): Int32\n}", "generic or local signature")
         expectProblem("@JS[global] foreign class T {\n@JS[setter] func f(n: Int32@local!): Unit\n}",
             "generic or local signature")
+        for (keyword in ["var", "let"]) {
+            expectProblem("@JS[global] foreign ${keyword} v: Int32@local!", "unsupported local boundary type in v")
+            expectProblem("@JS[module: \"./m.mjs\"] foreign ${keyword} v: Int32@local!", "unsupported local boundary type in v")
+        }
+    }
+
+    @TestCase
+    func staticPropertiesAreReported(): Unit {
+        for (member in ["static prop p: Int32", "static mut prop p: Int32", "@JS[property] static prop p: Int32"]) {
+            expectProblem("@JS[global] foreign class T {\n${member}\n}", "unsupported local or static property p")
+            expectProblem("@JS[module: \"./m.mjs\"] foreign class T {\n${member}\n}", "unsupported local or static property p")
+        }
     }
 }

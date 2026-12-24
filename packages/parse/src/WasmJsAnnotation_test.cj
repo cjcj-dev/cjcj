@@ -346,7 +346,8 @@ func identity<T>(x: T): T { x }
 
     @TestCase
     func memberAccessRejectsOtherOptionsAndOwners(): Unit {
-        for (options in ["[name: \"n\"]", "[getter, module: \"./m.mjs\"]", "[getter, global]", "[getter, async: true]"]) {
+        for (options in ["[name: \"n\"]", "[getter, module: \"./m.mjs\"]", "[getter, global]", "[getter, async: true]",
+            "[getter, global: false]", "[getter, async: false]", "[property, global: false, async: false]"]) {
             let (_, diag) = wasmJsFile("@JS[global] foreign class Thing {\n    @JS${options} func f(): Int32\n}")
             @Expect(diag.GetErrorCount() > 0, true)
         }

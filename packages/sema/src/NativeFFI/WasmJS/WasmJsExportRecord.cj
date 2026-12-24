@@ -65,7 +65,20 @@ public func jsValidateSpecifier(s: String): Unit {
 
 // A global path names the host object that owns the imported member, e.g. globalThis or Intl.
 public func jsValidateGlobalPath(s: String): Unit {
-    jsRequire(!s.split(".", removeEmpty: false).any { part => !jsIdentifier(part) }, "invalid global path " + s)
+    jsRequire(!s.split(".", removeEmpty: false).any { part =>
+        !jsIdentifier(part) || jsReserved(part) || jsPrototypeKey(part)
+    }, "invalid global path " + s)
+}
+
+// These keys reach the prototype chain of a host object instead of a member it owns.
+func jsPrototypeKey(s: String): Bool { return ["__proto__", "constructor", "prototype"].contains(s) }
+
+// Operations that access the named property itself.
+let jsPropertyOperations = ["read", "write", "get-property", "set-property"]
+
+// Host globals and property accesses use the name as a key on a live host object.
+func jsValidateProperty(name: String, host: Bool): Unit {
+    jsRequire(!jsPrototypeKey(name) && !(host && name == "eval"), "unsafe JS property " + name)
 }
 
 public func jsReserved(s: String): Bool {
@@ -130,6 +143,9 @@ public class JsOperation {
                 "invalid provider operation " + binding)
             width--
             if (["read","get"].contains(binding)) { jsRequire(count == 0, "getter takes arguments") }
+            if (["read","get","get-property"].contains(binding)) {
+                jsRequire(row[5] != "Unit" && !row[5].startsWith("Async<"), "getter must return a value: " + name)
+            }
             if (binding == "set" || binding == "write") { jsRequire(count == 1 && row[5] == "Unit", "invalid binding setter") }
             if (binding == "method") { jsRequire(count > 0, "missing method receiver") }
             if (binding == "get-property") { jsRequire(count == 1, "missing property receiver") }
@@ -348,6 +364,9 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                 jsRequire(host != providers.contains(f.owner), "unknown or ambiguous import owner " + f.owner)
                 jsRequire(if (host) { jsIdentifier(f.name) && operation != "as=get" && operation != "as=set" } else {
                     operation != "as=write" }, "invalid provider operation for " + f.name)
+                let binding = if (operation.startsWith("as=")) { operation.removePrefix("as=") } else { "" }
+                if (host || jsPropertyOperations.contains(binding)) { jsValidateProperty(f.name, host) }
+                if (binding.startsWith("static-method:")) { jsValidateProperty(binding.removePrefix("static-method:"), host) }
                 jsRequire(bindings.add(f.row[3] + "\t" + f.symbol), "invalid import " + f.symbol)
                 continue
             }
