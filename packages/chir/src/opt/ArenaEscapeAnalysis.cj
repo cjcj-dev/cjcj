@@ -993,46 +993,47 @@ private class ArenaEscapeGraph {
         return slot.kind == UInt8(LiteralKindIndex(LiteralKind.INT)) && slot.bits <= UInt64(Int32.Max)
     }
 
-    private func ClassRejection(ty: ChirTypeId, depth: Int64, inherited!: Bool = false): Option<ArenaEscapeReason> {
-        if (depth == 0 || !ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS)) {
+    private func ClassRejection(ty: ChirTypeId, depth: Int64): Option<ArenaEscapeReason> {
+        // The arguments must be concrete here. Whether each member then has a
+        // fixed layout is checked against the member types they produce.
+        if (!ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS) || IsGenericRelated(types, ty)) {
             return Some(ArenaEscapeReason.DynamicLayout)
         }
-        let row = types.ReadType(ty)
-        if (row.defId == ARENA_INVALID_ID) { return Some(ArenaEscapeReason.DynamicLayout) }
-        let def = types.ReadDefinition(row.defId)
+        let owner = ArenaConcreteClass.Of(types, ty) ?? return Some(ArenaEscapeReason.DynamicLayout)
+        return ClassRejection(owner, depth, inherited: false)
+    }
+
+    private func ClassRejection(owner: ArenaConcreteClass, depth: Int64, inherited!: Bool): Option<ArenaEscapeReason> {
+        if (depth == 0) { return Some(ArenaEscapeReason.DynamicLayout) }
+        let def = owner.def
         let generic = if (def.genericDecl == ARENA_INVALID_ID) { def } else { types.ReadDefinition(def.genericDecl) }
         if (generic.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID) {
-            let owner = types.ReadString(generic.packageName)
+            let home = types.ReadString(generic.packageName)
             let name = types.ReadString(def.sourceName)
-            if ((owner == REF_PACKAGE_NAME && name == STD_LIB_WEAK_REF) ||
-                (owner == CORE_PACKAGE_NAME && name == "FinalReference")) {
+            if ((home == REF_PACKAGE_NAME && name == STD_LIB_WEAK_REF) ||
+                (home == CORE_PACKAGE_NAME && name == "FinalReference")) {
                 return Some(ArenaEscapeReason.WeakOrFinalizable)
             }
         }
-        for (i in 0..def.methods.len) {
-            let method = types.ReadFunction(types.DeclarationIdAt(def.methods, i))
-            if (method.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER))) {
-                return Some(ArenaEscapeReason.WeakOrFinalizable)
-            }
-        }
+        if (owner.DeclaresFinalizer()) { return Some(ArenaEscapeReason.WeakOrFinalizable) }
+        // Object is imported by every package except std.core and has no fields.
+        if (inherited && IsObject(types, def.typeId)) { return None }
         if (def.superClass != ARENA_INVALID_ID) {
-            if (let Some(reason) <- ClassRejection(def.superClass, depth - 1, inherited: true)) { return Some(reason) }
+            let parent = owner.Superclass() ?? return Some(ArenaEscapeReason.DynamicLayout)
+            if (let Some(reason) <- ClassRejection(parent, depth - 1, inherited: true)) { return Some(reason) }
         }
         let attrs = (def.attrBits, def.attrHigh)
-        // Closure implementation classes can inherit a generic, fieldless base.
-        let genericLayout = generic.genericParams.len != 0 &&
-            (!inherited || def.genericDecl != ARENA_INVALID_ID || def.members.len != 0)
-        if (def.isInterface || genericLayout || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
-            ArenaHasAttr(attrs, Attribute.FOREIGN) || !FixedMembers(def, depth - 1)) {
+        let specialized = def.genericDecl != ARENA_INVALID_ID && generic.genericParams.len != 0
+        if (def.isInterface || specialized || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
+            ArenaHasAttr(attrs, Attribute.FOREIGN) || !FixedMembers(owner, depth - 1)) {
             return Some(ArenaEscapeReason.DynamicLayout)
         }
         return None
     }
 
-    private func FixedMembers(def: DefSlot, depth: Int64): Bool {
-        for (i in 0..def.members.len) {
-            let member = types.ReadMember(types.DeclarationIdAt(def.members, i))
-            if (!FixedLayout(member.typeId, depth)) { return false }
+    private func FixedMembers(owner: ArenaConcreteClass, depth: Int64): Bool {
+        for (i in 0..owner.def.members.len) {
+            if (!FixedLayout(owner.MemberType(i) ?? return false, depth)) { return false }
         }
         return true
     }
@@ -1050,8 +1051,8 @@ private class ArenaEscapeGraph {
                 }
                 true
             case TypeKind.TYPE_STRUCT =>
-                let def = types.ReadDefinition(row.defId)
-                def.genericParams.len == 0 && FixedMembers(def, depth - 1)
+                let owner = ArenaConcreteClass.Of(types, ty) ?? return false
+                owner.def.genericParams.len == 0 && FixedMembers(owner, depth - 1)
             case _ => false
         }
     }

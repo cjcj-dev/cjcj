@@ -23,6 +23,61 @@ class ArenaScalarReplacementTest {
         return ty
     }
 
+    private func GenericClass(ir: OptIR, name: String, params: Array<ChirTypeId>, fields: Array<ChirTypeId>,
+        base!: ChirTypeId = ARENA_INVALID_ID): DefId {
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, ir.pkg.name, name, source: name)
+        ir.SetNominalType(def, ir.types.GetClassTy(def, params))
+        var row = ir.types.ReadDefinition(def)
+        row.genericParams = ir.types.StoreDeclarationIds(params)
+        row.superClass = base
+        ir.types.SetDefinition(def, row)
+        for (i in 0..fields.size) { ir.Field(def, "field" + i.toString(), fields[i]) }
+        return def
+    }
+
+    private func ImportedObject(ir: OptIR): ChirTypeId {
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Object", source: "Object")
+        let ty = ir.types.GetClassTy(def, [])
+        var row = ir.types.ReadDefinition(def)
+        row.typeId = ty
+        row.attrBits = ArenaAttr(Attribute.IMPORTED)
+        ir.types.SetDefinition(def, row)
+        return ty
+    }
+
+    private func SetSuper(ir: OptIR, def: DefId, base: ChirTypeId): Unit {
+        var row = ir.types.ReadDefinition(def)
+        row.superClass = base
+        ir.types.SetDefinition(def, row)
+    }
+
+    private func AddFinalizer(ir: OptIR, def: DefId): Unit {
+        let finalize = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "finalize")
+        finalize.SetFuncKind(FuncKind.FINALIZER)
+        finalize.SetOwner(def)
+        ir.types.AddDefMethod(def, finalize.id)
+    }
+
+    // The shape inlined constructors leave: allocate, view as Object, register,
+    // and cast the registered reference back before writing any field.
+    private func RegisteredAllocation(ir: OptIR, name: String, object: ChirTypeId, ty: ChirTypeId): OptFn {
+        let int = ir.types.GetInt64Ty()
+        let caller = ir.Declare(ir.types.GetFuncTy([int], int), name)
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let self = Registered(ir, entry, object, ty, slot)
+        entry.emit.CreateStoreElementRef(caller.Param(0), self, [0], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(int, self, [0], entry.id)))
+        return caller
+    }
+
+    private func Registered(ir: OptIR, entry: OptBlock, object: ChirTypeId, ty: ChirTypeId, slot: IrVal): IrVal {
+        let objectRef = ir.types.GetRefTy(object)
+        let view = entry.emit.CreateClassStaticCast(objectRef, slot, entry.id)
+        let registered = entry.emit.CreateIntrinsic(objectRef, IntrinsicKind.REGISTER_FINALIZER, [view], [], entry.id)
+        return entry.emit.CreateClassStaticCast(ir.types.GetRefTy(ty), registered, entry.id)
+    }
+
     private func Def(caller: OptFn, value: IrVal): ExprId { caller.emit.DefExpr(value) }
 
     private func Exprs(caller: OptFn, kind: ExprKind): Array<ExprId> {
@@ -306,6 +361,129 @@ class ArenaScalarReplacementTest {
 
         CheckUnchanged(caller)
         @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 1)
+    }
+
+    @TestCase
+    func NoopRegistrationDoesNotBlockScalarization(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let object = ImportedObject(ir)
+        let base = Subclass(ir, object, "Base", [int])
+        let plain = RegisteredAllocation(ir, "plain", object, base)
+        let derived = RegisteredAllocation(ir, "derived", object, Subclass(ir, base, "Derived", [int]))
+        let pkg = ir.Finish()
+
+        ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2)
+        for (caller in [plain, derived]) {
+            caller.Verify()
+            for (kind in [ExprKind.ALLOCATE, ExprKind.INTRINSIC, ExprKind.CLASS_STATIC_CAST, ExprKind.FIELD]) {
+                @Expect(Exprs(caller, kind).size, 0)
+            }
+        }
+    }
+
+    @TestCase
+    func ConcreteGenericFieldsUseTheirTypeArguments(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let object = ImportedObject(ir)
+        let a = ir.types.InternGenericType("A", "A")
+        let b = ir.types.InternGenericType("B", "B")
+        let t = ir.types.InternGenericType("T", "T")
+        let pairDef = GenericClass(ir, "Pair", [a, b], [a, b], base: object)
+        let boxDef = GenericClass(ir, "Box", [t], [t], base: object)
+        // Sub<T> <: Pair<Int64, T> passes its own parameter to the superclass.
+        let subDef = GenericClass(ir, "Sub", [t], [t], base: ir.types.GetClassTy(pairDef, [int, t]))
+        let box = RegisteredAllocation(ir, "box", object, ir.types.GetClassTy(boxDef, [int]))
+        let sub = ir.types.GetClassTy(subDef, [bool])
+        let view = ir.types.GetClassTy(pairDef, [int, bool])
+        let caller = ir.Declare(ir.types.GetFuncTy([int, bool], bool), "sub")
+        let entry = caller.Group().Block()
+        let self = Registered(ir, entry, object, sub, entry.Allocate(ir.types.GetRefTy(sub), sub))
+        let base = entry.emit.CreateClassStaticCast(ir.types.GetRefTy(view), self, entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(0), base, [0], entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(1), base, [1], entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(1), self, [2], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(bool, self, [1], entry.id)))
+        let pkg = ir.Finish()
+
+        ArenaScalarReplacement.RunOnPackage(pkg)
+        for (fn in [box, caller]) {
+            fn.Verify()
+            for (kind in [ExprKind.ALLOCATE, ExprKind.INTRINSIC, ExprKind.CLASS_STATIC_CAST, ExprKind.FIELD]) {
+                @Expect(Exprs(fn, kind).size, 0)
+            }
+        }
+    }
+
+    @TestCase
+    func UnspecializedGenericAllocationStays(): Unit {
+        let ir = OptIR("scalar")
+        let t = ir.types.InternGenericType("T", "T")
+        let u = ir.types.InternGenericType("U", "U")
+        let ty = ir.types.GetClassTy(GenericClass(ir, "Box", [t], [t]), [u])
+        let caller = ir.Declare(ir.types.GetFuncTy([u], u), "open", generics: [u])
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(u, slot, [0], entry.id)))
+        ir.Finish()
+
+        CheckUnchanged(caller)
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 1)
+    }
+
+    @TestCase
+    func FinalizableAllocationsKeepTheirRegistration(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let object = ImportedObject(ir)
+        let (own, ownTy) = Class(ir, "Own", [int])
+        SetSuper(ir, own, object)
+        AddFinalizer(ir, own)
+        let inheritedTy = Subclass(ir, ownTy, "Inherited", [int])
+        let t = ir.types.InternGenericType("T", "T")
+        let generic = GenericClass(ir, "Generic", [t], [t], base: object)
+        AddFinalizer(ir, generic)
+        // The methods of an imported class are not known to be complete.
+        let (hidden, hiddenTy) = Class(ir, "Hidden", [int])
+        SetSuper(ir, hidden, object)
+        var row = ir.types.ReadDefinition(hidden)
+        row.attrBits = ArenaAttr(Attribute.IMPORTED)
+        ir.types.SetDefinition(hidden, row)
+        let importedBase = Subclass(ir, hiddenTy, "ImportedBase", [])
+        let callers = [
+            RegisteredAllocation(ir, "own", object, ownTy),
+            RegisteredAllocation(ir, "inherited", object, inheritedTy),
+            RegisteredAllocation(ir, "generic", object, ir.types.GetClassTy(generic, [int])),
+            RegisteredAllocation(ir, "imported", object, hiddenTy),
+            RegisteredAllocation(ir, "importedBase", object, importedBase)
+        ]
+        ir.Finish()
+
+        for (caller in callers) {
+            CheckUnchanged(caller)
+            @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 1)
+            @Expect(Exprs(caller, ExprKind.INTRINSIC).size, 1)
+        }
+    }
+
+    @TestCase
+    func UnknownReceiversKeepTheirRegistration(): Unit {
+        let ir = OptIR("scalar")
+        let object = ImportedObject(ir)
+        let ty = Subclass(ir, object, "Open", [ir.types.GetInt64Ty()])
+        let ref = ir.types.GetRefTy(ty)
+        let caller = ir.Declare(ir.types.GetFuncTy([ref], ir.types.GetUnitTy()), "receiver")
+        let entry = caller.Group().Block()
+        // The dynamic class may be a subclass that declares ~init().
+        Registered(ir, entry, object, ty, caller.Param(0))
+        entry.Exit()
+        ir.Finish()
+
+        CheckUnchanged(caller)
+        @Expect(Exprs(caller, ExprKind.INTRINSIC).size, 1)
     }
 
     @TestCase

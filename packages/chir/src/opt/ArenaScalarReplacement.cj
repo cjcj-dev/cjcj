@@ -14,6 +14,9 @@ let ARENA_SROA_CFG_SLOTS_PER_CANDIDATE: Int64 = 3
 
 public class ArenaScalarReplacement {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Int64 {
+        let dropped = pkg.typeArena.WithReadOnlyTypes({ =>
+            RunArenaLocalPass(pkg, jobs, { body => DropNoopRegistrations(body) })
+        })
         // Lock-free type reads for the parallel escape workers; the analysis
         // never interns types.
         let analysis = pkg.typeArena.WithReadOnlyTypes({ => ArenaEscapeAnalysis.AnalyzePackage(pkg, jobs: jobs) })
@@ -26,15 +29,67 @@ public class ArenaScalarReplacement {
         // The CFG rewrite may intern new scalar slot types and zero constants
         // into the shared type arena. Visit bodies in declaration order on one
         // worker so shared IDs do not depend on scheduling; keep jobs at 1.
-        return linear + RunArenaLocalPass(pkg, 1, { body =>
+        return dropped + linear + RunArenaLocalPass(pkg, 1, { body =>
             let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
             Rewrite(body, facts, acrossCFG: true)
         })
     }
 
     public static func Run(body: ChirFuncArena): Int64 {
+        let dropped = DropNoopRegistrations(body)
         let facts = ArenaEscapeAnalysis.AnalyzeFunction(body)
-        Rewrite(body, facts, acrossCFG: false) + Rewrite(body, facts, acrossCFG: true)
+        dropped + Rewrite(body, facts, acrossCFG: false) + Rewrite(body, facts, acrossCFG: true)
+    }
+
+    // Object.init registers its receiver for finalization, and inlining copies
+    // that call next to every allocation. The runtime ignores objects whose
+    // class has no ~init(), but the call still looks like an escape. Drop it
+    // when the receiver is an allocation of a class that can never have one.
+    // Any other receiver may be a finalizable subclass and keeps its call.
+    private static func DropNoopRegistrations(body: ChirFuncArena): Int64 {
+        if (body.RootGroup() == ARENA_INVALID_ID) { return 0 }
+        let noop = ArrayList<ExprId>()
+        for (expr in 0..body.ExprCount() where !body.IsDeleted(expr) && IsRegistration(body, expr)) {
+            if (IsNeverFinalized(body, body.Operand(expr, 0))) { noop.add(expr) }
+        }
+        if (noop.isEmpty()) { return 0 }
+        let protectedValues = ArenaOptProtectedValues(body)
+        var changed = 0i64
+        for (expr in noop) {
+            let result = body.ReadExpr(expr).result
+            let receiver = body.Operand(expr, 0)
+            if (result == ARENA_INVALID_ID || protectedValues.contains(result) ||
+                body.ReadValue(result).typeId != body.ReadValue(receiver).typeId) { continue }
+            if (changed == 0) { body.Unfreeze() }
+            body.ReplaceUses(result, receiver)
+            body.RemoveExpr(expr)
+            changed++
+        }
+        if (changed != 0) { ChirArenaVerifier.Verify(body) }
+        return changed
+    }
+
+    private static func IsRegistration(body: ChirFuncArena, expr: ExprId): Bool {
+        ArenaKind(body, expr) == ExprKind.INTRINSIC &&
+            ArenaPayloadIntrinsic(body, expr) == IntrinsicKind.REGISTER_FINALIZER
+    }
+
+    private static func IsNeverFinalized(body: ChirFuncArena, receiver: ValId): Bool {
+        let types = body.Types()
+        var value = receiver
+        while (true) {
+            let def = body.ReadValue(value).defExpr
+            if (def == ARENA_INVALID_ID || body.IsDeleted(def)) { return false }
+            if (ArenaKind(body, def) == ExprKind.ALLOCATE) {
+                let ty = ArenaPayloadType(body, def)
+                if (!IsClass(types, ty)) { return false }
+                let owner = ArenaConcreteClass.Of(types, ty) ?? return false
+                return owner.NeverFinalized()
+            }
+            if (ArenaKind(body, def) != ExprKind.CLASS_STATIC_CAST && !IsRegistration(body, def)) { return false }
+            value = body.Operand(def, 0)
+        }
+        return false
     }
 
     private static func Rewrite(body: ChirFuncArena, facts: ArenaEscapeFunctionFacts, acrossCFG!: Bool): Int64 {
@@ -412,11 +467,14 @@ private class ArenaFieldScalarizer {
     }
 
     private func IsSuperclassOf(target: ChirTypeId, ty: ChirTypeId): Bool {
-        var owner = ty
-        while (owner != ARENA_INVALID_ID) {
-            if (owner == target) { return true }
-            if (!IsClass(types, owner) || types.ReadType(owner).defId == ARENA_INVALID_ID) { return false }
-            owner = types.ReadDefinition(types.ReadType(owner).defId).superClass
+        if (target == ty) { return true }
+        if (!IsClass(types, target) || !IsClass(types, ty) ||
+            types.ReadType(target).modal != types.ReadType(ty).modal) { return false }
+        var owner = ArenaConcreteClass.Of(types, ty) ?? return false
+        while (owner.def.superClass != ARENA_INVALID_ID) {
+            if (owner.def.superClass == target) { return true }
+            owner = owner.Superclass() ?? return false
+            if (owner.Names(target)) { return true }
         }
         return false
     }
@@ -488,10 +546,17 @@ private class ArenaFieldScalarizer {
         let row = types.ReadType(ty)
         if (row.defId == ARENA_INVALID_ID || row.modal != 0) { return false }
         let def = types.ReadDefinition(row.defId)
-        let generic = row.argLen != 0 || def.genericDecl != ARENA_INVALID_ID || def.genericParams.len != 0
-        if ((generic && (!inherited || def.members.len != 0)) || def.isCStruct ||
-            ArenaHasAttr((def.attrBits, def.attrHigh), Attribute.IMPORTED) ||
-            ArenaHasAttr((def.attrBits, def.attrHigh), Attribute.FOREIGN)) { return false }
+        let attrs = (def.attrBits, def.attrHigh)
+        // The arguments of a generic class give its fields their types. An
+        // inherited class is spelled with its subclass's parameters instead.
+        let generic = if (IsClass(types, ty)) { !inherited && IsGenericRelated(types, ty) } else {
+            row.argLen != 0 || def.genericParams.len != 0
+        }
+        let specialized = def.genericDecl != ARENA_INVALID_ID && (!inherited || def.members.len != 0)
+        let imported = ArenaHasAttr(attrs, Attribute.IMPORTED) && !(inherited && IsObject(types, ty))
+        if (generic || specialized || imported || def.isCStruct || ArenaHasAttr(attrs, Attribute.FOREIGN)) {
+            return false
+        }
         // The backend gives these classes special GC and volatile accesses.
         return def.packageName == ARENA_INVALID_ID || types.ReadString(def.packageName) != CORE_PACKAGE_NAME ||
             def.sourceName == ARENA_INVALID_ID ||
@@ -504,24 +569,23 @@ private class ArenaFieldScalarizer {
             return Some(types.TypeArgument(ty, UInt32(index)))
         }
         // CHIR numbers inherited fields before fields declared in the class.
-        let members = ArrayList<ArenaSpan>()
-        var owner = ty
-        while (owner != ARENA_INVALID_ID) {
-            if (!(IsClass(types, owner) || IsStruct(types, owner)) ||
-                !OrdinaryNominal(owner, inherited: owner != ty)) { return None }
-            let def = types.ReadDefinition(types.ReadType(owner).defId)
-            members.add(def.members)
-            owner = def.superClass
+        let owners = ArrayList<ArenaConcreteClass>()
+        var declared = ty
+        var owner = ArenaConcreteClass.Of(types, ty) ?? return None
+        while (true) {
+            if (!(IsClass(types, declared) || IsStruct(types, declared)) ||
+                !OrdinaryNominal(declared, inherited: !owners.isEmpty())) { return None }
+            owners.add(owner)
+            declared = owner.def.superClass
+            if (declared == ARENA_INVALID_ID) { break }
+            owner = owner.Superclass() ?? return None
         }
         var offset = index
-        for (i in 0..members.size) {
-            let span = members[members.size - 1 - i]
-            if (offset < UInt64(span.len)) {
-                let member = types.ReadMember(types.DeclarationIdAt(span, UInt32(offset)))
-                if (member.typeId == ARENA_INVALID_ID) { return None }
-                return Some(member.typeId)
-            }
-            offset -= UInt64(span.len)
+        for (i in 0..owners.size) {
+            let holder = owners[owners.size - 1 - i]
+            let count = UInt64(holder.def.members.len)
+            if (offset < count) { return holder.MemberType(UInt32(offset)) }
+            offset -= count
         }
         return None
     }
