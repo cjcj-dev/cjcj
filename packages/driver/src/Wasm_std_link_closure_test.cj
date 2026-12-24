@@ -134,7 +134,9 @@ class WasmFinalLinkTest {
 @When[os == "Linux"]
 @Test
 class WasmProductDriverTest {
-    private func checkProduct(target: String, product: String, features: Bool): Unit {
+    // `sysroots` are the WASI library directories that exist; `selected` is the one the link must use.
+    private func checkProduct(target: String, product: String, features: Bool,
+        sysroots!: Array<String> = ["wasm32-wasi"], selected!: String = "wasm32-wasi"): Unit {
         let root = FSDirectory.createTemp(".").toString()
         let manager = TempFileManager.Instance()
         try (diag = DiagnosticEngine()) {
@@ -145,11 +147,14 @@ class WasmProductDriverTest {
             }
             @Assert(FileUtil.WriteToFile(root + "/third_party/llvm/lib/libcjcj-llvm-passes-plugin.so", ""))
             let js = target == "wasm32-js"
-            let sysLib = root + "/third_party/wasi-sysroot/lib/wasm32-wasi" +
-                if (features) { "-threads" } else { "" }
+            let suffix = if (features) { "-threads" } else { "" }
+            let sysLib = root + "/third_party/wasi-sysroot/lib/" + selected + suffix
             if (!js) {
-                @Assert(FileUtil.CreateDirs(sysLib + "/"), 0)
-                @Assert(FileUtil.WriteToFile(sysLib + "/libc.a", ""))
+                for (name in sysroots) {
+                    let dir = root + "/third_party/wasi-sysroot/lib/" + name + suffix
+                    @Assert(FileUtil.CreateDirs(dir + "/"), 0)
+                    @Assert(FileUtil.WriteToFile(dir + "/libc.a", ""))
+                }
             }
             let source = root + "/input.cj"
             @Assert(FileUtil.WriteToFile(source, ""))
@@ -198,6 +203,9 @@ class WasmProductDriverTest {
             @Expect(ld.contains("--export=_start"), js && product == "exe")
             @Expect(ld.contains(sysLib + "/crt1-command.o"), !reactor)
             @Expect(ld.contains("-L" + sysLib), !js)
+            for (name in ["wasm32-wasi", "wasm32-wasip1"] where name != selected) {
+                @Expect(ld.contains("-L" + root + "/third_party/wasi-sysroot/lib/" + name + suffix), false)
+            }
             @Expect(ld.contains("--shared-memory"), features)
             @Expect(ld.contains("--import-memory"), features)
             @Expect(ld.contains("--max-memory=33554432"), features)
@@ -227,5 +235,18 @@ class WasmProductDriverTest {
     @TestCase
     func ThreadedProducts(): Unit {
         for (target in ["wasm32-js", "wasm32-wasi"]) { checkProduct(target, "dylib", true) }
+    }
+
+    // Both target spellings link against either sysroot layout; the wasip1 directory wins when both exist.
+    @TestCase
+    func WasiTargetAndSysrootAliases(): Unit {
+        for (target in ["wasm32-wasi", "wasm32-wasip1"]) {
+            for (threads in [false, true]) {
+                checkProduct(target, "exe", threads)
+                checkProduct(target, "exe", threads, sysroots: ["wasm32-wasip1"], selected: "wasm32-wasip1")
+                checkProduct(target, "exe", threads, sysroots: ["wasm32-wasi", "wasm32-wasip1"],
+                    selected: "wasm32-wasip1")
+            }
+        }
     }
 }

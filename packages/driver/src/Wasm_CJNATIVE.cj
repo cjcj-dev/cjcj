@@ -8,9 +8,14 @@ public class Wasm_CJNATIVE <: Gnu {
         super(driver, driverOptions, backendCmds)
     }
 
+    // wasm32-wasip1 is the current name of wasm32-wasi. Newer wasi-sdk sysroots use it for the library
+    // directory, while wasi-sysroot 21 only has the legacy name.
     private func WasiSysrootLibPath(): String {
-        let abi = if (driverOptions.wasmThreads) { "wasm32-wasi-threads" } else { "wasm32-wasi" }
-        return FileUtil.JoinPath(driver.cangjieHome, "third_party/wasi-sysroot/lib/" + abi)
+        let lib = FileUtil.JoinPath(driver.cangjieHome, "third_party/wasi-sysroot/lib")
+        let threads = if (driverOptions.wasmThreads) { "-threads" } else { "" }
+        let current = FileUtil.JoinPath(lib, "wasm32-wasip1" + threads)
+        if (FileUtil.FileExist(FileUtil.JoinPath(current, "libc.a"))) { return current }
+        return FileUtil.JoinPath(lib, "wasm32-wasi" + threads)
     }
 
     private func CangjieLibPath(): String {
