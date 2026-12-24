@@ -431,7 +431,7 @@ jobs:
         # stdx and tools are added by host-sdk-extras-darwin-x64 in release.yml.
         mkdir -p ../host-sdk/.host
         cp ../base/*.ref ../host-sdk/.host/
-        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk --zstd
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true

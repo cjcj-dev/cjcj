@@ -1375,7 +1375,7 @@ test('Prepare restores a packed native base before any native work on a full war
   for (const step of steps.slice(start + 1).filter(s => !exempt(s)))
     assert.ok(step.if?.includes(gate), `${step.name ?? step.uses ?? step.id} must skip on a packed hit`);
   const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact'));
-  assert.deepEqual(uploads.map(s => s.with.path), ['runtime-tests.tar', 'native-base.tar']);
+  assert.deepEqual(uploads.map(s => s.with.path), ['${{ runner.temp }}/sccache-artifact/sccache.tar', 'runtime-tests.tar', 'native-base.tar']);
   assert.ok(steps.indexOf(save) > steps.findIndex(s => s.name === 'Archive native base'));
 });
 

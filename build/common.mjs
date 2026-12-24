@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import sync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const loadPins = () =>
@@ -163,7 +164,55 @@ function extractZip(archive, dest, args) {
 export function extractArchive(archive, dest, args = []) {
   ensureDir(dest);
   if (process.platform !== 'win32' && /\.zip$/i.test(archive)) return extractZip(archive, dest, args);
-  run(tar(), ['-xf', archive, '-C', dest, ...args]);
+  run(...extractTarCommand(archive, dest, args));
+}
+
+/** True when `file` starts with a zstd frame, whatever its name is. */
+export function isZstdFile(file) {
+  let fd;
+  try {
+    fd = sync.openSync(file, 'r');
+    const head = Buffer.alloc(4);
+    return sync.readSync(fd, head, 0, 4, 0) === 4 && head.readUInt32LE() === 0xfd2fb528;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) sync.closeSync(fd);
+  }
+}
+
+export const zstdSupported = () => typeof zlib.createZstdCompress === 'function';
+const zstdTarScript = path.join(repo, 'build/ci/zstd-tar.mjs');
+
+// GNU tar can pipe through the zstd program. Windows' bsdtar and a host without zstd cannot.
+let zstdProgram;
+function gnuTarWithZstd(command) {
+  if (process.platform !== 'linux' && path.basename(command) !== 'gtar') return false;
+  zstdProgram ??= childProcess.spawnSync('zstd', ['--version'], { stdio: 'ignore' }).status === 0;
+  return zstdProgram;
+}
+
+/** [command, arguments] packing `args` (tar options and members, without -cf) into `archive`. */
+export function zstdPackCommand(archive, args, { native = gnuTarWithZstd(tar()) } = {}) {
+  // Level 1: the reader is one download away, this is not storage.
+  if (native) return [tar(), ['--use-compress-program=zstd -T0 -1', '-cf', archive, ...args]];
+  return [process.execPath, [zstdTarScript, 'pack', archive, tar(), '-cf', '-', ...args]];
+}
+
+/** [command, arguments] unpacking a zstd `archive`; `args` are tar options without -xf. */
+export function zstdExtractCommand(archive, args, { native = gnuTarWithZstd(tar()) } = {}) {
+  if (native) return [tar(), ['--use-compress-program=zstd', '-xf', archive, ...args]];
+  return [process.execPath, [zstdTarScript, 'extract', archive, tar(), '-xf', '-', ...args]];
+}
+
+/**
+ * [command, arguments] unpacking a tar. Workflow hand-offs keep their .tar name when compressed, so
+ * zstd is recognised by content; a *.zst name stays with tar's own decompressor.
+ */
+export function extractTarCommand(archive, dest, args = []) {
+  if (zstdSupported() && !/\.zst$/i.test(archive) && isZstdFile(archive))
+    return zstdExtractCommand(archive, ['-C', dest, ...args]);
+  return [tar(), ['-xf', archive, '-C', dest, ...args]];
 }
 
 // Copy the host SDK and overlay only target resources, keeping host binaries intact.

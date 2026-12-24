@@ -16,7 +16,7 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyTree, ensureDir, extractArchive, loadPins, repo, rmrf, run, tar } from '../common.mjs';
+import { copyTree, ensureDir, extractArchive, extractTarCommand, loadPins, repo, rmrf, run, tar } from '../common.mjs';
 import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
@@ -186,7 +186,7 @@ async function extractArchiveAsync(archive, dest) {
     extractArchive(archive, dest);
     return;
   }
-  await runAsync(tar(), ['-xf', archive, '-C', dest]);
+  await runAsync(...extractTarCommand(archive, dest));
 }
 
 export async function downloadOverlays({

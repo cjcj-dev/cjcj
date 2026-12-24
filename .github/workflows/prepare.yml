@@ -311,6 +311,7 @@ jobs:
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       with:
         component: native
+        artifact-fallback: 'true'
         platform: &native_sccache_platform ${{ (startsWith(env.PLATFORM, 'darwin-') || (env.PLATFORM == 'windows-x64' && runner.os == 'Linux')) && format('v5-linux-cross-{0}', env.PLATFORM) || env.PLATFORM }}
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
@@ -361,6 +362,28 @@ jobs:
         platform: *native_sccache_platform
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
+    # actions/cache evicts and is scoped to a branch; this copy is what the next Prepare starts from
+    # when the entry is gone (build/ci/sccache-artifact.mjs). Never worth failing the job for.
+    - name: Archive the native sccache
+      id: sccache_archive
+      if: runner.os != 'Windows' && steps.llvm_session.outcome == 'success' && steps.llvm_session.outputs.backend == 'local'
+      continue-on-error: true
+      env:
+        SCCACHE_PLATFORM: *native_sccache_platform
+      run: |-
+        mkdir -p "$RUNNER_TEMP/sccache-artifact"
+        node build/setup.mjs pack --archive "$RUNNER_TEMP/sccache-artifact/sccache.tar" --dir "$RUNNER_TEMP/sccache-native" --zstd
+        echo "name=sccache-native-$SCCACHE_PLATFORM" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@v7.0.2
+      if: steps.sccache_archive.outputs.name != ''
+      continue-on-error: true
+      with:
+        overwrite: true
+        name: ${{ steps.sccache_archive.outputs.name }}
+        path: ${{ runner.temp }}/sccache-artifact/sccache.tar
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: 30
     # The only upload of this artifact: from native-runtime on a miss, from the packed cache on a hit.
     - uses: actions/upload-artifact@v7.0.2
       if: startsWith(env.PLATFORM, 'linux-')
@@ -372,7 +395,7 @@ jobs:
         if-no-files-found: error
     - name: Archive native base
       if: steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --archive native-base.tar --dir ../base
+      run: node build/setup.mjs pack --archive native-base.tar --dir ../base --zstd
     - uses: actions/cache/save@v6.1.0
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:
@@ -696,6 +719,7 @@ jobs:
       with:
         component: native-shard${{ matrix.shard }}
         restore-from: native
+        artifact-fallback: 'true'
         platform: *native_sccache_platform
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
@@ -1141,7 +1165,7 @@ jobs:
         cp ../base/{llvm,runtime}.ref ../host-sdk/.host/
         printf '%s\n' "$GITHUB_SHA" > ../host-sdk/.host/compiler.ref
         printf '%s\n' "$VERSION" > ../host-sdk/.host/version
-        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk --zstd
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true

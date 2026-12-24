@@ -367,12 +367,46 @@ export function stageWasmStdx(crossDirs, tuples, stage) {
   return stage;
 }
 
+/** 7-Zip's command line program on a Windows host, or null. */
+export function sevenZip({ env = process.env, exists = fs.existsSync, platform = process.platform } = {}) {
+  if (platform !== 'win32') return null;
+  const dirs = [
+    ...(env.PATH || env.Path || '').split(';'),
+    ...[env.ProgramFiles, env.ProgramW6432].filter(Boolean).map((dir) => dir + '\\7-Zip'),
+  ];
+  return dirs.filter(Boolean).map((dir) => dir + '\\7z.exe').find((file) => exists(file)) || null;
+}
+
+function hasSymlink(root) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return true;
+    if (entry.isDirectory() && hasSymlink(path.join(root, entry.name))) return true;
+  }
+  return false;
+}
+
+/**
+ * [command, arguments, options] zipping `entries` of `dir` with 7-Zip on every core, or null when
+ * bsdtar (one core) has to do it: no 7-Zip, or a link, which 7-Zip would store as a copy.
+ * -mx=3 is 7-Zip's fast deflate; the result is an ordinary deflate .zip.
+ */
+export function parallelZipCommand({ program = sevenZip(), archive, dir, entries }) {
+  if (!program || entries.some((entry) => {
+    const file = path.join(dir, entry);
+    const stat = fs.lstatSync(file);
+    return stat.isSymbolicLink() || (stat.isDirectory() && hasSymlink(file));
+  })) return null;
+  return [program, ['a', '-tzip', '-mm=Deflate', '-mx=3', '-mmt=on', '-bso0', '-bsp0', path.resolve(archive), ...entries], { cwd: dir }];
+}
+
 /** Zips the contents of `dir` (tuple directories at the zip root, like official cangjie-stdx). */
 export function zipDirectoryContents(dir, archive) {
   const entries = fs.readdirSync(dir).sort();
   if (!entries.length) throw Error('nothing to archive in ' + dir);
   rmrf(archive);
-  if (process.platform === 'win32')
+  const zip = parallelZipCommand({ archive, dir, entries });
+  if (zip) run(...zip);
+  else if (process.platform === 'win32')
     run(tar(), ['--format', 'zip', '-cf', path.resolve(archive), '-C', dir, ...entries]);
   else run('zip', ['-q', '-r', '-y', path.resolve(archive), ...entries], { cwd: dir });
 }

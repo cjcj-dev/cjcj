@@ -532,6 +532,20 @@ export const SUBCOMMANDS = Object.freeze({
     const { seeded, skipped } = seedCache(options.from, options.dir);
     console.log(`llvm-shard: seeded ${seeded} shard sccache files into ${options.dir} (${skipped} already present)`);
   },
+  async 'download-start'(options) {
+    const { startDownload } = await import('./ci/background-download.mjs');
+    const list = startDownload({ name: options.name, artifacts: process.env.ARTIFACTS, dir: options.dir });
+    console.log(`downloading in the background: ${list.map(({ artifact }) => artifact).join(', ')}`);
+  },
+  async 'download-wait'(options) {
+    const { waitDownload } = await import('./ci/background-download.mjs');
+    console.log(`background download '${options.name}' took ${await waitDownload({ name: options.name })}s`);
+  },
+  async 'sccache-artifact-restore'(options) {
+    const { restoreSccacheArtifact } = await import('./ci/sccache-artifact.mjs');
+    const run = restoreSccacheArtifact({ name: options.name, dir: options.dir });
+    console.log(run ? `sccache: started from ${options.name} of Prepare run ${run}` : `sccache: no usable ${options.name} artifact`);
+  },
   async 'sccache-backend'(options) {
     const { sccacheBackend } = await import('./ci/sccache-backend.mjs');
     const result = sccacheBackend({

@@ -1109,7 +1109,7 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-linux-x64']);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-linux-x64', ...sdks]);
   // Packaging jobs depend strictly on their exact required producers.
-  assert.deepEqual(jobs['package-windows-native'].needs, ['plan', 'host-sdk-extras-windows-x64']);
+  assert.deepEqual(jobs['package-windows-native'].needs, ['plan', 'host-sdk-extras-stdx-windows-x64', 'host-sdk-extras-tools-windows-x64']);
   assert.deepEqual(jobs['package-linux-aarch64'].needs, ['plan', 'host-sdk-extras-linux-aarch64', 'host-sdk-extras-windows-x64']);
   // Only jobs that touch Mach-O wait for the Apple SDKs, so a cold SDK cache never delays the others.
   for (const [name, job] of Object.entries(jobs)) {
@@ -1167,7 +1167,7 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.equal(simReused.startTime['host-sdk-extras-stdx-windows-x64'], simReused.endTime['host-sdk-windows-x64']);
   assert.ok(simReused.startTime['host-sdk-extras-tools-windows-x64'] < simReused.endTime['host-sdk-linux-x64'],
     'windows extras must not wait for slower linux-x64 core');
-  assert.equal(simReused.startTime['package-windows-native'], simReused.endTime['host-sdk-extras-windows-x64']);
+  assert.equal(simReused.startTime['package-windows-native'], simReused.endTime['host-sdk-extras-tools-windows-x64']);
   assert.ok(simReused.startTime['package-windows-native'] < simReused.endTime['host-sdk-extras-linux-x64'],
     'package-windows-native must not wait for linux-x64 assembly');
   assert.equal(simReused.startTime['cross-std-linux-from-core'], simReused.endTime['host-sdk-linux-x64']);

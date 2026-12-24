@@ -30,6 +30,7 @@ import {
   isStdxHost,
   isWasmStdxPackTarget,
   missingCrossOverlay,
+  parallelZipCommand,
   relocatedSelfCompile,
   relocatedTestArgs,
   sdkArchiveNames,
@@ -218,7 +219,11 @@ async function pack() {
     // every core instead of one. Without pigz, the single-threaded gzip path is unchanged.
     const gzip = platform.os === 'win32' ? null : parallelGzip();
     const { tarArgs, compressor } = sdkArchiveCommand({ os: platform.os, ci, gzip, archive, dir: work, entry: 'cangjie' });
-    if (compressor) await pipeTarThroughCompressor(tar(), tarArgs, compressor, archive);
+    const zip = platform.os === 'win32' && !ci && parallelZipCommand({ archive, dir: work, entries: ['cangjie'] });
+    if (zip) {
+      rmrf(archive);
+      run(...zip);
+    } else if (compressor) await pipeTarThroughCompressor(tar(), tarArgs, compressor, archive);
     else run(tar(), tarArgs);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself. linux-x64-wasm is never a

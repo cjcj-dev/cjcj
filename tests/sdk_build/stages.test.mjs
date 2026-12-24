@@ -2019,8 +2019,8 @@ test('release produces exactly one overlay for every package dependency',linux,a
   assert.ok(stage2Linux&&!workflow['stage2-darwin']&&coreLinuxX64&&coreLinuxArm64&&coreWin&&coreDarwin&&extrasLinuxX64&&extrasLinuxArm64&&extrasWin&&extrasDarwin&&cross&&crossDarwin);
   // Packaging is split per upstream family; each family needs only its own producers.
   const packageNeeds={
-    'package-windows-native':['host-sdk-extras-windows-x64','plan'],
-    'package-windows-cross':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-windows-x64','plan'],
+    'package-windows-native':['host-sdk-extras-stdx-windows-x64','host-sdk-extras-tools-windows-x64','plan'],
+    'package-windows-cross':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-stdx-windows-x64','host-sdk-extras-tools-windows-x64','plan'],
     'package-linux-x64':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-windows-x64','plan'],
     'package-linux-aarch64':['host-sdk-extras-linux-aarch64','host-sdk-extras-windows-x64','plan'],
     'package-darwin':['apple-sdks-pack','apple-sdks-probe','cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],

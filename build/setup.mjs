@@ -20,6 +20,8 @@ import {
   runCapture,
   tar,
   withDarwinWorkSdk,
+  zstdPackCommand,
+  zstdSupported,
 } from './common.mjs';
 import { HOST_TRIPLES } from './compiler/link-options.mjs';
 import { jobs } from './lib/budget.mjs';
@@ -638,15 +640,15 @@ async function setup(options) {
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
     // --format=pax preserves sub-second mtimes for incremental cache archives.
-    return run(tar(), [
+    // --zstd compresses under the same name; extractArchive recognises it by content.
+    const args = [
       ...(options.pax ? ['--format=pax'] : []),
       ...(overlay || options.dereference ? ['-h'] : []),
-      '-cf',
-      options.archive,
-      '-C',
-      options.dir,
-      ...members,
-    ]);
+    ];
+    const contents = ['-C', options.dir, ...members];
+    if (options.zstd && zstdSupported())
+      return run(...zstdPackCommand(options.archive, [...args, ...contents]));
+    return run(tar(), [...args, '-cf', options.archive, ...contents]);
   }
   if (sub === 'unpack') return extractArchive(options.archive, options.dir);
   if (sub === 'tree-hash') return console.log(treeHash(options.dir, String(options.paths || '.').split(',')));

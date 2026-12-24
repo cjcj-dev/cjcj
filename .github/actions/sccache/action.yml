@@ -69,6 +69,12 @@ inputs:
       report with save 'false' and never write the other component's entries.
     required: false
     default: ''
+  artifact-fallback:
+    description: >-
+      Start mode. 'true' starts from the newest Prepare artifact sccache-<component>-<platform>
+      (<restore-from> when set) if actions/cache restored nothing. Needs actions: read. Not used on Windows.
+    required: false
+    default: 'false'
   s3-bucket:
     description: Start mode. Optional S3/R2 bucket (repo variable SCCACHE_BUCKET); empty keeps the disk cache.
     required: false
@@ -189,6 +195,17 @@ runs:
         restore-keys: |
           sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-
           sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-
+
+    # A lost entry costs LLDB's whole build, so try an artifact before starting cold. Best effort: a
+    # failure here only leaves the cold start it was meant to avoid.
+    - name: Start from the newest sccache artifact instead
+      if: inputs.mode != 'report' && inputs.artifact-fallback == 'true' && steps.backend.outputs.backend == 'local' && runner.os != 'Windows' && steps.restore.outputs.cache-matched-key == ''
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT: sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}
+      run: node build/ci.mjs sccache-artifact-restore --name "$ARTIFACT" --dir "$SCCACHE_DIR"
 
     - name: Restore the packed Windows sccache disk cache
       if: inputs.mode != 'report' && steps.backend.outputs.backend == 'local' && runner.os == 'Windows'
