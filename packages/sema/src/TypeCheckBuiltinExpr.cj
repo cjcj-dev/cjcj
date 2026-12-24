@@ -789,7 +789,13 @@ public func ChkPointerExpr(typeManager: TypeManager, target: Ty, pointerExpr: Po
     if (!targetTy.typeArgs.isEmpty() && Ty.IsTyCorrect(targetTy.typeArgs[0]) &&
         (!Ty.IsTyCorrect(pointerTypeNode.GetTy().getOrThrow().typeArgs[0]) ||
             pointerTypeNode.GetTy().getOrThrow().HasGeneric())) {
-        pointerTypeNode.SetTy(targetTy)
+        // For a non-pointer generic target, e.g. an interface extended by CPointer<T>, infer only the pointee type.
+        // Subtype checking then decides whether the pointer is compatible with the target.
+        pointerTypeNode.SetTy(if (targetTy.IsPointer() || targetTy.IsCFunc()) {
+            targetTy
+        } else {
+            typeManager.GetPointerTy(targetTy.typeArgs[0])
+        })
     }
     if (Ty.IsTyCorrect(targetTy)) {
         if (let Some(check) <- typeChecker) {

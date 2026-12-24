@@ -1375,6 +1375,14 @@ public class InitializationChecker {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_super_member, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                 return false
             }
+            // Inherited fields captured in a non-inheritable class constructor follow the same
+            // pre-initialization restriction as fields declared in the class.
+            if (let Some(derived) <- topLevelRef.node.flatMap({ node => node as ClassDecl })) {
+                if (!derived.TestAnyAttr(Attribute.ABSTRACT, Attribute.OPEN) &&
+                    !CheckIllegalMemberAccess(refExpr, target, derived)) {
+                    return false
+                }
+            }
         } else if (target.IsFuncOrProp()) {
             let targetStruct = topLevelRef.node ?? return true
             if (!CheckIllegalMemberAccess(refExpr, target, targetStruct)) {

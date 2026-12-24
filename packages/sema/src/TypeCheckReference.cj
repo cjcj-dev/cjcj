@@ -1380,7 +1380,8 @@ public func TypeCheckReferenceCheckAccessLegalityOfMemberAccess(
                 importManager: impl.importManager)) {
                 valid = false
             }
-            if (decl.TestAnyAttr(Attribute.UNSAFE, Attribute.INTRINSIC) && !ma.isInFlowExpr) {
+            // Operands of a composition expression (`f ~> g`) are name references as well.
+            if (decl.TestAnyAttr(Attribute.UNSAFE, Attribute.INTRINSIC)) {
                 let builder = DiagnoseRefactor(diag,
                     BasicDiagKindRefactor.sema_func_can_only_be_called, ma,
                     if (decl.TestAttr(Attribute.UNSAFE)) { "unsafe" } else { "intrinsic" })
@@ -1472,7 +1473,8 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
                 importManager: impl.importManager)) {
                 valid = false
             }
-            if (decl.TestAnyAttr(Attribute.UNSAFE, Attribute.INTRINSIC) && !re.isInFlowExpr) {
+            // Operands of a composition expression (`f ~> g`) are name references as well.
+            if (decl.TestAnyAttr(Attribute.UNSAFE, Attribute.INTRINSIC)) {
                 let builder = DiagnoseRefactor(diag,
                     BasicDiagKindRefactor.sema_func_can_only_be_called, re,
                     if (decl.TestAttr(Attribute.UNSAFE)) { "unsafe" } else { "intrinsic" })
@@ -1554,14 +1556,8 @@ private func CheckUsageOfThis(
     if (let Some(outMostFunc) <- outMostFuncOpt) {
         insideConstructor = IsInstanceConstructor(outMostFunc)
         var lambdaOrNestedFuncInMutFunc = false
-        if (outMostFunc.TestAttr(Attribute.MUT)) {
-            if (let Some(curFuncBody) <- curFuncBodyOpt) {
-                if (let Some(curFuncDecl) <- curFuncBody.funcDecl) {
-                    lambdaOrNestedFuncInMutFunc = !SameDecl(curFuncDecl, outMostFunc)
-                } else {
-                    lambdaOrNestedFuncInMutFunc = true
-                }
-            }
+        if (let Some(curFuncBody) <- curFuncBodyOpt) {
+            lambdaOrNestedFuncInMutFunc = IsNestedInMutFunc(curFuncBody, outMostFunc)
         }
         if (lambdaOrNestedFuncInMutFunc) {
             let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, re, arguments: [
@@ -1681,7 +1677,7 @@ private func CheckUsageOfSuper(
     return valid
 }
 
-private func TypeCheckReferenceCheckLegalityIsSkip(node: Node): Bool {
+public func TypeCheckReferenceCheckLegalityIsSkip(node: Node): Bool {
     if (node.astKind == ASTKind.PRIMARY_CTOR_DECL || node.astKind == ASTKind.ANNOTATION) {
         return true
     }
@@ -1956,6 +1952,13 @@ private func TypeCheckReferenceCheckLegalityOfReferenceInternal(
         }
         if (current.astKind == ASTKind.VAR_DECL) {
             ctx.currentCheckingNodes.add(current)
+        }
+        // A callee is not a standalone name reference. Some calls are created after collecting, e.g. the right operand
+        // of a pipeline expression `x |> f` becomes the callee of `f(x)`.
+        if (let Some(callExpr) <- (current as CallExpr)) {
+            if (let Some(baseFunc) <- callExpr.baseFunc) {
+                SetIsNotAlone(baseFunc)
+            }
         }
         // C++ src/Sema/TypeCheckReference.cpp:819-823.
         if (let Some(lambdaExpr) <- (current as LambdaExpr)) {

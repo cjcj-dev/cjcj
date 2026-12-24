@@ -10,6 +10,12 @@ import cjcj::sema.LegalityOfUsage.*
 import cjcj::utils.{TaskQueue, TaskResult}
 
 // C++ src/Sema/TypeCheckExpr.cpp:22-30.
+// A nested function or lambda in a finalizer must not extend the lifetime of a captured field.
+private func IsFieldCapturedOutside(decl: Decl, curFuncBody: FuncBody, finalizer: FuncDecl): Bool {
+    let directUse = curFuncBody.funcDecl.map({ current => current == finalizer }) ?? false
+    return decl.astKind == ASTKind.VAR_DECL && !directUse
+}
+
 private func IsLocalDeclOutOfFuncBody(decl: Decl, curFuncBody: FuncBody): Bool {
     if (let Some(outerDecl) <- decl.outerDecl) {
         if (outerDecl.IsNominalDecl()) {
@@ -86,6 +92,25 @@ extend TypeChecker {
         CanTargetOfRefBeCapturedCaseMutFunc(ctx, nre, decl, curFuncBody)
     }
 
+    // Whether a member of `memberOwner` is inherited by `owner`, so that using it implicitly uses `this`.
+    private func IsInheritedMember(owner: Decl, memberOwner: Decl): Bool {
+        if (memberOwner.astKind != ASTKind.CLASS_DECL &&
+            !(owner.astKind == ASTKind.STRUCT_DECL && memberOwner.astKind == ASTKind.INTERFACE_DECL)) {
+            return false
+        }
+        if (!Ty.IsTyCorrect(owner.GetTy()) || !Ty.IsTyCorrect(memberOwner.GetTy())) {
+            return false
+        }
+        if (impl.typeManager.IsSubtype(owner.GetTy().getOrThrow(), memberOwner.GetTy().getOrThrow())) {
+            return true
+        }
+        // A member of a generic declaration can be inherited through a concrete instantiation.
+        if (let Some(inheritable) <- (owner as InheritableDecl)) {
+            return inheritable.GetAllSuperDecls().any({ superDecl => superDecl == memberOwner })
+        }
+        return false
+    }
+
     // C++ src/Sema/TypeCheckExpr.cpp:143-168.
     public func CanTargetOfRefBeCapturedCaseNominalDecl(ctx: ASTContext, nre: NameReferenceExpr, decl: Decl,
         curFuncBody: FuncBody): Unit {
@@ -106,12 +131,14 @@ extend TypeChecker {
             return
         }
         let funcOuter = funcDecl.outerDecl.getOrThrow()
-        let needCheck = decl.TestAttr(Attribute.IN_STRUCT) ||
+        let inStruct = funcOuter.astKind == ASTKind.STRUCT_DECL || decl.TestAttr(Attribute.IN_STRUCT)
+        let needCheck = inStruct ||
             (funcOuter.astKind == ASTKind.CLASS_DECL &&
                 (funcOuter.TestAttr(Attribute.ABSTRACT) || funcOuter.TestAttr(Attribute.OPEN)))
-        if (needCheck && (let Some(declOuter) <- decl.outerDecl) && funcOuter == declOuter) {
+        if (needCheck && (let Some(declOuter) <- decl.outerDecl) &&
+            (funcOuter == declOuter || IsInheritedMember(funcOuter, declOuter))) {
             if (let Some(diagValue) <- impl.diag) {
-                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_illegal_capture_this, nre, arguments: [if (decl.TestAttr(Attribute.IN_STRUCT)) {
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_illegal_capture_this, nre, arguments: [if (inStruct) {
                         "struct"
                     } else {
                         "inheritable class"
@@ -125,12 +152,11 @@ extend TypeChecker {
         curFuncBody: FuncBody): Unit {
         if (let Some(funcSource) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, nre.scopeName)) {
             if ((let Some(node) <- funcSource.node) && (let Some(funcDecl) <- (node as FuncDecl))) {
-                let isNested = match (curFuncBody.funcDecl) {
-                    case Some(currentDecl) => currentDecl != funcDecl
-                    case None => true
-                }
-                if (funcDecl.TestAttr(Attribute.MUT) && isNested && decl.TestAttr(Attribute.IN_STRUCT) &&
-                    decl.astKind == ASTKind.VAR_DECL) {
+                // An unqualified instance member uses `this` even when its implementation comes from an interface.
+                let implicitReceiver = nre.astKind == ASTKind.REF_EXPR && decl.IsFuncOrProp() &&
+                    IsInstanceMember(decl) && !IsClassOrEnumConstructor(decl)
+                let structField = decl.astKind == ASTKind.VAR_DECL && decl.TestAttr(Attribute.IN_STRUCT)
+                if ((structField || implicitReceiver) && IsNestedInMutFunc(curFuncBody, funcDecl)) {
                     if (let Some(diagValue) <- impl.diag) {
                         DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, nre, arguments: [decl.identifier.Val(),
                                 "mutable function '" + funcDecl.identifier.Val() + "'"]).Emit()
@@ -139,7 +165,7 @@ extend TypeChecker {
                 if (funcDecl.IsFinalizer() &&
                     (decl.TestAttr(Attribute.IN_CLASSLIKE) || decl.TestAttr(Attribute.IN_EXTEND)) &&
                     !decl.TestAttr(Attribute.CONSTRUCTOR) &&
-                    IsDeclaredFuncOrProp(decl) &&
+                    (IsDeclaredFuncOrProp(decl) || IsFieldCapturedOutside(decl, curFuncBody, funcDecl)) &&
                     !decl.TestAttr(Attribute.STATIC)) {
                     if (let Some(diagValue2) <- impl.diag) {
                         DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, nre, arguments: [decl.identifier.Val(), "finalizer"]).Emit()

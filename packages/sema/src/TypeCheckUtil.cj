@@ -328,6 +328,22 @@ public func UpdateInstTysWithTypeArgs(expr: NameReferenceExpr): Bool {
     return true
 }
 
+public func IsNestedInMutFunc(body: FuncBody, outer: FuncDecl): Bool {
+    if (!outer.TestAttr(Attribute.MUT)) {
+        return false
+    }
+    if (let Some(funcDecl) <- body.funcDecl) {
+        if (SameDecl(funcDecl, outer)) {
+            return false
+        }
+        // A default argument helper reads the receiver of its owning method directly.
+        if (let Some(ownerFunc) <- funcDecl.ownerFunc) {
+            return !SameDecl(ownerFunc, outer)
+        }
+    }
+    return true
+}
+
 public func SetIsNotAlone(baseExpr: Expr): Unit {
     if (let Some(nameRef) <- (baseExpr as NameReferenceExpr)) {
         nameRef.isAlone = false

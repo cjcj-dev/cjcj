@@ -402,7 +402,8 @@ private func IsPossibleVariadicFunction(funcTy: FuncTy, ce: CallExpr): Bool {
 private func ChkArgsOrder(diag: Option<BasicDiagnosticEngine>, ce: CallExpr): Bool {
     var foundNamedArg = false
     for (arg in ce.args) {
-        if (foundNamedArg && arg.name.Empty()) {
+        // A trailing closure takes its name from the last parameter during candidate matching.
+        if (foundNamedArg && arg.name.Empty() && !arg.TestAttr(Attribute.IMPLICIT_ADD)) {
             if (let Some(diagValue) <- diag) {
                 DiagRef(diagValue, arg, BasicDiagKindRefactor.sema_unordered_arguments)
             }
@@ -4738,6 +4739,13 @@ internal func CheckNonNormalCall(typeManager: TypeManager, diag: Option<BasicDia
                     res = false
                     break
                 }
+            }
+        } else {
+            for (arg in ce.args where arg.withInout) {
+                if (let Some(diagValue) <- diag) {
+                    DiagRef(diagValue, arg, BasicDiagKindRefactor.sema_inout_can_only_used_in_cfunc_calling)
+                }
+                res = false
             }
         }
         if (funcTy.isC && !ce.TestAttr(Attribute.UNSAFE) && !IsValidCFuncConstructorCall(ce)) {

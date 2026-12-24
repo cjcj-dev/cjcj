@@ -4,6 +4,8 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::modules.GetPackageRelation as ModulesGetPackageRelation
+import cjcj::modules.PackageRelation as ModulesPackageRelation
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 
 public enum DeclAttributeIssueKind {
@@ -312,6 +314,32 @@ private class DeclAttributeCheckerImpl {
         }
     }
 
+    // An overriding property may define one accessor and inherit the other, with or without 'override' or 'redef'.
+    private func CanInheritAccessor(propDecl: PropDecl): Bool {
+        if (propDecl.TestAnyAttr(Attribute.REDEF, Attribute.OVERRIDE)) {
+            return true
+        }
+        let visited = ArrayList<ClassDecl>()
+        var current = propDecl.outerDecl.flatMap({ outer => outer as ClassDecl }).flatMap({ cd => cd.GetSuperClassDecl() })
+        while (let Some(superClass) <- current) {
+            if (visited |> any { seen => refEq(seen, superClass) }) {
+                return false
+            }
+            visited.add(superClass)
+            for (member in superClass.GetMemberDecls()) {
+                if (let Some(parent) <- (member as PropDecl)) {
+                    if (parent.isVar && parent.identifier.Val() == propDecl.identifier.Val() &&
+                        parent.TestAttr(Attribute.STATIC) == propDecl.TestAttr(Attribute.STATIC) &&
+                        !IsInvisibleMember(parent, propDecl.fullPackageName)) {
+                        return true
+                    }
+                }
+            }
+            current = superClass.GetSuperClassDecl()
+        }
+        return false
+    }
+
     private func CheckPropDeclAttributes(propDecl: PropDecl): Unit {
         if (let Some(outer) <- propDecl.outerDecl) {
             if (outer.TestAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -325,11 +353,9 @@ private class DeclAttributeCheckerImpl {
             return
         }
         if (propDecl.isVar) {
-            let staticNeedsRedef = propDecl.TestAttr(Attribute.STATIC) && !propDecl.TestAttr(Attribute.REDEF)
-            let instNeedsOverride = !propDecl.TestAttr(Attribute.STATIC) && !propDecl.TestAttr(Attribute.OVERRIDE)
-            if (((instNeedsOverride || staticNeedsRedef) &&
-                (propDecl.setters.isEmpty() || propDecl.getters.isEmpty())) ||
-                (!propDecl.TestAttr(Attribute.ABSTRACT) && propDecl.setters.isEmpty() && propDecl.getters.isEmpty())) {
+            let noSetter = propDecl.setters.isEmpty()
+            let noGetter = propDecl.getters.isEmpty()
+            if ((noSetter && noGetter) || ((noSetter || noGetter) && !CanInheritAccessor(propDecl))) {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_property_must_have_accessors, propDecl).Emit()
             }
         } else {
@@ -442,8 +468,10 @@ private func InheritMemberAttrRecursively(memberDecl: Decl, isStatic: Bool): Uni
             }
             if (let Some(propDecl) <- funcDecl.propDecl) {
                 if (!funcDecl.TestAttr(Attribute.IMPLICIT_ADD)) {
-                    funcDecl.CloneAttrs(propDecl)
-                    funcDecl.DisableAttr(Attribute.MUT)
+                    // Keep the accessor's own mutability when inheriting property attributes.
+                    let attrs = propDecl.GetAttrs()
+                    attrs.SetAttr(Attribute.MUT, !isStatic && funcDecl.TestAttr(Attribute.MUT))
+                    funcDecl.CopyAttrs(attrs)
                 }
             }
         }
@@ -517,4 +545,16 @@ public func CheckDeclAttributesForDecl(
     let issues = ArrayList<DeclAttributeIssue>()
     DeclAttributeCheckerImpl(opts, diag, decl, issues).Check()
     return CloneDeclAttributeIssues(issues)
+}
+
+// Same visibility rule as InheritanceChecker, which depends on this package.
+private func IsInvisibleMember(member: Decl, currentPkg: String): Bool {
+    if (member.TestAttr(Attribute.PRIVATE)) {
+        return true
+    }
+    let relation = ModulesGetPackageRelation(currentPkg, member.fullPackageName)
+    let visible = member.TestAttr(Attribute.PUBLIC) || member.TestAttr(Attribute.PROTECTED) ||
+        relation == ModulesPackageRelation.SAME_PACKAGE ||
+        (member.TestAttr(Attribute.INTERNAL) && relation == ModulesPackageRelation.CHILD)
+    return !visible
 }

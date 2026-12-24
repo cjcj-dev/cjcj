@@ -920,18 +920,20 @@ public func SetExtendExternalAttr(ctx: ASTContext, extendDecl: ExtendDecl): Unit
     extendDecl.EnableAttr(GetAttrByAccessLevel(accessLevel))
 }
 
-public func TypeCheckExtendCheckImmutExtendInheritMutSuper(
+public func CheckImmutableInheritance(
     diag: BasicDiagnosticEngine,
     inheritedType: Type,
-    extendDecl: ExtendDecl
+    decl: Decl
 ): Bool {
-    if (!Ty.IsTyCorrect(extendDecl.GetTy()) || !extendDecl.GetTy().getOrThrow().IsImmutableType()) {
+    if (!Ty.IsTyCorrect(decl.GetTy()) || !decl.GetTy().getOrThrow().IsImmutableType()) {
         return true
     }
-    if (let None <- inheritedType.GetTarget()) {
+    // The declaration of the type looks through type aliases, its syntactic target does not.
+    let targetOpt = Ty.GetDeclPtrOfTy(inheritedType.GetTy())
+    if (let None <- targetOpt) {
         return true
     }
-    let target = inheritedType.GetTarget().getOrThrow()
+    let target = targetOpt.getOrThrow()
     if (target.astKind != ASTKind.INTERFACE_DECL || target.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
         return true
     }
@@ -943,7 +945,7 @@ public func TypeCheckExtendCheckImmutExtendInheritMutSuper(
         if (member.astKind == ASTKind.PROP_DECL && member.TestAttr(Attribute.MUT)) {
             let builder = DiagnoseRefactor(diag,
                 BasicDiagKindRefactor.sema_interface_is_not_extendable,
-                extendDecl,
+                decl,
                 arguments: [interfaceDecl.identifier.Val()])
             builder.AddNote("interface '" + interfaceDecl.identifier.Val() +
                 "' contains mutable member '" + member.identifier.Val() + "'")
@@ -952,7 +954,7 @@ public func TypeCheckExtendCheckImmutExtendInheritMutSuper(
         }
     }
     for (parentType in interfaceDecl.inheritedTypes) {
-        if (!TypeCheckExtendCheckImmutExtendInheritMutSuper(diag, parentType, extendDecl)) {
+        if (!CheckImmutableInheritance(diag, parentType, decl)) {
             return false
         }
     }
@@ -1024,7 +1026,7 @@ public func CheckExtendDeclAfterBodies(
                 valid = false
             }
         }
-        if (!TypeCheckExtendCheckImmutExtendInheritMutSuper(diag, inheritedType, extendDecl)) {
+        if (!CheckImmutableInheritance(diag, inheritedType, extendDecl)) {
             valid = false
         }
         idx++

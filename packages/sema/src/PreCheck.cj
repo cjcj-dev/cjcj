@@ -627,7 +627,7 @@ private func AddAssumptionForType(typeManager: TypeManager, ctx: ASTContext, typ
     if (typeNode.astKind != ASTKind.REF_TYPE && typeNode.astKind != ASTKind.QUALIFIED_TYPE) {
         return
     }
-    if (let Some(aliasedTypeTarget) <- typeNode.GetTarget()) {
+    if (let Some(aliasedTypeTarget) <- GetRealTarget(typeNode.GetTarget())) {
         if (let Some(typeTy) <- typeNode.GetTy()) {
             if (typeTy.typeArgs.isEmpty()) {
                 return

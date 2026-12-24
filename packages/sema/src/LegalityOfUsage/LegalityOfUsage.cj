@@ -820,6 +820,7 @@ public func CheckLegalityOfUsage(
     CheckLocalTypeReferencesByFile(diag, impl, pkg, DiagnosticJobsForPass(diag, threadNum))
     // Reference legality desugars C-function lambdas and updates the checking stack.
     TypeCheckReferenceCheckLegalityOfReference(diag, typeManager, impl, ctx, pkg)
+    CheckCFuncLambdaExternalGenerics(ctx, typeManager, diag, pkg)
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
     EmitLegalityOfUsage(diag, result)
     result.staticMemberGenericIssues.clear()

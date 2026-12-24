@@ -1059,6 +1059,7 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(ChirMessages.const_eval_exception),
     ErrorData(SemaMessages.sema_no_match_prop_accessor_for_call),
     ErrorData(SemaMessages.sema_illegal_copy_type_usage),
+    ErrorData(SemaMessages.sema_cfunc_cannot_capture_generic),
 ] })
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
@@ -2110,6 +2111,7 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
@@ -3177,6 +3179,7 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
 ]
 
 public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
@@ -4236,8 +4239,9 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "const_eval_exception",
     "sema_no_match_prop_accessor_for_call",
     "sema_illegal_copy_type_usage",
+    "sema_cfunc_cannot_capture_generic",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 1056
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 1057
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -5297,5 +5301,6 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.const_eval_exception => 1053
         case DiagKindRefactor.sema_no_match_prop_accessor_for_call => 1054
         case DiagKindRefactor.sema_illegal_copy_type_usage => 1055
+        case DiagKindRefactor.sema_cfunc_cannot_capture_generic => 1056
     }
 }

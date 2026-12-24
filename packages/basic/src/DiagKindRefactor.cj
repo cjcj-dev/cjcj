@@ -1057,6 +1057,7 @@ public enum DiagKindRefactor {
     | const_eval_exception
     | sema_no_match_prop_accessor_for_call
     | sema_illegal_copy_type_usage
+    | sema_cfunc_cannot_capture_generic
 }
 
 public func DiagKindRefactorName(kind: DiagKindRefactor): String {
@@ -1066,7 +1067,8 @@ public func DiagKindRefactorName(kind: DiagKindRefactor): String {
 public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
     if (diagKind == DiagKindRefactor.sema_local_api_disabled ||
         diagKind == DiagKindRefactor.sema_no_match_prop_accessor_for_call ||
-        diagKind == DiagKindRefactor.sema_illegal_copy_type_usage) { return DiagCategory.SEMA }
+        diagKind == DiagKindRefactor.sema_illegal_copy_type_usage ||
+        diagKind == DiagKindRefactor.sema_cfunc_cannot_capture_generic) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.parse_deprecated_interop_annotation ||

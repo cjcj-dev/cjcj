@@ -2044,7 +2044,9 @@ public class StructInheritanceChecker {
                     needsCheck = ty.IsStruct()
                 }
             } else {
-                needsCheck = outer.astKind == ASTKind.STRUCT_DECL
+                // A sub-interface must keep the modifier as well, otherwise a struct implementing it could bypass
+                // the check against the super interface.
+                needsCheck = outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.INTERFACE_DECL
             }
         }
         if (!needsCheck) {

@@ -126,10 +126,43 @@ public func TypeCheckTypeCheckReferenceTypeLegality(
             }
         }
     }
+    if (!hasInvalidTy && !(typeArgs?.isEmpty() ?? true) && typeNode.GetTarget().flatMap({ target => target as TypeAliasDecl }).isSome()) {
+        hasInvalidTy = !CheckExpandedAliasConstraints(diag, tm, typeNode, typeArgs.getOrThrow())
+    }
     if (hasInvalidTy) {
         typeNode.SetTy(TypeManager.GetInvalidTy())
     }
     return !hasInvalidTy
+}
+
+// Types nested in an alias expansion have no syntax node of their own, so check their constraints here.
+private func CheckExpandedAliasConstraints(diag: BasicDiagnosticEngine, tm: TypeManager, typeNode: Type,
+    typeArgs: ArrayList<Type>): Bool {
+    let checked = HashSet<Ptr<Ty>>()
+    // Explicit arguments have already been checked at their own source locations.
+    for (arg in typeArgs) {
+        checked.add(Ptr<Ty>(arg.GetTy().getOrThrow()))
+    }
+    let expanded = typeNode.GetTy().getOrThrow()
+    // CheckRefTypeWithRealTarget already checks the root of an unqualified alias.
+    let pending = ArrayList<Ty>(expanded.typeArgs)
+    if (typeNode.astKind == ASTKind.QUALIFIED_TYPE) {
+        pending.add(expanded)
+    }
+    let checker = TypeCheckerImpl(typeManager: tm, diag: Some(diag))
+    while (!pending.isEmpty()) {
+        let ty = pending.remove(at: pending.size - 1)
+        if (!Ty.IsTyCorrect(ty) || ty.typeArgs.isEmpty() || !checked.add(Ptr<Ty>(ty))) {
+            continue
+        }
+        if (let Some(decl) <- Ty.GetDeclPtrOfTy(ty)) {
+            if (decl.GetGeneric().isSome() && !checker.CheckGenericDeclInstantiation(decl, ty.typeArgs, typeNode)) {
+                return false
+            }
+        }
+        pending.add(all: ty.typeArgs)
+    }
+    return true
 }
 
 public func TypeCheckTypeCheckOptionType(

@@ -644,6 +644,9 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
         let _ = typeSynthesizer(interfaceType)
     }
     let _ = TypeCheckDeclCheckEnumInheritedTypes(diag, enumDecl)
+    for (interfaceType in enumDecl.inheritedTypes) {
+        let _ = CheckImmutableInheritance(diag, interfaceType, enumDecl)
+    }
     for (constructor in enumDecl.constructors) {
         annotationChecker(constructor)
         let walker = Walker(constructor, visitPre: { node: Node =>
