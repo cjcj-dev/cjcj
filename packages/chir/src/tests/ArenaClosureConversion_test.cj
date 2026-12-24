@@ -1649,3 +1649,275 @@ class ArenaClosureZeroCaptureEnvSingletonTest {
         @Expect(f.Instructions(packageInit, ExprKind.APPLY).size, 0)
     }
 }
+
+@Test
+class ArenaClosureDirectCaptureLiftTest {
+    private func O2Opts(debug!: Bool = false): GlobalOptions {
+        let opts = GlobalOptions()
+        let _ = opts.SetOptimizationLevel(OptimizationLevel.O2)
+        opts.enableCompileDebug = debug
+        return opts
+    }
+
+    private func ClosureEnvCount(f: ArenaCCFixture): Int64 {
+        var count = 0
+        for (id in f.pkg.definitions) {
+            let name = f.types.ReadString(f.types.ReadDefinition(id).name)
+            if (name.startsWith("$Cl")) { count++ }
+        }
+        return count
+    }
+
+    private func RunHostInt(f: ArenaCCFixture, hostName: String): Int64 {
+        let code = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
+        let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
+        let cells = linked.GetLinkedByteCode()
+        var frame = 0
+        while (frame < cells.Size() &&
+            (cells.Get(frame) != OpCodeIndex(OpCode.FRAME) || cells.GetMangledNameAnnotation(frame) != hostName)) {
+            frame++
+        }
+        @Assert(frame < cells.Size())
+        match (BCHIRInterpreter(linked, BasicDiagnosticEngine()).Run(baseIndex: frame)) {
+            case ISuccess(value) => return value.GetInt()
+            case _ => throw IllegalStateException("BCHIR host execution did not return")
+        }
+    }
+
+    @TestCase
+    func directCallImmutableCapturesLiftToParamsWithoutEnvClass(): Unit {
+        let f = ArenaCCFixture()
+        let wrap = [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))]
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        let a = f.Int(body, entry, 10)
+        let b = f.Int(body, entry, 20)
+        // Named local func so InlineLambdas skips it and LiftLambda handles it.
+        let (lambda, group, child, lParams) = f.Lambda(body, entry, "_CLadd", sig, localFunc: true)
+        let ab = f.Result(body, child, ExprKind.ADD, [a, b], f.intType, payload: wrap)
+        let sum = f.Result(body, child, ExprKind.ADD, [ab, lParams[0]], f.intType, payload: wrap)
+        f.Return(body, group, child, sum)
+
+        let c1 = f.Result(body, entry, ExprKind.APPLY, [lambda, f.Int(body, entry, 3)], f.intType, payload: ccCall)
+        let root = body.RootGroup()
+        let okBlock = body.CreateBlock(root)
+        let errBlock = body.CreateBlock(root)
+        let c2 = f.Result(body, entry, ExprKind.TRY_APPLY,
+            [lambda, f.Int(body, entry, 7), body.ReadBlock(okBlock).value, body.ReadBlock(errBlock).value],
+            f.intType, payload: ccCall)
+        let total = f.Result(body, okBlock, ExprKind.ADD, [c1, c2], f.intType, payload: wrap)
+        f.Return(body, root, okBlock, total)
+        body.AppendExpr(errBlock, ExprKind.EXIT, [])
+
+        f.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(f), 0)
+        @Expect(f.pkg.definitions.size, 0)
+        let lifted = f.FindFunction("_CLadd")
+        // Signature: (a: Int64, b: Int64, d: Int64) -> Int64 (3 params + 1 ret = 4 type args)
+        @Expect(f.types.ReadType(f.types.ReadFunction(lifted).signature).argLen, 4u32)
+        // Host only allocates its return slot (no env allocation at either call site).
+        @Expect(f.Instructions(body, ExprKind.ALLOCATE).size, 1)
+        let apply = f.Instructions(body, ExprKind.APPLY)[0]
+        @Expect(body.ReadValue(body.Operand(apply, 0)).meta, lifted)
+        @Expect(body.FirstSuccessor(apply), 4u32)
+        let tryApply = f.Instructions(body, ExprKind.TRY_APPLY)[0]
+        @Expect(body.ReadValue(body.Operand(tryApply, 0)).meta, lifted)
+        @Expect(body.FirstSuccessor(tryApply), 4u32)
+        // Runtime semantics: (10+20+3) + (10+20+7) = 33 + 37 = 70
+        @Expect(RunHostInt(f, "_C4host"), 70)
+    }
+
+    @TestCase
+    func directCallMutableVarCaptureSharesSingleBoxWithoutEnvClass(): Unit {
+        let f = ArenaCCFixture()
+        let wrap = [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))]
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        let k = f.Int(body, entry, 5)
+        let cell = f.Allocate(body, entry, f.intType)
+        body.AppendExpr(entry, ExprKind.STORE, [f.Int(body, entry, 10), cell])
+        let (lambda, group, child, lParams) = f.Lambda(body, entry, "_CLmut", sig, localFunc: true)
+        let cur = f.Result(body, child, ExprKind.LOAD, [cell], f.intType)
+        let step = f.Result(body, child, ExprKind.ADD, [lParams[0], k], f.intType, payload: wrap)
+        let next = f.Result(body, child, ExprKind.ADD, [cur, step], f.intType, payload: wrap)
+        body.AppendExpr(child, ExprKind.STORE, [next, cell])
+        f.Return(body, group, child, next)
+
+        // add(1): cell = 10 + 1 + 5 = 16
+        let _ = f.Result(body, entry, ExprKind.APPLY, [lambda, f.Int(body, entry, 1)], f.intType, payload: ccCall)
+        // Outer mutation between calls: cell = 16 + 100 = 116
+        let mid = f.Result(body, entry, ExprKind.LOAD, [cell], f.intType)
+        let bumped = f.Result(body, entry, ExprKind.ADD, [mid, f.Int(body, entry, 100)], f.intType, payload: wrap)
+        body.AppendExpr(entry, ExprKind.STORE, [bumped, cell])
+        // add(2): cell = 116 + 2 + 5 = 123
+        let _ = f.Result(body, entry, ExprKind.APPLY, [lambda, f.Int(body, entry, 2)], f.intType, payload: ccCall)
+        let finalVal = f.Result(body, entry, ExprKind.LOAD, [cell], f.intType)
+        f.Return(body, body.RootGroup(), entry, finalVal)
+
+        f.Run(opts: O2Opts())
+        // No $Cl env class is generated; only the single $Captured_Int64 box exists.
+        @Expect(ClosureEnvCount(f), 0)
+        @Assert(f.FindDefinition("$Captured_Int64") != ARENA_INVALID_ID)
+        // Host allocates only the $Captured_Int64 box once + its return slot (2 total).
+        @Expect(f.Instructions(body, ExprKind.ALLOCATE).size, 2)
+        @Expect(RunHostInt(f, "_C4host"), 123)
+    }
+
+    @TestCase
+    func directCallRecursiveLambdaForwardsLiftedCaptures(): Unit {
+        let f = ArenaCCFixture()
+        let wrap = [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))]
+        let boolTy = f.InternType(TypeKind.TYPE_BOOLEAN, [])
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        let step = f.Int(body, entry, 10)
+        let acc = f.Allocate(body, entry, f.intType)
+        body.AppendExpr(entry, ExprKind.STORE, [f.Int(body, entry, 0), acc])
+
+        let (rec, recGroup, recEntry, recParams) = f.Lambda(body, entry, "_CLrec", sig, localFunc: true)
+        let retSlot = f.Allocate(body, recEntry, f.intType)
+        body.SetGroupParameters(recGroup, recParams, returnValue: retSlot)
+        let contBlock = body.CreateBlock(recGroup)
+        let doneBlock = body.CreateBlock(recGroup)
+        let cond = f.Result(body, recEntry, ExprKind.GT, [recParams[0], f.Int(body, recEntry, 0)], boolTy,
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.NA))])
+        body.AppendExpr(recEntry, ExprKind.BRANCH,
+            [cond, body.ReadBlock(contBlock).value, body.ReadBlock(doneBlock).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
+        // cont: acc += i + step; rec(i - 1)
+        let cur = f.Result(body, contBlock, ExprKind.LOAD, [acc], f.intType)
+        let delta = f.Result(body, contBlock, ExprKind.ADD, [recParams[0], step], f.intType, payload: wrap)
+        let updated = f.Result(body, contBlock, ExprKind.ADD, [cur, delta], f.intType, payload: wrap)
+        body.AppendExpr(contBlock, ExprKind.STORE, [updated, acc])
+        let dec = f.Result(body, contBlock, ExprKind.SUB, [recParams[0], f.Int(body, contBlock, 1)], f.intType, payload: wrap)
+        let recCall = f.Result(body, contBlock, ExprKind.APPLY, [rec, dec], f.intType, payload: ccCall)
+        body.AppendExpr(contBlock, ExprKind.STORE, [recCall, retSlot])
+        body.AppendExpr(contBlock, ExprKind.EXIT, [])
+        let doneVal = f.Result(body, doneBlock, ExprKind.LOAD, [acc], f.intType)
+        body.AppendExpr(doneBlock, ExprKind.STORE, [doneVal, retSlot])
+        body.AppendExpr(doneBlock, ExprKind.EXIT, [])
+
+        // Call rec(4): sum_{i=1..4} (i + 10) = (1+2+3+4) + 40 = 50
+        let ans = f.Result(body, entry, ExprKind.APPLY, [rec, f.Int(body, entry, 4)], f.intType, payload: ccCall)
+        f.Return(body, body.RootGroup(), entry, ans)
+
+        f.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(f), 0)
+        let liftedId = f.FindFunction("_CLrec")
+        let liftedBody = f.pkg.GetBody(liftedId).getOrThrow()
+        let innerApply = f.Instructions(liftedBody, ExprKind.APPLY)[0]
+        @Expect(liftedBody.ReadValue(liftedBody.Operand(innerApply, 0)).meta, liftedId)
+        @Expect(ArenaValueTag(liftedBody.Operand(innerApply, 1)), ARENA_PARAMETER)
+        @Expect(ArenaValueTag(liftedBody.Operand(innerApply, 2)), ARENA_PARAMETER)
+        // Lifted recursive body only allocates its return slot (no env allocation).
+        @Expect(f.Instructions(liftedBody, ExprKind.ALLOCATE).size, 1)
+        @Expect(RunHostInt(f, "_C4host"), 50)
+    }
+
+    @TestCase
+    func nestedDirectCallLambdasLiftBothWithoutEnvClasses(): Unit {
+        let f = ArenaCCFixture()
+        let wrap = [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))]
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        let base = f.Int(body, entry, 100)
+        let (outer, outerGroup, outerEntry, outerParams) = f.Lambda(body, entry, "_CLouter", sig, localFunc: true)
+        let (inner, innerGroup, innerEntry, innerParams) = f.Lambda(body, outerEntry, "_CLinner", sig, localFunc: true)
+        let s1 = f.Result(body, innerEntry, ExprKind.ADD, [base, outerParams[0]], f.intType, payload: wrap)
+        let s2 = f.Result(body, innerEntry, ExprKind.ADD, [s1, innerParams[0]], f.intType, payload: wrap)
+        f.Return(body, innerGroup, innerEntry, s2)
+        let rInner = f.Result(body, outerEntry, ExprKind.APPLY, [inner, f.Int(body, outerEntry, 5)], f.intType, payload: ccCall)
+        f.Return(body, outerGroup, outerEntry, rInner)
+        let rOuter = f.Result(body, entry, ExprKind.APPLY, [outer, f.Int(body, entry, 7)], f.intType, payload: ccCall)
+        f.Return(body, body.RootGroup(), entry, rOuter)
+
+        f.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(f), 0)
+        @Expect(f.pkg.definitions.size, 0)
+        @Expect(RunHostInt(f, "_C4host"), 112)
+    }
+
+    @TestCase
+    func unsafeAndExcludedCasesStillUseClosureEnvClass(): Unit {
+        // 1. Escaping closure (stored to global) -> must generate $Cl env class
+        let esc = ArenaCCFixture()
+        let sig = esc.Signature([], esc.intType)
+        let (eb, ee, ep) = esc.Define("_C4host", esc.Signature([esc.intType], esc.intType))
+        let (el, eg, ec, _) = esc.Lambda(eb, ee, "_CLesc", sig, localFunc: true)
+        esc.Return(eb, eg, ec, ep[0])
+        eb.AppendExpr(ee, ExprKind.STORE, [el, esc.Global(eb, "saved", sig)])
+        esc.Return(eb, eb.RootGroup(), ee, esc.Result(eb, ee, ExprKind.APPLY, [el], esc.intType, payload: ccCall))
+        esc.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(esc), 1)
+
+        // 2. SPAWN closure -> must generate $Cl env class
+        let sp = ArenaCCFixture()
+        let futureTy = sp.Ref(sp.Class("Future"))
+        let spSig = sp.Signature([], sp.intType)
+        let (sb, se, spParams) = sp.Define("_C4host", sp.Signature([sp.intType], futureTy))
+        let (sl, sg, sc, _) = sp.Lambda(sb, se, "_CLspawn", spSig, localFunc: true)
+        sp.Return(sb, sg, sc, spParams[0])
+        let spawned = sp.Result(sb, se, ExprKind.SPAWN, [sl], futureTy, payload: [ccAbsent, ccAbsent])
+        sp.Return(sb, sb.RootGroup(), se, spawned)
+        sp.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(sp), 1)
+
+        // 3. Default-arg helper capturing outer value -> must keep env class
+        let df = ArenaCCFixture()
+        let dfSig = df.Signature([], df.intType)
+        let hostSig = df.Signature([df.intType], df.intType)
+        let (db, de, dp) = df.Define("_C4host", hostSig)
+        let (dl, dg, dc, _) = df.Lambda(db, de, "_CLdef", dfSig, localFunc: true, hostParam: dp[0])
+        df.Return(db, dg, dc, dp[0])
+        db.SetParameterDefaultValue(dp[0], dl)
+        df.Return(db, db.RootGroup(), de, df.Result(db, de, ExprKind.APPLY, [dl], df.intType, payload: ccCall))
+        df.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(df), 1)
+
+        // 4. Modal capture -> must keep env class
+        let md = ArenaCCFixture()
+        var modalInt = md.types.ReadType(md.intType)
+        modalInt.modal = 1u8
+        let modalIntTy = md.types.InternType(modalInt, [])
+        let (mb, me, mp) = md.Define("_C4host", md.Signature([modalIntTy], modalIntTy))
+        let (ml, mg, mc, _) = md.Lambda(mb, me, "_CLmodal", md.Signature([], modalIntTy), localFunc: true)
+        md.Return(mb, mg, mc, mp[0])
+        md.Return(mb, mb.RootGroup(), me, md.Result(mb, me, ExprKind.APPLY, [ml], modalIntTy, payload: ccCall))
+        md.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(md), 1)
+
+        // 5. Over capture cap (7 captures > 6) -> must keep env class
+        let cap = ArenaCCFixture()
+        let wrap = [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))]
+        let sevenInts = Array<ChirTypeId>(7, repeat: cap.intType)
+        let (cb, ce, cp) = cap.Define("_C4host", cap.Signature(sevenInts, cap.intType))
+        let (cl, cg, cc, _) = cap.Lambda(cb, ce, "_CLmany", cap.Signature([], cap.intType), localFunc: true)
+        var acc = cp[0]
+        for (i in 1..7) {
+            acc = cap.Result(cb, cc, ExprKind.ADD, [acc, cp[i]], cap.intType, payload: wrap)
+        }
+        cap.Return(cb, cg, cc, acc)
+        cap.Return(cb, cb.RootGroup(), ce, cap.Result(cb, ce, ExprKind.APPLY, [cl], cap.intType, payload: ccCall))
+        cap.Run(opts: O2Opts())
+        @Expect(ClosureEnvCount(cap), 1)
+
+        // 6. Debug mode -> must keep env class ($env preserved for debugger)
+        let dbg = ArenaCCFixture()
+        let (gb, ge, gp) = dbg.Define("_C4host", dbg.Signature([dbg.intType], dbg.intType))
+        let (gl, gg, gc, _) = dbg.Lambda(gb, ge, "_CLdbg", dbg.Signature([], dbg.intType), localFunc: true)
+        dbg.Return(gb, gg, gc, gp[0])
+        dbg.Return(gb, gb.RootGroup(), ge, dbg.Result(gb, ge, ExprKind.APPLY, [gl], dbg.intType, payload: ccCall))
+        dbg.Run(opts: O2Opts(debug: true))
+        @Expect(ClosureEnvCount(dbg), 1)
+
+        // 7. O0 -> must keep env class
+        let o0 = ArenaCCFixture()
+        let (zb, ze, zp) = o0.Define("_C4host", o0.Signature([o0.intType], o0.intType))
+        let (zl, zg, zc, _) = o0.Lambda(zb, ze, "_CLo0", o0.Signature([], o0.intType), localFunc: true)
+        o0.Return(zb, zg, zc, zp[0])
+        o0.Return(zb, zb.RootGroup(), ze, o0.Result(zb, ze, ExprKind.APPLY, [zl], o0.intType, payload: ccCall))
+        o0.Run(opts: GlobalOptions())
+        @Expect(ClosureEnvCount(o0), 1)
+    }
+}

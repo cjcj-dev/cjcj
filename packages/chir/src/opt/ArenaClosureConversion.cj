@@ -3,7 +3,7 @@ package cjcj::chir.opt
 import cjcj::chir.*
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::option.{GlobalOptions, OptimizationFlag}
+import cjcj::option.{GlobalOptions, OptimizationFlag, OptimizationLevel}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 import cjcj::mangle.{MANGLE_CANGJIE_PREFIX as CcManglePrefix, MANGLE_FUNC_PARAM_TYPE_PREFIX as CcParamManglePrefix,
     MANGLE_GLOBAL_VARIABLE_INIT_PREFIX as CcGlobalInitPrefix, MANGLE_VOID_TY_SUFFIX as CcVoidMangleSuffix,
@@ -70,6 +70,12 @@ private let ccTrySpawnKind = UInt8(ExprKindIndex(ExprKind.TRY_SPAWN))
 // package-internal global (see AllocateEnv). Kept as a single switch so the
 // optimization can be disabled in one place.
 private let ccShareZeroCaptureEnvs = true
+
+// Non-escaping lambdas that are only called directly pass their captures as
+// leading parameters instead of allocating an environment class and instance at
+// every call site.
+private let ccLiftDirectCaptures = true
+private let ccMaxLiftedCaptures = 6
 
 private let ccDefFlagClosure: UInt8 = 1u8
 private let ccDefFlagSpecialized: UInt8 = 2u8
@@ -1509,6 +1515,52 @@ private class ArenaClosureConversionPass {
         return false
     }
 
+    private func HasModalType(ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(ty)
+        if (row.modal != 0) { return true }
+        for (i in 0..row.argLen) {
+            if (HasModalType(types.TypeArgument(ty, i))) { return true }
+        }
+        return false
+    }
+
+    private func OnlyDirectCallUses(body: ChirFuncArena, value: ValId): Bool {
+        if (IsReturnSlot(body, value)) { return false }
+        for (user in Users(body, value)) {
+            let kind = ArenaKind(body, user)
+            if (kind == ExprKind.DEBUGEXPR) { continue }
+            if (kind == ExprKind.GET_INSTANTIATE_VALUE) {
+                if (body.FirstSuccessor(user) != 1 || body.Operand(user, 0) != value) { return false }
+                if (!OnlyDirectCallUses(body, body.ReadExpr(user).result)) { return false }
+                continue
+            }
+            if (!DirectCall(kind) || Word(body, user, 2) != 0) { return false }
+            if (body.FirstSuccessor(user) == 0 || body.Operand(user, 0) != value) { return false }
+            for (i in 1u32..body.FirstSuccessor(user)) {
+                if (body.Operand(user, i) == value) { return false }
+            }
+        }
+        return true
+    }
+
+    private func CanLiftDirectCaptures(source: ChirFuncArena, value: ValId, sig: ChirTypeId,
+        captures: Array<ValId>, defaults: HashMap<ValId, ArrayList<ValId>>, payload: Array<UInt64>): Bool {
+        if (!ccLiftDirectCaptures || captures.isEmpty() || captures.size > ccMaxLiftedCaptures) { return false }
+        if (opts.enableCompileDebug) { return false }
+        match (opts.optimizationLevel) {
+            case OptimizationLevel.O0 => return false
+            case _ => ()
+        }
+        if (defaults.contains(value) || payload[5] != UInt64(ARENA_INVALID_ID)) { return false }
+        if (HasModalType(sig)) { return false }
+        for (capture in captures) {
+            let ty = ValueType(source, capture)
+            if (ty == ARENA_INVALID_ID || HasModalType(ty)) { return false }
+        }
+        return OnlyDirectCallUses(source, value)
+    }
+
     private func LiftLambda(source: ChirFuncArena, lambda: ExprId,
         defaults: HashMap<ValId, ArrayList<ValId>>, imported: Bool): Unit {
         let value = source.ReadExpr(lambda).result
@@ -1522,7 +1574,9 @@ private class ArenaClosureConversionPass {
         let captures = rawCaptures.map({ capture => BoxMutableCapture(source, capture) })
         let inLambda = HashSet<GroupId>()
         for (child in groups) { inLambda.add(child) }
-        let hasEnv = captures.size != 0 || (!cfunc && LambdaEscapes(source, value, scope: Some(inLambda)))
+        let liftCaptures = !cfunc && CanLiftDirectCaptures(source, value, sig, captures, defaults, payload)
+        let hasEnv = (!liftCaptures && captures.size != 0) ||
+            (!cfunc && LambdaEscapes(source, value, scope: Some(inLambda)))
         let requiresClass = !cfunc && (hasEnv || LambdaEscapes(source, value))
         let rawName = Name(UInt32(payload[1]))
         let count = lambdaNames.get(rawName) ?? 0
@@ -1543,7 +1597,13 @@ private class ArenaClosureConversionPass {
         let oldArgs = Args(sig)
         let argTypes = oldArgs[0..oldArgs.size - 1].map({ ty => Substitute(ty, mapping) })
         let ret = Substitute(oldArgs[oldArgs.size - 1], mapping)
-        let lifted = if (cfunc) { sig } else { FunctionType(if (hasEnv) { AppendArrays([envRef], argTypes) } else { argTypes }, ret) }
+        let capTypes = if (liftCaptures) {
+            captures.map({ capture => Substitute(ValueType(source, capture), mapping) })
+        } else { Array<ChirTypeId>() }
+        let lifted = if (cfunc) { sig }
+            else if (hasEnv) { FunctionType(AppendArrays([envRef], argTypes), ret) }
+            else if (liftCaptures) { FunctionType(AppendArrays(capTypes, argTypes), ret) }
+            else { FunctionType(argTypes, ret) }
         let generics = visible.map({ ty => mapping.get(ty) ?? ty })
         let attrs = ArrayList<Attribute>([Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL])
         if (generics.size != 0) { attrs.add(Attribute.GENERIC) }
@@ -1576,9 +1636,18 @@ private class ArenaClosureConversionPass {
                     ty: Ref(ty), payload: [UInt64(i)])
                 substitutions[capture] = Insert(target, entry, ARENA_INVALID_ID, ExprKind.LOAD, [field], ty: ty)
             }
+        } else if (liftCaptures) {
+            let capParams = Array<ValId>(captures.size, { i =>
+                let capParam = target.CreateValue(ARENA_PARAMETER, capTypes[i], meta: UInt32(i))
+                substitutions[captures[i]] = capParam
+                let capName = types.strings.Intern(CaptureName(source, captures[i], i))
+                target.SetValueMetadata(capParam, capTypes[i], 0, 0, sourceName: capName)
+                capParam
+            })
+            target.SetGroupParameters(root, capParams)
         }
         let fnRef = FuncRef(source, fn)
-        RewriteLambdaUses(source, value, sig, fnRef, def, visible, captures, selfEnv, inLambda, [])
+        RewriteLambdaUses(source, value, sig, fnRef, def, visible, captures, selfEnv, inLambda, [], liftCaptures)
         if (let Some(params) <- defaults.get(value)) {
             for (param in params) { source.SetParameterDefaultValue(param, fnRef) }
         }
@@ -1732,14 +1801,14 @@ private class ArenaClosureConversionPass {
 
     private func RewriteLambdaUses(body: ChirFuncArena, value: ValId, sig: ChirTypeId, fn: ValId, def: DefId,
         generics: Array<ChirTypeId>, captures: Array<ValId>, selfEnv: ValId, inside: HashSet<GroupId>,
-        instantiated: Array<ChirTypeId>): Unit {
+        instantiated: Array<ChirTypeId>, liftCaptures: Bool): Unit {
         for (user in Users(body, value)) {
             if (body.IsDeleted(user)) { continue }
             let kind = ArenaKind(body, user)
             if (kind == ExprKind.GET_INSTANTIATE_VALUE) {
                 let result = body.ReadExpr(user).result
                 RewriteLambdaUses(body, result, ValueType(body, result), fn, def, generics, captures, selfEnv, inside,
-                    Ids(body, ArenaSpan.Unpack(Word(body, user, 0))))
+                    Ids(body, ArenaSpan.Unpack(Word(body, user, 0))), liftCaptures)
                 body.RemoveExpr(user)
                 continue
             }
@@ -1765,7 +1834,9 @@ private class ArenaClosureConversionPass {
                 ReplaceOperands(body, user, value, closure, start: if (direct) { 1u32 } else { 0u32 })
             }
             if (direct) {
-                let target = if (selfEnv == ARENA_INVALID_ID) { [fn] } else { [fn, env] }
+                let target = if (liftCaptures) { AppendArrays([fn], captures) }
+                    else if (selfEnv == ARENA_INVALID_ID) { [fn] }
+                    else { [fn, env] }
                 let (thisType, superCall) = (Word(body, user, 1), Word(body, user, 2))
                 Rewrite(body, user, kind, AppendArrays(target, Operands(body, user, start: 1)),
                     [body.StoreIds(args).Pack(), thisType, superCall])
