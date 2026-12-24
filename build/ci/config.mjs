@@ -167,7 +167,7 @@ export const CI_TEST_SHARDS = Object.freeze([
       'InitializationControlFlowTest', 'LocalCaptureSourceTest', 'NumericAliasBackportTest',
       'ObjCPreambleTest', 'OverrideFunctionResolverTest', 'ParseIncrTest',
       'ReadOnlyAstDesugarTest', 'SemaHotspotContractsTest', 'TempFileManagerTest', 'ToStringTest',
-      'TokenSerializationTest', 'UpstreamInferenceTest', 'WasmConditionsTest',
+      'TokenSerializationTest', 'UpstreamInferenceTest', 'UpstreamSemaFixesTest', 'WasmConditionsTest',
       'WaveFrontierDeterminismTest',
     ]),
   }),
