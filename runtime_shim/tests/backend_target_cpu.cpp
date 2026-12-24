@@ -1,6 +1,7 @@
 // Build with the shim's LLVM headers and flags and the selected libLLVM soname.
 // Checks that an explicit CPU reaches the optimizer and that defaults do not change.
 #include "llvm-c/Core.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
@@ -22,6 +23,13 @@ struct LLVMSelfhostBackendConfig {
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError);
 extern "C" int LLVMSelfhostCompileModuleToObject(
     LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg, const char *objPath, char **outError);
+
+namespace cjcj::backend {
+int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg,
+                                  const char *objPath, char **outError,
+                                  StringRef (*getHostCPU)(),
+                                  StringMap<bool> (*getHostFeatures)());
+}
 
 namespace {
 constexpr StringLiteral input = R"(
@@ -45,10 +53,21 @@ constexpr StringLiteral input = R"(
 
 struct Result {
     unsigned vectorBits = 0;
-    std::string cpu, features;
+    std::string cpu, features, framePointer;
 };
 
-Result compile(const char *cpu, const char *features, const std::string &path)
+StringRef genericHostCPU() { return "generic"; }
+
+StringMap<bool> avx2HostFeatures()
+{
+    StringMap<bool> features;
+    features["avx2"] = true;
+    return features;
+}
+
+Result compile(const char *cpu, const char *features, const std::string &path,
+               StringRef existingFeatures = "", const char *framePointer = "",
+               bool useGenericAvx2Host = false)
 {
     LLVMContext context;
     SMDiagnostic diagnostic;
@@ -57,10 +76,16 @@ Result compile(const char *cpu, const char *features, const std::string &path)
         diagnostic.print("backend_target_cpu", errs());
         exit(1);
     }
-    LLVMSelfhostBackendConfig config{"default<O2>", "x86_64-unknown-linux-gnu", cpu, features, "",
+    if (!existingFeatures.empty())
+        module->getFunction("add")->addFnAttr("target-features", existingFeatures);
+    LLVMSelfhostBackendConfig config{"default<O2>", "x86_64-unknown-linux-gnu", cpu, features, framePointer,
         2, 2, 0, 0, 0, 1, 0, 1};
     char *error = nullptr;
-    if (LLVMSelfhostCompileModuleToObject(wrap(module.get()), &config, path.c_str(), &error)) {
+    int rc = useGenericAvx2Host
+                 ? cjcj::backend::compileModuleToObjectWithHost(
+                       wrap(module.get()), &config, path.c_str(), &error, &genericHostCPU, &avx2HostFeatures)
+                 : LLVMSelfhostCompileModuleToObject(wrap(module.get()), &config, path.c_str(), &error);
+    if (rc) {
         errs() << "compile failed: " << (error ? error : "unknown") << '\n';
         exit(1);
     }
@@ -68,6 +93,7 @@ Result compile(const char *cpu, const char *features, const std::string &path)
     Function &f = *module->getFunction("add");
     result.cpu = f.getFnAttribute("target-cpu").getValueAsString().str();
     result.features = f.getFnAttribute("target-features").getValueAsString().str();
+    result.framePointer = f.getFnAttribute("frame-pointer").getValueAsString().str();
     for (BasicBlock &block : f)
         for (Instruction &inst : block)
             if (auto *vector = dyn_cast<FixedVectorType>(inst.getType()))
@@ -75,12 +101,19 @@ Result compile(const char *cpu, const char *features, const std::string &path)
     return result;
 }
 
-bool check(const char *cpu, const char *features, unsigned bits, StringRef expectedCPU, const std::string &path)
+bool check(const char *cpu, const char *features, unsigned bits, StringRef expectedCPU, const std::string &path,
+           StringRef existingFeatures = "", StringRef expectedFeatures = "", const char *framePointer = "",
+           bool useGenericAvx2Host = false)
 {
-    Result result = compile(cpu, features, path);
-    bool ok = result.vectorBits == bits && result.cpu == expectedCPU && result.features == features;
-    outs() << (ok ? "PASS" : "FAIL") << " cpu='" << cpu << "' features='" << features << "' vector=" << result.vectorBits
-           << " (want " << bits << ") attrs='" << result.cpu << "','" << result.features << "'\n";
+    Result result = compile(cpu, features, path, existingFeatures, framePointer, useGenericAvx2Host);
+    StringRef wantFeatures = expectedFeatures.empty() && existingFeatures.empty() ? StringRef(features) : expectedFeatures;
+    bool ok = result.vectorBits == bits && result.cpu == expectedCPU && result.features == wantFeatures &&
+              result.framePointer == framePointer;
+    outs() << (ok ? "PASS" : "FAIL") << " cpu='" << cpu << "' features='" << features
+           << "' existing='" << existingFeatures << "' host=" << (useGenericAvx2Host ? "generic+avx2" : "real")
+           << " vector=" << result.vectorBits << " (want " << bits << ") attrs='" << result.cpu << "','"
+           << result.features << "' (want '" << expectedCPU << "','" << wantFeatures << "') fp='"
+           << result.framePointer << "'\n";
     return ok;
 }
 }
@@ -99,6 +132,13 @@ int main()
     ok &= check("generic", "+avx2", 128, "generic", path);
     ok &= check("haswell", "", 256, "haswell", path);
     ok &= check("x86-64", "+avx2", 256, "x86-64", path);
+    // Pre-existing target-features must receive requested features exactly once, not twice.
+    ok &= check("skylake", "-avx", 128, "skylake", path, "+avx", "+avx,-avx", "non-leaf");
+    ok &= check("x86-64", "+avx2", 256, "x86-64", path, "+avx", "+avx,+avx2");
+    ok &= check("generic", "-avx", 256, "generic", path, "+avx", "+avx,-avx");
+    // --target-cpu=native must preserve host features on optTM even when host CPU name is "generic".
+    ok &= check("native", "", 256, "generic", path, "", "+avx2", "", true);
+    ok &= check("native", "", 256, "generic", path, "+avx", "+avx,+avx2", "", true);
     std::remove(path.c_str());
     return ok ? 0 : 1;
 }

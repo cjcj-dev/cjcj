@@ -10,6 +10,7 @@
 
 #include "llvm-c/Core.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -90,13 +91,24 @@ struct BackendDiagnostics : DiagnosticHandler {
     }
 };
 
-void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, StringRef framePointer)
+void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, StringRef framePointer,
+                            const SmallPtrSetImpl<const Function *> &featuresAppliedTo)
 {
+    auto hasFeatureSuffix = [](StringRef existing, StringRef suffix) {
+        return existing == suffix ||
+               (existing.size() > suffix.size() && existing.ends_with(suffix) &&
+                existing[existing.size() - suffix.size() - 1] == ',');
+    };
     for (Function &f : m) {
         if (!framePointer.empty() && !f.hasFnAttribute("frame-pointer"))
             f.addFnAttr("frame-pointer", framePointer);
-        // Optimization may already have set these features; LLVM appends duplicates.
-        bool applied = f.getFnAttribute("target-features").getValueAsString() == features;
+        // Optimization may already have appended these features; LLVM's helper
+        // always appends, so avoid duplicating them on existing or cloned functions
+        // while still populating newly synthesized functions.
+        StringRef existing = f.getFnAttribute("target-features").getValueAsString();
+        bool applied = !features.empty() &&
+                       ((featuresAppliedTo.contains(&f) && !existing.empty()) ||
+                        (!featuresAppliedTo.empty() && hasFeatureSuffix(existing, features)));
         codegen::setFunctionAttributes(f, cpu, applied ? StringRef() : features);
     }
 }
@@ -266,9 +278,11 @@ extern "C" uint8_t CJCLLVMHasTargetForTriple(const char *triple)
     return TargetRegistry::lookupTarget(Triple(normalized), error) != nullptr ? 1u : 0u;
 }
 
-// M and its LLVMContext belong to the calling worker, and may be mutated.
-extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg,
-                                                  const char *objPath, char **outError)
+namespace cjcj::backend {
+int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg,
+                                  const char *objPath, char **outError,
+                                  StringRef (*getHostCPU)(),
+                                  StringMap<bool> (*getHostFeatures)())
 {
     if (outError)
         *outError = nullptr;
@@ -303,10 +317,11 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
     TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};
     StringRef cpu(cfg->cpu), framePointer(cfg->framePointer);
+    bool explicitCPU = !cpu.empty() && cpu != "generic";
     SubtargetFeatures features;
     if (cpu == "native") {
-        cpu = sys::getHostCPUName();
-        auto host = sys::getHostCPUFeatures();
+        cpu = getHostCPU();
+        auto host = getHostFeatures();
         for (const auto &f : host)
             features.AddFeature(f.first(), f.second);
     }
@@ -315,6 +330,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     for (StringRef f : requested)
         features.AddFeature(f);
     std::string featureString = features.getString();
+    SmallPtrSet<const Function *, 32> featuresAppliedTo;
     {
         // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
         // (llvm/tools/opt/opt.cpp:384, 705-720). Wasm passes its -mattr list to both
@@ -324,13 +340,16 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         std::unique_ptr<TargetMachine> optTM;
         std::string optCPU, optFeatures;
         if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
-            bool explicitCPU = !cpu.empty() && cpu != "generic";
             optCPU = explicitCPU ? cpu.str() : codegen::getCPUStr();
             optFeatures = (explicitCPU || tt.isWasm()) && !featureString.empty() ? featureString : codegen::getFeaturesStr();
             optTM.reset(target->createTargetMachine(tt, optCPU, optFeatures, options,
                 codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
+        }
+        if (!featureString.empty() && optFeatures == featureString) {
+            for (const Function &f : m)
+                featuresAppliedTo.insert(&f);
         }
         codegen::setFunctionAttributes(m, optCPU, optFeatures);
         if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
@@ -358,7 +377,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
     tm->setGlobalISel(false);
     m.setDataLayout(tm->createDataLayout());
-    applyBackendAttributes(m, cpu, featureString, framePointer);
+    applyBackendAttributes(m, cpu, featureString, framePointer, featuresAppliedTo);
 
     // Publish only a complete object, including when overwriting an earlier build.
     sys::fs::file_status status;
@@ -395,4 +414,13 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     if (auto err = tmp->keep(objPath))
         return backendError(outError, toString(std::move(err)));
     return 0;
+}
+} // namespace cjcj::backend
+
+// M and its LLVMContext belong to the calling worker, and may be mutated.
+extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLVMSelfhostBackendConfig *cfg,
+                                                  const char *objPath, char **outError)
+{
+    return cjcj::backend::compileModuleToObjectWithHost(
+        module, cfg, objPath, outError, &sys::getHostCPUName, &sys::getHostCPUFeatures);
 }
