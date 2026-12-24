@@ -417,8 +417,29 @@ private func HandleVarargTypePromotion(cgMod: CGModule, irBuilder: IRBuilder2, c
     }
 }
 
+// std.binary declares its byte swaps as runtime functions. They are pure and
+// cannot throw, so emit the LLVM intrinsic instead of a call or an invoke.
+private func TryEmitByteSwap(cgMod: CGModule, ir: IRBuilder2, callee: ArenaVal, args: ArenaOperands,
+    funcTy: ArenaTypeRef): Option<LLVMValueRef> {
+    let kind = match (callee.GetIdentifierWithoutPrefix()) {
+        case "CJ_Bswap16" => TypeKind.TYPE_UINT16
+        case "CJ_Bswap32" => TypeKind.TYPE_UINT32
+        case "CJ_Bswap64" => TypeKind.TYPE_UINT64
+        case _ => return None
+    }
+    let target = callee.AsFunction() ?? return None
+    if (target.GetPackageName() != "std.binary" || !target.TestAttr(Attribute.FOREIGN)) { return None }
+    let params = funcTy.GetParamTypes()
+    if (args.size != 1 || params.size != 1 || funcTy.HasVarArg() || params[0].GetTypeKind() != kind ||
+        funcTy.GetReturnType().GetTypeKind() != kind) { return None }
+    let value = cgMod.GetMappedCGValue(args[0]).GetRawValue()
+    let ty = cgMod.GetArenaCGType(params[0]).GetLLVMType()
+    return ir.CreateIntrinsicCallNoInvoke("llvm.bswap", ArrayList<LLVMTypeRef>([ty]), ArrayList<LLVMValueRef>([value]))
+}
+
 private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: ArenaVal, calleeValue: CGValue,
     chirArgs: ArenaOperands, funcTy: ArenaTypeRef): LLVMValueRef {
+    if (let Some(swapped) <- TryEmitByteSwap(cgMod, irBuilder, callee, chirArgs, funcTy)) { return swapped }
     let processedArgs = ArrayList<CGValue>()
     for (operandIndex in 0..chirArgs.size) {
         let arg = chirArgs[operandIndex]

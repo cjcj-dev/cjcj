@@ -1393,6 +1393,51 @@ class OpaquePointerCodeGenTest {
         }
     }
 
+    private func ByteSwapIR(symbol: String, packageName: String, bits: Int64, runtime!: Bool = true): String {
+        let b = CGFixture("byte_swap")
+        let ty = match (bits) {
+            case 16 => b.GetUInt16Ty()
+            case 32 => b.GetUInt32Ty()
+            case _ => b.GetUInt64Ty()
+        }
+        let sig = b.GetFuncTy(ArrayList<ArenaTypeRef>([ty]), ty, isCFunc: true)
+        let swap = b.CreateFunction(sig, symbol, packageName: packageName)
+        if (runtime) { swap.EnableAttr(Attribute.FOREIGN) }
+        let caller = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([ty]), b.GetVoidTy()), "caller")
+        let value = caller.Param(ty, INVALID_LOCATION)
+        let bb = CGGroup(caller).Block()
+        bb.Apply(ty, swap, args: [value])
+        bb.Exit()
+        let module = Module(b.pkg)
+        try {
+            EmitFunctionIR(module, caller)
+            return VerifiedIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func binaryByteSwapsUseTheLLVMIntrinsic(): Unit {
+        for (bits in [16, 32, 64]) {
+            let text = ByteSwapIR("CJ_Bswap${bits}", "std.binary", bits)
+            @Expect(text.contains("call i${bits} @llvm.bswap.i${bits}(i${bits} "))
+            @Expect(text.contains("@CJ_Bswap${bits}("), false)
+        }
+    }
+
+    @TestCase
+    func unrelatedByteSwapSymbolsRemainCalls(): Unit {
+        for ((symbol, packageName, bits, runtime) in [("CJ_Bswap32", "user", 32, true),
+            ("CJ_Bswap32", "std.binary", 64, true), ("CJ_Bswap32", "std.binary", 32, false),
+            ("CJ_Bswap8", "std.binary", 32, true)]) {
+            let text = ByteSwapIR(symbol, packageName, bits, runtime: runtime)
+            @Expect(text.contains("@llvm.bswap"), false)
+            @Expect(text.contains("@${symbol}("))
+        }
+    }
+
     @TestCase
     func constantVArrayAndCPointerWriteUseArrayStorage(): Unit {
         let b = CGFixture("opaque_varray")
