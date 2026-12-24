@@ -173,6 +173,89 @@ class BackportCore1129Test {
     }
 
     @TestCase
+    func mismatchedArgumentBesideLambdaStillReportsError(): Unit {
+        let result = CompileSource("""
+            package mismatched_argument_beside_lambda
+            func consume<T>(x: Int8, f: () -> Unit): Unit {}
+            public func probe(): Unit {
+                consume(999, { => () })
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Expect(diagnostics.isEmpty(), false)
+    }
+
+    @TestCase
+    func mismatchedParenthesizedLambdaStillReportsError(): Unit {
+        let result = CompileSource("""
+            package mismatched_parenthesized_lambda
+            func consume<T>(f: (Int64) -> Int8): Unit {}
+            public func probe(): Unit {
+                consume(({ x: Int64 => 999 }))
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Expect(diagnostics.isEmpty(), false)
+    }
+
+    @TestCase
+    func mismatchedLocalModeLambdaStillReportsError(): Unit {
+        let result = CompileSource("""
+            package mismatched_local_mode_lambda
+            public class Box {}
+            func consume<T>(f: (Box @local!) -> Unit): Unit {}
+            public func probe(): Unit {
+                consume(({ x: Box => () }))
+            }
+            """, stage: CompileStage.SEMA, localMode: true)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Expect(diagnostics.isEmpty(), false)
+    }
+
+    @TestCase
+    func rejectedOverloadDoesNotHideInferenceFailure(): Unit {
+        let result = CompileSource("""
+            package rejected_overload
+            func foo(x!: Int64, y!: String): Unit {}
+            func foo<T>(x: T, y: Array<T>): Unit {}
+            public func probe(): Unit {
+                let s = "text"
+                let a = [1]
+                foo(s, a)
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Expect(diagnostics.isEmpty(), false)
+    }
+
+    @TestCase
+    func invalidMemberTypeDoesNotCascadeThroughLambda(): Unit {
+        let result = CompileSource("""
+            package invalid_member_in_lambda
+            func consume<T>(f: () -> T): Unit {}
+            class Holder {
+                var unit = Missing.DAY
+                func probe(): Unit {
+                    consume { => unit.toString() }
+                }
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_undeclared_identifier)
+    }
+
+    @TestCase
     func compatibleGenericTrailingLambdaStillInfersType(): Unit {
         let result = CompileSource("""
             package trailing_control

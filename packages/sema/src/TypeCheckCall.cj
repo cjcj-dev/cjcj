@@ -2692,11 +2692,22 @@ private func TryUpdateEnumTyByTarget(ce: CallExpr, fd: FuncDecl, retTarget: Opti
     }
 }
 
+private func HasInvalidArgTy(argTys: ArrayList<Ty>): Bool {
+    for (argTy in argTys) {
+        // Initial is an unresolved placeholder (e.g. a contextual lambda), not a diagnosed error.
+        if (!Ty.IsTyCorrect(argTy) && !Ty.IsInitialTy(argTy)) {
+            return true
+        }
+    }
+    return false
+}
+
 // Mirrors C++ TypeArgumentInference.cpp:431-535.
+// Sets hasInvalidArg when inference fails and an argument was synthesized to an invalid type.
 private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
     fd: FuncDecl, ce: CallExpr, combination: ArrayList<Ty>, retTyUB: Option<Ty>,
     argChecker: Option<CallArgChecker>, argSynthesizer: Option<(FuncArg) -> Ty>,
-    declSynthesizer: Option<CallDeclSynthesizer>): ErrOrSubst {
+    declSynthesizer: Option<CallDeclSynthesizer>, hasInvalidArg: BoolRef): ErrOrSubst {
     let fdTy = fd.GetTy() ?? TypeManager.GetInvalidTy()
     if (!Ty.IsTyCorrect(fdTy) || !fdTy.IsFunc()) {
         return ErrOrSubst(SolvingErrInfo())
@@ -2806,6 +2817,11 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
             }
             if ((let None <- stat.solution) || stat.unsolvedCount > 0) {
                 stat.solution = None
+                // Use the types synthesized for this candidate, not FuncArg.ty: other candidates and the speculative
+                // check in PropagatePlaceholderAndSolve overwrite that field and discard their diagnostics.
+                if (HasInvalidArgTy(stat.argTys)) {
+                    hasInvalidArg.value = true
+                }
                 for (idx3 in stat.ignoredEnumCtor) {
                     if (idx3 < ce.args.size) {
                         if (let Some(expr) <- ce.args[idx3].expr) {
@@ -2857,21 +2873,6 @@ private func GenerateTypeMappingForCall(typeManager: TypeManager, diag: Option<B
     return typeMappings
 }
 
-// An argument that is still Initial before inference may be synthesized to an invalid type during it. Its own
-// error is reported separately, so the call must not add an inference failure on top. Lambdas are not checked here:
-// their type can depend on the inferred parameter type, so a bad one may be the inference failure itself.
-private func HasInvalidNonLambdaArg(ce: CallExpr): Bool {
-    for (arg in ce.args) {
-        if (let Some(_: LambdaExpr) <- arg.expr) {
-            continue
-        }
-        if (!Ty.IsTyCorrect(arg.GetTy())) {
-            return true
-        }
-    }
-    return false
-}
-
 // Mirrors C++ TypeArgumentInference.cpp:557-588.
 private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>,
     ctx: Option<ASTContext>, candidate: FunctionCandidate, _: Option<CallInferenceFailure>,
@@ -2884,22 +2885,18 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
     }
     let typeMappings = ArrayList<SubstPack>()
     let realCtx = ctx ?? return typeMappings
-    var hasInvalidArg = false
+    let hasInvalidArg = BoolRef()
     for (args in candidate.argCombinations) {
-        for (ty in args) {
-            // Initial is an unresolved placeholder (e.g. a contextual lambda), not a diagnosed error.
-            if (!Ty.IsTyCorrect(Some(ty)) && !Ty.IsInitialTy(Some(ty))) {
-                hasInvalidArg = true
-                break
-            }
+        if (HasInvalidArgTy(args)) {
+            hasInvalidArg.value = true
+            break
         }
-        if (hasInvalidArg) { break }
     }
     try (ds = DiagSuppressor(diag)) {
         var diagInfo = SolvingErrInfo()
         for (combination in candidate.argCombinations) {
             let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, fd, ce, combination, target,
-                argChecker, argSynthesizer, declSynthesizer)
+                argChecker, argSynthesizer, declSynthesizer, hasInvalidArg)
             if (let Some(newSubst) <- errOrSubst.subst) {
                 let currentSubst = typeManager.GetInstMapping()
                 typeManager.PackMapping(currentSubst, newSubst)
@@ -2908,7 +2905,7 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
                 diagInfo = error
             }
         }
-        if (typeMappings.isEmpty() && !hasInvalidArg && !HasInvalidNonLambdaArg(ce) && !ds.HasError()) {
+        if (typeMappings.isEmpty() && !hasInvalidArg.value && !ds.HasError()) {
             DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
         }
         ds.ReportDiag()
