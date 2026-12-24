@@ -676,6 +676,44 @@ public func CheckLetInstanceAccessMutableFunc(
 }
 }
 
+extend TypeCheckerImpl {
+    // An implicit member reference uses the current instance as its receiver. As with `this.f`, a struct's mut function
+    // can only be called, not used as a value.
+    func CheckImplicitRefAccessMutableFunc(diag: BasicDiagnosticEngine, ctx: ASTContext, refExpr: RefExpr,
+        target: Decl): Unit {
+        if (target.astKind != ASTKind.FUNC_DECL || !target.TestAttr(Attribute.MUT) || refExpr.callOrPattern.isSome() ||
+            target.TestAnyAttr(Attribute.STATIC, Attribute.GLOBAL) || !target.IsMemberDecl()) {
+            return
+        }
+        let outerDecl = GetCurInheritableDecl(ctx, refExpr.scopeName) ?? (return)
+        // Non-static member access in a static function has its own diagnostic.
+        if ((let Some(body) <- GetCurFuncBody(ctx, refExpr.scopeName)) && body.TestAttr(Attribute.STATIC)) {
+            return
+        }
+        // So does a mut function referenced from an immutable instance function.
+        if ((let Some(symbol) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, refExpr.scopeName)) &&
+            (let Some(node) <- symbol.node) && (let Some(outerFunc) <- (node as FuncDecl))) {
+            if (!outerFunc.TestAnyAttr(Attribute.MUT, Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR) &&
+                !outerFunc.TestAttr(Attribute.STATIC) && outerFunc.outerDecl.isSome()) {
+                return
+            }
+        }
+        let receiverTy = if (let Some(extendDecl) <- (outerDecl as ExtendDecl)) {
+            (extendDecl.extendedType ?? return).GetTy()
+        } else {
+            outerDecl.GetTy()
+        }
+        if (!Ty.IsTyCorrect(receiverTy) || !MaybeStruct(receiverTy.getOrThrow())) {
+            return
+        }
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_mutable_func_alone, refExpr,
+            arguments: [refExpr.ref.identifier.Val()])
+        AddNote(builder, target, TypeCheckAccessDeclIdentifierRange(target),
+            "'" + target.identifier.Val() + "' is a mutable funciton")
+        builder.Emit()
+    }
+}
+
 public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl: StructDecl, expr: Expr): Unit {
     let forbiddenVars = CollectStructValueVars(structDecl)
     if (forbiddenVars.isEmpty()) {

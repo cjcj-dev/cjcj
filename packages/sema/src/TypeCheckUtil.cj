@@ -344,6 +344,32 @@ public func IsNestedInMutFunc(body: FuncBody, outer: FuncDecl): Bool {
     return true
 }
 
+public func UnwrapParenExpr(expr: Expr): Expr {
+    var current = expr
+    while (let Some(paren) <- (current as ParenExpr)) {
+        current = paren.expr ?? return current
+    }
+    return current
+}
+
+// Return the `this` or `super` reference behind any number of parentheses.
+public func GetThisOrSuper(expr: Option<Expr>): Option<RefExpr> {
+    let inner = UnwrapParenExpr(expr ?? return None)
+    if (let Some(refExpr) <- (inner as RefExpr)) {
+        return if (refExpr.isThis || refExpr.isSuper) { Some(refExpr) } else { None }
+    }
+    return None
+}
+
+// Parentheses around `this` or `super` do not turn a member receiver into a standalone value.
+public func SetReceiverIsNotAlone(baseExpr: Expr): Unit {
+    if (let Some(receiver) <- GetThisOrSuper(baseExpr)) {
+        receiver.isAlone = false
+    } else {
+        SetIsNotAlone(baseExpr)
+    }
+}
+
 public func SetIsNotAlone(baseExpr: Expr): Unit {
     if (let Some(nameRef) <- (baseExpr as NameReferenceExpr)) {
         nameRef.isAlone = false

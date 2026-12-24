@@ -511,12 +511,11 @@ extend TypeCheckerImpl {
         return false
     }
 
-    private func CheckInstTyWithUpperbound(ctx: ASTContext, typeMapping: TypeSubst,
-        expr: NameReferenceExpr): Bool {
+    private func CheckInstTyWithUpperbound(ctx: ASTContext, typeMapping: TypeSubst, instTys: ArrayList<Ty>,
+        typeArgs: ArrayList<Type>, node: Node): Bool {
         if (typeMapping.IsEmpty()) {
             return true
         }
-        let typeArgs = expr.GetTypeArgumentsOrNone()
         var mapIdx: Int64 = 0
         while (mapIdx < typeMapping.entries.size) {
             let tyVar = typeMapping.entries.KeyAt(mapIdx)
@@ -559,12 +558,11 @@ extend TypeCheckerImpl {
             }
             let isInstByNothing = ty.IsNothing()
             if (isIncompleteInterface || isInstByNothing) {
-                let diagNode: Node = if ((let Some(args) <- typeArgs) && !args.isEmpty()) {
-                    let indexMap = GetTyArgsIndexMap(expr.GetInstantiationTypesOrNone() ?? ArrayList<Ty>(0))
-                    // The type may come from an outer declaration, without a written argument here.
-                    if ((let Some(i) <- indexMap.get(ty)) && i < args.size) { args[i] } else { expr }
+                // The type may come from an outer declaration, without a written argument here.
+                let diagNode: Node = if ((let Some(i) <- GetTyArgsIndexMap(instTys).get(ty)) && i < typeArgs.size) {
+                    typeArgs[i]
                 } else {
-                    expr
+                    node
                 }
                 emitIncompleteInstantiation(diag, diagNode, genericTy, ty, isInstByNothing)
                 return false
@@ -588,19 +586,76 @@ extend TypeCheckerImpl {
                 return true
             }
         }
-        let typeMapping = GenerateTypeMapping(genericDecl, instTypes)
-        if (!CheckInstTyWithUpperbound(ctx, typeMapping, expr)) {
+        let args = expr.GetTypeArgumentsOrNone() ?? ArrayList<Type>(0)
+        if (!CheckInstTypeCompleteness(ctx, genericDecl, instTypes, args, expr)) {
             return false
         }
-        if (let Some(genericTy) <- genericDecl.GetTy()) {
-            for (extendDecl in typeManager.GetAllExtendsByTy(genericTy)) {
-                let extendMapping = GenerateTypeMapping(extendDecl, instTypes)
-                if (!CheckInstTyWithUpperbound(ctx, extendMapping, expr)) {
+        let seen = HashSet<Ty>()
+        for (i in 0..instTypes.size) {
+            let syntax: Option<Type> = if (i < args.size && args[i].GetTy() == Some(instTypes[i])) { args[i] } else { None }
+            if (!CheckNestedTypeCompleteness(ctx, instTypes[i], syntax, expr, seen)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func CheckInstTypeCompleteness(ctx: ASTContext, decl: Decl, instTys: ArrayList<Ty>,
+        typeArgs: ArrayList<Type>, node: Node): Bool {
+        if (!CheckInstTyWithUpperbound(ctx, GenerateTypeMapping(decl, instTys), instTys, typeArgs, node)) {
+            return false
+        }
+        if (let Some(declTy) <- decl.GetTy()) {
+            for (extendDecl in typeManager.GetAllExtendsByTy(declTy)) {
+                if (!CheckInstTyWithUpperbound(ctx, GenerateTypeMapping(extendDecl, instTys), instTys, typeArgs, node)) {
                     return false
                 }
             }
         }
         return true
+    }
+
+    // Nested instances have their own bounds even when the outer instance satisfies its bounds.
+    private func CheckNestedTypeCompleteness(ctx: ASTContext, ty: Ty, syntax: Option<Type>, root: Node,
+        seen: HashSet<Ty>): Bool {
+        if (!Ty.IsTyCorrect(ty)) {
+            return true
+        }
+        let instTys = typeManager.GetTypeArgs(ty)
+        if (instTys.isEmpty() || !seen.add(ty)) {
+            return true
+        }
+        // Alias expansion can change the argument list. Only use source locations that match the resolved types.
+        var args = if (let Some(node) <- syntax) { node.GetTypeArgs() } else { ArrayList<Type>(0) }
+        var aligned = args.size == instTys.size
+        for (i in 0..args.size where aligned) {
+            aligned = args[i].GetTy() == Some(instTys[i])
+        }
+        if (!aligned) {
+            args = ArrayList<Type>(0)
+        }
+        if ((let Some(target) <- Ty.GetDeclPtrOfTy(Some(ty))) && (let Some(inheritable) <- (target as InheritableDecl)) &&
+            Ty.IsTyCorrect(inheritable.GetTy())) {
+            let node: Node = if (let Some(typeNode) <- syntax) { typeNode } else { root }
+            if (!CheckInstTypeCompleteness(ctx, inheritable, instTys, args, node)) {
+                return false
+            }
+        }
+        for (i in 0..instTys.size) {
+            let arg: Option<Type> = if (aligned) { args[i] } else { None }
+            if (!CheckNestedTypeCompleteness(ctx, instTys[i], arg, root, seen)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func CheckInheritedTypeArgs(ctx: ASTContext, decl: InheritableDecl): Unit {
+        for (inheritedType in decl.inheritedTypes) {
+            if (let Some(ty) <- inheritedType.GetTy()) {
+                let _ = CheckNestedTypeCompleteness(ctx, ty, inheritedType, inheritedType, HashSet<Ty>())
+            }
+        }
     }
 
     public func CheckUpperBound(ctx: ASTContext, genericConstraint: GenericConstraint): Unit {

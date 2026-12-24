@@ -200,7 +200,7 @@ extend TypeChecker {
     }
 
     private func GetObjMemberAccessTarget(ctx: ASTContext, ma: MemberAccess, baseExprTy: Ty): Option<Decl> {
-        let baseRef = ma.baseExpr.getOrThrow() as RefExpr
+        let baseRef = GetThisOrSuper(ma.baseExpr)
         let outerDecl = typeCheckExprGetCurInheritableDecl(ctx, ma.scopeName, currentFuncBody)
         let searchExtend = baseRef.isNone() || !baseRef.getOrThrow().isThis || outerDecl.isNone() ||
             outerDecl.getOrThrow().astKind == ASTKind.EXTEND_DECL
@@ -696,7 +696,7 @@ extend TypeChecker {
             return
         }
         let baseExpr = ma.baseExpr.getOrThrow()
-        SetIsNotAlone(baseExpr)
+        SetReceiverIsNotAlone(baseExpr)
         let targetOfBase = GetBaseDeclInMemberAccess(ctx, ma)
         TryInitializeBaseSum(ctx, ma)
         let isPrimitiveTypeAlias = if (let Some(baseTarget) <- targetOfBase) {

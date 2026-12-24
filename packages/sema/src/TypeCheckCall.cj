@@ -153,10 +153,8 @@ private func IsSuperCall(ce: CallExpr): Bool {
             return refExpr.isSuper
         }
         if (let Some(member) <- (base as MemberAccess)) {
-            if (let Some(baseExpr) <- member.baseExpr) {
-                if (let Some(refBase) <- (baseExpr as RefExpr)) {
-                    return refBase.isSuper
-                }
+            if (let Some(receiver) <- GetThisOrSuper(member.baseExpr)) {
+                return receiver.isSuper
             }
         }
     }
@@ -1606,6 +1604,28 @@ private func CompareRawArrayIntrinsicModes(tm: TypeManager, left: FunctionMatchi
     return None
 }
 
+// Substitute explicit type arguments only when the declarations match in both directions.
+//     func f<T>(x: T): Unit where T <: Base {}
+//     func f<T>(x: Base): Unit {}
+//     f<Sub>(Sub())
+// The call fixes T to Sub, so the first overload has the more specific parameter. Substituting before the declarations
+// are compared would instead lose the preference for a concrete parameter over an identical instantiated one.
+private func CompareExplicitParamTypes(typeManager: TypeManager, left: FunctionMatchingUnit,
+    right: FunctionMatchingUnit): (Bool, Bool) {
+    if (left.tysInArgOrder.size != right.tysInArgOrder.size) {
+        return (true, true)
+    }
+    var leftToRight = true
+    var rightToLeft = true
+    for (i in 0..left.tysInArgOrder.size) {
+        let leftTy = typeManager.ApplySubstPack(left.tysInArgOrder[i], left.typeMapping)
+        let rightTy = typeManager.ApplySubstPack(right.tysInArgOrder[i], right.typeMapping)
+        leftToRight = leftToRight && typeManager.IsSubtype(leftTy, rightTy)
+        rightToLeft = rightToLeft && typeManager.IsSubtype(rightTy, leftTy)
+    }
+    return if (leftToRight == rightToLeft) { (true, true) } else { (leftToRight, rightToLeft) }
+}
+
 private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<FunctionMatchingUnit>, ce: CallExpr,
     ctx: Option<ASTContext>): ArrayList<Int64> {
     let targetMark = ArrayList<Bool>()
@@ -1628,6 +1648,13 @@ private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<Fun
             FilterReceiverModes(typeManager, ce, receiver, candidates, targetMark)
         }
     }
+    let isCtorCall = ce.callKind == CallKind.CALL_OBJECT_CREATION || ce.callKind == CallKind.CALL_STRUCT_CREATION
+    let hasExplicitTypeArgs = if (!isCtorCall && (let Some(base) <- ce.baseFunc) &&
+        (let Some(args) <- GetSyntaxTypeArguments(base))) {
+        !NeedFurtherInstantiation(args)
+    } else {
+        false
+    }
     var idx: Int64 = 0
     while (idx < candidates.size) {
         if (!targetMark[idx]) {
@@ -1642,6 +1669,9 @@ private func ResolveOverload(typeManager: TypeManager, candidates: ArrayList<Fun
             }
             var leftToRight = CompareFuncCandidates(typeManager, candidates[idx], candidates[otherIdx], ce)
             var rightToLeft = CompareFuncCandidates(typeManager, candidates[otherIdx], candidates[idx], ce)
+            if (leftToRight && rightToLeft && hasExplicitTypeArgs) {
+                (leftToRight, rightToLeft) = CompareExplicitParamTypes(typeManager, candidates[idx], candidates[otherIdx])
+            }
             if (!leftToRight && !rightToLeft) {
                 if (let Some(leftBetter) <- CompareRawArrayIntrinsicModes(typeManager, candidates[idx], candidates[otherIdx], ce)) {
                     leftToRight = leftBetter

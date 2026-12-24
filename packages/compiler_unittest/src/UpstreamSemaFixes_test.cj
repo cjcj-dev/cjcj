@@ -274,4 +274,150 @@ class UpstreamSemaFixesTest {
         @Expect(result.ok, false)
         @Expect(result.diag.GetErrorCount(), 1u64)
     }
+
+    // 7d504534
+    @TestCase
+    func varrayFieldWriteNeedsMutMethod(): Unit {
+        let result = CompileSema("""
+            struct S {
+                var a: VArray<Int64, $3> = VArray<Int64, $3>(repeat: 0)
+                func f(): Unit { a[0] = 1 }
+                func g(): Unit { this.a[1] = 1 }
+                mut func h(): Unit { a[0] = 1 }
+            }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_cannot_modify_var), 2)
+        @Expect(result.diag.GetErrorCount(), 2u64)
+    }
+
+    // c7e2e3f8
+    @TestCase
+    func nestedTypeArgumentsNeedStaticImplementations(): Unit {
+        let result = CompileSema("""
+            interface I { static func s(): Int64 }
+            class Impl <: I { public static func s(): Int64 { 1 } }
+            class Box<T> where T <: I {}
+            open class Holder<T> {}
+            class Bad <: Holder<Box<I>> {}
+            class Good <: Holder<Box<Impl>> {}
+            func bad(): Unit { let h = Holder<Box<I>>() }
+            func good(): Unit { let h = Holder<Box<Impl>>() }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_cannot_instantiated_by_incomplete_type), 2)
+    }
+
+    // 1155ddc4
+    @TestCase
+    func explicitTypeArgumentsSelectSpecificOverload(): Unit {
+        let result = CompileSema("""
+            open class Base {}
+            class Sub <: Base {}
+            func f<T>(x: T): Int64 where T <: Base { 1 }
+            func f<T>(x: Base): String { "" }
+            func use(): Int64 { let r = f<Sub>(Sub()); r }
+            """)
+        @Expect(result.ok, true)
+        @Expect(result.diag.GetErrorCount(), 0u64)
+    }
+
+    // 1155ddc4
+    @TestCase
+    func explicitTypeArgumentsKeepConcreteOverload(): Unit {
+        let result = CompileSema("""
+            func f<T>(x: T): String { "" }
+            func f<T>(x: Int64): Int64 { x }
+            func use(): Int64 { let r = f<Int64>(1); r }
+            """)
+        @Expect(result.ok, true)
+        @Expect(result.diag.GetErrorCount(), 0u64)
+    }
+
+    // 8328f4ef
+    @TestCase
+    func constructorDefaultRejectsParenthesizedThis(): Unit {
+        let result = CompileSema("""
+            class C {
+                var y: Int64 = 0
+                init(a!: Int64 = (this).y) { y = a }
+            }
+            class D {
+                var o: C = C()
+                init(a!: Int64 = ((this)).o.y) {}
+            }
+            class E {
+                var o: C = C()
+                init(b!: Int64 = this.o.y) {}
+            }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super), 3)
+        @Expect(result.diag.GetErrorCount(), 3u64)
+    }
+
+    // 8328f4ef
+    @TestCase
+    func parenthesizedReceiverAccessChecks(): Unit {
+        let result = CompileSema("""
+            abstract class Base {
+                public var x: Int64 = 1
+                public init(n: Int64) { x = n }
+                public func f(): Int64
+            }
+            class D <: Base {
+                public init(a!: Int64 = ((super)).x) { super(a) }
+                public init(a: Int64, b: Int64) { super((super).x) }
+                public init() { this((this).x, 0) }
+                public override func f(): Int64 { (super).f() }
+            }
+            struct S {
+                var v: Int64 = 0
+                mut func update() { v = 1 }
+                func bad() { (this).update() }
+            }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super), 3)
+        @Expect(CountKind(result, DiagKindRefactor.sema_abstract_method_cannot_be_accessed_directly), 1)
+        @Expect(CountKind(result, DiagKindRefactor.sema_immutable_function_cannot_access_mutable_function), 1)
+        @Expect(result.diag.GetErrorCount(), 5u64)
+    }
+
+    // 8328f4ef
+    @TestCase
+    func constructorDelegationAllowsGenericTypeParamInLambda(): Unit {
+        let result = CompileSema("""
+            interface PlatformSocket<NS> { static func create(): NS }
+            class SocketCommon<NS> where NS <: PlatformSocket<NS> {
+                init(create: () -> NS, kind: Int64) {}
+                init(net: Int64) { this({ => NS.create() }, 1) }
+            }
+            """)
+        @Expect(result.ok, true)
+        @Expect(result.diag.GetErrorCount(), 0u64)
+    }
+
+    // b153f8c7
+    @TestCase
+    func sealedInheritanceLooksThroughAlias(): Unit {
+        let result = CompileSema("""
+            import std.net.IPAddress
+            type Address = IPAddress
+            abstract class Mine <: Address {}
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_cannot_inherit_sealed), 1)
+    }
+
+    // a2ae7554
+    @TestCase
+    func implicitMutMethodReferenceIsRejected(): Unit {
+        let result = CompileSema("""
+            struct S {
+                var v = 0
+                mut func update(): Unit { v = 1 }
+                func read(): Int64 { v }
+                mut func bad(): Unit { let f = update; f() }
+                mut func good(): Int64 { update(); let g = read; g() }
+            }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_use_mutable_func_alone), 1)
+        @Expect(result.diag.GetErrorCount(), 1u64)
+    }
 }

@@ -1469,22 +1469,20 @@ public class InitializationChecker {
             if (!target.TestAttr(Attribute.STATIC)) {
                 if (let Some(targetOuter) <- target.outerDecl) {
                     if (targetOuter.IsNominalDecl()) {
-                        if (let Some(base) <- member.baseExpr) {
-                            if (let Some(refExpr) <- (base as RefExpr)) {
-                                if (refExpr.isThis) {
-                                    if (let Some(baseTarget) <- refExpr.GetTarget()) {
-                                        if (baseTarget.IsStructOrClassDecl()) {
-                                            if (!CheckIllegalMemberAccess(member, target, baseTarget)) {
-                                                return false
-                                            }
+                        if (let Some(refExpr) <- GetThisOrSuper(member.baseExpr)) {
+                            if (refExpr.isThis) {
+                                if (let Some(baseTarget) <- refExpr.GetTarget()) {
+                                    if (baseTarget.IsStructOrClassDecl()) {
+                                        if (!CheckIllegalMemberAccess(member, target, baseTarget)) {
+                                            return false
                                         }
                                     }
                                 }
-                                if (refExpr.isSuper && target.IsFuncOrProp()) {
-                                    if (let Some(currentNominal) <- CurrentNominalDeclForUsage(target)) {
-                                        if (!CheckIllegalMemberAccess(member, target, currentNominal)) {
-                                            return false
-                                        }
+                            }
+                            if (refExpr.isSuper && target.IsFuncOrProp()) {
+                                if (let Some(currentNominal) <- CurrentNominalDeclForUsage(target)) {
+                                    if (!CheckIllegalMemberAccess(member, target, currentNominal)) {
+                                        return false
                                     }
                                 }
                             }

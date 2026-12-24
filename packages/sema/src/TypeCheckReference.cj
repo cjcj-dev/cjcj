@@ -401,16 +401,30 @@ public func CheckInvalidRefInCFunc(
     }
 }
 
+// Strip parentheses and VArray subscripts to find the expression whose value is being modified.
+private func GetMutationBase(expr: Expr): Expr {
+    var base = UnwrapParenExpr(expr)
+    while (let Some(subscript) <- (base as SubscriptExpr)) {
+        if (!subscript.IsVArrayAccess()) {
+            break
+        }
+        base = UnwrapParenExpr(subscript.baseExpr.getOrThrow())
+    }
+    return base
+}
+
 private func TypeCheckReferenceCheckMutationInStruct(
     diag: BasicDiagnosticEngine,
     ctx: ASTContext,
     expr: Expr
 ): Unit {
-    if (let None <- expr.GetTarget()) {
+    let base = GetMutationBase(expr)
+    let target = base.GetTarget() ?? (return)
+    if (target.astKind != ASTKind.VAR_DECL || target.TestAttr(Attribute.STATIC)) {
         return
     }
-    let target = expr.GetTarget().getOrThrow()
-    if (target.astKind != ASTKind.VAR_DECL || target.TestAttr(Attribute.STATIC)) {
+    // Immutable VArray bindings already have an assignment diagnostic.
+    if (!refEq(base, expr) && !((target as VarDecl).getOrThrow().isVar)) {
         return
     }
     if (let None <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, expr.scopeName)) {
@@ -436,7 +450,7 @@ private func TypeCheckReferenceCheckMutationInStruct(
         if (Ty.IsTyCorrect(outDeclTy) && outDeclTy.IsStruct()) {
             if (let Some(structTy) <- (outDeclTy as StructTy)) {
                 if (let Some(structDecl) <- structTy.declPtr) {
-                    CheckMutationInStructNonMut(diag, structDecl, expr)
+                    CheckMutationInStructNonMut(diag, structDecl, base)
                 }
             }
         }
@@ -1271,7 +1285,7 @@ extend TypeCheckerImpl {
         target: Decl
     ): Unit {
         let funcSrc = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, ma.scopeName)
-        if ((let Some(baseExpr) <- ma.baseExpr) && (let Some(re) <- (baseExpr as RefExpr)) &&
+        if ((let Some(baseExpr) <- ma.baseExpr) && (let Some(re) <- (UnwrapParenExpr(baseExpr) as RefExpr)) &&
             (let Some(funcSymbol) <- funcSrc)) {
             let isThisOrSuper = re.GetTy().isSome() && (re.isThis || re.isSuper)
             if (re.isThis) {
@@ -1327,13 +1341,11 @@ public func CheckInstanceMemberAccessLegality(
     // C++ src/Sema/TypeCheckReference.cpp:718-723 CheckInstanceMemberAccessLegality.
     impl.CheckForbiddenMemberAccess(ctx, ma, target)
     impl.CheckLetInstanceAccessMutableFunc(diag, ctx, ma, target)
-    if (let Some(baseExpr) <- ma.baseExpr) {
-        if (let Some(refExpr) <- (baseExpr as RefExpr)) {
-            if (refExpr.isSuper && target.TestAttr(Attribute.ABSTRACT)) {
-                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_abstract_method_cannot_be_accessed_directly, ma, arguments: [target.identifier.Val()])
-                builder.Emit()
-                valid = false
-            }
+    if (let Some(receiver) <- GetThisOrSuper(ma.baseExpr)) {
+        if (receiver.isSuper && target.TestAttr(Attribute.ABSTRACT)) {
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_abstract_method_cannot_be_accessed_directly, ma, arguments: [target.identifier.Val()])
+            builder.Emit()
+            valid = false
         }
     }
     return valid
@@ -1397,7 +1409,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfMemberAccess(
     let baseExpr = ma.baseExpr.getOrThrow()
     let targetOfBase = baseExpr.GetTarget()
     let isStaticAccessByName = if (let Some(baseTarget) <- targetOfBase) {
-        baseTarget.IsTypeDecl() && !IsThisOrSuper(baseExpr)
+        baseTarget.IsTypeDecl() && GetThisOrSuper(baseExpr).isNone()
     } else {
         false
     }
@@ -1467,6 +1479,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
     }
     var valid = true
     if (decl.IsFunc()) {
+        impl.CheckImplicitRefAccessMutableFunc(diag, ctx, re, decl)
         if (re.isAlone) {
             let candidates = TypeCheckReferenceCopyTargetsOrSingle(re.ref.GetTargetsOrNone(), decl)
             if (let None <- CheckFuncAccessControl(diag, tm, ctx, re, candidates,
@@ -1797,7 +1810,9 @@ private func CheckIllegalMemberHelper(
         return
     }
     let targetOuter = target.outerDecl.getOrThrow()
-    let isInstanceMember = targetOuter.IsNominalDecl() &&
+    let isMemberDecl = target.astKind == ASTKind.VAR_DECL || target.astKind == ASTKind.PROP_DECL ||
+        target.astKind == ASTKind.FUNC_DECL
+    let isInstanceMember = isMemberDecl && targetOuter.IsNominalDecl() &&
         !target.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR, Attribute.STATIC)
     if (!isInstanceMember) {
         return
@@ -1848,18 +1863,16 @@ private func CheckIllegalMemberWalker(
             return VisitAction.WALK_CHILDREN
         }
         if (let Some(memberAccess) <- (current as MemberAccess)) {
-            if (let Some(baseExpr) <- memberAccess.baseExpr) {
-                if (let Some(refExpr) <- (baseExpr as RefExpr)) {
-                    if ((refExpr.isThis && reportThis) || refExpr.isSuper) {
-                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, memberAccess, arguments: [refExpr.ref.identifier.Val(), errorStr]).Emit()
-                        return VisitAction.SKIP_CHILDREN
-                    }
-                    if (refExpr.isThis || refExpr.isSuper) {
-                        CheckIllegalMemberHelper(diag, tm, ctx, reportThis, errorStr, memberAccess)
-                    }
+            if (let Some(refExpr) <- GetThisOrSuper(memberAccess.baseExpr)) {
+                if ((refExpr.isThis && reportThis) || refExpr.isSuper) {
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, memberAccess, arguments: [refExpr.ref.identifier.Val(), errorStr]).Emit()
+                } else {
+                    CheckIllegalMemberHelper(diag, tm, ctx, reportThis, errorStr, memberAccess)
                 }
+                return VisitAction.SKIP_CHILDREN
             }
-            return VisitAction.SKIP_CHILDREN
+            // Descend into the receiver chain so nested accesses such as this.a.b are checked as well.
+            return VisitAction.WALK_CHILDREN
         }
         return VisitAction.WALK_CHILDREN
     })
@@ -1981,6 +1994,8 @@ private func TypeCheckReferenceCheckLegalityOfReferenceInternal(
             if (IsInstanceConstructor(funcDecl)) {
                 CheckMemberAccessInCtorParamOrCtorArg(diag, tm, ctx, funcDecl)
             }
+        } else if (let Some(inheritable) <- (current as InheritableDecl)) {
+            impl.CheckInheritedTypeArgs(ctx, inheritable)
         }
         return VisitAction.WALK_CHILDREN
     }, visitPost: { current: Node =>

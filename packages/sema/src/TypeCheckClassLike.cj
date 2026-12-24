@@ -125,7 +125,7 @@ public func TypeCheckClassLikeCheckSealedInheritance(
     if (let None <- parent.GetTarget()) {
         return true
     }
-    let target = parent.GetTarget().getOrThrow()
+    let target = GetRealTarget(parent.GetTarget().getOrThrow())
     if (!target.TestAttr(Attribute.SEALED)) {
         return true
     }
@@ -149,13 +149,13 @@ public func TypeCheckClassLikeCheckSealedInheritance(
 
 private func TypeCheckClassLikeDiagCannotInheritSealed(diag: BasicDiagnosticEngine, child: Decl,
     parent: Type, isCommon: Bool): Unit {
-    let target = parent.GetTarget().getOrThrow()
+    let target = GetRealTarget(parent.GetTarget().getOrThrow())
     var isImplement = child.astKind == ASTKind.CLASS_DECL && target.astKind == ASTKind.INTERFACE_DECL
     var range = TypeCheckClassLikeIdentifierRange(child)
     if (let Some(extendDecl) <- (child as ExtendDecl)) {
         if (let Some(extendedType) <- extendDecl.extendedType) {
             if (let Some(extendedDecl) <- extendedType.GetTarget()) {
-                if (extendedDecl.astKind != ASTKind.INTERFACE_DECL) {
+                if (GetRealTarget(extendedDecl).astKind != ASTKind.INTERFACE_DECL) {
                     isImplement = true
                 }
             }

@@ -301,7 +301,7 @@ public class Collector {
             }
         } else if (let Some(memberAccess) <- (node as MemberAccess)) {
             if (let Some(baseExpr) <- memberAccess.baseExpr) {
-                SetIsNotAlone(baseExpr)
+                SetReceiverIsNotAlone(baseExpr)
             }
         } else if (let Some(subscriptExpr) <- (node as SubscriptExpr)) {
             if (let Some(baseExpr2) <- subscriptExpr.baseExpr) {
