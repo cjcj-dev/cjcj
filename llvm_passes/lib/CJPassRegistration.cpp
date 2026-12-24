@@ -24,6 +24,7 @@
 #include "cjcj/Transforms/Scalar/CJBoolSlotOpt.h"
 #include "cjcj/Transforms/Scalar/CJWideMulOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
+#include "cjcj/Transforms/Scalar/CJEndianLoadOpt.h"
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
 #include "cjcj/Transforms/Scalar/CJDevirtualOpt.h"
 #include "cjcj/Transforms/Scalar/CJObjectReuseOpt.h"
@@ -117,6 +118,7 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "cj-bool-slot-opt") { FPM.addPass(CJBoolSlotOpt()); return true; }
         if (Name == "cj-wide-mul-opt") { FPM.addPass(CJWideMulOpt()); return true; }
         if (Name == "cj-simple-opt") { FPM.addPass(CJSimpleOpt()); return true; }
+        if (Name == "cj-endian-load-opt") { FPM.addPass(CJEndianLoadOpt()); return true; }
         if (Name == "cj-object-reuse-opt") { FPM.addPass(CJObjectReuseOpt()); return true; }
         if (Name == "cj-generic-intrinsic-opt") { FPM.addPass(CJGenericIntrinsicOpt()); return true; }
         if (Name == "cj-simple-range-analysis") { FPM.addPass(CJSimpleRangeAnalysisPass()); return true; }

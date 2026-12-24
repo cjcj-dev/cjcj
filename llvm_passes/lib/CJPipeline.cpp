@@ -23,6 +23,7 @@
 #include "cjcj/Transforms/Scalar/CJBoolSlotOpt.h"
 #include "cjcj/Transforms/Scalar/CJWideMulOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
+#include "cjcj/Transforms/Scalar/CJEndianLoadOpt.h"
 #include "cjcj/Transforms/Scalar/CJSimpleRangeAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
 #include "cjcj/Transforms/Scalar/CJAllocationSizeCheck.h"
@@ -380,8 +381,15 @@ std::optional<PostlinkLevel> parsePostlinkLevel(StringRef Params) {
 void registerCangjiePipeline(PassBuilder &PB) {
   PB.registerPipelineStartEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level) {
-        if (InCangjiePipeline && speedupLevel(Level) >= 2)
+        if (InCangjiePipeline && speedupLevel(Level) >= 2) {
           MPM.addPass(PromoteCJFieldDerefPass());
+          addFunctionPass(MPM, CJEndianLoadOpt());
+        }
+      });
+  PB.registerScalarOptimizerLateEPCallback(
+      [](FunctionPassManager &FPM, OptimizationLevel Level) {
+        if (InCangjiePipeline && speedupLevel(Level) >= 2)
+          FPM.addPass(CJEndianLoadOpt());
       });
   // The first peephole point follows the SROA that splits aggregate copies.
   PB.registerPeepholeEPCallback(
