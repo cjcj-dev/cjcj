@@ -848,13 +848,13 @@ async function workerPool(options) {
         pool.set(w,null);
         idle.push(w);
         if (node) w.unref();
-        job.finish?.();
+        job.finish();
       };
       const failed = () => {
         const job = pool.get(w);
         if (!pool.delete(w)) return;
         if (job) {
-          Atomics.store(job.status,0,-1); Atomics.notify(job.status,0); job.finish?.();
+          Atomics.store(job.status,0,-1); Atomics.notify(job.status,0); job.finish();
         } else idle.splice(idle.indexOf(w),1);
       };
       if (node) {
@@ -867,6 +867,7 @@ async function workerPool(options) {
     const tid = Atomics.add(threadSequence,0,1) + 1;
     const status = new Int32Array(new SharedArrayBuffer(4));
     const job = {tid,status};
+    job.donePromise = new Promise(resolve => { job.finish = resolve; });
     pool.set(w,job); jobs.set(tid,job); w.ref?.();
     w.postMessage({module:moduleObject,memory:shared,sequence:threadSequence,status,tid,arg,
       args:options.args,env:options.env});
@@ -886,14 +887,15 @@ async function workerPool(options) {
   }
   async function joinAsync(tid) {
     const job = jobs.get(tid); check(job,'Unknown worker thread ' + tid);
-    if (Math.abs(Atomics.load(job.status,0)) !== 1) await new Promise(resolve => { job.finish = resolve; });
+    // The worker publishes terminal status before sending its completion tag.
+    await job.donePromise;
     jobs.delete(tid);
     return Atomics.load(job.status,0) === 1 ? 0 : -1;
   }
   function stop() {
     for (const w of pool.keys()) w.terminate();
     for (const {status,finish} of jobs.values()) {
-      Atomics.store(status,0,-1); Atomics.notify(status,0); finish?.();
+      Atomics.store(status,0,-1); Atomics.notify(status,0); finish();
     }
     pool.clear(); idle.length = 0; jobs.clear();
   }

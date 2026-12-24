@@ -394,6 +394,7 @@ const threaded = await readFile(here('window.mjs'),'utf8');
 const url = 'https://example.test/pkg/window.mjs';
 const imported = [];
 let completed = 0, created = 0;
+let finishBeforeJoin = false;
 async function realm(location, globals) {
   const context = createContext({URL,TextEncoder,TextDecoder,WebAssembly,SharedArrayBuffer,Int32Array,setTimeout,clearTimeout,
     Atomics:{load:Atomics.load,store:Atomics.store,add:Atomics.add,notify:Atomics.notify}, Worker, ...globals});
@@ -424,6 +425,13 @@ class Worker {
   }
   postMessage(data) {
     this.tid = data.tid;
+    if (finishBeforeJoin) {
+      // Publish the result before spawn returns, but deliver the completion tag later.
+      core.wasi_thread_start(data.tid,data.arg);
+      Atomics.store(data.status,0,1);
+      this.worker.then(({context}) => context.postMessage({__cjWorkerDone:data.tid}));
+      return;
+    }
     setTimeout(async () => {
       const {context}=await this.worker;
       context.postMessage({progress:1});
@@ -467,6 +475,10 @@ assert.equal(await joining,37,'progress must not complete a join');
 assert.equal(completed,1,'wait for the matching completion tag');
 assert.equal(await instance.parallel(23),23);
 assert.equal(completed,2);
+finishBeforeJoin = true;
+assert.equal(await instance.parallel(31),31);
+assert.equal(completed,3,'terminal status before join must still wait for the matching completion tag');
+finishBeforeJoin = false;
 assert.equal(created,1,'reuse the completed Worker');
 const concurrent = Promise.all([instance.parallel(2),instance.parallel(2)]);
 assert.equal(created,2,'concurrent jobs require distinct Workers');
