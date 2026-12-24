@@ -123,8 +123,9 @@ const static StdMap<unsigned, RuntimeLoweringInfo> RuntimeMap {
     {Intrinsic::cj_fill_in_stack_trace, {"CJ_MCC_FillInStackTrace", true}},
     {Intrinsic::cj_string_dedup_canonical,
      {"CJ_MCC_StringDedupCanonical", true}},
+    // CJ_MRT_PreInitializePackage can throw via IncompatiblePackageExpection.
     {Intrinsic::cj_pre_initialize_package,
-     {"CJ_MRT_PreInitializePackage", false}},
+     {"CJ_MRT_PreInitializePackage", true}},
     {Intrinsic::cj_get_exception_wrapper, {"CJ_MCC_GetExceptionWrapper", false}},
     {Intrinsic::cj_get_exception_typeid, {"CJ_MC_CGetExceptionTypeID", false}},
     {Intrinsic::cj_set_gc_threshold, {"CJ_MCC_SetGCThreshold", false}},
@@ -132,7 +133,8 @@ const static StdMap<unsigned, RuntimeLoweringInfo> RuntimeMap {
     {Intrinsic::cj_get_allocated_heap_size,
      {"CJ_MCC_GetAllocatedHeapSize", false}},
     {Intrinsic::cj_get_max_heap_size, {"CJ_MCC_GetMaxHeapSize", false}},
-    {Intrinsic::cj_dump_heap_data, {"CJ_MCC_DumpCJHeapData", false}},
+    // CJ_MCC_DumpCJHeapData enters a saferegion and runs a VMThread dump op.
+    {Intrinsic::cj_dump_heap_data, {"CJ_MCC_DumpCJHeapData", true}},
     {Intrinsic::cj_get_thread_number, {"CJ_MCC_GetCJThreadNumber", false}},
     {Intrinsic::cj_get_blocking_thread_number,
      {"CJ_MCC_GetBlockingCJThreadNumber", false}},
@@ -143,8 +145,9 @@ const static StdMap<unsigned, RuntimeLoweringInfo> RuntimeMap {
     {Intrinsic::cj_get_gc_freed_size, {"CJ_MCC_GetGCFreedSize", false}},
     {Intrinsic::cj_start_cpu_profiling,
      {"CJ_MCC_StartCpuProfiling", false}},
+    // CJ_MCC_StopCpuProfiling enters a saferegion while joining the sampler.
     {Intrinsic::cj_stop_cpu_profiling,
-     {"CJ_MCC_StopCpuProfiling", false}},
+     {"CJ_MCC_StopCpuProfiling", true}},
     {Intrinsic::cj_register_implicit_exception_raisers,
      {"CJ_MCC_RegisterImplicitExceptionRaisers", false}},
     {Intrinsic::cj_get_type_info, {"CJ_MCC_GetOrCreateTypeInfo", false}},
@@ -515,6 +518,8 @@ public:
     // The call is retargeted in place, so its own effects must go as well.
     if (accessesCallerMemory(CI->getIntrinsicID()))
       CI->removeFnAttr(Attribute::Memory);
+    if (mayThrowManagedException(CI->getIntrinsicID()))
+      CI->removeFnAttr(Attribute::NoUnwind);
     CI->setCalledFunction(getOrInsertRuntimeFunc(CI, GCLeafFunc, GCMalloc));
   }
 
@@ -1310,10 +1315,20 @@ private:
     case Intrinsic::cj_maybe_local_write_generic:  // Updates the local roots.
     case Intrinsic::cj_demode_write_ref:           // Updates the local roots.
     case Intrinsic::cj_invoke_gc:                  // Clears weak references.
+    case Intrinsic::cj_pre_initialize_package:     // May throw / enter safepoint.
+    case Intrinsic::cj_dump_heap_data:             // Saferegion / VMThread op.
+    case Intrinsic::cj_stop_cpu_profiling:         // Saferegion; GC may clear weakrefs.
       return true;
     default:
       return false;
     }
+  }
+
+  // Intrinsics whose runtime entry points can throw a managed exception even
+  // if the intrinsic declaration omits Throws (and therefore defaults to
+  // nounwind in LLVM).
+  static bool mayThrowManagedException(Intrinsic::ID IID) {
+    return IID == Intrinsic::cj_pre_initialize_package;
   }
 
   // Let LLVM remove allocations whose result is unused. The kind omits
@@ -1356,6 +1371,8 @@ private:
       Func->setOnlyReadsMemory();
     else if (accessesCallerMemory(CI->getIntrinsicID()))
       Func->removeFnAttr(Attribute::Memory);
+    if (mayThrowManagedException(CI->getIntrinsicID()))
+      Func->removeFnAttr(Attribute::NoUnwind);
     if (Callee == NewObjectStr)
       markRemovableAllocation(Func);
     return Func;
@@ -1717,13 +1734,11 @@ static bool runtimeLoweringFunc(
     }
     case Intrinsic::cj_get_obj_klass:
     case Intrinsic::cj_release_rawdata:
-    case Intrinsic::cj_pre_initialize_package:
     case Intrinsic::cj_get_exception_wrapper:
     case Intrinsic::cj_get_exception_typeid:
     case Intrinsic::cj_get_real_heap_size:
     case Intrinsic::cj_get_allocated_heap_size:
     case Intrinsic::cj_get_max_heap_size:
-    case Intrinsic::cj_dump_heap_data:
     case Intrinsic::cj_get_thread_number:
     case Intrinsic::cj_get_blocking_thread_number:
     case Intrinsic::cj_get_native_thread_number:
@@ -1733,7 +1748,6 @@ static bool runtimeLoweringFunc(
     case Intrinsic::cj_get_gc_time_us:
     case Intrinsic::cj_get_gc_freed_size:
     case Intrinsic::cj_start_cpu_profiling:
-    case Intrinsic::cj_stop_cpu_profiling:
     case Intrinsic::cj_set_gc_threshold:
     case Intrinsic::cj_post_throw_exception:
     case Intrinsic::cj_register_implicit_exception_raisers:
@@ -1757,6 +1771,9 @@ static bool runtimeLoweringFunc(
     case Intrinsic::cj_create_export_handle:
     case Intrinsic::cj_fill_in_stack_trace:
     case Intrinsic::cj_string_dedup_canonical:
+    case Intrinsic::cj_pre_initialize_package:
+    case Intrinsic::cj_dump_heap_data:
+    case Intrinsic::cj_stop_cpu_profiling:
       Lowering.replaceWithRuntimeFunc(CI, false, false);
       Changed = true;
       break;
