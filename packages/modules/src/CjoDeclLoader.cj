@@ -528,7 +528,12 @@ extend CjoSignatureMaterializer {
         let index = packageIndex.getOrThrow()
         let slot = Int64(index.SlotForWire(record.index))
         if (index.state[slot] == 3 || decodeFailed) { return None }
-        if (let Some(existing) <- allLoadedDecls.get(record.index)) { return Some(existing) }
+        if (let Some(existing) <- allLoadedDecls.get(record.index)) {
+            if (let Some(fn) <- (existing as FuncDecl)) {
+                BackfillFlatFuncBody(fn)
+            }
+            return Some(existing)
+        }
         let reader = flat.getOrThrow()
         index.state[slot] = 1
         pendingDecls.add(record.index)
@@ -604,6 +609,38 @@ extend CjoSignatureMaterializer {
         body.funcDecl = Some(funcDecl)
         funcDecl.funcBody = Some(body)
         SetFlatGeneric(reader, record, funcDecl)
+        if (importSrcCode && !shouldImportBody && body.hasSerializedBody) {
+            skippedFuncBodies[funcDecl] = bodyTable
+        }
+        FinishFlatFuncBody(funcDecl, body)
+    }
+
+    private func BackfillFlatFuncBody(funcDecl: FuncDecl): Unit {
+        let bodyTable = skippedFuncBodies.get(funcDecl) ?? return
+        let reader = flat.getOrThrow()
+        if (!ShouldImportFlatFuncBody(reader, bodyTable, funcDecl)) { return }
+
+        // Remove before decoding: a recursive reference must reuse the same signature.
+        skippedFuncBodies.remove(funcDecl)
+        let body = funcDecl.funcBody.getOrThrow()
+        for (list in body.paramLists) {
+            for (param in list.params) {
+                if (let Some(helper) <- param.desugarDecl) {
+                    let prevForced = ownerForcedBodyImport
+                    ownerForcedBodyImport = true
+                    try {
+                        BackfillFlatFuncBody(helper)
+                    } finally {
+                        ownerForcedBodyImport = prevForced
+                    }
+                }
+            }
+        }
+        LoadFlatFuncBodyContent(reader, bodyTable, true, body)
+        FinishFlatFuncBody(funcDecl, body)
+    }
+
+    private func FinishFlatFuncBody(funcDecl: FuncDecl, body: FuncBody): Unit {
         if (importSrcCode && body.body.isSome()) {
             if (body.generic.isNone() && IsGlobalOrMember(funcDecl)) {
                 importNonGenericSrcFuncDecls.add(funcDecl)
@@ -682,11 +719,10 @@ extend CjoSignatureMaterializer {
 
     private func LoadFlatFuncBodyContent(reader: CjoFlatBuffer, bodyTable: Int64, shouldImportBody: Bool,
         body: FuncBody): Unit {
-        if (!shouldImportBody) {
-            return
-        }
         // FuncBody field 2 (slot 8) = body expr index.
         let bodyIndex = reader.U32Field(bodyTable, 8, 0u32)
+        body.hasSerializedBody = bodyIndex != 0u32
+        if (!shouldImportBody || !body.hasSerializedBody) { return }
         let prevForced = ownerForcedBodyImport
         let prevInDesugar = inParamDesugarLoad
         ownerForcedBodyImport = false

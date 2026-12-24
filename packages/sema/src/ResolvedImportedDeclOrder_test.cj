@@ -100,6 +100,40 @@ class ResolvedImportedDeclOrderTest {
     }
 
     @TestCase
+    func typeManagerDetachesBoundFileAndSharedLists(): Unit {
+        let instance = CompilerInstance()
+        let fileA = File()
+        fileA.fileHash = 101u64
+        let fileB = File()
+        fileB.fileHash = 202u64
+        let globals = HashMap<String, ArrayList<Decl>>()
+        globals["shared"] = ArrayList<Decl>([FuncDecl()])
+        globals["other"] = ArrayList<Decl>([FuncDecl()])
+        instance.SeedSharedImportedDeclMap(fileA.fileHash, globals)
+        instance.SeedSharedImportedDeclMap(fileB.fileHash, globals)
+        let sharedListA = instance.resolvedImportedDeclsMap[fileA.fileHash]["shared"]
+        let ctx = ASTContext(Package("demo"))
+        instance.MarkResolvedImportsShared()
+        let mapB = instance.resolvedImportedDeclsMap[fileB.fileHash]
+        ctx.resolvedImportedDeclsMap[fileB.fileHash] = mapB
+        @Assert(refEq(sharedListA, mapB["shared"]))
+
+        let local = FuncDecl()
+        instance.typeManager.AddResolvedImportedDecls(fileB.fileHash, "shared", ArrayList<Decl>([local]))
+        @Expect(sharedListA.size, 1)
+        @Expect(refEq(mapB["shared"], sharedListA))
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileA, "shared").size, 1)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "shared").size, 2)
+
+        // Other lists still alias the original map after the first write.
+        instance.typeManager.AddResolvedImportedDecls(fileB.fileHash, "other", ArrayList<Decl>([local]))
+        instance.typeManager.AddResolvedImportedDecls(fileB.fileHash, "late", ArrayList<Decl>([local]))
+        @Expect(globals["other"].size, 1)
+        @Expect(ctx.resolvedImportedDeclsMap[fileB.fileHash].contains("late"), false)
+        @Expect(instance.typeManager.getResolvedImportedDeclsByName(fileB, "late").size, 1)
+    }
+
+    @TestCase
     func seedResolvedPackageMemberMapAdoptsAndDetachesOnMutation(): Unit {
         let instance = CompilerInstance()
         let d1 = FuncDecl()

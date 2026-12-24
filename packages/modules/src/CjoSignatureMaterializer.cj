@@ -47,6 +47,8 @@ public open class CjoSignatureMaterializer {
     var decodeFailed = false
     let flatGenericParamDecls: HashMap<UInt32, GenericParamDecl> = HashMap<UInt32, GenericParamDecl>()
     let allLoadedDecls: HashMap<UInt32, Decl> = HashMap<UInt32, Decl>()
+    // A cached signature may later be reached as part of a required legacy body.
+    let skippedFuncBodies = HashMap<FuncDecl, Int64>(0)
     let allLoadedExprs: HashMap<UInt32, Expr> = HashMap<UInt32, Expr>()
     let allDummyExprs: HashSet<Node> = HashSet<Node>()
     let importNonGenericSrcFuncDecls: ArrayList<Decl> = ArrayList<Decl>()
@@ -671,6 +673,7 @@ extend CjoSignatureMaterializer {
         decodeFailed = false
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
+        skippedFuncBodies.clear()
         allLoadedExprs.clear()
         allDummyExprs.clear()
         importNonGenericSrcFuncDecls.clear()

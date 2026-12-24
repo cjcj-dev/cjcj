@@ -1,7 +1,6 @@
 package cjcj::sema
 
 import std.collection.*
-import std.sort.sort
 import std.sync.{AtomicInt64, Mutex}
 import cjcj::ast.*
 import cjcj::modules.GetPackageRelation as ModulesGetPackageRelation
@@ -927,6 +926,7 @@ public class TypeManager {
     private let tyVarPool: HashSet<Ptr<GenericsTy>> = HashSet<Ptr<GenericsTy>>()
     private let dummyGenDecls: ArrayList<GenericParamDecl> = ArrayList<GenericParamDecl>()
     private let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
+    private let sharedResolvedFileHashes: HashSet<UInt64>
     private let declToTypeAlias: HashMap<Int64, HashSet<String>>
     public var compileTestsOnly: Bool = false
     // The checker shares this manager with reference and call filtering.
@@ -937,6 +937,7 @@ public class TypeManager {
         declToExtendMap = ArrayList<DeclExtendsEntry>()
         declToExtendIndex = HashMap<Int64, DeclExtendsEntry>()
         resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+        sharedResolvedFileHashes = HashSet<UInt64>(0)
         declToTypeAlias = HashMap<Int64, HashSet<String>>()
         memberNames = HashMap<Decl, MemberNameIndex>()
         constructorNames = HashMap<Decl, MemberNameIndex>()
@@ -960,6 +961,7 @@ public class TypeManager {
         } else {
             HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
         }
+        sharedResolvedFileHashes = if (light) { parent.sharedResolvedFileHashes } else { HashSet<UInt64>(0) }
         declToTypeAlias = if (light) { parent.declToTypeAlias } else { HashMap<Int64, HashSet<String>>() }
         canonicalTypes = parent.canonicalTypes
         allowLocalCache = light
@@ -1109,6 +1111,7 @@ public class TypeManager {
 
     internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>): Unit {
         resolvedImportedDeclsMap[fileHash] = fileMap
+        sharedResolvedFileHashes.add(fileHash)
     }
 
     internal func RecordResolvedImportedTypeAliases(name: String, decls: ArrayList<Decl>): Unit {
@@ -1118,35 +1121,15 @@ public class TypeManager {
     }
 
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
-        if (!resolvedImportedDeclsMap.contains(fileHash)) {
+        if (sharedResolvedFileHashes.remove(fileHash)) {
+            let detached = HashMap<String, ArrayList<Decl>>()
+            for ((key, values) in resolvedImportedDeclsMap[fileHash]) { detached[key] = values }
+            resolvedImportedDeclsMap[fileHash] = detached
+        } else if (!resolvedImportedDeclsMap.contains(fileHash)) {
             resolvedImportedDeclsMap[fileHash] = HashMap<String, ArrayList<Decl>>()
         }
-        if (let Some(fileMap) <- resolvedImportedDeclsMap.get(fileHash)) {
-            if (!fileMap.contains(name)) {
-                fileMap[name] = ArrayList<Decl>()
-            }
-            if (let Some(values) <- fileMap.get(name)) {
-                let seen = HashSet<Decl>(values)
-                let oldSize = values.size
-                for (decl in decls) {
-                    if (seen.add(decl)) { values.add(decl) }
-                    RecordTypeAlias(decl, name)
-                }
-                if (values.size != oldSize) {
-                    sort(values, by: { left: Decl, right: Decl =>
-                        if (CompNodeByPos(left, right)) { Ordering.LT } else if (CompNodeByPos(right, left)) {
-                            Ordering.GT
-                        } else { Ordering.EQ }
-                    })
-                }
-            }
-        }
-    }
-
-    private func CompNodeByPos(left: Decl, right: Decl): Bool {
-        return left.begin.fileID < right.begin.fileID ||
-            (left.begin.fileID == right.begin.fileID && left.begin < right.begin) ||
-            (left.begin.fileID == right.begin.fileID && left.begin == right.begin && left.objectId < right.objectId)
+        CompilerInstance.AddDeclsToNamedMap(resolvedImportedDeclsMap[fileHash], name, decls)
+        RecordResolvedImportedTypeAliases(name, decls)
     }
 
     private func RecordTypeAlias(decl: Decl, alias: String): Unit {

@@ -865,6 +865,11 @@ public class FuncBody <: Node {
         set(value) { if (!bodyRetType.Write(this, this, value)) { storedRetType = value } }
     }
     public var body: Option<Block> = None
+    // A CJO may describe an implementation without materializing its AST.
+    public var hasSerializedBody: Bool = false
+    public prop hasImplementation: Bool {
+        get() { return body.isSome() || hasSerializedBody }
+    }
     public var generic: Option<Generic> = None
     private static let bodyFuncDecl = BodyField<FuncBody, Option<FuncDecl>>(
         { node, value => node.storedFuncDecl = value })

@@ -1974,6 +1974,7 @@ public class ASTCloner {
                 dst.colonPos = src.colonPos
                 dst.retType = cloneType(src.retType, visitFunc)
                 dst.body = cloneBlock(src.body, visitFunc)
+                dst.hasSerializedBody = src.hasSerializedBody
                 dst.generic = if (let Some(generic) <- src.generic) {
                     CloneGeneric(generic, visitFunc)
                 } else {

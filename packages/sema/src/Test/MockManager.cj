@@ -551,7 +551,7 @@ public class MockManager {
         let mangledName = mockUtils.Mangle(originalFunc.outerDecl.getOrThrow())
         let spiedInstanceDecl = mockUtils.FindMockGlobalDecl(
             mockedClass, MockUtils.spyObjVarName + "$" + mangledName)
-        if (spiedInstanceDecl.isNone() || originalFunc.funcBody.getOrThrow().body.isNone()) {
+        if (spiedInstanceDecl.isNone() || !originalFunc.funcBody.getOrThrow().hasImplementation) {
             return CreateMatchCase(pattern, callBaseFunc)
         }
 
@@ -931,7 +931,7 @@ public class MockManager {
         funcInfoItems.add(CreateTypeParamsInfo(funcDecl, curFile))
         funcInfoItems.add(CreateTupleLit(positionInfo, typeManager.GetTupleTy([stringTy, intTy, intTy])))
         funcInfoItems.add(CreateLitConstExpr(LitConstKind.BOOL,
-            if (funcDecl.funcBody.getOrThrow().body.isSome()) { "true" } else { "false" }, boolTy, true))
+            if (funcDecl.funcBody.getOrThrow().hasImplementation) { "true" } else { "false" }, boolTy, true))
         funcInfoItems.add(CreateOuterDeclInfo(funcDecl, curFile))
         funcInfoItems.add(CreateLitConstExpr(LitConstKind.BOOL,
             if (defaultForTypePresence.get(funcDecl) ?? false) { "true" } else { "false" }, boolTy, true))
@@ -1579,7 +1579,7 @@ public class MockManager {
         }
         if (member.TestAttr(Attribute.STATIC)) {
             if (let Some(originalMethod) <- (member as FuncDecl)) {
-                if (originalMethod.funcBody.getOrThrow().body.isNone()) {
+                if (!originalMethod.funcBody.getOrThrow().hasImplementation) {
                     mockedDecl.body.getOrThrow().decls.add(
                         CreateStaticMethodStub(originalMethod, mockedDecl, classGenericSubsts))
                 }

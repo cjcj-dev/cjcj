@@ -213,7 +213,7 @@ public class CompilerInstance {
         return created
     }
 
-    private func IsStrictlySortedByPos(decls: ArrayList<Decl>): Bool {
+    private static func IsStrictlySortedByPos(decls: ArrayList<Decl>): Bool {
         var i: Int64 = 1
         while (i < decls.size) {
             if (!CompNodeByPos(decls[i - 1], decls[i])) {
@@ -224,7 +224,8 @@ public class CompilerInstance {
         return true
     }
 
-    private func AddDeclsToNamedMap(map: HashMap<String, ArrayList<Decl>>, name: String,
+    // Both import writers can own their map while still sharing individual overload lists.
+    internal static func AddDeclsToNamedMap(map: HashMap<String, ArrayList<Decl>>, name: String,
         decls: ArrayList<Decl>): Unit {
         if (let Some(existing) <- map.get(name)) {
             if (decls.isEmpty()) { return }
@@ -268,7 +269,7 @@ public class CompilerInstance {
         map[name] = unique
     }
 
-    private func CompNodeByPos(left: Decl, right: Decl): Bool {
+    private static func CompNodeByPos(left: Decl, right: Decl): Bool {
         return left.begin.fileID < right.begin.fileID ||
             (left.begin.fileID == right.begin.fileID && left.begin < right.begin) ||
             (left.begin.fileID == right.begin.fileID && left.begin == right.begin && left.objectId < right.objectId)

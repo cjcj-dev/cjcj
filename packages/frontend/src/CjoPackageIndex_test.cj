@@ -5,7 +5,7 @@ import cjcj::modules.{ABSENT_CJO_SLOT, CjoFlatBuffer, CjoPackageIndex, PrebuildC
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::mangle.BaseMangler
-import cjcj::option.{EnvironmentType, MaybeString, OptimizationLevel, OutputMode}
+import cjcj::option.{EnvironmentType, MaybeString, MockMode, OptimizationLevel, OutputMode}
 import cjcj::parse.ASTHasher
 import cjcj::sema.NativeFFI.ArkTS.{ArkTSClassifyType, AttachEnumMembers}
 import cjcj::sema.NativeFFI.ArkTS.Utils.ArkTSTypeDesc
@@ -39,7 +39,7 @@ private func SlotLayout(name: String): (Bool, UInt16) {
     return result
 }
 
-private func IndexCompiler(root: String, path: String, source: String): CompilerInstance {
+private func IndexCompiler(root: String, path: String, source: String, mock!: Bool = false): CompilerInstance {
     let invocation = CompilerInvocation()
     let opts = invocation.globalOptions
     opts.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
@@ -47,6 +47,12 @@ private func IndexCompiler(root: String, path: String, source: String): Compiler
     opts.output = root + "/"
     opts.outputMode = OutputMode.STATIC_LIB
     opts.disableCodeGen = true
+    if (mock) {
+        opts.chirLLVM = true
+        opts.optimizationLevel = OptimizationLevel.O0
+        opts.enableCompileTest = true
+        opts.mock = MockMode.ON
+    }
     opts.importPaths.add(root)
     opts.SetCompilationCachedPath()
     opts.UpdateCachedDirName("index")
@@ -83,14 +89,19 @@ private class IndexFixture {
         bytes = producer.ExportAST(false, producer.GetSourcePackages()[0])
     }
 
-    func DeclTable(name: String): Int64 {
+    func DeclWireIndex(name: String): UInt32 {
         let reader = CjoFlatBuffer(bytes)
         let vec = reader.VectorField(reader.RootTable(), 20)
         for (i in 0..reader.VectorLength(vec)) {
             let table = reader.VectorOffsetElement(vec, i)
-            if (reader.StringField(table, 18) == name) { return table }
+            if (reader.StringField(table, 18) == name) { return UInt32(i + 1) }
         }
         throw IllegalStateException("missing fixture declaration ${name}")
+    }
+
+    func DeclTable(name: String): Int64 {
+        let reader = CjoFlatBuffer(bytes)
+        return reader.VectorOffsetElement(reader.VectorField(reader.RootTable(), 20), Int64(DeclWireIndex(name)) - 1)
     }
 
     func CorruptReturnType(name: String): Unit {
@@ -335,6 +346,80 @@ class CjoExportFingerprintTest {
             let inlinePlainO2 = (o2Loader.MaterializeByName("inlinePlain")[0] as FuncDecl).getOrThrow()
             @Expect(inlinePlainO2.funcBody.getOrThrow().body.isSome(), true)
             @Expect(FirstParamDesugarHasBody(inlinePlainO2), true)
+        } finally {
+            fixture.Close()
+        }
+    }
+
+    @TestCase
+    func LegacyNestedBodyLoadsAfterDirectWireLookup(): Unit {
+        let fixture = IndexFixture(optimize: true, extraSource: """
+            public interface Greeter {
+                func greet(): Int64 {
+                    func inner(): Int64 { 9 }
+                    return inner() + 33
+                }
+            }
+            """)
+        try {
+            let loader = fixture.Loader(importSrcCode: true, canInline: false, canLoadFrozen: false)
+            @Assert(loader.LoadPackageDependencies(StripAlwaysFlags(fixture.bytes)))
+            let innerIndex = fixture.DeclWireIndex("inner")
+            let inner = (loader.MaterializeDeclByWireIndex(innerIndex).getOrThrow() as FuncDecl).getOrThrow()
+            let signature = inner.funcBody.getOrThrow()
+            @Assert(signature.body.isNone())
+            let iface = (loader.MaterializeByName("Greeter")[0] as InterfaceDecl).getOrThrow()
+            let greet = (NamedDecl(iface.GetMemberDeclPtrs(), "greet") as FuncDecl).getOrThrow()
+            @Expect(HasNestedFuncBody(greet, "inner"), true)
+            @Expect(inner.TestAttr(Attribute.SRC_IMPORTED), true)
+            @Expect(refEq(signature, inner.funcBody.getOrThrow()))
+        } finally {
+            fixture.Close()
+        }
+    }
+
+    @TestCase
+    func MockFuncInfoKeepsLazyFrozenImplementation(): Unit {
+        let fixture = IndexFixture(extraSource: """
+            public open class Reader {
+                public init() {}
+                @Frozen public open func read(): Int64 { 42 }
+            }
+            """)
+        try {
+            SourceFile.writeTo(fixture.root + "/indexed.cjo", fixture.bytes)
+            let client = IndexCompiler(fixture.root, "client.cj", """
+                package client
+                import indexed.Reader
+                import std.unittest.mock.*
+                public func create(): Reader { mock<Reader>() }
+                """, mock: true)
+            client.importManager.getOrThrow().SetSourceCodeImportStatus(true)
+            @Assert(client.Compile(stage: CompileStage.DESUGAR_AFTER_SEMA))
+            @Assert(client.PerformGenericInstantiation())
+            let reader = client.importManager.getOrThrow().GetPackageMembers("indexed")["Reader"][0]
+            let original = (NamedDecl(reader.GetMemberDeclPtrs(), "read") as FuncDecl).getOrThrow()
+            @Expect(original.funcBody.getOrThrow().body.isNone())
+
+            let flags = ArrayList<String>()
+            for (decl in client.GetSourcePackages()[0].files[0].decls) {
+                let cls = (decl as ClassDecl) ?? continue
+                if (!cls.isMockedDecl) { continue }
+                let method = NamedDecl(cls.GetMemberDeclPtrs(), "read")
+                Walker(method, visitPre: { node: Node =>
+                    let call = (node as CallExpr) ?? return VisitAction.WALK_CHILDREN
+                    let ctor = call.resolvedFunction ?? return VisitAction.WALK_CHILDREN
+                    let owner = ctor.outerDecl ?? return VisitAction.WALK_CHILDREN
+                    if (owner.identifier.Val() == "FuncInfo") {
+                        // FuncInfo's fifth argument is hasImplementation.
+                        let flag = (call.args[4].expr.getOrThrow() as LitConstExpr).getOrThrow()
+                        flags.add(flag.stringValue)
+                    }
+                    VisitAction.WALK_CHILDREN
+                }).Walk()
+            }
+            @Assert(flags.size, 1)
+            @Expect(flags[0], "true")
         } finally {
             fixture.Close()
         }
