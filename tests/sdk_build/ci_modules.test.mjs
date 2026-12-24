@@ -1969,6 +1969,34 @@ exit ${code}
   }
 });
 
+// Release Verify #51553637260: the native base ships the pinned compiler's schema,
+// which lacks the fields stdx.chir reads from this compiler's CHIR.
+test("native seed installs the checkout's StdxChirFormat.fbs over the native base's older copy", t => {
+  const root = tmp('native-seed-schema-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sdk = path.join(root, 'seed');
+  const native = path.join(root, 'native');
+  const put = (file, text) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, { mode: 0o755 });
+  };
+  const chir = 'schema/StdxChirFormat.fbs';
+  const older = 'enum FuncKind: uint8 { DEFAULT }\n';
+  put(path.join(sdk, 'bin/cjc'), '#!/bin/sh\n[ "$1" = --version ] || echo object > "$6"\n');
+  for (const file of ['libcangjie-ast-support.a', 'schema/StdAstFormat.fbs', 'include/flatbuffers/ast.h',
+    'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt']) put(path.join(native, file), 'native');
+  for (const dir of [sdk, native]) put(path.join(dir, chir), older);
+
+  prepareNativeSeed(sdk, native, { tuple: 'tuple', key: 'linux-x64' });
+
+  const installed = fs.readFileSync(path.join(sdk, chir), 'utf8');
+  for (const field of [/^\s*NATIVE_ENTRY\b/m, /^\s*cffiWrapperKind:/m, /^\s*alignment:/m]) assert.match(installed, field);
+  assert.equal(installed, fs.readFileSync(path.join(repo, chir), 'utf8'));
+  // The AST schema still pairs with the native base's AST library.
+  assert.equal(fs.readFileSync(path.join(sdk, 'schema/StdAstFormat.fbs'), 'utf8'), 'native');
+  assert.equal(fs.readFileSync(path.join(native, chir), 'utf8'), older);
+});
+
 test('source-built Intel cjbind cache depends on the source and both Darwin SDK pins', () => {
   const pins = loadPins();
   const intel = cjbindCacheRef('darwin-x64', pins);

@@ -16,7 +16,7 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyTree, ensureDir, extractArchive, loadPins, rmrf, run, tar } from '../common.mjs';
+import { copyTree, ensureDir, extractArchive, loadPins, repo, rmrf, run, tar } from '../common.mjs';
 import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
@@ -211,6 +211,8 @@ export async function downloadOverlays({
 
 // For native final-stdlib the static AST library, schema, flatc and LLVM tools
 // must come from the current native base. Cross stages overlay their own tuple.
+// The CHIR schema is this compiler's own wire format: the native base only has
+// the pinned upstream copy, which lacks fields stdx.chir reads.
 export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
   const ast = 'libcangjie-ast-support.a';
   const relative = path.join('lib', host.tuple, ast);
@@ -220,6 +222,8 @@ export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
     fs.rmSync(dest, { recursive: true, force: true });
     copyTree(path.join(native, rel), dest, { mode: fs.constants.COPYFILE_FICLONE });
   }
+  const chirSchema = path.join('schema', 'StdxChirFormat.fbs');
+  copyTree(path.join(repo, chirSchema), path.join(sdk, chirSchema));
 
   // Exercise code generation without linking against the seed's older runtime.
   const compiler = path.resolve(sdk, 'bin/cjc');
