@@ -82,4 +82,33 @@ console.log('linked scalar guest passed');
 "#, wasm])
         } finally { remove(root, recursive: true) }
 }
+
+    @TestCase
+    func hostAccessorImportsKeepTheirSignatures(): Unit {
+        let source = "declare i32 @readTitle()\ndeclare void @writeTitle(i32)\ndeclare double @hostNow()\n" +
+            "define void @touch() { %a = call i32 @readTitle() call void @writeTitle(i32 %a) " +
+            "%t = call double @hostNow() ret void }\n"
+        try (context = LLVMContextHandle(unsafe { LLVMContextCreate() }),
+            buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(source).getOrThrow()) {
+            let parsed = LLVMParseIRModule(context, buffer)
+            @Assert(parsed.ok)
+            try (module = parsed.module) {
+                let emitted = ArrayList<String>()
+                EmitWasmJsInterop(module, WasmJsInterop("", ["bindings"], [
+                    WasmJsBinding("import", "readTitle", "exact_read", "Int32", []),
+                    WasmJsBinding("import", "writeTitle", "exact_write", "Unit", ["Int32"]),
+                    WasmJsBinding("import", "hostNow", "exact_now", "Float64", [])]),
+                    { name => emitted.add(name) })
+                @Expect(emitted.size, 0)
+                @Assert(VerifyModule(module).ok)
+                let text = module.PrintToString()
+                for (symbol in ["exact_read", "exact_write", "exact_now"]) {
+                    @Expect(text.contains("\"wasm-import-name\"=\"" + symbol + "\""))
+                }
+                @Expect(text.contains("declare i32 @readTitle()"))
+                @Expect(text.contains("declare void @writeTitle(i32)"))
+                @Expect(text.contains("declare double @hostNow()"))
+            }
+        }
+    }
 }

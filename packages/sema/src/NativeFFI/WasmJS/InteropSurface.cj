@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, ClassLikeTy, ClassTy, Decl, DiagnoseRefactor, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, ClassLikeTy, ClassTy, Decl, DiagnoseRefactor, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo, WasmJsGlobal}
 import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -18,6 +18,8 @@ private func coreScalar(t: String): Bool {
     return ["Unit","Bool","Byte","Int8","UInt8","Int16","UInt16","Int32","UInt32","Int64","UInt64",
         "Float32","Float64"].contains(t) || t.startsWith("CPointer<")
 }
+
+private let readOnlyModule = "module exports are read-only; use global to write property "
 
 private struct PendingBinding {
     PendingBinding(let kind: String, let decl: Decl, let symbol: String, let result: String,
@@ -196,15 +198,25 @@ public class WasmJsSurface {
     }
 
     private func provider(pkg: String, info: WasmJsAnnotationInfo): String {
-        let spec = info.moduleName ?? throw IllegalArgumentException("wasm32-js: @JS requires module")
-        let key = symbolPart(pkg) + spec
+        let (kind, spec) = match (info.globalObject) {
+            case Some(target) =>
+                jsRequire(info.moduleName.isNone(), "module conflicts with global")
+                let path = match (target) {
+                    case WasmJsGlobal.OBJECT(value) => value
+                    case WasmJsGlobal.ROOT => "globalThis"
+                }
+                jsValidateGlobalPath(path)
+                ("global", path)
+            case None => ("provider", info.moduleName ?? throw IllegalArgumentException("wasm32-js: @JS requires module or global"))
+        }
+        let key = kind + symbolPart(pkg) + spec
         if (let Some(id) <- providers.get(key)) { return id }
         // Encode bytes so arbitrary module specifiers produce stable, identifier-safe provider IDs.
         let id = StringBuilder()
-        id.append("provider")
-        for (b in key.toArray()) { id.append("_" + b.toString()) }
+        id.append(kind)
+        for (b in key[kind.size..].toArray()) { id.append("_" + b.toString()) }
         let name = id.toString()
-        row(["provider", name, pkg, spec])
+        row([kind, name, pkg, spec])
         providers.add(key, name)
         return name
     }
@@ -263,7 +275,12 @@ public class WasmJsSurface {
         let imported = d.TestAttr(Attribute.JS_IMPORT)
         jsRequire(d.GetGeneric().isNone(), "generic boundary declaration " + cj)
         let prefix = "cjw_" + symbolPart(pkg) + symbolPart(cj)
+        let host = info.globalObject.isSome()
+        if (host || accessesProperty(info)) { jsRequire(jsIdentifier(name), "invalid JS property identifier " + name) }
+        if (let Some(problem) <- foreignClasses.problems.get(d)) { throw IllegalArgumentException(problem) }
         if (let Some(imports) <- foreignClasses.entries.get(d)) {
+            jsRequire(d is FuncDecl || !accessesProperty(info),
+                "property, getter and setter apply to members, functions and variables, not to type " + cj)
             let id = provider(pkg, info)
             for (entry in imports) {
                 let ty = (entry.function.GetTy().getOrThrow() as FuncTy).getOrThrow()
@@ -272,6 +289,11 @@ public class WasmJsSurface {
                 })
                 let result = if (entry.objectResult) { "JSObject" } else { boundaryType(ty.retTy) }
                 jsRequire(boundaryValue(result), "unsupported provider result " + result)
+                if (entry.mapped) {
+                    checkAccessResult(["read","get-property"].contains(entry.operation), result, entry.name)
+                    jsRequire(jsIdentifier(entry.name), "invalid JS property identifier " + entry.name)
+                    jsRequire(entry.operation != "write" || host, readOnlyModule + cj)
+                }
                 let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
                     String.join(params.map(symbolPart), delimiter: "")
                 let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
@@ -323,6 +345,11 @@ public class WasmJsSurface {
             if (imported) {
                 jsRequire(boundaryValue(result) && !params.any { t => !boundaryValue(t) }, "unsupported managed provider signature in " + cj)
             }
+            let access = functionAccess(info, f)
+            if (let Some(read) <- access) {
+                checkAccessResult(read, result, cj)
+                jsRequire(read || host, readOnlyModule + cj)
+            }
             let signature = StringBuilder()
             for (t in params) { signature.append(symbolPart(t)) }
             let symbol = prefix + signature.toString()
@@ -338,6 +365,7 @@ public class WasmJsSurface {
             fields.add(params.size.toString())
             appendParameters(f, ty, params, fields)
             jsRequire(boundaryValue(result), "unsupported boundary type " + result + " in " + cj)
+            if (let Some(read) <- access) { fields.add(if (read) { "as=read" } else { "as=write" }) }
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync
             pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params))
@@ -345,13 +373,15 @@ public class WasmJsSurface {
             jsRequire(!info.isAsync, "async requires a function or method")
             let t = property.GetTy().getOrThrow().String()
             jsRequire(coreScalar(t) && t != "Unit", "unsupported boundary type " + t + " in " + cj)
+            checkVariableAccess(info, property.isVar, cj)
+            jsRequire(host || !property.isVar || !accessesProperty(info), readOnlyModule + cj)
             let id = provider(pkg, info)
             let get = prefix + "_get"
-            row(["import",id,name,"cangjie_js",get,t,"0",if (property.isVar) { "as=get" } else { "as=read" }])
+            row(["import",id,name,"cangjie_js",get,t,"0",if (property.isVar && !host) { "as=get" } else { "as=read" }])
             pending.add(PendingBinding("import", property.getters[0], get, t, []))
             if (property.isVar) {
                 let set = prefix + "_set"
-                row(["import",id,name,"cangjie_js",set,"Unit","1","value",t,"as=set"])
+                row(["import",id,name,"cangjie_js",set,"Unit","1","value",t,if (host) { "as=write" } else { "as=set" }])
                 pending.add(PendingBinding("import", property.setters[0], set, "Unit", [t]))
             }
         } else if (let Some(v) <- (d as VarDecl)) {

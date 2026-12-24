@@ -1,7 +1,7 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, Package, PrimitiveTy, PropDecl, TryExpr, Ty, TypeKind, VarDecl, VisitAction, Walker}
-import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, Package, PrimitiveTy, PrimitiveType, PropDecl, TryExpr, Ty, Type, TypeKind, VarDecl, VisitAction, Walker}
+import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, GetDiagnoseCategory, SourceManager}
 import cjcj::option.{GlobalOptions, OSType, OutputMode}
 import cjcj::parse.Parser
 import std.collection.ArrayList
@@ -224,5 +224,163 @@ class WasmJsSurfaceTest {
         @Expect(foundOptionIntWrite)
         @Expect(foundImportRelease)
         @Expect(foundEchoTryFinally)
+    }
+
+    // Bridges the source as the compiler does, then types the primitive declarations that type checking would.
+    // Returns the import rows, or the reported messages.
+    private func imports(source: String): (Array<String>, Array<String>) {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let opts = GlobalOptions()
+        opts.target.os = OSType.JS
+        opts.outputMode = OutputMode.SHARED_LIB
+        opts.enableLocalMode = true
+        let parser = Parser(source, diag, sm).EnableCustomAnno()
+        parser.SetCompileOptions(opts)
+        let file = parser.SetWasmJsInteropEnabled(true).ParseTopLevel()
+        if (diag.GetErrorCount() > 0) {
+            // The parser already rejects some conflicting options.
+            let category = GetDiagnoseCategory(DiagKindRefactor.parse_wasm_js_annotation_syntax)
+            return ([], diag.GetCategoryDiagnostic(category).toArray().map { d => d.errorMessage })
+        }
+        let pkg = Package("demo")
+        pkg.files.add(file)
+        AddCurFile(pkg)
+        let surface = WasmJsSurface()
+        surface.Prepare(pkg, diag, sm)
+        func primitive(node: ?Type): ?Ty {
+            return node.flatMap { t => t as PrimitiveType }.map { t => PrimitiveTy(t.kind) }
+        }
+        for (d in file.decls) {
+            d.mangledName = d.identifier.Val()
+            if (let Some(f) <- (d as FuncDecl) && let Some(result) <- primitive(f.funcBody.getOrThrow().retType)) {
+                let types = f.funcBody.getOrThrow().paramLists[0].params.toArray().map { p => primitive(p.typeNode) }
+                if (types.all { t => t.isSome() }) { f.SetTy(FuncTy(types.map { t => t.getOrThrow() }, result)) }
+            } else if (let Some(v) <- (d as VarDecl) && let Some(t) <- primitive(v.typeNode)) { v.SetTy(t) }
+        }
+        surface.Resolve(ArrayList<Package>([pkg]), opts, diag)
+        let category = GetDiagnoseCategory(DiagKindRefactor.sema_diag_report_error_message)
+        let errors = diag.GetCategoryDiagnostic(category).toArray().map { d => d.errorMessage }
+        if (!errors.isEmpty()) { return ([], errors) }
+        @Assert(diag.GetErrorCount(), 0u64)
+        let record = WasmJsExportRecord.Parse(surface.BindMangledNames().manifest)
+        // Owner IDs and symbols are generated, so compare each owner's path and the host-visible fields.
+        let owners = record.rows.toArray().filter { r => r[0] == "global" || r[0] == "provider" }
+        let rows = record.rows.toArray().filter { r => r[0] == "import" }.map<String> { r: Array<String> =>
+            let owner = owners.filter { o => o[1] == r[1] }[0]
+            let fields = ArrayList<String>([owner[0], owner[3], r[2], r[5]])
+            fields.add(all: r[7..])
+            String.join(fields.toArray(), delimiter: "|")
+        }
+        return (rows, errors)
+    }
+
+    private func expectRows(source: String, expected: Array<String>): Unit {
+        let (rows, errors) = imports(source)
+        for (error in errors) { println(error) }
+        @Assert(errors.size, 0)
+        for (row in expected where !rows.contains(row)) { println("Missing ${row} in ${rows}") }
+        @Expect(expected.all { row => rows.contains(row) })
+        @Expect(rows.size, expected.size)
+    }
+
+    private func expectProblem(source: String, message: String): Unit {
+        let (_, errors) = imports(source)
+        if (errors.size != 1 || !errors[0].contains(message)) { println("Expected '${message}' for ${source}: ${errors}") }
+        @Assert(errors.size, 1)
+        @Expect(errors[0].contains(message))
+    }
+
+    @TestCase
+    func globalImportsRecordTheirOwnerPath(): Unit {
+        expectRows("@JS[global] foreign func parse(n: Int32): Int32", ["global|globalThis|parse|Int32|n|Int32"])
+        expectRows("@JS[global: true] foreign func parse(n: Int32): Int32", ["global|globalThis|parse|Int32|n|Int32"])
+        expectRows(#"@JS[global: "performance"] foreign func now(): Float64"#, ["global|performance|now|Float64"])
+        expectRows(#"@JS[global: "app.store", name: "get"] foreign func load(): Int32"#, ["global|app.store|get|Int32"])
+        expectRows(#"@JS[global: "app"] foreign var count: Int32"#,
+            ["global|app|count|Int32|as=read", "global|app|count|Unit|value|Int32|as=write"])
+        expectRows(#"@JS[global: "app"] foreign let limit: Int32"#, ["global|app|limit|Int32|as=read"])
+        // Module imports keep their provider owner and accessor protocol.
+        expectRows(#"@JS[module: "./m.mjs"] foreign func f(): Int32"#, ["provider|./m.mjs|f|Int32"])
+    }
+
+    @TestCase
+    func accessorFunctionsReadAndWriteProperties(): Unit {
+        expectRows(#"@JS[global: "app", getter, name: "title"] foreign func getTitle(): Int32"#,
+            ["global|app|title|Int32|as=read"])
+        expectRows(#"@JS[global: "app", setter, name: "title"] foreign func setTitle(n: Int32): Unit"#,
+            ["global|app|title|Unit|n|Int32|as=write"])
+        expectRows(#"@JS[global: "app", property, name: "size"] foreign func size(): Int32"#,
+            ["global|app|size|Int32|as=read"])
+        expectRows(#"@JS[global: "app", property, name: "size"] foreign func resize(n: Int32): Unit"#,
+            ["global|app|size|Unit|n|Int32|as=write"])
+        expectRows(#"@JS[module: "./m.mjs", getter, name: "version"] foreign func version(): Int32"#,
+            ["provider|./m.mjs|version|Int32|as=read"])
+    }
+
+    @TestCase
+    func foreignMembersMapToPropertyAccess(): Unit {
+        for (kind in ["class", "interface"]) {
+            expectRows("@JS[global: \"app\"] foreign ${kind} Thing {\n" +
+                "@JS[getter, name: \"size\"] func getSize(): Int32\n" +
+                "@JS[setter, name: \"size\"] func setSize(n: Int32): Unit\n" +
+                "@JS[property] func label(): Int32\n" +
+                "@JS[property, name: \"depth\"] prop level: Int32\n" +
+                "func plain(n: Int32): Int32\n}", [
+                "global|app|size|Int32|receiver|JSObject|as=get-property",
+                "global|app|size|Unit|receiver|JSObject|n|Int32|as=set-property",
+                "global|app|label|Int32|receiver|JSObject|as=get-property",
+                "global|app|depth|Int32|receiver|JSObject|as=get-property",
+                "global|app|plain|Int32|receiver|JSObject|n|Int32|as=method"])
+        }
+    }
+
+    @TestCase
+    func invalidGlobalOwnersAreReported(): Unit {
+        expectProblem(#"@JS[global, module: "./m.mjs"] foreign func f(): Int32"#, "cannot be combined")
+        expectProblem(#"@JS[global: "app", module: "./m.mjs"] foreign func f(): Int32"#, "cannot be combined")
+        expectProblem("@JS foreign func f(): Int32", "requires module or global")
+        for (path in ["a..b", ".a", "a.", "a b", "a[0]", "a-b", "1a", "a;b()"]) {
+            expectProblem("@JS[global: \"${path}\"] foreign func f(): Int32", "invalid global path")
+        }
+        for (name in ["a.b", "a-b", "x y", "f()"]) {
+            expectProblem("@JS[global, name: \"${name}\"] foreign func f(): Int32", "invalid JS property identifier")
+            expectProblem("@JS[global] foreign class T {\n@JS[getter, name: \"${name}\"] func f(): Int32\n}",
+                "invalid JS property identifier")
+        }
+    }
+
+    @TestCase
+    func invalidAccessorSignaturesAreReported(): Unit {
+        let cases = [
+            ("getter", "func f(n: Int32): Int32", "must not take parameters"),
+            ("getter", "func f(): Unit", "must return a value"),
+            ("setter", "func f(): Unit", "exactly one parameter"),
+            ("setter", "func f(a: Int32, b: Int32): Unit", "exactly one parameter"),
+            ("setter", "func f(n: Int32): Int32", "must return Unit"),
+            ("property", "func f(a: Int32, b: Int32): Unit", "no parameters to read or one to write"),
+            ("property", "func f(): Unit", "must return a value"),
+            ("property", "func f(n: Int32): Int32", "must return Unit"),
+            ("getter, setter", "func f(): Int32", "mutually exclusive"),
+            ("property, getter", "func f(): Int32", "mutually exclusive")]
+        for ((options, signature, message) in cases) {
+            expectProblem("@JS[global, ${options}] foreign ${signature}", message)
+            expectProblem("@JS[global] foreign class T {\n@JS[${options}] ${signature}\n}", message)
+        }
+        expectProblem("@JS[global, getter, async: true] foreign func f(): Int32", "cannot be async")
+        expectProblem("@JS[global, getter] foreign var v: Int32", "mutability")
+        expectProblem("@JS[global, getter, setter] foreign let v: Int32", "mutability")
+        expectProblem("@JS[global] foreign class T {\n@JS[getter] static func f(): Int32\n}", "instance member")
+        expectProblem("@JS[global, property] foreign class T {\nfunc f(): Int32\n}", "not to type T")
+        expectProblem(#"@JS[module: "./m.mjs", setter] foreign func f(n: Int32): Unit"#, "read-only")
+    }
+
+    @TestCase
+    func genericAndLocalMembersStayInsideTheGuest(): Unit {
+        expectProblem("@JS[global, getter] foreign func f<T>(): Int32", "generic")
+        expectProblem("@JS[global] foreign class T {\n@JS[getter] func f<U>(): Int32\n}", "generic or local signature")
+        expectProblem("@JS[global] foreign class T {\n@JS[setter] func f(n: Int32@local!): Unit\n}",
+            "generic or local signature")
     }
 }

@@ -51,6 +51,84 @@ private let jsFixture = [
 
 // A tiny core-module encoder keeps the executable test independent of a WAT compiler.
 // Opcodes below are the complete bodies; registrations carry their exact core signatures.
+private let jsGlobalFixture = [
+    "module|dylib", "provider|p|demo|./host.mjs", "global|g|demo|globalThis", "global|c|demo|hostApi.counter",
+    "import|p|twice|cangjie_js|twice|Int32|1|n|Int32",
+    "import|g|hostScale|cangjie_js|scale|Int32|1|n|Int32",
+    "import|c|next|cangjie_js|next|Int32|0",
+    "import|c|total|cangjie_js|readTotal|Int32|0|as=read",
+    "import|c|total|cangjie_js|writeTotal|Unit|1|n|Int32|as=write",
+    "import|g|HostBox|cangjie_js|makeBox|JSObject|1|n|Int32|as=construct",
+    "import|g|size|cangjie_js|readSize|Int32|1|box|JSObject|as=get-property",
+    "import|g|size|cangjie_js|writeSize|Unit|2|box|JSObject|n|Int32|as=set-property",
+    "import|g|sum|cangjie_js|sum|Int32|2|a|Int32|b|Int32|as=static-method:HostBox",
+    "import|g|absentFunction|cangjie_js|absent|Int32|0",
+    "func|demo|twice|twice|twice|Int32|1|n|Int32", "func|demo|scale|scale|scale|Int32|1|n|Int32",
+    "func|demo|next|next|next|Int32|0", "func|demo|readTotal|readTotal|readTotal|Int32|0",
+    "func|demo|writeTotal|writeTotal|writeTotal|Unit|1|n|Int32",
+    "func|demo|makeBox|makeBox|makeBox|JSObject|1|n|Int32",
+    "func|demo|readSize|readSize|readSize|Int32|1|box|JSObject",
+    "func|demo|writeSize|writeSize|writeSize|Unit|2|box|JSObject|n|Int32",
+    "func|demo|sum|sum|sum|Int32|2|a|Int32|b|Int32", "func|demo|absent|absent|absent|Int32|0"
+]
+
+// The guest re-exports its imports, so each call crosses the generated adapter in both directions.
+private let jsGlobalNodeFixture = #"
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+const u = n => { const b = []; do { const x = n & 127; n >>>= 7; b.push(x | (n ? 128 : 0)); } while (n); return b; };
+const vec = items => [...u(items.length), ...items.flat()];
+const str = s => vec([...new TextEncoder().encode(s)].map(b => [b]));
+const i = 0x7f, types = [], imports = [], exports = [], funcs = [], bodies = [];
+const type = (args, result) => types.push([0x60, ...vec(args.map(a => [a])), ...vec(result.map(a => [a]))]) - 1;
+for (const [name, args, result] of [['twice',[i],[i]], ['scale',[i],[i]], ['next',[],[i]], ['readTotal',[],[i]],
+    ['writeTotal',[i],[]], ['makeBox',[i],[i]], ['readSize',[i],[i]], ['writeSize',[i,i],[]], ['sum',[i,i],[i]],
+    ['absent',[],[i]]]) {
+  exports.push([...str(name), 0, ...u(imports.length)]);
+  imports.push([...str('cangjie_js'), ...str(name), 0, ...u(type(args, result))]);
+}
+for (const [name, args, result, code] of [['malloc',[i],[i],[0x41,0x80,8]], ['free',[i],[],[]],
+    ['cjw_byte_array_typeinfo',[],[i],[0x41,32]], ['__wasm_call_ctors',[],[],[]], ['CJ_MRT_CjRuntimeInit',[],[],[]],
+    ['CJ_MRT_PreInitializePackage',[i],[],[]]]) {
+  exports.push([...str(name), 0, ...u(imports.length + funcs.length)]);
+  funcs.push(u(type(args, result))); bodies.push([...u(code.length + 2), 0, ...code, 0x0b]);
+}
+exports.push([...str('memory'), 2, 0]);
+const section = (id, body) => [id, ...u(body.length), ...body];
+await writeFile(new URL('globals.wasm', import.meta.url), Uint8Array.from([0,97,115,109,1,0,0,0,
+  ...section(1, vec(types)), ...section(2, vec(imports)), ...section(3, vec(funcs)), ...section(5, [1,0,1]),
+  ...section(7, vec(exports)), ...section(10, vec(bodies))]));
+const {load} = await import('./globals.mjs');
+const api = await load();
+// No host global exists yet: a missing one must fail at its use, not stop the module from starting.
+assert.throws(() => api.next(), e => /Missing global/.test(e.message + e.cause?.message));
+globalThis.hostScale = n => n * 10;
+globalThis.hostApi = {counter: {total: 4, next() { return ++this.total; }}};
+globalThis.HostBox = class HostBox {
+  constructor(n) { this.n = n; }
+  get size() { return this.n; }
+  set size(n) { this.n = n + 1; }
+  static sum(a, b) { return new this(a + b).n; }
+};
+assert.equal(api.twice(6), 12);
+assert.equal(api.scale(7), 70);
+assert.equal(api.next(), 5);
+assert.equal(api.next(), 6);
+assert.equal(api.readTotal(), 6);
+api.writeTotal(20);
+assert.equal(globalThis.hostApi.counter.total, 20);
+assert.equal(api.next(), 21);
+const box = api.makeBox(9);
+assert.ok(box instanceof globalThis.HostBox);
+assert.equal(api.readSize(box), 9);
+api.writeSize(box, 30);
+assert.equal(api.readSize(box), 31);
+assert.equal(api.sum(3, 4), 7);
+assert.throws(() => api.absent(), e => /Missing global function/.test(e.message + e.cause?.message));
+globalThis.hostApi.counter = {total: 1};
+assert.equal(api.readTotal(), 1);
+"#
+
 private let jsNodeFixture = """
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
@@ -404,6 +482,62 @@ await import('./browser.mjs');
             @Expect(jsFails({ => WasmJsBundleEmitter.EmitBundle(output,record,pkgs) },"symlink"),true)
             @Expect(String.fromUtf8(File.readFrom(temp.join("private.mjs"))),"outside")
         } finally { remove(temp,recursive:true) }
+    }
+
+    @TestCase
+    func GlobalImportsRoundTripAndMerge(): Unit {
+        let record = jsRecords(jsGlobalFixture)
+        @Expect(WasmJsExportRecord.Parse(record.Serialize()).Serialize(),record.Serialize())
+        for (path in ["", "a..b", ".a", "a.", "a b", "a[0]", "a;b()", "a-b", "1a", "a.b\"]"]) {
+            @Expect(jsFails({ => jsRecords(["global|g|demo|" + path]) },"invalid"),true)
+        }
+        @Expect(jsFails({ => jsRecords(["global|g|demo|a","global|g|demo|b"]) },"invalid global"),true)
+        @Expect(jsFails({ => jsRecords(["provider|g|demo|./host.mjs","global|g|demo|a",
+            "import|g|f|cangjie_js|f|Unit|0"]) },"ambiguous import owner"),true)
+        @Expect(jsFails({ => jsRecords(["import|g|f|cangjie_js|f|Unit|0"]) },"import owner"),true)
+        for (mode in ["get","set"]) {
+            let row = if (mode == "get") { "Int32|0" } else { "Unit|1|n|Int32" }
+            @Expect(jsFails({ => jsRecords(["global|g|demo|a","import|g|f|cangjie_js|f|${row}|as=${mode}"]) },
+                "invalid provider operation"),true)
+        }
+        @Expect(jsFails({ => jsRecords(["provider|p|demo|./host.mjs","import|p|f|cangjie_js|f|Unit|1|n|Int32|as=write"]) },
+            "invalid provider operation"),true)
+        @Expect(jsFails({ => jsRecords(["global|g|demo|a","import|g|f|cangjie_js|f|Int32|1|n|Int32|as=write"]) },
+            "invalid binding setter"),true)
+        @Expect(jsFails({ => jsRecords(["global|g|demo|a","import|g|f()|cangjie_js|f|Unit|0"]) },"invalid"),true)
+        // Archives keep their own global paths; an identical record is not repeated.
+        let archives = [jsRecords(["global|g_a|a|Math","import|g_a|abs|cangjie_js|a_abs|Float64|1|n|Float64"]),
+            jsRecords(["global|g_b|b|console","import|g_b|log|cangjie_js|b_log|Unit|1|text|String"])]
+        let merged = MergeWasmJsRecords(jsRecords(["module|exe"]), archives.concat([archives[0]]))
+        @Expect(merged.globals.size,2)
+        @Expect(merged.operations.size,2)
+        @Expect(merged.globals["g_a"][3],"Math")
+        @Expect(merged.globals["g_b"][3],"console")
+    }
+
+    @TestCase
+    func GlobalImportsStayOutOfDeclarations(): Unit {
+        let text = WasmJsDtsGenerator.Generate(jsRecords(["module|dylib","global|g|demo|hostOnlyNamespace",
+            "import|g|hostOnlyFunction|cangjie_js|f|Int32|0","func|demo|visible|visible|v|Int32|0"]))
+        @Expect(text.contains("visible"),true)
+        @Expect(text.contains("hostOnly"),false)
+    }
+
+    @TestCase
+    func RealNodeGlobalAccess(): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            File.writeTo(root.join("host.mjs"),"export const twice = n => n * 2;".toArray())
+            WasmJsBundleEmitter.EmitBundle(root.join("globals.wasm").toString(),jsRecords(jsGlobalFixture),
+                [WasmJsAssetPackage("demo",root.toString(),assets:[])])
+            let adapter = String.fromUtf8(File.readFrom(root.join("globals.mjs")))
+            for (code in ["eval(","new Function"]) { @Expect(adapter.contains(code),false) }
+            let script = root.join("verify.mjs").toString()
+            File.writeTo(script,jsGlobalNodeFixture.toArray())
+            let (rc, stdout, stderr) = executeWithOutput("node",[script])
+            println(String.fromUtf8(stdout) + String.fromUtf8(stderr))
+            @Assert(rc,0)
+        } finally { remove(root,recursive:true) }
     }
 
     @TestCase

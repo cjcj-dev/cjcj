@@ -63,6 +63,11 @@ public func jsValidateSpecifier(s: String): Unit {
     }
 }
 
+// A global path names the host object that owns the imported member, e.g. globalThis or Intl.
+public func jsValidateGlobalPath(s: String): Unit {
+    jsRequire(!s.split(".", removeEmpty: false).any { part => !jsIdentifier(part) }, "invalid global path " + s)
+}
+
 public func jsReserved(s: String): Bool {
     let words = " await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments "
     return words.contains(" " + s + " ")
@@ -86,8 +91,9 @@ public func jsInner(t: String): String { return t[jsOuter(t).size + 1..t.size - 
 
 // func / export-func: package, CJ name, JS name, exact symbol, result, count, (name, type)*.
 // member: JS owner, ctor|method|get|set|field, JS name, symbol, result, count, (name, type)*.
-// import: provider ID, provider export, core namespace, import symbol, result, count, (name, type)*.
-// Imports may append as=construct|read|get|set|method|get-property|set-property.
+// import: provider or global ID, member name, core namespace, import symbol, result, count, (name, type)*.
+// Imports may append as=construct|read|write|get|set|method|get-property|set-property|static-method:Class.
+// read and write access the member itself; get and set call the accessors of a provider binding object.
 // An interface receiver is the first argument of a method or property operation.
 // callback: type name, guest invoke, guest release, host invoke, result, count, (name, type)*.
 // Excluded members are absent from the resolved description supplied by the frontend.
@@ -119,12 +125,12 @@ public class JsOperation {
         var width = row.size
         if (op == "import" && row[width-1].startsWith("as=")) {
             let binding = row[width-1].removePrefix("as=")
-            jsRequire(["construct","read","get","set","method","get-property","set-property"].contains(binding) ||
+            jsRequire(["construct","read","write","get","set","method","get-property","set-property"].contains(binding) ||
                 (binding.startsWith("static-method:") && jsIdentifier(binding.removePrefix("static-method:"))),
                 "invalid provider operation " + binding)
             width--
             if (["read","get"].contains(binding)) { jsRequire(count == 0, "getter takes arguments") }
-            if (binding == "set") { jsRequire(count == 1 && row[5] == "Unit", "invalid binding setter") }
+            if (binding == "set" || binding == "write") { jsRequire(count == 1 && row[5] == "Unit", "invalid binding setter") }
             if (binding == "method") { jsRequire(count > 0, "missing method receiver") }
             if (binding == "get-property") { jsRequire(count == 1, "missing property receiver") }
             if (binding == "set-property") { jsRequire(count == 2 && row[5] == "Unit", "invalid property setter") }
@@ -148,6 +154,7 @@ public class JsOperation {
 
 // Additional descriptor records are compiler conventions, beyond the draft's frozen func row.
 // module: exe|dylib [, command-entry]; provider: ID, resolved package identity, specifier.
+// global: ID, package identity, dotted path from globalThis of the object owning the imported members.
 // export-class: package, CJ name, JS name, release thunk [, stable identity thunk]; export-struct: same, construction thunk.
 // export-interface: package, CJ name, JS name. export-var: package, CJ name, JS name, type, getter [, setter].
 // overload-group: JS name (or Owner.name). promise/future: alias, value type. features: flag*.
@@ -156,6 +163,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
     public let operations = ArrayList<JsOperation>()
     public let types = HashMap<String, Array<String>>()
     public let providers = HashMap<String, Array<String>>()
+    public let globals = HashMap<String, Array<String>>()
     public let groups = HashSet<String>()
     public let copiedTransports = HashSet<String>()
     public let futureResults = HashMap<String,Array<String>>()
@@ -206,6 +214,10 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     jsRequire(r.size == 4 && jsIdentifier(r[1]) && !providers.contains(r[1]), "invalid provider")
                     jsValidateSpecifier(r[3])
                     providers.add(r[1], r)
+                case "global" =>
+                    jsRequire(r.size == 4 && jsIdentifier(r[1]) && !globals.contains(r[1]), "invalid global")
+                    jsValidateGlobalPath(r[3])
+                    globals.add(r[1], r)
                 case "overload-group" =>
                     jsRequire(r.size == 2 && groups.add(r[1]), "invalid overload group")
                 case "func" | "export-func" =>
@@ -331,7 +343,12 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     "unsupported parameter type " + param)
             }
             if (f.op == "import") {
-                jsRequire(providers.contains(f.owner) && bindings.add(f.row[3] + "\t" + f.symbol), "invalid import " + f.symbol)
+                let host = globals.contains(f.owner)
+                let operation = f.row[f.row.size - 1]
+                jsRequire(host != providers.contains(f.owner), "unknown or ambiguous import owner " + f.owner)
+                jsRequire(if (host) { jsIdentifier(f.name) && operation != "as=get" && operation != "as=set" } else {
+                    operation != "as=write" }, "invalid provider operation for " + f.name)
+                jsRequire(bindings.add(f.row[3] + "\t" + f.symbol), "invalid import " + f.symbol)
                 continue
             }
             if (f.op == "callback") {

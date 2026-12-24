@@ -635,6 +635,31 @@ function invocationImports(options) {
   };
 }
 class CommandExit extends Error { constructor(code) { super('Command exited'); this.code = code; } }
+// Host globals resolve at each use: a worker or another host may lack one that is never touched,
+// and a member keeps the object that owns it as its receiver.
+function globalBinding(path,kind,name,label) {
+  const owner = () => {
+    let value = globalThis;
+    for (const part of path.split('.')) {
+      value = value[part];
+      check(value !== null && (typeof value === 'object' || typeof value === 'function'),'Missing global ' + label);
+    }
+    return value;
+  };
+  const callable = (object,key) => {
+    const target = object[key];
+    check(typeof target === 'function','Missing global function ' + label);
+    return target;
+  };
+  if (kind === 'read') return () => owner()[name];
+  if (kind === 'write') return value => { owner()[name] = value; };
+  if (kind === 'construct') return (...args) => Reflect.construct(callable(owner(),name),args);
+  if (kind.startsWith('static-method:')) return (...args) => {
+    const cls = callable(owner(),kind.slice('static-method:'.length));
+    return Reflect.apply(callable(cls,name),cls,args);
+  };
+  return (...args) => { const object = owner(); return Reflect.apply(callable(object,name),object,args); };
+}
 async function importsFor(options) {
   const imports = Object.create(null);
   function ns(name) { return imports[name] ??= Object.create(null); }
@@ -704,18 +729,20 @@ async function importsFor(options) {
   }
   for (const f of ops) {
     if (f.op === 'import') {
-      const m = modules.get(f.owner), p = providers.find(p => p[0] === f.owner);
+      const g = globals.find(g => g[0] === f.owner);
+      const m = modules.get(f.owner), p = g ?? providers.find(p => p[0] === f.owner);
       const kind = f.row.at(-1).startsWith('as=') ? f.row.at(-1).slice(3) : 'call';
       const label = p[1] + ' ' + p[2] + ' ' + f.name;
       let fn;
       if (kind === 'method') fn = (obj,...args) => obj[f.name](...args);
+      else if (kind === 'get-property') fn = obj => obj[f.name];
+      else if (kind === 'set-property') fn = (obj,v) => { obj[f.name] = v; };
+      else if (g) fn = globalBinding(g[2],kind,f.name,label);
       else if (kind.startsWith('static-method:')) {
         const cls = m[kind.slice('static-method:'.length)];
         check(typeof cls?.[f.name] === 'function','Missing static method ' + label);
         fn = cls[f.name].bind(cls);
       }
-      else if (kind === 'get-property') fn = obj => obj[f.name];
-      else if (kind === 'set-property') fn = (obj,v) => { obj[f.name] = v; };
       else {
         check(Object.hasOwn(m,f.name),'Missing provider export ' + label);
         if (kind === 'read') fn = () => m[f.name];
@@ -927,6 +954,8 @@ public class WasmJsAdapterGenerator {
         for (r in api.rows where r[0] == "provider") {
             out.append(jsStrings([r[1], r[2], jsProviderSpecifier(stem, r)]) + ",\n")
         }
+        out.append("];\nconst globals = [\n")
+        for (r in api.rows where r[0] == "global") { out.append(jsStrings(r[1..]) + ",\n") }
         out.append("];\n" + jsAdapterRuntime + jsAdapterImports + jsAdapterLoader)
         let names = ArrayList<String>()
         for (r in api.rows where ["export-class","export-interface","export-struct"].contains(r[0])) { names.add(r[3]) }

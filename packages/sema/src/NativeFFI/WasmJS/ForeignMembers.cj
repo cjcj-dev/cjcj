@@ -6,7 +6,7 @@ import std.collection.*
 
 struct JsProviderEntry {
     JsProviderEntry(let function: FuncDecl, let operation: String, let name: String,
-        let objectResult: Bool, let objectParams: Array<Bool>) {}
+        let objectResult: Bool, let objectParams: Array<Bool>, let mapped: Bool) {}
 }
 
 let tokenProperty = "__cj_wasm_js_handle"
@@ -29,8 +29,28 @@ class JsForeignBridges {
     let entries = HashMap<Decl, ArrayList<JsProviderEntry>>()
     private let generated = HashSet<Decl>()
     let handleImports = HashMap<FuncDecl,String>()
+    // Bridging precedes type checking and has no diagnostics; Resolve reports these on the declaration.
+    let problems = HashMap<Decl,String>()
 
     func isGenerated(d: Decl): Bool { return generated.contains(d) }
+
+    private func check<T>(owner: Decl, fallback: T, action: () -> T): T {
+        try { return action() } catch (e: IllegalArgumentException) {
+            if (!problems.contains(owner)) { problems.add(owner, e.message) }
+            return fallback
+        }
+    }
+
+    // The property access selected by a member annotation, or None for an ordinary method.
+    private func memberAccess(owner: Decl, info: WasmJsAnnotationInfo, f: FuncDecl): ?String {
+        return check<?String>(owner, None, { =>
+            checkBridgedSignature(f)
+            functionAccess(info, f).map { read =>
+                jsRequire(!f.TestAttr(Attribute.STATIC), "property access requires an instance member: " + f.identifier.Val())
+                if (read) { "get-property" } else { "set-property" }
+            }
+        })
+    }
 
     func prepare(pkg: Package): Unit {
         let proxies = HashMap<String, String>()
@@ -110,27 +130,36 @@ class JsForeignBridges {
                         let m = if (iface) { (ASTCloner.Clone(original) as Decl).getOrThrow() } else { original }
                         m.outerDecl = target
                         makeManaged(m)
+                        let info = annotation(original)
+                        let memberName = info.name ?? m.identifier.Val()
                         if (iface) { m.EnableAttr(Attribute.PUBLIC); target.GetMemberDecls().add(m) }
                         if (let Some(f) <- (m as FuncDecl)) {
                             let ctor = f.TestAttr(Attribute.CONSTRUCTOR)
                             let stat = f.TestAttr(Attribute.STATIC)
-                            let op = if (ctor) { "construct" } else if (stat) {
+                            let mapped = memberAccess(d, info, f)
+                            let op = if (let Some(access) <- mapped) { access } else if (ctor) { "construct" } else if (stat) {
                                 "static-method:" + (annotation(owner).name ?? name)
                             } else { "method" }
-                            install(pkg, d, f, op, if (ctor) { annotation(owner).name ?? name } else { m.identifier.Val() },
-                                proxies, members, added)
+                            install(pkg, d, f, op, if (ctor) { annotation(owner).name ?? name } else { memberName },
+                                proxies, members, added, mapped: mapped.isSome())
                         } else if (let Some(propertyDecl) <- (m as PropDecl)) {
+                            let mapped = accessesProperty(info)
+                            check<Unit>(d, (), { =>
+                                checkVariableAccess(info, propertyDecl.isVar, propertyDecl.identifier.Val())
+                                jsRequire(!isLocalType(propertyDecl.typeNode) && !(mapped && propertyDecl.TestAttr(Attribute.STATIC)),
+                                    "unsupported local or static property " + propertyDecl.identifier.Val())
+                            })
                             InsertPropGetterSignature(propertyDecl, Attribute.COMPILER_ADD)
                             let get = propertyDecl.getters[0]
                             get.funcBody.getOrThrow().retType = ASTCloner.Clone(propertyDecl.typeNode.getOrThrow()) as Type
-                            install(pkg, d, get, "get-property", propertyDecl.identifier.Val(), proxies, members, added)
+                            install(pkg, d, get, "get-property", memberName, proxies, members, added, mapped: mapped)
                             if (propertyDecl.isVar) {
                                 InsertPropSetterSignature(propertyDecl, Attribute.COMPILER_ADD)
                                 let set = propertyDecl.setters[0]
                                 let value = set.funcBody.getOrThrow().paramLists[0].params[0]
                                 value.typeNode = ASTCloner.Clone(propertyDecl.typeNode.getOrThrow()) as Type
                                 value.identifier = SrcIdentifier("value")
-                                install(pkg, d, set, "set-property", propertyDecl.identifier.Val(), proxies, members, added)
+                                install(pkg, d, set, "set-property", memberName, proxies, members, added, mapped: mapped)
                             }
                         }
                     }
@@ -143,7 +172,10 @@ class JsForeignBridges {
                     if (!needsProxy && !body.paramLists[0].params.toArray().any { p =>
                         p.typeNode.map({ t => proxies.contains(t.ToString()) }) ?? false
                     }) { continue }
-                    install(pkg, d, f, "call", annotation(d).name ?? d.identifier.Val(), proxies, members, added)
+                    let info = annotation(d)
+                    let access = check<?Bool>(d, None, { => checkBridgedSignature(f); functionAccess(info, f) })
+                    let op = access.map({ read => if (read) { "read" } else { "write" } }) ?? "call"
+                    install(pkg, d, f, op, info.name ?? d.identifier.Val(), proxies, members, added, mapped: access.isSome())
                     entries.add(d, members)
                 }
             }
@@ -152,7 +184,7 @@ class JsForeignBridges {
     }
 
     private func install(pkg: Package, owner: Decl, f: FuncDecl, op: String, name: String,
-        proxies: HashMap<String,String>, members: ArrayList<JsProviderEntry>, added: ArrayList<Decl>): Unit {
+        proxies: HashMap<String,String>, members: ArrayList<JsProviderEntry>, added: ArrayList<Decl>, mapped!: Bool = false): Unit {
         let body = f.funcBody.getOrThrow()
         let params = ArrayList<FuncParam>()
         let args = ArrayList<FuncArg>()
@@ -186,7 +218,7 @@ class JsForeignBridges {
         signature.EnableAttr(Attribute.C)
         generated.add(helper)
         added.add(helper)
-        members.add(JsProviderEntry(helper, op, name, ctor || proxy.isSome(), objects.toArray()))
+        members.add(JsProviderEntry(helper, op, name, ctor || proxy.isSome(), objects.toArray(), mapped))
         let call = CreateCallExpr(CreateRefExpr(helper.identifier.Val()), args)
         let value: Expr = if (ctor) { CreateAssignExpr(CreateRefExpr(tokenField), call) }
             else if (let Some(cls) <- proxy) {

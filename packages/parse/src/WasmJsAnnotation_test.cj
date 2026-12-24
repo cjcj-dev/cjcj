@@ -308,4 +308,51 @@ func identity<T>(x: T): T { x }
         @Expect(ASTHasher.SrcUseHash(a.decls[0]) != ASTHasher.SrcUseHash(b.decls[0]), true)
         @Expect(ASTHasher.BodyHash(b.decls[0]) != ASTHasher.BodyHash(c.decls[0]), true)
     }
+
+    @TestCase
+    func bareHostAccessFlags(): Unit {
+        match (importWasmJs("[global]").globalObject.getOrThrow()) {
+            case WasmJsGlobal.ROOT => ()
+            case _ => @Expect(false, true)
+        }
+        @Expect(importWasmJs("[global, property]").property, true)
+        @Expect(importWasmJs(#"[global: "Math", getter]"#).getter, true)
+        checkWasmJsError("@JS[module] foreign func f(): Unit", DiagKindRefactor.parse_wasm_js_option_type)
+        checkWasmJsError("@JS[global, global: true] foreign func f(): Unit",
+            DiagKindRefactor.parse_wasm_js_duplicate_option)
+    }
+
+    @TestCase
+    func memberAccessPlacement(): Unit {
+        for (owner in ["class", "interface"]) {
+            let (file, diag) = wasmJsFile("@JS[global] foreign ${owner} Thing {\n" +
+                "    @JS[getter, name: \"size\"] func getSize(): Int32\n" +
+                "    @JS[setter, name: \"size\"] func setSize(n: Int32): Unit\n" +
+                "    @JS[property] func label(): Int32\n}")
+            @Expect(diag.GetErrorCount(), 0u64)
+            @Assert(file.decls.size, 1)
+            let members = file.decls[0].GetMemberDecls()
+            @Assert(members.size, 3)
+            for (member in members) {
+                @Assert(member.annotations.size, 1)
+                // Only the owner is an import; its members reach the host through generated accessors.
+                @Expect(member.TestAttr(Attribute.JS_IMPORT), false)
+            }
+            @Expect(members[0].annotations[0].wasmJsInfo.getOrThrow().getter, true)
+            @Expect(members[1].annotations[0].wasmJsInfo.getOrThrow().setter, true)
+            @Expect(members[2].annotations[0].wasmJsInfo.getOrThrow().property, true)
+        }
+    }
+
+    @TestCase
+    func memberAccessRejectsOtherOptionsAndOwners(): Unit {
+        for (options in ["[name: \"n\"]", "[getter, module: \"./m.mjs\"]", "[getter, global]", "[getter, async: true]"]) {
+            let (_, diag) = wasmJsFile("@JS[global] foreign class Thing {\n    @JS${options} func f(): Int32\n}")
+            @Expect(diag.GetErrorCount() > 0, true)
+        }
+        for (owner in ["class Thing", "interface Thing", "struct Thing"]) {
+            let (_, diag) = wasmJsFile("${owner} {\n    @JS[getter] func f(): Int32 { 1 }\n}")
+            @Expect(diag.GetErrorCount() > 0, true)
+        }
+    }
 }

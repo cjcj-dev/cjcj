@@ -178,7 +178,7 @@ extend Parser {
             if (key.isEmpty()) {
                 if (let Some(reference) <- (expr as RefExpr)) {
                     let name = reference.ref.identifier.Val()
-                    bareFlag = if (importing) { name == "getter" || name == "setter" } else {
+                    bareFlag = if (importing) { ["global", "property", "getter", "setter"].contains(name) } else {
                         name == "ignore" || name == "Invisible"
                     }
                     if (bareFlag) {
@@ -272,6 +272,7 @@ extend Parser {
             let topLevelKind = SeeingAny([TokenKind.FUNC, TokenKind.CLASS, TokenKind.INTERFACE,
                 TokenKind.LET, TokenKind.VAR])
             if (anno.kind == AnnotationKind.JS) {
+                if (!hasForeignModifier && IsWasmJsMemberAccess(anno, scope)) { continue }
                 if ((!topLevel && !unknownScope) || !hasForeignModifier || !topLevelKind) {
                     DiagnoseWasmJsPlacement(anno, "a top-level foreign function, class, interface, let or var")
                 }
@@ -303,6 +304,14 @@ extend Parser {
         }
     }
 
+    // property, getter and setter may also map a member of a foreign class or interface.
+    private func IsWasmJsMemberAccess(anno: Annotation, scope: ScopeKind): Bool {
+        if (!ScopeKindEquals(scope, ScopeKind.CLASS_BODY) && !ScopeKindEquals(scope, ScopeKind.INTERFACE_BODY)) { return false }
+        if (!SeeingAny([TokenKind.FUNC, TokenKind.PROP])) { return false }
+        return anno.wasmJsInfo.map({ info => (info.property || info.getter || info.setter) &&
+            info.moduleName.isNone() && info.globalObject.isNone() && !info.isAsync }) ?? false
+    }
+
     func DiagnoseWasmJsPlacement(anno: Annotation, supported: String): Unit {
         if (!anno.isBroken) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_wasm_js_annotation_placement, anno,
@@ -318,6 +327,13 @@ extend Parser {
             if (let Some(owner) <- decl.outerDecl) {
                 if (anno.kind == AnnotationKind.JS_EXPORT && !owner.TestAttr(Attribute.JS_EXPORT)) {
                     DiagnoseWasmJsPlacement(anno, "a member of an exported aggregate")
+                    continue
+                }
+                if (anno.kind == AnnotationKind.JS) {
+                    // The owner carries JS_IMPORT; the option only selects how this member is accessed.
+                    if (!owner.TestAttr(Attribute.JS_IMPORT)) {
+                        DiagnoseWasmJsPlacement(anno, "a member of a @JS foreign class or interface")
+                    }
                     continue
                 }
             }
