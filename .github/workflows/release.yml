@@ -1314,7 +1314,7 @@ jobs:
       env:
         CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
-        STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/package/layout.mjs') }}
+        STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs') }}
       run: |-
         compiler_tree=$(git rev-parse HEAD:packages)
         node build/ci.mjs cross-std-cache-key \

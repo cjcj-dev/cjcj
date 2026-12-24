@@ -11,6 +11,7 @@ import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
 import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOutputs, resolveReleasePlan} from '../../build/release-plan.mjs';
 import {CORE_HOSTS, CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
+import {isWasmStdxPackTarget} from '../../build/package/layout.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
 
 function fixture(t) {
@@ -1613,6 +1614,14 @@ function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACT
 }
 const promote = (gh = {}, options = {}) =>
   resolveReleasePlan(promoteInputs, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh(gh), ...options});
+
+test('one package row packs the shared wasm stdx and receives both wasm32 cross-std artifacts', () => {
+  const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'});
+  const rows = Object.entries(plan).filter(([name]) => /^package_.*_matrix$/.test(name)).flatMap(([, matrix]) => matrix.include);
+  const packers = rows.filter(isWasmStdxPackTarget);
+  assert.deepEqual(packers.map((row) => row.key), ['linux-x64-wasm']);
+  assert.deepEqual([...packers[0].cross].sort(), ['wasm32-js', 'wasm32-wasi']);
+});
 
 test('promote_run_id publishes a green Release run without building anything', linux, () => {
   const workflow = loadReleaseWorkflow();

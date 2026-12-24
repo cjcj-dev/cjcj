@@ -499,7 +499,8 @@ const SHORTCUT_RUN_RE = /\[(?:fast\]|resume:|subset:)/;
 /**
  * Throws unless `runId` is a completed, successful release.yml run in which every package job this
  * checkout plans for a full release, and smoke-darwin, succeeded, and which still holds every pkg-*
- * artifact those jobs upload.
+ * artifact those jobs upload. Artifact contents are not checked here: a run older than an asset, such as
+ * the wasm stdx zip in pkg-linux-x64-wasm, is rejected by verifiedReleaseAssets before publish tags anything.
  */
 function assertPromotableRun({ repo, runId, mode, api }) {
   const fail = (reason) => { throw Error(`promote_run_id run ${runId} ${reason}`); };

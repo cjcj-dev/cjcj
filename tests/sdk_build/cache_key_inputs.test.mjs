@@ -71,6 +71,15 @@ test('host extras cache recipes hash build-extras.mjs and every module it import
   }
 });
 
+test('the cross-std stdx recipe hashes build-extras.mjs and every module it imports', () => {
+  const crossJobs = Object.entries(jobs('release.yml')).filter(([name]) => name.startsWith('cross-std-'));
+  assert.ok(crossJobs.length > 0);
+  for (const [name, { steps }] of crossJobs) {
+    const patterns = hashPatterns(steps.find((step) => step.id === 'cross_cache_key').env.STDX_RECIPE);
+    assert.deepEqual(uncovered('build/build-extras.mjs', patterns), [], name);
+  }
+});
+
 // The recipes do not hash release.yml, so unrelated workflow edits keep the overlays. The commands
 // it runs still decide their content: change a command here only together with its key version.
 test('host extras recipes skip release.yml while their build commands stay pinned to key v1', () => {
