@@ -117,6 +117,62 @@ class BackportCore1129Test {
     }
 
     @TestCase
+    func invalidMemberTypeDoesNotCascadeIntoGenericCallInference(): Unit {
+        let result = CompileSource("""
+            package invalid_member_argument
+            func consume<T>(value: T): Unit {}
+            class Holder {
+                var unit = Missing.DAY
+                func probe(): Unit {
+                    consume(unit.toString())
+                }
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_undeclared_identifier)
+    }
+
+    @TestCase
+    func invalidMemberTypeDoesNotCascadeIntoChainedGenericCall(): Unit {
+        let result = CompileSource("""
+            package invalid_member_chain
+            class Builder {
+                func append<T>(value: T): Builder where T <: Hashable & Equatable<T> { this }
+            }
+            class Holder {
+                var unit = Missing.DAY
+                func probe(): Unit {
+                    Builder().append(unit.toString()).append(1)
+                }
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_undeclared_identifier)
+    }
+
+    @TestCase
+    func conflictingValidArgumentsStillReportInferenceFailure(): Unit {
+        let result = CompileSource("""
+            package conflicting_arguments
+            func consume<T>(value: T, values: Array<T>): Unit {}
+            public func probe(): Unit {
+                consume("text", [1])
+            }
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_unable_to_infer_generic_func)
+    }
+
+    @TestCase
     func compatibleGenericTrailingLambdaStillInfersType(): Unit {
         let result = CompileSource("""
             package trailing_control

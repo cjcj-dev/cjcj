@@ -2857,6 +2857,21 @@ private func GenerateTypeMappingForCall(typeManager: TypeManager, diag: Option<B
     return typeMappings
 }
 
+// An argument that is still Initial before inference may be synthesized to an invalid type during it. Its own
+// error is reported separately, so the call must not add an inference failure on top. Lambdas are not checked here:
+// their type can depend on the inferred parameter type, so a bad one may be the inference failure itself.
+private func HasInvalidNonLambdaArg(ce: CallExpr): Bool {
+    for (arg in ce.args) {
+        if (let Some(_: LambdaExpr) <- arg.expr) {
+            continue
+        }
+        if (!Ty.IsTyCorrect(arg.GetTy())) {
+            return true
+        }
+    }
+    return false
+}
+
 // Mirrors C++ TypeArgumentInference.cpp:557-588.
 private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>,
     ctx: Option<ASTContext>, candidate: FunctionCandidate, _: Option<CallInferenceFailure>,
@@ -2893,7 +2908,7 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
                 diagInfo = error
             }
         }
-        if (typeMappings.isEmpty() && !hasInvalidArg && !ds.HasError()) {
+        if (typeMappings.isEmpty() && !hasInvalidArg && !HasInvalidNonLambdaArg(ce) && !ds.HasError()) {
             DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
         }
         ds.ReportDiag()
