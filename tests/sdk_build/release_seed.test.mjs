@@ -38,12 +38,12 @@ test('seed versions parse strictly and compare by semver precedence', () => {
 });
 
 test('the default seed pin only applies to strictly newer versions', () => {
-  assert.equal(DEFAULT_SEED_RELEASE.version, '0.0.5');
+  assert.equal(DEFAULT_SEED_RELEASE.version, '0.0.6');
   assert.equal(seedLlvmIncompatibility(DEFAULT_SEED_RELEASE.version), '');
   assert.equal(DEFAULT_SEED_RELEASE.repo, 'cjcj-dev/cjcj');
-  assert.equal(defaultSeedVersion('0.0.6'), '0.0.5');
-  assert.equal(defaultSeedVersion('0.0.5'), '', 'never seed a release from itself');
-  assert.equal(defaultSeedVersion('0.0.4'), '');
+  assert.equal(defaultSeedVersion('0.0.7'), '0.0.6');
+  assert.equal(defaultSeedVersion('0.0.6'), '', 'never seed a release from itself');
+  assert.equal(defaultSeedVersion('0.0.5'), '');
   assert.equal(defaultSeedVersion('0.0.5', '0.0.4'), '0.0.4');
   assert.equal(defaultSeedVersion('0.1.0', '0.0.4'), '0.0.4');
   assert.equal(defaultSeedVersion('0.0.4', '0.0.4'), '', 'never seed a release from itself');

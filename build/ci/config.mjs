@@ -293,7 +293,7 @@ export const RELEASE_SEEDS = Object.freeze(
  * green master Release run seed, then to the full bootstrap. Override with --seed-version
  * (INPUT_SEED_VERSION); bootstrap=full / bootstrap=incremental never use it.
  */
-export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.5' });
+export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', version: '0.0.6' });
 
 /** Final-stdlib package shards per Release host: 5 hosts x 4 fill GitHub's 20 concurrent runners in one wave. */
 export const RELEASE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4]);
