@@ -228,6 +228,25 @@ class OptionTest {
     }
 
     @TestCase
+    func WasiP2WitDirectoryOutputs(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let wit = root + "/wit"
+            @Assert(FileUtil.WriteToFile(wit + "/demo.wit", "package example:demo; world demo {}\n"))
+            @Assert(FileUtil.CreateDirs(wit + "/deps/"), 0)
+            @Assert(FileUtil.CreateDirs(root + "/wit2/"), 0)
+            for ((path, allowed) in [("wit/demo.wit", false), ("wit/deps/new.wasm", false), ("wit2/out.wasm", true)]) {
+                let (parsed, args) = parseArgs(["cjc", "--target=wasm32-wasip2", "--wasm-wit=" + wit,
+                    srcFile, "-o", root + "/" + path])
+                @Assert(parsed)
+                @Expect(GlobalOptions().ParseFromArgs(args), allowed)
+            }
+        } finally {
+            remove(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func EmptyWasmComponentOptions(): Unit {
         for (flags in [["--target=wasm32-js", "--wasm-wit="],
             ["--target=wasm32-wasip2", "--wasm-adapter="],

@@ -99,6 +99,16 @@ main() {
   await reject([target, '--wasm-adapter=main.wasm'], collision, 'main.wasm', '.');
   fs.writeFileSync(path.join(work, 'empty.wit'), 'package cjcj:empty; world empty {}\n');
   await reject([target, '--wasm-wit=empty.wit'], collision, 'empty.wit', './empty.wit');
+  fs.mkdirSync(path.join(work, 'wit/deps'), { recursive: true });
+  fs.copyFileSync(path.join(work, 'empty.wit'), path.join(work, 'wit/demo.wit'));
+  fs.mkdirSync(path.join(work, 'wit2'));
+  const witDir = [target, '--wasm-wit=wit'];
+  await run(path.join(sdk, 'bin/cjc'), [...witDir, 'hello.cj', '-o', 'wit2/out.wasm']);
+  await run('wasm-tools', ['validate', 'wit2/out.wasm']);
+  await reject(witDir, collision, 'wit/demo.wit');
+  await reject(witDir, collision, 'wit/demo.wit', 'wit/deps/new.wasm');
+  await reject(witDir, collision, 'wit/demo.wit', 'wit');
+  console.log('PASS WIT directory preserved and sibling wit2/out.wasm validated');
   const localLib = 'sysroot/lib/wasm32-wasip2';
   fs.mkdirSync(path.join(work, localLib), { recursive: true });
   for (const name of [command, 'libc.a', 'crt1-command.o'])

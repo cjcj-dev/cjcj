@@ -1366,14 +1366,19 @@ public open class GlobalOptions <: Option {
 
     // The driver also checks the resolved filename and SDK adapter when either was implicit.
     public func CheckWasmComponentOutput(file: String, adapter: String): Bool {
-        let destination = GetAbsPath(file) ?? return true
+        // Both callers resolve the parent directory even when the output does not exist yet.
+        let destination = GetAbsPath(file) ?? file
         for (input in [adapter, wasmWit] where !input.isEmpty()) {
             if (let Some(source) <- GetAbsPath(input)) {
                 @When[os == "Windows"]
-                let same = source.toAsciiLower() == destination.toAsciiLower()
+                let (src, dest, path) = (source.toAsciiLower(), destination.toAsciiLower(), file.toAsciiLower())
                 @When[os != "Windows"]
-                let same = source == destination
-                if (same) {
+                let (src, dest, path) = (source, destination, file)
+                // Atomic publication replaces the directory entry even if it is a symlink.
+                let prefix = JoinPath(src, "")
+                let insideWit = input == wasmWit && IsDir(source) &&
+                    (path.startsWith(prefix) || dest.startsWith(prefix))
+                if (src == dest || insideWit) {
                     emitOptionDiag(BasicDiagKindRefactor.input_file_overwritten_by_generated_output, input)
                     return false
                 }
