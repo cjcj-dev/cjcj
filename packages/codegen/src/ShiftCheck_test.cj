@@ -104,4 +104,43 @@ public class ShiftCheckTest {
             @Expect(!wide.split("br i1")[0].contains("trunc"))
         }
     }
+
+    @TestCase
+    public func inRangeConstantCountHasNoCheck(): Unit {
+        for (strategy in Strategies()) {
+            for (count in [0u64, 1u64, 63u64]) {
+                let body = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt64Ty() }, { c => c.GetInt64Ty() },
+                    literal: count)
+                @Expect(Count(body, "icmp "), 0)
+                @Expect(Count(body, "br i1"), 0)
+                @Expect(!body.contains("CreateArithmeticException_msg.cold."))
+            }
+            let narrow = ShiftBody(ExprKind.RSHIFT, strategy, { c => c.GetUInt8Ty() }, { c => c.GetInt64Ty() },
+                literal: 7u64)
+            @Expect(narrow.contains("lshr i8"))
+            @Expect(!narrow.contains("CreateArithmeticException_msg.cold."))
+        }
+    }
+
+    @TestCase
+    public func outOfRangeConstantCountStillThrows(): Unit {
+        for (strategy in Strategies()) {
+            // Constant guards fold: both branches are taken for a negative count,
+            // only the range check for a non-negative one.
+            for ((count, taken) in [(64u64, 1), (65u64, 1), (UInt64(Int64.Max), 1), (UInt64.Max, 2), (1u64 << 63, 2)]) {
+                let body = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt64Ty() }, { c => c.GetInt64Ty() },
+                    literal: count)
+                @Expect(Count(body, "CreateArithmeticException_msg.cold."), 2)
+                @Expect(Count(body, "br i1 true"), taken)
+            }
+            // The bound is the width of the shifted value, not of the count.
+            let narrow = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt8Ty() }, { c => c.GetInt64Ty() },
+                literal: 8u64)
+            @Expect(Count(narrow, "CreateArithmeticException_msg.cold."), 2)
+            // An unsigned count with its top bit set keeps the negative message.
+            let unsigned = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt64Ty() }, { c => c.GetUInt8Ty() },
+                literal: 200u64)
+            @Expect(Count(unsigned, "br i1 true"), 2)
+        }
+    }
 }

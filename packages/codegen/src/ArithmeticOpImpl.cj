@@ -257,9 +257,15 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
 // value above every width, so one comparison guards the shift. The sign, which
 // only selects the message, is tested after that comparison failed.
 func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count: LLVMValueRef): Unit {
+    let bitWidth = UInt64(unsafe { LLVMGetIntTypeWidth(shiftedType) })
+    // A literal in range needs no guard, nor the exception helpers and their messages.
+    // Zero extension keeps a negative literal of any count type above the width.
+    if (unsafe { LLVMSelfhostIsConstantInt(count) } != 0 && unsafe { LLVMConstIntGetZExtValue(count) } < bitWidth) {
+        return
+    }
     let countType = unsafe { LLVMTypeOf(count) }
     // The width is at most 64, so it is representable in every count type.
-    let width = unsafe { LLVMConstInt(countType, UInt64(LLVMGetIntTypeWidth(shiftedType)), 0) }
+    let width = unsafe { LLVMConstInt(countType, bitWidth, 0) }
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("shift.overshift"),
         GenNameForBB("shift.negative"), GenNameForBB("shift.too.large"), GenNameForBB("shift.ok")]))
     CJC_ASSERT(blocks.size == 4)
