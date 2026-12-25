@@ -372,7 +372,7 @@ public class ArenaRulesChecking {
         }
         if (ArenaHasAttr(attrs, Attribute.SKIP_ANALYSIS)) { return }
         let flow = analysis ?? return ()
-        flow.Visit({ e =>
+        let report = { e: ExprId =>
             let kind = ArenaKind(body, e)
             let result = body.ReadExpr(e).result
             if (DceSkipped(body, body.ExprAnnotations(e)) ||
@@ -393,7 +393,10 @@ public class ArenaRulesChecking {
                 ExprKindMajor(PlainExprKind(kind)) == ExprMajorKind.BINARY_EXPR) {
                 out.add(ArenaFinding(ArenaRule.UnusedOperator, e, loc))
             } else { out.add(ArenaFinding(ArenaRule.UnusedExpr, e, loc)) }
-        })
+        }
+        // A Nothing parameter makes the function uncallable, but C++ still reports unused code in it.
+        if (ArenaCallableEntry(body, body.RootGroup()) == ARENA_INVALID_ID) { flow.VisitUncallable(report) }
+        else { flow.Visit(report) }
     }
 
     private func UnusedFunction(pkg: ChirArenaPackage, id: FuncId, opts: GlobalOptions, external: Bool, usesReflection: Bool): Bool {

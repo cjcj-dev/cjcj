@@ -857,6 +857,15 @@ public class ArenaRangeAnalysis {
         }
     }
 
+    // Visits every structurally reachable block, for bodies no caller can enter.
+    func VisitUncallable(visit: (ExprId) -> Unit): Unit {
+        for (rank in 0..work.order.OrderCount()) {
+            let block = work.order.BlockAt(rank)
+            Restore(block, inputs)
+            Walk(block, Some({ e, _, _ => visit(e) }))
+        }
+    }
+
     private func Walk(block: BlockId, visit: Option<(ExprId, ExprKind, ExprSlot) -> Unit>): Unit {
         var e = body.ReadBlock(block).firstExpr
         while (e != ARENA_INVALID_ID) {
@@ -900,9 +909,10 @@ public class ArenaRangeAnalysis {
                 for (j in 0..groups.len) { Seed(body.IdAt(groups, j)) }
                 if (terminator) { Edges(e, kind, block) }
             }
-            // Nothing-valued non-null instructions cannot complete normally.
+            // Nothing-valued non-null instructions cannot complete normally. An allocation of
+            // a Nothing cell yields a reference and does complete, so use the declared kind.
             if (!terminator && result != ARENA_INVALID_ID &&
-                numbers[ArenaIndexOfValue(result)].kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
+                declaredKinds[ArenaIndexOfValue(result)] == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
                 kind != ExprKind.CONSTANT) { break }
             e = body.ReadLink(e).next
         }
