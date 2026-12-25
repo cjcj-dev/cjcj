@@ -84,6 +84,7 @@ function buildWasmRuntime() {
         '-DCMAKE_AR=' + bin + '/llvm-ar',
         '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib',
         '-DWASI_SYSROOT=' + env.CJCJ_WASI_SYSROOT,
+        '-DCANGJIE_HOME=' + path.resolve(options.sdk),
         ...(cross === 'wasm32-wasip2' ? ['-DCJW_WASIP2=ON'] : []),
         ...(cross === 'wasm32-wasip3' ? ['-DCJW_WASIP3=ON'] : []),
         ...(hasThreadRuntime ? ['-DCJW_THREADS=' + mode] : []),
@@ -115,6 +116,10 @@ function buildNativeRuntime() {
     '-v',
     version,
   ];
+  // build.py takes no CMake variables; the runtime's CMake files read these from the environment.
+  // Prepare builds the stage-0 runtime before any cjc exists, so that one stays all C++.
+  if (options.sdk) env.CANGJIE_HOME = path.resolve(options.sdk);
+  else env.CJCJ_SELFHOST_RUNTIME = 'OFF';
   const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64';
   let suffix = '.so';
   if (windows) suffix = '.dll';

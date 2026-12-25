@@ -239,6 +239,31 @@ test('build-runtime passes the llvm-mingw root, to which build.py appends /bin',
   assert.equal(build.env.PATH.split(':')[0], mingw + '/bin');
 });
 
+test('build-runtime gives the native runtime its SDK, or turns the self-hosted runtime off without one', linuxX64, (t) => {
+  for (const withSdk of [false, true]) {
+    const dir = fixture(t), src = dir + '/src', sdk = dir + '/sdk';
+    mingwTree(dir + '/mingw');
+    put(src + '/bounds/header');
+    put(dir + '/tools/python3', '', 0o755);
+    const { calls } = runBuild(dir, 'build/build-runtime.mjs',
+      ['--platform', 'windows-x64', '--sources', src, '--out', dir + '/out', ...(withSdk ? ['--sdk', sdk] : [])],
+      { env: { PATH: dir + '/tools:' + process.env.PATH, CANGJIE_HOME: '', CJCJ_SELFHOST_RUNTIME: '' } });
+    const { env } = calls.find(({ args }) => args.includes('build.py') && args.includes('build'));
+    assert.deepEqual([env.CANGJIE_HOME, env.CJCJ_SELFHOST_RUNTIME], withSdk ? [sdk, ''] : ['', 'OFF']);
+  }
+});
+
+test('build-runtime configures the wasm32 runtime with the SDK as CANGJIE_HOME', linuxX64, (t) => {
+  const dir = fixture(t), sdk = dir + '/sdk';
+  put(dir + '/src/bounds/header');
+  put(dir + '/tools/python3', '', 0o755);
+  const { calls } = runBuild(dir, 'build/build-runtime.mjs', ['--platform', 'linux-x64', '--cross', 'wasm32-wasi',
+    '--sdk', sdk, '--sources', dir + '/src', '--out', dir + '/out'],
+    { env: { PATH: dir + '/tools:' + process.env.PATH, CJCJ_WASI_SYSROOT: dir + '/sysroot' } });
+  const { args } = calls.find(({ args }) => args.some((arg) => arg.endsWith('/src/wasm')));
+  assert.deepEqual(args.filter((arg) => /CANGJIE_HOME|CJC\b/.test(arg)), ['-DCANGJIE_HOME=' + sdk]);
+});
+
 test('build-llvm bundles the Windows CPython without its debug symbols', linuxX64, (t) => {
   const dir = fixture(t), src = dir + '/src', work = dir + '/work', out = dir + '/out';
   mingwTree(dir + '/mingw');
