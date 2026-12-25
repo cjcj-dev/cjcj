@@ -13,6 +13,10 @@ public interface CodeGenBackend {
     }
     // The open status and optional source name distinguish I/O from parse errors.
     func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>)
+    func ReadBitcodeExportableSymbols(bcPath: String): (Bool, String, Option<String>, Array<String>) {
+        let (opened, message, sourceName) = ReadBitcodeModuleInfo(bcPath)
+        return (opened, message, sourceName, [])
+    }
 }
 
 // Serialize writers for the full override, but allow compiler workers to read

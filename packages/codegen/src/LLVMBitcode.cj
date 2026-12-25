@@ -1,5 +1,8 @@
 package cjcj::codegen
 
+import std.collection.{ArrayList, HashSet}
+import std.sort.sort
+
 @When[os != "JS"]
 foreign {
     func LLVMContextSetDiagnosticHandler(context: LLVMContextRef,
@@ -348,6 +351,83 @@ public func ReadBitcodeSourceFileName(bcPath: String): (Bool, String, Option<Str
         return (true, "", sourceName)
     } catch (_: Exception) {
         return (true, "", None)
+    }
+}
+
+private func IsExportableDefinedGlobalValue(gv: LLVMValueRef): Option<String> {
+    if (gv.isNull() || unsafe { LLVMIsDeclaration(gv) } != 0) {
+        return None
+    }
+    let linkage = unsafe { LLVMGetLinkage(gv) }
+    if (linkage == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
+        linkage == LLVMLinkageValue(LLVMLinkage.Appending) ||
+        linkage == LLVMLinkageValue(LLVMLinkage.Internal) ||
+        linkage == LLVMLinkageValue(LLVMLinkage.Private)) {
+        return None
+    }
+    // Symbols already marked LLVMHiddenVisibility (1) are already STV_HIDDEN in ELF LLD.
+    if (unsafe { LLVMGetVisibility(gv) } == 1) {
+        return None
+    }
+    let rawName = LLVMCStringToString(unsafe { LLVMGetValueName(gv) }) ?? ""
+    if (rawName.isEmpty()) {
+        return None
+    }
+    let name = if (rawName.toArray()[0] == 1u8) { rawName[1..] } else { rawName }
+    if (name.isEmpty() || name.startsWith("llvm.")) {
+        return None
+    }
+    return Some(name)
+}
+
+public func CollectModuleExportableSymbols(module: LLVMModuleHandle): Array<String> {
+    if (module.raw.isNull()) {
+        return []
+    }
+    let seen = HashSet<String>()
+    let symbols = ArrayList<String>()
+    var fn = unsafe { LLVMGetFirstFunction(module.raw) }
+    while (!fn.isNull()) {
+        if (let Some(name) <- IsExportableDefinedGlobalValue(fn)) {
+            if (seen.add(name)) {
+                symbols.add(name)
+            }
+        }
+        fn = unsafe { LLVMGetNextFunction(fn) }
+    }
+    var gv = unsafe { LLVMGetFirstGlobal(module.raw) }
+    while (!gv.isNull()) {
+        if (let Some(name) <- IsExportableDefinedGlobalValue(gv)) {
+            if (seen.add(name)) {
+                symbols.add(name)
+            }
+        }
+        gv = unsafe { LLVMGetNextGlobal(gv) }
+    }
+    let out = symbols.toArray()
+    sort(out)
+    return out
+}
+
+public func ReadBitcodeExportableSymbols(bcPath: String): (Bool, String, Option<String>, Array<String>) {
+    try {
+        let opened = LLVMCreateMemoryBufferFromFileChecked(bcPath)
+        if (!opened.ok) { return (false, opened.message, None, []) }
+        var sourceName: Option<String> = None
+        var symbols: Array<String> = []
+        try (buffer = opened.buffer.getOrThrow(), context = LLVMContextHandle.Create()) {
+            unsafe { LLVMContextSetDiagnosticHandler(context.raw, IgnoreBitcodeDiagnostic, CPointer<Unit>()) }
+            let parsed = LLVMParseBitcodeModule(context, buffer)
+            if (!parsed.ok) { return (true, "", None, []) }
+            try (module = parsed.module, len = LibC.malloc<UIntNative>().asResource()) {
+                let name = unsafe { LLVMGetSourceFileName(module.raw, len.value) }
+                sourceName = LLVMCStringToString(name, unsafe { len.value.read() })
+                symbols = CollectModuleExportableSymbols(module)
+            }
+        }
+        return (true, "", sourceName, symbols)
+    } catch (_: Exception) {
+        return (true, "", None, [])
     }
 }
 

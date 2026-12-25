@@ -112,6 +112,20 @@ public open class Linux_CJNATIVE <: Gnu {
         if (HasClosedWPDInputs(tool, objFiles)) {
             tool.AppendArg("--lto-whole-program-visibility")
         }
+        FinalizeElfLinkBatch(tool, objFiles)
+    }
+
+    protected func FinalizeElfLinkBatch(tool: Tool, objFiles: ArrayList<TempFileInfo>): Unit {
+        if (ShouldApplyElfLtoPackageVisibility(driverOptions)) {
+            let candidates = CollectElfLinkBitcodeCandidates(tool, objFiles, driverOptions)
+            let versionScript = TempFileManager.Instance().CreateTempFileWithExactName("lto_visible_pkgs.vers")
+            let scriptPath = versionScript.filePath
+            let opts = driverOptions
+            tool.AppendArg("--version-script=" + scriptPath)
+            let prepTool = Tool("LtoVisibilityVersionScript", driverOptions.environment.allVariables,
+                { => WriteElfLtoVisibilityVersionScript(scriptPath, candidates, opts) })
+            backendCmds.add(MakeSingleToolBatch(prepTool))
+        }
         backendCmds.add(MakeSingleToolBatch(tool))
     }
 

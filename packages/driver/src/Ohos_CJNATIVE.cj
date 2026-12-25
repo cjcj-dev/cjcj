@@ -92,7 +92,7 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         } else {
             tool.AppendArg("crtn.o")
         }
-        backendCmds.add(MakeSingleToolBatch(tool))
+        FinalizeElfLinkBatch(tool, objFiles)
     }
 
     protected override func GenerateLinkOptions(tool: Tool): Unit {

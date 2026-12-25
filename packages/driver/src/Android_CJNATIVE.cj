@@ -156,7 +156,7 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         } else {
             tool.AppendArg(crtEndName)
         }
-        backendCmds.add(MakeSingleToolBatch(tool))
+        FinalizeElfLinkBatch(tool, objFiles)
     }
 
     protected override func GenerateLinkOptions(tool: Tool): Unit {

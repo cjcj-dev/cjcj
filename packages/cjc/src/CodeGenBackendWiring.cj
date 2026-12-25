@@ -6,6 +6,7 @@ import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, Local
 import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUContentHash,
     GenPackageModules as CodegenGenPackageModules, HasInProcessLLVMTargetForTriple,
     InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
+    ReadBitcodeExportableSymbols as CodegenReadBitcodeExportableSymbols,
     ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics, GlobalOptions}
 import cjcj::incremental_compilation.{CGUPendingEntry, CachedMangleMap}
@@ -28,6 +29,10 @@ class LLVMCodeGenBackend <: CodeGenBackend {
 
     public func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>) {
         return ReadBitcodeSourceFileName(bcPath)
+    }
+
+    public func ReadBitcodeExportableSymbols(bcPath: String): (Bool, String, Option<String>, Array<String>) {
+        return CodegenReadBitcodeExportableSymbols(bcPath)
     }
 }
 
