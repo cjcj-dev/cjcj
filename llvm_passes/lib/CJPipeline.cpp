@@ -507,7 +507,17 @@ void registerCangjiePipeline(PassBuilder &PB) {
           // analysis, and before ArgumentPromotion can make them parameters.
           MPM.addPass(CJScalarizeGCPtrVectors());
           const OptimizationLevel Speed = PostLevel->Speed;
-          if (speedupLevel(Speed) >= 2)
+          // LTOBackend exposes its summary index here; the textual aliases
+          // always build without one. `opt` has no index and keeps the aliases.
+          const ModuleSummaryIndex *ImportSummary =
+              IsThin ? PB.getThinLTOImportSummary() : nullptr;
+          ModuleSummaryIndex *ExportSummary =
+              IsThin ? nullptr : PB.getLTOExportSummary();
+          if (ImportSummary)
+            MPM.addPass(PB.buildThinLTODefaultPipeline(Speed, ImportSummary));
+          else if (ExportSummary)
+            MPM.addPass(PB.buildLTODefaultPipeline(Speed, ExportSummary));
+          else if (speedupLevel(Speed) >= 2)
             addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", Speed);
           else if (IsThin)
             MPM.addPass(PB.buildThinLTODefaultPipeline(Speed, nullptr));
