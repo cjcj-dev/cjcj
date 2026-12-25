@@ -946,6 +946,9 @@ extend IRBuilder2 {
             CopyNativeAggregate(aggregateType, source, dest)
             return LLVMNullValue()
         }
+        if (TryCopySmallScalarSubaggregate(aggregateType, dest, source, size)) {
+            return LLVMNullValue()
+        }
         let call = CallCopyNoRefStruct(aggregateType, dest, source, size)
         if (call.isNull()) {
             InternalError("llvm.cj.copy.no.ref.struct emission returned null")

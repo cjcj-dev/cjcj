@@ -1677,4 +1677,113 @@ class OpaquePointerCodeGenTest {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    @TestCase
+    func smallScalarSubaggregateAndConstGlobalCopyDecomposesToLeafLoadsAndStores(): Unit {
+        let b = CGFixture("scalar_subagg_copy")
+        let pkg = b.pkg
+        let module = Module(pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let i1 = unsafe { LLVMInt1TypeInContext(ctx.raw) }
+            let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let inner = GetOrCreateNamedStructType(ctx, "InnerPair")
+            SetStructTypeBody(inner, ArrayList<LLVMTypeRef>([i64, i64]))
+            let outer = GetOrCreateNamedStructType(ctx, "OuterPair")
+            SetStructTypeBody(outer, ArrayList<LLVMTypeRef>([inner, inner]))
+            let innerOpt = GetOrCreateNamedStructType(ctx, "InnerOpt")
+            SetStructTypeBody(innerOpt, ArrayList<LLVMTypeRef>([i1, i64]))
+            let outerOpt = GetOrCreateNamedStructType(ctx, "OuterOpt")
+            SetStructTypeBody(outerOpt, ArrayList<LLVMTypeRef>([i1, innerOpt]))
+
+            let constInner = module.GetOrCreateGlobalVariable(unsafe { LLVMConstNull(inner) }, "const_inner", true)
+            let ptrTy = unsafe { LLVMPointerType(outer, 0u32) }
+            let fn = module.GetOrInsertFunction("copy_subaggs",
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([ptrTy])))
+            SetCangjieGC(fn)
+            SetCJParamLayout(fn, 0u32, outer)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+
+            let param = unsafe { LLVMGetParam(fn, 0u32) }
+            let outerSlot = ir.CreateEntryAlloca(outer, name: "outer.slot")
+            let innerSlot = ir.CreateEntryAlloca(inner, name: "inner.slot")
+            let outerOptSlot = ir.CreateEntryAlloca(outerOpt, name: "outer.opt")
+            let innerOptSlot = ir.CreateEntryAlloca(innerOpt, name: "inner.opt")
+
+            let innerSize = unsafe { LLVMConstInt(i64, module.GetTypeSize(inner), 0) }
+            let optSize = unsafe { LLVMConstInt(i64, module.GetTypeSize(innerOpt), 0) }
+            // 1. Constant global -> sub-aggregate GEP of outer alloca
+            let dst0 = ir.CreateStructGEP(outer, outerSlot, 0u32)
+            ir.CopyNoRefOrMemCpy(inner, dst0, constInner, innerSize)
+            // 2. Proven !cj.param.layouts parameter sub-aggregate -> local inner alloca
+            let src1 = ir.CreateStructGEP(outer, param, 1u32)
+            ir.CopyNoRefOrMemCpy(inner, innerSlot, src1, innerSize)
+            // 3. Nested Option payload sub-aggregate -> local Option alloca
+            let optField = ir.CreateStructGEP(outerOpt, outerOptSlot, 1u32)
+            ir.CopyNoRefOrMemCpy(innerOpt, innerOptSlot, optField, optSize)
+            ir.CreateRetVoid()
+
+            let body = VerifiedIR(module).split("@copy_subaggs(")[1].split("\n}")[0]
+            @Expect(!body.contains("@llvm.cj.copy.no.ref.struct"))
+            @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
+            let loads = body.split("\n").filter({ line => line.contains("= load ") }).toArray()
+            let stores = body.split("\n").filter({ line => line.contains("store ") }).toArray()
+            @Expect(loads.size, 6)
+            @Expect(stores.size, 6)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func wholeAllocaByteArrayAndWideStructCopiesKeepNoRefHelper(): Unit {
+        let b = CGFixture("scalar_subagg_guards")
+        let pkg = b.pkg
+        let module = Module(pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let i8 = unsafe { LLVMInt8TypeInContext(ctx.raw) }
+            let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let pair = GetOrCreateNamedStructType(ctx, "WholePair")
+            SetStructTypeBody(pair, ArrayList<LLVMTypeRef>([i64, i64]))
+            let byteStruct = GetOrCreateNamedStructType(ctx, "ByteUnion")
+            SetStructTypeBody(byteStruct, ArrayList<LLVMTypeRef>([i8, unsafe { LLVMArrayType(i8, 16u32) }]))
+            let wide = GetOrCreateNamedStructType(ctx, "WideStruct")
+            SetStructTypeBody(wide, ArrayList<LLVMTypeRef>([i64, i64, i64, i64, i64, i64, i64, i64, i64]))
+
+            let fn = module.GetOrInsertFunction("keep_helpers",
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) }))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+
+            // 1. Whole-object entry alloca -> entry alloca (already early-lowered before SROA)
+            let p1 = ir.CreateEntryAlloca(pair)
+            let p2 = ir.CreateEntryAlloca(pair)
+            ir.CopyNoRefOrMemCpy(pair, p1, p2, unsafe { LLVMConstInt(i64, module.GetTypeSize(pair), 0) })
+            // 2. Struct containing byte array (multi-variant enum / VArray)
+            let bOuter = GetOrCreateNamedStructType(ctx, "ByteUnionWrap")
+            SetStructTypeBody(bOuter, ArrayList<LLVMTypeRef>([byteStruct, i64]))
+            let bo = ir.CreateEntryAlloca(bOuter)
+            let bs = ir.CreateEntryAlloca(byteStruct)
+            ir.CopyNoRefOrMemCpy(byteStruct, bs, ir.CreateStructGEP(bOuter, bo, 0u32),
+                unsafe { LLVMConstInt(i64, module.GetTypeSize(byteStruct), 0) })
+            // 3. Struct wider than 64 bytes / > 8 scalar leaves
+            let wOuter = GetOrCreateNamedStructType(ctx, "WideWrap")
+            SetStructTypeBody(wOuter, ArrayList<LLVMTypeRef>([wide, i64]))
+            let wo = ir.CreateEntryAlloca(wOuter)
+            let ws = ir.CreateEntryAlloca(wide)
+            ir.CopyNoRefOrMemCpy(wide, ws, ir.CreateStructGEP(wOuter, wo, 0u32),
+                unsafe { LLVMConstInt(i64, module.GetTypeSize(wide), 0) })
+            ir.CreateRetVoid()
+
+            let body = VerifiedIR(module).split("@keep_helpers(")[1].split("\n}")[0]
+            let copies = body.split("\n").filter({ line => line.contains("@llvm.cj.copy.no.ref.struct") }).toArray()
+            @Expect(copies.size, 3)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }

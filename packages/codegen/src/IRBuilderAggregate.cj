@@ -168,6 +168,237 @@ extend IRBuilder2 {
         return true
     }
 
+    private func CountPureScalarStructLeaves(ty: LLVMTypeRef, depth: Int64): Option<Int64> {
+        if (depth > 8 || ty.isNull() || unsafe { LLVMTypeIsSized(ty) } == 0) {
+            return None
+        }
+        let kind = unsafe { LLVMGetTypeKind(ty) }
+        if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+            if (unsafe { LLVMIsOpaqueStruct(ty) } != 0) {
+                return None
+            }
+            let count = unsafe { LLVMCountStructElementTypes(ty) }
+            var total = 0i64
+            var idx = 0u32
+            while (idx < count) {
+                let fieldTy = unsafe { LLVMStructGetTypeAtIndex(ty, idx) }
+                if (cgMod.GetTypeSize(fieldTy) != 0u64) {
+                    let sub = CountPureScalarStructLeaves(fieldTy, depth + 1) ?? return None
+                    total += sub
+                    if (total > 8) {
+                        return None
+                    }
+                }
+                idx++
+            }
+            return Some(total)
+        }
+        if (kind == BUILDER_LLVM_ARRAY_TYPE_KIND || kind == BUILDER_LLVM_VECTOR_TYPE_KIND ||
+            kind == BUILDER_LLVM_SCALABLE_VECTOR_TYPE_KIND) {
+            return None
+        }
+        if (kind == BUILDER_LLVM_POINTER_TYPE_KIND) {
+            if (unsafe { LLVMGetPointerAddressSpace(ty) } != 0u32) {
+                return None
+            }
+            return Some(1)
+        }
+        let isScalar = kind == BUILDER_LLVM_INTEGER_TYPE_KIND || (kind >= 1 && kind <= 6) || kind == 16
+        if (isScalar && cgMod.GetTypeSize(ty) > 0u64) {
+            return Some(1)
+        }
+        return None
+    }
+
+    private func StripAS0PointerOffsets(value: LLVMValueRef): (LLVMValueRef, Bool) {
+        var current = value
+        var zeroOffset = true
+        var steps = 0i64
+        while (!current.isNull() && steps < 32) {
+            if ((GetPointerAddressSpace(current) ?? 1u32) != 0u32) {
+                return (LLVMNullValue(), false)
+            }
+            if (!unsafe { LLVMIsABitCastInst(current) }.isNull()) {
+                current = unsafe { LLVMGetOperand(current, 0u32) }
+                steps++
+                continue
+            }
+            if (!unsafe { LLVMIsAGetElementPtrInst(current) }.isNull()) {
+                let numOps = UInt32(unsafe { LLVMGetNumOperands(current) })
+                var idx = 1u32
+                while (idx < numOps) {
+                    let op = unsafe { LLVMGetOperand(current, idx) }
+                    if (unsafe { LLVMSelfhostIsConstantInt(op) } == 0 ||
+                        unsafe { LLVMConstIntGetZExtValue(op) } != 0u64) {
+                        zeroOffset = false
+                        break
+                    }
+                    idx++
+                }
+                current = unsafe { LLVMGetOperand(current, 0u32) }
+                steps++
+                continue
+            }
+            if (!unsafe { LLVMIsAConstantExpr(current) }.isNull() && unsafe { LLVMGetNumOperands(current) } >= 1) {
+                let op0 = unsafe { LLVMGetOperand(current, 0u32) }
+                if (!op0.isNull() && (GetPointerAddressSpace(op0) ?? 1u32) == 0u32) {
+                    let curStripped = unsafe { LLVMSelfhostStripInBoundsOffsets(current) }
+                    let op0Stripped = unsafe { LLVMSelfhostStripInBoundsOffsets(op0) }
+                    if (!curStripped.isNull() && curStripped.toUIntNative() == op0Stripped.toUIntNative()) {
+                        zeroOffset = false
+                        current = op0
+                        steps++
+                        continue
+                    }
+                }
+            }
+            break
+        }
+        if (current.isNull() || (GetPointerAddressSpace(current) ?? 1u32) != 0u32) {
+            return (LLVMNullValue(), false)
+        }
+        return (current, zeroOffset)
+    }
+
+    // Prove that an AS0 root pointer has a known reference-free backing layout so
+    // decomposing into scalar loads/stores remains sound even if LLVM later folds
+    // those accesses into memcpy (CJIRVerifier proves memcpy via root layout).
+    // Returns Some(isWholeEarlyLoweredEndpoint) when proven, or None otherwise.
+    private func CheckProvenNoRefAS0Root(root: LLVMValueRef, currentFunction: LLVMValueRef,
+        copyBytes: UInt64): Option<Bool> {
+        if (root.isNull()) {
+            return None
+        }
+        if (!unsafe { LLVMIsAAllocaInst(root) }.isNull()) {
+            let allocTy = unsafe { LLVMGetAllocatedType(root) }
+            if (allocTy.isNull() || unsafe { LLVMTypeIsSized(allocTy) } == 0 || IsTypeContainsRef(allocTy)) {
+                return None
+            }
+            let count = unsafe { LLVMGetOperand(root, 0u32) }
+            let isEntrySingle = unsafe { LLVMSelfhostIsConstantInt(count) } != 0 &&
+                unsafe { LLVMConstIntGetZExtValue(count) } == 1u64 &&
+                unsafe { LLVMGetInstructionParent(root) }.toUIntNative() ==
+                    unsafe { LLVMGetEntryBasicBlock(currentFunction) }.toUIntNative()
+            return Some(isEntrySingle && cgMod.GetTypeSize(allocTy) == copyBytes)
+        }
+        if (!unsafe { LLVMIsAGlobalVariable(root) }.isNull()) {
+            if (unsafe { LLVMIsGlobalConstant(root) } == 0) {
+                return None
+            }
+            let valTy = unsafe { LLVMGlobalGetValueType(root) }
+            if (valTy.isNull() || unsafe { LLVMTypeIsSized(valTy) } == 0 || IsTypeContainsRef(valTy)) {
+                return None
+            }
+            return Some(false)
+        }
+        if (!unsafe { LLVMIsAArgument(root) }.isNull()) {
+            let paramCount = unsafe { LLVMCountParams(currentFunction) }
+            var paramIdx = 0u32
+            var found = false
+            while (paramIdx < paramCount) {
+                if (unsafe { LLVMGetParam(currentFunction, paramIdx) }.toUIntNative() == root.toUIntNative()) {
+                    found = true
+                    break
+                }
+                paramIdx++
+            }
+            if (!found) {
+                return None
+            }
+            let sretTy = GetTypeAttributeValueAtIndex(currentFunction, paramIdx + 1u32, "sret")
+            let byvalTy = GetTypeAttributeValueAtIndex(currentFunction, paramIdx + 1u32, "byval")
+            let paramLayout = sretTy ?? byvalTy ?? GetCJParamLayout(currentFunction, paramIdx) ?? return None
+            if (paramLayout.isNull() || unsafe { LLVMTypeIsSized(paramLayout) } == 0 ||
+                IsTypeContainsRef(paramLayout)) {
+                return None
+            }
+            let isEarlySret = paramIdx == 0u32 && sretTy.isSome() && byvalTy.isNone() &&
+                HasAttributeAtIndex(currentFunction, 1u32, "noalias") &&
+                cgMod.GetTypeSize(paramLayout) == copyBytes
+            return Some(isEarlySret)
+        }
+        return None
+    }
+
+    private func CollectScalarLeafLoads(ty: LLVMTypeRef, srcPtr: LLVMValueRef, dstPtr: LLVMValueRef,
+        pendingStores: ArrayList<(LLVMValueRef, LLVMValueRef)>): Unit {
+        let kind = unsafe { LLVMGetTypeKind(ty) }
+        if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+            let count = unsafe { LLVMCountStructElementTypes(ty) }
+            var idx = 0u32
+            while (idx < count) {
+                let fieldTy = unsafe { LLVMStructGetTypeAtIndex(ty, idx) }
+                if (cgMod.GetTypeSize(fieldTy) != 0u64) {
+                    let srcField = CreateStructGEP(ty, srcPtr, idx, name: "noref.subcopy.src")
+                    let dstField = CreateStructGEP(ty, dstPtr, idx, name: "noref.subcopy.dst")
+                    CollectScalarLeafLoads(fieldTy, srcField, dstField, pendingStores)
+                }
+                idx++
+            }
+            return
+        }
+        var leaf = LLVMNullValue()
+        try (nameCString = InstructionName("noref.subcopy.leaf")) {
+            leaf = unsafe { LLVMBuildLoad2(builder.raw, ty, srcPtr, nameCString.value) }
+        }
+        SetMemoryAlignment(leaf, srcPtr)
+        pendingStores.add((leaf, dstPtr))
+    }
+
+    // CJRuntimeLowering::lowerNativeCopyEarly only lowers whole-object static alloca
+    // and noalias sret transfers before SROA. Sub-aggregate GEP copies (nested tuples,
+    // Option<Option<T>>, nested value structs) and constant-global reads would otherwise
+    // keep @llvm.cj.copy.no.ref.struct opaque through the entire LLVM -O2 pipeline and
+    // block SROA. Decompose small pure-scalar-leaf struct copies into overlap-safe scalar
+    // loads followed by scalar stores whenever both endpoints have proven no-ref AS0 roots.
+    internal func TryCopySmallScalarSubaggregate(aggregateType: LLVMTypeRef, dest: LLVMValueRef,
+        source: LLVMValueRef, size: LLVMValueRef): Bool {
+        if (aggregateType.isNull() || dest.isNull() || source.isNull() || size.isNull() ||
+            unsafe { LLVMGetTypeKind(aggregateType) } != BUILDER_LLVM_STRUCT_TYPE_KIND ||
+            unsafe { LLVMIsOpaqueStruct(aggregateType) } != 0 ||
+            IsTypeContainsRef(aggregateType) ||
+            (GetPointerAddressSpace(dest) ?? 1u32) != 0u32 ||
+            (GetPointerAddressSpace(source) ?? 1u32) != 0u32) {
+            return false
+        }
+        let byteSize = cgMod.GetTypeSize(aggregateType)
+        if (byteSize == 0u64 || byteSize > 64u64 ||
+            unsafe { LLVMSelfhostIsConstantInt(size) } == 0 ||
+            unsafe { LLVMConstIntGetZExtValue(size) } != byteSize) {
+            return false
+        }
+        let leafCount = CountPureScalarStructLeaves(aggregateType, 0) ?? return false
+        if (leafCount < 1 || leafCount > 8) {
+            return false
+        }
+        let currentBlock = unsafe { LLVMGetInsertBlock(builder.raw) }
+        if (currentBlock.isNull()) {
+            return false
+        }
+        let currentFunction = unsafe { LLVMGetBasicBlockParent(currentBlock) }
+        if (currentFunction.isNull()) {
+            return false
+        }
+        let (destRoot, destZeroOff) = StripAS0PointerOffsets(dest)
+        let (srcRoot, srcZeroOff) = StripAS0PointerOffsets(source)
+        let destEarly = CheckProvenNoRefAS0Root(destRoot, currentFunction, byteSize) ?? return false
+        let srcEarly = CheckProvenNoRefAS0Root(srcRoot, currentFunction, byteSize) ?? return false
+        let destIsAlloca = !unsafe { LLVMIsAAllocaInst(destRoot) }.isNull()
+        let srcIsAlloca = !unsafe { LLVMIsAAllocaInst(srcRoot) }.isNull()
+        // Keep @llvm.cj.copy.no.ref.struct for whole-object static alloca / noalias sret
+        // copies that CJRuntimeLowering::lowerNativeCopyEarly already lowers before SROA.
+        if (destZeroOff && srcZeroOff && destEarly && srcEarly &&
+            destRoot.toUIntNative() != srcRoot.toUIntNative() && (destIsAlloca || srcIsAlloca)) {
+            return false
+        }
+        let pendingStores = ArrayList<(LLVMValueRef, LLVMValueRef)>()
+        CollectScalarLeafLoads(aggregateType, source, dest, pendingStores)
+        for ((loadedVal, dstPtr) in pendingStores) {
+            let _ = CreateStore(loadedVal, dstPtr)
+        }
+        return true
+    }
+
     public func CopyNativeAggregate(aggregateType: LLVMTypeRef, source: LLVMValueRef,
         destination: LLVMValueRef): Unit {
         CJC_ASSERT(!aggregateType.isNull())
