@@ -326,6 +326,9 @@ class ArenaDispatchTables {
             return (method, DeclaringReceiver(method, receiver))
         }
         let base = types.ReadDefinition(owner)
+        let fixed = NonOverridableTarget(slot, receiver, base, expectedParent, closedWorld)
+        let fixedSelf = DeclaringReceiver(fixed, receiver)
+        if (fixedSelf != ARENA_INVALID_ID) { return (fixed, fixedSelf) }
         if (!IsClosed(base, closedWorld, packageName)) {
             return (ARENA_INVALID_ID, ARENA_INVALID_ID)
         }
@@ -361,6 +364,34 @@ class ArenaDispatchTables {
             return (ARENA_INVALID_ID, ARENA_INVALID_ID)
         }
         return (target, thisType)
+    }
+
+    // Sema rejects an override of a class member that is not `open`
+    // (StructInheritanceChecker, sema_cannot_override), in every package. The
+    // method an open class dispatches to is therefore final for all of its
+    // subclasses once it is itself non-open, even in open world. Interface
+    // defaults and extension members do not follow that rule, `static` members
+    // can be redefined, and the other part of a CJMP declaration may differ.
+    private func NonOverridableTarget(slot: ArenaDispatchSlot, receiver: ChirTypeId, base: DefSlot,
+        expectedParent: ChirTypeId, closedWorld: Bool): FuncId {
+        if (slot.staticCall || !IsPlainClass(base) || ArenaOptGeneric(types, receiver)) { return ARENA_INVALID_ID }
+        let method = ExactTarget(slot, receiver, expectedParent)
+        if (method == ARENA_INVALID_ID) { return method }
+        let fn = types.ReadFunction(method)
+        let has = { attr: Attribute => ArenaOptAttr(fn.attrBits, fn.attrHigh, attr) }
+        if (fn.owner == ARENA_INVALID_ID || !IsPlainClass(types.ReadDefinition(fn.owner)) ||
+            !has(Attribute.FINAL) || !(has(Attribute.PUBLIC) || has(Attribute.PROTECTED)) ||
+            has(Attribute.VIRTUAL) || has(Attribute.ABSTRACT) || has(Attribute.STATIC) ||
+            has(Attribute.FOREIGN) || has(Attribute.COMMON) || has(Attribute.SPECIFIC)) { return ARENA_INVALID_ID }
+        // As for a sealed proof, the caller's body may be inlined by importers.
+        return if (!closedWorld && IsPrivateTarget(method)) { ARENA_INVALID_ID } else { method }
+    }
+
+    private func IsPlainClass(def: DefSlot): Bool {
+        !def.isInterface && def.extendedType == ARENA_INVALID_ID && ArenaOptKind(types, def.typeId, TypeKind.TYPE_CLASS) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.FOREIGN) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.COMMON) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.SPECIFIC)
     }
 
     private func IsPrivateTarget(method: FuncId): Bool {
@@ -650,6 +681,10 @@ private class ArenaDevirtScratch {
 // Upper bound on speculative (guarded) sites per caller in open-world builds.
 let ARENA_OPEN_WORLD_GUARDS_PER_CALLER = 8
 
+// Bounds on revisiting the bodies that late inlining edited.
+let ARENA_LATE_DEVIRT_ROUNDS = 2
+let ARENA_LATE_DEVIRT_INLINES = 16
+
 public class ArenaDevirtualization {
     public static func RunOnPackage(pkg: ChirArenaPackage, closedWorld!: Bool = false,
         jobs!: Int64 = Int64(GetHardwareConcurrency())): Int64 {
@@ -821,9 +856,48 @@ public class ArenaDevirtualization {
                     ArenaOptClearWirePredecessors(pkg, body)
                 }
             }
+            if (inlineDirect) {
+                changed += RevisitInlined(pkg, inliner, changedBodies, { body, sites =>
+                    Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns)
+                })
+            }
         }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }
         return (changed, hadCandidates)
+    }
+
+    // A callee inlined by the late pass can contain a dispatch whose receiver
+    // only the caller knows. No later pass resolves it, so revisit the edited
+    // bodies, serially and in id order, for a bounded number of rounds.
+    private static func RevisitInlined(pkg: ChirArenaPackage, inliner: ArenaFunctionInline, changedBodies: HashSet<FuncId>,
+        resolve: (ChirFuncArena, ArrayList<ExprId>) -> ArrayList<ExprId>): Int64 {
+        var changed = 0i64
+        var work = ArrayList<FuncId>(changedBodies.toArray())
+        sort(work)
+        for (_ in 0..ARENA_LATE_DEVIRT_ROUNDS) {
+            let next = ArrayList<FuncId>()
+            for (id in work) {
+                let body = pkg.GetBody(id) ?? continue
+                let sites = DispatchCalls(body) ?? continue
+                let edits = resolve(body, sites)
+                if (edits.isEmpty()) { continue }
+                changed += edits.size
+                let effects = ArenaOptEffectMap()
+                var inlined = 0i64
+                for (expr in edits) {
+                    if (inlined >= ARENA_LATE_DEVIRT_INLINES) { break }
+                    if (inliner.TryInline(body, expr, count: inlined, localEffects: Some(effects))) { inlined++ }
+                }
+                if (inlined != 0) {
+                    VerifyEdits(body)
+                    next.add(id)
+                }
+                ArenaOptClearWirePredecessors(pkg, body)
+            }
+            if (next.isEmpty()) { break }
+            work = next
+        }
+        return changed
     }
 
     private static func GuardDispatch(body: ChirFuncArena, expr: ExprId, targets: ArrayList<FuncId>,
@@ -973,7 +1047,18 @@ public class ArenaDevirtualization {
             }
             ArenaOptStripRefs(body.Types(), ArenaPayloadType(body, def))
         }
-        let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
+        var (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
+        if (!staticCall && concrete == ARENA_INVALID_ID && (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID)) {
+            // Inlining leaves `cast<Base -> I>(value)` in front of the call. The
+            // operand's static type can prove a target that `I` alone cannot.
+            let bound = ArenaReceiverBound(body, subtypes).Of(value)
+            if (bound != ARENA_INVALID_ID && bound != base) {
+                let (narrowCallee, narrowReceiver) = tables.Resolve(body, expr, concrete, bound, closedWorld,
+                    packageName, subtypes)
+                callee = narrowCallee
+                receiver = narrowReceiver
+            }
+        }
         if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { return None }
         // Generic owner parameters bind against the declaring ancestor. This in a
         // specialized body binds against the concrete receiver of the dispatch.

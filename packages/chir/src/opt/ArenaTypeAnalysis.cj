@@ -332,6 +332,64 @@ public class ArenaTypeAnalysis {
     }
 }
 
+// The narrowest static class type an upcast chain or a private local slot still
+// proves for a receiver. Unlike ArenaTypeAnalysis this is an upper bound, not an
+// exact dynamic type: the value may be an instance of any subtype of the result.
+// The walk is flow insensitive, so a slot must hold the same bound in all stores.
+class ArenaReceiverBound {
+    private let body: ChirBodyReader
+    private let types: ChirTypeArena
+    private let subtypes: HashMap<UInt64, Bool>
+    private var fuel = 32i64
+
+    init(body: ChirBodyReader, subtypes: HashMap<UInt64, Bool>) {
+        this.body = body
+        this.subtypes = subtypes
+        types = (body.Types() as ChirTypeArena).getOrThrow()
+    }
+
+    func Of(value: ValId): ChirTypeId {
+        let row = body.ReadValue(value)
+        if (!ArenaOptKind(types, row.typeId, TypeKind.TYPE_REFTYPE)) { return ARENA_INVALID_ID }
+        let declared = ArenaOptValueType(types, row.typeId)
+        if (!ArenaOptKind(types, declared, TypeKind.TYPE_CLASS)) { return ARENA_INVALID_ID }
+        if (fuel <= 0 || ArenaValueTag(value) != ARENA_LOCAL || row.defExpr == ARENA_INVALID_ID) { return declared }
+        fuel--
+        let source = match (ArenaExprKind(body.ReadExpr(row.defExpr).kind)) {
+            case ExprKind.CLASS_STATIC_CAST => Of(body.Operand(row.defExpr, 0))
+            case ExprKind.LOAD => Stored(body.Operand(row.defExpr, 0))
+            case _ => ARENA_INVALID_ID
+        }
+        // A downcast's operand is wider than its result and proves nothing.
+        return if (source != ARENA_INVALID_ID && ArenaCachedSubtype(types, source, declared, subtypes)) { source } else {
+            declared
+        }
+    }
+
+    // Any use other than a direct load or store can write the slot elsewhere.
+    private func Stored(slot: ValId): ChirTypeId {
+        let row = body.ReadValue(slot)
+        if (ArenaValueTag(slot) != ARENA_LOCAL || row.defExpr == ARENA_INVALID_ID || row.userLen > 16 ||
+            ArenaExprKind(body.ReadExpr(row.defExpr).kind) != ExprKind.ALLOCATE) { return ARENA_INVALID_ID }
+        var bound = ARENA_INVALID_ID
+        for (i in 0..row.userLen) {
+            let use = body.User(slot, i)
+            match (ArenaExprKind(body.ReadExpr(use).kind)) {
+                case ExprKind.LOAD | ExprKind.DEBUGEXPR => ()
+                case ExprKind.STORE =>
+                    if (body.Operand(use, 1) != slot || body.Operand(use, 0) == slot) { return ARENA_INVALID_ID }
+                    let stored = Of(body.Operand(use, 0))
+                    if (stored == ARENA_INVALID_ID || (bound != ARENA_INVALID_ID && bound != stored)) {
+                        return ARENA_INVALID_ID
+                    }
+                    bound = stored
+                case _ => return ARENA_INVALID_ID
+            }
+        }
+        return bound
+    }
+}
+
 func ArenaFactoryReturns(pkg: ChirArenaPackage): HashMap<FuncId, ChirTypeId> {
     let types = pkg.typeArena
     let returns = HashMap<FuncId, ChirTypeId>()
