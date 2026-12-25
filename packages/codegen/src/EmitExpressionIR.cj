@@ -47,6 +47,7 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Arena
     let rawTy = unsafe { LLVMTypeOf(raw) }
     let kind = cgMod.GetArenaTypeLayouts().declarations.TypeRow(id).typeKind
     if (kind != TypeKind.TYPE_REFTYPE && kind != TypeKind.TYPE_GENERIC &&
+        chirExpr.Kind() != ExprKind.INLINE_ASM &&
         !rawTy.isNull() && unsafe { LLVMGetTypeKind(rawTy) } == 12 &&
         !resultType.IsReference() && !resultType.IsOptionLikeRef()) {
         let refTy = cgMod.GetCGContext().declarations.GetRefTy(cgMod.BodyType(id))

@@ -993,6 +993,9 @@ extend Parser {
             if (let Some(expr) <- (current as AstOverloadableExpr)) {
                 expr.EnableAttr(Attribute.UNSAFE)
             }
+            if (let Some(_) <- (current as InlineAsmExpr)) {
+                current.EnableAttr(Attribute.UNSAFE)
+            }
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()

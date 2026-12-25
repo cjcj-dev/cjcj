@@ -653,7 +653,8 @@ public class ArenaConstAnalysis {
                         }
                     case ExprKind.INVOKE | ExprKind.TRY_INVOKE |
                         ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC |
-                        ExprKind.SPAWN | ExprKind.TRY_SPAWN | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
+                        ExprKind.SPAWN | ExprKind.TRY_SPAWN | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
+                        ExprKind.INLINE_ASM =>
                         escapedMemory.clear()
                     case _ => ()
                 }

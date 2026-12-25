@@ -37,7 +37,8 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
         kind == ExprKind.RAW_ARRAY_INIT_BY_VALUE || kind == ExprKind.INSTANCEOF || kind == ExprKind.SPAWN ||
         kind == ExprKind.GET_EXCEPTION || kind == ExprKind.BOX || kind == ExprKind.UNBOX_TO_VALUE ||
         kind == ExprKind.CAST_TO_GENERIC || kind == ExprKind.CAST_TO_CONCRETE ||
-        kind == ExprKind.UNBOX_TO_REF || kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC) {
+        kind == ExprKind.UNBOX_TO_REF || kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC ||
+        kind == ExprKind.INLINE_ASM) {
         irBuilder.EmitLocation(chirExpr)
     }
     if (kind == ExprKind.APPLY) {
@@ -99,6 +100,9 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     }
     if (kind == ExprKind.SPAWN) {
         return GenerateSpawn(irBuilder, chirExpr)
+    }
+    if (kind == ExprKind.INLINE_ASM) {
+        return GenerateInlineAsm(irBuilder, chirExpr)
     }
     return LLVMNullValue()
 }

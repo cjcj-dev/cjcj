@@ -38,6 +38,7 @@ import cjcj::ast.ExtendDecl as AstExtendDecl
 import cjcj::ast.Expr as AstExpr
 import cjcj::ast.File as AstFile
 import cjcj::ast.FuncArg as AstFuncArg
+import cjcj::ast.GlobalAsmDecl as AstGlobalAsmDecl
 import cjcj::ast.FuncDecl as AstFuncDecl
 import cjcj::ast.FuncParam as AstFuncParam
 import cjcj::ast.GenericsTy as AstGenericsTy
@@ -1349,6 +1350,12 @@ public class ArenaAST2CHIR {
                 CollectVarandVarwithpatternDecl(decl)
             case ASTKind.VAR_WITH_PATTERN_DECL =>
                 CollectVarandVarwithpatternDecl(decl)
+            case ASTKind.GLOBAL_ASM_DECL =>
+                if (let Some(gasm) <- (decl as AstGlobalAsmDecl)) {
+                    if (!gasm.loweredAsm.isEmpty()) {
+                        arena.moduleInlineAsms.add(gasm.loweredAsm)
+                    }
+                }
             case _ => ()
         }
     }

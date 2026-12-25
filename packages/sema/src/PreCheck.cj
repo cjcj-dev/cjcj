@@ -268,7 +268,8 @@ private func collectLetPatternDecls(ctx: ASTContext, pkg: Package): Unit {
 }
 
 private func preCheckIsIgnoredRedefinitionKind(kind: ASTKind): Bool {
-    return kind == ASTKind.PRIMARY_CTOR_DECL || kind == ASTKind.EXTEND_DECL || kind == ASTKind.VAR_WITH_PATTERN_DECL
+    return kind == ASTKind.PRIMARY_CTOR_DECL || kind == ASTKind.EXTEND_DECL ||
+        kind == ASTKind.VAR_WITH_PATTERN_DECL || kind == ASTKind.GLOBAL_ASM_DECL
 }
 
 private func preCheckFindASTKindInDeclMap(ctx: ASTContext, names: Names, kind: ASTKind): Bool {

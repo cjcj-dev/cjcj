@@ -808,6 +808,9 @@ extend TypeChecker {
             }
             return tyOrInvalid(typeAlias)
         }
+        if (let Some(gasm) <- (decl as GlobalAsmDecl)) {
+            return SynthesizeGlobalAsmDecl(ctx, gasm)
+        }
         return tyOrInvalid(decl)
     }
 

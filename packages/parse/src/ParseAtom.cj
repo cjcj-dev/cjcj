@@ -74,6 +74,9 @@ extend Parser {
                 return expr
             }
         }
+        if (SeeingInlineAsmExpr()) {
+            return ParseInlineAsmExpr()
+        }
         if (Seeing(TokenKind.IDENTIFIER) || SeeingContextualKeyword()) {
             return ParseRefExpr(ek)
         }

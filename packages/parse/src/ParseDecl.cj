@@ -332,6 +332,7 @@ extend Parser {
             SeeingAny([TokenKind.FUNC, TokenKind.MACRO, TokenKind.LET, TokenKind.VAR,
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND]) ||
+            SeeingGlobalAsmDecl() ||
             (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
     }
 
@@ -345,6 +346,7 @@ extend Parser {
             SeeingAny([TokenKind.FUNC, TokenKind.MACRO, TokenKind.LET, TokenKind.VAR,
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND, TokenKind.PROP, TokenKind.INIT]) ||
+            (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && SeeingGlobalAsmDecl()) ||
             (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
     }
 
@@ -383,6 +385,13 @@ extend Parser {
             return ParseMacroCall(scopeKind, modifiers, annos)
         }
         if (SeeingPrimaryConstructor(scopeKind)) { return ParsePrimaryConstructor(scopeKind, modifiers, annos) }
+        if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && SeeingGlobalAsmDecl()) {
+            let decl = ParseGlobalAsmDecl(modifiers, annos)
+            annos.clear()
+            decl.EnableAttr(Attribute.GLOBAL)
+            SetDeclBeginPos(decl)
+            return decl
+        }
         if (Seeing(TokenKind.FUNC)) {
             let decl = ParseFuncDecl(scopeKind, modifiers, annos)
             annos.clear()

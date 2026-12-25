@@ -851,6 +851,10 @@ foreign {
     func LLVMSelfhostNamedMetadataEraseFromParent(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
     func CJCLLVMHasStoreCJStrength(): UInt8
     func CJCSetStoreCJStrength(storeInst: LLVMValueRef, strength: UInt32): Unit
+    func LLVMSelfhostGetInlineAsm(fnTy: LLVMTypeRef, asmStr: CString, asmLen: UIntNative,
+        constraints: CString, constraintsLen: UIntNative, hasSideEffects: Int32,
+        isAlignStack: Int32, dialect: Int32, canThrow: Int32): LLVMValueRef
+    func LLVMSelfhostAppendModuleInlineAsm(module: LLVMModuleRef, asmStr: CString, asmLen: UIntNative): Unit
 }
 
 public func HasLLVMStoreCJStrength(): Bool {

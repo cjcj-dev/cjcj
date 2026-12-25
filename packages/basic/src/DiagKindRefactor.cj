@@ -1058,6 +1058,13 @@ public enum DiagKindRefactor {
     | sema_no_match_prop_accessor_for_call
     | sema_illegal_copy_type_usage
     | sema_cfunc_cannot_capture_generic
+    | parse_inline_asm_syntax
+    | sema_inline_asm_requires_unsafe
+    | sema_inline_asm_invalid_operand_type
+    | sema_inline_asm_invalid_register
+    | sema_inline_asm_invalid_option
+    | sema_inline_asm_invalid_template
+    | sema_inline_asm_invalid_operand
 }
 
 public func DiagKindRefactorName(kind: DiagKindRefactor): String {
@@ -1068,13 +1075,20 @@ public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
     if (diagKind == DiagKindRefactor.sema_local_api_disabled ||
         diagKind == DiagKindRefactor.sema_no_match_prop_accessor_for_call ||
         diagKind == DiagKindRefactor.sema_illegal_copy_type_usage ||
-        diagKind == DiagKindRefactor.sema_cfunc_cannot_capture_generic) { return DiagCategory.SEMA }
+        diagKind == DiagKindRefactor.sema_cfunc_cannot_capture_generic ||
+        diagKind == DiagKindRefactor.sema_inline_asm_requires_unsafe ||
+        diagKind == DiagKindRefactor.sema_inline_asm_invalid_operand_type ||
+        diagKind == DiagKindRefactor.sema_inline_asm_invalid_register ||
+        diagKind == DiagKindRefactor.sema_inline_asm_invalid_option ||
+        diagKind == DiagKindRefactor.sema_inline_asm_invalid_template ||
+        diagKind == DiagKindRefactor.sema_inline_asm_invalid_operand) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.parse_deprecated_interop_annotation ||
         diagKind == DiagKindRefactor.parse_objc_func_must_be_foreign ||
         diagKind == DiagKindRefactor.parse_local_mode_disabled ||
-        diagKind == DiagKindRefactor.parse_unexpected_modal_type) { return DiagCategory.PARSE }
+        diagKind == DiagKindRefactor.parse_unexpected_modal_type ||
+        diagKind == DiagKindRefactor.parse_inline_asm_syntax) { return DiagCategory.PARSE }
     if (diagKind == DiagKindRefactor.conditional_compilation_unexpected_cfg_name) {
         return DiagCategory.CONDITIONAL_COMPILATION
     }

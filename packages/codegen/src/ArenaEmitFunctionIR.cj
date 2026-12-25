@@ -62,6 +62,10 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                         body.mappedValues[Int64(ArenaValueIndex(result))] =
                             Some(GetExpressionResult(cgMod, builder, expr, value, raw))
                     }
+                    if (expr.Kind() == ExprKind.INLINE_ASM &&
+                        (expr.PayloadWord(2) & INLINE_ASM_FLAG_NORETURN) != 0u64) {
+                        break
+                    }
                     exprId = expr.Next()
                 }
             }

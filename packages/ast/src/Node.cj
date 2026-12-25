@@ -64,6 +64,8 @@ private let nodeKindDO_WHILE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.DO_WHILE_E
 private let nodeKindDUMMY_BODY: UInt8 = UInt8(ASTKindIndex(ASTKind.DUMMY_BODY))
 private let nodeKindENUM_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.ENUM_DECL))
 private let nodeKindEXCLAVE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.EXCLAVE_EXPR))
+private let nodeKindINLINE_ASM_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.INLINE_ASM_EXPR))
+private let nodeKindGLOBAL_ASM_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.GLOBAL_ASM_DECL))
 private let nodeKindEXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.EXPR))
 private let nodeKindEXTEND_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.EXTEND_DECL))
 private let nodeKindFOR_IN_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.FOR_IN_EXPR))
@@ -399,12 +401,12 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func IsDecl(): Bool {
-        return astKindIndex >= nodeKindDECL &&
+        return astKindIndex == nodeKindGLOBAL_ASM_DECL || astKindIndex >= nodeKindDECL &&
             astKindIndex <= nodeKindINVALID_DECL
     }
 
     public func IsExpr(): Bool {
-        return astKindIndex == nodeKindEXCLAVE_EXPR || astKindIndex >= nodeKindEXPR &&
+        return astKindIndex == nodeKindEXCLAVE_EXPR || astKindIndex == nodeKindINLINE_ASM_EXPR || astKindIndex >= nodeKindEXPR &&
             astKindIndex <= nodeKindINVALID_EXPR
     }
 

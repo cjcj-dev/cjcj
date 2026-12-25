@@ -542,8 +542,24 @@ extend ASTWriter {
         return false
     }
 
+    private func BodyContainsInlineAsm(root: Node): Bool {
+        let found = [false]
+        let walker = Walker(root, visitPre: { cur: Node =>
+            if (cur.astKind == ASTKind.INLINE_ASM_EXPR) {
+                found[0] = true
+                return VisitAction.STOP_NOW
+            }
+            return VisitAction.WALK_CHILDREN
+        })
+        let _ = walker.Walk()
+        return found[0]
+    }
+
     func ShouldSaveFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {
         if (!exportContent || !exportFuncBody || body.body.isNone() || !Ty.IsTyCorrect(body.GetTy())) {
+            return false
+        }
+        if (BodyContainsInlineAsm(body.body.getOrThrow())) {
             return false
         }
         if (let Some(fd) <- funcDecl) {

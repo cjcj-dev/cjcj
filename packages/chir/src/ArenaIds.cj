@@ -244,7 +244,16 @@ public enum ArenaPayloadFormat {
     | Instantiation
     | Debug
     | Lambda
+    | InlineAsm
 }
+
+public const INLINE_ASM_FLAG_SIDE_EFFECT: UInt64 = 1u64 << 0
+public const INLINE_ASM_FLAG_ALIGN_STACK: UInt64 = 1u64 << 1
+public const INLINE_ASM_FLAG_INTEL_DIALECT: UInt64 = 1u64 << 2
+public const INLINE_ASM_FLAG_NORETURN: UInt64 = 1u64 << 3
+public const INLINE_ASM_FLAG_PURE: UInt64 = 1u64 << 4
+public const INLINE_ASM_FLAG_NOMEM: UInt64 = 1u64 << 5
+public const INLINE_ASM_FLAG_READONLY: UInt64 = 1u64 << 6
 
 public func ArenaOpcodePayload(kind: ExprKind): ArenaPayloadFormat {
     return match (kind) {
@@ -274,6 +283,7 @@ public func ArenaOpcodePayload(kind: ExprKind): ArenaPayloadFormat {
         case ExprKind.MULTIBRANCH => ArenaPayloadFormat.Switch
         case ExprKind.GET_INSTANTIATE_VALUE => ArenaPayloadFormat.Instantiation
         case ExprKind.DEBUGEXPR => ArenaPayloadFormat.Debug
+        case ExprKind.INLINE_ASM => ArenaPayloadFormat.InlineAsm
         // Signature, identifier, source name, flags, generics, default-helper host
         // parameter and generic declaration. The owned group stores parameters and return slot.
         case ExprKind.LAMBDA => ArenaPayloadFormat.Lambda

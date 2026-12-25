@@ -143,6 +143,9 @@ extend TypeChecker {
             if (let Some(expr) <- (node as OverloadableExpr)) {
                 expr.EnableAttr(Attribute.UNSAFE)
             }
+            if (let Some(_) <- (node as InlineAsmExpr)) {
+                node.EnableAttr(Attribute.UNSAFE)
+            }
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()

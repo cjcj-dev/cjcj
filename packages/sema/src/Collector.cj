@@ -311,6 +311,22 @@ public class Collector {
             if ((let None <- assignExpr.desugarExpr) && (let Some(leftValue) <- assignExpr.leftValue)) {
                 leftValue.EnableAttr(Attribute.LEFT_VALUE)
             }
+        } else if (let Some(asmExpr) <- (node as InlineAsmExpr)) {
+            for (op in asmExpr.operands) {
+                if ((op.kind == AsmOperandKind.OUT || op.kind == AsmOperandKind.LATEOUT || op.isSplitInOut) &&
+                    let Some(outE) <- op.outExpr) {
+                    outE.EnableAttr(Attribute.LEFT_VALUE)
+                }
+                if (op.kind == AsmOperandKind.SYM && let Some(symE) <- op.inExpr) {
+                    SetIsNotAlone(symE)
+                }
+            }
+        } else if (let Some(gasmDecl) <- (node as GlobalAsmDecl)) {
+            for (op in gasmDecl.operands) {
+                if (op.kind == AsmOperandKind.SYM && let Some(symE) <- op.inExpr) {
+                    SetIsNotAlone(symE)
+                }
+            }
         }
         if (let Some(decl) <- (node as Decl)) {
             if (decl.fullPackageName.isEmpty()) {

@@ -116,6 +116,8 @@ public enum ASTKind {
     | FILE
     | NODE
     | EXCLAVE_EXPR
+    | INLINE_ASM_EXPR
+    | GLOBAL_ASM_DECL
 }
 
 public func ASTKindIndex(kind: ASTKind): Int64 {
@@ -235,6 +237,8 @@ public func ASTKindIndex(kind: ASTKind): Int64 {
         case ASTKind.FILE => 112
         case ASTKind.NODE => 113
         case ASTKind.EXCLAVE_EXPR => 114
+        case ASTKind.INLINE_ASM_EXPR => 115
+        case ASTKind.GLOBAL_ASM_DECL => 116
     }
 }
 
@@ -363,7 +367,9 @@ public let AST_KIND_VALUES: Array<String> = [
     "features_directive",
     "file",
     "node",
-    "exclave_expr"
+    "exclave_expr",
+    "inline_asm_expr",
+    "global_asm_decl"
 ]
 
 public func ASTKindName(kind: ASTKind): String {
@@ -483,5 +489,7 @@ public func ASTKindName(kind: ASTKind): String {
         case ASTKind.FILE => "file"
         case ASTKind.NODE => "node"
         case ASTKind.EXCLAVE_EXPR => "exclave_expr"
+        case ASTKind.INLINE_ASM_EXPR => "inline_asm_expr"
+        case ASTKind.GLOBAL_ASM_DECL => "global_asm_decl"
     }
 }

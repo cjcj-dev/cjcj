@@ -27,6 +27,7 @@ import cjcj::ast.TokenKindLiteral as AstTokenKindLiteral
 import cjcj::ast.Ty as AstTy
 import cjcj::ast.TryExpr as AstTryExpr
 import cjcj::ast.ExclaveExpr as AstExclaveExpr
+import cjcj::ast.InlineAsmExpr as AstInlineAsmExpr
 import cjcj::ast.UnaryExpr as AstUnaryExpr
 import cjcj::ast.VarDecl as AstVarDecl
 import cjcj::ast.WhileExpr as AstWhileExpr
@@ -605,6 +606,7 @@ extend Translator {
             case ASTKind.MATCH_EXPR => trans.Visit(TranslatorAST.RequireNodeAsMatchExpr(nodePtr))
             case ASTKind.TRY_EXPR => trans.Visit(TranslatorAST.RequireNodeAsTryExpr(nodePtr))
             case ASTKind.EXCLAVE_EXPR => trans.Visit((nodePtr as AstExclaveExpr).getOrThrow())
+            case ASTKind.INLINE_ASM_EXPR => trans.Visit((nodePtr as AstInlineAsmExpr).getOrThrow())
             case ASTKind.THROW_EXPR => trans.Visit(TranslatorAST.RequireNodeAsThrowExpr(nodePtr))
             case ASTKind.ARRAY_LIT => trans.Visit(TranslatorAST.RequireNodeAsArrayLit(nodePtr))
             case ASTKind.ARRAY_EXPR => trans.Visit(TranslatorAST.RequireNodeAsArrayExpr(nodePtr))

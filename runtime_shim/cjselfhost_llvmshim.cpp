@@ -72,6 +72,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
@@ -1725,4 +1726,33 @@ extern "C" void CJCSetStoreCJStrength(LLVMValueRef StoreInstRef, uint32_t Streng
         return;
     }
     SetStoreStrengthIfSupported(store, Strength);
+}
+
+// Inline assembly (asm! / global_asm!) LLVM 23 bridge.
+extern "C" LLVMValueRef LLVMSelfhostGetInlineAsm(
+    LLVMTypeRef FunctionTy,
+    const char *AsmString, size_t AsmStringSize,
+    const char *Constraints, size_t ConstraintsSize,
+    int HasSideEffects,
+    int IsAlignStack,
+    int Dialect,
+    int CanThrow)
+{
+    auto *FTy = unwrap<FunctionType>(FunctionTy);
+    auto AsmDialect = (Dialect != 0) ? InlineAsm::AD_Intel : InlineAsm::AD_ATT;
+    return wrap(InlineAsm::get(
+        FTy,
+        StringRef(AsmString, AsmStringSize),
+        StringRef(Constraints, ConstraintsSize),
+        HasSideEffects != 0,
+        IsAlignStack != 0,
+        AsmDialect,
+        CanThrow != 0));
+}
+
+extern "C" void LLVMSelfhostAppendModuleInlineAsm(
+    LLVMModuleRef M,
+    const char *Asm, size_t Len)
+{
+    unwrap(M)->appendModuleInlineAsm(StringRef(Asm, Len));
 }

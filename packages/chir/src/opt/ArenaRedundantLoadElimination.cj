@@ -447,6 +447,11 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
                 if (lambda != ARENA_INVALID_ID) { PrepareLambda(lambda) }
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.SPAWN | ExprKind.TRY_INVOKE |
                 ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_SPAWN | ExprKind.VARRAY_BUILDER => InvalidateAliased()
+            case ExprKind.INLINE_ASM =>
+                let flags = arena.WordAt(arena.Payload(expr), 2)
+                if ((flags & (INLINE_ASM_FLAG_NOMEM | INLINE_ASM_FLAG_READONLY)) == 0) {
+                    InvalidateAliased()
+                }
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
                 if (ReadOnlyIntrinsic(expr)) { return }
                 InvalidateAliased()

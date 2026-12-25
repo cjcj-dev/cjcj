@@ -1827,6 +1827,31 @@ public class InitializationChecker {
                 } else { true }
             case ASTKind.EXCLAVE_EXPR =>
                 CheckBlockOption((expr as ExclaveExpr).getOrThrow().body)
+            case ASTKind.INLINE_ASM_EXPR =>
+                if (let Some(asmExpr) <- (expr as InlineAsmExpr)) {
+                    var result = true
+                    for (op in asmExpr.operands) {
+                        if (let Some(inE) <- op.inExpr) {
+                            result = CheckExprOption(Some(inE)) && result
+                        }
+                    }
+                    for (op in asmExpr.operands) {
+                        if (let Some(outE) <- op.OutputExpr()) {
+                            if (let Some(target) <- outE.GetTarget()) {
+                                if (target.TestAttr(Attribute.INITIALIZATION_CHECKED) &&
+                                    !IsInDifferentFunction(asmExpr, target)) {
+                                    UpdateInitializationStatus(target)
+                                }
+                                target.EnableAttr(Attribute.INITIALIZED)
+                            }
+                        }
+                    }
+                    if (asmExpr.HasOption(ASM_OPT_NORETURN)) {
+                        UpdateScopeStatus(asmExpr)
+                        RecordFlowExit(asmExpr)
+                    }
+                    result
+                } else { true }
             case ASTKind.IS_EXPR =>
                 if (let Some(isExpr) <- (expr as IsExpr)) { CheckExprOption(isExpr.leftExpr) } else { true }
             case ASTKind.AS_EXPR =>

@@ -462,6 +462,12 @@ public class ArenaBodyBuilder {
             words: [StringOrAbsent(name)])
     }
 
+    public func CreateInlineAsm(ty: ChirTypeId, inputs: Array<IrVal>, template: String, constraints: String,
+        flags: UInt64, parent: BlockId): IrVal {
+        Emit(ExprKind.INLINE_ASM, ty, parent, Ids(inputs),
+            words: [StringOrAbsent(template), StringOrAbsent(constraints), flags])
+    }
+
     public func CreateField(ty: ChirTypeId, value: IrVal, path: Array<UInt64>, parent: BlockId): IrVal {
         Emit(ExprKind.FIELD, ty, parent, [value.id],
             words: path)

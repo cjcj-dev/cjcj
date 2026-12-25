@@ -1026,6 +1026,28 @@ private class ASTHasherImpl {
                 let ex = (node as ExclaveExpr).getOrThrow()
                 HashExpr(ex, whatTypeToHash: whatTypeToHash)
                 SuperHash(ex.body, whatTypeToHash: whatTypeToHash)
+            case ASTKind.INLINE_ASM_EXPR =>
+                let asmExpr = (node as InlineAsmExpr).getOrThrow()
+                HashExpr(asmExpr, whatTypeToHash: whatTypeToHash)
+                for (tpl in asmExpr.templates) { CombineHash(tpl) }
+                CombineHash(UInt64(asmExpr.optionsMask))
+                for (abi in asmExpr.clobberAbis) { CombineHash(abi.abi) }
+                for (op in asmExpr.operands) {
+                    CombineHash(op.name)
+                    CombineHash(op.regSpec)
+                    SuperHash(op.inExpr, whatTypeToHash: whatTypeToHash)
+                    if (op.isSplitInOut || op.inExpr.isNone()) {
+                        SuperHash(op.outExpr, whatTypeToHash: whatTypeToHash)
+                    }
+                }
+            case ASTKind.GLOBAL_ASM_DECL =>
+                let gasm = (node as GlobalAsmDecl).getOrThrow()
+                for (tpl in gasm.templates) { CombineHash(tpl) }
+                CombineHash(UInt64(gasm.optionsMask))
+                for (op in gasm.operands) {
+                    CombineHash(op.name)
+                    SuperHash(op.inExpr, whatTypeToHash: whatTypeToHash)
+                }
             case ASTKind.THROW_EXPR => HashThrowExpr((node as ThrowExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TRAIL_CLOSURE_EXPR => HashTrailingClosureExpr((node as TrailingClosureExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TRY_EXPR => HashTryExpr((node as TryExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)

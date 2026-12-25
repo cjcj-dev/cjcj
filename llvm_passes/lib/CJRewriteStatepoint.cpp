@@ -3421,7 +3421,7 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
   auto NeedsRewrite = [&TLI](Instruction &I) {
     const auto *Call = dyn_cast<CallBase>(&I);
     if (!Call || isa<CallBrInst>(Call) || isa<GCStatepointInst>(Call) ||
-        callsGCLeafFunction(Call, TLI)) {
+        Call->isInlineAsm() || callsGCLeafFunction(Call, TLI)) {
       return false;
     }
     return true;

@@ -710,7 +710,7 @@ extend ASTWriter {
 
     // ASTWriter.cpp:629-644 ASTWriterImpl::NeedToExportDecl.
     private func NeedToExportDecl(decl: Decl): Bool {
-        if (decl.doNotExport) {
+        if (decl.doNotExport || decl.astKind == ASTKind.GLOBAL_ASM_DECL) {
             return false
         }
         let canSkip = !exportForIncr && !ShouldAlwaysExport(decl) &&

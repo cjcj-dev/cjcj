@@ -314,4 +314,5 @@ struct LexParseMessages {
     static const parse_wasm_js_foreign_definition = "a JavaScript import must declare %s"
     static const parse_wasm_js_invalid_export_name = "'%s' is not a valid JavaScript export binding identifier"
     static const parse_wasm_js_reserved_export_name = "'%s' is reserved for the generated JavaScript module"
+    static const parse_inline_asm_syntax = "malformed '%s': %s"
 }

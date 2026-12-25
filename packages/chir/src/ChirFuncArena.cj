@@ -1309,6 +1309,9 @@ public class ChirFuncArena <: ChirBodyReader {
                 TrackWord(words, ARENA_CALL_RECEIVER, false)
             case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation => TrackSpan(words, 0, false)
             case ArenaPayloadFormat.Debug => TrackWord(words, 0, true)
+            case ArenaPayloadFormat.InlineAsm =>
+                TrackWord(words, 0, true)
+                TrackWord(words, 1, true)
             case ArenaPayloadFormat.Spawn => TrackWord(words, 1, true)
             case ArenaPayloadFormat.Lambda =>
                 TrackWord(words, 0, false)
@@ -1982,7 +1985,7 @@ private let arenaExprKinds: Array<ExprKind> = [
     ExprKind.RAW_ARRAY_INIT_BY_VALUE, ExprKind.VARRAY, ExprKind.VARRAY_BUILDER, ExprKind.INTRINSIC, ExprKind.SPAWN,
     ExprKind.GET_INSTANTIATE_VALUE, ExprKind.BOX, ExprKind.UNBOX_TO_VALUE, ExprKind.CAST_TO_GENERIC, ExprKind.CAST_TO_CONCRETE,
     ExprKind.UNBOX_TO_REF, ExprKind.GET_RTTI, ExprKind.GET_RTTI_STATIC, ExprKind.START_REGION, ExprKind.END_REGION,
-    ExprKind.EXCLAVE
+    ExprKind.EXCLAVE, ExprKind.INLINE_ASM
 ]
 
 public func ArenaExprKind(ordinal: UInt8): ExprKind {

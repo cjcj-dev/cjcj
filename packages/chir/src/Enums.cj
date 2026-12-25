@@ -496,7 +496,7 @@ public enum ExprKind {
     | INSTANCEOF | CLASS_STATIC_CAST | NUMERIC_CAST | GET_EXCEPTION | RAW_ARRAY_ALLOCATE | RAW_ARRAY_LITERAL_INIT
     | RAW_ARRAY_INIT_BY_VALUE | VARRAY | VARRAY_BUILDER | INTRINSIC | SPAWN
     | GET_INSTANTIATE_VALUE | BOX | UNBOX_TO_VALUE | CAST_TO_GENERIC | CAST_TO_CONCRETE
-    | UNBOX_TO_REF | GET_RTTI | GET_RTTI_STATIC | START_REGION | END_REGION | EXCLAVE
+    | UNBOX_TO_REF | GET_RTTI | GET_RTTI_STATIC | START_REGION | END_REGION | EXCLAVE | INLINE_ASM
 }
 
 public func ExprKindIndex(kind: ExprKind): Int64 {
@@ -587,6 +587,7 @@ public func ExprKindIndex(kind: ExprKind): Int64 {
         case ExprKind.START_REGION => 83
         case ExprKind.END_REGION => 84
         case ExprKind.EXCLAVE => 85
+        case ExprKind.INLINE_ASM => 86
     }
 }
 
@@ -678,6 +679,7 @@ public func ExprKindName(kind: ExprKind): String {
         case ExprKind.START_REGION => "StartRegion"
         case ExprKind.END_REGION => "EndRegion"
         case ExprKind.EXCLAVE => "Exclave"
+        case ExprKind.INLINE_ASM => "InlineAsm"
     }
 }
 

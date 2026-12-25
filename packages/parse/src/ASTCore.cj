@@ -15,13 +15,13 @@ public import cjcj::ast.{
     IfExpr, IncOrDecExpr, InterpolationExpr, InvalidExpr, IsExpr, JumpExpr, LambdaExpr, LetPatternDestructor,
     LitConstExpr, LitConstKind, MacroExpandExpr, MatchCase, MatchCaseOther, MatchExpr, MemberAccess, OptionalChainExpr,
     OptionalExpr, ParenExpr, PerformExpr, PrimitiveTypeExpr, QuoteExpr, RangeExpr, RefExpr, ResumeExpr,
-    ReturnExpr, SpawnExpr, StrInterpolationExpr, SubscriptExpr, SynchronizedExpr, ExclaveExpr, ThrowExpr, TokenPart,
+    ReturnExpr, SpawnExpr, StrInterpolationExpr, SubscriptExpr, SynchronizedExpr, ExclaveExpr, InlineAsmExpr, ThrowExpr, TokenPart,
     TrailingClosureExpr, TryExpr, TupleLit, TypeConvExpr, UnaryExpr, WildcardExpr, WhileExpr, DoWhileExpr,
-    ForInExpr, StringKind, SugarKind, CallKind
+    ForInExpr, StringKind, SugarKind, CallKind, AsmOperand, AsmOperandKind, AsmOptionEntry, AsmClobberAbiEntry
 }
 public import cjcj::ast.{
     Annotation, ClassBody, ClassDecl, ClassLikeDecl, Decl, DummyBody, EnumDecl, ExtendDecl, FuncBody, FuncDecl,
-    FuncParam, FuncParamList, InterfaceBody, InterfaceDecl, InvalidDecl, InheritableDecl, MacroDecl, MacroExpandDecl,
+    FuncParam, FuncParamList, GlobalAsmDecl, InterfaceBody, InterfaceDecl, InvalidDecl, InheritableDecl, MacroDecl, MacroExpandDecl,
     MacroExpandParam, MacroInvocation, MainDecl, Modifier, PrimaryCtorDecl, PropDecl, StructBody, StructDecl,
     TypeAliasDecl, VarDecl, VarDeclAbstract, VarWithPatternDecl
 }

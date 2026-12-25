@@ -1,0 +1,325 @@
+package cjcj::sema.TypeCheckExpr
+
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::ast.*
+import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, GetDiagnoseCategory, SourceManager}
+import cjcj::option.{ArchType, OSType}
+import cjcj::parse.Parser
+import cjcj::sema.*
+
+private func makeSemaEnv(source: String, arch!: ArchType = ArchType.X86_64): (Package, TypeChecker, DiagnosticEngine, ASTContext) {
+    let diag = DiagnosticEngine()
+    let parser = Parser(source, diag, SourceManager()).EnableCustomAnno()
+    let file = parser.ParseTopLevel()
+    let pkg = Package("asm_sema_test")
+    file.curPackage = pkg
+    pkg.files.add(file)
+    let ctx = ASTContext(pkg)
+    let collector = Collector()
+    collector.BuildSymbolTable(ctx, pkg, Some(diag), buildTrie: false)
+
+    let ci = CompilerInstance()
+    ci.globalOptions.target.arch = arch
+    ci.globalOptions.target.os = OSType.LINUX
+    ci.diag = diag
+    let checker = TypeChecker(Some(ci))
+    checker.impl.diag = Some(diag)
+    return (pkg, checker, diag, ctx)
+}
+
+private func hasDiagKind(diag: DiagnosticEngine, kind: DiagKindRefactor): Bool {
+    let list = diag.GetCategoryDiagnostic(GetDiagnoseCategory(kind))
+    for (d in list) {
+        if (d.rKind == kind) { return true }
+    }
+    return false
+}
+
+@Test
+class InlineAsmSemaTest {
+    @TestCase
+    func rejectsAsmOutsideUnsafe(): Unit {
+        let src = """
+func f(): Unit {
+    asm!("pause", options(nomem, nostack))
+}
+"""
+        let (pkg, checker, diag, ctx) = makeSemaEnv(src)
+        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+        let asmExpr = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as InlineAsmExpr).getOrThrow()
+        let resTy = checker.SynthesizeInlineAsmExpr(ctx, asmExpr)
+        @Expect(resTy.IsInvalid(), true)
+        @Expect(diag.GetErrorCount() > 0u64, true)
+        @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_requires_unsafe), true)
+    }
+
+    @TestCase
+    func allowsPrimitivesCPointerAndCFuncInsideUnsafe(): Unit {
+        let diag = DiagnosticEngine()
+        let ci = CompilerInstance()
+        ci.globalOptions.target.arch = ArchType.X86_64
+        ci.globalOptions.target.os = OSType.LINUX
+        ci.diag = diag
+        let checker = TypeChecker(Some(ci))
+        checker.impl.diag = Some(diag)
+        let tm = checker.impl.typeManager
+
+        let pkg = Package("asm_valid")
+        let ctx = ASTContext(pkg)
+
+        let asmExpr = InlineAsmExpr()
+        asmExpr.EnableAttr(Attribute.UNSAFE)
+        asmExpr.templates.add("add {0}, {1}")
+        asmExpr.templates.add("mov {ptr}, {0}")
+
+        let inVar = VarDecl()
+        inVar.identifier = SrcIdentifier("a", "a", INVALID_POSITION, INVALID_POSITION, false)
+        inVar.isVar = true
+        inVar.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
+
+        let outVar = VarDecl()
+        outVar.identifier = SrcIdentifier("b", "b", INVALID_POSITION, INVALID_POSITION, false)
+        outVar.isVar = true
+        outVar.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
+
+        let ptrVar = VarDecl()
+        ptrVar.identifier = SrcIdentifier("p", "p", INVALID_POSITION, INVALID_POSITION, false)
+        ptrVar.isVar = false
+        ptrVar.SetTy(tm.GetPointerTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UINT8)))
+
+        let cfnVar = VarDecl()
+        cfnVar.identifier = SrcIdentifier("cfn", "cfn", INVALID_POSITION, INVALID_POSITION, false)
+        cfnVar.isVar = false
+        let cfnCfg = FuncTyConfig()
+        cfnCfg.isC = true
+        cfnVar.SetTy(tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfnCfg))
+
+        let op0 = AsmOperand()
+        op0.kind = AsmOperandKind.INLATEOUT
+        op0.regSpec = "reg"
+        let r0 = RefExpr()
+        r0.ref.target = Some(outVar)
+        r0.SetTy(outVar.GetTy().getOrThrow())
+        op0.inExpr = Some(r0)
+
+        let op1 = AsmOperand()
+        op1.kind = AsmOperandKind.IN
+        op1.regSpec = "reg"
+        let r1 = RefExpr()
+        r1.ref.target = Some(inVar)
+        r1.SetTy(inVar.GetTy().getOrThrow())
+        op1.inExpr = Some(r1)
+
+        let op2 = AsmOperand()
+        op2.name = "ptr"
+        op2.kind = AsmOperandKind.IN
+        op2.regSpec = "reg"
+        let r2 = RefExpr()
+        r2.ref.target = Some(ptrVar)
+        r2.SetTy(ptrVar.GetTy().getOrThrow())
+        op2.inExpr = Some(r2)
+
+        let op3 = AsmOperand()
+        op3.kind = AsmOperandKind.IN
+        op3.regSpec = "rax"
+        let r3 = RefExpr()
+        r3.ref.target = Some(cfnVar)
+        r3.SetTy(cfnVar.GetTy().getOrThrow())
+        op3.inExpr = Some(r3)
+
+        asmExpr.operands.add(op0)
+        asmExpr.operands.add(op1)
+        asmExpr.operands.add(op2)
+        asmExpr.operands.add(op3)
+        asmExpr.optionEntries.add(AsmOptionEntry("nomem", INVALID_POSITION))
+        asmExpr.optionEntries.add(AsmOptionEntry("nostack", INVALID_POSITION))
+        asmExpr.optionEntries.add(AsmOptionEntry("preserves_flags", INVALID_POSITION))
+
+        let ty = checker.SynthesizeInlineAsmExpr(ctx, asmExpr)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(ty.kind == TypeKind.TYPE_UNIT, true)
+        @Expect(asmExpr.isIntelDialect, true)
+        @Expect(asmExpr.loweredTemplate, "add \${0}, \${2}\nmov \${3}, \${0}")
+        @Expect(asmExpr.loweredConstraints, "=r,0,r,r,{rax}")
+    }
+
+    @TestCase
+    func rejectsManagedClassRefAndManagedStructAndRawArrayAndClosure(): Unit {
+        let diag = DiagnosticEngine()
+        let ci = CompilerInstance()
+        ci.globalOptions.target.arch = ArchType.X86_64
+        ci.diag = diag
+        let checker = TypeChecker(Some(ci))
+        checker.impl.diag = Some(diag)
+        let tm = checker.impl.typeManager
+        let pkg = Package("asm_zgc_guard")
+        let ctx = ASTContext(pkg)
+
+        // 1. Class ref
+        let clsDecl = ClassDecl()
+        clsDecl.identifier = SrcIdentifier("Boxed", "Boxed", INVALID_POSITION, INVALID_POSITION, false)
+        let clsTy = tm.GetClassTy(clsDecl)
+
+        // 2. Struct containing managed class ref
+        let wrapperDecl = StructDecl()
+        wrapperDecl.identifier = SrcIdentifier("ManagedWrap", "ManagedWrap", INVALID_POSITION, INVALID_POSITION, false)
+        let body = StructBody()
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("inner", "inner", INVALID_POSITION, INVALID_POSITION, false)
+        field.SetTy(clsTy)
+        body.decls.add(field)
+        wrapperDecl.body = Some(body)
+        let wrapperTy = tm.GetStructTy(wrapperDecl)
+
+        // 3. std.core.String struct
+        let strDecl = StructDecl()
+        strDecl.fullPackageName = "std.core"
+        strDecl.identifier = SrcIdentifier("String", "String", INVALID_POSITION, INVALID_POSITION, false)
+        let strTy = tm.GetStructTy(strDecl)
+
+        // 4. RawArray (ArrayTy)
+        let rawArrTy = tm.GetArrayTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), 1u64)
+
+        // 5. Non-C closure FuncTy
+        let closureTy = tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+
+        let badTys: Array<Ty> = [clsTy, wrapperTy, strTy, rawArrTy, closureTy]
+        for (badTy in badTys) {
+            let localDiag = DiagnosticEngine()
+            checker.impl.diag = Some(localDiag)
+            let asmExpr = InlineAsmExpr()
+            asmExpr.EnableAttr(Attribute.UNSAFE)
+            asmExpr.templates.add("mov rax, {0}")
+            let op = AsmOperand()
+            op.kind = AsmOperandKind.IN
+            op.regSpec = "reg"
+            let e = RefExpr()
+            e.SetTy(badTy)
+            let v = VarDecl()
+            v.identifier = SrcIdentifier("x", "x", INVALID_POSITION, INVALID_POSITION, false)
+            v.SetTy(badTy)
+            e.ref.target = Some(v)
+            op.inExpr = Some(e)
+            asmExpr.operands.add(op)
+
+            let resTy = checker.SynthesizeInlineAsmExpr(ctx, asmExpr)
+            @Expect(resTy.IsInvalid(), true)
+            @Expect(hasDiagKind(localDiag, DiagKindRefactor.sema_inline_asm_invalid_operand_type), true)
+        }
+    }
+
+    @TestCase
+    func rejectsInvalidRegisterInvalidOptionAndBadTemplate(): Unit {
+        let diag = DiagnosticEngine()
+        let ci = CompilerInstance()
+        ci.globalOptions.target.arch = ArchType.X86_64
+        ci.diag = diag
+        let checker = TypeChecker(Some(ci))
+        checker.impl.diag = Some(diag)
+        let ctx = ASTContext(Package("asm_neg"))
+
+        // Invalid register name "r99"
+        let badReg = InlineAsmExpr()
+        badReg.EnableAttr(Attribute.UNSAFE)
+        badReg.templates.add("nop")
+        let op = AsmOperand()
+        op.kind = AsmOperandKind.OUT
+        op.regSpec = "r99"
+        op.isWildcardOut = true
+        badReg.operands.add(op)
+        let ty1 = checker.SynthesizeInlineAsmExpr(ctx, badReg)
+        @Expect(ty1.IsInvalid(), true)
+        @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_invalid_register), true)
+
+        // Invalid option "bogus"
+        let diag2 = DiagnosticEngine()
+        checker.impl.diag = Some(diag2)
+        let badOpt = InlineAsmExpr()
+        badOpt.EnableAttr(Attribute.UNSAFE)
+        badOpt.templates.add("nop")
+        badOpt.optionEntries.add(AsmOptionEntry("bogus", INVALID_POSITION))
+        let ty2 = checker.SynthesizeInlineAsmExpr(ctx, badOpt)
+        @Expect(ty2.IsInvalid(), true)
+        @Expect(hasDiagKind(diag2, DiagKindRefactor.sema_inline_asm_invalid_option), true)
+
+        // Pure without nomem/readonly
+        let diag3 = DiagnosticEngine()
+        checker.impl.diag = Some(diag3)
+        let badPure = InlineAsmExpr()
+        badPure.EnableAttr(Attribute.UNSAFE)
+        badPure.templates.add("nop")
+        badPure.optionEntries.add(AsmOptionEntry("pure", INVALID_POSITION))
+        let ty3 = checker.SynthesizeInlineAsmExpr(ctx, badPure)
+        @Expect(ty3.IsInvalid(), true)
+        @Expect(hasDiagKind(diag3, DiagKindRefactor.sema_inline_asm_invalid_option), true)
+
+        // Bad template placeholder {missing}
+        let diag4 = DiagnosticEngine()
+        checker.impl.diag = Some(diag4)
+        let badTpl = InlineAsmExpr()
+        badTpl.EnableAttr(Attribute.UNSAFE)
+        badTpl.templates.add("mov rax, {missing}")
+        let ty4 = checker.SynthesizeInlineAsmExpr(ctx, badTpl)
+        @Expect(ty4.IsInvalid(), true)
+        @Expect(hasDiagKind(diag4, DiagKindRefactor.sema_inline_asm_invalid_template), true)
+    }
+
+    @TestCase
+    func supportsAArch64RegistersNoreturnClobberAbiAndGlobalAsm(): Unit {
+        let diag = DiagnosticEngine()
+        let ci = CompilerInstance()
+        ci.globalOptions.target.arch = ArchType.AARCH64
+        ci.globalOptions.target.os = OSType.LINUX
+        ci.diag = diag
+        let checker = TypeChecker(Some(ci))
+        checker.impl.diag = Some(diag)
+        let ctx = ASTContext(Package("asm_a64"))
+
+        // AArch64 vreg + explicit x0 + clobber_abi("C") excludes x0 from clobbers
+        let a64 = InlineAsmExpr()
+        a64.EnableAttr(Attribute.UNSAFE)
+        a64.templates.add("add {0}, {0}, #1")
+        let op = AsmOperand()
+        op.kind = AsmOperandKind.OUT
+        op.regSpec = "x0"
+        op.isWildcardOut = true
+        a64.operands.add(op)
+        a64.clobberAbis.add(AsmClobberAbiEntry("C", INVALID_POSITION))
+        let ty = checker.SynthesizeInlineAsmExpr(ctx, a64)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(ty.kind == TypeKind.TYPE_UNIT, true)
+        @Expect(a64.isIntelDialect, false)
+        @Expect(a64.loweredConstraints.contains("~{x1}"), true)
+        @Expect(a64.loweredConstraints.contains("~{x0}"), false)
+        @Expect(a64.loweredConstraints.contains("~{cc}"), true)
+        @Expect(a64.loweredConstraints.contains("~{memory}"), true)
+
+        // noreturn returns Nothing
+        let nr = InlineAsmExpr()
+        nr.EnableAttr(Attribute.UNSAFE)
+        nr.templates.add("brk #0")
+        nr.optionEntries.add(AsmOptionEntry("noreturn", INVALID_POSITION))
+        let nrTy = checker.SynthesizeInlineAsmExpr(ctx, nr)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(nrTy.kind == TypeKind.TYPE_NOTHING, true)
+
+        // x86_64 global_asm! wraps Intel dialect
+        ci.globalOptions.target.arch = ArchType.X86_64
+        let gasm = GlobalAsmDecl()
+        gasm.templates.add(".globl foo")
+        gasm.templates.add("foo:")
+        gasm.templates.add("mov rax, {0}")
+        gasm.templates.add("ret")
+        let cop = AsmOperand()
+        cop.kind = AsmOperandKind.CONST
+        let lit = LitConstExpr(LitConstKind.INTEGER, "77")
+        lit.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
+        cop.inExpr = Some(lit)
+        gasm.operands.add(cop)
+        let gTy = checker.SynthesizeGlobalAsmDecl(ctx, gasm)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(gTy.kind == TypeKind.TYPE_UNIT, true)
+        @Expect(gasm.loweredAsm, ".intel_syntax noprefix\n.globl foo\nfoo:\nmov rax, 77\nret\n.att_syntax")
+    }
+}

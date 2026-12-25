@@ -377,6 +377,8 @@ public class Walker {
             case 72u8 => walkMatchExprChildren(curNode)             // ASTKind.MATCH_EXPR
             case 78u8 => walkTryExprChildren(curNode, hasWalkedDesugar) // ASTKind.TRY_EXPR
             case 114u8 => walkExclaveExprChildren(curNode)          // ASTKind.EXCLAVE_EXPR
+            case 115u8 => walkInlineAsmExprChildren(curNode)        // ASTKind.INLINE_ASM_EXPR
+            case 116u8 => walkGlobalAsmDeclChildren(curNode)        // ASTKind.GLOBAL_ASM_DECL
             case 86u8 => walkThrowExprChildren(curNode)             // ASTKind.THROW_EXPR
             case 87u8 => walkPerformExprChildren(curNode)           // ASTKind.PERFORM_EXPR
             case 88u8 => walkResumeExprChildren(curNode)            // ASTKind.RESUME_EXPR
@@ -1041,6 +1043,27 @@ public class Walker {
     private func walkExclaveExprChildren(curNode: Node): Bool {
         if ((let Some(ex) <- (curNode as ExclaveExpr)) && (let Some(block) <- ex.body)) {
             if (walkChild(block)) { return true }
+        }
+        return false
+    }
+
+    private func walkInlineAsmExprChildren(curNode: Node): Bool {
+        if (let Some(asmExpr) <- (curNode as InlineAsmExpr)) {
+            for (op in asmExpr.operands) {
+                if (walkExprOption(op.inExpr)) { return true }
+                if (op.isSplitInOut || op.inExpr.isNone()) {
+                    if (walkExprOption(op.outExpr)) { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private func walkGlobalAsmDeclChildren(curNode: Node): Bool {
+        if (let Some(gasm) <- (curNode as GlobalAsmDecl)) {
+            for (op in gasm.operands) {
+                if (walkExprOption(op.inExpr)) { return true }
+            }
         }
         return false
     }

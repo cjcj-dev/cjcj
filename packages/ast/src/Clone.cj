@@ -601,6 +601,7 @@ public class ASTCloner {
             case ASTKind.VAR_WITH_PATTERN_DECL =>
                 CloneVarWithPatternDecl((source as VarWithPatternDecl).getOrThrow(), visitFunc)
             case ASTKind.TYPE_ALIAS_DECL => CloneTypeAliasDecl((source as TypeAliasDecl).getOrThrow(), visitFunc)
+            case ASTKind.GLOBAL_ASM_DECL => CloneGlobalAsmDecl((source as GlobalAsmDecl).getOrThrow(), visitFunc)
             case ASTKind.MACRO_DECL => InvalidDecl(source.begin)
             case ASTKind.MAIN_DECL => InvalidDecl(source.begin)
             case ASTKind.INVALID_DECL => InvalidDecl(source.begin)
@@ -1046,6 +1047,74 @@ public class ASTCloner {
         let target = ExclaveExpr()
         target.body = CloneBlock(source.body, visitFunc)
         return target
+    }
+
+    private func cloneAsmOperand(src: AsmOperand, visitFunc: (Node, Node) -> Unit): AsmOperand {
+        let dst = AsmOperand()
+        dst.name = src.name
+        dst.namePos = src.namePos
+        dst.kind = src.kind
+        dst.kindPos = src.kindPos
+        dst.regSpec = src.regSpec
+        dst.regIsQuoted = src.regIsQuoted
+        dst.regPos = src.regPos
+        dst.inExpr = CloneExpr(src.inExpr, visitFunc)
+        dst.outExpr = if (src.isSplitInOut || src.inExpr.isNone()) { CloneExpr(src.outExpr, visitFunc) } else { None }
+        dst.isWildcardOut = src.isWildcardOut
+        dst.isSplitInOut = src.isSplitInOut
+        dst.constEvalValue = src.constEvalValue
+        dst.symMangledName = src.symMangledName
+        dst.begin = src.begin
+        dst.end = src.end
+        return dst
+    }
+
+    private func CloneInlineAsmExpr(source: InlineAsmExpr, visitFunc: (Node, Node) -> Unit): InlineAsmExpr {
+        let target = InlineAsmExpr()
+        copyInlineAsmFields(source, target, visitFunc)
+        return target
+    }
+
+    private func copyInlineAsmFields(src: InlineAsmExpr, dst: InlineAsmExpr, visitFunc: (Node, Node) -> Unit): Unit {
+        dst.templates.clear()
+        for (t in src.templates) { dst.templates.add(t) }
+        dst.templatePositions.clear()
+        for (p in src.templatePositions) { dst.templatePositions.add(p) }
+        dst.operands.clear()
+        for (op in src.operands) { dst.operands.add(cloneAsmOperand(op, visitFunc)) }
+        dst.optionEntries.clear()
+        for (opt in src.optionEntries) { dst.optionEntries.add(AsmOptionEntry(opt.name, opt.pos)) }
+        dst.clobberAbis.clear()
+        for (abi in src.clobberAbis) { dst.clobberAbis.add(AsmClobberAbiEntry(abi.abi, abi.pos)) }
+        dst.optionsMask = src.optionsMask
+        dst.loweredTemplate = src.loweredTemplate
+        dst.loweredConstraints = src.loweredConstraints
+        dst.isIntelDialect = src.isIntelDialect
+        dst.asmBangPos = src.asmBangPos
+        dst.leftParenPos = src.leftParenPos
+        dst.rightParenPos = src.rightParenPos
+    }
+
+    private func CloneGlobalAsmDecl(source: GlobalAsmDecl, visitFunc: (Node, Node) -> Unit): GlobalAsmDecl {
+        let target = GlobalAsmDecl()
+        copyGlobalAsmFields(source, target, visitFunc)
+        return target
+    }
+
+    private func copyGlobalAsmFields(src: GlobalAsmDecl, dst: GlobalAsmDecl, visitFunc: (Node, Node) -> Unit): Unit {
+        dst.templates.clear()
+        for (t in src.templates) { dst.templates.add(t) }
+        dst.templatePositions.clear()
+        for (p in src.templatePositions) { dst.templatePositions.add(p) }
+        dst.operands.clear()
+        for (op in src.operands) { dst.operands.add(cloneAsmOperand(op, visitFunc)) }
+        dst.optionEntries.clear()
+        for (opt in src.optionEntries) { dst.optionEntries.add(AsmOptionEntry(opt.name, opt.pos)) }
+        dst.optionsMask = src.optionsMask
+        dst.loweredAsm = src.loweredAsm
+        dst.asmBangPos = src.asmBangPos
+        dst.leftParenPos = src.leftParenPos
+        dst.rightParenPos = src.rightParenPos
     }
 
     private func CloneThrowExpr(source: ThrowExpr, visitFunc: (Node, Node) -> Unit): ThrowExpr {
@@ -1511,6 +1580,7 @@ public class ASTCloner {
             case ASTKind.QUOTE_EXPR => CloneQuoteExpr((source as QuoteExpr).getOrThrow(), visitFunc)
             case ASTKind.TRY_EXPR => CloneTryExpr((source as TryExpr).getOrThrow(), visitFunc)
             case ASTKind.EXCLAVE_EXPR => CloneExclaveExpr((source as ExclaveExpr).getOrThrow(), visitFunc)
+            case ASTKind.INLINE_ASM_EXPR => CloneInlineAsmExpr((source as InlineAsmExpr).getOrThrow(), visitFunc)
             case ASTKind.THROW_EXPR => CloneThrowExpr((source as ThrowExpr).getOrThrow(), visitFunc)
             case ASTKind.PERFORM_EXPR => ClonePerformExpr((source as PerformExpr).getOrThrow(), visitFunc)
             case ASTKind.RESUME_EXPR => CloneResumeExpr((source as ResumeExpr).getOrThrow(), visitFunc)
@@ -1650,6 +1720,8 @@ public class ASTCloner {
             case ASTKind.MATCH_EXPR => MatchExpr()
             case ASTKind.TRY_EXPR => TryExpr()
             case ASTKind.EXCLAVE_EXPR => ExclaveExpr()
+            case ASTKind.INLINE_ASM_EXPR => InlineAsmExpr()
+            case ASTKind.GLOBAL_ASM_DECL => GlobalAsmDecl()
             case ASTKind.THROW_EXPR => ThrowExpr()
             case ASTKind.PERFORM_EXPR => PerformExpr()
             case ASTKind.RESUME_EXPR => ResumeExpr()
@@ -2374,6 +2446,8 @@ public class ASTCloner {
             }
         }
         if ((let Some(src) <- (source as ExclaveExpr)) && (let Some(dst) <- (target as ExclaveExpr))) { dst.body = cloneBlock(src.body, visitFunc) }
+        if ((let Some(src) <- (source as InlineAsmExpr)) && (let Some(dst) <- (target as InlineAsmExpr))) { copyInlineAsmFields(src, dst, visitFunc) }
+        if ((let Some(src) <- (source as GlobalAsmDecl)) && (let Some(dst) <- (target as GlobalAsmDecl))) { copyGlobalAsmFields(src, dst, visitFunc) }
         if (let Some(src) <- (source as ThrowExpr)) { if (let Some(dst) <- (target as ThrowExpr)) { dst.throwPos = src.throwPos; dst.expr = cloneExpr(src.expr, visitFunc) } }
         if (let Some(src) <- (source as PerformExpr)) { if (let Some(dst) <- (target as PerformExpr)) { dst.performPos = src.performPos; dst.expr = cloneExpr(src.expr, visitFunc) } }
         if (let Some(src) <- (source as ResumeExpr)) {

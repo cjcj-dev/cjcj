@@ -445,6 +445,10 @@ extend TypeChecker {
                 if (let Some(ex) <- (expr as ExclaveExpr)) {
                     return SynthesizeExclaveExpr(ctx, ex)
                 }
+            case ASTKind.INLINE_ASM_EXPR =>
+                if (let Some(asmExpr) <- (expr as InlineAsmExpr)) {
+                    return FinishSynthesize(ctx, asmExpr, SynthesizeInlineAsmExpr(ctx, asmExpr))
+                }
             case ASTKind.THROW_EXPR =>
                 if (let Some(throwExpr) <- (expr as ThrowExpr)) {
                     return SynthesizeThrowExpr(ctx, throwExpr)
@@ -763,6 +767,12 @@ extend TypeChecker {
             case ASTKind.EXCLAVE_EXPR =>
                 if (let Some(ex) <- (expr as ExclaveExpr)) {
                     return FinishCheck(ctx, ex, Ty.IsTyCorrect(SynthesizeExclaveExpr(ctx, ex)))
+                }
+            case ASTKind.INLINE_ASM_EXPR =>
+                if (let Some(asmExpr) <- (expr as InlineAsmExpr)) {
+                    let asmTy = SynthesizeInlineAsmExpr(ctx, asmExpr)
+                    return FinishCheck(ctx, asmExpr, Ty.IsTyCorrect(asmTy) &&
+                        impl.typeManager.IsSubtype(asmTy, realTarget))
                 }
             case ASTKind.THROW_EXPR =>
                 if (let Some(throwExpr) <- (expr as ThrowExpr)) {

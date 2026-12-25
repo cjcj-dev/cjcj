@@ -241,7 +241,7 @@ private class ChirArenaVerification {
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
                 operands >= 2 && ArenaValueTag(arena.Operand(id, 0)) == ARENA_FUNCTION
             // The legacy wire constructor also accepts explicit lambda operands.
-            case ExprKind.VARRAY | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC | ExprKind.LAMBDA => true
+            case ExprKind.VARRAY | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC | ExprKind.LAMBDA | ExprKind.INLINE_ASM => true
         }
         ArenaRequire(validArity, if (kind == ExprKind.BRANCH) { "BRANCH requires a condition" }
             else { "invalid arena opcode operands" })
@@ -322,6 +322,10 @@ private class ChirArenaVerification {
             case ArenaPayloadFormat.Debug =>
                 ArenaRequire(payload.len == 1, "invalid DEBUG payload")
                 VerifyOptionalString(arena.WordAt(payload, 0))
+            case ArenaPayloadFormat.InlineAsm =>
+                ArenaRequire(payload.len == 3, "invalid INLINE_ASM payload")
+                VerifyOptionalString(arena.WordAt(payload, 0))
+                VerifyOptionalString(arena.WordAt(payload, 1))
             case ArenaPayloadFormat.Lambda =>
                 ArenaRequire(payload.len == 7, "invalid LAMBDA payload")
                 VerifyLambdaPayload(payload)

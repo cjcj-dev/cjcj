@@ -136,6 +136,18 @@ private func GenPackageEntryIR(cgMod: CGModule): Unit {
     RegisterExceptionRaiser(cgMod)
     CreatePackageInitResetFunction(cgMod)
     SpecifyPackageInitFunc(cgMod)
+    EmitModuleInlineAsms(cgMod)
+}
+
+internal func EmitModuleInlineAsms(cgMod: CGModule): Unit {
+    let moduleAsms = cgMod.GetCGContext().GetCGPkgContext().arenaDeclarations.pkg.moduleInlineAsms
+    if (moduleAsms.isEmpty()) { return }
+    let llvmMod = cgMod.GetLLVMModule().getOrThrow().raw
+    for (asmText in moduleAsms) {
+        try (asmCStr = unsafe { LibC.mallocCString(asmText) }.asResource()) {
+            unsafe { LLVMSelfhostAppendModuleInlineAsm(llvmMod, asmCStr.value, UIntNative(asmText.size)) }
+        }
+    }
 }
 
 // Module-local finalization remains parallel after the cross-module reader ends.

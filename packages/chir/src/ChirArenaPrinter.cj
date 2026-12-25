@@ -132,6 +132,12 @@ private class ArenaTextPrinter {
         if (kind == ExprKind.DEBUGEXPR) {
             let source = UInt32(body.WordAt(payload, 0))
             if (source != ARENA_INVALID_ID) { text.append(", ${types.ReadString(source)}") }
+        } else if (kind == ExprKind.INLINE_ASM) {
+            let tpl = UInt32(body.WordAt(payload, 0))
+            let con = UInt32(body.WordAt(payload, 1))
+            let tplStr = if (tpl != ARENA_INVALID_ID) { types.ReadString(tpl) } else { "" }
+            let conStr = if (con != ARENA_INVALID_ID) { types.ReadString(con) } else { "" }
+            text.append(" \"${tplStr}\", \"${conStr}\"")
         }
         text.append("\n")
         let children = body.OwnedGroups(id)
