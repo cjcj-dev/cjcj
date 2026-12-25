@@ -439,3 +439,236 @@ class CjoFuncBodyAlwaysFlagTest {
         }
     }
 }
+
+private class CLayoutRoundTripServices <: CjoDiagnostics & CjoTypeManager {
+    private let sm = SourceManager()
+    private let invalid = InvalidTy()
+
+    public func GetErrorCount(): UInt64 { return 0 }
+    public func ObtainsAliasType(_: Option<Node>): Option<Ty> { return None }
+    public func GetFunctionTy(params: Array<Ty>, ret: Ty, cfg!: FuncTyConfig): FuncTy {
+        return FuncTy(params, ret, cfg: cfg)
+    }
+    public func GetSourceManager(): SourceManager { return sm }
+    public func GetInvalidTy(): InvalidTy { return invalid }
+    public func GetPrimitiveTy(kind: TypeKind): PrimitiveTy { return PrimitiveTy(kind) }
+    public func GetStructTy(decl: StructDecl, typeArgs: Array<Ty>): StructTy {
+        return StructTy(decl.identifier.Val(), decl, typeArgs)
+    }
+
+    private func unexpected(): Nothing { throw IllegalStateException("unexpected CJO service call") }
+    public func AsBasicDiagnosticEngine(): DiagnosticEngine { unexpected() }
+    public func Diagnose(_: DiagCategory, _: Position, _: String): Unit { unexpected() }
+    public func DiagnoseWithoutLocation(_: DiagCategory, _: String): Unit { unexpected() }
+    public func DiagnoseRefactor(_: DiagKindRefactor, _: Position, arguments!: Array<String>): Unit {
+        let _ = arguments
+        unexpected()
+    }
+    public func NewWriterTypes(): CjoTypeManager { unexpected() }
+    public func AddArkTSImports(_: ArrayList<Package>, _: GlobalOptions, _: DiagnosticEngine,
+        _: Option<SourceManager>, _: (String) -> Bool): Unit { unexpected() }
+    public func GetCStringTy(): CStringTy { unexpected() }
+    public func GetGenericsTy(_: GenericParamDecl): GenericsTy { unexpected() }
+    public func GetEnumTy(_: EnumDecl, typeArgs!: Array<Ty>): EnumTy {
+        let _ = typeArgs
+        unexpected()
+    }
+    public func GetTupleTy(_: Array<Ty>, isClosureTy!: Bool): TupleTy {
+        let _ = isClosureTy
+        unexpected()
+    }
+    public func GetArrayTy(_: Ty, _: UInt64): ArrayTy { unexpected() }
+    public func GetVArrayTy(_: Ty, _: Int64): VArrayTy { unexpected() }
+    public func GetPointerTy(_: Ty): PointerTy { unexpected() }
+    public func GetClassTy(_: ClassDecl, _: Array<Ty>): ClassTy { unexpected() }
+    public func GetClassThisTy(_: ClassDecl, _: Array<Ty>): ClassThisTy { unexpected() }
+    public func GetInterfaceTy(_: InterfaceDecl, _: Array<Ty>): InterfaceTy { unexpected() }
+    public func GetTypeAliasTy(_: TypeAliasDecl, _: Array<Ty>): TypeAliasTy { unexpected() }
+    public func SubstituteTypeAliasInTy(_: Ty): Ty { unexpected() }
+    public func PairIsOverrideOrImpl(_: Decl, _: Decl): Bool { unexpected() }
+    public func GetExtendDeclByMember(_: Decl, _: Ty): Option<ExtendDecl> { unexpected() }
+    public func Clear(): Unit { unexpected() }
+    public func ClearMapCache(): Unit { unexpected() }
+}
+
+@Test
+class CjoCLayoutAnnotationRoundTripTest {
+    private func AddCStruct(pkg: Package, file: File, name: String, args: Array<FuncArg>): StructDecl {
+        let decl = StructDecl()
+        decl.identifier = SrcIdentifier(name)
+        decl.body = StructBody()
+        decl.begin = file.begin
+        decl.curFile = file
+        decl.fullPackageName = pkg.fullPackageName
+        decl.linkage = Linkage.EXTERNAL
+        decl.EnableAttr(AstAttribute.PUBLIC)
+        decl.EnableAttr(AstAttribute.GLOBAL)
+        decl.EnableAttr(AstAttribute.C)
+        decl.SetTy(StructTy(name, decl, []))
+
+        let anno = Annotation()
+        anno.identifier = SrcIdentifier("C")
+        anno.kind = AstAnnotationKind.C
+        for (arg in args) {
+            anno.args.add(arg)
+        }
+        decl.annotations.add(anno)
+        file.decls.add(decl)
+        return decl
+    }
+
+    private func MakeIntLayoutArg(name: String, value: String): FuncArg {
+        let arg = FuncArg()
+        arg.name = SrcIdentifier(name)
+        arg.expr = CreateLitConstExpr(LitConstKind.INTEGER, value)
+        return arg
+    }
+
+    private func MakeBareLayoutArg(flag: String): FuncArg {
+        let arg = FuncArg()
+        let refExpr = RefExpr()
+        refExpr.ref.identifier = SrcIdentifier(flag)
+        arg.expr = refExpr
+        return arg
+    }
+
+    private func DescribeArgs(decl: Decl): Array<String> {
+        let out = ArrayList<String>()
+        for (anno in decl.annotations) {
+            if (anno.kind != AstAnnotationKind.C) { continue }
+            for (arg in anno.args) {
+                let expr = arg.expr.getOrThrow()
+                let value = if (let Some(lit) <- (expr as LitConstExpr)) {
+                    "lit:${lit.stringValue}"
+                } else if (let Some(re) <- (expr as RefExpr)) {
+                    "ref:${re.ref.identifier.Val()}"
+                } else {
+                    "other"
+                }
+                out.add("${arg.name.Val()}=${value}")
+            }
+        }
+        return out.toArray()
+    }
+
+    @TestCase
+    func RoundTripsCLayoutArgsWhileKeepingPlainCOmissionBackwardCompatible(): Unit {
+        let pkg = Package("ffi.layout")
+        let file = File()
+        file.filePath = "layout.cj"
+        file.begin = Position(11, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+
+        let _ = AddCStruct(pkg, file, "PlainC", [])
+        let _ = AddCStruct(pkg, file, "PackedBare", [MakeBareLayoutArg("packed")])
+        let _ = AddCStruct(pkg, file, "PackedTwo", [MakeIntLayoutArg("packed", "2")])
+        let _ = AddCStruct(pkg, file, "Aligned64", [MakeIntLayoutArg("align", "64")])
+        let _ = AddCStruct(pkg, file, "Aligned64Packed", [
+            MakeIntLayoutArg("align", "64"),
+            MakeBareLayoutArg("packed")
+        ])
+        let _ = AddCStruct(pkg, file, "Aligned64Packed2", [
+            MakeIntLayoutArg("align", "64"),
+            MakeIntLayoutArg("packed", "2")
+        ])
+
+        let services = CLayoutRoundTripServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O2,
+            diag: services, typeManager: services)
+
+        // Verify wire-level backward compatibility: PlainC emits 0 Anno entries, while layout-bearing @C emits MF_ANNO_KIND_C.
+        let reader = CjoFlatBuffer(data)
+        @Expect(reader.VerifyPackageBuffer(), true)
+        let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))
+        let wireAnnoCounts = HashMap<String, Int64>()
+        for (i in 0..reader.VectorLength(decls)) {
+            let declTable = reader.VectorOffsetElement(decls, i)
+            if (PackageFormat_Decl(data, declTable).GetKind() != MF_DECL_KIND_STRUCT_DECL) { continue }
+            let name = reader.StringField(declTable, Int64(MF_DECL_VT_IDENTIFIER))
+            let annos = reader.VectorField(declTable, Int64(MF_DECL_VT_ANNOTATIONS))
+            let count = if (annos < 0) { 0 } else { reader.VectorLength(annos) }
+            wireAnnoCounts[name] = count
+            if (count > 0) {
+                let annoTable = reader.VectorOffsetElement(annos, 0)
+                @Expect(reader.U16Field(annoTable, Int64(MF_ANNO_VT_KIND), 0u16), MF_ANNO_KIND_C)
+            }
+        }
+        @Expect(wireAnnoCounts["PlainC"], 0)
+        @Expect(wireAnnoCounts["PackedBare"], 1)
+        @Expect(wireAnnoCounts["PackedTwo"], 1)
+        @Expect(wireAnnoCounts["Aligned64"], 1)
+        @Expect(wireAnnoCounts["Aligned64Packed"], 1)
+        @Expect(wireAnnoCounts["Aligned64Packed2"], 1)
+
+        // Full CJO deserialization round-trip via CjoSignatureMaterializer.
+        let loadedPkg = Package("ffi.layout")
+        let exportMaps = HashMap<String, HashMap<String, Decl>>()
+        let loader = CjoSignatureMaterializer("ffi.layout", loadedPkg, HashMap<UInt32, File>(),
+            HashMap<UInt64, File>(), ArrayList<Package>(), HashMap<String, PackageDecl>(),
+            exportMaps, services, services)
+        loader.Materialize(data)
+
+        let exports = HashMap<String, Decl>()
+        for ((_, decl) in exportMaps["ffi.layout"]) {
+            exports[decl.identifier.Val()] = decl
+        }
+        @Expect(exports.size, 6)
+        @Expect(exports["PlainC"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["PlainC"]), Array<String>())
+
+        @Expect(exports["PackedBare"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["PackedBare"]), ["=ref:packed"])
+
+        @Expect(exports["PackedTwo"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["PackedTwo"]), ["packed=lit:2"])
+
+        @Expect(exports["Aligned64"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["Aligned64"]), ["align=lit:64"])
+
+        @Expect(exports["Aligned64Packed"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["Aligned64Packed"]), ["align=lit:64", "=ref:packed"])
+
+        @Expect(exports["Aligned64Packed2"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["Aligned64Packed2"]), ["align=lit:64", "packed=lit:2"])
+    }
+
+    @TestCase
+    func NormalizesBacktickEscapedCLayoutArgNamesAndHexLiterals(): Unit {
+        let pkg = Package("ffi.layout.raw")
+        let file = File()
+        file.filePath = "layout_raw.cj"
+        file.begin = Position(12, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+
+        let rawAlign = MakeIntLayoutArg("align", "0x40")
+        rawAlign.name.SetRaw(true)
+        let rawPacked = MakeBareLayoutArg("packed")
+        if (let Some(re) <- (rawPacked.expr.getOrThrow() as RefExpr)) {
+            re.ref.identifier.SetRaw(true)
+        }
+        let _ = AddCStruct(pkg, file, "RawAlignedHexPacked", [rawAlign, rawPacked])
+
+        let services = CLayoutRoundTripServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O0,
+            diag: services, typeManager: services)
+
+        let loadedPkg = Package("ffi.layout.raw")
+        let exportMaps = HashMap<String, HashMap<String, Decl>>()
+        let loader = CjoSignatureMaterializer("ffi.layout.raw", loadedPkg, HashMap<UInt32, File>(),
+            HashMap<UInt64, File>(), ArrayList<Package>(), HashMap<String, PackageDecl>(),
+            exportMaps, services, services)
+        loader.Materialize(data)
+
+        let exports = HashMap<String, Decl>()
+        for ((_, decl) in exportMaps["ffi.layout.raw"]) {
+            exports[decl.identifier.Val()] = decl
+        }
+        @Expect(exports.size, 1)
+        @Expect(exports["RawAlignedHexPacked"].TestAttr(AstAttribute.C), true)
+        @Expect(DescribeArgs(exports["RawAlignedHexPacked"]), ["align=lit:0x40", "=ref:packed"])
+    }
+}

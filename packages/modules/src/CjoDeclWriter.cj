@@ -619,6 +619,10 @@ extend ASTWriter {
                     }
                 case AstAnnotationKind.DEPRECATED =>
                     annotations.add(SaveAnno(annotation, 0u16, true))
+                case AstAnnotationKind.C =>
+                    if (!annotation.args.isEmpty()) {
+                        annotations.add(SaveAnno(annotation, MF_ANNO_KIND_C, true))
+                    }
                 case AstAnnotationKind.ATTRIBUTE =>
                     // ASTWriter.cpp:1765-1781: only @Attribute[TEST_REGISTER] is serialized,
                     // as AnnoKind_TestRegistration with no args.
@@ -720,11 +724,17 @@ extend ASTWriter {
                 expr = spelling
             }
             if (annotation.kind != AstAnnotationKind.ANNOTATION &&
+                !(annotation.kind == AstAnnotationKind.C && expr is RefExpr) &&
                 (let None <- (expr as LitConstExpr))) {
                 continue
             }
             let exprIndex = SaveExpr(expr)
-            let name = builder.CreateString(arg.name.GetRawText())
+            let argName = if (annotation.kind == AstAnnotationKind.C) {
+                arg.name.Val()
+            } else {
+                arg.name.GetRawText()
+            }
+            let name = builder.CreateString(argName)
             builder.StartTable(2)
             builder.AddU32(1, exprIndex)
             builder.AddOffset(0, name)

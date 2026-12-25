@@ -113,6 +113,7 @@ extend CjoSignatureMaterializer {
             let annoTable = reader.VectorOffsetElement(annos, idx)
             if (annoTable >= 0) {
                 if (let Some(annotation) <- LoadFlatAnnotation(reader, annoTable)) {
+                    if (annotation.kind == AstAnnotationKind.C) { decl.EnableAttr(Attribute.C) }
                     if (annotation.kind == AstAnnotationKind.ARKTS) { decl.EnableAttr(Attribute.ARKTS) }
                     if (annotation.kind == AstAnnotationKind.ARKTS_HAS_THIS) { decl.EnableAttr(Attribute.ARKTS_HAS_THIS) }
                     if (annotation.kind != AstAnnotationKind.ARKTS || !annotation.args.isEmpty()) {
@@ -151,6 +152,7 @@ extend CjoSignatureMaterializer {
             case kind where kind == MF_ANNO_KIND_ARKTS => annotation.kind = AstAnnotationKind.ARKTS
             case kind where kind == MF_ANNO_KIND_RAW_VALUE => annotation.kind = AstAnnotationKind.ARKTS_RAW_VALUE
             case kind where kind == MF_ANNO_KIND_HAS_THIS => annotation.kind = AstAnnotationKind.ARKTS_HAS_THIS
+            case kind where kind == MF_ANNO_KIND_C => annotation.kind = AstAnnotationKind.C
             case 12u16 => annotation.kind = AstAnnotationKind.OBJ_C
             case _ => return UnreadableAnnotation()
         }
@@ -165,12 +167,16 @@ extend CjoSignatureMaterializer {
     // Reuses LoadFlatExpr (LitConstExpr-only) for the arg expr.
     private func LoadFlatAnnotationArgs(reader: CjoFlatBuffer, annoTable: Int64, annotation: Annotation): Bool {
         let args = reader.VectorField(annoTable, 8)
-        if (args < 0) { return annotation.kind == AstAnnotationKind.ARKTS }
+        if (args < 0) {
+            return annotation.kind == AstAnnotationKind.ARKTS || annotation.kind == AstAnnotationKind.C
+        }
         for (idx in 0..reader.VectorLength(args)) {
             let argTable = reader.VectorOffsetElement(args, idx)
             if (argTable < 0 || reader.OffsetField(argTable, 4) < 0) { return false }
             let expr = LoadFlatExpr(reader, reader.U32Field(argTable, 6, 0u32)) ?? return false
-            if (annotation.kind != AstAnnotationKind.ANNOTATION && !(expr is LitConstExpr)) { return false }
+            if (annotation.kind != AstAnnotationKind.ANNOTATION &&
+                !(annotation.kind == AstAnnotationKind.C && expr is RefExpr) &&
+                !(expr is LitConstExpr)) { return false }
             let arg = FuncArg()
             arg.name = SrcIdentifier(reader.StringField(argTable, 4))
             arg.expr = expr

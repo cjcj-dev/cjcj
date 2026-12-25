@@ -144,6 +144,7 @@ public const MF_ANNO_KIND_OBJ_C: UInt16 = 12u16
 public const MF_ANNO_KIND_ARKTS: UInt16 = 13u16
 public const MF_ANNO_KIND_RAW_VALUE: UInt16 = 14u16
 public const MF_ANNO_KIND_HAS_THIS: UInt16 = 15u16
+public const MF_ANNO_KIND_C: UInt16 = 16u16
 
 // ExprKind enum ordinals. ModuleFormat.fbs:404-445; ModuleFormat_generated.h:820-901.
 const MF_EXPR_KIND_INVALID_EXPR: UInt16 = 0u16
