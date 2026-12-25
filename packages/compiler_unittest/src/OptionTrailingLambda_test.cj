@@ -27,4 +27,22 @@ class OptionTrailingLambdaTest {
     func optionalIntegerRejectsTrailingLambda(): Unit {
         @Expect(CheckCall("Option<Int64>"), false)
     }
+
+    private func CheckGenericCall(signature: String): Bool {
+        return CompileSource("package trailing_generic\nfunc consume" + signature + ": Unit {}\n" +
+            "public func probe(): Unit { consume { => 1 } }", stage: CompileStage.SEMA).ok
+    }
+
+    @TestCase
+    func unboundedGenericRejectsTrailingLambda(): Unit {
+        @Expect(CheckGenericCall("<T>(value: T)"), false)
+        @Expect(CompileSource("package trailing_enum\npublic func probe(): Unit { let value = Some { => 1 } }",
+            stage: CompileStage.SEMA).ok, false)
+    }
+
+    @TestCase
+    func genericFunctionTypeAcceptsTrailingLambda(): Unit {
+        @Expect(CheckGenericCall("<T>(value: () -> T)"), true)
+        @Expect(CheckGenericCall("<T>(value: Option<() -> T>)"), true)
+    }
 }

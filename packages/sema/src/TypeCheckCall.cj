@@ -5358,7 +5358,9 @@ private func CheckGenericCallCompatible(typeManager: TypeManager, diag: Option<B
                     matched = false
                     break
                 }
-                if (!CheckUseTrailingClosureWithFunctionType(diag, ce.args[i], paramTy, fd)) {
+                // The declared type decides whether a trailing closure is legal. A type
+                // argument inferred from the closure itself is always a function type.
+                if (!CheckUseTrailingClosureWithFunctionType(diag, ce.args[i], paramTyInArgOrder[i], fd)) {
                     matched = false
                     break
                 }
@@ -5396,11 +5398,23 @@ private func IsPossibleTrailingClosureParam(param: Ty): Bool {
     return ty.IsGeneric() || ty.IsFunc()
 }
 
+// C++ src/Sema/TypeCheckCall.cpp:596 IsFunctionalType.
+private func AcceptsTrailingClosure(originalTy: Ty): Bool {
+    let ty = GetRealNonOptionTy(originalTy)
+    if (let Some(generic) <- (ty as GenericsTy)) {
+        for (upperBound in generic.upperBounds) {
+            if (upperBound.IsFunc()) { return true }
+        }
+        return false
+    }
+    return ty.IsFunc()
+}
+
 // C++ src/Sema/TypeCheckCall.cpp:605 CheckUseTrailingClosureWithFunctionType.
 private func CheckUseTrailingClosureWithFunctionType(diag: Option<BasicDiagnosticEngine>, arg: FuncArg,
     originalTy: Ty, candidate: FuncDecl): Bool {
     // Implicit added func argument is added by trailing closure.
-    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || GetRealNonOptionTy(originalTy).IsFunc()) {
+    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || AcceptsTrailingClosure(originalTy)) {
         return true
     }
     arg.SetTy(TypeManager.GetInvalidTy())
