@@ -434,13 +434,17 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
     let getOrThrow = options.enableChirRGetOrThrowE || optimize
     let splitLoads = loads && getOrThrow && options.NeedDumpCHIRToFile()
+    // Incremental effect maps do not track which bodies relied on a subtype relation.
+    let hierarchy = !options.enIncrementalCompilation
     if (loads || getOrThrow) {
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow && !splitLoads,
-            allocates: false, debugLoads: options.chirDebugOptimizer)
+            allocates: false, debugLoads: options.chirDebugOptimizer,
+            typeFacts: optimize && !splitLoads, hierarchy: hierarchy)
         if (loads) { dump("RedundantLoadElimination") }
     }
     if (splitLoads) {
-        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: true, allocates: false)
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: true, allocates: false,
+            typeFacts: optimize, hierarchy: hierarchy)
     }
     if (optimize) {
         small.RunBoxOpt()
@@ -454,7 +458,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         if (diag.GetErrorCount() != 0) { return false }
         if (mergeBlocks) { small.RunMergeBlocks() }
         dump("MergingBlockAfterRangeAnalysis")
-        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true,
+            hoistTypeInfo: true)
     }
     if (devirtualize) {
         let changed = HashSet<FuncId>()
@@ -467,7 +472,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
             let selected = { id: FuncId => changed.contains(id) }
             if (mergeBlocks) { small.RunMergeBlocks(selected: selected) }
             ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow, allocates: true,
-                debugLoads: options.chirDebugOptimizer, selected: selected)
+                debugLoads: options.chirDebugOptimizer, typeFacts: true, hoistTypeInfo: true, selected: selected)
             dump("DevirtualizationCleanup")
         }
     }
