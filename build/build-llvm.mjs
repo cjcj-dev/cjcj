@@ -22,6 +22,7 @@ import {
   pathEnvironment,
   requireWindowsToolchain,
   resolveHostPython,
+  resolveLinuxLlvmCompilers,
 } from './lib/environment.mjs';
 import { checkDarwinArch, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 import {
@@ -46,6 +47,7 @@ import {
   copyWindowsCpython,
   installCjdb,
   verifyLinuxLldbRpath,
+  verifyX64BuiltinsFloat16Abi,
   windowsCpythonReady,
   windowsCpythonStampPath,
   writeWindowsCpythonStamp,
@@ -208,8 +210,6 @@ function compilerRtBuiltins() {
   if (platform.arch === 'x64') return ['libclang_rt-builtins.a'];
   return [];
 }
-const cc = hostCompiler('clang');
-const cxx = hostCompiler('clang++');
 const pyExe = shardWithoutCpython
   ? await resolveHostPython()
   : hostPython + (win && !linuxCrossWindows ? '/python.exe' : '/bin/python3');
@@ -224,6 +224,12 @@ env.PATH = [bin, darwin?.bin, darwin && darwin.prefix + '/bin', hostPython + (bi
   .filter(Boolean).join(path.delimiter);
 if (!win || linuxCrossWindows) env[linuxCrossDarwin || linuxCrossWindows ? 'LD_LIBRARY_PATH' : platform.loader] =
   [hostPython + '/lib', libeditDirectory].filter(Boolean).join(':');
+const linuxNativeCompilers =
+  !linuxCrossWindows && !win && !linuxCrossDarwin && !mac
+    ? resolveLinuxLlvmCompilers(platform, env)
+    : null;
+const cc = linuxNativeCompilers ? linuxNativeCompilers.cc : hostCompiler('clang');
+const cxx = linuxNativeCompilers ? linuxNativeCompilers.cxx : hostCompiler('clang++');
 if (linuxCrossDarwin) {
   const lib = python + pythonLibrarySuffix();
   const id = runCapture(darwin.otool, ['-D', lib]).trim().split('\n').at(-1);
@@ -1097,4 +1103,5 @@ function verifyInstalledLibraries() {
     ...(win ? [] : ['libclang_rt.fuzzer_no_main.a']),
   ])
     fs.accessSync(out + '/lib/' + platform.tuple + '/' + name);
+  verifyX64BuiltinsFloat16Abi(out, platform, { objdump: tool('llvm-objdump'), env });
 }

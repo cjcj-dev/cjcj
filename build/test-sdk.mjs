@@ -53,6 +53,9 @@ const smokeSources = {
   // std.ast.cjo depends on flatbuffers.cjo, so an SDK packaged without it cannot compile this file.
   '07_std_ast.cj':
     'import std.ast.*\n\nmain(): Int64 {\n    let decl = parseDecl(quote(func answer(): Int64 { 42 }))\n    println((decl as FuncDecl).getOrThrow().identifier.value)\n    return 0\n}',
+  // Runtime Float16 conversions exercise __trunc{d,s}fhf2 and __extendhf{d,s}f2 in libclang_rt-builtins.a.
+  '08_float16_abi.cj':
+    'func f64ToF16(x: Float64): Float16 { Float16(x) }\nfunc f16ToF64(x: Float16): Float64 { Float64(x) }\nfunc f32ToF16(x: Float32): Float16 { Float16(x) }\nfunc f16ToF32(x: Float16): Float32 { Float32(x) }\n\nmain(): Int64 {\n    let xs = [2048.0, 1.5, -42.25]\n    let d = f16ToF64(f64ToF16(xs[0]))\n    let f = f16ToF32(f32ToF16(Float32(xs[1])))\n    let n = f16ToF64(f64ToF16(xs[2]))\n    println("${d} ${f} ${n}")\n    if (d == 2048.0 && f == 1.5f32 && n == -42.25) { return 0 } else { return 1 }\n}',
   'macro_demo/app/main.cj':
     'import mymacros.*\n\nmain(): Int64 {\n    @Twice(println("tick"))\n    return 0\n}',
   'macro_demo/mymacros/def.cj':
@@ -369,7 +372,16 @@ async function test(options, work) {
       ensureDir(path.dirname(filePath));
       await fs.writeFile(filePath, source);
     }
-    const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7', 'SOFE_CAUGHT_OK', 'answer'];
+    const expected = [
+      'hello from cjcj',
+      '42 hi 7',
+      '30',
+      '12.560000 3',
+      '7',
+      'SOFE_CAUGHT_OK',
+      'answer',
+      '2048.000000 1.500000 -42.250000',
+    ];
     for (const [index, file] of Object.keys(smokeSources)
       .filter((name) => name.startsWith('0'))
       .entries()) {

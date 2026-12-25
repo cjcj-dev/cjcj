@@ -91,6 +91,49 @@ export function shimCxx(env, os = process.platform) {
   return 'clang++';
 }
 
+const LINUX_LLVM_CLANG_CANDIDATES = Object.freeze([
+  ['clang', 'clang++'],
+  ...['21', '20', '19', '18', '17', '16', '15'].map((version) => [
+    'clang-' + version,
+    'clang++-' + version,
+  ]),
+]);
+
+const FLOAT16_ABI_PROBE = '_Float16 foo(_Float16 x) { return x; }\n';
+
+/**
+ * Select a Linux host Clang/Clang++ pair whose C compiler supports `_Float16`
+ * (matching compiler-rt/cmake/builtin-config-ix.cmake COMPILER_RT_HAS_${arch}_FLOAT16).
+ *
+ * On Ubuntu 22.04, unversioned `clang` is Clang 14, which lacks x86-64 `_Float16`
+ * support and silently compiles compiler-rt's __extendhfsf2/__truncsfhf2 with
+ * integer-register (`uint16_t`) ABI while LLVM 23 emits SSE2 `xmm0` calls.
+ */
+export function resolveLinuxLlvmCompilers(
+  platform,
+  env = process.env,
+  { spawnSync = childProcess.spawnSync } = {},
+) {
+  const tried = [];
+  for (const [cc, cxx] of LINUX_LLVM_CLANG_CANDIDATES) {
+    tried.push(cc);
+    const probe = spawnSync(cc, ['-x', 'c', '-fsyntax-only', '-'], {
+      input: FLOAT16_ABI_PROBE,
+      encoding: 'utf8',
+      env,
+    });
+    if (probe.status !== 0) continue;
+    const cxxCheck = spawnSync(cxx, ['--version'], { env, stdio: 'ignore' });
+    if (cxxCheck.status !== 0) continue;
+    return { cc, cxx };
+  }
+  throw Error(
+    `Linux ${platform.arch} LLVM/compiler-rt build requires Clang with _Float16 support ` +
+      `(Clang >= 15 on x86-64 so libclang_rt-builtins.a matches LLVM 23's SSE2 xmm0 ABI); ` +
+      `tried: ${tried.join(', ')}`,
+  );
+}
+
 // xcrun follows the active Xcode selection. An explicit caller SDK always wins.
 const macosSdkRoots = new Map();
 

@@ -106,6 +106,98 @@ export function verifyLinuxLldbRpath(
   return checked;
 }
 
+const X64_FLOAT16_EXTEND_SYMBOLS = Object.freeze(['__extendhfsf2', '__extendhfdf2']);
+const X64_FLOAT16_TRUNC_SYMBOLS = Object.freeze(['__truncsfhf2', '__truncdfhf2']);
+export const X64_FLOAT16_BUILTIN_SYMBOLS = Object.freeze([
+  ...X64_FLOAT16_EXTEND_SYMBOLS,
+  ...X64_FLOAT16_TRUNC_SYMBOLS,
+]);
+
+/**
+ * Parse AT&T-syntax `objdump -d` / `llvm-objdump -d` output into a map of
+ * symbol name -> instruction lines (stripped of trailing `#` comments).
+ */
+function parseDisassembledFunctions(objdumpOutput) {
+  const functions = new Map();
+  let current = null;
+  for (const rawLine of objdumpOutput.split(/\r?\n/)) {
+    const header = /^[0-9a-fA-F]+\s+<([^>]+)>:\s*$/.exec(rawLine);
+    if (header) {
+      current = header[1];
+      if (!functions.has(current)) functions.set(current, []);
+      continue;
+    }
+    if (/^(?:In archive |Disassembly of section |\S+\.(?:o|obj):\s+file format )/.test(rawLine)) {
+      current = null;
+      continue;
+    }
+    if (current && /^\s*[0-9a-fA-F]+:\s/.test(rawLine)) {
+      functions.get(current).push(rawLine.replace(/#.*$/, '').trimEnd());
+    }
+  }
+  return functions;
+}
+
+/**
+ * Assert that x86-64 `libclang_rt-builtins.a` half-precision conversion helpers
+ * use the SSE2 `_Float16` ABI (`%xmm0` input/output) expected by LLVM 23, rather
+ * than the `uint16_t` integer-register fallback emitted when compiler-rt is built
+ * without COMPILER_RT_HAS_FLOAT16 (e.g. Clang 14 on Ubuntu 22.04).
+ */
+export function assertX64BuiltinsFloat16Abi(archive, objdumpOutput) {
+  const functions = parseDisassembledFunctions(objdumpOutput);
+  for (const symbol of X64_FLOAT16_EXTEND_SYMBOLS) {
+    const lines = functions.get(symbol);
+    if (!lines || !lines.length) {
+      throw Error(
+        `x86-64 Float16 builtins ABI check failed for ${archive}: missing disassembly for ${symbol}`,
+      );
+    }
+    // Half input arrives in %xmm0 (source operand in AT&T syntax, e.g. `pextrw $0, %xmm0, %eax`).
+    if (!lines.some((line) => /%xmm0\s*,/.test(line))) {
+      throw Error(
+        `x86-64 Float16 builtins ABI check failed for ${archive}: ${symbol} does not read %xmm0 ` +
+          `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
+      );
+    }
+  }
+  for (const symbol of X64_FLOAT16_TRUNC_SYMBOLS) {
+    const lines = functions.get(symbol);
+    if (!lines || !lines.length) {
+      throw Error(
+        `x86-64 Float16 builtins ABI check failed for ${archive}: missing disassembly for ${symbol}`,
+      );
+    }
+    // Half result returns in %xmm0 (destination operand in AT&T syntax, e.g. `pinsrw $0, %eax, %xmm0`).
+    if (!lines.some((line) => /,\s*%xmm0\s*$/.test(line))) {
+      throw Error(
+        `x86-64 Float16 builtins ABI check failed for ${archive}: ${symbol} does not write %xmm0 ` +
+          `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
+      );
+    }
+  }
+  return [...X64_FLOAT16_BUILTIN_SYMBOLS];
+}
+
+/**
+ * Verify that an x86-64 Linux/Windows SDK's `libclang_rt-builtins.a` exports
+ * `__extendhfsf2`, `__extendhfdf2`, `__truncsfhf2`, and `__truncdfhf2` using
+ * the SSE2 `%xmm0` ABI.
+ */
+export function verifyX64BuiltinsFloat16Abi(
+  sdk,
+  platform,
+  { objdump = 'llvm-objdump', objdumpCapture = runCapture, env = process.env } = {},
+) {
+  if (platform.arch !== 'x64' || (platform.os !== 'linux' && platform.os !== 'win32')) return [];
+  const archive = path.join(sdk, 'lib', platform.tuple, 'libclang_rt-builtins.a');
+  sync.accessSync(archive);
+  const disassembly = objdumpCapture(objdump, ['-d', archive], {
+    env: { ...env, LC_ALL: 'C' },
+  });
+  return assertX64BuiltinsFloat16Abi(archive, disassembly);
+}
+
 const SHARED_LIB_FILE = /\.(?:dll|dylib|so(?:\.\d+)*)$/i;
 
 export function sdkProvidedSharedLibs(sdk, platform) {

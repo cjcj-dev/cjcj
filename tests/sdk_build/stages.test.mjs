@@ -1215,6 +1215,44 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM.so.23.1'));
 });
 
+const sse2BuiltinsDisassembly=[
+  '0000000000000000 <__extendhfsf2>:',
+  '       0: 66 0f c5 c0 00 pextrw $0x0, %xmm0, %eax',
+  '      75: 66 0f 6e c6 movd %esi, %xmm0',
+  '      79: c3 retq',
+  '0000000000000000 <__extendhfdf2>:',
+  '       0: 66 0f c5 c0 00 pextrw $0x0, %xmm0, %eax',
+  '      84: 66 48 0f 6e c2 movq %rdx, %xmm0',
+  '      89: c3 retq',
+  '0000000000000000 <__truncsfhf2>:',
+  '       0: 66 0f 7e c2 movd %xmm0, %edx',
+  '      9c: 66 0f c4 c0 00 pinsrw $0x0, %eax, %xmm0',
+  '      a1: c3 retq',
+  '0000000000000000 <__truncdfhf2>:',
+  '       a: 66 48 0f 7e c2 movq %xmm0, %rdx',
+  '      bc: 66 0f c4 c0 00 pinsrw $0x0, %eax, %xmm0',
+  '      c1: c3 retq',
+].join('\n');
+
+const intAbiBuiltinsDisassembly=[
+  '0000000000000000 <__extendhfsf2>:',
+  '       0: 89 f9 movl %edi, %ecx',
+  '      70: 66 0f 6e c2 movd %edx, %xmm0',
+  '      74: c3 retq',
+  '0000000000000000 <__extendhfdf2>:',
+  '       0: 89 f8 movl %edi, %eax',
+  '      7f: 66 48 0f 6e c0 movq %rax, %xmm0',
+  '      84: c3 retq',
+  '0000000000000000 <__truncsfhf2>:',
+  '       0: 66 0f 7e c2 movd %xmm0, %edx',
+  '      9d: 09 c8 orl %ecx, %eax',
+  '      9f: c3 retq',
+  '0000000000000000 <__truncdfhf2>:',
+  '       a: 66 48 0f 7e c2 movq %xmm0, %rdx',
+  '      be: 09 c8 orl %ecx, %eax',
+  '      c0: c3 retq',
+].join('\n');
+
 test('Linux build-llvm guards LLDB RPATH and launches native lldb --version without LD_LIBRARY_PATH',linux,t=>{
   const installStub=`
     if(cmd==='cmake' && args[0]==='--install' && args.length===2){
@@ -1247,6 +1285,8 @@ test('Linux build-llvm guards LLDB RPATH and launches native lldb --version with
     ${installStub}
     if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
       return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN/../lib]\\n'};
+    if(cmd.endsWith('/llvm-objdump'))
+      return {status:0,stdout:${JSON.stringify(sse2BuiltinsDisassembly)}};
     if(cmd.endsWith('/third_party/llvm/bin/lldb')){
       if(env.LD_LIBRARY_PATH!==undefined)return {status:99,stdout:'',stderr:'LD_LIBRARY_PATH leaked: '+env.LD_LIBRARY_PATH};
       return {status:0,stdout:'lldb version 23.1.0\\n'};
@@ -1256,6 +1296,56 @@ test('Linux build-llvm guards LLDB RPATH and launches native lldb --version with
   assert.ok(good.calls.some(({cmd,args})=>cmd===good.out+'/third_party/llvm/bin/lldb' && args.join(' ')==='--version'));
   assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===good.out+'/third_party/llvm/bin/lldb'));
   assert.ok(good.calls.some(({cmd,args})=>cmd==='readelf' && args[0]==='-W' && args[1]==='-d' && args[2]===fs.realpathSync(good.out+'/third_party/llvm/lib/liblldb.so.23.1')));
+});
+
+test('Linux build-llvm selects clang-15 when clang lacks _Float16 and guards builtins Float16 ABI',linux,t=>{
+  const baseStub=`
+    if(cmd==='clang' && args.includes('-fsyntax-only'))
+      return {status:1,stdout:'',stderr:'error: _Float16 is not supported on this target\\n'};
+    if(/^clang-(?:21|20|19|18|17|16)$/.test(cmd))
+      return {status:1,stdout:'',stderr:'not found'};
+    if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const rel of ['third_party/llvm/lib/libLLVM.so.23.1','third_party/llvm/lib/liblldb.so.23.1',
+        'third_party/python/bin/python3.11',
+        'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
+        const target=out+'/'+rel;
+        fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
+        fs.writeFileSync(target,rel.endsWith('.a')?'':Buffer.from(${JSON.stringify([...elfHeader()])}));
+      }
+    }
+    ${linuxShimNm()}
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-V')
+      return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.35'))}};
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-d')
+      return {status:0,stdout:' 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN/../lib]\\n'};
+    if(cmd.endsWith('/third_party/llvm/bin/lldb'))
+      return {status:0,stdout:'lldb version 23.1.0\\n'};
+  `;
+
+  // RED: integer-register ABI in libclang_rt-builtins.a fails closed.
+  const bad=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
+    ${baseStub}
+    if(cmd.endsWith('/llvm-objdump'))
+      return {status:0,stdout:${JSON.stringify(intAbiBuiltinsDisassembly)}};
+  `,{host:'linux'});
+  assert.equal(bad.child.status,1,bad.child.stderr);
+  assert.match(bad.child.stderr,/__extendhfsf2 does not read %xmm0/);
+
+  // GREEN: clang-15/clang++-15 is selected and SSE2 xmm0 builtins pass verification.
+  const good=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
+    ${baseStub}
+    if(cmd.endsWith('/llvm-objdump'))
+      return {status:0,stdout:${JSON.stringify(sse2BuiltinsDisassembly)}};
+  `,{host:'linux'});
+  assert.equal(good.child.status,0,good.child.stderr);
+  assert.ok(good.configure.args.includes('-DCMAKE_C_COMPILER=clang-15'), good.configure.args.join(' '));
+  assert.ok(good.configure.args.includes('-DCMAKE_CXX_COMPILER=clang++-15'), good.configure.args.join(' '));
+  const passesConfigure=good.calls.find(({cmd,args})=>cmd==='cmake'&&args.some(a=>a.endsWith('/cjcj-llvm-passes')));
+  assert.ok(passesConfigure.args.includes('-DCMAKE_C_COMPILER=clang-15'));
+  assert.ok(passesConfigure.args.includes('-DCMAKE_CXX_COMPILER=clang++-15'));
+  const shimCompile=good.calls.find(({args})=>args.includes(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp')));
+  assert.equal(shimCompile.cmd,'clang++-15');
 });
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
 const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
@@ -1426,6 +1516,7 @@ function windowsLlvmStage(t,missing){
       return {status:0,stdout:${JSON.stringify(exports)}};
     }
     if(cmd.endsWith('/llvm-nm.exe'))return {status:0,stdout:${JSON.stringify(shimNmSymbols())}};
+    if(cmd.endsWith('/llvm-objdump.exe'))return {status:0,stdout:${JSON.stringify(sse2BuiltinsDisassembly)}};
   `,{cjMimalloc:true});
 }
 
