@@ -9,6 +9,9 @@ name: Rerun unacquired jobs
     - Release
     types:
     - completed
+concurrency:
+  group: rerun-unacquired-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
 permissions:
   contents: read
   checks: read

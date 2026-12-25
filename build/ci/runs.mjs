@@ -139,7 +139,7 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
     '--paginate',
     `repos/${repo}/actions/runs/${runId}/jobs?per_page=${JOBS_PER_PAGE}&filter=latest`,
     '--jq',
-    '.jobs[] | {id, name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
+    '.jobs[] | {id, run_attempt, name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
   ]);
   return out
     .split(/\r?\n/)
@@ -187,17 +187,47 @@ export function prepareRunConclusionError({ repo, runId, conclusion, gh = defaul
 /** Attempts a run may reach through automatic reruns; the first, manual one included. */
 export const MAX_UNACQUIRED_ATTEMPTS = 3;
 const NOT_ACQUIRED_RE = /^The job was not acquired by Runner of type hosted\b/;
+const RERUNNABLE_WORKFLOWS = new Set([WORKFLOW_PATHS.prepare, WORKFLOW_PATHS.release]);
+const RERUNNABLE_CONCLUSIONS = new Set(['failure', 'cancelled']);
 
 /**
  * Why a red run must not be rerun, or null when all that went wrong is that GitHub had no hosted
  * runner to give. It gives up on a queued job after 15 minutes, before the job's own
  * timeout-minutes starts, and ends it cancelled with no steps. A cancellation by a person looks
  * the same in the job list, so only the annotation GitHub leaves on the job counts.
+ *
+ * Reads the target run's live status, conclusion and run_attempt before inspecting filter=latest
+ * jobs so a replayed or delayed workflow_run event from an earlier attempt cannot act on a later
+ * attempt's jobs or push the run past MAX_UNACQUIRED_ATTEMPTS.
  */
 export function unacquiredRerunError({ repo, runId, attempt, gh = defaultGh }) {
+  if (!repo) throw Error('GITHUB_REPOSITORY is required to rerun unacquired jobs');
   if (!(Number.isInteger(attempt) && attempt > 0)) throw Error(`invalid run attempt '${attempt}'`);
-  if (attempt >= MAX_UNACQUIRED_ATTEMPTS) return `attempt ${attempt} of at most ${MAX_UNACQUIRED_ATTEMPTS}`;
-  const failed = listRunJobs({ repo, runId, gh }).filter((job) => !PASSING_JOB_CONCLUSIONS.has(job.conclusion));
+  const run = runInfo({ repo, runId, gh });
+  if (!RERUNNABLE_WORKFLOWS.has(run?.path)) {
+    return `workflow '${run?.path}' is not eligible for unacquired reruns`;
+  }
+  const currentAttempt = run?.run_attempt;
+  if (!(Number.isInteger(currentAttempt) && currentAttempt > 0)) {
+    throw Error(`run ${runId} has invalid run_attempt '${currentAttempt}'`);
+  }
+  if (currentAttempt !== attempt) {
+    return `stale event for attempt ${attempt} (current attempt is ${currentAttempt})`;
+  }
+  if (run.status !== 'completed') {
+    return `run status is '${run.status}', expected 'completed'`;
+  }
+  if (!RERUNNABLE_CONCLUSIONS.has(run.conclusion)) {
+    return `run conclusion is '${run.conclusion}', expected 'failure' or 'cancelled'`;
+  }
+  if (currentAttempt >= MAX_UNACQUIRED_ATTEMPTS) {
+    return `attempt ${currentAttempt} of at most ${MAX_UNACQUIRED_ATTEMPTS}`;
+  }
+  const jobs = listRunJobs({ repo, runId, gh });
+  if (jobs.some((job) => job.run_attempt !== undefined && job.run_attempt > currentAttempt)) {
+    return `stale event for attempt ${attempt} (jobs moved past attempt ${currentAttempt})`;
+  }
+  const failed = jobs.filter((job) => !PASSING_JOB_CONCLUSIONS.has(job.conclusion));
   if (!failed.length) return 'no failed job listed';
   // Such a Prepare is usable as it is (prepareRunConclusionError), and the native bases depend on
   // the warmers: a rerun would build them all over again.

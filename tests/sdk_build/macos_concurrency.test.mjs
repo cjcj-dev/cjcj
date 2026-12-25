@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
@@ -306,33 +307,133 @@ test('auto run discovery scans 100 runs in one bounded API page', () => {
 const NOT_ACQUIRED = 'The job was not acquired by Runner of type hosted even after multiple attempts';
 const CAPACITY = 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.';
 
-function rerun(jobs, { attempt = 1, annotations = {} } = {}) {
+function rerun(jobs, { attempt = 1, run = {}, annotations = {} } = {}) {
   const calls = [];
   const gh = (args) => {
     calls.push(args);
     const url = args.find((arg) => arg.startsWith('repos/')) ?? '';
+    if (url === 'repos/o/r/actions/runs/7') {
+      return JSON.stringify({
+        path: '.github/workflows/release.yml',
+        status: 'completed',
+        conclusion: 'failure',
+        run_attempt: attempt,
+        ...run,
+      });
+    }
     if (url.includes('/jobs?')) return jobs.map((job) => JSON.stringify(job)).join('\n');
     const check = /\/check-runs\/(\d+)\/annotations$/.exec(url);
-    return check ? (annotations[check[1]] ?? []).join('\n') : '';
+    if (check) return (annotations[check[1]] ?? []).join('\n');
+    if (args[0] === 'run' && args[1] === 'rerun') return '';
+    throw Error(`unexpected gh ${args.join(' ')}`);
   };
   const error = rerunUnacquired({ repo: 'o/r', runId: '7', attempt, gh });
-  return { error, reruns: calls.filter(([command]) => command === 'run') };
+  return { error, calls, reruns: calls.filter(([command]) => command === 'run') };
 }
 const done = { id: 1, name: 'plan', conclusion: 'success', steps: [{ name: 'x', conclusion: 'success' }] };
 const skipped = { id: 2, name: 'publish', conclusion: 'skipped', steps: [] };
-const queuedOut = (id, name) => ({ id, name, conclusion: 'cancelled', steps: [] });
+const queuedOut = (id, name, extra = {}) => ({ id, name, conclusion: 'cancelled', steps: [], ...extra });
 
 test('a run is rerun when all it lacks is a hosted runner', () => {
   // Release #51388430605, attempt 1: smoke-darwin was the only one of 73 jobs that did not pass.
   const jobs = [done, queuedOut(158826866999, 'smoke-darwin'), skipped];
   const annotations = { 158826866999: [CAPACITY, NOT_ACQUIRED] };
   const expected = [['run', 'rerun', '7', '--failed', '--repo', 'o/r']];
-  assert.deepEqual(rerun(jobs, { annotations }), { error: null, reruns: expected });
+  assert.deepEqual(rerun(jobs, { annotations }).reruns, expected);
+  assert.equal(rerun(jobs, { annotations }).error, null);
+  assert.deepEqual(rerun(jobs, { annotations, run: { path: '.github/workflows/prepare.yml', conclusion: 'cancelled' } }).reruns, expected);
   assert.deepEqual(rerun(jobs, { annotations, attempt: MAX_UNACQUIRED_ATTEMPTS - 1 }).reruns, expected);
   const capped = rerun(jobs, { annotations, attempt: MAX_UNACQUIRED_ATTEMPTS });
   assert.match(capped.error, /attempt 3 of at most 3/);
   assert.deepEqual(capped.reruns, [], 'reruns are bounded');
+  const overCap = rerun(jobs, { annotations, attempt: MAX_UNACQUIRED_ATTEMPTS + 1 });
+  assert.match(overCap.error, /attempt 4 of at most 3/);
+  assert.deepEqual(overCap.reruns, []);
   assert.throws(() => rerun(jobs, { annotations, attempt: NaN }), /invalid run attempt/);
+  assert.throws(() => rerun(jobs, { annotations, run: { run_attempt: undefined } }), /invalid run_attempt/);
+  assert.throws(() => rerunUnacquired({ repo: '', runId: '7', attempt: 1 }), /GITHUB_REPOSITORY/);
+});
+
+test('stale or out-of-state workflow_run events never bypass the three-attempt cap', { skip: process.platform === 'win32' }, (t) => {
+  const jobs = [done, queuedOut(158826866999, 'smoke-darwin', { run_attempt: 3 }), skipped];
+  const annotations = { 158826866999: [CAPACITY, NOT_ACQUIRED] };
+  for (const [options, reason] of [
+    // Replaying attempt 1 or 2 after attempt 3 cancelled with NOT_ACQUIRED must never start attempt 4.
+    [{ attempt: 1, run: { run_attempt: 3, conclusion: 'cancelled' }, annotations }, /stale event for attempt 1 \(current attempt is 3\)/],
+    [{ attempt: 2, run: { run_attempt: 3, conclusion: 'failure' }, annotations }, /stale event for attempt 2 \(current attempt is 3\)/],
+    // Replaying attempt 1 while attempt 2 is queued/running or after it succeeded.
+    [{ attempt: 1, run: { run_attempt: 2, status: 'in_progress', conclusion: null }, annotations }, /stale event for attempt 1 \(current attempt is 2\)/],
+    [{ attempt: 1, run: { run_attempt: 2, status: 'completed', conclusion: 'success' }, annotations }, /stale event for attempt 1 \(current attempt is 2\)/],
+    // Target run is no longer in a completed red state even on the same attempt number.
+    [{ attempt: 1, run: { status: 'in_progress', conclusion: null }, annotations }, /run status is 'in_progress', expected 'completed'/],
+    [{ attempt: 1, run: { status: 'queued', conclusion: null }, annotations }, /run status is 'queued', expected 'completed'/],
+    [{ attempt: 1, run: { status: 'completed', conclusion: 'success' }, annotations }, /run conclusion is 'success'/],
+    [{ attempt: 1, run: { path: '.github/workflows/ci.yml' }, annotations }, /not eligible for unacquired reruns/],
+    // Mid-query race: runInfo saw attempt 2, but filter=latest already lists an attempt-3 job.
+    [{ attempt: 2, run: { run_attempt: 2 }, annotations }, /jobs moved past attempt 2/],
+  ]) {
+    const result = rerun(jobs, options);
+    assert.match(result.error, reason);
+    assert.deepEqual(result.reruns, []);
+  }
+
+  // End-to-end CLI check through `node build/ci.mjs rerun-unacquired`: attempts 1 -> 2 -> 3 stop at 3,
+  // and replaying stale RUN_ATTEMPT=1 or RUN_ATTEMPT=2 afterwards refuses to trigger a 4th attempt.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-rerun-cap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateFile = path.join(dir, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ run_attempt: 1, reruns: 0 }));
+  fs.writeFileSync(
+    path.join(dir, 'gh'),
+    `#!${process.execPath}\n` +
+      `const fs = require('node:fs');\n` +
+      `const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));\n` +
+      `const args = process.argv.slice(2);\n` +
+      `const url = args.find((a) => a.startsWith('repos/')) ?? '';\n` +
+      `if (url === 'repos/o/r/actions/runs/7') {\n` +
+      `  process.stdout.write(JSON.stringify({ path: '.github/workflows/release.yml', status: 'completed', conclusion: 'cancelled', run_attempt: state.run_attempt }));\n` +
+      `} else if (url.includes('/jobs?')) {\n` +
+      `  process.stdout.write(JSON.stringify({ id: 8, run_attempt: state.run_attempt, name: 'smoke-darwin', conclusion: 'cancelled', steps: [] }) + '\\n');\n` +
+      `} else if (url === 'repos/o/r/check-runs/8/annotations') {\n` +
+      `  process.stdout.write(${JSON.stringify(NOT_ACQUIRED + '\n')});\n` +
+      `} else if (args[0] === 'run' && args[1] === 'rerun') {\n` +
+      `  state.reruns += 1;\n` +
+      `  state.run_attempt += 1;\n` +
+      `  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));\n` +
+      `} else {\n` +
+      `  process.stderr.write('unexpected gh ' + args.join(' ') + '\\n');\n` +
+      `  process.exit(2);\n` +
+      `}\n`,
+    { mode: 0o755 },
+  );
+  const runCli = (eventAttempt) => {
+    const res = spawnSync(process.execPath, [path.join(repo, 'build/ci.mjs'), 'rerun-unacquired'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: 'o/r',
+        RUN_ID: '7',
+        RUN_ATTEMPT: String(eventAttempt),
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+
+  assert.match(runCli(1), /run 7: rerunning the jobs that never got a runner/);
+  assert.deepEqual(readState(), { run_attempt: 2, reruns: 1 });
+  assert.match(runCli(1), /not rerun: stale event for attempt 1 \(current attempt is 2\)/);
+  assert.deepEqual(readState(), { run_attempt: 2, reruns: 1 });
+
+  assert.match(runCli(2), /run 7: rerunning the jobs that never got a runner/);
+  assert.deepEqual(readState(), { run_attempt: 3, reruns: 2 });
+
+  assert.match(runCli(3), /not rerun: attempt 3 of at most 3/);
+  assert.match(runCli(1), /not rerun: stale event for attempt 1 \(current attempt is 3\)/);
+  assert.match(runCli(2), /not rerun: stale event for attempt 2 \(current attempt is 3\)/);
+  assert.deepEqual(readState(), { run_attempt: 3, reruns: 2 }, 'never exceeds 3 total attempts');
 });
 
 test('real failures and cancellations by a person are never rerun', () => {
@@ -362,6 +463,10 @@ test('real failures and cancellations by a person are never rerun', () => {
 test('the rerun workflow watches the workflows with macOS jobs, off macOS and with minimal permissions', () => {
   const workflow = yaml('.github/workflows/rerun-unacquired.yml');
   assert.deepEqual(workflow.on, { workflow_run: { workflows: [prepare.name, release.name], types: ['completed'] } });
+  assert.deepEqual(workflow.concurrency, {
+    group: 'rerun-unacquired-${{ github.event.workflow_run.id }}',
+    'cancel-in-progress': false,
+  });
   assert.deepEqual(workflow.permissions, { contents: 'read', checks: 'read', actions: 'write' });
   const { if: condition, 'runs-on': runner, 'timeout-minutes': timeout, steps } = workflow.jobs.rerun;
   // Attempt 1 of Release #51388430605 ended as failure although its only bad job was cancelled.
