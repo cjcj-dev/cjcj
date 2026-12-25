@@ -2,6 +2,8 @@ package cjcj::driver
 
 import std.collection.*
 import std.fs.*
+import std.process.{execute, ProcessRedirect}
+import cjcj::incremental_compilation.AtomicWriteBytes
 
 /**
  * WASI 0.3 component encoding.
@@ -15,6 +17,8 @@ let P3_ASYNC_MODULE: String = "cjcj:wasip3/async"
 let P3_RUN_INTERFACE: String = "wasi:cli/run@0.3.0"
 let P3_CLOCK_INTERFACE: String = "wasi:clocks/monotonic-clock@0.3.0"
 let P3_TABLE: String = "cjcj-table"
+// Canonical ABI MAX_FLAT_PARAMS. More parameters are passed through memory, which needs a realloc option.
+let P3_MAX_FLAT_PARAMS: Int64 = 16
 
 public class WasmP3Error <: Exception {
     public init(message: String) { super(message) }
@@ -28,7 +32,9 @@ let P3_ASYNC_FUNCS: Array<(String, String, String)> = [
     ("monotonic-wait-for", "l", "i"), ("stream-u8-new", "", "l"), ("stream-u8-read", "iii", "i"),
     ("stream-u8-write", "iii", "i"), ("stream-u8-drop-readable", "i", ""), ("stream-u8-drop-writable", "i", ""),
     ("future-u32-new", "", "l"), ("future-u32-read", "ii", "i"), ("future-u32-write", "ii", "i"),
-    ("future-u32-drop-readable", "i", ""), ("future-u32-drop-writable", "i", "")
+    ("future-u32-drop-readable", "i", ""), ("future-u32-drop-writable", "i", ""),
+    ("stream-u8-cancel-read", "i", "i"), ("stream-u8-cancel-write", "i", "i"),
+    ("future-u32-cancel-read", "i", "i"), ("future-u32-cancel-write", "i", "i")
 ]
 
 class WasmWriter {
@@ -56,6 +62,19 @@ class WasmWriter {
     func ToArray(): Array<UInt8> { return bytes.toArray() }
 }
 
+/**
+ * Component value types are s33. An index is non-negative, so a last group with bit 6 set needs one more byte.
+ * Without it, index 64 would be 0x40, a negative number like the codes of the primitive types.
+ */
+func WriteSleb33(out: WasmWriter, typeIdx: Int64): WasmWriter {
+    var rest = typeIdx
+    while (rest >= 0x40) {
+        out.Byte((rest & 0x7f) | 0x80)
+        rest >>= 7
+    }
+    return out.Byte(rest)
+}
+
 class WasmReader {
     var position: Int64 = 0
     let data: Array<UInt8>
@@ -75,6 +94,8 @@ class WasmReader {
         var result = 0
         for (shift in 0..35 : 7) {
             let value = Byte()
+            // The fifth byte of a u32 holds its last four bits.
+            if (shift == 28 && value > 0x0f) { break }
             result |= (value & 0x7f) << shift
             if (value < 0x80) { return result }
         }
@@ -355,6 +376,7 @@ func WitTokens(text: String): ArrayList<String> {
                 }
                 i++
             }
+            if (depth > 0) { throw WasmP3Error("invalid WIT: unterminated block comment") }
         } else if (source[i] == b'-' && at(i + 1) == b'>') {
             tokens.add("->")
             i += 2
@@ -375,7 +397,10 @@ func ReadWit(path: String): String {
     if (!FileInfo(path).isDirectory()) { return String.fromUtf8(File.readFrom(path)) }
     var text = ""
     for (info in Directory.readFrom(path) where info.isRegular() && info.path.toString().endsWith(".wit")) {
-        text += String.fromUtf8(File.readFrom(info.path)) + "\n"
+        let part = String.fromUtf8(File.readFrom(info.path))
+        // A comment must not run into the next file.
+        WitTokens(part)
+        text += part + "\n"
     }
     return text
 }
@@ -413,23 +438,36 @@ class WitWorldParser {
         if (found != token) { throw WasmP3Error("invalid WIT: expected '" + token + "' but found '" + found + "'") }
     }
 
+    // WIT names that differ only in case are the same name.
+    private func Declare(seen: HashSet<String>, kind: String, name: String): Unit {
+        let key = name.toAsciiLower()
+        if (seen.contains(key)) { throw WasmP3Error("invalid WIT: duplicate " + kind + " '" + name + "'") }
+        seen.add(key)
+    }
+
     func Exports(world: String): ArrayList<WitExport> {
         var start = -1
         var worlds = 0
+        let seenWorlds = HashSet<String>()
         for (i in 2..tokens.size where tokens[i - 2] == "world" && tokens[i] == "{") {
+            let name = tokens[i - 1].replace("%", "")
+            Declare(seenWorlds, "world", name)
             worlds++
-            if (world.isEmpty() || tokens[i - 1] == world) { start = i + 1 }
+            if (world.isEmpty() || name == world) { start = i + 1 }
         }
         if (start < 0) { throw WasmP3Error("world '" + world + "' is missing from the WIT") }
         if (world.isEmpty() && worlds > 1) { throw WasmP3Error("the WIT has several worlds, use --wasm-world") }
         next = start
         let result = ArrayList<WitExport>()
+        let seenExports = HashSet<String>()
         while (Peek() != "}") {
             let item = Take()
             if (item != "export" || Peek(ahead: 1) != ":" || (Peek(ahead: 2) != "func" && Peek(ahead: 2) != "async")) {
                 throw WasmP3Error("this WIT world needs wasm-tools with WASI 0.3 support (near '" + item + "')")
             }
-            result.add(Function())
+            let function = Function()
+            Declare(seenExports, "export", function.name)
+            result.add(function)
         }
         return result
     }
@@ -450,8 +488,10 @@ class WitWorldParser {
         Expect("func")
         Expect("(")
         let params = ArrayList<(String, String)>()
+        let seenParams = HashSet<String>()
         while (Peek() != ")") {
             let label = Take().replace("%", "")
+            Declare(seenParams, "parameter of '" + name + "'", label)
             Expect(":")
             params.add((label, Scalar()))
             if (Peek() != ")") { Expect(",") }
@@ -469,6 +509,11 @@ class WitWorldParser {
 
 func CheckP3Exports(core: CoreSurface, exports: ArrayList<WitExport>): Unit {
     for (item in exports) {
+        // Every supported WIT type flattens to one core value.
+        if (item.params.size > P3_MAX_FLAT_PARAMS) {
+            throw WasmP3Error("export '" + item.name + "' has " + item.params.size.toString() +
+                " parameters, at most 16 flat parameters supported for direct async lift")
+        }
         var params = ""
         for ((_, name) in item.params) { params += WitScalar(name).getOrThrow()[1] }
         let results = if (item.result.isEmpty()) { "" } else { WitScalar(item.result).getOrThrow()[1] }
@@ -507,11 +552,18 @@ class P3ComponentEncoder {
     private var stream = -1
     private var future = -1
     private var hasRun = false
+    private let exportNames = HashSet<String>()
 
     private func Added(space: Int64, count!: Int64 = 1): Int64 {
         let first = counts[space]
         counts[space] = first + count
         return first
+    }
+
+    private func LoadIndex(items: WasmReader, space: Int64): Int64 {
+        let index = items.Unsigned()
+        if (index >= counts[space]) { throw WasmP3Error("index out of bounds in component") }
+        return index
     }
 
     // Copies the WASI 0.2 component while tracking the size of every index space.
@@ -537,6 +589,11 @@ class P3ComponentEncoder {
                 }
                 case 11 => for (_ in 0..items.Unsigned()) { LoadExport(items) }
                 case _ => throw WasmP3Error("unsupported component section " + id.toString())
+            }
+            // The other sections hold types, instances or nested binaries, whose items are not decoded here.
+            let decoded = id == 2 || id == 6 || id == 8 || id == 10 || id == 11
+            if (decoded && !items.AtEnd()) {
+                throw WasmP3Error("trailing bytes in component section " + id.toString())
             }
             out.Byte(id).Unsigned(body.size).Bytes(body)
         }
@@ -565,7 +622,7 @@ class P3ComponentEncoder {
         let index = Added(P3_CORE_INSTANCE)
         let inlined = items.Byte() != 0
         if (!inlined) {
-            let from = items.Unsigned()
+            let from = LoadIndex(items, P3_CORE_MODULE)
             if (from == 0) { mainInstance = index }
             if (from == trampolineModule) { trampolineInstance = index }
         }
@@ -615,9 +672,9 @@ class P3ComponentEncoder {
         let code = items.Byte()
         if (code == 0) {
             items.Take(1)
-            items.Unsigned()
+            LoadIndex(items, P3_CORE_FUNC)
             LoadOptions(items)
-            items.Unsigned()
+            LoadIndex(items, P3_TYPE)
             Added(P3_FUNC)
             return
         }
@@ -661,9 +718,12 @@ class P3ComponentEncoder {
     private func LoadExport(items: WasmReader): Unit {
         let name = LoadExternName(items)
         if (name == "wasi:cli/run" || name.startsWith("wasi:cli/run@")) { hasRun = true }
-        Added(LoadSort(items))
-        items.Unsigned()
+        if (exportNames.contains(name)) { throw WasmP3Error("duplicate component export '" + name + "'") }
+        exportNames.add(name)
+        let space = LoadSort(items)
+        LoadIndex(items, space)
         if (items.Byte() != 0) { LoadExternDesc(items, define: false) }
+        Added(space)
     }
 
     private func One(section: Int64, item: WasmWriter): Unit {
@@ -701,13 +761,20 @@ class P3ComponentEncoder {
     private func ResultType(): Int64 { return DefineType(WasmWriter().Bytes([0x6a, 0, 0])) }
 
     private func TaskReturn(): Int64 {
-        if (taskReturn < 0) { taskReturn = Canon(WasmWriter().Bytes([9, 0]).Unsigned(ResultType()).Unsigned(0)) }
+        if (taskReturn < 0) {
+            taskReturn = Canon(WriteSleb33(WasmWriter().Bytes([9, 0]), ResultType()).Unsigned(0))
+        }
         return taskReturn
     }
 
     // Stream and future copies are async and read or write core memory.
     private func Copy(code: Int64, element: Int64): Int64 {
         return Canon(WasmWriter().Byte(code).Unsigned(element).Bytes([2, 6, 3]).Unsigned(memory))
+    }
+
+    // Synchronous, so the runtime may release the buffer as soon as the call returns.
+    private func Cancel(code: Int64, element: Int64): Int64 {
+        return Canon(WasmWriter().Byte(code).Unsigned(element).Byte(0))
     }
 
     private func AsyncBuiltin(slot: Int64): Int64 {
@@ -731,11 +798,15 @@ class P3ComponentEncoder {
             case "stream-u8-write" => Copy(0x10, stream)
             case "stream-u8-drop-readable" => Canon(WasmWriter().Byte(0x13).Unsigned(stream))
             case "stream-u8-drop-writable" => Canon(WasmWriter().Byte(0x14).Unsigned(stream))
+            case "stream-u8-cancel-read" => Cancel(0x11, stream)
+            case "stream-u8-cancel-write" => Cancel(0x12, stream)
             case "future-u32-new" => Canon(WasmWriter().Byte(0x15).Unsigned(future))
             case "future-u32-read" => Copy(0x16, future)
             case "future-u32-write" => Copy(0x17, future)
             case "future-u32-drop-readable" => Canon(WasmWriter().Byte(0x1a).Unsigned(future))
             case "future-u32-drop-writable" => Canon(WasmWriter().Byte(0x1b).Unsigned(future))
+            case "future-u32-cancel-read" => Cancel(0x18, future)
+            case "future-u32-cancel-write" => Cancel(0x19, future)
             case _ => throw WasmP3Error("unknown import " + name)
         }
     }
@@ -784,7 +855,7 @@ class P3ComponentEncoder {
         }
         let run = AliasCore(instance, "cjw_wasip3_run", P3_CORE_FUNC)
         let callback = AliasCore(instance, "cjw_wasip3_callback", P3_CORE_FUNC)
-        let runType = DefineType(WasmWriter().Bytes([0x43, 0, 0]).Unsigned(ResultType()))
+        let runType = DefineType(WriteSleb33(WasmWriter().Bytes([0x43, 0, 0]), ResultType()))
         One(8, WasmWriter().Bytes([0, 0]).Unsigned(run).Bytes([2, 6, 7]).Unsigned(callback).Unsigned(runType))
         One(5, WasmWriter().Byte(1).Unsigned(1).ExternName("run").Byte(1).Unsigned(Added(P3_FUNC)))
         One(11, WasmWriter().ExternName(P3_RUN_INTERFACE).Byte(5).Unsigned(Added(P3_INSTANCE)).Byte(0))
@@ -808,6 +879,7 @@ class P3ComponentEncoder {
     }
 
     func HasRun(): Bool { return hasRun }
+    func HasExport(name: String): Bool { return exportNames.contains(name) }
     func Finish(): Array<UInt8> { return out.ToArray() }
 }
 
@@ -826,4 +898,67 @@ func EncodeP3Component(base: Array<UInt8>, command: Bool, exports: ArrayList<Wit
     if (command) { encoder.ExportRun() }
     encoder.ExportFunctions(exports)
     return encoder.Finish()
+}
+
+// Every section, including those of nested binaries, must be known and end inside its parent.
+private func CheckP3Sections(data: Array<UInt8>): Unit {
+    let reader = ReadWasmHeader(data, COMPONENT_HEADER, "WebAssembly component")
+    while (!reader.AtEnd()) {
+        let id = reader.Byte()
+        let body = reader.Take(reader.Unsigned())
+        if (id == 1) { CoreSurface.Parse(body) }
+        if (id == 4) { CheckP3Sections(body) }
+        if (id > 11) { throw WasmP3Error("unsupported component section " + id.toString()) }
+    }
+}
+
+/**
+ * Checks the structure of a finished component. customRun accepts any version of wasi:cli/run, since an explicit
+ * adapter or WIT world may bring its own.
+ */
+func ValidateWasiP3Component(data: Array<UInt8>, command!: Bool = true, customRun!: Bool = false): Unit {
+    CheckP3Sections(data)
+    let component = P3ComponentEncoder()
+    component.LoadBase(data)
+    let run = component.HasExport(P3_RUN_INTERFACE) || (customRun && component.HasRun())
+    if (command && !run) { throw WasmP3Error("the WASI component does not export " + P3_RUN_INTERFACE) }
+}
+
+// Tries a component with an async function type and waitable-set.new instead of guessing from the version.
+func SupportsP3Async(wasmTools: String, probe: String, env: HashMap<String, String>): Bool {
+    let component = WasmWriter().Bytes(COMPONENT_HEADER).Section(7, WasmWriter().Bytes([1, 0x43, 0, 1, 0]))
+        .Section(8, WasmWriter().Bytes([1, 0x1f])).ToArray()
+    try {
+        File.writeTo(probe, component)
+        return execute(wasmTools, ["validate", "--features", "all", probe], environment: env,
+            stdOut: ProcessRedirect.Discard, stdErr: ProcessRedirect.Discard) == 0
+    } catch (_: Exception) {
+        return false
+    }
+}
+
+// Runs wasm-tools on the finished component if it supports WASI 0.3. The bundled 1.217 does not.
+func ValidateWithWasmTools(wasmTools: String, data: Array<UInt8>, file: String, env: HashMap<String, String>): Bool {
+    if (!SupportsP3Async(wasmTools, file, env)) { return true }
+    File.writeTo(file, data)
+    return execute(wasmTools, ["validate", "--features", "all", file], environment: env) == 0
+}
+
+// Encodes, validates and only then replaces output. Any failure leaves an existing output untouched.
+func PublishP3Component(base: Array<UInt8>, output: String, command: Bool, exports: ArrayList<WitExport>,
+    customAdapter!: Bool = false, customRun!: Bool = false,
+    validate!: (Array<UInt8>) -> Bool = { _: Array<UInt8> => true }): Bool {
+    try {
+        let component = EncodeP3Component(base, command, exports, customAdapter: customAdapter)
+        ValidateWasiP3Component(component, command: command, customRun: customAdapter || customRun)
+        if (!validate(component)) {
+            eprintln("error: wasm-tools rejected WASI component " + output)
+            return false
+        }
+        if (AtomicWriteBytes(output, component)) { return true }
+        eprintln("error: cannot publish WASI component " + output)
+    } catch (e: Exception) {
+        eprintln("error: " + e.message)
+    }
+    return false
 }

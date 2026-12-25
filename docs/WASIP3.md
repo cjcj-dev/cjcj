@@ -28,7 +28,8 @@ wasmtime run -W exceptions=y -W component-model-async=y -S p3=y app.wasm
 
 不含 async 的 WIT 交给 wasm-tools 处理。wasm-tools 1.217 不能解析 `async func`、`stream<T>` 和 `future<T>`，
 因此驱动自行编码含 async 的 WIT。这类 world 只能包含参数和结果为标量的函数导出，其他内容会报错。
-对应的 core 导出名与 WIT 函数名相同，使用同步 ABI，调用期间不会挂起。
+对应的 core 导出名与 WIT 函数名相同，使用同步 ABI，调用期间不会挂起，每个函数最多 16 个参数。
+重复的 world、导出和参数名，以及未闭合的块注释都会报错。名称比较不区分大小写。
 
 ## 编码过程
 
@@ -36,7 +37,9 @@ wasmtime run -W exceptions=y -W component-model-async=y -S p3=y app.wasm
 2. wasm-tools 用 reactor 适配器和 `cjcj:wasip3/async` 的占位模块生成 WASI 0.2 组件，并校验。
    wasi-libc 的 stdio、文件和 sockets 仍使用 0.2 接口。
 3. `packages/driver/src/WasmP3Component.cj` 把占位模块换成跳板表，追加 0.3 导入、async 内建函数和
-   `wasi:cli/run@0.3.0` 导出，再原子写入输出。
+   `wasi:cli/run@0.3.0` 导出。
+4. 驱动检查最终组件的结构。所用的 wasm-tools 能校验 0.3 组件时，再运行 `wasm-tools validate --features all`。
+   两项都通过后才原子写入输出，任何失败都保留原有文件。1.217 不支持 0.3，只做结构检查。
 
 显式的 `--wasm-adapter` 需要自行导出 `wasi:cli/run`，驱动保留该导出，不再生成 0.3 入口。
 
@@ -57,6 +60,8 @@ wasmtime run -W exceptions=y -W component-model-async=y -S p3=y app.wasm
 | `stream-u8-new`、`future-u32-new` | `() -> i64`，低 32 位为读端，高 32 位为写端 |
 | `stream-u8-read`、`stream-u8-write` | `(end i32, pointer i32, length i32) -> i32` |
 | `future-u32-read`、`future-u32-write` | `(end i32, pointer i32) -> i32` |
+| `stream-u8-cancel-read`、`stream-u8-cancel-write` | `(end i32) -> i32` |
+| `future-u32-cancel-read`、`future-u32-cancel-write` | `(end i32) -> i32` |
 | `stream-u8-drop-readable`、`stream-u8-drop-writable` | `(i32)` |
 | `future-u32-drop-readable`、`future-u32-drop-writable` | `(i32)` |
 

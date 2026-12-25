@@ -126,16 +126,18 @@ public class Wasm_CJNATIVE <: Gnu {
         validate.AppendArgs(["validate", base])
         encode.successors.add(validate)
         let asyncExports = exports
+        // A world encoded by wasm-tools may export wasi:cli/run itself.
+        let customRun = embedWit
+        let finished = ComponentTemp("final")
+        let tools = wasmTools
         validate.successors.add(Tool("PublishWasiP3Component", env, { =>
-            try {
-                let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(base)
-                if (ok && AtomicWriteBytes(output,
-                    EncodeP3Component(bytes, command, asyncExports, customAdapter: customAdapter))) { return true }
-                eprintln("error: cannot publish WASI component " + output)
-            } catch (e: WasmP3Error) {
-                eprintln("error: " + e.message)
+            let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(base)
+            if (!ok) {
+                eprintln("error: cannot read WASI component " + base)
+                return false
             }
-            return false
+            PublishP3Component(bytes, output, command, asyncExports, customAdapter: customAdapter, customRun: customRun,
+                validate: { component: Array<UInt8> => ValidateWithWasmTools(tools, component, finished, env) })
         }))
         return true
     }

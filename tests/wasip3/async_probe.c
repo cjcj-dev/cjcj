@@ -1,4 +1,5 @@
-// Stands in for the runtime's WASI 0.3 entry points and drives cjcj:wasip3/async directly.
+// Stands in for the runtime's WASI 0.3 entry points and drives cjcj:wasip3/async directly. The entry points are weak,
+// so a runtime that defines them replaces the probe.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,8 +24,12 @@ P3("future-u32-read") uint32_t future_read(int32_t reader, uint32_t *value);
 P3("future-u32-write") uint32_t future_write(int32_t writer, const uint32_t *value);
 P3("future-u32-drop-readable") void future_drop_reader(int32_t reader);
 P3("future-u32-drop-writable") void future_drop_writer(int32_t writer);
+P3("stream-u8-cancel-read") uint32_t stream_cancel_read(int32_t reader);
+P3("stream-u8-cancel-write") uint32_t stream_cancel_write(int32_t writer);
+P3("future-u32-cancel-read") uint32_t future_cancel_read(int32_t reader);
+P3("future-u32-cancel-write") uint32_t future_cancel_write(int32_t writer);
 
-enum { SUBTASK = 1, STREAM_READ = 2, FUTURE_READ = 4, RETURNED = 2 };
+enum { SUBTASK = 1, STREAM_READ = 2, FUTURE_READ = 4, RETURNED = 2, DROPPED = 1, CANCELLED = 2 };
 enum { EXIT = 0, WAIT = 2 };
 #define BLOCKED 0xffffffffu
 #define DELAY 20000000ull
@@ -44,8 +49,32 @@ static int32_t start_timer(void) {
     return (int32_t)(status >> 4);
 }
 
-__attribute__((export_name("cjw_wasip3_run"))) int32_t cjw_wasip3_run(void) {
+// A cancelled copy transfers nothing and leaves both ends usable.
+static void check_cancel(void) {
+    uint64_t stream = stream_new(), future = future_new();
+    int32_t stream_rx = (int32_t)stream, stream_tx = (int32_t)(stream >> 32);
+    int32_t future_rx = (int32_t)future, future_tx = (int32_t)(future >> 32);
+    uint8_t byte = 1;
+    uint32_t value = 1;
+    CHECK(stream_read(stream_rx, &byte, 1) == BLOCKED);
+    CHECK(stream_cancel_read(stream_rx) == CANCELLED);
+    CHECK(stream_write(stream_tx, &byte, 1) == BLOCKED);
+    CHECK(stream_cancel_write(stream_tx) == CANCELLED);
+    stream_drop_reader(stream_rx);
+    stream_drop_writer(stream_tx);
+    CHECK(future_read(future_rx, &value) == BLOCKED);
+    CHECK(future_cancel_read(future_rx) == CANCELLED);
+    CHECK(future_write(future_tx, &value) == BLOCKED);
+    CHECK(future_cancel_write(future_tx) == CANCELLED);
+    // A future writer may only be dropped after a write, or after the reader is gone.
+    future_drop_reader(future_rx);
+    CHECK(future_write(future_tx, &value) == DROPPED);
+    future_drop_writer(future_tx);
+}
+
+__attribute__((weak, export_name("cjw_wasip3_run"))) int32_t cjw_wasip3_run(void) {
     uint32_t payload[2];
+    check_cancel();
     set = set_new();
     started = now();
     CHECK(set_poll(set, payload) == 0);
@@ -69,7 +98,7 @@ __attribute__((export_name("cjw_wasip3_run"))) int32_t cjw_wasip3_run(void) {
     return WAIT | set << 4;
 }
 
-__attribute__((export_name("cjw_wasip3_callback"))) int32_t cjw_wasip3_callback(int32_t event, int32_t handle,
+__attribute__((weak, export_name("cjw_wasip3_callback"))) int32_t cjw_wasip3_callback(int32_t event, int32_t handle,
     int32_t result) {
     if (event == SUBTASK) {
         CHECK(handle == timer && result == RETURNED);
@@ -89,7 +118,7 @@ __attribute__((export_name("cjw_wasip3_callback"))) int32_t cjw_wasip3_callback(
     stream_drop_writer(writer);
     set_drop(set);
     CHECK(now() - started >= 2 * DELAY);
-    printf("wasip3 async clock, future and stream ok\n");
+    printf("wasip3 async clock, cancel, future and stream ok\n");
     fflush(stdout);
     return_run(0);
     // Cangjie's _start exits the process once main returns, so it has to come last.

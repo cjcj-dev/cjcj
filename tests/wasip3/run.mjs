@@ -23,6 +23,11 @@ const wasmtime = (...args) => run('wasmtime', [
 const read = name => fs.readFileSync(path.join(work, name));
 const target = '--target=wasm32-wasip3';
 const wit = path.join(here, 'demo.wit');
+// A runtime with its own WASI 0.3 entry points overrides the weak ones in async_probe.c.
+const symbols = await run(path.join(sdk, 'third_party/llvm/bin/llvm-nm'), ['--defined-only',
+  path.join(sdk, 'runtime/lib/wasm32_wasip3_cjnative/libcangjie-runtime.a')]);
+const nativeEntry = / T cjw_wasip3_run$/m.test(symbols.stdout);
+const probeOutput = nativeEntry ? '' : 'wasip3 async clock, cancel, future and stream ok\n';
 try {
   // The sysroot is wasi-sdk 25, so guest C objects use its P2 triple.
   for (const name of ['async_probe', 'exports'])
@@ -30,8 +35,8 @@ try {
       '--target=wasm32-wasip2', '--sysroot=' + sysroot, '-O2', '-c', path.join(here, name + '.c'), '-o', name + '.o',
     ]);
   const main = path.join(here, 'main.cj');
-  const compile = world => compiler([
-    target, main, 'async_probe.o', 'exports.o', '--wasm-async', '--wasm-wit', wit, '--wasm-world', world, '-o', 'app.wasm',
+  const compile = (world, input = wit) => compiler([
+    target, main, 'async_probe.o', 'exports.o', '--wasm-async', '--wasm-wit', input, '--wasm-world', world, '-o', 'app.wasm',
   ]);
   await compile('demo');
   const component = read('app.wasm');
@@ -39,14 +44,29 @@ try {
   for (const name of ['wasi:cli/run@0.3.0', 'wasi:clocks/monotonic-clock@0.3.0'])
     assert.ok(component.includes(name), 'missing ' + name);
   const app = await wasmtime('app.wasm');
-  assert.equal(app.stdout, 'wasip3 async clock, future and stream ok\nwasip3 main\np3 caught\n');
+  assert.equal(app.stdout, probeOutput + 'wasip3 main\np3 caught\n');
   assert.equal((await wasmtime('--invoke', 'async-add(40, 2)', 'app.wasm')).stdout.trim(), '42');
-  console.log('PASS wasm32-wasip3 command: @When, println, EH, async clock, waitable set, future and stream');
+  console.log('PASS wasm32-wasip3 command: @When, println, EH, ' + (nativeEntry
+    ? 'runtime entry point overriding the probe' : 'async clock, waitable set, cancel, future and stream'));
   await assert.rejects(compile('incompatible'), error => error.code !== 0 && /missing core export 'missing'/.test(error.stderr));
   assert.deepEqual(read('app.wasm'), component);
   await assert.rejects(compile('absent'), error => error.code !== 0 && /world 'absent' is missing/.test(error.stderr));
   assert.deepEqual(read('app.wasm'), component);
-  console.log('PASS incompatible and missing --wasm-world rejected with prior output preserved');
+  const add = 'export async-add: async func(a: u32, b: u32) -> u32;';
+  const many = Array.from({ length: 17 }, (_, i) => `p${i}: u32`).join(', ');
+  for (const [text, diagnostic] of [
+    [`world demo { ${add} ${add} }`, /duplicate export 'async-add'/],
+    [`world demo { ${add.replace('b:', 'a:')} }`, /duplicate parameter of 'async-add' 'a'/],
+    [`world demo { ${add} } world demo { ${add} }`, /duplicate world 'demo'/],
+    [`world demo { ${add} } /* open`, /unterminated block comment/],
+    [`world demo { export async-add: async func(${many}) -> u32; }`, /at most 16 flat parameters supported/],
+  ]) {
+    fs.writeFileSync(path.join(work, 'bad.wit'), 'package cjcj:bad;\n' + text + '\n');
+    await assert.rejects(compile('demo', path.join(work, 'bad.wit')),
+      error => error.code !== 0 && diagnostic.test(error.stderr));
+    assert.deepEqual(read('app.wasm'), component);
+  }
+  console.log('PASS incompatible, missing and invalid --wasm-wit worlds rejected with prior output preserved');
 
   fs.writeFileSync(path.join(work, 'lib.cj'), 'package example\npublic func add(a: Int32, b: Int32): Int32 { a + b }\n');
   for (const world of ['demo', 'sync']) {
