@@ -86,5 +86,5 @@ OFFICIAL_TC="$REF" SELFHOST_TC="$SDK" SELFHOST_CJC="$SDK/bin/cjc" python3 tests/
 | 枚举和数组 | `enum_zero_offsets_gate.py`、`varray_source_diag_gate.py` | `enum_zero_offsets_fixtures`、`varray_source_diag_fixtures` |
 | 动态载荷 | `erased_dynpayload_gate.mjs`、`erased_dynpayload_gate.test.mjs` | `erased_dynpayload_fixtures` |
 | 聚合类型 | `cjcjcg_aggregate_ctype_gate.py`、`cjcjcg_aggregate_ctype_report_gate.py`、`cjcjcg_aggregate_ctype_gate.test.mjs` | `cjcjcg_aggregate_ctype_fixtures` |
-| 浏览器编译器 SDK 打包 | `build_browser_wasm_sdk.sh` | — |
+| 浏览器编译器 SDK 打包与自测 | `build_browser_cjc.sh`、`build_browser_wasm_sdk.sh` | `browser_sdk`、`lltext_wasm_js` |
 | 堆聚合与拷贝 | `cjcjcg_heapagg_gate.py`、`cjcjcg_heapagg_report_gate.py`、`cjcjcg_zero_layout_copy_gate.py`、`cjcjcg_cpointer_payload_gate.py` | `cjcjcg_heapagg_fixtures`、`cjcjcg_zero_layout_copy_fixtures`、`cjcjcg_cpointer_payload_fixtures` |

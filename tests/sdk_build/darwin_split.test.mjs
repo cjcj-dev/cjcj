@@ -47,12 +47,12 @@ test('phase validation pins staticlibs to Linux and link to macOS for both Darwi
   assert.throws(() => validateStage3Phase({ stage: 'stage3', platform: 'darwin-arm64', phase: 'bogus' }, 'linux'), /invalid --phase/);
 });
 
-test('staticlibs phase compiles the 19 static build-members and leaves packages/cjc as the only executable', () => {
+test('staticlibs phase compiles the 20 static build-members and leaves packages/cjc as the only executable', () => {
   const members = staticlibMembers(workspace);
-  assert.equal(members.length, 19);
+  assert.equal(members.length, 20);
   assert.ok(!members.includes('packages/cjc'));
   assert.ok(!members.includes('packages/compiler_unittest'), 'compiler_unittest is not a build-member');
-  assert.equal(checkStaticlibMembers(root, members).length, 19);
+  assert.equal(checkStaticlibMembers(root, members).length, 20);
   const rewritten = rewriteBuildMembers(workspace, members);
   assert.deepEqual(workspaceBuildMembers(rewritten), members);
   const testMembersSection = rewritten.split('test-members')[1];
@@ -60,7 +60,7 @@ test('staticlibs phase compiles the 19 static build-members and leaves packages/
   assert.throws(() => staticlibMembers(rewritten), /must include packages\/cjc/);
 });
 
-test('none of the 19 staticlib packages declares or expands a macro package', () => {
+test('none of the 20 staticlib packages declares or expands a macro package', () => {
   for (const member of staticlibMembers(workspace)) {
     const stack = [path.join(root, member, 'src')];
     while (stack.length) {

@@ -89,6 +89,7 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::option',
       'cjcj::lex',
       'cjcj::ast',
+      'cjcj::lltext',
     ]),
   }),
   Object.freeze({
@@ -162,7 +163,8 @@ export const CI_TEST_SHARDS = Object.freeze([
       'ASTCABICompatibilityTest', 'ASTContextLookupTest', 'ASTTypeValidatorDiagnosticTest',
       'ArenaMonoSourceTest', 'BodyTypeckResultsTest', 'BoundMethodReferenceTest', 'CGModuleTest',
       'CallArgumentChoicesTest', 'CheckCjdTest', 'CjoValidationDiagnosticTest', 'CjoVersionTest',
-      'ConditionalCompilationTest', 'ConstructorReceiverPipelineTest', 'DesugarFastPathsTest',
+      'ConditionalCompilationTest', 'ConstructorReceiverPipelineTest', 'DeadCodeWarningsTest',
+      'DesugarFastPathsTest', 'DiagnosticRangeCollisionTest',
       'DriverToolOptionsTest', 'EngineTest', 'GIMResolverIntegrationTest', 'HltConformanceFixesTest',
       'InitializationControlFlowTest', 'LocalCaptureSourceTest', 'NumericAliasBackportTest',
       'ObjCPreambleTest', 'OverrideFunctionResolverTest', 'ParseIncrTest',

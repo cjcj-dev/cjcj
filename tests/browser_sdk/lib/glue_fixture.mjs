@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '../../..');
-const GENERATOR = path.join(repoRoot, 'packages/driver/src/WasmJsAdapterGenerator.cj');
+const GENERATOR = path.join(repoRoot, 'packages/sema/src/NativeFFI/WasmJS/WasmJsAdapterGenerator.cj');
 
 function block(src, name) {
   const m = src.match(new RegExp(`private let ${name} = """\\n([\\s\\S]*?)\\n"""`));
