@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
-import { AUTO_SCAN_LIMIT, resolveSeedRun } from '../../build/ci/runs.mjs';
+import { AUTO_SCAN_LIMIT, MAX_UNACQUIRED_ATTEMPTS, rerunUnacquired, resolveSeedRun } from '../../build/ci/runs.mjs';
 import { APPLE_SDKS_PACK_RUNNER, DARWIN_SMOKE_RUNNER } from '../../build/ci/config.mjs';
 import { planPrepare } from '../../build/ci/plans.mjs';
 import { computeReleasePlan } from '../../build/release-plan.mjs';
@@ -46,6 +46,7 @@ test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin stays on Ap
   for (const [name, workflow] of Object.entries({ prepare, release })) {
     const { 'runs-on': runner, steps } = workflow.jobs['apple-sdks-pack'];
     assert.equal(runner, APPLE_SDKS_PACK_RUNNER, name);
+    assert.ok(workflow.jobs['apple-sdks-pack']['timeout-minutes'] <= 20, `${name}: packing takes about 7 minutes`);
     const zstd = steps.findIndex((s) => s.run === 'command -v zstd || brew install zstd');
     const pack = steps.findIndex((s) => s.run === 'node build/setup.mjs apple-sdks');
     assert.ok(zstd >= 0 && zstd < pack, `${name} ensures zstd before packing`);
@@ -187,7 +188,7 @@ test('smoke-darwin runs both packaged Darwin SDKs on Apple Silicon and gates pub
   const smoke = release.jobs['smoke-darwin'];
   assert.equal(smoke['runs-on'], DARWIN_SMOKE_RUNNER);
   assert.equal(smoke.strategy, undefined);
-  assert.ok(smoke['timeout-minutes'] <= 30);
+  assert.ok(smoke['timeout-minutes'] <= 15, 'the smoke takes under 5 minutes');
   // Only the packages tested below: the Darwin cross packages wait for cross-std-*, the smoke does not.
   assert.deepEqual(smoke.needs, ['plan', 'package-darwin-native', 'package-darwin-x64']);
   assert.deepEqual(release.jobs['package-darwin-native'].needs, ['plan', 'host-sdk-extras-darwin', 'apple-sdks-probe', 'apple-sdks-pack']);
@@ -299,4 +300,78 @@ test('auto run discovery scans 100 runs in one bounded API page', () => {
   assert.match(url, /^repos\/o\/r\/actions\/workflows\/release\.yml\/runs\?/);
   assert.equal(new URL(url, 'https://api.github.com/').searchParams.get('per_page'), '100');
   assert.ok(!calls[0].includes('--paginate'), 'listing must stay a single bounded request');
+});
+
+// The annotations are the ones GitHub left on real jobs of these runs.
+const NOT_ACQUIRED = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+const CAPACITY = 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.';
+
+function rerun(jobs, { attempt = 1, annotations = {} } = {}) {
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    const url = args.find((arg) => arg.startsWith('repos/')) ?? '';
+    if (url.includes('/jobs?')) return jobs.map((job) => JSON.stringify(job)).join('\n');
+    const check = /\/check-runs\/(\d+)\/annotations$/.exec(url);
+    return check ? (annotations[check[1]] ?? []).join('\n') : '';
+  };
+  const error = rerunUnacquired({ repo: 'o/r', runId: '7', attempt, gh });
+  return { error, reruns: calls.filter(([command]) => command === 'run') };
+}
+const done = { id: 1, name: 'plan', conclusion: 'success', steps: [{ name: 'x', conclusion: 'success' }] };
+const skipped = { id: 2, name: 'publish', conclusion: 'skipped', steps: [] };
+const queuedOut = (id, name) => ({ id, name, conclusion: 'cancelled', steps: [] });
+
+test('a run is rerun when all it lacks is a hosted runner', () => {
+  // Release #51388430605, attempt 1: smoke-darwin was the only one of 73 jobs that did not pass.
+  const jobs = [done, queuedOut(158826866999, 'smoke-darwin'), skipped];
+  const annotations = { 158826866999: [CAPACITY, NOT_ACQUIRED] };
+  const expected = [['run', 'rerun', '7', '--failed', '--repo', 'o/r']];
+  assert.deepEqual(rerun(jobs, { annotations }), { error: null, reruns: expected });
+  assert.deepEqual(rerun(jobs, { annotations, attempt: MAX_UNACQUIRED_ATTEMPTS - 1 }).reruns, expected);
+  const capped = rerun(jobs, { annotations, attempt: MAX_UNACQUIRED_ATTEMPTS });
+  assert.match(capped.error, /attempt 3 of at most 3/);
+  assert.deepEqual(capped.reruns, [], 'reruns are bounded');
+  assert.throws(() => rerun(jobs, { annotations, attempt: NaN }), /invalid run attempt/);
+});
+
+test('real failures and cancellations by a person are never rerun', () => {
+  const smoke = queuedOut(8, 'smoke-darwin');
+  const annotations = { 8: [NOT_ACQUIRED] };
+  const failure = { id: 9, name: 'cross-std-linux', conclusion: 'failure', steps: done.steps };
+  const stopped = { id: 10, name: 'stdlib-shard', conclusion: 'cancelled', steps: done.steps };
+  for (const [jobs, options, reason] of [
+    // Release #51278312228: smoke-darwin queued out, but other jobs of the run had failed.
+    [[done, smoke, failure], { annotations }, /failed on a runner: cross-std-linux/],
+    [[done, smoke, stopped], { annotations }, /failed on a runner: stdlib-shard/],
+    // Job 158305945158 of Release #51243834390: cancelled with the run before it had a runner.
+    // It looks the same in the job list but has no annotation.
+    [[done, smoke], {}, /cancelled for another reason: smoke-darwin/],
+    [[done, smoke], { annotations: { 8: [CAPACITY] } }, /cancelled for another reason/],
+    [[done, smoke, queuedOut(11, 'apple-sdks-pack')], { annotations }, /cancelled for another reason: apple-sdks-pack/],
+    [[done, skipped], {}, /no failed job listed/],
+    // Prepare #50127611622: only cache warmers queued out, and native-base-darwin-arm64 needs them.
+    [[done, queuedOut(8, 'llvm-shard-darwin-arm64 (1)')], { annotations }, /only optional cache warmers/],
+  ]) {
+    const { error, reruns } = rerun(jobs, options);
+    assert.match(error, reason);
+    assert.deepEqual(reruns, []);
+  }
+});
+
+test('the rerun workflow watches the workflows with macOS jobs, off macOS and with minimal permissions', () => {
+  const workflow = yaml('.github/workflows/rerun-unacquired.yml');
+  assert.deepEqual(workflow.on, { workflow_run: { workflows: [prepare.name, release.name], types: ['completed'] } });
+  assert.deepEqual(workflow.permissions, { contents: 'read', checks: 'read', actions: 'write' });
+  const { if: condition, 'runs-on': runner, 'timeout-minutes': timeout, steps } = workflow.jobs.rerun;
+  // Attempt 1 of Release #51388430605 ended as failure although its only bad job was cancelled.
+  assert.equal(condition, ['failure', 'cancelled'].map((end) => `github.event.workflow_run.conclusion == '${end}'`).join(' || '));
+  assert.match(runner, /^ubuntu-/);
+  assert.ok(timeout <= 10);
+  // The token can write: only the default branch's own code may run, never the triggering head.
+  assert.equal(steps.find((s) => s.uses?.startsWith('actions/checkout@')).with, undefined);
+  const { env, run } = steps.at(-1);
+  assert.equal(run, 'node build/ci.mjs rerun-unacquired');
+  assert.equal(env.RUN_ID, '${{ github.event.workflow_run.id }}');
+  assert.equal(env.RUN_ATTEMPT, '${{ github.event.workflow_run.run_attempt }}');
 });

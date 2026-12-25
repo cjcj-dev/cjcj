@@ -216,7 +216,7 @@ jobs:
     # Intel on purpose: hosted arm64 macOS runners queue out under capacity limits, and the
     # macOS 15 images carry the same Xcode SDKs and universal compiler-rt on both architectures.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -1717,7 +1717,7 @@ jobs:
       && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       RUN_ARM64: ${{ needs.plan.outputs.run_package_darwin_native }}
       RUN_X64: ${{ needs.plan.outputs.run_package_darwin_x64 }}

@@ -532,6 +532,12 @@ export const SUBCOMMANDS = Object.freeze({
     const { seeded, skipped } = seedCache(options.from, options.dir);
     console.log(`llvm-shard: seeded ${seeded} shard sccache files into ${options.dir} (${skipped} already present)`);
   },
+  async 'rerun-unacquired'() {
+    const { rerunUnacquired } = await import('./ci/runs.mjs');
+    const { GITHUB_REPOSITORY: repo, RUN_ID: runId, RUN_ATTEMPT: attempt } = process.env;
+    const error = rerunUnacquired({ repo, runId, attempt: Number(attempt) });
+    console.log(error ? `run ${runId} is not rerun: ${error}` : `run ${runId}: rerunning the jobs that never got a runner`);
+  },
   async 'download-start'(options) {
     const { startDownload } = await import('./ci/background-download.mjs');
     const list = startDownload({ name: options.name, artifacts: process.env.ARTIFACTS, dir: options.dir });

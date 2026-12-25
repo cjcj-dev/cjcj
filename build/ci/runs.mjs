@@ -139,7 +139,7 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
     '--paginate',
     `repos/${repo}/actions/runs/${runId}/jobs?per_page=${JOBS_PER_PAGE}&filter=latest`,
     '--jq',
-    '.jobs[] | {name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
+    '.jobs[] | {id, name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
   ]);
   return out
     .split(/\r?\n/)
@@ -182,6 +182,39 @@ export function prepareRunConclusionError({ repo, runId, conclusion, gh = defaul
     .filter((name) => !builtBases.has(name));
   if (unbuilt.length) return `${expected} (cache warmers failed and ${unbuilt.join(', ')} did not succeed)`;
   return null;
+}
+
+/** Attempts a run may reach through automatic reruns; the first, manual one included. */
+export const MAX_UNACQUIRED_ATTEMPTS = 3;
+const NOT_ACQUIRED_RE = /^The job was not acquired by Runner of type hosted\b/;
+
+/**
+ * Why a red run must not be rerun, or null when all that went wrong is that GitHub had no hosted
+ * runner to give. It gives up on a queued job after 15 minutes, before the job's own
+ * timeout-minutes starts, and ends it cancelled with no steps. A cancellation by a person looks
+ * the same in the job list, so only the annotation GitHub leaves on the job counts.
+ */
+export function unacquiredRerunError({ repo, runId, attempt, gh = defaultGh }) {
+  if (!(Number.isInteger(attempt) && attempt > 0)) throw Error(`invalid run attempt '${attempt}'`);
+  if (attempt >= MAX_UNACQUIRED_ATTEMPTS) return `attempt ${attempt} of at most ${MAX_UNACQUIRED_ATTEMPTS}`;
+  const failed = listRunJobs({ repo, runId, gh }).filter((job) => !PASSING_JOB_CONCLUSIONS.has(job.conclusion));
+  if (!failed.length) return 'no failed job listed';
+  // Such a Prepare is usable as it is (prepareRunConclusionError), and the native bases depend on
+  // the warmers: a rerun would build them all over again.
+  if (failed.every((job) => PREPARE_CACHE_WARMER_JOB_RE.test(job.name))) return 'only optional cache warmers did not pass';
+  const ran = failed.filter((job) => job.conclusion !== 'cancelled' || job.steps.length);
+  if (ran.length) return `failed on a runner: ${ran.map((job) => job.name).join(', ')}`;
+  const other = failed.filter((job) => !gh(['api', `repos/${repo}/check-runs/${job.id}/annotations`, '--jq', '.[].message'])
+    .split(/\r?\n/).some((message) => NOT_ACQUIRED_RE.test(message)));
+  if (other.length) return `cancelled for another reason: ${other.map((job) => job.name).join(', ')}`;
+  return null;
+}
+
+/** Reruns the jobs that never got a runner, with their dependents; returns why not, or null. */
+export function rerunUnacquired({ repo, runId, attempt, gh = defaultGh }) {
+  const error = unacquiredRerunError({ repo, runId, attempt, gh });
+  if (!error) gh(['run', 'rerun', String(runId), '--failed', '--repo', repo]);
+  return error;
 }
 
 /**
