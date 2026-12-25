@@ -88,20 +88,48 @@ private func substituteImportedTypeAliasTy(typeManager: TypeManager, packageDecl
     }
 }
 
-private func findCoreImplicitDeclInMap(instance: CompilerInstance, name: String): Option<Decl> {
+private let IMPLICIT_USED_CORE_DECL_NAMES: Array<String> = [
+    "CJ_CORE_ExecAtexitCallbacks",
+    "getCommandLineArgs",
+    "eprintln",
+    "handleException",
+    "reportResetFailureV1",
+    "OutOfMemoryError",
+    "Error",
+    "Exception",
+    "IndexOutOfBoundsException",
+    "NegativeArraySizeException",
+    "createOverflowExceptionMsg",
+    "createArithmeticExceptionMsg",
+    "SpawnException",
+    "Thread"
+]
+
+private func appendCoreImplicitDeclsFromMap(instance: CompilerInstance, name: String, out: ArrayList<Decl>): Bool {
+    var found = false
     if (let Some(packageMap) <- instance.resolvedPackageMemberDeclsMap.get("std.core")) {
         if (let Some(decls) <- packageMap.get(name)) {
             for (decl in decls) {
                 if (decl.identifier.Val() == name) {
-                    return Some(decl)
+                    out.add(decl)
+                    found = true
                 }
             }
         }
     }
-    return None
+    if (let Some(implicitMap) <- instance.resolvedImplicitPackageMemberDeclsMap.get("std.core")) {
+        if (let Some(decl) <- implicitMap.get(name)) {
+            if (decl.identifier.Val() == name) {
+                out.add(decl)
+                found = true
+            }
+        }
+    }
+    return found
 }
 
-private func findCoreImplicitDeclInPackages(packageDecls: ArrayList<PackageDecl>, name: String): Option<Decl> {
+private func appendCoreImplicitDeclsFromPackages(packageDecls: ArrayList<PackageDecl>, name: String,
+    out: ArrayList<Decl>): Unit {
     for (packageDecl in packageDecls) {
         let pkg = packageDecl.srcPackage
         if (pkg.fullPackageName != "std.core") {
@@ -110,17 +138,16 @@ private func findCoreImplicitDeclInPackages(packageDecls: ArrayList<PackageDecl>
         for (file in pkg.files) {
             for (decl in file.decls) {
                 if (decl.identifier.Val() == name) {
-                    return Some(decl)
+                    out.add(decl)
                 }
             }
             for (decl in file.exportedInternalDecls) {
                 if (decl.identifier.Val() == name) {
-                    return Some(decl)
+                    out.add(decl)
                 }
             }
         }
     }
-    return None
 }
 
 extend TypeCheckerImpl {
@@ -664,15 +691,9 @@ extend TypeChecker {
     private func GetImplicitUsedCoreDecls(): ArrayList<Decl> {
         let out = ArrayList<Decl>()
         if (let Some(instance) <- impl.ci) {
-            for (name in ["CJ_CORE_ExecAtexitCallbacks", "getCommandLineArgs", "eprintln", "handleException", "reportResetFailureV1",
-                "NegativeArraySizeException", "createOverflowExceptionMsg", "createArithmeticExceptionMsg",
-                "SpawnException"]) {
-                let decl = match (findCoreImplicitDeclInMap(instance, name)) {
-                    case Some(value) => Some(value)
-                    case None => findCoreImplicitDeclInPackages(instance.packageDecls, name)
-                }
-                if (let Some(found) <- decl) {
-                    out.add(found)
+            for (name in IMPLICIT_USED_CORE_DECL_NAMES) {
+                if (!appendCoreImplicitDeclsFromMap(instance, name, out)) {
+                    appendCoreImplicitDeclsFromPackages(instance.packageDecls, name, out)
                 }
             }
         }
