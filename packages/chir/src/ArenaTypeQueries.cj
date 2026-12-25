@@ -730,9 +730,31 @@ private func ArenaPushBounds(types: ChirTypeReader, ty: ChirTypeId, work: ArrayL
 }
 
 public func ArenaGetInstMap(types: ChirTypeInterner, root: ChirTypeId): HashMap<ChirTypeId, ChirTypeId> {
+    return ArenaCollectInstMap(types, [StripAllRefs(types, root)])
+}
+
+// Mirrors C++ CHIR/Utils/Utils.cpp:803-821 GetInstMapFromCustomDefAndParent:
+// for an ExtendDef, include its own implemented interfaces in addition to extendedType.
+public func ArenaGetDefInstMap(types: ChirTypeInterner, def: DefSlot): HashMap<ChirTypeId, ChirTypeId> {
+    if (def.extendedType == ARENA_INVALID_ID) {
+        return ArenaGetInstMap(types, def.typeId)
+    }
+    let roots = ArrayList<ChirTypeId>()
+    let parents = ArenaTypeHierarchy(types).DirectParents(def, HashMap<ChirTypeId, ChirTypeId>())
+    for (ty in parents) { roots.add(StripAllRefs(types, ty)) }
+    roots.add(StripAllRefs(types, def.extendedType))
+    return ArenaCollectInstMap(types, roots.toArray())
+}
+
+private func ArenaCollectInstMap(types: ChirTypeInterner, roots: Array<ChirTypeId>): HashMap<ChirTypeId, ChirTypeId> {
     let result = HashMap<ChirTypeId, ChirTypeId>()
     let seen = HashSet<ChirTypeId>()
-    let work = ArrayList<ChirTypeId>([StripAllRefs(types, root)])
+    let work = ArrayList<ChirTypeId>()
+    var idx = roots.size
+    while (idx > 0) {
+        idx--
+        work.add(roots[idx])
+    }
     let hierarchy = ArenaTypeHierarchy(types)
     while (!work.isEmpty()) {
         let ty = work.remove(at: work.size - 1)

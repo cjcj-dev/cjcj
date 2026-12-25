@@ -2819,7 +2819,10 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                 stat.solution = None
                 // Use the types synthesized for this candidate, not FuncArg.ty: other candidates and the speculative
                 // check in PropagatePlaceholderAndSolve overwrite that field and discard their diagnostics.
-                if (HasInvalidArgTy(stat.argTys)) {
+                // Check ds.HasError() before emitting ignoredEnumCtor diagnostics so generic enum constructors
+                // without type arguments do not suppress the enclosing call's sema_unable_to_infer_generic_func
+                // (mirrors C++ TypeArgumentInference.cpp:525-586).
+                if (HasInvalidArgTy(stat.argTys) || ds.HasError()) {
                     hasInvalidArg.value = true
                 }
                 for (idx3 in stat.ignoredEnumCtor) {
@@ -2905,7 +2908,7 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
                 diagInfo = error
             }
         }
-        if (typeMappings.isEmpty() && !hasInvalidArg.value && !ds.HasError()) {
+        if (typeMappings.isEmpty() && !hasInvalidArg.value) {
             DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
         }
         ds.ReportDiag()

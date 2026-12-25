@@ -1834,10 +1834,14 @@ public class StructInheritanceChecker {
     }
 
     // Properties of one name with different modes are overloads: neither implements the other.
+    // Static properties cannot be overloaded by mode.
     private func CheckPropImplRelation(parent: MemberSignature, child: MemberSignature): Bool {
         let parentProp = (parent.decl.getOrThrow() as PropDecl) ?? return false
         let childProp = (child.decl.getOrThrow() as PropDecl) ?? return false
-        return HasSameDataType(parent, child) && PropertyMode(parentProp) == PropertyMode(childProp)
+        if (parentProp.TestAttr(Attribute.STATIC) && childProp.TestAttr(Attribute.STATIC)) {
+            return true
+        }
+        return PropertyMode(parentProp) == PropertyMode(childProp)
     }
 
     private func CheckInheritedPropOverload(parent: MemberSignature, child: MemberSignature): Unit {

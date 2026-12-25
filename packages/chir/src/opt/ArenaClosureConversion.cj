@@ -3147,7 +3147,7 @@ private class ArenaClosureConversionPass {
         if (!IsClosureClass(actual) || !IsClosureClass(needed)) { return input }
         let wanted = StripRefs(needed)
         let have = StripRefs(actual)
-        let boxed = if (IsSpecializedBase(wanted) && !InheritsClosureBase(have, types.ReadType(wanted).defId)) {
+        let boxed = if (IsSpecializedBase(wanted) && !CanDirectCastSpecializedClosure(have, wanted)) {
             WrapSpecializedBase(body, block, before, input, wanted)
         } else { input }
         if (ValueType(body, boxed) == needed) { return boxed }
@@ -3159,6 +3159,52 @@ private class ArenaClosureConversionPass {
         while (IsClosureClass(current)) {
             if (types.ReadType(current).defId == base) { return true }
             current = Parent(current)
+        }
+        return false
+    }
+
+    // Mirrors C++ CHIR/Transformation/ClosureConversion.cpp:705-707,2880-2890:
+    // Only wrap $Cg-only closures (or ABI-incompatible specialized bases) in $Cw.
+    // Preserving the original closure object across variance upcasts keeps its runtime
+    // TypeInfo intact for `is` checks while reusing the ABI-identical inline $i slot.
+    private func CanDirectCastSpecializedClosure(derived: ChirTypeId, wantedBase: ChirTypeId): Bool {
+        let wantedDefId = types.ReadType(wantedBase).defId
+        if (InheritsClosureBase(derived, wantedDefId)) { return true }
+        let wantedModal = types.ReadType(wantedBase).modal
+        if (types.ReadType(derived).modal != wantedModal) { return false }
+        var current = derived
+        var haveSpec = ARENA_INVALID_ID
+        while (IsClosureClass(current)) {
+            if (IsSpecializedBase(current)) {
+                haveSpec = current
+                break
+            }
+            current = Parent(current)
+        }
+        if (haveSpec == ARENA_INVALID_ID || types.ReadType(haveSpec).modal != wantedModal) { return false }
+        let haveDef = types.ReadDefinition(types.ReadType(haveSpec).defId)
+        let wantedDef = types.ReadDefinition(wantedDefId)
+        if (haveDef.methods.len == 0 || wantedDef.methods.len == 0) { return false }
+        let haveSig = Args(types.ReadFunction(types.DeclarationIdAt(haveDef.methods, 0)).signature)
+        let wantedSig = Args(types.ReadFunction(types.DeclarationIdAt(wantedDef.methods, 0)).signature)
+        if (haveSig.size != wantedSig.size || haveSig.size < 1) { return false }
+        for (i in 1..haveSig.size) {
+            if (!SamePhysicalClosureSlotABI(haveSig[i], wantedSig[i])) { return false }
+        }
+        return true
+    }
+
+    private func SamePhysicalClosureSlotABI(a: ChirTypeId, b: ChirTypeId): Bool {
+        if (a == b) { return true }
+        let rowA = types.ReadType(a)
+        let rowB = types.ReadType(b)
+        if (rowA.kind == ccRefKind && rowB.kind == ccRefKind) { return true }
+        let tupleKind = UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE))
+        if (rowA.kind == tupleKind && rowB.kind == tupleKind && rowA.argLen == rowB.argLen) {
+            for (i in 0..rowA.argLen) {
+                if (!SamePhysicalClosureSlotABI(types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
+            }
+            return true
         }
         return false
     }
@@ -3625,7 +3671,7 @@ private class ArenaClosureConversionPass {
                     let source = ValueType(body, value)
                     if (IsSpecializedBase(target) && IsClosureClass(source)) {
                         let base = StripRefs(target)
-                        if (!InheritsClosureBase(StripRefs(source), types.ReadType(base).defId)) {
+                        if (!CanDirectCastSpecializedClosure(StripRefs(source), base)) {
                             let block = body.ReadLink(expr).parent
                             EnsureUnfrozen(body)
                             body.ReplaceOperand(expr, 0, WrapSpecializedBase(body, block, expr, value, base))

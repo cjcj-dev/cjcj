@@ -114,7 +114,7 @@ extend Translator {
             if (let Some(current) <- currentFunc) {
                 let parent = types.ReadFunction(current).owner
                 if (parent != ARENA_INVALID_ID && parent != fn.owner) {
-                    let bindings = ArenaGetInstMap(pool, DeclReceiverType(types.ReadDefinition(parent)))
+                    let bindings = ArenaGetDefInstMap(pool, types.ReadDefinition(parent))
                     for (i in 0..params.size) {
                         outerDeclaredTypes[i] = bindings.get(params[i]) ?? params[i]
                     }

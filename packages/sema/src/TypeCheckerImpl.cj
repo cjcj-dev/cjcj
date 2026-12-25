@@ -536,7 +536,7 @@ public class TypeCheckerImpl {
         if (let Some(value) <- interfaceDecl) {
             let baseDecl = Ty.GetDeclPtrOfTy(decl.GetTy())
             let name = if (let Some(base) <- baseDecl) { base.identifier.Val() } else { Ty.ToString(decl.GetTy()) }
-            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_inherit_duplicate_interface, triggerNode, arguments: [DeclKindToString(decl), name,
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_inherit_duplicate_interface, triggerNode, triggerNode.begin, arguments: [DeclKindToString(decl), name,
                     value.identifier.Val()]).Emit()
         }
     }

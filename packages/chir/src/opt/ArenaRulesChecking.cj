@@ -372,6 +372,7 @@ public class ArenaRulesChecking {
         }
         if (ArenaHasAttr(attrs, Attribute.SKIP_ANALYSIS)) { return }
         let flow = analysis ?? return ()
+        let liveExpr = CollectLiveExprs(body, flow)
         let report = { e: ExprId =>
             let kind = ArenaKind(body, e)
             let result = body.ReadExpr(e).result
@@ -381,12 +382,12 @@ public class ArenaRulesChecking {
                 CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, body.ReadExpr(e).packedLoc)
             if (loc == 0) { return }
             if (kind == ExprKind.DEBUGEXPR) {
-                if (UnusedDebug(body, e, options.enableCompileDebug)) {
+                if (UnusedDebug(body, liveExpr, e, options.enableCompileDebug)) {
                     out.add(ArenaFinding(ArenaRule.UnusedVariable, e, loc, a: body.WordAt(body.Payload(e), 0)))
                 }
                 return
             }
-            if (result == ARENA_INVALID_ID || body.ReadValue(result).userLen != 0 || !UnusedExpression(body, flow, e)) { return }
+            if (result == ARENA_INVALID_ID || HasLiveUser(body, liveExpr, result) || !UnusedExpression(body, flow, e)) { return }
             if (kind == ExprKind.LAMBDA) {
                 out.add(ArenaFinding(ArenaRule.UnusedFunction, e, loc, a: body.WordAt(body.Payload(e), 2)))
             } else if (ExprKindMajor(PlainExprKind(kind)) == ExprMajorKind.UNARY_EXPR ||
@@ -438,14 +439,43 @@ public class ArenaRulesChecking {
         return false
     }
 
-    private func UnusedDebug(body: ChirFuncArena, e: ExprId, debug: Bool): Bool {
+    // Mirrors C++ CHIR.cpp:1099-1109: NothingTypeExprElimination and UnreachableBlockElimination
+    // run before ReportUnusedCode, so users in dead blocks or after Nothing-typed expressions do not
+    // suppress unused-expression warnings on reachable operands.
+    private func CollectLiveExprs(body: ChirFuncArena, flow: ArenaRangeAnalysis): Array<Bool> {
+        let live = Array<Bool>(Int64(body.ExprCount()), repeat: false)
+        flow.Visit({ e => live[Int64(e)] = true })
+        return live
+    }
+
+    private func HasLiveUser(body: ChirFuncArena, liveExpr: Array<Bool>, v: ValId): Bool {
+        let len = body.ReadValue(v).userLen
+        for (i in 0..len) {
+            let user = body.User(v, i)
+            if (Int64(user) < liveExpr.size && liveExpr[Int64(user)]) { return true }
+        }
+        return false
+    }
+
+    private func UnusedDebug(body: ChirFuncArena, liveExpr: Array<Bool>, e: ExprId, debug: Bool): Bool {
         let v = body.Operand(e, 0)
         let row = body.ReadValue(v)
         if (DceSkipped(body, body.ValueAnnotations(v)) || row.typeId == ARENA_INVALID_ID ||
             body.Types().ReadType(row.typeId).kind == UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))) { return false }
+        var liveUserCount = 0
+        var firstLive = ARENA_INVALID_ID
+        var secondLive = ARENA_INVALID_ID
+        for (i in 0..row.userLen) {
+            let user = body.User(v, i)
+            if (Int64(user) < liveExpr.size && liveExpr[Int64(user)]) {
+                if (liveUserCount == 0) { firstLive = user }
+                else if (liveUserCount == 1) { secondLive = user }
+                liveUserCount++
+            }
+        }
         if (ArenaValueTag(v) == ARENA_PARAMETER) {
             let name = body.ValueNames(v)[1]
-            return row.userLen == 1 && (name == ARENA_INVALID_ID || body.Types().ReadString(name) != "_")
+            return liveUserCount == 1 && (name == ARENA_INVALID_ID || body.Types().ReadString(name) != "_")
         }
         if (ArenaValueTag(v) != ARENA_LOCAL) { return false }
         if (row.defExpr != ARENA_INVALID_ID && (ArenaKind(body, row.defExpr) == ExprKind.APPLY ||
@@ -460,14 +490,15 @@ public class ArenaRulesChecking {
             }
         }
         let readonly = ArenaHasAttr(body.ValueAttributes(body.ReadExpr(e).result), Attribute.READONLY)
-        if (row.userLen == 2 && body.User(v, 0) == e && ArenaKind(body, body.User(v, 1)) == ExprKind.STORE &&
+        if (liveUserCount == 2 && firstLive == e && ArenaKind(body, secondLive) == ExprKind.STORE &&
             (!readonly || debug)) { return true }
         if (body.GetDebugExpr(v) != e) { return false }
         for (i in 0..row.userLen) {
             let user = body.User(v, i)
+            if (Int64(user) >= liveExpr.size || !liveExpr[Int64(user)]) { continue }
             match (ArenaKind(body, user)) {
                 case ExprKind.DEBUGEXPR => ()
-                case ExprKind.LOAD => if (body.ReadValue(body.ReadExpr(user).result).userLen != 0) { return false }
+                case ExprKind.LOAD => if (HasLiveUser(body, liveExpr, body.ReadExpr(user).result)) { return false }
                 case ExprKind.STORE =>
                     let group = body.ReadBlock(body.ReadLink(user).parent).group
                     if (body.Operand(user, 0) == v || body.Operand(user, 1) == body.ReadGroup(group).returnValue) { return false }

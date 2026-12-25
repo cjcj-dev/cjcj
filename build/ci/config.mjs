@@ -163,7 +163,7 @@ export const CI_TEST_SHARDS = Object.freeze([
       'ArenaMonoSourceTest', 'BodyTypeckResultsTest', 'BoundMethodReferenceTest', 'CGModuleTest',
       'CallArgumentChoicesTest', 'CheckCjdTest', 'CjoValidationDiagnosticTest', 'CjoVersionTest',
       'ConditionalCompilationTest', 'ConstructorReceiverPipelineTest', 'DesugarFastPathsTest',
-      'DriverToolOptionsTest', 'EngineTest', 'GIMResolverIntegrationTest',
+      'DriverToolOptionsTest', 'EngineTest', 'GIMResolverIntegrationTest', 'HltConformanceFixesTest',
       'InitializationControlFlowTest', 'LocalCaptureSourceTest', 'NumericAliasBackportTest',
       'ObjCPreambleTest', 'OverrideFunctionResolverTest', 'ParseIncrTest',
       'ReadOnlyAstDesugarTest', 'SemaHotspotContractsTest', 'TempFileManagerTest', 'ToStringTest',
