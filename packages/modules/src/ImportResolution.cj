@@ -320,7 +320,9 @@ extend ImportManager {
             let packageAndPath = GetPackageCjo(importSpec)
             let fullPackageName = packageAndPath[0]
             let cjoPath = packageAndPath[1]
-            SaveDepPkgCjoPath(fullPackageName, cjoPath)
+            if (!cjoPath.isEmpty()) {
+                SaveDepPkgCjoPath(fullPackageName, cjoPath)
+            }
             if (let Some(importPkg) <- GetPackage(fullPackageName)) {
                 if (importPkg.TestAttr(Attribute.IMPORTED) && !importPkg.TestAttr(Attribute.TOOL_ADD) &&
                     cjoPath.isEmpty()) {

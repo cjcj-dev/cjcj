@@ -126,9 +126,41 @@ public class ChirPassManager {
         }
         ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
         dump("EraseUselessDebugExpr")
-        ArenaCFFIFuncWrapper().RunOnPackage(arena, jobs: jobs)
+        if (options.freestanding) {
+            ChirPassManager.PruneFreestandingPackageInits(arena)
+        } else {
+            ArenaCFFIFuncWrapper().RunOnPackage(arena, jobs: jobs)
+        }
         if (optimize) { arena.CompactBodies(jobs) }
         dump("CFFIFuncWrapper")
         return true
+    }
+
+    public static func PruneFreestandingPackageInits(pkg: ChirArenaPackage): Unit {
+        let types = pkg.typeArena
+        let pkgInitId = pkg.initFunc
+        let litInitId = pkg.literalInit
+        let impInitId = pkg.importsInitFunc
+        let litImpInitId = pkg.literalImportsInitFunc
+        types.SetPackageInitFuncIds(ARENA_INVALID_ID, ARENA_INVALID_ID)
+        pkg.importsInitFunc = ARENA_INVALID_ID
+        pkg.literalImportsInitFunc = ARENA_INVALID_ID
+        pkg.dependentInitPackages.clear()
+        for (id in 0..types.FunctionCount()) {
+            var row = types.ReadFunction(id)
+            let isPkgInit = id == pkgInitId || id == litInitId || id == impInitId || id == litImpInitId
+            let isGvInit = row.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+            let isCompilerInitializer = (row.attrBits & ArenaAttr(Attribute.COMPILER_ADD)) != 0 &&
+                (row.attrBits & ArenaAttr(Attribute.INITIALIZER)) != 0
+            let isGenericTemplate = ((row.attrBits & ArenaAttr(Attribute.GENERIC)) != 0 || row.genericParams.len > 0) &&
+                (row.attrBits & ArenaAttr(Attribute.GENERIC_INSTANTIATED)) == 0
+            if (isPkgInit || isGvInit || isCompilerInitializer || isGenericTemplate) {
+                pkg.DetachBody(id)
+                if (row.defined) {
+                    row.defined = false
+                    types.SetFunction(id, row)
+                }
+            }
+        }
     }
 }

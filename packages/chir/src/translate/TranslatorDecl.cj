@@ -552,7 +552,7 @@ extend Translator {
         let funcTy = TranslatorAST.RequireFuncType(pool, TranslateType(expr))
         let body = emit.CreateBlockGroup()
         var mangledName = LambdaIdentifier(expr)
-        if (IsCFunc(pool, funcTy)) {
+        if (!opts.freestanding && IsCFunc(pool, funcTy)) {
             mangledName += CFFI_FUNC_SUFFIX
         }
         let lambda = emit.CreateLambda(funcTy, funcTy, body, CurrentBlock(), isLocalFunc: true,

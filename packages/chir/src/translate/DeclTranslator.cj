@@ -339,12 +339,18 @@ struct DeclTranslator {
             return
         }
         let funcTy = TranslateFuncSignature(funcDecl)
+        let srcIdent = EffectiveFunctionSrcIdentifier(funcDecl)
         var mangledName = EffectiveFunctionIdentifier(funcDecl)
-        if (funcDecl.TestAttr(AstAttribute.NO_MANGLE) && IsCFunc(types, funcTy)) {
+        var rawMangledName = EffectiveFunctionRawName(funcDecl)
+        if (driver.opts.freestanding && IsCFunc(types, funcTy) && funcDecl.TestAttr(AstAttribute.GLOBAL) &&
+            !srcIdent.isEmpty()) {
+            mangledName = srcIdent
+            rawMangledName = srcIdent
+        } else if (!driver.opts.freestanding && funcDecl.TestAttr(AstAttribute.NO_MANGLE) && IsCFunc(types, funcTy)) {
             mangledName += CFFI_FUNC_SUFFIX
         }
         let fn = driver.DeclareFunction(funcTy, mangledName,
-            srcCodeIdentifier: EffectiveFunctionSrcIdentifier(funcDecl), rawMangledName: EffectiveFunctionRawName(funcDecl),
+            srcCodeIdentifier: srcIdent, rawMangledName: rawMangledName,
             packageName: GetNameOfDefinedPackage(funcDecl))
         driver.SetFunctionLocation(fn, TranslateLocationWithoutScope(types, funcDecl.begin, funcDecl.end))
         driver.AttachFunctionGenericParams(funcDecl, fn)

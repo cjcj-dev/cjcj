@@ -273,10 +273,12 @@ public class Wasm_CJNATIVE <: Gnu {
         if (js) {
             // LLVM 15 exports defined memory by default. Threaded adapters own the imported memory.
             tool.AppendArg("--export=__wasm_call_ctors")
-            tool.AppendArg("--export=CJ_MRT_CjRuntimeInit")
-            tool.AppendArg("--export=CJ_MRT_PreInitializePackage")
-            tool.AppendArg("--export=malloc")
-            tool.AppendArg("--export=free")
+            if (!driverOptions.freestanding) {
+                tool.AppendArg("--export=CJ_MRT_CjRuntimeInit")
+                tool.AppendArg("--export=CJ_MRT_PreInitializePackage")
+                tool.AppendArg("--export=malloc")
+                tool.AppendArg("--export=free")
+            }
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=_start")
         }
         if (IsP3()) {
@@ -306,21 +308,23 @@ public class Wasm_CJNATIVE <: Gnu {
         }
         tool.AppendArg("-L" + cangjieLibPath)
         SortInputlibraryFileAndAppend(tool, objFiles)
-        let missing = ArrayList<String>()
-        let stdArchives = ArrayList<String>()
-        for (pkg in WasmStdLinkClosure(driverOptions.directBuiltinDependencies,
-            driverOptions.indirectBuiltinDependencies)) {
-            AddWasmStdArchive(pkg, cangjieLibPath, stdArchives, missing)
-        }
-        if (!missing.isEmpty()) {
-            for (pkg in missing) {
-                eprintln("error: std package '" + pkg + "' is unavailable in " + cangjieLibPath)
+        if (!driverOptions.freestanding) {
+            let missing = ArrayList<String>()
+            let stdArchives = ArrayList<String>()
+            for (pkg in WasmStdLinkClosure(driverOptions.directBuiltinDependencies,
+                driverOptions.indirectBuiltinDependencies)) {
+                AddWasmStdArchive(pkg, cangjieLibPath, stdArchives, missing)
             }
-            return false
+            if (!missing.isEmpty()) {
+                for (pkg in missing) {
+                    eprintln("error: std package '" + pkg + "' is unavailable in " + cangjieLibPath)
+                }
+                return false
+            }
+            AppendSortedLinkOrderedSet(tool, stdArchives)
+            // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
+            tool.AppendArg(runtimeLib)
         }
-        AppendSortedLinkOrderedSet(tool, stdArchives)
-        // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
-        tool.AppendArg(runtimeLib)
         if (!js) { tool.AppendArg("-L" + WasiSysrootLibPath()) }
         if (component) {
             // Lazy archive extraction keeps unused network imports out of ordinary commands.

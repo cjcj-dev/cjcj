@@ -539,7 +539,8 @@ extend TypeChecker {
             return
         }
         let instance = impl.ci.getOrThrow()
-        if (!instance.globalOptions.chirCC || instance.globalOptions.implicitPrelude) {
+        if (!instance.globalOptions.chirCC || instance.globalOptions.implicitPrelude ||
+            instance.globalOptions.freestanding) {
             return
         }
         let objectDecl: Option<Decl> = if (let Some(manager) <- impl.importManager) {
@@ -568,7 +569,7 @@ extend TypeChecker {
 
     private func UpdateCTypeTy(): Unit {
         if (let Some(instance) <- impl.ci) {
-            if (!instance.globalOptions.implicitPrelude) {
+            if (!instance.globalOptions.implicitPrelude && !instance.globalOptions.freestanding) {
                 return
             }
         }
@@ -576,6 +577,23 @@ extend TypeChecker {
             if (let Some(interfaceDecl) <- manager.GetCoreDecl<InterfaceDecl>(UtilsCTypeName)) {
                 if (Ty.IsTyCorrect(interfaceDecl.GetTy())) {
                     impl.typeManager.SetSemaCTypeTy(interfaceDecl.GetTy().getOrThrow())
+                    return
+                }
+            }
+        }
+        if (let Some(instance) <- impl.ci) {
+            for (pkg in instance.sourcePackages where pkg.fullPackageName == UTILS_CORE_PACKAGE_NAME) {
+                for (file in pkg.files) {
+                    for (decl in file.decls) {
+                        if (decl.identifier.Val() == UtilsCTypeName) {
+                            if (let Some(interfaceDecl) <- (decl as InterfaceDecl)) {
+                                if (Ty.IsTyCorrect(interfaceDecl.GetTy())) {
+                                    impl.typeManager.SetSemaCTypeTy(interfaceDecl.GetTy().getOrThrow())
+                                    return
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -691,6 +709,9 @@ extend TypeChecker {
     private func GetImplicitUsedCoreDecls(): ArrayList<Decl> {
         let out = ArrayList<Decl>()
         if (let Some(instance) <- impl.ci) {
+            if (instance.globalOptions.freestanding) {
+                return out
+            }
             for (name in IMPLICIT_USED_CORE_DECL_NAMES) {
                 if (!appendCoreImplicitDeclsFromMap(instance, name, out)) {
                     appendCoreImplicitDeclsFromPackages(instance.packageDecls, name, out)

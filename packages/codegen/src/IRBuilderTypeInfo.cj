@@ -261,6 +261,16 @@ extend IRBuilder2 {
 
     // Mirrors CJNativeIRBuilder.cpp:2109-2130: alignment comes from instantiated typeinfo.
     public func GetAlign(chirTy: ArenaTypeRef, targetType: LLVMTypeRef): LLVMValueRef {
+        let baseType = DeRef(chirTy)
+        if (!baseType.IsGeneric()) {
+            let cgType = cgMod.GetArenaCGType(baseType)
+            if (cgType.IsReference()) {
+                return unsafe { LLVMConstInt(targetType, GetPayloadOffset(), 0) }
+            }
+            if (let Some(staticAlign) <- cgType.GetAlign()) {
+                return unsafe { LLVMConstInt(targetType, UInt64(staticAlign), 0) }
+            }
+        }
         let typeInfo = CreateTypeInfo(chirTy)
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("get_ref_align"),
             GenNameForBB("get_non_ref_align"), GenNameForBB("get_align_exit")]))

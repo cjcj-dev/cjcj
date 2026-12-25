@@ -253,6 +253,20 @@ extend TypeChecker {
         if (instance.sourcePackages.isEmpty() || instance.sourcePackages[0].files.isEmpty()) {
             return
         }
+        if (instance.globalOptions.freestanding) {
+            for (pkg in instance.sourcePackages) {
+                for (file in pkg.files) {
+                    for (decl in file.decls) {
+                        if (let Some(fd) <- (decl as FuncDecl)) {
+                            let name = fd.identifier.Val()
+                            if (fd.TestAttr(Attribute.C) && (name == "main" || name == "_start")) {
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (let Some(diagValue) <- impl.diag) {
             let file = instance.sourcePackages[0].files[0]
             let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_missing_entry, file.begin)

@@ -155,6 +155,9 @@ public open class ToolChain {
     }
 
     protected func GenerateLinkOptionsOfBuiltinLibs(tool: Tool): Unit {
+        if (driverOptions.freestanding) {
+            return
+        }
         if (driverOptions.IsStaticStdLink()) {
             GenerateLinkOptionsOfBuiltinLibsForStaticLink(tool)
         } else {

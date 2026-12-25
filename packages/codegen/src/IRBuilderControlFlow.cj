@@ -29,6 +29,12 @@ private func CreateImplicitUsedFuncCall(irBuilder: IRBuilder2, funcMangledName: 
 
 private func CreateExceptionAndThrow(irBuilder: IRBuilder2, _: String,
     exceptionInitFuncName: String): Unit {
+    if (irBuilder.GetCGContext().GetCompileOptions().freestanding) {
+        let _ = irBuilder.CreateIntrinsicCallNoInvoke(
+            "llvm.trap", ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>())
+        let _ = irBuilder.CreateUnreachable()
+        return
+    }
     let exceptionClassType = GetTypeDefFromImplicitUsedFuncParam(
         irBuilder.GetCGModule(), exceptionInitFuncName, 0)
     let exceptionValue = irBuilder.CallClassIntrinsicAlloc(exceptionClassType)
@@ -301,6 +307,11 @@ extend IRBuilder2 {
     }
 
     public func CreateOverflowOrArithmeticException(ident: String, isOverflow!: Bool = true): Unit {
+        if (GetCGContext().GetCompileOptions().freestanding) {
+            let _ = CreateIntrinsicCallNoInvoke("llvm.trap", ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>())
+            let _ = CreateUnreachable()
+            return
+        }
         let helperName = if (isOverflow) { CREATE_OVERFLOW_EXCEPTION_FUNC_NAME } else {
             CREATE_ARITHMETIC_EXCEPTION_FUNC_NAME
         }
@@ -353,6 +364,11 @@ extend IRBuilder2 {
     }
 
     public func CallExceptionIntrinsicThrow(exceptionValue: LLVMValueRef): Unit {
+        if (GetCGContext().GetCompileOptions().freestanding) {
+            let _ = CreateIntrinsicCallNoInvoke("llvm.trap", ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>())
+            let _ = CreateUnreachable()
+            return
+        }
         let throwArgs = ArrayList<LLVMValueRef>()
         throwArgs.add(exceptionValue)
         let intrinsicCall = CreateIntrinsicCall(THROW_EXCEPTION_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), throwArgs)

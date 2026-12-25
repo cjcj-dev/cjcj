@@ -28,6 +28,7 @@ public struct InstantiationPolicy {
     let optimizationLevel: OptimizationLevel
     private let outputMode: OutputMode
     private let enableLocalMode: Bool
+    private let freestanding: Bool
     // Per-policy memoization keyed by Decl.objectId:
     // bit 0/1 = cached/value for eager=false, bit 2/3 = cached/value for eager=true.
     private let cache: HashMap<Int64, UInt8>
@@ -36,6 +37,7 @@ public struct InstantiationPolicy {
         optimizationLevel = OptimizationLevel.O0
         outputMode = OutputMode.EXECUTABLE
         enableLocalMode = false
+        freestanding = false
         cache = HashMap<Int64, UInt8>()
     }
 
@@ -43,6 +45,7 @@ public struct InstantiationPolicy {
         optimizationLevel = opts.optimizationLevel
         outputMode = opts.outputMode
         enableLocalMode = opts.enableLocalMode
+        freestanding = opts.freestanding
         cache = HashMap<Int64, UInt8>()
     }
 
@@ -94,7 +97,8 @@ public struct InstantiationPolicy {
             return false
         }
         if (decl.IsNominalDecl()) {
-            if (enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2) && !decl.TestAttr(Attribute.IMPORTED)) {
+            if ((freestanding || enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2)) &&
+                !decl.TestAttr(Attribute.IMPORTED)) {
                 return true
             }
             if (decl.TestAttr(Attribute.GENERIC)) {
@@ -123,7 +127,7 @@ public struct InstantiationPolicy {
         if (decl.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL) && decl.HasAnno(AstAnnotationKind.FROZEN)) {
             return true
         }
-        if (enumIndex(optimizationLevel) < enumIndex(OptimizationLevel.O2)) {
+        if (!freestanding && enumIndex(optimizationLevel) < enumIndex(OptimizationLevel.O2)) {
             return false
         }
         if (!IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {

@@ -674,12 +674,14 @@ public class CGModule {
     private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, fn: ArenaFunction): Unit {
         if (rawFunction.isNull() || fn.TestAttr(Attribute.FOREIGN) || fn.TestAttr(Attribute.IMPORTED) ||
             fn.IsCFFIWrapper()) { return }
+        let freestanding = cgCtx.GetCompileOptions().freestanding
         if (let Some(body) <- ActiveArenaBody(fn)) {
+            if (freestanding && !body.hasLandingPad) { return }
             // Landing pads require the personality. Keep the legacy personality
             // on ordinary definitions too, even when they have no handlers.
             let reader = body.reader
             if (!reader.Types().ReadFunction(reader.FunctionId()).defined && !body.hasLandingPad) { return }
-        } else if (!HasFunctionBody(fn)) { return }
+        } else if (freestanding || !HasFunctionBody(fn)) { return }
         SetExceptionIntrinsicPersonality(rawFunction)
     }
 

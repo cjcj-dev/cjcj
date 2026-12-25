@@ -540,13 +540,15 @@ public open class Gnu <: ToolChain {
             tool.AppendArg("-T")
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "discard_eh_frame.lds"))
         }
-        if (driverOptions.target.os == OSType.WINDOWS) {
-            if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
-                // Keep the DLL CRT dependency out of common cjstart.o/exe.
-                tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstartdllentry.o"))
+        if (!driverOptions.freestanding) {
+            if (driverOptions.target.os == OSType.WINDOWS) {
+                if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
+                    // Keep the DLL CRT dependency out of common cjstart.o/exe.
+                    tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstartdllentry.o"))
+                }
             }
+            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
         }
-        tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
         if (driverOptions.target.env == EnvironmentType.OHOS && driverOptions.enablePgoInstrGen) {
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjpgo.o"))
         }

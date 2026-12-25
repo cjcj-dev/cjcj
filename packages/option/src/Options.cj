@@ -244,6 +244,8 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--no-prelude", ID.NO_PRELUDE, Kind.FLAG, Backend.ALL,
             OptionGroups.GlobalStableVisible, "Not import cangjie std.core package by default, only applicable when compiling std.core"),
+        OptionDefinition("--freestanding", ID.FREESTANDING, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Compile in freestanding mode without implicit std.core prelude or Cangjie runtime"),
         OptionDefinition("--static", ID.STATIC, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Statically link cangjie library"),
         OptionDefinition("--static-std", ID.STATIC_STD, Kind.FLAG, Backend.CJNATIVE,

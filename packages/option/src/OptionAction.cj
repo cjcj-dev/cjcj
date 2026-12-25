@@ -171,6 +171,12 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     }
     if (id == ID.MOCK) { return parseMockMode(opts, arg.value) }
     if (id == ID.NO_PRELUDE) { opts.implicitPrelude = false; return handled() }
+    if (id == ID.FREESTANDING) {
+        opts.freestanding = true
+        opts.implicitPrelude = false
+        opts.disableReflection = true
+        return handled()
+    }
     if (id == ID.PROFILE_COMPILE_TIME) { opts.enableTimer = true; return handled() }
     if (id == ID.TIME_TRACE) {
         opts.enableTimeTrace = true

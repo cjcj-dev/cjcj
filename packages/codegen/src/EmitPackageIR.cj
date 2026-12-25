@@ -82,7 +82,9 @@ private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext): Int64 {
 internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
-    EmitTIOrTTForCustomDefs(cgMod)
+    if (!options.freestanding) {
+        EmitTIOrTTForCustomDefs(cgMod)
+    }
     EmitGlobalVariableIR(cgMod, subCHIRPackage.chirGVs, subCHIRPackage.splitNum)
     let functions = if (options.optimizationLevel == OptimizationLevel.O2 ||
         options.optimizationLevel == OptimizationLevel.O3) {
@@ -119,6 +121,10 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
 private func GenPackageEntryIR(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     if (!subCHIRPackage.mainModule) { return }
+    if (cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions().freestanding) {
+        EmitFreestandingMain(cgMod)
+        return
+    }
     // Mirror C++ EmitPackageIR.cpp:359: the main-module block runs for every output type,
     // including libraries. Emitting the SDK version and the package-init-reset function is
     // required for a shared/static library to be loadable by the runtime (the runtime reads
@@ -137,21 +143,26 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
     var subDirNum: Int64 = 0
-    GenerateInterfaceExtensionDefs(cgMod)
-    InitializeCjStringLiteral(cgMod)
-    // Callbacks require the extension tables and may request concrete TypeInfos.
-    cgMod.GenTypeTemplate()
-    cgMod.GenTypeInfo()
-    ReplaceFunction(cgMod)
+    if (!options.freestanding) {
+        GenerateInterfaceExtensionDefs(cgMod)
+        InitializeCjStringLiteral(cgMod)
+        // Callbacks require the extension tables and may request concrete TypeInfos.
+        cgMod.GenTypeTemplate()
+        cgMod.GenTypeInfo()
+        ReplaceFunction(cgMod)
+    }
     cgMod.Opt()
-    GenerateReflectionMetadata(cgMod, subCHIRPackage)
-    // Reflection metadata's GetTiName can request concrete TypeInfos lazily after the first drain.
-    cgMod.GenTypeInfo()
+    if (!options.freestanding) {
+        GenerateReflectionMetadata(cgMod, subCHIRPackage)
+        // Reflection metadata's GetTiName can request concrete TypeInfos lazily after the first drain.
+        cgMod.GenTypeInfo()
+    }
     cgMod.EraseUselessInstsAndDeclarations()
     subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)
     EmitPartitionArchiveAnchor(cgMod)
     EmitStaticGenericTIsAndLLVMUsed(cgMod)
-    if (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3) {
+    if (!options.freestanding &&
+        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)) {
         EmitPrespecializedTypeInfos(cgMod)
     }
 }
@@ -337,7 +348,8 @@ private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     cfg: Option<InProcessBackendConfig>, cguCache: Option<CGUObjectCacheSession>,
     pkgName: String, cguIdx: Int64, splitNum: Int64): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
-    if (module.GetCGContext().GetCompileOptions().target.IsWasm()) {
+    let compileOpts = module.GetCGContext().GetCompileOptions()
+    if (!compileOpts.freestanding && compileOpts.target.IsWasm()) {
         // Root slots depend on final linkage. Finish them before the backend consumes the module.
         EmitWasmRoots(ArrayList<CGModule>([module]), module.GetCGContext().GetCGPkgContext().GetLocalizedSymbols())
         let roots = GetNamedGlobal(module.GetLLVMModule().getOrThrow(), ".cj.wasm.static_roots")
@@ -1094,6 +1106,50 @@ private func EmitRuntimeConfigInit(cgMod: CGModule, moduleHandle: LLVMModuleHand
     BuildVoidCall(builder, initType, initFunc, initArgs)
 }
 
+private func EmitFreestandingMain(cgMod: CGModule): Unit {
+    if (!cgMod.GetCGContext().GetCompileOptions().CompileExecutable()) {
+        return
+    }
+    let chirUserMain = cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(USER_MAIN_MANGLED_NAME) ?? return
+    let userMainFunc = cgMod.GetOrInsertCGFunction(chirUserMain)
+    if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
+        try (mainName = unsafe { LibC.mallocCString("main") }.asResource()) {
+            let existing = unsafe { LLVMGetNamedFunction(moduleHandle.raw, mainName.value) }
+            if (!existing.isNull()) {
+                return
+            }
+            let llvmContext = cgMod.GetLLVMContext().raw
+            let i32Type = unsafe { LLVMInt32TypeInContext(llvmContext) }
+            let i8Type = unsafe { LLVMInt8TypeInContext(llvmContext) }
+            let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
+            let i8PtrPtrType = unsafe { LLVMPointerType(i8PtrType, 0u32) }
+            var mainFunc = LLVMNullValue()
+            try (paramTypes = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
+                unsafe {
+                    (paramTypes.value + 0).write(i32Type)
+                    (paramTypes.value + 1).write(i8PtrPtrType)
+                }
+                let mainType = unsafe { LLVMFunctionType(i32Type, paramTypes.value, 2u32, 0) }
+                mainFunc = unsafe { LLVMAddFunction(moduleHandle.raw, mainName.value, mainType) }
+            }
+            try (blockName = unsafe { LibC.mallocCString("entry") }.asResource()) {
+                let entryBlock = unsafe { LLVMAppendBasicBlockInContext(llvmContext, mainFunc, blockName.value) }
+                try (irBuilder = IRBuilder2(cgMod, entryBlock)) {
+                    let rawUserMain = userMainFunc.GetRawFunction()
+                    if (unsafe { LLVMCountParams(rawUserMain) } == 0u32) {
+                        let retVal = irBuilder.CreateCallOrInvoke(rawUserMain, ArrayList<LLVMValueRef>())
+                        let _ = irBuilder.CreateRet(GenerateMainRetVal(irBuilder, retVal, i32Type))
+                    } else {
+                        let _ = irBuilder.CreateIntrinsicCallNoInvoke(
+                            "llvm.trap", ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>())
+                        let _ = irBuilder.CreateUnreachable()
+                    }
+                }
+            }
+        }
+    }
+}
+
 private func EmitMain(cgMod: CGModule): Unit {
     if (!cgMod.GetCGContext().GetCompileOptions().CompileExecutable()) {
         return
@@ -1665,18 +1721,20 @@ private func CallDependentPackageGlobalResetCall(irBuilder: IRBuilder2): Unit {
 }
 
 private func GenerateBinarySectionInfo(cgMod: CGModule): Unit {
+    if (cgMod.GetCGContext().GetCompileOptions().freestanding) { return }
     if (cgMod.GetCGContext().GetCGPkgContext().IsCGParallelEnabled()) { return }
-    let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-    let globalInitFuncName = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
-        .GetIdentifierWithoutPrefix()
-    let pkgInit = GetNamedFunction(moduleHandle, globalInitFuncName)
-    CJC_ASSERT(!pkgInit.isNull())
-    unsafe { LLVMSelfhostMarkPackageInitFunctions(pkgInit) }
-    for (name in [CJ_ENTRY_FUNC_NAME, "main", USER_MAIN_MANGLED_NAME]) {
-        let fn = GetNamedFunction(moduleHandle, name)
-        if (!fn.isNull() && unsafe { LLVMIsDeclaration(fn) } == 0 &&
-            unsafe { LLVMSelfhostGlobalObjectHasEmptySection(fn) } != 0) {
-            AddFnAttr(fn, "cjinit")
+    if (let Some(pkgInitDecl) <- cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc()) {
+        let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
+        let globalInitFuncName = pkgInitDecl.GetIdentifierWithoutPrefix()
+        let pkgInit = GetNamedFunction(moduleHandle, globalInitFuncName)
+        CJC_ASSERT(!pkgInit.isNull())
+        unsafe { LLVMSelfhostMarkPackageInitFunctions(pkgInit) }
+        for (name in [CJ_ENTRY_FUNC_NAME, "main", USER_MAIN_MANGLED_NAME]) {
+            let fn = GetNamedFunction(moduleHandle, name)
+            if (!fn.isNull() && unsafe { LLVMIsDeclaration(fn) } == 0 &&
+                unsafe { LLVMSelfhostGlobalObjectHasEmptySection(fn) } != 0) {
+                AddFnAttr(fn, "cjinit")
+            }
         }
     }
 }
@@ -1840,11 +1898,14 @@ private func PlaceWasmMetadata(module: LLVMModuleHandle, used: ArrayList<LLVMVal
 private func EmitStaticGenericTIsAndLLVMUsed(cgMod: CGModule): Unit {
     if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
         let usedValues = ArrayList<LLVMValueRef>()
-        let staticGITable = EmitStaticGenericTITable(cgMod)
-        if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
-            PlaceWasmMetadata(moduleHandle, usedValues)
-        } else if (!staticGITable.isNull()) {
-            usedValues.add(staticGITable)
+        let options = cgMod.GetCGContext().GetCompileOptions()
+        if (!options.freestanding) {
+            let staticGITable = EmitStaticGenericTITable(cgMod)
+            if (options.target.IsWasm()) {
+                PlaceWasmMetadata(moduleHandle, usedValues)
+            } else if (!staticGITable.isNull()) {
+                usedValues.add(staticGITable)
+            }
         }
         let llvmContext = cgMod.GetLLVMContext().raw
         let llvmUsedNames = ArrayList<String>()

@@ -180,6 +180,15 @@ public open class Linux_CJNATIVE <: Gnu {
     }
 
     protected open override func GenerateLinkOptions(tool: Tool): Unit {
+        if (driverOptions.freestanding) {
+            tool.AppendArg("-lc")
+            if (driverOptions.target.arch != ArchType.AARCH64) {
+                tool.AppendArg("-lclang_rt-builtins")
+            } else if (driverOptions.target.os == OSType.LINUX && driverOptions.target.env == EnvironmentType.GNU) {
+                tool.AppendArg("-lgcc")
+            }
+            return
+        }
         if (driverOptions.linkStatic) {
             if (driverOptions.EnableSanitizer()) {
                 let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),

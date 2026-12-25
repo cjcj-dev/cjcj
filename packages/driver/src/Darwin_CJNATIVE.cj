@@ -187,12 +187,14 @@ public open class Darwin_CJNATIVE <: MachO {
     protected open override func GenerateLinkOptions(tool: Tool): Unit {
         let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
             driverOptions.GetCangjieLibTargetPathName())
-        if (driverOptions.linkStatic) {
-            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-runtime.a"))
-            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-thread.a"))
-            tool.AppendArg("-lc++")
-        } else {
-            tool.AppendArg("-lcangjie-runtime")
+        if (!driverOptions.freestanding) {
+            if (driverOptions.linkStatic) {
+                tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-runtime.a"))
+                tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-thread.a"))
+                tool.AppendArg("-lc++")
+            } else {
+                tool.AppendArg("-lcangjie-runtime")
+            }
         }
         tool.AppendArg("-lSystem")
         tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libclang_rt.osx.a"))

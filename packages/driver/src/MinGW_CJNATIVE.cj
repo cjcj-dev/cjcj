@@ -125,10 +125,12 @@ public class MinGW_CJNATIVE <: Gnu {
         ConfigureMinGWLinkMode(tool)
         tool.AppendArg("-Bdynamic")
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
-            tool.AppendArg("-e")
-            // Paired with the selected runtime's cjstartdllentry.o. It forwards
-            // the full CRT entry before confirming this image's native attach.
-            tool.AppendArg("__CJ_DllMainCRTStartupV1")
+            if (!driverOptions.freestanding) {
+                tool.AppendArg("-e")
+                // Paired with the selected runtime's cjstartdllentry.o. It forwards
+                // the full CRT entry before confirming this image's native attach.
+                tool.AppendArg("__CJ_DllMainCRTStartupV1")
+            }
             tool.AppendArg("--export-all-symbols")
             AppendMinGWExcludedInternalSymbols(tool)
         }
@@ -158,7 +160,9 @@ public class MinGW_CJNATIVE <: Gnu {
     }
 
     protected override func GenerateLinkOptions(tool: Tool): Unit {
-        if (driverOptions.linkStatic) {
+        if (driverOptions.freestanding) {
+            tool.AppendArg("-lclang_rt-builtins")
+        } else if (driverOptions.linkStatic) {
             tool.AppendArg("-l:libcangjie-runtime.a")
             tool.AppendArg("-l:libcangjie-thread.a")
             tool.AppendArg("-l:libc++.a")

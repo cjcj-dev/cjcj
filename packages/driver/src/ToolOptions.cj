@@ -62,12 +62,28 @@ public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: 
 
 public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     let level = GetEffectiveOptimizationLevel(driverOptions)
-    let pipeline = match (level) {
-        case OptimizationLevel.O0 | OptimizationLevel.O1 => "cangjie-o0"
-        case OptimizationLevel.O2 => "cangjie-o2"
-        case OptimizationLevel.O3 => "cangjie-o3"
-        case OptimizationLevel.Os => "cangjie-os"
-        case OptimizationLevel.Oz => "cangjie-oz"
+    let pipeline = if (driverOptions.freestanding) {
+        let base = match (level) {
+            case OptimizationLevel.O0 => "module(default<O0>)"
+            case OptimizationLevel.O1 => "module(default<O1>)"
+            case OptimizationLevel.O2 => "module(default<O2>)"
+            case OptimizationLevel.O3 => "module(default<O3>)"
+            case OptimizationLevel.Os => "module(default<Os>)"
+            case OptimizationLevel.Oz => "module(default<Oz>)"
+        }
+        if (driverOptions.target.IsWasm()) {
+            "cj-wasm-lower-addrspace," + base
+        } else {
+            base
+        }
+    } else {
+        match (level) {
+            case OptimizationLevel.O0 | OptimizationLevel.O1 => "cangjie-o0"
+            case OptimizationLevel.O2 => "cangjie-o2"
+            case OptimizationLevel.O3 => "cangjie-o3"
+            case OptimizationLevel.Os => "cangjie-os"
+            case OptimizationLevel.Oz => "cangjie-oz"
+        }
     }
     setOptionHandler(pipeline)
 }

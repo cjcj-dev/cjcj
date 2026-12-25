@@ -392,6 +392,7 @@ public open class GlobalOptions <: Option {
     public var diagFormat: DiagFormat = DiagFormat.DEFAULT
     public var parseTest: Bool = false
     public var implicitPrelude: Bool = true
+    public var freestanding: Bool = false
     public var enableTimer: Bool = false
     // --time-trace[=<path>]: Chrome Trace Event Format spans of each compilation phase.
     public var enableTimeTrace: Bool = false
@@ -619,6 +620,7 @@ public open class GlobalOptions <: Option {
         diagFormat = other.diagFormat
         parseTest = other.parseTest
         implicitPrelude = other.implicitPrelude
+        freestanding = other.freestanding
         enableTimer = other.enableTimer
         enableTimeTrace = other.enableTimeTrace
         timeTracePath = other.timeTracePath
@@ -1511,6 +1513,10 @@ public open class GlobalOptions <: Option {
         if (!ReprocessOutputs()) { return false }
         if (!ReprocessInputs()) { return false }
         if (target.IsMacOS() || target.IsArm32() || target.IsWasm()) { disableReflection = true }
+        if (freestanding) {
+            implicitPrelude = false
+            disableReflection = true
+        }
         if (compileMacroPackage && enableOutputType) {
             Errorln("using both '--compile-macro' and '--output-type' is not allowed.")
             return false
@@ -1957,7 +1963,7 @@ public open class GlobalOptions <: Option {
         ]
         let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
         if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
-            !hasTargetFeatures) {
+            !hasTargetFeatures && !freestanding) {
             return compileArgs
         }
         let args = ArrayList<String>(compileArgs)
@@ -1968,6 +1974,7 @@ public open class GlobalOptions <: Option {
         if (let Some(tf) <- targetFeatures) {
             if (!tf.isEmpty()) { args.add("target-features=" + tf) }
         }
+        if (freestanding) { args.add("freestanding") }
         if (!target.IsWasm()) { return args.toArray() }
         for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
         if (wasmAsync) { args.add("wasm-async=" + BoolToSerializedString(wasmAsync)) }

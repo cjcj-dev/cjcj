@@ -462,6 +462,35 @@ extend Translator {
                 let result = emit.CreateUnitConstant(unit, CurrentBlock())
                 return result
             }
+            if (identifier == "isNull" && (let Some(callee) <- expr.resolvedFunction) && callee.IsMemberDecl()) {
+                let loc = TranslateLocation(expr)
+                let thisObj = TranslateThisObjectForNonStaticMemberFuncCall(expr, false)
+                let callCtx = BodyIntrinsicArgs(
+                    kind: IntrinsicKind.IS_NULL,
+                    args: ArrayList<IrVal>([thisObj]),
+                    instTypeArgs: ArrayList<ChirTypeId>())
+                let notNullVal = CreateIntrinsicMaybeWithException(resultTy, callCtx, loc: loc)
+                let isNullVal = emit.CreateUnaryExpression(ExprKind.NOT, resultTy, notNullVal, CurrentBlock())
+                SetExpressionLocation(isNullVal, loc)
+                return isNullVal
+            }
+            if (identifier == "-" && (let Some(callee) <- expr.resolvedFunction) && callee.IsMemberDecl()) {
+                let loc = TranslateLocation(expr)
+                let thisObj = TranslateThisObjectForNonStaticMemberFuncCall(expr, false)
+                let offsetArgs = ArrayList<IrVal>()
+                let prevDefaults = ArrayList<IrVal>([thisObj])
+                AppendTranslatedCallArgs(expr, callee, offsetArgs, ArrayList<ChirTypeId>(), prevDefaults)
+                CJC_ASSERT(offsetArgs.size == 1)
+                let negOffset = emit.CreateUnaryExpression(
+                    ExprKind.NEG, offsetArgs[0].ty, offsetArgs[0], CurrentBlock(),
+                    overflowStrategy: OverflowStrategy.WRAPPING)
+                SetExpressionLocation(negOffset, loc)
+                let callCtx = BodyIntrinsicArgs(
+                    kind: IntrinsicKind.CPOINTER_ADD,
+                    args: ArrayList<IrVal>([thisObj, negOffset]),
+                    instTypeArgs: ArrayList<ChirTypeId>())
+                return CreateIntrinsicMaybeWithException(resultTy, callCtx, loc: loc)
+            }
         }
         let intrinsicKind = LookupPackageIntrinsicKind(packageName, identifier) ?? IntrinsicKind.NOT_INTRINSIC
 
@@ -499,6 +528,24 @@ extend Translator {
         if (let Some(nameRef) <- (base as AstNameReferenceExpr)) {
             for (instTy in nameRef.instTys) {
                 instTypeArgs.add(TranslateType(instTy))
+            }
+        }
+        if (intrinsicKind == IntrinsicKind.CPOINTER_READ) {
+            if (args.size == 1) {
+                args.add(emit.CreateIntConstant(pool.GetInt64Ty(), 0, CurrentBlock()))
+            }
+            if (instTypeArgs.isEmpty()) {
+                instTypeArgs.add(resultTy)
+            }
+        } else if (intrinsicKind == IntrinsicKind.CPOINTER_WRITE) {
+            if (args.size == 2) {
+                let valArg = args[1]
+                let zeroIdx = emit.CreateIntConstant(pool.GetInt64Ty(), 0, CurrentBlock())
+                args[1] = zeroIdx
+                args.add(valArg)
+            }
+            if (instTypeArgs.isEmpty() && args.size >= 3) {
+                instTypeArgs.add(args[2].ty)
             }
         }
         let callContext = BodyIntrinsicArgs(kind: intrinsicKind, args: args, instTypeArgs: instTypeArgs)

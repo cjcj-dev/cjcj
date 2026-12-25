@@ -517,6 +517,9 @@ public func LookupHeadlessIntrinsicKind(name: String): Option<IntrinsicKind> {
         case "ptrReadAligned" => IntrinsicKind.PTR_READ_ALIGNED
         case "ptrWriteAligned" => IntrinsicKind.PTR_WRITE_ALIGNED
         case "ptrFromAddr" => IntrinsicKind.PTR_FROM_ADDR
+        case "sizeOf" | "sizeOfType" => IntrinsicKind.SIZE_OF
+        case "alignOf" | "alignOfType" => IntrinsicKind.ALIGN_OF
+        case "zeroValue" | "zeroValue2" => IntrinsicKind.OBJECT_ZERO_VALUE
         case _ => None
     }
 }
@@ -536,8 +539,8 @@ public func LookupCoreIntrinsicKind(name: String): Option<IntrinsicKind> {
         case "monitorWait" => IntrinsicKind.MOITIOR_WAIT
         case "monitorNotify" => IntrinsicKind.MOITIOR_NOTIFY
         case "monitorNotifyAll" => IntrinsicKind.MOITIOR_NOTIFY_ALL
-        case "sizeOfType" => IntrinsicKind.SIZE_OF
-        case "alignOfType" => IntrinsicKind.ALIGN_OF
+        case "sizeOf" | "sizeOfType" => IntrinsicKind.SIZE_OF
+        case "alignOf" | "alignOfType" => IntrinsicKind.ALIGN_OF
         case "acquireRawData" => IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA
         case "releaseRawData" => IntrinsicKind.ARRAY_RELEASE_RAW_DATA
         case "intrinsicBuiltInCopyTo" => IntrinsicKind.ARRAY_BUILT_IN_COPY_TO
@@ -564,11 +567,12 @@ public func LookupCoreIntrinsicKind(name: String): Option<IntrinsicKind> {
         case "decodeStackTrace" => IntrinsicKind.DECODE_STACK_TRACE
         case "dumpCurrentThreadInfo" => IntrinsicKind.DUMP_CURRENT_THREAD_INFO
         case "dumpAllThreadsInfo" => IntrinsicKind.DUMP_ALL_THREADS_INFO
-        case "getPointerAddress" => IntrinsicKind.CPOINTER_GET_POINTER_ADDRESS
-        case "readPointer" => IntrinsicKind.CPOINTER_READ
-        case "writePointer" => IntrinsicKind.CPOINTER_WRITE
-        case "addPointer" => IntrinsicKind.CPOINTER_ADD
-        case "convertCStr2Ptr" => IntrinsicKind.CSTRING_CONVERT_CSTR_TO_PTR
+        case "getPointerAddress" | "toUIntNative" => IntrinsicKind.CPOINTER_GET_POINTER_ADDRESS
+        case "readPointer" | "read" => IntrinsicKind.CPOINTER_READ
+        case "writePointer" | "write" => IntrinsicKind.CPOINTER_WRITE
+        case "addPointer" | "+" => IntrinsicKind.CPOINTER_ADD
+        case "convertCStr2Ptr" | "getChars" => IntrinsicKind.CSTRING_CONVERT_CSTR_TO_PTR
+        case "isNotNull" => IntrinsicKind.IS_NULL
         case "bitCast" => IntrinsicKind.BIT_CAST
         case "futureInit" => IntrinsicKind.FUTURE_INIT
         case "isThreadObjectInited" => IntrinsicKind.IS_THREAD_OBJECT_INITED

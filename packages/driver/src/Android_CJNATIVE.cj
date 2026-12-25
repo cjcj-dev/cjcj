@@ -167,7 +167,9 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
             tool.AppendArg("nodelete")
         }
         tool.AppendArg("-lclang_rt.builtins-" + driverOptions.target.ArchToString() + "-android")
-        tool.AppendArg("-l:libcangjie-runtime.so")
+        if (!driverOptions.freestanding) {
+            tool.AppendArg("-l:libcangjie-runtime.so")
+        }
         tool.AppendArg("-lm")
         tool.AppendArg("-lc")
         tool.AppendArg("-lclang_rt.builtins-" + driverOptions.target.ArchToString() + "-android")

@@ -64,7 +64,8 @@ private class GlobalVariableGeneratorImpl {
             } else if (chirGV.GetInitFunc().isSome()) {
                 unsafe { LLVMSetInitializer(rawGlobal, LLVMConstNull(LLVMGlobalGetValueType(rawGlobal))) }
             }
-            if (chirGV.GetParentCustomTypeDef().isNone()) {
+            if (!cgMod.GetCGContext().GetCompileOptions().freestanding &&
+                chirGV.GetParentCustomTypeDef().isNone()) {
                 if (let Some(chirTy) <- chirGV.GetType()) {
                     let metadata = LLVMCreateMDTupleFromString(cgMod.GetLLVMContext(), MangleArenaType(chirTy))
                     LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), rawGlobal, GC_GLOBAL_VAR_TYPE, metadata)

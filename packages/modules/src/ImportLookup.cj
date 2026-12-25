@@ -473,7 +473,7 @@ extend ImportManager {
 
     func AddImplicitImports(pkg: Package, opts: GlobalOptions): Unit {
         for (file in pkg.files) {
-            if (opts.implicitPrelude) {
+            if (opts.implicitPrelude || (opts.freestanding && pkg.fullPackageName != "std.core")) {
                 AddImplicitImportAll(file, "std.core")
             }
             if (opts.enableCompileTest) {

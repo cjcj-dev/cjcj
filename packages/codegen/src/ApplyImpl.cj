@@ -348,7 +348,9 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
     chirFuncTy: ArenaTypeRef, abi: ArenaCGCFunctionType, sret: Bool): Unit {
     AddLinkageTypeMetadata(function, LLVMLinkage.Internal, false)
     AddFnAttr(function, "noinline")
-    AddFnAttr(function, CJ2C_ATTR)
+    if (!cgMod.GetCGContext().GetCompileOptions().freestanding) {
+        AddFnAttr(function, CJ2C_ATTR)
+    }
     if (sret) {
         AddParamAttr(callInst, 0u32, "noalias")
         let sretType = cgMod.GetArenaCGType(chirFuncTy.GetReturnType()).GetLLVMType()

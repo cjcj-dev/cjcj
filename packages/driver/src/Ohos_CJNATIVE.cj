@@ -102,7 +102,9 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
             tool.AppendArg("-z")
             tool.AppendArg("nodelete")
         }
-        tool.AppendArg("-l:libcangjie-runtime.so")
+        if (!driverOptions.freestanding) {
+            tool.AppendArg("-l:libcangjie-runtime.so")
+        }
         tool.AppendArg("-L" + FileUtil.JoinPath(driver.cangjieHome, "lib/" + driverOptions.GetCangjieLibTargetPathName()))
         tool.AppendArg("-lm")
         tool.AppendArg("-lc")

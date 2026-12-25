@@ -679,6 +679,8 @@ public class CHIRSplitter {
                     packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(toAnyFn)
                 }
             }
+        } else if (!packages.isEmpty()) {
+            packages[0].mainModule = true
         }
     }
 
@@ -745,8 +747,12 @@ public class CHIRSplitter {
                 break
             }
         }
+        let freestanding = cgPkgCtx.GetGlobalOptions().freestanding
         for (globalVar in cgPkgCtx.GetDeclarations().GetGlobalVarsWithInit()) {
             let name = globalVar.GetIdentifierWithoutPrefix()
+            if (freestanding && (name == GV_PKG_INIT_ONCE_FLAG || name == "has_invoked_pkg_init_literal")) {
+                continue
+            }
             // Package-init once flags carry unqualified names shared by every package and are
             // only touched by packageInit / literalInit / reset in mainModule; pin them there
             // so they remain module-local (`internal`) without cross-partition promotion.

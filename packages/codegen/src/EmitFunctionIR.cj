@@ -122,7 +122,9 @@ private class FunctionGeneratorImpl {
                     EmitClosureAdapterFactoryFastPath(cgMod, chirFunc, body, cgFunc)
                 }
                 EmitArenaBasicBlocks(cgMod, body, cgFunc)
-                EmitCjStringInitializationCalls(cgMod, chirFunc)
+                if (!options.freestanding) {
+                    EmitCjStringInitializationCalls(cgMod, chirFunc)
+                }
                 let _ = OutlineColdRaiseBlocks(cgMod, rawFunction)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {

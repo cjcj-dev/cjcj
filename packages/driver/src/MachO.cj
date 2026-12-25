@@ -494,7 +494,9 @@ public open class MachO <: ToolChain {
         let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
             driverOptions.GetCangjieLibTargetPathName())
         HandleLibrarySearchPaths(tool, cangjieLibPath)
-        tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
+        if (!driverOptions.freestanding) {
+            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
+        }
         SortInputlibraryFileAndAppend(tool, objFiles)
         if (driverOptions.enablePgoInstrGen) {
             tool.AppendArg("-u")
@@ -510,7 +512,7 @@ public open class MachO <: ToolChain {
     // Upstream e392f089, MachO.cpp:141: native LTO archives only collect bitcode.
     protected func AppendLTOBcInputs(objFiles: ArrayList<TempFileInfo>, tool: Tool): Unit {
         SortInputlibraryFileAndAppend(tool, objFiles)
-        let skipStd = !driverOptions.IsStaticStdLink()
+        let skipStd = driverOptions.freestanding || !driverOptions.IsStaticStdLink()
         if (skipStd) {
             return
         }

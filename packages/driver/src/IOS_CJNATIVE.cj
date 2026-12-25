@@ -94,7 +94,9 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
     }
 
     protected override func GenerateLinkOptions(tool: Tool): Unit {
-        tool.AppendArg("-lcangjie-runtime")
+        if (!driverOptions.freestanding) {
+            tool.AppendArg("-lcangjie-runtime")
+        }
         tool.AppendArg("-lSystem")
         let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
             driverOptions.GetCangjieLibTargetPathName())

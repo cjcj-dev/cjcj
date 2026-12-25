@@ -127,6 +127,9 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         for (path in globalOptions.environment.cangjiePaths) {
             searchPath.add(path)
         }
+        if (globalOptions.freestanding) {
+            return
+        }
         searchPath.add(cangjieModules)
         // CjoManagerImpl.h: options/env home also serves callers whose modules
         // directory is a test/build tree; otherwise derive home from modules/<tuple>.
@@ -189,6 +192,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         declToTypeAlias.clear()
         fileUsedMacroDeclsMap.clear()
         directMacroDeps.clear()
+        manager.PrepareFreestandingCorePackage(opts, pkgs)
         for (pkg in pkgs) {
             if (pkg.fullPackageName.isEmpty()) {
                 diag.Diagnose(DiagCategory.IMPORT_PACKAGE, DEFAULT_POSITION, "empty package name")
@@ -206,6 +210,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             AddSourcePackage(pkg)
         }
         manager.ResolveImportedPackages(pkgs)
+        manager.SupplementFreestandingCorePackageIfNeeded(opts)
         for (pkg in pkgs) {
             dependencyGraph.AddDependenciesForPackage(this, pkg)
         }

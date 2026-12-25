@@ -1126,7 +1126,8 @@ public class CompilerInstance <: CompilerStages {
         }
         let exeAbs = GetAbsPath(invocation.globalOptions.executablePath) ?? invocation.globalOptions.executablePath
         cangjieHome = JoinPath(GetDirPath(exeAbs), "..")
-        if (!FileExist(cangjieHome) || !FileExist(JoinPath(cangjieHome, "modules"))) {
+        if (!FileExist(cangjieHome) ||
+            (!invocation.globalOptions.freestanding && !FileExist(JoinPath(cangjieHome, "modules")))) {
             diag.DiagnoseRefactor(DiagKindRefactor.frontend_failed_to_detect_cangjie_home,
                 DEFAULT_POSITION, arguments: ["invalid cjc home"])
             return false
@@ -1135,6 +1136,16 @@ public class CompilerInstance <: CompilerStages {
     }
 
     private func DetectCangjieModules(): Bool {
+        if (invocation.globalOptions.freestanding) {
+            let libPathName = invocation.globalOptions.GetCangjieLibTargetPathName()
+            if (!cangjieHome.isEmpty() && !libPathName.isEmpty()) {
+                let candidate = JoinPath(JoinPath(cangjieHome, "modules"), libPathName)
+                cangjieModules = if (FileExist(candidate)) { candidate } else { "" }
+            } else {
+                cangjieModules = ""
+            }
+            return true
+        }
         if (cangjieHome.isEmpty()) {
             diag.AsBasicDiagnosticEngine().DiagnoseRefactor(
                 DiagKindRefactor.frontend_failed_to_detect_cangjie_modules,

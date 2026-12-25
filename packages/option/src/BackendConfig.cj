@@ -133,7 +133,16 @@ public struct BackendOptions {
         dataSections = opts.enableDataSections
         fastMathContract = opts.fastMathMode
         let name = if (opts.disableBackendOpt) { "O0" } else { opts.OptimizationLevelToSerializedString() }
-        let pipeline = ArrayList<String>(["default<" + name + ">"])
+        let defaultPass = if (opts.freestanding) {
+            if (opts.target.IsWasm()) {
+                "cj-wasm-lower-addrspace,module(default<" + name + ">)"
+            } else {
+                "module(default<" + name + ">)"
+            }
+        } else {
+            "default<" + name + ">"
+        }
+        let pipeline = ArrayList<String>([defaultPass])
         if (opts.enableCoverage) { pipeline.add("insert-gcov-profiling") }
         if (opts.EnableAsan()) { pipeline.add("asan-module") }
         if (opts.EnableTsan()) { pipeline.add("cj-tsan") }

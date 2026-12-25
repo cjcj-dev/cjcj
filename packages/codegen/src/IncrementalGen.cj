@@ -87,6 +87,7 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
         hasher.UpdateBool(options.enableFuncSections)
         hasher.UpdateBool(options.enableDataSections)
         hasher.UpdateBool(options.disableReflection)
+        hasher.UpdateBool(options.freestanding)
         hasher.UpdateString(options.target.GetEffectiveTripleString())
         hasher.UpdateBool(options.IsCrossCompiling())
         if (let Some(cpu) <- options.targetCPU) {

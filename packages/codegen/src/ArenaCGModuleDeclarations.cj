@@ -462,7 +462,7 @@ public class ArenaCGModuleDeclarations {
         let linkage = referenceLinkage ?? decls.pkg.FunctionLinkTypeInfo(id)
         if (row.defined) { AddLinkageTypeMetadata(fn, CHIRLinkage2LLVMLinkage(linkage), parallel) }
         else if (linkage == BasicLinkage.EXTERNAL_WEAK) { unsafe { LLVMSetLinkage(fn, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) } }
-        if (row.defined && sig.cFunc) {
+        if (!options.freestanding && row.defined && sig.cFunc) {
             SetCFFIStub(row.cffiWrapperKind, row.isCFFIWrapper, fn)
         }
         sig.SetAttributes(fn, declared, options)
@@ -478,7 +478,7 @@ public class ArenaCGModuleDeclarations {
         // Only a native callee is a GC leaf by contract. A managed @FastNative body
         // can reach a safepoint, so the LLVM passes must prove it is a leaf.
         if (attr(Attribute.FOREIGN)) {
-            AddFnAttr(fn, if (attr(Attribute.FAST_NATIVE)) { FAST_NATIVE_ATTR } else { CJ2C_ATTR })
+            AddFnAttr(fn, if (options.freestanding || attr(Attribute.FAST_NATIVE)) { FAST_NATIVE_ATTR } else { CJ2C_ATTR })
         }
         if (!forWrapper && !forWithTIWrapper && decls.pkg.IsProvenGCLeaf(id)) { AddFnAttr(fn, FAST_NATIVE_ATTR) }
         if (attr(Attribute.DOES_NOT_THROW)) { AddFnAttr(fn, "nounwind") }
@@ -509,7 +509,7 @@ public class ArenaCGModuleDeclarations {
             // safepoints and read barriers, and barriers can write to the heap.
             AddFnAttr(fn, "willreturn")
         }
-        if (!sig.cFunc || (row.defined && !row.isCFFIWrapper)) { SetCangjieGC(fn) }
+        if (!options.freestanding && (!sig.cFunc || (row.defined && !row.isCFFIWrapper))) { SetCangjieGC(fn) }
         return (fn, sig)
     }
 
