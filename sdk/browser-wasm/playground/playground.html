@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Cangjie Browser Compiler Playground (wasm32-js)</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #161d24; --border: #26323f; --text: #e6edf3; --muted: #8b949e;
+    --accent: #3fb950; --accent2: #58a6ff; --warn: #d29922; --err: #f85149;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
+  header { padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); font-family: var(--mono); }
+  .badge.ok { border-color: var(--accent); color: var(--accent); }
+  .badge.warn { border-color: var(--warn); color: var(--warn); }
+  .badge.err { border-color: var(--err); color: var(--err); }
+  .toolbar { padding: 10px 18px; border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select, button { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 11px; font-size: 13px; cursor: pointer; }
+  button.primary { background: #238636; border-color: #2ea043; font-weight: 600; }
+  button.primary:hover { background: #2ea043; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .flags { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; font-family: var(--mono); padding: 6px 18px; border-bottom: 1px solid var(--border); background: #12181f; }
+  .flags label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .flags label.unsupported { color: var(--warn); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); min-height: 460px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .pane { background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
+  .pane-title { padding: 7px 14px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+  textarea { flex: 1; width: 100%; background: var(--bg); color: var(--text); border: 0; padding: 14px; font: 13px/1.5 var(--mono); resize: none; outline: none; tab-size: 4; }
+  pre { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto; }
+  .out-split { flex: 1; display: flex; flex-direction: column; }
+  .out-section { flex: 1; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); min-height: 110px; }
+  .diag-error { color: var(--err); }
+  .diag-warning { color: var(--warn); }
+  .stats-bar { padding: 8px 14px; font: 12px var(--mono); color: var(--muted); background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Cangjie Browser Compiler (wasm32-js)</h1>
+    <span id="status" class="badge">loading compiler…</span>
+    <span id="engine-badges"></span>
+  </header>
+  <div class="toolbar">
+    <label for="sample">Example:</label>
+    <select id="sample"></select>
+    <label for="opt">Opt:</label>
+    <select id="opt">
+      <option value="O0">-O0</option>
+      <option value="O1">-O1</option>
+      <option value="O2" selected>-O2</option>
+      <option value="Os">-Os</option>
+      <option value="Oz">-Oz</option>
+    </select>
+    <button id="runBtn" class="primary" disabled>Compile &amp; Run</button>
+    <button id="compileBtn" disabled>Compile Only</button>
+    <button id="downloadBtn" disabled>Download .wasm</button>
+  </div>
+  <div id="flags" class="flags"></div>
+  <main>
+    <section class="pane">
+      <div class="pane-title"><span>main.cj</span><span id="mode-hint">exe</span></div>
+      <textarea id="editor" spellcheck="false"></textarea>
+    </section>
+    <section class="pane">
+      <div class="out-split">
+        <div class="out-section">
+          <div class="pane-title"><span>Output (stdout / stderr)</span><span id="exit-code"></span></div>
+          <pre id="output"></pre>
+        </div>
+        <div class="out-section">
+          <div class="pane-title"><span>Compiler Diagnostics</span><span id="diag-count"></span></div>
+          <pre id="diagnostics"></pre>
+        </div>
+      </div>
+      <div class="stats-bar" id="stats">Ready.</div>
+    </section>
+  </main>
+  <script type="module" src="./playground.mjs"></script>
+</body>
+</html>

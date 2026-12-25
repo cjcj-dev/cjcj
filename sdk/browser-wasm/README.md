@@ -1,0 +1,59 @@
+# Cangjie Browser Compiler SDK (`wasm32-js`)
+
+Pure-ESM browser SDK for compiling Cangjie (`.cj`) source code to WebAssembly (`.wasm`) and executing it directly in modern browsers — with all `wasm32-js` compiler feature flags enabled.
+
+## Highlights
+
+- **Zero Node-only dependencies** in `cjc-browser-sdk.mjs` — safe for `<script type="module">`, Vite, esbuild, and Webpack.
+- **Streaming compilation**: uses `WebAssembly.compileStreaming` when served with `Content-Type: application/wasm`, with buffered fallback.
+- **All `wasm32-js` flags**: `--wasm-jspi`, `--experimental --wasm-stack-switching`, `--wasm-wide-arithmetic`, `--wasm-fp16`, `--wasm-tail-call`, `--wasm-relaxed-simd`, and `--wasm-threads` (auto-gated on `SharedArrayBuffer` + `crossOriginIsolated`).
+- **Engine feature probing** (`detectFeatures()` + `checkFlagSupport()`): validates real Wasm instruction probes via `WebAssembly.validate()` and provides actionable diagnostics for missing browser/Node flags.
+- **Virtual File System (`VirtualFileSystem`)**: supports preloaded `.cjo` stdlib assets (verified via SHA-256 manifest) and multi-file user `.cj` projects.
+- **In-browser sandboxed execution**: `compiler.compileAndRun()` runs both standalone executables (`main()`) and `@JSExport` libraries (`dylib`), capturing UTF-8 `stdout`/`stderr`, exit codes, return values, and callable JS exports, with optional Web Worker timeout isolation (`worker: true`).
+
+## Quick Start
+
+```js
+import { createCjcBrowserCompiler } from './cjc-browser-sdk.mjs';
+
+const compiler = await createCjcBrowserCompiler({
+  wasmUrl: './cjc-compiler.wasm',
+  stdlibManifestUrl: './stdlib-manifest.json', // optional
+  flags: 'all',
+});
+
+const result = await compiler.compileAndRun(`
+  main() {
+    println("Hello, Cangjie in the browser!")
+  }
+`);
+
+console.log(result.stdout);       // "Hello, Cangjie in the browser!\n"
+console.log(result.stats.wasmSize);
+```
+
+## Local Playground
+
+Serve the packaged SDK (or `sdk/browser-wasm/`) over HTTP with `Content-Type: application/wasm` for `.wasm` files:
+
+```bash
+python3 -m http.server 8080
+# Open http://127.0.0.1:8080/playground.html
+```
+
+## Packaging
+
+```bash
+bash scripts/build_browser_wasm_sdk.sh \
+  --compiler-dir sdk/browser-wasm/compiler \
+  --stdlib-dir /path/to/cangjie-sdk \
+  --out-dir dist/browser-wasm-sdk
+```
+
+Produces `cjcj-v0.0.8-wasm32-js-browser-sdk.tar.gz` + `.sha256` with `manifest.json` (exact SHA-256 of every file and full enabled-flags list).
+
+## Verification
+
+```bash
+node --experimental-wasm-jspi --experimental-wasm-fp16 --test tests/browser_sdk/*.test.mjs
+```

@@ -1,0 +1,178 @@
+{
+ "schema": 1,
+ "note": "expectStdout values were produced by a NATIVE cjc build of the same sources (stage23gate stage2_home); the wasm32-js build must match byte-for-byte",
+ "programs": [
+  {
+   "name": "hello",
+   "description": "hello world / stdout / UTF-8",
+   "files": [
+    "hello.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "Hello, Cangjie in the browser!\n你好，仓颉\n",
+   "expectExit": 0
+  },
+  {
+   "name": "fib_recursion",
+   "description": "recursion, loops, string interpolation",
+   "files": [
+    "fib_recursion.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "fib(20)=6765\nfact(15)=1307674368000\nsum=499500\n",
+   "expectExit": 0
+  },
+  {
+   "name": "struct_class_gc",
+   "description": "structs, classes, interfaces, allocation pressure (GC)",
+   "files": [
+    "struct_class_gc.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "manhattan=7\narea=10.000000\ngc_total=200000\n",
+   "expectExit": 0
+  },
+  {
+   "name": "closures",
+   "description": "closures, higher-order functions",
+   "files": [
+    "closures.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "counter=3\napply=13\ncompose=16\nsquares=[1, 4, 9, 16]\n",
+   "expectExit": 0
+  },
+  {
+   "name": "arrays_strings",
+   "description": "arrays, ArrayList, HashMap, String ops",
+   "files": [
+    "arrays_strings.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "sum=25\nsquares=[1, 4, 9, 16, 25]\nmap_size=2 b=2\nlen=7 upper=CANGJIE\nsb=01234\nreplace=a+b+c\n",
+   "expectExit": 0
+  },
+  {
+   "name": "float_math",
+   "description": "Float64/Float32 math, 64-bit limb arithmetic",
+   "files": [
+    "float_math.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "sqrt2=1.414214\npow=1024.000000\nf32=3.000000\nfloor=3.000000 ceil=4.000000\nharmonic=5.187378\nmulhi=18446744073709551614\ni64mul=9223372030926249001\n",
+   "expectExit": 0
+  },
+  {
+   "name": "enum_match_exception",
+   "description": "enum, pattern match, exceptions, Option",
+   "files": [
+    "enum_match_exception.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "eval=14\ncaught: div by zero\nfinally\nopt=5 none=-1\n",
+   "expectExit": 0
+  },
+  {
+   "name": "multi_file",
+   "description": "two-file package",
+   "files": [
+    "multi_main.cj",
+    "multi_lib.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "greeting=hello multi\nanswer=42\n",
+   "expectExit": 0
+  },
+  {
+   "name": "jsexport_api",
+   "description": "@JSExport functions + class (dylib), called from JS",
+   "files": [
+    "jsexport_api.cj"
+   ],
+   "mode": "dylib",
+   "calls": [
+    {
+     "fn": "add",
+     "args": [
+      40,
+      2
+     ],
+     "expect": 42
+    },
+    {
+     "fn": "greet",
+     "args": [
+      "browser"
+     ],
+     "expect": "Hello, browser!"
+    },
+    {
+     "fn": "fibonacci",
+     "args": [
+      50
+     ],
+     "expect": "12586269025n"
+    },
+    {
+     "fn": "scaleF64",
+     "args": [
+      2.0
+     ],
+     "expect": 3.0
+    },
+    {
+     "fn": "Counter",
+     "new": [
+      10
+     ],
+     "then": [
+      {
+       "method": "add",
+       "args": [
+        5
+       ],
+       "expect": 15
+      },
+      {
+       "method": "add",
+       "args": [
+        7
+       ],
+       "expect": 22
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "error_syntax",
+   "description": "syntax error -> diagnostics (negative test)",
+   "files": [
+    "error_syntax.cj"
+   ],
+   "mode": "exe",
+   "expectErrors": [
+    {
+     "file": "error_syntax.cj",
+     "line": 2,
+     "messageIncludes": "unclosed delimiter"
+    }
+   ]
+  },
+  {
+   "name": "error_type",
+   "description": "type error -> diagnostics (negative test)",
+   "files": [
+    "error_type.cj"
+   ],
+   "mode": "exe",
+   "expectErrors": [
+    {
+     "file": "error_type.cj",
+     "line": 2,
+     "messageIncludes": "mismatched types"
+    }
+   ]
+  }
+ ]
+}
