@@ -675,10 +675,11 @@ public open class Node <: Hashable & Equatable<Node> {
 }
 
 // C++: include/cangjie/AST/Node.h:3181-3191.
+@Frozen
 public func CompNodeByPos(n1: Node, n2: Node): Bool {
-    return n1.begin.fileID < n2.begin.fileID ||
-        (n1.begin.fileID == n2.begin.fileID && n1.begin < n2.begin) ||
-        (n1.begin.fileID == n2.begin.fileID && n1.begin == n2.begin && n1.objectId < n2.objectId)
+    let cmp = n1.begin.CompareFileLineCol(n2.begin)
+    if (cmp != 0) { return cmp < 0 }
+    return n1.objectId < n2.objectId
 }
 
 public class Modifier <: Node {

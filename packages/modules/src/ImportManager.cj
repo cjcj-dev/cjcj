@@ -8,6 +8,7 @@ import cjcj::utils.{AST_PACKAGE_NAME, CORE_PACKAGE_NAME, DynamicCast, SERIALIZED
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
 import std.collection.*
+import std.sort.sort
 
 public class ImportedDeclGroup {
     public var name: String = ""
@@ -253,10 +254,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     public func DeleteASTLoaders(): Unit {
         indexedLoaders.clear()
         commonPartLoaders.clear()
-        for (packageName in packageNameMap.keys()) {
-            if (let Some(info) <- packageNameMap.get(packageName)) {
-                info.loader = None
-            }
+        for ((_, info) in packageNameMap) {
+            info.loader = None
         }
     }
     public func ClearPackageBCHIRCache(): Unit {}
@@ -264,10 +263,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         ClearCjoPathCache()
         indexedLoaders.clear()
         commonPartLoaders.clear()
-        for (packageName in packageNameMap.keys()) {
-            if (let Some(info) <- packageNameMap.get(packageName)) {
-                info.loader = None
-            }
+        for ((_, info) in packageNameMap) {
+            info.loader = None
         }
         packageNameMap.clear()
         importedPackageNameMap.clear()
@@ -530,16 +527,12 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
 
     public func GetImportedDecls(file: File): ArrayList<ImportedDeclGroup> {
         let out = ArrayList<ImportedDeclGroup>()
-        for (name in importedDeclsMap.keys()) {
-            if (let Some(decls) <- importedDeclsMap.get(name)) {
-                out.add(ImportedDeclGroup(name, decls))
-            }
+        for ((name, decls) in importedDeclsMap) {
+            out.add(ImportedDeclGroup(name, decls))
         }
         if (let Some(fileMap) <- fileImportedDeclsMap.get(file.fileHash)) {
-            for (name in fileMap.keys()) {
-                if (let Some(decls) <- fileMap.get(name)) {
-                    out.add(ImportedDeclGroup(name, decls))
-                }
+            for ((name, decls) in fileMap) {
+                out.add(ImportedDeclGroup(name, decls))
             }
         }
         return out
@@ -547,10 +540,58 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
 
     public func GetAllImportedDecls(file: File): ArrayList<Decl> {
         let out = ArrayList<Decl>()
-        for (group in GetImportedDecls(file)) {
-            for (decl in group.decls) {
-                AddDeclIfMissing(out, decl)
+        let seenIds = HashSet<Int64>()
+        for ((_, decls) in importedDeclsMap) {
+            for (decl in decls) {
+                if (seenIds.add(decl.objectId)) {
+                    out.add(decl)
+                }
             }
+        }
+        if (let Some(fileMap) <- fileImportedDeclsMap.get(file.fileHash)) {
+            for ((_, decls) in fileMap) {
+                for (decl in decls) {
+                    if (seenIds.add(decl.objectId)) {
+                        out.add(decl)
+                    }
+                }
+            }
+        }
+        if (out.size > 1) {
+            sort(out, by: CompareDeclByPos)
+        }
+        return out
+    }
+
+    public func CollectUnseenImportedDecls(file: File, seen: HashSet<Decl>, includeGlobal: Bool): ArrayList<Decl> {
+        let out = ArrayList<Decl>()
+        var localIds: Option<HashSet<Int64>> = None
+        if (includeGlobal) {
+            for ((_, decls) in importedDeclsMap) {
+                for (decl in decls) {
+                    if (!seen.contains(decl)) {
+                        if (localIds.isNone()) { localIds = Some(HashSet<Int64>()) }
+                        if (localIds.getOrThrow().add(decl.objectId)) {
+                            out.add(decl)
+                        }
+                    }
+                }
+            }
+        }
+        if (let Some(fileMap) <- fileImportedDeclsMap.get(file.fileHash)) {
+            for ((_, decls) in fileMap) {
+                for (decl in decls) {
+                    if (!seen.contains(decl)) {
+                        if (localIds.isNone()) { localIds = Some(HashSet<Int64>()) }
+                        if (localIds.getOrThrow().add(decl.objectId)) {
+                            out.add(decl)
+                        }
+                    }
+                }
+            }
+        }
+        if (out.size > 1) {
+            sort(out, by: CompareDeclByPos)
         }
         return out
     }

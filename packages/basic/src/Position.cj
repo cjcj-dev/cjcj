@@ -8,6 +8,8 @@ public enum PositionStatus {
 private let POSITION_UINT32_MODULUS: Int64 = 4294967296
 private let POSITION_UINT32_MASK: UInt64 = 0xffffffffu64
 private let POSITION_INT64_SIGN_BIT: UInt64 = 0x8000000000000000u64
+private let POSITION_LINE_COL_MASK: UInt64 = 0x3ffffffffffu64
+private let POSITION_FILE_LINE_COL_MASK: UInt64 = 0x3fffffffffffffffu64
 
 private func positionSignedInt64Bits(value: Int64): UInt64 {
     if (value >= 0) {
@@ -88,16 +90,48 @@ public struct Position <: Hashable & Equatable<Position> {
         this.isCurFile = curfile
     }
 
+    @Frozen
     public operator func ==(rhs: Position): Bool {
+        if (wide.isNone() && rhs.wide.isNone()) {
+            return (bits & POSITION_LINE_COL_MASK) == (rhs.bits & POSITION_LINE_COL_MASK)
+        }
         return line == rhs.line && column == rhs.column
     }
 
+    @Frozen
     public operator func !=(rhs: Position): Bool {
         return !(this == rhs)
     }
 
+    @Frozen
     public operator func <(rhs: Position): Bool {
+        if (wide.isNone() && rhs.wide.isNone()) {
+            return (bits & POSITION_LINE_COL_MASK) < (rhs.bits & POSITION_LINE_COL_MASK)
+        }
         return line < rhs.line || (line == rhs.line && column < rhs.column)
+    }
+
+    @Frozen
+    public func CompareFileLineCol(rhs: Position): Int64 {
+        if (wide.isNone() && rhs.wide.isNone()) {
+            let l = bits & POSITION_FILE_LINE_COL_MASK
+            let r = rhs.bits & POSITION_FILE_LINE_COL_MASK
+            return if (l < r) { -1 } else if (l > r) { 1 } else { 0 }
+        }
+        return compareFileLineColWide(rhs)
+    }
+
+    private func compareFileLineColWide(rhs: Position): Int64 {
+        let lf = fileID
+        let rf = rhs.fileID
+        if (lf != rf) { return if (lf < rf) { -1 } else { 1 } }
+        let ll = line
+        let rl = rhs.line
+        if (ll != rl) { return if (ll < rl) { -1 } else { 1 } }
+        let lc = column
+        let rc = rhs.column
+        if (lc != rc) { return if (lc < rc) { -1 } else { 1 } }
+        return 0
     }
 
     public operator func <=(rhs: Position): Bool {

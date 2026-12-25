@@ -270,9 +270,9 @@ public class CompilerInstance {
     }
 
     private static func CompNodeByPos(left: Decl, right: Decl): Bool {
-        return left.begin.fileID < right.begin.fileID ||
-            (left.begin.fileID == right.begin.fileID && left.begin < right.begin) ||
-            (left.begin.fileID == right.begin.fileID && left.begin == right.begin && left.objectId < right.objectId)
+        let cmp = left.begin.CompareFileLineCol(right.begin)
+        if (cmp != 0) { return cmp < 0 }
+        return left.objectId < right.objectId
     }
 
 }

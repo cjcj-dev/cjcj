@@ -46,4 +46,32 @@ class CompactPositionTest {
         @Expect(copy.isCurFile, true)
         @Expect(match (copy.GetStatus()) { case PositionStatus.IGNORE => true; case _ => false }, true)
     }
+
+    @TestCase
+    func packedAndWideCompareFileLineColIgnoreUpperFlagBits(): Unit {
+        var a = Position(5, 100, 20, true)
+        a.Mark(PositionStatus.IGNORE)
+        let b = Position(5, 100, 20, false)
+        @Expect(a == b, true)
+        @Expect(a < b, false)
+        @Expect(b < a, false)
+        @Expect(a.CompareFileLineCol(b), 0)
+
+        let diffFile = Position(6, 1, 1, false)
+        @Expect(a.CompareFileLineCol(diffFile) < 0, true)
+        @Expect(diffFile.CompareFileLineCol(a) > 0, true)
+
+        let diffLine = Position(5, 101, 0, false)
+        @Expect(a < diffLine, true)
+        @Expect(a.CompareFileLineCol(diffLine) < 0, true)
+
+        let wideNeg = DEFAULT_POSITION
+        @Expect(wideNeg < a, true)
+        @Expect(wideNeg.CompareFileLineCol(a) < 0, true)
+        @Expect(a.CompareFileLineCol(wideNeg) > 0, true)
+
+        let wideBigFile = Position(0x200000, 1, 1)
+        @Expect(a.CompareFileLineCol(wideBigFile) < 0, true)
+        @Expect(wideBigFile.CompareFileLineCol(a) > 0, true)
+    }
 }

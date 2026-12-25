@@ -27,21 +27,40 @@ extend ImportManager {
         let declImports = declsImportedByNodeMap.get(srcFullPackageName).getOrThrow()
         if (importSpec.IsImportAll()) {
             if (let Some(info) <- GetPackageInfo(targetPackageName)) {
-                for (name in info.declMap.keys()) {
-                    let decls = info.declMap.get(name) ?? continue
+                for ((name, decls) in info.declMap) {
+                    var targetBucket: Option<ArrayList<Decl>> = None
+                    var lookedUpBucket = false
                     for (decl in decls) {
                         if (IsVisibleImportedDecl(importLevel, relation, decl)) {
-                            PutImportedDecl(targetMap, name, decl)
-                            if (!declImports.contains(decl)) {
-                                declImports[decl] = ArrayList<ImportSpec>()
+                            if (!lookedUpBucket) {
+                                targetBucket = targetMap.get(name)
+                                lookedUpBucket = true
                             }
-                            declImports.get(decl).getOrThrow().add(importSpec)
+                            if (let Some(bucket) <- targetBucket) {
+                                AddDeclIfMissing(bucket, decl)
+                            } else {
+                                let fresh = ArrayList<Decl>(decls.size)
+                                fresh.add(decl)
+                                targetMap.add(name, fresh)
+                                targetBucket = Some(fresh)
+                            }
+                            if (let Some(specs) <- declImports.get(decl)) {
+                                specs.add(importSpec)
+                            } else {
+                                let specs = ArrayList<ImportSpec>(2)
+                                specs.add(importSpec)
+                                declImports[decl] = specs
+                            }
                         }
-                        if (decl.identifier.Val() != name) {
-                            if (!declToTypeAlias.contains(decl)) {
-                                declToTypeAlias[decl] = HashSet<String>()
+                        let declName = decl.identifier.Val()
+                        if (declName != name) {
+                            if (let Some(aliases) <- declToTypeAlias.get(decl)) {
+                                aliases.add(declName)
+                            } else {
+                                let aliases = HashSet<String>()
+                                aliases.add(declName)
+                                declToTypeAlias[decl] = aliases
                             }
-                            declToTypeAlias.get(decl).getOrThrow().add(decl.identifier.Val())
                         }
                     }
                 }
@@ -57,10 +76,13 @@ extend ImportManager {
             }
             let packageDecl = packageDeclOpt.getOrThrow()
             PutImportedDecl(targetMap, importedName, packageDecl)
-            if (!declImports.contains(packageDecl)) {
-                declImports[packageDecl] = ArrayList<ImportSpec>()
+            if (let Some(specs) <- declImports.get(packageDecl)) {
+                specs.add(importSpec)
+            } else {
+                let specs = ArrayList<ImportSpec>(2)
+                specs.add(importSpec)
+                declImports[packageDecl] = specs
             }
-            declImports.get(packageDecl).getOrThrow().add(importSpec)
         } else {
             let importedName = if (importSpec.IsImportAlias()) {
                 importSpec.content.aliasName.Val()
@@ -71,26 +93,38 @@ extend ImportManager {
                 if (let Some(typeAliasDecl) <- (decl as TypeAliasDecl)) {
                     if (let Some(typeNode) <- typeAliasDecl.typeNode) {
                         if (let Some(originDecl) <- typeNode.GetTarget()) {
-                            if (!declToTypeAlias.contains(originDecl)) {
-                                declToTypeAlias[originDecl] = HashSet<String>()
+                            if (let Some(aliases) <- declToTypeAlias.get(originDecl)) {
+                                aliases.add(importedName)
+                            } else {
+                                let aliases = HashSet<String>()
+                                aliases.add(importedName)
+                                declToTypeAlias[originDecl] = aliases
                             }
-                            declToTypeAlias.get(originDecl).getOrThrow().add(importedName)
                         }
                     }
-                } else if (decl.identifier.Val() != importedName) {
-                    if (!declToTypeAlias.contains(decl)) {
-                        declToTypeAlias[decl] = HashSet<String>()
+                } else {
+                    let declName = decl.identifier.Val()
+                    if (declName != importedName) {
+                        if (let Some(aliases) <- declToTypeAlias.get(decl)) {
+                            aliases.add(importedName)
+                            aliases.add(declName)
+                        } else {
+                            let aliases = HashSet<String>()
+                            aliases.add(importedName)
+                            aliases.add(declName)
+                            declToTypeAlias[decl] = aliases
+                        }
                     }
-                    let aliases = declToTypeAlias.get(decl).getOrThrow()
-                    aliases.add(importedName)
-                    aliases.add(decl.identifier.Val())
                 }
                 if (IsVisibleImportedDecl(importLevel, relation, decl)) {
                     PutImportedDecl(targetMap, importedName, decl)
-                    if (!declImports.contains(decl)) {
-                        declImports[decl] = ArrayList<ImportSpec>()
+                    if (let Some(specs) <- declImports.get(decl)) {
+                        specs.add(importSpec)
+                    } else {
+                        let specs = ArrayList<ImportSpec>(2)
+                        specs.add(importSpec)
+                        declImports[decl] = specs
                     }
-                    declImports.get(decl).getOrThrow().add(importSpec)
                 }
             }
             importSpec.content.isDecl = true
@@ -205,13 +239,13 @@ extend ImportManager {
         let importLevel = GetAccessLevel(importSpec)
         if (importSpec.IsImportAll()) {
             if (let Some(info) <- GetPackageInfo(importedPackage)) {
-                for (name in info.declMap.keys()) {
-                    let decls = info.declMap.get(name) ?? continue
-                    if (!declMap.contains(name)) {
-                        declMap.add(name, ArrayList<Decl>())
-                    }
+                for ((name, decls) in info.declMap) {
                     if (let Some(targetMap) <- declMap.get(name)) {
                         AddImportedDeclToMap(decls, targetMap, importLevel)
+                    } else {
+                        let targetMap = ArrayList<Decl>()
+                        AddImportedDeclToMap(decls, targetMap, importLevel)
+                        declMap.add(name, targetMap)
                     }
                 }
             }
@@ -384,10 +418,8 @@ extend ImportManager {
         }
         let importedMembers = packageMembers.get(importedPackage).getOrThrow()
         if (importSpec.IsImportAll()) {
-            for (name in importedMembers.keys()) {
-                if (let Some(decls) <- importedMembers.get(name)) {
-                    AddImportedDeclsWithAccess(decls, targetMembers, name, GetAccessLevel(importSpec))
-                }
+            for ((name, decls) in importedMembers) {
+                AddImportedDeclsWithAccess(decls, targetMembers, name, GetAccessLevel(importSpec))
             }
             return
         }
@@ -524,33 +556,58 @@ func AddDeclToMap(decl: Decl, declMap: TreeMap<String, ArrayList<Decl>>): Unit {
 }
 
 func PutImportedDecl(map: TreeMap<String, ArrayList<Decl>>, name: String, decl: Decl): Unit {
-    if (!map.contains(name)) {
-        map.add(name, ArrayList<Decl>())
-    }
     if (let Some(values) <- map.get(name)) {
         AddDeclIfMissing(values, decl)
+    } else {
+        let values = ArrayList<Decl>(1)
+        values.add(decl)
+        map.add(name, values)
     }
 }
 
 func AddDeclIfMissing(values: ArrayList<Decl>, decl: Decl): Unit {
-    for (value in values) {
-        if (value == decl) {
+    let n = values.size
+    if (n == 0) {
+        values.add(decl)
+        return
+    }
+    let targetId = decl.objectId
+    let last = values[n - 1]
+    if (last.objectId == targetId) {
+        return
+    }
+    if (CompNodeByPos(last, decl)) {
+        values.add(decl)
+        return
+    }
+    var lo: Int64 = 0
+    var hi: Int64 = n - 2
+    while (lo <= hi) {
+        let mid = (lo + hi) >> 1
+        let cur = values[mid]
+        if (cur.objectId == targetId) {
             return
         }
-    }
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (CompNodeByPos(decl, values[idx])) {
-            values.add(decl, at: idx)
-            return
+        if (CompNodeByPos(cur, decl)) {
+            lo = mid + 1
+        } else {
+            hi = mid - 1
         }
-        idx++
     }
-    values.add(decl)
+    values.add(decl, at: lo)
+}
+
+func CompareDeclByPos(left: Decl, right: Decl): Ordering {
+    let cmp = left.begin.CompareFileLineCol(right.begin)
+    if (cmp < 0) { return Ordering.LT }
+    if (cmp > 0) { return Ordering.GT }
+    if (left.objectId < right.objectId) { return Ordering.LT }
+    if (left.objectId > right.objectId) { return Ordering.GT }
+    return Ordering.EQ
 }
 
 private func CompNodeByPos(left: Decl, right: Decl): Bool {
-    return left.begin.fileID < right.begin.fileID ||
-        (left.begin.fileID == right.begin.fileID && left.begin < right.begin) ||
-        (left.begin.fileID == right.begin.fileID && left.begin == right.begin && left.objectId < right.objectId)
+    let cmp = left.begin.CompareFileLineCol(right.begin)
+    if (cmp != 0) { return cmp < 0 }
+    return left.objectId < right.objectId
 }

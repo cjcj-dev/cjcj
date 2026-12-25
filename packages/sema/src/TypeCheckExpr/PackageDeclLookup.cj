@@ -146,10 +146,12 @@ extend TypeChecker {
             }
         }
         if (let Some(manager) <- impl.importManager) {
+            var includeGlobal = true
             for (file in pkg.files) {
-                for (decl in manager.GetAllImportedDecls(file)) {
+                for (decl in manager.CollectUnseenImportedDecls(file, processedDecls, includeGlobal)) {
                     collectDecl(decl)
                 }
+                includeGlobal = false
             }
         }
         for (entry in impl.typeManager.builtinTyToExtendMap) {

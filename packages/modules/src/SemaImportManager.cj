@@ -35,6 +35,16 @@ public interface SemaImportManager {
     func GetSyncDecl(name: String): Option<ASTDecl>
     func GetImportedPackageDecl(node: ASTNode, packageName: String): (Option<ASTPackageDecl>, Bool)
     func GetAllImportedDecls(file: ASTFile): ArrayList<ASTDecl>
+    func CollectUnseenImportedDecls(file: ASTFile, seen: HashSet<ASTDecl>, includeGlobal: Bool): ArrayList<ASTDecl> {
+        let _ = includeGlobal
+        let out = ArrayList<ASTDecl>()
+        for (decl in GetAllImportedDecls(file)) {
+            if (!seen.contains(decl)) {
+                out.add(decl)
+            }
+        }
+        return out
+    }
     func GetUsedMacroDecls(file: ASTFile): HashMap<String, ArrayList<ASTDecl>>
     func GetImportedDeclsByName(file: ASTFile, name: String): ArrayList<ASTDecl>
     func GetPackageMembersByName(pkg: ASTPackage, name: String): ArrayList<ASTDecl>
