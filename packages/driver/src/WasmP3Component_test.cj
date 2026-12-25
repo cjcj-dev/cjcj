@@ -300,9 +300,9 @@ class WasmP3ExternalValidationTest {
             let rejects = tool("rejects", arguments + "[ $(/usr/bin/wc -c < \"$4\") -lt 64 ]")
             let accepts = tool("accepts", arguments + "exit 0")
             let old = tool("old", "exit 1")
+            let crashed = tool("crashed", "exit 134")
             @Expect(SupportsP3Async(accepts, file, env))
             @Expect(SupportsP3Async(old, file, env), false)
-            @Expect(SupportsP3Async(root.join("missing").toString(), file, env), false)
             @Expect(ValidateWithWasmTools(accepts, component, file, env))
             @Expect(File.readFrom(file), component)
             @Expect(ValidateWithWasmTools(old, component, file, env))
@@ -311,6 +311,16 @@ class WasmP3ExternalValidationTest {
             File.writeTo(output, "prior".toArray())
             @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
                 validate: { data => ValidateWithWasmTools(rejects, data, file, env) }), false)
+            @Expect(File.readFrom(output), "prior".toArray())
+            // Operational probe failures (missing tool, abnormal exit, bad probe path) must fail closed.
+            @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
+                validate: { data => ValidateWithWasmTools(root.join("missing").toString(), data, file, env) }), false)
+            @Expect(File.readFrom(output), "prior".toArray())
+            @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
+                validate: { data => ValidateWithWasmTools(crashed, data, file, env) }), false)
+            @Expect(File.readFrom(output), "prior".toArray())
+            @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
+                validate: { data => ValidateWithWasmTools(accepts, data, root.join("no-dir/probe.wasm").toString(), env) }), false)
             @Expect(File.readFrom(output), "prior".toArray())
             // The probe itself has to be a valid component.
             @Expect(SupportsP3Async(accepts, file, env))

@@ -925,16 +925,16 @@ func ValidateWasiP3Component(data: Array<UInt8>, command!: Bool = true, customRu
 }
 
 // Tries a component with an async function type and waitable-set.new instead of guessing from the version.
+// Only exit code 1 is treated as confirmed lack of WASI 0.3 support; launch, I/O or signal failures propagate.
 func SupportsP3Async(wasmTools: String, probe: String, env: HashMap<String, String>): Bool {
     let component = WasmWriter().Bytes(COMPONENT_HEADER).Section(7, WasmWriter().Bytes([1, 0x43, 0, 1, 0]))
         .Section(8, WasmWriter().Bytes([1, 0x1f])).ToArray()
-    try {
-        File.writeTo(probe, component)
-        return execute(wasmTools, ["validate", "--features", "all", probe], environment: env,
-            stdOut: ProcessRedirect.Discard, stdErr: ProcessRedirect.Discard) == 0
-    } catch (_: Exception) {
-        return false
-    }
+    File.writeTo(probe, component)
+    let rc = execute(wasmTools, ["validate", "--features", "all", probe], environment: env,
+        stdOut: ProcessRedirect.Discard, stdErr: ProcessRedirect.Discard)
+    if (rc == 0) { return true }
+    if (rc == 1) { return false }
+    throw WasmP3Error("wasm-tools capability probe failed with exit code " + rc.toString())
 }
 
 // Runs wasm-tools on the finished component if it supports WASI 0.3. The bundled 1.217 does not.
