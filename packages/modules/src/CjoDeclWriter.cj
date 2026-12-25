@@ -423,6 +423,8 @@ extend ASTWriter {
             return true
         }
         if (let Some(call) <- (expr as CallExpr)) {
+            // Only builtin CPointer/VArray constructors desugar to PointerExpr/ArrayExpr. A call through a
+            // function value also has no resolved function, but nothing is known about what it executes.
             if (call.args.isEmpty()) {
                 if (let Some(target) <- call.resolvedFunction) {
                     if (target.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC) &&
@@ -431,9 +433,9 @@ extend ASTWriter {
                     }
                     return IsPureValueStructDefaultInit(target, active)
                 }
-                return exprTy.IsPointer()
+                return call.desugarExpr.flatMap({ e => e as PointerExpr }).isSome()
             }
-            if ((exprTy is VArrayTy) && call.args.size == 1 && call.resolvedFunction.isNone()) {
+            if (call.args.size == 1 && call.desugarExpr.flatMap({ e => e as ArrayExpr }).isSome()) {
                 return IsPureValueStructFieldInitExpr(call.args[0].expr, active)
             }
             return false
