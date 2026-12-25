@@ -74,7 +74,7 @@ private func TxQ(text: String): String {
 
 @When[os == "JS"]
 private func TxD(p: LLVMMetadataRef): ?LLMD {
-    return TxObj(p.toUIntNative()) as LLMD
+    return if (p.isNull()) { None } else { TxObj(p.toUIntNative()) as LLMD }
 }
 
 @When[os == "JS"]
