@@ -625,8 +625,14 @@ public class InitializationChecker {
             case ASTKind.BLOCK =>
                 if (let Some(block) <- (node as Block)) {
                     for (child in block.body) {
-                        if (child.TestAttr(Attribute.UNREACHABLE)) { continue }
-                        if (!flowReachable && child.astKind != ASTKind.FUNC_DECL) { continue }
+                        if (child.TestAttr(Attribute.UNREACHABLE)) {
+                            CheckLetFlagsInUnreachable(child)
+                            continue
+                        }
+                        if (!flowReachable && child.astKind != ASTKind.FUNC_DECL) {
+                            CheckLetFlagsInUnreachable(child)
+                            continue
+                        }
                         CheckInitialization(child)
                     }
                 }
@@ -977,6 +983,41 @@ public class InitializationChecker {
         if (let Some(array) <- vd.annotationsArray) {
             CheckInitInExpr(array)
         }
+    }
+
+    private func CheckLetFlagsInUnreachable(node: Node): Unit {
+        let walker = Walker(node, visitPre: { cur: Node =>
+            if (cur.TestAttr(Attribute.HAS_BROKEN) || cur.TestAttr(Attribute.IMPORTED)) {
+                return VisitAction.SKIP_CHILDREN
+            }
+            if (let Some(expr) <- (cur as Expr)) {
+                if (let Some(desugar) <- expr.desugarExpr) {
+                    CheckLetFlagsInUnreachable(desugar)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            }
+            if (let Some(vd) <- (cur as VarDecl)) {
+                if (vd.initializer.isSome()) {
+                    vd.EnableAttr(Attribute.INITIALIZED)
+                }
+            } else if (let Some(vp) <- (cur as VarPattern)) {
+                if (let Some(vd) <- vp.varDecl) {
+                    vd.EnableAttr(Attribute.INITIALIZED)
+                }
+            } else if (let Some(param) <- (cur as FuncParam)) {
+                param.EnableAttr(Attribute.INITIALIZED)
+            } else if (let Some(assign) <- (cur as AssignExpr)) {
+                if (let Some(left) <- assign.leftValue) {
+                    CheckLetFlag(assign, left)
+                }
+            } else if (let Some(incOrDec) <- (cur as IncOrDecExpr)) {
+                if (let Some(inner) <- incOrDec.expr) {
+                    CheckLetFlag(incOrDec, inner)
+                }
+            }
+            VisitAction.WALK_CHILDREN
+        })
+        walker.Walk()
     }
 
     private func CheckLetFlag(assignOrInc: Expr, expr: Expr): Unit {
@@ -1614,12 +1655,18 @@ public class InitializationChecker {
     }
 
     private func CheckInitInExpr(expr: Expr): Bool {
-        if (expr.TestAttr(Attribute.UNREACHABLE)) { return true }
+        if (expr.TestAttr(Attribute.UNREACHABLE)) {
+            CheckLetFlagsInUnreachable(expr)
+            return true
+        }
         return CheckReachableInitInExpr(expr)
     }
 
     private func CheckReachableInitInExpr(expr: Expr): Bool {
-        if (!flowReachable) { return true }
+        if (!flowReachable) {
+            CheckLetFlagsInUnreachable(expr)
+            return true
+        }
         if (let Some(desugar) <- expr.desugarExpr) {
             return CheckInitInExpr(desugar)
         }
@@ -1984,6 +2031,7 @@ public class InitializationChecker {
 
     private func CheckInitInForInExpr(forIn: ForInExpr): Bool {
         var result = CheckExprOption(forIn.inExpression)
+        result = CheckPatternOption(forIn.pattern) && result
         TrackFlowDecls(forIn)
         let entry = SaveFlow()
         let start = flowExits.size
@@ -1991,7 +2039,6 @@ public class InitializationChecker {
         // Both can throw before the first body, and next() also runs on backedges.
         let invokesIterator = ForInInvokesIterator(forIn)
         if (invokesIterator) { RecordFlowExit(forIn, exceptional: true, terminates: false) }
-        result = CheckPatternOption(forIn.pattern) && result
         let guard = CheckConditionFlow(forIn.patternGuard)
         RestoreFlow(guard.onTrue)
         CheckBlockOption(forIn.body)
@@ -2217,11 +2264,13 @@ public class InitializationChecker {
         let valid = CheckInitInExpr(value)
         if (foldBoolLiterals && (let Some(literal) <- (value as LitConstExpr))) {
             if (literal.kind == LitConstKind.BOOL) {
+                let live = SaveFlow()
+                let dead = InitFlowState(false, definite: live.definite, possible: live.possible, writes: live.writes)
                 if (literal.stringValue == "true") {
-                    return InitConditionFlow(SaveFlow(), InitFlowState(false), valid)
+                    return InitConditionFlow(live, dead, valid)
                 }
                 if (literal.stringValue == "false") {
-                    return InitConditionFlow(InitFlowState(false), SaveFlow(), valid)
+                    return InitConditionFlow(dead, live, valid)
                 }
             }
         }
@@ -2253,7 +2302,10 @@ public class InitializationChecker {
         var nextCase = SaveFlow()
         var outgoing = InitFlowState(false)
         for (matchCase in matchExpr.matchCases) {
-            if (matchCase.TestAttr(Attribute.UNREACHABLE)) { continue }
+            if (matchCase.TestAttr(Attribute.UNREACHABLE)) {
+                CheckLetFlagsInUnreachable(matchCase)
+                continue
+            }
             RestoreFlow(nextCase)
             for (pattern in matchCase.patterns) {
                 result = CheckInitInPattern(pattern) && result
@@ -2274,7 +2326,10 @@ public class InitializationChecker {
             result = guard.valid && result
         }
         for (other in matchExpr.matchCaseOthers) {
-            if (other.TestAttr(Attribute.UNREACHABLE)) { continue }
+            if (other.TestAttr(Attribute.UNREACHABLE)) {
+                CheckLetFlagsInUnreachable(other)
+                continue
+            }
             RestoreFlow(nextCase)
             let condition = CheckConditionFlow(other.matchExpr)
             RestoreFlow(condition.onTrue)

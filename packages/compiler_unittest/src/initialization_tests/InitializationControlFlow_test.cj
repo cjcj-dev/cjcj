@@ -1390,4 +1390,46 @@ public class InitializationControlFlowTest {
             }
             """)
     }
+
+    @TestCase
+    public func ForInUnreachableAssignmentReportsImmutable(): Unit {
+        ExpectInitializationDiagnostic("""
+            func test(): Int64 {
+                let myList: Array<Int32> = [0, 1, 2]
+                for (i in myList where true) {
+                    return 0
+                    i = i + 1 // expected-let-error
+                }
+                return 1
+            }
+            """, immutable: true)
+    }
+
+    @TestCase
+    public func ForInFalseGuardAssignmentReportsImmutable(): Unit {
+        ExpectInitializationDiagnostic("""
+            func test(): Int64 {
+                let myList: Array<Int32> = [0, 1, 2]
+                for (i in myList where false) {
+                    return 1
+                    i = i + 1 // expected-let-error
+                }
+                return 0
+            }
+            """, immutable: true)
+    }
+
+    @TestCase
+    public func ForInValidBodyAccepted(): Unit {
+        ExpectInitializationAccepted("""
+            func test(): Int64 {
+                let myList: Array<Int32> = [0, 1, 2]
+                for (i in myList where i > 1) {
+                    let next = i + 1
+                    return Int64(next)
+                }
+                return 0
+            }
+            """)
+    }
 }

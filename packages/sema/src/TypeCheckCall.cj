@@ -2707,7 +2707,7 @@ private func HasInvalidArgTy(argTys: ArrayList<Ty>): Bool {
 private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
     fd: FuncDecl, ce: CallExpr, combination: ArrayList<Ty>, retTyUB: Option<Ty>,
     argChecker: Option<CallArgChecker>, argSynthesizer: Option<(FuncArg) -> Ty>,
-    declSynthesizer: Option<CallDeclSynthesizer>, hasInvalidArg: BoolRef): ErrOrSubst {
+    declSynthesizer: Option<CallDeclSynthesizer>, hasInvalidArg: BoolRef, hasArgSynthError: BoolRef): ErrOrSubst {
     let fdTy = fd.GetTy() ?? TypeManager.GetInvalidTy()
     if (!Ty.IsTyCorrect(fdTy) || !fdTy.IsFunc()) {
         return ErrOrSubst(SolvingErrInfo())
@@ -2825,6 +2825,9 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                 if (HasInvalidArgTy(stat.argTys) || ds.HasError()) {
                     hasInvalidArg.value = true
                 }
+                if (ds.HasError()) {
+                    hasArgSynthError.value = true
+                }
                 for (idx3 in stat.ignoredEnumCtor) {
                     if (idx3 < ce.args.size) {
                         if (let Some(expr) <- ce.args[idx3].expr) {
@@ -2896,10 +2899,11 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
         }
     }
     try (ds = DiagSuppressor(diag)) {
+        let hasArgSynthError = BoolRef()
         var diagInfo = SolvingErrInfo()
         for (combination in candidate.argCombinations) {
             let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, fd, ce, combination, target,
-                argChecker, argSynthesizer, declSynthesizer, hasInvalidArg)
+                argChecker, argSynthesizer, declSynthesizer, hasInvalidArg, hasArgSynthError)
             if (let Some(newSubst) <- errOrSubst.subst) {
                 let currentSubst = typeManager.GetInstMapping()
                 typeManager.PackMapping(currentSubst, newSubst)
@@ -2908,7 +2912,7 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
                 diagInfo = error
             }
         }
-        if (typeMappings.isEmpty() && !hasInvalidArg.value) {
+        if (typeMappings.isEmpty() && !hasInvalidArg.value && !hasArgSynthError.value) {
             DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
         }
         ds.ReportDiag()

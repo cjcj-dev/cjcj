@@ -133,6 +133,7 @@ public class ArenaRulesChecking {
         if (unused) { pkg.EnsureGlobalUses(jobs: jobs) }
         let funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = if (unused) { Some(pkg.funcUses) } else { None }
         let arrayNames = ArenaArrayNames(pkg.typeArena.strings)
+        let globalConsts = ArenaBuildGlobalConsts(pkg, arrayNames, targetPtrBits)
         pkg.typeArena.WithReadOnlyTypes({ =>
             let usesReflection = unused && !options.disableReflection && UsesReflection(pkg)
             ArenaForEachFunction(pkg, jobs, { id, body =>
@@ -142,7 +143,7 @@ public class ArenaRulesChecking {
                 let out = ArrayList<ArenaFinding>(0)
                 let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                     None<ArenaRangeAnalysis>
-                } else { Some(ArenaRangeAnalysis(body, arrayNames, false, targetPtrBits)) }
+                } else { Some(ArenaRangeAnalysis(body, arrayNames, false, targetPtrBits, globalConsts: Some(globalConsts))) }
                 if (let Some(analysis) <- flow) { Analyze(pkg, body, fn, analysis, skip, out) }
                 if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
                     skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
@@ -584,7 +585,7 @@ public class ArenaRulesChecking {
             let index = body.Operand(e, 2)
             let num = flow.Number(index)
             let r = flow.Range(index)
-            if (num.IndexTarget(r, length) == 1) {
+            if (r.Single() && num.IndexTarget(r, length) == 1) {
                 out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: r.lo, b: length, upper: r.hi))
             }
             return

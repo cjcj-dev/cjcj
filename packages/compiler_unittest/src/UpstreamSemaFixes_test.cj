@@ -12,8 +12,7 @@ private func CompileSema(source: String): TestCompileResult {
 }
 
 private func CountKind(result: TestCompileResult, kind: DiagKindRefactor): Int64 {
-    let engine = result.instance.importManager.getOrThrow().GetDiagnosticEngine()
-    return engine.GetCategoryDiagnostic(GetDiagnoseCategory(kind)).filter({ d => d.rKind == kind }).size
+    return result.diag.AsBasicDiagnosticEngine().GetCategoryDiagnostic(GetDiagnoseCategory(kind)).filter({ d => d.rKind == kind }).size
 }
 
 private func CountMessage(result: TestCompileResult, text: String): Int64 {
@@ -582,5 +581,126 @@ class UpstreamSemaFixesTest {
             }
         }
         @Expect(virtualCallers.toArray(), ["control"])
+    }
+
+    @TestCase
+    func genericCallWithGenericEnumCtorReportsBothDiags(): Unit {
+        let result = CompileSema("""
+            enum A<T> { EA | EB(T) }
+            enum TimeUnit<T> { Month | Year(A<T>) }
+            let c = Year(EA)
+            """)
+        @Expect(result.ok, false)
+        @Expect(CountKind(result, DiagKindRefactor.sema_generic_type_without_type_argument), 1)
+        @Expect(CountKind(result, DiagKindRefactor.sema_unable_to_infer_generic_func), 1)
+    }
+
+    @TestCase
+    func chirRulesCheckingTracksGlobalsTuplesAndLambdaCaptures(): Unit {
+        let globalOverflow = CompileSource("""
+            package chir_global_ovf
+            let a: Int8 = 10
+            let b: Int8 = 127 + a
+            """, stage: CompileStage.CHIR)
+        @Expect(globalOverflow.ok, false)
+        @Expect(globalOverflow.diag.GetErrorCount(), 1u64)
+
+        let globalTupleOverflow = CompileSource("""
+            package chir_global_tuple_ovf
+            let a: (Int8, Int8) = (10, 10)
+            let b: Int8 = 120 + a[0]
+            """, stage: CompileStage.CHIR)
+        @Expect(globalTupleOverflow.ok, false)
+        @Expect(globalTupleOverflow.diag.GetErrorCount(), 1u64)
+
+        let localTupleDivZero = CompileSource("""
+            package chir_local_tuple_div0
+            func test() {
+                var t = (1, 2)
+                var a = t[1] / (t[0] - 1)
+                let _ = a
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(localTupleDivZero.ok, false)
+        @Expect(localTupleDivZero.diag.GetErrorCount(), 1u64)
+
+        let optionDivZero = CompileSource("""
+            package chir_option_div0
+            func test(): Int64 {
+                let x = 2 / (Option<Int64>.None ?? 0)
+                return x
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(optionDivZero.ok, false)
+        @Expect(optionDivZero.diag.GetErrorCount(), 1u64)
+
+        let lambdaCaptureOverflow = CompileSource("""
+            package chir_lambda_cap_ovf
+            public func outer() {
+                let a: Int8 = 10
+                func inner() {
+                    var b: Int8 = 127 + a
+                    let _ = b
+                }
+                inner()
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(lambdaCaptureOverflow.ok, false)
+        @Expect(lambdaCaptureOverflow.diag.GetErrorCount(), 1u64)
+
+        let floatCastNotFoldedInRulesChecking = CompileSource("""
+            package chir_float_cast_div
+            func test(): Int64 {
+                let temp: Int64 = 2
+                return temp / Int64(0.2)
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(floatCastNotFoldedInRulesChecking.ok, true)
+        @Expect(floatCastNotFoldedInRulesChecking.diag.GetErrorCount(), 0u64)
+
+        let arrayIntervalNotRejectedAtCompileTime = CompileSource("""
+            package chir_array_interval
+            func cond() { var t = true; return t }
+            func test(): Int64 {
+                var a = [1, 2, 3]
+                var x = 1
+                if (cond()) { x = 4 } else { x = 5 }
+                return a[x]
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(arrayIntervalNotRejectedAtCompileTime.ok, true)
+        @Expect(arrayIntervalNotRejectedAtCompileTime.diag.GetErrorCount(), 0u64)
+
+        let arrayTupleSingletonOutOfBounds = CompileSource("""
+            package chir_array_tuple_oob
+            func test(): Int64 {
+                let a = [1, 2]
+                let t = (1, 2)
+                return a[1 + t[1]]
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(arrayTupleSingletonOutOfBounds.ok, false)
+        @Expect(arrayTupleSingletonOutOfBounds.diag.GetErrorCount(), 1u64)
+
+        let globalUnreachablePattern = CompileSource("""
+            package chir_global_match_unreachable
+            let score: Int64 = 100
+            var res: String = match (score) {
+                case 0 => "zero"
+                case 90 | 100 => "ok"
+                case 100 => "dup"
+                case _ => "other"
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(globalUnreachablePattern.ok, true)
+        @Expect(globalUnreachablePattern.diag.GetWarningCount() >= 3u64, true)
+
+        let nestedTupleNotFolded = CompileSource("""
+            package chir_nested_tuple_runtime
+            let a: ((Int8, Int8), Int8) = ((10, 10), 10)
+            let b: Int8 = 120 + a[0][0]
+            """, stage: CompileStage.CHIR)
+        @Expect(nestedTupleNotFolded.ok, true)
+        @Expect(nestedTupleNotFolded.diag.GetErrorCount(), 0u64)
     }
 }

@@ -307,18 +307,133 @@ private struct ArenaSymbolicBound {
     }
 }
 
+enum ArenaGlobalConst {
+    | Scalar(UInt8, ArenaInterval)
+    | Aggregate(Array<Option<ArenaGlobalConst>>)
+}
+
+private enum ArenaAggFact {
+    | Empty
+    | Unknown
+    | TupleExpr(ExprId)
+    | Global(GlobalId, UInt64, ArenaGlobalConst)
+}
+
+private func IsAggEmpty(fact: ArenaAggFact): Bool {
+    match (fact) {
+        case ArenaAggFact.Empty => true
+        case _ => false
+    }
+}
+
+private func SameAgg(a: ArenaAggFact, b: ArenaAggFact): Bool {
+    match ((a, b)) {
+        case (ArenaAggFact.Empty, ArenaAggFact.Empty) => true
+        case (ArenaAggFact.Unknown, ArenaAggFact.Unknown) => true
+        case (ArenaAggFact.TupleExpr(x), ArenaAggFact.TupleExpr(y)) => x == y
+        case (ArenaAggFact.Global(x, px, _), ArenaAggFact.Global(y, py, _)) => x == y && px == py
+        case _ => false
+    }
+}
+
+private func JoinAgg(a: ArenaAggFact, b: ArenaAggFact): ArenaAggFact {
+    if (SameAgg(a, b)) { return a }
+    return ArenaAggFact.Unknown
+}
+
+private class ArenaGlobalStoreCapture {
+    var count: Int64 = 0
+    var exported: Option<ArenaGlobalConst> = None
+}
+
+func ArenaBuildGlobalConsts(pkg: ChirArenaPackage, names: ArenaArrayNames, targetPtrBits: UInt64): HashMap<GlobalId, ArenaGlobalConst> {
+    let result = HashMap<GlobalId, ArenaGlobalConst>()
+    let types = pkg.typeArena
+    let initGlobals = ArrayList<(GlobalId, FuncId)>()
+    for (g in pkg.globals) {
+        let row = types.ReadGlobal(g)
+        let attrs = (row.attrBits, row.attrHigh)
+        if (!ArenaHasAttr(attrs, Attribute.READONLY)) { continue }
+        if (ArenaHasAttr(attrs, Attribute.IMPORTED) && !ArenaHasAttr(attrs, Attribute.CONST)) { continue }
+        if (row.initializerKind == 1 && row.initializer != ARENA_INVALID_ID) {
+            let literal = types.ReadConstant(row.initializer)
+            if (literal.typeId == ARENA_INVALID_ID) { continue }
+            let ty = types.ReadType(literal.typeId)
+            let declared = ArenaNumber(ty.kind, targetPtrBits: targetPtrBits)
+            if (literal.kind == 3 && declared.IsFloat()) {
+                let bits = CutOffHighBits(Float64.fromBits(literal.bits), ArenaWireTypeKind(declared.kind)).toBits()
+                result[g] = ArenaGlobalConst.Scalar(declared.kind, ArenaInterval(bits, bits))
+            } else if ((literal.kind == 1 || literal.kind == 2) && declared.width != 0) {
+                let rank = declared.Rank(literal.bits)
+                result[g] = ArenaGlobalConst.Scalar(declared.kind, ArenaInterval(rank, rank))
+            }
+        } else if (row.initializerKind == 2 && row.initializer != ARENA_INVALID_ID &&
+            !ArenaHasAttr(attrs, Attribute.IMPORTED)) {
+            if (row.typeId == ARENA_INVALID_ID) { continue }
+            var baseTy = row.typeId
+            if (types.ReadType(baseTy).kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
+                baseTy = types.TypeArgument(baseTy, 0)
+            }
+            let baseKind = types.ReadType(baseTy).kind
+            let num = ArenaNumber(baseKind, targetPtrBits: targetPtrBits)
+            if (num.width != 0 || num.IsFloat() ||
+                baseKind == UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE)) ||
+                baseKind == UInt8(TypeKindIndex(TypeKind.TYPE_ENUM))) {
+                initGlobals.add((g, row.initializer))
+            }
+        }
+    }
+    for ((g, initFn) in initGlobals) {
+        let initBody = pkg.GetBody(initFn) ?? continue
+        if (initBody.RootGroup() == ARENA_INVALID_ID) { continue }
+        let analysis = ArenaRangeAnalysis(initBody, names, false, targetPtrBits, globalConsts: Some(result))
+        let capture = ArenaGlobalStoreCapture()
+        analysis.VisitExpressions({ e, kind, _ =>
+            if (kind == ExprKind.STORE) {
+                let dst = initBody.Operand(e, 1)
+                if (ArenaValueTag(dst) == ARENA_GLOBAL && initBody.ReadValue(dst).meta == g) {
+                    capture.count++
+                    if (capture.count == 1) {
+                        capture.exported = analysis.ExportConst(initBody.Operand(e, 0))
+                    } else {
+                        capture.exported = None
+                    }
+                }
+            }
+        })
+        if (capture.count == 1) {
+            if (let Some(gc) <- capture.exported) {
+                result[g] = gc
+            }
+        }
+    }
+    return result
+}
+
+private struct ArenaIncomingAgg {
+    let index: Int64
+    var fact: ArenaAggFact
+    let next: UInt32
+    init(index: Int64, fact: ArenaAggFact, next: UInt32) {
+        this.index = index; this.fact = fact; this.next = next
+    }
+}
+
 // A reached block with an empty fact list has the initial state. An
 // unreached block is bottom and contributes no outgoing edges.
 private class ArenaRangeInputs {
     let reached: Array<Bool>
     let heads: Array<UInt32>
     let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
+    let aggHeads: Array<UInt32>
+    let aggFacts = ArenaBuffer<ArenaIncomingAgg>(ArenaIncomingAgg(0, ArenaAggFact.Empty, ARENA_INVALID_ID))
     let symbolicHeads: Array<UInt32>
     let symbolicFacts = ArenaBuffer<ArenaSymbolicBound>(ArenaSymbolicBound(0, ARENA_ORDER_UNKNOWN, ARENA_INVALID_ID))
 
     init(blocks: Int64) {
         reached = Array<Bool>(blocks, repeat: false)
         heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
+        aggHeads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         symbolicHeads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
     }
 }
@@ -370,11 +485,16 @@ public class ArenaRangeAnalysis {
     let body: ChirFuncArena
     private let targetPtrBits: UInt64
     private let refine: Bool
+    private let globalConsts: Option<HashMap<GlobalId, ArenaGlobalConst>>
     private let initial: Array<ArenaInterval>
     private let state: Array<ArenaInterval>
     private let numbers: Array<ArenaNumber>
     private let declaredKinds: Array<UInt8>
     private let cells: Array<Bool>
+    private let aggregateCells: Array<Bool>
+    private let aggState: Array<ArenaAggFact>
+    private let aggWritten: Array<Bool>
+    private let aggTouched = ArrayList<Int64>()
     private let arrayLengths: Array<Bool>
     private let methods: Array<ArenaArrayMethod>
     private let touched = ArrayList<Int64>()
@@ -394,15 +514,18 @@ public class ArenaRangeAnalysis {
         this(body, ArenaArrayNames((body.Types() as ChirTypeArena).getOrThrow().strings), refine, targetPtrBits)
     }
 
-    init(body: ChirFuncArena, names: ArenaArrayNames, refine: Bool, targetPtrBits: UInt64) {
+    init(body: ChirFuncArena, names: ArenaArrayNames, refine: Bool, targetPtrBits: UInt64,
+        globalConsts!: Option<HashMap<GlobalId, ArenaGlobalConst>> = None) {
         this.body = body
         this.refine = refine
         this.targetPtrBits = targetPtrBits
+        this.globalConsts = globalConsts
         let values = Int64(body.ValueCount())
         let formats = Array<ArenaNumber>(values, repeat: ArenaNumber(0))
         let kinds = Array<UInt8>(values, repeat: 0)
         let lengths = Array<Bool>(values, repeat: false)
         let tracked = Array<Bool>(values, repeat: false)
+        let aggTracked = Array<Bool>(values, repeat: false)
         let methodTable = Array<ArenaArrayMethod>(Int64(body.ExprCount()), { i =>
             let row = body.ReadExpr(UInt32(i))
             if ((row.flags & ARENA_DELETED) != 0) { ArenaArrayMethod.Other }
@@ -412,6 +535,9 @@ public class ArenaRangeAnalysis {
         declaredKinds = kinds
         arrayLengths = lengths
         cells = tracked
+        aggregateCells = aggTracked
+        aggState = Array<ArenaAggFact>(values, repeat: ArenaAggFact.Empty)
+        aggWritten = Array<Bool>(values, repeat: false)
         methods = methodTable
         written = Array<Bool>(values, repeat: false)
         symbolicValues = Array<Bool>(if (refine) { values } else { 0 }, repeat: false)
@@ -433,6 +559,10 @@ public class ArenaRangeAnalysis {
                 num = ArenaNumber(cellType.kind, targetPtrBits: targetPtrBits)
                 if (names.IsArrayType(types, cellType)) { num = ArenaNumber(4); lengths[i] = true }
                 tracked[i] = num.width != 0 || num.IsFloat()
+                if (!tracked[i] && (cellType.kind == UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE)) ||
+                    cellType.kind == UInt8(TypeKindIndex(TypeKind.TYPE_ENUM)))) {
+                    aggTracked[i] = true
+                }
             }
             formats[i] = num
             if (!privateCell && !lengths[i] && ArenaValueTag(value) == ARENA_LITERAL) {
@@ -501,6 +631,15 @@ public class ArenaRangeAnalysis {
             }
             if (count != touched.size) { return false }
             count = 0
+            link = inputs.aggHeads[b]
+            while (link != ARENA_INVALID_ID) {
+                let fact = inputs.aggFacts[link]
+                if (!SameAgg(aggState[fact.index], fact.fact)) { return false }
+                if (aggWritten[fact.index]) { count++ }
+                link = fact.next
+            }
+            if (count != aggTouched.size) { return false }
+            count = 0
             link = inputs.symbolicHeads[b]
             while (link != ARENA_INVALID_ID) {
                 let fact = inputs.symbolicFacts[link]
@@ -544,10 +683,58 @@ public class ArenaRangeAnalysis {
         // A callable entry always receives the initial state, even if a
         // backedge reached it before its owning expression was replayed.
         if (entry != ARENA_INVALID_ID && (!IsReachable(entry) || inputs.heads[Int64(entry)] != ARENA_INVALID_ID ||
+            inputs.aggHeads[Int64(entry)] != ARENA_INVALID_ID ||
             inputs.symbolicHeads[Int64(entry)] != ARENA_INVALID_ID)) {
             inputs.heads[Int64(entry)] = ARENA_INVALID_ID
+            inputs.aggHeads[Int64(entry)] = ARENA_INVALID_ID
             inputs.symbolicHeads[Int64(entry)] = ARENA_INVALID_ID
             Queue(entry)
+        }
+    }
+
+    private func MergeLambda(group: GroupId): Unit {
+        let entry = ArenaCallableEntry(body, group)
+        if (entry == ARENA_INVALID_ID) { return }
+        let b = Int64(entry)
+        if (!IsReachable(entry)) {
+            for (i in touched) {
+                if (!cells[i] && !state[i].Same(initial[i])) {
+                    inputs.heads[b] = inputs.facts.Add(ArenaIncomingRange(i, state[i], inputs.heads[b]))
+                }
+            }
+            for (i in aggTouched) {
+                if (!aggregateCells[i] && !IsAggEmpty(aggState[i])) {
+                    inputs.aggHeads[b] = inputs.aggFacts.Add(ArenaIncomingAgg(i, aggState[i], inputs.aggHeads[b]))
+                }
+            }
+            Queue(entry)
+            return
+        }
+        let widen = !narrowing && visits[b] >= 4
+        var link = inputs.heads[b]
+        while (link != ARENA_INVALID_ID) {
+            var fact = inputs.facts[link]
+            let incoming = if (cells[fact.index]) { initial[fact.index] } else { state[fact.index] }
+            let (bounds, widened) = ArenaJoinFact(numbers[fact.index], fact.bounds, incoming, refine, widen)
+            if (widened) { widenedAny = true }
+            if (!bounds.Same(fact.bounds)) {
+                fact.bounds = bounds
+                inputs.facts[link] = fact
+                Queue(entry)
+            }
+            link = fact.next
+        }
+        link = inputs.aggHeads[b]
+        while (link != ARENA_INVALID_ID) {
+            var fact = inputs.aggFacts[link]
+            let incoming = if (aggregateCells[fact.index]) { ArenaAggFact.Unknown } else { aggState[fact.index] }
+            let joined = JoinAgg(fact.fact, incoming)
+            if (!SameAgg(joined, fact.fact)) {
+                fact.fact = joined
+                inputs.aggFacts[link] = fact
+                Queue(entry)
+            }
+            link = fact.next
         }
     }
 
@@ -568,6 +755,37 @@ public class ArenaRangeAnalysis {
             touched.add(i)
         }
         state[i] = bounds
+    }
+
+    private func WriteAgg(i: Int64, fact: ArenaAggFact): Unit {
+        if (!aggWritten[i] && !IsAggEmpty(fact)) {
+            aggWritten[i] = true
+            aggTouched.add(i)
+        }
+        aggState[i] = fact
+    }
+
+    func ExportConst(value: ValId, depth!: Int64 = 0): Option<ArenaGlobalConst> {
+        if (value == ARENA_INVALID_ID || depth > 1) { return None }
+        let idx = ArenaIndexOfValue(value)
+        let num = Number(value)
+        if (!arrayLengths[idx] && (num.width != 0 || num.IsFloat())) {
+            let r = state[idx]
+            if (r.Single()) { return Some(ArenaGlobalConst.Scalar(num.kind, r)) }
+            return None
+        }
+        if (depth > 0) { return None }
+        match (aggState[idx]) {
+            case ArenaAggFact.TupleExpr(te) =>
+                let count = Int64(body.FirstSuccessor(te))
+                let elems = Array<Option<ArenaGlobalConst>>(count, { k => ExportConst(body.Operand(te, UInt32(k)), depth: depth + 1) })
+                for (elem in elems) {
+                    if (elem.isSome()) { return Some(ArenaGlobalConst.Aggregate(elems)) }
+                }
+                return None
+            case ArenaAggFact.Global(_, _, gc) => return Some(gc)
+            case _ => return None
+        }
     }
 
     private func SymbolicPair(left: Int64, right: Int64): UInt64 {
@@ -792,6 +1010,14 @@ public class ArenaRangeAnalysis {
             Write(fact.index, fact.bounds)
             link = fact.next
         }
+        for (i in aggTouched) { aggState[i] = ArenaAggFact.Empty; aggWritten[i] = false }
+        aggTouched.clear()
+        link = from.aggHeads[Int64(block)]
+        while (link != ARENA_INVALID_ID) {
+            let fact = from.aggFacts[link]
+            WriteAgg(fact.index, fact.fact)
+            link = fact.next
+        }
         symbolic.clear()
         link = from.symbolicHeads[Int64(block)]
         while (link != ARENA_INVALID_ID) {
@@ -807,6 +1033,11 @@ public class ArenaRangeAnalysis {
             for (i in touched) {
                 if (!state[i].Same(initial[i])) {
                     inputs.heads[b] = inputs.facts.Add(ArenaIncomingRange(i, state[i], inputs.heads[b]))
+                }
+            }
+            for (i in aggTouched) {
+                if (!IsAggEmpty(aggState[i])) {
+                    inputs.aggHeads[b] = inputs.aggFacts.Add(ArenaIncomingAgg(i, aggState[i], inputs.aggHeads[b]))
                 }
             }
             for ((pair, order) in symbolic) {
@@ -826,6 +1057,17 @@ public class ArenaRangeAnalysis {
             if (!bounds.Same(fact.bounds)) {
                 fact.bounds = bounds
                 inputs.facts[link] = fact
+                Queue(block)
+            }
+            link = fact.next
+        }
+        link = inputs.aggHeads[b]
+        while (link != ARENA_INVALID_ID) {
+            var fact = inputs.aggFacts[link]
+            let joined = JoinAgg(fact.fact, aggState[fact.index])
+            if (!SameAgg(joined, fact.fact)) {
+                fact.fact = joined
+                inputs.aggFacts[link] = fact
                 Queue(block)
             }
             link = fact.next
@@ -894,6 +1136,9 @@ public class ArenaRangeAnalysis {
                     ForgetSymbolic(cell)
                     let src = body.Operand(e, 0)
                     Write(cell, if (arrayLengths[cell] && !arrayLengths[ArenaIndexOfValue(src)]) { numbers[cell].Top() } else { Range(src) })
+                } else if (aggregateCells[cell]) {
+                    let src = ArenaIndexOfValue(body.Operand(e, 0))
+                    WriteAgg(cell, if (IsAggEmpty(aggState[src])) { ArenaAggFact.Unknown } else { aggState[src] })
                 }
             } else if (result != ARENA_INVALID_ID) {
                 let i = ArenaIndexOfValue(result)
@@ -901,12 +1146,14 @@ public class ArenaRangeAnalysis {
                 // The same SSA definition may execute again on a loop.
                 ForgetSymbolic(i)
                 Write(i, bounds)
+                let agg = EvaluateAgg(e, kind)
+                if (!IsAggEmpty(agg) || aggWritten[i]) { WriteAgg(i, agg) }
             }
             let terminator = ArenaOpcodeIsTerminator(row.kind)
             if (let Some(action) <- visit) { action(e, kind, row) }
             else {
                 let groups = body.OwnedGroups(e)
-                for (j in 0..groups.len) { Seed(body.IdAt(groups, j)) }
+                for (j in 0..groups.len) { MergeLambda(body.IdAt(groups, j)) }
                 if (terminator) { Edges(e, kind, block) }
             }
             // Nothing-valued non-null instructions cannot complete normally. An allocation of
@@ -915,6 +1162,55 @@ public class ArenaRangeAnalysis {
                 declaredKinds[ArenaIndexOfValue(result)] == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
                 kind != ExprKind.CONSTANT) { break }
             e = body.ReadLink(e).next
+        }
+    }
+
+    // Mirrors cangjie_compiler ValueAnalysis.h:935-952,1476-1494 (PropagateWithoutChildren):
+    // track direct tuple/enum aggregate children (path length 1), not nested aggregates.
+    private func EvaluateAgg(e: ExprId, kind: ExprKind): ArenaAggFact {
+        if (kind == ExprKind.TUPLE) { return ArenaAggFact.TupleExpr(e) }
+        if (body.FirstSuccessor(e) == 0) { return ArenaAggFact.Empty }
+        let left = body.Operand(e, 0)
+        if (kind == ExprKind.LOAD) {
+            if (ArenaValueTag(left) == ARENA_GLOBAL) {
+                if (let Some(table) <- globalConsts) {
+                    let g = body.ReadValue(left).meta
+                    if (let Some(gc) <- table.get(g)) {
+                        match (gc) {
+                            case ArenaGlobalConst.Aggregate(_) => return ArenaAggFact.Global(g, 0u64, gc)
+                            case _ => ()
+                        }
+                    }
+                }
+                return ArenaAggFact.Empty
+            }
+            let idx = ArenaIndexOfValue(left)
+            if (aggregateCells[idx]) { return aggState[idx] }
+            return ArenaAggFact.Empty
+        }
+        return ArenaAggFact.Empty
+    }
+
+    private func ResolveFieldScalar(e: ExprId, base: ValId, num: ArenaNumber): ArenaInterval {
+        let path = body.Payload(e)
+        if (path.len != 1) { return num.Top() }
+        let idx = body.WordAt(path, 0)
+        match (aggState[ArenaIndexOfValue(base)]) {
+            case ArenaAggFact.TupleExpr(te) =>
+                if (idx >= UInt64(body.FirstSuccessor(te))) { return num.Top() }
+                let elem = body.Operand(te, UInt32(idx))
+                let elemIdx = ArenaIndexOfValue(elem)
+                if (!arrayLengths[elemIdx] && Number(elem).kind == num.kind) { return state[elemIdx] }
+                return num.Top()
+            case ArenaAggFact.Global(_, _, ArenaGlobalConst.Aggregate(elems)) =>
+                if (idx >= UInt64(elems.size)) { return num.Top() }
+                match (elems[Int64(idx)]) {
+                    case Some(ArenaGlobalConst.Scalar(sk, iv)) =>
+                        if (sk == num.kind) { return iv }
+                        return num.Top()
+                    case _ => return num.Top()
+                }
+            case _ => return num.Top()
         }
     }
 
@@ -933,6 +1229,18 @@ public class ArenaRangeAnalysis {
         }
         if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
         if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
+        if (kind == ExprKind.LOAD && ArenaValueTag(left) == ARENA_GLOBAL &&
+            !arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) {
+            if (let Some(table) <- globalConsts) {
+                if (let Some(ArenaGlobalConst.Scalar(sk, iv)) <- table.get(body.ReadValue(left).meta)) {
+                    if (sk == num.kind) { return iv }
+                }
+            }
+            return num.Top()
+        }
+        if (kind == ExprKind.FIELD && !arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) {
+            return ResolveFieldScalar(e, left, num)
+        }
         let right = if (n > 1) { body.Operand(e, 1) } else { left }
         let y = Range(right)
         let lhsNum = Number(left)
@@ -990,7 +1298,7 @@ public class ArenaRangeAnalysis {
         if (num.kind == 15 && kind == ExprKind.OR) { return ArenaInterval(x.lo | y.lo, x.hi | y.hi) }
         let op = PlainExprKind(kind)
         if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
-            if (kind == ExprKind.NUMERIC_CAST && x.Single() && lhsNum.IsFloat() && num.width > 1) {
+            if (refine && kind == ExprKind.NUMERIC_CAST && x.Single() && lhsNum.IsFloat() && num.width > 1) {
                 let value = Float64.fromBits(x.lo)
                 let half = Float64(1u64 << (num.width - 1))
                 let (lo, end) = if (num.sign != 0) { (-half, half) } else { (0.0, 2.0 * half) }
