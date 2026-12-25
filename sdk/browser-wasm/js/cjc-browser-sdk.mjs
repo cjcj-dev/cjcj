@@ -516,6 +516,16 @@ async function runWasmProgramNow({
         const rv = await glue.run(options);
         result.returnValue = rv;
         result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
+      } else if (needsCj && typeof glue.load === 'function') {
+        // Design A tiny glue signature: load(input: Module|BufferSource, options?: { stdout, stderr, imports })
+        api = await glue.load(module, options);
+        if (runMode === 'exe' && typeof (api.main ?? api._start) === 'function') {
+          const rv = await (api.main ?? api._start)();
+          result.returnValue = rv;
+          result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
+        } else {
+          result.exitCode = 0;
+        }
       } else {
         api = await glue.load(options);
         result.exitCode = 0;
@@ -768,7 +778,7 @@ export async function createCjcBrowserCompiler(options = {}) {
     let files;
     try { files = normalizeSources(src); } catch (e) { return fail(e.code ?? 'BAD_SOURCE', e.message); }
     const outputType = opts.outputType ?? inferOutputType(files);
-    const optLevel = opts.optLevel ?? 'O2';
+    const optLevel = opts.optLevel ?? (compilerInfo.backend === 'wasmemit-chir' && !llvmBackend ? 'O0' : 'O2');
     const prep = prepareFlags(opts.flags, opts.onUnsupportedFlag ?? flagPolicy);
     if (prep.fatal) return fail('FEATURE_UNAVAILABLE', 'Unsupported flags for this engine: ' + prep.missing.map(m => m.flag).join(', '), { outputType });
     let argv;
