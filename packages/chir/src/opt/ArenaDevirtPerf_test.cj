@@ -1672,4 +1672,208 @@ class ArenaDevirtPerfTest {
         @Expect(nameA.contains("$Pcjcj_3a_3aparse"))
         @Expect(nameB.contains("$Pcjcj_3a_3aincremental_5fcompilation"))
     }
+
+    @TestCase
+    func closedWorldAbstractClassGuardsAreExhaustiveAndDropFallbackInvoke(): Unit {
+        for (throwing in [false, true]) {
+            let f = OptPackageFixture()
+            f.pkg.nativeTypeGuards = true
+            let root = f.Nominal("Expr", attrs: ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.VIRTUAL))
+            let ref = ArenaOptRef(f.types, root)
+            let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId,
+                attrs: ArenaAttr(Attribute.ABSTRACT))
+            f.Table(root, root, slot, slot)
+            let num = f.Nominal("Num", parents: [root])
+            let add = f.Nominal("Add", parents: [root])
+            let numEval = ArenaDevirtTestOverride(f, num, root, slot)
+            let addEval = ArenaDevirtTestOverride(f, add, root, slot)
+            let caller = f.Fn("run", params: [ref, f.int], ret: f.int)
+            let result = caller.Value(f.int)
+            if (throwing) {
+                let normal = caller.Block()
+                let handler = caller.Block()
+                caller.body.SetCatchTypes(handler, [f.int])
+                caller.body.AppendExpr(caller.entry, ExprKind.TRY_INVOKE,
+                    [caller.Ref(slot), caller.params[0], caller.params[1], caller.Target(normal), caller.Target(handler)],
+                    result: result, payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+                caller.Exit(normal, args: [result])
+                caller.Exit(handler, args: [caller.params[1]])
+            } else {
+                caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+                    [caller.Ref(slot), caller.params[0], caller.params[1]], result: result,
+                    payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+                caller.Exit(caller.entry, args: [result])
+            }
+            caller.Verify()
+            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 1, inlineDirect: true)
+            @Expect(caller.Count(ExprKind.INVOKE), 0)
+            @Expect(caller.Count(ExprKind.TRY_INVOKE), 0)
+            @Expect(caller.Count(ExprKind.GET_RTTI), 1)
+            @Expect(caller.Count(ExprKind.GET_RTTI_STATIC), 1)
+            @Expect(caller.Count(ExprKind.BRANCH), 1)
+            @Expect(caller.Count(if (throwing) { ExprKind.TRY_APPLY } else { ExprKind.APPLY }), 2)
+            let callees = HashSet<FuncId>()
+            let expectedKind = if (throwing) { ExprKind.TRY_APPLY } else { ExprKind.APPLY }
+            for (expr in 0..caller.body.ExprCount()) {
+                if (!caller.body.IsDeleted(expr) && ArenaKind(caller.body, expr) == expectedKind) {
+                    callees.add(caller.body.ReadValue(caller.body.Operand(expr, 0)).meta)
+                }
+            }
+            @Expect(callees.contains(numEval))
+            @Expect(callees.contains(addEval))
+            caller.Verify()
+        }
+    }
+
+    @TestCase
+    func nonEscapingLocalRawArrayNarrowsMonomorphicAndBimorphicDispatch(): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let root = f.Nominal("Shape", attrs: ArenaAttr(Attribute.VIRTUAL))
+        let ref = ArenaOptRef(f.types, root)
+        let baseArea = f.Fn("area", params: [ref, f.int], ret: f.int, owner: f.types.ReadType(root).defId)
+        baseArea.Exit(baseArea.entry, args: [baseArea.params[1]])
+        baseArea.Verify()
+        f.Table(root, root, baseArea.id, baseArea.id)
+        let sq = f.Nominal("Sq", parents: [root])
+        let circ = f.Nominal("Circ", parents: [root])
+        let tri = f.Nominal("Tri", parents: [root])
+        let hex = f.Nominal("Hex", parents: [root])
+        let leaf = f.Nominal("Leaf", parents: [root])
+        let sqArea = ArenaDevirtTestOverride(f, sq, root, baseArea.id)
+        let circArea = ArenaDevirtTestOverride(f, circ, root, baseArea.id)
+        let _ = ArenaDevirtTestOverride(f, tri, root, baseArea.id)
+        let _ = ArenaDevirtTestOverride(f, hex, root, baseArea.id)
+        // Leaf inherits Shape.area directly.
+        f.Table(leaf, root, baseArea.id, baseArea.id)
+
+        let rawTy = f.Ty(TypeKind.TYPE_RAWARRAY, args: [ref])
+        let rawRefTy = ArenaOptRef(f.types, rawTy)
+        let escapeDecl = f.Decl("escape", [rawRefTy], f.unit)
+
+        // 1. Monomorphic local RawArray (Sq) in a 5-leaf hierarchy -> direct APPLY Sq.area
+        let mono = f.Fn("mono", params: [f.int], ret: f.int)
+        let two = mono.Value(f.int)
+        mono.body.AppendExpr(mono.entry, ExprKind.CONSTANT, [ArenaOptLiteral(mono.body, f.int, LiteralKind.INT, bits: 2)], result: two)
+        let mRaw = mono.Value(rawRefTy)
+        mono.body.AppendExpr(mono.entry, ExprKind.RAW_ARRAY_ALLOCATE, [two], result: mRaw, payload: [UInt64(ref)])
+        let sqObj = ArenaDevirtTestCast(mono, ArenaDevirtTestAllocate(mono, sq), ref)
+        mono.body.AppendExpr(mono.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [mRaw, two, sqObj], result: mono.Value(f.unit))
+        let mElem = mono.Value(ref)
+        mono.body.AppendExpr(mono.entry, ExprKind.INTRINSIC, [mRaw, mono.params[0]], result: mElem,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let mRes = mono.Value(f.int)
+        mono.body.AppendExpr(mono.entry, ExprKind.INVOKE, [mono.Ref(baseArea.id), mElem, mono.params[0]], result: mRes,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        mono.Exit(mono.entry, args: [mRes])
+        mono.Verify()
+
+        // 2. Inherited-method local RawArray (Leaf) -> direct APPLY Shape.area
+        let inh = f.Fn("inherited", params: [f.int], ret: f.int)
+        let iTwo = inh.Value(f.int)
+        inh.body.AppendExpr(inh.entry, ExprKind.CONSTANT, [ArenaOptLiteral(inh.body, f.int, LiteralKind.INT, bits: 2)], result: iTwo)
+        let iRaw = inh.Value(rawRefTy)
+        inh.body.AppendExpr(inh.entry, ExprKind.RAW_ARRAY_ALLOCATE, [iTwo], result: iRaw, payload: [UInt64(ref)])
+        let leafObj = ArenaDevirtTestCast(inh, ArenaDevirtTestAllocate(inh, leaf), ref)
+        inh.body.AppendExpr(inh.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [iRaw, iTwo, leafObj], result: inh.Value(f.unit))
+        let iElem = inh.Value(ref)
+        inh.body.AppendExpr(inh.entry, ExprKind.INTRINSIC, [iRaw, inh.params[0]], result: iElem,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let iRes = inh.Value(f.int)
+        inh.body.AppendExpr(inh.entry, ExprKind.INVOKE, [inh.Ref(baseArea.id), iElem, inh.params[0]], result: iRes,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        inh.Exit(inh.entry, args: [iRes])
+        inh.Verify()
+
+        // 3. Bimorphic local RawArray ({Sq, Circ}) -> exhaustive guard: 1 BRANCH, 2 APPLY, 0 INVOKE
+        let bi = f.Fn("bi", params: [f.int], ret: f.int)
+        let bTwo = bi.Value(f.int)
+        bi.body.AppendExpr(bi.entry, ExprKind.CONSTANT, [ArenaOptLiteral(bi.body, f.int, LiteralKind.INT, bits: 2)], result: bTwo)
+        let bRaw = bi.Value(rawRefTy)
+        bi.body.AppendExpr(bi.entry, ExprKind.RAW_ARRAY_ALLOCATE, [bTwo], result: bRaw, payload: [UInt64(ref)])
+        let bSq = ArenaDevirtTestCast(bi, ArenaDevirtTestAllocate(bi, sq), ref)
+        let bCirc = ArenaDevirtTestCast(bi, ArenaDevirtTestAllocate(bi, circ), ref)
+        bi.body.AppendExpr(bi.entry, ExprKind.RAW_ARRAY_LITERAL_INIT, [bRaw, bSq, bCirc], result: bi.Value(f.unit))
+        let bElem = bi.Value(ref)
+        bi.body.AppendExpr(bi.entry, ExprKind.INTRINSIC, [bRaw, bi.params[0]], result: bElem,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let bRes = bi.Value(f.int)
+        bi.body.AppendExpr(bi.entry, ExprKind.INVOKE, [bi.Ref(baseArea.id), bElem, bi.params[0]], result: bRes,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        bi.Exit(bi.entry, args: [bRes])
+        bi.Verify()
+
+        // 4. Negative counterexample: escaped RawArray must stay virtual (1 INVOKE)
+        let esc = f.Fn("escaped", params: [f.int], ret: f.int)
+        let eTwo = esc.Value(f.int)
+        esc.body.AppendExpr(esc.entry, ExprKind.CONSTANT, [ArenaOptLiteral(esc.body, f.int, LiteralKind.INT, bits: 2)], result: eTwo)
+        let eRaw = esc.Value(rawRefTy)
+        esc.body.AppendExpr(esc.entry, ExprKind.RAW_ARRAY_ALLOCATE, [eTwo], result: eRaw, payload: [UInt64(ref)])
+        let eSq = ArenaDevirtTestCast(esc, ArenaDevirtTestAllocate(esc, sq), ref)
+        esc.body.AppendExpr(esc.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [eRaw, eTwo, eSq], result: esc.Value(f.unit))
+        esc.Apply(esc.entry, escapeDecl, args: [eRaw], result: esc.Value(f.unit))
+        let eElem = esc.Value(ref)
+        esc.body.AppendExpr(esc.entry, ExprKind.INTRINSIC, [eRaw, esc.params[0]], result: eElem,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let eRes = esc.Value(f.int)
+        esc.body.AppendExpr(esc.entry, ExprKind.INVOKE, [esc.Ref(baseArea.id), eElem, esc.params[0]], result: eRes,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        esc.Exit(esc.entry, args: [eRes])
+        esc.Verify()
+
+        // 5. Negative counterexample: partially initialized RawArray (only index 0 of 2 set) stays virtual
+        let part = f.Fn("partial", params: [f.int], ret: f.int)
+        let pTwo = part.Value(f.int)
+        let pZero = part.Value(f.int)
+        part.body.AppendExpr(part.entry, ExprKind.CONSTANT, [ArenaOptLiteral(part.body, f.int, LiteralKind.INT, bits: 2)], result: pTwo)
+        part.body.AppendExpr(part.entry, ExprKind.CONSTANT, [ArenaOptLiteral(part.body, f.int, LiteralKind.INT, bits: 0)], result: pZero)
+        let pRaw = part.Value(rawRefTy)
+        part.body.AppendExpr(part.entry, ExprKind.RAW_ARRAY_ALLOCATE, [pTwo], result: pRaw, payload: [UInt64(ref)])
+        let pSq = ArenaDevirtTestCast(part, ArenaDevirtTestAllocate(part, sq), ref)
+        part.body.AppendExpr(part.entry, ExprKind.INTRINSIC, [pRaw, pZero, pSq], result: part.Value(f.unit),
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET))])
+        let pElem = part.Value(ref)
+        part.body.AppendExpr(part.entry, ExprKind.INTRINSIC, [pRaw, part.params[0]], result: pElem,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let pRes = part.Value(f.int)
+        part.body.AppendExpr(part.entry, ExprKind.INVOKE, [part.Ref(baseArea.id), pElem, part.params[0]], result: pRes,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        part.Exit(part.entry, args: [pRes])
+        part.Verify()
+
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 1, inlineDirect: true)
+
+        @Expect(mono.Count(ExprKind.INVOKE), 0)
+        @Expect(mono.Count(ExprKind.APPLY), 1)
+        @Expect(mono.body.ReadValue(mono.body.Operand(mono.First(ExprKind.APPLY), 0)).meta, sqArea)
+        mono.Verify()
+
+        @Expect(inh.Count(ExprKind.INVOKE), 0)
+        @Expect(inh.Count(ExprKind.APPLY), 1)
+        @Expect(inh.body.ReadValue(inh.body.Operand(inh.First(ExprKind.APPLY), 0)).meta, baseArea.id)
+        inh.Verify()
+
+        @Expect(bi.Count(ExprKind.INVOKE), 0)
+        @Expect(bi.Count(ExprKind.GET_RTTI), 1)
+        @Expect(bi.Count(ExprKind.GET_RTTI_STATIC), 1)
+        @Expect(bi.Count(ExprKind.BRANCH), 1)
+        @Expect(bi.Count(ExprKind.APPLY), 2)
+        let biCallees = HashSet<FuncId>()
+        for (expr in 0..bi.body.ExprCount()) {
+            if (!bi.body.IsDeleted(expr) && ArenaKind(bi.body, expr) == ExprKind.APPLY) {
+                biCallees.add(bi.body.ReadValue(bi.body.Operand(expr, 0)).meta)
+            }
+        }
+        @Expect(biCallees.contains(sqArea))
+        @Expect(biCallees.contains(circArea))
+        bi.Verify()
+
+        @Expect(esc.Count(ExprKind.INVOKE), 1)
+        @Expect(esc.Count(ExprKind.GET_RTTI), 0)
+        esc.Verify()
+
+        @Expect(part.Count(ExprKind.INVOKE), 1)
+        @Expect(part.Count(ExprKind.GET_RTTI), 0)
+        part.Verify()
+    }
 }
