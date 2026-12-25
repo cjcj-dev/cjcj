@@ -797,12 +797,24 @@ extend IRBuilder2 {
         let fixedFieldPtrType = unsafe { LLVMPointerType(ArenaCGType.GetRefType(GetLLVMContext()), fieldPtrAddrSpace) }
         parameters.add(CreateBitCast(fieldPtr, fixedFieldPtrType))
         if (isCompareAndSwap) {
-            let succOrder = if (args.size >= 5) { args[3].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
-            let failOrder = if (args.size >= 5) { args[4].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
+            let succOrder = if (args.size >= 5) {
+                GetInt32(Int64(DecodeAtomicOrderingArg(args, 3)))
+            } else {
+                GetInt32(SEQ_CST_AS_INT32)
+            }
+            let failOrder = if (args.size >= 5) {
+                GetInt32(Int64(DecodeAtomicOrderingArg(args, 4)))
+            } else {
+                GetInt32(SEQ_CST_AS_INT32)
+            }
             parameters.add(succOrder)
             parameters.add(failOrder)
         } else {
-            let order = if (args.size >= 2) { args[args.size - 1].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
+            let order = if (args.size >= 2) {
+                GetInt32(Int64(DecodeAtomicOrderingArg(args, args.size - 1)))
+            } else {
+                GetInt32(SEQ_CST_AS_INT32)
+            }
             parameters.add(order)
         }
         if (kind == IntrinsicKind.ATOMIC_STORE || kind == IntrinsicKind.ATOMIC_SWAP) {

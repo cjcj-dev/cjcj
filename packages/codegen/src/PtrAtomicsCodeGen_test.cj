@@ -330,4 +330,119 @@ public class PtrAtomicsCodeGenTest {
         @Expect(body.contains("load i32, ptr %ptr.aligned.read.addr1, align 4"), true)
         @Expect(body.contains("store i32 %3, ptr %ptr.aligned.write.addr3, align 4"), true)
     }
+
+    @TestCase
+    public func ReferenceAtomicsDecodeMemoryOrderEnumAndConstantOrderings(): Unit {
+        let c = CGFixture(ptrAtomicsFixtureName)
+        let pkg = c.pkg
+        let i32 = c.GetInt32Ty()
+        let boolTy = c.GetBoolTy()
+        let unit = c.GetUnitTy()
+
+        // Single-variant empty enum mirroring std.sync.MemoryOrder (%enum.Empty passed by ptr)
+        let memOrderDef = c.CreateEnumDef(ptrAtomicsFixtureName, "MemoryOrder")
+        pkg.definitions.add(memOrderDef.id)
+        let memOrderTy = c.GetEnumTy(memOrderDef, ArrayList<ArenaTypeRef>())
+        memOrderDef.SetType(memOrderTy)
+        memOrderDef.AddCtor("Default", ArrayList<ArenaTypeRef>())
+
+        // Target reference class
+        let targetDef = c.CreateClassDef(ptrAtomicsFixtureName, "RefTarget")
+        pkg.definitions.add(targetDef.id)
+        let targetTy = c.GetClassTy(targetDef, ArrayList<ArenaTypeRef>())
+        targetDef.SetType(targetTy)
+        let targetRef = c.GetRefTy(targetTy)
+
+        // Option<RefTarget> (niche reference enum mirroring AtomicOptionReference<T>)
+        let optDef = c.CreateEnumDef(ptrAtomicsFixtureName, "OptionRefTarget")
+        pkg.definitions.add(optDef.id)
+        let optTy = c.GetEnumTy(optDef, ArrayList<ArenaTypeRef>())
+        optDef.SetType(optTy)
+        optDef.AddCtor("Some", ArrayList<ArenaTypeRef>([targetRef]))
+        optDef.AddCtor("None", ArrayList<ArenaTypeRef>())
+
+        // AtomicReference<RefTarget> container
+        let atomicRefDef = c.CreateClassDef(ptrAtomicsFixtureName, "AtomicRefBox")
+        pkg.definitions.add(atomicRefDef.id)
+        atomicRefDef.AddField("value", targetRef)
+        let atomicRefTy = c.GetClassTy(atomicRefDef, ArrayList<ArenaTypeRef>())
+        atomicRefDef.SetType(atomicRefTy)
+        let atomicRefPtr = c.GetRefTy(atomicRefTy)
+
+        // AtomicOptionReference<RefTarget> container
+        let atomicOptDef = c.CreateClassDef(ptrAtomicsFixtureName, "AtomicOptRefBox")
+        pkg.definitions.add(atomicOptDef.id)
+        atomicOptDef.AddField("value", optTy)
+        let atomicOptTy = c.GetClassTy(atomicOptDef, ArrayList<ArenaTypeRef>())
+        atomicOptDef.SetType(atomicOptTy)
+        let atomicOptPtr = c.GetRefTy(atomicOptTy)
+
+        let fn = c.CreateFunction(
+            c.GetFuncTy(
+                ArrayList<ArenaTypeRef>([atomicRefPtr, atomicOptPtr, targetRef, optTy, memOrderTy]),
+                targetRef),
+            "std_sync_ref_atomics_memory_order", packageName: ptrAtomicsFixtureName)
+        let refBox = fn.Param(atomicRefPtr, PtrAtomicsLoc(50))
+        let optBox = fn.Param(atomicOptPtr, PtrAtomicsLoc(50))
+        let refVal = fn.Param(targetRef, PtrAtomicsLoc(50))
+        let optVal = fn.Param(optTy, PtrAtomicsLoc(50))
+        let memOrder = fn.Param(memOrderTy, PtrAtomicsLoc(50))
+
+        let group = CGGroup(fn)
+        let entry = group.Block()
+        let slot = entry.Allocate(c.GetRefTy(targetRef), targetRef)
+        slot.ReturnSlot()
+
+        // 1. AtomicReference with MemoryOrder (%enum.Empty ptr arg) across load/store/swap/cas
+        let loadedRef = entry.Intrinsic(targetRef, IntrinsicKind.ATOMIC_LOAD,
+            args: [refBox, memOrder], inst: [atomicRefTy, targetRef])
+        entry.Intrinsic(unit, IntrinsicKind.ATOMIC_STORE,
+            args: [refBox, refVal, memOrder], inst: [atomicRefTy, targetRef])
+        let swappedRef = entry.Intrinsic(targetRef, IntrinsicKind.ATOMIC_SWAP,
+            args: [refBox, refVal, memOrder], inst: [atomicRefTy, targetRef])
+        let _ = entry.Intrinsic(boolTy, IntrinsicKind.ATOMIC_COMPARE_AND_SWAP,
+            args: [refBox, loadedRef, swappedRef, memOrder, memOrder], inst: [atomicRefTy, targetRef])
+
+        // 2. AtomicOptionReference with MemoryOrder (%enum.Empty ptr arg) across load/store/swap/cas
+        let loadedOpt = entry.Intrinsic(optTy, IntrinsicKind.ATOMIC_LOAD,
+            args: [optBox, memOrder], inst: [atomicOptTy, optTy])
+        entry.Intrinsic(unit, IntrinsicKind.ATOMIC_STORE,
+            args: [optBox, optVal, memOrder], inst: [atomicOptTy, optTy])
+        let swappedOpt = entry.Intrinsic(optTy, IntrinsicKind.ATOMIC_SWAP,
+            args: [optBox, optVal, memOrder], inst: [atomicOptTy, optTy])
+        let _ = entry.Intrinsic(boolTy, IntrinsicKind.ATOMIC_COMPARE_AND_SWAP,
+            args: [optBox, loadedOpt, swappedOpt, memOrder, memOrder], inst: [atomicOptTy, optTy])
+
+        // 3. Explicit constant integer orderings must be preserved (not hardcoded to seq_cst)
+        let ordAcquire = entry.Constant(i32, 2u64)
+        let ordRelease = entry.Constant(i32, 3u64)
+        let ordAcqRel = entry.Constant(i32, 4u64)
+        let _ = entry.Intrinsic(targetRef, IntrinsicKind.ATOMIC_LOAD,
+            args: [refBox, ordAcquire], inst: [atomicRefTy, targetRef])
+        entry.Intrinsic(unit, IntrinsicKind.ATOMIC_STORE,
+            args: [refBox, refVal, ordRelease], inst: [atomicRefTy, targetRef])
+        let _ = entry.Intrinsic(boolTy, IntrinsicKind.ATOMIC_COMPARE_AND_SWAP,
+            args: [refBox, loadedRef, refVal, ordAcqRel, ordAcquire], inst: [atomicRefTy, targetRef])
+
+        entry.Store(loadedRef, slot)
+        entry.Exit()
+
+        let diag = DiagnosticEngine()
+        let ir = EmitPtrAtomicsIR(pkg, [fn], diag: Some(diag))
+        @Expect(diag.GetErrorCount(), 0)
+        let body = ir.split("@std_sync_ref_atomics_memory_order(")[1].split("\n}")[0]
+
+        // All MemoryOrder (%enum.Empty ptr) calls must decode to i32 5 (SEQ_CST) and pass VerifyModule
+        @Expect(body.contains("call ptr addrspace(1) @llvm.cj.atomic.load(ptr addrspace(1) %0, ptr addrspace(1) %atomic.field, i32 5)"), true)
+        @Expect(body.contains("call void @llvm.cj.atomic.store(ptr addrspace(1) %2, ptr addrspace(1) %0, ptr addrspace(1) %atomic.field"), true)
+        @Expect(body.contains("call ptr addrspace(1) @llvm.cj.atomic.swap(ptr addrspace(1) %2, ptr addrspace(1) %0, ptr addrspace(1) %atomic.field"), true)
+        @Expect(body.contains("call i1 @llvm.cj.atomic.compare.swap("), true)
+        @Expect(body.contains(", i32 5, i32 5)"), true)
+
+        // Explicit constant integer orderings must be preserved verbatim
+        @Expect(body.contains("call ptr addrspace(1) @llvm.cj.atomic.load(ptr addrspace(1) %0, ptr addrspace(1) %atomic.field"), true)
+        @Expect(body.contains(", i32 2)"), true)
+        @Expect(body.contains(", i32 3)"), true)
+        @Expect(body.contains(", i32 4, i32 2)"), true)
+    }
 }
