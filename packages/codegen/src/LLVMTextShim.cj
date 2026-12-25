@@ -74,22 +74,22 @@ private func TxQ(text: String): String {
 
 @When[os == "JS"]
 private func TxD(p: LLVMMetadataRef): ?LLMD {
-    return LLHandles.Get(p.toUIntNative()) as LLMD
+    return TxObj(p.toUIntNative()) as LLMD
 }
 
 @When[os == "JS"]
 private func TxI(p: LLVMValueRef): LLInst {
-    return (LLHandles.Get(p.toUIntNative()) as LLInst) ?? throw IllegalArgumentException("lltext: not an instruction")
+    return (TxObj(p.toUIntNative()) as LLInst) ?? throw IllegalArgumentException("lltext: not an instruction")
 }
 
 @When[os == "JS"]
 private func TxG(p: LLVMValueRef): LLGlobal {
-    return (LLHandles.Get(p.toUIntNative()) as LLGlobal) ?? throw IllegalArgumentException("lltext: not a global")
+    return (TxObj(p.toUIntNative()) as LLGlobal) ?? throw IllegalArgumentException("lltext: not a global")
 }
 
 @When[os == "JS"]
 private func TxA(p: LLVMValueRef): LLArg {
-    return (LLHandles.Get(p.toUIntNative()) as LLArg) ?? throw IllegalArgumentException("lltext: not an argument")
+    return (TxObj(p.toUIntNative()) as LLArg) ?? throw IllegalArgumentException("lltext: not an argument")
 }
 
 @When[os == "JS"]
@@ -324,83 +324,88 @@ private func TxSub(m: ?LLMD, key: String): ?LLMD {
 }
 
 @When[os == "JS"]
+private func TxObj(handle: UIntNative): LLObj {
+    return LLHandles.Get(handle) ?? throw IllegalArgumentException("lltext: null or stale handle")
+}
+
+@When[os == "JS"]
 private func TxC0(p: LLVMContextRef): LLContext {
-    return (LLHandles.Get(p.toUIntNative()) as LLContext) ?? throw IllegalArgumentException("lltext: bad LLContext handle")
+    return (TxObj(p.toUIntNative()) as LLContext) ?? throw IllegalArgumentException("lltext: bad LLContext handle")
 }
 
 @When[os == "JS"]
 private func TxM(p: LLVMModuleRef): LLModule {
-    return (LLHandles.Get(p.toUIntNative()) as LLModule) ?? throw IllegalArgumentException("lltext: bad LLModule handle")
+    return (TxObj(p.toUIntNative()) as LLModule) ?? throw IllegalArgumentException("lltext: bad LLModule handle")
 }
 
 @When[os == "JS"]
 private func TxT(p: LLVMTypeRef): LLType {
-    return (LLHandles.Get(p.toUIntNative()) as LLType) ?? throw IllegalArgumentException("lltext: bad LLType handle")
+    return (TxObj(p.toUIntNative()) as LLType) ?? throw IllegalArgumentException("lltext: bad LLType handle")
 }
 
 @When[os == "JS"]
 private func TxV(p: LLVMValueRef): LLValue {
-    return (LLHandles.Get(p.toUIntNative()) as LLValue) ?? throw IllegalArgumentException("lltext: bad LLValue handle")
+    return (TxObj(p.toUIntNative()) as LLValue) ?? throw IllegalArgumentException("lltext: bad LLValue handle")
 }
 
 @When[os == "JS"]
 private func TxB(p: LLVMBasicBlockRef): LLBlock {
-    return (LLHandles.Get(p.toUIntNative()) as LLBlock) ?? throw IllegalArgumentException("lltext: bad LLBlock handle")
+    return (TxObj(p.toUIntNative()) as LLBlock) ?? throw IllegalArgumentException("lltext: bad LLBlock handle")
 }
 
 @When[os == "JS"]
 private func TxBd(p: LLVMBuilderRef): LLBuilder {
-    return (LLHandles.Get(p.toUIntNative()) as LLBuilder) ?? throw IllegalArgumentException("lltext: bad LLBuilder handle")
+    return (TxObj(p.toUIntNative()) as LLBuilder) ?? throw IllegalArgumentException("lltext: bad LLBuilder handle")
 }
 
 @When[os == "JS"]
 private func TxNm(p: LLVMNamedMDNodeRef): LLNamedMD {
-    return (LLHandles.Get(p.toUIntNative()) as LLNamedMD) ?? throw IllegalArgumentException("lltext: bad LLNamedMD handle")
+    return (TxObj(p.toUIntNative()) as LLNamedMD) ?? throw IllegalArgumentException("lltext: bad LLNamedMD handle")
 }
 
 @When[os == "JS"]
 private func TxEn(p: LLVMValueMetadataEntry): LLMDEntries {
-    return (LLHandles.Get(p.toUIntNative()) as LLMDEntries) ?? throw IllegalArgumentException("lltext: bad LLMDEntries handle")
+    return (TxObj(p.toUIntNative()) as LLMDEntries) ?? throw IllegalArgumentException("lltext: bad LLMDEntries handle")
 }
 
 @When[os == "JS"]
 private func TxAt0(p: LLVMAttributeRef): LLAttr {
-    return (LLHandles.Get(p.toUIntNative()) as LLAttr) ?? throw IllegalArgumentException("lltext: bad LLAttr handle")
+    return (TxObj(p.toUIntNative()) as LLAttr) ?? throw IllegalArgumentException("lltext: bad LLAttr handle")
 }
 
 @When[os == "JS"]
 private func TxU(p: LLVMUseRef): LLUse {
-    return (LLHandles.Get(p.toUIntNative()) as LLUse) ?? throw IllegalArgumentException("lltext: bad LLUse handle")
+    return (TxObj(p.toUIntNative()) as LLUse) ?? throw IllegalArgumentException("lltext: bad LLUse handle")
 }
 
 @When[os == "JS"]
 private func TxCd(p: LLVMComdatRef): LLComdat {
-    return (LLHandles.Get(p.toUIntNative()) as LLComdat) ?? throw IllegalArgumentException("lltext: bad LLComdat handle")
+    return (TxObj(p.toUIntNative()) as LLComdat) ?? throw IllegalArgumentException("lltext: bad LLComdat handle")
 }
 
 @When[os == "JS"]
 private func TxDb(p: LLVMDIBuilderRef): LLDIBuilder {
-    return (LLHandles.Get(p.toUIntNative()) as LLDIBuilder) ?? throw IllegalArgumentException("lltext: bad LLDIBuilder handle")
+    return (TxObj(p.toUIntNative()) as LLDIBuilder) ?? throw IllegalArgumentException("lltext: bad LLDIBuilder handle")
 }
 
 @When[os == "JS"]
 private func TxLi(p: LLVMSelfhostLoopInfoRef): LLLoopInfo {
-    return (LLHandles.Get(p.toUIntNative()) as LLLoopInfo) ?? throw IllegalArgumentException("lltext: bad LLLoopInfo handle")
+    return (TxObj(p.toUIntNative()) as LLLoopInfo) ?? throw IllegalArgumentException("lltext: bad LLLoopInfo handle")
 }
 
 @When[os == "JS"]
 private func TxLp(p: LLVMSelfhostLoopRef): LLLoop {
-    return (LLHandles.Get(p.toUIntNative()) as LLLoop) ?? throw IllegalArgumentException("lltext: bad LLLoop handle")
+    return (TxObj(p.toUIntNative()) as LLLoop) ?? throw IllegalArgumentException("lltext: bad LLLoop handle")
 }
 
 @When[os == "JS"]
 private func TxTd(p: LLVMTargetDataRef): LLLayout {
-    return (LLHandles.Get(p.toUIntNative()) as LLLayout) ?? throw IllegalArgumentException("lltext: bad LLLayout handle")
+    return (TxObj(p.toUIntNative()) as LLLayout) ?? throw IllegalArgumentException("lltext: bad LLLayout handle")
 }
 
 @When[os == "JS"]
 private func TxMb(p: LLVMMemoryBufferRef): LLBuffer {
-    return (LLHandles.Get(p.toUIntNative()) as LLBuffer) ?? throw IllegalArgumentException("lltext: bad LLBuffer handle")
+    return (TxObj(p.toUIntNative()) as LLBuffer) ?? throw IllegalArgumentException("lltext: bad LLBuffer handle")
 }
 
 @When[os == "JS"]
