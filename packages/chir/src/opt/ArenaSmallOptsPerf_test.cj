@@ -5,7 +5,7 @@ import cjcj::chir.bchir.{BCHIR, CHIR2BCHIR}
 import cjcj::chir.translate.ArenaASTFixture
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::mangle.{CHIRMangler, MAIN_INVOKE}
-import cjcj::option.OptimizationLevel
+import cjcj::option.{GlobalOptions, OptimizationLevel, OutputMode, WasmJsBinding, WasmJsInterop}
 import cjcj::utils.{REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC, OverflowStrategy, OverflowStrategyIndex}
 import std.collection.HashSet
 import std.unittest.*
@@ -295,6 +295,51 @@ class ArenaSmallOptsPerfTest {
         ArenaSmallOpts(f.pkg).RunUselessFuncElimination(hostTargets: HashSet<String>(["adapter"]))
         @Expect(f.pkg.HasBody(adapter.id), true)
         @Expect(f.types.ReadFunction(adapter.id).defined, true)
+        @Expect(f.pkg.HasBody(dead.id), false)
+    }
+
+    @TestCase
+    func collectExternalReachableRootsPreservesAllExternalContractsAndDropsDeadPrivate(): Unit {
+        let f = OptPackageFixture()
+        let privateAttr = 1u64 << AttributeIndex(Attribute.PRIVATE)
+        let jsAdapter = f.Fn(GLOBAL_VALUE_PREFIX + "js_private_adapter", attrs: privateAttr)
+        let jsPrefixed = f.Fn(GLOBAL_VALUE_PREFIX + "js_prefixed_target", attrs: privateAttr)
+        let cExport = f.Fn("c_wit_export", attrs: privateAttr)
+        var cSig = f.types.ReadType(f.types.ReadFunction(cExport.id).signature)
+        cSig.flags = cSig.flags | 2u16
+        var cRow = f.types.ReadFunction(cExport.id)
+        cRow.signature = f.types.InternType(cSig, [f.unit])
+        f.types.SetFunction(cExport.id, cRow)
+        let finalizer = f.Fn("cls_finalizer", attrs: privateAttr, kind: FuncKind.FINALIZER)
+        let nativeEntry = f.Fn("native_entry", attrs: privateAttr, kind: FuncKind.NATIVE_ENTRY)
+        let javaExport = f.Fn("java_export", attrs: privateAttr | (1u64 << AttributeIndex(Attribute.JAVA_EXPORT)))
+        let objcExport = f.Fn("objc_export", attrs: privateAttr | (1u64 << AttributeIndex(Attribute.OBJ_C_EXPORT)))
+        let runtimeFn = f.Fn("rt_hook", attrs: privateAttr)
+        var rtRow = f.types.ReadFunction(runtimeFn.id)
+        rtRow.attrHigh = rtRow.attrHigh | (1u64 << UInt64(AttributeIndex(Attribute.RUNTIME_FN) - 64))
+        f.types.SetFunction(runtimeFn.id, rtRow)
+        let dead = f.Fn("dead_private_helper", attrs: privateAttr)
+        for (fn in [jsAdapter, jsPrefixed, cExport, finalizer, nativeEntry, javaExport, objcExport, runtimeFn, dead]) {
+            fn.Exit(fn.entry)
+            fn.Verify()
+        }
+
+        let opts = GlobalOptions()
+        opts.outputMode = OutputMode.EXECUTABLE
+        opts.wasmJsInterop = Some(WasmJsInterop("", [], [
+            WasmJsBinding("func", "js_private_adapter", "cjw_adapter", "Unit", []),
+            WasmJsBinding("func", GLOBAL_VALUE_PREFIX + "js_prefixed_target", "cjw_prefixed", "Unit", [])
+        ]))
+        let roots = CollectExternalReachableRoots(f.pkg, opts)
+        for (fn in [jsAdapter, jsPrefixed, cExport, finalizer, nativeEntry, javaExport, objcExport, runtimeFn]) {
+            @Expect(roots.contains(fn.id), true)
+        }
+        @Expect(roots.contains(dead.id), false)
+
+        ArenaSmallOpts(f.pkg).RunUselessFuncElimination(opts)
+        for (fn in [jsAdapter, jsPrefixed, cExport, finalizer, nativeEntry, javaExport, objcExport, runtimeFn]) {
+            @Expect(f.pkg.HasBody(fn.id), true)
+        }
         @Expect(f.pkg.HasBody(dead.id), false)
     }
 

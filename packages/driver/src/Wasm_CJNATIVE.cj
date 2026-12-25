@@ -395,6 +395,13 @@ public class Wasm_CJNATIVE <: Gnu {
                     driverOptions.wasmJspi, driverOptions.wasmStackSwitching)
                 WasmJsBundleEmitter.EmitArchive(output, record, packages.toArray())
             } else {
+                let record = WasmJsBundleEmitter.RuntimeFeatures(WasmJsExportRecord.Parse(source),
+                    driverOptions.wasmJspi, driverOptions.wasmStackSwitching)
+                VerifyWasmJsExports(output, record,
+                    bindings: api?.bindings ?? [],
+                    mode: mode,
+                    threads: driverOptions.wasmThreads,
+                    freestanding: driverOptions.freestanding)
                 WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(),
                     threads: driverOptions.wasmThreads, mode: mode, manifest: true,
                     jspi: driverOptions.wasmJspi, stackSwitching: driverOptions.wasmStackSwitching)

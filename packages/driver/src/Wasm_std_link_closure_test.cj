@@ -244,6 +244,19 @@ class WasmProductDriverTest {
                 @Expect(publish.name, "PublishWasiComponent")
             }
             if (js) {
+                let exports = ArrayList<(String, UInt8, UInt32)>([
+                    ("__wasm_call_ctors", WASM_EXPORT_KIND_FUNC, 0u32)
+                ])
+                if (product == "exe") {
+                    exports.add(("_start", WASM_EXPORT_KIND_FUNC, 1u32))
+                } else {
+                    exports.add(("CJ_MRT_CjRuntimeInit", WASM_EXPORT_KIND_FUNC, 1u32))
+                    exports.add(("CJ_MRT_PreInitializePackage", WASM_EXPORT_KIND_FUNC, 2u32))
+                }
+                if (features) {
+                    exports.add(("wasi_thread_start", WASM_EXPORT_KIND_FUNC, 3u32))
+                }
+                File.writeTo(root + "/app.wasm", BuildTestWasmBinary(exports.toArray()))
                 @Assert(Job().ExecuteBatch(MakeSingleToolBatch(link), false))
                 @Expect(FileUtil.FileExist(root + "/app.mjs"))
                 @Expect(FileUtil.FileExist(root + "/app.d.mts"))

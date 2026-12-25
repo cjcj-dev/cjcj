@@ -68,8 +68,7 @@ public class ChirPassManager {
             small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
             if (mergeBlocks) { small.RunMergeBlocks() }
             if (eliminateFunctions) {
-                small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable(),
-                    hostTargets: options.wasmJsInterop?.TargetNames() ?? HashSet<String>())
+                small.RunUselessFuncElimination(options)
             }
             if (optimize) {
                 small.RunDeadCodeElimination()

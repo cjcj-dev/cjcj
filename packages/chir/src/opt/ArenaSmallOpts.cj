@@ -2,6 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::chir.bchir.BCHIRSwitchCaseValue
+import cjcj::option.GlobalOptions
 import cjcj::utils.REFLECT_PACKAGE_NAME
 import std.collection.*
 
@@ -871,12 +872,18 @@ public class ArenaSmallOpts {
     }
 
     // Peel zero-user bodies, keeping declaration IDs addressable by the wire catalog.
-    // hostTargets holds mangled names called from outside the package, whatever their linkage.
+    // All out-of-band roots are collected centrally via CollectExternalReachableRoots.
+    public func RunUselessFuncElimination(options: GlobalOptions): Int64 {
+        return RunUselessFuncEliminationWithRoots(CollectExternalReachableRoots(pkg, options))
+    }
+
     public func RunUselessFuncElimination(compileExecutable!: Bool = false,
         hostTargets!: HashSet<String> = HashSet<String>()): Int64 {
-        let roots = FunctionRoots()
-        let usesReflection = UsesReflection()
-        let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
+        return RunUselessFuncEliminationWithRoots(
+            CollectExternalReachableRoots(pkg, compileExecutable: compileExecutable, hostTargets: hostTargets))
+    }
+
+    public func RunUselessFuncEliminationWithRoots(roots: HashSet<FuncId>): Int64 {
         let count = Int64(types.FunctionCount())
         let incoming = Array<Int64>(count, repeat: 0)
         // Only functions that reference another function get a list; most ids are
@@ -913,9 +920,6 @@ public class ArenaSmallOpts {
             let body = pkg.GetBody(id) ?? continue
             if (roots.contains(id)) { continue }
             var fn = types.ReadFunction(id)
-            if (KeepFunction(fn, compileExecutable, usesReflection, sourceImports.contains(id))) { continue }
-            if (!hostTargets.isEmpty() &&
-                hostTargets.contains(types.ReadString(fn.name).removePrefix(GLOBAL_VALUE_PREFIX))) { continue }
             ArenaOptClearWirePredecessors(pkg, body)
             pkg.DetachBody(id)
             fn.defined = false
@@ -945,90 +949,148 @@ public class ArenaSmallOpts {
         }
         return changed
     }
+}
 
-    // Constructors stay even when they are unreferenced generic instances: this pass does not
-    // model their implicit uses, and imports must already satisfy the link boundary in lowering.
-    private func KeepFunction(fn: FuncSlot, compileExecutable: Bool, usesReflection: Bool, sourceImport: Bool): Bool {
-        let attrs = AttributeInfoBits(fn.attrBits, hi: fn.attrHigh)
-        if ((attrs.Test(Attribute.IMPORTED) && !sourceImport) || attrs.Test(Attribute.NON_RECOMPILE) ||
-            attrs.Test(Attribute.VIRTUAL) || attrs.Test(Attribute.FINAL) || attrs.Test(Attribute.FOREIGN) ||
-            attrs.Test(Attribute.OBJ_C_EXPORT) || fn.isCFFIWrapper ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.NATIVE_ENTRY))) { return true }
-        let publicFn = attrs.Test(Attribute.PUBLIC)
-        if (fn.signature != ARENA_INVALID_ID && (types.ReadType(fn.signature).flags & 2) != 0) { return true }
-        if (publicFn && usesReflection && !attrs.Test(Attribute.NO_REFLECT_INFO)) { return true }
-        if (fn.isAnnoInit || fn.isStaticInit || IsCoreFutureMethod(types, fn)) { return true }
-        if (compileExecutable || sourceImport) { return false }
-        let internalLinkage = fn.linkage == UInt8(CHIRFB_LINKAGE_INTERNAL)
-        // A monomorphized instance has internal linkage even if its source method is public.
-        return fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL) ||
-            fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL_WEAK) ||
-            (publicFn && !(internalLinkage && attrs.Test(Attribute.GENERIC_INSTANTIATED))) ||
-            (attrs.Test(Attribute.CONST) && !attrs.Test(Attribute.PRIVATE))
+// Centralize side-table symbol names referenced outside CHIR (e.g. wasm32-js interop thunks
+// emitted later in CodeGen). Add any new out-of-band symbol table here so all DCE passes stay safe.
+public func CollectExternalTargetNames(options: GlobalOptions): HashSet<String> {
+    let targets = HashSet<String>()
+    if (let Some(interop) <- options.wasmJsInterop) {
+        for (name in interop.TargetNames()) {
+            let normalized = name.removePrefix(GLOBAL_VALUE_PREFIX)
+            if (!normalized.isEmpty()) { targets.add(normalized) }
+        }
     }
+    return targets
+}
 
-    private func UsesReflection(): Bool {
-        for (id in pkg.definitions) {
-            let name = types.ReadDefinition(id).packageName
-            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
-        }
-        for (id in pkg.srcCodeImportedFuncs) {
-            let name = types.ReadFunction(id).packageName
-            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
-        }
-        for (id in pkg.srcCodeImportedVars) {
-            let name = types.ReadGlobal(id).packageName
-            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
-        }
-        return false
+// Single source of truth for externally reachable CHIR function roots across all DCE passes.
+// Covers:
+//  - Package/wire/structural roots (package/literal/const/global/member/def inits, vtables, defaults, wire metadata)
+//  - Entry/finalizer/annotation/core-future roots (MAIN_ENTRY, NATIVE_ENTRY, FINALIZER, GLOBALVAR_INIT, ANNOFACTORY_FUNC)
+//  - Foreign/ABI/FFI/WIT roots (@C functions via IsCFunc, CFFI wrappers, FOREIGN, OBJ_C_EXPORT, JAVA_EXPORT, RUNTIME_FN)
+//  - Reflection roots (public functions without NO_REFLECT_INFO when std.reflect is referenced)
+//  - Library visibility roots (external/public/const symbols when not compiling an executable)
+//  - Side-table external roots (wasmJsInterop @JSExport / binding targets via GlobalOptions)
+public func CollectExternalReachableRoots(pkg: ChirArenaPackage, options: GlobalOptions): HashSet<FuncId> {
+    return CollectExternalReachableRoots(pkg, compileExecutable: options.CompileExecutable(),
+        hostTargets: CollectExternalTargetNames(options))
+}
+
+public func CollectExternalReachableRoots(pkg: ChirArenaPackage, compileExecutable!: Bool = false,
+    hostTargets!: HashSet<String> = HashSet<String>()): HashSet<FuncId> {
+    let types = pkg.typeArena
+    let roots = HashSet<FuncId>()
+    func addRoot(id: FuncId): Unit {
+        if (id != ARENA_INVALID_ID) { roots.add(id) }
     }
-
-    private func FunctionRoots(): HashSet<FuncId> {
-        let roots = HashSet<FuncId>([pkg.initFunc, pkg.literalInit])
-        for (id in pkg.initFuncsForConstVar) { roots.add(id) }
-        for (id in 0..types.GlobalCount()) {
-            let row = types.ReadGlobal(id)
-            if (row.initializerKind == 2) { roots.add(row.initializer) }
-        }
-        for (id in 0..types.FunctionCount()) {
-            let row = types.ReadFunction(id)
-            roots.add(row.genericDecl)
-            if (let Some(extra) <- pkg.wireMetadata.funcs.get(id)) {
-                roots.add(extra.hostFunc)
-                for (i in 0..extra.annotations.len) {
-                    let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]
-                    if (annotation.present && annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) {
-                        roots.add(UInt32(annotation.bits))
-                    }
-                }
-            }
-            for (i in 0..row.defaultHelpers.len) { roots.add(types.DeclarationIdAt(row.defaultHelpers, i)) }
-            if ((let Some(body) <- pkg.GetBody(id)) && body.RootGroup() != ARENA_INVALID_ID) {
-                let root = body.ReadGroup(body.RootGroup())
-                let parameters = ArenaSpan(start: root.paramStart, len: root.paramLen)
-                for (i in 0..parameters.len) { roots.add(body.ParameterDefault(body.IdAt(parameters, i))) }
-            }
-        }
-        for (id in 0..types.DefinitionCount()) {
-            let def = types.ReadDefinition(id)
-            roots.add(def.initializer)
-            for (i in 0..def.members.len) {
-                roots.add(types.ReadMember(types.DeclarationIdAt(def.members, i)).initializer)
-            }
-            for (i in 0..def.vtables.len) {
-                let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
-                for (j in 0..table.methods.len) {
-                    roots.add(types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, j)).implementation)
+    addRoot(pkg.initFunc)
+    addRoot(pkg.literalInit)
+    addRoot(pkg.importsInitFunc)
+    addRoot(pkg.literalImportsInitFunc)
+    for (id in pkg.initFuncsForConstVar) { addRoot(id) }
+    for (id in 0..types.GlobalCount()) {
+        let row = types.ReadGlobal(id)
+        if (row.initializerKind == 2) { addRoot(row.initializer) }
+    }
+    for (id in 0..types.FunctionCount()) {
+        let row = types.ReadFunction(id)
+        addRoot(row.genericDecl)
+        if (let Some(extra) <- pkg.wireMetadata.funcs.get(id)) {
+            addRoot(extra.hostFunc)
+            for (i in 0..extra.annotations.len) {
+                let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]
+                if (annotation.present && annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) {
+                    addRoot(UInt32(annotation.bits))
                 }
             }
         }
-        return roots
+        for (i in 0..row.defaultHelpers.len) { addRoot(types.DeclarationIdAt(row.defaultHelpers, i)) }
+        if ((let Some(body) <- pkg.GetBody(id)) && body.RootGroup() != ARENA_INVALID_ID) {
+            let root = body.ReadGroup(body.RootGroup())
+            let parameters = ArenaSpan(start: root.paramStart, len: root.paramLen)
+            for (i in 0..parameters.len) { addRoot(body.ParameterDefault(body.IdAt(parameters, i))) }
+        }
     }
+    for (id in 0..types.DefinitionCount()) {
+        let def = types.ReadDefinition(id)
+        addRoot(def.initializer)
+        for (i in 0..def.members.len) {
+            addRoot(types.ReadMember(types.DeclarationIdAt(def.members, i)).initializer)
+        }
+        for (i in 0..def.vtables.len) {
+            let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
+            for (j in 0..table.methods.len) {
+                addRoot(types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, j)).implementation)
+            }
+        }
+    }
+    let normalizedTargets = HashSet<String>()
+    for (name in hostTargets) {
+        let stripped = name.removePrefix(GLOBAL_VALUE_PREFIX)
+        if (!stripped.isEmpty()) { normalizedTargets.add(stripped) }
+    }
+    let usesReflection = PackageUsesReflection(pkg)
+    let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
+    for (id in 0..types.FunctionCount()) {
+        if (!pkg.HasBody(id) || roots.contains(id)) { continue }
+        let fn = types.ReadFunction(id)
+        if (IsExternalFunctionRoot(types, fn, compileExecutable, usesReflection, sourceImports.contains(id))) {
+            roots.add(id)
+            continue
+        }
+        if (!normalizedTargets.isEmpty() && fn.name != ARENA_INVALID_ID &&
+            normalizedTargets.contains(types.ReadString(fn.name).removePrefix(GLOBAL_VALUE_PREFIX))) {
+            roots.add(id)
+        }
+    }
+    return roots
+}
+
+// Constructors stay even when they are unreferenced generic instances: DCE does not
+// model their implicit uses, and imports must already satisfy the link boundary in lowering.
+private func IsExternalFunctionRoot(types: ChirTypeArena, fn: FuncSlot, compileExecutable: Bool,
+    usesReflection: Bool, sourceImport: Bool): Bool {
+    let attrs = AttributeInfoBits(fn.attrBits, hi: fn.attrHigh)
+    if ((attrs.Test(Attribute.IMPORTED) && !sourceImport) || attrs.Test(Attribute.NON_RECOMPILE) ||
+        attrs.Test(Attribute.VIRTUAL) || attrs.Test(Attribute.FINAL) || attrs.Test(Attribute.FOREIGN) ||
+        attrs.Test(Attribute.OBJ_C_EXPORT) || attrs.Test(Attribute.JAVA_EXPORT) ||
+        attrs.Test(Attribute.RUNTIME_FN) || fn.isCFFIWrapper ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY)) ||
+        fn.kind == UInt8(FuncKindIndex(FuncKind.NATIVE_ENTRY))) { return true }
+    let publicFn = attrs.Test(Attribute.PUBLIC)
+    // @C and WIT exported functions carry the CFunc type flag.
+    if (fn.signature != ARENA_INVALID_ID && IsCFunc(types, fn.signature)) { return true }
+    if (publicFn && usesReflection && !attrs.Test(Attribute.NO_REFLECT_INFO)) { return true }
+    if (fn.isAnnoInit || fn.isStaticInit || IsCoreFutureMethod(types, fn)) { return true }
+    if (compileExecutable || sourceImport) { return false }
+    let internalLinkage = fn.linkage == UInt8(CHIRFB_LINKAGE_INTERNAL)
+    // A monomorphized instance has internal linkage even if its source method is public.
+    return fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL) ||
+        fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL_WEAK) ||
+        (publicFn && !(internalLinkage && attrs.Test(Attribute.GENERIC_INSTANTIATED))) ||
+        (attrs.Test(Attribute.CONST) && !attrs.Test(Attribute.PRIVATE))
+}
+
+private func PackageUsesReflection(pkg: ChirArenaPackage): Bool {
+    let types = pkg.typeArena
+    for (id in pkg.definitions) {
+        let name = types.ReadDefinition(id).packageName
+        if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+    }
+    for (id in pkg.srcCodeImportedFuncs) {
+        let name = types.ReadFunction(id).packageName
+        if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+    }
+    for (id in pkg.srcCodeImportedVars) {
+        let name = types.ReadGlobal(id).packageName
+        if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+    }
+    return false
 }
 
 func ArenaOptProtectedValues(body: ChirBodyReader): HashSet<ValId> {
