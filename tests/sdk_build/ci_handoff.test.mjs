@@ -318,8 +318,11 @@ test('Windows packages assemble the SDK from the overlays without native-windows
   assert.ok(hostSdk.indexOf('download-start --name native-base') < hostSdk.indexOf('name: Restore Apple SDKs'));
   assert.ok(hostSdk.indexOf('download-start --name sdk') < hostSdk.indexOf('name: Restore Apple SDKs'));
   assert.ok(hostSdk.indexOf('download-start --name linux-base') < hostSdk.indexOf('name: Restore Apple SDKs'));
-  // native-windows-tools extras profile skips MSVC VsDevCmd and heavy MSYS2 compilers.
+  // native-windows-tools extras profile skips MSVC VsDevCmd and heavy MSYS2 compilers,
+  // and full profile no longer requests upstream-removed mingw-w64-x86_64-{libc++,libunwind}.
   const winAction = read('.github/actions/native-windows-tools/action.yml');
   assert.match(winAction, /profile:\n[\s\S]*?default: full/);
   assert.match(winAction, /inputs\.profile != 'extras'/);
+  assert.doesNotMatch(winAction, /install:[\s\S]*mingw-w64-x86_64-lib(?:c\+\+|unwind)/);
+  assert.doesNotMatch(winAction, /\/mingw64\/lib\/lib(?:c\+\+|unwind)\.a/);
 });

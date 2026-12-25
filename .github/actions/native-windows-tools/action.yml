@@ -72,11 +72,8 @@ runs:
         # frozen in the installer, which would silently change the compiler and runtime versions.
         update: true
         path-type: inherit
-        # clang 23.1.5 depends on neither compiler-rt nor libc++/libunwind;
-        # MSYS2 dropped mingw-w64-x86_64-libc++ and mingw-w64-x86_64-libunwind
-        # from mingw64, while Windows C++ builds use the pinned llvm-mingw
-        # toolchain (native-compiler: true). llvm already pulls llvm-tools and
-        # lld; they stay named because readobj/ld.lld are checked below.
+        # Upstream MSYS2 removed mingw-w64-x86_64-libc++ and mingw-w64-x86_64-libunwind;
+        # Windows native builds use llvm-mingw (windows-toolchain) for libc++/libunwind.
         # No MSYS2 git: actions/checkout clones every tree with Git for Windows
         # (core.autocrlf=true); /usr/bin/git (autocrlf=false) is first on
         # GITHUB_PATH and reports that checkout dirty, which made
