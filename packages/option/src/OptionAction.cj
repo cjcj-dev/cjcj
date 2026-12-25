@@ -198,6 +198,14 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         return handled()
     }
     if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
+    if (id == ID.TARGET_FEATURES) {
+        if (let Some(err) <- ValidateTargetFeatures(arg.value)) {
+            Errorln(err)
+            return handled(success: false)
+        }
+        opts.targetFeatures = AppendTargetFeatures(opts.targetFeatures, arg.value)
+        return handled()
+    }
     if (id == ID.ENABLE_LOCAL_MODE) {
         opts.enableLocalMode = true
         return handled()

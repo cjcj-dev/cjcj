@@ -3,7 +3,8 @@ package cjcj::driver
 import std.collection.*
 import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor}
 import cjcj::frontend_tool.FrontendOutputs
-import cjcj::option.{Errorln, GlobalOptions, ID, OptionArgInstance, OutputMode, Warningln}
+import cjcj::option.{AppendTargetFeatures, Errorln, GlobalOptions, ID, OptionArgInstance, OutputMode,
+    ValidateTargetFeatures, Warningln}
 
 public let OBFUCATION_LEVEL_MIN: Int64 = 1
 public let OBFUCATION_LEVEL_MAX: Int64 = 9
@@ -60,6 +61,14 @@ public class DriverOptions <: FrontendOutputs {
         let id = arg.info.GetID()
         if (id == ID.STATIC) { linkStatic = true; return Some(true) }
         if (id == ID.TARGET_CPU) { targetCPU = arg.value; return Some(true) }
+        if (id == ID.TARGET_FEATURES) {
+            if (let Some(err) <- ValidateTargetFeatures(arg.value)) {
+                Errorln(err)
+                return Some(false)
+            }
+            targetFeatures = AppendTargetFeatures(targetFeatures, arg.value)
+            return Some(true)
+        }
         if (id == ID.OPT_OPTIONS) { optArg = arg.value; return Some(true) }
         if (id == ID.LLC_OPTIONS) { llcArg = arg.value; return Some(true) }
         if (id == ID.LIBRARY_PATH) {
@@ -158,6 +167,7 @@ public class DriverOptions <: FrontendOutputs {
         if (!super.PerformPostActions()) { return false }
         var success = true
         success = success && CheckTargetCPUOption()
+        success = success && CheckTargetFeaturesOption()
         success = success && CheckObfuscationOptions()
         success = success && SetupSysroot()
         success = success && CheckRuntimeRPath()
@@ -218,6 +228,16 @@ public class DriverOptions <: FrontendOutputs {
         diag.DiagnoseRefactor(
             DiagKindRefactor.driver_unsupported_target_cpu, DEFAULT_POSITION, arguments: [value]).Emit()
         return false
+    }
+
+    private func CheckTargetFeaturesOption(): Bool {
+        if (let Some(tf) <- targetFeatures) {
+            if (let Some(err) <- ValidateTargetFeatures(tf)) {
+                Errorln(err)
+                return false
+            }
+        }
+        return true
     }
 
     private func SetupSysroot(): Bool {

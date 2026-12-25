@@ -453,6 +453,16 @@ public class CGUObjectIncrementalTest {
             let hCpuB = ComputeCGUContentHash(mod, oCpuB, None, "demo", 0, 2).getOrThrow()
             @Expect(hCpuB != hCpuA, true)
 
+            let oFeatA = baseOpts()
+            oFeatA.targetFeatures = Some("+avx2")
+            let hFeatA = ComputeCGUContentHash(mod, oFeatA, None, "demo", 0, 2).getOrThrow()
+            @Expect(hFeatA != hDefault, true)
+
+            let oFeatB = baseOpts()
+            oFeatB.targetFeatures = Some("-avx2")
+            let hFeatB = ComputeCGUContentHash(mod, oFeatB, None, "demo", 0, 2).getOrThrow()
+            @Expect(hFeatB != hFeatA, true)
+
             let oOptArg = baseOpts()
             oOptArg.optArg = "-unroll-threshold=150"
             let hOptArg = ComputeCGUContentHash(mod, oOptArg, None, "demo", 0, 2).getOrThrow()

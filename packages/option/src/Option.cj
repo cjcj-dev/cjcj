@@ -410,6 +410,7 @@ public open class GlobalOptions <: Option {
     public var optArg: String = ""
     public var llcArg: String = ""
     public var targetCPU: CoreOption<String> = None
+    public var targetFeatures: CoreOption<String> = None
     public let backendCacheExtraArgs: ArrayList<String>
     public let backendCacheInputFiles: ArrayList<String>
     public var enableFuncSections: Bool = false
@@ -635,6 +636,7 @@ public open class GlobalOptions <: Option {
         optArg = other.optArg
         llcArg = other.llcArg
         targetCPU = other.targetCPU
+        targetFeatures = other.targetFeatures
         backendCacheExtraArgs = other.backendCacheExtraArgs.clone()
         backendCacheInputFiles = other.backendCacheInputFiles.clone()
         enableFuncSections = other.enableFuncSections
@@ -1953,7 +1955,9 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
-        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !disableChirMergeBlocks && !enableExperimentalWpd) {
+        let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
+        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
+            !hasTargetFeatures) {
             return compileArgs
         }
         let args = ArrayList<String>(compileArgs)
@@ -1961,6 +1965,9 @@ public open class GlobalOptions <: Option {
         if (adaptiveUnoptimizedAPC) { args.add("adaptive-unoptimized-apc", at: args.size - 1) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
+        if (let Some(tf) <- targetFeatures) {
+            if (!tf.isEmpty()) { args.add("target-features=" + tf) }
+        }
         if (!target.IsWasm()) { return args.toArray() }
         for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
         if (wasmAsync) { args.add("wasm-async=" + BoolToSerializedString(wasmAsync)) }

@@ -333,15 +333,15 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     SmallPtrSet<const Function *, 32> featuresAppliedTo;
     {
         // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
-        // (llvm/tools/opt/opt.cpp:384, 705-720). Wasm passes its -mattr list to both
-        // opt and llc (packages/driver/src/ToolOptions.cj:34-42). An explicit CPU also
-        // reaches the optimizer, so its cost models match instruction selection. The
-        // driver spells an unspecified CPU as "generic"; keep the opt defaults for it.
+        // (llvm/tools/opt/opt.cpp:384, 705-720) while forwarding explicit -mcpu and
+        // -mattr options (packages/driver/src/ToolOptions.cj). Forward any explicit CPU
+        // and non-empty target features to optTM so optimizer cost models and vector
+        // widths match instruction selection even when the CPU stays "generic".
         std::unique_ptr<TargetMachine> optTM;
         std::string optCPU, optFeatures;
         if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
             optCPU = explicitCPU ? cpu.str() : codegen::getCPUStr();
-            optFeatures = (explicitCPU || tt.isWasm()) && !featureString.empty() ? featureString : codegen::getFeaturesStr();
+            optFeatures = !featureString.empty() ? featureString : codegen::getFeaturesStr();
             optTM.reset(target->createTargetMachine(tt, optCPU, optFeatures, options,
                 codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)

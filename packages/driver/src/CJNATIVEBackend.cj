@@ -390,6 +390,7 @@ public class CJNATIVEBackend <: Backend {
             OPTSetVerifyOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetTripleOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetTargetCPUOptions({ option: String => tool.AppendArg(option) }, driverOptions)
+            OPTSetTargetFeaturesOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetCodeObfuscationOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetLTOOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetPgoOptions({ option: String => tool.AppendArg(option) }, driverOptions)

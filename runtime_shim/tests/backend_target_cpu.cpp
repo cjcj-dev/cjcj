@@ -129,13 +129,14 @@ int main()
     std::string path = "/tmp/backend_target_cpu." + std::to_string(getpid()) + ".o";
     bool ok = check("", "", 128, "", path);
     ok &= check("generic", "", 128, "generic", path);
-    ok &= check("generic", "+avx2", 128, "generic", path);
+    ok &= check("generic", "+avx2", 256, "generic", path);
+    ok &= check("generic", "+avx2,-avx", 128, "generic", path);
     ok &= check("haswell", "", 256, "haswell", path);
     ok &= check("x86-64", "+avx2", 256, "x86-64", path);
     // Pre-existing target-features must receive requested features exactly once, not twice.
     ok &= check("skylake", "-avx", 128, "skylake", path, "+avx", "+avx,-avx", "non-leaf");
     ok &= check("x86-64", "+avx2", 256, "x86-64", path, "+avx", "+avx,+avx2");
-    ok &= check("generic", "-avx", 256, "generic", path, "+avx", "+avx,-avx");
+    ok &= check("generic", "-avx", 128, "generic", path, "+avx", "+avx,-avx");
     // --target-cpu=native must preserve host features on optTM even when host CPU name is "generic".
     ok &= check("native", "", 256, "generic", path, "", "+avx2", "", true);
     ok &= check("native", "", 256, "generic", path, "+avx", "+avx,+avx2", "", true);

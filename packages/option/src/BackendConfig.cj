@@ -32,6 +32,63 @@ public func LLVMRelocModeValue(mode: LLVMRelocMode): Int32 {
     }
 }
 
+// Validate a comma-separated LLVM +feat/-feat list (e.g. "+avx2,-avx512f").
+// Returns None when valid, or Some(errorMessage) when invalid.
+public func ValidateTargetFeatures(raw: String): CoreOption<String> {
+    if (raw.isEmpty()) {
+        return Some("Option '--target-features' requires a non-empty comma-separated list of '+feature' or '-feature' items.")
+    }
+    for (item in SplitString(raw, ",")) {
+        if (item.isEmpty()) {
+            return Some("Invalid '--target-features' value '" + raw + "': empty feature item is not allowed.")
+        }
+        let sign = item[0]
+        if (sign != b'+' && sign != b'-') {
+            return Some("Invalid '--target-features' item '" + item + "': each feature must start with '+' or '-'.")
+        }
+        let name = item[1..]
+        if (name.isEmpty()) {
+            return Some("Invalid '--target-features' item '" + item + "': feature name after '+' or '-' cannot be empty.")
+        }
+        let first = name[0]
+        let validFirst = (first >= b'a' && first <= b'z') || (first >= b'A' && first <= b'Z') ||
+            (first >= b'0' && first <= b'9')
+        if (!validFirst) {
+            return Some("Invalid '--target-features' item '" + item + "': invalid feature name '" + name + "'.")
+        }
+        for (b in name.toArray()) {
+            let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+                b == b'-' || b == b'_' || b == b'.'
+            if (!ok) {
+                return Some("Invalid '--target-features' item '" + item + "': invalid feature name '" + name + "'.")
+            }
+        }
+    }
+    return None
+}
+
+public func AppendTargetFeatures(existing: CoreOption<String>, raw: String): CoreOption<String> {
+    if (let Some(prev) <- existing) {
+        if (!prev.isEmpty()) {
+            return Some(prev + "," + raw)
+        }
+    }
+    return Some(raw)
+}
+
+// Merge target-required features (Wasm baseline/extensions, HwAsan +tagged-globals) with user
+// --target-features appended last so user +feat/-feat overrides take effect without dropping
+// target defaults.
+public func EffectiveTargetFeatures(opts: GlobalOptions): String {
+    let attrs = ArrayList<String>()
+    if (opts.target.IsWasm()) { attrs.add(WasmTargetFeatures(opts)) }
+    if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
+    if (let Some(tf) <- opts.targetFeatures) {
+        if (!tf.isEmpty()) { attrs.add(tf) }
+    }
+    return String.join(attrs.toArray(), delimiter: ",")
+}
+
 // Shared by opt, llc and the in-process target machine. JSPI and stack switching
 // belong to the host/runtime ABI, not the LLVM subtarget.
 public func WasmTargetFeatures(opts: GlobalOptions): String {
@@ -71,10 +128,7 @@ public struct BackendOptions {
             opts.target.GetEffectiveTripleString()
         } else { "" }
         this.cpu = cpu
-        let attrs = ArrayList<String>()
-        if (opts.target.IsWasm()) { attrs.add(WasmTargetFeatures(opts)) }
-        if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
-        features = String.join(attrs.toArray(), delimiter: ",")
+        features = EffectiveTargetFeatures(opts)
         functionSections = opts.enableFuncSections
         dataSections = opts.enableDataSections
         fastMathContract = opts.fastMathMode

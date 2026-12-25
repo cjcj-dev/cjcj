@@ -1586,5 +1586,69 @@ class OptionTableTest {
         @Expect(crossCfg.passes, "default<O0>,insert-gcov-profiling")
     }
 
+    @TestCase
+    func TargetFeaturesOptionParsingValidationAndBackendConfigMerge(): Unit {
+        // Stable visible driver option: accepted without --experimental in driver mode, rejected by cjc-frontend.
+        let (feOk, _) = parseArgs(["cjc-frontend", "--target-features=+avx2", srcFile], frontendMode: true)
+        @Expect(feOk, false)
+
+        let (okJoined, joinedList) = parseArgs(["cjc", "--target-features=+avx2,-avx512f", srcFile])
+        @Assert(okJoined, true)
+        let info = optionArgAt(joinedList, 0).getOrThrow().info
+        @Expect(info.GetID() == ID.TARGET_FEATURES, true)
+        @Expect(info.GetKind() == Kind.SEPARATED, true)
+        @Expect(info.BelongsToBackend(Backend.CJNATIVE), true)
+        @Expect(info.BelongsGroup(Group.DRIVER), true)
+        @Expect(info.BelongsGroup(Group.STABLE), true)
+        @Expect(info.BelongsGroup(Group.VISIBLE), true)
+        @Expect(info.help,
+            "Enable or disable target CPU features (comma-separated LLVM +feat/-feat list, e.g. +avx2,-avx512f)")
+
+        let optsJoined = GlobalOptions()
+        @Assert(optsJoined.ParseFromArgs(joinedList), true)
+        @Expect(optsJoined.targetFeatures, Some("+avx2,-avx512f"))
+        @Expect(GlobalOptions(optsJoined).targetFeatures, Some("+avx2,-avx512f"))
+        @Expect(optsJoined.ToSerialized().contains("target-features=+avx2,-avx512f"), true)
+        @Expect(GlobalOptions().ToSerialized().any({ s => s.startsWith("target-features=") }), false)
+
+        // Separated form and multiple occurrences append in CLI order so later flags override earlier ones.
+        let (okMulti, multiList) = parseArgs([
+            "cjc", "--target-features", "+avx2,+bmi2", "--target-features=-avx512_bf16,+armv8.2-a", srcFile
+        ])
+        @Assert(okMulti, true)
+        let optsMulti = GlobalOptions()
+        @Assert(optsMulti.ParseFromArgs(multiList), true)
+        @Expect(optsMulti.targetFeatures, Some("+avx2,+bmi2,-avx512_bf16,+armv8.2-a"))
+
+        // Validation rejects empty strings, empty comma items, missing +/-, bare +/-, and invalid feature names.
+        for (bad in ["", ",", "avx2", "+avx2,bmi2", "+avx2,,+bmi2", "+avx2,", ",+avx2",
+            "+", "-", "+avx2,-", "++avx2", "--avx2", "+-avx2", "+avx2 -bmi2", " +avx2", "+avx2=1"]) {
+            @Expect(ValidateTargetFeatures(bad).isSome(), true)
+            let (p1, list1) = parseArgs(["cjc", "--target-features=" + bad, srcFile])
+            @Assert(p1, true)
+            @Expect(GlobalOptions().ParseFromArgs(list1), false)
+            let (p2, list2) = parseArgs(["cjc", "--target-features", bad, srcFile])
+            @Assert(p2, true)
+            @Expect(GlobalOptions().ParseFromArgs(list2), false)
+        }
+
+        // Merging order in BackendConfig: target defaults first (Wasm, HwAsan), user --target-features last.
+        let hwasan = GlobalOptions()
+        hwasan.target.arch = ArchType.AARCH64
+        hwasan.sanitizerType = SanitizerType.HWADDRESS
+        hwasan.targetFeatures = Some("+lse,-mte")
+        @Expect(InProcessBackendConfig(hwasan, "").features, "+tagged-globals,+lse,-mte")
+
+        let wasmBase = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+            "-multivalue,+reference-types,+extended-const,+exception-handling"
+        let wasm = GlobalOptions()
+        @Assert(ParseTargetTriple(wasm, "wasm32-wasi"), true)
+        wasm.wasmWideArithmetic = true
+        wasm.wasmFp16 = true
+        wasm.targetFeatures = Some("+tail-call,-simd128")
+        @Expect(InProcessBackendConfig(wasm, "").features,
+            wasmBase + ",+wide-arithmetic,+fp16,+tail-call,-simd128")
+    }
+
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
 }

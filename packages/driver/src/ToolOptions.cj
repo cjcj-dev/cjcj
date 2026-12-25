@@ -1,7 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
-import cjcj::option.WasmTargetFeatures
+import cjcj::option.EffectiveTargetFeatures
 
 public let OPTIMIZATION_LEVEL_TO_BACKEND_OPTION: Array<String> = ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"]
 public type SetFuncType = (String) -> Unit
@@ -58,9 +58,6 @@ public func SetOptionIf(setOptionHandler: (String) -> Unit, condition: Bool, str
 public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     let canSetMtriple = driverOptions.IsCrossCompiling() || driverOptions.target.IsMinGW()
     SetOptionIf(setOptionHandler, canSetMtriple, "--mtriple=" + driverOptions.target.GetEffectiveTripleString())
-    if (driverOptions.target.IsWasm()) {
-        setOptionHandler("-mattr=" + WasmTargetFeatures(driverOptions))
-    }
 }
 
 public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
@@ -196,6 +193,13 @@ public func OPTSetTargetCPUOptions(setOptionHandler: (String) -> Unit, driverOpt
     }
 }
 
+public func OPTSetTargetFeaturesOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
+    let features = EffectiveTargetFeatures(driverOptions)
+    if (!features.isEmpty()) {
+        setOptionHandler("-mattr=" + features)
+    }
+}
+
 public func OPTSetTransparentOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     SetOptionStringArgs(setOptionHandler, driverOptions.optArg)
 }
@@ -239,7 +243,10 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.fastMathMode, "-fp-contract=fast")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
     SetOptionIf(setOptionHandler, driverOptions.enableDataSections, "-data-sections")
-    SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-mattr=+tagged-globals")
+    let features = EffectiveTargetFeatures(driverOptions)
+    if (!features.isEmpty()) {
+        setOptionHandler("-mattr=" + features)
+    }
     SetOptionIf(setOptionHandler,
         driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS ||
         driverOptions.target.env == EnvironmentType.OHOS || driverOptions.target.env == EnvironmentType.ANDROID,

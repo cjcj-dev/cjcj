@@ -95,6 +95,12 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
         } else {
             hasher.UpdateBool(false)
         }
+        if (let Some(features) <- options.targetFeatures) {
+            hasher.UpdateBool(true)
+            hasher.UpdateString(features)
+        } else {
+            hasher.UpdateBool(false)
+        }
         hasher.UpdateString(options.optPassOptions)
         hasher.UpdateString(options.optArg)
         hasher.UpdateString(options.llcArg)

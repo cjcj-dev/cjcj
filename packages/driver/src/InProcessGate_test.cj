@@ -747,6 +747,7 @@ class InProcessGateTest {
         let diag = DiagnosticEngine()
         let driver = Driver([], diag)
         driver.driverOptions.targetCPU = Some("skylake")
+        driver.driverOptions.targetFeatures = Some("+avx2,-avx512f")
         driver.driverOptions.optArg = "-unroll-threshold=100"
         driver.driverOptions.llcArg = "-tailcallopt"
         driver.driverOptions.enableConstObfuscation = Some(true)
@@ -754,6 +755,7 @@ class InProcessGateTest {
         driver.driverOptions.obfuscationSeed = Some(99)
         let fopts = DriverFrontendOptions(driver)
         @Expect(fopts.targetCPU, Some("skylake"))
+        @Expect(fopts.targetFeatures, Some("+avx2,-avx512f"))
         @Expect(fopts.optArg, "-unroll-threshold=100")
         @Expect(fopts.llcArg, "-tailcallopt")
         @Expect(fopts.IsObfuscationEnabled(), true)
