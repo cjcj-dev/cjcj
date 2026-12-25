@@ -503,9 +503,9 @@ private func CopyCalleeDeclAttrsToCallSite(cgMod: CGModule, callee: LLVMValueRef
     }
 }
 
-private func AddSubWordIntParamAttrsForDirectCall(callee: LLVMValueRef,
+private func AddSubWordIntParamAttrsForDirectCall(calleeType: LLVMTypeRef,
     call: LLVMValueRef, args: ArrayList<CGValue>, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
-    let fixedCount = Int64(unsafe { LLVMCountParams(callee) })
+    let fixedCount = Int64(unsafe { LLVMCountParamTypes(calleeType) })
     CJC_ASSERT(fixedCount <= llvmArgs.size)
     var index: Int64 = if (sret) { 1 } else { 0 }
     for (arg in args) {
@@ -524,16 +524,20 @@ private func AddSubWordIntParamAttrsForDirectCall(callee: LLVMValueRef,
 }
 
 private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, callee: LLVMValueRef,
-    args: ArrayList<CGValue>, retTy: ArenaTypeRef, isSRet: Bool): LLVMValueRef {
+    args: ArrayList<CGValue>, retTy: ArenaTypeRef, isSRet: Bool,
+    callFuncType!: Option<LLVMTypeRef> = None): LLVMValueRef {
     let llvmArgs = CreateCFuncCallArgs(cgMod, irBuilder, args, retTy, isSRet)
-    let calleeType = unsafe { LLVMGlobalGetValueType(callee) }
+    let declType = unsafe { LLVMGlobalGetValueType(callee) }
+    let calleeType = callFuncType ?? declType
     let callRet = irBuilder.CreateCallOrInvoke(callee, calleeType, llvmArgs)
-    CopyCalleeDeclAttrsToCallSite(cgMod, callee, callRet)
-    AddSubWordIntParamAttrsForDirectCall(callee, callRet, args, llvmArgs, isSRet)
+    if (calleeType.toUIntNative() == declType.toUIntNative()) {
+        CopyCalleeDeclAttrsToCallSite(cgMod, callee, callRet)
+    }
+    AddSubWordIntParamAttrsForDirectCall(calleeType, callRet, args, llvmArgs, isSRet)
     // Retain our complete SysV FFI lowering: variadic memory aggregates have no
     // declaration parameter from which to copy byval and alignment.
     if (cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {
-        let fixedCount = unsafe { LLVMCountParams(callee) }
+        let fixedCount = unsafe { LLVMCountParamTypes(calleeType) }
         var index = if (isSRet) { 1u32 } else { 0u32 }
         for (arg in args) {
             let ty = arg.GetCGType().getOrThrow().StripRefs()
@@ -613,9 +617,20 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Ar
     }
     let abi = cgMod.GetCABI(cgMod.ArenaTypeId(invocationType))
     let handleRet = abi.ProcessInvocation(processedArgs, irBuilder)
+    let isDirectCallee = !unsafe { LLVMIsAFunction(calleeValue.GetRawValue()) }.isNull()
     let cfunc = UpdateCFuncCalleeAndArgs(cgMod, irBuilder, calleeValue, processedArgs, funcTy)
     let chirRetTy = funcTy.GetReturnType()
-    let ret = CreateCFuncCallOrInvoke(cgMod, irBuilder, cfunc, processedArgs, chirRetTy, abi.HasIndirectResult())
+    // When two packages in the same module declare the same foreign C symbol with
+    // distinct C-ABI-compatible prototypes (e.g. Int64 vs CPointer<T> under --freestanding
+    // where CFFI wrappers are omitted), use the call-site C signature rather than the first
+    // LLVM declaration's type so LLVMBuildCall2 matches the lowered call arguments.
+    let directCallType: Option<LLVMTypeRef> = if (isDirectCallee) {
+        cgMod.GetCSignature(cgMod.ArenaTypeId(funcTy)).map({ sig => sig.LLVMType() })
+    } else {
+        None
+    }
+    let ret = CreateCFuncCallOrInvoke(cgMod, irBuilder, cfunc, processedArgs, chirRetTy, abi.HasIndirectResult(),
+        callFuncType: directCallType)
     if (IsZeroSizedTypeInC(cgMod, cgMod.ArenaTypeId(chirRetTy))) {
         return irBuilder.CreateEntryAlloca(cgMod.GetArenaCGType(chirRetTy), name: callee.GetSrcCodeIdentifier() + ".ret")
     }

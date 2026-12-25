@@ -151,7 +151,15 @@ public class ChirPassManager {
             let isGvInit = row.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
             let isCompilerInitializer = (row.attrBits & ArenaAttr(Attribute.COMPILER_ADD)) != 0 &&
                 (row.attrBits & ArenaAttr(Attribute.INITIALIZER)) != 0
-            let isGenericTemplate = ((row.attrBits & ArenaAttr(Attribute.GENERIC)) != 0 || row.genericParams.len > 0) &&
+            let hasGenericOwner = if (row.owner != ARENA_INVALID_ID) {
+                let def = types.ReadDefinition(row.owner)
+                ((def.attrBits & ArenaAttr(Attribute.GENERIC)) != 0 || def.genericParams.len > 0) &&
+                    (def.attrBits & ArenaAttr(Attribute.GENERIC_INSTANTIATED)) == 0
+            } else {
+                false
+            }
+            let isGenericTemplate = ((row.attrBits & ArenaAttr(Attribute.GENERIC)) != 0 ||
+                row.genericParams.len > 0 || hasGenericOwner) &&
                 (row.attrBits & ArenaAttr(Attribute.GENERIC_INSTANTIATED)) == 0
             if (isPkgInit || isGvInit || isCompilerInitializer || isGenericTemplate) {
                 pkg.DetachBody(id)

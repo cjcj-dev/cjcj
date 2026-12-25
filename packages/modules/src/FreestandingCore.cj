@@ -61,6 +61,7 @@ private func attachSingleGenericParam(typeManager: CjoTypeManager, owner: Decl, 
     let ownerKey = if (!owner.mangledName.isEmpty()) { owner.mangledName } else { owner.identifier.Val() }
     gpd.mangledName = ownerKey + ".G0." + paramName
     gpd.rawMangleName = gpd.mangledName
+    gpd.exportId = gpd.mangledName
     gpd.EnableAttr(Attribute.IMPORTED)
     gpd.EnableAttr(Attribute.COMPILER_ADD)
     let genTy = typeManager.GetGenericsTy(gpd)
@@ -462,6 +463,38 @@ private func populateMissingFreestandingCoreDecls(typeManager: CjoTypeManager, p
             [], boolTy, wrapPrimitiveTypeNode(boolTy))
         file.decls.add(ext)
     }
+
+    // Register all extend members (e.g. CPointer<T>.read/write/toUIntNative/+/- and CString.*)
+    // and generic parameters into exportMap so cross-package .cjo deserialization (such as
+    // @Frozen function bodies in -O2 builds) resolves FullId(std.core, exportId) targets
+    // instead of leaving intrinsic call bases with target = None.
+    for (f in pkg.files) {
+        for (d in f.decls) {
+            if (let Some(generic) <- d.generic) {
+                for (gpd in generic.typeParameters) {
+                    if (!gpd.exportId.isEmpty()) {
+                        registerFreestandingExport(exportMap, gpd)
+                    }
+                }
+            }
+            if (let Some(fn) <- (d as FuncDecl)) {
+                if (let Some(body) <- fn.funcBody) {
+                    if (let Some(generic) <- body.generic) {
+                        for (gpd in generic.typeParameters) {
+                            if (!gpd.exportId.isEmpty()) {
+                                registerFreestandingExport(exportMap, gpd)
+                            }
+                        }
+                    }
+                }
+            }
+            if (let Some(ext) <- (d as ExtendDecl)) {
+                for (member in ext.members) {
+                    registerFreestandingExport(exportMap, member)
+                }
+            }
+        }
+    }
 }
 
 extend ImportManager {
@@ -483,6 +516,7 @@ extend ImportManager {
         let exportMap = HashMap<String, Decl>()
         populateMissingFreestandingCoreDecls(typeManager, corePkg, exportMap)
         exportIdDeclMaps[CORE_PACKAGE_NAME] = exportMap
+        let _ = CJO_EXPORT_EPOCH.fetchAdd(1)
         AddImportedPackageIfMissing(corePkg)
     }
 
@@ -502,6 +536,7 @@ extend ImportManager {
                 created
             }
             populateMissingFreestandingCoreDecls(typeManager, corePkg, exportMap)
+            let _ = CJO_EXPORT_EPOCH.fetchAdd(1)
             RebuildSourcePackageDeclMap(CORE_PACKAGE_NAME)
         }
     }

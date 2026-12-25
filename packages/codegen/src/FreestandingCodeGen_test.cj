@@ -212,4 +212,46 @@ public class FreestandingCodeGenTest {
             cgPkgCtx.Clear()
         }
     }
+
+    @TestCase
+    public func FreestandingDirectCFuncSameSymbolDistinctPrototypeVerifies(): Unit {
+        let b = CGFixture("rt_sched_cfunc")
+        let pkg = b.pkg
+        let i64 = b.GetInt64Ty()
+        let u8Ptr = b.GetCPointerTy(b.GetUInt8Ty())
+
+        // First foreign decl (e.g. imported from rt_asm): cj_sys_syscall6(i64, i64) -> i64
+        let sigInt = b.GetFuncTy(ArrayList<ArenaTypeRef>([i64, i64]), i64, isCFunc: true)
+        let fnInt = b.CreateFunction(sigInt, "cj_sys_syscall6", srcCodeIdentifier: "cj_sys_syscall6",
+            packageName: "rt_asm")
+        fnInt.EnableAttr(Attribute.FOREIGN)
+
+        // Second foreign decl (e.g. local in rt_sched): cj_sys_syscall6(i64, CPointer<UInt8>) -> i64
+        let sigPtr = b.GetFuncTy(ArrayList<ArenaTypeRef>([i64, u8Ptr]), i64, isCFunc: true)
+        let fnPtr = b.CreateFunction(sigPtr, "cj_sys_syscall6", srcCodeIdentifier: "cj_sys_syscall6",
+            packageName: "rt_sched_cfunc")
+        fnPtr.EnableAttr(Attribute.FOREIGN)
+
+        // Caller invokes BOTH prototypes in the same freestanding module.
+        let callerSig = b.GetFuncTy(ArrayList<ArenaTypeRef>([i64, u8Ptr]), i64, isCFunc: true)
+        let caller = b.CreateFunction(callerSig, "sched_call_both", srcCodeIdentifier: "sched_call_both",
+            rawMangledName: "sched_call_both", packageName: "rt_sched_cfunc")
+        caller.EnableAttr(Attribute.PUBLIC)
+        let p0 = caller.Param(i64, INVALID_LOCATION)
+        let p1 = caller.Param(u8Ptr, INVALID_LOCATION)
+        let body = CGGroup(caller)
+        let entry = body.Block()
+        let retSlot = entry.Allocate(b.GetRefTy(i64), i64)
+        retSlot.ReturnSlot()
+        let r0 = entry.Apply(i64, fnInt, args: [p0, p0])
+        let r1 = entry.Apply(i64, fnPtr, args: [p0, p1])
+        let sum = entry.Binary(ExprKind.ADD, i64, r0, r1, overflowStrategy: OverflowStrategy.WRAPPING)
+        entry.Store(sum, retSlot)
+        entry.Exit()
+
+        let ir = EmitFullPackageIR(FrozenPackage(pkg), ArchType.X86_64, OSType.LINUX, true,
+            optLevel: OptimizationLevel.O2)
+        @Expect(ir.contains("define i64 @sched_call_both("))
+        @Expect(ir.contains("@cj_sys_syscall6("))
+    }
 }
