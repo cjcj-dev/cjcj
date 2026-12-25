@@ -1033,39 +1033,159 @@ extern "C" void LLVMSelfhostBuilderSetFastMath(LLVMBuilderRef Builder)
     unwrap(Builder)->setFastMathFlags(fmf);
 }
 
+static AtomicOrdering DecodeC11AtomicOrdering(unsigned Order)
+{
+    switch (Order) {
+        case 0: // memory_order_relaxed
+            return AtomicOrdering::Monotonic;
+        case 1: // memory_order_consume (LLVM models consume as acquire)
+        case 2: // memory_order_acquire
+            return AtomicOrdering::Acquire;
+        case 3: // memory_order_release
+            return AtomicOrdering::Release;
+        case 4: // memory_order_acq_rel
+            return AtomicOrdering::AcquireRelease;
+        case 5: // memory_order_seq_cst
+        default:
+            return AtomicOrdering::SequentiallyConsistent;
+    }
+}
+
+static AtomicOrdering DecodeLoadAtomicOrdering(unsigned Order)
+{
+    switch (DecodeC11AtomicOrdering(Order)) {
+        case AtomicOrdering::Monotonic:
+            return AtomicOrdering::Monotonic;
+        case AtomicOrdering::Acquire:
+            return AtomicOrdering::Acquire;
+        default:
+            return AtomicOrdering::SequentiallyConsistent;
+    }
+}
+
+static AtomicOrdering DecodeStoreAtomicOrdering(unsigned Order)
+{
+    switch (DecodeC11AtomicOrdering(Order)) {
+        case AtomicOrdering::Monotonic:
+            return AtomicOrdering::Monotonic;
+        case AtomicOrdering::Release:
+            return AtomicOrdering::Release;
+        default:
+            return AtomicOrdering::SequentiallyConsistent;
+    }
+}
+
+static AtomicOrdering DecodeCmpXchgFailureOrdering(unsigned Order)
+{
+    switch (DecodeC11AtomicOrdering(Order)) {
+        case AtomicOrdering::Monotonic:
+        case AtomicOrdering::Release:
+            return AtomicOrdering::Monotonic;
+        case AtomicOrdering::Acquire:
+        case AtomicOrdering::AcquireRelease:
+            return AtomicOrdering::Acquire;
+        default:
+            return AtomicOrdering::SequentiallyConsistent;
+    }
+}
+
+static Align ResolveMemoryAlign(IRBuilder<> *Builder, Type *ValueTy, unsigned AlignBytes)
+{
+    if (AlignBytes > 0) {
+        return Align(AlignBytes);
+    }
+    if (auto *BB = Builder->GetInsertBlock()) {
+        if (auto *M = BB->getModule()) {
+            uint64_t StoreSize = M->getDataLayout().getTypeStoreSize(ValueTy).getFixedValue();
+            if (StoreSize > 0) {
+                return Align(StoreSize);
+            }
+        }
+    }
+    return Align(1);
+}
+
 	extern "C" LLVMValueRef LLVMSelfhostCreateAtomicCmpXchg(
-	    LLVMBuilderRef Builder, LLVMValueRef Ptr, LLVMValueRef Cmp, LLVMValueRef NewVal)
+	    LLVMBuilderRef Builder, LLVMValueRef Ptr, LLVMValueRef Cmp, LLVMValueRef NewVal,
+	    unsigned AlignBytes, unsigned SuccessOrdering, unsigned FailureOrdering, int IsWeak)
 	{
 	    auto *builder = unwrap(Builder);
-	    return wrap(builder->CreateAtomicCmpXchg(unwrap(Ptr), unwrap(Cmp), unwrap(NewVal), MaybeAlign(),
-	        AtomicOrdering::SequentiallyConsistent, AtomicOrdering::SequentiallyConsistent));
+	    MaybeAlign align = AlignBytes > 0 ? MaybeAlign(Align(AlignBytes)) : MaybeAlign();
+	    auto *inst = builder->CreateAtomicCmpXchg(unwrap(Ptr), unwrap(Cmp), unwrap(NewVal), align,
+	        DecodeC11AtomicOrdering(SuccessOrdering), DecodeCmpXchgFailureOrdering(FailureOrdering));
+	    if (IsWeak != 0) {
+	        inst->setWeak(true);
+	    }
+	    return wrap(inst);
 	}
 
 	extern "C" LLVMValueRef LLVMSelfhostCreateAtomicRMW(
-	    LLVMBuilderRef Builder, unsigned Op, LLVMValueRef Ptr, LLVMValueRef Val)
+	    LLVMBuilderRef Builder, unsigned Op, LLVMValueRef Ptr, LLVMValueRef Val,
+	    unsigned AlignBytes, unsigned Ordering)
 	{
 	    auto *builder = unwrap(Builder);
+	    MaybeAlign align = AlignBytes > 0 ? MaybeAlign(Align(AlignBytes)) : MaybeAlign();
 	    return wrap(builder->CreateAtomicRMW(static_cast<AtomicRMWInst::BinOp>(Op), unwrap(Ptr), unwrap(Val),
-	        MaybeAlign(), AtomicOrdering::SequentiallyConsistent));
+	        align, DecodeC11AtomicOrdering(Ordering)));
 	}
 
 	extern "C" LLVMValueRef LLVMSelfhostCreateAtomicLoad(
-	    LLVMBuilderRef Builder, LLVMTypeRef ValueTy, LLVMValueRef Ptr, unsigned AlignBytes, const char *Name)
+	    LLVMBuilderRef Builder, LLVMTypeRef ValueTy, LLVMValueRef Ptr,
+	    unsigned AlignBytes, unsigned Ordering, const char *Name)
 	{
 	    auto *builder = unwrap(Builder);
-	    auto *load = builder->CreateLoad(unwrap<Type>(ValueTy), unwrap(Ptr), Name);
-	    load->setAlignment(Align(AlignBytes));
-	    load->setAtomic(AtomicOrdering::SequentiallyConsistent);
+	    auto *ty = unwrap<Type>(ValueTy);
+	    auto *load = builder->CreateLoad(ty, unwrap(Ptr), Name);
+	    load->setAlignment(ResolveMemoryAlign(builder, ty, AlignBytes));
+	    load->setAtomic(DecodeLoadAtomicOrdering(Ordering));
 	    return wrap(load);
 	}
 
 	extern "C" LLVMValueRef LLVMSelfhostCreateAtomicStore(
+	    LLVMBuilderRef Builder, LLVMValueRef Val, LLVMValueRef Ptr,
+	    unsigned AlignBytes, unsigned Ordering)
+	{
+	    auto *builder = unwrap(Builder);
+	    auto *val = unwrap(Val);
+	    auto *store = builder->CreateStore(val, unwrap(Ptr));
+	    store->setAlignment(ResolveMemoryAlign(builder, val->getType(), AlignBytes));
+	    store->setAtomic(DecodeStoreAtomicOrdering(Ordering));
+	    return wrap(store);
+	}
+
+	extern "C" LLVMValueRef LLVMSelfhostCreateFence(
+	    LLVMBuilderRef Builder, unsigned Ordering, int SingleThread)
+	{
+	    AtomicOrdering ord = DecodeC11AtomicOrdering(Ordering);
+	    if (ord == AtomicOrdering::Monotonic) {
+	        // Relaxed fence is a no-op; LLVM verifier forbids `fence monotonic`.
+	        return nullptr;
+	    }
+	    auto *builder = unwrap(Builder);
+	    SyncScope::ID ssid = SingleThread != 0 ? SyncScope::SingleThread : SyncScope::System;
+	    return wrap(builder->CreateFence(ord, ssid));
+	}
+
+	extern "C" LLVMValueRef LLVMSelfhostCreateVolatileLoad(
+	    LLVMBuilderRef Builder, LLVMTypeRef ValueTy, LLVMValueRef Ptr,
+	    unsigned AlignBytes, const char *Name)
+	{
+	    auto *builder = unwrap(Builder);
+	    auto *ty = unwrap<Type>(ValueTy);
+	    auto *load = builder->CreateLoad(ty, unwrap(Ptr), Name);
+	    load->setAlignment(ResolveMemoryAlign(builder, ty, AlignBytes));
+	    load->setVolatile(true);
+	    return wrap(load);
+	}
+
+	extern "C" LLVMValueRef LLVMSelfhostCreateVolatileStore(
 	    LLVMBuilderRef Builder, LLVMValueRef Val, LLVMValueRef Ptr, unsigned AlignBytes)
 	{
 	    auto *builder = unwrap(Builder);
-	    auto *store = builder->CreateStore(unwrap(Val), unwrap(Ptr));
-	    store->setAlignment(Align(AlignBytes));
-	    store->setAtomic(AtomicOrdering::SequentiallyConsistent);
+	    auto *val = unwrap(Val);
+	    auto *store = builder->CreateStore(val, unwrap(Ptr));
+	    store->setAlignment(ResolveMemoryAlign(builder, val->getType(), AlignBytes));
+	    store->setVolatile(true);
 	    return wrap(store);
 	}
 

@@ -427,12 +427,18 @@ foreign {
     func LLVMSelfhostStripInBoundsOffsets(value: LLVMValueRef): LLVMValueRef
     func LLVMSelfhostBuilderSetFastMath(builder: LLVMBuilderRef): Unit
     func LLVMSelfhostCreateAtomicCmpXchg(builder: LLVMBuilderRef, ptr: LLVMValueRef, cmp: LLVMValueRef,
-        newValue: LLVMValueRef): LLVMValueRef
+        newValue: LLVMValueRef, alignBytes: UInt32, successOrdering: UInt32, failureOrdering: UInt32,
+        isWeak: Int32): LLVMValueRef
     func LLVMSelfhostCreateAtomicRMW(builder: LLVMBuilderRef, op: UInt32, ptr: LLVMValueRef,
-        value: LLVMValueRef): LLVMValueRef
+        value: LLVMValueRef, alignBytes: UInt32, ordering: UInt32): LLVMValueRef
     func LLVMSelfhostCreateAtomicLoad(builder: LLVMBuilderRef, valueType: LLVMTypeRef, ptr: LLVMValueRef,
-        alignBytes: UInt32, name: CString): LLVMValueRef
+        alignBytes: UInt32, ordering: UInt32, name: CString): LLVMValueRef
     func LLVMSelfhostCreateAtomicStore(builder: LLVMBuilderRef, value: LLVMValueRef, ptr: LLVMValueRef,
+        alignBytes: UInt32, ordering: UInt32): LLVMValueRef
+    func LLVMSelfhostCreateFence(builder: LLVMBuilderRef, ordering: UInt32, singleThread: Int32): LLVMValueRef
+    func LLVMSelfhostCreateVolatileLoad(builder: LLVMBuilderRef, valueType: LLVMTypeRef, ptr: LLVMValueRef,
+        alignBytes: UInt32, name: CString): LLVMValueRef
+    func LLVMSelfhostCreateVolatileStore(builder: LLVMBuilderRef, value: LLVMValueRef, ptr: LLVMValueRef,
         alignBytes: UInt32): LLVMValueRef
     func LLVMSelfhostInstructionSetMetadata(inst: LLVMValueRef, kind: CString, kindLen: UInt32,
         metadata: LLVMMetadataRef): Unit

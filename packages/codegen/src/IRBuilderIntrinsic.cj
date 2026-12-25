@@ -714,14 +714,55 @@ extend IRBuilder2 {
 
     private func AtomicRMWOp(kind: IntrinsicKind): Option<UInt32> {
         return match (kind) {
-            case IntrinsicKind.ATOMIC_SWAP => Some(0u32)
-            case IntrinsicKind.ATOMIC_FETCH_ADD => Some(1u32)
-            case IntrinsicKind.ATOMIC_FETCH_SUB => Some(2u32)
-            case IntrinsicKind.ATOMIC_FETCH_AND => Some(3u32)
-            case IntrinsicKind.ATOMIC_FETCH_OR => Some(5u32)
-            case IntrinsicKind.ATOMIC_FETCH_XOR => Some(6u32)
+            case IntrinsicKind.ATOMIC_SWAP | IntrinsicKind.PTR_ATOMIC_SWAP => Some(0u32)
+            case IntrinsicKind.ATOMIC_FETCH_ADD | IntrinsicKind.PTR_ATOMIC_FETCH_ADD => Some(1u32)
+            case IntrinsicKind.ATOMIC_FETCH_SUB | IntrinsicKind.PTR_ATOMIC_FETCH_SUB => Some(2u32)
+            case IntrinsicKind.ATOMIC_FETCH_AND | IntrinsicKind.PTR_ATOMIC_FETCH_AND => Some(3u32)
+            case IntrinsicKind.ATOMIC_FETCH_OR | IntrinsicKind.PTR_ATOMIC_FETCH_OR => Some(5u32)
+            case IntrinsicKind.ATOMIC_FETCH_XOR | IntrinsicKind.PTR_ATOMIC_FETCH_XOR => Some(6u32)
             case _ => None
         }
+    }
+
+    internal func AtomicAlignBytes(valueType: LLVMTypeRef): UInt32 {
+        let storeBytes = UInt32(cgMod.GetTypeStoreSize(valueType))
+        if (storeBytes > 0u32) {
+            return storeBytes
+        }
+        let bits = UInt32(unsafe { LLVMSelfhostGetPrimitiveSizeInBits(valueType) })
+        let bytes = (bits + 7u32) / 8u32
+        return if (bytes > 0u32) { bytes } else { 1u32 }
+    }
+
+    internal func NaturalAlignBytes(valueType: LLVMTypeRef, cgType!: Option<ArenaCGType> = None): UInt32 {
+        if (let Some(ty) <- cgType) {
+            if (let Some(align) <- ty.GetAlign()) {
+                if (align > 0) {
+                    return UInt32(align)
+                }
+            }
+        }
+        let abiAlign = cgMod.GetABITypeAlignment(valueType)
+        if (abiAlign > 0u32) {
+            return abiAlign
+        }
+        return AtomicAlignBytes(valueType)
+    }
+
+    private func DecodeAtomicOrderingArg(args: ArrayList<CGValue>, index: Int64): UInt32 {
+        if (index >= 0 && index < args.size) {
+            let raw = args[index].GetRawValue()
+            if (!raw.isNull() && unsafe { LLVMSelfhostIsConstantInt(raw) } != 0) {
+                return UInt32(unsafe { LLVMConstIntGetZExtValue(raw) })
+            }
+        }
+        return UInt32(SEQ_CST_AS_INT32)
+    }
+
+    private func IsBoolLLVMType(ty: LLVMTypeRef): Bool {
+        return !ty.isNull() &&
+            unsafe { LLVMGetTypeKind(ty) } == BUILDER_LLVM_INTEGER_TYPE_KIND &&
+            unsafe { LLVMGetIntTypeWidth(ty) } == 1u32
     }
 
     private func CallAtomicIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>, typeArgs: ArrayList<ArenaTypeRef>,
@@ -756,10 +797,13 @@ extend IRBuilder2 {
         let fixedFieldPtrType = unsafe { LLVMPointerType(ArenaCGType.GetRefType(GetLLVMContext()), fieldPtrAddrSpace) }
         parameters.add(CreateBitCast(fieldPtr, fixedFieldPtrType))
         if (isCompareAndSwap) {
-            parameters.add(GetInt32(SEQ_CST_AS_INT32))
-            parameters.add(GetInt32(SEQ_CST_AS_INT32))
+            let succOrder = if (args.size >= 5) { args[3].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
+            let failOrder = if (args.size >= 5) { args[4].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
+            parameters.add(succOrder)
+            parameters.add(failOrder)
         } else {
-            parameters.add(GetInt32(SEQ_CST_AS_INT32))
+            let order = if (args.size >= 2) { args[args.size - 1].GetRawValue() } else { GetInt32(SEQ_CST_AS_INT32) }
+            parameters.add(order)
         }
         if (kind == IntrinsicKind.ATOMIC_STORE || kind == IntrinsicKind.ATOMIC_SWAP) {
             // Function parameters can carry RefType(Option<T>) as their ABI
@@ -793,27 +837,179 @@ extend IRBuilder2 {
     private func CallAtomicPrimitiveIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>,
         fieldPtr: LLVMValueRef, fieldType: LLVMTypeRef): LLVMValueRef {
         let plainFieldPtr = fieldPtr
+        let align = AtomicAlignBytes(fieldType)
         if (kind == IntrinsicKind.ATOMIC_COMPARE_AND_SWAP) {
+            let succOrder = DecodeAtomicOrderingArg(args, 3)
+            let failOrder = DecodeAtomicOrderingArg(args, 4)
             let cas = unsafe {
                 LLVMSelfhostCreateAtomicCmpXchg(builder.raw, plainFieldPtr, args[1].GetRawValue(),
-                    args[2].GetRawValue())
+                    args[2].GetRawValue(), align, succOrder, failOrder, 0i32)
             }
             return CreateExtractValue(cas, 1u32)
         }
         if (let Some(op) <- AtomicRMWOp(kind)) {
-            return unsafe { LLVMSelfhostCreateAtomicRMW(builder.raw, op, plainFieldPtr, args[1].GetRawValue()) }
+            let order = DecodeAtomicOrderingArg(args, 2)
+            return unsafe {
+                LLVMSelfhostCreateAtomicRMW(builder.raw, op, plainFieldPtr, args[1].GetRawValue(), align, order)
+            }
         }
-        let align = UInt32(unsafe { LLVMSelfhostGetPrimitiveSizeInBits(fieldType) })
         if (kind == IntrinsicKind.ATOMIC_STORE) {
+            let order = DecodeAtomicOrderingArg(args, 2)
             let _ = unsafe {
-                LLVMSelfhostCreateAtomicStore(builder.raw, args[1].GetRawValue(), plainFieldPtr, align)
+                LLVMSelfhostCreateAtomicStore(builder.raw, args[1].GetRawValue(), plainFieldPtr, align, order)
             }
             return LLVMNullValue()
         }
         if (kind == IntrinsicKind.ATOMIC_LOAD) {
+            let order = DecodeAtomicOrderingArg(args, 1)
             return unsafe {
-                LLVMSelfhostCreateAtomicLoad(builder.raw, fieldType, plainFieldPtr, align, EMPTY_CSTRING)
+                LLVMSelfhostCreateAtomicLoad(builder.raw, fieldType, plainFieldPtr, align, order, EMPTY_CSTRING)
             }
+        }
+        return LLVMNullValue()
+    }
+
+    public func CallPtrAtomicIntrinsics(kind: IntrinsicKind, args: ArenaOperands,
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
+        let params = MapIntrinsicArguments(args)
+        CJC_ASSERT(!params.isEmpty())
+        let ptr = params[0].GetRawValue()
+        let i8Ty = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+
+        if (kind == IntrinsicKind.PTR_ATOMIC_LOAD) {
+            let elemTy = ResultLLVMType(resultType)
+            let order = DecodeAtomicOrderingArg(params, 1)
+            if (IsBoolLLVMType(elemTy)) {
+                let loaded = unsafe {
+                    LLVMSelfhostCreateAtomicLoad(builder.raw, i8Ty, ptr, 1u32, order, EMPTY_CSTRING)
+                }
+                return CreateTrunc(loaded, elemTy, name: "ptr.atomic.bool")
+            }
+            let align = AtomicAlignBytes(elemTy)
+            return unsafe {
+                LLVMSelfhostCreateAtomicLoad(builder.raw, elemTy, ptr, align, order, EMPTY_CSTRING)
+            }
+        }
+
+        if (kind == IntrinsicKind.PTR_ATOMIC_STORE) {
+            CJC_ASSERT(params.size >= 2)
+            let val = params[1].GetRawValue()
+            let valTy = unsafe { LLVMTypeOf(val) }
+            let order = DecodeAtomicOrderingArg(params, 2)
+            if (IsBoolLLVMType(valTy)) {
+                let val8 = CreateZExt(val, i8Ty, name: "ptr.atomic.bool.zext")
+                let _ = unsafe {
+                    LLVMSelfhostCreateAtomicStore(builder.raw, val8, ptr, 1u32, order)
+                }
+                return LLVMNullValue()
+            }
+            let align = AtomicAlignBytes(valTy)
+            let _ = unsafe {
+                LLVMSelfhostCreateAtomicStore(builder.raw, val, ptr, align, order)
+            }
+            return LLVMNullValue()
+        }
+
+        if (let Some(op) <- AtomicRMWOp(kind)) {
+            CJC_ASSERT(params.size >= 2)
+            let val = params[1].GetRawValue()
+            let valTy = unsafe { LLVMTypeOf(val) }
+            let order = DecodeAtomicOrderingArg(params, 2)
+            if (IsBoolLLVMType(valTy)) {
+                let val8 = CreateZExt(val, i8Ty, name: "ptr.atomic.bool.zext")
+                let prev = unsafe {
+                    LLVMSelfhostCreateAtomicRMW(builder.raw, op, ptr, val8, 1u32, order)
+                }
+                return CreateTrunc(prev, valTy, name: "ptr.atomic.bool")
+            }
+            let align = AtomicAlignBytes(valTy)
+            return unsafe {
+                LLVMSelfhostCreateAtomicRMW(builder.raw, op, ptr, val, align, order)
+            }
+        }
+
+        if (kind == IntrinsicKind.PTR_ATOMIC_CAS || kind == IntrinsicKind.PTR_ATOMIC_CAS_VAL ||
+            kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK || kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL) {
+            CJC_ASSERT(params.size >= 3)
+            let expected = params[1].GetRawValue()
+            let desired = params[2].GetRawValue()
+            let valTy = unsafe { LLVMTypeOf(expected) }
+            let succOrder = DecodeAtomicOrderingArg(params, 3)
+            let failOrder = DecodeAtomicOrderingArg(params, 4)
+            let isWeak: Int32 = if (kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK ||
+                kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL) { 1i32 } else { 0i32 }
+            let returnsPair = kind == IntrinsicKind.PTR_ATOMIC_CAS_VAL ||
+                kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL
+
+            var oldVal = LLVMNullValue()
+            var okVal = LLVMNullValue()
+            if (IsBoolLLVMType(valTy)) {
+                let exp8 = CreateZExt(expected, i8Ty, name: "ptr.cas.exp.zext")
+                let des8 = CreateZExt(desired, i8Ty, name: "ptr.cas.des.zext")
+                let cas = unsafe {
+                    LLVMSelfhostCreateAtomicCmpXchg(builder.raw, ptr, exp8, des8, 1u32, succOrder, failOrder, isWeak)
+                }
+                oldVal = CreateTrunc(CreateExtractValue(cas, 0u32), valTy, name: "ptr.cas.old")
+                okVal = CreateExtractValue(cas, 1u32, name: "ptr.cas.ok")
+            } else {
+                let align = AtomicAlignBytes(valTy)
+                let cas = unsafe {
+                    LLVMSelfhostCreateAtomicCmpXchg(builder.raw, ptr, expected, desired, align, succOrder, failOrder,
+                        isWeak)
+                }
+                oldVal = CreateExtractValue(cas, 0u32, name: "ptr.cas.old")
+                okVal = CreateExtractValue(cas, 1u32, name: "ptr.cas.ok")
+            }
+            if (!returnsPair) {
+                return okVal
+            }
+            let retTy = resultType.getOrThrow()
+            let retCGType = cgMod.GetArenaCGType(retTy)
+            let tupleTy = retCGType.GetLLVMType()
+            var agg = unsafe { LLVMGetUndef(tupleTy) }
+            let idx0 = retCGType.layout.PhysicalFieldIndex(0u32)
+            let idx1 = retCGType.layout.PhysicalFieldIndex(1u32)
+            agg = unsafe { LLVMBuildInsertValue(builder.raw, agg, oldVal, idx0, EMPTY_CSTRING) }
+            agg = unsafe { LLVMBuildInsertValue(builder.raw, agg, okVal, idx1, EMPTY_CSTRING) }
+            return agg
+        }
+
+        return LLVMNullValue()
+    }
+
+    public func CallFenceIntrinsic(kind: IntrinsicKind, args: ArenaOperands): LLVMValueRef {
+        let params = MapIntrinsicArguments(args)
+        let order = DecodeAtomicOrderingArg(params, 0)
+        let singleThread: Int32 = if (kind == IntrinsicKind.COMPILER_FENCE) { 1i32 } else { 0i32 }
+        let _ = unsafe { LLVMSelfhostCreateFence(builder.raw, order, singleThread) }
+        return LLVMNullValue()
+    }
+
+    public func CallPtrVolatileIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
+        let params = MapIntrinsicArguments(args)
+        CJC_ASSERT(!params.isEmpty())
+        let ptr = params[0].GetRawValue()
+        if (kind == IntrinsicKind.PTR_VOLATILE_READ) {
+            let retTy = resultType.getOrThrow()
+            let retCGType = cgMod.GetArenaCGType(retTy)
+            let elemTy = retCGType.GetLLVMType()
+            let align = NaturalAlignBytes(elemTy, cgType: Some(retCGType))
+            try (nameCString = InstructionName("ptr.vread")) {
+                return unsafe {
+                    LLVMSelfhostCreateVolatileLoad(builder.raw, elemTy, ptr, align, nameCString.value)
+                }
+            }
+        }
+        if (kind == IntrinsicKind.PTR_VOLATILE_WRITE) {
+            CJC_ASSERT(params.size >= 2)
+            let val = params[1].GetRawValue()
+            let valTy = unsafe { LLVMTypeOf(val) }
+            let align = NaturalAlignBytes(valTy, cgType: params[1].GetCGType())
+            let _ = unsafe {
+                LLVMSelfhostCreateVolatileStore(builder.raw, val, ptr, align)
+            }
+            return LLVMNullValue()
         }
         return LLVMNullValue()
     }

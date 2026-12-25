@@ -136,6 +136,32 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
     if (kind == IntrinsicKind.CPOINTER_WRITE) {
         return CPointerWrite(irBuilder, args, typeArgs)
     }
+    if (kind == IntrinsicKind.PTR_FROM_ADDR) {
+        if (!args.isEmpty()) {
+            let addrValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
+            if (let Some(resultTy) <- resultType) {
+                let destPtrType = irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType()
+                return irBuilder.CreateIntToPtr(addrValue, destPtrType, name: "ptr.from.addr")
+            }
+        }
+        return LLVMNullValue()
+    }
+    if (kind == IntrinsicKind.PTR_READ_ALIGNED) {
+        return CPointerReadAligned(irBuilder, args, typeArgs, resultType)
+    }
+    if (kind == IntrinsicKind.PTR_WRITE_ALIGNED) {
+        return CPointerWriteAligned(irBuilder, args, typeArgs)
+    }
+    if (IsPtrAtomicIntrinsic(kind)) {
+        return irBuilder.CallPtrAtomicIntrinsics(kind, args, resultType)
+    }
+    if (kind == IntrinsicKind.ATOMIC_FENCE || kind == IntrinsicKind.COMPILER_FENCE) {
+        let _ = irBuilder.CallFenceIntrinsic(kind, args)
+        return UnitOrNull(irBuilder, resultType)
+    }
+    if (kind == IntrinsicKind.PTR_VOLATILE_READ || kind == IntrinsicKind.PTR_VOLATILE_WRITE) {
+        return irBuilder.CallPtrVolatileIntrinsic(kind, args, resultType)
+    }
     if (kind == IntrinsicKind.BIT_CAST) {
         if (!args.isEmpty() && resultType.isSome()) {
             let rawArg = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
@@ -244,6 +270,21 @@ private func GenerateVectorIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind
     }
     CJC_ASSERT(false)
     return LLVMNullValue()
+}
+
+private func IsPtrAtomicIntrinsic(kind: IntrinsicKind): Bool {
+    return kind == IntrinsicKind.PTR_ATOMIC_LOAD ||
+        kind == IntrinsicKind.PTR_ATOMIC_STORE ||
+        kind == IntrinsicKind.PTR_ATOMIC_SWAP ||
+        kind == IntrinsicKind.PTR_ATOMIC_CAS ||
+        kind == IntrinsicKind.PTR_ATOMIC_CAS_VAL ||
+        kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK ||
+        kind == IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL ||
+        kind == IntrinsicKind.PTR_ATOMIC_FETCH_ADD ||
+        kind == IntrinsicKind.PTR_ATOMIC_FETCH_SUB ||
+        kind == IntrinsicKind.PTR_ATOMIC_FETCH_AND ||
+        kind == IntrinsicKind.PTR_ATOMIC_FETCH_OR ||
+        kind == IntrinsicKind.PTR_ATOMIC_FETCH_XOR
 }
 
 private func IsSyncIntrinsic(kind: IntrinsicKind): Bool {
@@ -817,6 +858,94 @@ private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
         irBuilder.CopyNativeAggregate(elementType, rawValue, addr)
     } else {
         irBuilder.CreateStore(rawValue, addr)
+    }
+    return LLVMNullValue()
+}
+
+private func CPointerReadAligned(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: ArrayList<ArenaTypeRef>,
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
+    CJC_ASSERT(args.size == 1 || args.size == 2)
+    let resultTy = resultType.getOrThrow()
+    let cgMod = irBuilder.GetCGModule()
+    let pointerValue = cgMod.GetMappedCGValue(args[0]).GetRawValue()
+    let indexValue = if (args.size == 2) {
+        cgMod.GetMappedCGValue(args[1]).GetRawValue()
+    } else {
+        irBuilder.GetInt64(0)
+    }
+    if (resultTy.IsGeneric()) {
+        return CPointerRead(irBuilder, args, typeArgs, resultType)
+    }
+    let resultCGType = cgMod.GetArenaCGType(resultTy)
+    let elemType = resultCGType.GetLLVMType()
+    let typedPtr = irBuilder.CreateBitCast(pointerValue,
+        unsafe { LLVMPointerType(elemType, 0u32) }, name: "ptr.aligned.read.cast")
+    let addr = irBuilder.CreateInBoundsGEP(elemType, typedPtr, ArrayList<LLVMValueRef>([indexValue]),
+        name: "ptr.aligned.read.addr")
+    if (!typeArgs.isEmpty()) {
+        InsertAsanInstrument(irBuilder, typeArgs, addr, "CJ_MCC_AsanRead")
+    }
+    let align = irBuilder.NaturalAlignBytes(elemType, cgType: Some(resultCGType))
+    let elemKind = unsafe { LLVMGetTypeKind(elemType) }
+    if (elemKind == BUILDER_LLVM_STRUCT_TYPE_KIND || elemKind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
+        let tempVal = irBuilder.CreateEntryAlloca(resultCGType, name: "ptr.aligned.read.agg")
+        let size = unsafe {
+            LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
+                cgMod.GetTypeStoreSize(elemType), 0)
+        }
+        let _ = unsafe { LLVMBuildMemCpy(irBuilder.builder.raw, tempVal, align, addr, align, size) }
+        return tempVal
+    }
+    var loaded = LLVMNullValue()
+    try (nameCString = InstructionName("ptr.aligned.read")) {
+        loaded = unsafe { LLVMBuildLoad2(irBuilder.builder.raw, elemType, addr, nameCString.value) }
+    }
+    unsafe { LLVMSetAlignment(loaded, align) }
+    return loaded
+}
+
+private func CPointerWriteAligned(irBuilder: IRBuilder2, args: ArenaOperands,
+    typeArgs: ArrayList<ArenaTypeRef>): LLVMValueRef {
+    CJC_ASSERT(args.size == 2 || args.size == 3)
+    let cgMod = irBuilder.GetCGModule()
+    let pointerValue = cgMod.GetMappedCGValue(args[0]).GetRawValue()
+    let hasIndex = args.size == 3
+    let indexValue = if (hasIndex) {
+        cgMod.GetMappedCGValue(args[1]).GetRawValue()
+    } else {
+        irBuilder.GetInt64(0)
+    }
+    let valArgIdx = if (hasIndex) { 2 } else { 1 }
+    let value = cgMod.GetMappedCGValue(args[valArgIdx])
+    let valueTy = args[valArgIdx].GetType().getOrThrow()
+    if (valueTy.IsGeneric()) {
+        return CPointerWrite(irBuilder, args, typeArgs)
+    }
+    let rawValue = value.GetRawValue()
+    let rawValueType = unsafe { LLVMTypeOf(rawValue) }
+    let pointerType = unsafe { LLVMTypeOf(pointerValue) }
+    let pointerAddrSpace = unsafe { LLVMGetPointerAddressSpace(pointerType) }
+    let valueCGType = value.GetCGType().getOrThrow()
+    let isAggregatePtr = valueCGType.IsStructPtrType() || valueCGType.IsVArrayPtrType()
+    let elemCGType = if (isAggregatePtr) { valueCGType.GetPointeeCGType().getOrThrow() } else { valueCGType }
+    let elementType = if (isAggregatePtr) { elemCGType.GetLLVMType() } else { rawValueType }
+    let typedPtr = irBuilder.CreateBitCast(pointerValue, unsafe { LLVMPointerType(elementType, pointerAddrSpace) },
+        name: "ptr.aligned.write.cast")
+    let addr = irBuilder.CreateInBoundsGEP(elementType, typedPtr, ArrayList<LLVMValueRef>([indexValue]),
+        name: "ptr.aligned.write.addr")
+    if (!typeArgs.isEmpty()) {
+        InsertAsanInstrument(irBuilder, typeArgs, addr, "CJ_MCC_AsanWrite")
+    }
+    let align = irBuilder.NaturalAlignBytes(elementType, cgType: Some(elemCGType))
+    if (isAggregatePtr) {
+        let size = unsafe {
+            LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
+                cgMod.GetTypeStoreSize(elementType), 0)
+        }
+        let _ = unsafe { LLVMBuildMemCpy(irBuilder.builder.raw, addr, align, rawValue, align, size) }
+    } else {
+        let store = unsafe { LLVMBuildStore(irBuilder.builder.raw, rawValue, addr) }
+        unsafe { LLVMSetAlignment(store, align) }
     }
     return LLVMNullValue()
 }

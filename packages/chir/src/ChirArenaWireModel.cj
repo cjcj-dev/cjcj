@@ -31,7 +31,8 @@ const CHIRFB_INTRINSIC_KIND_FILL_IN_STACK_TRACE: UInt16 = 24u16
 const CHIRFB_INTRINSIC_KIND_EXCLUSIVE_SCOPE: UInt16 = 361u16
 const CHIRFB_INTRINSIC_KIND_CANONICALIZE_STRING_BACKING: UInt16 = 362u16
 const CHIRFB_INTRINSIC_KIND_REGISTER_FINALIZER: UInt16 = 367u16
-const CHIRFB_INTRINSIC_KIND_MAX: UInt16 = 367u16
+const CHIRFB_INTRINSIC_KIND_PTR_FROM_ADDR: UInt16 = 386u16
+const CHIRFB_INTRINSIC_KIND_MAX: UInt16 = 386u16
 
 // A package directory gives independent session ID spaces an explicit wire order.
 // Include a body-less arena for an imported function and its declared parameters.

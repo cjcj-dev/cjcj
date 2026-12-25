@@ -710,6 +710,25 @@ func CHIRIntrinsicKindFromName(name: String): IntrinsicKind {
         case "REFERENCE_RUNTIME_RUNNING" => IntrinsicKind.REFERENCE_RUNTIME_RUNNING
         case "REFERENCE_NANO_TIME" => IntrinsicKind.REFERENCE_NANO_TIME
         case "REGISTER_FINALIZER" => IntrinsicKind.REGISTER_FINALIZER
+        case "PTR_ATOMIC_LOAD" => IntrinsicKind.PTR_ATOMIC_LOAD
+        case "PTR_ATOMIC_STORE" => IntrinsicKind.PTR_ATOMIC_STORE
+        case "PTR_ATOMIC_SWAP" => IntrinsicKind.PTR_ATOMIC_SWAP
+        case "PTR_ATOMIC_CAS" => IntrinsicKind.PTR_ATOMIC_CAS
+        case "PTR_ATOMIC_CAS_VAL" => IntrinsicKind.PTR_ATOMIC_CAS_VAL
+        case "PTR_ATOMIC_CAS_WEAK" => IntrinsicKind.PTR_ATOMIC_CAS_WEAK
+        case "PTR_ATOMIC_CAS_WEAK_VAL" => IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL
+        case "PTR_ATOMIC_FETCH_ADD" => IntrinsicKind.PTR_ATOMIC_FETCH_ADD
+        case "PTR_ATOMIC_FETCH_SUB" => IntrinsicKind.PTR_ATOMIC_FETCH_SUB
+        case "PTR_ATOMIC_FETCH_AND" => IntrinsicKind.PTR_ATOMIC_FETCH_AND
+        case "PTR_ATOMIC_FETCH_OR" => IntrinsicKind.PTR_ATOMIC_FETCH_OR
+        case "PTR_ATOMIC_FETCH_XOR" => IntrinsicKind.PTR_ATOMIC_FETCH_XOR
+        case "ATOMIC_FENCE" => IntrinsicKind.ATOMIC_FENCE
+        case "COMPILER_FENCE" => IntrinsicKind.COMPILER_FENCE
+        case "PTR_VOLATILE_READ" => IntrinsicKind.PTR_VOLATILE_READ
+        case "PTR_VOLATILE_WRITE" => IntrinsicKind.PTR_VOLATILE_WRITE
+        case "PTR_READ_ALIGNED" => IntrinsicKind.PTR_READ_ALIGNED
+        case "PTR_WRITE_ALIGNED" => IntrinsicKind.PTR_WRITE_ALIGNED
+        case "PTR_FROM_ADDR" => IntrinsicKind.PTR_FROM_ADDR
         case _ => IntrinsicKind.NOT_INTRINSIC
     }
 }

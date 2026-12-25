@@ -92,6 +92,13 @@ public enum IntrinsicKind {
     | CANONICALIZE_STRING_BACKING
     | REFERENCE_INVOKE_FINALIZE | REFERENCE_WAIT_PENDING | REFERENCE_RUNTIME_RUNNING | REFERENCE_NANO_TIME
     | REGISTER_FINALIZER
+    | PTR_ATOMIC_LOAD | PTR_ATOMIC_STORE | PTR_ATOMIC_SWAP
+    | PTR_ATOMIC_CAS | PTR_ATOMIC_CAS_VAL | PTR_ATOMIC_CAS_WEAK | PTR_ATOMIC_CAS_WEAK_VAL
+    | PTR_ATOMIC_FETCH_ADD | PTR_ATOMIC_FETCH_SUB | PTR_ATOMIC_FETCH_AND | PTR_ATOMIC_FETCH_OR | PTR_ATOMIC_FETCH_XOR
+    | ATOMIC_FENCE | COMPILER_FENCE
+    | PTR_VOLATILE_READ | PTR_VOLATILE_WRITE
+    | PTR_READ_ALIGNED | PTR_WRITE_ALIGNED
+    | PTR_FROM_ADDR
 }
 
 public func IntrinsicKindName(kind: IntrinsicKind): String {
@@ -464,6 +471,25 @@ public func IntrinsicKindName(kind: IntrinsicKind): String {
         case IntrinsicKind.EXCLUSIVE_SCOPE => "EXCLUSIVE_SCOPE"
         case IntrinsicKind.CANONICALIZE_STRING_BACKING => "CANONICALIZE_STRING_BACKING"
         case IntrinsicKind.REGISTER_FINALIZER => "REGISTER_FINALIZER"
+        case IntrinsicKind.PTR_ATOMIC_LOAD => "PTR_ATOMIC_LOAD"
+        case IntrinsicKind.PTR_ATOMIC_STORE => "PTR_ATOMIC_STORE"
+        case IntrinsicKind.PTR_ATOMIC_SWAP => "PTR_ATOMIC_SWAP"
+        case IntrinsicKind.PTR_ATOMIC_CAS => "PTR_ATOMIC_CAS"
+        case IntrinsicKind.PTR_ATOMIC_CAS_VAL => "PTR_ATOMIC_CAS_VAL"
+        case IntrinsicKind.PTR_ATOMIC_CAS_WEAK => "PTR_ATOMIC_CAS_WEAK"
+        case IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL => "PTR_ATOMIC_CAS_WEAK_VAL"
+        case IntrinsicKind.PTR_ATOMIC_FETCH_ADD => "PTR_ATOMIC_FETCH_ADD"
+        case IntrinsicKind.PTR_ATOMIC_FETCH_SUB => "PTR_ATOMIC_FETCH_SUB"
+        case IntrinsicKind.PTR_ATOMIC_FETCH_AND => "PTR_ATOMIC_FETCH_AND"
+        case IntrinsicKind.PTR_ATOMIC_FETCH_OR => "PTR_ATOMIC_FETCH_OR"
+        case IntrinsicKind.PTR_ATOMIC_FETCH_XOR => "PTR_ATOMIC_FETCH_XOR"
+        case IntrinsicKind.ATOMIC_FENCE => "ATOMIC_FENCE"
+        case IntrinsicKind.COMPILER_FENCE => "COMPILER_FENCE"
+        case IntrinsicKind.PTR_VOLATILE_READ => "PTR_VOLATILE_READ"
+        case IntrinsicKind.PTR_VOLATILE_WRITE => "PTR_VOLATILE_WRITE"
+        case IntrinsicKind.PTR_READ_ALIGNED => "PTR_READ_ALIGNED"
+        case IntrinsicKind.PTR_WRITE_ALIGNED => "PTR_WRITE_ALIGNED"
+        case IntrinsicKind.PTR_FROM_ADDR => "PTR_FROM_ADDR"
     }
 }
 
@@ -472,6 +498,25 @@ public func LookupHeadlessIntrinsicKind(name: String): Option<IntrinsicKind> {
         case "getTypeForTypeParameter" => IntrinsicKind.GET_TYPE_FOR_TYPE_PARAMETER
         case "isSubtypeTypes" => IntrinsicKind.IS_SUBTYPE_TYPES
         case "blackBox" => IntrinsicKind.BLACK_BOX
+        case "ptrAtomicLoad" => IntrinsicKind.PTR_ATOMIC_LOAD
+        case "ptrAtomicStore" => IntrinsicKind.PTR_ATOMIC_STORE
+        case "ptrAtomicSwap" => IntrinsicKind.PTR_ATOMIC_SWAP
+        case "ptrAtomicCas" => IntrinsicKind.PTR_ATOMIC_CAS
+        case "ptrAtomicCasVal" => IntrinsicKind.PTR_ATOMIC_CAS_VAL
+        case "ptrAtomicCasWeak" => IntrinsicKind.PTR_ATOMIC_CAS_WEAK
+        case "ptrAtomicCasWeakVal" => IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL
+        case "ptrAtomicFetchAdd" => IntrinsicKind.PTR_ATOMIC_FETCH_ADD
+        case "ptrAtomicFetchSub" => IntrinsicKind.PTR_ATOMIC_FETCH_SUB
+        case "ptrAtomicFetchAnd" => IntrinsicKind.PTR_ATOMIC_FETCH_AND
+        case "ptrAtomicFetchOr" => IntrinsicKind.PTR_ATOMIC_FETCH_OR
+        case "ptrAtomicFetchXor" => IntrinsicKind.PTR_ATOMIC_FETCH_XOR
+        case "atomicFence" => IntrinsicKind.ATOMIC_FENCE
+        case "compilerFence" => IntrinsicKind.COMPILER_FENCE
+        case "ptrVolatileRead" => IntrinsicKind.PTR_VOLATILE_READ
+        case "ptrVolatileWrite" => IntrinsicKind.PTR_VOLATILE_WRITE
+        case "ptrReadAligned" => IntrinsicKind.PTR_READ_ALIGNED
+        case "ptrWriteAligned" => IntrinsicKind.PTR_WRITE_ALIGNED
+        case "ptrFromAddr" => IntrinsicKind.PTR_FROM_ADDR
         case _ => None
     }
 }
@@ -936,7 +981,15 @@ private let arenaIntrinsicKinds: Array<IntrinsicKind> = [
     IntrinsicKind.OBJECT_AS, IntrinsicKind.IS_NULL, IntrinsicKind.GET_TYPE_FOR_TYPE_PARAMETER,
     IntrinsicKind.IS_SUBTYPE_TYPES, IntrinsicKind.EXCLUSIVE_SCOPE, IntrinsicKind.CANONICALIZE_STRING_BACKING,
     IntrinsicKind.REFERENCE_INVOKE_FINALIZE, IntrinsicKind.REFERENCE_WAIT_PENDING, IntrinsicKind.REFERENCE_RUNTIME_RUNNING,
-    IntrinsicKind.REFERENCE_NANO_TIME, IntrinsicKind.REGISTER_FINALIZER
+    IntrinsicKind.REFERENCE_NANO_TIME, IntrinsicKind.REGISTER_FINALIZER,
+    IntrinsicKind.PTR_ATOMIC_LOAD, IntrinsicKind.PTR_ATOMIC_STORE, IntrinsicKind.PTR_ATOMIC_SWAP,
+    IntrinsicKind.PTR_ATOMIC_CAS, IntrinsicKind.PTR_ATOMIC_CAS_VAL, IntrinsicKind.PTR_ATOMIC_CAS_WEAK,
+    IntrinsicKind.PTR_ATOMIC_CAS_WEAK_VAL, IntrinsicKind.PTR_ATOMIC_FETCH_ADD, IntrinsicKind.PTR_ATOMIC_FETCH_SUB,
+    IntrinsicKind.PTR_ATOMIC_FETCH_AND, IntrinsicKind.PTR_ATOMIC_FETCH_OR, IntrinsicKind.PTR_ATOMIC_FETCH_XOR,
+    IntrinsicKind.ATOMIC_FENCE, IntrinsicKind.COMPILER_FENCE,
+    IntrinsicKind.PTR_VOLATILE_READ, IntrinsicKind.PTR_VOLATILE_WRITE,
+    IntrinsicKind.PTR_READ_ALIGNED, IntrinsicKind.PTR_WRITE_ALIGNED,
+    IntrinsicKind.PTR_FROM_ADDR
 ]
 
 private func BuildArenaIntrinsicOrdinals(): HashMap<String, UInt16> {
