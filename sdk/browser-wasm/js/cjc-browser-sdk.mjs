@@ -410,7 +410,40 @@ function makeStdio({ stdin = '', onStdout, onStderr }) {
       return 0;
     },
   };
-  return { io, wasi };
+  const standaloneWasi = {
+    ...wasi,
+    fd_close: fd => (fd >= 0 && fd <= 2 ? 0 : 8),
+    fd_fdstat_get(fd, out) {
+      if (fd < 0 || fd > 2) return 8;
+      const dv = view();
+      new Uint8Array(io.memory.buffer, out >>> 0, 24).fill(0);
+      dv.setUint8(out >>> 0, 2);
+      dv.setBigUint64((out >>> 0) + 8, fd === 0 ? 2n : 64n, true);
+      return 0;
+    },
+    fd_seek: fd => (fd >= 0 && fd <= 2 ? 70 : 8),
+    args_sizes_get(n, s) { const dv = view(); dv.setUint32(n >>> 0, 0, true); dv.setUint32(s >>> 0, 0, true); return 0; },
+    args_get: () => 0,
+    environ_sizes_get(n, s) { const dv = view(); dv.setUint32(n >>> 0, 0, true); dv.setUint32(s >>> 0, 0, true); return 0; },
+    environ_get: () => 0,
+    sched_yield: () => 0,
+    clock_time_get(id, _prec, out) {
+      if (id !== 0 && id !== 1) return 28;
+      const ns = id === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.floor((globalThis.performance?.now() ?? Date.now()) * 1e6));
+      view().setBigUint64(out >>> 0, ns, true);
+      return 0;
+    },
+    random_get(p, n) {
+      if (typeof globalThis.crypto?.getRandomValues !== 'function') return 52;
+      const len = n >>> 0;
+      for (let i = 0; i < len; i += 65536) {
+        globalThis.crypto.getRandomValues(new Uint8Array(io.memory.buffer, (p >>> 0) + i, Math.min(65536, len - i)));
+      }
+      return 0;
+    },
+    proc_exit(code) { const e = new CjcSdkError('PROC_EXIT', 'Command exited'); e.exitCode = code; throw e; },
+  };
+  return { io, wasi, standaloneWasi };
 }
 
 /** Briefly wrap WebAssembly.instantiate so that the glue-owned instance's memory is visible to our WASI stdio. */
@@ -469,7 +502,7 @@ async function runWasmProgramNow({
 } = {}) {
   const started = (globalThis.performance ?? Date).now();
   const result = { ok: false, stdout: '', stderr: '', exitCode: null, returnValue: undefined, results: [], exports: undefined, error: undefined, runMs: 0 };
-  const { io, wasi } = makeStdio({ stdin, onStdout, onStderr });
+  const { io, wasi, standaloneWasi } = makeStdio({ stdin, onStdout, onStderr });
   const cjHost = makeCjHost({ onStdout, onStderr }, io);
   let restore = () => {}, glue, api, disposeGlue;
   try {
@@ -477,14 +510,15 @@ async function runWasmProgramNow({
     const module = wasmModule ?? await WebAssembly.compile(toBytes(wasmBytes));
     const needed = WebAssembly.Module.imports(module);
     const needsCj = needed.some(d => d.module === 'cj');
+    const useStandalone = !jsGlue && !jsGlueModule;
     const merged = {
       ...imports,
-      wasi_snapshot_preview1: { ...(imports.wasi_snapshot_preview1 ?? {}), ...wasi },
+      wasi_snapshot_preview1: { ...(imports.wasi_snapshot_preview1 ?? {}), ...(useStandalone ? standaloneWasi : wasi) },
       ...(needsCj ? { cj: { ...cjHost, ...(imports.cj ?? {}) } } : {}),
     };
 
-    if (!jsGlue && !jsGlueModule) {
-      // Direct instantiation path for Design A `"cj"` standalone modules (no .mjs glue required).
+    if (useStandalone) {
+      // Direct instantiation path for standalone `"cj"` or WASI modules (no .mjs glue required).
       const instance = await WebAssembly.instantiate(module, merged);
       io.memory = instance.exports.memory ?? findMemory(merged);
       api = instance.exports;
@@ -492,9 +526,13 @@ async function runWasmProgramNow({
       if (runMode === 'exe') {
         const entry = api.main ?? api._start;
         if (typeof entry !== 'function') throw new CjcSdkError('NO_ENTRY', 'Module exports neither main nor _start');
-        const rv = entry();
-        result.returnValue = rv;
-        result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
+        try {
+          const rv = entry();
+          result.returnValue = rv;
+          result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
+        } catch (e) {
+          if (e?.code === 'PROC_EXIT') { result.exitCode = e.exitCode ?? 0; } else { throw e; }
+        }
       } else {
         result.exitCode = 0;
       }
@@ -778,7 +816,10 @@ export async function createCjcBrowserCompiler(options = {}) {
     let files;
     try { files = normalizeSources(src); } catch (e) { return fail(e.code ?? 'BAD_SOURCE', e.message); }
     const outputType = opts.outputType ?? inferOutputType(files);
-    const optLevel = opts.optLevel ?? (compilerInfo.backend === 'wasmemit-chir' && !llvmBackend ? 'O0' : 'O2');
+    const backendMode = opts.backendMode ?? defaultBackendMode;
+    const isFastWasmemit = String(compilerInfo.backend ?? '').includes('wasmemit') &&
+      (backendMode === 'fast' || (!llvmBackend && backendMode === 'auto'));
+    const optLevel = opts.optLevel ?? (isFastWasmemit ? 'O0' : 'O2');
     const prep = prepareFlags(opts.flags, opts.onUnsupportedFlag ?? flagPolicy);
     if (prep.fatal) return fail('FEATURE_UNAVAILABLE', 'Unsupported flags for this engine: ' + prep.missing.map(m => m.flag).join(', '), { outputType });
     let argv;
@@ -786,10 +827,9 @@ export async function createCjcBrowserCompiler(options = {}) {
     catch (e) { return fail(e.code ?? 'BAD_OPTION', e.message, { diagnostics: prep.diagnostics, outputType }); }
     stageSources(files);
     await syncVfs();
-    const backendMode = opts.backendMode ?? defaultBackendMode;
     const request = {
       abi: ABI_VERSION, files, entry: opts.entry ?? null, outputType, optLevel, flags: prep.flags, args: argv,
-      packageName: opts.packageName ?? null, jsAssets: opts.jsAssetFiles ?? [], backendMode,
+      packageName: opts.packageName ?? null, jsAssets: opts.jsAssetFiles ?? [], backendMode, backend: backendMode === 'auto' ? (llvmBackend ? 'llvm' : 'fast') : backendMode,
     };
     let result;
     try {
