@@ -664,6 +664,7 @@ public func AnnotationKindToString(kind: AnnotationKind): String {
         case AnnotationKind.NO_WRITE_BARRIER_REC => "NoWriteBarrierRec"
         case AnnotationKind.NO_STACK_GROW => "NoStackGrow"
         case AnnotationKind.SYSTEM_STACK => "SystemStack"
+        case AnnotationKind.RUNTIME_FN => "RuntimeFn"
     }
 }
 
@@ -707,5 +708,6 @@ public func NameToAnnotationKind(name: String): AnnotationKind {
     if (name == "NoWriteBarrierRec") { return AnnotationKind.NO_WRITE_BARRIER_REC }
     if (name == "NoStackGrow") { return AnnotationKind.NO_STACK_GROW }
     if (name == "SystemStack") { return AnnotationKind.SYSTEM_STACK }
+    if (name == "RuntimeFn") { return AnnotationKind.RUNTIME_FN }
     return AnnotationKind.CUSTOM
 }

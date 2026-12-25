@@ -40,6 +40,7 @@ private func AnnotationKindName(kind: AstAnnotationKind): String {
         case AstAnnotationKind.NO_WRITE_BARRIER_REC => "NoWriteBarrierRec"
         case AstAnnotationKind.NO_STACK_GROW => "NoStackGrow"
         case AstAnnotationKind.SYSTEM_STACK => "SystemStack"
+        case AstAnnotationKind.RUNTIME_FN => "RuntimeFn"
         case AstAnnotationKind.ARKTS => "ArkTS"
         case AstAnnotationKind.ARKTS_REST_PARAM => "RestParam"
         case AstAnnotationKind.ARKTS_WRITE_ONLY => "WriteOnly"

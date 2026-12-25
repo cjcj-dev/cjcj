@@ -14,6 +14,7 @@ public class ChirArenaPackage {
     // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
     var nativeTypeGuards = false
     let localFrozenFuncs = HashSet<FuncId>()
+    private var gcLeafFunctions = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public var importsInitFunc: FuncId = ARENA_INVALID_ID
@@ -316,7 +317,11 @@ public class ChirArenaPackage {
                 body.Freeze()
             }
         }
+        gcLeafFunctions = ArenaGCLeafProver(this).Run()
     }
+
+    // Code generation detaches bodies and declares functions in parallel, so the proof is made once at freeze.
+    public func IsProvenGCLeaf(id: FuncId): Bool { gcLeafFunctions.contains(id) }
 
     public func ToWirePackage(): ChirArenaWirePackage {
         return ProjectWirePackage(includeFunctionDeclarations: true)

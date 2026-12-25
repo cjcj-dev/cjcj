@@ -232,6 +232,7 @@ func CHIRKnownAttributes(): ArrayList<Attribute> {
     attrs.add(Attribute.NO_WRITE_BARRIER_REC)
     attrs.add(Attribute.NO_STACK_GROW)
     attrs.add(Attribute.SYSTEM_STACK)
+    attrs.add(Attribute.RUNTIME_FN)
     return attrs
 }
 
@@ -288,6 +289,7 @@ func CHIRAttributeFromIndex(index: Int64): Attribute {
         case 78 => Attribute.NO_STACK_GROW
         case 79 => Attribute.NO_WRITE_BARRIER
         case 80 => Attribute.SYSTEM_STACK
+        case 81 => Attribute.RUNTIME_FN
         case _ => throw IllegalArgumentException("invalid CHIR attribute index")
     }
 }

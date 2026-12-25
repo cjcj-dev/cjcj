@@ -1003,6 +1003,73 @@ public class ArenaCodeGenTest {
         } finally { ClearPackageModules(modules) }
     }
 
+    private func RuntimeFunctionFixture(strategy: OverflowStrategy, attrs: Array<Attribute>): (ArenaCGDeclarations,
+        ArenaFunction, ArenaFunction) {
+        let b = CGFixture(fixtureName)
+        let i64 = b.GetInt64Ty()
+        let callee = FixtureFunction(b, "runtime_callee", ArrayList<ArenaTypeRef>([i64]))
+        for (attr in attrs) { callee.EnableAttr(attr) }
+        let value = callee.Param(i64, FixtureLocation(1))
+        let entry = FixtureBody(callee).Entry()
+        entry.Binary(ExprKind.ADD, i64, value, value, overflowStrategy: strategy)
+        entry.Exit()
+        let caller = FixtureFunction(b, "runtime_caller", ArrayList<ArenaTypeRef>([i64]))
+        let argument = caller.Param(i64, FixtureLocation(1))
+        let callerEntry = FixtureBody(caller).Entry()
+        callerEntry.Apply(b.GetUnitTy(), callee, args: [argument])
+        callerEntry.Exit()
+        return (b, callee, caller)
+    }
+
+    private func RuntimeCalleeAttributes(strategy: OverflowStrategy, attrs: Array<Attribute>): Array<Bool> {
+        let (b, callee, _) = RuntimeFunctionFixture(strategy, attrs)
+        let mod = FixtureModule(FrozenPackage(b.pkg))
+        try {
+            let raw = mod.GetOrInsertCGFunction(callee).GetRawFunction()
+            return [FAST_NATIVE_ATTR, NO_STACK_GROW_ATTR, CJ2C_ATTR].map({ attr =>
+                HasAttributeAtIndex(raw, UInt32.Max, attr)
+            })
+        } finally { mod.Clear() }
+    }
+
+    @TestCase
+    public func runtimeFunctionIsMarkedLeafOnlyWhenItsBodyIsProven(): Unit {
+        let all = [Attribute.RUNTIME_FN, Attribute.NO_HEAP_ALLOC, Attribute.NO_STACK_GROW]
+        @Expect(RuntimeCalleeAttributes(OverflowStrategy.WRAPPING, all), [true, true, false])
+        // The overflow path allocates an exception, so callers must keep their statepoint.
+        @Expect(RuntimeCalleeAttributes(OverflowStrategy.THROWING, all), [false, true, false])
+        @Expect(RuntimeCalleeAttributes(OverflowStrategy.WRAPPING, [Attribute.NO_HEAP_ALLOC, Attribute.NO_STACK_GROW]),
+            [false, true, false])
+        @Expect(RuntimeCalleeAttributes(OverflowStrategy.WRAPPING, []), [false, false, false])
+    }
+
+    @TestCase
+    public func runtimeFunctionCallMatchesAnOrdinaryManagedCall(): Unit {
+        let callLines = { attrs: Array<Attribute> =>
+            let (b, callee, caller) = RuntimeFunctionFixture(OverflowStrategy.WRAPPING, attrs)
+            let ir = EmitFixture(b.pkg, [callee, caller])
+            @Expect(!ir.contains(CJ2C_ATTR))
+            let calls = ArrayList<String>()
+            for (line in ir.split("\n") where line.contains("call ") && line.contains("@runtime_callee(")) {
+                calls.add(line.split(" #")[0].split(", !")[0])
+            }
+            calls.toArray()
+        }
+        let runtimeCalls = callLines([Attribute.RUNTIME_FN, Attribute.NO_HEAP_ALLOC, Attribute.NO_STACK_GROW])
+        @Assert(runtimeCalls.size, 1)
+        @Expect(runtimeCalls, callLines([]))
+    }
+
+    @TestCase
+    public func runtimeFunctionReportsHeapAllocation(): Unit {
+        let reports = EmitArenaConstraintDiagnostics(
+            [Attribute.RUNTIME_FN, Attribute.NO_HEAP_ALLOC, Attribute.NO_STACK_GROW], true)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].errorMessage.contains("'@NoHeapAlloc' not applicable"))
+        @Expect(reports[0].errorMessage.contains("heap allocation"))
+        @Expect(reports[0].mainHint.range.begin.line, 40)
+    }
+
     @TestCase
     public func arenaOnlyCodeGenReportsNoHeapAllocViolation(): Unit {
         let reports = EmitArenaConstraintDiagnostics([Attribute.NO_HEAP_ALLOC], true)

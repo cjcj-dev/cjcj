@@ -235,6 +235,7 @@ struct DeclTranslator {
         }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_STACK_GROW)) { attrs.Enable(Attribute.NO_STACK_GROW) }
         if (funcDecl.HasAnno(AstAnnotationKind.SYSTEM_STACK)) { attrs.Enable(Attribute.SYSTEM_STACK) }
+        if (funcDecl.HasAnno(AstAnnotationKind.RUNTIME_FN)) { attrs.Enable(Attribute.RUNTIME_FN) }
         if (funcDecl.isConst) {
             attrs.Enable(Attribute.CONST)
             if (funcDecl.TestAttr(AstAttribute.IMPORTED) && !driver.IsSrcCodeImportedGlobalDecl(funcDecl)) {

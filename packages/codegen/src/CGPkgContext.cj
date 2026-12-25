@@ -162,6 +162,7 @@ public class CGPkgContext {
         return ![Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
             Attribute.REDEF, Attribute.STATIC, Attribute.FOREIGN, Attribute.IMPORTED, Attribute.GENERIC,
             Attribute.GENERIC_INSTANTIATED, Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
+            Attribute.RUNTIME_FN,
             Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT, Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT,
             Attribute.PLUGIN_ADDED].any({ attr => fn.TestAttr(attr) }) && GetExecutableArenaBody(pkg, fn).isSome()
     }

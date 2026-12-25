@@ -160,6 +160,7 @@ public enum Attribute {
     // FEATURE_DEBT(CJCJ_RUNTIME_SPEC §3.2/§7): selfhost-only extension domain;
     // upstream CHIR AttributeInfo.h still ends its C++ attribute domain at 39.
     | NO_HEAP_ALLOC | NO_WRITE_BARRIER | NO_WRITE_BARRIER_REC | NO_STACK_GROW | SYSTEM_STACK
+    | RUNTIME_FN
 }
 
 public func AttributeIndex(attr: Attribute): Int64 {
@@ -214,6 +215,7 @@ public func AttributeIndex(attr: Attribute): Int64 {
         case Attribute.NO_STACK_GROW => 78
         case Attribute.NO_WRITE_BARRIER => 79
         case Attribute.SYSTEM_STACK => 80
+        case Attribute.RUNTIME_FN => 81
     }
 }
 
@@ -265,6 +267,7 @@ public func AttributeName(attr: Attribute): String {
         case Attribute.NO_WRITE_BARRIER_REC => "noWriteBarrierRec"
         case Attribute.NO_STACK_GROW => "noStackGrow"
         case Attribute.SYSTEM_STACK => "systemStack"
+        case Attribute.RUNTIME_FN => "runtimeFn"
         case Attribute.UNREACHABLE => "unreachable"
         case Attribute.UNSAFE => "unsafe"
         case Attribute.OVERRIDE => "override"

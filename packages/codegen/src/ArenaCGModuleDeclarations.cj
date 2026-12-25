@@ -480,6 +480,7 @@ public class ArenaCGModuleDeclarations {
         if (attr(Attribute.FOREIGN)) {
             AddFnAttr(fn, if (attr(Attribute.FAST_NATIVE)) { FAST_NATIVE_ATTR } else { CJ2C_ATTR })
         }
+        if (!forWrapper && !forWithTIWrapper && decls.pkg.IsProvenGCLeaf(id)) { AddFnAttr(fn, FAST_NATIVE_ATTR) }
         if (attr(Attribute.DOES_NOT_THROW)) { AddFnAttr(fn, "nounwind") }
         if (attr(Attribute.NO_STACK_GROW)) { AddFnAttr(fn, NO_STACK_GROW_ATTR) }
         if (attr(Attribute.NO_INLINE)) {

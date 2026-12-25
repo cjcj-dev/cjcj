@@ -747,6 +747,7 @@ public enum AnnotationKind {
     | ARKTS_HAS_THIS
     | JS
     | JS_EXPORT
+    | RUNTIME_FN
 }
 
 public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
@@ -790,6 +791,7 @@ public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
         case AnnotationKind.ARKTS_HAS_THIS => 36
         case AnnotationKind.JS => 37
         case AnnotationKind.JS_EXPORT => 38
+        case AnnotationKind.RUNTIME_FN => 39
     }
 }
 

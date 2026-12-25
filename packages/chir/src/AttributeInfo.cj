@@ -58,7 +58,7 @@ struct AttributeInfoBits {
             Attribute.PREVIOUSLY_DESERIALIZED, Attribute.DOES_NOT_THROW, Attribute.OBJ_C_EXPORT, Attribute.MATCH_PATTERN, Attribute.PLUGIN_ADDED,
             Attribute.DEMODE, Attribute.EXCLAVE, Attribute.FAST_NATIVE, Attribute.NO_HEAP_ALLOC,
             Attribute.NO_WRITE_BARRIER, Attribute.NO_WRITE_BARRIER_REC, Attribute.NO_STACK_GROW,
-            Attribute.SYSTEM_STACK
+            Attribute.SYSTEM_STACK, Attribute.RUNTIME_FN
         ]
         for (attr in attrsInOrder) {
             if (Test(attr)) {

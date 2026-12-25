@@ -1059,7 +1059,7 @@ private class ASTHasherImpl {
                 AnnotationKind.CUSTOM | AnnotationKind.DEPRECATED | AnnotationKind.FROZEN |
                 AnnotationKind.NO_HEAP_ALLOC | AnnotationKind.NO_WRITE_BARRIER |
                 AnnotationKind.NO_WRITE_BARRIER_REC | AnnotationKind.NO_STACK_GROW |
-                AnnotationKind.SYSTEM_STACK => return true
+                AnnotationKind.SYSTEM_STACK | AnnotationKind.RUNTIME_FN => return true
             case AnnotationKind.C | AnnotationKind.CALLING_CONV | AnnotationKind.INTRINSIC |
                 AnnotationKind.JAVA | AnnotationKind.OBJ_C | AnnotationKind.JAVA_MIRROR | AnnotationKind.JAVA_IMPL |
                 AnnotationKind.OBJ_C_MIRROR | AnnotationKind.OBJ_C_IMPL | AnnotationKind.FOREIGN_NAME |

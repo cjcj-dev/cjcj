@@ -316,6 +316,19 @@ public func CheckAnnoSystemStack(decl: Decl, annotation: Annotation, diag: Basic
     }
 }
 
+// A @RuntimeFn uses the Cangjie calling convention. A foreign or @C function
+// needs a native stub instead, so the two forms cannot be combined.
+public func CheckAnnoRuntimeFn(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
+    if (!annotation.args.isEmpty()) {
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@RuntimeFn", "no"])
+    }
+    let target = if (decl.astKind != ASTKind.FUNC_DECL) { DeclKindToString(decl) }
+        else if (IsExternalForeign(decl)) { "foreign function" }
+        else if (decl.TestAttr(Attribute.C)) { "@C function" }
+        else { return }
+    EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [target, "@RuntimeFn"])
+}
+
 public func CheckAnnoFrozen(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
         EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@Frozen", "no"])
@@ -372,6 +385,7 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
                 case AstAnnotationKind.NO_WRITE_BARRIER_REC => CheckAnnoNoWriteBarrierRec(decl, annotation, diag)
                 case AstAnnotationKind.NO_STACK_GROW => CheckAnnoNoStackGrow(decl, annotation, diag)
                 case AstAnnotationKind.SYSTEM_STACK => CheckAnnoSystemStack(decl, annotation, diag)
+                case AstAnnotationKind.RUNTIME_FN => CheckAnnoRuntimeFn(decl, annotation, diag)
                 case _ => ()
             }
         }
