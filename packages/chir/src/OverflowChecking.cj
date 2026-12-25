@@ -152,10 +152,28 @@ public func CutOffHighBits(value: UInt64, kind: TypeKind): UInt64 {
 
 public func CutOffHighBits(value: Float64, kind: TypeKind): Float64 {
     return match (kind) {
-        case TypeKind.TYPE_FLOAT16 => Float64(Float16(value))
+        case TypeKind.TYPE_FLOAT16 => RoundToHalfPrecision(value)
         case TypeKind.TYPE_FLOAT32 => Float64(Float32(value))
         case _ => value
     }
+}
+
+// Rounds to the nearest Float16, ties to even. Computed in Float64 so that a folded value does not depend on the
+// half-precision conversion helpers linked into the compiler.
+private func RoundToHalfPrecision(value: Float64): Float64 {
+    let bits = value.toBits()
+    let magnitude = Float64.fromBits(bits & 0x7fff_ffff_ffff_ffffu64)
+    if (!(magnitude < 65520.0)) {
+        // At or above the midpoint between Float16.Max and 2^16 the result is infinite; NaN stays NaN.
+        return if (magnitude >= 65520.0) { value * (1.0 / 0.0) } else { value }
+    }
+    // The last place of a Float16 is 2^(exponent - 10), and 2^-24 for subnormal values.
+    let biased = Int64((bits >> 52) & 0x7ffu64)
+    let exponent = if (biased < 1009) { -14 } else { biased - 1023 }
+    // Adding 2^52 units makes the unit the last place of the Float64 sum, which rounds there.
+    let bias = Float64.fromBits(UInt64(exponent + 42 + 1023) << 52)
+    let rounded = (magnitude + bias) - bias
+    return if (bits >> 63 == 0u64) { rounded } else { -rounded }
 }
 
 private func IsSignedAddOverflow(x: Int64, y: Int64, width: Int64, strategy: OverflowStrategy): IntOverflowResult {
