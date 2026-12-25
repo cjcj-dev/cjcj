@@ -453,6 +453,7 @@ foreign {
     func LLVMReplaceAllUsesWith(oldValue: LLVMValueRef, newValue: LLVMValueRef): Unit
     func LLVMInstructionEraseFromParent(inst: LLVMValueRef): Unit
     func LLVMMoveBasicBlockAfter(block: LLVMBasicBlockRef, movePos: LLVMBasicBlockRef): Unit
+    func LLVMSizeOf(ty: LLVMTypeRef): LLVMValueRef
     func LLVMConstNull(valueType: LLVMTypeRef): LLVMValueRef
     func LLVMIsNull(value: LLVMValueRef): Int32
     func LLVMGetUndef(valueType: LLVMTypeRef): LLVMValueRef
@@ -813,6 +814,8 @@ foreign {
         valueMap: LLVMSelfhostValueToValueMapRef): LLVMMetadataRef
     func LLVMSelfhostCloneFunctionInto(newFunction: LLVMValueRef, oldFunction: LLVMValueRef,
         valueMap: LLVMSelfhostValueToValueMapRef): Unit
+    func LLVMSelfhostThreadJspiOwner(roots: CPointer<LLVMValueRef>, rootCount: UInt32, imports: CPointer<LLVMValueRef>,
+        fibers: CPointer<LLVMValueRef>, importCount: UInt32): Unit
     func LLVMSelfhostCloneBasicBlock(basicBlock: LLVMBasicBlockRef,
         valueMap: LLVMSelfhostValueToValueMapRef, function: LLVMValueRef): LLVMBasicBlockRef
     func LLVMSelfhostGlobalVariableCopyAttributes(dest: LLVMValueRef, source: LLVMValueRef): Unit

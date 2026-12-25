@@ -23,7 +23,7 @@ private let readOnlyModule = "module exports are read-only; use global to write 
 
 private struct PendingBinding {
     PendingBinding(let kind: String, let decl: Decl, let symbol: String, let result: String,
-        let parameters: Array<String>) {}
+        let parameters: Array<String>, let suspends!: Bool = false) {}
 }
 
 public class WasmJsSurface {
@@ -34,6 +34,8 @@ public class WasmJsSurface {
     private let names = HashSet<String>()
     private let groups = HashSet<String>()
     private var asyncCalls = false
+    // Threaded JSPI adapters wrap every exported function and class method (jsCoreSuspends).
+    private var allCallsSuspend = false
     private var manifest = ""
     private let foreignClasses = JsForeignBridges()
     private let classes = JsClassBridges()
@@ -124,12 +126,14 @@ public class WasmJsSurface {
             if (ctor || entry.kind == "method" || entry.kind == "static-method") { addCallable(owner + "." + name) }
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync
-            pending.add(PendingBinding("func", f, symbol, result, params))
+            pending.add(PendingBinding("func", f, symbol, result, params,
+                suspends: info.isAsync || (allCallsSuspend && ["method", "static-method"].contains(entry.kind))))
         }
     }
 
     public func Resolve(pkgs: ArrayList<Package>, opts: GlobalOptions, diag: DiagnosticEngine): Unit {
         var current: ?Decl = None
+        allCallsSuspend = opts.wasmThreads && opts.wasmStackSwitching
         try {
             for (pkg in pkgs) {
                 packages.add(pkg.fullPackageName)
@@ -185,7 +189,8 @@ public class WasmJsSurface {
                 let f = structs.adapters.get(b.decl) ?? original
                 values.adapters.get(f) ?? f
             }
-            WasmJsBinding(b.kind, target.map({ fd => fd.mangledName }) ?? b.decl.mangledName, b.symbol, b.result, b.parameters)
+            WasmJsBinding(b.kind, target.map({ fd => fd.mangledName }) ?? b.decl.mangledName, b.symbol, b.result, b.parameters,
+                suspends: b.suspends)
         })
         return WasmJsInterop(manifest, packages.toArray(), bindings, classTypes: classNames.toArray())
     }
@@ -311,7 +316,7 @@ public class WasmJsSurface {
                 }
                 if (entry.operation != "call") { fields.add("as=" + entry.operation) }
                 row(fields.toArray())
-                pending.add(PendingBinding("import", entry.function, symbol, result, params))
+                pending.add(PendingBinding("import", entry.function, symbol, result, params, suspends: info.isAsync))
             }
             asyncCalls = asyncCalls || info.isAsync
             return
@@ -370,7 +375,8 @@ public class WasmJsSurface {
             if (let Some(read) <- access) { fields.add(if (read) { "as=read" } else { "as=write" }) }
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync
-            pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params))
+            pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params,
+                suspends: info.isAsync || (allCallsSuspend && !imported)))
         } else if (imported && (let Some(property) <- (d as PropDecl))) {
             jsRequire(!isLocalType(property.typeNode), "unsupported local boundary type in " + cj)
             let t = property.GetTy().getOrThrow().String()

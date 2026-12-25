@@ -525,7 +525,9 @@ public class CHIRSplitter {
         // `--output-type=obj` so no partial link is ever required.
         let singleObjForDarwin = (options.target.os == OSType.DARWIN || options.target.os == OSType.IOS) &&
             options.outputMode == OutputMode.OBJ && !options.enIncrementalCompilation
-        splitNum = if (singleObjForDarwin || (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT)) {
+        // JSPI owners are threaded through cloned functions, which cannot cross modules.
+        let threadsJspiOwner = options.target.os == OSType.JS && options.wasmStackSwitching
+        splitNum = if (singleObjForDarwin || threadsJspiOwner || (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT)) {
             1
         } else if (options.adaptiveOptimizedAPC || options.adaptiveUnoptimizedAPC) {
             var totalExprs: Int64 = 0

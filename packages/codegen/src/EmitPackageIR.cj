@@ -103,7 +103,8 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     }
     if (options.target.os == OSType.JS && (let Some(surface) <- options.wasmJsInterop)) {
         EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
-            { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) })
+            { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) },
+            stackSwitching: options.wasmStackSwitching)
     }
 }
 

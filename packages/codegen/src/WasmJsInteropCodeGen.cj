@@ -5,7 +5,20 @@ import cjcj::option.{WasmJsBinding, WasmJsInterop}
 
 // Imports can appear in several split modules. Only an owning definition
 // emits a thunk. Available-externally inline copies are never owners.
-func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (String) -> Unit): Unit {
+func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (String) -> Unit,
+    stackSwitching!: Bool = false): Unit {
+    let context = module.context.getOrThrow()
+    if (stackSwitching) {
+        try (ir = LLVMBuilderHandle.Create(context), label = unsafe { LibC.mallocCString("") }.asResource()) {
+            let jspi = WasmJspiLowering(module, ir.raw, label.value)
+            jspi.LowerImports(model)
+            EmitWasmJsBindings(module, model, retain, jspi)
+        }
+    } else { EmitWasmJsBindings(module, model, retain, None) }
+}
+
+private func EmitWasmJsBindings(module: LLVMModuleHandle, model: WasmJsInterop, retain: (String) -> Unit,
+    jspi: Option<WasmJspiLowering>): Unit {
     let context = module.context.getOrThrow()
     for (binding in model.bindings) {
         try (name = unsafe { LibC.mallocCString(binding.targetName) }.asResource()) {
@@ -33,6 +46,8 @@ func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (
                     EmitWasmJsAccessor(module, ir.raw, target, binding.kind == "get", symbol.value, label.value)
                 } else if (binding.kind == "identity" || binding.kind == "release") {
                     EmitWasmJsLifecycle(module, ir.raw, binding, symbol.value, label.value)
+                } else if (let Some(lowering) <- jspi) {
+                    EmitWasmJspiFunction(module, ir.raw, lowering, target, binding, model.classTypes, label.value)
                 } else { EmitWasmJsFunction(module, ir.raw, target, binding, model.classTypes, symbol.value, label.value) }
                 AddFnStringAttr(entry, "wasm-export-name", attrValue: binding.symbol)
                 retain(binding.symbol)
@@ -48,14 +63,29 @@ private unsafe func StartWasmJsEntry(module: LLVMModuleHandle, ir: LLVMBuilderRe
     return entry
 }
 
+// The ordinary thunk becomes the managed body behind a frameless stub.
+private func EmitWasmJspiFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, lowering: WasmJspiLowering,
+    target: LLVMValueRef, binding: WasmJsBinding, classes: Array<String>, label: CString): LLVMValueRef {
+    let threaded = lowering.Threaded(binding.symbol)
+    var inner = LLVMNullValue()
+    try (name = unsafe { LibC.mallocCString(binding.symbol + ".jspi.managed") }.asResource()) {
+        inner = EmitWasmJsFunction(module, ir, threaded ?? target, binding, classes, name.value, label,
+            owned: threaded.isSome())
+    }
+    unsafe { LLVMSetLinkage(inner, LLVMLinkageValue(LLVMLinkage.Internal)) }
+    return lowering.EmitExport(inner, binding.symbol, binding.suspends, threaded.isSome())
+}
+
+// An owned target takes the JSPI fiber owner as an extra last parameter.
 private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, target: LLVMValueRef,
-    binding: WasmJsBinding, classes: Array<String>, symbol: CString, label: CString): LLVMValueRef {
+    binding: WasmJsBinding, classes: Array<String>, symbol: CString, label: CString, owned!: Bool = false): LLVMValueRef {
     let managed = unsafe { LLVMGlobalGetValueType(target) }
     let unit = binding.result == "Unit"
     let slot = GetTypeAttributeValueAtIndex(target, 1u32, "sret")
     let offset = if (unit && slot.isSome()) { 1 } else { 0 }
     let count = Int64(unsafe { LLVMCountParamTypes(managed) })
-    if (count != binding.parameters.size + offset) {
+    let last = binding.parameters.size + offset
+    if (count != last + (if (owned) { 1 } else { 0 })) {
         throw IllegalStateException("wasm32-js: unexpected parameter layout for " + binding.targetName)
     }
     // Keep a real allocation even for void(void). LLVM receives the exact count.
@@ -64,7 +94,7 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
         unsafe {
             LLVMGetParamTypes(managed, buffer.value)
             let i32 = LLVMInt32TypeInContext(LLVMGetModuleContext(module.raw))
-            for (i in offset..count where classes.contains(binding.parameters[i-offset])) {
+            for (i in offset..last where classes.contains(binding.parameters[i-offset])) {
                 (buffer.value + i).write(i32)
             }
             let result = if (unit) { LLVMVoidTypeInContext(LLVMGetModuleContext(module.raw)) }
@@ -74,7 +104,8 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
             // LLVMFunctionType copied the types. Refill the same pointer slots with call arguments.
             let args = CPointer<LLVMValueRef>(buffer.value)
             if (offset == 1) { args.write(LLVMBuildAlloca(ir, slot.getOrThrow(), label)) }
-            for (i in offset..count) {
+            if (owned) { (args + last).write(LLVMGetParam(entry, UInt32(last - offset))) }
+            for (i in offset..last) {
                 let arg = LLVMGetParam(entry, UInt32(i-offset))
                 let typeName = binding.parameters[i-offset]
                 let value = if (classes.contains(typeName)) {

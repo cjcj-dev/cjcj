@@ -57,6 +57,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/BasicBlock.h"
@@ -70,6 +72,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
@@ -298,6 +301,110 @@ extern "C" void LLVMSelfhostCloneFunctionInto(
     SmallVector<ReturnInst*, 8> returns;
     CloneFunctionInto(unwrap<Function>(NewFunction), unwrap<Function>(OldFunction), *ValueMap,
         CloneFunctionChangeType::DifferentModule, returns);
+}
+
+namespace {
+// Clones every definition between a wrapped export and a suspending import with
+// one trailing owner parameter. Calls that are not direct cannot carry the owner.
+// They keep the original function, whose imports take the ownerless path.
+class JspiOwnerThreader {
+public:
+    JspiOwnerThreader(LLVMValueRef *Imports, LLVMValueRef *Fibers, unsigned Count)
+    {
+        SmallVector<Function *, 16> Work;
+        for (unsigned I = 0; I != Count; ++I) {
+            auto *Import = unwrap<Function>(Imports[I]);
+            Targets[Import] = unwrap<Function>(Fibers[I]);
+            Work.push_back(Import);
+        }
+        while (!Work.empty()) {
+            Function *Callee = Work.pop_back_val();
+            for (User *U : Callee->users()) {
+                auto *Call = dyn_cast<CallBase>(U);
+                if (Call && Call->getCalledOperand() == Callee && Suspending.insert(Call->getFunction()).second) {
+                    Work.push_back(Call->getFunction());
+                }
+            }
+        }
+    }
+
+    Function *run(Function *Root)
+    {
+        Function *Result = owned(Root);
+        while (!Pending.empty()) { rewrite(*Pending.pop_back_val()); }
+        return Result ? Result : Root;
+    }
+
+private:
+    Function *owned(Function *F)
+    {
+        if (Function *Known = Targets.lookup(F)) { return Known; }
+        if (!Suspending.contains(F) || F->isVarArg()) { return nullptr; }
+        SmallVector<Type *, 8> Params(F->getFunctionType()->params());
+        Params.push_back(PointerType::getUnqual(F->getContext()));
+        auto *Clone = Function::Create(FunctionType::get(F->getReturnType(), Params, false),
+            GlobalValue::InternalLinkage, F->getAddressSpace(), F->getName() + ".jspi", F->getParent());
+        ValueToValueMapTy Values;
+        for (Argument &A : F->args()) {
+            Values[&A] = Clone->getArg(A.getArgNo());
+            Clone->getArg(A.getArgNo())->setName(A.getName());
+        }
+        Clone->getArg(F->arg_size())->setName("jspi.owner");
+        SmallVector<ReturnInst *, 8> Returns;
+        CloneFunctionInto(Clone, F, Values, CloneFunctionChangeType::LocalChangesOnly, Returns);
+        // Public identity stays with the original.
+        Clone->setVisibility(GlobalValue::DefaultVisibility);
+        Clone->setDLLStorageClass(GlobalValue::DefaultStorageClass);
+        Clone->setLinkage(GlobalValue::InternalLinkage);
+        Clone->setComdat(nullptr);
+        Clone->removeFnAttr("wasm-export-name");
+        Targets[F] = Clone;
+        Pending.push_back(Clone);
+        return Clone;
+    }
+
+    void rewrite(Function &Clone)
+    {
+        SmallVector<CallBase *, 16> Calls;
+        for (Instruction &I : instructions(Clone)) {
+            if (auto *Call = dyn_cast<CallBase>(&I)) { Calls.push_back(Call); }
+        }
+        for (CallBase *Call : Calls) {
+            auto *Callee = dyn_cast<Function>(Call->getCalledOperand());
+            Function *Target = Callee ? owned(Callee) : nullptr;
+            if (!Target) { continue; }
+            SmallVector<Value *, 8> Args(Call->args());
+            Args.push_back(Clone.getArg(Clone.arg_size() - 1));
+            SmallVector<OperandBundleDef, 1> Bundles;
+            Call->getOperandBundlesAsDefs(Bundles);
+            CallBase *New;
+            if (auto *Invoke = dyn_cast<InvokeInst>(Call)) {
+                New = InvokeInst::Create(Target->getFunctionType(), Target, Invoke->getNormalDest(),
+                    Invoke->getUnwindDest(), Args, Bundles, "", Call->getIterator());
+            } else {
+                New = CallInst::Create(Target->getFunctionType(), Target, Args, Bundles, "", Call->getIterator());
+            }
+            New->setCallingConv(Target->getCallingConv());
+            New->setAttributes(Call->getAttributes());
+            New->copyMetadata(*Call);
+            New->takeName(Call);
+            Call->replaceAllUsesWith(New);
+            Call->eraseFromParent();
+        }
+    }
+
+    DenseMap<Function *, Function *> Targets;
+    SmallPtrSet<Function *, 32> Suspending;
+    SmallVector<Function *, 16> Pending;
+};
+} // namespace
+
+// Replaces each root that can reach an import by its owner-carrying clone.
+extern "C" void LLVMSelfhostThreadJspiOwner(LLVMValueRef *Roots, uint32_t RootCount, LLVMValueRef *Imports,
+    LLVMValueRef *Fibers, uint32_t ImportCount)
+{
+    JspiOwnerThreader Threader(Imports, Fibers, ImportCount);
+    for (uint32_t I = 0; I != RootCount; ++I) { Roots[I] = wrap(Threader.run(unwrap<Function>(Roots[I]))); }
 }
 
 extern "C" LLVMBasicBlockRef LLVMSelfhostCloneBasicBlock(
