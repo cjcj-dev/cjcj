@@ -17,7 +17,10 @@
   "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }
   "cjcj::chir" = { path = "../chir" }
+  "cjcj::codegen" = { path = "../codegen" }
   "cjcj::frontend" = { path = "../frontend" }
+  "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
+  "cjcj::lltext" = { path = "../lltext" }
   "cjcj::option" = { path = "../option" }
   "cjcj::utils" = { path = "../utils" }
   "cjcj::wasmemit" = { path = "../wasmemit" }

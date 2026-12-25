@@ -3,7 +3,7 @@ package cjcj::codegen
 @When[os == "JS"]
 import std.collection.{ArrayList, HashMap}
 @When[os == "JS"]
-import std.fs.File
+import cjcj::basic.VfsFile as File
 @When[os == "JS"]
 import std.sync.Mutex
 @When[os == "JS"]

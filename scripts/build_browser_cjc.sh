@@ -35,13 +35,20 @@ if [[ "$WITH_WIDE_ARITH" == "1" ]]; then
     WIDE_JSON="true"
 fi
 
-echo "== Building cjcj::browser (wasm32-js, -O${OPT_LEVEL}, flags: ${WASM_FLAGS})"
-(cd "$ROOT" && cjpm build -i -m packages/browser \
+echo "== Building cjcj::lltext + cjcj::browser (wasm32-js, -O${OPT_LEVEL}, flags: ${WASM_FLAGS})"
+(cd "$ROOT" && cjpm build -i -m packages/lltext \
     --target wasm32-js \
     -j "$JOBS" \
     --opt-level "$OPT_LEVEL" \
     --override-compile-option "$WASM_FLAGS" \
     --override-link-option "" \
+    --target-dir "$TARGET_DIR")
+(cd "$ROOT" && cjpm build -i -m packages/browser \
+    --target wasm32-js \
+    -j "$JOBS" \
+    --opt-level "$OPT_LEVEL" \
+    --override-compile-option "$WASM_FLAGS" \
+    --override-link-option "$TARGET_DIR/wasm32-js/release/lltext@cjcj/liblltext@cjcj.a" \
     --target-dir "$TARGET_DIR")
 
 SRC_DIR="$TARGET_DIR/wasm32-js/release/browser@cjcj"
@@ -57,7 +64,13 @@ stubs = (
     'fd_fdstat_set_flags() { return 58; },\n'
     '    fd_prestat_get() { return 8; },\n'
     '    fd_prestat_dir_name() { return 8; },\n'
+    '    fd_filestat_get() { return 58; },\n'
+    '    fd_readdir() { return 58; },\n'
     '    path_open() { return 58; },\n'
+    '    path_filestat_get() { return 58; },\n'
+    '    path_unlink_file() { return 58; },\n'
+    '    path_remove_directory() { return 58; },\n'
+    '    path_rename() { return 58; },\n'
     '    '
 )
 assert needle in src, 'expected fd_close in generated glue'

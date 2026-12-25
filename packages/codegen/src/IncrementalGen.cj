@@ -1,7 +1,10 @@
 package cjcj::codegen
 
 import std.collection.*
+@When[os != "JS"]
 import std.fs.{FileInfo, removeIfExists}
+@When[os == "JS"]
+import cjcj::basic.{VfsFileInfo as FileInfo, VfsRemoveIfExists as removeIfExists}
 import std.sync.Mutex
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUContentHash, CGUHasher, CGUObjectCachePath,

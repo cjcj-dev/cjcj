@@ -2,7 +2,10 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
+@When[os != "JS"]
 import std.fs.{File, removeIfExists}
+@When[os == "JS"]
+import cjcj::basic.{VfsFile as File, VfsRemoveIfExists as removeIfExists}
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
@@ -17,7 +20,7 @@ import cjcj::basic.StringConvertor
 import cjcj::utils.CJC_ASSERT
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 foreign func rename(source: CString, destination: CString): Int32
 
 @When[os == "Windows"]
@@ -28,13 +31,24 @@ foreign {
 }
 
 // std.fs.rename(overwrite: true) can unlink the destination before renaming.
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private unsafe func ReplaceSplitCache(source: String, destination: String): Bool {
     var replaced = false
     try (src = LibC.mallocCString(source).asResource(), dst = LibC.mallocCString(destination).asResource()) {
         replaced = rename(src.value, dst.value) == 0
     }
     return replaced
+}
+
+@When[os == "JS"]
+private unsafe func ReplaceSplitCache(source: String, destination: String): Bool {
+    try {
+        File.writeTo(destination, File.readFrom(source))
+        let _ = removeIfExists(source)
+        return true
+    } catch (_: Exception) {
+        return false
+    }
 }
 
 @When[os == "Windows"]

@@ -8,14 +8,22 @@ import std.collection.*
 import std.convert.*
 import std.time.MonoTime
 import cjcj::basic.{
-    DiagCategory, DiagSeverity, VfsList, VfsNormalize, VfsRemovePath, VfsSetCwd, VfsWriteFile
+    DiagCategory, DiagSeverity, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
 }
-import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine}
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
+import cjcj::codegen.{
+    ClearPackageModules, GenPackageModules as CodegenGenPackageModules, SavePackageModule
+}
+import cjcj::frontend.{
+    CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics
+}
+import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.MaybeUInt64
 import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
 
 private var lastWasmArtifact: Array<UInt8> = Array<UInt8>()
 private var lastMjsArtifact: String = ""
+private var lastLlArtifact: Array<UInt8> = Array<UInt8>()
 
 // Pure-Cangjie replacements for the 3 tiny C shim helpers used by basic/utils/chir
 @When[os == "JS"]
@@ -86,7 +94,7 @@ public func takeArtifact(name: String): Array<UInt8> { browserTakeArtifactImpl(n
 
 private func browserVersionImpl(): String {
     return "{\"abi\":1,\"name\":\"cjc-browser\",\"cjc\":\"0.0.8\",\"target\":\"wasm32-js\"," +
-        "\"backend\":\"wasmemit-chir\",\"flags\":{" +
+        "\"backends\":[\"fast\",\"llvm\"],\"backend\":\"wasmemit-chir+lltext\",\"flags\":{" +
         "\"jspi\":true,\"stackSwitching\":true,\"wideArithmetic\":true," +
         "\"fp16\":true,\"tailCall\":true,\"relaxedSimd\":true,\"threads\":false}}"
 }
@@ -109,6 +117,7 @@ private func browserVfsListImpl(prefix: String): String {
 private func browserTakeArtifactImpl(name: String): Array<UInt8> {
     if (name == "wasm") { return lastWasmArtifact }
     if (name == "mjs") { return lastMjsArtifact.toArray() }
+    if (name == "ll") { return lastLlArtifact }
     return Array<UInt8>()
 }
 
@@ -118,6 +127,7 @@ private class CompileRequest {
     var outputType: String = "exe"
     var optLevel: String = "O0"
     var packageName: String = ""
+    var backend: String = "fast"
     var flagJspi: Bool = true
     var flagStackSwitching: Bool = true
     var flagWideArithmetic: Bool = true
@@ -130,6 +140,7 @@ private func browserCompileImpl(requestJson: String): String {
     let started = MonoTime.now()
     lastWasmArtifact = Array<UInt8>()
     lastMjsArtifact = ""
+    lastLlArtifact = Array<UInt8>()
 
     let req = parseCompileRequest(requestJson)
     VfsSetCwd("/work")
@@ -160,7 +171,8 @@ private func browserCompileImpl(requestJson: String): String {
     argv.add("--target=wasm32-js")
     argv.add("--experimental")
     if (req.flagJspi) { argv.add("--wasm-jspi") }
-    if (req.flagStackSwitching) { argv.add("--wasm-stack-switching") }
+    // lltext textual IR backend does not run the C++ LLVMSelfhostThreadJspiOwner pass
+    if (req.flagStackSwitching && req.backend != "llvm") { argv.add("--wasm-stack-switching") }
     if (req.flagWideArithmetic) { argv.add("--wasm-wide-arithmetic") }
     if (req.flagFp16) { argv.add("--wasm-fp16") }
     if (req.flagTailCall) { argv.add("--wasm-tail-call") }
@@ -248,6 +260,56 @@ private func browserCompileImpl(requestJson: String): String {
         let elapsed = (MonoTime.now() - started).toMilliseconds()
         diags.add(("error", "", 0, 0, "E_NO_CHIR", "Frontend produced no CHIR package"))
         return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+    }
+
+    if (req.backend == "llvm") {
+        let arena = arenas[0]
+        options.UpdateCachedDirName(arena.name)
+        let heap = ArenaNoHeapAllocChecker(basicDiag)
+        let barrier = ArenaNoWriteBarrierRecChecker(basicDiag)
+        heap.RunOnPackage(arena)
+        barrier.RunOnPackage(arena)
+        let localLoweringChecker = LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
+        let generated = try {
+            GenWithLocalLoweringDiagnostics(diag, localLoweringChecker, { =>
+                CodegenGenPackageModules(options, false, arena, heap, barrier,
+                    cachedMangleMap: CachedMangleMap(), localLoweringChecker: localLoweringChecker)
+            })
+        } catch (e: Exception) {
+            let elapsed = (MonoTime.now() - started).toMilliseconds()
+            diags.add(("error", "", 0, 0, "E_CODEGEN_CRASH", "CodeGen exception: " + e.message))
+            return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+        }
+        let modules = match (generated) {
+            case Some(m) => m
+            case None =>
+                let elapsed = (MonoTime.now() - started).toMilliseconds()
+                diags.add(("error", "", 0, 0, "E_CODEGEN", "CodeGen produced no LLVM modules"))
+                return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+        }
+        let irBytesList = ArrayList<Array<UInt8>>()
+        var totalLlBytes: Int64 = 0
+        try {
+            for (idx in 0..modules.size) {
+                let llPath = "/work/module_${idx}.ll"
+                let saved = SavePackageModule(modules[idx], llPath)
+                if (!saved) {
+                    diags.add(("error", "", 0, 0, "E_LL_WRITE", "Failed to write textual IR: " + llPath))
+                    let elapsed = (MonoTime.now() - started).toMilliseconds()
+                    return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+                }
+                let rawBytes = VfsReadFile(llPath) ?? Array<UInt8>()
+                totalLlBytes += rawBytes.size
+                irBytesList.add(rawBytes)
+            }
+        } finally {
+            ClearPackageModules(modules)
+        }
+        if (!irBytesList.isEmpty()) {
+            lastLlArtifact = irBytesList[0]
+        }
+        let elapsed = (MonoTime.now() - started).toMilliseconds()
+        return buildLlResultJson(true, diags, irBytesList.size, totalLlBytes, elapsed)
     }
 
     let emitOpts = WasmEmitOptions(
@@ -393,6 +455,28 @@ private func buildResultJson(
         case None => sb.append("null")
     }
     sb.append("}")
+    return sb.toString()
+}
+
+private func buildLlResultJson(
+    ok: Bool,
+    diags: ArrayList<(String, String, Int64, Int64, String, String)>,
+    irFileCount: Int64,
+    llBytes: Int64,
+    elapsedMs: Int64
+): String {
+    let sb = StringBuilder("{\"ok\":")
+    sb.append(if (ok) { "true" } else { "false" })
+    sb.append(",\"artifactKind\":\"ll\",\"diagnostics\":[")
+    var first = true
+    for ((sev, file, line, col, code, msg) in diags) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("{\"severity\":\"${jsonEscape(sev)}\",\"file\":\"${jsonEscape(file)}\",")
+        sb.append("\"line\":${line},\"column\":${col},\"code\":\"${jsonEscape(code)}\",")
+        sb.append("\"message\":\"${jsonEscape(msg)}\"}")
+    }
+    sb.append("],\"stats\":{\"llBytes\":${llBytes},\"irFileCount\":${irFileCount},\"compileMs\":${elapsedMs}},\"jsGlue\":null}")
     return sb.toString()
 }
 
@@ -544,6 +628,8 @@ private func parseCompileRequest(json: String): CompileRequest {
             if (c.peek() == b'"') { req.optLevel = c.readString() } else { c.skipValue() }
         } else if (key == "packageName") {
             if (c.peek() == b'"') { req.packageName = c.readString() } else { c.skipValue() }
+        } else if (key == "backend" || key == "backendMode") {
+            if (c.peek() == b'"') { req.backend = c.readString() } else { c.skipValue() }
         } else if (key == "flags") {
             if (c.eat(b'{')) {
                 while (c.pos < c.bytes.size && c.peek() != b'}') {
