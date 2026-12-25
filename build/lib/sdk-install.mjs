@@ -123,11 +123,11 @@ function parseDisassembledFunctions(objdumpOutput) {
   for (const rawLine of objdumpOutput.split(/\r?\n/)) {
     const header = /^[0-9a-fA-F]+\s+<([^>]+)>:\s*$/.exec(rawLine);
     if (header) {
-      current = header[1];
+      current = header[1].replace(/@.*$/, '');
       if (!functions.has(current)) functions.set(current, []);
       continue;
     }
-    if (/^(?:In archive |Disassembly of section |\S+\.(?:o|obj):\s+file format )/.test(rawLine)) {
+    if (/^(?:In archive |Disassembly of section |\S+\.(?:o|obj|so(?:\.\d+)*|dll):\s+file format )/.test(rawLine)) {
       current = null;
       continue;
     }
@@ -138,6 +138,31 @@ function parseDisassembledFunctions(objdumpOutput) {
   return functions;
 }
 
+function assertFloat16SymbolAbi(container, symbol, lines) {
+  if (!lines || !lines.length) {
+    throw Error(
+      `x86-64 Float16 builtins ABI check failed for ${container}: missing disassembly for ${symbol}`,
+    );
+  }
+  if (X64_FLOAT16_EXTEND_SYMBOLS.includes(symbol)) {
+    // Half input arrives in %xmm0 (source operand in AT&T syntax, e.g. `pextrw $0, %xmm0, %eax`).
+    if (!lines.some((line) => /%xmm0\s*,/.test(line))) {
+      throw Error(
+        `x86-64 Float16 builtins ABI check failed for ${container}: ${symbol} does not read %xmm0 ` +
+          `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
+      );
+    }
+    return;
+  }
+  // Half result returns in %xmm0 (destination operand in AT&T syntax, e.g. `pinsrw $0, %eax, %xmm0`).
+  if (!lines.some((line) => /,\s*%xmm0\s*$/.test(line))) {
+    throw Error(
+      `x86-64 Float16 builtins ABI check failed for ${container}: ${symbol} does not write %xmm0 ` +
+        `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
+    );
+  }
+}
+
 /**
  * Assert that x86-64 `libclang_rt-builtins.a` half-precision conversion helpers
  * use the SSE2 `_Float16` ABI (`%xmm0` input/output) expected by LLVM 23, rather
@@ -146,37 +171,67 @@ function parseDisassembledFunctions(objdumpOutput) {
  */
 export function assertX64BuiltinsFloat16Abi(archive, objdumpOutput) {
   const functions = parseDisassembledFunctions(objdumpOutput);
-  for (const symbol of X64_FLOAT16_EXTEND_SYMBOLS) {
-    const lines = functions.get(symbol);
-    if (!lines || !lines.length) {
-      throw Error(
-        `x86-64 Float16 builtins ABI check failed for ${archive}: missing disassembly for ${symbol}`,
-      );
-    }
-    // Half input arrives in %xmm0 (source operand in AT&T syntax, e.g. `pextrw $0, %xmm0, %eax`).
-    if (!lines.some((line) => /%xmm0\s*,/.test(line))) {
-      throw Error(
-        `x86-64 Float16 builtins ABI check failed for ${archive}: ${symbol} does not read %xmm0 ` +
-          `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
-      );
-    }
-  }
-  for (const symbol of X64_FLOAT16_TRUNC_SYMBOLS) {
-    const lines = functions.get(symbol);
-    if (!lines || !lines.length) {
-      throw Error(
-        `x86-64 Float16 builtins ABI check failed for ${archive}: missing disassembly for ${symbol}`,
-      );
-    }
-    // Half result returns in %xmm0 (destination operand in AT&T syntax, e.g. `pinsrw $0, %eax, %xmm0`).
-    if (!lines.some((line) => /,\s*%xmm0\s*$/.test(line))) {
-      throw Error(
-        `x86-64 Float16 builtins ABI check failed for ${archive}: ${symbol} does not write %xmm0 ` +
-          `(likely built without COMPILER_RT_HAS_FLOAT16 / Clang < 15)`,
-      );
-    }
+  for (const symbol of X64_FLOAT16_BUILTIN_SYMBOLS) {
+    assertFloat16SymbolAbi(archive, symbol, functions.get(symbol));
   }
   return [...X64_FLOAT16_BUILTIN_SYMBOLS];
+}
+
+/**
+ * Extract the subset of x86-64 Float16 conversion helpers dynamically exported
+ * (`T`/`W`) by an ELF shared library from `nm -D --defined-only` / `llvm-nm -D --defined-only`.
+ */
+export function parseDynamicFloat16Symbols(nmOutput) {
+  const found = new Set();
+  for (const rawLine of nmOutput.split(/\r?\n/)) {
+    const fields = rawLine.trim().split(/\s+/);
+    if (fields.length < 2) continue;
+    const type = fields.at(-2);
+    if (type !== 'T' && type !== 'W') continue;
+    const name = fields.at(-1).replace(/@.*$/, '');
+    if (X64_FLOAT16_BUILTIN_SYMBOLS.includes(name)) found.add(name);
+  }
+  return X64_FLOAT16_BUILTIN_SYMBOLS.filter((symbol) => found.has(symbol));
+}
+
+/**
+ * Assert that every x86-64 Float16 conversion helper defined in a shared library
+ * (e.g. `libcangjie-std-core.so` exporting `__extendhfsf2` or `libcangjie-std-math.so`
+ * exporting `__truncdfhf2`) uses the SSE2 `%xmm0` ABI.
+ */
+export function assertX64SharedLibFloat16Abi(library, objdumpOutput, expectedSymbols = null) {
+  const functions = parseDisassembledFunctions(objdumpOutput);
+  const symbols = expectedSymbols
+    ? X64_FLOAT16_BUILTIN_SYMBOLS.filter((symbol) => expectedSymbols.includes(symbol))
+    : X64_FLOAT16_BUILTIN_SYMBOLS.filter((symbol) => functions.has(symbol));
+  for (const symbol of symbols) {
+    assertFloat16SymbolAbi(library, symbol, functions.get(symbol));
+  }
+  return symbols;
+}
+
+function resolveSdkBinaryTool(sdk, platform, name, fallbacks, env = process.env) {
+  if (platform.os === process.platform) {
+    const bundled = path.join(sdk, 'third_party/llvm/bin', name + platform.exe);
+    if (sync.existsSync(bundled)) return bundled;
+  }
+  const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const candidate of fallbacks) {
+    for (const dir of dirs) {
+      if (sync.existsSync(path.join(dir, candidate))) return candidate;
+    }
+  }
+  return fallbacks[0];
+}
+
+function disassembleSharedSymbols(objdump, objdumpCapture, file, symbols, env) {
+  if (/llvm-objdump(?:\.exe)?$/i.test(path.basename(objdump))) {
+    return objdumpCapture(objdump, ['-d', '--disassemble-symbols=' + symbols.join(','), file], { env });
+  }
+  // GNU objdump keeps only the last --disassemble=<sym> option, so query each symbol individually.
+  return symbols
+    .map((symbol) => objdumpCapture(objdump, ['-d', '--disassemble=' + symbol, file], { env }))
+    .join('\n');
 }
 
 /**
@@ -187,15 +242,57 @@ export function assertX64BuiltinsFloat16Abi(archive, objdumpOutput) {
 export function verifyX64BuiltinsFloat16Abi(
   sdk,
   platform,
-  { objdump = 'llvm-objdump', objdumpCapture = runCapture, env = process.env } = {},
+  { objdump, objdumpCapture = runCapture, env = process.env } = {},
 ) {
   if (platform.arch !== 'x64' || (platform.os !== 'linux' && platform.os !== 'win32')) return [];
   const archive = path.join(sdk, 'lib', platform.tuple, 'libclang_rt-builtins.a');
   sync.accessSync(archive);
-  const disassembly = objdumpCapture(objdump, ['-d', archive], {
+  const tool = objdump || resolveSdkBinaryTool(sdk, platform, 'llvm-objdump', ['llvm-objdump', 'objdump'], env);
+  const disassembly = objdumpCapture(tool, ['-d', archive], {
     env: { ...env, LC_ALL: 'C' },
   });
   return assertX64BuiltinsFloat16Abi(archive, disassembly);
+}
+
+/**
+ * Verify that any x86-64 Linux SDK shared library under `runtime/lib/<tuple>`
+ * that statically linked and re-exports Float16 conversion helpers (e.g.
+ * `libcangjie-std-core.so`, `libcangjie-std-math.so`) uses the SSE2 `%xmm0` ABI.
+ */
+export function verifyX64SharedLibsFloat16Abi(
+  sdk,
+  platform,
+  { nm, objdump, nmCapture = runCapture, objdumpCapture = runCapture, env = process.env } = {},
+) {
+  if (platform.arch !== 'x64' || platform.os !== 'linux') return [];
+  const dir = path.join(sdk, 'runtime/lib', platform.tuple);
+  if (!sync.existsSync(dir)) return [];
+  const nmTool = nm || resolveSdkBinaryTool(sdk, platform, 'llvm-nm', ['llvm-nm', 'nm'], env);
+  const objdumpTool = objdump || resolveSdkBinaryTool(sdk, platform, 'llvm-objdump', ['llvm-objdump', 'objdump'], env);
+  const toolEnv = { ...env, LC_ALL: 'C' };
+  const verified = [];
+  const entries = sync.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.so(?:\.\d+)*$/.test(entry.name)) continue;
+    const file = path.join(dir, entry.name);
+    const nmOutput = nmCapture(nmTool, ['-D', '--defined-only', file], { env: toolEnv });
+    const symbols = parseDynamicFloat16Symbols(nmOutput);
+    if (!symbols.length) continue;
+    const disassembly = disassembleSharedSymbols(objdumpTool, objdumpCapture, file, symbols, toolEnv);
+    assertX64SharedLibFloat16Abi(file, disassembly, symbols);
+    verified.push({ file, symbols });
+  }
+  return verified;
+}
+
+/**
+ * Verify both `libclang_rt-builtins.a` and any shared stdlib libraries that
+ * re-export Float16 conversion helpers in an x86-64 Linux/Windows SDK.
+ */
+export function verifyX64SdkFloat16Abi(sdk, platform, options = {}) {
+  const archiveSymbols = verifyX64BuiltinsFloat16Abi(sdk, platform, options);
+  const sharedLibraries = verifyX64SharedLibsFloat16Abi(sdk, platform, options);
+  return { archiveSymbols, sharedLibraries };
 }
 
 const SHARED_LIB_FILE = /\.(?:dll|dylib|so(?:\.\d+)*)$/i;

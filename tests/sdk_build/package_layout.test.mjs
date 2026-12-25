@@ -107,6 +107,7 @@ function fakeHostSdk(root) {
     'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',
     'third_party/llvm/lib/libLLVM.so.23.1',
   ]) put(root + '/' + rel, elfHeader());
+  put(root + '/lib/linux_x86_64_cjnative/libclang_rt-builtins.a', '!<arch>\n');
   put(root + '/share/cjcj/cjo/.build-logs/build.log', 'log');
   put(root + '/share/cjcj/cjo/compiler_unittest@cjcj/x.cjo', 'cjo');
   put(root + '/share/cjcj/runtime_shim/cjc_runtime_config.o', 'obj');
@@ -455,7 +456,47 @@ for (const mode of ['smoke', 'installed']) {
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /required anchor runtime\/lib\/linux_x86_64_cjnative\/libcangjie-runtime\.so was not scanned/);
   });
+
+  test(`Linux SDK ${mode} fails closed on integer-register Float16 ABI in libclang_rt-builtins.a or stdlib .so`, (t) => {
+    for (const variant of ['archive', 'shared']) {
+      const dir = tmp(t, `sdk-f16-${variant}-`);
+      const sdk = dir + '/host-sdk';
+      fakeHostSdk(sdk);
+      if (variant === 'archive') {
+        put(sdk + '/lib/linux_x86_64_cjnative/libclang_rt-builtins.a', 'BAD_F16_ABI');
+      } else {
+        put(sdk + '/runtime/lib/linux_x86_64_cjnative/bad-f16.so', elfHeader());
+      }
+      const result = spawnSync(process.execPath, [
+        ...fixtureNativeTools(dir), repo + '/build/test-sdk.mjs',
+        '--sdk', sdk, '--platform', 'linux-x64', '--mode', mode,
+      ], { encoding: 'utf8', env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+      assert.equal(result.status, 1, `${mode}/${variant}: ${result.stderr}`);
+      assert.match(result.stderr, /__extendhfsf2 does not read %xmm0/);
+      if (variant === 'shared') assert.match(result.stderr, /bad-f16\.so/);
+    }
+  });
 }
+
+test('Linux packaging fails closed on integer-register Float16 ABI in builtins archive or stdlib .so before writing archives', (t) => {
+  for (const variant of ['archive', 'shared']) {
+    const dir = tmp(t, `pkg-f16-${variant}-`);
+    const sdk = dir + '/host-sdk';
+    fakeHostSdk(sdk);
+    if (variant === 'archive') {
+      put(sdk + '/lib/linux_x86_64_cjnative/libclang_rt-builtins.a', 'BAD_F16_ABI');
+    } else {
+      put(sdk + '/runtime/lib/linux_x86_64_cjnative/bad-f16.so', elfHeader());
+    }
+    const result = spawnSync(process.execPath, [
+      ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs',
+      '--sdk', sdk, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist',
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 1, `${variant}: ${result.stderr}`);
+    assert.match(result.stderr, /__extendhfsf2 does not read %xmm0/);
+    assert.deepEqual(fs.readdirSync(dir + '/dist'), []);
+  }
+});
 
 test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', (t) => {
   const forbidden = [

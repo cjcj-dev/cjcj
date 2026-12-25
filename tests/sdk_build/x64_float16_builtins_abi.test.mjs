@@ -9,7 +9,11 @@ import { sdkPlatform } from '../../build/lib/platforms.mjs';
 import {
   X64_FLOAT16_BUILTIN_SYMBOLS,
   assertX64BuiltinsFloat16Abi,
+  assertX64SharedLibFloat16Abi,
+  parseDynamicFloat16Symbols,
   verifyX64BuiltinsFloat16Abi,
+  verifyX64SdkFloat16Abi,
+  verifyX64SharedLibsFloat16Abi,
 } from '../../build/lib/sdk-install.mjs';
 
 const linuxX64 = sdkPlatform('linux-x64');
@@ -251,5 +255,141 @@ half_t __truncdfhf2(double a) { return __truncsfhf2((float)a); }
       verifyX64BuiltinsFloat16Abi(sdk, linuxX64, { objdump: 'objdump' }),
       [...X64_FLOAT16_BUILTIN_SYMBOLS],
     );
+  },
+);
+
+test('parseDynamicFloat16Symbols extracts defined T/W Float16 helpers and ignores undefined/unrelated symbols', () => {
+  const nmOutput = [
+    '                 U __extendhfsf2@GCC_12.0.0',
+    '000000000011b850 T __extendhfsf2@@Base',
+    '0000000000042400 T __truncdfhf2',
+    '0000000000042570 W __truncsfhf2@Base',
+    '00000000000426a0 T __gnu_f2h_ieee',
+    '0000000000001000 t __extendhfdf2',
+  ].join('\n');
+  assert.deepEqual(parseDynamicFloat16Symbols(nmOutput), [
+    '__extendhfsf2',
+    '__truncsfhf2',
+    '__truncdfhf2',
+  ]);
+});
+
+test('assertX64SharedLibFloat16Abi parses GNU @@Base headers and checks partial symbol subsets', () => {
+  const gnuCoreSo = [
+    '/sdk/libcangjie-std-core.so:     file format elf64-x86-64',
+    'Disassembly of section .text:',
+    '000000000011b850 <__extendhfsf2@@Base>:',
+    '  11b850: 66 0f c5 c0 00        pextrw $0x0,%xmm0,%eax',
+    '  11b8c0: 66 0f 6e c2           movd   %edx,%xmm0',
+    '  11b8c4: c3                    ret',
+  ].join('\n');
+  assert.deepEqual(assertX64SharedLibFloat16Abi('/sdk/libcangjie-std-core.so', gnuCoreSo, ['__extendhfsf2']), [
+    '__extendhfsf2',
+  ]);
+
+  const brokenCoreSo = [
+    '000000000011b850 <__extendhfsf2@@Base>:',
+    '  11b850: 89 f9                 mov    %edi,%ecx',
+    '  11b8c0: 66 0f 6e c2           movd   %edx,%xmm0',
+    '  11b8c4: c3                    ret',
+  ].join('\n');
+  assert.throws(
+    () => assertX64SharedLibFloat16Abi('/sdk/libcangjie-std-core.so', brokenCoreSo, ['__extendhfsf2']),
+    /libcangjie-std-core\.so: __extendhfsf2 does not read %xmm0/,
+  );
+
+  const brokenMathSo = [
+    '0000000000042400 <__truncdfhf2@@Base>:',
+    '   4240a: 66 48 0f 7e c2        movq   %xmm0,%rdx',
+    '   424be: 09 c8                 or     %ecx,%eax',
+    '   424c0: c3                    ret',
+  ].join('\n');
+  assert.throws(
+    () => assertX64SharedLibFloat16Abi('/sdk/libcangjie-std-math.so', brokenMathSo, ['__truncdfhf2']),
+    /libcangjie-std-math\.so: __truncdfhf2 does not write %xmm0/,
+  );
+});
+
+const hasLinuxX64SharedLibTools =
+  hasLinuxX64ClangAndObjdump &&
+  spawnSync('nm', ['--version']).status === 0;
+
+test(
+  'verifyX64SdkFloat16Abi agrees with real Clang, nm, and objdump on real x86-64 archives + shared libraries (red-green)',
+  { skip: !hasLinuxX64SharedLibTools },
+  (t) => {
+    const { cc } = resolveLinuxLlvmCompilers(linuxX64);
+    const work = fixture(t);
+    const sdk = path.join(work, 'sdk');
+    const archive = path.join(sdk, 'lib', linuxX64.tuple, 'libclang_rt-builtins.a');
+    const rtDir = path.join(sdk, 'runtime/lib', linuxX64.tuple);
+    const coreSo = path.join(rtDir, 'libcangjie-std-core.so');
+    const mathSo = path.join(rtDir, 'libcangjie-std-math.so');
+    const emptySo = path.join(rtDir, 'libcangjie-runtime.so');
+    fs.mkdirSync(path.dirname(archive), { recursive: true });
+    fs.mkdirSync(rtDir, { recursive: true });
+
+    const allSrc = path.join(work, 'all.c');
+    const coreSrc = path.join(work, 'core.c');
+    const mathSrc = path.join(work, 'math.c');
+    const emptySrc = path.join(work, 'empty.c');
+    const helperBody = `
+#include <stdint.h>
+#ifdef USE_FLOAT16
+typedef _Float16 half_t;
+#else
+typedef uint16_t half_t;
+#endif
+static uint16_t to_bits(half_t h) { union { half_t f; uint16_t i; } u = { .f = h }; return u.i; }
+static half_t from_bits(uint16_t i) { union { half_t f; uint16_t i; } u = { .i = i }; return u.f; }
+`;
+    fs.writeFileSync(
+      allSrc,
+      helperBody +
+        `float __extendhfsf2(half_t a) { uint32_t b = (uint32_t)to_bits(a) << 13; union { uint32_t i; float f; } u = { .i = b }; return u.f; }
+double __extendhfdf2(half_t a) { return (double)__extendhfsf2(a); }
+half_t __truncsfhf2(float a) { union { float f; uint32_t i; } u = { .f = a }; return from_bits((uint16_t)(u.i >> 13)); }
+half_t __truncdfhf2(double a) { return __truncsfhf2((float)a); }
+`,
+    );
+    fs.writeFileSync(
+      coreSrc,
+      helperBody +
+        `float __extendhfsf2(half_t a) { uint32_t b = (uint32_t)to_bits(a) << 13; union { uint32_t i; float f; } u = { .i = b }; return u.f; }\n`,
+    );
+    fs.writeFileSync(
+      mathSrc,
+      helperBody +
+        `half_t __truncsfhf2(float a) { union { float f; uint32_t i; } u = { .f = a }; return from_bits((uint16_t)(u.i >> 13)); }
+half_t __truncdfhf2(double a) { return __truncsfhf2((float)a); }
+`,
+    );
+    fs.writeFileSync(emptySrc, 'int unrelated_helper(int x) { return x + 1; }\n');
+
+    const runTool = (cmd, args) => {
+      const res = spawnSync(cmd, args, { encoding: 'utf8' });
+      assert.equal(res.status, 0, `${cmd} ${args.join(' ')}: ${res.stderr}`);
+    };
+    const objPath = path.join(work, 'all.o');
+    runTool(cc, ['-O2', '-c', '-DUSE_FLOAT16', allSrc, '-o', objPath]);
+    runTool('ar', ['rcs', archive, objPath]);
+    runTool(cc, ['-O2', '-fPIC', '-shared', emptySrc, '-o', emptySo]);
+    runTool(cc, ['-O2', '-fPIC', '-shared', '-DUSE_FLOAT16', mathSrc, '-o', mathSo]);
+
+    // RED: fixed archive + stale uint16_t libcangjie-std-core.so fails closed.
+    runTool(cc, ['-O2', '-fPIC', '-shared', coreSrc, '-o', coreSo]);
+    assert.throws(
+      () => verifyX64SdkFloat16Abi(sdk, linuxX64, { nm: 'nm', objdump: 'objdump' }),
+      /libcangjie-std-core\.so: __extendhfsf2 does not read %xmm0/,
+    );
+
+    // GREEN: fixed archive + SSE2 _Float16 libcangjie-std-core.so + libcangjie-std-math.so passes.
+    runTool(cc, ['-O2', '-fPIC', '-shared', '-DUSE_FLOAT16', coreSrc, '-o', coreSo]);
+    const verified = verifyX64SdkFloat16Abi(sdk, linuxX64, { nm: 'nm', objdump: 'objdump' });
+    assert.deepEqual(verified.archiveSymbols, [...X64_FLOAT16_BUILTIN_SYMBOLS]);
+    assert.deepEqual(verified.sharedLibraries, [
+      { file: coreSo, symbols: ['__extendhfsf2'] },
+      { file: mathSo, symbols: ['__truncsfhf2', '__truncdfhf2'] },
+    ]);
   },
 );

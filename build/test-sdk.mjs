@@ -8,6 +8,7 @@ import { ensureDir, main, parseCliArgs, repo, rmrf, run, runCapture } from './co
 import { CI_TEST_SHARDS, CI_TEST_WORKER_LIMIT } from './ci/config.mjs';
 import { jobs } from './lib/budget.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { verifyX64SdkFloat16Abi } from './lib/sdk-install.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { sdkPlatform } from './lib/platforms.mjs';
 import { missingCrossOverlay } from './package/layout.mjs';
@@ -54,9 +55,10 @@ const smokeSources = {
   // std.ast.cjo depends on flatbuffers.cjo, so an SDK packaged without it cannot compile this file.
   '07_std_ast.cj':
     'import std.ast.*\n\nmain(): Int64 {\n    let decl = parseDecl(quote(func answer(): Int64 { 42 }))\n    println((decl as FuncDecl).getOrThrow().identifier.value)\n    return 0\n}',
-  // Runtime Float16 conversions exercise __trunc{d,s}fhf2 and __extendhf{d,s}f2 in libclang_rt-builtins.a.
+  // Runtime Float16 conversions exercise __trunc{d,s}fhf2 and __extendhf{d,s}f2 in libclang_rt-builtins.a
+  // and (with --dy-std) in libcangjie-std-core.so / libcangjie-std-math.so.
   '08_float16_abi.cj':
-    'func f64ToF16(x: Float64): Float16 { Float16(x) }\nfunc f16ToF64(x: Float16): Float64 { Float64(x) }\nfunc f32ToF16(x: Float32): Float16 { Float16(x) }\nfunc f16ToF32(x: Float16): Float32 { Float32(x) }\n\nmain(): Int64 {\n    let xs = [2048.0, 1.5, -42.25]\n    let d = f16ToF64(f64ToF16(xs[0]))\n    let f = f16ToF32(f32ToF16(Float32(xs[1])))\n    let n = f16ToF64(f64ToF16(xs[2]))\n    println("${d} ${f} ${n}")\n    if (d == 2048.0 && f == 1.5f32 && n == -42.25) { return 0 } else { return 1 }\n}',
+    'import std.math.*\nimport std.math.numeric.*\n\nfunc f64ToF16(x: Float64): Float16 { Float16(x) }\nfunc f16ToF64(x: Float16): Float64 { Float64(x) }\nfunc f32ToF16(x: Float32): Float16 { Float16(x) }\nfunc f16ToF32(x: Float16): Float32 { Float32(x) }\n\nfunc throwsOnInf(x: Float16): Bool {\n    try {\n        let _ = acos(x)\n        return false\n    } catch (_: IllegalArgumentException) {\n        return true\n    }\n}\n\nmain(): Int64 {\n    let xs = [2048.0, 1.5, -42.25]\n    let d = f16ToF64(f64ToF16(xs[0]))\n    let f = f16ToF32(f32ToF16(Float32(xs[1])))\n    let n = f16ToF64(f64ToF16(xs[2]))\n    let dec = Decimal(0.1234556575f16)\n    let nanOk = asin(Float16.NaN).isNaN()\n    let infOk = throwsOnInf(Float16.Inf) && throwsOnInf(-Float16.Inf)\n    println("${d} ${f} ${n} ${dec} ${nanOk} ${infOk}")\n    if (d == 2048.0 && f == 1.5f32 && n == -42.25 && dec.toString() == "0.12347412109375" && nanOk && infOk) { return 0 } else { return 1 }\n}',
   'macro_demo/app/main.cj':
     'import mymacros.*\n\nmain(): Int64 {\n    @Twice(println("tick"))\n    return 0\n}',
   'macro_demo/mymacros/def.cj':
@@ -352,11 +354,14 @@ export async function installedLanguage(inputs, sdk, platform, work, env) {
 async function test(options, work) {
   const sdk = path.resolve(options.sdk);
   const platform = sdkPlatform(options.platform);
-  if (platform.os === 'linux' && ['smoke', 'installed'].includes(options.mode))
-    verifyLinuxElfGlibcCeiling(sdk, {
-      hostTuple: platform.tuple,
-      requireAnchors: ['bin/cjc', 'runtime/lib/' + platform.tuple + '/libcangjie-runtime.so'],
-    });
+  if (['smoke', 'installed'].includes(options.mode)) {
+    if (platform.os === 'linux')
+      verifyLinuxElfGlibcCeiling(sdk, {
+        hostTuple: platform.tuple,
+        requireAnchors: ['bin/cjc', 'runtime/lib/' + platform.tuple + '/libcangjie-runtime.so'],
+      });
+    verifyX64SdkFloat16Abi(sdk, platform);
+  }
   const platformName = platform.platform;
   const env = cleanSdkEnvironment(sdk, platform.key);
   if (platform.os === 'win32') env.cjStackSize = '64MB';
@@ -381,7 +386,7 @@ async function test(options, work) {
       '7',
       'SOFE_CAUGHT_OK',
       'answer',
-      '2048.000000 1.500000 -42.250000',
+      '2048.000000 1.500000 -42.250000 0.12347412109375 true true',
     ];
     for (const [index, file] of Object.keys(smokeSources)
       .filter((name) => name.startsWith('0'))
@@ -390,6 +395,12 @@ async function test(options, work) {
       run(cjc, [file, '-o', binary], opts);
       assert.equal(runCapture(binary, [], opts).trim(), expected[index], file);
       console.log('PASS smoke ' + file);
+      if (file === '08_float16_abi.cj' && platform.os === 'linux') {
+        const dyBinary = path.join(work, path.basename(file, '.cj') + '_dystd' + platform.exe);
+        run(cjc, ['--dy-std', file, '-o', dyBinary], opts);
+        assert.equal(runCapture(dyBinary, [], opts).trim(), expected[index], file + ' (--dy-std)');
+        console.log('PASS smoke ' + file + ' (--dy-std)');
+      }
     }
     const macros = work + '/macro_demo';
     const app = macros + '/app/sample' + platform.exe;

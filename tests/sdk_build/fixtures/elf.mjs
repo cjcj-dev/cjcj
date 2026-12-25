@@ -21,10 +21,37 @@ export function versionNeeds(...versions) {
   ].join('\n');
 }
 
+const SSE2_F16_DISASM = [
+  '0000000000000000 <__extendhfsf2>:',
+  '       0: 66 0f c5 c0 00                pextrw $0x0, %xmm0, %eax',
+  '      75: 66 0f 6e c6                   movd   %esi, %xmm0',
+  '      79: c3                            retq',
+  '0000000000000000 <__extendhfdf2>:',
+  '       0: 66 0f c5 c0 00                pextrw $0x0, %xmm0, %eax',
+  '      84: 66 48 0f 6e c2                movq   %rdx, %xmm0',
+  '      89: c3                            retq',
+  '0000000000000000 <__truncsfhf2>:',
+  '       0: 66 0f 7e c2                   movd   %xmm0, %edx',
+  '      9c: 66 0f c4 c0 00                pinsrw $0x0, %eax, %xmm0',
+  '      a1: c3                            retq',
+  '0000000000000000 <__truncdfhf2>:',
+  '       a: 66 48 0f 7e c2                movq   %xmm0, %rdx',
+  '      bc: 66 0f c4 c0 00                pinsrw $0x0, %eax, %xmm0',
+  '      c1: c3                            retq',
+].join('\n');
+
+const INTEGER_F16_EXTEND_DISASM = [
+  '0000000000000000 <__extendhfsf2>:',
+  '       0: 89 f9                         movl   %edi, %ecx',
+  '      70: 66 0f 6e c2                   movd   %edx, %xmm0',
+  '      74: c3                            retq',
+].join('\n');
+
 export function fixtureNativeTools(dir) {
   const preload = path.join(dir, 'native-tools.mjs');
   fs.writeFileSync(preload, `
 import cp from 'node:child_process';
+import fs from 'node:fs';
 const spawn = cp.spawnSync;
 cp.spawnSync = (cmd, args, opts) => {
   if (cmd === 'readelf' && args[0] === '-W' && args[1] === '-V' && opts.env.LC_ALL === 'C') {
@@ -32,6 +59,16 @@ cp.spawnSync = (cmd, args, opts) => {
       ? ${JSON.stringify(versionNeeds('GLIBC_2.38'))}
       : ${JSON.stringify(versionNeeds('GLIBC_2.35'))};
     return { status: 0, stdout };
+  }
+  if ((cmd === 'llvm-nm' || cmd.endsWith('/llvm-nm') || cmd === 'nm') && args[0] === '-D' && args[1] === '--defined-only') {
+    const file = args[2];
+    const stdout = file.endsWith('bad-f16.so') ? '000000000011b850 T __extendhfsf2\\n' : '';
+    return { status: 0, stdout };
+  }
+  if ((cmd === 'llvm-objdump' || cmd.endsWith('/llvm-objdump') || cmd === 'objdump') && args[0] === '-d') {
+    const file = args.at(-1);
+    const bad = file.endsWith('bad-f16.so') || (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('BAD_F16_ABI'));
+    return { status: 0, stdout: bad ? ${JSON.stringify(INTEGER_F16_EXTEND_DISASM)} : ${JSON.stringify(SSE2_F16_DISASM)} };
   }
   if (cmd === 'strip' || cmd.endsWith('/llvm-strip')) return { status: 0 };
   return spawn(cmd, args, opts);

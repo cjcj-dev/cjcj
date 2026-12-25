@@ -18,7 +18,7 @@ import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
 import { darwinPackagingExec } from './lib/darwin-cross.mjs';
 import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
-import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
+import { installCjdb, installEnvsetup, verifyX64SdkFloat16Abi } from './lib/sdk-install.mjs';
 import { ensureRosetta } from './setup.mjs';
 import { wasip2Directories } from './wasip2/layout.mjs';
 import { wasip3Directories } from './wasip3/layout.mjs';
@@ -207,6 +207,7 @@ async function pack() {
           'third_party/llvm/' + platform.llvmDirectory + '/' + platform.llvmLibrary,
         ],
       });
+    verifyX64SdkFloat16Abi(sdk, platform);
     const stdxSource = path.join(source, 'stdx');
     const packStdx = target ? isStdxHost(target) : !ci && fs.existsSync(stdxSource);
     if (target || packStdx) assertStdxInstall(stdxSource, platform.tuple);

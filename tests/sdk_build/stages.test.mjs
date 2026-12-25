@@ -621,6 +621,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   const cjc=Buffer.concat([elfHeader(2),fs.readFileSync(parent+'/bin/cjc')]);
   put(parent+'/bin/cjc',cjc);
   put(parent+'/runtime/lib/'+tuple+'/libcangjie-runtime.so',elfHeader());
+  put(parent+'/lib/'+tuple+'/libclang_rt-builtins.a','!<arch>\n');
   put(parent+'/third_party/llvm/lib/libLLVM.so.23.1',elfHeader());
   cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist'],{},fixtureNativeTools(dir));
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
@@ -637,6 +638,7 @@ test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   for(const name of ['LICENSE','envsetup.sh','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
   for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM.so.23.1'])
     put(sdk+'/'+name,elfHeader());
+  put(sdk+'/lib/'+tuple+'/libclang_rt-builtins.a','!<arch>\n');
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
   for(const name of ['modules/'+wasiTuple+'/std/std.core.cjo','lib/'+wasiTuple+'/std.a','runtime/lib/'+wasiTuple+'/rt.a','install-ON/lib/'+wasiTuple+'/std.a'])put(cross+'/'+name);
@@ -3937,15 +3939,22 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
 
   if(process.platform!=='linux')return;
   const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
-  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','LICENSE'])put(path.join(sdk,rel));
+  for(const rel of ['bin/cjc.exe','lib/windows_x86_64_cjnative/libclang_rt-builtins.a','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','LICENSE'])put(path.join(sdk,rel));
   for(const name of windowsLlvmDlls){
     put(path.join(sdk,'third_party/llvm/bin',name));
     put(path.join(sdk,'tools/bin',name));
   }
+  const winF16Disasm=[
+    '0000000000000000 <__extendhfsf2>:\n 0: 66 0f c5 c0 00 pextrw $0x0, %xmm0, %eax',
+    '0000000000000000 <__extendhfdf2>:\n 0: 66 0f c5 c0 00 pextrw $0x0, %xmm0, %eax',
+    '0000000000000000 <__truncsfhf2>:\n 0: 66 0f c4 c0 00 pinsrw $0x0, %eax, %xmm0',
+    '0000000000000000 <__truncdfhf2>:\n 0: 66 0f c4 c0 00 pinsrw $0x0, %eax, %xmm0',
+  ].join('\n');
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
 cp.spawnSync=(cmd,args)=>{
+  if((cmd==='llvm-objdump'||cmd==='objdump')&&args[0]==='-d')return {status:0,stdout:${JSON.stringify(winF16Disasm)}};
   if(args.includes('--format')&&args.includes('zip')){
     const work=args[args.indexOf('-C')+1];
     const root=path.join(work,'cangjie');
