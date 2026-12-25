@@ -15,6 +15,7 @@ internal enum OptionValueKind {
     | NoValues | BackendValue | WarnGroup | DiagnosticValue | EmitChirPhase | ChirMode | SimpleOnOffMode
     | IntegerOverflowMode | SanitizerType | StackTraceFormat | OutputTypeList | CompileTargetList
     | LtoMode | LtoStaticlibFormatValue | BchirPrintMode | MockMode
+    | RuntimeABIValue
 }
 
 private func optionValues(kind: OptionValueKind): Array<OptionValue> {
@@ -90,6 +91,12 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
         case OptionValueKind.LtoMode => [
             value("full", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("thin", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
+        ]
+        case OptionValueKind.RuntimeABIValue => [
+            value("legacy-c", "call CJ_MCC_* entry points through their C ABI stubs (default)", [Backend.ALL],
+                [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
+            value("cangjie", "call pure-Cangjie runtime functions directly", [Backend.ALL],
+                [Group.GLOBAL, Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.LtoStaticlibFormatValue => [
             value("bitcode", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
@@ -246,6 +253,9 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Not import cangjie std.core package by default, only applicable when compiling std.core"),
         OptionDefinition("--freestanding", ID.FREESTANDING, Kind.FLAG, Backend.ALL,
             OptionGroups.GlobalStableVisible, "Compile in freestanding mode without implicit std.core prelude or Cangjie runtime"),
+        OptionDefinition("--runtime-abi", ID.RUNTIME_ABI, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify how generated code calls the Cangjie runtime",
+            values: OptionValueKind.RuntimeABIValue, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--static", ID.STATIC, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Statically link cangjie library"),
         OptionDefinition("--static-std", ID.STATIC_STD, Kind.FLAG, Backend.CJNATIVE,

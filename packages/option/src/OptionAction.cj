@@ -219,6 +219,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.STATIC_STD) { opts.linkStaticStd = Some(true); return handled() }
     if (id == ID.DY_STD) { opts.linkStaticStd = Some(false); return handled() }
     if (id == ID.STATIC_LIBS || id == ID.DY_LIBS || id == ID.STATIC) { return handled() }
+    if (id == ID.RUNTIME_ABI) { return parseRuntimeABI(opts, arg.value) }
     if (id == ID.LTO) { return parseLto(opts, arg.value) }
     if (id == ID.LTO_STATICLIB_FORMAT) {
         opts.emitStaticLibInLTO = Some(arg.value == "native")
@@ -895,6 +896,12 @@ public func SetupConditionalCompilationCfg(opts: GlobalOptions): Bool {
         defaultCfgFilePath, opts.passedWhenKeyValue, opts.expectedWhenNames, true)
     opts.checkUnexpectedCfgNames = foundExpectedNames
     return success
+}
+
+private func parseRuntimeABI(opts: GlobalOptions, value: String): ActionResult {
+    if (value == "legacy-c") { opts.runtimeABI = RuntimeABI.LEGACY_C; return handled() }
+    if (value == "cangjie") { opts.runtimeABI = RuntimeABI.CANGJIE; return handled() }
+    return handled(success: false)
 }
 
 private func parseLto(opts: GlobalOptions, value: String): ActionResult {

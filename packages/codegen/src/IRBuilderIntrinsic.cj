@@ -478,6 +478,9 @@ extend IRBuilder2 {
 
     private func CallMappedIntrinsicWithCGValues(kind: IntrinsicKind, parameters: ArrayList<CGValue>,
         resultType: Option<ArenaTypeRef>): LLVMValueRef {
+        if (let Some(result) <- TryCallCangjieRuntime(kind, parameters)) {
+            return result
+        }
         if (let Some(funcName) <- IntrinsicRuntimeFunctionName(kind)) {
             let result = CallIntrinsicFunction(ResultLLVMType(resultType), funcName, parameters,
                 IntrinsicFunctionAttributes(kind))

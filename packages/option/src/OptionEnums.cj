@@ -68,6 +68,7 @@ public enum ID {
     | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD | TIME_TRACE
     | WASM_JSPI | WASM_STACK_SWITCHING | WASM_WIDE_ARITHMETIC | WASM_FP16
     | WASM_WIT | WASM_WORLD | WASM_ADAPTER | WASM_ASYNC | FREESTANDING
+    | RUNTIME_ABI
 }
 
 
@@ -85,6 +86,8 @@ public enum OptimizationLevel { | O0 | O1 | O2 | O3 | Os | Oz }
 public enum OutputMode { | EXECUTABLE | STATIC_LIB | SHARED_LIB | CHIR | OBJ | CJO }
 public enum CompileTarget { | EXECUTABLE | STATIC_LIB | SHARED_LIB | DEFAULT }
 public enum LTOMode { | FULL_LTO | THIN_LTO | NO_LTO }
+// The ABI used to call runtime entry points from generated code.
+public enum RuntimeABI { | LEGACY_C | CANGJIE }
 public enum SanitizerCoverageType { | SCK_UNKNOW | SCK_NONE | SCK_FUNCTION | SCK_BB }
 public enum StackTraceFormat { | DEFAULT | SIMPLE | ALL }
 public enum OptimizationFlag {
@@ -364,6 +367,7 @@ public func IDIndex(value: ID): Int64 {
         case ID.WASM_ASYNC => 191
         case ID.TARGET_FEATURES => 192
         case ID.FREESTANDING => 195
+        case ID.RUNTIME_ABI => 196
     }
 }
 
@@ -486,6 +490,17 @@ public func CompileTargetIndex(value: CompileTarget): Int64 {
 extend CompileTarget <: Equatable<CompileTarget> {
     public operator func ==(right: CompileTarget): Bool { return CompileTargetIndex(this) == CompileTargetIndex(right) }
     public operator func !=(right: CompileTarget): Bool { return !(this == right) }
+}
+
+extend RuntimeABI <: Equatable<RuntimeABI> {
+    public operator func ==(right: RuntimeABI): Bool {
+        return match ((this, right)) {
+            case (RuntimeABI.LEGACY_C, RuntimeABI.LEGACY_C) => true
+            case (RuntimeABI.CANGJIE, RuntimeABI.CANGJIE) => true
+            case _ => false
+        }
+    }
+    public operator func !=(right: RuntimeABI): Bool { return !(this == right) }
 }
 
 public func LTOModeIndex(value: LTOMode): Int64 {
