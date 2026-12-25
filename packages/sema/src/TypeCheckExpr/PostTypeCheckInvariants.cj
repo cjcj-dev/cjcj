@@ -196,6 +196,9 @@ private class PostTypeCheckInvariantCollector {
             left.propDecl.isSome() != right.propDecl.isSome()) {
             return false
         }
+        if (GetReceiverMode(left) != GetReceiverMode(right)) {
+            return false
+        }
         let leftPropName = left.propDecl?.identifier.Val() ?? ""
         let rightPropName = right.propDecl?.identifier.Val() ?? ""
         if (leftPropName != rightPropName) {
@@ -213,6 +216,9 @@ private class PostTypeCheckInvariantCollector {
         }
         var idx: Int64 = 0
         while (idx < leftTy.paramTys.size) {
+            if (LocalParameterMode(left, idx) != LocalParameterMode(right, idx)) {
+                return false
+            }
             let p1 = typeManager.SubstituteTypeAliasInTy(leftTy.paramTys[idx])
             let p2 = typeManager.SubstituteTypeAliasInTy(rightTy.paramTys[idx])
             if (!SameTy(p1, p2)) {
@@ -240,7 +246,8 @@ private class PostTypeCheckInvariantCollector {
             if (let Some(pd) <- (member as PropDecl)) {
                 let propName = pd.identifier.Val()
                 if (!propName.isEmpty()) {
-                    let propKey = "${pd.TestAttr(Attribute.STATIC)}:${propName}"
+                    let propModeKey = if (pd.TestAttr(Attribute.STATIC)) { 0u8 } else { PropertyMode(pd).WireValue() }
+                    let propKey = "${pd.TestAttr(Attribute.STATIC)}:${propModeKey}:${propName}"
                     if (!seenProps.add(propKey)) {
                         record(PostTypeCheckInvariantKind.DUPLICATE_SYNTHESIZED_MEMBER, pd,
                             "duplicate property '${propName}' in ${ownerKind} '${ownerName}'")

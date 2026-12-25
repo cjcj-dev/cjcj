@@ -94,13 +94,16 @@ private class InvariantTestCjoTypeManager <: CjoTypeManager {
 
 private func runFreestandingSemaWithHook(
     source: String,
-    preTypeCheckMutator!: (Package) -> Unit = { _ => () }
+    preTypeCheckMutator!: (Package) -> Unit = { _ => () },
+    enableLocalMode!: Bool = false,
+    pkgName!: String = "invariant_pkg"
 ): (Package, TypeManager, InvariantTestDiagRecorder, UInt64) {
     let opts = OptionGlobalOptions()
     opts.freestanding = true
     opts.implicitPrelude = false
     opts.disableReflection = true
     opts.outputMode = OutputMode.STATIC_LIB
+    opts.enableLocalMode = enableLocalMode
 
     let sm = SourceManager()
     let fileId = sm.AddSource("invariant_fixture.cj", source)
@@ -109,11 +112,13 @@ private func runFreestandingSemaWithHook(
     let recorder = InvariantTestDiagRecorder(diag)
     diag.RegisterHandler(recorder)
 
-    let file = Parser(fileId, source, diag, sm).ParseTopLevel()
+    let parser = Parser(fileId, source, diag, sm)
+    parser.SetCompileOptions(opts)
+    let file = parser.ParseTopLevel()
     file.fileName = "invariant_fixture.cj"
     file.filePath = "invariant_fixture.cj"
     file.fileHash = 957958u64
-    let pkg = Package("invariant_pkg")
+    let pkg = Package(pkgName)
     pkg.files.add(file)
     file.curPackage = Some(pkg)
     AddCurFile(pkg)
@@ -406,5 +411,165 @@ public func compute(x: Int32): Int32 {
         @Expect(diag2.GetErrorCount(), 1u64)
         @Expect(hasInvariantDiagContaining(rec2, "untyped synthetic 'call_expr'"))
         @Expect(hasInvariantDiagContaining(rec2, "in variable 'globalSeed'"))
+    }
+
+    @TestCase
+    func allowsPrimaryCtorWithLocalModeExclaveOverloadsAndModalProperties(): Unit {
+        let source = #"
+package std.core
+
+public interface Any {}
+public interface CType {}
+
+public open class Object <: Any {
+    public const init() {}
+    public exclave const init(this @local!) {}
+    public exclave const init(this @local?) {}
+}
+
+public class IterData {
+    public var pos: Int64 = 0
+}
+
+public class LocalIter {
+    LocalIter(let data: IterData) {}
+
+    exclave init(this @local!, data: IterData @local!) {
+        this.data = data
+    }
+
+    exclave init(this @local?, data: IterData @local?) {
+        this.data = data
+    }
+
+    public prop current: IterData {
+        get() {
+            data
+        }
+    }
+
+    public prop current: IterData @local! {
+        get() {
+            exclave { data }
+        }
+    }
+
+    public prop current: IterData @local? {
+        get() {
+            exclave { data }
+        }
+    }
+}
+"#
+        let (pkg, tm, recorder, errors) = runFreestandingSemaWithHook(
+            source, enableLocalMode: true, pkgName: "std.core")
+        @Expect(errors, 0u64)
+        @Expect(recorder.records.isEmpty())
+        @Expect(CollectPostTypeCheckInvariants(pkg, tm).isEmpty())
+    }
+
+    @TestCase
+    func catchesDuplicateSynthesizedLocalModeOverloadsWithIdenticalQualifiers(): Unit {
+        let source = #"
+package std.core
+
+public interface Any {}
+public interface CType {}
+
+public open class Object <: Any {
+    public const init() {}
+    public exclave const init(this @local!) {}
+    public exclave const init(this @local?) {}
+}
+
+public class IterData {
+    public var pos: Int64 = 0
+}
+
+public class LocalBox {
+    public var data: IterData
+    public init(data: IterData) {
+        this.data = data
+    }
+    public prop item: IterData @local! {
+        get() {
+            exclave { data }
+        }
+    }
+}
+"#
+        let (pkg, tm, _, baselineErrors) = runFreestandingSemaWithHook(
+            source, enableLocalMode: true, pkgName: "std.core")
+        @Assert(baselineErrors, 0u64)
+
+        var dataTyOpt: Option<Ty> = None
+        var boxClsOpt: Option<ClassDecl> = None
+        for (decl in pkg.files[0].decls) {
+            if (let Some(cls) <- (decl as ClassDecl)) {
+                if (cls.identifier.Val() == "IterData") {
+                    dataTyOpt = cls.GetTy()
+                } else if (cls.identifier.Val() == "LocalBox") {
+                    boxClsOpt = Some(cls)
+                }
+            }
+        }
+        let dataTy = dataTyOpt.getOrThrow()
+        let boxCls = boxClsOpt.getOrThrow()
+        let boxBody = boxCls.body.getOrThrow()
+        let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
+
+        let makeModalSynthMethod = { receiverMode: ASTMode, paramMode: ASTMode =>
+            let fn = FuncDecl()
+            fn.identifier = SrcIdentifier("probe")
+            fn.outerDecl = Some(boxCls)
+            fn.EnableAttr(Attribute.COMPILER_ADD)
+            var cfg = FuncTyConfig()
+            cfg.paramModes = [paramMode]
+            fn.SetTy(tm.GetFunctionTy([dataTy], unitTy, cfg: cfg))
+            let fb = FuncBody()
+            let pl = FuncParamList()
+            if (receiverMode != ASTMode.NOT) {
+                pl.receiverModal = Some(ASTModalInfo(receiverMode, Position(), Position(), Position()))
+            }
+            fb.paramLists.add(pl)
+            fn.funcBody = Some(fb)
+            fn
+        }
+
+        // Distinct local-mode receiver and parameter qualifiers must be accepted.
+        boxBody.decls.add(makeModalSynthMethod(ASTMode.NOT, ASTMode.NOT))
+        boxBody.decls.add(makeModalSynthMethod(ASTMode.FULL, ASTMode.FULL))
+        boxBody.decls.add(makeModalSynthMethod(ASTMode.HALF, ASTMode.HALF))
+        boxBody.decls.add(makeModalSynthMethod(ASTMode.NOT, ASTMode.FULL))
+
+        let diagClean = DiagnosticEngine()
+        let cleanRecorder = InvariantTestDiagRecorder(diagClean)
+        diagClean.RegisterHandler(cleanRecorder)
+        @Expect(CheckPostTypeCheckInvariants(pkg, diagClean, tm))
+        @Expect(diagClean.GetErrorCount(), 0u64)
+
+        // Injecting a duplicate synthesized method with identical local-mode qualifiers must be caught.
+        boxBody.decls.add(makeModalSynthMethod(ASTMode.FULL, ASTMode.FULL))
+        let diagDup = DiagnosticEngine()
+        let dupRecorder = InvariantTestDiagRecorder(diagDup)
+        diagDup.RegisterHandler(dupRecorder)
+        @Expect(!CheckPostTypeCheckInvariants(pkg, diagDup, tm))
+        @Expect(diagDup.GetErrorCount(), 1u64)
+        @Expect(hasInvariantDiagContaining(dupRecorder,
+            "duplicate synthesized method 'probe' in class 'LocalBox' without distinct overload"))
+
+        // Injecting a duplicate property with identical local-mode qualifier must also be caught.
+        let dupProp = PropDecl()
+        dupProp.identifier = SrcIdentifier("item")
+        dupProp.outerDecl = Some(boxCls)
+        dupProp.resolvedMode = ASTMode.FULL
+        dupProp.EnableAttr(Attribute.COMPILER_ADD)
+        boxBody.decls.add(dupProp)
+        let diagDupProp = DiagnosticEngine()
+        let dupPropRecorder = InvariantTestDiagRecorder(diagDupProp)
+        diagDupProp.RegisterHandler(dupPropRecorder)
+        @Expect(!CheckPostTypeCheckInvariants(pkg, diagDupProp, tm))
+        @Expect(hasInvariantDiagContaining(dupPropRecorder,
+            "duplicate property 'item' in class 'LocalBox'"))
     }
 }
