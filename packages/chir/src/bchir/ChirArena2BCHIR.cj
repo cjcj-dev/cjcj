@@ -523,7 +523,8 @@ private func ArenaBchirLiteral(compiler: CHIR2BCHIR, code: BCHIRDefinition, type
                     TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
                     code.Push8Bytes(BCHIRCellFromUInt64(row.bits))
                 case TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT16 =>
-                    code.PushCell(Int64(Float32(Float64.fromBits(row.bits)).toBits()))
+                    // Round to the literal's own type first: the cell holds Float32 bits.
+                    code.PushCell(Int64(Float32(CutOffHighBits(Float64.fromBits(row.bits), kind)).toBits()))
                 case _ => code.PushCell(Int64(row.bits & 0xffffffffu64))
             }
         case 4 => code.PushOp(OpCode.RUNE); code.PushCell(Int64(row.bits))

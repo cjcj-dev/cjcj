@@ -1,5 +1,6 @@
 package cjcj::chir.bchir
 
+import cjcj::chir.{CutOffHighBits, TypeKind}
 import std.collection.*
 
 public enum InterpreterValueKind {
@@ -128,7 +129,9 @@ public class InterpreterValue {
     }
 
     public static func MakeFloat(kind: InterpreterValueKind, value: Float64): InterpreterValue {
-        let normalized = if (kind == InterpreterValueKind.IFLOAT16 || kind == InterpreterValueKind.IFLOAT32) {
+        let normalized = if (kind == InterpreterValueKind.IFLOAT16) {
+            CutOffHighBits(value, TypeKind.TYPE_FLOAT16)
+        } else if (kind == InterpreterValueKind.IFLOAT32) {
             Float64(Float32(value))
         } else {
             value
