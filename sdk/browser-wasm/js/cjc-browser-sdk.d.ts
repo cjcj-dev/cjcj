@@ -43,6 +43,7 @@ export function detectFeatures(g?: typeof globalThis): EngineFeatures;
 export function checkFlagSupport(flags: Partial<FlagSet>, features?: EngineFeatures): Array<{ flag: string; key: FlagKey; feature: string; help: string }>;
 export function resolveFlags(spec?: FlagSpec, features?: EngineFeatures): FlagSet;
 export function buildCjcArgs(o?: { flags?: Partial<FlagSet>; optLevel?: OptLevel; outputType?: OutputType; jsAssets?: string[]; extraArgs?: string[] }): string[];
+export function flagsToLlvmFeatures(flags?: Partial<FlagSet>): string;
 
 export function toBytes(v: string | ArrayBuffer | ArrayBufferView): Uint8Array;
 export function sha256Hex(bytes: string | ArrayBuffer | ArrayBufferView, g?: typeof globalThis): Promise<string | null>;
@@ -81,10 +82,24 @@ export interface Diagnostic {
 export function normalizeDiagnostic(d: Partial<Diagnostic>): Diagnostic;
 export function formatDiagnostic(d: Diagnostic): string;
 
+export type BackendMode = 'auto' | 'fast' | 'llvm';
+
+export interface LlvmWasmBackend {
+  compileAndLink(req: {
+    irFiles: Array<{ name: string; content: string }>;
+    optLevel: OptLevel;
+    wasmFeatures: string;
+    ldArgs: string[];
+    archiveFiles: Array<{ path: string; bytes: Uint8Array }>;
+  }): Promise<{ ok: boolean; wasmBytes?: Uint8Array; stderr?: string; stats?: Record<string, unknown> }>;
+  dispose?(): void;
+}
+
 export interface CompileOptions {
   flags?: FlagSpec;
   optLevel?: OptLevel;
   outputType?: OutputType;
+  backendMode?: BackendMode;
   entry?: string;
   packageName?: string;
   jsAssets?: string[];
@@ -164,6 +179,12 @@ export interface CjcBrowserCompilerOptions {
   glueSource?: string;
   glueModule?: any;
   stdlibManifestUrl?: string;
+  stdlibArchivesManifestUrl?: string;
+  llvmBackendUrl?: string;
+  llvmWasmUrl?: string;
+  llvmBackend?: LlvmWasmBackend;
+  llvmBackendOptions?: Record<string, unknown>;
+  backendMode?: BackendMode;
   flags?: FlagSpec;
   requireFlags?: FlagSpec;
   backend?: CjcCompilerAbiV1;

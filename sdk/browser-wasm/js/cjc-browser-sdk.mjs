@@ -168,6 +168,20 @@ export function buildCjcArgs({ flags, optLevel = 'O2', outputType = 'exe', jsAss
   return args;
 }
 
+/** Map resolved FlagSet to LLVM 23 WebAssembly target feature string for llvm-wasm-backend. */
+export function flagsToLlvmFeatures(flags = {}) {
+  const feats = [
+    '+simd128', '+bulk-memory', '+mutable-globals', '+nontrapping-fptoint',
+    '+sign-ext', '+multivalue', '+reference-types', '+exception-handling',
+  ];
+  if (flags.tailCall) feats.push('+tail-call');
+  if (flags.relaxedSimd) feats.push('+relaxed-simd');
+  if (flags.wideArithmetic) feats.push('+wide-arithmetic');
+  if (flags.fp16) feats.push('+fp16');
+  if (flags.threads) feats.push('+atomics');
+  return feats.join(',');
+}
+
 // ---------------------------------------------------------------------------------------------
 // Bytes / hashing helpers
 // ---------------------------------------------------------------------------------------------
@@ -684,10 +698,33 @@ export async function createCjcBrowserCompiler(options = {}) {
   try { const v = raw.version(); compilerInfo = typeof v === 'string' ? JSON.parse(v) : v; } catch (e) { throw new CjcSdkError('COMPILER_LOAD', `version() failed: ${e?.message ?? e}`, e); }
   if (compilerInfo.abi !== ABI_VERSION) throw new CjcSdkError('ABI_MISMATCH', `cjc-compiler reports ABI ${compilerInfo.abi}, SDK speaks ${ABI_VERSION}`);
 
+  // ---- optional Module 2: Emscripten LLVM 23 + lld (wasm-ld) backend (Design B-Split)
+  let llvmBackend = options.llvmBackend ?? null;
+  if (!llvmBackend && options.llvmBackendUrl) {
+    const fetchFn = options.fetch ?? g.fetch?.bind(g);
+    let mod;
+    try { mod = await import(/* @vite-ignore */ /* webpackIgnore: true */ options.llvmBackendUrl); }
+    catch (e) {
+      if (typeof fetchFn === 'function' && /^https?:/i.test(options.llvmBackendUrl)) {
+        const r = await fetchFn(options.llvmBackendUrl);
+        if (!r.ok) throw new CjcSdkError('LLVM_BACKEND_FETCH', `Loading ${options.llvmBackendUrl} failed: HTTP ${r.status}`);
+        mod = await importFromSource(await r.text(), g);
+      } else { throw e; }
+    }
+    const init = mod.createLlvmWasmBackend ?? mod.default;
+    if (typeof mod.compileAndLink === 'function') llvmBackend = mod;
+    else if (typeof init === 'function') llvmBackend = await init({ wasmUrl: options.llvmWasmUrl, ...(options.llvmBackendOptions ?? {}) });
+    else throw new CjcSdkError('ABI_MISMATCH', 'llvmBackendUrl module exports neither compileAndLink nor default factory');
+  }
+  const defaultBackendMode = options.backendMode ?? (llvmBackend ? 'auto' : 'fast');
+
   // ---- std assets -> SDK VFS -> compiler VFS
   let assets = null;
   if (options.stdlibManifestUrl) {
     assets = await loadAssetManifest(vfs, options.stdlibManifestUrl, { fetch: options.fetch, onProgress: options.onAssetProgress, verify: options.verifyAssets ?? true });
+  }
+  if (options.stdlibArchivesManifestUrl) {
+    await loadAssetManifest(vfs, options.stdlibArchivesManifestUrl, { fetch: options.fetch, onProgress: options.onAssetProgress, verify: options.verifyAssets ?? true });
   }
   async function syncVfs() {
     const { write, remove } = vfs.takeChanges();
@@ -739,9 +776,10 @@ export async function createCjcBrowserCompiler(options = {}) {
     catch (e) { return fail(e.code ?? 'BAD_OPTION', e.message, { diagnostics: prep.diagnostics, outputType }); }
     stageSources(files);
     await syncVfs();
+    const backendMode = opts.backendMode ?? defaultBackendMode;
     const request = {
       abi: ABI_VERSION, files, entry: opts.entry ?? null, outputType, optLevel, flags: prep.flags, args: argv,
-      packageName: opts.packageName ?? null, jsAssets: opts.jsAssetFiles ?? [],
+      packageName: opts.packageName ?? null, jsAssets: opts.jsAssetFiles ?? [], backendMode,
     };
     let result;
     try {
@@ -753,7 +791,43 @@ export async function createCjcBrowserCompiler(options = {}) {
     if (!result.ok || diagnostics.some(d => d.severity === 'error')) {
       return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
     }
-    const wasmBytes = toBytes(await raw.takeArtifact('wasm')).slice();
+    let wasmBytes;
+    const irFiles = Array.isArray(result.irFiles) && result.irFiles.length ? result.irFiles
+      : (result.artifactKind === 'll' ? [{ name: 'main.ll', content: textDecoder.decode(toBytes(await raw.takeArtifact('ll'))) }] : null);
+    if (irFiles) {
+      if (!llvmBackend) {
+        diagnostics.push(sdkDiag('error', 'SDK_NO_LLVM_BACKEND', 'Compiler emitted LLVM IR (.ll) but no llvm-wasm-backend was configured'));
+        return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
+      }
+      const archiveFiles = vfs.list('/sdk')
+        .filter(p => p.endsWith('.a') || p.endsWith('.o'))
+        .map(p => ({ path: p, bytes: vfs.readFile(p) }));
+      const tLlvm = (g.performance ?? Date).now();
+      let linkRes;
+      try {
+        linkRes = await llvmBackend.compileAndLink({
+          irFiles,
+          optLevel,
+          wasmFeatures: flagsToLlvmFeatures(prep.flags),
+          ldArgs: result.ldArgs ?? [],
+          archiveFiles,
+        });
+      } catch (e) {
+        diagnostics.push(sdkDiag('error', 'LLVM_BACKEND_ERROR', `llvm-wasm-backend crashed: ${e?.message ?? e}`));
+        return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
+      }
+      stats.llvmMs = (g.performance ?? Date).now() - tLlvm;
+      stats.pipeline = 'cjc-frontend+llvm-wasm';
+      if (linkRes?.stats) stats.llvmStats = linkRes.stats;
+      if (!linkRes?.ok || !linkRes.wasmBytes) {
+        diagnostics.push(sdkDiag('error', 'LLVM_BACKEND_ERROR', linkRes?.stderr || 'llvm-wasm-backend failed to produce .wasm'));
+        return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
+      }
+      wasmBytes = toBytes(linkRes.wasmBytes).slice();
+    } else {
+      stats.pipeline = 'single-wasm';
+      wasmBytes = toBytes(await raw.takeArtifact('wasm')).slice();
+    }
     if (!isWasm(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'Compiler returned bytes without a \\0asm header'));
     else if (!WebAssembly.validate(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'WebAssembly.validate() rejected the compiled module (engine lacks a feature the module uses?)'));
     let jsGlue = result.jsGlue ?? null;
@@ -781,6 +855,8 @@ export async function createCjcBrowserCompiler(options = {}) {
         sdk: SDK_VERSION, abi: ABI_VERSION, compiler: compilerInfo, engine: features,
         defaultFlags: resolved, unsupportedByEngine: checkFlagSupport(resolved, features),
         stdlibFiles: vfs.list('/sdk').length,
+        hasLlvmBackend: !!llvmBackend,
+        backendMode: defaultBackendMode,
       };
     },
     buildArgs(opts = {}) {
@@ -818,7 +894,7 @@ export async function createCjcBrowserCompiler(options = {}) {
       if (run.error) c.diagnostics.push(sdkDiag('error', run.error.kind === 'trap' ? 'RUNTIME_TRAP' : 'RUNTIME_ERROR', `${run.error.name}: ${run.error.message}`));
       return { ...c, ok: c.ok && run.ok, run, stdout: run.stdout, stderr: run.stderr, exitCode: run.exitCode, results: run.results, exports: run.exports };
     },
-    dispose() { raw.dispose?.(); try { glueModule?.dispose?.(); } catch { /* ignore */ } },
+    dispose() { raw.dispose?.(); llvmBackend?.dispose?.(); try { glueModule?.dispose?.(); } catch { /* ignore */ } },
   };
   return compiler;
 }

@@ -18,6 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 COMPILER_DIR="$REPO_ROOT/sdk/browser-wasm/compiler"
+LLVM_BACKEND_DIR=""
 STDLIB_DIR=""
 OUT_DIR="$REPO_ROOT/dist/browser-wasm-sdk"
 VERSION="0.0.8"
@@ -25,11 +26,12 @@ ALLOW_STUB=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --compiler-dir) COMPILER_DIR="$2"; shift 2 ;;
-    --stdlib-dir)   STDLIB_DIR="$2"; shift 2 ;;
-    --out-dir)      OUT_DIR="$2"; shift 2 ;;
-    --version)      VERSION="$2"; shift 2 ;;
-    --allow-stub)   ALLOW_STUB=1; shift ;;
+    --compiler-dir)     COMPILER_DIR="$2"; shift 2 ;;
+    --llvm-backend-dir) LLVM_BACKEND_DIR="$2"; shift 2 ;;
+    --stdlib-dir)       STDLIB_DIR="$2"; shift 2 ;;
+    --out-dir)          OUT_DIR="$2"; shift 2 ;;
+    --version)          VERSION="$2"; shift 2 ;;
+    --allow-stub)       ALLOW_STUB=1; shift ;;
     -h|--help)
       sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -72,7 +74,17 @@ else
   exit 1
 fi
 
-# 3. Optional preloaded .cjo stdlib assets -> assets/ + stdlib-manifest.json
+# 2b. Optional Module 2: Emscripten LLVM 23 + wasm-ld backend (Design B-Split)
+if [[ -n "$LLVM_BACKEND_DIR" ]]; then
+  if [[ ! -f "$LLVM_BACKEND_DIR/llvm-wasm-backend.wasm" || ! -f "$LLVM_BACKEND_DIR/llvm-wasm-backend.mjs" ]]; then
+    echo "error: missing llvm-wasm-backend.{wasm,mjs} in $LLVM_BACKEND_DIR" >&2
+    exit 1
+  fi
+  cp "$LLVM_BACKEND_DIR/llvm-wasm-backend.wasm" "$ROOT/llvm-wasm-backend.wasm"
+  cp "$LLVM_BACKEND_DIR/llvm-wasm-backend.mjs" "$ROOT/llvm-wasm-backend.mjs"
+fi
+
+# 3. Optional preloaded .cjo stdlib assets (and .a archives when LLVM backend is bundled) -> assets/ + stdlib-manifest.json
 if [[ -n "$STDLIB_DIR" ]]; then
   CJO_SRC="$STDLIB_DIR/modules/wasm32_js_cjnative"
   if [[ ! -d "$CJO_SRC" ]]; then
@@ -81,6 +93,14 @@ if [[ -n "$STDLIB_DIR" ]]; then
   fi
   mkdir -p "$ROOT/assets/modules/wasm32_js_cjnative"
   cp -a "$CJO_SRC/." "$ROOT/assets/modules/wasm32_js_cjnative/"
+  if [[ -n "$LLVM_BACKEND_DIR" && -d "$STDLIB_DIR/lib/wasm32_js_cjnative" ]]; then
+    mkdir -p "$ROOT/assets/lib/wasm32_js_cjnative"
+    cp -a "$STDLIB_DIR/lib/wasm32_js_cjnative/." "$ROOT/assets/lib/wasm32_js_cjnative/"
+  fi
+  if [[ -n "$LLVM_BACKEND_DIR" && -d "$STDLIB_DIR/runtime/lib/wasm32_js_cjnative" ]]; then
+    mkdir -p "$ROOT/assets/runtime/lib/wasm32_js_cjnative"
+    cp -a "$STDLIB_DIR/runtime/lib/wasm32_js_cjnative/." "$ROOT/assets/runtime/lib/wasm32_js_cjnative/"
+  fi
 fi
 
 # 4. Generate stdlib-manifest.json (if assets exist) and top-level manifest.json with exact sha256 + enabled flags
@@ -159,6 +179,8 @@ manifest = {
         'types': 'cjc-browser-sdk.d.ts',
         'compilerWasm': 'cjc-compiler.wasm',
         'compilerGlue': 'cjc-compiler.mjs',
+        'llvmBackendWasm': 'llvm-wasm-backend.wasm' if os.path.exists(os.path.join(root, 'llvm-wasm-backend.wasm')) else None,
+        'llvmBackendGlue': 'llvm-wasm-backend.mjs' if os.path.exists(os.path.join(root, 'llvm-wasm-backend.mjs')) else None,
         'playground': 'playground.html',
         'stdlibManifest': 'stdlib-manifest.json' if os.path.exists(os.path.join(root, 'stdlib-manifest.json')) else None,
     },

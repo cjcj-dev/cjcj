@@ -43,6 +43,15 @@ test('buildCjcArgs: canonical argv with --experimental only for stack-switching'
   assert.throws(() => sdk.buildCjcArgs({ outputType: 'wat' }), { code: 'BAD_OPTION' });
 });
 
+test('flagsToLlvmFeatures maps FlagSet to LLVM 23 WebAssembly target features', () => {
+  const all = sdk.flagsToLlvmFeatures(sdk.resolveFlags('all', ALL_ON));
+  for (const feat of ['+simd128', '+bulk-memory', '+exception-handling', '+tail-call', '+relaxed-simd', '+wide-arithmetic', '+fp16', '+atomics']) {
+    assert.ok(all.includes(feat), `expected ${feat} in ${all}`);
+  }
+  const minimal = sdk.flagsToLlvmFeatures(sdk.resolveFlags('none'));
+  assert.ok(minimal.includes('+simd128') && !minimal.includes('+fp16') && !minimal.includes('+atomics'));
+});
+
 test('detectFeatures: positive and negative controls', () => {
   const f = sdk.detectFeatures();
   assert.equal(f.webAssembly, true);

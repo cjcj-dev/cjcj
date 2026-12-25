@@ -125,6 +125,63 @@ test('[mock-abi] compileAndRun: exe + dylib through the real generated glue', as
   assert.equal(failed.ok, false); assert.equal(failed.run, null);
 });
 
+test('[mock-abi] Design B-Split two-module pipeline: cjc-frontend (.ll) + VFS (.a) -> llvm-wasm-backend -> run', async () => {
+  const { FIXTURES } = await import('./lib/glue_fixture.mjs');
+  const fx = FIXTURES.exe_hello();
+  const seenLink = [];
+  const frontendBackend = {
+    version: () => JSON.stringify({ abi: 1, name: 'cjc-frontend-ll', target: 'wasm32-js', flags: {} }),
+    vfsWrite() {},
+    compile(reqJson) {
+      const req = JSON.parse(reqJson);
+      assert.equal(req.backendMode, 'llvm');
+      return JSON.stringify({
+        ok: true,
+        diagnostics: [],
+        irFiles: [{ name: 'main.ll', content: 'target triple = "wasm32-unknown-unknown"\ndefine void @_start() { ret void }\n' }],
+        ldArgs: ['--export=_start'],
+        jsGlue: fx.glue,
+        stats: { frontendMs: 2 },
+      });
+    },
+    takeArtifact() { throw new Error('should not call takeArtifact when irFiles is returned'); },
+  };
+  const llvmBackend = {
+    async compileAndLink(req) {
+      seenLink.push(req);
+      return { ok: true, wasmBytes: fx.wasm, stderr: '', stats: { optMs: 3, linkMs: 4 } };
+    },
+  };
+  const vfs = new sdk.VirtualFileSystem();
+  vfs.writeFile('/sdk/lib/wasm32_js_cjnative/libcangjie-std-core.a', new Uint8Array([0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a]));
+  const c = await sdk.createCjcBrowserCompiler({ backend: frontendBackend, llvmBackend, backendMode: 'llvm', vfs, flags: 'none' });
+  assert.equal(c.describe().hasLlvmBackend, true);
+  assert.equal(c.describe().backendMode, 'llvm');
+  const res = await c.compileAndRun('main() {}');
+  assert.equal(res.ok, true);
+  assert.equal(res.stdout, 'hello from fixture\n你\n');
+  assert.equal(res.stats.pipeline, 'cjc-frontend+llvm-wasm');
+  assert.equal(seenLink.length, 1);
+  assert.equal(seenLink[0].irFiles[0].name, 'main.ll');
+  assert.deepEqual(seenLink[0].ldArgs, ['--export=_start']);
+  assert.equal(seenLink[0].archiveFiles.length, 1);
+  assert.equal(seenLink[0].archiveFiles[0].path, '/sdk/lib/wasm32_js_cjnative/libcangjie-std-core.a');
+
+  // Negative control 1: LLVM backend failure becomes LLVM_BACKEND_ERROR diagnostic
+  const failingLlvm = { compileAndLink: async () => ({ ok: false, stderr: 'wasm-ld: error: undefined symbol: foo' }) };
+  const cFail = await sdk.createCjcBrowserCompiler({ backend: frontendBackend, llvmBackend: failingLlvm, backendMode: 'llvm', flags: 'none' });
+  const rFail = await cFail.compile('main() {}');
+  assert.equal(rFail.ok, false);
+  assert.equal(rFail.diagnostics.at(-1).code, 'LLVM_BACKEND_ERROR');
+  assert.match(rFail.diagnostics.at(-1).message, /undefined symbol: foo/);
+
+  // Negative control 2: frontend emits .ll but no llvmBackend configured -> SDK_NO_LLVM_BACKEND
+  const cNoLlvm = await sdk.createCjcBrowserCompiler({ backend: frontendBackend, backendMode: 'llvm', flags: 'none' });
+  const rNoLlvm = await cNoLlvm.compile('main() {}');
+  assert.equal(rNoLlvm.ok, false);
+  assert.equal(rNoLlvm.diagnostics.at(-1).code, 'SDK_NO_LLVM_BACKEND');
+});
+
 // ------------------------------------------------------------------ std asset manifest over real HTTP
 test('loadAssetManifest: fetches over HTTP, verifies size + sha256, mounts under /sdk', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjc-assets-'));
