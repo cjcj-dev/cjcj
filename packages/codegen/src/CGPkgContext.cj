@@ -42,7 +42,9 @@ public class CGPkgContext {
     private let enableIncrement: Bool
     private let correctedCachedMangleMap: CachedMangleMap = CachedMangleMap()
     private let cgMods: ArrayList<CGModule> = ArrayList<CGModule>()
-    private let subTypeMap: HashMap<ChirTypeId, HashMap<ChirTypeId, ArenaTypeRef>> = HashMap<ChirTypeId, HashMap<ChirTypeId, ArenaTypeRef>>()
+    // Types with a generic type below them. Complete before the split modules start,
+    // so their workers can read it without a lock.
+    private let genericSubTypeRoots = HashSet<ChirTypeId>()
     private let quickCHIRValues: ObjectLocker<HashMap<String, ArenaSymbol>> =
         ObjectLocker<HashMap<String, ArenaSymbol>>(HashMap<String, ArenaSymbol>())
     private let localizedSymbols: ObjectLocker<HashSet<String>> =
@@ -67,7 +69,7 @@ public class CGPkgContext {
                 correctedCachedMangleMap.incrRemovedDecls.add(name)
             }
         }
-        CollectSubTypeMap()
+        CollectGenericSubTypeRoots()
     }
 
     func SetArenaOwners(parts: ArrayList<SubCHIRPackage>): Unit {
@@ -206,7 +208,7 @@ public class CGPkgContext {
                 if (failure.isNone()) { failure = Some(e) }
             }
         }
-        subTypeMap.clear()
+        genericSubTypeRoots.clear()
         correctedCachedMangleMap.Clear()
         quickCHIRValues.Do({ object => object.clear() })
         localizedSymbols.Do({ object => object.clear() })
@@ -355,18 +357,32 @@ public class CGPkgContext {
         return crossModuleRefs.contains(name)
     }
 
-    public func CollectSubTypeMap(): Unit {
+    // Every virtual call asks NeedOuterTypeInfo. Propagate the answer up the hierarchy
+    // once: walking the subtypes per query revisits each shared subtype on every path.
+    private func CollectGenericSubTypeRoots(): Unit {
         if (!GetGlobalOptions().CompileExecutable()) {
             return
         }
 
+        let parentsOf = HashMap<ChirTypeId, ArrayList<ChirTypeId>>()
+        let work = ArrayList<ChirTypeId>()
         for (customTypeDef in GetDeclarations().GetAllCustomTypeDef()) {
-            for (parentTy in customTypeDef.GetSuperTypesInCurDef()) {
-                let customType = customTypeDef.GetType().getOrThrow()
-                let subTypes = subTypeMap.get(parentTy.id) ?? HashMap<ChirTypeId, ArenaTypeRef>()
-                subTypes[customType.id] = customType
-                subTypeMap[parentTy.id] = subTypes
+            let parents = customTypeDef.GetSuperTypesInCurDef()
+            if (parents.isEmpty()) { continue }
+            let subType = customTypeDef.GetType().getOrThrow()
+            let declared = if (subType.IsClass()) { subType.GetClassDef().GetType().getOrThrow() } else { subType }
+            if (subType.row.argLen != 0 || declared.row.argLen != 0) {
+                for (parent in parents where genericSubTypeRoots.add(parent.id)) { work.add(parent.id) }
+            } else if (subType.IsClass()) {
+                // Only class types are walked further; other subtypes have none of their own.
+                let edges = parentsOf.get(declared.id) ?? ArrayList<ChirTypeId>()
+                for (parent in parents) { edges.add(parent.id) }
+                parentsOf[declared.id] = edges
             }
+        }
+        while (!work.isEmpty()) {
+            let parents = parentsOf.get(work.remove(at: work.size - 1)) ?? continue
+            for (parent in parents where genericSubTypeRoots.add(parent)) { work.add(parent) }
         }
     }
 
@@ -375,22 +391,8 @@ public class CGPkgContext {
             return true
         }
 
-        let `type` = (classType.GetClassDef().GetType().getOrThrow())
-        if (!`type`.GetGenericArgs().isEmpty()) {
-            return true
-        }
-
-        let subTypes = subTypeMap.get(`type`.id) ?? return false
-        for ((_, subTy) in subTypes) {
-            if (!subTy.GetTypeArgs().isEmpty()) {
-                return true
-            }
-            let subClassType = (subTy.AsClassType()) ?? continue
-            if (NeedOuterTypeInfo(subClassType)) {
-                return true
-            }
-        }
-        return false
+        let declared = classType.GetClassDef().GetType().getOrThrow()
+        return declared.row.argLen != 0 || genericSubTypeRoots.contains(declared.id)
     }
 
     public func FindCHIRGlobalValue(mangledName: String): Option<ArenaSymbol> {
