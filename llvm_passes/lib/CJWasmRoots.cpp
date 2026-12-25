@@ -17,8 +17,9 @@
 // values stay valid and no base/derived pairing is needed.
 //
 // I-FRAME: at any time __cj_root_top chains exactly the active Cangjie
-//   activations that need a frame; nslots was written just before the current
-//   may-collect call of each of them.
+//   activations that need a frame; during the current may-collect call of each
+//   of them, nslots and slots[0..nslots) are that call's publication set.
+//   Stores that would not change the frame are omitted (planSlots).
 // I-LIVE: during a may-collect call every managed object the caller still uses
 //   is addressed by one of its slots, lies in one of its ranges, or is
 //   reachable from those objects through the heap.
@@ -263,10 +264,144 @@ public:
   }
 };
 
+// A managed leaf of a published root: root index and position among its leaves.
+using SlotKey = uint64_t;
+constexpr SlotKey UnknownSlot = ~SlotKey(0);
+SlotKey slotKey(unsigned Root, size_t Leaf) {
+  return SlotKey(Root) << 32 | uint32_t(Leaf);
+}
+unsigned slotRoot(SlotKey K) { return unsigned(K >> 32); }
+
 struct Site {
   CallBase *Call;
   BitVector Pub;
+  // Slots[K] is the leaf the frame holds in slot K during the call. Only the
+  // leaves in Store, and the slot count when StoreCount is set, are written
+  // here; the frame already holds the others.
+  SmallVector<SlotKey, 4> Slots;
+  BitVector Store;
+  bool StoreCount = true;
 };
+
+// Contents of the root frame at one program point, as far as they are the same
+// on every path to it.
+struct FrameState {
+  SmallVector<SlotKey, 8> Slots;
+  uint64_t Count = ~uint64_t(0);
+
+  void meet(const FrameState &O) {
+    for (size_t I = 0; I < Slots.size(); ++I)
+      if (Slots[I] != O.Slots[I])
+        Slots[I] = UnknownSlot;
+    if (Count != O.Count)
+      Count = ~uint64_t(0);
+  }
+  bool operator==(const FrameState &O) const {
+    return Count == O.Count && Slots == O.Slots;
+  }
+};
+
+// Assigns every site's leaves to slots and drops the stores whose value is
+// already in place. Only the stores emitted at the sites write the frame: the
+// collector reads it, it never moves objects, and the frame address escapes
+// through __cj_root_top alone. So a slot keeps its value across calls, on the
+// unwind edge too, until another site overwrites it. In a loop an SSA
+// name denotes a new value on each iteration; no fact about it survives its
+// definition, because only sites the definition dominates store it, so on the
+// first path that reaches the definition no slot holds it.
+void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
+               size_t Capacity) {
+  DenseMap<const Instruction *, Site *> SiteAt;
+  for (Site &S : Sites)
+    SiteAt[S.Call] = &S;
+  DenseMap<const BasicBlock *, FrameState> Out;
+  // Bound the memory for huge functions: track the frame within blocks only.
+  const bool Local = RPO.size() * (Capacity + 1) > (size_t(1) << 21);
+
+  auto StateAtEntry = [&](BasicBlock *BB) {
+    FrameState S;
+    S.Slots.assign(Capacity, UnknownSlot);
+    if (BB == RPO.front()) {
+      S.Count = 0; // stored when the frame is linked
+      return S;
+    }
+    if (Local)
+      return S;
+    bool First = true;
+    for (BasicBlock *P : predecessors(BB)) {
+      auto It = Out.find(P);
+      if (It == Out.end())
+        continue; // unreachable, or not visited yet (optimistic)
+      if (First)
+        S = It->second;
+      else
+        S.meet(It->second);
+      First = false;
+    }
+    return S;
+  };
+  auto Walk = [&](BasicBlock *BB, FrameState &S, auto &&AtSite) {
+    for (Instruction &I : *BB) {
+      if (auto It = SiteAt.find(&I); It != SiteAt.end()) {
+        Site &At = *It->second;
+        AtSite(At, S);
+        llvm::copy(At.Slots, S.Slots.begin());
+        S.Count = At.Slots.size();
+      }
+    }
+  };
+
+  // Choose slots: a leaf stays in the slot that seems to hold it already, the
+  // others fill the gaps in order. This is a heuristic only, the predecessors
+  // of a loop header are not all known yet.
+  for (BasicBlock *BB : RPO) {
+    FrameState S = StateAtEntry(BB);
+    Walk(BB, S, [](Site &At, const FrameState &Now) {
+      SmallDenseSet<SlotKey, 8> Todo(At.Slots.begin(), At.Slots.end());
+      const SmallVector<SlotKey, 4> Wanted = At.Slots;
+      for (size_t I = 0; I < At.Slots.size(); ++I)
+        At.Slots[I] = Now.Slots[I] != UnknownSlot && Todo.erase(Now.Slots[I])
+                          ? Now.Slots[I]
+                          : UnknownSlot;
+      size_t Gap = 0;
+      for (SlotKey K : Wanted) {
+        if (!Todo.contains(K))
+          continue;
+        while (At.Slots[Gap] != UnknownSlot)
+          ++Gap;
+        At.Slots[Gap] = K;
+      }
+    });
+    if (!Local)
+      Out[BB] = std::move(S);
+  }
+
+  // With the slots fixed, solve the frame contents: a forward must-analysis
+  // that starts optimistic and only loses facts.
+  Out.clear();
+  for (bool Changed = !Local; Changed;) {
+    Changed = false;
+    for (BasicBlock *BB : RPO) {
+      FrameState S = StateAtEntry(BB);
+      Walk(BB, S, [](Site &, const FrameState &) {});
+      auto [It, New] = Out.try_emplace(BB, S);
+      if (New || !(It->second == S)) {
+        It->second = std::move(S);
+        Changed = true;
+      }
+    }
+  }
+  for (BasicBlock *BB : RPO) {
+    FrameState S = StateAtEntry(BB);
+    Walk(BB, S, [](Site &At, const FrameState &Now) {
+      At.Store.resize(At.Slots.size());
+      for (size_t I = 0; I < At.Slots.size(); ++I)
+        if (At.Slots[I] != Now.Slots[I])
+          At.Store.set(I);
+      At.StoreCount = At.Slots.size() != Now.Count;
+    });
+  }
+}
 
 void unsupportedRoot(Function &F, const Instruction &At, const Twine &Why) {
   F.getContext().emitError(&At, Twine("unsupported WASI root publication in ") +
@@ -561,7 +696,9 @@ bool emitFrame(Function &F, Constant *RootTop) {
         break;
       auto *CB = dyn_cast<CallBase>(&I);
       if (CB && siteMayCollect(*CB)) {
-        Site S{CB, Live};
+        Site S;
+        S.Call = CB;
+        S.Pub = Live;
         unsigned Def = L.indexOf(CB);
         if (Def != ~0u)
           S.Pub.reset(Def);
@@ -629,7 +766,6 @@ bool emitFrame(Function &F, Constant *RootTop) {
   DenseMap<const Value *, SmallVector<SmallVector<unsigned, 4>, 2>> Leaves;
   size_t Capacity = 0;
   for (Site &S : Sites) {
-    size_t Count = 0;
     for (unsigned Id : S.Pub.set_bits()) {
       Value *V = L.Values[Id];
       auto It = Leaves.find(V);
@@ -650,10 +786,12 @@ bool emitFrame(Function &F, Constant *RootTop) {
                             "base is not live (I-INB)");
         return false;
       }
-      Count += It->second.size();
+      for (size_t Leaf = 0; Leaf < It->second.size(); ++Leaf)
+        S.Slots.push_back(slotKey(Id, Leaf));
     }
-    Capacity = std::max(Capacity, Count);
+    Capacity = std::max(Capacity, S.Slots.size());
   }
+  planSlots(RPO, Sites, Capacity);
 
   // Static ranges first in the entry block; the frame code follows them.
   {
@@ -704,17 +842,17 @@ bool emitFrame(Function &F, Constant *RootTop) {
 
   for (const Site &S : Sites) {
     B.SetInsertPoint(S.Call);
-    uint32_t Slot = 0;
-    for (unsigned Id : S.Pub.set_bits()) {
-      Value *V = L.Values[Id];
-      for (const auto &Path : Leaves.find(V)->second) {
-        Value *Leaf = Path.empty() ? V : B.CreateExtractValue(V, Path);
-        Value *Address = B.CreateInBoundsGEP(
-            FrameTy, Frame, {B.getInt32(0), B.getInt32(3), B.getInt32(Slot++)});
-        B.CreateStore(B.CreatePointerBitCastOrAddrSpaceCast(Leaf, Ref), Address);
-      }
+    for (unsigned Slot : S.Store.set_bits()) {
+      Value *V = L.Values[slotRoot(S.Slots[Slot])];
+      ArrayRef<unsigned> Path = Leaves.find(V)->second[uint32_t(S.Slots[Slot])];
+      Value *Leaf = Path.empty() ? V : B.CreateExtractValue(V, Path);
+      Value *Address = B.CreateInBoundsGEP(
+          FrameTy, Frame, {B.getInt32(0), B.getInt32(3), B.getInt32(Slot)});
+      B.CreateStore(B.CreatePointerBitCastOrAddrSpaceCast(Leaf, Ref), Address);
     }
-    B.CreateStore(B.getInt32(Slot), B.CreateStructGEP(FrameTy, Frame, 2));
+    if (S.StoreCount)
+      B.CreateStore(B.getInt32(S.Slots.size()),
+                    B.CreateStructGEP(FrameTy, Frame, 2));
   }
   // The frame escapes through __cj_root_top: no call of this activation may
   // be a tail call.
