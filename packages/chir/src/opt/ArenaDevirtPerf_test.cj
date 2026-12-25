@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private class ArenaIteratorDispatchFixture {
-    let f = OptPackageFixture()
+    let f: OptPackageFixture
     let interfaceBinder: ChirTypeId
     let iteratorBinder: ChirTypeId
     let rawInterface: ChirTypeId
@@ -17,7 +17,8 @@ private class ArenaIteratorDispatchFixture {
     let iteratorId: DefId
     let slot: FuncId
 
-    init() {
+    init(pkgName!: String = "phase5d") {
+        f = OptPackageFixture(pkgName: pkgName)
         let types = f.types
         var binder = TypeSlot()
         binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
@@ -1628,5 +1629,47 @@ class ArenaDevirtPerfTest {
             }
         }
         caller.Verify()
+    }
+
+    // Regression: multi-CGU codegen promotes cross-CGU INTERNAL `$devirt$` clones to
+    // weak/linkonce global symbols within a package. Two distinct packages that
+    // devirtualize the same imported generic method at the same `FunctionCount()` must
+    // emit distinct package-qualified symbol names so the linker cannot merge
+    // ABI-incompatible instantiations (e.g. value-type sret vs reference return).
+    @TestCase
+    func devirtualizedGenericClonesCarryDistinctPackageTagsAcrossPackages(): Unit {
+        let buildCloneName = { pkgName: String =>
+            let d = ArenaIteratorDispatchFixture(pkgName: pkgName)
+            let f = d.f
+            let iterator = d.Iterator(f.int)
+            let iface = d.Interface(f.int)
+            let method = f.Fn("next", params: [ArenaOptRef(f.types, d.rawIterator)], ret: d.iteratorBinder,
+                owner: d.iteratorId, attrs: ArenaAttr(Attribute.IMPORTED))
+            let out = method.Value(d.iteratorBinder)
+            method.body.AppendExpr(method.entry, ExprKind.ALLOCATE, [], result: out, payload: [UInt64(d.iteratorBinder)])
+            method.Exit(method.entry, args: [out])
+            method.Verify()
+            f.pkg.srcCodeImportedFuncs.add(method.id)
+            d.Table(method.id)
+            let caller = f.Fn("iterate")
+            let allocated = ArenaDevirtTestAllocate(caller, iterator)
+            let receiver = ArenaDevirtTestCast(caller, allocated, ArenaOptRef(f.types, iface))
+            let result = caller.Value(f.int)
+            caller.Invoke(d.slot, receiver, iface, result)
+            caller.Exit(caller.entry)
+            caller.Verify()
+            @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 1)
+            let apply = caller.First(ExprKind.APPLY)
+            let clonedId = caller.body.ReadValue(caller.body.Operand(apply, 0)).meta
+            @Assert(clonedId != method.id)
+            return f.types.ReadString(f.types.ReadFunction(clonedId).name)
+        }
+        let nameA = buildCloneName("cjcj::parse")
+        let nameB = buildCloneName("cjcj::incremental_compilation")
+        @Expect(nameA.contains("$devirt$"))
+        @Expect(nameB.contains("$devirt$"))
+        @Expect(nameA != nameB)
+        @Expect(nameA.contains("$Pcjcj_3a_3aparse"))
+        @Expect(nameB.contains("$Pcjcj_3a_3aincremental_5fcompilation"))
     }
 }

@@ -80,10 +80,10 @@ protected class OptPackageFixture {
     protected let int: ChirTypeId
     protected let bool: ChirTypeId
 
-    protected init() {
+    protected init(pkgName!: String = "phase5d") {
         let arena = ChirTypeArena()
         types = arena
-        pkg = ChirArenaPackage(arena, name: "phase5d")
+        pkg = ChirArenaPackage(arena, name: pkgName)
         unit = OptFixtureType(arena, TypeKind.TYPE_UNIT)
         int = OptFixtureType(arena, TypeKind.TYPE_INT64)
         bool = OptFixtureType(arena, TypeKind.TYPE_BOOLEAN)

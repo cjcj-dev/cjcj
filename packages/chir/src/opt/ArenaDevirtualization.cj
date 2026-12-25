@@ -8,6 +8,24 @@ import std.sync.Mutex
 import cjcj::utils.OverflowStrategy
 import cjcj::option.{GetHardwareConcurrency, OptimizationLevel}
 
+func ArenaPackageSymbolTag(packageName: String): String {
+    let hex = "0123456789abcdef".toArray()
+    let out = StringBuilder()
+    for (b in packageName.toArray()) {
+        let isUpper = b >= 65u8 && b <= 90u8
+        let isLower = b >= 97u8 && b <= 122u8
+        let isDigit = b >= 48u8 && b <= 57u8
+        if (isUpper || isLower || isDigit) {
+            out.append(Rune(UInt32(b)))
+        } else {
+            out.append("_")
+            out.append(Rune(UInt32(hex[Int64(b >> 4)])))
+            out.append(Rune(UInt32(hex[Int64(b & 15u8)])))
+        }
+    }
+    return out.toString()
+}
+
 func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr: ExprId, kind: ExprKind,
     clonedSlot!: ValId = ARENA_INVALID_ID): ValId {
     if (body.IsDeleted(expr)) { return clonedSlot }
@@ -1385,7 +1403,13 @@ private class ArenaFrozenInstances {
         var fn = raw
         fn.signature = signature
         fn.sourceSignature = ARENA_INVALID_ID
-        fn.name = types.strings.Intern(types.ReadString(raw.name) + "$devirt$" + types.FunctionCount().toString())
+        // Multi-CGU codegen (--apc > 1) promotes cross-CGU INTERNAL functions to weak/linkonce
+        // globals so sibling CGUs can link to them. Qualify `$devirt$` clones with the owning
+        // package tag so distinct packages instantiating the same imported generic at the same
+        // FunctionCount() cannot collide in the linker with incompatible ABIs.
+        let pkgTag = ArenaPackageSymbolTag(pkg.name)
+        let suffix = if (pkgTag.isEmpty()) { "" } else { "$P" + pkgTag }
+        fn.name = types.strings.Intern(types.ReadString(raw.name) + "$devirt$" + types.FunctionCount().toString() + suffix)
         fn.linkageName = types.strings.Intern("")
         fn.owner = ARENA_INVALID_ID
         fn.genericDecl = source.FunctionId()

@@ -367,21 +367,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func PackageSymbolTag(): String {
-        let hex = "0123456789abcdef".toArray()
-        let out = StringBuilder()
-        for (b in Name(packageName).toArray()) {
-            let isUpper = b >= 65u8 && b <= 90u8
-            let isLower = b >= 97u8 && b <= 122u8
-            let isDigit = b >= 48u8 && b <= 57u8
-            if (isUpper || isLower || isDigit) {
-                out.append(Rune(UInt32(b)))
-            } else {
-                out.append("_")
-                out.append(Rune(UInt32(hex[Int64(b >> 4)])))
-                out.append(Rune(UInt32(hex[Int64(b & 15u8)])))
-            }
-        }
-        return out.toString()
+        return ArenaPackageSymbolTag(Name(packageName))
     }
 
     private func Attrs(attrs: Array<Attribute>): (UInt64, UInt64) {
