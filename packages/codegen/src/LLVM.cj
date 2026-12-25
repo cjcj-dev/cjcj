@@ -146,6 +146,7 @@ public func LLVMRealPredicateValue(predicate: LLVMRealPredicate): Int32 {
     }
 }
 
+@When[os != "JS"]
 foreign {
     func LLVMContextCreate(): LLVMContextRef
     func LLVMContextDispose(context: LLVMContextRef): Unit

@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+@When[os != "JS"]
 foreign {
     func LLVMVerifyModule(module: LLVMModuleRef, action: Int32, outMessage: CPointer<CString>): Int32
     func LLVMVerifyFunction(fn: LLVMValueRef, action: Int32): Int32

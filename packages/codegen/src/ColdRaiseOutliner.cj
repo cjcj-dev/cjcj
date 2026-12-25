@@ -4,21 +4,37 @@ import std.collection.*
 import std.sort.sort
 import cjcj::option.{OptimizationLevel, enumIndex}
 
+@When[os != "JS"]
 foreign func LLVMBasicBlockAsValue(block: LLVMBasicBlockRef): LLVMValueRef
+@When[os != "JS"]
 foreign func LLVMInstructionGetDebugLoc(inst: LLVMValueRef): LLVMMetadataRef
+@When[os != "JS"]
 foreign func LLVMDILocationGetLine(location: LLVMMetadataRef): UInt32
+@When[os != "JS"]
 foreign func LLVMDILocationGetColumn(location: LLVMMetadataRef): UInt32
+@When[os != "JS"]
 foreign func LLVMGetGC(fn: LLVMValueRef): CString
+@When[os != "JS"]
 foreign func LLVMGetCalledFunctionType(call: LLVMValueRef): LLVMTypeRef
+@When[os != "JS"]
 foreign func LLVMRemoveBasicBlockFromParent(block: LLVMBasicBlockRef): Unit
+@When[os != "JS"]
 foreign func LLVMAppendExistingBasicBlock(fn: LLVMValueRef, block: LLVMBasicBlockRef): Unit
+@When[os != "JS"]
 foreign func LLVMIsAConstantInt(value: LLVMValueRef): LLVMValueRef
+@When[os != "JS"]
 foreign func LLVMGetVolatile(inst: LLVMValueRef): Int32
+@When[os != "JS"]
 foreign func LLVMGetOrdering(inst: LLVMValueRef): Int32
+@When[os != "JS"]
 foreign func LLVMIsInBounds(gep: LLVMValueRef): Int32
+@When[os != "JS"]
 foreign func LLVMGetInstructionCallConv(inst: LLVMValueRef): UInt32
+@When[os != "JS"]
 foreign func LLVMGetCallSiteAttributeCount(call: LLVMValueRef, idx: UInt32): UInt32
+@When[os != "JS"]
 foreign func LLVMGetCallSiteAttributes(call: LLVMValueRef, idx: UInt32, attrs: CPointer<LLVMAttributeRef>): Unit
+@When[os != "JS"]
 foreign func LLVMInstructionGetAllMetadataOtherThanDebugLoc(inst: LLVMValueRef, numEntries: CPointer<UIntNative>): LLVMValueMetadataEntry
 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.

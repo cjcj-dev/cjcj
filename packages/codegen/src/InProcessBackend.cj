@@ -36,6 +36,7 @@ struct NativeBackendConfig {
     }
 }
 
+@When[os != "JS"]
 foreign {
     func CJCLLVMHasTargetForTriple(triple: CString): UInt8
     func LLVMSelfhostInitBackend(argc: Int32, argv: CPointer<CString>, outError: CPointer<CString>): Int32

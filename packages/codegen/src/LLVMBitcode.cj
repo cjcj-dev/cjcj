@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+@When[os != "JS"]
 foreign {
     func LLVMContextSetDiagnosticHandler(context: LLVMContextRef,
         handler: CFunc<(CPointer<Unit>, CPointer<Unit>) -> Unit>, data: CPointer<Unit>): Unit

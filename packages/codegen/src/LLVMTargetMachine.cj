@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+@When[os != "JS"]
 foreign {
     func LLVMGetDefaultTargetTriple(): CString
     func LLVMGetModuleDataLayout(module: LLVMModuleRef): LLVMTargetDataRef

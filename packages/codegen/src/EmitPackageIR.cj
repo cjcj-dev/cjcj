@@ -770,6 +770,7 @@ private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCt
 }
 
 // Existing LLVM Core C API, kept local to the debug call rewrite.
+@When[os != "JS"]
 foreign {
     func LLVMCountIncoming(phi: LLVMValueRef): UInt32
     func LLVMGetIncomingValue(phi: LLVMValueRef, index: UInt32): LLVMValueRef
