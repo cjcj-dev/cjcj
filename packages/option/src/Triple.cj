@@ -69,6 +69,7 @@ public class TripleInfo {
             case OSType.IOS => "ios"
             case OSType.WASI => "wasi"
             case OSType.WASIP2 => "wasip2"
+            case OSType.WASIP3 => "wasip3"
             case OSType.JS => "js"
             case OSType.UNKNOWN => "unknown"
         }
@@ -99,7 +100,7 @@ public class TripleInfo {
 
     public func ToTripleString(): String {
         if (os == OSType.JS) { return "wasm32-unknown-unknown" }
-        if (os == OSType.WASI || os == OSType.WASIP2) { return ArchToString() + "-unknown-" + OSToString() }
+        if (os == OSType.WASI || IsWasiComponent()) { return ArchToString() + "-unknown-" + OSToString() }
         if (vendor == Vendor.APPLE) {
             var triple = ArchToString() + "-" + VendorToString() + "-" + OSToString()
             if (os == OSType.IOS) { triple += apiLevel }
@@ -128,6 +129,9 @@ public class TripleInfo {
         if (StartsWith(triple, "arm-linux-android")) {
             return "armv7a-linux-androideabi" + triple["arm-linux-android".size..]
         }
+        // LLVM 23 selects cooperative-threading stack pointer libcalls for the wasip3 triple. The P2 libc used for
+        // P3 does not provide them, so objects are generated for wasip2.
+        if (triple == "wasm32-unknown-wasip3") { return "wasm32-unknown-wasip2" }
         return triple
     }
 
@@ -136,6 +140,8 @@ public class TripleInfo {
     public func IsMacOS(): Bool { return vendor == Vendor.APPLE && (os == OSType.DARWIN || os == OSType.IOS) }
     public func IsArm32(): Bool { return arch == ArchType.ARM32 }
     public func IsWasm(): Bool { return arch == ArchType.WASM32 }
+    // WASI 0.2 and 0.3 outputs are components rather than core modules.
+    public func IsWasiComponent(): Bool { return IsWasm() && (os == OSType.WASIP2 || os == OSType.WASIP3) }
     // Targets whose data pointers (and IntNative/UIntNative) are 32 bits wide.
     public func Is32BitPointer(): Bool { return arch == ArchType.ARM32 || arch == ArchType.WASM32 }
     public func GetArchType(): ArchType { return arch }
@@ -170,7 +176,7 @@ public func GetSharedLibraryExtension(osType: OSType): String {
         case OSType.DARWIN => ".dylib"
         case OSType.IOS => ".dylib"
         case OSType.LINUX => ".so"
-        case OSType.WASI | OSType.WASIP2 | OSType.JS => ".a"
+        case OSType.WASI | OSType.WASIP2 | OSType.WASIP3 | OSType.JS => ".a"
         case OSType.UNKNOWN => ".so"
     }
 }

@@ -297,6 +297,8 @@ public open class GlobalOptions <: Option {
     public var wasmWit: String = ""
     public var wasmWorld: String = ""
     public var wasmAdapter: String = ""
+    // On by default for wasm32-wasip3 and rejected everywhere else.
+    public var wasmAsync: Bool = false
     public var wasmThreads: Bool = false
     public var wasmTailCall: Bool = false
     public var wasmRelaxedSimd: Bool = false
@@ -540,6 +542,7 @@ public open class GlobalOptions <: Option {
         wasmWit = other.wasmWit
         wasmWorld = other.wasmWorld
         wasmAdapter = other.wasmAdapter
+        wasmAsync = other.wasmAsync
         wasmThreads = other.wasmThreads
         wasmTailCall = other.wasmTailCall
         wasmRelaxedSimd = other.wasmRelaxedSimd
@@ -1190,7 +1193,7 @@ public open class GlobalOptions <: Option {
             case OSType.DARWIN => ".dylib"
             case OSType.IOS => ".dylib"
             case OSType.LINUX => ".so"
-            case OSType.WASI | OSType.WASIP2 | OSType.JS => ".a"
+            case OSType.WASI | OSType.WASIP2 | OSType.WASIP3 | OSType.JS => ".a"
             case OSType.UNKNOWN => ".so"
         }
     }
@@ -1389,7 +1392,7 @@ public open class GlobalOptions <: Option {
 
     private func ReprocessInputs(): Bool {
         if (IsDir(output)) { return true }
-        if (target.os == OSType.WASIP2 && !CheckWasmComponentOutput(output, wasmAdapter)) { return false }
+        if (target.IsWasiComponent() && !CheckWasmComponentOutput(output, wasmAdapter)) { return false }
         let inputsToCheck = ArrayList<String>()
         for (input in argList.GetInputs()) { inputsToCheck.add(input) }
         if (compilePackage) {
@@ -1419,6 +1422,16 @@ public open class GlobalOptions <: Option {
     }
 
     protected open func PerformPostActions(): Bool {
+        if (target.os == OSType.WASIP3) {
+            wasmAsync = true
+            if (wasmThreads) {
+                Errorln("wasm32-wasip3 does not support --wasm-threads.")
+                return false
+            }
+        } else if (wasmAsync) {
+            Errorln("--wasm-async is only supported for wasm32-wasip3.")
+            return false
+        }
         if (!target.IsWasm()) {
             for ((flag, enabled) in WasmFeatureFlags() where enabled) {
                 Errorln("Option '--" + flag + "' requires a Wasm target.")
@@ -1430,9 +1443,9 @@ public open class GlobalOptions <: Option {
             return false
         }
         if (!wasmWit.isEmpty() || !wasmWorld.isEmpty() || !wasmAdapter.isEmpty()) {
-            if (target.os != OSType.WASIP2 ||
+            if (!target.IsWasiComponent() ||
                 (outputMode != OutputMode.EXECUTABLE && outputMode != OutputMode.SHARED_LIB)) {
-                Errorln("--wasm-wit, --wasm-world and --wasm-adapter require a wasm32-wasip2 executable or dylib.")
+                Errorln("--wasm-wit, --wasm-world and --wasm-adapter require a wasm32-wasip2 or wasm32-wasip3 executable or dylib.")
                 return false
             }
             if (!wasmWorld.isEmpty() && wasmWit.isEmpty()) {
@@ -1950,6 +1963,7 @@ public open class GlobalOptions <: Option {
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (!target.IsWasm()) { return args.toArray() }
         for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
+        if (wasmAsync) { args.add("wasm-async=" + BoolToSerializedString(wasmAsync)) }
         if (!wasmWit.isEmpty()) { args.add("wasm-wit=" + wasmWit) }
         if (!wasmWorld.isEmpty()) { args.add("wasm-world=" + wasmWorld) }
         if (!wasmAdapter.isEmpty()) { args.add("wasm-adapter=" + wasmAdapter) }

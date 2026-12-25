@@ -67,7 +67,7 @@ function buildWasmRuntime() {
   const archive = '/runtime/lib/' + tuple + '/libcangjie-runtime.a';
   const hasThreadRuntime = fs.existsSync(cwd + '/src/wasm/CjWasmThreads.c');
   const threads =
-    cross !== 'wasm32-wasip2' && hasThreadRuntime && fs.existsSync(env.CJCJ_WASI_SYSROOT + '/lib/wasm32-wasi-threads/libc.a');
+    !['wasm32-wasip2', 'wasm32-wasip3'].includes(cross) && hasThreadRuntime && fs.existsSync(env.CJCJ_WASI_SYSROOT + '/lib/wasm32-wasi-threads/libc.a');
   for (const mode of threads ? ['OFF', 'ON'] : ['OFF']) {
     const buildDir = work + '/build-' + mode;
     const prefix = mode === 'ON' ? out + '/install-ON' : out;
@@ -85,6 +85,7 @@ function buildWasmRuntime() {
         '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib',
         '-DWASI_SYSROOT=' + env.CJCJ_WASI_SYSROOT,
         ...(cross === 'wasm32-wasip2' ? ['-DCJW_WASIP2=ON'] : []),
+        ...(cross === 'wasm32-wasip3' ? ['-DCJW_WASIP3=ON'] : []),
         ...(hasThreadRuntime ? ['-DCJW_THREADS=' + mode] : []),
         '-DCMAKE_INSTALL_PREFIX=' + prefix,
       ],
@@ -377,6 +378,6 @@ function stageLanguageInputs() {
     copyTree(fields.get('EVIDENCE_DIR') + '/cj_gc_unit', dest + '/CMakebuild/cj_gc_unit');
 }
 
-if (cross === 'wasm32-wasi' || cross === 'wasm32-wasip2' || cross === 'wasm32-js') buildWasmRuntime();
+if (['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'].includes(cross)) buildWasmRuntime();
 else buildNativeRuntime();
 if (!cross && platform.os === 'linux' && options['language-inputs']) stageLanguageInputs();

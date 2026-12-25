@@ -222,8 +222,8 @@ public class DriverOptions <: FrontendOutputs {
 
     private func SetupSysroot(): Bool {
         // --target can follow --sysroot. Never substitute the bundled P2 libraries on error.
-        if (target.os == OSType.WASIP2 && invalidSysroot) {
-            Errorln("Invalid --sysroot for wasm32-wasip2.")
+        if (target.IsWasiComponent() && invalidSysroot) {
+            Errorln("Invalid --sysroot for wasm32-" + target.OSToString() + ".")
             return false
         }
         if (!customizedSysroot && target.IsMacOS() && environment.macOSSDKRoot.hasValue) {

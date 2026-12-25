@@ -424,6 +424,8 @@ async function test(options, work) {
     if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
     if (crossKeys.includes('wasm32-wasip2'))
       run(process.execPath, [repo + '/tests/wasip2/run.mjs', sdk], opts);
+    if (crossKeys.includes('wasm32-wasip3'))
+      run(process.execPath, [repo + '/tests/wasip3/run.mjs', sdk], opts);
     if (crossKeys.includes('wasm32-js')) verifyWasmJsHello({ sdk, platform, work, env });
     await testCjpm(cjpm, work, platform, opts);
     await macroInstall({ sdk, work, platform: platformName });

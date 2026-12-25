@@ -180,6 +180,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.PROFILE_COMPILE_MEMORY) { opts.enableMemoryCollect = true; return handled() }
     if (id == ID.ENABLE_EFFECTS) { opts.enableEH = true; return handled() }
     if (id == ID.WASM_THREADS) { opts.wasmThreads = true; return handled() }
+    if (id == ID.WASM_ASYNC) { opts.wasmAsync = true; return handled() }
     if (id == ID.WASM_TAIL_CALL) { opts.wasmTailCall = true; return handled() }
     if (id == ID.WASM_RELAXED_SIMD) { opts.wasmRelaxedSimd = true; return handled() }
     if (id == ID.WASM_JSPI) { opts.wasmJspi = true; return handled() }
@@ -633,7 +634,8 @@ private func isCfgPathMode(value: String): Bool {
 private func isBuiltinCondition(key: String): Bool {
     return key == "os" || key == "backend" || key == "arch" || key == "debug" ||
         key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" ||
-        key == "wasm32_wasip2" || key == "wasm32_js" || key == "wasm_stack_switching"
+        key == "wasm32_wasip2" || key == "wasm32_wasip3" || key == "wasm32_js" ||
+        key == "wasm_stack_switching"
 }
 
 private func normalizeCfgName(rawName: String, diag: ?BasicDiagnosticEngine): ?String {
@@ -1004,8 +1006,8 @@ private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: 
 private func ParseWasmTargetTriple(opts: GlobalOptions, parts: Array<String>): Bool {
     let sys = parts[parts.size - 1]
     let vendorOk = parts.size == 2 || (parts.size == 3 && parts[1] == "unknown")
-    if (!vendorOk || (sys != "wasi" && sys != "wasip1" && sys != "wasip2" && sys != "js")) {
-        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1, wasm32-wasip2, wasm32-unknown-wasip2, wasm32-js, wasm32-unknown-js.")
+    if (!vendorOk || (sys != "wasi" && sys != "wasip1" && sys != "wasip2" && sys != "wasip3" && sys != "js")) {
+        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1, wasm32-wasip2, wasm32-unknown-wasip2, wasm32-wasip3, wasm32-unknown-wasip3, wasm32-js, wasm32-unknown-js.")
         return false
     }
     opts.target.arch = ArchType.WASM32
@@ -1013,6 +1015,7 @@ private func ParseWasmTargetTriple(opts: GlobalOptions, parts: Array<String>): B
     opts.target.os = match (sys) {
         case "js" => OSType.JS
         case "wasip2" => OSType.WASIP2
+        case "wasip3" => OSType.WASIP3
         case _ => OSType.WASI
     }
     opts.target.apiLevel = ""

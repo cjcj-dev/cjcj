@@ -1,0 +1,14 @@
+package cjcj:wasip3-test;
+
+world demo {
+    export ping: func() -> u32;
+    export async-add: async func(a: u32, b: u32) -> u32;
+}
+
+world sync {
+    export ping: func() -> u32;
+}
+
+world incompatible {
+    export missing: async func();
+}

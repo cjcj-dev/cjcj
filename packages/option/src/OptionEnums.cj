@@ -67,7 +67,7 @@ public enum ID {
     | WASM_THREADS | WASM_TAIL_CALL | WASM_RELAXED_SIMD | WASM_JS_ASSET
     | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD | TIME_TRACE
     | WASM_JSPI | WASM_STACK_SWITCHING | WASM_WIDE_ARITHMETIC | WASM_FP16
-    | WASM_WIT | WASM_WORLD | WASM_ADAPTER
+    | WASM_WIT | WASM_WORLD | WASM_ADAPTER | WASM_ASYNC
 }
 
 
@@ -78,7 +78,7 @@ public enum DiagFormat { | JSON | NO_COLOR | DEFAULT }
 public enum MockMode { | ON | OFF | RUNTIME_ERROR | DEFAULT }
 public enum BackendType { | CJNATIVE | UNKNOWN }
 public enum ArchType { | X86_64 | AARCH64 | ARM64 | ARM32 | WASM32 | UNKNOWN }
-public enum OSType { | WINDOWS | LINUX | DARWIN | IOS | WASI | WASIP2 | JS | UNKNOWN }
+public enum OSType { | WINDOWS | LINUX | DARWIN | IOS | WASI | WASIP2 | WASIP3 | JS | UNKNOWN }
 public enum Vendor { | PC | APPLE | UNKNOWN }
 public enum EnvironmentType { | OHOS | GNU | ANDROID | SIMULATOR | NOT_AVAILABLE }
 public enum OptimizationLevel { | O0 | O1 | O2 | O3 | Os | Oz }
@@ -361,6 +361,7 @@ public func IDIndex(value: ID): Int64 {
         case ID.WASM_WIT => 188
         case ID.WASM_WORLD => 189
         case ID.WASM_ADAPTER => 190
+        case ID.WASM_ASYNC => 191
     }
 }
 
@@ -421,6 +422,7 @@ public func OSTypeIndex(value: OSType): Int64 {
         case OSType.WASI => 5
         case OSType.JS => 6
         case OSType.WASIP2 => 7
+        case OSType.WASIP3 => 8
     }
 }
 extend OSType <: Equatable<OSType> {

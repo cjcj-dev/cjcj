@@ -1,9 +1,10 @@
 package cjcj::driver
 
 import std.collection.*
+import std.fs.File
 import cjcj::incremental_compilation.AtomicWriteBytes
 
-// WASI 0.2 wraps the statically linked core module in a component.
+// WASI 0.2 and 0.3 wrap the statically linked core module in a component.
 public class Wasm_CJNATIVE <: Gnu {
     private var wasmTools: String = ""
     private var adapter: String = ""
@@ -12,13 +13,18 @@ public class Wasm_CJNATIVE <: Gnu {
         super(driver, driverOptions, backendCmds)
     }
 
+    private func IsP3(): Bool { return driverOptions.target.os == OSType.WASIP3 }
+
     // wasm32-wasip1 is the current name of wasm32-wasi. Newer wasi-sdk sysroots use it for the library
     // directory, while wasi-sysroot 21 only has the legacy name.
     private func WasiSysrootLibPath(): String {
         let lib = FileUtil.JoinPath(driver.cangjieHome, "third_party/wasi-sysroot/lib")
-        if (driverOptions.target.os == OSType.WASIP2) {
+        if (driverOptions.target.IsWasiComponent()) {
             let root = if (driverOptions.customizedSysroot) { FileUtil.JoinPath(driverOptions.sysroot, "lib") }
                 else { lib }
+            let p3 = FileUtil.JoinPath(root, "wasm32-wasip3")
+            if (IsP3() && FileUtil.FileExist(FileUtil.JoinPath(p3, "libc.a"))) { return p3 }
+            // wasi-sdk 25 has no P3 libc. Its P2 libc runs on the 0.2 interfaces that a P3 host still provides.
             return FileUtil.JoinPath(root, "wasm32-wasip2")
         }
         let threads = if (driverOptions.wasmThreads) { "-threads" } else { "" }
@@ -41,7 +47,9 @@ public class Wasm_CJNATIVE <: Gnu {
     private func PrepareComponent(): Bool {
         let lib = WasiSysrootLibPath()
         let command = driverOptions.outputMode == OutputMode.EXECUTABLE
-        let kind = if (command) { "command" } else { "reactor" }
+        let target = "wasm32-" + driverOptions.target.OSToString()
+        // The driver itself lifts the P3 entry point, so a P3 command needs no adapter-provided run.
+        let kind = if (command && !IsP3()) { "command" } else { "reactor" }
         adapter = if (driverOptions.wasmAdapter.isEmpty()) {
             FileUtil.JoinPath(lib, "wasi_snapshot_preview1." + kind + ".wasm")
         } else { driverOptions.wasmAdapter }
@@ -49,7 +57,7 @@ public class Wasm_CJNATIVE <: Gnu {
         if (command) { required.add(FileUtil.JoinPath(lib, "crt1-command.o")) }
         for (file in required) {
             if (!FileUtil.FileExist(file) || FileUtil.IsDir(file)) {
-                eprintln("error: wasm32-wasip2 " + kind + " needs " + file +
+                eprintln("error: " + target + " " + kind + " needs " + file +
                     " (check --sysroot and --wasm-adapter)")
                 return false
             }
@@ -59,7 +67,7 @@ public class Wasm_CJNATIVE <: Gnu {
         paths.add(all: driverOptions.environment.paths)
         wasmTools = FindToolPath(ToolName(ToolID.WASM_TOOLS), paths)
         if (wasmTools.isEmpty()) {
-            eprintln("error: wasm32-wasip2 needs wasm-tools for component encoding (use -B or PATH)")
+            eprintln("error: " + target + " needs wasm-tools for component encoding (use -B or PATH)")
             return false
         }
         return true
@@ -80,19 +88,75 @@ public class Wasm_CJNATIVE <: Gnu {
         return false
     }
 
+    // Links, encodes the WASI 0.2 layer with wasm-tools, then adds the 0.3 layer (see WasmP3Component.cj).
+    private func AppendP3Component(link: Tool, core: String, output: String): Bool {
+        let env = driverOptions.environment.allVariables
+        let command = driverOptions.outputMode == OutputMode.EXECUTABLE
+        let customAdapter = !driverOptions.wasmAdapter.isEmpty()
+        var exports = ArrayList<WitExport>()
+        var embedWit = !driverOptions.wasmWit.isEmpty()
+        let placeholder = ComponentTemp("async")
+        try {
+            if (embedWit) {
+                let wit = ReadWit(driverOptions.wasmWit)
+                // wasm-tools 1.217 rejects async WIT, so the driver lifts those worlds itself.
+                if (WitUsesAsync(wit)) {
+                    exports = WitWorldParser(wit).Exports(driverOptions.wasmWorld)
+                    embedWit = false
+                }
+            }
+            File.writeTo(placeholder, P3AsyncModule(placeholder: true))
+        } catch (e: Exception) {
+            eprintln("error: cannot prepare WASI component " + output + ": " + e.message)
+            return false
+        }
+        var previous = link
+        var input = core
+        if (embedWit) {
+            let typed = ComponentTemp("typed")
+            previous = AppendEmbed(link, core, typed)
+            input = typed
+        }
+        let base = ComponentTemp("base")
+        let encode = Tool(wasmTools, ToolType.BACKEND, env)
+        encode.AppendArgs(["component", "new", input, "--adapt", "wasi_snapshot_preview1=" + adapter,
+            "--adapt", P3_ASYNC_MODULE + "=" + placeholder, "-o", base])
+        previous.successors.add(encode)
+        let validate = Tool(wasmTools, ToolType.BACKEND, env)
+        validate.AppendArgs(["validate", base])
+        encode.successors.add(validate)
+        let asyncExports = exports
+        validate.successors.add(Tool("PublishWasiP3Component", env, { =>
+            try {
+                let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(base)
+                if (ok && AtomicWriteBytes(output,
+                    EncodeP3Component(bytes, command, asyncExports, customAdapter: customAdapter))) { return true }
+                eprintln("error: cannot publish WASI component " + output)
+            } catch (e: WasmP3Error) {
+                eprintln("error: " + e.message)
+            }
+            return false
+        }))
+        return true
+    }
+
+    private func AppendEmbed(link: Tool, core: String, typed: String): Tool {
+        let embed = Tool(wasmTools, ToolType.BACKEND, driverOptions.environment.allVariables)
+        embed.AppendArgs(["component", "embed", driverOptions.wasmWit, core])
+        if (!driverOptions.wasmWorld.isEmpty()) { embed.AppendArg("--world", driverOptions.wasmWorld) }
+        embed.AppendArg("-o", typed)
+        link.successors.add(embed)
+        return embed
+    }
+
     private func AppendComponent(link: Tool, core: String, output: String): Unit {
         let env = driverOptions.environment.allVariables
         var previous = link
         var input = core
         // wit-bindgen objects already carry their own component-type custom sections.
         if (!driverOptions.wasmWit.isEmpty()) {
-            let embed = Tool(wasmTools, ToolType.BACKEND, env)
             let typed = ComponentTemp("typed")
-            embed.AppendArgs(["component", "embed", driverOptions.wasmWit, core])
-            if (!driverOptions.wasmWorld.isEmpty()) { embed.AppendArg("--world", driverOptions.wasmWorld) }
-            embed.AppendArg("-o", typed)
-            link.successors.add(embed)
-            previous = embed
+            previous = AppendEmbed(link, core, typed)
             input = typed
         }
         let component = ComponentTemp("component")
@@ -145,7 +209,7 @@ public class Wasm_CJNATIVE <: Gnu {
                 FileUtil.JoinPath(driver.cangjieHome, "third_party/llvm/bin"))
             return false
         }
-        if (driverOptions.target.os == OSType.WASIP2 &&
+        if (driverOptions.target.IsWasiComponent() &&
             (driverOptions.outputMode == OutputMode.EXECUTABLE || driverOptions.outputMode == OutputMode.SHARED_LIB)) {
             return PrepareComponent()
         }
@@ -184,9 +248,9 @@ public class Wasm_CJNATIVE <: Gnu {
             driverOptions.GetCangjieLibTargetPathName()), "libcangjie-runtime.a")
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         let output = GetOutputFileInfo(objFiles).filePath
-        let p2 = driverOptions.target.os == OSType.WASIP2
-        if (p2 && !driverOptions.CheckWasmComponentOutput(output, adapter)) { return false }
-        let core = if (p2) { ComponentTemp("core") } else { output }
+        let component = driverOptions.target.IsWasiComponent()
+        if (component && !driverOptions.CheckWasmComponentOutput(output, adapter)) { return false }
+        let core = if (component) { ComponentTemp("core") } else { output }
         tool.AppendArg("-o", core)
         // wasm-ld turns signature mismatches into warnings plus trapping stubs; never accept that.
         tool.AppendArg("--fatal-warnings")
@@ -212,6 +276,15 @@ public class Wasm_CJNATIVE <: Gnu {
             tool.AppendArg("--export=malloc")
             tool.AppendArg("--export=free")
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=_start")
+        }
+        if (IsP3()) {
+            tool.AppendArg("--export-if-defined=cabi_realloc")
+            if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
+                // A runtime with an async entry point defines these. Otherwise the encoder wraps _start.
+                tool.AppendArg("--export-if-defined=cjw_wasip3_run")
+                tool.AppendArg("--export-if-defined=cjw_wasip3_callback")
+                tool.AppendArg("--export=_start")
+            }
         }
         if (driverOptions.wasmThreads) {
             tool.AppendArg("--shared-memory")
@@ -247,13 +320,20 @@ public class Wasm_CJNATIVE <: Gnu {
         // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
         tool.AppendArg(runtimeLib)
         if (!js) { tool.AppendArg("-L" + WasiSysrootLibPath()) }
-        if (p2) {
+        if (component) {
             // Lazy archive extraction keeps unused network imports out of ordinary commands.
-            let bindings = FileUtil.JoinPath(WasiSysrootLibPath(), "libcjcj-network.a")
-            tool.AppendArgIf(FileUtil.FileExist(bindings), bindings)
-            AppendComponent(tool, core, output)
+            let networks = if (IsP3()) { ["libcjcj-wasip3-network.a", "libcjcj-network.a"] } else { ["libcjcj-network.a"] }
+            for (network in networks) {
+                let bindings = FileUtil.JoinPath(WasiSysrootLibPath(), network)
+                if (FileUtil.FileExist(bindings)) {
+                    tool.AppendArg(bindings)
+                    break
+                }
+            }
+            if (!IsP3()) { AppendComponent(tool, core, output) }
+            else if (!AppendP3Component(tool, core, output)) { return false }
         }
-        if (p2) {
+        if (component) {
             // A user -L path may also contain a Preview 1 libc.
             tool.AppendArg(FileUtil.JoinPath(WasiSysrootLibPath(), "libc.a"))
         } else if (js && driverOptions.wasmThreads) {

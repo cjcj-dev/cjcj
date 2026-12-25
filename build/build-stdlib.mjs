@@ -49,6 +49,7 @@ import {
 import { requireCompilerInclude } from './lib/sdk-install.mjs';
 import { stageWindowsMingwLib } from './compiler/windows.mjs';
 import { wasip2Directories, wasip2LinkInputs } from './wasip2/layout.mjs';
+import { wasip3Directories, wasip3LinkInputs } from './wasip3/layout.mjs';
 
 const SYSROOT_DIR = 'third_party/wasi-sysroot';
 
@@ -925,7 +926,7 @@ async function buildStdPass(options, crossSdk) {
   const tuple = cross ? crossTuples[cross] : platform.tuple;
   const darwinSdk = crossSdk && (darwinX64OnArm(platform) || darwinOnLinux(platform)) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
-  const wasm = cross === 'wasm32-wasi' || cross === 'wasm32-wasip2' || cross === 'wasm32-js';
+  const wasm = ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'].includes(cross);
   if (
     !tuple ||
     (cross && !wasm && !Object.hasOwn(crossAstTargets, cross)) ||
@@ -1003,12 +1004,13 @@ async function buildStdPass(options, crossSdk) {
     // cjc validates the target module directory before compiling std.core.
     ensureDir(sdk + '/modules/' + tuple);
     run(bin + '/llvm-ar', ['s', sdk + '/' + rt]);
-    const p2 = cross === 'wasm32-wasip2';
-    const threaded = !p2 && fs.existsSync(runtime + '/install-ON/' + rt);
+    const p3 = cross === 'wasm32-wasip3';
+    const component = p3 || cross === 'wasm32-wasip2';
+    const threaded = !component && fs.existsSync(runtime + '/install-ON/' + rt);
     const cmakeGuest =
-      fs.existsSync(stdlib + '/cmake/wasm32_toolchain.cmake') || cross === 'wasm32-js' || p2;
-    const inputs = p2 ? [...wasip2LinkInputs] : [];
-    const outputs = p2 ? [...wasip2Directories] : [SYSROOT_DIR];
+      fs.existsSync(stdlib + '/cmake/wasm32_toolchain.cmake') || cross === 'wasm32-js' || component;
+    const inputs = component ? [...(p3 ? wasip3LinkInputs : wasip2LinkInputs)] : [];
+    const outputs = component ? [...(p3 ? wasip3Directories : wasip2Directories)] : [SYSROOT_DIR];
     for (const prefix of threaded ? ['', 'install-ON/'] : ['']) {
       const install = path.join(sdk, prefix);
       if (prefix) copyTree(runtime + '/' + prefix + rt, install + '/' + rt);

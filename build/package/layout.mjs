@@ -19,6 +19,7 @@ import path from 'node:path';
 import { copyTree, ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
 import { RELEASE_TARGETS, crossTuples } from '../lib/platforms.mjs';
 import { wasip2Files } from '../wasip2/layout.mjs';
+import { wasip3Files } from '../wasip3/layout.mjs';
 
 const toPosix = (rel) => rel.split(path.sep).join('/');
 
@@ -516,15 +517,15 @@ export function relocatedTestArgs({
 /** Files the driver links for a wasm32 target, beyond the directories every cross target ships. */
 function wasmOverlayFiles(key, tuple) {
   const js = key === 'wasm32-js';
-  const p2 = key === 'wasm32-wasip2';
-  const files = (p2 ? [''] : ['', 'install-ON/']).flatMap((prefix) => [
+  const component = { 'wasm32-wasip2': wasip2Files, 'wasm32-wasip3': wasip3Files }[key];
+  const files = (component ? [''] : ['', 'install-ON/']).flatMap((prefix) => [
     ...(prefix ? [prefix + 'modules/' + tuple + '/std/std.core.cjo'] : []),
     prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
     prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
   ]);
   // wasm32-js links libc from its own directories, wasm32-wasi from the shipped sysroot.
   if (js) files.push('lib/' + tuple + '/libc.a', 'install-ON/runtime/lib/' + tuple + '/libc.a');
-  else if (p2) files.push(...wasip2Files);
+  else if (component) files.push(...component);
   else files.push('third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs');
   return files;
 }

@@ -144,7 +144,8 @@ class OptionTest {
     @TestCase
     func DefaultOutputLengthFollowsTarget(): Unit {
         for ((target, name) in [("x86_64-unknown-linux-gnu", "main"), ("x86_64-w64-mingw32", "main.exe"),
-            ("wasm32-wasi", "main.wasm"), ("wasm32-wasip2", "main.wasm"), ("wasm32-js", "main.wasm")]) {
+            ("wasm32-wasi", "main.wasm"), ("wasm32-wasip2", "main.wasm"),
+            ("wasm32-wasip3", "main.wasm"), ("wasm32-js", "main.wasm")]) {
             let opts = GlobalOptions()
             @Assert(ParseTargetTriple(opts, target))
             @Expect(GetDefaultOutputNameLength(target: opts.target), name.size)
@@ -228,6 +229,37 @@ class OptionTest {
             let parsed = parseArgs(iosLtoArgs(srcFile, args.toArray()))
             @Assert(parsed[0])
             @Expect(GlobalOptions().ParseFromArgs(parsed[1]), false)
+        }
+    }
+
+    @TestCase
+    func WasiP3TargetAndAsyncOption(): Unit {
+        for (name in ["wasm32-wasip3", "wasm32-unknown-wasip3"]) {
+            let (parsed, args) = parseArgs(["cjc", "--target=" + name, "--wasm-wit=app.wit", "--wasm-async", srcFile])
+            @Assert(parsed)
+            let opts = GlobalOptions()
+            @Assert(opts.ParseFromArgs(args))
+            let copy = GlobalOptions(opts)
+            @Expect(copy.wasmAsync)
+            @Expect(copy.wasmWit, "app.wit")
+            @Expect(copy.target.IsWasiComponent())
+            @Expect(copy.target.ToFullTripleString(), "wasm32-unknown-wasip3")
+            // LLVM 23 needs a cooperative-threading libc for its wasip3 triple.
+            @Expect(copy.target.GetEffectiveTripleString(), "wasm32-unknown-wasip2")
+            @Expect(copy.GetCangjieLibTargetPathName(), "wasm32_wasip3_cjnative")
+            @Expect(TempFileKindSuffix(TempFileKind.O_DYLIB, copy), ".wasm")
+            @Expect(copy.ToSerialized().contains("wasm-async=" + BoolToSerializedString(true)))
+        }
+        for (bad in ["wasm32-apple-wasip3", "wasm32-wasip3-threads", "wasm32-wasip30"]) {
+            @Expect(ParseTargetTriple(GlobalOptions(), bad), false)
+        }
+        for (flags in [["--target=wasm32-wasip2", "--wasm-async"], ["--target=wasm32-js", "--wasm-async"], ["--wasm-async"],
+            ["--target=wasm32-wasip3", "--wasm-threads"], ["--target=wasm32-wasip3", "--cfg", "wasm32_wasip3=0"]]) {
+            let args = ArrayList<String>(["cjc", srcFile])
+            args.add(all: flags)
+            let (parsed, input) = parseArgs(args.toArray())
+            @Assert(parsed)
+            @Expect(GlobalOptions().ParseFromArgs(input), false)
         }
     }
 
