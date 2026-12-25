@@ -402,6 +402,10 @@ test('test-sdk --mode installed wires the tool smokes on every host and the wasm
   const installed = source.slice(source.indexOf("options.mode === 'installed'"), source.indexOf("options.mode === 'packages'"));
   assert.match(installed, /if \(crossKeys\.includes\('wasm32-wasi'\)\) verifyWasiHello\(\{ sdk, platform, work, env \}\);/);
   assert.match(installed, /if \(crossKeys\.includes\('wasm32-js'\)\) verifyWasmJsHello\(\{ sdk, platform, work, env \}\);/);
+  assert.match(
+    installed,
+    /if \(crossKeys\.includes\('wasm32-js'\) && platform\.os === 'linux'\)\n\s+verifyWasmJsMatrix\(\{ sdk, platform, work, env \}\);/,
+  );
   const tools = installed.indexOf('verifyInstalledTools({ sdk, platform, env, cwd: work });');
   assert.ok(tools > 0, 'installed mode runs the tool smokes');
   // Not nested in the Windows-only block that keeps the deep LSP/lint/profiler sessions.

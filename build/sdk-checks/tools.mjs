@@ -5,8 +5,11 @@
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { repo } from '../common.mjs';
 import { releaseTools } from '../extras/components.mjs';
+import { heapMiB } from '../lib/budget.mjs';
 import { crossTuples } from '../lib/platforms.mjs';
 
 /**
@@ -203,4 +206,75 @@ export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, 
   );
   expectHello(smoke, stdout, WASM_JS_HELLO_OUTPUT);
   log('PASS cross wasm32-js hello via the generated hello.mjs');
+}
+
+export const WASM_JS_MATRIX_RUNNER = path.join(repo, 'test/wasm_js_interop/matrix_differential/run.mjs');
+export const WASM_JS_MATRIX_SUMMARY =
+  /^matrix differential: (\d+) cells, (\d+) pairs, (\d+) modules at -O0 -O2 -Oz in [\d.]+s: passed$/m;
+export const WASM_JS_MATRIX_MIN_CELLS = 193;
+export const WASM_JS_MATRIX_MIN_PAIRS = 127;
+export const WASM_JS_MATRIX_MIN_MODULES = 4;
+const WASM_JS_MATRIX_SHARED_HEAP_MIB = 2048;
+
+/**
+ * Runs the 193-cell `-O0/-O2/-Oz` wasm32-js pairwise differential interop matrix
+ * (`test/wasm_js_interop/matrix_differential/run.mjs`) against the SDK's cjc and
+ * this Node, failing closed on any non-zero exit or incomplete `-O0 -O2 -Oz` summary.
+ */
+export function verifyWasmJsMatrix({
+  sdk,
+  platform,
+  work,
+  env,
+  runner = WASM_JS_MATRIX_RUNNER,
+  filter,
+  jobs = Math.max(1, Math.min(4, os.availableParallelism())),
+  exec = spawnSync,
+  log = console.log,
+}) {
+  const smoke = 'WASM_JS_MATRIX_SMOKE';
+  if (!fs.existsSync(runner)) throw Error(`${smoke} missing ${runner}`);
+  const out = path.resolve(work, 'wasm-js-matrix');
+  fs.mkdirSync(out, { recursive: true });
+  const matrixJobs = Math.max(1, Number(env.MATRIX_JOBS || jobs) || 1);
+  const currentHeap = heapMiB(env.cjHeapSize);
+  const heapOverride =
+    matrixJobs > 1 && currentHeap !== null && currentHeap > WASM_JS_MATRIX_SHARED_HEAP_MIB
+      ? { cjHeapSize: WASM_JS_MATRIX_SHARED_HEAP_MIB + 'MB' }
+      : {};
+  const args = [runner, '--out', out, ...(filter ? ['--filter', filter] : [])];
+  const stdout = checkedStdout(
+    smoke,
+    'run',
+    exec(process.execPath, args, {
+      cwd: out,
+      env: {
+        ...env,
+        ...heapOverride,
+        CJC: path.join(sdk, 'bin', 'cjc' + platform.exe),
+        NODE: process.execPath,
+        MATRIX_JOBS: String(matrixJobs),
+      },
+      encoding: 'utf8',
+      timeout: 600000,
+      maxBuffer: 16 * 1024 * 1024,
+    }),
+  );
+  const match = WASM_JS_MATRIX_SUMMARY.exec(stdout);
+  if (!match)
+    throw Error(`${smoke} run: missing -O0 -O2 -Oz passed summary in stdout:\n${stdout}`);
+  const [, cells, pairs, modules] = match.map(Number);
+  if (
+    !filter &&
+    (cells < WASM_JS_MATRIX_MIN_CELLS ||
+      pairs < WASM_JS_MATRIX_MIN_PAIRS ||
+      modules < WASM_JS_MATRIX_MIN_MODULES)
+  ) {
+    throw Error(
+      `${smoke} run: incomplete matrix (${cells} cells, ${pairs} pairs, ${modules} modules; ` +
+        `expected >= ${WASM_JS_MATRIX_MIN_CELLS} cells, ${WASM_JS_MATRIX_MIN_PAIRS} pairs, ${WASM_JS_MATRIX_MIN_MODULES} modules)\n` +
+        `stdout:\n${stdout}`,
+    );
+  }
+  log(`PASS cross wasm32-js differential matrix (${cells} cells at -O0/-O2/-Oz)`);
 }
