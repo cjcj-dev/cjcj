@@ -679,6 +679,42 @@ public:
     CI->eraseFromParent();
   }
 
+  // MCC_NewArray uses the component TypeInfo's size for value records
+  // (MArray.inline.h:139-152), not the size operand or the array's layout.
+  // Only specialize fixed, non-interposable definitions where all agree.
+  unsigned getRecordArrayStride(CallBase *CI) const {
+    auto *Array =
+        cast<GlobalVariable>(CI->getArgOperand(0)->stripPointerCasts());
+    if (!Array->hasDefinitiveInitializer() ||
+        !Array->hasAttribute("NotModifiableClass"))
+      return 0;
+    TypeInfo ArrayInfo(Array);
+    if (ArrayInfo.Data->getNumOperands() <= CIT_SUPER)
+      return 0;
+    auto *Component = ArrayInfo.getSuperOrComponent();
+    if (!Component || !Component->hasDefinitiveInitializer() ||
+        !Component->hasAttribute("NotModifiableClass"))
+      return 0;
+    auto *Data = dyn_cast<ConstantStruct>(Component->getInitializer());
+    if (!Data || Data->getNumOperands() <= CIT_SIZE)
+      return 0;
+    auto *Kind = dyn_cast<ConstantInt>(Data->getOperand(CIT_TYPE));
+    if (!Kind || !Kind->getType()->isIntegerTy(8) ||
+        (!Kind->equalsInt(TK_STRUCT) && !Kind->equalsInt(TK_TUPLE) &&
+         !Kind->equalsInt(TK_ENUM)))
+      return 0;
+    auto *Size = dyn_cast<ConstantInt>(Data->getOperand(CIT_SIZE));
+    if (!Size || Size != ArrayInfo.get(CIT_SIZE) ||
+        !Size->getType()->isIntegerTy(32) || Size->isZero() ||
+        Size->getZExtValue() >= MaxArrayFast)
+      return 0;
+    Type *ET = ArrayInfo.getArrayElementType();
+    if (!ET->isStructTy() || !ET->isSized() || ET->isScalableTy() ||
+        DL.getTypeAllocSize(ET) != Size->getZExtValue())
+      return 0;
+    return Size->getZExtValue();
+  }
+
   // llvm.cj.gcmalloc.array(TypeInfo* @Klass.ti, i64 length, i64 elem.size)
   // IsLocalArray must be true for cj_malloc_local_array: the "fast_new_array"
   // marker makes the backend inline the NewArrayFast path, which bumps the
@@ -710,6 +746,8 @@ public:
             .Case("CJ_MCC_NewArray32", 4)
             .Cases({"CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"}, 8)
             .Default(0);
+        if (Name == "CJ_MCC_NewArray")
+          Stride = getRecordArrayStride(CI);
         return ElemSizeOp->equalsInt(Stride) ? Stride : 0;
       };
       unsigned Stride = DynamicStride();
@@ -759,9 +797,13 @@ public:
         CI->addRetAttr(Attribute::NoAlias);
         auto *FastCall = cast<CallBase>(CI->clone());
         B.SetInsertPoint(Fast);
-        // The unsigned bound proves the shift, header add and alignment fit.
-        Value *Payload = Stride == 1 ? Length :
-            B.CreateShl(Length, Log2_32(Stride), "array.payload", /*HasNUW=*/true);
+        // The unsigned bound proves the product, header add and alignment fit.
+        Value *Payload = Length;
+        if (!isPowerOf2_32(Stride))
+          Payload = B.CreateNUWMul(Length, B.getInt64(Stride), "array.payload");
+        else if (Stride != 1)
+          Payload = B.CreateShl(Length, Log2_32(Stride), "array.payload",
+                                /*HasNUW=*/true);
         Value *Bytes = B.CreateAdd(Payload, B.getInt64(ArrayHeadSize + 7));
         Bytes = B.CreateAnd(Bytes, B.getInt64(~uint64_t(7)));
         FastCall->setArgOperand(2, Bytes);
