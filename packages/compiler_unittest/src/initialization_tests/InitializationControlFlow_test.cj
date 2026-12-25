@@ -57,6 +57,25 @@ private func ExpectInitializationAccepted(code: String): Unit {
 @Test
 public class InitializationControlFlowTest {
     @TestCase
+    public func ParameterDefaultCannotAssignEarlierParameter(): Unit {
+        for (value in ["(x += 1)", "x++", "{ => x = 2 }()"]) {
+            ExpectInitializationDiagnostic("""
+                func f(x!: Int64 = 0, y!: Unit = ${value}): Unit {} // expected-let-error
+                """, immutable: true)
+        }
+    }
+
+    @TestCase
+    public func ParameterDefaultExitDoesNotSkipBody(): Unit {
+        ExpectInitializationDiagnostic("""
+            func f(x!: Int64 = throw Exception()): Int64 {
+                let y: Int64
+                return y + x // expected-init-error
+            }
+            """)
+    }
+
+    @TestCase
     public func LogicalAndShiftChainsRetainTheirOperandTypes(): Unit {
         ExpectInitializationAccepted("""
             func combine(left: UInt32, count: Int64, a: Bool, b: Bool, c: Bool): UInt32 {

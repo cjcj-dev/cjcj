@@ -633,7 +633,9 @@ public class InitializationChecker {
             case ASTKind.FUNC_PARAM =>
                 if (let Some(param) <- (node as FuncParam)) {
                     param.EnableAttr(Attribute.INITIALIZED)
-                    CheckExprOption(param.assignment)
+                    if (let Some(assignment) <- param.assignment) {
+                        CheckInitInDefaultValue(assignment)
+                    }
                 }
             case ASTKind.VAR_DECL =>
                 if (let Some(varDecl) <- (node as VarDecl)) {
@@ -1601,8 +1603,23 @@ public class InitializationChecker {
             expr.op == TokenKind.RSHIFT || expr.op == TokenKind.RSHIFT_ASSIGN
     }
 
+    // The generated default-parameter function owns a clone of this expression, so
+    // the source node is marked UNREACHABLE and that function is skipped as an
+    // implicit member. The source node is therefore the one place to check it. It
+    // runs before the body, so an exit inside it must not affect the body's flow.
+    private func CheckInitInDefaultValue(assignment: Expr): Unit {
+        let entry = SaveFlow()
+        CheckReachableInitInExpr(assignment)
+        RestoreFlow(entry)
+    }
+
     private func CheckInitInExpr(expr: Expr): Bool {
-        if (!flowReachable || expr.TestAttr(Attribute.UNREACHABLE)) { return true }
+        if (expr.TestAttr(Attribute.UNREACHABLE)) { return true }
+        return CheckReachableInitInExpr(expr)
+    }
+
+    private func CheckReachableInitInExpr(expr: Expr): Bool {
+        if (!flowReachable) { return true }
         if (let Some(desugar) <- expr.desugarExpr) {
             return CheckInitInExpr(desugar)
         }
