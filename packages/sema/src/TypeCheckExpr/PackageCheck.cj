@@ -187,6 +187,11 @@ extend TypeChecker {
             for (pkg in pkgs) {
                 AnalyzeFunctionLinkage(pkg, options, impl.diag.getOrThrow())
             }
+            if ((let Some(diagValue) <- impl.diag) && diagValue.GetErrorCount() == 0u64 && !options.compileCjd) {
+                for (pkg in pkgs) {
+                    let _ = CheckPostTypeCheckInvariants(pkg, diagValue, impl.typeManager, phase: "post-desugar")
+                }
+            }
             let saveFileWithAbsPath = options.enableCompileDebug || options.enableCoverage
             for (pkg in pkgs) {
                 let saveAbsPath = if (STANDARD_LIBS.contains(pkg.fullPackageName)) {
@@ -635,6 +640,14 @@ extend TypeChecker {
         }
         substituteImportedTypeAliasTy(impl.typeManager, recursivePkgs, checkedPackages)
         CheckWhetherHasProgramEntry()
+        if ((let Some(diagValue) <- impl.diag) && diagValue.GetErrorCount() == 0u64 &&
+            !(impl.ci?.globalOptions.compileCjd ?? false)) {
+            for (ctx in activeContexts) {
+                if (let Some(pkg) <- contextPackage(ctx)) {
+                    let _ = CheckPostTypeCheckInvariants(pkg, diagValue, impl.typeManager, phase: "post-typecheck")
+                }
+            }
+        }
     }
 
     private func CheckOverflowSingleRoot(node: Node, diag: Option<BodyDiagnosticEngine>): Unit {

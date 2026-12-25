@@ -3,7 +3,7 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange, Position}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::option.MockMode
 
@@ -178,47 +178,28 @@ public func AnalyzeLinkageBasedOnModifier(pkg: Package, opt: OptionGlobalOptions
 }
 
 private struct LinkageSourceKey <: Hashable & Equatable<LinkageSourceKey> {
-    private let kind: UInt8
-    private let start: Position
-    private let end: Position
-    private let name: String
-    private let pkg: String
-    private let isDecl: Bool
+    private let nodeId: Int64
 
-    public init(node: Node, isDecl: Bool, pkg: String, name: String) {
-        this.kind = node.astKindIndex
-        this.start = node.begin
-        this.end = node.end
-        this.name = name
-        this.pkg = pkg
-        this.isDecl = isDecl
+    public init(node: Node) {
+        this.nodeId = node.objectId
     }
 
-    @OverflowWrapping
     public func hashCode(): Int64 {
-        var hash = Int64(kind) * 31 + (if (isDecl) { 1 } else { 0 })
-        hash = hash * 31 + start.fileID.hashCode()
-        hash = hash * 31 + start.hashCode()
-        hash = hash * 31 + end.fileID.hashCode()
-        hash = hash * 31 + end.hashCode()
-        hash = hash * 31 + pkg.hashCode()
-        return hash * 31 + name.hashCode()
+        return nodeId.hashCode()
     }
 
     public operator func ==(other: LinkageSourceKey): Bool {
-        return kind == other.kind && isDecl == other.isDecl && start.fileID == other.start.fileID &&
-            start == other.start && end.fileID == other.end.fileID && end == other.end &&
-            pkg == other.pkg && name == other.name
+        return nodeId == other.nodeId
     }
 }
 
 private func GetDeclKey(decl: Decl): LinkageSourceKey {
-    return LinkageSourceKey(decl, true, decl.fullPackageName, decl.identifier.Val())
+    return LinkageSourceKey(decl)
 }
 
 private func ExprKey(expr: Expr): LinkageSourceKey {
     if (let Some(target) <- expr.GetTarget()) { return GetDeclKey(target) }
-    return LinkageSourceKey(expr, false, "", "")
+    return LinkageSourceKey(expr)
 }
 
 private func DeclOfTy(ty: Ty): Option<Decl> {

@@ -1119,9 +1119,12 @@ public func SameSymbol(left: Symbol, right: Symbol): Bool {
     if (let Some(leftNode) <- left.node) {
         if (let Some(rightNode) <- right.node) {
             return left.name == right.name && left.scopeName == right.scopeName &&
-                leftNode.begin == rightNode.begin && leftNode.end == rightNode.end &&
-                leftNode.astKind == rightNode.astKind
+                refEq(leftNode, rightNode)
         }
+        return false
+    }
+    if (right.node.isSome()) {
+        return false
     }
     return left.name == right.name && left.scopeName == right.scopeName && left.astKind == right.astKind
 }

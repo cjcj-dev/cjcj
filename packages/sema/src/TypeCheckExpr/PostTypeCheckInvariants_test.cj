@@ -1,0 +1,410 @@
+package cjcj::sema.TypeCheckExpr
+
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::ast.*
+import cjcj::basic.{
+    DiagCategory, DiagHandlerKind, DiagKindRefactor, Diagnostic, DiagnosticEngine, DiagnosticHandler, Position,
+    SourceManager
+}
+import cjcj::modules.{CjoDiagnostics, CjoTypeManager, ImportManager}
+import cjcj::option.{GlobalOptions as OptionGlobalOptions, OutputMode}
+import cjcj::parse.Parser
+import cjcj::sema.*
+import cjcj::sema.Desugar.DesugarBeforeTypeCheck
+import cjcj::utils.CORE_PACKAGE_NAME
+
+private class InvariantTestDiagRecorder <: DiagnosticHandler {
+    public let records = ArrayList<(DiagKindRefactor, String)>()
+
+    public init(diag: DiagnosticEngine) {
+        super(diag, DiagHandlerKind.LSP_HANDLER)
+    }
+
+    public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
+        records.add((diagnostic.rKind, diagnostic.errorMessage))
+        diag.IncreaseErrorCount(diagnostic.diagCategory)
+    }
+}
+
+private class InvariantTestCjoDiagnostics <: CjoDiagnostics {
+    private let diag: DiagnosticEngine
+    private let sm: SourceManager
+
+    public init(diag: DiagnosticEngine, sm: SourceManager) {
+        this.diag = diag
+        this.sm = sm
+    }
+
+    public func AsBasicDiagnosticEngine(): DiagnosticEngine { return diag }
+    public func GetSourceManager(): SourceManager { return sm }
+    public func GetErrorCount(): UInt64 { return diag.GetErrorCount() }
+    public func Diagnose(_: DiagCategory, _: Position, _: String): Unit {}
+    public func DiagnoseWithoutLocation(_: DiagCategory, _: String): Unit {}
+    public func DiagnoseRefactor(_: DiagKindRefactor, _: Position, arguments!: Array<String>): Unit {
+        let _ = arguments
+    }
+}
+
+private class InvariantTestCjoTypeManager <: CjoTypeManager {
+    private let impl: TypeManager
+
+    public init(impl: TypeManager) {
+        this.impl = impl
+    }
+
+    public func NewWriterTypes(): CjoTypeManager { return InvariantTestCjoTypeManager(TypeManager()) }
+    public func AddArkTSImports(_: ArrayList<Package>, _: OptionGlobalOptions, _: DiagnosticEngine,
+        _: Option<SourceManager>, _: (String) -> Bool): Unit {}
+    public func GetInvalidTy(): InvalidTy { return TypeManager.GetInvalidTy() }
+    public func GetCStringTy(): CStringTy { return TypeManager.GetCStringTy() }
+    public func GetPrimitiveTy(kind: TypeKind): PrimitiveTy { return TypeManager.GetPrimitiveTy(kind) }
+    public func GetGenericsTy(gpd: GenericParamDecl): GenericsTy { return impl.GetGenericsTy(gpd) }
+    public func GetEnumTy(ed: EnumDecl, typeArgs!: Array<Ty>): EnumTy { return impl.GetEnumTy(ed, typeArgs: typeArgs) }
+    public func GetStructTy(sd: StructDecl, typeArgs: Array<Ty>): StructTy { return impl.GetStructTy(sd, typeArgs) }
+    public func GetTupleTy(typeArgs: Array<Ty>, isClosureTy!: Bool): TupleTy {
+        return impl.GetTupleTy(typeArgs, isClosureTy: isClosureTy)
+    }
+    public func GetFunctionTy(paramTys: Array<Ty>, retTy: Ty, cfg!: FuncTyConfig): FuncTy {
+        return impl.GetFunctionTy(paramTys, retTy, cfg: cfg)
+    }
+    public func GetArrayTy(elemTy: Ty, dims: UInt64): ArrayTy { return impl.GetArrayTy(elemTy, dims) }
+    public func GetVArrayTy(elemTy: Ty, size: Int64): VArrayTy { return impl.GetVArrayTy(elemTy, size) }
+    public func GetPointerTy(elemTy: Ty): PointerTy { return impl.GetPointerTy(elemTy) }
+    public func GetClassTy(cd: ClassDecl, typeArgs: Array<Ty>): ClassTy { return impl.GetClassTy(cd, typeArgs) }
+    public func GetClassThisTy(cd: ClassDecl, typeArgs: Array<Ty>): ClassThisTy {
+        return impl.GetClassThisTy(cd, typeArgs)
+    }
+    public func GetInterfaceTy(id: InterfaceDecl, typeArgs: Array<Ty>): InterfaceTy {
+        return impl.GetInterfaceTy(id, typeArgs)
+    }
+    public func GetTypeAliasTy(tad: TypeAliasDecl, typeArgs: Array<Ty>): TypeAliasTy {
+        return impl.GetTypeAliasTy(tad, typeArgs)
+    }
+    public func ObtainsAliasType(node: Option<Node>): Option<Ty> { return impl.ObtainsAliasType(node) }
+    public func SubstituteTypeAliasInTy(ty: Ty): Ty { return impl.SubstituteTypeAliasInTy(ty) }
+    public func PairIsOverrideOrImpl(child: Decl, parent: Decl): Bool { return impl.PairIsOverrideOrImpl(child, parent) }
+    public func GetExtendDeclByMember(member: Decl, baseTy: Ty): Option<ExtendDecl> {
+        return impl.GetExtendDeclByMember(member, baseTy)
+    }
+    public func Clear(): Unit { impl.Clear() }
+    public func ClearMapCache(): Unit { impl.ClearMapCache() }
+}
+
+private func runFreestandingSemaWithHook(
+    source: String,
+    preTypeCheckMutator!: (Package) -> Unit = { _ => () }
+): (Package, TypeManager, InvariantTestDiagRecorder, UInt64) {
+    let opts = OptionGlobalOptions()
+    opts.freestanding = true
+    opts.implicitPrelude = false
+    opts.disableReflection = true
+    opts.outputMode = OutputMode.STATIC_LIB
+
+    let sm = SourceManager()
+    let fileId = sm.AddSource("invariant_fixture.cj", source)
+    let diag = DiagnosticEngine()
+    diag.SetSourceManager(sm)
+    let recorder = InvariantTestDiagRecorder(diag)
+    diag.RegisterHandler(recorder)
+
+    let file = Parser(fileId, source, diag, sm).ParseTopLevel()
+    file.fileName = "invariant_fixture.cj"
+    file.filePath = "invariant_fixture.cj"
+    file.fileHash = 957958u64
+    let pkg = Package("invariant_pkg")
+    pkg.files.add(file)
+    file.curPackage = Some(pkg)
+    AddCurFile(pkg)
+
+    DesugarBeforeTypeCheck(pkg)
+    preTypeCheckMutator(pkg)
+
+    let tm = TypeManager()
+    let cjoDiag = InvariantTestCjoDiagnostics(diag, sm)
+    let cjoTm = InvariantTestCjoTypeManager(tm)
+    let im = ImportManager(cjoDiag, cjoTm, opts)
+    let srcPkgs = ArrayList<Package>([pkg])
+    let _ = im.BuildIndex("/nonexistent-freestanding-sdk-modules", opts, srcPkgs)
+
+    let ci = CompilerInstance()
+    ci.typeManager = tm
+    ci.globalOptions = opts
+    ci.diag = Some(diag)
+    ci.importManager = Some(im)
+    ci.cacheSemaUsage = Some({ _ => () })
+    ci.packages.add(pkg)
+    ci.sourcePackages.add(pkg)
+    for (importedPkg in im.GetAllImportedPackages()) {
+        if (!importedPkg.TestAttr(Attribute.IMPORTED)) { continue }
+        ci.packages.add(importedPkg)
+        if (let Some(pd) <- im.GetPackageDecl(importedPkg.fullPackageName)) {
+            ci.packageDecls.add(pd)
+            ci.importedPackageDecls.add(pd)
+            ci.AddResolvedPackageDecl(importedPkg.fullPackageName, pd)
+        } else {
+            let pd = PackageDecl(importedPkg)
+            ci.packageDecls.add(pd)
+            ci.importedPackageDecls.add(pd)
+            ci.AddResolvedPackageDecl(importedPkg.fullPackageName, pd)
+        }
+    }
+    if (let Some(pd) <- im.GetPackageDecl(pkg.fullPackageName)) {
+        ci.AddResolvedPackageDecl(pkg.fullPackageName, pd)
+    }
+    let sharedGlobals = HashMap<String, ArrayList<Decl>>()
+    im.ForEachGlobalImportedDecl({ name, decls =>
+        sharedGlobals[name] = ArrayList<Decl>(decls)
+    })
+    if (!sharedGlobals.isEmpty()) {
+        ci.RegisterSharedImportedTypeAliases(sharedGlobals)
+        ci.SeedSharedImportedDeclMap(file.fileHash, sharedGlobals)
+    }
+    im.ForEachFileImportedDecl(file, { name, decls =>
+        ci.AddResolvedImportedDecls(file.fileHash, name, decls)
+    })
+    for (importedPkg in im.GetAllImportedPackages()) {
+        if (importedPkg.fullPackageName == CORE_PACKAGE_NAME) {
+            im.ForEachPackageMember(CORE_PACKAGE_NAME, { name, decls =>
+                ci.AddResolvedCjoPackageMemberDecls(CORE_PACKAGE_NAME, name, decls)
+            })
+        }
+        let members = im.GetPackageMembers(pkg.fullPackageName, importedPkg.fullPackageName)
+        if (!members.isEmpty()) {
+            ci.SeedResolvedPackageMemberMap(importedPkg.fullPackageName, members)
+        }
+    }
+
+    let checker = TypeChecker(Some(ci))
+    checker.TypeCheckForPackages(srcPkgs)
+    return (pkg, tm, recorder, diag.GetErrorCount())
+}
+
+private func hasInvariantDiagContaining(recorder: InvariantTestDiagRecorder, needle: String): Bool {
+    for ((kind, msg) in recorder.records) {
+        if (kind == DiagKindRefactor.sema_invalid_node_after_check && msg.contains(needle)) {
+            return true
+        }
+    }
+    return false
+}
+
+@Test
+class PostTypeCheckInvariantsTest {
+    @TestCase
+    func validInterfacePropertiesGenericsAndTryFinallyPassCleanly(): Unit {
+        let source = #"
+public interface HostView {
+    prop handle: Int32
+    func scale(factor: Int32): Int32
+}
+
+public func id<T>(value: T): T {
+    value
+}
+
+public func useView(view: HostView): Int32 {
+    try {
+        id<Int32>(view.handle)
+    } finally {
+    }
+}
+"#
+        let (pkg, tm, recorder, errors) = runFreestandingSemaWithHook(source)
+        @Expect(errors, 0u64)
+        @Expect(recorder.records.isEmpty())
+        @Expect(CollectPostTypeCheckInvariants(pkg, tm).isEmpty())
+    }
+
+    @TestCase
+    func catchesIssue957DuplicateSynthesizedGetterOnInterfaceDuringSema(): Unit {
+        let source = #"
+public interface HostView {
+    prop handle: Int32
+}
+
+public func useView(view: HostView): Int32 {
+    view.handle
+}
+"#
+        // Reproduce #957: a pre-TypeCheck bridge synthesizes a getter on an abstract interface
+        // property before DefaultMembers.AddSetterGetterInProp adds a second getter.
+        let (_, _, recorder, errors) = runFreestandingSemaWithHook(source, preTypeCheckMutator: { pkg =>
+            for (decl in pkg.files[0].decls) {
+                if (let Some(iface) <- (decl as InterfaceDecl)) {
+                    for (member in iface.GetMemberDecls()) {
+                        if (let Some(pd) <- (member as PropDecl)) {
+                            pd.outerDecl = Some(iface)
+                            pd.EnableAttr(Attribute.ABSTRACT)
+                            InsertPropGetterSignature(pd, Attribute.COMPILER_ADD)
+                        }
+                    }
+                }
+            }
+        })
+        @Expect(errors > 0u64)
+        @Expect(hasInvariantDiagContaining(recorder,
+            "duplicate synthesized getter on property 'handle' in interface 'HostView'"))
+        @Expect(hasInvariantDiagContaining(recorder,
+            "resolved getter for interface property 'HostView.handle'"))
+    }
+
+    @TestCase
+    func catchesSlotlessOrDetachedInterfacePropertyGetterResolution(): Unit {
+        let source = #"
+public interface HostView {
+    prop handle: Int32
+}
+
+public func useView(view: HostView): Int32 {
+    view.handle
+}
+"#
+        let (pkg, tm, _, baselineErrors) = runFreestandingSemaWithHook(source)
+        @Assert(baselineErrors, 0u64)
+
+        var hostIface: Option<InterfaceDecl> = None
+        for (decl in pkg.files[0].decls) {
+            if (let Some(iface) <- (decl as InterfaceDecl)) {
+                hostIface = Some(iface)
+            }
+        }
+        let iface = hostIface.getOrThrow()
+
+        // Create a detached PropDecl + getter that was never registered in iface.GetMemberDecls().
+        let detachedProp = PropDecl()
+        detachedProp.identifier = SrcIdentifier("ghost")
+        detachedProp.outerDecl = Some(iface)
+        InsertPropGetterSignature(detachedProp, Attribute.COMPILER_ADD)
+        let detachedGetter = detachedProp.getters[0]
+        detachedGetter.SetTy(tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32)))
+
+        let rewired = [false]
+        Walker(pkg, visitPre: { node: Node =>
+            if (let Some(call) <- (node as CallExpr)) {
+                if ((let Some(resolved) <- call.resolvedFunction) && resolved.isGetter) {
+                    call.resolvedFunction = Some(detachedGetter)
+                    rewired[0] = true
+                }
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Assert(rewired[0])
+
+        let diag = DiagnosticEngine()
+        let recorder = InvariantTestDiagRecorder(diag)
+        diag.RegisterHandler(recorder)
+        let ok = CheckPostTypeCheckInvariants(pkg, diag, tm)
+        @Expect(!ok)
+        @Expect(diag.GetErrorCount() > 0u64)
+        @Expect(hasInvariantDiagContaining(recorder, "is not owned by interface 'HostView'"))
+    }
+
+    @TestCase
+    func catchesDuplicateSynthesizedClassMethodWhileAllowingDistinctOverload(): Unit {
+        let source = #"
+public struct Carrier {
+    public var v: Int32 = 1
+}
+
+public func touch(c: Carrier): Int32 {
+    c.v
+}
+"#
+        let (pkg, tm, _, baselineErrors) = runFreestandingSemaWithHook(source)
+        @Assert(baselineErrors, 0u64)
+
+        let cls = ClassDecl()
+        cls.identifier = SrcIdentifier("BridgeProxy")
+        let clsBody = ClassBody()
+        cls.body = Some(clsBody)
+        let i32Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32)
+        let i64Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+
+        let makeSynthMethod = { paramTy: Ty =>
+            let fn = FuncDecl()
+            fn.identifier = SrcIdentifier("__cj_thunk")
+            fn.outerDecl = Some(cls)
+            fn.EnableAttr(Attribute.COMPILER_ADD)
+            fn.SetTy(tm.GetFunctionTy([paramTy], paramTy))
+            let fb = FuncBody()
+            fb.paramLists.add(FuncParamList())
+            fn.funcBody = Some(fb)
+            fn
+        }
+
+        let m1 = makeSynthMethod(i32Ty)
+        let mDistinct = makeSynthMethod(i64Ty)
+        clsBody.decls.add(m1)
+        clsBody.decls.add(mDistinct)
+        pkg.files[0].decls.add(cls)
+
+        let diagClean = DiagnosticEngine()
+        let cleanRecorder = InvariantTestDiagRecorder(diagClean)
+        diagClean.RegisterHandler(cleanRecorder)
+        @Expect(CheckPostTypeCheckInvariants(pkg, diagClean, tm))
+        @Expect(diagClean.GetErrorCount(), 0u64)
+
+        // Now inject an exact duplicate synthesized method with the same signature.
+        clsBody.decls.add(makeSynthMethod(i32Ty))
+        let diagDup = DiagnosticEngine()
+        let dupRecorder = InvariantTestDiagRecorder(diagDup)
+        diagDup.RegisterHandler(dupRecorder)
+        @Expect(!CheckPostTypeCheckInvariants(pkg, diagDup, tm))
+        @Expect(diagDup.GetErrorCount(), 1u64)
+        @Expect(hasInvariantDiagContaining(dupRecorder,
+            "duplicate synthesized method '__cj_thunk' in class 'BridgeProxy' without distinct overload"))
+    }
+
+    @TestCase
+    func catchesIssue958UntypedZeroPosSyntheticExprInBodyAndDesugarTree(): Unit {
+        let source = #"
+public let globalSeed: Int32 = 11
+
+public func compute(x: Int32): Int32 {
+    x
+}
+"#
+        let (pkg, tm, _, baselineErrors) = runFreestandingSemaWithHook(source)
+        @Assert(baselineErrors, 0u64)
+
+        // Case 1: inject a (0,0,0) untyped synthetic RefExpr inside compute's checked body.
+        var computeBodyOpt: Option<Block> = None
+        var seedVarOpt: Option<VarDecl> = None
+        for (decl in pkg.files[0].decls) {
+            if ((let Some(fd) <- (decl as FuncDecl)) && fd.identifier.Val() == "compute") {
+                computeBodyOpt = fd.funcBody.flatMap({ fb => fb.body })
+            } else if ((let Some(vd) <- (decl as VarDecl)) && vd.identifier.Val() == "globalSeed") {
+                seedVarOpt = Some(vd)
+            }
+        }
+        let computeBody = computeBodyOpt.getOrThrow()
+        let untypedSynthetic = RefExpr()
+        computeBody.body.add(untypedSynthetic, at: 0)
+
+        let diag1 = DiagnosticEngine()
+        let rec1 = InvariantTestDiagRecorder(diag1)
+        diag1.RegisterHandler(rec1)
+        @Expect(!CheckPostTypeCheckInvariants(pkg, diag1, tm))
+        @Expect(diag1.GetErrorCount(), 1u64)
+        @Expect(hasInvariantDiagContaining(rec1, "untyped synthetic 'ref_expr'"))
+        @Expect(hasInvariantDiagContaining(rec1, "in function 'compute'"))
+
+        computeBody.body.remove(at: 0)
+
+        // Case 2: attach a (0,0,0) synthetic desugarExpr with unresolved IdealTy onto globalSeed's initializer.
+        let seedInit = seedVarOpt.getOrThrow().initializer.getOrThrow()
+        let badDesugarCall = CallExpr()
+        badDesugarCall.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_IDEAL_INT))
+        seedInit.desugarExpr = Some(badDesugarCall)
+
+        let diag2 = DiagnosticEngine()
+        let rec2 = InvariantTestDiagRecorder(diag2)
+        diag2.RegisterHandler(rec2)
+        @Expect(!CheckPostTypeCheckInvariants(pkg, diag2, tm))
+        @Expect(diag2.GetErrorCount(), 1u64)
+        @Expect(hasInvariantDiagContaining(rec2, "untyped synthetic 'call_expr'"))
+        @Expect(hasInvariantDiagContaining(rec2, "in variable 'globalSeed'"))
+    }
+}

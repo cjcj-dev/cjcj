@@ -2365,16 +2365,10 @@ private class TypeCheckReferenceDeprecationState {
 }
 
 private func TypeCheckReferenceSameContextNode(context: Option<Node>, node: Node): Bool {
-    if (let None <- context) {
-        return false
+    if (let Some(contextNode) <- context) {
+        return refEq(contextNode, node)
     }
-    let contextNode = context.getOrThrow()
-    if (let Some(leftDecl) <- (contextNode as Decl)) {
-        if (let Some(rightDecl) <- (node as Decl)) {
-            return SameDecl(leftDecl, rightDecl)
-        }
-    }
-    return contextNode.astKind == node.astKind && contextNode.begin == node.begin && contextNode.end == node.end
+    return false
 }
 
 private func TypeCheckReferenceIsDeprecatedStrict(decl: Decl): Bool {

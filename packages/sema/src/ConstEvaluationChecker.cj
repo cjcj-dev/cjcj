@@ -88,7 +88,7 @@ private class ConstBoolBox {
 }
 
 private func SameNodeForConst(left: Node, right: Node): Bool {
-    return left.astKind == right.astKind && left.begin == right.begin && left.end == right.end
+    return refEq(left, right)
 }
 
 private func ContainsConstDecl(values: ArrayList<Decl>, decl: Decl): Bool {

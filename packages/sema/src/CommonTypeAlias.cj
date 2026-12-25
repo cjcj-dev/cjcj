@@ -50,7 +50,9 @@ public class Blame {
         if (let Some(rightNode) <- rhs.src) {
             if (let Some(leftNode) <- src) {
                 return leftNode.begin < rightNode.begin ||
-                    (leftNode.begin == rightNode.begin && leftNode.end < rightNode.end)
+                    (leftNode.begin == rightNode.begin && leftNode.end < rightNode.end) ||
+                    (leftNode.begin == rightNode.begin && leftNode.end == rightNode.end &&
+                        leftNode.objectId < rightNode.objectId)
             }
             return true
         }

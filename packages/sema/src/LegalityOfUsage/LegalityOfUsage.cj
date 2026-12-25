@@ -91,7 +91,7 @@ private func ContainsDecl(values: ArrayList<Decl>, decl: Decl): Bool {
 
 private func ContainsCapturedRef(values: ArrayList<NameReferenceExpr>, refExpr: NameReferenceExpr): Bool {
     for (value in values) {
-        if (value.astKind == refExpr.astKind && value.begin == refExpr.begin && value.end == refExpr.end) {
+        if (refEq(value, refExpr)) {
             return true
         }
     }

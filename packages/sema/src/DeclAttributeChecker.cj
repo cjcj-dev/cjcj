@@ -454,7 +454,7 @@ private func ResolveContextDecl(parent: Decl): Decl {
 private func InheritMemberAttrRecursively(memberDecl: Decl, isStatic: Bool): Unit {
     let walker = Walker(memberDecl, visitPre: { node: Node =>
         if (node.IsNominalDecl()) {
-            if (node.astKind != memberDecl.astKind || node.begin != memberDecl.begin || node.end != memberDecl.end) {
+            if (!refEq(node, memberDecl)) {
                 return VisitAction.SKIP_CHILDREN
             }
         }

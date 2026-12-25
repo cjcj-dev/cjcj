@@ -73,6 +73,7 @@ public class ASTTypeValidator {
             checkStatus.remove(at: checkStatus.size - 1)
         }
         if (!needCheck) {
+            popValidRangeIfCurrent(node)
             return VisitAction.WALK_CHILDREN
         }
         if (let Some(message) <- validateNode(node)) {
@@ -170,7 +171,7 @@ public class ASTTypeValidator {
             return
         }
         let last = validRangeNodes[validRangeNodes.size - 1]
-        if (last.astKind == node.astKind && last.begin == node.begin && last.end == node.end) {
+        if (refEq(last, node)) {
             validRangeNodes.remove(at: validRangeNodes.size - 1)
         }
     }
