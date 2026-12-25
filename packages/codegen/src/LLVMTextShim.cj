@@ -1318,6 +1318,7 @@ unsafe func LLVMSelfhostInstructionComesBefore(inst: LLVMValueRef, other: LLVMVa
 unsafe func LLVMSelfhostInstructionMoveBefore(inst: LLVMValueRef, other: LLVMValueRef): Unit {
     let i = TxI(inst)
     let o = TxI(other)
+    if (refEq(i, o)) { return }
     i.Unlink()
     i.InsertAt(o.parent.getOrThrow(), Some(o))
     ()
@@ -1996,7 +1997,9 @@ unsafe func LLVMAddCase(switchValue: LLVMValueRef, onValue: LLVMValueRef, dest: 
 
 @When[os == "JS"]
 unsafe func LLVMBuildAlloca(builder: LLVMBuilderRef, valueType: LLVMTypeRef, name: CString): LLVMValueRef {
-    let i = TxBd(builder).Emit(OP_ALLOCA, TxBd(builder).ctx.Ptr(0), Array<LLValue>(), TxS(name))
+    // LLVM gives every scalar alloca an `i32 1` array-size operand, and passes read it back.
+    let ctx = TxBd(builder).ctx
+    let i = TxBd(builder).Emit(OP_ALLOCA, ctx.Ptr(0), [ctx.ConstInt(ctx.Int(32), 1, false)], TxS(name))
     i.srcTy = Some(TxT(valueType))
     return TxH<LLVMOpaqueValue>(i)
 }
@@ -2377,7 +2380,7 @@ unsafe func LLVMSetFastMathFlags(inst: LLVMValueRef, flags: UInt32): Unit {
 
 @When[os == "JS"]
 unsafe func LLVMGetEnumAttributeKindForName(name: CString, len: UIntNative): UInt32 {
-    return LLNames.Id(TxN(name, len))
+    return LLNames.AttrId(TxN(name, len))
 }
 
 @When[os == "JS"]

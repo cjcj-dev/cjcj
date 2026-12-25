@@ -89,6 +89,24 @@ public class LLHandles {
     }
 }
 
+// The enum, type and integer attribute names of LLVM 23.
+private let ENUM_ATTRS: HashSet<String> = HashSet<String>((
+        "allocalign allocptr alwaysinline builtin cold convergent coro_only_destroy_when_complete " +
+        "coro_elide_safe dead_on_unwind disable_sanitizer_instrumentation flatten fn_ret_thunk_extern " +
+        "hot hybrid_patchable immarg inreg inlinehint jumptable minsize mustprogress naked nest noalias " +
+        "nobuiltin nocallback nocf_check nocreateundeforpoison nodivergencesource noduplicate noext " +
+        "nofree noipa noimplicitfloat noinline nomerge nooutline noprofile norecurse noredzone noreturn " +
+        "nosanitize_bounds nosanitize_coverage nosync noundef nounwind nonlazybind nonnull " +
+        "null_pointer_is_valid optforfuzzing optdebug optsize optnone presplitcoroutine readnone " +
+        "readonly returned returns_twice signext safestack sanitize_address sanitize_alloc_token " +
+        "sanitize_hwaddress sanitize_memtag sanitize_memory sanitize_numerical_stability " +
+        "sanitize_realtime sanitize_realtime_blocking sanitize_thread sanitize_type shadowcallstack " +
+        "skipprofile speculatable speculative_load_hardening ssp sspreq sspstrong strictfp swiftasync " +
+        "swifterror swiftself willreturn writable writeonly zeroext byref byval elementtype inalloca " +
+        "preallocated sret align allockind allocsize captures dead_on_return denormal_fpenv " +
+        "dereferenceable dereferenceable_or_null memory nofpclass alignstack uwtable vscale_range range " +
+        "initializes").split(" "))
+
 public class LLNames {
     private static let lock: Mutex = Mutex()
     private static let ids: HashMap<String, UInt32> = HashMap<String, UInt32>()
@@ -105,6 +123,12 @@ public class LLNames {
             ids[name] = id
             return id
         }
+    }
+
+    // As LLVMGetEnumAttributeKindForName: 0 means "not an enum attribute", and callers then
+    // create a string attribute, which has to be printed in quotes.
+    public static func AttrId(name: String): UInt32 {
+        return if (ENUM_ATTRS.contains(name)) { Id(name) } else { 0 }
     }
 
     public static func Name(id: UInt32): String {

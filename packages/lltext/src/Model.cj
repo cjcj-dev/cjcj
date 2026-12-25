@@ -328,7 +328,10 @@ public class LLGlobal <: LLValue {
 
     public LLGlobal(kind: VK, ptrTy: LLType, public let mod: LLModule, public let valueTy: LLType) {
         super(kind, ptrTy)
-        personality = LLUse(FAKE_USER.Get(ptrTy))
+        personality = LLUse(LLValue(VK.Asm, ptrTy))
+        // As in LLVM the function itself is the user. The use stays out of `ops`, so it has
+        // no operand index. A constant user would look dead to RemoveDeadConstantUsers.
+        personality = LLUse(this)
     }
 
     public func SetPersonality(v: Option<LLValue>): Unit {
@@ -339,14 +342,6 @@ public class LLGlobal <: LLValue {
         get() {
             if (kind == VK.Func) { blocks.size == 0 } else { ops.size == 0 }
         }
-    }
-}
-
-// Personality references must not appear as an operand index of the function,
-// so they hang off a per-type placeholder user.
-class FAKE_USER {
-    static func Get(ty: LLType): LLValue {
-        return LLValue(VK.CPoison, ty)
     }
 }
 

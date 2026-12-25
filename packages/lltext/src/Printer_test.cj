@@ -53,4 +53,32 @@ class LLPrinterTest {
         @Expect(text.contains("br i1 %cond, label %left, label %right"))
         @Expect(text.contains("%sum = add i32 %0, 7"))
     }
+
+    // LLVM only accepts its own attribute names unquoted. The compiler's private ones must
+    // resolve to kind 0 so that callers create string attributes for them.
+    @TestCase
+    func privateAttributesAreQuotedStrings(): Unit {
+        @Expect(LLNames.AttrId("cj.string.materialize"), 0u32)
+        @Expect(LLNames.AttrId("cjinit"), 0u32)
+        @Expect(LLNames.AttrId("noinline") != 0u32)
+        let mod = SampleModule()
+        let fn = mod.AddFunction("callee", mod.ctx.FuncOf(mod.ctx.Void(), [], false))
+        fn.attrs.Add(UInt32.Max, mod.ctx.EnumAttr(LLNames.AttrId("noinline"), 0, None))
+        fn.attrs.Add(UInt32.Max, mod.ctx.StringAttr("cj.string.materialize", ""))
+        @Expect(LLPrinter.Print(mod).contains(" noinline \"cj.string.materialize\""))
+    }
+
+    // A personality reference is a live use by the function, never a dead constant.
+    @TestCase
+    func deadConstantSweepKeepsPersonality(): Unit {
+        let mod = SampleModule()
+        let personality = mod.AddFunction("personality", mod.ctx.FuncOf(mod.ctx.Int(32), [], true))
+        let fn = mod.AddFunction("thrower", mod.ctx.FuncOf(mod.ctx.Void(), [], false))
+        fn.SetPersonality(Some(personality))
+        let user = personality.firstUse.getOrThrow().user
+        @Expect(refEq(user, fn))
+        mod.ctx.RemoveDeadConstantUsers(personality)
+        @Expect(fn.personality.value.isSome())
+        @Expect(fn.ops.size, 0)
+    }
 }
