@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, Package, PrimitiveTy, PrimitiveType, PropDecl, TryExpr, Ty, Type, TypeKind, VarDecl, VisitAction, Walker}
+import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, InterfaceDecl, Package, PrimitiveTy, PrimitiveType, PropDecl, TryExpr, Ty, Type, TypeKind, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, GetDiagnoseCategory, SourceManager}
 import cjcj::option.{GlobalOptions, OSType, OutputMode}
 import cjcj::parse.Parser
@@ -144,6 +144,7 @@ class WasmJsSurfaceTest {
 
         var foundBoxClass = false
         var foundProxyClass = false
+        var foundInterfaceHandle = false
         var foundRetain = false
         var foundRelease = false
         var foundKeepUnsafe = false
@@ -180,6 +181,15 @@ class WasmJsSurfaceTest {
                 @Expect(hasDispose)
                 @Expect(hasFinalizer)
             }
+            if (let Some(view) <- (d as InterfaceDecl) && name == "HostView") {
+                for (m in view.GetMemberDecls()) {
+                    if (let Some(handle) <- (m as PropDecl) && m.identifier.Val() == "__cj_wasm_js_handle") {
+                        foundInterfaceHandle = true
+                        // Type checking declares the getter, and calls need it to be the only one.
+                        @Expect(handle.getters.isEmpty())
+                    }
+                }
+            }
             if (let Some(f) <- (d as FuncDecl)) {
                 if (name == "__cj_wasm_host_retain") {
                     foundRetain = f.TestAttr(Attribute.FOREIGN) && f.TestAttr(Attribute.C)
@@ -215,6 +225,7 @@ class WasmJsSurfaceTest {
         }
         @Expect(foundBoxClass)
         @Expect(foundProxyClass)
+        @Expect(foundInterfaceHandle)
         @Expect(foundRetain)
         @Expect(foundRelease)
         @Expect(foundKeepUnsafe)

@@ -425,7 +425,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         if (mergeBlocks) { small.RunMergeBlocks() }
         dump("MergingBlockAfterInline")
         if (eliminateFunctions) {
-            small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable())
+            small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable(),
+                hostTargets: options.wasmJsInterop?.TargetNames() ?? HashSet<String>())
             dump("UselessFuncElimination")
         }
     }

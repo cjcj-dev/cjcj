@@ -115,7 +115,8 @@ class JsForeignBridges {
                         signature.outerDecl = owner
                         signature.EnableAttr(Attribute.PUBLIC)
                         signature.EnableAttr(Attribute.ABSTRACT)
-                        InsertPropGetterSignature(signature, Attribute.COMPILER_ADD)
+                        // Type checking adds the getter of every abstract property. A second one here would
+                        // leave calls bound to a getter that has no vtable slot.
                         owner.GetMemberDecls().add(signature)
                     } else {
                         for (m in holder.GetMemberDecls()) {

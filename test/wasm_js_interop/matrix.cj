@@ -11,6 +11,8 @@ package demo
 @JS[module: "./host.mjs"] foreign func getReader(): Reader
 @JS[module: "./host.mjs", async: true] foreign func ask(n: Int32): Int32
 @JSExport[async: true] public func query(n: Int32): Int32 { ask(n) }
+@JS[module: "./host.mjs", async: true] foreign func fetchText(url: String): String
+@JSExport[async: true] public func queryText(url: String): String { fetchText(url) }
 @JSExport public func hostRoundTrip(n: Int32): Int32 {
     let box = Box(n)
     box.n = Box.twice(box.n)

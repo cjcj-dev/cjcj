@@ -871,7 +871,9 @@ public class ArenaSmallOpts {
     }
 
     // Peel zero-user bodies, keeping declaration IDs addressable by the wire catalog.
-    public func RunUselessFuncElimination(compileExecutable!: Bool = false): Int64 {
+    // hostTargets holds mangled names called from outside the package, whatever their linkage.
+    public func RunUselessFuncElimination(compileExecutable!: Bool = false,
+        hostTargets!: HashSet<String> = HashSet<String>()): Int64 {
         let roots = FunctionRoots()
         let usesReflection = UsesReflection()
         let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
@@ -912,6 +914,8 @@ public class ArenaSmallOpts {
             if (roots.contains(id)) { continue }
             var fn = types.ReadFunction(id)
             if (KeepFunction(fn, compileExecutable, usesReflection, sourceImports.contains(id))) { continue }
+            if (!hostTargets.isEmpty() &&
+                hostTargets.contains(types.ReadString(fn.name).removePrefix(GLOBAL_VALUE_PREFIX))) { continue }
             ArenaOptClearWirePredecessors(pkg, body)
             pkg.DetachBody(id)
             fn.defined = false

@@ -7,6 +7,7 @@ import cjcj::ast.Attribute as AstAttribute
 import cjcj::mangle.{CHIRMangler, MAIN_INVOKE}
 import cjcj::option.OptimizationLevel
 import cjcj::utils.{REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC, OverflowStrategy, OverflowStrategyIndex}
+import std.collection.HashSet
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -282,6 +283,19 @@ class ArenaSmallOptsPerfTest {
         let code = BCHIR()
         CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), code, f.sources)
         @Expect(code.GetMainMangledName(), sourceMain.mangledName)
+    }
+
+    @TestCase
+    func keepsUnusedPrivateFunctionsThatTheHostCalls(): Unit {
+        let f = OptPackageFixture()
+        let privateAttr = 1u64 << AttributeIndex(Attribute.PRIVATE)
+        let adapter = f.Fn(GLOBAL_VALUE_PREFIX + "adapter", attrs: privateAttr)
+        let dead = f.Fn("dead", attrs: privateAttr)
+        for (fn in [adapter, dead]) { fn.Exit(fn.entry); fn.Verify() }
+        ArenaSmallOpts(f.pkg).RunUselessFuncElimination(hostTargets: HashSet<String>(["adapter"]))
+        @Expect(f.pkg.HasBody(adapter.id), true)
+        @Expect(f.types.ReadFunction(adapter.id).defined, true)
+        @Expect(f.pkg.HasBody(dead.id), false)
     }
 
     @TestCase

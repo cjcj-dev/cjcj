@@ -67,7 +67,10 @@ public class ChirPassManager {
             let pointerBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
             small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
             if (mergeBlocks) { small.RunMergeBlocks() }
-            if (eliminateFunctions) { small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable()) }
+            if (eliminateFunctions) {
+                small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable(),
+                    hostTargets: options.wasmJsInterop?.TargetNames() ?? HashSet<String>())
+            }
             if (optimize) {
                 small.RunDeadCodeElimination()
                 arena.CompactBodies(jobs)

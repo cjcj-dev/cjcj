@@ -8,15 +8,21 @@ cd "$work"
 compiler=${CJC:-cjc}
 node=${NODE:-node}
 flags=(--target=wasm32-js --output-type=dylib --wasm-js-asset host.mjs)
-"$compiler" "${flags[@]}" async-source.cj -o demo.wasm
-"$node" --experimental-wasm-jspi check-class.mjs
-"$compiler" "${flags[@]}" matrix.cj -o matrix.wasm
-"$node" --experimental-wasm-jspi check-matrix.mjs
-# Global imports need no provider asset.
-"$compiler" --target=wasm32-js --output-type=dylib globals.cj -o globals.wasm
-"$node" check-globals.mjs
-"$compiler" "${flags[@]}" future.cj -o future.wasm
-"$node" check-future.mjs
+# Package optimization starts at -O2, so every level has to keep the functions only JavaScript calls.
+for opt in -O0 -O1 -O2 -O3 -Os -Oz; do
+    echo "== $opt"
+    "$compiler" "${flags[@]}" "$opt" async-source.cj -o demo.wasm
+    "$node" --experimental-wasm-jspi check-class.mjs
+    "$compiler" "${flags[@]}" "$opt" matrix.cj -o matrix.wasm
+    "$node" --experimental-wasm-jspi check-matrix.mjs
+    # Global imports need no provider asset.
+    "$compiler" --target=wasm32-js --output-type=dylib "$opt" globals.cj -o globals.wasm
+    "$node" check-globals.mjs
+    "$compiler" "${flags[@]}" "$opt" future.cj -o future.wasm
+    "$node" check-future.mjs
+    "$compiler" "${flags[@]}" "$opt" interfaces.cj -o interfaces.wasm
+    "$node" check-interfaces.mjs
+done
 "$compiler" --target=wasm32-js --output-type=staticlib dep.cj -o libarithmetic.a
 "$compiler" --target=wasm32-js --output-type=dylib -L. -larithmetic client.cj -o client.wasm
 "$node" --input-type=module <<'JS'

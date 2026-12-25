@@ -7,6 +7,7 @@ const imports = WebAssembly.Module.imports(module);
 if (process.argv.includes('--threads')) assert.ok(imports.some(x => x.kind === 'memory'));
 const api = await load({module, initial:128});
 assert.equal(await api.query(6), 9);
+assert.equal(await api.queryText('水🌱'), 'ok:水🌱');
 assert.equal(api.hostRoundTrip(7), 105);
 assert.deepEqual(api.swap({x:3,y:8}), {x:8,y:3});
 assert.equal(api.echoText('水🌱'), '水🌱');

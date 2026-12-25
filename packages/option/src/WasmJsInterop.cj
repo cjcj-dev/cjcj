@@ -1,5 +1,7 @@
 package cjcj::option
 
+import std.collection.*
+
 // The frontend resolves names after mangling. CodeGen reads this immutable snapshot
 // concurrently in the split modules, and the driver publishes its matching descriptor.
 public struct WasmJsBinding {
@@ -10,4 +12,9 @@ public struct WasmJsBinding {
 public class WasmJsInterop {
     public WasmJsInterop(public let manifest: String, public let packages: Array<String>,
         public let bindings: Array<WasmJsBinding>, public let classTypes!: Array<String> = []) {}
+
+    // CodeGen references these functions only after package optimization, so nothing in the package uses them yet.
+    public func TargetNames(): HashSet<String> {
+        return HashSet<String>(bindings.map { b => b.targetName })
+    }
 }

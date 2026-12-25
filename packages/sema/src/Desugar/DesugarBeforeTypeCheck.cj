@@ -666,8 +666,9 @@ private class DiscardedHelper {
     }
 }
 
+// Synthesized siblings may share one position, so only identity tells a try block from its finally block.
 private func SameNode(left: Node, right: Node): Bool {
-    return left.astKind == right.astKind && left.begin == right.begin && left.end == right.end
+    return refEq(left, right)
 }
 
 private func IsIfBody(node: Node, parent: Node): Bool {
