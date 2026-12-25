@@ -22,7 +22,9 @@
     "packages/frontend_tool",
     "packages/driver",
     "packages/compiler_unittest",
-    "packages/cjc"
+    "packages/cjc",
+    "packages/wasmemit",
+    "packages/browser"
   ]
   build-members = [
     "packages/basic",

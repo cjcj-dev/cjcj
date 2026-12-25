@@ -1,0 +1,20 @@
+[package]
+  cjc-version = "1.1.0"
+  name = "wasmemit"
+  organization = "cjcj"
+  description = "Pure-Cangjie CHIR-to-WebAssembly binary emitter for in-browser compilation"
+  version = "0.1.0"
+  target-dir = ""
+  script-dir = ""
+  src-dir = "src"
+  output-type = "static"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]
+  "cjcj::basic" = { path = "../basic" }
+  "cjcj::chir" = { path = "../chir" }
+  "cjcj::option" = { path = "../option" }
+  "cjcj::utils" = { path = "../utils" }

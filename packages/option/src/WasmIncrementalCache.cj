@@ -1,7 +1,10 @@
 package cjcj::option
 
 import std.core.Option as CoreOption
+@When[os != "JS"]
 import std.fs.File
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
 
 // The wasm incremental cache namespace is the toolchain identity that the SDK
 // producer (ci/wasm-sdk-overlay.mjs) writes to

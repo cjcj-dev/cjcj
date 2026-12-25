@@ -1,0 +1,571 @@
+// Browser-side Cangjie compiler entrypoint compiled to wasm32-js with all
+// JS/Wasm flags enabled. Exposes ABI v1 over @JSExport:
+//   version(), vfsWrite(path, bytes), vfsRemove(path), vfsList(prefix),
+//   compile(requestJson), takeArtifact(name)
+package cjcj::browser
+
+import std.collection.*
+import std.convert.*
+import std.time.MonoTime
+import cjcj::basic.{
+    DiagCategory, DiagSeverity, VfsList, VfsNormalize, VfsRemovePath, VfsSetCwd, VfsWriteFile
+}
+import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine}
+import cjcj::option.MaybeUInt64
+import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
+
+private var lastWasmArtifact: Array<UInt8> = Array<UInt8>()
+private var lastMjsArtifact: String = ""
+
+// Pure-Cangjie replacements for the 3 tiny C shim helpers used by basic/utils/chir
+@When[os == "JS"]
+@C
+public func CjcjCangjieVersion(): CString {
+    return unsafe { LibC.mallocCString("0.0.8 (cjcj-browser)") }
+}
+
+@When[os == "JS"]
+@C
+public func CJCJ_ReleaseFreeHeap(_: UIntNative): UIntNative {
+    return 0
+}
+
+@When[os == "JS"]
+@C
+public func CJSelfhostStrtoldToFloat32(value: CString): Float64 {
+    if (value.isNull()) { return 0.0 }
+    let s = value.toString()
+    return Float64(Float32.tryParse(s) ?? 0.0f32)
+}
+
+// ---- Public ABI v1 (@JSExport on wasm32-js) --------------------------------
+
+@When[os == "JS"]
+@JSExport
+public func version(): String { browserVersionImpl() }
+
+@When[os != "JS"]
+public func version(): String { browserVersionImpl() }
+
+@When[os == "JS"]
+@JSExport
+public func vfsWrite(path: String, bytes: Array<UInt8>): Unit { VfsWriteFile(path, bytes) }
+
+@When[os != "JS"]
+public func vfsWrite(path: String, bytes: Array<UInt8>): Unit { VfsWriteFile(path, bytes) }
+
+@When[os == "JS"]
+@JSExport
+public func vfsRemove(path: String): Bool { VfsRemovePath(path) }
+
+@When[os != "JS"]
+public func vfsRemove(path: String): Bool { VfsRemovePath(path) }
+
+@When[os == "JS"]
+@JSExport
+public func vfsList(prefix: String): String { browserVfsListImpl(prefix) }
+
+@When[os != "JS"]
+public func vfsList(prefix: String): String { browserVfsListImpl(prefix) }
+
+@When[os == "JS"]
+@JSExport
+public func compile(requestJson: String): String { browserCompileImpl(requestJson) }
+
+@When[os != "JS"]
+public func compile(requestJson: String): String { browserCompileImpl(requestJson) }
+
+@When[os == "JS"]
+@JSExport
+public func takeArtifact(name: String): Array<UInt8> { browserTakeArtifactImpl(name) }
+
+@When[os != "JS"]
+public func takeArtifact(name: String): Array<UInt8> { browserTakeArtifactImpl(name) }
+
+// ---- Core implementation ---------------------------------------------------
+
+private func browserVersionImpl(): String {
+    return "{\"abi\":1,\"name\":\"cjc-browser\",\"cjc\":\"0.0.8\",\"target\":\"wasm32-js\"," +
+        "\"backend\":\"wasmemit-chir\",\"flags\":{" +
+        "\"jspi\":true,\"stackSwitching\":true,\"wideArithmetic\":true," +
+        "\"fp16\":true,\"tailCall\":true,\"relaxedSimd\":true,\"threads\":false}}"
+}
+
+private func browserVfsListImpl(prefix: String): String {
+    let items = VfsList(if (prefix.isEmpty()) { "/" } else { prefix })
+    let sb = StringBuilder("[")
+    var first = true
+    for (p in items) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("\"")
+        sb.append(jsonEscape(p))
+        sb.append("\"")
+    }
+    sb.append("]")
+    return sb.toString()
+}
+
+private func browserTakeArtifactImpl(name: String): Array<UInt8> {
+    if (name == "wasm") { return lastWasmArtifact }
+    if (name == "mjs") { return lastMjsArtifact.toArray() }
+    return Array<UInt8>()
+}
+
+private class CompileRequest {
+    let files = ArrayList<(String, String)>()
+    var entry: String = ""
+    var outputType: String = "exe"
+    var optLevel: String = "O0"
+    var packageName: String = ""
+    var flagJspi: Bool = true
+    var flagStackSwitching: Bool = true
+    var flagWideArithmetic: Bool = true
+    var flagFp16: Bool = true
+    var flagTailCall: Bool = true
+    var flagRelaxedSimd: Bool = true
+}
+
+private func browserCompileImpl(requestJson: String): String {
+    let started = MonoTime.now()
+    lastWasmArtifact = Array<UInt8>()
+    lastMjsArtifact = ""
+
+    let req = parseCompileRequest(requestJson)
+    VfsSetCwd("/work")
+
+    let srcPaths = ArrayList<String>()
+    let jsExports = HashMap<String, String>()
+    for ((rawPath, content) in req.files) {
+        let absPath = if (rawPath.startsWith("/")) { VfsNormalize(rawPath) } else { VfsNormalize("/work/" + rawPath) }
+        VfsWriteFile(absPath, content.toArray())
+        if (absPath.endsWith(".cj")) {
+            srcPaths.add(absPath)
+            scanJsExports(content, jsExports)
+        }
+    }
+    if (srcPaths.isEmpty()) {
+        // Fallback: use existing .cj files under /work/
+        for (p in VfsList("/work")) {
+            if (p.endsWith(".cj")) { srcPaths.add(p) }
+        }
+    }
+    if (srcPaths.isEmpty()) {
+        return makeErrorJson("E_NO_INPUT", "No .cj source files provided", 0)
+    }
+
+    VfsWriteFile("/sdk/bin/cjc", Array<UInt8>())
+    let argv = ArrayList<String>()
+    argv.add("/sdk/bin/cjc")
+    argv.add("--target=wasm32-js")
+    argv.add("--experimental")
+    if (req.flagJspi) { argv.add("--wasm-jspi") }
+    if (req.flagStackSwitching) { argv.add("--wasm-stack-switching") }
+    if (req.flagWideArithmetic) { argv.add("--wasm-wide-arithmetic") }
+    if (req.flagFp16) { argv.add("--wasm-fp16") }
+    if (req.flagTailCall) { argv.add("--wasm-tail-call") }
+    if (req.flagRelaxedSimd) { argv.add("--wasm-relaxed-simd") }
+    let optArg = match (req.optLevel) {
+        case "O1" | "-O1" | "1" => "-O1"
+        case "O2" | "-O2" | "2" => "-O2"
+        case "O3" | "-O3" | "3" => "-O3"
+        case "Os" | "-Os" | "s" => "-Os"
+        case "Oz" | "-Oz" | "z" => "-Oz"
+        case _ => "-O0"
+    }
+    argv.add(optArg)
+    let outModeArg = if (req.outputType == "dylib") { "dylib" }
+        else if (req.outputType == "staticlib") { "staticlib" }
+        else { "exe" }
+    argv.add("--output-type=" + outModeArg)
+    argv.add("-j1")
+    argv.add("--import-path=/sdk/modules/wasm32_js_cjnative")
+    argv.add("-o")
+    argv.add("/work/out.wasm")
+    for (p in srcPaths) { argv.add(p) }
+
+    let invocation = CompilerInvocation()
+    invocation.frontendOptions.cangjieHome = "/sdk"
+    invocation.frontendOptions.executablePath = "/sdk/bin/cjc"
+    let _ = invocation.ParseArgs(argv)
+    let options = invocation.globalOptions
+    options.cangjieHome = "/sdk"
+    options.executablePath = "/sdk/bin/cjc"
+    options.jobs = MaybeUInt64(1u64)
+    options.enableCompileDebug = false
+    if (!req.packageName.isEmpty()) {
+        options.moduleName = req.packageName
+    }
+
+    let diag = DiagnosticEngine()
+    diag.AsBasicDiagnosticEngine().SetIsEmitter(false)
+    let instance = CompilerInstance(invocation, diag)
+    instance.buildTrie = false
+
+    let chirOk = try {
+        instance.Compile(stage: CompileStage.CHIR)
+    } catch (e: Exception) {
+        let elapsed = (MonoTime.now() - started).toMilliseconds()
+        return makeErrorJson("E_FRONTEND_CRASH", "Frontend exception: " + e.message, elapsed)
+    }
+
+    let diags = ArrayList<(String, String, Int64, Int64, String, String)>()
+    let basicDiag = diag.AsBasicDiagnosticEngine()
+    let sm = instance.GetSourceManager()
+    var hasErrors = false
+    let categories = [
+        DiagCategory.LEX, DiagCategory.PARSE, DiagCategory.CONDITIONAL_COMPILATION,
+        DiagCategory.IMPORT_PACKAGE, DiagCategory.MODULE, DiagCategory.SEMA,
+        DiagCategory.CHIR, DiagCategory.OTHER
+    ]
+    for (cat in categories) {
+        for (d in basicDiag.GetCategoryDiagnostic(cat)) {
+            let sev = match (d.diagSeverity) {
+                case DiagSeverity.DS_ERROR =>
+                    hasErrors = true
+                    "error"
+                case DiagSeverity.DS_WARNING => "warning"
+                case _ => "note"
+            }
+            let filePath: String = if (d.start.fileID > 0u64) { sm.GetSource(d.start.fileID).path } else { "" }
+            let line = Int64(d.start.line)
+            let col = Int64(d.start.column)
+            diags.add((sev, filePath, line, col, "CJC", d.errorMessage))
+        }
+    }
+    if (diags.isEmpty() && (!chirOk || basicDiag.GetErrorCount() > 0u64)) {
+        hasErrors = true
+        diags.add(("error", "", 0, 0, "CJC", "Compilation failed"))
+    }
+
+    if (!chirOk || hasErrors) {
+        let elapsed = (MonoTime.now() - started).toMilliseconds()
+        return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+    }
+
+    let arenas = instance.GetAllArenaPackages()
+    if (arenas.isEmpty()) {
+        let elapsed = (MonoTime.now() - started).toMilliseconds()
+        diags.add(("error", "", 0, 0, "E_NO_CHIR", "Frontend produced no CHIR package"))
+        return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+    }
+
+    let emitOpts = WasmEmitOptions(
+        exportMap: jsExports,
+        enableTailCall: req.flagTailCall,
+        enableWideArithmetic: req.flagWideArithmetic,
+        enableFp16: req.flagFp16,
+        enableRelaxedSimd: req.flagRelaxedSimd
+    )
+    let emitRes = EmitChirPackageToWasm(arenas[0], options: emitOpts)
+    for (msg in emitRes.diagnostics) {
+        diags.add(("error", "", 0, 0, "E_WASMEMIT", msg))
+    }
+
+    let elapsed = (MonoTime.now() - started).toMilliseconds()
+    if (!emitRes.ok) {
+        return buildResultJson(false, diags, 0, emitRes.exportedNames, elapsed, None)
+    }
+
+    lastWasmArtifact = emitRes.wasmBytes
+    lastMjsArtifact = generateStandaloneGlue(emitRes.exportedNames)
+    return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
+}
+
+// Lightweight scan for `@JSExport ... func <name>(` in user source so the
+// Wasm emitter exports those functions under their source names.
+private func scanJsExports(source: String, out: HashMap<String, String>): Unit {
+    let lines = source.split("\n")
+    var sawAttr = false
+    for (rawLine in lines) {
+        let line = rawLine.trimAscii()
+        if (line.contains("@JSExport")) { sawAttr = true }
+        if (sawAttr && line.contains("func ")) {
+            if (let Some(idx) <- line.indexOf("func ")) {
+                let rest = line[idx + 5..].trimAscii()
+                var end: Int64 = 0
+                while (end < rest.size) {
+                    let b = rest[end]
+                    let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') ||
+                        (b >= b'0' && b <= b'9') || b == b'_'
+                    if (!ok) { break }
+                    end++
+                }
+                if (end > 0) {
+                    let name = rest[0..end]
+                    out[name] = name
+                }
+                sawAttr = false
+            }
+        } else if (!line.isEmpty() && !line.startsWith("@") && !line.startsWith("//")) {
+            sawAttr = false
+        }
+    }
+}
+
+private func generateStandaloneGlue(exports: Array<String>): String {
+    let _ = exports
+    return """
+export async function load(input, options = {}) {
+  const decoder = new TextDecoder();
+  let memory = null;
+  const onStdout = options.stdout ?? (s => globalThis.console?.log?.(s));
+  const onStderr = options.stderr ?? (s => globalThis.console?.error?.(s));
+  const imports = {
+    cj: {
+      print(ptr, len, fd) {
+        const text = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+        if (fd === 2) onStderr(text); else onStdout(text);
+      },
+      panic(ptr, len) {
+        const msg = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+        throw new Error('Cangjie panic: ' + msg);
+      },
+    },
+    ...(options.imports ?? {}),
+  };
+  let mod;
+  if (input instanceof WebAssembly.Module) mod = input;
+  else if (typeof Response !== 'undefined' && input instanceof Response) mod = await WebAssembly.compileStreaming(input);
+  else mod = await WebAssembly.compile(input);
+  const inst = await WebAssembly.instantiate(mod, imports);
+  memory = inst.exports.memory;
+  return { ...inst.exports, memory, instance: inst, dispose() {} };
+}
+export default load;
+"""
+}
+
+// ---- Minimal zero-dependency JSON helpers ----------------------------------
+
+private func jsonEscape(s: String): String {
+    let sb = StringBuilder()
+    for (b in s.toArray()) {
+        if (b == b'"') { sb.append("\\\"") }
+        else if (b == b'\\') { sb.append("\\\\") }
+        else if (b == b'\n') { sb.append("\\n") }
+        else if (b == b'\r') { sb.append("\\r") }
+        else if (b == b'\t') { sb.append("\\t") }
+        else if (b < 0x20u8) { sb.append(" ") }
+        else { sb.append(Rune(UInt32(b))) }
+    }
+    return sb.toString()
+}
+
+private func makeErrorJson(code: String, message: String, elapsedMs: Int64): String {
+    let diags = ArrayList<(String, String, Int64, Int64, String, String)>()
+    diags.add(("error", "", 0, 0, code, message))
+    return buildResultJson(false, diags, 0, Array<String>(), elapsedMs, None)
+}
+
+private func buildResultJson(
+    ok: Bool,
+    diags: ArrayList<(String, String, Int64, Int64, String, String)>,
+    wasmSize: Int64,
+    exports: Array<String>,
+    elapsedMs: Int64,
+    jsGlue: Option<String>
+): String {
+    let sb = StringBuilder("{\"ok\":")
+    sb.append(if (ok) { "true" } else { "false" })
+    sb.append(",\"diagnostics\":[")
+    var first = true
+    for ((sev, file, line, col, code, msg) in diags) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("{\"severity\":\"${jsonEscape(sev)}\",\"file\":\"${jsonEscape(file)}\",")
+        sb.append("\"line\":${line},\"column\":${col},\"code\":\"${jsonEscape(code)}\",")
+        sb.append("\"message\":\"${jsonEscape(msg)}\"}")
+    }
+    sb.append("],\"stats\":{\"wasmBytes\":${wasmSize},\"compileMs\":${elapsedMs},\"exports\":[")
+    first = true
+    for (e in exports) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("\"${jsonEscape(e)}\"")
+    }
+    sb.append("]},\"jsGlue\":")
+    match (jsGlue) {
+        case Some(g) =>
+            sb.append("\"")
+            sb.append(jsonEscape(g))
+            sb.append("\"")
+        case None => sb.append("null")
+    }
+    sb.append("}")
+    return sb.toString()
+}
+
+private class JsonCursor {
+    let bytes: Array<UInt8>
+    var pos: Int64 = 0
+    init(s: String) { bytes = s.toArray() }
+
+    func skipWs(): Unit {
+        while (pos < bytes.size) {
+            let b = bytes[pos]
+            if (b == b' ' || b == b'\t' || b == b'\n' || b == b'\r') { pos++ } else { break }
+        }
+    }
+    func peek(): UInt8 {
+        skipWs()
+        if (pos < bytes.size) { bytes[pos] } else { 0u8 }
+    }
+    func eat(ch: UInt8): Bool {
+        skipWs()
+        if (pos < bytes.size && bytes[pos] == ch) { pos++; return true }
+        return false
+    }
+    func readString(): String {
+        skipWs()
+        if (pos >= bytes.size || bytes[pos] != b'"') { return "" }
+        pos++
+        let out = ArrayList<UInt8>()
+        while (pos < bytes.size) {
+            let b = bytes[pos]
+            pos++
+            if (b == b'"') { break }
+            if (b == b'\\' && pos < bytes.size) {
+                let esc = bytes[pos]
+                pos++
+                if (esc == b'n') { out.add(b'\n') }
+                else if (esc == b'r') { out.add(b'\r') }
+                else if (esc == b't') { out.add(b'\t') }
+                else if (esc == b'"') { out.add(b'"') }
+                else if (esc == b'\\') { out.add(b'\\') }
+                else if (esc == b'/') { out.add(b'/') }
+                else if (esc == b'u' && pos + 4 <= bytes.size) {
+                    var cp: UInt32 = 0u32
+                    for (k in 0..4) {
+                        let h = bytes[pos + k]
+                        let d: UInt32 = if (h >= b'0' && h <= b'9') { UInt32(h - b'0') }
+                            else if (h >= b'a' && h <= b'f') { UInt32(h - b'a' + 10u8) }
+                            else if (h >= b'A' && h <= b'F') { UInt32(h - b'A' + 10u8) }
+                            else { 0u32 }
+                        cp = (cp << 4) | d
+                    }
+                    pos += 4
+                    if (cp < 0x80u32) {
+                        out.add(UInt8(cp))
+                    } else if (cp < 0x800u32) {
+                        out.add(UInt8(0xC0u32 | (cp >> 6)))
+                        out.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+                    } else {
+                        out.add(UInt8(0xE0u32 | (cp >> 12)))
+                        out.add(UInt8(0x80u32 | ((cp >> 6) & 0x3Fu32)))
+                        out.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+                    }
+                } else {
+                    out.add(esc)
+                }
+            } else {
+                out.add(b)
+            }
+        }
+        return String.fromUtf8(out.toArray())
+    }
+    func readBool(): Bool {
+        skipWs()
+        if (pos + 4 <= bytes.size && bytes[pos] == b't') { pos += 4; return true }
+        if (pos + 5 <= bytes.size && bytes[pos] == b'f') { pos += 5; return false }
+        skipValue()
+        return false
+    }
+    func skipValue(): Unit {
+        let ch = peek()
+        if (ch == b'"') { let _ = readString(); return }
+        if (ch == b'{') {
+            pos++
+            while (pos < bytes.size && peek() != b'}') {
+                let _ = readString()
+                let _ = eat(b':')
+                skipValue()
+                let _ = eat(b',')
+            }
+            let _ = eat(b'}')
+            return
+        }
+        if (ch == b'[') {
+            pos++
+            while (pos < bytes.size && peek() != b']') {
+                skipValue()
+                let _ = eat(b',')
+            }
+            let _ = eat(b']')
+            return
+        }
+        while (pos < bytes.size) {
+            let b = bytes[pos]
+            if (b == b',' || b == b'}' || b == b']' || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t') { break }
+            pos++
+        }
+    }
+}
+
+private func parseCompileRequest(json: String): CompileRequest {
+    let req = CompileRequest()
+    let c = JsonCursor(json)
+    if (!c.eat(b'{')) { return req }
+    while (c.pos < c.bytes.size && c.peek() != b'}') {
+        let key = c.readString()
+        let _ = c.eat(b':')
+        if (key == "files") {
+            if (c.eat(b'[')) {
+                while (c.pos < c.bytes.size && c.peek() != b']') {
+                    if (c.eat(b'{')) {
+                        var fpath = "main.cj"
+                        var fcontent = ""
+                        while (c.pos < c.bytes.size && c.peek() != b'}') {
+                            let fk = c.readString()
+                            let _ = c.eat(b':')
+                            if (fk == "path") { fpath = c.readString() }
+                            else if (fk == "content") { fcontent = c.readString() }
+                            else { c.skipValue() }
+                            let _ = c.eat(b',')
+                        }
+                        let _ = c.eat(b'}')
+                        req.files.add((fpath, fcontent))
+                    } else {
+                        c.skipValue()
+                    }
+                    let _ = c.eat(b',')
+                }
+                let _ = c.eat(b']')
+            } else {
+                c.skipValue()
+            }
+        } else if (key == "source") {
+            req.files.add(("main.cj", c.readString()))
+        } else if (key == "entry") {
+            if (c.peek() == b'"') { req.entry = c.readString() } else { c.skipValue() }
+        } else if (key == "outputType") {
+            if (c.peek() == b'"') { req.outputType = c.readString() } else { c.skipValue() }
+        } else if (key == "optLevel") {
+            if (c.peek() == b'"') { req.optLevel = c.readString() } else { c.skipValue() }
+        } else if (key == "packageName") {
+            if (c.peek() == b'"') { req.packageName = c.readString() } else { c.skipValue() }
+        } else if (key == "flags") {
+            if (c.eat(b'{')) {
+                while (c.pos < c.bytes.size && c.peek() != b'}') {
+                    let fk = c.readString()
+                    let _ = c.eat(b':')
+                    if (fk == "jspi") { req.flagJspi = c.readBool() }
+                    else if (fk == "stackSwitching") { req.flagStackSwitching = c.readBool() }
+                    else if (fk == "wideArithmetic") { req.flagWideArithmetic = c.readBool() }
+                    else if (fk == "fp16") { req.flagFp16 = c.readBool() }
+                    else if (fk == "tailCall") { req.flagTailCall = c.readBool() }
+                    else if (fk == "relaxedSimd") { req.flagRelaxedSimd = c.readBool() }
+                    else { c.skipValue() }
+                    let _ = c.eat(b',')
+                }
+                let _ = c.eat(b'}')
+            } else {
+                c.skipValue()
+            }
+        } else {
+            c.skipValue()
+        }
+        let _ = c.eat(b',')
+    }
+    return req
+}

@@ -7,7 +7,7 @@ import std.convert.*
 import std.sync.*
 import std.time.*
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "JS"]
 @C
 struct FdSet {
     var bits: VArray<UIntNative, $16>
@@ -27,7 +27,7 @@ struct FdSet {
     }
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "JS"]
 @C
 struct Timeval {
     var tvSec: IntNative
@@ -62,6 +62,18 @@ foreign {
         exceptfds: CPointer<FdSet>, timeout: CPointer<Timeval>): Int32
 }
 
+@When[os == "JS"]
+private func close(_: Int32): Int32 { -1i32 }
+@When[os == "JS"]
+private func read(_: Int32, _: CPointer<UInt8>, _: UIntNative): IntNative { -1 }
+@When[os == "JS"]
+private func write(_: Int32, _: CPointer<UInt8>, _: UIntNative): IntNative { -1 }
+@When[os == "JS"]
+private func select(_: Int32, _: CPointer<FdSet>, _: CPointer<FdSet>,
+    _: CPointer<FdSet>, _: CPointer<Timeval>): Int32 { -1i32 }
+@When[os == "JS"]
+internal func GetPosixPipeErrno(): Int32 { 0i32 }
+
 @When[os == "Linux"]
 foreign {
     func __errno_location(): CPointer<Int32>
@@ -94,12 +106,12 @@ foreign {
     func GetLastError(): UInt32
 }
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
+@When[os == "Linux" || os == "macOS" || os == "iOS" || os == "JS"]
 private func FD_ZERO(set: CPointer<FdSet>): Unit {
     unsafe { set.write(FdSet()) }
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "JS"]
 private func FD_SET(fd: Int32, set: CPointer<FdSet>): Unit {
     unsafe {
         var value = set.read()
@@ -110,7 +122,7 @@ private func FD_SET(fd: Int32, set: CPointer<FdSet>): Unit {
     }
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "JS"]
 private func FD_ISSET(fd: Int32, set: CPointer<FdSet>): Bool {
     unsafe {
         let value = set.read()
@@ -147,7 +159,10 @@ private let DLOPEN_MODE: Int32 = 0x101
 @When[os == "macOS" || os == "iOS"]
 private let DLOPEN_MODE: Int32 = 0x9
 
-@When[os != "Windows"]
+@When[os == "JS"]
+private let DLOPEN_MODE: Int32 = 0
+
+@When[os != "Windows" && os != "JS"]
 foreign {
     func dlopen(filename: CString, flag: Int32): CPointer<Unit>
     func dlsym(handle: CPointer<Unit>, symbol: CString): CPointer<Unit>
@@ -156,6 +171,21 @@ foreign {
     func dlerror(): CString
     func free(ptr: CString): Unit
 }
+
+@When[os == "JS"]
+foreign {
+    func free(ptr: CString): Unit
+}
+@When[os == "JS"]
+private func dlopen(_: CString, _: Int32): CPointer<Unit> { CPointer<Unit>() }
+@When[os == "JS"]
+private func dlsym(_: CPointer<Unit>, _: CString): CPointer<Unit> { CPointer<Unit>() }
+@When[os == "JS"]
+private func dlclose(_: CPointer<Unit>): Int32 { 0i32 }
+@When[os == "JS"]
+private func realpath(_: CString, _: CString): CString { CString(CPointer<UInt8>()) }
+@When[os == "JS"]
+private func dlerror(): CString { CString(CPointer<UInt8>()) }
 
 // glibc: LM_ID_NEWLM=-1, RTLD_NOW=2, RTLD_DI_LMID=1.
 // dlmopen rejects RTLD_GLOBAL outside the base namespace (invalid mode).
@@ -497,6 +527,12 @@ private func makeRuntimeConfig(envs: ArrayList<(String, String)>): RuntimeConfig
         RuntimeConcurrencyParamC(STACK_SIZE, GetStackSizeFromEnv(envs), PROCESSOR_NUM))
 }
 
+@When[os == "JS"]
+public func OpenSymbolTable(libPath: String, dlopenMode!: Int32 = DLOPEN_MODE): RuntimeHandle {
+    let _ = dlopenMode
+    return RuntimeHandle(libPath)
+}
+
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 public func OpenSymbolTable(libPath: String, dlopenMode!: Int32 = DLOPEN_MODE): RuntimeHandle {
     var result = RuntimeHandle()
@@ -535,7 +571,7 @@ public func OpenSymbolTable(libPath: String): RuntimeHandle {
     return result
 }
 
-@When[os == "Windows"]
+@When[os == "Windows" || os == "JS"]
 public func OpenSymbolTableSafely(path: String): RuntimeHandle {
     let handle = OpenSymbolTable(path)
     if (handle.opened) {
@@ -657,7 +693,7 @@ public func OpenMacroLibrary(selectedPath: String): RuntimeHandle {
     // their spelling can determine where the loader expands $ORIGIN.
     @When[os == "Linux" || os == "macOS" || os == "iOS"]
     let path = if (!selectedPath.isEmpty() && !selectedPath.contains("/")) { "./" + selectedPath } else { selectedPath }
-    @When[os == "Windows"]
+    @When[os == "Windows" || os == "JS"]
     let path = selectedPath
     if (!HasCurrentMacroRuntimeBinding(path)) {
         Errorln("macro runtime binding is missing or belongs to another SDK; rebuild or relink macro with the current SDK: " + selectedPath)
@@ -696,6 +732,12 @@ public func GetMethod(handle: RuntimeHandle, name: String): Option<String> {
     return Some(name)
 }
 
+@When[os == "JS"]
+public func GetMethodPointer(_: RuntimeHandle, _: String): CPointer<Unit> {
+    return CPointer<Unit>()
+}
+
+@When[os != "JS"]
 public func GetMethodPointer(handle: RuntimeHandle, name: String): CPointer<Unit> {
     if (!handle.opened || (!handle.runtimeManaged && handle.raw.isNull()) || name.isEmpty()) {
         return CPointer<Unit>()
@@ -730,6 +772,12 @@ public func GetMethodPointer(handle: RuntimeHandle, name: String): CPointer<Unit
 // (PackageInit.cpp:242-252). LoadCJLibrary must register in that same image,
 // and RunCJTask must attach the thread there. Upstream resolves both from the
 // single opened handle (InvokeUtilCJNative.cpp:192-194).
+@When[os == "JS"]
+public func GetTaskRuntimeMethodPointer(_: String): CPointer<Unit> {
+    return CPointer<Unit>()
+}
+
+@When[os != "JS"]
 public func GetTaskRuntimeMethodPointer(name: String): CPointer<Unit> {
     let runtime = RuntimeInit.GetInstance()
     if (runtime.taskOnOpenedRuntime) {

@@ -1,6 +1,6 @@
 package cjcj::utils
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 import std.runtime.*
 
 @When[os != "Windows"]
@@ -15,7 +15,7 @@ foreign {
     func _exit(status: Int32): Unit
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 foreign {
     func CJCJ_EnsureAltSignalStack(): Int32
 }
@@ -25,7 +25,7 @@ foreign {
     func CJCJ_RegisterWindowsSignalHandler(): Unit
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func crashSignalHandler(signum: Int32): Bool {
     threadDelaySynchronizer()
     writeICEMessage(Int64(signum))
@@ -42,7 +42,7 @@ private let SIGBUS_NUM: Int32 = 10
 @When[os != "Windows" && os != "macOS" && os != "iOS"]
 private let SIGBUS_NUM: Int32 = 7
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 public func RegisterCrashSignalHandler(): Unit {
     let signals = [
         Signal(6, "abort"),
@@ -70,7 +70,12 @@ public func RegisterCrashSignalHandler(): Unit {
     }
 }
 
-@When[os != "Windows"]
+@When[os == "JS"]
+public func RegisterCrashSignalHandler(): Unit {
+    ()
+}
+
+@When[os != "Windows" && os != "JS"]
 public func CreateAltSignalStack(): Unit {
     // The native helper owns query/install and pthread-exit cleanup in one
     // C2N invocation; Cangjie tasks can migrate between native threads.
@@ -80,7 +85,7 @@ public func CreateAltSignalStack(): Unit {
     }
 }
 
-@When[os == "Windows"]
+@When[os == "Windows" || os == "JS"]
 public func CreateAltSignalStack(): Unit {
     ()
 }

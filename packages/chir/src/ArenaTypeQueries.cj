@@ -873,16 +873,16 @@ public func ArenaGetExpectedFunc(types: ChirTypeInterner, owner: DefId, name: St
     isStatic: Bool, bindings: HashMap<ChirTypeId, ChirTypeId>, args: Array<ChirTypeId>, checkAbstractMethod: Bool,
     pkg!: Option<ChirArenaPackage> = None): Option<FuncId> {
     if (let Some(index) <- pkg.flatMap({ p => p.methodIndex })) {
-        let candidates = index.Candidates(ArenaMethodKey(owner, name, isStatic, args.size,
-            Int64(types.ReadType(signature).argLen))) ?? return None
-        for (relaxed in [false, true]) {
-            for ((id, raw) in candidates) {
-                if (ArenaMethodAccepts(types, id, signature, isStatic, bindings, args, relaxed)) {
-                    return ArenaMethodResult(types, owner, id, raw, checkAbstractMethod)
+        if (let Some(candidates) <- index.Candidates(ArenaMethodKey(owner, name, isStatic, args.size,
+            Int64(types.ReadType(signature).argLen)))) {
+            for (relaxed in [false, true]) {
+                for ((id, raw) in candidates) {
+                    if (ArenaMethodAccepts(types, id, signature, isStatic, bindings, args, relaxed)) {
+                        return ArenaMethodResult(types, owner, id, raw, checkAbstractMethod)
+                    }
                 }
             }
         }
-        return None
     }
     // Declarations are still growing (or no package is known): scan the owner.
     let methods = types.ReadDefinition(owner).methods

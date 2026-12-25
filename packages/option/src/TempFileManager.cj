@@ -2,8 +2,14 @@ package cjcj::option
 
 import std.collection.*
 import std.core.Option as CoreOption
+@When[os != "JS"]
 import std.fs.File
+@When[os != "JS"]
 import std.fs.Directory as FSDirectory
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
+@When[os == "JS"]
+import cjcj::basic.VfsDirectory as FSDirectory
 import std.sync.AtomicUInt8
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 

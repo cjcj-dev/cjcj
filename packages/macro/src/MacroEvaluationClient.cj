@@ -195,14 +195,14 @@ foreign {
         startupInfo: CPointer<StartupInfo>, processInformation: CPointer<ProcessInformation>): Int32
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 @C
 private func SignalHandler(_: Int32): Unit {
     MacroProcMsger.GetInstance().CloseMacroSrv()
     unsafe { _exit(1) }
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func SetExitSignal(): Unit {
     unsafe {
         let handler = CPointer<Unit>(SignalHandler)
@@ -211,6 +211,11 @@ private func SetExitSignal(): Unit {
         let _ = signal(SIGTERM, handler)
         let _ = signal(SIGSEGV, handler)
     }
+}
+
+@When[os == "JS"]
+private func SetExitSignal(): Unit {
+    ()
 }
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
@@ -498,6 +503,11 @@ extend MacroEvaluation {
         }
         Errorln(MacroProcMsger.FormatPosixPipeIOError("run macro srv in fork, due to exec fail", execErr, false))
     }
+}
+
+@When[os == "JS"]
+func CreateMacroSrvProcess(_: MacroEvaluation): Unit {
+    ()
 }
 
 @When[os == "Linux"]

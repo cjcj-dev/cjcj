@@ -1,6 +1,9 @@
 package cjcj::utils
 
+@When[os != "JS"]
 import std.fs.File
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
 
 public abstract class UserBase {
     protected var enable: Bool = false

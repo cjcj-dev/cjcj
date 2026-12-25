@@ -7,7 +7,10 @@ import cjcj::basic.Errorln as Errorf
 import cjcj::basic.Infoln as Infof
 import std.collection.*
 import std.convert.*
+@When[os != "JS"]
 import std.fs.File
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
 
 private let OVERFLOW_NAMES: Array<(String, OverflowStrategy)> = [
     ("no", OverflowStrategy.NA),

@@ -2,8 +2,14 @@ package cjcj::modules
 
 import cjcj::ast.Package
 import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
+@When[os != "JS"]
 import std.fs.OpenMode
+@When[os != "JS"]
 import std.fs.File as CjoPrefetchFile
+@When[os == "JS"]
+import cjcj::basic.VfsOpenMode as OpenMode
+@When[os == "JS"]
+import cjcj::basic.VfsFile as CjoPrefetchFile
 import std.collection.*
 
 // Each recursive header walk keeps its own ordered cursor; all windows share the owner's byte budget.

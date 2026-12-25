@@ -1,6 +1,7 @@
 package cjcj::basic
 
 import std.collection.*
+@When[os != "JS"]
 import std.fs.exists
 
 @When[os == "Windows"]
@@ -83,12 +84,18 @@ func BasicGetFileExtension(filePath: String): String {
     return filePath[dotPos + 1..]
 }
 
+@When[os != "JS"]
 func BasicFileExist(path: String): Bool {
     try {
         return exists(path)
     } catch (e: Exception) {
         return false
     }
+}
+
+@When[os == "JS"]
+func BasicFileExist(path: String): Bool {
+    return VfsExists(path)
 }
 
 public class Token {

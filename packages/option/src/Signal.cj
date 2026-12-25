@@ -1,6 +1,6 @@
 package cjcj::option
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 import std.runtime.*
 
 @When[os != "Windows"]
@@ -44,7 +44,7 @@ public func RegisterCrashExceptionHandler(): Unit {
     }
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func ctrlCSignalHandler(signum: Int32): Bool {
     TempFileManager.Instance().DeleteTempFilesSignalSafe()
     unsafe {
@@ -53,13 +53,18 @@ private func ctrlCSignalHandler(signum: Int32): Bool {
     return true
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 public func RegisterCrtlCSignalHandler(): Unit {
     try {
         registerSignalHandler(Signal.SIGINT, ctrlCSignalHandler)
     } catch (e: Exception) {
         ()
     }
+}
+
+@When[os == "JS"]
+public func RegisterCrtlCSignalHandler(): Unit {
+    ()
 }
 
 @When[os == "Windows"]

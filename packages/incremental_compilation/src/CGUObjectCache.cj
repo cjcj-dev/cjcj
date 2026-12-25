@@ -1,7 +1,10 @@
 package cjcj::incremental_compilation
 
 import std.collection.*
+@When[os != "JS"]
 import std.fs.{File, FileInfo, removeIfExists}
+@When[os == "JS"]
+import cjcj::basic.{VfsFile as File, VfsFileInfo as FileInfo, VfsRemoveIfExists as removeIfExists}
 import cjcj::option.GlobalOptions
 import cjcj::utils.{CJC_ASSERT, FileUtil}
 

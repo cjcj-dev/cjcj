@@ -3,9 +3,18 @@ package cjcj::macro_pkg
 import cjcj::basic.DiagKindRefactor
 import cjcj::lex.{Lexer as RealLexer, StringPartKind, TOKEN_KIND_VALUES}
 import std.collection.*
+@When[os != "JS"]
 import std.fs.File as FSFile
+@When[os != "JS"]
 import std.fs.exists
+@When[os != "JS"]
 import std.fs.remove
+@When[os == "JS"]
+import cjcj::basic.VfsFile as FSFile
+@When[os == "JS"]
+import cjcj::basic.VfsExists as exists
+@When[os == "JS"]
+import cjcj::basic.VfsRemove as remove
 
 private func putPosition64(map: ArrayList<(UInt64, Position)>, key: UInt64, pos: Position): Unit {
     var idx: Int64 = 0

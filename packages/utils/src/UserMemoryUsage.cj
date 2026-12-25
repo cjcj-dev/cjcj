@@ -3,7 +3,10 @@ package cjcj::utils
 import std.collection.*
 import std.convert.*
 import std.env.atExit
+@When[os != "JS"]
 import std.fs.File
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
 
 private let DISPLAY_PRECISION: Int64 = 2
 

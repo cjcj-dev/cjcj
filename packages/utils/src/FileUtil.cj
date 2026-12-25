@@ -1,13 +1,36 @@
 package cjcj::utils
 
 import std.collection.*
+@When[os != "JS"]
 import std.fs.Directory as FSDirectory
+@When[os != "JS"]
 import std.fs.File
+@When[os != "JS"]
 import std.fs.FileInfo
+@When[os != "JS"]
 import std.fs.Path
+@When[os != "JS"]
 import std.fs.canonicalize
+@When[os != "JS"]
 import std.fs.exists
+@When[os != "JS"]
 import std.fs.remove
+@When[os == "JS"]
+import cjcj::basic.VfsDirectory as FSDirectory
+@When[os == "JS"]
+import cjcj::basic.VfsFile as File
+@When[os == "JS"]
+import cjcj::basic.VfsFileInfo as FileInfo
+@When[os == "JS"]
+import cjcj::basic.VfsPath as Path
+@When[os == "JS"]
+import cjcj::basic.VfsCanonicalize as canonicalize
+@When[os == "JS"]
+import cjcj::basic.VfsExists as exists
+@When[os == "JS"]
+import cjcj::basic.VfsRemove as remove
+@When[os == "JS"]
+import cjcj::basic.{VfsIsDir, VfsNormalize}
 
 public let FILE_NAME_MAX_LENGTH: Int64 = 255
 
@@ -486,7 +509,12 @@ private func accessPath(path: String, mode: FileMode): Int32 {
     return result
 }
 
-@When[os != "Windows"]
+@When[os == "JS"]
+private func accessPath(path: String, _: FileMode): Int32 {
+    return if (exists(path)) { 0i32 } else { -1i32 }
+}
+
+@When[os != "Windows" && os != "JS"]
 private func accessPath(path: String, mode: FileMode): Int32 {
     var result: Int32 = -1
     try (cPath = unsafe { LibC.mallocCString(path) }.asResource()) {
@@ -848,7 +876,12 @@ public class FileUtil {
         return (dwAttr & FILE_ATTRIBUTE_DIRECTORY) != 0u32
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    public static func IsDir(filePath: String): Bool {
+        return VfsIsDir(filePath)
+    }
+
+    @When[os != "Windows" && os != "JS"]
     public static func IsDir(filePath: String): Bool {
         let noPermission = match (AccessWithResult(filePath, FileMode.FM_READ)) {
             case AccessResultType.NO_PERMISSION => true
@@ -1058,7 +1091,15 @@ public class FileUtil {
         return None
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    public static func GetAbsPath(path: String): Option<String> {
+        if (path.size > FILE_PATH_MAX_LENGTH || !exists(path)) {
+            return None
+        }
+        return Some(VfsNormalize(path))
+    }
+
+    @When[os != "Windows" && os != "JS"]
     public static func GetAbsPath(path: String): Option<String> {
         if (path.size > FILE_PATH_MAX_LENGTH) {
             return None

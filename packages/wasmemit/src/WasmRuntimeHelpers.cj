@@ -1,0 +1,603 @@
+// Self-contained Wasm runtime helpers emitted into browser-compiled modules.
+// Only two host imports are required:
+//   cj.print(ptr: i32, len: i32, fd: i32)
+//   cj.panic(ptr: i32, len: i32)
+package cjcj::wasmemit
+
+public class WasmRuntime {
+    public let mod: WasmModuleBuilder
+
+    // Host imports
+    public let impPrint: UInt32
+    public let impPanic: UInt32
+
+    // Globals
+    public let gHeapPtr: UInt32
+
+    // Static data offsets
+    public let dataNewline: UInt32
+    public let dataTrue: UInt32
+    public let dataFalse: UInt32
+    public let dataNaN: UInt32
+    public let dataInf: UInt32
+    public let dataNegInf: UInt32
+    public let dataPanicMsg: UInt32
+
+    // Runtime functions
+    public let fnAlloc: UInt32
+    public let fnRawArrayNew: UInt32
+    public let fnStrNew: UInt32
+    public let fnStrFromStatic: UInt32
+    public let fnStrPrint: UInt32
+    public let fnStrPrintln: UInt32
+    public let fnStrConcat: UInt32
+    public let fnStrEq: UInt32
+    public let fnI64ToStr: UInt32
+    public let fnU64ToStr: UInt32
+    public let fnBoolToStr: UInt32
+    public let fnF64ToStr: UInt32
+    public let fnRuneToStr: UInt32
+    public let fnSbInit: UInt32
+    public let fnSbAppendStr: UInt32
+    public let fnSbAppendI64: UInt32
+    public let fnSbAppendU64: UInt32
+    public let fnSbAppendF64: UInt32
+    public let fnSbAppendBool: UInt32
+    public let fnSbAppendRune: UInt32
+    public let fnSbToStr: UInt32
+    public let fnPrintlnI64: UInt32
+    public let fnPrintlnF64: UInt32
+    public let fnPrintlnBool: UInt32
+    public let fnPanicDefault: UInt32
+
+    public init(mod: WasmModuleBuilder) {
+        this.mod = mod
+        impPrint = mod.addImportFunc("cj", "print", [WASM_I32, WASM_I32, WASM_I32], [])
+        impPanic = mod.addImportFunc("cj", "panic", [WASM_I32, WASM_I32], [])
+
+        gHeapPtr = mod.addGlobal(WasmGlobalEntry(WASM_I32, true, initI32: 65536))
+
+        dataNewline = mod.addData([10u8], align: 1u32)
+        dataTrue = mod.addData("true".toArray(), align: 1u32)
+        dataFalse = mod.addData("false".toArray(), align: 1u32)
+        dataNaN = mod.addData("NaN".toArray(), align: 1u32)
+        dataInf = mod.addData("Inf".toArray(), align: 1u32)
+        dataNegInf = mod.addData("-Inf".toArray(), align: 1u32)
+        dataPanicMsg = mod.addData("runtime panic".toArray(), align: 1u32)
+
+        fnAlloc = emitAlloc(mod, gHeapPtr)
+        fnRawArrayNew = emitRawArrayNew(mod, fnAlloc)
+        fnStrNew = emitStrNew(mod, fnAlloc)
+        fnStrFromStatic = fnStrNew
+        fnStrPrint = emitStrPrint(mod, impPrint)
+        fnStrPrintln = emitStrPrintln(mod, fnStrPrint, impPrint, dataNewline)
+        fnStrConcat = emitStrConcat(mod, fnAlloc)
+        fnStrEq = emitStrEq(mod)
+        fnI64ToStr = emitI64ToStr(mod, fnAlloc, fnStrNew)
+        fnU64ToStr = emitU64ToStr(mod, fnAlloc, fnStrNew)
+        fnBoolToStr = emitBoolToStr(mod, fnStrNew, dataTrue, dataFalse)
+        fnF64ToStr = emitF64ToStr(mod, fnAlloc, fnStrNew, dataNaN, dataInf, dataNegInf)
+        fnRuneToStr = emitRuneToStr(mod, fnAlloc, fnStrNew)
+        fnSbInit = emitSbInit(mod, fnAlloc)
+        fnSbAppendStr = emitSbAppendStr(mod, fnAlloc)
+        fnSbAppendI64 = emitSbAppendWrapped(mod, fnI64ToStr, fnSbAppendStr, WASM_I64)
+        fnSbAppendU64 = emitSbAppendWrapped(mod, fnU64ToStr, fnSbAppendStr, WASM_I64)
+        fnSbAppendF64 = emitSbAppendWrapped(mod, fnF64ToStr, fnSbAppendStr, WASM_F64)
+        fnSbAppendBool = emitSbAppendWrapped(mod, fnBoolToStr, fnSbAppendStr, WASM_I32)
+        fnSbAppendRune = emitSbAppendWrapped(mod, fnRuneToStr, fnSbAppendStr, WASM_I32)
+        fnSbToStr = emitSbToStr(mod, fnStrNew)
+        fnPrintlnI64 = emitPrintlnWrapped(mod, fnI64ToStr, fnStrPrintln, WASM_I64)
+        fnPrintlnF64 = emitPrintlnWrapped(mod, fnF64ToStr, fnStrPrintln, WASM_F64)
+        fnPrintlnBool = emitPrintlnWrapped(mod, fnBoolToStr, fnStrPrintln, WASM_I32)
+        fnPanicDefault = emitPanicDefault(mod, impPanic, dataPanicMsg)
+    }
+
+    public func finalizeHeapBase(): Unit {
+        let base = mod.currentDataEnd()
+        mod.setGlobalI32(gHeapPtr, Int32(if (base < 4096u32) { 4096u32 } else { base }))
+    }
+}
+
+// $alloc(size: i32) -> i32 (8-byte aligned, zero-initialized)
+private func emitAlloc(mod: WasmModuleBuilder, gHeapPtr: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
+    let pSize = 0u32
+    let lAligned = f.addLocal(WASM_I32)
+    let lPtr = f.addLocal(WASM_I32)
+    let lNext = f.addLocal(WASM_I32)
+    let lCurBytes = f.addLocal(WASM_I32)
+
+    // aligned = max(8, (size + 7) & ~7)
+    f.localGet(pSize); f.i32Const(7); f.op(0x6Au8) // add
+    f.i32Const(-8); f.op(0x71u8) // and
+    f.localTee(lAligned)
+    f.i32Const(8); f.op(0x48u8) // lt_s
+    f.ifOp()
+    f.i32Const(8); f.localSet(lAligned)
+    f.end()
+
+    f.globalGet(gHeapPtr); f.localTee(lPtr)
+    f.localGet(lAligned); f.op(0x6Au8)
+    f.localSet(lNext)
+
+    f.memorySize(); f.i32Const(16); f.op(0x74u8) // shl
+    f.localTee(lCurBytes)
+    f.localGet(lNext); f.op(0x49u8) // lt_u: curBytes < next
+    f.ifOp()
+    // grow by ((next - curBytes) >> 16) + 4 pages
+    f.localGet(lNext); f.localGet(lCurBytes); f.op(0x6Bu8) // sub
+    f.i32Const(16); f.op(0x76u8) // shr_u
+    f.i32Const(4); f.op(0x6Au8)
+    f.memoryGrow(); f.drop()
+    f.end()
+
+    f.localGet(lNext); f.globalSet(gHeapPtr)
+    // memory.fill(ptr, 0, aligned)
+    f.localGet(lPtr); f.i32Const(0); f.localGet(lAligned); f.memoryFill()
+    f.localGet(lPtr)
+    return idx
+}
+
+// $raw_array_new(len: i64, elemSize: i32) -> i32
+// Layout: [len: i32 at +0, elemSize: i32 at +4, payload at +8]
+private func emitRawArrayNew(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I64, WASM_I32], [WASM_I32])
+    let pLen = 0u32
+    let pElemSize = 1u32
+    let lLen32 = f.addLocal(WASM_I32)
+    let lPtr = f.addLocal(WASM_I32)
+
+    f.localGet(pLen); f.op(0xA7u8) // i32.wrap_i64
+    f.localTee(lLen32)
+    f.localGet(pElemSize); f.op(0x6Cu8) // mul
+    f.i32Const(8); f.op(0x6Au8)
+    f.call(fnAlloc)
+    f.localTee(lPtr)
+    f.localGet(lLen32); f.i32Store(offset: 0u32)
+    f.localGet(lPtr); f.localGet(pElemSize); f.i32Store(offset: 4u32)
+    f.localGet(lPtr)
+    return idx
+}
+
+// $str_new(srcPtr: i32, len: i32) -> i32
+// String struct layout (12 bytes): [rawPtr: i32 at +0, start: i32 at +4, len: i32 at +8]
+// RawArray<UInt8> layout: [len: i32 at +0, elemSize=1 at +4, bytes at +8]
+private func emitStrNew(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I32], [WASM_I32])
+    let pSrc = 0u32
+    let pLen = 1u32
+    let lRaw = f.addLocal(WASM_I32)
+    let lStr = f.addLocal(WASM_I32)
+
+    f.localGet(pLen); f.i32Const(8); f.op(0x6Au8)
+    f.call(fnAlloc); f.localTee(lRaw)
+    f.localGet(pLen); f.i32Store(offset: 0u32)
+    f.localGet(lRaw); f.i32Const(1); f.i32Store(offset: 4u32)
+
+    // copy bytes if len > 0
+    f.localGet(pLen); f.i32Const(0); f.op(0x4Au8) // gt_s
+    f.ifOp()
+    f.localGet(lRaw); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pSrc)
+    f.localGet(pLen)
+    f.memoryCopy()
+    f.end()
+
+    f.i32Const(12); f.call(fnAlloc); f.localTee(lStr)
+    f.localGet(lRaw); f.i32Store(offset: 0u32)
+    f.localGet(lStr); f.i32Const(0); f.i32Store(offset: 4u32)
+    f.localGet(lStr); f.localGet(pLen); f.i32Store(offset: 8u32)
+    f.localGet(lStr)
+    return idx
+}
+
+// $str_print(s: i32, fd: i32)
+private func emitStrPrint(mod: WasmModuleBuilder, impPrint: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I32], [])
+    let pStr = 0u32
+    let pFd = 1u32
+    f.localGet(pStr); f.i32Load(offset: 0u32) // rawPtr
+    f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pStr); f.i32Load(offset: 4u32) // start
+    f.op(0x6Au8)
+    f.localGet(pStr); f.i32Load(offset: 8u32) // len
+    f.localGet(pFd)
+    f.call(impPrint)
+    return idx
+}
+
+// $str_println(s: i32)
+private func emitStrPrintln(mod: WasmModuleBuilder, fnStrPrint: UInt32, impPrint: UInt32, dataNewline: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32], [])
+    f.localGet(0u32); f.i32Const(1); f.call(fnStrPrint)
+    f.i32Const(Int32(dataNewline)); f.i32Const(1); f.i32Const(1); f.call(impPrint)
+    return idx
+}
+
+// $str_concat(a: i32, b: i32) -> i32
+private func emitStrConcat(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I32], [WASM_I32])
+    let pA = 0u32
+    let pB = 1u32
+    let lLenA = f.addLocal(WASM_I32)
+    let lLenB = f.addLocal(WASM_I32)
+    let lTotal = f.addLocal(WASM_I32)
+    let lRaw = f.addLocal(WASM_I32)
+    let lStr = f.addLocal(WASM_I32)
+
+    f.localGet(pA); f.i32Load(offset: 8u32); f.localSet(lLenA)
+    f.localGet(pB); f.i32Load(offset: 8u32); f.localSet(lLenB)
+    f.localGet(lLenA); f.localGet(lLenB); f.op(0x6Au8); f.localSet(lTotal)
+
+    f.localGet(lTotal); f.i32Const(8); f.op(0x6Au8); f.call(fnAlloc); f.localTee(lRaw)
+    f.localGet(lTotal); f.i32Store(offset: 0u32)
+    f.localGet(lRaw); f.i32Const(1); f.i32Store(offset: 4u32)
+
+    f.localGet(lLenA); f.i32Const(0); f.op(0x4Au8)
+    f.ifOp()
+    f.localGet(lRaw); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pA); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pA); f.i32Load(offset: 4u32); f.op(0x6Au8)
+    f.localGet(lLenA); f.memoryCopy()
+    f.end()
+
+    f.localGet(lLenB); f.i32Const(0); f.op(0x4Au8)
+    f.ifOp()
+    f.localGet(lRaw); f.i32Const(8); f.op(0x6Au8); f.localGet(lLenA); f.op(0x6Au8)
+    f.localGet(pB); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pB); f.i32Load(offset: 4u32); f.op(0x6Au8)
+    f.localGet(lLenB); f.memoryCopy()
+    f.end()
+
+    f.i32Const(12); f.call(fnAlloc); f.localTee(lStr)
+    f.localGet(lRaw); f.i32Store(offset: 0u32)
+    f.localGet(lStr); f.i32Const(0); f.i32Store(offset: 4u32)
+    f.localGet(lStr); f.localGet(lTotal); f.i32Store(offset: 8u32)
+    f.localGet(lStr)
+    return idx
+}
+
+// $str_eq(a: i32, b: i32) -> i32
+private func emitStrEq(mod: WasmModuleBuilder): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I32], [WASM_I32])
+    let pA = 0u32
+    let pB = 1u32
+    let lLen = f.addLocal(WASM_I32)
+    let lPtrA = f.addLocal(WASM_I32)
+    let lPtrB = f.addLocal(WASM_I32)
+    let lIdx = f.addLocal(WASM_I32)
+
+    f.localGet(pA); f.i32Load(offset: 8u32); f.localTee(lLen)
+    f.localGet(pB); f.i32Load(offset: 8u32); f.op(0x47u8) // ne
+    f.ifOp()
+    f.i32Const(0); f.returnOp()
+    f.end()
+
+    f.localGet(pA); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pA); f.i32Load(offset: 4u32); f.op(0x6Au8); f.localSet(lPtrA)
+    f.localGet(pB); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pB); f.i32Load(offset: 4u32); f.op(0x6Au8); f.localSet(lPtrB)
+
+    f.i32Const(0); f.localSet(lIdx)
+    f.block()
+    f.loop()
+    f.localGet(lIdx); f.localGet(lLen); f.op(0x4Eu8) // ge_s
+    f.brIf(1u32)
+    f.localGet(lPtrA); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
+    f.localGet(lPtrB); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
+    f.op(0x47u8) // ne
+    f.ifOp()
+    f.i32Const(0); f.returnOp()
+    f.end()
+    f.localGet(lIdx); f.i32Const(1); f.op(0x6Au8); f.localSet(lIdx)
+    f.br(0u32)
+    f.end()
+    f.end()
+    f.i32Const(1)
+    return idx
+}
+
+// $i64_to_str(v: i64) -> i32
+private func emitI64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I64], [WASM_I32])
+    let pV = 0u32
+    let lBuf = f.addLocal(WASM_I32)
+    let lPos = f.addLocal(WASM_I32)
+    let lNeg = f.addLocal(WASM_I32)
+    let lU = f.addLocal(WASM_I64)
+
+    f.i32Const(32); f.call(fnAlloc); f.localSet(lBuf)
+    f.i32Const(32); f.localSet(lPos)
+
+    f.localGet(pV); f.i64Const(0); f.op(0x51u8) // i64.eq 0
+    f.ifOp()
+    f.localGet(lBuf); f.i32Const(48); f.i32Store8(offset: 0u32)
+    f.localGet(lBuf); f.i32Const(1); f.call(fnStrNew); f.returnOp()
+    f.end()
+
+    f.localGet(pV); f.i64Const(0); f.op(0x53u8) // lt_s
+    f.ifOp()
+    f.i32Const(1); f.localSet(lNeg)
+    f.i64Const(0); f.localGet(pV); f.op(0x7Du8) // sub (wrapping handles Int64.Min as unsigned!)
+    f.localSet(lU)
+    f.elseOp()
+    f.i32Const(0); f.localSet(lNeg)
+    f.localGet(pV); f.localSet(lU)
+    f.end()
+
+    f.block()
+    f.loop()
+    f.localGet(lU); f.op(0x50u8) // i64.eqz
+    f.brIf(1u32)
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.localGet(lU); f.i64Const(10); f.op(0x82u8) // rem_u
+    f.op(0xA7u8) // i32.wrap_i64
+    f.i32Const(48); f.op(0x6Au8)
+    f.i32Store8()
+    f.localGet(lU); f.i64Const(10); f.op(0x80u8) // div_u
+    f.localSet(lU)
+    f.br(0u32)
+    f.end()
+    f.end()
+
+    f.localGet(lNeg)
+    f.ifOp()
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.i32Const(45); f.i32Store8() // '-'
+    f.end()
+
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.i32Const(32); f.localGet(lPos); f.op(0x6Bu8)
+    f.call(fnStrNew)
+    return idx
+}
+
+// $u64_to_str(v: i64) -> i32
+private func emitU64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I64], [WASM_I32])
+    let pV = 0u32
+    let lBuf = f.addLocal(WASM_I32)
+    let lPos = f.addLocal(WASM_I32)
+    let lU = f.addLocal(WASM_I64)
+
+    f.i32Const(32); f.call(fnAlloc); f.localSet(lBuf)
+    f.i32Const(32); f.localSet(lPos)
+    f.localGet(pV); f.localSet(lU)
+
+    f.localGet(lU); f.op(0x50u8)
+    f.ifOp()
+    f.localGet(lBuf); f.i32Const(48); f.i32Store8(offset: 0u32)
+    f.localGet(lBuf); f.i32Const(1); f.call(fnStrNew); f.returnOp()
+    f.end()
+
+    f.block()
+    f.loop()
+    f.localGet(lU); f.op(0x50u8)
+    f.brIf(1u32)
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.localGet(lU); f.i64Const(10); f.op(0x82u8)
+    f.op(0xA7u8); f.i32Const(48); f.op(0x6Au8); f.i32Store8()
+    f.localGet(lU); f.i64Const(10); f.op(0x80u8); f.localSet(lU)
+    f.br(0u32)
+    f.end()
+    f.end()
+
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.i32Const(32); f.localGet(lPos); f.op(0x6Bu8)
+    f.call(fnStrNew)
+    return idx
+}
+
+private func emitBoolToStr(mod: WasmModuleBuilder, fnStrNew: UInt32, dataTrue: UInt32, dataFalse: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
+    f.localGet(0u32)
+    f.ifOp(bt: WASM_I32)
+    f.i32Const(Int32(dataTrue)); f.i32Const(4); f.call(fnStrNew)
+    f.elseOp()
+    f.i32Const(Int32(dataFalse)); f.i32Const(5); f.call(fnStrNew)
+    f.end()
+    return idx
+}
+
+// $f64_to_str(v: f64) -> i32 (formats with up to 6 fractional digits)
+private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UInt32,
+    dataNaN: UInt32, dataInf: UInt32, dataNegInf: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_F64], [WASM_I32])
+    let pV = 0u32
+    let lBuf = f.addLocal(WASM_I32)
+    let lPos = f.addLocal(WASM_I32)
+    let lV = f.addLocal(WASM_F64)
+    let lInt = f.addLocal(WASM_I64)
+    let lFrac = f.addLocal(WASM_I64)
+    let lTmp = f.addLocal(WASM_I32)
+    let lNeg = f.addLocal(WASM_I32)
+
+    // NaN check: v != v
+    f.localGet(pV); f.localGet(pV); f.op(0x62u8) // f64.ne
+    f.ifOp()
+    f.i32Const(Int32(dataNaN)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
+    f.end()
+
+    // Inf checks
+    f.localGet(pV); f.f64ConstBits(0x7FF0000000000000u64); f.op(0x61u8)
+    f.ifOp()
+    f.i32Const(Int32(dataInf)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
+    f.end()
+    f.localGet(pV); f.f64ConstBits(0xFFF0000000000000u64); f.op(0x61u8)
+    f.ifOp()
+    f.i32Const(Int32(dataNegInf)); f.i32Const(4); f.call(fnStrNew); f.returnOp()
+    f.end()
+
+    f.localGet(pV); f.f64Const(0.0); f.op(0x63u8) // lt
+    f.ifOp()
+    f.i32Const(1); f.localSet(lNeg)
+    f.localGet(pV); f.op(0x9Au8); f.localSet(lV) // f64.neg
+    f.elseOp()
+    f.i32Const(0); f.localSet(lNeg)
+    f.localGet(pV); f.localSet(lV)
+    f.end()
+
+    // scaled = trunc(v * 1000000.0 + 0.5)
+    f.localGet(lV); f.f64Const(1000000.0); f.op(0xA2u8) // mul
+    f.f64Const(0.5); f.op(0xA0u8) // add
+    f.op(0xB0u8) // i64.trunc_f64_s
+    f.localTee(lInt)
+    f.i64Const(1000000); f.op(0x82u8); f.localSet(lFrac)
+    f.localGet(lInt); f.i64Const(1000000); f.op(0x80u8); f.localSet(lInt)
+
+    f.i32Const(64); f.call(fnAlloc); f.localSet(lBuf)
+    f.i32Const(64); f.localSet(lPos)
+
+    // Write 6 fractional digits from right to left
+    f.i32Const(0); f.localSet(lTmp)
+    f.block()
+    f.loop()
+    f.localGet(lTmp); f.i32Const(6); f.op(0x4Eu8); f.brIf(1u32)
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.localGet(lFrac); f.i64Const(10); f.op(0x82u8); f.op(0xA7u8); f.i32Const(48); f.op(0x6Au8)
+    f.i32Store8()
+    f.localGet(lFrac); f.i64Const(10); f.op(0x80u8); f.localSet(lFrac)
+    f.localGet(lTmp); f.i32Const(1); f.op(0x6Au8); f.localSet(lTmp)
+    f.br(0u32)
+    f.end()
+    f.end()
+
+    // Decimal point
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8); f.i32Const(46); f.i32Store8() // '.'
+
+    // Integer part
+    f.localGet(lInt); f.op(0x50u8)
+    f.ifOp()
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8); f.i32Const(48); f.i32Store8()
+    f.elseOp()
+    f.block()
+    f.loop()
+    f.localGet(lInt); f.op(0x50u8); f.brIf(1u32)
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.localGet(lInt); f.i64Const(10); f.op(0x82u8); f.op(0xA7u8); f.i32Const(48); f.op(0x6Au8)
+    f.i32Store8()
+    f.localGet(lInt); f.i64Const(10); f.op(0x80u8); f.localSet(lInt)
+    f.br(0u32)
+    f.end()
+    f.end()
+    f.end()
+
+    f.localGet(lNeg)
+    f.ifOp()
+    f.localGet(lPos); f.i32Const(1); f.op(0x6Bu8); f.localSet(lPos)
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8); f.i32Const(45); f.i32Store8()
+    f.end()
+
+    f.localGet(lBuf); f.localGet(lPos); f.op(0x6Au8)
+    f.i32Const(64); f.localGet(lPos); f.op(0x6Bu8)
+    f.call(fnStrNew)
+    return idx
+}
+
+private func emitRuneToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
+    let pR = 0u32
+    let lBuf = f.addLocal(WASM_I32)
+    f.i32Const(8); f.call(fnAlloc); f.localSet(lBuf)
+    f.localGet(lBuf); f.localGet(pR); f.i32Store8(offset: 0u32)
+    f.localGet(lBuf); f.i32Const(1); f.call(fnStrNew)
+    return idx
+}
+
+// StringBuilder layout: [bufPtr: i32 at +0, cap: i32 at +4, len: i32 at +8]
+private func emitSbInit(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I64], [WASM_I32])
+    let pSb = 0u32
+    let pCap = 1u32
+    let lCap = f.addLocal(WASM_I32)
+    f.localGet(pCap); f.op(0xA7u8); f.localTee(lCap)
+    f.i32Const(32); f.op(0x48u8) // lt_s
+    f.ifOp()
+    f.i32Const(32); f.localSet(lCap)
+    f.end()
+    f.localGet(pSb); f.localGet(lCap); f.call(fnAlloc); f.i32Store(offset: 0u32)
+    f.localGet(pSb); f.localGet(lCap); f.i32Store(offset: 4u32)
+    f.localGet(pSb); f.i32Const(0); f.i32Store(offset: 8u32)
+    f.localGet(pSb)
+    return idx
+}
+
+private func emitSbAppendStr(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, WASM_I32], [])
+    let pSb = 0u32
+    let pStr = 1u32
+    let lSlen = f.addLocal(WASM_I32)
+    let lCurLen = f.addLocal(WASM_I32)
+    let lNewLen = f.addLocal(WASM_I32)
+    let lCap = f.addLocal(WASM_I32)
+    let lNewBuf = f.addLocal(WASM_I32)
+
+    f.localGet(pStr); f.i32Load(offset: 8u32); f.localTee(lSlen)
+    f.op(0x45u8) // eqz
+    f.ifOp(); f.returnOp(); f.end()
+
+    f.localGet(pSb); f.i32Load(offset: 8u32); f.localSet(lCurLen)
+    f.localGet(lCurLen); f.localGet(lSlen); f.op(0x6Au8); f.localSet(lNewLen)
+    f.localGet(pSb); f.i32Load(offset: 4u32); f.localSet(lCap)
+
+    f.localGet(lNewLen); f.localGet(lCap); f.op(0x4Au8) // gt_s
+    f.ifOp()
+    // newCap = max(cap * 2, newLen + 32)
+    f.localGet(lCap); f.i32Const(2); f.op(0x6Cu8); f.localSet(lCap)
+    f.localGet(lCap); f.localGet(lNewLen); f.op(0x48u8)
+    f.ifOp()
+    f.localGet(lNewLen); f.i32Const(32); f.op(0x6Au8); f.localSet(lCap)
+    f.end()
+    f.localGet(lCap); f.call(fnAlloc); f.localSet(lNewBuf)
+    f.localGet(lCurLen); f.i32Const(0); f.op(0x4Au8)
+    f.ifOp()
+    f.localGet(lNewBuf); f.localGet(pSb); f.i32Load(offset: 0u32); f.localGet(lCurLen); f.memoryCopy()
+    f.end()
+    f.localGet(pSb); f.localGet(lNewBuf); f.i32Store(offset: 0u32)
+    f.localGet(pSb); f.localGet(lCap); f.i32Store(offset: 4u32)
+    f.end()
+
+    // copy string bytes into buf + curLen
+    f.localGet(pSb); f.i32Load(offset: 0u32); f.localGet(lCurLen); f.op(0x6Au8)
+    f.localGet(pStr); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+    f.localGet(pStr); f.i32Load(offset: 4u32); f.op(0x6Au8)
+    f.localGet(lSlen); f.memoryCopy()
+    f.localGet(pSb); f.localGet(lNewLen); f.i32Store(offset: 8u32)
+    return idx
+}
+
+private func emitSbAppendWrapped(mod: WasmModuleBuilder, fnToStr: UInt32, fnSbAppendStr: UInt32, valTy: UInt8): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32, valTy], [])
+    f.localGet(0u32)
+    f.localGet(1u32); f.call(fnToStr)
+    f.call(fnSbAppendStr)
+    return idx
+}
+
+private func emitSbToStr(mod: WasmModuleBuilder, fnStrNew: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
+    f.localGet(0u32); f.i32Load(offset: 0u32)
+    f.localGet(0u32); f.i32Load(offset: 8u32)
+    f.call(fnStrNew)
+    return idx
+}
+
+private func emitPrintlnWrapped(mod: WasmModuleBuilder, fnToStr: UInt32, fnStrPrintln: UInt32, valTy: UInt8): UInt32 {
+    let (idx, f) = mod.addFunc([valTy], [])
+    f.localGet(0u32); f.call(fnToStr); f.call(fnStrPrintln)
+    return idx
+}
+
+private func emitPanicDefault(mod: WasmModuleBuilder, impPanic: UInt32, dataPanicMsg: UInt32): UInt32 {
+    let (idx, f) = mod.addFunc([], [])
+    f.i32Const(Int32(dataPanicMsg)); f.i32Const(13); f.call(impPanic)
+    f.unreachable()
+    return idx
+}

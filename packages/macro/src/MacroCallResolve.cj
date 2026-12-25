@@ -1,7 +1,10 @@
 package cjcj::macro_pkg
 
 import std.collection.*
+@When[os != "JS"]
 import std.fs.exists
+@When[os == "JS"]
+import cjcj::basic.VfsExists as exists
 import cjcj::utils.{FileUtil, SplitQualifiedName}
 
 private let MACRO_COMMON_ARGS: Int64 = 1

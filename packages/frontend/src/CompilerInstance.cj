@@ -38,7 +38,10 @@ import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::chir.{ChirArenaPackage, ChirArenaPrinter}
 import std.collection.*
+@When[os != "JS"]
 import std.fs.File as FSFile
+@When[os == "JS"]
+import cjcj::basic.VfsFile as FSFile
 import std.sync.AtomicInt64
 
 // Faithful port of C++ RegisterMacroCallDiagInfos (Frontend/CompilerInstance.cpp:935-947).

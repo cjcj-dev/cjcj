@@ -38,7 +38,7 @@ private let JOBSERVER_OPEN_CLOEXEC: Int32 = 0x1000000
 @When[os == "macOS" || os == "iOS"]
 private let JOBSERVER_EAGAIN: Int32 = 35
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 foreign {
     func write(fd: Int32, buffer: CPointer<UInt8>, count: UIntNative): IntNative
     func fcntl(fd: Int32, command: Int32, ...): Int32
@@ -51,7 +51,7 @@ foreign func fstat(fd: Int32, info: CPointer<Stat>): Int32
 @When[os == "macOS" && arch == "x86_64"]
 foreign func fstat64(fd: Int32, info: CPointer<Stat>): Int32
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func IsJobserverFifo(fd: Int32): Bool {
     var valid = false
     try (info = LibC.malloc<Stat>().asResource()) {
@@ -65,7 +65,7 @@ private func IsJobserverFifo(fd: Int32): Bool {
     return valid
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
     if (reader < 0 || writer < 0 || !IsJobserverFifo(reader) || !IsJobserverFifo(writer)) {
         return false
@@ -82,7 +82,7 @@ private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
         (readAccess == 0 || readAccess == 2) && (writeAccess == 1 || writeAccess == 2)
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func RetryJobserverIO(error: Int32): Bool {
     if (error == JOBSERVER_EAGAIN) {
         sleep(200 * Duration.microsecond)
@@ -91,7 +91,7 @@ private func RetryJobserverIO(error: Int32): Bool {
     return error == 4 // EINTR
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "JS"]
 private func OpenJobserverFifo(path: CString): Int32 {
     let readWrite: Int32 = 2
     for (_ in 0..32) {
@@ -383,7 +383,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[os != "Windows"]
+    @When[os != "Windows" && os != "JS"]
     private func InitializeJobserver(auth: String): Bool {
         if (auth.startsWith("fifo:")) {
             let path = auth[5..]
@@ -430,7 +430,12 @@ public class ConcurrencyBudget {
         return !semaphore.isNull()
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    private func InitializeJobserver(_: String): Bool {
+        return false
+    }
+
+    @When[os != "Windows" && os != "JS"]
     private func TryAcquireToken(): Option<UInt8> {
         // Both named FIFOs and inherited readers are nonblocking.
         try (token = LibC.malloc<UInt8>().asResource()) {
@@ -450,7 +455,12 @@ public class ConcurrencyBudget {
         return None
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    private func TryAcquireToken(): Option<UInt8> {
+        return None
+    }
+
+    @When[os != "Windows" && os != "JS"]
     private func ReturnToken(tokenValue: UInt8): Bool {
         try (token = LibC.malloc<UInt8>().asResource()) {
             if (token.value.isNull()) {
@@ -481,6 +491,11 @@ public class ConcurrencyBudget {
         return false
     }
 
+    @When[os == "JS"]
+    private func ReturnToken(_: UInt8): Bool {
+        return false
+    }
+
     private func ReleaseAllAtExit(): Unit {
         synchronized(mutex) {
             if ((getVariable("CJCJ_JOBSERVER_TRACE") ?? "") == "1") {
@@ -498,7 +513,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[os != "Windows"]
+    @When[os != "Windows" && os != "JS"]
     private func CloseJobserver(): Unit {
         if (ownsDescriptors && readFd >= 0) {
             let _ = unsafe { close(readFd) }
@@ -515,6 +530,11 @@ public class ConcurrencyBudget {
             let _ = unsafe { CloseHandle(semaphore) }
             semaphore = CPointer<Unit>()
         }
+        jobserverReady = false
+    }
+
+    @When[os == "JS"]
+    private func CloseJobserver(): Unit {
         jobserverReady = false
     }
 }

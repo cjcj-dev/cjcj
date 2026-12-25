@@ -2,9 +2,20 @@ package cjcj::basic
 
 import std.collection.*
 import std.env.atExit
+@When[os != "JS"]
 import std.fs.File
 import std.sync.*
 import std.time.*
+
+@When[os != "JS"]
+private func timeTraceWriteBytes(path: String, bytes: Array<UInt8>): Unit {
+    File.writeTo(path, bytes)
+}
+
+@When[os == "JS"]
+private func timeTraceWriteBytes(path: String, bytes: Array<UInt8>): Unit {
+    VfsFile.writeTo(path, bytes)
+}
 
 /**
  * One complete ("ph":"X") span of the Chrome Trace Event Format.
@@ -133,7 +144,7 @@ public class TimeTrace {
         if (!enabled.load()) { return false }
         let (path, json) = synchronized(mutex) { (outputPath, EventsToJson(events.toArray())) }
         try {
-            File.writeTo(path, json.toArray())
+            timeTraceWriteBytes(path, json.toArray())
             return true
         } catch (e: Exception) {
             eprintln("warning: failed to write time trace '${path}': ${e.message}")
