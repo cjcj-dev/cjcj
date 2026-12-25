@@ -2,7 +2,7 @@ package cjcj::driver
 
 import std.collection.*
 import std.fs.*
-import std.process.{execute, ProcessRedirect}
+import std.process.{execute, executeWithOutput}
 import cjcj::incremental_compilation.AtomicWriteBytes
 
 /**
@@ -925,16 +925,27 @@ func ValidateWasiP3Component(data: Array<UInt8>, command!: Bool = true, customRu
 }
 
 // Tries a component with an async function type and waitable-set.new instead of guessing from the version.
-// Only exit code 1 is treated as confirmed lack of WASI 0.3 support; launch, I/O or signal failures propagate.
+// Only exit code 1 with an unsupported-async parse/feature diagnostic is treated as confirmed lack of WASI 0.3
+// support; launch, I/O, signal or other exit-1 operational failures propagate and fail closed.
+func IsUnsupportedP3ProbeDiagnostic(stderr: String): Bool {
+    let msg = stderr.trimAscii()
+    return msg.startsWith("error: invalid leading byte (0x43) for component defined type") ||
+        msg.startsWith("error: component model async") ||
+        msg.startsWith("error: unknown canonical option") ||
+        msg.startsWith("error: invalid canonical function")
+}
+
 func SupportsP3Async(wasmTools: String, probe: String, env: HashMap<String, String>): Bool {
     let component = WasmWriter().Bytes(COMPONENT_HEADER).Section(7, WasmWriter().Bytes([1, 0x43, 0, 1, 0]))
         .Section(8, WasmWriter().Bytes([1, 0x1f])).ToArray()
     File.writeTo(probe, component)
-    let rc = execute(wasmTools, ["validate", "--features", "all", probe], environment: env,
-        stdOut: ProcessRedirect.Discard, stdErr: ProcessRedirect.Discard)
+    let (rc, _, errBytes) = executeWithOutput(wasmTools, ["validate", "--features", "all", probe], environment: env)
     if (rc == 0) { return true }
-    if (rc == 1) { return false }
-    throw WasmP3Error("wasm-tools capability probe failed with exit code " + rc.toString())
+    let errText = String.fromUtf8(errBytes)
+    if (rc == 1 && IsUnsupportedP3ProbeDiagnostic(errText)) { return false }
+    let detail = errText.trimAscii()
+    let suffix = if (detail.isEmpty()) { "" } else { ": " + detail }
+    throw WasmP3Error("wasm-tools capability probe failed with exit code " + rc.toString() + suffix)
 }
 
 // Runs wasm-tools on the finished component if it supports WASI 0.3. The bundled 1.217 does not.

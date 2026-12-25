@@ -299,7 +299,9 @@ class WasmP3ExternalValidationTest {
             let arguments = "[ \"$1 $2 $3\" = 'validate --features all' ] || exit 2\n"
             let rejects = tool("rejects", arguments + "[ $(/usr/bin/wc -c < \"$4\") -lt 64 ]")
             let accepts = tool("accepts", arguments + "exit 0")
-            let old = tool("old", "exit 1")
+            let old = tool("old", "echo 'error: invalid leading byte (0x43) for component defined type (at offset 0xb)' >&2; exit 1")
+            let readErr = tool("read-err", "echo \"error: failed to read from '/tmp/component-model-async/check.wasm'\" >&2; exit 1")
+            let openErr = tool("open-err", "echo \"error: failed to open /tmp/invalid canonical function/check.wasm\" >&2; exit 1")
             let crashed = tool("crashed", "exit 134")
             @Expect(SupportsP3Async(accepts, file, env))
             @Expect(SupportsP3Async(old, file, env), false)
@@ -312,9 +314,15 @@ class WasmP3ExternalValidationTest {
             @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
                 validate: { data => ValidateWithWasmTools(rejects, data, file, env) }), false)
             @Expect(File.readFrom(output), "prior".toArray())
-            // Operational probe failures (missing tool, abnormal exit, bad probe path) must fail closed.
+            // Operational probe failures (missing tool, exit-1 I/O error, abnormal exit, bad probe path) fail closed.
             @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
                 validate: { data => ValidateWithWasmTools(root.join("missing").toString(), data, file, env) }), false)
+            @Expect(File.readFrom(output), "prior".toArray())
+            @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
+                validate: { data => ValidateWithWasmTools(readErr, data, file, env) }), false)
+            @Expect(File.readFrom(output), "prior".toArray())
+            @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
+                validate: { data => ValidateWithWasmTools(openErr, data, file, env) }), false)
             @Expect(File.readFrom(output), "prior".toArray())
             @Expect(PublishP3Component(P3TestBase([]), output, true, AsyncAdd(2),
                 validate: { data => ValidateWithWasmTools(crashed, data, file, env) }), false)
