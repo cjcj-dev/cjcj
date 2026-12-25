@@ -223,6 +223,8 @@ plan above. "Step" below refers to these commits, not to the plan phases.
 | 2 | cjcj-llvm `421a30caabca` (`feat/devirt-t3-llvm`) | Hidden `-cj-wpd-type-tests` in `CJRuntimeLowering`: lowering `llvm.cj.get.vtable.func` emits `llvm.public.type.test` + `llvm.assume` against the call's `!IntroType`, after `CJ_MCC_UpdateVMT`. `TypeMetadataUtils` looks through `llvm.cj.vfe.info`. A `llvm-lto2` ThinLTO lit test devirtualizes a single-impl slot under whole-program visibility and keeps it indirect without it. |
 | 3 | cjcj, this change | Opt-in driver flag `--experimental-wpd`, which also needs `--experimental`. Only with `--lto=thin` does `OPTSetLTOOptions` (`packages/driver/src/ToolOptions.cj`) pass `-cj-wpd-type-tests` to the pre-link `opt` step, where `CJRuntimeLowering` runs before `--module-summary`. `--experimental-wpd` with `--lto=full` or without `--lto` is rejected at option validation, and `ShouldEmitWPDTypeTests()` (`Option.cj`) is false for those modes too. The flag is added to the serialized compile args only when set, so default builds are unchanged. Covered by `packages/driver/src/WPDTypeTests_test.cj`. |
 
+| 4 | cjcj-llvm `f3e3c9b231ee`, cjcj | `LTOBackend` exposes the active partition's `ImportSummary` / `ExportSummary` on `PassBuilder`, `CJPipeline` forwards non-null summaries to the matching LTO builder (keeping `opt` CLI textual aliases when both are null), and `ToolOptions.GetLTOPostlinkPipeline` routes `--experimental-wpd` to `cangjie-thinlto-postlink`. |
+
 For opt-in ThinLTO executables, `Linux_CJNATIVE.HasClosedWPDInputs` checks
 the selected libraries before requesting whole-program visibility. The pass
 plugin loads into `ld.lld` itself. An external shared library linked into
@@ -230,9 +232,6 @@ the program prevents the driver from requesting visibility.
 
 Still open:
 
-* The custom `cangjie-lto-postlink` pipeline still needs the ThinLTO import
-  summary for cross-module devirtualization. Calls can remain indirect even
-  when the linker accepts the visibility flag.
 * Full-LTO WPD is deferred. Step 2 found that full-LTO virtual constant
   propagation needs the phase 4 work, so the flag is ThinLTO-only.
 * The `opt` that `cjc` invokes must include cjcj-llvm `421a30caabca`, or it

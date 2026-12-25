@@ -89,11 +89,11 @@ class LTOPostlinkTest {
         }
     }
 
-    // The plugin's ThinLTO pipeline has no ImportSummary and would drop the type tests.
+    // ThinLTO WPD uses the ThinLTO post-link pipeline now that LTOBackend forwards ImportSummary.
     @TestCase
-    func ExperimentalWpdStaysOnTheRegularPipeline(): Unit {
+    func ExperimentalWpdUsesTheThinPipeline(): Unit {
         for (apple in [false, true]) {
-            ExpectPostlink(apple, "cangjie-lto-postlink<O3>",
+            ExpectPostlink(apple, "cangjie-thinlto-postlink<O3>",
                 { o =>
                     o.ltoMod = LTOMode.THIN_LTO
                     o.enableExperimentalWpd = true

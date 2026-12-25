@@ -28,14 +28,8 @@ func GetPassPluginFileName(hostOS: OSType): String {
 }
 
 // The plugin pipeline that the linker runs after LTO symbol resolution, with the requested level.
-//
-// ThinLTO with --experimental-wpd stays on the regular LTO pipeline. The plugin builds the ThinLTO pipeline without
-// an ImportSummary, and in that form LLVM drops the type tests without devirtualizing. The regular pipeline
-// still devirtualizes the calls it can resolve inside each module. Remove this exception once the linker
-// passes the ImportSummary to the plugin.
 func GetLTOPostlinkPipeline(driverOptions: DriverOptions): String {
-    let isThin = driverOptions.IsLTOEnabled() && !driverOptions.IsFullLTOEnabled() &&
-        !driverOptions.ShouldEmitWPDTypeTests()
+    let isThin = driverOptions.IsLTOEnabled() && !driverOptions.IsFullLTOEnabled()
     let level = match (GetEffectiveOptimizationLevel(driverOptions)) {
         case OptimizationLevel.O0 => "O0"
         case OptimizationLevel.O1 => "O1"
