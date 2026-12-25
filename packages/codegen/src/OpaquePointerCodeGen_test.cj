@@ -1442,6 +1442,178 @@ class OpaquePointerCodeGenTest {
         }
     }
 
+    private func MathBitType(b: ArenaCGDeclarations, code: String): (ArenaTypeRef, Int64) {
+        match (code) {
+            case "h" => (b.GetUInt8Ty(), 8)
+            case "t" => (b.GetUInt16Ty(), 16)
+            case "j" => (b.GetUInt32Ty(), 32)
+            case "m" => (b.GetUInt64Ty(), 64)
+            case "a" => (b.GetInt8Ty(), 8)
+            case "s" => (b.GetInt16Ty(), 16)
+            case "i" => (b.GetInt32Ty(), 32)
+            case "q" => (b.GetIntNativeTy(), 64)
+            case _ => (b.GetInt64Ty(), 64)
+        }
+    }
+
+    private func MathBitUnaryIR(symbol: String, srcName: String, packageName: String, argCode: String,
+        retCode: String, foreignAttr!: Bool = false, memberOwner!: Bool = false, tryCall!: Bool = false): String {
+        let b = CGFixture("math_bit_unary")
+        let (argTy, _) = MathBitType(b, argCode)
+        let (retTy, _) = MathBitType(b, retCode)
+        let sig = b.GetFuncTy(ArrayList<ArenaTypeRef>([argTy]), retTy)
+        let callee = b.CreateFunction(sig, symbol, srcCodeIdentifier: srcName, packageName: packageName)
+        if (foreignAttr) { callee.EnableAttr(Attribute.FOREIGN) }
+        if (memberOwner) {
+            let owner = b.CreateStructDef(packageName, "Spoof")
+            owner.SetType(b.GetStructTy(owner, ArrayList<ArenaTypeRef>()))
+            owner.AddMethod(callee)
+        }
+        let caller = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([argTy]), retTy), "caller")
+        let value = caller.Param(argTy, INVALID_LOCATION)
+        let group = CGGroup(caller)
+        let entry = group.Block()
+        let retSlot = entry.Allocate(b.GetRefTy(retTy), retTy)
+        retSlot.ReturnSlot()
+        if (tryCall) {
+            let normal = group.Block()
+            let unwind = group.Block()
+            unwind.LandingPad()
+            let res = entry.TryApply(retTy, callee, [value], normal, unwind)
+            normal.Store(res, retSlot)
+            normal.Exit()
+            unwind.Store(unwind.Constant(retTy, 0u64), retSlot)
+            unwind.Exit()
+        } else {
+            let res = entry.Apply(retTy, callee, args: [value])
+            entry.Store(res, retSlot)
+            entry.Exit()
+        }
+        let module = Module(b.pkg)
+        try {
+            EmitFunctionIR(module, caller)
+            return VerifiedIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    private func MathBitRotateIR(symbol: String, srcName: String, packageName: String, valCode: String,
+        shiftCode!: String = "a"): String {
+        let b = CGFixture("math_bit_rotate")
+        let (valTy, _) = MathBitType(b, valCode)
+        let (shiftTy, _) = MathBitType(b, shiftCode)
+        let sig = b.GetFuncTy(ArrayList<ArenaTypeRef>([valTy, shiftTy]), valTy)
+        let callee = b.CreateFunction(sig, symbol, srcCodeIdentifier: srcName, packageName: packageName)
+        let caller = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([valTy, shiftTy]), valTy), "caller")
+        let value = caller.Param(valTy, INVALID_LOCATION)
+        let amount = caller.Param(shiftTy, INVALID_LOCATION)
+        let group = CGGroup(caller)
+        let entry = group.Block()
+        let retSlot = entry.Allocate(b.GetRefTy(valTy), valTy)
+        retSlot.ReturnSlot()
+        let res = entry.Apply(valTy, callee, args: [value, amount])
+        entry.Store(res, retSlot)
+        entry.Exit()
+        let module = Module(b.pkg)
+        try {
+            EmitFunctionIR(module, caller)
+            return VerifiedIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func mathBitCallsLowerToLLVMIntrinsics(): Unit {
+        for (code in ["h", "t", "j", "m", "a", "s", "i", "l"]) {
+            let (_, bits) = MathBitType(CGFixture("w"), code)
+            let lzSym = "_CNbg12leadingZerosH" + code
+            let lz = MathBitUnaryIR(lzSym, "leadingZeros", "std.math", code, "l")
+            @Expect(lz.contains("call i${bits} @llvm.ctlz.i${bits}(i${bits} ") && lz.contains(", i1 false)"))
+            @Expect(lz.contains("zext i${bits} "), bits < 64)
+            @Expect(CallCount(lz, lzSym), 0)
+
+            let tzSym = "_CNbg13trailingZerosH" + code
+            let tz = MathBitUnaryIR(tzSym, "trailingZeros", "std.math", code, "l", tryCall: bits == 32)
+            @Expect(tz.contains("call i${bits} @llvm.cttz.i${bits}(i${bits} ") && tz.contains(", i1 false)"))
+            @Expect(tz.contains("zext i${bits} "), bits < 64)
+            @Expect(CallCount(tz, tzSym), 0)
+            if (bits == 32) { @Expect(tz.contains("invoke "), false) }
+
+            let popSym = "_CNbg9countOnesH" + code
+            let pop = MathBitUnaryIR(popSym, "countOnes", "std.math", code, "l")
+            @Expect(pop.contains("call i${bits} @llvm.ctpop.i${bits}(i${bits} "))
+            @Expect(pop.contains("zext i${bits} "), bits < 64)
+            @Expect(CallCount(pop, popSym), 0)
+
+            let pop8Sym = "_CNbg8countOneH" + code
+            let pop8 = MathBitUnaryIR(pop8Sym, "countOne", "std.math", code, "a")
+            @Expect(pop8.contains("call i${bits} @llvm.ctpop.i${bits}(i${bits} "))
+            @Expect(pop8.contains("trunc i${bits} "), bits > 8)
+            @Expect(CallCount(pop8, pop8Sym), 0)
+
+            let rotSym = "_CNbg6rotateH" + code + "a"
+            let rot = MathBitRotateIR(rotSym, "rotate", "std.math", code)
+            @Expect(rot.contains("call i${bits} @llvm.fshl.i${bits}(i${bits} "))
+            @Expect(rot.contains("sext i8 "), bits > 8)
+            @Expect(CallCount(rot, rotSym), 0)
+        }
+        for (code in ["h", "t", "j", "m"]) {
+            let (_, bits) = MathBitType(CGFixture("w"), code)
+            let revSym = "_CNbg7reverseH" + code
+            let rev = MathBitUnaryIR(revSym, "reverse", "std.math", code, code)
+            @Expect(rev.contains("call i${bits} @llvm.bitreverse.i${bits}(i${bits} "))
+            @Expect(CallCount(rev, revSym), 0)
+        }
+    }
+
+    @TestCase
+    func mismatchedOrSpoofedMathBitSymbolsRemainCalls(): Unit {
+        // Wrong package, wrong return type, signed reverse, foreign/member decls, and mismatched mangled codes stay calls.
+        let spoofedPkg = MathBitUnaryIR("_CNbg12leadingZerosHm", "leadingZeros", "user", "m", "l")
+        @Expect(spoofedPkg.contains("@llvm.ctlz"), false)
+        @Expect(CallCount(spoofedPkg, "_CNbg12leadingZerosHm"), 1)
+
+        let numericSubpkg = MathBitUnaryIR("_CNbg13trailingZerosHm", "trailingZeros", "std.math.numeric", "m", "l")
+        @Expect(numericSubpkg.contains("@llvm.cttz"), false)
+        @Expect(CallCount(numericSubpkg, "_CNbg13trailingZerosHm"), 1)
+
+        let wrongRet = MathBitUnaryIR("_CNbg9countOnesHm", "countOnes", "std.math", "m", "i")
+        @Expect(wrongRet.contains("@llvm.ctpop"), false)
+        @Expect(CallCount(wrongRet, "_CNbg9countOnesHm"), 1)
+
+        let wrongMangleArg = MathBitUnaryIR("_CNbg12leadingZerosHm", "leadingZeros", "std.math", "j", "l")
+        @Expect(wrongMangleArg.contains("@llvm.ctlz"), false)
+        @Expect(CallCount(wrongMangleArg, "_CNbg12leadingZerosHm"), 1)
+
+        let wrongSrcName = MathBitUnaryIR("_CNbg12leadingZerosHm", "otherHelper", "std.math", "m", "l")
+        @Expect(wrongSrcName.contains("@llvm.ctlz"), false)
+        @Expect(CallCount(wrongSrcName, "_CNbg12leadingZerosHm"), 1)
+
+        let signedReverse = MathBitUnaryIR("_CNbg7reverseHl", "reverse", "std.math", "l", "l")
+        @Expect(signedReverse.contains("@llvm.bitreverse"), false)
+        @Expect(CallCount(signedReverse, "_CNbg7reverseHl"), 1)
+
+        let foreignDecl = MathBitUnaryIR("_CNbg9countOnesHm", "countOnes", "std.math", "m", "l", foreignAttr: true)
+        @Expect(foreignDecl.contains("@llvm.ctpop"), false)
+        @Expect(CallCount(foreignDecl, "_CNbg9countOnesHm"), 1)
+
+        let memberDecl = MathBitUnaryIR("_CNbg9countOnesHm", "countOnes", "std.math", "m", "l", memberOwner: true)
+        @Expect(memberDecl.contains("@llvm.ctpop"), false)
+        @Expect(CallCount(memberDecl, "_CNbg9countOnesHm"), 1)
+
+        let nativeWidth = MathBitUnaryIR("_CNbg12leadingZerosHq", "leadingZeros", "std.math", "q", "l")
+        @Expect(nativeWidth.contains("@llvm.ctlz"), false)
+        @Expect(CallCount(nativeWidth, "_CNbg12leadingZerosHq"), 1)
+
+        let wrongRotateShift = MathBitRotateIR("_CNbg6rotateHma", "rotate", "std.math", "m", shiftCode: "i")
+        @Expect(wrongRotateShift.contains("@llvm.fshl"), false)
+        @Expect(CallCount(wrongRotateShift, "_CNbg6rotateHma"), 1)
+    }
+
     @TestCase
     func constantVArrayAndCPointerWriteUseArrayStorage(): Unit {
         let b = CGFixture("opaque_varray")

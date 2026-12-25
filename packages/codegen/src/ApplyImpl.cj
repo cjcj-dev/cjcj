@@ -5,6 +5,7 @@ import std.collection.*
 import cjcj::option.{ArchType, OptimizationLevel}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
+private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
 public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -13,8 +14,136 @@ public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
         "Incorrect ApplyExpr from CHIR, type arguments are missing.")
     irBuilder.EmitLocation(chirExpr)
     if (let Some(result) <- TryEmitStringComparison(irBuilder, chirExpr)) { return result }
+    if (let Some(result) <- TryEmitMathBitIntrinsic(irBuilder, chirExpr)) { return result }
     return GenerateApply(irBuilder, chirExpr.Operand(0), chirExpr.GetArgs(), thisType: chirExpr.GetThisType(),
         instTypeArgs: chirExpr.GetInstantiatedTypeArgs())
+}
+
+private enum MathBitIntrinsicKind {
+    | LeadingZeros
+    | TrailingZeros
+    | CountOnes
+    | CountOne
+    | Reverse
+    | Rotate
+}
+
+private func ExpectedMathBitType(kind: TypeKind, allowSigned!: Bool): Option<(String, UInt32)> {
+    match (kind) {
+        case TypeKind.TYPE_UINT8 => Some(("h", 8u32))
+        case TypeKind.TYPE_UINT16 => Some(("t", 16u32))
+        case TypeKind.TYPE_UINT32 => Some(("j", 32u32))
+        case TypeKind.TYPE_UINT64 => Some(("m", 64u32))
+        case TypeKind.TYPE_INT8 => if (allowSigned) { Some(("a", 8u32)) } else { None }
+        case TypeKind.TYPE_INT16 => if (allowSigned) { Some(("s", 16u32)) } else { None }
+        case TypeKind.TYPE_INT32 => if (allowSigned) { Some(("i", 32u32)) } else { None }
+        case TypeKind.TYPE_INT64 => if (allowSigned) { Some(("l", 64u32)) } else { None }
+        case _ => None
+    }
+}
+
+// std.math bit-manipulation functions are pure, total, and non-throwing across
+// all 8/16/32/64-bit integer overloads, including signed two's-complement inputs.
+private func TryEmitMathBitIntrinsic(ir: IRBuilder2, expr: ArenaExpr): Option<LLVMValueRef> {
+    if (!expr.IsApply()) { return None }
+    let callee = expr.Operand(0)
+    let symbol = callee.GetIdentifierWithoutPrefix()
+    if (!symbol.startsWith("_CNbg")) { return None }
+    let (op, expectedSrc, prefix) = if (symbol.startsWith("_CNbg12leadingZerosH")) {
+        (MathBitIntrinsicKind.LeadingZeros, "leadingZeros", "_CNbg12leadingZerosH")
+    } else if (symbol.startsWith("_CNbg13trailingZerosH")) {
+        (MathBitIntrinsicKind.TrailingZeros, "trailingZeros", "_CNbg13trailingZerosH")
+    } else if (symbol.startsWith("_CNbg9countOnesH")) {
+        (MathBitIntrinsicKind.CountOnes, "countOnes", "_CNbg9countOnesH")
+    } else if (symbol.startsWith("_CNbg8countOneH")) {
+        (MathBitIntrinsicKind.CountOne, "countOne", "_CNbg8countOneH")
+    } else if (symbol.startsWith("_CNbg7reverseH")) {
+        (MathBitIntrinsicKind.Reverse, "reverse", "_CNbg7reverseH")
+    } else if (symbol.startsWith("_CNbg6rotateH")) {
+        (MathBitIntrinsicKind.Rotate, "rotate", "_CNbg6rotateH")
+    } else {
+        return None
+    }
+    let target = callee.AsFunction() ?? return None
+    if (target.GetPackageName() != "std.math" || target.IsMemberFunc() || target.IsInExtend() ||
+        target.IsConstructor() || target.IsCFunc() || target.IsCFFIWrapper() || target.IsLambda() ||
+        target.TestAttr(Attribute.STATIC) || target.TestAttr(Attribute.FOREIGN) ||
+        !target.GetGenericTypeParams().isEmpty() || !expr.GetInstantiatedTypeArgs().isEmpty()) {
+        return None
+    }
+    let srcName = target.GetSrcCodeIdentifier()
+    if (!srcName.isEmpty() && srcName != expectedSrc) { return None }
+    let funcTy = (callee.GetType() ?? return None).AsFuncType() ?? return None
+    if (funcTy.IsCFunc() || funcTy.HasVarArg()) { return None }
+    let params = funcTy.GetParamTypes()
+    let retTy = funcTy.GetReturnType()
+    let exprRetTy = expr.ResultType() ?? return None
+    if (exprRetTy.GetTypeKind() != retTy.GetTypeKind()) { return None }
+    let args = expr.GetArgs()
+    var bits = 0u32
+    match (op) {
+        case MathBitIntrinsicKind.Rotate =>
+            if (args.size != 2 || params.size != 2 || params[1].GetTypeKind() != TypeKind.TYPE_INT8 ||
+                retTy.GetTypeKind() != params[0].GetTypeKind()) { return None }
+            let (code, width) = ExpectedMathBitType(params[0].GetTypeKind(), allowSigned: true) ?? return None
+            if (symbol != prefix + code + "a") { return None }
+            if (args[0].GetType().map({ ty => ty.GetTypeKind() }) != Some(params[0].GetTypeKind()) ||
+                args[1].GetType().map({ ty => ty.GetTypeKind() }) != Some(TypeKind.TYPE_INT8)) { return None }
+            bits = width
+        case MathBitIntrinsicKind.Reverse =>
+            if (args.size != 1 || params.size != 1 || retTy.GetTypeKind() != params[0].GetTypeKind()) { return None }
+            let (code, width) = ExpectedMathBitType(params[0].GetTypeKind(), allowSigned: false) ?? return None
+            if (symbol != prefix + code ||
+                args[0].GetType().map({ ty => ty.GetTypeKind() }) != Some(params[0].GetTypeKind())) { return None }
+            bits = width
+        case MathBitIntrinsicKind.LeadingZeros | MathBitIntrinsicKind.TrailingZeros |
+            MathBitIntrinsicKind.CountOnes | MathBitIntrinsicKind.CountOne =>
+            let expectedRet = match (op) {
+                case MathBitIntrinsicKind.CountOne => TypeKind.TYPE_INT8
+                case _ => TypeKind.TYPE_INT64
+            }
+            if (args.size != 1 || params.size != 1 || retTy.GetTypeKind() != expectedRet) { return None }
+            let (code, width) = ExpectedMathBitType(params[0].GetTypeKind(), allowSigned: true) ?? return None
+            if (symbol != prefix + code ||
+                args[0].GetType().map({ ty => ty.GetTypeKind() }) != Some(params[0].GetTypeKind())) { return None }
+            bits = width
+    }
+    let cgMod = ir.GetCGModule()
+    let raw0 = cgMod.GetMappedCGValue(args[0]).GetRawValue()
+    let raw0Ty = unsafe { LLVMTypeOf(raw0) }
+    if (raw0Ty.isNull() || unsafe { LLVMGetTypeKind(raw0Ty) } != LLVM_INTEGER_TYPE_KIND ||
+        unsafe { LLVMGetIntTypeWidth(raw0Ty) } != bits) { return None }
+    let valTy = cgMod.GetArenaCGType(params[0]).GetLLVMType()
+    let llvmRetTy = cgMod.GetArenaCGType(retTy).GetLLVMType()
+    match (op) {
+        case MathBitIntrinsicKind.LeadingZeros =>
+            let counted = ir.CreateIntrinsicCallNoInvoke("llvm.ctlz", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0, ir.GetFalse()]))
+            return Some(if (bits < 64u32) { ir.CreateZExt(counted, llvmRetTy) } else { counted })
+        case MathBitIntrinsicKind.TrailingZeros =>
+            let counted = ir.CreateIntrinsicCallNoInvoke("llvm.cttz", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0, ir.GetFalse()]))
+            return Some(if (bits < 64u32) { ir.CreateZExt(counted, llvmRetTy) } else { counted })
+        case MathBitIntrinsicKind.CountOnes =>
+            let counted = ir.CreateIntrinsicCallNoInvoke("llvm.ctpop", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0]))
+            return Some(if (bits < 64u32) { ir.CreateZExt(counted, llvmRetTy) } else { counted })
+        case MathBitIntrinsicKind.CountOne =>
+            let counted = ir.CreateIntrinsicCallNoInvoke("llvm.ctpop", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0]))
+            return Some(if (bits > 8u32) { ir.CreateTrunc(counted, llvmRetTy) } else { counted })
+        case MathBitIntrinsicKind.Reverse =>
+            return Some(ir.CreateIntrinsicCallNoInvoke("llvm.bitreverse", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0])))
+        case MathBitIntrinsicKind.Rotate =>
+            let raw1 = cgMod.GetMappedCGValue(args[1]).GetRawValue()
+            let raw1Ty = unsafe { LLVMTypeOf(raw1) }
+            if (raw1Ty.isNull() || unsafe { LLVMGetTypeKind(raw1Ty) } != LLVM_INTEGER_TYPE_KIND ||
+                unsafe { LLVMGetIntTypeWidth(raw1Ty) } != 8u32) { return None }
+            let shift = if (bits > 8u32) { ir.CreateSExt(raw1, valTy) } else { raw1 }
+            return Some(ir.CreateIntrinsicCallNoInvoke("llvm.fshl", ArrayList<LLVMTypeRef>([valTy]),
+                ArrayList<LLVMValueRef>([raw0, raw0, shift])))
+    }
 }
 
 enum StringComparison { Equal | Prefix | Suffix }
