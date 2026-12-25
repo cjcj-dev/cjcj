@@ -241,7 +241,15 @@ export function computeReleasePlan(rawInputs = {}) {
   // Resolve where each cross overlay comes from for packaging.
   // Empty string "" means produced by the current workflow run.
   const overlaySource = (target) => {
-    if (target === 'linux-x64' || target === 'windows-x64') {
+    if (target === 'windows-x64') {
+      if (coreHostNames.has(target)) return '';
+      if (reuse.core) return reuse.core;
+      if (reuse.host) return reuse.host;
+      if (reuse.cross) return reuse.cross;
+      if (fast) return seedRunId;
+      return null;
+    }
+    if (target === 'linux-x64') {
       if (extrasBuiltSet.has(target)) return '';
       if (reuse.host) return reuse.host;
       if (reuse.cross) return reuse.cross;
@@ -283,11 +291,13 @@ export function computeReleasePlan(rawInputs = {}) {
   // Track artifacts produced by this run and verify every consumer has a real producer (fail-closed invariant).
   const producedThisRun = new Set();
   for (const host of stage2Hosts) producedThisRun.add(`stage2-sdk-${host.platform}`);
-  for (const host of coreHosts) producedThisRun.add(`host-sdk-core-${host.platform}`);
+  for (const host of coreHosts) {
+    producedThisRun.add(`host-sdk-core-${host.platform}`);
+    if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
+  }
   for (const host of extrasHosts) {
     producedThisRun.add(`host-sdk-${host.platform}`);
     if (host.platform === 'linux-x64') producedThisRun.add('cross-std-linux-x64');
-    if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
   }
   if (runDarwinX64) producedThisRun.add('host-sdk-core-darwin-x64');
   if (runExtrasDarwinX64) producedThisRun.add('host-sdk-darwin-x64');

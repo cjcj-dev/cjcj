@@ -196,16 +196,36 @@ export function sdkToolConcurrency(canSpawnAsync, budgetJobs, explicitJobs) {
   return canSpawnAsync && !explicitJobs ? Math.max(1, Math.min(2, Number(budgetJobs))) : 1;
 }
 
+// Longest-processing-time-first weights for parallel SDK tool builds (derived from Release
+// wall-clock timings: cjlint ~60s, lsp ~55s, cjcompat ~40s, cjhead ~26s, lighter tools <20s).
+// Scheduling heavy tools first prevents a 60s straggler from running alone at the tail.
+const TOOL_BUILD_WEIGHT = Object.freeze({
+  cjlint: 60,
+  lsp: 55,
+  cjcompat: 40,
+  cjhead: 26,
+  cjfmt: 18,
+  hle: 16,
+  'cjtrace-recover': 12,
+  cjcov: 8,
+  cjprof: 8,
+});
+
+export function orderToolsForConcurrency(entries) {
+  return [...entries].sort(([a], [b]) => (TOOL_BUILD_WEIGHT[b] ?? 0) - (TOOL_BUILD_WEIGHT[a] ?? 0));
+}
+
 export async function runToolsWithConcurrency(entries, worker, concurrency = 1) {
   const limit = Math.max(1, Number(concurrency) || 1);
   const first = entries.filter(([name]) => name === 'cjpm');
-  const rest = entries.filter(([name]) => name !== 'cjpm');
+  const rawRest = entries.filter(([name]) => name !== 'cjpm');
   for (const [name, args] of first) await worker(name, args);
-  if (!rest.length) return;
-  if (limit === 1 || rest.length === 1) {
-    for (const [name, args] of rest) await worker(name, args);
+  if (!rawRest.length) return;
+  if (limit === 1 || rawRest.length === 1) {
+    for (const [name, args] of rawRest) await worker(name, args);
     return;
   }
+  const rest = orderToolsForConcurrency(rawRest);
   let cursor = 0;
   const errors = [];
   const lane = async () => {

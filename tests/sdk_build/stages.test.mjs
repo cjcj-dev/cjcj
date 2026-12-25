@@ -2021,8 +2021,8 @@ test('release produces exactly one overlay for every package dependency',linux,a
   const packageNeeds={
     'package-windows-native':['host-sdk-extras-stdx-windows-x64','host-sdk-extras-tools-windows-x64','plan'],
     'package-windows-cross':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-stdx-windows-x64','host-sdk-extras-tools-windows-x64','plan'],
-    'package-linux-x64':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-extras-windows-x64','plan'],
-    'package-linux-aarch64':['host-sdk-extras-linux-aarch64','host-sdk-extras-windows-x64','plan'],
+    'package-linux-x64':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-linux-x64','host-sdk-windows-x64','plan'],
+    'package-linux-aarch64':['host-sdk-extras-linux-aarch64','host-sdk-windows-x64','plan'],
     'package-darwin':['apple-sdks-pack','apple-sdks-probe','cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],
     'package-darwin-native':['apple-sdks-pack','apple-sdks-probe','host-sdk-extras-darwin','plan'],
     'package-darwin-x64':['apple-sdks-pack','apple-sdks-probe','host-sdk-extras-darwin-x64','plan'],
@@ -2047,18 +2047,22 @@ test('release produces exactly one overlay for every package dependency',linux,a
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi','wasm32-js'].sort());
   const hosts=fullPlan.extras_matrix.include.map(r=>r.platform);
+  const hostSdkCore=parseYaml('.github/workflows/release-host-sdk.yml').jobs['host-sdk-core'];
   const producers=[];
-  for(const [platform,job] of [['windows-x64',extrasWin],['linux-x64',extrasLinuxX64]]){
-    const condition="env.PLATFORM == '"+platform+"'";
+  for(const [platform,job,condition] of [
+    ['windows-x64',hostSdkCore,"inputs.platform == 'windows-x64'"],
+    ['linux-x64',extrasLinuxX64,"env.PLATFORM == 'linux-x64'"],
+  ]){
     const upload=job.steps.find(s=>s.with?.name==='cross-std-'+platform);
     assert.equal(upload?.if,condition);assert.match(upload.uses,/actions\/upload-artifact@/);
     const flag=platform==='windows-x64'?'--windows-overlay':'--linux-overlay';
     const pack=job.steps.find(s=>s.run?.includes(flag));
     assert.equal(pack?.if,condition);
-    assert.equal(pack.run,'node build/setup.mjs pack '+flag+' --archive '+upload.with.path+' --dir ../host-sdk');
+    assert.equal(pack.run,'node build/setup.mjs pack '+flag+' --archive '+upload.with.path+' --dir ../host-sdk --zstd');
     assert.equal(upload.with.path,'cross.tar');assert.ok(hosts.includes(platform));
     producers.push(platform);
   }
+  assert.equal(extrasWin.steps.find(s=>s.with?.name==='cross-std-windows-x64'),undefined,'windows overlay published from host-sdk-core, not extras');
   const uploads=cross.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@'));
   assert.deepEqual(uploads,crossDarwin.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@')));
   // The planner gives every target its own leg, so one upload is sufficient.

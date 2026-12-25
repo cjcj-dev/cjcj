@@ -299,6 +299,23 @@ export const DEFAULT_SEED_RELEASE = Object.freeze({ repo: 'cjcj-dev/cjcj', versi
 export const RELEASE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4]);
 /** Final-stdlib package shards of Prepare's CI SDK lane. */
 export const PREPARE_STDLIB_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+/**
+ * Concurrent runner budget for Prepare's LLVM shard fan-out (GitHub standard pool = 20).
+ * Sizing shards to floor(20 / platforms) clamped to [4, 8] runs all 5 platforms in one
+ * wave of 20 (instead of 40 jobs across 2.5 waves) while keeping 8 shards for 1-2 platforms.
+ */
+export const PREPARE_LLVM_SHARD_BUDGET = 20;
+export const PREPARE_LLVM_MIN_SHARDS = 4;
+export const PREPARE_LLVM_MAX_SHARDS = 8;
+
+export function prepareLlvmShards(platformCount) {
+  const platforms = Math.max(1, Number(platformCount) || 1);
+  const count = Math.max(
+    PREPARE_LLVM_MIN_SHARDS,
+    Math.min(PREPARE_LLVM_MAX_SHARDS, Math.floor(PREPARE_LLVM_SHARD_BUDGET / platforms)),
+  );
+  return Object.freeze(Array.from({ length: count }, (_, i) => i + 1));
+}
 
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({

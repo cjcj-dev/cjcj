@@ -282,7 +282,7 @@ test('packing removes the partial archive and reports what failed first', async 
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test('Windows packages assemble the SDK from the overlays instead of waiting for the merge job', () => {
+test('Windows packages assemble the SDK from the overlays without native-windows-tools and overlap downloads', () => {
   const release = read('.github/workflows/release.yml');
   for (const job of ['package-windows-native', 'package-windows-cross']) {
     const start = release.indexOf(`\n  ${job}:\n`);
@@ -290,7 +290,36 @@ test('Windows packages assemble the SDK from the overlays instead of waiting for
     assert.match(header, /- host-sdk-extras-stdx-windows-x64\n\s+- host-sdk-extras-tools-windows-x64\n/);
     assert.doesNotMatch(header, /- host-sdk-extras-windows-x64\n/);
   }
-  const start = release.indexOf('- name: Start downloading the Windows host SDK');
-  assert.ok(start > 0 && start < release.indexOf('uses: ./.github/actions/native-windows-tools', start));
-  assert.match(release, /download-wait --name host-sdk\n\s+if \[\[ -f host-sdk-core\.tar \]\]/);
+  const pkgStart = release.indexOf('\n  package-windows-native:\n');
+  const pkgCross = release.indexOf('\n  package-windows-cross:\n');
+  const pkgBody = release.slice(pkgStart, pkgCross);
+  assert.doesNotMatch(pkgBody, /uses: \.\/\.github\/actions\/native-windows-tools/);
+  const dlStart = pkgBody.indexOf('- name: Start downloading the Windows host SDK');
+  const javaStep = pkgBody.indexOf('uses: actions/setup-java@');
+  const overlaysStep = pkgBody.indexOf('- name: Download and unpack cross overlays');
+  const dlWait = pkgBody.indexOf('download-wait --name host-sdk');
+  assert.ok(dlStart > 0 && dlStart < javaStep && javaStep < overlaysStep && overlaysStep < dlWait);
+  assert.match(pkgBody, /download-wait --name host-sdk\n\s+if \[\[ -f host-sdk-core\.tar \]\]/);
+  // Windows stdx/tools reuse the non-darwin anchors with the lean extras profile and overlapped native-base downloads.
+  const stdxWin = release.slice(release.indexOf('\n  host-sdk-extras-stdx-windows-x64:\n'), release.indexOf('\n  host-sdk-extras-tools-windows-x64:\n'));
+  const toolsWin = release.slice(release.indexOf('\n  host-sdk-extras-tools-windows-x64:\n'), release.indexOf('\n  host-sdk-extras-windows-x64:\n'));
+  assert.match(stdxWin, /steps: \*stdx_non_darwin_steps\n/);
+  assert.match(toolsWin, /steps: \*tools_non_darwin_steps\n/);
+  const stdxSteps = release.slice(release.indexOf('steps: &stdx_non_darwin_steps'), release.indexOf('\n  host-sdk-extras-tools-linux-x64:\n'));
+  const toolsSteps = release.slice(release.indexOf('steps: &tools_non_darwin_steps'), release.indexOf('\n  host-sdk-extras-linux-x64:\n'));
+  for (const [label, body] of [['stdx_non_darwin_steps', stdxSteps], ['tools_non_darwin_steps', toolsSteps]]) {
+    assert.match(body, /uses: \.\/\.github\/actions\/native-windows-tools[\s\S]*?profile: extras/, label);
+    assert.ok(body.indexOf('download-start --name native-base') < body.indexOf('uses: ./.github/actions/native-windows-tools'), label);
+  }
+  assert.ok(stdxSteps.indexOf('Fetch stdx sources') < stdxSteps.indexOf('download-wait --name native-base'));
+  assert.ok(toolsSteps.indexOf('Fetch tools sources') < toolsSteps.indexOf('download-wait --name native-base'));
+  // release-host-sdk starts all required downloads in parallel before Apple SDK/toolchain/deps setup.
+  const hostSdk = read('.github/workflows/release-host-sdk.yml');
+  assert.ok(hostSdk.indexOf('download-start --name native-base') < hostSdk.indexOf('name: Restore Apple SDKs'));
+  assert.ok(hostSdk.indexOf('download-start --name sdk') < hostSdk.indexOf('name: Restore Apple SDKs'));
+  assert.ok(hostSdk.indexOf('download-start --name linux-base') < hostSdk.indexOf('name: Restore Apple SDKs'));
+  // native-windows-tools extras profile skips MSVC VsDevCmd and heavy MSYS2 compilers.
+  const winAction = read('.github/actions/native-windows-tools/action.yml');
+  assert.match(winAction, /profile:\n[\s\S]*?default: full/);
+  assert.match(winAction, /inputs\.profile != 'extras'/);
 });

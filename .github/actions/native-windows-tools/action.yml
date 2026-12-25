@@ -4,6 +4,12 @@ inputs:
   native-compiler:
     description: Install the fixed MSVCRT Clang used by the native N producer
     default: 'false'
+  profile:
+    description: >-
+      full (default: MSVC + full MSYS2 LLVM/GCC/Clang + CMake) or extras
+      (lean MSYS2 OpenSSL/Ninja + CMake, skipping MSVC and MSYS2 compilers because
+      windows-toolchain provides llvm-mingw)
+    default: full
 runs:
   using: composite
   steps:
@@ -12,6 +18,7 @@ runs:
     # variables VsDevCmd.bat adds or changes are exported for every later step
     # (PATH additions through GITHUB_PATH, everything else through GITHUB_ENV).
     - name: Import the x64 MSVC developer environment
+      if: inputs.profile != 'extras'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
@@ -75,25 +82,28 @@ runs:
         # GITHUB_PATH and reports that checkout dirty, which made
         # GenerateRuntimeProvenance stamp the runtime <sha>-dirty (run 45401980497).
         install: >-
-          tar patch make file gzip unzip
-          mingw-w64-x86_64-clang mingw-w64-x86_64-gcc
-          mingw-w64-x86_64-ninja mingw-w64-x86_64-llvm mingw-w64-x86_64-openssl
-          mingw-w64-x86_64-binutils mingw-w64-x86_64-compiler-rt
-          mingw-w64-x86_64-lld mingw-w64-x86_64-llvm-tools
+          ${{ inputs.profile == 'extras' &&
+            'tar patch make file gzip unzip mingw-w64-x86_64-ninja mingw-w64-x86_64-openssl' ||
+            'tar patch make file gzip unzip mingw-w64-x86_64-clang mingw-w64-x86_64-gcc mingw-w64-x86_64-ninja mingw-w64-x86_64-llvm mingw-w64-x86_64-openssl mingw-w64-x86_64-binutils mingw-w64-x86_64-compiler-rt mingw-w64-x86_64-lld mingw-w64-x86_64-llvm-tools' }}
     - uses: actions/setup-python@v7.1.0
       with:
         python-version: '3.11'
     - name: Install supported CMake and expose the actual MinGW tools
       shell: msys2 {0}
+      env:
+        PROFILE: ${{ inputs.profile }}
       run: |
         python -m pip install 'cmake>=3.17,<4'
-        test -x /mingw64/bin/llvm-readobj.exe
-        test -x /mingw64/bin/ld.lld.exe
-        test -x /mingw64/bin/clang++.exe
-        # The exact archive clang links for --rtlib=compiler-rt (MSYS2 ships the
-        # lib/windows layout; clang names the per-target path only when absent).
-        builtins="$(/mingw64/bin/clang.exe --target=x86_64-w64-mingw32 --rtlib=compiler-rt -print-libgcc-file-name)"
-        test -f "$(cygpath -u "$builtins")" || { echo "MINGW64_COMPILER_RT_MISSING $builtins" >&2; exit 1; }
+        if [[ "$PROFILE" != extras ]]; then
+          test -x /mingw64/bin/llvm-readobj.exe
+          test -x /mingw64/bin/ld.lld.exe
+          test -x /mingw64/bin/clang++.exe
+          # The exact archive clang links for --rtlib=compiler-rt (MSYS2 ships the
+          # lib/windows layout; clang names the per-target path only when absent).
+          builtins="$(/mingw64/bin/clang.exe --target=x86_64-w64-mingw32 --rtlib=compiler-rt -print-libgcc-file-name)"
+          test -f "$(cygpath -u "$builtins")" || { echo "MINGW64_COMPILER_RT_MISSING $builtins" >&2; exit 1; }
+          echo "CJCJ_NATIVE_LLVM_BIN=$(cygpath -w /mingw64/bin)" >> "$GITHUB_ENV"
+        fi
         test -d /mingw64/lib
         # Git for Windows wrote every checkout; an MSYS2 git pulled in by any package
         # would shadow it on GITHUB_PATH and mark the runtime <sha>-dirty (run 45401980497).
@@ -103,7 +113,6 @@ runs:
         # MSYS2 bash for producers that enter MSYS2 (build_runtime/build_cjcj).
         test -x /usr/bin/bash.exe
         echo "MSYS2_BASH=$(cygpath -w /usr/bin/bash.exe)" >> "$GITHUB_ENV"
-        echo "CJCJ_NATIVE_LLVM_BIN=$(cygpath -w /mingw64/bin)" >> "$GITHUB_ENV"
         echo "CJCJ_NATIVE_OPENSSL_LIB=$(cygpath -w /mingw64/lib)" >> "$GITHUB_ENV"
         cygpath -w /mingw64/bin >> "$GITHUB_PATH"
         cygpath -w /usr/bin >> "$GITHUB_PATH"

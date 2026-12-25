@@ -68,6 +68,7 @@ jobs:
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
       stdlib_shards: ${{ steps.plan.outputs.stdlib_shards }}
+      llvm_shards: ${{ steps.plan.outputs.llvm_shards }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -348,12 +349,19 @@ jobs:
     - name: Audit cjcj-llvm parity and minimal-invasive invariants
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/ci/llvm-parity-audit.mjs --llvm-root ../sources/llvm
+    - name: Restore prebuilt host tablegen tools
+      if: (startsWith(env.PLATFORM, 'darwin-') || env.PLATFORM == 'windows-x64') && runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: &host_tools_path ${{ runner.temp }}/host-tablegen
+        key: &host_tools_key llvm-host-tools-v1-${{ needs.plan.outputs.llvm_commit }}-${{ hashFiles('build/build-llvm.mjs', 'build/lib/llvm-shards.mjs') }}
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
       env:
         # Read on Windows only: restore source, and snapshot target of a fresh CPython build.
         CJCJ_WINDOWS_CPYTHON_CACHE: ${{ runner.temp }}/cpython
+        CJCJ_HOST_TABLEGEN_DIR: ${{ runner.temp }}/host-tablegen
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'
       with:
@@ -659,6 +667,81 @@ jobs:
     outputs:
       hit: *llvm_probe_hit
     steps: *llvm_probe_steps
+  # Cross LLVM builds (windows-x64, darwin-arm64, darwin-x64 on Linux) all need the same
+  # Linux x86_64 host tablegen tools (llvm-tblgen, clang-tblgen, llvm-config, lldb-tblgen).
+  # Build them once and share via actions/cache so every cross shard and native-base skips
+  # ~795 redundant C++ compiles (~3.4m per runner). Optional: a miss or failure falls back
+  # to building them inside build-llvm.mjs.
+  llvm-host-tools:
+    needs:
+    - plan
+    - llvm-probe-windows-x64
+    - llvm-probe-darwin-arm64
+    - llvm-probe-darwin-x64
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success'
+      && ((needs.plan.outputs.build_windows_x64 == 'true' && needs.llvm-probe-windows-x64.outputs.hit != 'true')
+      || (needs.plan.outputs.build_darwin_arm64 == 'true' && needs.llvm-probe-darwin-arm64.outputs.hit != 'true')
+      || (needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - name: Restore cached host tablegen tools
+      id: host_tools_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: *host_tools_path
+        key: *host_tools_key
+    - name: Fetch LLVM host-tools sources
+      id: refs
+      if: steps.host_tools_cache.outputs.cache-hit != 'true'
+      run: |-
+        overrides=()
+        [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
+        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
+        node build/setup.mjs sources --repos compiler,llvm,runtime --out ../sources "${overrides[@]}" --parallel
+        echo "llvm=$(git -C ../sources/llvm rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      env:
+        LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
+        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
+    - name: Install build dependencies
+      if: steps.host_tools_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs deps --platform windows-x64 --mode prepare
+    - uses: ./.github/actions/sccache
+      id: sccache
+      if: steps.host_tools_cache.outputs.cache-hit != 'true'
+      with:
+        component: llvm-host-tools
+        platform: linux-x64
+        pin: ${{ steps.refs.outputs.llvm }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+        cache-size: 1G
+        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
+        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+        s3-region: ${{ vars.SCCACHE_REGION }}
+        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    - name: Build host tablegen tools
+      if: steps.host_tools_cache.outputs.cache-hit != 'true'
+      run: node build/build-llvm.mjs --host-tools-only --sources ../sources --out "$RUNNER_TEMP/host-tablegen" --work ../host-tablegen-work
+    - uses: ./.github/actions/sccache
+      if: always() && steps.sccache.outcome == 'success'
+      with:
+        mode: report
+        component: llvm-host-tools
+        platform: linux-x64
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
+    - name: Save cached host tablegen tools
+      if: steps.host_tools_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: *host_tools_path
+        key: *host_tools_key
   llvm-shard-linux-x64:
     needs:
     - plan
@@ -671,7 +754,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.llvm_shards) }}
     env:
       PLATFORM: linux-x64
     steps: &llvm_shard_steps
@@ -736,8 +819,16 @@ jobs:
     - name: Snapshot the restored shard cache
       if: steps.shard_session.outputs.backend == 'local'
       run: node build/ci.mjs llvm-shard-snapshot --dir "$RUNNER_TEMP/sccache-native" --manifest "$RUNNER_TEMP/llvm-shard.manifest"
+    - name: Restore prebuilt host tablegen tools
+      if: (startsWith(env.PLATFORM, 'darwin-') || env.PLATFORM == 'windows-x64') && runner.os == 'Linux'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: *host_tools_path
+        key: *host_tools_key
     - name: Compile this shard's LLVM libraries
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work --llvm-shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+      env:
+        CJCJ_HOST_TABLEGEN_DIR: ${{ runner.temp }}/host-tablegen
     - uses: ./.github/actions/sccache
       if: always()
       with:
@@ -771,7 +862,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.llvm_shards) }}
     env:
       PLATFORM: linux-aarch64
     steps: *llvm_shard_steps
@@ -790,14 +881,15 @@ jobs:
     needs:
     - plan
     - llvm-probe-windows-x64
-    if: needs.plan.outputs.build_windows_x64 == 'true' && needs.llvm-probe-windows-x64.outputs.hit != 'true'
+    - llvm-host-tools
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_windows_x64 == 'true' && needs.llvm-probe-windows-x64.outputs.hit != 'true' }}
     runs-on: ${{ needs.plan.outputs.windows_x64_runner }}
     timeout-minutes: 240
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.llvm_shards) }}
     env:
       PLATFORM: windows-x64
     steps: *llvm_shard_steps
@@ -816,6 +908,7 @@ jobs:
     needs:
     - plan
     - llvm-probe-darwin-arm64
+    - llvm-host-tools
     - apple-sdks-probe
     - apple-sdks-pack
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_arm64 == 'true' && needs.llvm-probe-darwin-arm64.outputs.hit != 'true' }}
@@ -825,7 +918,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.llvm_shards) }}
     env:
       PLATFORM: darwin-arm64
     steps: *llvm_shard_steps
@@ -844,6 +937,7 @@ jobs:
     needs:
     - plan
     - llvm-probe-darwin-x64
+    - llvm-host-tools
     - apple-sdks-probe
     - apple-sdks-pack
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.apple-sdks-probe.result == 'success' && (needs.apple-sdks-probe.outputs.hit == 'true' || needs.apple-sdks-pack.result == 'success') && needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true' }}
@@ -853,7 +947,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.llvm_shards) }}
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps

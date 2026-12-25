@@ -43,6 +43,8 @@ const workflowJobs = {
     'native-runtime-windows-x64': ['native-runtime'],
     'native-runtime-darwin-arm64': ['native-runtime'],
     'native-runtime-darwin-x64': ['native-runtime'],
+    'llvm-host-tools': ['llvm-host-tools', 'linux-x64', 'refs', 'llvm', null, succeeded,
+      "steps.host_tools_cache.outputs.cache-hit != 'true'"],
     'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
     'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],

@@ -20,6 +20,7 @@ import {
   parseNinjaLibraryTargets,
   parseNinjaObjectTargets,
   partitionLlvmTargets,
+  prebuiltHostToolsDir,
   rejectCostlyUnits,
   shardObjects,
 } from '../../build/lib/llvm-shards.mjs';
@@ -369,11 +370,12 @@ test('Prepare probes the LLVM cache and fans out its shards only on a miss', () 
     // A probe failure must not turn the Prepare run red (Release/CI only accept green runs).
     assert.equal(probe['continue-on-error'], true);
     assert.equal(shard['continue-on-error'], true);
-    // Zero shard runners on a cache hit.
+    // Zero shard runners on a cache hit. Cross Linux builds also share llvm-host-tools.
+    const hostTools = platform.startsWith('linux-') ? [] : ['llvm-host-tools'];
     const apple = platform.startsWith('darwin-') ? ['apple-sdks-probe', 'apple-sdks-pack'] : [];
-    assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`, ...apple]);
+    assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`, ...hostTools, ...apple]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    assert.deepEqual(shard.strategy.matrix, { shard: [1, 2, 3, 4, 5, 6, 7, 8] });
+    assert.deepEqual(shard.strategy.matrix, { shard: '${{ fromJSON(needs.plan.outputs.llvm_shards) }}' });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
     assert.match(warm.run, /--llvm-shard "\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}"/);
@@ -584,5 +586,35 @@ test('the LLVM shard hand-off CLI runs end to end through build/ci.mjs', () => {
     assert.deepEqual(listCacheFiles(path.join(root, 'seeded')), ['0/1/new']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prebuiltHostToolsDir validates cached tablegen tools and prepare.yml shares llvm-host-tools across cross builds', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llvm-host-tools-'));
+  try {
+    assert.equal(prebuiltHostToolsDir('', true), null);
+    assert.equal(prebuiltHostToolsDir(root, true), null);
+    for (const tool of ['llvm-tblgen', 'clang-tblgen', 'llvm-config']) {
+      fs.writeFileSync(path.join(root, tool), '#!/bin/sh\n', { mode: 0o644 });
+    }
+    assert.equal(prebuiltHostToolsDir(root, true), null, 'non-executable binaries are rejected');
+    for (const tool of ['llvm-tblgen', 'clang-tblgen', 'llvm-config']) {
+      fs.chmodSync(path.join(root, tool), 0o755);
+    }
+    assert.equal(prebuiltHostToolsDir(root, true), path.resolve(root), 'shards only require 3 host tools');
+    assert.equal(prebuiltHostToolsDir(root, false), null, 'full cross builds also require lldb-tblgen');
+    fs.writeFileSync(path.join(root, 'lldb-tblgen'), '#!/bin/sh\n', { mode: 0o755 });
+    assert.equal(prebuiltHostToolsDir(root, false), path.resolve(root));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  const ht = jobs['llvm-host-tools'];
+  assert.equal(ht['continue-on-error'], true);
+  assert.deepEqual(ht.needs, ['plan', 'llvm-probe-windows-x64', 'llvm-probe-darwin-arm64', 'llvm-probe-darwin-x64']);
+  assert.ok(ht.steps.some((s) => s.run?.includes('build/build-llvm.mjs --host-tools-only')));
+  for (const platform of ['windows-x64', 'darwin-arm64', 'darwin-x64']) {
+    assert.ok(jobs[`llvm-shard-${platform}`].needs.includes('llvm-host-tools'), platform);
+    assert.ok(jobs[`native-base-${platform}`].steps.some((s) => s.env?.CJCJ_HOST_TABLEGEN_DIR), platform);
   }
 });

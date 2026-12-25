@@ -37,6 +37,7 @@ import {
   parseNinjaLibraryTargets,
   parseNinjaObjectTargets,
   partitionLlvmTargets,
+  prebuiltHostToolsDir,
   rejectCostlyUnits,
   shardObjects,
 } from './lib/llvm-shards.mjs';
@@ -57,6 +58,7 @@ import {
 } from './lib/windows-cross.mjs';
 
 const options = parseCliArgs();
+const hostToolsOnly = options['host-tools-only'] === true || options['host-tools-only'] === 'true';
 // Native CI and release builds do not consume ARM32 code generation. Keep it
 // available for an explicit ARM32 recipe without making every LLVM build pay
 // for that backend.
@@ -108,6 +110,44 @@ if (useMimalloc && !fs.existsSync(mimallocStatic))
 const sources = path.resolve(options.sources);
 const out = path.resolve(options.out);
 const work = path.resolve(options.work || out + '.build');
+const compiler = sources + '/compiler';
+const llvm = sources + '/llvm';
+const runtime = sources + '/runtime';
+const jobsCount = options.jobs || jobs;
+if (hostToolsOnly) {
+  const hostEnv = { ...nativeBuildEnvironment(platform), CMAKE_BUILD_PARALLEL_LEVEL: jobsCount };
+  const hostLaunch = [
+    '-DCMAKE_C_COMPILER_LAUNCHER=' + (hostEnv.CMAKE_C_COMPILER_LAUNCHER || ''),
+    '-DCMAKE_CXX_COMPILER_LAUNCHER=' + (hostEnv.CMAKE_CXX_COMPILER_LAUNCHER || ''),
+  ];
+  const nativeBuild = work + '/host-tablegen';
+  ensureDir(work);
+  run('cmake', [
+    '-G', 'Ninja', '-S', llvm + '/llvm', '-B', nativeBuild,
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DCMAKE_C_COMPILER=/usr/bin/clang',
+    '-DCMAKE_CXX_COMPILER=/usr/bin/clang++',
+    '-DLLVM_ENABLE_PROJECTS=clang;lldb',
+    '-DLLVM_TARGETS_TO_BUILD=AArch64;X86',
+    '-DLLVM_INCLUDE_TESTS=OFF',
+    '-DCLANG_INCLUDE_TESTS=OFF',
+    '-DLLDB_INCLUDE_TESTS=OFF',
+    '-DLLDB_ENABLE_PYTHON=OFF',
+    '-DLLDB_ENABLE_LIBEDIT=OFF',
+    '-DLLDB_ENABLE_CURSES=OFF',
+    '-DLLDB_ENABLE_LZMA=OFF',
+    '-DLLDB_ENABLE_LIBXML2=OFF',
+    '-DCANGJIE_ROOT=' + compiler,
+    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
+    ...hostLaunch,
+  ], { env: hostEnv });
+  const tools = llvmHostTools(false);
+  run('cmake', ['--build', nativeBuild, '--target', ...tools, '-j', jobsCount], { env: hostEnv });
+  ensureDir(out);
+  for (const name of tools) copyTree(nativeBuild + '/bin/' + name, out + '/' + name);
+  console.log(`HOST-TOOLS ready in ${out}: ${tools.join(', ')}`);
+  process.exit(0);
+}
 const darwin = linuxCrossDarwin ? darwinCrossConfig(platform, work) : null;
 const windowsCross = linuxCrossWindows
   ? windowsCrossConfig(options['windows-toolchain'] || requireWindowsToolchain('the Windows LLVM build'))
@@ -116,9 +156,6 @@ const windowsCross = linuxCrossWindows
 // and cangjie-ast-support. Stdlib and extras builds that take --include use
 // its C++ definition of AttributeInfo in include/cangjie/CHIR/IR/AttributeInfo.h.
 // The shim uses LLVM headers directly and requires no CANGJIE_CPP_SRC override.
-const compiler = sources + '/compiler';
-const llvm = sources + '/llvm';
-const runtime = sources + '/runtime';
 const build = work + '/compiler';
 const native = out + '/third_party/llvm';
 const llvmBuild = build + '/third_party/cjnative-prefix/src/cjnative-build';
@@ -127,7 +164,6 @@ const pins = loadPins().toolchains;
 const python = work + '/python';
 const hostPython = darwinCross || linuxCrossWindows ? work + '/host-python' : python;
 const xml = work + '/xml2';
-const jobsCount = options.jobs || jobs;
 await stageThirdPartyInputs();
 const mingw = windowsCross?.mingw ?? (win ? requireWindowsToolchain('the Windows LLVM build') : null);
 // Only a Windows host may put llvm-mingw first on PATH; see windowsCrossPath for a Linux host.
@@ -451,7 +487,11 @@ function buildAndInstallLlvm() {
     );
     toolchain = wrapper;
   }
-  const hostTablegen = darwinCross || linuxCrossWindows ? buildHostTablegens() : null;
+  const prebuiltTools = darwinCross || linuxCrossWindows
+    ? prebuiltHostToolsDir(options['host-tools'] || process.env.CJCJ_HOST_TABLEGEN_DIR, shard !== null)
+    : null;
+  if (prebuiltTools) console.log('Reusing prebuilt host tablegen tools from ' + prebuiltTools);
+  const hostTablegen = prebuiltTools || (darwinCross || linuxCrossWindows ? buildHostTablegens() : null);
   const childToolchain = linuxCrossDarwin || linuxCrossWindows ? ['-DCMAKE_TOOLCHAIN_FILE=' + toolchain] : [];
   const child = [
     ...targetArgs,

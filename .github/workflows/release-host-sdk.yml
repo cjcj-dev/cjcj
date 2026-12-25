@@ -138,6 +138,28 @@ jobs:
       id: pins
       with:
         swap: 'true'
+    # Start all required artifact downloads in parallel before Apple SDK restore, toolchain
+    # installation, and apt deps so cross hosts overlap 3 multi-hundred-MB downloads (~262s serial
+    # in Release 51579749163) instead of waiting on them back to back.
+    - &start_native_base
+      name: Start downloading native base
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACTS: ${{ inputs.prepare_run_id }} native-base-${{ inputs.platform }}
+      run: node build/ci.mjs download-start --name native-base
+    - &start_sdk_artifact
+      name: Start downloading compiler SDK
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACTS: ${{ inputs.sdk_run_id }} ${{ inputs.sdk_artifact }}
+      run: node build/ci.mjs download-start --name sdk
+    - &start_linux_base
+      name: Start downloading Linux native base for the cross compiler
+      if: (inputs.bootstrap_mode == 'seed' || inputs.incremental) && inputs.platform != inputs.seed_platform
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACTS: ${{ inputs.prepare_run_id }} native-base-linux-x64
+      run: node build/ci.mjs download-start --name linux-base --dir "$RUNNER_TEMP/linux-base"
     - &apple_sdks
       name: Restore Apple SDKs
       if: startsWith(inputs.platform, 'darwin-')
@@ -152,24 +174,6 @@ jobs:
       name: Unpack Apple SDKs
       if: startsWith(inputs.platform, 'darwin-')
       run: node build/setup.mjs unpack-apple-sdks
-    - &native_base
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: native-base-${{ inputs.platform }}
-        github-token: ${{ github.token }}
-        run-id: ${{ inputs.prepare_run_id }}
-    - &verify_base
-      name: Unpack and verify the native base
-      run: node build/ci.mjs unpack-base --dir ../base --verify
-    - &sdk_artifact
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: ${{ inputs.sdk_artifact }}
-        github-token: ${{ github.token }}
-        run-id: ${{ inputs.sdk_run_id }}
-    - &unpack_sdk
-      name: Unpack stage 2 or the seed SDK
-      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - &cross_tools
       name: Install Linux->Windows cross toolchain
       if: inputs.platform == 'windows-x64' && runner.os == 'Linux'
@@ -184,6 +188,16 @@ jobs:
         deps_platform=$SEED_PLATFORM
         [[ "$PLATFORM" != darwin-* ]] || deps_platform=$PLATFORM
         node build/setup.mjs deps --platform "$deps_platform" --mode cross
+    - &verify_base
+      name: Unpack and verify the native base
+      run: |-
+        node build/ci.mjs download-wait --name native-base
+        node build/ci.mjs unpack-base --dir ../base --verify
+    - &unpack_sdk
+      name: Unpack stage 2 or the seed SDK
+      run: |-
+        node build/ci.mjs download-wait --name sdk
+        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar,ci-sdk.tar.gz,release-sdk.tar.gz --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - &native_seed
       name: Stage current native inputs for the seed compiler
       if: inputs.bootstrap_mode == 'seed' && inputs.platform == inputs.seed_platform
@@ -192,37 +206,14 @@ jobs:
       name: Stage current native inputs for the incremental compiler
       if: inputs.incremental && inputs.platform == inputs.seed_platform
       run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
-    - &linux_base
-      uses: actions/download-artifact@v8.0.2
-      if: inputs.bootstrap_mode == 'seed' && inputs.platform != inputs.seed_platform
-      with:
-        name: native-base-linux-x64
-        github-token: ${{ github.token }}
-        run-id: ${{ inputs.prepare_run_id }}
-        path: ${{ runner.temp }}/linux-base
     - &linux_seed
       name: Stage current Linux tools for the cross compiler
-      if: inputs.bootstrap_mode == 'seed' && inputs.platform != inputs.seed_platform
+      if: (inputs.bootstrap_mode == 'seed' || inputs.incremental) && inputs.platform != inputs.seed_platform
       run: |-
+        node build/ci.mjs download-wait --name linux-base
         node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
         node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
         rm -rf "$RUNNER_TEMP/linux-base"
-    - &linux_base_incremental
-      name: Download Linux native base for the incremental cross compiler
-      if: inputs.incremental && inputs.platform != inputs.seed_platform
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: native-base-linux-x64
-        github-token: ${{ github.token }}
-        run-id: ${{ inputs.prepare_run_id }}
-        path: ${{ runner.temp }}/linux-base-incremental
-    - &linux_seed_incremental
-      name: Stage current Linux tools for the incremental cross compiler
-      if: inputs.incremental && inputs.platform != inputs.seed_platform
-      run: |-
-        node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base-incremental/native-base.tar" --dir "$RUNNER_TEMP/linux-base-incremental" --verify
-        node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base-incremental/native" --platform linux-x64
-        rm -rf "$RUNNER_TEMP/linux-base-incremental"
     - name: Fetch stdlib sources
       run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - &sccache
@@ -279,10 +270,11 @@ jobs:
     steps:
     - uses: actions/checkout@v7.0.1
     - *runner_setup
+    - *start_native_base
+    - *start_sdk_artifact
+    - *start_linux_base
     - *apple_sdks
     - *unpack_apple_sdks
-    - *native_base
-    - *verify_base
     - name: Restore final std
       if: needs.stdlib-cache-probe.outputs.key != ''
       id: std_cache
@@ -303,7 +295,14 @@ jobs:
         pattern: final-std-shard-${{ inputs.platform }}-*
         path: ${{ runner.temp }}/stdlib-shards
         merge-multiple: true
-    - *sdk_artifact
+    - *cross_tools
+    - *windows_tools
+    - name: Install build dependencies
+      run: |-
+        deps_platform=$SEED_PLATFORM
+        [[ "$PLATFORM" != darwin-* ]] || deps_platform=$PLATFORM
+        node build/setup.mjs deps --platform "$deps_platform" --mode full
+    - *verify_base
     - *unpack_sdk
     - name: Check whether the compiler SDK ships a current cjpm
       id: sdk_cjpm
@@ -318,26 +317,16 @@ jobs:
           if [[ "$help" == *--override-compile-option* && "$help" == *--override-link-option* ]]; then usable=true; fi
         fi
         echo "usable=$usable" | tee -a "$GITHUB_OUTPUT"
-    - *cross_tools
     - name: Install Linux cjpm host SDK for the Windows cross-build
       if: inputs.platform == 'windows-x64' && runner.os == 'Linux' && steps.sdk_cjpm.outputs.usable != 'true'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Install Linux cjpm host SDK for the Darwin cross-build
       # Only stage 3 runs the Linux cjpm; the stdlib shards do not need this SDK.
-      if: startsWith(inputs.platform, 'darwin-')
+      if: startsWith(inputs.platform, 'darwin-') && steps.sdk_cjpm.outputs.usable != 'true'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
-    - *windows_tools
-    - name: Install build dependencies
-      run: |-
-        deps_platform=$SEED_PLATFORM
-        [[ "$PLATFORM" != darwin-* ]] || deps_platform=$PLATFORM
-        node build/setup.mjs deps --platform "$deps_platform" --mode full
     - *native_seed
     - *native_seed_incremental
-    - *linux_base
     - *linux_seed
-    - *linux_base_incremental
-    - *linux_seed_incremental
     - name: Fetch stdlib sources
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: *fetch_runtime
@@ -437,6 +426,20 @@ jobs:
         overwrite: true
         name: host-sdk-core-${{ inputs.platform }}
         path: host-sdk-core.tar
+        if-no-files-found: error
+        compression-level: 0
+    # The Windows cross overlay contains only stdlib/runtime/libstdFFI from host-sdk-core (no
+    # stdx/tools), so publish it here (~16m earlier than host-sdk-extras-windows-x64) so Linux
+    # packaging never waits for the Windows extras chain.
+    - name: Archive Windows libraries for cross packages
+      if: inputs.platform == 'windows-x64'
+      run: node build/setup.mjs pack --windows-overlay --archive cross.tar --dir ../host-sdk --zstd
+    - uses: actions/upload-artifact@v7.0.2
+      if: inputs.platform == 'windows-x64'
+      with:
+        overwrite: true
+        name: cross-std-windows-x64
+        path: cross.tar
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache

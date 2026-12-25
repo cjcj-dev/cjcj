@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 // Partition of the cjnative LLVM static-library targets into disjoint, balanced shards.
 //
 // Prepare's cold-LLVM fan-out runs `build-llvm.mjs --llvm-shard i/K` on K runners. Each
@@ -262,4 +265,19 @@ export function externalProjectConfigureStamp(text, name) {
  */
 export function llvmHostTools(isShard) {
   return ['llvm-tblgen', 'clang-tblgen', 'llvm-config', ...(isShard ? [] : ['lldb-tblgen'])];
+}
+
+/**
+ * Returns the resolved directory when every required host tablegen tool is an executable file in
+ * `dir` (so cross shards and native-base can skip rebuilding host-tablegen), else null.
+ */
+export function prebuiltHostToolsDir(dir, isShard, { stat = (file) => fs.statSync(file, { throwIfNoEntry: false }) } = {}) {
+  const raw = String(dir ?? '').trim();
+  if (!raw) return null;
+  const root = path.resolve(raw);
+  const ok = llvmHostTools(isShard).every((tool) => {
+    const info = stat(path.join(root, tool));
+    return Boolean(info?.isFile() && (info.mode & 0o111));
+  });
+  return ok ? root : null;
 }

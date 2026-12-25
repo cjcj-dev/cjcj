@@ -16,6 +16,7 @@ import {
   RELEASE_MODES,
   RESUME_KEYS,
   SOURCE_REF_KEYS,
+  prepareLlvmShards,
   prepareRunner,
 } from './config.mjs';
 import { loadPins } from '../common.mjs';
@@ -133,8 +134,9 @@ export function planPrepare(inputs = {}) {
     build_ci_sdk: !nativeOnly && platforms.includes(CI_SDK_PLATFORM),
     build_ci_sdk_arm64: !nativeOnly && platforms.includes('linux-aarch64'),
     stdlib_shards: PREPARE_STDLIB_SHARDS,
+    llvm_shards: prepareLlvmShards(platforms.length),
     // Per-platform native-base gates and runners for the non-CI-SDK hosts. Each one has its
-    // own probe -> K=8 shard -> native-base chain. Only Prepare uses the cross-host overrides.
+    // own probe -> shard -> native-base chain. Only Prepare uses the cross-host overrides.
     ...Object.fromEntries(SHARDED_OTHER_PLATFORMS.flatMap((platform) => {
       const id = platform.replaceAll('-', '_');
       return [[`build_${id}`, platforms.includes(platform)], [`${id}_runner`, prepareRunner(platform)]];

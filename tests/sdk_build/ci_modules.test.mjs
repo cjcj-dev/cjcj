@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode, parseAptPrintUris } from '../../build/setup.mjs';
-import { javaRunsBesideStdx, runToolsWithConcurrency, sdkToolConcurrency } from '../../build/build-extras.mjs';
+import { javaRunsBesideStdx, orderToolsForConcurrency, runToolsWithConcurrency, sdkToolConcurrency } from '../../build/build-extras.mjs';
 import { packageTestCommands, packageTestEnvironment, testWorkerArgs } from '../../build/test-sdk.mjs';
 import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
 import {
@@ -25,6 +25,7 @@ import {
   DISPATCH_DEFAULTS,
   NATIVE_HOSTS,
   PREPARE_BOOTSTRAPS,
+  prepareLlvmShards,
   RELEASE_BOOTSTRAPS,
   RELEASE_SEEDS,
   RELEASE_MODES,
@@ -219,6 +220,7 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     build_linux_aarch64: false,
     build_ci_sdk: false,
     build_ci_sdk_arm64: false,
+    llvm_shards: [1, 2, 3, 4, 5, 6, 7, 8],
     stdlib_shards: [1, 2, 3, 4, 5, 6, 7, 8],
     build_darwin_arm64: false,
     darwin_arm64_runner: 'ubuntu-24.04',
@@ -235,6 +237,13 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk, true);
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk_arm64, false);
   assert.equal(planPrepare({ platforms: 'linux-aarch64' }).build_ci_sdk_arm64, true);
+  assert.deepEqual(prepareLlvmShards(1), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(prepareLlvmShards(2), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(prepareLlvmShards(3), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(prepareLlvmShards(4), [1, 2, 3, 4, 5]);
+  assert.deepEqual(prepareLlvmShards(5), [1, 2, 3, 4]);
+  assert.deepEqual(planPrepare().llvm_shards, [1, 2, 3, 4]);
+  assert.deepEqual(planPrepare({ platforms: 'linux-x64,windows-x64' }).llvm_shards, [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.equal(
     formatOutputs(plan, ['build_ci_sdk', 'stdlib_shards']),
     'build_ci_sdk=false\nstdlib_shards=[1,2,3,4,5,6,7,8]\n',
@@ -458,7 +467,12 @@ test('only continue-on-error LLVM cache warmers in prepare.yml match the tolerat
       assert.match(step.with.name, /^llvm-shard-sccache-/, id);
       assert.equal(step.with['retention-days'], 1, id);
     }
-    if (jobs[id].strategy) assert.ok(PREPARE_CACHE_WARMER_JOB_RE.test(`${id} (${jobs[id].strategy.matrix.shard.at(-1)})`), id);
+    if (jobs[id].strategy) {
+      const lastShard = Array.isArray(jobs[id].strategy.matrix.shard)
+        ? jobs[id].strategy.matrix.shard.at(-1)
+        : planPrepare().llvm_shards.at(-1);
+      assert.ok(PREPARE_CACHE_WARMER_JOB_RE.test(`${id} (${lastShard})`), id);
+    }
   }
   // Every artifact-producing job stays strict, and native-base never waits on a warmer's result.
   for (const [id, job] of Object.entries(jobs)) {
@@ -1065,6 +1079,7 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'build_ci_sdk=false',
       'build_ci_sdk_arm64=false',
       'stdlib_shards=[1,2,3,4,5,6,7,8]',
+      'llvm_shards=[1,2,3,4,5,6,7,8]',
       'build_darwin_arm64=false',
       'darwin_arm64_runner=ubuntu-24.04',
       'build_darwin_x64=true',
@@ -1737,10 +1752,14 @@ test('Prepare LLVM probes resolve every cache key without cloning llvm', { skip:
   }
 });
 
-test('Prepare uses eight LLVM shards per platform and eight stdlib shards per Linux SDK', () => {
+test('Prepare budgets LLVM shards to the 20-runner cap and uses eight stdlib shards per Linux SDK', () => {
   const { jobs } = workflow('prepare');
   const eight = [1, 2, 3, 4, 5, 6, 7, 8];
-  for (const platform of ALL_PLATFORMS) assert.deepEqual(jobs[`llvm-shard-${platform}`].strategy.matrix.shard, eight, platform);
+  for (const platform of ALL_PLATFORMS) {
+    assert.equal(jobs[`llvm-shard-${platform}`].strategy.matrix.shard, '${{ fromJSON(needs.plan.outputs.llvm_shards) }}', platform);
+  }
+  assert.deepEqual(planPrepare().llvm_shards, [1, 2, 3, 4]);
+  assert.deepEqual(planPrepare({ platforms: 'darwin-x64' }).llvm_shards, eight);
   assert.deepEqual(planPrepare().stdlib_shards, eight);
   for (const arch of ['x64', 'arm64'])
     assert.equal(jobs[`stdlib-shard-${arch}`].strategy.matrix.shard, '${{ fromJSON(needs.plan.outputs.stdlib_shards) }}');
@@ -1803,10 +1822,11 @@ test('seed downloads use the selected run and the repository token', () => {
   }
   for (const job of Object.entries(workflow('release-host-sdk').jobs)
     .filter(([, job]) => job.needs).map(([, job]) => job)) {
-    const sdk = job.steps.find(s => s.with?.name === '${{ inputs.sdk_artifact }}');
-    assert.equal(sdk.uses, 'actions/download-artifact@v8.0.2');
-    assert.equal(sdk.with['github-token'], '${{ github.token }}');
-    assert.equal(sdk.with['run-id'], '${{ inputs.sdk_run_id }}');
+    const sdk = job.steps.find(s => s.env?.ARTIFACTS === '${{ inputs.sdk_run_id }} ${{ inputs.sdk_artifact }}');
+    assert.ok(sdk, 'parallel sdk download-start step');
+    assert.equal(sdk.env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(sdk.run, 'node build/ci.mjs download-start --name sdk');
+    assert.ok(job.steps.some(s => s.run?.includes('node build/ci.mjs download-wait --name sdk')));
   }
 });
 
@@ -1862,13 +1882,14 @@ test('Cross-built hosts stage verified Linux tools before final std and stage 3'
   const jobs = workflow('release-host-sdk').jobs;
   for (const [job, builds] of [['stdlib-shard', ['Build final stdlib shard']], ['host-sdk-core', ['Build final std', 'Build stage 3']]]) {
     const { steps } = jobs[job];
-    const download = steps.find(step => step.with?.name === 'native-base-linux-x64');
-    assert.equal(download.if, "inputs.bootstrap_mode == 'seed' && inputs.platform != inputs.seed_platform");
-    assert.equal(download.with['run-id'], '${{ inputs.prepare_run_id }}');
-    assert.equal(download.with.path, '${{ runner.temp }}/linux-base');
+    const download = steps.find(step => step.env?.ARTIFACTS === '${{ inputs.prepare_run_id }} native-base-linux-x64');
+    assert.equal(download.if, "(inputs.bootstrap_mode == 'seed' || inputs.incremental) && inputs.platform != inputs.seed_platform");
+    assert.equal(download.env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(download.run, 'node build/ci.mjs download-start --name linux-base --dir "$RUNNER_TEMP/linux-base"');
     const stage = steps.find(step => step.run?.includes('--native "$RUNNER_TEMP/linux-base/native"'));
     assert.equal(stage.if, download.if);
     assert.deepEqual(stage.run.split('\n'), [
+      'node build/ci.mjs download-wait --name linux-base',
       'node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify',
       'node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64',
       'rm -rf "$RUNNER_TEMP/linux-base"',
@@ -2336,6 +2357,19 @@ test('runToolsWithConcurrency runs cjpm first, bounds parallelism, and waits for
   assert.equal(order[0], 'start:cjpm');
   assert.equal(order[1], 'end:cjpm', 'cjpm must finish before dependent tools start');
   assert.equal(maxActive, 2);
+
+  // Heaviest-first (LPT) scheduling puts cjlint/lsp/cjcompat ahead of light tools to cut makespan.
+  assert.deepEqual(
+    orderToolsForConcurrency([['cjcov', []], ['cjfmt', []], ['cjlint', []], ['lsp', []], ['cjcompat', []]]).map(([n]) => n),
+    ['cjlint', 'lsp', 'cjcompat', 'cjfmt', 'cjcov'],
+  );
+  const started = [];
+  await runToolsWithConcurrency(
+    [['cjcov', []], ['cjpm', []], ['cjfmt', []], ['cjlint', []], ['lsp', []]],
+    async (name) => { started.push(name); },
+    2,
+  );
+  assert.deepEqual(started, ['cjpm', 'cjlint', 'lsp', 'cjfmt', 'cjcov']);
 
   const settled = [];
   await assert.rejects(

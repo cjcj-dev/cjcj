@@ -358,11 +358,11 @@ async function test(options, work) {
   if (platform.os === 'win32') env.cjStackSize = '64MB';
   const cjc = path.join(sdk, 'bin/cjc' + platform.exe);
   const cjpm = path.join(sdk, 'tools/bin/cjpm' + platform.exe);
-  const python = await resolveHostPython(sdk);
   const opts = { cwd: work, env };
   if (options.profile && (options.profile !== 'ci' || options.mode !== 'smoke' || platform.os !== 'linux'))
     throw Error('--profile ci requires Linux smoke tests');
   if (options.mode === 'smoke') {
+    const python = await resolveHostPython(sdk);
     if (options.profile === 'ci') await testCjpm(cjpm, work, platform, opts);
     for (const [file, source] of Object.entries(smokeSources)) {
       const filePath = path.join(work, file);
@@ -551,6 +551,7 @@ async function test(options, work) {
       assert.ok((await once()).equals(await once()), 'repeated CJO bytes differ');
     }
   } else if (options.mode === 'packages') {
+    const python = await resolveHostPython(sdk);
     const tree = path.resolve(options.repo || repo);
     const fixture = work + '/objc';
     const producer = sdk + '/bin/cjc' + platform.exe;

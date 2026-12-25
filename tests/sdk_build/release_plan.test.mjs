@@ -850,8 +850,10 @@ test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supp
   const probe = steps.find((s) => s.id === 'sdk_cjpm');
   const at = (test) => steps.findIndex(test);
   const windowsHost = at((s) => s.name === 'Install Linux cjpm host SDK for the Windows cross-build');
+  const darwinHost = at((s) => s.name === 'Install Linux cjpm host SDK for the Darwin cross-build');
   assert.ok(at((s) => /--fast-seed/.test(s.run ?? '')) < at((s) => s === probe) && at((s) => s === probe) < windowsHost);
   assert.match(steps[windowsHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
+  assert.match(steps[darwinHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
   assert.ok(!hostSdkSteps('stdlib-shard').some((s) => /setup\.mjs host-sdk/.test(s.run ?? '')), 'shards never run cjpm');
 
   // The flags a real cjcj-tools cjpm lists. compile-pipeline-parallel is a [profile.build] key, never a CLI flag.
@@ -1109,8 +1111,12 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-linux-x64']);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-linux-x64', ...sdks]);
   // Packaging jobs depend strictly on their exact required producers.
+  // cross-std-windows-x64 comes straight from host-sdk-windows-x64 (host-sdk-core), never waiting on Windows extras.
   assert.deepEqual(jobs['package-windows-native'].needs, ['plan', 'host-sdk-extras-stdx-windows-x64', 'host-sdk-extras-tools-windows-x64']);
-  assert.deepEqual(jobs['package-linux-aarch64'].needs, ['plan', 'host-sdk-extras-linux-aarch64', 'host-sdk-extras-windows-x64']);
+  assert.deepEqual(jobs['package-linux-aarch64'].needs, ['plan', 'host-sdk-extras-linux-aarch64', 'host-sdk-windows-x64']);
+  const resumedCoreWin = computeReleasePlan({ mode: 'verify', prepareRunId: '100', resume: 'core=300' });
+  assert.equal(resumedCoreWin.cross_run_ids['windows-x64'], '300');
+  assert.equal(resumedCoreWin.cross_run_ids['linux-x64'], '');
   // Only jobs that touch Mach-O wait for the Apple SDKs, so a cold SDK cache never delays the others.
   for (const [name, job] of Object.entries(jobs)) {
     const assembles = ['host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64'].includes(name);
