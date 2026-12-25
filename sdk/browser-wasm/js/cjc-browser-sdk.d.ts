@@ -109,7 +109,11 @@ export interface CompileOptions {
   onUnsupportedFlag?: 'warn' | 'drop' | 'error';
 }
 export interface CompileStats {
-  wasmSize?: number; glueSize?: number; sha256?: string | null; compileMs: number;
+  wasmSize?: number; glueSize?: number; sha256?: string | null;
+  compileMs: number; frontendMs?: number; llvmMs?: number;
+  pipeline?: 'single-wasm' | 'cjc-frontend+llvm-wasm' | string;
+  backendMode?: BackendMode;
+  llvmStats?: Record<string, unknown>;
   args: string[]; flags: FlagSet; optLevel: OptLevel; outputType: OutputType; backend: string;
   [k: string]: unknown;
 }
@@ -207,6 +211,7 @@ export interface CjcBrowserCompiler {
   describe(): {
     sdk: string; abi: 1; compiler: object; engine: EngineFeatures;
     defaultFlags: FlagSet; unsupportedByEngine: ReturnType<typeof checkFlagSupport>; stdlibFiles: number;
+    hasLlvmBackend: boolean; backendMode: BackendMode;
   };
   buildArgs(opts?: CompileOptions): string[];
   compile(src: SourceInput, opts?: CompileOptions): Promise<CompileResult>;

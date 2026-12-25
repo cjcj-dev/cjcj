@@ -760,9 +760,13 @@ export async function createCjcBrowserCompiler(options = {}) {
       } else { throw e; }
     }
     const init = mod.createLlvmWasmBackend ?? mod.default;
-    if (typeof mod.compileAndLink === 'function') llvmBackend = mod;
-    else if (typeof init === 'function') llvmBackend = await init({ wasmUrl: options.llvmWasmUrl, ...(options.llvmBackendOptions ?? {}) });
-    else throw new CjcSdkError('ABI_MISMATCH', 'llvmBackendUrl module exports neither compileAndLink nor default factory');
+    if (typeof init === 'function' && (options.llvmWasmUrl || options.llvmBackendOptions || typeof mod.compileAndLink !== 'function')) {
+      llvmBackend = await init({ wasmUrl: options.llvmWasmUrl, ...(options.llvmBackendOptions ?? {}) });
+    } else if (typeof mod.compileAndLink === 'function') {
+      llvmBackend = mod;
+    } else {
+      throw new CjcSdkError('ABI_MISMATCH', 'llvmBackendUrl module exports neither compileAndLink nor default factory');
+    }
   }
   const defaultBackendMode = options.backendMode ?? (llvmBackend ? 'auto' : 'fast');
 
@@ -836,8 +840,19 @@ export async function createCjcBrowserCompiler(options = {}) {
       const out = await raw.compile(JSON.stringify(request));
       result = typeof out === 'string' ? JSON.parse(out) : out;
     } catch (e) { return fail('COMPILER_CRASH', `cjc-compiler.wasm failed: ${e?.message ?? e}`, { diagnostics: prep.diagnostics, outputType }); }
+    const frontendElapsed = (g.performance ?? Date).now() - started;
     const diagnostics = [...prep.diagnostics, ...(result.diagnostics ?? []).map(normalizeDiagnostic)];
-    const stats = { ...(result.stats ?? {}), compileMs: (g.performance ?? Date).now() - started, args: argv, flags: prep.flags, optLevel, outputType, backend: compilerInfo.name ?? 'cjc-compiler.wasm' };
+    const stats = {
+      ...(result.stats ?? {}),
+      frontendMs: result.stats?.frontendMs ?? frontendElapsed,
+      compileMs: frontendElapsed,
+      args: argv,
+      flags: prep.flags,
+      optLevel,
+      outputType,
+      backendMode,
+      backend: compilerInfo.name ?? 'cjc-compiler.wasm',
+    };
     if (!result.ok || diagnostics.some(d => d.severity === 'error')) {
       return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
     }
@@ -867,6 +882,7 @@ export async function createCjcBrowserCompiler(options = {}) {
         return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
       }
       stats.llvmMs = (g.performance ?? Date).now() - tLlvm;
+      stats.compileMs = (g.performance ?? Date).now() - started;
       stats.pipeline = 'cjc-frontend+llvm-wasm';
       if (linkRes?.stats) stats.llvmStats = linkRes.stats;
       if (!linkRes?.ok || !linkRes.wasmBytes) {

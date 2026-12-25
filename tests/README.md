@@ -43,7 +43,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_guarded_calls`、`chir_iflet_enum_table`、`chir_import_dispatch`、`chir_opt_semantics`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
 | `tests/` | 泛型、模式与符号 | `inherit_member_parity`、`instantiate_value`、`mangle_direct_ast`、`mangle_task_ownership`、`modal_cjo`、`modal_default_compat`、`modal_iface_diamond`、`modal_inst_parent`、`modal_native`、`modal_prop_inherit`、`modal_sema_parity`、`modal_std_collection`、`modal_this_return_overload`、`modal_write_owner` |
 | `tests/` | 代码生成与运行 | `abi_csr_preservation`、`closure_adapter_fastpath`、`debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`gc_opt_differential`、`generic_tuple_payload`、`import_default_param_o2`、`import_generic_default_arg_o2`、`llvm_cross_matrix`、`llvm_leaf_queries`、`llvm_lifetime`、`llvm_opt_inference`、`lto_postlink_summary`、`lto_reflection`、`mut_receiver_o2`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_dse`、`sret_reuse`、`stage1_memory`、`string_codegen`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
-| `tests/` | 构建、打包与持续集成 | `sdk_build` |
+| `tests/` | 构建、打包与持续集成 | `browser_sdk`、`sdk_build` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`wasip2`、`wasip3`、`windows_linker_response` |
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_expansion`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
 | `test/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
@@ -86,4 +86,5 @@ OFFICIAL_TC="$REF" SELFHOST_TC="$SDK" SELFHOST_CJC="$SDK/bin/cjc" python3 tests/
 | 枚举和数组 | `enum_zero_offsets_gate.py`、`varray_source_diag_gate.py` | `enum_zero_offsets_fixtures`、`varray_source_diag_fixtures` |
 | 动态载荷 | `erased_dynpayload_gate.mjs`、`erased_dynpayload_gate.test.mjs` | `erased_dynpayload_fixtures` |
 | 聚合类型 | `cjcjcg_aggregate_ctype_gate.py`、`cjcjcg_aggregate_ctype_report_gate.py`、`cjcjcg_aggregate_ctype_gate.test.mjs` | `cjcjcg_aggregate_ctype_fixtures` |
+| 浏览器编译器 SDK 打包 | `build_browser_wasm_sdk.sh` | — |
 | 堆聚合与拷贝 | `cjcjcg_heapagg_gate.py`、`cjcjcg_heapagg_report_gate.py`、`cjcjcg_zero_layout_copy_gate.py`、`cjcjcg_cpointer_payload_gate.py` | `cjcjcg_heapagg_fixtures`、`cjcjcg_zero_layout_copy_fixtures`、`cjcjcg_cpointer_payload_fixtures` |

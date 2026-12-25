@@ -1,4 +1,4 @@
-// Interactive browser playground controller (pure ESM, zero Node dependencies).
+// Interactive dual-mode browser playground controller (pure ESM, zero Node dependencies).
 import {
   FLAG_TABLE,
   createCjcBrowserCompiler,
@@ -9,11 +9,26 @@ import {
   resolveFlags,
 } from '../js/cjc-browser-sdk.mjs';
 
+export const BACKEND_OPTIONS = Object.freeze([
+  { value: 'auto', label: 'Auto' },
+  { value: 'llvm', label: 'LLVM -O2 (Full stdlib)' },
+  { value: 'fast', label: 'Fast (wasmemit -O0)' },
+]);
+
+export const OPT_OPTIONS = Object.freeze(['O0', 'O2', 'Oz']);
+
 export const SAMPLES = [
   {
     id: 'hello',
     label: 'Hello World (UTF-8)',
     code: `main() {\n    println("Hello, Cangjie in the browser!")\n    println("你好，仓颉")\n}\n`,
+  },
+  {
+    id: 'hashmap_sort',
+    label: 'std.collection.HashMap + std.sort (Full Stdlib -O2)',
+    recommendedBackend: 'llvm',
+    recommendedOpt: 'O2',
+    code: `import std.collection.HashMap\nimport std.sort.*\n\nmain() {\n    let scores = HashMap<String, Int64>()\n    scores["delta"] = 42\n    scores["alpha"] = 5\n    scores["gamma"] = 99\n    scores["beta"] = 17\n    let vals = Array<Int64>(scores.size, repeat: 0)\n    var idx = 0\n    for ((_, v) in scores) {\n        vals[idx] = v\n        idx += 1\n    }\n    sort(vals)\n    var sum: Int64 = 0\n    for (v in vals) { sum += v }\n    println("sorted=\${vals[0]},\${vals[1]},\${vals[2]},\${vals[3]}")\n    println("sum=\${sum}")\n}\n`,
   },
   {
     id: 'fib',
@@ -42,12 +57,57 @@ export const SAMPLES = [
   },
 ];
 
-export async function mountPlayground(doc = globalThis.document, win = globalThis) {
+/** Format a two-stage compile + execute timing breakdown for the playground stats bar. */
+export function formatTimingBreakdown(res) {
+  const stats = res?.stats ?? {};
+  const frontendMs = stats.frontendMs ?? (stats.llvmMs != null && stats.compileMs != null
+    ? Math.max(0, stats.compileMs - stats.llvmMs)
+    : stats.compileMs);
+  const llvmMs = stats.llvmMs ?? null;
+  const isLlvm = stats.pipeline === 'cjc-frontend+llvm-wasm' || llvmMs != null;
+  const optLabel = stats.optLevel ? `-${stats.optLevel}` : '';
+  const pipeline = isLlvm ? `LLVM ${optLabel}`.trim() : `Fast ${optLabel}`.trim();
+
+  const frontendText = frontendMs != null ? `${Math.round(frontendMs)} ms` : '—';
+  let llvmText = isLlvm ? (llvmMs != null ? `${Math.round(llvmMs)} ms` : '—') : 'skipped (fast)';
+  const ls = stats.llvmStats;
+  if (isLlvm && ls && ls.optMs != null && ls.codegenMs != null && ls.linkMs != null) {
+    llvmText += ` (opt ${Math.round(ls.optMs)} / cg ${Math.round(ls.codegenMs)} / ld ${Math.round(ls.linkMs)} ms)`;
+  }
+  const wasmBytesText = stats.wasmSize != null ? `${stats.wasmSize.toLocaleString('en-US')} bytes` : '—';
+  const execText = res?.run?.runMs != null ? `${Math.round(res.run.runMs)} ms` : '—';
+  const sha256 = stats.sha256 ? `${stats.sha256.slice(0, 12)}…` : null;
+  const wasmFlags = Array.isArray(stats.args) ? stats.args.filter(a => a.startsWith('--wasm-')).join(' ') : '';
+
+  const items = [
+    { key: 'Pipeline', value: pipeline, accent: true },
+    { key: 'Frontend', value: frontendText },
+    { key: 'LLVM/wasm-ld', value: llvmText },
+    { key: 'Output .wasm', value: wasmBytesText },
+    { key: 'Execute', value: execText },
+  ];
+  if (sha256) items.push({ key: 'sha256', value: sha256 });
+  if (wasmFlags) items.push({ key: 'Flags', value: wasmFlags });
+
+  return {
+    pipeline,
+    frontendMs: frontendMs != null ? Math.round(frontendMs) : null,
+    llvmMs: llvmMs != null ? Math.round(llvmMs) : null,
+    wasmBytes: stats.wasmSize ?? null,
+    executeMs: res?.run?.runMs != null ? Math.round(res.run.runMs) : null,
+    items,
+    summary: items.map(it => `${it.key}: ${it.value}`).join('  |  '),
+  };
+}
+
+export async function mountPlayground(doc = globalThis.document, win = globalThis, overrides = {}) {
   if (!doc) return null;
   const $ = id => doc.getElementById(id);
   const statusEl = $('status');
+  const backendBadgeEl = $('backend-badge');
   const badgesEl = $('engine-badges');
   const sampleEl = $('sample');
+  const backendEl = $('backend');
   const optEl = $('opt');
   const flagsEl = $('flags');
   const editorEl = $('editor');
@@ -60,6 +120,9 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
   const runBtn = $('runBtn');
   const compileBtn = $('compileBtn');
   const downloadBtn = $('downloadBtn');
+
+  const fetchFn = overrides.fetch ?? win.fetch?.bind(win) ?? globalThis.fetch?.bind(globalThis);
+  const compilerFactory = overrides.createCompiler ?? createCjcBrowserCompiler;
 
   const features = detectFeatures(win);
   const defaultFlags = resolveFlags('all', features);
@@ -76,7 +139,7 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
     const span = doc.createElement('span');
     span.className = 'badge ' + (ok ? 'ok' : 'warn');
     span.textContent = `${label}:${ok ? 'on' : 'off'}`;
-    badgesEl.appendChild(span);
+    badgesEl?.appendChild(span);
   }
 
   for (const def of FLAG_TABLE) {
@@ -89,7 +152,7 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
     cb.checked = !!defaultFlags[def.key] && supported;
     flagInputs.set(def.key, cb);
     lbl.append(cb, ' ', def.cli);
-    flagsEl.appendChild(lbl);
+    flagsEl?.appendChild(lbl);
   }
 
   for (const s of SAMPLES) {
@@ -98,15 +161,41 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
     opt.textContent = s.label;
     sampleEl.appendChild(opt);
   }
+
+  let compiler = null;
+  let lastWasm = null;
+  let hasLlvmBackend = false;
+
+  const updateModeHint = () => {
+    try {
+      const outType = inferOutputType(normalizeSources(editorEl.value));
+      const mode = backendEl?.value ?? 'auto';
+      const opt = optEl?.value ?? 'O2';
+      modeHintEl.textContent = `${outType} · ${mode} -${opt}`;
+    } catch {
+      modeHintEl.textContent = 'exe';
+    }
+  };
+
   const selectSample = id => {
     const s = SAMPLES.find(x => x.id === id) ?? SAMPLES[0];
     editorEl.value = s.code;
+    if (s.recommendedBackend === 'llvm' && hasLlvmBackend && backendEl && backendEl.value === 'fast') {
+      backendEl.value = 'llvm';
+      if (optEl && s.recommendedOpt) optEl.value = s.recommendedOpt;
+    } else if (s.recommendedOpt && optEl && backendEl?.value !== 'fast') {
+      optEl.value = s.recommendedOpt;
+    }
     updateModeHint();
   };
-  const updateModeHint = () => {
-    try { modeHintEl.textContent = inferOutputType(normalizeSources(editorEl.value)); } catch { modeHintEl.textContent = 'exe'; }
-  };
+
   sampleEl.addEventListener('change', () => selectSample(sampleEl.value));
+  backendEl?.addEventListener('change', () => {
+    if (backendEl.value === 'fast' && optEl) optEl.value = 'O0';
+    else if (backendEl.value === 'llvm' && optEl && optEl.value === 'O0') optEl.value = 'O2';
+    updateModeHint();
+  });
+  optEl?.addEventListener('change', updateModeHint);
   editorEl.addEventListener('input', updateModeHint);
   selectSample(SAMPLES[0].id);
 
@@ -116,29 +205,61 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
     return out;
   };
 
-  let compiler = null;
-  let lastWasm = null;
-
   const params = new URLSearchParams(win.location?.search ?? '');
-  const wasmUrl = params.get('compiler') ?? '../compiler/cjc-compiler.wasm';
-  const manifestUrl = params.get('stdlib') ?? '../compiler/stdlib-manifest.json';
+  const wasmUrl = overrides.wasmUrl ?? params.get('compiler') ?? '../compiler/cjc-compiler.wasm';
+  const manifestUrl = overrides.stdlibManifestUrl ?? params.get('stdlib') ?? '../compiler/stdlib-manifest.json';
+  const llvmBackendUrl = overrides.llvmBackendUrl ?? params.get('llvmBackend') ?? '../compiler/llvm-wasm-backend.mjs';
+  const llvmWasmUrl = overrides.llvmWasmUrl ?? params.get('llvmWasm') ?? '../compiler/llvm-wasm-backend.wasm';
+
+  async function probeOptional(url) {
+    if (!url || typeof fetchFn !== 'function') return false;
+    try {
+      const r = await fetchFn(url, { method: 'HEAD' });
+      return !!r?.ok;
+    } catch {
+      return false;
+    }
+  }
 
   async function initCompiler() {
     statusEl.textContent = 'loading cjc-compiler.wasm…';
     try {
-      let stdlibManifestUrl;
-      try {
-        const probe = await fetch(manifestUrl, { method: 'HEAD' });
-        if (probe.ok) stdlibManifestUrl = manifestUrl;
-      } catch { /* optional */ }
-      compiler = await createCjcBrowserCompiler({ wasmUrl, stdlibManifestUrl, flags: 'all' });
-      statusEl.textContent = `ready (${compiler.info.cjc ?? compiler.info.name ?? 'wasm32-js'}, ${Math.round(compiler.loadMs)} ms)`;
+      const [hasStdlib, hasLlvmGlue, hasLlvmWasm] = await Promise.all([
+        probeOptional(manifestUrl),
+        probeOptional(llvmBackendUrl),
+        probeOptional(llvmWasmUrl),
+      ]);
+      const initOpts = {
+        wasmUrl,
+        stdlibManifestUrl: hasStdlib ? manifestUrl : undefined,
+        llvmBackendUrl: hasLlvmGlue ? llvmBackendUrl : undefined,
+        llvmWasmUrl: hasLlvmGlue && hasLlvmWasm ? llvmWasmUrl : undefined,
+        flags: 'all',
+        fetch: fetchFn,
+      };
+      compiler = await compilerFactory(initOpts);
+      const desc = compiler.describe?.() ?? {};
+      hasLlvmBackend = !!desc.hasLlvmBackend;
+      statusEl.textContent = `ready (${compiler.info?.cjc ?? compiler.info?.name ?? 'wasm32-js'}, ${Math.round(compiler.loadMs ?? 0)} ms)`;
       statusEl.className = 'badge ok';
+      if (backendBadgeEl) {
+        backendBadgeEl.textContent = hasLlvmBackend ? 'Dual-Mode: Fast + LLVM -O2' : 'Fast-Only (wasmemit)';
+        backendBadgeEl.className = 'badge ' + (hasLlvmBackend ? 'info' : 'warn');
+      }
+      if (!hasLlvmBackend && backendEl) {
+        const llvmOpt = Array.from(backendEl.options ?? []).find(o => o.value === 'llvm');
+        if (llvmOpt) llvmOpt.disabled = true;
+      }
       runBtn.disabled = false;
       compileBtn.disabled = false;
+      updateModeHint();
     } catch (e) {
       statusEl.textContent = 'compiler unavailable';
       statusEl.className = 'badge err';
+      if (backendBadgeEl) {
+        backendBadgeEl.textContent = 'offline';
+        backendBadgeEl.className = 'badge err';
+      }
       diagEl.textContent = String(e?.message ?? e);
     }
   }
@@ -155,29 +276,46 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
   }
 
   function renderStats(res) {
-    const parts = [];
-    if (res.stats?.compileMs != null) parts.push(`compile: ${Math.round(res.stats.compileMs)} ms`);
-    if (res.run?.runMs != null) parts.push(`run: ${Math.round(res.run.runMs)} ms`);
-    if (res.stats?.wasmSize != null) parts.push(`wasm: ${res.stats.wasmSize.toLocaleString()} bytes`);
-    if (res.stats?.sha256) parts.push(`sha256: ${res.stats.sha256.slice(0, 12)}…`);
-    if (res.stats?.args) parts.push(`flags: ${res.stats.args.filter(a => a.startsWith('--wasm-')).join(' ') || 'none'}`);
-    statsEl.textContent = parts.join('  |  ') || 'Done.';
+    const timing = formatTimingBreakdown(res);
+    statsEl.textContent = '';
+    for (const item of timing.items) {
+      const pill = doc.createElement('span');
+      pill.className = 'stat-pill' + (item.accent ? ' accent' : '');
+      const k = doc.createElement('span');
+      k.className = 'stat-key';
+      k.textContent = `${item.key}:`;
+      const v = doc.createElement('span');
+      v.textContent = item.value;
+      pill.append(k, ' ', v);
+      statsEl.appendChild(pill);
+    }
+    statsEl.dataset && (statsEl.dataset.summary = timing.summary);
+    return timing;
   }
 
   async function execute(andRun) {
-    if (!compiler) return;
+    if (!compiler) return null;
     runBtn.disabled = compileBtn.disabled = true;
     outputEl.textContent = '';
     exitEl.textContent = '';
     diagEl.textContent = '';
     lastWasm = null;
     downloadBtn.disabled = true;
+    statsEl.textContent = andRun ? 'Compiling & running…' : 'Compiling…';
     try {
-      const opts = { optLevel: optEl.value, flags: currentFlags() };
+      const opts = {
+        backendMode: backendEl?.value ?? 'auto',
+        optLevel: optEl?.value ?? 'O2',
+        flags: currentFlags(),
+      };
       const res = andRun
-        ? await compiler.compileAndRun(editorEl.value, { ...opts, onStdout: t => { outputEl.textContent += t; }, onStderr: t => { outputEl.textContent += t; } })
+        ? await compiler.compileAndRun(editorEl.value, {
+            ...opts,
+            onStdout: t => { outputEl.textContent += t; },
+            onStderr: t => { outputEl.textContent += t; },
+          })
         : await compiler.compile(editorEl.value, opts);
-      renderDiagnostics(res.diagnostics);
+      renderDiagnostics(res.diagnostics ?? []);
       renderStats(res);
       if (res.wasmBytes) {
         lastWasm = res.wasmBytes;
@@ -187,6 +325,7 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
         if (!outputEl.textContent && (res.stdout || res.stderr)) outputEl.textContent = res.stdout + res.stderr;
         exitEl.textContent = res.exitCode != null ? `exit ${res.exitCode}` : (res.run.error?.name ?? 'error');
       }
+      return res;
     } finally {
       runBtn.disabled = compileBtn.disabled = false;
     }
@@ -203,7 +342,7 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
   });
 
   await initCompiler();
-  return { getCompiler: () => compiler };
+  return { getCompiler: () => compiler, execute, selectSample, renderStats };
 }
 
 if (typeof globalThis.document !== 'undefined') {

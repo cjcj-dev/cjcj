@@ -53,6 +53,8 @@ cp "$REPO_ROOT/sdk/browser-wasm/playground/playground.html" "$ROOT/playground.ht
 sed -e "s|'../js/cjc-browser-sdk.mjs'|'./cjc-browser-sdk.mjs'|g" \
     -e "s|'../compiler/cjc-compiler.wasm'|'./cjc-compiler.wasm'|g" \
     -e "s|'../compiler/stdlib-manifest.json'|'./stdlib-manifest.json'|g" \
+    -e "s|'../compiler/llvm-wasm-backend.mjs'|'./llvm-wasm-backend.mjs'|g" \
+    -e "s|'../compiler/llvm-wasm-backend.wasm'|'./llvm-wasm-backend.wasm'|g" \
     "$REPO_ROOT/sdk/browser-wasm/playground/playground.mjs" > "$ROOT/playground.mjs"
 cp "$REPO_ROOT/sdk/browser-wasm/README.md" "$ROOT/README.md"
 

@@ -9,7 +9,8 @@ Pure-ESM browser SDK for compiling Cangjie (`.cj`) source code to WebAssembly (`
 - **All `wasm32-js` flags**: `--wasm-jspi`, `--experimental --wasm-stack-switching`, `--wasm-wide-arithmetic`, `--wasm-fp16`, `--wasm-tail-call`, `--wasm-relaxed-simd`, and `--wasm-threads` (auto-gated on `SharedArrayBuffer` + `crossOriginIsolated`).
 - **Engine feature probing** (`detectFeatures()` + `checkFlagSupport()`): validates real Wasm instruction probes via `WebAssembly.validate()` and provides actionable diagnostics for missing browser/Node flags.
 - **Virtual File System (`VirtualFileSystem`)**: supports preloaded `.cjo` stdlib assets (verified via SHA-256 manifest) and multi-file user `.cj` projects.
-- **In-browser sandboxed execution**: `compiler.compileAndRun()` runs both standalone executables (`main()`) and `@JSExport` libraries (`dylib`), capturing UTF-8 `stdout`/`stderr`, exit codes, return values, and callable JS exports, with optional Web Worker timeout isolation (`worker: true`).
+- **Dual-mode compilation (`fast` + `llvm` `-O2`)**: instant `wasmemit` (`-O0`) fast mode or full LLVM 23 + `wasm-ld` (`-O0`/`-O2`/`-Oz`) pipeline with full stdlib (`std.collection.HashMap`, `std.sort`, etc.).
+- **In-browser sandboxed execution**: `compiler.compileAndRun()` runs standalone executables (`main()`, WASI preview1 or `"cj"` host) and `@JSExport` libraries (`dylib`), capturing UTF-8 `stdout`/`stderr`, exit codes, return values, and callable JS exports, with optional Web Worker timeout isolation (`worker: true`).
 
 ## Quick Start
 

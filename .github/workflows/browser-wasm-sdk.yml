@@ -1,0 +1,243 @@
+name: Browser Wasm SDK
+'on':
+  pull_request:
+    paths:
+    - 'sdk/browser-wasm/**'
+    - 'scripts/build_browser_wasm_sdk.sh'
+    - 'tests/browser_sdk/**'
+    - '.github/workflows/browser-wasm-sdk.yml'
+  push:
+    branches:
+    - master
+    paths:
+    - 'sdk/browser-wasm/**'
+    - 'scripts/build_browser_wasm_sdk.sh'
+    - 'tests/browser_sdk/**'
+    - '.github/workflows/browser-wasm-sdk.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Browser SDK version (SemVer, e.g. 0.0.8)
+        type: string
+        required: true
+        default: 0.0.8
+      compiler_run_id:
+        description: 'GitHub Actions run ID containing the browser-cjc-compiler artifact (leave empty to run SDK verification only)'
+        type: string
+        required: false
+        default: ''
+      llvm_backend_run_id:
+        description: 'Optional GitHub Actions run ID containing browser-llvm-wasm-backend (defaults to compiler_run_id)'
+        type: string
+        required: false
+        default: ''
+      stdlib_run_id:
+        description: 'Optional GitHub Actions run ID containing cross-std-wasm32-js (defaults to compiler_run_id)'
+        type: string
+        required: false
+        default: ''
+      require_llvm_backend:
+        description: 'Fail packaging if llvm-wasm-backend.{wasm,mjs} (dual-mode LLVM -O2 backend) is absent'
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: 'Optional existing GitHub Release tag (e.g. v0.0.8) to attach the verified browser SDK tarball and .sha256'
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      version:
+        description: Browser SDK version (SemVer, e.g. 0.0.8)
+        type: string
+        required: true
+      compiler_run_id:
+        description: 'GitHub Actions run ID containing the browser-cjc-compiler artifact'
+        type: string
+        required: false
+        default: ''
+      llvm_backend_run_id:
+        description: 'Optional GitHub Actions run ID containing browser-llvm-wasm-backend (defaults to compiler_run_id)'
+        type: string
+        required: false
+        default: ''
+      stdlib_run_id:
+        description: 'Optional GitHub Actions run ID containing cross-std-wasm32-js (defaults to compiler_run_id)'
+        type: string
+        required: false
+        default: ''
+      require_llvm_backend:
+        description: 'Fail packaging if llvm-wasm-backend.{wasm,mjs} is absent'
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: 'Optional existing GitHub Release tag to attach the verified browser SDK tarball and .sha256'
+        type: string
+        required: false
+        default: ''
+concurrency:
+  group: browser-wasm-sdk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify-browser-sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - name: Check browser SDK syntax and packaging script
+      run: |-
+        set -euo pipefail
+        bash -n scripts/build_browser_wasm_sdk.sh
+        node --check sdk/browser-wasm/js/cjc-browser-sdk.mjs
+        node --check sdk/browser-wasm/playground/playground.mjs
+    - name: Run browser SDK unit, runner, compiler, and playground smoke tests
+      run: |-
+        node --experimental-wasm-jspi --experimental-wasm-fp16 --test \
+          tests/browser_sdk/sdk_unit.test.mjs \
+          tests/browser_sdk/sdk_runner.test.mjs \
+          tests/browser_sdk/sdk_compiler.test.mjs \
+          tests/browser_sdk/sdk_packaging.test.mjs
+
+  package-browser-sdk:
+    needs: verify-browser-sdk
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.compiler_run_id != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      COMPILER_RUN_ID: ${{ inputs.compiler_run_id }}
+      LLVM_RUN_ID: ${{ inputs.llvm_backend_run_id || inputs.compiler_run_id }}
+      STDLIB_RUN_ID: ${{ inputs.stdlib_run_id || inputs.compiler_run_id }}
+      REQUIRE_LLVM: ${{ inputs.require_llvm_backend }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - name: Validate version and run ID inputs
+      run: |-
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::invalid SemVer version: $VERSION"; exit 1; }
+        [[ "$COMPILER_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::invalid compiler_run_id: $COMPILER_RUN_ID"; exit 1; }
+        [[ "$LLVM_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::invalid llvm_backend_run_id: $LLVM_RUN_ID"; exit 1; }
+        [[ "$STDLIB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::invalid stdlib_run_id: $STDLIB_RUN_ID"; exit 1; }
+    - name: Download cjc-compiler.wasm artifact
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: browser-cjc-compiler
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.compiler_run_id }}
+        path: ${{ runner.temp }}/browser-sdk-inputs/compiler
+    - name: Download optional llvm-wasm-backend artifact
+      id: dl_llvm
+      continue-on-error: ${{ !inputs.require_llvm_backend }}
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: browser-llvm-wasm-backend
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.llvm_backend_run_id || inputs.compiler_run_id }}
+        path: ${{ runner.temp }}/browser-sdk-inputs/llvm-backend
+    - name: Download optional wasm32-js stdlib cross-std artifact
+      id: dl_stdlib
+      continue-on-error: true
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: cross-std-wasm32-js
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.stdlib_run_id || inputs.compiler_run_id }}
+        path: ${{ runner.temp }}/browser-sdk-inputs/stdlib-raw
+    - name: Package reproducible browser compiler SDK tarball
+      run: |-
+        set -euo pipefail
+        args=(
+          --version "$VERSION"
+          --compiler-dir "$RUNNER_TEMP/browser-sdk-inputs/compiler"
+          --out-dir "$RUNNER_TEMP/dist-browser-wasm-sdk"
+        )
+        if [[ -f "$RUNNER_TEMP/browser-sdk-inputs/llvm-backend/llvm-wasm-backend.wasm" && -f "$RUNNER_TEMP/browser-sdk-inputs/llvm-backend/llvm-wasm-backend.mjs" ]]; then
+          args+=(--llvm-backend-dir "$RUNNER_TEMP/browser-sdk-inputs/llvm-backend")
+        elif [[ "$REQUIRE_LLVM" == true ]]; then
+          echo "::error::require_llvm_backend=true but llvm-wasm-backend.{wasm,mjs} was not found"
+          exit 1
+        fi
+        if [[ -f "$RUNNER_TEMP/browser-sdk-inputs/stdlib-raw/cross.tar" ]]; then
+          mkdir -p "$RUNNER_TEMP/browser-sdk-inputs/stdlib"
+          node build/setup.mjs unpack --archive "$RUNNER_TEMP/browser-sdk-inputs/stdlib-raw/cross.tar" --dir "$RUNNER_TEMP/browser-sdk-inputs/stdlib"
+          args+=(--stdlib-dir "$RUNNER_TEMP/browser-sdk-inputs/stdlib")
+        elif [[ -d "$RUNNER_TEMP/browser-sdk-inputs/stdlib-raw/modules/wasm32_js_cjnative" ]]; then
+          args+=(--stdlib-dir "$RUNNER_TEMP/browser-sdk-inputs/stdlib-raw")
+        fi
+        bash scripts/build_browser_wasm_sdk.sh "${args[@]}"
+    - name: Verify tarball checksum, manifest integrity, and HTTP playground smoke
+      run: |-
+        set -euo pipefail
+        pkg="cjcj-v${VERSION}-wasm32-js-browser-sdk"
+        dist="$RUNNER_TEMP/dist-browser-wasm-sdk"
+        (cd "$dist" && sha256sum -c "${pkg}.tar.gz.sha256")
+        mkdir -p "$RUNNER_TEMP/verify-browser-sdk"
+        tar -xzf "$dist/${pkg}.tar.gz" -C "$RUNNER_TEMP/verify-browser-sdk"
+        root="$RUNNER_TEMP/verify-browser-sdk/${pkg}"
+        python3 - "$root" "$VERSION" "$REQUIRE_LLVM" <<'PY'
+        import hashlib, json, os, sys
+        root, version, req_llvm = sys.argv[1], sys.argv[2], sys.argv[3] == 'true'
+        with open(os.path.join(root, 'manifest.json')) as f:
+            m = json.load(f)
+        assert m['abi'] == 1, f"unexpected abi: {m['abi']}"
+        assert m['target'] == 'wasm32-js', f"unexpected target: {m['target']}"
+        assert m['version'] == version, f"unexpected version: {m['version']}"
+        assert m['compilerKind'] == 'compiler', f"unexpected compilerKind: {m['compilerKind']}"
+        if req_llvm:
+            assert m['entrypoints'].get('llvmBackendWasm') == 'llvm-wasm-backend.wasm'
+            assert m['entrypoints'].get('llvmBackendGlue') == 'llvm-wasm-backend.mjs'
+        for entry in m['files']:
+            p = os.path.join(root, entry['path'])
+            h = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+            assert h == entry['sha256'], f"sha256 mismatch for {entry['path']}"
+        print(f"VERIFIED {len(m['files'])} files, compilerKind={m['compilerKind']}, llvm={m['entrypoints'].get('llvmBackendWasm')}")
+        PY
+        CJC_BROWSER_COMPILER_DIR="$root" node --experimental-wasm-jspi --experimental-wasm-fp16 --test tests/browser_sdk/sdk_packaging.test.mjs
+    - name: Upload browser compiler SDK artifact
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        overwrite: true
+        name: browser-wasm-sdk-${{ inputs.version }}
+        path: ${{ runner.temp }}/dist-browser-wasm-sdk
+        if-no-files-found: error
+        compression-level: 0
+
+  publish-browser-sdk:
+    needs: package-browser-sdk
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-publish
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: browser-wasm-sdk-${{ inputs.version }}
+        path: ${{ runner.temp }}/publish-browser-wasm-sdk
+    - name: Verify checksum and attach browser SDK tarball to GitHub Release
+      run: |-
+        set -euo pipefail
+        pkg="cjcj-v${VERSION}-wasm32-js-browser-sdk"
+        dir="$RUNNER_TEMP/publish-browser-wasm-sdk"
+        (cd "$dir" && sha256sum -c "${pkg}.tar.gz.sha256")
+        kind=$(tar -xOf "$dir/${pkg}.tar.gz" "${pkg}/manifest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["compilerKind"])')
+        [[ "$kind" == compiler ]] || { echo "::error::refusing to publish non-compiler tarball (compilerKind=$kind)"; exit 1; }
+        gh release upload "$RELEASE_TAG" "$dir/${pkg}.tar.gz" "$dir/${pkg}.tar.gz.sha256" --clobber

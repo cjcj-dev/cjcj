@@ -161,11 +161,39 @@ test('[mock-abi] Design B-Split two-module pipeline: cjc-frontend (.ll) + VFS (.
   assert.equal(res.ok, true);
   assert.equal(res.stdout, 'hello from fixture\n你\n');
   assert.equal(res.stats.pipeline, 'cjc-frontend+llvm-wasm');
+  assert.equal(res.stats.frontendMs, 2);
+  assert.ok(typeof res.stats.llvmMs === 'number' && res.stats.llvmMs >= 0);
+  assert.ok(res.stats.compileMs >= res.stats.llvmMs);
   assert.equal(seenLink.length, 1);
   assert.equal(seenLink[0].irFiles[0].name, 'main.ll');
   assert.deepEqual(seenLink[0].ldArgs, ['--export=_start']);
   assert.equal(seenLink[0].archiveFiles.length, 1);
   assert.equal(seenLink[0].archiveFiles[0].path, '/sdk/lib/wasm32_js_cjnative/libcangjie-std-core.a');
+
+  // Verify llvmBackendUrl + llvmWasmUrl invokes createLlvmWasmBackend({ wasmUrl }) even when compileAndLink is also exported
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjc-llvm-url-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'llvm-wasm-backend.mjs'), `
+      export async function createLlvmWasmBackend(opts) {
+        return { async compileAndLink(req) { return { ok: true, wasmBytes: new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0]), stats: { receivedWasmUrl: opts.wasmUrl } }; } };
+      }
+      export async function compileAndLink() { throw new Error('must prefer createLlvmWasmBackend when llvmWasmUrl is passed'); }
+    `);
+    const srv = await startStaticServer(dir);
+    try {
+      const cUrl = await sdk.createCjcBrowserCompiler({
+        backend: frontendBackend,
+        llvmBackendUrl: srv.url + 'llvm-wasm-backend.mjs',
+        llvmWasmUrl: srv.url + 'custom-llvm.wasm',
+        backendMode: 'llvm',
+        flags: 'none',
+      });
+      const rUrl = await cUrl.compile('main() {}');
+      assert.equal(rUrl.ok, true);
+      assert.equal(rUrl.stats.llvmStats.receivedWasmUrl, srv.url + 'custom-llvm.wasm');
+      cUrl.dispose();
+    } finally { await srv.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 
   // Negative control 1: LLVM backend failure becomes LLVM_BACKEND_ERROR diagnostic
   const failingLlvm = { compileAndLink: async () => ({ ok: false, stderr: 'wasm-ld: error: undefined symbol: foo' }) };
