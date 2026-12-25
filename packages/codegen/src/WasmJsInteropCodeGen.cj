@@ -9,12 +9,34 @@ func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (
     stackSwitching!: Bool = false): Unit {
     let context = module.context.getOrThrow()
     if (stackSwitching) {
+        PrepareWasmJsImportsAndHandles(module, model)
         try (ir = LLVMBuilderHandle.Create(context), label = unsafe { LibC.mallocCString("") }.asResource()) {
             let jspi = WasmJspiLowering(module, ir.raw, label.value)
             jspi.LowerImports(model)
             EmitWasmJsBindings(module, model, retain, jspi)
         }
     } else { EmitWasmJsBindings(module, model, retain, None) }
+}
+
+// Tag imports and materialize handle-conversion definitions before JSPI owner
+// threading so non-suspending imports and runtime handle hooks are not treated
+// as cross-package suspending targets.
+private func PrepareWasmJsImportsAndHandles(module: LLVMModuleHandle, model: WasmJsInterop): Unit {
+    for (binding in model.bindings) {
+        if (!binding.kind.startsWith("handle-") && binding.kind != "import" && binding.kind != "env-import") { continue }
+        try (name = unsafe { LibC.mallocCString(binding.targetName) }.asResource()) {
+            let target = unsafe { LLVMGetNamedFunction(module.raw, name.value) }
+            if (target.isNull()) { continue }
+            if (binding.kind.startsWith("handle-")) {
+                if (unsafe { LLVMIsDeclaration(target) } != 0) {
+                    EmitWasmJsHandleConversion(module, target, binding)
+                }
+            } else {
+                AddFnStringAttr(target, "wasm-import-module", attrValue: if (binding.kind == "import") { "cangjie_js" } else { "env" })
+                AddFnStringAttr(target, "wasm-import-name", attrValue: binding.symbol)
+            }
+        }
+    }
 }
 
 private func EmitWasmJsBindings(module: LLVMModuleHandle, model: WasmJsInterop, retain: (String) -> Unit,
@@ -42,12 +64,22 @@ private func EmitWasmJsBindings(module: LLVMModuleHandle, model: WasmJsInterop, 
             try (ir = LLVMBuilderHandle.Create(context),
                 symbol = unsafe { LibC.mallocCString(binding.symbol) }.asResource(),
                 label = unsafe { LibC.mallocCString("") }.asResource()) {
-                let entry = if (accessor) {
+                let entry = if (let Some(lowering) <- jspi) {
+                    if (accessor) {
+                        EmitWasmJspiManaged(lowering, binding.symbol) { innerName =>
+                            EmitWasmJsAccessor(module, ir.raw, target, binding.kind == "get", innerName, label.value)
+                        }
+                    } else if (binding.kind == "identity" || binding.kind == "release") {
+                        EmitWasmJspiManaged(lowering, binding.symbol) { innerName =>
+                            EmitWasmJsLifecycle(module, ir.raw, binding, innerName, label.value)
+                        }
+                    } else {
+                        EmitWasmJspiFunction(module, ir.raw, lowering, target, binding, model.classTypes, label.value)
+                    }
+                } else if (accessor) {
                     EmitWasmJsAccessor(module, ir.raw, target, binding.kind == "get", symbol.value, label.value)
                 } else if (binding.kind == "identity" || binding.kind == "release") {
                     EmitWasmJsLifecycle(module, ir.raw, binding, symbol.value, label.value)
-                } else if (let Some(lowering) <- jspi) {
-                    EmitWasmJspiFunction(module, ir.raw, lowering, target, binding, model.classTypes, label.value)
                 } else { EmitWasmJsFunction(module, ir.raw, target, binding, model.classTypes, symbol.value, label.value) }
                 AddFnStringAttr(entry, "wasm-export-name", attrValue: binding.symbol)
                 retain(binding.symbol)
@@ -61,6 +93,18 @@ private unsafe func StartWasmJsEntry(module: LLVMModuleHandle, ir: LLVMBuilderRe
     let entry = LLVMAddFunction(module.raw, symbol, ty)
     LLVMPositionBuilderAtEnd(ir, LLVMAppendBasicBlockInContext(LLVMGetModuleContext(module.raw), entry, label))
     return entry
+}
+
+// Wrap non-suspending accessor and handle-lifecycle exports through the same
+// frameless reactor guard used for ordinary functions.
+private func EmitWasmJspiManaged(lowering: WasmJspiLowering, symbol: String,
+    buildInner: (CString) -> LLVMValueRef): LLVMValueRef {
+    var inner = LLVMNullValue()
+    try (name = unsafe { LibC.mallocCString(symbol + ".jspi.managed") }.asResource()) {
+        inner = buildInner(name.value)
+    }
+    unsafe { LLVMSetLinkage(inner, LLVMLinkageValue(LLVMLinkage.Internal)) }
+    return lowering.EmitExport(inner, symbol, false, false)
 }
 
 // The ordinary thunk becomes the managed body behind a frameless stub.

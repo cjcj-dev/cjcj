@@ -69,6 +69,11 @@ using namespace llvm;
 namespace {
 constexpr uint64_t MaxRangeBytes = 1u << 26;
 constexpr StringLiteral DoneAttr = "cj-wasm-roots";
+constexpr StringLiteral FramelessAttr = "cj-wasm-frameless";
+// Matches CjWasmJspi.c (STACK_BYTES = 1 MiB) with headroom for unprobed
+// runtime/libc leaves and the 128-byte WebAssembly red zone.
+constexpr uint32_t FiberStackBytes = 1u << 20;
+constexpr uint32_t FiberStackHeadroom = 8192u;
 
 bool managed(Type *T) {
   auto *PT = dyn_cast<PointerType>(T);
@@ -824,21 +829,212 @@ static bool restoreRootTopAtLandingPads(Function &F, Constant *RootTop) {
   return true;
 }
 
+// JSPI fiber stack lower-bound checks (runtime/src/wasm/JSPI.md):
+// Reject subtraction underflow and a proposed SP below cjw_jspi_stack_limit() +
+// FiberStackHeadroom before writing any frame slot (including shadow frames,
+// over-aligned frames, red-zone leaf frames, and dynamic allocas).
+static bool moduleHasStackSwitching(const Module &M) {
+  Metadata *Flag = M.getModuleFlag("cj.wasm.stack_switching");
+  if (!Flag)
+    return false;
+  if (auto *CM = dyn_cast<ConstantAsMetadata>(Flag))
+    if (auto *CI = dyn_cast<ConstantInt>(CM->getValue()))
+      return !CI->isZero();
+  return false;
+}
+
+static bool emitFiberStackChecks(Function &F) {
+  Module &M = *F.getParent();
+  LLVMContext &C = M.getContext();
+  const DataLayout &DL = M.getDataLayout();
+  Type *I32 = Type::getInt32Ty(C);
+  Type *PtrTy = PointerType::getUnqual(C);
+
+  // Collect static entry-block allocas and dynamic allocas before mutating CFG.
+  uint64_t StaticBytes = 0;
+  uint64_t MaxAlign = 16;
+  bool HasStaticFrame = false;
+  for (Argument &A : F.args())
+    if (A.hasByValAttr()) {
+      HasStaticFrame = true;
+      Type *ByValTy = A.getParamByValType();
+      if (ByValTy) {
+        uint64_t Al = std::max<uint64_t>(
+            16, std::max<uint64_t>(A.getParamAlign().valueOrOne().value(),
+                                   DL.getABITypeAlign(ByValTy).value()));
+        MaxAlign = std::max(MaxAlign, Al);
+        StaticBytes = alignTo(StaticBytes, Al);
+        uint64_t Sz = DL.getTypeAllocSize(ByValTy).getKnownMinValue();
+        StaticBytes = (StaticBytes > UINT64_MAX - Sz) ? UINT64_MAX : StaticBytes + Sz;
+      }
+    }
+
+  SmallVector<AllocaInst *, 4> DynamicAllocas;
+  BasicBlock &Entry = F.getEntryBlock();
+  Instruction *FirstNonAlloca = nullptr;
+  for (Instruction &I : Entry) {
+    if (auto *AI = dyn_cast<AllocaInst>(&I)) {
+      if (AI->isStaticAlloca()) {
+        HasStaticFrame = true;
+        uint64_t Count = cast<ConstantInt>(AI->getArraySize())->getZExtValue();
+        uint64_t ElemSz = DL.getTypeAllocSize(AI->getAllocatedType()).getKnownMinValue();
+        uint64_t Al = std::max<uint64_t>(
+            AI->getAlign().value(), DL.getABITypeAlign(AI->getAllocatedType()).value());
+        MaxAlign = std::max(MaxAlign, Al);
+        StaticBytes = alignTo(StaticBytes, Al);
+        if (Count != 0 && ElemSz > UINT64_MAX / Count) {
+          StaticBytes = UINT64_MAX;
+        } else {
+          uint64_t Sz = Count * ElemSz;
+          StaticBytes = (StaticBytes > UINT64_MAX - Sz) ? UINT64_MAX : StaticBytes + Sz;
+        }
+        continue;
+      }
+    }
+    if (!FirstNonAlloca)
+      FirstNonAlloca = &I;
+  }
+  for (BasicBlock &BB : F)
+    for (Instruction &I : BB)
+      if (auto *AI = dyn_cast<AllocaInst>(&I); AI && !AI->isStaticAlloca())
+        DynamicAllocas.push_back(AI);
+
+  if (!HasStaticFrame && DynamicAllocas.empty())
+    return false;
+
+  FunctionCallee LimitFn =
+      M.getOrInsertFunction("cjw_jspi_stack_limit", FunctionType::get(I32, false));
+  Function *StackSaveFn = Intrinsic::getOrInsertDeclaration(&M, Intrinsic::stacksave, {PtrTy});
+  Function *TrapFn = Intrinsic::getOrInsertDeclaration(&M, Intrinsic::trap);
+  constexpr uint32_t UsableSpan = FiberStackBytes - FiberStackHeadroom;
+
+  // Part A: Static frame bound check in entry block, before the first write.
+  if (HasStaticFrame && FirstNonAlloca) {
+    BasicBlock *OkBB = Entry.splitBasicBlock(FirstNonAlloca, "wasm.stack.ok");
+    Entry.getTerminator()->eraseFromParent();
+    auto *TrapBB = BasicBlock::Create(C, "wasm.stack.overflow", &F, OkBB);
+
+    IRBuilder<> B(&Entry);
+    Value *Limit = B.CreateCall(LimitFn);
+    Value *Active = B.CreateICmpNE(Limit, ConstantInt::get(I32, 0));
+    Value *Bad = nullptr;
+    uint64_t Conservative = StaticBytes;
+    if (Conservative <= UINT64_MAX - MaxAlign - 256)
+      Conservative += MaxAlign + 256;
+    else
+      Conservative = UINT64_MAX;
+    if (Conservative >= UsableSpan) {
+      // Static frame alone cannot fit in the 1 MiB fiber stack.
+      Bad = Active;
+    } else {
+      Value *SP = B.CreatePtrToInt(B.CreateCall(StackSaveFn), I32);
+      Value *Low = B.CreateAdd(Limit, ConstantInt::get(I32, FiberStackHeadroom));
+      Value *Diff = B.CreateSub(SP, Low);
+      Value *OOB = B.CreateICmpUGT(Diff, ConstantInt::get(I32, UsableSpan));
+      Bad = B.CreateAnd(Active, OOB);
+    }
+    B.CreateCondBr(Bad, TrapBB, OkBB);
+
+    B.SetInsertPoint(TrapBB);
+    B.CreateCall(TrapFn);
+    B.CreateUnreachable();
+  }
+
+  // Part B: Dynamic alloca check before SP adjustment or any write.
+  if (!DynamicAllocas.empty()) {
+    Function *UMulOv =
+        Intrinsic::getOrInsertDeclaration(&M, Intrinsic::umul_with_overflow, {I32});
+    Function *UAddOv =
+        Intrinsic::getOrInsertDeclaration(&M, Intrinsic::uadd_with_overflow, {I32});
+    Function *USubOv =
+        Intrinsic::getOrInsertDeclaration(&M, Intrinsic::usub_with_overflow, {I32});
+    for (AllocaInst *AI : DynamicAllocas) {
+      BasicBlock *OrigBB = AI->getParent();
+      BasicBlock *OkBB = OrigBB->splitBasicBlock(AI, "wasm.dyn.ok");
+      OrigBB->getTerminator()->eraseFromParent();
+      auto *CheckBB = BasicBlock::Create(C, "wasm.dyn.check", &F, OkBB);
+      auto *TrapBB = BasicBlock::Create(C, "wasm.dyn.overflow", &F, OkBB);
+
+      IRBuilder<> B(OrigBB);
+      Value *Limit = B.CreateCall(LimitFn);
+      B.CreateCondBr(B.CreateICmpEQ(Limit, ConstantInt::get(I32, 0)), OkBB, CheckBB);
+
+      B.SetInsertPoint(CheckBB);
+      Value *CountVal = AI->getArraySize();
+      Value *Overflow = ConstantInt::getFalse(C);
+      Value *Count32 = nullptr;
+      unsigned CountBits = CountVal->getType()->getIntegerBitWidth();
+      if (CountBits > 32) {
+        Value *High = B.CreateLShr(CountVal, ConstantInt::get(CountVal->getType(), 32));
+        Overflow = B.CreateICmpNE(High, ConstantInt::get(CountVal->getType(), 0));
+        Count32 = B.CreateTrunc(CountVal, I32);
+      } else if (CountBits < 32) {
+        Count32 = B.CreateZExt(CountVal, I32);
+      } else {
+        Count32 = CountVal;
+      }
+
+      uint64_t ElemSz = DL.getTypeAllocSize(AI->getAllocatedType()).getKnownMinValue();
+      uint64_t AlignVal = std::max<uint64_t>(
+          16, std::max<uint64_t>(AI->getAlign().value(),
+                                 DL.getABITypeAlign(AI->getAllocatedType()).value()));
+      Value *AlignedBytes = ConstantInt::get(I32, 0);
+      if (ElemSz > UINT32_MAX || AlignVal >= FiberStackBytes) {
+        Overflow = ConstantInt::getTrue(C);
+      } else {
+        Value *MulRes = B.CreateCall(UMulOv, {Count32, ConstantInt::get(I32, ElemSz)});
+        Value *Bytes = B.CreateExtractValue(MulRes, 0);
+        Overflow = B.CreateOr(Overflow, B.CreateExtractValue(MulRes, 1));
+        Value *AddRes = B.CreateCall(UAddOv, {Bytes, ConstantInt::get(I32, 15)});
+        Value *Padded = B.CreateExtractValue(AddRes, 0);
+        Overflow = B.CreateOr(Overflow, B.CreateExtractValue(AddRes, 1));
+        AlignedBytes = B.CreateAnd(Padded, ConstantInt::get(I32, ~15u));
+      }
+
+      Value *SP = B.CreatePtrToInt(B.CreateCall(StackSaveFn), I32);
+      Value *SubRes = B.CreateCall(USubOv, {SP, AlignedBytes});
+      Value *Proposed = B.CreateExtractValue(SubRes, 0);
+      Overflow = B.CreateOr(Overflow, B.CreateExtractValue(SubRes, 1));
+      if (AlignVal > 16 && AlignVal < FiberStackBytes) {
+        Proposed = B.CreateAnd(Proposed, ConstantInt::get(I32, ~uint32_t(AlignVal - 1)));
+      }
+      Value *Low = B.CreateAdd(Limit, ConstantInt::get(I32, FiberStackHeadroom));
+      Value *Diff = B.CreateSub(Proposed, Low);
+      Value *OOB = B.CreateICmpUGT(Diff, ConstantInt::get(I32, UsableSpan));
+      Value *Bad = B.CreateOr(Overflow, OOB);
+      B.CreateCondBr(Bad, TrapBB, OkBB);
+
+      B.SetInsertPoint(TrapBB);
+      B.CreateCall(TrapFn);
+      B.CreateUnreachable();
+    }
+  }
+  return true;
+}
+
 PreservedAnalyses CJWasmRootsPass::run(Module &M, ModuleAnalysisManager &) {
   const Triple T(M.getTargetTriple());
   if (T.getArch() != Triple::wasm32 ||
       (!T.isOSWASI() && T.getOS() != Triple::UnknownOS))
     return PreservedAnalyses::all();
+  const bool StackSwitching = moduleHasStackSwitching(M);
   Constant *RootTop = nullptr;
   bool Changed = registerExtensionDefs(M);
   for (Function &F : M) {
     if (F.isDeclaration() || F.hasFnAttribute(DoneAttr))
       continue;
+    if (F.hasFnAttribute(FramelessAttr)) {
+      F.addFnAttr(DoneAttr);
+      Changed = true;
+      continue;
+    }
     if (!RootTop)
       RootTop = M.getOrInsertGlobal(
           "__cj_root_top", PointerType::getUnqual(M.getContext()));
     emitFrame(F, RootTop);
     restoreRootTopAtLandingPads(F, RootTop);
+    if (StackSwitching)
+      emitFiberStackChecks(F);
     F.addFnAttr(DoneAttr);
     Changed = true;
   }

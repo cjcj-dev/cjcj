@@ -6,7 +6,7 @@ import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
-    StableHashString, TripleInfo}
+    StableHashString, TripleInfo, WasmJsInterop}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
@@ -101,10 +101,15 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     for (chirFunc in subCHIRPackage.chirImportedCFuncs) {
         EmitImportedCFuncIR(cgMod, chirFunc)
     }
-    if (options.target.os == OSType.JS && (let Some(surface) <- options.wasmJsInterop)) {
-        EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
-            { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) },
-            stackSwitching: options.wasmStackSwitching)
+    if (options.target.os == OSType.JS) {
+        if (let Some(surface) <- options.wasmJsInterop) {
+            EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
+                { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) },
+                stackSwitching: options.wasmStackSwitching)
+        } else if (options.wasmStackSwitching) {
+            EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), WasmJsInterop("", [], []),
+                { _ => () }, stackSwitching: true)
+        }
     }
 }
 

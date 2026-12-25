@@ -814,8 +814,9 @@ foreign {
         valueMap: LLVMSelfhostValueToValueMapRef): LLVMMetadataRef
     func LLVMSelfhostCloneFunctionInto(newFunction: LLVMValueRef, oldFunction: LLVMValueRef,
         valueMap: LLVMSelfhostValueToValueMapRef): Unit
-    func LLVMSelfhostThreadJspiOwner(roots: CPointer<LLVMValueRef>, rootCount: UInt32, imports: CPointer<LLVMValueRef>,
-        fibers: CPointer<LLVMValueRef>, importCount: UInt32): Unit
+    func LLVMSelfhostThreadJspiOwner(module: LLVMModuleRef, roots: CPointer<LLVMValueRef>, rootCount: UInt32,
+        imports: CPointer<LLVMValueRef>, fibers: CPointer<LLVMValueRef>, legacies: CPointer<LLVMValueRef>,
+        importCount: UInt32): Unit
     func LLVMSelfhostCloneBasicBlock(basicBlock: LLVMBasicBlockRef,
         valueMap: LLVMSelfhostValueToValueMapRef, function: LLVMValueRef): LLVMBasicBlockRef
     func LLVMSelfhostGlobalVariableCopyAttributes(dest: LLVMValueRef, source: LLVMValueRef): Unit

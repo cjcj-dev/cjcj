@@ -85,6 +85,7 @@
 #include "llvm/IR/User.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 #include "llvm/IR/Value.h"
 
@@ -304,46 +305,270 @@ extern "C" void LLVMSelfhostCloneFunctionInto(
 }
 
 namespace {
-// Clones every definition between a wrapped export and a suspending import with
-// one trailing owner parameter. Calls that are not direct cannot carry the owner.
-// They keep the original function, whose imports take the ownerless path.
+// Clones every definition that may reach a suspending import (directly, via
+// indirect calls / closures / vtables, or across packages) with one trailing
+// private owner parameter. Indirect calls look up the immutable function-pair
+// table (orig -> owned) without ever storing an owner in TLS or a global.
 class JspiOwnerThreader {
 public:
-    JspiOwnerThreader(LLVMValueRef *Imports, LLVMValueRef *Fibers, unsigned Count)
+    JspiOwnerThreader(Module &M, LLVMValueRef *Imports, LLVMValueRef *Fibers, LLVMValueRef *Legacies, unsigned Count)
+        : M(M), Ctx(M.getContext()), PtrTy(PointerType::getUnqual(Ctx)), I32Ty(Type::getInt32Ty(Ctx)),
+          VoidTy(Type::getVoidTy(Ctx))
     {
         SmallVector<Function *, 16> Work;
         for (unsigned I = 0; I != Count; ++I) {
             auto *Import = unwrap<Function>(Imports[I]);
-            Targets[Import] = unwrap<Function>(Fibers[I]);
+            auto *Fiber = unwrap<Function>(Fibers[I]);
+            auto *Legacy = unwrap<Function>(Legacies[I]);
+            ImportSet.insert(Import);
+            Targets[Import] = Fiber;
+            ImportPairs.push_back({Legacy, Fiber});
             Work.push_back(Import);
         }
+
+        // Seed functions that make indirect calls or call external cross-package
+        // functions: either can dynamically reach a suspending import.
+        for (Function &F : M) {
+            if (!isCloneableDefinition(&F)) { continue; }
+            bool MayReach = false;
+            for (Instruction &I : instructions(F)) {
+                auto *Call = dyn_cast<CallBase>(&I);
+                if (!Call || Call->isInlineAsm()) { continue; }
+                Value *Op = Call->getCalledOperand();
+                Function *Callee = dyn_cast<Function>(Op->stripPointerCasts());
+                if (!Callee || Callee->getFunctionType() != Call->getFunctionType()) {
+                    if (!Call->getFunctionType()->isVarArg()) { MayReach = true; break; }
+                } else if (isCrossPackageTarget(Callee)) {
+                    MayReach = true; break;
+                }
+            }
+            if (MayReach && Suspending.insert(&F).second) { Work.push_back(&F); }
+        }
+
         while (!Work.empty()) {
             Function *Callee = Work.pop_back_val();
             for (User *U : Callee->users()) {
                 auto *Call = dyn_cast<CallBase>(U);
-                if (Call && Call->getCalledOperand() == Callee && Suspending.insert(Call->getFunction()).second) {
-                    Work.push_back(Call->getFunction());
+                if (!Call || Call->getCalledOperand() != Callee) { continue; }
+                Function *Caller = Call->getFunction();
+                if (isCloneableDefinition(Caller) && Suspending.insert(Caller).second) {
+                    Work.push_back(Caller);
                 }
             }
         }
     }
 
-    Function *run(Function *Root)
+    Function *runRoot(Function *Root)
     {
         Function *Result = owned(Root);
-        while (!Pending.empty()) { rewrite(*Pending.pop_back_val()); }
+        drainPending();
         return Result ? Result : Root;
     }
 
+    void materializeExportedAndAddressTaken()
+    {
+        SmallVector<Function *, 32> Candidates;
+        for (Function &F : M) {
+            if (Suspending.contains(&F) && !ImportSet.contains(&F)) {
+                if (!F.hasLocalLinkage() || F.hasAddressTaken(nullptr, false, true, true)) {
+                    Candidates.push_back(&F);
+                }
+            }
+        }
+        for (Function *F : Candidates) { (void)owned(F); }
+        drainPending();
+    }
+
+    void finalizeMap()
+    {
+        SmallVector<std::pair<Function *, Function *>, 32> Pairs(ImportPairs.begin(), ImportPairs.end());
+        for (auto &[Orig, Clone] : ClonedDefs) {
+            if (!Orig->hasLocalLinkage() || Orig->hasAddressTaken(nullptr, false, true, true)) {
+                Pairs.push_back({Orig, Clone});
+            }
+        }
+        if (Pairs.empty() && !LookupFn) { return; }
+
+        GlobalVariable *Head = getOrCreateMapHead();
+        if (LookupFn) { (void)getOrCreateLookupFn(); }
+        if (Pairs.empty()) { return; }
+
+        auto *PairTy = StructType::get(Ctx, {PtrTy, PtrTy});
+        auto *NodeTy = getMapNodeType();
+        SmallVector<Constant *, 32> Entries;
+        Entries.reserve(Pairs.size());
+        for (auto &[Orig, Owned] : Pairs) {
+            Entries.push_back(ConstantStruct::get(PairTy, {Orig, Owned}));
+        }
+        auto *ArrTy = ArrayType::get(PairTy, Entries.size());
+        auto *PairsGV = new GlobalVariable(M, ArrTy, /*isConstant=*/true, GlobalValue::InternalLinkage,
+            ConstantArray::get(ArrTy, Entries), ".cj.wasm.jspi.pairs");
+        auto *NodeInit = ConstantStruct::get(NodeTy, {
+            ConstantPointerNull::get(PtrTy),
+            PairsGV,
+            ConstantInt::get(I32Ty, Entries.size()),
+            ConstantInt::get(I32Ty, 0)
+        });
+        auto *NodeGV = new GlobalVariable(M, NodeTy, /*isConstant=*/false, GlobalValue::InternalLinkage,
+            NodeInit, ".cj.wasm.jspi.node");
+
+        auto *CtorTy = FunctionType::get(VoidTy, false);
+        auto *Ctor = Function::Create(CtorTy, GlobalValue::InternalLinkage, ".cj.wasm.jspi.register_map", &M);
+        Ctor->addFnAttr("cj-wasm-frameless");
+        auto *EntryBB = BasicBlock::Create(Ctx, "entry", Ctor);
+        auto *RegBB = BasicBlock::Create(Ctx, "register", Ctor);
+        auto *DoneBB = BasicBlock::Create(Ctx, "done", Ctor);
+        IRBuilder<> B(EntryBB);
+        Value *FlagPtr = B.CreateStructGEP(NodeTy, NodeGV, 3);
+        Value *Registered = B.CreateLoad(I32Ty, FlagPtr);
+        B.CreateCondBr(B.CreateICmpNE(Registered, ConstantInt::get(I32Ty, 0)), DoneBB, RegBB);
+        B.SetInsertPoint(RegBB);
+        B.CreateStore(ConstantInt::get(I32Ty, 1), FlagPtr);
+        Value *Prev = B.CreateLoad(PtrTy, Head);
+        B.CreateStore(Prev, B.CreateStructGEP(NodeTy, NodeGV, 0));
+        B.CreateStore(NodeGV, Head);
+        B.CreateBr(DoneBB);
+        B.SetInsertPoint(DoneBB);
+        B.CreateRetVoid();
+        appendToGlobalCtors(M, Ctor, 65535);
+    }
+
 private:
+    static bool isRuntimeOrIntrinsic(const Function *F)
+    {
+        if (F->isIntrinsic()) { return true; }
+        StringRef Name = F->getName();
+        if (Name.starts_with("cjw_") || Name.starts_with("CJ_MCC_") || Name.starts_with("CJ_MRT_") ||
+            Name.starts_with("__cjw_") || Name.starts_with("__wasm_") || Name.starts_with("llvm.") ||
+            Name.starts_with(".cj.") || Name.contains(".jspi")) {
+            return true;
+        }
+        return Name == "malloc" || Name == "free" || Name == "calloc" || Name == "realloc" ||
+            Name == "memcpy" || Name == "memmove" || Name == "memset" ||
+            Name == "abort" || Name == "exit" || Name == "_exit";
+    }
+
+    bool isNonSuspendingWasmImport(const Function *F) const
+    {
+        return F->hasFnAttribute("wasm-import-module") && !ImportSet.contains(F);
+    }
+
+    bool isCrossPackageTarget(const Function *F) const
+    {
+        return (F->isDeclaration() || F->hasAvailableExternallyLinkage()) && !F->isVarArg() &&
+            !isRuntimeOrIntrinsic(F) && !isNonSuspendingWasmImport(F) && !ImportSet.contains(F);
+    }
+
+    bool isCloneableDefinition(const Function *F) const
+    {
+        return !F->isDeclaration() && !F->hasAvailableExternallyLinkage() && !F->isVarArg() &&
+            !isRuntimeOrIntrinsic(F) && !F->hasFnAttribute("wasm-export-name") &&
+            !F->hasFnAttribute("cj-wasm-frameless");
+    }
+
+    void drainPending()
+    {
+        while (!Pending.empty()) { rewrite(*Pending.pop_back_val()); }
+    }
+
+    StructType *getMapNodeType()
+    {
+        return StructType::get(Ctx, {PtrTy, PtrTy, I32Ty, I32Ty});
+    }
+
+    GlobalVariable *getOrCreateMapHead()
+    {
+        if (MapHead) { return MapHead; }
+        if (auto *Existing = M.getNamedGlobal("__cjw_jspi_map_head")) {
+            MapHead = Existing;
+            return MapHead;
+        }
+        MapHead = new GlobalVariable(M, PtrTy, /*isConstant=*/false, GlobalValue::LinkOnceODRLinkage,
+            ConstantPointerNull::get(PtrTy), "__cjw_jspi_map_head");
+        return MapHead;
+    }
+
+    Function *getOrCreateLookupFn()
+    {
+        if (LookupFn) { return LookupFn; }
+        if (auto *Existing = M.getFunction("__cjw_jspi_lookup_owned")) {
+            LookupFn = Existing;
+            return LookupFn;
+        }
+        auto *FnTy = FunctionType::get(PtrTy, {PtrTy}, false);
+        LookupFn = Function::Create(FnTy, GlobalValue::LinkOnceODRLinkage, "__cjw_jspi_lookup_owned", &M);
+        LookupFn->addFnAttr("cj-wasm-frameless");
+        GlobalVariable *Head = getOrCreateMapHead();
+        auto *PairTy = StructType::get(Ctx, {PtrTy, PtrTy});
+        auto *NodeTy = getMapNodeType();
+
+        auto *EntryBB = BasicBlock::Create(Ctx, "entry", LookupFn);
+        auto *NodeLoop = BasicBlock::Create(Ctx, "node.loop", LookupFn);
+        auto *NodeBody = BasicBlock::Create(Ctx, "node.body", LookupFn);
+        auto *PairLoop = BasicBlock::Create(Ctx, "pair.loop", LookupFn);
+        auto *PairCheck = BasicBlock::Create(Ctx, "pair.check", LookupFn);
+        auto *FoundBB = BasicBlock::Create(Ctx, "found", LookupFn);
+        auto *PairNext = BasicBlock::Create(Ctx, "pair.next", LookupFn);
+        auto *NodeNext = BasicBlock::Create(Ctx, "node.next", LookupFn);
+        auto *NotFoundBB = BasicBlock::Create(Ctx, "not.found", LookupFn);
+
+        Value *FP = LookupFn->getArg(0);
+        FP->setName("fp");
+
+        IRBuilder<> B(EntryBB);
+        Value *First = B.CreateLoad(PtrTy, Head);
+        B.CreateBr(NodeLoop);
+
+        B.SetInsertPoint(NodeLoop);
+        PHINode *NodePhi = B.CreatePHI(PtrTy, 2, "node");
+        NodePhi->addIncoming(First, EntryBB);
+        B.CreateCondBr(B.CreateICmpEQ(NodePhi, ConstantPointerNull::get(PtrTy)), NotFoundBB, NodeBody);
+
+        B.SetInsertPoint(NodeBody);
+        Value *Pairs = B.CreateLoad(PtrTy, B.CreateStructGEP(NodeTy, NodePhi, 1));
+        Value *Count = B.CreateLoad(I32Ty, B.CreateStructGEP(NodeTy, NodePhi, 2));
+        B.CreateBr(PairLoop);
+
+        B.SetInsertPoint(PairLoop);
+        PHINode *IdxPhi = B.CreatePHI(I32Ty, 2, "idx");
+        IdxPhi->addIncoming(ConstantInt::get(I32Ty, 0), NodeBody);
+        B.CreateCondBr(B.CreateICmpEQ(IdxPhi, Count), NodeNext, PairCheck);
+
+        B.SetInsertPoint(PairCheck);
+        Value *OrigPtr = B.CreateInBoundsGEP(PairTy, Pairs, {IdxPhi, ConstantInt::get(I32Ty, 0)});
+        Value *Orig = B.CreateLoad(PtrTy, OrigPtr);
+        B.CreateCondBr(B.CreateICmpEQ(Orig, FP), FoundBB, PairNext);
+
+        B.SetInsertPoint(FoundBB);
+        Value *OwnedPtr = B.CreateInBoundsGEP(PairTy, Pairs, {IdxPhi, ConstantInt::get(I32Ty, 1)});
+        B.CreateRet(B.CreateLoad(PtrTy, OwnedPtr));
+
+        B.SetInsertPoint(PairNext);
+        Value *NextIdx = B.CreateAdd(IdxPhi, ConstantInt::get(I32Ty, 1), "", /*HasNUW=*/true);
+        IdxPhi->addIncoming(NextIdx, PairNext);
+        B.CreateBr(PairLoop);
+
+        B.SetInsertPoint(NodeNext);
+        Value *NextNode = B.CreateLoad(PtrTy, B.CreateStructGEP(NodeTy, NodePhi, 0));
+        NodePhi->addIncoming(NextNode, NodeNext);
+        B.CreateBr(NodeLoop);
+
+        B.SetInsertPoint(NotFoundBB);
+        B.CreateRet(ConstantPointerNull::get(PtrTy));
+        return LookupFn;
+    }
+
     Function *owned(Function *F)
     {
         if (Function *Known = Targets.lookup(F)) { return Known; }
         if (!Suspending.contains(F) || F->isVarArg()) { return nullptr; }
         SmallVector<Type *, 8> Params(F->getFunctionType()->params());
-        Params.push_back(PointerType::getUnqual(F->getContext()));
+        Params.push_back(PtrTy);
+        GlobalValue::LinkageTypes Linkage = F->hasLocalLinkage()
+            ? GlobalValue::InternalLinkage
+            : (F->isWeakForLinker() ? GlobalValue::WeakODRLinkage : GlobalValue::ExternalLinkage);
         auto *Clone = Function::Create(FunctionType::get(F->getReturnType(), Params, false),
-            GlobalValue::InternalLinkage, F->getAddressSpace(), F->getName() + ".jspi", F->getParent());
+            Linkage, F->getAddressSpace(), F->getName() + ".jspi", F->getParent());
         ValueToValueMapTy Values;
         for (Argument &A : F->args()) {
             Values[&A] = Clone->getArg(A.getArgNo());
@@ -352,15 +577,149 @@ private:
         Clone->getArg(F->arg_size())->setName("jspi.owner");
         SmallVector<ReturnInst *, 8> Returns;
         CloneFunctionInto(Clone, F, Values, CloneFunctionChangeType::LocalChangesOnly, Returns);
-        // Public identity stays with the original.
         Clone->setVisibility(GlobalValue::DefaultVisibility);
         Clone->setDLLStorageClass(GlobalValue::DefaultStorageClass);
-        Clone->setLinkage(GlobalValue::InternalLinkage);
+        Clone->setLinkage(Linkage);
         Clone->setComdat(nullptr);
         Clone->removeFnAttr("wasm-export-name");
         Targets[F] = Clone;
+        ClonedDefs.push_back({F, Clone});
         Pending.push_back(Clone);
         return Clone;
+    }
+
+    // Weak interposable fallback for cross-package declarations. A strong
+    // `<callee>.jspi` in another package compiled with --wasm-stack-switching
+    // overrides this at link time; packages compiled without it keep the
+    // direct call with no undefined symbol.
+    Function *getOrCreateCrossPackageStub(Function *Callee)
+    {
+        if (Function *Known = Targets.lookup(Callee)) { return Known; }
+        SmallVector<Type *, 8> Params(Callee->getFunctionType()->params());
+        Params.push_back(PtrTy);
+        auto *StubTy = FunctionType::get(Callee->getReturnType(), Params, false);
+        auto *Stub = Function::Create(StubTy, GlobalValue::WeakAnyLinkage, Callee->getAddressSpace(),
+            Callee->getName() + ".jspi", &M);
+        Stub->setCallingConv(Callee->getCallingConv());
+        Stub->addFnAttr(Attribute::NoInline);
+        AttributeList OrigAttrs = Callee->getAttributes();
+        for (unsigned I = 0, E = Callee->arg_size(); I != E; ++I) {
+            Stub->addParamAttrs(I, AttrBuilder(Ctx, OrigAttrs.getParamAttrs(I)));
+        }
+        Stub->addRetAttrs(AttrBuilder(Ctx, OrigAttrs.getRetAttrs()));
+        auto *BB = BasicBlock::Create(Ctx, "entry", Stub);
+        IRBuilder<> B(BB);
+        SmallVector<Value *, 8> Args;
+        for (unsigned I = 0, E = Callee->arg_size(); I != E; ++I) { Args.push_back(Stub->getArg(I)); }
+        auto *Forward = B.CreateCall(Callee->getFunctionType(), Callee, Args);
+        Forward->setCallingConv(Callee->getCallingConv());
+        Forward->setAttributes(OrigAttrs);
+        if (Callee->getReturnType()->isVoidTy()) { B.CreateRetVoid(); }
+        else { B.CreateRet(Forward); }
+        Targets[Callee] = Stub;
+        return Stub;
+    }
+
+    static CallBase *createCallLike(CallBase *Orig, FunctionType *FTy, Value *Callee, ArrayRef<Value *> Args,
+        ArrayRef<OperandBundleDef> Bundles, BasicBlock *NormDest, BasicBlock *UnwDest, BasicBlock *InsertBB)
+    {
+        CallBase *New;
+        if (isa<InvokeInst>(Orig)) {
+            New = InvokeInst::Create(FTy, Callee, NormDest, UnwDest, Args, Bundles, "", InsertBB);
+        } else {
+            New = CallInst::Create(FTy, Callee, Args, Bundles, "", InsertBB);
+        }
+        New->setCallingConv(Orig->getCallingConv());
+        New->setAttributes(Orig->getAttributes());
+        New->copyMetadata(*Orig);
+        return New;
+    }
+
+    void rewriteIndirect(CallBase *Call, Value *Owner)
+    {
+        FunctionType *OrigFTy = Call->getFunctionType();
+        if (OrigFTy->isVarArg()) { return; }
+        Value *CalleeOp = Call->getCalledOperand();
+        SmallVector<Type *, 8> OwnedParams(OrigFTy->params());
+        OwnedParams.push_back(PtrTy);
+        auto *OwnedFTy = FunctionType::get(OrigFTy->getReturnType(), OwnedParams, false);
+
+        SmallVector<Value *, 8> OrigArgs(Call->args());
+        SmallVector<Value *, 8> OwnedArgs(Call->args());
+        OwnedArgs.push_back(Owner);
+        SmallVector<OperandBundleDef, 1> Bundles;
+        Call->getOperandBundlesAsDefs(Bundles);
+
+        Function *Lookup = getOrCreateLookupFn();
+        BasicBlock *OrigBB = Call->getParent();
+        Function *ParentFn = OrigBB->getParent();
+
+        if (auto *Invoke = dyn_cast<InvokeInst>(Call)) {
+            BasicBlock *NormDest = Invoke->getNormalDest();
+            BasicBlock *UnwDest = Invoke->getUnwindDest();
+            auto *OwnedBB = BasicBlock::Create(Ctx, "jspi.ind.owned", ParentFn);
+            auto *PlainBB = BasicBlock::Create(Ctx, "jspi.ind.orig", ParentFn);
+            auto *MergeBB = BasicBlock::Create(Ctx, "jspi.ind.merge", ParentFn);
+
+            IRBuilder<> B(Call);
+            Value *OwnedFP = B.CreateCall(Lookup->getFunctionType(), Lookup, {CalleeOp});
+            Value *HasOwned = B.CreateICmpNE(OwnedFP, ConstantPointerNull::get(PtrTy));
+            B.CreateCondBr(HasOwned, OwnedBB, PlainBB);
+
+            CallBase *OwnedCall = createCallLike(Invoke, OwnedFTy, OwnedFP, OwnedArgs, Bundles, MergeBB, UnwDest, OwnedBB);
+            CallBase *PlainCall = createCallLike(Invoke, OrigFTy, CalleeOp, OrigArgs, Bundles, MergeBB, UnwDest, PlainBB);
+
+            IRBuilder<> MB(MergeBB);
+            if (!OrigFTy->getReturnType()->isVoidTy()) {
+                PHINode *Res = MB.CreatePHI(OrigFTy->getReturnType(), 2);
+                Res->addIncoming(OwnedCall, OwnedBB);
+                Res->addIncoming(PlainCall, PlainBB);
+                Res->takeName(Invoke);
+                Invoke->replaceAllUsesWith(Res);
+            }
+            MB.CreateBr(NormDest);
+
+            for (PHINode &P : NormDest->phis()) {
+                for (unsigned I = 0, E = P.getNumIncomingValues(); I != E; ++I) {
+                    if (P.getIncomingBlock(I) == OrigBB) { P.setIncomingBlock(I, MergeBB); }
+                }
+            }
+            for (PHINode &P : UnwDest->phis()) {
+                int Idx = P.getBasicBlockIndex(OrigBB);
+                if (Idx >= 0) {
+                    Value *Incoming = P.getIncomingValue(Idx);
+                    P.removeIncomingValue(Idx, /*DeletePHIIfEmpty=*/false);
+                    P.addIncoming(Incoming, OwnedBB);
+                    P.addIncoming(Incoming, PlainBB);
+                }
+            }
+            Invoke->eraseFromParent();
+            return;
+        }
+
+        BasicBlock *MergeBB = OrigBB->splitBasicBlock(Call, "jspi.ind.merge");
+        auto *OwnedBB = BasicBlock::Create(Ctx, "jspi.ind.owned", ParentFn, MergeBB);
+        auto *PlainBB = BasicBlock::Create(Ctx, "jspi.ind.orig", ParentFn, MergeBB);
+        OrigBB->getTerminator()->eraseFromParent();
+        IRBuilder<> B(OrigBB);
+        Value *OwnedFP = B.CreateCall(Lookup->getFunctionType(), Lookup, {CalleeOp});
+        Value *HasOwned = B.CreateICmpNE(OwnedFP, ConstantPointerNull::get(PtrTy));
+        B.CreateCondBr(HasOwned, OwnedBB, PlainBB);
+
+        CallBase *OwnedCall = createCallLike(Call, OwnedFTy, OwnedFP, OwnedArgs, Bundles, nullptr, nullptr, OwnedBB);
+        UncondBrInst::Create(MergeBB, OwnedBB);
+        CallBase *PlainCall = createCallLike(Call, OrigFTy, CalleeOp, OrigArgs, Bundles, nullptr, nullptr, PlainBB);
+        UncondBrInst::Create(MergeBB, PlainBB);
+
+        if (!OrigFTy->getReturnType()->isVoidTy()) {
+            IRBuilder<> MB(MergeBB, MergeBB->begin());
+            PHINode *Res = MB.CreatePHI(OrigFTy->getReturnType(), 2);
+            Res->addIncoming(OwnedCall, OwnedBB);
+            Res->addIncoming(PlainCall, PlainBB);
+            Res->takeName(Call);
+            Call->replaceAllUsesWith(Res);
+        }
+        Call->eraseFromParent();
     }
 
     void rewrite(Function &Clone)
@@ -369,12 +728,19 @@ private:
         for (Instruction &I : instructions(Clone)) {
             if (auto *Call = dyn_cast<CallBase>(&I)) { Calls.push_back(Call); }
         }
+        Value *Owner = Clone.getArg(Clone.arg_size() - 1);
         for (CallBase *Call : Calls) {
-            auto *Callee = dyn_cast<Function>(Call->getCalledOperand());
-            Function *Target = Callee ? owned(Callee) : nullptr;
+            if (Call->isInlineAsm()) { continue; }
+            auto *Callee = dyn_cast<Function>(Call->getCalledOperand()->stripPointerCasts());
+            if (!Callee || Callee->getFunctionType() != Call->getFunctionType()) {
+                rewriteIndirect(Call, Owner);
+                continue;
+            }
+            Function *Target = owned(Callee);
+            if (!Target && isCrossPackageTarget(Callee)) { Target = getOrCreateCrossPackageStub(Callee); }
             if (!Target) { continue; }
             SmallVector<Value *, 8> Args(Call->args());
-            Args.push_back(Clone.getArg(Clone.arg_size() - 1));
+            Args.push_back(Owner);
             SmallVector<OperandBundleDef, 1> Bundles;
             Call->getOperandBundlesAsDefs(Bundles);
             CallBase *New;
@@ -393,18 +759,33 @@ private:
         }
     }
 
+    Module &M;
+    LLVMContext &Ctx;
+    PointerType *PtrTy;
+    IntegerType *I32Ty;
+    Type *VoidTy;
+    GlobalVariable *MapHead = nullptr;
+    Function *LookupFn = nullptr;
+    SmallPtrSet<const Function *, 16> ImportSet;
+    SmallVector<std::pair<Function *, Function *>, 16> ImportPairs;
+    SmallVector<std::pair<Function *, Function *>, 32> ClonedDefs;
     DenseMap<Function *, Function *> Targets;
     SmallPtrSet<Function *, 32> Suspending;
     SmallVector<Function *, 16> Pending;
 };
 } // namespace
 
-// Replaces each root that can reach an import by its owner-carrying clone.
-extern "C" void LLVMSelfhostThreadJspiOwner(LLVMValueRef *Roots, uint32_t RootCount, LLVMValueRef *Imports,
-    LLVMValueRef *Fibers, uint32_t ImportCount)
+// Threads private JSPI owners through direct, indirect, closure and
+// cross-package calls, and tags the module for fiber stack-bound checks.
+extern "C" void LLVMSelfhostThreadJspiOwner(LLVMModuleRef ModRef, LLVMValueRef *Roots, uint32_t RootCount,
+    LLVMValueRef *Imports, LLVMValueRef *Fibers, LLVMValueRef *Legacies, uint32_t ImportCount)
 {
-    JspiOwnerThreader Threader(Imports, Fibers, ImportCount);
-    for (uint32_t I = 0; I != RootCount; ++I) { Roots[I] = wrap(Threader.run(unwrap<Function>(Roots[I]))); }
+    Module &M = *unwrap(ModRef);
+    M.setModuleFlag(Module::Override, "cj.wasm.stack_switching", 1u);
+    JspiOwnerThreader Threader(M, Imports, Fibers, Legacies, ImportCount);
+    for (uint32_t I = 0; I != RootCount; ++I) { Roots[I] = wrap(Threader.runRoot(unwrap<Function>(Roots[I]))); }
+    Threader.materializeExportedAndAddressTaken();
+    Threader.finalizeMap();
 }
 
 extern "C" LLVMBasicBlockRef LLVMSelfhostCloneBasicBlock(

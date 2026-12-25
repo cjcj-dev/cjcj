@@ -34,6 +34,7 @@ class WasmJspiLowering {
             if (binding.kind == "import") {
                 if (!declared) { continue }
                 let adapter = define(binding.symbol + ".jspi.adapter", nothing, [ptr])
+                AddFnStringAttr(adapter, "cj-wasm-frameless")
                 imports.add((target, adapter,
                     emitImport(target, adapter, binding.symbol + ".jspi.fiber", true),
                     emitImport(target, adapter, binding.symbol + ".jspi.legacy", false)))
@@ -42,18 +43,19 @@ class WasmJspiLowering {
                 roots.add((binding.symbol, target))
             }
         }
-        if (imports.isEmpty()) { return }
         try (rootRefs = LibC.malloc<LLVMValueRef>(count: roots.size + 1).asResource(),
-            importRefs = LibC.malloc<LLVMValueRef>(count: imports.size).asResource(),
-            fiberRefs = LibC.malloc<LLVMValueRef>(count: imports.size).asResource()) {
+            importRefs = LibC.malloc<LLVMValueRef>(count: imports.size + 1).asResource(),
+            fiberRefs = LibC.malloc<LLVMValueRef>(count: imports.size + 1).asResource(),
+            legacyRefs = LibC.malloc<LLVMValueRef>(count: imports.size + 1).asResource()) {
             unsafe {
                 for (i in 0..roots.size) { (rootRefs.value + i).write(roots[i][1]) }
                 for (i in 0..imports.size) {
                     (importRefs.value + i).write(imports[i][0])
                     (fiberRefs.value + i).write(imports[i][2])
+                    (legacyRefs.value + i).write(imports[i][3])
                 }
-                LLVMSelfhostThreadJspiOwner(rootRefs.value, UInt32(roots.size), importRefs.value, fiberRefs.value,
-                    UInt32(imports.size))
+                LLVMSelfhostThreadJspiOwner(module.raw, rootRefs.value, UInt32(roots.size), importRefs.value,
+                    fiberRefs.value, legacyRefs.value, UInt32(imports.size))
                 for (i in 0..roots.size) {
                     let owned = (rootRefs.value + i).read()
                     if (owned.toUIntNative() != roots[i][1].toUIntNative()) { threaded[roots[i][0]] = owned }
@@ -75,45 +77,101 @@ class WasmJspiLowering {
         let run = define(symbol + ".jspi.run", nothing, [ptr])
         emitForward(inner, run, owned)
 
+        if (!suspends) {
+            return emitOrdinaryExport(run, symbol, params, result, block)
+        }
+
         let guarded = define(symbol + ".jspi.guarded", nothing, [ptr])
-        let body = if (suspends) { define(symbol + ".jspi.body", nothing, [ptr, ptr]) } else { LLVMNullValue() }
+        let body = define(symbol + ".jspi.body", nothing, [ptr, ptr])
         unsafe {
             start(guarded)
-            if (suspends) {
-                // On the fiber: release covers handle conversion and the reactor scope too.
-                let data = LLVMGetParam(guarded, 0u32)
-                enterReactor(guarded, run, data, LLVMBuildLoad2(ir, ptr, field(block, data, 0), label))
-                LLVMBuildRetVoid(ir)
-                start(body)
-                let frame = LLVMGetParam(body, 1u32)
-                LLVMBuildStore(ir, LLVMGetParam(body, 0u32), field(block, frame, 0))
-                call(runtime("cjw_call_with_cleanup", nothing, [ptr, ptr, ptr]), [guarded, frame, release()])
-            } else {
-                call(runtime("cjw_call_with_cleanup", nothing, [ptr, ptr, ptr]),
-                    [run, LLVMGetParam(guarded, 0u32), release()])
-            }
+            // On the fiber: release covers handle conversion and the reactor scope too.
+            let data = LLVMGetParam(guarded, 0u32)
+            enterReactor(guarded, run, data, LLVMBuildLoad2(ir, ptr, field(block, data, 0), label))
+            LLVMBuildRetVoid(ir)
+            start(body)
+            let frame = LLVMGetParam(body, 1u32)
+            LLVMBuildStore(ir, LLVMGetParam(body, 0u32), field(block, frame, 0))
+            call(runtime("cjw_call_with_cleanup", nothing, [ptr, ptr, ptr]), [guarded, frame, release()])
             LLVMBuildRetVoid(ir)
 
             let stub = define(symbol, result, params.toArray(), exported: true)
+            AddFnStringAttr(stub, "cj-wasm-frameless")
             start(stub)
+            // Reject unready/disposed reactors before allocating the call block or slab.
+            guardReactorReady(stub)
             let size = LLVMBuildTrunc(ir, LLVMSizeOf(block), i32, label)
-            let data = call(runtime("malloc", ptr, [i32]), [size])
+            let heapData = call(runtime("malloc", ptr, [i32]), [size])
             let ready = append(stub)
             let failed = append(stub)
-            LLVMBuildCondBr(ir, LLVMBuildICmp(ir, INT_EQ, data, LLVMConstNull(ptr), label), failed, ready)
+            LLVMBuildCondBr(ir, LLVMBuildICmp(ir, INT_EQ, heapData, LLVMConstNull(ptr), label), failed, ready)
             LLVMPositionBuilderAtEnd(ir, failed)
             call(runtime("llvm.trap", nothing, []), [])
             LLVMBuildUnreachable(ir)
             LLVMPositionBuilderAtEnd(ir, ready)
-            for (i in 0..params.size) { LLVMBuildStore(ir, LLVMGetParam(stub, UInt32(i)), field(block, data, i + 1)) }
-            if (suspends) { call(runtime("cjw_jspi_entry", nothing, [ptr, ptr]), [body, data]) }
-            else { enterReactor(stub, guarded, data, LLVMNullValue()) }
+            for (i in 0..params.size) { LLVMBuildStore(ir, LLVMGetParam(stub, UInt32(i)), field(block, heapData, i + 1)) }
+            call(runtime("cjw_jspi_entry", nothing, [ptr, ptr]), [body, heapData])
             let value = if (isVoid(result)) { LLVMNullValue() }
-                else { LLVMBuildLoad2(ir, result, field(block, data, params.size + 1), label) }
-            call(runtime("free", nothing, [ptr]), [data])
+                else { LLVMBuildLoad2(ir, result, field(block, heapData, params.size + 1), label) }
+            call(runtime("free", nothing, [ptr]), [heapData])
             if (isVoid(result)) { LLVMBuildRetVoid(ir) } else { LLVMBuildRet(ir, value) }
             return stub
         }
+    }
+
+    // Ordinary exports stay frameless in the exported stub, reject synchronous
+    // reentry while a fiber is active before allocating any frame or heap block,
+    // and pass arguments on the host stack inside a noinline helper so rejection
+    // or unwinding can never leak heap memory.
+    private func emitOrdinaryExport(run: LLVMValueRef, symbol: String, params: ArrayList<LLVMTypeRef>,
+        result: LLVMTypeRef, block: LLVMTypeRef): LLVMValueRef {
+        let host = define(symbol + ".jspi.host", result, params.toArray())
+        AddFnAttr(host, "noinline")
+        unsafe {
+            start(host)
+            let data = if (params.isEmpty() && isVoid(result)) { LLVMConstNull(ptr) }
+                else { LLVMBuildAlloca(ir, block, label) }
+            for (i in 0..params.size) { LLVMBuildStore(ir, LLVMGetParam(host, UInt32(i)), field(block, data, i + 1)) }
+            enterReactor(host, run, data, LLVMNullValue())
+            if (isVoid(result)) { LLVMBuildRetVoid(ir) }
+            else { LLVMBuildRet(ir, LLVMBuildLoad2(ir, result, field(block, data, params.size + 1), label)) }
+
+            let stub = define(symbol, result, params.toArray(), exported: true)
+            AddFnStringAttr(stub, "cj-wasm-frameless")
+            start(stub)
+            let limit = call(runtime("cjw_jspi_stack_limit", i32, []), [])
+            let fiberActive = LLVMBuildICmp(ir, INT_NE, limit, LLVMConstNull(i32), label)
+            let trapBB = append(stub)
+            let checkReactor = append(stub)
+            LLVMBuildCondBr(ir, fiberActive, trapBB, checkReactor)
+            LLVMPositionBuilderAtEnd(ir, trapBB)
+            call(runtime("llvm.trap", nothing, []), [])
+            LLVMBuildUnreachable(ir)
+            LLVMPositionBuilderAtEnd(ir, checkReactor)
+            guardReactorReady(stub)
+            let forwardArgs = ArrayList<LLVMValueRef>()
+            for (i in 0..params.size) { forwardArgs.add(LLVMGetParam(stub, UInt32(i))) }
+            let value = call(host, forwardArgs.toArray())
+            if (isVoid(result)) { LLVMBuildRetVoid(ir) } else { LLVMBuildRet(ir, value) }
+            return stub
+        }
+    }
+
+    // Traps on INITIALIZING (1), FAILED (3), or DISPOSED (4) before allocating.
+    // State 0 (UNINIT, executable mode) and 2 (READY) proceed.
+    private unsafe func guardReactorReady(fn: LLVMValueRef): Unit {
+        let state = call(runtime("cjw_reactor_state", i32, []), [])
+        let notUninit = LLVMBuildICmp(ir, INT_NE, state, LLVMConstNull(i32), label)
+        let notReady = LLVMBuildICmp(ir, INT_NE, state, LLVMConstInt(i32, 2u64, 0), label)
+        let bad = LLVMBuildAnd(ir, notUninit, notReady, label)
+        let fail = append(fn)
+        let ok = append(fn)
+        LLVMBuildCondBr(ir, bad, fail, ok)
+        LLVMPositionBuilderAtEnd(ir, fail)
+        call(runtime("cjw_reactor_fail_initialization", nothing, []), [])
+        call(runtime("llvm.trap", nothing, []), [])
+        LLVMBuildUnreachable(ir)
+        LLVMPositionBuilderAtEnd(ir, ok)
     }
 
     // Executables never initialize the library reactor, so state 0 calls directly.
@@ -263,4 +321,5 @@ class WasmJspiLowering {
     }
 
     private static const INT_EQ: Int32 = 32
+    private static const INT_NE: Int32 = 33
 }
