@@ -1032,27 +1032,88 @@ private class ArenaEscapeGraph {
     }
 
     private func FixedMembers(owner: ArenaConcreteClass, depth: Int64): Bool {
+        if (!owner.HasExpectedArity()) { return false }
+        let frame = LayoutSubstFrame(owner.def, owner.TypeArgs(), None)
         for (i in 0..owner.def.members.len) {
-            if (!FixedLayout(owner.MemberType(i) ?? return false, depth)) { return false }
+            if (!FixedTypeLayout(owner.RawMemberType(i), Some(frame), depth)) { return false }
+        }
+        return true
+    }
+
+    private func FixedStructMembers(frame: LayoutSubstFrame, depth: Int64): Bool {
+        if (!frame.HasExpectedArity(types)) { return false }
+        for (i in 0..frame.def.members.len) {
+            let memberTy = types.ReadMember(types.DeclarationIdAt(frame.def.members, i)).typeId
+            if (!FixedTypeLayout(memberTy, Some(frame), depth)) { return false }
+        }
+        return true
+    }
+
+    private func FixedEnumPayloads(frame: LayoutSubstFrame, depth: Int64): Bool {
+        if (!frame.HasExpectedArity(types)) { return false }
+        for (i in 0..frame.def.constructors.len) {
+            let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(frame.def.constructors, i))
+            for (j in 0..ctor.payloadTypes.len) {
+                let payloadTy = types.DeclarationIdAt(ctor.payloadTypes, j)
+                if (!FixedTypeLayout(payloadTy, Some(frame), depth)) { return false }
+            }
+        }
+        return true
+    }
+
+    private func AllGenericsBound(ty: ChirTypeId, env: Option<LayoutSubstFrame>, depth: Int64): Bool {
+        if (depth == 0 || ty == ARENA_INVALID_ID) { return false }
+        if (!IsGenericRelated(types, ty)) { return true }
+        let frame = env ?? return false
+        let row = types.ReadType(ty)
+        if (row.typeKind == TypeKind.TYPE_GENERIC) {
+            let bound = frame.BoundArgument(types, ty) ?? return false
+            return AllGenericsBound(bound, frame.parent, depth - 1)
+        }
+        for (i in 0..row.argLen) {
+            if (!AllGenericsBound(types.TypeArgument(ty, i), env, depth - 1)) { return false }
         }
         return true
     }
 
     private func FixedLayout(ty: ChirTypeId, depth: Int64): Bool {
+        FixedTypeLayout(ty, None, depth)
+    }
+
+    private func FixedTypeLayout(ty: ChirTypeId, env: Option<LayoutSubstFrame>, depth: Int64): Bool {
         if (depth == 0 || ty == ARENA_INVALID_ID) { return false }
         if (EscapePlainValue(types, ty)) { return true }
         let row = types.ReadType(ty)
+        if (row.typeKind == TypeKind.TYPE_GENERIC) {
+            let frame = env ?? return false
+            let bound = frame.BoundArgument(types, ty) ?? return false
+            return FixedTypeLayout(bound, frame.parent, depth - 1)
+        }
+        if (env.isSome() && !IsGenericRelated(types, ty)) {
+            return FixedTypeLayout(ty, None, depth)
+        }
         return match (row.typeKind) {
+            case TypeKind.TYPE_CSTRING => true
             case TypeKind.TYPE_CLASS | TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_BOXTYPE | TypeKind.TYPE_FUNC |
-                TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING => true
+                TypeKind.TYPE_CPOINTER =>
+                AllGenericsBound(ty, env, depth)
             case TypeKind.TYPE_REFTYPE | TypeKind.TYPE_TUPLE | TypeKind.TYPE_VARRAY =>
                 for (i in 0..row.argLen) {
-                    if (!FixedLayout(types.TypeArgument(ty, i), depth - 1)) { return false }
+                    if (!FixedTypeLayout(types.TypeArgument(ty, i), env, depth - 1)) { return false }
                 }
                 true
             case TypeKind.TYPE_STRUCT =>
-                let owner = ArenaConcreteClass.Of(types, ty) ?? return false
-                owner.def.genericParams.len == 0 && FixedMembers(owner, depth - 1)
+                if (row.defId == ARENA_INVALID_ID) { return false }
+                let rawArgs = Array<ChirTypeId>(Int64(row.argLen), { i => types.TypeArgument(ty, UInt32(i)) })
+                for (arg in rawArgs where !AllGenericsBound(arg, env, depth - 1)) { return false }
+                let frame = LayoutSubstFrame(types.ReadDefinition(row.defId), rawArgs, env)
+                !frame.def.isInterface && FixedStructMembers(frame, depth - 1)
+            case TypeKind.TYPE_ENUM =>
+                if (row.defId == ARENA_INVALID_ID) { return false }
+                let rawArgs = Array<ChirTypeId>(Int64(row.argLen), { i => types.TypeArgument(ty, UInt32(i)) })
+                for (arg in rawArgs where !AllGenericsBound(arg, env, depth - 1)) { return false }
+                let frame = LayoutSubstFrame(types.ReadDefinition(row.defId), rawArgs, env)
+                FixedEnumPayloads(frame, depth - 1)
             case _ => false
         }
     }
@@ -1111,5 +1172,45 @@ private class ArenaEscapeGraph {
             }
         }
         return ArenaEscapeFunctionFacts(values, states, modes, regions, candidates.toArray(), rejected.toArray(), summary)
+    }
+}
+
+private class LayoutSubstFrame {
+    let def: DefSlot
+    let rawArgs: Array<ChirTypeId>
+    let parent: Option<LayoutSubstFrame>
+
+    init(def: DefSlot, rawArgs: Array<ChirTypeId>, parent: Option<LayoutSubstFrame>) {
+        this.def = def
+        this.rawArgs = rawArgs
+        this.parent = parent
+    }
+
+    func HasExpectedArity(types: ChirTypeReader): Bool {
+        let arity = if (def.genericParams.len != 0) {
+            def.genericParams.len
+        } else if (def.typeId == ARENA_INVALID_ID) {
+            0u32
+        } else {
+            types.ReadType(def.typeId).argLen
+        }
+        return Int64(arity) == rawArgs.size
+    }
+
+    func BoundArgument(types: ChirTypeReader, ty: ChirTypeId): Option<ChirTypeId> {
+        for (i in 0..rawArgs.size) {
+            let param = if (def.genericParams.len != 0) {
+                if (UInt32(i) < def.genericParams.len) { types.DeclarationIdAt(def.genericParams, UInt32(i)) }
+                else { ARENA_INVALID_ID }
+            } else if (def.typeId != ARENA_INVALID_ID && UInt32(i) < types.ReadType(def.typeId).argLen) {
+                types.TypeArgument(def.typeId, UInt32(i))
+            } else {
+                ARENA_INVALID_ID
+            }
+            if (param == ty) {
+                return if (rawArgs[i] == ARENA_INVALID_ID) { None } else { Some(rawArgs[i]) }
+            }
+        }
+        return None
     }
 }

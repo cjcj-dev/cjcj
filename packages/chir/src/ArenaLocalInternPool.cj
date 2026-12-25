@@ -76,6 +76,23 @@ public class ArenaLocalInternPool <: ChirTypeInterner {
         return InternLocalType(descriptor, args)
     }
 
+    public func LookupType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        if (!args.any({ arg => ArenaIsProvisionalId(arg) })) {
+            let id = types.LookupType(descriptor, args)
+            if (id != ARENA_INVALID_ID) { return id }
+        }
+        let hash = ArenaTypeHash(descriptor, args)
+        var current = typeHeads.get(hash) ?? ARENA_INVALID_ID
+        while (current != ARENA_INVALID_ID) {
+            let existing = ReadType(current)
+            if (ArenaSameTypeDescriptor(existing, descriptor) && SameArguments(existing, args)) {
+                return current
+            }
+            current = typeNext[ArenaProvisionalIndex(current)]
+        }
+        return ARENA_INVALID_ID
+    }
+
     private func Provisional(index: Int64): UInt32 {
         ArenaRequire(index < Int64(ARENA_PROVISIONAL_BIT - 1), "arena local intern pool exhausted")
         return ARENA_PROVISIONAL_BIT | UInt32(index)

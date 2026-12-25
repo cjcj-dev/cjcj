@@ -93,6 +93,7 @@ public interface ChirTypeReader {
     func ExtendsOfBuiltin(kind: TypeKind): Array<DefId>
     func TypeCount(): UInt32
     func ReadType(id: ChirTypeId): TypeSlot
+    func LookupType(row: TypeSlot, args: Array<ChirTypeId>): ChirTypeId
     func TypeArgument(id: ChirTypeId, index: UInt32): ChirTypeId
     func TypeAuxiliary(id: ChirTypeId, index: UInt32): ChirTypeId
     func ReadString(id: StrId): String

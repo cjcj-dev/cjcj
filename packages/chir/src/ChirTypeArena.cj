@@ -868,7 +868,7 @@ public class ChirTypeArena <: ChirTypeInterner {
         return ARENA_INVALID_ID
     }
 
-    func LookupType(row: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+    public func LookupType(row: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         if (!readOnly) { synchronized(mutex) { return LookupTypeImpl(row, args) } }
         return LookupTypeImpl(row, args)
     }

@@ -27,15 +27,40 @@ class ArenaConcreteClass {
         return Some(ArenaConcreteClass(types, row.defId, args))
     }
 
-    // None when the answer would be a compound type that mentions a parameter,
-    // such as Array<T>: naming its instance could require a new type.
-    private func Resolve(ty: ChirTypeId): Option<ChirTypeId> {
-        if (ty == ARENA_INVALID_ID) { return None }
-        if (!IsGenericRelated(types, ty)) { return Some(ty) }
+    func Arity(): UInt32 {
+        if (def.genericParams.len != 0) { return def.genericParams.len }
+        if (def.typeId == ARENA_INVALID_ID) { return 0 }
+        return types.ReadType(def.typeId).argLen
+    }
+
+    func HasExpectedArity(): Bool { Int64(Arity()) == args.size }
+
+    func TypeArgs(): Array<ChirTypeId> { args }
+
+    func BoundArgument(ty: ChirTypeId): Option<ChirTypeId> {
         for (i in 0..args.size) {
-            if (Parameter(UInt32(i)) == ty) { return if (args[i] == ARENA_INVALID_ID) { None } else { Some(args[i]) } }
+            if (Parameter(UInt32(i)) == ty) {
+                return if (args[i] == ARENA_INVALID_ID) { None } else { Some(args[i]) }
+            }
         }
         return None
+    }
+
+    // Substitute concrete type arguments through parameters and compound types
+    // using read-only lookups on the frozen type arena.
+    func Resolve(ty: ChirTypeId): Option<ChirTypeId> {
+        if (ty == ARENA_INVALID_ID) { return None }
+        if (!IsGenericRelated(types, ty)) { return Some(ty) }
+        if (let Some(bound) <- BoundArgument(ty)) { return Some(bound) }
+        let row = types.ReadType(ty)
+        if (row.typeKind == TypeKind.TYPE_GENERIC || row.argLen == 0) { return None }
+        let resolved = Array<ChirTypeId>(Int64(row.argLen), repeat: ARENA_INVALID_ID)
+        for (i in 0..row.argLen) {
+            let arg = Resolve(types.TypeArgument(ty, i)) ?? return None
+            resolved[Int64(i)] = arg
+        }
+        let found = types.LookupType(row, resolved)
+        return if (found == ARENA_INVALID_ID) { None } else { Some(found) }
     }
 
     private func Parameter(index: UInt32): ChirTypeId {
@@ -48,9 +73,13 @@ class ArenaConcreteClass {
         return types.TypeArgument(def.typeId, index)
     }
 
+    func RawMemberType(index: UInt32): ChirTypeId {
+        types.ReadMember(types.DeclarationIdAt(def.members, index)).typeId
+    }
+
     // `index` counts only the members this class declares itself.
     func MemberType(index: UInt32): Option<ChirTypeId> {
-        Resolve(types.ReadMember(types.DeclarationIdAt(def.members, index)).typeId)
+        Resolve(RawMemberType(index))
     }
 
     // An argument that cannot be resolved stays invalid. It matters only if a

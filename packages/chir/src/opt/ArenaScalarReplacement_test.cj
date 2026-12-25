@@ -35,6 +35,40 @@ class ArenaScalarReplacementTest {
         return def
     }
 
+    private func GenericStruct(ir: OptIR, name: String, params: Array<ChirTypeId>, fields: Array<ChirTypeId>): DefId {
+        let def = ir.Nominal(CustomDefKind.TYPE_STRUCT, ir.pkg.name, name, source: name)
+        ir.SetNominalType(def, ir.types.GetStructTy(def, params))
+        var row = ir.types.ReadDefinition(def)
+        row.genericParams = ir.types.StoreDeclarationIds(params)
+        ir.types.SetDefinition(def, row)
+        for (i in 0..fields.size) { ir.Field(def, "field" + i.toString(), fields[i]) }
+        return def
+    }
+
+    private func OptionEnum(ir: OptIR, param: ChirTypeId): DefId {
+        let def = ir.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
+        let ty = ir.types.GetEnumTy(def, [param])
+        ir.SetNominalType(def, ty)
+        var noneCtor = ArenaEnumConstructorSlot()
+        noneCtor.name = ir.types.InternString("None")
+        noneCtor.mangledName = ir.types.InternString("None")
+        noneCtor.signature = ty
+        var someCtor = ArenaEnumConstructorSlot()
+        someCtor.name = ir.types.InternString("Some")
+        someCtor.mangledName = ir.types.InternString("Some")
+        someCtor.payloadTypes = ir.types.StoreDeclarationIds([param])
+        someCtor.signature = ir.types.GetFuncTy([param], ty)
+        var row = ir.types.ReadDefinition(def)
+        row.genericParams = ir.types.StoreDeclarationIds([param])
+        row.attrBits = ArenaAttr(Attribute.IMPORTED)
+        row.constructors = ir.types.StoreDeclarationIds([
+            ir.types.AddEnumConstructor(noneCtor),
+            ir.types.AddEnumConstructor(someCtor)
+        ])
+        ir.types.SetDefinition(def, row)
+        return def
+    }
+
     private func ImportedObject(ir: OptIR): ChirTypeId {
         let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Object", source: "Object")
         let ty = ir.types.GetClassTy(def, [])
@@ -876,5 +910,289 @@ class ArenaScalarReplacementTest {
         CheckUnchanged(caller)
         @Expect(Exprs(caller, ExprKind.CLASS_STATIC_CAST).size, 3)
         @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 4)
+    }
+
+    @TestCase
+    func ConcreteGenericCompositeOptionAndNestedStructLinearSroa(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let object = ImportedObject(ir)
+        let optT = ir.types.InternGenericType("OptT", "OptT")
+        let optDef = OptionEnum(ir, optT)
+        let a = ir.types.InternGenericType("A", "A")
+        let b = ir.types.InternGenericType("B", "B")
+        let pairDef = GenericStruct(ir, "Pair", [a, b], [a, b])
+        let t = ir.types.InternGenericType("T", "T")
+        // Holder<T> embeds Option<T>, Pair<T, Int64>, (T, Bool), and an unaccessed Option<(T, T)>.
+        let holderDef = GenericClass(ir, "Holder", [t], [
+            ir.types.GetEnumTy(optDef, [t]),
+            ir.types.GetStructTy(pairDef, [t, int]),
+            ir.types.GetTupleTy([t, bool]),
+            ir.types.GetEnumTy(optDef, [ir.types.GetTupleTy([t, t])])
+        ], base: object)
+
+        let optInt = ir.types.GetEnumTy(optDef, [int])
+        let pairInt = ir.types.GetStructTy(pairDef, [int, int])
+        let tupleIntBool = ir.types.GetTupleTy([int, bool])
+        let holderInt = ir.types.GetClassTy(holderDef, [int])
+
+        let caller = ir.Declare(ir.types.GetFuncTy([optInt, int, int, tupleIntBool], optInt), "compositeLinear")
+        let entry = caller.Group().Block()
+        let localPair = entry.Allocate(ir.types.GetRefTy(pairInt), pairInt)
+        entry.emit.CreateStoreElementRef(caller.Param(1), localPair, [0], entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(2), localPair, [1], entry.id)
+        let pairFirst = entry.emit.CreateField(int, localPair, [0], entry.id)
+        let pairSecond = entry.emit.CreateField(int, localPair, [1], entry.id)
+
+        let raw = entry.Allocate(ir.types.GetRefTy(holderInt), holderInt)
+        let self = Registered(ir, entry, object, holderInt, raw)
+        entry.emit.CreateStoreElementRef(caller.Param(0), self, [0], entry.id)
+        // Exercise chained GET_ELEMENT_REF -> STORE_ELEMENT_REF / GET_ELEMENT_REF as produced by inlined struct init.
+        let pairAddr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(pairInt), self, [1], entry.id)
+        entry.emit.CreateStoreElementRef(pairFirst, pairAddr, [0], entry.id)
+        let secondAddr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(int), pairAddr, [1], entry.id)
+        entry.Store(pairSecond, secondAddr)
+        let tupleAddr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(tupleIntBool), self, [2], entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(1), tupleAddr, [0], entry.id)
+        entry.emit.CreateStoreElementRef(entry.BoolConst(true), tupleAddr, [1], entry.id)
+
+        let loadedSecond = entry.emit.CreateField(int, self, [1, 1], entry.id)
+        let loadedTupleElem = entry.emit.CreateField(int, self, [2, 0], entry.id)
+        let _ = entry.Binary(ExprKind.ADD, int, loadedSecond, loadedTupleElem)
+        let loadedOpt = entry.emit.CreateField(optInt, self, [0], entry.id)
+        let exit = entry.Exit(value: Some(loadedOpt))
+        let pkg = ir.Finish()
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(localPair.id), ArenaEscapeState.NoEscape)
+
+        let changed = ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2)
+        caller.Verify()
+        @Assert(changed, 3)
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 0)
+        @Expect(Exprs(caller, ExprKind.GET_ELEMENT_REF).size, 0)
+        @Expect(Exprs(caller, ExprKind.STORE_ELEMENT_REF).size, 0)
+        @Expect(Exprs(caller, ExprKind.FIELD).size, 0)
+        @Expect(caller.body.Operand(exit, 0), caller.Param(0).id)
+    }
+
+    @TestCase
+    func ConcreteGenericOptionAndNestedStructAcrossDiamondUseEntrySlots(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let optT = ir.types.InternGenericType("OptT", "OptT")
+        let optDef = OptionEnum(ir, optT)
+        let a = ir.types.InternGenericType("A", "A")
+        let b = ir.types.InternGenericType("B", "B")
+        let pairDef = GenericStruct(ir, "Pair", [a, b], [a, b])
+        let t = ir.types.InternGenericType("T", "T")
+        let holderDef = GenericClass(ir, "Holder", [t], [
+            ir.types.GetEnumTy(optDef, [t]),
+            ir.types.GetStructTy(pairDef, [t, int])
+        ])
+        let optInt = ir.types.GetEnumTy(optDef, [int])
+        let pairInt = ir.types.GetStructTy(pairDef, [int, int])
+        let holderInt = ir.types.GetClassTy(holderDef, [int])
+
+        let caller = ir.Declare(ir.types.GetFuncTy([bool, optInt, optInt, int], optInt), "compositeDiamond")
+        let root = caller.Group()
+        let entry = root.Block()
+        let left = root.Block()
+        let right = root.Block()
+        let join = root.Block()
+
+        let holder = entry.Allocate(ir.types.GetRefTy(holderInt), holderInt)
+        let heap = Def(caller, holder)
+        let ctorBlock = root.Block()
+        entry.Jump(ctorBlock)
+        ctorBlock.emit.CreateStoreElementRef(caller.Param(1), holder, [0], ctorBlock.id)
+        let pairRef = ctorBlock.emit.CreateGetElementRef(ir.types.GetRefTy(pairInt), holder, [1], ctorBlock.id)
+        ctorBlock.emit.CreateStoreElementRef(caller.Param(3), pairRef, [1], ctorBlock.id)
+        ctorBlock.Branch(caller.Param(0), left, right)
+        left.emit.CreateStoreElementRef(caller.Param(2), holder, [0], left.id)
+        left.emit.CreateStoreElementRef(left.Int(int, 9), holder, [1, 1], left.id)
+        left.Jump(join)
+        right.Jump(join)
+        let _ = join.emit.CreateField(int, holder, [1, 1], join.id)
+        join.Exit(value: Some(join.emit.CreateField(optInt, holder, [0], join.id)))
+
+        // Second function: whole-struct store `this.pair = initPair` in inlined ctor segment + subfield mutation/read across diamond.
+        let wholeFn = ir.Declare(ir.types.GetFuncTy([bool, optInt, pairInt], int), "wholePlusSubfieldDiamond")
+        let wg = wholeFn.Group()
+        let we = wg.Block()
+        let wc = wg.Block()
+        let wl = wg.Block()
+        let wr = wg.Block()
+        let wj = wg.Block()
+        let wh = we.Allocate(ir.types.GetRefTy(holderInt), holderInt)
+        let wheap = Def(wholeFn, wh)
+        we.Jump(wc)
+        wc.emit.CreateStoreElementRef(wholeFn.Param(1), wh, [0], wc.id)
+        wc.emit.CreateStoreElementRef(wholeFn.Param(2), wh, [1], wc.id)
+        wc.Branch(wholeFn.Param(0), wl, wr)
+        wl.emit.CreateStoreElementRef(wl.Int(int, 42), wh, [1, 1], wl.id)
+        wl.Jump(wj)
+        wr.Jump(wj)
+        let wFirst = wj.emit.CreateField(int, wh, [1, 0], wj.id)
+        let wSecond = wj.emit.CreateField(int, wh, [1, 1], wj.id)
+        wj.Exit(value: Some(wj.Binary(ExprKind.ADD, int, wFirst, wSecond)))
+
+        let pkg = ir.Finish()
+        caller.Verify()
+        wholeFn.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(holder.id), ArenaEscapeState.NoEscape)
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(wholeFn.body).EscapeState(wh.id), ArenaEscapeState.NoEscape)
+
+        let changed = ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2)
+        caller.Verify()
+        wholeFn.Verify()
+        @Assert(changed, 2)
+        @Expect(caller.body.IsDeleted(heap))
+        @Expect(wholeFn.body.IsDeleted(wheap))
+        @Expect(Exprs(caller, ExprKind.GET_ELEMENT_REF).size, 0)
+        @Expect(Exprs(caller, ExprKind.STORE_ELEMENT_REF).size, 0)
+        @Expect(Exprs(caller, ExprKind.FIELD).size, 0)
+        let allocs = Exprs(caller, ExprKind.ALLOCATE)
+        @Assert(allocs.size, 2)
+        let slotTypes = allocs.map({ e => ArenaPayloadType(caller.body, e) })
+        @Expect(slotTypes.contains(optInt))
+        @Expect(slotTypes.contains(int))
+        let wAllocs = Exprs(wholeFn, ExprKind.ALLOCATE)
+        @Assert(wAllocs.size, 2)
+        let wSlotTypes = wAllocs.map({ e => ArenaPayloadType(wholeFn.body, e) })
+        @Expect(wSlotTypes.contains(optInt))
+        @Expect(wSlotTypes.contains(pairInt))
+    }
+
+    @TestCase
+    func UninitializedCompositeAcrossDiamondAndEscapingOptionPayloadStaySound(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let optT = ir.types.InternGenericType("OptT", "OptT")
+        let optDef = OptionEnum(ir, optT)
+        let t = ir.types.InternGenericType("T", "T")
+        let holderDef = GenericClass(ir, "Holder", [t], [ir.types.GetEnumTy(optDef, [t])])
+
+        // Counterexample 1: Option<Int64> field NOT definitely initialized in allocBlock cannot synthesize a zero literal.
+        let optInt = ir.types.GetEnumTy(optDef, [int])
+        let holderInt = ir.types.GetClassTy(holderDef, [int])
+        let uninit = ir.Declare(ir.types.GetFuncTy([bool, optInt], optInt), "uninitOptionDiamond")
+        let g1 = uninit.Group()
+        let e1 = g1.Block()
+        let arm1 = g1.Block()
+        let arm2 = g1.Block()
+        let join1 = g1.Block()
+        let h1 = e1.Allocate(ir.types.GetRefTy(holderInt), holderInt)
+        e1.Branch(uninit.Param(0), arm1, arm2)
+        arm1.emit.CreateStoreElementRef(uninit.Param(1), h1, [0], arm1.id)
+        arm1.Jump(join1)
+        arm2.Jump(join1)
+        join1.Exit(value: Some(join1.emit.CreateField(optInt, h1, [0], join1.id)))
+
+        // Counterexample 2: Unspecialized generic struct Pair<U, Int64> stays untouched.
+        let a = ir.types.InternGenericType("A", "A")
+        let b = ir.types.InternGenericType("B", "B")
+        let pairDef = GenericStruct(ir, "Pair", [a, b], [a, b])
+        let u = ir.types.InternGenericType("U", "U")
+        let openPair = ir.types.GetStructTy(pairDef, [u, int])
+        let openFn = ir.Declare(ir.types.GetFuncTy([u, int], int), "openStruct", generics: [u])
+        let e2 = openFn.Group().Block()
+        let p2 = e2.Allocate(ir.types.GetRefTy(openPair), openPair)
+        e2.emit.CreateStoreElementRef(openFn.Param(0), p2, [0], e2.id)
+        e2.emit.CreateStoreElementRef(openFn.Param(1), p2, [1], e2.id)
+        e2.Exit(value: Some(e2.emit.CreateField(int, p2, [1], e2.id)))
+
+        // Counterexample 3: Reference stored inside Holder<Ref<Child>>.opt: Option<Ref<Child>> and extracted + returned
+        // MUST mark the Child allocation as ArgEscape (not scalarized), while the non-escaping Holder IS scalarized!
+        let (_, childTy) = Class(ir, "Child", [int])
+        let childRef = ir.types.GetRefTy(childTy)
+        let optChild = ir.types.GetEnumTy(optDef, [childRef])
+        let holderChild = ir.types.GetClassTy(holderDef, [childRef])
+        let someTuple = ir.types.GetTupleTy([bool, childRef])
+        let extractFn = ir.Declare(ir.types.GetFuncTy([int], childRef), "extractEscapingPayload")
+        let e3 = extractFn.Group().Block()
+        let child = e3.Allocate(childRef, childTy)
+        e3.emit.CreateStoreElementRef(extractFn.Param(0), child, [0], e3.id)
+        let someVal = e3.emit.CreateTuple(optChild, [e3.BoolConst(false), child], e3.id)
+        let holder = e3.Allocate(ir.types.GetRefTy(holderChild), holderChild)
+        let holderAlloc = Def(extractFn, holder)
+        let childAlloc = Def(extractFn, child)
+        e3.emit.CreateStoreElementRef(someVal, holder, [0], e3.id)
+        let readOpt = e3.emit.CreateField(optChild, holder, [0], e3.id)
+        let asTuple = e3.emit.CreateClassStaticCast(someTuple, readOpt, e3.id)
+        let extracted = e3.emit.CreateField(childRef, asTuple, [1], e3.id)
+        e3.Exit(value: Some(extracted))
+
+        // Counterexample 4: @C struct field inside class across diamond stays untouched.
+        let cstructDef = ir.Nominal(CustomDefKind.TYPE_STRUCT, ir.pkg.name, "CStructPair", source: "CStructPair")
+        let cstructTy = ir.types.GetStructTy(cstructDef, [])
+        ir.SetNominalType(cstructDef, cstructTy)
+        var crow = ir.types.ReadDefinition(cstructDef)
+        crow.isCStruct = true
+        ir.types.SetDefinition(cstructDef, crow)
+        ir.Field(cstructDef, "x", int)
+        let (_, cHolderTy) = Class(ir, "CStructHolder", [cstructTy])
+        let cstructFn = ir.Declare(ir.types.GetFuncTy([bool, cstructTy], cstructTy), "cstructDiamond")
+        let g4 = cstructFn.Group()
+        let e4 = g4.Block()
+        let a4 = g4.Block()
+        let b4 = g4.Block()
+        let j4 = g4.Block()
+        let ch = e4.Allocate(ir.types.GetRefTy(cHolderTy), cHolderTy)
+        e4.emit.CreateStoreElementRef(cstructFn.Param(1), ch, [0], e4.id)
+        e4.Branch(cstructFn.Param(0), a4, b4)
+        a4.Jump(j4)
+        b4.Jump(j4)
+        j4.Exit(value: Some(j4.emit.CreateField(cstructTy, ch, [0], j4.id)))
+
+        // Counterexample 5: Over-budget (>8 leaf fields) struct inside class across diamond stays untouched.
+        let wideStructDef = GenericStruct(ir, "Wide9", [], Array<ChirTypeId>(9, repeat: int))
+        let wideStructTy = ir.types.GetStructTy(wideStructDef, [])
+        let (_, wideHolderTy) = Class(ir, "WideHolder", [wideStructTy])
+        let wideFn = ir.Declare(ir.types.GetFuncTy([bool, wideStructTy], wideStructTy), "wideDiamond")
+        let g5 = wideFn.Group()
+        let e5 = g5.Block()
+        let a5 = g5.Block()
+        let b5 = g5.Block()
+        let j5 = g5.Block()
+        let wh = e5.Allocate(ir.types.GetRefTy(wideHolderTy), wideHolderTy)
+        e5.emit.CreateStoreElementRef(wideFn.Param(1), wh, [0], e5.id)
+        e5.Branch(wideFn.Param(0), a5, b5)
+        a5.Jump(j5)
+        b5.Jump(j5)
+        j5.Exit(value: Some(j5.emit.CreateField(wideStructTy, wh, [0], j5.id)))
+
+        // Counterexample 6: Partial subfield store `h.pair.second = x` before reading whole `h.pair` across diamond stays untouched.
+        let pairInt = ir.types.GetStructTy(pairDef, [int, int])
+        let (_, partialHolderTy) = Class(ir, "PartialPairHolder", [pairInt])
+        let partialFn = ir.Declare(ir.types.GetFuncTy([bool, int], pairInt), "partialSubfieldBeforeWholeLoad")
+        let g6 = partialFn.Group()
+        let e6 = g6.Block()
+        let a6 = g6.Block()
+        let b6 = g6.Block()
+        let j6 = g6.Block()
+        let ph = e6.Allocate(ir.types.GetRefTy(partialHolderTy), partialHolderTy)
+        e6.emit.CreateStoreElementRef(partialFn.Param(1), ph, [0, 1], e6.id)
+        e6.Branch(partialFn.Param(0), a6, b6)
+        a6.Jump(j6)
+        b6.Jump(j6)
+        j6.Exit(value: Some(j6.emit.CreateField(pairInt, ph, [0], j6.id)))
+
+        let pkg = ir.Finish()
+        CheckUnchanged(uninit)
+        CheckUnchanged(openFn)
+        CheckUnchanged(cstructFn)
+        CheckUnchanged(wideFn)
+        CheckUnchanged(partialFn)
+        extractFn.Verify()
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(extractFn.body)
+        @Expect(facts.EscapeState(holder.id), ArenaEscapeState.NoEscape)
+        @Expect(facts.EscapeState(child.id), ArenaEscapeState.ArgEscape)
+        @Assert(ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2), 1)
+        extractFn.Verify()
+        @Expect(extractFn.body.IsDeleted(holderAlloc), true)
+        @Expect(extractFn.body.IsDeleted(childAlloc), false)
     }
 }

@@ -291,7 +291,7 @@ private class ArenaFieldScalarizer {
             if (ArenaKind(body, user) == ExprKind.DEBUGEXPR && Discardable(user)) {
                 accesses.add((user, ""))
             } else if (boxed) {
-                if (!CollectUnbox(user, rootTy, accesses)) { return None }
+                if (!CollectUnbox(user, rootTy, paths, prefixes, accesses)) { return None }
             } else if (!CollectObjectUse(user, value, rootTy, paths, prefixes, accesses)) {
                 return None
             }
@@ -338,14 +338,55 @@ private class ArenaFieldScalarizer {
         for ((expr, _) in accesses) {
             if (bypass.contains(body.ReadLink(expr).parent)) { return false }
         }
-        let aggregates = AggregateSlots(alloc, boxed, accesses) ?? return false
-        // An aggregate slot occupies the frame like the fields it holds.
+        let distinctPaths = ArrayList<String>()
+        let seenPaths = HashSet<String>()
+        for ((_, path) in accesses where !path.isEmpty() && seenPaths.add(path)) {
+            distinctPaths.add(path)
+        }
+        let (initializedPaths, wholeInitializedMembers) = InitializedInAllocSegment(alloc, accesses)
+        let wholeAggregates = HashMap<String, ChirTypeId>()
+        for (p in distinctPaths) {
+            let member = TopMember(p)
+            if (p != member && seenPaths.contains(member)) {
+                if (boxed) { return false }
+                if (!wholeAggregates.contains(member)) {
+                    let mTy = wholeInitializedMembers.get(member) ??
+                        StoredBeforeUse(alloc, member, accesses, matchSubpaths: true) ?? return false
+                    if (!(IsStruct(types, mTy) || IsTuple(types, mTy))) { return false }
+                    wholeAggregates[member] = mTy
+                }
+            }
+        }
+        // Any remaining paths outside `wholeAggregates` must be pairwise prefix-disjoint.
+        for (i in 0..distinctPaths.size) {
+            let a = distinctPaths[i]
+            if (wholeAggregates.contains(TopMember(a))) { continue }
+            for (j in 0..distinctPaths.size where i != j) {
+                let b = distinctPaths[j]
+                if (!wholeAggregates.contains(TopMember(b)) && b.startsWith(a)) { return false }
+            }
+        }
+        let slotWidths = HashMap<String, Int64>()
+        for ((m, mTy) in wholeAggregates) {
+            slotWidths[m] = CompositeSlotWidth(mTy, ARENA_SROA_AGGREGATE_DEPTH) ?? return false
+        }
+        for ((expr, path) in accesses where !path.isEmpty()) {
+            let member = TopMember(path)
+            if (wholeAggregates.contains(member) || slotWidths.contains(path)) { continue }
+            let ty = AccessType(expr)
+            if (IsScalarSlotType(ty)) {
+                slotWidths[path] = 1
+            } else if (!boxed && (initializedPaths.contains(path) ||
+                StoredBeforeUse(alloc, path, accesses, matchSubpaths: false).isSome())) {
+                slotWidths[path] = CompositeSlotWidth(ty, ARENA_SROA_AGGREGATE_DEPTH) ?? return false
+            } else {
+                return false
+            }
+        }
         var width = 0i64
-        for ((_, ty) in aggregates) { width += SlotWidth(ty, ARENA_SROA_AGGREGATE_DEPTH) ?? return false }
-        let distinct = HashSet<String>()
-        for ((_, path) in accesses where !path.isEmpty() && !aggregates.contains(Member(path))) { distinct.add(path) }
-        width += distinct.size
-        if (width > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION || addedSlots + width > slotBudget) { return false }
+        for ((_, w) in slotWidths) { width += w }
+        if (width > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION ||
+            addedSlots + width > slotBudget) { return false }
         addedSlots += width
 
         body.Unfreeze()
@@ -353,38 +394,42 @@ private class ArenaFieldScalarizer {
         let loc = body.ReadExpr(alloc).packedLoc
         let slots = HashMap<String, ValId>()
         for ((expr, path) in accesses where !path.isEmpty()) {
-            let aggregate = aggregates.get(Member(path))
-            let key = if (aggregate.isSome()) { Member(path) } else { path }
+            let member = TopMember(path)
+            let aggTy = wholeAggregates.get(member)
+            let key = if (aggTy.isSome()) { member } else { path }
             if (slots.contains(key)) { continue }
-            let ty = aggregate ?? AccessType(expr)
+            let ty = aggTy ?? AccessType(expr)
             let slot = body.CreateValue(ARENA_LOCAL, ArenaOptRef((types as ChirTypeArena).getOrThrow(), ty))
             InsertAt(anchor, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(ty)], loc: loc)
+            if (boxed) {
+                InsertAt(alloc, ExprKind.STORE, [body.Operand(alloc, 0), slot], loc: loc)
+            } else if (aggTy.isNone() && IsScalarSlotType(ty)) {
+                // Execute the initialization at the original allocation site,
+                // including on each iteration when that site is inside a loop.
+                let initial = ZeroBefore(alloc, ty, loc)
+                InsertAt(alloc, ExprKind.STORE, [initial, slot], loc: loc)
+            }
             slots[key] = slot
-            // Every path to a read already stores the whole aggregate.
-            if (aggregate.isSome()) { continue }
-            let initial = if (boxed) { body.Operand(alloc, 0) } else { ZeroBefore(alloc, ty, loc) }
-            // Execute the initialization at the original allocation site,
-            // including on each iteration when that site is inside a loop.
-            InsertAt(alloc, ExprKind.STORE, [initial, slot], loc: loc)
         }
         for ((expr, path) in accesses where !path.isEmpty()) {
-            let member = Member(path)
-            let part = if (aggregates.contains(member)) { Indices(path[member.size..]) } else { Array<UInt64>() }
-            let slot = slots[if (aggregates.contains(member)) { member } else { path }]
+            let member = TopMember(path)
+            let useWhole = wholeAggregates.contains(member)
+            let slot = slots[if (useWhole) { member } else { path }]
+            let subIndices = if (useWhole && path != member) { SubIndices(path[member.size..]) } else { Array<UInt64>() }
             let loc = body.ReadExpr(expr).packedLoc
             if (IsStoreAccess(expr)) {
-                let kind = if (part.isEmpty()) { ExprKind.STORE } else { ExprKind.STORE_ELEMENT_REF }
-                InsertAt(expr, kind, [body.Operand(expr, 0), slot], payload: part, loc: loc)
+                let kind = if (subIndices.isEmpty()) { ExprKind.STORE } else { ExprKind.STORE_ELEMENT_REF }
+                InsertAt(expr, kind, [body.Operand(expr, 0), slot], payload: subIndices, loc: loc)
             } else {
                 let ty = AccessType(expr)
-                var address = slot
-                if (!part.isEmpty()) {
-                    address = body.CreateValue(ARENA_LOCAL, ArenaOptRef((types as ChirTypeArena).getOrThrow(), ty))
-                    InsertAt(expr, ExprKind.GET_ELEMENT_REF, [slot], result: address, payload: part, loc: loc)
+                var addr = slot
+                if (!subIndices.isEmpty()) {
+                    addr = body.CreateValue(ARENA_LOCAL, ArenaOptRef((types as ChirTypeArena).getOrThrow(), ty))
+                    InsertAt(expr, ExprKind.GET_ELEMENT_REF, [slot], result: addr, payload: subIndices, loc: loc)
                 }
                 let old = body.ReadExpr(expr).result
                 let result = body.CreateValue(ARENA_LOCAL, ty)
-                InsertAt(expr, ExprKind.LOAD, [address], result: result, loc: loc)
+                InsertAt(expr, ExprKind.LOAD, [addr], result: result, loc: loc)
                 body.ReplaceUses(old, result)
             }
             body.RemoveExpr(expr)
@@ -397,48 +442,14 @@ private class ArenaFieldScalarizer {
         return true
     }
 
-    // The member an access path starts in: "0/" for "0/1/", "box/" for a payload.
-    private func Member(path: String): String {
-        let end = path.indexOf("/") ?? return path
-        return path[..=end]
-    }
-
-    private func Indices(path: String): Array<UInt64> {
-        let indices = ArrayList<UInt64>()
-        for (index in path.split("/", removeEmpty: true)) { indices.add(UInt64.parse(index)) }
-        return indices.toArray()
-    }
-
-    private func IsAggregate(ty: ChirTypeId): Bool { IsStruct(types, ty) || IsTuple(types, ty) }
-
-    // Members read or written as a whole struct or tuple get one slot of that
-    // type. CodeGen gives it the storage of a source-level `var`, so its
-    // references stay typed, rooted and cleared on entry. CHIR has no zero
-    // literal for an aggregate; each path from the allocation must therefore
-    // store the whole member first, which also hides a previous iteration.
-    private func AggregateSlots(alloc: ExprId, boxed: Bool,
-        accesses: ArrayList<(ExprId, String)>): Option<HashMap<String, ChirTypeId>> {
-        let slots = HashMap<String, ChirTypeId>()
-        // A box is initialized with its whole payload, whichever parts are read.
-        if (boxed && !IsScalarSlotType(body.ReadValue(body.Operand(alloc, 0)).typeId)) { return None }
-        for ((expr, path) in accesses where !path.isEmpty()) {
-            let ty = AccessType(expr)
-            if (IsScalarSlotType(ty)) { continue }
-            if (!IsAggregate(ty)) { return None }
-            let member = Member(path)
-            if (!slots.contains(member)) {
-                slots[member] = StoredBeforeUse(alloc, member, accesses) ?? return None
-            }
-        }
-        return Some(slots)
-    }
-
-    // Walk from the allocation until a block's first access to the member. A
-    // walk that comes back to the allocation meets a new object there.
-    private func StoredBeforeUse(alloc: ExprId, member: String,
-        accesses: ArrayList<(ExprId, String)>): Option<ChirTypeId> {
+    // Walk from the allocation until a block's first access matching `target`
+    // (or any sub-path of `target` when `matchSubpaths` is true). A walk that
+    // comes back to the allocation meets a new object there.
+    private func StoredBeforeUse(alloc: ExprId, target: String,
+        accesses: ArrayList<(ExprId, String)>, matchSubpaths!: Bool = true): Option<ChirTypeId> {
         let first = HashMap<BlockId, (ExprId, String)>()
-        for ((expr, path) in accesses where !path.isEmpty() && Member(path) == member) {
+        for ((expr, path) in accesses where !path.isEmpty() &&
+            (path == target || (matchSubpaths && TopMember(path) == target))) {
             let block = body.ReadLink(expr).parent
             if (let Some((known, _)) <- first.get(block)) {
                 if (order[Int64(known)] <= order[Int64(expr)]) { continue }
@@ -454,47 +465,18 @@ private class ArenaFieldScalarizer {
             let block = work[i]
             i++
             if (let Some((expr, path)) <- first.get(block)) {
-                if (path != member || !IsStoreAccess(expr)) { return None }
+                if (path != target || !IsStoreAccess(expr)) { return None }
                 stored = Some(AccessType(expr))
                 continue
             }
             let term = body.ReadBlock(block).lastExpr
             if (term == ARENA_INVALID_ID) { continue }
             for (op in body.FirstSuccessor(term)..body.OperandCount(term)) {
-                let target = body.ReadValue(body.Operand(term, op)).meta
-                if (seen.add(target)) { work.add(target) }
+                let next = body.ReadValue(body.Operand(term, op)).meta
+                if (seen.add(next)) { work.add(next) }
             }
         }
         return stored
-    }
-
-    // Scalar fields an aggregate holds, or None if it holds anything a scalar
-    // slot could not.
-    private func SlotWidth(ty: ChirTypeId, depth: Int64): Option<Int64> {
-        if (IsScalarSlotType(ty)) { return Some(1) }
-        if (depth == 0 || !IsAggregate(ty)) { return None }
-        let count = if (IsTuple(types, ty)) { types.ReadType(ty).argLen } else {
-            types.ReadDefinition(types.ReadType(ty).defId).members.len
-        }
-        var width = 0i64
-        for (i in 0..count) {
-            width += SlotWidth(ValueMember(ty, UInt64(i)) ?? return None, depth - 1) ?? return None
-            if (width > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
-        }
-        return Some(if (width == 0) { 1 } else { width })
-    }
-
-    // Only sizes a slot that keeps the aggregate's own layout, so unlike
-    // MemberType this may look into imported structs such as String.
-    private func ValueMember(ty: ChirTypeId, index: UInt64): Option<ChirTypeId> {
-        if (IsTuple(types, ty)) { return MemberType(ty, index) }
-        if (!IsStruct(types, ty) || types.ReadType(ty).modal != 0) { return None }
-        let owner = ArenaConcreteClass.Of(types, ty) ?? return None
-        let attrs = (owner.def.attrBits, owner.def.attrHigh)
-        if (owner.def.isCStruct || ArenaHasAttr(attrs, Attribute.FOREIGN) || index >= UInt64(owner.def.members.len)) {
-            return None
-        }
-        return owner.MemberType(UInt32(index))
     }
 
     private func Bypassing(block: BlockId): HashSet<BlockId> {
@@ -534,6 +516,102 @@ private class ArenaFieldScalarizer {
         return body.ReadValue(value).typeId
     }
 
+    private func TopMember(path: String): String {
+        let end = path.indexOf("/") ?? return path
+        return path[..=end]
+    }
+
+    private func SubIndices(path: String): Array<UInt64> {
+        let indices = ArrayList<UInt64>()
+        for (part in path.split("/", removeEmpty: true)) { indices.add(UInt64.parse(part)) }
+        return indices.toArray()
+    }
+
+    // Paths whose first access after `alloc` within `alloc`'s single-entry
+    // unconditional-GOTO segment (including inlined `<init>` blocks) is a store
+    // need no synthetic zero constant: every dynamic path leaving `alloc`
+    // executes that segment in order before reaching any branch or join.
+    private func InitializedInAllocSegment(alloc: ExprId,
+        accesses: ArrayList<(ExprId, String)>): (HashSet<String>, HashMap<String, ChirTypeId>) {
+        let allocSeg = segment[Int64(alloc)]
+        let allocOrd = order[Int64(alloc)]
+        let segAccesses = ArrayList<(ExprId, String)>()
+        for ((expr, path) in accesses where !path.isEmpty() &&
+            segment[Int64(expr)] == allocSeg && order[Int64(expr)] > allocOrd) {
+            segAccesses.add((expr, path))
+        }
+        let initializedPaths = HashSet<String>()
+        let wholeMembers = HashMap<String, ChirTypeId>()
+        if (segAccesses.isEmpty()) { return (initializedPaths, wholeMembers) }
+        sort(segAccesses, by: { a: (ExprId, String), b: (ExprId, String) =>
+            order[Int64(a[0])].compare(order[Int64(b[0])])
+        })
+        let seenPath = HashSet<String>()
+        let seenMember = HashSet<String>()
+        for ((expr, path) in segAccesses) {
+            if (seenPath.add(path) && IsStoreAccess(expr)) { initializedPaths.add(path) }
+            let member = TopMember(path)
+            if (seenMember.add(member) && path == member && IsStoreAccess(expr)) {
+                wholeMembers[member] = AccessType(expr)
+            }
+        }
+        return (initializedPaths, wholeMembers)
+    }
+
+    private func CompositeSlotWidth(ty: ChirTypeId, depth: Int64): Option<Int64> {
+        if (ty == ARENA_INVALID_ID || types.ReadType(ty).modal != 0 || IsGenericRelated(types, ty)) {
+            return None
+        }
+        if (IsScalarSlotType(ty) || ArenaTypeIs(types, ty, TypeKind.TYPE_CPOINTER) ||
+            ArenaTypeIs(types, ty, TypeKind.TYPE_CSTRING)) {
+            return Some(1)
+        }
+        if (depth == 0) { return None }
+        if (IsTuple(types, ty)) {
+            let len = types.ReadType(ty).argLen
+            var total = 0i64
+            for (i in 0..len) {
+                total += CompositeSlotWidth(types.TypeArgument(ty, i), depth - 1) ?? return None
+                if (total > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+            }
+            return Some(if (total == 0) { 1 } else { total })
+        }
+        if (IsStruct(types, ty)) {
+            let owner = ArenaConcreteClass.Of(types, ty) ?? return None
+            let attrs = (owner.def.attrBits, owner.def.attrHigh)
+            if (!owner.HasExpectedArity() || owner.def.isInterface || owner.def.isCStruct ||
+                ArenaHasAttr(attrs, Attribute.FOREIGN)) {
+                return None
+            }
+            var total = 0i64
+            for (i in 0..owner.def.members.len) {
+                let memberTy = owner.MemberType(i) ?? return None
+                total += CompositeSlotWidth(memberTy, depth - 1) ?? return None
+                if (total > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+            }
+            return Some(if (total == 0) { 1 } else { total })
+        }
+        if (IsEnum(types, ty)) {
+            let owner = ArenaConcreteClass.Of(types, ty) ?? return None
+            let attrs = (owner.def.attrBits, owner.def.attrHigh)
+            if (!owner.HasExpectedArity() || ArenaHasAttr(attrs, Attribute.FOREIGN)) { return None }
+            var maxPayload = 0i64
+            for (i in 0..owner.def.constructors.len) {
+                let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(owner.def.constructors, i))
+                var ctorWidth = 0i64
+                for (j in 0..ctor.payloadTypes.len) {
+                    let rawPayload = types.DeclarationIdAt(ctor.payloadTypes, j)
+                    let payloadTy = owner.Resolve(rawPayload) ?? return None
+                    ctorWidth += CompositeSlotWidth(payloadTy, depth - 1) ?? return None
+                    if (ctorWidth > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+                }
+                if (ctorWidth > maxPayload) { maxPayload = ctorWidth }
+            }
+            return Some(if (maxPayload == 0) { 1 } else { maxPayload })
+        }
+        return None
+    }
+
     private func IsScalarSlotType(ty: ChirTypeId): Bool {
         if (ArenaIsScalarType(types, ty)) { return true }
         if (!IsRef(types, ty)) { return false }
@@ -560,14 +638,16 @@ private class ArenaFieldScalarizer {
         return zero
     }
 
-    private func CollectUnbox(expr: ExprId, ty: ChirTypeId, accesses: ArrayList<(ExprId, String)>): Bool {
+    private func CollectUnbox(expr: ExprId, ty: ChirTypeId, paths: HashSet<String>, prefixes: HashSet<String>,
+        accesses: ArrayList<(ExprId, String)>): Bool {
         let result = body.ReadExpr(expr).result
         match (ArenaKind(body, expr)) {
             case ExprKind.UNBOX_TO_VALUE =>
-                if (!CanReplace(result, expr, ty)) { return false }
+                if (prefixes.contains("box/") || !CanReplace(result, expr, ty)) { return false }
+                paths.add("box/")
                 accesses.add((expr, "box/"))
                 true
-            case ExprKind.UNBOX_TO_REF => CollectAddress(expr, result, ty, "box/", accesses)
+            case ExprKind.UNBOX_TO_REF => CollectAddress(expr, result, ty, "box/", paths, prefixes, accesses)
             case _ => false
         }
     }
@@ -620,33 +700,36 @@ private class ArenaFieldScalarizer {
         return false
     }
 
-    private func CollectField(expr: ExprId, base: ValId, rootTy: ChirTypeId, paths: HashSet<String>,
-        prefixes: HashSet<String>, accesses: ArrayList<(ExprId, String)>, prefix!: String = ""): Bool {
+    private func CollectField(expr: ExprId, base: ValId, startTy: ChirTypeId, paths: HashSet<String>,
+        prefixes: HashSet<String>, accesses: ArrayList<(ExprId, String)>, startPath!: String = ""): Bool {
         let kind = ArenaKind(body, expr)
         if (kind != ExprKind.GET_ELEMENT_REF && kind != ExprKind.FIELD && kind != ExprKind.STORE_ELEMENT_REF) {
             return false
         }
+        let baseOperand = if (kind == ExprKind.STORE_ELEMENT_REF) { 1u32 } else { 0u32 }
+        if (body.Operand(expr, baseOperand) != base) { return false }
         let span = body.Payload(expr)
         if (span.len == 0) { return false }
-        var ty = rootTy
-        var path = prefix
+        var ty = startTy
+        var path = startPath
         for (i in 0..span.len) {
             // Traversing another reference would access a different allocation.
-            if (!path.isEmpty() && !IsAggregate(ty)) { return false }
+            if ((!startPath.isEmpty() || i != 0) && !(IsStruct(types, ty) || IsTuple(types, ty))) { return false }
             let index = body.WordAt(span, i)
             ty = MemberType(ty, index) ?? return false
+            if (types.ReadType(StripAllRefs(types, ty)).modal != 0) { return false }
             path += index.toString() + "/"
             if (i + 1 < span.len) {
                 if (!acrossCFG && paths.contains(path)) { return false }
                 prefixes.add(path)
             }
         }
-        // Entry slots keep an aggregate whole when its parts are accessed too.
-        if (!acrossCFG && prefixes.contains(path)) { return false }
-        if (types.ReadType(StripAllRefs(types, ty)).modal != 0) { return false }
-        paths.add(path)
         let result = body.ReadExpr(expr).result
-        if (kind == ExprKind.GET_ELEMENT_REF) { return CollectAddress(expr, result, ty, path, accesses) }
+        if (kind == ExprKind.GET_ELEMENT_REF) {
+            return CollectAddress(expr, result, ty, path, paths, prefixes, accesses)
+        }
+        if (!acrossCFG && prefixes.contains(path)) { return false }
+        paths.add(path)
         if (kind == ExprKind.FIELD) {
             if (!CanReplace(result, expr, ty)) { return false }
         } else if (!IsStore(expr, base, ty)) { return false }
@@ -655,7 +738,7 @@ private class ArenaFieldScalarizer {
     }
 
     private func CollectAddress(expr: ExprId, addr: ValId, ty: ChirTypeId, path: String,
-        accesses: ArrayList<(ExprId, String)>): Bool {
+        paths: HashSet<String>, prefixes: HashSet<String>, accesses: ArrayList<(ExprId, String)>): Bool {
         if (addr == ARENA_INVALID_ID || protectedValues.contains(addr)) { return false }
         let refTy = body.ReadValue(addr).typeId
         if (!IsRef(types, refTy) || StripRef(types, refTy) != ty) { return false }
@@ -668,15 +751,21 @@ private class ArenaFieldScalarizer {
                     if (!Discardable(user)) { return false }
                     accesses.add((user, ""))
                 case ExprKind.LOAD =>
-                    if (!CanReplace(body.ReadExpr(user).result, user, ty)) { return false }
+                    if ((!acrossCFG && prefixes.contains(path)) ||
+                        !CanReplace(body.ReadExpr(user).result, user, ty)) { return false }
+                    paths.add(path)
                     accesses.add((user, path))
                 case ExprKind.STORE =>
-                    if (!IsStore(user, addr, ty)) { return false }
+                    if ((!acrossCFG && prefixes.contains(path)) || !IsStore(user, addr, ty)) { return false }
+                    paths.add(path)
                     accesses.add((user, path))
-                case ExprKind.GET_ELEMENT_REF | ExprKind.FIELD | ExprKind.STORE_ELEMENT_REF =>
-                    // A part of an aggregate part: the entry slot replays the joined path.
-                    if (!acrossCFG || !IsAggregate(ty) || !CollectField(user, addr, ty, HashSet<String>(),
-                        HashSet<String>(), accesses, prefix: path)) { return false }
+                case ExprKind.GET_ELEMENT_REF | ExprKind.STORE_ELEMENT_REF | ExprKind.FIELD =>
+                    if (path == "box/" || (!acrossCFG && paths.contains(path)) ||
+                        !(IsStruct(types, ty) || IsTuple(types, ty))) {
+                        return false
+                    }
+                    prefixes.add(path)
+                    if (!CollectField(user, addr, ty, paths, prefixes, accesses, startPath: path)) { return false }
                 case _ => return false
             }
         }
@@ -694,15 +783,17 @@ private class ArenaFieldScalarizer {
         if (row.defId == ARENA_INVALID_ID || row.modal != 0) { return false }
         let def = types.ReadDefinition(row.defId)
         let attrs = (def.attrBits, def.attrHigh)
-        // The arguments of a generic class give its fields their types. An
-        // inherited class is spelled with its subclass's parameters instead.
-        let generic = if (IsClass(types, ty)) { !inherited && IsGenericRelated(types, ty) } else {
-            row.argLen != 0 || def.genericParams.len != 0
-        }
+        // The arguments of a generic class or struct give its fields their
+        // types. An inherited class is spelled with its subclass's parameters.
+        let generic = !inherited && IsGenericRelated(types, ty)
         let specialized = def.genericDecl != ARENA_INVALID_ID && (!inherited || def.members.len != 0)
         let imported = ArenaHasAttr(attrs, Attribute.IMPORTED) && !(inherited && IsObject(types, ty))
         if (generic || specialized || imported || def.isCStruct || ArenaHasAttr(attrs, Attribute.FOREIGN)) {
             return false
+        }
+        if (!inherited) {
+            let owner = ArenaConcreteClass.Of(types, ty) ?? return false
+            if (!owner.HasExpectedArity()) { return false }
         }
         // The backend gives these classes special GC and volatile accesses.
         return def.packageName == ARENA_INVALID_ID || types.ReadString(def.packageName) != CORE_PACKAGE_NAME ||
