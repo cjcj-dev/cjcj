@@ -96,6 +96,7 @@ public class Wasm_CJNATIVE <: Gnu {
         var exports = ArrayList<WitExport>()
         var embedWit = !driverOptions.wasmWit.isEmpty()
         let placeholder = ComponentTemp("async")
+        let socketsPlaceholder = ComponentTemp("sockets")
         try {
             if (embedWit) {
                 let wit = ReadWit(driverOptions.wasmWit)
@@ -106,6 +107,7 @@ public class Wasm_CJNATIVE <: Gnu {
                 }
             }
             File.writeTo(placeholder, P3AsyncModule(placeholder: true))
+            File.writeTo(socketsPlaceholder, P3SocketsModule(placeholder: true))
         } catch (e: Exception) {
             eprintln("error: cannot prepare WASI component " + output + ": " + e.message)
             return false
@@ -120,7 +122,8 @@ public class Wasm_CJNATIVE <: Gnu {
         let base = ComponentTemp("base")
         let encode = Tool(wasmTools, ToolType.BACKEND, env)
         encode.AppendArgs(["component", "new", input, "--adapt", "wasi_snapshot_preview1=" + adapter,
-            "--adapt", P3_ASYNC_MODULE + "=" + placeholder, "-o", base])
+            "--adapt", P3_ASYNC_MODULE + "=" + placeholder,
+            "--adapt", P3_SOCKETS_MODULE + "=" + socketsPlaceholder, "-o", base])
         previous.successors.add(encode)
         let validate = Tool(wasmTools, ToolType.BACKEND, env)
         validate.AppendArgs(["validate", base])

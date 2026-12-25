@@ -14,9 +14,16 @@ import cjcj::incremental_compilation.AtomicWriteBytes
  * the 0.3 imports, canonical async built-ins and async lifts. Appending keeps all existing indices valid.
  */
 let P3_ASYNC_MODULE: String = "cjcj:wasip3/async"
+let P3_SOCKETS_MODULE: String = "cjcj:wasip3/sockets"
 let P3_RUN_INTERFACE: String = "wasi:cli/run@0.3.0"
 let P3_CLOCK_INTERFACE: String = "wasi:clocks/monotonic-clock@0.3.0"
+let P3_SOCKETS_TYPES_INTERFACE: String = "wasi:sockets/types@0.3.0"
+let P3_SOCKETS_LOOKUP_INTERFACE: String = "wasi:sockets/ip-name-lookup@0.3.0"
+let P3_HTTP_TYPES_INTERFACE: String = "wasi:http/types@0.3.0"
+let P3_HTTP_CLIENT_INTERFACE: String = "wasi:http/client@0.3.0"
 let P3_TABLE: String = "cjcj-table"
+let P3_SOCKETS_TABLE: String = "cjcj-sockets-table"
+let P3_HTTP_TABLE: String = "cjw_wasip3_http_table"
 // Canonical ABI MAX_FLAT_PARAMS. More parameters are passed through memory, which needs a realloc option.
 let P3_MAX_FLAT_PARAMS: Int64 = 16
 
@@ -35,6 +42,93 @@ let P3_ASYNC_FUNCS: Array<(String, String, String)> = [
     ("future-u32-drop-readable", "i", ""), ("future-u32-drop-writable", "i", ""),
     ("stream-u8-cancel-read", "i", "i"), ("stream-u8-cancel-write", "i", "i"),
     ("future-u32-cancel-read", "i", "i"), ("future-u32-cancel-write", "i", "i")
+]
+
+// Core signatures of cjcj:wasip3/sockets imports (std.net over wasi:sockets/{types,ip-name-lookup}@0.3.0).
+let P3_SOCKETS_FUNCS: Array<(String, String, String)> = [
+    ("tcp-create", "ii", ""),
+    ("tcp-bind", "iiiiiiiiiiiiii", ""),
+    ("tcp-connect", "ii", "i"),
+    ("tcp-listen", "ii", ""),
+    ("tcp-send", "ii", "i"),
+    ("tcp-receive", "ii", ""),
+    ("tcp-get-local-address", "ii", ""),
+    ("tcp-get-remote-address", "ii", ""),
+    ("tcp-set-listen-backlog-size", "ili", ""),
+    ("tcp-get-keep-alive-enabled", "ii", ""),
+    ("tcp-set-keep-alive-enabled", "iii", ""),
+    ("tcp-get-keep-alive-idle-time", "ii", ""),
+    ("tcp-set-keep-alive-idle-time", "ili", ""),
+    ("tcp-get-keep-alive-interval", "ii", ""),
+    ("tcp-set-keep-alive-interval", "ili", ""),
+    ("tcp-get-keep-alive-count", "ii", ""),
+    ("tcp-set-keep-alive-count", "iii", ""),
+    ("tcp-get-hop-limit", "ii", ""),
+    ("tcp-set-hop-limit", "iii", ""),
+    ("tcp-get-receive-buffer-size", "ii", ""),
+    ("tcp-set-receive-buffer-size", "ili", ""),
+    ("tcp-get-send-buffer-size", "ii", ""),
+    ("tcp-set-send-buffer-size", "ili", ""),
+    ("tcp-drop", "i", ""),
+    ("udp-create", "ii", ""),
+    ("udp-bind", "iiiiiiiiiiiiii", ""),
+    ("udp-connect", "iiiiiiiiiiiiii", ""),
+    ("udp-disconnect", "ii", ""),
+    ("udp-send", "ii", "i"),
+    ("udp-receive", "ii", "i"),
+    ("udp-get-local-address", "ii", ""),
+    ("udp-get-remote-address", "ii", ""),
+    ("udp-get-unicast-hop-limit", "ii", ""),
+    ("udp-set-unicast-hop-limit", "iii", ""),
+    ("udp-get-receive-buffer-size", "ii", ""),
+    ("udp-set-receive-buffer-size", "ili", ""),
+    ("udp-get-send-buffer-size", "ii", ""),
+    ("udp-set-send-buffer-size", "ili", ""),
+    ("udp-drop", "i", ""),
+    ("resolve-addresses", "iii", "i"),
+    ("stream-tcp-read", "iii", "i"),
+    ("stream-tcp-cancel-read", "i", "i"),
+    ("stream-tcp-drop-readable", "i", ""),
+    ("future-result-read", "ii", "i"),
+    ("future-result-cancel-read", "i", "i"),
+    ("future-result-drop-readable", "i", "")
+]
+
+// Core signatures of slots 0..32 in cjw_wasip3_http_table (stdx.net.http over wasi:http/{types,client}@0.3.0).
+let P3_HTTP_SLOT_SIGNATURES: Array<(String, String)> = [
+    ("i", ""),        // 0:  [resource-drop]fields
+    ("i", ""),        // 1:  [resource-drop]request
+    ("i", ""),        // 2:  [resource-drop]request-options
+    ("i", ""),        // 3:  [resource-drop]response
+    ("iii", ""),      // 4:  [static]fields.from-list
+    ("ii", ""),       // 5:  [method]fields.copy-all
+    ("iiiiiii", ""),  // 6:  [static]request.new
+    ("iiii", "i"),    // 7:  [method]request.set-method
+    ("iiii", "i"),    // 8:  [method]request.set-path-with-query
+    ("iiiii", "i"),   // 9:  [method]request.set-scheme
+    ("iiii", "i"),    // 10: [method]request.set-authority
+    ("", "i"),        // 11: [constructor]request-options
+    ("iili", ""),     // 12: [method]request-options.set-connect-timeout
+    ("iili", ""),     // 13: [method]request-options.set-first-byte-timeout
+    ("iili", ""),     // 14: [method]request-options.set-between-bytes-timeout
+    ("i", "i"),       // 15: [method]response.get-status-code
+    ("i", "i"),       // 16: [method]response.get-headers
+    ("iii", ""),      // 17: [static]response.consume-body
+    ("ii", "i"),      // 18: wasi:http/client@0.3.0#send (async)
+    ("", "l"),        // 19: future<trailers>.new
+    ("ii", "i"),      // 20: future<trailers>.read (async)
+    ("ii", "i"),      // 21: future<trailers>.write (async)
+    ("i", "i"),       // 22: future<trailers>.cancel-read
+    ("i", "i"),       // 23: future<trailers>.cancel-write
+    ("i", ""),        // 24: future<trailers>.drop-readable
+    ("i", ""),        // 25: future<trailers>.drop-writable
+    ("", "l"),        // 26: future<io-result>.new
+    ("ii", "i"),      // 27: future<io-result>.read (async)
+    ("ii", "i"),      // 28: future<io-result>.write (async)
+    ("i", "i"),       // 29: future<io-result>.cancel-read
+    ("i", "i"),       // 30: future<io-result>.cancel-write
+    ("i", ""),        // 31: future<io-result>.drop-readable
+    ("i", "")         // 32: future<io-result>.drop-writable
 ]
 
 class WasmWriter {
@@ -229,19 +323,22 @@ class CoreSurface {
         return SignatureOf(functions[index])
     }
 
-    func AsyncImports(): ArrayList<Int64> {
+    private func ModuleImports(moduleName: String, table: Array<(String, String, String)>): ArrayList<Int64> {
         let result = ArrayList<Int64>()
-        for ((from, name, signature) in imports where from == P3_ASYNC_MODULE) {
+        for ((from, name, signature) in imports where from == moduleName) {
             var slot = -1
-            for (i in 0..P3_ASYNC_FUNCS.size where P3_ASYNC_FUNCS[i][0] == name) { slot = i }
+            for (i in 0..table.size where table[i][0] == name) { slot = i }
             if (slot < 0) { throw WasmP3Error("unknown import " + from + "." + name) }
-            if (signature != P3_ASYNC_FUNCS[slot][1] + ">" + P3_ASYNC_FUNCS[slot][2]) {
+            if (signature != table[slot][1] + ">" + table[slot][2]) {
                 throw WasmP3Error("import " + from + "." + name + " has an incompatible signature")
             }
             if (!result.contains(slot)) { result.add(slot) }
         }
         return result
     }
+
+    func AsyncImports(): ArrayList<Int64> { return ModuleImports(P3_ASYNC_MODULE, P3_ASYNC_FUNCS) }
+    func SocketsImports(): ArrayList<Int64> { return ModuleImports(P3_SOCKETS_MODULE, P3_SOCKETS_FUNCS) }
 }
 
 func CoreFuncType(params: String, results: String): WasmWriter {
@@ -254,18 +351,18 @@ func CoreFuncType(params: String, results: String): WasmWriter {
 }
 
 /**
- * A core module exporting every cjcj:wasip3/async function. The placeholder traps, since wasm-tools 1.217 rejects
- * tables in adapters. The real one calls through an exported table that is filled once core memory exists.
+ * A core module exporting every function of a cjcj:wasip3 adapter. The placeholder traps, since wasm-tools 1.217
+ * rejects tables in adapters. The real one calls through an exported table filled once core memory exists.
  */
-func P3AsyncModule(placeholder!: Bool): Array<UInt8> {
-    let count = P3_ASYNC_FUNCS.size
+func P3TrampolineModule(funcs: Array<(String, String, String)>, tableName: String, placeholder!: Bool): Array<UInt8> {
+    let count = funcs.size
     let types = WasmWriter().Unsigned(count)
     let functions = WasmWriter().Unsigned(count)
     let exports = WasmWriter().Unsigned(if (placeholder) { count } else { count + 1 })
     let code = WasmWriter().Unsigned(count)
-    if (!placeholder) { exports.Name(P3_TABLE).Byte(1).Unsigned(0) }
+    if (!placeholder) { exports.Name(tableName).Byte(1).Unsigned(0) }
     for (i in 0..count) {
-        let (name, params, results) = P3_ASYNC_FUNCS[i]
+        let (name, params, results) = funcs[i]
         types.Bytes(CoreFuncType(params, results).ToArray())
         functions.Unsigned(i)
         exports.Name(name).Byte(0).Unsigned(i)
@@ -274,7 +371,7 @@ func P3AsyncModule(placeholder!: Bool): Array<UInt8> {
             body.Byte(0x00)
         } else {
             for (local in 0..params.size) { body.Byte(0x20).Unsigned(local) }
-            body.Byte(0x41).Byte(i).Byte(0x11).Unsigned(i).Unsigned(0)
+            WriteSleb33(body.Byte(0x41), i).Byte(0x11).Unsigned(i).Unsigned(0)
         }
         code.Sized(body.Byte(0x0b))
     }
@@ -285,20 +382,513 @@ func P3AsyncModule(placeholder!: Bool): Array<UInt8> {
     return out.Section(7, exports).Section(10, code).ToArray()
 }
 
-// Imports the trampoline table and the real functions, then stores them with one active segment each.
-func P3FixupModule(slots: ArrayList<Int64>): Array<UInt8> {
+func P3AsyncModule(placeholder!: Bool): Array<UInt8> {
+    return P3TrampolineModule(P3_ASYNC_FUNCS, P3_TABLE, placeholder: placeholder)
+}
+
+func P3SocketsModule(placeholder!: Bool): Array<UInt8> {
+    return P3TrampolineModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, placeholder: placeholder)
+}
+
+// Imports a trampoline table and the real functions, then stores them with one active segment each.
+func P3TableFixupModule(funcs: Array<(String, String, String)>, tableName: String,
+    slots: ArrayList<Int64>): Array<UInt8> {
     let types = WasmWriter().Unsigned(slots.size)
     let imports = WasmWriter().Unsigned(slots.size + 1)
     let elements = WasmWriter().Unsigned(slots.size)
-    imports.Name("").Name(P3_TABLE).Byte(1).Byte(0x70).Byte(1).Unsigned(P3_ASYNC_FUNCS.size)
-        .Unsigned(P3_ASYNC_FUNCS.size)
+    imports.Name("").Name(tableName).Byte(1).Byte(0x70).Byte(1).Unsigned(funcs.size).Unsigned(funcs.size)
     for (i in 0..slots.size) {
-        let (name, params, results) = P3_ASYNC_FUNCS[slots[i]]
+        let (name, params, results) = funcs[slots[i]]
         types.Bytes(CoreFuncType(params, results).ToArray())
         imports.Name("").Name(name).Byte(0).Unsigned(i)
-        elements.Byte(0).Byte(0x41).Byte(slots[i]).Byte(0x0b).Unsigned(1).Unsigned(i)
+        WriteSleb33(elements.Byte(0).Byte(0x41), slots[i]).Byte(0x0b).Unsigned(1).Unsigned(i)
     }
     return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(2, imports).Section(9, elements).ToArray()
+}
+
+func P3FixupModule(slots: ArrayList<Int64>): Array<UInt8> {
+    return P3TableFixupModule(P3_ASYNC_FUNCS, P3_TABLE, slots)
+}
+
+func P3SocketsFixupModule(slots: ArrayList<Int64>): Array<UInt8> {
+    return P3TableFixupModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, slots)
+}
+
+// Core module importing cjw_wasip3_http_table (unbounded funcref table min=33) + f0..f32 and filling slots 0..32.
+func P3HttpFixupModule(): Array<UInt8> {
+    let count = P3_HTTP_SLOT_SIGNATURES.size
+    let types = WasmWriter().Unsigned(count)
+    let imports = WasmWriter().Unsigned(count + 1)
+    let elements = WasmWriter().Unsigned(count)
+    imports.Name("").Name(P3_HTTP_TABLE).Byte(1).Byte(0x70).Byte(0).Unsigned(count)
+    for (i in 0..count) {
+        let (params, results) = P3_HTTP_SLOT_SIGNATURES[i]
+        types.Bytes(CoreFuncType(params, results).ToArray())
+        imports.Name("").Name("f" + i.toString()).Byte(0).Unsigned(i)
+        WriteSleb33(elements.Byte(0).Byte(0x41), i).Byte(0x0b).Unsigned(1).Unsigned(i)
+    }
+    return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(2, imports).Section(9, elements).ToArray()
+}
+
+// Component Model valtype: primitive s33 code or non-negative component type index.
+enum P3ValType {
+    | Prim(Int64)
+    | Idx(Int64)
+}
+
+let P3_PRIM_BOOL = P3ValType.Prim(0x7f)
+let P3_PRIM_U8 = P3ValType.Prim(0x7d)
+let P3_PRIM_U16 = P3ValType.Prim(0x7b)
+let P3_PRIM_U32 = P3ValType.Prim(0x79)
+let P3_PRIM_U64 = P3ValType.Prim(0x77)
+let P3_PRIM_STRING = P3ValType.Prim(0x73)
+
+func WriteP3ValType(out: WasmWriter, vt: P3ValType): WasmWriter {
+    return match (vt) {
+        case Prim(code) => out.Byte(code)
+        case Idx(index) => WriteSleb33(out, index)
+    }
+}
+
+func P3Own(resIdx: Int64): WasmWriter { return WasmWriter().Byte(0x69).Unsigned(resIdx) }
+func P3Borrow(resIdx: Int64): WasmWriter { return WasmWriter().Byte(0x68).Unsigned(resIdx) }
+func P3Option(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Byte(0x6b), vt) }
+func P3List(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Byte(0x70), vt) }
+func P3Stream(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Bytes([0x66, 1]), vt) }
+func P3Future(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Bytes([0x65, 1]), vt) }
+
+func P3Tuple(vts: Array<P3ValType>): WasmWriter {
+    let out = WasmWriter().Byte(0x6f).Unsigned(vts.size)
+    for (vt in vts) { WriteP3ValType(out, vt) }
+    return out
+}
+
+func P3Record(fields: Array<(String, P3ValType)>): WasmWriter {
+    let out = WasmWriter().Byte(0x72).Unsigned(fields.size)
+    for ((name, vt) in fields) { WriteP3ValType(out.Name(name), vt) }
+    return out
+}
+
+func P3Enum(cases: Array<String>): WasmWriter {
+    let out = WasmWriter().Byte(0x6d).Unsigned(cases.size)
+    for (name in cases) { out.Name(name) }
+    return out
+}
+
+func P3Variant(cases: Array<(String, ?P3ValType)>): WasmWriter {
+    let out = WasmWriter().Byte(0x71).Unsigned(cases.size)
+    for ((label, payload) in cases) {
+        out.Name(label)
+        match (payload) {
+            case Some(vt) => WriteP3ValType(out.Byte(1), vt).Byte(0)
+            case None => out.Bytes([0, 0])
+        }
+    }
+    return out
+}
+
+func P3Result(ok: ?P3ValType, err: ?P3ValType): WasmWriter {
+    let out = WasmWriter().Byte(0x6a)
+    match (ok) {
+        case Some(vt) => WriteP3ValType(out.Byte(1), vt)
+        case None => out.Byte(0)
+    }
+    match (err) {
+        case Some(vt) => WriteP3ValType(out.Byte(1), vt)
+        case None => out.Byte(0)
+    }
+    return out
+}
+
+func P3Func(params: Array<(String, P3ValType)>, result: ?P3ValType, isAsync!: Bool = false): WasmWriter {
+    let out = WasmWriter().Byte(if (isAsync) { 0x43 } else { 0x40 }).Unsigned(params.size)
+    for ((label, vt) in params) { WriteP3ValType(out.Name(label), vt) }
+    match (result) {
+        case Some(vt) => WriteP3ValType(out.Byte(0), vt)
+        case None => out.Bytes([1, 0])
+    }
+    return out
+}
+
+// Builds a Component Model instance type (0x42) tracking its local type index space.
+class P3InstanceTypeBuilder {
+    private let decls = ArrayList<Array<UInt8>>()
+    private var typeCount: Int64 = 0
+
+    private func NewType(): Int64 {
+        let t = typeCount
+        typeCount++
+        return t
+    }
+
+    func DefType(body: WasmWriter): Int64 {
+        decls.add(WasmWriter().Byte(1).Bytes(body.ToArray()).ToArray())
+        return NewType()
+    }
+
+    func AliasOuterType(outerIdx: Int64): Int64 {
+        decls.add(WasmWriter().Bytes([2, 3, 2]).Unsigned(1).Unsigned(outerIdx).ToArray())
+        return NewType()
+    }
+
+    func ExportResource(name: String): Int64 {
+        decls.add(WasmWriter().Byte(4).ExternName(name).Bytes([3, 1]).ToArray())
+        return NewType()
+    }
+
+    func ExportTypeEq(name: String, targetIdx: Int64): Int64 {
+        decls.add(WasmWriter().Byte(4).ExternName(name).Bytes([3, 0]).Unsigned(targetIdx).ToArray())
+        return NewType()
+    }
+
+    func ExportFunc(name: String, funcTypeIdx: Int64): Unit {
+        decls.add(WasmWriter().Byte(4).ExternName(name).Byte(1).Unsigned(funcTypeIdx).ToArray())
+    }
+
+    func Finish(): WasmWriter {
+        let out = WasmWriter().Byte(0x42).Unsigned(decls.size)
+        for (decl in decls) { out.Bytes(decl) }
+        return out
+    }
+}
+
+func BuildWasiSocketsTypesInstanceType(): WasmWriter {
+    let b = P3InstanceTypeBuilder()
+    let tcp = b.ExportResource("tcp-socket")
+    let udp = b.ExportResource("udp-socket")
+    let optStr = b.DefType(P3Option(P3_PRIM_STRING))
+    let errV = b.DefType(P3Variant([
+        ("access-denied", None), ("not-supported", None), ("invalid-argument", None), ("out-of-memory", None),
+        ("timeout", None), ("invalid-state", None), ("address-not-bindable", None), ("address-in-use", None),
+        ("remote-unreachable", None), ("connection-refused", None), ("connection-broken", None),
+        ("connection-reset", None), ("connection-aborted", None), ("datagram-too-large", None),
+        ("other", Some(P3ValType.Idx(optStr)))
+    ]))
+    let errT = b.ExportTypeEq("error-code", errV)
+    let famV = b.DefType(P3Enum(["ipv4", "ipv6"]))
+    let famT = b.ExportTypeEq("ip-address-family", famV)
+    let four = b.DefType(P3Tuple([P3_PRIM_U8, P3_PRIM_U8, P3_PRIM_U8, P3_PRIM_U8]))
+    let six = b.DefType(P3Tuple([P3_PRIM_U16, P3_PRIM_U16, P3_PRIM_U16, P3_PRIM_U16,
+        P3_PRIM_U16, P3_PRIM_U16, P3_PRIM_U16, P3_PRIM_U16]))
+    let ipV = b.DefType(P3Variant([("ipv4", Some(P3ValType.Idx(four))), ("ipv6", Some(P3ValType.Idx(six)))]))
+    b.ExportTypeEq("ip-address", ipV)
+    let v4V = b.DefType(P3Record([("port", P3_PRIM_U16), ("address", P3ValType.Idx(four))]))
+    let v4T = b.ExportTypeEq("ipv4-socket-address", v4V)
+    let v6V = b.DefType(P3Record([("port", P3_PRIM_U16), ("flow-info", P3_PRIM_U32),
+        ("address", P3ValType.Idx(six)), ("scope-id", P3_PRIM_U32)]))
+    let v6T = b.ExportTypeEq("ipv6-socket-address", v6V)
+    let addrV = b.DefType(P3Variant([("ipv4", Some(P3ValType.Idx(v4T))), ("ipv6", Some(P3ValType.Idx(v6T)))]))
+    let addrT = b.ExportTypeEq("ip-socket-address", addrV)
+
+    let ownTcp = b.DefType(P3Own(tcp))
+    let borrowTcp = b.DefType(P3Borrow(tcp))
+    let ownUdp = b.DefType(P3Own(udp))
+    let borrowUdp = b.DefType(P3Borrow(udp))
+
+    let conns = b.DefType(P3Stream(P3ValType.Idx(ownTcp)))
+    let bytesStream = b.DefType(P3Stream(P3_PRIM_U8))
+    let resUnit = b.DefType(P3Result(None, Some(P3ValType.Idx(errT))))
+    let futDone = b.DefType(P3Future(P3ValType.Idx(resUnit)))
+    let resOwnTcp = b.DefType(P3Result(Some(P3ValType.Idx(ownTcp)), Some(P3ValType.Idx(errT))))
+    let resConns = b.DefType(P3Result(Some(P3ValType.Idx(conns)), Some(P3ValType.Idx(errT))))
+    let recvPair = b.DefType(P3Tuple([P3ValType.Idx(bytesStream), P3ValType.Idx(futDone)]))
+    let resAddr = b.DefType(P3Result(Some(P3ValType.Idx(addrT)), Some(P3ValType.Idx(errT))))
+    let resBool = b.DefType(P3Result(Some(P3_PRIM_BOOL), Some(P3ValType.Idx(errT))))
+    let resU8 = b.DefType(P3Result(Some(P3_PRIM_U8), Some(P3ValType.Idx(errT))))
+    let resU32 = b.DefType(P3Result(Some(P3_PRIM_U32), Some(P3ValType.Idx(errT))))
+    let resU64 = b.DefType(P3Result(Some(P3_PRIM_U64), Some(P3ValType.Idx(errT))))
+    let resOwnUdp = b.DefType(P3Result(Some(P3ValType.Idx(ownUdp)), Some(P3ValType.Idx(errT))))
+    let listU8 = b.DefType(P3List(P3_PRIM_U8))
+    let optAddr = b.DefType(P3Option(P3ValType.Idx(addrT)))
+    let udpPacket = b.DefType(P3Tuple([P3ValType.Idx(listU8), P3ValType.Idx(addrT)]))
+    let resUdpRecv = b.DefType(P3Result(Some(P3ValType.Idx(udpPacket)), Some(P3ValType.Idx(errT))))
+
+    b.ExportFunc("[static]tcp-socket.create",
+        b.DefType(P3Func([("address-family", P3ValType.Idx(famT))], Some(P3ValType.Idx(resOwnTcp)))))
+    b.ExportFunc("[method]tcp-socket.bind",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("local-address", P3ValType.Idx(addrT))],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.connect",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("remote-address", P3ValType.Idx(addrT))],
+            Some(P3ValType.Idx(resUnit)), isAsync: true)))
+    b.ExportFunc("[method]tcp-socket.listen",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resConns)))))
+    b.ExportFunc("[method]tcp-socket.send",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("data", P3ValType.Idx(bytesStream))],
+            Some(P3ValType.Idx(futDone)))))
+    b.ExportFunc("[method]tcp-socket.receive",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(recvPair)))))
+    b.ExportFunc("[method]tcp-socket.get-local-address",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resAddr)))))
+    b.ExportFunc("[method]tcp-socket.get-remote-address",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resAddr)))))
+    b.ExportFunc("[method]tcp-socket.set-listen-backlog-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-keep-alive-enabled",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resBool)))))
+    b.ExportFunc("[method]tcp-socket.set-keep-alive-enabled",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_BOOL)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-keep-alive-idle-time",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]tcp-socket.set-keep-alive-idle-time",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-keep-alive-interval",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]tcp-socket.set-keep-alive-interval",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-keep-alive-count",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU32)))))
+    b.ExportFunc("[method]tcp-socket.set-keep-alive-count",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U32)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-hop-limit",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU8)))))
+    b.ExportFunc("[method]tcp-socket.set-hop-limit",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U8)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-receive-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]tcp-socket.set-receive-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]tcp-socket.get-send-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]tcp-socket.set-send-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowTcp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+
+    b.ExportFunc("[static]udp-socket.create",
+        b.DefType(P3Func([("address-family", P3ValType.Idx(famT))], Some(P3ValType.Idx(resOwnUdp)))))
+    b.ExportFunc("[method]udp-socket.bind",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("local-address", P3ValType.Idx(addrT))],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]udp-socket.connect",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("remote-address", P3ValType.Idx(addrT))],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]udp-socket.disconnect",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]udp-socket.send",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("data", P3ValType.Idx(listU8)),
+            ("remote-address", P3ValType.Idx(optAddr))], Some(P3ValType.Idx(resUnit)), isAsync: true)))
+    b.ExportFunc("[method]udp-socket.receive",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resUdpRecv)), isAsync: true)))
+    b.ExportFunc("[method]udp-socket.get-local-address",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resAddr)))))
+    b.ExportFunc("[method]udp-socket.get-remote-address",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resAddr)))))
+    b.ExportFunc("[method]udp-socket.get-unicast-hop-limit",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resU8)))))
+    b.ExportFunc("[method]udp-socket.set-unicast-hop-limit",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("value", P3_PRIM_U8)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]udp-socket.get-receive-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]udp-socket.set-receive-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    b.ExportFunc("[method]udp-socket.get-send-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp))], Some(P3ValType.Idx(resU64)))))
+    b.ExportFunc("[method]udp-socket.set-send-buffer-size",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowUdp)), ("value", P3_PRIM_U64)],
+            Some(P3ValType.Idx(resUnit)))))
+    return b.Finish()
+}
+
+func BuildWasiSocketsLookupInstanceType(outerIpType: Int64): WasmWriter {
+    let b = P3InstanceTypeBuilder()
+    let ips = b.AliasOuterType(outerIpType)
+    let ipT = b.ExportTypeEq("ip-address", ips)
+    let optStr = b.DefType(P3Option(P3_PRIM_STRING))
+    let errV = b.DefType(P3Variant([
+        ("access-denied", None), ("invalid-argument", None), ("name-unresolvable", None),
+        ("temporary-resolver-failure", None), ("permanent-resolver-failure", None),
+        ("other", Some(P3ValType.Idx(optStr)))
+    ]))
+    let errT = b.ExportTypeEq("error-code", errV)
+    let listIp = b.DefType(P3List(P3ValType.Idx(ipT)))
+    let resIps = b.DefType(P3Result(Some(P3ValType.Idx(listIp)), Some(P3ValType.Idx(errT))))
+    b.ExportFunc("resolve-addresses",
+        b.DefType(P3Func([("name", P3_PRIM_STRING)], Some(P3ValType.Idx(resIps)), isAsync: true)))
+    return b.Finish()
+}
+
+func BuildWasiHttpTypesInstanceType(): WasmWriter {
+    let b = P3InstanceTypeBuilder()
+    let fieldsRes = b.ExportResource("fields")
+    let requestRes = b.ExportResource("request")
+    let roRes = b.ExportResource("request-options")
+    let responseRes = b.ExportResource("response")
+
+    let methodV = b.DefType(P3Variant([
+        ("get", None), ("head", None), ("post", None), ("put", None), ("delete", None),
+        ("connect", None), ("options", None), ("trace", None), ("patch", None),
+        ("other", Some(P3_PRIM_STRING))
+    ]))
+    let methodT = b.ExportTypeEq("method", methodV)
+
+    let schemeV = b.DefType(P3Variant([("HTTP", None), ("HTTPS", None), ("other", Some(P3_PRIM_STRING))]))
+    let schemeT = b.ExportTypeEq("scheme", schemeV)
+
+    let optStr = b.DefType(P3Option(P3_PRIM_STRING))
+    let optU8 = b.DefType(P3Option(P3_PRIM_U8))
+    let optU16 = b.DefType(P3Option(P3_PRIM_U16))
+    let optU32 = b.DefType(P3Option(P3_PRIM_U32))
+    let optU64 = b.DefType(P3Option(P3_PRIM_U64))
+
+    let dnsV = b.DefType(P3Record([("rcode", P3ValType.Idx(optStr)), ("info-code", P3ValType.Idx(optU16))]))
+    let dnsT = b.ExportTypeEq("DNS-error-payload", dnsV)
+
+    let tlsV = b.DefType(P3Record([("alert-id", P3ValType.Idx(optU8)), ("alert-message", P3ValType.Idx(optStr))]))
+    let tlsT = b.ExportTypeEq("TLS-alert-received-payload", tlsV)
+
+    let fsV = b.DefType(P3Record([("field-name", P3ValType.Idx(optStr)), ("field-size", P3ValType.Idx(optU32))]))
+    let fsT = b.ExportTypeEq("field-size-payload", fsV)
+    let optFs = b.DefType(P3Option(P3ValType.Idx(fsT)))
+
+    let errV = b.DefType(P3Variant([
+        ("DNS-timeout", None),
+        ("DNS-error", Some(P3ValType.Idx(dnsT))),
+        ("destination-not-found", None),
+        ("destination-unavailable", None),
+        ("destination-IP-prohibited", None),
+        ("destination-IP-unroutable", None),
+        ("connection-refused", None),
+        ("connection-terminated", None),
+        ("connection-timeout", None),
+        ("connection-read-timeout", None),
+        ("connection-write-timeout", None),
+        ("connection-limit-reached", None),
+        ("TLS-protocol-error", None),
+        ("TLS-certificate-error", None),
+        ("TLS-alert-received", Some(P3ValType.Idx(tlsT))),
+        ("HTTP-request-denied", None),
+        ("HTTP-request-length-required", None),
+        ("HTTP-request-body-size", Some(P3ValType.Idx(optU64))),
+        ("HTTP-request-method-invalid", None),
+        ("HTTP-request-URI-invalid", None),
+        ("HTTP-request-URI-too-long", None),
+        ("HTTP-request-header-section-size", Some(P3ValType.Idx(optU32))),
+        ("HTTP-request-header-size", Some(P3ValType.Idx(optFs))),
+        ("HTTP-request-trailer-section-size", Some(P3ValType.Idx(optU32))),
+        ("HTTP-request-trailer-size", Some(P3ValType.Idx(fsT))),
+        ("HTTP-response-incomplete", None),
+        ("HTTP-response-header-section-size", Some(P3ValType.Idx(optU32))),
+        ("HTTP-response-header-size", Some(P3ValType.Idx(fsT))),
+        ("HTTP-response-body-size", Some(P3ValType.Idx(optU64))),
+        ("HTTP-response-trailer-section-size", Some(P3ValType.Idx(optU32))),
+        ("HTTP-response-trailer-size", Some(P3ValType.Idx(fsT))),
+        ("HTTP-response-transfer-coding", Some(P3ValType.Idx(optStr))),
+        ("HTTP-response-content-coding", Some(P3ValType.Idx(optStr))),
+        ("HTTP-response-timeout", None),
+        ("HTTP-upgrade-failed", None),
+        ("HTTP-protocol-error", None),
+        ("loop-detected", None),
+        ("configuration-error", None),
+        ("internal-error", Some(P3ValType.Idx(optStr)))
+    ]))
+    let errT = b.ExportTypeEq("error-code", errV)
+
+    let hdrErrV = b.DefType(P3Variant([
+        ("invalid-syntax", None), ("forbidden", None), ("immutable", None), ("size-exceeded", None),
+        ("other", Some(P3ValType.Idx(optStr)))
+    ]))
+    let hdrErrT = b.ExportTypeEq("header-error", hdrErrV)
+
+    let roErrV = b.DefType(P3Variant([
+        ("not-supported", None), ("immutable", None), ("other", Some(P3ValType.Idx(optStr)))
+    ]))
+    let roErrT = b.ExportTypeEq("request-options-error", roErrV)
+
+    let ownFields = b.DefType(P3Own(fieldsRes))
+    let borrowFields = b.DefType(P3Borrow(fieldsRes))
+    let ownReq = b.DefType(P3Own(requestRes))
+    let borrowReq = b.DefType(P3Borrow(requestRes))
+    let ownRo = b.DefType(P3Own(roRes))
+    let borrowRo = b.DefType(P3Borrow(roRes))
+    let ownResp = b.DefType(P3Own(responseRes))
+    let borrowResp = b.DefType(P3Borrow(responseRes))
+
+    let listU8 = b.DefType(P3List(P3_PRIM_U8))
+    let fieldPair = b.DefType(P3Tuple([P3_PRIM_STRING, P3ValType.Idx(listU8)]))
+    let fieldList = b.DefType(P3List(P3ValType.Idx(fieldPair)))
+
+    let bodyStream = b.DefType(P3Stream(P3_PRIM_U8))
+    let optBodyStream = b.DefType(P3Option(P3ValType.Idx(bodyStream)))
+    let optOwnFields = b.DefType(P3Option(P3ValType.Idx(ownFields)))
+    let trailersRes = b.DefType(P3Result(Some(P3ValType.Idx(optOwnFields)), Some(P3ValType.Idx(errT))))
+    let trailersFut = b.DefType(P3Future(P3ValType.Idx(trailersRes)))
+    let ioRes = b.DefType(P3Result(None, Some(P3ValType.Idx(errT))))
+    let ioFut = b.DefType(P3Future(P3ValType.Idx(ioRes)))
+    let optOwnRo = b.DefType(P3Option(P3ValType.Idx(ownRo)))
+
+    let resFieldsHdrErr = b.DefType(P3Result(Some(P3ValType.Idx(ownFields)), Some(P3ValType.Idx(hdrErrT))))
+    let reqNewTuple = b.DefType(P3Tuple([P3ValType.Idx(ownReq), P3ValType.Idx(ioFut)]))
+    let unitRes = b.DefType(P3Result(None, None))
+    let optScheme = b.DefType(P3Option(P3ValType.Idx(schemeT)))
+    let roSetRes = b.DefType(P3Result(None, Some(P3ValType.Idx(roErrT))))
+    let consumeTuple = b.DefType(P3Tuple([P3ValType.Idx(bodyStream), P3ValType.Idx(trailersFut)]))
+
+    b.ExportFunc("[static]fields.from-list",
+        b.DefType(P3Func([("entries", P3ValType.Idx(fieldList))], Some(P3ValType.Idx(resFieldsHdrErr)))))
+    b.ExportFunc("[method]fields.copy-all",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowFields))], Some(P3ValType.Idx(fieldList)))))
+    b.ExportFunc("[static]request.new",
+        b.DefType(P3Func([
+            ("headers", P3ValType.Idx(ownFields)),
+            ("contents", P3ValType.Idx(optBodyStream)),
+            ("trailers", P3ValType.Idx(trailersFut)),
+            ("options", P3ValType.Idx(optOwnRo))
+        ], Some(P3ValType.Idx(reqNewTuple)))))
+    b.ExportFunc("[method]request.set-method",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowReq)), ("method", P3ValType.Idx(methodT))],
+            Some(P3ValType.Idx(unitRes)))))
+    b.ExportFunc("[method]request.set-path-with-query",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowReq)), ("path-with-query", P3ValType.Idx(optStr))],
+            Some(P3ValType.Idx(unitRes)))))
+    b.ExportFunc("[method]request.set-scheme",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowReq)), ("scheme", P3ValType.Idx(optScheme))],
+            Some(P3ValType.Idx(unitRes)))))
+    b.ExportFunc("[method]request.set-authority",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowReq)), ("authority", P3ValType.Idx(optStr))],
+            Some(P3ValType.Idx(unitRes)))))
+    b.ExportFunc("[constructor]request-options", b.DefType(P3Func([], Some(P3ValType.Idx(ownRo)))))
+    for (methodName in [
+        "[method]request-options.set-connect-timeout",
+        "[method]request-options.set-first-byte-timeout",
+        "[method]request-options.set-between-bytes-timeout"
+    ]) {
+        b.ExportFunc(methodName,
+            b.DefType(P3Func([("self", P3ValType.Idx(borrowRo)), ("duration", P3ValType.Idx(optU64))],
+                Some(P3ValType.Idx(roSetRes)))))
+    }
+    b.ExportFunc("[method]response.get-status-code",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowResp))], Some(P3_PRIM_U16))))
+    b.ExportFunc("[method]response.get-headers",
+        b.DefType(P3Func([("self", P3ValType.Idx(borrowResp))], Some(P3ValType.Idx(ownFields)))))
+    b.ExportFunc("[static]response.consume-body",
+        b.DefType(P3Func([("this", P3ValType.Idx(ownResp)), ("res", P3ValType.Idx(ioFut))],
+            Some(P3ValType.Idx(consumeTuple)))))
+    return b.Finish()
+}
+
+func BuildWasiHttpClientInstanceType(outerReqType: Int64, outerRespType: Int64, outerErrType: Int64): WasmWriter {
+    let b = P3InstanceTypeBuilder()
+    let r1 = b.AliasOuterType(outerReqType)
+    let r2 = b.AliasOuterType(outerRespType)
+    let e1 = b.AliasOuterType(outerErrType)
+    let reqT = b.ExportTypeEq("request", r1)
+    let respT = b.ExportTypeEq("response", r2)
+    let errT = b.ExportTypeEq("error-code", e1)
+    let ownReq = b.DefType(P3Own(reqT))
+    let ownResp = b.DefType(P3Own(respT))
+    let sendRes = b.DefType(P3Result(Some(P3ValType.Idx(ownResp)), Some(P3ValType.Idx(errT))))
+    b.ExportFunc("send",
+        b.DefType(P3Func([("request", P3ValType.Idx(ownReq))], Some(P3ValType.Idx(sendRes)), isAsync: true)))
+    return b.Finish()
 }
 
 // run() for a runtime without its own async entry point: _start, task.return(ok), exit.
@@ -546,12 +1136,24 @@ class P3ComponentEncoder {
     private var mainInstance = -1
     private var trampolineModule = -1
     private var trampolineInstance = -1
+    private var socketsTrampolineModule = -1
+    private var socketsTrampolineInstance = -1
     private var memory = -1
+    private var realloc = -1
     private var taskReturn = -1
     private var clock = -1
     private var stream = -1
     private var future = -1
+    private var socketsTypes = -1
+    private var socketsLookup = -1
+    private var tcpSocketType = -1
+    private var udpSocketType = -1
+    private var socketErrorType = -1
+    private var ipAddressType = -1
+    private var incomingTcpStream = -1
+    private var socketDoneFuture = -1
     private var hasRun = false
+    private let importNames = HashSet<String>()
     private let exportNames = HashSet<String>()
 
     private func Added(space: Int64, count!: Int64 = 1): Int64 {
@@ -584,7 +1186,7 @@ class P3ComponentEncoder {
                 case 7 => Added(P3_TYPE, count: items.Unsigned())
                 case 8 => for (_ in 0..items.Unsigned()) { LoadCanon(items) }
                 case 10 => for (_ in 0..items.Unsigned()) {
-                    LoadExternName(items)
+                    importNames.add(LoadExternName(items))
                     LoadExternDesc(items, define: true)
                 }
                 case 11 => for (_ in 0..items.Unsigned()) { LoadExport(items) }
@@ -600,6 +1202,16 @@ class P3ComponentEncoder {
         if (mainInstance < 0) { throw WasmP3Error("the component does not instantiate its core module") }
     }
 
+    private static func MatchesAdapterTable(surface: CoreSurface, table: Array<(String, String, String)>): Bool {
+        if (surface.exports.isEmpty()) { return false }
+        for ((name, _) in surface.exports) {
+            var known = false
+            for ((candidate, _, _) in table where candidate == name) { known = true }
+            if (!known) { return false }
+        }
+        return true
+    }
+
     private func LoadModule(body: Array<UInt8>): Array<UInt8> {
         let index = Added(P3_CORE_MODULE)
         let surface = CoreSurface.Parse(body)
@@ -608,14 +1220,15 @@ class P3ComponentEncoder {
             core = surface
             return body
         }
-        for ((name, _) in surface.exports) {
-            var known = false
-            for ((candidate, _, _) in P3_ASYNC_FUNCS where candidate == name) { known = true }
-            if (!known) { return body }
+        if (MatchesAdapterTable(surface, P3_ASYNC_FUNCS)) {
+            trampolineModule = index
+            return P3AsyncModule(placeholder: false)
         }
-        if (surface.exports.isEmpty()) { return body }
-        trampolineModule = index
-        return P3AsyncModule(placeholder: false)
+        if (MatchesAdapterTable(surface, P3_SOCKETS_FUNCS)) {
+            socketsTrampolineModule = index
+            return P3SocketsModule(placeholder: false)
+        }
+        return body
     }
 
     private func LoadCoreInstance(items: WasmReader): Unit {
@@ -625,6 +1238,7 @@ class P3ComponentEncoder {
             let from = LoadIndex(items, P3_CORE_MODULE)
             if (from == 0) { mainInstance = index }
             if (from == trampolineModule) { trampolineInstance = index }
+            if (from == socketsTrampolineModule) { socketsTrampolineInstance = index }
         }
         for (_ in 0..items.Unsigned()) {
             items.Name()
@@ -735,6 +1349,47 @@ class P3ComponentEncoder {
         return Added(space)
     }
 
+    private func AliasCompExport(instance: Int64, name: String, compSort: Int64, space: Int64): Int64 {
+        One(6, WasmWriter().Byte(compSort).Byte(0).Unsigned(instance).Name(name))
+        return Added(space)
+    }
+
+    private func ImportInstance(name: String, typeIdx: Int64): Int64 {
+        One(10, WasmWriter().ExternName(name).Byte(5).Unsigned(typeIdx))
+        importNames.add(name)
+        return Added(P3_INSTANCE)
+    }
+
+    private func MainMemory(): Int64 {
+        if (memory < 0) {
+            let (kind, _) = core.exports.get("memory") ?? throw WasmP3Error("core module does not export 'memory'")
+            if (kind != 2) { throw WasmP3Error("core export 'memory' is not a memory") }
+            memory = AliasCore(mainInstance, "memory", P3_CORE_MEMORY)
+        }
+        return memory
+    }
+
+    private func MainRealloc(): Int64 {
+        if (realloc < 0) {
+            let (kind, _) = core.exports.get("cabi_realloc") ??
+                throw WasmP3Error("core module does not export 'cabi_realloc'")
+            if (kind != 0) { throw WasmP3Error("core export 'cabi_realloc' is not a function") }
+            realloc = AliasCore(mainInstance, "cabi_realloc", P3_CORE_FUNC)
+        }
+        return realloc
+    }
+
+    private func LowerFunc(funcIdx: Int64, isAsync!: Bool = false, mem!: ?Int64 = None,
+        reallocFn!: ?Int64 = None): Int64 {
+        let opts = ArrayList<Array<UInt8>>()
+        if (isAsync) { opts.add([6]) }
+        if (let Some(m) <- mem) { opts.add(WasmWriter().Byte(3).Unsigned(m).ToArray()) }
+        if (let Some(r) <- reallocFn) { opts.add(WasmWriter().Byte(4).Unsigned(r).ToArray()) }
+        let out = WasmWriter().Bytes([1, 0]).Unsigned(funcIdx).Unsigned(opts.size)
+        for (opt in opts) { out.Bytes(opt) }
+        return Canon(out)
+    }
+
     private func Canon(item: WasmWriter): Int64 {
         One(8, item)
         return Added(P3_CORE_FUNC)
@@ -827,11 +1482,226 @@ class P3ComponentEncoder {
         let slots = core.AsyncImports()
         if (slots.isEmpty()) { return }
         if (trampolineInstance < 0) { throw WasmP3Error("the component has no adapter for " + P3_ASYNC_MODULE) }
-        memory = AliasCore(mainInstance, "memory", P3_CORE_MEMORY)
+        MainMemory()
         let arguments = ArrayList<(String, Int64, Int64)>()
         arguments.add((P3_TABLE, P3_CORE_TABLE, AliasCore(trampolineInstance, P3_TABLE, P3_CORE_TABLE)))
         for (slot in slots) { arguments.add((P3_ASYNC_FUNCS[slot][0], P3_CORE_FUNC, AsyncBuiltin(slot))) }
         Instantiate(P3FixupModule(slots), arguments)
+    }
+
+    private func EnsureSocketsTypes(): Unit {
+        if (socketsTypes >= 0) { return }
+        let typesInstType = DefineType(BuildWasiSocketsTypesInstanceType())
+        socketsTypes = ImportInstance(P3_SOCKETS_TYPES_INTERFACE, typesInstType)
+        tcpSocketType = AliasCompExport(socketsTypes, "tcp-socket", 3, P3_TYPE)
+        udpSocketType = AliasCompExport(socketsTypes, "udp-socket", 3, P3_TYPE)
+        socketErrorType = AliasCompExport(socketsTypes, "error-code", 3, P3_TYPE)
+        ipAddressType = AliasCompExport(socketsTypes, "ip-address", 3, P3_TYPE)
+    }
+
+    private func EnsureSocketsLookup(): Unit {
+        if (socketsLookup >= 0) { return }
+        EnsureSocketsTypes()
+        let lookupInstType = DefineType(BuildWasiSocketsLookupInstanceType(ipAddressType))
+        socketsLookup = ImportInstance(P3_SOCKETS_LOOKUP_INTERFACE, lookupInstType)
+    }
+
+    private func EnsureIncomingTcpStream(): Int64 {
+        if (incomingTcpStream < 0) {
+            EnsureSocketsTypes()
+            let ownTcp = DefineType(P3Own(tcpSocketType))
+            incomingTcpStream = DefineType(P3Stream(P3ValType.Idx(ownTcp)))
+        }
+        return incomingTcpStream
+    }
+
+    private func EnsureSocketDoneFuture(): Int64 {
+        if (socketDoneFuture < 0) {
+            EnsureSocketsTypes()
+            let resErr = DefineType(P3Result(None, Some(P3ValType.Idx(socketErrorType))))
+            socketDoneFuture = DefineType(P3Future(P3ValType.Idx(resErr)))
+        }
+        return socketDoneFuture
+    }
+
+    private func SocketLower(witName: String, isAsync!: Bool = false): Int64 {
+        EnsureSocketsTypes()
+        let fn = AliasCompExport(socketsTypes, witName, 1, P3_FUNC)
+        return LowerFunc(fn, isAsync: isAsync, mem: Some(MainMemory()), reallocFn: Some(MainRealloc()))
+    }
+
+    private func SocketsBuiltin(slot: Int64): Int64 {
+        let name = P3_SOCKETS_FUNCS[slot][0]
+        return match (name) {
+            case "tcp-create" => SocketLower("[static]tcp-socket.create")
+            case "tcp-bind" => SocketLower("[method]tcp-socket.bind")
+            case "tcp-connect" => SocketLower("[method]tcp-socket.connect", isAsync: true)
+            case "tcp-listen" => SocketLower("[method]tcp-socket.listen")
+            case "tcp-send" => SocketLower("[method]tcp-socket.send")
+            case "tcp-receive" => SocketLower("[method]tcp-socket.receive")
+            case "tcp-get-local-address" => SocketLower("[method]tcp-socket.get-local-address")
+            case "tcp-get-remote-address" => SocketLower("[method]tcp-socket.get-remote-address")
+            case "tcp-set-listen-backlog-size" => SocketLower("[method]tcp-socket.set-listen-backlog-size")
+            case "tcp-get-keep-alive-enabled" => SocketLower("[method]tcp-socket.get-keep-alive-enabled")
+            case "tcp-set-keep-alive-enabled" => SocketLower("[method]tcp-socket.set-keep-alive-enabled")
+            case "tcp-get-keep-alive-idle-time" => SocketLower("[method]tcp-socket.get-keep-alive-idle-time")
+            case "tcp-set-keep-alive-idle-time" => SocketLower("[method]tcp-socket.set-keep-alive-idle-time")
+            case "tcp-get-keep-alive-interval" => SocketLower("[method]tcp-socket.get-keep-alive-interval")
+            case "tcp-set-keep-alive-interval" => SocketLower("[method]tcp-socket.set-keep-alive-interval")
+            case "tcp-get-keep-alive-count" => SocketLower("[method]tcp-socket.get-keep-alive-count")
+            case "tcp-set-keep-alive-count" => SocketLower("[method]tcp-socket.set-keep-alive-count")
+            case "tcp-get-hop-limit" => SocketLower("[method]tcp-socket.get-hop-limit")
+            case "tcp-set-hop-limit" => SocketLower("[method]tcp-socket.set-hop-limit")
+            case "tcp-get-receive-buffer-size" => SocketLower("[method]tcp-socket.get-receive-buffer-size")
+            case "tcp-set-receive-buffer-size" => SocketLower("[method]tcp-socket.set-receive-buffer-size")
+            case "tcp-get-send-buffer-size" => SocketLower("[method]tcp-socket.get-send-buffer-size")
+            case "tcp-set-send-buffer-size" => SocketLower("[method]tcp-socket.set-send-buffer-size")
+            case "tcp-drop" =>
+                EnsureSocketsTypes()
+                Canon(WasmWriter().Byte(3).Unsigned(tcpSocketType))
+            case "udp-create" => SocketLower("[static]udp-socket.create")
+            case "udp-bind" => SocketLower("[method]udp-socket.bind")
+            case "udp-connect" => SocketLower("[method]udp-socket.connect")
+            case "udp-disconnect" => SocketLower("[method]udp-socket.disconnect")
+            case "udp-send" => SocketLower("[method]udp-socket.send", isAsync: true)
+            case "udp-receive" => SocketLower("[method]udp-socket.receive", isAsync: true)
+            case "udp-get-local-address" => SocketLower("[method]udp-socket.get-local-address")
+            case "udp-get-remote-address" => SocketLower("[method]udp-socket.get-remote-address")
+            case "udp-get-unicast-hop-limit" => SocketLower("[method]udp-socket.get-unicast-hop-limit")
+            case "udp-set-unicast-hop-limit" => SocketLower("[method]udp-socket.set-unicast-hop-limit")
+            case "udp-get-receive-buffer-size" => SocketLower("[method]udp-socket.get-receive-buffer-size")
+            case "udp-set-receive-buffer-size" => SocketLower("[method]udp-socket.set-receive-buffer-size")
+            case "udp-get-send-buffer-size" => SocketLower("[method]udp-socket.get-send-buffer-size")
+            case "udp-set-send-buffer-size" => SocketLower("[method]udp-socket.set-send-buffer-size")
+            case "udp-drop" =>
+                EnsureSocketsTypes()
+                Canon(WasmWriter().Byte(3).Unsigned(udpSocketType))
+            case "resolve-addresses" =>
+                EnsureSocketsLookup()
+                let fn = AliasCompExport(socketsLookup, "resolve-addresses", 1, P3_FUNC)
+                LowerFunc(fn, isAsync: true, mem: Some(MainMemory()), reallocFn: Some(MainRealloc()))
+            case "stream-tcp-read" =>
+                let st = EnsureIncomingTcpStream()
+                Canon(WasmWriter().Byte(0x0f).Unsigned(st).Bytes([2, 6, 3]).Unsigned(MainMemory()))
+            case "stream-tcp-cancel-read" => Cancel(0x11, EnsureIncomingTcpStream())
+            case "stream-tcp-drop-readable" => Canon(WasmWriter().Byte(0x13).Unsigned(EnsureIncomingTcpStream()))
+            case "future-result-read" =>
+                let ft = EnsureSocketDoneFuture()
+                Canon(WasmWriter().Byte(0x16).Unsigned(ft).Bytes([3, 6, 3]).Unsigned(MainMemory())
+                    .Byte(4).Unsigned(MainRealloc()))
+            case "future-result-cancel-read" => Cancel(0x18, EnsureSocketDoneFuture())
+            case "future-result-drop-readable" => Canon(WasmWriter().Byte(0x1a).Unsigned(EnsureSocketDoneFuture()))
+            case _ => throw WasmP3Error("unknown socket import " + name)
+        }
+    }
+
+    func WireSocketsImports(): Unit {
+        let slots = core.SocketsImports()
+        if (slots.isEmpty()) { return }
+        if (socketsTrampolineInstance < 0) {
+            throw WasmP3Error("the component has no adapter for " + P3_SOCKETS_MODULE)
+        }
+        let arguments = ArrayList<(String, Int64, Int64)>()
+        arguments.add((P3_SOCKETS_TABLE, P3_CORE_TABLE,
+            AliasCore(socketsTrampolineInstance, P3_SOCKETS_TABLE, P3_CORE_TABLE)))
+        for (slot in slots) { arguments.add((P3_SOCKETS_FUNCS[slot][0], P3_CORE_FUNC, SocketsBuiltin(slot))) }
+        Instantiate(P3SocketsFixupModule(slots), arguments)
+    }
+
+    func WireHttpImports(): Unit {
+        let (tableKind, _) = match (core.exports.get(P3_HTTP_TABLE)) {
+            case Some(entry) => entry
+            case None => return
+        }
+        if (importNames.contains(P3_HTTP_CLIENT_INTERFACE)) { return }
+        if (tableKind != 1) { throw WasmP3Error("core export '" + P3_HTTP_TABLE + "' is not a table") }
+
+        let mem = MainMemory()
+        let reallocFn = MainRealloc()
+        let table = AliasCore(mainInstance, P3_HTTP_TABLE, P3_CORE_TABLE)
+
+        let typesInstType = DefineType(BuildWasiHttpTypesInstanceType())
+        let typesInst = ImportInstance(P3_HTTP_TYPES_INTERFACE, typesInstType)
+
+        let fieldsType = AliasCompExport(typesInst, "fields", 3, P3_TYPE)
+        let reqType = AliasCompExport(typesInst, "request", 3, P3_TYPE)
+        let roType = AliasCompExport(typesInst, "request-options", 3, P3_TYPE)
+        let respType = AliasCompExport(typesInst, "response", 3, P3_TYPE)
+        let errType = AliasCompExport(typesInst, "error-code", 3, P3_TYPE)
+
+        let fnFieldsFromList = AliasCompExport(typesInst, "[static]fields.from-list", 1, P3_FUNC)
+        let fnFieldsCopyAll = AliasCompExport(typesInst, "[method]fields.copy-all", 1, P3_FUNC)
+        let fnReqNew = AliasCompExport(typesInst, "[static]request.new", 1, P3_FUNC)
+        let fnReqSetMethod = AliasCompExport(typesInst, "[method]request.set-method", 1, P3_FUNC)
+        let fnReqSetPath = AliasCompExport(typesInst, "[method]request.set-path-with-query", 1, P3_FUNC)
+        let fnReqSetScheme = AliasCompExport(typesInst, "[method]request.set-scheme", 1, P3_FUNC)
+        let fnReqSetAuth = AliasCompExport(typesInst, "[method]request.set-authority", 1, P3_FUNC)
+        let fnRoNew = AliasCompExport(typesInst, "[constructor]request-options", 1, P3_FUNC)
+        let fnRoConnect = AliasCompExport(typesInst, "[method]request-options.set-connect-timeout", 1, P3_FUNC)
+        let fnRoFirst = AliasCompExport(typesInst, "[method]request-options.set-first-byte-timeout", 1, P3_FUNC)
+        let fnRoBetween = AliasCompExport(typesInst, "[method]request-options.set-between-bytes-timeout", 1, P3_FUNC)
+        let fnRespStatus = AliasCompExport(typesInst, "[method]response.get-status-code", 1, P3_FUNC)
+        let fnRespHeaders = AliasCompExport(typesInst, "[method]response.get-headers", 1, P3_FUNC)
+        let fnRespConsume = AliasCompExport(typesInst, "[static]response.consume-body", 1, P3_FUNC)
+
+        let clientInstType = DefineType(BuildWasiHttpClientInstanceType(reqType, respType, errType))
+        let clientInst = ImportInstance(P3_HTTP_CLIENT_INTERFACE, clientInstType)
+        let fnClientSend = AliasCompExport(clientInst, "send", 1, P3_FUNC)
+
+        let ownFieldsType = DefineType(P3Own(fieldsType))
+        let optOwnFieldsType = DefineType(P3Option(P3ValType.Idx(ownFieldsType)))
+        let trailersResType = DefineType(P3Result(Some(P3ValType.Idx(optOwnFieldsType)), Some(P3ValType.Idx(errType))))
+        let trailersFutType = DefineType(P3Future(P3ValType.Idx(trailersResType)))
+
+        let ioResType = DefineType(P3Result(None, Some(P3ValType.Idx(errType))))
+        let ioFutType = DefineType(P3Future(P3ValType.Idx(ioResType)))
+
+        let slots: Array<Int64> = [
+            // 0..3: resource drops
+            Canon(WasmWriter().Byte(3).Unsigned(fieldsType)),
+            Canon(WasmWriter().Byte(3).Unsigned(reqType)),
+            Canon(WasmWriter().Byte(3).Unsigned(roType)),
+            Canon(WasmWriter().Byte(3).Unsigned(respType)),
+            // 4..18: lowered HTTP functions
+            LowerFunc(fnFieldsFromList, mem: Some(mem), reallocFn: Some(reallocFn)),
+            LowerFunc(fnFieldsCopyAll, mem: Some(mem), reallocFn: Some(reallocFn)),
+            LowerFunc(fnReqNew, mem: Some(mem)),
+            LowerFunc(fnReqSetMethod, mem: Some(mem)),
+            LowerFunc(fnReqSetPath, mem: Some(mem)),
+            LowerFunc(fnReqSetScheme, mem: Some(mem)),
+            LowerFunc(fnReqSetAuth, mem: Some(mem)),
+            LowerFunc(fnRoNew),
+            LowerFunc(fnRoConnect, mem: Some(mem), reallocFn: Some(reallocFn)),
+            LowerFunc(fnRoFirst, mem: Some(mem), reallocFn: Some(reallocFn)),
+            LowerFunc(fnRoBetween, mem: Some(mem), reallocFn: Some(reallocFn)),
+            LowerFunc(fnRespStatus),
+            LowerFunc(fnRespHeaders),
+            LowerFunc(fnRespConsume, mem: Some(mem)),
+            LowerFunc(fnClientSend, isAsync: true, mem: Some(mem), reallocFn: Some(reallocFn)),
+            // 19..25: future<result<option<own<fields>>, error-code>>
+            Canon(WasmWriter().Byte(0x15).Unsigned(trailersFutType)),
+            Canon(WasmWriter().Byte(0x16).Unsigned(trailersFutType).Bytes([3, 6, 3]).Unsigned(mem)
+                .Byte(4).Unsigned(reallocFn)),
+            Canon(WasmWriter().Byte(0x17).Unsigned(trailersFutType).Bytes([2, 6, 3]).Unsigned(mem)),
+            Cancel(0x18, trailersFutType),
+            Cancel(0x19, trailersFutType),
+            Canon(WasmWriter().Byte(0x1a).Unsigned(trailersFutType)),
+            Canon(WasmWriter().Byte(0x1b).Unsigned(trailersFutType)),
+            // 26..32: future<result<_, error-code>>
+            Canon(WasmWriter().Byte(0x15).Unsigned(ioFutType)),
+            Canon(WasmWriter().Byte(0x16).Unsigned(ioFutType).Bytes([3, 6, 3]).Unsigned(mem)
+                .Byte(4).Unsigned(reallocFn)),
+            Canon(WasmWriter().Byte(0x17).Unsigned(ioFutType).Bytes([2, 6, 3]).Unsigned(mem)),
+            Cancel(0x18, ioFutType),
+            Cancel(0x19, ioFutType),
+            Canon(WasmWriter().Byte(0x1a).Unsigned(ioFutType)),
+            Canon(WasmWriter().Byte(0x1b).Unsigned(ioFutType))
+        ]
+
+        let arguments = ArrayList<(String, Int64, Int64)>()
+        arguments.add((P3_HTTP_TABLE, P3_CORE_TABLE, table))
+        for (i in 0..slots.size) { arguments.add(("f" + i.toString(), P3_CORE_FUNC, slots[i])) }
+        Instantiate(P3HttpFixupModule(), arguments)
     }
 
     private func RequireExport(name: String, signature: String): Unit {
@@ -879,6 +1749,7 @@ class P3ComponentEncoder {
     }
 
     func HasRun(): Bool { return hasRun }
+    func HasImport(name: String): Bool { return importNames.contains(name) }
     func HasExport(name: String): Bool { return exportNames.contains(name) }
     func Finish(): Array<UInt8> { return out.ToArray() }
 }
@@ -895,6 +1766,8 @@ func EncodeP3Component(base: Array<UInt8>, command: Bool, exports: ArrayList<Wit
         throw WasmP3Error("wasm32-wasip3 executable must export wasi:cli/run (check --wasm-adapter)")
     }
     encoder.WireAsyncImports()
+    encoder.WireSocketsImports()
+    encoder.WireHttpImports()
     if (command) { encoder.ExportRun() }
     encoder.ExportFunctions(exports)
     return encoder.Finish()

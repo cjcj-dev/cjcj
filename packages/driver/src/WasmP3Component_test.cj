@@ -7,30 +7,68 @@ import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// A core module with memory, _start and async-add(params) -> i32 that imports the given async functions.
-private func P3TestCore(imports: Array<(String, String, String)>, params!: String = "ii"): Array<UInt8> {
-    let types = WasmWriter().Unsigned(imports.size + 2)
-    let importItems = WasmWriter().Unsigned(imports.size)
+// A core module with memory, _start, async-add(params) -> i32, optional cabi_realloc, optional sockets imports,
+// and optional exported cjw_wasip3_http_table.
+private func P3TestCore(imports: Array<(String, String, String)>, params!: String = "ii",
+    socketImports!: Array<(String, String, String)> = [], withRealloc!: Bool = false,
+    withHttpTable!: Bool = false): Array<UInt8> {
+    let totalImports = imports.size + socketImports.size
+    let reallocExtra = if (withRealloc) { 1 } else { 0 }
+    let types = WasmWriter().Unsigned(totalImports + 2 + reallocExtra)
+    let importItems = WasmWriter().Unsigned(totalImports)
     for (i in 0..imports.size) {
         types.Bytes(CoreFuncType(imports[i][1], imports[i][2]).ToArray())
         importItems.Name(P3_ASYNC_MODULE).Name(imports[i][0]).Byte(0).Unsigned(i)
     }
+    for (i in 0..socketImports.size) {
+        let idx = imports.size + i
+        types.Bytes(CoreFuncType(socketImports[i][1], socketImports[i][2]).ToArray())
+        importItems.Name(P3_SOCKETS_MODULE).Name(socketImports[i][0]).Byte(0).Unsigned(idx)
+    }
     types.Bytes(CoreFuncType("", "").ToArray()).Bytes(CoreFuncType(params, "i").ToArray())
-    let exports = WasmWriter().Unsigned(3).Name("memory").Byte(2).Unsigned(0).Name("_start").Byte(0)
-        .Unsigned(imports.size).Name("async-add").Byte(0).Unsigned(imports.size + 1)
-    let code = WasmWriter().Unsigned(2).Sized(WasmWriter().Bytes([0, 0x0b]))
+    if (withRealloc) { types.Bytes(CoreFuncType("iiii", "i").ToArray()) }
+
+    let exportCount = 3 + reallocExtra + (if (withHttpTable) { 1 } else { 0 })
+    let exports = WasmWriter().Unsigned(exportCount).Name("memory").Byte(2).Unsigned(0)
+        .Name("_start").Byte(0).Unsigned(totalImports)
+        .Name("async-add").Byte(0).Unsigned(totalImports + 1)
+    if (withRealloc) { exports.Name("cabi_realloc").Byte(0).Unsigned(totalImports + 2) }
+    if (withHttpTable) { exports.Name(P3_HTTP_TABLE).Byte(1).Unsigned(0) }
+
+    let definedFuncs = WasmWriter().Unsigned(2 + reallocExtra).Unsigned(totalImports).Unsigned(totalImports + 1)
+    if (withRealloc) { definedFuncs.Unsigned(totalImports + 2) }
+
+    let code = WasmWriter().Unsigned(2 + reallocExtra).Sized(WasmWriter().Bytes([0, 0x0b]))
         .Sized(WasmWriter().Bytes([0, 0x20, 0, 0x20, 1, 0x6a, 0x0b]))
-    return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(2, importItems)
-        .Section(3, WasmWriter().Unsigned(2).Unsigned(imports.size).Unsigned(imports.size + 1))
-        .Section(5, WasmWriter().Bytes([1, 0, 1])).Section(7, exports).Section(10, code).ToArray()
+    if (withRealloc) { code.Sized(WasmWriter().Bytes([0, 0x41, 0, 0x0b])) }
+
+    let out = WasmWriter().Bytes(CORE_HEADER).Section(1, types)
+    if (totalImports > 0) { out.Section(2, importItems) }
+    out.Section(3, definedFuncs)
+    if (withHttpTable) {
+        out.Section(4, WasmWriter().Unsigned(1).Byte(0x70).Byte(0).Unsigned(P3_HTTP_SLOT_SIGNATURES.size))
+    }
+    return out.Section(5, WasmWriter().Bytes([1, 0, 1])).Section(7, exports).Section(10, code).ToArray()
 }
 
 // padding adds that many component types before anything the encoder defines.
 private func P3TestBase(imports: Array<(String, String, String)>, params!: String = "ii",
-    padding!: Int64 = 0): Array<UInt8> {
-    let base = WasmWriter().Bytes(COMPONENT_HEADER).Section(1, WasmWriter().Bytes(P3TestCore(imports, params: params)))
+    padding!: Int64 = 0, socketImports!: Array<(String, String, String)> = [],
+    withRealloc!: Bool = false, withHttpTable!: Bool = false,
+    includeSocketsAdapter!: Bool = false): Array<UInt8> {
+    let hasSockets = includeSocketsAdapter || !socketImports.isEmpty()
+    let base = WasmWriter().Bytes(COMPONENT_HEADER)
+        .Section(1, WasmWriter().Bytes(P3TestCore(imports, params: params, socketImports: socketImports,
+            withRealloc: withRealloc, withHttpTable: withHttpTable)))
         .Section(1, WasmWriter().Bytes(P3AsyncModule(placeholder: true)))
-        .Section(2, WasmWriter().Unsigned(2).Bytes([0, 1, 0]).Bytes([0, 0, 1]).Name(P3_ASYNC_MODULE).Bytes([0x12, 0]))
+    if (hasSockets) {
+        base.Section(1, WasmWriter().Bytes(P3SocketsModule(placeholder: true)))
+        let mainArgs = WasmWriter().Unsigned(2).Name(P3_ASYNC_MODULE).Bytes([0x12, 0])
+            .Name(P3_SOCKETS_MODULE).Bytes([0x12, 1])
+        base.Section(2, WasmWriter().Unsigned(3).Bytes([0, 1, 0]).Bytes([0, 2, 0]).Bytes([0, 0]).Bytes(mainArgs.ToArray()))
+    } else {
+        base.Section(2, WasmWriter().Unsigned(2).Bytes([0, 1, 0]).Bytes([0, 0, 1]).Name(P3_ASYNC_MODULE).Bytes([0x12, 0]))
+    }
     for (_ in 0..padding) { base.Section(7, WasmWriter().Bytes([1, 0x6a, 0, 0])) }
     return base.ToArray()
 }
@@ -277,6 +315,110 @@ class WasmP3ComponentTest {
             @Expect(File.readFrom(output), EncodeP3Component(base, true, AsyncAdd(2)))
         } finally { remove(root, recursive: true) }
     }
+
+    @TestCase
+    func PlainComponentEmitsZeroSocketAndHttpImports(): Unit {
+        let plain = EncodeP3Component(P3TestBase([("monotonic-now", "", "l")]), true, ArrayList<WitExport>())
+        ValidateWasiP3Component(plain)
+        ExpectWasmtimeAccepts(plain)
+        let reader = P3ComponentEncoder()
+        reader.LoadBase(plain)
+        @Expect(reader.HasImport(P3_CLOCK_INTERFACE))
+        @Expect(reader.HasImport(P3_SOCKETS_TYPES_INTERFACE), false)
+        @Expect(reader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE), false)
+        @Expect(reader.HasImport(P3_HTTP_TYPES_INTERFACE), false)
+        @Expect(reader.HasImport(P3_HTTP_CLIENT_INTERFACE), false)
+        @Expect(Occurrences(plain, P3_SOCKETS_TYPES_INTERFACE.toArray()), 0)
+        @Expect(Occurrences(plain, P3_SOCKETS_LOOKUP_INTERFACE.toArray()), 0)
+        @Expect(Occurrences(plain, P3_HTTP_TYPES_INTERFACE.toArray()), 0)
+        @Expect(Occurrences(plain, P3_HTTP_CLIENT_INTERFACE.toArray()), 0)
+    }
+
+    @TestCase
+    func SocketsImportsAndValidation(): Unit {
+        @Expect(P3_SOCKETS_FUNCS.size, 46)
+        // TCP-only imports wasi:sockets/types@0.3.0 without ip-name-lookup or http.
+        let tcpOnly = EncodeP3Component(
+            P3TestBase([], socketImports: [("tcp-create", "ii", ""), ("tcp-drop", "i", "")], withRealloc: true),
+            true, ArrayList<WitExport>())
+        ValidateWasiP3Component(tcpOnly)
+        ExpectWasmtimeAccepts(tcpOnly)
+        let tcpReader = P3ComponentEncoder()
+        tcpReader.LoadBase(tcpOnly)
+        @Expect(tcpReader.HasImport(P3_SOCKETS_TYPES_INTERFACE))
+        @Expect(tcpReader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE), false)
+        @Expect(tcpReader.HasImport(P3_HTTP_TYPES_INTERFACE), false)
+        @Expect(tcpReader.HasImport(P3_HTTP_CLIENT_INTERFACE), false)
+
+        // All 46 socket imports (TCP + UDP + DNS + incoming stream + done future) compile cleanly on Wasmtime.
+        let allSockets = EncodeP3Component(
+            P3TestBase([], socketImports: P3_SOCKETS_FUNCS, withRealloc: true),
+            true, ArrayList<WitExport>())
+        ValidateWasiP3Component(allSockets)
+        ExpectWasmtimeAccepts(allSockets)
+        let allReader = P3ComponentEncoder()
+        allReader.LoadBase(allSockets)
+        @Expect(allReader.HasImport(P3_SOCKETS_TYPES_INTERFACE))
+        @Expect(allReader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE))
+        @Expect(allReader.HasImport(P3_HTTP_TYPES_INTERFACE), false)
+        @Expect(allReader.HasImport(P3_HTTP_CLIENT_INTERFACE), false)
+
+        // Invalid socket imports and missing cabi_realloc fail closed.
+        let none = ArrayList<WitExport>()
+        @Expect(P3Fails("unknown import cjcj:wasip3/sockets.bogus", { =>
+            EncodeP3Component(P3TestBase([], socketImports: [("bogus", "", "i")], withRealloc: true), true, none)
+        }))
+        @Expect(P3Fails("incompatible signature", { =>
+            EncodeP3Component(P3TestBase([], socketImports: [("tcp-create", "i", "i")], withRealloc: true), true, none)
+        }))
+        @Expect(P3Fails("cabi_realloc", { =>
+            EncodeP3Component(P3TestBase([], socketImports: [("tcp-create", "ii", "")], withRealloc: false), true, none)
+        }))
+    }
+
+    @TestCase
+    func HttpTableWiringAndValidation(): Unit {
+        @Expect(P3_HTTP_SLOT_SIGNATURES.size, 33)
+        let httpOnly = EncodeP3Component(
+            P3TestBase([], withRealloc: true, withHttpTable: true),
+            true, ArrayList<WitExport>())
+        ValidateWasiP3Component(httpOnly)
+        ExpectWasmtimeAccepts(httpOnly)
+        let reader = P3ComponentEncoder()
+        reader.LoadBase(httpOnly)
+        @Expect(reader.HasImport(P3_HTTP_TYPES_INTERFACE))
+        @Expect(reader.HasImport(P3_HTTP_CLIENT_INTERFACE))
+        @Expect(reader.HasImport(P3_SOCKETS_TYPES_INTERFACE), false)
+        @Expect(reader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE), false)
+        @Expect(reader.HasExport(P3_RUN_INTERFACE))
+
+        // Re-running EncodeP3Component on an already-HTTP-wired component does not duplicate HTTP imports.
+        let again = EncodeP3Component(httpOnly, false, ArrayList<WitExport>())
+        @Expect(Occurrences(again, P3_HTTP_CLIENT_INTERFACE.toArray()),
+            Occurrences(httpOnly, P3_HTTP_CLIENT_INTERFACE.toArray()))
+
+        // Missing cabi_realloc fails closed for HTTP wiring.
+        @Expect(P3Fails("cabi_realloc", { =>
+            EncodeP3Component(P3TestBase([], withRealloc: false, withHttpTable: true), true, ArrayList<WitExport>())
+        }))
+    }
+
+    @TestCase
+    func CombinedAsyncSocketsAndHttp(): Unit {
+        let combined = EncodeP3Component(
+            P3TestBase(P3_ASYNC_FUNCS, socketImports: P3_SOCKETS_FUNCS, withRealloc: true, withHttpTable: true),
+            true, AsyncAdd(2))
+        ValidateWasiP3Component(combined)
+        ExpectWasmtimeAccepts(combined)
+        let reader = P3ComponentEncoder()
+        reader.LoadBase(combined)
+        @Expect(reader.HasImport(P3_CLOCK_INTERFACE))
+        @Expect(reader.HasImport(P3_SOCKETS_TYPES_INTERFACE))
+        @Expect(reader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE))
+        @Expect(reader.HasImport(P3_HTTP_TYPES_INTERFACE))
+        @Expect(reader.HasImport(P3_HTTP_CLIENT_INTERFACE))
+        @Expect(reader.HasExport(P3_RUN_INTERFACE))
+    }
 }
 
 @When[os == "Linux"]
@@ -333,6 +475,115 @@ class WasmP3ExternalValidationTest {
             // The probe itself has to be a valid component.
             @Expect(SupportsP3Async(accepts, file, env))
             ExpectWasmtimeAccepts(File.readFrom(file))
+        } finally { remove(root, recursive: true) }
+    }
+
+    @TestCase
+    func LiveSocketsAndHttpExecution(): Unit {
+        let wasmtime = Wasmtime() ?? return
+        let probeC = "tests/wasip3/net_http_probe.c"
+        let trampS = "tests/wasip3/http_trampolines.s"
+        if (!exists(probeC) || !exists(trampS)) { return }
+        if (executeWithOutput("sh", ["-c", "command -v clang wasm-ld wasm-tools python3 >/dev/null 2>&1"])[0] != 0) {
+            return
+        }
+        let root = Directory.createTemp(".")
+        try {
+            let (prc, pout, _) = executeWithOutput("python3", ["-c",
+                "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1]); s.close()"])
+            @Assert(prc, 0)
+            let port = String.fromUtf8(pout).trimAscii()
+
+            let probeO = root.join("probe.o").toString()
+            let trampO = root.join("http_trampolines.o").toString()
+            let coreWasm = root.join("probe.core.wasm").toString()
+            let asyncStub = root.join("async.wasm").toString()
+            let socketsStub = root.join("sockets.wasm").toString()
+            let baseWasm = root.join("base.wasm").toString()
+            let finalWasm = root.join("app.wasm").toString()
+
+            let (c1, _, e1) = executeWithOutput("clang", ["--target=wasm32", "-nostdlib", "-O2",
+                "-DHTTP_PORT_STR=\"${port}\"", "-c", probeC, "-o", probeO])
+            if (c1 != 0) { println(String.fromUtf8(e1)) }
+            @Assert(c1, 0)
+            let (c2, _, e2) = executeWithOutput("clang", ["--target=wasm32", "-c", trampS, "-o", trampO])
+            if (c2 != 0) { println(String.fromUtf8(e2)) }
+            @Assert(c2, 0)
+            let (c3, _, e3) = executeWithOutput("wasm-ld", ["--no-entry", "--export=cabi_realloc",
+                "--export=cjw_wasip3_run", "--export=cjw_wasip3_callback", "--export=cjw_wasip3_http_table",
+                probeO, trampO, "-o", coreWasm])
+            if (c3 != 0) { println(String.fromUtf8(e3)) }
+            @Assert(c3, 0)
+
+            File.writeTo(asyncStub, P3AsyncModule(placeholder: true))
+            File.writeTo(socketsStub, P3SocketsModule(placeholder: true))
+            let (c4, _, e4) = executeWithOutput("wasm-tools", ["component", "new", coreWasm,
+                "--adapt", P3_ASYNC_MODULE + "=" + asyncStub,
+                "--adapt", P3_SOCKETS_MODULE + "=" + socketsStub, "-o", baseWasm])
+            if (c4 != 0) { println(String.fromUtf8(e4)) }
+            @Assert(c4, 0)
+
+            let encoded = EncodeP3Component(File.readFrom(baseWasm), true, ArrayList<WitExport>())
+            ValidateWasiP3Component(encoded)
+            File.writeTo(finalWasm, encoded)
+
+            // Verify exact WASI 0.3 sockets + HTTP imports on the encoded component.
+            let reader = P3ComponentEncoder()
+            reader.LoadBase(encoded)
+            @Expect(reader.HasImport(P3_SOCKETS_TYPES_INTERFACE))
+            @Expect(reader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE))
+            @Expect(reader.HasImport(P3_HTTP_TYPES_INTERFACE))
+            @Expect(reader.HasImport(P3_HTTP_CLIENT_INTERFACE))
+            @Expect(reader.HasExport(P3_RUN_INTERFACE))
+
+            // Also verify passing --adapt cjcj:wasip3/sockets=<stub> for a plain core module emits 0 socket/HTTP imports.
+            let plainCore = root.join("plain.core.wasm").toString()
+            let plainBase = root.join("plain.base.wasm").toString()
+            File.writeTo(plainCore, P3TestCore([]))
+            let (c5, _, e5) = executeWithOutput("wasm-tools", ["component", "new", plainCore,
+                "--adapt", P3_ASYNC_MODULE + "=" + asyncStub,
+                "--adapt", P3_SOCKETS_MODULE + "=" + socketsStub, "-o", plainBase])
+            if (c5 != 0) { println(String.fromUtf8(e5)) }
+            @Assert(c5, 0)
+            let plainEncoded = EncodeP3Component(File.readFrom(plainBase), true, ArrayList<WitExport>())
+            let plainReader = P3ComponentEncoder()
+            plainReader.LoadBase(plainEncoded)
+            @Expect(plainReader.HasImport(P3_SOCKETS_TYPES_INTERFACE), false)
+            @Expect(plainReader.HasImport(P3_SOCKETS_LOOKUP_INTERFACE), false)
+            @Expect(plainReader.HasImport(P3_HTTP_TYPES_INTERFACE), false)
+            @Expect(plainReader.HasImport(P3_HTTP_CLIENT_INTERFACE), false)
+
+            // Execute live on Wasmtime 51.0.2 against a local loopback HTTP server.
+            let runner = "import http.server, subprocess, sys, threading\n" +
+                "port, wt, wasm = int(sys.argv[1]), sys.argv[2], sys.argv[3]\n" +
+                "hits = []\n" +
+                "class H(http.server.BaseHTTPRequestHandler):\n" +
+                "    def do_GET(self):\n" +
+                "        hits.append(self.path)\n" +
+                "        body = b'HTTP_P3_OK'\n" +
+                "        self.send_response(200)\n" +
+                "        self.send_header('Content-Length', str(len(body)))\n" +
+                "        self.end_headers()\n" +
+                "        self.wfile.write(body)\n" +
+                "    def log_message(self, *args): pass\n" +
+                "srv = http.server.HTTPServer(('127.0.0.1', port), H)\n" +
+                "t = threading.Thread(target=srv.serve_forever, daemon=True)\n" +
+                "t.start()\n" +
+                "try:\n" +
+                "    r = subprocess.run([wt, 'run', '-W', 'exceptions=y', '-W', 'component-model-async=y',\n" +
+                "        '-S', 'p3=y', '-S', 'http=y', '-S', 'tcp=y', '-S', 'udp=y',\n" +
+                "        '-S', 'allow-ip-name-lookup=y', '-S', 'inherit-network=y', wasm],\n" +
+                "        capture_output=True, text=True, timeout=30)\n" +
+                "    if r.returncode != 0:\n" +
+                "        sys.stderr.write(r.stderr)\n" +
+                "        sys.exit(r.returncode)\n" +
+                "    assert hits == ['/ping'], f'unexpected hits: {hits}'\n" +
+                "finally:\n" +
+                "    srv.shutdown()\n" +
+                "    srv.server_close()\n"
+            let (rc, _, err) = executeWithOutput("python3", ["-c", runner, port, wasmtime, finalWasm])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
         } finally { remove(root, recursive: true) }
     }
 }
