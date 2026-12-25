@@ -1,4 +1,4 @@
-package cjcj::driver
+package cjcj::sema.NativeFFI.WasmJS
 
 import std.collection.*
 
@@ -986,6 +986,62 @@ if (cli?.argv?.[1] && (await hostImport('node:url')).pathToFileURL(cli.argv[1]).
   finally { dispose(); }
 }
 """
+
+public func jsQuote(value: String): String {
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
+}
+
+// A Worker join may suspend the core call before it returns a Future or JSPromise handle.
+public func jsCoreSuspends(api: WasmJsExportRecord, f: JsOperation): Bool {
+    if (jsOuter(f.result) == "Async") { return true }
+    return api.features.contains("threads") && (api.features.contains("jspi") || api.features.contains("stack-switching")) &&
+        (f.op == "func" || (["method", "static-method"].contains(f.op) &&
+            api.types.get(f.owner).map({ r => r[0] }) == Some("export-class")))
+}
+
+public func jsTransportResult(api: WasmJsExportRecord, f: JsOperation): String {
+    let result = api.resolveType(f.result)
+    return if (jsOuter(result) == "Async") { jsInner(result) } else { result }
+}
+
+// The public signature has one Promise even when both the call and its result are asynchronous.
+public func jsAdapterResult(api: WasmJsExportRecord, f: JsOperation): String {
+    let result = jsTransportResult(api, f)
+    if (jsCoreSuspends(api, f) && !["Future", "JSPromise"].contains(jsOuter(result))) {
+        return "Async<" + result + ">"
+    }
+    return result
+}
+
+private func jsHex(b: UInt8): String {
+    let digits = "0123456789ABCDEF"
+    let hi = Int64(b / 16)
+    let lo = Int64(b % 16)
+    return digits[hi..hi+1] + digits[lo..lo+1]
+}
+
+public func jsUrlPart(s: String): String {
+    let result = StringBuilder()
+    for (b in s.toArray()) {
+        if ((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+            b == b'-' || b == b'_' || b == b'.') { result.append(String.fromUtf8([b])) }
+        else { result.append("%" + jsHex(b)) }
+    }
+    return result.toString()
+}
+
+public func jsPackageKey(id: String): String {
+    jsRequire(!id.isEmpty(), "missing provider package identity")
+    if (id == "." || id == "..") { return "~" + id }
+    return jsUrlPart(id)
+}
+
+public func jsProviderSpecifier(stem: String, r: Array<String>): String {
+    if (!r[3].startsWith(".")) { return r[3] }
+    let parts = jsRelative(r[3]).split("/")
+    let path = String.join(Array<String>(parts.size, { i => jsUrlPart(parts[i]) }), delimiter: "/")
+    return "./" + jsUrlPart(stem) + ".providers/" + jsUrlPart(jsPackageKey(r[2])) + "/" + path
+}
 
 private func jsStrings(xs: Array<String>): String {
     return "[" + String.join(Array<String>(xs.size, { i => jsQuote(xs[i]) }), delimiter: ",") + "]"

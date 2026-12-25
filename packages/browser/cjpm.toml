@@ -22,5 +22,6 @@
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
   "cjcj::lltext" = { path = "../lltext" }
   "cjcj::option" = { path = "../option" }
+  "cjcj::sema" = { path = "../sema" }
   "cjcj::utils" = { path = "../utils" }
   "cjcj::wasmemit" = { path = "../wasmemit" }

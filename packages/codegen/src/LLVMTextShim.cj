@@ -2808,7 +2808,16 @@ unsafe func LLVMSelfhostCloneFunctionInto(newFunction: LLVMValueRef, oldFunction
 
 @When[os == "JS"]
 unsafe func LLVMSelfhostThreadJspiOwner(module: LLVMModuleRef, roots: CPointer<LLVMValueRef>, rootCount: UInt32, imports: CPointer<LLVMValueRef>, fibers: CPointer<LLVMValueRef>, legacies: CPointer<LLVMValueRef>, importCount: UInt32): Unit {
-    throw UnsupportedException("lltext: LLVMSelfhostThreadJspiOwner is not supported by the text IR backend")
+    let rCount = Int64(rootCount)
+    let iCount = Int64(importCount)
+    let rootArr = Array<LLGlobal>(rCount, { i => TxG((roots + i).read()) })
+    let impArr = Array<LLGlobal>(iCount, { i => TxG((imports + i).read()) })
+    let fibArr = Array<LLGlobal>(iCount, { i => TxG((fibers + i).read()) })
+    let legArr = Array<LLGlobal>(iCount, { i => TxG((legacies + i).read()) })
+    let updated = ThreadJspiOwner(TxM(module), rootArr, impArr, fibArr, legArr)
+    for (i in 0..rCount) {
+        (roots + i).write(TxH<LLVMOpaqueValue>(updated[i]))
+    }
 }
 
 @When[os == "JS"]

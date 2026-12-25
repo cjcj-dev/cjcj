@@ -18,7 +18,8 @@ import cjcj::frontend.{
     CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics
 }
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.MaybeUInt64
+import cjcj::option.{GlobalOptions, MaybeUInt64}
+import cjcj::sema.NativeFFI.WasmJS.{WasmJsAdapterGenerator, WasmJsExportRecord, wasmJsHeader}
 import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
 
 private var lastWasmArtifact: Array<UInt8> = Array<UInt8>()
@@ -171,8 +172,7 @@ private func browserCompileImpl(requestJson: String): String {
     argv.add("--target=wasm32-js")
     argv.add("--experimental")
     if (req.flagJspi) { argv.add("--wasm-jspi") }
-    // lltext textual IR backend does not run the C++ LLVMSelfhostThreadJspiOwner pass
-    if (req.flagStackSwitching && req.backend != "llvm") { argv.add("--wasm-stack-switching") }
+    if (req.flagStackSwitching) { argv.add("--wasm-stack-switching") }
     if (req.flagWideArithmetic) { argv.add("--wasm-wide-arithmetic") }
     if (req.flagFp16) { argv.add("--wasm-fp16") }
     if (req.flagTailCall) { argv.add("--wasm-tail-call") }
@@ -308,8 +308,13 @@ private func browserCompileImpl(requestJson: String): String {
         if (!irBytesList.isEmpty()) {
             lastLlArtifact = irBytesList[0]
         }
+        let record = buildWasmJsExportRecord(options, outModeArg)
+        let exportedNames = collectWasmJsExportNames(record)
+        let ldArgs = buildWasmJsLdArgs(options, record, outModeArg)
+        lastMjsArtifact = WasmJsAdapterGenerator.Generate(record, "out")
         let elapsed = (MonoTime.now() - started).toMilliseconds()
-        return buildLlResultJson(true, diags, irBytesList.size, totalLlBytes, elapsed)
+        return buildLlResultJson(true, diags, irBytesList.size, totalLlBytes, exportedNames, ldArgs, elapsed,
+            Some(lastMjsArtifact))
     }
 
     let emitOpts = WasmEmitOptions(
@@ -398,18 +403,92 @@ export default load;
 """
 }
 
+private func buildWasmJsExportRecord(options: GlobalOptions, outModeArg: String): WasmJsExportRecord {
+    let rawManifest = options.wasmJsInterop.map({ m => m.manifest }) ?? wasmJsHeader
+    let parsed = WasmJsExportRecord.Parse(rawManifest)
+    let lines = ArrayList<String>([wasmJsHeader])
+    var hasMode = false
+    for (r in parsed.rows where r[0] != "features") {
+        if (r[0] == "module") { hasMode = true }
+        lines.add(String.join(r, delimiter: "\t"))
+    }
+    let mode = if (outModeArg == "dylib") { "dylib" } else { "exe" }
+    if (!hasMode) {
+        lines.add("module\t" + mode)
+    }
+    let featSet = HashSet<String>()
+    let flags = ArrayList<String>(["features"])
+    for (f in parsed.features) {
+        if (featSet.add(f)) { flags.add(f) }
+    }
+    if ((options.wasmJspi || options.wasmStackSwitching) && featSet.add("jspi")) {
+        flags.add("jspi")
+    }
+    if (options.wasmStackSwitching && featSet.add("stack-switching")) {
+        flags.add("stack-switching")
+    }
+    if (flags.size > 1) {
+        lines.add(String.join(flags.toArray(), delimiter: "\t"))
+    }
+    return WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n"))
+}
+
+private func collectWasmJsExportNames(record: WasmJsExportRecord): Array<String> {
+    let names = ArrayList<String>()
+    for (r in record.rows where ["export-class", "export-interface", "export-struct"].contains(r[0])) {
+        if (!names.contains(r[3])) { names.add(r[3]) }
+    }
+    for (f in record.operations where f.op == "func" && !names.contains(f.name)) {
+        names.add(f.name)
+    }
+    return names.toArray()
+}
+
+private func buildWasmJsLdArgs(options: GlobalOptions, record: WasmJsExportRecord, outModeArg: String): Array<String> {
+    let args = ArrayList<String>([
+        "--fatal-warnings",
+        "--strip-all",
+        "--compress-relocations",
+        "--no-entry",
+        "--export=__wasm_call_ctors"
+    ])
+    if (!options.freestanding) {
+        args.add("--export=CJ_MRT_CjRuntimeInit")
+        args.add("--export=CJ_MRT_PreInitializePackage")
+        args.add("--export=malloc")
+        args.add("--export=free")
+    }
+    if (outModeArg == "dylib") {
+        args.add("--export=_initialize")
+    } else {
+        args.add("--export=_start")
+    }
+    args.add("-z")
+    args.add("stack-size=1048576")
+    args.add("--stack-first")
+    if (options.wasmStackSwitching || record.features.contains("stack-switching")) {
+        args.add("--undefined=cjw_jspi_entry")
+        args.add("--undefined=cjw_jspi_fiber_call")
+        args.add("--undefined=cjw_jspi_call")
+    }
+    if (!record.futureResults.isEmpty()) {
+        args.add("--export=cjw_sched_drain_one")
+    }
+    return args.toArray()
+}
+
 // ---- Minimal zero-dependency JSON helpers ----------------------------------
 
 private func jsonEscape(s: String): String {
     let sb = StringBuilder()
-    for (b in s.toArray()) {
-        if (b == b'"') { sb.append("\\\"") }
-        else if (b == b'\\') { sb.append("\\\\") }
-        else if (b == b'\n') { sb.append("\\n") }
-        else if (b == b'\r') { sb.append("\\r") }
-        else if (b == b'\t') { sb.append("\\t") }
-        else if (b < 0x20u8) { sb.append(" ") }
-        else { sb.append(Rune(UInt32(b))) }
+    for (r in s.runes()) {
+        if (r == r'"') { sb.append("\\\"") }
+        else if (r == r'\\') { sb.append("\\\\") }
+        else if (r == r'\n') { sb.append("\\n") }
+        else if (r == r'\r') { sb.append("\\r") }
+        else if (r == r'\t') { sb.append("\\t") }
+        else if (UInt32(r) < 0x20u32) { sb.append(" ") }
+        else { sb.append(r) }
     }
     return sb.toString()
 }
@@ -463,7 +542,10 @@ private func buildLlResultJson(
     diags: ArrayList<(String, String, Int64, Int64, String, String)>,
     irFileCount: Int64,
     llBytes: Int64,
-    elapsedMs: Int64
+    exports: Array<String>,
+    ldArgs: Array<String>,
+    elapsedMs: Int64,
+    jsGlue: Option<String>
 ): String {
     let sb = StringBuilder("{\"ok\":")
     sb.append(if (ok) { "true" } else { "false" })
@@ -476,7 +558,29 @@ private func buildLlResultJson(
         sb.append("\"line\":${line},\"column\":${col},\"code\":\"${jsonEscape(code)}\",")
         sb.append("\"message\":\"${jsonEscape(msg)}\"}")
     }
-    sb.append("],\"stats\":{\"llBytes\":${llBytes},\"irFileCount\":${irFileCount},\"compileMs\":${elapsedMs}},\"jsGlue\":null}")
+    sb.append("],\"ldArgs\":[")
+    first = true
+    for (a in ldArgs) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("\"${jsonEscape(a)}\"")
+    }
+    sb.append("],\"stats\":{\"llBytes\":${llBytes},\"irFileCount\":${irFileCount},\"compileMs\":${elapsedMs},\"exports\":[")
+    first = true
+    for (e in exports) {
+        if (!first) { sb.append(",") }
+        first = false
+        sb.append("\"${jsonEscape(e)}\"")
+    }
+    sb.append("]},\"jsGlue\":")
+    match (jsGlue) {
+        case Some(g) =>
+            sb.append("\"")
+            sb.append(jsonEscape(g))
+            sb.append("\"")
+        case None => sb.append("null")
+    }
+    sb.append("}")
     return sb.toString()
 }
 

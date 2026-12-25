@@ -3,36 +3,6 @@ package cjcj::driver
 import std.collection.*
 import std.fs.*
 
-private func jsHex(b: UInt8): String {
-    let digits = "0123456789ABCDEF"
-    let hi = Int64(b / 16)
-    let lo = Int64(b % 16)
-    return digits[hi..hi+1] + digits[lo..lo+1]
-}
-
-func jsUrlPart(s: String): String {
-    let result = StringBuilder()
-    for (b in s.toArray()) {
-        if ((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
-            b == b'-' || b == b'_' || b == b'.') { result.append(String.fromUtf8([b])) }
-        else { result.append("%" + jsHex(b)) }
-    }
-    return result.toString()
-}
-
-func jsPackageKey(id: String): String {
-    jsRequire(!id.isEmpty(), "missing provider package identity")
-    if (id == "." || id == "..") { return "~" + id }
-    return jsUrlPart(id)
-}
-
-func jsProviderSpecifier(stem: String, r: Array<String>): String {
-    if (!r[3].startsWith(".")) { return r[3] }
-    let parts = jsRelative(r[3]).split("/")
-    let path = String.join(Array<String>(parts.size, { i => jsUrlPart(parts[i]) }), delimiter: "/")
-    return "./" + jsUrlPart(stem) + ".providers/" + jsUrlPart(jsPackageKey(r[2])) + "/" + path
-}
-
 public struct WasmJsAssetPackage {
     public WasmJsAssetPackage(public let identity: String, public let root: String,
         public let assets!: Array<String> = []) {}
