@@ -1351,7 +1351,7 @@ class ArenaDevirtPerfTest {
         @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, impl, false, subtypes), true)
         // Invalid and out-of-range targets.
         @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, ARENA_INVALID_ID, impl, false, subtypes), false)
-        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, FuncId(f.types.FunctionCount()), impl, false,
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, UInt32(f.types.FunctionCount()), impl, false,
             subtypes), false)
         // Abstract targets (the interface slot itself and an abstract member).
         @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, slot, impl, false, subtypes), false)
