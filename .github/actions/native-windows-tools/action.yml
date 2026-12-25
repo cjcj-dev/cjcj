@@ -65,12 +65,11 @@ runs:
         # frozen in the installer, which would silently change the compiler and runtime versions.
         update: true
         path-type: inherit
-        # clang 23.1.5 depends on neither compiler-rt nor libc++/libunwind, while
-        # the runtime CMakeLists.txt that build.py configures builds with
-        # --rtlib=compiler-rt -stdlib=libc++ and windows_runtime_toolchain.cmake
-        # selects LLD (run 45385716455: ld.lld could not open
-        # libclang_rt.builtins.a). llvm already pulls llvm-tools and lld; they
-        # stay named because readobj/ld.lld are checked below.
+        # clang 23.1.5 depends on neither compiler-rt nor libc++/libunwind;
+        # MSYS2 dropped mingw-w64-x86_64-libc++ and mingw-w64-x86_64-libunwind
+        # from mingw64, while Windows C++ builds use the pinned llvm-mingw
+        # toolchain (native-compiler: true). llvm already pulls llvm-tools and
+        # lld; they stay named because readobj/ld.lld are checked below.
         # No MSYS2 git: actions/checkout clones every tree with Git for Windows
         # (core.autocrlf=true); /usr/bin/git (autocrlf=false) is first on
         # GITHUB_PATH and reports that checkout dirty, which made
@@ -80,7 +79,6 @@ runs:
           mingw-w64-x86_64-clang mingw-w64-x86_64-gcc
           mingw-w64-x86_64-ninja mingw-w64-x86_64-llvm mingw-w64-x86_64-openssl
           mingw-w64-x86_64-binutils mingw-w64-x86_64-compiler-rt
-          mingw-w64-x86_64-libc++ mingw-w64-x86_64-libunwind
           mingw-w64-x86_64-lld mingw-w64-x86_64-llvm-tools
     - uses: actions/setup-python@v7.1.0
       with:
@@ -92,8 +90,6 @@ runs:
         test -x /mingw64/bin/llvm-readobj.exe
         test -x /mingw64/bin/ld.lld.exe
         test -x /mingw64/bin/clang++.exe
-        test -f /mingw64/lib/libc++.a
-        test -f /mingw64/lib/libunwind.a
         # The exact archive clang links for --rtlib=compiler-rt (MSYS2 ships the
         # lib/windows layout; clang names the per-target path only when absent).
         builtins="$(/mingw64/bin/clang.exe --target=x86_64-w64-mingw32 --rtlib=compiler-rt -print-libgcc-file-name)"
