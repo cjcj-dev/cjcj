@@ -291,6 +291,7 @@ public class WasmJsSurface {
             jsRequire(d is FuncDecl || !accessesProperty(info),
                 "property, getter and setter apply to members, functions and variables, not to type " + cj)
             let id = provider(pkg, info)
+            let symbols = HashSet<String>()
             for (entry in imports) {
                 let ty = (entry.function.GetTy().getOrThrow() as FuncTy).getOrThrow()
                 let params = Array<String>(ty.paramTys.size, { i =>
@@ -304,8 +305,10 @@ public class WasmJsSurface {
                     jsRequire(entry.operation != "write" || host, readOnlyModule + cj)
                 }
                 if (host || jsPropertyOperations.contains(entry.operation)) { jsValidateProperty(entry.name, host) }
-                let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
+                var symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
                     String.join(params.map(symbolPart), delimiter: "")
+                // A property and an accessor function can map the same JS property.
+                if (!symbols.add(symbol)) { symbol += "_${symbols.size}"; symbols.add(symbol) }
                 let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
                     if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
                 let list = entry.function.funcBody.getOrThrow().paramLists[0].params
