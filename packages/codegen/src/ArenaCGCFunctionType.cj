@@ -274,10 +274,15 @@ class ArenaCGCFunctionType {
                     } else { GetCGType(module, raw) }
                     args[idx] = module.CreateGhostCFuncArgValue(value, ty)
                 case ProcessKind.INDIRECT(size) =>
-                    if (target.windows) {
+                    if (!target.sysV && !target.wasm) {
                         let arg = args[idx]
                         let ty = arg.GetCGType().getOrThrow()
-                        let copy = builder.CreateEntryAlloca(ty.GetPointeeCGType().getOrThrow(), name: "arg.copy")
+                        let pointee = if (ty.kind == TypeKind.TYPE_REFTYPE) {
+                            ty.GetPointeeCGType().getOrThrow()
+                        } else {
+                            ty
+                        }
+                        let copy = builder.CreateEntryAlloca(pointee, name: "arg.copy")
                         CopyStorage(copy, arg.GetRawValue(), size, builder)
                         args[idx] = module.CreateGhostCFuncArgValue(copy, ty)
                     }
@@ -369,7 +374,15 @@ class ArenaCGCFunctionType {
         }
         if (target.apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
         if (size > 16) { return ABIArgInfo.GetIndirect() }
-        if (size > 8 && layouts.data.GetABITypeAlignment(layout.valueType) < 16) {
+        // DarwinPCS and AArch64 return classification honor the declared record alignment, which the LLVM
+        // struct type of an @C[align: N] record does not carry. AAPCS64 parameter classification only
+        // considers the unadjusted alignment of the members (Clang AArch64.cpp:499-506, 621-630).
+        let alignment = if (target.apple || !param) {
+            UInt64(layout.alignment)
+        } else {
+            UInt64(layouts.data.GetABITypeAlignment(layout.valueType))
+        }
+        if (size > 8 && alignment < 16) {
             return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(8), 2) })
         }
         return ABIArgInfo.GetDirect(IntType(AlignedUpTo(size, 8)))

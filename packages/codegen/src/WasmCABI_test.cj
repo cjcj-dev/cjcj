@@ -271,6 +271,85 @@ class WasmCABITest {
     }
 
     @TestCase
+    func overAlignedCRecordCallsAndSpillsMatchAppleAndLinuxABI(): Unit {
+        for ((arch, os, expectedCall16, sysVByVal) in [
+            (ArchType.AARCH64, OSType.DARWIN, "call i128 @rt16(i128 ", false),
+            (ArchType.ARM64, OSType.IOS, "call i128 @rt16(i128 ", false),
+            (ArchType.AARCH64, OSType.LINUX, "call i128 @rt16([2 x i64] ", false),
+            (ArchType.X86_64, OSType.DARWIN, "call i64 @rt16(i64 ", true)]) {
+            let f = WasmCABIFixture()
+            let i32Ty = f.c.GetInt32Ty()
+            let i64Ty = f.c.GetInt64Ty()
+            let unitTy = f.c.GetUnitTy()
+            let a16 = f.Record("Aligned16", [i32Ty, i32Ty], alignment: Some(16))
+            let a32 = f.Record("Aligned32", [i32Ty, i32Ty], alignment: Some(32))
+            let a64 = f.Record("Aligned64", [i32Ty, i32Ty], alignment: Some(64))
+
+            let functions = ArrayList<ArenaFunction>()
+            for ((name, ty) in [("rt16", a16), ("rt32", a32), ("rt64", a64)]) {
+                for (fn in f.RoundTrip(name, ty)) { functions.add(fn) }
+            }
+
+            let spill16 = f.Declare("spill16",
+                f.Signature([i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i32Ty, a16], unitTy))
+            let spill32 = f.Declare("spill32",
+                f.Signature([i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i32Ty, a32], unitTy))
+            let spill64 = f.Declare("spill64",
+                f.Signature([i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i64Ty, i32Ty, a64], unitTy))
+
+            let spillCaller = f.c.CreateFunction(
+                f.c.GetFuncTy(ArrayList<ArenaTypeRef>([a16, a32, a64]), unitTy), "call_spills")
+            let p16 = spillCaller.Param(a16, INVALID_LOCATION)
+            let p32 = spillCaller.Param(a32, INVALID_LOCATION)
+            let p64 = spillCaller.Param(a64, INVALID_LOCATION)
+            let body = f.Entry(spillCaller)
+            let zero = body.Constant(i64Ty, 0u64)
+            let odd = body.Constant(i32Ty, 9u64)
+            body.Apply(unitTy, spill16, args: [zero, zero, zero, zero, zero, zero, zero, zero, odd, p16])
+            body.Apply(unitTy, spill32, args: [zero, zero, zero, zero, zero, zero, zero, zero, odd, p32])
+            body.Apply(unitTy, spill64, args: [zero, zero, zero, zero, zero, zero, zero, zero, odd, p64])
+            body.Exit()
+            functions.add(spillCaller)
+
+            let module = f.Module(arch: arch, os: os)
+            try {
+                for (fn in functions) { EmitFunctionIR(module, fn) }
+                let name16 = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(module.GetArenaCGType(a16).GetLLVMType()) }).split(" = type")[0]
+                let name32 = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(module.GetArenaCGType(a32).GetLLVMType()) }).split(" = type")[0]
+                let name64 = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(module.GetArenaCGType(a64).GetLLVMType()) }).split(" = type")[0]
+                let ir = VerifyWasmABIIR(module)
+                @Expect(ir.contains(expectedCall16), true)
+                let spill16Line = ir.split("\n").filter({ line => line.contains("call void @spill16(") }).toArray()
+                @Expect(spill16Line.size, 1)
+                let expectedSpill16Suffix = if (sysVByVal) {
+                    "byval(${name16}) align 16 "
+                } else if (arch == ArchType.AARCH64 && os == OSType.LINUX) {
+                    ", i32 noundef 9, [2 x i64] "
+                } else {
+                    ", i32 noundef 9, i128 "
+                }
+                @Expect(spill16Line[0].contains(expectedSpill16Suffix), true)
+
+                if (sysVByVal) {
+                    @Expect(ir.contains("byval(${name32}) align 32"), true)
+                    @Expect(ir.contains("byval(${name64}) align 64"), true)
+                } else {
+                    @Expect(ir.contains("alloca ${name32}, align 32"), true)
+                    @Expect(ir.contains("alloca ${name64}, align 64"), true)
+                    let copies32 = ir.split("\n").filter({ line =>
+                        line.contains("arg.copy") && line.contains("= alloca ${name32}, align 32")
+                    }).toArray()
+                    let copies64 = ir.split("\n").filter({ line =>
+                        line.contains("arg.copy") && line.contains("= alloca ${name64}, align 64")
+                    }).toArray()
+                    @Expect(copies32.size >= 3, true)
+                    @Expect(copies64.size >= 3, true)
+                }
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
+    }
+
+    @TestCase
     func reactorExportsOnlyThePublicCEntry(): Unit {
         for ((arch, mode) in [(ArchType.WASM32, OutputMode.SHARED_LIB), (ArchType.WASM32, OutputMode.STATIC_LIB),
             (ArchType.X86_64, OutputMode.SHARED_LIB)]) {

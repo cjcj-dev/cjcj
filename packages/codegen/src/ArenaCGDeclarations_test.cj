@@ -664,6 +664,102 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func overAlignedCRecordParameterKeepsAppleAndSysVTargetABI(): Unit {
+        let f = DeclarationFixture()
+        let unit = f.Ty(TypeKind.TYPE_UNIT)
+        let int32 = f.Ty(TypeKind.TYPE_INT32)
+        let int64 = f.Ty(TypeKind.TYPE_INT64)
+        let makeAligned = { name: String, align: Int64 =>
+            let (def, record) = f.Nominal(name, CustomDefKind.TYPE_STRUCT, fields: [int32, int32])
+            var row = f.types.ReadDefinition(def)
+            row.isCStruct = true
+            row.hasAlignment = true
+            row.alignment = align
+            f.types.SetDefinition(def, row)
+            record
+        }
+        let aligned16 = makeAligned("Aligned16", 16)
+        let aligned32 = makeAligned("Aligned32", 32)
+        let aligned64 = makeAligned("Aligned64", 64)
+        let (outerDef, outer16) = f.Nominal("Outer16", CustomDefKind.TYPE_STRUCT, fields: [aligned16])
+        var outerRow = f.types.ReadDefinition(outerDef)
+        outerRow.isCStruct = true
+        f.types.SetDefinition(outerDef, outerRow)
+
+        let reg16 = f.Foreign("@reg16", [int32, aligned16, unit])
+        let spill16 = f.Foreign("@spill16", [int64, int64, int64, int64, int64, int64, int64, int64, int32, aligned16, unit])
+        let ret16 = f.Foreign("@ret16", [aligned16, aligned16])
+        let regOuter16 = f.Foreign("@regOuter16", [int32, outer16, unit])
+        let reg32 = f.Foreign("@reg32", [int32, aligned32, unit])
+        let spill32 = f.Foreign("@spill32", [int64, int64, int64, int64, int64, int64, int64, int64, int32, aligned32, unit])
+        let ret32 = f.Foreign("@ret32", [aligned32, aligned32])
+        let reg64 = f.Foreign("@reg64", [int32, aligned64, unit])
+        let spill64 = f.Foreign("@spill64", [int64, int64, int64, int64, int64, int64, int64, int64, int32, aligned64, unit])
+        let ret64 = f.Foreign("@ret64", [aligned64, aligned64])
+
+        // Clang passes 16-byte @C[align: 16] records as i128 on DarwinPCS (forcing 16-byte stack slot alignment
+        // when spilled), as [2 x i64] parameters (i128 return) on AAPCS64, and in GPRs (i64) or spilled
+        // `byval(...) align 16` on x86_64 SysV (including x86_64-apple-darwin). >16-byte @C[align: 32/64]
+        // records use `byval(...) align 32/64` on x86_64 SysV and pointer-to-aligned-copy on AArch64/Win64.
+        for ((arch, os, expectedReg16, expectedSpill16, expectedRet16, expectedOuter16, sysVByVal) in [
+            (ArchType.AARCH64, OSType.DARWIN, "void (i32, i128)",
+                "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, i128)", "i128 (i128)", "void (i32, i128)", false),
+            (ArchType.ARM64, OSType.IOS, "void (i32, i128)",
+                "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, i128)", "i128 (i128)", "void (i32, i128)", false),
+            (ArchType.AARCH64, OSType.LINUX, "void (i32, [2 x i64])",
+                "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, [2 x i64])", "i128 ([2 x i64])",
+                "void (i32, i128)", false),
+            (ArchType.X86_64, OSType.DARWIN, "void (i32, i64)",
+                "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr)", "i64 (i64)", "void (i32, i64)", true),
+            (ArchType.X86_64, OSType.LINUX, "void (i32, i64)",
+                "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr)", "i64 (i64)", "void (i32, i64)", true)]) {
+            let target = TripleInfo()
+            target.arch = arch
+            target.os = os
+            let (_, module) = FixtureModule(f.pkg, target: target)
+            try {
+                let decls = module.GetArenaLLVMDeclarations()
+                let fnReg16 = decls.TryDeclareFunction(reg16).getOrThrow()
+                let fnSpill16 = decls.TryDeclareFunction(spill16).getOrThrow()
+                let fnRet16 = decls.TryDeclareFunction(ret16).getOrThrow()
+                let fnOuter16 = decls.TryDeclareFunction(regOuter16).getOrThrow()
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(fnReg16) }), expectedReg16)
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(fnSpill16) }), expectedSpill16)
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(fnRet16) }), expectedRet16)
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(fnOuter16) }), expectedOuter16)
+                @Expect(HasAttributeAtIndex(fnSpill16, 10u32, "byval"), sysVByVal)
+                if (sysVByVal) {
+                    let align16Attr = GetAttributeAtIndex(fnSpill16, 10u32, "align")
+                    @Expect(unsafe { LLVMGetEnumAttributeValue(align16Attr) }, 16u64)
+                }
+
+                for ((regId, spillId, retId, expectedAlign) in [
+                    (reg32, spill32, ret32, 32u64),
+                    (reg64, spill64, ret64, 64u64)]) {
+                    let fnReg = decls.TryDeclareFunction(regId).getOrThrow()
+                    let fnSpill = decls.TryDeclareFunction(spillId).getOrThrow()
+                    let fnRet = decls.TryDeclareFunction(retId).getOrThrow()
+                    @Expect(Print(unsafe { LLVMGlobalGetValueType(fnReg) }), "void (i32, ptr)")
+                    @Expect(Print(unsafe { LLVMGlobalGetValueType(fnSpill) }),
+                        "void (i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr)")
+                    @Expect(Print(unsafe { LLVMGlobalGetValueType(fnRet) }), "void (ptr, ptr)")
+                    @Expect(HasAttributeAtIndex(fnRet, 1u32, "sret"))
+                    let sretAlign = GetAttributeAtIndex(fnRet, 1u32, "align")
+                    @Expect(unsafe { LLVMGetEnumAttributeValue(sretAlign) }, expectedAlign)
+                    @Expect(HasAttributeAtIndex(fnReg, 2u32, "byval"), sysVByVal)
+                    @Expect(HasAttributeAtIndex(fnSpill, 10u32, "byval"), sysVByVal)
+                    if (sysVByVal) {
+                        @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(fnReg, 2u32, "align")) },
+                            expectedAlign)
+                        @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(fnSpill, 10u32, "align")) },
+                            expectedAlign)
+                    }
+                }
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
     func sysVClassifiesRepeatedRecordsByParameterPosition(): Unit {
         let f = DeclarationFixture()
         let word = f.Ty(TypeKind.TYPE_UINT64)
