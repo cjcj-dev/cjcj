@@ -2642,7 +2642,7 @@ test('Release host extras restores an exact SDK cache before provisioning and sk
     const restoreIdx = steps.indexOf(restore);
     const missGate = "steps.extras_cache.outputs.cache-hit != 'true'";
     for (const [idx, step] of steps.entries()) {
-      const heavy = /setup\.mjs (?:sources|deps|lombok|unpack-apple-sdks)/.test(step.run ?? '')
+      const heavy = /setup\.mjs (?:sources|deps|lombok|unpack-apple-sdks)|ci\.mjs download-(?:start|wait)/.test(step.run ?? '')
         || step.uses === './.github/actions/native-windows-tools'
         || step.uses?.startsWith('actions/setup-java@')
         || (step.id === 'base');

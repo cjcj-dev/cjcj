@@ -7,7 +7,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { extractArchive, extractTarCommand, isZstdFile, repo, tar, zstdExtractCommand, zstdPackCommand } from '../../build/common.mjs';
 import { restoreSccacheArtifact, selectSccacheArtifacts } from '../../build/ci/sccache-artifact.mjs';
-import { parseArtifactList, startDownload, waitDownload } from '../../build/ci/background-download.mjs';
+import { DOWNLOAD_ATTEMPTS, parseArtifactList, startDownload, waitDownload } from '../../build/ci/background-download.mjs';
 import { packZstd } from '../../build/ci/zstd-tar.mjs';
 import { parallelZipCommand, sevenZip } from '../../build/package/layout.mjs';
 
@@ -174,6 +174,8 @@ function fakeGh(temp) {
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 const [run, , artifact, , dir] = process.argv.slice(4);
+if (artifact === 'flaky' || artifact === 'broken') fs.appendFileSync(path.join(dir, artifact + '.tries'), 'x');
+if (artifact === 'flaky' && fs.readFileSync(path.join(dir, 'flaky.tries'), 'utf8').length < 3) { console.log('HTTP 502'); process.exit(1); }
 if (artifact === 'broken') { console.log('no such artifact'); process.exit(3); }
 if (artifact === 'crash') { console.log('taking the worker down'); process.kill(process.ppid, 'SIGKILL'); process.exit(); }
 if (artifact === 'held') {
@@ -193,7 +195,7 @@ function downloads(t) {
   const printed = [];
   return {
     temp, dir, gh, printed,
-    start: (name, artifacts) => startDownload({ name, artifacts, dir, temp, gh }),
+    start: (name, artifacts) => startDownload({ name, artifacts, dir, temp, gh, retryMs: 1 }),
     wait: (name, options) => waitDownload({ name, temp, pollMs: 20, timeoutMs: 60_000, print: (text) => printed.push(text), ...options }),
     release: () => fs.writeFileSync(path.join(dir, 'release'), ''),
   };
@@ -210,6 +212,17 @@ test('a background download finishes on its own and reports every failure to wai
   assert.match(printed.join(''), /no such artifact/);
   await assert.rejects(wait('never', { timeoutMs: 20 }), /did not finish/);
   assert.throws(() => start('none', '\n'), /no artifacts/);
+});
+
+test('a background download survives passing errors and gives up on lasting ones', async (t) => {
+  const { dir, printed, start, wait } = downloads(t);
+  start('flaky', '7 flaky');
+  await wait('flaky');
+  assert.equal(fs.readFileSync(path.join(dir, 'flaky'), 'utf8'), '7');
+  assert.match(printed.join(''), /HTTP 502\nflaky of run 7: gh exited 1; trying again/, 'the log keeps the failed tries');
+  start('lasting', '8 broken');
+  await assert.rejects(wait('lasting'), /broken of run 8: gh exited 3/);
+  assert.equal(fs.readFileSync(path.join(dir, 'broken.tries'), 'utf8').length, DOWNLOAD_ATTEMPTS, 'retries are bounded');
 });
 
 test('a background download whose worker dies fails at once, with its log', async (t) => {

@@ -1488,14 +1488,15 @@ test('darwin-arm64 extras and packaging are never blocked by the darwin-x64 lane
     // The core and a resume=core Linux SDK are both host-sdk-core.tar: never share a directory.
     const downloads = extras.steps.filter(s => s.uses?.startsWith('actions/download-artifact@'));
     const core = downloads.find(s => s.with.name === 'host-sdk-core-${{ env.PLATFORM }}');
-    const linuxSdk = downloads.find(s => s.with.name === '${{ needs.plan.outputs.linux_sdk_artifact }}');
-    assert.ok(core.with.path && linuxSdk.with.path && core.with.path !== linuxSdk.with.path);
+    const start = extras.steps.find(s => s.run?.includes('download-start --name linux-sdk'));
+    const linuxDir = /download-start --name linux-sdk --dir (\S+)$/m.exec(start.run)[1];
+    assert.ok(core.with.path && core.with.path !== linuxDir);
     assert.equal(core.with['run-id'], '${{ needs.plan.outputs.core_run_id || github.run_id }}');
-    assert.equal(linuxSdk.with['run-id'], '${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }}');
+    assert.equal(start.env.LINUX_SDK, '${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }} ${{ needs.plan.outputs.linux_sdk_artifact }}');
     const unpackCore = extras.steps.find(s => s.name === 'Unpack host SDK core').run;
     assert.ok(unpackCore.includes(`--archives ${core.with.path}/host-sdk-core.tar --dir ../host-sdk`));
     const unpack = extras.steps.find(s => s.id === 'base').run;
-    assert.match(unpack, new RegExp(`archives=${linuxSdk.with.path}/stage2\\.tar,${linuxSdk.with.path}/host-sdk-core\\.tar`));
+    assert.match(unpack, new RegExp(`archives=${linuxDir}/stage2\\.tar,${linuxDir}/host-sdk-core\\.tar`));
     assert.match(unpack, /--dir \.\.\/linux-sdk --verify required --fast-seed "\$INCREMENTAL"/);
     assert.equal(extras.env.INCREMENTAL, "${{ needs.plan.outputs.incremental == 'true' }}");
     // Overlay-only cache per half with sccache requests required only on a cold build.

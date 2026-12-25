@@ -40,6 +40,17 @@ function download([command, ...prefix], { runId, artifact }, dir, out) {
   });
 }
 
+/** actions/download-artifact retries on its own, `gh run download` does not. */
+export const DOWNLOAD_ATTEMPTS = 3;
+async function downloadWithRetries(gh, entry, dir, out, retryMs) {
+  for (let attempt = 1; ; attempt++) {
+    const failure = await download(gh, entry, dir, out);
+    if (!failure || attempt === DOWNLOAD_ATTEMPTS) return failure;
+    fs.writeSync(out, `${failure}; trying again\n`);
+    await sleep(retryMs);
+  }
+}
+
 // ShellExecute starts a process without handing it any handle. Everything else inherits: Node's
 // spawn, and Start-Process as soon as it redirects output, pass on every inheritable handle, the
 // pipes the Actions runner reads the step from included. The runner waits for those to close and
@@ -83,14 +94,14 @@ function launch(args, log) {
 }
 
 /** `gh` is the command and any leading arguments of the GitHub CLI. */
-export function startDownload({ name, artifacts, dir = '.', temp = process.env.RUNNER_TEMP, gh = ['gh'] }) {
+export function startDownload({ name, artifacts, dir = '.', temp = process.env.RUNNER_TEMP, gh = ['gh'], retryMs = 5000 }) {
   const { status, log, pid, request } = files(name, temp);
   const list = parseArtifactList(artifacts);
   if (!list.length) throw Error('no artifacts to download');
   ensureDir(dir);
   for (const stale of [status, pid]) fs.rmSync(stale, { force: true });
   fs.writeFileSync(log, '');
-  fs.writeFileSync(request, JSON.stringify({ list, dir: path.resolve(dir), gh }));
+  fs.writeFileSync(request, JSON.stringify({ list, dir: path.resolve(dir), gh, retryMs }));
   fs.writeFileSync(pid, String(launch([script, name, path.resolve(temp)], log)));
   return list;
 }
@@ -143,9 +154,9 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(scri
   const started = Date.now();
   let failures;
   try {
-    const { list, dir, gh } = JSON.parse(fs.readFileSync(request, 'utf8'));
+    const { list, dir, gh, retryMs } = JSON.parse(fs.readFileSync(request, 'utf8'));
     const out = fs.openSync(log, 'a');
-    failures = (await Promise.all(list.map((entry) => download(gh, entry, dir, out)))).filter(Boolean);
+    failures = (await Promise.all(list.map((entry) => downloadWithRetries(gh, entry, dir, out, retryMs)))).filter(Boolean);
   } catch (err) {
     failures = [String(err)];
   }

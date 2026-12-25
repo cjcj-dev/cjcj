@@ -120,6 +120,65 @@ test('each Darwin half builds, caches and uploads only its own overlay', () => {
   }
 });
 
+test('the Darwin extras download their inputs side by side, into the places that unpack them', linux, (t) => {
+  const env = {
+    NATIVE_BASE: '${{ needs.plan.outputs.prepare_run_id }} native-base-${{ env.PLATFORM }}',
+    LINUX_SDK: '${{ needs.plan.outputs.linux_sdk_run_id || github.run_id }} ${{ needs.plan.outputs.linux_sdk_artifact }}',
+    LINUX_BASE: '${{ needs.plan.outputs.prepare_run_id }} native-base-linux-x64',
+  };
+  const runs = [
+    { BOOTSTRAP_MODE: 'full', INCREMENTAL: 'false' }, { BOOTSTRAP_MODE: 'seed', INCREMENTAL: 'false' },
+    { BOOTSTRAP_MODE: 'full', INCREMENTAL: 'true' },
+  ];
+  for (const lane of lanes) for (const half of ['stdx', 'tools']) {
+    const { steps } = job(half, lane), name = half + lane.suffix;
+    const start = steps.find((s) => s.run?.includes('download-start'));
+    assert.deepEqual(start.env, { GH_TOKEN: '${{ github.token }}', ...env }, name);
+    // The core decides the cache key, so it alone comes before the cache lookup.
+    const direct = steps.filter((s) => s.uses?.startsWith('actions/download-artifact@'));
+    assert.deepEqual(direct.map((s) => s.with.path), ['core'], name);
+    const base = steps.find((s) => s.id === 'base');
+    const stage = steps.find((s) => s.run?.includes('native-seed'));
+    assert.ok(steps.indexOf(start) < steps.findIndex((s) => s.name === 'Restore Apple SDKs'), name);
+    assert.ok(steps.indexOf(base) < steps.indexOf(stage), name);
+    // Every archive is waited for in the step that unpacks it, right before it does.
+    const order = (run, ...parts) => assert.deepEqual(parts.map((p) => run.indexOf(p)).toSorted((a, b) => a - b), parts.map((p) => {
+      assert.ok(run.includes(p), `${name}: ${p}`);
+      return run.indexOf(p);
+    }), name);
+    order(base.run, 'download-wait --name native-base', 'unpack-base --dir ../base', 'download-wait --name linux-sdk', 'unpack-sdk');
+    order(stage.run, 'download-wait --name linux-base', 'unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar"');
+    assert.equal(stage.if, `${start.if} && (env.BOOTSTRAP_MODE == 'seed' || env.INCREMENTAL == 'true')`, name);
+  }
+
+  // Run the step itself, with a gh that records what it is asked for.
+  const { run } = job('tools', lanes[0]).steps.find((s) => s.run?.includes('download-start'));
+  for (const mode of runs) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-inputs-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const at = (...parts) => path.join(dir, ...parts);
+    for (const sub of ['bin', 'temp', 'work']) fs.mkdirSync(at(sub));
+    // A copy: ci.mjs does nothing when started through a symlink.
+    fs.cpSync(path.join(repo, 'build'), at('work/build'), { recursive: true });
+    fs.writeFileSync(at('bin/gh'), '#!/bin/sh\n[ "$1 $2 $4 $6" = "run download --name --dir" ] && echo "$3" > "$7/$5"\n', { mode: 0o755 });
+    const bash = (text) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', text], { cwd: at('work'), encoding: 'utf8', timeout: 20_000, env: {
+      ...process.env, ...mode, PATH: `${at('bin')}:${path.dirname(process.execPath)}:${process.env.PATH}`, RUNNER_TEMP: at('temp'),
+      NATIVE_BASE: '11 native-base-darwin-arm64', LINUX_SDK: '22 stage2-sdk-linux-x64', LINUX_BASE: '11 native-base-linux-x64',
+    } });
+    const started = bash(run);
+    assert.equal(started.status, 0, started.stderr);
+    const seeded = mode.BOOTSTRAP_MODE === 'seed' || mode.INCREMENTAL === 'true';
+    for (const name of ['native-base', 'linux-sdk', ...(seeded ? ['linux-base'] : [])]) {
+      const waited = bash(`node build/ci.mjs download-wait --name ${name}`);
+      assert.equal(waited.status, 0, `${name}: ${waited.error ?? waited.stderr}`);
+    }
+    assert.equal(fs.readFileSync(at('work/native-base-darwin-arm64'), 'utf8'), '11\n');
+    assert.equal(fs.readFileSync(at('work/linux-sdk/stage2-sdk-linux-x64'), 'utf8'), '22\n');
+    assert.equal(fs.existsSync(at('temp/linux-base')), seeded, JSON.stringify(mode));
+    if (seeded) assert.equal(fs.readFileSync(at('temp/linux-base/native-base-linux-x64'), 'utf8'), '11\n');
+  }
+});
+
 test('one Darwin OpenSSL cache entry per architecture has a single writer', () => {
   for (const lane of lanes) {
     const [stdx, tools] = ['stdx', 'tools'].map((half) => job(half, lane).steps);
