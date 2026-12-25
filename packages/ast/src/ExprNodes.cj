@@ -113,9 +113,7 @@ public open class Expr <: Node {
             if (table.CanRead(this) && (let Some(value) <- table.FindConstNumValue(this))) { return value }
             return constNumValueOpt.load()
         }
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyConstNumValue.Find(results, this))) { return value }
-        return constNumValueOpt.load()
+        return bodyConstNumValue.Read(this, constNumValueOpt.load())
     }
 
     public mut prop constNumValue: ConstNumValue {
@@ -197,11 +195,11 @@ public open class Expr <: Node {
     public var hasQuestSuffix: Bool = false
 
     public init() {
-        super(ASTKind.EXPR)
+        super(ASTKind.EXPR, 1u8)
     }
 
     public init(kind: ASTKind) {
-        super(kind)
+        super(kind, 1u8)
     }
 
     public open func GetTypeArgs(): ArrayList<Type> {
@@ -1446,9 +1444,7 @@ public class CallExpr <: Expr {
     }
 
     public func GetDefaultArgsOrNone(): Option<ArrayList<FuncArg>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyDefaultArgs.Find(results, this))) { return value }
-        return storedDefaultArgs.load()
+        return bodyDefaultArgs.Read(this, storedDefaultArgs.load())
     }
 
     public func ClearDefaultArgs(): Unit {
@@ -1543,9 +1539,7 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return storedTypeArguments.load()
+        return bodyTypeArguments.Read(this, storedTypeArguments.load())
     }
 
     public func ClearTypeArguments(): Unit {
@@ -1797,9 +1791,7 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<FuncDecl>>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyTargets.Find(results, this))) { return value }
-        return storedTargets.load()
+        return bodyTargets.Read(this, storedTargets.load())
     }
 
     public func ClearTargets(): Unit {
@@ -1862,9 +1854,7 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public func GetFoundUpperBoundMapOrNone(): Option<ArrayList<(Decl, ArrayList<Ty>)>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyFoundUpperBoundMap.Find(results, this))) { return value }
-        return storedFoundUpperBoundMap.load()
+        return bodyFoundUpperBoundMap.Read(this, storedFoundUpperBoundMap.load())
     }
 
     public func ClearFoundUpperBoundMap(): Unit {

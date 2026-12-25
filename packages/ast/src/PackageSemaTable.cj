@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.{AtomicBool, AtomicOptionReference, AtomicUInt64, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, AtomicOptionReference, AtomicUInt64, Mutex}
 
 // Keep invalid and combined masks out of the single-flag API.
 public struct SemaFlag {
@@ -285,6 +285,9 @@ public class PackageSemaTable {
     private let syntheticSparseFields = ArrayList<UInt16>(0)
     private let coordinator = Thread.currentThread.id
     private let activeSlot = ThreadLocal<Int32>()
+    private let activeSlotCount = AtomicInt64(0)
+    private let serialSlotClaimed = AtomicBool(false)
+    private let slotOwnerThreads: Array<AtomicInt64>
     private let claimed: Array<AtomicBool>
 
     // parsedNodes is the complete AssignPackageNodeIds layout in local ID order.
@@ -319,6 +322,7 @@ public class PackageSemaTable {
         editedDuringWorkers = Array<AtomicUInt64>(words, { _ => AtomicUInt64(0) })
         coldDuringWorkers = Array<AtomicUInt64>(words, { _ => AtomicUInt64(0) })
         buckets = Array<SemaBucket>(Int64(slotCount), { _ => SemaBucket() })
+        slotOwnerThreads = Array<AtomicInt64>(Int64(slotCount), { _ => AtomicInt64(Int64.Min) })
         claimed = Array<AtomicBool>(Int64(slotCount), { _ => AtomicBool(false) })
     }
 
@@ -370,9 +374,13 @@ public class PackageSemaTable {
         return OwnsWorkerSlot(slot)
     }
 
+    private func CurrentThreadHasActiveSlot(): Bool {
+        return activeSlotCount.load() > 0 && activeSlot.get().isSome()
+    }
+
     private func OwnsWorkerSlot(slot: Int32): Bool {
-        if (let Some(active) <- activeSlot.get()) { return active == slot }
-        return false
+        if (slot < 0 || Int64(slot) >= claimed.size || activeSlotCount.load() == 0) { return false }
+        return claimed[Int64(slot)].load() && slotOwnerThreads[Int64(slot)].load() == Thread.currentThread.id
     }
 
     private func HasEdit(words: Array<AtomicUInt64>, i: Int64): Bool {
@@ -399,18 +407,29 @@ public class PackageSemaTable {
     // Writes inside the guard check the slot without locking. The coordinator can
     // write serial and synthetic nodes directly, and claim a deferred body for retry.
     public func BeginSlotWrite(slot: Int32): WriteGuard {
-        if (slot < SERIAL_SLOT || Int64(slot) >= buckets.size || activeSlot.get().isSome()) {
+        if (slot < SERIAL_SLOT || Int64(slot) >= buckets.size || CurrentThreadHasActiveSlot()) {
             throw IllegalStateException("Invalid or nested Sema write slot")
         }
+        let tid = Thread.currentThread.id
         if (slot == SERIAL_SLOT) {
             RequireCoordinator()
+            let _ = serialSlotClaimed.compareAndSwap(false, true)
         } else if (!claimed[Int64(slot)].compareAndSwap(false, true)) {
             throw IllegalStateException("Sema slot already has a writer")
+        } else {
+            slotOwnerThreads[Int64(slot)].store(tid)
         }
         activeSlot.set(slot)
+        let _ = activeSlotCount.fetchAdd(1)
         return WriteGuard({ =>
             activeSlot.set(None)
-            if (slot != SERIAL_SLOT) { claimed[Int64(slot)].store(false) }
+            if (slot == SERIAL_SLOT) {
+                serialSlotClaimed.store(false)
+            } else {
+                slotOwnerThreads[Int64(slot)].store(Int64.Min)
+                claimed[Int64(slot)].store(false)
+            }
+            let _ = activeSlotCount.fetchSub(1)
         })
     }
 
@@ -419,9 +438,15 @@ public class PackageSemaTable {
     }
 
     private func RequireSlot(slot: Int32): Unit {
-        if (let Some(active) <- activeSlot.get()) {
-            if (active == slot) { return }
+        if (slot >= 0 && Int64(slot) < claimed.size) {
+            if (OwnsWorkerSlot(slot)) { return }
         } else if (slot == SERIAL_SLOT) {
+            if (activeSlotCount.load() > 0) {
+                if (Thread.currentThread.id == coordinator && serialSlotClaimed.load()) { return }
+                if (CurrentThreadHasActiveSlot()) {
+                    throw IllegalStateException("Write outside assigned Sema slot ${slot}")
+                }
+            }
             RequireCoordinator()
             return
         }
@@ -449,7 +474,7 @@ public class PackageSemaTable {
             // A worker from another package cannot edit this package.
             if (!results.Owns(node)) { throw ForeignBodyWriteException() }
             RequireSlot(slot)
-        } else if (Thread.currentThread.id == coordinator && node.semaStorage.isSome() && activeSlot.get().isNone()) {
+        } else if (Thread.currentThread.id == coordinator && node.semaStorage.isSome() && !CurrentThreadHasActiveSlot()) {
             // Joined bodies may be rewritten by serial Sema and desugar.
         } else {
             RequireSlot(slot)
@@ -761,7 +786,7 @@ public class PackageSemaTable {
             nodeOffset < 0 || nodeOffset > origAttrs.size - count) {
             throw IllegalStateException("Invalid Sema rollback range")
         }
-        if (activeSlot.get().isNone()) {
+        if (!CurrentThreadHasActiveSlot()) {
             RequireCoordinator()
             try (guard = BeginSlotWrite(slot)) { ClearOwnedRange(slot, baseId, count, origAttrs, nodeOffset) }
         } else {

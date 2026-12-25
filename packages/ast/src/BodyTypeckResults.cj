@@ -4,6 +4,7 @@ import std.collection.{ArrayList, HashMap}
 import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
 private let parallelBodySemaActive = AtomicBool(false)
+private let parallelBodyColdEdits = AtomicBool(false)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
@@ -20,9 +21,20 @@ public class BodySemaCloneException <: Exception {
 // The callback starts and joins every worker before returning or unwinding.
 public func WithParallelBodySema(run: () -> Unit): Unit {
     synchronized(bodySemaPhase) {
+        parallelBodyColdEdits.store(false)
         parallelBodySemaActive.store(true)
-        try { run() } finally { parallelBodySemaActive.store(false) }
+        try { run() } finally {
+            parallelBodySemaActive.store(false)
+            parallelBodyColdEdits.store(false)
+        }
     }
+}
+
+@Frozen
+func MayHaveActiveBodyColdEdit(node: Node): Bool {
+    if (!parallelBodyColdEdits.load() || node.astIdentity == 0) { return false }
+    if (let Some(table) <- node.semaStorage) { return table.MayHaveColdEdit(node) }
+    return true
 }
 
 func IsParallelBodySemaActive(): Bool {
@@ -239,10 +251,14 @@ class BodyField<R, T> {
 
     private func Key(offset: Int64): UInt64 { return (UInt64(offset) << 32) | index }
 
+    @Frozen
     func Read(node: Node, stored: T): T {
-        if (node.astIdentity == 0) { return stored }
-        if ((let Some(table) <- node.semaStorage) && !table.MayHaveColdEdit(node)) { return stored }
-        let results = CurrentBodyResults() ?? return stored
+        if (!MayHaveActiveBodyColdEdit(node)) { return stored }
+        return ReadSlow(node, stored)
+    }
+
+    private func ReadSlow(node: Node, stored: T): T {
+        let results = activeBodyResults.get() ?? return stored
         return Find(results, node) ?? stored
     }
 
@@ -264,6 +280,7 @@ class BodyField<R, T> {
         let edit = TypedBodyEdit<R, T>(receiver, store, value)
         results.edits[key] = edit
         results.editedMask[offset] |= bit
+        if (!parallelBodyColdEdits.load()) { parallelBodyColdEdits.store(true) }
         if (let Some(table) <- node.semaStorage) { table.MarkColdEdit(node) }
         return edit
     }

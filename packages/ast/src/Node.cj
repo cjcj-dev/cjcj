@@ -160,6 +160,7 @@ public open class Node <: Hashable & Equatable<Node> {
 
     public let astKind: ASTKind
     public let astKindIndex: UInt8
+    internal let nodeFamily: UInt8
     public var isInMacroCall: Bool = false
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
     // Owned syntax without a table still needs rollback on worker deferral.
@@ -188,12 +189,21 @@ public open class Node <: Hashable & Equatable<Node> {
         objectId = AstObjectIdAllocator.Next()
         astKind = ASTKind.NODE
         astKindIndex = UInt8(ASTKindIndex(ASTKind.NODE))
+        nodeFamily = 0u8
     }
 
     public init(kind: ASTKind) {
         objectId = AstObjectIdAllocator.Next()
         astKind = kind
         astKindIndex = UInt8(ASTKindIndex(kind))
+        nodeFamily = 0u8
+    }
+
+    internal init(kind: ASTKind, family: UInt8) {
+        objectId = AstObjectIdAllocator.Next()
+        astKind = kind
+        astKindIndex = UInt8(ASTKindIndex(kind))
+        nodeFamily = family
     }
 
     // Attachment uses the mutable property. Readers and cloners inspect the
@@ -984,9 +994,12 @@ public class Reference {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
-        if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
+        let stored = storedTargets.load()
+        let node = owner ?? return stored
+        if (!MayHaveActiveBodyColdEdit(node)) { return stored }
+        if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
-        return storedTargets.load()
+        return stored
     }
 
     public func ClearTargets(): Unit {

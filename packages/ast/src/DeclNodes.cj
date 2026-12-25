@@ -215,11 +215,11 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var captureIndex: UInt64 = 0
 
     public init() {
-        super(ASTKind.DECL)
+        super(ASTKind.DECL, 2u8)
     }
 
     public init(kind: ASTKind) {
-        super(kind)
+        super(kind, 2u8)
     }
 
     public operator func ==(right: Decl): Bool {
