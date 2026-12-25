@@ -651,6 +651,59 @@ bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
   return true;
 }
 
+// Replaces the static ranges of a frame by one alloca that contains them, so the
+// frame zeroes and publishes one range instead of one per alloca. The collector
+// scans the same bytes plus zeroed padding. Members keep their alignment and
+// start at a word, which is what the collector scans. Lifetime markers of the
+// members go: they apply to whole allocas only, and a range is scanned during
+// the whole activation anyway.
+//
+// An alloca copied by a struct barrier without AggType stays apart: its type is
+// the layout of the copy, see recordCopiedLayout in CJWasmLowerAddrSpace.
+void mergeRanges(Function &F, SmallVectorImpl<AllocaInst *> &Ranges) {
+  SmallPtrSet<const Value *, 8> Typed;
+  for (const Instruction &I : instructions(F))
+    if (const auto *II = dyn_cast<IntrinsicInst>(&I);
+        II && II->getCalledFunction()->getName().starts_with("llvm.cj.") &&
+        !II->getMetadata(LLVMContext::MD_cj_agg))
+      for (const Value *Arg : II->args())
+        Typed.insert(Arg->stripPointerCasts());
+  auto Rest = std::stable_partition(
+      Ranges.begin(), Ranges.end(),
+      [&](const AllocaInst *AI) { return !Typed.contains(AI); });
+  const ArrayRef<AllocaInst *> Members(Ranges.begin(), Rest);
+  if (Members.size() < 2)
+    return;
+  const DataLayout &DL = F.getDataLayout();
+  Align MaxAlign(DL.getPointerSize(1));
+  uint64_t Bytes = 0;
+  SmallVector<uint64_t, 16> Offsets;
+  for (const AllocaInst *AI : Members) {
+    const Align A = std::max(AI->getAlign(), Align(DL.getPointerSize(1)));
+    MaxAlign = std::max(MaxAlign, A);
+    Offsets.push_back(alignTo(Bytes, A));
+    Bytes = Offsets.back() + AI->getAllocationSize(DL)->getFixedValue();
+    if (Bytes > MaxRangeBytes)
+      return;
+  }
+  IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+  AllocaInst *Merged =
+      B.CreateAlloca(ArrayType::get(B.getInt8Ty(), Bytes), nullptr, "wasm.root.range");
+  Merged->setAlignment(MaxAlign);
+  for (auto [AI, Offset] : zip_equal(Members, Offsets)) {
+    for (User *U : make_early_inc_range(AI->users()))
+      if (auto *II = dyn_cast<IntrinsicInst>(U); II && II->isLifetimeStartOrEnd())
+        II->eraseFromParent();
+    B.SetInsertPoint(AI);
+    Value *Member = B.CreateConstInBoundsGEP1_32(B.getInt8Ty(), Merged, Offset);
+    AI->replaceAllUsesWith(Member);
+    Member->takeName(AI);
+    AI->eraseFromParent();
+  }
+  Ranges.erase(Ranges.begin(), Rest);
+  Ranges.insert(Ranges.begin(), Merged);
+}
+
 bool hasUnsupportedTransfer(const CallBase &CB) {
   return isa<CallBrInst>(CB) || CB.isInlineAsm() || CB.isMustTailCall() ||
          CB.hasFnAttr(Attribute::ReturnsTwice) ||
@@ -792,6 +845,8 @@ bool emitFrame(Function &F, Constant *RootTop) {
     Capacity = std::max(Capacity, S.Slots.size());
   }
   planSlots(RPO, Sites, Capacity);
+
+  mergeRanges(F, Ranges);
 
   // Static ranges first in the entry block; the frame code follows them.
   {
