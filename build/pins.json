@@ -7,7 +7,7 @@
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "e44ffc818f756d5de74424bc6b14f39f0f7b050b"
+      "sha": "108f3cce4fdd652570c9e531b38644aad4498115"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
