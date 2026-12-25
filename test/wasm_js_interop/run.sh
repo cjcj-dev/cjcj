@@ -23,6 +23,8 @@ for opt in -O0 -O1 -O2 -O3 -Os -Oz; do
     "$compiler" "${flags[@]}" "$opt" interfaces.cj -o interfaces.wasm
     "$node" check-interfaces.mjs
 done
+# Every boundary type in every shape has to behave the same at -O0, -O2 and -Oz.
+CJC=$compiler NODE=$node "$node" "$here/matrix_differential/run.mjs"
 "$compiler" --target=wasm32-js --output-type=staticlib dep.cj -o libarithmetic.a
 "$compiler" --target=wasm32-js --output-type=dylib -L. -larithmetic client.cj -o client.wasm
 "$node" --input-type=module <<'JS'
