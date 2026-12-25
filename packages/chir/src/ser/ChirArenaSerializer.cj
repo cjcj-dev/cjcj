@@ -206,15 +206,17 @@ private class ArenaWireWriter {
             { l => body.DecodeLocation(l) })
     }
 
-    private func DeclBase(attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
+    private func DeclBase(attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
+        linkType!: Option<UInt8> = None): UInt32 {
         let pool = pkg.metadata.annotations
         return BaseAnnotations(attrs, Location(types.DecodeFunctionLocation(extra.loc)), extra.annotations.len,
             { i => pool[ArenaSpanIndex(extra.annotations, i, pool.size)] }, { l => types.DecodeFunctionLocation(l) },
-            sourceSignature: sourceSignature)
+            sourceSignature: sourceSignature, linkType: linkType)
     }
 
     private func BaseAnnotations(attrs: UInt64, loc: UInt32, count: UInt32, read: (UInt32) -> ArenaAnnotationSlot,
-        location: (UInt64) -> DebugLocation, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
+        location: (UInt64) -> DebugLocation, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
+        linkType!: Option<UInt8> = None): UInt32 {
         let tags = ArrayList<UInt8>()
         let annos = ArrayList<UInt32>()
         for (i in 0..count) {
@@ -224,7 +226,7 @@ private class ArenaWireWriter {
                 case 1 /* ANNOTATION_NEED_CHECK_ARRAY_BOUND */ => CreateNeedCheckArrayBound(b, a.bits != 0)
                 case 2 /* ANNOTATION_NEED_CHECK_CAST */ => CreateNeedCheckCast(b, a.bits != 0)
                 case 3 /* ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING */ => Location(location(a.bits))
-                case 7 /* ANNOTATION_LINK_TYPE_INFO */ => CreateLinkTypeInfo(b, Int16(a.bits))
+                case 7 /* ANNOTATION_LINK_TYPE_INFO */ => CreateLinkTypeInfo(b, Int16(linkType ?? UInt8(a.bits)))
                 case 8 /* ANNOTATION_SKIP_CHECK */ => CreateSkipCheck(b, UInt8(a.bits))
                 case 12 /* ANNOTATION_WRAPPED_RAW_METHOD */ => CreateWrappedRawMethod(b, F(UInt32(a.bits)))
                 case 9 /* ANNOTATION_NEVER_OVERFLOW_INFO */ => CreateNeverOverflowInfo(b, a.bits != 0)
@@ -241,6 +243,11 @@ private class ArenaWireWriter {
             tags.add(a.kind)
             annos.add(offset)
         }
+        if (let Some(lt) <- linkType && !tags.contains(CHIRFB_ANNOTATION_LINK_TYPE_INFO) &&
+            lt != UInt8(LinkageToInt(Linkage.EXTERNAL))) {
+            tags.add(CHIRFB_ANNOTATION_LINK_TYPE_INFO)
+            annos.add(CreateLinkTypeInfo(b, Int16(lt)))
+        }
         if (sourceSignature != ARENA_INVALID_ID && !tags.contains(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE)) {
             tags.add(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE)
             annos.add(CreateOverrideSrcFuncType(b, T(sourceSignature)))
@@ -249,8 +256,10 @@ private class ArenaWireWriter {
     }
 
     private func GlobalBase(kind: UInt8, name: StrId, source: StrId, linkage: StrId, packageName: StrId,
-        ty: ChirTypeId, owner: DefId, attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
-        let base = CreateValueDirect(b, DeclBase(attrs, extra, sourceSignature: sourceSignature), T(ty), Some(S(name)), kind)
+        ty: ChirTypeId, owner: DefId, attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
+        linkType!: Option<UInt8> = None): UInt32 {
+        let base = CreateValueDirect(b, DeclBase(attrs, extra, sourceSignature: sourceSignature, linkType: linkType),
+            T(ty), Some(S(name)), kind)
         return CreateGlobalValueDirect(b, base, Some(S(source)), Some(S(linkage)), Some(S(packageName)), D(owner),
             Some(Decl(extra.features, { v => b.CreateSharedString(S(v)) })), Anno(pkg.metadata.Anno(types, extra)))
     }
@@ -258,7 +267,7 @@ private class ArenaWireWriter {
     private func Global(id: GlobalId): (UInt8, UInt32) {
         let row = types.ReadGlobal(id)
         let base = GlobalBase(1, row.name, row.sourceName, row.linkageName, row.packageName, row.typeId, row.owner, row.attrBits,
-            pkg.metadata.globals.get(id) ?? WireDeclExtra())
+            pkg.metadata.globals.get(id) ?? WireDeclExtra(), linkType: Some(row.linkage))
         let initId = match (row.initializerKind) {
             case 0 => 0u32
             case 1 =>
@@ -295,7 +304,7 @@ private class ArenaWireWriter {
         let stored = pkg.metadata.funcs.get(body.FunctionId())
         let extra = stored ?? WireDeclExtra()
         let base = GlobalBase(4, row.name, row.sourceName, row.linkageName, row.packageName, row.signature, row.owner, row.attrBits, extra,
-            sourceSignature: row.sourceSignature)
+            sourceSignature: row.sourceSignature, linkType: Some(row.linkage))
         let root = body.RootGroup()
         let group = if (root == ARENA_INVALID_ID) { GroupSlot() } else { body.ReadGroup(root) }
         let params = ids.Span(ArenaSpan(start: group.paramStart, len: group.paramLen), { v => ids.V(v) })

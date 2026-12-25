@@ -242,7 +242,7 @@ private class DeclAttributeCheckerImpl {
                 (!classDecl.TestAttr(Attribute.ABSTRACT) && !classDecl.TestAttr(Attribute.FOREIGN))) &&
             !classDecl.TestAttr(Attribute.OBJ_C_FOREIGN)
         if (invalidAbstract && !member.TestAttr(Attribute.COMMON_WITH_DEFAULT)) {
-            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_missing_func_body, member, arguments: [memberKind, member.identifier.Val()]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_missing_func_body, member, member.GetBegin(), arguments: [memberKind, member.identifier.Val()]).Emit()
         }
         if (member.TestAttr(Attribute.ABSTRACT) && classDecl.TestAttr(Attribute.ABSTRACT)) {
             if (!member.TestAttr(Attribute.PUBLIC) && !member.TestAttr(Attribute.PROTECTED)) {

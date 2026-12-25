@@ -146,7 +146,7 @@ private func collectDecl(ctx: ASTContext, decl: Decl): Bool {
     if (decl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
         ctx.InsertEnumConstructor(name, enumCtorArity(decl), decl)
     }
-    if (!decl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
+    if (!decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) && !(decl is VarDecl)) {
         if (let Some(generic) <- decl.GetGeneric()) {
             for (param in generic.typeParameters) {
                 param.outerDecl = Some(decl)

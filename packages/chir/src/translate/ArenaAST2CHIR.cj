@@ -1673,7 +1673,11 @@ public class ArenaAST2CHIR {
         for (id in arena.definitions) {
             let row = types.ReadDefinition(id)
             if (row.extendedType == ARENA_INVALID_ID || !HasDefAttr(row, Attribute.SPECIFIC)) { continue }
-            for (fn in DeclarationIds(types, row.methods) where common.HasBody(fn)) { methods.add(fn) }
+            for (fn in DeclarationIds(types, row.methods)) {
+                let fnRow = types.ReadFunction(fn)
+                if (!HasFunctionAttr(fnRow, Attribute.DESERIALIZED) || !fnRow.defined) { continue }
+                methods.add(fn)
+            }
         }
         ChirArenaDeserializer.ConvertCommonPrivateTypes(common, methods, mapping)
         for (id in methods) { UpdateParameterTypes(id) }

@@ -416,8 +416,10 @@ struct DeclTranslator {
     }
 
     private func ResetSpecificFunc(funcDecl: AstFuncDecl, fn: FuncId): Unit {
+        let wasDeserialized = HasFunctionAttr(types.ReadFunction(fn), Attribute.DESERIALIZED)
         driver.DiscardCommonBody(fn)
         var attrs = FunctionAttrs(funcDecl)
+        if (wasDeserialized) { attrs.Enable(Attribute.DESERIALIZED) }
         attrs.Enable(Attribute.SPECIFIC)
         attrs.Disable(Attribute.COMMON)
         attrs.Disable(Attribute.SKIP_ANALYSIS)

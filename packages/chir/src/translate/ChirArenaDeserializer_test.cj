@@ -2,8 +2,9 @@ package cjcj::chir.translate
 
 import cjcj::chir.*
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
-import cjcj::ast.{Attribute as AstAttribute, CreateRefType, ExtendDecl as AstExtendDecl, Generic, GenericParamDecl,
-    GenericsTy, SrcIdentifier}
+import cjcj::ast.{Attribute as AstAttribute, Block, CreateRefExpr, CreateRefType, ExtendDecl as AstExtendDecl,
+    FuncBody, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic, GenericParamDecl, GenericsTy, ReturnExpr,
+    SrcIdentifier, TypeKind as AstTypeKind, PrimitiveTy}
 import cjcj::option.GlobalOptions
 import std.collection.*
 import std.fs.{Directory, removeIfExists}
@@ -275,6 +276,89 @@ class CommonChirArenaTest {
             @Expect(rejected)
         } finally {
             removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
+    func specificLoweringConvertsResetSpecificExtendMethodSignature(): Unit {
+        let common = ArenaASTFixture()
+        let (source, _, _) = common.Arena()
+        let arena = source.typeArena
+        let f = TranslationFixture(source)
+        let old = arena.InternGenericType("common.T", "T")
+        let _ = f.Nominal(CustomDefKind.TYPE_EXTEND, "common_extend", params: [old],
+            attrs: ArenaAttr(Attribute.COMMON))
+        let mergedExtend = f.Nominal(CustomDefKind.TYPE_EXTEND, "specific_extend")
+        let sig = arena.GetFuncTy([arena.GetInt64Ty(), old], old)
+        let overridden = f.Declare("overridden", sig, owner: mergedExtend,
+            attrs: ArenaAttr(Attribute.COMMON) | ArenaAttr(Attribute.PUBLIC))
+        f.Emit(overridden, { emit, group, block =>
+            emit.CreateParameter(arena.GetInt64Ty(), INVALID_LOCATION, group)
+            emit.CreateParameter(old, INVALID_LOCATION, group)
+            emit.CreateExit(None, block)
+        })
+
+        let specific = ArenaASTFixture()
+        let commonDecl = GenericExtend(specific, "common_extend", "common.T")
+        commonDecl.EnableAttr(AstAttribute.COMMON)
+        commonDecl.EnableAttr(AstAttribute.FROM_COMMON_PART)
+        let specificDecl = GenericExtend(specific, "specific_extend", "specific.T")
+        specificDecl.EnableAttr(AstAttribute.SPECIFIC)
+        commonDecl.specificImplementation = specificDecl
+
+        let specificT = specificDecl.generic.getOrThrow().typeParameters[0].GetTy().getOrThrow()
+        let paramX = FuncParam()
+        paramX.identifier = SrcIdentifier("x")
+        paramX.SetTy(specificT)
+        let paramList = FuncParamList()
+        paramList.params.add(paramX)
+        let retExpr = ReturnExpr()
+        let refX = CreateRefExpr("x")
+        refX.ref.target = paramX
+        refX.SetTy(specificT)
+        retExpr.expr = refX
+        retExpr.SetTy(PrimitiveTy(AstTypeKind.TYPE_NOTHING))
+        let bodyBlock = Block()
+        bodyBlock.body.add(retExpr)
+        bodyBlock.SetTy(specificT)
+        let funcBody = FuncBody()
+        funcBody.paramLists.add(paramList)
+        funcBody.body = bodyBlock
+        let funcTy = FuncTy([specificT], specificT)
+        funcBody.SetTy(funcTy)
+        let specificMethod = FuncDecl()
+        specificMethod.identifier = SrcIdentifier("overridden")
+        specificMethod.mangledName = "overridden"
+        specificMethod.rawMangleName = "overridden"
+        specificMethod.fullPackageName = "p"
+        specificMethod.curFile = specific.file
+        specificMethod.funcBody = funcBody
+        specificMethod.SetTy(funcTy)
+        specificMethod.outerDecl = specificDecl
+        specificMethod.EnableAttr(AstAttribute.SPECIFIC)
+        specificMethod.EnableAttr(AstAttribute.PUBLIC)
+        specificMethod.EnableAttr(AstAttribute.IN_EXTEND)
+        funcBody.funcDecl = specificMethod
+        specificDecl.members.add(specificMethod)
+
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.commonPartChirs.add(root + "/common.chir")
+            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
+            let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
+            let result = lowerer.BuildArenaPackage(specific.ast)
+            let types = result.typeArena
+            let id = lowerer.deserializedFuncs["@overridden"]
+            let row = types.ReadFunction(id)
+            @Expect(HasFunctionAttr(row, Attribute.DESERIALIZED), true)
+            let param1 = types.TypeArgument(row.signature, 1)
+            let retTy = types.TypeArgument(row.signature, 2)
+            @Expect(types.ReadString(types.ReadType(param1).nameId), "specific.T")
+            @Expect(types.ReadString(types.ReadType(retTy).nameId), "specific.T")
+            ChirArenaVerifier.Verify(result.GetBody(id).getOrThrow())
+        } finally {
+            removeIfExists(root, recursive: true)
         }
     }
 }

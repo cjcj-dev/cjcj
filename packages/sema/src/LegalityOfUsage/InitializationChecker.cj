@@ -2484,7 +2484,8 @@ public class InitializationChecker {
             let uninitialized = if (let Some(state) <- completion) {
                 ContainsInitDecl(state.decls, decl)
             } else { false }
-            if ((initialized || decl.TestAnyAttr(Attribute.INITIALIZED, Attribute.COMMON)) && !uninitialized) {
+            if (decl.TestAttr(Attribute.COMMON) ||
+                ((initialized || decl.TestAttr(Attribute.INITIALIZED)) && !uninitialized)) {
                 decl.EnableAttr(Attribute.INITIALIZED)
                 continue
             }

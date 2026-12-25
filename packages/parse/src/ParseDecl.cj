@@ -2365,7 +2365,7 @@ extend Parser {
                 if (IsWasmJsAnnotationKind(anno.kind)) { continue }
                 if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
                 if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.DEPRECATED &&
-                    anno.kind != AnnotationKind.ARKTS_RAW_VALUE) {
+                    anno.kind != AnnotationKind.CUSTOM && anno.kind != AnnotationKind.ARKTS_RAW_VALUE) {
                     DiagUnexpectedAnnoOn(anno, identifier.Begin(), anno.identifier.Val(), identifier.Val())
                 }
             }

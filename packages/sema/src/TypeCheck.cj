@@ -317,7 +317,7 @@ private func collectDeclsFromPackage(pkg: Package): ArrayList<Decl> {
 
 private func collectDeclsFromDecl(decl: Decl, collector: DeclCollectorForTypeCheck): Unit {
     collector.Add(decl)
-    if (!decl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
+    if (!decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) && !(decl is VarDecl)) {
         if (let Some(generic) <- decl.GetGeneric()) {
             for (param in generic.typeParameters) {
                 param.outerDecl = Some(decl)
