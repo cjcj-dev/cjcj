@@ -2189,7 +2189,7 @@ public class StructInheritanceChecker {
             if (childDecl.TestAttr(Attribute.OVERRIDE)) {
                 DiagnoseRefactor(diag, DiagKindRefactor.sema_missing_overridden_func, childDecl, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
             } else if (childDecl.TestAttr(Attribute.REDEF) && childDecl.TestAttr(Attribute.STATIC)) {
-                DiagnoseRefactor(diag, DiagKindRefactor.sema_missing_redefined_func, childDecl, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_missing_redefined_func, childDecl, childDecl.begin, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
             }
         }
     }

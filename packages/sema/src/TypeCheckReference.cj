@@ -1489,7 +1489,7 @@ private func CheckUsageOfThis(
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {
         if (curFuncBody.TestAttr(Attribute.STATIC)) {
-            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, arguments: [re.ref.identifier.Val()])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, re.begin, arguments: [re.ref.identifier.Val()])
             builder.Emit()
             valid = false
         }
@@ -1599,13 +1599,13 @@ private func CheckUsageOfSuper(
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {
         if (curFuncBody.TestAttr(Attribute.STATIC)) {
-            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, arguments: [re.ref.identifier.Val()])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, re.begin, arguments: [re.ref.identifier.Val()])
             builder.Emit()
             valid = false
         }
     }
     if (outerDecl.astKind == ASTKind.INTERFACE_DECL) {
-        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_super_in_interface, re)
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_super_in_interface, re, re.begin)
         builder.Emit()
         valid = false
     }
@@ -1614,7 +1614,7 @@ private func CheckUsageOfSuper(
         builder.Emit()
         valid = false
     } else if (outerDecl.astKind != ASTKind.CLASS_DECL) {
-        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_super_use_error_inside_non_class, re)
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_super_use_error_inside_non_class, re, re.begin)
         builder.Emit()
         valid = false
     } else if (re.isAlone) {
