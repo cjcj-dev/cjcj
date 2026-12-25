@@ -252,54 +252,39 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
         irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
 }
 
-private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
-    rValue: CGValue): LLVMValueRef {
-    let cgMod = irBuilder.GetCGModule()
-    let rightTy = binOp.Operand(1).GetType().getOrThrow()
-    // cond: if right value of the right operand is negative
-    let zero = unsafe { LLVMConstInt(cgMod.GetArenaCGType(rightTy).GetLLVMType(), 0u64, 0) }
-    let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, rValue.GetRawValue(), zero,
-        name: "if.cond.rightValue.negative")
+// Throws ArithmeticException unless 0 <= count < width of shiftedType, and leaves
+// the builder in the block of the valid count. A negative count is an unsigned
+// value above every width, so one comparison guards the shift. The sign, which
+// only selects the message, is tested after that comparison failed.
+func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count: LLVMValueRef): Unit {
+    let countType = unsafe { LLVMTypeOf(count) }
+    // The width is at most 64, so it is representable in every count type.
+    let width = unsafe { LLVMConstInt(countType, UInt64(LLVMGetIntTypeWidth(shiftedType)), 0) }
+    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("shift.overshift"),
+        GenNameForBB("shift.negative"), GenNameForBB("shift.too.large"), GenNameForBB("shift.ok")]))
+    CJC_ASSERT(blocks.size == 4)
+    let outOfRange = irBuilder.CreateICmp(LLVMIntPredicate.UGE, count, width, name: "shift.range.check")
+    let rangeBr = irBuilder.CreateCondBr(outOfRange, blocks[0], blocks[3])
+    irBuilder.AttachColdBranchWeights(rangeBr, true)
 
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("if.then"),
-        GenNameForBB("if.else"), GenNameForBB("if.end")]))
-    CJC_ASSERT(blocks.size == 3)
-    let thenBB = blocks[0]
-    let elseBB = blocks[1]
-    let endBB = blocks[2]
-    let negShiftBr = irBuilder.CreateCondBr(cmpResult, thenBB, elseBB)
-    irBuilder.AttachColdBranchWeights(negShiftBr, true)
+    irBuilder.SetInsertPoint(blocks[0])
+    let zero = unsafe { LLVMConstInt(countType, 0u64, 0) }
+    let isNegative = irBuilder.CreateICmp(LLVMIntPredicate.SLT, count, zero, name: "shift.negative.check")
+    irBuilder.CreateCondBr(isNegative, blocks[1], blocks[2])
 
-    // then: throw ArithmeticException("Overshift: Negative shift count!")
-    irBuilder.SetInsertPoint(thenBB)
+    irBuilder.SetInsertPoint(blocks[1])
     irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", isOverflow: false)
-    irBuilder.CreateUnreachable()
 
-    irBuilder.SetInsertPoint(elseBB)
-    // cond : if the value of right operand is greater than or equal to the width of left operand
-    let leftBitWidth = unsafe {
-        LLVMConstInt(rValue.GetCGType().getOrThrow().GetLLVMType(),
-            UInt64(LLVMGetIntTypeWidth(lValue.GetCGType().getOrThrow().GetLLVMType())), 0)
-    }
-    let cmpResult2 = irBuilder.CreateICmp(LLVMIntPredicate.SGE, rValue.GetRawValue(), leftBitWidth,
-        name: "if.cond.bitwidth.compare")
-
-    let blocks1 = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("if.then"),
-        GenNameForBB("if.else")]))
-    CJC_ASSERT(blocks1.size == 2)
-    let then1BB = blocks1[0]
-    let else1BB = blocks1[1]
-    let widthShiftBr = irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB)
-    irBuilder.AttachColdBranchWeights(widthShiftBr, true)
-
-    // then1: throw ArithmeticException("Overshift: Value of right operand is greater than or equal to the width of left operand!")
-    irBuilder.SetInsertPoint(then1BB)
+    irBuilder.SetInsertPoint(blocks[2])
     irBuilder.CreateOverflowOrArithmeticException(
         "Overshift: Value of right operand is greater than or equal to the width of left operand!", isOverflow: false)
-    irBuilder.CreateUnreachable()
 
-    // else1BB: normal shift
-    irBuilder.SetInsertPoint(else1BB)
+    irBuilder.SetInsertPoint(blocks[3])
+}
+
+private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
+    rValue: CGValue): LLVMValueRef {
+    EmitShiftCountGuard(irBuilder, lValue.GetCGType().getOrThrow().GetLLVMType(), rValue.GetRawValue())
     var ret = LLVMNullValue()
     let rConvValue = GenerateIntegerConvExpr(irBuilder, binOp, rValue.GetRawValue())
     if (binOp.GetOpKind() == ExprKind.LSHIFT) {
@@ -316,10 +301,6 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lVa
     } else {
         CJC_ABORT()
     }
-    irBuilder.CreateBr(endBB)
-
-    // endBB
-    irBuilder.SetInsertPoint(endBB)
     return ret
 }
 

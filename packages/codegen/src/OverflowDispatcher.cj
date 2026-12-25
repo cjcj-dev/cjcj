@@ -484,35 +484,7 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Ar
         return irBuilder.CreateBinaryTyped(kind, lhsValue, castedRhs, lhs.GetType(), resultType,
             name: ExprKindNameForIR(kind))
     }
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("shift.negative", "shift.nonnegative"))
-    if (blocks.size < 2) {
-        return LLVMNullValue()
-    }
-    let zeroValue = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), 0u64, 0) }
-    let isNegative = irBuilder.CreateICmp(LLVMIntPredicate.SLT, rhsValue, zeroValue, name: "shift.negative.check")
-    let negBr = irBuilder.CreateCondBr(isNegative, blocks[0], blocks[1])
-    irBuilder.AttachColdBranchWeights(negBr, true)
-
-    irBuilder.SetInsertPoint(blocks[0])
-    irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", isOverflow: false)
-
-    irBuilder.SetInsertPoint(blocks[1])
-    let widthBlocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("shift.too.large", "shift.ok"))
-    if (widthBlocks.size < 2) {
-        return LLVMNullValue()
-    }
-    let bitWidth = UInt64(unsafe { LLVMGetIntTypeWidth(LLVMTypeOf(lhsValue)) })
-    let widthValue = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), bitWidth, 0) }
-    let tooLarge = irBuilder.CreateICmp(LLVMIntPredicate.SGE, rhsValue, widthValue, name: "shift.width.check")
-    let widthBr = irBuilder.CreateCondBr(tooLarge, widthBlocks[0], widthBlocks[1])
-    irBuilder.AttachColdBranchWeights(widthBr, true)
-
-    irBuilder.SetInsertPoint(widthBlocks[0])
-    irBuilder.CreateOverflowOrArithmeticException(
-        "Overshift: Value of right operand is greater than or equal to the width of left operand!",
-        isOverflow: false)
-
-    irBuilder.SetInsertPoint(widthBlocks[1])
+    EmitShiftCountGuard(irBuilder, unsafe { LLVMTypeOf(lhsValue) }, rhsValue)
     let castedRhs = MaybeCastShiftRHS(irBuilder, kind, lhs, rhs, rhsValue)
     return irBuilder.CreateBinaryTyped(kind, lhsValue, castedRhs, lhs.GetType(), resultType,
         name: ExprKindNameForIR(kind))
