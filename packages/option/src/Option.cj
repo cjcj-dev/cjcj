@@ -393,7 +393,8 @@ public open class GlobalOptions <: Option {
     public var parseTest: Bool = false
     public var implicitPrelude: Bool = true
     public var freestanding: Bool = false
-    public var runtimeABI: RuntimeABI = RuntimeABI.LEGACY_C
+    // None selects the default of the target. See IsCangjieRuntimeABI.
+    public var runtimeABI: ?RuntimeABI = None
     public var enableTimer: Bool = false
     // --time-trace[=<path>]: Chrome Trace Event Format spans of each compilation phase.
     public var enableTimeTrace: Bool = false
@@ -888,7 +889,17 @@ public open class GlobalOptions <: Option {
         return true
     }
 
-    public func IsCangjieRuntimeABI(): Bool { return runtimeABI == RuntimeABI.CANGJIE }
+    public func IsCangjieRuntimeABI(): Bool { return (runtimeABI ?? DefaultRuntimeABI()) == RuntimeABI.CANGJIE }
+
+    // OHOS and Android also use OSType.LINUX. They keep the C ABI, like every other target.
+    private func DefaultRuntimeABI(): RuntimeABI {
+        let isSupportedArch = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64
+        if (isSupportedArch && target.os == OSType.LINUX && target.env == EnvironmentType.GNU) {
+            return RuntimeABI.CANGJIE
+        }
+        return RuntimeABI.LEGACY_C
+    }
+
     public func IsLTOEnabled(): Bool { return ltoMod != LTOMode.NO_LTO }
     public func IsFullLTOEnabled(): Bool { return ltoMod == LTOMode.FULL_LTO }
     // Tier-3 WPD type tests are only emitted for ThinLTO; full-LTO WPD (and
@@ -1972,13 +1983,13 @@ public open class GlobalOptions <: Option {
         let args = ArrayList<String>(compileArgs)
         // The same APC count can be a fixed partition count or an adaptive default.
         if (adaptiveUnoptimizedAPC) { args.add("adaptive-unoptimized-apc", at: args.size - 1) }
+        if (IsCangjieRuntimeABI()) { args.add("runtime-abi=cangjie", at: args.size - 1) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (let Some(tf) <- targetFeatures) {
             if (!tf.isEmpty()) { args.add("target-features=" + tf) }
         }
         if (freestanding) { args.add("freestanding") }
-        if (IsCangjieRuntimeABI()) { args.add("runtime-abi=cangjie") }
         if (!target.IsWasm()) { return args.toArray() }
         for ((flag, enabled) in WasmFeatureFlags()) { args.add(flag + "=" + BoolToSerializedString(enabled)) }
         if (wasmAsync) { args.add("wasm-async=" + BoolToSerializedString(wasmAsync)) }

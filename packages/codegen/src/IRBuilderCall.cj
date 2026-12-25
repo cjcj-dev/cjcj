@@ -815,6 +815,11 @@ extend IRBuilder2 {
     }
 
     internal func GetOrInsertRuntimeFunction(name: String, functionType: LLVMTypeRef): LLVMValueRef {
+        if (let Some(symbol) <- DirectRuntimeSymbol(name)) {
+            let result = GetOrCreateCangjieRuntimeFunction(symbol, functionType, false, isLeaf: true)
+            ApplyPreciseRuntimeAttributes(result, name)
+            return result
+        }
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             var result = LLVMNullValue()
             try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {

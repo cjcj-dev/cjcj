@@ -17,14 +17,39 @@ private func parseRuntimeABIOptions(args: Array<String>, frontendMode!: Bool = f
 @Test
 class RuntimeABIOptionTest {
     @TestCase
-    func DefaultAndExplicitLegacyAreIdentical(): Unit {
-        let (defaultParsed, defaults) = parseRuntimeABIOptions(["cjc", RUNTIME_ABI_INPUT])
-        let (legacyParsed, legacy) = parseRuntimeABIOptions(["cjc", "--runtime-abi=legacy-c", RUNTIME_ABI_INPUT])
-        @Assert(defaultParsed && legacyParsed)
-        @Expect(defaults.runtimeABI == RuntimeABI.LEGACY_C)
-        @Expect(legacy.runtimeABI == RuntimeABI.LEGACY_C)
-        @Expect(defaults.ToSerialized() == legacy.ToSerialized())
-        for (item in defaults.ToSerialized()) {
+    func DefaultFollowsTheTarget(): Unit {
+        for ((arch, os, env, expected) in [
+            (ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU, true),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU, true),
+            (ArchType.X86_64, OSType.LINUX, EnvironmentType.OHOS, false),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.OHOS, false),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID, false),
+            (ArchType.ARM32, OSType.LINUX, EnvironmentType.GNU, false),
+            (ArchType.X86_64, OSType.WINDOWS, EnvironmentType.GNU, false),
+            (ArchType.AARCH64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, false),
+            (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false),
+            (ArchType.WASM32, OSType.JS, EnvironmentType.NOT_AVAILABLE, false)
+        ]) {
+            let options = GlobalOptions()
+            options.target.arch = arch
+            options.target.os = os
+            options.target.env = env
+            @Expect(options.IsCangjieRuntimeABI(), expected)
+            @Expect(options.ToSerialized().contains("runtime-abi=cangjie"), expected)
+            // An explicit value always replaces the default.
+            options.runtimeABI = RuntimeABI.LEGACY_C
+            @Expect(GlobalOptions(options).IsCangjieRuntimeABI(), false)
+            options.runtimeABI = RuntimeABI.CANGJIE
+            @Expect(GlobalOptions(options).IsCangjieRuntimeABI(), true)
+        }
+    }
+
+    @TestCase
+    func ExplicitLegacyReplacesTheDefault(): Unit {
+        let (parsed, legacy) = parseRuntimeABIOptions(["cjc", "--runtime-abi=legacy-c", RUNTIME_ABI_INPUT])
+        @Assert(parsed)
+        @Expect(!legacy.IsCangjieRuntimeABI())
+        for (item in legacy.ToSerialized()) {
             @Expect(!item.startsWith("runtime-abi"))
         }
     }
@@ -52,6 +77,6 @@ class RuntimeABIOptionTest {
     func UnknownValueIsRejected(): Unit {
         let (parsed, options) = parseRuntimeABIOptions(["cjc", "--runtime-abi=c", RUNTIME_ABI_INPUT])
         @Expect(!parsed)
-        @Expect(options.runtimeABI == RuntimeABI.LEGACY_C)
+        @Expect(options.runtimeABI.isNone())
     }
 }
