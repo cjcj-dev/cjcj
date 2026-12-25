@@ -1,3 +1,4 @@
+@OverflowWrapping
 @NoHeapAlloc
 func stackOnly(value: Int64): Int64 {
     var local = value

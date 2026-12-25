@@ -13,6 +13,7 @@ public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     CJC_ASSERT_WITH_MSG(Int64(chirExpr.TypesSpan(0).len) == expected,
         "Incorrect ApplyExpr from CHIR, type arguments are missing.")
     irBuilder.EmitLocation(chirExpr)
+    if (let Some(result) <- TryEmitKnownSizeOfCall(irBuilder, chirExpr)) { return result }
     if (let Some(result) <- TryEmitStringComparison(irBuilder, chirExpr)) { return result }
     if (let Some(result) <- TryEmitMathBitIntrinsic(irBuilder, chirExpr)) { return result }
     return GenerateApply(irBuilder, chirExpr.Operand(0), chirExpr.GetArgs(), thisType: chirExpr.GetThisType(),
@@ -144,6 +145,27 @@ private func TryEmitMathBitIntrinsic(ir: IRBuilder2, expr: ArenaExpr): Option<LL
             return Some(ir.CreateIntrinsicCallNoInvoke("llvm.fshl", ArrayList<LLVMTypeRef>([valTy]),
                 ArrayList<LLVMValueRef>([raw0, raw0, shift])))
     }
+}
+
+private func TryEmitKnownSizeOfCall(ir: IRBuilder2, expr: ArenaExpr): Option<LLVMValueRef> {
+    if (expr.Kind() != ExprKind.APPLY && expr.Kind() != ExprKind.TRY_APPLY) { return None }
+    if (!expr.GetArgs().isEmpty()) { return None }
+    let callee = expr.Operand(0)
+    if (callee.GetIdentifierWithoutPrefix() != "_CNat6sizeOfIG_Hv") { return None }
+    let target = callee.AsFunction() ?? return None
+    if (target.GetPackageName() != "std.core") { return None }
+    let typeArgs = expr.GetInstantiatedTypeArgs()
+    if (typeArgs.size != 1) { return None }
+    let argTy = typeArgs[0]
+    let baseTy = DeRef(argTy)
+    if (baseTy.IsGeneric()) { return None }
+    let cgMod = ir.GetCGModule()
+    if (!cgMod.GetArenaCGType(argTy).IsReference() && cgMod.GetArenaCGType(baseTy).GetSize().isNone()) {
+        return None
+    }
+    let retTy = expr.ResultType() ?? return None
+    let rawSize = ir.GetSize_Native(argTy)
+    return Some(ir.CreateZExtOrTrunc(rawSize, cgMod.GetArenaCGType(retTy).GetLLVMType()))
 }
 
 enum StringComparison { Equal | Prefix | Suffix }

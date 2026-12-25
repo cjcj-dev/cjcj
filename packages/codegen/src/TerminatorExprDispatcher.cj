@@ -161,6 +161,7 @@ private func HandleRaiseException(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
     if (chirExpr.FirstSuccessor() == 0) {
         return irBuilder.CreateUnreachable()
     }
+    irBuilder.CheckNoHeapAlloc("llvm.cj.throw.exception")
     let successors = chirExpr.OperandCount() - chirExpr.FirstSuccessor()
     let exceptionValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
     if (successors > 0) {

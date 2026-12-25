@@ -304,6 +304,9 @@ extend IRBuilder2 {
         let helperName = if (isOverflow) { CREATE_OVERFLOW_EXCEPTION_FUNC_NAME } else {
             CREATE_ARITHMETIC_EXCEPTION_FUNC_NAME
         }
+        if (isOverflow) {
+            CheckNoHeapAlloc(helperName)
+        }
         var cache = LLVMNullValue()
         // Without an insertion point this only declares the ordinary module
         // literal cache. Materializing its String here would create a GC root

@@ -382,6 +382,7 @@ public class PackageFormat_FuncInfo <: Table {
             VerifyField<Bool>(verifier, MF_FUNC_INFO_VT_ISINLINE, 1) &&
             VerifyField<Bool>(verifier, MF_FUNC_INFO_VT_ISFASTNATIVE, 1) &&
             VerifyField<Bool>(verifier, 18, 1) &&
+            VerifyField<UInt8>(verifier, 20, 1) &&
             verifier.EndTable()
     }
 }

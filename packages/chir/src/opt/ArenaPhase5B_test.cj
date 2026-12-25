@@ -2896,6 +2896,7 @@ public class ArenaPhase5BTest {
         root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
         let signature = f.c.GetFuncTy([], f.c.GetUnitTy())
         let declaration = f.b.Declare(signature, "declarationOnly", packageName: f.pkg.name)
+        declaration.EnableAttr(Attribute.FAST_NATIVE)
         let (leaf, block) = f.Define("runtimeLeaf")
         let sources = BasicSourceManager()
         let path = "phase5b_runtime.cj"

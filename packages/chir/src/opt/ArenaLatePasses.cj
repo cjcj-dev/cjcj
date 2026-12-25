@@ -461,6 +461,8 @@ public class ArenaCFFIFuncWrapper {
         wrapper.kind = if (imported) { 0 } else { raw.kind }
         wrapper.genericParams = if (imported) { raw.genericParams } else { ArenaSpan() }
         wrapper.attrBits = ArenaAttr(if (imported) { Attribute.IMPORTED } else { Attribute.COMPILER_ADD })
+        let constraintMask = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER_REC)
+        wrapper.attrHigh = if (isForeign) { constraintMask } else { raw.attrHigh & constraintMask }
         wrapper.linkage = UInt8(LinkageToInt(if (external) { Linkage.EXTERNAL } else { Linkage.INTERNAL }))
         let wrapperId = types.AddFunction(wrapper)
         ArenaSetFunctionLinkage(pkg, wrapperId, wrapper.linkage)

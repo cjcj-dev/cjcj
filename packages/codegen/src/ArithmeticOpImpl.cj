@@ -288,26 +288,30 @@ func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count:
     irBuilder.SetInsertPoint(blocks[3])
 }
 
-private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
+private func EmitDirectBitShift(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
     rValue: CGValue): LLVMValueRef {
-    EmitShiftCountGuard(irBuilder, lValue.GetCGType().getOrThrow().GetLLVMType(), rValue.GetRawValue())
-    var ret = LLVMNullValue()
     let rConvValue = GenerateIntegerConvExpr(irBuilder, binOp, rValue.GetRawValue())
     if (binOp.GetOpKind() == ExprKind.LSHIFT) {
-        ret = irBuilder.CreateBinaryTyped(ExprKind.LSHIFT, lValue.GetRawValue(), rConvValue, None, None, name: "shl")
-    } else if (binOp.GetOpKind() == ExprKind.RSHIFT) {
-        let opTy = binOp.Result().getOrThrow().GetType().getOrThrow()
-        if (opTy.IsInteger() && opTy.IsSigned()) {
-            ret = irBuilder.CreateBinaryTyped(ExprKind.RSHIFT, lValue.GetRawValue(), rConvValue, Some(opTy), Some(opTy),
-                name: "ashr")
-        } else {
-            ret = irBuilder.CreateBinaryTyped(ExprKind.RSHIFT, lValue.GetRawValue(), rConvValue, Some(opTy), Some(opTy),
-                name: "lshr")
-        }
-    } else {
-        CJC_ABORT()
+        return irBuilder.CreateBinaryTyped(ExprKind.LSHIFT, lValue.GetRawValue(), rConvValue, None, None, name: "shl")
     }
-    return ret
+    if (binOp.GetOpKind() == ExprKind.RSHIFT) {
+        let opTy = binOp.Result().getOrThrow().GetType().getOrThrow()
+        let shiftName = if (opTy.IsInteger() && opTy.IsSigned()) { "ashr" } else { "lshr" }
+        return irBuilder.CreateBinaryTyped(ExprKind.RSHIFT, lValue.GetRawValue(), rConvValue, Some(opTy), Some(opTy),
+            name: shiftName)
+    }
+    CJC_ABORT()
+    return LLVMNullValue()
+}
+
+private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
+    rValue: CGValue): LLVMValueRef {
+    let leftTy = lValue.GetCGType().getOrThrow().GetLLVMType()
+    let leftWidth = UInt64(unsafe { LLVMGetIntTypeWidth(leftTy) })
+    if (!IsProvenInBoundsShiftCount(irBuilder, binOp.Operand(1), rValue.GetRawValue(), leftWidth)) {
+        EmitShiftCountGuard(irBuilder, leftTy, rValue.GetRawValue())
+    }
+    return EmitDirectBitShift(irBuilder, binOp, lValue, rValue)
 }
 
 public func GenerateBitwiseOperation(irBuilder: IRBuilder2, binExpr: ArenaExpr): LLVMValueRef {

@@ -280,7 +280,9 @@ extend ASTWriter {
 
     private func SaveFuncInfo(funcDecl: FuncDecl): FlatBufferOffset {
         let body = SaveFuncBody(funcDecl)
-        builder.StartTable(8)
+        let runtimeAnnoBits = FuncRuntimeAnnoBits(funcDecl)
+        builder.StartTable(9)
+        builder.AddU8(8, runtimeAnnoBits)
         builder.AddBool(7, HasLocalModifier(funcDecl, TokenKind.EXCLAVE))
         builder.AddBool(6, funcDecl.isFastNative)
         builder.AddBool(5, SaveInlineLabel(funcDecl))
@@ -289,6 +291,154 @@ extend ASTWriter {
         builder.AddU8(1, OverflowPolicyToFlat(funcDecl.overflowStrategy))
         builder.AddOffset(0, body)
         return builder.EndTable()
+    }
+
+    private func FuncRuntimeAnnoBits(funcDecl: FuncDecl): UInt8 {
+        var bits = 0u8
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC)) { bits |= 0x01u8 }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER)) { bits |= 0x02u8 }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER_REC)) { bits |= 0x04u8 }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_STACK_GROW)) { bits |= 0x08u8 }
+        if (funcDecl.HasAnno(AstAnnotationKind.SYSTEM_STACK)) { bits |= 0x10u8 }
+        if ((bits & 0x05u8) != 0x05u8 && IsPureValueStructDefaultInit(funcDecl, HashSet<FuncDecl>())) {
+            bits |= 0x05u8
+        }
+        return bits
+    }
+
+    private func IsRefFreeValueTy(ty: Ty, visited: ArrayList<StructDecl>): Bool {
+        if (ty.IsPrimitive() || ty.IsPointer() || ty.IsCFunc()) {
+            return true
+        }
+        if (let Some(varr) <- (ty as VArrayTy)) {
+            return varr.TypeArgCount() == 1 && IsRefFreeValueTy(varr.TypeArgAt(0), visited)
+        }
+        if (let Some(st) <- (ty as StructTy)) {
+            if (st.HasGeneric()) { return false }
+            let sd: StructDecl = match (st.decl) {
+                case Some(d) => d
+                case None => match (st.declPtr) {
+                    case Some(d) => d
+                    case None => return false
+                }
+            }
+            if (visited.any({ prev => refEq(prev, sd) })) { return false }
+            visited.add(sd)
+            try {
+                for (member in sd.GetMemberDecls()) {
+                    if (let Some(vd) <- (member as VarDecl)) {
+                        if (vd.TestAttr(Attribute.STATIC)) { continue }
+                        let fieldTy = vd.GetTy() ?? return false
+                        if (!IsRefFreeValueTy(fieldTy, visited)) { return false }
+                    }
+                }
+                return true
+            } finally {
+                let _ = visited.remove(at: visited.size - 1)
+            }
+        }
+        return false
+    }
+
+    private func IsPureConstScalarExpr(expr: Option<Expr>): Bool {
+        let node = expr ?? return false
+        let ty = node.GetTy() ?? return false
+        if (!ty.IsPrimitive()) { return false }
+        if (node is LitConstExpr) { return true }
+        if (let Some(paren) <- (node as ParenExpr)) {
+            return IsPureConstScalarExpr(paren.expr)
+        }
+        if (let Some(ref) <- (node as RefExpr)) {
+            if (let Some(vd) <- (ref.ref.target.flatMap({ d => d as VarDecl }))) {
+                return vd.isConst
+            }
+            return false
+        }
+        if (let Some(conv) <- (node as TypeConvExpr)) {
+            return IsPureConstScalarExpr(conv.expr)
+        }
+        if (let Some(un) <- (node as UnaryExpr)) {
+            return IsPureConstScalarExpr(un.expr)
+        }
+        if (let Some(bin) <- (node as BinaryExpr)) {
+            return IsPureConstScalarExpr(bin.leftExpr) && IsPureConstScalarExpr(bin.rightExpr)
+        }
+        return false
+    }
+
+    private func IsPureValueStructDefaultInit(funcDecl: FuncDecl, active: HashSet<FuncDecl>): Bool {
+        if (!funcDecl.TestAttr(Attribute.COMPILER_ADD) || !funcDecl.TestAttr(Attribute.CONSTRUCTOR) ||
+            funcDecl.TestAttr(Attribute.STATIC)) {
+            return false
+        }
+        let hasParams = funcDecl.funcBody.map({ b => b.paramLists.any({ pl => !pl.params.isEmpty() }) }) ?? true
+        if (hasParams) { return false }
+        let structDecl = (funcDecl.outerDecl.flatMap({ d => d as StructDecl })) ?? return false
+        if (structDecl.TestAttr(Attribute.GENERIC) || !active.add(funcDecl)) { return false }
+        try {
+            for (member in structDecl.GetMemberDecls()) {
+                if (let Some(vd) <- (member as VarDecl)) {
+                    if (vd.TestAttr(Attribute.STATIC)) { continue }
+                    let fieldTy = vd.GetTy() ?? return false
+                    if (!IsRefFreeValueTy(fieldTy, ArrayList<StructDecl>())) { return false }
+                    let initExpr = vd.initializer ?? return false
+                    if (!IsPureValueStructFieldInitExpr(initExpr, active)) { return false }
+                }
+            }
+            if (let Some(bodyBlock) <- funcDecl.funcBody.flatMap({ b => b.body })) {
+                for (node in bodyBlock.body) {
+                    if (let Some(assign) <- (node as AssignExpr)) {
+                        if (!IsPureValueStructFieldInitExpr(assign.rightExpr, active)) { return false }
+                    } else if (let Some(ret) <- (node as ReturnExpr)) {
+                        if (let Some(expr) <- ret.expr && !IsPureValueStructFieldInitExpr(expr, active)) { return false }
+                    } else if (let Some(expr) <- (node as Expr)) {
+                        if (!IsPureValueStructFieldInitExpr(expr, active)) { return false }
+                    } else {
+                        return false
+                    }
+                }
+            }
+            return true
+        } finally {
+            active.remove(funcDecl)
+        }
+    }
+
+    private func IsPureValueStructFieldInitExpr(expr: Option<Expr>, active: HashSet<FuncDecl>): Bool {
+        let node = expr ?? return false
+        return IsPureValueStructFieldInitExpr(node, active)
+    }
+
+    private func IsPureValueStructFieldInitExpr(expr: Expr, active: HashSet<FuncDecl>): Bool {
+        let exprTy = expr.GetTy() ?? return false
+        if (!IsRefFreeValueTy(exprTy, ArrayList<StructDecl>())) { return false }
+        if (IsPureConstScalarExpr(Some(expr))) { return true }
+        if (let Some(paren) <- (expr as ParenExpr)) {
+            return IsPureValueStructFieldInitExpr(paren.expr, active)
+        }
+        if (let Some(arr) <- (expr as ArrayLit)) {
+            for (child in arr.children) {
+                if (!IsPureValueStructFieldInitExpr(child, active)) { return false }
+            }
+            return true
+        }
+        if (let Some(call) <- (expr as CallExpr)) {
+            if (call.args.isEmpty()) {
+                if (let Some(target) <- call.resolvedFunction) {
+                    if (target.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC) &&
+                        target.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER_REC)) {
+                        return true
+                    }
+                    return IsPureValueStructDefaultInit(target, active)
+                }
+                return exprTy.IsPointer()
+            }
+            if ((exprTy is VArrayTy) && call.args.size == 1 && call.resolvedFunction.isNone()) {
+                return IsPureValueStructFieldInitExpr(call.args[0].expr, active)
+            }
+            return false
+        }
+        return false
     }
 
     private func SaveInlineLabel(funcDecl: FuncDecl): Bool {

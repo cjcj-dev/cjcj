@@ -204,6 +204,16 @@ public class IRBuilder2 <: Resource {
         checker.CheckFunction(id, chirExpr.map({ e => e.id }), body: cgMod.GetFrozenBody(chirFunction))
     }
 
+    public func CheckNoReadBarrierRec(): Unit {
+        let context = GetCGContext().GetCGPkgContext()
+        let checker = context.arenaNoWriteBarrierRecChecker
+        if (!checker.HasConstraints()) { return }
+        let currentFunction = cgFunction ?? return
+        let chirFunction = (currentFunction.GetOriginal() as ArenaFunction) ?? return
+        let id = chirFunction.id
+        checker.CheckReadBarrier(id, chirExpr.map({ e => e.id }), body: cgMod.GetFrozenBody(chirFunction))
+    }
+
     public func GetPtrSize(): UInt64 {
         return if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) { 4u64 } else { 8u64 }
     }
@@ -591,6 +601,9 @@ extend IRBuilder2 {
     }
 
     public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: CString): LLVMValueRef {
+        if ((GetPointerAddressSpace(addr) ?? 0u32) == 1u32 && IsTypeContainsRef(elementType)) {
+            CheckNoReadBarrierRec()
+        }
         let result = unsafe { LLVMBuildLoad2(builder.raw, elementType, addr, name) }
         SetMemoryAlignment(result, addr)
         return result
@@ -900,6 +913,7 @@ extend IRBuilder2 {
         args.add(CreatePointerCast(dest, destType, name: "gcread.generic.payload.dest"))
         args.add(CreatePointerCast(object, objectType, name: "gcread.generic.payload.object"))
         args.add(CreateZExtOrTrunc(size, sizeType, name: "gcread.generic.payload.size"))
+        CheckNoReadBarrierRec()
         return CreateCall(function, functionType, args)
     }
 

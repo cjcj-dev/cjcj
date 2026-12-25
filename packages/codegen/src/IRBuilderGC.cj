@@ -681,6 +681,7 @@ extend IRBuilder2 {
         let refPlaceTy = unsafe { LLVMPointerType(ArenaCGType.GetRefType(GetLLVMContext()), 1u32) }
         let args = ArrayList<LLVMValueRef>([base, CreatePointerCast(address, refPlaceTy),
             GetInt32(SEQ_CST_AS_INT32)])
+        CheckNoReadBarrierRec()
         return CallMappedLLVMIntrinsic(IntrinsicKind.ATOMIC_LOAD, args, ArrayList<LLVMTypeRef>())
     }
 
@@ -690,6 +691,7 @@ extend IRBuilder2 {
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let args = ArrayList<LLVMValueRef>([CreatePointerCast(value, refTy), base,
             CreatePointerCast(address, refPlaceTy), GetInt32(SEQ_CST_AS_INT32)])
+        CheckNoWriteBarrierRec()
         return CallMappedLLVMIntrinsic(IntrinsicKind.ATOMIC_STORE, args, ArrayList<LLVMTypeRef>())
     }
 
@@ -700,6 +702,7 @@ extend IRBuilder2 {
         let fixedArgs = ArrayList<LLVMValueRef>()
         fixedArgs.add(CreatePointerCast(args[0], refTy, name: "gcread.weak.base"))
         fixedArgs.add(CreatePointerCast(args[1], refPlaceTy, name: "gcread.weak.place"))
+        CheckNoReadBarrierRec()
         return CreateIntrinsicCallNoInvoke(GCREAD_WEAK_REF_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), fixedArgs,
             name: "gcread.weak")
     }
@@ -912,6 +915,7 @@ extend IRBuilder2 {
     public func CallGCWriteStaticAgg(structType: LLVMTypeRef,
         args: ArrayList<LLVMValueRef>): LLVMValueRef {
         CJC_ASSERT(args.size == 3)
+        CheckNoWriteBarrierRec()
         var call = LLVMNullValue()
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             call = unsafe {
@@ -1075,6 +1079,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCReadRef(baseObject: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
+        CheckNoReadBarrierRec()
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let slot = CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place")
@@ -1097,6 +1102,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCReadStaticRef(place: LLVMValueRef): LLVMValueRef {
+        CheckNoReadBarrierRec()
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 0u32) }
         let args = ArrayList<LLVMValueRef>()
@@ -1107,6 +1113,7 @@ extend IRBuilder2 {
     public func CallGCReadStaticAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
         untrustedRef!: Bool = false): LLVMValueRef {
         CJC_ASSERT(args.size == 3)
+        CheckNoReadBarrierRec()
         var call = LLVMNullValue()
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             call = unsafe {
@@ -1145,6 +1152,7 @@ extend IRBuilder2 {
             unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) },
             name: "gcread.generic.source"))
         args.add(size)
+        CheckNoReadBarrierRec()
         return CreateIntrinsicCallNoInvoke(GCREAD_GENERIC_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args)
     }
 
@@ -1264,6 +1272,7 @@ extend IRBuilder2 {
         args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.struct.base"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcread.struct.source"))
         args.add(size)
+        CheckNoReadBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
         SetHeapSlotMetadata(call, baseObject, source)
@@ -1298,6 +1307,7 @@ extend IRBuilder2 {
         fixedArgs.add(CreatePointerCast(args[1], ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.agg.base"))
         fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcread.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(args[3], i64Type, name: "gcread.agg.size"))
+        CheckNoReadBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)
         SetHeapSlotMetadata(call, args[1], args[2])

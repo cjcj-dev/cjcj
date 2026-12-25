@@ -57,6 +57,9 @@ extend IRBuilder2 {
             CopyArrayElements(aggregateType, source, destination, owner, fresh)
             return
         }
+        if ((GetPointerAddressSpace(source) ?? 0u32) == 1u32 && IsTypeContainsRef(aggregateType)) {
+            CheckNoReadBarrierRec()
+        }
         var leaf = LLVMNullValue()
         try (nameCString = InstructionName("typed.copy.leaf")) {
             leaf = unsafe { LLVMBuildLoad2(builder.raw, aggregateType, source, nameCString.value) }

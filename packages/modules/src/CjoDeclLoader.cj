@@ -603,6 +603,10 @@ extend CjoSignatureMaterializer {
         if (reader.U8Field(infoTable, 18, 0u8) != 0u8) {
             funcDecl.modifiers.add(Modifier(TokenKind.EXCLAVE, funcDecl.begin))
         }
+        let runtimeAnnoBits = reader.U8Field(infoTable, 20, 0u8)
+        if (runtimeAnnoBits != 0u8) {
+            ApplyFlatFuncRuntimeAnnos(funcDecl, runtimeAnnoBits)
+        }
         // Mirror ASTLoader.cpp:810-811: derive isFrozen from the loaded @Frozen annotation
         // (annotations are loaded in ApplyFlatDeclBasicInfo, which runs before this).
         funcDecl.isFrozen = funcDecl.HasAnno(AstAnnotationKind.FROZEN)
@@ -619,6 +623,24 @@ extend CjoSignatureMaterializer {
             skippedFuncBodies[funcDecl] = (record.index, bodyTable)
         }
         FinishFlatFuncBody(funcDecl, body)
+    }
+
+    private func ApplyFlatFuncRuntimeAnnos(funcDecl: FuncDecl, bits: UInt8): Unit {
+        let entries: Array<(UInt8, AstAnnotationKind, String)> = [
+            (0x01u8, AstAnnotationKind.NO_HEAP_ALLOC, "NoHeapAlloc"),
+            (0x02u8, AstAnnotationKind.NO_WRITE_BARRIER, "NoWriteBarrier"),
+            (0x04u8, AstAnnotationKind.NO_WRITE_BARRIER_REC, "NoWriteBarrierRec"),
+            (0x08u8, AstAnnotationKind.NO_STACK_GROW, "NoStackGrow"),
+            (0x10u8, AstAnnotationKind.SYSTEM_STACK, "SystemStack")
+        ]
+        for ((mask, kind, name) in entries) {
+            if ((bits & mask) != 0u8 && !funcDecl.HasAnno(kind)) {
+                let anno = Annotation()
+                anno.kind = kind
+                anno.identifier = Identifier(name)
+                funcDecl.annotations.add(anno)
+            }
+        }
     }
 
     private func BackfillFlatFuncBody(funcDecl: FuncDecl): Unit {
