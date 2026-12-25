@@ -118,4 +118,71 @@ class ArenaGCLeafTest {
         stackEntry.Exit()
         @Expect(f.Leaves([heap, stack]), [false, true])
     }
+
+    @TestCase
+    func genericOwnerAndGenericAttributeAreNotLeaves(): Unit {
+        let f = LeafFixture()
+        let types = f.b.types
+        let tParam = types.InternGenericType("Box_T", "T")
+        let genericBox = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "gc_leaf", "Box", isClass: false)
+        var boxRow = types.ReadDefinition(genericBox)
+        boxRow.genericParams = types.StoreDeclarationIds([tParam])
+        boxRow.typeId = types.GetStructTy(genericBox, [tParam])
+        types.SetDefinition(genericBox, boxRow)
+
+        let concretePlain = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "gc_leaf", "Plain", isClass: false)
+        f.b.SetNominalType(concretePlain, types.GetStructTy(concretePlain, []))
+
+        let onGenericOwner = f.Add("onGenericOwner", OverflowStrategy.WRAPPING)
+        onGenericOwner.SetOwner(genericBox)
+        let genericAttrOnly = f.Add("genericAttrOnly", OverflowStrategy.WRAPPING,
+            attrs: leafAttrs.concat([Attribute.GENERIC]))
+        let onConcreteOwner = f.Add("onConcreteOwner", OverflowStrategy.WRAPPING)
+        onConcreteOwner.SetOwner(concretePlain)
+
+        @Expect(f.Leaves([onGenericOwner, genericAttrOnly, onConcreteOwner]), [false, false, true])
+    }
+
+    @TestCase
+    func genericCPointerIsNotALeafWhileConcreteCPointerIs(): Unit {
+        let f = LeafFixture()
+        let types = f.b.types
+        let tParam = types.InternGenericType("Wrap_T", "T")
+        let wrapDef = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "gc_leaf", "Wrap", isClass: false)
+        var wrapRow = types.ReadDefinition(wrapDef)
+        wrapRow.genericParams = types.StoreDeclarationIds([tParam])
+        wrapRow.typeId = types.GetStructTy(wrapDef, [tParam])
+        types.SetDefinition(wrapDef, wrapRow)
+
+        let genericPtr = types.GetCPointerTy(types.GetStructTy(wrapDef, [tParam]))
+        let directGenericPtr = types.GetCPointerTy(tParam)
+        let concreteIntPtr = types.GetCPointerTy(f.int64)
+        let concreteWrapPtr = types.GetCPointerTy(types.GetStructTy(wrapDef, [f.int64]))
+
+        let makeAdvance = { name: String, ptrTy: ChirTypeId =>
+            let fn = f.b.Declare(types.GetFuncTy([ptrTy], ptrTy), name)
+            for (attr in leafAttrs) { fn.EnableAttr(attr) }
+            let entry = fn.Group().Block()
+            let one = entry.Int(f.int64, 1)
+            let next = entry.emit.CreateIntrinsic(ptrTy, IntrinsicKind.CPOINTER_ADD,
+                [fn.Param(0), one], [], entry.id)
+            entry.Exit(value: Some(next))
+            fn
+        }
+
+        let advWrapGeneric = makeAdvance("advWrapGeneric", genericPtr)
+        let advDirectGeneric = makeAdvance("advDirectGeneric", directGenericPtr)
+        let bodyOnlyGenericPtr = f.Declare("bodyOnlyGenericPtr")
+        let bodyEntry = bodyOnlyGenericPtr.Group().Block()
+        let zeroGenericPtr = bodyEntry.emit.CreateIntrinsic(genericPtr, IntrinsicKind.CPOINTER_INIT0,
+            [], [], bodyEntry.id)
+        bodyEntry.emit.CreateIntrinsic(genericPtr, IntrinsicKind.CPOINTER_ADD,
+            [zeroGenericPtr, bodyEntry.Int(f.int64, 1)], [], bodyEntry.id)
+        bodyEntry.Exit()
+        let advConcreteInt = makeAdvance("advConcreteInt", concreteIntPtr)
+        let advConcreteWrap = makeAdvance("advConcreteWrap", concreteWrapPtr)
+
+        @Expect(f.Leaves([advWrapGeneric, advDirectGeneric, bodyOnlyGenericPtr, advConcreteInt, advConcreteWrap]),
+            [false, false, false, true, true])
+    }
 }

@@ -30,8 +30,9 @@ class ArenaGCLeafProver {
         let row = types.ReadFunction(id)
         let has = { attr: Attribute => ArenaOptAttr(row.attrBits, row.attrHigh, attr) }
         if (!has(Attribute.RUNTIME_FN) || !has(Attribute.NO_HEAP_ALLOC) || !has(Attribute.NO_STACK_GROW) ||
-            has(Attribute.FOREIGN) || has(Attribute.IMPORTED) || row.genericParams.len != 0 ||
-            row.genericDecl != ARENA_INVALID_ID) { return false }
+            has(Attribute.FOREIGN) || has(Attribute.IMPORTED) || has(Attribute.GENERIC) ||
+            row.genericParams.len != 0 || row.genericDecl != ARENA_INVALID_ID ||
+            HasGenericOwner(row.owner) || HasUnsizedGenericType(row.signature)) { return false }
         let body = pkg.GetBody(id) ?? return false
         if (body.RootGroup() == ARENA_INVALID_ID) { return false }
         let blocks = ArenaGroupBlocks(body, body.RootGroup())
@@ -92,6 +93,28 @@ class ArenaGCLeafProver {
         return IsLeaf(id)
     }
 
+    private func HasGenericOwner(owner: DefId): Bool {
+        if (owner == ARENA_INVALID_ID) { return false }
+        let def = types.ReadDefinition(owner)
+        return ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.GENERIC) ||
+            def.genericParams.len != 0 ||
+            HasUnsizedGenericType(def.typeId) ||
+            HasUnsizedGenericType(def.extendedType)
+    }
+
+    private func HasUnsizedGenericType(id: ChirTypeId): Bool {
+        if (id == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(id)
+        let kind = row.typeKind
+        if (kind == TypeKind.TYPE_GENERIC || kind == TypeKind.TYPE_THIS || kind == TypeKind.TYPE_INVALID) {
+            return true
+        }
+        for (i in 0..row.argLen) {
+            if (HasUnsizedGenericType(types.TypeArgument(id, i))) { return true }
+        }
+        return false
+    }
+
     // Raw values need no GC barrier and hold no reference that a collector must find.
     private func IsRawType(id: ChirTypeId): Bool {
         if (IsScalar(id)) { return true }
@@ -100,12 +123,14 @@ class ArenaGCLeafProver {
 
     private func IsScalar(id: ChirTypeId): Bool {
         if (id == ARENA_INVALID_ID) { return false }
-        return match (types.ReadType(id).typeKind) {
+        let row = types.ReadType(id)
+        return match (row.typeKind) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
                 TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
                 TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE | TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 |
-                TypeKind.TYPE_FLOAT64 | TypeKind.TYPE_RUNE | TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UNIT |
-                TypeKind.TYPE_CPOINTER => true
+                TypeKind.TYPE_FLOAT64 | TypeKind.TYPE_RUNE | TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UNIT => true
+            case TypeKind.TYPE_CPOINTER =>
+                row.argLen == 1 && !HasUnsizedGenericType(types.TypeArgument(id, 0))
             case _ => false
         }
     }
