@@ -294,6 +294,7 @@ public class CangjieRuntimeABITest {
     public func MetadataQueriesCallRtObjAndRtLoaderDirectlyAsLeaves(): Unit {
         for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
             let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE, arch: arch)
+            @Expect(ir.contains("CJ.CangjieRuntimeABI"))
             for ((_, legacyName, directName, parameterCodes, resultCode) in METADATA_QUERIES) {
                 @Expect(!ir.contains("@" + legacyName + "("))
                 let result = match (resultCode) {
@@ -395,6 +396,7 @@ public class CangjieRuntimeABITest {
             @Expect(!ir.contains("@_CN7rt_sync"))
             @Expect(!ir.contains("@_CN8rt_sched"))
             @Expect(!ir.contains("CJ.NativeRuntimeABI"))
+            @Expect(!ir.contains("CJ.CangjieRuntimeABI"))
             @Expect(!ir.contains("CJ_GGetTlsFunc"))
             for ((_, legacy, _, _, _, _) in LIVE_CALLS) {
                 @Expect(FunctionBody(ir, "runtime_" + legacy).contains("@" + legacy + "("))

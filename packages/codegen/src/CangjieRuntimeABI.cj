@@ -12,6 +12,15 @@ internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
         (target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64)
 }
 
+// Direct metadata entry points use the native 64-bit TypeInfo layout. Keep a
+// module marker for the LLVM lowering pass so it can distinguish these calls
+// from legacy-C modules without guessing from symbol names alone.
+internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
+    let target = options.target
+    return options.IsCangjieRuntimeABI() &&
+        (target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64)
+}
+
 // sync_live.cj uses i64 object addresses. The fast entries below have no
 // hooks, polls, allocation or stack growth. Even wakeups go through hooks,
 // so keep those conservative. The parking entries also need a TLS refresh.

@@ -1695,6 +1695,428 @@ static void declareRuntimeFunc(Module &M) {
   M.declareCJRuntimeFunc(FinalizerStr, FinalizerFT, false);
 }
 
+// The cjcj runtime ABI deliberately exposes a small set of raw, immutable
+// metadata queries as Cangjie functions.  Keep their lowering here, before
+// LLVM's ordinary function optimizations, so the loads are visible to GVN,
+// LICM and DCE.  The module marker is emitted only for --runtime-abi=cangjie;
+// legacy-C calls therefore remain ordinary calls.
+enum class CangjieLeafQuery {
+  ObjClass,
+  TypeForAny,
+  TypeName,
+  IsInterface,
+  IsClass,
+  IsStruct,
+  IsPrimitive,
+  IsGeneric,
+  IsEnum,
+  IsFunction,
+  IsTuple,
+  IsReflectUnsupported,
+  IsWrapperClassForAutoEnv,
+  TypeArgs,
+  SuperTypeInfo,
+  TypeInfoModifier,
+  IsBox,
+  FutureInit,
+  FutureIsComplete,
+  MutexInit,
+};
+
+static std::optional<CangjieLeafQuery> getCangjieLeafQuery(StringRef Name) {
+  return StringSwitch<std::optional<CangjieLeafQuery>>(Name)
+      .Case("_CN6rt_obj16rtObjGetObjClassHPu", CangjieLeafQuery::ObjClass)
+      .Case("_CN6rt_obj18rtObjGetTypeForAnyHPu", CangjieLeafQuery::TypeForAny)
+      .Case("_CN6rt_obj16rtObjGetTypeNameHPu", CangjieLeafQuery::TypeName)
+      .Case("_CN6rt_obj19rtObjIsInterfaceHPu", CangjieLeafQuery::IsInterface)
+      .Case("_CN6rt_obj12rtObjIsClassHPu", CangjieLeafQuery::IsClass)
+      .Case("_CN6rt_obj13rtObjIsStructHPu", CangjieLeafQuery::IsStruct)
+      .Case("_CN6rt_obj16rtObjIsPrimitiveHPu", CangjieLeafQuery::IsPrimitive)
+      .Case("_CN6rt_obj14rtObjIsGenericHPu", CangjieLeafQuery::IsGeneric)
+      .Case("_CN6rt_obj11rtObjIsEnumHPu", CangjieLeafQuery::IsEnum)
+      .Case("_CN6rt_obj15rtObjIsFunctionHPu", CangjieLeafQuery::IsFunction)
+      .Case("_CN6rt_obj12rtObjIsTupleHPu", CangjieLeafQuery::IsTuple)
+      .Case("_CN6rt_obj29rtObjIsReflectUnsupportedTypeHPu",
+            CangjieLeafQuery::IsReflectUnsupported)
+      .Case("_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu",
+            CangjieLeafQuery::IsWrapperClassForAutoEnv)
+      .Case("_CN6rt_obj16rtObjGetTypeArgsHPu", CangjieLeafQuery::TypeArgs)
+      .Case("_CN6rt_obj21rtObjGetSuperTypeInfoHPu",
+            CangjieLeafQuery::SuperTypeInfo)
+      .Case("_CN9rt_loader25loaderGetTypeInfoModifierHPu",
+            CangjieLeafQuery::TypeInfoModifier)
+      .Case("_CN9rt_loader11loaderIsBoxHPu", CangjieLeafQuery::IsBox)
+      .Case("_CN7rt_sync18syncLiveFutureInitHm", CangjieLeafQuery::FutureInit)
+      .Case("_CN7rt_sync24syncLiveFutureIsCompleteHm",
+            CangjieLeafQuery::FutureIsComplete)
+      .Case("_CN7rt_sync17syncLiveMutexInitHm", CangjieLeafQuery::MutexInit)
+      .Default(std::nullopt);
+}
+
+static Value *typeInfoByteLoad(IRBuilder<> &B, Value *TI, uint64_t Offset) {
+  auto *I8PtrTy = PointerType::get(B.getContext(), 0);
+  Value *Base = B.CreateBitCast(TI, I8PtrTy);
+  Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(Offset));
+  auto *Load = B.CreateLoad(B.getInt8Ty(), Address);
+  setCJTypeInfoInvariantLoad(Load);
+  return Load;
+}
+
+static Value *typeInfoPtrLoad(IRBuilder<> &B, Value *TI, uint64_t Offset) {
+  auto *PtrTy = PointerType::get(B.getContext(), 0);
+  auto *I8PtrTy = PointerType::get(B.getContext(), 0);
+  Value *Base = B.CreateBitCast(TI, I8PtrTy);
+  Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(Offset));
+  auto *Load = B.CreateLoad(PtrTy, Address);
+  Load->setAlignment(Align(8));
+  setCJTypeInfoInvariantLoad(Load);
+  return Load;
+}
+
+static Value *typeInfoKindIs(IRBuilder<> &B, Value *Kind, int8_t Expected) {
+  return B.CreateICmpEQ(Kind, B.getInt8(static_cast<uint8_t>(Expected)));
+}
+
+static Value *typeInfoKindPredicate(IRBuilder<> &B, Value *Kind,
+                                    CangjieLeafQuery Query) {
+  auto Or = [&](Value *A, Value *C) { return B.CreateOr(A, C); };
+  switch (Query) {
+  case CangjieLeafQuery::IsInterface:
+    return typeInfoKindIs(B, Kind, -127);
+  case CangjieLeafQuery::IsClass: {
+    Value *Result = typeInfoKindIs(B, Kind, -128);
+    Result = Or(Result, typeInfoKindIs(B, Kind, -124));
+    Result = Or(Result, typeInfoKindIs(B, Kind, -123));
+    Result = Or(Result, typeInfoKindIs(B, Kind, -122));
+    Result = Or(Result, typeInfoKindIs(B, Kind, -121));
+    return Or(Result, typeInfoKindIs(B, Kind, -120));
+  }
+  case CangjieLeafQuery::IsStruct:
+    return typeInfoKindIs(B, Kind, 22);
+  case CangjieLeafQuery::IsPrimitive:
+    return B.CreateAnd(B.CreateICmpSGE(Kind, B.getInt8(0)),
+                       B.CreateICmpSLE(Kind, B.getInt8(19)));
+  case CangjieLeafQuery::IsGeneric:
+    return Or(typeInfoKindIs(B, Kind, -1), typeInfoKindIs(B, Kind, -2));
+  case CangjieLeafQuery::IsEnum:
+    return Or(typeInfoKindIs(B, Kind, 23), typeInfoKindIs(B, Kind, -124));
+  case CangjieLeafQuery::IsTuple:
+    return typeInfoKindIs(B, Kind, 21);
+  case CangjieLeafQuery::IsReflectUnsupported:
+    return typeInfoKindIs(B, Kind, 20);
+  default:
+    llvm_unreachable("not a TypeKind predicate");
+  }
+}
+
+static Value *futureIsComplete(IRBuilder<> &B, Value *Future) {
+  auto *I8PtrTy = PointerType::get(B.getContext(), 0);
+  Value *Base = B.CreateIntToPtr(Future, I8PtrTy);
+  Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(40));
+  auto *Load = B.CreateLoad(B.getInt32Ty(), Address);
+  Load->setAlignment(Align(4));
+  Load->setAtomic(AtomicOrdering::Acquire);
+  return B.CreateICmpNE(B.CreateAnd(Load, B.getInt32(0xff)), B.getInt32(0));
+}
+
+static Value *syncAddress(IRBuilder<> &B, Value *Address) {
+  return B.CreateIntToPtr(Address, PointerType::get(B.getContext(), 0));
+}
+
+static void storeSyncField(IRBuilder<> &B, Value *Base, uint64_t Offset,
+                           Type *ValueTy, uint64_t StoreValue,
+                           bool AtomicRelease) {
+  Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(Offset));
+  auto *Store =
+      B.CreateStore(ConstantInt::get(ValueTy, StoreValue), Address);
+  Store->setAlignment(Align(ValueTy->isIntegerTy(8) ? 1 :
+                            ValueTy->isIntegerTy(32) ? 4 : 8));
+  if (AtomicRelease)
+    Store->setAtomic(AtomicOrdering::Release);
+}
+
+static Value *futureInit(IRBuilder<> &B, Value *Future) {
+  Value *Base = syncAddress(B, Future);
+  storeSyncField(B, Base, 40, B.getInt8Ty(), 0, false);
+  storeSyncField(B, Base, 44, B.getInt32Ty(), 0, true);
+  storeSyncField(B, Base, 48, B.getInt64Ty(), 0, true);
+  return B.getInt64(0);
+}
+
+static Value *mutexInit(IRBuilder<> &B, Value *Mutex) {
+  Value *Base = syncAddress(B, Mutex);
+  storeSyncField(B, Base, 40, B.getInt64Ty(), 0, false);
+  storeSyncField(B, Base, 32, B.getInt8Ty(), 1, false);
+  storeSyncField(B, Base, 8, B.getInt64Ty(), 0xFFFFFFFFFFFFFFFFULL, false);
+  storeSyncField(B, Base, 16, B.getInt64Ty(), 0, false);
+  return B.getInt32(0);
+}
+
+static Value *inlineTypeInfoModifier(CallInst *CI) {
+  Function *F = CI->getFunction();
+  BasicBlock *Entry = CI->getParent();
+  BasicBlock *After = Entry->splitBasicBlock(CI, "cj.runtime.leaf.after");
+  Entry->getTerminator()->eraseFromParent();
+
+  LLVMContext &C = F->getContext();
+  BasicBlock *Invalid = BasicBlock::Create(C, "cj.runtime.mod.invalid", F, After);
+  BasicBlock *Kind = BasicBlock::Create(C, "cj.runtime.mod.kind", F, After);
+  BasicBlock *ReflectFlag =
+      BasicBlock::Create(C, "cj.runtime.mod.reflect", F, After);
+  BasicBlock *ReflectPtr =
+      BasicBlock::Create(C, "cj.runtime.mod.reflect.ptr", F, After);
+  BasicBlock *Loaded = BasicBlock::Create(C, "cj.runtime.mod.loaded", F, After);
+
+  IRBuilder<> BE(Entry);
+  Value *TI = CI->getArgOperand(0);
+  BE.CreateCondBr(BE.CreateICmpEQ(
+                     TI, ConstantPointerNull::get(cast<PointerType>(TI->getType()))),
+                 Invalid, Kind);
+
+  IRBuilder<> BK(Kind);
+  Value *TypeKind = typeInfoByteLoad(BK, TI, 8);
+  Value *IsGeneric = BK.CreateOr(typeInfoKindIs(BK, TypeKind, -1),
+                                 typeInfoKindIs(BK, TypeKind, -2));
+  BK.CreateCondBr(IsGeneric, Invalid, ReflectFlag);
+
+  IRBuilder<> BRF(ReflectFlag);
+  Value *Flags = typeInfoByteLoad(BRF, TI, 9);
+  BRF.CreateCondBr(BRF.CreateICmpEQ(BRF.CreateAnd(Flags, BRF.getInt8(0x40)),
+                                    BRF.getInt8(0)),
+                   Invalid, ReflectPtr);
+
+  IRBuilder<> BRP(ReflectPtr);
+  Value *Reflect = typeInfoPtrLoad(BRP, TI, 88);
+  BRP.CreateCondBr(
+      BRP.CreateICmpEQ(Reflect,
+                       ConstantPointerNull::get(cast<PointerType>(Reflect->getType()))),
+      Invalid, Loaded);
+
+  IRBuilder<> BL(Loaded);
+  auto *I8PtrTy = PointerType::get(C, 0);
+  Value *ReflectBytes = BL.CreateBitCast(Reflect, I8PtrTy);
+  Value *ModifierAddress =
+      BL.CreateGEP(BL.getInt8Ty(), ReflectBytes, BL.getInt64(8));
+  auto *Modifier = BL.CreateLoad(BL.getInt32Ty(), ModifierAddress);
+  Modifier->setAlignment(Align(4));
+  setCJTypeInfoInvariantLoad(Modifier);
+  BL.CreateBr(After);
+  IRBuilder<>(Invalid).CreateBr(After);
+
+  IRBuilder<> Join(&*After->getFirstInsertionPt());
+  auto *Phi = Join.CreatePHI(Join.getInt32Ty(), 2, "cj.runtime.modifier");
+  Phi->addIncoming(Join.getInt32(0x80000000u), Invalid);
+  Phi->addIncoming(Modifier, Loaded);
+  return Phi;
+}
+
+static Value *inlineIsFunction(CallInst *CI) {
+  Function *F = CI->getFunction();
+  BasicBlock *Entry = CI->getParent();
+  BasicBlock *After = Entry->splitBasicBlock(CI, "cj.runtime.leaf.after");
+  Entry->getTerminator()->eraseFromParent();
+
+  LLVMContext &C = F->getContext();
+  BasicBlock *CheckSuper =
+      BasicBlock::Create(C, "cj.runtime.func.super", F, After);
+  BasicBlock *CheckSuperKind =
+      BasicBlock::Create(C, "cj.runtime.func.super.kind", F, After);
+  BasicBlock *False = BasicBlock::Create(C, "cj.runtime.func.false", F, After);
+
+  IRBuilder<> BE(Entry);
+  Value *TI = CI->getArgOperand(0);
+  Value *Kind = typeInfoByteLoad(BE, TI, 8);
+  BE.CreateCondBr(typeInfoKindIs(BE, Kind, -125), After, CheckSuper);
+
+  IRBuilder<> BS(CheckSuper);
+  Value *Super = typeInfoPtrLoad(BS, TI, 64);
+  BS.CreateCondBr(BS.CreateICmpEQ(
+                     Super, ConstantPointerNull::get(cast<PointerType>(Super->getType()))),
+                 False, CheckSuperKind);
+
+  IRBuilder<> BSK(CheckSuperKind);
+  Value *SuperKind = typeInfoByteLoad(BSK, Super, 8);
+  Value *SuperIsFunction = typeInfoKindIs(BSK, SuperKind, -125);
+  BSK.CreateCondBr(SuperIsFunction, After, False);
+
+  IRBuilder<>(False).CreateBr(After);
+  IRBuilder<> Join(&*After->getFirstInsertionPt());
+  auto *Phi = Join.CreatePHI(Join.getInt1Ty(), 3, "cj.runtime.is.function");
+  Phi->addIncoming(Join.getTrue(), Entry);
+  Phi->addIncoming(Join.getFalse(), False);
+  Phi->addIncoming(SuperIsFunction, CheckSuperKind);
+  return Phi;
+}
+
+static Value *inlineIsWrapperClassForAutoEnv(CallInst *CI) {
+  Function *F = CI->getFunction();
+  BasicBlock *Entry = CI->getParent();
+  BasicBlock *After = Entry->splitBasicBlock(CI, "cj.runtime.leaf.after");
+  Entry->getTerminator()->eraseFromParent();
+  LLVMContext &C = F->getContext();
+
+  BasicBlock *LoadName = BasicBlock::Create(C, "cj.runtime.wrapper.name", F, After);
+  BasicBlock *Loop = BasicBlock::Create(C, "cj.runtime.wrapper.loop", F, After);
+  BasicBlock *Advance = BasicBlock::Create(C, "cj.runtime.wrapper.advance", F, After);
+  BasicBlock *CheckColon =
+      BasicBlock::Create(C, "cj.runtime.wrapper.check-colon", F, After);
+  BasicBlock *Colon = BasicBlock::Create(C, "cj.runtime.wrapper.colon", F, After);
+  BasicBlock *Match = BasicBlock::Create(C, "cj.runtime.wrapper.match", F, After);
+  BasicBlock *False = BasicBlock::Create(C, "cj.runtime.wrapper.false", F, After);
+
+  IRBuilder<> BE(Entry);
+  Value *TI = CI->getArgOperand(0);
+  BE.CreateCondBr(BE.CreateICmpEQ(
+                     TI, ConstantPointerNull::get(cast<PointerType>(TI->getType()))),
+                 False, LoadName);
+
+  IRBuilder<> BN(LoadName);
+  Value *Name = typeInfoPtrLoad(BN, TI, 0);
+  BN.CreateCondBr(BN.CreateICmpEQ(
+                     Name, ConstantPointerNull::get(cast<PointerType>(Name->getType()))),
+                 False, Loop);
+
+  IRBuilder<> BL(Loop);
+  auto *Index = BL.CreatePHI(BL.getInt64Ty(), 2, "cj.runtime.wrapper.index");
+  Value *ByteAddress = BL.CreateGEP(BL.getInt8Ty(), Name, Index);
+  auto *Byte = BL.CreateLoad(BL.getInt8Ty(), ByteAddress);
+  auto *NotColon = BasicBlock::Create(C, "cj.runtime.wrapper.not-colon", F, After);
+  IRBuilder<> BL2(Loop);
+  BL2.CreateCondBr(BL2.CreateICmpEQ(Byte, BL2.getInt8(0)), False, CheckColon);
+
+  IRBuilder<> BCC(CheckColon);
+  BCC.CreateCondBr(BCC.CreateICmpEQ(Byte, BCC.getInt8(58)), Colon, NotColon);
+
+  IRBuilder<>(NotColon).CreateBr(Advance);
+  IRBuilder<> BA(Advance);
+  Value *NextIndex = BA.CreateAdd(Index, BA.getInt64(1));
+  BA.CreateBr(Loop);
+  Index->addIncoming(NextIndex, Advance);
+  Index->addIncoming(BL.getInt64(0), LoadName);
+
+  IRBuilder<> BC(Colon);
+  Value *One = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(1)));
+  Value *Two = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(2)));
+  Value *Three = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(3)));
+  Value *Four = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(4)));
+  Value *C1 = BC.CreateLoad(BC.getInt8Ty(), One);
+  Value *C2 = BC.CreateLoad(BC.getInt8Ty(), Two);
+  Value *C3 = BC.CreateLoad(BC.getInt8Ty(), Three);
+  Value *C4 = BC.CreateLoad(BC.getInt8Ty(), Four);
+  Value *IsMatch = BC.CreateAnd(
+      BC.CreateICmpEQ(C1, BC.getInt8(36)),
+      BC.CreateAnd(BC.CreateICmpEQ(C2, BC.getInt8(67)),
+                   BC.CreateAnd(BC.CreateICmpEQ(C3, BC.getInt8(119)),
+                                BC.CreateICmpEQ(C4, BC.getInt8(36)))));
+  BC.CreateCondBr(IsMatch, Match, False);
+
+  IRBuilder<>(Match).CreateBr(After);
+  IRBuilder<>(False).CreateBr(After);
+  IRBuilder<> Join(&*After->getFirstInsertionPt());
+  auto *Result = Join.CreatePHI(Join.getInt1Ty(), 2, "cj.runtime.is.wrapper");
+  Result->addIncoming(Join.getTrue(), Match);
+  Result->addIncoming(Join.getFalse(), False);
+  return Result;
+}
+
+static bool replaceCangjieLeafCall(CallInst *CI, CangjieLeafQuery Query) {
+  IRBuilder<> B(CI);
+  Value *Result = nullptr;
+  switch (Query) {
+  case CangjieLeafQuery::ObjClass:
+  case CangjieLeafQuery::TypeForAny: {
+    auto *I8PtrTy = PointerType::get(B.getContext(), 0);
+    Value *Obj = B.CreateBitCast(CI->getArgOperand(0), I8PtrTy);
+    auto *State = B.CreateLoad(B.getInt64Ty(), Obj);
+    State->setAlignment(Align(8));
+    Value *Address = B.CreateAnd(State, B.getInt64(0x0000FFFFFFFFFFFFULL));
+    Result = B.CreateIntToPtr(Address, CI->getType());
+    break;
+  }
+  case CangjieLeafQuery::TypeName:
+    Result = typeInfoPtrLoad(B, CI->getArgOperand(0), 0);
+    break;
+  case CangjieLeafQuery::TypeArgs:
+    Result = typeInfoPtrLoad(B, CI->getArgOperand(0), 48);
+    break;
+  case CangjieLeafQuery::SuperTypeInfo:
+    Result = typeInfoPtrLoad(B, CI->getArgOperand(0), 64);
+    break;
+  case CangjieLeafQuery::IsInterface:
+  case CangjieLeafQuery::IsClass:
+  case CangjieLeafQuery::IsStruct:
+  case CangjieLeafQuery::IsPrimitive:
+  case CangjieLeafQuery::IsGeneric:
+  case CangjieLeafQuery::IsEnum:
+  case CangjieLeafQuery::IsTuple:
+  case CangjieLeafQuery::IsReflectUnsupported: {
+    Value *Kind = typeInfoByteLoad(B, CI->getArgOperand(0), 8);
+    Result = typeInfoKindPredicate(B, Kind, Query);
+    break;
+  }
+  case CangjieLeafQuery::FutureIsComplete:
+    Result = futureIsComplete(B, CI->getArgOperand(0));
+    break;
+  case CangjieLeafQuery::FutureInit:
+    Result = futureInit(B, CI->getArgOperand(0));
+    break;
+  case CangjieLeafQuery::MutexInit:
+    Result = mutexInit(B, CI->getArgOperand(0));
+    break;
+  case CangjieLeafQuery::IsWrapperClassForAutoEnv:
+    Result = inlineIsWrapperClassForAutoEnv(CI);
+    break;
+  case CangjieLeafQuery::IsFunction:
+    Result = inlineIsFunction(CI);
+    break;
+  case CangjieLeafQuery::TypeInfoModifier: {
+    Result = inlineTypeInfoModifier(CI);
+    break;
+  }
+  case CangjieLeafQuery::IsBox: {
+    Value *Modifier = inlineTypeInfoModifier(CI);
+    IRBuilder<> AfterModifier(CI);
+    Result = AfterModifier.CreateICmpNE(
+        AfterModifier.CreateAnd(Modifier, AfterModifier.getInt32(0x20)),
+        AfterModifier.getInt32(0));
+    break;
+  }
+  }
+  if (!Result)
+    return false;
+  CI->replaceAllUsesWith(Result);
+  CI->eraseFromParent();
+  return true;
+}
+
+static bool inlineCangjieRuntimeLeaves(Module &M) {
+  auto *Flag = mdconst::dyn_extract_or_null<ConstantInt>(
+      M.getModuleFlag("CJ.CangjieRuntimeABI"));
+  if (!Flag || !Flag->isOne())
+    return false;
+
+  bool Changed = false;
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    SmallVector<CallInst *, 8> Calls;
+    for (Instruction &I : instructions(F)) {
+      auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI || !CI->getCalledFunction())
+        continue;
+      auto Query = getCangjieLeafQuery(CI->getCalledFunction()->getName());
+      if (Query)
+        Calls.push_back(CI);
+    }
+    for (CallInst *CI : Calls) {
+      if (CI->getParent() && replaceCangjieLeafCall(
+              CI, *getCangjieLeafQuery(CI->getCalledFunction()->getName())))
+        Changed = true;
+    }
+  }
+  return Changed;
+}
+
 // Whether a reference-free copy of Length bytes fits in Storage. The storage and
 // payload types may differ, as for a VArray copied as the struct that holds it,
 // but storage with a managed slot must keep its typed barrier contract.
@@ -2063,6 +2485,10 @@ PreservedAnalyses CJRuntimeLowering::run(Module &M,
       F.setAlignment(Align(16));
   bool Changed = true;
   CJIntrinsicLowering CJLowering(M);
+
+  // Inline the pure-Cangjie metadata/sync leaves before ordinary intrinsic
+  // lowering and before the optimizer pipeline sees the module.
+  Changed |= inlineCangjieRuntimeLeaves(M);
 
   // traversal Function-Instruction to lower intrinsic
   for (Function &F : M) {

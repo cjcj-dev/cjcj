@@ -929,6 +929,9 @@ public class CGModule {
     private func InitModuleFlags(moduleHandle: LLVMModuleHandle): Unit {
         AddUInt32ModuleFlag(moduleHandle.raw, "CJBC", 1u64)
         AddUInt32ModuleFlag(moduleHandle.raw, "Cangjie_OPT", 0u64)
+        if (HasDirectRuntimeABI(cgCtx.GetCompileOptions())) {
+            AddUInt32ModuleFlag(moduleHandle.raw, "CJ.CangjieRuntimeABI", 1u64)
+        }
         if (HasLiveRuntimeABI(cgCtx.GetCompileOptions())) {
             AddUInt32ModuleFlag(moduleHandle.raw, "CJ.NativeRuntimeABI", 1u64)
         }
