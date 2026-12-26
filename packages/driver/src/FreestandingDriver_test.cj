@@ -44,7 +44,8 @@ private func AssertZeroHostedLinkDeps(args: Array<String>): Unit {
 }
 
 private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode, freestanding: Bool,
-    staticLink!: Bool = false): Array<String> {
+    staticLink!: Bool = false, optLevel!: OptimizationLevel = OptimizationLevel.O0,
+    enableRelr!: Bool = false): Array<String> {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
@@ -58,6 +59,10 @@ private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode
     }
     options.freestanding = freestanding
     options.linkStatic = staticLink
+    options.optimizationLevel = optLevel
+    if (enableRelr) {
+        options.environment.allVariables["CJCJ_ENABLE_RELR"] = "1"
+    }
     options.directBuiltinDependencies.add("std.core.cjo")
     options.indirectBuiltinDependencies.add("std.math.cjo")
     let manager = TempFileManager.Instance()
@@ -277,5 +282,23 @@ class FreestandingDriverTest {
         let fsWasmPasses = ArrayList<String>()
         OPTSetOptimizationLevelOptions({ p => fsWasmPasses.add(p) }, fs)
         @Expect(fsWasmPasses.toArray(), ["cj-wasm-lower-addrspace,module(default<O2>)"])
+    }
+
+    @TestCase
+    func ElfPerformanceLinkFlagsAreOptimizedAndRelrIsOptIn(): Unit {
+        let o2 = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, OutputMode.EXECUTABLE, true,
+            optLevel: OptimizationLevel.O2)
+        @Expect(CountExactArg(o2, "--icf=safe"), 1)
+        @Expect(CountExactArg(o2, "--pack-dyn-relocs=relr"), 0)
+
+        let relr = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, OutputMode.EXECUTABLE, true,
+            optLevel: OptimizationLevel.O3, enableRelr: true)
+        @Expect(CountExactArg(relr, "--icf=safe"), 1)
+        @Expect(CountExactArg(relr, "--pack-dyn-relocs=relr"), 1)
+
+        let android = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.ANDROID, OutputMode.SHARED_LIB, true,
+            optLevel: OptimizationLevel.O2, enableRelr: true)
+        @Expect(CountExactArg(android, "--icf=safe"), 0)
+        @Expect(CountExactArg(android, "--pack-dyn-relocs=relr"), 0)
     }
 }

@@ -6,6 +6,8 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.GlobalOptions
 import cjcj::option.ArchType
 import cjcj::option.EnvironmentType
+import cjcj::option.OptimizationLevel
+import cjcj::option.OSType
 import cjcj::option.TripleInfo
 import cjcj::utils.CJC_ASSERT
 
@@ -934,6 +936,17 @@ public class CGModule {
         }
         if (HasLiveRuntimeABI(cgCtx.GetCompileOptions())) {
             AddUInt32ModuleFlag(moduleHandle.raw, "CJ.NativeRuntimeABI", 1u64)
+        }
+        let options = cgCtx.GetCompileOptions()
+        let optimizedElfTarget = options.target.os == OSType.LINUX &&
+            (options.target.arch == ArchType.X86_64 || options.target.arch == ArchType.AARCH64) &&
+            (options.optimizationLevel == OptimizationLevel.O2 ||
+                options.optimizationLevel == OptimizationLevel.O3)
+        // LLVM's runtime-library lowering uses this flag to select GOT-relative
+        // calls instead of a PLT stub on ELF x86_64/AArch64. Keep it restricted
+        // to the optimized targets where the runtime ABI has been validated.
+        if (optimizedElfTarget) {
+            AddUInt32ModuleFlag(moduleHandle.raw, "RtLibUseGOT", 1u64)
         }
         // CJRuntimeLowering consumes the class lookup's !IntroType metadata
         // and inserts llvm.public.type.test + llvm.assume before the ThinLTO

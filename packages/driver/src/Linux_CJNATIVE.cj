@@ -45,6 +45,27 @@ public open class Linux_CJNATIVE <: Gnu {
         tool.AppendArgIf(!stripAll && !keepSymbols, "-x")
     }
 
+    private func AppendElfPerformanceFlags(tool: Tool): Unit {
+        let optimized = GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O2 ||
+            GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O3
+        let finalImage = driverOptions.outputMode == OutputMode.EXECUTABLE ||
+            driverOptions.outputMode == OutputMode.SHARED_LIB
+        if (!optimized || !finalImage || driverOptions.target.env != EnvironmentType.GNU) {
+            return
+        }
+        // Safe ICF does not fold functions whose address is semantically
+        // observable. Keep this enabled for managed ELF images; StackMap and
+        // FuncDesc validation is performed by the native stress-test suite.
+        tool.AppendArg("--icf=safe")
+
+        // Ubuntu 22.04 ships glibc 2.35, whose loader does not understand
+        // DT_RELR. RELR is therefore explicit opt-in rather than a default.
+        let relr = driverOptions.environment.allVariables.get("CJCJ_ENABLE_RELR") ?? ""
+        if (relr == "1" || relr == "true") {
+            tool.AppendArg("--pack-dyn-relocs=relr")
+        }
+    }
+
     protected open override func GenerateLinkingTool(
         objFiles: ArrayList<TempFileInfo>,
         gccLibPath: String,
@@ -74,6 +95,7 @@ public open class Linux_CJNATIVE <: Gnu {
             tool.AppendArg("-z")
             tool.AppendArg("start-stop-gc")
         }
+        AppendElfPerformanceFlags(tool)
 
         ConfigureElfLinkMode(tool)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {

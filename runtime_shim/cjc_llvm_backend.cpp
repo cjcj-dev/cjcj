@@ -33,6 +33,7 @@
 #include "llvm/TargetParser/Host.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
+#include "llvm/TargetParser/Triple.h"
 #include "llvm/Target/TargetMachine.h"
 #include "cjcj/CJPasses.h"
 #include "cjcj/Analysis/CJAliasAnalysis.h"
@@ -67,6 +68,14 @@ void initializeBackendPasses()
     InitializeAllAsmPrinters();
     InitializeAllAsmParsers();
     static codegen::RegisterCodeGenFlags flags;
+    // LLVM 23 keeps EXT-TSP behind a hidden command-line option. The in-process
+    // backend has no argv pass-through, so enable the registered option once
+    // after CodeGen's option registry has been initialized. O0 still bypasses
+    // the optimized block-placement machinery in LLVM's code generator.
+    auto &registered = cl::getRegisteredOptions();
+    auto it = registered.find("enable-ext-tsp-block-placement");
+    if (it != registered.end())
+        it->second->addOccurrence(0, "enable-ext-tsp-block-placement", "true");
 }
 
 int backendError(char **outError, const Twine &message)
@@ -175,6 +184,25 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
             return createStringError(inconvertibleErrorCode(), "invalid optimized LLVM module");
     }
     return Error::success();
+}
+
+static bool isOptimizedElfTarget(const Triple &tt, int32_t cgOptLevel)
+{
+    return cgOptLevel >= 2 && tt.isOSLinux() && tt.isOSBinFormatELF() &&
+           (tt.getArch() == Triple::x86_64 || tt.getArch() == Triple::aarch64);
+}
+
+static void markNonInterposableDefinitionsDSOLocal(Module &m)
+{
+    auto mark = [](GlobalValue &gv) {
+        if (!gv.isDeclaration() &&
+            (gv.hasLocalLinkage() || gv.hasHiddenVisibility() || gv.hasProtectedVisibility()))
+            gv.setDSOLocal(true);
+    };
+    for (Function &f : m)
+        mark(f);
+    for (GlobalVariable &gv : m.globals())
+        mark(gv);
 }
 } // namespace
 
@@ -313,6 +341,10 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     const Target *target = TargetRegistry::lookupTarget(tt, lookupError);
     if (!target)
         return backendError(outError, lookupError);
+
+    markNonInterposableDefinitionsDSOLocal(m);
+    if (isOptimizedElfTarget(tt, cfg->cgOptLevel) && !m.getRtLibUseGOT())
+        m.setRtLibUseGOT();
 
     auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
     TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};

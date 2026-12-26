@@ -37,6 +37,18 @@ private let BACKEND_GC_INVOKE_IR = """
 
 private let BACKEND_OBJECT_IR = "define i32 @object_probe() { ret i32 42 }"
 
+private let BACKEND_LLVM23_FEATURE_IR = """
+    source_filename = "llvm23_features.cj"
+    target triple = "x86_64-unknown-linux-gnu"
+    define hidden void @hidden_probe() { ret void }
+    define internal void @internal_probe() { ret void }
+    define void @feature_probe() {
+      call void @hidden_probe()
+      call void @internal_probe()
+      ret void
+    }
+    """
+
 // Reduced from the loop in propertyaccess's GetterSetterTest.
 private let BACKEND_REMAINDER_IR = """
     source_filename = "getter-setter.cj"
@@ -280,6 +292,37 @@ class InProcessBackendTest {
                     @Expect(GetStringAttributeValueAtIndex(check, fnIndex, "frame-pointer"), Some("non-leaf"))
                     @Expect(GetStringAttributeValueAtIndex(check, fnIndex, "target-cpu"), Some(cfg.cpu))
                     @Expect(GetStringAttributeValueAtIndex(check, fnIndex, "target-features"), Some(cfg.features))
+                }
+            }
+        })
+    }
+
+    @TestCase
+    func llvm23LocalityAndRtLibUseGOTAreGatedToOptimizedElf(): Unit {
+        WithBackend({ root =>
+            let optimized = Config(2)
+            let optimizedObj = root + "/llvm23-o2.o"
+            try (ctx = LLVMContextHandle.Create(),
+                buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(BACKEND_LLVM23_FEATURE_IR).getOrThrow()) {
+                let parsed = LLVMParseIRModule(ctx, buffer)
+                @Assert(parsed.ok)
+                try (mod = parsed.module) {
+                    CheckSuccess(CompileModuleToObjectInProcess(mod, optimized, optimizedObj))
+                    let ir = mod.PrintToString()
+                    @Assert(ir.contains("dso_local"))
+                    @Assert(ir.contains("RtLibUseGOT"))
+                }
+            }
+
+            let unoptimized = Config(0)
+            let unoptimizedObj = root + "/llvm23-o0.o"
+            try (ctx = LLVMContextHandle.Create(),
+                buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(BACKEND_LLVM23_FEATURE_IR).getOrThrow()) {
+                let parsed = LLVMParseIRModule(ctx, buffer)
+                @Assert(parsed.ok)
+                try (mod = parsed.module) {
+                    CheckSuccess(CompileModuleToObjectInProcess(mod, unoptimized, unoptimizedObj))
+                    @Assert(!mod.PrintToString().contains("RtLibUseGOT"))
                 }
             }
         })
