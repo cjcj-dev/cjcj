@@ -83,6 +83,9 @@ public class DescPositionMap {
     private func EnsureSorted(): Unit {
         if (!isSorted) {
             sort(keys)
+            if (!keys.isEmpty()) {
+                lastKey = keys[keys.size - 1]
+            }
             isSorted = true
         }
     }
@@ -133,7 +136,8 @@ public class DescPositionMap {
             return Some((entryKey, entries.get(entryKey).getOrThrow()))
         }
         if (low < keys.size && keys[low] == key) {
-            return None
+            let entryKey = keys[low]
+            return Some((entryKey, entries.get(entryKey).getOrThrow()))
         }
         let index = FloorIndex(key)
         if (index < 0) {

@@ -62,4 +62,26 @@ class MacroCallDiagInfoTest {
         @Expect(info.originPosMap.get(19998u32).getOrThrow().line, 10000)
         @Expect(info.originPosMap.lowerBound(19999u32).getOrThrow()[0], 19998u32)
     }
+
+    @TestCase
+    func afterExactOrLowerBoundReturnsExactMinimumEntry(): Unit {
+        let map = DescPositionMap()
+        map.put(3u32, Position(1, 3, 1))
+        map.put(5u32, Position(1, 5, 1))
+
+        let entry = map.afterExactOrLowerBound(3u32).getOrThrow()
+        @Expect(entry[0], 3u32)
+        @Expect(entry[1].line, 3)
+    }
+
+    @TestCase
+    func sortRefreshesLastKeyBeforeLaterInsertion(): Unit {
+        let map = DescPositionMap()
+        map.put(5u32, Position(1, 5, 1))
+        map.put(3u32, Position(1, 3, 1))
+        @Expect(map.lowerBound(4u32).getOrThrow()[0], 3u32)
+
+        map.put(4u32, Position(1, 4, 1))
+        @Expect(map.lowerBound(6u32).getOrThrow()[0], 5u32)
+    }
 }
