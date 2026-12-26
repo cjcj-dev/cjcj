@@ -52,8 +52,29 @@ private func firstLocaleEnvironmentValue(): String {
     return ""
 }
 
+@When[os == "Windows"]
+foreign func GetUserDefaultUILanguage(): UInt16
+
+@When[os == "Windows"]
+private func detectPlatformFallbackLocale(): Locale {
+    let langId = unsafe { GetUserDefaultUILanguage() }
+    if ((langId & 0x3FFu16) == 0x04u16) {
+        return Locale.ZH
+    }
+    return Locale.EN
+}
+
+@When[os != "Windows"]
+private func detectPlatformFallbackLocale(): Locale {
+    return Locale.EN
+}
+
 public func detectLocaleFromEnv(): Locale {
-    if (let Some(locale) <- parseLocaleSpec(firstLocaleEnvironmentValue())) {
+    let envVal = firstLocaleEnvironmentValue()
+    if (envVal.isEmpty()) {
+        return detectPlatformFallbackLocale()
+    }
+    if (let Some(locale) <- parseLocaleSpec(envVal)) {
         return locale
     }
     return Locale.EN

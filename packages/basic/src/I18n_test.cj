@@ -4,16 +4,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import std.env.{getVariable, removeVariable, setVariable}
 
-private func placeholderCount(value: String): Int64 {
-    var count: Int64 = 0
-    var pos: Int64 = 0
-    while (let Some(found) <- value.indexOf("%s", pos)) {
-        count++
-        pos = found + 2
-    }
-    return count
-}
-
 private func placeholderSignature(value: String): String {
     var sequential: Int64 = 0
     var positional: Int64 = 0
@@ -115,17 +105,34 @@ class I18nTest {
     }
 
     @TestCase
+    func getErrorDataRespectsActiveLocale(): Unit {
+        let idx = DiagKindRefactorIndex(DiagKindRefactor.sema_undeclared_identifier)
+        setLocale(Locale.EN)
+        @Expect(getErrorData(idx).message, errorData[idx].message)
+        @Assert(!hasCjk(getErrorData(idx).message))
+        setLocale(Locale.ZH)
+        @Expect(getErrorData(idx).message, errorDataZh[idx].message)
+        @Assert(hasCjk(getErrorData(idx).message))
+        setLocale(Locale.EN)
+    }
+
+    @TestCase
     func localizedCatalogHasAllDiagnosticSlots(): Unit {
         @Expect(errorData.Get().size, 1064)
         @Expect(errorDataZh.Get().size, 1064)
         for (index in 0..errorDataZh.Get().size) {
             let english = errorData[index]
             let localized = errorDataZh[index]
-            if (!english.message.isEmpty()) {
+            let isSentinel = english.message.endsWith("_diag_begin") || english.message.endsWith("_diag_end")
+            if (!english.message.isEmpty() && !isSentinel) {
                 @Assert(!localized.message.isEmpty())
-                @Assert(localized.message != english.message)
+                if (english.message != "%s") {
+                    @Assert(localized.message != english.message)
+                }
             }
-            assertLocalizedField(english.message, localized.message)
+            if (!isSentinel) {
+                assertLocalizedField(english.message, localized.message)
+            }
             assertLocalizedField(english.mainHint, localized.mainHint)
             @Expect(localized.otherHints.size, english.otherHints.size)
             for (hintIndex in 0..english.otherHints.size) {

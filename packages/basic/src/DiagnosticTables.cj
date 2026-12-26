@@ -2137,6 +2137,7 @@ public let errorDataZh: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
 ] })
 
 public func getErrorData(index: Int64): ErrorData {
+    if (!isZh()) { return errorData[index] }
     let localized = errorDataZh[index]
     if (!localized.message.isEmpty()) { return localized }
     return errorData[index]

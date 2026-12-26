@@ -37,10 +37,23 @@ class LangOptionTest {
     }
 
     @TestCase
+    func ignoresLangAfterDoubleDashTerminator(): Unit {
+        setLocale(Locale.EN)
+        let args = ["cjc", "--", "--lang", "zh", "file.cj"]
+        let list = ArgList()
+        @Assert(CreateOptionTable().ParseArgs(args, list))
+        @Expect(getLocale(), Locale.EN)
+    }
+
+    @TestCase
     func visibleOptionHelpIsGenuineChinese(): Unit {
         setLocale(Locale.ZH)
         for (info in CreateOptionTable().optionInfos) {
-            if (info.visible == Visibility.VISIBLE && !info.help.isEmpty()) {
+            let isVisible = match (info.visible) {
+                case Visibility.VISIBLE => true
+                case _ => false
+            }
+            if (isVisible && !info.help.isEmpty()) {
                 let translated = OptionHelpZh(info.name, info.help)
                 @Assert(hasCjk(translated))
                 @Assert(!translated.startsWith("中文："))
@@ -55,5 +68,6 @@ class LangOptionTest {
         }
         @Expect(OptionSectionTitleZh("Usage:"), "用法：")
         @Expect(OptionSectionTitleZh("Options:"), "选项：")
+        setLocale(Locale.EN)
     }
 }

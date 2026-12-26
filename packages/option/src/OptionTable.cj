@@ -341,6 +341,7 @@ public class OptionTable {
         var rawIndex: Int64 = 1
         while (rawIndex < argsStrs.size) {
             let raw = argsStrs[rawIndex]
+            if (raw == "--") { break }
             if (raw == "--lang") {
                 if (rawIndex + 1 < argsStrs.size) { applyLocaleOption(argsStrs[rawIndex + 1]) }
                 rawIndex += 2
@@ -356,6 +357,14 @@ public class OptionTable {
             if (argStr.trimAscii().isEmpty()) {
                 idx++
                 continue
+            }
+            if (argStr == "--") {
+                idx++
+                while (idx < argsStrs.size) {
+                    argList.AddParsedInput(argsStrs[idx])
+                    idx++
+                }
+                break
             }
             if (argStr[0] != b'-') {
                 argList.AddParsedInput(argStr)
