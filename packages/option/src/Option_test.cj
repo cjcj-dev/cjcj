@@ -757,6 +757,24 @@ class OptionTest {
     }
 
     @TestCase
+    func PgoNativeAliasesTest(): Unit {
+        for (flag in ["--pgo-gen=run.profraw", "--fprofile-generate=run.profraw"]) {
+            let parsed = parseArgs(["cjc", flag, srcFile])
+            @Expect(parsed[0], true)
+            let opts = GlobalOptions()
+            @Expect(opts.ParseFromArgs(parsed[1]), true)
+            @Expect(opts.enablePgoInstrGen, true)
+            @Expect(opts.pgoProfileFile, "run.profraw")
+        }
+        let parsed = parseArgs(["cjc", "--pgo-use", "merged.profdata", srcFile])
+        @Expect(parsed[0], true)
+        let opts = GlobalOptions()
+        @Expect(opts.ParseFromArgs(parsed[1]), false)
+        @Expect(opts.enablePgoInstrUse, true)
+        @Expect(opts.pgoProfileFile, "merged.profdata")
+    }
+
+    @TestCase
     func PgoOptionsTest02(): Unit {
         let parsed = parseArgs(["cjc", "--pgo-instr-gen", "--target=aarch64-linux-ohos"])
         @Expect(parsed[0], true)

@@ -181,6 +181,9 @@ public class InProcessBackendConfig {
     public var fastMathContract = false
     public var verifyOut = true
     public var freestanding = false
+    // 0 = disabled, 1 = native IR instrumentation generation, 2 = profile use.
+    public var pgoAction: UInt8 = 0
+    public var pgoProfileFile = ""
 
     public init() {}
 
@@ -199,6 +202,8 @@ public class InProcessBackendConfig {
         useDefaultDataSections = !options.dataSections
         fastMathContract = options.fastMathContract
         freestanding = opts.freestanding
+        pgoProfileFile = opts.pgoProfileFile
+        pgoAction = if (opts.enablePgoInstrGen) { 1 } else if (opts.enablePgoInstrUse) { 2 } else { 0 }
     }
 }
 

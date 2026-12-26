@@ -153,6 +153,8 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
             hasher.UpdateBool(config.useDefaultDataSections)
             hasher.UpdateBool(config.fastMathContract)
             hasher.UpdateBool(config.verifyOut)
+            hasher.UpdateInt32(Int32(config.pgoAction))
+            hasher.UpdateString(config.pgoProfileFile)
             hasher.UpdateInt64(config.clArgs.size)
             for (arg in config.clArgs) {
                 hasher.UpdateString(arg)

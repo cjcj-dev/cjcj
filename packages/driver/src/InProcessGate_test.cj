@@ -312,8 +312,6 @@ class InProcessGateTest {
                 { o => o.optArg = "-custom-opt" },
                 { o => o.llcArg = "-custom-llc" },
                 { o => o.optPassOptions = "instcombine" },
-                { o => o.enablePgoInstrGen = true },
-                { o => o.enablePgoInstrUse = true },
                 { o => o.enableConstObfuscation = Some(true) },
                 { o => o.outputMode = OutputMode.CJO },
                 { o => o.outputMode = OutputMode.CHIR },
@@ -573,6 +571,18 @@ class InProcessGateTest {
         @Expect(cfg.clArgs.contains("-data-sections"))
         @Expect(cfg.clArgs.contains("-cj-hwasan=true"))
         @Expect(cfg.clArgs.contains(opts.GetStackTraceFormat()))
+
+        opts.enablePgoInstrGen = true
+        opts.pgoProfileFile = "run.profraw"
+        let pgoGen = BuildInProcessBackendConfig(opts)
+        @Expect(pgoGen.pgoAction, 1u8)
+        @Expect(pgoGen.pgoProfileFile, "run.profraw")
+        opts.enablePgoInstrGen = false
+        opts.enablePgoInstrUse = true
+        opts.pgoProfileFile = "merged.profdata"
+        let pgoUse = BuildInProcessBackendConfig(opts)
+        @Expect(pgoUse.pgoAction, 2u8)
+        @Expect(pgoUse.pgoProfileFile, "merged.profdata")
 
         opts.target.arch = ArchType.ARM32
         opts.target.env = EnvironmentType.OHOS

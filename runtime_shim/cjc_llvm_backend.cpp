@@ -27,6 +27,7 @@
 #include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/ProfileData/InstrProfReader.h"
 #include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
@@ -44,6 +45,8 @@ struct LLVMSelfhostBackendConfig {
     const char *passes, *triple, *cpu, *features, *framePointer;
     int32_t cgOptLevel, relocMode, codeModel;
     uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut, freestanding;
+    const char *pgoProfileFile;
+    uint8_t pgoAction;
 };
 
 namespace llvm {
@@ -160,7 +163,21 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     // Only the size pipelines trade stack-trace identity for smaller code.
     pto.MergeFunctions = StringRef(pipeline).starts_with("cangjie-os") ||
                          StringRef(pipeline).starts_with("cangjie-oz");
-    PassBuilder pb(tm, pto, std::nullopt, &pic);
+    std::optional<PGOOptions> pgo;
+    if (cfg.pgoAction == 1) {
+        pgo.emplace(cfg.pgoProfileFile ? cfg.pgoProfileFile : "", "", "", "",
+                    PGOOptions::IRInstr);
+    } else if (cfg.pgoAction == 2) {
+        if (!cfg.pgoProfileFile || !*cfg.pgoProfileFile)
+            return createStringError(inconvertibleErrorCode(),
+                                     "--pgo-use requires a .profdata file");
+        auto reader = IndexedInstrProfReader::create(cfg.pgoProfileFile,
+                                                     *vfs::getRealFileSystem());
+        if (!reader)
+            return reader.takeError();
+        pgo.emplace(cfg.pgoProfileFile, "", "", "", PGOOptions::IRUse);
+    }
+    PassBuilder pb(tm, pto, std::move(pgo), &pic, vfs::getRealFileSystem());
     cjcj::registerCangjiePasses(pb);
     AAManager aa = pb.buildDefaultAAPipeline();
     aa.registerFunctionAnalysis<CangjieAA>();

@@ -26,7 +26,7 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64,
         opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() ||
         opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
-        opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
+        opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
         return false
     }

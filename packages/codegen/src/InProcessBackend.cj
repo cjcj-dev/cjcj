@@ -18,9 +18,11 @@ struct NativeBackendConfig {
     let fastMathContract: UInt8
     let verifyOut: UInt8
     let freestanding: UInt8
+    let pgoProfileFile: CString
+    let pgoAction: UInt8
 
     init(cfg: InProcessBackendConfig, passes: CString, triple: CString, cpu: CString, features: CString,
-        framePointer: CString) {
+        framePointer: CString, pgoProfileFile: CString) {
         this.passes = passes
         this.triple = triple
         this.cpu = cpu
@@ -35,6 +37,8 @@ struct NativeBackendConfig {
         fastMathContract = if (cfg.fastMathContract) { 1 } else { 0 }
         verifyOut = if (cfg.verifyOut) { 1 } else { 0 }
         freestanding = if (cfg.freestanding) { 1 } else { 0 }
+        this.pgoProfileFile = pgoProfileFile
+        pgoAction = cfg.pgoAction
     }
 }
 
@@ -96,11 +100,12 @@ public func CompileModuleToObjectInProcess(mod: LLVMModuleHandle, cfg: InProcess
         cpu = unsafe { LibC.mallocCString(cfg.cpu) }.asResource(),
         features = unsafe { LibC.mallocCString(cfg.features) }.asResource(),
         fp = unsafe { LibC.mallocCString(cfg.framePointer) }.asResource(),
+        pgo = unsafe { LibC.mallocCString(cfg.pgoProfileFile) }.asResource(),
         path = unsafe { LibC.mallocCString(objPath) }.asResource(),
         native = LibC.malloc<NativeBackendConfig>().asResource(),
         error = LibC.malloc<CString>().asResource()) {
         unsafe { native.value.write(NativeBackendConfig(cfg, passes.value, triple.value, cpu.value, features.value,
-            fp.value)) }
+            fp.value, pgo.value)) }
         let status = unsafe { LLVMSelfhostCompileModuleToObject(mod.raw, native.value, path.value, error.value) }
         result = BackendResult(status, unsafe { error.value.read() })
     }

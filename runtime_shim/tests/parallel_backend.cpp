@@ -27,6 +27,8 @@ struct LLVMSelfhostBackendConfig {
     const char *passes, *triple, *cpu, *features, *framePointer;
     int32_t cgOptLevel, relocMode, codeModel;
     uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut;
+    const char *pgoProfileFile;
+    uint8_t pgoAction;
 };
 
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError);

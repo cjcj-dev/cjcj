@@ -18,6 +18,8 @@ struct LLVMSelfhostBackendConfig {
     const char *passes, *triple, *cpu, *features, *framePointer;
     int32_t cgOptLevel, relocMode, codeModel;
     uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut;
+    const char *pgoProfileFile;
+    uint8_t pgoAction;
 };
 
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError);
@@ -79,7 +81,7 @@ Result compile(const char *cpu, const char *features, const std::string &path,
     if (!existingFeatures.empty())
         module->getFunction("add")->addFnAttr("target-features", existingFeatures);
     LLVMSelfhostBackendConfig config{"default<O2>", "x86_64-unknown-linux-gnu", cpu, features, framePointer,
-        2, 2, 0, 0, 0, 1, 0, 1};
+        2, 2, 0, 0, 0, 1, 0, 1, "", 0};
     char *error = nullptr;
     int rc = useGenericAvx2Host
                  ? cjcj::backend::compileModuleToObjectWithHost(

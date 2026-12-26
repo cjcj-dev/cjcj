@@ -192,6 +192,9 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   MPM.addPass(CJAnnotationOutline());
   addFunctionPass(MPM, CJInsertRemoveLocalFinalizer());
   MPM.addPass(PlaceSafepoints(Speed > 2 ? 64 : 16));
+  // LLVM's native instrumentation PGO counters are emitted in static, non-GC
+  // storage. They are deliberately left in the ordinary memory domain so
+  // PlaceSafepoints and CJRewriteStatepoint never treat them as managed roots.
   // SLP may have packed references. Expose individual roots to barriers,
   // native relocation and Wasm shadow frames after the last vectorizer.
   MPM.addPass(CJScalarizeGCPtrVectors());
