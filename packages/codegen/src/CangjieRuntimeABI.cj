@@ -1,26 +1,47 @@
 package cjcj::codegen
 
 import cjcj::chir.IntrinsicKind
-import cjcj::option.ArchType
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType}
 import std.collection.{ArrayList, HashMap}
 
-// Pure-Cangjie runtime entry points used by `--runtime-abi=cangjie`.
-//
-// The names are the mangled definitions in cjcj-runtime packages rt_obj
-// (object_header.cj), rt_loader (reflect_meta.cj) and rt_sync
-// (sync_primitives.cj). Calls use the ordinary Cangjie convention without a
-// cj2c transition. Sleep also avoids the CalleeSavedStub register saves in
-// CJ_MRT_Sleep.
-//
-// These calls stay on the legacy path:
-// - IS_SUBTYPE: typeInfoIsClassSubTypeFast only answers for classes.
-// - Mutex, monitor, wait queue and future operations: the rt_sync functions take the object
-//   address as UInt64 and contain safepoint polls. The GC cannot update an
-//   integer address if it moves the object at one of those polls.
-//
-// rt_eh also defines ehEndCatch and ehPersonalityV0. Generated code calls
-// neither CJ_MCC_EndCatch nor __ccc_personality_v0: each module defines its own
-// __cj_personality_v0$, so there is no call to replace.
+// Only the Linux GNU runtime links the sync_live scheduler hooks. Other
+// targets can still explicitly request the portable metadata/sleep subset.
+internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
+    let target = options.target
+    return options.IsCangjieRuntimeABI() && target.os == OSType.LINUX && target.env == EnvironmentType.GNU &&
+        (target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64)
+}
+
+// sync_live.cj uses i64 object addresses. The fast entries below have no
+// hooks, polls, allocation or stack growth. Even wakeups go through hooks,
+// so keep those conservative. The parking entries also need a TLS refresh.
+private enum SyncEffect { Leaf | Hook | Park }
+private enum SyncResult { Predicate | Status | Ignored }
+
+private func LiveSyncEntry(kind: IntrinsicKind): Option<(String, SyncResult, SyncEffect)> {
+    return match (kind) {
+        case IntrinsicKind.FUTURE_INIT => Some(("_CN7rt_sync18syncLiveFutureInitHm", Ignored, Leaf))
+        case IntrinsicKind.FUTURE_IS_COMPLETE => Some(("_CN7rt_sync24syncLiveFutureIsCompleteHm", Predicate, Leaf))
+        case IntrinsicKind.FUTURE_WAIT => Some(("_CN7rt_sync18syncLiveFutureWaitHml", Ignored, Park))
+        case IntrinsicKind.FUTURE_NOTIFYALL => Some(("_CN7rt_sync23syncLiveFutureNotifyAllHm", Ignored, Hook))
+        case IntrinsicKind.MUTEX_INIT => Some(("_CN7rt_sync17syncLiveMutexInitHm", Status, Leaf))
+        case IntrinsicKind.CJ_MUTEX_LOCK => Some(("_CN7rt_sync17syncLiveMutexLockHm", Ignored, Park))
+        case IntrinsicKind.MUTEX_TRY_LOCK => Some(("_CN7rt_sync20syncLiveMutexTryLockHm", Predicate, Hook))
+        case IntrinsicKind.MUTEX_CHECK_STATUS => Some(("_CN7rt_sync24syncLiveMutexCheckStatusHm", Predicate, Hook))
+        case IntrinsicKind.MUTEX_UNLOCK => Some(("_CN7rt_sync19syncLiveMutexUnlockHm", Ignored, Hook))
+        case IntrinsicKind.WAITQUEUE_INIT => Some(("_CN7rt_sync21syncLiveWaitQueueInitHm", Status, Hook))
+        case IntrinsicKind.MONITOR_INIT => Some(("_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm", Status, Leaf))
+        case IntrinsicKind.MOITIOR_WAIT => Some(("_CN7rt_sync19syncLiveMonitorWaitHml", Predicate, Park))
+        case IntrinsicKind.MOITIOR_NOTIFY => Some(("_CN7rt_sync21syncLiveMonitorNotifyHm", Ignored, Hook))
+        case IntrinsicKind.MOITIOR_NOTIFY_ALL => Some(("_CN7rt_sync24syncLiveMonitorNotifyAllHm", Ignored, Hook))
+        case IntrinsicKind.MULTICONDITION_WAIT => Some(("_CN7rt_sync24syncLiveMultiMonitorWaitHmml", Predicate, Park))
+        case IntrinsicKind.MULTICONDITION_NOTIFY => Some(("_CN7rt_sync26syncLiveMultiMonitorNotifyHmm", Ignored, Hook))
+        case IntrinsicKind.MULTICONDITION_NOTIFY_ALL =>
+            Some(("_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm", Ignored, Hook))
+        case IntrinsicKind.SLEEP => Some(("_CN7rt_sync13syncLiveSleepHl", Ignored, Park))
+        case _ => None
+    }
+}
 
 private let RT_SYNC_SLEEP_NANOS: String = "_CN7rt_sync14syncSleepNanosHl"
 
@@ -105,6 +126,10 @@ extend IRBuilder2 {
         if (!GetCGContext().GetCompileOptions().IsCangjieRuntimeABI() || !HasDirectMetadataLayout()) {
             return None
         }
+        if (legacyName == "CJ_MCC_ReferenceNanoTime" && HasLiveRuntimeABI(GetCGContext().GetCompileOptions())) {
+            // Both read CLOCK_MONOTONIC in nanoseconds. The scheduler uses a stack timespec.
+            return Some("_CN8rt_sched19schedMonotonicNanosHv")
+        }
         return DirectMetadataQuery(legacyName)
     }
 
@@ -115,9 +140,14 @@ extend IRBuilder2 {
 
     // Returns None when CallIntrinsicFunction handles the intrinsic.
     internal func TryCallCangjieRuntime(kind: IntrinsicKind, parameters: ArrayList<CGValue>): Option<LLVMValueRef> {
-        if (!GetCGContext().GetCompileOptions().IsCangjieRuntimeABI() || parameters.size != 1) {
-            return None
+        let options = GetCGContext().GetCompileOptions()
+        if (!options.IsCangjieRuntimeABI()) { return None }
+        if (HasLiveRuntimeABI(options)) {
+            if (let Some((name, result, effect)) <- LiveSyncEntry(kind)) {
+                return Some(CallLiveSync(name, result, effect, parameters))
+            }
         }
+        if (parameters.size != 1) { return None }
         let argument = parameters[0].GetRawValue()
         if (kind == IntrinsicKind.SLEEP) {
             return Some(CallCangjieSleep(argument))
@@ -130,6 +160,94 @@ extend IRBuilder2 {
             return None
         }
         return Some(CallTypeKindPredicates(predicates, GetTypeKindFromTypeInfo(argument)))
+    }
+
+    private func CallLiveSync(name: String, result: SyncResult, effect: SyncEffect,
+        parameters: ArrayList<CGValue>): LLVMValueRef {
+        let ctx = GetLLVMContext().raw
+        let i64 = unsafe { LLVMInt64TypeInContext(ctx) }
+        let retTy = match (result) {
+            case Predicate => unsafe { LLVMInt1TypeInContext(ctx) }
+            case Status => unsafe { LLVMInt32TypeInContext(ctx) }
+            case Ignored => i64
+        }
+        let args = ArrayList<LLVMValueRef>()
+        for (parameter in parameters) {
+            let value = parameter.GetRawValue()
+            args.add(if (unsafe { LLVMGetTypeKind(LLVMTypeOf(value)) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+                RuntimeAddress(value, i64)
+            } else {
+                value // Int64 timeout or sleep duration
+            })
+        }
+        let leaf = match (effect) { case Leaf => true; case _ => false }
+        let callee = GetOrCreateCangjieRuntimeFunction(name, MakeFunctionTypeFromArgs(retTy, args), false, isLeaf: leaf)
+        let call = CreateCallOrInvoke(callee, args)
+        if (let Park <- effect) {
+            RestoreSchedulerTLS()
+            // Preserve strong roots across the park even for a last use.
+            // sync_live resolves its own wait handles after resumption.
+            for (parameter in parameters) {
+                let value = parameter.GetRawValue()
+                if (unsafe { LLVMGetTypeKind(LLVMTypeOf(value)) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+                    RuntimeRegister(value, unsafe { LLVMVoidTypeInContext(ctx) }, "r")
+                }
+            }
+        }
+        return match (result) {
+            case Predicate => call
+            // The intrinsic returns true on initialization failure.
+            case Status => CreateICmp(LLVMIntPredicate.NE, call, GetInt32(0))
+            // C-compatible live entries return UInt64 zero, never Unit sret.
+            case Ignored => unsafe { LLVMConstNull(ArenaCGType.GetUnitType(GetLLVMContext())) }
+        }
+    }
+
+    // Ordinary statepoints spill GC roots and stack pointers. The other job
+    // of CalleeSavedStub.S is to refresh the reserved TLS register when the
+    // cjthread wakes on a different carrier. CJThreadModel::Init installs
+    // MRT_GetThreadLocalData (a leaf TLS address read) in this exported slot.
+    private func RestoreSchedulerTLS(): Unit {
+        let ctx = GetLLVMContext().raw
+        let mod = GetCGModule().GetLLVMModule().getOrThrow().raw
+        let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx), 0u32) }
+        var slot = LLVMNullValue()
+        try (name = unsafe { LibC.mallocCString("CJ_GGetTlsFunc") }.asResource()) {
+            slot = unsafe { LLVMGetNamedGlobal(mod, name.value) }
+            if (slot.isNull()) { slot = unsafe { LLVMAddGlobal(mod, ptr, name.value) } }
+        }
+        let getter = CreateLoad(ptr, slot)
+        let tls = CreateCall(getter, MakeFunctionType(ptr, ArrayList<LLVMTypeRef>()), ArrayList<LLVMValueRef>())
+        AddAttributeAtIndex(tls, UInt32.Max, FAST_NATIVE_ATTR)
+        let arch = GetCGContext().GetCompileOptions().target.arch
+        // A fixed input constraint would cause the epilogue to restore the
+        // entry carrier's TLS. The register is reserved in managed code.
+        let move = if (arch == ArchType.X86_64) { "movq $0, %r15" } else { "mov x28, $0" }
+        RuntimeRegister(tls, unsafe { LLVMVoidTypeInContext(ctx) }, "r,~{memory}", instruction: move)
+    }
+
+    // A naked ptrtoint can be hoisted or shared across a moving collection
+    // before statepoint rewriting. A tied, side-effecting register identity
+    // consumes the managed operand at this exact use and emits no instruction.
+    internal func RuntimeAddress(value: LLVMValueRef, ty: LLVMTypeRef): LLVMValueRef {
+        return RuntimeRegister(value, ty, "=r,0")
+    }
+
+    private func RuntimeRegister(value: LLVMValueRef, ty: LLVMTypeRef, constraints: String,
+        instruction!: String = ""): LLVMValueRef {
+        let args = ArrayList<LLVMValueRef>([value])
+        let fnTy = MakeFunctionTypeFromArgs(ty, args)
+        var identity = LLVMNullValue()
+        try (con = unsafe { LibC.mallocCString(constraints) }.asResource(),
+             asmText = unsafe { LibC.mallocCString(instruction) }.asResource()) {
+            identity = unsafe {
+                LLVMSelfhostGetInlineAsm(fnTy, asmText.value, UIntNative(instruction.size),
+                    con.value, UIntNative(constraints.size), 1, 0, 0, 0)
+            }
+        }
+        let call = CreateCall(identity, fnTy, args)
+        AddAttributeAtIndex(call, UInt32.Max, FAST_NATIVE_ATTR)
+        return call
     }
 
     private func CallTypeKindPredicates(names: Array<String>, typeKind: LLVMValueRef): LLVMValueRef {
@@ -147,7 +265,7 @@ extend IRBuilder2 {
         return result
     }
 
-    // syncSleepNanos contains safepoint polls, so this call must keep its statepoint.
+    // Portable sleep can block and must keep its statepoint.
     private func CallCangjieSleep(nanos: LLVMValueRef): LLVMValueRef {
         let context = GetLLVMContext()
         let unitType = ArenaCGType.GetUnitType(context)

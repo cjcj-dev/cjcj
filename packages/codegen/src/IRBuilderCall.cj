@@ -814,6 +814,17 @@ extend IRBuilder2 {
         return tmp
     }
 
+    // rt_obj takes CPointer<Unit> even where the intrinsic takes a managed
+    // Object or Any. Both the intrinsic and the reset-failure path use this.
+    internal func RuntimeObjectArgument(name: String, value: LLVMValueRef): LLVMValueRef {
+        if ((name == "CJ_MCC_GetObjClass" || name == "CJ_MCC_GetTypeForAny") &&
+            DirectRuntimeSymbol(name).isSome() && unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(value)) } != 0u32) {
+            let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
+            return RuntimeAddress(value, ptr)
+        }
+        return value
+    }
+
     internal func GetOrInsertRuntimeFunction(name: String, functionType: LLVMTypeRef): LLVMValueRef {
         if (let Some(symbol) <- DirectRuntimeSymbol(name)) {
             let result = GetOrCreateCangjieRuntimeFunction(symbol, functionType, false, isLeaf: true)

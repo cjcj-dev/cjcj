@@ -101,8 +101,39 @@ private let TYPE_KIND_PREDICATES: Array<(String, Array<String>)> = [
     ("CJ_MCC_IsReflectUnsupportedType", ["_CN6rt_obj32typeKindIsReflectUnsupportedTypeHa"])
 ]
 
-// Emits one caller per runtime query, plus callers for a closure comparison, sleep, a mutex operation and a
-// foreign function.
+// Intrinsic, legacy symbol, live symbol, source arguments, native result, effect.
+// N is an Int64 duration. All R arguments become native i64 addresses.
+private let LIVE_CALLS: Array<(IntrinsicKind, String, String, String, String, String)> = [
+    (IntrinsicKind.FUTURE_INIT, "CJ_MCC_FutureInit", "_CN7rt_sync18syncLiveFutureInitHm", "R", "i64", "leaf"),
+    (IntrinsicKind.FUTURE_IS_COMPLETE, "CJ_MCC_FutureIsComplete",
+        "_CN7rt_sync24syncLiveFutureIsCompleteHm", "R", "i1", "leaf"),
+    (IntrinsicKind.FUTURE_WAIT, "CJ_MCC_FutureWait", "_CN7rt_sync18syncLiveFutureWaitHml", "RN", "i64", "park"),
+    (IntrinsicKind.FUTURE_NOTIFYALL, "CJ_MCC_FutureNotifyAll",
+        "_CN7rt_sync23syncLiveFutureNotifyAllHm", "R", "i64", "hook"),
+    (IntrinsicKind.MUTEX_INIT, "CJ_MCC_MutexInit", "_CN7rt_sync17syncLiveMutexInitHm", "R", "i32", "leaf"),
+    (IntrinsicKind.CJ_MUTEX_LOCK, "CJ_MCC_MutexLock", "_CN7rt_sync17syncLiveMutexLockHm", "R", "i64", "park"),
+    (IntrinsicKind.MUTEX_TRY_LOCK, "CJ_MCC_MutexTryLock", "_CN7rt_sync20syncLiveMutexTryLockHm", "R", "i1", "hook"),
+    (IntrinsicKind.MUTEX_CHECK_STATUS, "CJ_MCC_MutexCheckStatus",
+        "_CN7rt_sync24syncLiveMutexCheckStatusHm", "R", "i1", "hook"),
+    (IntrinsicKind.MUTEX_UNLOCK, "CJ_MCC_MutexUnlock", "_CN7rt_sync19syncLiveMutexUnlockHm", "R", "i64", "hook"),
+    (IntrinsicKind.WAITQUEUE_INIT, "CJ_MCC_WaitQueueInit", "_CN7rt_sync21syncLiveWaitQueueInitHm", "R", "i32", "hook"),
+    (IntrinsicKind.MONITOR_INIT, "CJ_MCC_WaitQueueForMonitorInit",
+        "_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm", "R", "i32", "leaf"),
+    (IntrinsicKind.MOITIOR_WAIT, "CJ_MCC_MonitorWait", "_CN7rt_sync19syncLiveMonitorWaitHml", "RN", "i1", "park"),
+    (IntrinsicKind.MOITIOR_NOTIFY, "CJ_MCC_MonitorNotify", "_CN7rt_sync21syncLiveMonitorNotifyHm", "R", "i64", "hook"),
+    (IntrinsicKind.MOITIOR_NOTIFY_ALL, "CJ_MCC_MonitorNotifyAll",
+        "_CN7rt_sync24syncLiveMonitorNotifyAllHm", "R", "i64", "hook"),
+    (IntrinsicKind.MULTICONDITION_WAIT, "CJ_MCC_MultiConditionMonitorWait",
+        "_CN7rt_sync24syncLiveMultiMonitorWaitHmml", "RRN", "i1", "park"),
+    (IntrinsicKind.MULTICONDITION_NOTIFY, "CJ_MCC_MultiConditionMonitorNotify",
+        "_CN7rt_sync26syncLiveMultiMonitorNotifyHmm", "RR", "i64", "hook"),
+    (IntrinsicKind.MULTICONDITION_NOTIFY_ALL, "CJ_MCC_MultiConditionMonitorNotifyAll",
+        "_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm", "RR", "i64", "hook"),
+    (IntrinsicKind.SLEEP, "CJ_MRT_Sleep", "_CN7rt_sync13syncLiveSleepHl", "N", "i64", "park"),
+    (IntrinsicKind.REFERENCE_NANO_TIME, "CJ_MCC_ReferenceNanoTime",
+        "_CN8rt_sched19schedMonotonicNanosHv", "", "i64", "leaf")
+]
+
 private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchType.X86_64,
     os!: OSType = OSType.LINUX): String {
     let b = CGFixture(RUNTIME_ABI_FIXTURE)
@@ -174,13 +205,26 @@ private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchT
     sleepEntry.Exit()
     functions.add(sleeper)
 
-    let unlocker = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([lockRef]), unit), "unlock_caller",
-        packageName: RUNTIME_ABI_FIXTURE)
-    let lock = unlocker.Param(lockRef, INVALID_LOCATION)
-    let unlockEntry = CGGroup(unlocker).Block()
-    unlockEntry.Intrinsic(unit, IntrinsicKind.MUTEX_UNLOCK, args: [lock])
-    unlockEntry.Exit()
-    functions.add(unlocker)
+    for ((kind, legacy, _, codes, result, _) in LIVE_CALLS) {
+        let types = ArrayList<ArenaTypeRef>()
+        for (code in codes.runes()) { types.add(if (code == r'R') { lockRef } else { i64 }) }
+        let clock = kind == IntrinsicKind.REFERENCE_NANO_TIME
+        let returnsUnit = result == "i64" && !clock
+        let ty = if (clock) { i64 } else if (returnsUnit) { unit } else { boolTy }
+        let fn = b.CreateFunction(b.GetFuncTy(types, ty), "runtime_" + legacy, packageName: RUNTIME_ABI_FIXTURE)
+        let args = ArrayList<CGOperand>()
+        for (t in types) { args.add(fn.Param(t, INVALID_LOCATION)) }
+        let entry = CGGroup(fn).Block()
+        if (returnsUnit) {
+            entry.Intrinsic(ty, kind, args: args.toArray())
+        } else {
+            let slot = entry.Allocate(b.GetRefTy(ty), ty)
+            slot.ReturnSlot()
+            entry.Store(entry.Intrinsic(ty, kind, args: args.toArray()), slot)
+        }
+        entry.Exit()
+        functions.add(fn)
+    }
 
     let foreignFn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([i64]), i64, isCFunc: true), "c_work",
         packageName: RUNTIME_ABI_FIXTURE)
@@ -261,13 +305,18 @@ public class CangjieRuntimeABITest {
                 // Cangjie functions return Unit through an sret parameter.
                 let parameters = if (resultCode == "V") {
                     "ptr noalias writable sret(%Unit.Type) "
-                } else if (parameterCodes == "R") {
-                    "ptr addrspace(1) "
                 } else {
                     "ptr "
                 }
                 @Expect(FunctionBody(ir, "query_" + legacyName).contains(
                     "call " + result + " @" + directName + "(" + parameters))
+                let args = match (parameterCodes) {
+                    case "PP" => "ptr, ptr"
+                    case "PI" => "ptr, i32"
+                    case _ => "ptr"
+                }
+                let signature = if (resultCode == "V") { "ptr noalias writable sret(%Unit.Type), " + args } else { args }
+                @Expect(DeclarationWithAttributes(ir, directName).contains("@" + directName + "(" + signature + ")"))
                 ExpectDirectLeaf(ir, directName)
             }
         }
@@ -295,26 +344,42 @@ public class CangjieRuntimeABITest {
             }
         }
         @Expect(!ir.contains("@_CN9rt_loader"))
+        @Expect(!ir.contains("syncLive"))
+        @Expect(!ir.contains("CJ_GGetTlsFunc"))
+        let sleep = "_CN7rt_sync14syncSleepNanosHl"
+        @Expect(FunctionBody(ir, "sleep_caller").contains("@" + sleep + "(ptr noalias writable sret(%Unit.Type) "))
+        @Expect(!DeclarationWithAttributes(ir, sleep).contains("gc-leaf-function"))
         for ((_, _, directName, _, _) in METADATA_QUERIES) { @Expect(!ir.contains("@" + directName + "(")) }
     }
 
     @TestCase
-    public func SleepIsDirectButNotALeaf(): Unit {
-        let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE)
-        let name = "_CN7rt_sync14syncSleepNanosHl"
-        @Expect(!ir.contains("CJ_MRT_Sleep"))
-        @Expect(FunctionBody(ir, "sleep_caller").contains("call void @" + name + "(ptr noalias writable sret(%Unit.Type) "))
-        let declaration = DeclarationWithAttributes(ir, name)
-        @Expect(declaration.contains("gc \"cangjie\""))
-        @Expect(!declaration.contains("\"gc-leaf-function\""))
-        @Expect(!declaration.contains("\"cj2c\""))
+    public func LiveCallsUseNativeResultsAndRefreshTLSAfterParking(): Unit {
+        for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
+            let ir = EmitRuntimeCallers(None, arch: arch)
+            @Expect(ir.contains("CJ.NativeRuntimeABI"))
+            let tls = if (arch == ArchType.X86_64) { "%r15" } else { "x28" }
+            for ((_, legacy, symbol, codes, ret, effect) in LIVE_CALLS) {
+                let decl = DeclarationWithAttributes(ir, symbol)
+                let body = FunctionBody(ir, "runtime_" + legacy)
+                let args = ["", "i64", "i64, i64", "i64, i64, i64"][codes.size]
+                @Expect(decl.contains("declare " + ret + " @" + symbol + "(" + args + ")"))
+                @Expect(decl.contains("gc \"cangjie\""))
+                @Expect(!decl.contains("cj2c"))
+                @Expect(decl.contains("gc-leaf-function") == (effect == "leaf"))
+                @Expect(!ir.contains("@" + legacy + "("))
+                @Expect(body.contains("call " + ret + " @" + symbol + "("))
+                @Expect(body.contains("@CJ_GGetTlsFunc") == (effect == "park"))
+                @Expect(body.contains(tls) == (effect == "park"))
+                if (ret == "i32") { @Expect(body.contains("icmp ne i32")) }
+                if (codes.contains("R")) { @Expect(body.contains("=r,0")) }
+            }
+            @Expect(FunctionBody(ir, "sleep_caller").contains("@_CN7rt_sync13syncLiveSleepHl(i64 "))
+        }
     }
 
     @TestCase
-    public func CallsWithoutAnEquivalentOrSafeSignatureStayLegacy(): Unit {
+    public func ForeignCallsKeepTheirTransition(): Unit {
         let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE)
-        // rt_sync takes the mutex as an integer address and polls for safepoints.
-        @Expect(FunctionBody(ir, "unlock_caller").contains("@CJ_MCC_MutexUnlock("))
         // A real C function still needs its C transition.
         @Expect(FunctionBody(ir, "foreign_caller").contains("@c_work("))
         @Expect(DeclarationWithAttributes(ir, "c_work").contains("\"cj2c\""))
@@ -327,6 +392,12 @@ public class CangjieRuntimeABITest {
             @Expect(!ir.contains("@_CN6rt_obj"))
             @Expect(!ir.contains("@_CN9rt_loader"))
             @Expect(!ir.contains("@_CN7rt_sync"))
+            @Expect(!ir.contains("@_CN8rt_sched"))
+            @Expect(!ir.contains("CJ.NativeRuntimeABI"))
+            @Expect(!ir.contains("CJ_GGetTlsFunc"))
+            for ((_, legacy, _, _, _, _) in LIVE_CALLS) {
+                @Expect(FunctionBody(ir, "runtime_" + legacy).contains("@" + legacy + "("))
+            }
             for ((_, legacyName, _, _, _) in METADATA_QUERIES) {
                 @Expect(FunctionBody(ir, "query_" + legacyName).contains(" @" + legacyName + "(ptr "))
             }

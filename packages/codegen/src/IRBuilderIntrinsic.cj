@@ -452,19 +452,21 @@ extend IRBuilder2 {
         attributes: ArrayList<String>): LLVMValueRef {
         CJC_ASSERT(!retType.isNull())
         GuardLocalLowering(name)
-        let parameterTypes = BuildIntrinsicFunctionParamTypes(name, parameters)
         let directSymbol = DirectRuntimeSymbol(name)
         // A Cangjie function returns Unit through an sret parameter. A C function returns void.
         let returnsUnit = directSymbol.isSome() &&
             retType.toUIntNative() == ArenaCGType.GetUnitType(GetLLVMContext()).toUIntNative()
         let hasSRet = returnsUnit || IntrinsicFunctionNeedsSRet(retType)
-        let functionType = BuildIntrinsicFunctionType(retType, parameterTypes, hasSRet)
+        let callArgs = BuildIntrinsicFunctionCallArgs(name, retType, hasSRet, parameters)
         let functionValue = if (let Some(symbol) <- directSymbol) {
-            GetOrCreateCangjieRuntimeFunction(symbol, functionType, hasSRet, isLeaf: true)
+            callArgs[0] = RuntimeObjectArgument(name, callArgs[0])
+            let result = if (hasSRet) { unsafe { LLVMVoidTypeInContext(GetLLVMContext().raw) } } else { retType }
+            GetOrCreateCangjieRuntimeFunction(symbol, MakeFunctionTypeFromArgs(result, callArgs), hasSRet, isLeaf: true)
         } else {
+            let parameterTypes = BuildIntrinsicFunctionParamTypes(name, parameters)
+            let functionType = BuildIntrinsicFunctionType(retType, parameterTypes, hasSRet)
             GetOrCreateIntrinsicFunction(name, functionType, retType, hasSRet, attributes)
         }
-        let callArgs = BuildIntrinsicFunctionCallArgs(name, retType, hasSRet, parameters)
         let callInst = CreateCallOrInvoke(functionValue, callArgs)
         if (returnsUnit) {
             return unsafe { LLVMConstNull(retType) }

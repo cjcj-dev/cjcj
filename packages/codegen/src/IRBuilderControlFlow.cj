@@ -485,9 +485,11 @@ extend IRBuilder2 {
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         // These are the existing target-runtime services. Only metadata and
         // native UTF-8 storage cross the later notification, never this ref.
-        let typeForAnyTy = MakeFunctionType(ptrTy, ArrayList<LLVMTypeRef>([refTy]))
-        let typeInfo = CreateCallOrInvoke(GetOrInsertRuntimeFunction("CJ_MCC_GetTypeForAny", typeForAnyTy),
-            ArrayList<LLVMValueRef>([CreateLoad(refTy, exceptionRoot)]))
+        let typeArgs = ArrayList<LLVMValueRef>([
+            RuntimeObjectArgument("CJ_MCC_GetTypeForAny", CreateLoad(refTy, exceptionRoot))
+        ])
+        let typeForAnyTy = MakeFunctionTypeFromArgs(ptrTy, typeArgs)
+        let typeInfo = CreateCallOrInvoke(GetOrInsertRuntimeFunction("CJ_MCC_GetTypeForAny", typeForAnyTy), typeArgs)
         let typeNameTy = MakeFunctionType(ptrTy, ArrayList<LLVMTypeRef>([ptrTy]))
         let typeName = CreateCallOrInvoke(GetOrInsertRuntimeFunction("CJ_MCC_GetTypeName", typeNameTy),
             ArrayList<LLVMValueRef>([typeInfo]))

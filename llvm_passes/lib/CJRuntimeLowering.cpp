@@ -33,6 +33,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Operator.h"
@@ -512,6 +513,33 @@ public:
     if (!StructGCInfo)
       StructGCInfo.emplace(M);
     lowerCJMaybeLocalWriteStruct(Call, *StructGCInfo);
+  }
+
+  // The freestanding header reader is independent of rt_api's private heap.
+  // Keep the reference managed until the call. A plain ptrtoint can be
+  // commoned across a moving collection before statepoint rewriting.
+  void replaceGetObjKlass(CallBase *CI) {
+    auto *Flag = mdconst::dyn_extract_or_null<ConstantInt>(
+        M.getModuleFlag("CJ.NativeRuntimeABI"));
+    if (!Flag || !Flag->isOne()) {
+      replaceWithRuntimeFunc(CI, true, false);
+      return;
+    }
+    IRBuilder<> B(CI);
+    Value *Obj = CI->getArgOperand(0);
+    auto *CastTy = FunctionType::get(B.getInt64Ty(), {Obj->getType()}, false);
+    auto *Addr = B.CreateCall(InlineAsm::get(CastTy, "", "=r,0", true), {Obj});
+    Addr->addFnAttr(Attribute::get(C, "gc-leaf-function"));
+    auto *FT = FunctionType::get(B.getPtrTy(), {B.getInt64Ty()}, false);
+    auto Callee = M.getOrInsertFunction("_CN6rt_api16rtApiGetObjClassHm", FT);
+    auto *F = cast<Function>(Callee.getCallee());
+    F->setGC("cangjie");
+    F->addFnAttr("gc-leaf-function");
+    CI->removeFnAttr(Attribute::Memory);
+    CI->setAttributes(CI->getAttributes().removeAttributesAtIndex(
+        C, AttributeList::FirstArgIndex));
+    CI->setArgOperand(0, Addr);
+    CI->setCalledFunction(Callee);
   }
 
   void replaceWithRuntimeFunc(CallBase *CI, bool GCLeafFunc, bool GCMalloc) {
@@ -1796,6 +1824,9 @@ static bool runtimeLoweringFunc(
       break;
     }
     case Intrinsic::cj_get_obj_klass:
+      Lowering.replaceGetObjKlass(CI);
+      Changed = true;
+      break;
     case Intrinsic::cj_release_rawdata:
     case Intrinsic::cj_get_exception_wrapper:
     case Intrinsic::cj_get_exception_typeid:

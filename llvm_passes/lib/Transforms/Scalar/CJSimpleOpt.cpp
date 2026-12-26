@@ -29,6 +29,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
@@ -284,11 +285,16 @@ struct MutexLockLower {
   static constexpr char RTSlowPathName[] = "CJ_MCC_MutexLockSlowPath";
   static constexpr char GetCJThreadIDName[] = "GetCJThreadIdForMutexOpt";
 
-  Function *createMutexLockStub(FunctionType *FT, Module *M) {
-    Function *F =
-        cast<Function>(M->getOrInsertFunction(StubFuncName, FT).getCallee());
+  Function *createMutexLockStub(FunctionType *FT, Module *M,
+                                InlineAsm *NativeAddress = nullptr) {
+    StringRef Name = NativeAddress ? "CJNativeMutexLockStub" : StubFuncName;
+    Function *F = cast<Function>(M->getOrInsertFunction(Name, FT).getCallee());
+    if (!F->empty())
+      return F;
     F->setLinkage(GlobalValue::InternalLinkage);
     F->addFnAttr(Attribute::AlwaysInline);
+    if (NativeAddress)
+      F->setGC("cangjie");
 
     // Create function body.
     BasicBlock *BB0 = BasicBlock::Create(F->getContext(), "entry", F);
@@ -348,6 +354,19 @@ struct MutexLockLower {
 
     // Build BB2
     IRB.SetInsertPoint(BB2);
+    if (NativeAddress) {
+      // Preserve the managed operand through the fast path. Only expose its
+      // address at the slow call, with the caller's TLS refresh still after it.
+      auto *I64 = IRB.getInt64Ty();
+      auto Slow = M->getOrInsertFunction("_CN7rt_sync25syncLiveMutexLockSlowPathHm",
+                                         I64, I64);
+      cast<Function>(Slow.getCallee())->setGC("cangjie");
+      auto *Addr = IRB.CreateCall(NativeAddress, {MutexPtr});
+      Addr->addFnAttr(Attribute::get(F->getContext(), "gc-leaf-function"));
+      IRB.CreateCall(Slow, {Addr});
+      IRB.CreateRetVoid();
+      return F;
+    }
     FunctionType *SlowPathFuncType =
         FunctionType::get(IRB.getVoidTy(), {MutexPtr->getType()}, false);
     auto *SlowPathFunc = dyn_cast<Function>(
@@ -365,15 +384,43 @@ struct MutexLockLower {
       return false;
 
     SetVector<CallBase *> CallBases;
+    SmallVector<CallInst *> NativeLocks;
     for (auto I = inst_begin(F); I != inst_end(F);) {
       CallBase *CB = dyn_cast<CallBase>(&*I++);
       if (!CB || !CB->getCalledFunction())
         continue;
-      if (CB->getCalledFunction()->getName() == "CJ_MCC_MutexLock")
+      StringRef Name = CB->getCalledFunction()->getName();
+      if (Name == "CJ_MCC_MutexLock")
         CallBases.insert(CB);
+      // Match only the compiler's tied address operand, never arbitrary
+      // UInt64 calls made by the freestanding runtime itself.
+      if (Name != "_CN7rt_sync17syncLiveMutexLockHm" || !isa<CallInst>(CB) ||
+          !CB->use_empty() || CB->arg_size() != 1 ||
+          !CB->getArgOperand(0)->getType()->isIntegerTy(64))
+        continue;
+      auto *Addr = dyn_cast<CallInst>(CB->getArgOperand(0));
+      if (!Addr || !Addr->isInlineAsm() || !Addr->hasOneUse() ||
+          Addr->getNextNode() != CB || Addr->arg_size() != 1 ||
+          Addr->getArgOperand(0)->getType() != PointerType::get(F->getContext(), 1))
+        continue;
+      auto *Asm = cast<InlineAsm>(Addr->getCalledOperand());
+      if (Asm->hasSideEffects() && Asm->getAsmString().empty() &&
+          Asm->getConstraintString() == "=r,0")
+        NativeLocks.push_back(cast<CallInst>(CB));
+    }
+    for (auto *Lock : NativeLocks) {
+      auto *Addr = cast<CallInst>(Lock->getArgOperand(0));
+      auto *Mutex = Addr->getArgOperand(0);
+      auto *FT = FunctionType::get(Type::getVoidTy(F->getContext()),
+                                   {Mutex->getType()}, false);
+      auto *Stub = createMutexLockStub(FT, F->getParent(),
+                                       cast<InlineAsm>(Addr->getCalledOperand()));
+      IRBuilder<>(Lock).CreateCall(Stub, {Mutex});
+      Lock->eraseFromParent();
+      Addr->eraseFromParent();
     }
     if (CallBases.empty())
-      return false;
+      return !NativeLocks.empty();
 
     FunctionType *FT = FunctionType::get(
         Type::getVoidTy(F->getContext()),
