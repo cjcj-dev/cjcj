@@ -48,7 +48,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_expansion`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
 | `test/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
 | `test/` | 布局与运行时 | `array_copy_size`、`fast_math_ir`、`get_type_by_mangled_name`、`heap_string_literals`、`lambda_alias_cache`、`opaque_pointers`、`runtime_param_layout`、`soft_heap_config`、`store_strength` |
-| `test/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
+| `test/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`mermaid_macro_blowup`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
 | `test/` | ABI 与跨平台 | `ffi_abi`、`ios_lto_gate`、`macho_lto_staticlib`、`wasm_js_interop`、`wasm_roots` |
 | `scripts/` | 结构化差分与独立语料 | `difftestx_corpus`、`septest`、`vfe_fixtures` |
 
