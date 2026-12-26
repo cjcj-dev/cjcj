@@ -2094,6 +2094,10 @@ static bool inlineCangjieRuntimeLeaves(Module &M) {
       M.getModuleFlag("CJ.CangjieRuntimeABI"));
   if (!Flag || !Flag->isOne())
     return false;
+  const Triple TT(M.getTargetTriple());
+  if (M.getDataLayout().getPointerSizeInBits(0) != 64 ||
+      (TT.getArch() != Triple::x86_64 && !TT.isAArch64()))
+    return false;
 
   bool Changed = false;
   for (Function &F : M) {
