@@ -292,6 +292,27 @@ class TypeCheckBuiltinExprTest {
     }
 
     @TestCase
+    func chkSizedArrayElementChecksUnnamedLambdaAsInitializerFunction(): Unit {
+        let tm = TypeManager()
+        let int64Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let cstringTy = TypeManager.GetCStringTy()
+        let arrTy = tm.GetArrayTy(cstringTy, 1u64)
+        let (diag, rec, fid) = MakeDiagSetup()
+        let lambda = LambdaExpr()
+        let lambdaArg = FuncArg()
+        lambdaArg.expr = Some(lambda)
+        let ae = MakeArrayExpr(fid, arrTy, [MakeArg(fid, 10, int64Ty), lambdaArg])
+        let checked = ArrayList<Ty>()
+        @Expect(ChkSizedArrayElement(tm, cstringTy, ae, { expectedTy: Ty, _: FuncArg =>
+            checked.add(expectedTy)
+            true
+        }, diag), true)
+        @Expect(checked.size, 1)
+        @Assert(checked[0].IsFunc())
+        @Expect(rec.kinds.isEmpty())
+    }
+
+    @TestCase
     func chkSizedArrayWithoutElemTyEmitsAllThreeErrorPaths(): Unit {
         let tm = TypeManager()
         let int64Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)

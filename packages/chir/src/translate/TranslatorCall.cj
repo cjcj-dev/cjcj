@@ -697,17 +697,18 @@ extend Translator {
 
     private func GetMemberFuncCallerInstType(expr: AstCallExpr, needExactTy!: Bool = true): Option<ChirTypeId> {
         var callerType: Option<ChirTypeId> = None
+        let callerKind = DefaultArgCallerKind(expr)
         if (let Some(base) <- expr.baseFunc) {
-            if (let Some(memAccess) <- (base as AstMemberAccess)) {
+            // Package-qualified constructors have a package reference as their syntactic base.
+            // That reference intentionally has InvalidTy; the constructed type is the receiver.
+            if (callerKind == 1) {
+                callerType = Some(TranslateType(expr))
+            } else if (callerKind == 2 && let Some(memAccess) <- (base as AstMemberAccess)) {
                 if (!TranslatorAST.IsPackageMemberAccess(memAccess)) {
                     let baseExpr = TranslatorAST.RequireExpr(memAccess.baseExpr, "member function caller base")
                     callerType = Some(TranslateType(baseExpr))
-                } else if (TranslatorAST.IsCallingConstructor(expr)) {
-                    callerType = Some(TranslateType(expr))
                 }
-            } else if (TranslatorAST.IsCallingConstructor(expr)) {
-                callerType = Some(TranslateType(expr))
-            } else if (let Some(resolvedFunction) <- expr.resolvedFunction) {
+            } else if (callerKind == 2 && let Some(resolvedFunction) <- expr.resolvedFunction) {
                 if (let Some(outerDecl) <- resolvedFunction.outerDecl) {
                     if (outerDecl.IsNominalDecl()) {
                         let outerDef = types.ReadFunction(CurrentFunction()).owner
@@ -774,6 +775,16 @@ extend Translator {
             }
         }
         return callerType
+    }
+
+    // 0 = static/receiverless, 1 = constructor receiver is the call result, 2 = ordinary member receiver.
+    // Package-qualified syntax must not override the resolved call kind: its package ref has InvalidTy.
+    internal static func DefaultArgCallerKind(expr: AstCallExpr): Int64 {
+        if (TranslatorAST.IsCallingConstructor(expr)) { return 1 }
+        if (let Some(resolvedFunction) <- expr.resolvedFunction) {
+            if (resolvedFunction.TestAttr(AstAttribute.STATIC)) { return 0 }
+        }
+        return 2
     }
 
     private func TranslateOneCallArg(expr: AstCallExpr, calleeDecl: AstFuncDecl, arg: AstFuncArg, idx: Int64,

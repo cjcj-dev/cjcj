@@ -442,15 +442,27 @@ public func ChkArrayLit(typeManager: TypeManager, target: Ty, arrayLit: ArrayLit
 // C++ src/Sema/TypeCheckBuiltinExpr.cpp:170-191 TypeCheckerImpl::ChkSizedArrayElement.
 public func ChkSizedArrayElement(typeManager: TypeManager, elemTargetTy: Ty, arrayExpr: ArrayExpr,
     checker: CallArgChecker, diag: BasicDiagnosticEngine): Bool {
-    try (scope = PData.CommitScope(typeManager.constraints)) {
-        try (suppressor = DiagSuppressor(diag)) {
-            if (checker(elemTargetTy, arrayExpr.args[1])) {
-                suppressor.ReportDiag()
-                arrayExpr.initFunc = None
-                return true
-            }
+    // An unnamed lambda is the initializer-function form. Probing it as a repeated element first
+    // type-checks its body against the element type and can leave builtin constructor references
+    // invalid when the function-form check follows. A named `repeat:` lambda remains a value and
+    // keeps the ordinary element-form probe below.
+    var isLambdaInitializer = false
+    if (arrayExpr.args.size > 1 && arrayExpr.args[1].name.Empty()) {
+        if (let Some(expr) <- arrayExpr.args[1].expr) {
+            isLambdaInitializer = expr.astKind == ASTKind.LAMBDA_EXPR
         }
-        PData.Reset(typeManager.constraints)
+    }
+    if (!isLambdaInitializer) {
+        try (scope = PData.CommitScope(typeManager.constraints)) {
+            try (suppressor = DiagSuppressor(diag)) {
+                if (checker(elemTargetTy, arrayExpr.args[1])) {
+                    suppressor.ReportDiag()
+                    arrayExpr.initFunc = None
+                    return true
+                }
+            }
+            PData.Reset(typeManager.constraints)
+        }
     }
     let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     let expectedExprTy = typeManager.GetFunctionTy([sizeTy], elemTargetTy)
