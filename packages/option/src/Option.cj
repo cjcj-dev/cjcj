@@ -3,6 +3,7 @@ package cjcj::option
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
+import cjcj::basic.tr
 import cjcj::utils.AccessResultType as UtilsAccessResultType
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.CJC_ASSERT
@@ -771,7 +772,10 @@ public open class GlobalOptions <: Option {
     }
 
     private func ErrorExperimentalOption(argName: String): Unit {
-        Errorln(argName + " is an experimental feature. \"--experimental\" option is required to enable experimental features.")
+        Errorln(tr(
+            argName + " is an experimental feature. \"--experimental\" option is required to enable experimental features.",
+            argName + " 是实验性功能。启用实验性功能需要使用 \"--experimental\" 选项。"
+        ))
     }
 
     private func TryParseOption(arg: OptionArgInstance, argList: ArgList): Bool {
@@ -793,7 +797,10 @@ public open class GlobalOptions <: Option {
             }
             if (let Some(optionValue) <- matchedValue) {
                 if (CANGJIE_VISIBLE_OPTIONS_ONLY && !optionValueBelongsGroup(optionValue.groups, Group.VISIBLE)) {
-                    Errorln("invalid value: '" + optionValue.value + "'")
+                    Errorln(tr(
+                        "invalid value: '" + optionValue.value + "'",
+                        "值无效：'" + optionValue.value + "'"
+                    ))
                     return false
                 }
                 if (!experimentalMode && !optionValueBelongsGroup(optionValue.groups, Group.STABLE)) {
@@ -1209,7 +1216,7 @@ public open class GlobalOptions <: Option {
                 return Some(parsedValue)
             }
         }
-        Errorln("The value of " + arg.name + " is invalid.")
+        Errorln(tr("The value of " + arg.name + " is invalid.", arg.name + " 的值无效。"))
         return None
     }
 
@@ -1339,7 +1346,10 @@ public open class GlobalOptions <: Option {
             for (packagePath in packagePaths) {
                 let canonical = GetAbsPath(packagePath) ?? NormalizePath(packagePath)
                 if (containsString(seenPaths, canonical)) {
-                    Errorln("duplicate package path '" + packagePath + "' specified with '-p'")
+                    Errorln(tr(
+                        "duplicate package path '" + packagePath + "' specified with '-p'",
+                        "使用 '-p' 指定了重复的包路径 '" + packagePath + "'"
+                    ))
                     return false
                 }
                 seenPaths.add(canonical)
@@ -1372,7 +1382,10 @@ public open class GlobalOptions <: Option {
     private func ReprocessOutputs(): Bool {
         if (let Some(dir) <- outputDir.ToOption()) {
             if (IsAbsolutePath(output)) {
-                Errorln("'-o' does not accept absolute path when '--output-dir' is specified")
+                Errorln(tr(
+                    "'-o' does not accept absolute path when '--output-dir' is specified",
+                    "指定 '--output-dir' 时，'-o' 不接受绝对路径"
+                ))
                 return false
             }
             output = JoinPath(dir, output)
@@ -1387,7 +1400,10 @@ public open class GlobalOptions <: Option {
         output = if (outputIsDir) { saveDirAbs } else { JoinPath(saveDirAbs, GetFileName(output)) }
         if (!CheckOutputPathLength()) { return false }
         if (!compileMacroPackage && StartsWith(GetFileName(output), "lib-macro_")) {
-            Errorln("Cannot support specify file prefix 'lib-macro_' without '--compile-macro' option.")
+                Errorln(tr(
+                    "Cannot support specify file prefix 'lib-macro_' without '--compile-macro' option.",
+                    "未使用 '--compile-macro' 选项时，不能指定文件前缀 'lib-macro_'。"
+                ))
             return false
         }
         return true

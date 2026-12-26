@@ -14,6 +14,54 @@ private func placeholderCount(value: String): Int64 {
     return count
 }
 
+private func placeholderSignature(value: String): String {
+    var sequential: Int64 = 0
+    var positional: Int64 = 0
+    var named: Int64 = 0
+    var percent: Int64 = 0
+    var pos: Int64 = 0
+    while (let Some(found) <- value.indexOf("%s", pos)) {
+        sequential++
+        pos = found + 2
+    }
+    for (token in ["%1$s", "%2$s", "%3$s", "%4$s", "%5$s", "%6$s", "%7$s", "%8$s", "%9$s"]) {
+        pos = 0
+        while (let Some(found) <- value.indexOf(token, pos)) {
+            positional++
+            pos = found + token.size
+        }
+    }
+    pos = 0
+    while (let Some(found) <- value.indexOf("%m", pos)) {
+        named++
+        pos = found + 2
+    }
+    pos = 0
+    while (let Some(found) <- value.indexOf("%p", pos)) {
+        percent++
+        pos = found + 2
+    }
+    return "total=" + (sequential + positional).toString() + ";m=" + named.toString() +
+        ";p=" + percent.toString() + ";mixed=" + (sequential > 0 && positional > 0).toString()
+}
+
+private func hasCjk(value: String): Bool {
+    for (rune in value.runes()) {
+        let code = UInt32(rune)
+        if (code >= 0x3400u32 && code <= 0x9fffu32) { return true }
+    }
+    return false
+}
+
+private func assertLocalizedField(english: String, localized: String): Unit {
+    @Assert(!localized.contains("中文："))
+    @Expect(placeholderSignature(localized), placeholderSignature(english))
+    @Assert(!placeholderSignature(localized).endsWith("mixed=true"))
+    if (!localized.isEmpty() && localized != "%s") {
+        @Assert(hasCjk(localized))
+    }
+}
+
 @Test
 class I18nTest {
     private func restoreVariable(name: String, previous: Option<String>): Unit {
@@ -71,9 +119,18 @@ class I18nTest {
         @Expect(errorData.Get().size, 1064)
         @Expect(errorDataZh.Get().size, 1064)
         for (index in 0..errorDataZh.Get().size) {
+            let english = errorData[index]
             let localized = errorDataZh[index]
-            @Assert(!localized.message.isEmpty())
-            @Expect(placeholderCount(localized.message), placeholderCount(errorData[index].message))
+            if (!english.message.isEmpty()) {
+                @Assert(!localized.message.isEmpty())
+                @Assert(localized.message != english.message)
+            }
+            assertLocalizedField(english.message, localized.message)
+            assertLocalizedField(english.mainHint, localized.mainHint)
+            @Expect(localized.otherHints.size, english.otherHints.size)
+            for (hintIndex in 0..english.otherHints.size) {
+                assertLocalizedField(english.otherHints[hintIndex], localized.otherHints[hintIndex])
+            }
         }
     }
 }

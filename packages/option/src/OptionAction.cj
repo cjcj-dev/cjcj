@@ -82,7 +82,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     let id = arg.info.GetID()
     if (id == ID.OUTPUT_FILE) {
         if (arg.value.isEmpty()) {
-            Errorln("'" + arg.name + "' requires a non-empty value.")
+            Errorln(tr("'" + arg.name + "' requires a non-empty value.", "'" + arg.name + "' 需要非空值。"))
             return handled(success: false)
         }
         opts.output = arg.value
@@ -108,13 +108,19 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         if (let Some(pluginPath) <- opts.CheckInputFilePath(arg.value)) {
             let suffix = GetSharedLibraryExtension(opts.host.os)
             if ("." + GetFileExtension(pluginPath) != suffix) {
-                Errorln("'" + arg.name + "' requires a dynamic library path with '" + suffix + "' suffix.")
+                Errorln(tr(
+                    "'" + arg.name + "' requires a dynamic library path with '" + suffix + "' suffix.",
+                    "'" + arg.name + "' 需要以 '" + suffix + "' 为后缀的动态库路径。"
+                ))
                 return handled(success: false)
             }
             opts.pluginPaths.add(pluginPath)
             return handled()
         }
-        Errorln("'" + arg.name + "' only accepts an existing dynamic library path.")
+        Errorln(tr(
+            "'" + arg.name + "' only accepts an existing dynamic library path.",
+            "'" + arg.name + "' 只接受已存在的动态库路径。"
+        ))
         return handled(success: false)
     }
     if (id == ID.COMMON_PART_CJO || id == ID.COMMON_PART_CHIR) {
@@ -205,7 +211,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.WASM_FP16) { opts.wasmFp16 = true; return handled() }
     if (id == ID.WASM_WIT || id == ID.WASM_WORLD || id == ID.WASM_ADAPTER) {
         if (arg.value.isEmpty()) {
-            Errorln("Option '" + arg.name + "' requires a non-empty value.")
+            Errorln(tr("Option '" + arg.name + "' requires a non-empty value.", "选项 '" + arg.name + "' 需要非空值。"))
             return handled(success: false)
         }
         if (id == ID.WASM_WIT) { opts.wasmWit = arg.value }
@@ -433,7 +439,7 @@ private func parseMockMode(opts: GlobalOptions, value: String): ActionResult {
 private func parseCustomOptimization(opts: GlobalOptions, value: String): ActionResult {
     if (let Some(level) <- UtilsTryParseInt(value)) {
         if (level < 0) {
-            Errorln("Optimization level " + value + " is invalid")
+            Errorln(tr("Optimization level " + value + " is invalid", "优化级别 " + value + " 无效"))
             return handled(success: false)
         }
         if (level == 0) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O0)) }
@@ -441,7 +447,7 @@ private func parseCustomOptimization(opts: GlobalOptions, value: String): Action
         if (level == 2) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O2)) }
         return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O3))
     }
-    Errorln("Optimization level " + value + " is invalid")
+    Errorln(tr("Optimization level " + value + " is invalid", "优化级别 " + value + " 无效"))
     return handled(success: false)
 }
 
@@ -483,13 +489,13 @@ private func parseErrorLimit(opts: GlobalOptions, arg: OptionArgInstance): Actio
     }
     if (let Some(limit) <- UtilsTryParseInt(arg.value)) {
         if (limit < 0) {
-            Errorln("The value of " + arg.name + " is invalid.")
+            Errorln(tr("The value of " + arg.name + " is invalid.", arg.name + " 的值无效。"))
             return handled(success: false)
         }
         opts.errorCountLimit = MaybeUInt64(UInt64(limit))
         return handled()
     }
-    Errorln("The value of " + arg.name + " is invalid.")
+    Errorln(tr("The value of " + arg.name + " is invalid.", arg.name + " 的值无效。"))
     return handled(success: false)
 }
 
@@ -614,25 +620,40 @@ private func isValidRuntimeConfigValue(name: String, value: String): Bool {
 private func parseRuntimeConfig(opts: GlobalOptions, rawValue: String): ActionResult {
     let parts = SplitString(rawValue, "=")
     if (parts.size != 2) {
-        Errorln("Option '--runtime-config' requires exactly one name=value pair.")
+        Errorln(tr(
+            "Option '--runtime-config' requires exactly one name=value pair.",
+            "选项 '--runtime-config' 必须恰好包含一个 name=value 对。"
+        ))
         return handled(success: false)
     }
     let name = parts[0].trimAscii()
     let value = if (name == "cjSoftMaxHeapSize") { parts[1] } else { parts[1].trimAscii() }
     if (name.isEmpty() || value.isEmpty()) {
-        Errorln("Option '--runtime-config' requires a non-empty name and value.")
+        Errorln(tr(
+            "Option '--runtime-config' requires a non-empty name and value.",
+            "选项 '--runtime-config' 需要非空的名称和值。"
+        ))
         return handled(success: false)
     }
     if (!isSupportedRuntimeConfig(name)) {
-        Errorln("Unsupported compile-time runtime config: '" + name + "'.")
+        Errorln(tr(
+            "Unsupported compile-time runtime config: '" + name + "'.",
+            "不支持的编译时运行时配置：'" + name + "'。"
+        ))
         return handled(success: false)
     }
     if (opts.runtimeConfigs.contains(name)) {
-        Errorln("Duplicate compile-time runtime config: '" + name + "'.")
+        Errorln(tr(
+            "Duplicate compile-time runtime config: '" + name + "'.",
+            "重复的编译时运行时配置：'" + name + "'。"
+        ))
         return handled(success: false)
     }
     if (!isValidRuntimeConfigValue(name, value)) {
-        Errorln("Invalid value '" + value + "' for compile-time runtime config '" + name + "'.")
+        Errorln(tr(
+            "Invalid value '" + value + "' for compile-time runtime config '" + name + "'.",
+            "编译时运行时配置 '" + name + "' 的值 '" + value + "' 无效。"
+        ))
         return handled(success: false)
     }
     opts.runtimeConfigs.add(name, value)
@@ -943,7 +964,7 @@ private func parseOverflowStrategy(opts: GlobalOptions, value: String): ActionRe
 private func parseSancovLevel(opts: GlobalOptions, value: String): ActionResult {
     if (let Some(level) <- UtilsTryParseInt(value)) {
         if (level < 0) {
-            Errorln("Sancov level " + value + " is invalid")
+            Errorln(tr("Sancov level " + value + " is invalid", "Sancov 级别 " + value + " 无效"))
             return handled(success: false)
         }
         if (level == 0) { opts.sancovOption.SetSancovLevel(SanitizerCoverageType.SCK_NONE); return handled() }
@@ -951,7 +972,7 @@ private func parseSancovLevel(opts: GlobalOptions, value: String): ActionResult 
         opts.sancovOption.SetSancovLevel(SanitizerCoverageType.SCK_BB)
         return handled()
     }
-    Errorln("Sancov level " + value + " is invalid")
+    Errorln(tr("Sancov level " + value + " is invalid", "Sancov 级别 " + value + " 无效"))
     return handled(success: false)
 }
 
@@ -995,15 +1016,18 @@ public func TryParseUInt64(value: String): ?UInt64 {
 private func parseJobsValue(optionName: String, value: String, clampToHardware!: Bool = true): ?UInt64 {
     let maxLen: Int64 = 9
     if (value.isEmpty()) {
-        Errorln("'" + optionName + "' requires a non-empty value.")
+        Errorln(tr("'" + optionName + "' requires a non-empty value.", "'" + optionName + "' 需要非空值。"))
         return None
     }
     if (!isAsciiDigitsOnly(value)) {
-        Errorln("'" + optionName + "' only accepts a positive integer number as value.")
+        Errorln(tr(
+            "'" + optionName + "' only accepts a positive integer number as value.",
+            "'" + optionName + "' 的值必须是正整数。"
+        ))
         return None
     }
     if (value.size > maxLen) {
-        Errorln("'" + optionName + "' gets an invalid number input.")
+        Errorln(tr("'" + optionName + "' gets an invalid number input.", "'" + optionName + "' 收到无效的数字输入。"))
         return None
     }
     let parsedValue = UInt64.tryParse(value, radix: 10) ?? return None

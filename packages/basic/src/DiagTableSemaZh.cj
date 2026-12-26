@@ -150,7 +150,7 @@ struct SemaMessagesZh {
     static const sema_meet_constraint_indirectly = "满足 'extend' 约束的类型不能在 '@Java' 泛型中使用"
     static const sema_static_member_in_interface_must_has_body = "'@Java' 带注释的接口中的 static 函数必须具有主体"
     static const sema_extend_a_java_type = "用 '@Java' 注解的类型无法扩展"
-    static const sema_generic_upper_bounds_must_be_java_in_java = "通用类型's upper bound in types annotated with '@Java' should be annotated with '@Java'也是如此"
+    static const sema_generic_upper_bounds_must_be_java_in_java = "用 '@Java' 注释的类型中的泛型上限也必须使用 '@Java' 注释"
     static const sema_define_java_annotation = "用 '@Java' 注解的类型不能与 '@Annotation' 一起注解"
     static const sema_invalid_use_of_java_annotation = "导入的Java注释只能与用'@Java'注释的类型一起使用"
     static const sema_invalid_use_of_annotation_jffi = "只有导入的 Java 注释可以与使用 '@Java' 注释的类型一起使用"

@@ -1,7 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
-import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor}
+import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor, tr}
 import cjcj::frontend_tool.FrontendOutputs
 import cjcj::option.{AppendTargetFeatures, Errorln, GlobalOptions, ID, OptionArgInstance, OutputMode,
     ValidateTargetFeatures, Warningln}
@@ -182,31 +182,31 @@ public class DriverOptions <: FrontendOutputs {
         }
         if (!(enableLayoutObfuscation ?? false)) {
             if (let Some(_) <- layoutObfInputSymMappingFiles) {
-                Errorln("Input symbol mapping files can be specified only when layout obfuscation is enabled.")
+                Errorln(tr("Input symbol mapping files can be specified only when layout obfuscation is enabled.", "只有启用布局混淆后才能指定输入符号映射文件。"))
                 return false
             }
             if (let Some(_) <- layoutObfOutputSymMappingFile) {
-                Errorln("Output symbol mapping file can be specified only when layout obfuscation is enabled.")
+                Errorln(tr("Output symbol mapping file can be specified only when layout obfuscation is enabled.", "只有启用布局混淆后才能指定输出符号映射文件。"))
                 return false
             }
             if (let Some(_) <- layoutObfUserMappingFile) {
-                Errorln("User-defined symbol mapping file can be specified only when layout obfuscation is enabled.")
+                Errorln(tr("User-defined symbol mapping file can be specified only when layout obfuscation is enabled.", "只有启用布局混淆后才能指定用户定义的符号映射文件。"))
                 return false
             }
             if (let Some(_) <- enableObfExportSyms) {
-                Errorln("You can set whether to obfuscate export symbols only when layout obfuscation is enabled.")
+                Errorln(tr("You can set whether to obfuscate export symbols only when layout obfuscation is enabled.", "只有启用布局混淆后才能设置是否混淆导出符号。"))
                 return false
             }
             if (let Some(_) <- enableObfLineNumber) {
-                Errorln("You can set whether to obfuscate line number only when layout obfuscation is enabled.")
+                Errorln(tr("You can set whether to obfuscate line number only when layout obfuscation is enabled.", "只有启用布局混淆后才能设置是否混淆行号。"))
                 return false
             }
             if (let Some(_) <- enableObfSourcePath) {
-                Errorln("You can set whether to obfuscate source path only when layout obfuscation is enabled.")
+                Errorln(tr("You can set whether to obfuscate source path only when layout obfuscation is enabled.", "只有启用布局混淆后才能设置是否混淆源路径。"))
                 return false
             }
             if (let Some(_) <- layoutObfSymPrefix) {
-                Errorln("Symbol prefix can be specified only when layout obfuscation is enabled.")
+                Errorln(tr("Symbol prefix can be specified only when layout obfuscation is enabled.", "只有启用布局混淆后才能指定符号前缀。"))
                 return false
             }
         }
@@ -243,7 +243,10 @@ public class DriverOptions <: FrontendOutputs {
     private func SetupSysroot(): Bool {
         // --target can follow --sysroot. Never substitute the bundled P2 libraries on error.
         if (target.IsWasiComponent() && invalidSysroot) {
-            Errorln("Invalid --sysroot for wasm32-" + target.OSToString() + ".")
+            Errorln(tr(
+                "Invalid --sysroot for wasm32-" + target.OSToString() + ".",
+                "wasm32-" + target.OSToString() + " 的 --sysroot 无效。"
+            ))
             return false
         }
         if (!customizedSysroot && target.IsMacOS() && environment.macOSSDKRoot.hasValue) {
@@ -265,11 +268,17 @@ public class DriverOptions <: FrontendOutputs {
     private func CheckSanitizerRPath(): Bool {
         if (!sanitizerEnableRpath) { return true }
         if (!EnableSanitizer()) {
-            Errorln("Option '--sanitize-set-rpath' can only be enabled along with '--sanitize'")
+            Errorln(tr(
+                "Option '--sanitize-set-rpath' can only be enabled along with '--sanitize'",
+                "选项 '--sanitize-set-rpath' 只能与 '--sanitize' 一起启用"
+            ))
             return false
         }
         if (useRuntimeRpath) {
-            Errorln("Option '--sanitize-set-rpath' and '--set-runtime-rpath' cannot be enabled together.")
+            Errorln(tr(
+                "Option '--sanitize-set-rpath' and '--set-runtime-rpath' cannot be enabled together.",
+                "选项 '--sanitize-set-rpath' 与 '--set-runtime-rpath' 不能同时启用。"
+            ))
             return false
         }
         if (IsCrossCompiling()) {
