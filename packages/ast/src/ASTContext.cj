@@ -616,6 +616,10 @@ public class ASTContext {
     public let declMap: HashMap<Names, ArrayList<Decl>>
     public let enumConstructors: HashMap<String, HashMap<UInt64, ArrayList<Decl>>>
     private let varDeclToVarWithPatternDeclMap: ArrayList<OuterVarWithPatternDecl>
+    // The list above preserves insertion order for legacy consumers. Lookups during
+    // name resolution are keyed by the stable declaration identity, so keep a direct
+    // index to avoid rescanning every previously seen pattern declaration.
+    private let varDeclToVarWithPatternDeclIndex: HashMap<Int64, VarWithPatternDecl>
 
     public init(pkg: Package) {
         nodeIds = ASTNodeIdOwner()
@@ -642,6 +646,7 @@ public class ASTContext {
         declMap = HashMap<Names, ArrayList<Decl>>()
         enumConstructors = HashMap<String, HashMap<UInt64, ArrayList<Decl>>>()
         varDeclToVarWithPatternDeclMap = ArrayList<OuterVarWithPatternDecl>()
+        varDeclToVarWithPatternDeclIndex = HashMap<Int64, VarWithPatternDecl>()
         curPackage = pkg
         fullPackageName = pkg.fullPackageName
         Reset()
@@ -675,6 +680,7 @@ public class ASTContext {
         declMap = parent.declMap
         enumConstructors = parent.enumConstructors
         varDeclToVarWithPatternDeclMap = parent.varDeclToVarWithPatternDeclMap
+        varDeclToVarWithPatternDeclIndex = parent.varDeclToVarWithPatternDeclIndex
         curPackage = parent.curPackage
         fullPackageName = parent.fullPackageName
         currentScopeLevel = parent.currentScopeLevel
@@ -773,6 +779,7 @@ public class ASTContext {
         declMap.clear()
         enumConstructors.clear()
         varDeclToVarWithPatternDeclMap.clear()
+        varDeclToVarWithPatternDeclIndex.clear()
     }
 
     public static func GetPackageName(node: Option<Node>): String {
@@ -1010,20 +1017,17 @@ public class ASTContext {
             let entry = varDeclToVarWithPatternDeclMap[idx]
             if (entry.varDecl == vd) {
                 entry.patternDecl = vpd
+                varDeclToVarWithPatternDeclIndex[vd.objectId] = vpd
                 return
             }
             idx++
         }
         varDeclToVarWithPatternDeclMap.add(OuterVarWithPatternDecl(vd, vpd))
+        varDeclToVarWithPatternDeclIndex[vd.objectId] = vpd
     }
 
     public func GetOuterVarDeclAbstract(vd: VarDecl): VarDeclAbstract {
-        for (entry in varDeclToVarWithPatternDeclMap) {
-            if (entry.varDecl == vd) {
-                return entry.patternDecl
-            }
-        }
-        return vd
+        return varDeclToVarWithPatternDeclIndex.get(vd.objectId) ?? vd
     }
 
     public func IsEnumConstructor(name: String): Bool {

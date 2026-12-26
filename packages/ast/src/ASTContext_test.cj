@@ -113,6 +113,28 @@ public class TypeCheckCacheRetirementTest {
 }
 
 @Test
+public class OuterVarPatternIndexTest {
+    @TestCase
+    public func indexesPatternDeclarationsByIdentityAndResets(): Unit {
+        let context = ASTContext(Package())
+        let variable = VarDecl()
+        let first = VarWithPatternDecl()
+        let second = VarWithPatternDecl()
+
+        @Expect(refEq(context.GetOuterVarDeclAbstract(variable), variable), true)
+        context.StoreOuterVarWithPatternDecl(variable, first)
+        @Expect(refEq(context.GetOuterVarDeclAbstract(variable), first), true)
+        context.StoreOuterVarWithPatternDecl(variable, second)
+        @Expect(refEq(context.GetOuterVarDeclAbstract(variable), second), true)
+
+        let overlay = context.ForkForBodyOverlay()
+        @Expect(refEq(overlay.GetOuterVarDeclAbstract(variable), second), true)
+        context.Reset()
+        @Expect(refEq(context.GetOuterVarDeclAbstract(variable), variable), true)
+    }
+}
+
+@Test
 public class ASTContextNodeFactsTest {
     @TestCase
     public func reachabilityDistinguishesAbsentFalseAndTrueAcrossWords(): Unit {

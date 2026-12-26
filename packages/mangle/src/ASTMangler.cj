@@ -50,51 +50,51 @@ private func MangleBuiltinTypeImpl(typeName: String): Option<String> {
 
 private func MangleRefTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as RefType).getOrThrow()
-    var mangledName = MangleName(typeAnnotation.ref.identifier.Val())
+    let mangledName = StringBuilder(MangleName(typeAnnotation.ref.identifier.Val()))
     if (!typeAnnotation.typeArguments.isEmpty()) {
-        mangledName += MANGLE_LT_PREFIX
+        mangledName.append(MANGLE_LT_PREFIX)
         for (arg in typeAnnotation.typeArguments) {
-            mangledName += MangleAstType(arg)
+            mangledName.append(MangleAstType(arg))
         }
-        mangledName += MANGLE_GT_PREFIX
+        mangledName.append(MANGLE_GT_PREFIX)
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleParenTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as ParenType).getOrThrow()
-    var mangledName = MANGLE_PAREN_PREFIX + MANGLE_WILDCARD_PREFIX
+    let mangledName = StringBuilder(MANGLE_PAREN_PREFIX + MANGLE_WILDCARD_PREFIX)
     if (let Some(inner) <- typeAnnotation.innerType) {
-        mangledName += MangleAstType(inner)
+        mangledName.append(MangleAstType(inner))
     } else {
         throw IllegalArgumentException("Parenthesized type annotation has no inner type.")
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleOptionTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as OptionType).getOrThrow()
-    var mangledName = MANGLE_OPTION_PREFIX + "${typeAnnotation.questNum}" + MANGLE_WILDCARD_PREFIX
+    let mangledName = StringBuilder(MANGLE_OPTION_PREFIX + "${typeAnnotation.questNum}" + MANGLE_WILDCARD_PREFIX)
     if (let Some(component) <- typeAnnotation.componentType) {
-        mangledName += MangleAstType(component)
+        mangledName.append(MangleAstType(component))
     } else {
         throw IllegalArgumentException("Option type annotation has no component type.")
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleFuncTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as FuncType).getOrThrow()
-    var mangledName = if (typeAnnotation.isC) { MANGLE_AST_CFUNC_PREFIX } else { MANGLE_AST_FUNC_PREFIX }
+    let mangledName = StringBuilder(if (typeAnnotation.isC) { MANGLE_AST_CFUNC_PREFIX } else { MANGLE_AST_FUNC_PREFIX })
     if (let Some(ret) <- typeAnnotation.retType) {
-        mangledName += MangleAstType(ret)
+        mangledName.append(MangleAstType(ret))
     } else {
         throw IllegalArgumentException("Function type annotation has no return type.")
     }
     for (param in typeAnnotation.paramTypes) {
-        mangledName += MangleAstType(param)
+        mangledName.append(MangleAstType(param))
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleConstantTypeAnnotation(typeNode: Type): String {
@@ -104,46 +104,46 @@ private func MangleConstantTypeAnnotation(typeNode: Type): String {
 
 private func MangleVArrayTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as VArrayType).getOrThrow()
-    var mangledName = MANGLE_VARRAY_PREFIX + MANGLE_WILDCARD_PREFIX
+    let mangledName = StringBuilder(MANGLE_VARRAY_PREFIX + MANGLE_WILDCARD_PREFIX)
     if (let Some(typeArg) <- typeAnnotation.typeArgument) {
-        mangledName += MangleAstType(typeArg)
+        mangledName.append(MangleAstType(typeArg))
     } else {
         throw IllegalArgumentException("VArray type annotation has no element type.")
     }
     if (let Some(constantType) <- typeAnnotation.constantType) {
-        mangledName += MangleAstType(constantType)
+        mangledName.append(MangleAstType(constantType))
     } else {
         throw IllegalArgumentException("VArray type annotation has no constant size type.")
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleTupleTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as TupleType).getOrThrow()
-    var mangledName = MANGLE_TUPLE_PREFIX + "${typeAnnotation.fieldTypes.size}" + MANGLE_WILDCARD_PREFIX
+    let mangledName = StringBuilder(MANGLE_TUPLE_PREFIX + "${typeAnnotation.fieldTypes.size}" + MANGLE_WILDCARD_PREFIX)
     for (field in typeAnnotation.fieldTypes) {
-        mangledName += MangleAstType(field)
+        mangledName.append(MangleAstType(field))
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 private func MangleQualifiedTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as QualifiedType).getOrThrow()
-    var mangledName = MANGLE_QUALIFIED_PREFIX
+    let mangledName = StringBuilder(MANGLE_QUALIFIED_PREFIX)
     if (let Some(baseType) <- typeAnnotation.baseType) {
-        mangledName += MangleAstType(baseType)
+        mangledName.append(MangleAstType(baseType))
     } else {
         throw IllegalArgumentException("Qualified type annotation has no base type.")
     }
-    mangledName += MANGLE_DOT_PREFIX + MangleName(typeAnnotation.field.Val())
+    mangledName.append(MANGLE_DOT_PREFIX + MangleName(typeAnnotation.field.Val()))
     if (!typeAnnotation.typeArguments.isEmpty()) {
-        mangledName += MANGLE_LT_PREFIX
+        mangledName.append(MANGLE_LT_PREFIX)
         for (arg in typeAnnotation.typeArguments) {
-            mangledName += MangleAstType(arg)
+            mangledName.append(MangleAstType(arg))
         }
-        mangledName += MANGLE_GT_PREFIX
+        mangledName.append(MANGLE_GT_PREFIX)
     }
-    return mangledName
+    return mangledName.toString()
 }
 
 public func MangleAstType(typeAnnotation: Type): String {
@@ -164,16 +164,16 @@ public func MangleAstType(typeAnnotation: Type): String {
 }
 
 private func MangleAccessibility(decl: Decl): String {
-    var res = ""
+    let res = StringBuilder()
     for (mod in decl.modifiers) {
         match (mod.modifier) {
-            case TokenKind.PUBLIC => res += MANGLE_PUBLIC_PREFIX
-            case TokenKind.PROTECTED => res += MANGLE_PROTECTED_PREFIX
-            case TokenKind.PRIVATE => res += MANGLE_PRIVATE_PREFIX
+            case TokenKind.PUBLIC => res.append(MANGLE_PUBLIC_PREFIX)
+            case TokenKind.PROTECTED => res.append(MANGLE_PROTECTED_PREFIX)
+            case TokenKind.PRIVATE => res.append(MANGLE_PRIVATE_PREFIX)
             case _ => ()
         }
     }
-    return res
+    return res.toString()
 }
 
 private func MangleDeclAstKind(kind: ASTKind): String {
@@ -213,7 +213,7 @@ private func sortedStrings(values: ArrayList<String>): ArrayList<String> {
 // Direct AST implementation: upstream src/Mangle/ASTMangler.cpp:245-552.
 private class ASTManglerImpl {
     private let fullPackageName: String
-    private var mangled: String = ""
+    private var mangled = StringBuilder()
     private let wildcardMap: HashMap<String, Int64> = HashMap<String, Int64>()
 
     public init(fullPackageName: String) {
@@ -229,8 +229,8 @@ private class ASTManglerImpl {
             MangleDeclCommon(decl)
         }
         // C++ moves the result out of Impl; String is a value in Cangjie.
-        let result = mangled
-        mangled = ""
+        let result = mangled.toString()
+        mangled = StringBuilder()
         return result
     }
 
@@ -244,58 +244,60 @@ private class ASTManglerImpl {
 
     private func MangleFuncParameters(params: ArrayList<FuncParam>): Unit {
         for (param in params) {
-            if (let Some(ty) <- param.typeNode) { mangled += MangleAstType(ty) }
-            if (param.isMemberParam || param.isNamedParam) { mangled += "!" }
+            if (let Some(ty) <- param.typeNode) { mangled.append(MangleAstType(ty)) }
+            if (param.isMemberParam || param.isNamedParam) { mangled.append("!") }
             if (param.isMemberParam && param.hasLetOrVar) {
-                mangled += MangleAccessibility(param)
-                mangled += if (param.isVar) { MANGLE_VARIABLE_PREFIX } else { MANGLE_LET_PREFIX }
+                mangled.append(MangleAccessibility(param))
+                mangled.append(if (param.isVar) { MANGLE_VARIABLE_PREFIX } else { MANGLE_LET_PREFIX })
             }
             if (param.isMemberParam || param.isNamedParam) {
-                mangled += MangleName(param.identifier.Val())
-                if (param.assignment.isSome()) { mangled += "=" }
+                mangled.append(MangleName(param.identifier.Val()))
+                if (param.assignment.isSome()) { mangled.append("=") }
             }
         }
     }
 
     private func MangleDeclCommon(decl: Decl): Unit {
-        mangled += MangleFullPackageName(decl)
+        mangled.append(MangleFullPackageName(decl))
         MangleExtendLiteralIfInExtend(decl)
         MangleNestedDecl(decl)
         let useInternalIdent = decl.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.MAIN_ENTRY) &&
             decl.astKind != ASTKind.PRIMARY_CTOR_DECL
-        mangled += MangleName(if (useInternalIdent) {
+        mangled.append(MangleName(if (useInternalIdent) {
             MANGLE_LT_PREFIX + decl.identifier.Val() + MANGLE_GT_PREFIX
-        } else { decl.identifier.Val() })
+        } else { decl.identifier.Val() }))
         MangleGenericArguments(decl)
-        mangled += MangleDeclAstKind(decl.astKind)
+        mangled.append(MangleDeclAstKind(decl.astKind))
         MangleOthers(decl)
     }
 
     private func MangleOthers(decl: Decl): Unit {
         if (decl.astKind == ASTKind.VAR_DECL || IsMemberParam(decl)) {
-            mangled += MANGLE_DIDOLLAR_PREFIX
+            mangled.append(MANGLE_DIDOLLAR_PREFIX)
             if (let Some(ty) <- (decl as VarDecl).getOrThrow().typeNode) {
-                mangled += MangleAstType(ty)
+                mangled.append(MangleAstType(ty))
             }
         }
         if (let Some(md) <- (decl as MainDecl)) {
             let body = md.funcBody.getOrThrow()
             MangleFuncParameters(body.paramLists[0].params)
-            if (let Some(ty) <- body.retType) { mangled += MangleAstType(ty) }
+            if (let Some(ty) <- body.retType) { mangled.append(MangleAstType(ty)) }
         }
         if (let Some(fd) <- (decl as FuncDecl)) {
             let body = fd.funcBody.getOrThrow()
             MangleFuncParameters(body.paramLists[0].params)
             if (fd.TestAttr(Attribute.CONSTRUCTOR) && fd.TestAttr(Attribute.STATIC)) {
                 let initNameAndEnd: Int64 = 8
-                mangled = mangled[0..mangled.size - initNameAndEnd] + MangleName("<clinit>")
+                let current = mangled.toString()
+                mangled = StringBuilder(current[0..current.size - initNameAndEnd])
+                mangled.append(MangleName("<clinit>"))
             }
-            mangled += MANGLE_DIDOLLAR_PREFIX
+            mangled.append(MANGLE_DIDOLLAR_PREFIX)
             if (let Some(ty) <- body.retType) {
-                mangled += MangleAstType(ty)
+                mangled.append(MangleAstType(ty))
             } else if (let Some(outer) <- fd.outerDecl) {
                 if (let Some(property) <- (outer as PropDecl)) {
-                    mangled += MangleAstType(property.typeNode.getOrThrow())
+                    mangled.append(MangleAstType(property.typeNode.getOrThrow()))
                 }
             }
         }
@@ -309,7 +311,7 @@ private class ASTManglerImpl {
 
     private func MangleExtendLiteralIfInExtend(decl: Decl): Unit {
         if (let Some(outer) <- decl.outerDecl) {
-            if (outer.astKind == ASTKind.EXTEND_DECL) { mangled += MangleName(MANGLE_EXIG_PREFIX) }
+            if (outer.astKind == ASTKind.EXTEND_DECL) { mangled.append(MangleName(MANGLE_EXIG_PREFIX)) }
         }
     }
 
@@ -323,46 +325,46 @@ private class ASTManglerImpl {
             if (decl.astKind == ASTKind.EXTEND_DECL) {
                 for (arg in generic.typeParameters) { args.add(arg.identifier.Val()) }
             } else {
-                mangled += MANGLE_LT_PREFIX + "${generic.typeParameters.size}" + MANGLE_GT_PREFIX
+                mangled.append(MANGLE_LT_PREFIX + "${generic.typeParameters.size}" + MANGLE_GT_PREFIX)
                 return
             }
         }
         if (args.isEmpty()) { return }
-        mangled += MANGLE_LT_PREFIX
-        for (arg in args) { mangled += MangleName(arg) }
-        mangled += MANGLE_GT_PREFIX
+        mangled.append(MANGLE_LT_PREFIX)
+        for (arg in args) { mangled.append(MangleName(arg)) }
+        mangled.append(MANGLE_GT_PREFIX)
     }
 
     private func MangleNestedDecl(decl: Decl): Unit {
         var outerDecl = decl.outerDecl
         while (let Some(outer) <- outerDecl) {
             if (outer.TestAttr(Attribute.GLOBAL) && outer.TestAttr(Attribute.PRIVATE)) {
-                mangled += MangleFilePrivate(outer)
+                mangled.append(MangleFilePrivate(outer))
             }
             if (let Some(ed) <- (outer as ExtendDecl)) {
                 MangleExtendDecl(ed)
             } else {
-                mangled += MangleName(outer.identifier.Val())
+                mangled.append(MangleName(outer.identifier.Val()))
                 MangleGenericArguments(outer)
-                mangled += MangleDeclAstKind(outer.astKind)
+                mangled.append(MangleDeclAstKind(outer.astKind))
             }
             outerDecl = outer.outerDecl
         }
     }
 
     private func MangleExtendDecl(decl: ExtendDecl): Unit {
-        mangled += MangleAstType(decl.extendedType.getOrThrow())
-        mangled += MANGLE_LT_COLON_PREFIX
+        mangled.append(MangleAstType(decl.extendedType.getOrThrow()))
+        mangled.append(MANGLE_LT_COLON_PREFIX)
         let inherits = ArrayList<String>()
         for (ty in decl.inheritedTypes) { inherits.add(MangleAstType(ty)) }
         var first = true
         for (item in sortedStrings(inherits)) {
-            if (!first) { mangled += "&" }
+            if (!first) { mangled.append("&") }
             first = false
-            mangled += item
+            mangled.append(item)
         }
         if (let Some(generic) <- decl.generic) { MangleGenericConstraints(generic) }
-        mangled += MangleDeclAstKind(ASTKind.EXTEND_DECL)
+        mangled.append(MangleDeclAstKind(ASTKind.EXTEND_DECL))
     }
 
     private func MangleGenericConstraints(generic: Generic): Unit {
@@ -375,10 +377,10 @@ private class ASTManglerImpl {
             else if (left[1] > right[1]) { Ordering.GT } else { Ordering.EQ }
         }, stable: true)
         for ((gc, key) in constraints) {
-            mangled += MANGLE_GEXTEND_PREFIX + key
+            mangled.append(MANGLE_GEXTEND_PREFIX + key)
             let uppers = ArrayList<String>()
             for (upper in gc.upperBounds) { uppers.add(MangleAstType(upper)) }
-            for (upper in sortedStrings(uppers)) { mangled += ":" + upper }
+            for (upper in sortedStrings(uppers)) { mangled.append(":" + upper) }
         }
     }
 
@@ -393,8 +395,8 @@ private class ASTManglerImpl {
             let filename = decl.curFile.getOrThrow().fileName
             ret += MANGLE_WILDCARD_PREFIX + MangleName(filename) + "${NextWildcard(filename)}"
         }
-        mangled += ret
-        if (let Some(ty) <- decl.typeNode) { mangled += MangleAstType(ty) }
+        mangled.append(ret)
+        if (let Some(ty) <- decl.typeNode) { mangled.append(MangleAstType(ty)) }
     }
 
     private func NextWildcard(filename: String): Int64 {
