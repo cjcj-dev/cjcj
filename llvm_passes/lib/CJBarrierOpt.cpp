@@ -178,6 +178,107 @@ static bool isFreshAllocCall(const CallBase *CB) {
          Name == "CJ_MCC_NewLocalArrayGeneric";
 }
 
+enum class FreshZgcAllocKind { Object, Array, Unknown };
+
+// Unlike the broader allocation fact above, this predicate is only for the
+// store-good fast path. Local-region objects are native-memory roots and must
+// never be treated as ZGC heap allocations here.
+static std::optional<FreshZgcAllocKind>
+isFreshZgcHeapAllocCall(const CallBase *CB) {
+  if (!CB || !isGCPointerType(CB->getType()))
+    return std::nullopt;
+
+  switch (CB->getIntrinsicID()) {
+  case Intrinsic::cj_malloc_object:
+    return FreshZgcAllocKind::Object;
+  case Intrinsic::cj_malloc_array:
+  case Intrinsic::cj_malloc_array_generic:
+    return FreshZgcAllocKind::Array;
+  case Intrinsic::cj_malloc_local_object:
+  case Intrinsic::cj_malloc_local_array:
+  case Intrinsic::cj_malloc_local_array_generic:
+    return std::nullopt;
+  default:
+    break;
+  }
+
+  const Function *Callee = CB->getCalledFunction();
+  if (!Callee)
+    return std::nullopt;
+  StringRef Name = Callee->getName();
+
+  // Keep the exclusion name-based as well as intrinsic-based: runtime-lowered
+  // local calls are ordinary calls by the time this pass sees them.
+  if (Name.starts_with("CJ_MCC_NewLocal"))
+    return std::nullopt;
+
+  if (NewMallocArrayFunc.contains(Name) || Name == "CJ_MCC_NewArrayGeneric")
+    return FreshZgcAllocKind::Array;
+  if (NewMallocObjFunc.contains(Name) || Name == "CJ_MCC_NewWeakRefObject" ||
+      Name == "CJ_MCC_NewAndInitEnumTupleObject" ||
+      Name == "CJ_MCC_NewGenericObject")
+    return FreshZgcAllocKind::Object;
+  if (Callee->hasFnAttribute("cj-heapmalloc"))
+    // The attribute identifies a heap allocator but not object versus array;
+    // the caller therefore uses the larger array-header lower bound.
+    return FreshZgcAllocKind::Unknown;
+  return std::nullopt;
+}
+
+// Return a constant byte offset from Alloc through a chain of GEPs and pointer
+// casts. Any unknown arithmetic, non-constant GEP, or negative step fails
+// closed; same-base provenance alone is deliberately not sufficient.
+static std::optional<uint64_t>
+constantFreshAllocOffset(Value *Ptr, const CallBase *Alloc,
+                         const DataLayout &DL) {
+  if (!Ptr || !Alloc || !Ptr->getType()->isPointerTy() ||
+      !Alloc->getType()->isPointerTy())
+    return std::nullopt;
+
+  const unsigned BitWidth = DL.getIndexTypeSizeInBits(Alloc->getType());
+  APInt Total(BitWidth, 0);
+  Value *Cur = Ptr;
+  for (unsigned Depth = 0; Depth < 64 && Cur; ++Depth) {
+    if (Cur == Alloc) {
+      if (Total.isNegative() || !Total.isIntN(64))
+        return std::nullopt;
+      return Total.getZExtValue();
+    }
+
+    if (auto *GEP = dyn_cast<GEPOperator>(Cur)) {
+      APInt Step(BitWidth, 0);
+      if (!GEP->accumulateConstantOffset(DL, Step) || Step.isNegative())
+        return std::nullopt;
+      Total += Step;
+      Cur = GEP->getPointerOperand();
+      continue;
+    }
+
+    auto *Op = dyn_cast<Operator>(Cur);
+    if (Op && (Op->getOpcode() == Instruction::BitCast ||
+               Op->getOpcode() == Instruction::AddrSpaceCast)) {
+      Cur = Op->getOperand(0);
+      continue;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+static bool isFreshZgcHeapSlot(const CallBase *Alloc, Value *Slot) {
+  auto Kind = isFreshZgcHeapAllocCall(Alloc);
+  if (!Kind)
+    return false;
+  auto Offset = constantFreshAllocOffset(Slot, Alloc,
+                                         Alloc->getModule()->getDataLayout());
+  if (!Offset)
+    return false;
+
+  const uint64_t HeaderSize =
+      *Kind == FreshZgcAllocKind::Object ? ObjectHeadSize : ArrayHeadSize;
+  return *Offset >= HeaderSize;
+}
+
 class BarrierNeed {
 public:
   explicit BarrierNeed(Instruction *Begin, Instruction *End, LoopInfo *LI,
@@ -520,15 +621,14 @@ private:
 
     Value *Base = Barrier->getArgOperand(GCWriteRef::BaseObj);
     auto *Alloc = dyn_cast<CallBase>(Base->stripPointerCasts());
-    if (!Alloc || !isFreshAllocCall(Alloc))
+    if (!Alloc || !isFreshZgcHeapAllocCall(Alloc))
       return false;
 
-    // The base object and field address must be derived from the same fresh
-    // allocation. This rejects stores whose null/base operand is unrelated to
-    // the slot, as well as stores into another object reached through a field.
-    Value *FieldBase =
-        findMemoryBasePointer(Barrier->getArgOperand(GCWriteRef::FieldPtr));
-    if (FieldBase != Alloc)
+    // Prove both same-allocation provenance and a slot past the object/array
+    // header. A stripped same-base pointer without this offset proof is not
+    // enough to license the colored store-good path.
+    if (!isFreshZgcHeapSlot(Alloc,
+                            Barrier->getArgOperand(GCWriteRef::FieldPtr)))
       return false;
 
     Instruction *Begin = getNextNode(Alloc);
@@ -552,7 +652,8 @@ private:
     // replace the store with an uncolored plain store.
     auto *Alloc = dyn_cast<CallBase>(
         findMemoryBasePointer(Store->getPointerOperand()));
-    if (!Alloc || !isFreshAllocCall(Alloc))
+    if (!Alloc || !isFreshZgcHeapAllocCall(Alloc) ||
+        !isFreshZgcHeapSlot(Alloc, Store->getPointerOperand()))
       return false;
 
     Instruction *Begin = getNextNode(Alloc);

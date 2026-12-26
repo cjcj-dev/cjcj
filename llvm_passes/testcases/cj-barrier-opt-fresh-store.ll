@@ -6,6 +6,9 @@ target triple = "x86_64-unknown-linux-gnu"
 @TypeInfo = external global i8
 
 declare ptr addrspace(1) @llvm.cj.malloc.object(ptr, i32)
+declare ptr addrspace(1) @llvm.cj.malloc.array(ptr, i64, i64)
+declare ptr addrspace(1) @llvm.cj.malloc.local.object(ptr, i32)
+declare ptr addrspace(1) @CJ_MCC_NewLocalObject(ptr, i32)
 declare void @llvm.cj.gcwrite.ref(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...)
 declare void @poll()
 
@@ -59,6 +62,66 @@ define void @fresh_raw_store(ptr addrspace(1) %value) gc "cangjie" {
   %obj = call ptr addrspace(1) @llvm.cj.malloc.object(ptr @TypeInfo, i32 24)
   %field = getelementptr i8, ptr addrspace(1) %obj, i64 8
   store ptr addrspace(1) %value, ptr addrspace(1) %field
+  ret void
+}
+
+define void @local_intrinsic_store(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @local_intrinsic_store(
+; CHECK: store ptr addrspace(1) %value, ptr addrspace(1) %field
+; CHECK-NOT: cj.barrier.elided
+  %obj = call ptr addrspace(1) @llvm.cj.malloc.local.object(ptr @TypeInfo, i32 24)
+  %field = getelementptr i8, ptr addrspace(1) %obj, i64 8
+  store ptr addrspace(1) %value, ptr addrspace(1) %field
+  ret void
+}
+
+define void @local_runtime_store(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @local_runtime_store(
+; CHECK: store ptr addrspace(1) %value, ptr addrspace(1) %field
+; CHECK-NOT: cj.barrier.elided
+  %obj = call ptr addrspace(1) @CJ_MCC_NewLocalObject(ptr @TypeInfo, i32 24)
+  %field = getelementptr i8, ptr addrspace(1) %obj, i64 8
+  store ptr addrspace(1) %value, ptr addrspace(1) %field
+  ret void
+}
+
+define void @fresh_header_barrier(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @fresh_header_barrier(
+; CHECK: @llvm.cj.gcwrite.ref{{.*}}%obj, i32 1)
+; CHECK-NOT: cj.barrier.elided
+  %obj = call ptr addrspace(1) @llvm.cj.malloc.object(ptr @TypeInfo, i32 24)
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(
+      ptr addrspace(1) %value, ptr addrspace(1) %obj, ptr addrspace(1) %obj, i32 1)
+  ret void
+}
+
+define void @fresh_array_header_barrier(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @fresh_array_header_barrier(
+; CHECK: @llvm.cj.gcwrite.ref{{.*}}%field, i32 1)
+; CHECK-NOT: cj.barrier.elided
+  %array = call ptr addrspace(1) @llvm.cj.malloc.array(ptr @TypeInfo, i64 1, i64 24)
+  %field = getelementptr i8, ptr addrspace(1) %array, i64 8
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(
+      ptr addrspace(1) %value, ptr addrspace(1) %array, ptr addrspace(1) %field, i32 1)
+  ret void
+}
+
+define void @fresh_array_field(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @fresh_array_field(
+; CHECK: @llvm.cj.gcwrite.ref{{.*}}!cj.barrier.elided ![[ELIDED]]
+  %array = call ptr addrspace(1) @llvm.cj.malloc.array(ptr @TypeInfo, i64 1, i64 24)
+  %field = getelementptr i8, ptr addrspace(1) %array, i64 16
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(
+      ptr addrspace(1) %value, ptr addrspace(1) %array, ptr addrspace(1) %field, i32 1)
+  ret void
+}
+
+define void @fresh_raw_header_store(ptr addrspace(1) %value) gc "cangjie" {
+; CHECK-LABEL: define void @fresh_raw_header_store(
+; CHECK: store ptr addrspace(1) %value, ptr addrspace(1) %obj
+; CHECK-NOT: cj.barrier.elided
+  %obj = call ptr addrspace(1) @llvm.cj.malloc.object(ptr @TypeInfo, i32 24)
+  store ptr addrspace(1) %value, ptr addrspace(1) %obj
   ret void
 }
 
