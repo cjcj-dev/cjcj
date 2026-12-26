@@ -283,6 +283,7 @@ extend Parser {
     ): Unit {
         let beginToken = Peek()
         let collectStarted = lexer.StartCollectTokens()
+        let collectStartIdx = lexer.GetCollectTokenCount()
         var parsedDecl: Decl = InvalidDecl(beginToken.Begin())
         if (invocation.isFuncParam || SeeingParamInMacroCallExpr() ||
             ScopeKindEquals(scopeKind, ScopeKind.PRIMARY_CONSTRUCTOR_FUNC_PARAM)) {
@@ -301,7 +302,7 @@ extend Parser {
         }
         lexer.StopCollectTokens(collectStarted)
         if (IsValidMacroInputDeclKind(parsedDecl.astKind) && parsedDecl.astKind != ASTKind.MACRO_DECL) {
-            ParseNodeToTokens(parsedDecl, beginToken, invocation.args)
+            ParseNodeToTokens(parsedDecl, beginToken, invocation.args, collectStartIdx)
         } else {
             ParseDiagnoseRefactor(
                 DiagKindRefactor.parse_illegal_macro_expand_input_args_without_paren, parsedDecl.begin).Emit()
@@ -317,17 +318,22 @@ extend Parser {
             kind == ASTKind.MACRO_EXPAND_DECL || kind == ASTKind.FUNC_PARAM || kind == ASTKind.MACRO_EXPAND_PARAM
     }
 
-    private func ParseNodeToTokens(node: Node, beginToken: Token, tokens: ArrayList<Token>): Unit {
+    private func ParseNodeToTokens(
+        node: Node,
+        beginToken: Token,
+        tokens: ArrayList<Token>,
+        collectStartIdx: Int64
+    ): Unit {
         tokens.add(beginToken)
-        let collectedTokens = lexer.GetCollectTokens()
-        if (collectedTokens.isEmpty() || beginToken.End() == node.end) {
+        let collectEndIdx = lexer.GetCollectTokenCount()
+        if (collectStartIdx >= collectEndIdx || beginToken.End() == node.end) {
             return
         }
-        var startIndex: Int64 = 0
-        var endIndex: Int64 = collectedTokens.size
-        var index: Int64 = 0
-        while (index < collectedTokens.size) {
-            let token = collectedTokens[index]
+        var startIndex = collectStartIdx
+        var endIndex = collectEndIdx
+        var index = collectStartIdx
+        while (index < collectEndIdx) {
+            let token = lexer.GetCollectToken(index)
             if (token.Begin() == beginToken.Begin()) {
                 startIndex = index
             }
@@ -341,11 +347,16 @@ extend Parser {
             }
             index++
         }
-        if (collectedTokens[startIndex].Begin() == beginToken.Begin()) {
+        if (lexer.GetCollectToken(startIndex).Begin() == beginToken.Begin()) {
             startIndex++
         }
-        tokens.add(all: collectedTokens[startIndex..endIndex])
-        if (tokens[tokens.size - 1].kind == TokenKind.NL || tokens[tokens.size - 1].kind == TokenKind.END) {
+        index = startIndex
+        while (index < endIndex) {
+            tokens.add(lexer.GetCollectToken(index))
+            index++
+        }
+        if (!tokens.isEmpty() && (tokens[tokens.size - 1].kind == TokenKind.NL ||
+            tokens[tokens.size - 1].kind == TokenKind.END)) {
             tokens.remove(at: tokens.size - 1)
         }
     }
@@ -484,6 +495,9 @@ extend Parser {
     }
 
     private func ParseInterplationString2OriginPosMap(strToken: Token, invocation: MacroInvocation): Unit {
+        if (!strToken.Value().contains("\${")) {
+            return
+        }
         let basicDiag = BasicDiagnosticEngine()
         basicDiag.SetSourceManager(sourceManager)
         let lexerForString = Lexer([strToken], basicDiag, sourceManager)

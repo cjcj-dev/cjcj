@@ -1,6 +1,7 @@
 package cjcj::basic
 
 import std.collection.*
+import std.sort.sort
 
 private func getMacroCallEndPos(isCurFile: Bool, key: UInt32, first: UInt32, second: Position): Position {
     var end = second
@@ -41,6 +42,9 @@ public class DescPositionMap {
     // the common operation; keep a compact key list only for the existing lower-bound scans.
     private let entries: HashMap<UInt32, Position> = HashMap<UInt32, Position>()
     private let keys: ArrayList<UInt32> = ArrayList<UInt32>()
+    private var isSorted: Bool = true
+    private var lastKey: UInt32 = 0u32
+    private var hasLastKey: Bool = false
 
     public init() {}
 
@@ -51,6 +55,9 @@ public class DescPositionMap {
     public func clear(): Unit {
         entries.clear()
         keys.clear()
+        isSorted = true
+        lastKey = 0u32
+        hasLastKey = false
     }
 
     public func contains(key: UInt32): Bool {
@@ -63,51 +70,77 @@ public class DescPositionMap {
 
     public func put(key: UInt32, value: Position): Unit {
         if (!entries.contains(key)) {
+            if (hasLastKey && key < lastKey) {
+                isSorted = false
+            }
             keys.add(key)
+            lastKey = key
+            hasLastKey = true
         }
         entries[key] = value
     }
 
-    public func lowerBound(key: UInt32): Option<(UInt32, Position)> {
-        var best: Option<(UInt32, Position)> = None
-        for (entryKey in keys) {
-            if (entryKey <= key) {
-                let entry = (entryKey, entries.get(entryKey).getOrThrow())
-                if (let Some(current) <- best) {
-                    if (entry[0] > current[0]) {
-                        best = entry
-                    }
-                } else {
-                    best = entry
-                }
+    private func EnsureSorted(): Unit {
+        if (!isSorted) {
+            sort(keys)
+            isSorted = true
+        }
+    }
+
+    // Return the greatest key that is <= key. The binary search uses a half-open
+    // range and therefore remains safe for an empty map and UInt32 boundary keys.
+    private func FloorIndex(key: UInt32): Int64 {
+        EnsureSorted()
+        var low: Int64 = 0
+        var high: Int64 = keys.size
+        while (low < high) {
+            let mid = low + (high - low) / 2
+            if (keys[mid] <= key) {
+                low = mid + 1
+            } else {
+                high = mid
             }
         }
-        return best
+        return low - 1
+    }
+
+    public func lowerBound(key: UInt32): Option<(UInt32, Position)> {
+        if (let Some(value) <- entries.get(key)) {
+            return Some((key, value))
+        }
+        let index = FloorIndex(key)
+        if (index < 0) {
+            return None
+        }
+        let entryKey = keys[index]
+        return Some((entryKey, entries.get(entryKey).getOrThrow()))
     }
 
     public func afterExactOrLowerBound(key: UInt32): Option<(UInt32, Position)> {
-        var foundExact = false
-        var bestAfter: Option<(UInt32, Position)> = None
-        for (entryKey in keys) {
-            let entry = (entryKey, entries.get(entryKey).getOrThrow())
-            if (entry[0] == key) {
-                foundExact = true
-            } else if (entry[0] < key) {
-                if (let Some(current) <- bestAfter) {
-                    if (entry[0] > current[0]) {
-                        bestAfter = entry
-                    }
-                } else {
-                    bestAfter = entry
-                }
+        EnsureSorted()
+        var low: Int64 = 0
+        var high: Int64 = keys.size
+        while (low < high) {
+            let mid = low + (high - low) / 2
+            if (keys[mid] < key) {
+                low = mid + 1
+            } else {
+                high = mid
             }
         }
-        if (foundExact) {
-            if (let Some(entry) <- bestAfter) {
-                return entry
-            }
+        if (low < keys.size && keys[low] == key && low > 0) {
+            let entryKey = keys[low - 1]
+            return Some((entryKey, entries.get(entryKey).getOrThrow()))
         }
-        return lowerBound(key)
+        if (low < keys.size && keys[low] == key) {
+            return None
+        }
+        let index = FloorIndex(key)
+        if (index < 0) {
+            return None
+        }
+        let entryKey = keys[index]
+        return Some((entryKey, entries.get(entryKey).getOrThrow()))
     }
 }
 

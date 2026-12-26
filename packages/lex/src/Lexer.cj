@@ -585,6 +585,14 @@ public class Lexer {
         return Array<Token>(collectTokens.size, { i => stream.view(collectTokens[i]).materialize() })
     }
 
+    public func GetCollectTokenCount(): Int64 {
+        return collectTokens.size
+    }
+
+    public func GetCollectToken(index: Int64): Token {
+        return stream.view(collectTokens[index]).materialize()
+    }
+
     public func StartCollectTokens(): Bool {
         if (enableCollect) {
             return false
