@@ -412,6 +412,7 @@ public open class GlobalOptions <: Option {
     public var outputMode: OutputMode = OutputMode.EXECUTABLE
     public var compileTarget: CompileTarget = CompileTarget.DEFAULT
     public var optimizationLevel: OptimizationLevel = OptimizationLevel.O0
+    public var enableDiffOpt: Bool = false
     public var optPassOptions: String = ""
     public var optArg: String = ""
     public var llcArg: String = ""
@@ -642,6 +643,7 @@ public open class GlobalOptions <: Option {
         outputMode = other.outputMode
         compileTarget = other.compileTarget
         optimizationLevel = other.optimizationLevel
+        enableDiffOpt = other.enableDiffOpt
         optPassOptions = other.optPassOptions
         optArg = other.optArg
         llcArg = other.llcArg

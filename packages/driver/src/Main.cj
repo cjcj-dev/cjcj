@@ -50,6 +50,9 @@ public func RunDriverMain(args: Array<String>): Int64 {
             let exitCode = ExecuteFrontendShim(args, executablePath)
             return exitCode
         }
+        if (HasDiffOptFlag(args)) {
+            return RunDiffOpt(args, executablePath, environmentVars)
+        }
         let driver = Driver(args, diag, executableName: executablePath)
         driver.EnvironmentSetup(environmentVars)
         if (!driver.ParseArgs()) {

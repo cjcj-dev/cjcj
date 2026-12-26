@@ -460,6 +460,8 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Optimization level s, like -O2 with extra optimizations for size"),
         OptionDefinition("-Oz", ID.OPTIMIZATION_Z, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Optimization level z, like -Os but reduces code size further"),
+        OptionDefinition("--diff-opt", ID.DIFF_OPT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Compile at -O0 and the requested level, then compare execution"),
         OptionDefinition("-O", ID.OPTIMIZATION_CUSTOM, Kind.CONTINOUS, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Set Optimization level"),
         OptionDefinition("--opt-pass-options", ID.OPT_PASS_OPTIONS, Kind.SEPARATED, Backend.CJNATIVE,

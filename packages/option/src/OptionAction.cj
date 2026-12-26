@@ -133,6 +133,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.OPTIMIZATION_3) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.O3)) }
     if (id == ID.OPTIMIZATION_S) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.Os)) }
     if (id == ID.OPTIMIZATION_Z) { return handled(success: opts.SetOptimizationLevel(OptimizationLevel.Oz)) }
+    if (id == ID.DIFF_OPT) { opts.enableDiffOpt = true; return handled() }
     if (id == ID.OPTIMIZATION_CUSTOM) { return parseCustomOptimization(opts, arg.value) }
     if (id == ID.WARN_OFF) { return handled(success: parseWarn(arg.value, true)) }
     if (id == ID.WARN_ON) { return handled(success: parseWarn(arg.value, false)) }

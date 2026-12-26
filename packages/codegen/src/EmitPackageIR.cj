@@ -5,8 +5,8 @@ import std.collection.*
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
-    StableHashString, TripleInfo, WasmJsInterop}
+import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
+    SplitString, StableHashString, TripleInfo, WasmJsInterop}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
@@ -15,7 +15,7 @@ import cjcj::mangle.SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_LITERAL_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_RESET_FUNCTION
 import cjcj::option.GlobalOptions
-import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, TaskQueue, TaskResult}
+import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, StrToLower, TaskQueue, TaskResult}
 
 // Mirror EmitPackageIR.cpp:48-52: the SDK global is sourced from the compiler build-version
 // configuration. Version.cj is the selfhost compile-time configuration carrier for the same
@@ -24,6 +24,91 @@ private let CANGJIE_SDK_VERSION: String = CANGJIE_VERSION
 private let PKG_INIT_FUNC_METADATA: String = "pkg_init_func"
 private let HAS_INVOKED_PKG_INIT_LITERAL: String = "has_invoked_pkg_init_literal"
 private let RUNTIME_CONFIG_GLOBAL_PREFIX: String = ".cjcj.runtime.config."
+
+private let CPU_GATE_SSE3: UInt64 = 1u64 << 0
+private let CPU_GATE_SSSE3: UInt64 = 1u64 << 1
+private let CPU_GATE_SSE41: UInt64 = 1u64 << 2
+private let CPU_GATE_SSE42: UInt64 = 1u64 << 3
+private let CPU_GATE_POPCNT: UInt64 = 1u64 << 4
+private let CPU_GATE_CX16: UInt64 = 1u64 << 5
+private let CPU_GATE_AVX: UInt64 = 1u64 << 6
+private let CPU_GATE_F16C: UInt64 = 1u64 << 7
+private let CPU_GATE_FMA: UInt64 = 1u64 << 8
+private let CPU_GATE_OSXSAVE: UInt64 = 1u64 << 9
+private let CPU_GATE_BMI: UInt64 = 1u64 << 10
+private let CPU_GATE_AVX2: UInt64 = 1u64 << 11
+private let CPU_GATE_BMI2: UInt64 = 1u64 << 12
+private let CPU_GATE_AVX512F: UInt64 = 1u64 << 13
+private let CPU_GATE_AVX512BW: UInt64 = 1u64 << 14
+private let CPU_GATE_AVX512CD: UInt64 = 1u64 << 15
+private let CPU_GATE_AVX512DQ: UInt64 = 1u64 << 16
+private let CPU_GATE_AVX512VL: UInt64 = 1u64 << 17
+private let CPU_GATE_MOVBE: UInt64 = 1u64 << 18
+private let CPU_GATE_LSE: UInt64 = 1u64 << 32
+
+private func CpuGateX86V2(): UInt64 {
+    return CPU_GATE_SSE3 | CPU_GATE_SSSE3 | CPU_GATE_SSE41 | CPU_GATE_SSE42 |
+        CPU_GATE_POPCNT | CPU_GATE_CX16
+}
+
+private func CpuGateX86V3(): UInt64 {
+    return CpuGateX86V2() | CPU_GATE_AVX | CPU_GATE_F16C | CPU_GATE_FMA |
+        CPU_GATE_OSXSAVE | CPU_GATE_BMI | CPU_GATE_AVX2 | CPU_GATE_BMI2 | CPU_GATE_MOVBE
+}
+
+private func CpuGateX86V4(): UInt64 {
+    return CpuGateX86V3() | CPU_GATE_AVX512F | CPU_GATE_AVX512BW | CPU_GATE_AVX512CD |
+        CPU_GATE_AVX512DQ | CPU_GATE_AVX512VL
+}
+
+private func AddCpuGateFeature(required: UInt64, feature: String): UInt64 {
+    return match (feature) {
+        case "sse3" => required | CPU_GATE_SSE3
+        case "ssse3" => required | CPU_GATE_SSSE3
+        case "sse4.1" | "sse4_1" => required | CPU_GATE_SSE41
+        case "sse4.2" | "sse4_2" => required | CPU_GATE_SSE42
+        case "popcnt" => required | CPU_GATE_POPCNT
+        case "cx16" | "cmpxchg16b" => required | CPU_GATE_CX16
+        case "avx" => required | CPU_GATE_AVX
+        case "f16c" => required | CPU_GATE_F16C
+        case "fma" => required | CPU_GATE_FMA
+        case "xsave" | "osxsave" => required | CPU_GATE_OSXSAVE
+        case "bmi" | "bmi1" => required | CPU_GATE_BMI
+        case "avx2" => required | CPU_GATE_AVX2
+        case "bmi2" => required | CPU_GATE_BMI2
+        case "avx512f" => required | CPU_GATE_AVX512F
+        case "avx512bw" => required | CPU_GATE_AVX512BW
+        case "avx512cd" => required | CPU_GATE_AVX512CD
+        case "avx512dq" => required | CPU_GATE_AVX512DQ
+        case "avx512vl" => required | CPU_GATE_AVX512VL
+        case "movbe" => required | CPU_GATE_MOVBE
+        case "lse" | "atomics" => required | CPU_GATE_LSE
+        case _ => required
+    }
+}
+
+public func GetCpuGateRequirements(options: GlobalOptions): UInt64 {
+    if (options.target.os != OSType.LINUX ||
+        (options.target.arch != ArchType.X86_64 && options.target.arch != ArchType.AARCH64)) {
+        return 0u64
+    }
+    var required = 0u64
+    if (options.target.arch == ArchType.X86_64) {
+        if (let Some(cpu) <- options.targetCPU) {
+            if (cpu == "x86-64-v2") { required = required | CpuGateX86V2() }
+            else if (cpu == "x86-64-v3") { required = required | CpuGateX86V3() }
+            else if (cpu == "x86-64-v4") { required = required | CpuGateX86V4() }
+        }
+    }
+    if (let Some(features) <- options.targetFeatures) {
+        for (rawFeature in SplitString(features, ",")) {
+            let feature = rawFeature.trimAscii()
+            if (feature.isEmpty() || feature[0] != b'+') { continue }
+            required = AddCpuGateFeature(required, StrToLower(feature[1..]))
+        }
+    }
+    return required
+}
 
 // Mirrors EmitPackageIR.cpp:56-67.
 private func DumpIRIfNeeded(cgMod: CGModule, suffix: String, subDirNum: Int64): Int64 {
@@ -1195,6 +1280,17 @@ private func EmitMain(cgMod: CGModule): Unit {
                 let entryBlock = unsafe { LLVMAppendBasicBlockInContext(llvmContext, mainFunc, blockName.value) }
                 unsafe {
                     LLVMPositionBuilderAtEnd(builder, entryBlock)
+                }
+                let cpuGateRequirements = GetCpuGateRequirements(cgMod.GetCGContext().GetCompileOptions())
+                if (cpuGateRequirements != 0u64) {
+                    let i64Type = unsafe { LLVMInt64TypeInContext(llvmContext) }
+                    let gateParamTypes = ArrayList<LLVMTypeRef>()
+                    gateParamTypes.add(i64Type)
+                    let gateType = BuildLLVMFunctionType(voidType, gateParamTypes)
+                    let gateFunc = GetOrInsertLLVMFunction(moduleHandle, "__cjcj_cpu_gate", gateType)
+                    let gateArgs = ArrayList<LLVMValueRef>()
+                    gateArgs.add(unsafe { LLVMConstInt(i64Type, cpuGateRequirements, 0) })
+                    BuildVoidCall(builder, gateType, gateFunc, gateArgs)
                 }
                 let cjEntryFunc = CreateCJEntryFunction(cgMod, moduleHandle, llvmContext, i32Type,
                     userMainFunc.GetRawFunction())
