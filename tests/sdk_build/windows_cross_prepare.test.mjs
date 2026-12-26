@@ -239,7 +239,7 @@ test('build-runtime passes the llvm-mingw root, to which build.py appends /bin',
   assert.equal(build.env.PATH.split(':')[0], mingw + '/bin');
 });
 
-test('build-runtime gives the native runtime its SDK, or turns the self-hosted runtime off without one', linuxX64, (t) => {
+test('build-runtime keeps CJCJ_SELFHOST_RUNTIME=OFF for non-Linux targets (windows-x64) with or without --sdk', linuxX64, (t) => {
   for (const withSdk of [false, true]) {
     const dir = fixture(t), src = dir + '/src', sdk = dir + '/sdk';
     mingwTree(dir + '/mingw');
@@ -249,7 +249,7 @@ test('build-runtime gives the native runtime its SDK, or turns the self-hosted r
       ['--platform', 'windows-x64', '--sources', src, '--out', dir + '/out', ...(withSdk ? ['--sdk', sdk] : [])],
       { env: { PATH: dir + '/tools:' + process.env.PATH, CANGJIE_HOME: '', CJCJ_SELFHOST_RUNTIME: '' } });
     const { env } = calls.find(({ args }) => args.includes('build.py') && args.includes('build'));
-    assert.deepEqual([env.CANGJIE_HOME, env.CJCJ_SELFHOST_RUNTIME], withSdk ? [sdk, ''] : ['', 'OFF']);
+    assert.deepEqual([env.CANGJIE_HOME, env.CJCJ_SELFHOST_RUNTIME], ['', 'OFF']);
   }
 });
 

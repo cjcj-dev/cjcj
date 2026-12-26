@@ -550,6 +550,7 @@ jobs:
         s3-region: ${{ vars.SCCACHE_REGION }}
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    # Stage-0 bootstrap runtime builds with CJCJ_SELFHOST_RUNTIME=OFF (no --sdk: no v0.0.8 cjc exists yet).
     - name: Build the runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-

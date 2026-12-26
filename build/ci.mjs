@@ -19,7 +19,7 @@ export function pinOutputs(pins = loadPins()) {
 }
 
 const REQUIRED_REPOS = Object.freeze([
-  'llvm', 'runtime', 'compiler', 'stdx', 'tools', 'javaInterop', 'bounds', 'pcre2', 'flatbuffers',
+  'llvm', 'runtime', 'cjcjRuntime', 'compiler', 'stdx', 'tools', 'javaInterop', 'bounds', 'pcre2', 'flatbuffers',
 ]);
 const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot']);
 const REQUIRED_TOOLCHAINS = Object.freeze([
@@ -32,6 +32,7 @@ export function checkPins(pins, platformKeys) {
   const problems = [];
   const { repos = {}, hostSdk = {}, crossSdks = {}, toolchains = {} } = pins;
   for (const name of REQUIRED_REPOS) {
+    if (!/^https?:\/\//.test(repos[name]?.url ?? '')) problems.push(`repos.${name}.url must be an http(s) URL`);
     if (!/^[0-9a-f]{40}$/.test(repos[name]?.sha ?? '')) problems.push(`repos.${name}.sha must be a 40-hex commit`);
   }
   for (const key of platformKeys) {
@@ -240,6 +241,7 @@ const csv = (value) =>
     .filter(Boolean);
 
 const SMOKE_CHECKS = Object.freeze(['hello', 'macro']);
+const ALL_SMOKE_CHECKS = Object.freeze(['hello', 'macro', 'runtime-abi']);
 const VERSION_TIMEOUT = 30_000;
 const COMPILE_TIMEOUT = 120_000;
 const RUN_TIMEOUT = 30_000;
@@ -258,6 +260,13 @@ export function smokePrograms(label) {
         `main(): Int64 { println("${label}-macro-ok:" + SmokeDerive().toString()); return 0 }\n`,
       expect: `${label}-macro-ok:SmokeDerive()`,
     },
+    'runtime-abi': {
+      // Exercises the Linux default --runtime-abi=cangjie metadata query path (rt_obj / rt_loader).
+      source:
+        'import std.reflect.*\nclass SmokeAbiProbe { let v: Int64 = 7 }\n' +
+        `main(): Int64 { let ti = ClassTypeInfo.of(SmokeAbiProbe()); println("${label}-runtime-abi-ok:" + ti.name); return 0 }\n`,
+      expect: `${label}-runtime-abi-ok:SmokeAbiProbe`,
+    },
   };
 }
 
@@ -265,7 +274,8 @@ export function parseChecks(raw = SMOKE_CHECKS.join(',')) {
   const checks = csv(raw);
   if (!checks.length) throw Error('smoke test needs at least one check');
   for (const check of checks) {
-    if (!SMOKE_CHECKS.includes(check)) throw Error(`unknown smoke check '${check}' (expected ${SMOKE_CHECKS.join(', ')})`);
+    if (!ALL_SMOKE_CHECKS.includes(check))
+      throw Error(`unknown smoke check '${check}' (expected ${ALL_SMOKE_CHECKS.join(', ')})`);
   }
   return [...new Set(checks)];
 }

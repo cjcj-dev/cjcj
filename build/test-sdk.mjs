@@ -432,6 +432,21 @@ async function test(options, work) {
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
+    if (platform.os === 'linux') {
+      // Verify the Linux default --runtime-abi=cangjie metadata query path (rt_obj / rt_loader)
+      // on the packaged SDK (both implicit default and explicit --runtime-abi=cangjie).
+      await fs.writeFile(
+        work + '/runtime_abi_smoke.cj',
+        'import std.reflect.*\nclass PackagedAbiProbe { let x: Int64 = 1 }\n' +
+          'main(): Int64 { let ti = ClassTypeInfo.of(PackagedAbiProbe()); println("abi-cangjie:" + ti.name); return 0 }\n',
+      );
+      const abiDefault = work + '/runtime_abi_default';
+      run(cjc, ['runtime_abi_smoke.cj', '-o', abiDefault], opts);
+      assert.equal(runCapture(abiDefault, [], opts).trim(), 'abi-cangjie:PackagedAbiProbe');
+      const abiExplicit = work + '/runtime_abi_explicit';
+      run(cjc, ['--runtime-abi=cangjie', 'runtime_abi_smoke.cj', '-o', abiExplicit], opts);
+      assert.equal(runCapture(abiExplicit, [], opts).trim(), 'abi-cangjie:PackagedAbiProbe');
+    }
     // The overlay check above only proves the wasm32 files exist; link and run one per target.
     if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
     if (crossKeys.includes('wasm32-wasip2'))

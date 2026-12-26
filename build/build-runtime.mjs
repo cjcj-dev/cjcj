@@ -6,6 +6,7 @@ import {
   copyTree,
   ensureDir,
   loadPins,
+  main,
   parseCliArgs,
   run,
   runCapture,
@@ -25,9 +26,112 @@ import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, requireWindowsToolchain, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinX64, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 import { verifyWindowsRuntime, windowsCrossConfig } from './lib/windows-cross.mjs';
-import { ensureRosetta } from './setup.mjs';
+import { ensureRosetta, repoCheckoutDir } from './setup.mjs';
 
-const options = parseCliArgs();
+const LEGACY_SELFHOST_ENV_VARS = Object.freeze(['CJW_SELFHOST_CJC', 'CJCJ_SELFHOST_CJC']);
+
+/**
+ * Resolves the standalone `cjcj-runtime` checkout directory (`CJCJ_RUNTIME_DIR`).
+ * Fails closed when the checkout is missing or lacks `packages/rt_obj/object_header.cj`.
+ */
+export function resolveCjcjRuntimeDir(sources, explicitDir) {
+  let candidate;
+  if (explicitDir) {
+    candidate = path.resolve(explicitDir);
+  } else {
+    const canonical = repoCheckoutDir(sources, 'cjcjRuntime');
+    const legacyName = path.join(sources, 'cjcjRuntime');
+    candidate = fs.existsSync(canonical) ? canonical : fs.existsSync(legacyName) ? legacyName : canonical;
+  }
+  const sentinel = path.join(candidate, 'packages/rt_obj/object_header.cj');
+  if (!fs.existsSync(candidate) || !fs.existsSync(sentinel)) {
+    throw Error(
+      `CJCJ_SELFHOST_RUNTIME=ON requires a valid cjcj-runtime checkout at ${candidate} (missing packages/rt_obj/object_header.cj)`,
+    );
+  }
+  return candidate;
+}
+
+/**
+ * Configures pure-Cangjie selfhost runtime environment variables for native builds.
+ *  - Stage-0 (no `--sdk`): CJCJ_SELFHOST_RUNTIME=OFF (before any v0.0.8 cjc exists).
+ *  - Non-Linux hosts (darwin-arm64, darwin-x64, windows-x64) and cross targets:
+ *    always CJCJ_SELFHOST_RUNTIME=OFF until their cutover.
+ *  - Native Linux (linux-x64, linux-aarch64) with `--sdk`:
+ *    CJCJ_SELFHOST_RUNTIME=ON, standard CANGJIE_HOME=<sdk>, CJCJ_RUNTIME_DIR=<cjcj-runtime>
+ *    (fail-closed on missing/broken cjcj-runtime; zero legacy CJW_* / CJCJ_SELFHOST_CJC vars).
+ */
+export function configureSelfhostRuntimeEnv({
+  platform,
+  cross,
+  sdk,
+  sources,
+  cjcjRuntime,
+  selfhostRuntime,
+  env,
+}) {
+  for (const key of LEGACY_SELFHOST_ENV_VARS) delete env[key];
+  const explicitOff = selfhostRuntime === false || String(selfhostRuntime ?? '').toUpperCase() === 'OFF' || selfhostRuntime === 'false';
+  const linuxNative = !cross && platform.os === 'linux';
+  if (!linuxNative || !sdk || explicitOff) {
+    env.CJCJ_SELFHOST_RUNTIME = 'OFF';
+    delete env.CJCJ_RUNTIME_DIR;
+    return { active: false, cjcjRuntimeDir: null };
+  }
+  const resolvedSdk = path.resolve(sdk);
+  const cjcjRuntimeDir = resolveCjcjRuntimeDir(sources, cjcjRuntime);
+  env.CANGJIE_HOME = resolvedSdk;
+  env.CJCJ_SELFHOST_RUNTIME = 'ON';
+  env.CJCJ_RUNTIME_DIR = cjcjRuntimeDir;
+  return { active: true, cjcjRuntimeDir };
+}
+
+/**
+ * Stages freestanding pure-Cangjie `rt_*.cjo` modules produced by CjcjSelfhost.cmake
+ * from the runtime CMake build tree into `<out>/modules/<tuple>/`.
+ */
+export function stageSelfhostModules(buildDir, outDir, tuple) {
+  const candidates = [
+    path.join(buildDir, 'runtime-staging/modules'),
+    path.join(buildDir, 'cjcj_selfhost/modules'),
+  ];
+  const srcDir = candidates.find((dir) => fs.existsSync(path.join(dir, 'rt_obj.cjo')));
+  if (!srcDir) {
+    throw Error(`selfhost runtime build did not stage rt_obj.cjo under ${candidates.join(' or ')}`);
+  }
+  const cjos = fs.readdirSync(srcDir).filter((name) => /^rt_.*\.cjo$/.test(name)).sort();
+  if (!cjos.includes('rt_obj.cjo')) {
+    throw Error(`selfhost runtime modules directory ${srcDir} is missing rt_obj.cjo`);
+  }
+  const destDir = path.join(outDir, 'modules', tuple);
+  ensureDir(destDir);
+  for (const name of cjos) copyTree(path.join(srcDir, name), path.join(destDir, name));
+  return cjos;
+}
+
+/**
+ * Installs pure-Cangjie `libcangjie-runtime.{so,a}` and `modules/<tuple>/rt_*.cjo`
+ * from a selfhost runtime output tree into an existing Linux SDK directory.
+ */
+export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
+  const soSrc = path.join(runtimeOut, 'runtime/lib', tuple, 'libcangjie-runtime.so');
+  const aSrc = path.join(runtimeOut, 'lib', tuple, 'libcangjie-runtime.a');
+  const modSrc = path.join(runtimeOut, 'modules', tuple);
+  if (!fs.existsSync(soSrc)) throw Error(`missing selfhost shared runtime: ${soSrc}`);
+  if (!fs.existsSync(aSrc)) throw Error(`missing selfhost static runtime: ${aSrc}`);
+  if (!fs.existsSync(path.join(modSrc, 'rt_obj.cjo'))) {
+    throw Error(`missing selfhost runtime modules under ${modSrc}`);
+  }
+  copyTree(soSrc, path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.so'));
+  copyTree(aSrc, path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.a'));
+  const modDest = path.join(sdkDir, 'modules', tuple);
+  ensureDir(modDest);
+  const cjos = fs.readdirSync(modSrc).filter((name) => /^rt_.*\.cjo$/.test(name)).sort();
+  for (const name of cjos) copyTree(path.join(modSrc, name), path.join(modDest, name));
+  return { so: soSrc, archive: aSrc, modules: cjos };
+}
+
+async function runBuildRuntime(options) {
 const platform = sdkPlatform(options.platform);
 const cross = options.cross;
 const tuple = cross ? crossTuples[cross] : platform.tuple;
@@ -117,9 +221,17 @@ function buildNativeRuntime() {
     version,
   ];
   // build.py takes no CMake variables; the runtime's CMake files read these from the environment.
-  // Prepare builds the stage-0 runtime before any cjc exists, so that one stays all C++.
-  if (options.sdk) env.CANGJIE_HOME = path.resolve(options.sdk);
-  else env.CJCJ_SELFHOST_RUNTIME = 'OFF';
+  // Stage-0 (Prepare, no --sdk) and non-Linux hosts stay CJCJ_SELFHOST_RUNTIME=OFF;
+  // native Linux with --sdk enables CJCJ_SELFHOST_RUNTIME=ON with standard CANGJIE_HOME + CJCJ_RUNTIME_DIR.
+  const selfhost = configureSelfhostRuntimeEnv({
+    platform,
+    cross,
+    sdk: options.sdk,
+    sources,
+    cjcjRuntime: options['cjcj-runtime'],
+    selfhostRuntime: options['selfhost-runtime'],
+    env,
+  });
   const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64';
   let suffix = '.so';
   if (windows) suffix = '.dll';
@@ -168,11 +280,13 @@ function buildNativeRuntime() {
       cmake +=
         'set(CMAKE_C_COMPILER /usr/bin/clang CACHE FILEPATH "" FORCE)\nset(CMAKE_CXX_COMPILER /usr/bin/clang++ CACHE FILEPATH "" FORCE)\n';
     if (darwinCross) cmake += 'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\n';
-    env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
-    env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
-    if (platform.os === 'linux') {
-      run('gdb', ['--version']);
-      run('timeout', ['--version']);
+    if (!selfhost.active) {
+      env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
+      env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
+      if (platform.os === 'linux') {
+        run('gdb', ['--version']);
+        run('timeout', ['--version']);
+      }
     }
     if (platform.os === 'darwin')
       env.SDKROOT = runCapture('xcrun', ['--sdk', 'macosx', '--show-sdk-path']).trim();
@@ -261,9 +375,15 @@ function buildNativeRuntime() {
       run(python, ['-I', ...entry, 'build.py', ...args], opts);
     }
   }
-  if (cross || linuxCrossDarwin || linuxCrossWindows) buildPy(['clean']);
+  if (cross || linuxCrossDarwin || linuxCrossWindows || selfhost.active) buildPy(['clean']);
   buildPy(args);
   buildPy(['install', '--prefix', out]);
+  if (selfhost.active) {
+    stageSelfhostModules(build, out, tuple);
+    if (options['install-into-sdk']) {
+      installSelfhostRuntimeIntoSdk(out, path.resolve(options['install-into-sdk']), tuple);
+    }
+  }
   const lib = out + '/runtime/lib/' + tuple;
   if (iosCross) verifyIosRuntime(lib + '/libcangjie-runtime.dylib', iosCross);
   else if (ios)
@@ -386,3 +506,6 @@ function stageLanguageInputs() {
 if (['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'].includes(cross)) buildWasmRuntime();
 else buildNativeRuntime();
 if (!cross && platform.os === 'linux' && options['language-inputs']) stageLanguageInputs();
+}
+
+if (main(import.meta.url)) await runBuildRuntime(parseCliArgs());

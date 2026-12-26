@@ -281,7 +281,7 @@ jobs:
         key: release-stage2-v2-${{ matrix.platform }}-${{ github.sha }}-${{ inputs.version }}-${{ steps.base.outputs.refs }}-${{ hashFiles('build/pins.json', 'llvm_passes/**') }}-${{ steps.base_tree.outputs.hash }}
     - name: Fetch bootstrap sources
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Unpack cached stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit == 'true'
       # The artifact upload below still needs stage2.tar.
@@ -317,8 +317,13 @@ jobs:
       run: |-
         node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../bootstrap-stdlib ../bootstrap-stdlib-rebuild
+    - name: Rebuild pure-Cangjie selfhost runtime for stage 2
+      if: steps.stage2_cache.outputs.cache-hit != 'true'
+      run: |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
+        rm -rf ../selfhost-runtime ../selfhost-runtime.work
     - name: Smoke test stage 2
-      run: node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro
+      run: node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
     - name: Archive the stage 2 SDK and source selections
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-

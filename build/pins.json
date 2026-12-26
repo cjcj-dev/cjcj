@@ -9,6 +9,10 @@
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
       "sha": "d346809d2ba0e0397178fc2a0088304758b67d52"
     },
+    "cjcjRuntime": {
+      "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
+      "sha": "4e1bf1dd9a22b39c1f6d2ac7b649f463b405783c"
+    },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
       "sha": "29652e3e6fcd498613a4a292d701af5aacde99c6"

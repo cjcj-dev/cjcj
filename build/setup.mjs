@@ -616,6 +616,17 @@ function hostLipo() {
   return darwinTools(darwinLlvmVersion((v) => fs.existsSync(darwinTools(v).lipo))).lipo;
 }
 
+// Canonical checkout directory under `--out` for each pinned repo.
+// `cjcjRuntime` checks out to `cjcj-runtime` so CJCJ_RUNTIME_DIR matches
+// CjcjSelfhost.cmake's relative layout (`../../cjcj-runtime`).
+export const REPO_CHECKOUT_DIRS = Object.freeze({
+  cjcjRuntime: 'cjcj-runtime',
+});
+
+export function repoCheckoutDir(out, name) {
+  return path.join(out, REPO_CHECKOUT_DIRS[name] || name);
+}
+
 async function setup(options) {
   const [sub, dest] = options._;
   const platform = sdkPlatform(options.platform);
@@ -707,7 +718,9 @@ async function setup(options) {
     }
     for (const name of keys) {
       const pin = repos[name];
-      gitFetchCommit(pin.url, overrides[name] || pin.sha, path.join(out, name), {
+      if (!pin || typeof pin.url !== 'string' || !/^https?:\/\//.test(pin.url))
+        throw Error(`invalid repo pin url for ${name}: ${pin?.url}`);
+      gitFetchCommit(pin.url, overrides[name] || pin.sha, repoCheckoutDir(out, name), {
         sparseNoZoneId: name === 'flatbuffers',
       });
     }
