@@ -1,6 +1,8 @@
 ; RUN: opt -passes='function(cj-simple-opt)' -S < %s | FileCheck %s
 target triple = "x86_64-unknown-linux-gnu"
 
+; CHECK-NOT: _CN7rt_sync25syncLiveMutexLockSlowPathHm
+
 declare i64 @_CN7rt_sync17syncLiveMutexLockHm(i64) gc "cangjie"
 declare void @CJ_MCC_MutexLock(ptr addrspace(1))
 @CJ_GGetTlsFunc = external global ptr
@@ -39,10 +41,5 @@ define void @legacy(ptr addrspace(1) %m) gc "cangjie" {
 ; CHECK-NOT: CJ_GGetTlsFunc
 ; CHECK: ret void
 ; CHECK-LABEL: if.else:
-; CHECK: [[ADDR:%.*]] = call i64 asm sideeffect "", "=r,0"(ptr addrspace(1)
-; CHECK-NEXT: call i64 @_CN7rt_sync25syncLiveMutexLockSlowPathHm(i64 [[ADDR]])
-; CHECK: [[TLS:%.*]] = load ptr, ptr @CJ_GGetTlsFunc
-; CHECK-NEXT: [[GET:%.*]] = call ptr [[TLS]]()
-; CHECK-NEXT: call void asm sideeffect "movq $0, %r15", "r,~{memory}"(ptr [[GET]])
-; CHECK: declare i64 @_CN7rt_sync25syncLiveMutexLockSlowPathHm(i64) gc "cangjie"
+; CHECK-NOT: _CN7rt_sync25syncLiveMutexLockSlowPathHm
 ; CHECK: call void @CJ_MCC_MutexLockSlowPath(

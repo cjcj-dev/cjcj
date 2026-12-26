@@ -17,11 +17,20 @@ status=0
 for opt in -O0 -O2; do
     (cd "$work" && "$cjc" "$opt" "$here/main.cj" -o "main$opt")
     imports=$("$nm" -D --undefined-only "$work/main$opt")
-    if grep -E '_CN7rt_sync[0-9]+syncLive(Sleep|MutexLock|FutureWait|MonitorWait|MultiMonitorWait)' <<<"$imports"; then
-        echo "FAIL $opt: parking call bypasses its callee-saved stub"
-        status=1
-    fi
-    grep -q 'CJ_MRT_Sleep' <<<"$imports" || { echo "FAIL $opt: CJ_MRT_Sleep is not imported"; status=1; }
+    for symbol in syncLiveSleep syncLiveMutexLock syncLiveMutexLockSlowPath \
+                  syncLiveFutureWait syncLiveMonitorWait syncLiveMultiConditionMonitorWait; do
+        if grep -E "_CN7rt_sync[0-9]+${symbol}(@|$)" <<<"$imports"; then
+            echo "FAIL $opt: ${symbol} bypasses its callee-saved stub"
+            status=1
+        fi
+    done
+    for symbol in CJ_MRT_Sleep CJ_MCC_MutexLock CJ_MCC_MutexLockSlowPath \
+                  CJ_MCC_FutureWait CJ_MCC_MonitorWait; do
+        grep -q "$symbol" <<<"$imports" || {
+            echo "FAIL $opt: ${symbol} is not imported"
+            status=1
+        }
+    done
     if ! output=$(timeout 60 "$work/main$opt" 2>&1) || [[ $output != *"park_stub_frame ok"* ]]; then
         echo "FAIL $opt: program failed"
         head -n 3 <<<"$output"

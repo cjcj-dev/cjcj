@@ -284,36 +284,6 @@ struct MutexLockLower {
   static constexpr char StubFuncName[] = "CJMutexLockStub";
   static constexpr char RTSlowPathName[] = "CJ_MCC_MutexLockSlowPath";
   static constexpr char GetCJThreadIDName[] = "GetCJThreadIdForMutexOpt";
-  static constexpr char NativeSlowPathName[] =
-      "_CN7rt_sync25syncLiveMutexLockSlowPathHm";
-
-  void restoreSchedulerTLS(IRBuilder<> &IRB, Module *M) {
-    Triple TT(M->getTargetTriple());
-    StringRef Move;
-    if (TT.getArch() == Triple::x86_64)
-      Move = "movq $0, %r15";
-    else if (TT.isAArch64(64))
-      Move = "mov x28, $0";
-    else
-      return;
-
-    auto *PtrTy = PointerType::get(IRB.getContext(), 0);
-    auto *Slot = M->getNamedGlobal("CJ_GGetTlsFunc");
-    if (!Slot)
-      Slot = new GlobalVariable(*M, PtrTy, false, GlobalValue::ExternalLinkage,
-                                nullptr, "CJ_GGetTlsFunc");
-    auto *GetterTy = FunctionType::get(PtrTy, false);
-    auto *Getter = IRB.CreateLoad(PtrTy, Slot);
-    auto *TLS = IRB.CreateCall(GetterTy, Getter);
-    TLS->addFnAttr(Attribute::get(IRB.getContext(), "gc-leaf-function"));
-
-    auto *MoveTy = FunctionType::get(Type::getVoidTy(IRB.getContext()),
-                                     {PtrTy}, false);
-    auto *MoveAsm = InlineAsm::get(MoveTy, Move, "r,~{memory}", true);
-    auto *MoveCall = IRB.CreateCall(MoveAsm, {TLS});
-    MoveCall->addFnAttr(
-        Attribute::get(IRB.getContext(), "gc-leaf-function"));
-  }
 
   void eraseCallerTLSRefresh(CallInst *Lock) {
     auto *Load = dyn_cast<LoadInst>(Lock->getNextNode());
@@ -407,15 +377,15 @@ struct MutexLockLower {
     // Build BB2
     IRB.SetInsertPoint(BB2);
     if (NativeAddress) {
-      // Preserve the managed operand through the fast path. Only expose its
-      // address at the slow call, then refresh carrier TLS on that path alone.
-      auto *I64 = IRB.getInt64Ty();
-      auto Slow = M->getOrInsertFunction(NativeSlowPathName, I64, I64);
-      cast<Function>(Slow.getCallee())->setGC("cangjie");
-      auto *Addr = IRB.CreateCall(NativeAddress, {MutexPtr});
-      Addr->addFnAttr(Attribute::get(F->getContext(), "gc-leaf-function"));
-      IRB.CreateCall(Slow, {Addr});
-      restoreSchedulerTLS(IRB, M);
+      // The callee-saved wrapper owns the managed pointer and restores the
+      // scheduler TLS register after the park-capable slow path returns.
+      FunctionType *SlowPathFuncType =
+          FunctionType::get(IRB.getVoidTy(), {MutexPtr->getType()}, false);
+      auto *SlowPathFunc = dyn_cast<Function>(
+          F->getParent()
+              ->getOrInsertFunction(RTSlowPathName, SlowPathFuncType)
+              .getCallee());
+      IRB.CreateCall(SlowPathFunc, {MutexPtr});
       IRB.CreateRetVoid();
       return F;
     }
@@ -490,7 +460,6 @@ struct MutexLockLower {
 constexpr char MutexLockLower::StubFuncName[];
 constexpr char MutexLockLower::RTSlowPathName[];
 constexpr char MutexLockLower::GetCJThreadIDName[];
-constexpr char MutexLockLower::NativeSlowPathName[];
 
 // Eliminate an unsigned bounds check implied by a dominating check.
 struct ICmpOptimization {
