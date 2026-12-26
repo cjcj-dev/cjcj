@@ -1667,6 +1667,10 @@ public open class GlobalOptions <: Option {
             emitOptionDiag(BasicDiagKindRefactor.driver_pgo_both_gen_and_use)
             return false
         }
+        if (enablePgoInstrGen && target.IsWasm()) {
+            Errorln("PGO instrumentation generation is not supported for wasm32 targets because the Wasm profile runtime is unavailable.")
+            return false
+        }
         if (enablePgoInstrGen && target.env == EnvironmentType.OHOS && pgoProfileFile.isEmpty()) {
             emitOptionDiag(BasicDiagKindRefactor.driver_ohos_pgo_gen_without_file)
             return false

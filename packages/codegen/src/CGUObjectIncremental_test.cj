@@ -544,4 +544,33 @@ public class CGUObjectIncrementalTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    public func pgoGenerationOutputPathDoesNotNeedToExistOrAffectHashByBytes(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let cacheDir = root + "/cache"
+        Directory.create(cacheDir)
+        let profrawPath = root + "/generated.profraw"
+        let ctx = LLVMContextHandle(unsafe { LLVMContextCreate() })
+        let mod = LLVMModuleHandle.Create("cgu_hash_pgo_gen", ctx)
+        try {
+            let opts = GlobalOptions()
+            @Assert(ParseTargetTriple(opts, "x86_64-unknown-linux-gnu"))
+            opts.host = opts.target
+            opts.enIncrementalCompilation = true
+            opts.compilationCachedPath = cacheDir
+            opts.enablePgoInstrGen = true
+            opts.pgoProfileFile = profrawPath
+
+            // Generation treats the profile path as an output spelling, so a missing file is valid.
+            let h1 = ComputeCGUContentHash(mod, opts, None, "demo_pgo_gen", 0, 1).getOrThrow()
+            File.writeTo(profrawPath, [0x01u8, 0x02u8, 0x03u8])
+            let h2 = ComputeCGUContentHash(mod, opts, None, "demo_pgo_gen", 0, 1).getOrThrow()
+            @Expect(h1 == h2, true)
+        } finally {
+            mod.close()
+            ctx.close()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
 }

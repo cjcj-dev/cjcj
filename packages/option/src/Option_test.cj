@@ -775,6 +775,17 @@ class OptionTest {
     }
 
     @TestCase
+    func PgoGenerationRejectedForWasm(): Unit {
+        for (flag in ["--pgo-gen=run.profraw", "--pgo-instr-gen=run.profraw",
+            "--fprofile-generate=run.profraw"]) {
+            let parsed = parseArgs(["cjc", "--target=wasm32-wasi", flag, srcFile])
+            @Expect(parsed[0], true)
+            let opts = GlobalOptions()
+            @Expect(opts.ParseFromArgs(parsed[1]), false)
+        }
+    }
+
+    @TestCase
     func PgoOptionsTest02(): Unit {
         let parsed = parseArgs(["cjc", "--pgo-instr-gen", "--target=aarch64-linux-ohos"])
         @Expect(parsed[0], true)

@@ -111,7 +111,7 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
         hasher.UpdateBool(options.enablePgoInstrGen)
         hasher.UpdateBool(options.enablePgoInstrUse)
         hasher.UpdateString(options.pgoProfileFile)
-        if (!options.pgoProfileFile.isEmpty()) {
+        if (options.enablePgoInstrUse && !options.pgoProfileFile.isEmpty()) {
             let (ok, pgoBytes, _) = FileUtil.ReadBinaryFileToBuffer(options.pgoProfileFile)
             if (!ok) {
                 return None
