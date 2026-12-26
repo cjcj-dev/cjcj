@@ -139,7 +139,7 @@ const static DenseSet<StringRef> NewMallocObjFunc {
     "CJ_MCC_NewObject",
     "CJ_MCC_NewPinnedObject"};
 
-static bool isNewMallocCall(CallBase *CB) {
+static bool isNewMallocCall(const CallBase *CB) {
   if (CB->getCalledFunction() == nullptr) {
     return false;
   }
@@ -147,6 +147,35 @@ static bool isNewMallocCall(CallBase *CB) {
              NewMallocArrayFunc.end() ||
          NewMallocObjFunc.find(CB->getCalledFunction()->getName()) !=
              NewMallocObjFunc.end();
+}
+
+// A newly allocated object is zeroed and cannot have been relocated or
+// promoted before the first safepoint after the allocation. Keep this proof
+// separate from the runtime-name helper so all allocation forms used by the
+// frontend share the same barrier-elision guard.
+static bool isFreshAllocCall(const CallBase *CB) {
+  Intrinsic::ID ID = CB->getIntrinsicID();
+  switch (ID) {
+  case Intrinsic::cj_malloc_object:
+  case Intrinsic::cj_malloc_array:
+  case Intrinsic::cj_malloc_array_generic:
+  case Intrinsic::cj_malloc_local_object:
+  case Intrinsic::cj_malloc_local_array:
+  case Intrinsic::cj_malloc_local_array_generic:
+    return true;
+  default:
+    break;
+  }
+  const Function *Callee = CB->getCalledFunction();
+  if (!Callee)
+    return false;
+  StringRef Name = Callee->getName();
+  return Callee->hasFnAttribute("cj-heapmalloc") ||
+         isNewMallocCall(CB) || Name == "CJ_MCC_NewWeakRefObject" ||
+         Name == "CJ_MCC_NewAndInitEnumTupleObject" ||
+         Name == "CJ_MCC_NewArrayGeneric" || Name == "CJ_MCC_NewLocalObject" ||
+         Name == "CJ_MCC_NewLocalArray" ||
+         Name == "CJ_MCC_NewLocalArrayGeneric";
 }
 
 class BarrierNeed {
@@ -400,13 +429,19 @@ public:
     }
 
     for (auto Barrier : BarrierSet) {
-      if (optStructBarrier(Barrier) || optStackBarrier(Barrier)) {
+      if (optFreshHeapRefBarrier(Barrier) || optStructBarrier(Barrier) ||
+          optStackBarrier(Barrier)) {
         Changed = true;
         continue;
       }
     }
 
     for (auto *Access : NativeAccessSet) {
+      if (auto *SI = dyn_cast<StoreInst>(Access);
+          SI && optFreshHeapRefStore(SI)) {
+        Changed = true;
+        continue;
+      }
       if (optNativeStackAccess(Access))
         Changed = true;
     }
@@ -465,6 +500,71 @@ private:
     if (!isStackBarrier(Barrier))
       return false;
     return replaceBarrier(Barrier);
+  }
+
+  bool optFreshHeapRefBarrier(CallBase *Barrier) {
+    using namespace cangjie;
+    if (Barrier->getIntrinsicID() != Intrinsic::cj_gcwrite_ref ||
+        Barrier->arg_size() != 4)
+      return false;
+
+    // Unknown strength must retain the runtime accessor: its field strength is
+    // resolved dynamically, and the backend only treats explicit strengths as
+    // eligible for the inline store-good path.
+    auto *Strength =
+        dyn_cast<ConstantInt>(Barrier->getArgOperand(GCWriteRef::Strength));
+    if (!Strength ||
+        (Strength->getZExtValue() != GCWriteRef::Strong &&
+         Strength->getZExtValue() != GCWriteRef::NoKeepAlive))
+      return false;
+
+    Value *Base = Barrier->getArgOperand(GCWriteRef::BaseObj);
+    auto *Alloc = dyn_cast<CallBase>(Base->stripPointerCasts());
+    if (!Alloc || !isFreshAllocCall(Alloc))
+      return false;
+
+    // The base object and field address must be derived from the same fresh
+    // allocation. This rejects stores whose null/base operand is unrelated to
+    // the slot, as well as stores into another object reached through a field.
+    Value *FieldBase =
+        findMemoryBasePointer(Barrier->getArgOperand(GCWriteRef::FieldPtr));
+    if (FieldBase != Alloc)
+      return false;
+
+    Instruction *Begin = getNextNode(Alloc);
+    if (!Begin)
+      return false;
+    BarrierNeed BN(Begin, Barrier, LI, BBSafepointMaps);
+    if (BN.run())
+      return false;
+
+    Barrier->setMetadata(BarrierElidedMD,
+                         MDNode::get(Barrier->getContext(), {}));
+    return true;
+  }
+
+  bool optFreshHeapRefStore(StoreInst *Store) {
+    if (!isManagedAS1RefStore(*Store))
+      return false;
+
+    // Raw managed stores are materialized as gcwrite.ref by the LLVM backend.
+    // Carry the same proof through that lowering boundary instead of trying to
+    // replace the store with an uncolored plain store.
+    auto *Alloc = dyn_cast<CallBase>(
+        findMemoryBasePointer(Store->getPointerOperand()));
+    if (!Alloc || !isFreshAllocCall(Alloc))
+      return false;
+
+    Instruction *Begin = getNextNode(Alloc);
+    if (!Begin)
+      return false;
+    BarrierNeed BN(Begin, Store, LI, BBSafepointMaps);
+    if (BN.run())
+      return false;
+
+    Store->setMetadata(cangjie::BarrierElidedMD,
+                       MDNode::get(Store->getContext(), {}));
+    return true;
   }
 
   // Returns false (and keeps the barrier) when the intrinsic has no plain
@@ -1044,32 +1144,6 @@ static Value *stripBitCastsAndSameObjRelocs(Value *V) {
     }
   }
   return V;
-}
-
-static bool isFreshAllocCall(const CallBase *CB) {
-  Intrinsic::ID ID = CB->getIntrinsicID();
-  switch (ID) {
-  case Intrinsic::cj_malloc_object:
-  case Intrinsic::cj_malloc_array:
-  case Intrinsic::cj_malloc_array_generic:
-  case Intrinsic::cj_malloc_local_object:
-  case Intrinsic::cj_malloc_local_array:
-  case Intrinsic::cj_malloc_local_array_generic:
-    return true;
-  default:
-    break;
-  }
-  const Function *Callee = CB->getCalledFunction();
-  if (!Callee)
-    return false;
-  StringRef Name = Callee->getName();
-  return Callee->hasFnAttribute("cj-heapmalloc") ||
-         isNewMallocCall(const_cast<CallBase *>(CB)) ||
-         Name == "CJ_MCC_NewWeakRefObject" ||
-         Name == "CJ_MCC_NewAndInitEnumTupleObject" ||
-         Name == "CJ_MCC_NewArrayGeneric" || Name == "CJ_MCC_NewLocalObject" ||
-         Name == "CJ_MCC_NewLocalArray" ||
-         Name == "CJ_MCC_NewLocalArrayGeneric";
 }
 
 static bool isNonClobberingHelperCall(const CallBase *CB) {
