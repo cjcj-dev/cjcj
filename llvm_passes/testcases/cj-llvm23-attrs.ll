@@ -68,11 +68,11 @@ entry:
   ret void
 }
 
-; The LLVM 23 default O2 pipeline already supplies these function passes; the
-; Cangjie pipeline explicitly activates the missing module passes before GC
-; safepoints are placed.
+; MergeFunctions is explicitly enabled for the Cangjie pipeline before GC
+; safepoints are placed. HotColdSplitting is deliberately excluded because
+; CodeExtractor cannot safely outline Cangjie GC regions.
 ; PIPE: Running pass: AggressiveInstCombinePass
 ; PIPE: Running pass: LoopVectorizePass
 ; PIPE: Running pass: SLPVectorizerPass
-; PIPE: Running pass: HotColdSplittingPass
+; PIPE-NOT: Running pass: HotColdSplittingPass
 ; PIPE: Running pass: MergeFunctionsPass

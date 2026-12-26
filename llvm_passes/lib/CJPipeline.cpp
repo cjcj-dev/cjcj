@@ -7,7 +7,6 @@
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Transforms/IPO/HotColdSplitting.h"
 #include "llvm/Transforms/IPO/MergeFunctions.h"
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJAnnotationOutline.h"
@@ -364,10 +363,10 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   else
     MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
   if (speedupLevel(Level) >= 2) {
-    // These module passes are disabled by LLVM's default tuning flags in this
-    // backend. They are safe here: managed safepoints are inserted only in
-    // addCangjiePost, after outlining and function merging are complete.
-    MPM.addPass(HotColdSplittingPass());
+    // HotColdSplitting is not safe for Cangjie functions: CodeExtractor
+    // rejects gc "cangjie" regions, and must not be allowed to outline managed
+    // calls or roots without Cangjie GC metadata. Keep function merging, which
+    // compares and preserves the GC strategy and Cangjie attributes.
     MPM.addPass(MergeFunctionsPass());
   }
   InCangjieSizePipeline = SavedSizePipeline;
