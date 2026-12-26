@@ -30,6 +30,15 @@ class CpuGateRequirementsTest {
     }
 
     @TestCase
+    func NamedModernCpuGetsGateRequirements(): Unit {
+        let options = GlobalOptions()
+        options.target.arch = ArchType.X86_64
+        options.target.os = OSType.LINUX
+        options.targetCPU = Some("skylake")
+        @Expect((GetCpuGateRequirements(options) & (1u64 << 11)) != 0u64, true)
+    }
+
+    @TestCase
     func ArmLseFeatureIsCovered(): Unit {
         let options = GlobalOptions()
         options.target.arch = ArchType.AARCH64

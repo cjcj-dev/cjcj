@@ -98,6 +98,11 @@ public func GetCpuGateRequirements(options: GlobalOptions): UInt64 {
             if (cpu == "x86-64-v2") { required = required | CpuGateX86V2() }
             else if (cpu == "x86-64-v3") { required = required | CpuGateX86V3() }
             else if (cpu == "x86-64-v4") { required = required | CpuGateX86V4() }
+            else if (cpu == "skylake" || cpu == "haswell" || cpu == "broadwell" ||
+                cpu == "core-avx2" || cpu == "bdver4" || cpu == "znver1" ||
+                cpu == "znver2" || cpu == "znver3") {
+                required = required | CpuGateX86V3()
+            }
         }
     }
     if (let Some(features) <- options.targetFeatures) {
