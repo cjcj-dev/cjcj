@@ -472,6 +472,25 @@ class OptionTest {
     }
 
     @TestCase
+    func IncrementalO2DefaultsToMicroCGUs(): Unit {
+        let base = ["--experimental", "--incremental-compile", "-O2"]
+        let cases = [(Array<String>(), INCREMENTAL_MICRO_CGU_LIMIT, true), (["-j", "3"], INCREMENTAL_MICRO_CGU_LIMIT, true),
+            (["--apc-split-num", "5"], 5u64, false), (["--apc-split-num", "1"], 1u64, false)]
+        for ((extra, count, adaptive) in cases) {
+            let args = ArrayList<String>(base)
+            args.add(all: extra)
+            let parsed = parseArgs(iosLtoArgs(srcFile, args.toArray()))
+            @Expect(parsed[0], true)
+            let opts = GlobalOptions()
+            @Expect(opts.ParseFromArgs(parsed[1]), true)
+            @Expect(opts.aggressiveParallelCompile.value, count)
+            @Expect(opts.adaptiveIncrementalAPC, adaptive)
+            // Caches written before micro-CGUs lack the marker, so they compare unequal and roll back.
+            @Expect(opts.ToSerialized().contains("adaptive-incremental-apc"), adaptive)
+        }
+    }
+
+    @TestCase
     func AdaptiveApcFlagEnabledOnlyForDefaultOptimizedNonIncremental(): Unit {
         let parsedO2 = parseArgs(iosLtoArgs(srcFile, ["-O2", "-j", "7"]))
         @Expect(parsedO2[0], true)

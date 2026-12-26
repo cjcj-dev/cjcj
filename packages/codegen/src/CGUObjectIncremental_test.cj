@@ -9,7 +9,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{ARENA_INVALID_ID, Attribute, ChirArenaPackage, ExprKind, FuncKind, INVALID_LOCATION}
 import cjcj::incremental_compilation.{CGUObjectCachePath, CGUObjectManifest, CGUObjectManifestPath, SplitCacheFile}
-import cjcj::option.{GlobalOptions, InProcessBackendConfig, MaybeUInt64, OptimizationLevel, OutputMode, ParseTargetTriple}
+import cjcj::option.{GlobalOptions, INCREMENTAL_MICRO_CGU_LIMIT, InProcessBackendConfig, MaybeUInt64, OptimizationLevel, OutputMode, ParseTargetTriple}
 
 private class CGUIncrementalStreamOptions <: GlobalOptions & FinalizedModuleStream {
     let outDir: String
@@ -173,16 +173,45 @@ private func BuildSplitTestPackage(
     return FrozenPackage(pkg)
 }
 
+// One `micro_fn_<i>` per index, each returning its own constant; `edited` returns `editedVal` instead.
+private func BuildManyFuncPackage(pkgName: String, count: Int64, edited!: Int64 = -1, editedVal!: UInt64 = 0): ChirArenaPackage {
+    let b = CGFixture(pkgName)
+    let pkg = b.pkg
+    let i64 = b.GetInt64Ty()
+    let initFn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()),
+        "_CGP_micro_init", srcCodeIdentifier: "pkg_init", packageName: pkgName)
+    initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+    pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+    for (i in 0..count) {
+        let name = "micro_fn_${i}"
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), i64), name, srcCodeIdentifier: name, packageName: pkgName)
+        let body = CGGroup(fn)
+        body.Block()
+        let entry = body.Entry()
+        let ret = entry.Allocate(b.GetRefTy(i64), i64)
+        ret.ReturnSlot()
+        let value = if (i == edited) { editedVal } else { 1000u64 + UInt64(i) }
+        entry.Store(entry.Constant(i64, value), ret)
+        entry.Exit()
+    }
+    return FrozenPackage(pkg)
+}
+
 private func RunIncrementalCGUBuild(
     pkg: ChirArenaPackage,
     cacheDir: String,
     outDir: String,
     enableIncrement: Bool,
     optLevel!: OptimizationLevel = OptimizationLevel.O0,
-    splitNum!: UInt64 = 2u64
+    splitNum!: UInt64 = 2u64,
+    microCGU!: Bool = false
 ): (CGUObjectCacheStats, ArrayList<String>, GlobalOptions) {
     ResetLastCGUObjectCacheStats()
     let opts = CGUIncrementalStreamOptions(cacheDir, outDir, optLevel: optLevel, splitNum: splitNum)
+    if (microCGU) {
+        opts.aggressiveParallelCompile = MaybeUInt64(INCREMENTAL_MICRO_CGU_LIMIT)
+        opts.adaptiveIncrementalAPC = true
+    }
     let diag = DiagnosticEngine()
     let cgPkgCtx = TestCodeGenContext(pkg, opts, enableIncrement, diag)
     try {
@@ -278,6 +307,51 @@ public class CGUObjectIncrementalTest {
             @Expect(hashB2 != hashB1, true)
             @Expect(exists(cachePathB1), false)
             @Expect(exists(CGUObjectCachePath(opts2, pkgName, cguB, hashB2)), true)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    public func microCGUCountScalesWithBodiesAndIsCapped(): Unit {
+        let opts = GlobalOptions()
+        opts.aggressiveParallelCompile = MaybeUInt64(INCREMENTAL_MICRO_CGU_LIMIT)
+        for ((bodies, expected) in [(0, 1), (1, 1), (16, 1), (17, 2), (100, 7), (384, 24), (385, 24), (4000, 24)]) {
+            @Expect(CHIRSplitter.ComputeIncrementalMicroCGUNum(opts, bodies), expected)
+        }
+    }
+
+    @TestCase
+    public func singleFunctionEditAtO2RecompilesOnlyItsMicroCGU(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let cacheDir = root + "/cache"
+        for (dir in ["/cache", "/out1", "/out2", "/clean", "/cleanCache"]) { Directory.create(root + dir) }
+        try {
+            let pkgName = "cgu_micro_edit"
+            let (stats1, paths1, opts1) = RunIncrementalCGUBuild(BuildManyFuncPackage(pkgName, 40), cacheDir, root + "/out1",
+                false, optLevel: OptimizationLevel.O2, splitNum: 3u64, microCGU: true)
+            @Assert(stats1.total, 3)
+            @Expect(stats1.misses, 3)
+            let editedCGU = ReadFuncCGUIndex(opts1, pkgName, "micro_fn_7")
+            let bytes1 = Array<Array<Byte>>(3, { i => File.readFrom(paths1[i]) })
+
+            let (stats2, paths2, opts2) = RunIncrementalCGUBuild(BuildManyFuncPackage(pkgName, 40, edited: 7, editedVal: 424242u64),
+                cacheDir, root + "/out2", true, optLevel: OptimizationLevel.O2, splitNum: 3u64, microCGU: true)
+            @Assert(stats2.total, 3)
+            @Expect(stats2.hits, 2)
+            @Expect(stats2.misses, 1)
+            @Expect(stats2.compiledIndices, [editedCGU])
+            for (i in 0..40) {
+                @Expect(ReadFuncCGUIndex(opts2, pkgName, "micro_fn_${i}"), ReadFuncCGUIndex(opts1, pkgName, "micro_fn_${i}"))
+            }
+
+            // The incremental objects must equal those of a build that never saw the old body.
+            let (_, cleanPaths, _) = RunIncrementalCGUBuild(BuildManyFuncPackage(pkgName, 40, edited: 7, editedVal: 424242u64),
+                root + "/cleanCache", root + "/clean", false, optLevel: OptimizationLevel.O2, splitNum: 3u64, microCGU: true)
+            for (i in 0..3) {
+                @Expect(File.readFrom(paths2[i]) == File.readFrom(cleanPaths[i]), true)
+                @Expect(File.readFrom(paths2[i]) == bytes1[i], i != editedCGU)
+            }
         } finally {
             let _ = removeIfExists(root, recursive: true)
         }
