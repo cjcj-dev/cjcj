@@ -370,10 +370,17 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
     // rejects gc "cangjie" regions, and must not be allowed to outline managed
     // calls or roots without Cangjie GC metadata. Keep function merging, which
     // compares and preserves the GC strategy and Cangjie attributes.
+    //
+    // Merging needs the keys, and its thunks need the cleanup below, or their
+    // tail statepoints lose the return sequence. The size pipelines already
+    // added keys in the OptimizerLast callback. Do not add them again: earlier
+    // thunks must still match their callees.
+    if (!OptimizeForSize)
+      MPM.addPass(CJMergeKeyPass());
     MPM.addPass(MergeFunctionsPass());
   }
   InCangjieSizePipeline = SavedSizePipeline;
-  if (OptimizeForSize)
+  if (OptimizeForSize || speedupLevel(Level) >= 2)
     MPM.addPass(CJMergeKeyCleanupPass());
   addCangjiePost(MPM, Level, false, OptimizeForSize);
 }
