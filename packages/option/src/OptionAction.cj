@@ -6,6 +6,8 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.WarnGroup as BasicWarnGroup
 import cjcj::basic.WarnGroupIndex as BasicWarnGroupIndex
 import cjcj::basic.WarningOptionMgr as BasicWarningOptionMgr
+import cjcj::basic.applyLocaleOption
+import cjcj::basic.tr
 import cjcj::utils.FileUtil
 import cjcj::utils.NFC as UtilsNFC
 import cjcj::utils.Semaphore as UtilsSemaphore
@@ -54,6 +56,13 @@ public func ParsePreAction(opts: GlobalOptions, arg: OptionArgInstance): ActionR
     if (id == ID.HELP) {
         opts.showUsage = true
         return ActionResult(true, true, skipParsing: true)
+    }
+    if (id == ID.LANG) {
+        if (!applyLocaleOption(arg.value)) {
+            Errorln(tr("invalid --lang value: '" + arg.value + "'.", "--lang 值无效：'" + arg.value + "'。"))
+            return ActionResult(true, false)
+        }
+        return ActionResult(true, true)
     }
     if (id == ID.EXPERIMENTAL) {
         opts.experimentalMode = true

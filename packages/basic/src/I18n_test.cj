@@ -1,0 +1,79 @@
+package cjcj::basic
+
+import std.unittest.*
+import std.unittest.testmacro.*
+import std.env.{getVariable, removeVariable, setVariable}
+
+private func placeholderCount(value: String): Int64 {
+    var count: Int64 = 0
+    var pos: Int64 = 0
+    while (let Some(found) <- value.indexOf("%s", pos)) {
+        count++
+        pos = found + 2
+    }
+    return count
+}
+
+@Test
+class I18nTest {
+    private func restoreVariable(name: String, previous: Option<String>): Unit {
+        if (let Some(value) <- previous) { setVariable(name, value) } else { removeVariable(name) }
+    }
+
+    @TestCase
+    func parsesEnvironmentLocaleForms(): Unit {
+        @Expect(parseLocaleSpec("zh"), Some(Locale.ZH))
+        @Expect(parseLocaleSpec("zh_CN.UTF-8"), Some(Locale.ZH))
+        @Expect(parseLocaleSpec("zh-Hans"), Some(Locale.ZH))
+        @Expect(parseLocaleSpec("en"), Some(Locale.EN))
+        @Expect(parseLocaleSpec("en_US.UTF-8"), Some(Locale.EN))
+        @Expect(parseLocaleSpec("C"), Some(Locale.EN))
+        @Expect(parseLocaleSpec("POSIX"), Some(Locale.EN))
+        @Expect(parseLocaleSpec(""), Some(Locale.EN))
+        @Expect(parseLocaleSpec("fr_FR"), None)
+        @Expect(applyLocaleOption("zh-CN"), true)
+        @Expect(getLocale(), Locale.ZH)
+        @Expect(applyLocaleOption("en-US"), true)
+        @Expect(getLocale(), Locale.EN)
+        @Expect(applyLocaleOption("auto"), true)
+    }
+
+    @TestCase
+    func environmentPrecedenceIsStable(): Unit {
+        let names = ["CJCJ_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
+        let previous = [getVariable(names[0]), getVariable(names[1]), getVariable(names[2]), getVariable(names[3])]
+        setVariable("LANG", "en_US.UTF-8")
+        setVariable("LC_MESSAGES", "zh_CN.UTF-8")
+        setVariable("LC_ALL", "en_US.UTF-8")
+        setVariable("CJCJ_LANG", "zh-Hans")
+        @Expect(resetLocaleFromEnv(), Locale.ZH)
+        removeVariable("CJCJ_LANG")
+        @Expect(resetLocaleFromEnv(), Locale.EN)
+        removeVariable("LC_ALL")
+        @Expect(resetLocaleFromEnv(), Locale.ZH)
+        removeVariable("LC_MESSAGES")
+        @Expect(resetLocaleFromEnv(), Locale.EN)
+        restoreVariable(names[0], previous[0])
+        restoreVariable(names[1], previous[1])
+        restoreVariable(names[2], previous[2])
+        restoreVariable(names[3], previous[3])
+    }
+
+    @TestCase
+    func insertsSequentialAndPositionalArguments(): Unit {
+        @Expect(Diagnostic.InsertArguments("%s then %s", ["first", "second"]), "first then second")
+        @Expect(Diagnostic.InsertArguments("%2$s then %1$s", ["first", "second"]), "second then first")
+        @Expect(Diagnostic.InsertArguments("100%%: %1$s", ["done"]), "100%: done")
+    }
+
+    @TestCase
+    func localizedCatalogHasAllDiagnosticSlots(): Unit {
+        @Expect(errorData.Get().size, 1064)
+        @Expect(errorDataZh.Get().size, 1064)
+        for (index in 0..errorDataZh.Get().size) {
+            let localized = errorDataZh[index]
+            @Assert(!localized.message.isEmpty())
+            @Expect(placeholderCount(localized.message), placeholderCount(errorData[index].message))
+        }
+    }
+}

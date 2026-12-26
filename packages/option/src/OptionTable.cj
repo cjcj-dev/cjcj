@@ -2,6 +2,9 @@ package cjcj::option
 
 import cjcj::basic.PrintCommandDesc as BasicPrintCommandDesc
 import cjcj::basic.PrintIndentOnly as BasicPrintIndentOnly
+import cjcj::basic.applyLocaleOption
+import cjcj::basic.isZh
+import cjcj::basic.tr
 import std.collection.*
 import std.core.Option as CoreOption
 import std.sync.Mutex
@@ -306,7 +309,7 @@ public class OptionTable {
             }
         }
         if (let None <- found) {
-            Errorln("invalid option: '" + argName + "'.")
+            Errorln(tr("invalid option: '" + argName + "'.", "选项无效：'" + argName + "'。"))
             return None
         }
         let arg = OptionArgInstance(found.getOrThrow(), argName)
@@ -314,16 +317,17 @@ public class OptionTable {
         arg.value = value
         arg.hasJoinedValue = maybeValue.isSome()
         if (!frontendMode && arg.info.BelongsGroup(Group.FRONTEND)) {
-            Errorln("invalid option: '" + argName + "'.")
+            Errorln(tr("invalid option: '" + argName + "'.", "选项无效：'" + argName + "'。"))
             return None
         }
         if (arg.hasJoinedValue || arg.info.GetKind() == Kind.CONTINOUS || joinedWithoutSpace) {
             if ((arg.hasJoinedValue || arg.info.GetKind() == Kind.CONTINOUS) && value.isEmpty() &&
                 arg.info.GetID() != ID.LTO_KEEP_PKG_VISIBILITY) {
-                Warningln("option '" + arg.name + "' requires some values, format: option=value or option=\"v1, v2...\"")
+                Warningln(tr("option '" + arg.name + "' requires some values, format: option=value or option=\"v1, v2...\"",
+                    "选项 '" + arg.name + "' 需要值，格式：option=value 或 option=\"v1, v2...\""))
             }
             if (!checkValue(value, arg.info)) {
-                Errorln("invalid value: '" + value + "'")
+                Errorln(tr("invalid value: '" + value + "'", "值无效：'" + value + "'"))
                 return None
             }
             arg.value = value
@@ -334,6 +338,17 @@ public class OptionTable {
     }
 
     public func ParseArgs(argsStrs: Array<String>, argList: ArgList): Bool {
+        var rawIndex: Int64 = 1
+        while (rawIndex < argsStrs.size) {
+            let raw = argsStrs[rawIndex]
+            if (raw == "--lang") {
+                if (rawIndex + 1 < argsStrs.size) { applyLocaleOption(argsStrs[rawIndex + 1]) }
+                rawIndex += 2
+                continue
+            }
+            if (raw.startsWith("--lang=")) { applyLocaleOption(raw[7..]) }
+            rawIndex++
+        }
         if (argsStrs.size <= 1) { return true }
         var idx: Int64 = 1
         while (idx < argsStrs.size) {
@@ -348,7 +363,7 @@ public class OptionTable {
                 continue
             }
             if (argStr.size <= 1) {
-                Errorln("invalid option: '-'.")
+                Errorln(tr("invalid option: '-'.", "选项无效：'-'。"))
                 return false
             }
             let maybeArg = ParseOptionArg(argStr)
@@ -357,11 +372,11 @@ public class OptionTable {
             if (arg.argType == ArgType.PartiallyParsed) {
                 idx++
                 if (idx >= argsStrs.size) {
-                    Errorln("this Option needs a value: '" + arg.name + "'")
+                    Errorln(tr("this Option needs a value: '" + arg.name + "'", "选项需要一个值：'" + arg.name + "'"))
                     return false
                 }
                 if (!checkValue(argsStrs[idx], arg.info)) {
-                    Errorln("invalid value: '" + argsStrs[idx] + "'")
+                    Errorln(tr("invalid value: '" + argsStrs[idx] + "'", "值无效：'" + argsStrs[idx] + "'"))
                     return false
                 }
                 arg.value = argsStrs[idx]
@@ -378,7 +393,7 @@ public class OptionTable {
         if (!info.alias.isEmpty()) { name = info.alias + ", " + name }
         if (info.kind == Kind.SEPARATED) { name += " <value>" }
         else if (info.kind == Kind.CONTINOUS) { name += "<value>" }
-        var desc = info.help
+        var desc = if (isZh()) { OptionHelpZh(name, info.help) } else { info.help }
         if (!info.BelongsGroup(Group.STABLE)) { desc += " (Experimental)" }
         if (name.size < OPTION_WIDTH) {
             printCommandDesc(name, desc)
@@ -391,7 +406,7 @@ public class OptionTable {
             if (!containsBackendValue(optionValue.backends, backend)) { continue }
             if (!containsGroupValue(optionValue.groups, Group.STABLE) && !showExperimental) { continue }
             let valueName = "  <value>=" + optionValue.value
-            var valueHelp = "  " + optionValue.help
+            var valueHelp = "  " + if (isZh()) { OptionHelpZh(name, optionValue.help) } else { optionValue.help }
             if (!containsGroupValue(optionValue.groups, Group.STABLE)) { valueHelp += " (Experimental)" }
             printCommandDesc(valueName, valueHelp)
         }
@@ -400,12 +415,14 @@ public class OptionTable {
     public func Usage(backend: Backend, groups: Array<Group>, showExperimental!: Bool = false): Unit {
         let infos = optionInfos
         if (infos.isEmpty()) { return }
-        Println("Usage:")
-        printIndentOnly("Usage:".size, numSpaces: 1)
+        let usageTitle = if (isZh()) { OptionSectionTitleZh("Usage:") } else { "Usage:" }
+        let optionsTitle = if (isZh()) { OptionSectionTitleZh("Options:") } else { "Options:" }
+        Println(usageTitle)
+        printIndentOnly(usageTitle.size, numSpaces: 1)
         if (containsGroup(groups, Group.FRONTEND)) { Println("cjc-frontend [option] file...") }
         else { Println("cjc [option] file...") }
         Println()
-        Println("Options:")
+        Println(optionsTitle)
         for (info in infos) {
             var doPrint = true
             if (CANGJIE_VISIBLE_OPTIONS_ONLY) { doPrint = info.BelongsGroup(Group.VISIBLE) }

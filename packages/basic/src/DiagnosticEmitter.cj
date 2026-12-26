@@ -47,10 +47,10 @@ private func GetColoredString(color: DiagColor, str: String, isBright!: Bool = f
 
 private func severityName(severity: DiagSeverity): String {
     return match (severity) {
-        case DiagSeverity.DS_ERROR => "error"
-        case DiagSeverity.DS_WARNING => "warning"
-        case DiagSeverity.DS_NOTE => "note"
-        case DiagSeverity.DS_HINT => "hint"
+        case DiagSeverity.DS_ERROR => tr("error", "错误")
+        case DiagSeverity.DS_WARNING => tr("warning", "警告")
+        case DiagSeverity.DS_NOTE => tr("note", "注")
+        case DiagSeverity.DS_HINT => tr("hint", "提示")
     }
 }
 
@@ -60,7 +60,7 @@ private func IsTextOnlyWarning(warnGroup: WarnGroup): Bool {
 
 private func sourceDisplayName(source: Source): String {
     if (let Some(name) <- source.packageName) {
-        return "(package " + name + ")" + BasicGetFileName(source.path)
+        return tr("(package ", "(包 ") + name + ")" + BasicGetFileName(source.path)
     }
     return source.path
 }
@@ -751,7 +751,7 @@ public class DiagnosticEmitter {
     }
 
     private func EmitSingleNoteWithSource(builder: StringBuilder, note: SubDiagnostic): Unit {
-        EmitErrorMessage(builder, note.mainHint.color, "note", note.subDiagMessage)
+        EmitErrorMessage(builder, note.mainHint.color, tr("note", "注"), note.subDiagMessage)
         let errorInfo = ArrayList<CollectedInfo>()
         CollectInformation(errorInfo, note.mainHint, true)
         for (str in note.otherHints) {
@@ -853,7 +853,7 @@ public class DiagnosticEmitter {
 
     private func EmitSingleHelpWithSource(builder: StringBuilder, help: DiagHelp): Unit {
         let color = if (noColor) { DiagColor.NO_COLOR } else { HELP_COLOR }
-        var message = GetColoredString(color, "help")
+        var message = GetColoredString(color, tr("help", "提示"))
         message += CharacterOfNum(1, COLON)
         message += g_spaceOfNum(1)
         message += help.helpMes
@@ -906,7 +906,7 @@ public class DiagnosticEmitter {
                     info.hasShownCode = true
                 }
             }
-            EmitSingleMessageWithoutSource(builder, subDiag.subDiagMessage, "note")
+            EmitSingleMessageWithoutSource(builder, subDiag.subDiagMessage, tr("note", "注"))
         }
         for (subDiag in diagnostic.subDiags) {
             if (!subDiag.IsShowSource()) {
@@ -930,7 +930,7 @@ public class DiagnosticEmitter {
         }
         for (help in helps) {
             if (!help.IsShowSource()) {
-                EmitSingleMessageWithoutSource(builder, help.helpMes, "help")
+                EmitSingleMessageWithoutSource(builder, help.helpMes, tr("help", "提示"))
             }
         }
         for (help in helps) {

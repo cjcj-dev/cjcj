@@ -219,7 +219,7 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
         let index = DiagKindRefactorIndex(kind)
         diagSeverity = rDiagSeveritys[index]
         warnGroup = rWarnGroups[index]
-        let errData = errorData[index]
+        let errData = getErrorData(index)
         errorMessage = Diagnostic.InsertArguments(errData.message, arguments)
         mainHint = IntegratedString(range, errData.mainHint, severityColor(diagSeverity))
         diagCategory = GetDiagnoseCategory(kind)
@@ -293,19 +293,57 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
         if (rawString.isEmpty()) {
             return rawString
         }
-        var result = rawString
-        var index: Int64 = 0
-        var formatPos = result.indexOf("%s")
-        while (let Some(pos) <- formatPos) {
-            if (index >= arguments.size) {
+        var result = ""
+        var cursor: Int64 = 0
+        var sequentialIndex: Int64 = 0
+        var used = Array<Bool>(arguments.size, repeat: false)
+        while (cursor < rawString.size) {
+            let marker = rawString.indexOf("%", cursor) ?? rawString.size
+            result += rawString[cursor..marker]
+            if (marker >= rawString.size) { break }
+            if (marker + 1 < rawString.size && rawString[marker + 1] == b'%') {
+                result += "%"
+                cursor = marker + 2
+                continue
+            }
+            var argumentIndex = sequentialIndex
+            var end = marker + 1
+            var explicit = false
+            while (end < rawString.size && rawString[end] >= b'0' && rawString[end] <= b'9') {
+                explicit = true
+                end++
+            }
+            if (explicit && end < rawString.size && rawString[end] == b'$' && end + 1 < rawString.size &&
+                rawString[end + 1] == b's') {
+                var position: Int64 = 0
+                var digit = marker + 1
+                while (digit < end) {
+                    position = position * 10 + Int64(rawString[digit] - b'0')
+                    digit++
+                }
+                argumentIndex = position - 1
+                end += 2
+            } else if (marker + 1 < rawString.size && rawString[marker + 1] == b's') {
+                end = marker + 2
+            } else {
+                result += "%"
+                cursor = marker + 1
+                continue
+            }
+            if (argumentIndex < 0 || argumentIndex >= arguments.size) {
                 throw IllegalStateException("diagnostic argument count does not match format placeholders")
             }
-            let argument = arguments[index]
-            result = result[0..pos] + argument + result[pos + 2..]
-            index++
-            formatPos = result.indexOf("%s", pos + argument.size)
+            result += arguments[argumentIndex]
+            used[argumentIndex] = true
+            if (!explicit) { sequentialIndex++ }
+            cursor = end
         }
-        if (index != arguments.size) {
+        for (wasUsed in used) {
+            if (!wasUsed) {
+                throw IllegalStateException("diagnostic argument count does not match format placeholders")
+            }
+        }
+        if (sequentialIndex > arguments.size) {
             throw IllegalStateException("diagnostic argument count does not match format placeholders")
         }
         return result
@@ -722,7 +760,7 @@ public class DiagnosticBuilder <: Resource {
 
     public func AddHint(range: Range, arguments: ArrayList<String>): Unit {
         diag.CheckRange(diagnostic.GetDiagCategory(), range)
-        let errData = errorData[DiagKindRefactorIndex(diagnostic.rKind)]
+        let errData = getErrorData(DiagKindRefactorIndex(diagnostic.rKind))
         if (diagnostic.otherHints.size >= errData.otherHints.size) {
             if (arguments.size > 1) {
                 throw IllegalStateException("diagnostic argument count does not match format placeholders")
@@ -1361,15 +1399,23 @@ public class DiagnosticEngine <: Resource {
         }
         if (GetErrorCount() > 0) {
             let count = GetErrorCount()
-            WriteError("${count} error" + if (count > 1) { "s" } else { "" } +
-                " generated, ${GetErrorPrintCount()} error" + if (GetErrorPrintCount() > 1) { "s" } else { "" } +
-                " printed.\n")
+            if (isZh()) {
+                WriteError("共生成 ${count} 个错误，已打印 ${GetErrorPrintCount()} 个错误。\n")
+            } else {
+                WriteError("${count} error" + if (count > 1) { "s" } else { "" } +
+                    " generated, ${GetErrorPrintCount()} error" + if (GetErrorPrintCount() > 1) { "s" } else { "" } +
+                    " printed.\n")
+            }
         }
         if (GetWarningCount() > 0) {
             let count = GetWarningCount()
-            WriteError("${count} warning" + if (count > 1) { "s" } else { "" } +
-                " generated, ${GetWarningPrintCount()} warning" + if (GetWarningPrintCount() > 1) { "s" } else { "" } +
-                " printed.\n")
+            if (isZh()) {
+                WriteError("共生成 ${count} 个警告，已打印 ${GetWarningPrintCount()} 个警告。\n")
+            } else {
+                WriteError("${count} warning" + if (count > 1) { "s" } else { "" } +
+                    " generated, ${GetWarningPrintCount()} warning" + if (GetWarningPrintCount() > 1) { "s" } else { "" } +
+                    " printed.\n")
+            }
         }
     }
 

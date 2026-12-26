@@ -10,10 +10,12 @@ private func jsonEscape(value: String): String {
 }
 
 private func jsonSeverity(severity: DiagSeverity): String {
-    if (severity == DiagSeverity.DS_ERROR) {
-        return "error"
+    return match (severity) {
+        case DiagSeverity.DS_ERROR => "error"
+        case DiagSeverity.DS_WARNING => "warning"
+        case DiagSeverity.DS_NOTE => "note"
+        case DiagSeverity.DS_HINT => "hint"
     }
-    return "warning"
 }
 
 private func jsonCategory(category: DiagCategory): String {
@@ -143,7 +145,7 @@ public class DiagnosticJsonFormatter {
         if (diag.HasSourceManager() && diag.GetSourceManager().IsSourceFileExist(pos.fileID)) {
             let source = diag.GetSourceManager().GetSource(pos.fileID)
             if (let Some(pkgName) <- source.packageName) {
-                fileStr = "(package " + pkgName + ")" + BasicGetFileName(source.path)
+                fileStr = tr("(package ", "(包 ") + pkgName + ")" + BasicGetFileName(source.path)
             } else {
                 fileStr = source.path
             }

@@ -15,7 +15,7 @@ internal enum OptionValueKind {
     | NoValues | BackendValue | WarnGroup | DiagnosticValue | EmitChirPhase | ChirMode | SimpleOnOffMode
     | IntegerOverflowMode | SanitizerType | StackTraceFormat | OutputTypeList | CompileTargetList
     | LtoMode | LtoStaticlibFormatValue | BchirPrintMode | MockMode
-    | RuntimeABIValue
+    | RuntimeABIValue | LangValue
 }
 
 private func optionValues(kind: OptionValueKind): Array<OptionValue> {
@@ -41,6 +41,15 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
             value("json", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("noColor", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("default", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
+        ]
+        case OptionValueKind.LangValue => [
+            value("auto", "detect language from the environment", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("zh", "Chinese diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("en", "English diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("zh-CN", "Chinese diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("zh_CN", "Chinese diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("en-US", "English diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("en_US", "English diagnostics", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.EmitChirPhase => [
             value("raw", "emit CHIR before compiler optimization", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
@@ -499,6 +508,8 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Print compiler version information ", alias: "-v"),
         OptionDefinition("--help", ID.HELP, Kind.FLAG, Backend.ALL,
             OptionGroups.GlobalStableVisible, "Show usage", alias: "-h"),
+        OptionDefinition("--lang", ID.LANG, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Select diagnostic language", values: OptionValueKind.LangValue),
         OptionDefinition("--compile-macro", ID.COMPILE_MACRO, Kind.FLAG, Backend.ALL,
             OptionGroups.GlobalStableVisible, "Options to compile the macro define package"),
         OptionDefinition("--coverage", ID.ENABLE_COVERAGE, Kind.FLAG, Backend.ALL,

@@ -10,6 +10,7 @@ import cjcj::macro_pkg.RuntimeInit
 import cjcj::frontend.{DiagnosticEngine, SourceManager}
 import cjcj::utils.{InternalError, NullPointerException, TriggerPointSetter}
 import cjcj::option.RegisterCrtlCSignalHandler
+import cjcj::basic.tr
 
 @When[!debug && os != "Windows"]
 private func RegisterSignalHandler(): Unit {
@@ -56,7 +57,8 @@ public func RunDriverMain(args: Array<String>): Int64 {
         let driver = Driver(args, diag, executableName: executablePath)
         driver.EnvironmentSetup(environmentVars)
         if (!driver.ParseArgs()) {
-            eprintln("Invalid options. Try: 'cjc --help' for more information.")
+            eprintln(tr("Invalid options. Try: 'cjc --help' for more information.",
+                "选项无效。请尝试使用 'cjc --help' 获取更多信息。"))
             return 1
         }
         let result = driver.ExecuteCompilation()
