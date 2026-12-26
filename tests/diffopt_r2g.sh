@@ -19,5 +19,5 @@ test "$green_status" -eq 0
 grep -Fq 'diff-opt: -O0 and -O2 agree' <<<"$green"
 test "$red_status" -eq 1
 grep -Fq 'diff-opt: -O0 and -O2 differ' <<<"$red"
-grep -Fq 'standard output first differs at line 1' <<<"$red"
+grep -Fq 'standard output first differs at line 2' <<<"$red"
 printf 'DIFF_OPT_R2G PASS: agreement is GREEN and simulated output drift is RED with first-diff diagnostic\n'

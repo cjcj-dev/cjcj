@@ -1292,7 +1292,7 @@ private func EmitMain(cgMod: CGModule): Unit {
                     let gateParamTypes = ArrayList<LLVMTypeRef>()
                     gateParamTypes.add(i64Type)
                     let gateType = BuildLLVMFunctionType(voidType, gateParamTypes)
-                    let gateFunc = GetOrInsertLLVMFunction(moduleHandle, "__cjcj_cpu_gate", gateType)
+                    let gateFunc = GetOrInsertLLVMFunction(moduleHandle, "_CGP_cjcj_cpu_gate", gateType)
                     let gateArgs = ArrayList<LLVMValueRef>()
                     gateArgs.add(unsafe { LLVMConstInt(i64Type, cpuGateRequirements, 0) })
                     BuildVoidCall(builder, gateType, gateFunc, gateArgs)

@@ -28,4 +28,12 @@ class DiffOptDriverTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    func DiffOptPreservesEverySupportedOptimizationLevel(): Unit {
+        for (level in ["-O1", "-O2", "-O3", "-Os", "-Oz"]) {
+            @Expect(DiffOptLevel(["cjc", "--diff-opt", level]), level)
+        }
+        @Expect(DiffOptLevel(["cjc", "--diff-opt", "-O3", "--", "-Oz"]), "-O3")
+    }
 }

@@ -134,6 +134,8 @@ private func WaitErrorNumber(): Int32 { return unsafe { __error().read() } }
 @When[os != "Linux" && os != "macOS" && os != "Windows"]
 private func WaitErrorNumber(): Int32 { return 0 }
 
+public func CurrentWaitErrorNumber(): Int32 { return WaitErrorNumber() }
+
 @When[os == "Windows"]
 foreign {
     func WaitForSingleObject(handle: CPointer<Unit>, milliseconds: UInt32): UInt32

@@ -45,7 +45,9 @@ private func DiffOptLevel(args: Array<String>): String {
     var level = "-O2"
     for (arg in args) {
         if (arg == "--") { break }
-        if (arg == "-O3" || arg == "-Os") { level = arg }
+        if (arg == "-O1" || arg == "-O2" || arg == "-O3" || arg == "-Os" || arg == "-Oz") {
+            level = arg
+        }
     }
     return level
 }
@@ -171,10 +173,20 @@ private func RunDiffExecutable(executable: String, programArgs: Array<String>, i
     let timeoutMs = timeoutSeconds * 1000
     var elapsed: Int64 = 0
     var timedOut = false
+    var waitFailed = false
     while (true) {
         let result = unsafe { waitpid(pid, inout status, 1) }
         if (result == pid) { break }
-        if (result < 0) { break }
+        if (result < 0) {
+            if (CurrentWaitErrorNumber() == 4) { continue }
+            let _ = unsafe { kill(pid, 9) }
+            while (true) {
+                let reap = unsafe { waitpid(pid, inout status, 0) }
+                if (reap >= 0 || CurrentWaitErrorNumber() != 4) { break }
+            }
+            waitFailed = true
+            break
+        }
         if (elapsed >= timeoutMs) {
             let _ = unsafe { kill(pid, 9) }
             let _ = unsafe { waitpid(pid, inout status, 0) }
@@ -185,7 +197,7 @@ private func RunDiffExecutable(executable: String, programArgs: Array<String>, i
         elapsed += 10
     }
     for (value in nativeArgs) { unsafe { LibC.free(value) } }
-    let code = if (timedOut) { 124i32 } else if ((status & 0x7f) == 0) {
+    let code = if (timedOut) { 124i32 } else if (waitFailed) { -1i32 } else if ((status & 0x7f) == 0) {
         (status >> 8) & 0xff
     } else { 128i32 + (status & 0x7f) }
     let result = DiffRunResult(code, ReadText(outputPath), ReadText(errorPath), timedOut)
