@@ -7,6 +7,8 @@
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Transforms/IPO/HotColdSplitting.h"
+#include "llvm/Transforms/IPO/MergeFunctions.h"
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "cjcj/Transforms/Scalar/CJAnnotationOutline.h"
 #include "cjcj/Transforms/Scalar/CJBarrierOpt.h"
@@ -167,6 +169,9 @@ void addCangjiePre(ModulePassManager &MPM, OptimizationLevel Level) {
   MPM.addPass(CJRuntimeLowering(
       Speed >= 2 ? CJRuntimeLowering::Mode::DeferVTableFunc
                  : CJRuntimeLowering::Mode::LowerAll));
+  // Runtime lowering creates the final allocator declarations. Re-run the
+  // metadata pass so their LLVM 23 contracts are present before optimization.
+  MPM.addPass(CJFillMetadata());
   MPM.addPass(CJBarrierSplit());
   if (Speed >= 2) {
     addFunctionPass(MPM, CJStringLiteralOptPass());
@@ -358,6 +363,13 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
     addLLVMPipeline(MPM, PB, "default", Level);
   else
     MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
+  if (speedupLevel(Level) >= 2) {
+    // These module passes are disabled by LLVM's default tuning flags in this
+    // backend. They are safe here: managed safepoints are inserted only in
+    // addCangjiePost, after outlining and function merging are complete.
+    MPM.addPass(HotColdSplittingPass());
+    MPM.addPass(MergeFunctionsPass());
+  }
   InCangjieSizePipeline = SavedSizePipeline;
   if (OptimizeForSize)
     MPM.addPass(CJMergeKeyCleanupPass());

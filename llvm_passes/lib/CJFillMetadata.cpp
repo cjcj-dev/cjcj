@@ -16,6 +16,7 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/Passes.h"
+#include "llvm/IR/Attributes.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
@@ -31,6 +32,175 @@ using namespace llvm;
 
 namespace {
 const char *CFileKlassStr = "CFileKlass";
+
+static bool isMetadataQuery(StringRef Name) {
+  return StringSwitch<bool>(Name)
+      .Cases({"CJ_MCC_GetObjClass", "CJ_MCC_GetTypeForAny"}, true)
+      .Cases({"CJ_MCC_GetTypeName", "CJ_MCC_GetTypeArgs"}, true)
+      .Cases({"CJ_MCC_GetSuperTypeInfo", "CJ_MCC_GetNumOfFunctionSignatureTypes"},
+             true)
+      .Cases({"CJ_MCC_GetFunctionSignatureTypes", "CJ_MCC_GetTypeInfoModifier"},
+             true)
+      .Cases({"CJ_MCC_GetQualifiedNameLength", "CJ_MCC_GetNumOfInstanceMethodInfos"},
+             true)
+      .Cases({"CJ_MCC_GetInstanceMethodInfo", "CJ_MCC_GetNumOfStaticMethodInfos"},
+             true)
+      .Cases({"CJ_MCC_GetStaticMethodInfo", "CJ_MCC_GetMethodName"}, true)
+      .Cases({"CJ_MCC_GetMethodModifier", "CJ_MCC_MethodEntryPointIsNull"}, true)
+      .Cases({"CJ_MCC_GetNumOfActualParameters", "CJ_MCC_GetNumOfGenericParameters"},
+             true)
+      .Cases({"CJ_MCC_GetGenericParameterInfo", "CJ_MCC_GetInstanceFieldModifier"},
+             true)
+      .Cases({"CJ_MCC_GetInstanceFieldType", "CJ_MCC_GetStaticFieldModifier"}, true)
+      .Cases({"CJ_MCC_GetStaticFieldType", "CJ_MCC_GetParameterName"}, true)
+      .Cases({"CJ_MCC_GetParameterIndex", "CJ_MCC_GetParameterType"}, true)
+      .Cases({"CJ_MCC_GetNumOfEnumConstructorInfos", "CJ_MCC_GetEnumConstructorInfo"},
+             true)
+      .Cases({"CJ_MCC_GetEnumConstructorName", "CJ_MCC_IsInterface"}, true)
+      .Cases({"CJ_MCC_IsClass", "CJ_MCC_IsPrimitive", "CJ_MCC_IsStruct"}, true)
+      .Cases({"CJ_MCC_IsGeneric", "CJ_MCC_IsTuple", "CJ_MCC_IsFunction"}, true)
+      .Cases({"CJ_MCC_IsEnum", "CJ_MCC_IsBox"}, true)
+      .Default(false);
+}
+
+static bool isMetadataQueryPointer(const Function &F) {
+  StringRef Name = F.getName();
+  // These legacy aliases expose caller-provided output storage. Keep them
+  // conservative even when their mangled rt_loader implementations are
+  // recognized as metadata queries.
+  if (Name == "CJ_MCC_GetQualifiedName" ||
+      Name == "CJ_MCC_GetInstanceFieldName" ||
+      Name == "CJ_MCC_GetStaticFieldName")
+    return false;
+  if (!isMetadataQuery(Name) && !Name.starts_with("_CN6rt_obj") &&
+      !Name.starts_with("rtObj") && !Name.starts_with("_CN9rt_loader") &&
+      !Name.starts_with("loaderGet"))
+    return false;
+  // loaderGetQualifiedName and the field-name helpers receive an output
+  // buffer. Keep those write-capable entry points conservative; the remaining
+  // loader queries have only scalar arguments after their TypeInfo pointer.
+  for (unsigned ArgNo = 1; ArgNo < F.arg_size(); ++ArgNo)
+    if (F.getFunctionType()->getParamType(ArgNo)->isPointerTy())
+      return false;
+  return true;
+}
+
+static bool isCjAllocator(StringRef Name) {
+  return StringSwitch<bool>(Name)
+      .Cases({"llvm.cj.malloc.object", "llvm.cj.malloc.local.object"}, true)
+      .Cases({"llvm.cj.malloc.array", "llvm.cj.malloc.local.array"}, true)
+      .Cases({"llvm.cj.malloc.array.generic", "llvm.cj.malloc.local.array.generic"},
+             true)
+      .Cases({"llvm.cj.alloca.generic", "llvm.cj.alloca.local.generic"}, true)
+      .Cases({"CJ_MCC_NewObject", "CJ_MCC_NewPinnedObject"}, true)
+      .Cases({"CJ_MCC_NewArray", "CJ_MCC_NewArray8", "CJ_MCC_NewArray16"}, true)
+      .Cases({"CJ_MCC_NewArray32", "CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"}, true)
+      .Case("CJ_MCC_NewArrayGeneric", true)
+      .Default(false);
+}
+
+static bool isAllocSizeSafeRuntime(StringRef Name) {
+  return Name == "CJ_MCC_NewObject";
+}
+
+static bool addCaptureAndReadonly(Function &F, unsigned ArgNo) {
+  if (!F.getFunctionType()->getParamType(ArgNo)->isPointerTy())
+    return false;
+
+  bool Changed = false;
+  if (!F.hasParamAttribute(ArgNo, Attribute::Captures)) {
+    F.addParamAttr(ArgNo,
+                   Attribute::getWithCaptureInfo(F.getContext(),
+                                                 CaptureInfo::none()));
+    Changed = true;
+  }
+  if (!F.hasParamAttribute(ArgNo, Attribute::ReadOnly)) {
+    F.addParamAttr(ArgNo, Attribute::ReadOnly);
+    Changed = true;
+  }
+  return Changed;
+}
+
+static bool annotateLLVM23Attributes(Module &M) {
+  bool Changed = false;
+  LLVMContext &C = M.getContext();
+  const MemoryEffects QueryEffects =
+      MemoryEffects::argMemOnly(ModRefInfo::Ref);
+
+  for (Function &F : M) {
+    for (unsigned ArgNo = 0; ArgNo < F.arg_size(); ++ArgNo) {
+      if (F.hasParamAttribute(ArgNo, Attribute::StructRet) &&
+          !F.hasParamAttribute(ArgNo, Attribute::DeadOnUnwind)) {
+        F.addParamAttr(ArgNo, Attribute::DeadOnUnwind);
+        Changed = true;
+      }
+    }
+
+    StringRef Name = F.getName();
+    const bool DeclarationOnly = F.isDeclaration();
+    const bool Query = DeclarationOnly && isMetadataQueryPointer(F);
+    if (Query) {
+      if (F.getMemoryEffects() != QueryEffects) {
+        F.setMemoryEffects(QueryEffects);
+        Changed = true;
+      }
+      if (!F.hasFnAttribute(Attribute::NoFree)) {
+        F.addFnAttr(Attribute::NoFree);
+        Changed = true;
+      }
+      if (!F.hasFnAttribute(Attribute::NoSync)) {
+        F.addFnAttr(Attribute::NoSync);
+        Changed = true;
+      }
+      if (!F.hasFnAttribute(Attribute::NoUnwind)) {
+        F.addFnAttr(Attribute::NoUnwind);
+        Changed = true;
+      }
+      if (!F.hasFnAttribute(Attribute::WillReturn)) {
+        F.addFnAttr(Attribute::WillReturn);
+        Changed = true;
+      }
+      for (unsigned ArgNo = 0; ArgNo < F.arg_size(); ++ArgNo)
+        Changed |= addCaptureAndReadonly(F, ArgNo);
+    }
+
+    unsigned ReadArgs = StringSwitch<unsigned>(Name)
+                            .Cases({"strlen", "_strlen"}, 1)
+                            .Cases({"memcmp", "bcmp"}, 2)
+                            .Cases({"strcmp", "strncmp"}, 2)
+                            .Default(0);
+    if (DeclarationOnly && ReadArgs != 0) {
+      if (F.getMemoryEffects() != QueryEffects) {
+        F.setMemoryEffects(QueryEffects);
+        Changed = true;
+      }
+      for (unsigned ArgNo = 0; ArgNo < ReadArgs && ArgNo < F.arg_size(); ++ArgNo)
+        Changed |= addCaptureAndReadonly(F, ArgNo);
+    }
+
+    if (!isCjAllocator(Name))
+      continue;
+
+    if (!F.hasFnAttribute(Attribute::AllocKind)) {
+      F.addFnAttr(Attribute::getWithAllocKind(C, AllocFnKind::Alloc));
+      Changed = true;
+    }
+    if (!F.hasRetAttribute(Attribute::NoAlias)) {
+      F.addRetAttr(Attribute::NoAlias);
+      Changed = true;
+    }
+    // The object lowering pass rewrites arg 1 to the aligned total allocation
+    // size before the optimizer sees the runtime declaration. Array lowering
+    // has a poison slow-path size operand, so it deliberately gets no allocsize.
+    if (DeclarationOnly && isAllocSizeSafeRuntime(Name) && F.arg_size() > 1 &&
+        F.getFunctionType()->getParamType(1)->isIntegerTy() &&
+        !F.hasFnAttribute(Attribute::AllocSize)) {
+      F.addFnAttr(Attribute::getWithAllocSizeArgs(C, 1, std::nullopt));
+      Changed = true;
+    }
+  }
+  return Changed;
+}
 } // namespace
 
 // A module can use the runtime ABI through opaque pointer arguments alone.
@@ -1685,13 +1855,14 @@ static bool fillGV(Module &M) {
 }
 
 PreservedAnalyses CJFillMetadata::run(Module &M, ModuleAnalysisManager &) const {
+  bool Changed = annotateLLVM23Attributes(M);
   if (hasRunCangjieOpt(M)) {
-    return PreservedAnalyses::all();
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
   if (fillGV(M)) {
     return PreservedAnalyses::none();
   }
-  return PreservedAnalyses::all();
+  return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
 namespace {
