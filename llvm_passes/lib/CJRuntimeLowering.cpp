@@ -1757,9 +1757,12 @@ static Value *typeInfoByteLoad(IRBuilder<> &B, Value *TI, uint64_t Offset) {
   auto *I8PtrTy = PointerType::get(B.getContext(), 0);
   Value *Base = B.CreateBitCast(TI, I8PtrTy);
   Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(Offset));
-  auto *Load = B.CreateLoad(B.getInt8Ty(), Address);
-  setCJTypeInfoInvariantLoad(Load);
-  return Load;
+  // These helpers are callable with arbitrary TypeInfo-shaped pointers.  The
+  // runtime's published TypeInfo objects are immutable, but the ABI does not
+  // make that a precondition for the query, and callers may update a raw
+  // buffer between queries.  Do not mark this load invariant: doing so lets
+  // GVN reuse an earlier kind byte and miscompile successive predicates.
+  return B.CreateLoad(B.getInt8Ty(), Address);
 }
 
 static Value *typeInfoPtrLoad(IRBuilder<> &B, Value *TI, uint64_t Offset) {
@@ -1769,7 +1772,6 @@ static Value *typeInfoPtrLoad(IRBuilder<> &B, Value *TI, uint64_t Offset) {
   Value *Address = B.CreateGEP(B.getInt8Ty(), Base, B.getInt64(Offset));
   auto *Load = B.CreateLoad(PtrTy, Address);
   Load->setAlignment(Align(8));
-  setCJTypeInfoInvariantLoad(Load);
   return Load;
 }
 

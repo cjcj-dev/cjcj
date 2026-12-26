@@ -1401,12 +1401,21 @@ static AttributeList legalizeCallAttributes(CallBase *Call,
   // arguments in the statepoint. Note that any argument attributes that are
   // invalid after lowering are stripped in stripNonValidDataFromBody.
   for (unsigned I : llvm::seq<unsigned>(0, Call->arg_size())) {
+    // `returned` describes an argument/result relationship on the original
+    // callee.  A statepoint returns a token, so carrying it onto the lowered
+    // intrinsic makes LLVM 23 reject the module when the argument type does
+    // not match that token.  The relationship is not meaningful after the
+    // call is split into statepoint + gc.result.
+    StatepointAL = StatepointAL.removeParamAttribute(
+        Ctx, GCStatepointInst::CallArgsBeginPos + I, Attribute::Returned);
     AttributeSet AS = OrigAL.getParamAttrs(I);
     if (AS.hasAttribute(Attribute::ByVal) || AS.hasAttribute(Attribute::StructRet) ||
         AS.hasAttribute(Attribute::SExt) || AS.hasAttribute(Attribute::ZExt) ||
         AS.hasAttribute(Attribute::NoUndef) || AS.hasAttribute(Attribute::Captures)) {
+      AttrBuilder ArgAttrs(Ctx, AS);
+      ArgAttrs.removeAttribute(Attribute::Returned);
       StatepointAL = StatepointAL.addParamAttributes(
-          Ctx, GCStatepointInst::CallArgsBeginPos + I, AttrBuilder(Ctx, AS));
+          Ctx, GCStatepointInst::CallArgsBeginPos + I, ArgAttrs);
     }
   }
 

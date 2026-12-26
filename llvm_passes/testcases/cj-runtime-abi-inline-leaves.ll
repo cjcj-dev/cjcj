@@ -66,6 +66,21 @@ define i1 @kind_queries(ptr %ti) gc "cangjie" {
   ret i1 %p
 }
 
+; A TypeInfo-shaped buffer can be rewritten by an ABI caller.  The second
+; query must observe the store rather than reuse the first kind load.
+; CHECK-LABEL: define i1 @mutable_kind_query
+; CHECK: load i8, ptr {{.*}}
+; CHECK: store i8 -1, ptr {{.*}}
+; CHECK: load i8, ptr {{.*}}
+; CHECK-NOT: !invariant.load
+define i1 @mutable_kind_query(ptr %ti) gc "cangjie" {
+  %first = call i1 @_CN6rt_obj14rtObjIsGenericHPu(ptr %ti)
+  %kind.addr = getelementptr i8, ptr %ti, i64 8
+  store i8 -1, ptr %kind.addr
+  %second = call i1 @_CN6rt_obj14rtObjIsGenericHPu(ptr %ti)
+  ret i1 %second
+}
+
 ; CHECK-LABEL: define ptr @type_fields
 ; CHECK: getelementptr i8, ptr {{.*}}, i64 0
 ; CHECK: getelementptr i8, ptr {{.*}}, i64 48
