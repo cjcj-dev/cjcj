@@ -1599,7 +1599,11 @@ makeStatepointExplicitImpl(CallBase *Call, /* to replace */
         StatepointID, NumPatchBytes, CallTarget, Flags, CallArgs, GCArgs,
         FieldArgs, "token");
 
-    SPCall->setTailCallKind(CI->getTailCallKind());
+    // Lowering a statepoint as a tail call drops the caller's return sequence.
+    // This includes musttail: the statepoint has other operands than the caller,
+    // and the frame must stay on the stack for its stack map.
+    SPCall->setTailCallKind(CI->isNoTailCall() ? CallInst::TCK_NoTail
+                                               : CallInst::TCK_None);
     SPCall->setCallingConv(CI->getCallingConv());
 
     // set up function attrs directly on statepoint and return attrs later for

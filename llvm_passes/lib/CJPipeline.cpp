@@ -231,17 +231,7 @@ void addO2Extras(ModulePassManager &MPM) {
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
 }
 
-// PassBuilder only enables SLP vectorization by itself when it parses a
-// pipeline alias. Building through the alias gives `opt` the same tuning
-// options as the in-process backend, which already sets them.
-void addLLVMPipeline(ModulePassManager &MPM, PassBuilder &PB, StringRef Alias,
-                     OptimizationLevel Level) {
-  cantFail(PB.parsePassPipeline(
-      MPM, (Alias + "<O" + Twine(speedupLevel(Level)) + ">").str()));
-}
-
 thread_local bool InCangjiePipeline = false;
-thread_local bool InCangjieSizePipeline = false;
 
 constexpr StringRef MergeKeyAttr = "cj-merge-key";
 constexpr StringRef ParamLayoutsMD = "cj.param.layouts";
@@ -286,6 +276,11 @@ struct CJMergeKeyPass : PassInfoMixin<CJMergeKeyPass> {
   static bool isRequired() { return true; }
 };
 
+// The callee, also when the call reaches it through pointer casts.
+Function *getDirectCallee(const CallBase &Call) {
+  return dyn_cast<Function>(Call.getCalledOperand()->stripPointerCasts());
+}
+
 // Return the forwarding call if F is a thunk that MergeFunctions wrote. It
 // copies the callee's attributes to that call, so only this call has a key.
 CallInst *getMergeThunkCall(Function &F) {
@@ -301,10 +296,9 @@ CallInst *getMergeThunkCall(Function &F) {
       return nullptr;
     }
   }
-  if (!Call || Call->isMustTailCall() ||
-      !Call->getAttributes().hasFnAttr(MergeKeyAttr))
+  if (!Call || !Call->getAttributes().hasFnAttr(MergeKeyAttr))
     return nullptr;
-  Function *Callee = Call->getCalledFunction();
+  Function *Callee = getDirectCallee(*Call);
   if (!Callee || Callee == &F || Call->arg_size() != F.arg_size() ||
       Callee->getFnAttribute(MergeKeyAttr) != F.getFnAttribute(MergeKeyAttr))
     return nullptr;
@@ -326,11 +320,8 @@ struct CJMergeKeyCleanupPass : PassInfoMixin<CJMergeKeyCleanupPass> {
       CallInst *CI = getMergeThunkCall(F);
       if (!CI)
         continue;
-      // This call becomes a statepoint. Lowering a tail statepoint drops the
-      // caller's return sequence.
-      CI->setTailCallKind(CallInst::TCK_None);
       // Metadata is not copied to a thunk. Equal keys mean equal layouts.
-      MDNode *Layouts = CI->getCalledFunction()->getMetadata(ParamLayoutsMD);
+      MDNode *Layouts = getDirectCallee(*CI)->getMetadata(ParamLayoutsMD);
       if (Layouts && !F.getMetadata(ParamLayoutsMD)) {
         F.setMetadata(ParamLayoutsMD, Layouts);
         CI->setMetadata(ParamLayoutsMD, Layouts);
@@ -338,14 +329,63 @@ struct CJMergeKeyCleanupPass : PassInfoMixin<CJMergeKeyCleanupPass> {
     }
     for (Function &F : M) {
       F.removeFnAttr(MergeKeyAttr);
-      for (Instruction &I : instructions(F))
-        if (auto *CB = dyn_cast<CallBase>(&I))
-          CB->removeFnAttr(MergeKeyAttr);
+      for (Instruction &I : instructions(F)) {
+        auto *CB = dyn_cast<CallBase>(&I);
+        if (!CB || !CB->getAttributes().hasFnAttr(MergeKeyAttr))
+          continue;
+        // Only a thunk's forwarding call has a key. It becomes a statepoint,
+        // and lowering a tail statepoint drops the caller's return sequence.
+        // This includes musttail, which MergeFunctions writes for swifttailcc.
+        if (auto *CI = dyn_cast<CallInst>(CB); CI && !CI->isNoTailCall())
+          CI->setTailCallKind(CallInst::TCK_None);
+        CB->removeFnAttr(MergeKeyAttr);
+      }
     }
     return PreservedAnalyses::none();
   }
   static bool isRequired() { return true; }
 };
+
+// MergeFunctions needs the keys right before it and the cleanup right after it.
+void addMergeFunctions(ModulePassManager &MPM) {
+  MPM.addPass(CJMergeKeyPass());
+  MPM.addPass(MergeFunctionsPass());
+  MPM.addPass(CJMergeKeyCleanupPass());
+}
+
+// LLVM's builders add MergeFunctions themselves if the tuning options ask for
+// it. No extension point directly precedes it in the full LTO pipeline, and
+// keys from an earlier point go stale. So edit the pass list after it is built.
+struct MergeFunctionsWrapper : ModulePassManager {
+  explicit MergeFunctionsWrapper(ModulePassManager &&Built) {
+    addPass(std::move(Built));
+    auto Unwrapped = std::move(Passes);
+    Passes.clear();
+    for (auto &Pass : Unwrapped) {
+      if (Pass->name() == MergeFunctionsPass::name())
+        addMergeFunctions(*this);
+      else
+        Passes.push_back(std::move(Pass));
+    }
+  }
+};
+
+// Every pipeline that an LLVM builder returns must be added through here.
+void addBuiltPipeline(ModulePassManager &MPM, ModulePassManager &&Built) {
+  ModulePassManager &&Wrapped = MergeFunctionsWrapper(std::move(Built));
+  MPM.addPass(std::move(Wrapped));
+}
+
+// PassBuilder only enables SLP vectorization by itself when it parses a
+// pipeline alias. Building through the alias gives `opt` the same tuning
+// options as the in-process backend, which already sets them.
+void addLLVMPipeline(ModulePassManager &MPM, PassBuilder &PB, StringRef Alias,
+                     OptimizationLevel Level) {
+  ModulePassManager Built;
+  cantFail(PB.parsePassPipeline(
+      Built, (Alias + "<O" + Twine(speedupLevel(Level)) + ">").str()));
+  addBuiltPipeline(MPM, std::move(Built));
+}
 
 void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
                               OptimizationLevel Level,
@@ -359,29 +399,17 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   MPM.addPass(CJIRVerifier());
   if (speedupLevel(Level) >= 2)
     addO2Extras(MPM);
-  bool SavedSizePipeline = InCangjieSizePipeline;
-  InCangjieSizePipeline = OptimizeForSize;
   if (speedupLevel(Level) >= 2)
     addLLVMPipeline(MPM, PB, "default", Level);
   else
-    MPM.addPass(PB.buildPerModuleDefaultPipeline(Level));
+    addBuiltPipeline(MPM, PB.buildPerModuleDefaultPipeline(Level));
   if (speedupLevel(Level) >= 2) {
     // HotColdSplitting is not safe for Cangjie functions: CodeExtractor
     // rejects gc "cangjie" regions, and must not be allowed to outline managed
     // calls or roots without Cangjie GC metadata. Keep function merging, which
     // compares and preserves the GC strategy and Cangjie attributes.
-    //
-    // Merging needs the keys, and its thunks need the cleanup below, or their
-    // tail statepoints lose the return sequence. The size pipelines already
-    // added keys in the OptimizerLast callback. Do not add them again: earlier
-    // thunks must still match their callees.
-    if (!OptimizeForSize)
-      MPM.addPass(CJMergeKeyPass());
-    MPM.addPass(MergeFunctionsPass());
+    addMergeFunctions(MPM);
   }
-  InCangjieSizePipeline = SavedSizePipeline;
-  if (OptimizeForSize || speedupLevel(Level) >= 2)
-    MPM.addPass(CJMergeKeyCleanupPass());
   addCangjiePost(MPM, Level, false, OptimizeForSize);
 }
 struct CangjiePipelineScope {
@@ -455,8 +483,6 @@ void registerCangjiePipeline(PassBuilder &PB) {
                            Phase == ThinOrFullLTOPhase::FullLTOPreLink;
           MPM.addPass(StripCJGCLoadMetadataPass(!IsPreLink));
         }
-        if (InCangjieSizePipeline)
-          MPM.addPass(CJMergeKeyPass());
       });
   PB.registerFullLinkTimeOptimizationLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel) {
@@ -533,16 +559,19 @@ void registerCangjiePipeline(PassBuilder &PB) {
           // name. `opt` sets neither and keeps the textual aliases.
           if (const ModuleSummaryIndex *ImportSummary =
                   PB.getThinLTOImportSummary())
-            MPM.addPass(PB.buildThinLTODefaultPipeline(Speed, ImportSummary));
+            addBuiltPipeline(
+                MPM, PB.buildThinLTODefaultPipeline(Speed, ImportSummary));
           else if (ModuleSummaryIndex *ExportSummary =
                        PB.getLTOExportSummary())
-            MPM.addPass(PB.buildLTODefaultPipeline(Speed, ExportSummary));
+            addBuiltPipeline(MPM,
+                             PB.buildLTODefaultPipeline(Speed, ExportSummary));
           else if (speedupLevel(Speed) >= 2)
             addLLVMPipeline(MPM, PB, IsThin ? "thinlto" : "lto", Speed);
           else if (IsThin)
-            MPM.addPass(PB.buildThinLTODefaultPipeline(Speed, nullptr));
+            addBuiltPipeline(MPM,
+                             PB.buildThinLTODefaultPipeline(Speed, nullptr));
           else
-            MPM.addPass(PB.buildLTODefaultPipeline(Speed, nullptr));
+            addBuiltPipeline(MPM, PB.buildLTODefaultPipeline(Speed, nullptr));
           if (speedupLevel(Speed) >= 2)
             addO2Extras(MPM);
           addCangjiePost(MPM, Speed, false, PostLevel->OptimizeForSize);
