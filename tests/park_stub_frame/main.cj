@@ -30,18 +30,32 @@ func forceGC(): Unit {
     }
 }
 
-func waitOnMonitor(monitor: Monitor): Bool {
+// Polling keeps synchronization deterministic while bounding every test wait.
+func waitFor(flag: AtomicBool, maxPolls: Int64): Bool {
+    let polls = AtomicInt64(0)
+    while (!flag.load()) {
+        let count = polls.load()
+        if (count >= maxPolls) { return false }
+        polls.store(count + 1)
+        sleep(Duration.millisecond)
+    }
+    return true
+}
+
+func waitOnMonitor(monitor: Monitor, ready: AtomicBool): Bool {
     monitor.lock()
+    ready.store(true)
     let signalled = monitor.wait(timeout: Duration.second)
     monitor.unlock()
     return signalled
 }
 
-func notifyMonitor(monitor: Monitor): Unit {
-    sleep(Duration.millisecond * 80)
+func notifyMonitor(monitor: Monitor, ready: AtomicBool): Bool {
+    if (!waitFor(ready, 1000)) { return false }
     monitor.lock()
     monitor.notify()
     monitor.unlock()
+    return true
 }
 
 main(): Int64 {
@@ -49,20 +63,42 @@ main(): Int64 {
 
     // Holding the mutex before spawning the waiter guarantees the slow path.
     let mutex = Mutex()
+    let waiterReady = AtomicBool(false)
+    let waiterDone = AtomicBool(false)
     mutex.lock()
     let waiter = spawn {
+        waiterReady.store(true)
         mutex.lock()
         mutex.unlock()
+        waiterDone.store(true)
     }
-    sleep(Duration.millisecond * 80)
+    if (!waitFor(waiterReady, 1000)) { mutex.unlock(); return 1 }
+    sleep(Duration.millisecond)
     mutex.unlock()
+    if (!waitFor(waiterDone, 1000)) { return 1 }
     waiter.get()
 
-    // Monitor.wait parks until a separate future acquires and notifies it.
+    // Future.get parks behind an atomic release, then Monitor.wait parks until
+    // a notifier observes the waiter's lock-held readiness handshake.
+    let futureReady = AtomicBool(false)
+    let futureRelease = AtomicBool(false)
+    let gated = spawn {
+        futureReady.store(true)
+        waitFor(futureRelease, 1000)
+    }
+    let releaser = spawn {
+        if (waitFor(futureReady, 1000)) {
+            sleep(Duration.millisecond)
+            futureRelease.store(true)
+        }
+    }
+    if (!waitFor(futureReady, 1000) || !gated.get()) { return 1 }
+    releaser.get()
+
     let monitor = Monitor()
-    let notifier = spawn { notifyMonitor(monitor) }
-    if (!waitOnMonitor(monitor)) { return 1 }
-    notifier.get()
+    let monitorReady = AtomicBool(false)
+    let notifier = spawn { notifyMonitor(monitor, monitorReady) }
+    if (!waitOnMonitor(monitor, monitorReady) || !notifier.get()) { return 1 }
 
     let workers = Array<Future<Result>>(8, {i => spawn { parked(i, 2) }})
     for (_ in 0..10) {

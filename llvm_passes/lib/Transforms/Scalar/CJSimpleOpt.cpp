@@ -376,19 +376,8 @@ struct MutexLockLower {
 
     // Build BB2
     IRB.SetInsertPoint(BB2);
-    if (NativeAddress) {
-      // The callee-saved wrapper owns the managed pointer and restores the
-      // scheduler TLS register after the park-capable slow path returns.
-      FunctionType *SlowPathFuncType =
-          FunctionType::get(IRB.getVoidTy(), {MutexPtr->getType()}, false);
-      auto *SlowPathFunc = dyn_cast<Function>(
-          F->getParent()
-              ->getOrInsertFunction(RTSlowPathName, SlowPathFuncType)
-              .getCallee());
-      IRB.CreateCall(SlowPathFunc, {MutexPtr});
-      IRB.CreateRetVoid();
-      return F;
-    }
+    // Both managed and native forms use the callee-saved wrapper: it preserves
+    // the frame, keeps the managed mutex as a GC root, and reloads scheduler TLS.
     FunctionType *SlowPathFuncType =
         FunctionType::get(IRB.getVoidTy(), {MutexPtr->getType()}, false);
     auto *SlowPathFunc = dyn_cast<Function>(

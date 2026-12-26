@@ -42,4 +42,6 @@ define void @legacy(ptr addrspace(1) %m) gc "cangjie" {
 ; CHECK: ret void
 ; CHECK-LABEL: if.else:
 ; CHECK-NOT: _CN7rt_sync25syncLiveMutexLockSlowPathHm
-; CHECK: call void @CJ_MCC_MutexLockSlowPath(
+; CHECK: call void @CJ_MCC_MutexLockSlowPath(ptr addrspace(1) %0)
+; CHECK: declare void @CJ_MCC_MutexLockSlowPath(ptr addrspace(1))
+; CHECK-NOT: declare void @CJ_MCC_MutexLockSlowPath(ptr addrspace(1)) gc-leaf-function
