@@ -452,6 +452,7 @@ extend IRBuilder2 {
         }
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let resolvedType = ResolveLoadType(chirType)
+        let isStringView = resolvedType.map({ ty => DeRef(ty).IsString() }) ?? false
         let indexTy = if (let Some(ty) <- resolvedType) {
             let stripped = DeRef(ty)
             if (stripped.IsStructArray()) {
@@ -474,7 +475,11 @@ extend IRBuilder2 {
         let backing = CallGCReadRef(owner, CreateStructGEP(layout, source, 0u32))
         CreateStore(backing, CreateStructGEP(layout, destination, 0u32))
         for (index in 1u32..3u32) {
-            let value = BuildPlainLoad(indexTy, CreateStructGEP(layout, source, index), "")
+            let fieldAddress = CreateStructGEP(layout, source, index)
+            let value = BuildPlainLoad(indexTy, fieldAddress, "")
+            if (isStringView && index == 2u32) {
+                TryAttachStructStringLengthMetadata(value, fieldAddress)
+            }
             CreateStore(value, CreateStructGEP(layout, destination, index))
         }
         return true
@@ -640,6 +645,7 @@ extend IRBuilder2 {
             TryAttachClassFieldDerefMetadata(loaded, cgVal.GetRawValue(), originalType)
             TryAttachClassFinalFieldMetadata(loaded, cgVal.GetRawValue(), originalType)
             TryAttachStructArrayLengthRange(loaded, cgVal.GetRawValue())
+            TryAttachStructStringLengthMetadata(loaded, cgVal.GetRawValue())
         }
         return loaded
     }

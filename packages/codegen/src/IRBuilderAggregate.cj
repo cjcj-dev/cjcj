@@ -712,7 +712,12 @@ extend IRBuilder2 {
         let i32 = unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
         let i1 = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
         let field = { address: LLVMValueRef, index: UInt32 =>
-            BuildPlainLoad(i32, CreateStructGEP(layout, address, index), "")
+            let fieldAddress = CreateStructGEP(layout, address, index)
+            let loaded = BuildPlainLoad(i32, fieldAddress, "")
+            if (index == 2u32) {
+                TryAttachStructStringLengthMetadata(loaded, fieldAddress)
+            }
+            loaded
         }
         let leftLength = field(left, 2u32)
         let rightLength = field(right, 2u32)
@@ -769,7 +774,9 @@ extend IRBuilder2 {
         let layout = GetCGContext().GetCjStringType()
         let ctx = GetLLVMContext().raw
         let i32 = unsafe { LLVMInt32TypeInContext(ctx) }
-        let length = BuildPlainLoad(i32, CreateStructGEP(layout, address, 2u32), "string.length")
+        let lengthAddress = CreateStructGEP(layout, address, 2u32)
+        let length = BuildPlainLoad(i32, lengthAddress, "string.length")
+        TryAttachStructStringLengthMetadata(length, lengthAddress)
         let predicate = match (comparison) {
             case StringComparison.Equal => LLVMIntPredicate.EQ
             case _ => LLVMIntPredicate.UGE

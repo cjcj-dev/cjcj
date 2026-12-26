@@ -12,6 +12,8 @@ private let ARRAY_COPY_GENERIC_INTRINSIC_NAME: String = "llvm.cj.array.copy.gene
 // struct Array<T> { rawptr; start; len } in std.core.
 private let STRUCT_ARRAY_TYPE_PREFIX: String = "record.std.core:Array<"
 private let STRUCT_ARRAY_LENGTH_FIELD: UInt32 = 2
+private let STRUCT_STRING_TYPE_NAME: String = "record.std.core:String"
+private let STRUCT_STRING_LENGTH_FIELD: UInt32 = 2
 
 private class ByteArrayInfo {
     public let arrPtr: LLVMValueRef
@@ -275,6 +277,44 @@ extend IRBuilder2 {
             return
         }
         LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "range", GetCGContext().GetArrayLengthRange())
+    }
+
+    // String is an immutable view: its length is fixed when the value is built.
+    // Keep this matcher exact so !invariant.load never reaches a mutable field.
+    func TryAttachStructStringLengthMetadata(loaded: LLVMValueRef, addr: LLVMValueRef): Unit {
+        if (loaded.isNull() || unsafe { LLVMIsALoadInst(loaded) }.isNull() ||
+            unsafe { LLVMIsAGetElementPtrInst(addr) }.isNull()) {
+            return
+        }
+        let i32Type = unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
+        if (unsafe { LLVMTypeOf(loaded) }.toUIntNative() != i32Type.toUIntNative()) {
+            return
+        }
+        let operandCount = unsafe { LLVMGetNumOperands(addr) }
+        if (operandCount < 3) {
+            return
+        }
+        var owner = unsafe { LLVMGetGEPSourceElementType(addr) }
+        for (i in 2..operandCount) {
+            if (owner.isNull() || unsafe { LLVMGetTypeKind(owner) } != BUILDER_LLVM_STRUCT_TYPE_KIND) {
+                return
+            }
+            let index = unsafe { LLVMGetOperand(addr, UInt32(i)) }
+            if (unsafe { LLVMIsAConstantInt(index) }.isNull()) {
+                return
+            }
+            let field = UInt32(unsafe { LLVMConstIntGetZExtValue(index) })
+            if (i + 1 < operandCount) {
+                owner = unsafe { LLVMStructGetTypeAtIndex(owner, field) }
+            } else if (field != STRUCT_STRING_LENGTH_FIELD) {
+                return
+            }
+        }
+        let name = unsafe { LLVMGetStructName(owner) }
+        if (name.isNull() || name.toString() != STRUCT_STRING_TYPE_NAME) {
+            return
+        }
+        LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "invariant.load", GetCGContext().GetEmptyMDTuple())
     }
 
     private func LoadArrayLength(payload: LLVMValueRef): LLVMValueRef {

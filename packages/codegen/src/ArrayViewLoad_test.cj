@@ -98,6 +98,7 @@ class ArrayViewLoadTest {
         }
         @Expect(body.split("load i32, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i32 ").size, 3)
+        @Expect(body.contains("load i32, ptr addrspace(1)") && body.contains("!invariant.load"))
         let (wrongLayout, _) = Emit(ArchType.X86_64, "std.core", "String")
         @Expect(!wrongLayout)
     }
