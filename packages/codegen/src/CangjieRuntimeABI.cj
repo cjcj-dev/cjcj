@@ -23,32 +23,44 @@ internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
 
 // sync_live.cj uses i64 object addresses. The fast entries below have no
 // hooks, polls, allocation or stack growth. Even wakeups go through hooks,
-// so keep those conservative. The parking entries also need a TLS refresh.
-private enum SyncEffect { Leaf | Hook | Park }
+// so keep those conservative.
+private enum SyncEffect { Leaf | Hook }
 private enum SyncResult { Predicate | Status | Ignored }
 
+// Sleep, mutex lock and the future/monitor waits are absent on purpose: they
+// can park the cjthread, and must enter through ParksCallerFrame's stubs.
 private func LiveSyncEntry(kind: IntrinsicKind): Option<(String, SyncResult, SyncEffect)> {
     return match (kind) {
         case IntrinsicKind.FUTURE_INIT => Some(("_CN7rt_sync18syncLiveFutureInitHm", Ignored, Leaf))
         case IntrinsicKind.FUTURE_IS_COMPLETE => Some(("_CN7rt_sync24syncLiveFutureIsCompleteHm", Predicate, Leaf))
-        case IntrinsicKind.FUTURE_WAIT => Some(("_CN7rt_sync18syncLiveFutureWaitHml", Ignored, Park))
         case IntrinsicKind.FUTURE_NOTIFYALL => Some(("_CN7rt_sync23syncLiveFutureNotifyAllHm", Ignored, Hook))
         case IntrinsicKind.MUTEX_INIT => Some(("_CN7rt_sync17syncLiveMutexInitHm", Status, Leaf))
-        case IntrinsicKind.CJ_MUTEX_LOCK => Some(("_CN7rt_sync17syncLiveMutexLockHm", Ignored, Park))
         case IntrinsicKind.MUTEX_TRY_LOCK => Some(("_CN7rt_sync20syncLiveMutexTryLockHm", Predicate, Hook))
         case IntrinsicKind.MUTEX_CHECK_STATUS => Some(("_CN7rt_sync24syncLiveMutexCheckStatusHm", Predicate, Hook))
         case IntrinsicKind.MUTEX_UNLOCK => Some(("_CN7rt_sync19syncLiveMutexUnlockHm", Ignored, Hook))
         case IntrinsicKind.WAITQUEUE_INIT => Some(("_CN7rt_sync21syncLiveWaitQueueInitHm", Status, Hook))
         case IntrinsicKind.MONITOR_INIT => Some(("_CN7rt_sync31syncLiveWaitQueueForMonitorInitHm", Status, Leaf))
-        case IntrinsicKind.MOITIOR_WAIT => Some(("_CN7rt_sync19syncLiveMonitorWaitHml", Predicate, Park))
         case IntrinsicKind.MOITIOR_NOTIFY => Some(("_CN7rt_sync21syncLiveMonitorNotifyHm", Ignored, Hook))
         case IntrinsicKind.MOITIOR_NOTIFY_ALL => Some(("_CN7rt_sync24syncLiveMonitorNotifyAllHm", Ignored, Hook))
-        case IntrinsicKind.MULTICONDITION_WAIT => Some(("_CN7rt_sync24syncLiveMultiMonitorWaitHmml", Predicate, Park))
         case IntrinsicKind.MULTICONDITION_NOTIFY => Some(("_CN7rt_sync26syncLiveMultiMonitorNotifyHmm", Ignored, Hook))
         case IntrinsicKind.MULTICONDITION_NOTIFY_ALL =>
             Some(("_CN7rt_sync29syncLiveMultiMonitorNotifyAllHmm", Ignored, Hook))
-        case IntrinsicKind.SLEEP => Some(("_CN7rt_sync13syncLiveSleepHl", Ignored, Park))
         case _ => None
+    }
+}
+
+// CJ_MRT_Sleep, CJ_MCC_MutexLock and the CJ_MCC_*Wait entries are callee-saved
+// stubs. While the cjthread is parked, the GC walks its stack from a native
+// frame, which has no register map. The stub's frame publishes the caller's
+// callee-saved registers, and a statepoint may name them: a stack pointer such
+// as sret stays in rbx across the call. Calling the syncLive* body directly
+// removes that frame ("register rbx is not recorded"). The stub also reloads
+// the reserved TLS register after the cjthread resumes on another carrier.
+private func ParksCallerFrame(kind: IntrinsicKind): Bool {
+    return match (kind) {
+        case IntrinsicKind.SLEEP | IntrinsicKind.CJ_MUTEX_LOCK | IntrinsicKind.FUTURE_WAIT |
+            IntrinsicKind.MOITIOR_WAIT | IntrinsicKind.MULTICONDITION_WAIT => true
+        case _ => false
     }
 }
 
@@ -152,6 +164,7 @@ extend IRBuilder2 {
         let options = GetCGContext().GetCompileOptions()
         if (!options.IsCangjieRuntimeABI()) { return None }
         if (HasLiveRuntimeABI(options)) {
+            if (ParksCallerFrame(kind)) { return None }
             if (let Some((name, result, effect)) <- LiveSyncEntry(kind)) {
                 return Some(CallLiveSync(name, result, effect, parameters))
             }
@@ -192,22 +205,6 @@ extend IRBuilder2 {
         let leaf = match (effect) { case Leaf => true; case _ => false }
         let callee = GetOrCreateCangjieRuntimeFunction(name, MakeFunctionTypeFromArgs(retTy, args), false, isLeaf: leaf)
         let call = CreateCallOrInvoke(callee, args)
-        if (let Park <- effect) {
-            // Mutex lock is lowered later into an inline fast/slow stub. Its
-            // TLS refresh belongs in that stub's slow block, after the call
-            // that can move the carrier, rather than after both branches.
-            if (name != "_CN7rt_sync17syncLiveMutexLockHm") {
-                RestoreSchedulerTLS()
-            }
-            // Preserve strong roots across the park even for a last use.
-            // sync_live resolves its own wait handles after resumption.
-            for (parameter in parameters) {
-                let value = parameter.GetRawValue()
-                if (unsafe { LLVMGetTypeKind(LLVMTypeOf(value)) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
-                    RuntimeRegister(value, unsafe { LLVMVoidTypeInContext(ctx) }, "r")
-                }
-            }
-        }
         return match (result) {
             case Predicate => call
             // The intrinsic returns true on initialization failure.
@@ -215,29 +212,6 @@ extend IRBuilder2 {
             // C-compatible live entries return UInt64 zero, never Unit sret.
             case Ignored => unsafe { LLVMConstNull(ArenaCGType.GetUnitType(GetLLVMContext())) }
         }
-    }
-
-    // Ordinary statepoints spill GC roots and stack pointers. The other job
-    // of CalleeSavedStub.S is to refresh the reserved TLS register when the
-    // cjthread wakes on a different carrier. CJThreadModel::Init installs
-    // MRT_GetThreadLocalData (a leaf TLS address read) in this exported slot.
-    private func RestoreSchedulerTLS(): Unit {
-        let ctx = GetLLVMContext().raw
-        let mod = GetCGModule().GetLLVMModule().getOrThrow().raw
-        let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx), 0u32) }
-        var slot = LLVMNullValue()
-        try (name = unsafe { LibC.mallocCString("CJ_GGetTlsFunc") }.asResource()) {
-            slot = unsafe { LLVMGetNamedGlobal(mod, name.value) }
-            if (slot.isNull()) { slot = unsafe { LLVMAddGlobal(mod, ptr, name.value) } }
-        }
-        let getter = CreateLoad(ptr, slot)
-        let tls = CreateCall(getter, MakeFunctionType(ptr, ArrayList<LLVMTypeRef>()), ArrayList<LLVMValueRef>())
-        AddAttributeAtIndex(tls, UInt32.Max, FAST_NATIVE_ATTR)
-        let arch = GetCGContext().GetCompileOptions().target.arch
-        // A fixed input constraint would cause the epilogue to restore the
-        // entry carrier's TLS. The register is reserved in managed code.
-        let move = if (arch == ArchType.X86_64) { "movq $0, %r15" } else { "mov x28, $0" }
-        RuntimeRegister(tls, unsafe { LLVMVoidTypeInContext(ctx) }, "r,~{memory}", instruction: move)
     }
 
     // A naked ptrtoint can be hoisted or shared across a moving collection

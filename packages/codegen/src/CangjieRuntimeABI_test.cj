@@ -354,14 +354,22 @@ public class CangjieRuntimeABITest {
     }
 
     @TestCase
-    public func LiveCallsUseNativeResultsAndRefreshTLSAfterParking(): Unit {
+    public func LiveCallsUseNativeResultsAndParkThroughStubs(): Unit {
         for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
             let ir = EmitRuntimeCallers(None, arch: arch)
             @Expect(ir.contains("CJ.NativeRuntimeABI"))
-            let tls = if (arch == ArchType.X86_64) { "%r15" } else { "x28" }
+            // The stubs reload the TLS register, so no call site does.
+            @Expect(!ir.contains("CJ_GGetTlsFunc"))
             for ((_, legacy, symbol, codes, ret, effect) in LIVE_CALLS) {
-                let decl = DeclarationWithAttributes(ir, symbol)
                 let body = FunctionBody(ir, "runtime_" + legacy)
+                if (effect == "park") {
+                    // Only the stub's frame records the caller's callee-saved
+                    // registers for a GC that scans the parked stack.
+                    @Expect(body.contains("@" + legacy + "("))
+                    @Expect(!ir.contains("@" + symbol + "("))
+                    continue
+                }
+                let decl = DeclarationWithAttributes(ir, symbol)
                 let args = ["", "i64", "i64, i64", "i64, i64, i64"][codes.size]
                 @Expect(decl.contains("declare " + ret + " @" + symbol + "(" + args + ")"))
                 @Expect(decl.contains("gc \"cangjie\""))
@@ -369,13 +377,10 @@ public class CangjieRuntimeABITest {
                 @Expect(decl.contains("gc-leaf-function") == (effect == "leaf"))
                 @Expect(!ir.contains("@" + legacy + "("))
                 @Expect(body.contains("call " + ret + " @" + symbol + "("))
-                let refreshTLS = effect == "park" && legacy != "CJ_MCC_MutexLock"
-                @Expect(body.contains("@CJ_GGetTlsFunc") == refreshTLS)
-                @Expect(body.contains(tls) == refreshTLS)
                 if (ret == "i32") { @Expect(body.contains("icmp ne i32")) }
                 if (codes.contains("R")) { @Expect(body.contains("=r,0")) }
             }
-            @Expect(FunctionBody(ir, "sleep_caller").contains("@_CN7rt_sync13syncLiveSleepHl(i64 "))
+            @Expect(FunctionBody(ir, "sleep_caller").contains("@CJ_MRT_Sleep(i64 "))
         }
     }
 
