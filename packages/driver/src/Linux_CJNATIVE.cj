@@ -50,7 +50,10 @@ public open class Linux_CJNATIVE <: Gnu {
             GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O3
         let finalImage = driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB
-        if (!optimized || !finalImage || driverOptions.target.env != EnvironmentType.GNU) {
+        let linkerName = FileUtil.GetFileName(ldPath)
+        let isLld = linkerName == "lld" || linkerName.startsWith("lld-") ||
+            linkerName == "ld.lld" || linkerName.startsWith("ld.lld-")
+        if (!optimized || !finalImage || driverOptions.target.env != EnvironmentType.GNU || !isLld) {
             return
         }
         // Safe ICF does not fold functions whose address is semantically

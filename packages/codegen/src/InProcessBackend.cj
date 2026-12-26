@@ -17,6 +17,7 @@ struct NativeBackendConfig {
     let useDefaultDataSections: UInt8
     let fastMathContract: UInt8
     let verifyOut: UInt8
+    let freestanding: UInt8
 
     init(cfg: InProcessBackendConfig, passes: CString, triple: CString, cpu: CString, features: CString,
         framePointer: CString) {
@@ -33,6 +34,7 @@ struct NativeBackendConfig {
         useDefaultDataSections = if (cfg.useDefaultDataSections) { 1 } else { 0 }
         fastMathContract = if (cfg.fastMathContract) { 1 } else { 0 }
         verifyOut = if (cfg.verifyOut) { 1 } else { 0 }
+        freestanding = if (cfg.freestanding) { 1 } else { 0 }
     }
 }
 

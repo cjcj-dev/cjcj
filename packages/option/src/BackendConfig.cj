@@ -180,6 +180,7 @@ public class InProcessBackendConfig {
     public var useDefaultDataSections = true
     public var fastMathContract = false
     public var verifyOut = true
+    public var freestanding = false
 
     public init() {}
 
@@ -197,6 +198,7 @@ public class InProcessBackendConfig {
         dataSections = options.dataSections
         useDefaultDataSections = !options.dataSections
         fastMathContract = options.fastMathContract
+        freestanding = opts.freestanding
     }
 }
 

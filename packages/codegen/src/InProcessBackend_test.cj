@@ -49,6 +49,13 @@ private let BACKEND_LLVM23_FEATURE_IR = """
     }
     """
 
+private let BACKEND_ADDRSIG_IR = """
+    source_filename = "addrsig.cj"
+    target triple = "x86_64-unknown-linux-gnu"
+    define hidden void @address_taken() { ret void }
+    @address_table = hidden global ptr @address_taken
+    """
+
 // Reduced from the loop in propertyaccess's GetterSetterTest.
 private let BACKEND_REMAINDER_IR = """
     source_filename = "getter-setter.cj"
@@ -325,6 +332,22 @@ class InProcessBackendTest {
                     @Assert(!mod.PrintToString().contains("RtLibUseGOT"))
                 }
             }
+        })
+    }
+
+    @TestCase
+    func optimizedHostedElfObjectsEmitAddressSignificance(): Unit {
+        WithBackend({ root =>
+            let hosted = Config(2)
+            let hostedObj = root + "/hosted-addrsig.o"
+            CheckSuccess(Compile(hosted, hostedObj, ir: BACKEND_ADDRSIG_IR))
+            @Expect(Tool("llvm-objdump", ["-h", hostedObj]).contains(".llvm_addrsig"), true)
+
+            let freestanding = Config(2)
+            freestanding.freestanding = true
+            let freestandingObj = root + "/freestanding-addrsig.o"
+            CheckSuccess(Compile(freestanding, freestandingObj, ir: BACKEND_ADDRSIG_IR))
+            @Expect(Tool("llvm-objdump", ["-h", freestandingObj]).contains(".llvm_addrsig"), false)
         })
     }
 

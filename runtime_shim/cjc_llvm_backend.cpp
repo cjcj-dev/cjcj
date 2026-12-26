@@ -43,7 +43,7 @@ using namespace llvm;
 struct LLVMSelfhostBackendConfig {
     const char *passes, *triple, *cpu, *features, *framePointer;
     int32_t cgOptLevel, relocMode, codeModel;
-    uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut;
+    uint8_t functionSections, dataSections, useDefaultDataSections, fastMathContract, verifyOut, freestanding;
 };
 
 namespace llvm {
@@ -347,6 +347,8 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
         m.setRtLibUseGOT();
 
     auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
+    if (cfg->cgOptLevel >= 2 && !cfg->freestanding && tt.isOSBinFormatELF())
+        options.EmitAddrsig = true;
     TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};
     StringRef cpu(cfg->cpu), framePointer(cfg->framePointer);
     bool explicitCPU = !cpu.empty() && cpu != "generic";

@@ -45,7 +45,7 @@ private func AssertZeroHostedLinkDeps(args: Array<String>): Unit {
 
 private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode, freestanding: Bool,
     staticLink!: Bool = false, optLevel!: OptimizationLevel = OptimizationLevel.O0,
-    enableRelr!: Bool = false): Array<String> {
+    enableRelr!: Bool = false, ldPath!: String = "/path/to/ld.lld"): Array<String> {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
@@ -85,7 +85,7 @@ private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode
             } else {
                 Linux_CJNATIVE(driver, options, commands)
             }
-            chain.ldPath = "selected-ld"
+            chain.ldPath = ldPath
             chain.arPath = "selected-ar"
             @Assert(chain.ProcessGeneration(modules), true)
             @Assert(commands.size, 1)
@@ -287,12 +287,12 @@ class FreestandingDriverTest {
     @TestCase
     func ElfPerformanceLinkFlagsAreOptimizedAndRelrIsOptIn(): Unit {
         let o2 = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, OutputMode.EXECUTABLE, true,
-            optLevel: OptimizationLevel.O2)
+            optLevel: OptimizationLevel.O2, ldPath: "/path/to/ld.lld")
         @Expect(CountExactArg(o2, "--icf=safe"), 1)
         @Expect(CountExactArg(o2, "--pack-dyn-relocs=relr"), 0)
 
         let relr = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, OutputMode.EXECUTABLE, true,
-            optLevel: OptimizationLevel.O3, enableRelr: true)
+            optLevel: OptimizationLevel.O3, enableRelr: true, ldPath: "/path/to/ld.lld")
         @Expect(CountExactArg(relr, "--icf=safe"), 1)
         @Expect(CountExactArg(relr, "--pack-dyn-relocs=relr"), 1)
 
@@ -300,5 +300,10 @@ class FreestandingDriverTest {
             optLevel: OptimizationLevel.O2, enableRelr: true)
         @Expect(CountExactArg(android, "--icf=safe"), 0)
         @Expect(CountExactArg(android, "--pack-dyn-relocs=relr"), 0)
+
+        let gnuLd = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, OutputMode.EXECUTABLE, true,
+            optLevel: OptimizationLevel.O3, enableRelr: true, ldPath: "/usr/bin/ld")
+        @Expect(CountExactArg(gnuLd, "--icf=safe"), 0)
+        @Expect(CountExactArg(gnuLd, "--pack-dyn-relocs=relr"), 0)
     }
 }
