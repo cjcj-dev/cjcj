@@ -7,6 +7,25 @@ import std.unittest.testmacro.*
 @Test
 class ArenaInstanceOfFoldTest {
     @TestCase
+    func foldsSingleFreshAllocationTest(): Unit {
+        let f = OptPackageFixture()
+        let leaf = f.Nominal("Leaf")
+        let ref = f.Ty(TypeKind.TYPE_REFTYPE, args: [leaf])
+        let fn = f.Fn("fresh", ret: f.bool)
+        let object = fn.Value(ref)
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: object, payload: [UInt64(leaf)])
+        let test = fn.Value(f.bool)
+        fn.body.AppendExpr(fn.entry, ExprKind.INSTANCEOF, [object], result: test, payload: [UInt64(leaf)])
+        let exit = fn.Exit(fn.entry, args: [test])
+        fn.Verify()
+
+        fn.body.Unfreeze()
+        @Expect(ArenaTypeNarrowing.Run(fn.body, ArenaTruthConstants(f.types)), 1)
+        @Expect(fn.Count(ExprKind.INSTANCEOF), 0)
+        fn.Verify()
+    }
+
+    @TestCase
     func foldsTestAgainstOwnStaticType(): Unit {
         let f = OptPackageFixture()
         let leaf = f.Nominal("Leaf")

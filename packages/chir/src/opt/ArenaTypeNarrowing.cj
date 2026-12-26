@@ -83,7 +83,10 @@ class ArenaTypeNarrowing {
             }
             if (queries > 1) { break }
         }
-        if (queries < 2) { return 0 }
+        // A single query can still be decided from a fresh allocation or the
+        // value's static reference type.  Keep the cheap scan above, but do not
+        // hide those sound local folds behind a multi-query profitability guard.
+        if (queries == 0) { return 0 }
         return ArenaTypeNarrowing(body, truth, hierarchy).Walk()
     }
 
