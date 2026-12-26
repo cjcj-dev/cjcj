@@ -368,8 +368,9 @@ public class CangjieRuntimeABITest {
                 @Expect(decl.contains("gc-leaf-function") == (effect == "leaf"))
                 @Expect(!ir.contains("@" + legacy + "("))
                 @Expect(body.contains("call " + ret + " @" + symbol + "("))
-                @Expect(body.contains("@CJ_GGetTlsFunc") == (effect == "park"))
-                @Expect(body.contains(tls) == (effect == "park"))
+                let refreshTLS = effect == "park" && legacy != "CJ_MCC_MutexLock"
+                @Expect(body.contains("@CJ_GGetTlsFunc") == refreshTLS)
+                @Expect(body.contains(tls) == refreshTLS)
                 if (ret == "i32") { @Expect(body.contains("icmp ne i32")) }
                 if (codes.contains("R")) { @Expect(body.contains("=r,0")) }
             }

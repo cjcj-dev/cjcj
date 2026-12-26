@@ -184,7 +184,12 @@ extend IRBuilder2 {
         let callee = GetOrCreateCangjieRuntimeFunction(name, MakeFunctionTypeFromArgs(retTy, args), false, isLeaf: leaf)
         let call = CreateCallOrInvoke(callee, args)
         if (let Park <- effect) {
-            RestoreSchedulerTLS()
+            // Mutex lock is lowered later into an inline fast/slow stub. Its
+            // TLS refresh belongs in that stub's slow block, after the call
+            // that can move the carrier, rather than after both branches.
+            if (name != "_CN7rt_sync17syncLiveMutexLockHm") {
+                RestoreSchedulerTLS()
+            }
             // Preserve strong roots across the park even for a last use.
             // sync_live resolves its own wait handles after resumption.
             for (parameter in parameters) {

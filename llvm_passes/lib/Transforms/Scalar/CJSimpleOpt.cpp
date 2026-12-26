@@ -284,6 +284,58 @@ struct MutexLockLower {
   static constexpr char StubFuncName[] = "CJMutexLockStub";
   static constexpr char RTSlowPathName[] = "CJ_MCC_MutexLockSlowPath";
   static constexpr char GetCJThreadIDName[] = "GetCJThreadIdForMutexOpt";
+  static constexpr char NativeSlowPathName[] =
+      "_CN7rt_sync25syncLiveMutexLockSlowPathHm";
+
+  void restoreSchedulerTLS(IRBuilder<> &IRB, Module *M) {
+    Triple TT(M->getTargetTriple());
+    StringRef Move;
+    if (TT.getArch() == Triple::x86_64)
+      Move = "movq $0, %r15";
+    else if (TT.isAArch64(64))
+      Move = "mov x28, $0";
+    else
+      return;
+
+    auto *PtrTy = PointerType::get(IRB.getContext(), 0);
+    auto *Slot = M->getNamedGlobal("CJ_GGetTlsFunc");
+    if (!Slot)
+      Slot = new GlobalVariable(*M, PtrTy, false, GlobalValue::ExternalLinkage,
+                                nullptr, "CJ_GGetTlsFunc");
+    auto *GetterTy = FunctionType::get(PtrTy, false);
+    auto *Getter = IRB.CreateLoad(PtrTy, Slot);
+    auto *TLS = IRB.CreateCall(GetterTy, Getter);
+    TLS->addFnAttr(Attribute::get(IRB.getContext(), "gc-leaf-function"));
+
+    auto *MoveTy = FunctionType::get(Type::getVoidTy(IRB.getContext()),
+                                     {PtrTy}, false);
+    auto *MoveAsm = InlineAsm::get(MoveTy, Move, "r,~{memory}", true);
+    auto *MoveCall = IRB.CreateCall(MoveAsm, {TLS});
+    MoveCall->addFnAttr(
+        Attribute::get(IRB.getContext(), "gc-leaf-function"));
+  }
+
+  void eraseCallerTLSRefresh(CallInst *Lock) {
+    auto *Load = dyn_cast<LoadInst>(Lock->getNextNode());
+    if (!Load || !Load->hasOneUse() ||
+        Load->getPointerOperand()->getName() != "CJ_GGetTlsFunc")
+      return;
+    auto *Getter = dyn_cast<CallInst>(Load->getNextNode());
+    if (!Getter || Getter->getCalledOperand() != Load || !Getter->arg_empty() ||
+        !Getter->hasOneUse())
+      return;
+    auto *Move = dyn_cast<CallInst>(Getter->getNextNode());
+    if (!Move || !Move->isInlineAsm() || Move->getArgOperand(0) != Getter)
+      return;
+    auto *Asm = cast<InlineAsm>(Move->getCalledOperand());
+    if (Asm->getConstraintString() != "r,~{memory}" ||
+        (Asm->getAsmString() != "movq $0, %r15" &&
+         Asm->getAsmString() != "mov x28, $0"))
+      return;
+    Move->eraseFromParent();
+    Getter->eraseFromParent();
+    Load->eraseFromParent();
+  }
 
   Function *createMutexLockStub(FunctionType *FT, Module *M,
                                 InlineAsm *NativeAddress = nullptr) {
@@ -356,14 +408,14 @@ struct MutexLockLower {
     IRB.SetInsertPoint(BB2);
     if (NativeAddress) {
       // Preserve the managed operand through the fast path. Only expose its
-      // address at the slow call, with the caller's TLS refresh still after it.
+      // address at the slow call, then refresh carrier TLS on that path alone.
       auto *I64 = IRB.getInt64Ty();
-      auto Slow = M->getOrInsertFunction("_CN7rt_sync25syncLiveMutexLockSlowPathHm",
-                                         I64, I64);
+      auto Slow = M->getOrInsertFunction(NativeSlowPathName, I64, I64);
       cast<Function>(Slow.getCallee())->setGC("cangjie");
       auto *Addr = IRB.CreateCall(NativeAddress, {MutexPtr});
       Addr->addFnAttr(Attribute::get(F->getContext(), "gc-leaf-function"));
       IRB.CreateCall(Slow, {Addr});
+      restoreSchedulerTLS(IRB, M);
       IRB.CreateRetVoid();
       return F;
     }
@@ -411,6 +463,7 @@ struct MutexLockLower {
     for (auto *Lock : NativeLocks) {
       auto *Addr = cast<CallInst>(Lock->getArgOperand(0));
       auto *Mutex = Addr->getArgOperand(0);
+      eraseCallerTLSRefresh(Lock);
       auto *FT = FunctionType::get(Type::getVoidTy(F->getContext()),
                                    {Mutex->getType()}, false);
       auto *Stub = createMutexLockStub(FT, F->getParent(),
@@ -437,6 +490,7 @@ struct MutexLockLower {
 constexpr char MutexLockLower::StubFuncName[];
 constexpr char MutexLockLower::RTSlowPathName[];
 constexpr char MutexLockLower::GetCJThreadIDName[];
+constexpr char MutexLockLower::NativeSlowPathName[];
 
 // Eliminate an unsigned bounds check implied by a dominating check.
 struct ICmpOptimization {
