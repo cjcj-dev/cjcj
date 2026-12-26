@@ -63,7 +63,7 @@ class ArrayViewLoadTest {
             let handle = module.GetLLVMModule().getOrThrow()
             let verified = VerifyModule(handle)
             if (!verified.ok) { throw IllegalStateException(verified.message) }
-            result = (typed, handle.PrintToString().split("@copy(")[1].split("\n}")[0])
+            result = (typed, handle.PrintToString())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -73,7 +73,8 @@ class ArrayViewLoadTest {
 
     @TestCase
     func managedArrayViewUsesTypedScalarLoads(): Unit {
-        let (typed, body) = Emit(ArchType.X86_64, "std.core", "Array", genericCount: 1)
+        let (typed, body) = Emit(ArchType.X86_64, "std.core", "Array",
+            llvmStructName: "record.std.core:Array<Test>", genericCount: 1)
         @Expect(typed)
         if (HasLLVMStoreCJStrength()) {
             @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
@@ -84,11 +85,14 @@ class ArrayViewLoadTest {
         @Expect(!body.contains("@llvm.cj.gcread.struct."))
         @Expect(body.split("load i64, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i64 ").size, 3)
+        @Expect(body.contains("!range"))
+        @Expect(body.contains("!{i64 0, i64 -9223372036854775808}"))
     }
 
     @TestCase
     func managedStringViewUsesTypedScalarLoads(): Unit {
-        let (typed, body) = Emit(ArchType.X86_64, "std.core", "String", indexWidth: 32u32)
+        let (typed, body) = Emit(ArchType.X86_64, "std.core", "String",
+            llvmStructName: "record.std.core:String", indexWidth: 32u32)
         @Expect(typed)
         if (HasLLVMStoreCJStrength()) {
             @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
@@ -98,7 +102,7 @@ class ArrayViewLoadTest {
         }
         @Expect(body.split("load i32, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i32 ").size, 3)
-        @Expect(body.contains("load i32, ptr addrspace(1)") && body.contains("!invariant.load"))
+        @Expect(!body.contains("!invariant.load"))
         let (wrongLayout, _) = Emit(ArchType.X86_64, "std.core", "String")
         @Expect(!wrongLayout)
     }

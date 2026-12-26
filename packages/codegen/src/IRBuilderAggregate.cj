@@ -712,12 +712,7 @@ extend IRBuilder2 {
         let i32 = unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
         let i1 = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
         let field = { address: LLVMValueRef, index: UInt32 =>
-            let fieldAddress = CreateStructGEP(layout, address, index)
-            let loaded = BuildPlainLoad(i32, fieldAddress, "")
-            if (index == 2u32) {
-                TryAttachStructStringLengthMetadata(loaded, fieldAddress)
-            }
-            loaded
+            BuildPlainLoad(i32, CreateStructGEP(layout, address, index), "")
         }
         let leftLength = field(left, 2u32)
         let rightLength = field(right, 2u32)
@@ -776,7 +771,6 @@ extend IRBuilder2 {
         let i32 = unsafe { LLVMInt32TypeInContext(ctx) }
         let lengthAddress = CreateStructGEP(layout, address, 2u32)
         let length = BuildPlainLoad(i32, lengthAddress, "string.length")
-        TryAttachStructStringLengthMetadata(length, lengthAddress)
         let predicate = match (comparison) {
             case StringComparison.Equal => LLVMIntPredicate.EQ
             case _ => LLVMIntPredicate.UGE
@@ -846,7 +840,6 @@ extend IRBuilder2 {
         // Packing determines the offset later, but the UTF-8 byte count
         // already matches the length installed by the materializer.
         let start = CreateLoad(unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }, CreateStructGEP(layout, cache, 1u32))
-        LLVMSetInstructionMetadata(GetLLVMContext(), start, "invariant.load", ctx.GetEmptyMDTuple())
         CreateStore(start, CreateStructGEP(layout, value, 1u32))
         CreateStore(GetInt32(byteCount), CreateStructGEP(layout, value, 2u32))
         return value
