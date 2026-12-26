@@ -697,18 +697,17 @@ extend Translator {
 
     private func GetMemberFuncCallerInstType(expr: AstCallExpr, needExactTy!: Bool = true): Option<ChirTypeId> {
         var callerType: Option<ChirTypeId> = None
-        let callerKind = DefaultArgCallerKind(expr)
         if (let Some(base) <- expr.baseFunc) {
             // Package-qualified constructors have a package reference as their syntactic base.
             // That reference intentionally has InvalidTy; the constructed type is the receiver.
-            if (callerKind == 1) {
+            if (TranslatorAST.IsCallingConstructor(expr)) {
                 callerType = Some(TranslateType(expr))
-            } else if (callerKind == 2 && let Some(memAccess) <- (base as AstMemberAccess)) {
+            } else if (let Some(memAccess) <- (base as AstMemberAccess)) {
                 if (!TranslatorAST.IsPackageMemberAccess(memAccess)) {
                     let baseExpr = TranslatorAST.RequireExpr(memAccess.baseExpr, "member function caller base")
                     callerType = Some(TranslateType(baseExpr))
                 }
-            } else if (callerKind == 2 && let Some(resolvedFunction) <- expr.resolvedFunction) {
+            } else if (let Some(resolvedFunction) <- expr.resolvedFunction) {
                 if (let Some(outerDecl) <- resolvedFunction.outerDecl) {
                     if (outerDecl.IsNominalDecl()) {
                         let outerDef = types.ReadFunction(CurrentFunction()).owner
@@ -777,13 +776,11 @@ extend Translator {
         return callerType
     }
 
-    // 0 = static/receiverless, 1 = constructor receiver is the call result, 2 = ordinary member receiver.
-    // Package-qualified syntax must not override the resolved call kind: its package ref has InvalidTy.
+    // 1 = constructor receiver is the call result, 2 = member (static or instance) caller type from base/outerDecl.
+    // Package-qualified constructors have a package ref base with InvalidTy, so constructors must be classified first.
+    // Static member functions still require their enclosing type as thisType for default-arg / generic codegen.
     internal static func DefaultArgCallerKind(expr: AstCallExpr): Int64 {
         if (TranslatorAST.IsCallingConstructor(expr)) { return 1 }
-        if (let Some(resolvedFunction) <- expr.resolvedFunction) {
-            if (resolvedFunction.TestAttr(AstAttribute.STATIC)) { return 0 }
-        }
         return 2
     }
 

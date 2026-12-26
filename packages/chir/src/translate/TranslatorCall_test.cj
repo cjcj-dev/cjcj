@@ -26,6 +26,6 @@ class TranslatorCallTest {
         let staticCall = CallExpr()
         staticCall.baseFunc = Some(packageMember)
         staticCall.resolvedFunction = Some(staticMethod)
-        @Expect(Translator.DefaultArgCallerKind(staticCall), 0)
+        @Expect(Translator.DefaultArgCallerKind(staticCall), 2)
     }
 }
