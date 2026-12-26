@@ -352,6 +352,8 @@ func CodeGenDefinedFunctions(pkg: ArenaCGDeclarations, arenaPackage: ChirArenaPa
 }
 
 private let SMALL_PACKAGE_BODY_LIMIT: Int64 = 64
+// Below this many bodies per micro-CGU, module setup costs more than the reuse saves.
+private let MICRO_CGU_MIN_BODIES: Int64 = 16
 
 public class CHIRSplitter {
     private let cgPkgCtx: CGPkgContext
@@ -501,6 +503,13 @@ public class CHIRSplitter {
         return count
     }
 
+    // Independent of the job count: the partition count is part of the cache identity.
+    static func ComputeIncrementalMicroCGUNum(options: GlobalOptions, bodyFuncCount: Int64): Int64 {
+        let limit = Int64(options.aggressiveParallelCompile.ToOption() ?? 1u64)
+        let wanted = (bodyFuncCount + MICRO_CGU_MIN_BODIES - 1) / MICRO_CGU_MIN_BODIES
+        return SplitMax(1, SplitMin(wanted, limit))
+    }
+
     public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: ArenaCGDeclarations,
         arenaPackage: ChirArenaPackage): Int64 {
         if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
@@ -553,6 +562,8 @@ public class CHIRSplitter {
                 }
             }
             CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, bodyFuncCount, totalExprs, maxFuncExprs)
+        } else if (options.adaptiveIncrementalAPC) {
+            CHIRSplitter.ComputeIncrementalMicroCGUNum(options, bodyFuncCount)
         } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {

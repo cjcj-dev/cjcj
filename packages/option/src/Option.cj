@@ -289,6 +289,9 @@ private func copyOrderedInputs(values: ArrayList<OrderedInput>): ArrayList<Order
     return result
 }
 
+// Upper bound on content-hashed CGUs of one incremental -O2+ package.
+public let INCREMENTAL_MICRO_CGU_LIMIT: UInt64 = 24
+
 public open class GlobalOptions <: Option {
     public var frontendMode: Bool = false
     public let environment: EnvironmentOptions
@@ -478,6 +481,8 @@ public open class GlobalOptions <: Option {
     public var aggressiveParallelCompileSplitNum: MaybeUInt64
     public var adaptiveOptimizedAPC: Bool = false
     public var adaptiveUnoptimizedAPC: Bool = false
+    // Incremental -O2+ builds split into content-hashed micro-CGUs so an edit recompiles only its own CGU.
+    public var adaptiveIncrementalAPC: Bool = false
     public var limitDefaultAPCForSmallPackages: Bool = false
     public let bitcodeFilesName: ArrayList<String>
     public let symbolsNeedLocalized: ArrayList<String>
@@ -705,6 +710,7 @@ public open class GlobalOptions <: Option {
         aggressiveParallelCompileSplitNum = MaybeUInt64(other.aggressiveParallelCompileSplitNum)
         adaptiveOptimizedAPC = other.adaptiveOptimizedAPC
         adaptiveUnoptimizedAPC = other.adaptiveUnoptimizedAPC
+        adaptiveIncrementalAPC = other.adaptiveIncrementalAPC
         limitDefaultAPCForSmallPackages = other.limitDefaultAPCForSmallPackages
         bitcodeFilesName = other.bitcodeFilesName.clone()
         symbolsNeedLocalized = other.symbolsNeedLocalized.clone()
@@ -1745,6 +1751,7 @@ public open class GlobalOptions <: Option {
     private func RefactAggressiveParallelCompileOption(jobCount: UInt64): Unit {
         adaptiveOptimizedAPC = false
         adaptiveUnoptimizedAPC = false
+        adaptiveIncrementalAPC = false
         limitDefaultAPCForSmallPackages = false
         let isAppleTarget = target.os == OSType.DARWIN || target.os == OSType.IOS
         let needsUnsupportedObjPartialLink = outputMode == OutputMode.OBJ &&
@@ -1790,6 +1797,13 @@ public open class GlobalOptions <: Option {
                 if (jobCount > 1u64) {
                     UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
                 }
+            } else if (enIncrementalCompilation && backend == BackendType.CJNATIVE && !target.IsWasm() && !compileCjd &&
+                !(isAppleTarget && outputMode == OutputMode.OBJ)) {
+                // One partition would make every edit re-optimize the whole package. Mach-O objects
+                // stay whole because their partial link is not reliable.
+                aggressiveParallelCompile = MaybeUInt64(INCREMENTAL_MICRO_CGU_LIMIT)
+                adaptiveIncrementalAPC = true
+                UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
             }
         } else {
             aggressiveParallelCompile = MaybeUInt64(4u64)
@@ -1980,13 +1994,14 @@ public open class GlobalOptions <: Option {
             AggressiveParallelCompileToSerializedString(),
         ]
         let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
-        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
+        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !adaptiveIncrementalAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
             !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
             return compileArgs
         }
         let args = ArrayList<String>(compileArgs)
         // The same APC count can be a fixed partition count or an adaptive default.
         if (adaptiveUnoptimizedAPC) { args.add("adaptive-unoptimized-apc", at: args.size - 1) }
+        if (adaptiveIncrementalAPC) { args.add("adaptive-incremental-apc", at: args.size - 1) }
         if (IsCangjieRuntimeABI()) { args.add("runtime-abi=cangjie", at: args.size - 1) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
