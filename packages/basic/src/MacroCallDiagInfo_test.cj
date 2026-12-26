@@ -49,4 +49,17 @@ class MacroCallDiagInfoTest {
         expectMacroPosition(info.MapPos(Position(1, 5, 50), isLowerBound: true), Position(331, 9, 13))
         expectMacroPosition(info.MapPos(Position(1, 103, 45), isLowerBound: true), Position(1, 103, 45))
     }
+
+    @TestCase
+    func largeOriginMapKeepsExactAndLowerBoundLookups(): Unit {
+        let info = MacroCallDiagInfo()
+        for (i in 0..20000) {
+            let key = UInt32(i * 2)
+            info.originPosMap.put(key, Position(1, i + 1, 1))
+        }
+        @Expect(info.originPosMap.size(), 20000)
+        @Expect(info.originPosMap.contains(19998u32), true)
+        @Expect(info.originPosMap.get(19998u32).getOrThrow().line, 10000)
+        @Expect(info.originPosMap.lowerBound(19999u32).getOrThrow()[0], 19998u32)
+    }
 }

@@ -35,7 +35,12 @@ private func getMacroCallEndPosForLsp(newPos: UInt32, first: UInt32, second: Pos
 }
 
 public class DescPositionMap {
-    private let entries: TreeMap<UInt32, Position> = TreeMap<UInt32, Position>()
+    // Origin maps are populated once for every token in a macro input. A TreeMap allocates a
+    // managed node per token and makes this write-heavy path disproportionately expensive for
+    // large parenthesis-less macro inputs (for example an entire test class). Exact lookups are
+    // the common operation; keep a compact key list only for the existing lower-bound scans.
+    private let entries: HashMap<UInt32, Position> = HashMap<UInt32, Position>()
+    private let keys: ArrayList<UInt32> = ArrayList<UInt32>()
 
     public init() {}
 
@@ -45,6 +50,7 @@ public class DescPositionMap {
 
     public func clear(): Unit {
         entries.clear()
+        keys.clear()
     }
 
     public func contains(key: UInt32): Bool {
@@ -56,13 +62,17 @@ public class DescPositionMap {
     }
 
     public func put(key: UInt32, value: Position): Unit {
+        if (!entries.contains(key)) {
+            keys.add(key)
+        }
         entries[key] = value
     }
 
     public func lowerBound(key: UInt32): Option<(UInt32, Position)> {
         var best: Option<(UInt32, Position)> = None
-        for (entry in entries) {
-            if (entry[0] <= key) {
+        for (entryKey in keys) {
+            if (entryKey <= key) {
+                let entry = (entryKey, entries.get(entryKey).getOrThrow())
                 if (let Some(current) <- best) {
                     if (entry[0] > current[0]) {
                         best = entry
@@ -78,7 +88,8 @@ public class DescPositionMap {
     public func afterExactOrLowerBound(key: UInt32): Option<(UInt32, Position)> {
         var foundExact = false
         var bestAfter: Option<(UInt32, Position)> = None
-        for (entry in entries) {
+        for (entryKey in keys) {
+            let entry = (entryKey, entries.get(entryKey).getOrThrow())
             if (entry[0] == key) {
                 foundExact = true
             } else if (entry[0] < key) {
