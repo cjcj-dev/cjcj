@@ -7,6 +7,29 @@ import std.unittest.testmacro.*
 @Test
 class ArenaInstanceOfFoldTest {
     @TestCase
+    func keepsDeepNotChainConservative(): Unit {
+        let t = TypeFactFixture()
+        let fn = t.f.Fn("deepNot", params: [t.Ref(t.object)])
+        var condition = t.Is(fn, fn.entry, fn.params[0], t.sub)
+        for (_ in 0..17) {
+            let inverted = fn.Value(t.f.bool)
+            fn.body.AppendExpr(fn.entry, ExprKind.NOT, [condition], result: inverted, payload: [0u64])
+            condition = inverted
+        }
+        let (yes, no) = (fn.Block(), fn.Block())
+        t.Fork(fn, fn.entry, condition, yes, no)
+        let yesTest = t.Is(fn, yes, fn.params[0], t.base)
+        let noTest = t.Is(fn, no, fn.params[0], t.base)
+        fn.Exit(yes)
+        fn.Exit(no)
+
+        @Expect(t.Narrow(fn), 0)
+        @Expect(fn.Count(ExprKind.INSTANCEOF), 3)
+        @Expect(t.Answer(fn, yesTest), "?")
+        @Expect(t.Answer(fn, noTest), "?")
+    }
+
+    @TestCase
     func foldsSingleFreshAllocationTest(): Unit {
         let f = OptPackageFixture()
         let leaf = f.Nominal("Leaf")

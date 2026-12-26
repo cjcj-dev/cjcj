@@ -47,6 +47,7 @@ struct ArenaTruthConstants {
 // invalidate them: a reloaded field is a different value with no facts.
 class ArenaTypeNarrowing {
     private static const FACTS_PER_OBJECT = 64i64
+    private static const MAX_NOT_CHAIN: Int64 = 16
     // Longer or cyclic chains are treated as unknown.
     private static const SUPERCLASS_LIMIT = 256i64
 
@@ -81,7 +82,7 @@ class ArenaTypeNarrowing {
                     ExprKind.CLASS_STATIC_CAST => queries++
                 case _ => ()
             }
-            if (queries > 1) { break }
+            if (queries > 0) { break }
         }
         // A single query can still be decided from a fresh allocation or the
         // value's static reference type.  Keep the cheap scan above, but do not
@@ -236,7 +237,7 @@ class ArenaTypeNarrowing {
         var yes = ArenaTarget(body, expr, first)
         var no = ArenaTarget(body, expr, first + 1)
         if (yes == no) { return }
-        for (_ in 0..body.ExprCount()) {
+        for (_ in 0..MAX_NOT_CHAIN) {
             if (ArenaValueTag(condition) != ARENA_LOCAL) { return }
             let def = body.ReadValue(condition).defExpr
             if (def == ARENA_INVALID_ID) { return }
