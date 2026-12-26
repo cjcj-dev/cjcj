@@ -44,6 +44,13 @@ extend TypeChecker {
         return CheckWithCache(ctx, target, arg)
     }
 
+    // The result of a builtin call argument is final: no later pass re-checks it, unlike overload probing.
+    // CheckWithCache restores only the FuncArg, so an argument cleared by a lambda body re-check would keep
+    // an untyped subtree.
+    internal func CheckBuiltinCallArg(ctx: ASTContext, target: Ty, arg: FuncArg): Bool {
+        return CheckWithEffectiveCache(ctx, target, arg, true)
+    }
+
     internal func ChkFuncArg(ctx: ASTContext, target: Ty, arg: FuncArg): Bool {
         if (let None <- arg.expr) {
             arg.SetTy(TypeManager.GetInvalidTy())

@@ -572,4 +572,36 @@ public class LocalBox {
         @Expect(hasInvariantDiagContaining(dupPropRecorder,
             "duplicate property 'item' in class 'LocalBox'"))
     }
+
+    @TestCase
+    func builtinCallArgumentsStayTypedAfterLambdaBodyReCheck(): Unit {
+        // Buf mirrors the constructor overloads of core Array.
+        let source = #"
+public struct Buf<T> {
+    public let size: Int64
+    public init(size: Int64, repeat!: T) { this.size = size }
+    public init(size: Int64, initElement: (Int64) -> T) { this.size = size }
+}
+
+func one(f: (Int64) -> Bool): Bool { f(0) }
+func pick(f: (Int64) -> CString): Int64 { 1 }
+func pick(f: Int64): Int64 { 2 }
+func use(value: Bool): Int64 { 1 }
+func use(value: Int64): Int64 { value }
+
+public func cstringElement(): Int64 { Buf<CString>(1, { _ => CString(CPointer<UInt8>()) }).size }
+public func boolElement(): Int64 { Buf<Bool>(1, { _ => CString(CPointer<UInt8>()).isNull() }).size }
+public func repeatedElement(): Int64 { Buf<CString>(1, repeat: CString(CPointer<UInt8>())).size }
+public func typedParam(): Int64 { Buf<CString>(1, { _: Int64 => CString(CPointer<UInt8>()) }).size }
+public func localArg(): Int64 { Buf<CString>(1, { _ => let p = CPointer<UInt8>(); CString(p) }).size }
+public func nestedLambda(): Int64 { Buf<CString>(1, { _ => let g = { => CString(CPointer<UInt8>()) }; g() }).size }
+public func varrayArg(): Int64 { Buf<Int64>(1, { _ => let v = VArray<Int64, $2>(repeat: 3); v[0] }).size }
+public func singleCandidate(): Int64 { use(one({ _ => CString(CPointer<UInt8>()).isNull() })) }
+public func overloadedCallee(): Int64 { use(pick({ _ => CString(CPointer<UInt8>()) })) }
+"#
+        let (pkg, _, recorder, errors) = runFreestandingSemaWithHook(source)
+        @Expect(errors, 0u64)
+        @Expect(recorder.records.isEmpty())
+        @Expect(ASTTypeValidator().Validate(pkg), true)
+    }
 }

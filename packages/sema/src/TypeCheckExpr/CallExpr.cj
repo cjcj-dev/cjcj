@@ -636,7 +636,7 @@ extend TypeChecker {
             return ChkBuiltinCall(impl.typeManager, Some(ctx),
                 TypeManager.GetNonNullTy(builtinTarget), ce, impl.importManager.getOrThrow(),
                 impl.diag.getOrThrow(),
-                { expectedTy2: Ty, arg4: FuncArg => CheckCallArgFromContext(ctx, expectedTy2, arg4) },
+                { expectedTy2: Ty, arg4: FuncArg => CheckBuiltinCallArg(ctx, expectedTy2, arg4) },
                 { arg5: FuncArg => SynthesizeFuncArg(ctx, arg5) },
                 { fd2: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd2)) },
                 typeChecker: Some({ targetTy3: Ty, typeNode3: Type => Check(ctx, targetTy3, typeNode3) }),

@@ -511,12 +511,12 @@ extend TypeChecker {
                     SynthesizeTypeNode(ctx, arrayExpr.typeNode)
                     if (arrayExpr.isValueArray) {
                         return FinishSynthesize(ctx, arrayExpr, SynVArrayExpr(impl.typeManager, arrayExpr,
-                            checker: Some({ target: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, target, arg) }),
+                            checker: Some({ target: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, target, arg) }),
                             diag: impl.diag))
                     }
                     return FinishSynthesize(ctx, arrayExpr, SynArrayExpr(impl.typeManager, arrayExpr,
                         impl.importManager.getOrThrow(),
-                        { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
+                        { targetTy: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, targetTy, arg) },
                         { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
                         { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
                         { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
@@ -811,12 +811,12 @@ extend TypeChecker {
                     SynthesizeTypeNode(ctx, arrayExpr.typeNode)
                     if (arrayExpr.isValueArray) {
                         return FinishCheck(ctx, arrayExpr, ChkVArrayExpr(impl.typeManager, realTarget, arrayExpr,
-                            checker: Some({ targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) }),
+                            checker: Some({ targetTy: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, targetTy, arg) }),
                             diag: impl.diag))
                     }
                     return FinishCheck(ctx, arrayExpr, ChkArrayExpr(impl.typeManager, realTarget, arrayExpr,
                         impl.importManager.getOrThrow(),
-                        { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
+                        { targetTy: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, targetTy, arg) },
                         { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
                         { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
                         { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
