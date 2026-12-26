@@ -221,17 +221,20 @@ private class ASTManglerImpl {
     }
 
     public func Mangle(decl: Decl): String {
-        if (let Some(vp) <- (decl as VarWithPatternDecl)) {
-            MangleVarWithPatternDecl(vp)
-        } else if (let Some(ed) <- (decl as ExtendDecl)) {
-            MangleExtendDecl(ed)
-        } else {
-            MangleDeclCommon(decl)
+        mangled.reset()
+        try {
+            if (let Some(vp) <- (decl as VarWithPatternDecl)) {
+                MangleVarWithPatternDecl(vp)
+            } else if (let Some(ed) <- (decl as ExtendDecl)) {
+                MangleExtendDecl(ed)
+            } else {
+                MangleDeclCommon(decl)
+            }
+            // C++ moves the result out of Impl; String is a value in Cangjie.
+            return mangled.toString()
+        } finally {
+            mangled.reset()
         }
-        // C++ moves the result out of Impl; String is a value in Cangjie.
-        let result = mangled.toString()
-        mangled = StringBuilder()
-        return result
     }
 
     private func MangleFullPackageName(decl: Decl): String {
