@@ -284,6 +284,10 @@ function buildNativeRuntime() {
       env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
       env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
       if (platform.os === 'linux') {
+        // Stage-0 bootstrap runs the C++ gc_unit gate which links internal C++ symbols;
+        // Release/CI selfhost ON builds skip this branch and keep closed local_export.map.
+        if (!options['local-export'])
+          cmake += 'set(GLOBAL_EXPORT_FLAG "1" CACHE STRING "" FORCE)\n';
         run('gdb', ['--version']);
         run('timeout', ['--version']);
       }
