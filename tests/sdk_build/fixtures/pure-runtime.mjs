@@ -29,6 +29,9 @@ export function runtimeFixture(dir, key, { omit = '', omitImport = '' } = {}) {
     files.push('runtime/lib/' + tuple + '/libcangjie-runtime.' + suffix);
     if (suffix === 'dll') files.push('runtime/lib/' + tuple + '/libcangjie-runtime.dll.a');
     for (const lib of ['thread', 'aio']) files.push('lib/' + tuple + '/libcangjie-' + lib + '.a');
+    files.push('lib/' + tuple + '/cjstart.o');
+    if (suffix === 'dll') files.push('lib/' + tuple + '/cjstartdllentry.o');
+    else if (suffix === 'so') files.push('lib/' + tuple + '/cjpgo.o', 'lib/' + tuple + '/cjNativeStartAndEnd.o');
   }
   const symbols = abi.map(name => 'T ' + (suffix === 'dylib' ? '_' : '') + name + (suffix === 'so' ? '@@CANGJIE' : '')).join('\n');
   const imports = abi.filter(name => name !== omitImport).map(name => 'I __imp_' + name).join('\n');

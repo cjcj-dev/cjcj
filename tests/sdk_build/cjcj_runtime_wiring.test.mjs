@@ -284,8 +284,9 @@ test('bootstrap and release invoke runnable compilers in stage order', () => {
     for (const pattern of [
       /unpack-sdk .*--dir \.\.\/seed /,
       /--stage stage1 --host-sdk \.\.\/seed .*--runtime \.\.\/base\/runtime /,
-      /--stage bootstrap-stdlib .*--runtime \.\.\/base\/runtime /,
-      /--stage bootstrap-stdlib-rebuild .*--runtime \.\.\/base\/runtime /,
+      /build-runtime\.mjs .*--sdk \.\.\/stage1 .*--install-into-sdk \.\.\/stage1-runtime$/,
+      /--stage bootstrap-stdlib .*--runtime \.\.\/stage1-runtime /,
+      /--stage bootstrap-stdlib-rebuild .*--runtime \.\.\/stage1-runtime /,
       /--stage stage2 --sdk \.\.\/bootstrap-stdlib --std \.\.\/bootstrap-stdlib-rebuild /,
       /build-runtime\.mjs .*--sdk (\.\.\/(?:stage2|current)) .*--install-into-sdk \1$/,
       /smoke .*--checks .*runtime-abi/,

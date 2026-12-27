@@ -909,6 +909,10 @@ export function overlaySelfhostRuntime(sdk, dest, tuple, { includeModules = fals
   if (!fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo'))) return false;
   if (!hasSelfhostRuntime(sdk, tuple)) throw Error('incomplete selfhost runtime for ' + tuple);
   for (const file of runtimeLibraries(tuple)) copyTree(path.join(sdk, file), path.join(dest, file));
+  for (const name of ['cjstart.o', 'cjstartdllentry.o', 'cjpgo.o', 'cjNativeStartAndEnd.o']) {
+    const rel = path.join('lib', tuple, name);
+    if (fs.existsSync(path.join(sdk, rel))) copyTree(path.join(sdk, rel), path.join(dest, rel));
+  }
   if (includeModules) copyRuntimeModules(sdk, path.join(dest, 'modules', tuple), tuple);
   return true;
 }

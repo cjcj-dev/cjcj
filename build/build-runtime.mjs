@@ -187,6 +187,15 @@ function copyArtifact(src, dst) {
   copyTree(src, dst);
 }
 
+const STARTUP_OBJECTS = ['cjstart.o', 'cjstartdllentry.o', 'cjpgo.o', 'cjNativeStartAndEnd.o'];
+
+function startupObjectsForPlan(plan) {
+  if (plan.wasm) return [];
+  if (plan.suffix === '.dll') return ['cjstart.o', 'cjstartdllentry.o'];
+  if (plan.suffix === '.dylib') return ['cjstart.o'];
+  return ['cjstart.o', 'cjpgo.o', 'cjNativeStartAndEnd.o'];
+}
+
 export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
   const libDir = path.join(runtimeOut, 'lib', tuple);
   const runtimeDir = path.join(runtimeOut, 'runtime/lib', tuple);
@@ -203,6 +212,10 @@ export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
   if (suffix === '.dll') files.push(shared + '.a');
   for (const file of files)
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw Error('missing pure-Cangjie runtime artifact ' + file);
+  for (const name of STARTUP_OBJECTS) {
+    const startup = path.join(libDir, name);
+    if (fs.statSync(startup, { throwIfNoEntry: false })?.isFile()) files.push(startup);
+  }
   for (const file of files) copyArtifact(file, path.join(sdkDir, path.relative(runtimeOut, file)));
   // Avoid shadowing the new libraries with leftovers from the bootstrap seed.
   fs.rmSync(path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.a'), { force: true });
@@ -306,6 +319,7 @@ async function normalizeArtifacts(stage, out, plan, sdk, env) {
   const modules = findModules(stage, installTuple, wasm);
   const archives = ['libcangjie-runtime.a'];
   if (!wasm) archives.push('libcangjie-thread.a', 'libcangjie-aio.a');
+  const startup = startupObjectsForPlan(plan);
   const shared = wasm ? [] : ['libcangjie-runtime' + suffix];
   if (suffix === '.dll') shared.push('libcangjie-runtime.dll.a');
   const binaries = [];
@@ -316,6 +330,8 @@ async function normalizeArtifacts(stage, out, plan, sdk, env) {
       binaries.push(dest);
     }
   }
+  for (const name of startup)
+    copyArtifact(path.join(stage, 'lib', installTuple, name), path.join(out, 'lib', tuple, name));
   assertNoCxxMangledSymbols(binaries, sdk, ABI_EXPORTS);
   if (wasm) copyArtifact(binaries[0], path.join(out, 'runtime/lib', tuple, archives[0]));
   else await verifyNativeRuntime(plan, out, env, sdk);
