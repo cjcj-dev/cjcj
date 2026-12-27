@@ -44,7 +44,7 @@ let CONDITION_OP: Array<(String, Array<TokenKind>)> = [
 let CONDITION_VALUES: Array<(String, Array<String>)> = [
     (BACKEND_STR, ["cjcj", "cjnative"]),
     (ARCH_STR, ["x86_64", "aarch64", "arm", "wasm32"]),
-    (OS_STR, ["Windows", "Linux", "macOS", "iOS", "WASI", "JS"]),
+    (OS_STR, ["Windows", "Linux", "macOS", "iOS", "Android", "OHOS", "WASI", "JS"]),
     (ENV_STR, ["", "gnu", "ohos", "simulator", "android"])
 ]
 

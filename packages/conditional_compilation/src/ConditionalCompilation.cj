@@ -8,7 +8,7 @@ import cjcj::basic.MakeRange as BasicMakeRange
 import cjcj::basic.SplitString
 import cjcj::option.BackendToString
 import cjcj::option.GlobalOptions
-import cjcj::option.OSType
+import cjcj::option.{EnvironmentType, OSType}
 import cjcj::option.TripleInfo
 import cjcj::utils.{DynamicCast, EraseIf as UtilsEraseIf}
 import std.collection.*
@@ -112,7 +112,10 @@ public class ConditionalCompilation {
             case OSType.DARWIN => return "macOS"
             case OSType.IOS => return "iOS"
             case OSType.WINDOWS => return "Windows"
-            case OSType.LINUX => return "Linux"
+            case OSType.LINUX =>
+                if (triple.env == EnvironmentType.ANDROID) { return "Android" }
+                if (triple.env == EnvironmentType.OHOS) { return "OHOS" }
+                return "Linux"
             case OSType.WASI | OSType.WASIP2 | OSType.WASIP3 => return "WASI"
             case OSType.JS => return "JS"
             case OSType.UNKNOWN => return triple.OSToString()

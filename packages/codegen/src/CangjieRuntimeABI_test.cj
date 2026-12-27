@@ -292,8 +292,16 @@ private func ExpectDirectLeaf(ir: String, name: String): Unit {
 public class CangjieRuntimeABITest {
     @TestCase
     public func MetadataQueriesCallRtObjAndRtLoaderDirectlyAsLeaves(): Unit {
-        for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
-            let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE, arch: arch)
+        for ((arch, os) in [
+            (ArchType.X86_64, OSType.LINUX),
+            (ArchType.AARCH64, OSType.LINUX),
+            (ArchType.X86_64, OSType.DARWIN),
+            (ArchType.AARCH64, OSType.DARWIN),
+            (ArchType.AARCH64, OSType.IOS),
+            (ArchType.ARM64, OSType.IOS),
+            (ArchType.X86_64, OSType.WINDOWS)
+        ]) {
+            let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE, arch: arch, os: os)
             @Expect(ir.contains("CJ.CangjieRuntimeABI"))
             for ((_, legacyName, directName, parameterCodes, resultCode) in METADATA_QUERIES) {
                 @Expect(!ir.contains("@" + legacyName + "("))
@@ -355,8 +363,16 @@ public class CangjieRuntimeABITest {
 
     @TestCase
     public func LiveCallsUseNativeResultsAndParkThroughStubs(): Unit {
-        for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
-            let ir = EmitRuntimeCallers(None, arch: arch)
+        for ((arch, os) in [
+            (ArchType.X86_64, OSType.LINUX),
+            (ArchType.AARCH64, OSType.LINUX),
+            (ArchType.X86_64, OSType.DARWIN),
+            (ArchType.AARCH64, OSType.DARWIN),
+            (ArchType.AARCH64, OSType.IOS),
+            (ArchType.ARM64, OSType.IOS),
+            (ArchType.X86_64, OSType.WINDOWS)
+        ]) {
+            let ir = EmitRuntimeCallers(None, arch: arch, os: os)
             @Expect(ir.contains("CJ.NativeRuntimeABI"))
             // The stubs reload the TLS register, so no call site does.
             @Expect(!ir.contains("CJ_GGetTlsFunc"))
@@ -415,10 +431,16 @@ public class CangjieRuntimeABITest {
     }
 
     @TestCase
-    public func DefaultIsDirectOnlyOnLinux64(): Unit {
+    public func DefaultIsDirectOnlyOnNative64BitTargets(): Unit {
         for ((arch, os, expected) in [
             (ArchType.X86_64, OSType.LINUX, RuntimeABI.CANGJIE),
             (ArchType.AARCH64, OSType.LINUX, RuntimeABI.CANGJIE),
+            (ArchType.X86_64, OSType.DARWIN, RuntimeABI.CANGJIE),
+            (ArchType.AARCH64, OSType.DARWIN, RuntimeABI.CANGJIE),
+            (ArchType.AARCH64, OSType.IOS, RuntimeABI.CANGJIE),
+            (ArchType.ARM64, OSType.IOS, RuntimeABI.CANGJIE),
+            (ArchType.X86_64, OSType.IOS, RuntimeABI.CANGJIE),
+            (ArchType.X86_64, OSType.WINDOWS, RuntimeABI.CANGJIE),
             (ArchType.WASM32, OSType.WASI, RuntimeABI.LEGACY_C)
         ]) {
             @Expect(EmitRuntimeCallers(None, arch: arch, os: os) == EmitRuntimeCallers(expected, arch: arch, os: os))

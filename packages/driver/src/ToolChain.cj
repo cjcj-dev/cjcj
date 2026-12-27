@@ -273,10 +273,7 @@ public open class ToolChain {
         } else if (libName == "libcangjie-std-ast.a") {
             if (driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS) {
                 AddLinkOrderedSetValue(staticLibraries, "-lcangjie-std-astFFI")
-                // Darwin's all-static runtime path already emits libc++.
-                if (driverOptions.target.os != OSType.DARWIN || !driverOptions.linkStatic) {
-                    AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
-                }
+                AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
             } else {
                 AddLinkOrderedSetValue(staticLibraries, "-l:libcangjie-std-astFFI.a")
             }
@@ -501,6 +498,9 @@ public open class ToolChain {
     }
 
     protected func GenerateRuntimePath(tool: Tool): Unit {
+        if (driverOptions.freestanding) {
+            return
+        }
         let macroRuntimeRpath = UsesMacroRuntimeRpath()
         if (!driverOptions.useRuntimeRpath && !driverOptions.sanitizerEnableRpath && !macroRuntimeRpath) {
             return

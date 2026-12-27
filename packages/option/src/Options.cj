@@ -102,9 +102,9 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
             value("thin", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.RuntimeABIValue => [
-            value("legacy-c", "call CJ_MCC_* entry points through their C ABI stubs (default)", [Backend.ALL],
+            value("legacy-c", "call CJ_MCC_* entry points through their C ABI stubs", [Backend.ALL],
                 [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
-            value("cangjie", "call pure-Cangjie runtime functions directly", [Backend.ALL],
+            value("cangjie", "call pure-Cangjie runtime functions directly (default on native 64-bit targets)", [Backend.ALL],
                 [Group.GLOBAL, Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.LtoStaticlibFormatValue => [

@@ -1,24 +1,28 @@
 package cjcj::codegen
 
 import cjcj::chir.IntrinsicKind
-import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType}
+import cjcj::option.{ArchType, GlobalOptions, OSType}
 import std.collection.{ArrayList, HashMap}
 
-// Only the Linux GNU runtime links the sync_live scheduler hooks. Other
-// targets can still explicitly request the portable metadata/sleep subset.
-internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
+private func IsNative64BitRuntimeTarget(options: GlobalOptions): Bool {
     let target = options.target
-    return options.IsCangjieRuntimeABI() && target.os == OSType.LINUX && target.env == EnvironmentType.GNU &&
-        (target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64)
+    let is64Bit = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 ||
+        target.arch == ArchType.ARM64
+    let isNativeOS = target.os == OSType.LINUX || target.os == OSType.DARWIN ||
+        target.os == OSType.IOS || target.os == OSType.WINDOWS
+    return is64Bit && isNativeOS
+}
+
+// Every supported native 64-bit runtime supplies the sync_live scheduler hooks.
+internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
+    return options.IsCangjieRuntimeABI() && IsNative64BitRuntimeTarget(options)
 }
 
 // Direct metadata entry points use the native 64-bit TypeInfo layout. Keep a
 // module marker for the LLVM lowering pass so it can distinguish these calls
 // from legacy-C modules without guessing from symbol names alone.
 internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
-    let target = options.target
-    return options.IsCangjieRuntimeABI() &&
-        (target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64)
+    return options.IsCangjieRuntimeABI() && IsNative64BitRuntimeTarget(options)
 }
 
 // sync_live.cj uses i64 object addresses. The fast entries below have no

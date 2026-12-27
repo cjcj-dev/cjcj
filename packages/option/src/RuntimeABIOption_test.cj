@@ -21,12 +21,16 @@ class RuntimeABIOptionTest {
         for ((arch, os, env, expected) in [
             (ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU, true),
             (ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU, true),
-            (ArchType.X86_64, OSType.LINUX, EnvironmentType.OHOS, false),
-            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.OHOS, false),
-            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID, false),
+            (ArchType.X86_64, OSType.LINUX, EnvironmentType.OHOS, true),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.OHOS, true),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID, true),
             (ArchType.ARM32, OSType.LINUX, EnvironmentType.GNU, false),
-            (ArchType.X86_64, OSType.WINDOWS, EnvironmentType.GNU, false),
-            (ArchType.AARCH64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, false),
+            (ArchType.X86_64, OSType.WINDOWS, EnvironmentType.GNU, true),
+            (ArchType.X86_64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, true),
+            (ArchType.AARCH64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, true),
+            (ArchType.AARCH64, OSType.IOS, EnvironmentType.NOT_AVAILABLE, true),
+            (ArchType.X86_64, OSType.IOS, EnvironmentType.SIMULATOR, true),
+            (ArchType.ARM64, OSType.IOS, EnvironmentType.SIMULATOR, true),
             (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false),
             (ArchType.WASM32, OSType.JS, EnvironmentType.NOT_AVAILABLE, false)
         ]) {

@@ -19,4 +19,11 @@ class ConditionalCompilationTablesTest {
         @Expect(NormalizeConditionValue(BACKEND_STR, "cjnative"), "cjnative")
         @Expect(NormalizeConditionValue(ARCH_STR, "cjcj"), "cjcj")
     }
+
+    @TestCase
+    func osAcceptsAllNativeAndWasmSpellings(): Unit {
+        for (value in ["Linux", "macOS", "iOS", "Windows", "Android", "OHOS", "WASI", "JS"]) {
+            @Expect(ConditionSupportsValue(OS_STR, value))
+        }
+    }
 }
