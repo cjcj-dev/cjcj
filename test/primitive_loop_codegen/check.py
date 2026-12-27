@@ -191,7 +191,11 @@ def main():
     # Non-debug Linux ELF executables default to `-s`; `--export-dynamic` retains
     # `.dynsym` for `llvm-objdump --disassemble-symbols` without adding `-g` IR
     # metadata or forcing the external backend via `--save-temps`.
-    compile_args = [cjc, src, "-O2", "--int-overflow", "wrapping", "--link-options=--export-dynamic"]
+    # Pin `--apc=1` so adaptive `-O2` CGU splitting does not shard `main.bc`
+    # across `0-main.bc`/`1-main.bc` when checking single-module IR parity.
+    compile_args = [
+        cjc, src, "-O2", "--apc=1", "--int-overflow", "wrapping", "--link-options=--export-dynamic",
+    ]
     external, in_process = out / "external", out / "in-process"
     in_process_ir = out / "in-process-ir"
     in_process_ir.mkdir(exist_ok=True)
