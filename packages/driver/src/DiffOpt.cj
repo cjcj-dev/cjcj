@@ -205,7 +205,6 @@ private func RunDiffExecutable(executable: String, programArgs: Array<String>, i
     return result
 }
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
 private func DiffLineStart(text: String, index: Int64): Int64 {
     var start = index
     while (start > 0 && text[start - 1] != b'\n') { start-- }

@@ -106,6 +106,7 @@ struct Timespec {
 foreign {
     func waitpid(pid: Int32, status: CPointer<Int32>, options: Int32): Int32
     func close(fd: Int32): Int32
+    func write(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
 }
 
 @When[os == "Linux"]
@@ -114,7 +115,6 @@ foreign {
     func syscall(number: IntNative, ...): IntNative
     func poll(fds: CPointer<PollFd>, nfds: UIntNative, timeout: Int32): Int32
     func pipe(fds: CPointer<PipeFds>): Int32
-    func write(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
 }
 
 @When[os == "macOS"]
@@ -131,7 +131,7 @@ private func WaitErrorNumber(): Int32 { return unsafe { __errno_location().read(
 @When[os == "macOS"]
 private func WaitErrorNumber(): Int32 { return unsafe { __error().read() } }
 
-@When[os != "Linux" && os != "macOS" && os != "Windows"]
+@When[os != "Linux" && os != "macOS"]
 private func WaitErrorNumber(): Int32 { return 0 }
 
 public func CurrentWaitErrorNumber(): Int32 { return WaitErrorNumber() }

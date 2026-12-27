@@ -23,7 +23,7 @@
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "a6327575303ce7fea525b4c15bb9436ea7bcbb47"
+      "sha": "7b50095c1c90fa3e078604d17e96ebb4e4e2712e"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
