@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::chir.IntrinsicKind
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, OSType}
 import std.collection.{ArrayList, HashMap}
 
 // Every supported native 64-bit runtime supplies the sync_live scheduler hooks.
@@ -14,6 +14,30 @@ internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
 // from legacy-C modules without guessing from symbol names alone.
 internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
     return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
+}
+
+// The ELF runtime exports _CN* and Mach-O links the package definitions.
+// The Windows import library only exposes a subset of the native functions.
+private func HasExtendedRuntimeABI(options: GlobalOptions): Bool {
+    return HasDirectRuntimeABI(options) && options.target.os != OSType.WINDOWS
+}
+
+// These zero-argument intrinsics all return a 64-bit counter on native targets.
+// Leave dispatch and barrier intrinsics visible until LLVM has optimized them.
+// Their address arguments are converted only after statepoint rewriting.
+private func RuntimeCounter(kind: IntrinsicKind): Option<String> {
+    return match (kind) {
+        case IntrinsicKind.GET_MAX_HEAP_SIZE => Some("_CN12rt_zgc_cycle18zMccGetMaxHeapSizeHv")
+        case IntrinsicKind.GET_ALLOCATE_HEAP_SIZE => Some("_CN12rt_zgc_cycle24zMccGetAllocatedHeapSizeHv")
+        case IntrinsicKind.GET_REAL_HEAP_SIZE => Some("_CN12rt_zgc_cycle19zMccGetRealHeapSizeHv")
+        case IntrinsicKind.GET_GC_COUNT => Some("_CN12rt_zgc_cycle14zMccGetGCCountHv")
+        case IntrinsicKind.GET_GC_TIME_US => Some("_CN12rt_zgc_cycle15zMccGetGCTimeUsHv")
+        case IntrinsicKind.GET_GC_FREED_SIZE => Some("_CN12rt_zgc_cycle18zMccGetGCFreedSizeHv")
+        case IntrinsicKind.GET_THREAD_NUMBER => Some("_CN8rt_sched29schedLiveMccGetCJThreadNumberHv")
+        case IntrinsicKind.GET_BLOCKING_THREAD_NUMBER => Some("_CN8rt_sched37schedLiveMccGetBlockingCJThreadNumberHv")
+        case IntrinsicKind.GET_NATIVE_THREAD_NUMBER => Some("_CN8rt_sched33schedLiveMccGetNativeThreadNumberHv")
+        case _ => None
+    }
 }
 
 // sync_live.cj uses i64 object addresses. The fast entries below have no
@@ -146,6 +170,9 @@ extend IRBuilder2 {
             // Both read CLOCK_MONOTONIC in nanoseconds. The scheduler uses a stack timespec.
             return Some("_CN8rt_sched19schedMonotonicNanosHv")
         }
+        if (legacyName == "CJ_MCC_ReferenceRuntimeRunning" && HasExtendedRuntimeABI(GetCGContext().GetCompileOptions())) {
+            return Some("_CN12rt_zgc_cycle27zMccReferenceRuntimeRunningHv")
+        }
         return DirectMetadataQuery(legacyName)
     }
 
@@ -153,6 +180,25 @@ extend IRBuilder2 {
     internal func TryCallCangjieRuntime(kind: IntrinsicKind, parameters: ArrayList<CGValue>): Option<LLVMValueRef> {
         let options = GetCGContext().GetCompileOptions()
         if (!options.IsCangjieRuntimeABI()) { return None }
+        if (HasExtendedRuntimeABI(options)) {
+            if (kind == IntrinsicKind.IS_SUBTYPE && parameters.size == 2) {
+                // Use the same leaf lowering and exact-match fast path as an "is" expression.
+                return Some(CallIntrinsicIsSubtype(RawValuesOfCGValues(parameters)))
+            }
+            if (kind == IntrinsicKind.SET_THREAD_OBJECT && parameters.size == 1) {
+                return Some(CallLiveSync("_CN8rt_sched36schedLiveMccSetCurrentCJThreadObjectHm", Ignored, Leaf, parameters))
+            }
+            if (parameters.isEmpty()) {
+                if (kind == IntrinsicKind.IS_THREAD_OBJECT_INITED) {
+                    return Some(CallLiveSync("_CN7rt_sync28syncLiveIsThreadObjectInitedHv", Predicate, Leaf, parameters))
+                }
+                if (let Some(symbol) <- RuntimeCounter(kind)) {
+                    let args = ArrayList<LLVMValueRef>()
+                    let ty = MakeFunctionTypeFromArgs(unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }, args)
+                    return Some(CreateCallOrInvoke(GetOrCreateCangjieRuntimeFunction(symbol, ty, false, isLeaf: true), args))
+                }
+            }
+        }
         if (HasLiveRuntimeABI(options)) {
             if (ParksCallerFrame(kind)) { return None }
             if (let Some((name, result, effect)) <- LiveSyncEntry(kind)) {

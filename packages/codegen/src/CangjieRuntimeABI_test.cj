@@ -4,6 +4,7 @@ import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{Attribute, INVALID_LOCATION, IntrinsicKind}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OptimizationLevel, OSType, RuntimeABI, TripleInfo}
 import std.collection.ArrayList
+import std.fs.{Directory, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -134,6 +135,25 @@ private let LIVE_CALLS: Array<(IntrinsicKind, String, String, String, String, St
         "_CN8rt_sched19schedMonotonicNanosHv", "", "i64", "leaf")
 ]
 
+// Original intrinsic, pre-lowering name, native entry and result type.
+private let SCALAR_CALLS: Array<(IntrinsicKind, String, String, String)> = [
+    (IntrinsicKind.GET_MAX_HEAP_SIZE, "llvm.cj.get.max.heap.size.i64", "_CN12rt_zgc_cycle18zMccGetMaxHeapSizeHv", "i64"),
+    (IntrinsicKind.GET_ALLOCATE_HEAP_SIZE, "llvm.cj.get.allocated.heap.size.i64",
+        "_CN12rt_zgc_cycle24zMccGetAllocatedHeapSizeHv", "i64"),
+    (IntrinsicKind.GET_REAL_HEAP_SIZE, "llvm.cj.get.real.heap.size.i64", "_CN12rt_zgc_cycle19zMccGetRealHeapSizeHv", "i64"),
+    (IntrinsicKind.GET_GC_COUNT, "llvm.cj.get.gc.count.i64", "_CN12rt_zgc_cycle14zMccGetGCCountHv", "i64"),
+    (IntrinsicKind.GET_GC_TIME_US, "llvm.cj.get.gc.time.us", "_CN12rt_zgc_cycle15zMccGetGCTimeUsHv", "i64"),
+    (IntrinsicKind.GET_GC_FREED_SIZE, "llvm.cj.get.gc.freed.size.i64", "_CN12rt_zgc_cycle18zMccGetGCFreedSizeHv", "i64"),
+    (IntrinsicKind.GET_THREAD_NUMBER, "llvm.cj.get.thread.number.i64", "_CN8rt_sched29schedLiveMccGetCJThreadNumberHv", "i64"),
+    (IntrinsicKind.GET_BLOCKING_THREAD_NUMBER, "llvm.cj.get.blocking.thread.number.i64",
+        "_CN8rt_sched37schedLiveMccGetBlockingCJThreadNumberHv", "i64"),
+    (IntrinsicKind.GET_NATIVE_THREAD_NUMBER, "llvm.cj.get.native.thread.number.i64",
+        "_CN8rt_sched33schedLiveMccGetNativeThreadNumberHv", "i64"),
+    (IntrinsicKind.IS_THREAD_OBJECT_INITED, "CJ_MCC_IsThreadObjectInited", "_CN7rt_sync28syncLiveIsThreadObjectInitedHv", "i1"),
+    (IntrinsicKind.REFERENCE_RUNTIME_RUNNING, "CJ_MCC_ReferenceRuntimeRunning",
+        "_CN12rt_zgc_cycle27zMccReferenceRuntimeRunningHv", "i1")
+]
+
 private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchType.X86_64,
     os!: OSType = OSType.LINUX, env!: EnvironmentType = EnvironmentType.NOT_AVAILABLE): String {
     let b = CGFixture(RUNTIME_ABI_FIXTURE)
@@ -180,6 +200,37 @@ private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchT
         entry.Exit()
         functions.add(fn)
     }
+
+    for ((kind, source, _, result) in SCALAR_CALLS) {
+        let ty = if (result == "i1") { boolTy } else { i64 }
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), ty), "scalar_" + source,
+            packageName: RUNTIME_ABI_FIXTURE)
+        let entry = CGGroup(fn).Block()
+        let slot = entry.Allocate(b.GetRefTy(ty), ty)
+        slot.ReturnSlot()
+        entry.Store(entry.Intrinsic(ty, kind, args: []), slot)
+        entry.Exit()
+        functions.add(fn)
+    }
+
+    let setter = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([lockRef]), unit), "set_thread",
+        packageName: RUNTIME_ABI_FIXTURE)
+    let thread = setter.Param(lockRef, INVALID_LOCATION)
+    let setEntry = CGGroup(setter).Block()
+    setEntry.Intrinsic(unit, IntrinsicKind.SET_THREAD_OBJECT, args: [thread])
+    setEntry.Exit()
+    functions.add(setter)
+
+    let subtype = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([typeInfoTy, typeInfoTy]), boolTy),
+        "is_subtype", packageName: RUNTIME_ABI_FIXTURE)
+    let ti = subtype.Param(typeInfoTy, INVALID_LOCATION)
+    let target = subtype.Param(typeInfoTy, INVALID_LOCATION)
+    let subEntry = CGGroup(subtype).Block()
+    let subSlot = subEntry.Allocate(b.GetRefTy(boolTy), boolTy)
+    subSlot.ReturnSlot()
+    subEntry.Store(subEntry.Intrinsic(boolTy, IntrinsicKind.IS_SUBTYPE, args: [ti, target]), subSlot)
+    subEntry.Exit()
+    functions.add(subtype)
 
     let comparer = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([lockRef, lockRef]), boolTy), "refeq_caller",
         packageName: RUNTIME_ABI_FIXTURE)
@@ -333,6 +384,27 @@ public class CangjieRuntimeABITest {
     }
 
     @TestCase
+    public func ScalarLeavesAndSubtypeLoweringRespectTheRuntimeExports(): Unit {
+        for ((abi, os, direct) in [(RuntimeABI.CANGJIE, OSType.LINUX, true),
+            (RuntimeABI.CANGJIE, OSType.DARWIN, true), (RuntimeABI.CANGJIE, OSType.WINDOWS, false),
+            (RuntimeABI.LEGACY_C, OSType.LINUX, false)]) {
+            let ir = EmitRuntimeCallers(abi, os: os)
+            for ((_, old, symbol, ret) in SCALAR_CALLS) {
+                let body = FunctionBody(ir, "scalar_" + old)
+                @Expect(body.contains("call " + ret + " @" + symbol + "()") == direct)
+                @Expect(body.contains("@" + old + "()") != direct)
+                if (direct) { ExpectDirectLeaf(ir, symbol) }
+            }
+            let setter = "_CN8rt_sched36schedLiveMccSetCurrentCJThreadObjectHm"
+            let body = FunctionBody(ir, "set_thread")
+            @Expect(body.contains("call i64 @" + setter + "(i64 ") == direct)
+            @Expect(body.contains("@CJ_MCC_SetCurrentCJThreadObject(") != direct)
+            if (direct) { ExpectDirectLeaf(ir, setter) }
+            @Expect(FunctionBody(ir, "is_subtype").contains("@llvm.cj.is.subtype(") == direct)
+        }
+    }
+
+    @TestCase
     public func ClosureComparisonCallsRtObjDirectly(): Unit {
         let name = "_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu"
         let ir = EmitRuntimeCallers(RuntimeABI.CANGJIE)
@@ -465,5 +537,182 @@ public class CangjieRuntimeABITest {
         ]) {
             @Expect(EmitRuntimeCallers(None, arch: arch, os: os) == EmitRuntimeCallers(expected, arch: arch, os: os))
         }
+    }
+}
+
+// Exercise the final call shapes emitted by CJRuntimeLowering and CJBarrierLowering.
+// Include the real generic and subtype intrinsics so that their lowering order is tested.
+private let LOWERED_CALLS: Array<(String, String, String, String, String)> = [
+    ("GetMTable", "_CN9rt_loader15loaderGetMTableHmm",
+        "ptr", "ptr, ptr", "i64, i64"),
+    ("GetMTableAndOuterTI", "_CN9rt_loader25loaderGetMTableAndOuterTIHmmmm",
+        "ptr", "ptr, ptr, i64, ptr", "i64, i64, i64, i64"),
+    ("GetMethodOuterTI", "_CN9rt_loader22loaderGetMethodOuterTIHmmm",
+        "ptr", "ptr, ptr, i64", "i64, i64, i64"),
+    ("UpdateVMT", "_CN9rt_loader15loaderUpdateVMTHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("IsSubType", "_CN9rt_loader15loaderIsSubTypeHmm",
+        "i1", "ptr, ptr", "i64, i64"),
+    ("IsTupleTypeOf", "_CN9rt_loader19loaderIsTupleTypeOfHmmm",
+        "i1", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("GetOrCreateTypeInfo", "_CN9rt_loader25loaderGetOrCreateTypeInfoHmjm",
+        "ptr", "ptr, i32, ptr", "i64, i32, i64"),
+    ("GetCurrentCJThreadObject", "_CN8rt_sched36schedLiveMccGetCurrentCJThreadObjectHv",
+        "ptr addrspace(1)", "", ""),
+    ("ReadRefField", "_CN12rt_zgc_cycle16zMccReadRefFieldHmm",
+        "ptr addrspace(1)", "ptr, ptr", "i64, i64"),
+    ("ReadWeakRef", "_CN12rt_zgc_cycle15zMccReadWeakRefHmm",
+        "ptr addrspace(1)", "ptr, ptr", "i64, i64"),
+    ("ReadStaticRef", "_CN12rt_zgc_cycle17zMccReadStaticRefHm",
+        "ptr addrspace(1)", "ptr", "i64"),
+    ("WriteRefField", "_CN12rt_zgc_cycle17zMccWriteRefFieldHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("WriteRefField_Strong", "_CN12rt_zgc_cycle23zMccWriteRefFieldStrongHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("WriteRefField_Weak", "_CN12rt_zgc_cycle21zMccWriteRefFieldWeakHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("WriteStaticRef", "_CN12rt_zgc_cycle18zMccWriteStaticRefHmm",
+        "void", "ptr, ptr", "i64, i64"),
+    ("LoadBarrierOnOopFieldPreloaded", "_CN12rt_zgc_cycle34zMccLoadBarrierOnOopFieldPreloadedHmm",
+        "ptr addrspace(1)", "ptr, ptr", "i64, i64"),
+    ("LoadBarrierOnWeakOopFieldPreloaded", "_CN12rt_zgc_cycle38zMccLoadBarrierOnWeakOopFieldPreloadedHmm",
+        "ptr addrspace(1)", "ptr, ptr", "i64, i64"),
+    ("StoreBarrierOnHeapField", "_CN12rt_zgc_cycle27zMccStoreBarrierOnHeapFieldHm",
+        "void", "ptr", "i64"),
+    ("StoreBarrierOnHeapFieldNoKeepAlive", "_CN12rt_zgc_cycle38zMccStoreBarrierOnHeapFieldNoKeepAliveHm",
+        "void", "ptr", "i64"),
+    ("ReadGeneric", "_CN12rt_zgc_cycle15zMccReadGenericHmmmm",
+        "void", "ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32", "i64, i64, i64, i64"),
+    ("WriteGeneric", "_CN12rt_zgc_cycle16zMccWriteGenericHmmmm",
+        "void", "ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32", "i64, i64, i64, i64"),
+    ("AssignGeneric", "_CN12rt_zgc_cycle17zMccAssignGenericHmmm",
+        "void", "ptr addrspace(1), ptr addrspace(1), ptr", "i64, i64, i64"),
+    ("AssignLocalGeneric", "_CN12rt_zgc_cycle22zMccAssignLocalGenericHmmm",
+        "void", "ptr addrspace(1), ptr addrspace(1), ptr", "i64, i64, i64"),
+    ("ReadGenericPayload", "_CN12rt_zgc_cycle22zMccReadGenericPayloadHmmm",
+        "void", "ptr, ptr addrspace(1), i32", "i64, i64, i64"),
+    ("WriteGenericPayload", "_CN12rt_zgc_cycle23zMccWriteGenericPayloadHmmm",
+        "void", "ptr addrspace(1), ptr, i32", "i64, i64, i64"),
+    ("ReadStructField", "_CN12rt_zgc_cycle19zMccReadStructFieldHmmmmm",
+        "void", "ptr, ptr, ptr, i64, ptr", "i64, i64, i64, i64, i64"),
+    ("WriteStructField", "_CN12rt_zgc_cycle20zMccWriteStructFieldHmmmmmm",
+        "void", "ptr, ptr, i64, ptr, i64, ptr", "i64, i64, i64, i64, i64, i64"),
+    ("ReadStaticStruct", "_CN12rt_zgc_cycle20zMccReadStaticStructHmmmmm",
+        "void", "ptr, i64, ptr, i64, ptr", "i64, i64, i64, i64, i64"),
+    ("WriteStaticStruct", "_CN12rt_zgc_cycle21zMccWriteStaticStructHmmmmm",
+        "void", "ptr, i64, ptr, i64, ptr", "i64, i64, i64, i64, i64"),
+    ("ArrayCopyRef", "_CN12rt_zgc_cycle16zMccArrayCopyRefHmmmmmm",
+        "void", "ptr, ptr, i64, ptr, ptr, i64", "i64, i64, i64, i64, i64, i64"),
+    ("ArrayCopyStruct", "_CN12rt_zgc_cycle19zMccArrayCopyStructHmmmmmm",
+        "void", "ptr, ptr, i64, ptr, ptr, i64", "i64, i64, i64, i64, i64, i64"),
+    ("ArrayCopyGeneric", "_CN12rt_zgc_cycle20zMccArrayCopyGenericHmmmmmm",
+        "void", "ptr, ptr, i64, ptr, ptr, i64", "i64, i64, i64, i64, i64, i64"),
+    ("AtomicReadReference", "_CN12rt_zgc_cycle23zMccAtomicReadReferenceHmmi",
+        "ptr addrspace(1)", "ptr, ptr, i32", "i64, i64, i32"),
+    ("AtomicWriteReference", "_CN12rt_zgc_cycle24zMccAtomicWriteReferenceHmmmi",
+        "void", "ptr, ptr, ptr, i32", "i64, i64, i64, i32"),
+    ("AtomicSwapReference", "_CN12rt_zgc_cycle23zMccAtomicSwapReferenceHmmmi",
+        "ptr addrspace(1)", "ptr, ptr, ptr, i32", "i64, i64, i64, i32"),
+    ("AtomicCompareAndSwapReference", "_CN12rt_zgc_cycle30zMccAtomicCompareSwapReferenceHmmmmii",
+        "i1", "ptr, ptr, ptr, ptr, i32, i32", "i64, i64, i64, i64, i32, i32"),
+    ("MaybeLocalWriteRef", "_CN12rt_zgc_cycle22zMccMaybeLocalWriteRefHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("DemodeWriteRef", "_CN12rt_zgc_cycle18zMccDemodeWriteRefHmmm",
+        "void", "ptr, ptr, ptr", "i64, i64, i64"),
+    ("MaybeLocalWriteStruct", "_CN12rt_zgc_cycle25zMccMaybeLocalWriteStructHmmmmmm",
+        "void", "ptr, ptr, i64, ptr, i64, ptr", "i64, i64, i64, i64, i64, i64"),
+    ("MaybeLocalWriteGeneric", "_CN12rt_zgc_cycle26zMccMaybeLocalWriteGenericHmmmj",
+        "void", "ptr, ptr, ptr, i32", "i64, i64, i64, i32")
+]
+
+private func LateRuntimeIR(direct: Bool): String {
+    var declarations = "target triple = \"x86_64-unknown-linux-gnu\"\n"
+    var body = "define void @probe(ptr %p, ptr addrspace(1) %obj, i32 %size) gc \"cangjie\" {\n"
+    for ((name, _, ret, inputs, _) in LOWERED_CALLS) {
+        let source = match (name) {
+            case "IsSubType" => "llvm.cj.is.subtype"
+            case "GetOrCreateTypeInfo" => "llvm.cj.get.type.info"
+            case "ReadGenericPayload" => "llvm.cj.gcread.generic.payload"
+            case "WriteGenericPayload" => "llvm.cj.gcwrite.generic.payload"
+            case "ReadGeneric" => "llvm.cj.gcread.generic"
+            case "WriteGeneric" => "llvm.cj.gcwrite.generic"
+            case "AssignGeneric" => "llvm.cj.assign.generic"
+            case "AssignLocalGeneric" => "llvm.cj.assign.local.generic"
+            case _ => "CJ_MCC_" + name
+        }
+        let signature = ret + " @" + source + "("
+        declarations += "declare " + signature + inputs + ") \"gc-leaf-function\"\n"
+        let args = ArrayList<String>()
+        if (!inputs.isEmpty()) {
+            for (ty in inputs.split(", ")) {
+                args.add(ty + match (ty) {
+                    case "ptr" => " %p"
+                    case "ptr addrspace(1)" => " %obj"
+                    case "i32" => " %size"
+                    case _ => " 1"
+                })
+            }
+        }
+        body += "  call " + signature + String.join(args.toArray(), delimiter: ", ") + ")\n"
+    }
+    // Type initializers have no GC personality. Their canonical loader calls
+    // still use the module ABI. Keep a mismatched user declaration untouched.
+    declarations += """
+        define ptr @initializer(ptr %tt, ptr %args) {
+          %ti = call ptr @llvm.cj.get.type.info(ptr %tt, i32 1, ptr %args)
+          ret ptr %ti
+        }
+        declare void @CJ_MCC_CopyStructField(ptr, ptr, ptr, ptr, i64) "gc-leaf-function"
+        """
+    body += "  call void @CJ_MCC_CopyStructField(ptr %p, ptr %p, ptr %p, ptr %p, i64 8)\n"
+    let flags = if (direct) {
+        "!llvm.module.flags = !{!0}\n!0 = !{i32 1, !\"CJ.CangjieRuntimeABI\", i32 1}\n"
+    } else { "" }
+    let root = Directory.createTemp(".").toString()
+    var output = ""
+    try (ctx = LLVMContextHandle.Create(),
+        buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(declarations + "\n" + body + "  ret void\n}\n" + flags).getOrThrow()) {
+        let parsed = LLVMParseIRModule(ctx, buffer)
+        if (!parsed.ok) { throw Exception(parsed.message) }
+        try (mod = parsed.module) {
+            let cfg = InProcessBackendConfig()
+            cfg.passes = "cangjie-o0"
+            cfg.triple = "x86_64-unknown-linux-gnu"
+            cfg.verifyOut = true
+            let (ok, err) = CompileModuleToObjectInProcess(mod, cfg, root + "/runtime.o")
+            if (!ok) { throw Exception(err) }
+            output = mod.PrintToString()
+        }
+    } finally {
+        let _ = removeIfExists(root, recursive: true)
+    }
+    return output
+}
+
+@When[os == "Linux"]
+@Test
+class LateRuntimeABITest {
+    @TestCase
+    func ResidualCallsUseScalarAddressesOnlyAfterLowering(): Unit {
+        let (ok, err) = InitInProcessLLVMBackend(["backend"])
+        if (!ok) { throw Exception(err) }
+        let direct = LateRuntimeIR(true)
+        let legacy = LateRuntimeIR(false)
+        for ((name, symbol, ret, _, inputs) in LOWERED_CALLS) {
+            let result = if (ret == "i1") { "i1" } else { "i64" }
+            let old = "@CJ_MCC_" + name + "("
+            @Expect(legacy.contains(old))
+            @Expect(!legacy.contains("@" + symbol + "("))
+            @Expect(!direct.contains(old))
+            @Expect(direct.contains("call " + result + " @" + symbol + "("))
+            let decl = DeclarationWithAttributes(direct, symbol)
+            @Expect(decl.contains("@" + symbol + "(" + inputs + ")"))
+            @Expect(!decl.contains("sret"))
+            ExpectDirectLeaf(direct, symbol)
+        }
+        @Expect(direct.contains("call void @CJ_MCC_CopyStructField("))
+        @Expect(FunctionBody(direct, "initializer").contains("@_CN9rt_loader25loaderGetOrCreateTypeInfoHmjm("))
+        @Expect(direct.contains("zext i32 %size to i64"))
+        @Expect(direct.contains("ptrtoint ptr addrspace(1)"))
     }
 }

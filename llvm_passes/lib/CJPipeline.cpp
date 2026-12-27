@@ -1,6 +1,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include <optional>
 #include "cjcj/CJIRVerifier.h"
+#include "cjcj/CJDirectRuntime.h"
 #include "cjcj/CJPasses.h"
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 #include "cjcj/Transforms/Instrumentation/CJThreadSanitizer.h"
@@ -163,6 +164,18 @@ struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
   }
 };
 
+// Keep the canonical call names through devirtualization, MTable fusion,
+// subtype fast paths, barrier analysis and both statepoint verifiers.
+struct DirectRuntimeLeaves : PassInfoMixin<DirectRuntimeLeaves> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
+    if (!direct_runtime::enabled(M))
+      return PreservedAnalyses::all();
+    bool Changed = direct_runtime::lower(M, direct_runtime::Queries);
+    Changed |= direct_runtime::lower(M, direct_runtime::Generics, /*FromIntrinsic=*/true);
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+};
+
 void addCangjiePre(ModulePassManager &MPM, OptimizationLevel Level) {
   const unsigned Speed = speedupLevel(Level);
   MPM.addPass(CJRuntimeLowering(
@@ -207,6 +220,7 @@ void addCangjiePost(ModulePassManager &MPM, OptimizationLevel Level,
   MPM.addPass(CJRewriteStatepoint(Speed));
   if (VerifyIR)
     MPM.addPass(CJIRVerifierPass(CJIRVerifyStage::PostStatepoint));
+  MPM.addPass(DirectRuntimeLeaves());
   if (EnableConfigFlatten || EnableConfigBcf)
     MPM.addPass(ControlFlowObfuscatorPass());
   if (EnableConfigObfString || EnableConfigObfConst)

@@ -15,6 +15,7 @@
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/CodeGen/CommandFlags.h"
+#include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/IR/DiagnosticInfo.h"
@@ -37,6 +38,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Target/TargetMachine.h"
 #include "cjcj/CJPasses.h"
+#include "cjcj/CJDirectRuntime.h"
 #include "cjcj/Analysis/CJAliasAnalysis.h"
 
 using namespace llvm;
@@ -54,6 +56,39 @@ extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 }
 
 namespace {
+// CJBarrierLowering belongs to the target pipeline, after the last optimizer
+// extension point. Let LLVM choose the ZGC fast paths, strengths, GCTibs and
+// slow-call arguments first. Only the residual calls need ABI adaptation.
+struct DirectRuntimeCalls final : ModulePass {
+    static char ID;
+    DirectRuntimeCalls() : ModulePass(ID) {}
+    StringRef getPassName() const override { return "Cangjie direct runtime calls"; }
+
+    bool runOnModule(Module &m) override {
+        using namespace cjcj::direct_runtime;
+        // Bootstrap SDKs can supply an older optimizer pass archive.
+        bool changed = lower(m, Queries);
+        changed |= lower(m, Generics);
+        changed |= lower(m, Barriers);
+        return changed;
+    }
+};
+char DirectRuntimeCalls::ID;
+
+class BackendPassManager final : public legacy::PassManager {
+    bool direct;
+
+public:
+    explicit BackendPassManager(const Module &m) : direct(cjcj::direct_runtime::enabled(m)) {}
+
+    void add(Pass *p) override {
+        bool afterBarriers = direct && p->getPassID() == &CJBarrierLoweringID;
+        legacy::PassManager::add(p);
+        if (afterBarriers)
+            legacy::PassManager::add(new DirectRuntimeCalls());
+    }
+};
+
 std::once_flag targetsOnce, passesOnce, optionsOnce;
 constexpr int uninitialized = 0, ready = 1, failed = 2;
 std::atomic<int> backendState{uninitialized};
@@ -445,7 +480,7 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     scope_exit discard([&] { consumeError(tmp->discard()); });
     {
         raw_fd_ostream os(tmp->FD, false);
-        legacy::PassManager pm;
+        BackendPassManager pm(m);
         pm.add(new TargetLibraryInfoWrapperPass(tli));
         auto *mmi = new MachineModuleInfoWrapperPass(tm.get());
         if (tm->addPassesToEmitFile(pm, os, nullptr, CodeGenFileType::ObjectFile, false, mmi))
