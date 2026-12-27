@@ -194,9 +194,13 @@ jobs:
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
         node build/setup.mjs sources --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
         node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
-        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
+        cp -r ../base/runtime ../stage1-runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
+        rm -rf ../stage1-runtime-build ../stage1-runtime-build.work
+        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../stage1-runtime --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target
-        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../base/runtime --out ../bootstrap-stdlib-rebuild
+        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../stage1-runtime --out ../bootstrap-stdlib-rebuild
+        rm -rf ../stage1-runtime
         node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../current
         node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../current --sources ../src --out ../selfhost-runtime --install-into-sdk ../current
         rm -rf ../selfhost-runtime ../selfhost-runtime.work

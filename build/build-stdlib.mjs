@@ -1205,8 +1205,12 @@ async function buildStdPass(options, crossSdk) {
         arch;
       for (const rel of roots)
         copyTree(runtime + '/' + rel, snapPrefix + '/' + rel);
-      // During bootstrap --runtime supplies the seed libraries. The final pass
-      // uses the pure runtime installed in the Stage 2 SDK.
+      // During bootstrap --runtime supplies the stage-1 pure-Cangjie runtime
+      // (including rt_*.cjo modules for direct Cangjie ABI imports in stdlib).
+      // The final pass uses the pure runtime installed in the Stage 2 SDK.
+      if (hasSelfhostRuntime(runtime, tuple)) {
+        copyRuntimeModules(runtime, path.join(sdk, 'modules', tuple), tuple);
+      }
       if (options.stage === 'final-stdlib') {
         overlaySelfhostRuntime(sdk, snapPrefix, tuple);
       }
@@ -1302,6 +1306,8 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, bu
   if (cross || options.stage === 'final-stdlib') {
     // A cross compiler runs on the host. Its target modules come from --runtime.
     overlaySelfhostRuntime(cross || darwinSdk || winCrossSdk ? runtime : sdk, out, tuple, { includeModules: true });
+  } else if (hasSelfhostRuntime(runtime, tuple)) {
+    copyRuntimeModules(runtime, path.join(out, 'modules', tuple), tuple);
   }
 }
 if (main(import.meta.url)) await buildStd(parseCliArgs());

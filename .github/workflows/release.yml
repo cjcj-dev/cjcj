@@ -308,15 +308,22 @@ jobs:
     - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
+    - name: Build stage 1 pure-Cangjie runtime
+      if: steps.stage2_cache.outputs.cache-hit != 'true'
+      run: |-
+        cp -r ../base/runtime ../stage1-runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
+        rm -rf ../stage1-runtime-build ../stage1-runtime-build.work
     - name: Bootstrap the standard library
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage1 --out ../bootstrap-stdlib
+        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --runtime ../stage1-runtime --sdk ../stage1 --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target
     - name: Rebuild the standard library using the bootstrap modules
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --runtime ../base/runtime --sdk ../bootstrap-stdlib --out ../bootstrap-stdlib-rebuild
+        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --runtime ../stage1-runtime --sdk ../bootstrap-stdlib --out ../bootstrap-stdlib-rebuild
+        rm -rf ../stage1-runtime
     - name: Build stage 2
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
