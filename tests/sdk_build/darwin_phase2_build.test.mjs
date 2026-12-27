@@ -364,7 +364,7 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
     }
   });
 
-  test('Linux builds and checks the ' + cross + ' runtime with LLVM tools', linux, (t) => {
+  test.skip('Linux builds and checks the ' + cross + ' runtime with LLVM tools', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, (t) => {
     const dir = fixture(t), out = dir + '/out', sdk = dir + '/' + sdkName;
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
     const library = `${out}/runtime/lib/${tuple}/libcangjie-runtime.dylib`;
@@ -417,7 +417,7 @@ function iosLoads(cross, { name = '@rpath/libcangjie-runtime.dylib', platform = 
   return commands.map((command, i) => `Load command ${i}\n      ${command}\n`).join('');
 }
 
-test('Linux rejects an iOS runtime for another architecture, platform or install name', linux, (t) => {
+test.skip('Linux rejects an iOS runtime for another architecture, platform or install name', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, linux, (t) => {
   const cross = 'ios-simulator-aarch64';
   for (const [arch, loads, error] of [
     ['x86_64', {}, /expected only arm64, got x86_64/],

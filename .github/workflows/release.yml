@@ -27,7 +27,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (seed starts from the previous published cjcj release SDK, else a successful master Release; incremental reuses a green push CI SDK; full starts from the official SDK)'
+        description: 'Compiler bootstrap from the previous published cjcj release SDK; incremental reuses a green push CI SDK'
         type: choice
         required: true
         default: seed
@@ -259,7 +259,7 @@ jobs:
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
     # The base comes from another run, so neither github.sha nor its LLVM and runtime refs identify
-    # the passes, shims and official SDK inside it.
+    # the passes, shims and bootstrap seed SDK inside it.
     - name: Identify the native base
       id: base_tree
       run: |-
@@ -300,9 +300,20 @@ jobs:
         pin: ${{ steps.pins.outputs.sccache }}
         cache-size: 1G
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Build stage 1 compiler (bootstrap with official SDK)
+    - name: Unpack the published cjcj seed compiler
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: seed-sdk-${{ matrix.platform }}
+        path: ${{ runner.temp }}/seed-download
+        github-token: ${{ github.token }}
+        run-id: ${{ github.run_id }}
+    - name: Stage the published cjcj seed
+      if: steps.stage2_cache.outputs.cache-hit != 'true'
+      run: node build/ci.mjs unpack-sdk --archives "$RUNNER_TEMP/seed-download/release-sdk.tar.gz" --dir ../seed --verify none
+    - name: Build stage 1 compiler (bootstrap with published cjcj seed)
+      if: steps.stage2_cache.outputs.cache-hit != 'true'
+      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
     - name: Bootstrap the standard library
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
@@ -1344,7 +1355,7 @@ jobs:
       run: |-
         ref_dir=../stage2
         [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
-        repos=runtime,bounds,pcre2
+        repos=runtime,cjcjRuntime,bounds,pcre2
         overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
         if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
         if [[ "$TARGET" == wasm32-* ]]; then repos+=,stdx; fi

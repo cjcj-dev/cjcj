@@ -398,8 +398,8 @@ jobs:
         rm -rf ../stage2 ../final-std ../linux-host
       env:
         SDK_CJPM: ${{ steps.sdk_cjpm.outputs.usable }}
-    - name: Rebuild pure-Cangjie selfhost runtime for Linux host SDK
-      if: startsWith(inputs.platform, 'linux-')
+    - name: Rebuild pure-Cangjie runtime for the host SDK
+      if: startsWith(inputs.platform, 'linux-') || startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64'
       run: |-
         node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds --override "runtime=$(cat ../base/runtime.ref)" --parallel
         node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../host-sdk --sources ../src --out ../selfhost-runtime --install-into-sdk ../host-sdk

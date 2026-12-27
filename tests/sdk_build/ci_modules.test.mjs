@@ -1335,8 +1335,8 @@ test('Prepare runs each Linux bootstrap, eight stdlib shards and assembly on its
     assert.ok(sdk.if.includes(`needs.${shards}.result == 'success'`));
     assert.ok(sdk.if.includes(`needs.${bootstrap}.outputs.final_std_hit == 'true' && needs.${shards}.result == 'skipped'`));
     const stages = jobs[bootstrap].steps.filter(step => step.run?.includes('--stage '));
-    assert.equal(stages[0].name, 'Build stage 1 compiler (bootstrap with official SDK)');
-    assert.match(stages[0].run, /--stage stage1.*--host-sdk/);
+    assert.equal(stages[0].name, 'Build stage 1 compiler (bootstrap with published cjcj seed)');
+    assert.match(stages[0].run, /--stage stage1.*--host-sdk \.\.\/seed/);
     assert.match(stages[1].run, /--stage bootstrap-stdlib .*--sdk \.\.\/stage1 /);
     assert.match(stages[2].run, /--stage stage2 .*--std \.\.\/bootstrap-stdlib-rebuild /);
     for (const step of stages.slice(0, 3)) assert.equal(step.if, "steps.sources.outcome == 'success'");
@@ -1377,7 +1377,7 @@ test('Prepare restores a packed native base before any native work on a full war
   const restore = byId('native_base_cache');
   assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
   assert.equal(restore.with.key, '${{ steps.native_base_key.outputs.key }}');
-  assert.deepEqual(restore.with.path.split('\n'), ['native-base.tar', 'runtime-tests.tar']);
+  assert.deepEqual(restore.with.path.split('\n'), ['native-base.tar']);
   const save = steps.find(s => s.uses === 'actions/cache/save@v6.1.0');
   assert.deepEqual(save.with, restore.with);
   const gate = "steps.native_base_cache.outputs.cache-hit != 'true'";
@@ -1390,7 +1390,7 @@ test('Prepare restores a packed native base before any native work on a full war
   for (const step of steps.slice(start + 1).filter(s => !exempt(s)))
     assert.ok(step.if?.includes(gate), `${step.name ?? step.uses ?? step.id} must skip on a packed hit`);
   const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact'));
-  assert.deepEqual(uploads.map(s => s.with.path), ['${{ runner.temp }}/sccache-artifact/sccache.tar', 'runtime-tests.tar', 'native-base.tar']);
+  assert.deepEqual(uploads.map(s => s.with.path), ['${{ runner.temp }}/sccache-artifact/sccache.tar', 'native-base.tar']);
   assert.ok(steps.indexOf(save) > steps.findIndex(s => s.name === 'Archive native base'));
 });
 
@@ -1659,7 +1659,7 @@ test('Prepare native_only skips the seed scan and every CI SDK job but keeps the
     assert.equal(jobs.plan.outputs[id], `\${{ steps.plan.outputs.${id} }}`);
 });
 
-test('Prepare builds the runtime beside the LLVM shards and native-base only packs it', () => {
+test('Prepare stages the published seed runtime beside the LLVM shards', () => {
   const { jobs } = workflow('prepare');
   const gate = "steps.native_base_cache.outputs.cache-hit != 'true'";
   const at = (steps, predicate) => steps.findIndex(predicate);
@@ -1685,16 +1685,15 @@ test('Prepare builds the runtime beside the LLVM shards and native-base only pac
     assert.deepEqual(steps[lookup].with, { ...base.steps.find(s => s.id === 'native_base_cache').with, 'lookup-only': true });
     for (const step of steps.slice(lookup + 1).filter(s => !/cache-hit == 'true'|\.outcome == 'success'/.test(s.if ?? '')))
       assert.ok(step.if?.includes(gate), `${step.name ?? step.uses} must skip on a packed hit`);
-    const build = runs(steps, 'build/build-runtime.mjs');
-    assert.match(steps[build].run, /--out \.\.\/base\/runtime --language-inputs \.\.\/language\n/);
+    const build = at(steps, s => s.name === 'Stage the published cjcj seed runtime');
+    assert.ok(build >= 0);
     const apple = runs(steps, 'unpack-apple-sdks');
     assert.ok(lookup < apple && apple < build);
     assert.match(steps[apple].if, /startsWith\(env\.PLATFORM, 'darwin-'\)/);
-    assert.match(steps[runs(steps, '--archive runtime-tests.tar')].run, /--dir \.\.\/language$/);
     assert.match(steps[runs(steps, '--archive native-runtime.tar')].run, /pack .*--dir \.\.\/base\/runtime$/);
     const uploads = steps.filter(isUpload);
     assert.deepEqual(uploads.map(s => s.with.name), ['native-runtime-${{ env.PLATFORM }}']);
-    assert.deepEqual(uploads[0].with.path.split('\n'), ['native-runtime.tar', 'runtime-tests.tar']);
+    assert.equal(uploads[0].with.path, 'native-runtime.tar');
 
     // native-base: no runtime build; stage the artifact before LLVM, so a missing one fails before that build.
     assert.equal(runs(base.steps, 'build/build-runtime.mjs'), -1, platform);
@@ -1703,11 +1702,8 @@ test('Prepare builds the runtime beside the LLVM shards and native-base only pac
     const pack = runs(base.steps, '--archive native-base.tar');
     assert.ok(base.steps[download].uses.startsWith('actions/download-artifact'));
     assert.deepEqual([base.steps[download].if, base.steps[stage].if], [gate, gate]);
-    const tests = at(base.steps, s => s.with?.name === 'runtime-tests-${{ env.PLATFORM }}');
     const llvm = runs(base.steps, 'build/build-llvm.mjs');
-    assert.ok(download < stage && stage < llvm && llvm < pack && stage < tests, platform);
-    // Release consumes this artifact, so a packed-cache hit must publish it as well.
-    assert.equal(base.steps[tests].if, "startsWith(env.PLATFORM, 'linux-')");
+    assert.ok(download < stage && stage < llvm && llvm < pack, platform);
   }
 });
 

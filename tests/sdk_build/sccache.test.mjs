@@ -38,11 +38,6 @@ const workflowJobs = {
     'native-base-windows-x64': ['native'],
     'native-base-darwin-arm64': ['native'],
     'native-base-darwin-x64': ['native'],
-    'native-runtime-linux-x64': ['native-runtime'],
-    'native-runtime-linux-aarch64': ['native-runtime'],
-    'native-runtime-windows-x64': ['native-runtime'],
-    'native-runtime-darwin-arm64': ['native-runtime'],
-    'native-runtime-darwin-x64': ['native-runtime'],
     'llvm-host-tools': ['llvm-host-tools', 'linux-x64', 'refs', 'llvm', null, succeeded,
       "steps.host_tools_cache.outputs.cache-hit != 'true'"],
     'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', nativeCachePlatform, 'refs', 'llvm', null, 'false'],
@@ -105,8 +100,9 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
     { skip: process.platform !== 'linux' }, () => {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
-      assert.deepEqual(Object.keys(jobs).filter(job =>
-        jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
+      const actualJobs = Object.keys(jobs).filter(job =>
+        jobs[job].steps?.some(step => compilerBuild.test(step.run ?? '')));
+      assert.deepEqual(actualJobs, Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
       // The zero-compile guard and save=<bool> output live in build/ci.mjs

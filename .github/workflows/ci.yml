@@ -12,7 +12,7 @@ name: CI
         required: false
         default: ''
       full_bootstrap:
-        description: 'Bootstrap stages 1 and 2 using the official SDK. The default builds incrementally from the Prepare CI SDK.'
+        description: 'Bootstrap stages 1 and 2 from the published cjcj seed. The default builds incrementally from the Prepare CI SDK.'
         type: boolean
         required: false
         default: false
@@ -186,8 +186,10 @@ jobs:
     - name: Build and smoke test this checkout (full bootstrap)
       if: env.FAST_CI != 'true'
       run: |-
+        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
         node build/setup.mjs sources --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
-        node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+        node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
         node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target
         node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../base/runtime --out ../bootstrap-stdlib-rebuild

@@ -884,22 +884,25 @@ export function stdlibBuildFlags(stage, cross) {
   return flags;
 }
 export function hasSelfhostRuntime(sdk, tuple) {
-  return (
-    fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo')) &&
-    fs.existsSync(path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime.so')) &&
-    fs.existsSync(path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'))
+  const shared = ['.so', '.dylib', '.dll'].some((suffix) =>
+    fs.existsSync(path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime' + suffix)),
   );
+  return fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo')) &&
+    shared && fs.existsSync(path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'));
 }
 export function overlaySelfhostRuntime(sdk, dest, tuple, { includeModules = false } = {}) {
   if (!hasSelfhostRuntime(sdk, tuple)) return false;
-  copyTree(
-    path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime.so'),
-    path.join(dest, 'runtime/lib', tuple, 'libcangjie-runtime.so'),
-  );
+  const shared = fs.readdirSync(path.join(sdk, 'runtime/lib', tuple))
+    .find((name) => /^libcangjie-runtime\.(?:so|dylib|dll)$/.test(name));
+  copyTree(path.join(sdk, 'runtime/lib', tuple, shared), path.join(dest, 'runtime/lib', tuple, shared));
   copyTree(
     path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'),
     path.join(dest, 'lib', tuple, 'libcangjie-runtime.a'),
   );
+  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
+    const file = path.join(sdk, 'lib', tuple, name);
+    if (fs.existsSync(file)) copyTree(file, path.join(dest, 'lib', tuple, name));
+  }
   if (includeModules) {
     const modSrc = path.join(sdk, 'modules', tuple);
     const modDest = path.join(dest, 'modules', tuple);
@@ -1196,7 +1199,7 @@ async function buildStdPass(options, crossSdk) {
         copyTree(runtime + '/' + rel, snapPrefix + '/' + rel);
       // Native Linux final-stdlib runs the Stage-2 compiler (default --runtime-abi=cangjie).
       // Prefer the pure-Cangjie selfhost runtime staged inside --sdk over Stage-0 OFF --runtime.
-      if (options.stage === 'final-stdlib' && platform.os === 'linux') {
+      if (options.stage === 'final-stdlib') {
         overlaySelfhostRuntime(sdk, snapPrefix, tuple);
       }
       buildArgs.push(...stdlibNativeTargetArgs({ os: platform.os, stdlib, snap }));
@@ -1282,7 +1285,7 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, bu
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (!cross && fs.existsSync(runtime + '/include'))
     copyTree(runtime + '/include', out + '/runtime/include');
-  if (!cross && options.stage === 'final-stdlib' && platform.os === 'linux') {
+  if (!cross && options.stage === 'final-stdlib') {
     overlaySelfhostRuntime(sdk, out, tuple, { includeModules: true });
   }
   if (cross) {

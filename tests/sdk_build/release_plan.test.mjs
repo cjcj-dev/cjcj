@@ -525,7 +525,7 @@ for (const [workflow, job, fragment] of [
   ['release-host-sdk', 'stdlib-shard', 'runtime,bounds,pcre2'],
   ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx,compiler'],
   ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx,compiler'],
-  ['release', 'cross-std-linux', 'runtime,bounds,pcre2'],
+  ['release', 'cross-std-linux', 'runtime,cjcjRuntime,bounds,pcre2'],
 ]) {
   test(`parallel sources in ${job}`, () => {
     const step = loadReleaseWorkflow(workflow).jobs[job].steps.find(s => s.run?.includes(fragment));

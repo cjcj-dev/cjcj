@@ -216,7 +216,6 @@ jobs:
       with:
         path: &native_base_cache_path |-
           native-base.tar
-          runtime-tests.tar
         key: ${{ steps.native_base_key.outputs.key }}
     - name: Record source provenance refs
       if: steps.native_base_cache.outputs.cache-hit != 'true'
@@ -396,15 +395,6 @@ jobs:
     - name: Remove the uploaded sccache archive
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.sccache_archive.outcome != 'skipped'
       run: rm -f "$RUNNER_TEMP/sccache-artifact/sccache.tar"
-    # The only upload of this artifact: from native-runtime on a miss, from the packed cache on a hit.
-    - uses: actions/upload-artifact@v7.0.2
-      if: startsWith(env.PLATFORM, 'linux-')
-      with:
-        overwrite: true
-        name: runtime-tests-${{ env.PLATFORM }}
-        path: runtime-tests.tar
-        compression-level: 0
-        if-no-files-found: error
     - name: Archive native base
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base --zstd
@@ -535,7 +525,6 @@ jobs:
       run: |-
         mkdir -p ../base
         mv runtime-native-cache/runtime ../base/runtime
-        if [[ "$PLATFORM" == linux-* ]]; then mv runtime-native-cache/language ../language; fi
     - uses: ./.github/actions/sccache
       id: runtime_session
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
@@ -550,12 +539,15 @@ jobs:
         s3-region: ${{ vars.SCCACHE_REGION }}
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
-    # Stage-0 bootstrap runtime builds with CJCJ_SELFHOST_RUNTIME=OFF (no --sdk: no v0.0.8 cjc exists yet).
-    - name: Build the runtime
+    # The bootstrap seed supplies its already-built binary runtime. No C++ runtime is
+    # compiled in Prepare; the first runtime build happens after Stage 2 exists.
+    - name: Stage the published cjcj seed runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
-        rm -rf ../base/runtime.work
+        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
+        mkdir -p ../base/runtime
+        cp -a ../seed/runtime/. ../base/runtime/
     - uses: ./.github/actions/sccache
       if: always() && steps.runtime_session.outcome == 'success'
       with:
@@ -564,9 +556,6 @@ jobs:
         platform: *native_sccache_platform
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
-    - name: Archive deferred runtime test inputs
-      if: startsWith(env.PLATFORM, 'linux-') && steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
     - name: Archive the native runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-runtime.tar --dir ../base/runtime
@@ -577,7 +566,6 @@ jobs:
         name: native-runtime-${{ env.PLATFORM }}
         path: |-
           native-runtime.tar
-          runtime-tests.tar
         if-no-files-found: error
         compression-level: 0
         retention-days: 1
@@ -998,9 +986,14 @@ jobs:
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       id: sources
       run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
-    - name: Build stage 1 compiler (bootstrap with official SDK)
+    - name: Stage the published cjcj seed compiler
+      if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
+      run: |-
+        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
+    - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.sources.outcome == 'success'
-      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
     - name: Build bootstrap stdlib
       if: steps.sources.outcome == 'success'
       run: |-

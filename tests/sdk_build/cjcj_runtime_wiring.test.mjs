@@ -9,6 +9,8 @@ import { checkPins, parseChecks, smokePrograms } from '../../build/ci.mjs';
 import { ALL_PLATFORMS } from '../../build/ci/config.mjs';
 import {
   configureSelfhostRuntimeEnv,
+  assertNoCxxMangledSymbols,
+  assertPureCangjieCompileGuard,
   installSelfhostRuntimeIntoSdk,
   resolveCjcjRuntimeDir,
   stageSelfhostModules,
@@ -54,47 +56,14 @@ test('setup.mjs maps cjcjRuntime to <out>/cjcj-runtime matching CjcjSelfhost.cma
   assert.equal(repoCheckoutDir('/tmp/src', 'runtime'), '/tmp/src/runtime');
 });
 
-test('build-runtime 5-platform selfhost contract: ON only for native Linux with --sdk, OFF for Stage-0 and non-Linux', (t) => {
+test('build-runtime enables pure-Cangjie runtime for every host and cross target', (t) => {
   const dir = fixture(t);
   const src = path.join(dir, 'src');
   const sdk = path.join(dir, 'sdk');
   const rtDir = path.join(src, 'cjcj-runtime');
   put(path.join(rtDir, 'packages/rt_obj/object_header.cj'), 'package rt_obj\n');
 
-  // Stage-0 Linux (no --sdk): CJCJ_SELFHOST_RUNTIME=OFF
-  for (const key of ['linux-x64', 'linux-aarch64']) {
-    const env = { CJW_SELFHOST_CJC: '/legacy/cjc', CJCJ_SELFHOST_CJC: '/legacy/cjc' };
-    const res = configureSelfhostRuntimeEnv({
-      platform: sdkPlatform(key),
-      cross: undefined,
-      sdk: undefined,
-      sources: src,
-      env,
-    });
-    assert.deepEqual(res, { active: false, cjcjRuntimeDir: null }, key);
-    assert.equal(env.CJCJ_SELFHOST_RUNTIME, 'OFF');
-    assert.equal(env.CJCJ_RUNTIME_DIR, undefined);
-    assert.equal(env.CJW_SELFHOST_CJC, undefined);
-    assert.equal(env.CJCJ_SELFHOST_CJC, undefined);
-  }
-
-  // Non-Linux hosts (darwin-arm64, darwin-x64, windows-x64) stay OFF even when --sdk is passed
-  for (const key of ['darwin-arm64', 'darwin-x64', 'windows-x64']) {
-    const env = {};
-    const res = configureSelfhostRuntimeEnv({
-      platform: sdkPlatform(key),
-      cross: undefined,
-      sdk,
-      sources: src,
-      env,
-    });
-    assert.deepEqual(res, { active: false, cjcjRuntimeDir: null }, key);
-    assert.equal(env.CJCJ_SELFHOST_RUNTIME, 'OFF');
-    assert.equal(env.CJCJ_RUNTIME_DIR, undefined);
-  }
-
-  // Native Linux with --sdk: ON with standard CANGJIE_HOME + CJCJ_RUNTIME_DIR, zero legacy vars
-  for (const key of ['linux-x64', 'linux-aarch64']) {
+  for (const key of ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']) {
     const env = { CJW_SELFHOST_CJC: '/legacy/cjc', CJCJ_SELFHOST_CJC: '/legacy/cjc' };
     const res = configureSelfhostRuntimeEnv({
       platform: sdkPlatform(key),
@@ -110,6 +79,17 @@ test('build-runtime 5-platform selfhost contract: ON only for native Linux with 
     assert.equal(env.CJW_SELFHOST_CJC, undefined);
     assert.equal(env.CJCJ_SELFHOST_CJC, undefined);
   }
+  for (const key of ['android-aarch64', 'ohos-aarch64', 'ohos-x86_64', 'ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64', 'wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']) {
+    const env = {};
+    const res = configureSelfhostRuntimeEnv({
+      platform: sdkPlatform('linux-x64'),
+      cross: key,
+      sdk,
+      sources: src,
+      env,
+    });
+    assert.deepEqual(res, { active: true, cjcjRuntimeDir: rtDir }, key);
+  }
 });
 
 test('broken or missing cjcjRuntime path fails closed on native Linux selfhost build (R2G)', (t) => {
@@ -123,7 +103,7 @@ test('broken or missing cjcjRuntime path fails closed on native Linux selfhost b
   // Red arm 1: missing cjcj-runtime directory
   assert.throws(
     () => resolveCjcjRuntimeDir(src),
-    /CJCJ_SELFHOST_RUNTIME=ON requires a valid cjcj-runtime checkout.*missing packages\/rt_obj\/object_header\.cj/,
+    /pure-Cangjie runtime requires a valid cjcj-runtime checkout.*missing packages\/rt_obj\/object_header\.cj/,
   );
 
   // Red arm 2: empty/broken cjcj-runtime directory (missing sentinel packages/rt_obj/object_header.cj)
@@ -137,17 +117,17 @@ test('broken or missing cjcjRuntime path fails closed on native Linux selfhost b
       sources: src,
       env: {},
     }),
-    /CJCJ_SELFHOST_RUNTIME=ON requires a valid cjcj-runtime checkout/,
+    /pure-Cangjie runtime requires a valid cjcj-runtime checkout/,
   );
 
-  // End-to-end CLI fail-closed check (must exit non-zero before invoking build.py)
+  // End-to-end CLI fail-closed check (must exit non-zero before invoking CMake)
   const child = spawnSync(
     process.execPath,
     [path.join(repo, 'build/build-runtime.mjs'), '--platform', 'linux-x64', '--sdk', sdk, '--sources', src, '--out', out],
     { encoding: 'utf8' },
   );
   assert.notEqual(child.status, 0);
-  assert.match(child.stderr, /CJCJ_SELFHOST_RUNTIME=ON requires a valid cjcj-runtime checkout/);
+  assert.match(child.stderr, /pure-Cangjie runtime requires a valid cjcj-runtime checkout/);
 
   // Green arm: restoring packages/rt_obj/object_header.cj passes resolution
   put(path.join(brokenRt, 'packages/rt_obj/object_header.cj'), 'package rt_obj\n');
@@ -162,7 +142,7 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   const tuple = 'linux_x86_64_cjnative';
 
   // Red arm: no staged rt_obj.cjo
-  assert.throws(() => stageSelfhostModules(buildDir, outDir, tuple), /did not stage rt_obj\.cjo/);
+  assert.throws(() => stageSelfhostModules(buildDir, outDir, tuple), /missing rt_obj\.cjo modules/);
 
   const pkgs = ['rt_asm', 'rt_sys', 'rt_mem', 'rt_obj', 'rt_loader', 'rt_zgc', 'rt_sched', 'rt_zgc_cycle', 'rt_sync', 'rt_eh', 'rt_api'];
   for (const pkg of pkgs) {
@@ -178,6 +158,8 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   // Red arm: missing libcangjie-runtime.a
   assert.throws(() => installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple), /missing selfhost static runtime/);
   put(path.join(outDir, 'lib', tuple, 'libcangjie-runtime.a'), 'AR-A');
+  put(path.join(outDir, 'lib', tuple, 'libcangjie-thread.a'), 'THREAD-A');
+  put(path.join(outDir, 'lib', tuple, 'libcangjie-aio.a'), 'AIO-A');
 
   // Green arm: full install into SDK
   const installed = installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple);
@@ -187,6 +169,23 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   for (const pkg of pkgs) {
     assert.equal(fs.readFileSync(path.join(sdkDir, 'modules', tuple, `${pkg}.cjo`), 'utf8'), `cjo:${pkg}`);
   }
+});
+
+test('zero-C++ guards fail closed on compiled C/C++ input and _Z symbols', (t) => {
+  const dir = fixture(t);
+  const runtime = path.join(dir, 'cjcj-runtime');
+  const build = path.join(dir, 'build');
+  put(path.join(runtime, 'packages/rt_obj/object_header.cj'), 'package rt_obj\n');
+  put(path.join(build, 'compile_commands.json'), JSON.stringify([{ command: 'clang -c /tmp/runtime/rogue.cpp -o rogue.o' }]));
+  assert.throws(() => assertPureCangjieCompileGuard(runtime, build), /compiled forbidden C\/C\+\+ sources/);
+  fs.rmSync(path.join(build, 'compile_commands.json'));
+  assert.deepEqual(assertPureCangjieCompileGuard(runtime, build).compiledCommands, 0);
+  const nm = path.join(dir, 'third_party/llvm/bin/llvm-nm');
+  put(nm, '#!/bin/sh\nprintf "000 T _Zbad\\n"\n');
+  fs.chmodSync(nm, 0o755);
+  const binary = path.join(dir, 'libcangjie-runtime.so');
+  put(binary, 'ELF');
+  assert.throws(() => assertNoCxxMangledSymbols([binary], dir), /C\+\+ mangled/);
 });
 
 test('runtime-abi smoke check is wired in ci.mjs and packaged Linux test-sdk.mjs', () => {
@@ -199,17 +198,18 @@ test('runtime-abi smoke check is wired in ci.mjs and packaged Linux test-sdk.mjs
   assert.match(testSdk, /--runtime-abi=cangjie/);
 });
 
-test('workflows wire cjcjRuntime for Stage-2 Linux only while keeping Stage-0 and non-Linux safe, with zero legacy vars', () => {
+test('workflows use the published seed for bootstrap and pure-Cangjie runtime after Stage 2', () => {
   const readWf = (name) => fs.readFileSync(path.join(repo, '.github/workflows', name), 'utf8');
   const prepare = readWf('prepare.yml');
   const release = readWf('release.yml');
   const hostSdk = readWf('release-host-sdk.yml');
   const ci = readWf('ci.yml');
 
-  // Stage-0 prepare.yml builds runtime without --sdk (CJCJ_SELFHOST_RUNTIME=OFF),
-  // while Stage-2 bootstrap rebuilds pure-Cangjie selfhost runtime into ../stage2
+  // Prepare never compiles a Stage-0 runtime; it stages the published seed runtime.
   const prepBuildLine = prepare.split('\n').find((line) => line.includes('node build/build-runtime.mjs'));
-  assert.ok(prepBuildLine && !prepBuildLine.includes('--sdk'), 'prepare.yml Stage-0 must not pass --sdk');
+  assert.ok(prepBuildLine && prepBuildLine.includes('--sdk'), 'prepare.yml runtime builds require the Stage-2 SDK');
+  assert.match(prepare, /Stage the published cjcj seed runtime/);
+  assert.doesNotMatch(prepare, /Build the runtime\n/);
   assert.match(prepare, /--repos runtime,cjcjRuntime,bounds,pcre2 .* --parallel/);
   assert.match(prepare, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(prepare, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
@@ -219,15 +219,15 @@ test('workflows wire cjcjRuntime for Stage-2 Linux only while keeping Stage-0 an
   assert.match(release, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(release, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
-  // release-host-sdk.yml gates Linux selfhost runtime rebuild strictly on startsWith(inputs.platform, 'linux-')
-  assert.match(hostSdk, /if: startsWith\(inputs\.platform, 'linux-'\)\n\s+run: \|-\n\s+node build\/setup\.mjs sources --out \.\.\/src --repos runtime,cjcjRuntime,bounds .* --parallel\n\s+node build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/host-sdk --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/host-sdk/);
+  assert.match(hostSdk, /Rebuild pure-Cangjie runtime for the host SDK/);
 
   // ci.yml full bootstrap fetches cjcjRuntime and rebuilds selfhost runtime into ../current
   assert.match(ci, /--repos runtime,cjcjRuntime,bounds,pcre2/);
   assert.match(ci, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/current --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/current/);
 
-  // Zero legacy CJW_SELFHOST_CJC / CJCJ_SELFHOST_CJC references in workflows
+  // Zero legacy selfhost compiler variables and no legacy build.py runtime path.
   for (const [name, text] of [['prepare.yml', prepare], ['release.yml', release], ['release-host-sdk.yml', hostSdk], ['ci.yml', ci]]) {
     assert.doesNotMatch(text, /CJW_SELFHOST_CJC|CJCJ_SELFHOST_CJC/, `${name} must not use legacy selfhost cjc env vars`);
+    assert.doesNotMatch(text, /build\/runtime\/runtime\/build\.py/, `${name} must not build the C++ runtime`);
   }
 });
