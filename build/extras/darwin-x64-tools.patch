@@ -2,10 +2,10 @@ diff --git a/packages/cjcompat/build/build.mjs b/packages/cjcompat/build/build.m
 index 91a02b9f..b15ba145 100644
 --- a/packages/cjcompat/build/build.mjs
 +++ b/packages/cjcompat/build/build.mjs
-@@ -25,10 +25,15 @@ if(command==='build'){
-  if(!/^[0-9a-f]{40}$/.test(frontendRef))throw Error('frontend-ref must be a full source commit');
-  const revision=spawnSync('git',['rev-parse','HEAD'],{cwd:source,encoding:'utf8'});
-  if(revision.status!==0||revision.signal||revision.stdout.trim()!==frontendRef)throw Error('compiler source must be fixed '+frontendRef);
+@@ -51,10 +51,15 @@ if(command==='build'){
+  }
+  const cjoSchema=inspectFrontend(source,libs);
+  for(const input of [shim,llvm])if(!fs.existsSync(input))throw Error('missing build input: '+input);
 + const darwinTarget = process.env.CJCJ_DARWIN_TOOL_TARGET;
 + // The linker inputs belong to the target, which differs from the build host.
 + const targetPlatform = darwinTarget ? 'darwin' : process.platform;
@@ -19,12 +19,12 @@ index 91a02b9f..b15ba145 100644
   // Link the compiler's existing Cangjie libraries, including subpackages.
   // Native support is exactly the compiler's preexisting LLVM/OS shim; there
   // is no C++ cjcompat, libcangjie-lsp or compatibility business layer.
-@@ -42,7 +47,7 @@ if(command==='build'){
-   }
-  }
-  const runtime=path.resolve(v['runtime-config']??path.join(source,'runtime_shim/cjc_runtime_config.o'));
-- const links=[...frontendArchives(archives),runtime,shim,...frontendLlvmLibraries(llvm),...frontendCxxLibraries()];
-+ const links=[...frontendArchives(archives,targetPlatform),runtime,shim,...frontendLlvmLibraries(llvm,targetPlatform),...frontendCxxLibraries(targetPlatform)];
+@@ -72,7 +77,7 @@ if(command==='build'){
+  const backendBundled=fs.existsSync(codegenArchive)&&fs.readFileSync(codegenArchive).includes('cjc_llvm_backend.o');
+  const supportNames=backendBundled?['libcjselfhost_support.a']:['cjc_llvm_backend.o','libcjcj-llvm-passes.a','libcjselfhost_support.a'];
+  const nativeSupport=supportNames.map(name=>path.join(path.dirname(shim),name)).filter(file=>fs.existsSync(file));
+- const links=[...frontendArchives(archives),runtime,shim,...nativeSupport,...frontendLlvmLibraries(llvm),...frontendCxxLibraries()];
++ const links=[...frontendArchives(archives,targetPlatform),runtime,shim,...nativeSupport,...frontendLlvmLibraries(llvm,targetPlatform),...frontendCxxLibraries(targetPlatform)];
   for(const input of links)argv.push('--link-option',input);
   argv.push('-o',exe(path.join(build,'cjcompat')));
   const ownRevision=spawnSync('git',['rev-parse','HEAD'],{cwd:tool,encoding:'utf8'});
