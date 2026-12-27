@@ -546,15 +546,24 @@ jobs:
       run: |-
         node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
-        mkdir -p ../base/runtime
-        cp -a ../seed/runtime/. ../base/runtime/
+        mkdir -p ../base/runtime/runtime ../base/runtime/lib
+        cp -a ../seed/runtime/. ../base/runtime/runtime/
+        for dir in ../seed/lib/*; do
+          [[ -d "$dir" ]] || continue
+          tuple=$(basename "$dir")
+          mkdir -p "../base/runtime/lib/$tuple"
+          for f in libcangjie-runtime.a libcangjie-thread.a libcangjie-aio.a libboundscheck.a libboundscheck.so libboundscheck.dylib libboundscheck.dll; do
+            [[ -e "$dir/$f" ]] && cp -a "$dir/$f" "../base/runtime/lib/$tuple/"
+          done
+        done
+        [[ ! -d ../seed/runtime/include ]] || cp -a ../seed/runtime/include ../base/runtime/include
     - uses: ./.github/actions/sccache
       if: always() && steps.runtime_session.outcome == 'success'
       with:
         mode: report
         component: native-runtime
         platform: *native_sccache_platform
-        require-requests: ${{ job.status == 'success' }}
+        require-requests: 'false'
         save: ${{ job.status == 'success' }}
     - name: Archive the native runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true'
@@ -993,7 +1002,7 @@ jobs:
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
     - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.sources.outcome == 'success'
-      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
+      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
     - name: Build bootstrap stdlib
       if: steps.sources.outcome == 'success'
       run: |-

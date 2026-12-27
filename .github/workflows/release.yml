@@ -313,7 +313,7 @@ jobs:
       run: node build/ci.mjs unpack-sdk --archives "$RUNNER_TEMP/seed-download/release-sdk.tar.gz" --dir ../seed --verify none
     - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
+      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
     - name: Bootstrap the standard library
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-

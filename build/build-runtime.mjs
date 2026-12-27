@@ -157,6 +157,8 @@ export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
   const archive = findFile(libDir, ['libcangjie-runtime.a']);
   if (!shared) throw Error(`missing selfhost shared runtime under ${runtimeDir}`);
   copyArtifact(shared, path.join(sdkDir, 'runtime/lib', tuple, path.basename(shared)));
+  const importLib = findFile(runtimeDir, ['libcangjie-runtime.dll.a']) || findFile(libDir, ['libcangjie-runtime.dll.a']);
+  if (importLib) copyArtifact(importLib, path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.dll.a'));
   if (!archive) throw Error(`missing selfhost static runtime under ${libDir}`);
   copyArtifact(archive, path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.a'));
   for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
@@ -195,9 +197,6 @@ function cmakeTargetArgs(plan, sdk, prefix, mode) {
     args.push(`-DCJCJ_TARGET_ARCH=${plan.arch}`);
     args.push(`-DCJCJ_TARGET_PLATFORM=${plan.key}`);
   }
-  if (plan.key.startsWith('ios-')) args.push('-DCMAKE_SYSTEM_NAME=iOS');
-  else if (plan.key.startsWith('darwin-')) args.push('-DCMAKE_SYSTEM_NAME=Darwin');
-  else if (plan.key === 'windows-x64') args.push('-DCMAKE_SYSTEM_NAME=Windows');
   return args;
 }
 
@@ -212,13 +211,16 @@ function normalizeArtifacts(stage, out, plan, sdk, mode = 'OFF') {
   if (wasm) {
     const wasmArchive = findFile(stage, ['librt_wasm.a', 'libcangjie-runtime.a']);
     copyArtifact(wasmArchive, path.join(outputRoot, 'lib', tuple, 'libcangjie-runtime.a'));
+    copyArtifact(wasmArchive, path.join(outputRoot, 'runtime/lib', tuple, 'libcangjie-runtime.a'));
     assertNoCxxMangledSymbols([], sdk);
     return;
   }
   const stageLib = findFile(stage, ['libcangjie-runtime.a']);
   const stageShared = findFile(stage, ['libcangjie-runtime.so', 'libcangjie-runtime.dylib', 'libcangjie-runtime.dll']);
+  const stageImport = findFile(stage, ['libcangjie-runtime.dll.a']);
   copyArtifact(stageLib, path.join(outputRoot, 'lib', tuple, 'libcangjie-runtime.a'));
   copyArtifact(stageShared, path.join(outputRoot, 'runtime/lib', tuple, path.basename(stageShared)));
+  if (stageImport) copyArtifact(stageImport, path.join(outputRoot, 'runtime/lib', tuple, 'libcangjie-runtime.dll.a'));
   for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
     const source = findFile(stage, [name]);
     if (!source) throw Error(`missing pure-Cangjie runtime artifact ${name} for ${plan.key}`);
