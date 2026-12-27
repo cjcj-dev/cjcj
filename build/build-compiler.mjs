@@ -999,6 +999,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     // against bootstrap-stdlib-rebuild, which still links Stage-0 OFF runtime
     // until Stage-2 builds the pure-Cangjie ON selfhost runtime right afterward.
     const extraCompileOptions = options.stage === 'stage2' ? ['--runtime-abi=legacy-c'] : [];
+    // The 0.0.7 seed predates package-qualified $devirt$ clones (8b170ba1d3).
+    if (stage1 && !bootstrapO1) extraCompileOptions.push('--fno-chir-devirtualization');
     if (!useCliOverrides) {
       if (!win) await prepareTrimpath(source, { pgoOption, extraCompileOptions });
       // Legacy cjpm cannot track changes to the native shim or CJCJ_COMMIT.

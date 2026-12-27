@@ -44,7 +44,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'a6b73c905d5dd5f057ef6f3db64874d212365c91');
+  assert.equal(pins.repos.cjcjRuntime.sha,'ec21335f2dd58e57beddc89287e7f441fe57ad0a');
   assert.equal(pins.repos.tools.sha,'a6327575303ce7fea525b4c15bb9436ea7bcbb47');
 });
 
@@ -394,6 +394,7 @@ test('stage1 compiles at -O2 only when the host cjc is cjcj',linux,async t=>{
     exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',dir+'/out-'+name],{SEEN:seen});
     const options=/^\s*compile-option\s*=\s*(.*)$/m.exec(fs.readFileSync(seen,'utf8'))[1];
     assert.match(options,selfHosted?/^"-O2 --trimpath /:/^"-O1 --trimpath /,name);
+    assert.equal(options.includes('--fno-chir-devirtualization'),selfHosted,name);
     assert.doesNotMatch(options,/--apc/,name+' leaves partitioning to cjc');
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),original,name);
   }
