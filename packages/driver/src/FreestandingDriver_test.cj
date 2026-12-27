@@ -185,7 +185,7 @@ class FreestandingDriverTest {
                 @Expect(CountSubstringArg(hosted, "cjstart.o"), 1)
                 @Expect(CountSubstringArg(hosted, "cangjie-runtime") >= 1)
                 @Expect(CountSubstringArg(hosted, "cangjie-std-core") >= 1)
-                @Expect(CountExactArg(hosted, "-lstdc++"), if (staticLink) { 1 } else { 0 })
+                @Expect(CountExactArg(hosted, "-lstdc++"), 0)
 
                 let fs = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.GNU, mode, true, staticLink: staticLink)
                 AssertZeroHostedLinkDeps(fs)
@@ -204,7 +204,7 @@ class FreestandingDriverTest {
 
         let hostedExeStatic = BuildGnuLinkArgs(OSType.WINDOWS, EnvironmentType.GNU, OutputMode.EXECUTABLE, false,
             staticLink: true)
-        @Expect(CountExactArg(hostedExeStatic, "-l:libc++.a"), 1)
+        @Expect(CountExactArg(hostedExeStatic, "-l:libc++.a"), 0)
 
         for (mode in [OutputMode.EXECUTABLE, OutputMode.SHARED_LIB]) {
             let fs = BuildGnuLinkArgs(OSType.WINDOWS, EnvironmentType.GNU, mode, true,

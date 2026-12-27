@@ -906,10 +906,14 @@ public open class GlobalOptions <: Option {
 
     public func IsCangjieRuntimeABI(): Bool { return (runtimeABI ?? DefaultRuntimeABI()) == RuntimeABI.CANGJIE }
 
-    // OHOS and Android also use OSType.LINUX. They keep the C ABI, like every other target.
+    // Pure-Cangjie runtime calls are the native 64-bit default on every supported
+    // platform. --runtime-abi=legacy-c remains the explicit compatibility opt-out.
     private func DefaultRuntimeABI(): RuntimeABI {
-        let isSupportedArch = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64
-        if (isSupportedArch && target.os == OSType.LINUX && target.env == EnvironmentType.GNU) {
+        let isSupportedArch = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 ||
+            target.arch == ArchType.ARM64
+        let isNativeOS = target.os == OSType.LINUX || target.os == OSType.DARWIN ||
+            target.os == OSType.IOS || target.os == OSType.WINDOWS
+        if (isSupportedArch && isNativeOS) {
             return RuntimeABI.CANGJIE
         }
         return RuntimeABI.LEGACY_C

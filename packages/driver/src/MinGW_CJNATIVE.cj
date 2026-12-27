@@ -165,7 +165,6 @@ public class MinGW_CJNATIVE <: Gnu {
         } else if (driverOptions.linkStatic) {
             tool.AppendArg("-l:libcangjie-runtime.a")
             tool.AppendArg("-l:libcangjie-thread.a")
-            tool.AppendArg("-l:libc++.a")
             tool.AppendArg("-lclang_rt-builtins")
             tool.AppendArg("-lunwind")
             tool.AppendArg("-lws2_32")
