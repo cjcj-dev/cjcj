@@ -43,21 +43,22 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.tools.sha,'0eadfb05d9e3b15fb60edc54d0bda7771db6fa95');
+  assert.equal(pins.repos.cjcjRuntime.sha,'734079d053c9a6fcc804ec2021ca0be7653fdfd6');
+  assert.equal(pins.repos.tools.sha,'a6327575303ce7fea525b4c15bb9436ea7bcbb47');
 });
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'d346809d2ba0e0397178fc2a0088304758b67d52');
+  assert.equal(pins.repos.runtime.sha,'e98d861623d2a9f00289bd4783ce20da92a479ad');
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'dc6c818715f87fd5f3c5c3e7ef45b1d7400ff122');
+  assert.equal(loadPins().repos.stdx.sha,'c8d71a1c892a71f113ba755f56620cd3e7d990a3');
 });
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'3c365f026dcc2925788c0ecee406a937d01f4a75');
+  assert.equal(pins.repos.llvm.sha,'cf1391b47bedf8b667f5c9c71285f6394c250ee7');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
