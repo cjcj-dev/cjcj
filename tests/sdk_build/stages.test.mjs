@@ -3588,7 +3588,7 @@ printf 'built' > "$tdir/release/bin/cjc"
       RECORD_ARGS:seenArgs,RECORD_TOML:seenToml,RECORD_PKG_TOML:seenPkgToml,RECORD_BIN_STATE:binState});
   const argv=fs.readFileSync(seenArgs,'utf8').trim().split('\n');
   assert.ok(!argv.includes('--opt-level'),'stage2 is built by our stage1 and keeps -O2');
-  assert.match(argv[argv.indexOf('--override-compile-option')+1],/^--trimpath "[^"]*"$/,'nothing but --trimpath is overridden');
+  assert.match(argv[argv.indexOf('--override-compile-option')+1],/^--trimpath "[^"]*" --runtime-abi=legacy-c$/,'stage2 overrides only --trimpath and --runtime-abi=legacy-c');
   assert.ok(argv.includes('--override-link-option'),JSON.stringify(argv));
   assert.equal(fs.readFileSync(seenToml,'utf8'),origToml,'workspace cjpm.toml must not be mutated');
   assert.equal(fs.readFileSync(seenPkgToml,'utf8'),origPkgToml,'packages/cjc/cjpm.toml must not be mutated');

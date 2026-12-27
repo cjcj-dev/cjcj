@@ -867,12 +867,48 @@ export function stdlibBuildFlags(stage, cross) {
   const flags = [];
   if (cross?.startsWith('ohos-')) flags.push('--build-args=--cfg=arkts_interop=on');
   if (!cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild')) {
-    flags.push('--stdlib-debug-info', 'off', '--stdlib-build-lto-bc', 'off');
+    flags.push(
+      '--stdlib-debug-info',
+      'off',
+      '--stdlib-build-lto-bc',
+      'off',
+      // Stage-1 compiler defaults to --runtime-abi=cangjie on Linux, while
+      // disposable bootstrap stdlib links against the Stage-0 C++ (OFF) runtime
+      // before Stage-2 builds the pure-Cangjie (ON) selfhost runtime.
+      '--build-args=--runtime-abi=legacy-c',
+    );
   }
   const optLevel = stdlibDisposableOptimization(stage, cross);
   if (optLevel) flags.push('--stdlib-opt-level=' + optLevel);
   flags.push('--build-args=--warn-off=deprecated');
   return flags;
+}
+export function hasSelfhostRuntime(sdk, tuple) {
+  return (
+    fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo')) &&
+    fs.existsSync(path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime.so')) &&
+    fs.existsSync(path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'))
+  );
+}
+export function overlaySelfhostRuntime(sdk, dest, tuple, { includeModules = false } = {}) {
+  if (!hasSelfhostRuntime(sdk, tuple)) return false;
+  copyTree(
+    path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime.so'),
+    path.join(dest, 'runtime/lib', tuple, 'libcangjie-runtime.so'),
+  );
+  copyTree(
+    path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'),
+    path.join(dest, 'lib', tuple, 'libcangjie-runtime.a'),
+  );
+  if (includeModules) {
+    const modSrc = path.join(sdk, 'modules', tuple);
+    const modDest = path.join(dest, 'modules', tuple);
+    ensureDir(modDest);
+    for (const name of fs.readdirSync(modSrc).filter((entry) => /^rt_.*\.cjo$/.test(entry)).sort()) {
+      copyTree(path.join(modSrc, name), path.join(modDest, name));
+    }
+  }
+  return true;
 }
 export function stdlibDisposableOptimization(stage, cross) {
   return !cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild') ? '-O1' : null;
@@ -1148,19 +1184,21 @@ async function buildStdPass(options, crossSdk) {
     } else {
       const snap = work + '/runtime-input';
       const arch = platform.arch === 'arm64' ? 'aarch64' : 'x86_64';
+      const snapPrefix =
+        snap +
+        '/common/' +
+        (platform.os === 'win32' ? 'windows' : platform.os) +
+        '_' +
+        buildType +
+        '_' +
+        arch;
       for (const rel of roots)
-        copyTree(
-          runtime + '/' + rel,
-          snap +
-            '/common/' +
-            (platform.os === 'win32' ? 'windows' : platform.os) +
-            '_' +
-            buildType +
-            '_' +
-            arch +
-            '/' +
-            rel,
-        );
+        copyTree(runtime + '/' + rel, snapPrefix + '/' + rel);
+      // Native Linux final-stdlib runs the Stage-2 compiler (default --runtime-abi=cangjie).
+      // Prefer the pure-Cangjie selfhost runtime staged inside --sdk over Stage-0 OFF --runtime.
+      if (options.stage === 'final-stdlib' && platform.os === 'linux') {
+        overlaySelfhostRuntime(sdk, snapPrefix, tuple);
+      }
       buildArgs.push(...stdlibNativeTargetArgs({ os: platform.os, stdlib, snap }));
     }
     if (options['local-mode-api']) buildArgs.push('--local_mode_api');
@@ -1244,6 +1282,9 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, bu
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (!cross && fs.existsSync(runtime + '/include'))
     copyTree(runtime + '/include', out + '/runtime/include');
+  if (!cross && options.stage === 'final-stdlib' && platform.os === 'linux') {
+    overlaySelfhostRuntime(sdk, out, tuple, { includeModules: true });
+  }
   if (cross) {
     const rel = roots[0] + '/libcangjie-ast-support.a';
     copyTree(sdk + '/' + rel, out + '/' + rel);

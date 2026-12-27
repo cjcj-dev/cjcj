@@ -997,7 +997,7 @@ jobs:
     - name: Fetch stdlib sources for bootstrap
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       id: sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Build stage 1 compiler (bootstrap with official SDK)
       if: steps.sources.outcome == 'success'
       run: node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
@@ -1012,6 +1012,14 @@ jobs:
       run: |-
         node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../bootstrap-stdlib{,.work,-rebuild,-rebuild.work} ../stage2.target
+    - name: Rebuild pure-Cangjie selfhost runtime for stage 2
+      if: steps.sources.outcome == 'success'
+      run: |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
+        rm -rf ../selfhost-runtime ../selfhost-runtime.work
+    - name: Smoke test stage 2
+      if: steps.sources.outcome == 'success'
+      run: node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
     - name: Unpack cached stage 2
       if: steps.stage2_cache.outputs.cache-hit == 'true'
       run: node build/setup.mjs unpack --archive stage2.tar --dir ../stage2

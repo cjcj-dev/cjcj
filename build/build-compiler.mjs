@@ -146,7 +146,7 @@ export function cjpmSupportsCompilePipelineParallel(cjpm, env) {
 }
 
 export function compilerCliOverrideArgs({
-  bootstrapO1 = false, source, debug = false, linkOption = '', pgoOption = '',
+  bootstrapO1 = false, source, debug = false, linkOption = '', pgoOption = '', extraCompileOptions = [],
 }) {
   const args = [];
   const compileOptions = [];
@@ -158,6 +158,7 @@ export function compilerCliOverrideArgs({
     compileOptions.push(`--trimpath ${JSON.stringify(normalizedRoot)}`);
   }
   if (pgoOption) compileOptions.push(pgoOption);
+  for (const opt of extraCompileOptions) if (opt) compileOptions.push(opt);
   if (compileOptions.length) args.push('--override-compile-option', compileOptions.join(' '));
   if (linkOption) {
     args.push('--override-link-option', linkOption);
@@ -254,7 +255,10 @@ export async function buildUnixCompilerOverrideLinkOption(
 
 // Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
 // Release trims the source root; debug builds retain source locations.
-export async function prepareTrimpath(sourceRoot, { debug = false, pgoOption = '' } = {}) {
+export async function prepareTrimpath(
+  sourceRoot,
+  { debug = false, pgoOption = '', extraCompileOptions = [] } = {},
+) {
   const root = path.resolve(sourceRoot);
   const file = path.join(root, 'cjpm.toml');
   const text = await fs.readFile(file, 'utf8');
@@ -276,10 +280,13 @@ export async function prepareTrimpath(sourceRoot, { debug = false, pgoOption = '
         clean.push('--trimpath', JSON.stringify(root.replaceAll('\\', '/')));
       }
       if (pgoOption) clean.push(pgoOption);
+      for (const opt of extraCompileOptions) if (opt) clean.push(opt);
       return prefix + JSON.stringify(clean.join(' ')) + suffix;
     },
   );
-  if (pgoOption && result === text) throw Error(`missing workspace compile-option for PGO in ${file}`);
+  if ((pgoOption || extraCompileOptions.length) && result === text) {
+    throw Error(`missing workspace compile-option in ${file}`);
+  }
   await fs.writeFile(file, result);
 }
 
@@ -988,8 +995,12 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     }
     const useIncremental = incremental && split?.phase !== 'link';
     const pgoOption = pgo?.compileOption;
+    // Stage-2 compiles using Stage-1 (default --runtime-abi=cangjie on Linux)
+    // against bootstrap-stdlib-rebuild, which still links Stage-0 OFF runtime
+    // until Stage-2 builds the pure-Cangjie ON selfhost runtime right afterward.
+    const extraCompileOptions = options.stage === 'stage2' ? ['--runtime-abi=legacy-c'] : [];
     if (!useCliOverrides) {
-      if (!win) await prepareTrimpath(source, { pgoOption });
+      if (!win) await prepareTrimpath(source, { pgoOption, extraCompileOptions });
       // Legacy cjpm cannot track changes to the native shim or CJCJ_COMMIT.
       if (useIncremental) rmrf(path.join(release, 'bin'));
     }
@@ -1065,11 +1076,12 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
             source,
             linkOption,
             pgoOption,
+            extraCompileOptions,
           }),
         );
       } else if (win) {
         await withWindowsCompilerLinks(source, native, mingw, build, {
-          prepareWorkspace: (workspace) => prepareTrimpath(workspace, { pgoOption }),
+          prepareWorkspace: (workspace) => prepareTrimpath(workspace, { pgoOption, extraCompileOptions }),
           supportsConfigV1: !legacyHost,
         });
       } else {

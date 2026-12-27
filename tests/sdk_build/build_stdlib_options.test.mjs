@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
+import {hasSelfhostRuntime,overlaySelfhostRuntime,requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { crossTuples } from '../../build/lib/platforms.mjs';
 
@@ -14,6 +14,7 @@ const coreOutputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a
   `runtime/lib/${tuple}/libcangjie-std-core.so`,'lib/libstdFFI.so'];
 const bc=`${modules}/libstd.core.bc`,ast=`${modules}/std.ast.cjo`;
 const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off','--stdlib-opt-level=-O1'];
+const legacyAbiFlag='--build-args=--runtime-abi=legacy-c';
 const deprecatedFlag='--build-args=--warn-off=deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
@@ -111,15 +112,22 @@ test('stdlib passes both CMake launchers to build.py when configured',{skip:proc
   }
 });
 
-for(const [stage,flags] of [['bootstrap-stdlib',fastFlags],['bootstrap-stdlib-rebuild',fastFlags],['final-stdlib',[]]]){
+for(const [stage,flags,buildArgsExpected] of [
+  ['bootstrap-stdlib',fastFlags,[legacyAbiFlag,deprecatedFlag]],
+  ['bootstrap-stdlib-rebuild',fastFlags,[legacyAbiFlag,deprecatedFlag]],
+  ['final-stdlib',[],[deprecatedFlag]],
+]){
   test(`${stage}: build.py receives the expected stdlib switches`,t=>{
     if(process.platform==='linux'){
       const {child,buildArgs}=runStd(t,stage,[...coreOutputs,bc,ast],{include:true});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),flags);
-      assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),[deprecatedFlag]);
+      assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),buildArgsExpected);
     }
-    assert.deepEqual(stdlibBuildFlags(stage),[...flags,deprecatedFlag]);
+    const expected=stage==='final-stdlib'
+      ?[deprecatedFlag]
+      :['--stdlib-debug-info','off','--stdlib-build-lto-bc','off',legacyAbiFlag,'--stdlib-opt-level=-O1',deprecatedFlag];
+    assert.deepEqual(stdlibBuildFlags(stage),expected);
   });
 
   test(`${stage}: validates the expected Linux stdlib outputs`,t=>{
@@ -457,4 +465,39 @@ test('partitionStdlibTargets levels the measured compile seconds and leaves std.
   }
   const alone = partition(pairs, DEFAULT_STDLIB_SHARDS.length).map(owned).find((shard) => shard.includes('std.unittest'));
   assert.deepEqual(alone, ['std.unittest']);
+});
+
+test('overlaySelfhostRuntime prefers stage2 pure-Cangjie runtime over Stage-0 OFF runtime for Linux final-stdlib', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-selfhost-overlay-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const put = (file, content) => {
+    const dest = path.join(dir, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
+  };
+  const sdk = path.join(dir, 'sdk');
+  const dest = path.join(dir, 'dest');
+  put(`dest/runtime/lib/${tuple}/libcangjie-runtime.so`, 'STAGE0-OFF-SO');
+  put(`dest/lib/${tuple}/libcangjie-runtime.a`, 'STAGE0-OFF-A');
+  put(`dest/lib/${tuple}/libcangjie-thread.a`, 'STAGE0-THREAD-A');
+
+  // Without rt_obj.cjo (e.g. older seed or non-selfhost SDK), overlay is a no-op.
+  assert.equal(hasSelfhostRuntime(sdk, tuple), false);
+  assert.equal(overlaySelfhostRuntime(sdk, dest, tuple, { includeModules: true }), false);
+  assert.equal(fs.readFileSync(path.join(dest, `runtime/lib/${tuple}/libcangjie-runtime.so`), 'utf8'), 'STAGE0-OFF-SO');
+
+  // With stage2 pure-Cangjie runtime installed, overlay replaces only libcangjie-runtime.{so,a} and stages rt_*.cjo.
+  put(`sdk/runtime/lib/${tuple}/libcangjie-runtime.so`, 'SELFHOST-ON-SO');
+  put(`sdk/lib/${tuple}/libcangjie-runtime.a`, 'SELFHOST-ON-A');
+  put(`sdk/modules/${tuple}/rt_obj.cjo`, 'CJO-OBJ');
+  put(`sdk/modules/${tuple}/rt_sync.cjo`, 'CJO-SYNC');
+  put(`sdk/modules/${tuple}/std/std.core.cjo`, 'IGNORE-STD');
+  assert.equal(hasSelfhostRuntime(sdk, tuple), true);
+  assert.equal(overlaySelfhostRuntime(sdk, dest, tuple, { includeModules: true }), true);
+  assert.equal(fs.readFileSync(path.join(dest, `runtime/lib/${tuple}/libcangjie-runtime.so`), 'utf8'), 'SELFHOST-ON-SO');
+  assert.equal(fs.readFileSync(path.join(dest, `lib/${tuple}/libcangjie-runtime.a`), 'utf8'), 'SELFHOST-ON-A');
+  assert.equal(fs.readFileSync(path.join(dest, `lib/${tuple}/libcangjie-thread.a`), 'utf8'), 'STAGE0-THREAD-A');
+  assert.equal(fs.readFileSync(path.join(dest, `modules/${tuple}/rt_obj.cjo`), 'utf8'), 'CJO-OBJ');
+  assert.equal(fs.readFileSync(path.join(dest, `modules/${tuple}/rt_sync.cjo`), 'utf8'), 'CJO-SYNC');
+  assert.equal(fs.existsSync(path.join(dest, `modules/${tuple}/std/std.core.cjo`)), false);
 });

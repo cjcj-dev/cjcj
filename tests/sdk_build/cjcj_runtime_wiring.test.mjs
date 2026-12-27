@@ -206,9 +206,13 @@ test('workflows wire cjcjRuntime for Stage-2 Linux only while keeping Stage-0 an
   const hostSdk = readWf('release-host-sdk.yml');
   const ci = readWf('ci.yml');
 
-  // Stage-0 prepare.yml builds runtime without --sdk (CJCJ_SELFHOST_RUNTIME=OFF)
+  // Stage-0 prepare.yml builds runtime without --sdk (CJCJ_SELFHOST_RUNTIME=OFF),
+  // while Stage-2 bootstrap rebuilds pure-Cangjie selfhost runtime into ../stage2
   const prepBuildLine = prepare.split('\n').find((line) => line.includes('node build/build-runtime.mjs'));
   assert.ok(prepBuildLine && !prepBuildLine.includes('--sdk'), 'prepare.yml Stage-0 must not pass --sdk');
+  assert.match(prepare, /--repos runtime,cjcjRuntime,bounds,pcre2 .* --parallel/);
+  assert.match(prepare, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
+  assert.match(prepare, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
   // Stage-2 release.yml fetches cjcjRuntime, rebuilds selfhost runtime into ../stage2, and runs runtime-abi smoke
   assert.match(release, /--repos runtime,cjcjRuntime,bounds,pcre2 .* --parallel/);
