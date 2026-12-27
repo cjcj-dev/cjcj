@@ -668,10 +668,13 @@ void mergeRanges(Function &F, SmallVectorImpl<AllocaInst *> &Ranges) {
         !II->getMetadata(LLVMContext::MD_cj_agg))
       for (const Value *Arg : II->args())
         Typed.insert(Arg->stripPointerCasts());
-  auto Rest = std::stable_partition(
-      Ranges.begin(), Ranges.end(),
-      [&](const AllocaInst *AI) { return !Typed.contains(AI); });
-  const ArrayRef<AllocaInst *> Members(Ranges.begin(), Rest);
+  SmallVector<AllocaInst *, 16> Members, Kept;
+  for (AllocaInst *AI : Ranges) {
+    if (!Typed.contains(AI))
+      Members.push_back(AI);
+    else
+      Kept.push_back(AI);
+  }
   if (Members.size() < 2)
     return;
   const DataLayout &DL = F.getDataLayout();
@@ -700,8 +703,9 @@ void mergeRanges(Function &F, SmallVectorImpl<AllocaInst *> &Ranges) {
     Member->takeName(AI);
     AI->eraseFromParent();
   }
-  Ranges.erase(Ranges.begin(), Rest);
-  Ranges.insert(Ranges.begin(), Merged);
+  Ranges.clear();
+  Ranges.push_back(Merged);
+  Ranges.append(Kept.begin(), Kept.end());
 }
 
 bool hasUnsupportedTransfer(const CallBase &CB) {
