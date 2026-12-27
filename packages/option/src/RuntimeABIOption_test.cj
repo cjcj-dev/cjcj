@@ -32,6 +32,8 @@ class RuntimeABIOptionTest {
             (ArchType.X86_64, OSType.IOS, EnvironmentType.SIMULATOR, true),
             (ArchType.ARM64, OSType.IOS, EnvironmentType.SIMULATOR, true),
             (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false),
+            (ArchType.WASM32, OSType.WASIP2, EnvironmentType.NOT_AVAILABLE, false),
+            (ArchType.WASM32, OSType.WASIP3, EnvironmentType.NOT_AVAILABLE, false),
             (ArchType.WASM32, OSType.JS, EnvironmentType.NOT_AVAILABLE, false)
         ]) {
             let options = GlobalOptions()

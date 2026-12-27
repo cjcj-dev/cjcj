@@ -5,7 +5,7 @@
  * standard library (`stdlib/`), so keying native caches on its commit SHA meant a
  * stdlib-only change (e.g. stdlib/libs/std/posix/native/native.c) rebuilt the
  * runtime and LLVM. Instead:
- *   - runtime_tree:   git tree id of `runtime/` (everything build-runtime.mjs compiles);
+ *   - runtime_tree:   git tree id of `runtime/` (layout and deferred runtime test inputs);
  *   - runtime_layout: digest of runtime/tools/generate-runtime-layout.py plus every file
  *                     its SOURCES tuple reads - the only runtime input LLVM's configure
  *                     consumes. If SOURCES cannot be parsed or resolved, it conservatively

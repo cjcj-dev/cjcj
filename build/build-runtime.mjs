@@ -10,9 +10,15 @@ import {
   runCapture,
 } from './common.mjs';
 import { jobs } from './lib/budget.mjs';
-import { nativeBuildEnvironment } from './lib/environment.mjs';
-import { crossTuples, sdkPlatform } from './lib/platforms.mjs';
-import { repoCheckoutDir } from './setup.mjs';
+import {
+  darwinCrossConfig, darwinCrossEnvironment, finalizeDarwinBinary, iosCrossConfig,
+  setIosCrossEnvironment, verifyDarwinRuntime, verifyIosRuntime,
+} from './lib/darwin-cross.mjs';
+import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { verifyWindowsRuntime, windowsCrossConfig } from './lib/windows-cross.mjs';
+import { nativeBuildEnvironment, requireWindowsToolchain, resolveHostPython } from './lib/environment.mjs';
+import { crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { ensureRosetta, repoCheckoutDir } from './setup.mjs';
 
 const LEGACY_SELFHOST_ENV_VARS = Object.freeze(['CJW_SELFHOST_CJC', 'CJCJ_SELFHOST_CJC']);
 const WASM_TARGETS = new Set(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
@@ -49,12 +55,15 @@ export function configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjc
   return { active: true, cjcjRuntimeDir };
 }
 
-function filesUnder(root) {
+function filesUnder(root, rejectLinks = false) {
+  if (rejectLinks && fs.lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw Error('unexpected runtime source link: ' + root);
   if (!fs.existsSync(root)) return [];
   const result = [];
   const visit = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
+      if (rejectLinks && entry.isSymbolicLink()) throw Error('unexpected runtime source link: ' + file);
       if (entry.isDirectory()) visit(file);
       else result.push(file);
     }
@@ -65,58 +74,86 @@ function filesUnder(root) {
 
 function compiledSourcePaths(buildDir) {
   const commands = [];
-  for (const file of filesUnder(buildDir).filter((name) => path.basename(name) === 'compile_commands.json')) {
+  const files = filesUnder(buildDir);
+  for (const file of files.filter((name) => path.basename(name) === 'compile_commands.json')) {
     try {
       const entries = JSON.parse(fs.readFileSync(file, 'utf8'));
-      for (const entry of entries) commands.push(String(entry.command || entry.arguments?.join(' ') || ''));
+      for (const entry of entries) {
+        const command = entry.command || entry.arguments?.join(' ');
+        if (!command && !entry.file) throw Error('missing compilation command');
+        commands.push([entry.file, command].filter(Boolean).join(' '));
+      }
     } catch (error) {
       throw Error(`cannot parse ${file}: ${error.message}`);
     }
   }
-  for (const file of filesUnder(buildDir).filter((name) => path.basename(name) === 'build.ninja'))
-    commands.push(fs.readFileSync(file, 'utf8'));
+  for (const file of files.filter((name) => name.endsWith('.ninja')))
+    commands.push(...fs.readFileSync(file, 'utf8').split(/\r?\n/));
   return commands;
 }
 
 export function assertPureCangjieCompileGuard(runtimeDir, buildDir) {
-  const sourceFiles = filesUnder(runtimeDir).filter((file) => /\.(?:c|cpp|hpp)$/i.test(file));
-  const commands = compiledSourcePaths(buildDir);
-  const forbidden = commands.filter((command) => /(?:^|[\s"'\\/])[^\n]*\.(?:c|cpp|hpp)(?:[\s"'\\]|$)/i.test(command));
+  const sourceFiles = ['packages', 'src'].flatMap((root) =>
+    filesUnder(path.join(runtimeDir, root), true).filter((file) => /\.(?:c|cc|cpp|cxx|hpp)$/i.test(file)));
+  if (sourceFiles.length) throw Error('forbidden C/C++ runtime sources: ' + sourceFiles.join(', '));
+  const commands = buildDir ? compiledSourcePaths(buildDir) : [];
+  const forbidden = commands.filter((command) => /\.(?:c|cc|cpp|cxx|hpp)(?:[\s"'\\:;]|$)/i.test(command));
   if (forbidden.length) throw Error(`pure-Cangjie runtime compiled forbidden C/C++ sources:\n${forbidden.slice(0, 8).join('\n')}`);
-  // Test harness C files are allowed to exist in the checkout; only a build command is forbidden.
-  if (sourceFiles.length && forbidden.length) throw Error(`pure-Cangjie runtime source guard found forbidden files: ${sourceFiles.join(', ')}`);
   return { sourceFiles, compiledCommands: commands.length };
 }
 
 function nmTool(sdk) {
   for (const name of ['llvm-nm', 'nm']) {
-    const candidate = path.join(sdk, 'third_party/llvm/bin', name);
+    const candidate = path.join(sdk, 'third_party/llvm/bin', name + (process.platform === 'win32' ? '.exe' : ''));
     if (fs.existsSync(candidate)) return candidate;
   }
   return 'nm';
 }
 
-export function assertNoCxxMangledSymbols(files, sdk) {
+const SAFEPOINT = 'CJ_MCC_HandleReturnSafepoint';
+// Check both families of direct calls emitted by CangjieRuntimeABI.cj.
+const ABI_EXPORTS = [SAFEPOINT, '_CN6rt_obj16rtObjGetObjClassHPu', '_CN7rt_sync18syncLiveFutureInitHm'];
+
+function checkSymbols(file, listing) {
+  const definitions = new Set();
+  for (const line of listing.split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    const symbol = fields.at(-1);
+    if (!symbol || symbol.endsWith(':')) continue;
+    // Mach-O adds a leading underscore. COFF import libraries also expose __imp_ names.
+    const name = symbol.replace(/^__imp_/, '');
+    if (/^(?:_?_Z|\?)/.test(name)) throw Error(`${file} contains C++ mangled symbol ${symbol}`);
+    if (/^_?MCC_/.test(name)) throw Error(`${file} contains legacy symbol ${symbol}`);
+    // Undefined references count for hygiene, but cannot satisfy an export check.
+    if (['U', 'w', 'v'].includes(fields.at(-2))) continue;
+    definitions.add(file.endsWith('.so') ? symbol.replace(/@@?[^@]+$/, '') : symbol);
+  }
+  return definitions;
+}
+
+export function assertNoCxxMangledSymbols(files, sdk, requiredExports = []) {
   const checked = [];
   const tool = nmTool(sdk);
-  for (const file of files.filter((name) => /\.(?:so|dylib|dll)$/i.test(name))) {
-    if (!fs.existsSync(file)) continue;
-    let listing = '';
-    try {
-      listing = runCapture(tool, ['-D', '--defined-only', file]);
-    } catch {
-      listing = runCapture(tool, ['--defined-only', file]);
+  for (const file of files) {
+    if (!/\.(?:so|dylib|dll|a)$/i.test(file)) continue;
+    fs.accessSync(file);
+    let symbols = checkSymbols(file, runCapture(tool, ['-p', file]));
+    // A stripped shared object can retain only the dynamic symbol table.
+    if (file.endsWith('.so')) symbols = checkSymbols(file, runCapture(tool, ['-D', file]));
+    if (file.endsWith('.dylib')) symbols = checkSymbols(file, runCapture(tool, ['-gU', file]));
+    // PE images can have no COFF symbol table. verifyWindowsRuntime reads their export directory.
+    if (!symbols.size && !file.endsWith('.dll')) throw Error('no symbols found in ' + file);
+    if (file.endsWith('.dll.a')) {
+      for (const name of new Set([SAFEPOINT, ...requiredExports]))
+        if (!symbols.has('__imp_' + name)) throw Error('missing import for ' + name + ' in ' + file);
+    } else if (/\.(so|dylib)$/.test(file)) {
+      const prefix = file.endsWith('.dylib') ? '_' : '';
+      for (const name of requiredExports)
+        if (!symbols.has(prefix + name)) throw Error('missing export ' + name + ' in ' + file);
     }
-    const symbols = listing.split(/\r?\n/).filter((line) => /(?:^|\s)_Z/.test(line));
-    if (symbols.length) throw Error(`pure-Cangjie runtime binary ${file} contains ${symbols.length} C++ mangled (_Z*) symbols`);
     checked.push(file);
   }
   return checked;
-}
-
-function findFile(root, names) {
-  const wanted = new Set(names);
-  return filesUnder(root).find((file) => wanted.has(path.basename(file)));
 }
 
 function findModules(root, tuple, wasm) {
@@ -126,7 +163,7 @@ function findModules(root, tuple, wasm) {
     path.join(root, 'cjcj_selfhost/modules', tuple),
     path.join(root, 'cjcj_selfhost/modules'),
     path.join(root, 'modules', tuple),
-    path.join(root, 'modules', 'wasm32'),
+    ...(wasm ? [path.join(root, 'modules', 'wasm32')] : []),
     path.join(root, 'modules'),
   ];
   for (const dir of candidates) {
@@ -153,80 +190,137 @@ function copyArtifact(src, dst) {
 export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
   const libDir = path.join(runtimeOut, 'lib', tuple);
   const runtimeDir = path.join(runtimeOut, 'runtime/lib', tuple);
-  const shared = findFile(runtimeDir, ['libcangjie-runtime.so', 'libcangjie-runtime.dylib', 'libcangjie-runtime.dll']);
-  const archive = findFile(libDir, ['libcangjie-runtime.a']);
-  if (!shared) throw Error(`missing selfhost shared runtime under ${runtimeDir}`);
-  copyArtifact(shared, path.join(sdkDir, 'runtime/lib', tuple, path.basename(shared)));
-  const importLib = findFile(runtimeDir, ['libcangjie-runtime.dll.a']) || findFile(libDir, ['libcangjie-runtime.dll.a']);
-  if (importLib) copyArtifact(importLib, path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.dll.a'));
-  if (!archive) throw Error(`missing selfhost static runtime under ${libDir}`);
-  copyArtifact(archive, path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.a'));
-  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
-    const src = findFile(libDir, [name]);
-    if (!src) throw Error(`missing pure-Cangjie runtime artifact ${name} for ${tuple}`);
-    copyArtifact(src, path.join(sdkDir, 'lib', tuple, name));
-  }
+  const suffix = tuple.startsWith('windows_') ? '.dll' : /^(darwin|ios)_/.test(tuple) ? '.dylib' : '.so';
+  const shared = path.join(runtimeDir, 'libcangjie-runtime' + suffix);
+  const archive = path.join(libDir, 'libcangjie-runtime.a');
+  if (!fs.existsSync(shared)) throw Error('missing selfhost shared runtime ' + shared);
+  if (!fs.existsSync(archive)) throw Error('missing selfhost static runtime ' + archive);
   const modSrc = path.join(runtimeOut, 'modules', tuple);
-  if (!fs.existsSync(path.join(modSrc, 'rt_obj.cjo'))) throw Error(`missing pure-Cangjie runtime modules under ${modSrc}`);
+  if (!fs.existsSync(path.join(modSrc, 'rt_obj.cjo'))) throw Error('missing pure-Cangjie runtime modules under ' + modSrc);
   const names = fs.readdirSync(modSrc).filter((name) => /^rt_.*\.cjo$/.test(name)).sort();
-  const modDest = path.join(sdkDir, 'modules', tuple);
-  ensureDir(modDest);
-  for (const name of names) copyTree(path.join(modSrc, name), path.join(modDest, name));
+  const files = [shared, archive, path.join(libDir, 'libcangjie-thread.a'), path.join(libDir, 'libcangjie-aio.a'),
+    ...names.map(name => path.join(modSrc, name))];
+  if (suffix === '.dll') files.push(shared + '.a');
+  for (const file of files)
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw Error('missing pure-Cangjie runtime artifact ' + file);
+  for (const file of files) copyArtifact(file, path.join(sdkDir, path.relative(runtimeOut, file)));
+  // Avoid shadowing the new libraries with leftovers from the bootstrap seed.
+  fs.rmSync(path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.a'), { force: true });
+  if (suffix === '.dll') fs.rmSync(path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.dll.a'), { force: true });
   return { so: shared, archive, modules: names };
 }
 
 function targetPlan(platform, cross) {
   const key = cross || platform.key;
-  if (!PURE_RUNTIME_TARGETS.includes(key)) throw Error(`pure-Cangjie runtime target is not in the supported matrix: ${key}`);
+  if (!PURE_RUNTIME_TARGETS.includes(key)) throw Error('unsupported pure-Cangjie runtime target: ' + key);
   const wasm = WASM_TARGETS.has(key);
-  const arch = key.includes('aarch64') || key.includes('arm64') ? 'aarch64' : 'x86_64';
-  return { key, wasm, arch, tuple: cross ? crossTuples[cross] : platform.tuple };
+  const tuple = crossTuples[key] ?? sdkPlatform(key).tuple;
+  // Standalone CMake names Apple arm64 and mobile Linux tuples differently from cjc.
+  const installTuple = tuple.replace(/^linux_(android|ohos)_/, '$1_')
+    .replace(/^((?:darwin|ios|ios_simulator)_)aarch64_/, '$1arm64_');
+  const suffix = wasm ? '.a' : key === 'windows-x64' ? '.dll' : /^(ios|darwin)-/.test(key) ? '.dylib' : '.so';
+  return { key, wasm, tuple, installTuple, suffix };
 }
 
-function cmakeTargetArgs(plan, sdk, prefix, mode) {
-  const args = [
-    '-G', 'Ninja', '-S', plan.cjcjRuntime, '-B', plan.buildDir,
-    `-DCANGJIE_HOME=${sdk}`,
-    `-DCMAKE_INSTALL_PREFIX=${prefix}`,
-    '-DCJCJ_BUILD_NATIVE=' + (plan.wasm ? 'OFF' : 'ON'),
-    '-DCJCJ_BUILD_WASM=' + (plan.wasm ? 'ON' : 'OFF'),
-    `-DCJW_THREADS=${mode}`,
-  ];
-  if (plan.wasm) args.push(`-DCJCJ_WASM_TARGET=${plan.key}`);
-  else {
-    args.push(`-DCJCJ_TARGET_ARCH=${plan.arch}`);
-    args.push(`-DCJCJ_TARGET_PLATFORM=${plan.key}`);
+function configureTarget(plan, work, options, env) {
+  const { key } = plan;
+  const args = [];
+  if (process.platform === 'linux' && plan.suffix === '.dylib') {
+    const ios = key.startsWith('ios-');
+    const config = ios ? iosCrossConfig(key, work, env) : darwinCrossConfig(sdkPlatform(key), work, env);
+    if (ios) setIosCrossEnvironment(config, env);
+    else Object.assign(env, darwinCrossEnvironment(config, env));
+    plan.apple = config;
+    args.push('-D_cjcj_clang=' + config.cc, '-DCJCJ_AR=' + config.ar,
+      '-DCJCJ_NM=' + config.nm, '-DCJCJ_OBJCOPY=' + config.prefix + '/bin/llvm-objcopy');
+  } else if (key === 'windows-x64' && process.platform === 'linux') {
+    const config = windowsCrossConfig(options['windows-toolchain'] || requireWindowsToolchain('Windows runtime'));
+    plan.windows = config;
+    env.PATH = config.bin + path.delimiter + env.PATH;
+    args.push('-DCJCJ_AR=' + config.ar, '-DCJCJ_NM=' + config.nm, '-DCJCJ_OBJCOPY=' + config.objcopy,
+      '-D_cjcj_clang=' + config.cc);
+  } else if (/^(android|ohos)-/.test(key)) {
+    const android = key.startsWith('android-');
+    const variable = android ? 'ANDROID_NDK_ROOT' : 'OHOS_SDK_HOME';
+    if (!env[variable]) throw Error(key + ' requires ' + variable);
+    const root = path.join(env[variable], android ? 'toolchains/llvm/prebuilt/linux-x86_64' : 'native');
+    const bin = path.join(root, android ? 'bin' : 'llvm/bin');
+    env.PATH = bin + path.delimiter + env.PATH;
+    // The runtime uses a custom clang command, so CMAKE_SYSROOT alone has no effect.
+    const wrapper = path.join(work, 'target-clang');
+    fs.writeFileSync(wrapper, '#!/bin/sh\nexec "$RT_CLANG" --sysroot="$RT_SYSROOT" "$@"\n', { mode: 0o755 });
+    env.RT_CLANG = path.join(bin, 'clang');
+    env.RT_SYSROOT = path.join(root, 'sysroot');
+    args.push('-D_cjcj_clang=' + wrapper);
   }
   return args;
 }
 
-function normalizeArtifacts(stage, out, plan, sdk, mode = 'OFF') {
-  const tuple = plan.tuple;
-  const outputRoot = mode === 'ON' ? path.join(out, 'install-ON') : out;
-  const wasm = plan.wasm;
-  const modules = findModules(stage, tuple, wasm);
-  const outModules = path.join(outputRoot, 'modules', tuple);
-  ensureDir(outModules);
-  for (const name of modules.names) copyArtifact(path.join(modules.dir, name), path.join(outModules, name));
-  if (wasm) {
-    const wasmArchive = findFile(stage, ['librt_wasm.a', 'libcangjie-runtime.a']);
-    copyArtifact(wasmArchive, path.join(outputRoot, 'lib', tuple, 'libcangjie-runtime.a'));
-    copyArtifact(wasmArchive, path.join(outputRoot, 'runtime/lib', tuple, 'libcangjie-runtime.a'));
-    assertNoCxxMangledSymbols([], sdk);
+async function verifyNativeRuntime(plan, root, env, sdk) {
+  const { key, tuple, suffix } = plan;
+  const relative = 'runtime/lib/' + tuple + '/libcangjie-runtime' + suffix;
+  const file = path.join(root, relative);
+  if (key.startsWith('ios-')) {
+    verifyIosRuntime(file, plan.apple ?? {
+      appleArch: key.endsWith('aarch64') ? 'arm64' : 'x86_64',
+      simulator: key.includes('simulator'), lipo: 'lipo', otool: 'otool',
+    });
     return;
   }
-  const stageLib = findFile(stage, ['libcangjie-runtime.a']);
-  const stageShared = findFile(stage, ['libcangjie-runtime.so', 'libcangjie-runtime.dylib', 'libcangjie-runtime.dll']);
-  const stageImport = findFile(stage, ['libcangjie-runtime.dll.a']);
-  copyArtifact(stageLib, path.join(outputRoot, 'lib', tuple, 'libcangjie-runtime.a'));
-  copyArtifact(stageShared, path.join(outputRoot, 'runtime/lib', tuple, path.basename(stageShared)));
-  if (stageImport) copyArtifact(stageImport, path.join(outputRoot, 'runtime/lib', tuple, 'libcangjie-runtime.dll.a'));
-  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
-    const source = findFile(stage, [name]);
-    if (!source) throw Error(`missing pure-Cangjie runtime artifact ${name} for ${plan.key}`);
-    copyArtifact(source, path.join(outputRoot, 'lib', tuple, name));
+  if (key.startsWith('darwin-')) {
+    if (plan.apple) finalizeDarwinBinary(file, plan.apple);
+    verifyDarwinRuntime(file, plan.apple ?? {
+      appleArch: sdkPlatform(key).arch === 'arm64' ? 'arm64' : 'x86_64',
+      lipo: 'lipo', otool: 'otool', nm: 'nm',
+    });
+    if (plan.apple) return;
   }
-  assertNoCxxMangledSymbols([stageShared], sdk);
+  if (suffix === '.dll') {
+    const config = plan.windows ?? { readobj: path.join(env.CJCJ_NATIVE_LLVM_BIN, 'llvm-readobj.exe') };
+    verifyWindowsRuntime(file, config, { requiredExports: ABI_EXPORTS, capture: (cmd, args) => {
+      const info = runCapture(cmd, args);
+      checkSymbols(file, info);
+      return info;
+    } });
+    if (plan.windows) return;
+  }
+  if (/^(android|ohos)-/.test(key)) return;
+  const platform = sdkPlatform(key);
+  const intel = darwinX64OnArm(platform);
+  if (intel) ensureRosetta(platform);
+  if (intel || platform.arch === process.arch) {
+    const python = await resolveHostPython(sdk, env);
+    const args = ['-I', '-c', 'import ctypes,sys; getattr(ctypes.CDLL(sys.argv[1]),sys.argv[2])', file, SAFEPOINT];
+    const dirs = [path.dirname(file)];
+    if (suffix === '.dll') dirs.push(env.CJCJ_NATIVE_LLVM_BIN, env.PATH);
+    const probe = { env: { ...env, [platform.loader]: dirs.filter(Boolean).join(path.delimiter) } };
+    if (intel) run('arch', ['-x86_64', python, ...args], probe);
+    else run(python, args, probe);
+  }
+  if (key.startsWith('linux-'))
+    verifyLinuxElfGlibcCeiling(root, { hostTuple: tuple, requireAnchors: [relative] });
+}
+
+async function normalizeArtifacts(stage, out, plan, sdk, env) {
+  const { tuple, installTuple, wasm, suffix } = plan;
+  const modules = findModules(stage, installTuple, wasm);
+  const archives = ['libcangjie-runtime.a'];
+  if (!wasm) archives.push('libcangjie-thread.a', 'libcangjie-aio.a');
+  const shared = wasm ? [] : ['libcangjie-runtime' + suffix];
+  if (suffix === '.dll') shared.push('libcangjie-runtime.dll.a');
+  const binaries = [];
+  for (const [base, names] of [['lib', archives], ['runtime/lib', shared]]) {
+    for (const name of names) {
+      const dest = path.join(out, base, tuple, name);
+      copyArtifact(path.join(stage, base, installTuple, name), dest);
+      binaries.push(dest);
+    }
+  }
+  assertNoCxxMangledSymbols(binaries, sdk, ABI_EXPORTS);
+  if (wasm) copyArtifact(binaries[0], path.join(out, 'runtime/lib', tuple, archives[0]));
+  else await verifyNativeRuntime(plan, out, env, sdk);
+  for (const name of modules.names)
+    copyArtifact(path.join(modules.dir, name), path.join(out, 'modules', tuple, name));
 }
 
 async function runBuildRuntime(options) {
@@ -235,32 +329,52 @@ async function runBuildRuntime(options) {
   const plan = targetPlan(platform, cross);
   const sources = path.resolve(options.sources);
   const cjcjRuntime = resolveCjcjRuntimeDir(sources, options['cjcj-runtime']);
-  const sdk = path.resolve(options.sdk || process.env.CANGJIE_HOME || '');
-  if (!sdk || sdk === path.parse(sdk).root || !fs.existsSync(path.join(sdk, 'bin', 'cjc'))) throw Error(`pure-Cangjie runtime build requires a v0.0.8+ SDK with bin/cjc: ${sdk}`);
+  assertPureCangjieCompileGuard(cjcjRuntime);
+  const sdk = options.sdk && path.resolve(options.sdk);
+  const compiler = sdk && path.join(sdk, 'bin', process.platform === 'win32' ? 'cjc.exe' : 'cjc');
+  if (!compiler || !fs.statSync(compiler, { throwIfNoEntry: false })?.isFile())
+    throw Error('pure-Cangjie runtime build requires --sdk with a runnable host cjc');
+  fs.accessSync(compiler, fs.constants.X_OK);
+  if (process.platform === 'linux') {
+    const header = Buffer.alloc(4);
+    const fd = fs.openSync(compiler, 'r');
+    try { fs.readSync(fd, header); } finally { fs.closeSync(fd); }
+    if (header.toString('ascii', 0, 2) === 'MZ' || [0xfeedfacf, 0xcafebabe, 0xbebafeca, 0xcffaedfe].includes(header.readUInt32LE()))
+      throw Error('Linux requires a runnable Linux --sdk, got a Windows or Apple compiler at ' + compiler);
+  }
   const out = path.resolve(options.out);
   const work = out + '.work';
   ensureDir(work);
-  const env = { ...nativeBuildEnvironment(platform), CANGJIE_HOME: sdk, CANGJIE_BUILD_JOBS: options.jobs || jobs };
+  const parallel = String(options.jobs || jobs);
+  const env = { ...nativeBuildEnvironment(platform), CANGJIE_BUILD_JOBS: parallel };
   configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjcjRuntime, selfhostRuntime: options['selfhost-runtime'], env });
-  plan.cjcjRuntime = cjcjRuntime;
-  plan.buildDir = path.join(work, 'cmake-' + (plan.wasm ? 'wasm-' + plan.key : plan.key));
-  const stage = path.join(work, 'install-' + (plan.wasm ? plan.key : plan.key));
-  fs.rmSync(plan.buildDir, { recursive: true, force: true });
-  fs.rmSync(stage, { recursive: true, force: true });
-  for (const mode of plan.wasm ? ['OFF', 'ON'] : ['OFF']) {
-    const buildDir = mode === 'OFF' ? plan.buildDir : path.join(work, 'cmake-' + plan.key + '-threads-ON');
-    const prefix = mode === 'OFF' ? stage : path.join(work, 'install-' + plan.key + '-threads-ON');
+  const targetArgs = configureTarget(plan, work, options, env);
+  const threaded = ['wasm32-wasi', 'wasm32-js'].includes(plan.key);
+  for (const mode of threaded ? ['OFF', 'ON'] : ['OFF']) {
+    const id = plan.key + '-' + mode;
+    const buildDir = path.join(work, 'cmake-' + id);
+    const prefix = path.join(work, 'install-' + id);
     fs.rmSync(buildDir, { recursive: true, force: true });
     fs.rmSync(prefix, { recursive: true, force: true });
-    const configured = { ...plan, buildDir };
-    run('cmake', cmakeTargetArgs({ ...configured, cjcjRuntime }, sdk, prefix, mode), { cwd: cjcjRuntime, env });
-    run('cmake', ['--build', buildDir, '--parallel', String(options.jobs || jobs)], { cwd: cjcjRuntime, env });
-    run('cmake', ['--install', buildDir], { cwd: cjcjRuntime, env });
+    const opts = { cwd: cjcjRuntime, env };
+    run('cmake', [
+      '-G', 'Ninja', '-S', cjcjRuntime, '-B', buildDir,
+      '-DCANGJIE_HOME=' + sdk, '-DCMAKE_INSTALL_PREFIX=' + prefix, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+      '-DCJCJ_TARGET_PLATFORM=' + plan.key, '-DCJW_THREADS=' + mode,
+      '-DCJCJ_BUILD_NATIVE=' + (plan.wasm ? 'OFF' : 'ON'),
+      '-DCJCJ_BUILD_WASM=' + (plan.wasm ? 'ON' : 'OFF'), ...targetArgs,
+    ], opts);
     assertPureCangjieCompileGuard(cjcjRuntime, buildDir);
-    normalizeArtifacts(prefix, out, plan, sdk, mode);
+    run('cmake', ['--build', buildDir, '--parallel', parallel], opts);
+    run('cmake', ['--install', buildDir], opts);
+    assertPureCangjieCompileGuard(cjcjRuntime, buildDir);
+    await normalizeArtifacts(prefix, mode === 'ON' ? path.join(out, 'install-ON') : out, plan, sdk, env);
   }
-  if (options['install-into-sdk']) installSelfhostRuntimeIntoSdk(out, path.resolve(options['install-into-sdk']), plan.tuple);
-  return { target: plan.key, tuple: plan.tuple, wasm: plan.wasm };
+  if (options['install-into-sdk']) {
+    const dest = path.resolve(options['install-into-sdk']);
+    if (plan.wasm) copyTree(out, dest);
+    else installSelfhostRuntimeIntoSdk(out, dest, plan.tuple);
+  }
 }
 
 if (main(import.meta.url)) await runBuildRuntime(parseCliArgs());

@@ -159,7 +159,11 @@ jobs:
         mkdir -p ../prepared
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
+        node build/setup.mjs sources --out ../src --repos cjcjRuntime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../current --sources ../src --out ../selfhost-runtime --install-into-sdk ../current
+        rm -rf ../selfhost-runtime ../selfhost-runtime.work
         node build/test-sdk.mjs --sdk ../current --mode smoke
+        node build/ci.mjs smoke --sdk ../current --label current --checks runtime-abi
     - name: Package the incremental CI SDK for Release reuse
       if: env.FAST_CI == 'true' && github.event_name == 'push'
       run: |-
@@ -186,10 +190,10 @@ jobs:
     - name: Build and smoke test this checkout (full bootstrap)
       if: env.FAST_CI != 'true'
       run: |-
-        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs fetch-release-seed --version 0.0.7 --platforms "$PLATFORM" --out ../seed-download
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
         node build/setup.mjs sources --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
-        node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../seed/runtime --out ../stage1
+        node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
         node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target
         node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../base/runtime --out ../bootstrap-stdlib-rebuild
@@ -197,6 +201,7 @@ jobs:
         node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../current --sources ../src --out ../selfhost-runtime --install-into-sdk ../current
         rm -rf ../selfhost-runtime ../selfhost-runtime.work
         node build/test-sdk.mjs --sdk ../current --mode smoke
+        node build/ci.mjs smoke --sdk ../current --label current --checks runtime-abi
     - name: Check generic tuple payload against the rebuilt stdlib
       if: matrix.platform == 'linux-x64'
       run: python3 tests/run.py generic_tuple_payload ../current ../tuple-check

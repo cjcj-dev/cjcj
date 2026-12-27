@@ -112,11 +112,14 @@ export function computeReleasePlan(rawInputs = {}) {
     throw Error('resume.seed is only allowed in mode=fast');
   }
 
-  const seeded = !fast && !resumed && bootstrap === 'seed';
-  const bootstrapMode = fast ? 'fast' : incrementalBootstrap ? 'incremental' : seeded ? 'seed' : 'full';
   // A published release seed (seed_version) replaces the run-seed lookup; an explicit
   // seed_run_id always wins, and non-seed bootstraps ignore it.
   const seedVersion = parseSeedVersion(rawInputs.seedVersion);
+  // Pre-0.0.8 compilers can build Stage 1, but cannot compile the freestanding runtime.
+  const legacySeed = !requestedSeed && seedVersion && rawInputs.version &&
+    compareVersions(parseSeedVersion(rawInputs.version), '0.0.8-0') >= 0 && compareVersions(seedVersion, '0.0.8-0') < 0;
+  const seeded = !fast && !resumed && bootstrap === 'seed' && !legacySeed;
+  const bootstrapMode = fast ? 'fast' : incrementalBootstrap ? 'incremental' : seeded ? 'seed' : 'full';
   const releaseSeeded = seeded && !requestedSeed && Boolean(seedVersion);
   if (releaseSeeded && rawInputs.version && compareVersions(seedVersion, parseSeedVersion(rawInputs.version)) >= 0)
     throw Error(`seed_version ${seedVersion} must be older than version ${rawInputs.version}`);

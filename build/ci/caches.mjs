@@ -60,6 +60,7 @@ export function crossStdCacheInputs({
       compiler: repos.compiler?.sha ?? '',
       llvm: repos.llvm?.sha ?? '',
       runtime: repos.runtime?.sha ?? '',
+      cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       // Only the wasm32 archives carry a stdx, so a stdx bump keeps every other target's cache.
       ...(wasm ? { stdx: repos.stdx?.sha ?? '' } : {}),
     },

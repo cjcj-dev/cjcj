@@ -1,3 +1,4 @@
+import { peExports, runtimeFixture } from './fixtures/pure-runtime.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -148,7 +149,7 @@ test('Windows-only Prepare steps are skipped on Linux and kept for a Windows hos
     const job = jobs[kind + '-windows-x64'];
     assert.deepEqual(runningSteps(job, 'Linux').running.filter(windowsOnly), [], kind);
     // The evaluator must see these steps, or the check above proves nothing.
-    const expected = { 'llvm-probe': 0, 'llvm-shard': 1, 'native-runtime': 1, 'native-base': 5 }[kind];
+    const expected = { 'llvm-probe': 0, 'llvm-shard': 1, 'native-runtime': 0, 'native-base': 5 }[kind];
     assert.equal(runningSteps(job, 'Windows').running.filter(windowsOnly).length, expected, kind);
   }
 });
@@ -217,52 +218,80 @@ test('windows-x64 pin hashes follow the Linux cross toolchain', () => {
   assert.deepEqual(affecting('extras', 'windows-x64'), ['nativeMingw']);
 });
 
-test.skip('build-runtime passes the llvm-mingw root, to which build.py appends /bin', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, linuxX64, (t) => {
-  const dir = fixture(t), src = dir + '/src', out = dir + '/out';
-  const mingw = mingwTree(dir + '/mingw');
-  put(src + '/bounds/header');
-  put(src + '/runtime/runtime/src/windows_x86_64_exports.def');
-  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) put(`${out}/lib/${tuple}/${name}`);
-  put(`${out}/runtime/lib/${tuple}/libcangjie-runtime.dll`);
-  put(dir + '/tools/python3', '', 0o755);
-  const readobj = ['  Machine: IMAGE_FILE_MACHINE_AMD64 (0x8664)', '  Magic: 0x20B', 'Export {', '  Ordinal: 1',
-    '  Name: CJ_MCC_HandleReturnSafepoint', '}', 'Import {', '  Name: KERNEL32.dll', '}', ''].join('\n');
-  const { child, calls } = runBuild(dir, 'build/build-runtime.mjs',
-    ['--platform', 'windows-x64', '--sources', src, '--out', out], {
-      env: { PATH: dir + '/tools:' + process.env.PATH },
-      respond: `if (cmd.endsWith('/llvm-readobj')) return { status: 0, stdout: ${JSON.stringify(readobj)} };`,
+test('Windows runtime uses llvm-mingw and verifies both the PE image and import library', linuxX64, (t) => {
+  for (const omit of ['', 'libcangjie-runtime.dll.a', 'libcangjie-runtime.dll']) {
+    const dir = fixture(t), mingw = mingwTree(dir + '/mingw');
+    const rt = runtimeFixture(dir, 'windows-x64', { omit });
+    const info = ['  Machine: IMAGE_FILE_MACHINE_AMD64 (0x8664)', '  Magic: 0x20B', peExports, 'Import {', '  Name: KERNEL32.dll', '}', ''].join('\n');
+    const { child, calls } = runBuild(dir, 'build/build-runtime.mjs', rt.args, {
+      respond: rt.respond + `if (cmd.endsWith('/llvm-readobj')) return { status: 0, stdout: ${JSON.stringify(info)} };`,
     });
-  assert.equal(child.status, 0, child.stderr);
-  const build = calls.find(({ args }) => args.includes('build.py') && args.includes('build'));
-  assert.equal(build.args[build.args.indexOf('--target-toolchain') + 1], mingw);
-  // build.py runs plain clang, which must still be llvm-mingw's.
-  assert.equal(build.env.PATH.split(':')[0], mingw + '/bin');
-});
-
-test.skip('build-runtime keeps CJCJ_SELFHOST_RUNTIME=OFF for non-Linux targets (windows-x64) with or without --sdk', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, linuxX64, (t) => {
-  for (const withSdk of [false, true]) {
-    const dir = fixture(t), src = dir + '/src', sdk = dir + '/sdk';
-    mingwTree(dir + '/mingw');
-    put(src + '/bounds/header');
-    put(dir + '/tools/python3', '', 0o755);
-    const { calls } = runBuild(dir, 'build/build-runtime.mjs',
-      ['--platform', 'windows-x64', '--sources', src, '--out', dir + '/out', ...(withSdk ? ['--sdk', sdk] : [])],
-      { env: { PATH: dir + '/tools:' + process.env.PATH, CANGJIE_HOME: '', CJCJ_SELFHOST_RUNTIME: '' } });
-    const { env } = calls.find(({ args }) => args.includes('build.py') && args.includes('build'));
-    assert.deepEqual([env.CANGJIE_HOME, env.CJCJ_SELFHOST_RUNTIME], ['', 'OFF']);
+    if (omit) {
+      assert.equal(child.status, 1);
+      assert.ok(child.stderr.includes(omit), child.stderr);
+      continue;
+    }
+    assert.equal(child.status, 0, child.stderr);
+    const build = calls.find(c => c.cmd === 'cmake' && c.args.includes('-S'));
+    assert.ok(build.args.includes('-D_cjcj_clang=' + mingw + '/bin/' + triple + '-clang'));
+    assert.equal(build.env.PATH.split(':')[0], mingw + '/bin');
+    assert.equal(build.env.CANGJIE_HOME, rt.sdk);
+    assert.equal(build.env.CJCJ_SELFHOST_RUNTIME, 'ON');
+    assert.ok(calls.some(c => c.cmd.endsWith('/llvm-nm') && c.args.at(-1).endsWith('.dll.a')));
+    assert.deepEqual(calls.at(-1).args, ['--file-headers', '--coff-exports', '--coff-imports',
+      dir + '/out/runtime/lib/' + tuple + '/libcangjie-runtime.dll']);
   }
 });
 
-test.skip('build-runtime configures the wasm32 runtime with the SDK as CANGJIE_HOME', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, linuxX64, (t) => {
-  const dir = fixture(t), sdk = dir + '/sdk';
-  put(dir + '/src/bounds/header');
-  put(dir + '/tools/python3', '', 0o755);
-  const { calls } = runBuild(dir, 'build/build-runtime.mjs', ['--platform', 'linux-x64', '--cross', 'wasm32-wasi',
-    '--sdk', sdk, '--sources', dir + '/src', '--out', dir + '/out'],
-    { env: { PATH: dir + '/tools:' + process.env.PATH, CJCJ_WASI_SYSROOT: dir + '/sysroot' } });
-  const { args } = calls.find(({ args }) => args.some((arg) => arg.endsWith('/src/wasm')));
-  assert.deepEqual(args.filter((arg) => /CANGJIE_HOME|CJC\b/.test(arg)), ['-DCANGJIE_HOME=' + sdk]);
+test('Windows rejects missing direct calls on either side of the DLL boundary', linuxX64, (t) => {
+  for (const missing of ['export', 'import']) {
+    const dir = fixture(t);
+    mingwTree(dir + '/mingw');
+    const name = '_CN7rt_sync18syncLiveFutureInitHm';
+    const rt = runtimeFixture(dir, 'windows-x64', { omitImport: missing === 'import' ? name : '' });
+    const exports = missing === 'export' ? peExports.replace(name, 'unrelated') : peExports;
+    const info = ['  Machine: IMAGE_FILE_MACHINE_AMD64', '  Magic: 0x20B', exports, 'Import {', '  Name: KERNEL32.dll', '}'].join('\n');
+    const { child } = runBuild(dir, 'build/build-runtime.mjs', rt.args, {
+      respond: rt.respond + `if (cmd.endsWith('/llvm-readobj')) return { status: 0, stdout: ${JSON.stringify(info)} };`,
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, new RegExp(missing + '.*' + name));
+  }
 });
+
+test('Windows cross runtime requires a host SDK and refuses the legacy runtime', linuxX64, (t) => {
+  const dir = fixture(t);
+  mingwTree(dir + '/mingw');
+  const rt = runtimeFixture(dir, 'windows-x64');
+  for (const args of [rt.args.slice(2), [...rt.args, '--selfhost-runtime', 'OFF']]) {
+    const { child, calls } = runBuild(dir, 'build/build-runtime.mjs', args, { respond: rt.respond });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /requires --sdk|cannot disable/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+for (const target of ['wasm32-wasi', 'wasm32-js', 'wasm32-wasip2', 'wasm32-wasip3']) {
+  test('build-runtime uses the SDK and correct thread profiles for ' + target, linuxX64, (t) => {
+    const dir = fixture(t), rt = runtimeFixture(dir, target);
+    const { child, calls } = runBuild(dir, 'build/build-runtime.mjs', rt.args, { respond: rt.respond });
+    assert.equal(child.status, 0, child.stderr);
+    const builds = calls.filter(c => c.cmd === 'cmake' && c.args.includes('-S'));
+    const modes = target.includes('wasip') ? ['OFF'] : ['OFF', 'ON'];
+    assert.equal(builds.length, modes.length);
+    for (const [i, mode] of modes.entries()) {
+      const { args, env } = builds[i];
+      assert.equal(env.CANGJIE_HOME, rt.sdk);
+      for (const arg of ['-DCANGJIE_HOME=' + rt.sdk, '-DCJCJ_BUILD_WASM=ON', '-DCJCJ_BUILD_NATIVE=OFF',
+        '-DCJCJ_TARGET_PLATFORM=' + target, '-DCJW_THREADS=' + mode]) assert.ok(args.includes(arg), arg);
+      const root = dir + '/out/' + (i ? 'install-ON/' : '');
+      const tuple = target.replace('-', '_') + '_cjnative';
+      for (const file of ['runtime/lib/' + tuple + '/libcangjie-runtime.a', 'lib/' + tuple + '/libcangjie-runtime.a',
+        'modules/' + tuple + '/rt_wasm.cjo']) assert.equal(fs.readFileSync(root + file, 'utf8'), mode);
+    }
+    assert.equal(calls.filter(c => c.cmd.endsWith('/llvm-nm')).length, modes.length);
+  });
+}
 
 test('build-llvm bundles the Windows CPython without its debug symbols', linuxX64, (t) => {
   const dir = fixture(t), src = dir + '/src', work = dir + '/work', out = dir + '/out';

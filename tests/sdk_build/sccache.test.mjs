@@ -115,12 +115,11 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded, expectedStartIf = undefined]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
-        if (component === 'native' || component === 'native-runtime') {
-          // native-base compiles only LLVM; native-runtime-<platform> compiles only the runtime.
-          const name = component === 'native' ? 'llvm' : 'runtime';
+        if (component === 'native') {
+          const name = 'llvm';
           assert.equal(sessions.length, 2);
           assert.equal(sessions[0].with.pin, `\${{ steps.refs.outputs.${name} }}`);
-          assert.equal(sessions[0].with['cache-size'], name === 'llvm' ? '2G' : '512M');
+          assert.equal(sessions[0].with['cache-size'], '2G');
           for (const [expectedComponent, start, end] of [[component, ...sessions]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
@@ -714,3 +713,12 @@ test('the sccache action caches one tar on Windows and the plain directory elsew
       assert.equal(fs.existsSync(archive), false);
     }
   });
+
+test('Prepare stages all five seed runtimes without starting a compiler cache', { skip: process.platform !== 'linux' }, () => {
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  for (const platform of ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']) {
+    const { steps } = jobs['native-runtime-' + platform];
+    assert.equal(steps.some(step => step.uses === actionPath || compilerBuild.test(step.run ?? '')), false, platform);
+    assert.equal(steps.filter(step => step.run?.includes('stage-seed-runtime')).length, 1, platform);
+  }
+});

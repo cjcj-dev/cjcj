@@ -80,7 +80,7 @@ const forbiddenImport = /^(?:libc\+\+|libunwind|libwinpthread[^/\\]*)\.dll$/i;
 
 /** Check a cross-built runtime from its headers; Linux cannot load the DLL. */
 export function verifyWindowsRuntime(
-  dllPath, config, { symbol = 'CJ_MCC_HandleReturnSafepoint', capture = runCapture } = {},
+  dllPath, config, { symbol = 'CJ_MCC_HandleReturnSafepoint', requiredExports = [], capture = runCapture } = {},
 ) {
   const info = capture(config.readobj, ['--file-headers', '--coff-exports', '--coff-imports', dllPath]);
   if (!/^\s*Machine: IMAGE_FILE_MACHINE_AMD64\b/m.test(info) || !/^\s*Magic: 0x20B\b/m.test(info))
@@ -88,7 +88,8 @@ export function verifyWindowsRuntime(
   const names = (block) => [...info.matchAll(new RegExp(`^${block} \\{\\r?\\n\\s*Name: (.*?)\\r?$`, 'gm'))]
     .map((match) => match[1]);
   const exported = [...info.matchAll(/^Export \{\r?\n[^}]*?^\s*Name: (.*?)\r?$/gm)].map((match) => match[1]);
-  if (!exported.includes(symbol)) throw Error(`Windows runtime does not export ${symbol}: ${dllPath}`);
+  for (const name of new Set([symbol, ...requiredExports]))
+    if (!exported.includes(name)) throw Error(`Windows runtime does not export ${name}: ${dllPath}`);
   const imports = [...names('Import'), ...names('DelayImport')];
   if (!imports.length) throw Error('No DLL imports found in ' + dllPath);
   const dynamic = imports.filter((name) => forbiddenImport.test(name));

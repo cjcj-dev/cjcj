@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { loadPins, repo } from '../../build/common.mjs';
-import { checkPins, parseChecks, smokePrograms } from '../../build/ci.mjs';
+import { checkPins, componentPinHash, parseChecks, smokePrograms } from '../../build/ci.mjs';
 import { ALL_PLATFORMS } from '../../build/ci/config.mjs';
 import {
   configureSelfhostRuntimeEnv,
@@ -229,5 +229,131 @@ test('workflows use the published seed for bootstrap and pure-Cangjie runtime af
   for (const [name, text] of [['prepare.yml', prepare], ['release.yml', release], ['release-host-sdk.yml', hostSdk], ['ci.yml', ci]]) {
     assert.doesNotMatch(text, /CJW_SELFHOST_CJC|CJCJ_SELFHOST_CJC/, `${name} must not use legacy selfhost cjc env vars`);
     assert.doesNotMatch(text, /build\/runtime\/runtime\/build\.py/, `${name} must not build the C++ runtime`);
+  }
+});
+
+test('source guard rejects unreferenced files, generated commands and symlinked trees before compilation', t => {
+  const root = fixture(t);
+  const build = path.join(root, 'build');
+  for (const tree of ['packages', 'src']) {
+    for (const suffix of ['c', 'cc', 'cpp', 'cxx', 'hpp', 'CPP']) {
+      const file = path.join(root, tree, 'tests/nested/unused.' + suffix);
+      put(file);
+      assert.throws(() => assertPureCangjieCompileGuard(root), /forbidden C\/C\+\+ runtime sources/);
+      fs.unlinkSync(file);
+    }
+  }
+  for (const [file, text, expected] of [
+    ['compile_commands.json', '[', /cannot parse/],
+    ['compile_commands.json', '[{"file":"unused.C"}]', /compiled forbidden/],
+    ['compile_commands.json', '[{"arguments":["cc","-include","bad.hpp"]}]', /compiled forbidden/],
+    ['build.ninja', '  COMMAND = clang++ -c "../foreign/rogue.cpp"', /compiled forbidden/],
+  ]) {
+    put(path.join(build, file), text);
+    assert.throws(() => assertPureCangjieCompileGuard(root, build), expected);
+    fs.unlinkSync(path.join(build, file));
+  }
+  fs.symlinkSync(build, path.join(root, 'src/link'), 'junction');
+  assert.throws(() => assertPureCangjieCompileGuard(root), /unexpected runtime source link/);
+});
+
+test('archive and hidden ELF symbols reject C++, bare MCC and imported legacy names', { skip: process.platform === 'win32' }, t => {
+  const dir = fixture(t);
+  const nm = path.join(dir, 'third_party/llvm/bin/llvm-nm');
+  put(nm, '#!/bin/sh\nif [ "$1" = "-D" ]; then echo "T CJ_MCC_Safe"; else cat "$2"; fi\n');
+  fs.chmodSync(nm, 0o755);
+  for (const ext of ['a', 'so', 'dylib', 'dll', 'dll.a']) {
+    const file = path.join(dir, 'libcangjie-runtime.' + ext);
+    for (const symbol of ['_Z3foov', '__Z3foov', '?foo@@YAXXZ', 'MCC_Bad', '_MCC_Bad', '__imp_MCC_Bad']) {
+      put(file, '0000 T ' + symbol);
+      assert.throws(() => assertNoCxxMangledSymbols([file], dir), /legacy symbol|C\+\+ mangled/);
+    }
+    put(file, 'T CJ_MCC_Safe\nI __imp_CJ_MCC_HandleReturnSafepoint\nT _CN6rt_obj12rtObjIsClassHPu');
+    assert.deepEqual(assertNoCxxMangledSymbols([file], dir), [file]);
+  }
+});
+
+test('bootstrap and release invoke runnable compilers in stage order', () => {
+  const read = name => fs.readFileSync(path.join(repo, '.github/workflows', name + '.yml'), 'utf8');
+  for (const workflow of ['prepare', 'release', 'ci']) {
+    const text = read(workflow);
+    const start = text.lastIndexOf('fetch-release-seed --version 0.0.7');
+    assert.ok(start > 0, workflow);
+    const lines = text.slice(start).split('\n');
+    let previous = -1;
+    for (const pattern of [
+      /unpack-sdk .*--dir \.\.\/seed /,
+      /--stage stage1 --host-sdk \.\.\/seed .*--runtime \.\.\/base\/runtime /,
+      /--stage bootstrap-stdlib .*--runtime \.\.\/base\/runtime /,
+      /--stage bootstrap-stdlib-rebuild .*--runtime \.\.\/base\/runtime /,
+      /--stage stage2 --sdk \.\.\/bootstrap-stdlib --std \.\.\/bootstrap-stdlib-rebuild /,
+      /build-runtime\.mjs .*--sdk (\.\.\/(?:stage2|current)) .*--install-into-sdk \1$/,
+      /smoke .*--checks .*runtime-abi/,
+    ]) {
+      const index = lines.findIndex(line => pattern.test(line));
+      assert.ok(index > previous, workflow + ' ' + pattern);
+      previous = index;
+    }
+  }
+  const fast = read('ci').split('(fast incremental)')[1].split('Package the incremental')[0];
+  assert.match(fast, /--stage installed[^]*--repos cjcjRuntime[^]*--sdk \.\.\/current .*--install-into-sdk \.\.\/current[^]*--checks runtime-abi/);
+  const host = read('release-host-sdk');
+  assert.match(host, /--platform "\$PLATFORM" --sdk \.\.\/stage2 .*--install-into-sdk \.\.\/base\/runtime/);
+  assert.match(host, /runtime_sdk=\.\.\/host-sdk\n +\[\[ "\$PLATFORM" == linux-\* \]\] \|\| runtime_sdk=\.\.\/stage2\n +node .*--sdk "\$runtime_sdk" .*--install-into-sdk \.\.\/host-sdk/);
+});
+
+test('changing only the pure runtime revision invalidates every runtime-dependent cache', () => {
+  const pins = loadPins();
+  const changed = structuredClone(pins);
+  changed.repos.cjcjRuntime.sha = 'f'.repeat(40);
+  for (const key of ['runtime', 'runtime_core', 'stdlib', 'cross'])
+    assert.notEqual(componentPinHash(key, 'linux-x64', pins), componentPinHash(key, 'linux-x64', changed), key);
+  assert.equal(componentPinHash('llvm', 'linux-x64', pins), componentPinHash('llvm', 'linux-x64', changed));
+});
+
+test('Linux rejects foreign SDK executables before starting CMake', { skip: process.platform !== 'linux' }, t => {
+  const dir = fixture(t);
+  put(path.join(dir, 'cjcj-runtime/packages/rt_obj/object_header.cj'));
+  for (const magic of ['4d5a9000', 'cffaedfe', 'cafebabe']) {
+    const cjc = path.join(dir, 'bin/cjc');
+    put(cjc, Buffer.from(magic, 'hex'));
+    fs.chmodSync(cjc, 0o755);
+    const result = spawnSync(process.execPath, [path.join(repo, 'build/build-runtime.mjs'),
+      '--sdk', dir, '--sources', dir, '--platform', 'windows-x64', '--out', path.join(dir, 'out')], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /runnable Linux --sdk/);
+    assert.equal(fs.existsSync(path.join(dir, 'out.work')), false);
+  }
+});
+
+test('SDK replacement refuses nested or missing support archives before writing any files', t => {
+  const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'sdk');
+  const { tuple } = sdkPlatform('linux-x64');
+  const shared = 'runtime/lib/' + tuple + '/libcangjie-runtime.so';
+  put(path.join(sdk, shared), 'seed');
+  put(path.join(src, shared), 'replacement');
+  put(path.join(src, 'modules', tuple, 'rt_obj.cjo'));
+  put(path.join(src, 'lib', tuple, 'libcangjie-runtime.a'));
+  for (const lib of ['thread', 'aio']) {
+    const name = 'libcangjie-' + lib + '.a';
+    put(path.join(src, 'lib', tuple, 'stale', name));
+    assert.throws(() => installSelfhostRuntimeIntoSdk(src, sdk, tuple), new RegExp(name));
+    assert.equal(fs.readFileSync(path.join(sdk, shared), 'utf8'), 'seed');
+    put(path.join(src, 'lib', tuple, name));
+  }
+});
+
+test('undefined symbols cannot satisfy a required ELF export or Windows import', { skip: process.platform === 'win32' }, t => {
+  const dir = fixture(t);
+  const nm = path.join(dir, 'third_party/llvm/bin/llvm-nm');
+  put(nm, '#!/bin/sh\ncat "$2"\n');
+  fs.chmodSync(nm, 0o755);
+  const symbol = 'CJ_MCC_HandleReturnSafepoint';
+  for (const [ext, prefix, reason] of [['so', '', /missing export/], ['dll.a', '__imp_', /missing import/]]) {
+    const file = path.join(dir, 'runtime.' + ext);
+    put(file, 'T unrelated\n U ' + prefix + symbol);
+    assert.throws(() => assertNoCxxMangledSymbols([file], dir, [symbol]), reason);
+    put(file, 'T unrelated\n U MCC_Bad');
+    assert.throws(() => assertNoCxxMangledSymbols([file], dir), /legacy symbol/);
   }
 });

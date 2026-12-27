@@ -291,6 +291,22 @@ export async function installedLanguage(inputs, sdk, platform, work, env) {
   const dir = work + '/gc-unit';
   const library = sdk + '/runtime/lib/' + platform.tuple;
   ensureDir(dir);
+  // Pure runtime jobs defer only the Cangjie probes to the relocated SDK.
+  if (sync.existsSync(path.join(root, 'finalizer_trigger.cj'))) {
+    for (const probe of ['phase_entry_major', 'finalizer_trigger']) {
+      const exe = path.join(dir, probe);
+      run(bin, [path.join(root, probe + '.cj'), '-O0', '--static-std', '-o', exe], { cwd: dir, env });
+      const output = runCapture('timeout', ['60s', exe], { cwd: dir, env: { ...env, cjHeapSize: '256MB' } });
+      if (probe === 'phase_entry_major') {
+        assert.match(output, /^PHASE_ENTRY_MAJOR_OK checksum=49151$/m);
+      } else {
+        assert.match(output, /^FINALIZER_TRIGGER_DONE allocated=64$/m);
+        const ids = Array.from(output.matchAll(/^FINALIZER_CALLED id=(\d+)$/gm), match => Number(match[1]));
+        assert.deepEqual(ids.sort((a, b) => a - b), Array.from({ length: 64 }, (_, i) => i));
+      }
+    }
+    return;
+  }
   const status = Object.fromEntries(
     (await fs.readFile(runtime + '/CMakebuild/gc-unit.status', 'utf8'))
       .trim()

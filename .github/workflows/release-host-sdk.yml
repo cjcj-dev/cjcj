@@ -105,12 +105,13 @@ jobs:
       env:
         COMPILER_TREE: ${{ steps.compiler_tree.outputs.hash }}
         RUNTIME_REFS: ${{ steps.std_pins.outputs.refs }}
+        RUNTIME_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/lib/**') }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
         # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
         RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |
         runtime_sha=${RUNTIME_REFS#*.}
-        echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE" >> "$GITHUB_OUTPUT"
+        echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE-$RUNTIME_RECIPE" >> "$GITHUB_OUTPUT"
     - name: Check for cached final std
       id: std_cache
       uses: actions/cache/restore@v6.1.0
@@ -225,20 +226,19 @@ jobs:
         pin: ${{ steps.pins.outputs.sccache }}
         cache-size: ${{ github.job == 'host-sdk-core' && '2G' || '512M' }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - &build_cross_pure_runtime
-      name: Build pure-Cangjie runtime for cross host stdlib
+    - name: Refresh the Linux runtime for a reused compiler
+      if: inputs.platform == inputs.seed_platform && (inputs.bootstrap_mode == 'seed' || inputs.incremental)
+      run: &refresh_runtime |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime --install-into-sdk ../stage2
+        rm -rf ../pure-runtime ../pure-runtime.work
+    - name: Build pure-Cangjie runtime for cross host stdlib
       if: inputs.platform != inputs.seed_platform && (startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64')
-      run: |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime
-        mkdir -p ../pure-runtime-merged
-        cp -a ../base/runtime/. ../pure-runtime-merged/
-        cp -a ../pure-runtime/. ../pure-runtime-merged/
+      run: &build_cross_pure_runtime |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime --install-into-sdk ../base/runtime
         rm -rf ../pure-runtime ../pure-runtime.work
     - name: Build final stdlib shard
       run: &build_final_std |-
-        runtime_dir=../base/runtime
-        [[ ! -d ../pure-runtime-merged ]] || runtime_dir=../pure-runtime-merged
-        args=(--stage final-stdlib --sources ../src --runtime "$runtime_dir" --sdk ../stage2 --include ../base/native/include)
+        args=(--stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include)
         args+=(--local-mode-api)
         case "$PLATFORM" in
           windows-x64|darwin-*) args+=(--platform "$PLATFORM" --native ../base/native) ;;
@@ -342,14 +342,12 @@ jobs:
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: *fetch_runtime
     - *sccache
+    - name: Refresh the Linux runtime for a reused compiler
+      if: steps.std_cache.outputs.cache-hit != 'true' && inputs.platform == inputs.seed_platform && (inputs.bootstrap_mode == 'seed' || inputs.incremental)
+      run: *refresh_runtime
     - name: Build pure-Cangjie runtime for cross host stdlib
       if: steps.std_cache.outputs.cache-hit != 'true' && inputs.platform != inputs.seed_platform && (startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64')
-      run: |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime
-        mkdir -p ../pure-runtime-merged
-        cp -a ../base/runtime/. ../pure-runtime-merged/
-        cp -a ../pure-runtime/. ../pure-runtime-merged/
-        rm -rf ../pure-runtime ../pure-runtime.work
+      run: *build_cross_pure_runtime
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       env:
@@ -420,7 +418,7 @@ jobs:
     - name: Rebuild pure-Cangjie runtime for the host SDK
       if: startsWith(inputs.platform, 'linux-') || startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64'
       run: |-
-        node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds --override "runtime=$(cat ../base/runtime.ref)" --parallel
+        [[ -d ../src/cjcj-runtime ]] || node build/setup.mjs sources --out ../src --repos cjcjRuntime
         runtime_sdk=../host-sdk
         [[ "$PLATFORM" == linux-* ]] || runtime_sdk=../stage2
         node build/build-runtime.mjs --platform "$PLATFORM" --sdk "$runtime_sdk" --sources ../src --out ../selfhost-runtime --install-into-sdk ../host-sdk

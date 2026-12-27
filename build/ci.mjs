@@ -21,7 +21,7 @@ export function pinOutputs(pins = loadPins()) {
 const REQUIRED_REPOS = Object.freeze([
   'llvm', 'runtime', 'cjcjRuntime', 'compiler', 'stdx', 'tools', 'javaInterop', 'bounds', 'pcre2', 'flatbuffers',
 ]);
-const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot']);
+const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot', 'wasip2']);
 const REQUIRED_TOOLCHAINS = Object.freeze([
   'node', 'sccache', 'cmakeMacos', 'libxml2', 'windowsLlvmMingw', 'linuxWindowsLlvmMingw',
   'linuxCrossMingw', 'staticLibs', 'python', 'cjbind',
@@ -121,6 +121,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
     slice = {
       platform,
       runtimeVersion: runtimeVersion ?? '',
+      cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
       bounds: repos.bounds?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
@@ -133,6 +134,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       // pinned LLVM, so an LLVM bump must never restore a stale final-std cache.
       llvm: repos.llvm?.sha ?? '',
       runtimeVersion: runtimeVersion ?? '',
+      cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       runtime: repos.runtime?.sha ?? '',
       bounds: repos.bounds?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
@@ -163,6 +165,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
     slice = {
       platform,
       runtimeVersion: runtimeVersion ?? '',
+      cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       runtime: repos.runtime?.sha ?? '',
       bounds: repos.bounds?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
@@ -473,6 +476,10 @@ export const SUBCOMMANDS = Object.freeze({
       download: (url, dest) => downloadFile(url, dest),
       log: (line) => console.log(line),
     });
+  },
+  async 'stage-seed-runtime'(options) {
+    const { stageSeedRuntime } = await import('./ci/artifacts.mjs');
+    stageSeedRuntime(options);
   },
   async 'unpack-sdk'(options) {
     const { unpackSdk, SDK_ARCHIVES } = await import('./ci/artifacts.mjs');

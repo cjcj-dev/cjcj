@@ -486,17 +486,21 @@ test('overlaySelfhostRuntime prefers stage2 pure-Cangjie runtime over Stage-0 OF
   assert.equal(overlaySelfhostRuntime(sdk, dest, tuple, { includeModules: true }), false);
   assert.equal(fs.readFileSync(path.join(dest, `runtime/lib/${tuple}/libcangjie-runtime.so`), 'utf8'), 'STAGE0-OFF-SO');
 
-  // With stage2 pure-Cangjie runtime installed, overlay replaces only libcangjie-runtime.{so,a} and stages rt_*.cjo.
+  // With stage2 pure-Cangjie runtime installed, all runtime archives must be present before replacing the bootstrap runtime.
   put(`sdk/runtime/lib/${tuple}/libcangjie-runtime.so`, 'SELFHOST-ON-SO');
   put(`sdk/lib/${tuple}/libcangjie-runtime.a`, 'SELFHOST-ON-A');
   put(`sdk/modules/${tuple}/rt_obj.cjo`, 'CJO-OBJ');
   put(`sdk/modules/${tuple}/rt_sync.cjo`, 'CJO-SYNC');
   put(`sdk/modules/${tuple}/std/std.core.cjo`, 'IGNORE-STD');
+  assert.equal(hasSelfhostRuntime(sdk, tuple), false);
+  assert.throws(() => overlaySelfhostRuntime(sdk, dest, tuple), /incomplete selfhost runtime/);
+  put(`sdk/lib/${tuple}/libcangjie-thread.a`, 'SELFHOST-THREAD-A');
+  put(`sdk/lib/${tuple}/libcangjie-aio.a`, 'SELFHOST-AIO-A');
   assert.equal(hasSelfhostRuntime(sdk, tuple), true);
   assert.equal(overlaySelfhostRuntime(sdk, dest, tuple, { includeModules: true }), true);
   assert.equal(fs.readFileSync(path.join(dest, `runtime/lib/${tuple}/libcangjie-runtime.so`), 'utf8'), 'SELFHOST-ON-SO');
   assert.equal(fs.readFileSync(path.join(dest, `lib/${tuple}/libcangjie-runtime.a`), 'utf8'), 'SELFHOST-ON-A');
-  assert.equal(fs.readFileSync(path.join(dest, `lib/${tuple}/libcangjie-thread.a`), 'utf8'), 'STAGE0-THREAD-A');
+  assert.equal(fs.readFileSync(path.join(dest, `lib/${tuple}/libcangjie-thread.a`), 'utf8'), 'SELFHOST-THREAD-A');
   assert.equal(fs.readFileSync(path.join(dest, `modules/${tuple}/rt_obj.cjo`), 'utf8'), 'CJO-OBJ');
   assert.equal(fs.readFileSync(path.join(dest, `modules/${tuple}/rt_sync.cjo`), 'utf8'), 'CJO-SYNC');
   assert.equal(fs.existsSync(path.join(dest, `modules/${tuple}/std/std.core.cjo`)), false);

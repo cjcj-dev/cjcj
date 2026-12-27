@@ -908,12 +908,16 @@ public open class GlobalOptions <: Option {
 
     // Pure-Cangjie runtime calls are the native 64-bit default on every supported
     // platform. --runtime-abi=legacy-c remains the explicit compatibility opt-out.
-    private func DefaultRuntimeABI(): RuntimeABI {
+    public func SupportsNativeRuntimeABI(): Bool {
         let isSupportedArch = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 ||
             target.arch == ArchType.ARM64
         let isNativeOS = target.os == OSType.LINUX || target.os == OSType.DARWIN ||
             target.os == OSType.IOS || target.os == OSType.WINDOWS
-        if (isSupportedArch && isNativeOS) {
+        return isSupportedArch && isNativeOS
+    }
+
+    private func DefaultRuntimeABI(): RuntimeABI {
+        if (SupportsNativeRuntimeABI()) {
             return RuntimeABI.CANGJIE
         }
         return RuntimeABI.LEGACY_C

@@ -21,7 +21,7 @@ import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
-export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz', 'release-sdk.tar.gz']);
+export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz', 'release-sdk.tar.gz', 'release-sdk.zip']);
 export const VERIFY_POLICIES = Object.freeze(['required', 'if-present', 'none']);
 /**
  * mode=fast bootstraps from a prior Release's host-sdk.tar (resume seed). Its `.host/*.ref`
@@ -127,7 +127,7 @@ export function unpackSdk({
   const archive = archives.find((name) => isFile(name));
   if (!archive) throw Error(`none of the SDK archives are present: ${archives.join(', ')}`);
   const isCiSdk = path.basename(archive) === CI_SDK_ARCHIVE;
-  const isReleaseSeed = path.basename(archive) === RELEASE_SEED_ARCHIVE;
+  const isReleaseSeed = [RELEASE_SEED_ARCHIVE, 'release-sdk.zip'].includes(path.basename(archive));
   extractArchive(archive, dir, isCiSdk || isReleaseSeed ? ['--strip-components=1'] : []);
   if (!keepArchive) fs.rmSync(archive, { force: true });
   const refDir = sdkRefDir(dir);
@@ -240,4 +240,30 @@ export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
   } finally {
     rmrf(cwd);
   }
+}
+
+// Keep the seed's startup objects and linker scripts, excluding its stdlib and cross overlays.
+export function stageSeedRuntime({ sdk, platform, dir }) {
+  const { tuple, shared } = sdkPlatform(platform);
+  const lib = path.join('lib', tuple);
+  const dynamic = path.join('runtime', lib);
+  const required = [
+    path.join(dynamic, 'libcangjie-runtime' + shared),
+    ...(shared === '.dll' ? [path.join(dynamic, 'libcangjie-runtime.dll.a')] : []),
+    ...['libcangjie-runtime.a', 'libcangjie-thread.a', 'libcangjie-aio.a', 'cjstart.o'].map(name => path.join(lib, name)),
+  ];
+  for (const file of required) fs.accessSync(path.join(sdk, file));
+  const files = new Set(required);
+  for (const base of [lib, dynamic]) {
+    for (const name of fs.readdirSync(path.join(sdk, base))) {
+      if (/^(?:libboundscheck[.-].*|libcangjie-runtime\.dll\.a|cjstartdllentry\.o|cjpgo\.o|discard_eh_frame\.lds)$/.test(name))
+        files.add(path.join(base, name));
+    }
+  }
+  for (const file of files) {
+    ensureDir(path.dirname(path.join(dir, file)));
+    copyTree(path.join(sdk, file), path.join(dir, file));
+  }
+  const headers = path.join(sdk, 'runtime/include');
+  if (fs.existsSync(headers)) copyTree(headers, path.join(dir, 'include'));
 }

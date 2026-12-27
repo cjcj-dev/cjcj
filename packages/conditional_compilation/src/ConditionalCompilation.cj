@@ -8,7 +8,7 @@ import cjcj::basic.MakeRange as BasicMakeRange
 import cjcj::basic.SplitString
 import cjcj::option.BackendToString
 import cjcj::option.GlobalOptions
-import cjcj::option.{EnvironmentType, OSType}
+import cjcj::option.OSType
 import cjcj::option.TripleInfo
 import cjcj::utils.{DynamicCast, EraseIf as UtilsEraseIf}
 import std.collection.*
@@ -40,7 +40,7 @@ private struct VersionInfo {
     }
 }
 
-private struct JudgeConditionInfo {
+internal struct JudgeConditionInfo {
     let conditionStr: String
     let rightValue: String
     let relatedInfo: ?String
@@ -112,10 +112,7 @@ public class ConditionalCompilation {
             case OSType.DARWIN => return "macOS"
             case OSType.IOS => return "iOS"
             case OSType.WINDOWS => return "Windows"
-            case OSType.LINUX =>
-                if (triple.env == EnvironmentType.ANDROID) { return "Android" }
-                if (triple.env == EnvironmentType.OHOS) { return "OHOS" }
-                return "Linux"
+            case OSType.LINUX => return "Linux"
             case OSType.WASI | OSType.WASIP2 | OSType.WASIP3 => return "WASI"
             case OSType.JS => return "JS"
             case OSType.UNKNOWN => return triple.OSToString()
@@ -287,8 +284,15 @@ public class ConditionalCompilation {
     private func GetJudgeConditionInfo(be: BinaryExpr): JudgeConditionInfo {
         let right = (be.rightExpr.getOrThrow() as LitConstExpr).getOrThrow()
         let left = (be.leftExpr.getOrThrow() as RefExpr).getOrThrow()
-        let conditionStr = left.ref.identifier.Val()
-        let rightValue = right.stringValue
+        return ResolveJudgeCondition(left.ref.identifier.Val(), right.stringValue)
+    }
+
+    internal func ResolveJudgeCondition(conditionStr: String, rightValue: String): JudgeConditionInfo {
+        // Mobile targets share the Linux kernel. Preserve os == "Linux" for
+        // syscall implementations while accepting the more specific aliases.
+        if (conditionStr == OS_STR && (rightValue == "Android" || rightValue == "OHOS")) {
+            return JudgeConditionInfo(ENV_STR, rightValue.toAsciiLower(), GetRelatedInfo(ENV_STR))
+        }
         return JudgeConditionInfo(conditionStr, rightValue, GetRelatedInfo(conditionStr))
     }
 

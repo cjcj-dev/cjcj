@@ -41,7 +41,7 @@ public func HasDiffOptFlag(args: Array<String>): Bool {
     return false
 }
 
-private func DiffOptLevel(args: Array<String>): String {
+internal func DiffOptLevel(args: Array<String>): String {
     var level = "-O2"
     for (arg in args) {
         if (arg == "--") { break }

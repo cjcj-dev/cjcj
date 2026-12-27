@@ -253,6 +253,14 @@ public open class ToolChain {
         }
     }
 
+    // A user-supplied object or archive can carry C++ FFI references. Keep
+    // the hosted static link contract for those inputs and for legacy SDKs.
+    protected func NeedsStaticCxxSupport(): Bool {
+        return driverOptions.linkStatic && (!driverOptions.IsCangjieRuntimeABI() ||
+            !driverOptions.inputObjs.isEmpty() || !driverOptions.inputLibraryOrder.isEmpty() ||
+            !driverOptions.inputLinkOptionOrder.isEmpty() || !driverOptions.inputLinkOptionsOrder.isEmpty())
+    }
+
     protected func CheckOtherDependenciesOfStaticLib(
         libName: String,
         dynamicLibraries: ArrayList<String>,
@@ -273,9 +281,19 @@ public open class ToolChain {
         } else if (libName == "libcangjie-std-ast.a") {
             if (driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS) {
                 AddLinkOrderedSetValue(staticLibraries, "-lcangjie-std-astFFI")
-                AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
+                if (driverOptions.target.os == OSType.IOS || !NeedsStaticCxxSupport()) {
+                    AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
+                }
             } else {
                 AddLinkOrderedSetValue(staticLibraries, "-l:libcangjie-std-astFFI.a")
+                if (!NeedsStaticCxxSupport()) {
+                    if (driverOptions.target.IsMinGW()) {
+                        AddLinkOrderedSetValue(staticLibraries, "-l:libc++.a")
+                    } else if (driverOptions.target.os == OSType.LINUX &&
+                        driverOptions.target.env == EnvironmentType.GNU) {
+                        AddLinkOrderedSetValue(dynamicLibraries, "-lstdc++")
+                    }
+                }
             }
             if (driverOptions.target.arch != ArchType.AARCH64 && driverOptions.target.os == OSType.LINUX &&
                 driverOptions.target.env != EnvironmentType.OHOS &&

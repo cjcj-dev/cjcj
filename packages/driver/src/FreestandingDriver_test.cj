@@ -2,6 +2,7 @@ package cjcj::driver
 
 import cjcj::frontend.DiagnosticEngine
 import cjcj::option.*
+import cjcj::option.OrderedInput as FreestandingOrderedInput
 import cjcj::option.TempFileInfo as FreestandingTempFileInfo
 import std.collection.ArrayList
 import std.fs.{File, removeIfExists}
@@ -44,7 +45,8 @@ private func AssertZeroHostedLinkDeps(args: Array<String>): Unit {
 }
 
 private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode, freestanding: Bool,
-    staticLink!: Bool = false, optLevel!: OptimizationLevel = OptimizationLevel.O0,
+    staticLink!: Bool = false, ast!: Bool = false, ffi!: Bool = false, legacy!: Bool = false,
+    optLevel!: OptimizationLevel = OptimizationLevel.O0,
     enableRelr!: Bool = false, ldPath!: String = "/path/to/ld.lld"): Array<String> {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
@@ -59,6 +61,9 @@ private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode
     }
     options.freestanding = freestanding
     options.linkStatic = staticLink
+    if (ast) { options.directBuiltinDependencies.add("std.ast.cjo") }
+    if (ffi) { options.inputLibraryOrder.add(FreestandingOrderedInput("foreign", 1u64)) }
+    if (legacy) { options.runtimeABI = RuntimeABI.LEGACY_C }
     options.optimizationLevel = optLevel
     if (enableRelr) {
         options.environment.allVariables["CJCJ_ENABLE_RELR"] = "1"
@@ -174,6 +179,20 @@ private func BuildWasmLinkArgs(os: OSType, freestanding: Bool): Array<String> {
 
 @Test
 class FreestandingDriverTest {
+    @TestCase
+    func StaticHostedLinksRetainCxxForAstForeignLibrariesAndLegacyRuntime(): Unit {
+        for ((os, lib) in [(OSType.LINUX, "-lstdc++"), (OSType.WINDOWS, "-l:libc++.a")]) {
+            for ((ast, ffi, legacy) in [(true, false, false), (false, true, false),
+                (false, false, true), (true, true, true)]) {
+                let args = BuildGnuLinkArgs(os, EnvironmentType.GNU, OutputMode.EXECUTABLE, false,
+                    staticLink: true, ast: ast, ffi: ffi, legacy: legacy)
+                @Expect(CountExactArg(args, lib), 1)
+                if (ast) { @Expect(CountSubstringArg(args, "std-astFFI"), 1) }
+                if (ffi) { @Expect(CountExactArg(args, "-lforeign"), 1) }
+            }
+        }
+    }
+
     @TestCase
     func LinuxOmitsCjstartRuntimeStdcppAndStdArchivesWhenFreestanding(): Unit {
         for (mode in [OutputMode.EXECUTABLE, OutputMode.SHARED_LIB]) {

@@ -1,3 +1,4 @@
+import { runtimeFixture } from './fixtures/pure-runtime.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -364,44 +365,29 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
     }
   });
 
-  test.skip('Linux builds and checks the ' + cross + ' runtime with LLVM tools', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, (t) => {
-    const dir = fixture(t), out = dir + '/out', sdk = dir + '/' + sdkName;
+  test('Linux builds and checks the ' + cross + ' runtime with LLVM tools', linux, (t) => {
+    const dir = fixture(t), sdk = dir + '/' + sdkName;
+    const rt = runtimeFixture(dir, cross);
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
-    const library = `${out}/runtime/lib/${tuple}/libcangjie-runtime.dylib`;
+    const library = dir + '/out/runtime/lib/' + tuple + '/libcangjie-runtime.dylib';
     const arch = triple.split('-')[0];
     put(sdk + '/SDKSettings.json', '{}');
-    put(dir + '/bin/python3', '', 0o755);
-    const args = ['--platform', 'linux-x64', '--cross', cross, '--sources', dir + '/src', '--out', out];
-    const respond = `
-  if (cmd === '/usr/bin/llvm-otool-19') return { status: 0, stdout: ${JSON.stringify(iosLoads(cross))} };`;
-    const env = { PATH: dir + '/bin:' + process.env.PATH, SCCACHE_PATH: '/fixture/sccache', MACOSX_DEPLOYMENT_TARGET: '12.0' };
+    const respond = rt.respond + `
+      if (cmd === '/usr/bin/llvm-otool-19') return { status: 0, stdout: ${JSON.stringify(iosLoads(cross))} };`;
     for (const sdks of [{}, { ...noMacosSdk, [iosSdkVariable(sdkName)]: sdk }]) {
-      const { child, calls } = onLinux(dir, 'build/build-runtime.mjs', args, { arch, respond, env: { ...env, ...sdks } });
+      const { child, calls } = onLinux(dir, 'build/build-runtime.mjs', rt.args,
+        { arch, respond, env: { MACOSX_DEPLOYMENT_TARGET: '12.0', ...sdks } });
       assert.equal(child.status, 0, child.stderr);
-      assert.ok(!calls.some((c) => appleTools.includes(c.cmd) || c.cmd === 'rcodesign'));
-      assert.deepEqual(calls.filter((c) => c.args.includes('build.py')).map((c) => c.args[c.args.indexOf('build.py') + 1]),
-        ['clean', 'build', 'install']);
-      const build = calls.find((c) => c.args.includes('--target'));
-      assert.deepEqual(option(build.args, '--target'), [cross]);
-      assert.deepEqual(option(build.args, '--target-sysroot'), [sdk]);
-      // The iOS branch of build.py adds /bin itself.
-      assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19']);
-      const tools = { LINKER: 'ld64.lld', AR: 'llvm-ar', RANLIB: 'llvm-ranlib', STRIP: 'llvm-strip',
-        INSTALL_NAME_TOOL: 'llvm-install-name-tool' };
-      const toolchain = fs.readFileSync(build.env.CMAKE_TOOLCHAIN_FILE, 'utf8');
-      for (const [name, tool] of Object.entries(tools)) {
-        assert.equal(build.env['CMAKE_' + name], `/usr/bin/${tool}-19`);
-        assert.ok(toolchain.includes(`set(CMAKE_${name} "/usr/bin/${tool}-19" CACHE FILEPATH "" FORCE)`), name);
-      }
-      assert.match(toolchain, /set\(CMAKE_C_COMPILER_LAUNCHER "\$ENV\{SCCACHE_PATH\}"/);
-      assert.deepEqual([build.env.CC, build.env.CXX, build.env.CMAKE_C_COMPILER, build.env.CMAKE_CXX_COMPILER],
-        ['/usr/bin/clang-19', '/usr/bin/clang++-19', '/usr/bin/clang-19', '/usr/bin/clang++-19']);
+      assert.ok(!calls.some(c => appleTools.includes(c.cmd) || c.cmd === 'rcodesign' || c.args.includes('build.py')));
+      const build = calls.find(c => c.cmd === 'cmake' && c.args.includes('-S'));
       assert.equal(build.env.SDKROOT, sdk);
-      assert.equal(build.env.LDFLAGS, '-fuse-ld=lld');
-      assert.equal(build.env.CMAKE_CXX_COMPILER_LAUNCHER, '/fixture/sccache');
-      assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
-      const checks = calls.slice(calls.findIndex((c) => c.args.includes('install')) + 1).map((c) => [c.cmd, ...c.args]);
-      assert.deepEqual(checks, [['/usr/bin/llvm-lipo-19', '-archs', library], ['/usr/bin/llvm-otool-19', '-l', library]]);
+      assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined);
+      assert.equal(build.env.CANGJIE_HOME, rt.sdk);
+      for (const flag of ['-DCJCJ_TARGET_PLATFORM=' + cross, '-DCJCJ_AR=/usr/bin/llvm-ar-19',
+        '-DCJCJ_NM=/usr/bin/llvm-nm-19', '-D_cjcj_clang=/usr/bin/clang-19', '-DCJCJ_BUILD_NATIVE=ON']) assert.ok(build.args.includes(flag), flag);
+      assert.deepEqual(calls.slice(-2).map(c => [c.cmd, ...c.args]),
+        [['/usr/bin/llvm-lipo-19', '-archs', library], ['/usr/bin/llvm-otool-19', '-l', library]]);
+      assert.ok(fs.existsSync(dir + '/out/modules/' + tuple + '/rt_obj.cjo'));
     }
   });
 }
@@ -417,7 +403,7 @@ function iosLoads(cross, { name = '@rpath/libcangjie-runtime.dylib', platform = 
   return commands.map((command, i) => `Load command ${i}\n      ${command}\n`).join('');
 }
 
-test.skip('Linux rejects an iOS runtime for another architecture, platform or install name', { skip: 'superseded by pure-Cangjie CMake runtime matrix' }, linux, (t) => {
+test('Linux rejects an iOS runtime for another architecture, platform or install name', linux, (t) => {
   const cross = 'ios-simulator-aarch64';
   for (const [arch, loads, error] of [
     ['x86_64', {}, /expected only arm64, got x86_64/],
@@ -428,9 +414,8 @@ test.skip('Linux rejects an iOS runtime for another architecture, platform or in
   ]) {
     const dir = fixture(t);
     put(dir + '/iPhoneSimulator.sdk/SDKSettings.json', '{}');
-    put(dir + '/bin/python3', '', 0o755);
-    const { child } = onLinux(dir, 'build/build-runtime.mjs', ['--platform', 'linux-x64', '--cross', cross,
-      '--sources', dir + '/src', '--out', dir + '/out'], { arch, env: { PATH: dir + '/bin:' + process.env.PATH }, respond: `
+    const rt = runtimeFixture(dir, cross);
+    const { child } = onLinux(dir, 'build/build-runtime.mjs', rt.args, { arch, respond: rt.respond + `
   if (cmd === '/usr/bin/llvm-otool-19') return { status: 0, stdout: ${JSON.stringify(iosLoads(cross, loads))} };` });
     assert.equal(child.status, 1);
     assert.match(child.stderr, error);

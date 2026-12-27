@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { ALL_PLATFORMS, DEFAULT_SEED_RELEASE, RELEASE_SEEDS } from '../../build/ci/config.mjs';
-import { RELEASE_SEED_ARCHIVE as ARTIFACTS_RELEASE_SEED, SDK_ARCHIVES, unpackSdk } from '../../build/ci/artifacts.mjs';
+import { RELEASE_SEED_ARCHIVE as ARTIFACTS_RELEASE_SEED, SDK_ARCHIVES, stageSeedRuntime, unpackSdk } from '../../build/ci/artifacts.mjs';
 import {
   RELEASE_SEED_ARCHIVE, SEED_SDK_ARTIFACT_PREFIX, checksumFor, compareVersions, defaultSeedVersion,
   fetchReleaseSeed, parseSeedVersion, seedReleaseAssets, seedLlvmIncompatibility, seedLlvmMajor, seedReleaseAvailable, seedReleaseTag, seedReleaseUrl,
@@ -38,11 +39,11 @@ test('seed versions parse strictly and compare by semver precedence', () => {
 });
 
 test('the default seed pin only applies to strictly newer versions', () => {
-  assert.equal(DEFAULT_SEED_RELEASE.version, '0.0.6');
+  assert.equal(DEFAULT_SEED_RELEASE.version, '0.0.7');
   assert.equal(seedLlvmIncompatibility(DEFAULT_SEED_RELEASE.version), '');
   assert.equal(DEFAULT_SEED_RELEASE.repo, 'cjcj-dev/cjcj');
-  assert.equal(defaultSeedVersion('0.0.7'), '0.0.6');
-  assert.equal(defaultSeedVersion('0.0.6'), '', 'never seed a release from itself');
+  assert.equal(defaultSeedVersion('0.0.8'), '0.0.7');
+  assert.equal(defaultSeedVersion('0.0.7'), '', 'never seed a release from itself');
   assert.equal(defaultSeedVersion('0.0.5'), '');
   assert.equal(defaultSeedVersion('0.0.5', '0.0.4'), '0.0.4');
   assert.equal(defaultSeedVersion('0.1.0', '0.0.4'), '0.0.4');
@@ -380,4 +381,43 @@ test('an explicit LLVM-incompatible seed_version fails the plan; as the default 
   assert.ok(logs.some((line) => /Default seed release unusable .*libLLVM\.so\.15/.test(line)), logs.join('\n'));
   if (plan) assert.equal(plan.seed_version, '');
   assert.ok(!calls.some((call) => /releases\/tags/.test(call)), calls.join('\n'));
+});
+
+test('0.0.7 seeds Stage 1 and cannot bypass the 0.0.8 runtime bootstrap', () => {
+  for (const version of ['0.0.8-rc.1', '0.0.8', '0.1.0']) {
+    const plan = computeReleasePlan({ ...SEED_INPUTS, version, seedVersion: '0.0.7' });
+    assert.equal(plan.bootstrap_mode, 'full');
+    assert.equal(plan.run_stage2, true);
+    assert.equal(plan.seed_version, '');
+    assert.deepEqual(plan.stage2_matrix.include.map(job => job.platform).sort(), SEED_PLATFORMS);
+  }
+});
+
+test('verified Windows ZIP seed unpacks on Linux and stages only native runtime inputs', { skip: process.platform !== 'linux' }, async t => {
+  const dir = tmp(t), sdk = path.join(dir, 'sdk'), dest = path.join(dir, 'base/runtime');
+  const tuple = 'windows_x86_64_cjnative';
+  const lib = 'lib/' + tuple + '/';
+  const dll = 'runtime/' + lib + 'libcangjie-runtime.dll';
+  const required = [dll, dll + '.a', 'runtime/include/schedule.h',
+    ...['libcangjie-runtime.a', 'libcangjie-thread.a', 'libcangjie-aio.a', 'libboundscheck-static.a',
+      'cjstart.o', 'cjstartdllentry.o'].map(name => lib + name)];
+  const excluded = ['lib/other/cjstart.o', lib + 'libcangjie-std-core.a', 'runtime/' + lib + 'libcangjie-std-core.dll'];
+  for (const rel of [...required, ...excluded]) {
+    const file = path.join(dir, 'cangjie', rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel);
+  }
+  execFileSync('zip', ['-qr', 'sdk.zip', 'cangjie'], { cwd: dir });
+  const { archive, checksums } = seedReleaseAssets('0.0.7', 'windows-x64');
+  const data = fs.readFileSync(path.join(dir, 'sdk.zip'));
+  const { download } = fakeRelease({ [archive]: data, [checksums[0]]: sha(data) + '  ' + archive });
+  const [verified] = await fetchReleaseSeed({ version: '0.0.7', platforms: ['windows-x64'], out: dir, download });
+  assert.equal(path.basename(verified.path), 'release-sdk.zip');
+  assert.equal(unpackSdk({ archives: [verified.path], dir: sdk }).seeded, true);
+  stageSeedRuntime({ sdk, platform: 'windows-x64', dir: dest });
+  for (const rel of required)
+    assert.equal(fs.readFileSync(path.join(dest, rel.replace('runtime/include/', 'include/')), 'utf8'), rel);
+  for (const rel of excluded) assert.equal(fs.existsSync(path.join(dest, rel)), false, rel);
+  fs.unlinkSync(path.join(sdk, lib, 'cjstart.o'));
+  assert.throws(() => stageSeedRuntime({ sdk, platform: 'windows-x64', dir: dest }), /cjstart\.o/);
 });

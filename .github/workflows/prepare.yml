@@ -204,7 +204,7 @@ jobs:
       id: native_base_key
       env:
         LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**', 'build/ci/source-keys.mjs') }}
-        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
@@ -216,6 +216,7 @@ jobs:
       with:
         path: &native_base_cache_path |-
           native-base.tar
+          runtime-tests.tar
         key: ${{ steps.native_base_key.outputs.key }}
     - name: Record source provenance refs
       if: steps.native_base_cache.outputs.cache-hit != 'true'
@@ -395,6 +396,15 @@ jobs:
     - name: Remove the uploaded sccache archive
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.sccache_archive.outcome != 'skipped'
       run: rm -f "$RUNNER_TEMP/sccache-artifact/sccache.tar"
+    # The only upload of this artifact: from native-runtime on a miss, from the packed cache on a hit.
+    - uses: actions/upload-artifact@v7.0.2
+      if: startsWith(env.PLATFORM, 'linux-')
+      with:
+        overwrite: true
+        name: runtime-tests-${{ env.PLATFORM }}
+        path: runtime-tests.tar
+        compression-level: 0
+        if-no-files-found: error
     - name: Archive native base
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base --zstd
@@ -470,7 +480,7 @@ jobs:
     env:
       PLATFORM: darwin-x64
     steps: *native_steps
-  # ---- Native runtime: built beside the LLVM probe and shards, never after them. native-base
+  # ---- Native runtime: staged beside the LLVM probe and shards, never after them. native-base
   # packs the result. The jobs look up the packed native base themselves and stop there on a hit.
   native-runtime-linux-x64:
     needs: [plan]
@@ -494,25 +504,6 @@ jobs:
         path: *native_base_cache_path
         key: ${{ steps.native_base_key.outputs.key }}
         lookup-only: true
-    - uses: ./.github/actions/native-windows-tools
-      with:
-        native-compiler: 'true'
-      if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true'
-    - name: Install Linux->Windows cross toolchain
-      if: env.PLATFORM == 'windows-x64' && runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs windows-cross-toolchain --out ../win-mingw
-    - name: Install build dependencies
-      if: steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
-    - uses: actions/cache/restore@v6.1.0
-      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
-      with:
-        path: *apple_path
-        key: *apple_key
-        fail-on-cache-miss: true
-    - name: Unpack Apple SDKs
-      if: startsWith(env.PLATFORM, 'darwin-') && steps.native_base_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs unpack-apple-sdks
     - uses: actions/cache/restore@v6.1.0
       id: runtime_cache
       if: steps.native_base_cache.outputs.cache-hit != 'true'
@@ -520,51 +511,25 @@ jobs:
       with:
         path: runtime-native-cache
         key: *runtime_cache_key
-    - name: Stage cached runtime and Linux test inputs
+    - name: Stage cached runtime
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
         mkdir -p ../base
         mv runtime-native-cache/runtime ../base/runtime
-    - uses: ./.github/actions/sccache
-      id: runtime_session
-      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
-      with:
-        component: native-runtime
-        platform: *native_sccache_platform
-        pin: ${{ steps.refs.outputs.runtime }}
-        sccache-version: ${{ steps.pins.outputs.sccache }}
-        cache-size: 512M
-        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
-        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-        s3-region: ${{ vars.SCCACHE_REGION }}
-        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
-        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
     # The bootstrap seed supplies its already-built binary runtime. No C++ runtime is
     # compiled in Prepare; the first runtime build happens after Stage 2 exists.
     - name: Stage the published cjcj seed runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
-        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
-        mkdir -p ../base/runtime/runtime ../base/runtime/lib
-        cp -a ../seed/runtime/. ../base/runtime/runtime/
-        for dir in ../seed/lib/*; do
-          [[ -d "$dir" ]] || continue
-          tuple=$(basename "$dir")
-          mkdir -p "../base/runtime/lib/$tuple"
-          for f in libcangjie-runtime.a libcangjie-thread.a libcangjie-aio.a libboundscheck.a libboundscheck.so libboundscheck.dylib libboundscheck.dll; do
-            [[ -e "$dir/$f" ]] && cp -a "$dir/$f" "../base/runtime/lib/$tuple/"
-          done
-        done
-        [[ ! -d ../seed/runtime/include ]] || cp -a ../seed/runtime/include ../base/runtime/include
-    - uses: ./.github/actions/sccache
-      if: always() && steps.runtime_session.outcome == 'success'
-      with:
-        mode: report
-        component: native-runtime
-        platform: *native_sccache_platform
-        require-requests: 'false'
-        save: ${{ job.status == 'success' }}
+        node build/ci.mjs fetch-release-seed --version 0.0.7 --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz,../seed-download/$PLATFORM/release-sdk.zip" --dir ../seed --verify none
+        node build/ci.mjs stage-seed-runtime --platform "$PLATFORM" --sdk ../seed --dir ../base/runtime
+    - name: Archive deferred runtime test inputs
+      if: startsWith(env.PLATFORM, 'linux-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      run: |-
+        mkdir -p ../language
+        cp ../sources/runtime/runtime/tests/gc_unit/{finalizer_trigger,phase_entry_major}.cj ../language/
+        node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
     - name: Archive the native runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-runtime.tar --dir ../base/runtime
@@ -575,6 +540,7 @@ jobs:
         name: native-runtime-${{ env.PLATFORM }}
         path: |-
           native-runtime.tar
+          runtime-tests.tar
         if-no-files-found: error
         compression-level: 0
         retention-days: 1
@@ -998,7 +964,7 @@ jobs:
     - name: Stage the published cjcj seed compiler
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/ci.mjs fetch-release-seed --version "${CJCJ_SEED_VERSION:-0.0.7}" --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs fetch-release-seed --version 0.0.7 --platforms "$PLATFORM" --out ../seed-download
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
     - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.sources.outcome == 'success'
@@ -1036,6 +1002,9 @@ jobs:
       run: |-
         node build/ci.mjs unpack-sdk --archives ci-sdk.tar.gz --dir ../stage2 --verify none
         node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+        node build/setup.mjs sources --out ../src --repos cjcjRuntime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
+        node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
     - name: Archive the stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --archive stage2.tar --dir ../stage2

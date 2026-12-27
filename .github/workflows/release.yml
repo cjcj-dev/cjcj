@@ -300,17 +300,11 @@ jobs:
         pin: ${{ steps.pins.outputs.sccache }}
         cache-size: 1G
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Unpack the published cjcj seed compiler
+    - name: Stage the published cjcj seed compiler
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      uses: actions/download-artifact@v8.0.2
-      with:
-        name: seed-sdk-${{ matrix.platform }}
-        path: ${{ runner.temp }}/seed-download
-        github-token: ${{ github.token }}
-        run-id: ${{ github.run_id }}
-    - name: Stage the published cjcj seed
-      if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/ci.mjs unpack-sdk --archives "$RUNNER_TEMP/seed-download/release-sdk.tar.gz" --dir ../seed --verify none
+      run: |-
+        node build/ci.mjs fetch-release-seed --version 0.0.7 --platforms "$PLATFORM" --out ../seed-download
+        node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
     - name: Build stage 1 compiler (bootstrap with published cjcj seed)
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
@@ -1386,6 +1380,19 @@ jobs:
         if [[ "$TARGET" == wasm32-* ]]; then node build/build-extras.mjs --only stdx --target "$TARGET" --sdk ../stage2 --sources ../src --out ../cross; fi
         mkdir -p "cross-artifacts/$TARGET"
         node build/setup.mjs pack --dereference --archive "cross-artifacts/$TARGET/cross.tar" --dir ../cross
+    # P2 and P3 share a component sysroot and are validated separately from the published P1 overlay.
+    - name: Install WASI component sysroot
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.targets[0] == 'wasm32-wasi'
+      run: node build/setup.mjs cross-sdk --kind wasip2 --sdk ../stage2 --out ../component-sdk
+    - name: Check WASI component runtimes and stdlibs
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.targets[0] == 'wasm32-wasi'
+      run: |-
+        for target in wasm32-wasip2 wasm32-wasip3; do
+          node build/build-runtime.mjs --sdk ../stage2 --cross "$target" --sources ../src --out "../$target-runtime"
+          node build/build-stdlib.mjs --sdk ../stage2 --cross "$target" --sources ../src --runtime "../$target-runtime" --out "../$target-std"
+          test -s "../$target-std/lib/${target/-/_}_cjnative/wasm-toolchain.id"
+          test ! -d "../$target-std/install-ON"
+        done
     - name: Save cross-std artifact cache
       if: steps.cross_cache_restore.outputs.cache-hit != 'true' && success()
       uses: actions/cache/save@v6.1.0

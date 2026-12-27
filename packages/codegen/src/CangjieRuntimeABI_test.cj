@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{Attribute, INVALID_LOCATION, IntrinsicKind}
-import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType, RuntimeABI, TripleInfo}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OptimizationLevel, OSType, RuntimeABI, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -135,7 +135,7 @@ private let LIVE_CALLS: Array<(IntrinsicKind, String, String, String, String, St
 ]
 
 private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchType.X86_64,
-    os!: OSType = OSType.LINUX): String {
+    os!: OSType = OSType.LINUX, env!: EnvironmentType = EnvironmentType.NOT_AVAILABLE): String {
     let b = CGFixture(RUNTIME_ABI_FIXTURE)
     let boolTy = b.GetBoolTy()
     let unit = b.GetUnitTy()
@@ -243,6 +243,7 @@ private func EmitRuntimeCallers(abi: Option<RuntimeABI>, arch!: ArchType = ArchT
     options.target = TripleInfo()
     options.target.arch = arch
     options.target.os = os
+    options.target.env = env
     options.optimizationLevel = OptimizationLevel.O2
     if (let Some(value) <- abi) { options.runtimeABI = value }
     let arena = FrozenPackage(b.pkg)
@@ -397,6 +398,25 @@ public class CangjieRuntimeABITest {
                 if (codes.contains("R")) { @Expect(body.contains("=r,0")) }
             }
             @Expect(FunctionBody(ir, "sleep_caller").contains("@CJ_MRT_Sleep(i64 "))
+        }
+    }
+
+    @TestCase
+    public func MobileLinuxTargetsAndIosSimulatorsRespectTheAbiOverride(): Unit {
+        for ((arch, os, env) in [
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.OHOS),
+            (ArchType.X86_64, OSType.LINUX, EnvironmentType.OHOS),
+            (ArchType.AARCH64, OSType.IOS, EnvironmentType.SIMULATOR),
+            (ArchType.X86_64, OSType.IOS, EnvironmentType.SIMULATOR)
+        ]) {
+            let ir = EmitRuntimeCallers(None, arch: arch, os: os, env: env)
+            @Expect(ir.contains("CJ.NativeRuntimeABI") && ir.contains("CJ.CangjieRuntimeABI"))
+            @Expect(ir.contains("@_CN7rt_sync17syncLiveMutexInitHm("))
+            @Expect(ir.contains("@_CN6rt_obj16rtObjGetObjClassHPu("))
+            let legacy = EmitRuntimeCallers(RuntimeABI.LEGACY_C, arch: arch, os: os, env: env)
+            @Expect(!legacy.contains("CJ.NativeRuntimeABI") && !legacy.contains("CJ.CangjieRuntimeABI"))
+            @Expect(legacy.contains("@CJ_MCC_GetObjClass("))
         }
     }
 

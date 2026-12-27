@@ -1,3 +1,4 @@
+import { peExports, runtimeFixture } from './fixtures/pure-runtime.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -1009,25 +1010,22 @@ require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.
   }
 });
 
-test.skip('Windows runtime load probes preserve a Path-only host environment',{ skip: 'superseded by pure-Cangjie binary guard' },linux,t=>{
-  const dir=fixture(t),src=dir+'/src',out=dir+'/R',win='windows_x86_64_cjnative',bin=dir+'/tools';
-  put(src+'/bounds/header');put(src+'/runtime/runtime/src/windows_x86_64_exports.def');
-  for(const name of ['libcangjie-thread.a','libcangjie-aio.a'])put(out+'/lib/'+win+'/'+name);
-  for(const name of ['libcangjie-runtime.dll'])put(out+'/runtime/lib/'+win+'/'+name);
-  // Exercise the CLI and inspect the real child environment at the loader boundary.
-  put(bin+'/python.exe','#!/bin/sh\nexit 0\n',0o755);put(bin+'/bash','#!/bin/sh\nexit 0\n',0o755);
-  put(bin+'/clang++.exe','#!/bin/sh\n/bin/cp "$PROBE" "$3"\n',0o755);
-  put(dir+'/probe','#!/usr/bin/python3\nimport json,os\nwith open(os.environ["PROBE_LOG"],"a") as f: print(json.dumps({k:v for k,v in os.environ.items() if k.upper()=="PATH"}),file=f)\n',0o755);
+test('Windows runtime load probes preserve a Path-only host environment',linux,t=>{
+  const dir=fixture(t),bin=dir+'/tools',rt=runtimeFixture(dir,'windows-x64');
+  put(rt.sdk+'/bin/cjc.exe','',0o755);put(bin+'/python.exe','',0o755);
   const original=bin+':/usr/bin:/bin';
-  cli('build-runtime',['--platform','windows-x64','--sources',src,'--out',out],{
-    PATH:undefined,Path:original,MSYS2_BASH:bin+'/bash',CJCJ_NATIVE_LLVM_BIN:bin,PROBE:dir+'/probe',PROBE_LOG:dir+'/probe.log'
-  });
-  const rows=fs.readFileSync(dir+'/probe.log','utf8').trim().split('\n').map(s=>JSON.parse(s));
-  assert.equal(rows.length,1);
-  for(const row of rows){
-    assert.deepEqual(Object.keys(row),['PATH'],'duplicate Windows Path key at load probe');
-    assert.ok(row.PATH.endsWith(original),'load probe lost system PATH');
-  }
+  const info=['  Machine: IMAGE_FILE_MACHINE_AMD64','  Magic: 0x20B',peExports,'Import {','  Name: KERNEL32.dll','}'].join('\n');
+  const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
+    if (cmd.endsWith('llvm-readobj.exe')) return {status:0,stdout:${JSON.stringify(info)}};
+    if (cmd.endsWith('python.exe') && Object.keys(env).filter(key=>key.toUpperCase()==='PATH').length!==1)
+      throw Error('duplicate Windows PATH');
+  `,{PATH:undefined,Path:original,CJCJ_NATIVE_LLVM_BIN:bin},[],'x64','win32');
+  assert.equal(child.status,0,child.stderr);
+  const probe=calls.at(-1);
+  assert.equal(probe.cmd,bin+'/python.exe');
+  assert.equal(probe.args.at(-1),'CJ_MCC_HandleReturnSafepoint');
+  assert.ok(probe.path.startsWith(dir+'/out/runtime/lib/windows_x86_64_cjnative'));
+  assert.ok(probe.path.endsWith(original));
 });
 
 // Run the stage entry on a simulated host. Record the arguments at
@@ -1055,26 +1053,36 @@ cp.spawnSync=(cmd,args,opts)=>{
   return {child,calls:fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse)};
 }
 
-test.skip('Linux runtime checks the installed ELF after runtime load probe',{ skip: 'superseded by pure-Cangjie binary guard' },linux,t=>{
-  const dir=fixture(t),src=dir+'/src',out=dir+'/runtime',lib=out+'/runtime/lib/'+tuple;
-  const python=dir+'/bin/python3',runtime=lib+'/libcangjie-runtime.so';
-  put(python,'#!/bin/sh\nexit 0\n',0o755);
-  put(out+'/lib/'+tuple+'/libcangjie-thread.a');
-  put(out+'/lib/'+tuple+'/libcangjie-aio.a');
-  fs.mkdirSync(lib,{recursive:true});
-  const {child,calls}=darwinStage(dir,'build-runtime',['--platform','linux-x64','--sources',src,'--out',out],`
-    if (cmd===${JSON.stringify(python)} && args.includes('install')) {
-      fs.writeFileSync(${JSON.stringify(runtime)},Buffer.from(${JSON.stringify([...elfHeader()])}));
-    }
-    if (cmd==='readelf' && args.join(' ')===${JSON.stringify('-W -V '+runtime)})
-      return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.38'))}};
-  `,{PATH:dir+'/bin:'+process.env.PATH});
-  assert.equal(child.status,1,child.stderr);
-  assert.ok(child.stderr.includes(runtime+' requires GLIBC_2.38'),child.stderr);
-  const scan=calls.findIndex(({cmd})=>cmd==='readelf');
-  assert.deepEqual(calls.slice(0,scan).filter(({cmd})=>cmd===out+'.work/load').map(({args})=>args[1]),
-    ['CJ_MCC_HandleReturnSafepoint']);
-});
+for (const [key,arch] of [['linux-x64','x64'],['linux-aarch64','arm64']]) {
+  test(key+' checks the installed ELF after the runtime load probe',linux,t=>{
+    const dir=fixture(t),rt=runtimeFixture(dir,key);
+    const python=dir+'/bin/python3',runtime=dir+'/out/runtime/lib/'+sdkPlatform(key).tuple+'/libcangjie-runtime.so';
+    put(python,'',0o755);
+    const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
+      if (cmd==='readelf' && args.join(' ')===${JSON.stringify('-W -V '+runtime)})
+        return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.38'))}};
+    `,{PATH:dir+'/bin:'+process.env.PATH},[],arch,'linux');
+    assert.equal(child.status,1,child.stderr);
+    assert.ok(child.stderr.includes(runtime+' requires GLIBC_2.38'),child.stderr);
+    const scan=calls.findIndex(({cmd})=>cmd==='readelf');
+    assert.deepEqual(calls.slice(0,scan).filter(({cmd})=>cmd===python).map(({args})=>args.slice(-2)),
+      [[runtime,'CJ_MCC_HandleReturnSafepoint']]);
+  });
+}
+
+for (const key of ['android-aarch64','ohos-aarch64','ohos-x86_64']) {
+  test(key+' stages the mobile Linux tuple using its sysroot',linux,t=>{
+    const dir=fixture(t),rt=runtimeFixture(dir,key);
+    const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
+      if(cmd==='cmake' && !env.RT_SYSROOT?.startsWith(${JSON.stringify(dir+'/target/')}))
+        throw Error('missing target sysroot');
+    `,{ANDROID_NDK_ROOT:dir+'/target',OHOS_SDK_HOME:dir+'/target'},[],'x64','linux');
+    assert.equal(child.status,0,child.stderr);
+    assert.ok(calls[0].args.includes('-DCJCJ_TARGET_PLATFORM='+key));
+    assert.ok(!calls.some(c=>c.cmd.includes('python')||c.cmd==='readelf'));
+    assert.ok(fs.existsSync(dir+'/out/modules/linux_'+key.replace('-','_')+'_cjnative/rt_obj.cjo'));
+  });
+}
 
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
 // The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
@@ -1856,26 +1864,22 @@ for(const [platform,arch,processor] of [['darwin-arm64','arm64','aarch64'],['dar
     assert.ok(calls.some(c=>c.cmd.endsWith('/llvm-objdump-19')&&c.args.includes('--exports-trie')));
   });
 
-  test.skip('Linux validates the stripped Darwin runtime without dlopen for '+platform,{ skip: 'superseded by pure-Cangjie binary guard' },linux,t=>{
-    const dir=fixture(t),out=dir+'/out',tuple=sdkPlatform(platform).tuple;
-    put(out+'/runtime/lib/'+tuple+'/libcangjie-runtime.dylib');
-    for(const name of ['thread','aio'])put(out+'/lib/'+tuple+'/libcangjie-'+name+'.a');
-    put(dir+'/bin/python3','',0o755);
-    const {child,calls}=darwinStage(dir,'build-runtime',['--platform',platform,'--sources',dir+'/src','--out',out],`
+  test('Linux validates the Darwin runtime without dlopen for '+platform,linux,t=>{
+    const dir=fixture(t),rt=runtimeFixture(dir,platform);
+    const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
       if(cmd.endsWith('/llvm-lipo-19'))return {status:0,stdout:'${arch}'};
       if(cmd.endsWith('/llvm-otool-19'))return {status:0,stdout:
         'cmd LC_ID_DYLIB name @rpath/libcangjie-runtime.dylib (offset 24) Load command 2 cmd LC_BUILD_VERSION platform 1 minos 12.0 ${arch==='arm64'?'Load command 3 cmd LC_CODE_SIGNATURE':''}'};
       if(cmd.endsWith('/llvm-nm-19'))return {status:0,stdout:'000000 T _CJ_MCC_HandleReturnSafepoint'};
     `,{...appleEnv,PATH:dir+'/bin'},[],'x64','linux');
     assert.equal(child.status,0,child.stderr);
-    const build=calls.find(c=>c.args.includes('--target'));
-    assert.equal(build.args[build.args.indexOf('--target')+1],'darwin-'+processor);
-    assert.equal(build.args[build.args.indexOf('--target-sysroot')+1],appleEnv.MACOS_SDK_ROOT);
-    assert.equal(build.cc,'/usr/bin/clang-19');
-    assert.equal(build.strip,'/usr/bin/llvm-strip-19');
-    assert.equal(build.linker,'/usr/bin/ld64.lld-19');
+    const build=calls.find(c=>c.cmd==='cmake'&&c.args.includes('-S'));
+    assert.ok(build.args.includes('-DCJCJ_TARGET_PLATFORM='+platform));
+    assert.ok(build.args.includes('-DCJCJ_AR=/usr/bin/llvm-ar-19'));
+    assert.ok(build.args.includes('-D_cjcj_clang=/usr/bin/clang-19'));
+    assert.equal(build.home,rt.sdk);
     assert.equal(build.sdk,appleEnv.MACOS_SDK_ROOT);
-    assert.equal(build.ldflags,'-fuse-ld=lld /fixture/compiler-rt/libclang_rt.osx.a');
+    assert.ok(fs.existsSync(dir+'/out/modules/'+sdkPlatform(platform).tuple+'/rt_obj.cjo'));
     assert.equal(calls.some(c=>c.cmd==='rcodesign'),arch==='arm64');
     assert.ok(!calls.some(c=>c.cmd.endsWith('/load') || c.cmd==='xcrun'));
     assert.equal(calls.at(-1).args[0],'-gU');
@@ -1924,14 +1928,11 @@ test('Apple SDK packing prunes all three SDKs and unpack exports the archived ve
   assert.equal(fs.readFileSync(github,'utf8'),'MACOS_SDK_ROOT='+cache+'/MacOSX.sdk\nMACOS_SDK_VERSION=15.3\n');
 });
 
-test.skip('Darwin runtime rejects incorrect Mach-O metadata and missing exports',{ skip: 'superseded by pure-Cangjie binary guard' },linux,t=>{
+test('Darwin runtime rejects incorrect Mach-O metadata and missing exports',linux,t=>{
   for(const [bad,error] of [['arch',/expected only arm64/],['signature',/missing arm64 signature/],
     ['id',/wrong Darwin runtime install name/],['version',/expected macOS 12.0/],['symbol',/missing CJ_MCC/]]){
-    const dir=fixture(t),out=dir+'/out',tuple=sdkPlatform('darwin-arm64').tuple;
-    put(out+'/runtime/lib/'+tuple+'/libcangjie-runtime.dylib');
-    for(const name of ['thread','aio'])put(out+'/lib/'+tuple+'/libcangjie-'+name+'.a');
-    put(dir+'/bin/python3','',0o755);
-    const {child}=darwinStage(dir,'build-runtime',['--platform','darwin-arm64','--sources',dir+'/src','--out',out],`
+    const dir=fixture(t),rt=runtimeFixture(dir,'darwin-arm64');
+    const {child}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
       const bad='${bad}';
       if(cmd.endsWith('/llvm-lipo-19'))return {status:0,stdout:bad==='arch'?'arm64 x86_64':'arm64'};
       if(cmd.endsWith('/llvm-otool-19'))return {status:0,stdout:
@@ -2048,36 +2049,27 @@ test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:proce
   assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
 });
 
-test.skip('Intel runtime loads thin runtime library without boundscheck',{ skip: 'superseded by pure-Cangjie binary guard' },{skip:process.platform==='win32'},t=>{
-  const dir=fixture(t),src=dir+'/sources',out=dir+'/runtime',tuple='darwin_x86_64_cjnative';
-  const lib=out+'/runtime/lib/'+tuple;
+test('Intel runtime loads thin runtime library without boundscheck',{skip:process.platform==='win32'},t=>{
+  const dir=fixture(t),rt=runtimeFixture(dir,'darwin-x64');
+  const lib=dir+'/out/runtime/lib/darwin_x86_64_cjnative';
   const python=dir+'/bin/python3';
-  put(python,'#!/bin/sh\nexit 0\n',0o755);
-  put(lib+'/libcangjie-runtime.dylib');
-  for(const name of ['libcangjie-thread.a','libcangjie-aio.a'])put(out+'/lib/'+tuple+'/'+name);
-  const {child,calls}=darwinStage(dir,'build-runtime',['--platform','darwin-x64','--sources',src,'--out',out],`
+  put(python,'',0o755);
+  const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
+    if(cmd==='otool')return {status:0,stdout:
+      'cmd LC_ID_DYLIB name @rpath/libcangjie-runtime.dylib (offset 24) Load command 2 cmd LC_BUILD_VERSION platform 1 minos 12.0 '};
+    if(cmd==='nm')return {status:0,stdout:'T _CJ_MCC_HandleReturnSafepoint'};
     if(cmd==='xcrun')return {status:0,stdout:'/fixture/MacOSX.sdk'};`,
     {PATH:dir+'/bin:'+process.env.PATH});
   assert.equal(child.status,0,child.stderr);
-  const invocations=calls.filter(c=>c.args.includes('build.py'));
-  assert.deepEqual(invocations.map(c=>c.cmd),[python,python]);
-  assert.deepEqual(invocations[0].args.slice(0,2),['-I','-c']);
-  assert.match(invocations[0].args[2],/platform\.machine = lambda: "x86_64"/);
-  assert.deepEqual(invocations[1].args,['-I','build.py','install','--prefix',out]);
-  assert.deepEqual(invocations[0].args.slice(4,7),['build','--target','native']);
-  assert.match(fs.readFileSync(out+'.work/runtime.cmake','utf8'),/^set\(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE\)$/m);
-  for(const c of invocations){assert.equal(c.arch,'x86_64');assert.equal(c.processor,'x86_64');}
+  assert.ok(calls[0].args.includes('-DCJCJ_TARGET_PLATFORM=darwin-x64'));
   assert.equal(fs.existsSync(lib+'/libboundscheck.dylib'),false);
   assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),[
     ['-archs',lib+'/libcangjie-runtime.dylib']]);
-  const cc=calls.find(c=>c.cmd==='/usr/bin/clang++').args,i=cc.indexOf('-arch');
-  assert.ok(i>=0);assert.equal(cc[i+1],'x86_64');
-  assert.deepEqual(calls.filter(c=>c.cmd===out+'.work/load').map(c=>c.args),[
-    [lib+'/libcangjie-runtime.dylib','CJ_MCC_HandleReturnSafepoint']]);
-  const probe=calls.findIndex(c=>c.cmd==='arch');
-  assert.ok(probe>calls.indexOf(invocations[1])&&probe<calls.findIndex(c=>c.cmd===out+'.work/load'));
-  assert.deepEqual(calls.filter(c=>c.cmd==='arch').map(c=>c.args),[['-x86_64','/usr/bin/true']]);
+  const probes=calls.filter(c=>c.cmd==='arch');
+  assert.deepEqual(probes[0].args,['-x86_64','/usr/bin/true']);
+  assert.deepEqual(probes[1].args.slice(0,2),['-x86_64',python]);
+  assert.deepEqual(probes[1].args.slice(-2),[lib+'/libcangjie-runtime.dylib','CJ_MCC_HandleReturnSafepoint']);
 });
 
 test('driver toolchains omit boundscheck link arguments',()=>{
@@ -2214,7 +2206,20 @@ test('release fetches cross compiler inputs only for native std targets and stdx
   assert.deepEqual(jobs['cross-std-linux-from-core'].steps,steps);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].steps,steps);
   fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');put(dir+'/stage2/runtime.ref','selected-runtime');
-  const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||s.run?.includes('build/build-stdlib.mjs')).map(s=>s.run).join('\n');
+  const components = steps.filter(s => s.if?.includes("matrix.targets[0] == 'wasm32-wasi'") && s.run);
+  assert.equal(components.length, 2);
+  const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||s.name==='Build cross runtime and stdlib').map(s=>s.run).join('\n');
+  const componentTargets = ['wasm32-wasip2', 'wasm32-wasip3'];
+  for (const target of componentTargets) put(dir+'/'+target+'-std/lib/'+target.replace('-','_')+'_cjnative/wasm-toolchain.id','cjw2-fixture');
+  const checked = spawnSync('bash', ['-eu','-c', 'node(){ echo "$@"; }\n' + components.map(s=>s.run).join('\n')], {cwd,encoding:'utf8'});
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.deepEqual(checked.stdout.trim().split('\n'), [
+    'build/setup.mjs cross-sdk --kind wasip2 --sdk ../stage2 --out ../component-sdk',
+    ...componentTargets.flatMap(target => [
+      `build/build-runtime.mjs --sdk ../stage2 --cross ${target} --sources ../src --out ../${target}-runtime`,
+      `build/build-stdlib.mjs --sdk ../stage2 --cross ${target} --sources ../src --runtime ../${target}-runtime --out ../${target}-std`,
+    ]),
+  ]);
   // Execute the actual bash branches; intercept only the external producers.
   const plan=computeReleasePlan({bootstrap:'full'});
   assert.equal(plan.cross_darwin_matrix.include.length,3);
@@ -2422,6 +2427,8 @@ for(const os of ['wasi','js']){
     put(dir+'/sysroot/lib/wasm32-wasi-threads/libc.a','threaded libc');
     const archive='runtime/lib/'+tuple+'/libcangjie-runtime.a';
     put(rt+'/'+archive,'default');put(rt+'/install-ON/'+archive,'threads');
+    put(rt+'/modules/'+tuple+'/rt_wasm.cjo','default module');
+    put(rt+'/install-ON/modules/'+tuple+'/rt_wasm.cjo','threads module');
     put(sdk+'/third_party/llvm/bin/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
     cli('build-stdlib',['--cross',profile,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot'},hardware(dir,16,4));
@@ -2430,6 +2437,11 @@ for(const os of ['wasi','js']){
     assert.equal(fs.readFileSync(out+'/install-ON/lib/'+tuple+'/libcangjie-std-core.a','utf8'),'threads');
     assert.equal(fs.readFileSync(out+'/'+archive,'utf8'),'default');
     assert.equal(fs.readFileSync(out+'/install-ON/'+archive,'utf8'),'threads');
+    for (const [prefix, mode] of [['', 'default'], ['install-ON/', 'threads']]) {
+      assert.equal(fs.readFileSync(out+'/'+prefix+'modules/'+tuple+'/rt_wasm.cjo','utf8'),mode+' module');
+      assert.equal(fs.readFileSync(out+'/'+prefix+'lib/'+tuple+'/libcangjie-runtime.a','utf8'),mode);
+    }
+    assert.match(fs.readFileSync(out+'/lib/'+tuple+'/wasm-toolchain.id','utf8'),/^cjw2-[0-9a-f]{32}\n$/);
     if(os==='js')assert.equal(fs.readFileSync(path.join(out,'install-ON',path.dirname(archive),'libc.a'),'utf8'),'threaded libc');
     assert.equal(fs.existsSync(out+'/tools/wasm/run_wasi.mjs'),os==='wasi');
   });

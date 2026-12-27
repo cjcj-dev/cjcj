@@ -238,6 +238,7 @@ public open class Linux_CJNATIVE <: Gnu {
                 tool.AppendArg("-l:libcangjie-runtime.a")
                 tool.AppendArg("-l:libcangjie-thread.a")
             }
+            if (NeedsStaticCxxSupport()) { tool.AppendArg("-lstdc++") }
             tool.AppendArg("-lpthread")
             tool.AppendArg("-ldl")
             tool.AppendArg("-lm")

@@ -159,7 +159,7 @@ export function seedReleaseAvailable({ repo = DEFAULT_SEED_RELEASE.repo, version
 }
 
 /**
- * Downloads and verifies each platform's seed archive into `<out>/<platform>/RELEASE_SEED_ARCHIVE`.
+ * Downloads and verifies the published tarball or Windows ZIP under `<out>/<platform>/`.
  * Every published checksum file must agree with the archive's sha256 (at least one is required).
  * `download(url, dest)` is injectable for tests.
  */
@@ -188,7 +188,7 @@ export async function fetchReleaseSeed({ repo = DEFAULT_SEED_RELEASE.repo, versi
         verified++;
       }
       if (!verified) throw Error(`no checksum file verified ${archive}`);
-      const dest = path.join(dir, RELEASE_SEED_ARCHIVE);
+      const dest = path.join(dir, archive.endsWith('.zip') ? 'release-sdk.zip' : RELEASE_SEED_ARCHIVE);
       fs.renameSync(archivePath, dest);
       log(`seed ${platform}: ${archive} sha256=${actual} (verified by ${checksums.join(', ')})`);
       return { platform, archive, sha256: actual, path: dest };

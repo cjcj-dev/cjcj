@@ -1,28 +1,19 @@
 package cjcj::codegen
 
 import cjcj::chir.IntrinsicKind
-import cjcj::option.{ArchType, GlobalOptions, OSType}
+import cjcj::option.GlobalOptions
 import std.collection.{ArrayList, HashMap}
-
-private func IsNative64BitRuntimeTarget(options: GlobalOptions): Bool {
-    let target = options.target
-    let is64Bit = target.arch == ArchType.X86_64 || target.arch == ArchType.AARCH64 ||
-        target.arch == ArchType.ARM64
-    let isNativeOS = target.os == OSType.LINUX || target.os == OSType.DARWIN ||
-        target.os == OSType.IOS || target.os == OSType.WINDOWS
-    return is64Bit && isNativeOS
-}
 
 // Every supported native 64-bit runtime supplies the sync_live scheduler hooks.
 internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
-    return options.IsCangjieRuntimeABI() && IsNative64BitRuntimeTarget(options)
+    return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
 }
 
 // Direct metadata entry points use the native 64-bit TypeInfo layout. Keep a
 // module marker for the LLVM lowering pass so it can distinguish these calls
 // from legacy-C modules without guessing from symbol names alone.
 internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
-    return options.IsCangjieRuntimeABI() && IsNative64BitRuntimeTarget(options)
+    return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
 }
 
 // sync_live.cj uses i64 object addresses. The fast entries below have no
@@ -148,7 +139,7 @@ internal func CangjieRuntimeTypeKindPredicates(kind: IntrinsicKind): Array<Strin
 extend IRBuilder2 {
     // Returns the function to call instead of legacyName, or None when the call keeps legacyName.
     internal func DirectRuntimeSymbol(legacyName: String): Option<String> {
-        if (!GetCGContext().GetCompileOptions().IsCangjieRuntimeABI() || !HasDirectMetadataLayout()) {
+        if (!HasDirectRuntimeABI(GetCGContext().GetCompileOptions())) {
             return None
         }
         if (legacyName == "CJ_MCC_ReferenceNanoTime" && HasLiveRuntimeABI(GetCGContext().GetCompileOptions())) {
@@ -156,11 +147,6 @@ extend IRBuilder2 {
             return Some("_CN8rt_sched19schedMonotonicNanosHv")
         }
         return DirectMetadataQuery(legacyName)
-    }
-
-    private func HasDirectMetadataLayout(): Bool {
-        let arch = GetCGContext().GetCompileOptions().target.arch
-        return arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
     }
 
     // Returns None when CallIntrinsicFunction handles the intrinsic.
@@ -179,7 +165,7 @@ extend IRBuilder2 {
             return Some(CallCangjieSleep(argument))
         }
         // CallIntrinsicFunction selects the direct metadata query.
-        if (HasDirectMetadataLayout()) { return None }
+        if (HasDirectRuntimeABI(options)) { return None }
         let predicates = CangjieRuntimeTypeKindPredicates(kind)
         if (predicates.isEmpty() ||
             unsafe { LLVMGetTypeKind(LLVMTypeOf(argument)) } != BUILDER_LLVM_POINTER_TYPE_KIND) {

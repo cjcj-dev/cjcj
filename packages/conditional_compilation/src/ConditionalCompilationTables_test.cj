@@ -1,10 +1,28 @@
 package cjcj::conditional_compilation
 
+import cjcj::option.{EnvironmentType, GlobalOptions, OSType}
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class ConditionalCompilationTablesTest {
+    @TestCase
+    func mobileAliasesPreserveLinuxKernelConditions(): Unit {
+        for ((env, name) in [(EnvironmentType.ANDROID, "Android"), (EnvironmentType.OHOS, "OHOS")]) {
+            let options = GlobalOptions()
+            options.target.os = OSType.LINUX
+            options.target.env = env
+            let conditions = ConditionalCompilation(options)
+            let kernel = conditions.ResolveJudgeCondition(OS_STR, "Linux")
+            @Expect(kernel.relatedInfo, Some("Linux"))
+            let mobile = conditions.ResolveJudgeCondition(OS_STR, name)
+            @Expect(mobile.conditionStr, ENV_STR)
+            @Expect(mobile.relatedInfo, Some(mobile.rightValue))
+            let other = conditions.ResolveJudgeCondition(OS_STR, if (name == "Android") { "OHOS" } else { "Android" })
+            @Expect(other.relatedInfo != Some(other.rightValue))
+        }
+    }
+
     @TestCase
     func backendAcceptsBothCjcjAndCjnativeSpellings(): Unit {
         @Expect(ConditionSupportsValue(BACKEND_STR, "cjcj"))

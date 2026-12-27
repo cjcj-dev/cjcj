@@ -883,36 +883,36 @@ export function stdlibBuildFlags(stage, cross) {
   flags.push('--build-args=--warn-off=deprecated');
   return flags;
 }
-export function hasSelfhostRuntime(sdk, tuple) {
-  const shared = ['.so', '.dylib', '.dll'].some((suffix) =>
-    fs.existsSync(path.join(sdk, 'runtime/lib', tuple, 'libcangjie-runtime' + suffix)),
-  );
-  return fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo')) &&
-    shared && fs.existsSync(path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'));
+function runtimeLibraries(tuple) {
+  const shared = tuple.startsWith('windows_') ? ['.dll', '.dll.a'] :
+    [/^(darwin|ios)_/.test(tuple) ? '.dylib' : '.so'];
+  return [
+    ...shared.map(suffix => path.join('runtime/lib', tuple, 'libcangjie-runtime' + suffix)),
+    ...['runtime', 'thread', 'aio'].map(lib => path.join('lib', tuple, 'libcangjie-' + lib + '.a')),
+  ];
 }
+
+function copyRuntimeModules(sdk, dest, tuple) {
+  const src = path.join(sdk, 'modules', tuple);
+  if (!fs.existsSync(path.join(src, 'rt_obj.cjo'))) return;
+  ensureDir(dest);
+  for (const name of fs.readdirSync(src).filter(entry => /^rt_.*\.cjo$/.test(entry)))
+    copyTree(path.join(src, name), path.join(dest, name));
+}
+
+export function hasSelfhostRuntime(sdk, tuple) {
+  return fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo')) &&
+    runtimeLibraries(tuple).every(file => fs.existsSync(path.join(sdk, file)));
+}
+
 export function overlaySelfhostRuntime(sdk, dest, tuple, { includeModules = false } = {}) {
-  if (!hasSelfhostRuntime(sdk, tuple)) return false;
-  const shared = fs.readdirSync(path.join(sdk, 'runtime/lib', tuple))
-    .find((name) => /^libcangjie-runtime\.(?:so|dylib|dll)$/.test(name));
-  copyTree(path.join(sdk, 'runtime/lib', tuple, shared), path.join(dest, 'runtime/lib', tuple, shared));
-  copyTree(
-    path.join(sdk, 'lib', tuple, 'libcangjie-runtime.a'),
-    path.join(dest, 'lib', tuple, 'libcangjie-runtime.a'),
-  );
-  for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
-    const file = path.join(sdk, 'lib', tuple, name);
-    if (fs.existsSync(file)) copyTree(file, path.join(dest, 'lib', tuple, name));
-  }
-  if (includeModules) {
-    const modSrc = path.join(sdk, 'modules', tuple);
-    const modDest = path.join(dest, 'modules', tuple);
-    ensureDir(modDest);
-    for (const name of fs.readdirSync(modSrc).filter((entry) => /^rt_.*\.cjo$/.test(entry)).sort()) {
-      copyTree(path.join(modSrc, name), path.join(modDest, name));
-    }
-  }
+  if (!fs.existsSync(path.join(sdk, 'modules', tuple, 'rt_obj.cjo'))) return false;
+  if (!hasSelfhostRuntime(sdk, tuple)) throw Error('incomplete selfhost runtime for ' + tuple);
+  for (const file of runtimeLibraries(tuple)) copyTree(path.join(sdk, file), path.join(dest, file));
+  if (includeModules) copyRuntimeModules(sdk, path.join(dest, 'modules', tuple), tuple);
   return true;
 }
+
 export function stdlibDisposableOptimization(stage, cross) {
   return !cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild') ? '-O1' : null;
 }
@@ -1042,7 +1042,6 @@ async function buildStdPass(options, crossSdk) {
     const rt = 'runtime/lib/' + tuple + '/libcangjie-runtime.a';
     // cjc validates the target module directory before compiling std.core.
     ensureDir(sdk + '/modules/' + tuple);
-    run(bin + '/llvm-ar', ['s', sdk + '/' + rt]);
     const p3 = cross === 'wasm32-wasip3';
     const component = p3 || cross === 'wasm32-wasip2';
     const threaded = !component && fs.existsSync(runtime + '/install-ON/' + rt);
@@ -1053,6 +1052,13 @@ async function buildStdPass(options, crossSdk) {
     for (const prefix of threaded ? ['', 'install-ON/'] : ['']) {
       const install = path.join(sdk, prefix);
       if (prefix) copyTree(runtime + '/' + prefix + rt, install + '/' + rt);
+      run(bin + '/llvm-ar', ['s', install + '/' + rt]);
+      const runtimeModule = 'modules/' + tuple + '/rt_wasm.cjo';
+      if (fs.existsSync(path.join(runtime, runtimeModule))) {
+        copyTree(path.join(runtime, prefix, runtimeModule), path.join(install, runtimeModule));
+        copyTree(path.join(install, rt), path.join(install, lib, 'libcangjie-runtime.a'));
+        inputs.push(prefix + runtimeModule);
+      }
       if (cmakeGuest) {
         const guest = work + (prefix ? '/wasm-threads' : '/wasm');
         const args =
@@ -1160,6 +1166,7 @@ async function buildStdPass(options, crossSdk) {
       ensureDir(sdk + '/modules');
       rmrf(sdk + '/modules/' + tuple);
       fs.symlinkSync(modules, sdk + '/modules/' + tuple, 'dir');
+      copyRuntimeModules(runtime, modules, tuple);
       buildArgs.push(
         ...(darwinCross ? darwinBuildPyArgs(darwinCross) : darwinStdTargetArgs(env)),
         '--target-lib=' + stdlibBuildDir + '/lib',
@@ -1174,6 +1181,7 @@ async function buildStdPass(options, crossSdk) {
       ensureDir(sdk + '/modules');
       rmrf(sdk + '/modules/' + tuple);
       fs.symlinkSync(modules, sdk + '/modules/' + tuple, 'dir');
+      copyRuntimeModules(runtime, modules, tuple);
       buildArgs.push(
         '--target',
         'windows-x86_64',
@@ -1197,8 +1205,8 @@ async function buildStdPass(options, crossSdk) {
         arch;
       for (const rel of roots)
         copyTree(runtime + '/' + rel, snapPrefix + '/' + rel);
-      // Native Linux final-stdlib runs the Stage-2 compiler (default --runtime-abi=cangjie).
-      // Prefer the pure-Cangjie selfhost runtime staged inside --sdk over Stage-0 OFF --runtime.
+      // During bootstrap --runtime supplies the seed libraries. The final pass
+      // uses the pure runtime installed in the Stage 2 SDK.
       if (options.stage === 'final-stdlib') {
         overlaySelfhostRuntime(sdk, snapPrefix, tuple);
       }
@@ -1218,6 +1226,7 @@ async function buildStdPass(options, crossSdk) {
     const link = sdk + '/modules/' + tuple;
     rmrf(link);
     fs.symlinkSync(modules, link, 'dir');
+    copyRuntimeModules(runtime, modules, tuple);
     const norm = (value) => stdlibCmakePath(value, platform.os);
     buildArgs.push(
       '--target',
@@ -1285,13 +1294,14 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, bu
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (!cross && fs.existsSync(runtime + '/include'))
     copyTree(runtime + '/include', out + '/runtime/include');
-  if (!cross && options.stage === 'final-stdlib') {
-    overlaySelfhostRuntime(sdk, out, tuple, { includeModules: true });
-  }
   if (cross) {
     const rel = roots[0] + '/libcangjie-ast-support.a';
     copyTree(sdk + '/' + rel, out + '/' + rel);
   }
   installStd(install, out, tuple);
+  if (cross || options.stage === 'final-stdlib') {
+    // A cross compiler runs on the host. Its target modules come from --runtime.
+    overlaySelfhostRuntime(cross || darwinSdk || winCrossSdk ? runtime : sdk, out, tuple, { includeModules: true });
+  }
 }
 if (main(import.meta.url)) await buildStd(parseCliArgs());
