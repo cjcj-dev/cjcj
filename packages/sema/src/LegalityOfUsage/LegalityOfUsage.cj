@@ -821,12 +821,14 @@ public func CheckLegalityOfUsage(
     // Reference legality desugars C-function lambdas and updates the checking stack.
     TypeCheckReferenceCheckLegalityOfReference(diag, typeManager, impl, ctx, pkg)
     CheckCFuncLambdaExternalGenerics(ctx, typeManager, diag, pkg)
+    CheckFinalVariadicEnumArguments(pkg, diag)
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
     EmitLegalityOfUsage(diag, result)
     result.staticMemberGenericIssues.clear()
     // Deprecation override checks populate isolated worker subtype caches when run in parallel.
     RunByFileWithTypeManager(pkg.files, diag, typeManager, DiagnosticJobsForPass(diag, threadNum), { file, workerDiag, workerTm =>
-        TypeCheckReferenceCheckUsageOfDeprecated(workerDiag, workerTm, file)
+        TypeCheckReferenceCheckUsageOfDeprecated(workerDiag, workerTm, file,
+            context: ctx, checkSafety: IsUnsafeBackend(opts.backend))
     })
     // Initialization publishes AST attributes used by subsequent checks.
     CheckInitialization(ctx, diag, pkg, opts: opts)

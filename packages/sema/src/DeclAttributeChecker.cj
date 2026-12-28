@@ -187,7 +187,8 @@ private class DeclAttributeCheckerImpl {
                         mutModifier,
                         extendedDeclValue.identifier.Val()
                     ).Emit()
-                } else if (let Some(extendedTy) <- extendDecl.GetTy() && extendedTy.IsPrimitive()) {
+                } else if (let Some(extendedTy) <- extendDecl.GetTy() && (extendedTy.IsPrimitive() ||
+                    (member.IsFunc() && !extendedTy.IsStruct() && extendedTy.IsImmutableType()))) {
                     DiagnoseRefactor(
                         diag,
                         BasicDiagKindRefactor.sema_invalid_mut_modifier_extend_of_struct,

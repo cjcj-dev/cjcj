@@ -616,7 +616,15 @@ extend TypeChecker {
         ClearInvalidTypeCheckCache(ctx, le, target)
         ctx.lastTargetTypeMap[le] = target
         if (target.IsAny() || (le.TestAttr(Attribute.C) && target.IsCType())) {
-            le.SetTy(Synthesize(ctx, SynPos.EXPR_ARG, le))
+            // A speculative generic call may have cached a join that masks
+            // pending literals in the branches. There is no return context here.
+            if (ctx.funcArgReachable.contains(le)) {
+                ResetLambdaForReinfer(ctx, le)
+                le.SetTy(SynLamExpr(ctx, le))
+                ctx.SkipSynForCorrectTy(le)
+            } else {
+                le.SetTy(Synthesize(ctx, SynPos.EXPR_ARG, le))
+            }
             let _ = ReplaceIdealTy(impl.typeManager, le, diag: impl.diag)
             return Ty.IsTyCorrect(le.GetTy())
         }

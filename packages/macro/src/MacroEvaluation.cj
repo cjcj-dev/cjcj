@@ -137,13 +137,22 @@ private func skipBracketedTokens(tokens: ArrayList<Token>, startIndex: Int64, op
     return idx
 }
 
-private func skipAnnotationTokens(tokens: ArrayList<Token>): Int64 {
+// String fragments participate in expansion order, but do not introduce a macro scope.
+internal func macroContextParent(call: MacroCall): Option<MacroCall> {
+    return if (call.isForInterpolation) { call.parentMacroCall } else { Some(call) }
+}
+
+internal func skipAnnotationTokens(tokens: ArrayList<Token>): Int64 {
     var idx: Int64 = 0
     if (idx < tokens.size && tokens[idx].Value() == "@") {
         idx++
     }
     if (idx < tokens.size && IsIdentifierOrContextualKeyword(tokens[idx].kind)) {
         idx++
+        while (idx + 1 < tokens.size && tokens[idx].kind == TokenKind.DOT &&
+            IsIdentifierOrContextualKeyword(tokens[idx + 1].kind)) {
+            idx += 2
+        }
     }
     idx = skipBracketedTokens(tokens, idx, TokenKind.LSQUARE, TokenKind.RSQUARE)
     while (idx < tokens.size && tokens[idx].kind == TokenKind.NL) {
@@ -1023,6 +1032,7 @@ public class MacroEvaluation {
         tmpMacExpr.curFile = macCall.RequireNode().curFile
         let tmpMacCall = MacroCall(tmpMacExpr)
         tmpMacCall.isForInterpolation = true
+        tmpMacCall.parentMacroCall = macCall.parentMacroCall
         let tmpInvocation = tmpMacCall.RequireInvocation()
         appendTokens(tmpInvocation.args, GetTokensFromString(interpStr, ci.GetDiag()))
         CreateMacroCallTree(tmpMacCall)
@@ -1033,7 +1043,6 @@ public class MacroEvaluation {
         var childIdx: Int64 = 0
         while (childIdx < tmpMacCall.children.size) {
             let nestedChild = tmpMacCall.children[childIdx]
-            nestedChild.parentMacroCall = Some(macCall)
             macCall.children.add(nestedChild, at: childIdx)
             childIdx++
         }
@@ -1060,7 +1069,7 @@ public class MacroEvaluation {
         let interpExpr = MacroExpandExpr()
         interpExpr.curFile = parentMacCall.RequireNode().curFile
         let interpCall = MacroCall(interpExpr)
-        interpCall.parentMacroCall = Some(parentMacCall)
+        interpCall.parentMacroCall = macroContextParent(parentMacCall)
         interpCall.isForInterpolation = true
         interpCall.strKind = token.kind
 
@@ -1120,7 +1129,7 @@ public class MacroEvaluation {
             return
         }
         let child = MacroCall(decl)
-        child.parentMacroCall = Some(macCall)
+        child.parentMacroCall = macroContextParent(macCall)
         macCall.children.add(child)
         if (diag.GetErrorCount() > errCnt) {
             child.status = MacroEvalStatus.FAIL

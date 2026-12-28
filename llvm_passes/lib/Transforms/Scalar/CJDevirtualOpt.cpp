@@ -465,6 +465,18 @@ static bool tryInferSubType(DevirtualCallData &CallData) {
       // true. Otherwise, the subtype is unknown.
       if (getExactExtensionDef(Klass0, Klass1) == nullptr)
         continue;
+      if (K1.hasTypeTempate()) {
+        unsigned Count = K1.getTypeArgNum();
+        if (!K0.hasTypeTempate() || !Count || K0.getTypeArgNum() != Count ||
+            !hasTypeInfoList(Klass0, CIT_TYPE_ARG, Count) ||
+            !hasTypeInfoList(Klass1, CIT_TYPE_ARG, Count))
+          continue;
+        bool SameArgs = true;
+        for (unsigned I = 0; I < Count; ++I)
+          SameArgs &= K0.getTypeArg(I) == K1.getTypeArg(I);
+        if (!SameArgs)
+          continue;
+      }
     } else if (K1.isFunction()) {
       Result = isFunctionSubType(K0, K1);
     } else {

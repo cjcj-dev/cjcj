@@ -87,6 +87,9 @@ extend TypeChecker {
             InferArrayStaticAccess(ctx, ma)
         } else if (builtInDecl.IsType(BuiltInType.POINTER) || builtInDecl.IsType(BuiltInType.CSTRING)) {
             CheckExtendField(ctx, ma)
+        } else if (builtInDecl.IsType(BuiltInType.CFUNC)) {
+            ma.SetTy(TypeManager.GetInvalidTy())
+            DiagMemberAccessNotFound(impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
         }
     }
 

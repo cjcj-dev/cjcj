@@ -272,7 +272,7 @@ extend Translator {
         lambdaWrapperCounter++
 
         let lambdaParamTypes = instFuncType.instParamTys.clone()
-        if (!funcDecl.TestAttr(AstAttribute.STATIC)) {
+        if (thisObj.isSome()) {
             if (lambdaParamTypes.isEmpty()) {
                 throw IllegalStateException("faithful AST2CHIR member wrapper expected receiver parameter")
             }
@@ -344,8 +344,9 @@ extend Translator {
         let specialized = Specialization(ref, funcDecl, None)
         let instTypeArgs = if (specialized.isSome()) { ArrayList<ChirTypeId>() } else { instFuncType.instantiatedTypeArgs }
         let callee = specialized ?? GetSymbolTable(instFuncType.originalFuncDecl)
+        let receiver: Option<ChirTypeId> = if (instFuncType.thisType == ARENA_INVALID_ID) { None } else { Some(instFuncType.thisType) }
         return emit.CreateApply(instFuncType.instRetTy, callee, Call(args: args,
-            instTypeArgs: instTypeArgs, thisType: Some(instFuncType.thisType)), CurrentBlock())
+            instTypeArgs: instTypeArgs, thisType: receiver), CurrentBlock())
     }
 
     public func GenerateInvokeCallContext(instFuncType: FaithfulInstCalleeInfo, caller: IrVal,

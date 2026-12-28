@@ -994,7 +994,7 @@ public func IsIrrefutablePattern(pattern: Pattern): Bool {
     if (let Some(enumPattern) <- (pattern as EnumPattern)) {
         if (let Some(enumTy) <- ((pattern.GetTy() ?? TypeManager.GetInvalidTy()) as EnumTy)) {
             if (let Some(enumDecl) <- enumTy.declPtr) {
-                if (enumDecl.constructors.size == 1) {
+                if (!enumTy.IsNonExhaustive() && enumDecl.constructors.size == 1) {
                     for (subPattern in enumPattern.patterns) {
                         if (!IsIrrefutablePattern(subPattern)) {
                             return false

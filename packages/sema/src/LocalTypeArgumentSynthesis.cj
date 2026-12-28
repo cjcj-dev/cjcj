@@ -11,6 +11,7 @@ public class LocTyArgSynArgPack {
     public let argTys: ArrayList<Ty> = ArrayList<Ty>()
     public let paramTys: ArrayList<Ty> = ArrayList<Ty>()
     public let argBlames: ArrayList<Blame> = ArrayList<Blame>()
+    internal let results = ArrayList<(Ty, Ty)>()
     public var funcRetTy: Option<Ty> = None
     public var retTyUB: Option<Ty> = None
     private var storedRetBlame: Option<Blame> = None
@@ -269,6 +270,7 @@ public class LocalTypeArgumentSynthesis {
         for (paramTy in argPack.paramTys) {
             this.argPack.paramTys.add(paramTy)
         }
+        this.argPack.results.add(all: argPack.results)
         this.argPack.funcRetTy = argPack.funcRetTy
         this.argPack.retTyUB = argPack.retTyUB
         this.needDiagMsg = needDiagMsg
@@ -279,7 +281,98 @@ public class LocalTypeArgumentSynthesis {
         }
     }
 
+    // Partition only after a comparison branches. Most calls have one candidate
+    // and need no graph. Bounds and comparisons sharing a variable stay together.
+    private func SplitGroups(): ArrayList<LocTyArgSynArgPack> {
+        let vars = argPack.tyVarsToSolve
+        let labels = HashMap<Int64, Int64>()
+        for (v in vars) { labels[v.objectId] = v.objectId }
+        let connect = { related: ArrayList<GenericsTy> =>
+            if (!related.isEmpty()) {
+                let first = labels[related[0].objectId]
+                for (v in related) {
+                    let old = labels[v.objectId]
+                    if (old == first) { continue }
+                    for (other in vars) {
+                        if (labels[other.objectId] == old) { labels[other.objectId] = first }
+                    }
+                }
+            }
+        }
+        for (v in vars) {
+            let related = ArrayList<GenericsTy>([v])
+            for (bound in v.upperBounds) { related.add(all: bound.GetGenericTyArgs(vars)) }
+            connect(related)
+        }
+        let pairs = ArrayList<(Ty, Ty)>()
+        for (i in 0..argPack.argTys.size) { pairs.add((argPack.argTys[i], argPack.paramTys[i])) }
+        if ((let Some(ret) <- argPack.funcRetTy) && (let Some(expected) <- argPack.retTyUB) &&
+            Ty.IsTyCorrect(ret) && ret.HasGeneric() && Ty.IsTyCorrect(expected)) {
+            AddResultPairs(ret, expected, pairs)
+        }
+        let owners = ArrayList<Int64>()
+        for ((actual, expected) in pairs) {
+            let related = actual.GetGenericTyArgs(vars)
+            related.add(all: expected.GetGenericTyArgs(vars))
+            connect(related)
+            owners.add(if (related.isEmpty()) { vars[0].objectId } else { related[0].objectId })
+        }
+        let groups = ArrayList<LocTyArgSynArgPack>()
+        let indexed = HashMap<Int64, LocTyArgSynArgPack>()
+        for (v in vars) {
+            let key = labels[v.objectId]
+            if (!indexed.contains(key)) {
+                let pack = LocTyArgSynArgPack()
+                groups.add(pack)
+                indexed[key] = pack
+            }
+            indexed[key].tyVarsToSolve.add(v)
+        }
+        for (i in 0..pairs.size) {
+            let pack = indexed[labels[owners[i]]]
+            if (i < argPack.argTys.size) {
+                pack.argTys.add(pairs[i][0])
+                pack.paramTys.add(pairs[i][1])
+                if (needDiagMsg) { pack.argBlames.add(argPack.argBlames[i]) }
+            } else {
+                pack.results.add(pairs[i])
+                if (needDiagMsg) { pack.retBlame = argPack.retBlame }
+            }
+        }
+        return groups
+    }
+
+    private func AddResultPairs(actual: Ty, expected: Ty, pairs: ArrayList<(Ty, Ty)>): Unit {
+        if (actual.IsTuple() && expected.IsTuple() && actual.typeArgs.size == expected.typeArgs.size) {
+            for (i in 0..actual.typeArgs.size) {
+                AddResultPairs(actual.typeArgs[i], expected.typeArgs[i], pairs)
+            }
+        } else {
+            pairs.add((actual, expected))
+        }
+    }
+
+    private func SolveGroups(groups: ArrayList<LocTyArgSynArgPack>, partial: Bool): Option<TypeSubst> {
+        let result = TypeSubst()
+        for (group in groups) {
+            let solver = LocalTypeArgumentSynthesis(tyMgr, group, gcBlames, needDiagMsg: needDiagMsg)
+            let solution = solver.SynthesizeGroup(partial, false)
+            if (solution.isNone()) {
+                errMsg = solver.errMsg
+                return None
+            }
+            let entries = solution.getOrThrow().entries
+            for (i in 0..entries.size) { result.Put(entries.KeyAt(i).value, entries.ValueAt(i)) }
+        }
+        return result
+    }
+
     public func SynthesizeTypeArguments(allowPartial!: Bool = false): Option<TypeSubst> {
+        return SynthesizeGroup(allowPartial, true)
+    }
+
+    private func SynthesizeGroup(allowPartial: Bool, split: Bool): Option<TypeSubst> {
+        var trySplit = split && argPack.tyVarsToSolve.size > 1
         if (argPack.argTys.size != argPack.paramTys.size ||
             (needDiagMsg && argPack.argTys.size != argPack.argBlames.size)) {
             return None
@@ -308,6 +401,17 @@ public class LocalTypeArgumentSynthesis {
                 if (needDiagMsg) { MaybeSetErrMsg(MakeMsgMismatchedArg(argPack.argBlames[idx])) }
                 return None
             }
+            if (trySplit && cms.values.size > 1) {
+                trySplit = false
+                let groups = SplitGroups()
+                if (groups.size > 1) { return SolveGroups(groups, allowPartial) }
+            }
+        }
+        for ((actual, expected) in argPack.results) {
+            let blames = if (needDiagMsg) { BlameSet() } else { noSynthesisBlames }
+            if (needDiagMsg) { blames.Add(argPack.retBlame) }
+            UnifyArgument(Tracked(actual, blames: blames), Tracked(expected, blames: blames))
+            if (cms.IsEmpty()) { break }
         }
         if (let Some(funcRetTy) <- argPack.funcRetTy) {
             if (let Some(retTyUB) <- argPack.retTyUB) {

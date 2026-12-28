@@ -19,6 +19,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Analysis/CFG.h"
+#include "llvm/Analysis/CaptureTracking.h"
 #include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -206,7 +207,7 @@ struct CallRetState {
            (CB->doesNotThrow() || Arg->hasAttribute(Attribute::DeadOnUnwind));
   }
 
-  bool optCJCallRet() {
+  bool optCJCallRet(DominatorTree &DT) {
     if (!CJCallRetOpt) {
       return false;
     }
@@ -266,14 +267,31 @@ struct CallRetState {
       auto *GEP = dyn_cast<GetElementPtrInst>(CRU.DST);
       Value *Root =
           GEP ? GEP->getPointerOperand()->stripPointerCasts() : CRU.DST;
-      if (!isa<AllocaInst, Argument>(Root) || !getDstUses(Root, DstUses) ||
-          !scanDstUses(CRU, DstUses))
+      // The callee can write its return slot before throwing. A previously
+      // published destination, or a read on the unwind path, observes that write.
+      if (!isa<AllocaInst>(Root) || !getDstUses(Root, DstUses) ||
+          PointerMayBeCapturedBefore(Root, true, CB, &DT, true) ||
+          !scanDstUses(CRU, DstUses) || !deadOnUnwind(CB, DstUses))
         continue;
       Changed |= replaceCJCallRet(CRU, GEP, ToErase);
     }
     for (auto *I : ToErase)
       I->eraseFromParent();
     return Changed;
+  }
+
+  static bool deadOnUnwind(CallBase *CB, const SetVector<Value *> &Uses) {
+    if (CB->doesNotThrow())
+      return true;
+    auto *Invoke = dyn_cast<InvokeInst>(CB);
+    if (!Invoke)
+      return true; // Unwinding leaves the frame and its uncaptured alloca.
+    for (Value *V : Uses)
+      if (auto *I = dyn_cast<Instruction>(V);
+          I && I->mayReadFromMemory() &&
+          isPotentiallyReachable(Invoke->getUnwindDest(), I->getParent()))
+        return false;
+    return true;
   }
 
   // Scan all DST users and check whether any other operations
@@ -697,8 +715,8 @@ static bool runImpl(Function &F, function_ref<AnalysisResults()> GetAnalysis) {
   bool Changed = false;
 
   AnalysisResults AR = GetAnalysis();
-  if (AR.PDT)
-    Changed |= CallRetState(&F, *AR.PDT).optCJCallRet();
+  if (AR.DT && AR.PDT)
+    Changed |= CallRetState(&F, *AR.PDT).optCJCallRet(*AR.DT);
   if (AR.DT)
     Changed |= ICmpOptimization(F, *AR.DT).eliminateICmp();
   Changed |= ArraySizeConstantFold(F).optArraySizeConst();

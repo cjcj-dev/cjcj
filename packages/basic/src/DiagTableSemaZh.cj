@@ -294,6 +294,7 @@ struct SemaMessagesZh {
     static const sema_java_impl_prop_must_be_java_compatible = ("导出的 '@Java' 声明中的成员属性类型必须与 java 兼容", "'%s' 不是 java 兼容类型")
     static const sema_no_match_prop_accessor_for_call = "没有匹配的 prop 访问器用于调用 '%s'"
     static const sema_illegal_copy_type_usage = "'Copyable' 只能用作 struct 超类型或通用上限"
+    static const sema_inaccessible_resource_member = "在 try-with-resources 表达式中，必须能访问 '%s' 方法，资源为 '%s'"
     static const sema_cfunc_cannot_capture_generic = "无法捕获 CFunc lambda 表达式中的泛型参数 '%s'"
     static const sema_local_api_disabled = "禁用本地模式时无法使用本地 API '%s'"
     static const sema_arkts_requires_experimental = "ArkTS 互操作是一项实验性功能，需要 '--experimental' 编译器选项"

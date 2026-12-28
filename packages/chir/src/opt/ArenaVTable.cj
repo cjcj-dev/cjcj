@@ -1026,22 +1026,7 @@ private class VTableGenerator {
         }
     }
 
-    private func Compatible(a: ChirTypeId, b: ChirTypeId): Bool {
-        if (a == b || ArenaOptKind(types, a, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, b, TypeKind.TYPE_GENERIC)) {
-            return true
-        }
-        let left = types.ReadType(a)
-        let right = types.ReadType(b)
-        if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen) { return false }
-        for (i in 0..left.argLen) {
-            if (!Compatible(types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
-        }
-        true
-    }
-
-    private func MergeSibling(rows: VTableRows, sibling: DefSlot, ty: ChirTypeId): Unit {
-        let bindings = VTableBindings()
-        ArenaOptBind(types, VTableDefType(sibling), ty, bindings)
+    private func MergeSibling(rows: VTableRows, sibling: DefSlot, bindings: VTableBindings): Unit {
         for (p in hierarchy.Ancestors(sibling, bindings)) {
             let inherited = VTableBindings()
             BindOwner(p, inherited)
@@ -1070,13 +1055,18 @@ private class VTableGenerator {
         FillAbstract(rows)
         if (def.extendedType != ARENA_INVALID_ID) {
             for (sibling in ArenaExtensions(types, def.extendedType)) {
-                let other = types.ReadDefinition(sibling)
-                if (sibling != id && Compatible(other.extendedType, def.extendedType)) {
-                    MergeSibling(rows, other, def.extendedType)
-                }
+                if (sibling == id) { continue }
+                // A sibling's constraints must follow from the current receiver's bounds.
+                let bindings = hierarchy.ExtensionBindings(def.extendedType, sibling, HashSet<UInt64>()) ?? continue
+                MergeSibling(rows, types.ReadDefinition(sibling), bindings)
             }
             let owner = types.ReadType(def.extendedType).defId
-            if (owner != ARENA_INVALID_ID) { MergeSibling(rows, types.ReadDefinition(owner), def.extendedType) }
+            if (owner != ARENA_INVALID_ID) {
+                let base = types.ReadDefinition(owner)
+                let bindings = VTableBindings()
+                ArenaOptBind(types, VTableDefType(base), def.extendedType, bindings)
+                MergeSibling(rows, base, bindings)
+            }
         }
         let ownParent = if (def.extendedType == ARENA_INVALID_ID && ArenaOptKind(types, def.typeId, TypeKind.TYPE_CLASS)) {
             def.typeId

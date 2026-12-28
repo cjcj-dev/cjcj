@@ -19,6 +19,29 @@ class BCHIRInterpreterLimitsTest {
     }
 
     @TestCase
+    func explicitExceptionUnwindsToCallingHandler(): Unit {
+        let program = BCHIR()
+        let code = program.GetLinkedByteCode()
+        code.PushOp(OpCode.FRAME)
+        code.PushCell(0)
+        code.PushOp(OpCode.FUNC)
+        code.PushCell(10)
+        code.PushOp(OpCode.APPLY_EXC)
+        code.PushCell(1)
+        code.PushCell(8)
+        code.PushOp(OpCode.ABORT)
+        code.PushOp(OpCode.GET_EXCEPTION)
+        code.PushOp(OpCode.EXIT)
+        code.PushOp(OpCode.FRAME)
+        code.PushCell(0)
+        code.PushOp(OpCode.INT32)
+        code.PushCell(42)
+        code.PushOp(OpCode.RAISE)
+        let result = BCHIRInterpreter(program, DiagnosticEngine()).Run()
+        @Expect(match (result) { case ISuccess(value) => value.GetInt() == 42 case _ => false })
+    }
+
+    @TestCase
     func recursiveCallExhaustsDepth(): Unit {
         let program = BCHIR()
         let code = program.GetLinkedByteCode()

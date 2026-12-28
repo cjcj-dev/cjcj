@@ -2252,6 +2252,10 @@ public func DiagnoseDeprecatedUsage(
     if (let Some(ma) <- (usage as MemberAccess)) {
         range = TypeCheckReferenceFieldRange(ma)
     }
+    if ((let Some(resource) <- (usage as VarDecl)) && resource.isResourceVar && name == "isClosed" &&
+        !resource.identifier.ZeroPos()) {
+        range = MakeRange(resource.identifier.Begin(), resource.identifier.End())
+    }
     let (message, since, strict) = TypeCheckReferenceExtractDeprecatedArguments(annotation)
     let diagKind = if (strict) {
         BasicDiagKindRefactor.sema_deprecated_error
@@ -2703,10 +2707,53 @@ private func TypeCheckReferenceCheckTargetForDeprecatedUsage(
     }
 }
 
+// Share cleanup selection between legality checking and lowering. A more specific
+// upper bound can override the Resource declaration and change its annotations.
+public func ResourceMethods(tm: TypeManager, context: Option<ASTContext>, resource: VarDecl,
+    name: String): ArrayList<FuncDecl> {
+    let methods = ArrayList<FuncDecl>()
+    let ty = resource.GetTy() ?? return methods
+    let access = CreateMemberAccess(CreateRefExpr(resource), name)
+    access.curFile = resource.curFile
+    access.scopeName = resource.scopeName
+    let bounds = if (let Some(generic) <- (ty as GenericsTy)) {
+        generic.upperBounds
+    } else { ArrayList<Ty>([ty]) }
+    for (bound in bounds) {
+        if (!Ty.IsTyCorrect(bound)) { continue }
+        let targets = FieldLookup(tm, Ty.GetDeclPtrOfTy(Some(bound)), name,
+            info: LookupInfo(baseTy: Some(bound), file: resource.curFile))
+        let visible = if (let Some(ctx) <- context) {
+            GetAccessibleDecls(tm, ctx, access, targets)
+        } else { targets }
+        for (target in visible) {
+            let fd = (target as FuncDecl) ?? continue
+            let fn = fd.GetTy().flatMap({ t => t as FuncTy }) ?? continue
+            if (!fn.paramTys.isEmpty() || fd.TestAttr(Attribute.STATIC) || methods.contains(fd)) { continue }
+            methods.add(fd)
+        }
+    }
+    if (let Some(ctx) <- context) { FilterBoundMethodReceivers(tm, ctx, access, methods) }
+    return methods
+}
+
+public func SelectResourceMethod(tm: TypeManager, methods: ArrayList<FuncDecl>): Option<FuncDecl> {
+    if (methods.size == 1) { return methods[0] }
+    for (candidate in methods) {
+        let owner = candidate.outerDecl.flatMap({ d => d.GetTy() }) ?? continue
+        if (methods.all({ other =>
+            other.outerDecl.flatMap({ d => d.GetTy() }).map({ ty => tm.IsSubtype(owner, ty) }) ?? false
+        })) { return candidate }
+    }
+    return None
+}
+
 public func TypeCheckReferenceCheckUsageOfDeprecated(
     diag: BasicDiagnosticEngine,
     tm: TypeManager,
-    root: Node
+    root: Node,
+    context!: Option<ASTContext> = None,
+    checkSafety!: Bool = false
 ): Unit {
     let state = TypeCheckReferenceDeprecationState()
     let walker = Walker(root, visitPre: { usage: Node =>
@@ -2731,6 +2778,26 @@ public func TypeCheckReferenceCheckUsageOfDeprecated(
         CheckArkTSWriteOnlyUsage(usage, diag)
         if (let Some(callExpr) <- (usage as CallExpr)) {
             CheckUsageOfDeprecatedParameters(diag, callExpr, state)
+        } else if (let Some(te) <- (usage as TryExpr)) {
+            for (resource in te.resourceSpec) {
+                if (!Ty.IsTyCorrect(resource.GetTy()) || resource.curFile.isNone()) { continue }
+                for (name in ["isClosed", "close"]) {
+                    let methods = ResourceMethods(tm, context, resource, name)
+                    if (methods.isEmpty()) {
+                        let signature = if (name == "close") { "func close(): Unit" } else { "func isClosed(): Bool" }
+                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inaccessible_resource_member,
+                            resource, arguments: [signature, resource.identifier.Val()]).Emit()
+                        break
+                    }
+                    if (checkSafety && !te.TestAttr(Attribute.UNSAFE) &&
+                        methods.any({ fd => fd.TestAttr(Attribute.UNSAFE) || IsExternalForeign(fd) })) {
+                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_unsafe_function_invoke_failed, resource).Emit()
+                    }
+                    if (let Some(method) <- SelectResourceMethod(tm, methods)) {
+                        let _ = DiagnoseDeprecatedUsageImpl(diag, resource, method, state)
+                    }
+                }
+            }
         } else if (let Some(assignExpr) <- (usage as AssignExpr)) {
             TypeCheckReferenceCheckUsageOfDeprecatedSetter(diag, assignExpr, state)
         }

@@ -181,10 +181,7 @@ public func TypeCheckClassLikeCheckThreadContextInheritance(
     decl: Decl,
     parent: Type
 ): Bool {
-    if (let None <- parent.GetTarget()) {
-        return true
-    }
-    let target = parent.GetTarget().getOrThrow()
+    let target = Ty.GetDeclPtrOfTy(parent.GetTy()) ?? (parent.GetTarget() ?? return true)
     if (target.fullPackageName != "std.core" || target.identifier.Val() != "ThreadContext") {
         return true
     }
@@ -258,6 +255,7 @@ public func TypeCheckClassLikeCheckAndAddSubDecls(
             return
         }
         if (let Some(aliasDecl) <- (targetDecl as TypeAliasDecl)) {
+            if (aliasDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) { return }
             if (let Some(aliasType) <- aliasDecl.typeNode) {
                 TypeCheckClassLikeCheckAndAddSubDecls(diag, aliasType, classDecl, result)
                 return

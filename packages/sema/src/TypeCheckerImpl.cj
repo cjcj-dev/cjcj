@@ -364,6 +364,7 @@ public class TypeCheckerImpl {
             if ((let Some(target) <- typeNode.GetTarget()) &&
                 (let Some(typeAliasDecl) <- (target as TypeAliasDecl)) &&
                 (let Some(aliasedType) <- typeAliasDecl.typeNode)) {
+                if (typeAliasDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) { return }
                 CheckInheritanceCycleHelper<T>(ctx, decl, aliasedType, path, extendDecl: extendDecl)
             } else if (let Some(target) <- typeNode.GetTarget()) {
                 match (target.checkFlag) {
@@ -387,9 +388,7 @@ public class TypeCheckerImpl {
                 if ((let Some(targetDecl) <- target) &&
                     (let Some(interfaceDecl) <- (targetDecl as InterfaceDecl))) {
                     match (interfaceDecl.checkFlag) {
-                        case InheritanceVisitStatus.VISITED =>
-                            CheckInheritanceCycleHelper<InterfaceDecl>(ctx, decl, inheritedType, path,
-                                extendDecl: Some(extendDecl))
+                        case InheritanceVisitStatus.VISITED => ()
                         case _ => CheckInheritanceCycleDFS(ctx, interfaceDecl, path,
                             extendDecl: Some(extendDecl))
                     }
@@ -419,9 +418,7 @@ public class TypeCheckerImpl {
                 let target = Ty.GetDeclPtrOfTy(inheritedType.GetTy())
                 if ((let Some(targetDecl) <- target) && targetDecl.IsNominalDecl()) {
                     match (targetDecl.checkFlag) {
-                        case InheritanceVisitStatus.VISITED =>
-                            CheckInheritanceCycleHelper<ClassLikeDecl>(ctx, decl, inheritedType, path,
-                                extendDecl: extendDecl)
+                        case InheritanceVisitStatus.VISITED => ()
                         case _ => CheckInheritanceCycleDFS(ctx, targetDecl, path, extendDecl: extendDecl)
                     }
                 } else {
@@ -474,20 +471,11 @@ public class TypeCheckerImpl {
             return None
         }
         let extends = typeManager.GetDeclExtends(decl)
+        if (extends.isEmpty()) { return None }
+        let args = typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), instantiateMap).typeArgs
         for (extendDecl in extends) {
-            let extendInstMap = GenerateTypeMapping(extendDecl, decl.GetTy().getOrThrow().typeArgs)
-            if (extendInstMap.entries.size != instantiateMap.entries.size) {
-                continue
-            }
-            var mapIdx: Int64 = 0
-            while (mapIdx < instantiateMap.entries.size) {
-                let tyVar = instantiateMap.entries.KeyAt(mapIdx)
-                let ty = instantiateMap.entries.ValueAt(mapIdx)
-                if (!extendInstMap.Contains(tyVar.value)) {
-                    extendInstMap.Put(tyVar.value, ty)
-                }
-                mapIdx++
-            }
+            if (!typeManager.CheckGenericDeclInstantiation(Some(extendDecl), args)) { continue }
+            let extendInstMap = GenerateTypeMapping(extendDecl, args)
             for (interfaceType in extendDecl.inheritedTypes) {
                 if (!Ty.IsTyCorrect(interfaceType.GetTy())) {
                     continue

@@ -3708,11 +3708,14 @@ public class TypeManager {
         let rtTy = rt.GetTy()
         CJC_NULLPTR_CHECK(rtTy)
         if (rtTy.getOrThrow().IsCFunc()) {
-            CJC_ASSERT(rt.typeArguments.size == 1)
-            let funcType = rt.typeArguments[0] as FuncType
-            CJC_NULLPTR_CHECK(funcType)
-            funcType.getOrThrow().isC = true
-            return ObtainsAliasType(Some(funcType.getOrThrow()))
+            if (rt.typeArguments.size == 1) {
+                if (let Some(fn) <- ObtainsAliasType(Some(rt.typeArguments[0])).flatMap({ t => t as FuncTy })) {
+                    let cfg = fn.CopyConfig()
+                    cfg.isC = true
+                    return GetFunctionTy(fn.paramTys.toArray(), fn.retTy, cfg: cfg)
+                }
+            }
+            return rtTy
         }
         if ((rtTy.getOrThrow() as ClassThisTy).isSome()) {
             return rtTy

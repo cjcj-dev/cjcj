@@ -45,6 +45,8 @@ public class MemberSignature {
     public var extendDecl: Option<ExtendDecl> = None
     public let upperBounds: ArrayList<TySet> = ArrayList<TySet>()
     public let inconsistentTypes: ModalTySet = ModalTySet()
+    public var hasInheritedDefault: Bool = false
+    public var conflictingProp: Option<PropDecl> = None
     public var shouldBeImplemented: Bool = false
     public var replaceOther: Bool = false
     public var isInheritedInterface: Bool = false
@@ -67,6 +69,8 @@ public class MemberSignature {
             out.upperBounds.add(bounds.Clone())
         }
         out.inconsistentTypes.AddAll(inconsistentTypes)
+        out.hasInheritedDefault = hasInheritedDefault
+        out.conflictingProp = conflictingProp
         out.shouldBeImplemented = shouldBeImplemented
         out.replaceOther = replaceOther
         out.isInheritedInterface = isInheritedInterface

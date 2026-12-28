@@ -536,6 +536,11 @@ public class GlobalVarInitializationChecker {
             if (let Some(member) <- (node as MemberAccess)) {
                 CollectTargets(member, worklist)
                 CollectInMemberAccessExpr(member)
+                // A package-qualified global can escape through a read, just like a field.
+                if (let Some(variable) <- member.target.flatMap({ d => d as VarDecl }) &&
+                    let Some(initExpr) <- variable.initializer && initExpr.astKind == ASTKind.LAMBDA_EXPR) {
+                    worklist.add(initExpr)
+                }
                 return VisitAction.WALK_CHILDREN
             }
             if (let Some(refExpr) <- (node as RefExpr)) {

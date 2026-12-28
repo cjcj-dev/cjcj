@@ -16,7 +16,9 @@
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "cjcj/CJSupport.h"
 
+#include <limits>
 #include "queue"
+#include "llvm/Analysis/Loads.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -1113,6 +1115,40 @@ Value *getObjectVal(Instruction &I) {
   return nullptr;
 }
 
+// A loop header PHI may keep an object alive across the next allocation.
+// Trace pointer operands within the loop: this excludes the initial value
+// and loop-invariant objects without relying on the other incoming edges.
+static void visitLoopCarriedAllocs(PHINode &PN, LoopInfo &LI,
+                                   function_ref<void(Instruction *)> Visit) {
+  Loop *L = LI.getLoopFor(PN.getParent());
+  if (!L || L->getHeader() != PN.getParent() || !PN.getType()->isPointerTy())
+    return;
+
+  SmallVector<Value *> Worklist{&PN};
+  SmallDenseSet<Instruction *> Visited;
+  while (!Worklist.empty()) {
+    auto *I = dyn_cast<Instruction>(Worklist.pop_back_val());
+    if (!I || !L->contains(I) || !Visited.insert(I).second)
+      continue;
+    if (getObjectVal(*I)) {
+      Visit(I);
+      continue;
+    }
+    // Prefer a locally forwarded reference. Otherwise conservatively follow
+    // the address (for example, a reference field pointing back to its owner).
+    if (auto *Load = dyn_cast<LoadInst>(I)) {
+      auto From = Load->getIterator();
+      if (Value *V = FindAvailableLoadedValue(Load, Load->getParent(), From)) {
+        Worklist.push_back(V);
+        continue;
+      }
+    }
+    for (Value *Op : I->operands())
+      if (Op->getType()->isPointerTy())
+        Worklist.push_back(Op);
+  }
+}
+
 #ifndef NDEBUG
 void doPrintFuncObjects(SmallVectorImpl<ObjectLocation *> &AllLocations) {
   for (unsigned i = 0; i < AllLocations.size(); i++) {
@@ -1806,6 +1842,13 @@ public:
     // A preheader input gives the PHI a lifetime spanning iterations.
     // This alone does not publish the preheader object to the heap.
     LoopInfo &LI = LookupLoopInfo(*PI.getFunction());
+    visitLoopCarriedAllocs(PI, LI, [this, &PI](Instruction *I) {
+      auto *Source = getOrCreateLocation(I);
+      Source->Escaped = true;
+      Source->EscapedInst = &PI;
+      Source->EscapeState |= EscapeLoop;
+      escapeHeap(*Source);
+    });
     if (Loop *L = LI.getLoopFor(PI.getParent());
         L && L->getHeader() == PI.getParent()) {
       for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
@@ -2151,27 +2194,29 @@ static void countRefOffsets(StructType *ST, SmallVectorImpl<uint64_t> &Offsets,
 static void countArrayOffsets(ArrayType *AT, SmallVectorImpl<uint64_t> &Offsets,
                               uint64_t BaseOff, const DataLayout &DL,
                               unsigned Left, unsigned Right) {
-  uint32_t Size = AT->getNumElements();
+  uint64_t Size = AT->getNumElements();
   Type *ElementType = AT->getElementType();
   uint64_t ElementSize = DL.getTypeAllocSize(ElementType).getFixedValue();
-  if (Size == 0) { // Array type
-    Size = (Right + ElementSize - 1) / ElementSize;
-  }
+  if (!ElementSize || Right <= BaseOff)
+    return;
+  // A zero count denotes a dynamically sized payload.
+  uint64_t Limit = 1 + (Right - BaseOff - 1) / ElementSize;
+  Size = Size ? std::min(Size, Limit) : Limit;
   if (isa<PointerType>(ElementType)) {
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       uint64_t Off = BaseOff + Idx * ElementSize;
       if (Off >= Left && Off < Right) {
         Offsets.push_back(Off);
       }
     }
   } else if (StructType *ArrayStruct = dyn_cast<StructType>(ElementType)) {
-    uint32_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    uint64_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       countRefOffsets(ArrayStruct, Offsets, BaseOff + Idx * DerivedOffset, DL,
                       Left, Right);
     }
   } else if (ArrayType *AET = dyn_cast<ArrayType>(ElementType)) {
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       countArrayOffsets(AET, Offsets, BaseOff + Idx * ElementSize, DL, Left,
                         Right);
     }
@@ -2853,8 +2898,10 @@ Value *CJEscapeAnalysis::getBaseValue(Value *CV, int &Offset) {
     } else if (auto *GEP = dyn_cast<GEPOperator>(V)) {
       const DataLayout &DL = ProcessedFunc->getParent()->getDataLayout();
       APInt GEPOffset(DL.getIndexSizeInBits(GEP->getPointerAddressSpace()), 0);
-      if (GEP->accumulateConstantOffset(DL, GEPOffset)) {
-        Offset += GEPOffset.getZExtValue();
+      if (GEP->accumulateConstantOffset(DL, GEPOffset) &&
+          GEPOffset.getLimitedValue() <=
+              static_cast<uint64_t>(std::numeric_limits<int>::max() - Offset)) {
+        Offset += static_cast<int>(GEPOffset.getZExtValue());
       } else {
         InfoEscapeInfo = true;
       }
@@ -3709,6 +3756,9 @@ public:
     if (!PN.getType()->isPointerTy()) {
       return;
     }
+    visitLoopCarriedAllocs(PN, *LI, [this, &PN](Instruction *I) {
+      setEscaped(GCPtr::create(I, *this, LI), PN.getParent());
+    });
     GCPtr *P = GCPtr::create(&PN, *this, LI);
     unsigned LD = P->LoopDepth;
     bool NeedEscapeInnerLoop = false;

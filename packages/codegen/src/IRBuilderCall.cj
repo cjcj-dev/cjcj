@@ -533,7 +533,10 @@ extend IRBuilder2 {
             let writeKind = RegionWriteKind(argTy)
             let objectValue = CallAllocaGeneric(argTy)
             let payloadPtr = GetPayloadFromObject(objectValue)
-            if (argTy.IsStruct()) {
+            if (argTy.IsStruct() && argDerefCGType.GetSize().isNone()) {
+                // Only the runtime TypeInfo describes the reference slots of this payload.
+                CallGCWriteGenericPayload(objectValue, raw, GetLayoutSize_32(argTy))
+            } else if (argTy.IsStruct()) {
                 let size = GetLayoutSize_64(argTy)
                 if (IsTypeContainsRef(argDerefCGType.GetLLVMType())) {
                     CallGCWriteAgg(argDerefCGType.GetLayoutType(),
@@ -572,6 +575,11 @@ extend IRBuilder2 {
         if ((GetPointerAddressSpace(source) ?? 0u32) == 0u32) {
             let recordCGType = arg.GetCGType().getOrThrow().StripRefs()
             let recordType = recordCGType.GetOriginal()
+            if (recordType.IsStruct() && recordCGType.GetSize().isNone()) {
+                let copy = CallAllocaGeneric(recordType)
+                CallGCWriteGenericPayload(copy, source, GetLayoutSize_32(recordType))
+                return copy
+            }
             CJC_ASSERT(recordCGType.GetSize().isSome())
             var native = source
             let rawType = unsafe { LLVMTypeOf(source) }

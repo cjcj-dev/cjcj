@@ -1549,7 +1549,8 @@ public class ArenaAST2CHIR {
     // C++: CHIR/AST2CHIR/ASTPackage2CHIR.cpp:969-1001.
     private func CreateInitFuncForAnnotationTargetVar(globalVar: GlobalId): FuncId {
         let mangledName = ARENA_MANGLE_CANGJIE_PREFIX + ARENA_MANGLE_GLOBAL_VARIABLE_INIT_PREFIX +
-            declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).packageName)) + declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).sourceName)) +
+            declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).packageName)) +
+            declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).linkageName)) +
             ARENA_MANGLE_FUNC_PARAM_TYPE_PREFIX + ARENA_MANGLE_VOID_TY_SUFFIX
         if (let Some(value) <- deserializedFuncs.get(GLOBAL_VALUE_PREFIX + mangledName)) {
             return value

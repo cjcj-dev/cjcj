@@ -276,6 +276,30 @@ public class ArenaMarkClassHasInited {
         let fn = body.Types().ReadFunction(body.FunctionId())
         let returnsReceiver = ConstructorReturnsReceiver(body.Types(), fn)
         for (block in ArenaGroupBlocks(body, body.RootGroup())) {
+            // Delegation sets the shared flag before the outer constructor
+            // finishes. Reset it on the normal edge in case the outer body throws.
+            var expr = body.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                let next = body.ReadLink(expr).next
+                let kind = ArenaKind(body, expr)
+                if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) &&
+                    body.FirstSuccessor(expr) > 1 && body.Operand(expr, 1) == receiver) {
+                    let callee = body.Operand(expr, 0)
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                        let target = body.Types().ReadFunction(body.ReadValue(callee).meta)
+                        if (target.owner == fn.owner && target.kind >= 4 && target.kind <= 7) {
+                            let success = if (kind == ExprKind.TRY_APPLY) {
+                                body.ReadValue(body.Operand(expr, body.FirstSuccessor(expr))).meta
+                            } else { block }
+                            let before = if (kind == ExprKind.TRY_APPLY) { body.ReadBlock(success).firstExpr } else { next }
+                            let reset = ArenaConstant(body, success, falseConst, before: before)
+                            body.InsertBefore(before, ExprKind.STORE_ELEMENT_BY_NAME, [reset, receiver],
+                                payload: path, result: body.CreateValue(ARENA_LOCAL, unit))
+                        }
+                    }
+                }
+                expr = next
+            }
             let term = body.ReadBlock(block).lastExpr
             if (term == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(term).kind) != ExprKind.EXIT) { continue }
             let target = if (returnsReceiver) {

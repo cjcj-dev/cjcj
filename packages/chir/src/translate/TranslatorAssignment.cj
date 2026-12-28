@@ -728,8 +728,9 @@ extend Translator {
             SetExpressionLocation(load, loc)
             return Some(TypeCastOrBoxIfNeeded(load, TranslateType(expr), loc))
         }
-        if ((target as AstFuncDecl).isSome()) {
-            return targetNode
+        if (let Some(fd) <- (target as AstFuncDecl)) {
+            if (let Some(fn) <- Specialization(expr, fd, None)) { return fn }
+            return TranslateGlobalOrLocalFuncRef(expr, targetNode)
         }
         CJC_ABORT()
         return None

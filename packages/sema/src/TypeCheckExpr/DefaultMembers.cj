@@ -19,56 +19,10 @@ private func CollectGenericParam(funcDecl: FuncDecl, desugared: FuncDecl): Unit 
     if (originalGeneric.typeParameters.isEmpty()) {
         return
     }
-    let generic = Generic()
-    var typeParamIdx: Int64 = 0
-    let orig2New = HashMap<String, String>()
-    for (param in originalGeneric.typeParameters) {
-        let typeParam = GenericParamDecl()
-        let newIdentifier = param.identifier.Val() + "$" + typeParamIdx.toString()
-        typeParamIdx++
-        typeParam.identifier = SrcIdentifier(newIdentifier)
-        typeParam.outerDecl = desugared
-        if (!orig2New.contains(param.identifier.Val())) {
-            orig2New[param.identifier.Val()] = newIdentifier
-        }
-        generic.typeParameters.add(typeParam)
-    }
-    for (constraint in originalGeneric.genericConstraints) {
-        let genericConstraint = GenericConstraint()
-        CopyBasicInfo(constraint, genericConstraint)
-        genericConstraint.isImplicitlyIntroduced = constraint.isImplicitlyIntroduced
-        if (constraint.TestAttr(Attribute.COMPILER_ADD)) {
-            genericConstraint.EnableAttr(Attribute.COMPILER_ADD)
-        }
-        let constraintType = constraint.refType.getOrThrow()
-        let constraintIdentifier = constraintType.ref.identifier.Val()
-        let newConstraintIdentifier = if (let Some(value) <- orig2New.get(constraintIdentifier)) {
-            value
-        } else {
-            constraintIdentifier
-        }
-        let refType = RefType()
-        refType.ref.identifier = SrcIdentifier(newConstraintIdentifier)
-        genericConstraint.refType = refType
-        for (upperBound in constraint.upperBounds) {
-            genericConstraint.upperBounds.add((ASTCloner.Clone(upperBound) as Type).getOrThrow())
-        }
-        generic.genericConstraints.add(genericConstraint)
-    }
+    // The generated function owns a new scope. Let normal lookup handle nested shadowing.
+    let generic = CloneGeneric(originalGeneric)
+    for (param in generic.typeParameters) { param.outerDecl = desugared }
     desugared.funcBody.getOrThrow().generic = generic
-    let replacesTypeParams = { node: Node =>
-        if (let Some(refType) <- (node as RefType)) {
-            if (let Some(newIdentifier) <- orig2New.get(refType.ref.identifier.Val())) {
-                refType.ref.identifier = SrcIdentifier(newIdentifier)
-            }
-        } else if (let Some(refExpr) <- (node as RefExpr)) {
-            if (let Some(newIdentifier) <- orig2New.get(refExpr.ref.identifier.Val())) {
-                refExpr.ref.identifier = SrcIdentifier(newIdentifier)
-            }
-        }
-        VisitAction.WALK_CHILDREN
-    }
-    let _ = Walker(desugared, visitPre: replacesTypeParams).Walk()
     desugared.EnableAttr(Attribute.GENERIC)
 }
 

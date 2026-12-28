@@ -349,8 +349,17 @@ public class BCHIRInterpreter {
                     return IException(InterpreterValue.MakeInvalid())
                 }
             } else if (opCode == OpCode.RAISE) {
-                currentException = interpStack.ArgsPopIVal()
-                return IException(InterpreterValue.MakeInvalid())
+                let raised = interpStack.ArgsPopIVal()
+                currentException = raised
+                if (let Some(handler) <- UnwindToHandler()) {
+                    pc = handler
+                } else {
+                    if ((let Some(obj) <- DereferencePointer(raised)) && obj.kind == InterpreterValueKind.IOBJECT &&
+                        (let Some(info) <- bchir.GetClass(obj.GetClassId()))) {
+                        ReportConstEvalException(pc, info.mangledName)
+                    }
+                    return IException(raised)
+                }
             } else if (opCode == OpCode.RAISE_EXC) {
                 currentException = interpStack.ArgsPopIVal()
                 pc = code.Get(pc + 1)
@@ -452,6 +461,20 @@ public class BCHIRInterpreter {
     }
 
     public func GetBCHIR(): BCHIR { return bchir }
+
+    // ControlState stores the normal continuation. The preceding cell is
+    // the exceptional continuation for calls that have one. Only explicit
+    // source exceptions unwind here. Interpreter failures abort evaluation.
+    private func UnwindToHandler(): Option<Int64> {
+        while (let Some(frame) <- interpStack.CtrlPop()) {
+            env.RestoreStackFrameTo(frame.envBP)
+            interpStack.ArgsRemoveAfter(frame.argStackPtr)
+            if (OpHasExceptionHandler(frame.opCode)) {
+                return bchir.GetLinkedByteCode().Get(frame.byteCodePtr - 1)
+            }
+        }
+        return None
+    }
 
     private func EnterCall(opCode: OpCode, pc: Int64, argCount: Int64): Bool {
         if (interpStack.CtrlSize() >= MAX_CALL_DEPTH) {

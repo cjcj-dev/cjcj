@@ -23,6 +23,173 @@ private func CountMessage(result: TestCompileResult, text: String): Int64 {
 // Regression tests for upstream cangjie_compiler semantic fixes. Each test names the upstream commit.
 @Test
 class UpstreamSemaFixesTest {
+    @TestCase
+    func missingCFuncMemberIsDiagnosedOnce(): Unit {
+        let result = CompileSema("func f<T>(): Unit { let v = CFunc<(Int64) -> Int64>.foo }")
+        @Expect(CountMessage(result, "undeclared identifier 'foo'"), 1)
+        @Expect(result.diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func aliasAndParenthesesInCFuncSignatures(): Unit {
+        let result = CompileSema("""
+            type Identity<T> = T
+            type Signature = ((Int64) -> Int64)
+            func use(a: CFunc<Identity<Identity<Signature>>>, b: CFunc<((Int64) -> Int64)>): Unit {}
+            """)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func cFuncAliasChecksInstantiatedParameters(): Unit {
+        let result = CompileSema("""
+            type Signature<T> = (T) -> Int64
+            func use(a: CFunc<Signature<Unit>>): Unit {}
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_cfunc_cannot_have_unit_args), 1)
+    }
+
+    @TestCase
+    func memberAndConstructorCannotRedeclareTypeParameter(): Unit {
+        let result = CompileSema("""
+            class Clash<T> { func T(): Unit {} }
+            enum Choice<U> { U | Other }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_redefinition), 2)
+    }
+
+    @TestCase
+    func recursiveValueThroughGenericAndTuple(): Unit {
+        let result = CompileSema("""
+            struct Box<T> { let value: T; init(x: T) { value = x } }
+            struct Bad { let f: Box<(Int64, Bad)>; init(x: Box<(Int64, Bad)>) { f = x } }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_value_type_recursive), 1)
+    }
+
+    @TestCase
+    func finiteNestedValueAndPhantomParameter(): Unit {
+        let result = CompileSema("""
+            struct Box<T> { let value: T; init(x: T) { value = x } }
+            struct Phantom<T> {}
+            struct Good {
+                let value = Box(Box(1))
+                let unused = Phantom<Good>()
+            }
+            """)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func bothImplicitResourceCallsReportDeprecation(): Unit {
+        let result = CompileSema("""
+            class Handle <: Resource {
+                @Deprecated["old close"]
+                public func close(): Unit {}
+                @Deprecated["old query"]
+                public func isClosed(): Bool { false }
+            }
+            func use(h: Handle): Unit { try (r = h) {} }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_deprecated_warning), 2)
+    }
+
+    @TestCase
+    func inaccessibleCleanupEvenInUnsafeContext(): Unit {
+        let result = CompileSema("""
+            class Handle <: Resource {
+                private func close(): Unit {}
+                public func isClosed(): Bool { false }
+            }
+            func use(h: Handle): Unit { unsafe { try (r = h) {} } }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_inaccessible_resource_member), 1)
+    }
+
+    @TestCase
+    func inheritedDefaultConflictSurvivesAbstractSibling(): Unit {
+        let result = CompileSema("""
+            interface A { func f(): Int64 { 1 } }
+            interface B { func f(): Int64 { 2 } }
+            interface C { func f(): Int64 }
+            class D <: A & B & C {}
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_interface_member_must_be_implemented), 1)
+    }
+
+    @TestCase
+    func inheritedPropertyMutabilityConflict(): Unit {
+        let result = CompileSema("""
+            interface A { prop p: Int64 { get() { 0 } } }
+            interface B { mut prop p: Int64 { get() { 1 } set(v) {} } }
+            class D <: A & B {}
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_property_have_same_declaration_in_inherit_mut) +
+            CountKind(result, DiagKindRefactor.sema_property_have_same_declaration_in_inherit_immut), 1)
+    }
+
+    @TestCase
+    func genericVariadicKeepsBoundConstructors(): Unit {
+        let result = CompileSema("""
+            enum E<T> { Empty | Value(T) }
+            func pack<T>(args: Array<E<T>>): Unit {}
+            func use<T>(v: T): Unit { pack<T>(Empty, Value(v)) }
+            """)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func anyLambdaFinalizesConditionalLiterals(): Unit {
+        let result = CompileSema("""
+            func consume(x: Any): Unit {}
+            func use(flag: Bool): Unit { consume(({ => if (flag) { 1 } else { 2 } })) }
+            """)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func inheritedFieldCannotInitializeSiblingThroughThis(): Unit {
+        let result = CompileSema("""
+            open class Base { public let n = 1 }
+            class Child <: Base { let copy = ((this)).n }
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_illegal_usage_of_super_member), 1)
+    }
+
+
+    @TestCase
+    func localGenericFunctionAsValue(): Unit {
+        let result = CompileSource("""
+            package local_function_value
+            public func invoke(n: Int64): Int64 {
+                func identity<T>(value: T): T { value }
+                let fn: (Int64) -> Int64 = identity<Int64>
+                fn(n)
+            }
+            """, stage: CompileStage.CHIR)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func explicitMemberResolvesDefaultConflict(): Unit {
+        let result = CompileSema("""
+            interface A { func f(): Int64 { 1 } }
+            interface B { func f(): Int64 { 2 } }
+            class C <: A & B { public func f(): Int64 { 3 } }
+            """)
+        @Expect(result.ok)
+    }
+
+    @TestCase
+    func cyclicAliasInSuperclassIsDiagnosed(): Unit {
+        let result = CompileSema("""
+            type A = B
+            type B = A
+            class Derived <: A {}
+            """)
+        @Expect(CountKind(result, DiagKindRefactor.sema_typealias_cycle) > 0)
+    }
+
     // 40ca4903
     @TestCase
     func compositionRejectsUnsafeOperand(): Unit {
@@ -446,7 +613,10 @@ class UpstreamSemaFixesTest {
                 func f9(): Unit { (this.a).n++ }
             }
             """)
-        @Expect(CountKind(immutable, DiagKindRefactor.sema_cannot_modify_var), 10)
+        // #2550 rejects ++/-- on parenthesized receivers before mutation checks.
+        // The four calls still reach the non-mut receiver check from !2637.
+        @Expect(CountKind(immutable, DiagKindRefactor.sema_cannot_modify_var), 4)
+        @Expect(CountMessage(immutable, "cannot increment a non-assignable expression"), 6)
         @Expect(immutable.diag.GetErrorCount(), 10u64)
         let mutable = CompileSema("""
             struct Inner {
@@ -469,7 +639,16 @@ class UpstreamSemaFixesTest {
                 mut func f9(): Unit { (this.a).n++ }
             }
             """)
-        @Expect(mutable.ok, true)
+        @Expect(CountMessage(mutable, "cannot increment a non-assignable expression"), 6)
+        @Expect(mutable.diag.GetErrorCount(), 6u64)
+        let valid = CompileSema("""
+            struct Inner { var n = 0; mut func bump(): Unit { n = 1 } }
+            struct S {
+                var a = Inner()
+                mut func update(): Unit { ((this).a).bump(); this.a.n++ }
+            }
+            """)
+        @Expect(valid.ok)
         // The parser already rejects a parenthesized receiver on the left of an assignment.
         let assignment = CompileSema("""
             struct S {

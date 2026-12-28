@@ -179,34 +179,11 @@ private func CreateExceptionPattern(exceptionDecl: ClassDecl, pattern: VarPatter
     return exceptTypePattern
 }
 
-private func SelectZeroArgFunction(typeManager: TypeManager, resource: VarDecl, fieldName: String): Option<FuncDecl> {
-    let resourceTy = resource.GetTy()
-    let decls = ArrayList<Decl>()
-    if (let Some(genericTy) <- ((resourceTy ?? TypeManager.GetInvalidTy()) as GenericsTy)) {
-        // A type parameter has no member declaration of its own. Resolve Resource
-        // methods through each valid upper bound, just as ordinary member lookup does.
-        for (upperBound in genericTy.upperBounds) {
-            if (Ty.IsTyCorrect(upperBound)) {
-                decls.add(all: FieldLookup(typeManager, Ty.GetDeclPtrOfTy(Some(upperBound)), fieldName,
-                    info: LookupInfo(baseTy: Some(upperBound), file: resource.curFile)))
-            }
-        }
-    } else {
-        decls.add(all: FieldLookup(typeManager, Ty.GetDeclPtrOfTy(resourceTy), fieldName,
-            info: LookupInfo(baseTy: resourceTy, file: resource.curFile)))
-    }
-    for (decl in decls) {
-        if (let Some(funcDecl) <- (decl as FuncDecl)) {
-            if (let Some(declTy) <- decl.GetTy()) {
-                if (let Some(funcTy) <- (declTy as FuncTy)) {
-                    if (funcTy.paramTys.isEmpty()) {
-                        return funcDecl
-                    }
-                }
-            }
-        }
-    }
-    return None
+private func SelectZeroArgFunction(tm: TypeManager, ctx: Option<ASTContext>, resource: VarDecl,
+    name: String): Option<FuncDecl> {
+    let methods = ResourceMethods(tm, ctx, resource, name)
+    if (methods.isEmpty()) { return None }
+    return SelectResourceMethod(tm, methods) ?? methods[0]
 }
 
 private func CopyResourceSource(resource: VarDecl, target: Node): Unit {
@@ -234,14 +211,14 @@ private func CreateResourceCall(resource: VarDecl, funcDecl: FuncDecl): CallExpr
     return callExpr
 }
 
-private func CreateTryInFinally(typeManager: TypeManager, exceptionDecl: ClassDecl, someTy: FuncTy,
+private func CreateTryInFinally(typeManager: TypeManager, context: Option<ASTContext>, exceptionDecl: ClassDecl, someTy: FuncTy,
     resource: VarDecl, freshExc: VarDecl): Option<TryExpr> {
     if (let Some(freshTy) <- freshExc.GetTy()) {
         if (freshTy.typeArgs.size != 1) {
             return None
         }
-        if (let Some(closeFunc) <- SelectZeroArgFunction(typeManager, resource, CLOSE_NAME)) {
-            if (let Some(isClosedFunc) <- SelectZeroArgFunction(typeManager, resource, IS_CLOSED_NAME)) {
+        if (let Some(closeFunc) <- SelectZeroArgFunction(typeManager, context, resource, CLOSE_NAME)) {
+            if (let Some(isClosedFunc) <- SelectZeroArgFunction(typeManager, context, resource, IS_CLOSED_NAME)) {
                 let catchPattern = CreateVarPattern(V_COMPILER_NAME, freshTy.typeArgs[0])
                 let closeNodes = ArrayList<Node>()
                 closeNodes.add(CreateResourceCall(resource, closeFunc))
@@ -273,7 +250,7 @@ private func CreateTryInFinally(typeManager: TypeManager, exceptionDecl: ClassDe
     return None
 }
 
-private func CreateTryCatchFinally(typeManager: TypeManager, exceptionDecl: ClassDecl, someTy: FuncTy,
+private func CreateTryCatchFinally(typeManager: TypeManager, context: Option<ASTContext>, exceptionDecl: ClassDecl, someTy: FuncTy,
     resource: VarDecl, freshExc: VarDecl, tryBlock: Block): Option<TryExpr> {
     if (let Some(freshTy) <- freshExc.GetTy()) {
         if (freshTy.typeArgs.size != 1) {
@@ -291,7 +268,7 @@ private func CreateTryCatchFinally(typeManager: TypeManager, exceptionDecl: Clas
                     Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
                 assignExpr.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
 
-                if (let Some(tryInFinally) <- CreateTryInFinally(typeManager, exceptionDecl, someTy,
+                if (let Some(tryInFinally) <- CreateTryInFinally(typeManager, context, exceptionDecl, someTy,
                     resource, freshExc)) {
                     if (let Some(matchExpr) <- CreateFreshExceptionMatch(someTy, freshExc,
                         CreateUnitExpr(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))) {
@@ -330,14 +307,14 @@ private func CreateFreshExceptionVar(resource: VarDecl, noneTy: EnumTy): Option<
     return None
 }
 
-private func CreateOuterTryBlock(typeManager: TypeManager, exceptionDecl: ClassDecl, someTy: FuncTy,
+private func CreateOuterTryBlock(typeManager: TypeManager, context: Option<ASTContext>, exceptionDecl: ClassDecl, someTy: FuncTy,
     noneTy: EnumTy, resourceSpec: ArrayList<VarDecl>, block: Block): Option<Block> {
     var tryBlock = block
     var idx = resourceSpec.size - 1
     while (idx >= 0) {
         let resource = resourceSpec[idx]
         if (let Some(freshExc) <- CreateFreshExceptionVar(resource, noneTy)) {
-            if (let Some(tryCatchFinally) <- CreateTryCatchFinally(typeManager, exceptionDecl, someTy,
+            if (let Some(tryCatchFinally) <- CreateTryCatchFinally(typeManager, context, exceptionDecl, someTy,
                 resource, freshExc, tryBlock)) {
                 let tryBlockNodes = ArrayList<Node>()
                 tryBlockNodes.add(freshExc)
@@ -395,7 +372,7 @@ public func DesugarTryWithResourcesExpr(typeManager: TypeManager, pkg: Package, 
     let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
     let originalTryBlock = tryExpr.tryBlock.getOrThrow()
     AddUnitIfNeeded(typeManager, tryExpr, originalTryBlock)
-    if (let Some(tryBlock) <- CreateOuterTryBlock(typeManager, exceptionDecl, someTy, noneTy,
+    if (let Some(tryBlock) <- CreateOuterTryBlock(typeManager, context, exceptionDecl, someTy, noneTy,
         tryExpr.resourceSpec, originalTryBlock)) {
         if (let Some(ctx) <- context) {
             if (let Some(synthesize) <- synthesizer) {

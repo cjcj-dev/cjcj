@@ -190,105 +190,72 @@ private func DiagRecursiveConstructorCall(diag: BasicDiagnosticEngine, path: Arr
     builder.Emit()
 }
 
-private func HasOnlyStructTypeInCycle(cycle: ArrayList<Decl>): Bool {
-    var result = true
-    for (decl in cycle) {
-        if (decl.astKind != ASTKind.STRUCT_DECL) {
-            result = false
-            break
+// Record only parameters actually stored by value. Following every type argument
+// would reject phantom parameters and reference containers such as Array<Self>.
+private class StructRecursionChecker {
+    private let stored = HashMap<Node, ArrayList<Int64>>()
+    private let path = ArrayList<Decl>()
+    private let diag: Option<BasicDiagnosticEngine>
+
+    init(diag: Option<BasicDiagnosticEngine>) { this.diag = diag }
+
+    func Check(decl: StructDecl): Unit {
+        if (stored.contains(decl)) { return }
+        if (path.contains(decl)) {
+            var message = ""
+            for (node in GetCycleOnPath(decl, path)) { message += node.identifier.Val() + "->" }
+            if (let Some(engine) <- diag) {
+                DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_value_type_recursive, decl,
+                    arguments: [message + decl.identifier.Val()]).Emit()
+            }
+            return
+        }
+        path.add(decl)
+        let params = TySet()
+        for (field in decl.GetMemberDecls()) {
+            if (field.astKind == ASTKind.VAR_DECL && !field.TestAttr(Attribute.STATIC)) {
+                if (let Some(ty) <- field.GetTy()) { Visit(ty, params) }
+            }
+        }
+        path.remove(at: path.size - 1)
+        let indices = ArrayList<Int64>()
+        if (let Some(generic) <- decl.GetGeneric()) {
+            for (i in 0..generic.typeParameters.size) {
+                if ((let Some(ty) <- generic.typeParameters[i].GetTy()) && params.Contains(ty)) {
+                    indices.add(i)
+                }
+            }
+        }
+        stored[decl] = indices
+    }
+
+    private func Visit(ty: Ty, params: TySet): Unit {
+        if (ty.IsGeneric()) {
+            let _ = params.Add(ty)
+        } else if (ty.IsTuple() || (ty as VArrayTy).isSome()) {
+            for (element in ty.typeArgs) { Visit(element, params) }
+        } else if ((let Some(st) <- (ty as StructTy)) && !ty.IsStructArray()) {
+            let decl = st.decl ?? return ()
+            Check(decl)
+            let indices = stored.get(decl) ?? return ()
+            if (indices.isEmpty()) { return }
+            path.add(decl)
+            for (i in indices) {
+                if (i < ty.typeArgs.size) { Visit(ty.typeArgs[i], params) }
+            }
+            path.remove(at: path.size - 1)
         }
     }
-    return result
 }
 
 extend TypeCheckerImpl {
-    public func CheckValueTypeRecursiveDFS(root: Option<Decl>, path!: ArrayList<Decl> = ArrayList<Decl>()): Unit {
-        if (let None <- root) {
-            return
-        }
-        let rootDecl = root.getOrThrow()
-        match (rootDecl.checkFlag) {
-            case InheritanceVisitStatus.VISITED => return
-            case InheritanceVisitStatus.VISITING =>
-                let cycle = GetCycleOnPath(rootDecl, path)
-                if (HasOnlyStructTypeInCycle(cycle)) {
-                    var message = ""
-                    for (node in cycle) {
-                        message += node.identifier.Val() + "->"
-                    }
-                    message += rootDecl.identifier.Val()
-                    if (let Some(diagValue) <- diag) {
-                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_value_type_recursive, rootDecl, arguments: [message]).Emit()
-                    }
-                }
-                return
-            case InheritanceVisitStatus.UNVISITED => ()
-        }
-
-        rootDecl.checkFlag = InheritanceVisitStatus.VISITING
-        path.add(rootDecl)
-        CheckValueTypeRecursiveDFSSwitch(rootDecl, path)
-        path.remove(at: path.size - 1)
-        rootDecl.checkFlag = InheritanceVisitStatus.VISITED
-    }
-
-    public func CheckValueTypeRecursiveDFSSwitch(root: Decl, path: ArrayList<Decl>): Unit {
-        if (root.astKind != ASTKind.STRUCT_DECL && root.astKind != ASTKind.ENUM_DECL) {
-            return
-        }
-        if ((let Some(rootTy) <- root.GetTy()) && rootTy.IsEnum() && (rootTy as RefEnumTy).isSome()) {
-            return
-        }
-        let checkField = { decl: Decl =>
-            let fieldTy = decl.GetTy().getOrThrow()
-            if (fieldTy.IsEnum() && (fieldTy as RefEnumTy).isSome()) {
-                return
-            }
-            let needCheckElemTy = (fieldTy as TupleTy).isSome() || (fieldTy as VArrayTy).isSome()
-            if (!needCheckElemTy) {
-                CheckValueTypeRecursiveDFS(Ty.GetDeclOfTy(Some(fieldTy)), path: path)
-                return
-            }
-            for (elementTy in fieldTy.typeArgs) {
-                CheckValueTypeRecursiveDFS(Ty.GetDeclOfTy(Some(elementTy)), path: path)
-            }
-        }
-        if (let Some(structDecl) <- (root as StructDecl)) {
-            for (decl in structDecl.body.getOrThrow().decls) {
-                if (decl.astKind != ASTKind.VAR_DECL || decl.TestAttr(Attribute.STATIC)) {
-                    continue
-                }
-                checkField(decl)
-            }
-        } else {
-            let enumDecl = (root as EnumDecl).getOrThrow()
-            for (constructor in enumDecl.constructors) {
-                if (constructor.astKind != ASTKind.FUNC_DECL) {
-                    continue
-                }
-                let funcDecl = (constructor as FuncDecl).getOrThrow()
-                let funcBody = funcDecl.funcBody.getOrThrow()
-                if (funcBody.paramLists.isEmpty()) {
-                    continue
-                }
-                for (value in funcBody.paramLists[0].params) {
-                    checkField(value)
-                }
-            }
-        }
-    }
-
     public func CheckValueTypeRecursive(pkg: Package): Unit {
+        let checker = StructRecursionChecker(diag)
         IterateToplevelDecls(pkg, { decl: Decl =>
-            if (decl.astKind == ASTKind.ENUM_DECL || decl.astKind == ASTKind.STRUCT_DECL) {
-                CheckValueTypeRecursiveDFS(Some(decl))
-            }
+            if (let Some(st) <- (decl as StructDecl)) { checker.Check(st) }
         })
-        for (instantiatedDecl in pkg.genericInstantiatedDecls) {
-            if (instantiatedDecl.astKind == ASTKind.ENUM_DECL ||
-                instantiatedDecl.astKind == ASTKind.STRUCT_DECL) {
-                CheckValueTypeRecursiveDFS(Some(instantiatedDecl))
-            }
+        for (decl in pkg.genericInstantiatedDecls) {
+            if (let Some(st) <- (decl as StructDecl)) { checker.Check(st) }
         }
     }
 

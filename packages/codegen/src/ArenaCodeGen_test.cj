@@ -1514,6 +1514,36 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
+    public func unsizedStructArgumentUsesRuntimePayloadBarrier(): Unit {
+        let b = CGFixture(fixtureName)
+        let t = b.GetGenericTy("T")
+        let item = b.CreateStructDef(fixtureName, "Item")
+        item.EnableAttr(Attribute.GENERIC)
+        item.AddGenericTypeParam(t)
+        item.AddField("value", t)
+        let ty = b.GetStructTy(item, ArrayList<ArenaTypeRef>([t]))
+        item.SetType(ty)
+        let caller = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy()), "box_item",
+            packageName: fixtureName, genericTypeParams: ArrayList<ArenaTypeRef>([t]))
+        let mod = FixtureModule(b.pkg)
+        try {
+            let fn = mod.GetOrInsertCGFunction(caller)
+            let record = mod.GetArenaCGType(ty)
+            @Assert(record.GetSize().isNone())
+            try (ir = IRBuilder2(mod)) {
+                ir.SetInsertCGFunction(fn)
+                ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(fn.GetRawFunction(), "entry"))
+                let raw = ir.CreateEntryAlloca(record.GetLLVMType(), name: "raw.payload")
+                let _ = ir.FixFuncArg(CGValue(raw, record), record)
+                ir.CreateRetVoid()
+            }
+            let body = mod.GetLLVMModule().getOrThrow().PrintToString().split("@box_item(")[1].split("\n}")[0]
+            @Expect(body.contains("call void @llvm.cj.gcwrite.generic.payload("))
+            @Expect(!body.contains("call void @llvm.memcpy"))
+        } finally { mod.Clear() }
+    }
+
+    @TestCase
     public func projectedReceiverStoresPreserveBarrierKinds(): Unit {
         let ir = EmitReceiverStores()
         @Expect(ir.contains("call void @llvm.cj.gcread.generic(") ||

@@ -1515,6 +1515,16 @@ public class InitializationChecker {
                         if (let Some(refExpr) <- GetThisOrSuper(member.baseExpr)) {
                             if (refExpr.isThis) {
                                 if (let Some(baseTarget) <- refExpr.GetTarget()) {
+                                    if (target.astKind == ASTKind.VAR_DECL && !SameDecl(targetOuter, baseTarget)) {
+                                        let fn = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, member.scopeName)
+                                        let owner = fn.flatMap({ s => s.node }).flatMap({ n => n as FuncDecl })
+                                            .flatMap({ f => f.outerDecl })
+                                        if (owner.flatMap({ d => d as InheritableDecl }).isNone()) {
+                                            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_super_member,
+                                                member, arguments: [target.identifier.Val()]).Emit()
+                                            return false
+                                        }
+                                    }
                                     if (baseTarget.IsStructOrClassDecl()) {
                                         if (!CheckIllegalMemberAccess(member, target, baseTarget)) {
                                             return false

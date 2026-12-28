@@ -1065,6 +1065,7 @@ public enum DiagKindRefactor {
     | sema_inline_asm_invalid_option
     | sema_inline_asm_invalid_template
     | sema_inline_asm_invalid_operand
+    | sema_inaccessible_resource_member
 }
 
 public func DiagKindRefactorName(kind: DiagKindRefactor): String {
@@ -1081,6 +1082,7 @@ public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_register ||
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_option ||
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_template ||
+        diagKind == DiagKindRefactor.sema_inaccessible_resource_member ||
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_operand) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible) { return DiagCategory.SEMA }
     if (diagKind == DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated) { return DiagCategory.SEMA }
