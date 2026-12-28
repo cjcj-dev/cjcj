@@ -310,6 +310,11 @@ public class MacroCall {
     public var reportsForServer: Bool = false
     public let pendingReports = ArrayList<(Int64, Range, String, String)>()
     private let pendingParentReports = ArrayList<String>()
+    var usedContext = false
+    var cacheKey = ""
+    var cacheGeneration: Int64 = 0
+    var libraryVersion = ""
+    var workerFailure = ""
     public var hasSend: Bool = false
     public var methodName: String = ""
     public var packageName: String = ""
@@ -447,6 +452,7 @@ public class MacroCall {
     }
 
     public func CheckParentContext(parentStr: String, report: Bool): Bool {
+        usedContext = true
         var success = false
         if (parentNames.isEmpty()) {
             success = TraverseParentMacroNode(this, parentStr)
@@ -472,6 +478,7 @@ public class MacroCall {
     }
 
     public func ReportParentFailure(parentName: String): Unit {
+        usedContext = true
         if (deferReports) {
             pendingParentReports.add(parentName)
         } else if (let Some(instance) <- ci) {
@@ -498,6 +505,7 @@ public class MacroCall {
     }
 
     public func DiagReport(level: Int64, range: Range, message: String, hint: String): Unit {
+        usedContext = true
         if (deferReports) {
             if (level != DiagSeverityIndex(DiagSeverity.DS_ERROR) &&
                 level != DiagSeverityIndex(DiagSeverity.DS_WARNING)) { return }
@@ -518,6 +526,7 @@ public class MacroCall {
     }
 
     public func SetItemMacroContext(key: String, value: CPointer<Unit>, valueType: UInt8): Unit {
+        usedContext = true
         try {
             if (valueType == UInt8(ItemKindIndex(ItemKind.STRING))) {
                 items.add(ItemInfo(key, CString(CPointer<UInt8>(value)).toString()))
@@ -534,22 +543,27 @@ public class MacroCall {
     }
 
     public func SetStringItemMacroContext(key: String, value: String): Unit {
+        usedContext = true
         items.add(ItemInfo(key, value))
     }
 
     public func SetIntItemMacroContext(key: String, value: Int64): Unit {
+        usedContext = true
         items.add(ItemInfo(key, value))
     }
 
     public func SetBoolItemMacroContext(key: String, value: Bool): Unit {
+        usedContext = true
         items.add(ItemInfo(key, value))
     }
 
     public func SetTokensItemMacroContext(key: String, value: ArrayList<Token>): Unit {
+        usedContext = true
         items.add(ItemInfo(key, value))
     }
 
     public func GetChildMessagesFromMacroContext(childrenStr: String): CPointer<CPointer<CPointer<Unit>>> {
+        usedContext = true
         let macroInfos = ArrayList<ChildMessage>()
         if (children.isEmpty() && childMessages.isEmpty()) {
             return CPointer<CPointer<CPointer<Unit>>>()

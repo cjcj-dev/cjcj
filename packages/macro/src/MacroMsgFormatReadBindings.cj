@@ -30,6 +30,7 @@ public class MacroMsgFormat_Token <: Table {
             VerifyStructField(verifier, 8u16, 12, 4) &&
             VerifyStructField(verifier, 10u16, 12, 4) &&
             VerifyField<UInt32>(verifier, 12u16, 4) &&
+            VerifyField<Bool>(verifier, 14u16, 1) &&
             verifier.EndTable()
     }
 }
@@ -252,6 +253,7 @@ public class MacroMsgFormat_MacroCall <: Table {
             verifier.VerifyString(GetPointer(20u16)) &&
             VerifyStructField(verifier, 22u16, 12, 4) &&
             VerifyStructField(verifier, 24u16, 12, 4) &&
+            VerifyOffset(verifier, 26u16) && verifier.VerifyString(GetPointer(26u16)) &&
             verifier.EndTable()
     }
 }

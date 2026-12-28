@@ -7,59 +7,11 @@ import std.convert.*
 import std.sync.*
 import std.time.*
 
-@When[os == "Linux" || os == "JS"]
-@C
-struct FdSet {
-    var bits: VArray<UIntNative, $16>
-
-    init() {
-        bits = VArray<UIntNative, $16>({ _: Int64 => UIntNative(0) })
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-@C
-struct FdSet {
-    var bits: VArray<UInt32, $32>
-
-    init() {
-        bits = VArray<UInt32, $32>({ _: Int64 => 0u32 })
-    }
-}
-
-@When[os == "Linux" || os == "JS"]
-@C
-struct Timeval {
-    var tvSec: IntNative
-    var tvUsec: IntNative
-
-    init(tvSec: IntNative, tvUsec: IntNative) {
-        this.tvSec = tvSec
-        this.tvUsec = tvUsec
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-@C
-struct Timeval {
-    var tvSec: Int64
-    var tvUsec: Int32
-    var pad: Int32
-
-    init(tvSec: IntNative, tvUsec: IntNative) {
-        this.tvSec = Int64(tvSec)
-        this.tvUsec = Int32(tvUsec)
-        this.pad = 0i32
-    }
-}
-
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 foreign {
     func close(fd: Int32): Int32
     func read(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
     func write(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
-    func select(nfds: Int32, readfds: CPointer<FdSet>, writefds: CPointer<FdSet>,
-        exceptfds: CPointer<FdSet>, timeout: CPointer<Timeval>): Int32
 }
 
 @When[os == "JS"]
@@ -68,9 +20,6 @@ private func close(_: Int32): Int32 { -1i32 }
 private func read(_: Int32, _: CPointer<UInt8>, _: UIntNative): IntNative { -1 }
 @When[os == "JS"]
 private func write(_: Int32, _: CPointer<UInt8>, _: UIntNative): IntNative { -1 }
-@When[os == "JS"]
-private func select(_: Int32, _: CPointer<FdSet>, _: CPointer<FdSet>,
-    _: CPointer<FdSet>, _: CPointer<Timeval>): Int32 { -1i32 }
 @When[os == "JS"]
 internal func GetPosixPipeErrno(): Int32 { 0i32 }
 
@@ -104,53 +53,6 @@ foreign {
     func PeekNamedPipe(handle: CPointer<Unit>, buffer: CPointer<UInt8>, bufferSize: UInt32,
         bytesRead: CPointer<UInt32>, totalBytesAvail: CPointer<UInt32>, bytesLeftThisMessage: CPointer<UInt32>): Int32
     func GetLastError(): UInt32
-}
-
-@When[os == "Linux" || os == "macOS" || os == "iOS" || os == "JS"]
-private func FD_ZERO(set: CPointer<FdSet>): Unit {
-    unsafe { set.write(FdSet()) }
-}
-
-@When[os == "Linux" || os == "JS"]
-private func FD_SET(fd: Int32, set: CPointer<FdSet>): Unit {
-    unsafe {
-        var value = set.read()
-        let word = Int64(fd) / 64
-        let bit = UIntNative(Int64(fd) % 64)
-        value.bits[word] = value.bits[word] | (UIntNative(1) << bit)
-        set.write(value)
-    }
-}
-
-@When[os == "Linux" || os == "JS"]
-private func FD_ISSET(fd: Int32, set: CPointer<FdSet>): Bool {
-    unsafe {
-        let value = set.read()
-        let word = Int64(fd) / 64
-        let bit = UIntNative(Int64(fd) % 64)
-        return (value.bits[word] & (UIntNative(1) << bit)) != UIntNative(0)
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-private func FD_SET(fd: Int32, set: CPointer<FdSet>): Unit {
-    unsafe {
-        var value = set.read()
-        let word = Int64(fd) / 32
-        let bit = UInt32(Int64(fd) % 32)
-        value.bits[word] = value.bits[word] | (1u32 << bit)
-        set.write(value)
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-private func FD_ISSET(fd: Int32, set: CPointer<FdSet>): Bool {
-    unsafe {
-        let value = set.read()
-        let word = Int64(fd) / 32
-        let bit = UInt32(Int64(fd) % 32)
-        return (value.bits[word] & (1u32 << bit)) != 0u32
-    }
 }
 
 @When[os == "Linux"]
@@ -388,6 +290,7 @@ public let PROCESSOR_NUM: UInt32 = 0u32
 public let HEAP_INITIAL_SIZE: UIntNative = 64 * 1024
 
 public class RuntimeHandle {
+    var libraryVersion = ""
     public var path: String = ""
     public var symbol: String = ""
     public var opened: Bool = false
@@ -706,10 +609,13 @@ public func OpenMacroLibrary(selectedPath: String): RuntimeHandle {
             return opened
         }
     }
+    let version = macroLibraryVersion(path)
     if (let Some(handle) <- OpenMacroInNamespace(path)) {
+        handle.libraryVersion = version
         return handle
     }
     let handle = RuntimeHandle(path)
+    handle.libraryVersion = version
     let load = GetTaskRuntimeMethodPointer("LoadCJLibrary")
     if (load.isNull()) {
         return handle
@@ -915,6 +821,7 @@ public func GetOpenedLibHandles(): ArrayList<RuntimeHandle> {
 }
 
 public func SetOpenedLibHandles(handle: RuntimeHandle): Unit {
+    for (entry in openedLibHandles) { if (refEq(entry, handle)) { return } }
     openedLibHandles.add(handle)
 }
 
@@ -1328,11 +1235,130 @@ public class MacroProcMsger {
     @When[os != "Windows"]
     public func SetSrvPipeHandle(hRead: Int32, hWrite: Int32): Unit {
         unsafe {
+            // A tool launched by a macro must not keep the server pipes alive.
+            @When[os == "Linux" || os == "macOS" || os == "iOS"]
+            let _ = fcntl(hRead, 2, 1i32)
+            @When[os == "Linux" || os == "macOS" || os == "iOS"]
+            let _ = fcntl(hWrite, 2, 1i32)
             pipefdP2C.write(hRead)
             (pipefdC2P + 1).write(hWrite)
         }
     }
 
+    let sessionMutex = Mutex()
+    @When[os == "Windows" || os == "JS"]
+    internal func AbortWorker(reason: String): Bool {
+        workerError = reason
+        pipeError.store(true)
+        return false
+    }
+
+    @When[os == "Windows" || os == "JS"]
+    func RecordWorkerLibrary(_: String): String { "" }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    func RecordWorkerLibrary(path: String): String {
+        if (path.isEmpty() || pipeError.load()) { return "" }
+        let stamp = macroLibraryVersion(path)
+        if (let Some(previous) <- worker.libraries.get(path)) {
+            if (previous != stamp) {
+                let _ = AbortWorker("macro library changed during evaluation: " + path)
+                return ""
+            }
+        }
+        worker.libraries[path] = stamp
+        return stamp
+    }
+
+    var workerError = ""
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    let worker = PosixMacroWorker()
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    internal func AbortWorker(reason: String): Bool {
+        if (workerError.isEmpty()) { workerError = reason }
+        pipeError.store(true)
+        macroSrvRun.store(false)
+        CloseClientResource()
+        worker.Stop()
+        return false
+    }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    internal func Launch(path: String, compiler: String, parallel: Bool): Bool {
+        CloseClientResource()
+        worker.Stop()
+        workerError = ""
+        try {
+            worker.pid = launchWorker(this, path, compiler, parallel)
+            worker.compiler = compiler
+            worker.parallel = parallel
+            worker.timeoutMs = macroTimeoutMs()
+            pipeError.store(false)
+            macroSrvRun.store(true)
+            return true
+        } catch (e: Exception) {
+            return AbortWorker(e.message)
+        } finally {
+            closeChannel(pipefdP2C)
+            closeChannel(unsafe { pipefdC2P + 1 })
+        }
+    }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    public func CloseMacroSrv(): Unit {
+        synchronized(sessionMutex) {
+            if (macroSrvRun.load() && !pipeError.load() && !worker.Exited()) {
+                worker.timeoutMs = min(worker.timeoutMs, 200)
+                let _ = SendMsgToSrv(workerExitFrame(true))
+            }
+            closeChannel(unsafe { pipefdP2C + 1 })
+            let start = MonoTime.now()
+            while (!worker.Exited() && (MonoTime.now() - start).toMilliseconds() < 200) {
+                sleep(Duration.millisecond * 2)
+            }
+            CloseClientResource()
+            worker.Stop()
+            macroSrvRun.store(false)
+        }
+    }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    internal func TransferWorkerBytes(fd: Int32, buf: CPointer<UInt8>, size: UIntNative, reading: Bool): Bool {
+        if (fd < 0) { return AbortWorker("macro worker is unavailable") }
+        var offset: Int64 = 0
+        try (slot = LibC.malloc<MacroPollFd>().asResource()) {
+            if (slot.value.isNull()) { return AbortWorker("cannot allocate macro worker poll descriptor") }
+            unsafe { slot.value.write(MacroPollFd(fd, reading)) }
+            while (offset < Int64(size)) {
+                let left = worker.timeoutMs - (MonoTime.now() - worker.start).toMilliseconds()
+                if (left <= 0) { return AbortWorker("macro worker timed out after " + worker.timeoutMs.toString() + " ms") }
+                let rc = unsafe { poll(slot.value, 1, Int32(min(left, 100))) }
+                if (rc == 0) {
+                    if (worker.Exited()) { return AbortWorker("macro worker exited unexpectedly") }
+                    continue
+                }
+                if (rc < 0) {
+                    if (GetPosixPipeErrno() == 4) { continue }
+                    return AbortWorker("macro worker pipe poll failed")
+                }
+                let ptr = unsafe { buf + offset }
+                let remaining = size - UIntNative(offset)
+                let n = if (reading) { unsafe { read(fd, ptr, remaining) } } else { unsafe { write(fd, ptr, remaining) } }
+                if (n < 0) {
+                    let err = GetPosixPipeErrno()
+                    if (err == 4 || err == PIPE_EAGAIN) { continue }
+                    if (err == 32) { return AbortWorker("broken pipe to macro worker") }
+                    return AbortWorker("macro worker pipe failed with errno " + err.toString())
+                }
+                if (n == 0) { return AbortWorker("unexpected EOF from macro worker") }
+                offset += Int64(n)
+            }
+        }
+        return true
+    }
+
+    @When[os == "Windows" || os == "JS"]
     public func CloseMacroSrv(): Unit {
         if (macroSrvRun.load()) {
             let msg = ArrayList<UInt8>()
@@ -1361,11 +1387,14 @@ public class MacroProcMsger {
         if (pipeError.load()) {
             return false
         }
+        @When[os == "Linux" || os == "macOS" || os == "iOS"]
+        let _ = worker.StartRequest()
         let sumSize = UIntNative(msg.size)
         let rest = msg.size % msgSliceLen
         let msgNum = if (rest == 0) { msg.size / msgSliceLen } else { msg.size / msgSliceLen + 1 }
         let lastSize = if (rest == 0) { msgSliceLen } else { rest }
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
+            if (sizePtr.value.isNull()) { return AbortWorker("cannot allocate macro worker request header") }
             unsafe { sizePtr.value.write(sumSize) }
             if (!WriteToSrvPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
                 pipeError.store(true)
@@ -1373,6 +1402,7 @@ public class MacroProcMsger {
             }
         }
         try (msgPtr = LibC.malloc<UInt8>(count: msg.size).asResource()) {
+            if (msgPtr.value.isNull()) { return AbortWorker("cannot allocate macro worker request") }
             var idx: Int64 = 0
             unsafe {
                 while (idx < msg.size) {
@@ -1401,22 +1431,22 @@ public class MacroProcMsger {
         }
         var msgSize: UIntNative = 0
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
+            if (sizePtr.value.isNull()) { return AbortWorker("cannot allocate macro worker response header") }
             if (!ReadFromSrvPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
                 pipeError.store(true)
                 return false
             }
             msgSize = unsafe { sizePtr.value.read() }
         }
-        if (msgSize == 0) {
-            Errorln("ReadFromSrvPipe size err")
-            pipeError.store(true)
-            return false
+        if (msgSize == 0 || msgSize > 256 * 1024 * 1024) {
+            return AbortWorker("invalid macro worker frame length")
         }
         let size = Int64(msgSize)
         let rest = size % msgSliceLen
         let msgNum = if (rest == 0) { size / msgSliceLen } else { size / msgSliceLen + 1 }
         let lastSize = if (rest == 0) { msgSliceLen } else { rest }
         try (msgPtr = LibC.malloc<UInt8>(count: size).asResource()) {
+            if (msgPtr.value.isNull()) { return AbortWorker("cannot allocate macro worker response") }
             var slice: Int64 = 0
             while (slice < msgNum) {
                 let curNum = if (slice == msgNum - 1) { lastSize } else { msgSliceLen }
@@ -1468,35 +1498,11 @@ public class MacroProcMsger {
     public func ReadAllMsgFromSrv(msgVec: ArrayList<ArrayList<UInt8>>): Bool {
         msgVec.clear()
         let msg = ArrayList<UInt8>()
-        var errFlag = true
-        while (ReadMsgFromSrv(msg)) {
-            let value = ArrayList<UInt8>()
-            for (byte in msg) {
-                value.add(byte)
-            }
-            msgVec.add(value)
-            try (readset = LibC.malloc<FdSet>().asResource(), timeout = LibC.malloc<Timeval>().asResource()) {
-                FD_ZERO(readset.value)
-                let readFd = unsafe { pipefdC2P.read() }
-                FD_SET(readFd, readset.value)
-                unsafe { timeout.value.write(Timeval(0, 0)) }
-                let ret = unsafe { select(readFd + 1, readset.value, CPointer<FdSet>(), CPointer<FdSet>(),
-                    timeout.value) }
-                if (ret == -1) {
-                    let err = GetPosixPipeErrno()
-                    Errorln(MacroProcMsger.FormatPosixPipeIOError("srv proc select pipe fail, stop read.", err, false))
-                    return false
-                } else if (ret == 0) {
-                    return true
-                } else if (FD_ISSET(readFd, readset.value)) {
-                    continue
-                } else {
-                    Errorln("srv proc FD_ISSET fail, stop read.")
-                    return false
-                }
-            }
-        }
-        return !errFlag
+        // One complete frame per result. The batch owner knows how many are
+        // outstanding. Readability alone can also mean EOF or a partial frame.
+        if (!ReadMsgFromSrv(msg)) { return false }
+        msgVec.add(msg)
+        return true
     }
 
     @When[os == "Windows"]
@@ -1742,16 +1748,12 @@ public class MacroProcMsger {
         return WriteAllWindowsPipe(hParentWrite, buf, size, "WriteToSrvPipe")
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    private func WriteToSrvPipe(_: CPointer<UInt8>, _: UIntNative): Bool { false }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
     private func WriteToSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        let fd = unsafe { (pipefdP2C + 1).read() }
-        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, false, { curBuf, rem =>
-            unsafe { write(fd, curBuf, rem) }
-        }, { => GetPosixPipeErrno() })
-        if (!ok) {
-            Errorln(FormatPosixPipeIOError("WriteToSrvPipe", err, isEof))
-        }
-        return ok
+        return this.TransferWorkerBytes(unsafe { (pipefdP2C + 1).read() }, buf, size, false)
     }
 
     @When[os == "Windows"]
@@ -1759,16 +1761,12 @@ public class MacroProcMsger {
         return ReadAllWindowsPipe(hParentRead, buf, size, "ReadFromSrvPipe")
     }
 
-    @When[os != "Windows"]
+    @When[os == "JS"]
+    private func ReadFromSrvPipe(_: CPointer<UInt8>, _: UIntNative): Bool { false }
+
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
     private func ReadFromSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        let fd = unsafe { pipefdC2P.read() }
-        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, true, { curBuf, rem =>
-            unsafe { read(fd, curBuf, rem) }
-        }, { => GetPosixPipeErrno() })
-        if (!ok) {
-            Errorln(FormatPosixPipeIOError("ReadFromSrvPipe", err, isEof))
-        }
-        return ok
+        return this.TransferWorkerBytes(unsafe { pipefdC2P.read() }, buf, size, true)
     }
 
     @When[os == "Windows"]

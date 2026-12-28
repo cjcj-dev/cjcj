@@ -379,7 +379,11 @@ private func resultMessage(macCall: MacroCall): String {
     appendLine(builder, "TOKENS", encodeTokens(invocation.newTokens))
     appendLine(builder, "ITEMS", encodeItems(macCall.items))
     appendLine(builder, "ASSERT_PARENTS", encodeStringList(macCall.assertParents))
-    appendLine(builder, "DIAGS", encodeDiagnostics(getCallDiagnostics(macCall)))
+    let diagnostics = getCallDiagnostics(macCall)
+    appendLine(builder, "DIAGS", encodeDiagnostics(diagnostics))
+    if (independentExpansion(macCall) && diagnostics.isEmpty()) {
+        appendLine(builder, "CONTEXT_FREE", "1")
+    }
     return builder.toString()
 }
 
@@ -583,6 +587,11 @@ public class MacroEvalMsgSerializer {
         if (let Some(value) <- lineValue(lines, "TOKENS")) {
             decodeTokens(value, tks)
         }
+    }
+
+    // Old workers cannot attest to successful context reads with no output.
+    public static func IsContextFreeResult(bufferData: ArrayList<UInt8>): Bool {
+        return lineValue(bytesToString(bufferData).split("\n"), "CONTEXT_FREE") == Some("1")
     }
 
     public static func DeSerializeStatusFromResult(bufferData: ArrayList<UInt8>): MacroEvalStatus {

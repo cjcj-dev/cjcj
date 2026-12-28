@@ -29,7 +29,9 @@ public struct ParseRes {
 
 private func GetMacroOptions(fptr: CPointer<Unit>): CompilerGlobalOptions {
     if (!fptr.isNull()) {
-        return lookupMacroCtx(fptr).ci.getOrThrow().GetGlobalOptions()
+        let call = lookupMacroCtx(fptr)
+        call.usedContext = true
+        return call.ci.getOrThrow().GetGlobalOptions()
     }
     // Like ParserImpl::IsLocalModeEnabled, allow local syntax in context-free std.ast parsing.
     let opts = CompilerGlobalOptions()
@@ -258,6 +260,7 @@ public func CJ_AST_Lex(fptr: CPointer<Unit>, code: CString, codeLen: Int64): CPo
         let tokens = ArrayList<Token>()
         let macCall: Option<MacroCall> = if (fptr.isNull()) { None } else { Some(lookupMacroCtx(fptr)) }
         if (let Some(call) <- macCall) {
+            call.usedContext = true
             lexer.SetEHEnabled(call.ci.getOrThrow().GetGlobalOptions().enableEH)
         }
         while (true) {
@@ -631,6 +634,7 @@ public func CJ_AST_DiagReport(fptr: CPointer<Unit>, level: CPointer<Int32>, toke
     }
     let tokens = TokenSerialization.GetTokensFromNativeBuffer(tokensBytes)
     let macCall = lookupMacroCtx(fptr)
+    macCall.usedContext = true
     let invocation = macCall.RequireInvocation()
     let begin = invocation.atPos
     let end = invocation.macroCallDiagInfo.identifierPos + invocation.macroCallDiagInfo.fullName.size

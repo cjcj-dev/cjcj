@@ -56,6 +56,22 @@ public func ExecuteOneMacroServerTask(evaluation: MacroEvaluation): Bool {
     if (!MacroProcMsger.GetInstance().ReadMsgFromClient(msg)) {
         return false
     }
+    if (!isTextFrame(msg)) {
+        let frame = checkedWorkerFrame(msg)
+        if (let Some(reset) <- frame.content_as_exitTask()) {
+            if (reset.flag()) { return false }
+            evaluation.ResetForNextEval()
+            return true
+        }
+        if (let Some(libs) <- frame.content_as_defLib()) {
+            return evaluation.FindDef(readWorkerStrings(libs.paths().getOrThrow()))
+        }
+        if (let Some(multi) <- frame.content_as_multiCalls()) {
+            let calls = readWorkerCalls(multi.calls().getOrThrow())
+            return !calls.isEmpty() && evalServerCalls(evaluation, calls)
+        }
+        return false
+    }
     let task = GetMacroTaskType(msg)
     return match (task) {
         case MacroSrvTaskType.FIND_MACRO_DEFLIB => evaluation.FindDef(msg)
@@ -103,7 +119,11 @@ private func evalServerCalls(evaluation: MacroEvaluation, calls: ArrayList<Macro
         evaluation.EvaluateReadyNativeCalls(ready, flushReports: false)
     }
     for (call in ready) {
-        if (!evaluation.enableParallelMacro) { evaluation.EvalOneMacroCall(call) }
+        if (!evaluation.enableParallelMacro) {
+            call.deferReports = true
+            call.reportsForServer = true
+            evaluation.EvalOneMacroCall(call)
+        }
         if (!evaluation.SerializeAndNotifyResult(call)) {
             return false
         }
@@ -175,6 +195,10 @@ extend MacroEvaluation {
     public func FindDef(msg: ArrayList<UInt8>): Bool {
         let macroLibs = ArrayList<String>()
         MacroEvalMsgSerializer.DeSerializeDeflibMsg(macroLibs, msg)
+        return FindDef(macroLibs)
+    }
+
+    internal func FindDef(macroLibs: ArrayList<String>): Bool {
         for (lib in macroLibs) {
             let dyfile = FileUtil.NormalizePath(lib)
             let handle = OpenMacroLibrary(dyfile)
@@ -228,6 +252,7 @@ extend MacroEvaluation {
         MacroEvalMsgSerializer.DeSerializeIdInfoFromCall(id, pos, text)
         MacroEvalMsgSerializer.DeSerializeFullNameFromCall(fullName, text)
         decl.begin = begin.value
+        decl.invocation.atPos = begin.value
         decl.end = end.value
         decl.identifier = SrcIdentifier(id.value)
         decl.invocation.macroCallDiagInfo.identifier = id.value
