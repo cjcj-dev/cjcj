@@ -337,14 +337,17 @@ public class ChirFuncArena <: ChirBodyReader {
 
     private func CheckedValueIndex(id: ValId): UInt32 {
         let i = ArenaValueIndex(id)
-        ArenaRequire(id != ARENA_INVALID_ID && i < vals.size && (tags[i] & 7) == UInt32(ArenaValueTag(id)), "invalid arena value ID")
+        if (id == ARENA_INVALID_ID || i >= vals.size || (tags[i] & 7) != UInt32(ArenaValueTag(id))) {
+            throw IllegalArgumentException("invalid arena value ID")
+        }
         return i
     }
 
     public func ReadValue(id: ValId): ValSlot { vals[CheckedValueIndex(id)] }
 
-    public func OperandCount(id: ExprId): UInt32 {
-        let row = exprs[id]
+    public func OperandCount(id: ExprId): UInt32 { OperandCount(exprs[id]) }
+
+    private func OperandCount(row: ExprSlot): UInt32 {
         if ((row.flags & ARENA_WIDE) != 0) { return UInt32(extraData[row.payloadIdx]) }
         return UInt32(row.inlineCount) + UInt32(row.extraOpLen)
     }
@@ -356,8 +359,8 @@ public class ChirFuncArena <: ChirBodyReader {
     }
 
     public func Operand(id: ExprId, index: UInt32): ValId {
-        ArenaIndex(index, OperandCount(id))
         let row = exprs[id]
+        ArenaIndex(index, OperandCount(row))
         return match (index) {
             case 0 => row.op0
             case 1 => row.op1
@@ -622,7 +625,7 @@ public class ChirFuncArena <: ChirBodyReader {
         Mutable()
         ArenaRequire(tag <= ARENA_GROUP && vals.size < ARENA_VALUE_LIMIT, "invalid arena value tag or capacity")
         if (ArenaIsProvisionalId(typeId)) { provisional = true }
-        else if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
+        else if (typeId != ARENA_INVALID_ID) { ArenaIndex(typeId, typeArena.TypeCount()) }
         var row = ValSlot()
         row.typeId = typeId
         row.meta = meta
@@ -879,7 +882,7 @@ public class ChirFuncArena <: ChirBodyReader {
         var row = old
         if (ArenaValueTag(id) == ARENA_GROUP) { LiveGroup(row.meta) }
         if (ArenaIsProvisionalId(typeId)) { provisional = true }
-        else if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
+        else if (typeId != ARENA_INVALID_ID) { ArenaIndex(typeId, typeArena.TypeCount()) }
         if (ArenaValueTag(id) == ARENA_LITERAL && row.typeId != typeId) {
             if (ArenaIsProvisionalId(typeId) || ArenaIsProvisionalId(row.meta) || typeArena.IsReadOnly()) {
                 let deferred = literalRetypes ?? ArrayList<UInt32>()

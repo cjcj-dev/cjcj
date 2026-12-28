@@ -687,9 +687,12 @@ class ArenaEscapeAnalysisTest {
         let local = entry.Allocate(ref, ty)
         entry.Apply(unit, cycle[0], args: [local])
         entry.Exit()
-        let facts = ArenaEscapeAnalysis.AnalyzePackage(ir.Finish())
-        @Expect(facts.FunctionFacts(cycle[0].id).getOrThrow().summary.widened)
-        @Expect(facts.EscapeState(caller.id, local.id), ArenaEscapeState.GlobalEscape)
+        let pkg = ir.Finish()
+        for (jobs in [1i64, 8i64]) {
+            let facts = ArenaEscapeAnalysis.AnalyzePackage(pkg, jobs: jobs)
+            for (fn in cycle) { @Expect(facts.FunctionFacts(fn.id).getOrThrow().summary.widened) }
+            @Expect(facts.EscapeState(caller.id, local.id), ArenaEscapeState.GlobalEscape)
+        }
     }
 
     @TestCase

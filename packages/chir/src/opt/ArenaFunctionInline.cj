@@ -215,7 +215,7 @@ public class ArenaFunctionInline {
                     if (expr == end) { break }
                     let candidates = InlineCandidates(body, expr, end, fuel)
                     expr = end
-                    for (current in candidates) {
+                    for ((current, _) in candidates) {
                         if (body.IsDeleted(current)) { continue }
                         if (depth != 0 && (transitive >= 32 ||
                             !CanRevisit(body, current, finished, allowTransitive))) { continue }
@@ -465,29 +465,34 @@ public class ArenaFunctionInline {
     }
 
     private func InlineCandidates(body: ChirFuncArena, start: ExprId, end: ExprId,
-        fuel: ArenaInlineFuelController): ArrayList<ExprId> {
-        let candidates = ArrayList<ExprId>()
+        fuel: ArenaInlineFuelController): ArrayList<(ExprId, Int64)> {
+        let candidates = ArrayList<(ExprId, Int64)>()
         for (id in start..end) {
             if (body.IsDeleted(id)) { continue }
             let kind = ArenaKind(body, id)
-            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add(id) }
+            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add((id, 0)) }
         }
-        sort(candidates, by: { left: ExprId, right: ExprId =>
-            let leftScore = InlinePriority(body, left, fuel)
-            let rightScore = InlinePriority(body, right, fuel)
-            if (leftScore != rightScore) { rightScore.compare(leftScore) } else { left.compare(right) }
+        if (candidates.size < 2) { return candidates }
+        let loops = ArenaInlineLoopBlocks(body)
+        for (i in 0..candidates.size) {
+            let id = candidates[i][0]
+            candidates[i] = (id, InlinePriority(body, id, fuel, loops))
+        }
+        sort(candidates, by: { left: (ExprId, Int64), right: (ExprId, Int64) =>
+            if (left[1] != right[1]) { right[1].compare(left[1]) } else { left[0].compare(right[0]) }
         })
         candidates
     }
 
     private func InlinePriority(body: ChirFuncArena, expr: ExprId,
-        fuel: ArenaInlineFuelController): Int64 {
+        fuel: ArenaInlineFuelController, loops: Array<Bool>): Int64 {
         let value = body.Operand(expr, 0)
         if (ArenaValueTag(value) != ARENA_FUNCTION) { return 0 }
         let target = body.ReadValue(value).meta
         let source = pkg.GetBody(target)
         let size = if (let Some(callee) <- source) { fuel.Cost(callee) } else { 1i64 }
-        let loop = ArenaInlineIsLoopBlock(body, body.ReadLink(expr).parent)
+        let parent = Int64(body.ReadLink(expr).parent)
+        let loop = parent < loops.size && loops[parent]
         // Loop sites dominate under constrained fuel, then smaller callees.
         (if (loop) { 1_000_000i64 } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
