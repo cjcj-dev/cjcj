@@ -90,6 +90,28 @@ export function extractUstar(archive, dir) {
 }
 
 /**
+ * Verifies the archive ends with the POSIX ustar two-block (1024-byte) NUL end-of-archive marker.
+ * GNU tar silently exits 0 when an archive is truncated on a header boundary without the EOF blocks.
+ */
+function assertCompleteUstar(archive) {
+  const { size } = fs.statSync(archive);
+  if (size < 1024 || size % 512 !== 0) throw Error(`truncated tar archive (${size} bytes)`);
+  const tail = Buffer.alloc(1024);
+  const fd = fs.openSync(archive, 'r');
+  try {
+    let offset = 0;
+    while (offset < 1024) {
+      const count = fs.readSync(fd, tail, offset, 1024 - offset, size - 1024 + offset);
+      if (!count) throw Error('truncated tar archive');
+      offset += count;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!tail.every((byte) => byte === 0)) throw Error('truncated tar archive: missing end-of-archive blocks');
+}
+
+/**
  * Expands `archive` into `dir`. Files already in `dir` win and always survive: native-base seeds
  * the LLVM shard objects there before the cache is restored. An unusable archive contributes
  * nothing, not even the entries before the damage. Returns { files, error }.
@@ -99,6 +121,7 @@ export function unpackCache(archive, dir, { tar = tarCommand() } = {}) {
   const before = new Set(listCacheFiles(dir));
   try {
     if (!fs.existsSync(archive)) throw Error(`${archive} does not exist`);
+    assertCompleteUstar(archive);
     if (tar) runTar(tar, extractArgs(archive, dir));
     else extractUstar(archive, dir);
     return { files: listCacheFiles(dir).length - before.size, error: null };

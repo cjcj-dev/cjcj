@@ -584,12 +584,15 @@ test('sccache-winpack ignores unusable archives and keeps the seeded shard objec
   const names = cacheObjects(cache, 20);
   const archive = path.join(dir, 'native.tar');
   packCache(cache, archive);
-  // Half an archive: tar extracts some objects before it notices.
+  // Half an archive: both mid-entry and header-boundary truncations (where GNU tar exits 0).
+  const rawArchive = fs.readFileSync(archive);
   const truncated = path.join(dir, 'truncated.tar');
-  fs.writeFileSync(truncated, fs.readFileSync(archive).subarray(0, 20000));
+  fs.writeFileSync(truncated, rawArchive.subarray(0, 20000));
+  const boundaryTruncated = path.join(dir, 'boundary-truncated.tar');
+  fs.writeFileSync(boundaryTruncated, rawArchive.subarray(0, 18432));
   const junk = path.join(dir, 'junk.tar');
   fs.writeFileSync(junk, 'not a tar archive\n'.repeat(100));
-  for (const [index, bad] of [truncated, junk, path.join(dir, 'missing.tar')].entries()) {
+  for (const [index, bad] of [truncated, boundaryTruncated, junk, path.join(dir, 'missing.tar')].entries()) {
     const seeded = path.join(dir, `seeded-${index}`);
     const seed = path.join(seeded, names[0]);
     fs.mkdirSync(path.dirname(seed), { recursive: true });
