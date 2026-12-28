@@ -44,7 +44,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'058e267e94cec6b0d542cc340e4cf1de16489f44');
+  assert.equal(pins.repos.cjcjRuntime.sha,'0d0d0ba7fbae36906d96050b0ecf7d62277a87b8');
   assert.equal(pins.repos.tools.sha,'7b50095c1c90fa3e078604d17e96ebb4e4e2712e');
 });
 
@@ -949,7 +949,8 @@ cp.spawnSync=(cmd,args,options)=>{
   if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);
   const tool=args[args.indexOf('--tool')+1];
   const launchers=Object.fromEntries(${JSON.stringify(launcherNames)}.map(key=>[key,options.env[key]]));
-  if(args[1]==='build')fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,args,launchers})+'\\n');
+  const llvmBin=options.env.CJCJ_NATIVE_LLVM_BIN;
+  if(args[1]==='build')fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,args,launchers,llvmBin})+'\\n');
   if(args[1]==='install'){
     const bin=args[args.indexOf('--prefix')+1]+'/bin';
     fs.mkdirSync(bin,{recursive:true});fs.writeFileSync(bin+'/'+(tool==='lsp'?'cangjie-lsp':tool)+${JSON.stringify(p.exe)},'');
@@ -967,8 +968,14 @@ cp.spawnSync=(cmd,args,options)=>{
       assert.equal(fs.existsSync(log),false,'no tool build may start');
       return;
     }
-    cli('build-extras',args,env,['--import',preload]);
-    const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
+    function buildTools(llvmBin){
+      put(log);
+      cli('build-extras',args,{...env,CJCJ_NATIVE_LLVM_BIN:llvmBin},['--import',preload]);
+      return fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
+    }
+    const calls=buildTools();
+    for(const {tool,llvmBin} of calls)assert.equal(llvmBin,windows?dir+'/mingw/bin':undefined,tool);
+    if(windows)for(const {tool,llvmBin} of buildTools(dir+'/custom/bin'))assert.equal(llvmBin,dir+'/custom/bin',tool);
     for(const {tool,launchers} of calls)assert.deepEqual(launchers,mockLaunchers,tool);
     function option(tool,key){
       const {args}=calls.find(c=>c.tool===tool),i=args.indexOf(key);

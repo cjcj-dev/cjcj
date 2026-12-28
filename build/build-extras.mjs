@@ -610,6 +610,7 @@ async function buildExtras(options, darwinToolsSdk) {
     if (platform.os === 'win32')
       Object.assign(env, {
         MINGW_PATH: env.CJCJ_WINDOWS_TOOLCHAIN,
+        CJCJ_NATIVE_LLVM_BIN: env.CJCJ_NATIVE_LLVM_BIN ?? env.CJCJ_WINDOWS_TOOLCHAIN + '/bin',
         CC: env.CJCJ_WINDOWS_TOOLCHAIN + '/bin/clang.exe',
         CXX: env.CJCJ_WINDOWS_TOOLCHAIN + '/bin/clang++.exe',
       });
