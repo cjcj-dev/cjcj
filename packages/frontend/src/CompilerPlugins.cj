@@ -101,11 +101,21 @@ private class AstStageCache {
 
 class CompilerPlugins {
     private let ordered = ArrayList<LoadedPlugin>()
+    // A runner selects its runtime once, including the describe-only
+    // Wasmtime fallback. Duplicate registrations share only that runner.
+    private let runners = HashMap<String, WasiRunner>()
     var incremental = true
     var lowering = false
 
-    func load(opts: GlobalOptions, diag: DiagnosticEngine): Bool {
+    func close(): Unit {
         ordered.clear()
+        for (runner in runners.values()) { runner.close() }
+        runners.clear()
+    }
+
+    func load(opts: GlobalOptions, diag: DiagnosticEngine,
+        makeRunner!: (String) -> WasiRunner = { path => WasiRunner(path) }): Bool {
+        close()
         incremental = true
         lowering = false
         var current = ""
@@ -115,7 +125,9 @@ class CompilerPlugins {
                 current = input
                 let path = FileUtil.GetAbsPath(input) ?? throw IllegalArgumentException("file not found")
                 let plugin: CompilerPlugin = if (path.endsWith(".wasm")) {
-                    ProtocolPlugin(path)
+                    let runner = runners.get(path) ?? makeRunner(path)
+                    runners[path] = runner
+                    ProtocolPlugin(runner)
                 } else {
                     LoadNativePlugin(path, ordered.size)
                 }
@@ -123,6 +135,7 @@ class CompilerPlugins {
             }
             return true
         } catch (e: Exception) {
+            close()
             diag.Diagnose(DiagCategory.OTHER, DEFAULT_POSITION, "cannot load plugin ${current}: ${e.message}")
             return false
         }

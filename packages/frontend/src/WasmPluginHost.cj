@@ -17,7 +17,9 @@ import std.fs.{Directory, File, OpenMode, removeIfExists}
 @When[os != "JS"]
 import std.io.{ByteBuffer, InputStream}
 @When[os != "JS"]
-import std.process.{launch, ProcessRedirect}
+import std.process.{launch, ProcessException, ProcessRedirect, SubProcess}
+@When[os != "JS"]
+import std.sync.Mutex
 @When[os != "JS"]
 import std.time.MonoTime
 
@@ -63,8 +65,8 @@ private func ReadPluginPipe(input: InputStream, limit: Int64): Array<UInt8> {
 }
 
 @When[os != "JS"]
-private func RunPluginProcess(command: String, args: Array<String>, json: Array<UInt8>, binary: Array<UInt8>):
-    (Int64, Array<UInt8>, String) {
+private func RunPluginProcess(command: String, args: Array<String>, json: Array<UInt8>, binary: Array<UInt8>,
+    deadline: WasiDeadline): (Int64, Array<UInt8>, String) {
     // std.process cannot half-close an input pipe. Supply a finite, read-only
     // stdin so guests can read to EOF and early exits cannot raise SIGPIPE.
     // No directory is preopened or made visible to the WASI guest.
@@ -78,22 +80,40 @@ private func RunPluginProcess(command: String, args: Array<String>, json: Array<
             if (!binary.isEmpty()) { file.write(binary) }
         }
         let input = File(path, OpenMode.Read)
-        try { return RunWasiCommand(command, args, input) } finally { input.close() }
+        try { return RunWasiCommand(command, args, input, deadline) } finally { input.close() }
     } finally {
         let _ = removeIfExists(dir, recursive: true)
     }
 }
 
 @When[os != "JS"]
-func RunWasiCommand(command: String, args: Array<String>, input: File, timeout!: Duration = Duration.second * 15):
-    (Int64, Array<UInt8>, String) {
-    let start = MonoTime.now()
+private class WasiDeadline {
+    private let start = MonoTime.now()
+    private let timeout: Duration
+
+    init(timeout: Duration) { this.timeout = timeout }
+
+    func failure(): IllegalStateException {
+        IllegalStateException("WASI plugin timed out after ${timeout.toMilliseconds()} ms")
+    }
+
     func remaining(): Duration {
         let left = timeout - (MonoTime.now() - start)
         // A non-positive timeout means an unbounded wait in std.process.
         if (left <= Duration.Zero) { throw TimeoutException() }
         left
     }
+}
+
+@When[os != "JS"]
+func RunWasiCommand(command: String, args: Array<String>, input: File, timeout!: Duration = Duration.second * 15):
+    (Int64, Array<UInt8>, String) {
+    RunWasiCommand(command, args, input, WasiDeadline(timeout))
+}
+
+@When[os != "JS"]
+private func RunWasiCommand(command: String, args: Array<String>, input: File, deadline: WasiDeadline):
+    (Int64, Array<UInt8>, String) {
     // Resolve the executable in the host. Never inherit runtime options
     // (in particular NODE_OPTIONS) or credentials into the child.
     let proc = launch(command, args, environment: HashMap<String, String>(), stdIn: ProcessRedirect.FromFile(input),
@@ -102,42 +122,254 @@ func RunWasiCommand(command: String, args: Array<String>, input: File, timeout!:
         // wait() closes the pipes, so start both drains and collect them before reaping.
         let errors = spawn { ReadPluginPipe(proc.stdErrPipe, 65536) }
         let output = spawn { ReadPluginPipe(proc.stdOutPipe, MAX_CHIR + MAX_JSON + 8) }
-        let bytes = output.get(remaining())
-        let stderr = errors.get(remaining())
-        let code = proc.wait(timeout: remaining())
+        let bytes = output.get(deadline.remaining())
+        let stderr = errors.get(deadline.remaining())
+        let code = proc.wait(timeout: deadline.remaining())
         return (code, bytes, String.fromUtf8(stderr))
     } catch (e: Exception) {
         try { proc.terminate(force: true) } catch (_: Exception) {}
         try { let _ = proc.wait() } catch (_: Exception) {}
         if (e is TimeoutException) {
-            throw IllegalStateException("WASI plugin timed out after ${timeout.toMilliseconds()} ms")
+            throw deadline.failure()
         }
         throw e
+    }
+}
+
+// The CLI runs a single WASI command to EOF. The Node worker wraps that
+// unchanged guest ABI in a JSON line with a request id and a byte count.
+// Only the trusted runner touches the control pipes. Each guest gets fresh
+// stdio handles in a private directory, no preopens and a new WASI instance.
+@When[os != "JS"]
+private class NodeWorker {
+    private let dir: String
+    private let proc: SubProcess
+    private let errors: Future<Array<UInt8>>
+    private var sequence = 0i64
+    private var reaped = false
+
+    init(runtime: String, args: Array<String>) {
+        dir = Directory.createTemp(getTempDirectory()).toString()
+        try {
+            proc = launch(runtime, args.concat([dir]), environment: HashMap<String, String>(),
+                stdIn: ProcessRedirect.Pipe, stdOut: ProcessRedirect.Pipe, stdErr: ProcessRedirect.Pipe)
+        } catch (e: Exception) {
+            let _ = removeIfExists(dir, recursive: true)
+            throw e
+        }
+        let child = proc
+        errors = spawn { ReadPluginPipe(child.stdErrPipe, 65536) }
+    }
+
+    prop pid: Int64 { get() { proc.pid } }
+
+    func close(): Unit {
+        try {
+            if (!reaped) {
+                try { proc.terminate(force: true) } catch (_: Exception) {}
+                try { let _ = errors.get() } catch (_: Exception) {}
+                let _ = proc.wait()
+                reaped = true
+            }
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
+    // std.process allocates a native buffer as large as each read/write.
+    // Keep those copies bounded even for a full-size CHIR replacement.
+    private func chunkEnd(pos: Int64, size: Int64): Int64 {
+        if (size - pos > 65536) { pos + 65536 } else { size }
+    }
+
+    private func exchange(json: Array<UInt8>, binary: Array<UInt8>): Option<Array<UInt8>> {
+        let size = json.size + binary.size + 8
+        let input = proc.stdInPipe
+        let output = proc.stdOutPipe
+        input.write("{\"id\":${sequence},\"size\":${size}}\n".toArray())
+        for (part in [json, binary]) {
+            input.write(PluginLength(part.size))
+            var offset = 0i64
+            while (offset < part.size) {
+                let end = chunkEnd(offset, part.size)
+                input.write(part[offset..end])
+                offset = end
+            }
+        }
+        input.flush()
+
+        let line = Array<UInt8>(128, repeat: 0)
+        var n = 0i64
+        while (n < line.size) {
+            if (output.read(line[n..n + 1]) == 0) { return None }
+            if (line[n] == 10) { break }
+            n++
+        }
+        if (n == line.size) { throw IllegalArgumentException("invalid plugin worker header") }
+        let header = PluginJsonReader(line[..n]).parse()
+        if (header.required("id").numberValue() != sequence) {
+            throw IllegalArgumentException("unexpected plugin worker response")
+        }
+        let length = header.required("size").numberValue()
+        if (length < 0 || length > MAX_JSON + MAX_CHIR + 8) {
+            throw IllegalArgumentException("plugin output limit exceeded")
+        }
+        let bytes = Array<UInt8>(length, repeat: 0)
+        var pos = 0i64
+        while (pos < length) {
+            let count = output.read(bytes[pos..chunkEnd(pos, length)])
+            if (count == 0) { return None }
+            pos += count
+        }
+        return Some(bytes)
+    }
+
+    func request(json: Array<UInt8>, binary: Array<UInt8>, deadline: WasiDeadline): Array<UInt8> {
+        sequence++
+        // Include blocked writes as well as reads in the same budget. On
+        // cancellation, unblock and join the I/O task before wait closes fds.
+        // Return protocol errors to the caller. Throwing from a spawned task
+        // would also print its stack trace outside the compiler diagnostics.
+        let io = spawn {
+            try {
+                (exchange(json, binary), None<Exception>)
+            } catch (_: ProcessException) {
+                (None<Array<UInt8>>, None<Exception>)
+            } catch (e: Exception) {
+                (None<Array<UInt8>>, Some(e))
+            }
+        }
+        try {
+            let (response, error) = io.get(deadline.remaining())
+            if (let Some(e) <- error) { throw e }
+            if (let Some(reply) <- response) { return reply }
+            let stderr = errors.get(deadline.remaining())
+            let code = proc.wait(timeout: deadline.remaining())
+            reaped = true
+            if (code != 0) { throw IllegalStateException("node WASI exited ${code}: ${String.fromUtf8(stderr)}") }
+            throw IllegalArgumentException("truncated plugin frame")
+        } catch (e: TimeoutException) {
+            try { proc.terminate(force: true) } catch (_: Exception) {}
+            try { let _ = io.get() } catch (_: Exception) {}
+            throw e
+        }
     }
 }
 
 // Only expose stdio, clocks, random data and process-local WASI operations.
 // In particular no path_*, sock_*, inherited environment or preopened dirs.
 private const NODE_RUNNER = """
-const wasi = new (require('node:wasi').WASI)({
-  version:'preview1', args:['plugin'], env:{}, preopens:{}, returnOnExit:true
-});
-const moduleBytes = require('node:fs').readFileSync(process.argv[1]);
-const mod = new WebAssembly.Module(moduleBytes);
+const fs = require('node:fs');
+const {WASI} = require('node:wasi');
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
 const allowed = new Set(['args_get','args_sizes_get','environ_get','environ_sizes_get',
   'clock_res_get','clock_time_get','random_get','sched_yield','proc_exit','poll_oneoff',
   'fd_prestat_get','fd_read','fd_write','fd_fdstat_get','fd_close','fd_seek','fd_tell','fd_sync']);
-const imports = Object.create(null);
-for (const {module,name,kind} of WebAssembly.Module.imports(mod)) {
-  if (module !== 'wasi_snapshot_preview1' || kind !== 'function' ||
-      !Object.hasOwn(wasi.wasiImport, name)) throw Error('invalid WASI import');
-  imports[name] = allowed.has(name) ? wasi.wasiImport[name] : () => 76;
+function run(stdio) {
+  const wasi = new WASI({version:'preview1', args:['plugin'], env:{}, preopens:{},
+    returnOnExit:true, ...stdio});
+  const imports = Object.create(null);
+  for (const {module,name,kind} of WebAssembly.Module.imports(mod)) {
+    if (module !== 'wasi_snapshot_preview1' || kind !== 'function' ||
+        !Object.hasOwn(wasi.wasiImport, name)) throw Error('invalid WASI import');
+    imports[name] = allowed.has(name) ? wasi.wasiImport[name] : () => 76;
+  }
+  if (stdio) {
+    let instance;
+    const fds = [stdio.stdin, stdio.stdout, stdio.stderr];
+    // Bound writes before they hit disk, including multi-iovec writes.
+    const limits = [0, 16*1024*1024 + 256*1024*1024 + 8, 65536];
+    imports.fd_write = (fd, vec, count, out) => {
+      if (fd === 1 || fd === 2) {
+        const memory = new DataView(instance.exports.memory.buffer);
+        for (let i = 0; i < (count >>> 0); ++i) {
+          limits[fd] -= memory.getUint32((vec >>> 0) + 8*i + 4, true);
+          if (limits[fd] < 0) throw overflow;
+        }
+      }
+      return wasi.wasiImport.fd_write(fd, vec, count, out);
+    };
+    imports.fd_close = fd => {
+      const rc = wasi.wasiImport.fd_close(fd);
+      if (!rc) fds[fd] = -1;
+      return rc;
+    };
+    // Guest stdout and stderr have the same non-seekable semantics as pipes.
+    for (const op of ['fd_seek', 'fd_tell']) {
+      imports[op] = (fd, ...args) => fd === 1 || fd === 2 ? 70 : wasi.wasiImport[op](fd, ...args);
+    }
+    try {
+      instance = new WebAssembly.Instance(mod,{wasi_snapshot_preview1:imports});
+      return wasi.start(instance);
+    } finally {
+      for (const fd of fds) if (fd >= 0) fs.closeSync(fd);
+    }
+  }
+  return wasi.start(new WebAssembly.Instance(mod,{wasi_snapshot_preview1:imports}));
 }
-process.exitCode = wasi.start(new WebAssembly.Instance(mod,{wasi_snapshot_preview1:imports}));
+const dir = process.argv[2];
+const overflow = Symbol();
+function write(fd, data) {
+  for (let p = 0; p < data.length;) p += fs.writeSync(fd, data, p, data.length - p);
+}
+// Stream the framed payload without keeping another copy of the arena in V8.
+const chunk = Buffer.allocUnsafe(65536);
+function copy(src, dst, size) {
+  while (size > 0) {
+    const n = fs.readSync(src, chunk, 0, Math.min(size, chunk.length));
+    if (!n) return false;
+    write(dst, chunk.subarray(0, n));
+    size -= n;
+  }
+  return true;
+}
+function next() {
+  const line = Buffer.alloc(128);
+  let n = 0;
+  while (n < line.length) {
+    if (!fs.readSync(0, line, n, 1)) return;
+    if (line[n++] === 10) break;
+  }
+  const {id, size} = JSON.parse(line.toString('ascii', 0, n));
+  const input = fs.openSync(dir+'/in', 'w');
+  try {
+    if (!copy(0, input, size)) return;
+  } finally {
+    fs.closeSync(input);
+  }
+  let code;
+  try {
+    code = run({stdin:fs.openSync(dir+'/in','r'), stdout:fs.openSync(dir+'/out','w'),
+      stderr:fs.openSync(dir+'/err','w')});
+  } catch (e) {
+    if (e === overflow) {
+      write(1, Buffer.from(JSON.stringify({id,size:-1})+'\\n'));
+      return;
+    }
+    write(2, fs.readFileSync(dir+'/err'));
+    throw e;
+  }
+  if (code) {
+    write(2, fs.readFileSync(dir+'/err'));
+    process.exitCode = code;
+    return;
+  }
+  const output = fs.openSync(dir+'/out', 'r');
+  try {
+    const length = fs.fstatSync(output).size;
+    write(1, Buffer.from(JSON.stringify({id,size:length})+'\\n'));
+    if (!copy(output, 1, length)) return;
+  } finally {
+    fs.closeSync(output);
+  }
+  setImmediate(next);
+}
+if (dir) next();
+else process.exitCode = run();
 """
 
 @When[os != "JS"]
-private func FindWasiTool(tool: String): Option<String> {
+func FindWasiTool(tool: String): Option<String> {
     @When[os == "Windows"]
     let name = tool + ".exe"
     @When[os != "Windows"]
@@ -156,13 +388,16 @@ private func FindWasiTool(tool: String): Option<String> {
 // Probe the format and choose the runtime once per registration. Never
 // replay a hook on another runtime after the plugin has started execution.
 @When[os != "JS"]
-private class WasiRunner {
+class WasiRunner {
     private let path: String
     private let core: Bool
-    private var wasmtime = FindWasiTool("wasmtime")
+    private var wasmtime: Option<String>
     private let node = FindWasiTool("node")
+    private let lock = Mutex()
+    private var worker: Option<NodeWorker> = None
 
-    init(path: String) {
+    init(path: String, wasmtime!: Option<String> = FindWasiTool("wasmtime")) {
+        this.wasmtime = wasmtime
         this.path = path
         let header = Array<UInt8>(8, repeat: 0)
         try (file = File(path, OpenMode.Read)) {
@@ -176,11 +411,39 @@ private class WasiRunner {
         }
     }
 
-    func invoke(stage: String, request: Array<UInt8>, binary: Array<UInt8>): Array<UInt8> {
+    prop workerPid: Option<Int64> { get() { synchronized(lock) { worker?.pid } } }
+
+    private func stop(): Unit {
+        let child = worker
+        worker = None
+        child?.close()
+    }
+
+    func close(): Unit {
+        synchronized(lock) { stop() }
+    }
+
+    func invoke(stage: String, request: Array<UInt8>, binary: Array<UInt8>, timeout!: Duration = Duration.second * 15):
+        (PluginJson, Array<UInt8>) {
+        synchronized(lock) {
+            let deadline = WasiDeadline(timeout)
+            try {
+                return ReadPluginFrame(execute(stage, request, binary, deadline))
+            } catch (e: Exception) {
+                stop()
+                if (e is TimeoutException) { throw deadline.failure() }
+                throw e
+            }
+        }
+    }
+
+    private func execute(stage: String, request: Array<UInt8>, binary: Array<UInt8>, deadline: WasiDeadline):
+        Array<UInt8> {
+        // The Wasmtime CLI has no persistent command protocol.
         if (let Some(runtime) <- wasmtime) {
             let (code, bytes, error) = RunPluginProcess(runtime, ["run", "-S",
                 "inherit-network=n,tcp=n,udp=n,allow-ip-name-lookup=n", "-W",
-                "timeout=10s,max-memory-size=536870912", path], request, binary)
+                "timeout=10s,max-memory-size=536870912", path], request, binary, deadline)
             if (code == 0) { return bytes }
             // Some Wasmtime versions cannot parse the EH instructions emitted by cjc.
             if (stage != "describe" || !core || !error.startsWith("Error: failed to parse WebAssembly module") ||
@@ -192,18 +455,33 @@ private class WasiRunner {
         if (!core) { throw IllegalStateException("WASI components require wasmtime") }
         let runtime = node ?? throw IllegalStateException("no compatible wasmtime or node WASI runner")
         // V8's old-space limit excludes Wasm linear memory (8192 x 64 KiB).
-        let (code, bytes, error) = RunPluginProcess(runtime,
-            ["--max-old-space-size=512", "--wasm-max-mem-pages=8192", "--no-warnings", "-e", NODE_RUNNER, "--", path],
-            request, binary)
+        let args = ["--max-old-space-size=512", "--wasm-max-mem-pages=8192", "--no-warnings", "-e", NODE_RUNNER,
+            "--", path]
+        @When[os == "Linux" || os == "macOS"]
+        let persistent = true
+        @When[os != "Linux" && os != "macOS"]
+        let persistent = false
+        if (persistent) {
+            if (worker.isNone()) {
+                try {
+                    worker = Some(NodeWorker(runtime, args))
+                } catch (_: ProcessException) {
+                    // Pipes unavailable. No request has been sent, so single-shot is safe.
+                }
+            }
+            if (let Some(child) <- worker) { return child.request(request, binary, deadline) }
+        }
+        let (code, bytes, error) = RunPluginProcess(runtime, args, request, binary, deadline)
         if (code != 0) { throw IllegalStateException("node WASI exited ${code}: ${error}") }
         return bytes
     }
 }
 
 @When[os == "JS"]
-private class WasiRunner {
+class WasiRunner {
     init(_: String) {}
-    func invoke(_: String, _: Array<UInt8>, _: Array<UInt8>): Array<UInt8> {
+    func close(): Unit {}
+    func invoke(_: String, _: Array<UInt8>, _: Array<UInt8>): (PluginJson, Array<UInt8>) {
         throw IllegalStateException("WASI plugins require a native compiler host")
     }
 }
@@ -292,9 +570,8 @@ class ProtocolPlugin <: CompilerPlugin {
         this.send = send
     }
 
-    init(path: String) {
-        let runner = WasiRunner(path)
-        send = { stage, json, bytes => ReadPluginFrame(runner.invoke(stage, json, bytes)) }
+    init(runner: WasiRunner) {
+        send = { stage, json, bytes => runner.invoke(stage, json, bytes) }
     }
 
     init(dispatch: CFunc<(CString) -> CString>) {

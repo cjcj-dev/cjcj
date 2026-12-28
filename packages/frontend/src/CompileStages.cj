@@ -71,6 +71,14 @@ public interface CompilerStages {
 }
 
 public func RunCompileStages(core: CompilerInstance, stages: CompilerStages, stage: CompileStage): Bool {
+    try {
+        return RunPipeline(core, stages, stage)
+    } finally {
+        core.plugins.close()
+    }
+}
+
+private func RunPipeline(core: CompilerInstance, stages: CompilerStages, stage: CompileStage): Bool {
     if (!stages.InitCompilerInstance()) {
         core.diag.ReportErrorAndWarningCount()
         return false
