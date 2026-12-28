@@ -317,8 +317,9 @@ extend Parser {
     }
 
     private func IsExpectedTokenAfterFeaturesOrPackage(allowPackageKeyword: Bool): Bool {
-        if (Seeing(TokenKind.SEMI) || SeeingImport() || SeeingDecl() || SeeingMacroCallDecl() ||
-            SeeingInitializer() || SeeingFinalizer() || SeeingBuiltinAnnotation() || Seeing(TokenKind.END)) {
+        if (Seeing(TokenKind.SEMI) || SeeingImport() || SeeingDecl() || SeeingGlobalAsmDecl(ScopeKind.TOPLEVEL) ||
+            SeeingMacroCallDecl() || SeeingInitializer() || SeeingFinalizer() || SeeingBuiltinAnnotation() ||
+            Seeing(TokenKind.END)) {
             return true
         }
         return allowPackageKeyword && (SeeingPackage() || SeeingMacroPackage())
@@ -332,7 +333,6 @@ extend Parser {
             SeeingAny([TokenKind.FUNC, TokenKind.MACRO, TokenKind.LET, TokenKind.VAR,
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND]) ||
-            SeeingGlobalAsmDecl() ||
             (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
     }
 
@@ -346,7 +346,7 @@ extend Parser {
             SeeingAny([TokenKind.FUNC, TokenKind.MACRO, TokenKind.LET, TokenKind.VAR,
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND, TokenKind.PROP, TokenKind.INIT]) ||
-            (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && SeeingGlobalAsmDecl()) ||
+            SeeingGlobalAsmDecl(scopeKind) ||
             (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
     }
 
@@ -385,7 +385,7 @@ extend Parser {
             return ParseMacroCall(scopeKind, modifiers, annos)
         }
         if (SeeingPrimaryConstructor(scopeKind)) { return ParsePrimaryConstructor(scopeKind, modifiers, annos) }
-        if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && SeeingGlobalAsmDecl()) {
+        if (SeeingGlobalAsmDecl(scopeKind)) {
             let decl = ParseGlobalAsmDecl(modifiers, annos)
             annos.clear()
             decl.EnableAttr(Attribute.GLOBAL)

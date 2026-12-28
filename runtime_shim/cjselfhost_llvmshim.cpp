@@ -1728,7 +1728,7 @@ extern "C" void CJCSetStoreCJStrength(LLVMValueRef StoreInstRef, uint32_t Streng
     SetStoreStrengthIfSupported(store, Strength);
 }
 
-// Inline assembly (asm! / global_asm!) LLVM 23 bridge.
+// Inline assembly (asm / globalAsm) LLVM 23 bridge.
 extern "C" LLVMValueRef LLVMSelfhostGetInlineAsm(
     LLVMTypeRef FunctionTy,
     const char *AsmString, size_t AsmStringSize,

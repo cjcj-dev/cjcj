@@ -14,31 +14,32 @@ extend Parser {
         if (PeekView().kind != TokenKind.IDENTIFIER || PeekView().Value() != "asm") {
             return false
         }
+        // Match ordinary call syntax at the opening paren. Inside it, allow
+        // multiline templates and reserve an empty list for the missing-template diagnostic.
+        if (!lexer.Seeing([TokenKind.LPAREN])) { return false }
         let next = lexer.LookAheadViewsSkipNL(2)
-        return next.size >= 2 && next[0].kind == TokenKind.NOT && next[1].kind == TokenKind.LPAREN
+        return next.size >= 2 && (IsAsmStringLiteral(next[1].kind) || next[1].kind == TokenKind.RPAREN)
     }
 
-    func SeeingGlobalAsmDecl(): Bool {
-        if (PeekView().kind != TokenKind.IDENTIFIER || PeekView().Value() != "global_asm") {
-            return false
-        }
-        let next = lexer.LookAheadViewsSkipNL(2)
-        return next.size >= 2 && next[0].kind == TokenKind.NOT && next[1].kind == TokenKind.LPAREN
+    func SeeingGlobalAsmDecl(scopeKind: ScopeKind): Bool {
+        return ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && Seeing(TokenKind.IDENTIFIER) &&
+            PeekView().Value() == "globalAsm" && lexer.Seeing([TokenKind.LPAREN])
     }
 
     private func DiagInlineAsmSyntax(label: String, pos: Position, reason: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_inline_asm_syntax, pos, arguments: [label, reason]).Emit()
     }
 
-    private func SeeingAsmStringLiteral(): Bool {
-        return SeeingAny([TokenKind.STRING_LITERAL, TokenKind.MULTILINE_STRING, TokenKind.MULTILINE_RAW_STRING])
+    private func IsAsmStringLiteral(kind: TokenKind): Bool {
+        return kind == TokenKind.STRING_LITERAL || kind == TokenKind.MULTILINE_STRING ||
+            kind == TokenKind.MULTILINE_RAW_STRING || kind == TokenKind.JSTRING_LITERAL
     }
 
     private func ParseAsmStringLiteral(label: String): Option<(String, Position)> {
         let pos = PeekView().Begin()
         let expr = ParseLitConst()
         if (let Some(lit) <- (expr as LitConstExpr)) {
-            if (lit.kind == LitConstKind.STRING && lit.siExpr.isNone()) {
+            if ((lit.kind == LitConstKind.STRING || lit.kind == LitConstKind.JSTRING) && lit.siExpr.isNone()) {
                 return Some((lit.stringValue, pos))
             }
         }
@@ -104,7 +105,7 @@ extend Parser {
             DiagInlineAsmSyntax(label, PeekView().Begin(), "'clobber_abi(...)' requires at least one ABI string")
         }
         while (!Seeing(TokenKind.RPAREN) && !Seeing(TokenKind.END)) {
-            if (SeeingAsmStringLiteral()) {
+            if (IsAsmStringLiteral(PeekView().kind)) {
                 if (let Some((abi, pos)) <- ParseAsmStringLiteral(label)) {
                     abis.add(AsmClobberAbiEntry(abi, pos))
                 }
@@ -132,7 +133,7 @@ extend Parser {
         }
         SkipBlank(TokenKind.NL)
         operand.regPos = PeekView().Begin()
-        if (SeeingAsmStringLiteral()) {
+        if (IsAsmStringLiteral(PeekView().kind)) {
             if (let Some((reg, pos)) <- ParseAsmStringLiteral(label)) {
                 operand.regSpec = reg
                 operand.regIsQuoted = true
@@ -247,20 +248,16 @@ extend Parser {
         let expr = InlineAsmExpr()
         expr.begin = PeekView().Begin()
         Next() // consume `asm`
-        SkipBlank(TokenKind.NL)
-        expr.asmBangPos = PeekView().Begin()
-        let _ = Skip(TokenKind.NOT)
-        SkipBlank(TokenKind.NL)
         expr.leftParenPos = PeekView().Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            DiagInlineAsmSyntax("asm!", PeekView().Begin(), "expected '(' after 'asm!'")
+            DiagInlineAsmSyntax("asm", PeekView().Begin(), "expected '(' after 'asm'")
             expr.EnableAttr(Attribute.IS_BROKEN)
             expr.end = lastView.End()
             return expr
         }
         SkipBlank(TokenKind.NL)
         if (Seeing(TokenKind.RPAREN) || Seeing(TokenKind.END)) {
-            DiagInlineAsmSyntax("asm!", PeekView().Begin(), "'asm!' requires at least one assembly template string")
+            DiagInlineAsmSyntax("asm", PeekView().Begin(), "'asm' requires at least one assembly template string")
             expr.EnableAttr(Attribute.IS_BROKEN)
             let _ = Skip(TokenKind.RPAREN)
             expr.end = lastView.End()
@@ -269,8 +266,8 @@ extend Parser {
 
         // 1. Parse one or more leading template string literals.
         var parsedAnyTemplate = false
-        while (SeeingAsmStringLiteral()) {
-            if (let Some((tpl, pos)) <- ParseAsmStringLiteral("asm!")) {
+        while (IsAsmStringLiteral(PeekView().kind)) {
+            if (let Some((tpl, pos)) <- ParseAsmStringLiteral("asm")) {
                 expr.templates.add(tpl)
                 expr.templatePositions.add(pos)
                 parsedAnyTemplate = true
@@ -285,7 +282,7 @@ extend Parser {
             }
         }
         if (!parsedAnyTemplate) {
-            DiagInlineAsmSyntax("asm!", PeekView().Begin(), "first argument of 'asm!' must be a template string literal")
+            DiagInlineAsmSyntax("asm", PeekView().Begin(), "first argument of 'asm' must be a template string literal")
             expr.EnableAttr(Attribute.IS_BROKEN)
         }
 
@@ -296,8 +293,8 @@ extend Parser {
             if (k == TokenKind.IDENTIFIER && v == "options") {
                 let next = lexer.LookAheadViewsSkipNL(1)
                 if (!next.isEmpty() && next[0].kind == TokenKind.LPAREN) {
-                    expr.optionsMask |= ParseAsmOptionsClause("asm!", expr.optionEntries)
-                } else if (let Some(op) <- ParseAsmOperand("asm!")) {
+                    expr.optionsMask |= ParseAsmOptionsClause("asm", expr.optionEntries)
+                } else if (let Some(op) <- ParseAsmOperand("asm")) {
                     expr.operands.add(op)
                 } else {
                     expr.EnableAttr(Attribute.IS_BROKEN)
@@ -306,15 +303,15 @@ extend Parser {
             } else if (k == TokenKind.IDENTIFIER && v == "clobber_abi") {
                 let next = lexer.LookAheadViewsSkipNL(1)
                 if (!next.isEmpty() && next[0].kind == TokenKind.LPAREN) {
-                    ParseAsmClobberAbiClause("asm!", expr.clobberAbis)
-                } else if (let Some(op) <- ParseAsmOperand("asm!")) {
+                    ParseAsmClobberAbiClause("asm", expr.clobberAbis)
+                } else if (let Some(op) <- ParseAsmOperand("asm")) {
                     expr.operands.add(op)
                 } else {
                     expr.EnableAttr(Attribute.IS_BROKEN)
                     SkipToNextAsmItem()
                 }
             } else {
-                if (let Some(op) <- ParseAsmOperand("asm!")) {
+                if (let Some(op) <- ParseAsmOperand("asm")) {
                     expr.operands.add(op)
                 } else {
                     expr.EnableAttr(Attribute.IS_BROKEN)
@@ -331,7 +328,7 @@ extend Parser {
 
         expr.rightParenPos = PeekView().Begin()
         if (!Skip(TokenKind.RPAREN)) {
-            DiagInlineAsmSyntax("asm!", PeekView().Begin(), "expected ')' to close 'asm!(...)'")
+            DiagInlineAsmSyntax("asm", PeekView().Begin(), "expected ')' to close 'asm(...)'")
             expr.EnableAttr(Attribute.IS_BROKEN)
         }
         expr.end = lastView.End()
@@ -342,27 +339,23 @@ extend Parser {
         let decl = GlobalAsmDecl()
         decl.begin = PeekView().Begin()
         if (!modifiers.isEmpty()) {
-            DiagInlineAsmSyntax("global_asm!", modifiers[0].begin, "modifiers are not allowed on 'global_asm!'")
+            DiagInlineAsmSyntax("globalAsm", modifiers[0].begin, "modifiers are not allowed on 'globalAsm'")
             decl.EnableAttr(Attribute.IS_BROKEN)
         }
         for (anno in annos) {
             decl.annotations.add(anno)
         }
-        Next() // consume `global_asm`
-        SkipBlank(TokenKind.NL)
-        decl.asmBangPos = PeekView().Begin()
-        let _ = Skip(TokenKind.NOT)
-        SkipBlank(TokenKind.NL)
+        Next() // consume `globalAsm`
         decl.leftParenPos = PeekView().Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            DiagInlineAsmSyntax("global_asm!", PeekView().Begin(), "expected '(' after 'global_asm!'")
+            DiagInlineAsmSyntax("globalAsm", PeekView().Begin(), "expected '(' after 'globalAsm'")
             decl.EnableAttr(Attribute.IS_BROKEN)
             decl.end = lastView.End()
             return decl
         }
         SkipBlank(TokenKind.NL)
         if (Seeing(TokenKind.RPAREN) || Seeing(TokenKind.END)) {
-            DiagInlineAsmSyntax("global_asm!", PeekView().Begin(), "'global_asm!' requires at least one assembly template string")
+            DiagInlineAsmSyntax("globalAsm", PeekView().Begin(), "'globalAsm' requires at least one assembly template string")
             decl.EnableAttr(Attribute.IS_BROKEN)
             let _ = Skip(TokenKind.RPAREN)
             decl.end = lastView.End()
@@ -370,8 +363,8 @@ extend Parser {
         }
 
         var parsedAnyTemplate = false
-        while (SeeingAsmStringLiteral()) {
-            if (let Some((tpl, pos)) <- ParseAsmStringLiteral("global_asm!")) {
+        while (IsAsmStringLiteral(PeekView().kind)) {
+            if (let Some((tpl, pos)) <- ParseAsmStringLiteral("globalAsm")) {
                 decl.templates.add(tpl)
                 decl.templatePositions.add(pos)
                 parsedAnyTemplate = true
@@ -386,7 +379,7 @@ extend Parser {
             }
         }
         if (!parsedAnyTemplate) {
-            DiagInlineAsmSyntax("global_asm!", PeekView().Begin(), "first argument of 'global_asm!' must be a template string literal")
+            DiagInlineAsmSyntax("globalAsm", PeekView().Begin(), "first argument of 'globalAsm' must be a template string literal")
             decl.EnableAttr(Attribute.IS_BROKEN)
         }
 
@@ -396,15 +389,15 @@ extend Parser {
             if (k == TokenKind.IDENTIFIER && v == "options") {
                 let next = lexer.LookAheadViewsSkipNL(1)
                 if (!next.isEmpty() && next[0].kind == TokenKind.LPAREN) {
-                    decl.optionsMask |= ParseAsmOptionsClause("global_asm!", decl.optionEntries)
-                } else if (let Some(op) <- ParseAsmOperand("global_asm!")) {
+                    decl.optionsMask |= ParseAsmOptionsClause("globalAsm", decl.optionEntries)
+                } else if (let Some(op) <- ParseAsmOperand("globalAsm")) {
                     decl.operands.add(op)
                 } else {
                     decl.EnableAttr(Attribute.IS_BROKEN)
                     SkipToNextAsmItem()
                 }
             } else {
-                if (let Some(op) <- ParseAsmOperand("global_asm!")) {
+                if (let Some(op) <- ParseAsmOperand("globalAsm")) {
                     decl.operands.add(op)
                 } else {
                     decl.EnableAttr(Attribute.IS_BROKEN)
@@ -421,7 +414,7 @@ extend Parser {
 
         decl.rightParenPos = PeekView().Begin()
         if (!Skip(TokenKind.RPAREN)) {
-            DiagInlineAsmSyntax("global_asm!", PeekView().Begin(), "expected ')' to close 'global_asm!(...)'")
+            DiagInlineAsmSyntax("globalAsm", PeekView().Begin(), "expected ')' to close 'globalAsm(...)'")
             decl.EnableAttr(Attribute.IS_BROKEN)
         }
         decl.end = lastView.End()

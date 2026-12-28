@@ -1,6 +1,7 @@
 package cjcj::parse
 
 import cjcj::ast.AnnotationKind as AstAnnotationKind
+import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::ast.{
     ASM_OPT_ATT_SYNTAX, ASM_OPT_NOMEM, ASM_OPT_NOSTACK,
     ASM_OPT_PRESERVES_FLAGS, ASM_OPT_PURE,
@@ -18,18 +19,103 @@ private func parseAsmFile(source: String): (File, DiagnosticEngine) {
 @Test
 public class InlineAsmParseTest {
     @TestCase
-    func zeroBreakingKeywordIdentifiersStillWork(): Unit {
+    func contextualNamesRemainOrdinaryIdentifiers(): Unit {
+        let (vars, varDiag) = parseAsmFile("let asm = 1\nlet globalAsm = 2")
+        @Assert(varDiag.GetErrorCount(), 0u64)
+        @Assert(vars.decls.size, 2)
+        @Expect(vars.decls[0] is VarDecl, true)
+        @Expect(vars.decls[1] is VarDecl, true)
+
         let src = """
-func asm(global_asm: Int64): Int64 {
-    let asm = global_asm + 1
-    return asm
+func asm(x: Int64) { x }
+func asm() {}
+func globalAsm(x: String) { x }
+func demo() {
+    let asm = 1
+    let globalAsm = 2
+    asm + globalAsm
 }
 """
         let (file, diag) = parseAsmFile(src)
         @Expect(diag.GetErrorCount(), 0u64)
-        @Assert(file.decls.size, 1)
+        @Assert(file.decls.size, 4)
+        @Expect(file.decls[0].identifier.Val(), "asm")
+        @Expect(file.decls[1].identifier.Val(), "asm")
+        @Expect(file.decls[2].identifier.Val(), "globalAsm")
+    }
+
+    @TestCase
+    func ordinaryCallsRemainCalls(): Unit {
+        let src = """
+func demo(obj: Obj, x: String) {
+    asm(1)
+    asm(x)
+    obj.asm("x")
+    globalAsm("x")
+    `asm`("x")
+    `asm`()
+}
+"""
+        let (file, diag) = parseAsmFile(src)
+        @Assert(diag.GetErrorCount(), 0u64)
         let fn = (file.decls[0] as FuncDecl).getOrThrow()
-        @Expect(fn.identifier.Val(), "asm")
+        let body = fn.funcBody.getOrThrow().body.getOrThrow().body
+        @Assert(body.size, 6)
+        for (expr in body) {
+            @Expect(expr is CallExpr, true)
+        }
+        let memberCall = (body[2] as CallExpr).getOrThrow()
+        @Expect(memberCall.baseFunc.getOrThrow() is MemberAccess, true)
+    }
+
+    @TestCase
+    func contextualAsmSyntaxRoundTrips(): Unit {
+        let src = """
+globalAsm(".globl foo")
+func f() { unsafe { asm("pause", options(nomem, nostack)) } }
+"""
+        let (file, diag) = parseAsmFile(src)
+        @Assert(diag.GetErrorCount(), 0u64)
+        let decl = (file.decls[0] as GlobalAsmDecl).getOrThrow()
+        @Expect(decl.ToString(), #"globalAsm(".globl foo")"#)
+        let fn = (file.decls[1] as FuncDecl).getOrThrow()
+        let block = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as Block).getOrThrow()
+        let expr = (block.body[0] as InlineAsmExpr).getOrThrow()
+        @Expect(expr.ToString(), #"asm("pause", options(nomem, nostack))"#)
+    }
+
+    @TestCase
+    func globalAsmInTopLevelMacroExpansionIsADeclaration(): Unit {
+        let sm = SourceManager()
+        let diag = DiagnosticEngine()
+        let file = Parser(#"@Pass(globalAsm(".globl foo"))"#, diag, sm).ParseTopLevel()
+        let call = (file.decls[0] as MacroExpandDecl).getOrThrow()
+        let expansion = Parser(call.invocation.args.toArray(), diag, sm)
+        let nodes = expansion.ParseNodes(ScopeKind.TOPLEVEL, call)
+        @Assert(diag.GetErrorCount(), 0u64)
+        @Assert(nodes.size, 1)
+        @Expect(nodes[0] is GlobalAsmDecl, true)
+    }
+
+    @TestCase
+    func acceptsAllTemplateLiteralKinds(): Unit {
+        let multiline = "\"\"\"\nnop\n\"\"\""
+        for (literal in [#""nop""#, multiline, ##"#"nop"#"##, #"J"nop""#]) {
+            let (file, diag) = parseAsmFile("func f() { unsafe { asm(\n${literal}) } }")
+            @Assert(diag.GetErrorCount(), 0u64)
+            let fn = (file.decls[0] as FuncDecl).getOrThrow()
+            let block = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as Block).getOrThrow()
+            let expr = (block.body[0] as InlineAsmExpr).getOrThrow()
+            @Expect(expr.templates[0], if (literal == multiline) { "nop\n" } else { "nop" })
+        }
+    }
+
+    @TestCase
+    func rejectsLegacyBangSyntax(): Unit {
+        let (_, inlineDiag) = parseAsmFile(#"func f() { unsafe { asm!("pause") } }"#)
+        @Expect(inlineDiag.GetErrorCount() > 0u64, true)
+        let (_, globalDiag) = parseAsmFile(#"global_asm!(".globl foo")"#)
+        @Expect(globalDiag.GetErrorCount() > 0u64, true)
     }
 
     @TestCase
@@ -39,7 +125,7 @@ func demo(a: Int64, b: Int64): Int64 {
     var outVal: Int64 = 0
     var acc: Int64 = a
     unsafe {
-        asm!(
+        asm(
             "add {acc}, {rhs}",
             "mov {dst}, {acc}",
             acc = inlateout(reg) acc,
@@ -107,7 +193,7 @@ func demo(a: Int64, b: Int64): Int64 {
     func parseAsmOutsideUnsafeDoesNotHaveUnsafeAttr(): Unit {
         let src = """
 func f(): Unit {
-    asm!("pause", options(nomem, nostack))
+    asm("pause", options(nomem, nostack))
 }
 """
         let (file, diag) = parseAsmFile(src)
@@ -121,7 +207,7 @@ func f(): Unit {
     func parseGlobalAsmWithWhenAnnotation(): Unit {
         let src = """
 @When[arch == "x86_64"]
-global_asm!(
+globalAsm(
     ".globl my_asm_add",
     "my_asm_add:",
     "mov rax, rdi",
@@ -143,7 +229,7 @@ global_asm!(
     @TestCase
     func parseGlobalAsmWithAttSyntaxAndConst(): Unit {
         let src = """
-global_asm!(
+globalAsm(
     ".globl ret_magic",
     "ret_magic:",
     #"movq \${0}, %rax"#,
@@ -163,10 +249,13 @@ global_asm!(
 
     @TestCase
     func parseAsmRejectsEmptyAndInterpolatedTemplate(): Unit {
-        let (_, diag1) = parseAsmFile("func f() { unsafe { asm!() } }")
-        @Expect(diag1.GetErrorCount() > 0u64, true)
+        let (_, diag1) = parseAsmFile("func f() { unsafe { asm() } }")
+        let errors = diag1.GetCategoryDiagnostic(DiagCategory.PARSE)
+        @Assert(errors.size, 1)
+        @Expect(errors[0].rKind == DiagKindRefactor.parse_inline_asm_syntax, true)
+        @Expect(errors[0].errorMessage.contains("'asm' requires at least one assembly template string"), true)
 
-        let (_, diag2) = parseAsmFile("func f(x: Int64) { unsafe { asm!(\"mov rax, \${x}\") } }")
+        let (_, diag2) = parseAsmFile("func f(x: Int64) { unsafe { asm(\"mov rax, \${x}\") } }")
         @Expect(diag2.GetErrorCount() > 0u64, true)
     }
 }

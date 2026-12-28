@@ -133,6 +133,15 @@ private func EmitFullPackageIR(pkg: ChirArenaPackage, arch: ArchType, os: OSType
 @Test
 public class FreestandingCodeGenTest {
     @TestCase
+    public func emitsGlobalAsmInFreestandingWasmModule(): Unit {
+        let pkg = CGFixture("rt_wasm_asm").pkg
+        pkg.moduleInlineAsms.add(".globl foo\nfoo:\n.functype foo () -> ()\nend_function")
+        let ir = EmitFullPackageIR(FrozenPackage(pkg), ArchType.WASM32, OSType.WASI, true)
+        @Expect(ir.contains("module asm"))
+        @Expect(ir.contains(".functype foo () -> ()"))
+    }
+
+    @TestCase
     public func FreestandingSuppressesStringMaterializePackageInitGcRuntimeAndExceptionHelpersOnX86AndWasm(): Unit {
         // Positive control 1: hosted mainModule requires std.core.reportResetFailureV1, whereas freestanding mainModule succeeds without std.core.
         let hostedMainPkg = BuildFreestandingPackageFixture("rt_hosted_main", false)

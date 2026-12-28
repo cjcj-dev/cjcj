@@ -1206,7 +1206,7 @@ extend Parser {
         if (SeeingIfAvailable()) {
             return false
         }
-        return SeeingDecl() || SeeingMacroCallDecl() || SeeingIllegalDeclInBlock() ||
+        return SeeingDecl() || SeeingGlobalAsmDecl(scopeKind) || SeeingMacroCallDecl() || SeeingIllegalDeclInBlock() ||
             SeeingPrimaryCtorDecl(scopeKind) || SeeingEnumConstructor(scopeKind)
     }
 

@@ -369,6 +369,10 @@ public class CHIRSplitter {
         LoadSubCHIRPackagesInfo()
         let definedFuncs = CollectDefinedFuncInfos(cgPkgCtx.GetDeclarations(), cgPkgCtx.arenaDeclarations.pkg)
         CalcSplitsNum(definedFuncs)
+        // A freestanding package can define all its functions through globalAsm.
+        if (splitNum == 0 && !cgPkgCtx.arenaDeclarations.pkg.moduleInlineAsms.isEmpty()) {
+            splitNum = 1
+        }
         index = 0
         let packages = ArrayList<SubCHIRPackage>()
         var idx: Int64 = 0

@@ -1090,7 +1090,6 @@ public class ASTCloner {
         dst.loweredTemplate = src.loweredTemplate
         dst.loweredConstraints = src.loweredConstraints
         dst.isIntelDialect = src.isIntelDialect
-        dst.asmBangPos = src.asmBangPos
         dst.leftParenPos = src.leftParenPos
         dst.rightParenPos = src.rightParenPos
     }
@@ -1112,7 +1111,6 @@ public class ASTCloner {
         for (opt in src.optionEntries) { dst.optionEntries.add(AsmOptionEntry(opt.name, opt.pos)) }
         dst.optionsMask = src.optionsMask
         dst.loweredAsm = src.loweredAsm
-        dst.asmBangPos = src.asmBangPos
         dst.leftParenPos = src.leftParenPos
         dst.rightParenPos = src.rightParenPos
     }

@@ -8,7 +8,8 @@ import cjcj::option.{ArchType, OSType}
 import cjcj::parse.Parser
 import cjcj::sema.*
 
-private func makeSemaEnv(source: String, arch!: ArchType = ArchType.X86_64): (Package, TypeChecker, DiagnosticEngine, ASTContext) {
+private func makeSemaEnv(source: String, arch!: ArchType = ArchType.X86_64,
+    os!: OSType = OSType.LINUX): (Package, TypeChecker, DiagnosticEngine, ASTContext) {
     let diag = DiagnosticEngine()
     let parser = Parser(source, diag, SourceManager()).EnableCustomAnno()
     let file = parser.ParseTopLevel()
@@ -21,11 +22,24 @@ private func makeSemaEnv(source: String, arch!: ArchType = ArchType.X86_64): (Pa
 
     let ci = CompilerInstance()
     ci.globalOptions.target.arch = arch
-    ci.globalOptions.target.os = OSType.LINUX
+    ci.globalOptions.target.os = os
     ci.diag = diag
     let checker = TypeChecker(Some(ci))
     checker.impl.diag = Some(diag)
     return (pkg, checker, diag, ctx)
+}
+
+private func firstAsmExpr(pkg: Package): InlineAsmExpr {
+    let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+    let block = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as Block).getOrThrow()
+    return (block.body[0] as InlineAsmExpr).getOrThrow()
+}
+
+private func asmPairSource(args: String): String {
+    return """
+func f() { unsafe { asm(${args}) } }
+globalAsm(${args})
+"""
 }
 
 private func hasDiagKind(diag: DiagnosticEngine, kind: DiagKindRefactor): Bool {
@@ -39,10 +53,84 @@ private func hasDiagKind(diag: DiagnosticEngine, kind: DiagKindRefactor): Bool {
 @Test
 class InlineAsmSemaTest {
     @TestCase
+    func rejectsUnquotedSemicolonsInInlineAndGlobalAsm(): Unit {
+        let multiline = ##"#"// don't let this apostrophe hide a separator
+nop; ret"#"##
+        for (args in [#""nop; nop; ret""#, #""nop\nnop; ret""#, #""nop", "nop; ret""#, multiline]) {
+            let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource(args), arch: ArchType.AARCH64, os: OSType.DARWIN)
+            @Assert(diag.GetErrorCount(), 0u64)
+            let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+            @Expect(checker.SynthesizeInlineAsmExpr(ctx, firstAsmExpr(pkg)).IsInvalid(), true)
+            @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).IsInvalid(), true)
+            let kind = DiagKindRefactor.sema_inline_asm_invalid_template
+            let errors = diag.GetCategoryDiagnostic(GetDiagnoseCategory(kind))
+            @Assert(errors.size, 2)
+            for (label in ["asm", "globalAsm"]) {
+                @Expect(errors.any({ err => err.errorMessage.contains(label + #"("inst1", "inst2")"#) }), true)
+            }
+            for (err in errors) {
+                @Expect(err.rKind == kind, true)
+                @Expect(err.errorMessage.contains("';'"), true)
+                @Expect(err.errorMessage.contains("Darwin"), true)
+                @Expect(err.errorMessage.contains("\\n"), true)
+            }
+        }
+    }
+
+    @TestCase
+    func acceptsSeparateTemplateArgumentsAndNewlines(): Unit {
+        for (args in [#""nop", "ret""#, #""nop\nret""#]) {
+            let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource(args), arch: ArchType.ARM64, os: OSType.DARWIN)
+            let expr = firstAsmExpr(pkg)
+            let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+            @Expect(checker.SynthesizeInlineAsmExpr(ctx, expr).kind == TypeKind.TYPE_UNIT, true)
+            @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).kind == TypeKind.TYPE_UNIT, true)
+            @Expect(diag.GetErrorCount(), 0u64)
+            @Expect(expr.loweredTemplate, "nop\nret")
+            @Expect(decl.loweredAsm, "nop\nret")
+        }
+    }
+
+    @TestCase
+    func preservesQuotedSemicolonsButChecksAfterClosingQuote(): Unit {
+        let data = #".ascii "a\";b""# + "\n.byte ';'"
+        let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource("#\"${data}\"#, options(att_syntax)"))
+        let expr = firstAsmExpr(pkg)
+        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        @Expect(checker.SynthesizeInlineAsmExpr(ctx, expr).kind == TypeKind.TYPE_UNIT, true)
+        @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).kind == TypeKind.TYPE_UNIT, true)
+        @Expect(expr.loweredTemplate, data)
+        @Expect(decl.loweredAsm, data)
+        @Expect(diag.GetErrorCount(), 0u64)
+
+        let bad = GlobalAsmDecl()
+        bad.templates.add(#".ascii "a;b"; ret"#)
+        @Expect(checker.SynthesizeGlobalAsmDecl(ctx, bad).IsInvalid(), true)
+        @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_invalid_template), true)
+    }
+
+    @TestCase
+    func wasm32KeepsNativeAssemblySyntax(): Unit {
+        let src = """
+func f() { unsafe { asm("nop") } }
+globalAsm(".globl foo", "foo:", ".functype foo () -> ()", "end_function")
+"""
+        let (pkg, checker, diag, ctx) = makeSemaEnv(src, arch: ArchType.WASM32, os: OSType.WASI)
+        let expr = firstAsmExpr(pkg)
+        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        @Expect(checker.SynthesizeInlineAsmExpr(ctx, expr).kind == TypeKind.TYPE_UNIT, true)
+        @Expect(expr.isIntelDialect, false)
+        @Expect(expr.loweredConstraints, "~{memory}")
+        @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).kind == TypeKind.TYPE_UNIT, true)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(decl.loweredAsm, ".globl foo\nfoo:\n.functype foo () -> ()\nend_function")
+    }
+
+    @TestCase
     func rejectsAsmOutsideUnsafe(): Unit {
         let src = """
 func f(): Unit {
-    asm!("pause", options(nomem, nostack))
+    asm("pause", options(nomem, nostack))
 }
 """
         let (pkg, checker, diag, ctx) = makeSemaEnv(src)
@@ -304,7 +392,7 @@ func f(): Unit {
         @Expect(diag.GetErrorCount(), 0u64)
         @Expect(nrTy.kind == TypeKind.TYPE_NOTHING, true)
 
-        // x86_64 global_asm! wraps Intel dialect
+        // x86_64 globalAsm wraps Intel dialect
         ci.globalOptions.target.arch = ArchType.X86_64
         let gasm = GlobalAsmDecl()
         gasm.templates.add(".globl foo")

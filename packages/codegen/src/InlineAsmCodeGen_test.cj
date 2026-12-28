@@ -152,7 +152,7 @@ class InlineAsmCodeGenTest {
         nrBody.AppendExpr(nrEntry, ExprKind.EXIT, [])
         pkg.AddFunctionBody(nrId, nrBody)
 
-        // 5. Module-level global_asm!
+        // 5. Module-level globalAsm
         pkg.moduleInlineAsms.add(".intel_syntax noprefix\n.globl my_asm_fn\nmy_asm_fn:\nret\n.att_syntax")
 
         let ir = EmitAndVerifyModuleIR(pkg)

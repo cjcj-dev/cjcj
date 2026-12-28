@@ -211,6 +211,7 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
 private func GenPackageEntryIR(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     if (!subCHIRPackage.mainModule) { return }
+    EmitModuleInlineAsms(cgMod)
     if (cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions().freestanding) {
         EmitFreestandingMain(cgMod)
         return
@@ -226,7 +227,6 @@ private func GenPackageEntryIR(cgMod: CGModule): Unit {
     RegisterExceptionRaiser(cgMod)
     CreatePackageInitResetFunction(cgMod)
     SpecifyPackageInitFunc(cgMod)
-    EmitModuleInlineAsms(cgMod)
 }
 
 internal func EmitModuleInlineAsms(cgMod: CGModule): Unit {

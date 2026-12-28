@@ -231,21 +231,21 @@ private func DescribeRejectedAsmOperandType(ty: Ty, typeManager: TypeManager): O
             if (let Some(ft) <- (resolved as FuncTy)) {
                 if (ft.isC) { return None }
             }
-            return Some("managed function/closure reference cannot be passed to 'asm!'; only primitive scalars, CPointer<T>, and CFunc<...> are allowed")
+            return Some("managed function/closure reference cannot be passed to 'asm'; only primitive scalars, CPointer<T>, and CFunc<...> are allowed")
         case TypeKind.TYPE_CLASS | TypeKind.TYPE_INTERFACE =>
-            return Some("managed GC class/interface reference cannot be passed to 'asm!' (would bypass ZGC barriers and StackMaps)")
+            return Some("managed GC class/interface reference cannot be passed to 'asm' (would bypass ZGC barriers and StackMaps)")
         case TypeKind.TYPE_ARRAY =>
-            return Some("managed GC RawArray reference cannot be passed to 'asm!' (would bypass ZGC barriers and StackMaps)")
+            return Some("managed GC RawArray reference cannot be passed to 'asm' (would bypass ZGC barriers and StackMaps)")
         case TypeKind.TYPE_STRUCT =>
             if (ContainsManagedRef(resolved, typeManager, HashSet<Ty>())) {
-                return Some("managed GC reference type (String, Array, or struct containing managed references) cannot be passed to 'asm!' (would bypass ZGC barriers and StackMaps)")
+                return Some("managed GC reference type (String, Array, or struct containing managed references) cannot be passed to 'asm' (would bypass ZGC barriers and StackMaps)")
             }
-            return Some("aggregate struct type cannot be passed to 'asm!'; only primitive scalars (Int*, UInt*, Float*, Bool), CPointer<T>, and CFunc<...> are allowed")
+            return Some("aggregate struct type cannot be passed to 'asm'; only primitive scalars (Int*, UInt*, Float*, Bool), CPointer<T>, and CFunc<...> are allowed")
         case _ =>
             if (ContainsManagedRef(resolved, typeManager, HashSet<Ty>())) {
-                return Some("type containing managed GC reference cannot be passed to 'asm!' (would bypass ZGC barriers and StackMaps)")
+                return Some("type containing managed GC reference cannot be passed to 'asm' (would bypass ZGC barriers and StackMaps)")
             }
-            return Some("only primitive scalars (Int*, UInt*, Float*, Bool), CPointer<T>, and CFunc<...> are allowed as 'asm!' register operands")
+            return Some("only primitive scalars (Int*, UInt*, Float*, Bool), CPointer<T>, and CFunc<...> are allowed as 'asm' register operands")
     }
 }
 
@@ -483,7 +483,7 @@ private func CheckLValueMutability(expr: Expr, diag: Option<BasicDiagnosticEngin
             if (target.astKind == ASTKind.FUNC_PARAM) {
                 if (let Some(d) <- diag) {
                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, expr,
-                        arguments: [label, "cannot write 'asm!' output to immutable function parameter"]).Emit()
+                        arguments: [label, "cannot write 'asm' output to immutable function parameter"]).Emit()
                 }
                 return false
             }
@@ -514,6 +514,34 @@ private func CheckLValueMutability(expr: Expr, diag: Option<BasicDiagnosticEngin
     return false
 }
 
+// Quoted assembler data (e.g. .ascii "a;b" or .byte ';') is not a separator.
+// Keep quote state local to a line so an apostrophe in a comment cannot hide
+// a separator in the next instruction or template argument.
+private func HasUnquotedAsmSemicolon(template: String): Bool {
+    if (!template.contains(";")) { return false }
+    var quoteChar: UInt8 = 0
+    var escaped = false
+    for (ch in template) {
+        if (ch == b'\n' || ch == b'\r') {
+            quoteChar = 0
+            escaped = false
+        } else if (quoteChar != 0) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == b'\\') {
+                escaped = true
+            } else if (ch == quoteChar) {
+                quoteChar = 0
+            }
+        } else if (ch == b'"' || ch == b'\'') {
+            quoteChar = ch
+        } else if (ch == b';') {
+            return true
+        }
+    }
+    return false
+}
+
 private func ValidateAndLowerTemplate(
     joined: String,
     isGlobalAsm: Bool,
@@ -524,6 +552,14 @@ private func ValidateAndLowerTemplate(
     diagNode: Node,
     label: String
 ): (Bool, String) {
+    if (HasUnquotedAsmSemicolon(joined)) {
+        if (let Some(d) <- diag) {
+            DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_template, diagNode,
+                arguments: [label, "unquoted ';' starts a comment on Darwin/Mach-O AArch64 and drops the rest of the line. " +
+                    "Separate instructions with ${label}(\"inst1\", \"inst2\") or \\n"]).Emit()
+        }
+        return (false, "")
+    }
     let out = StringBuilder()
     var ok = true
     var i: Int64 = 0
@@ -699,7 +735,7 @@ extend TypeChecker {
             if (!IsValidAsmOptionName(opt.name)) {
                 if (let Some(d) <- impl.diag) {
                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_option, expr,
-                        arguments: [opt.name, "asm!", "unknown option (allowed: pure, nomem, readonly, preserves_flags, nostack, noreturn, att_syntax)"]).Emit()
+                        arguments: [opt.name, "asm", "unknown option (allowed: pure, nomem, readonly, preserves_flags, nostack, noreturn, att_syntax)"]).Emit()
                 }
                 isValid = false
             } else {
@@ -726,14 +762,14 @@ extend TypeChecker {
         if (isPure && !isNomem && !isReadonly) {
             if (let Some(d) <- impl.diag) {
                 DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_option, expr,
-                    arguments: ["pure", "asm!", "'pure' option requires either 'nomem' or 'readonly'"]).Emit()
+                    arguments: ["pure", "asm", "'pure' option requires either 'nomem' or 'readonly'"]).Emit()
             }
             isValid = false
         }
         if (isPure && isNoReturn) {
             if (let Some(d) <- impl.diag) {
                 DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_option, expr,
-                    arguments: ["pure", "asm!", "'pure' and 'noreturn' options cannot be combined"]).Emit()
+                    arguments: ["pure", "asm", "'pure' and 'noreturn' options cannot be combined"]).Emit()
             }
             isValid = false
         }
@@ -747,7 +783,7 @@ extend TypeChecker {
                 if (isNoReturn) {
                     if (let Some(d) <- impl.diag) {
                         DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_option, expr,
-                            arguments: ["noreturn", "asm!", "'noreturn' assembly cannot have output operands"]).Emit()
+                            arguments: ["noreturn", "asm", "'noreturn' assembly cannot have output operands"]).Emit()
                     }
                     isValid = false
                 }
@@ -765,7 +801,7 @@ extend TypeChecker {
                     } else {
                         if (let Some(d) <- impl.diag) {
                             DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
-                                arguments: ["asm!", "'const' operand must be a compile-time integer constant expression"]).Emit()
+                                arguments: ["asm", "'const' operand must be a compile-time integer constant expression"]).Emit()
                         }
                         isValid = false
                     }
@@ -802,7 +838,7 @@ extend TypeChecker {
                         if (!validSym) {
                             if (let Some(d) <- impl.diag) {
                                 DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
-                                    arguments: ["asm!", "'sym' operand must refer to a function or static/global variable"]).Emit()
+                                    arguments: ["asm", "'sym' operand must refer to a function or static/global variable"]).Emit()
                             }
                             isValid = false
                         }
@@ -850,7 +886,7 @@ extend TypeChecker {
                 }
                 // Single-variable `inout(reg) x` / `inlateout(reg) x` must also be a mutable lvalue.
                 if ((op.kind == AsmOperandKind.INOUT || op.kind == AsmOperandKind.INLATEOUT) && !op.isSplitInOut) {
-                    if (!CheckLValueMutability(inE, impl.diag, "asm!")) {
+                    if (!CheckLValueMutability(inE, impl.diag, "asm")) {
                         isValid = false
                     }
                 }
@@ -884,13 +920,13 @@ extend TypeChecker {
                             if (Ty.IsTyCorrect(resolvedIn) && resolvedIn != resolvedOut) {
                                 if (let Some(d) <- impl.diag) {
                                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, outE,
-                                        arguments: ["asm!", "split inout register-class operand requires matching input ('${resolvedIn.String()}') and output ('${resolvedOut.String()}') types"]).Emit()
+                                        arguments: ["asm", "split inout register-class operand requires matching input ('${resolvedIn.String()}') and output ('${resolvedOut.String()}') types"]).Emit()
                                 }
                                 isValid = false
                             }
                         }
                     }
-                    if (!CheckLValueMutability(outE, impl.diag, "asm!")) {
+                    if (!CheckLValueMutability(outE, impl.diag, "asm")) {
                         isValid = false
                     }
                 }
@@ -973,7 +1009,7 @@ extend TypeChecker {
         if (!isPreservesFlags) {
             if (IsAArch64Arch(arch)) {
                 constraints.add("~{cc}")
-            } else {
+            } else if (arch == ArchType.X86_64) {
                 constraints.add("~{dirflag}")
                 constraints.add("~{fpsr}")
                 constraints.add("~{flags}")
@@ -990,7 +1026,7 @@ extend TypeChecker {
             joinedBuilder.append(expr.templates[i])
         }
         let (tplOk, loweredTpl) = ValidateAndLowerTemplate(
-            joinedBuilder.toString(), false, arch, expr.operands, opToLlvmIdx, impl.diag, expr, "asm!")
+            joinedBuilder.toString(), false, arch, expr.operands, opToLlvmIdx, impl.diag, expr, "asm")
         if (!tplOk) { isValid = false }
 
         let constraintBuilder = StringBuilder()
@@ -1000,7 +1036,7 @@ extend TypeChecker {
         }
         expr.loweredTemplate = loweredTpl
         expr.loweredConstraints = constraintBuilder.toString()
-        expr.isIntelDialect = !IsAArch64Arch(arch) && !isAttSyntax
+        expr.isIntelDialect = arch == ArchType.X86_64 && !isAttSyntax
 
         let resTy = if (!isValid) {
             TypeManager.GetInvalidTy()
@@ -1024,7 +1060,7 @@ extend TypeChecker {
             } else {
                 if (let Some(d) <- impl.diag) {
                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_option, decl,
-                        arguments: [opt.name, "global_asm!", "only 'att_syntax' is supported in 'global_asm!'"]).Emit()
+                        arguments: [opt.name, "globalAsm", "only 'att_syntax' is supported in 'globalAsm'"]).Emit()
                 }
                 isValid = false
             }
@@ -1044,7 +1080,7 @@ extend TypeChecker {
                     } else {
                         if (let Some(d) <- impl.diag) {
                             DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
-                                arguments: ["global_asm!", "'const' operand must be a compile-time integer constant"]).Emit()
+                                arguments: ["globalAsm", "'const' operand must be a compile-time integer constant"]).Emit()
                         }
                         isValid = false
                     }
@@ -1077,7 +1113,7 @@ extend TypeChecker {
                         if (!validSym) {
                             if (let Some(d) <- impl.diag) {
                                 DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
-                                    arguments: ["global_asm!", "'sym' operand must refer to a function or static/global variable"]).Emit()
+                                    arguments: ["globalAsm", "'sym' operand must refer to a function or static/global variable"]).Emit()
                             }
                             isValid = false
                         }
@@ -1086,7 +1122,7 @@ extend TypeChecker {
             } else {
                 if (let Some(d) <- impl.diag) {
                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, decl,
-                        arguments: ["global_asm!", "only 'const' and 'sym' operands are allowed in 'global_asm!'"]).Emit()
+                        arguments: ["globalAsm", "only 'const' and 'sym' operands are allowed in 'globalAsm'"]).Emit()
                 }
                 isValid = false
             }
@@ -1098,12 +1134,12 @@ extend TypeChecker {
             joinedBuilder.append(decl.templates[i])
         }
         let (tplOk, rendered) = ValidateAndLowerTemplate(
-            joinedBuilder.toString(), true, arch, decl.operands, opToLlvmIdx, impl.diag, decl, "global_asm!")
+            joinedBuilder.toString(), true, arch, decl.operands, opToLlvmIdx, impl.diag, decl, "globalAsm")
         if (!tplOk) { isValid = false }
 
         // On x86_64, LLVM module inline asm defaults to AT&T syntax; wrap Intel-dialect
-        // global_asm! in `.intel_syntax noprefix` ... `.att_syntax` just like rustc.
-        if (!IsAArch64Arch(arch) && !decl.HasOption(ASM_OPT_ATT_SYNTAX)) {
+        // globalAsm in `.intel_syntax noprefix` ... `.att_syntax` just like rustc.
+        if (arch == ArchType.X86_64 && !decl.HasOption(ASM_OPT_ATT_SYNTAX)) {
             decl.loweredAsm = ".intel_syntax noprefix\n${rendered}\n.att_syntax"
         } else {
             decl.loweredAsm = rendered

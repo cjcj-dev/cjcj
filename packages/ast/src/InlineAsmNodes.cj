@@ -167,7 +167,6 @@ public class InlineAsmExpr <: Expr {
     public var loweredTemplate: String = ""
     public var loweredConstraints: String = ""
     public var isIntelDialect: Bool = true
-    public var asmBangPos: Position = INVALID_POSITION
     public var leftParenPos: Position = INVALID_POSITION
     public var rightParenPos: Position = INVALID_POSITION
 
@@ -195,7 +194,7 @@ public class InlineAsmExpr <: Expr {
     }
 
     public override func ToString(): String {
-        var out = "asm!("
+        var out = "asm("
         var first = true
         for (tpl in templates) {
             if (!first) { out += ", " }
@@ -234,7 +233,6 @@ public class GlobalAsmDecl <: Decl {
     public var optionEntries: ArrayList<AsmOptionEntry> = ArrayList<AsmOptionEntry>()
     public var optionsMask: UInt32 = 0u32
     public var loweredAsm: String = ""
-    public var asmBangPos: Position = INVALID_POSITION
     public var leftParenPos: Position = INVALID_POSITION
     public var rightParenPos: Position = INVALID_POSITION
 
@@ -258,7 +256,7 @@ public class GlobalAsmDecl <: Decl {
     }
 
     public override func ToString(): String {
-        var out = "global_asm!("
+        var out = "globalAsm("
         var first = true
         for (tpl in templates) {
             if (!first) { out += ", " }

@@ -40,13 +40,13 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
 
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>, toolDirs: Array<String>,
     check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false,
-    mode!: OutputMode = OutputMode.OBJ, partitionMode!: Int64 = -1, wasm!: Bool = false): Unit {
+    mode!: OutputMode = OutputMode.OBJ, partitionMode!: Int64 = -1, wasmTarget!: Bool = false): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
     options.outputMode = mode
     options.moduleName = "partial_link"
-    if (wasm) { options.target.arch = ArchType.WASM32 }
+    if (wasmTarget) { options.target.arch = ArchType.WASM32 }
     options.enIncrementalCompilation = incremental
     options.aggressiveParallelCompile = MaybeUInt64(4u64)
     for (symbol in symbols) {
@@ -134,7 +134,7 @@ class PartialLinkOutputTest {
             @Expect(roots[0].name, "/usr/bin/ld")
             @Expect(PartialLinkArgs(roots[0])[1], FileUtil.JoinPath(tempDir, "pkg.o"))
             @Expect(roots[0].successors.isEmpty(), true)
-        }, wasm: true)
+        }, wasmTarget: true)
     }
 
     @TestCase
