@@ -303,11 +303,16 @@ private class DefUseGraph {
 
 public class GlobalVarInitializationChecker {
     private let graph: DefUseGraph = DefUseGraph()
+    private let typeManager: TypeManager
+    private let members = HashMap<String, ArrayList<FuncDecl>>()
+    private let overrides = HashMap<FuncDecl, ArrayList<FuncDecl>>()
     private let issues: ArrayList<GlobalVarInitializationIssue> = ArrayList<GlobalVarInitializationIssue>()
     private var currentNode: Option<DefNode> = None
     private var visitOrder: Int64 = 0
 
-    public init() {}
+    public init(typeManager!: TypeManager = TypeManager()) {
+        this.typeManager = typeManager
+    }
 
     public func Analyze(pkg: Package): ArrayList<GlobalVarInitializationIssue> {
         DoCollect(pkg)
@@ -322,6 +327,16 @@ public class GlobalVarInitializationChecker {
         for (file in pkg.files) {
             for (decl in file.decls) {
                 graph.RegisterPatterns(decl)
+                if (decl is ClassDecl) {
+                    WorkForMembersOfDecl(decl, { member =>
+                        if (let Some(fn) <- (member as FuncDecl) &&
+                            !fn.TestAnyAttr(Attribute.STATIC, Attribute.ABSTRACT, Attribute.CONSTRUCTOR)) {
+                            let name = fn.identifier.Val()
+                            if (!members.contains(name)) { members[name] = ArrayList<FuncDecl>() }
+                            members[name].add(fn)
+                        }
+                    })
+                }
             }
         }
         for (file in pkg.files) {
@@ -442,6 +457,36 @@ public class GlobalVarInitializationChecker {
         }
     }
 
+    private func CollectTargets(expr: Expr, worklist: ArrayList<Node>): Unit {
+        let target = GetTargetIfShouldCollect(expr) ?? (return)
+        worklist.add(target)
+        if (!IsVirtualMember(target) || target.TestAttr(Attribute.STATIC)) { return }
+        if (let Some(member) <- (expr as MemberAccess) && let Some(base) <- member.baseExpr &&
+            let Some(receiver) <- (base as RefExpr) && receiver.isSuper) {
+            return
+        }
+        let fn = (target as FuncDecl) ?? (return)
+        let owner = fn.outerDecl ?? (return)
+        let candidates = members.get(fn.identifier.Val()) ?? (return)
+        if (!overrides.contains(fn)) {
+            let matches = ArrayList<FuncDecl>()
+            let resolver = OverrideFunctionResolver(typeManager)
+            for (candidate in candidates) {
+                let child = candidate.outerDecl ?? continue
+                let ty = child.GetTy() ?? continue
+                // The type manager includes interfaces introduced by extensions of
+                // any superclass. Check the owner before comparing overloads.
+                if (!SameDecl(child, owner) && typeManager.AnySuperTy(ty, { parent =>
+                    Ty.GetDeclPtrOfTy(Some(parent)).map({ decl => SameDecl(decl, owner) }) ?? false
+                }) && resolver.IsImplementationFunc(candidate, fn)) {
+                    matches.add(candidate)
+                }
+            }
+            overrides[fn] = matches
+        }
+        for (implementation in overrides[fn]) { worklist.add(implementation) }
+    }
+
     private func CollectVarUsageBFSImpl(root: Node, worklist: ArrayList<Node>): Unit {
         let walker = Walker(root, visitPre: { node: Node =>
             if (let Some(expr) <- (node as Expr)) {
@@ -484,24 +529,18 @@ public class GlobalVarInitializationChecker {
                     }
                 }
                 if (let Some(left) <- assign.leftValue) {
-                    if (let Some(target) <- GetTargetIfShouldCollect(left)) {
-                        worklist.add(target)
-                    }
+                    CollectTargets(left, worklist)
                 }
                 return VisitAction.SKIP_CHILDREN
             }
             if (let Some(member) <- (node as MemberAccess)) {
-                if (let Some(target) <- GetTargetIfShouldCollect(member)) {
-                    worklist.add(target)
-                }
+                CollectTargets(member, worklist)
                 CollectInMemberAccessExpr(member)
                 return VisitAction.WALK_CHILDREN
             }
             if (let Some(refExpr) <- (node as RefExpr)) {
                 CollectInRefExpr(refExpr)
-                if (let Some(target) <- GetTargetIfShouldCollect(refExpr)) {
-                    worklist.add(target)
-                }
+                CollectTargets(refExpr, worklist)
                 // If referring a local variable initialized by a lambda, collect the lambda. The lambda is
                 // analyzed where the variable is referred, since it may be called right away or escape the
                 // function and be called later.
@@ -661,8 +700,9 @@ public class GlobalVarInitializationChecker {
     }
 }
 
-public func CheckGlobalVarInitialization(pkg: Package): ArrayList<GlobalVarInitializationIssue> {
-    return GlobalVarInitializationChecker().Analyze(pkg)
+public func CheckGlobalVarInitialization(pkg: Package, typeManager!: TypeManager = TypeManager()):
+    ArrayList<GlobalVarInitializationIssue> {
+    return GlobalVarInitializationChecker(typeManager: typeManager).Analyze(pkg)
 }
 
 public func SelfhostPortStatus_LegalityOfUsage_GlobalVarChecker(): Bool {

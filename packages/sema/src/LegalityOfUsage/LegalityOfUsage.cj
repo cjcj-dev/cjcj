@@ -830,7 +830,7 @@ public func CheckLegalityOfUsage(
     })
     // Initialization publishes AST attributes used by subsequent checks.
     CheckInitialization(ctx, diag, pkg, opts: opts)
-    AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg))
+    AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg, typeManager: typeManager))
     EmitLegalityOfUsage(diag, result)
     result.globalVarInitializationIssues.clear()
     CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, DiagnosticJobsForPass(diag, threadNum))

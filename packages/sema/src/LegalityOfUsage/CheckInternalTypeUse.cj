@@ -23,12 +23,15 @@ private func IsAccessible(typeValue: Option<Ty>, srcLevel: AccessLevel): (Option
     if (!Ty.IsTyCorrect(typeValue)) {
         return (None, true)
     }
-    let tyValue = typeValue.getOrThrow()
-    for (ty in tyValue.typeArgs) {
-        if (!Ty.IsTyCorrect(ty)) {
-            continue
-        }
-        let (decl, accessible) = IsAccessible(Some(ty), srcLevel)
+    return IsAccessible(typeValue.getOrThrow(), srcLevel, HashSet<Int64>())
+}
+
+// The access level is fixed for one query. Shared alias arguments only need
+// checking once, in declaration order so the first inaccessible type wins.
+private func IsAccessible(tyValue: Ty, srcLevel: AccessLevel, visited: HashSet<Int64>): (Option<Decl>, Bool) {
+    if (!visited.add(tyValue.objectId)) { return (None, true) }
+    for (i in 0..tyValue.TypeArgCount()) {
+        let (decl, accessible) = IsAccessible(tyValue.TypeArgAt(i), srcLevel, visited)
         if (!accessible) {
             return (decl, false)
         }

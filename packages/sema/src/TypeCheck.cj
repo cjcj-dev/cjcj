@@ -380,6 +380,10 @@ private func isVisitStatus(value: InheritanceVisitStatus, expected: InheritanceV
 // C++ src/Sema/PreCheck.cpp:1265-1279 TypeCheckerImpl::CheckTypeAliasCycleForOneDecl.
 private func CheckTypeAliasCycleForOneDecl(diag: Option<BasicDiagnosticEngine>, tad: TypeAliasDecl,
     path: ArrayList<Decl>): Unit {
+    // Both arms of a tuple may reference the same completed alias.
+    if (isVisitStatus(tad.checkFlag, InheritanceVisitStatus.VISITED)) {
+        return
+    }
     if (isVisitStatus(tad.checkFlag, InheritanceVisitStatus.VISITING)) {
         let diagInfo = ConstructDiagInfoForCycle(tad, path)
         if (let Some(diagValue) <- diag) {
@@ -832,6 +836,23 @@ public func ResolveDecls(typeManager: TypeManager, ctx: ASTContext,
     }
 }
 
+// Alias declarations share their resolved types. At a use site, later stages
+// such as name mangling may need the full tree. Count each edge's contribution
+// with a memoized subtree size and stop before the count can overflow.
+private const MAX_EXPANDED_ALIAS_NODES: Int64 = 65536
+
+private func ExpandedAliasSize(ty: Ty, sizes: HashMap<Int64, Int64>): Int64 {
+    if (!ty.HasTypeArgs()) { return 1 }
+    if (let Some(size) <- sizes.get(ty.objectId)) { return size }
+    var count: Int64 = 1
+    for (i in 0..ty.TypeArgCount()) {
+        count += ExpandedAliasSize(ty.TypeArgAt(i), sizes)
+        if (count > MAX_EXPANDED_ALIAS_NODES) { return MAX_EXPANDED_ALIAS_NODES + 1 }
+    }
+    sizes[ty.objectId] = count
+    return count
+}
+
 public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): Unit {
     typeNode.SetTy(GetTyFromASTType(typeManager, ctx, typeNode, importManager: importManager, diag: diag))
@@ -852,7 +873,17 @@ public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
         }
     }
     if (let Some(ty) <- typeNode.GetTy()) {
-        typeNode.SetTy(typeManager.SubstituteTypeAliasInTy(ty))
+        let expanded = typeManager.SubstituteTypeAliasInTy(ty)
+        if (ty is TypeAliasTy && expanded.HasTypeArgs() &&
+            ExpandedAliasSize(expanded, HashMap<Int64, Int64>()) > MAX_EXPANDED_ALIAS_NODES) {
+            if (let Some(engine) <- diag) {
+                DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_diag_report_error_message, typeNode,
+                    arguments: ["type alias expansion exceeds ${MAX_EXPANDED_ALIAS_NODES} type nodes"]).Emit()
+            }
+            typeNode.SetTy(TypeManager.GetInvalidTy())
+            return
+        }
+        typeNode.SetTy(expanded)
     }
 }
 

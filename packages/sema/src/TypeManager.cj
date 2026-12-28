@@ -3799,10 +3799,28 @@ public class TypeManager {
 
     public func SubstituteTypeAliasInTy(ty: Ty, needSubstituteGeneric!: Bool = false,
         typeMapping!: TypeSubst = TypeSubst()): Ty {
+        if (!needSubstituteGeneric && !ty.HasAliasTy()) {
+            return if (Ty.IsTyCorrect(ty)) { ty } else { GetInvalidTy() }
+        }
+        // A substitution has one fixed generic mapping. Share completed subtrees only
+        // within this call, including forward references to as-yet unresolved aliases.
+        return substituteAlias(ty, needSubstituteGeneric, typeMapping, HashMap<Int64, Ty>())
+    }
+
+    private func substituteAlias(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
+        resolved: HashMap<Int64, Ty>): Ty {
+        if (let Some(result) <- resolved.get(ty.objectId)) { return result }
+        let result = expandAlias(ty, needSubstituteGeneric, typeMapping, resolved)
+        resolved[ty.objectId] = result
+        return result
+    }
+
+    private func expandAlias(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
+        resolved: HashMap<Int64, Ty>): Ty {
         if (!Ty.IsTyCorrect(ty)) {
             return GetInvalidTy()
         }
-        let typeArgs = substituteAliasArgs(ty, needSubstituteGeneric, typeMapping)
+        let typeArgs = substituteAliasArgs(ty, needSubstituteGeneric, typeMapping, resolved)
         if (let Some(aliasTy) <- (ty as TypeAliasTy)) {
             if (let Some(decl) <- aliasTy.declPtr) {
                 if (decl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
@@ -3813,8 +3831,7 @@ public class TypeManager {
                         let aliasMapping = GenerateTypeMapping(decl, arrayToTypeList(typeArgs))
                         let instAliasedTy = GetInstantiatedTy(targetTy, aliasMapping)
                         if (instAliasedTy.HasAliasTy()) {
-                            return SubstituteTypeAliasInTy(instAliasedTy, needSubstituteGeneric: needSubstituteGeneric,
-                                typeMapping: typeMapping)
+                            return substituteAlias(instAliasedTy, needSubstituteGeneric, typeMapping, resolved)
                         }
                         return instAliasedTy
                     }
@@ -4232,11 +4249,12 @@ public class TypeManager {
         return out
     }
 
-    private func substituteAliasArgs(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst): Array<Ty> {
+    private func substituteAliasArgs(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
+        resolved: HashMap<Int64, Ty>): Array<Ty> {
         return Array<Ty>(ty.TypeArgCount(), { i =>
             let arg = ty.TypeArgAt(i)
             if (Ty.IsTyCorrect(arg) || needSubstituteGeneric) {
-                SubstituteTypeAliasInTy(arg, needSubstituteGeneric: needSubstituteGeneric, typeMapping: typeMapping)
+                substituteAlias(arg, needSubstituteGeneric, typeMapping, resolved)
             } else {
                 arg
             }

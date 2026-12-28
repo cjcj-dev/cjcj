@@ -731,8 +731,8 @@ private func TypeCheckDeclCollectTyArgsInto(ty: Ty, out: ArrayList<Ty>): Unit {
         }
         if (!exists) {
             out.add(arg)
+            TypeCheckDeclCollectTyArgsInto(arg, out)
         }
-        TypeCheckDeclCollectTyArgsInto(arg, out)
     }
 }
 
