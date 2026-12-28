@@ -177,7 +177,8 @@ public class WasmJsBundleEmitter {
     static func RuntimeFeatures(api: WasmJsExportRecord, jspi: Bool, stackSwitching: Bool): WasmJsExportRecord {
         if (!jspi && !stackSwitching) { return api }
         let flags = if (stackSwitching) { "jspi\tstack-switching" } else { "jspi" }
-        return MergeWasmJsRecords(api, [WasmJsExportRecord.Parse(wasmJsHeader + "\nfeatures\t" + flags)])
+        return MergeWasmJsRecords(api, [WasmJsExportRecord.Parse(wasmJsHeader + "\nfeatures\t" + flags)],
+            resolveTypes: false)
     }
 
     public static func EmitBundle(output: String, source: String, packages: Array<WasmJsAssetPackage>,

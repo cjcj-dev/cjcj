@@ -824,6 +824,9 @@ extend CjoSignatureMaterializer {
         let infoTable = reader.OffsetField(exprTable, 20)
         if (infoTable >= 0) {
             be.op = FlatOperatorKind(reader.U8Field(infoTable, 4, 0u8))
+            if (reader.U8Field(infoTable, Int64(MF_BINARY_INFO_VT_HASSIDEEFFECT), 0u8) != 0u8) {
+                be.EnableAttr(Attribute.SIDE_EFFECT)
+            }
         }
         be.EnableAttr(Attribute.IMPORTED)
         return be
@@ -943,27 +946,27 @@ extend CjoSignatureMaterializer {
         }
         let infoTable = reader.OffsetField(exprTable, 20)
         if (infoTable >= 0) {
-            ma.field = SrcIdentifier(reader.StringField(infoTable, 4))
+            ma.field = LoadFlatReferenceIdentifier(reader, infoTable)
         }
         ma.EnableAttr(Attribute.IMPORTED)
         return ma
     }
 
+    private func LoadFlatReferenceIdentifier(reader: CjoFlatBuffer, infoTable: Int64): SrcIdentifier {
+        let name = reader.StringField(infoTable, 4)
+        let isRaw = reader.U8Field(infoTable, Int64(MF_REFERENCE_INFO_VT_ISRAW), 0u8) != 0u8
+        return SrcIdentifier(name, INVALID_POSITION, INVALID_POSITION, isRaw)
+    }
+
     // Mirrors ExprLoader.cpp:81-90 LoadRefExpr, plus ReferenceLoader.cpp:586-610 deferred
     // reference restoration for target, instTys, and matchedParentTy.
     private func LoadFlatRefExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): RefExpr {
-        let re = RefExpr()
+        let infoTable = reader.OffsetField(exprTable, 20)
+        let re = if (infoTable >= 0) { RefExpr(LoadFlatReferenceIdentifier(reader, infoTable)) } else { RefExpr() }
         if (!allLoadedExprs.contains(exprIndex)) {
             RecordExpr(exprIndex, re)
         }
         CreateAndLoadBasicInfo(reader, exprTable, re)
-        let infoTable = reader.OffsetField(exprTable, 20)
-        if (infoTable >= 0) {
-            let name = reader.StringField(infoTable, 4)
-            re.ref.identifier = SrcIdentifier(name)
-            re.isThis = name == "this"
-            re.isSuper = name == "super"
-        }
         re.EnableAttr(Attribute.IMPORTED)
         return re
     }

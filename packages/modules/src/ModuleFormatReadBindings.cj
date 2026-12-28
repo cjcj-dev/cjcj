@@ -520,6 +520,7 @@ public class PackageFormat_Decl <: Table {
         return VerifyTableStart(verifier) &&
             VerifyField<UInt16>(verifier, MF_DECL_VT_KIND, 2) &&
             VerifyField<Bool>(verifier, MF_DECL_VT_ISTOPLEVEL, 1) &&
+            VerifyField<Bool>(verifier, MF_DECL_VT_ISRAWIDENTIFIER, 1) &&
             VerifyOffset(verifier, MF_DECL_VT_FULLPKGNAME) &&
             verifier.VerifyString(GetPointer(MF_DECL_VT_FULLPKGNAME)) &&
             VerifyOffset(verifier, MF_DECL_VT_GENERICDECL) &&
@@ -626,6 +627,7 @@ class PackageFormat_BinaryInfo <: Table {
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyField<UInt8>(verifier, MF_BINARY_INFO_VT_OP, 1) &&
+            VerifyField<Bool>(verifier, MF_BINARY_INFO_VT_HASSIDEEFFECT, 1) &&
             verifier.EndTable()
     }
 }
@@ -676,6 +678,7 @@ public class PackageFormat_ReferenceInfo <: Table {
             VerifyOffset(verifier, MF_REFERENCE_INFO_VT_INSTTYS) &&
             verifier.VerifyVector(GetPointer(MF_REFERENCE_INFO_VT_INSTTYS), 4) &&
             VerifyField<UInt32>(verifier, MF_REFERENCE_INFO_VT_MATCHEDPARENTTY, 4) &&
+            VerifyField<Bool>(verifier, MF_REFERENCE_INFO_VT_ISRAW, 1) &&
             verifier.EndTable()
     }
 }

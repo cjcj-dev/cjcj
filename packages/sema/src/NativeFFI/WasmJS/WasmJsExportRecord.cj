@@ -251,6 +251,9 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     jsRequire(r.size >= 7, "invalid callback")
                     addType(r[1], r)
                     operations.add(JsOperation(r, "callback", r[1], r[1]))
+                case "type-ref" =>
+                    jsRequire(r.size == 4, "invalid boundary type reference")
+                    addType(r[3], r)
                 case "export-class" | "export-struct" | "export-interface" =>
                     let size: Int64 = if (r[0] == "export-interface") { 4 } else { 5 }
                     jsRequire(r.size == size || (r[0] != "export-interface" && r.size == 6), "invalid " + r[0])
@@ -320,7 +323,9 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
         }
         if (let Some(r) <- types.get(t)) {
             if (r[0] == "callback") { return ["function"] }
-            if (r[0] == "export-class") { return ["class:" + t] }
+            // A reference may become a structural value. Recheck overloads with
+            // the producer's actual representation when linking the manifests.
+            if (r[0] == "export-class" || r[0] == "type-ref") { return ["class:" + t] }
             return ["object","bytes","array","pointer","class","function","promise"]
         }
         return ["number"]

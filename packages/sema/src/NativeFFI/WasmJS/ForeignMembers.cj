@@ -191,7 +191,10 @@ class JsForeignBridges {
         let args = ArrayList<FuncArg>()
         let objects = ArrayList<Bool>()
         if (["method","get-property","set-property"].contains(op)) {
-            params.add(CreateFuncParam("receiver", PrimitiveType("UInt32"), None, None))
+            // Preserve the usual manifest label unless a source parameter already owns it.
+            let collision = body.paramLists[0].params.toArray().any { p => p.identifier.Val() == "receiver" }
+            let label = if (collision) { "$receiver" } else { "receiver" }
+            params.add(CreateFuncParam(label, PrimitiveType("UInt32"), None, None))
             args.add(CreateFuncArg(CreateRefExpr(tokenField)))
             objects.add(true)
         }
@@ -214,6 +217,7 @@ class JsForeignBridges {
         let signature = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]), result, None, None)
         let helper = CreateFuncDecl("$js_" + owner.identifier.Val() + "_" + members.size.toString(), signature, None)
         CopyBasicInfo(f, helper)
+        wasmSetPos(helper, f.begin)
         helper.fullPackageName = pkg.fullPackageName
         for (attr in [Attribute.GLOBAL, Attribute.FOREIGN, Attribute.C, Attribute.JS_IMPORT]) { helper.EnableAttr(attr) }
         signature.EnableAttr(Attribute.C)

@@ -1,6 +1,7 @@
 package cjcj::codegen
 
-import cjcj::option.{WasmJsBinding, WasmJsInterop}
+import cjcj::basic.DiagnosticEngine
+import cjcj::option.{GlobalOptions, ParseTargetTriple, WasmJsBinding, WasmJsInterop}
 import std.collection.ArrayList
 import std.env.getVariable
 import std.fs.{Directory, File, remove}
@@ -10,6 +11,26 @@ import std.unittest.testmacro.*
 
 @Test
 class WasmJsInteropCodeGenTest {
+    @TestCase
+    func fieldlessHandleHooksKeepTheManagedReference(): Unit {
+        let b = CGFixture("demo")
+        let widget = b.CreateClassDef("demo", "Widget")
+        let ty = b.GetClassTy(widget, ArrayList<ArenaTypeRef>())
+        widget.SetType(ty)
+        b.pkg.definitions.add(widget.id)
+        let ref = b.GetRefTy(ty)
+        let unit = b.GetUnitTy()
+        let options = GlobalOptions()
+        @Assert(ParseTargetTriple(options, "wasm32-js"))
+        let context = TestCodeGenContext(FrozenPackage(b.pkg), options, false, DiagnosticEngine())
+        let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
+        try {
+            @Expect(IsZeroSizedTypeInC(module, ty.id))
+            @Expect(!IsZeroSizedTypeInC(module, ref.id))
+            @Expect(IsZeroSizedTypeInC(module, unit.id))
+        } finally { module.Clear() }
+    }
+
     @TestCase
     func exactSymbolsAndCallsWithOpaquePointers(): Unit {
             let raw = unsafe { LLVMContextCreate() }

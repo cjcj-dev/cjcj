@@ -9,7 +9,9 @@ public const CJO_MAJOR_VERSION: UInt8 = 2u8
 // 2.1 appends checked function-slot modes. A 2.0 reader must reject a
 // 2.1 interface before treating local signatures as ordinary functions.
 // 2.2 appends the ArkTS, RawValue and HasThis annotation tags.
-public const CJO_MINOR_VERSION: UInt8 = 2u8
+// 2.3 preserves binary side effects, raw identifiers and WasmJS annotations.
+// Older readers must not inline bodies that depend on the new flags.
+public const CJO_MINOR_VERSION: UInt8 = 3u8
 public const CJO_PATCH_VERSION: UInt8 = 0u8
 
 public enum CjoVersionCompat {

@@ -1,5 +1,7 @@
 package cjcj::modules
 
+import cjcj::ast.AttributeIndex
+import cjcj::ast.Attribute as AstAttribute
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -23,6 +25,22 @@ func ProbeCjoWireAttrBits(word: UInt64, base: Int64): Array<Int64> {
 
 @Test
 class CjoWireAttrBitsTest {
+    @TestCase
+    func everyWireAttributeMapsBackToItsOwnOrdinal(): Unit {
+        let loader = RoundTripLoader("wire.probe", CjoRoundTripServices())
+        for (idx in 0..=AttributeIndex(AstAttribute.JS_ASYNC)) {
+            let attr = loader.FlatAttributeByIndex(idx)
+            // AST_ATTR_END is a sentinel and ArkTS uses a separate annotation marker.
+            if (idx == AttributeIndex(AstAttribute.AST_ATTR_END) || idx == AttributeIndex(AstAttribute.ARKTS)) {
+                @Expect(attr.isNone(), true)
+            } else {
+                @Assert(attr.isSome(), true)
+                @Expect(AttributeIndex(attr.getOrThrow()), idx)
+            }
+        }
+        @Expect(loader.FlatAttributeByIndex(127).isNone(), true)
+    }
+
     @TestCase
     func zeroWordVisitsNothing(): Unit {
         @Expect(CollectCjoWireAttrBits(0u64, 0).size, 0)

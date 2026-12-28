@@ -145,6 +145,8 @@ public const MF_ANNO_KIND_ARKTS: UInt16 = 13u16
 public const MF_ANNO_KIND_RAW_VALUE: UInt16 = 14u16
 public const MF_ANNO_KIND_HAS_THIS: UInt16 = 15u16
 public const MF_ANNO_KIND_C: UInt16 = 16u16
+public const MF_ANNO_KIND_JS: UInt16 = 17u16
+public const MF_ANNO_KIND_JS_EXPORT: UInt16 = 18u16
 
 // ExprKind enum ordinals. ModuleFormat.fbs:404-445; ModuleFormat_generated.h:820-901.
 const MF_EXPR_KIND_INVALID_EXPR: UInt16 = 0u16
@@ -460,6 +462,7 @@ const MF_DECL_VT_HASH: UInt16 = 34u16
 const MF_DECL_VT_INFO_TYPE: UInt16 = 36u16
 const MF_DECL_VT_INFO: UInt16 = 38u16
 const MF_DECL_VT_DEPENDENCIES: UInt16 = 40u16
+const MF_DECL_VT_ISRAWIDENTIFIER: UInt16 = 44u16
 
 // Anno. ModuleFormat_generated.h:4228-4231.
 const MF_ANNO_VT_KIND: UInt16 = 4u16
@@ -480,6 +483,7 @@ const MF_UNARY_INFO_VT_OP: UInt16 = 4u16
 
 // BinaryInfo. ModuleFormat_generated.h:4474.
 const MF_BINARY_INFO_VT_OP: UInt16 = 4u16
+const MF_BINARY_INFO_VT_HASSIDEEFFECT: UInt16 = 6u16
 
 // IncOrDecInfo. ModuleFormat_generated.h:4515.
 const MF_INC_OR_DEC_INFO_VT_OP: UInt16 = 4u16
@@ -494,6 +498,7 @@ const MF_REFERENCE_INFO_VT_REFERENCE: UInt16 = 4u16
 const MF_REFERENCE_INFO_VT_TARGET: UInt16 = 6u16
 const MF_REFERENCE_INFO_VT_INSTTYS: UInt16 = 8u16
 const MF_REFERENCE_INFO_VT_MATCHEDPARENTTY: UInt16 = 10u16
+const MF_REFERENCE_INFO_VT_ISRAW: UInt16 = 14u16
 
 // LambdaInfo. ModuleFormat_generated.h:4721-4722.
 const MF_LAMBDA_INFO_VT_FUNCBODY: UInt16 = 4u16

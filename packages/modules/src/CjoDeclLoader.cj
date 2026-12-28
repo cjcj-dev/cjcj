@@ -82,7 +82,8 @@ extend CjoSignatureMaterializer {
         } else {
             identifierPos + identifier.size
         }
-        decl.identifier = SrcIdentifier(identifier, identifierPos, identifierEnd, false)
+        let isRaw = reader.U8Field(record.table, Int64(MF_DECL_VT_ISRAWIDENTIFIER), 0u8) != 0u8
+        decl.identifier = SrcIdentifier(identifier, identifierPos, identifierEnd, isRaw)
         decl.exportId = reader.StringField(record.table, 30)
         decl.mangledName = reader.StringField(record.table, 28)
         decl.rawMangleName = reader.StringField(record.table, 32)
@@ -154,12 +155,45 @@ extend CjoSignatureMaterializer {
             case kind where kind == MF_ANNO_KIND_HAS_THIS => annotation.kind = AstAnnotationKind.ARKTS_HAS_THIS
             case kind where kind == MF_ANNO_KIND_C => annotation.kind = AstAnnotationKind.C
             case 12u16 => annotation.kind = AstAnnotationKind.OBJ_C
+            case kind where kind == MF_ANNO_KIND_JS => annotation.kind = AstAnnotationKind.JS
+            case kind where kind == MF_ANNO_KIND_JS_EXPORT => annotation.kind = AstAnnotationKind.JS_EXPORT
             case _ => return UnreadableAnnotation()
         }
         if (reader.OffsetField(annoTable, 6) < 0) { return UnreadableAnnotation() }
         annotation.identifier = Identifier(reader.StringField(annoTable, 6))
         if (!LoadFlatAnnotationArgs(reader, annoTable, annotation)) { return UnreadableAnnotation() }
+        if (annotation.kind == AstAnnotationKind.JS || annotation.kind == AstAnnotationKind.JS_EXPORT) {
+            annotation.wasmJsInfo = LoadWasmJsOptions(annotation)
+        }
         return annotation
+    }
+
+    // The parser normalizes bare options to named Boolean literals. Keep the existing
+    // AnnoArg vector as the single wire representation of the checked options.
+    private func LoadWasmJsOptions(annotation: Annotation): WasmJsAnnotationInfo {
+        var info = WasmJsAnnotationInfo()
+        for (arg in annotation.args) {
+            let literal = (arg.expr.getOrThrow() as LitConstExpr).getOrThrow()
+            let value = literal.stringValue
+            let flag = value == "true"
+            match (arg.name.Val()) {
+                case "" | "name" => info.name = Some(value)
+                case "module" => info.moduleName = Some(value)
+                case "global" =>
+                    if (literal.kind == LitConstKind.STRING) {
+                        info.globalObject = Some(WasmJsGlobal.OBJECT(value))
+                    } else if (flag) {
+                        info.globalObject = Some(WasmJsGlobal.ROOT)
+                    }
+                case "property" => info.property = flag
+                case "getter" => info.getter = flag
+                case "setter" => info.setter = flag
+                case "ignore" | "Invisible" => info.ignore = flag
+                case "async" => info.isAsync = flag
+                case _ => ()
+            }
+        }
+        return info
     }
 
     // Mirrors ASTLoader::ASTLoaderImpl::LoadAnnotationArgs (ASTLoader.cpp:694-708). AnnoArg
@@ -333,6 +367,10 @@ extend CjoSignatureMaterializer {
             case 102 => Some(Attribute.ARKTS_INTERFACE_WRAPPER)
             case 103 => Some(Attribute.ARKTS_LOWERED)
             case 104 => Some(Attribute.ARKTS_HAS_THIS)
+            case 105 => Some(Attribute.JS_IMPORT)
+            case 106 => Some(Attribute.JS_EXPORT)
+            case 107 => Some(Attribute.JS_EXPORT_IGNORE)
+            case 108 => Some(Attribute.JS_ASYNC)
             case _ => None
         }
     }

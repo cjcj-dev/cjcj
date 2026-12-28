@@ -1,10 +1,10 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, InterfaceDecl, Package, PrimitiveTy, PrimitiveType, PropDecl, TryExpr, Ty, Type, TypeKind, VarDecl, VisitAction, Walker}
+import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, ClassTy, Decl, FuncDecl, FuncParam, FuncTy, InterfaceDecl, Package, PrimitiveTy, PrimitiveType, PropDecl, StructDecl, StructTy, TryExpr, Ty, Type, TypeKind, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, GetDiagnoseCategory, SourceManager}
 import cjcj::option.{GlobalOptions, OSType, OutputMode}
 import cjcj::parse.Parser
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -54,6 +54,80 @@ class WasmJsSurfaceTest {
         @Expect(record.groups.contains("tag"))
         @Expect(record.operations.size,5)
         @Expect(model.bindings[0].targetName,"resolved_0")
+    }
+
+    @TestCase
+    func importedExportReferencesItsProducerOnce(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let file = Parser(#"@JSExport[name: "Distance"] public class Meter {}"#, diag, sm)
+            .SetWasmJsInteropEnabled(true).ParseTopLevel()
+        let meter = (file.decls[0] as ClassDecl).getOrThrow()
+        meter.EnableAttr(Attribute.IMPORTED)
+        meter.fullPackageName = "lib"
+        let ty = ClassTy("Meter", meter, [])
+        let (surface, errors) = resolve("@JSExport public func echo(m: Meter): Meter { m }", [FuncTy([ty], ty)])
+        @Assert(errors, 0u64)
+        let model = surface.BindMangledNames()
+        let record = WasmJsExportRecord.Parse(model.manifest)
+        @Expect(record.types.size, 1)
+        @Expect(record.types["Distance"], ["type-ref", "lib", "Meter", "Distance"])
+        @Expect(model.bindings[0].parameters, ["Distance"])
+        @Expect(model.bindings[0].result, "Distance")
+    }
+
+    @TestCase
+    func importedValuesUseProducerConversionsInBothDirections(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let lib = Package("lib")
+        let file = Parser(#"
+@JS[global] public foreign class Date { public func getFullYear(): Int32 }
+@JSExport public struct Pair { public var x: Int32 = 42 }
+"#, diag, sm).SetWasmJsInteropEnabled(true).ParseTopLevel()
+        lib.files.add(file)
+        AddCurFile(lib)
+        WasmJsSurface().Prepare(lib, diag, sm)
+        let boxName = structBox("Pair")
+        let box = file.decls.toArray().filter { d => d.identifier.Val() == boxName }[0]
+        for (d in [file.decls[0], file.decls[1]]) {
+            d.EnableAttr(Attribute.IMPORTED)
+            d.fullPackageName = "lib"
+            let name = d.identifier.Val()
+            let ty: Ty = if (let Some(cls) <- (d as ClassDecl)) { ClassTy(name, cls, []) }
+                else { StructTy(name, (d as StructDecl).getOrThrow(), []) }
+            d.SetTy(ty)
+            let raw: Ty = if (d is ClassDecl) { PrimitiveTy(TypeKind.TYPE_UINT32) }
+                else { ClassTy(boxName, (box as ClassDecl).getOrThrow(), []) }
+            for (m in d.GetMemberDecls()) {
+                if (m.identifier.Val() == "$wasm_from_boundary") { m.SetTy(FuncTy([raw], ty)) }
+                if (m.identifier.Val() == "$wasm_to_boundary") { m.SetTy(FuncTy([ty], raw)) }
+            }
+            let app = Package("app")
+            let source = Parser("@JSExport public func echo(x: ${name}): ${name} { x }", diag, sm)
+                .SetWasmJsInteropEnabled(true).ParseTopLevel()
+            app.files.add(source)
+            AddCurFile(app)
+            source.decls[0].SetTy(FuncTy([ty], ty))
+            let surface = WasmJsSurface()
+            surface.Resolve(ArrayList<Package>([app]), GlobalOptions(), diag)
+            @Assert(diag.GetErrorCount(), 0u64)
+            @Assert(source.decls.size, 2)
+            let adapter = source.decls[1]
+            let signature = (adapter.GetTy().getOrThrow() as FuncTy).getOrThrow()
+            @Expect(refEq(signature.paramTys[0], raw))
+            @Expect(refEq(signature.retTy, raw))
+            let calls = ArrayList<String>()
+            Walker(adapter, visitPre: { n =>
+                if (let Some(call) <- (n as CallExpr) && let Some(f) <- call.resolvedFunction) {
+                    calls.add(f.identifier.Val())
+                }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+            @Expect(calls.toArray(), ["$wasm_to_boundary", "echo", "$wasm_from_boundary"])
+        }
     }
 
     @TestCase
@@ -202,15 +276,15 @@ class WasmJsSurfaceTest {
                         VisitAction.WALK_CHILDREN
                     }).Walk()
                     foundKeepUnsafe = unsafeCall[0]
-                } else if (name == "__cj_wasm_read_String_0") {
+                } else if (name == "$wasm_read_String_0") {
                     foundReadString = f.funcBody.getOrThrow().body.isSome()
-                } else if (name == "__cj_wasm_write_String_0") {
+                } else if (name == "$wasm_write_String_0") {
                     foundWriteString = f.funcBody.getOrThrow().body.isSome()
-                } else if (name == "__cj_wasm_free_String_0") {
+                } else if (name == "$wasm_free_String_0") {
                     foundFreeString = f.funcBody.getOrThrow().body.isSome()
-                } else if (name == "__cj_wasm_write_Option_Int32__0") {
+                } else if (name == "$wasm_write_Option_Int32__0") {
                     foundOptionIntWrite = f.funcBody.getOrThrow().body.isSome()
-                } else if (name.endsWith("_release") && name.startsWith("__cj_wasm_import_")) {
+                } else if (name.endsWith("_release") && name.startsWith("$wasm_import_")) {
                     foundImportRelease = f.TestAttr(Attribute.FOREIGN) && f.TestAttr(Attribute.C)
                 } else if (name == "echo") {
                     let tryCount = [0]
@@ -328,6 +402,51 @@ class WasmJsSurfaceTest {
             ["global|app|size|Unit|n|Int32|as=write"])
         expectRows(#"@JS[module: "./m.mjs", getter, name: "version"] foreign func version(): Int32"#,
             ["provider|./m.mjs|version|Int32|as=read"])
+    }
+
+    @TestCase
+    func foreignReceiverDoesNotShadowSourceParameters(): Unit {
+        for (kind in ["class", "interface"]) {
+            expectRows("@JS[global] foreign ${kind} D { func f(receiver: Int32): Int32 }", [
+                "global|globalThis|f|Int32|$receiver|JSObject|receiver|Int32|as=method"])
+        }
+    }
+
+    @TestCase
+    func optionSpellingsUseTheSameTransportInBothDirections(): Unit {
+        for (spelling in ["?Int64", "(?Int64)", "Maybe", "Optional<Int64>", "Option<Int64>"]) {
+            let diag = DiagnosticEngine()
+            let sm = SourceManager()
+            diag.SetSourceManager(sm)
+            let source = "type Maybe = Option<Int64>\ntype Optional<T> = ?T\n" +
+                "@JSExport public func echo(echo: ${spelling}): ${spelling} { echo }\n" +
+                "@JS[global] foreign func host(result: ${spelling}): ${spelling}\n" +
+                "@JS[global] foreign class D { func f(receiver: ${spelling}): ${spelling} }"
+            let file = Parser(source, diag, sm).SetWasmJsInteropEnabled(true).ParseTopLevel()
+            @Assert(diag.GetErrorCount(), 0u64)
+            let pkg = Package("demo")
+            pkg.files.add(file)
+            AddCurFile(pkg)
+            JsForeignBridges().prepare(pkg)
+            let values = JsValueBridges()
+            values.prepare(pkg, HashSet<Int64>())
+            @Assert(values.adapters.size, 3)
+            for ((original, adapter) in values.adapters) {
+                let body = adapter.funcBody.getOrThrow()
+                let params = body.paramLists[0].params
+                @Expect(params[params.size - 1].typeNode.getOrThrow().ToString(), "CPointer<UInt8>")
+                @Expect(body.retType.getOrThrow().ToString(), "CPointer<UInt8>")
+                @Expect(params[0].identifier.Val() != original.identifier.Val())
+                if (original.identifier.Val() == "host") {
+                    Walker(original, visitPre: { n =>
+                        if (let Some(v) <- (n as VarDecl) && !(v is FuncParam)) {
+                            @Expect(v.identifier.Val() != "result")
+                        }
+                        VisitAction.WALK_CHILDREN
+                    }).Walk()
+                }
+            }
+        }
     }
 
     @TestCase

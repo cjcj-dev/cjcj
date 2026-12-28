@@ -5,7 +5,9 @@ import std.fs.*
 
 // Preserve each struct's field order. The archive's module mode belongs to its
 // build, while JSPI and the other ABI requirements follow its exported API.
-func MergeWasmJsRecords(primary: WasmJsExportRecord, dependencies: Array<WasmJsExportRecord>): WasmJsExportRecord {
+func MergeWasmJsRecords(primary: WasmJsExportRecord, dependencies: Array<WasmJsExportRecord>,
+    resolveTypes!: Bool = true): WasmJsExportRecord {
+    let references = ArrayList<Array<String>>()
     let lines = ArrayList<String>([wasmJsHeader])
     let flags = HashSet<String>()
     let declarations = HashMap<String, String>()
@@ -35,13 +37,21 @@ func MergeWasmJsRecords(primary: WasmJsExportRecord, dependencies: Array<WasmJsE
         flags.add(all: record.features)
         for (row in record.rows) {
             if (row[0] == "features" || row[0] == "module") { continue }
+            if (resolveTypes && row[0] == "type-ref") { references.add(row); continue }
             let line = String.join(row, delimiter: "\t")
             if (seen.add(line)) { lines.add(line) }
         }
     }
     for (row in primary.rows where row[0] == "module") { lines.add(String.join(row, delimiter: "\t")) }
     if (!flags.isEmpty()) { lines.add("features\t" + String.join(flags.toArray(), delimiter: "\t")) }
-    return WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n"))
+    let merged = WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n"))
+    for (ref in references) {
+        let name = ref[3]
+        jsRequire(merged.types.get(name).map({ r =>
+            ["export-class", "export-struct"].contains(r[0]) && r[1] == ref[1] && r[2] == ref[2]
+        }) ?? false, "unresolved boundary type " + ref[1] + "." + ref[2] + " as " + name)
+    }
+    return merged
 }
 
 class WasmJsDependencies {

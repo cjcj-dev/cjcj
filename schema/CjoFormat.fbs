@@ -312,6 +312,7 @@ table Decl {
   // record dependencies result of common part for CJMP
   dependencies:[FullId];
   tyMode:Mode;
+  isRawIdentifier:bool = false;
 }
 
 enum AnnoKind : uint16 {
@@ -327,7 +328,13 @@ enum AnnoKind : uint16 {
   JavaHasDefault,
   Annotation,
   Java,
-  ObjC
+  ObjC,
+  ArkTS,
+  RawValue,
+  HasThis,
+  C,
+  JS,
+  JSExport
 }
 
 // Current annotation representation is a balance between needs of @Deprecated
@@ -454,6 +461,7 @@ table UnaryInfo {
 }
 table BinaryInfo {
   op:OperatorKind;
+  hasSideEffect:bool = false;
 }
 table IncOrDecInfo {
   op:OperatorKind;
@@ -470,6 +478,7 @@ table ReferenceInfo {
   instTys:[uint32]; // Instantiated type index vectors.
   matchedParentTy:uint32; // For instantiation re-arrange.
   matchedParentTyMode:Mode;
+  isRaw:bool = false;
 }
 table LambdaInfo {
   funcBody:FuncBody (required); // LambdaExpr

@@ -523,6 +523,32 @@ class WasmJsGenTest {
     }
 
     @TestCase
+    func archiveTypeReferencesRequireTheirProducer(): Unit {
+        let consumer = jsRecords(["type-ref|lib|Meter|Distance", "type-ref|lib|Pair|Pair",
+            "func|app|convert|convert|convert|Pair|1|m|Distance"])
+        let archive = WasmJsBundleEmitter.RuntimeFeatures(consumer, true, false)
+        let producer = jsRecords(["export-class|lib|Meter|Distance|release",
+            "export-struct|lib|Pair|Pair|make", "member|Pair|field|x|getX|Int32|0"])
+        let merged = MergeWasmJsRecords(jsRecords([]), [archive, producer, producer])
+        @Expect(merged.types.size, 2)
+        @Expect(merged.features.contains("jspi"))
+        @Expect(!merged.Serialize().contains("type-ref"))
+        @Expect(merged.types["Distance"][0], "export-class")
+        @Expect(merged.types["Pair"][0], "export-struct")
+        @Expect(jsFails({ => MergeWasmJsRecords(consumer, []); () }, "unknown boundary type"))
+        let wrong = jsRecords(["export-class|other|Meter|Distance|release", "export-struct|lib|Pair|Pair|make"])
+        @Expect(jsFails({ => MergeWasmJsRecords(consumer, [wrong]); () }, "unresolved boundary type lib.Meter"))
+    }
+
+    @TestCase
+    func mergedOverloadsUseTheProducerRepresentation(): Unit {
+        let consumer = jsRecords(["type-ref|lib|Pair|Pair", "type-ref|lib|Meter|Meter", "overload-group|read",
+            "func|app|first|read|readPair|Int32|1|p|Pair", "func|app|second|read|readMeter|Int32|1|m|Meter"])
+        let producer = jsRecords(["export-struct|lib|Pair|Pair|make", "export-class|lib|Meter|Meter|release"])
+        @Expect(jsFails({ => MergeWasmJsRecords(consumer, [producer]); () }, "ambiguous overload read"))
+    }
+
+    @TestCase
     func conflictingArchiveDeclarationsNameTheExport(): Unit {
         let first = jsRecords(["func|first|a|same|one|Int32|0"])
         let second = jsRecords(["func|second|b|same|two|Int32|0"])

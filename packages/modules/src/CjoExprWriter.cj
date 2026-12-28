@@ -560,8 +560,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(26u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:246-261 SaveExpression(BinaryExpr): operands are left then right, and
-    // BinaryInfo carries only OP_KIND_MAP.at(be.op). ExprInfo_BinaryInfo's union tag value is 3.
+    // Lowered tuple comparisons rely on SIDE_EFFECT to evaluate mapped bases only once.
     private func SaveExpression(be: BinaryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         if (let None <- be.leftExpr) {
             throw IllegalArgumentException("BinaryExpr without left operand is not supported in faithful .cjo writer")
@@ -573,7 +572,7 @@ extend ASTWriter {
         operands.add(SaveExpr(be.leftExpr.getOrThrow()))
         operands.add(SaveExpr(be.rightExpr.getOrThrow()))
         let operandsVec = builder.CreateVectorU32(operands)
-        let info = CreateBinaryInfo(builder, OperatorKindToFlat(be.op))
+        let info = CreateBinaryInfo(builder, OperatorKindToFlat(be.op), hasSideEffect: be.TestAttr(Attribute.SIDE_EFFECT))
 
         return SaveBasicNodeInfo(11u16, operandsVec, 3u8, info, nodeInfo)
     }
@@ -856,7 +855,7 @@ extend ASTWriter {
         let operands = ArrayList<UInt32>()
         operands.add(baseIdx)
         let operandsVec = builder.CreateVectorU32(operands)
-        let info = SaveReferenceInfo(ma.field.Val(), ma.target, ma.instTys, ma.matchedParentTy)
+        let info = SaveReferenceInfo(ma.field, ma.target, ma.instTys, ma.matchedParentTy)
 
         return SaveBasicNodeInfo(5u16, operandsVec, 6u8, info, nodeInfo)
     }
@@ -873,14 +872,14 @@ extend ASTWriter {
         } else {
             None
         }
-        let info = SaveReferenceInfo(re.ref.identifier.Val(), refTarget, re.instTys, re.matchedParentTy)
+        let info = SaveReferenceInfo(re.ref.identifier, refTarget, re.instTys, re.matchedParentTy)
 
         return SaveBasicNodeInfo(6u16, 0u32, 6u8, info, nodeInfo)
     }
 
-    private func SaveReferenceInfo(reference: String, target: Option<Decl>, instTys: ArrayList<Ty>,
+    private func SaveReferenceInfo(reference: SrcIdentifier, target: Option<Decl>, instTys: ArrayList<Ty>,
         matchedParentTy: Option<Ty>): FlatBufferOffset {
-        let referenceOffset = builder.CreateString(reference)
+        let referenceOffset = builder.CreateString(reference.Val())
         let targetOffset = if (let Some(targetDecl) <- target) {
             CreateFullIdForDecl(targetDecl)
         } else {
@@ -892,7 +891,7 @@ extend ASTWriter {
         }
         let tyVec = builder.CreateVectorU32(types)
         let parentTy = if (let Some(ty) <- matchedParentTy) { SaveType(ty) } else { 0u32 }
-        return CreateReferenceInfo(builder, referenceOffset, targetOffset, tyVec, parentTy)
+        return CreateReferenceInfo(builder, referenceOffset, targetOffset, tyVec, parentTy, isRaw: reference.IsRaw())
     }
 
     // Mirrors ExprWriter.cpp:113-123 SaveExpression(ReturnExpr).

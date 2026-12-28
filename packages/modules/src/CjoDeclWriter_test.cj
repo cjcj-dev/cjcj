@@ -440,7 +440,7 @@ class CjoFuncBodyAlwaysFlagTest {
     }
 }
 
-private class CLayoutRoundTripServices <: CjoDiagnostics & CjoTypeManager {
+class CjoRoundTripServices <: CjoDiagnostics & CjoTypeManager {
     private let sm = SourceManager()
     private let invalid = InvalidTy()
 
@@ -573,7 +573,7 @@ class CjoCLayoutAnnotationRoundTripTest {
             MakeIntLayoutArg("packed", "2")
         ])
 
-        let services = CLayoutRoundTripServices()
+        let services = CjoRoundTripServices()
         let imports = ImportManager(services, services, GlobalOptions())
         let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O2,
             diag: services, typeManager: services)
@@ -651,7 +651,7 @@ class CjoCLayoutAnnotationRoundTripTest {
         }
         let _ = AddCStruct(pkg, file, "RawAlignedHexPacked", [rawAlign, rawPacked])
 
-        let services = CLayoutRoundTripServices()
+        let services = CjoRoundTripServices()
         let imports = ImportManager(services, services, GlobalOptions())
         let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O0,
             diag: services, typeManager: services)

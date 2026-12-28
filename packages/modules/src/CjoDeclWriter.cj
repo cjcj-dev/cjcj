@@ -100,7 +100,8 @@ extend ASTWriter {
 
         let offset = CreateDecl(builder, declKind, isTopLevel, fullPkgName, genericDecl, generic, begin, end,
             identifier, identifierPos, attributes, annotations, typeIndex, mangledName, exportId, rawMangle,
-            hash, infoType, info, dependencies, tyMode: OptionalMode(decl.resolvedMode))
+            hash, infoType, info, dependencies, tyMode: OptionalMode(decl.resolvedMode),
+            isRawIdentifier: decl.identifier.IsRaw())
         allDecls[Int64(index) - 1] = offset
     }
 
@@ -774,6 +775,10 @@ extend ASTWriter {
         var hasArkTSOptions = false
         for (annotation in decl.annotations) {
             match (annotation.kind) {
+                case AstAnnotationKind.JS =>
+                    annotations.add(SaveAnno(annotation, MF_ANNO_KIND_JS, true))
+                case AstAnnotationKind.JS_EXPORT =>
+                    annotations.add(SaveAnno(annotation, MF_ANNO_KIND_JS_EXPORT, true))
                 case AstAnnotationKind.ARKTS =>
                     if (decl.TestAttr(Attribute.ARKTS) && !annotation.args.isEmpty()) {
                         annotations.add(SaveAnno(annotation, MF_ANNO_KIND_ARKTS, true))
@@ -897,7 +902,8 @@ extend ASTWriter {
                 continue
             }
             let exprIndex = SaveExpr(expr)
-            let argName = if (annotation.kind == AstAnnotationKind.C) {
+            let argName = if (annotation.kind == AstAnnotationKind.C || annotation.kind == AstAnnotationKind.JS ||
+                annotation.kind == AstAnnotationKind.JS_EXPORT) {
                 arg.name.Val()
             } else {
                 arg.name.GetRawText()

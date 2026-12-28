@@ -36,8 +36,9 @@ public func CreateDecl(builder: FlatBufferBuilder, kind: UInt16, isTopLevel: Boo
     identifier: FlatBufferOffset, identifierPos: ArrayList<UInt8>, attributes: FlatBufferOffset, annotations: FlatBufferOffset,
     ty: UInt32, mangledName: FlatBufferOffset, exportId: FlatBufferOffset, mangledBeforeSema: FlatBufferOffset,
     hash: ArrayList<UInt8>, infoType: UInt8, info: FlatBufferOffset, dependencies: FlatBufferOffset,
-    tyMode!: FlatBufferOffset = 0u32): FlatBufferOffset {
-    builder.StartTable(20)
+    tyMode!: FlatBufferOffset = 0u32, isRawIdentifier!: Bool = false): FlatBufferOffset {
+    builder.StartTable(21)
+    builder.AddBool(20, isRawIdentifier, defaultValue: false)
     builder.AddOffset(19, tyMode)
     builder.AddOffset(18, dependencies)
     builder.AddOffset(17, info)
@@ -77,8 +78,9 @@ public func CreateUnaryInfo(builder: FlatBufferBuilder, op: UInt8): FlatBufferOf
 }
 
 // ModuleFormat_generated.h (CreateBinaryInfo).
-public func CreateBinaryInfo(builder: FlatBufferBuilder, op: UInt8): FlatBufferOffset {
-    builder.StartTable(1)
+public func CreateBinaryInfo(builder: FlatBufferBuilder, op: UInt8, hasSideEffect!: Bool = false): FlatBufferOffset {
+    builder.StartTable(2)
+    builder.AddBool(1, hasSideEffect, defaultValue: false)
     builder.AddU8(0, op, defaultValue: 0u8)
     return builder.EndTable()
 }
@@ -101,8 +103,10 @@ public func CreateLitConstInfo(builder: FlatBufferBuilder, strValue: FlatBufferO
 
 // ModuleFormat_generated.h (CreateReferenceInfo).
 public func CreateReferenceInfo(builder: FlatBufferBuilder, reference: FlatBufferOffset, target: FlatBufferOffset,
-    instTys: FlatBufferOffset, matchedParentTy: UInt32): FlatBufferOffset {
-    builder.StartTable(4)
+    instTys: FlatBufferOffset, matchedParentTy: UInt32, isRaw!: Bool = false): FlatBufferOffset {
+    builder.StartTable(6)
+    // Field 4 is reserved for matchedParentTyMode.
+    builder.AddBool(5, isRaw, defaultValue: false)
     builder.AddU32(3, matchedParentTy, defaultValue: 0u32)
     builder.AddOffset(2, instTys)
     builder.AddOffset(1, target)

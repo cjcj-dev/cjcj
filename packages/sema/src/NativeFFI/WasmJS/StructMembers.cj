@@ -49,6 +49,7 @@ class JsStructBridges {
             for (d in file.decls where d is ClassLikeDecl && d.TestAttr(Attribute.JS_IMPORT)) {
                 let name = d.identifier.Val()
                 proxies.add(name, if (d is InterfaceDecl) { "__cj_wasm_proxy_" + name } else { name })
+                if (d is ClassDecl) { addValueConversions(d, file, pkg.fullPackageName) }
             }
             for (d in file.decls where d is StructDecl && d.TestAttr(Attribute.JS_EXPORT)) {
                 types.add(d.identifier.Val())
@@ -63,6 +64,7 @@ class JsStructBridges {
                 let members = ArrayList<JsClassEntry>()
                 entries.add(d, members)
                 added.add(buildStructBoxClass(box, name, d.begin))
+                addValueConversions(d, file, pkg.fullPackageName)
                 if (needsStructReceiver(d)) { continue }
                 let fields = ArrayList<VarDecl>()
                 for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED,
@@ -182,4 +184,93 @@ func bridgeFunction(name: String, origin: Decl, params: ArrayList<FuncParam>, re
     f.EnableAttr(Attribute.GLOBAL)
     f.EnableAttr(Attribute.PRIVATE)
     return f
+}
+
+// Keep conversions on their owner so a selective CJO import also loads the
+// box type, and a host token is retained by the package that owns the proxy.
+private let fromBoundary = "$wasm_from_boundary"
+private let toBoundary = "$wasm_to_boundary"
+
+private func addValueConversions(d: Decl, file: File, pkg: String): Unit {
+    let name = d.identifier.Val()
+    let boxed = d is StructDecl
+    let box = structBox(name)
+    func add(method: String, input: Type, output: Type, value: Expr): Unit {
+        let f = wasmFunc(method, ArrayList<FuncParam>([CreateFuncParam("$value", input, None, None)]),
+            output, ArrayList<Node>([value]), d.begin)
+        f.DisableAttr(Attribute.GLOBAL)
+        f.EnableAttr(Attribute.STATIC)
+        f.EnableAttr(Attribute.INTERNAL)
+        f.EnableAttr(if (boxed) { Attribute.IN_STRUCT } else { Attribute.IN_CLASSLIKE })
+        f.outerDecl = d
+        f.funcBody.getOrThrow().parentClassLike = d as ClassLikeDecl
+        attachJsDecl(f, file, pkg)
+        d.GetMemberDecls().add(f)
+    }
+    if (boxed) {
+        add(fromBoundary, CreateRefType(box), CreateRefType(name), CreateMemberAccess(CreateRefExpr("$value"), "value"))
+        add(toBoundary, CreateRefType(name), CreateRefType(box), argumentCall(box, CreateRefExpr("$value")))
+    } else {
+        add(fromBoundary, PrimitiveType("UInt32"), CreateRefType(name),
+            wasmCallName(name, [argumentCall("__cj_wasm_keep", CreateRefExpr("$value")), CreateUnitExpr()]))
+        add(toBoundary, CreateRefType(name), PrimitiveType("UInt32"),
+            argumentCall("__cj_wasm_keep", CreateMemberAccess(CreateRefExpr("$value"), tokenProperty)))
+    }
+}
+
+private func importedConversion(t: Ty, method: String): ?FuncDecl {
+    let d = Ty.GetDeclPtrOfTy(t) ?? return None
+    if (!d.TestAttr(Attribute.IMPORTED)) { return None }
+    let boxed = d is StructDecl && d.TestAttr(Attribute.JS_EXPORT)
+    let proxy = d is ClassDecl && d.TestAttr(Attribute.JS_IMPORT)
+    if (!boxed && !proxy) { return None }
+    for (m in d.GetMemberDecls() where m.identifier.Val() == method) {
+        if (let Some(f) <- (m as FuncDecl)) { return f }
+    }
+    throw IllegalArgumentException("wasm32-js: missing boundary conversion for " + d.identifier.Val() +
+        ", rebuild package " + d.fullPackageName)
+}
+
+private func resolvedCall(f: FuncDecl, args: Array<Expr>): CallExpr {
+    let params = ArrayList<FuncArg>()
+    for (arg in args) { params.add(CreateFuncArg(arg)) }
+    let result = (f.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+    let callee: Expr = if (f.TestAttr(Attribute.STATIC)) {
+        CreateMemberAccess(CreateRefExpr(f.outerDecl.getOrThrow()), f)
+    } else { CreateRefExpr(f) }
+    return CreateCallExpr(callee, params, f, result, CallKind.CALL_DECLARED_FUNCTION)
+}
+
+// Only resolved types tell us which imported values require an adapter. Bind
+// the calls directly to the producer declarations, independent of local aliases.
+func importedValueAdapter(f: FuncDecl, index: Int64): ?FuncDecl {
+    let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
+    let result = importedConversion(ty.retTy, toBoundary)
+    let inputs = ty.paramTys.toArray().map { t => importedConversion(t, fromBoundary) }
+    if (result.isNone() && inputs.all { input => input.isNone() }) { return None }
+    let params = ArrayList<FuncParam>()
+    let args = ArrayList<Expr>()
+    for (i in 0..inputs.size) {
+        let t = inputs[i].map { fn => (fn.GetTy().getOrThrow() as FuncTy).getOrThrow().paramTys[0] } ?? ty.paramTys[i]
+        let p = CreateFuncParam("$arg_" + i.toString(), None, None, t)
+        params.add(p)
+        let v = CreateRefExpr(p)
+        args.add(if (let Some(fn) <- inputs[i]) { resolvedCall(fn, [v]) } else { v })
+    }
+    let call = resolvedCall(f, args.toArray())
+    let value = if (let Some(fn) <- result) { resolvedCall(fn, [call]) } else { call }
+    let ret = value.GetTy().getOrThrow()
+    let signature = FuncTy(params.toArray().map { p => p.GetTy().getOrThrow() }, ret)
+    // The single-argument overload clones parameters, breaking the resolved references above.
+    let body = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params, None)]), None,
+        CreateBlock(ArrayList<Node>([value]), ret), signature)
+    let adapter = CreateFuncDecl("$js_imported_entry_" + index.toString(), body, None)
+    adapter.EnableAttr(Attribute.GLOBAL)
+    adapter.EnableAttr(Attribute.PRIVATE)
+    for (p in params) { p.outerDecl = adapter }
+    wasmSetPos(adapter, f.begin)
+    let file = f.curFile.getOrThrow()
+    attachJsDecl(adapter, file, file.curPackage.getOrThrow().fullPackageName)
+    file.decls.add(adapter)
+    return adapter
 }

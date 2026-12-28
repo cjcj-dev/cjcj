@@ -43,6 +43,16 @@ public class WasmJsSurface {
     private let values = JsValueBridges()
     private let futures = JsFutureResults()
     private let classNames = HashSet<String>()
+    private let externalTypes = HashSet<Decl>()
+
+    private func exportedType(d: Decl): String {
+        let name = annotation(d).name ?? d.identifier.Val()
+        classNames.add(name)
+        if (d.TestAttr(Attribute.IMPORTED) && externalTypes.add(d)) {
+            row(["type-ref", d.fullPackageName, d.identifier.Val(), name])
+        }
+        return name
+    }
 
     public func Prepare(pkg: Package, _: DiagnosticEngine, _: SourceManager): Unit {
         let bridges = HashSet<Int64>()
@@ -68,18 +78,10 @@ public class WasmJsSurface {
                 classNames.add(future)
                 return future
             }
-            if (d.TestAttr(Attribute.JS_EXPORT)) {
-                let name = annotation(d).name ?? d.identifier.Val()
-                classNames.add(name)
-                return name
-            }
+            if (d.TestAttr(Attribute.JS_EXPORT)) { return exportedType(d) }
         }
         if (let Some(d) <- (t as StructTy).flatMap({ st => st.declPtr })) {
-            if (d.TestAttr(Attribute.JS_EXPORT)) {
-                let name = annotation(d).name ?? d.identifier.Val()
-                classNames.add(name)
-                return name
-            }
+            if (d.TestAttr(Attribute.JS_EXPORT)) { return exportedType(d) }
         }
         return t.String()
     }
@@ -154,6 +156,14 @@ public class WasmJsSurface {
                 pending.add(PendingBinding("func", ready, b.symbol + "_ready", "Bool", [b.result]))
                 pending.add(PendingBinding("func", get, b.symbol + "_get", result, [b.result]))
                 pending.add(PendingBinding("release", ready, b.symbol + "_release", "Unit", [b.result]))
+            }
+            for (i in 0..pending.size where pending[i].kind == "func") {
+                let f = (pending[i].decl as FuncDecl).getOrThrow()
+                current = f
+                let target = structs.adapters.get(f) ?? f
+                if (let Some(adapter) <- importedValueAdapter(values.adapters.get(target) ?? target, i)) {
+                    values.adapters[target] = adapter
+                }
             }
             for ((f, symbol) in foreignClasses.handleImports) {
                 pending.add(PendingBinding("env-import", f, symbol,

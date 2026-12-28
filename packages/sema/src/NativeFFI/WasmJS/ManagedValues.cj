@@ -13,8 +13,10 @@ func copiedValue(t: String): Bool {
     return scalarFields.contains(inner) || copiedValue(inner)
 }
 
+// Helpers are called from scopes containing source parameters. Keep their names
+// in the same compiler-only namespace as the transport adapters.
 private func helperName(prefix: String, t: String): String {
-    return "__cj_wasm_" + prefix + "_" + t.replace("<", "_").replace(">", "_")
+    return "$wasm_" + prefix + "_" + t.replace("<", "_").replace(">", "_")
 }
 
 private func rawType(): Type {
@@ -23,6 +25,42 @@ private func rawType(): Type {
 
 private func conversion(name: String, arg: Expr): Expr {
     return CreateCallExpr(CreateRefExpr(name), ArrayList<FuncArg>([CreateFuncArg(arg)]))
+}
+
+// Transport adapters are synthesized before type checking. Match the Option/Array
+// names Resolve will see without replacing the user's signature or alias nodes.
+private class JsTransportTypes {
+    let aliases = HashMap<String, TypeAliasDecl>()
+    private let expanding = HashSet<String>()
+
+    func name(t: Type, substitutions!: HashMap<String, String> = HashMap<String, String>()): String {
+        if (let Some(paren) <- (t as ParenType) && let Some(inner) <- paren.innerType) {
+            return name(inner, substitutions: substitutions)
+        }
+        if (let Some(opt) <- (t as OptionType) && let Some(inner) <- opt.componentType) {
+            var item = name(inner, substitutions: substitutions)
+            let depth = if (opt.questNum > 0) { Int64(opt.questNum) } else { opt.questVector.size }
+            for (_ in 0..depth) { item = "Option<" + item + ">" }
+            return item
+        }
+        let ref = (t as RefType) ?? return t.ToString()
+        let id = ref.ref.identifier.Val()
+        if (!ref.HasNonEmptyTypeArguments() && let Some(actual) <- substitutions.get(id)) { return actual }
+        if ((id == "Option" || id == "Array") && ref.typeArguments.size == 1 && !aliases.contains(id)) {
+            return id + "<" + name(ref.typeArguments[0], substitutions: substitutions) + ">"
+        }
+        let decl = aliases.get(id) ?? return t.ToString()
+        let body = decl.typeNode ?? return id
+        let params = decl.generic.map { g => g.typeParameters } ?? ArrayList<GenericParamDecl>()
+        // Leave cyclic/bad aliases to the normal type checker.
+        if (params.size != ref.typeArguments.size || expanding.contains(id)) { return t.ToString() }
+        let args = HashMap<String, String>()
+        for (i in 0..params.size) {
+            args[params[i].identifier.Val()] = name(ref.typeArguments[i], substitutions: substitutions)
+        }
+        expanding.add(id)
+        try { return name(body, substitutions: args) } finally { expanding.remove(id) }
+    }
 }
 
 // Raw descriptors belong to the adapter or to malloc. Always copy their
@@ -37,12 +75,14 @@ class JsValueBridges {
     let releases = ArrayList<FuncDecl>()
 
     func prepare(pkg: Package, bridges: HashSet<Int64>): Unit {
+        let types = JsTransportTypes()
         guestHandles.clear()
         foreignHandles.clear()
         records.clear()
         for (file in pkg.files) {
             for (d in file.decls) {
                 let n = d.identifier.Val()
+                if (let Some(alias) <- (d as TypeAliasDecl)) { types.aliases[n] = alias }
                 if (d.TestAttr(Attribute.JS_EXPORT) && (d is ClassDecl || d is StructDecl)) {
                     if (d is StructDecl && !needsStructReceiver(d)) { records.add(n) }
                     guestHandles[n] = (if (d is StructDecl) { structBox(n) } else { n }, annotation(d).name ?? n)
@@ -143,19 +183,22 @@ class JsValueBridges {
                 let f = (d as FuncDecl).getOrThrow()
                 let body = f.funcBody.getOrThrow()
                 let ret = body.retType ?? continue
-                let rt = ret.ToString()
+                let rt = types.name(ret)
                 let imported = d.TestAttr(Attribute.JS_IMPORT)
                 var needed = descriptor(rt) || (imported && guestHandles.contains(rt))
                 let params = ArrayList<FuncParam>()
                 let args = ArrayList<FuncArg>()
-                for (p in body.paramLists[0].params) {
-                    let node = p.typeNode.getOrThrow()
-                    let t = node.ToString()
+                let sourceParams = body.paramLists[0].params
+                let paramTypes = sourceParams.toArray().map { p => types.name(p.typeNode.getOrThrow()) }
+                for (i in 0..sourceParams.size) {
+                    let node = sourceParams[i].typeNode.getOrThrow()
+                    let t = paramTypes[i]
                     let direct = imported && guestHandles.contains(t)
                     let copied = descriptor(t) || direct
                     needed = needed || copied
-                    let v = CreateRefExpr(p.identifier.Val())
-                    params.add(CreateFuncParam(p.identifier.Val(), if (direct) { PrimitiveType("UInt32") } else if (copied) { rawType() }
+                    let label = "$arg_" + i.toString()
+                    let v = CreateRefExpr(label)
+                    params.add(CreateFuncParam(label, if (direct) { PrimitiveType("UInt32") } else if (copied) { rawType() }
                         else { (ASTCloner.Clone(node) as Type).getOrThrow() }, None, None))
                     if (copied) {
                         register(t, if (imported) { "write" } else { "read" })
@@ -167,7 +210,7 @@ class JsValueBridges {
                 if (descriptor(rt) || (imported && guestHandles.contains(rt))) { register(rt, if (imported) { "read" } else { "write" }) }
                 if (d.TestAttr(Attribute.JS_IMPORT)) {
                     if (d.TestAttr(Attribute.FOREIGN)) {
-                        importBridge(f, suffix, params, generated, file, descriptor)
+                        importBridge(f, suffix, params, generated, file, descriptor, rt, paramTypes)
                     }
                     continue
                 }
@@ -183,12 +226,11 @@ class JsValueBridges {
     }
 
     private func importBridge(f: FuncDecl, suffix: String, params: ArrayList<FuncParam>, generated: ArrayList<Decl>,
-        file: File, descriptor: (String) -> Bool): Unit {
+        file: File, descriptor: (String) -> Bool, rt: String, paramTypes: Array<String>): Unit {
         let body = f.funcBody.getOrThrow()
         let ret = body.retType.getOrThrow()
-        let rt = ret.ToString()
         let releaseResult = descriptor(rt) || records.contains(rt)
-        let name = "__cj_wasm_import_" + adapters.size.toString() + suffix
+        let name = "$wasm_import_" + adapters.size.toString() + suffix
         let signature = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]),
             if (guestHandles.contains(rt)) { PrimitiveType("UInt32") } else if (descriptor(rt)) { rawType() }
             else { (ASTCloner.Clone(ret) as Type).getOrThrow() }, None, None)
@@ -204,10 +246,10 @@ class JsValueBridges {
         let scopedArgs = ArrayList<(String, String, String)>()
         for (i in 0..body.paramLists[0].params.size) {
             let p = body.paramLists[0].params[i]
-            let t = p.typeNode.getOrThrow().ToString()
+            let t = paramTypes[i]
             let variable = p.identifier.Val()
             if (descriptor(t)) {
-                let tmp = "__cj_arg_" + i.toString()
+                let tmp = "$arg_" + i.toString()
                 scopedArgs.add((tmp, t, variable))
                 callArgs.add(CreateFuncArg(CreateRefExpr(tmp)))
             } else if (guestHandles.contains(t)) {
@@ -220,14 +262,14 @@ class JsValueBridges {
         let release = name + "_release"
         var innerNodes = ArrayList<Node>()
         if (releaseResult) {
-            innerNodes.add(wasmLet("result", callExpr))
+            innerNodes.add(wasmLet("$result", callExpr))
             let tryResult = TryExpr()
             tryResult.EnableAttr(Attribute.COMPILER_ADD)
             tryResult.tryBlock = CreateBlock(ArrayList<Node>([
-                wasmCallName(helperName("read", rt) + suffix, [CreateRefExpr("result")])
+                wasmCallName(helperName("read", rt) + suffix, [CreateRefExpr("$result")])
             ]))
             tryResult.finallyBlock = CreateBlock(ArrayList<Node>([
-                wasmCallName(release, [CreateRefExpr("result")])
+                wasmCallName(release, [CreateRefExpr("$result")])
             ]))
             innerNodes.add(tryResult)
         } else if (guestHandles.contains(rt)) {

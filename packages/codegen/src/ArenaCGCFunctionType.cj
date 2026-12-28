@@ -522,7 +522,12 @@ func LiteralStruct(ctx: LLVMContextHandle, fields: Array<LLVMTypeRef>): LLVMType
 
 func IsZeroSizedTypeInC(module: CGModule, id: ChirTypeId): Bool {
     let layouts = module.GetArenaLLVMDeclarations().layouts
-    let ty = ArenaCGTypeUse(layouts.declarations, id).StripRefs()
+    let value = ArenaCGTypeUse(layouts.declarations, id)
+    let ty = value.StripRefs()
+    // WasmJS acquire/deref hooks pass a managed pointer even when the class has no fields.
+    if (layouts.target.os == OSType.JS && value.kind == TypeKind.TYPE_REFTYPE && ty.kind == TypeKind.TYPE_CLASS) {
+        return false
+    }
     if (ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_NOTHING) { return true }
     if (layouts.cABI.windows) { return false }
     let layout = layouts.Resolve(ty) ?? return false
