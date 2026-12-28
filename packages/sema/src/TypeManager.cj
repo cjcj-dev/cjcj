@@ -1388,6 +1388,14 @@ public class TypeManager {
             if (targets.size == 1 && Ty.IsTyCorrect(ty)) {
                 let target = targets.ValueAt(0).value
                 if (!target.IsGeneric() && !target.HasTypeChildren()) { return TySet([target]) }
+                // Reduction removes the requested key. With no other keys
+                // there is nothing left to substitute inside its target.
+                if (mts.entries.size == 1 || (!target.IsGeneric() && !NeedsInstantiation(target))) {
+                    if (refEq(target, ty)) { return TySet([ty]) }
+                    let result = TySet()
+                    result.Add(target)
+                    return result
+                }
             }
         }
         let usefulTys = TySet([ty])

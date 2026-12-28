@@ -159,6 +159,34 @@ private func CollectIgnoredUpperBounds(generic: Generic, ignored: HashSet<Int64>
 class InstantiatedOverloadGroup {
     let closed = ArrayList<MemberSignature>()
     let genericMembers = ArrayList<MemberSignature>()
+
+    // Substituting type arguments cannot change staticness, parameter
+    // count or input modes. Drop isolated signatures once per declaration,
+    // keeping the order of all pairs that can produce a diagnostic.
+    func RemoveUnpairedMembers(): Unit {
+        var i = genericMembers.size
+        while (i > 0) {
+            i--
+            let member = genericMembers[i]
+            if (closed.any({ other => CanConflict(other, member) })) { continue }
+            var paired = false
+            for (j in 0..genericMembers.size where j != i) {
+                if (CanConflict(genericMembers[j], member)) {
+                    paired = true
+                    break
+                }
+            }
+            if (!paired) { genericMembers.remove(at: i) }
+        }
+    }
+
+    private func CanConflict(left: MemberSignature, right: MemberSignature): Bool {
+        if (let Some(a) <- FuncTyFromOption(left.ty) && let Some(b) <- FuncTyFromOption(right.ty) &&
+            a.paramTys.size != b.paramTys.size) { return false }
+        let a = left.decl.getOrThrow()
+        let b = right.decl.getOrThrow()
+        return a.TestAttr(Attribute.STATIC) == b.TestAttr(Attribute.STATIC) && SameModalInputs(a, b)
+    }
 }
 
 private func GetInstantiatedOverloads(
@@ -190,7 +218,8 @@ private func GetInstantiatedOverloads(
             }
         }
         if (!group.genericMembers.isEmpty() && group.closed.size + group.genericMembers.size >= 2) {
-            groups.add(group)
+            group.RemoveUnpairedMembers()
+            if (!group.genericMembers.isEmpty()) { groups.add(group) }
         }
     }
     checker.instantiatedOverloads[decl] = groups
@@ -433,22 +462,26 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, cache: Inst
         if (target.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
             return VisitAction.WALK_CHILDREN
         }
-            if (let Some(baseTy) <- refInfo[0]) {
-                if (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC)) {
-                    let emptyInstTys = ArrayList<Ty>()
-                    let emptyKey = DeclTySeqKey(target, emptyInstTys.toArray())
-                    if (!checker.HasInstantiatedKey(emptyKey)) {
-                        checker.AddInstantiatedKey(emptyKey)
-                        cache.Check(checker, target, record: true)
-                    }
+        if (let Some(baseTy) <- refInfo[0]) {
+            if (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC)) {
+                let emptyKey = DeclTySeqKey(target, [])
+                if (!checker.HasInstantiatedKey(emptyKey)) {
+                    checker.AddInstantiatedKey(emptyKey)
+                    cache.Check(checker, target, record: true)
+                }
             }
             checker.CheckInstWithCStructTypeArg(node)
-            var instTys = checker.typeManager.GetTypeArgs(baseTy)
-            if (let Some(nameRef) <- (node as NameReferenceExpr)) {
-                instTys = ArrayList<Ty>()
-                for (ty in nameRef.instTys) {
-                    instTys.add(ty)
-                }
+            // GetTypeArgs also interns the element type of multidimensional
+            // arrays. Preserve that effect even when using explicit arguments.
+            let arrayArgs: Option<ArrayList<Ty>> = if (let Some(array) <- (baseTy as ArrayTy) && array.dims > 1u64) {
+                Some(checker.typeManager.GetTypeArgs(baseTy))
+            } else { None }
+            let explicitArgs = (node as NameReferenceExpr).map({ ref => ref.instTys })
+            if (target.GetGeneric().isNone()) { return VisitAction.WALK_CHILDREN }
+            let instTys = if (let Some(args) <- explicitArgs) {
+                ArrayList<Ty>(args)
+            } else {
+                arrayArgs ?? checker.typeManager.GetTypeArgs(baseTy)
             }
             let typeMapping = GenerateTypeMapping(target, instTys)
             if (typeMapping.IsEmpty()) {
@@ -499,8 +532,7 @@ func CheckInstDupFuncsInNominalDecls(checker: StructInheritanceChecker): Unit {
     let cache = InstantiationNodeCache()
     for (file in checker.pkg.files) {
         for (decl in file.decls) {
-            let empty = ArrayList<Ty>()
-            let emptyKey = DeclTySeqKey(decl, empty.toArray())
+            let emptyKey = DeclTySeqKey(decl, [])
             if (!checker.HasInstantiatedKey(emptyKey)) {
                 checker.AddInstantiatedKey(emptyKey)
                 cache.Check(checker, decl, record: decl.TestAttr(Attribute.GENERIC))
