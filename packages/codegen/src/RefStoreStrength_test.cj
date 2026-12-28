@@ -20,14 +20,14 @@ class RefStoreStrengthTest {
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(c.pkg), options, false, DiagnosticEngine()))
     }
 
-    private func EmitStore(fixture: String, strength: Option<GCWriteStrength>): String {
+    private func EmitStore(fixture: String, strength: Option<GCWriteStrength>): Array<UInt32> {
         let c = CGFixture(fixture)
         let def = c.CreateClassDef(c.pkg.name, "Node", "Node")
         let nodeTy = c.GetClassTy(def, ArrayList<ArenaTypeRef>())
         def.SetType(nodeTy)
         c.pkg.definitions.add(def.id)
         let module = NewModule(c)
-        var out = ""
+        var writes = Array<UInt32>()
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
@@ -47,39 +47,22 @@ class RefStoreStrengthTest {
                 case None => ir.CreateRefStore(CGValue(value, refCGType), owner, slot, false)
             }
             ir.CreateRetVoid()
-            let ir2 = module.GetLLVMModule().getOrThrow().PrintToString()
-            out = ir2.split("@store_slot(")[1].split("\n}")[0]
+            writes = ReferenceWriteStrengths(module.GetLLVMModule().getOrThrow(), "store_slot")
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
-        return out
-    }
-
-    private func StrengthWrites(body: String, strength: Int64): Int64 {
-        var count: Int64 = 0
-        for (line in body.split("\n")) {
-            if (line.contains("store cj_strength(${strength}) ptr addrspace(1)") ||
-                (line.contains("@llvm.cj.gcwrite.ref(") && line.contains("i32 ${strength})"))) {
-                count++
-            }
-        }
-        return count
+        return writes
     }
 
     @TestCase
     func ProvenSlotStoreIsStrong(): Unit {
-        let body = EmitStore("ref_store_strong", Some(GCWriteStrength.STRONG))
-        @Expect(StrengthWrites(body, 1), 1)
-        @Expect(StrengthWrites(body, 0), 0)
-        @Expect(StrengthWrites(body, 2), 0)
+        @Expect(EmitStore("ref_store_strong", Some(GCWriteStrength.STRONG)), [1u32])
     }
 
     @TestCase
     func UnprovenSlotStoreStaysUnknown(): Unit {
         // Without a proof from the caller the slot could be a weak referent.
-        let body = EmitStore("ref_store_unknown", None)
-        @Expect(StrengthWrites(body, 0), 1)
-        @Expect(StrengthWrites(body, 1), 0)
+        @Expect(EmitStore("ref_store_unknown", None), [0u32])
     }
 }

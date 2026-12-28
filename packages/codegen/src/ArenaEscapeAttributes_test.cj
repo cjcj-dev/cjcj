@@ -53,6 +53,11 @@ class ArenaEscapeAttributesTest {
         module.GetArenaLLVMDeclarations().DeclareFunction(fn.id, fn.row, ARENA_INVALID_ID, false, false).getOrThrow()
     }
 
+    private func CapturesNone(fn: LLVMValueRef, index: UInt32): Bool {
+        let attr = GetAttributeAtIndex(fn, index, "captures")
+        return !attr.isNull() && unsafe { LLVMGetEnumAttributeValue(attr) } == 0u64
+    }
+
     @TestCase
     func ClosedHelpersCarryNocaptureOnManagedObjectAndRawArrayParameters(): Unit {
         let (def, node) = Node()
@@ -88,15 +93,15 @@ class ArenaEscapeAttributesTest {
                     let i = UInt32(index)
                     let ty = unsafe { LLVMTypeOf(LLVMGetParam(raw, i)) }
                     @Expect(unsafe { LLVMGetPointerAddressSpace(ty) }, 1u32)
-                    @Expect(HasAttributeAtIndex(raw, i + 1, "nocapture"))
+                    @Expect(CapturesNone(raw, i + 1))
                 }
             }
             EmitFunctionIR(module, inspect).getOrThrow()
-            let rewritten = RunLLVMPasses(module.GetLLVMModule().getOrThrow(), "cj-rewrite-statepoint<O2>")
+            let rewritten = RunLLVMPasses(module.GetLLVMModule().getOrThrow(), "cj-rewrite-statepoint")
             if (!rewritten.ok) { throw IllegalStateException(rewritten.message) }
             for ((raw, signature) in helpers) {
                 for (index in signature.GetRealArgIndices()) {
-                    @Expect(HasAttributeAtIndex(raw, UInt32(index) + 1, "nocapture"))
+                    @Expect(CapturesNone(raw, UInt32(index) + 1))
                 }
             }
         } finally { module.Clear() }
@@ -145,7 +150,7 @@ class ArenaEscapeAttributesTest {
                 let index = UInt32(signature.GetRealArgIndices()[0])
                 let ty = unsafe { LLVMTypeOf(LLVMGetParam(raw, index)) }
                 @Expect(unsafe { LLVMGetPointerAddressSpace(ty) }, 1u32)
-                @Expect(!HasAttributeAtIndex(raw, index + 1, "nocapture"))
+                @Expect(!CapturesNone(raw, index + 1))
             }
         } finally { module.Clear() }
     }

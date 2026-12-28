@@ -159,7 +159,7 @@ public class LLVMTargetDataHandle <: Resource {
     }
 }
 
-// Only the partition linkage test runs LLVM's optimization pipeline directly.
+// Test pipelines operate on live modules so callers can inspect IR after each pass.
 @When[test]
 @C struct LLVMOpaqueTargetMachine {}
 @When[test]
@@ -176,6 +176,7 @@ type LLVMErrorRef = CPointer<LLVMOpaqueError>
 
 @When[test]
 foreign {
+    func LLVMSelfhostRunCJPasses(module: LLVMModuleRef, passes: CString): LLVMErrorRef
     func LLVMRunPasses(module: LLVMModuleRef, passes: CString, targetMachine: LLVMTargetMachineRef,
         options: LLVMPassBuilderOptionsRef): LLVMErrorRef
     func LLVMCreatePassBuilderOptions(): LLVMPassBuilderOptionsRef
@@ -187,9 +188,14 @@ foreign {
 @When[test]
 func RunLLVMPasses(module: LLVMModuleHandle, passes: String): LLVMModuleVerifyResult {
     try (pipeline = unsafe { LibC.mallocCString(passes) }.asResource()) {
-        let options = unsafe { LLVMCreatePassBuilderOptions() }
-        let error = unsafe { LLVMRunPasses(module.raw, pipeline.value, LLVMTargetMachineRef(), options) }
-        unsafe { LLVMDisposePassBuilderOptions(options) }
+        let error = if (passes.startsWith("cj-")) {
+            unsafe { LLVMSelfhostRunCJPasses(module.raw, pipeline.value) }
+        } else {
+            let options = unsafe { LLVMCreatePassBuilderOptions() }
+            let result = unsafe { LLVMRunPasses(module.raw, pipeline.value, LLVMTargetMachineRef(), options) }
+            unsafe { LLVMDisposePassBuilderOptions(options) }
+            result
+        }
         if (!error.isNull()) {
             let message = unsafe { LLVMGetErrorMessage(error) }
             try {

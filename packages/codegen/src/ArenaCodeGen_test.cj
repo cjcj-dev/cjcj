@@ -144,14 +144,16 @@ private func VerifiedFixtureIR(mod: CGModule): String {
 }
 
 private func EmitFixture(pkg: ChirArenaPackage, functions: Array<ArenaFunction>,
-    debug!: Bool = false): String {
+    debug!: Bool = false, inspect!: (LLVMModuleHandle) -> Unit = { _ => () }): String {
     let arena = FrozenPackage(pkg)
     let mod = FixtureModule(arena, debug: debug)
     try {
         for (fn in functions) {
             EmitFunctionIR(mod, fn)
         }
-        return VerifiedFixtureIR(mod)
+        let ir = VerifiedFixtureIR(mod)
+        inspect(mod.GetLLVMModule().getOrThrow())
+        return ir
     } finally {
         mod.Clear()
     }
@@ -256,7 +258,8 @@ private func EmitReceiverStores(): String {
     let object = b.CreateClassDef("std.core", "Object", "Object")
     let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
     object.SetType(objectTy)
-    return EmitFixture(pkg, [GenericReceiverStore(b, objectTy), ReferenceReceiverStore(b, objectTy)])
+    return EmitFixture(pkg, [GenericReceiverStore(b, objectTy), ReferenceReceiverStore(b, objectTy)],
+        inspect: { llvm => @Expect(ReferenceWriteStrengths(llvm, "reference_init"), [1u32, 1u32, 2u32]) })
 }
 
 private func EmitDelegatedReceiverStores(tryApply: Bool): String {
@@ -312,7 +315,9 @@ private func EmitDelegatedReceiverStores(tryApply: Bool): String {
         block.StoreElementRef(other, delegated, ArrayList<UInt64>([0]))
     }
     block.Exit()
-    return EmitFixture(pkg, [fn])
+    return EmitFixture(pkg, [fn], inspect: { llvm =>
+        @Expect(ReferenceWriteStrengths(llvm, "delegating_init"), [1u32, 2u32])
+    })
 }
 
 private func EmitOverrideUnbox(): String {
@@ -1516,54 +1521,21 @@ public class ArenaCodeGenTest {
             ir.contains("call void @llvm.cj.gcwrite.generic.payload("), true)
         // The generic receiver can publish its box using an unknown-strength intrinsic.
         let referenceIR = ir.split("@reference_init(")[1].split("\n}")[0]
-        var strong: Int64 = 0
-        var weak: Int64 = 0
-        if (HasLLVMStoreCJStrength()) {
-            for (line in referenceIR.split("\n") where line.contains(", ptr addrspace(1)")) {
-                if (line.contains("store cj_strength(1) ptr addrspace(1)")) { strong++ }
-                if (line.contains("store cj_strength(2) ptr addrspace(1)")) { weak++ }
-            }
-            @Expect(!referenceIR.contains("@llvm.cj.gcwrite.ref("))
-        } else {
-            for (line in referenceIR.split("\n") where line.contains("@llvm.cj.gcwrite.ref(")) {
-                if (line.contains("i32 1)")) { strong++ }
-                if (line.contains("i32 2)")) { weak++ }
-            }
-        }
-        @Expect(strong, 2)
-        @Expect(weak, 1)
+        if (HasLLVMStoreCJStrength()) { @Expect(!referenceIR.contains("@llvm.cj.gcwrite.ref(")) }
     }
 
     @TestCase
     public func delegatedConstructorReceiverStoresUseStrongBarrier(): Unit {
         for (tryApply in [false, true]) {
             let ir = EmitDelegatedReceiverStores(tryApply)
-            let writes = ArrayList<String>()
-            if (HasLLVMStoreCJStrength()) {
-                for (line in ir.split("\n") where line.contains("store cj_strength(") &&
-                    line.contains(", ptr addrspace(1)")) {
-                    writes.add(line)
-                }
-                @Assert(writes.size, 2)
-                @Expect(writes[0].contains("store cj_strength(1) ptr addrspace(1)"), true)
-                @Expect(writes[1].contains("store cj_strength(2) ptr addrspace(1)"), true)
-                @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
-            } else {
-                for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(") &&
-                    !line.startsWith("declare ")) {
-                    writes.add(line)
-                }
-                @Assert(writes.size, 2)
-                @Expect(writes[0].contains("i32 1)"), true)
-                @Expect(writes[1].contains("i32 2)"), true)
-            }
+            if (HasLLVMStoreCJStrength()) { @Expect(!ir.contains("@llvm.cj.gcwrite.ref(")) }
         }
     }
 
     @TestCase
     public func projectedOverrideParameterUnboxesUsingSourceSignature(): Unit {
         let ir = EmitOverrideUnbox()
-        @Expect(ir.contains("define i64 @override_unbox(i64"), true)
+        @Expect(ir.contains("define noundef i64 @override_unbox(i64 noundef %0, i64 noundef %1)"), true)
         @Expect(ir.contains("unbox.payload"), false)
     }
 
@@ -1677,9 +1649,13 @@ public class ArenaCodeGenTest {
                 owner.get()
                 @Expect(arena.HasBody(id), false)
                 for (_ in 0..3) { gc(heavy: true) }
-                @Expect(observed.value.isSome(), true)
+                // Reading WeakRef.value creates a strong temporary. Confine it to
+                // a completed worker before checking reclamation on this stack.
+                let retained = spawn { observed.value.isSome() && importerCG.GetFrozenBody(leaf).isSome() }
+                @Expect(retained.get(), true)
                 let importer = spawn { GenSubCHIRPackage(importerCG) }
                 importer.get()
+                @Expect(importerCG.GetFrozenBody(leaf).isNone(), true)
                 for (_ in 0..3) { gc(heavy: true) }
                 @Expect(observed.value.isNone(), true)
                 let pending = otherCG.GetCGContext().GetSubCHIRPackage().chirFuncs[0]

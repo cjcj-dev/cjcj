@@ -71,7 +71,10 @@ private func CheckFailedEmission(driver: Driver, expectedModules: Int64): Unit {
             @Expect(options.GetInProcessBackendConfig().isNone())
             @Expect(options.frontendOutputFiles.size, 0)
             @Assert(attempts.size, 1)
-            @Expect(attempts[0].contains("--cangjie-pipeline"))
+            // Only process-wide LLVM flags belong here. The pipeline travels in cfg.passes.
+            @Expect(attempts[0][0], "cjc")
+            @Expect(attempts[0].contains(driver.driverOptions.GetStackTraceFormat()))
+            @Expect(!attempts[0].contains("--cangjie-pipeline"))
             options.PrepareFinalizedBitcode(expectedModules)
             @Expect(attempts.size, 1)
         }
@@ -168,7 +171,14 @@ class InProcessProgramTest {
     private func Compile(sdk: String, args: Array<String>): Unit {
         try (diag = DiagnosticEngine()) {
             diag.SetSourceManager(SourceManager())
-            let driver = Driver(["cjc", "-j", "2"].concat(args), diag, executableName: sdk + "/bin/cjc")
+            // Bootstrap SDKs predating --runtime-abi export only the C entry points.
+            // Match build-compiler.mjs stage 2 when linking these programs against one.
+            let (rc, help, _) = executeWithOutput(sdk + "/bin/cjc", ["--help"])
+            @Assert(rc, 0)
+            let abi = if (String.fromUtf8(help).contains("--runtime-abi")) {
+                Array<String>()
+            } else { ["--runtime-abi=legacy-c"] }
+            let driver = Driver(["cjc", "-j", "2"].concat(abi).concat(args), diag, executableName: sdk + "/bin/cjc")
             driver.EnvironmentSetup(StringifyEnvironment())
             @Assert(driver.ParseArgs())
             @Assert(driver.ExecuteCompilation())

@@ -525,7 +525,9 @@ class MonoCollectorTest {
             VisitAction.WALK_CHILDREN
         }).Walk()
         @Assert(exposed.contains("value") && exposed.contains("project"))
-        let catalog = checkCatalog(result, 4, 0x2e261109e43ce771u64)
+        let catalog = checkCatalog(result, 4, 0xb43ce23955785eabu64)
+        let read = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "read" })[0]
+        @Expect((read.instTy as FuncTy).getOrThrow().ParamMode(0) == ASTMode.HALF)
         let caller = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "projectLeaf" })[0]
         @Expect(catalog.FindCallee(exposed["project"], caller.subst).isSome())
         for (item in catalog.funcItems) {
@@ -631,15 +633,29 @@ class MonoCollectorTest {
             main() { let a = [1u8]; plain(a); localHandle(a) }
             """, localMode: true, stage: CompileStage.DESUGAR_AFTER_SEMA)
         let catalog = checkCatalog(result, 0, 0xcbf29ce484222325u64, excludeStdlib: true)
-        var aliases = 0
-        for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "acquireArrayRawData") {
-            if (let Some(first) <- catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst))) {
-                @Expect(!SameDecl(first.genericDecl, item.genericDecl))
-                @Expect(refEq(catalog.FindByMangledName(item.mangledName).getOrThrow(), first))
-                aliases++
-            }
+        // The native SDK exports both modes. Specialization preserves each
+        // parameter and result mode, so these overloads must no longer alias.
+        let handles = catalog.funcItems.toArray().filter({ item =>
+            item.genericDecl.identifier.Val() == "acquireArrayRawData"
+        })
+        @Assert(handles.size, 2)
+        let modes = HashSet<UInt8>()
+        for (item in handles) {
+            let sig = (item.instTy as FuncTy).getOrThrow()
+            modes.add(sig.ParamMode(0).WireValue())
+            @Expect(sig.retMode == sig.ParamMode(0))
+            @Expect(catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst)).isNone())
+            @Expect(refEq(catalog.FindByMangledName(item.mangledName).getOrThrow(), item))
         }
-        @Expect(aliases, 1)
+        @Expect(modes.contains(ASTMode.NOT.WireValue()) && modes.contains(ASTMode.HALF.WireValue()))
+        @Expect(handles[0].mangledName != handles[1].mangledName)
+
+        // A genuine duplicate ABI symbol still resolves to its first declaration.
+        let first = handles[0]
+        let duplicate = MonoItem(FuncDecl(), first.subst, first.mangledName, first.instTy, None)
+        catalog.Add(duplicate)
+        @Expect(refEq(catalog.aliasMap[MonoKey(duplicate.genericDecl, duplicate.subst)], first))
+        @Expect(refEq(catalog.FindByMangledName(duplicate.mangledName).getOrThrow(), first))
     }
 
     @TestCase

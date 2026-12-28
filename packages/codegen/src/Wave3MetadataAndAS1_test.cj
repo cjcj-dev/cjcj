@@ -152,7 +152,7 @@ public class Wave3MetadataAndAS1Test {
             let i64Ty = unsafe { LLVMInt64TypeInContext(ctx.raw) }
 
             // 1. Ordinary heap ref load + known-strength store emit native AS1 load/store
-            // with explicit cj_strength(1|2) when linked LLVM supports StoreInst::setCJStoreStrength,
+            // with explicit strong/no-keep-alive strength when linked LLVM supports StoreInst::setCJStoreStrength,
             // and fall back cleanly to valid gcread.ref/gcwrite.ref intrinsics on legacy host LLVM.
             let ordinaryFn = module.GetOrInsertFunction("ordinary_heap_access",
                 ArenaCGType.GetCodeGenFunctionType(ctx, refTy, ArrayList<LLVMTypeRef>([refTy, refTy])))
@@ -169,9 +169,10 @@ public class Wave3MetadataAndAS1Test {
             let supportsStrength = HasLLVMStoreCJStrength()
             if (supportsStrength) {
                 @Expect(!unsafe { LLVMIsALoadInst(loaded) }.isNull(), true)
-                @Expect(unsafe { LLVMIsAInstruction(stored) }.isNull(), false)
-                @Expect(unsafe { LLVMGetInstructionOpcode(stored) }, 28) // LLVMStore = 28
-                @Expect(unsafe { LLVMGetInstructionOpcode(storedNoKeep) }, 28)
+                @Assert(unsafe { LLVMIsAInstruction(stored) }.isNull(), false)
+                @Assert(unsafe { LLVMIsAInstruction(storedNoKeep) }.isNull(), false)
+                @Assert(unsafe { LLVMGetInstructionOpcode(stored) }, 28) // LLVMStore = 28
+                @Assert(unsafe { LLVMGetInstructionOpcode(storedNoKeep) }, 28)
             } else {
                 @Expect(!unsafe { LLVMIsACallInst(loaded) }.isNull(), true)
                 @Expect(!unsafe { LLVMIsACallInst(stored) }.isNull(), true)
@@ -189,8 +190,8 @@ public class Wave3MetadataAndAS1Test {
             let ordinaryIR = ordinaryModuleIR.split("@ordinary_heap_access(")[1].split("\n}")[0]
             if (supportsStrength) {
                 @Expect(ordinaryIR.contains("load ptr addrspace(1), ptr addrspace(1)"), true)
-                @Expect(ordinaryIR.contains("store cj_strength(1) ptr addrspace(1)"), true)
-                @Expect(ordinaryIR.contains("store cj_strength(2) ptr addrspace(1)"), true)
+                @Expect(unsafe { LLVMSelfhostGetStoreCJStrength(stored) }, 1u32)
+                @Expect(unsafe { LLVMSelfhostGetStoreCJStrength(storedNoKeep) }, 2u32)
                 @Expect(!ordinaryIR.contains("@llvm.cj.gcread.ref("), true)
                 @Expect(!ordinaryIR.contains("@llvm.cj.gcwrite.ref("), true)
             } else {

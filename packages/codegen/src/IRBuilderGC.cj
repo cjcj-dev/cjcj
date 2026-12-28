@@ -854,7 +854,8 @@ extend IRBuilder2 {
             case GCWriteStrength.STRONG | GCWriteStrength.NO_KEEP_ALIVE => true
             case _ => false
         }
-        if (HasLLVMStoreCJStrength() && isOrdinary && isKnownStrength && !KeepsIntrinsicBaseObj(baseObj, fieldPtr)) {
+        if (!cgMod.needsSerializableBarriers && HasLLVMStoreCJStrength() && isOrdinary && isKnownStrength &&
+            !KeepsIntrinsicBaseObj(baseObj, fieldPtr)) {
             CheckNoWriteBarrierRec()
             let val = CreatePointerCast(value, gcRefType, name: "gcwrite.val")
             let slot = CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field")

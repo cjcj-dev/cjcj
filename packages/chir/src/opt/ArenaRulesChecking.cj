@@ -373,7 +373,14 @@ public class ArenaRulesChecking {
         }
         if (ArenaHasAttr(attrs, Attribute.SKIP_ANALYSIS)) { return }
         let flow = analysis ?? return ()
-        let liveExpr = CollectLiveExprs(body, flow)
+        // A Nothing parameter makes the body uncallable. Its structurally reachable
+        // expressions must count as users in the same traversal that reports them.
+        let uncallable = ArenaCallableEntry(body, body.RootGroup()) == ARENA_INVALID_ID
+        let visit = { action: (ExprId) -> Unit =>
+            if (uncallable) { flow.VisitUncallable(action) } else { flow.Visit(action) }
+        }
+        let liveExpr = Array<Bool>(Int64(body.ExprCount()), repeat: false)
+        visit({ e => liveExpr[Int64(e)] = true })
         let report = { e: ExprId =>
             let kind = ArenaKind(body, e)
             let result = body.ReadExpr(e).result
@@ -396,9 +403,7 @@ public class ArenaRulesChecking {
                 out.add(ArenaFinding(ArenaRule.UnusedOperator, e, loc))
             } else { out.add(ArenaFinding(ArenaRule.UnusedExpr, e, loc)) }
         }
-        // A Nothing parameter makes the function uncallable, but C++ still reports unused code in it.
-        if (ArenaCallableEntry(body, body.RootGroup()) == ARENA_INVALID_ID) { flow.VisitUncallable(report) }
-        else { flow.Visit(report) }
+        visit(report)
     }
 
     private func UnusedFunction(pkg: ChirArenaPackage, id: FuncId, opts: GlobalOptions, external: Bool, usesReflection: Bool): Bool {
@@ -443,12 +448,6 @@ public class ArenaRulesChecking {
     // Mirrors C++ CHIR.cpp:1099-1109: NothingTypeExprElimination and UnreachableBlockElimination
     // run before ReportUnusedCode, so users in dead blocks or after Nothing-typed expressions do not
     // suppress unused-expression warnings on reachable operands.
-    private func CollectLiveExprs(body: ChirFuncArena, flow: ArenaRangeAnalysis): Array<Bool> {
-        let live = Array<Bool>(Int64(body.ExprCount()), repeat: false)
-        flow.Visit({ e => live[Int64(e)] = true })
-        return live
-    }
-
     private func HasLiveUser(body: ChirFuncArena, liveExpr: Array<Bool>, v: ValId): Bool {
         let len = body.ReadValue(v).userLen
         for (i in 0..len) {
