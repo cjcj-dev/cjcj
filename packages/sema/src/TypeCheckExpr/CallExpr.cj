@@ -598,6 +598,10 @@ extend TypeChecker {
         if (ce.baseFunc.isNone()) {
             return false
         }
+        if ((let Some(base) <- (ce.baseFunc.getOrThrow() as RefExpr)) && base.ref.identifier.Val() == "asm" &&
+            DesugarUnboundAsm(ctx, ce, base)) {
+            return ChkDesugarExprOfCallExpr(ctx, target, ce)
+        }
         let prevCheckTrue = ce.callKind != CallKind.CALL_INVALID && Ty.IsTyCorrect(ce.GetTy()) &&
             impl.typeManager.GetUnsolvedTyVars().isEmpty()
         let argsTys = ArrayList<Option<Ty>>()

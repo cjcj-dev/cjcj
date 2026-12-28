@@ -393,6 +393,69 @@ class InitializationAndExpressionRegressionTest {
         return RunHeadlessSema("package " + pkgName + "\n" + source, opts, pkgName: pkgName)
     }
 
+    private let asmCore = """
+public interface CType {}
+public struct String {}
+"""
+
+    @TestCase
+    func asmCallsResolveUserFunctionsAndClosures(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+func asm(s: String): Int64 { 7 }
+func asm(a: String, b: String): Int64 { 8 }
+func globalAsm(s: String): Int64 { 11 }
+func outside(): Int64 { asm("hello") }
+func inside(): Int64 { unsafe { asm("hello") } }
+func raw(): Int64 { `asm`("hello") }
+func multiple(): Int64 { asm("hello", "world") }
+func variable(x: String): Int64 { asm(x) }
+func moduleCall(): Int64 { globalAsm("hello") }
+func local(): Int64 {
+    let asm = { s: String => 9 }
+    asm("hi")
+}
+func nested(): Int64 {
+    func globalAsm(s: String): Int64 { 12 }
+    globalAsm("hi")
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 0u64)
+    }
+
+    @TestCase
+    func asmUsesLexicalScopeAndExplicitOperands(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+struct S {
+    func asm(s: String): Int64 { 6 }
+    func call(): Int64 { asm("hello") }
+}
+func local(): Int64 {
+    func asm(s: String): Int64 { 7 }
+    asm("hello")
+}
+func unbound(): Unit { unsafe { asm("nop") } }
+func parameter(asm: (String) -> Int64): Int64 { asm("hi") }
+func copy(y: Int64): Int64 {
+    var x: Int64 = 0
+    func asm(s: String): Int64 { 7 }
+    unsafe { asm("mov {0}, {1}", out(reg) x, in(reg) y) }
+    x
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 0u64)
+    }
+
+    @TestCase
+    func wrongArgumentAndMissingRawNameNeverFallBackToAssembly(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+func asm(x: Int64): Int64 { x }
+func test() { unsafe { asm("nop") } }
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors > 0u64)
+        let (_, recorder, _) = checkSource("func test() { unsafe { `asm`(\"nop\") } }")
+        @Expect(HasDiagKind(recorder, DiagKindRefactor.sema_undeclared_identifier))
+    }
+
     // Supply the core declarations needed by classes and the built-in pointer type.
     private let dispatchSource = """
 open class Object {}

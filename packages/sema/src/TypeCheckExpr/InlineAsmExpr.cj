@@ -717,6 +717,43 @@ extend TypeChecker {
         return (options.target.arch, options.target.os == OSType.WINDOWS)
     }
 
+    // Only an unbound, unqualified asm(...) can be template-only assembly.
+    // A visible declaration owns the call even if overload resolution fails.
+    internal func DesugarUnboundAsm(ctx: ASTContext, call: CallExpr, base: RefExpr): Bool {
+        if (base.ref.identifier.IsRaw() || base.HasNonEmptyTypeArguments() || base.ref.target.isSome() ||
+            call.callKind == CallKind.CALL_ANNOTATION || !impl.Lookup(ctx, "asm", base.scopeName, base).isEmpty()) {
+            return false
+        }
+        let expr = InlineAsmExpr()
+        CopyBasicInfo(call, expr)
+        expr.leftParenPos = call.leftParenPos
+        expr.rightParenPos = call.rightParenPos
+        if (call.TestAttr(Attribute.UNSAFE)) { expr.EnableAttr(Attribute.UNSAFE) }
+        if (call.args.isEmpty()) {
+            if (let Some(d) <- impl.diag) {
+                DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_template, call,
+                    arguments: ["asm", "'asm' requires at least one assembly template string"]).Emit()
+            }
+            expr.EnableAttr(Attribute.IS_BROKEN)
+        }
+        for (arg in call.args) {
+            if (arg.name.Empty() && !arg.withInout && (let Some(value) <- arg.expr) &&
+                (let Some(lit) <- (value as LitConstExpr)) && lit.siExpr.isNone() &&
+                (lit.kind == LitConstKind.STRING || lit.kind == LitConstKind.JSTRING)) {
+                expr.templates.add(lit.stringValue)
+                expr.templatePositions.add(lit.begin)
+            } else {
+                if (let Some(d) <- impl.diag) {
+                    DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_template, arg,
+                        arguments: ["asm", "assembly template must be a plain string literal without interpolation"]).Emit()
+                }
+                expr.EnableAttr(Attribute.IS_BROKEN)
+            }
+        }
+        call.desugarExpr = expr
+        return true
+    }
+
     internal func SynthesizeInlineAsmExpr(ctx: ASTContext, expr: InlineAsmExpr): Ty {
         let (arch, isWindows) = ResolveTargetTripleInfo()
         let archName = if (IsAArch64Arch(arch)) { "aarch64" } else { "x86_64" }
