@@ -166,4 +166,36 @@ class ResolvedImportedDeclOrderTest {
         @Expect(instance.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow().contains("beta"), true)
         @Expect(ctx.resolvedPackageMemberDeclsMap.get("dep.pkg").getOrThrow().contains("beta"), false)
     }
+
+    @TestCase
+    func interleavedOverloadsAreSortedOnceAtPublicationAndDetachOnLaterWrites(): Unit {
+        let ci = CompilerInstance()
+        let file = File()
+        file.fileHash = 42u64
+        let decls = Array<Decl>(64, { i =>
+            let fn = FuncDecl()
+            fn.begin = Position(1, i + 1, 1)
+            fn
+        })
+        for (i in 0..decls.size) {
+            let decl = decls[decls.size - i - 1]
+            let batch = ArrayList<Decl>([decl, decl])
+            ci.AddResolvedImportedDecls(file.fileHash, "f", batch)
+            ci.AddResolvedPackageMemberDecls("dep", "f", batch)
+            ci.AddResolvedCjoPackageMemberDecls("dep", "f", batch)
+            ci.AddResolvedUsedMacroDecls(5u64, "dep", batch)
+            ci.AddResolvedPackageMemberDecls("other", "f", ArrayList<Decl>([decls[0]]))
+        }
+        ci.MarkResolvedImportsShared()
+        let snapshot = ci.resolvedPackageMemberDeclsMap["dep"]["f"]
+        for (group in [snapshot, ci.resolvedCjoPackageMemberDeclsMap["dep"]["f"],
+            ci.resolvedUsedMacroDeclsMap[5u64]["dep"], ci.typeManager.getResolvedImportedDeclsByName(file, "f")]) {
+            @Assert(group.size, decls.size)
+            for (i in 0..decls.size) { @Expect(refEq(group[i], decls[i])) }
+        }
+        @Expect(ci.resolvedPackageMemberDeclsMap["other"]["f"].size, 1)
+        ci.AddResolvedPackageMemberDecls("dep", "f", ArrayList<Decl>([FuncDecl()]))
+        @Expect(ci.resolvedPackageMemberDeclsMap["dep"]["f"].size, decls.size + 1)
+        @Expect(snapshot.size, decls.size)
+    }
 }

@@ -6,6 +6,36 @@ import cjcj::sema.*
 import cjcj::sema.NativeFFI.*
 
 extend TypeChecker {
+    // Keep the first declaration in package/file order under either spelling.
+    // This fallback must not make private names visible to normal import lookup.
+    internal func IndexPackageDecls(packages: ArrayList<PackageDecl>): Unit {
+        packageDeclIndex.clear()
+        for (pd in packages) {
+            let pkg = pd.srcPackage
+            for (key in [pd.fullPackageName, pkg.fullPackageName]) {
+                if (!packageDeclIndex.contains(key)) { packageDeclIndex[key] = HashMap<String, Decl>() }
+                let members = packageDeclIndex[key]
+                for (file in pkg.files) {
+                    for (decl in file.decls) {
+                        let name = decl.identifier.Val()
+                        if (!members.contains(name)) { members[name] = decl }
+                    }
+                }
+                if (pd.fullPackageName == pkg.fullPackageName) { break }
+            }
+        }
+    }
+
+    internal func lookupResolvedPackageDecl(ctx: ASTContext, packageName: String, name: String): Option<Decl> {
+        if ((let Some(members) <- ctx.resolvedPackageMemberDeclsMap.get(packageName)) &&
+            (let Some(decls) <- members.get(name))) {
+            for (decl in decls) {
+                if (decl.identifier.Val() == name) { return decl }
+            }
+        }
+        return packageDeclIndex.get(packageName).flatMap({ members => members.get(name) })
+    }
+
     internal func SeedImportedPackageDecls(ctx: ASTContext): Unit {
         ctx.packageDecls.clear()
         ctx.resolvedImportedDeclsMap.clear()

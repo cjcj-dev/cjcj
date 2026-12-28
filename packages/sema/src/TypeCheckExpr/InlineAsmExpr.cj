@@ -5,6 +5,7 @@ import std.convert.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::mangle.{BaseMangler, MANGLE_CANGJIE_PREFIX}
 import cjcj::option.{ArchType, GlobalOptions as OptionGlobalOptions, OSType}
 import cjcj::sema.*
 
@@ -1049,6 +1050,22 @@ extend TypeChecker {
         return resTy
     }
 
+    // Module assembly is rendered before the frontend's CHIR mangling pass.
+    // A raw name can also be an incremental AST key, which is not a linker symbol.
+    internal func GlobalAsmLinkageName(target: Decl): String {
+        let ident = target.identifier.Val()
+        if (target.TestAnyAttr(Attribute.FOREIGN, Attribute.C, Attribute.NO_MANGLE)) { return ident }
+        if (!target.mangledName.isEmpty() && target.mangledName != ident) { return target.mangledName }
+        if (target.rawMangleName.startsWith(MANGLE_CANGJIE_PREFIX)) { return target.rawMangleName }
+        let mangler = impl.ci.map({ ci => ci.mangler }) ?? BaseMangler()
+        // BaseMangler normally reuses a nonempty function cache. A provisional
+        // source spelling must be recomputed without changing the shared AST.
+        if (target is FuncDecl && target.mangledName == ident) {
+            return mangler.MangleDeclWithSubst(target, TypeSubst())
+        }
+        return mangler.Mangle(target)
+    }
+
     internal func SynthesizeGlobalAsmDecl(ctx: ASTContext, decl: GlobalAsmDecl): Ty {
         let (arch, _) = ResolveTargetTripleInfo()
         var isValid = !decl.TestAttr(Attribute.IS_BROKEN)
@@ -1092,25 +1109,10 @@ extend TypeChecker {
                     if (!Ty.IsTyCorrect(ty) && target.isNone()) {
                         isValid = false
                     } else {
-                        var validSym = false
-                        if (let Some(tDecl) <- target) {
-                            if (let Some(fd) <- (tDecl as FuncDecl)) {
-                                validSym = true
-                                op.symMangledName = Some(if (fd.TestAttr(Attribute.FOREIGN) || fd.TestAttr(Attribute.C)) {
-                                    fd.identifier.Val()
-                                } else if (!fd.mangledName.isEmpty()) {
-                                    fd.mangledName
-                                } else {
-                                    fd.identifier.Val()
-                                })
-                            } else if (let Some(vd) <- (tDecl as VarDecl)) {
-                                if (vd.TestAttr(Attribute.GLOBAL) || vd.TestAttr(Attribute.STATIC)) {
-                                    validSym = true
-                                    op.symMangledName = Some(if (!vd.mangledName.isEmpty()) { vd.mangledName } else { vd.identifier.Val() })
-                                }
-                            }
-                        }
-                        if (!validSym) {
+                        if ((let Some(tDecl) <- target) && (tDecl is FuncDecl ||
+                            (tDecl is VarDecl && tDecl.TestAnyAttr(Attribute.GLOBAL, Attribute.STATIC)))) {
+                            op.symMangledName = Some(GlobalAsmLinkageName(tDecl))
+                        } else {
                             if (let Some(d) <- impl.diag) {
                                 DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
                                     arguments: ["globalAsm", "'sym' operand must refer to a function or static/global variable"]).Emit()

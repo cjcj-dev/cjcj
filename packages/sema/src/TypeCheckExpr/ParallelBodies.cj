@@ -174,9 +174,10 @@ public func CanScheduleBody(fd: FuncDecl): Bool {
 
 // Assign each body one source-ordered interval. A hole or a shared node
 // makes the affected root ineligible for a worker.
-private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Array<Int32> {
-    if (work.isEmpty()) { return [] }
-    let ownerSlotByNodeId = Array<Int32>(ctx.GetAssignedNodeCount(), repeat: -1)
+internal func FindBodyOwners(ctx: ASTContext, pkg: Package, work: ArrayList<BodyWork>): (Array<Int32>, Array<Node>) {
+    if (work.isEmpty()) { return ([], []) }
+    let nodes = Array<Node>(ctx.GetAssignedNodeCount(), repeat: pkg)
+    let ownerSlotByNodeId = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
     for (item in work) {
         if (!CanScheduleBody(item.decl)) {
             item.serial = true
@@ -196,6 +197,7 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Array<I
                 work[Int64(previous)].serial = true
                 item.serial = true
             } else {
+                nodes[index] = node
                 ownerSlotByNodeId[index] = slot
             }
             if (item.baseId < 0) { item.baseId = index }
@@ -208,29 +210,35 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Array<I
             VisitAction.WALK_CHILDREN
         }, localVisits: false)
     }
+    // Each candidate walk above covers its entire subtree, including shared
+    // syntax. Fill the rest of the ID layout without descending into it again.
+    WalkBodySyntax(pkg, { node: Node =>
+        let id = ctx.GetNodeId(node).raw
+        if (id == NodeId.INVALID.raw || ownerSlotByNodeId[Int64(id)] >= 0) { return VisitAction.SKIP_CHILDREN }
+        nodes[Int64(id)] = node
+        VisitAction.WALK_CHILDREN
+    }, localVisits: false)
     for (id in 0..ownerSlotByNodeId.size) {
         let slot = ownerSlotByNodeId[id]
         if (slot >= 0 && work[Int64(slot)].serial) { ownerSlotByNodeId[id] = PackageSemaTable.SERIAL_SLOT }
     }
-    return ownerSlotByNodeId
-}
-
-// Candidate filtering can read signatures prepared before worker publication.
-private func FreezePackageFuncParams(pkg: Package): Unit {
-    let _ = Walker(pkg, visitPre: { node: Node =>
-        if ((let Some(fd) <- (node as FuncDecl)) && !fd.TestAttr(Attribute.IMPORTED) &&
-            (let Some(body) <- fd.funcBody)) {
-            for (paramList in body.paramLists) {
-                for (param in paramList.params) {
-                    InitializeFuncParamTy(param)
-                }
-            }
-        }
-        VisitAction.WALK_CHILDREN
-    }).Walk()
+    return (ownerSlotByNodeId, nodes)
 }
 
 extend TypeChecker {
+    // Reuse the function index queried by PreCheckFuncRedefinition. Freeze
+    // signatures before scheduling so candidate filtering sees the same types.
+    private func FreezePackageFuncParams(ctx: ASTContext): Unit {
+        for (sym in impl.GetSymsByASTKind(ctx, ASTKind.FUNC_DECL)) {
+            if ((let Some(node) <- sym.node) && (let Some(fd) <- (node as FuncDecl)) &&
+                !fd.TestAttr(Attribute.IMPORTED) && (let Some(body) <- fd.funcBody)) {
+                for (paramList in body.paramLists) {
+                    for (param in paramList.params) { InitializeFuncParamTy(param) }
+                }
+            }
+        }
+    }
+
     internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
         if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() || impl.ci.isNone() ||
@@ -248,7 +256,7 @@ extend TypeChecker {
         SetBodyTrashBuffer(Some(plan.trashBin))
         try {
             planner.PreparePackageEnumLookups(ctx, pkg)
-            FreezePackageFuncParams(pkg)
+            FreezePackageFuncParams(ctx)
             for (decl in decls) {
                 if (!planner.ScheduleBody(ctx, decl)) {
                     planner.TypeCheckTopLevelDecl(ctx, decl)
@@ -261,8 +269,7 @@ extend TypeChecker {
         // The planner may attach constructor return types and other syntax.
         // Seed IDs after it has finished so those nodes are inside the slice.
         ctx.AssignPackageNodeIds(pkg)
-        let ownerSlotByNodeId = FindBodyOwners(ctx, plan.work)
-        let nodes: Array<Node> = if (ownerSlotByNodeId.isEmpty()) { [] } else { ctx.GetPackageSemaNodes(pkg) }
+        let (ownerSlotByNodeId, nodes) = FindBodyOwners(ctx, pkg, plan.work)
         let observer = bodySemaObserver.get()
         if (let Some(probe) <- observer) { probe.beforeWorkers(pkg, ctx, ownerSlotByNodeId) }
         if (!nodes.isEmpty()) {

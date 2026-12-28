@@ -53,6 +53,35 @@ private func hasDiagKind(diag: DiagnosticEngine, kind: DiagKindRefactor): Bool {
 @Test
 class InlineAsmSemaTest {
     @TestCase
+    func globalAsmUsesBackendNamesBeforeAndAfterMangling(): Unit {
+        let (pkg, checker, _, _) = makeSemaEnv("func f(x: Int32): Int32 { x }")
+        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+        fn.fullPackageName = "asmsym"
+        fn.funcBody.getOrThrow().paramLists[0].params[0].SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32))
+        fn.rawMangleName = "6asmsym1f_cache"
+        @Expect(checker.GlobalAsmLinkageName(fn), "_CN6asmsym1fHi")
+        fn.mangledName = "f"
+        @Expect(checker.GlobalAsmLinkageName(fn), "_CN6asmsym1fHi")
+        fn.rawMangleName = "_CN6asmsym1fHi"
+        @Expect(checker.GlobalAsmLinkageName(fn), "_CN6asmsym1fHi")
+        fn.EnableAttr(Attribute.C)
+        @Expect(checker.GlobalAsmLinkageName(fn), "f")
+        fn.DisableAttr(Attribute.C)
+        fn.EnableAttr(Attribute.FOREIGN)
+        @Expect(checker.GlobalAsmLinkageName(fn), "f")
+
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("field")
+        field.fullPackageName = "asmsym"
+        field.EnableAttr(Attribute.STATIC)
+        let owner = StructDecl()
+        owner.identifier = SrcIdentifier("Box")
+        owner.fullPackageName = "asmsym"
+        field.outerDecl = owner
+        @Expect(checker.GlobalAsmLinkageName(field), "_CN6asmsym3Box5fieldE")
+    }
+
+    @TestCase
     func rejectsUnquotedSemicolonsInInlineAndGlobalAsm(): Unit {
         let multiline = ##"#"// don't let this apostrophe hide a separator
 nop; ret"#"##

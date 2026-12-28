@@ -926,6 +926,8 @@ public class TypeManager {
     private let tyVarPool: HashSet<Ptr<GenericsTy>> = HashSet<Ptr<GenericsTy>>()
     private let dummyGenDecls: ArrayList<GenericParamDecl> = ArrayList<GenericParamDecl>()
     private let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
+    internal let boundImportMerges = NamedDeclMerges<UInt64>()
+    private let localImportMerges = NamedDeclMerges<UInt64>()
     private let sharedResolvedFileHashes: HashSet<UInt64>
     private let declToTypeAlias: HashMap<Int64, HashSet<String>>
     public var compileTestsOnly: Bool = false
@@ -1029,12 +1031,14 @@ public class TypeManager {
 
     public func ForkForBody(ordinal: UInt64): TypeManager {
         CJC_ASSERT(CanForkForBody())
+        FinishImportMerges()
         return TypeManager(this, ordinal)
     }
 
     public func ForkForBodyLight(ordinal: UInt64): TypeManager {
         // A live inference transaction cannot be split into independent roots.
         CJC_ASSERT(CanForkForBody())
+        FinishImportMerges()
         return TypeManager(this, ordinal, light: true)
     }
 
@@ -1112,16 +1116,21 @@ public class TypeManager {
         return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
     }
 
+    internal func FinishImportMerges(): Unit {
+        boundImportMerges.Finish()
+        localImportMerges.Finish()
+    }
+
     internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>,
         delta!: Option<(String, ArrayList<Decl>)> = None): Unit {
         // A private map can contain TypeManager-only imports. Merge subsequent writes into it.
         if (!sharedResolvedFileHashes.contains(fileHash) && resolvedImportedDeclsMap.contains(fileHash)) {
             let owned = resolvedImportedDeclsMap[fileHash]
             if (let Some((name, decls)) <- delta) {
-                CompilerInstance.AddDeclsToNamedMap(owned, name, decls)
+                localImportMerges.Add(fileHash, owned, name, decls)
             } else {
                 for ((name, decls) in fileMap) {
-                    CompilerInstance.AddDeclsToNamedMap(owned, name, decls)
+                    localImportMerges.Add(fileHash, owned, name, decls)
                 }
             }
             return
@@ -1138,13 +1147,14 @@ public class TypeManager {
 
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
         if (sharedResolvedFileHashes.remove(fileHash)) {
+            boundImportMerges.Finish()
             let detached = HashMap<String, ArrayList<Decl>>()
             for ((key, values) in resolvedImportedDeclsMap[fileHash]) { detached[key] = values }
             resolvedImportedDeclsMap[fileHash] = detached
         } else if (!resolvedImportedDeclsMap.contains(fileHash)) {
             resolvedImportedDeclsMap[fileHash] = HashMap<String, ArrayList<Decl>>()
         }
-        CompilerInstance.AddDeclsToNamedMap(resolvedImportedDeclsMap[fileHash], name, decls)
+        localImportMerges.Add(fileHash, resolvedImportedDeclsMap[fileHash], name, decls)
         RecordResolvedImportedTypeAliases(name, decls)
     }
 
@@ -1918,6 +1928,7 @@ public class TypeManager {
 
     internal func getResolvedImportedDeclsByName(file: File, name: String): ArrayList<Decl> {
         let out = ArrayList<Decl>()
+        FinishImportMerges()
         if (let Some(fileMap) <- resolvedImportedDeclsMap.get(file.fileHash)) {
             if (let Some(decls) <- fileMap.get(name)) {
                 for (decl in decls) {

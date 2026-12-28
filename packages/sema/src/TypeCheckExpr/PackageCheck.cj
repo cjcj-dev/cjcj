@@ -241,6 +241,7 @@ extend TypeChecker {
         contexts.clear()
         if (let Some(instance) <- impl.ci) {
             instance.pkgCtxMap.clear()
+            IndexPackageDecls(instance.packageDecls)
         }
         for (pkg in pkgs) {
             let ctx = ASTContext(pkg)
