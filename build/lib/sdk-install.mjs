@@ -393,6 +393,13 @@ const WINDOWS_DUPLICATE_LLVM_AUX_DLLS = Object.freeze([
   'liblldb.dll',
 ]);
 
+// The debugger and its shared dependency must come from the same compiler
+// install. Neither the seed runtime nor stdlib supplies this library.
+export function installCjdbRuntime(native, sdk, platform) {
+  const rel = path.join('runtime/lib', platform.tuple, 'libboundscheck' + platform.shared);
+  if (sync.existsSync(path.join(native, rel))) copyTree(path.join(native, rel), path.join(sdk, rel));
+}
+
 export function installCjdb(
   sdk,
   platform,

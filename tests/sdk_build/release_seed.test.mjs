@@ -399,9 +399,10 @@ test('verified Windows ZIP seed unpacks on Linux and stages only native runtime 
   const lib = 'lib/' + tuple + '/';
   const dll = 'runtime/' + lib + 'libcangjie-runtime.dll';
   const required = [dll, dll + '.a', 'runtime/include/schedule.h',
-    ...['libcangjie-runtime.a', 'libcangjie-thread.a', 'libcangjie-aio.a', 'libboundscheck-static.a',
+    ...['libcangjie-runtime.a', 'libcangjie-thread.a', 'libcangjie-aio.a',
       'cjstart.o', 'cjstartdllentry.o'].map(name => lib + name)];
-  const excluded = ['lib/other/cjstart.o', lib + 'libcangjie-std-core.a', 'runtime/' + lib + 'libcangjie-std-core.dll'];
+  const excluded = [lib + 'libboundscheck-static.a', 'runtime/' + lib + 'libboundscheck.dll',
+    'lib/other/cjstart.o', lib + 'libcangjie-std-core.a', 'runtime/' + lib + 'libcangjie-std-core.dll'];
   for (const rel of [...required, ...excluded]) {
     const file = path.join(dir, 'cangjie', rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });

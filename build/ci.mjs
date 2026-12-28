@@ -123,7 +123,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       runtimeVersion: runtimeVersion ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
-      bounds: repos.bounds?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { linuxWindowsLlvmMingw: toolchains.linuxWindowsLlvmMingw ?? null } : {}),
     };
@@ -136,7 +135,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       runtimeVersion: runtimeVersion ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       runtime: repos.runtime?.sha ?? '',
-      bounds: repos.bounds?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
       compiler: repos.compiler?.sha ?? '',
       flatbuffers: repos.flatbuffers?.sha ?? '',
@@ -167,7 +165,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       runtimeVersion: runtimeVersion ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       runtime: repos.runtime?.sha ?? '',
-      bounds: repos.bounds?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
       compiler: repos.compiler?.sha ?? '',
       llvm: repos.llvm?.sha ?? '',

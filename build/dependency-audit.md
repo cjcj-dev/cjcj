@@ -7,23 +7,31 @@ The three remaining GitCode URLs in `build/`, `.github/` and `tests/sdk_build/` 
 
 ## bounds
 
-- `prepare.yml` fetches it for native bases and LLVM shards. `build-llvm.mjs`
-  stages it under the compiler's `third_party/boundscheck`. The non-Wasm cross
-  AST build in `build-stdlib.mjs` (`crossAst`) also stages it and builds
-  `boundscheck` and `boundscheck-static` alongside `cangjie-ast-support`.
-- `build-stdlib.mjs` still requires headers and compiles `src/*.c` in the
-  legacy WASI path (`wasmStdInputs`, `buildWasmStdCore`, `buildWasmStdFull`).
-  The current Wasm toolchain uses CMake. The host stdlib stages only PCRE2.
-  Removing boundscheck from stdlib alone leaves the compiler consumers intact.
-- The `runtime,cjcjRuntime,bounds,pcre2` checkout is shared by `ci.yml`,
-  `prepare.yml`, `release-host-sdk.yml` (`fetch_runtime`) and `release.yml`
-  (`stage2-linux` and `cross-std-linux`, including WASI). Host-only fetches can
-  be trimmed independently of the compiler and legacy WASI work.
-- `ci/plans.mjs` exports `bounds_commit` for Prepare's runtime cache.
-  `ci.mjs` hashes it for LLVM, runtime, runtime_core, stdlib and cross.
-  `build-runtime.mjs` has no direct checkout use. `ci/artifacts.mjs`
-  (`stageSeedRuntime`) carries existing libraries and `build-stdlib.mjs`
-  (`installStd`) preserves the runtime's copy when present.
+- Only Prepare's native LLVM build and LLVM shards fetch `repos.bounds`.
+  The pinned compiler (`29652e3e6f`) needs it for the full CJC/CJDB build.
+  `build-llvm.mjs` stages the checkout at `third_party/boundscheck`.
+  Keep the required pin and the LLVM component hash until that compiler changes.
+- The compiler also attempts a GitCode clone during AST-only configuration.
+  `compiler/cross-ast.mjs` omits the download and target rules in a private
+  compiler copy. Cross stdlib builds request only `cangjie-ast-support`.
+  Retire this workaround when the compiler drops those rules.
+- Host SDK assembly takes the debugger's shared library from the native
+  compiler install when present. Windows also keeps the compiler's copy in
+  `third_party/llvm/bin`. Runtime staging excludes old seed copies.
+- Runtime, stdlib and cross component hashes omit the pin. Bootstrap, host
+  shards and cross builds fetch `runtime,cjcjRuntime,pcre2` plus target-specific
+  inputs. Neither the CMake nor the manual WASI builder needs external sources
+  for checked buffer operations.
+
+### Runtime pin after publication
+
+The published `77e6ec6be5` already uses the sibling runtime's self-contained
+header in CMake, including Wasm. After `feat/009` is available on GitHub,
+replace only the `repos.runtime.sha` line in [pins.json](pins.json) with
+`"sha": "e8fd409e49b93b59a68434f355180918cb2403b5"`. That revision uses
+relative includes of `stdlib/libs/std/checked_buffer.h` and also works with
+direct native compilation. Older manual WASI inputs that require a separate
+securec include path are no longer supported.
 
 ## flatbuffers
 

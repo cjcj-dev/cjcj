@@ -205,24 +205,29 @@ test('workflows use the published seed for bootstrap and pure-Cangjie runtime af
   const hostSdk = readWf('release-host-sdk.yml');
   const ci = readWf('ci.yml');
 
+  for (const workflow of [ci, release, hostSdk]) assert.doesNotMatch(workflow, /\bbounds\b/i);
+  assert.deepEqual(prepare.split('\n').filter(line => /\bbounds\b/i.test(line))
+    .map(line => line.match(/--repos (\S+)/)?.[1]),
+    ['compiler,llvm,bounds,flatbuffers', 'compiler,llvm,runtime,bounds,flatbuffers']);
+
   // Prepare never compiles a Stage-0 runtime; it stages the published seed runtime.
   const prepBuildLine = prepare.split('\n').find((line) => line.includes('node build/build-runtime.mjs'));
   assert.ok(prepBuildLine && prepBuildLine.includes('--sdk'), 'prepare.yml runtime builds require the Stage-2 SDK');
   assert.match(prepare, /Stage the published cjcj seed runtime/);
   assert.doesNotMatch(prepare, /Build the runtime\n/);
-  assert.match(prepare, /--repos runtime,cjcjRuntime,bounds,pcre2 .* --parallel/);
+  assert.match(prepare, /--repos runtime,cjcjRuntime,pcre2 .* --parallel/);
   assert.match(prepare, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(prepare, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
   // Stage-2 release.yml fetches cjcjRuntime, rebuilds selfhost runtime into ../stage2, and runs runtime-abi smoke
-  assert.match(release, /--repos runtime,cjcjRuntime,bounds,pcre2 .* --parallel/);
+  assert.match(release, /--repos runtime,cjcjRuntime,pcre2 .* --parallel/);
   assert.match(release, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(release, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
   assert.match(hostSdk, /Rebuild pure-Cangjie runtime for the host SDK/);
 
   // ci.yml full bootstrap fetches cjcjRuntime and rebuilds selfhost runtime into ../current
-  assert.match(ci, /--repos runtime,cjcjRuntime,bounds,pcre2/);
+  assert.match(ci, /--repos runtime,cjcjRuntime,pcre2/);
   assert.match(ci, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/current --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/current/);
 
   // Zero legacy selfhost compiler variables and no legacy build.py runtime path.

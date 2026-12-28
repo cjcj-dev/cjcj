@@ -64,7 +64,6 @@ jobs:
       build_ci_sdk: ${{ steps.plan.outputs.build_ci_sdk }}
       build_ci_sdk_arm64: ${{ steps.plan.outputs.build_ci_sdk_arm64 }}
       llvm_commit: ${{ steps.plan.outputs.llvm_commit }}
-      bounds_commit: ${{ steps.plan.outputs.bounds_commit }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
       stdlib_shards: ${{ steps.plan.outputs.stdlib_shards }}
@@ -176,20 +175,18 @@ jobs:
       name: Fetch the runtime and resolve source commits
       id: refs
       run: |-
-        [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ && "$BOUNDS_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+        [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
         overrides=()
         [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
         node build/setup.mjs sources --repos runtime --out ../sources "${overrides[@]}"
         {
           echo "llvm=$LLVM_COMMIT"
           echo "runtime=$(git -C ../sources/runtime rev-parse HEAD)"
-          echo "bounds=$BOUNDS_COMMIT"
           echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
         } >> "$GITHUB_OUTPUT"
         node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
       env:
         LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
-        BOUNDS_COMMIT: ${{ needs.plan.outputs.bounds_commit }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
     # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
     # the packed native-base.tar (and Linux runtime-tests.tar) directly BEFORE cloning LLVM
@@ -204,7 +201,7 @@ jobs:
       id: native_base_key
       env:
         LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**', 'build/ci/source-keys.mjs') }}
-        RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
@@ -738,7 +735,6 @@ jobs:
         {
           echo "llvm=$(cat ../base/llvm.ref)"
           echo "runtime=$(cat ../base/runtime.ref)"
-          echo "bounds=$(git -C ../sources/bounds rev-parse HEAD)"
           echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
         } >> "$GITHUB_OUTPUT"
         # runtime_tree / runtime_layout: subtree-scoped cache inputs (see build/ci/source-keys.mjs).
@@ -960,7 +956,7 @@ jobs:
     - name: Fetch stdlib sources for bootstrap
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       id: sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Stage the published cjcj seed compiler
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-

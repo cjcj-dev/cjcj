@@ -331,7 +331,7 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
     const dir = fixture(t);
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
     const { parent, rt, src, out, native } = sdkInputs(dir, tuple);
-    for (const rel of ['bounds/b', 'pcre2/p', 'flatbuffers/f', 'runtime/stdlib/build.py']) put(src + '/' + rel);
+    for (const rel of ['compiler/CMakeLists.txt', 'pcre2/p', 'flatbuffers/f', 'runtime/stdlib/build.py']) put(src + '/' + rel);
     put(`${dir}/${sdkName}/SDKSettings.json`, '{}');
     const files = [`modules/${tuple}/std/std.core.cjo`, `modules/${tuple}/std/std.ast.cjo`,
       `lib/${tuple}/libcangjie-std-core.a`, `runtime/lib/${tuple}/libcangjie-std-core.dylib`];

@@ -39,7 +39,7 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
+import { installCjdbRuntime, windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
@@ -385,6 +385,7 @@ export function copyHost(host, out, platform) {
 }
 
 function installNative(native, out, platform, mingw) {
+  installCjdbRuntime(native, out, platform);
   for (const rel of NATIVE_SDK_TREES)
     if (sync.existsSync(native + '/' + rel)) copyTree(native + '/' + rel, out + '/' + rel);
   if (sync.existsSync(native + '/libcangjie-ast-support.a'))

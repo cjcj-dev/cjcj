@@ -281,7 +281,7 @@ jobs:
         key: release-stage2-v2-${{ matrix.platform }}-${{ github.sha }}-${{ inputs.version }}-${{ steps.base.outputs.refs }}-${{ hashFiles('build/pins.json', 'llvm_passes/**') }}-${{ steps.base_tree.outputs.hash }}
     - name: Fetch bootstrap sources
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Unpack cached stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit == 'true'
       # The artifact upload below still needs stage2.tar.
@@ -1331,7 +1331,7 @@ jobs:
     - name: Compute cross-std artifact cache key
       id: cross_cache_key
       env:
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/compiler/cross-ast.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
         STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
@@ -1356,7 +1356,7 @@ jobs:
       run: |-
         ref_dir=../stage2
         [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
-        repos=runtime,cjcjRuntime,bounds,pcre2
+        repos=runtime,cjcjRuntime,pcre2
         overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
         if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
         if [[ "$TARGET" == wasm32-* ]]; then repos+=,stdx; fi

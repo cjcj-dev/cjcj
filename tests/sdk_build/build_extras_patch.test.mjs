@@ -147,7 +147,6 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   put(path.join(sdk,'bin/libc++.dll'),'sdk-cxx');
   put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-runtime.dll'),'sdk-rt');
   put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-std-core.dll'),'sdk-std');
-  put(path.join(sdk,'runtime/lib',win.tuple,'libboundscheck.dll'),'sdk-bc');
   put(path.join(sdk,'third_party/llvm/bin/libLLVM-23.1.dll'),'sdk-llvm');
   put(path.join(sdk,'third_party/llvm/bin/libLLVM-Foundation-23.1.dll'),'sdk-llvm-f');
   put(path.join(sdk,'stdx',win.tuple,'dynamic/stdx/libstdx.chir.dll'),'sdk-stdx');

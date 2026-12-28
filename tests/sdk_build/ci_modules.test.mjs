@@ -229,7 +229,6 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     build_windows_x64: false,
     windows_x64_runner: 'ubuntu-24.04',
     llvm_commit: loadPins().repos.llvm.sha,
-    bounds_commit: loadPins().repos.bounds.sha,
     llvm_ref: '',
     runtime_ref: SHA_B,
   });
@@ -1087,7 +1086,6 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'build_windows_x64=false',
       'windows_x64_runner=ubuntu-24.04',
       `llvm_commit=${loadPins().repos.llvm.sha}`,
-      `bounds_commit=${loadPins().repos.bounds.sha}`,
       'llvm_ref=',
       'runtime_ref=',
       'seed=null',
@@ -1442,7 +1440,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   const sdk = jobs['ci-sdk-x64'].steps;
   for (const [steps, id, dir, inputs] of [
     [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'refs.outputs.runtime_layout', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'build/ci/source-keys.mjs']],
-    [runtime, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'refs.outputs.bounds', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs']],
+    [runtime, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs']],
   ]) {
     const cache = steps.find(step => step.id === id);
     assert.equal(cache.uses, id === 'llvm_cache' || id === 'runtime_cache' ? 'actions/cache/restore@v6.1.0' : 'actions/cache@v6.1.0');
@@ -1655,7 +1653,7 @@ test('Prepare native_only skips the seed scan and every CI SDK job but keeps the
       assert.ok(job.if.includes(`needs.plan.outputs.build_${platform} == 'true'`), name);
     }
   }
-  for (const id of ['build_linux_x64', 'build_linux_aarch64', 'llvm_commit', 'bounds_commit'])
+  for (const id of ['build_linux_x64', 'build_linux_aarch64', 'llvm_commit'])
     assert.equal(jobs.plan.outputs[id], `\${{ steps.plan.outputs.${id} }}`);
 });
 
@@ -1724,7 +1722,7 @@ test('Prepare LLVM probes resolve every cache key without cloning llvm', { skip:
       assert.deepEqual([...JSON.stringify(steps).matchAll(/--repos (\S+)/g)].map(m => m[1]), ['runtime'], `${lane}-${platform}`);
       assert.match(step.run, /ci\.mjs source-keys --runtime \.\.\/sources\/runtime /);
       assert.equal(step.env.LLVM_COMMIT, '${{ needs.plan.outputs.llvm_commit }}');
-      assert.equal(step.env.BOUNDS_COMMIT, '${{ needs.plan.outputs.bounds_commit }}');
+      assert.doesNotMatch(JSON.stringify(step), /bounds/i);
     }
   }
   // Run the step with stub tools: only the runtime is fetched and the planned commits are reported.
@@ -1740,13 +1738,13 @@ test('Prepare LLVM probes resolve every cache key without cloning llvm', { skip:
       for (const file of [out, calls]) fs.writeFileSync(file, '');
       const result = spawnSync('bash', ['-euo', 'pipefail', '-c', refs(jobs['llvm-probe-linux-x64'].steps).run], {
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PLATFORM: 'linux-x64', GITHUB_OUTPUT: out, CALLS: calls, BOUNDS_COMMIT: SHA_B, RUNTIME_REF: '', ...env },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PLATFORM: 'linux-x64', GITHUB_OUTPUT: out, CALLS: calls, RUNTIME_REF: '', ...env },
       });
       return { status: result.status, out: fs.readFileSync(out, 'utf8'), calls: fs.readFileSync(calls, 'utf8') };
     };
     const pinned = run({ LLVM_COMMIT: SHA_A });
     assert.equal(pinned.status, 0);
-    assert.equal(pinned.out, `llvm=${SHA_A}\nruntime=${SHA_C}\nbounds=${SHA_B}\ncjbind=cjbind-pin\n`);
+    assert.equal(pinned.out, `llvm=${SHA_A}\nruntime=${SHA_C}\ncjbind=cjbind-pin\n`);
     assert.match(pinned.calls, /^build\/setup\.mjs sources --repos runtime --out \.\.\/sources$/m);
     assert.match(run({ LLVM_COMMIT: SHA_A, RUNTIME_REF: SHA_C }).calls, new RegExp(`--override runtime=${SHA_C}$`, 'm'));
     assert.notEqual(run({ LLVM_COMMIT: '' }).status, 0);
@@ -1971,11 +1969,12 @@ pwd > "$CANGJIE_HOME/probe-dir"
 echo object > "$6"
 `);
   const files = ['schema/StdAstFormat.fbs', 'include/flatbuffers/ast.h',
-    'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt'];
+    'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt', 'runtime/lib/tuple/libboundscheck.so'];
   for (const file of files) put(path.join(native, file), 'current');
   put(path.join(native, 'libcangjie-ast-support.a'), 'current');
   put(path.join(sdk, 'third_party/llvm/bin/obsolete'), 'seed');
-  const host = { tuple: 'tuple', key: 'linux-x64' };
+  put(path.join(sdk, 'runtime/lib/tuple/libboundscheck.so'), 'seed');
+  const host = { tuple: 'tuple', key: 'linux-x64', shared: '.so' };
   prepareNativeSeed(sdk, native, host);
   const probeDir = () => fs.readFileSync(path.join(sdk, 'probe-dir'), 'utf8').trim();
   assert.equal(fs.existsSync(probeDir()), false);
@@ -2781,7 +2780,9 @@ test('native cache keys are subtree-scoped: stdlib-only runtime commits keep run
   assert.equal(componentPinHash('runtime_core', 'linux-x64', bumped), componentPinHash('runtime_core', 'linux-x64', pins));
   assert.notEqual(componentPinHash('runtime', 'linux-x64', bumped), componentPinHash('runtime', 'linux-x64', pins));
   const bounds = structuredClone(pins); bounds.repos.bounds.sha = '2'.repeat(40);
-  assert.notEqual(componentPinHash('runtime_core', 'linux-x64', bounds), componentPinHash('runtime_core', 'linux-x64', pins));
+  assert.notEqual(componentPinHash('llvm', 'linux-x64', bounds), componentPinHash('llvm', 'linux-x64', pins));
+  for (const component of ['runtime', 'runtime_core', 'stdlib', 'cross'])
+    assert.equal(componentPinHash(component, 'linux-x64', bounds), componentPinHash(component, 'linux-x64', pins), component);
 });
 
 test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the seed->full fallback', async () => {
