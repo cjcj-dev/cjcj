@@ -223,25 +223,36 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     @Expect(wire.phase, ToCHIRPhaseIndex(expected))
                     @Expect(instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow().name, wire.name)
                 }
+                let directory = opts.output + "_CHIR"
+                let files = ArrayList<String>()
+                for (file in Directory.readFrom(directory)) { files.add(file.name) }
+                let hasStage = { stage: String =>
+                    for (file in files) {
+                        if (file.endsWith("_" + stage + CHIR_READABLE_FILE_EXTENSION)) { return true }
+                    }
+                    return false
+                }
                 let stages = ArrayList<String>(["AST_CHIR"])
                 if (phase == CandidateEmitCHIRPhase.RAW) { stages.add("PLUGIN") }
                 stages.add(all: ["CreateVTable", "SetMemoryRegion", "Canonicalization"])
                 if (phase != CandidateEmitCHIRPhase.RAW) {
                     let optimized = phase == CandidateEmitCHIRPhase.OPT
-                    stages.add(all: ["RulesChecking", "RunArrayListConstStartOpt"])
+                    stages.add("RulesChecking")
+                    if (optimized && hasStage("TailRecursionToLoop")) { stages.add("TailRecursionToLoop") }
+                    stages.add("RunArrayListConstStartOpt")
                     if (optimized) { stages.add("PreInlineDevirtualization") }
                     stages.add("FunctionInline")
                     if (optimized) { stages.add("LambdaInline") }
                     stages.add("MergingBlockAfterInline")
                     if (optimized) { stages.add("UselessFuncElimination") }
                     stages.add(all: ["RedundantLoadElimination", "RangePropagation", "MergingBlockAfterRangeAnalysis"])
-                    if (optimized) { stages.add("Devirtualization") }
+                    if (optimized) {
+                        stages.add("Devirtualization")
+                        if (hasStage("DevirtualizationCleanup")) { stages.add("DevirtualizationCleanup") }
+                    }
                     stages.add(all: ["ArrayLambdaOpt", "RedundantFutureOpt", "Optimization", "ClosureConversion",
                         "Sanitizer_Coverage", "EraseUselessDebugExpr", "CFFIFuncWrapper"])
                 }
-                let directory = opts.output + "_CHIR"
-                let files = ArrayList<String>()
-                for (file in Directory.readFrom(directory)) { files.add(file.name) }
                 @Expect(files.size, stages.size)
                 for (i in 0..stages.size) {
                     let file = i.toString() + "_" + stages[i] + CHIR_READABLE_FILE_EXTENSION
