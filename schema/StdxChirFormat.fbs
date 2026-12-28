@@ -226,6 +226,7 @@ table Base {
   annos: [Annotation];
   loc: DebugLocation;
   attributes: uint64;
+  attributesHigh: ulong = 0;
 }
 
 enum ValueKind: uint8 {

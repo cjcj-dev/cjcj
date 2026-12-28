@@ -416,6 +416,10 @@ class PackageFormat_Base <: Table {
         return GetField(CHIRFB_BASE_VT_ATTRIBUTES, 0u64)
     }
 
+    func GetAttributesHigh(): UInt64 {
+        return GetField(CHIRFB_BASE_VT_ATTRIBUTESHIGH, 0u64)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_BASE_VT_ANNOS_TYPE) &&
@@ -426,6 +430,7 @@ class PackageFormat_Base <: Table {
             VerifyOffset(verifier, CHIRFB_BASE_VT_LOC) &&
             verifier.VerifyTable(GetPointer(CHIRFB_BASE_VT_LOC), {tablePos: Int64, active: VerifierTemplate => PackageFormat_DebugLocation(data, tablePos).Verify(active)}) &&
             VerifyField<UInt64>(verifier, CHIRFB_BASE_VT_ATTRIBUTES, 8) &&
+            VerifyField<UInt64>(verifier, CHIRFB_BASE_VT_ATTRIBUTESHIGH, 8) &&
             verifier.EndTable()
     }
 }

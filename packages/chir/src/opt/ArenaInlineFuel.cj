@@ -49,25 +49,88 @@ public struct ArenaInlineFallback {
     }
 }
 
+// Body metrics are immutable between mutations of the corresponding body.
+// Each caller keeps its own metric values, while this epoch lets all callers
+// observe invalidation when another body is changed by inlining.
+public class ArenaInlineMetricEpoch {
+    private let generations: Array<UInt64>
+
+    init(size: Int64) {
+        generations = Array<UInt64>(size, repeat: 0u64)
+    }
+
+    func Get(id: FuncId): UInt64 {
+        if (Int64(id) >= generations.size) { return 0u64 }
+        generations[Int64(id)]
+    }
+
+    func Invalidate(id: FuncId): Unit {
+        if (Int64(id) < generations.size) { generations[Int64(id)]++ }
+    }
+}
+
 // A per-caller controller makes the budget independent of worker scheduling.
 // The inliner stores diagnostics by caller and sorts them before exposing them.
 public class ArenaInlineFuelController {
     public let budget: Int64
     public var spent: Int64 = 0
+    private let epoch: ArenaInlineMetricEpoch
+    private let costs = HashMap<FuncId, Int64>()
+    private let costGenerations = HashMap<FuncId, UInt64>()
+    private let sizes = HashMap<FuncId, Int64>()
+    private let sizeGenerations = HashMap<FuncId, UInt64>()
+    private let nonDebugSizes = HashMap<FuncId, Int64>()
+    private let nonDebugSizeGenerations = HashMap<FuncId, UInt64>()
 
-    public init(budget: Int64) {
+    public init(budget: Int64, epoch!: Option<ArenaInlineMetricEpoch> = None) {
         this.budget = max(0i64, budget)
+        this.epoch = epoch ?? ArenaInlineMetricEpoch(0)
     }
 
     public func Remaining(): Int64 { max(0i64, budget - spent) }
 
     public func Cost(body: ChirFuncArena): Int64 {
+        let functionId = body.FunctionId()
+        let generation = epoch.Get(functionId)
+        if (costGenerations.get(functionId) == Some(generation)) { return costs[functionId] }
         var size = 0i64
-        for (id in 0..body.ExprCount()) {
-            if (!body.IsDeleted(id) && ArenaKind(body, id) != ExprKind.DEBUGEXPR) { size++ }
+        for (expr in 0..body.ExprCount()) {
+            if (!body.IsDeleted(expr) && ArenaKind(body, expr) != ExprKind.DEBUGEXPR) { size++ }
         }
-        return max(1i64, size)
+        let cost = max(1i64, size)
+        costs[functionId] = cost
+        costGenerations[functionId] = generation
+        cost
     }
+
+    public func FitsInlineSize(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true): Bool {
+        let id = body.FunctionId()
+        let generation = epoch.Get(id)
+        let cache = if (countDebug) { sizes } else { nonDebugSizes }
+        let cacheGenerations = if (countDebug) { sizeGenerations } else { nonDebugSizeGenerations }
+        var size = 0i64
+        var hit = false
+        if (let Some(cached) <- cache.get(id)) {
+            if (cacheGenerations.get(id) == Some(generation)) {
+                size = cached
+                hit = true
+            }
+        }
+        if (!hit) {
+            var value = 0i64
+            for (expr in 0..body.ExprCount()) {
+                if (!body.IsDeleted(expr) && (countDebug || ArenaKind(body, expr) != ExprKind.DEBUGEXPR)) {
+                    value++
+                }
+            }
+            cache[id] = value
+            cacheGenerations[id] = generation
+            size = value
+        }
+        size <= threshold
+    }
+
+    public func Invalidate(id: FuncId): Unit { epoch.Invalidate(id) }
 
     public func CanAfford(cost: Int64): Bool { cost <= Remaining() }
 

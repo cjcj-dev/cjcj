@@ -260,6 +260,7 @@ const CHIRFB_BASE_VT_ANNOS_TYPE: UInt16 = 4u16
 const CHIRFB_BASE_VT_ANNOS: UInt16 = 6u16
 const CHIRFB_BASE_VT_LOC: UInt16 = 8u16
 const CHIRFB_BASE_VT_ATTRIBUTES: UInt16 = 10u16
+const CHIRFB_BASE_VT_ATTRIBUTESHIGH: UInt16 = 12u16
 
 // Value table field slot offsets. PackageFormat.fbs:251-256;
 // PackageFormat_generated.h:3858-3863 (Value::FlatBuffersVTableOffset).

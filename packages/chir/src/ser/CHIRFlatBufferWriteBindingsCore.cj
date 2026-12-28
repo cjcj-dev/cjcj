@@ -593,7 +593,7 @@ class BaseBuilder {
 
     public init(builder: FlatBufferBuilder) {
         this.builder = builder
-        builder.StartTable(4)
+        builder.StartTable(5)
     }
 
     public func add_annos_type(annos_type: FlatBufferOffset): Unit {
@@ -612,13 +612,18 @@ class BaseBuilder {
         builder.AddU64(3, attributes, defaultValue: 0u64)
     }
 
+    public func add_attributesHigh(attributesHigh: UInt64): Unit {
+        builder.AddU64(4, attributesHigh, defaultValue: 0u64)
+    }
+
     public func Finish(): FlatBufferOffset {
         return builder.EndTable()
     }
 }
 
-func CreateBase(builder: FlatBufferBuilder, annos_type: FlatBufferOffset, annos: FlatBufferOffset, loc: FlatBufferOffset, attributes: UInt64): FlatBufferOffset {
+func CreateBase(builder: FlatBufferBuilder, annos_type: FlatBufferOffset, annos: FlatBufferOffset, loc: FlatBufferOffset, attributes: UInt64, attributesHigh: UInt64): FlatBufferOffset {
     let tableBuilder = BaseBuilder(builder)
+    tableBuilder.add_attributesHigh(attributesHigh)
     tableBuilder.add_attributes(attributes)
     tableBuilder.add_loc(loc)
     tableBuilder.add_annos(annos)
@@ -626,10 +631,10 @@ func CreateBase(builder: FlatBufferBuilder, annos_type: FlatBufferOffset, annos:
     return tableBuilder.Finish()
 }
 
-func CreateBaseDirect(builder: FlatBufferBuilder, annos_type: Option<ArrayList<UInt8>>, annos: Option<ArrayList<FlatBufferOffset>>, loc: FlatBufferOffset, attributes: UInt64): FlatBufferOffset {
+func CreateBaseDirect(builder: FlatBufferBuilder, annos_type: Option<ArrayList<UInt8>>, annos: Option<ArrayList<FlatBufferOffset>>, loc: FlatBufferOffset, attributes: UInt64, attributesHigh!: UInt64 = 0u64): FlatBufferOffset {
     let annos_typeOffset = if (let Some(value) <- annos_type) { builder.CreateVectorU8(value) } else { 0u32 }
     let annosOffset = if (let Some(value) <- annos) { builder.CreateVectorOffsets(value) } else { 0u32 }
-    return CreateBase(builder, annos_typeOffset, annosOffset, loc, attributes)
+    return CreateBase(builder, annos_typeOffset, annosOffset, loc, attributes, attributesHigh)
 }
 
 class CustomAnnoInstanceBuilder {

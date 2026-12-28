@@ -257,7 +257,11 @@ class ChirArenaWireBchirTest {
         let value = f.Number(f.entry, 1)
         let loc = DebugLocation("file.cj", 71, Position(7, 3), Position(9, 6), scopeInfo: ArrayList<Int64>([-4, 3]))
         let expr = f.b.DefExpr(value)
-        f.run.body.SetExprAttributes(expr, ArenaAttr(Attribute.PUBLIC), 0)
+        let high = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER_REC) |
+            ArenaAttr(Attribute.NO_STACK_GROW) | ArenaAttr(Attribute.SYSTEM_STACK) |
+            ArenaAttr(Attribute.RUNTIME_FN) | ArenaAttr(Attribute.FAST_NATIVE)
+        f.run.body.SetValueMetadata(value.id, value.ty, 0, high)
+        f.run.body.SetExprAttributes(expr, ArenaAttr(Attribute.PUBLIC), high)
         f.run.body.SetExprAnnotations(expr, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0)])
         f.run.body.SetExprLocation(expr, f.b.Encode(loc))
         var fn = f.types.ReadFunction(f.fn)
@@ -265,7 +269,7 @@ class ChirArenaWireBchirTest {
         fn.isCFFIWrapper = true
         fn.cffiWrapperKind = CFFI_WRAPPER_PKG_WRAPPER
         fn.attrBits = ArenaAttr(Attribute.COMPILER_ADD)
-        fn.attrHigh |= ArenaAttr(Attribute.FAST_NATIVE)
+        fn.attrHigh = high
         f.types.SetFunction(f.fn, fn)
         let pubStubId = SerFunction(f.pkg, "pub_stub", f.sig)
         let pubStubBody = SerBody(f.pkg, pubStubId)
@@ -285,13 +289,30 @@ class ChirArenaWireBchirTest {
         @Expect(restoredPubStub.isCFFIWrapper)
         @Expect(restoredPubStub.cffiWrapperKind, CFFI_WRAPPER_PUBLIC_STUB)
         @Expect(ArenaHasAttr((restored.attrBits, restored.attrHigh), Attribute.FAST_NATIVE))
+        @Expect(restored.attrHigh, high)
         @Expect(wire.types.DecodeFunctionLocation(restored.propLoc) == loc)
         let body = wire.functions[0]
         @Expect(ArenaHasAttr(body.ExprAttributes(0), Attribute.PUBLIC))
+        @Expect(body.ExprAttributes(0)[1], high)
+        @Expect(body.ValueAttributes(value.id)[1], high)
         let annotation = body.ReadAnnotation(body.ExprAnnotations(0), 0)
         @Expect(annotation.kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
         @Expect(annotation.bits, 0u64)
         @Expect(body.DecodeLocation(body.ReadExpr(0).packedLoc) == loc)
+    }
+
+    @TestCase
+    func LegacyBaseWithoutAttributesHighRemainsReadable(): Unit {
+        let f = WireFixture()
+        let value = f.Number(f.entry, 1)
+        let expr = f.b.DefExpr(value)
+        f.b.CreateExit(None, f.entry)
+        // A zero high word is omitted by FlatBuffers, matching legacy CR01
+        // buffers whose Base table predates attributesHigh.
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
+        let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        @Expect(restored.ValueAttributes(value.id)[1], 0u64)
+        @Expect(restored.ExprAttributes(expr)[1], 0u64)
     }
 
     @TestCase
