@@ -12,6 +12,44 @@ import cjcj::sema.TypeManager
 @Test
 class ArenaMonoLoweringTest {
     @TestCase
+    func indexedReceiverMissContinuesToInheritedWrapper(): Unit {
+        let f = TranslationFixture("receiver_lookup")
+        let types = f.types
+        let parent = f.Nominal(CustomDefKind.TYPE_CLASS, "Parent")
+        let child = f.Nominal(CustomDefKind.TYPE_CLASS, "Child")
+        let parentTy = types.ReadDefinition(parent).typeId
+        var def = types.ReadDefinition(child)
+        def.superClass = parentTy
+        types.SetDefinition(child, def)
+        let childTy = def.typeId
+        let sig = types.GetFuncTy([types.GetInt64Ty()], types.GetUnitTy())
+        let raw = f.Declare("raw", sig, source: "apply")
+        let wrapper = f.Declare("wrapper", sig, source: "wrapped", owner: parent, attrs: ArenaAttr(Attribute.STATIC))
+        var extra = WireDeclExtra()
+        extra.annotations = f.pkg.wireMetadata.annotations.Append(
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(raw))])
+        f.pkg.wireMetadata.funcs[wrapper] = extra
+        // The child has the same source name, but only as an instance method.
+        f.Reader(child, "instance", "apply")
+        let decl = FuncDecl()
+        decl.outerDecl = ClassDecl()
+        decl.EnableAttr(AstAttr.STATIC)
+        let host = f.Declare("host", types.GetFuncTy([], types.GetUnitTy()))
+        let (trans, _, _) = TestInitializerTranslator(f.pkg, ArenaCHIRType(types), FaithfulAST2CHIRNodeMap(), host)
+        let lookup = { name: String =>
+            decl.identifier = SrcIdentifier(name)
+            trans.GetExactParentType(childTy, decl, sig, ArrayList<ChirTypeId>(), false)
+        }
+        f.pkg.WithMethodIndex({ =>
+            @Expect(lookup("apply"), Some(parentTy))
+            @Expect(lookup("wrapped").isNone())
+        })
+        // Initializers outside the frozen phase must see newly added declarations.
+        f.Declare("late", sig, source: "apply", owner: child, attrs: ArenaAttr(Attribute.STATIC))
+        @Expect(lookup("apply"), Some(childTy))
+    }
+
+    @TestCase
     func bodyLookupKeepsWrapperNamesAndFirstMatchingOverload(): Unit {
         let f = TranslationFixture("body_lookup")
         let types = f.types

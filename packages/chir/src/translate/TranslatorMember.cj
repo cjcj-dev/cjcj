@@ -434,13 +434,25 @@ extend Translator {
             checkAbstractMethod, HashSet<ChirTypeId>())
     }
 
+    private func LookupReceiverMethod(owner: DefId, name: String, signature: ChirTypeId, isStatic: Bool,
+        bindings: HashMap<ChirTypeId, ChirTypeId>, args: Array<ChirTypeId>, checkAbstract: Bool): Option<FuncId> {
+        // WithMethodIndex freezes declarations for the body workers. A missing key rules out
+        // every overload on this owner, including wrappers and relaxed modal matches. Avoid
+        // the general lookup's fallback scan over all specializations on a generic owner.
+        if (let Some(index) <- arena.methodIndex) {
+            let key = ArenaMethodKey(owner, name, isStatic, args.size, Int64(pool.ReadType(signature).argLen))
+            if (index.Candidates(key).isNone()) { return None }
+        }
+        return ArenaGetExpectedFunc(pool, owner, name, signature, isStatic, bindings, args, checkAbstract, pkg: arena)
+    }
+
     private func FindMethodReceiver(ty: ChirTypeId, name: String, signature: ChirTypeId, isStatic: Bool,
         args: Array<ChirTypeId>, checkAbstract: Bool, seen: HashSet<ChirTypeId>): Option<ChirTypeId> {
         if (!seen.add(ty)) { return None }
         if (IsCustom(pool, ty)) {
             let owner = DefOf(pool, ty)
-            if (ArenaGetExpectedFunc(pool, owner, name, signature, isStatic, ArenaGetInstMap(pool, ty),
-                args, checkAbstract, pkg: arena).isSome()) { return ty }
+            if (LookupReceiverMethod(owner, name, signature, isStatic, ArenaGetInstMap(pool, ty),
+                args, checkAbstract).isSome()) { return ty }
         }
         // Search the superclass and declared interfaces before interfaces
         // introduced by applicable extensions.
@@ -455,8 +467,7 @@ extend Translator {
             let target = StripAllRefs(pool, definition.extendedType)
             if (!ArenaOptBind(pool, target, pool.WithModal(ty, pool.ReadType(target).modal), bindings)) { continue }
             parents.add(all: hierarchy.DirectParents(definition, bindings))
-            if (let Some(method) <- ArenaGetExpectedFunc(pool, ext, name, signature, isStatic, bindings,
-                args, checkAbstract, pkg: arena)) {
+            if (let Some(method) <- LookupReceiverMethod(ext, name, signature, isStatic, bindings, args, checkAbstract)) {
                 if (IsCustom(pool, ty) || arena.WrappedRawMethod(method).isNone()) {
                     return ArenaOptSubstitute(pool, definition.extendedType, bindings)
                 }
