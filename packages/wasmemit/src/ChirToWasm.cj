@@ -3,6 +3,7 @@ package cjcj::wasmemit
 
 import std.collection.*
 import cjcj::chir.*
+import cjcj::utils.OverflowStrategy
 
 public struct WasmEmitOptions {
     public let exportMap: HashMap<String, String> // mangled/source name -> JS export name
@@ -105,6 +106,10 @@ private class ChirWasmEmitter {
                     let rawMname = readStr(vm.name)
                     let mname = if (rawMname.isEmpty()) { "$invoke" } else { rawMname }
                     indexDispatchCandidate(mname, tid, vm.implementation)
+                    if (vt.parent != ARENA_INVALID_ID) {
+                        let owner = types.ReadType(stripRef(vt.parent)).defId
+                        indexDispatchCandidate(slotName(mname, owner, UInt64(mi)), tid, vm.implementation)
+                    }
                 }
             }
             // Also register closure-class methods directly in case vtable entry is implicit
@@ -253,6 +258,10 @@ private class ChirWasmEmitter {
     private func readStr(id: StrId): String {
         if (id == ARENA_INVALID_ID) { return "" }
         return types.ReadString(id)
+    }
+
+    private func slotName(name: String, owner: DefId, offset: UInt64): String {
+        "${owner}:${offset}:${name}"
     }
 
     private func dispatchKey(methodName: String, params: Array<UInt8>, results: Array<UInt8>): String {
@@ -1351,8 +1360,8 @@ private class ChirWasmEmitter {
         let lTid = f.addLocal(WASM_I32)
         f.localGet(lRecv); f.i32Load(offset: 0u32); f.localSet(lTid)
 
-        // The virtual callee carries the original method identity and its lowered
-        // signature, so dispatch only visits candidates for this exact key.
+        // The Wasm signature filters ABI-compatible calls. Distinct CHIR
+        // overloads can lower identically, so use the vtable slot when present.
         let wantParams = Int64(argEnd) - 1
         let wantParamTypes = Array<UInt8>(wantParams, { k =>
             if (k == 0) { WASM_I32 } else { wasmValType(body.ReadValue(body.Operand(eid, UInt32(k + 1))).typeId) }
@@ -1363,11 +1372,25 @@ private class ChirWasmEmitter {
         let seenPairs = HashSet<Int64>()
         let calleeVal = body.Operand(eid, 0u32)
         let calleeMeta = body.ReadValue(calleeVal).meta
-        let methodName = if (calleeMeta == ARENA_INVALID_ID) {
-            "$invoke"
-        } else {
-            let rawName = readStr(types.ReadFunction(calleeMeta).sourceName)
-            if (rawName.isEmpty()) { "$invoke" } else { rawName }
+        var methodName = "$invoke"
+        if (calleeMeta != ARENA_INVALID_ID) {
+            let method = types.ReadFunction(calleeMeta)
+            let rawName = readStr(method.sourceName)
+            let payload = body.Payload(eid)
+            // ArenaCallPayload word 2 is the invoke overflow strategy.
+            let prefix = match (body.WordAt(payload, 2u32)) {
+                case 0 => ""
+                case 2 => OverflowStrategyPrefix(OverflowStrategy.WRAPPING)
+                case 3 => OverflowStrategyPrefix(OverflowStrategy.THROWING)
+                case 4 => OverflowStrategyPrefix(OverflowStrategy.SATURATING)
+                case _ =>
+                    errors.add("invalid invoke overflow strategy")
+                    ""
+            }
+            if (!rawName.isEmpty()) { methodName = prefix + rawName }
+            if (method.owner != ARENA_INVALID_ID && body.WordAt(payload, 3u32) != 0) {
+                methodName = slotName(methodName, method.owner, body.WordAt(payload, 4u32))
+            }
         }
         let key = dispatchKey(methodName, wantParamTypes,
             if (wantRetVoid) { [] } else { [wantRetTy] })
@@ -1384,11 +1407,9 @@ private class ChirWasmEmitter {
         }
         // Closure-converted methods are indexed under a common key because their
         // generated source names are not stable virtual method names.
-        if (candidates.isEmpty() && methodName != "$closure") {
-            if (let Some(entries) <- vtableDispatchMap.get(dispatchKey("$closure", wantParamTypes,
-                if (wantRetVoid) { [] } else { [wantRetTy] }))) {
-                collectCandidates(entries)
-            }
+        if (let Some(entries) <- vtableDispatchMap.get(dispatchKey("$closure", wantParamTypes,
+            if (wantRetVoid) { [] } else { [wantRetTy] }))) {
+            collectCandidates(entries)
         }
         if (candidates.isEmpty()) {
             errors.add("unsupported virtual invoke (no matching vtable implementation)")

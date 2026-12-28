@@ -21,4 +21,31 @@ class BrowserCompilerTest {
         @Expect(exports.get("blockComment").isNone(), true)
         @Expect(exports.get("stringLiteral").isNone(), true)
     }
+
+    private func expectOnlyVisible(prefix: String): Unit {
+        let exports = HashMap<String, String>()
+        scanJsExports(prefix + "\n@JSExport public /* comment */ func visible() {}", exports)
+        @Expect(exports.size, 1)
+        @Expect(exports.get("visible") ?? "", "visible")
+    }
+
+    @TestCase
+    func ScanJsExportsSkipsNestedComments(): Unit {
+        expectOnlyVisible("/* outer /* inner */ @JSExport func hidden() {} */")
+    }
+
+    @TestCase
+    func ScanJsExportsSkipsMultilineStrings(): Unit {
+        expectOnlyVisible("let text = \"\"\"first line\n\" @JSExport func hidden() {}\n\"\"\"")
+    }
+
+    @TestCase
+    func ScanJsExportsSkipsRawStrings(): Unit {
+        expectOnlyVisible("let text = #\"a \" @JSExport func hidden() {} \"#")
+    }
+
+    @TestCase
+    func ScanJsExportsClearsUnrelatedAnnotations(): Unit {
+        expectOnlyVisible("@JSExport main() {} func helper() {}\n@JSExport ; func other() {}")
+    }
 }

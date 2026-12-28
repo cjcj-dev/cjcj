@@ -247,21 +247,9 @@ func CoreValueType(code: Int64): String {
         case 0x7d => "f"
         case 0x7c => "d"
         case 0x7b => "v"
-        // The abstract heap-type encodings are negative s33 values when
-        // decoded, but retain their stable numeric spelling in signatures.
-        case 0x69 => "r-23" // exn
-        case 0x6a => "r-22" // array
-        case 0x6b => "r-21" // struct
-        case 0x6c => "r-20" // i31
-        case 0x6d => "r-19" // eq
-        case 0x6e => "r-18" // any
-        case 0x6f => "r-17" // extern
-        case 0x70 => "r-16" // func
-        case 0x71 => "r-15" // none
-        case 0x72 => "r-14" // noextern
-        case 0x73 => "r-13" // nofunc
-        case 0x74 => "r-12" // noexn
-        case _ => throw WasmP3Error("unsupported core value type 0x" + code.toString())
+        // Shorthand reference types are nullable abstract heap types.
+        case _ where code >= 0x69 && code <= 0x74 => "refnull:" + (code - 0x80).toString()
+        case _ => "?"
     }
 }
 
@@ -306,13 +294,43 @@ class CoreSurface {
     private func ReadTypes(body: WasmReader): Unit {
         for (_ in 0..body.Unsigned()) {
             let form = body.Byte()
-            if (form != 0x60) {
-                throw WasmP3Error("unsupported core type-section form 0x" + form.toString())
-            }
-            let params = ReadValueTypes(body)
-            types.add(params + ">" + ReadValueTypes(body))
+            if (form == 0x4e) { // rec: each member occupies its own type index
+                for (_ in 0..body.Unsigned()) {
+                    if (!ReadSubtype(body, body.Byte())) { return }
+                }
+            } else if (!ReadSubtype(body, form)) { return }
         }
         if (!body.AtEnd()) { throw WasmP3Error("trailing bytes in core type section") }
+    }
+
+    // Skip non-function types without shifting later function indices. For
+    // unknown forms the size is unknown too, so leave remaining signatures
+    // unresolved. Only consumers of a required signature reject "?".
+    private func ReadSubtype(body: WasmReader, first: Int64): Bool {
+        var form = first
+        if (form == 0x4f || form == 0x50) { // final / non-final subtype
+            for (_ in 0..body.Unsigned()) { body.Unsigned() }
+            form = body.Byte()
+        }
+        if (form == 0x65) { form = body.Byte() } // shared composite type
+        if (form == 0x60) {
+            let params = ReadValueTypes(body)
+            types.add(params + ">" + ReadValueTypes(body))
+            return true
+        }
+        types.add("?")
+        match (form) {
+            case 0x5f => for (_ in 0..body.Unsigned()) { SkipField(body) } // struct
+            case 0x5e => SkipField(body) // array
+            case 0x5d => body.Unsigned() // continuation
+            case _ => return false
+        }
+        return true
+    }
+
+    private func SkipField(body: WasmReader): Unit {
+        let _ = ReadValueType(body) // includes single-byte packed i8/i16 storage
+        body.Byte() // mutability
     }
 
     private func ReadValueTypes(body: WasmReader): String {
@@ -325,17 +343,12 @@ class CoreSurface {
         let code = body.Byte()
         // ref and ref null carry a signed s33 heap type, which may be either
         // an abstract heap type or a type-section index.
-        if (code == 0x63) { return "refnull:" + ReadHeapType(body).toString() }
-        if (code == 0x64) { return "ref:" + ReadHeapType(body).toString() }
-        return CoreValueType(code)
-    }
-
-    private func ReadHeapType(body: WasmReader): Int64 {
-        let heap = body.SignedS33()
-        if (heap < 0 && (heap < -23 || heap > -12)) {
-            throw WasmP3Error("unsupported core heap type " + heap.toString())
+        if (code == 0x63 || code == 0x64) {
+            let heap = body.SignedS33()
+            if (heap < 0 && (heap < -23 || heap > -12)) { return "?" }
+            return (if (code == 0x63) { "refnull:" } else { "ref:" }) + heap.toString()
         }
-        return heap
+        return CoreValueType(code)
     }
 
     private func ReadLimits(body: WasmReader): Unit {
@@ -1257,7 +1270,13 @@ class P3ComponentEncoder {
 
     private static func MatchesAdapterTable(surface: CoreSurface, table: Array<(String, String, String)>,
         tableName: String): Bool {
-        if (surface.exports.isEmpty()) { return false }
+        // A foreign module may share names with an adapter. Classify the
+        // entire export set before reporting any kind or signature mismatch.
+        let slots = HashMap<String, Int64>()
+        for (i in 0..table.size) { slots[table[i][0]] = i }
+        for ((name, _) in surface.exports where name != tableName) {
+            if (!slots.contains(name)) { return false }
+        }
         var matched = 0
         for ((name, (kind, _)) in surface.exports) {
             if (name == tableName) {
@@ -1266,9 +1285,7 @@ class P3ComponentEncoder {
                 }
                 continue
             }
-            var slot = -1
-            for (i in 0..table.size where table[i][0] == name) { slot = i }
-            if (slot < 0) { return false }
+            let slot = slots[name]
             if (kind != 0) {
                 throw WasmP3Error("adapter export '" + name + "' is not a function")
             }
@@ -1279,10 +1296,8 @@ class P3ComponentEncoder {
             }
             matched++
         }
-        if (matched != table.size) {
-            throw WasmP3Error("adapter is missing an expected function export")
-        }
-        return true
+        // wasm-tools component new trims placeholders to imported functions.
+        return matched > 0
     }
 
     private func LoadModule(body: Array<UInt8>): Array<UInt8> {

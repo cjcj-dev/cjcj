@@ -8,7 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.time.MonoTime
 import cjcj::basic.{
-    DiagCategory, DiagSeverity, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
+    DiagCategory, DiagSeverity, DiagnosticEngine as LexerDiagnostics, SourceManager,
+    VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
 }
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
 import cjcj::codegen.{
@@ -18,6 +19,7 @@ import cjcj::frontend.{
     CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics
 }
 import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::lex.{Lexer, TokenKind, TokenKindIndex, TokenView}
 import cjcj::option.{GlobalOptions, MaybeUInt64}
 import cjcj::sema.NativeFFI.WasmJS.{WasmJsAdapterGenerator, WasmJsExportRecord, wasmJsHeader}
 import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
@@ -339,117 +341,59 @@ private func browserCompileImpl(requestJson: String): String {
     return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
 }
 
-private func JsIdentByte(b: UInt8): Bool {
-    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') ||
-        (b >= b'0' && b <= b'9') || b == b'_'
-}
-
-private func SkipJsString(bytes: Array<UInt8>, start: Int64): Int64 {
-    let quoteByte = bytes[start]
-    var pos = start + 1
-    while (pos < bytes.size) {
-        if (bytes[pos] == b'\\') {
-            pos += if (pos + 1 < bytes.size) { 2 } else { 1 }
-        } else if (bytes[pos] == quoteByte) {
-            return pos + 1
-        } else {
-            pos++
-        }
+private func nextExportToken(lexer: Lexer): TokenView {
+    var token = lexer.NextView()
+    while (token.kind == TokenKind.COMMENT || token.kind == TokenKind.NL) {
+        token = lexer.NextView()
     }
-    return pos
+    return token
 }
 
-private func SkipJsExportArguments(bytes: Array<UInt8>, start: Int64): Int64 {
-    var depth = 0
-    var pos = start
-    while (pos < bytes.size) {
-        if (bytes[pos] == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'/') {
-            pos += 2
-            while (pos < bytes.size && bytes[pos] != b'\n') { pos++ }
-            continue
-        }
-        if (bytes[pos] == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'*') {
-            pos += 2
-            while (pos + 1 < bytes.size && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/')) { pos++ }
-            pos = if (pos + 1 < bytes.size) { pos + 2 } else { pos }
-            continue
-        }
-        if (bytes[pos] == b'"' || bytes[pos] == b'\'') {
-            pos = SkipJsString(bytes, pos)
-        } else if (bytes[pos] == b'[') {
-            depth++
-            pos++
-        } else if (bytes[pos] == b']') {
-            depth--
-            pos++
-            if (depth == 0) { return pos }
-        } else {
-            pos++
-        }
-    }
-    return pos
+// Use the parser's modifier range so an annotation cannot cross another declaration.
+private func isExportModifier(kind: TokenKind): Bool {
+    let index = TokenKindIndex(kind)
+    return (index >= TokenKindIndex(TokenKind.STATIC) && index <= TokenKindIndex(TokenKind.OPERATOR)) ||
+        kind == TokenKind.CONST || kind == TokenKind.COMMON || kind == TokenKind.SPECIFIC
 }
 
-// Scan tokens outside comments and string literals. The compiler export table
-// is not available at this stage, so this keeps the source-level fallback
-// scanner small while still accepting annotations and declarations split over
-// multiple lines.
 func scanJsExports(source: String, out: HashMap<String, String>): Unit {
-    let bytes = source.toArray()
-    var pos: Int64 = 0
-    var sawAttr = false
-    while (pos < bytes.size) {
-        let b = bytes[pos]
-        if (b == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'/') {
-            pos += 2
-            while (pos < bytes.size && bytes[pos] != b'\n') { pos++ }
-            continue
-        }
-        if (b == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'*') {
-            pos += 2
-            while (pos + 1 < bytes.size && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/')) { pos++ }
-            pos = if (pos + 1 < bytes.size) { pos + 2 } else { pos }
-            continue
-        }
-        if (b == b'"' || b == b'\'') {
-            pos = SkipJsString(bytes, pos)
-            continue
-        }
-        if (b == b'@') {
-            let nameStart = pos + 1
-            pos = nameStart
-            while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
-            if (String.fromUtf8(bytes[nameStart..pos]) == "JSExport") {
-                sawAttr = true
-                while (pos < bytes.size && (bytes[pos] == b' ' || bytes[pos] == b'\t' ||
-                    bytes[pos] == b'\r' || bytes[pos] == b'\n')) { pos++ }
-                if (pos < bytes.size && bytes[pos] == b'[') { pos = SkipJsExportArguments(bytes, pos) }
+    try (diag = LexerDiagnostics()) {
+        let lexer = Lexer(source, diag, SourceManager())
+        var token = nextExportToken(lexer)
+        var sawAttr = false
+        while (token.kind != TokenKind.END) {
+            if (token.kind == TokenKind.AT) {
+                token = nextExportToken(lexer)
+                if (token.kind != TokenKind.IDENTIFIER) {
+                    sawAttr = false
+                    continue
+                }
+                sawAttr = sawAttr || token.Value() == "JSExport"
+                token = nextExportToken(lexer)
+                if (token.kind == TokenKind.LSQUARE) {
+                    var depth = 1
+                    while (depth > 0) {
+                        token = nextExportToken(lexer)
+                        if (token.kind == TokenKind.END) { return }
+                        if (token.kind == TokenKind.LSQUARE) { depth++ }
+                        if (token.kind == TokenKind.RSQUARE) { depth-- }
+                    }
+                    token = nextExportToken(lexer)
+                }
+                continue
             }
-            continue
-        }
-        if (JsIdentByte(b) && !(b >= b'0' && b <= b'9')) {
-            let tokenStart = pos
-            pos++
-            while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
-            let token = String.fromUtf8(bytes[tokenStart..pos])
-            if (sawAttr && token == "func") {
-                while (pos < bytes.size && (bytes[pos] == b' ' || bytes[pos] == b'\t' ||
-                    bytes[pos] == b'\r' || bytes[pos] == b'\n')) { pos++ }
-                let funcStart = pos
-                while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
-                if (pos > funcStart) {
-                    let name = String.fromUtf8(bytes[funcStart..pos])
+            if (sawAttr && token.kind == TokenKind.FUNC) {
+                token = nextExportToken(lexer)
+                if (token.kind == TokenKind.IDENTIFIER) {
+                    let name = token.Value()
                     out[name] = name
                 }
                 sawAttr = false
-            } else if (sawAttr && (token == "class" || token == "struct" || token == "interface" ||
-                token == "enum" || token == "let" || token == "var" || token == "prop" ||
-                token == "init" || token == "macro" || token == "type" || token == "extend")) {
-                sawAttr = false
+                continue
             }
-            continue
+            if (!isExportModifier(token.kind)) { sawAttr = false }
+            token = nextExportToken(lexer)
         }
-        pos++
     }
 }
 
