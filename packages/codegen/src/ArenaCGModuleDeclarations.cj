@@ -403,6 +403,8 @@ public class ArenaCGModuleDeclarations {
         typeInfos?.DrainTypeTemplates(diBuilder: diBuilder)
     }
 
+    func HasPendingTypeInfos(): Bool { typeInfos?.HasPendingTypeInfos() ?? false }
+
     func DrainTypeInfos(diBuilder!: Option<DIBuilder> = None): Unit {
         typeInfos?.Drain(diBuilder: diBuilder)
     }

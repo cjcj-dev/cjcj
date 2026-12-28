@@ -156,12 +156,11 @@ internal func ModuleLPTPriorities(loads: Array<Int64>): Array<UInt64> {
 private func ModuleGenerationPriorities(cgModules: ArrayList<CGModule>): Array<UInt64> {
     return ModuleLPTPriorities(Array<Int64>(cgModules.size, { i =>
         let sub = cgModules[i].GetCGContext().GetSubCHIRPackage()
-        sub.exprNumInChirFuncs + sub.importedExprNum
+        sub.backendCost
     }))
 }
 
-private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext): Int64 {
-    let modules = cgPkgContext.GetCGModules().size
+private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext, modules: Int64): Int64 {
     let jobs = Int64(cgPkgContext.GetGlobalOptions().GetJobs())
     let width = if (modules < jobs) { modules } else { jobs }
     return if (width > 0) { width } else { 1 }
@@ -209,8 +208,6 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
 // before any module starts finalization: that phase mutates ValueNames and can
 // erase the functions/instructions being traversed by CollectDependentPackages.
 private func GenPackageEntryIR(cgMod: CGModule): Unit {
-    let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
-    if (!subCHIRPackage.mainModule) { return }
     EmitModuleInlineAsms(cgMod)
     if (cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions().freestanding) {
         EmitFreestandingMain(cgMod)
@@ -256,8 +253,8 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     cgMod.Opt()
     if (!options.freestanding) {
         GenerateReflectionMetadata(cgMod, subCHIRPackage)
-        // Reflection metadata's GetTiName can request concrete TypeInfos lazily after the first drain.
-        cgMod.GenTypeInfo()
+        // Reflection can request concrete types or templates after the first drain.
+        if (cgMod.HasPendingTypeInfos()) { cgMod.GenTypeInfo() }
     }
     cgMod.EraseUselessInstsAndDeclarations()
     subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)
@@ -270,15 +267,16 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
 }
 
 // GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
-internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
+internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None,
+    owners!: Option<ArenaOwnerIndex> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
         let cgModules = cgPkgContext.GetCGModules()
-        cgPkgContext.SetArenaOwners(cgModules.map({ mod => mod.GetCGContext().GetSubCHIRPackage() }))
+        cgPkgContext.SetArenaOwners(cgModules.map({ mod => mod.GetCGContext().GetSubCHIRPackage() }), index: owners)
         let options = cgPkgContext.GetGlobalOptions()
         if (options.NeedDumpIRToFile()) {
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
         }
-        let threadNum = GetModuleGenerationWidth(cgPkgContext)
+        let threadNum = GetModuleGenerationWidth(cgPkgContext, cgModules.size)
         let priorities = if (IsModuleGenerationSerial(options)) {
             Array<UInt64>()
         } else {
@@ -303,7 +301,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         // This is the sole cross-module IR-reading phase. Do not enqueue any
         // finalizer until it returns; per-module contexts alone do not protect
         // foreign-module Value pointers obtained while building the reset graph.
-        for (cgModule in cgModules) {
+        for (cgModule in cgModules where cgModule.GetCGContext().GetSubCHIRPackage().mainModule) {
             GenPackageEntryIR(cgModule)
         }
         if (IsModuleGenerationSerial(options)) {
@@ -387,7 +385,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             sink.PublishFinalizedBitcode(index, saved)
         }
     }
-    let width = GetModuleGenerationWidth(pkgCtx)
+    let width = GetModuleGenerationWidth(pkgCtx, modules.size)
     if (width <= 1 || IsModuleGenerationSerial(options)) {
         try {
             for (i in 0..modules.size) {
@@ -548,7 +546,8 @@ public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
     var failed = false
     try {
     let splitter = CHIRSplitter(cgPkgContext)
-    let subPackages = splitter.SplitCHIRPackage()
+    let owners = ArenaOwnerIndex()
+    let subPackages = splitter.SplitCHIRPackage(owners)
     let initWidth = if (subPackages.size < Int64(options.GetJobs())) { subPackages.size } else { Int64(options.GetJobs()) }
     if (subPackages.size <= 1 || initWidth <= 1 || IsModuleGenerationSerial(options)) {
         for (subPackage in subPackages) {
@@ -578,7 +577,7 @@ public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
     ])
     // GenSubCHIRPackages drains each phase before returning or throwing.
     let localizedSymbols = HashSet<String>()
-    let generate = { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) }
+    let generate = { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols, owners: Some(owners)) }
     WithDeferredConstraintReports(checkers, { =>
         arenaPackage.typeArena.WithReadOnlyTypes(generate)
     })
