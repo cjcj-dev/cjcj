@@ -18,9 +18,7 @@ public open class CjoSignatureMaterializer {
     let packageDecls: HashMap<String, PackageDecl>
     let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
     var findPeer: (String) -> Option<CjoSignatureMaterializer> = { _ => None }
-    var getPeers: () -> ArrayList<CjoSignatureMaterializer> = { => ArrayList<CjoSignatureMaterializer>() }
-    var trackPeerType: (CjoSignatureMaterializer, (Array<Option<Ty>>, Int64)) -> Unit = { _, _ => () }
-    var pendingReady: (CjoSignatureMaterializer) -> Unit = { _ => () }
+    var trackPeerType: ((Array<Option<Ty>>, Int64)) -> Unit = { _ => () }
     let diag: CjoDiagnostics
     var flat: Option<CjoFlatBuffer> = None
     var flatAllDecls: Int64 = -1
@@ -39,8 +37,7 @@ public open class CjoSignatureMaterializer {
     let pendingDecls = ArrayList<UInt32>()
     let pendingExprs = ArrayList<UInt32>()
     let pendingBodyBackfills = ArrayList<(UInt32, FuncDecl, Bool, Int64)>(0)
-    let pendingTypes = ArrayList<(CjoSignatureMaterializer, Array<Option<Ty>>, Int64)>()
-    let pendingTypeKeys = HashSet<String>()
+    let pendingTypes = ArrayList<(Array<Option<Ty>>, Int64)>()
     let pendingCacheExports = ArrayList<String>()
     let pendingAnnotationBases = ArrayList<RefExpr>()
     let pendingDummies = ArrayList<Expr>()
@@ -67,7 +64,6 @@ public open class CjoSignatureMaterializer {
     var isLoadCache: Bool
     var isChirNow: Bool = false
     let recordDecodeJobs: Int64
-    var readyQueued: Bool = false
     // Local composite types load their components through this loader. Resolved external
     // annotation constructors are tracked when their types are attached to the local AST.
     var mayContainAliases: Bool = false
@@ -79,34 +75,9 @@ public open class CjoSignatureMaterializer {
         findPeer = { name =>
             if (let Some(peer) <- loaders.get(name)) { Some<CjoSignatureMaterializer>(peer) } else { None }
         }
-        getPeers = { =>
-            let peers = ArrayList<CjoSignatureMaterializer>()
-            for ((_, peer) in loaders) { peers.add(peer) }
-            peers
+        trackPeerType = { slot =>
+            for ((_, peer) in loaders where !peer.pendingDecls.isEmpty()) { peer.pendingTypes.add(slot) }
         }
-        trackPeerType = { owner, slot =>
-            for ((_, peer) in loaders) {
-                if (refEq(peer, owner)) { continue }
-                if (peer.GetDependentPackageNames().contains(owner.packageName) && peer.HasPendingWork()) {
-                    peer.AddPendingType(owner, slot)
-                }
-            }
-        }
-    }
-
-    func HasPendingWork(): Bool {
-        return !pendingDecls.isEmpty() || !pendingExprs.isEmpty()
-    }
-
-    func NotifyPendingReady(): Unit {
-        pendingReady(this)
-    }
-
-    func AddPendingType(owner: CjoSignatureMaterializer, slot: (Array<Option<Ty>>, Int64)): Unit {
-        let key = owner.packageName + "#" + slot[1].toString()
-        if (pendingTypeKeys.contains(key)) { return }
-        pendingTypeKeys.add(key)
-        pendingTypes.add((owner, slot[0], slot[1]))
     }
 
     func CanSkipAliasSubstitution(packageToNormalize: Package): Bool {
@@ -935,41 +906,25 @@ extend CjoSignatureMaterializer {
     // publishing state 2: an expression in a later package can still reserve a peer.
     static func CompleteImports(loaders: ArrayList<CjoSignatureMaterializer>): Unit {
         if (loaders.isEmpty()) { return }
-        let ready = ArrayList<CjoSignatureMaterializer>()
-        var readyHead: Int64 = 0
         var active = loaders[0]
-        let enqueue = { loader: CjoSignatureMaterializer =>
-            var known = false
-            for (existing in loaders) {
-                if (refEq(existing, loader)) {
-                    known = true
-                    break
-                }
-            }
-            if (!known) { loaders.add(loader) }
-            if (!loader.readyQueued) {
-                loader.readyQueued = true
-                ready.add(loader)
-            }
-        }
-        for (loader in loaders) { loader.pendingReady = enqueue }
-        for (loader in loaders) {
-            for (peer in loader.getPeers()) { peer.pendingReady = enqueue }
-        }
-        for (loader in loaders where loader.HasPendingWork()) { enqueue(loader) }
         try {
-            while (readyHead < ready.size) {
-                let loader = ready[readyHead]
-                readyHead++
-                loader.readyQueued = false
-                active = loader
-                if (loader.decodeFailed) {
-                    for (peer in loaders) { peer.DiscardPendingDecls() }
-                    return
+            var more = true
+            while (more) {
+                more = false
+                for (loader in loaders) {
+                    if (loader.decodeFailed) {
+                        for (peer in loaders) { peer.DiscardPendingDecls() }
+                        return
+                    }
+                    if (loader.nextDeclRef < loader.pendingDecls.size) {
+                        active = loader
+                        loader.ResolvePendingRefs()
+                        more = true
+                    }
                 }
-                loader.ResolvePendingRefs()
             }
             for (loader in loaders) {
+                active = loader
                 loader.AttachPendingDecls()
             }
             for (loader in loaders) { loader.PublishPendingDecls() }
@@ -1042,7 +997,6 @@ extend CjoSignatureMaterializer {
         pendingBodyBackfills.clear()
         pendingDummies.clear()
         pendingTypes.clear()
-        pendingTypeKeys.clear()
         pendingCacheExports.clear()
         pendingAnnotationBases.clear()
         nextDeclRef = 0
@@ -1070,7 +1024,7 @@ extend CjoSignatureMaterializer {
             }
             skippedFuncBodies[fn] = (wire, bodyTable)
         }
-        for ((_, types, index) in pendingTypes) { types[index] = None }
+        for ((types, index) in pendingTypes) { types[index] = None }
         let exports = GetCurrentExportIdDeclMap()
         // Export entries may be removed below: drop every loader's remembered imported references.
         if (!pendingCacheExports.isEmpty() || !pendingDecls.isEmpty()) { let _ = CJO_EXPORT_EPOCH.fetchAdd(1) }

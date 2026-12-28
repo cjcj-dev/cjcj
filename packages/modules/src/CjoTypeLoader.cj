@@ -204,9 +204,9 @@ extend CjoSignatureMaterializer {
     private func CacheType(index: UInt32, ty: Ty): Unit {
         let slot = (typeCache, Int64(index))
         if (isLoadCache || !pendingDecls.isEmpty()) {
-            AddPendingType(this, slot)
+            pendingTypes.add(slot)
         } else {
-            trackPeerType(this, slot)
+            trackPeerType(slot)
         }
         typeCache[Int64(index)] = Some(ty)
     }

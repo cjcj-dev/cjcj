@@ -589,9 +589,7 @@ extend CjoSignatureMaterializer {
         }
         let reader = flat.getOrThrow()
         index.state[slot] = 1
-        let wasEmpty = !HasPendingWork()
         pendingDecls.add(record.index)
-        if (wasEmpty) { NotifyPendingReady() }
         let decl = CreateFlatDeclShell(reader, record)
         allLoadedDecls.add(record.index, decl)
         ApplyFlatDeclBasicInfo(reader, record, decl)
