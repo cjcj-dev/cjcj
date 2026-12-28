@@ -28,7 +28,7 @@ function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,fa
     fs.mkdirSync(path.dirname(dest),{recursive:true});
     fs.writeFileSync(dest,content,{mode});
   };
-  for(const file of ['sources/bounds/header','sources/pcre2/header',`sdk/lib/${tuple}/libcangjie-ast-support.a`,
+  for(const file of ['sources/bounds/header','sources/pcre2/CMakeLists.txt',`sdk/lib/${tuple}/libcangjie-ast-support.a`,
     'sdk/schema/StdAstFormat.fbs','sdk/include/flatbuffers/StdAstFormat_generated.h',
     'sdk/third_party/flatbuffers/bin/flatc',`runtime/lib/${tuple}/input.a`,
     `runtime/runtime/lib/${tuple}/libboundscheck.so`])put(file);
@@ -60,6 +60,7 @@ fi
 with open('argv.jsonl', 'a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
 if sys.argv[1] == 'build':
+    assert pathlib.Path('third_party/pcre2/pcre2/CMakeLists.txt').is_file()
     pathlib.Path('launchers.json').write_text(json.dumps({
         key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ
     }))

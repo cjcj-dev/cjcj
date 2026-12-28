@@ -34,8 +34,8 @@
       "sha": "2ae82839ecaaa7d031e66ccbd2076d671acfd615"
     },
     "pcre2": {
-      "url": "https://gitcode.com/openharmony/third_party_pcre2.git",
-      "sha": "c71a58667e17dbd058fbce53b203d5ec6600ade5"
+      "url": "https://github.com/PCRE2Project/pcre2.git",
+      "sha": "b2bd4254b379b9d7dc9a3dda060a7e27009ccdff"
     },
     "flatbuffers": {
       "url": "https://gitcode.com/openharmony/third_party_flatbuffers.git",
@@ -272,31 +272,31 @@
       }
     },
     "cjbind": {
-      "version": "v1.1.0-alpha.53.1",
+      "version": "v0.4.0",
       "linux-x64": {
-        "url": "https://gitcode.com/Cangjie-SIG/cjbind-cangjie/releases/download/v1.1.0-alpha.53.1/cjbind-linux-x64",
-        "size": 90753504,
-        "sha256": "71bf15dbd18a343c366a923a5b25766a373af5d1709a59c25ced545ebc88f21e"
+        "url": "https://github.com/cjbind/cjbind/releases/download/v0.4.0/cjbind-linux-x64-static",
+        "size": 94726392,
+        "sha256": "ff31f0e6dcda80af1f92a78977cb28bd429ad56314fe2a6f8d904766e2c1a0f7"
       },
       "linux-aarch64": {
-        "url": "https://gitcode.com/Cangjie-SIG/cjbind-cangjie/releases/download/v1.1.0-alpha.53.1/cjbind-linux-arm64",
-        "size": 82689672,
-        "sha256": "18fee7c8d63722f0eb990a5640d877212b195c5d994d78df29e65434d21bb579"
+        "url": "https://github.com/cjbind/cjbind/releases/download/v0.4.0/cjbind-linux-arm64-static",
+        "size": 86608520,
+        "sha256": "f3c4e66da55c0266c8d550c998c3930da0482cd43bf2da6254687536a05a8a47"
       },
       "darwin-arm64": {
-        "url": "https://gitcode.com/Cangjie-SIG/cjbind-cangjie/releases/download/v1.1.0-alpha.53.1/cjbind-darwin-arm64",
-        "size": 92136544,
-        "sha256": "4da660c010203be14660edb5ee0e76f4a894214ca7a7c383702159d2f9d4005b"
+        "url": "https://github.com/cjbind/cjbind/releases/download/v0.4.0/cjbind-darwin-arm64-static",
+        "size": 95046352,
+        "sha256": "519944ff7a03e732fb9f891663e912957290199618c733031980576c947bb52d"
       },
       "windows-x64": {
-        "url": "https://gitcode.com/Cangjie-SIG/cjbind-cangjie/releases/download/v1.1.0-alpha.53.1/cjbind-windows-x64.exe",
-        "size": 77087232,
-        "sha256": "417c6aac0d2ff448490c2027bbbd619cf09d10b207e1513ebff369d69db9935e"
+        "url": "https://github.com/cjbind/cjbind/releases/download/v0.4.0/cjbind-windows-x64-static.exe",
+        "size": 63919616,
+        "sha256": "f6a69ca51a2d012bb0edc9082a40fc35796183f06fd84ce4f7c10c996f7600e9"
       },
       "darwin-x64-source": {
-        "url": "https://gitcode.com/Cangjie-SIG/cjbind-cangjie.git",
-        "sha": "d9ba9709906fda36fdb486fa55ec615cdb1fa2cb",
-        "tag": "v1.1.0-alpha.53.1"
+        "url": "https://github.com/cjbind/cjbind.git",
+        "sha": "0805bbe3be61a78682b0d84fb658e2fe068a6228",
+        "tag": "v0.4.0"
       }
     }
   }

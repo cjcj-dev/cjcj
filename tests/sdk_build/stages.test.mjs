@@ -2030,7 +2030,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
   for(const arch of ['x86_64','arm64','x86_64 arm64']){
     const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk',buildSdk=dir+'/arm-sdk';
     const triple='x86_64-apple-darwin';
-    put(out+'.src/target/'+triple+'/release/bin/main');
+    put(out+'.src/target/'+triple+'/release/bin/cjbind_cli');
     put(buildSdk+'/tools/bin/cjpm','arm');
     for(const rel of ['lib','modules','runtime/lib'])put(sdk+'/'+rel+'/'+macTuple+'/marker','intel');
     const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,
@@ -2048,7 +2048,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
       assert.deepEqual(c.args.slice(0,3),['run','--python','3.13']);
       assert.ok(c.path.endsWith(':/opt/homebrew/opt/llvm@16/bin'));
     }
-    assert.deepEqual(uv[1].args.slice(-2),['--target',triple]);
+    assert.deepEqual(uv[1].args.slice(4),['--static','build','--cfg_verbose','-V','--target',triple]);
     assert.ok(!calls.some(c=>c.cmd==='arch'));
     assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
   }
@@ -2057,7 +2057,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
 test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk';
   const uvBin=dir+'/setup-uv/bin';
-  put(out+'.src/target/release/bin/main');
+  put(out+'.src/target/release/bin/cjbind_cli');
   const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,'--out',out],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{PATH:uvBin+':'+process.env.PATH},[],'x64');
   assert.equal(child.status,0,child.stderr);
@@ -2067,7 +2067,7 @@ test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:proce
     assert.equal(c.home,sdk);
     assert.ok(c.path.split(':').includes(uvBin),'cjbind must preserve setup-uv on PATH');
   }
-  assert.ok(!uv[1].args.includes('--target'));
+  assert.deepEqual(uv[1].args.slice(4),['--static','build','--cfg_verbose','-V']);
   assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
 });
 

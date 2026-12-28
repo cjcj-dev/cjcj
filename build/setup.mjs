@@ -827,10 +827,10 @@ async function setup(options) {
           }
         }
         run('uv', [
-          ...uv, './scripts/cjpm.py', 'build', '--cfg_verbose', '-V',
+          ...uv, './scripts/cjpm.py', '--static', 'build', '--cfg_verbose', '-V',
           ...(cross ? ['--target', triple] : []),
         ], opts);
-        const release = path.join(src, 'target', ...(cross ? [triple] : []), 'release/bin/main');
+        const release = path.join(src, 'target', ...(cross ? [triple] : []), 'release/bin/cjbind_cli');
         copyTree(release, file);
         checkDarwinX64(file, { thin: true });
       }

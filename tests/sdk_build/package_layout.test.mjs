@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { repo } from '../../build/common.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
 import { wasip2Files } from '../../build/wasip2/layout.mjs';
 import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
@@ -116,8 +116,13 @@ function fakeHostSdk(root) {
   put(root + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', elfHeader());
   put(root + '/tools/bin/hle', 'hle');
   put(root + '/tools/bin/node', 'node binary');
-  for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
+  for (const name of ['analysis.js', 'package.json'])
     put(root + '/tools/share/hle/dtsparser/' + name, name);
+  put(root + '/tools/share/hle/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
+const BINARY_URLS = {};
+const BINARY_SHA256 = {};
+const ALLOWED_DOWNLOAD_HOSTS = new Set(['old.example']);
+verifyDownload();`);
   put(root + '/tools/share/hle/dtsparser/node_modules/typescript/package.json', '{}');
   put(root + '/tools/share/hle/dtsparser/node_modules/.bin/cjbind', 'cjbind');
   put(root + '/tools/share/hle/dependencies.json', '{}');
@@ -152,8 +157,10 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle', ...SELF_HOST_LLVM_HANDOFFS])
     assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
   assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM.so.23.1') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
-  for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
+  for (const name of ['analysis.js', 'package.json'])
     assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/' + name, 'utf8'), name);
+  const downloader = fs.readFileSync(sdk + '/tools/dtsparser/download-binary.js', 'utf8');
+  assert.ok(downloader.includes(loadPins().toolchains.cjbind['linux-x64'].url));
   assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'download-binary.js', 'package.json']);
   assert.ok(exists(sdk, 'tools/bin/hle'));
   assert.ok(exists(sdk, 'tools/share/java/cjprof.jar'), 'unrelated tools/share content is kept');
@@ -204,6 +211,30 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'tools/share/java/cjprof.jar',
     'tools/dtsparser/analysis.js',
   ]) assert.equal(exists(dest, rel), true, rel);
+});
+
+test('HLE postinstall uses the target cjbind pin and keeps checksum verification', t => {
+  const dir = tmp(t, 'hle-download-');
+  fakeHostSdk(dir + '/host');
+  const { cjbind } = loadPins().toolchains;
+  for (const key of ['linux-x64', 'linux-aarch64', 'windows-x64', 'darwin-arm64', 'darwin-x64']) {
+    const platform = sdkPlatform(key);
+    stagePackagedSdk(dir + '/host', dir + '/sdk', platform);
+    const script = fs.readFileSync(dir + '/sdk/tools/dtsparser/download-binary.js', 'utf8');
+    assert.doesNotMatch(script, /old\.example/);
+    if (key === 'darwin-x64') {
+      assert.match(script, /hle -b/);
+      assert.doesNotMatch(script, /darwin-arm64/);
+      continue;
+    }
+    const pin = cjbind[key];
+    const asset = key.replace('aarch64', 'arm64') + '-static' + platform.exe;
+    assert.equal(pin.url, `https://github.com/cjbind/cjbind/releases/download/${cjbind.version}/cjbind-${asset}`);
+    assert.ok(script.includes(JSON.stringify({ [platform.os]: pin.url })));
+    assert.ok(script.includes(JSON.stringify({ [platform.os]: pin.sha256 })));
+    assert.match(script, /release-assets\.githubusercontent\.com/);
+    assert.match(script, /verifyDownload\(\);/);
+  }
 });
 
 test('CI SDK requires a working layout for the compiler, std and cjpm and skips standalone stdx', t => {

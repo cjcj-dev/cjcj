@@ -999,8 +999,9 @@ async function buildStdPass(options, crossSdk) {
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
-  for (const [from, to] of [['pcre2', 'pcre2']])
-    copySource(src + '/' + from, stdlib + '/third_party/' + to);
+  // stdlib's Pcre2.cmake appends /pcre2 to third_party/pcre2. The upstream
+  // checkout already starts at the project root, as required by pcre2Objects.
+  copySource(src + '/pcre2', stdlib + '/third_party/pcre2/pcre2');
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
   let hostKey = platform.key;
