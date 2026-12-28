@@ -167,17 +167,22 @@ inline bool lower(Module &M, ArrayRef<Entry> Entries, bool FromIntrinsic = false
       } else {
         Call = B.CreateCall(Direct, Args, Bundles);
       }
-      Call->setCallingConv(CI->getCallingConv());
       if (CI->hasFnAttr(Attribute::Cold))
         Call->addFnAttr(Attribute::Cold);
       if (CI->doesNotThrow())
         Call->setDoesNotThrow();
       Value *Replacement = Call;
-      if (!Ret->isVoidTy() && Ret->isPointerTy()) {
+      if (Ret->isPointerTy()) {
         if (auto *II = dyn_cast<InvokeInst>(Call)) {
-          IRBuilder<> ResultBuilder(II->getNormalDest(),
-                                    II->getNormalDest()->getFirstInsertionPt());
-          Replacement = ResultBuilder.CreateIntToPtr(Call, Ret);
+          // The result is defined on the normal edge, including for PHI uses.
+          BasicBlock *Dest = II->getNormalDest();
+          BasicBlock *Edge =
+              BasicBlock::Create(C, "direct.result", II->getFunction(), Dest);
+          IRBuilder<> ResultBuilder(Edge);
+          Replacement = ResultBuilder.CreateIntToPtr(II, Ret);
+          ResultBuilder.CreateBr(Dest);
+          Dest->replacePhiUsesWith(II->getParent(), Edge);
+          II->setNormalDest(Edge);
         } else {
           IRBuilder<> ResultBuilder(Call->getParent(),
                                     std::next(Call->getIterator()));

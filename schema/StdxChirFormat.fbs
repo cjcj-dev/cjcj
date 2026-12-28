@@ -415,6 +415,7 @@ table MemberVarInfo {
   annoInfo : AnnoInfo;
   initializerFunc: uint32;
   outerDef: uint32; // use defs id
+  attributesHigh: ulong = 0;
 }
 
 table VirtualMethodInfo {
@@ -428,6 +429,7 @@ table VirtualMethodInfo {
   originalType : uint32; // use types id
   parentType : uint32; // use types id
   returnType : uint32; // use types id
+  attributesHigh: ulong = 0;
 }
 
 table VTableInType {

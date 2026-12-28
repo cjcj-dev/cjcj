@@ -185,10 +185,6 @@ public class ArenaFunctionInline {
         let finished = Array<Bool>(preserve.size, repeat: false)
         let allowTransitive = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2)
         let hasCaller = Array<Bool>(preserve.size, repeat: false)
-        let metricEpoch = ArenaInlineMetricEpoch(Int64(types.FunctionCount()))
-        let fuels = Array<ArenaInlineFuelController>(preserve.size, { _ =>
-            ArenaInlineFuelController(policy.CallerFuel(), epoch: Some(metricEpoch))
-        })
         var changed = 0i64
         for (wave in InlineWaves(hasCaller)) {
             let ids = ArrayList<FuncId>()
@@ -213,7 +209,7 @@ public class ArenaFunctionInline {
                 var budgetCount = 0i64
                 var expr = 0u32
                 var transitive = 0i64
-                let fuel = fuels[Int64(id)]
+                let fuel = ArenaInlineFuelController(policy.CallerFuel())
                 for (depth in 0..3) {
                     let end = body.ExprCount()
                     if (expr == end) { break }
@@ -405,7 +401,7 @@ public class ArenaFunctionInline {
         if (parent.lastExpr != ARENA_INVALID_ID &&
             ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION) { return (false, false) }
         let largeBlock = parent.exprCount >= 10000
-        if (largeBlock && !FitsInlineSizeCached(source, 8, countDebug: false, fuel: fuel)) { return (false, false) }
+        if (largeBlock && !FitsInlineSize(source, 8, countDebug: false)) { return (false, false) }
         let arrayInitializer = ArenaOptFunctionNamed(types, row, "std.core", "", "arrayInitByFunction")
         // Preserve the constant-return pattern before substituting the callback into the helper loop.
         if (arrayInitializer && arrayInitUnit != ARENA_INVALID_ID &&
@@ -417,13 +413,13 @@ public class ArenaFunctionInline {
         if (arrayInitializer && !HasDirectCallback(source, body, expr)) { return (false, false) }
         let optimizeSize = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.Os)
         let unlimited = force || forced.contains(target) || Whitelisted(source, row) ||
-            (!optimizeSize && FitsInlineSizeCached(source, if (frozen.contains(target)) { 16 } else { 8 }, countDebug: false, fuel: fuel))
+            (!optimizeSize && FitsInlineSize(source, if (frozen.contains(target)) { 16 } else { 8 }, countDebug: false))
         let fuelLimited = !force && !forced.contains(target)
         if (!unlimited && count >= (if (optimizeSize) { 20 } else { 64 })) {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.FUEL_EXHAUSTED, fallbacks)
             return (false, false)
         }
-        if (!unlimited && !WithinCost(source, row, body, expr, fuel: fuel)) {
+        if (!unlimited && !WithinCost(source, row, body, expr)) {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.TOO_LARGE, fallbacks)
             return (false, false)
         }
@@ -923,8 +919,7 @@ public class ArenaFunctionInline {
         }
     }
 
-    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId,
-        fuel!: Option<ArenaInlineFuelController> = None): Bool {
+    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId): Bool {
         let singleCaller = graph.DirectCallCount(body.FunctionId()) == 1
         var threshold = if (singleCaller) { 24i64 } else { 20i64 }
         let types = body.Types()
@@ -937,7 +932,7 @@ public class ArenaFunctionInline {
                 enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2) &&
                 fn.packageName == types.ReadFunction(caller.FunctionId()).packageName &&
                 ArenaOptKind(types, caller.ReadValue(result).typeId, TypeKind.TYPE_STRUCT) &&
-                FitsInlineSizeCached(body, 96, countDebug: false, fuel: fuel)) {
+                FitsInlineSize(body, 96, countDebug: false)) {
                 for (expr in 0..body.ExprCount()) {
                     if (!body.IsDeleted(expr) && ArenaKind(body, expr) == ExprKind.RAW_ARRAY_INIT_BY_VALUE) {
                         return true
@@ -953,15 +948,7 @@ public class ArenaFunctionInline {
                 }
             }
         }
-        FitsInlineSizeCached(body, threshold, countDebug: false, fuel: fuel)
-    }
-
-    private func FitsInlineSizeCached(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true,
-        fuel!: Option<ArenaInlineFuelController> = None): Bool {
-        if (let Some(controller) <- fuel) {
-            return controller.FitsInlineSize(body, threshold, countDebug: countDebug)
-        }
-        FitsInlineSize(body, threshold, countDebug: countDebug)
+        FitsInlineSize(body, threshold, countDebug: false)
     }
 
     private func FitsInlineSize(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true): Bool {

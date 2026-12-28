@@ -693,7 +693,7 @@ private class ArenaWireDecoder {
             if (a.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && a.present) { row.sourceSignature = UInt32(a.bits) }
             if (a.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO) { row.linkage = UInt8(a.bits) }
         }
-        if (row.attrHigh == 0 && fn.GetIsFastNative()) { row.attrHigh = arenaFastNativeHighBit }
+        if (fn.GetIsFastNative()) { row.attrHigh |= arenaFastNativeHighBit }
         metadata.funcs[F(id)] = extra
         types.SetFunction(F(id), row)
     }
@@ -754,6 +754,7 @@ private class ArenaWireDecoder {
             member.linkageName = S(raw.GetRawMangledName())
             member.typeId = T(raw.GetType())
             member.attrBits = LoadedAttributes(raw.GetAttributes())
+            member.attrHigh = raw.GetAttributesHigh()
             member.initializer = F(raw.GetInitializerFunc())
             member.owner = D(raw.GetOuterDef())
             var m = Extra(raw.GetAnnoInfo())
@@ -776,6 +777,7 @@ private class ArenaWireDecoder {
                 entry.returnType = T(method.GetReturnType())
                 entry.implementation = F(method.GetInstance())
                 entry.attrBits = method.GetAttributes()
+                entry.attrHigh = method.GetAttributesHigh()
                 entry.genericParams = types.StoreDeclarationIds(WireIds(method.GetMethodGenericTypeParams()).map({ t => T(t) }))
                 types.AddVirtualMethod(entry)
             }))

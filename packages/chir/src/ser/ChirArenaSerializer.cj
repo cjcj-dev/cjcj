@@ -198,9 +198,8 @@ private class ArenaWireWriter {
         return CreateAnnoInfoDirect(b, Some(info.GetAnnoFactoryFuncMangledName()), Some(instances))
     }
 
-    private func BaseRow(bits: UInt64, high!: UInt64 = 0u64): UInt32 {
-        CreateBaseDirect(b, Some(ArrayList<UInt8>()), Some(ArrayList<UInt32>()), Location(INVALID_LOCATION), bits,
-            attributesHigh: high)
+    private func BaseRow(bits: UInt64): UInt32 {
+        CreateBaseDirect(b, Some(ArrayList<UInt8>()), Some(ArrayList<UInt32>()), Location(INVALID_LOCATION), bits)
     }
 
     private func BodyBase(body: ChirBodyReader, attrs: UInt64, high: UInt64, loc: UInt64, span: ArenaSpan): UInt32 {
@@ -379,7 +378,8 @@ private class ArenaWireWriter {
             let field = types.ReadMember(m)
             let meta = pkg.metadata.members.get(m) ?? WireDeclExtra()
             CreateMemberVarInfoDirect(b, Some(S(field.name)), Some(S(field.linkageName)), T(field.typeId), field.attrBits,
-                Location(types.DecodeFunctionLocation(meta.loc)), Anno(pkg.metadata.Anno(types, meta)), F(field.initializer), D(field.owner))
+                Location(types.DecodeFunctionLocation(meta.loc)), Anno(pkg.metadata.Anno(types, meta)), F(field.initializer), D(field.owner),
+                attributesHigh: field.attrHigh)
         })
         let vtable = Decl(row.vtables, { t =>
             let table = types.ReadVTable(t)
@@ -387,7 +387,7 @@ private class ArenaWireWriter {
                 let method = types.ReadVirtualMethod(m)
                 CreateVirtualMethodInfoDirect(b, Some(S(method.name)), T(method.signature),
                     Some(Decl(method.genericParams, { v => T(v) })), F(method.implementation), method.attrBits,
-                    T(method.originalType), T(method.parent), T(method.returnType))
+                    T(method.originalType), T(method.parent), T(method.returnType), attributesHigh: method.attrHigh)
             })
             CreateVTableInTypeDirect(b, T(table.parent), Some(methods))
         })

@@ -8,6 +8,19 @@ import std.unittest.testmacro.*
 @Test
 class ArenaInlineFuelTest {
     @TestCase
+    func invalidationRecomputesCostAfterBodyGrowth(): Unit {
+        let f = OptPackageFixture()
+        let caller = f.Fn("caller")
+        let fuel = ArenaInlineFuelController(10)
+        let literal = ArenaOptLiteral(caller.body, f.int, LiteralKind.INT, bits: 1)
+        caller.body.AppendExpr(caller.entry, ExprKind.CONSTANT, [literal], result: caller.Value(f.int))
+        @Expect(fuel.Cost(caller.body), 1)
+        caller.Exit(caller.entry)
+        fuel.Invalidate(caller.id)
+        @Expect(fuel.Cost(caller.body), 2)
+    }
+
+    @TestCase
     func tightFuelPrefersLoopAndSmallCallees(): Unit {
         let f = OptPackageFixture()
         let small = f.Fn("small")

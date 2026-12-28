@@ -715,7 +715,7 @@ class MemberVarInfoBuilder {
 
     public init(builder: FlatBufferBuilder) {
         this.builder = builder
-        builder.StartTable(8)
+        builder.StartTable(9)
     }
 
     public func add_name(name: FlatBufferOffset): Unit {
@@ -750,13 +750,18 @@ class MemberVarInfoBuilder {
         builder.AddU32(7, outerDef, defaultValue: 0u32)
     }
 
+    public func add_attributesHigh(attributesHigh: UInt64): Unit {
+        builder.AddU64(8, attributesHigh, defaultValue: 0u64)
+    }
+
     public func Finish(): FlatBufferOffset {
         return builder.EndTable()
     }
 }
 
-func CreateMemberVarInfo(builder: FlatBufferBuilder, name: FlatBufferOffset, rawMangledName: FlatBufferOffset, `type`: UInt32, attributes: UInt64, loc: FlatBufferOffset, annoInfo: FlatBufferOffset, initializerFunc: UInt32, outerDef: UInt32): FlatBufferOffset {
+func CreateMemberVarInfo(builder: FlatBufferBuilder, name: FlatBufferOffset, rawMangledName: FlatBufferOffset, `type`: UInt32, attributes: UInt64, loc: FlatBufferOffset, annoInfo: FlatBufferOffset, initializerFunc: UInt32, outerDef: UInt32, attributesHigh: UInt64): FlatBufferOffset {
     let tableBuilder = MemberVarInfoBuilder(builder)
+    tableBuilder.add_attributesHigh(attributesHigh)
     tableBuilder.add_attributes(attributes)
     tableBuilder.add_outerDef(outerDef)
     tableBuilder.add_initializerFunc(initializerFunc)
@@ -768,10 +773,10 @@ func CreateMemberVarInfo(builder: FlatBufferBuilder, name: FlatBufferOffset, raw
     return tableBuilder.Finish()
 }
 
-func CreateMemberVarInfoDirect(builder: FlatBufferBuilder, name: Option<String>, rawMangledName: Option<String>, `type`: UInt32, attributes: UInt64, loc: FlatBufferOffset, annoInfo: FlatBufferOffset, initializerFunc: UInt32, outerDef: UInt32): FlatBufferOffset {
+func CreateMemberVarInfoDirect(builder: FlatBufferBuilder, name: Option<String>, rawMangledName: Option<String>, `type`: UInt32, attributes: UInt64, loc: FlatBufferOffset, annoInfo: FlatBufferOffset, initializerFunc: UInt32, outerDef: UInt32, attributesHigh!: UInt64 = 0u64): FlatBufferOffset {
     let nameOffset = if (let Some(value) <- name) { builder.CreateSharedString(value) } else { 0u32 }
     let rawMangledNameOffset = if (let Some(value) <- rawMangledName) { builder.CreateSharedString(value) } else { 0u32 }
-    return CreateMemberVarInfo(builder, nameOffset, rawMangledNameOffset, `type`, attributes, loc, annoInfo, initializerFunc, outerDef)
+    return CreateMemberVarInfo(builder, nameOffset, rawMangledNameOffset, `type`, attributes, loc, annoInfo, initializerFunc, outerDef, attributesHigh)
 }
 
 class VirtualMethodInfoBuilder {
@@ -779,7 +784,7 @@ class VirtualMethodInfoBuilder {
 
     public init(builder: FlatBufferBuilder) {
         this.builder = builder
-        builder.StartTable(8)
+        builder.StartTable(9)
     }
 
     public func add_funcName(funcName: FlatBufferOffset): Unit {
@@ -814,13 +819,18 @@ class VirtualMethodInfoBuilder {
         builder.AddU32(7, returnType, defaultValue: 0u32)
     }
 
+    public func add_attributesHigh(attributesHigh: UInt64): Unit {
+        builder.AddU64(8, attributesHigh, defaultValue: 0u64)
+    }
+
     public func Finish(): FlatBufferOffset {
         return builder.EndTable()
     }
 }
 
-func CreateVirtualMethodInfo(builder: FlatBufferBuilder, funcName: FlatBufferOffset, sigType: UInt32, methodGenericTypeParams: FlatBufferOffset, instance: UInt32, attributes: UInt64, originalType: UInt32, parentType: UInt32, returnType: UInt32): FlatBufferOffset {
+func CreateVirtualMethodInfo(builder: FlatBufferBuilder, funcName: FlatBufferOffset, sigType: UInt32, methodGenericTypeParams: FlatBufferOffset, instance: UInt32, attributes: UInt64, originalType: UInt32, parentType: UInt32, returnType: UInt32, attributesHigh: UInt64): FlatBufferOffset {
     let tableBuilder = VirtualMethodInfoBuilder(builder)
+    tableBuilder.add_attributesHigh(attributesHigh)
     tableBuilder.add_attributes(attributes)
     tableBuilder.add_returnType(returnType)
     tableBuilder.add_parentType(parentType)
@@ -832,10 +842,10 @@ func CreateVirtualMethodInfo(builder: FlatBufferBuilder, funcName: FlatBufferOff
     return tableBuilder.Finish()
 }
 
-func CreateVirtualMethodInfoDirect(builder: FlatBufferBuilder, funcName: Option<String>, sigType: UInt32, methodGenericTypeParams: Option<ArrayList<UInt32>>, instance: UInt32, attributes: UInt64, originalType: UInt32, parentType: UInt32, returnType: UInt32): FlatBufferOffset {
+func CreateVirtualMethodInfoDirect(builder: FlatBufferBuilder, funcName: Option<String>, sigType: UInt32, methodGenericTypeParams: Option<ArrayList<UInt32>>, instance: UInt32, attributes: UInt64, originalType: UInt32, parentType: UInt32, returnType: UInt32, attributesHigh!: UInt64 = 0u64): FlatBufferOffset {
     let funcNameOffset = if (let Some(value) <- funcName) { builder.CreateSharedString(value) } else { 0u32 }
     let methodGenericTypeParamsOffset = if (let Some(value) <- methodGenericTypeParams) { builder.CreateVectorU32(value) } else { 0u32 }
-    return CreateVirtualMethodInfo(builder, funcNameOffset, sigType, methodGenericTypeParamsOffset, instance, attributes, originalType, parentType, returnType)
+    return CreateVirtualMethodInfo(builder, funcNameOffset, sigType, methodGenericTypeParamsOffset, instance, attributes, originalType, parentType, returnType, attributesHigh)
 }
 
 class VTableInTypeBuilder {

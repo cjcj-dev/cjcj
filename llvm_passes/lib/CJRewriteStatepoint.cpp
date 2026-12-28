@@ -1024,6 +1024,7 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
     Worklist.push_back(Pair.first);
     Pending.insert(Pair.first);
   }
+  [[maybe_unused]] const size_t OldSize = States.size();
   for (size_t I = 0; I < Worklist.size(); ++I) {
     Value *BDV = Worklist[I];
     Pending.erase(BDV);
@@ -1050,6 +1051,8 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
   }
 
 #ifndef NDEBUG
+  assert(OldSize == States.size() &&
+         "fixed point shouldn't be adding any new nodes to state");
   VerifyStates();
   LLVM_DEBUG(dbgs() << "States after meet iteration:\n");
   for (const auto &Pair : States) {
