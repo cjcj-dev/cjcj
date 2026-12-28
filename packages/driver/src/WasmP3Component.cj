@@ -196,6 +196,30 @@ class WasmReader {
         throw WasmP3Error("invalid LEB128 integer")
     }
 
+    // Heap types use signed LEB128 s33, unlike the unsigned indices used by
+    // most of the core-module sections parsed here.
+    func SignedS33(): Int64 {
+        var result: Int64 = 0
+        var shift: Int64 = 0
+        var last: Int64 = 0
+        var done = false
+        for (_ in 0..5) {
+            last = Byte()
+            result |= (last & 0x7f) << shift
+            shift += 7
+            if (last < 0x80) {
+                done = true
+                break
+            }
+        }
+        if (!done) { throw WasmP3Error("invalid signed s33 integer") }
+        if ((last & 0x40) != 0) { result |= (-1) << shift }
+        if (result < -4294967296 || result > 4294967295) {
+            throw WasmP3Error("signed s33 integer is out of range")
+        }
+        return result
+    }
+
     func Take(size: Int64): Array<UInt8> {
         if (size > data.size - position) { throw WasmP3Error("truncated WebAssembly binary") }
         let result = data[position..position + size]
@@ -222,7 +246,22 @@ func CoreValueType(code: Int64): String {
         case 0x7e => "l"
         case 0x7d => "f"
         case 0x7c => "d"
-        case _ => "?"
+        case 0x7b => "v"
+        // The abstract heap-type encodings are negative s33 values when
+        // decoded, but retain their stable numeric spelling in signatures.
+        case 0x69 => "r-23" // exn
+        case 0x6a => "r-22" // array
+        case 0x6b => "r-21" // struct
+        case 0x6c => "r-20" // i31
+        case 0x6d => "r-19" // eq
+        case 0x6e => "r-18" // any
+        case 0x6f => "r-17" // extern
+        case 0x70 => "r-16" // func
+        case 0x71 => "r-15" // none
+        case 0x72 => "r-14" // noextern
+        case 0x73 => "r-13" // nofunc
+        case 0x74 => "r-12" // noexn
+        case _ => throw WasmP3Error("unsupported core value type 0x" + code.toString())
     }
 }
 
@@ -231,7 +270,8 @@ func CoreValueCode(name: Rune): Int64 {
         case r'i' => 0x7f
         case r'l' => 0x7e
         case r'f' => 0x7d
-        case _ => 0x7c
+        case r'd' => 0x7c
+        case _ => throw WasmP3Error("unsupported core value signature code '" + name.toString() + "'")
     }
 }
 
@@ -265,24 +305,37 @@ class CoreSurface {
 
     private func ReadTypes(body: WasmReader): Unit {
         for (_ in 0..body.Unsigned()) {
-            // Clang emits plain function types only. Leave anything else unresolved instead of guessing.
-            if (body.Byte() != 0x60) { return }
+            let form = body.Byte()
+            if (form != 0x60) {
+                throw WasmP3Error("unsupported core type-section form 0x" + form.toString())
+            }
             let params = ReadValueTypes(body)
             types.add(params + ">" + ReadValueTypes(body))
         }
+        if (!body.AtEnd()) { throw WasmP3Error("trailing bytes in core type section") }
     }
 
     private func ReadValueTypes(body: WasmReader): String {
         var result = ""
-        for (_ in 0..body.Unsigned()) { result += CoreValueType(ReadValueType(body)) }
+        for (_ in 0..body.Unsigned()) { result += ReadValueType(body) }
         return result
     }
 
-    private func ReadValueType(body: WasmReader): Int64 {
+    private func ReadValueType(body: WasmReader): String {
         let code = body.Byte()
-        // ref and ref null carry a heap type.
-        if (code == 0x63 || code == 0x64) { body.Unsigned() }
-        return code
+        // ref and ref null carry a signed s33 heap type, which may be either
+        // an abstract heap type or a type-section index.
+        if (code == 0x63) { return "refnull:" + ReadHeapType(body).toString() }
+        if (code == 0x64) { return "ref:" + ReadHeapType(body).toString() }
+        return CoreValueType(code)
+    }
+
+    private func ReadHeapType(body: WasmReader): Int64 {
+        let heap = body.SignedS33()
+        if (heap < 0 && (heap < -23 || heap > -12)) {
+            throw WasmP3Error("unsupported core heap type " + heap.toString())
+        }
+        return heap
     }
 
     private func ReadLimits(body: WasmReader): Unit {
@@ -301,11 +354,11 @@ class CoreSurface {
                     functions.add(index)
                     imports.add((from, name, SignatureOf(index)))
                 case 1 =>
-                    ReadValueType(body)
+                    let _ = ReadValueType(body)
                     ReadLimits(body)
                 case 2 => ReadLimits(body)
                 case 3 =>
-                    ReadValueType(body)
+                    let _ = ReadValueType(body)
                     body.Byte()
                 case 4 =>
                     body.Byte()
@@ -1202,12 +1255,32 @@ class P3ComponentEncoder {
         if (mainInstance < 0) { throw WasmP3Error("the component does not instantiate its core module") }
     }
 
-    private static func MatchesAdapterTable(surface: CoreSurface, table: Array<(String, String, String)>): Bool {
+    private static func MatchesAdapterTable(surface: CoreSurface, table: Array<(String, String, String)>,
+        tableName: String): Bool {
         if (surface.exports.isEmpty()) { return false }
-        for ((name, _) in surface.exports) {
-            var known = false
-            for ((candidate, _, _) in table where candidate == name) { known = true }
-            if (!known) { return false }
+        var matched = 0
+        for ((name, (kind, _)) in surface.exports) {
+            if (name == tableName) {
+                if (kind != 1) {
+                    throw WasmP3Error("adapter export '" + name + "' is not a table")
+                }
+                continue
+            }
+            var slot = -1
+            for (i in 0..table.size where table[i][0] == name) { slot = i }
+            if (slot < 0) { return false }
+            if (kind != 0) {
+                throw WasmP3Error("adapter export '" + name + "' is not a function")
+            }
+            let signature = surface.ExportSignature(name) ??
+                throw WasmP3Error("adapter export '" + name + "' has no function signature")
+            if (signature != table[slot][1] + ">" + table[slot][2]) {
+                throw WasmP3Error("adapter export '" + name + "' has an incompatible signature")
+            }
+            matched++
+        }
+        if (matched != table.size) {
+            throw WasmP3Error("adapter is missing an expected function export")
         }
         return true
     }
@@ -1220,11 +1293,11 @@ class P3ComponentEncoder {
             core = surface
             return body
         }
-        if (MatchesAdapterTable(surface, P3_ASYNC_FUNCS)) {
+        if (MatchesAdapterTable(surface, P3_ASYNC_FUNCS, P3_TABLE)) {
             trampolineModule = index
             return P3AsyncModule(placeholder: false)
         }
-        if (MatchesAdapterTable(surface, P3_SOCKETS_FUNCS)) {
+        if (MatchesAdapterTable(surface, P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE)) {
             socketsTrampolineModule = index
             return P3SocketsModule(placeholder: false)
         }

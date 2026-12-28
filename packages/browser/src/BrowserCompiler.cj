@@ -339,34 +339,117 @@ private func browserCompileImpl(requestJson: String): String {
     return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
 }
 
-// Lightweight scan for `@JSExport ... func <name>(` in user source so the
-// Wasm emitter exports those functions under their source names.
-private func scanJsExports(source: String, out: HashMap<String, String>): Unit {
-    let lines = source.split("\n")
+private func JsIdentByte(b: UInt8): Bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') ||
+        (b >= b'0' && b <= b'9') || b == b'_'
+}
+
+private func SkipJsString(bytes: Array<UInt8>, start: Int64): Int64 {
+    let quoteByte = bytes[start]
+    var pos = start + 1
+    while (pos < bytes.size) {
+        if (bytes[pos] == b'\\') {
+            pos += if (pos + 1 < bytes.size) { 2 } else { 1 }
+        } else if (bytes[pos] == quoteByte) {
+            return pos + 1
+        } else {
+            pos++
+        }
+    }
+    return pos
+}
+
+private func SkipJsExportArguments(bytes: Array<UInt8>, start: Int64): Int64 {
+    var depth = 0
+    var pos = start
+    while (pos < bytes.size) {
+        if (bytes[pos] == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'/') {
+            pos += 2
+            while (pos < bytes.size && bytes[pos] != b'\n') { pos++ }
+            continue
+        }
+        if (bytes[pos] == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'*') {
+            pos += 2
+            while (pos + 1 < bytes.size && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/')) { pos++ }
+            pos = if (pos + 1 < bytes.size) { pos + 2 } else { pos }
+            continue
+        }
+        if (bytes[pos] == b'"' || bytes[pos] == b'\'') {
+            pos = SkipJsString(bytes, pos)
+        } else if (bytes[pos] == b'[') {
+            depth++
+            pos++
+        } else if (bytes[pos] == b']') {
+            depth--
+            pos++
+            if (depth == 0) { return pos }
+        } else {
+            pos++
+        }
+    }
+    return pos
+}
+
+// Scan tokens outside comments and string literals. The compiler export table
+// is not available at this stage, so this keeps the source-level fallback
+// scanner small while still accepting annotations and declarations split over
+// multiple lines.
+func scanJsExports(source: String, out: HashMap<String, String>): Unit {
+    let bytes = source.toArray()
+    var pos: Int64 = 0
     var sawAttr = false
-    for (rawLine in lines) {
-        let line = rawLine.trimAscii()
-        if (line.contains("@JSExport")) { sawAttr = true }
-        if (sawAttr && line.contains("func ")) {
-            if (let Some(idx) <- line.indexOf("func ")) {
-                let rest = line[idx + 5..].trimAscii()
-                var end: Int64 = 0
-                while (end < rest.size) {
-                    let b = rest[end]
-                    let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') ||
-                        (b >= b'0' && b <= b'9') || b == b'_'
-                    if (!ok) { break }
-                    end++
-                }
-                if (end > 0) {
-                    let name = rest[0..end]
+    while (pos < bytes.size) {
+        let b = bytes[pos]
+        if (b == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'/') {
+            pos += 2
+            while (pos < bytes.size && bytes[pos] != b'\n') { pos++ }
+            continue
+        }
+        if (b == b'/' && pos + 1 < bytes.size && bytes[pos + 1] == b'*') {
+            pos += 2
+            while (pos + 1 < bytes.size && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/')) { pos++ }
+            pos = if (pos + 1 < bytes.size) { pos + 2 } else { pos }
+            continue
+        }
+        if (b == b'"' || b == b'\'') {
+            pos = SkipJsString(bytes, pos)
+            continue
+        }
+        if (b == b'@') {
+            let nameStart = pos + 1
+            pos = nameStart
+            while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
+            if (String.fromUtf8(bytes[nameStart..pos]) == "JSExport") {
+                sawAttr = true
+                while (pos < bytes.size && (bytes[pos] == b' ' || bytes[pos] == b'\t' ||
+                    bytes[pos] == b'\r' || bytes[pos] == b'\n')) { pos++ }
+                if (pos < bytes.size && bytes[pos] == b'[') { pos = SkipJsExportArguments(bytes, pos) }
+            }
+            continue
+        }
+        if (JsIdentByte(b) && !(b >= b'0' && b <= b'9')) {
+            let tokenStart = pos
+            pos++
+            while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
+            let token = String.fromUtf8(bytes[tokenStart..pos])
+            if (sawAttr && token == "func") {
+                while (pos < bytes.size && (bytes[pos] == b' ' || bytes[pos] == b'\t' ||
+                    bytes[pos] == b'\r' || bytes[pos] == b'\n')) { pos++ }
+                let funcStart = pos
+                while (pos < bytes.size && JsIdentByte(bytes[pos])) { pos++ }
+                if (pos > funcStart) {
+                    let name = String.fromUtf8(bytes[funcStart..pos])
                     out[name] = name
                 }
                 sawAttr = false
+            } else if (sawAttr && (token == "class" || token == "struct" || token == "interface" ||
+                token == "enum" || token == "let" || token == "var" || token == "prop" ||
+                token == "init" || token == "macro" || token == "type" || token == "extend")) {
+                sawAttr = false
             }
-        } else if (!line.isEmpty() && !line.startsWith("@") && !line.startsWith("//")) {
-            sawAttr = false
+            continue
         }
+        pos++
     }
 }
 

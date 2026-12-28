@@ -38,10 +38,23 @@ public class WasmJsProviderPackager {
         for ((key, source) in copies) {
             let file = dest.join(key)
             if (!exists(file.parent)) { Directory.create(file.parent, recursive: true) }
-            jsRequire(!exists(file), "conflicting provider destination " + key)
+            if (exists(file)) {
+                jsRequire(FileInfo(file).isRegular() && SameFileContent(source, file),
+                    "conflicting provider destination " + key)
+                continue
+            }
             File.writeTo(file, File.readFrom(source))
         }
     }
+}
+
+// The byte comparison is deliberately performed only after the size check. It
+// avoids rewriting unchanged assets while keeping the match exact.
+private func SameFileContent(left: Path, right: Path): Bool {
+    let leftInfo = FileInfo(left)
+    let rightInfo = FileInfo(right)
+    if (!leftInfo.isRegular() || !rightInfo.isRegular() || leftInfo.size != rightInfo.size) { return false }
+    return File.readFrom(left) == File.readFrom(right)
 }
 
 private func readWasmUleb128(bytes: Array<UInt8>, start: Int64, limit: Int64): ?(Int64, Int64) {

@@ -112,8 +112,27 @@ private func Occurrences(data: Array<UInt8>, part: Array<UInt8>): Int64 {
     return count
 }
 
+private func CoreTypeFixture(count: Int64, values: Array<UInt8>): Array<UInt8> {
+    let types = WasmWriter().Unsigned(1).Byte(0x60).Unsigned(count).Bytes(values).Unsigned(0)
+    let functions = WasmWriter().Unsigned(1).Unsigned(0)
+    let exports = WasmWriter().Unsigned(1).Name("f").Byte(0).Unsigned(0)
+    let code = WasmWriter().Unsigned(1).Sized(WasmWriter().Bytes([0, 0x0b]))
+    return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(3, functions).Section(7, exports)
+        .Section(10, code).ToArray()
+}
+
 @Test
 class WasmP3ComponentTest {
+    @TestCase
+    func ReadsAllCoreValueAndReferenceTypes(): Unit {
+        let module = CoreTypeFixture(10, [0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x70, 0x6f,
+            0x63, 0x70, 0x64, 0x6f, 0x63, 0])
+        let surface = CoreSurface.Parse(module)
+        @Expect(surface.ExportSignature("f"), "ilfdvr-16r-17refnull:-16ref:-17refnull:0>")
+        @ExpectThrows[WasmP3Error](CoreSurface.Parse(
+            WasmWriter().Bytes(CORE_HEADER).Section(1, WasmWriter().Bytes([1, 0x5f])).ToArray()))
+    }
+
     @TestCase
     func AsyncBuiltinsAndCommand(): Unit {
         let base = P3TestBase([("waitable-set-new", "", "i"), ("monotonic-wait-for", "l", "i"),
