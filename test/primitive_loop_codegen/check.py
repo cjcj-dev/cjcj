@@ -10,6 +10,25 @@ import subprocess
 MANAGED_REF_LOAD = re.compile(
     r'^[ \t]+%(?:"[^"\n]*"|[\w.$-]+) = load ptr addrspace\(1\), ptr addrspace\(1\) ', re.M,
 )
+SERIALIZABLE_GCWRITE_REF = re.compile(
+    r"call void \(ptr addrspace\(1\), ptr addrspace\(1\), ptr addrspace\(1\), \.\.\.\) "
+    r"@llvm\.cj\.gcwrite\.ref\(ptr addrspace\(1\) ([^,\n]+), ptr addrspace\(1\) [^,\n]+, "
+    r"ptr addrspace\(1\) ([^,\n]+), i32 [12]\)"
+)
+GCWRITE_REF_DECL = re.compile(
+    r"; Function Attrs: nounwind willreturn memory\(argmem: readwrite\)\n"
+    r"declare void @llvm\.cj\.gcwrite\.ref\([^\n]+\) #[0-9]+\n\n"
+)
+
+
+def normalize_serializable_barriers(ir):
+    # External/bitcode emission keeps known write-barrier strength via
+    # @llvm.cj.gcwrite.ref because LLVM 23 bitcode omits StoreInst cjStoreStrength,
+    # whereas the in-process backend retains StoreInst in memory.
+    ir = SERIALIZABLE_GCWRITE_REF.sub(
+        r"store ptr addrspace(1) \1, ptr addrspace(1) \2, align 8", ir
+    )
+    return GCWRITE_REF_DECL.sub("", ir)
 
 
 def function(ir, symbol):
@@ -221,7 +240,7 @@ def main():
         optimized_ir = read_ir(llvm, directory / "main.opt.bc", env)
         check_backend(sdk, env, args.check, binary, frontend_ir, optimized_ir)
         # llvm-dis adds a ModuleID comment containing the input bitcode path.
-        frontend.append(frontend_ir.split("\n", 1)[1])
+        frontend.append(normalize_serializable_barriers(frontend_ir.split("\n", 1)[1]))
     assert frontend[0] == frontend[1], "frontend LLVM IR differs between backends"
     print("PASS external/in-process frontend IR parity")
 
