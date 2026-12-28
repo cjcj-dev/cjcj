@@ -62,6 +62,16 @@ func CreateExpressionDirect(builder: FlatBufferBuilder, base: FlatBufferOffset, 
     return CreateExpression(builder, base, kind, operandsOffset, blockGroupsOffset, owner, resultLocalVar, resultTy)
 }
 
+func CreateInlineAsm(builder: FlatBufferBuilder, base: FlatBufferOffset, asmTemplate: FlatBufferOffset,
+    constraints: FlatBufferOffset, flags: UInt64): FlatBufferOffset {
+    builder.StartTable(4)
+    builder.AddU64(3, flags)
+    builder.AddOffset(2, constraints)
+    builder.AddOffset(1, asmTemplate)
+    builder.AddOffset(0, base)
+    return builder.EndTable()
+}
+
 class UnaryExpressionBaseBuilder {
     private let builder: FlatBufferBuilder
 

@@ -10,6 +10,30 @@ import std.unittest.testmacro.*
 @Test
 class ArenaDeclarationMetaTest {
     @TestCase
+    func pluginRebindPreservesModuleAsmOnceAndHonorsEdits(): Unit {
+        let original = ChirArenaPackage(ChirTypeArena(), name: "assembly")
+        original.moduleInlineAsms.add(".globl audit_A")
+        func RoundTrip(pkg: ChirArenaPackage): ChirArenaPackage {
+            let bytes = ChirArenaSerializer.Serialize(pkg.ToWirePackage())
+            try {
+                let restored = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
+                RebindArenaPipelineMetadata(original, restored)
+                return restored
+            } finally { bytes.close() }
+        }
+        let identity = RoundTrip(original)
+        @Expect(identity.moduleInlineAsms.toArray(), [".globl audit_A"])
+        identity.moduleInlineAsms[0] = ".globl audit_B"
+        @Expect(RoundTrip(identity).moduleInlineAsms.toArray(), [".globl audit_B"])
+        identity.moduleInlineAsms.clear()
+        @Expect(RoundTrip(identity).moduleInlineAsms.isEmpty())
+
+        // A CR01 directory without the new field models an older plugin's response.
+        let legacy = ChirArenaPackage(ChirTypeArena(), name: "assembly")
+        @Expect(RoundTrip(legacy).moduleInlineAsms.toArray(), [".globl audit_A"])
+    }
+
+    @TestCase
     func pluginMetadataRebindsOverloadsAfterDeclarationReordering(): Unit {
         let original = ChirArenaPackage(ChirTypeArena(), name: "overloads")
         let restored = ChirArenaPackage(ChirTypeArena(), name: "overloads")

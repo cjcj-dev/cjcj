@@ -107,7 +107,8 @@ private class ArenaWireWriter {
         }
         let root = CreateCHIRPackageDirect(b, Some(pkg.name), Some(pkg.path), pkg.access, Some(ts.tags), Some(ts.offsets),
             Some(vs.tags), Some(vs.offsets), Some(es.tags), Some(es.offsets), Some(ds.tags), Some(ds.offsets),
-            F(pkg.initFunc), pkg.phase, F(pkg.literalInit))
+            F(pkg.initFunc), pkg.phase, F(pkg.literalInit),
+            if (pkg.moduleAsm.isEmpty() && !pkg.metadata.hasModuleAsm) { None } else { Some(ArrayList<String>(pkg.moduleAsm)) })
         b.Finish(root, CONSTRUCTOR_ABI_CHIR_IDENTIFIER)
     }
 
@@ -433,6 +434,13 @@ private class ArenaWireWriter {
         }
         let offset = match (tag) {
             case 1 /* EXPRESSION_ELEM_EXPRESSION */ => base
+            case 24 /* EXPRESSION_ELEM_INLINE_ASM */ =>
+                ArenaRequire(span.len == 3, "invalid CR01 INLINE_ASM payload")
+                let stringOffset = { value: UInt64 =>
+                    ArenaRequire(value <= UInt64(UInt32.Max), "invalid CR01 INLINE_ASM string ID")
+                    if (UInt32(value) == ARENA_INVALID_ID) { 0u32 } else { b.CreateSharedString(types.ReadString(UInt32(value))) }
+                }
+                CreateInlineAsm(b, base, stringOffset(word(0)), stringOffset(word(1)), word(2))
             case 23 /* EXPRESSION_ELEM_UNARY_EXPRESSION_BASE */ => CreateUnaryExpressionBase(b, base, WireOverflow(word(0)))
             case 4 /* EXPRESSION_ELEM_BINARY_EXPRESSION_BASE */ => CreateBinaryExpressionBase(b, base, WireOverflow(word(0)))
             case 18 /* EXPRESSION_ELEM_NUMERIC_CAST_BASE */ => CreateNumericCastBase(b, base, WireOverflow(word(0)))
@@ -557,6 +565,7 @@ func ArenaWireOpcode(kind: ExprKind): (UInt8, UInt8) {
         case ExprKind.START_REGION => (CHIRFB_CHIR_EXPR_KIND_START_REGION, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
         case ExprKind.END_REGION => (CHIRFB_CHIR_EXPR_KIND_END_REGION, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
         case ExprKind.EXCLAVE => (CHIRFB_CHIR_EXPR_KIND_EXCLAVE, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
+        case ExprKind.INLINE_ASM => (CHIRFB_CHIR_EXPR_KIND_INLINE_ASM, CHIRFB_EXPRESSION_ELEM_INLINE_ASM)
         case _ => throw IllegalArgumentException("instruction has no CR01 opcode")
     }
 }

@@ -584,6 +584,7 @@ enum CHIRExprKind: uint8 {
   Exclave,
   StartRegion,
   EndRegion,
+  InlineAsm,
 }
 
 enum IntrinsicKind: uint16 {
@@ -1171,6 +1172,13 @@ table GetRTTIStatic {
   rttiType: uint32; // use type id
 }
 
+table InlineAsm {
+  base: Expression (required);
+  asmTemplate: string;
+  constraints: string;
+  flags: uint64; // low 32 bits are options, high 32 bits are the output count
+}
+
 union TypeElem {
   Type,
   RawArrayType,
@@ -1211,6 +1219,7 @@ union ExpressionElem {
   StoreElementByName,
   StoreElementRef,
   UnaryExpressionBase,
+  InlineAsm,
 }
 
 union ValueElem {
@@ -1254,6 +1263,7 @@ table CHIRPackage {
   packageInitFunc: uint32;  // use values id
   phase: Phase;
   packageLiteralInitFunc: uint32;  // use valueID (Function)
+  moduleAsm: [string];
 }
 
 root_type CHIRPackage;

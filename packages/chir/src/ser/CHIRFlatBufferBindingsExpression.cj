@@ -44,6 +44,37 @@ class PackageFormat_Expression <: Table {
     }
 }
 
+class PackageFormat_InlineAsm <: Table {
+    init(data: Array<UInt8>, pos: Int64) {
+        super(data, pos)
+    }
+
+    func GetAsmTemplate(): Option<FlatBufferString> {
+        return GetPointer(CHIRFB_INLINE_ASM_VT_ASMTEMPLATE).map({ p => FlatBufferString(data, p) })
+    }
+
+    func GetConstraints(): Option<FlatBufferString> {
+        return GetPointer(CHIRFB_INLINE_ASM_VT_CONSTRAINTS).map({ p => FlatBufferString(data, p) })
+    }
+
+    func GetFlags(): UInt64 {
+        return GetField(CHIRFB_INLINE_ASM_VT_FLAGS, 0u64)
+    }
+
+    func Verify(verifier: VerifierTemplate): Bool {
+        return VerifyTableStart(verifier) &&
+            VerifyOffsetRequired(verifier, CHIRFB_INLINE_ASM_VT_BASE) &&
+            verifier.VerifyTable(GetPointer(CHIRFB_INLINE_ASM_VT_BASE),
+                { p, v => PackageFormat_Expression(data, p).Verify(v) }) &&
+            VerifyOffset(verifier, CHIRFB_INLINE_ASM_VT_ASMTEMPLATE) &&
+            verifier.VerifyString(GetPointer(CHIRFB_INLINE_ASM_VT_ASMTEMPLATE)) &&
+            VerifyOffset(verifier, CHIRFB_INLINE_ASM_VT_CONSTRAINTS) &&
+            verifier.VerifyString(GetPointer(CHIRFB_INLINE_ASM_VT_CONSTRAINTS)) &&
+            VerifyField<UInt64>(verifier, CHIRFB_INLINE_ASM_VT_FLAGS, 8) &&
+            verifier.EndTable()
+    }
+}
+
 // PackageFormat_generated.h:6485-6504. UnaryExpressionBase read accessors and Verify.
 class PackageFormat_UnaryExpressionBase <: Table {
     init(data: Array<UInt8>, pos: Int64) {
@@ -602,6 +633,7 @@ func VerifyExpressionElem(data: Array<UInt8>, verifier: VerifierTemplate, obj: O
         case 21u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_StoreElementByName(data, tablePos).Verify(active)})
         case 22u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_StoreElementRef(data, tablePos).Verify(active)})
         case 23u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_UnaryExpressionBase(data, tablePos).Verify(active)})
+        case 24u8 => verifier.VerifyTable(obj, { p, v => PackageFormat_InlineAsm(data, p).Verify(v) })
         case _ => true
     }
 }

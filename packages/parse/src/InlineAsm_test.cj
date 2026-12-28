@@ -19,6 +19,33 @@ private func parseAsmFile(source: String): (File, DiagnosticEngine) {
 @Test
 public class InlineAsmParseTest {
     @TestCase
+    func bodyHashDistinguishesEqualWidthAsmOperands(): Unit {
+        let source = """
+func leaf(x: Int64): Int64 {
+    var y: Int64 = 0
+    unsafe { asm("mov {0}, {1}",     out(reg) y, in(reg) x, options(nostack, nomem)) }
+    y
+}
+"""
+        let (early, earlyDiag) = parseAsmFile(source)
+        let (late, lateDiag) = parseAsmFile(source.replace("    out", "lateout"))
+        @Assert(earlyDiag.GetErrorCount(), 0u64)
+        @Assert(lateDiag.GetErrorCount(), 0u64)
+        for (info in [(false, false), (true, true)]) {
+            @Expect(ASTHasher.BodyHash(early.decls[0], srcInfo: info) != ASTHasher.BodyHash(late.decls[0], srcInfo: info))
+        }
+    }
+
+    @TestCase
+    func bodyHashIncludesGlobalAsmTemplates(): Unit {
+        let (a, diagA) = parseAsmFile(#"globalAsm(".globl audit_A", "audit_A:", "nop")"#)
+        let (b, diagB) = parseAsmFile(#"globalAsm(".globl audit_B", "audit_B:", "nop")"#)
+        @Assert(diagA.GetErrorCount(), 0u64)
+        @Assert(diagB.GetErrorCount(), 0u64)
+        @Expect(ASTHasher.BodyHash(a.decls[0]) != ASTHasher.BodyHash(b.decls[0]))
+    }
+
+    @TestCase
     func contextualNamesRemainOrdinaryIdentifiers(): Unit {
         let (vars, varDiag) = parseAsmFile("let asm = 1\nlet globalAsm = 2")
         @Assert(varDiag.GetErrorCount(), 0u64)

@@ -54,6 +54,57 @@ public class CHIRDeSerialzierTest {
 @Test
 public class ExpressionFamilySerializationTest {
     @TestCase
+    public func AssemblyRoundTrip(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "assembly")
+        let moduleAsm = [".text", ".globl audit_A\naudit_A:\nnop", ".text"]
+        pkg.moduleInlineAsms.add(all: moduleAsm)
+        let ty = types.GetInt64Ty()
+        let fn = SerFunction(pkg, "leaf", types.GetFuncTy([ty, ty], ty))
+        let f = SerBody(pkg, fn)
+        let x = f.b.CreateParameter(ty, DebugLocation(), f.group)
+        let y = f.b.CreateParameter(ty, DebugLocation(), f.group)
+        let template = "add \${0}, \${2}"
+        let constraints = "=r,0,r,~{flags},~{memory}"
+        let flags = (1u64 << 32) | INLINE_ASM_FLAG_INTEL_DIALECT | INLINE_ASM_FLAG_SIDE_EFFECT
+        let sum = f.b.CreateInlineAsm(ty, [y, x], template, constraints, flags, f.entry)
+        f.b.CreateInlineAsm(types.GetUnitTy(), [], "nop", "", INLINE_ASM_FLAG_SIDE_EFFECT, f.entry)
+        f.b.CreateExit(Some(sum), f.entry)
+        f.Finish()
+
+        for (phase in [ToCHIRPhase.RAW, ToCHIRPhase.OPT, ToCHIRPhase.PLUGIN]) {
+            let wire = ArenaPhase5BWirePackage(pkg, phase: Some(ToCHIRPhaseIndex(phase)))
+            try (bytes = ChirArenaSerializer.Serialize(wire)) {
+                let restored = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
+                @Expect(restored.moduleInlineAsms.toArray(), moduleAsm)
+                @Expect(restored.ToWirePackage().moduleAsm, moduleAsm)
+                let body = restored.GetBody(fn).getOrThrow()
+                ChirArenaVerifier.Verify(body)
+                let group = body.ReadGroup(body.RootGroup())
+                let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
+                let block = body.ReadBlock(group.entry)
+                @Assert(block.exprCount, 3u32)
+                let add = block.firstExpr
+                @Assert(ArenaExprKind(body.ReadExpr(add).kind) == ExprKind.INLINE_ASM)
+                @Assert(body.OperandCount(add), 2u32)
+                @Expect(body.Operand(add, 0), body.IdAt(params, 1))
+                @Expect(body.Operand(add, 1), body.IdAt(params, 0))
+                @Expect(body.Operand(block.lastExpr, 0), body.ReadExpr(add).result)
+                let payload = body.Payload(add)
+                @Expect(restored.typeArena.ReadString(UInt32(body.WordAt(payload, 0))), template)
+                @Expect(restored.typeArena.ReadString(UInt32(body.WordAt(payload, 1))), constraints)
+                @Expect(body.WordAt(payload, 2), flags)
+                let nop = body.ReadLink(add).next
+                @Assert(ArenaExprKind(body.ReadExpr(nop).kind) == ExprKind.INLINE_ASM)
+                @Expect(body.OperandCount(nop), 0u32)
+                @Expect(restored.typeArena.ReadString(UInt32(body.WordAt(body.Payload(nop), 0))), "nop")
+                @Expect(body.WordAt(body.Payload(nop), 1), UInt64(ARENA_INVALID_ID))
+                @Expect(body.WordAt(body.Payload(nop), 2), INLINE_ASM_FLAG_SIDE_EFFECT)
+            }
+        }
+    }
+
+    @TestCase
     public func DistinctCastTags(): Unit {
         let types = ChirTypeArena()
         let pkg = ChirArenaPackage(types, name: "cast_tags")

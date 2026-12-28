@@ -8,7 +8,7 @@ class CHIRPackageBuilder {
 
     public init(builder: FlatBufferBuilder) {
         this.builder = builder
-        builder.StartTable(14)
+        builder.StartTable(15)
     }
 
     public func add_name(name: FlatBufferOffset): Unit {
@@ -67,13 +67,19 @@ class CHIRPackageBuilder {
         builder.AddU32(13, packageLiteralInitFunc, defaultValue: 0u32)
     }
 
+    public func add_moduleAsm(moduleAsm: FlatBufferOffset): Unit {
+        builder.AddOffset(14, moduleAsm)
+    }
+
     public func Finish(): FlatBufferOffset {
         return builder.EndTable()
     }
 }
 
-func CreateCHIRPackage(builder: FlatBufferBuilder, name: FlatBufferOffset, path: FlatBufferOffset, pkgAccessLevel: UInt8, types_type: FlatBufferOffset, types: FlatBufferOffset, values_type: FlatBufferOffset, values: FlatBufferOffset, exprs_type: FlatBufferOffset, exprs: FlatBufferOffset, defs_type: FlatBufferOffset, defs: FlatBufferOffset, packageInitFunc: UInt32, phase: UInt8, packageLiteralInitFunc: UInt32): FlatBufferOffset {
+func CreateCHIRPackage(builder: FlatBufferBuilder, name: FlatBufferOffset, path: FlatBufferOffset, pkgAccessLevel: UInt8, types_type: FlatBufferOffset, types: FlatBufferOffset, values_type: FlatBufferOffset, values: FlatBufferOffset, exprs_type: FlatBufferOffset, exprs: FlatBufferOffset, defs_type: FlatBufferOffset, defs: FlatBufferOffset, packageInitFunc: UInt32, phase: UInt8, packageLiteralInitFunc: UInt32,
+    moduleAsm: FlatBufferOffset): FlatBufferOffset {
     let tableBuilder = CHIRPackageBuilder(builder)
+    tableBuilder.add_moduleAsm(moduleAsm)
     tableBuilder.add_packageLiteralInitFunc(packageLiteralInitFunc)
     tableBuilder.add_packageInitFunc(packageInitFunc)
     tableBuilder.add_defs(defs)
@@ -91,7 +97,8 @@ func CreateCHIRPackage(builder: FlatBufferBuilder, name: FlatBufferOffset, path:
     return tableBuilder.Finish()
 }
 
-func CreateCHIRPackageDirect(builder: FlatBufferBuilder, name: Option<String>, path: Option<String>, pkgAccessLevel: UInt8, types_type: Option<ArrayList<UInt8>>, types: Option<ArrayList<FlatBufferOffset>>, values_type: Option<ArrayList<UInt8>>, values: Option<ArrayList<FlatBufferOffset>>, exprs_type: Option<ArrayList<UInt8>>, exprs: Option<ArrayList<FlatBufferOffset>>, defs_type: Option<ArrayList<UInt8>>, defs: Option<ArrayList<FlatBufferOffset>>, packageInitFunc: UInt32, phase: UInt8, packageLiteralInitFunc: UInt32): FlatBufferOffset {
+func CreateCHIRPackageDirect(builder: FlatBufferBuilder, name: Option<String>, path: Option<String>, pkgAccessLevel: UInt8, types_type: Option<ArrayList<UInt8>>, types: Option<ArrayList<FlatBufferOffset>>, values_type: Option<ArrayList<UInt8>>, values: Option<ArrayList<FlatBufferOffset>>, exprs_type: Option<ArrayList<UInt8>>, exprs: Option<ArrayList<FlatBufferOffset>>, defs_type: Option<ArrayList<UInt8>>, defs: Option<ArrayList<FlatBufferOffset>>, packageInitFunc: UInt32, phase: UInt8, packageLiteralInitFunc: UInt32,
+    moduleAsm: Option<ArrayList<String>>): FlatBufferOffset {
     let nameOffset = if (let Some(value) <- name) { builder.CreateSharedString(value) } else { 0u32 }
     let pathOffset = if (let Some(value) <- path) { builder.CreateSharedString(value) } else { 0u32 }
     let types_typeOffset = if (let Some(value) <- types_type) { builder.CreateVectorU8(value) } else { 0u32 }
@@ -102,5 +109,6 @@ func CreateCHIRPackageDirect(builder: FlatBufferBuilder, name: Option<String>, p
     let exprsOffset = if (let Some(value) <- exprs) { builder.CreateVectorOffsets(value) } else { 0u32 }
     let defs_typeOffset = if (let Some(value) <- defs_type) { builder.CreateVectorU8(value) } else { 0u32 }
     let defsOffset = if (let Some(value) <- defs) { builder.CreateVectorOffsets(value) } else { 0u32 }
-    return CreateCHIRPackage(builder, nameOffset, pathOffset, pkgAccessLevel, types_typeOffset, typesOffset, values_typeOffset, valuesOffset, exprs_typeOffset, exprsOffset, defs_typeOffset, defsOffset, packageInitFunc, phase, packageLiteralInitFunc)
+    let moduleAsmOffset = if (let Some(value) <- moduleAsm) { builder.CreateVectorOfStrings(value) } else { 0u32 }
+    return CreateCHIRPackage(builder, nameOffset, pathOffset, pkgAccessLevel, types_typeOffset, typesOffset, values_typeOffset, valuesOffset, exprs_typeOffset, exprsOffset, defs_typeOffset, defsOffset, packageInitFunc, phase, packageLiteralInitFunc, moduleAsmOffset)
 }
