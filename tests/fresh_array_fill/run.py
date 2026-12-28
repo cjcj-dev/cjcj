@@ -8,6 +8,39 @@ import re
 import subprocess
 
 
+SERIALIZABLE_GCWRITE_REF = re.compile(
+    r"call void \(ptr addrspace\(1\), ptr addrspace\(1\), ptr addrspace\(1\), \.\.\.\) "
+    r"@llvm\.cj\.gcwrite\.ref\(ptr addrspace\(1\) ([^,\n]+), ptr addrspace\(1\) [^,\n]+, "
+    r"ptr addrspace\(1\) ([^,\n]+), i32 [12]\)"
+)
+GCWRITE_REF_DECL = re.compile(
+    r"; Function Attrs: nounwind willreturn memory\(argmem: readwrite\)\n"
+    r"declare void @llvm\.cj\.gcwrite\.ref\([^\n]+\) #[0-9]+\n\n"
+)
+
+
+def normalize_serializable_barriers(ir):
+    # External/bitcode emission keeps known write-barrier strength via
+    # @llvm.cj.gcwrite.ref because LLVM 23 bitcode omits StoreInst cjStoreStrength,
+    # whereas the in-process backend retains StoreInst in memory.
+    ir = SERIALIZABLE_GCWRITE_REF.sub(
+        r"store ptr addrspace(1) \1, ptr addrspace(1) \2, align 8", ir
+    )
+    return GCWRITE_REF_DECL.sub("", ir)
+
+
+def read_ir(sdk, bitcode):
+    env = {
+        **os.environ,
+        "LD_LIBRARY_PATH": ":".join(
+            filter(None, (str(sdk / "third_party/llvm/lib"), os.environ.get("LD_LIBRARY_PATH")))
+        ),
+    }
+    return subprocess.check_output(
+        [sdk / "third_party/llvm/bin/llvm-dis", bitcode, "-o", "-"], env=env, text=True
+    ).split("\n", 1)[1]
+
+
 def optimized_function(modules, name):
     pattern = rf"^define [^\n]*@\S*{name}[^\n]*\n.*?^}}"
     for ir in modules:
@@ -93,9 +126,9 @@ if __name__ == "__main__":
         external, in_process = output / "external", output / "in-process"
         run(sdk, external, "0", args.check)
         run(sdk, in_process, "1", args.check)
-        assert (external / "main.bc").read_bytes() == (in_process / "main.bc").read_bytes(), (
-            "frontend bitcode differs between backends"
-        )
+        ext_ir = normalize_serializable_barriers(read_ir(sdk, external / "main.bc"))
+        inp_ir = normalize_serializable_barriers(read_ir(sdk, in_process / "main.bc"))
+        assert ext_ir == inp_ir, "frontend bitcode differs between backends"
         print("PASS fresh array external/in-process frontend bitcode parity")
     else:
         run(sdk, output, args.backend, args.check)
