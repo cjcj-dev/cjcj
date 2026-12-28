@@ -369,6 +369,9 @@ extend IRBuilder2 {
 
     public func CreateTypeInfo(chirTy: ArenaTypeRef, typeInfoProviders: HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef>,
         canChangeBB!: Bool = true): LLVMValueRef {
+        if (GetCGContext().GetCompileOptions().freestanding) {
+            return unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())) }
+        }
         let baseTy = chirTy.StripAllRefs().GetDataType(GetCGContext().declarations)
         if (baseTy.IsThis()) {
             let currentFunction = cgFunction ?? throw IllegalStateException("ThisType requires current CGFunction")

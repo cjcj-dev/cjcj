@@ -499,13 +499,16 @@ struct CGBlock {
         return CGOperand(body, ref)
     }
 
-    func Apply(ty: ArenaTypeRef, fn: ArenaFunction, args!: Array<CGOperand> = []): CGOperand {
-        Apply(ty, Symbol(fn), args: args)
+    func Apply(ty: ArenaTypeRef, fn: ArenaFunction, args!: Array<CGOperand> = [],
+        thisType!: Option<ArenaTypeRef> = None): CGOperand {
+        Apply(ty, Symbol(fn), args: args, thisType: thisType)
     }
 
-    func Apply(ty: ArenaTypeRef, fn: CGOperand, args!: Array<CGOperand> = []): CGOperand {
+    func Apply(ty: ArenaTypeRef, fn: CGOperand, args!: Array<CGOperand> = [],
+        thisType!: Option<ArenaTypeRef> = None): CGOperand {
+        let thisTyId = thisType.map({ t => UInt64(t.id) }) ?? UInt64(ARENA_INVALID_ID)
         Emit(ExprKind.APPLY, ty, [fn.value].concat(args.map({ v => v.value })),
-            payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+            payload: [0u64, thisTyId, 0u64])
     }
 
     func TryApply(ty: ArenaTypeRef, fn: ArenaFunction, args: Array<CGOperand>,

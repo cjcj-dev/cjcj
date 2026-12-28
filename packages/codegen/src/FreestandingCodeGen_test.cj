@@ -263,4 +263,79 @@ public class FreestandingCodeGenTest {
         @Expect(ir.contains("define i64 @sched_call_both("))
         @Expect(ir.contains("@cj_sys_syscall6("))
     }
+
+    @TestCase
+    public func FreestandingStructStaticAndInstanceCallsEmitZeroTypeInfoGlobals(): Unit {
+        let makePkg = { =>
+            let b = CGFixture("rt_obj_ti_test")
+            let pkg = b.pkg
+            let i64 = b.GetInt64Ty()
+
+            let voidSig = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy())
+            let initFn = b.CreateFunction(voidSig, "_CGP_rt_obj_ti_test_init",
+                srcCodeIdentifier: "pkg_init", packageName: "rt_obj_ti_test")
+            initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            let initBody = CGGroup(initFn)
+            initBody.Block()
+            initBody.Entry().Exit()
+            pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+
+            // Non-@C value struct with a static method and an instance method (same shape as rt_obj:LineNumTableView).
+            let viewDef = b.CreateStructDef("rt_obj_ti_test", "LineNumTableView")
+            pkg.definitions.add(viewDef.id)
+            let viewTy = b.GetStructTy(viewDef, ArrayList<ArenaTypeRef>())
+            viewDef.SetType(viewTy)
+            viewDef.AddField("cursor", i64)
+
+            // Imported/external static method: LineNumTableView.decode(Int64) -> Int64
+            let staticSig = b.GetFuncTy(ArrayList<ArenaTypeRef>([i64]), i64)
+            let decodeFn = b.CreateFunction(staticSig, "_CN14rt_obj_ti_test16LineNumTableView6decodeHl",
+                srcCodeIdentifier: "decode", packageName: "rt_obj_ti_test")
+            decodeFn.EnableAttr(Attribute.PUBLIC)
+            decodeFn.EnableAttr(Attribute.STATIC)
+            decodeFn.EnableAttr(Attribute.IMPORTED)
+            viewDef.AddMethod(decodeFn)
+
+            // Imported/external instance method: LineNumTableView.read(this: LineNumTableView) -> Int64
+            let instSig = b.GetFuncTy(ArrayList<ArenaTypeRef>([viewTy]), i64)
+            let readFn = b.CreateFunction(instSig, "_CN14rt_obj_ti_test16LineNumTableView4readHv",
+                srcCodeIdentifier: "read", packageName: "rt_obj_ti_test")
+            readFn.EnableAttr(Attribute.PUBLIC)
+            readFn.EnableAttr(Attribute.IMPORTED)
+            viewDef.AddMethod(readFn)
+
+            // Caller calls both static and instance methods across an external/cross-CGU boundary.
+            let callerSig = b.GetFuncTy(ArrayList<ArenaTypeRef>([viewTy, i64]), i64)
+            let caller = b.CreateFunction(callerSig, "decodeFrameEntry", srcCodeIdentifier: "decodeFrameEntry",
+                rawMangledName: "decodeFrameEntry", packageName: "rt_obj_ti_test")
+            caller.EnableAttr(Attribute.PUBLIC)
+            let pView = caller.Param(viewTy, INVALID_LOCATION)
+            let pOff = caller.Param(i64, INVALID_LOCATION)
+            let body = CGGroup(caller)
+            let entry = body.Block()
+            let retSlot = entry.Allocate(b.GetRefTy(i64), i64)
+            retSlot.ReturnSlot()
+            let r0 = entry.Apply(i64, decodeFn, args: [pOff], thisType: viewTy)
+            let r1 = entry.Apply(i64, readFn, args: [pView], thisType: viewTy)
+            let sum = entry.Binary(ExprKind.ADD, i64, r0, r1, overflowStrategy: OverflowStrategy.WRAPPING)
+            entry.Store(sum, retSlot)
+            entry.Exit()
+            return FrozenPackage(pkg)
+        }
+
+        // Positive control: hosted mode DOES reference LineNumTableView.ti as the hidden TypeInfo argument.
+        let hostedIR = EmitFullPackageIR(makePkg(), ArchType.X86_64, OSType.DARWIN, false,
+            optLevel: OptimizationLevel.O0)
+        @Expect(hostedIR.contains("LineNumTableView.ti"))
+
+        for ((arch, os) in [(ArchType.X86_64, OSType.DARWIN), (ArchType.X86_64, OSType.WINDOWS)]) {
+            for (opt in [OptimizationLevel.O0, OptimizationLevel.O2]) {
+                let ir = EmitFullPackageIR(makePkg(), arch, os, true, optLevel: opt)
+                @Expect(ir.contains("LineNumTableView.ti"), false)
+                @Expect(ir.contains(".ti\""), false)
+                @Expect(ir.contains("_CN14rt_obj_ti_test16LineNumTableView6decodeHl"))
+                @Expect(ir.contains("_CN14rt_obj_ti_test16LineNumTableView4readHv"))
+            }
+        }
+    }
 }

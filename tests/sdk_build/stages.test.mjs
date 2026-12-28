@@ -72,7 +72,7 @@ test('runtime pin supports stdlib builds without external bounds sources',()=>{
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'c8d71a1c892a71f113ba755f56620cd3e7d990a3');
+  assert.equal(loadPins().repos.stdx.sha,'e9a61238ad51baaca24edad0b45825a476ddefb0');
 });
 
 test('source pins select the expected LLVM revision',()=>{

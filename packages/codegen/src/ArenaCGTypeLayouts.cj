@@ -654,11 +654,17 @@ public struct ArenaCGType {
         if (kind == TypeKind.TYPE_THIS || kind == TypeKind.TYPE_REFTYPE) {
             throw IllegalArgumentException("typeinfo is not valid for " + ArenaCGTypeUse(decls, id).TypeString())
         }
+        if (cgMod.GetCGContext().GetCompileOptions().freestanding) {
+            return unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())) }
+        }
         return cgMod.GetArenaLLVMDeclarations().RequestTypeInfo(id)
     }
 
     public func GetTypeTemplate(): LLVMValueRef {
-        cgMod.GetArenaLLVMDeclarations().RequestTypeTemplate(id)
+        if (cgMod.GetCGContext().GetCompileOptions().freestanding) {
+            return unsafe { LLVMConstNull(LLVMPointerType(ArenaCGType.GetOrCreateTypeTemplateType(cgMod.GetLLVMContext()), 0)) }
+        }
+        return cgMod.GetArenaLLVMDeclarations().RequestTypeTemplate(id)
     }
 
     private func HasLLVMKind(expected: Int32): Bool {
