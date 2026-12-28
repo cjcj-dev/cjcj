@@ -1019,6 +1019,52 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func conditionalExtensionForwardsThroughClassSlot(): Unit {
+        let f = Phase5BFixture()
+        let iface = InterfaceType(f, "I", f.pkg.name)
+        let int = f.c.GetInt64Ty()
+        VTableTestMethod(f, iface, "f", "_CN1I1fHl", int, abstractMethod: true)
+        let base = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Base")
+        let t = f.c.InternGenericType("Base_T", "T")
+        f.Generic(base, t)
+        f.DefAttr(base, Attribute.GENERIC)
+        f.DefAttr(base, Attribute.VIRTUAL)
+        let ty = f.c.GetClassTy(base, [t])
+        f.b.SetNominalType(base, ty)
+        VTableTestMethod(f, ty, "other", "_CN4Base5otherHl", int).EnableAttr(Attribute.VIRTUAL)
+        let method = VTableTestMethod(f, ty, "f", "_CN4Base1fHl", int)
+        method.EnableAttr(Attribute.VIRTUAL)
+        let u = f.c.InternGenericType("Extend_U", "U")
+        f.c.SetGenericBounds(u, [InterfaceType(f, "Bound", f.pkg.name)])
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "ExtendBase")
+        f.DefAttr(ext, Attribute.GENERIC)
+        f.Generic(ext, u)
+        let receiver = f.c.GetClassTy(base, [u])
+        f.b.SetNominalType(ext, receiver)
+        f.Parent(ext, iface)
+
+        let pkg = f.Finish()
+        let pass = ArenaVTable(pkg)
+        pass.CreateDeclarationTables(pkg.definitions, 8)
+        pass.CreateWrapperBodiesForDefs(pkg.definitions)
+        pass.UpdateFuncCall()
+        let tables = f.c.ReadDefinition(ext).vtables
+        let table = f.c.ReadVTable(f.c.DeclarationIdAt(tables, 0))
+        let wrapper = f.c.ReadVirtualMethod(f.c.DeclarationIdAt(table.methods, 0)).implementation
+        @Assert(wrapper != method.id)
+        let body = pkg.GetBody(wrapper).getOrThrow().Freeze(verify: true)
+        for (expr in 0..body.ExprCount()) {
+            if (ArenaExprKind(body.ReadExpr(expr).kind) != ExprKind.INVOKE) { continue }
+            @Expect(body.ReadValue(body.Operand(expr, 0)).meta, method.id)
+            let payload = ArenaExprWords(body, expr)
+            @Expect(payload[1], UInt64(receiver))
+            @Expect(payload[4], 1u64)
+            return
+        }
+        @Fail("expected virtual dispatch in conditional extension wrapper")
+    }
+
+    @TestCase
     public func conditionalExtensionRejectsUnrelatedGenericBound(): Unit {
         let f = Phase5BFixture()
         let parent = InterfaceType(f, "Parent", f.pkg.name)

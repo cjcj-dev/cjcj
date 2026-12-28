@@ -553,6 +553,44 @@ class ArenaClosureConversionTest {
     }
 
     @TestCase
+    func rawArrayClosuresUseStorageTypeAndAdaptBeforeInvoke(): Unit {
+        for (level in [OptimizationLevel.O0, OptimizationLevel.O2]) {
+            let f = ArenaCCFixture()
+            let callback = f.Signature([], f.intType)
+            let array = f.Ref(f.InternType(TypeKind.TYPE_RAWARRAY, [callback]))
+            let (body, entry, p) = f.Define("_C4host", f.Signature([array, callback], f.intType))
+            let index = f.Int(body, entry, 0)
+            let literal = f.Result(body, entry, ExprKind.RAW_ARRAY_LITERAL_INIT, [p[0], p[1], p[1]], f.unit)
+            let write = f.Result(body, entry, ExprKind.INTRINSIC, [p[0], index, p[1]], f.unit,
+                payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET_UNCHECKED))])
+            let read = f.Result(body, entry, ExprKind.INTRINSIC, [p[0], index], callback,
+                payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+            let call = f.Result(body, entry, ExprKind.APPLY, [read], f.intType, payload: ccCall)
+            f.Return(body, body.RootGroup(), entry, call)
+            let opts = GlobalOptions()
+            let _ = opts.SetOptimizationLevel(level)
+            f.Run(opts: opts)
+
+            let raw = f.types.TypeArgument(body.ReadValue(p[0]).typeId, 0)
+            let element = f.types.TypeArgument(raw, 0)
+            let specialized = body.ReadValue(p[1]).typeId
+            @Assert(element != specialized)
+            let initExpr = body.ReadValue(literal).defExpr
+            @Expect(body.ReadValue(body.Operand(initExpr, 1)).typeId, element)
+            @Expect(body.ReadValue(body.Operand(initExpr, 2)).typeId, element)
+            @Expect(body.ReadValue(body.Operand(body.ReadValue(write).defExpr, 2)).typeId, element)
+            @Expect(body.ReadValue(read).typeId, element)
+            let invokes = f.Instructions(body, ExprKind.INVOKE)
+            @Assert(invokes.size, 1)
+            let receiver = body.Operand(invokes[0], 1)
+            @Expect(body.ReadValue(receiver).typeId, specialized)
+            let adapter = body.ReadValue(receiver).defExpr
+            @Expect(ArenaExprKind(body.ReadExpr(adapter).kind), ExprKind.APPLY)
+            @Expect(body.Operand(adapter, 1), read)
+        }
+    }
+
+    @TestCase
     func genericClosureBaseAdaptsThroughFastFactoryAndColdSlowWrapper(): Unit {
         let f = ArenaCCFixture()
         var row = TypeSlot()

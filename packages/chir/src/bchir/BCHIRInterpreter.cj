@@ -12,6 +12,9 @@ public class BCHIRInterpreter {
     public static let INTERNAL_PLAYGROUND_SIZE: Int64 = 20
     public static let EXTERNAL_PLAYGROUND_SIZE: Int64 = 20
 
+    private static let MAX_CALL_DEPTH: Int64 = 1024
+    private static let MAX_STEPS: Int64 = 1_000_000
+
     private let bchir: BCHIR
     private let diag: BasicDiagnosticEngine
     private let is32BitPointer: Bool
@@ -38,10 +41,19 @@ public class BCHIRInterpreter {
         interpStack.ArgsClear()
         currentException = None
         var pc = baseIndex
+        var steps = 0i64
         let code = bchir.GetLinkedByteCode()
         while (pc >= 0 && pc < code.Size()) {
+            if (steps >= MAX_STEPS) {
+                ReportConstEvalException(pc, "constant evaluation exceeded the limit of ${MAX_STEPS} instructions",
+                    limit: true)
+                return IException(InterpreterValue.MakeInvalid())
+            }
+            steps++
             let opCode = OpCodeFromIndex(code.Get(pc))
-            if (IsSmallIntOp(opCode)) {
+            if (opCode == OpCode.JUMP) {
+                pc = code.Get(pc + 1)
+            } else if (IsSmallIntOp(opCode)) {
                 interpStack.ArgsPush(InterpreterValue.MakeInt(IntOpKind(opCode), code.Get(pc + 1)))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.INT64) {
@@ -191,8 +203,6 @@ public class BCHIRInterpreter {
                     return IException(InterpreterValue.MakeInvalid())
                 }
                 pc += 1
-            } else if (opCode == OpCode.JUMP) {
-                pc = code.Get(pc + 1)
             } else if (opCode == OpCode.BRANCH) {
                 let condition = interpStack.ArgsPopIVal()
                 pc = if (IValUtils.IsTruthy(condition)) { code.Get(pc + 1) } else { code.Get(pc + 2) }
@@ -209,9 +219,7 @@ public class BCHIRInterpreter {
                 if (targetFrame == "linker_dummy_abort_function") {
                     return IException(InterpreterValue.MakeInvalid())
                 }
-                interpStack.CtrlPush(ControlState(opCode, interpStack.ArgsSize() - argCount,
-                    pc + 1 + GetOpCodeArgSize(opCode), env.GetBP()))
-                env.StartStackFrame()
+                if (!EnterCall(opCode, pc, argCount)) { return IException(InterpreterValue.MakeInvalid()) }
                 pc = functionValue.GetFunctionIndex()
             } else if (opCode == OpCode.INVOKE || opCode == OpCode.INVOKE_EXC) {
                 let argCount = code.Get(pc + 1)
@@ -224,9 +232,7 @@ public class BCHIRInterpreter {
                         return IException(InterpreterValue.MakeInvalid())
                     }
                     if (let Some(functionIndex) <- FindMethod(receiverObject.GetClassId(), code.Get(pc + 2))) {
-                        interpStack.CtrlPush(ControlState(opCode, interpStack.ArgsSize() - argCount,
-                            pc + 1 + GetOpCodeArgSize(opCode), env.GetBP()))
-                        env.StartStackFrame()
+                        if (!EnterCall(opCode, pc, argCount)) { return IException(InterpreterValue.MakeInvalid()) }
                         pc = functionIndex
                     } else {
                         return IException(InterpreterValue.MakeInvalid())
@@ -410,6 +416,8 @@ public class BCHIRInterpreter {
             } else if (opCode == OpCode.RETURN) {
                 let returnValue = if (interpStack.ArgsSize() == 0) { InterpreterValue.MakeUnit() } else { interpStack.ArgsPopIVal() }
                 if (let Some(state) <- interpStack.CtrlPop()) {
+                    // The linker schedules all constant initializers in one run.
+                    if (interpStack.CtrlSize() == 0) { steps = 0 }
                     env.RestoreStackFrameTo(state.envBP)
                     interpStack.ArgsRemoveAfter(state.argStackPtr)
                     interpStack.ArgsPush(returnValue)
@@ -444,6 +452,18 @@ public class BCHIRInterpreter {
     }
 
     public func GetBCHIR(): BCHIR { return bchir }
+
+    private func EnterCall(opCode: OpCode, pc: Int64, argCount: Int64): Bool {
+        if (interpStack.CtrlSize() >= MAX_CALL_DEPTH) {
+            ReportConstEvalException(pc, "constant evaluation exceeded the recursion depth limit of ${MAX_CALL_DEPTH}",
+                limit: true)
+            return false
+        }
+        interpStack.CtrlPush(ControlState(opCode, interpStack.ArgsSize() - argCount,
+            pc + 1 + GetOpCodeArgSize(opCode), env.GetBP()))
+        env.StartStackFrame()
+        true
+    }
 
     // C++: CHIR/Interpreter/BCHIRInterpreter.cpp:617-650.
     private func InterpretString(text: String): Unit {
@@ -550,7 +570,7 @@ public class BCHIRInterpreter {
     }
 
     // Mirrors C++ BCHIRInterpreter.cpp:774-788.
-    private func ReportConstEvalException(opIndex: Int64, exceptionName: String): Unit {
+    private func ReportConstEvalException(opIndex: Int64, exceptionName: String, limit!: Bool = false): Unit {
         interpreterError = true
         var errorPosition = BasicDefaultPosition
         let applyPosition = bchir.GetLinkedByteCode().GetCodePositionAnnotation(opIndex) ??
@@ -563,6 +583,11 @@ public class BCHIRInterpreter {
             }
         }
         let error = diag.DiagnoseRefactor(BasicDiagKindRefactor.const_eval_exception, errorPosition)
+        // Optimized tail calls can become jumps without a source position.
+        // The diagnostic printer omits notes on locationless errors.
+        if (limit && (errorPosition == BasicDefaultPosition || errorPosition.IsZero())) {
+            error.diagnostic.errorMessage += ": " + exceptionName
+        }
         error.AddNote(exceptionName)
         error.Emit()
     }

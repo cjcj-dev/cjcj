@@ -92,6 +92,8 @@ public class InterpreterStack {
         controlStack.add(state)
     }
 
+    func CtrlSize(): Int64 { controlStack.size }
+
     public func CtrlPop(): Option<ControlState> {
         if (controlStack.isEmpty()) {
             return None

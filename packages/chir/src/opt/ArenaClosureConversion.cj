@@ -63,6 +63,9 @@ private let ccStoreKind = UInt8(ExprKindIndex(ExprKind.STORE))
 private let ccStoreElemRefKind = UInt8(ExprKindIndex(ExprKind.STORE_ELEMENT_REF))
 private let ccTupleKind = UInt8(ExprKindIndex(ExprKind.TUPLE))
 private let ccRawArrayInitKind = UInt8(ExprKindIndex(ExprKind.RAW_ARRAY_INIT_BY_VALUE))
+private let ccRawArrayLiteralKind = UInt8(ExprKindIndex(ExprKind.RAW_ARRAY_LITERAL_INIT))
+private let ccIntrinsicKind = UInt8(ExprKindIndex(ExprKind.INTRINSIC))
+private let ccTryIntrinsicKind = UInt8(ExprKindIndex(ExprKind.TRY_INTRINSIC))
 private let ccSpawnKind = UInt8(ExprKindIndex(ExprKind.SPAWN))
 private let ccTrySpawnKind = UInt8(ExprKindIndex(ExprKind.TRY_SPAWN))
 
@@ -3459,6 +3462,37 @@ private class ArenaClosureConversionPass {
         }
     }
 
+    // Inlining Array<T> operations exposes the RawArray storage ABI. Its
+    // elements can still use the generic base after the result is specialized.
+    private func ArrayAccess(body: ChirBodyReader, expr: ExprId, kind: UInt8): (ChirTypeId, Bool) {
+        var read = false
+        if (kind == ccIntrinsicKind || kind == ccTryIntrinsicKind) {
+            match (ArenaPayloadIntrinsic(body, expr)) {
+                case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED => read = true
+                case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED => ()
+                case _ => return (ARENA_INVALID_ID, false)
+            }
+        }
+        let array = StripRefs(ValueType(body, body.Operand(expr, 0)))
+        if (!ArenaOptKind(types, array, TypeKind.TYPE_RAWARRAY)) { return (ARENA_INVALID_ID, false) }
+        (types.TypeArgument(array, 0), read)
+    }
+
+    private func ReconcileArray(body: ChirFuncArena, expr: ExprId): Unit {
+        let row = body.ReadExpr(expr)
+        let (element, read) = ArrayAccess(body, expr, row.kind)
+        if (!IsClosureClass(element)) { return }
+        if (read) {
+            if (row.result == ARENA_INVALID_ID || !IsGenericBase(element)) { return }
+            let actual = ValueType(body, row.result)
+            if (IsSpecializedBase(actual)) { RewriteResult(body, expr, element, actual, adaptClosure: true) }
+        } else if (row.kind == ccRawArrayLiteralKind) {
+            for (i in 1u32..body.FirstSuccessor(expr)) { CastOperand(body, expr, i, element) }
+        } else {
+            CastOperand(body, expr, 2, element)
+        }
+    }
+
     private func ReconcileOverride(body: ChirFuncArena): Unit {
         let fn = types.ReadFunction(body.FunctionId())
         if (fn.sourceSignature == ARENA_INVALID_ID) { return }
@@ -3623,8 +3657,9 @@ private class ArenaClosureConversionPass {
                                 return
                             }
                         }
-                    } else if (kind == ccRawArrayInitKind) {
-                        let elemTy = ValueType(body, body.Operand(expr, 2))
+                    } else if (kind == ccRawArrayInitKind || kind == ccRawArrayLiteralKind ||
+                        kind == ccIntrinsicKind || kind == ccTryIntrinsicKind) {
+                        let (elemTy, _) = ArrayAccess(body, expr, kind)
                         if (elemTy != ARENA_INVALID_ID && (typeFlags[Int64(elemTy)] & ccReconcileClosure) != 0) {
                             needsReconcile[id] = true
                             return
@@ -3706,11 +3741,8 @@ private class ArenaClosureConversionPass {
                             }
                         }
                     }
-                case ExprKind.RAW_ARRAY_INIT_BY_VALUE =>
-                    if (IsClosureClass(ValueType(body, body.Operand(expr, 2)))) {
-                        let ty = StripRefs(ValueType(body, body.Operand(expr, 0)))
-                        CastOperand(body, expr, 2, types.TypeArgument(ty, 0))
-                    }
+                case ExprKind.RAW_ARRAY_INIT_BY_VALUE | ExprKind.RAW_ARRAY_LITERAL_INIT |
+                    ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC => ReconcileArray(body, expr)
                 case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
                     if (HasClosureOperand(body, expr, 0)) {
                         let execute = ArenaSpawnClosure(body, body.Payload(expr))
