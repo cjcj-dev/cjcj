@@ -11,10 +11,13 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
 import cjcj::meta_transformation.{PluginDiagnostic, PluginDiagSeverity}
 import std.sync.AtomicInt64
+import std.collection.ArrayList
 import cjcj::modules.CjoDiagnostics
 
 public class DiagnosticEngine <: Resource & CjoDiagnostics {
     private let impl: BasicDiagnosticEngine = BasicDiagnosticEngine()
+    let pluginRecords = ArrayList<PluginDiagnosticRecord>()
+    public func getPluginDiagnostics(): Array<PluginDiagnosticRecord> { pluginRecords.toArray() }
     // Ordinal of the next DiagnoseWithoutLocation call; see PositionlessDiagnosticEnd.
     private let positionlessDiagnostics: AtomicInt64 = AtomicInt64(0)
 

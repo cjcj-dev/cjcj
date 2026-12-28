@@ -39,7 +39,7 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { installCjdbRuntime, windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
+import { installCjdbRuntime, installPluginSdk, windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
@@ -1165,6 +1165,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   }
   installCompilerBinaries(out, product, platform, { stage1, host, mingw });
   if (!stage1) {
+    installPluginSdk(source, out, platform, cleanSdkEnvironment(crossSdk || out, hostPlatformKey, env), {
+      compiler: path.join(crossSdk || out, 'bin', 'cjc' + hostExe),
+    });
     const cjo = out + '/share/cjcj/cjo';
     rmrf(cjo);
     copyTree(release, cjo, {

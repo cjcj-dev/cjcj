@@ -8,6 +8,8 @@ import cjcj::meta_transformation.*
 import cjcj::utils.FileUtil
 import std.collection.*
 import std.sort.sort
+import std.convert.*
+import cjcj::option.IsPluginName
 @When[os != "JS"]
 import std.env.{getVariable, getTempDirectory}
 @When[os != "JS"]
@@ -208,7 +210,7 @@ private func CallName(call: CallExpr): String {
     return ""
 }
 
-private func CallTarget(call: CallExpr): Option<Decl> {
+func CallTarget(call: CallExpr): Option<Decl> {
     if (let Some(fn) <- call.resolvedFunction) { return Some(fn) }
     if (let Some(base) <- call.baseFunc) { return base.GetTarget() }
     return None
@@ -246,15 +248,74 @@ private func PluginSummary(pkg: Package, sm: SourceManager): String {
     return ",\"declarations\":${JsonList(decls)},\"calls\":${JsonList(calls)}"
 }
 
-class WasmPluginHost <: CompilerPlugin {
-    private let runner: WasiRunner
+class ProtocolPlugin <: CompilerPlugin {
+    private let send: (String, Array<UInt8>, Array<UInt8>) -> (PluginJson, Array<UInt8>)
+    var v2 = false
+    private var specs = ArrayList<PluginJson>()
 
-    init(path: String) { runner = WasiRunner(path) }
+    init(path: String) {
+        let runner = WasiRunner(path)
+        send = { stage, json, bytes => ReadPluginFrame(runner.invoke(stage, json, bytes)) }
+    }
+
+    init(dispatch: CFunc<(CString) -> CString>) {
+        send = { _, json, _ => (CallNative(dispatch, json), Array<UInt8>()) }
+    }
+
+    private static func CallNative(dispatch: CFunc<(CString) -> CString>, json: Array<UInt8>): PluginJson {
+        var reply = ""
+        try (req = unsafe { LibC.mallocCString(String.fromUtf8(json)) }.asResource()) {
+            let response = unsafe { dispatch(req.value) }
+            if (response.isNull()) { throw IllegalStateException("null native response") }
+            try (result = response.asResource()) {
+                reply = result.value.toString()
+            }
+        }
+        return PluginJsonReader(reply.toArray()).parse()
+    }
+
+    func validate(id: String, options: HashMap<String, String>): Unit {
+        let keys = ArrayList<String>()
+        for (spec in specs) {
+            let key = spec.required("name").stringValue()
+            if (!IsPluginName(key) || keys.contains(key)) { throw IllegalArgumentException("invalid option " + key) }
+            keys.add(key)
+        }
+        for (key in options.keys() where !keys.contains(key)) {
+            let valid = String.join(keys.toArray(), delimiter: ", ")
+            throw IllegalArgumentException("unknown option ${id}:${key} (valid options: ${valid})")
+        }
+        for (spec in specs) {
+            let key = spec.required("name").stringValue()
+            let kind = spec.required("kind").stringValue()
+            if (!options.contains(key) && spec.required("required").boolValue()) {
+                throw IllegalArgumentException("missing required option ${id}:${key}")
+            }
+            var fallback = spec.required("defaultVal").stringValue()
+            if (fallback.isEmpty() && kind == "BOOL") { fallback = "false" }
+            if (fallback.isEmpty() && kind == "INT") { fallback = "0" }
+            let value = options.get(key) ?? fallback
+            let valid = match (kind) {
+                case "BOOL" => value == "true" || value == "false"
+                case "INT" => Int64.tryParse(value).isSome()
+                case "STRING" => true
+                case _ => false
+            }
+            if (!valid) { throw IllegalArgumentException("expected ${kind} for ${id}:${key}, got '${value}'") }
+            options[key] = value
+        }
+    }
+
+    func request(stage: String, ctx: PluginContext, summary: String): PluginJson {
+        let (reply, _) = invoke(stage, context: context(ctx) + summary)
+        if (let Some(err) <- reply.field("failure")) { throw IllegalArgumentException(err.stringValue()) }
+        return reply
+    }
 
     private func invoke(stage: String, context!: String = "", binary!: Array<UInt8> = []): (PluginJson, Array<UInt8>) {
         let json = "{\"abiVersion\":1,\"stage\":\"${stage}\"${context}}".toArray()
         if (json.size > MAX_JSON || binary.size > MAX_CHIR) { throw IllegalArgumentException("plugin input too large") }
-        let (result, bytes) = ReadPluginFrame(runner.invoke(stage, json, binary))
+        let (result, bytes) = send(stage, json, binary)
         if (binary.isEmpty() && !bytes.isEmpty()) { throw IllegalArgumentException("unexpected CHIR output") }
         if (stage != "on-parse" && !result.list("sources").isEmpty()) {
             throw IllegalArgumentException("source patches require on-parse")
@@ -264,6 +325,8 @@ class WasmPluginHost <: CompilerPlugin {
 
     public func describe(): PluginDescriptor {
         let (d, _) = invoke("describe")
+        v2 = d.field("protocol")?.numberValue() == Some(2i64)
+        if (v2) { specs = d.list("options") }
         let abi = d.required("abiVersion").numberValue()
         let stages = d.required("stages").numberValue()
         let priority = d.field("priority")?.numberValue() ?? 0

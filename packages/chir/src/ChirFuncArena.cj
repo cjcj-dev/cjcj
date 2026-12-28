@@ -1196,18 +1196,8 @@ public class ChirFuncArena <: ChirBodyReader {
         row.kind = ordinal
         row.packedLoc = loc
         row.result = result
-        row.inlineCount = UInt8(min(count, 2u32))
-        if (count >= 1) { row.op0 = operands[0] }
-        if (count >= 2) { row.op1 = operands[1] }
-        let overflow = count - UInt32(row.inlineCount)
-        row.extraOpStart = opPool.Reserve(overflow)
-        for (i in 0..Int64(overflow)) { opPool[row.extraOpStart + UInt32(i)] = operands[i + 2] }
         row.flags = ARENA_ATTACHED | ARENA_CONNECTED
-        let wide = count >= UInt32(UInt16.Max)
-        row.extraOpLen = if (wide) { UInt16.Max } else { UInt16(overflow) }
-        row.firstSuccessor = UInt16(min(first, UInt32(UInt16.Max)))
-        if (wide) { row.flags |= ARENA_WIDE }
-        row.payloadIdx = StorePayload(payload, wide, count, first)
+        row = EncodeOperands(row, operands, first, payload)
         let id = exprs.Add(row)
         TrackPayload(kind, Payload(id))
         if (kind == ExprKind.EXCLAVE) { mayHaveNestedExclave = true }
@@ -1222,6 +1212,47 @@ public class ChirFuncArena <: ChirBodyReader {
         for (operand in operands) { AppendUser(operand, id) }
         UpdateEdges(id, block, true)
         return id
+    }
+
+    private func EncodeOperands(old: ExprSlot, operands: Array<ValId>, first: UInt32,
+        payload: Array<UInt64>): ExprSlot {
+        var row = old
+        let count = UInt32(operands.size)
+        row.inlineCount = UInt8(min(count, 2u32))
+        if (count >= 1) { row.op0 = operands[0] }
+        if (count >= 2) { row.op1 = operands[1] }
+        let overflow = count - UInt32(row.inlineCount)
+        row.extraOpStart = opPool.Reserve(overflow)
+        for (i in 0..Int64(overflow)) { opPool[row.extraOpStart + UInt32(i)] = operands[i + 2] }
+        row.flags &= UInt16.Max ^ ARENA_WIDE
+        let wide = count >= UInt32(UInt16.Max)
+        row.extraOpLen = if (wide) { UInt16.Max } else { UInt16(overflow) }
+        row.firstSuccessor = UInt16(min(first, UInt32(UInt16.Max)))
+        if (wide) { row.flags |= ARENA_WIDE }
+        row.payloadIdx = StorePayload(payload, wide, count, first)
+        return row
+    }
+
+    // Preserve the expression/result IDs, exception edges, annotations and location.
+    public func RewriteApply(id: ExprId, callee: ValId, args: Array<ValId>): Unit {
+        Mutable()
+        let row = Active(id)
+        let kind = ArenaExprKind(row.kind)
+        ArenaRequire(kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY, "expected direct call")
+        let first = FirstSuccessor(id)
+        let n = OperandCount(id)
+        let next = [callee].concat(args)
+        for (v in next) {
+            ReadValue(v)
+            ArenaRequire(ArenaValueTag(v) != ARENA_BLOCK && ArenaValueTag(v) != ARENA_GROUP, "invalid call operand")
+        }
+        let edges = Array<ValId>(Int64(n - first), { i => Operand(id, first + UInt32(i)) })
+        let words = Payload(id)
+        let payload = Array<UInt64>(Int64(words.len), { i => WordAt(words, UInt32(i)) })
+        for (i in 0..first) { RemoveUsers(Operand(id, i), id, false) }
+        exprs[id] = EncodeOperands(row, next.concat(edges), UInt32(next.size), payload)
+        for (v in next) { AppendUser(v, id) }
+        TrackPayload(kind, Payload(id))
     }
 
     private func StoreOperand(id: ExprId, index: UInt32, value: ValId): Unit {

@@ -196,7 +196,7 @@ class ToCHIR {
         let options = instance.invocation.globalOptions
         let jobs = if (options.chirDebugOptimizer) { 1i64 } else { Int64(options.GetJobs()) }
         let arena = LowerPackage(options, jobs) ?? return None
-        ClearASTResources()
+        if (!instance.plugins.lowering) { ClearASTResources() }
         return RunLoweredArenaPipeline(arena, jobs)
     }
 

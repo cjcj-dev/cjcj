@@ -36,8 +36,10 @@ public func CreateDecl(builder: FlatBufferBuilder, kind: UInt16, isTopLevel: Boo
     identifier: FlatBufferOffset, identifierPos: ArrayList<UInt8>, attributes: FlatBufferOffset, annotations: FlatBufferOffset,
     ty: UInt32, mangledName: FlatBufferOffset, exportId: FlatBufferOffset, mangledBeforeSema: FlatBufferOffset,
     hash: ArrayList<UInt8>, infoType: UInt8, info: FlatBufferOffset, dependencies: FlatBufferOffset,
-    tyMode!: FlatBufferOffset = 0u32, isRawIdentifier!: Bool = false): FlatBufferOffset {
-    builder.StartTable(21)
+    tyMode!: FlatBufferOffset = 0u32, isRawIdentifier!: Bool = false,
+    pluginMeta!: FlatBufferOffset = 0u32): FlatBufferOffset {
+    builder.StartTable(22)
+    builder.AddOffset(21, pluginMeta)
     builder.AddBool(20, isRawIdentifier, defaultValue: false)
     builder.AddOffset(19, tyMode)
     builder.AddOffset(18, dependencies)

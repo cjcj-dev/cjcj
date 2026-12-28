@@ -54,10 +54,15 @@ private func LoadNativePlugin(path: String, order: Int64): CompilerPlugin {
     let handle = RuntimeHandle(path)
     handle.opened = true
     handle.runtimeManaged = true
+    let dispatch = GetMethodPointer(handle, "cjcj_plugin_v2_dispatch")
+    if (!dispatch.isNull()) {
+        let invoke = CFunc<(CString) -> CString>(dispatch)
+        return ProtocolPlugin(invoke)
+    }
     let entry = GetMethodPointer(handle, "cjcj_plugin_register_v1")
     if (entry.isNull()) {
         if (GetMethodPointer(handle, "executeCHIRPlugins").isNull()) {
-            throw IllegalArgumentException("missing cjcj_plugin_register_v1 or executeCHIRPlugins")
+            throw IllegalArgumentException("missing cjcj_plugin_v2_dispatch, cjcj_plugin_register_v1 or executeCHIRPlugins")
         }
         return LegacyPlugin(path, order)
     }
@@ -78,16 +83,21 @@ private class LoadedPlugin {
             throw IllegalArgumentException("invalid descriptor for '${descriptor.id}' (expected ABI ${PLUGIN_ABI_VERSION})")
         }
         options = (opts.pluginOptions.get(descriptor.id) ?? HashMap<String, String>()).clone()
+        if (let Some(protocol) <- (plugin as ProtocolPlugin) && protocol.v2) {
+            protocol.validate(descriptor.id, options)
+        }
     }
 }
 
 class CompilerPlugins {
     private let ordered = ArrayList<LoadedPlugin>()
     var incremental = true
+    var lowering = false
 
     func load(opts: GlobalOptions, diag: DiagnosticEngine): Bool {
         ordered.clear()
         incremental = true
+        lowering = false
         var current = ""
         try {
             if (opts.enIncrementalCompilation) { opts.pluginFingerprint = PluginFingerprint(opts) }
@@ -95,7 +105,7 @@ class CompilerPlugins {
                 current = input
                 let path = FileUtil.GetAbsPath(input) ?? throw IllegalArgumentException("file not found")
                 let plugin: CompilerPlugin = if (path.endsWith(".wasm")) {
-                    WasmPluginHost(path)
+                    ProtocolPlugin(path)
                 } else {
                     LoadNativePlugin(path, ordered.size)
                 }
@@ -110,6 +120,10 @@ class CompilerPlugins {
 
     func add(plugin: CompilerPlugin, opts: GlobalOptions): Unit {
         let item = LoadedPlugin(plugin, opts)
+        if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2 &&
+            (item.descriptor.stages & (PLUGIN_STAGE_CHIR_PRE_OPT | PLUGIN_STAGE_CHIR_POST_OPT)) != 0) {
+            lowering = true
+        }
         incremental = incremental && item.descriptor.incremental
         // Insert after all equal priorities, preserving command-line order.
         var pos = ordered.size
@@ -135,9 +149,16 @@ class CompilerPlugins {
     }
 
     func parse(ci: CompilerInstance): Bool {
-        if (ordered.isEmpty()) { return true }
         for (pkg in ci.GetSourcePackages()) {
+            for (file in pkg.files) {
+                for (decl in file.decls) { PreservePluginAnnotations(ci.GetSourceManager(), decl) }
+            }
             if (!run(ci, PLUGIN_STAGE_PARSE, pkg.fullPackageName, { plugin, ctx, id =>
+                if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2) {
+                    RunAstHook(ci, pkg, p, ctx, id, true)
+                    AddCurFile(pkg)
+                    return
+                }
                 plugin.onParse(AstPluginContext(ctx, pkg, ci.GetSourceManager(), { file, source =>
                     AddPluginSource(ci, pkg, id, file, source)
                 }))
@@ -150,7 +171,12 @@ class CompilerPlugins {
     func sema(ci: CompilerInstance): Bool {
         if (ordered.isEmpty()) { return true }
         for (pkg in ci.GetSourcePackages()) {
-            if (!run(ci, PLUGIN_STAGE_SEMA, pkg.fullPackageName, { plugin, ctx, _ =>
+            if (lowering) { PreparePluginImports(ci, pkg) }
+            if (!run(ci, PLUGIN_STAGE_SEMA, pkg.fullPackageName, { plugin, ctx, id =>
+                if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2) {
+                    RunAstHook(ci, pkg, p, ctx, id, false)
+                    return
+                }
                 plugin.onSema(SemaPluginContext(ctx, pkg, ci.GetSourceManager(),
                     ci.faithfulSemaInstance.getOrThrow().typeManager))
             })) { return false }
@@ -161,9 +187,12 @@ class CompilerPlugins {
     func chir(ci: CompilerInstance, arena: ChirArenaPackage, stage: UInt32): Option<ChirArenaPackage> {
         if (ordered.isEmpty()) { return Some(arena) }
         let current = [arena]
-        let ok = run(ci, stage, arena.name, { plugin, ctx, _ =>
+        let ok = run(ci, stage, arena.name, { plugin, ctx, id =>
             let hook = ChirPluginContext(ctx, current[0])
-            if (stage == PLUGIN_STAGE_CHIR_PRE_OPT) { plugin.onChirPreOpt(hook) } else { plugin.onChirPostOpt(hook) }
+            if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2) {
+                hook.arena = current[0].Clone()
+                RunIrHook(ci, hook.arena, p, ctx, id, stage == PLUGIN_STAGE_CHIR_PRE_OPT)
+            } else if (stage == PLUGIN_STAGE_CHIR_PRE_OPT) { plugin.onChirPreOpt(hook) } else { plugin.onChirPostOpt(hook) }
             let result = hook.arena
             if (result.name != arena.name || result.literalInit == ARENA_INVALID_ID) {
                 throw IllegalArgumentException("invalid CHIR package")
@@ -178,7 +207,7 @@ class CompilerPlugins {
     }
 }
 
-private func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: String, source: String): Unit {
+func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: String, source: String): Unit {
     if (!IsPluginName(file) || !file.endsWith(".cj")) { throw IllegalArgumentException("invalid generated filename") }
     let path = "__plugins__/${pkg.fullPackageName}/${id}/${file}"
     let sm = ci.GetSourceManager()
@@ -193,4 +222,5 @@ private func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, fil
     ast.indexOfPackage = UInt64(pkg.files.size)
     pkg.files.add(ast)
     AddCurFile(ast)
+    ci.importManager.getOrThrow().IndexGeneratedFile(pkg, ast)
 }

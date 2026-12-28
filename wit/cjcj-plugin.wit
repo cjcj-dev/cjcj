@@ -56,3 +56,100 @@ interface compiler-plugin {
 world plugin {
     export compiler-plugin;
 }
+
+/// Protocol 2 uses the same length-prefixed UTF-8 JSON envelopes as v1.
+/// The binary frame is empty. Native dispatch takes the JSON as a CString.
+/// Symbol and call IDs are opaque and scoped to one invocation. JSON field
+/// names are lowerCamelCase. Recursive values use nested JSON objects on
+/// the wire and indices into the corresponding lists in this logical ABI.
+interface declarative-plugin {
+    use compiler-plugin.{stage-mask, context, diagnostic-severity};
+
+    enum option-type { bool-value, int-value, string-value }
+    record option-spec {
+        name: string,
+        kind: option-type,
+        default-val: string,
+        required: bool,
+        doc: string,
+    }
+    record plugin-meta {
+        protocol: u32,
+        id: string,
+        version: string,
+        abi-version: u32,
+        priority: s32,
+        stages: stage-mask,
+        incremental: bool,
+        options: list<option-spec>,
+    }
+    record span { file: string, start-line: s32, start-col: s32, end-line: s32, end-col: s32 }
+    record related-span { at: span, message: string }
+    record text-edit { at: span, replacement: string }
+    record quick-fix { title: string, edits: list<text-edit> }
+    record diagnostic {
+        severity: diagnostic-severity,
+        code: string,
+        message: string,
+        at: span,
+        related: list<related-span>,
+        fixes: list<quick-fix>,
+        hint: option<string>,
+    }
+    variant const-value {
+        boolean(bool), integer(s64), floating(f64), text(string), ident(string), items(list<u32>),
+    }
+    /// An empty argument name denotes a positional argument.
+    record annotation-info { name: string, args: list<tuple<string, u32>>, at: span }
+    record type-ref { name: string, mangled-name: string, type-args: list<u32>, is-generic: bool }
+    record hidden-param { name: string, type-name: string }
+    record symbol-ref {
+        id: string,
+        name: string,
+        qualified-name: string,
+        mangled-name: string,
+        kind: string,
+        signature: string,
+        at: span,
+        annotations: list<annotation-info>,
+        param-types: list<u32>,
+        return-type: u32,
+        plugin-meta: list<tuple<string, string>>,
+        stable-key: option<s32>,
+        hidden: list<hidden-param>,
+    }
+    record call-site { id: string, caller: string, callee: string, arg-types: list<u32>, at: option<span> }
+    record snapshot {
+        constants: list<const-value>,
+        types: list<type-ref>,
+        declarations: list<symbol-ref>,
+        calls: list<call-site>,
+    }
+    record symbol-meta { id: string, key: string, value: string }
+    variant declaration-patch {
+        file(tuple<string, string>), decl(string), member(tuple<string, string>),
+        body(tuple<string, string>), meta(symbol-meta),
+    }
+    variant ir-expr {
+        method(tuple<string, list<u32>>), static-call(tuple<string, list<u32>>),
+        param(tuple<string, string>), int32(s32), int64(s64), boolean(bool), text(string),
+    }
+    variant ir-patch {
+        param(tuple<string, hidden-param>), before(tuple<string, u32>), after(tuple<string, u32>),
+        append(tuple<string, list<u32>>), rewrite(tuple<string, list<u32>>),
+        replace(tuple<string, string, list<u32>>), meta(symbol-meta),
+    }
+    record ir-patch-plan { diagnostics: list<diagnostic>, expressions: list<ir-expr>, patches: list<ir-patch> }
+    record generator-result { diagnostics: list<diagnostic>, patches: list<declaration-patch> }
+    record checker-result { diagnostics: list<diagnostic>, patches: list<symbol-meta> }
+
+    describe: func() -> plugin-meta;
+    on-parse: func(ctx: context, ast: snapshot) -> generator-result;
+    on-sema: func(ctx: context, ast: snapshot) -> checker-result;
+    on-chir-pre-opt: func(ctx: context, ir: snapshot) -> ir-patch-plan;
+    on-chir-post-opt: func(ctx: context, ir: snapshot) -> ir-patch-plan;
+}
+
+world plugin-v2 {
+    export declarative-plugin;
+}

@@ -361,7 +361,7 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func PerformConditionCompile(): Bool {
-        let ret = getCompileStrategy().ConditionCompile()
+        let ret = getCompileStrategy().ConditionCompile() && SynthesizePluginEntry(this)
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "condcomp")
         }
@@ -370,6 +370,10 @@ public class CompilerInstance <: CompilerStages {
 
     public func PerformImportPackage(): Bool {
         let ret = getCompileStrategy().ImportPackages()
+        if (ret) {
+            importManager.getOrThrow().deferPluginExport = plugins.lowering
+            LinkPluginSDK(this)
+        }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "import")
         }
@@ -748,7 +752,7 @@ public class CompilerInstance <: CompilerStages {
             let pkg = sourcePackagesCHIR.remove(at: 0)
             ret = ret && GenerateCHIRForPkg(pkg)
         }
-        if (ret && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
+        if (ret && !plugins.lowering && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
             try (recorder = ProfileRecorder("AST to CHIR Translation", "ClearASTResources")) {
                 DestroyASTResources()
             }

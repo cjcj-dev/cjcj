@@ -1,14 +1,15 @@
-# Compiler plugins, ABI 1
+# Compiler plugins
 
 The compiler runs each enabled hook in ascending priority, breaking ties by
 command-line order. Parse runs after macro expansion, before reindexing and
 incremental analysis. Sema sees resolved declarations before further desugaring.
 Pre-opt sees the lowered arena before canonicalization. Post-opt sees the
 optimized arena before wire metadata is released and bodies are frozen.
-Stopping compilation early also skips later hooks.
+When a plugin registers an IR hook, interface-only compilation also runs
+lowering so its exported metadata matches a full build.
 
 ```sh
-source /tmp/v009_plugin_sdk/envsetup.sh
+source "$SDK/envsetup.sh"
 python3 tests/plugins/run.py
 ```
 
@@ -18,7 +19,50 @@ the Wasmtime component test. The small WAT probe works with Wasmtime releases
 that cannot execute Cangjie's Wasm exception instructions. The Compose guest
 itself is built from Cangjie with `--target=wasm32-wasi`.
 
-## Native Cangjie
+## Public SDK (protocol 2, ABI 1)
+
+[compose_v2.cj](compose_v2.cj) uses only `import cjcj.plugin.*`. Mark one
+public, default-constructible subclass of `CompilerPlugin` with
+`@CompilerPlugin`. The compiler supplies the entry point and links the
+installed SDK archive for the selected target.
+
+```sh
+d=$(mktemp -d)
+cjc tests/plugins/compose_v2.cj --output-type=dylib -o "$d/compose.so"
+cjc tests/plugins/compose_v2.cj --target=wasm32-wasi -o "$d/compose.wasm"
+```
+
+Use `--plugin "$d/compose.so"` for trusted in-process code or
+`--plugin "$d/compose.wasm"` for a WASI command. Without the marker,
+a WASI main can call `PluginRuntime.run(ComposePlugin())`. A native
+`@C public func cjcj_plugin_v2_dispatch(request: CString): CString`
+can return `PluginRuntime.dispatchNative(ComposePlugin(), request)`.
+The host frees the returned string. A new instance handles each request.
+The descriptor includes `protocol: 2` and the option schema. Boolean values
+are `true` and `false`, and integers must fit in `Int64`. Required options
+must be present. The host fills defaults before calling hooks.
+
+Generator patches create virtual files, extensions, and replacement bodies.
+Use imports already resolved by the package. Sema hooks receive declarations,
+annotations, call sites and symbol metadata. IR hooks receive snapshots
+and return ordered edits with stage-local IDs. Both forms of dispatch use
+the same JSON data. Protocol 2 leaves the binary frame empty. The host
+checks direct calls, applies the plan and verifies the resulting CHIR.
+For hidden parameters it keeps user-visible types in the interface and
+records the lowered signature per declaration. A distinct linkage name
+prevents callers that omit lowering from using the old calling convention.
+Compile both sides of the package boundary with the plugin.
+
+`DiagnosticEngine.getPluginDiagnostics()` returns structured records for
+editor integrations. Coordinates are one-based, with exclusive ends.
+The CLI includes the code, related locations, hint and fix titles.
+[diagnostics_probe.cj](diagnostics_probe.cj) is a compiler client for
+testing the in-process records. Build it with the compiler's module search
+path, archives, runtime shim and LLVM link options. Set
+`CJCJ_DIAGNOSTIC_PROBE` to its absolute executable path for the runner to
+also verify the precise insertion range and replacement for both backends.
+
+## Native Cangjie (protocol 1)
 
 Use the same compiler build, module interfaces, platform ABI and runtime as
 the host. Only load trusted native code. On Linux the executable hosting the
@@ -55,12 +99,12 @@ whose dependencies are already available, since imports and macro expansion
 have run. Compiler diagnostics use the source manager's path and one-based
 line and column. An error stops the pipeline.
 
-The loader checks v1 first. A legacy `executeCHIRPlugins` library runs only at
+The loader checks the v2 dispatcher, then v1 registration. A legacy `executeCHIRPlugins` library runs only at
 pre-opt with priority zero. It must expose `freeSerializedMemory` for an owned
 result. It can also return the borrowed input. Only legacy calls are serialized
 to protect their shared result buffers.
 
-## WASI command binding
+## WASI command binding and protocol 1 frames
 
 [The WIT interface](../../wit/cjcj-plugin.wit) specifies the logical types and
 operations. The v1 transport for both core and component plugins is a WASI

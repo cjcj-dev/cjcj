@@ -87,6 +87,15 @@ extend CjoSignatureMaterializer {
         decl.exportId = reader.StringField(record.table, 30)
         decl.mangledName = reader.StringField(record.table, 28)
         decl.rawMangleName = reader.StringField(record.table, 32)
+        let entries = reader.VectorField(record.table, Int64(MF_DECL_VT_PLUGINMETA))
+        if (entries >= 0) {
+            let meta = HashMap<String, String>()
+            for (i in 0..reader.VectorLength(entries)) {
+                let entry = reader.VectorOffsetElement(entries, i)
+                meta[reader.StringField(entry, 4)] = reader.StringField(entry, 6)
+            }
+            decl.pluginMeta = Some(meta)
+        }
         decl.resolvedMode = FlatMode(reader, record.table, 42)
         let serializedPackage = reader.StringField(record.table, 8)
         decl.fullPackageName = if (serializedPackage.isEmpty()) { packageName } else { serializedPackage }

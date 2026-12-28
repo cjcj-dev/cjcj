@@ -449,6 +449,15 @@ public class PackageFormat_AliasInfo <: Table {
     }
 }
 
+private class PluginSymbolMetaTable <: Table {
+    init(data: Array<UInt8>, pos: Int64) { super(data, pos) }
+
+    func verify(v: VerifierTemplate): Bool {
+        VerifyTableStart(v) && VerifyOffset(v, 4) && v.VerifyString(GetPointer(4)) &&
+            VerifyOffset(v, 6) && v.VerifyString(GetPointer(6)) && v.EndTable()
+    }
+}
+
 // ModuleFormat_generated.h:3854-4223 (Decl). info is DeclInfo union.
 public class PackageFormat_Decl <: Table {
     public init(data: Array<UInt8>, pos: Int64) { super(data, pos) }
@@ -520,6 +529,10 @@ public class PackageFormat_Decl <: Table {
         return VerifyTableStart(verifier) &&
             VerifyField<UInt16>(verifier, MF_DECL_VT_KIND, 2) &&
             VerifyField<Bool>(verifier, MF_DECL_VT_ISTOPLEVEL, 1) &&
+            VerifyOffset(verifier, MF_DECL_VT_PLUGINMETA) &&
+            verifier.VerifyVector(GetPointer(MF_DECL_VT_PLUGINMETA), 4) &&
+            verifier.VerifyVectorOfTables(GetPointer(MF_DECL_VT_PLUGINMETA),
+                {p: Int64, v: VerifierTemplate => PluginSymbolMetaTable(data, p).verify(v)}) &&
             VerifyField<Bool>(verifier, MF_DECL_VT_ISRAWIDENTIFIER, 1) &&
             VerifyOffset(verifier, MF_DECL_VT_FULLPKGNAME) &&
             verifier.VerifyString(GetPointer(MF_DECL_VT_FULLPKGNAME)) &&

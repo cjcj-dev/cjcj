@@ -227,7 +227,8 @@ private class ArenaWireWriter {
                 case 1 /* ANNOTATION_NEED_CHECK_ARRAY_BOUND */ => CreateNeedCheckArrayBound(b, a.bits != 0)
                 case 2 /* ANNOTATION_NEED_CHECK_CAST */ => CreateNeedCheckCast(b, a.bits != 0)
                 case 3 /* ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING */ => Location(location(a.bits))
-                case 7 /* ANNOTATION_LINK_TYPE_INFO */ => CreateLinkTypeInfo(b, Int16(linkType ?? UInt8(a.bits)))
+                // Match ChirArenaPackage.LinkageOf. Only synthesize row linkage when absent.
+                case 7 /* ANNOTATION_LINK_TYPE_INFO */ => CreateLinkTypeInfo(b, Int16(a.bits))
                 case 8 /* ANNOTATION_SKIP_CHECK */ => CreateSkipCheck(b, UInt8(a.bits))
                 case 12 /* ANNOTATION_WRAPPED_RAW_METHOD */ => CreateWrappedRawMethod(b, F(UInt32(a.bits)))
                 case 9 /* ANNOTATION_NEVER_OVERFLOW_INFO */ => CreateNeverOverflowInfo(b, a.bits != 0)

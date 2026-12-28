@@ -615,6 +615,7 @@ public func IsBuiltinAnnotation(moduleName: String, identifier: String): Bool {
 
 public func IsBuiltinAnnotation(moduleName: String, identifier: String, arktsEnabled: Bool,
     wasmJsEnabled!: Bool = false): Bool {
+    if (identifier == "CompilerPlugin") { return true }
     if (identifier == "ConstSafe") {
         return moduleName == "std"
     }

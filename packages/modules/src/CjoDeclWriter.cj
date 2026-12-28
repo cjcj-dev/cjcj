@@ -6,6 +6,7 @@ import cjcj::utils.{CORE_PACKAGE_NAME, STATIC_INIT_FUNC}
 import cjcj::mangle.ASTMangler
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
+import std.sort.sort
 
 extend ASTWriter {
     func SaveDecl(decl: Decl, index: UInt32, isTopLevel: Bool): Unit {
@@ -28,6 +29,22 @@ extend ASTWriter {
         let pkg = file.curPackage.getOrThrow()
         let fileIndex = GetFileIndexInPkg(file, pkg)
         return (SavePackageName(pkg.fullPackageName) + 1u32, fileIndex)
+    }
+
+    private func SavePluginMeta(decl: Decl): FlatBufferOffset {
+        let meta = decl.pluginMeta ?? return 0u32
+        let keys = ArrayList<String>(meta.keys())
+        sort(keys)
+        let entries = ArrayList<FlatBufferOffset>()
+        for (key in keys) {
+            let k = builder.CreateSharedString(key)
+            let v = builder.CreateSharedString(meta[key])
+            builder.StartTable(2)
+            builder.AddOffset(1, v)
+            builder.AddOffset(0, k)
+            entries.add(builder.EndTable())
+        }
+        return builder.CreateVectorOffsets(entries)
     }
 
     private func SaveDeclBody(decl: Decl, index: UInt32, isTopLevel: Bool): Unit {
@@ -101,7 +118,7 @@ extend ASTWriter {
         let offset = CreateDecl(builder, declKind, isTopLevel, fullPkgName, genericDecl, generic, begin, end,
             identifier, identifierPos, attributes, annotations, typeIndex, mangledName, exportId, rawMangle,
             hash, infoType, info, dependencies, tyMode: OptionalMode(decl.resolvedMode),
-            isRawIdentifier: decl.identifier.IsRaw())
+            isRawIdentifier: decl.identifier.IsRaw(), pluginMeta: SavePluginMeta(decl))
         allDecls[Int64(index) - 1] = offset
     }
 

@@ -11,6 +11,7 @@ import {
   ensureDir,
   main,
   parseCliArgs,
+  repo,
   rmrf,
   run,
   runCapture,
@@ -46,7 +47,7 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { requireCompilerInclude } from './lib/sdk-install.mjs';
+import { installPluginSdk, requireCompilerInclude } from './lib/sdk-install.mjs';
 import { stageCrossAstSource } from './compiler/cross-ast.mjs';
 import { stageWindowsMingwLib } from './compiler/windows.mjs';
 import { wasip2Directories, wasip2LinkInputs } from './wasip2/layout.mjs';
@@ -1078,6 +1079,13 @@ async function buildStdPass(options, crossSdk) {
       outputs.push(prefix + 'runtime/lib/' + tuple);
       // Older sources have only the single-profile stdlib builder.
       if (prefix && !cmakeGuest) continue;
+      // Build the command SDK with the same host compiler that produced the
+      // WASI overlay. A packaged cross compiler may not run on the build host.
+      if (!prefix && cross === 'wasm32-wasi' &&
+          fs.existsSync(path.join(sdk, 'modules', platform.tuple, 'cjcj.plugin.cjo'))) {
+        installPluginSdk(repo, sdk, platform, env, { native: false });
+        inputs.push('modules/' + tuple + '/cjcj.plugin.cjo');
+      }
       const archives = fs
         .readdirSync(install + '/' + lib)
         .filter((name) => name.endsWith('.a'))

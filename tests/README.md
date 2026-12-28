@@ -9,6 +9,7 @@
 | 命令 | 输入与覆盖 |
 |---|---|
 | `python3 tests/run.py sdk_build` | 等价于 `node --test tests/sdk_build/*.test.mjs`，覆盖构建、缓存、打包与工作流 |
+| `python3 tests/plugins/run.py` | `tests/plugins` 使用当前 SDK 验证原生、Wasm 编译插件、跨包降级及旧版 ABI |
 | `python3 tests/run.py host` | Linux 上运行 SDK、runtime_shim、脚本自测与写屏障检查器，需 Node.js、Python 3、C/C++ 工具链、MinGW 头文件和 zx 8 |
 | `python3 tests/run.py codegen "$SDK" "$OUT"` | Linux x64 开发 SDK，需 LLVM 头文件、共享库、llvm-dis、llvm-objdump、opt、FileCheck 和 C++ 编译器。逐套件输出到独立子目录 |
 | `python3 tests/run.py primitive_loop_codegen "$SDK" "$OUT"` | 单独验证外部与进程内后端、前端 IR 一致性和 LLVM 断言 |

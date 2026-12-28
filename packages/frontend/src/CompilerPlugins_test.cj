@@ -48,4 +48,29 @@ class CompilerPluginsTest {
             @ExpectThrows[IllegalArgumentException](plugins.add(ParseProbe(bad, log), opts))
         }
     }
+
+    @TestCase
+    func structuredDiagnosticsRetainEditRangesAndRelatedDeclarations(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetSourceManager(SourceManager())
+        let json = """
+            {"diagnostics":[{"severity":"error","code":"COMPOSE001","message":"bad call",
+            "span":{"file":"app.cj","startLine":5,"startCol":20,"endLine":5,"endCol":32},
+            "related":[{"span":{"file":"lib.cj","startLine":9,"startCol":1,"endLine":9,"endCol":50},
+            "message":"Declared here"}],"hint":"Use a composable caller",
+            "fixes":[{"title":"Annotate caller","edits":[{"replacement":"@Composable\\n",
+            "span":{"file":"app.cj","startLine":5,"startCol":1,"endLine":5,"endCol":1}}]}]}]}
+            """
+        ReportPluginReply(diag, "compose", PluginJsonReader(json.toArray()).parse())
+        let record = diag.getPluginDiagnostics()[0]
+        @Expect(record.code, "COMPOSE001")
+        @Expect(record.span.startCol, 20)
+        @Expect(record.span.endCol, 32)
+        @Expect(record.related[0].span.file, "lib.cj")
+        @Expect(record.related[0].span.startLine, 9)
+        @Expect(record.hint.getOrThrow(), "Use a composable caller")
+        let edit = record.fixes[0].edits[0]
+        @Expect(edit.span.startCol, edit.span.endCol)
+        @Expect(edit.replacement, "@Composable\n")
+    }
 }
