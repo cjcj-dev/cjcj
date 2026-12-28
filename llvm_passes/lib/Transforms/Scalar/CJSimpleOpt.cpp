@@ -124,11 +124,10 @@ struct CallRetState {
     }
   }
 
-  // Exact registration contract of isRegisteredSRetCallArgument in
-  // CJRewriteStatepoint.cpp: offset 0 of either an entry-block static,
-  // non-array alloca of SRetTy, or a noalias non-byval sret argument of SRetTy
-  // in a non-wrapper Cangjie GC function. Value parameters that carry a
-  // !cj.param.layouts metadata are never treated as result slots.
+  // Keep memcpy forwarding stricter than statepoint registration. Matching
+  // GC offsets and size suffice for a merge thunk, but this optimization
+  // requires the exact result type and excludes value parameters carrying
+  // !cj.param.layouts metadata.
   static bool isRegisteredGCSRetSlot(Value *Ptr, Type *SRetTy,
                                      const DataLayout &DL) {
     auto *PtrTy = dyn_cast<PointerType>(Ptr->getType());

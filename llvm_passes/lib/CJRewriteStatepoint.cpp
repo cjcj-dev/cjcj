@@ -3239,6 +3239,33 @@ static void stripNonValidDataFromBody(Function &F) {
 /// point of this function is as an extension point for custom logic.
 static bool shouldRewriteStatepointsIn(Function &F) { return F.hasCangjieGC(); }
 
+// MergeFunctions thunks can forward a slot with a different nominal struct
+// type. Registration depends on its allocation size and GC byte offsets.
+static bool hasCompatibleSRetLayout(Type *SlotTy, Type *SRetTy,
+                                    const DataLayout &DL) {
+  if (SlotTy == SRetTy)
+    return true;
+
+  auto *Slot = dyn_cast_or_null<StructType>(SlotTy);
+  auto *Result = dyn_cast<StructType>(SRetTy);
+  if (!Slot || !Result || !Slot->isSized() || !Result->isSized() ||
+      containsGCVector(Slot) || containsGCVector(Result))
+    return false;
+  TypeSize Size = DL.getTypeAllocSize(Slot);
+  if (Size.isScalable() || Size != DL.getTypeAllocSize(Result))
+    return false;
+
+  // The maps also contain non-GC fields, which may differ between types.
+  MapVector<uint64_t, bool> SlotLayout, ResultLayout;
+  if (computeStructTypeOffsets(Slot, SlotLayout, DL) !=
+      computeStructTypeOffsets(Result, ResultLayout, DL))
+    return false;
+  for (auto [Offset, IsGC] : SlotLayout)
+    if (IsGC && !ResultLayout.lookup(Offset))
+      return false;
+  return true;
+}
+
 // Decide whether the result slot is inside the statepoint registration
 // surface.  Aggregate slots are registered by computeStructTypeLayouts, while
 // a slot whose payload is itself a GC pointer participates in pointer
@@ -3248,7 +3275,8 @@ static bool isRegisteredSRetSlot(Value *Base, Type *SRetTy) {
   if (auto *AI = dyn_cast<AllocaInst>(Base))
     return AI->getParent() == &AI->getFunction()->getEntryBlock() &&
            AI->isStaticAlloca() && !AI->isArrayAllocation() &&
-           AI->getAllocatedType() == SRetTy;
+           hasCompatibleSRetLayout(AI->getAllocatedType(), SRetTy,
+                                   AI->getDataLayout());
 
   auto *Arg = dyn_cast<Argument>(Base);
   if (!Arg || !Arg->hasNoAliasAttr() || Arg->hasByValAttr())
@@ -3262,7 +3290,8 @@ static bool isRegisteredSRetSlot(Value *Base, Type *SRetTy) {
 
   auto *ArgPtrTy = dyn_cast<PointerType>(Arg->getType());
   return ArgPtrTy && ArgPtrTy->getAddressSpace() == 0 &&
-         getCJPointeeType(Arg) == SRetTy;
+         hasCompatibleSRetLayout(getCJPointeeType(Arg), SRetTy,
+                                 F->getDataLayout());
 }
 
 static bool isRegisteredSRetCallArgument(Value *Ptr, Type *SRetTy) {
@@ -3316,9 +3345,11 @@ static void diagnoseUnregisteredSRetArguments(Function &F) {
           isRegisteredSRetCallArgument(Call->getArgOperand(ArgNo), SRetTy))
         continue;
 
-      const Function *Callee = Call->getCalledFunction();
+      StringRef CalleeName = "<indirect>";
+      if (const Function *Callee = Call->getCalledFunction())
+        CalleeName = Callee->hasName() ? Callee->getName() : "<unnamed>";
       errs() << "sret-arg-unregistered " << F.getName() << ' '
-             << (Callee ? Callee->getName() : StringRef("<indirect>")) << '\n';
+             << CalleeName << '\n';
       if (RejectUnregisteredSRetArgument)
         report_fatal_error("Cangjie sret argument is not a registered root");
     }
