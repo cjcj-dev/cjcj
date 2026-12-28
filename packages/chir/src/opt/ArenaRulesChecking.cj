@@ -128,9 +128,16 @@ public class ArenaRulesChecking {
         // receives a list once its worker has a finding to keep.
         let findings = Array<Option<ArrayList<ArenaFinding>>>(count, repeat: None)
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
-        let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
-        if (unused) { pkg.EnsureGlobalUses(jobs: jobs) }
+        // Header construction reads declaration metadata only. Build it while
+        // the use index scans bodies, joining before diagnostics consume either.
+        let table = if (unused && headers.isNone() && jobs > 1 && pkg.UsesNeedRebuild()) {
+            let uses = spawn { pkg.EnsureGlobalUses(jobs: jobs - 1) }
+            try { ArenaRuleHeaders(pkg) } finally { uses.get() }
+        } else {
+            if (unused) { pkg.EnsureGlobalUses(jobs: jobs) }
+            headers ?? ArenaRuleHeaders(pkg)
+        }
         let funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = if (unused) { Some(pkg.funcUses) } else { None }
         let arrayNames = ArenaArrayNames(pkg.typeArena.strings)
         let globalConsts = ArenaBuildGlobalConsts(pkg, arrayNames, targetPtrBits)
@@ -159,6 +166,7 @@ public class ArenaRulesChecking {
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
         for (i in 0..count) {
+            if (findings[i].isNone() && constructors[i].isNone()) { continue }
             if (let Some(body) <- pkg.GetBody(UInt32(i))) {
                 if (let Some(list) <- findings[i]) {
                     for (f in list) {

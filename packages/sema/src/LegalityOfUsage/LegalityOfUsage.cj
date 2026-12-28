@@ -805,6 +805,21 @@ private func RunByFileWithTypeManager(
     }
 }
 
+// Duplicate interface checks use declaration identities and substitutions local to
+// each checker. Keep the package memo across files when running sequentially.
+public func CheckDupInterfacesByFile(impl: TypeCheckerImpl, pkg: Package, jobs: Int64): Unit {
+    try (recorder = ProfileRecorder("Post TypeCheck", "CheckInstDupSuperInterfacesEntry")) {
+        if (jobs <= 1 || pkg.files.size <= 1 || !impl.typeManager.CanForkForBody() || impl.diag.isNone()) {
+            impl.CheckInstDupSuperInterfacesEntry(pkg)
+            return
+        }
+        RunByFileWithTypeManager(pkg.files, impl.diag.getOrThrow(), impl.typeManager, jobs,
+            { file, diag, tm =>
+                TypeCheckerImpl(typeManager: tm, diag: Some(diag)).CheckInstDupSuperInterfacesEntry(file)
+            })
+    }
+}
+
 public func CheckLegalityOfUsage(
     ctx: ASTContext,
     pkg: Package,

@@ -1202,6 +1202,15 @@ private class SplitCallGraph {
         }
         var largest: Int64 = 0
         for (i in 0..items.size) {
+            // CFG processing and register allocation make large, branchy bodies
+            // disproportionately expensive at -O2. Weight the indivisible work
+            // before clustering, keeping raw counts for inline import budgets.
+            if (options.adaptiveOptimizedAPC) {
+                let item = items[i]
+                let blocks = Int64(item.body.ReadGroup(item.body.RootGroup()).blockLen)
+                item.backendCost += 3 * SplitMax(0, blocks - 1) +
+                    SplitMax(0, item.exprNum - 256) + SplitMax(0, item.exprNum - 1024)
+            }
             sizes[i] = items[i].backendCost
             rest += sizes[i]
             largest = SplitMax(largest, sizes[i])

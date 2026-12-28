@@ -34,6 +34,23 @@ public open class CjoSignatureMaterializer {
     var packageIndex: Option<CjoPackageIndex> = None
     // Worker-side verify/index result for the buffer being loaded; consumed at most once.
     var prebuiltArtifacts: Option<PrebuiltCjoArtifacts> = None
+    var decodedHeaders = Array<Option<DecodedDeclHeader>>()
+
+    func DecodeHeaders(): Unit {
+        let index = packageIndex ?? return
+        let reader = flat ?? return
+        let rows = Array<Option<DecodedDeclHeader>>(index.state.size, repeat: None)
+        for (i in 0..rows.size) {
+            try {
+                rows[i] = DecodedDeclHeader(this, reader, Int64(index.Row(UInt32(i)).tableOffset))
+            } catch (_: Exception) {
+                // The ordered reader diagnoses invalid fields only if requested.
+                return
+            }
+        }
+        decodedHeaders = rows
+    }
+
     let pendingDecls = ArrayList<UInt32>()
     let pendingExprs = ArrayList<UInt32>()
     let pendingBodyBackfills = ArrayList<(UInt32, FuncDecl, Bool, Int64)>(0)

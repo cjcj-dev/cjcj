@@ -1357,6 +1357,8 @@ public class ChirFuncArena <: ChirBodyReader {
         }
     }
 
+    func HasPendingLiteralRetypes(): Bool { literalRetypes.isSome() }
+
     public func PatchProvisionalIds(maps: ProvisionalIdMaps): Unit {
         if (!provisional) { return }
         let strMap = maps.strMap

@@ -965,10 +965,11 @@ public class ArenaAST2CHIR {
         if (let Some(common) <- commonInput) { BuildDeserializedTable(common) }
         arena.wireMetadata.captureWire = captureWire
         arena.nativeTypeGuards = !opts.interpFullBchir && !opts.target.IsWasm()
-        if (let Some(catalog) <- node.monoCatalog) {
-            mono = Some(ArenaMonoFunctions(arena, catalog, monoTypeManager ?? TypeManager(), options: opts))
-        }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
+        if (let Some(catalog) <- node.monoCatalog) {
+            mono = Some(ArenaMonoFunctions(arena, catalog, monoTypeManager ?? TypeManager(), options: opts,
+                deferAliases: lowerWorkers > 1))
+        }
         // Sema may discover imported instances in worker-dependent order. Their
         // declarations reserve wire IDs before any function bodies are emitted.
         let instances = ArrayList<AstDecl>(clonedDecls)
@@ -981,7 +982,15 @@ public class ArenaAST2CHIR {
         // profile shows where the translation stage spends its time without changing any order.
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C CollectDecls")) {
             RegisterAllSources()
-            CollectImportedDecls(node, instances)
+            let genericImports = ArrayList<MonoItem>()
+            if (lowerWorkers > 1 && (let Some(registry) <- mono)) {
+                registry.BuildAliasesDuring({ => CollectImportedDecls(node, instances, genericImports) })
+            } else {
+                CollectImportedDecls(node, instances, genericImports)
+            }
+            if (let Some(registry) <- mono) {
+                for (item in genericImports) { registry.useGenericSymbol.add(item.mangledName) }
+            }
             CollectDeclsInCurPkg(node)
         }
         let analysisTimer = ProfileRecorder("AST to CHIR Translation", "A2C GlobalDeclAnalysis")
@@ -997,14 +1006,19 @@ public class ArenaAST2CHIR {
             for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
         }
 
+        // Keep the selected shells in catalog order. Default helpers can
+        // refer to later shells, so link them only after registration.
+        let registered = ArrayList<(MonoItem, FuncId)>()
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
                 if (registry.IsLoweredFunction(item)) {
                     let constEvalOnly = item.isConst && registry.useGenericSymbol.contains(item.mangledName)
-                    registry.Register(item, declarations.CreateMonoFunction(item, constEvalOnly))
+                    let fn = declarations.CreateMonoFunction(item, constEvalOnly)
+                    registry.Register(item, fn)
+                    registered.add((item, fn))
                 }
             }
-            registry.LinkDefaultParameters()
+            registry.LinkDefaultParameters(registered)
         }
         PreserveCommonInput(arena)
         let imported = HashSet<FuncId>(arena.srcCodeImportedFuncs)
@@ -1020,12 +1034,8 @@ public class ArenaAST2CHIR {
         }
         for (decl in globalAndMemberFuncs where NeedTranslate(decl)) { schedule(decl) }
         for (decl in localConstFuncs.stableOrderValue) { schedule(decl) }
-        if (let Some(registry) <- mono) {
-            for (item in registry.catalog.funcItems) {
-                if (!registry.IsLoweredFunction(item)) { continue }
-                let fn = registry.Shell(item)
-                if (types.ReadFunction(fn).defined) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
-            }
+        for ((item, fn) in registered) {
+            if (types.ReadFunction(fn).defined) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
         }
         for ((decl, fn) in memberInitializers) {
             EmitInitializer(arena, fn, { trans => trans.LowerMemberInitializer(decl) })
@@ -1121,7 +1131,8 @@ public class ArenaAST2CHIR {
         return funcs
     }
 
-    private func CollectImportedDecls(node: AstPackage, instances: ArrayList<AstDecl>): Unit {
+    private func CollectImportedDecls(node: AstPackage, instances: ArrayList<AstDecl>,
+        genericImports: ArrayList<MonoItem>): Unit {
         currentPackageName = node.fullPackageName
         let mangledNameSet = HashSet<String>()
         let keptByMangledName = HashMap<String, AstDecl>()
@@ -1166,7 +1177,7 @@ public class ArenaAST2CHIR {
                 if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item) &&
                     !decl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
                     if ((item.isConst || !required.RequireInstantiation(decl)) && !CanImportMonoItem(item, decl)) {
-                        registry.useGenericSymbol.add(item.mangledName)
+                        genericImports.add(item)
                     }
                     CollectImportedFuncDeclAndDesugarParams(decl)
                 }
@@ -2084,37 +2095,48 @@ public class ArenaAST2CHIR {
             rootIds.add(decl.objectId)
         }
         let itemCount = items.size
+        if (itemCount == 0) { return }
+        let bodySizes = Array<Int64>(itemCount, repeat: 0)
         let seenGenericFuncs = HashSet<Int64>()
         if (workerCount > 1 && itemCount > 1) {
             let discovered = Array<Option<ArrayList<AstFuncDecl>>>(itemCount, repeat: None)
-            let unique = HashSet<Int64>()
-            let scan = Array<Bool>(itemCount, { i => unique.add(items[i][0].objectId) })
+            // Specializations share their declaration AST. Estimate its size
+            // once, in the worker already responsible for discovering bounds.
+            let first = HashMap<Int64, Int64>()
+            let source = Array<Int64>(itemCount, { i =>
+                let key = items[i][0].objectId
+                if (let Some(index) <- first.get(key)) { return index }
+                first[key] = i
+                i
+            })
             ArenaRunSlotWorkers(itemCount, workerCount, { _ =>
                 { i: Int64 =>
                     let decl = items[i][0]
-                    if (scan[i]) {
+                    if (source[i] == i) {
+                        bodySizes[i] = ArenaASTFunctionBodyEstimate(decl)
                         discovered[i] = DiscoverLoweringGenericBounds(decl, rootIds, localVisits: true)
                     }
                 }
             })
             for (i in 0..itemCount) {
+                bodySizes[i] = bodySizes[source[i]]
                 if (let Some(fns) <- discovered[i]) {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
         } else {
             let sharedSeen = HashSet<Int64>()
-            for ((decl, _, _) in items) {
+            for (i in 0..itemCount) {
+                let decl = items[i][0]
+                bodySizes[i] = ArenaASTFunctionBodyEstimate(decl)
                 if (let Some(fns) <- DiscoverLoweringGenericBounds(decl, rootIds, sharedSeen: Some(sharedSeen))) {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
         }
-        if (itemCount == 0) { return }
         // LPT keeps the largest bodies visible first, while the cursor lets idle
         // workers claim the next body instead of waiting behind a static range.
         // The original item index remains the tie-break and output key.
-        let bodySizes = Array<Int64>(itemCount, { i => ArenaASTFunctionBodyEstimate(items[i][0]) })
         let schedule = Array<Int64>(itemCount, { i => i })
         sort(schedule, by: { left: Int64, right: Int64 =>
             if (bodySizes[left] != bodySizes[right]) {
@@ -2180,16 +2202,29 @@ public class ArenaAST2CHIR {
         }
         let remaps = contexts.map({ ctx => ctx.pool.CommitTo(arena.typeArena) })
         for (i in 0..contexts.size) { chirType.MergeFrom(contexts[i].chirType, remaps[i]) }
+        // Retyped literals can intern constants. Patch those bodies in the
+        // original order, and leave only body-local writes for the workers.
+        for (i in 0..itemCount) {
+            if (let Some(emit) <- output[i] && emit.body.HasPendingLiteralRetypes()) {
+                emit.body.PatchProvisionalIds(remaps[owners[i]])
+            }
+        }
+        ArenaRunSlotWorkers(itemCount, workerCount, { _ =>
+            { i: Int64 =>
+                if (let Some(emit) <- output[i]) {
+                    emit.body.PatchProvisionalIds(remaps[owners[i]])
+                    emit.body.Freeze()
+                }
+            }
+        })
         for (i in 0..itemCount) {
             if (let Some(emit) <- output[i]) {
                 output[i] = None
                 let body = emit.body
                 let id = body.FunctionId()
-                body.PatchProvisionalIds(remaps[owners[i]])
                 for ((block, term) in emit.maybeUnreachable) {
                     arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
                 }
-                body.Freeze()
                 PublishBody(arena, body)
                 directTranslatedCount++
             }

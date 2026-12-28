@@ -605,52 +605,44 @@ public class TypeCheckerImpl {
 
     // C++ src/Sema/TypeChecker.cpp:2694-2722 TypeCheckerImpl::CheckInstDupSuperInterfacesEntry.
     public func CheckInstDupSuperInterfacesEntry(node: Node): Unit {
-        try (recorder = ProfileRecorder("Post TypeCheck", "CheckInstDupSuperInterfacesEntry")) {
-            let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
-            let visitor = Box<(Node) -> VisitAction>({ _: Node => VisitAction.WALK_CHILDREN })
-            visitor.value = { current: Node =>
-                match (current.astKind) {
-                    case ASTKind.PACKAGE =>
-                        if (let Some(pkg) <- (current as Package)) {
-                            for (file in pkg.files) {
-                                let _ = Walker(file, visitPre: visitor.value).Walk()
-                            }
-                            return VisitAction.STOP_NOW
-                        }
+        let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
+        let visitor = { current: Node =>
+            match (current.astKind) {
+                case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
+                    let typeNode = (current as Type).getOrThrow()
+                    if (!Ty.IsTyCorrect(typeNode.GetTy())) {
+                        return VisitAction.SKIP_CHILDREN
+                    }
+                    let typeTarget = GetRealTarget(typeNode.GetTarget())
+                    if ((let None <- typeTarget) || !typeTarget.getOrThrow().IsNominalDecl()) {
                         return VisitAction.WALK_CHILDREN
-                    case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
-                        let typeNode = (current as Type).getOrThrow()
-                        if (!Ty.IsTyCorrect(typeNode.GetTy())) {
-                            return VisitAction.SKIP_CHILDREN
-                        }
-                        let typeTarget = GetRealTarget(typeNode.GetTarget())
-                        if ((let None <- typeTarget) || !typeTarget.getOrThrow().IsNominalDecl()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        return CheckInstDupSuperInterfacesMemoized(
-                            typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
-                    case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
-                        let expr = (current as Expr).getOrThrow()
-                        if (!Ty.IsTyCorrect(expr.GetTy())) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        var target = GetRealTarget(expr.GetTarget())
-                        let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
-                        if ((let None <- target) || instTys.isEmpty()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        if (IsClassOrEnumConstructor(target.getOrThrow())) {
-                            target = target.getOrThrow().outerDecl
-                        }
-                        if ((let None <- target) || !target.getOrThrow().IsNominalDecl()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        return CheckInstDupSuperInterfacesMemoized(
-                            expr, target.getOrThrow(), instTys, true, memo)
-                    case _ => return VisitAction.WALK_CHILDREN
-                }
+                    }
+                    return CheckInstDupSuperInterfacesMemoized(
+                        typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
+                case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
+                    let expr = (current as Expr).getOrThrow()
+                    if (!Ty.IsTyCorrect(expr.GetTy())) {
+                        return VisitAction.WALK_CHILDREN
+                    }
+                    let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
+                    if (instTys.isEmpty()) { return VisitAction.WALK_CHILDREN }
+                    var target = GetRealTarget(expr.GetTarget())
+                    if (target.isNone()) { return VisitAction.WALK_CHILDREN }
+                    if (IsClassOrEnumConstructor(target.getOrThrow())) {
+                        target = target.getOrThrow().outerDecl
+                    }
+                    if ((let None <- target) || !target.getOrThrow().IsNominalDecl()) {
+                        return VisitAction.WALK_CHILDREN
+                    }
+                    return CheckInstDupSuperInterfacesMemoized(
+                        expr, target.getOrThrow(), instTys, true, memo)
+                case _ => return VisitAction.WALK_CHILDREN
             }
-            let _ = Walker(node, visitPre: visitor.value).Walk()
+        }
+        if (let Some(pkg) <- (node as Package)) {
+            for (file in pkg.files) { Walker(file, visitPre: visitor).Walk() }
+        } else {
+            Walker(node, localVisits: typeManager.IsBodyWorker(), visitPre: visitor).Walk()
         }
     }
 

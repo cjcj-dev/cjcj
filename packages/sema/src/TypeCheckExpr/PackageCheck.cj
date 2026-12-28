@@ -168,6 +168,7 @@ extend TypeChecker {
             let instance = impl.ci.getOrThrow()
             let options = instance.globalOptions
             let manager = impl.importManager.getOrThrow()
+            let jobs = if (options.codegenDebugMode) { 1 } else { Int64(options.GetJobs()) }
             for (pkg in pkgs) {
                 let ctx = instance.GetASTContextByPackage(Some(pkg)).getOrThrow()
                 PerformDesugarAfterTypeCheck(impl.typeManager, manager, instance.mangler,
@@ -177,7 +178,7 @@ extend TypeChecker {
                     }), callChecker: Some({ checkCtx: ASTContext, target: Ty, call: CallExpr =>
                         ChkCallExpr(checkCtx, Some(target), call)
                     }), diag: impl.diag)
-                AddOptionBox(impl.typeManager, pkg)
+                AddOptionBox(impl.typeManager, pkg, jobs: jobs)
             }
             if (options.enIncrementalCompilation) {
                 instance.CacheSemaUsage(GetSemanticUsage(impl.typeManager, pkgs))
@@ -189,7 +190,9 @@ extend TypeChecker {
             }
             if ((let Some(diagValue) <- impl.diag) && diagValue.GetErrorCount() == 0u64 && !options.compileCjd) {
                 for (pkg in pkgs) {
-                    let _ = CheckPostTypeCheckInvariants(pkg, diagValue, impl.typeManager, phase: "post-desugar")
+                    CheckDesugarInvariants(pkg, diagValue, impl.typeManager, jobs, { part, diag, tm =>
+                        CheckPostTypeCheckInvariants(part, diag, tm, phase: "post-desugar")
+                    })
                 }
             }
             let saveFileWithAbsPath = options.enableCompileDebug || options.enableCoverage
@@ -616,13 +619,13 @@ extend TypeChecker {
                 CheckOverflow(pkg)
                 let manager = impl.importManager.getOrThrow()
                 if (let Some(diagValue) <- impl.diag) {
-                    let _ = ReportUnusedImports(pkg, diagValue, manager)
+                    let _ = ReportUnusedImports(pkg, diagValue, manager, jobs: PostTypeCheckDiagJobs())
                 } else {
                     let _ = CollectUnusedImports(pkg, manager)
                 }
                 SetConstructorCalls(pkg)
                 // C++ src/Sema/TypeChecker.cpp:2050-2051 checks instantiated duplicate super interfaces.
-                impl.CheckInstDupSuperInterfacesEntry(pkg)
+                CheckDupInterfacesByFile(impl, pkg, PostTypeCheckDiagJobs())
                 // Check legality of usage after sema type completed.
                 // Mirrors C++ TypeChecker.cpp:2053 (CheckLegalityOfUsage).
                 CheckLegalityOfUsage(ctx, pkg)
@@ -717,7 +720,7 @@ extend TypeChecker {
         let options = impl.ci.map({ ci => ci.globalOptions }) ?? GlobalOptions()
         DesugarAfterInstantiation(impl.typeManager, recursivePkgs, pkg,
             exportForTest: options.exportForTest, enableCoverage: options.enableCoverage,
-            implicitUsedDecls: Some(GetImplicitUsedCoreDecls()))
+            implicitUsedDecls: Some(GetImplicitUsedCoreDecls()), jobs: Int64(options.GetJobs()))
     }
 
     private func GetImplicitUsedCoreDecls(): ArrayList<Decl> {

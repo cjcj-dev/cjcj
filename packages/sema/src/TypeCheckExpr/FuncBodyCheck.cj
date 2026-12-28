@@ -60,7 +60,7 @@ extend TypeChecker {
         return retType.modal.map({ m => m.local }) ?? retType.resolvedMode
     }
 
-    private func CheckBodyRetType(ctx: ASTContext, fb: FuncBody): Bool {
+    internal func CheckBodyRetType(ctx: ASTContext, fb: FuncBody): Bool {
         let retType = fb.retType.getOrThrow()
         let retTy = retType.GetTy().getOrThrow()
         if (let None <- fb.body) {
@@ -305,6 +305,9 @@ extend TypeChecker {
         }
         fb.SetTy(funcTy)
 
+        // An explicit, fully resolved signature is unchanged by checking
+        // the block. Foreign functions and inferred returns stay serial.
+        if (bodyPlan.isSome() && SchedulePreparedBlock(ctx, fb)) { return true }
         if (!CheckBodyRetType(ctx, fb)) {
             fb.SetTy(impl.typeManager.GetFunctionTy(
                 paramTys.toArray(), fb.retType.getOrThrow().GetTy().getOrThrow(), cfg: cfg))

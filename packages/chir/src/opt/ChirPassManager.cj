@@ -21,6 +21,7 @@ public class ChirPassManager {
         this.options = options
         this.diag = diag
         this.jobs = jobs
+        arena.passJobs = max(1, jobs)
         this.dump = dump
     }
 

@@ -369,7 +369,12 @@ private func AddOptionBoxHandleReturnExpr(typeManager: TypeManager, returnExpr: 
     }
 }
 
-public func AddOptionBox(typeManager: TypeManager, pkg: Package): Unit {
+public func AddOptionBox(typeManager: TypeManager, pkg: Package, jobs!: Int64 = 1): Unit {
+    if (jobs > 1 && typeManager.CanForkForBody() &&
+        (let Some(parts) <- BuildDisjointPackagePartitions(pkg, jobs))) {
+        RunDesugarWorkers(parts, typeManager, { part, worker => AddOptionBox(worker, part) })
+        return
+    }
     let walker = Walker(pkg, visitPre: { node: Node =>
         match (node.astKind) {
             case ASTKind.VAR_DECL | ASTKind.FUNC_PARAM | ASTKind.PROP_DECL | ASTKind.MACRO_EXPAND_PARAM =>

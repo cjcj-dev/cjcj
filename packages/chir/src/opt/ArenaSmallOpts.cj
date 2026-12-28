@@ -874,7 +874,8 @@ public class ArenaSmallOpts {
     // Peel zero-user bodies, keeping declaration IDs addressable by the wire catalog.
     // All out-of-band roots are collected centrally via CollectExternalReachableRoots.
     public func RunUselessFuncElimination(options: GlobalOptions): Int64 {
-        return RunUselessFuncEliminationWithRoots(CollectExternalReachableRoots(pkg, options))
+        let roots = types.WithReadOnlyTypes({ => CollectExternalReachableRoots(pkg, options) })
+        return RunUselessFuncEliminationWithRoots(roots)
     }
 
     public func RunUselessFuncElimination(compileExecutable!: Bool = false,
@@ -981,6 +982,7 @@ public func CollectExternalReachableRoots(pkg: ChirArenaPackage, compileExecutab
     hostTargets!: HashSet<String> = HashSet<String>()): HashSet<FuncId> {
     let types = pkg.typeArena
     let roots = HashSet<FuncId>()
+    let bodies = pkg.SnapshotBodies()
     func addRoot(id: FuncId): Unit {
         if (id != ARENA_INVALID_ID) { roots.add(id) }
     }
@@ -1006,7 +1008,7 @@ public func CollectExternalReachableRoots(pkg: ChirArenaPackage, compileExecutab
             }
         }
         for (i in 0..row.defaultHelpers.len) { addRoot(types.DeclarationIdAt(row.defaultHelpers, i)) }
-        if ((let Some(body) <- pkg.GetBody(id)) && body.RootGroup() != ARENA_INVALID_ID) {
+        if (Int64(id) < bodies.size && (let Some(body) <- bodies[Int64(id)]) && body.RootGroup() != ARENA_INVALID_ID) {
             let root = body.ReadGroup(body.RootGroup())
             let parameters = ArenaSpan(start: root.paramStart, len: root.paramLen)
             for (i in 0..parameters.len) { addRoot(body.ParameterDefault(body.IdAt(parameters, i))) }
@@ -1033,7 +1035,7 @@ public func CollectExternalReachableRoots(pkg: ChirArenaPackage, compileExecutab
     let usesReflection = PackageUsesReflection(pkg)
     let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
     for (id in 0..types.FunctionCount()) {
-        if (!pkg.HasBody(id) || roots.contains(id)) { continue }
+        if (Int64(id) >= bodies.size || bodies[Int64(id)].isNone() || roots.contains(id)) { continue }
         let fn = types.ReadFunction(id)
         if (IsExternalFunctionRoot(types, fn, compileExecutable, usesReflection, sourceImports.contains(id))) {
             roots.add(id)

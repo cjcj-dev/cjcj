@@ -7,6 +7,7 @@ import cjcj::utils.{AST_PACKAGE_NAME, CORE_PACKAGE_NAME, EraseIf, CJ_D_FILE_EXTE
     SYNC_PACKAGE_NAME, FileUtil, STANDARD_LIBS}
 import cjcj::basic.Range as BasicRange
 import std.collection.*
+import cjcj::utils.{TaskQueue, TaskResult}
 
 private const NO_CJO_HELP_INFO: String =
     "check if the .cjo file of the package exists in CANGJIE_PATH or CANGJIE_HOME, or use " +
@@ -192,16 +193,36 @@ extend ImportManager {
                 }
             }
         }
-        for (i in commonCount..loaders.size) {
-            let loader = loaders[i]
-            let name = loader.GetImportedPackageName()
-            if (!enumerate.contains(name) && names.contains(name)) {
-                loader.ReserveNamedImports(names.get(name).getOrThrow())
-            } else {
-                loader.LoadPackageDecls()
+        let jobs = Int64(globalOptions.GetJobs())
+        let decode = jobs > 1 && !fromLsp && commonCount == 0 && loaders.size > 1
+        try {
+            if (decode) {
+                let tasks = TaskQueue(jobs)
+                let results = ArrayList<TaskResult<Unit>>()
+                for (loader in loaders) {
+                    let name = loader.GetImportedPackageName()
+                    if (enumerate.contains(name) && (loader.packageIndex?.state.size ?? 0) >= 128) {
+                        results.add(tasks.AddTask<Unit>({ => loader.DecodeHeaders() }))
+                    }
+                }
+                tasks.RunAndWaitForAllTasksCompleted()
+                for (result in results) { result.get() }
+            }
+            for (i in commonCount..loaders.size) {
+                let loader = loaders[i]
+                let name = loader.GetImportedPackageName()
+                if (!enumerate.contains(name) && names.contains(name)) {
+                    loader.ReserveNamedImports(names.get(name).getOrThrow())
+                } else {
+                    loader.LoadPackageDecls()
+                }
+            }
+            CjoSignatureMaterializer.CompleteImports(loaders)
+        } finally {
+            if (decode) {
+                for (loader in loaders) { loader.decodedHeaders = Array<Option<DecodedDeclHeader>>() }
             }
         }
-        CjoSignatureMaterializer.CompleteImports(loaders)
         if (!fromLsp) {
             SubstituteImportedTypeAliasTy(packages, globalOptions)
         }

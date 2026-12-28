@@ -7,6 +7,7 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.MakeRange as BasicMakeRange
 import cjcj::basic.Position as BasicPosition
 import cjcj::modules.SemaImportManager
+import cjcj::utils.{TaskQueue, TaskResult}
 
 public class UsedImportTarget <: Hashable & Equatable<UsedImportTarget> {
     public var identifier: String
@@ -63,15 +64,54 @@ private class CheckUnusedImportImpl {
         this.importManager = importManager
     }
 
-    public func Check(): ArrayList<UnusedImportFinding> {
-        CollectUsedPackages(pkg)
+    public func Check(jobs!: Int64 = 1): ArrayList<UnusedImportFinding> {
         CollectNeedCheckImports()
+        if (needCheckImport.isEmpty()) { return findings }
+        if (jobs > 1 && pkg.files.size > 1) {
+            CollectUsedPackagesInParallel(jobs)
+        } else {
+            CollectUsedPackages(pkg)
+        }
         ReportUnusedImports()
         return CloneFindings(findings)
     }
 
-    private func CollectUsedPackages(node: Node): Unit {
-        let walker = Walker(node, visitPre: { curNode: Node =>
+    // Usage is a set union, including for references shared by generated
+    // declarations. Leave import resolution and reporting in source order.
+    private func CollectUsedPackagesInParallel(jobs: Int64): Unit {
+        let queue = TaskQueue(min(jobs, pkg.files.size))
+        let tasks = ArrayList<TaskResult<CheckUnusedImportImpl>>()
+        Walker(pkg, localVisits: true, visitPre: { root =>
+            tasks.add(queue.AddTask<CheckUnusedImportImpl>({ =>
+                let worker = CheckUnusedImportImpl(pkg, importManager)
+                worker.CollectUsedPackages(root, localVisits: true)
+                worker
+            }))
+            VisitAction.SKIP_CHILDREN
+        }).WalkChildren(pkg)
+        queue.RunAndWaitForAllTasksCompleted()
+        for (task in tasks) {
+            let worker = task.get()
+            MergeTargets(usedPackageInAST, worker.usedPackageInAST)
+            for ((file, targets) in worker.usedPackageInFile) {
+                MergeTargets(GetFilePackageMap(usedPackageInFile, (file as File).getOrThrow()), targets)
+            }
+        }
+    }
+
+    private func MergeTargets(dst: HashMap<String, HashSet<UsedImportTarget>>,
+        src: HashMap<String, HashSet<UsedImportTarget>>): Unit {
+        for ((name, targets) in src) {
+            if (let Some(existing) <- dst.get(name)) {
+                for (target in targets) { existing.add(target) }
+            } else {
+                dst[name] = targets
+            }
+        }
+    }
+
+    private func CollectUsedPackages(node: Node, localVisits!: Bool = false): Unit {
+        let walker = Walker(node, localVisits: localVisits, visitPre: { curNode: Node =>
             if (let Some(_) <- (curNode as ImportSpec)) {
                 VisitAction.SKIP_CHILDREN
             } else {
@@ -248,10 +288,8 @@ private class CheckUnusedImportImpl {
     }
 
     private func AddUsedPackage(node: Node): Unit {
-        if (let None <- node.GetTarget()) {
-            return
-        }
-        AddUsedTarget(node, node.GetTarget().getOrThrow())
+        let primary = node.GetTarget() ?? (return)
+        AddUsedTarget(node, primary)
         for (target in node.GetTargets()) {
             AddUsedTarget(node, target.getOrThrow())
         }
@@ -463,9 +501,10 @@ public func CollectUnusedImports(pkg: Package, importManager: SemaImportManager)
 public func ReportUnusedImports(
     pkg: Package,
     diag: BasicDiagnosticEngine,
-    importManager: SemaImportManager
+    importManager: SemaImportManager,
+    jobs!: Int64 = 1
 ): ArrayList<UnusedImportFinding> {
-    let result = CollectUnusedImports(pkg, importManager)
+    let result = CheckUnusedImportImpl(pkg, importManager).Check(jobs: jobs)
     for (finding in result) {
         let range = BasicMakeRange(ToBasicPosition(finding.begin), ToBasicPosition(finding.end))
         let args: Array<String> = [finding.content]

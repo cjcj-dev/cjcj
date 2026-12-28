@@ -375,13 +375,13 @@ public func CheckInvalidRefInCFunc(
     target: Decl,
     diag: BasicDiagnosticEngine
 ): Unit {
-    if (!IsInCFunc(ctx, refExpr) || target.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR)) {
+    if (target.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR)) {
         return
     }
     let isNonStaticMember = !target.TestAttr(Attribute.STATIC) &&
         (target.TestAnyAttr(Attribute.IN_CLASSLIKE, Attribute.IN_STRUCT, Attribute.IN_ENUM) ||
         target.TestAttr(Attribute.IN_EXTEND))
-    if (isNonStaticMember) {
+    if (isNonStaticMember && IsInCFunc(ctx, refExpr)) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_capture_this, refExpr, arguments: ["this"]).Emit()
     }
 }
@@ -1228,9 +1228,9 @@ extend TypeCheckerImpl {
         ma: MemberAccess,
         target: Decl
     ): Unit {
-        let funcSrc = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, ma.scopeName)
         if ((let Some(baseExpr) <- ma.baseExpr) && (let Some(re) <- (UnwrapParenExpr(baseExpr) as RefExpr)) &&
-            (let Some(funcSymbol) <- funcSrc)) {
+            (re.isThis || re.isSuper) &&
+            (let Some(funcSymbol) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, ma.scopeName))) {
             let isThisOrSuper = re.GetTy().isSome() && (re.isThis || re.isSuper)
             if (re.isThis) {
                 let accessStructLeftValue = ma.TestAttr(Attribute.LEFT_VALUE) && re.GetTy().isSome() &&
@@ -1400,10 +1400,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
     if (re.isThis || re.isSuper) {
         return true
     }
-    if (let None <- TypeCheckReferencePrimaryTargetOfRefExpr(re)) {
-        return true
-    }
-    var decl = TypeCheckReferencePrimaryTargetOfRefExpr(re).getOrThrow()
+    var decl = TypeCheckReferencePrimaryTargetOfRefExpr(re) ?? return true
     if (decl.astKind == ASTKind.PACKAGE_DECL) {
         return true
     }
@@ -1413,7 +1410,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
         }
     }
     // C++ src/Sema/TypeCheckReference.cpp:600-608 CheckAccessLegalityOfRefExpr.
-    if (let Some(funcSrc) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, re.scopeName)) {
+    if (decl.IsFuncOrProp() && (let Some(funcSrc) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, re.scopeName))) {
         if (let Some(outerFd) <- (funcSrc.node.getOrThrow() as FuncDecl)) {
             let accessStructLeftValue = re.TestAttr(Attribute.LEFT_VALUE) && outerFd.funcBody.isSome() &&
                 outerFd.funcBody.getOrThrow().parentStruct.isSome()

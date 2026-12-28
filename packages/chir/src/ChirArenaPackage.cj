@@ -14,6 +14,8 @@ public class ChirArenaPackage {
     public let codegenSourceImports = HashSet<FuncId>()
     // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
     var nativeTypeGuards = false
+    // Late package passes run outside ChirPassManager but share its job limit.
+    var passJobs = 1i64
     let localFrozenFuncs = HashSet<FuncId>()
     private var gcLeafFunctions = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
