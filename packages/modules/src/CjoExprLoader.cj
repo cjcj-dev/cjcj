@@ -31,8 +31,10 @@ private func FlatToStringKind(value: UInt8): StringKind {
 
 extend CjoSignatureMaterializer {
     private func RecordExpr(wire: UInt32, expr: Expr): Unit {
+        let wasEmpty = !HasPendingWork()
         allLoadedExprs.add(wire, expr)
         pendingExprs.add(wire)
+        if (wasEmpty) { NotifyPendingReady() }
     }
 
     // Generic LoadExpr<Expr> entry: loads the raw expr then applies the C++ dummy-RefExpr wrap when
