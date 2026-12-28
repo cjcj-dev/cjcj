@@ -5,6 +5,7 @@ import std.collection.*
 import cjcj::utils.OverflowStrategyIndex
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 import cjcj::ast.ASTKind
+import cjcj::ast.NameReferenceExpr as AstNameReferenceExpr
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::ast.BinaryExpr as AstBinaryExpr
 import cjcj::ast.Block as AstBlock
@@ -126,7 +127,16 @@ extend Translator {
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateRefExpr.cpp:350-421.
-    private func TranslateGlobalOrLocalFuncRef(refExpr: AstRefExpr, originalFunc: IrVal): IrVal {
+    internal func TranslateGlobalOrLocalFuncRef(refExpr: AstNameReferenceExpr, originalFunc: IrVal): IrVal {
+        if (ArenaValueTag(originalFunc.id) == ARENA_LOCAL && !refExpr.instTys.isEmpty()) {
+            let signature = TranslatorAST.RequireFuncType(pool, TranslateType(refExpr))
+            let args = ArrayList<ChirTypeId>()
+            for (ty in refExpr.instTys) { args.add(TranslateType(ty)) }
+            let fd = (refExpr.GetTarget().getOrThrow() as AstFuncDecl).getOrThrow()
+            let info = FaithfulInstCalleeInfo(ARENA_INVALID_ID, ARENA_INVALID_ID,
+                ArrayList<ChirTypeId>(ParamTypesOf(pool, signature)), ReturnTypeOf(pool, signature), args, false, fd)
+            return WrapMemberMethodByLambda(fd, info, None, ref: refExpr)
+        }
         let decl = refExpr.GetTarget().flatMap({ target => globalSymbolTable.TryGet(target) })
             .flatMap({ value => value.FunctionId() })
         let outerDeclaredTypes = if (let Some(fn) <- decl) { DeclaredTypes(fn) } else { LocalDeclaredTypes(originalFunc) }

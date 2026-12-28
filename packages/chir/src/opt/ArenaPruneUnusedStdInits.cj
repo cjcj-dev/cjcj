@@ -212,86 +212,20 @@ public class ArenaPruneUnusedStdInits {
             scanGlobal(gvId)
         }
 
-        // Scan every live function body (excluding the imports-init helpers themselves).
-        for (fnId in 0..pkg.FunctionCount()) {
-            if (importsFuncs.contains(fnId)) { continue }
-            let body = pkg.GetBody(fnId) ?? continue
-            scanFunc(fnId)
-            for (v in 0..body.ValueCount()) {
-                let valId = body.ValueIdAt(v)
-                if (ArenaValueTag(valId) == ARENA_PARAMETER) {
-                    scanType(body.ReadValue(valId).typeId)
-                }
+        // Only collect direct references in workers. The recursive walk of
+        // signatures, supertypes and definitions still visits each ID once.
+        if (usedPackages.contains(REFLECT_PACKAGE_NAME)) { return 0 }
+        let refs = Array<PruneReferences>(pkg.passJobs, { _ => PruneReferences() })
+        ArenaForEachFunctionWorker(pkg, pkg.passJobs, { w =>
+            { id: FuncId, body: ChirFuncArena =>
+                if (!importsFuncs.contains(id)) { refs[w].Scan(id, body) }
             }
-            for (b in 0..body.BlockCount()) {
-                if (body.ReadBlock(b).group == ARENA_INVALID_ID) { continue }
-                let catches = body.CatchTypes(b)
-                for (k in 0..catches.len) {
-                    scanType(body.IdAt(catches, k))
-                }
-            }
-            if (usedPackages.contains(REFLECT_PACKAGE_NAME)) {
-                return 0
-            }
-            for (e in 0..body.ExprCount()) {
-                if (body.IsDeleted(e)) { continue }
-                let row = body.ReadExpr(e)
-                if (row.result != ARENA_INVALID_ID) {
-                    scanType(body.ReadValue(row.result).typeId)
-                }
-                let opCount = body.OperandCount(e)
-                for (i in 0..opCount) {
-                    let opId = body.Operand(e, i)
-                    let op = body.ReadValue(opId)
-                    if (op.typeId != ARENA_INVALID_ID) { scanType(op.typeId) }
-                    let opTag = ArenaValueTag(opId)
-                    if (opTag == ARENA_FUNCTION) {
-                        scanFunc(op.meta)
-                    } else if (opTag == ARENA_GLOBAL) {
-                        scanGlobal(op.meta)
-                    }
-                }
-                let kind = ArenaExprKind(row.kind)
-                let payload = body.Payload(e)
-                match (kind) {
-                    case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE |
-                         ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE |
-                         ExprKind.INSTANCEOF | ExprKind.GET_RTTI_STATIC =>
-                        if (payload.len > 0) {
-                            scanType(UInt32(body.WordAt(payload, 0)))
-                        }
-                    case ExprKind.APPLY | ExprKind.TRY_APPLY |
-                         ExprKind.INVOKE | ExprKind.TRY_INVOKE |
-                         ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC =>
-                        if (payload.len > 0) {
-                            let span = ArenaSpan.Unpack(body.WordAt(payload, 0))
-                            for (k in 0..span.len) { scanType(body.IdAt(span, k)) }
-                        }
-                        if (payload.len > 1) {
-                            let thisTy = UInt32(body.WordAt(payload, 1))
-                            if (thisTy != ARENA_INVALID_ID) { scanType(thisTy) }
-                        }
-                    case ExprKind.GET_INSTANTIATE_VALUE |
-                         ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
-                        if (payload.len > 0) {
-                            let span = ArenaSpan.Unpack(body.WordAt(payload, 0))
-                            for (k in 0..span.len) { scanType(body.IdAt(span, k)) }
-                        }
-                    case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
-                        if (payload.len > 0) {
-                            let spawned = UInt32(body.WordAt(payload, 0))
-                            if (spawned != ARENA_INVALID_ID) { scanFunc(spawned) }
-                        }
-                    case _ => ()
-                }
-                if (usedPackages.contains(REFLECT_PACKAGE_NAME)) {
-                    return 0
-                }
-            }
-        }
-
-        if (usedPackages.contains(REFLECT_PACKAGE_NAME)) {
-            return 0
+        })
+        for (worker in refs) {
+            for (id in worker.funcIds) { scanFunc(id) }
+            for (id in worker.globalIds) { scanGlobal(id) }
+            for (id in worker.typeIds) { scanType(id) }
+            if (usedPackages.contains(REFLECT_PACKAGE_NAME)) { return 0 }
         }
 
         // 3. Prune calls to unused pure std.* package initializers and sync dependentInitPackages.
@@ -326,5 +260,80 @@ public class ArenaPruneUnusedStdInits {
             }
         }
         return prunedCount
+    }
+}
+
+private class PruneReferences {
+    let typeIds = HashSet<ChirTypeId>()
+    let funcIds = HashSet<FuncId>()
+    let globalIds = HashSet<GlobalId>()
+
+    func Scan(fnId: FuncId, body: ChirFuncArena): Unit {
+        funcIds.add(fnId)
+        for (v in 0..body.ValueCount()) {
+            let valId = body.ValueIdAt(v)
+            if (ArenaValueTag(valId) == ARENA_PARAMETER) {
+                typeIds.add(body.ReadValue(valId).typeId)
+            }
+        }
+        for (b in 0..body.BlockCount()) {
+            if (body.ReadBlock(b).group == ARENA_INVALID_ID) { continue }
+            let catches = body.CatchTypes(b)
+            for (k in 0..catches.len) {
+                typeIds.add(body.IdAt(catches, k))
+            }
+        }
+        for (e in 0..body.ExprCount()) {
+            if (body.IsDeleted(e)) { continue }
+            let row = body.ReadExpr(e)
+            if (row.result != ARENA_INVALID_ID) {
+                typeIds.add(body.ReadValue(row.result).typeId)
+            }
+            let opCount = body.OperandCount(e)
+            for (i in 0..opCount) {
+                let opId = body.Operand(e, i)
+                let op = body.ReadValue(opId)
+                if (op.typeId != ARENA_INVALID_ID) { typeIds.add(op.typeId) }
+                let opTag = ArenaValueTag(opId)
+                if (opTag == ARENA_FUNCTION) {
+                    funcIds.add(op.meta)
+                } else if (opTag == ARENA_GLOBAL) {
+                    globalIds.add(op.meta)
+                }
+            }
+            let kind = ArenaExprKind(row.kind)
+            let payload = body.Payload(e)
+            match (kind) {
+                case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE |
+                     ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE |
+                     ExprKind.INSTANCEOF | ExprKind.GET_RTTI_STATIC =>
+                    if (payload.len > 0) {
+                        typeIds.add(UInt32(body.WordAt(payload, 0)))
+                    }
+                case ExprKind.APPLY | ExprKind.TRY_APPLY |
+                     ExprKind.INVOKE | ExprKind.TRY_INVOKE |
+                     ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC =>
+                    if (payload.len > 0) {
+                        let span = ArenaSpan.Unpack(body.WordAt(payload, 0))
+                        for (k in 0..span.len) { typeIds.add(body.IdAt(span, k)) }
+                    }
+                    if (payload.len > 1) {
+                        let thisTy = UInt32(body.WordAt(payload, 1))
+                        if (thisTy != ARENA_INVALID_ID) { typeIds.add(thisTy) }
+                    }
+                case ExprKind.GET_INSTANTIATE_VALUE |
+                     ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                    if (payload.len > 0) {
+                        let span = ArenaSpan.Unpack(body.WordAt(payload, 0))
+                        for (k in 0..span.len) { typeIds.add(body.IdAt(span, k)) }
+                    }
+                case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
+                    if (payload.len > 0) {
+                        let spawned = UInt32(body.WordAt(payload, 0))
+                        if (spawned != ARENA_INVALID_ID) { funcIds.add(spawned) }
+                    }
+                case _ => ()
+            }
+        }
     }
 }

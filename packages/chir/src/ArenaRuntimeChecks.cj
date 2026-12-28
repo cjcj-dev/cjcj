@@ -104,17 +104,22 @@ private class ArenaStaticCallConstraints {
         reported.clear()
         pending.clear()
         staticPending.clear()
-        let bodies = ArenaBodies(pkg)
         let types = pkg.typeArena
         let recursive = ArenaAttr(recursiveAttr)
         let local = if (writeBarrier) { ArenaAttr(Attribute.NO_WRITE_BARRIER) } else { 0u64 }
-        if (!bodies.any({ body => (types.ReadFunction(body.FunctionId()).attrHigh & (recursive | local)) != 0 })) {
-            return
-        }
+        let attrsById = Array<UInt64>(Int64(types.FunctionCount()), repeat: 0)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, pkg.passJobs, { id, body =>
+                if (body.RootGroup() != ARENA_INVALID_ID) {
+                    attrsById[Int64(id)] = types.ReadFunction(id).attrHigh & (recursive | local)
+                }
+            })
+        })
+        // DFS order determines the first diagnostic path to shared callees.
         let scannedRecursiveFuncs = HashSet<FuncId>()
-        for (body in bodies) {
-            let id = body.FunctionId()
-            let attrs = types.ReadFunction(id).attrHigh
+        for (i in 0..attrsById.size where attrsById[i] != 0) {
+            let id = UInt32(i)
+            let attrs = attrsById[i]
             if ((attrs & recursive) != 0) {
                 Visit(pkg, id, id, ArenaConstraintName(types, id), HashSet<FuncId>(), HashSet<FuncId>(),
                     scannedRecursiveFuncs)

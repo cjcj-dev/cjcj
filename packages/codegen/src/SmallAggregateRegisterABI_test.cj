@@ -132,6 +132,46 @@ class SmallAggregateRegisterABITest {
         } finally { module.Clear() }
     }
 
+    @TestCase func splitIndexRejectsDuplicateNamesAndBorrowedCallers(): Unit {
+        let unit = fixture.GetUnitTy()
+        let direct = Function("localTarget", [], unit)
+        let duplicate = Function("duplicate", [], unit)
+        let shared = Function("sharedTarget", [], unit)
+        for (fn in [direct, duplicate, shared]) {
+            MakePrivate(fn)
+            CGGroup(fn).Block().Exit()
+        }
+        let _ = Function("duplicate", [], unit) // A bodyless declaration still aliases the symbol.
+        let caller = Function("caller", [], unit)
+        let entry = CGGroup(caller).Block()
+        entry.Apply(unit, direct)
+        entry.Apply(unit, duplicate)
+        entry.Exit()
+        let borrowed = Function("borrowed", [], unit)
+        let other = CGGroup(borrowed).Block()
+        other.Apply(unit, shared)
+        other.Exit()
+
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.target.os = OSType.LINUX
+        let ctx = TestCodeGenContext(FrozenPackage(fixture.pkg), options, false, DiagnosticEngine())
+        try {
+            let index = ArenaOwnerIndex()
+            let parts = CHIRSplitter(ctx).SplitCHIRPackage(index)
+            @Assert(parts.size, 1)
+            let consumer = SubCHIRPackage(2, index: 1)
+            consumer.AddImportedInlineFunc(borrowed)
+            parts.add(consumer)
+            ctx.SetArenaOwners(parts, index: Some(index))
+            @Expect(ctx.UsesSmallAggregateRegisterABI(direct.id))
+            @Expect(!ctx.UsesSmallAggregateRegisterABI(duplicate.id))
+            @Expect(!ctx.UsesSmallAggregateRegisterABI(shared.id))
+            @Expect(ctx.IsArenaDefinition(duplicate.id))
+        } finally { ctx.Clear() }
+    }
+
     @TestCase func pairUsesDirectApplyOnX86(): Unit {
         let i64 = fixture.GetInt64Ty()
         CheckDirect(Record("Pair", [i64, i64]), i64, ArchType.X86_64)

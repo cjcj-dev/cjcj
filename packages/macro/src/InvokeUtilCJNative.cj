@@ -27,6 +27,7 @@ extend MacroCall {
             }
             return false
         }
+        libraryVersion = handle.libraryVersion
         SetOpenedLibHandles(handle)
         if (let Some(message) <- EnsureMacroHostDispatchRegistered()) {
             status = MacroEvalStatus.FAIL

@@ -379,6 +379,21 @@ private func preCheckCheckRedefinitionInDeclHelper(
                 continue
             }
         }
+        if ((let Some(owner) <- sym.node.flatMap({ node => node as InheritableDecl })) &&
+            (let Some(generic) <- owner.GetGeneric())) {
+            let check = { member: Decl =>
+                for (param in generic.typeParameters) {
+                    if (param.identifier.Val() != "_" && param.identifier.Val() == member.identifier.Val()) {
+                        DiagRedefinitionWithFoundNode(diag, member, param)
+                        break
+                    }
+                }
+            }
+            for (member in owner.GetMemberDecls()) { check(member) }
+            if (let Some(en) <- (owner as EnumDecl)) {
+                for (ctor in en.constructors) { check(ctor) }
+            }
+        }
         preCheckCollectDeclMapAndCheckRedefinitionForOneSymbol(
             ctx, diag, sym, Names(sym.name, GetScopeNameWithoutTail(sym.scopeName)))
     }

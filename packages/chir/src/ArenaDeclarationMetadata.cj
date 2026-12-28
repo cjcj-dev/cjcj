@@ -96,7 +96,7 @@ func ArenaProjectLiveWirePackage(pkg: ChirArenaPackage, phase: Option<UInt8>,
     }
     let result = ChirArenaWirePackage(wire.name, types, functions.toArray(), globals: globals.toArray(),
         definitions: definitions.toArray(), initFunc: wire.initFunc, literalInit: wire.literalInit,
-        access: wire.access, phase: phase ?? wire.phase, path: wire.path)
+        moduleAsm: wire.moduleAsm, access: wire.access, phase: phase ?? wire.phase, path: wire.path)
     result.metadata = wire.metadata
     return result
 }

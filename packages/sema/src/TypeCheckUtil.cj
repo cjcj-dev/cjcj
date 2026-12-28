@@ -569,6 +569,12 @@ public func GetParamTys(fd: FuncDecl, typeManager!: Option<TypeManager> = None):
     return ArrayList<Ty>()
 }
 
+public func UnwrapParenType(node: Type): Type {
+    var inner = node
+    while (let Some(paren) <- (inner as ParenType)) { inner = paren.innerType ?? break }
+    return inner
+}
+
 public func GetRealTarget(decl: Option<Decl>): Option<Decl> {
     if (let Some(value) <- decl) {
         // Hot path (every resolved RefType/RefExpr/MemberAccess): a non-alias decl resolves to itself, so skip the
@@ -620,7 +626,7 @@ private func GetRealTargetVisit(decl: Decl, visited: HashSet<String>): Decl {
     if (let Some(aliasDecl) <- (decl as TypeAliasDecl)) {
         if (!aliasDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
             if (let Some(typeNode) <- aliasDecl.typeNode) {
-                if (let Some(realTarget) <- typeNode.GetTarget()) {
+                if (let Some(realTarget) <- UnwrapParenType(typeNode).GetTarget()) {
                     return GetRealTargetVisit(realTarget, visited)
                 }
             }

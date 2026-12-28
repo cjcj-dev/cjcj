@@ -942,6 +942,14 @@ public func CheckImmutableInheritance(
     }
     let interfaceDecl = (target as InterfaceDecl).getOrThrow()
     for (member in interfaceDecl.GetMemberDecls()) {
+        if (let Some(fd) <- (member as FuncDecl) && !decl.GetTy().getOrThrow().IsEnum() &&
+            IsIndexAssignmentOperator(fd)) {
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_interface_is_not_extendable,
+                decl, arguments: [interfaceDecl.identifier.Val()])
+            builder.AddNote("interface '" + interfaceDecl.identifier.Val() + "' contains index assignment operator '[]'")
+            builder.Emit()
+            return false
+        }
         if (member.astKind == ASTKind.PROP_DECL && member.TestAttr(Attribute.MUT)) {
             let builder = DiagnoseRefactor(diag,
                 BasicDiagKindRefactor.sema_interface_is_not_extendable,

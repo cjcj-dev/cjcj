@@ -324,6 +324,8 @@ public open class GlobalOptions <: Option {
     public var outputObjCGenDir: String = ""
     public let importPaths: ArrayList<String>
     public let pluginPaths: ArrayList<String>
+    public let pluginOptions = HashMap<String, HashMap<String, String>>()
+    public var pluginFingerprint: String = ""
     public let commonPartCjos: ArrayList<String>
     public let commonPartChirs: ArrayList<String>
     public var enIncrementalCompilation: Bool = false
@@ -574,6 +576,8 @@ public open class GlobalOptions <: Option {
         outputObjCGenDir = other.outputObjCGenDir
         importPaths = other.importPaths.clone()
         pluginPaths = other.pluginPaths.clone()
+        for ((id, values) in other.pluginOptions) { pluginOptions[id] = values.clone() }
+        pluginFingerprint = other.pluginFingerprint
         commonPartCjos = other.commonPartCjos.clone()
         commonPartChirs = other.commonPartChirs.clone()
         enIncrementalCompilation = other.enIncrementalCompilation
@@ -2021,7 +2025,7 @@ public open class GlobalOptions <: Option {
         ]
         let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
         if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !adaptiveIncrementalAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
-            !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
+            pluginFingerprint.isEmpty() && !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
             return compileArgs
         }
         let args = ArrayList<String>(compileArgs)
@@ -2029,6 +2033,7 @@ public open class GlobalOptions <: Option {
         if (adaptiveUnoptimizedAPC) { args.add("adaptive-unoptimized-apc", at: args.size - 1) }
         if (adaptiveIncrementalAPC) { args.add("adaptive-incremental-apc", at: args.size - 1) }
         if (IsCangjieRuntimeABI()) { args.add("runtime-abi=cangjie", at: args.size - 1) }
+        if (!pluginFingerprint.isEmpty()) { args.add("plugins-sha256=" + pluginFingerprint) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
         if (let Some(tf) <- targetFeatures) {

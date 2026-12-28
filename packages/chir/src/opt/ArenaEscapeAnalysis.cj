@@ -68,7 +68,6 @@ private const ESCAPE_GRAPH_ITERATIONS: Int64 = 64
 private const ESCAPE_GRAPH_INSERT_ATTEMPTS: Int64 = 65_536
 private const ESCAPE_SCC_ITERATIONS: Int64 = 16
 // Below this many independent functions per level, spawning costs more than it saves.
-private const ESCAPE_PARALLEL_MIN_FUNCTIONS: Int64 = 8
 private const ESCAPE_LAYOUT_DEPTH: Int64 = 16
 private const ESCAPE_FIELD_LIMIT: UInt32 = 16
 private const ESCAPE_ANY_PROJECTION: UInt32 = ESCAPE_FIELD_LIMIT
@@ -177,8 +176,8 @@ public class ArenaEscapeAnalysis {
     // depend only on its body and the summaries of its direct callees, which all
     // sit at lower levels, so the result matches the sequential bottom-up walk.
     // Workers share `summaries` read-only and results are published in
-    // component order. Recursive components iterate on shared summaries and stay
-    // sequential after the parallel leaves of their level.
+    // component order. Within a recursive component each round reads only
+    // the previous round, with a barrier before publishing the next summaries.
     public static func AnalyzePackage(pkg: ChirArenaPackage, closedOnly!: Bool = false,
         closedExecutableFunctions!: Option<HashSet<FuncId>> = None, jobs!: Int64 = 1): ArenaEscapeAnalysis {
         let analysis = ArenaEscapeAnalysis()
@@ -189,96 +188,79 @@ public class ArenaEscapeAnalysis {
         let included = { id: FuncId =>
             !closedOnly || IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)
         }
-        if (workers == 1) {
-            for (component in components) { analysis.AnalyzeComponent(pkg, calls, component, included, summaries) }
-            return analysis
-        }
-
-        let componentOf = HashMap<FuncId, Int64>()
+        // The SCC walk already places external callees before their callers.
+        // Internal edges still have level -1 while assigning a component.
+        let levels = Array<Int64>(Int64(pkg.FunctionCount()), repeat: -1)
+        let componentOf = Array<Int64>(levels.size, repeat: -1)
+        let buckets = ArrayList<ArrayList<ChirFuncArena>>()
+        let bodies = pkg.SnapshotBodies()
         for (i in 0..components.size) {
-            for (id in components[i]) { componentOf[id] = i }
-        }
-        let levels = Array<Int64>(components.size, repeat: 0)
-        var depth = 0i64
-        for (i in 0..components.size) {
+            let component = components[i]
             var level = 0i64
-            for (id in components[i]) {
-                for (callee in calls.Callees(id)) {
-                    let j = componentOf.get(callee) ?? continue
-                    if (j != i && levels[j] + 1 > level) { level = levels[j] + 1 }
+            for (id in component) {
+                for (callee in calls.Callees(id)) { level = max(level, levels[Int64(callee)] + 1) }
+            }
+            if (level == buckets.size) { buckets.add(ArrayList<ChirFuncArena>()) }
+            for (id in component) {
+                let index = Int64(id)
+                levels[index] = level
+                componentOf[index] = i
+                if (index < bodies.size && (let Some(body) <- bodies[index]) && included(id)) {
+                    buckets[level].add(body)
                 }
             }
-            levels[i] = level
-            if (level > depth) { depth = level }
         }
-        let buckets = Array<ArrayList<Int64>>(depth + 1, { _ => ArrayList<Int64>() })
-        for (i in 0..components.size) { buckets[levels[i]].add(i) }
-
         for (bucket in buckets) {
-            let leaves = ArrayList<(FuncId, ChirFuncArena)>()
-            for (i in bucket) {
-                let id = components[i][0]
-                if (calls.IsDirectRecursive(id) || !included(id)) { continue }
-                let body = pkg.GetBody(id) ?? continue
-                leaves.add((id, body))
-            }
-            let results = Array<Option<ArenaEscapeFunctionFacts>>(leaves.size, repeat: None)
-            let width = if (leaves.size < ESCAPE_PARALLEL_MIN_FUNCTIONS) { 1 } else { workers }
-            ArenaRunSlotWorkers(leaves.size, width, { _ =>
-                { k: Int64 => results[k] = Some(ArenaEscapeGraph(leaves[k][1], summaries).Run()) }
-            })
-            for (k in 0..leaves.size) {
-                let facts = results[k].getOrThrow()
-                analysis.functions[leaves[k][0]] = facts
-                summaries[leaves[k][0]] = facts.summary
-            }
-            for (i in bucket where calls.IsDirectRecursive(components[i][0])) {
-                analysis.AnalyzeComponent(pkg, calls, components[i], included, summaries)
-            }
+            analysis.AnalyzeLevel(calls, bucket, componentOf, summaries, workers)
         }
         return analysis
     }
 
-    private func AnalyzeComponent(pkg: ChirArenaPackage, calls: ArenaCallGraph, component: Array<FuncId>,
-        included: (FuncId) -> Bool, summaries: HashMap<FuncId, ArenaEscapeSummary>): Unit {
-        if (!calls.IsDirectRecursive(component[0])) {
-            let id = component[0]
-            if (!included(id)) { return }
-            let body = pkg.GetBody(id) ?? return
-            let facts = ArenaEscapeGraph(body, summaries).Run()
-            functions[id] = facts
-            summaries[id] = facts.summary
-            return
+    private func AnalyzeLevel(calls: ArenaCallGraph, bodies: ArrayList<ChirFuncArena>, componentOf: Array<Int64>,
+        summaries: HashMap<FuncId, ArenaEscapeSummary>, workers: Int64): Unit {
+        let recursive = ArrayList<ChirFuncArena>()
+        for (body in bodies) {
+            let id = body.FunctionId()
+            if (calls.IsDirectRecursive(id)) {
+                summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+                recursive.add(body)
+            }
         }
 
-        let bodies = ArrayList<ChirFuncArena>()
-        for (id in component) {
-            if (!included(id)) { continue }
-            let body = pkg.GetBody(id) ?? continue
-            bodies.add(body)
-            summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
-        }
-        var converged = false
-        for (_ in 0..ESCAPE_SCC_ITERATIONS) {
-            let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
-                ArenaEscapeGraph(bodies[i], summaries).Run()
+        // Batch independent cycles with the non-recursive callers. Each
+        // round reads the previous summaries until all workers have joined.
+        var pending = bodies
+        for (round in 0..ESCAPE_SCC_ITERATIONS) {
+            let next = MapPassInputs<ChirFuncArena, ArenaEscapeFunctionFacts>(pending, workers, { body =>
+                ArenaEscapeGraph(body, summaries).Run()
             })
-            converged = true
-            for (i in 0..bodies.size) {
-                let id = bodies[i].FunctionId()
-                converged = next[i].summary.SameEffects(summaries[id]) && converged
-                functions[id] = next[i]
-                summaries[id] = next[i].summary
-            }
-            if (converged) { break }
-        }
-        if (!converged) {
-            for (body in bodies) {
-                let id = body.FunctionId()
-                let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
+            let changed = HashSet<FuncId>()
+            for (i in 0..pending.size) {
+                let id = pending[i].FunctionId()
+                let facts = next[i]
+                if (calls.IsDirectRecursive(id) && !facts.summary.SameEffects(summaries[id])) { changed.add(id) }
                 functions[id] = facts
                 summaries[id] = facts.summary
             }
+            if (changed.isEmpty()) { return }
+            if (round + 1 == ESCAPE_SCC_ITERATIONS) {
+                // Widen the entire non-converged component, including any
+                // members skipped because their own inputs had stabilized.
+                let widen = HashSet<Int64>()
+                for (id in changed) { widen.add(componentOf[Int64(id)]) }
+                for (body in recursive where widen.contains(componentOf[Int64(body.FunctionId())])) {
+                    let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
+                    functions[body.FunctionId()] = facts
+                    summaries[body.FunctionId()] = facts.summary
+                }
+                return
+            }
+            // An unchanged input summary cannot change a caller's facts.
+            pending = ArrayList<ChirFuncArena>()
+            for (body in recursive) {
+                if (calls.Callees(body.FunctionId()).any({ id => changed.contains(id) })) { pending.add(body) }
+            }
+            if (pending.isEmpty()) { return }
         }
     }
 
@@ -430,7 +412,7 @@ private class ArenaEscapeGraph {
     }
 
     private func Include(set: HashSet<UInt64>, incoming: HashSet<UInt64>): Unit {
-        if (refEq(set, incoming)) { return }
+        if (incoming.isEmpty() || refEq(set, incoming)) { return }
         for (place in incoming) {
             Add(set, place)
             if (insertAttemptsLeft == 0) { return }
@@ -773,7 +755,8 @@ private class ArenaEscapeGraph {
     private func Visit(expr: ExprId): Unit {
         let row = body.ReadExpr(expr)
         let result = row.result
-        match (ArenaKind(body, expr)) {
+        let opcode = ArenaExprKind(row.kind)
+        match (opcode) {
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.RAW_ARRAY_ALLOCATE |
                 ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH |
                 ExprKind.START_REGION | ExprKind.END_REGION | ExprKind.DEBUGEXPR | ExprKind.EXCLAVE => ()
@@ -782,16 +765,16 @@ private class ArenaEscapeGraph {
             case ExprKind.LOAD | ExprKind.UNBOX_TO_VALUE =>
                 Read(result, body.Operand(expr, 0))
             case ExprKind.FIELD | ExprKind.FIELD_BY_NAME =>
-                let field = if (ArenaKind(body, expr) == ExprKind.FIELD) { Field(expr) } else { ARENA_INVALID_ID }
+                let field = if (opcode == ExprKind.FIELD) { Field(expr) } else { ARENA_INVALID_ID }
                 Read(result, body.Operand(expr, 0), field: field, projection: true)
             case ExprKind.GET_ELEMENT_REF | ExprKind.GET_ELEMENT_BY_NAME | ExprKind.UNBOX_TO_REF =>
-                let field = if (ArenaKind(body, expr) == ExprKind.GET_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
+                let field = if (opcode == ExprKind.GET_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
                 let base = body.Operand(expr, 0)
                 for (place in Origins(base)) { Add(Origins(result), Project(place, field, base)) }
             case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
-                let field = if (ArenaKind(body, expr) == ExprKind.STORE_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
+                let field = if (opcode == ExprKind.STORE_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
                 Write(body.Operand(expr, 0), body.Operand(expr, 1), field, Scope(expr)[1],
-                    projection: ArenaKind(body, expr) != ExprKind.STORE)
+                    projection: opcode != ExprKind.STORE)
             case ExprKind.RAW_ARRAY_LITERAL_INIT =>
                 for (i in 1u32..body.FirstSuccessor(expr)) {
                     Write(body.Operand(expr, i), body.Operand(expr, 0), ARENA_INVALID_ID, false)

@@ -6,7 +6,6 @@ import cjcj::ast.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString, VerifierOptions, VerifierTemplate}
 import cjcj::modules.{FB_MAX_DEPTH, FB_MAX_TABLES}
-import cjcj::parse.ASTHasher
 
 public class HashedASTWriter <: Resource {
     public func isClosed(): Bool { return builder.isClosed() }
@@ -30,7 +29,7 @@ public class HashedASTWriter <: Resource {
     public init() {}
 
     public func SetImportSpecs(packageValue: Package): Unit {
-        specs = ASTHasher.HashSpecs(packageValue)
+        specs = PackageInputHash(packageValue)
     }
 
     public func SetLambdaCounter(counter: UInt64): Unit { lambdaCounter = counter }

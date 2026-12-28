@@ -8,13 +8,13 @@ import cjcj::utils.CJC_ASSERT
 extend Array<UInt8> {
     @OverflowWrapping
     unsafe func ReadU16Unchecked(pos: Int64): UInt16 {
-        return UInt16(this.getUnchecked(pos)) | (UInt16(this.getUnchecked(pos + 1)) << 8)
+        return UInt16(this[pos]) | (UInt16(this[pos + 1]) << 8)
     }
 
     @OverflowWrapping
     unsafe func ReadU32Unchecked(pos: Int64): UInt32 {
-        return UInt32(this.getUnchecked(pos)) | (UInt32(this.getUnchecked(pos + 1)) << 8) |
-            (UInt32(this.getUnchecked(pos + 2)) << 16) | (UInt32(this.getUnchecked(pos + 3)) << 24)
+        return UInt32(this[pos]) | (UInt32(this[pos + 1]) << 8) |
+            (UInt32(this[pos + 2]) << 16) | (UInt32(this[pos + 3]) << 24)
     }
 
     @OverflowWrapping

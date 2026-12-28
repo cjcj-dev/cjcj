@@ -26,30 +26,6 @@ internal func typeCheckExprClearTargetType(ctx: ASTContext, node: Node): Unit {
     ctx.targetTypeMap.remove(node)
 }
 
-internal func lookupResolvedPackageDecl(ctx: ASTContext, packageName: String, name: String): Option<Decl> {
-    if (let Some(packageMap) <- ctx.resolvedPackageMemberDeclsMap.get(packageName)) {
-        if (let Some(decls) <- packageMap.get(name)) {
-            for (decl in decls) {
-                if (decl.identifier.Val() == name) {
-                    return Some(decl)
-                }
-            }
-        }
-    }
-    for (packageDecl in ctx.packageDecls) {
-        if (packageDecl.fullPackageName == packageName || packageDecl.srcPackage.fullPackageName == packageName) {
-            for (file in packageDecl.srcPackage.files) {
-                for (decl2 in file.decls) {
-                    if (decl2.identifier.Val() == name) {
-                        return Some(decl2)
-                    }
-                }
-            }
-        }
-    }
-    return None
-}
-
 private func isStringLiteral(expr: Expr): Bool {
     if (let Some(lit) <- (expr as LitConstExpr)) {
         return lit.kind == LitConstKind.STRING || lit.kind == LitConstKind.JSTRING
@@ -58,6 +34,8 @@ private func isStringLiteral(expr: Expr): Bool {
 }
 
 public class TypeChecker {
+    // Built once at import publication and shared read-only by body workers.
+    internal let packageDeclIndex: HashMap<String, HashMap<String, Decl>>
     internal var impl: TypeCheckerImpl = TypeCheckerImpl()
     internal let contexts: ArrayList<ASTContext> = ArrayList<ASTContext>()
     internal let localModeEnabled: Bool
@@ -71,6 +49,7 @@ public class TypeChecker {
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
 
     internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {
+        packageDeclIndex = parent.packageDeclIndex
         localModeEnabled = parent.localModeEnabled
         tm.localModeEnabled = localModeEnabled
         impl = TypeCheckerImpl(ci: parent.impl.ci, typeManager: tm, diag: Some(diag),
@@ -79,6 +58,7 @@ public class TypeChecker {
     }
 
     public init(ci: Option<CompilerInstance>) {
+        packageDeclIndex = HashMap<String, HashMap<String, Decl>>()
         localModeEnabled = match (ci) {
             case Some(instance) => instance.globalOptions.enableLocalMode
             case None => false

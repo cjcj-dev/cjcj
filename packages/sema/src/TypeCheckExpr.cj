@@ -43,7 +43,7 @@ private func GenerateTypeMappingForTypeAliasDeclVisit(typeManager: TypeManager, 
         return mapping
     }
     visited.add(tad)
-    let typeNode = tad.typeNode.getOrThrow()
+    let typeNode = UnwrapParenType(tad.typeNode.getOrThrow())
     if (!Ty.IsTyCorrect(typeNode.GetTy())) {
         return mapping
     }
@@ -111,7 +111,7 @@ public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: Ty
             typeArgs.add(typeArg.GetTy().getOrThrow())
         }
     }
-    let target = tad.typeNode.getOrThrow().GetTarget()
+    let target = UnwrapParenType(tad.typeNode.getOrThrow()).GetTarget()
     if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
         return GenerateTypeMapping(tad, typeArgs)
     }
@@ -138,7 +138,7 @@ public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: Ty
             typeArgs.add(typeArg.GetTy().getOrThrow())
         }
     }
-    let target = tad.typeNode.getOrThrow().GetTarget()
+    let target = UnwrapParenType(tad.typeNode.getOrThrow()).GetTarget()
     if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
         return GenerateTypeMapping(tad, typeArgs)
     }
@@ -164,7 +164,7 @@ private func GetLastTypeAliasTargetVisit(decl: TypeAliasDecl, visited: HashSet<D
     }
     visited.add(decl)
     if (let Some(typeNode) <- decl.typeNode) {
-        if (let Some(realTarget) <- typeNode.GetTarget()) {
+        if (let Some(realTarget) <- UnwrapParenType(typeNode).GetTarget()) {
             if (let Some(innerAlias) <- (realTarget as TypeAliasDecl)) {
                 if (innerAlias.typeNode.isSome()) {
                     return GetLastTypeAliasTargetVisit(innerAlias, visited)

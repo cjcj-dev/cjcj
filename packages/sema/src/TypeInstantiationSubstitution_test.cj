@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import cjcj::ast.*
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -137,4 +138,60 @@ class TypeInstantiationSubstitutionTest {
         @Expect(refEq(tm.GetInstantiatedTy(t, TypeSubst([(t, setTy), (u, integer)])), setTy))
     }
 
+    @TestCase
+    func multiSubstitutionFollowsChainsWithoutConsumingInput(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let u = tm.GetGenericsTy(GenericParamDecl())
+        let v = tm.GetGenericsTy(GenericParamDecl())
+        let boolean = TypeManager.GetBoolTy()
+        let mts = MultiTypeSubst()
+        mts.Put(t, u)
+        mts.Put(u, u)
+        mts.Put(u, v)
+        mts.Put(v, boolean)
+        let reduced = ReduceMultiTypeSubst(tm, ArrayList<GenericsTy>([t, v]), mts)
+        @Assert(reduced.entries.size, 2)
+        @Expect(refEq(reduced.Get(t).getOrThrow().ValueAt(0).value, boolean))
+        @Expect(refEq(reduced.Get(v).getOrThrow().ValueAt(0).value, boolean))
+        @Expect(mts.Get(u).getOrThrow().size, 2)
+        @Expect(refEq(mts.Get(t).getOrThrow().ValueAt(0).value, u))
+    }
+
+    @TestCase
+    func recursiveSingletonPreservesResultAndTransactionState(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let recursive = tm.GetTupleTy([t, TypeManager.GetBoolTy()])
+        let mts = MultiTypeSubst()
+        mts.Put(t, recursive)
+        let result = tm.GetInstantiatedTys(t, mts)
+        @Assert(result.Size(), 1)
+        @Expect(refEq(result.values[0], recursive))
+        result.reset()
+        @Expect(result.IsEmpty())
+        let identity = MultiTypeSubst()
+        identity.Put(t, t)
+        let unchanged = tm.GetInstantiatedTys(t, identity)
+        unchanged.reset()
+        @Expect(unchanged.Contains(t))
+    }
+
+    @TestCase
+    func singletonExpansionKeepsBranchMappingsIndependent(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let u = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let mts = MultiTypeSubst()
+        mts.Put(t, boolean)
+        mts.Put(t, integer)
+        mts.Put(u, integer)
+        let mappings = ExpandMultiTypeSubst(mts, TySet([tm.GetFunctionTy([t], u)]))
+        @Assert(mappings.size, 2)
+        @Expect(!refEq(mappings[0].Get(t).getOrThrow(), mappings[1].Get(t).getOrThrow()))
+        mappings[0].Put(u, boolean)
+        @Expect(refEq(mappings[1].Get(u).getOrThrow(), integer))
+    }
 }

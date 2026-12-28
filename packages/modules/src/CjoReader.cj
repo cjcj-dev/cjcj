@@ -22,13 +22,13 @@ func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): U
 extend Array<UInt8> {
     @OverflowWrapping
     unsafe func ReadCjoU16Unchecked(pos: Int64): UInt16 {
-        return UInt16(this.getUnchecked(pos)) | (UInt16(this.getUnchecked(pos + 1)) << 8)
+        return UInt16(this[pos]) | (UInt16(this[pos + 1]) << 8)
     }
 
     @OverflowWrapping
     unsafe func ReadCjoU32Unchecked(pos: Int64): UInt32 {
-        return UInt32(this.getUnchecked(pos)) | (UInt32(this.getUnchecked(pos + 1)) << 8) |
-            (UInt32(this.getUnchecked(pos + 2)) << 16) | (UInt32(this.getUnchecked(pos + 3)) << 24)
+        return UInt32(this[pos]) | (UInt32(this[pos + 1]) << 8) |
+            (UInt32(this[pos + 2]) << 16) | (UInt32(this[pos + 3]) << 24)
     }
 
     @OverflowWrapping

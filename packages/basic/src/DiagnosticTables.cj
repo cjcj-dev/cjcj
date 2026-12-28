@@ -1067,6 +1067,7 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessages.sema_inline_asm_invalid_option),
     ErrorData(SemaMessages.sema_inline_asm_invalid_template),
     ErrorData(SemaMessages.sema_inline_asm_invalid_operand),
+    ErrorData(SemaMessages.sema_inaccessible_resource_member),
 ] })
 
 public let errorDataZh: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
@@ -2134,6 +2135,7 @@ public let errorDataZh: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessagesZh.sema_inline_asm_invalid_option),
     ErrorData(SemaMessagesZh.sema_inline_asm_invalid_template),
     ErrorData(SemaMessagesZh.sema_inline_asm_invalid_operand),
+    ErrorData(SemaMessagesZh.sema_inaccessible_resource_member),
 ] })
 
 public func getErrorData(index: Int64): ErrorData {
@@ -3192,6 +3194,7 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
@@ -4275,6 +4278,7 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
 ]
 
 public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
@@ -5342,8 +5346,9 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "sema_inline_asm_invalid_option",
     "sema_inline_asm_invalid_template",
     "sema_inline_asm_invalid_operand",
+    "sema_inaccessible_resource_member",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 1064
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 1065
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -6411,5 +6416,6 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.sema_inline_asm_invalid_option => 1061
         case DiagKindRefactor.sema_inline_asm_invalid_template => 1062
         case DiagKindRefactor.sema_inline_asm_invalid_operand => 1063
+        case DiagKindRefactor.sema_inaccessible_resource_member => 1064
     }
 }

@@ -16,7 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { copyTree, ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
+import { copyTree, ensureDir, loadPins, rmrf, run, sha256File, tar } from '../common.mjs';
 import { RELEASE_TARGETS, crossTuples } from '../lib/platforms.mjs';
 import { wasip2Files } from '../wasip2/layout.mjs';
 import { wasip3Files } from '../wasip3/layout.mjs';
@@ -60,6 +60,38 @@ export function selfHostLlvmShim(native) {
 
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
+
+// npm postinstall runs after packaging has dropped node_modules. Keep HLE's
+// proxy, redirect and checksum handling, but use the same asset as Prepare.
+function stageDtsParser(parser, sdk, platform) {
+  if (!fs.existsSync(parser)) return;
+  const dest = path.join(sdk, 'tools/dtsparser');
+  ensureDir(dest);
+  for (const name of DTSPARSER_FILES) {
+    const from = path.join(parser, name);
+    if (!fs.existsSync(from)) continue;
+    const to = path.join(dest, name);
+    if (name !== 'download-binary.js') {
+      fs.copyFileSync(from, to);
+      continue;
+    }
+    const { cjbind } = loadPins().toolchains;
+    if (platform.key === 'darwin-x64') {
+      fs.writeFileSync(to, `console.warn('No Intel Mac cjbind release. Build ${cjbind['darwin-x64-source'].url} at ${cjbind.version} and pass its path to hle -b.');\n`);
+      continue;
+    }
+    const pin = cjbind[platform.key];
+    const script = fs.readFileSync(from, 'utf8');
+    const config = /^const RELEASE_TAG = [\s\S]*?^const ALLOWED_DOWNLOAD_HOSTS = .*;$/m;
+    if (!config.test(script)) throw Error('unknown HLE downloader configuration in ' + from);
+    fs.writeFileSync(to, script.replace(config, [
+      `const RELEASE_TAG = '${cjbind.version}';`,
+      `const BINARY_URLS = ${JSON.stringify({ [platform.os]: pin.url })};`,
+      `const BINARY_SHA256 = ${JSON.stringify({ [platform.os]: pin.sha256 })};`,
+      "const ALLOWED_DOWNLOAD_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com']);",
+    ].join('\n')));
+  }
+}
 
 /**
  * User-facing SDK install manifest.  Every path copied from a host SDK is named
@@ -182,15 +214,7 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
     !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel) && !SELF_HOST_LLVM_HANDOFFS.includes(rel);
   for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
   if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
-  const parser = path.join(sourceRoot, HLE_SHARE, 'dtsparser');
-  if (fs.existsSync(parser)) {
-    const destParser = path.join(destRoot, 'tools/dtsparser');
-    ensureDir(destParser);
-    for (const name of DTSPARSER_FILES) {
-      const from = path.join(parser, name);
-      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(destParser, name));
-    }
-  }
+  stageDtsParser(path.join(sourceRoot, HLE_SHARE, 'dtsparser'), destRoot, platform);
   return platform;
 }
 
@@ -199,17 +223,9 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
  * drops tools/share/hle (node_modules, dependency manifest). hle then runs the
  * parser with `node` from PATH, exactly like the official release.
  */
-export function alignHleLayout(sdk) {
+export function alignHleLayout(sdk, platform) {
   const share = path.join(sdk, HLE_SHARE);
-  const parser = path.join(share, 'dtsparser');
-  if (fs.existsSync(parser)) {
-    const dest = path.join(sdk, 'tools/dtsparser');
-    ensureDir(dest);
-    for (const name of DTSPARSER_FILES) {
-      const from = path.join(parser, name);
-      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dest, name));
-    }
-  }
+  stageDtsParser(path.join(share, 'dtsparser'), sdk, platform);
   rmrf(share);
   const toolsShare = path.join(sdk, 'tools/share');
   if (fs.existsSync(toolsShare) && fs.readdirSync(toolsShare).length === 0) fs.rmdirSync(toolsShare);

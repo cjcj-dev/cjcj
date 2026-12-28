@@ -1,7 +1,198 @@
 package cjcj::wasmemit
 
+import cjcj::chir.*
+import std.collection.*
+import std.env.getTempDirectory
 import std.unittest.*
 import std.unittest.testmacro.*
+import std.fs.*
+import std.process.executeWithOutput
+
+private func BuildRuntimeProbe(): Array<UInt8> {
+    let mod = WasmModuleBuilder()
+    let rt = WasmRuntime(mod)
+    mod.addExport("runeToString", WASM_EXPORT_FUNC, rt.fnRuneToStr)
+    mod.addExport("alloc", WASM_EXPORT_FUNC, rt.fnAlloc)
+    mod.addExport("rawArrayNew", WASM_EXPORT_FUNC, rt.fnRawArrayNew)
+    mod.addExport("strNew", WASM_EXPORT_FUNC, rt.fnStrNew)
+    mod.addExport("concat", WASM_EXPORT_FUNC, rt.fnStrConcat)
+    mod.addExport("append", WASM_EXPORT_FUNC, rt.fnSbAppendStr)
+    mod.addExport("memory", WASM_EXPORT_MEMORY, 0u32)
+    rt.finalizeHeapBase()
+    mod.finish()
+}
+
+private func BuildVirtualDispatchProbe(): Array<UInt8> {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "dispatch")
+    func ty(kind: TypeKind, args!: Array<ChirTypeId> = [], def!: DefId = ARENA_INVALID_ID): ChirTypeId {
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(kind))
+        row.defId = def
+        types.InternType(row, args)
+    }
+    func nominal(name: String, iface!: Bool = false): ChirTypeId {
+        var row = DefSlot()
+        row.name = types.strings.Intern(name)
+        row.sourceName = row.name
+        row.kind = 2
+        row.isInterface = iface
+        let id = types.ReserveDefinition(row)
+        row.typeId = ty(TypeKind.TYPE_CLASS, def: id)
+        types.SetDefinition(id, row)
+        pkg.definitions.add(id)
+        row.typeId
+    }
+    let iface = nominal("Callable", iface: true)
+    let concrete = nominal("Named")
+    let closure = nominal("Closure")
+    let intTy = ty(TypeKind.TYPE_INT32)
+    let exports = HashMap<String, String>()
+    let methods = ArrayList<UInt32>()
+
+    func declare(name: String, recv: ChirTypeId, arg: ChirTypeId, defined: Bool): FuncId {
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern(name)
+        fn.sourceName = fn.name
+        fn.signature = ty(TypeKind.TYPE_FUNC, args: [recv, arg, intTy])
+        fn.owner = types.ReadType(recv).defId
+        fn.defined = defined
+        fn.isClosureConversionFunc = recv == closure
+        types.AddFunction(fn)
+    }
+    func define(name: String, recv: ChirTypeId, arg: ChirTypeId, value: Int64,
+        target!: FuncId = ARENA_INVALID_ID, strategy!: UInt64 = 0, offset!: UInt64 = 0): FuncId {
+        let id = declare(name, recv, arg, true)
+        let body = ChirFuncArena(types, functionId: id)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let self = body.CreateValue(ARENA_PARAMETER, recv, meta: 0)
+        let operand = body.CreateValue(ARENA_PARAMETER, arg, meta: 1)
+        let result = body.CreateValue(ARENA_LOCAL, intTy)
+        body.SetGroupParameters(group, [self, operand], returnValue: result)
+        if (target == ARENA_INVALID_ID) {
+            let literal = body.CreateValue(ARENA_LITERAL, intTy, meta: types.InternIntConstant(intTy, value))
+            body.AppendExpr(entry, ExprKind.CONSTANT, [literal], result: result)
+        } else {
+            let callee = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(target).signature, meta: target)
+            body.AppendExpr(entry, ExprKind.INVOKE, [callee, self, operand], result: result,
+                payload: [0u64, UInt64(iface), strategy, 1u64, offset])
+            exports[name] = name
+        }
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        pkg.AddFunctionBody(id, body)
+        id
+    }
+    func slot(name: String, arg: ChirTypeId, value: Int64): Unit {
+        var method = ArenaVirtualMethodSlot()
+        method.name = types.strings.Intern(name)
+        method.implementation = define(name + value.toString(), concrete, arg, value)
+        method.signature = types.ReadFunction(method.implementation).signature
+        methods.add(types.AddVirtualMethod(method))
+    }
+    // The first two overloads both lower to (i32, i32) -> i32.
+    slot("run", concrete, 11)
+    slot("run", intTy, 42)
+    slot("&+", intTy, 43)
+    slot("~+", intTy, 44)
+    slot("%+", intTy, 45)
+    var table = ArenaVTableSlot()
+    table.parent = iface
+    table.methods = types.StoreDeclarationIds(methods.toArray())
+    types.UpdateDefVTable(types.ReadType(concrete).defId, [types.AddVTable(table)])
+    define("implicitClosure", closure, intTy, 99)
+    let run = declare("run", iface, intTy, false)
+    let add = declare("+", iface, intTy, false)
+    define("dispatch", iface, intTy, 0, target: run, offset: 1)
+    for (strategy in 2u64..=4u64) {
+        define("add" + strategy.toString(), iface, intTy, 0, target: add, strategy: strategy, offset: strategy)
+    }
+    let emitted = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+    if (!emitted.ok) { throw Exception(String.join(emitted.diagnostics, delimiter: ", ")) }
+    emitted.wasmBytes
+}
+
+private let runtimeProbeRunner = """
+const fs = require('fs');
+const wasm = fs.readFileSync(process.argv[2]);
+const mode = process.argv[3];
+WebAssembly.instantiate(wasm, { cj: {
+  print() {},
+  panic() { throw new Error('panic'); }
+}}).then(({ instance }) => {
+  const assert = require('assert').strict;
+  const e = instance.exports;
+  const trap = action => assert.throws(action, WebAssembly.RuntimeError);
+  if (mode === 'runes') {
+    const dv = new DataView(e.memory.buffer);
+    const out = [65, 162, 20013, 128512, 0xd7ff, 0xe000].map(cp => {
+      const str = e.runeToString(cp);
+      const raw = dv.getUint32(str, true);
+      const start = dv.getUint32(str + 4, true);
+      const len = dv.getUint32(str + 8, true);
+      return Buffer.from(e.memory.buffer, raw + 8 + start, len).toString('hex');
+    });
+    for (const cp of [0xd800, 0xdbff, 0xdfff, 0x110000]) trap(() => e.runeToString(cp));
+    process.stdout.write(out.join(','));
+  } else if (mode === 'alloc') {
+    assert.equal(e.memory.buffer.byteLength / 65536, 16);
+    e.alloc(0x100000);
+    assert.equal(e.memory.buffer.byteLength / 65536, 17);
+    const before = e.alloc(0);
+    for (const size of [0x80000000, 0xfffffff8, 0xffffffff]) trap(() => e.alloc(size));
+    assert.equal(e.alloc(1), before + 8);
+    process.stdout.write('ok');
+  } else if (mode === 'array') {
+    const array = e.rawArrayNew(3n, 8);
+    const dv = new DataView(e.memory.buffer);
+    assert.equal(dv.getUint32(array, true), 3);
+    assert.equal(dv.getUint32(array + 4, true), 8);
+    for (const len of [1n << 29n, -1n, (1n << 32n) + 1n]) trap(() => e.rawArrayNew(len, 8));
+    trap(() => e.rawArrayNew(2n, 0x80000000));
+    assert.equal(e.alloc(1), array + 32);
+    process.stdout.write('ok');
+  } else if (mode === 'strings') {
+    const a = e.runeToString(65), b = e.runeToString(66);
+    const sb = e.alloc(12);
+    const view = new DataView(e.memory.buffer);
+    const set = (p, v) => view.setUint32(p, v, true);
+    const get = p => view.getUint32(p, true);
+    e.append(sb, e.concat(a, b));
+    assert.equal(get(sb + 8), 2);
+    assert.equal(view.getUint16(get(sb), true), 0x4241);
+    const before = e.alloc(8);
+    trap(() => e.strNew(0, 0xfffffff8));
+    set(a + 8, 0xffffffff);
+    trap(() => e.concat(a, b));
+    trap(() => e.append(sb, a));
+    set(a + 8, 0xfffffff7);
+    trap(() => e.concat(a, b));
+    trap(() => e.append(sb, a));
+    set(sb + 4, 0x80000000);
+    set(a + 8, 0x80000000);
+    trap(() => e.append(sb, a));
+    assert.equal(e.alloc(1), before + 8);
+    assert.equal(get(sb + 8), 2);
+    process.stdout.write('ok');
+  } else {
+    const receiver = new DataView(e.memory.buffer, 1024, 4);
+    // Definition order assigns IDs 1 (interface), 2 (named), 3 (closure).
+    receiver.setUint32(0, 2, true);
+    assert.equal(e.dispatch(1024, 7), 42);
+    assert.equal(e.add2(1024, 7), 43);
+    assert.equal(e.add3(1024, 7), 44);
+    assert.equal(e.add4(1024, 7), 45);
+    receiver.setUint32(0, 3, true);
+    assert.equal(e.dispatch(1024, 7), 99);
+    receiver.setUint32(0, 4, true);
+    assert.throws(() => e.dispatch(1024, 7), /panic/);
+    process.stdout.write('ok');
+  }
+}).catch(error => { console.error(error); process.exit(1); });
+"""
 
 @Test
 class WasmBinaryTest {
@@ -44,5 +235,46 @@ class WasmBinaryTest {
         @Assert(bytes.size > 100)
         @Assert(bytes[0], 0x00u8)
         @Assert(bytes[1], 0x61u8)
+    }
+
+    private func runProbe(bytes: Array<UInt8>, mode: String, expected: String): Unit {
+        let root = Directory.createTemp(getTempDirectory())
+        try {
+            let wasm = root.join("probe.wasm")
+            let runner = root.join("probe.js")
+            File.writeTo(wasm, bytes)
+            File.writeTo(runner, runtimeProbeRunner.toArray())
+            let (rc, out, err) = executeWithOutput("node", [runner.toString(), wasm.toString(), mode])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
+            @Expect(String.fromUtf8(out), expected)
+        } finally {
+            remove(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func runeToStringEncodesScalarsAndRejectsSurrogates(): Unit {
+        runProbe(BuildRuntimeProbe(), "runes", "41,c2a2,e4b8ad,f09f9880,ed9fbf,ee8080")
+    }
+
+    @TestCase
+    func allocatorGrowsByPagesAndTrapsOnOverflow(): Unit {
+        runProbe(BuildRuntimeProbe(), "alloc", "ok")
+    }
+
+    @TestCase
+    func rawArrayChecksLengthAndSizeBeforeAllocating(): Unit {
+        runProbe(BuildRuntimeProbe(), "array", "ok")
+    }
+
+    @TestCase
+    func stringAndBuilderLengthsCannotWrap(): Unit {
+        runProbe(BuildRuntimeProbe(), "strings", "ok")
+    }
+
+    @TestCase
+    func virtualDispatchMatchedCallsSkipPanicAndUnmatchedCallsTrap(): Unit {
+        runProbe(BuildVirtualDispatchProbe(), "dispatch", "ok")
     }
 }

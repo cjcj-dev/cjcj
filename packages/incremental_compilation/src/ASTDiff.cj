@@ -477,12 +477,17 @@ private class ASTDiffImpl {
             }
         } else if (decl.astKind == ASTKind.FUNC_DECL || decl.astKind == ASTKind.MACRO_DECL ||
             decl.astKind == ASTKind.MAIN_DECL || decl.astKind == ASTKind.VAR_DECL ||
-            decl.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
+            decl.astKind == ASTKind.VAR_WITH_PATTERN_DECL || decl.astKind == ASTKind.BUILTIN_DECL ||
+            decl.astKind == ASTKind.GLOBAL_ASM_DECL) {
             let change = CommonCompare(cachedDecl, curDecl, decl)
             if (change.HasChange()) { ret.commons[decl] = change }
-        } else {
+        } else if (let Some(inheritable) <- (decl as InheritableDecl)) {
             let change = CompareTypeDecl(cachedDecl, curDecl)
-            if (change.HasChange()) { ret.types[(decl as InheritableDecl).getOrThrow()] = change }
+            if (change.HasChange()) { ret.types[inheritable] = change }
+        } else {
+            // Keep future non-inheritable top-level declaration kinds from reaching an invalid cast.
+            let change = CommonCompare(cachedDecl, curDecl, decl)
+            if (change.HasChange()) { ret.commons[decl] = change }
         }
     }
 }

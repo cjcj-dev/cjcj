@@ -363,6 +363,14 @@ public class ArenaPhase5BTest {
         let (ctor, entry) = f.Define("construct", parameters: [receiver], result: receiver)
         ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
         f.Method(def, ctor)
+        let (delegate, inner) = f.Define("delegate", parameters: [receiver], result: receiver)
+        delegate.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        f.Method(def, delegate)
+        let innerSlot = inner.Allocate(f.c.GetRefTy(receiver), receiver)
+        inner.group.ReturnSlot(innerSlot)
+        inner.Store(delegate.Param(0), innerSlot)
+        f.Exit(inner)
+        entry.Apply(receiver, delegate, args: [ctor.Param(0)])
         let slot = entry.Allocate(f.c.GetRefTy(receiver), receiver)
         entry.group.ReturnSlot(slot)
         entry.Store(ctor.Param(0), slot)
@@ -379,7 +387,8 @@ public class ArenaPhase5BTest {
         @Expect(arena.typeArena.ReadString(member.name), HAS_INITED_IDENT)
         let constructed = Phase5BBody(arena, ctor).Freeze(verify: true)
         let finalized = Phase5BBody(arena, finalizer).Freeze(verify: true)
-        @Expect(Phase5BKinds(constructed, Phase5BEntry(constructed)).contains(ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME)))
+        let kinds = Phase5BKinds(constructed, Phase5BEntry(constructed))
+        @Expect(kinds.filter({ k => k == ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME) }).size, 3)
         @Expect(Phase5BKinds(finalized, Phase5BEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
     }
 
@@ -1016,6 +1025,52 @@ public class ArenaPhase5BTest {
         let int = f.c.GetInt64Ty()
         let ref = f.c.GetRefTy(int)
         @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(ctype), [int, ref, f.c.GetRefTy(ref)]), [true, true, false])
+    }
+
+    @TestCase
+    public func conditionalExtensionForwardsThroughClassSlot(): Unit {
+        let f = Phase5BFixture()
+        let iface = InterfaceType(f, "I", f.pkg.name)
+        let int = f.c.GetInt64Ty()
+        VTableTestMethod(f, iface, "f", "_CN1I1fHl", int, abstractMethod: true)
+        let base = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Base")
+        let t = f.c.InternGenericType("Base_T", "T")
+        f.Generic(base, t)
+        f.DefAttr(base, Attribute.GENERIC)
+        f.DefAttr(base, Attribute.VIRTUAL)
+        let ty = f.c.GetClassTy(base, [t])
+        f.b.SetNominalType(base, ty)
+        VTableTestMethod(f, ty, "other", "_CN4Base5otherHl", int).EnableAttr(Attribute.VIRTUAL)
+        let method = VTableTestMethod(f, ty, "f", "_CN4Base1fHl", int)
+        method.EnableAttr(Attribute.VIRTUAL)
+        let u = f.c.InternGenericType("Extend_U", "U")
+        f.c.SetGenericBounds(u, [InterfaceType(f, "Bound", f.pkg.name)])
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "ExtendBase")
+        f.DefAttr(ext, Attribute.GENERIC)
+        f.Generic(ext, u)
+        let receiver = f.c.GetClassTy(base, [u])
+        f.b.SetNominalType(ext, receiver)
+        f.Parent(ext, iface)
+
+        let pkg = f.Finish()
+        let pass = ArenaVTable(pkg)
+        pass.CreateDeclarationTables(pkg.definitions, 8)
+        pass.CreateWrapperBodiesForDefs(pkg.definitions)
+        pass.UpdateFuncCall()
+        let tables = f.c.ReadDefinition(ext).vtables
+        let table = f.c.ReadVTable(f.c.DeclarationIdAt(tables, 0))
+        let wrapper = f.c.ReadVirtualMethod(f.c.DeclarationIdAt(table.methods, 0)).implementation
+        @Assert(wrapper != method.id)
+        let body = pkg.GetBody(wrapper).getOrThrow().Freeze(verify: true)
+        for (expr in 0..body.ExprCount()) {
+            if (ArenaExprKind(body.ReadExpr(expr).kind) != ExprKind.INVOKE) { continue }
+            @Expect(body.ReadValue(body.Operand(expr, 0)).meta, method.id)
+            let payload = ArenaExprWords(body, expr)
+            @Expect(payload[1], UInt64(receiver))
+            @Expect(payload[4], 1u64)
+            return
+        }
+        @Fail("expected virtual dispatch in conditional extension wrapper")
     }
 
     @TestCase

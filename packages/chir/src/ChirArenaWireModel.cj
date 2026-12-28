@@ -42,6 +42,7 @@ public class ChirArenaWirePackage {
     public let functions: Array<ChirFuncArena>
     public let globals: Array<GlobalId>
     public let definitions: Array<DefId>
+    public let moduleAsm: Array<String>
     public let initFunc: FuncId
     public let literalInit: FuncId
     public let access: UInt8
@@ -57,6 +58,7 @@ public class ChirArenaWirePackage {
 
     public init(name: String, types: ChirTypeArena, functions: Array<ChirFuncArena>,
         globals!: Array<GlobalId> = [], definitions!: Array<DefId> = [],
+        moduleAsm!: Array<String> = [],
         initFunc!: FuncId = types.PackageInitFuncId(), literalInit!: FuncId = types.PackageLiteralInitFuncId(),
         access!: UInt8 = 0, phase!: UInt8 = ToCHIRPhaseIndex(ToCHIRPhase.RAW), path!: String = "") {
         this.name = name
@@ -64,6 +66,7 @@ public class ChirArenaWirePackage {
         this.functions = functions
         this.globals = globals
         this.definitions = definitions
+        this.moduleAsm = moduleAsm
         this.initFunc = initFunc
         this.literalInit = literalInit
         this.access = access
@@ -153,6 +156,8 @@ class WireMetadata {
     // Public import/export APIs preserve the entire CR01 directory. The frontend
     // can omit declaration snapshots when it only projects CodeGen handles.
     var captureWire = true
+    // An explicit empty vector can clear assembly. Older CR01 producers omit the field.
+    var hasModuleAsm = false
     let funcs = HashMap<FuncId, WireDeclExtra>()
     let globals = HashMap<GlobalId, WireDeclExtra>()
     let defs = HashMap<DefId, WireDeclExtra>()
@@ -169,6 +174,7 @@ class WireMetadata {
     func Clone(): WireMetadata {
         let copy = WireMetadata()
         copy.captureWire = captureWire
+        copy.hasModuleAsm = hasModuleAsm
         for ((k, v) in funcs) { copy.funcs[k] = v }
         for ((k, v) in globals) { copy.globals[k] = v }
         for ((k, v) in defs) { copy.defs[k] = v }

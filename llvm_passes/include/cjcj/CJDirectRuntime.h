@@ -2,6 +2,7 @@
 #ifndef CJCJ_CJDIRECTRUNTIME_H
 #define CJCJ_CJDIRECTRUNTIME_H
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/TargetParser/Triple.h"
@@ -73,6 +74,12 @@ constexpr Entry Barriers[] = {
     {"CJ_MCC_MaybeLocalWriteGeneric", "_CN12rt_zgc_cycle26zMccMaybeLocalWriteGenericHmmmj", "vpppi"},
 };
 
+inline bool isNativeEntry(StringRef Name) {
+  auto Matches = [Name](const Entry &E) { return E.Native == Name; };
+  return any_of(Queries, Matches) || any_of(Generics, Matches) ||
+         any_of(Barriers, Matches);
+}
+
 inline bool enabled(const Module &M) {
   const Triple &TT = M.getTargetTriple();
   auto *Flag = mdconst::dyn_extract_or_null<ConstantInt>(
@@ -128,11 +135,11 @@ inline bool lower(Module &M, ArrayRef<Entry> Entries, bool FromIntrinsic = false
          Direct->getCallingConv() != CallingConv::C || !Direct->hasCangjieGC() ||
          !Direct->hasFnAttribute("gc-leaf-function") || Direct->hasFnAttribute("cj2c")))
       continue;
-    SmallVector<CallInst *, 8> Calls;
+    SmallVector<CallBase *, 8> Calls;
     for (Use &U : Old->uses())
-      if (auto *CI = dyn_cast<CallInst>(U.getUser()); CI && CI->isCallee(&U))
+      if (auto *CI = dyn_cast<CallBase>(U.getUser()); CI && CI->isCallee(&U))
         Calls.push_back(CI);
-    for (CallInst *CI : Calls) {
+    for (CallBase *CI : Calls) {
       // Compiler-generated type initializers can lack a GC personality.
       if (CI->getFunctionType() != Old->getFunctionType() ||
           (!CI->getFunction()->hasCangjieGC() && !Old->hasFnAttribute("cj-runtime")) ||
@@ -153,13 +160,37 @@ inline bool lower(Module &M, ArrayRef<Entry> Entries, bool FromIntrinsic = false
       }
       SmallVector<OperandBundleDef, 1> Bundles;
       CI->getOperandBundlesAsDefs(Bundles);
-      CallInst *Call = B.CreateCall(Direct, Args, Bundles);
+      CallBase *Call;
+      if (auto *II = dyn_cast<InvokeInst>(CI)) {
+        Call = B.CreateInvoke(Direct, II->getNormalDest(), II->getUnwindDest(),
+                              Args, Bundles);
+      } else {
+        Call = B.CreateCall(Direct, Args, Bundles);
+      }
       if (CI->hasFnAttr(Attribute::Cold))
         Call->addFnAttr(Attribute::Cold);
       if (CI->doesNotThrow())
         Call->setDoesNotThrow();
+      Value *Replacement = Call;
+      if (Ret->isPointerTy()) {
+        if (auto *II = dyn_cast<InvokeInst>(Call)) {
+          // The result is defined on the normal edge, including for PHI uses.
+          BasicBlock *Dest = II->getNormalDest();
+          BasicBlock *Edge =
+              BasicBlock::Create(C, "direct.result", II->getFunction(), Dest);
+          IRBuilder<> ResultBuilder(Edge);
+          Replacement = ResultBuilder.CreateIntToPtr(II, Ret);
+          ResultBuilder.CreateBr(Dest);
+          Dest->replacePhiUsesWith(II->getParent(), Edge);
+          II->setNormalDest(Edge);
+        } else {
+          IRBuilder<> ResultBuilder(Call->getParent(),
+                                    std::next(Call->getIterator()));
+          Replacement = ResultBuilder.CreateIntToPtr(Call, Ret);
+        }
+      }
       if (!Ret->isVoidTy())
-        CI->replaceAllUsesWith(Ret->isPointerTy() ? B.CreateIntToPtr(Call, Ret) : Call);
+        CI->replaceAllUsesWith(Replacement);
       CI->eraseFromParent();
       Changed = true;
     }

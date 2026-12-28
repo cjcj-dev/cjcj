@@ -25,7 +25,7 @@ import cjcj::option.{CandidateEmitCHIRPhase, OutputMode}
 import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationCache, FileMap,
     MemberDeclCache, OptEffectStrMap, RawMangled2DeclMap, SemanticInfo, TopLevelDeclCache, VarInitDepMap,
     VirtualWrapperDepMap, WriteCache}
-import cjcj::macro_pkg.{GetMethodPointer, GetTaskRuntimeMethodPointer, MacroExpansion, OpenSymbolTable, OpenSymbolTableSafely, RuntimeInit}
+import cjcj::macro_pkg.MacroExpansion
 import cjcj::parse.ASTHasher
 import cjcj::utils.FreeIdleMemoryToOS
 import cjcj::utils.ReleasePhaseFreeHeap
@@ -161,6 +161,8 @@ public class CompilerInstance <: CompilerStages {
     public var fileMap: FileMap = FileMap()
     public var order: ArrayList<Decl> = ArrayList<Decl>()
     public let chirInfo: CHIRInfo = CHIRInfo()
+    let plugins = CompilerPlugins()
+    public prop pluginsSupportIncremental: Bool { get() { plugins.incremental } }
     public let metaTransformPluginBuilder: MetaTransformPluginBuilder = MetaTransformPluginBuilder()
     public let sm: SourceManager = SourceManager()
     // C++ CompilerInstance.h:386-406,546 — raw owning pointers; Option = nullable after DestroyASTResources.
@@ -336,70 +338,7 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func PerformPluginLoad(): Bool {
-        if (invocation.globalOptions.pluginPaths.isEmpty()) {
-            return true
-        }
-        let errorsBefore = diag.GetErrorCount()
-        try {
-            if (RegisterCjPlugin()) {
-                metaTransformPluginBuilder.SetIsCppPlugin(false)
-                return true
-            }
-        } catch (e: Exception) {
-            return false
-        }
-        // Only Cangjie CHIR plugins can run here: the managed builder cannot be
-        // passed as the opaque C++ builder a native MetaTransform plugin expects.
-        if (diag.GetErrorCount() == errorsBefore) {
-            diag.Diagnose(DiagCategory.CHIR, DEFAULT_POSITION,
-                "native C++ MetaTransform plugins are not supported by this frontend")
-        }
-        return false
-    }
-
-    private func RegisterCjPlugin(): Bool {
-        let firstPlugin = invocation.globalOptions.pluginPaths[0]
-        let temporaryHandle = OpenSymbolTable(firstPlugin)
-        if (!temporaryHandle.opened) {
-            DiagnoseInvalidPlugin(firstPlugin)
-            return false
-        }
-        let execute = GetMethodPointer(temporaryHandle, "executeCHIRPlugins")
-        if (execute.isNull()) {
-            return false
-        }
-        let initArgs = ArrayList<(String, String)>()
-        for ((name, value) in invocation.globalOptions.environment.allVariables) {
-            initArgs.add((name, value))
-        }
-        if (!RuntimeInit.GetInstance().InitRuntime(invocation.GetRuntimeLibPath(), initArgs: initArgs)) {
-            return false
-        }
-        let initLibPointer = GetTaskRuntimeMethodPointer("InitCJLibrary")
-        if (initLibPointer.isNull()) {
-            return false
-        }
-        let initLibFunc = CFunc<(CString) -> Int32>(initLibPointer)
-        for (pluginPath in invocation.globalOptions.pluginPaths) {
-            let handle = OpenSymbolTableSafely(pluginPath)
-            if (!handle.opened) {
-                DiagnoseInvalidPlugin(pluginPath)
-                return false
-            }
-            var result: Int32 = 1
-            try (path = unsafe { LibC.mallocCString(pluginPath) }.asResource()) {
-                result = unsafe { initLibFunc(path.value) }
-            }
-            if (result != 0) {
-                DiagnoseInvalidPlugin(pluginPath)
-                return false
-            }
-        }
-        return true
-    }
-
-    private func DiagnoseInvalidPlugin(pluginPath: String): Unit {
-        diag.DiagnoseRefactor(DiagKindRefactor.not_a_valid_plugin, DEFAULT_POSITION, arguments: [pluginPath])
+        return plugins.load(invocation.globalOptions, diag)
     }
 
     public func PerformParse(): Bool {
@@ -422,7 +361,7 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func PerformConditionCompile(): Bool {
-        let ret = getCompileStrategy().ConditionCompile()
+        let ret = getCompileStrategy().ConditionCompile() && SynthesizePluginEntry(this)
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "condcomp")
         }
@@ -431,6 +370,10 @@ public class CompilerInstance <: CompilerStages {
 
     public func PerformImportPackage(): Bool {
         let ret = getCompileStrategy().ImportPackages()
+        if (ret) {
+            importManager.getOrThrow().deferPluginExport = plugins.lowering
+            LinkPluginSDK(this)
+        }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "import")
         }
@@ -438,7 +381,7 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func PerformMacroExpand(): Bool {
-        let ret = getCompileStrategy().MacroExpand()
+        let ret = getCompileStrategy().MacroExpand() && plugins.parse(this)
         if (ret) {
             importManager.getOrThrow().ReindexSourcePackagesAfterMacroExpand(GetSourcePackages())
         }
@@ -506,7 +449,7 @@ public class CompilerInstance <: CompilerStages {
     public func PerformSema(): Bool {
         let ret = getCompileStrategy().Sema()
         hasTypeCheckerFlag = true
-        let realSemaOk = if (ret) { RunRealSema() } else { false }
+        let realSemaOk = ret && RunRealSema() && plugins.sema(this)
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "sema")
         }
@@ -809,7 +752,7 @@ public class CompilerInstance <: CompilerStages {
             let pkg = sourcePackagesCHIR.remove(at: 0)
             ret = ret && GenerateCHIRForPkg(pkg)
         }
-        if (ret && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
+        if (ret && !plugins.lowering && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
             try (recorder = ProfileRecorder("AST to CHIR Translation", "ClearASTResources")) {
                 DestroyASTResources()
             }

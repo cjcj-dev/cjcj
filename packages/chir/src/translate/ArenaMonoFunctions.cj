@@ -76,19 +76,27 @@ class ArenaMonoFunctions {
     let policy: InstantiationPolicy
     // Aliases of a specialization share a symbol and must agree on whether to emit it.
     let useGenericSymbol: HashSet<String>
-    private let aliases: HashMap<MonoKey, MonoItem>
+    private var aliases: HashMap<MonoKey, MonoItem>
     private let shells: HashMap<MonoKey, FuncId>
     private let arena: ChirArenaPackage
 
-    init(arena: ChirArenaPackage, catalog: MonoCatalog, manager: TypeManager, options!: GlobalOptions = GlobalOptions()) {
+    init(arena: ChirArenaPackage, catalog: MonoCatalog, manager: TypeManager, options!: GlobalOptions = GlobalOptions(),
+        deferAliases!: Bool = false) {
         this.options = options
         policy = InstantiationPolicy(options)
         this.catalog = catalog
         useGenericSymbol = HashSet<String>()
-        aliases = catalog.BuildFunctionAliases()
+        aliases = if (deferAliases) { HashMap<MonoKey, MonoItem>() } else { catalog.BuildFunctionAliases() }
         this.manager = manager
         shells = HashMap<MonoKey, FuncId>()
         this.arena = arena
+    }
+
+    // Deferred ABI names share one mangler lock. Keep them in catalog
+    // order on one worker while the caller checks import dependencies.
+    func BuildAliasesDuring(collect: () -> Unit): Unit {
+        let task = spawn { catalog.BuildFunctionAliases() }
+        try { collect() } finally { aliases = task.get() }
     }
 
     // Registration finishes before the body workers start. Substitution may intern
@@ -149,13 +157,12 @@ class ArenaMonoFunctions {
         return true
     }
 
-    func LinkDefaultParameters(): Unit {
-        for (item in catalog.funcItems where IsLoweredFunction(item)) {
+    func LinkDefaultParameters(registered: ArrayList<(MonoItem, FuncId)>): Unit {
+        for ((item, fn) in registered) {
             let decl = (item.genericDecl as FuncDecl).getOrThrow()
             let body = decl.funcBody ?? continue
             if (body.paramLists.isEmpty()) { continue }
             let params = body.paramLists[0].params
-            let fn = Shell(item)
             let offset = Int64(arena.typeArena.ReadFunction(fn).defaultHelpers.len) - params.size
             for (i in 0..params.size) {
                 let helper = params[i].desugarDecl ?? continue

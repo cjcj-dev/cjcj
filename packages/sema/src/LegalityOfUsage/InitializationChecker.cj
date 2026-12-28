@@ -29,16 +29,33 @@ private class InitBoolBox {
 
 private class InitFlowState {
     public let reachable: Bool
-    public let definite: HashSet<Decl>
+    public let definite: Array<Bool>
     public let possible: HashSet<Decl>
     public let writes: HashSet<Decl>
 
-    public init(reachable: Bool, definite!: HashSet<Decl> = HashSet<Decl>(0),
+    func IsDefinite(index: Int64): Bool {
+        return index < definite.size && definite[index]
+    }
+
+    public init(reachable: Bool, definite!: Array<Bool> = [],
         possible!: HashSet<Decl> = HashSet<Decl>(0), writes!: HashSet<Decl> = HashSet<Decl>(0)) {
         this.reachable = reachable
         this.definite = definite
         this.possible = possible
         this.writes = writes
+    }
+}
+
+// Indices are append-only within one function. An older snapshot has no
+// initialization fact for declarations first tracked on a later path.
+private class FlowDecls {
+    let decls = ArrayList<Decl>()
+    let indices = HashMap<Decl, Int64>()
+
+    func add(decl: Decl): Unit {
+        if (indices.contains(decl)) { return }
+        indices[decl] = decls.size
+        decls.add(decl)
     }
 }
 
@@ -436,7 +453,7 @@ public class InitializationChecker {
     // Both sets describe paths reaching the current point, not all writes
     // encountered while visiting the function. Abrupt edges are kept separately.
     private var flowReachable: Bool = true
-    private var flowDecls: HashSet<Decl> = HashSet<Decl>()
+    private var flowDecls = FlowDecls()
     private var flowExits: ArrayList<InitFlowExit> = ArrayList<InitFlowExit>()
     private var possibleReassignments = HashSet<Decl>(0)
     private var flowWrites = HashSet<Decl>(0)
@@ -461,37 +478,36 @@ public class InitializationChecker {
         }, { entry => referenceTargets[entry[0]] = entry[1] })
     }
 
-    private func GetUnInitsInExpr(node: Node, decls: HashSet<Decl>): Unit {
+    private func GetUnInitsInExpr(node: Node, add: (Decl) -> Unit): Unit {
         if (let Some(targets) <- referenceTargets.get(node)) {
             for (target in targets) {
-                if (!target.TestAttr(Attribute.INITIALIZED)) { decls.add(target) }
+                if (!target.TestAttr(Attribute.INITIALIZED)) { add(target) }
             }
         } else {
             VisitInitReferences(node, false, { target =>
-                if (!target.TestAttr(Attribute.INITIALIZED)) { decls.add(target) }
+                if (!target.TestAttr(Attribute.INITIALIZED)) { add(target) }
             })
         }
     }
 
     private func TrackFlowDecls(node: Node): Unit {
-        GetUnInitsInExpr(node, flowDecls)
+        GetUnInitsInExpr(node, { decl => flowDecls.add(decl) })
     }
 
     private func SaveFlow(): InitFlowState {
-        let definite = HashSet<Decl>(0)
-        for (decl in flowDecls) {
-            if (decl.TestAttr(Attribute.INITIALIZED)) {
-                definite.add(decl)
-            }
-        }
+        let decls = flowDecls.decls
+        let definite = Array<Bool>(decls.size, { i => decls[i].TestAttr(Attribute.INITIALIZED) })
         assignmentsShared = true
         return InitFlowState(flowReachable, definite: definite, possible: possibleReassignments, writes: flowWrites)
     }
 
     private func RestoreFlow(state: InitFlowState): Unit {
         flowReachable = state.reachable
-        for (decl in flowDecls) {
-            if (state.definite.contains(decl)) {
+        for (i in 0..flowDecls.decls.size) {
+            let decl = flowDecls.decls[i]
+            let initialized = state.IsDefinite(i)
+            if (initialized == decl.TestAttr(Attribute.INITIALIZED)) { continue }
+            if (initialized) {
                 decl.EnableAttr(Attribute.INITIALIZED)
             } else {
                 decl.DisableAttr(Attribute.INITIALIZED)
@@ -505,14 +521,18 @@ public class InitializationChecker {
     private func MergeFlow(left: InitFlowState, right: InitFlowState): InitFlowState {
         if (!left.reachable) { return right }
         if (!right.reachable || refEq(left, right)) { return left }
-        let result = InitFlowState(true, possible: left.possible.clone(), writes: left.writes.clone())
-        for (decl in left.definite) {
-            if (right.definite.contains(decl)) {
-                result.definite.add(decl)
-            }
-        }
-        for (decl in right.possible) { result.possible.add(decl) }
-        for (decl in right.writes) { result.writes.add(decl) }
+        let definite = Array<Bool>(min(left.definite.size, right.definite.size),
+            { i => left.definite[i] && right.definite[i] })
+        return InitFlowState(true, definite: definite, possible: UnionAssignments(left.possible, right.possible),
+            writes: UnionAssignments(left.writes, right.writes))
+    }
+
+    // Snapshots share assignment sets until UpdateInitializationStatus writes to them.
+    private func UnionAssignments(left: HashSet<Decl>, right: HashSet<Decl>): HashSet<Decl> {
+        if (refEq(left, right) || right.isEmpty()) { return left }
+        if (left.isEmpty()) { return right }
+        let result = left.clone()
+        for (decl in right) { result.add(decl) }
         return result
     }
 
@@ -841,7 +861,7 @@ public class InitializationChecker {
         let outerScopeTryDepth = tryDepth
         flowTryDepth = 0
         tryDepth = 0
-        flowDecls = HashSet<Decl>()
+        flowDecls = FlowDecls()
         flowExits = ArrayList<InitFlowExit>()
         flowReachable = true
         // Captured lets retain the enclosing point's possible assignments;
@@ -907,10 +927,11 @@ public class InitializationChecker {
                 if (let Some(owner) <- funcDecl.outerDecl) {
                     for (member in owner.GetMemberDeclPtrs()) {
                         if (member.astKind != ASTKind.VAR_DECL || member.TestAttr(Attribute.STATIC)) { continue }
-                        if (!completion.reachable || completion.definite.contains(member)) {
+                        let index = flowDecls.indices.get(member)
+                        if (!completion.reachable || (index.isSome() && completion.IsDefinite(index.getOrThrow()))) {
                             member.EnableAttr(Attribute.INITIALIZED)
                             uninitialized.initializedDecls.add(member)
-                        } else if (flowDecls.contains(member)) {
+                        } else if (index.isSome()) {
                             member.DisableAttr(Attribute.INITIALIZED)
                             uninitialized.decls.add(member)
                         }
@@ -1515,6 +1536,16 @@ public class InitializationChecker {
                         if (let Some(refExpr) <- GetThisOrSuper(member.baseExpr)) {
                             if (refExpr.isThis) {
                                 if (let Some(baseTarget) <- refExpr.GetTarget()) {
+                                    if (target.astKind == ASTKind.VAR_DECL && !SameDecl(targetOuter, baseTarget)) {
+                                        let fn = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC_LIKE, member.scopeName)
+                                        let owner = fn.flatMap({ s => s.node }).flatMap({ n => n as FuncDecl })
+                                            .flatMap({ f => f.outerDecl })
+                                        if (owner.flatMap({ d => d as InheritableDecl }).isNone()) {
+                                            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_super_member,
+                                                member, arguments: [target.identifier.Val()]).Emit()
+                                            return false
+                                        }
+                                    }
                                     if (baseTarget.IsStructOrClassDecl()) {
                                         if (!CheckIllegalMemberAccess(member, target, baseTarget)) {
                                             return false
@@ -2053,12 +2084,10 @@ public class InitializationChecker {
 
     private func ApplyFinallyState(input: InitFlowState, entry: InitFlowState,
         output: InitFlowState): InitFlowState {
-        let result = InitFlowState(input.reachable && output.reachable)
-        CopyFlowSet(result.definite, input.definite)
+        let definite = Array<Bool>(max(input.definite.size, output.definite.size),
+            { i => input.IsDefinite(i) || (output.IsDefinite(i) && !entry.IsDefinite(i)) })
+        let result = InitFlowState(input.reachable && output.reachable, definite: definite)
         CopyFlowSet(result.possible, input.possible)
-        for (decl in output.definite) {
-            if (!entry.definite.contains(decl)) { result.definite.add(decl) }
-        }
         CopyFlowSet(result.writes, input.writes)
         for (decl in output.writes) {
             result.possible.add(decl)
@@ -2360,7 +2389,7 @@ public class InitializationChecker {
     private func CheckInitInLoop(block: Option<Block>): Unit {
         if (let Some(loopBlock) <- block) {
             let uninitedDecls = HashSet<Decl>()
-            GetUnInitsInExpr(loopBlock, uninitedDecls)
+            GetUnInitsInExpr(loopBlock, { decl => let _ = uninitedDecls.add(decl) })
             CheckInitialization(loopBlock)
             for (decl in uninitedDecls) { decl.DisableAttr(Attribute.INITIALIZED) }
         }

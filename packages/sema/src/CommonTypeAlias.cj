@@ -547,12 +547,13 @@ public class MultiTypeSubst {
 
     public func Put(tyVar: GenericsTy, ty: Ty): Unit {
         let key = Ptr<GenericsTy>(tyVar)
-        var idx = entries.FindIndex(key)
-        if (idx < 0) {
-            entries.Set(key, SubstTySet())
-            idx = entries.FindIndex(key)
+        if (let Some(targets) <- entries.get(key)) {
+            targets.add(Ptr<Ty>(ty))
+        } else {
+            let targets = SubstTySet()
+            targets.add(Ptr<Ty>(ty))
+            entries.Set(key, targets)
         }
-        entries.ValueAt(idx).add(Ptr<Ty>(ty))
     }
 
     public func PutAll(tyVar: GenericsTy, tys: TySet): Unit {

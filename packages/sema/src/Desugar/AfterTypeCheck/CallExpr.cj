@@ -136,7 +136,7 @@ private func GetTokenTarget(expr: RefExpr): Option<Decl> {
     return expr.ref.target
 }
 
-private func IsStdAstTokenCall(expr: CallExpr): Bool {
+public func IsStdAstTokenCall(expr: CallExpr): Bool {
     if (!Ty.IsTyCorrect(expr.GetTy())) {
         return false
     }

@@ -201,5 +201,32 @@ exit:
   ret i1 %present
 }
 
+; The initial value is stack memory. A derived pointer from the next
+; allocation stays live until after the next iteration writes its payload.
+; CHECK-LABEL: define i64 @carried_field(
+; CHECK: %node = call {{.*}}@CJ_MCC_NewObject(
+; CHECK: ret i64
+define i64 @carried_field(i64 %n) gc "cangjie" {
+entry:
+  %seed = alloca i64
+  store i64 -1, ptr %seed
+  %first = addrspacecast ptr %seed to ptr addrspace(1)
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %prev = phi ptr addrspace(1) [ %first, %entry ], [ %field, %loop ]
+  %node = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @N.ti, i32 24)
+  %field = getelementptr i8, ptr addrspace(1) %node, i64 8
+  store i64 %i, ptr addrspace(1) %field
+  %value = load i64, ptr addrspace(1) %prev
+  %next = add i64 %i, 1
+  %done = icmp uge i64 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  ret i64 %value
+}
+
 !0 = !{%ObjLayout.N undef}
 !1 = !{%ObjLayout.Box undef}

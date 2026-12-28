@@ -108,7 +108,7 @@ jobs:
         RUNTIME_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/lib/**') }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
         # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |
         runtime_sha=${RUNTIME_REFS#*.}
         echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE-$RUNTIME_RECIPE" >> "$GITHUB_OUTPUT"
@@ -216,7 +216,7 @@ jobs:
         node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
         rm -rf "$RUNNER_TEMP/linux-base"
     - name: Fetch stdlib sources
-      run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - &sccache
       id: sccache
       uses: ./.github/actions/sccache

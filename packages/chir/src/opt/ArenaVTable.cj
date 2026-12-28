@@ -241,6 +241,8 @@ public class ArenaVTable {
         for (id in definitions) {
             let def = types.ReadDefinition(id)
             let self = VTableDefType(def)
+            let conditional = def.extendedType != ARENA_INVALID_ID && ArenaOptKind(types, self, TypeKind.TYPE_CLASS) &&
+                Ids(def.genericParams).any({ ty => types.ReadType(ty).auxLen != 0 })
             let tables = Ids(def.vtables)
             var changed = false
             for (i in 0..tables.size) {
@@ -252,10 +254,11 @@ public class ArenaVTable {
                 for (j in 0..methods.size) {
                     var slot = types.ReadVirtualMethod(methods[j])
                     let raw = types.ReadFunction(slot.implementation)
-                    if (VTablePure(raw)) { continue }
+                    let dispatch: Option<VTableDispatch> = if (conditional) { ClassDispatch(slot, raw) } else { None }
+                    if (VTablePure(raw) && dispatch.isNone()) { continue }
                     let inherited = types.ReadVirtualMethod(types.DeclarationIdAt(decl.methods, UInt32(j)))
-                    let wrapper = if (NeedsWrapper(raw, inherited, self)) {
-                        let fn = CreateVirtualWrapper(id, table.parent, slot, inherited, targetIsWin, emit)
+                    let wrapper = if (dispatch.isSome() || NeedsWrapper(raw, inherited, self)) {
+                        let fn = CreateVirtualWrapper(id, table.parent, slot, inherited, targetIsWin, emit, dispatch)
                         slot.implementation = fn
                         slot.originalType = types.ReadFunction(fn).signature
                         slot.parent = self
@@ -379,8 +382,33 @@ public class ArenaVTable {
         true
     }
 
+    // A constrained extension's interface table is shared by qualifying subclasses.
+    // Forward open and abstract implementations through the original class slot so
+    // the dynamic receiver selects the override even without devirtualization.
+    private func ClassDispatch(slot: ArenaVirtualMethodSlot, raw: FuncSlot): Option<VTableDispatch> {
+        if (raw.owner == ARENA_INVALID_ID || VTableAttr(raw, Attribute.STATIC)) { return None }
+        let owner = types.ReadDefinition(raw.owner)
+        if (owner.isInterface || owner.extendedType != ARENA_INVALID_ID) { return None }
+        for (id in Ids(owner.vtables)) {
+            let table = types.ReadVTable(id)
+            let parent = types.ReadType(table.parent).defId
+            if (types.ReadDefinition(parent).isInterface) { continue }
+            for (i in 0..table.methods.len) {
+                let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, i))
+                if (method.implementation != slot.implementation) { continue }
+                let source = SourceMethod(types, parent, i)
+                if (source == ARENA_INVALID_ID) { continue }
+                let bindings = VTableBindings()
+                if (!ArenaOptBind(types, owner.typeId, slot.parent, bindings)) { continue }
+                return Some((source, ArenaOptSubstitute(types, table.parent, bindings), i))
+            }
+        }
+        None
+    }
+
     private func CreateVirtualWrapper(id: DefId, parent: ChirTypeId, slot: ArenaVirtualMethodSlot,
-        inherited: ArenaVirtualMethodSlot, windows: Bool, emit: ArrayList<() -> ChirFuncArena>): FuncId {
+        inherited: ArenaVirtualMethodSlot, windows: Bool, emit: ArrayList<() -> ChirFuncArena>,
+        dispatch: Option<VTableDispatch>): FuncId {
         let raw = types.ReadFunction(slot.implementation)
         let def = types.ReadDefinition(id)
         let symbol = ArenaMangleVirtualFuncName(types, raw, def, parent, true)
@@ -417,8 +445,9 @@ public class ArenaVTable {
         }
         let viaExtend = FromExtend(id, types.ReadType(parent).defId)
         let imported = VTableAttr(def, Attribute.IMPORTED) && VTableAttr(base, Attribute.IMPORTED) && !viaExtend
-        let row = VTableSetAttr(WrapperRow(raw, VTableSignature(types, params, ret), generics, imported),
+        var row = VTableSetAttr(WrapperRow(raw, VTableSignature(types, params, ret), generics, imported),
             Attribute.NO_DEBUG_INFO, true)
+        if (dispatch.isSome()) { row = VTableSetAttr(row, Attribute.ABSTRACT, false) }
         let linkage = if (!viaExtend) { BasicLinkage.EXTERNAL } else if (windows) { BasicLinkage.INTERNAL }
             else { BasicLinkage.WEAK_ODR }
         let fn = Register(id, row, symbol, "", linkage, raw: slot.implementation)
@@ -434,8 +463,18 @@ public class ArenaVTable {
                 let (body, entry, args) = ArenaCreateFunctionBody(pkg, fn)
                 let storage = AllocateReturn(body, entry, args, ret, returnRef)
                 let adapted = Array<ValId>(args.size, { i => Adapt(body, entry, args[i], params[i], expected[i]) })
-                let result = ArenaEmitCall(body, entry, slot.implementation, adapted, receiver: receiver,
-                    instTypes: generics, resultType: callRet, loc: body.EncodeLocationWithPath(loc, path))
+                let location = body.EncodeLocationWithPath(loc, path)
+                let result = if (let Some((method, owner, offset)) <- dispatch) {
+                    let callee = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(method).signature, meta: method)
+                    let value = body.CreateValue(ARENA_LOCAL, callRet)
+                    body.AppendExpr(entry, ExprKind.INVOKE, [callee].concat(adapted), result: value, loc: location,
+                        payload: [body.StoreIds(generics).Pack(), UInt64(owner),
+                            UInt64(OverflowStrategyIndex(OverflowStrategy.NA)), 1u64, UInt64(offset)])
+                    value
+                } else {
+                    ArenaEmitCall(body, entry, slot.implementation, adapted, receiver: receiver,
+                        instTypes: generics, resultType: callRet, loc: location)
+                }
                 body.AppendExpr(entry, ExprKind.STORE, [Adapt(body, entry, result, callRet, ret), storage])
                 body.AppendExpr(entry, ExprKind.EXIT, [])
                 body
@@ -730,6 +769,7 @@ public class ArenaVTable {
 
 private type VTableRows = ArrayList<(ChirTypeId, ArrayList<ArenaVirtualMethodSlot>)>
 private type VTableBindings = HashMap<ChirTypeId, ChirTypeId>
+private type VTableDispatch = (FuncId, ChirTypeId, UInt32)
 
 private func VTableType(types: ChirTypeArena, kind: TypeKind, args: Array<ChirTypeId>): ChirTypeId {
     var row = TypeSlot()
@@ -986,22 +1026,7 @@ private class VTableGenerator {
         }
     }
 
-    private func Compatible(a: ChirTypeId, b: ChirTypeId): Bool {
-        if (a == b || ArenaOptKind(types, a, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, b, TypeKind.TYPE_GENERIC)) {
-            return true
-        }
-        let left = types.ReadType(a)
-        let right = types.ReadType(b)
-        if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen) { return false }
-        for (i in 0..left.argLen) {
-            if (!Compatible(types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
-        }
-        true
-    }
-
-    private func MergeSibling(rows: VTableRows, sibling: DefSlot, ty: ChirTypeId): Unit {
-        let bindings = VTableBindings()
-        ArenaOptBind(types, VTableDefType(sibling), ty, bindings)
+    private func MergeSibling(rows: VTableRows, sibling: DefSlot, bindings: VTableBindings): Unit {
         for (p in hierarchy.Ancestors(sibling, bindings)) {
             let inherited = VTableBindings()
             BindOwner(p, inherited)
@@ -1030,13 +1055,18 @@ private class VTableGenerator {
         FillAbstract(rows)
         if (def.extendedType != ARENA_INVALID_ID) {
             for (sibling in ArenaExtensions(types, def.extendedType)) {
-                let other = types.ReadDefinition(sibling)
-                if (sibling != id && Compatible(other.extendedType, def.extendedType)) {
-                    MergeSibling(rows, other, def.extendedType)
-                }
+                if (sibling == id) { continue }
+                // A sibling's constraints must follow from the current receiver's bounds.
+                let bindings = hierarchy.ExtensionBindings(def.extendedType, sibling, HashSet<UInt64>()) ?? continue
+                MergeSibling(rows, types.ReadDefinition(sibling), bindings)
             }
             let owner = types.ReadType(def.extendedType).defId
-            if (owner != ARENA_INVALID_ID) { MergeSibling(rows, types.ReadDefinition(owner), def.extendedType) }
+            if (owner != ARENA_INVALID_ID) {
+                let base = types.ReadDefinition(owner)
+                let bindings = VTableBindings()
+                ArenaOptBind(types, VTableDefType(base), def.extendedType, bindings)
+                MergeSibling(rows, base, bindings)
+            }
         }
         let ownParent = if (def.extendedType == ARENA_INVALID_ID && ArenaOptKind(types, def.typeId, TypeKind.TYPE_CLASS)) {
             def.typeId

@@ -107,7 +107,8 @@ private class ArenaWireWriter {
         }
         let root = CreateCHIRPackageDirect(b, Some(pkg.name), Some(pkg.path), pkg.access, Some(ts.tags), Some(ts.offsets),
             Some(vs.tags), Some(vs.offsets), Some(es.tags), Some(es.offsets), Some(ds.tags), Some(ds.offsets),
-            F(pkg.initFunc), pkg.phase, F(pkg.literalInit))
+            F(pkg.initFunc), pkg.phase, F(pkg.literalInit),
+            if (pkg.moduleAsm.isEmpty() && !pkg.metadata.hasModuleAsm) { None } else { Some(ArrayList<String>(pkg.moduleAsm)) })
         b.Finish(root, CONSTRUCTOR_ABI_CHIR_IDENTIFIER)
     }
 
@@ -201,20 +202,20 @@ private class ArenaWireWriter {
         CreateBaseDirect(b, Some(ArrayList<UInt8>()), Some(ArrayList<UInt32>()), Location(INVALID_LOCATION), bits)
     }
 
-    private func BodyBase(body: ChirBodyReader, attrs: UInt64, loc: UInt64, span: ArenaSpan): UInt32 {
-        return BaseAnnotations(attrs, Location(body.DecodeLocation(loc)), span.len, { i => body.ReadAnnotation(span, i) },
+    private func BodyBase(body: ChirBodyReader, attrs: UInt64, high: UInt64, loc: UInt64, span: ArenaSpan): UInt32 {
+        return BaseAnnotations(attrs, high, Location(body.DecodeLocation(loc)), span.len, { i => body.ReadAnnotation(span, i) },
             { l => body.DecodeLocation(l) })
     }
 
-    private func DeclBase(attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
+    private func DeclBase(attrs: UInt64, high: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
         linkType!: Option<UInt8> = None): UInt32 {
         let pool = pkg.metadata.annotations
-        return BaseAnnotations(attrs, Location(types.DecodeFunctionLocation(extra.loc)), extra.annotations.len,
+        return BaseAnnotations(attrs, high, Location(types.DecodeFunctionLocation(extra.loc)), extra.annotations.len,
             { i => pool[ArenaSpanIndex(extra.annotations, i, pool.size)] }, { l => types.DecodeFunctionLocation(l) },
             sourceSignature: sourceSignature, linkType: linkType)
     }
 
-    private func BaseAnnotations(attrs: UInt64, loc: UInt32, count: UInt32, read: (UInt32) -> ArenaAnnotationSlot,
+    private func BaseAnnotations(attrs: UInt64, high: UInt64, loc: UInt32, count: UInt32, read: (UInt32) -> ArenaAnnotationSlot,
         location: (UInt64) -> DebugLocation, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
         linkType!: Option<UInt8> = None): UInt32 {
         let tags = ArrayList<UInt8>()
@@ -253,13 +254,13 @@ private class ArenaWireWriter {
             tags.add(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE)
             annos.add(CreateOverrideSrcFuncType(b, T(sourceSignature)))
         }
-        return CreateBaseDirect(b, Some(tags), Some(annos), loc, attrs)
+        return CreateBaseDirect(b, Some(tags), Some(annos), loc, attrs, attributesHigh: high)
     }
 
     private func GlobalBase(kind: UInt8, name: StrId, source: StrId, linkage: StrId, packageName: StrId,
-        ty: ChirTypeId, owner: DefId, attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
+        ty: ChirTypeId, owner: DefId, attrs: UInt64, high: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID,
         linkType!: Option<UInt8> = None): UInt32 {
-        let base = CreateValueDirect(b, DeclBase(attrs, extra, sourceSignature: sourceSignature, linkType: linkType),
+        let base = CreateValueDirect(b, DeclBase(attrs, high, extra, sourceSignature: sourceSignature, linkType: linkType),
             T(ty), Some(S(name)), kind)
         return CreateGlobalValueDirect(b, base, Some(S(source)), Some(S(linkage)), Some(S(packageName)), D(owner),
             Some(Decl(extra.features, { v => b.CreateSharedString(S(v)) })), Anno(pkg.metadata.Anno(types, extra)))
@@ -267,7 +268,7 @@ private class ArenaWireWriter {
 
     private func Global(id: GlobalId): (UInt8, UInt32) {
         let row = types.ReadGlobal(id)
-        let base = GlobalBase(1, row.name, row.sourceName, row.linkageName, row.packageName, row.typeId, row.owner, row.attrBits,
+        let base = GlobalBase(1, row.name, row.sourceName, row.linkageName, row.packageName, row.typeId, row.owner, row.attrBits, row.attrHigh,
             pkg.metadata.globals.get(id) ?? WireDeclExtra(), linkType: Some(row.linkage))
         let initId = match (row.initializerKind) {
             case 0 => 0u32
@@ -304,7 +305,7 @@ private class ArenaWireWriter {
         let row = types.ReadFunction(body.FunctionId())
         let stored = pkg.metadata.funcs.get(body.FunctionId())
         let extra = stored ?? WireDeclExtra()
-        let base = GlobalBase(4, row.name, row.sourceName, row.linkageName, row.packageName, row.signature, row.owner, row.attrBits, extra,
+        let base = GlobalBase(4, row.name, row.sourceName, row.linkageName, row.packageName, row.signature, row.owner, row.attrBits, row.attrHigh, extra,
             sourceSignature: row.sourceSignature, linkType: Some(row.linkage))
         let root = body.RootGroup()
         let group = if (root == ARENA_INVALID_ID) { GroupSlot() } else { body.ReadGroup(root) }
@@ -339,7 +340,8 @@ private class ArenaWireWriter {
         let tag = ArenaValueTag(id)
         let names = body.ValueNames(id)
         let loc = pkg.metadata.localLocations.get((UInt64(body.FunctionId()) << 32) | UInt64(id)) ?? body.ValueLocation(id)
-        let base = CreateValueDirect(b, BodyBase(body, row.attrBits, loc, body.ValueAnnotations(id)),
+        let valueAttrs = body.ValueAttributes(id)
+        let base = CreateValueDirect(b, BodyBase(body, valueAttrs[0], valueAttrs[1], loc, body.ValueAnnotations(id)),
             T(row.typeId), Some(S(names[0])), [3u8, 2u8, 0u8, 1u8, 4u8, 5u8, 6u8][Int64(tag)])
         return match (tag) {
             case 0 => (CHIRFB_VALUE_ELEM_LOCAL_VAR, CreateLocalVarDirect(b, base, ids.E(row.defExpr), row.meta == 1, Some(S(names[1]))))
@@ -376,7 +378,8 @@ private class ArenaWireWriter {
             let field = types.ReadMember(m)
             let meta = pkg.metadata.members.get(m) ?? WireDeclExtra()
             CreateMemberVarInfoDirect(b, Some(S(field.name)), Some(S(field.linkageName)), T(field.typeId), field.attrBits,
-                Location(types.DecodeFunctionLocation(meta.loc)), Anno(pkg.metadata.Anno(types, meta)), F(field.initializer), D(field.owner))
+                Location(types.DecodeFunctionLocation(meta.loc)), Anno(pkg.metadata.Anno(types, meta)), F(field.initializer), D(field.owner),
+                attributesHigh: field.attrHigh)
         })
         let vtable = Decl(row.vtables, { t =>
             let table = types.ReadVTable(t)
@@ -384,7 +387,7 @@ private class ArenaWireWriter {
                 let method = types.ReadVirtualMethod(m)
                 CreateVirtualMethodInfoDirect(b, Some(S(method.name)), T(method.signature),
                     Some(Decl(method.genericParams, { v => T(v) })), F(method.implementation), method.attrBits,
-                    T(method.originalType), T(method.parent), T(method.returnType))
+                    T(method.originalType), T(method.parent), T(method.returnType), attributesHigh: method.attrHigh)
             })
             CreateVTableInTypeDirect(b, T(table.parent), Some(methods))
         })
@@ -394,7 +397,7 @@ private class ArenaWireWriter {
             let parent = types.DeclarationIdAt(row.parents, i)
             if (parent != row.superClass) { interfaces.add(T(parent)) }
         }
-        let base = CreateCustomTypeDefDirect(b, DeclBase(row.attrBits, extra), row.kind, D(id), Some(S(row.sourceName)),
+        let base = CreateCustomTypeDefDirect(b, DeclBase(row.attrBits, row.attrHigh, extra), row.kind, D(id), Some(S(row.sourceName)),
             Some(S(row.name)), Some(S(row.packageName)), T(row.typeId), D(row.genericDecl), Some(Decl(row.methods, { v => F(v) })),
             Some(interfaces), Some(members), Some(Decl(row.staticMembers, { v => WireId(globals, v) })), Anno(pkg.metadata.Anno(types, extra)), Some(vtable), F(row.initializer))
         return match (row.kind) {
@@ -421,7 +424,8 @@ private class ArenaWireWriter {
         let (opcode, tag) = ArenaWireOpcode(ArenaExprKind(row.kind))
         let groups = ids.Span(body.OwnedGroups(id), { v => ids.Group(v) })
         let args = WireList<UInt32>(body.OperandCount(id), { i => ids.V(body.Operand(id, i)) })
-        let base = CreateExpressionDirect(b, BodyBase(body, body.ExprAttributes(id)[0], row.packedLoc, body.ExprAnnotations(id)),
+        let attrs = body.ExprAttributes(id)
+        let base = CreateExpressionDirect(b, BodyBase(body, attrs[0], attrs[1], row.packedLoc, body.ExprAnnotations(id)),
             opcode, Some(args), Some(groups), ids.Block(body.ReadLink(id).parent), ids.V(row.result),
             if (row.result == ARENA_INVALID_ID) { 0u32 } else { T(body.ReadValue(row.result).typeId) })
         let span = body.Payload(id)
@@ -434,6 +438,13 @@ private class ArenaWireWriter {
         }
         let offset = match (tag) {
             case 1 /* EXPRESSION_ELEM_EXPRESSION */ => base
+            case 24 /* EXPRESSION_ELEM_INLINE_ASM */ =>
+                ArenaRequire(span.len == 3, "invalid CR01 INLINE_ASM payload")
+                let stringOffset = { value: UInt64 =>
+                    ArenaRequire(value <= UInt64(UInt32.Max), "invalid CR01 INLINE_ASM string ID")
+                    if (UInt32(value) == ARENA_INVALID_ID) { 0u32 } else { b.CreateSharedString(types.ReadString(UInt32(value))) }
+                }
+                CreateInlineAsm(b, base, stringOffset(word(0)), stringOffset(word(1)), word(2))
             case 23 /* EXPRESSION_ELEM_UNARY_EXPRESSION_BASE */ => CreateUnaryExpressionBase(b, base, WireOverflow(word(0)))
             case 4 /* EXPRESSION_ELEM_BINARY_EXPRESSION_BASE */ => CreateBinaryExpressionBase(b, base, WireOverflow(word(0)))
             case 18 /* EXPRESSION_ELEM_NUMERIC_CAST_BASE */ => CreateNumericCastBase(b, base, WireOverflow(word(0)))
@@ -558,6 +569,7 @@ func ArenaWireOpcode(kind: ExprKind): (UInt8, UInt8) {
         case ExprKind.START_REGION => (CHIRFB_CHIR_EXPR_KIND_START_REGION, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
         case ExprKind.END_REGION => (CHIRFB_CHIR_EXPR_KIND_END_REGION, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
         case ExprKind.EXCLAVE => (CHIRFB_CHIR_EXPR_KIND_EXCLAVE, CHIRFB_EXPRESSION_ELEM_EXPRESSION)
+        case ExprKind.INLINE_ASM => (CHIRFB_CHIR_EXPR_KIND_INLINE_ASM, CHIRFB_EXPRESSION_ELEM_INLINE_ASM)
         case _ => throw IllegalArgumentException("instruction has no CR01 opcode")
     }
 }

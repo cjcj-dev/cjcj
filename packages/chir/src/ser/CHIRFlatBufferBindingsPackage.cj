@@ -60,6 +60,13 @@ class PackageFormat_CHIRPackage <: Table {
         return GetField(CHIRFB_CHIR_PACKAGE_VT_PACKAGELITERALINITFUNC, 0u32)
     }
 
+    func GetModuleAsm(): Option<Vector<Offset<FlatBufferString>>> {
+        if (let Some(p) <- GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASM)) {
+            return Some(Vector<Offset<FlatBufferString>>(data, p))
+        }
+        return None
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_NAME) &&
@@ -90,6 +97,9 @@ class PackageFormat_CHIRPackage <: Table {
             VerifyField<UInt32>(verifier, CHIRFB_CHIR_PACKAGE_VT_PACKAGEINITFUNC, 4) &&
             VerifyField<UInt8>(verifier, CHIRFB_CHIR_PACKAGE_VT_PHASE, 1) &&
             VerifyField<UInt32>(verifier, CHIRFB_CHIR_PACKAGE_VT_PACKAGELITERALINITFUNC, 4) &&
+            VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_MODULEASM) &&
+            verifier.VerifyVector(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASM), 4) &&
+            verifier.VerifyVectorOfStrings(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASM)) &&
             verifier.EndTable()
     }
 }

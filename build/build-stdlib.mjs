@@ -11,6 +11,7 @@ import {
   ensureDir,
   main,
   parseCliArgs,
+  repo,
   rmrf,
   run,
   runCapture,
@@ -46,7 +47,8 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { requireCompilerInclude } from './lib/sdk-install.mjs';
+import { installPluginSdk, requireCompilerInclude } from './lib/sdk-install.mjs';
+import { stageCrossAstSource } from './compiler/cross-ast.mjs';
 import { stageWindowsMingwLib } from './compiler/windows.mjs';
 import { wasip2Directories, wasip2LinkInputs } from './wasip2/layout.mjs';
 import { wasip3Directories, wasip3LinkInputs } from './wasip3/layout.mjs';
@@ -68,10 +70,9 @@ const cSources = (dir) =>
     .filter((name) => name.endsWith('.c'))
     .sort();
 
-export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }) {
+export function wasmStdInputs({ stdlibSource, clang, llvmAr }) {
   for (const [flag, value] of Object.entries({
     '--stdlib-source': stdlibSource,
-    '--boundscheck-source': boundscheckSource,
     '--clang': clang,
     '--llvm-ar': llvmAr,
   })) {
@@ -79,7 +80,6 @@ export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }
   }
   const core = path.resolve(stdlibSource, 'libs/std/core');
   const native = path.join(core, 'native');
-  const bounds = path.resolve(boundscheckSource);
   clang = path.resolve(clang);
   llvmAr = path.resolve(llvmAr);
   for (const tool of [clang, llvmAr]) {
@@ -87,25 +87,17 @@ export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }
     fs.accessSync(tool, fs.constants.X_OK);
   }
   const nativeSources = cSources(native);
-  const boundsSources = cSources(path.join(bounds, 'src'));
-  if (
-    !nativeSources.includes('typetemplate.c') ||
-    !boundsSources.length ||
-    !fs.statSync(path.join(bounds, 'include')).isDirectory()
-  ) {
-    throw new Error('expected std.core native sources and boundscheck src/*.c and include/');
-  }
+  if (!nativeSources.includes('typetemplate.c'))
+    throw new Error('expected std.core native source typetemplate.c');
   // typetemplate.c emits `<name>.ti` / `<name>.tt` directly via C `__asm__` symbol labels
   // (and `-DCJ_WASM_TYPE_SYMBOLS` stays compatible with older stdlib checkouts).
   return {
     stdlibSource: path.resolve(stdlibSource),
     core,
     native,
-    bounds,
     clang,
     llvmAr,
     nativeSources,
-    boundsSources,
   };
 }
 
@@ -121,7 +113,7 @@ export function buildWasmStdCore(
   inputs,
   { cjcArgs = [], env = wasmCompilerEnv(sdk) } = {},
 ) {
-  const { core, native, bounds, clang, llvmAr, nativeSources, boundsSources } = inputs;
+  const { core, native, clang, llvmAr, nativeSources } = inputs;
   fs.mkdirSync(work);
   function run(cmd, args) {
     const { status, signal, error } = spawnSync(cmd, args, {
@@ -172,15 +164,9 @@ export function buildWasmStdCore(
     'typetemplate.o',
   ]);
   const objects = ['typetemplate.o'];
-  const boundsInclude = `-I${path.join(bounds, 'include')}`;
   for (const name of nativeSources.filter((name) => name !== 'typetemplate.c')) {
     const obj = path.basename(name, '.c') + '.o';
-    compile([...wasi, `-I${native}`, boundsInclude, '-c', path.join(native, name), '-o', obj]);
-    objects.push(obj);
-  }
-  for (const name of boundsSources) {
-    const obj = 'bc_' + path.basename(name, '.c') + '.o';
-    compile([...wasi, boundsInclude, '-c', path.join(bounds, 'src', name), '-o', obj]);
+    compile([...wasi, `-I${native}`, '-c', path.join(native, name), '-o', obj]);
     objects.push(obj);
   }
   const archive = path.join(work, 'libcangjie-std-core.a');
@@ -395,7 +381,6 @@ export function pcre2Objects({ pcre2Source, clang, sysroot, work, run, env = pro
 export function buildWasmStdFull({
   sdk,
   stdlibSource,
-  boundscheckSource,
   pcre2Source,
   clang,
   llvmAr,
@@ -415,7 +400,6 @@ export function buildWasmStdFull({
   const run = runner(log);
   const cjc = path.join(sdk, 'bin', process.platform === 'win32' ? 'cjc.exe' : 'cjc');
   const sysroot = path.join(sdk, SYSROOT_DIR);
-  const bounds = path.resolve(boundscheckSource);
   const results = [];
   const failed = new Set();
   let pcre2;
@@ -450,7 +434,7 @@ export function buildWasmStdFull({
       // std.core is attempted at -O2 first. The SDK compiler's prelude (--no-prelude) package
       // entry emitter can fail at -O2; then fall back to the default level the r5 overlay used and
       // record it, so the inventory never claims an -O2 std.core that was not built.
-      const inputs = wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr });
+      const inputs = wasmStdInputs({ stdlibSource, clang, llvmAr });
       let built;
       for (const [level, cjcArgs] of [
         ['O2', ['-O2']],
@@ -525,11 +509,7 @@ export function buildWasmStdFull({
       const objects = [];
       if (fs.existsSync(nativeDir)) {
         const cs = wasiNativeSources(fs.readdirSync(nativeDir));
-        const incs = [
-          `-I${nativeDir}`,
-          `-I${path.join(bounds, 'include')}`,
-          `-I${path.join(sdk, 'include')}`,
-        ];
+        const incs = [`-I${nativeDir}`, `-I${path.join(sdk, 'include')}`];
         if (name === 'std.regex') {
           pcre2 ??= pcre2Objects({
             pcre2Source,
@@ -757,10 +737,10 @@ function crossAst(src, { name, sysroot, defs, config }, out, jobCount) {
   // The ExternalProject also builds a flatc that must run on the host.
   delete env.CMAKE_TOOLCHAIN_FILE;
   delete env.SDKROOT;
-  const source = src + '/compiler';
+  const source = out + '.source';
+  stageCrossAstSource(src + '/compiler', source);
   const build = out + '.build';
   const flat = source + '/third_party/flatbuffers';
-  copySource(src + '/bounds', source + '/third_party/boundscheck');
   copySource(src + '/flatbuffers', flat);
   let toolchain = source + '/cmake/' + name + '_toolchain.cmake';
   if (name.startsWith('ios_')) {
@@ -811,22 +791,12 @@ function crossAst(src, { name, sysroot, defs, config }, out, jobCount) {
     '-DFLATBUFFERS_BUILD_FLATHASH=OFF',
     '-DCMAKE_INSTALL_PREFIX=' + build,
   );
-  cmake(
-    '--build',
-    build,
-    '--target',
-    'cangjie-ast-support',
-    'boundscheck',
-    'boundscheck-static',
-    '--parallel',
-    jobCount,
-  );
+  cmake('--build', build, '--target', 'cangjie-ast-support', '--parallel', jobCount);
   // Only src installs the AST archive. The OHOS top-level install also requires external-deps-ohos.
   cmake('--install', build + '/src');
 }
 function installStd(install, out, tuple) {
   const lib = 'lib/' + tuple;
-  const rt = 'runtime/' + lib;
   const modules = 'third_party/flatbuffers/modules';
   copyTree(install, out, {
     filter: (file) => {
@@ -837,11 +807,6 @@ function installStd(install, out, tuple) {
         return (
           rel === 'third_party/flatbuffers' || rel === modules || rel.startsWith(modules + '/')
         );
-      if (path.posix.basename(rel).startsWith('libboundscheck.')) {
-        const dir = path.posix.dirname(rel);
-        if (dir === lib) return false;
-        if (dir === rt) return !fs.existsSync(path.join(out, rel));
-      }
       return true;
     },
   });
@@ -999,8 +964,9 @@ async function buildStdPass(options, crossSdk) {
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
-  for (const [from, to] of [['pcre2', 'pcre2']])
-    copySource(src + '/' + from, stdlib + '/third_party/' + to);
+  // stdlib's Pcre2.cmake appends /pcre2 to third_party/pcre2. The upstream
+  // checkout already starts at the project root, as required by pcre2Objects.
+  copySource(src + '/pcre2', stdlib + '/third_party/pcre2/pcre2');
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
   let hostKey = platform.key;
@@ -1094,7 +1060,6 @@ async function buildStdPass(options, crossSdk) {
           sdk,
           env,
           stdlibSource: stdlib,
-          boundscheckSource: src + '/bounds',
           pcre2Source: src + '/pcre2',
           clang: bin + '/clang',
           llvmAr: bin + '/llvm-ar',
@@ -1114,6 +1079,13 @@ async function buildStdPass(options, crossSdk) {
       outputs.push(prefix + 'runtime/lib/' + tuple);
       // Older sources have only the single-profile stdlib builder.
       if (prefix && !cmakeGuest) continue;
+      // Build the command SDK with the same host compiler that produced the
+      // WASI overlay. A packaged cross compiler may not run on the build host.
+      if (!prefix && cross === 'wasm32-wasi' &&
+          fs.existsSync(path.join(sdk, 'modules', platform.tuple, 'cjcj.plugin.cjo'))) {
+        installPluginSdk(repo, sdk, platform, env, { native: false });
+        inputs.push('modules/' + tuple + '/cjcj.plugin.cjo');
+      }
       const archives = fs
         .readdirSync(install + '/' + lib)
         .filter((name) => name.endsWith('.a'))

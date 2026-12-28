@@ -125,12 +125,6 @@ public func GetRevTypeMapping(params: ArrayList<Ty>, args: ArrayList<Ty>, revTyM
         let arg = args[idx]
         if (let Some(genericTy) <- (arg as GenericsTy)) {
             revTyMap.Put(genericTy, params[idx])
-        } else if (let Some(decl) <- Ty.GetDeclPtrOfTy(arg)) {
-            if (let Some(declTy) <- decl.GetTy()) {
-                if (Ty.IsTyCorrect(declTy)) {
-                    GetRevTypeMapping(declTy.typeArgs, arg.typeArgs, revTyMap)
-                }
-            }
         }
         idx++
     }
@@ -731,8 +725,8 @@ private func TypeCheckDeclCollectTyArgsInto(ty: Ty, out: ArrayList<Ty>): Unit {
         }
         if (!exists) {
             out.add(arg)
+            TypeCheckDeclCollectTyArgsInto(arg, out)
         }
-        TypeCheckDeclCollectTyArgsInto(arg, out)
     }
 }
 

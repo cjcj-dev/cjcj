@@ -110,6 +110,7 @@ public class SubCHIRPackage {
     public var subCHIRPackageIdx: Int64 = 0
     public var exprNumInChirFuncs: Int64 = 0
     internal var importedExprNum: Int64 = 0
+    internal var backendCost: Int64 = 0
     public var splitNum: Int64
     public let chirCustomDefs: ArrayList<ArenaDefinition> = ArrayList<ArenaDefinition>()
     public let chirGVs: ArrayList<ArenaGlobal> = ArrayList<ArenaGlobal>()
@@ -134,7 +135,9 @@ public class SubCHIRPackage {
         chirCustomDefs.clear()
         chirGVs.clear()
         chirFuncs.clear()
+        exprNumInChirFuncs = 0
         importedExprNum = 0
+        backendCost = 0
         chirImportedInlineFuncs.clear()
         importedInlineFuncNames.clear()
         chirForeigns.clear()
@@ -183,6 +186,7 @@ public class SubCHIRPackage {
         }
         ownedGlobalVarNames.add(name)
         chirGVs.add(globalVar)
+        backendCost += 4
         return true
     }
 
@@ -193,6 +197,10 @@ public class SubCHIRPackage {
         }
         ownedCustomDefNames.add(name)
         chirCustomDefs.add(def)
+        // TypeInfo layout, field lists, method metadata and generic callbacks.
+        let row = def.row
+        backendCost += 8 + Int64(row.members.len) + Int64(row.methods.len) +
+            Int64(row.constructors.len) + 4 * Int64(row.genericParams.len)
         return true
     }
 
@@ -225,6 +233,11 @@ public class SubCHIRPackage {
 
     internal func AddImportedInlineFunc(fn: ArenaFunction): Bool {
         return AddFunctionTo(chirImportedInlineFuncs, importedInlineFuncNames, fn)
+    }
+
+    func ChargeBody(exprNum: Int64, cost: Int64, imported!: Bool = false): Unit {
+        if (imported) { importedExprNum += exprNum } else { exprNumInChirFuncs += exprNum }
+        backendCost += cost
     }
 
     public func AddForeign(fn: ArenaFunction): Bool {
@@ -283,12 +296,17 @@ private func SortFunctionsByIdentifier(items: ArrayList<ArenaFunction>): Unit {
     }, stable: true)
 }
 
+// Per-body prologue, linkage and function metadata, in simple-expression units.
+private let FUNCTION_COST: Int64 = 4
+
 private open class FunctionSplitItem {
     let exprNum: Int64
     let fn: ArenaFunction
+    var backendCost: Int64
 
     init(exprNum: Int64, fn: ArenaFunction) {
         this.exprNum = exprNum
+        backendCost = exprNum + FUNCTION_COST
         this.fn = fn
     }
 }
@@ -305,7 +323,7 @@ private class SubCHIRPackagesCache {
     let importedCFuncsCache: HashMap<String, Int64> = HashMap<String, Int64>()
 }
 
-private struct DefinedFuncInfo {
+struct DefinedFuncInfo {
     let fn: ArenaFunction
     let body: ChirFuncArena
     let exprNum: Int64
@@ -325,30 +343,44 @@ private func BodyExprNum(body: ChirFuncArena): Int64 {
     return count
 }
 
-private func CollectDefinedFuncInfos(pkg: ArenaCGDeclarations, arenaPackage: ChirArenaPackage): ArrayList<DefinedFuncInfo> {
-    let result = ArrayList<DefinedFuncInfo>()
-    let imported = arenaPackage.codegenSourceImports
-    for (fn in pkg.GetGlobalFunctions()) {
-        if ((let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) && !imported.contains(body.FunctionId())) {
-            result.add(DefinedFuncInfo(fn, body, BodyExprNum(body)))
+// Keep only IDs across module initialization. Holding ChirFuncArena references
+// through emission would prevent workers from releasing finished bodies.
+class ArenaOwnerIndex {
+    let definitions = HashSet<FuncId>()
+    let duplicateNames = HashSet<StrId>()
+
+    // Classify each declaration once, preserving order in the splitter lists.
+    // A bodyless declaration can still make a register-ABI name ambiguous.
+    func Collect(decls: ArenaCGDeclarations, registerABI: Bool, split!: Option<SplitFunctions> = None): Unit {
+        let pkg = decls.pkg
+        let names = HashSet<StrId>()
+        for (id in 0..pkg.FunctionCount()) {
+            let name = decls.types.ReadFunction(id).name
+            if (name == ARENA_INVALID_ID) { continue }
+            if (registerABI && !names.add(name)) { duplicateNames.add(name) }
+            let fn = decls.FunctionReference(id, name)
+            if (let Some(body) <- GetExecutableArenaBody(pkg, fn)) {
+                if (!pkg.codegenSourceImports.contains(id)) {
+                    definitions.add(id)
+                    if (let Some(items) <- split) { items.defined.add(DefinedFuncInfo(fn, body, BodyExprNum(body))) }
+                }
+            } else if (let Some(items) <- split && !fn.IsPureAbstract()) {
+                let isForeign = fn.TestAttr(Attribute.FOREIGN)
+                if (isForeign && fn.GetPackageName() == pkg.name) { items.foreigns.add(fn) }
+                if ((isForeign || fn.TestAttr(Attribute.PRIVATE)) && fn.IsCFunc()) { items.importedC.add(fn) }
+            }
         }
     }
-    return result
+}
+
+class SplitFunctions {
+    let defined = ArrayList<DefinedFuncInfo>()
+    let foreigns = ArrayList<ArenaFunction>()
+    let importedC = ArrayList<ArenaFunction>()
 }
 
 private func HasExecutableBody(fn: ArenaFunction, arenaPackage: ChirArenaPackage): Bool {
     return GetExecutableArenaBody(arenaPackage, fn).isSome()
-}
-
-func CodeGenDefinedFunctions(pkg: ArenaCGDeclarations, arenaPackage: ChirArenaPackage): ArrayList<ArenaFunction> {
-    let imported = arenaPackage.codegenSourceImports
-    let result = ArrayList<ArenaFunction>()
-    for (fn in pkg.GetGlobalFunctions()) {
-        if ((let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) && !imported.contains(body.FunctionId())) {
-            result.add(fn)
-        }
-    }
-    return result
 }
 
 private let SMALL_PACKAGE_BODY_LIMIT: Int64 = 64
@@ -366,9 +398,14 @@ public class CHIRSplitter {
     }
 
     public func SplitCHIRPackage(): ArrayList<SubCHIRPackage> {
+        return SplitCHIRPackage(ArenaOwnerIndex())
+    }
+
+    func SplitCHIRPackage(owners: ArenaOwnerIndex): ArrayList<SubCHIRPackage> {
         LoadSubCHIRPackagesInfo()
-        let definedFuncs = CollectDefinedFuncInfos(cgPkgCtx.GetDeclarations(), cgPkgCtx.arenaDeclarations.pkg)
-        CalcSplitsNum(definedFuncs)
+        let functions = SplitFunctions()
+        owners.Collect(cgPkgCtx.arenaDeclarations, cgPkgCtx.CanUseRegisterABI(), split: Some(functions))
+        CalcSplitsNum(functions.defined)
         // A freestanding package can define all its functions through globalAsm.
         if (splitNum == 0 && !cgPkgCtx.arenaDeclarations.pkg.moduleInlineAsms.isEmpty()) {
             splitNum = 1
@@ -381,14 +418,15 @@ public class CHIRSplitter {
             packages.add(subPackage)
             idx++
         }
-        SplitCHIRFuncs(packages, definedFuncs)
+        SplitCHIRFuncs(packages, functions.defined)
+        SplitForeigns(packages, functions.foreigns)
         AddSourceImports(packages)
         SplitCHIRClasses(packages)
         SplitCHIREnums(packages)
         SplitCHIRStructs(packages)
         SplitCHIRExtends(packages)
         SplitCHIRGlobalVars(packages)
-        SplitCHIRImportedCFuncs(packages)
+        SplitCHIRImportedCFuncs(packages, functions.importedC)
         for (subPackage in packages) {
             subPackage.SortOwnedLists()
         }
@@ -398,8 +436,8 @@ public class CHIRSplitter {
         // Keep its indices stable. mainModule stays with the package initializer.
         if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled() && !cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
             sort(packages, by: { a: SubCHIRPackage, b: SubCHIRPackage =>
-                let loadA = a.exprNumInChirFuncs + a.importedExprNum
-                let loadB = b.exprNumInChirFuncs + b.importedExprNum
+                let loadA = a.backendCost
+                let loadB = b.backendCost
                 if (loadA != loadB) { loadB.compare(loadA) }
                 else if (!a.chirFuncs.isEmpty() && !b.chirFuncs.isEmpty()) {
                     CompareIdentifiers(a.chirFuncs[0].GetIdentifierWithoutPrefix(), b.chirFuncs[0].GetIdentifierWithoutPrefix())
@@ -432,7 +470,7 @@ public class CHIRSplitter {
                     let (name, _) = body.ValueNames(value)
                     if (name != ARENA_INVALID_ID && name != types.ReadFunction(id).name) { continue }
                     if (part.AddImportedInlineFunc(fn)) {
-                        part.importedExprNum += FunctionExprNum(fn)
+                        ChargeFunction(part, fn, imported: true)
                     }
                 }
             }
@@ -527,16 +565,17 @@ public class CHIRSplitter {
         if (availJobs <= 1) {
             return 1
         }
-        let definedFuncs = CollectDefinedFuncInfos(chirPkg, arenaPackage)
+        var bodyCount: Int64 = 0
         var totalExprs: Int64 = 0
         var maxFuncExprs: Int64 = 0
-        for (info in definedFuncs) {
-            totalExprs += info.exprNum
-            if (info.exprNum > maxFuncExprs) {
-                maxFuncExprs = info.exprNum
-            }
+        for (fn in chirPkg.GetGlobalFunctions() where !arenaPackage.codegenSourceImports.contains(fn.id)) {
+            let body = GetExecutableArenaBody(arenaPackage, fn) ?? continue
+            let count = BodyExprNum(body)
+            bodyCount++
+            totalExprs += count
+            maxFuncExprs = SplitMax(maxFuncExprs, count)
         }
-        return ComputeAdaptiveSplitNumFromStats(options, definedFuncs.size, totalExprs, maxFuncExprs)
+        return ComputeAdaptiveSplitNumFromStats(options, bodyCount, totalExprs, maxFuncExprs)
     }
 
     private func CalcSplitsNum(definedFuncs: ArrayList<DefinedFuncInfo>): Unit {
@@ -588,8 +627,8 @@ public class CHIRSplitter {
         var best: Int64 = 0
         var idx: Int64 = 1
         while (idx < packages.size) {
-            if (packages[idx].exprNumInChirFuncs < packages[best].exprNumInChirFuncs ||
-                (packages[idx].exprNumInChirFuncs == packages[best].exprNumInChirFuncs &&
+            if (packages[idx].backendCost < packages[best].backendCost ||
+                (packages[idx].backendCost == packages[best].backendCost &&
                 packages[idx].subCHIRPackageIdx < packages[best].subCHIRPackageIdx)) {
                 best = idx
             }
@@ -598,8 +637,11 @@ public class CHIRSplitter {
         return best
     }
 
-    private func FunctionExprNum(fn: ArenaFunction): Int64 {
-        return SplitFunctionExprNum(fn, cgPkgCtx.arenaDeclarations.pkg)
+    private func ChargeFunction(part: SubCHIRPackage, fn: ArenaFunction, imported!: Bool = false): Unit {
+        let body = GetExecutableArenaBody(cgPkgCtx.arenaDeclarations.pkg, fn) ?? return
+        let count = BodyExprNum(body)
+        let cost = if (splitNum > 1) { BodyBackendCost(body, count) } else { count + FUNCTION_COST }
+        part.ChargeBody(count, cost, imported: imported)
     }
 
     private func FindIdxInCache(key: String): Int64 {
@@ -627,17 +669,17 @@ public class CHIRSplitter {
         let toAnyFuncs = ArrayList<ArenaFunction>()
         let normalFuncs = ArrayList<FunctionSplitItem>()
         let normalBodies = ArrayList<ChirFuncArena>()
-        var total: Int64 = 0
-        var largest: Int64 = 0
         for (info in definedFuncs) {
             let fn = info.fn
             let count = info.exprNum
-            total += count
-            largest = SplitMax(largest, count)
             if (chirPkg.GetName() == REFLECT_PACKAGE_NAME && fn.GetSrcCodeIdentifier() == "toAny") {
                 toAnyFuncs.add(fn)
             } else if (!SameFunction(fn, packageInitFunc) && !SameFunction(fn, literalInitFunc)) {
-                normalFuncs.add(FunctionSplitItem(count, fn))
+                let item = FunctionSplitItem(count, fn)
+                if (packages.size > 1 && cgPkgCtx.IsIncrementEnabled()) {
+                    item.backendCost = BodyBackendCost(info.body, count)
+                }
+                normalFuncs.add(item)
                 normalBodies.add(info.body)
             }
         }
@@ -649,14 +691,13 @@ public class CHIRSplitter {
                 nodes.add(SplitGraphNode(item.exprNum, item.fn, normalBodies[i], cgPkgCtx))
             }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
-            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaDeclarations, cgPkgCtx.GetGlobalOptions())
+            let graph = SplitCallGraph(nodes, cgPkgCtx.arenaDeclarations, cgPkgCtx.GetGlobalOptions())
             let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
             let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
             if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
         } else {
             SplitNormalFuncs(packages, normalFuncs)
         }
-        SplitForeigns(packages)
     }
 
     private func MayImport(options: GlobalOptions): Bool {
@@ -687,7 +728,7 @@ public class CHIRSplitter {
                 subCHIRPackagesCache.funcsCache[initName] = targetIndex
             }
             if (HasExecutableBody(initFn, cgPkgCtx.arenaDeclarations.pkg) && packages[targetIndex].AddFunction(initFn)) {
-                packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(initFn)
+                ChargeFunction(packages[targetIndex], initFn)
             }
             if (let Some(literalFn) <- literalInitFunc) {
                 let literalName = literalFn.GetIdentifierWithoutPrefix()
@@ -696,7 +737,7 @@ public class CHIRSplitter {
                 }
                 if (HasExecutableBody(literalFn, cgPkgCtx.arenaDeclarations.pkg) &&
                     packages[targetIndex].AddFunction(literalFn)) {
-                    packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(literalFn)
+                    ChargeFunction(packages[targetIndex], literalFn)
                 }
             }
             for (toAnyFn in toAnyFuncs) {
@@ -705,7 +746,7 @@ public class CHIRSplitter {
                     subCHIRPackagesCache.funcsCache[toAnyName] = targetIndex
                 }
                 if (packages[targetIndex].AddFunction(toAnyFn)) {
-                    packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(toAnyFn)
+                    ChargeFunction(packages[targetIndex], toAnyFn)
                 }
             }
         } else if (!packages.isEmpty()) {
@@ -716,9 +757,9 @@ public class CHIRSplitter {
     private func SplitNormalFuncs(packages: ArrayList<SubCHIRPackage>,
         normalFuncs: ArrayList<FunctionSplitItem>): Unit {
         sort(normalFuncs, by: { left: FunctionSplitItem, right: FunctionSplitItem =>
-            if (left.exprNum < right.exprNum) {
+            if (left.backendCost < right.backendCost) {
                 Ordering.LT
-            } else if (left.exprNum > right.exprNum) {
+            } else if (left.backendCost > right.backendCost) {
                 Ordering.GT
             } else {
                 Ordering.EQ
@@ -734,7 +775,7 @@ public class CHIRSplitter {
                 FindLightestPackage(packages)
             }
             if (packages[targetIndex].AddFunction(item.fn)) {
-                packages[targetIndex].exprNumInChirFuncs += item.exprNum
+                packages[targetIndex].ChargeBody(item.exprNum, item.backendCost)
             }
             if (!subCHIRPackagesCache.funcsCache.contains(name)) {
                 subCHIRPackagesCache.funcsCache[name] = targetIndex
@@ -743,13 +784,9 @@ public class CHIRSplitter {
         }
     }
 
-    private func SplitForeigns(packages: ArrayList<SubCHIRPackage>): Unit {
-        let chirPkg = cgPkgCtx.GetDeclarations()
-        for (fn in chirPkg.GetGlobalFunctions() where !fn.IsPureAbstract() &&
-            !HasExecutableBody(fn, cgPkgCtx.arenaDeclarations.pkg)) {
-            if (!fn.TestAttr(Attribute.FOREIGN) || fn.GetPackageName() != chirPkg.GetName()) {
-                continue
-            }
+    private func SplitForeigns(packages: ArrayList<SubCHIRPackage>, foreigns: ArrayList<ArenaFunction>): Unit {
+        if (packages.isEmpty()) { return }
+        for (fn in foreigns) {
             let name = fn.GetIdentifierWithoutPrefix()
             let targetIndex = if (subCHIRPackagesCache.foreignsCache.contains(name)) {
                 subCHIRPackagesCache.foreignsCache[name]
@@ -757,7 +794,7 @@ public class CHIRSplitter {
                 FindLightestPackage(packages)
             }
             if (packages[targetIndex].AddForeign(fn)) {
-                packages[targetIndex].exprNumInChirFuncs += 1
+                packages[targetIndex].ChargeBody(1, 1)
             }
             if (!subCHIRPackagesCache.foreignsCache.contains(name)) {
                 subCHIRPackagesCache.foreignsCache[name] = targetIndex
@@ -890,20 +927,9 @@ public class CHIRSplitter {
         }
     }
 
-    private func SplitCHIRImportedCFuncs(packages: ArrayList<SubCHIRPackage>): Unit {
-        if (packages.isEmpty()) {
-            return
-        }
-        for (fn in cgPkgCtx.GetDeclarations().GetGlobalFunctions() where !fn.IsPureAbstract() &&
-            !HasExecutableBody(fn, cgPkgCtx.arenaDeclarations.pkg)) {
-            let isCFunc = if (let Some(funcTy) <- fn.GetFuncType()) {
-                funcTy.IsCFunc()
-            } else {
-                false
-            }
-            if (!isCFunc || (!fn.TestAttr(Attribute.PRIVATE) && !fn.TestAttr(Attribute.FOREIGN))) {
-                continue
-            }
+    private func SplitCHIRImportedCFuncs(packages: ArrayList<SubCHIRPackage>, importedC: ArrayList<ArenaFunction>): Unit {
+        if (packages.isEmpty()) { return }
+        for (fn in importedC) {
             let name = fn.GetIdentifierWithoutPrefix()
             let targetIndex = if (subCHIRPackagesCache.importedCFuncsCache.contains(name)) {
                 subCHIRPackagesCache.importedCFuncsCache[name]
@@ -1040,13 +1066,34 @@ private func InlineCandidate(decls: ArenaCGDeclarations, row: FuncSlot, linkage:
         !ArenaCGTypeUse(decls, def.typeId).ContainsGeneric() && !ArenaCGTypeUse(decls, row.signature).ContainsGeneric()
 }
 
-private func SplitFunctionExprNum(fn: ArenaFunction, arenaPackage: ChirArenaPackage): Int64 {
-    let body = GetExecutableArenaBody(arenaPackage, fn) ?? return 0
-    var count: Int64 = 0
-    for (block in 0..body.BlockCount()) {
-        count += Int64(body.ReadBlock(block).exprCount)
+// Relative to a simple expression. Calls add statepoints, exceptional edges
+// add landing pads, and reference stores can require a write barrier. Keep raw
+// counts separate for adaptive split thresholds and inline growth budgets.
+private func BackendExprExtra(kind: ExprKind): Int64 {
+    match (kind) {
+        case ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_APPLY |
+            ExprKind.TRY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.TRY_SPAWN => 8
+        case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.BOX | ExprKind.RAW_ARRAY_ALLOCATE |
+            ExprKind.SPAWN => 6
+        case ExprKind.APPLY | ExprKind.TRY_INTRINSIC | ExprKind.RAISE_EXCEPTION => 4
+        case ExprKind.ALLOCATE | ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC | ExprKind.INSTANCEOF |
+            ExprKind.CAST_TO_GENERIC | ExprKind.CAST_TO_CONCRETE | ExprKind.INTRINSIC => 2
+        case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME => 1
+        case _ => 0
     }
-    return count
+}
+
+// Pinned, incremental and source-import bodies bypass the call graph scan.
+private func BodyBackendCost(body: ChirFuncArena, count: Int64): Int64 {
+    var cost = count + FUNCTION_COST
+    for (block in 0..body.BlockCount()) {
+        var expr = body.ReadBlock(block).firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            cost += BackendExprExtra(ArenaExprKind(body.ReadExpr(expr).kind))
+            expr = body.ReadLink(expr).next
+        }
+    }
+    return cost
 }
 
 private class BlockVisit<T> {
@@ -1125,15 +1172,14 @@ private class SplitCallGraph {
     let items: ArrayList<SplitGraphNode>
     let roots: Array<Int64>
     let sizes: Array<Int64>
-    let rest: Int64
+    private var rest: Int64 = 0
     private let ids: HashMap<FuncId, Int64>
     private let symbols: HashMap<StrId, Int64>
 
-    init(items: ArrayList<SplitGraphNode>, rest: Int64, declarations: ArenaCGDeclarations, options: GlobalOptions) {
+    init(items: ArrayList<SplitGraphNode>, declarations: ArenaCGDeclarations, options: GlobalOptions) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
-        sizes = Array<Int64>(items.size, { i => items[i].exprNum })
-        this.rest = rest
+        sizes = Array<Int64>(items.size, repeat: 0)
         ids = HashMap<FuncId, Int64>(items.size)
         symbols = HashMap<StrId, Int64>(items.size)
         // A locally emitted specialization can retain the source package
@@ -1154,6 +1200,22 @@ private class SplitCallGraph {
         } else {
             ScanArenasParallel(declarations, jobs)
         }
+        var largest: Int64 = 0
+        for (i in 0..items.size) {
+            // CFG processing and register allocation make large, branchy bodies
+            // disproportionately expensive at -O2. Weight the indivisible work
+            // before clustering, keeping raw counts for inline import budgets.
+            if (options.adaptiveOptimizedAPC) {
+                let item = items[i]
+                let blocks = Int64(item.body.ReadGroup(item.body.RootGroup()).blockLen)
+                item.backendCost += 3 * SplitMax(0, blocks - 1) +
+                    SplitMax(0, item.exprNum - 256) + SplitMax(0, item.exprNum - 1024)
+            }
+            sizes[i] = items[i].backendCost
+            rest += sizes[i]
+            largest = SplitMax(largest, sizes[i])
+        }
+        rest -= largest
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
         }
@@ -1245,6 +1307,7 @@ private class SplitCallGraph {
             var expr = reader.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let kind = ArenaExprKind(reader.ReadExpr(expr).kind)
+                items[u].backendCost += BackendExprExtra(kind)
                 let direct = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY
                 if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
                     kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
@@ -1289,6 +1352,7 @@ private class SplitCallGraph {
             var expr = reader.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let kind = ArenaExprKind(reader.ReadExpr(expr).kind)
+                items[u].backendCost += BackendExprExtra(kind)
                 let direct = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY
                 if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
                     kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
@@ -1335,7 +1399,7 @@ private class SplitCallGraph {
         for (u in 0..items.size) {
             for ((v, weight) in items[u].affinity where u < v) {
                 var score = weight
-                if (SplitMin(sizes[u], sizes[v]) <= 80) { score += 10 }
+                if (SplitMin(items[u].exprNum, items[v].exprNum) <= 80) { score += 10 }
                 if (items[u].parentDef.isSome() && items[u].parentDef == items[v].parentDef) { score += 2 }
                 edges.add((score, u, v))
             }
@@ -1374,10 +1438,9 @@ private class SplitCallGraph {
 
     func Assign(parts: ArrayList<SubCHIRPackage>, cache: HashMap<String, Int64>,
         importsEnabled: Bool): Array<HashMap<Int64, Int64>> {
-        // Wide splits need several movable clusters per module to balance
-        // expensive LLVM work after accounting for shared inline bodies.
-        let clustersPerPart = if (parts.size >= 16) { 4 } else { 2 }
-        Coalesce(SplitMax(256, rest / (parts.size * clustersPerPart)))
+        // Keep several movable clusters per module. The small-package floor
+        // allows a 256-expression cluster plus four function headers.
+        Coalesce(SplitMax(256 + 4 * FUNCTION_COST, rest / (parts.size * 4)))
         let members = HashMap<Int64, ArrayList<Int64>>()
         let clusters = ArrayList<Int64>()
         for (u in 0..items.size) {
@@ -1391,7 +1454,7 @@ private class SplitCallGraph {
         sort(clusters, by: { a: Int64, b: Int64 =>
             if (sizes[a] != sizes[b]) { sizes[b].compare(sizes[a]) } else { a.compare(b) }
         })
-        let slack = SplitMax(128, rest / (parts.size * 10))
+        let slack = SplitMax(128, rest / (parts.size * 40))
         let partRefs = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
         for (r in clusters) {
             let clusterRefs = HashMap<Int64, Int64>()
@@ -1407,15 +1470,15 @@ private class SplitCallGraph {
                 }
             }
             var best: Int64 = 0
-            for (p in 1..parts.size where parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs) { best = p }
-            let limit = parts[best].exprNumInChirFuncs + slack
-            for (p in 0..parts.size where parts[p].exprNumInChirFuncs <= limit) {
+            for (p in 1..parts.size where parts[p].backendCost < parts[best].backendCost) { best = p }
+            let limit = parts[best].backendCost + slack
+            for (p in 0..parts.size where parts[p].backendCost <= limit) {
                 for (v in clusterRefs.keys() where partRefs[p].contains(v)) { weights[p] += items[v].exprNum }
             }
-            for (p in 0..parts.size where parts[p].exprNumInChirFuncs <= limit) {
+            for (p in 0..parts.size where parts[p].backendCost <= limit) {
                 if (weights[p] > weights[best] || (weights[p] == weights[best] &&
-                    (parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs ||
-                    (parts[p].exprNumInChirFuncs == parts[best].exprNumInChirFuncs && p < best)))) { best = p }
+                    (parts[p].backendCost < parts[best].backendCost ||
+                    (parts[p].backendCost == parts[best].backendCost && p < best)))) { best = p }
             }
             for ((v, weight) in clusterRefs) { partRefs[best][v] = (partRefs[best].get(v) ?? 0) + weight }
             for (u in members[r]) {
@@ -1428,7 +1491,7 @@ private class SplitCallGraph {
                 }
                 item.owner = best
                 cache[item.name] = best
-                if (parts[best].AddFunction(item.fn)) { parts[best].exprNumInChirFuncs += item.exprNum }
+                if (parts[best].AddFunction(item.fn)) { parts[best].ChargeBody(item.exprNum, item.backendCost) }
             }
         }
         return partRefs
@@ -1452,7 +1515,7 @@ private class SplitCallGraph {
             for (v in candidates where items[v].exprNum <= budget) {
                 if (part.AddImportedInlineFunc(items[v].fn)) {
                     if (items[v].fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) { genericCopies++ } else { ordinaryCopies++ }
-                    part.importedExprNum += items[v].exprNum
+                    part.ChargeBody(items[v].exprNum, items[v].backendCost, imported: true)
                     budget -= items[v].exprNum
                 }
             }

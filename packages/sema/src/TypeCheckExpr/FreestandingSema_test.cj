@@ -380,3 +380,160 @@ public func _start(): Unit {}
         @Expect(!fsReset)
     }
 }
+
+@Test
+class InitializationAndExpressionRegressionTest {
+    private func checkSource(source: String, pkgName!: String = "bare_rt"):
+        (Package, FreestandingSemaDiagRecorder, UInt64) {
+        let opts = OptionGlobalOptions()
+        opts.outputMode = OutputMode.STATIC_LIB
+        opts.freestanding = true
+        opts.implicitPrelude = false
+        opts.disableReflection = true
+        return RunHeadlessSema("package " + pkgName + "\n" + source, opts, pkgName: pkgName)
+    }
+
+    private let asmCore = """
+public interface CType {}
+public struct String {}
+"""
+
+    @TestCase
+    func asmCallsResolveUserFunctionsAndClosures(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+func asm(s: String): Int64 { 7 }
+func asm(a: String, b: String): Int64 { 8 }
+func globalAsm(s: String): Int64 { 11 }
+func outside(): Int64 { asm("hello") }
+func inside(): Int64 { unsafe { asm("hello") } }
+func raw(): Int64 { `asm`("hello") }
+func multiple(): Int64 { asm("hello", "world") }
+func variable(x: String): Int64 { asm(x) }
+func moduleCall(): Int64 { globalAsm("hello") }
+func local(): Int64 {
+    let asm = { s: String => 9 }
+    asm("hi")
+}
+func nested(): Int64 {
+    func globalAsm(s: String): Int64 { 12 }
+    globalAsm("hi")
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 0u64)
+    }
+
+    @TestCase
+    func asmUsesLexicalScopeAndExplicitOperands(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+struct S {
+    func asm(s: String): Int64 { 6 }
+    func call(): Int64 { asm("hello") }
+}
+func local(): Int64 {
+    func asm(s: String): Int64 { 7 }
+    asm("hello")
+}
+func unbound(): Unit { unsafe { asm("nop") } }
+func parameter(asm: (String) -> Int64): Int64 { asm("hi") }
+func copy(y: Int64): Int64 {
+    var x: Int64 = 0
+    func asm(s: String): Int64 { 7 }
+    unsafe { asm("mov {0}, {1}", out(reg) x, in(reg) y) }
+    x
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 0u64)
+    }
+
+    @TestCase
+    func wrongArgumentAndMissingRawNameNeverFallBackToAssembly(): Unit {
+        let (_, _, errors) = checkSource(asmCore + """
+func asm(x: Int64): Int64 { x }
+func test() { unsafe { asm("nop") } }
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors > 0u64)
+        let (_, recorder, _) = checkSource("func test() { unsafe { `asm`(\"nop\") } }")
+        @Expect(HasDiagKind(recorder, DiagKindRefactor.sema_undeclared_identifier))
+    }
+
+    // Supply the core declarations needed by classes and the built-in pointer type.
+    private let dispatchSource = """
+open class Object {}
+public interface CType {}
+interface I { func f(): Int64 }
+open class Base <: Object { public open func f(): Int64 { 0 } }
+extend Base <: I {}
+func invoke(x: I): Int64 { x.f() }
+let first = invoke(Sub())
+let later: Int64 = 1
+"""
+
+    @TestCase
+    func globalInitializerFollowsOverrideOfExtendedBase(): Unit {
+        let (_, recorder, errors) = checkSource(dispatchSource + """
+class Sub <: Base { public override func f(): Int64 { later } }
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 1u64)
+        @Expect(HasDiagKind(recorder, DiagKindRefactor.sema_global_var_used_before_initialization))
+    }
+
+    @TestCase
+    func globalInitializerIgnoresUnrelatedMethodsAndOverloads(): Unit {
+        let (_, _, errors) = checkSource(dispatchSource + """
+class Sub <: Base { public func f(n: Int64): Int64 { later + n } }
+class Other <: Object { public func f(): Int64 { later } }
+""", pkgName: CORE_PACKAGE_NAME)
+        @Expect(errors, 0u64)
+    }
+
+    private func tupleAliases(depth: Int64): String {
+        var source = "type T0 = Int64\n"
+        for (i in 1..=depth) {
+            source += "type T${i} = (T${i - 1}, T${i - 1})\n"
+        }
+        return source
+    }
+
+    @TestCase
+    func sharedTupleAliasesRetainBothReferencesToEachLevel(): Unit {
+        let (pkg, _, errors) = checkSource(tupleAliases(30))
+        @Assert(errors, 0u64)
+        let alias = (pkg.files[0].decls[30] as TypeAliasDecl).getOrThrow()
+        var ty = alias.typeNode.getOrThrow().GetTy().getOrThrow()
+        for (_ in 0..30) {
+            @Assert(ty.IsTuple())
+            @Assert(refEq(ty.TypeArgAt(0), ty.TypeArgAt(1)))
+            ty = ty.TypeArgAt(0)
+        }
+        @Expect(ty.kind == TypeKind.TYPE_INT64)
+    }
+
+    @TestCase
+    func oversizedAliasInSignatureIsDiagnosedBeforeMangling(): Unit {
+        let (_, recorder, _) = checkSource(tupleAliases(30) + "func take(x: T30): Unit {}")
+        @Expect(recorder.records.any({ record => record[1].contains("type alias expansion exceeds") }))
+        let (_, _, errors) = checkSource(tupleAliases(4) + "func id(x: T4): T4 { x }")
+        @Expect(errors, 0u64)
+    }
+
+    @TestCase
+    func genuineAliasCycleStillDiagnosed(): Unit {
+        let (_, recorder, _) = checkSource("type A = (B, B)\ntype B = A\n")
+        @Expect(HasDiagKind(recorder, DiagKindRefactor.sema_typealias_cycle))
+    }
+
+    @TestCase
+    func parenthesizedUpdateReceiverIsNotAssignable(): Unit {
+        let structure = "struct S { var x: Int64 = 0 }\n"
+        for (body in ["func f() { let d = S(); (d).x++ }", "func f() { var d = S(); (d).x-- }",
+            "func f(d: S) { (d).x++ }", "struct D { var x: Int64 = 0\n mut func f() { (this).x-- } }"]) {
+            let (_, recorder, _) = checkSource(structure + body)
+            @Expect(recorder.records.any({ record => record[0] == DiagKindRefactor.sema_diag_report_error_message &&
+                record[1].contains("non-assignable expression") }))
+        }
+        let (_, _, errors) = checkSource(structure + "func f() { var d = S(); d.x++; d.x-- }")
+        @Expect(errors, 0u64)
+        let (_, immutable, _) = checkSource(structure + "func f() { let d = S(); d.x++ }")
+        @Expect(HasDiagKind(immutable, DiagKindRefactor.sema_cannot_assign_to_immutable))
+    }
+}

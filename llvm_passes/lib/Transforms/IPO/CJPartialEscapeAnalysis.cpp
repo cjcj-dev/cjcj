@@ -16,12 +16,15 @@
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "cjcj/CJSupport.h"
 
+#include <limits>
 #include "queue"
+#include "llvm/Analysis/Loads.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/Statistic.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/CallGraph.h"
@@ -84,7 +87,9 @@ static cl::opt<unsigned> CJPEAMaxBlocks(
     cl::desc("Maximum blocks per function for CJ partial escape analysis"));
 static cl::opt<unsigned> CJPEAMaxLivenessFacts(
     "cj-pea-max-liveness-facts", cl::Hidden, cl::init(1U << 18),
-    cl::desc("Maximum local and incoming reaching definitions per CJ PEA SCC"));
+    cl::desc("Maximum local and incoming CJ PEA definitions per function"));
+STATISTIC(NumPEALivenessBailouts, "Functions exceeding the CJ PEA liveness budget");
+
 namespace llvm {
 cl::opt<bool> CJDisablePEA("cj-disable-partial-ea",
                                   cl::Hidden, cl::init(false));
@@ -1110,6 +1115,40 @@ Value *getObjectVal(Instruction &I) {
   return nullptr;
 }
 
+// A loop header PHI may keep an object alive across the next allocation.
+// Trace pointer operands within the loop: this excludes the initial value
+// and loop-invariant objects without relying on the other incoming edges.
+static void visitLoopCarriedAllocs(PHINode &PN, LoopInfo &LI,
+                                   function_ref<void(Instruction *)> Visit) {
+  Loop *L = LI.getLoopFor(PN.getParent());
+  if (!L || L->getHeader() != PN.getParent() || !PN.getType()->isPointerTy())
+    return;
+
+  SmallVector<Value *> Worklist{&PN};
+  SmallDenseSet<Instruction *> Visited;
+  while (!Worklist.empty()) {
+    auto *I = dyn_cast<Instruction>(Worklist.pop_back_val());
+    if (!I || !L->contains(I) || !Visited.insert(I).second)
+      continue;
+    if (getObjectVal(*I)) {
+      Visit(I);
+      continue;
+    }
+    // Prefer a locally forwarded reference. Otherwise conservatively follow
+    // the address (for example, a reference field pointing back to its owner).
+    if (auto *Load = dyn_cast<LoadInst>(I)) {
+      auto From = Load->getIterator();
+      if (Value *V = FindAvailableLoadedValue(Load, Load->getParent(), From)) {
+        Worklist.push_back(V);
+        continue;
+      }
+    }
+    for (Value *Op : I->operands())
+      if (Op->getType()->isPointerTy())
+        Worklist.push_back(Op);
+  }
+}
+
 #ifndef NDEBUG
 void doPrintFuncObjects(SmallVectorImpl<ObjectLocation *> &AllLocations) {
   for (unsigned i = 0; i < AllLocations.size(); i++) {
@@ -1187,6 +1226,10 @@ public:
   void insertSCCFunctions(Function *Func) {
     SCCFunctions.insert(Func);
   }
+
+  void skipSCCFunction(Function *Func) { SkippedFunctions.insert(Func); }
+
+  ArrayRef<Function *> functions() const { return SCCFunctions.getArrayRef(); }
 
   void initialize() {
     ArgsObjectNum = 0;
@@ -1625,6 +1668,9 @@ public:
     Function *CalledFunction = I.getCalledFunction();
     if (!CalledFunction || CalledFunction->isVarArg() ||
         CalledFunction->isDeclaration() ||
+        // A previous visit may have left a summary on a function that now
+        // contains a GC vector. Treat calls to skipped members as opaque.
+        SkippedFunctions.contains(CalledFunction) ||
         !CalledFunction->hasEscapeAnalysis() ||
         CalledFunction->arg_size() > MaxSupportArgSize) {
       // Tail calls can run after the caller's frame is gone. Keep the usual
@@ -1796,6 +1842,13 @@ public:
     // A preheader input gives the PHI a lifetime spanning iterations.
     // This alone does not publish the preheader object to the heap.
     LoopInfo &LI = LookupLoopInfo(*PI.getFunction());
+    visitLoopCarriedAllocs(PI, LI, [this, &PI](Instruction *I) {
+      auto *Source = getOrCreateLocation(I);
+      Source->Escaped = true;
+      Source->EscapedInst = &PI;
+      Source->EscapeState |= EscapeLoop;
+      escapeHeap(*Source);
+    });
     if (Loop *L = LI.getLoopFor(PI.getParent());
         L && L->getHeader() == PI.getParent()) {
       for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
@@ -1870,6 +1923,7 @@ private:
   SmallPtrSet<User *, 8> Visited;
 
   SmallSetVector<Function *, 8> SCCFunctions;
+  SmallPtrSet<Function *, 4> SkippedFunctions;
 
   ObjectLocation *HeapLoc = nullptr;
 
@@ -1893,7 +1947,8 @@ private:
   void escapeAllOperand(Instruction *I, CallBase *NoCaptureCall = nullptr) {
     unsigned IsClosureCall = 0;
     if (auto CI = dyn_cast<CallInst>(I)) {
-      if (CI->getMetadata("IsClosureCall")) {
+      if (CI->getMetadata("IsClosureCall") &&
+          !SkippedFunctions.contains(CI->getCalledFunction())) {
         IsClosureCall = 1;
       }
     }
@@ -2139,27 +2194,29 @@ static void countRefOffsets(StructType *ST, SmallVectorImpl<uint64_t> &Offsets,
 static void countArrayOffsets(ArrayType *AT, SmallVectorImpl<uint64_t> &Offsets,
                               uint64_t BaseOff, const DataLayout &DL,
                               unsigned Left, unsigned Right) {
-  uint32_t Size = AT->getNumElements();
+  uint64_t Size = AT->getNumElements();
   Type *ElementType = AT->getElementType();
   uint64_t ElementSize = DL.getTypeAllocSize(ElementType).getFixedValue();
-  if (Size == 0) { // Array type
-    Size = (Right + ElementSize - 1) / ElementSize;
-  }
+  if (!ElementSize || Right <= BaseOff)
+    return;
+  // A zero count denotes a dynamically sized payload.
+  uint64_t Limit = 1 + (Right - BaseOff - 1) / ElementSize;
+  Size = Size ? std::min(Size, Limit) : Limit;
   if (isa<PointerType>(ElementType)) {
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       uint64_t Off = BaseOff + Idx * ElementSize;
       if (Off >= Left && Off < Right) {
         Offsets.push_back(Off);
       }
     }
   } else if (StructType *ArrayStruct = dyn_cast<StructType>(ElementType)) {
-    uint32_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    uint64_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       countRefOffsets(ArrayStruct, Offsets, BaseOff + Idx * DerivedOffset, DL,
                       Left, Right);
     }
   } else if (ArrayType *AET = dyn_cast<ArrayType>(ElementType)) {
-    for (unsigned Idx = 0; Idx < Size; Idx++) {
+    for (uint64_t Idx = 0; Idx < Size; Idx++) {
       countArrayOffsets(AET, Offsets, BaseOff + Idx * ElementSize, DL, Left,
                         Right);
     }
@@ -2841,8 +2898,10 @@ Value *CJEscapeAnalysis::getBaseValue(Value *CV, int &Offset) {
     } else if (auto *GEP = dyn_cast<GEPOperator>(V)) {
       const DataLayout &DL = ProcessedFunc->getParent()->getDataLayout();
       APInt GEPOffset(DL.getIndexSizeInBits(GEP->getPointerAddressSpace()), 0);
-      if (GEP->accumulateConstantOffset(DL, GEPOffset)) {
-        Offset += GEPOffset.getZExtValue();
+      if (GEP->accumulateConstantOffset(DL, GEPOffset) &&
+          GEPOffset.getLimitedValue() <=
+              static_cast<uint64_t>(std::numeric_limits<int>::max() - Offset)) {
+        Offset += static_cast<int>(GEPOffset.getZExtValue());
       } else {
         InfoEscapeInfo = true;
       }
@@ -2896,11 +2955,11 @@ class EscapeAnalysisImpl : public InstVisitor<EscapeAnalysisImpl>,
   }
 
 public:
-  EscapeAnalysisImpl(CallGraphUpdater &CGUpdater, Module *M,
-                     function_ref<LoopInfo &(Function &)> LookLoop)
-      : CGUpdater(CGUpdater), M(M), LookupLoopInfo(LookLoop) {}
+  EscapeAnalysisImpl(CallGraphUpdater &CGUpdater, Function &F, LoopInfo &Loops)
+      : CGUpdater(CGUpdater), M(F.getParent()), LI(&Loops) {
+    ProcessedFunc = &F;
+  }
 
-  void insertSCCFunction(Function *Func) { SCCFunctions.insert(Func); }
 #ifndef NDEBUG
   void dumpBBInfo(BasicBlock &BB, bool BeforeRun) {
     LLVM_DEBUG(dbgs() << "  bb." << BB.getName() << "\n");
@@ -2956,31 +3015,20 @@ public:
       LLVM_DEBUG(dbgs() << "PartialEscapeAnalysis : after run.\n");
     }
 
-    for (Function *Func : SCCFunctions) {
-      LLVM_DEBUG(dbgs() << Func->getName() << "\n");
-      for (BasicBlock &BB : *Func) {
-        dumpBBInfo(BB, BeforeRun);
-      }
-    }
+    LLVM_DEBUG(dbgs() << ProcessedFunc->getName() << "\n");
+    for (BasicBlock &BB : *ProcessedFunc)
+      dumpBBInfo(BB, BeforeRun);
   }
 #endif
 
   void initialize() {
-    MaxObjSize = 0;
-    MaxObjSizeComputed = false;
-    for (Function *Func : SCCFunctions) {
-      ProcessedFunc = Func;
-      LI = &LookupLoopInfo(*Func);
-      for (BasicBlock &BB : *Func) {
-        for (Instruction &I : BB) {
-          visit(I);
-        }
-      }
-    }
+    for (Instruction &I : instructions(*ProcessedFunc))
+      visit(I);
 #ifndef NDEBUG
     dumpAnalysisInfo(true);
 #endif
   }
+
   void processLoadNew(GCPtr *LoadPtr) {
     Value *V = LoadPtr->P;
     BasicBlock *VBB = dyn_cast<Instruction>(V)->getParent();
@@ -3248,22 +3296,20 @@ public:
     MaxObjSizeComputed = true;
   }
 
-  bool run() {
+  bool run(PhiRewriteMap &RewritePhiIncoming) {
     bool Changed = false;
     if (GCNew.empty()) {
       cleanupAnalysisState();
       return Changed;
     }
-    // Load resolution and rewriting share SCC state. Discard incomplete
-    // results before resolving any load or promoting any allocation.
+    // Never resolve loads or rewrite from incomplete reaching definitions.
     unsigned RemainingFacts = CJPEAMaxLivenessFacts;
-    for (Function *Func : SCCFunctions) {
-      if (!handleLiveness(Func, RemainingFacts)) {
-        LLVM_DEBUG(dbgs() << "PEA: liveness budget exceeded in "
-                          << Func->getName() << "\n");
-        cleanupAnalysisState();
-        return false;
-      }
+    if (!handleLiveness(ProcessedFunc, RemainingFacts)) {
+      ++NumPEALivenessBailouts;
+      LLVM_DEBUG(dbgs() << "PEA: liveness budget exceeded in "
+                        << ProcessedFunc->getName() << "\n");
+      cleanupAnalysisState();
+      return false;
     }
     Def.clear();
     for (auto LoadPtr : LoadValues) {
@@ -3279,13 +3325,12 @@ public:
     // as-is; only MemPtrs created during propagation need to obey the
     // per-object bound to keep translation-derived offsets bounded.
     computeAllObjSizes();
-    for (Function *Func : SCCFunctions) {
-      processFunc(Func);
-    }
+    processFunc(ProcessedFunc);
 #ifndef NDEBUG
     dumpAnalysisInfo(false);
 #endif
-    finishAll();
+    for (BasicBlock &BB : *ProcessedFunc)
+      walkBBs(&BB);
     if (OneWayNotEscaped.size() != 0) {
       LLVM_DEBUG(dbgs() << "Partial analysis object:\n");
     }
@@ -3326,15 +3371,6 @@ public:
     for (auto BBInfo : EscapeBBInfo[CurBB]) {
       if (BBInfo.second == Escaped && BBInfo.first->isPtr()) {
         OnceEscapedValue.insert(BBInfo.first->P);
-      }
-    }
-  }
-
-  void finishAll() {
-    for (Function *Func : SCCFunctions) {
-      ProcessedFunc = Func;
-      for (BasicBlock &BB : *Func) {
-        walkBBs(&BB);
       }
     }
   }
@@ -3667,7 +3703,6 @@ public:
 
   void insertGCNew(Instruction *I) {
     BasicBlock *CurBB = I->getParent();
-    LI = &LookupLoopInfo(*CurBB->getParent());
     Loop *L = LI->getLoopFor(CurBB);
     BasicBlock *PreHeader = nullptr;
     if (L) {
@@ -3721,6 +3756,9 @@ public:
     if (!PN.getType()->isPointerTy()) {
       return;
     }
+    visitLoopCarriedAllocs(PN, *LI, [this, &PN](Instruction *I) {
+      setEscaped(GCPtr::create(I, *this, LI), PN.getParent());
+    });
     GCPtr *P = GCPtr::create(&PN, *this, LI);
     unsigned LD = P->LoopDepth;
     bool NeedEscapeInnerLoop = false;
@@ -4061,11 +4099,7 @@ private:
 
   Module *M;
 
-  function_ref<LoopInfo &(Function(&))> LookupLoopInfo;
-
   LoopInfo *LI;
-
-  SmallSetVector<Function *, 8> SCCFunctions;
 
   DenseMap<Value *, Value *> PtrToBaseMap;
 
@@ -4121,15 +4155,6 @@ static bool skipLargeFunction(Function *F) {
   return false;
 }
 
-static bool removeDeadBlocks(LazyCallGraph::SCC &C) {
-  bool Changed = false;
-  for (auto &N : C) {
-    auto &F = N.getFunction();
-    Changed |= removeUnreachableBlocks(F);
-  }
-  return Changed;
-}
-
 // Both analyses track one reference per value and per memory offset, so they
 // miss every lane but the first of a GC pointer vector. Leave such functions
 // unanalysed. Their callers then treat all call operands as escaping.
@@ -4152,10 +4177,6 @@ static bool usesGCVector(const Function &F) {
 static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
                                CGSCCAnalysisManager &AM,
                                CGSCCUpdateResult &UR) {
-  if (llvm::any_of(C, [](LazyCallGraph::Node &N) {
-        return usesGCVector(N.getFunction());
-      }))
-    return false;
   FunctionAnalysisManager &FAM =
       AM.getResult<FunctionAnalysisManagerCGSCCProxy>(C, CG).getManager();
   auto LookLoop = [&](Function &F) -> LoopInfo & {
@@ -4164,55 +4185,53 @@ static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
   CallGraphUpdater CGUpdater;
   CGUpdater.initialize(CG, C, AM, UR);
   Module &M = *C.begin()->getFunction().getParent();
-  // Both phases can rewrite incoming values of the same PHI.
-  EscapeAnalysisImpl PEA(CGUpdater, &M, LookLoop);
   EADepthImpl EA(&CGUpdater, &M, LookLoop);
   for (LazyCallGraph::Node &N : C) {
     Function *F = &N.getFunction();
-    if (!F->isDeclaration())
+    if (F->isDeclaration() || usesGCVector(*F))
+      EA.skipSCCFunction(F);
+    else
       EA.insertSCCFunctions(F);
   }
+  if (EA.functions().empty())
+    return false;
+
+  // Both phases can rewrite incoming values of the same PHI.
+  CJEscapeAnalysis::PhiRewriteMap RewritePhiIncoming;
   EA.initialize();
-  bool Changed = EA.run(PEA.RewritePhiIncoming);
-  bool Simplified = false;
+  bool Changed = EA.run(RewritePhiIncoming);
   if (Changed) {
     SimplifyCFGOptions Options;
     Options.ConvertSwitchRangeToICmp = true;
-    for (LazyCallGraph::Node &N : C) {
-      Function *F = &N.getFunction();
-      if (!F->isDeclaration()) {
-        FAM.invalidate(*F, PreservedAnalyses::none());
-        auto &TTI = FAM.getResult<TargetIRAnalysis>(*F);
-        // simplifyCFG may erase or merge the block it is given. Advance the
-        // list iterator before invoking it so LLVM cannot dereference an
-        // invalidated range-for iterator after a CFG rewrite.
-        for (auto BI = F->begin(); BI != F->end();) {
-          BasicBlock *BB = &*BI++;
-          Simplified |= simplifyCFG(BB, TTI, nullptr, Options);
-        }
+    for (Function *F : EA.functions()) {
+      FAM.invalidate(*F, PreservedAnalyses::none());
+      auto &TTI = FAM.getResult<TargetIRAnalysis>(*F);
+      bool Simplified = false;
+      // simplifyCFG may erase or merge the block it is given.
+      for (auto BI = F->begin(); BI != F->end();) {
+        BasicBlock *BB = &*BI++;
+        Simplified |= simplifyCFG(BB, TTI, nullptr, Options);
       }
+      if (Simplified)
+        FAM.invalidate(*F, PreservedAnalyses::none());
     }
   }
   if (CJDisablePEA)
     return Changed;
-  for (LazyCallGraph::Node &N : C) {
-    Function *F = &N.getFunction();
-    if (skipLargeFunction(F)) {
+
+  // Unlike depth analysis, PEA escapes ordinary call operands. Its pointer
+  // graph, reaching definitions and liveness budget are local to a function.
+  for (Function *F : EA.functions()) {
+    if (skipLargeFunction(F))
       continue;
-    }
-    if (Simplified) {
-      FAM.invalidate(*F, PreservedAnalyses::none());
-    }
-    PEA.insertSCCFunction(F);
+    EscapeAnalysisImpl PEA(CGUpdater, *F, LookLoop(*F));
+    PEA.initialize();
+    Changed |= PEA.run(RewritePhiIncoming);
   }
-  PEA.initialize();
-  Changed |= PEA.run();
-  // Dead Blocks may appear after PEA, which will cause the analysis of these
-  // BBs to fail, such as LoopInfo. If these BBs are not deleted in a timely
-  // manner, incorrect results may be generated during subsequent optimization
-  // based on correct analysis.
+  // Rewriting can leave unreachable blocks that invalidate loop analysis.
   if (Changed)
-    removeDeadBlocks(C);
+    for (Function *F : EA.functions())
+      removeUnreachableBlocks(*F);
   return Changed;
 }
 

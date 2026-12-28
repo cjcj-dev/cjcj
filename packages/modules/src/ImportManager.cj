@@ -350,9 +350,13 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
     }
 
+    // A declarative lowering can change the ABI or the implementation of
+    // an inline candidate. Its export must be built from the final metadata.
+    public var deferPluginExport = false
+
     // ImportManager.cpp:342-363 ImportManager::ExportDeclsWithContent.
     public func ExportDeclsWithContent(saveFileWithAbsPath: Bool, pkg: Package): Unit {
-        astWriters[pkg] = PrepareWriter(saveFileWithAbsPath, pkg)
+        if (!deferPluginExport) { astWriters[pkg] = PrepareWriter(saveFileWithAbsPath, pkg) }
     }
 
     // ImportManager.cpp:289-320 ImportManager::ExportAST.
@@ -767,6 +771,21 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             return (ret, false)
         }
         return (None, false)
+    }
+
+    // Declaration generators run after the import pass. Index new files
+    // against the same prelude and already resolved package interfaces.
+    public func IndexGeneratedFile(pkg: Package, file: File): Unit {
+        if (!HasBuildIndex()) { return }
+        let manager = this
+        manager.AddImplicitImports(pkg, globalOptions)
+        for (spec in file.imports where !spec.IsImportMulti()) {
+            let (name, _) = manager.GetPackageCjo(spec)
+            if (GetPackage(name).isNone()) {
+                throw IllegalArgumentException("generated import is not loaded: " + name)
+            }
+        }
+        manager.AddImportedDeclsForFile(pkg, file)
     }
 
     public func UpdateFileNodeImportInfo(pkg: Package, file: File, newFile: File): Unit {

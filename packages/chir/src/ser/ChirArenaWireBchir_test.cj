@@ -257,7 +257,11 @@ class ChirArenaWireBchirTest {
         let value = f.Number(f.entry, 1)
         let loc = DebugLocation("file.cj", 71, Position(7, 3), Position(9, 6), scopeInfo: ArrayList<Int64>([-4, 3]))
         let expr = f.b.DefExpr(value)
-        f.run.body.SetExprAttributes(expr, ArenaAttr(Attribute.PUBLIC), 0)
+        let high = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER_REC) |
+            ArenaAttr(Attribute.NO_STACK_GROW) | ArenaAttr(Attribute.SYSTEM_STACK) |
+            ArenaAttr(Attribute.RUNTIME_FN) | ArenaAttr(Attribute.FAST_NATIVE)
+        f.run.body.SetValueMetadata(value.id, value.ty, 0, high)
+        f.run.body.SetExprAttributes(expr, ArenaAttr(Attribute.PUBLIC), high)
         f.run.body.SetExprAnnotations(expr, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0)])
         f.run.body.SetExprLocation(expr, f.b.Encode(loc))
         var fn = f.types.ReadFunction(f.fn)
@@ -265,7 +269,7 @@ class ChirArenaWireBchirTest {
         fn.isCFFIWrapper = true
         fn.cffiWrapperKind = CFFI_WRAPPER_PKG_WRAPPER
         fn.attrBits = ArenaAttr(Attribute.COMPILER_ADD)
-        fn.attrHigh |= ArenaAttr(Attribute.FAST_NATIVE)
+        fn.attrHigh = high
         f.types.SetFunction(f.fn, fn)
         let pubStubId = SerFunction(f.pkg, "pub_stub", f.sig)
         let pubStubBody = SerBody(f.pkg, pubStubId)
@@ -285,13 +289,94 @@ class ChirArenaWireBchirTest {
         @Expect(restoredPubStub.isCFFIWrapper)
         @Expect(restoredPubStub.cffiWrapperKind, CFFI_WRAPPER_PUBLIC_STUB)
         @Expect(ArenaHasAttr((restored.attrBits, restored.attrHigh), Attribute.FAST_NATIVE))
+        @Expect(restored.attrHigh, high)
         @Expect(wire.types.DecodeFunctionLocation(restored.propLoc) == loc)
         let body = wire.functions[0]
         @Expect(ArenaHasAttr(body.ExprAttributes(0), Attribute.PUBLIC))
+        @Expect(body.ExprAttributes(0)[1], high)
+        @Expect(body.ValueAttributes(value.id)[1], high)
         let annotation = body.ReadAnnotation(body.ExprAnnotations(0), 0)
         @Expect(annotation.kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
         @Expect(annotation.bits, 0u64)
         @Expect(body.DecodeLocation(body.ReadExpr(0).packedLoc) == loc)
+    }
+
+    @TestCase
+    func MemberAndVirtualMethodHighAttributesRoundTrip(): Unit {
+        CheckMemberAttributes(ArenaAttr(Attribute.NO_HEAP_ALLOC),
+            ArenaAttr(Attribute.NO_STACK_GROW) | ArenaAttr(Attribute.RUNTIME_FN))
+        // FlatBuffers omits zero-valued fields, as in legacy CR01 tables.
+        CheckMemberAttributes(0, 0)
+    }
+
+    private func CheckMemberAttributes(fieldHigh: UInt64, methodHigh: UInt64): Unit {
+        let f = WireFixture()
+        let owner = SerNominal(f.pkg, CustomDefKind.TYPE_CLASS, "Owner")
+        var row = f.types.ReadDefinition(owner)
+        var field = ArenaMemberSlot()
+        field.owner = owner
+        field.name = f.types.InternString("value")
+        field.linkageName = f.types.InternString("")
+        field.typeId = f.intTy
+        field.attrHigh = fieldHigh
+        row.members = f.types.StoreDeclarationIds([f.types.AddMember(field)])
+        var method = ArenaVirtualMethodSlot()
+        method.name = f.types.ReadFunction(f.fn).sourceName
+        method.signature = f.sig
+        method.originalType = f.sig
+        method.parent = row.typeId
+        method.returnType = f.intTy
+        method.implementation = f.fn
+        method.attrHigh = methodHigh
+        var table = ArenaVTableSlot()
+        table.parent = row.typeId
+        table.methods = f.types.StoreDeclarationIds([f.types.AddVirtualMethod(method)])
+        row.vtables = f.types.StoreDeclarationIds([f.types.AddVTable(table)])
+        f.types.SetDefinition(owner, row)
+        f.b.CreateExit(None, f.entry)
+
+        let wire = f.Decode()
+        let types = wire.types
+        let restored = types.ReadDefinition(wire.definitions[0])
+        let member = types.ReadMember(types.DeclarationIdAt(restored.members, 0))
+        let vt = types.ReadVTable(types.DeclarationIdAt(restored.vtables, 0))
+        let entry = types.ReadVirtualMethod(types.DeclarationIdAt(vt.methods, 0))
+        @Expect(member.attrHigh, fieldHigh)
+        @Expect(entry.attrHigh, methodHigh)
+    }
+
+    @TestCase
+    func LegacyFastNativeFlagMergesWithHighAttributes(): Unit {
+        let f = WireFixture()
+        var fn = f.types.ReadFunction(f.fn)
+        let other = ArenaAttr(Attribute.NO_STACK_GROW)
+        fn.attrHigh = other | ArenaAttr(Attribute.FAST_NATIVE)
+        f.types.SetFunction(f.fn, fn)
+        f.b.CreateExit(None, f.entry)
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
+        let raw = PackageFormat_Function(bytes, WireValuePos(GetCHIRPackage(bytes), CHIRFB_VALUE_ELEM_FUNCTION))
+        // Leave FAST_NATIVE only in the legacy boolean while retaining the other high bit.
+        let base = raw.GetBase().getOrThrow().GetBase().getOrThrow().GetBase().getOrThrow()
+        let high = base.GetStruct(CHIRFB_BASE_VT_ATTRIBUTESHIGH).getOrThrow()
+        for (i in 0..8) { bytes[high + i] = UInt8((other >> UInt64(8 * i)) & 0xffu64) }
+        @Assert(raw.GetIsFastNative())
+        @Assert(base.GetAttributesHigh(), other)
+        let wire = ChirArenaDeserializer.Deserialize(bytes)
+        @Expect(wire.types.ReadFunction(wire.functions[0].FunctionId()).attrHigh, fn.attrHigh)
+    }
+
+    @TestCase
+    func LegacyBaseWithoutAttributesHighRemainsReadable(): Unit {
+        let f = WireFixture()
+        let value = f.Number(f.entry, 1)
+        let expr = f.b.DefExpr(value)
+        f.b.CreateExit(None, f.entry)
+        // A zero high word is omitted by FlatBuffers, matching legacy CR01
+        // buffers whose Base table predates attributesHigh.
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
+        let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        @Expect(restored.ValueAttributes(value.id)[1], 0u64)
+        @Expect(restored.ExprAttributes(expr)[1], 0u64)
     }
 
     @TestCase

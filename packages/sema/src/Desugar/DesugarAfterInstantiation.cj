@@ -3,7 +3,7 @@ package cjcj::sema.Desugar
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
-import cjcj::utils.ProfileRecorder
+import cjcj::utils.{ProfileRecorder, TaskQueue, TaskResult}
 
 // Kind ordinals resolved once. `Node.astKindIndex` is a stored UInt8, so comparing it against
 // these replaces the per-node `as` cast chains of the two whole-package walks below: every
@@ -132,9 +132,13 @@ private class UsedImportMarker {
     // so a fresh Walker and closure per reached declaration only allocated.
     private var sharedWalker: Option<Walker> = None
 
-    public init(typeManager: TypeManager) {
+    private let pending: Option<ArrayList<Node>>
+
+    public init(typeManager: TypeManager, id!: UInt32 = GetNextWalkerID(),
+        pending!: Option<ArrayList<Node>> = None) {
         this.typeManager = typeManager
-        walkerId = GetNextWalkerID()
+        this.pending = pending
+        walkerId = id
     }
 
     public func MarkTy(ty: Ty): Unit {
@@ -221,7 +225,44 @@ private class UsedImportMarker {
         return VisitAction.WALK_CHILDREN
     }
 
+    public func MarkFiles(files: ArrayList<File>, jobs: Int64): Unit {
+        if (jobs <= 1 || files.size <= 1) {
+            for (file in files) { MarkUsedNode(file) }
+            return
+        }
+        let queue = TaskQueue(min(jobs, files.size))
+        let results = ArrayList<TaskResult<ArrayList<Node>>>(files.size)
+        for (file in files) {
+            results.add(queue.AddTask<ArrayList<Node>>({ =>
+                let edges = ArrayList<Node>()
+                let scan = UsedImportMarker(typeManager, id: walkerId, pending: Some(edges))
+                // Share the serial walker's stamp so a back edge into a
+                // file already scanned does not traverse the file again.
+                Walker(file, walkerId, visitPre: { node =>
+                    if (node.IsDecl() && node.TestAttr(Attribute.IMPORTED)) {
+                        // Defer the entire subtree, including the import guard.
+                        node.visitedByWalkerID = 0u32
+                        edges.add(node)
+                        return VisitAction.SKIP_CHILDREN
+                    }
+                    scan.CollectUsed(node)
+                }).Walk()
+                edges
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) {
+            for (edge in result.get()) { MarkUsedNode(edge) }
+        }
+    }
+
     public func MarkUsedNode(node: Node): Unit {
+        // Cross-file edges may reach the same imported declaration. Only the
+        // coordinator follows them, updates isUsedImports and queries extends.
+        if (let Some(edges) <- pending) {
+            edges.add(node)
+            return
+        }
         if (node.visitedByWalkerID == walkerId) {
             return
         }
@@ -252,7 +293,8 @@ internal func CompactInPlace<T>(values: ArrayList<T>, keep: (T) -> Bool): Unit {
     if (next < values.size) { values.remove(next..values.size) }
 }
 
-private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, implicitUsedDecls: ArrayList<Decl>): Unit {
+private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, implicitUsedDecls: ArrayList<Decl>,
+    jobs: Int64): Unit {
     let marker = UsedImportMarker(typeManager)
     for (decl in implicitUsedDecls) {
         marker.MarkUsedNode(decl)
@@ -262,9 +304,7 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
             marker.MarkUsedNode(extendDecl)
         }
     }
-    for (file in pkg.files) {
-        marker.MarkUsedNode(file)
-    }
+    marker.MarkFiles(pkg.files, jobs)
     for (decl in pkg.genericInstantiatedDecls) {
         marker.MarkUsedNode(decl)
     }
@@ -296,8 +336,20 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
     }
 }
 
-private func DesugarAfterInstantiationCore(pkg: Package, exportForTest: Bool, enableCoverage: Bool): Unit {
-    UpdateDeclAttributes(pkg, exportForTest)
+private func DesugarAfterInstantiationCore(pkg: Package, exportForTest: Bool, enableCoverage: Bool,
+    jobs: Int64): Unit {
+    // Test exports also update enclosing declarations. Keep that path serial.
+    if (!exportForTest && (let Some(parts) <- BuildDisjointPackagePartitions(pkg, jobs))) {
+        let queue = TaskQueue(parts.size)
+        let results = ArrayList<TaskResult<Unit>>(parts.size)
+        for (part in parts) {
+            results.add(queue.AddTask<Unit>({ => UpdateDeclAttributes(part, false) }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) { result.get() }
+    } else {
+        UpdateDeclAttributes(pkg, exportForTest)
+    }
     if (enableCoverage) {
         ClearLineInfoAfterSema(pkg)
     }
@@ -305,7 +357,7 @@ private func DesugarAfterInstantiationCore(pkg: Package, exportForTest: Bool, en
 
 public func DesugarAfterInstantiation(typeManager: TypeManager, importedPkgs: ArrayList<PackageDecl>, pkg: Package,
     exportForTest!: Bool = false, enableCoverage!: Bool = false,
-    implicitUsedDecls!: Option<ArrayList<Decl>> = None): Unit {
+    implicitUsedDecls!: Option<ArrayList<Decl>> = None, jobs!: Int64 = 1): Unit {
     if (pkg.files.isEmpty()) {
         return
     }
@@ -315,11 +367,11 @@ public func DesugarAfterInstantiation(typeManager: TypeManager, importedPkgs: Ar
         PerformRecursiveTypesElimination(importedPkgs, typeManager)
     }
     try (recorder = ProfileRecorder("DesugarAfterInstantiation", "UpdateDeclAttributes")) {
-        DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage)
+        DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage, jobs)
     }
     if (let Some(decls) <- implicitUsedDecls) {
         try (recorder = ProfileRecorder("DesugarAfterInstantiation", "MarkUsedPackageInFile")) {
-            MarkUsedPackageInFile(typeManager, pkg, decls)
+            MarkUsedPackageInFile(typeManager, pkg, decls, jobs)
         }
     }
 }

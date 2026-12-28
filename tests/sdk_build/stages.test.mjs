@@ -58,13 +58,17 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'5494f4c2190b50d503d601ee31ab5bb7f2857290');
-  assert.equal(pins.repos.tools.sha,'bb26692f282cda0c8834d410c6cf470dc537c544');
+  assert.equal(pins.repos.cjcjRuntime.sha,'6d058c70e275eaf0915574f1e2841d9b254ca29b');
+  assert.equal(pins.repos.tools.sha,'9c9cb0381e50d4e01aa6379ac9515286f3771a6f');
 });
 
-test('source pins select the expected runtime revision',()=>{
-  const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'77e6ec6be593f42d88076b3772d98a5bad6ef683');
+test('runtime pin supports stdlib builds without external bounds sources',()=>{
+  // Allow the checked_buffer.h migration to land as a one-line pin update.
+  assert.ok([
+    '77e6ec6be593f42d88076b3772d98a5bad6ef683',
+    'e8fd409e49b93b59a68434f355180918cb2403b5',
+    '7ea33dc872607d875da1ee8aa08e8384790b682b',
+  ].includes(loadPins().repos.runtime.sha));
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -607,6 +611,8 @@ grep -F 'compile-option = "-O2' cjpm.toml >/dev/null || exit 47
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
+  const debuggerLib='/runtime/lib/'+tuple+'/libboundscheck.so';
+  put(native+debuggerLib,'native cjdb');
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
@@ -626,6 +632,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
+    assert.equal(fs.readFileSync(out+debuggerLib,'utf8'),'native cjdb');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),stage);
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
@@ -649,6 +656,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   assert.equal(fs.existsSync(sdk+'/.compiler-exec'),false);assert.equal(fs.existsSync(sdk+'/libexec'),false);
   assert.equal(fs.readlinkSync(sdk+'/tools/bin/cjdb'),'../../third_party/llvm/bin/lldb');
   assert.equal(fs.readFileSync(sdk+'/tools/bin/native-only','utf8'),'native');
+  assert.equal(fs.readFileSync(sdk+debuggerLib,'utf8'),'native cjdb');
 });
 
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
@@ -670,12 +678,12 @@ test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
 
 function stdlibFixture(t,tuple,suffix,withAst=false){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/R',out=dir+'/out';
-  const lib='lib/'+tuple,run='runtime/'+lib,bounds='libboundscheck'+suffix;
-  put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
+  const lib='lib/'+tuple,run='runtime/'+lib,runtimeLib='libcangjie-runtime'+suffix;
+  put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+runtimeLib,'validated R');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc'+(suffix==='.dll'?'.exe':'')])put(sdk+'/'+rel,'native');
   const files=['modules/'+tuple+'/std/std.core.cjo','modules/'+tuple+'/std/libstd.core.bc',lib+'/libcangjie-std-core.a',
-    run+'/libcangjie-std-core'+suffix,'lib/libstdFFI'+suffix,lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
+    run+'/libcangjie-std-core'+suffix,'lib/libstdFFI'+suffix,lib+'/libcangjie-ast-support.a',
     'schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old','third_party/flatbuffers/modules/current'];
   if(withAst)files.push('modules/'+tuple+'/std/std.ast.cjo');
   if(tuple.startsWith('linux_ohos_'))files.push('modules/'+tuple+'/std/std.interop.arkts.cjo',lib+'/libcangjie-std-interop.arkts.a');
@@ -686,7 +694,7 @@ if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
 `);
-  return {dir,src,sdk,rt,out,lib,run,bounds};
+  return {dir,src,sdk,rt,out,lib,run,runtimeLib};
 }
 
 for(const [platform,tuple,suffix,osName,arch] of [
@@ -695,7 +703,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
   ['darwin-arm64','darwin_aarch64_cjnative','.dylib','darwin','aarch64'],
 ]){
   test('stdlib preserves runtime bytes and native inputs: '+platform,linux,t=>{
-    const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
+    const {src,sdk,rt,out,lib,run,runtimeLib}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
     assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'3072MB');
@@ -703,11 +711,11 @@ for(const [platform,tuple,suffix,osName,arch] of [
     assert.equal(build[build.indexOf('-t')+1],'relwithdebinfo');
     assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
-    assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'validated R',platform+' std overwrote R');
+    assert.equal(fs.readFileSync(out+'/'+run+'/'+runtimeLib,'utf8'),'validated R',platform+' std overwrote R');
     assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
     for(const f of [lib+'/libcangjie-ast-support.a','schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old'])
       assert.equal(fs.existsSync(out+'/'+f),false,f);
-    assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
+    for(const base of [lib,run])assert.equal(fs.existsSync(out+'/'+base+'/libboundscheck'+suffix),false);
   });
 
   test('final std uses release build type and runtime-input layout: '+platform,linux,t=>{
@@ -720,16 +728,6 @@ for(const [platform,tuple,suffix,osName,arch] of [
     assert.equal(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch),false,platform+' stale relwithdebinfo runtime-input');
   });
 }
-
-test('stdlib installs runtime libboundscheck when runtime omits it (needed by cjdb/liblldb)',linux,t=>{
-  const tuple='linux_x86_64_cjnative',suffix='.so';
-  const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
-  fs.rmSync(rt+'/'+run+'/'+bounds);
-  cli('build-stdlib',['--stage','final-stdlib','--platform','linux-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
-    noHeap,hardware(path.dirname(src),16,4));
-  assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'std');
-  assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
-});
 
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   for(const stage of ['bootstrap-stdlib','final-stdlib']){
@@ -2030,7 +2028,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
   for(const arch of ['x86_64','arm64','x86_64 arm64']){
     const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk',buildSdk=dir+'/arm-sdk';
     const triple='x86_64-apple-darwin';
-    put(out+'.src/target/'+triple+'/release/bin/main');
+    put(out+'.src/target/'+triple+'/release/bin/cjbind_cli');
     put(buildSdk+'/tools/bin/cjpm','arm');
     for(const rel of ['lib','modules','runtime/lib'])put(sdk+'/'+rel+'/'+macTuple+'/marker','intel');
     const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,
@@ -2048,7 +2046,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
       assert.deepEqual(c.args.slice(0,3),['run','--python','3.13']);
       assert.ok(c.path.endsWith(':/opt/homebrew/opt/llvm@16/bin'));
     }
-    assert.deepEqual(uv[1].args.slice(-2),['--target',triple]);
+    assert.deepEqual(uv[1].args.slice(4),['--static','build','--cfg_verbose','-V','--target',triple]);
     assert.ok(!calls.some(c=>c.cmd==='arch'));
     assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
   }
@@ -2057,7 +2055,7 @@ test('Apple Silicon cjbind uses native Python and cjpm with the Intel SDK tuple'
 test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),out=dir+'/tools',sdk=dir+'/sdk';
   const uvBin=dir+'/setup-uv/bin';
-  put(out+'.src/target/release/bin/main');
+  put(out+'.src/target/release/bin/cjbind_cli');
   const {child,calls}=darwinStage(dir,'setup',['cjbind','--platform','darwin-x64','--host-sdk',sdk,'--out',out],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};`,{PATH:uvBin+':'+process.env.PATH},[],'x64');
   assert.equal(child.status,0,child.stderr);
@@ -2067,7 +2065,7 @@ test('Intel macOS builds cjbind natively without an ARM64 build SDK',{skip:proce
     assert.equal(c.home,sdk);
     assert.ok(c.path.split(':').includes(uvBin),'cjbind must preserve setup-uv on PATH');
   }
-  assert.ok(!uv[1].args.includes('--target'));
+  assert.deepEqual(uv[1].args.slice(4),['--static','build','--cfg_verbose','-V']);
   assert.deepEqual(calls.at(-1).args,['-archs',out+'/cjbind']);
 });
 
@@ -2246,7 +2244,7 @@ test('release fetches cross compiler inputs only for native std targets and stdx
     const [sources,...builds]=calls,native=kind!=='wasi';
     assert.equal(sources[1],'sources');
     assert.deepEqual(sources[sources.indexOf('--repos')+1].split(',').sort(),
-      ['runtime','cjcjRuntime','bounds','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
+      ['runtime','cjcjRuntime','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
     assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),['runtime=selected-runtime',...(native?['llvm=selected-llvm']:[])]);
     assert.deepEqual(builds,[
       /wasip[23]$/.test(target)
@@ -2319,11 +2317,23 @@ esac\n`,0o755);
   const project='cmake_minimum_required(VERSION 3.16)\nproject(fixture LANGUAGES NONE)\n'+
     'file(WRITE ${CMAKE_BINARY_DIR}/effective "'+keys.map(k=>k+'=${'+k+'}\\n').join('')+
     launcherNames.map(k=>k+'=$ENV{'+k+'}\\n').join('')+'hostSDK=$ENV{SDKROOT}\\n")\n';
-  put(src+'/compiler/CMakeLists.txt',project+'add_subdirectory(src)\n');
+  // The pinned compiler tries to clone and configure boundscheck even for AST-only builds.
+  put(src+'/compiler/CMakeLists.txt',project+`set(BOUNDSCHECK \${CMAKE_SOURCE_DIR}/third_party/boundscheck)
+if(NOT EXISTS \${BOUNDSCHECK})
+    message(FATAL_ERROR "unexpected boundscheck download")
+endif()
+configure_file(
+    \${CMAKE_SOURCE_DIR}/third_party/cmake/BoundsCheck.cmake
+    \${BOUNDSCHECK}/CMakeLists.txt
+    COPYONLY
+)
+if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
+    add_subdirectory(third_party/boundscheck)
+endif()
+add_subdirectory(src)
+`);
   put(src+'/flatbuffers/CMakeLists.txt',project);
-  put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(boundscheck COMMAND "\${CMAKE_COMMAND}" -E touch bounds.shared)
-add_custom_target(boundscheck-static COMMAND "\${CMAKE_COMMAND}" -E touch bounds.static)
-add_custom_target(cangjie-ast-support COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_SOURCE_DIR}/marker" libcangjie-ast-support.a)
+  put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(cangjie-ast-support COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_SOURCE_DIR}/marker" libcangjie-ast-support.a)
 install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATION lib/\${tuple})\n`);
   put(src+'/compiler/src/marker','AST '+target);
   const stdlib=src+'/runtime/stdlib',link=out+'.work/sdk/modules/'+tuple;
@@ -2375,7 +2385,8 @@ for(const row of crossRows){
     assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
     assert.equal(fs.readFileSync(sdk+'/include/cangjie/CHIR/IR/AttributeInfo.h','utf8'),wireHeader());
     const ast=out+'.work/ast.build';
-    for(const marker of ['bounds.shared','bounds.static'])assert.ok(fs.statSync(ast+'/src/'+marker).isFile());
+    assert.equal(fs.existsSync(out+'.work/ast.source/third_party/boundscheck'),false);
+    assert.match(fs.readFileSync(path.dirname(include)+'/CMakeLists.txt','utf8'),/unexpected boundscheck download/);
     for(const loc of [ast,ast+'/third_party/flatbuffers-prefix/src/flatbuffers-build']){
       const defs=Object.fromEntries(fs.readFileSync(loc+'/effective','utf8').trimEnd().split('\n').map(line=>line.split('=')));
       const expected={tuple,CMAKE_C_COMPILER:tool+'/clang',CMAKE_CXX_COMPILER:tool+'/clang++',CMAKE_AR:tool+(ios?'/ar':'/llvm-ar'),
@@ -2398,11 +2409,13 @@ test('cross install rejects a missing std.ast module for each native target',lin
   }
 });
 
-test('WASI builds std.core without compiler sources or an include argument',linux,t=>{
+test('manual WASI builds core and package native sources without bounds or compiler sources',linux,t=>{
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out',tuple='wasm32_wasi_cjnative';
   const core=src+'/runtime/stdlib/libs/std/core',bin=sdk+'/third_party/llvm/bin';
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
-  put(src+'/bounds/include/b.h');put(src+'/bounds/src/b.c');put(src+'/pcre2/p.h');
+  put(core+'/native/string.c');put(src+'/pcre2/p.h');
+  put(src+'/runtime/stdlib/libs/std/convert/convert.cj','package std.convert');
+  put(src+'/runtime/stdlib/libs/std/convert/native/format.c');
   put(dir+'/sysroot/marker');put(rt+'/runtime/lib/'+tuple+'/libcangjie-runtime.a','runtime');
   put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 3072MB/4 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
   put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo obj > "$2"\n',0o755);
@@ -2415,10 +2428,13 @@ exec "$@"
     ...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot',CMAKE_C_COMPILER_LAUNCHER:dir+'/cache wrapper',
   },hardware(dir,16,4));
   const commands=fs.readFileSync(dir+'/launch.log','utf8').trim().split('\n');
-  assert.equal(commands.length,2);
+  assert.equal(commands.length,3);
   assert.ok(commands.every(command=>command.includes('/third_party/llvm/bin/clang --target=wasm32-wasi ')));
   assert.ok(commands.every(command=>!command.includes('-emit-llvm') && !command.includes('typetemplate.ll')));
+  assert.doesNotMatch(commands.join('\n'),/bounds|bc_.*\.o/);
   assert.ok(commands[0].includes('-c ') && commands[0].includes('typetemplate.c') && commands[0].includes('-o typetemplate.o'));
+  assert.ok(commands[1].includes('string.c') && commands[1].includes('-o string.o'));
+  assert.ok(commands[2].includes('format.c') && commands[2].endsWith('/format.o'));
   assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),'mod\n');
   assert.match(fs.readFileSync(out+'/lib/'+tuple+'/wasm-toolchain.id','utf8'),/^cjw2-[0-9a-f]{32}\n$/);
 });
@@ -2427,7 +2443,7 @@ for(const os of ['wasi','js']){
   test('Wasm std stage installs the '+os+' default and threaded libraries',linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out';
     const profile='wasm32-'+os,tuple='wasm32_'+os+'_cjnative',stdlib=src+'/runtime/stdlib';
-    put(src+'/bounds/include/b.h');put(src+'/pcre2/p.h');
+    put(src+'/pcre2/p.h');
     put(stdlib+'/cmake/wasm32_toolchain.cmake','set(CMAKE_SYSTEM_NAME Generic)\n');
     put(stdlib+'/CMakeLists.txt',[
       'cmake_minimum_required(VERSION 3.16)','project(guest NONE)',
@@ -2539,7 +2555,7 @@ function macInputs(dir) {
 test('ARM64 final std consumes prepared Intel AST, installs the target macros and budgets Ninja',linux,t=>{
   for(const [localApi,bad] of [[false,false],[true,false],[true,true]]){
     const dir=fixture(t),{parent,src,native,rt,out}=macInputs(dir);
-    put(src+'/bounds/b');put(src+'/pcre2/p');put(src+'/runtime/stdlib/build.py');
+    put(src+'/pcre2/p');put(src+'/runtime/stdlib/build.py');
     const files=['lib/libstdFFI.dylib','modules/'+macTuple+'/std/std.core.cjo','modules/'+macTuple+'/std/std.ast.cjo',
       'lib/'+macTuple+'/libcangjie-std-core.a',...['core',...macros].map(n=>'runtime/lib/'+macTuple+'/libcangjie-std-'+n+'.dylib'),
       ...macros.map(n=>'modules/'+macTuple+'/std/std.'+n+'.cjo')];
@@ -2959,7 +2975,7 @@ for(const platform of ['linux-x64','linux-aarch64']){
     const {tuple}=sdkPlatform(platform);
     put(runtime+'/CMakebuild/gc-unit.status','GATE=PASS\nCPP_SUITE=PASS\nLANGUAGE_TESTS=LANGUAGE_DEFERRED\n');
     put(sdk+'/bin/cjc','#!/bin/sh\ntest "$1" = --version\n',0o755);
-    for(const rel of [`runtime/lib/${tuple}/libcangjie-runtime.so`,`runtime/lib/${tuple}/libboundscheck.so`,
+    for(const rel of [`runtime/lib/${tuple}/libcangjie-runtime.so`,
       'runtime/include/schedule.h',`lib/${tuple}/libcangjie-std-core.a`,'third_party/llvm/bin/llc','third_party/llvm/bin/opt'])put(sdk+'/'+rel);
     put(unit+'/language_toolchain.sh','return 99\n');
     const admission=`set -euo pipefail
@@ -3074,13 +3090,13 @@ rm(){ :; }
 test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{
   const dir=fixture(t);
   const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage1'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
-  const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
-  put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
+  const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,runtimeLib='libcangjie-runtime.dll';
+  put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+runtimeLib,'validated R');
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
   const files=['modules/'+winTuple+'/std/std.core.cjo','modules/'+winTuple+'/std/std.ast.cjo',lib+'/libcangjie-std-core.a',
-    run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
+    run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/libcangjie-ast-support.a',
     'third_party/flatbuffers/modules/current'];
   put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
 with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
@@ -3721,6 +3737,23 @@ function seedMingw(root,tag,objects=WINDOWS_CRT_OBJECTS){
   for(const crt of objects)put(path.join(root,'third_party/mingw/lib',crt),tag+':'+crt);
   put(path.join(root,'third_party/mingw/bin/mingw-tool.exe'),tag+':tool');
 }
+
+test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
+  for(const platform of ['linux-x64','linux-aarch64','darwin-x64','darwin-arm64','windows-x64']){
+    const {parent,host,native,std,out,p}=startStageFixture(t,platform);
+    const lib=path.join('runtime/lib',p.tuple,'libboundscheck'+p.shared);
+    const files=[lib];
+    if(p.os==='win32'){
+      seedMingw(native,'native');
+      files.push('third_party/llvm/bin/libboundscheck.dll');
+    }
+    for(const file of files)put(path.join(native,file),'cjdb');
+    put(path.join(native,'runtime/lib',p.tuple,'unrelated'),'unused');
+    startStage(parent,host,native,std,out,p,{winToolchain:''});
+    for(const file of files)assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'cjdb',platform);
+    assert.equal(fs.existsSync(path.join(out,'runtime/lib',p.tuple,'unrelated')),false);
+  }
+});
 
 test('startStage stages third_party/mingw on Windows from host, native (preferred), or parent',t=>{
   // Real CI stage2/stage3 path: official host SDK supplies third_party/mingw.

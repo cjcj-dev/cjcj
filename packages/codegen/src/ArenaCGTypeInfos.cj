@@ -58,6 +58,8 @@ class ArenaCGTypeInfos {
     private let templateNames = HashSet<String>()
     private var objectTypeId: Option<ChirTypeId> = None
 
+    func HasPendingTypeInfos(): Bool { !pending.isEmpty() || !immediate.isEmpty() || !templates.isEmpty() }
+
     func Drain(diBuilder!: Option<DIBuilder> = None): Unit {
         // Concrete instantiations can discover templates, whose callbacks in
         // turn reference concrete types. Finish both queues before reflection.

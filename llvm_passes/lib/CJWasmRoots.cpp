@@ -64,6 +64,8 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+#include <algorithm>
+#include <vector>
 
 using namespace llvm;
 
@@ -286,18 +288,69 @@ struct Site {
 // Contents of the root frame at one program point, as far as they are the same
 // on every path to it.
 struct FrameState {
-  SmallVector<SlotKey, 8> Slots;
+  // A site overwrites a contiguous prefix. Its slot assignment is immutable
+  // once visited, so even a very wide frame can flow through empty blocks
+  // without copying it. Missing slots are unknown.
+  ArrayRef<SlotKey> Published;
+  std::vector<SlotKey> Slots;
   uint64_t Count = ~uint64_t(0);
 
-  void meet(const FrameState &O) {
-    for (size_t I = 0; I < Slots.size(); ++I)
-      if (Slots[I] != O.Slots[I])
-        Slots[I] = UnknownSlot;
+  ArrayRef<SlotKey> known() const {
+    return Slots.empty() ? Published : ArrayRef<SlotKey>(Slots);
+  }
+
+  SlotKey get(size_t I) const {
+    auto K = known();
+    return I < K.size() ? K[I] : UnknownSlot;
+  }
+
+  void publish(ArrayRef<SlotKey> New) {
+    // Preserve inactive slots for a later wider site in the same block.
+    if (New.size() < known().size()) {
+      if (Slots.empty())
+        Slots.assign(Published.begin(), Published.end());
+      llvm::copy(New, Slots.begin());
+    } else {
+      Slots.clear();
+    }
+    Published = New;
+    Count = New.size();
+  }
+
+  void meet(const FrameState &O, bool Compact) {
     if (Count != O.Count)
       Count = ~uint64_t(0);
+    auto A = known(), B = O.known();
+    size_t N = std::min(A.size(), B.size());
+    if (A.data() == B.data() && A.size() == B.size())
+      return;
+    if (Compact) {
+      // Keep only the common prefix, still backed by a site's slot list.
+      // Losing a fact merely requires a store at the next publication.
+      assert(Slots.empty() && O.Slots.empty());
+      if (A.data() != B.data()) {
+        size_t I = 0;
+        while (I < N && A[I] == B[I])
+          ++I;
+        N = I;
+      }
+      Published = A.take_front(N);
+      return;
+    }
+    if (Slots.empty() && N)
+      Slots.assign(A.begin(), A.begin() + N);
+    else
+      Slots.resize(N);
+    Published = {};
+    for (size_t I = 0; I < N; ++I)
+      if (Slots[I] != B[I])
+        Slots[I] = UnknownSlot;
   }
+
   bool operator==(const FrameState &O) const {
-    return Count == O.Count && Slots == O.Slots;
+    auto A = known(), B = O.known();
+    return Count == O.Count && A.size() == B.size() &&
+           (A.data() == B.data() || A == B);
   }
 };
 
@@ -312,21 +365,22 @@ struct FrameState {
 void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
                size_t Capacity) {
   DenseMap<const Instruction *, Site *> SiteAt;
+  SiteAt.reserve(Sites.size());
   for (Site &S : Sites)
     SiteAt[S.Call] = &S;
   DenseMap<const BasicBlock *, FrameState> Out;
-  // Bound the memory for huge functions: track the frame within blocks only.
-  const bool Local = RPO.size() * (Capacity + 1) > (size_t(1) << 21);
+  Out.reserve(RPO.size());
+  // Bound persistent slot storage. Above the dense budget keep just a
+  // borrowed prefix and the count per block, plus one working frame.
+  constexpr size_t MaxFrameWords = size_t(1) << 21;
+  const bool Compact = Capacity >= MaxFrameWords / RPO.size();
 
   auto StateAtEntry = [&](BasicBlock *BB) {
     FrameState S;
-    S.Slots.assign(Capacity, UnknownSlot);
     if (BB == RPO.front()) {
       S.Count = 0; // stored when the frame is linked
       return S;
     }
-    if (Local)
-      return S;
     bool First = true;
     for (BasicBlock *P : predecessors(BB)) {
       auto It = Out.find(P);
@@ -335,7 +389,7 @@ void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
       if (First)
         S = It->second;
       else
-        S.meet(It->second);
+        S.meet(It->second, Compact);
       First = false;
     }
     return S;
@@ -345,10 +399,13 @@ void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
       if (auto It = SiteAt.find(&I); It != SiteAt.end()) {
         Site &At = *It->second;
         AtSite(At, S);
-        llvm::copy(At.Slots, S.Slots.begin());
-        S.Count = At.Slots.size();
+        S.publish(At.Slots);
       }
     }
+    // Only the last publication survives in compact mode. Release the
+    // scratch buffer too, so its capacity cannot accumulate in Out.
+    if (Compact)
+      std::vector<SlotKey>().swap(S.Slots);
   };
 
   // Choose slots: a leaf stays in the slot that seems to hold it already, the
@@ -359,10 +416,10 @@ void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
     Walk(BB, S, [](Site &At, const FrameState &Now) {
       SmallDenseSet<SlotKey, 8> Todo(At.Slots.begin(), At.Slots.end());
       const SmallVector<SlotKey, 4> Wanted = At.Slots;
-      for (size_t I = 0; I < At.Slots.size(); ++I)
-        At.Slots[I] = Now.Slots[I] != UnknownSlot && Todo.erase(Now.Slots[I])
-                          ? Now.Slots[I]
-                          : UnknownSlot;
+      for (size_t I = 0; I < At.Slots.size(); ++I) {
+        SlotKey K = Now.get(I);
+        At.Slots[I] = K != UnknownSlot && Todo.erase(K) ? K : UnknownSlot;
+      }
       size_t Gap = 0;
       for (SlotKey K : Wanted) {
         if (!Todo.contains(K))
@@ -372,19 +429,18 @@ void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
         At.Slots[Gap] = K;
       }
     });
-    if (!Local)
-      Out[BB] = std::move(S);
+    Out[BB] = std::move(S);
   }
 
   // With the slots fixed, solve the frame contents: a forward must-analysis
   // that starts optimistic and only loses facts.
   Out.clear();
-  for (bool Changed = !Local; Changed;) {
+  for (bool Changed = true; Changed;) {
     Changed = false;
     for (BasicBlock *BB : RPO) {
       FrameState S = StateAtEntry(BB);
       Walk(BB, S, [](Site &, const FrameState &) {});
-      auto [It, New] = Out.try_emplace(BB, S);
+      auto [It, New] = Out.try_emplace(BB);
       if (New || !(It->second == S)) {
         It->second = std::move(S);
         Changed = true;
@@ -396,7 +452,7 @@ void planSlots(ArrayRef<BasicBlock *> RPO, MutableArrayRef<Site> Sites,
     Walk(BB, S, [](Site &At, const FrameState &Now) {
       At.Store.resize(At.Slots.size());
       for (size_t I = 0; I < At.Slots.size(); ++I)
-        if (At.Slots[I] != Now.Slots[I])
+        if (At.Slots[I] != Now.get(I))
           At.Store.set(I);
       At.StoreCount = At.Slots.size() != Now.Count;
     });

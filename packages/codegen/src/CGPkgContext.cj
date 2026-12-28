@@ -34,7 +34,7 @@ public class CGPkgContext {
     let arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker
     let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
     private let arenaEmissions = AtomicInt64(0)
-    private let arenaDefinitions = HashSet<FuncId>()
+    private var arenaDefinitions = HashSet<FuncId>()
     private let registerABIFunctions = HashSet<FuncId>()
     var arenaEscapeAnalysis: Option<ArenaEscapeAnalysis> = None
     private var arenaExpected: Int64 = 0
@@ -72,37 +72,69 @@ public class CGPkgContext {
         CollectGenericSubTypeRoots()
     }
 
-    func SetArenaOwners(parts: ArrayList<SubCHIRPackage>): Unit {
-        let symbols = arenaDeclarations
-        let owners = HashSet<FuncId>()
-        let names = HashSet<String>()
-        CollectRegisterABIFunctions(parts)
-        for (part in parts) {
+    func SetArenaOwners(parts: ArrayList<SubCHIRPackage>, index!: Option<ArenaOwnerIndex> = None): Unit {
+        let pkg = arenaDeclarations.pkg
+        let registerABI = CanUseRegisterABI()
+        let functions = index ?? ArenaOwnerIndex()
+        // Standalone callers can supply hand-built partitions without a splitter.
+        if (index.isNone()) { functions.Collect(arenaDeclarations, registerABI) }
+        arenaDefinitions = functions.definitions
+        let owners = Array<Int64>(Int64(pkg.FunctionCount()), repeat: -1)
+        let names = HashSet<StrId>()
+        let borrowed = HashSet<FuncId>()
+        let candidates = ArrayList<ArenaFunction>()
+        arenaExpected = 0
+        for ((partIdx, part) in parts.enumerate()) {
+            if (registerABI) {
+                for (fn in part.chirImportedInlineFuncs) { borrowed.add(fn.id) }
+            }
             for (fn in part.chirFuncs) {
-                if (let Some(body) <- GetExecutableArenaBody(symbols.pkg, fn)) {
-                    let id = body.FunctionId()
-                    if (!owners.add(id)) {
-                        throw IllegalStateException("multiple CodeGen owners for " + fn.GetIdentifier())
-                    }
-                    names.add(fn.GetIdentifier())
+                let id = fn.id
+                // The splitter has already checked every owned body. Hand-built
+                // partitions may also contain declarations or source imports.
+                if (index.isNone() || !arenaDefinitions.contains(id)) {
+                    if (GetExecutableArenaBody(pkg, fn).isNone()) { continue }
                     arenaDefinitions.add(id)
+                }
+                if (owners[Int64(id)] >= 0) {
+                    throw IllegalStateException("multiple CodeGen owners for " + fn.GetIdentifier())
+                }
+                owners[Int64(id)] = partIdx
+                names.add(fn.name)
+                arenaExpected++
+                if (registerABI && !functions.duplicateNames.contains(fn.name) && IsRegisterABICandidate(fn)) {
+                    candidates.add(fn)
                 }
             }
         }
-        for (fn in CodeGenDefinedFunctions(GetDeclarations(), symbols.pkg)) {
-            let id = fn.id
-            arenaDefinitions.add(id)
-            if (owners.contains(id)) { continue }
-            // The legacy splitter emits one definition per linker name.
-            if (!names.contains(fn.GetIdentifier())) {
-                throw IllegalStateException("CodeGen has no owner for " + fn.GetIdentifier())
+        // A later partition may borrow either endpoint. Check only the candidates
+        // after all owners are known, before any duplicate body is detached.
+        if (!candidates.isEmpty()) {
+            let uses = pkg.funcUses
+            for (fn in candidates where !borrowed.contains(fn.id)) {
+                let calls = uses.get(fn.id) ?? continue
+                if (!calls.isEmpty() && calls.all({ call =>
+                    let (caller, expr) = call
+                    owners[Int64(caller)] == owners[Int64(fn.id)] && !borrowed.contains(caller) &&
+                        IsDirectRegisterABICall(fn.id, caller, expr)
+                })) {
+                    registerABIFunctions.add(fn.id)
+                }
             }
-            symbols.pkg.DetachBody(id)
         }
-        arenaExpected = owners.size
+        if (arenaExpected != arenaDefinitions.size) {
+            for (id in arenaDefinitions where owners[Int64(id)] < 0) {
+                // The splitter emits one definition per linker name.
+                let name = arenaDeclarations.types.ReadFunction(id).name
+                if (!names.contains(name)) {
+                    throw IllegalStateException("CodeGen has no owner for " + arenaDeclarations.Name(name))
+                }
+                pkg.DetachBody(id)
+            }
+        }
         if (options.IsCHIROptimizationLevelOverO2() && !enableIncrement && !options.enIncrementalCompilation &&
             options.mock != MockMode.ON && !options.enableCompileTest && !options.exportForTest) {
-            arenaEscapeAnalysis = Some(ArenaEscapeAnalysis.AnalyzePackage(symbols.pkg, closedOnly: true,
+            arenaEscapeAnalysis = Some(ArenaEscapeAnalysis.AnalyzePackage(pkg, closedOnly: true,
                 closedExecutableFunctions: Some(registerABIFunctions)))
         }
     }
@@ -111,38 +143,9 @@ public class CGPkgContext {
 
     func UsesSmallAggregateRegisterABI(id: FuncId): Bool { registerABIFunctions.contains(id) }
 
-    private func CollectRegisterABIFunctions(parts: ArrayList<SubCHIRPackage>): Unit {
-        if (!SupportsSmallAggregateRegisterABI(options.target) || enableIncrement || options.enIncrementalCompilation || options.exportForTest ||
-            options.enableCompileTest || options.enableCompileDebug || options.mock == MockMode.ON) { return }
-        let pkg = arenaDeclarations.pkg
-        let uses = pkg.funcUses
-        let names = HashSet<String>()
-        let duplicates = HashSet<String>()
-        for (id in 0..pkg.FunctionCount()) {
-            let name = arenaDeclarations.FunctionName(id)
-            if (!names.add(name)) { duplicates.add(name) }
-        }
-        let borrowed = HashSet<FuncId>()
-        for (part in parts) {
-            for (fn in part.chirImportedInlineFuncs) { borrowed.add(fn.id) }
-        }
-        // Snapshot before any partition releases a body. Every use must call
-        // the same declaration in its owning LLVM module.
-        for (part in parts) {
-            let local = HashSet<FuncId>(part.chirFuncs.map({ fn => fn.id }))
-            for (fn in part.chirFuncs) {
-                if (!IsRegisterABICandidate(fn) || duplicates.contains(fn.GetIdentifier()) || borrowed.contains(fn.id)) {
-                    continue
-                }
-                let calls = uses.get(fn.id) ?? continue
-                if (!calls.isEmpty() && calls.all({ call =>
-                    let (owner, expr) = call
-                    local.contains(owner) && !borrowed.contains(owner) && IsDirectRegisterABICall(fn.id, owner, expr)
-                })) {
-                    registerABIFunctions.add(fn.id)
-                }
-            }
-        }
+    func CanUseRegisterABI(): Bool {
+        return SupportsSmallAggregateRegisterABI(options.target) && !enableIncrement && !options.enIncrementalCompilation &&
+            !options.exportForTest && !options.enableCompileTest && !options.enableCompileDebug && options.mock != MockMode.ON
     }
 
     private func IsRegisterABICandidate(fn: ArenaFunction): Bool {
@@ -166,7 +169,7 @@ public class CGPkgContext {
             Attribute.GENERIC_INSTANTIATED, Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
             Attribute.RUNTIME_FN,
             Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT, Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT,
-            Attribute.PLUGIN_ADDED].any({ attr => fn.TestAttr(attr) }) && GetExecutableArenaBody(pkg, fn).isSome()
+            Attribute.PLUGIN_ADDED].any({ attr => fn.TestAttr(attr) })
     }
 
     private func IsDirectRegisterABICall(callee: FuncId, owner: FuncId, expr: ExprId): Bool {

@@ -805,6 +805,21 @@ private func RunByFileWithTypeManager(
     }
 }
 
+// Duplicate interface checks use declaration identities and substitutions local to
+// each checker. Keep the package memo across files when running sequentially.
+public func CheckDupInterfacesByFile(impl: TypeCheckerImpl, pkg: Package, jobs: Int64): Unit {
+    try (recorder = ProfileRecorder("Post TypeCheck", "CheckInstDupSuperInterfacesEntry")) {
+        if (jobs <= 1 || pkg.files.size <= 1 || !impl.typeManager.CanForkForBody() || impl.diag.isNone()) {
+            impl.CheckInstDupSuperInterfacesEntry(pkg)
+            return
+        }
+        RunByFileWithTypeManager(pkg.files, impl.diag.getOrThrow(), impl.typeManager, jobs,
+            { file, diag, tm =>
+                TypeCheckerImpl(typeManager: tm, diag: Some(diag)).CheckInstDupSuperInterfacesEntry(file)
+            })
+    }
+}
+
 public func CheckLegalityOfUsage(
     ctx: ASTContext,
     pkg: Package,
@@ -821,16 +836,18 @@ public func CheckLegalityOfUsage(
     // Reference legality desugars C-function lambdas and updates the checking stack.
     TypeCheckReferenceCheckLegalityOfReference(diag, typeManager, impl, ctx, pkg)
     CheckCFuncLambdaExternalGenerics(ctx, typeManager, diag, pkg)
+    CheckFinalVariadicEnumArguments(pkg, diag)
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
     EmitLegalityOfUsage(diag, result)
     result.staticMemberGenericIssues.clear()
     // Deprecation override checks populate isolated worker subtype caches when run in parallel.
     RunByFileWithTypeManager(pkg.files, diag, typeManager, DiagnosticJobsForPass(diag, threadNum), { file, workerDiag, workerTm =>
-        TypeCheckReferenceCheckUsageOfDeprecated(workerDiag, workerTm, file)
+        TypeCheckReferenceCheckUsageOfDeprecated(workerDiag, workerTm, file,
+            context: ctx, checkSafety: IsUnsafeBackend(opts.backend))
     })
     // Initialization publishes AST attributes used by subsequent checks.
     CheckInitialization(ctx, diag, pkg, opts: opts)
-    AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg))
+    AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg, typeManager: typeManager))
     EmitLegalityOfUsage(diag, result)
     result.globalVarInitializationIssues.clear()
     CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, DiagnosticJobsForPass(diag, threadNum))

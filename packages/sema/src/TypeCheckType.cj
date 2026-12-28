@@ -22,8 +22,9 @@ private func TypeCheckTypeEmitRefactor(diag: BasicDiagnosticEngine, node: Node, 
 }
 
 // C++ src/Sema/FFI/CFFICheck.cpp:317-324.
-private func CheckCFuncParamType(diag: BasicDiagnosticEngine, typeNode: Type): Unit {
-    let ty = typeNode.GetTy().getOrThrow()
+private func CheckCFuncParamType(diag: BasicDiagnosticEngine, typeNode: Type, actual!: Option<Ty> = None): Unit {
+    let ty = actual ?? (typeNode.GetTy() ?? return ())
+    if (!Ty.IsTyCorrect(ty)) { return }
     if (ty.IsUnit()) {
         diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_cannot_have_unit_args, typeNode.begin, typeNode.end).Emit()
     } else if (!Ty.IsMetCType(ty)) {
@@ -364,7 +365,7 @@ private func HandleAliasForRefType(diag: BasicDiagnosticEngine, tm: TypeManager,
         return target
     }
     let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
-    if (let Some(realTarget) <- innerTypeAliasTarget.typeNode.getOrThrow().GetTarget()) {
+    if (let Some(realTarget) <- UnwrapParenType(innerTypeAliasTarget.typeNode.getOrThrow()).GetTarget()) {
         let typeMapping = GenerateTypeMappingForTypeAliasUse(tm, aliasDecl, refType)
         SubstituteTypeArguments(tm, innerTypeAliasTarget, typeArgs, typeMapping)
         return Some(realTarget)
@@ -491,16 +492,19 @@ private func TypeCheckTypeCheckCFuncRefType(
     if (args.size != 1) {
         return
     }
-    if (let Some(funcType) <- (args[0] as FuncType)) {
-        for (paramType in funcType.paramTypes) {
-            CheckCFuncParamType(diag, paramType)
-        }
-        if (let Some(retType) <- funcType.retType) {
-            if (Ty.IsTyCorrect(retType.GetTy())) {
-                let _ = TypeCheckTypeCheckCFuncReturnType(diag, retType)
-            }
-        }
+    if (let Some(fn) <- refType.GetTy().flatMap({ t => t as FuncTy })) {
+        CheckResolvedCFuncSignature(diag, args[0], fn)
     }
+}
+
+public func CheckResolvedCFuncSignature(diag: BasicDiagnosticEngine, argument: Type, fn: FuncTy): Unit {
+    let syntax = UnwrapParenType(argument) as FuncType
+    for (i in 0..fn.paramTys.size) {
+        let site = if (let Some(ft) <- syntax) { ft.paramTypes[i] } else { argument }
+        CheckCFuncParamType(diag, site, actual: fn.paramTys[i])
+    }
+    let ret = syntax.flatMap({ ft => ft.retType }) ?? argument
+    let _ = TypeCheckTypeCheckCFuncReturnType(diag, ret, actual: fn.retTy)
 }
 
 public func TypeCheckTypeCheckQualifiedType(
@@ -584,11 +588,10 @@ public func TypeCheckTypeCheckFuncType(
     return valid
 }
 
-public func TypeCheckTypeCheckCFuncReturnType(diag: BasicDiagnosticEngine, typeNode: Type): Bool {
-    if (let None <- typeNode.GetTy()) {
-        return false
-    }
-    let ty = typeNode.GetTy().getOrThrow()
+public func TypeCheckTypeCheckCFuncReturnType(diag: BasicDiagnosticEngine, typeNode: Type,
+    actual!: Option<Ty> = None): Bool {
+    let ty = actual ?? (typeNode.GetTy() ?? return false)
+    if (!Ty.IsTyCorrect(ty)) { return false }
     if (!Ty.IsMetCType(ty)) {
         let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_cfunc_return_type,
             typeNode)

@@ -158,6 +158,28 @@ test('verifyInstalledTools fails closed on a wrong status or banner', posixOnly,
   assert.throws(run, /TOOL_SMOKE cjcompat -v: stdout does not match/);
 });
 
+test('verifyInstalledTools checks HLE bindings only when cjbind is installed', t => {
+  const cwd = tmp(t, 'cjbind-');
+  const platform = sdkPlatform('linux-x64');
+  for (const parser of ['tools/share/hle/dtsparser', 'tools/dtsparser']) {
+    const binary = path.join(cwd, parser, 'node_modules/.bin/cjbind');
+    let binding = 'package probe\n\nforeign func add(x: Int32, y: Int32): Int32';
+    const exec = (file, args) => {
+      assert.equal(file, binary);
+      assert.deepEqual(args.slice(0, 7), ['--auto-cstring', '--array-pointers-in-args',
+        '--no-layout-test', '--no-detect-include-path', '-p', 'probe', '-o']);
+      assert.match(fs.readFileSync(args[8], 'utf8'), /int add/);
+      assert.equal(args[9], '--');
+      fs.writeFileSync(args[7], binding);
+      return { status: 0 };
+    };
+    const run = () => verifyInstalledTools({ sdk: cwd, platform, cwd, exec, exists: file => file === binary, log: quiet });
+    assert.deepEqual(run(), ['cjbind']);
+    binding = 'package probe\n';
+    assert.throws(run, /TOOL_SMOKE cjbind: unexpected binding/);
+  }
+});
+
 test('verifyInstalledTools checks Windows .exe tools and tolerates CRLF output', () => {
   const platform = sdkPlatform('windows-x64');
   const calls = [];
@@ -168,14 +190,15 @@ test('verifyInstalledTools checks Windows .exe tools and tolerates CRLF output',
     const crlf = (text) => text && text.replaceAll('\n', '\r\n');
     return { status: out.status, stdout: crlf(out.stdout) ?? '', stderr: crlf(out.stderr) ?? '' };
   };
-  const checked = verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec, exists: () => true, log: quiet });
+  const exists = file => !file.includes('node_modules');
+  const checked = verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec, exists, log: quiet });
   assert.deepEqual(checked, smokedTools(platform));
   assert.deepEqual(calls.map(([file]) => file), smokedTools(platform).map((name) => name + '.exe'));
   assert.ok(calls.every(([, , encoding]) => encoding === 'utf8'));
   const lsp = (file, args) =>
     path.basename(file) === 'LSPServer.exe' ? { status: 0, stdout: '', stderr: '' } : exec(file, args, {});
   assert.throws(
-    () => verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec: lsp, exists: () => true, log: quiet }),
+    () => verifyInstalledTools({ sdk: 'C:/sdk', platform, env: {}, cwd: 'C:/w', exec: lsp, exists, log: quiet }),
     /TOOL_SMOKE LSPServer: status=0 \(expected 2\)/,
   );
 });

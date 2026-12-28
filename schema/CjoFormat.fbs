@@ -285,6 +285,12 @@ union DeclInfo {
   AliasInfo,
 }
 
+// Each entry belongs to the enclosing Decl's mangledName / exportId.
+table PluginSymbolMeta {
+  key:string;
+  value:string;
+}
+
 table Decl {
   kind:DeclKind = InvalidDecl;
   isTopLevel:bool = false; // whether the decl is toplevel
@@ -313,6 +319,7 @@ table Decl {
   dependencies:[FullId];
   tyMode:Mode;
   isRawIdentifier:bool = false;
+  pluginMeta:[PluginSymbolMeta];
 }
 
 enum AnnoKind : uint16 {

@@ -19,6 +19,7 @@ import path from 'node:path';
 import { copyTree, ensureDir, extractArchive, extractTarCommand, loadPins, repo, rmrf, run, tar } from '../common.mjs';
 import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
+import { installCjdbRuntime } from '../lib/sdk-install.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
 export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz', 'release-sdk.tar.gz', 'release-sdk.zip']);
@@ -214,6 +215,7 @@ export async function downloadOverlays({
 // The CHIR schema is this compiler's own wire format: the native base only has
 // the pinned upstream copy, which lacks fields stdx.chir reads.
 export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
+  installCjdbRuntime(native, sdk, host);
   const ast = 'libcangjie-ast-support.a';
   const relative = path.join('lib', host.tuple, ast);
   copyTree(path.join(native, fs.existsSync(path.join(native, ast)) ? ast : relative), path.join(sdk, relative));
@@ -256,7 +258,7 @@ export function stageSeedRuntime({ sdk, platform, dir }) {
   const files = new Set(required);
   for (const base of [lib, dynamic]) {
     for (const name of fs.readdirSync(path.join(sdk, base))) {
-      if (/^(?:libboundscheck[.-].*|libcangjie-runtime\.dll\.a|cjstartdllentry\.o|cjpgo\.o|discard_eh_frame\.lds)$/.test(name))
+      if (/^(?:libcangjie-runtime\.dll\.a|cjstartdllentry\.o|cjpgo\.o|discard_eh_frame\.lds)$/.test(name))
         files.add(path.join(base, name));
     }
   }

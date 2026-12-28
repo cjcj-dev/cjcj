@@ -1,6 +1,6 @@
 package cjcj::parse
 
-import cjcj::ast.AnnotationKindIndex
+import cjcj::ast.{AnnotationKindIndex, AsmOperandKindIndex}
 import cjcj::ast.{LitConstKindIndex, OverloadableExpr, PointerExpr, TypeKindIndex}
 import cjcj::utils.{CJC_ASSERT, FileUtil, OverflowStrategyIndex, SipHash}
 import std.collection.*
@@ -960,6 +960,21 @@ private class ASTHasherImpl {
         return value
     }
 
+    private func HashAsmOperands(operands: ArrayList<AsmOperand>, whatTypeToHash: Int64): Unit {
+        for (op in operands) {
+            CombineHash(AsmOperandKindIndex(op.kind))
+            CombineHash(op.name)
+            CombineHash(op.regSpec)
+            CombineHash(op.regIsQuoted)
+            CombineHash(op.isSplitInOut)
+            CombineHash(op.isWildcardOut)
+            SuperHash(op.inExpr, whatTypeToHash: whatTypeToHash)
+            if (op.isSplitInOut || op.inExpr.isNone()) {
+                SuperHash(op.outExpr, whatTypeToHash: whatTypeToHash)
+            }
+        }
+    }
+
     public func Hash(node: Node, whatTypeToHash!: Int64 = ALL): UInt64 {
         match (node.astKind) {
             case ASTKind.ANNOTATION => HashAnnotation((node as Annotation).getOrThrow(), whatTypeToHash: whatTypeToHash)
@@ -1032,22 +1047,12 @@ private class ASTHasherImpl {
                 for (tpl in asmExpr.templates) { CombineHash(tpl) }
                 CombineHash(UInt64(asmExpr.optionsMask))
                 for (abi in asmExpr.clobberAbis) { CombineHash(abi.abi) }
-                for (op in asmExpr.operands) {
-                    CombineHash(op.name)
-                    CombineHash(op.regSpec)
-                    SuperHash(op.inExpr, whatTypeToHash: whatTypeToHash)
-                    if (op.isSplitInOut || op.inExpr.isNone()) {
-                        SuperHash(op.outExpr, whatTypeToHash: whatTypeToHash)
-                    }
-                }
+                HashAsmOperands(asmExpr.operands, whatTypeToHash)
             case ASTKind.GLOBAL_ASM_DECL =>
                 let gasm = (node as GlobalAsmDecl).getOrThrow()
                 for (tpl in gasm.templates) { CombineHash(tpl) }
                 CombineHash(UInt64(gasm.optionsMask))
-                for (op in gasm.operands) {
-                    CombineHash(op.name)
-                    SuperHash(op.inExpr, whatTypeToHash: whatTypeToHash)
-                }
+                HashAsmOperands(gasm.operands, whatTypeToHash)
             case ASTKind.THROW_EXPR => HashThrowExpr((node as ThrowExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TRAIL_CLOSURE_EXPR => HashTrailingClosureExpr((node as TrailingClosureExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TRY_EXPR => HashTryExpr((node as TryExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
@@ -1501,6 +1506,9 @@ public class ASTHasher {
         a.HashSpecificModifiers(decl, [TokenKind.OVERRIDE, TokenKind.REDEF, TokenKind.UNSAFE])
         if (hashAnnos) {
             a.BodyHashAnnotations(decl.annotations)
+        }
+        if (decl.astKind == ASTKind.GLOBAL_ASM_DECL) {
+            return a.Hash(decl, whatTypeToHash: if (srcInfo[0] || srcInfo[1]) { ALL } else { NON_POSITION })
         }
 
         if (let Some(outer) <- decl.outerDecl) {

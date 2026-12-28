@@ -152,6 +152,8 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public var toBeCompiled: Bool = false
+    // Absent on ordinary declarations. Reserved cjcj.* keys carry ABI and annotation data.
+    public var pluginMeta: Option<HashMap<String, String>> = None
     public var mangledName: String = ""
     public var moduleName: String = ""
     public var fullPackageName: String = ""

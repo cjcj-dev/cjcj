@@ -259,6 +259,27 @@ class ArenaCGDeclarationsTest {
     func deepTypeInfoGraphDefinesOnDrain(): Unit { CheckDeepTypeInfoGraph(true) }
 
     @TestCase
+    func lateTypeInfoRequestsOnlyDirtyTheQueueForNewDefinitions(): Unit {
+        let f = DeclarationFixture()
+        let (_, first) = f.Nominal("First", CustomDefKind.TYPE_CLASS)
+        let (_, late) = f.Nominal("Late", CustomDefKind.TYPE_CLASS)
+        let (_, module) = FixtureModule(f.pkg)
+        try {
+            @Expect(!module.HasPendingTypeInfos())
+            let emitter = module.GetArenaLLVMDeclarations()
+            let _ = emitter.RequestTypeInfo(first)
+            module.GenTypeInfo()
+            let _ = emitter.RequestTypeInfo(first)
+            @Expect(!module.HasPendingTypeInfos())
+            let info = emitter.RequestTypeInfo(late)
+            @Assert(module.HasPendingTypeInfos())
+            module.GenTypeInfo()
+            @Expect(!module.HasPendingTypeInfos())
+            @Expect(unsafe { LLVMIsDeclaration(info) }, 0)
+        } finally { module.Clear() }
+    }
+
+    @TestCase
     func dynamicTypeInfosDefineWhileConcreteBoundsDefer(): Unit {
         let f = DeclarationFixture()
         let (_, bound) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
@@ -379,6 +400,7 @@ class ArenaCGDeclarationsTest {
             let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
             let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
             let tt = emitter.RequestTypeTemplate(ref)
+            @Expect(emitter.HasPendingTypeInfos())
             @Assert(tt.toUIntNative(), emitter.RequestTypeTemplate(ty).toUIntNative())
             emitter.DrainTypeTemplates()
             let fields = unsafe { LLVMGetInitializer(LLVMGetOperand(LLVMGetInitializer(tt), 5)) }

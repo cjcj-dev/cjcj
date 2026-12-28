@@ -1,0 +1,294 @@
+package cjcj::frontend
+
+import cjcj::ast.*
+import cjcj::ast.AnnotationKind as AstAnnotationKind
+import cjcj::meta_transformation.PluginContext
+import cjcj::parse.Parser
+import std.collection.*
+import std.convert.*
+import std.sort.sort
+
+func JsonArray(values: Array<String>): String { "[" + String.join(values, delimiter: ",") + "]" }
+
+func JsonObject(fields: Array<(String, String)>): String {
+    "{" + String.join(fields.map({ pair => PluginQuote(pair[0]) + ":" + pair[1] }), delimiter: ",") + "}"
+}
+
+func PluginLocation(sm: SourceManager, node: Node): String {
+    let p = node.begin
+    let q = node.end
+    JsonObject([("file", PluginQuote(sm.GetSource(p.fileID).path)), ("startLine", max(p.line, 0).toString()),
+        ("startCol", max(p.column, 0).toString()), ("endLine", max(q.line, 0).toString()),
+        ("endCol", max(q.column, 0).toString())])
+}
+
+private func PluginConstant(name: String, expr: Expr): String {
+    var kind = "ident"
+    var value = expr.ToString()
+    var items = "[]"
+    if (let Some(lit) <- (expr as LitConstExpr)) {
+        value = lit.stringValue
+        kind = match (lit.kind) {
+            case LitConstKind.STRING => "string"
+            case LitConstKind.BOOL => "bool"
+            case LitConstKind.INTEGER => "int"
+            case LitConstKind.FLOAT => "float"
+            case _ => "ident"
+        }
+    } else if (let Some(u) <- (expr as UnaryExpr) && u.op == TokenKind.SUB &&
+        (let Some(lit) <- u.expr.flatMap({ e => e as LitConstExpr }))) {
+        value = "-" + lit.stringValue
+        kind = match (lit.kind) {
+            case LitConstKind.INTEGER => "int"
+            case LitConstKind.FLOAT => "float"
+            case _ => "ident"
+        }
+    } else if (let Some(list) <- (expr as ArrayLit)) {
+        kind = "list"
+        items = JsonArray(list.children.toArray().map({ e => PluginConstant("", e) }))
+    }
+    JsonObject([("name", PluginQuote(name)), ("kind", PluginQuote(kind)), ("value", PluginQuote(value)), ("items", items)])
+}
+
+private func PluginAnnotations(sm: SourceManager, d: Decl): String {
+    let annotations = d.GetAnnotationsOrNone() ?? return "[]"
+    let items = ArrayList<String>()
+    for (anno in annotations) {
+        let args = ArrayList<String>()
+        for (arg in anno.args) {
+            if (let Some(e) <- arg.expr) { args.add(PluginConstant(arg.name.Val(), e)) }
+        }
+        items.add(JsonObject([("name", PluginQuote(anno.identifier.Val())), ("span", PluginLocation(sm, anno)),
+            ("args", JsonArray(args.toArray()))]))
+    }
+    JsonArray(items.toArray())
+}
+
+// Custom annotations can disappear during desugaring. Preserve their original
+// arguments even when the producer has no plugin and only the consumer checks it.
+func PreservePluginAnnotations(sm: SourceManager, d: Decl): Unit {
+    if (let Some(annotations) <- d.GetAnnotationsOrNone()) {
+        for (a in annotations where a.kind == AstAnnotationKind.CUSTOM) {
+            let meta = PluginMetadata(d)
+            meta["cjcj.annotations"] = PluginAnnotations(sm, d)
+            meta["cjcj.span"] = PluginLocation(sm, d)
+            break
+        }
+    }
+    for (member in d.GetMemberDecls()) { PreservePluginAnnotations(sm, member) }
+}
+
+// Ty.String() also descends through children. Check the active path before
+// formatting anything, including signatures that have no TypeRef on the wire.
+private func CheckPluginType(t: Ty, limit: Int64): Unit {
+    if (!t.HasTypeChildren()) { return }
+    let path = HashSet<Int64>()
+    func visit(node: Ty): Unit {
+        if (path.size > limit) { throw IllegalArgumentException("plugin type nesting exceeds ${limit} levels") }
+        if (!node.HasTypeChildren()) { return }
+        if (!path.add(node.objectId)) { throw IllegalArgumentException("cyclic plugin type: " + node.name) }
+        for (i in 0..node.TypeArgCount()) { visit(node.TypeArgAt(i)) }
+        if (let Some(u) <- (node as UnionTy)) { for (item in u.tys) { visit(item) } }
+        if (let Some(s) <- (node as IntersectionTy)) { for (item in s.tys) { visit(item) } }
+        path.remove(node.objectId)
+    }
+    visit(t)
+}
+
+func PluginSignature(t: Ty): String {
+    CheckPluginType(t, 64)
+    t.String()
+}
+
+private func EncodePluginType(t: Ty): String {
+    let args = Array<String>(t.TypeArgCount(), { i => EncodePluginType(t.TypeArgAt(i)) })
+    JsonObject([("name", PluginQuote(t.String())), ("typeArgs", JsonArray(args)), ("isGeneric", t.HasGeneric().toString()),
+        ("mangledName", PluginQuote(Ty.GetDeclPtrOfTy(Some(t)).map({ decl => decl.mangledName }) ?? ""))])
+}
+
+func PluginType(ty: Option<Ty>): String {
+    let t = ty ?? return #"{ "name":"" }"#
+    // The SDK accepts JSON depth 32. A parameter starts at depth 4, each
+    // typeArgs array/object adds two levels, and leaf fields need one more.
+    CheckPluginType(t, 13)
+    EncodePluginType(t)
+}
+
+func PluginMetadata(d: Decl): HashMap<String, String> {
+    if (let Some(meta) <- d.pluginMeta) { return meta }
+    let meta = HashMap<String, String>()
+    d.pluginMeta = Some(meta)
+    meta
+}
+
+func WritePluginMeta(d: Decl, patch: PluginJson): Unit {
+    let name = patch.text("name")
+    if (name.startsWith("cjcj.") || d.TestAttr(Attribute.IMPORTED)) {
+        throw IllegalArgumentException("cannot write metadata " + name)
+    }
+    PluginMetadata(d)[name] = patch.text("value")
+}
+
+func PluginSymbol(sm: SourceManager, d: Decl, id: String, fallbackPkg: String, extra!: String = ""): String {
+    let meta = d.pluginMeta ?? HashMap<String, String>()
+    let keys = ArrayList<String>(meta.keys())
+    sort(keys)
+    let values = ArrayList<(String, String)>()
+    for (key in keys where !key.startsWith("cjcj.")) { values.add((key, PluginQuote(meta[key]))) }
+    let name = d.identifier.Val()
+    let pkg = if (d.fullPackageName.isEmpty()) { fallbackPkg } else { d.fullPackageName }
+    let owner = d.outerDecl.map({ parent => parent.identifier.Val() + "." }) ?? ""
+    let params = ArrayList<String>()
+    var result = PluginType(None)
+    if (let Some(t) <- d.GetTy() && (let Some(ft) <- (t as FuncTy))) {
+        for (param in ft.paramTys) { params.add(PluginType(Some(param))) }
+        result = PluginType(Some(ft.retTy))
+    } else if (let Some(fn) <- (d as FuncDecl) && (let Some(body) <- fn.funcBody)) {
+        for (list in body.paramLists) {
+            for (param in list.params) {
+                params.add(JsonObject([("name", PluginQuote(param.typeNode.map({ n => n.ToString() }) ?? ""))]))
+            }
+        }
+        result = JsonObject([("name", PluginQuote(body.retType.map({ n => n.ToString() }) ?? ""))])
+    }
+    let json = JsonObject([("id", PluginQuote(id)), ("name", PluginQuote(name)),
+        ("qualifiedName", PluginQuote(pkg + "." + owner + name)), ("mangledName", PluginQuote(d.mangledName)),
+        ("kind", PluginQuote(ASTKindName(d.astKind))), ("signature", PluginQuote(d.GetTy().map(PluginSignature) ?? "")),
+        ("span", meta.get("cjcj.span") ?? PluginLocation(sm, d)),
+        ("annotations", meta.get("cjcj.annotations") ?? PluginAnnotations(sm, d)),
+        ("paramTypes", JsonArray(params.toArray())), ("returnType", result), ("pluginMeta", JsonObject(values.toArray()))])
+    json[..json.size - 1] + extra + "}"
+}
+
+func PluginImports(ci: CompilerInstance, pkg: Package): ArrayList<Package> {
+    let result = ArrayList<Package>()
+    for (dep in ci.importManager.getOrThrow().GetAllImportedPackages() where
+        !dep.fullPackageName.startsWith("std.") && dep.fullPackageName != pkg.fullPackageName) {
+        result.add(dep)
+    }
+    result
+}
+
+// A plugin may target a declaration with no source-level use. Retain the
+// corresponding external rows through the AST-to-CHIR declaration barrier.
+func PreparePluginImports(ci: CompilerInstance, pkg: Package): Unit {
+    for (dep in PluginImports(ci, pkg)) {
+        for (file in dep.files) {
+            for (d in file.decls where !d.TestAttr(Attribute.GENERIC)) {
+                d.isUsedImports = true
+                for (m in d.GetMemberDecls() where !m.TestAttr(Attribute.GENERIC)) { m.isUsedImports = true }
+            }
+        }
+    }
+}
+
+class PluginSnapshot {
+    let decls = HashMap<String, Decl>()
+    private let ids = HashMap<Decl, String>()
+    private let records = ArrayList<String>()
+    private let calls = ArrayList<String>()
+    private var cached: Option<PluginPayload> = None
+    private let sm: SourceManager
+    private let pkg: Package
+
+    init(ci: CompilerInstance, pkg: Package, parse: Bool) {
+        this.pkg = pkg
+        sm = ci.GetSourceManager()
+        let stack = ArrayList<Decl>()
+        let _ = Walker(pkg, visitPre: { node: Node =>
+            if (let Some(d) <- (node as Decl)) {
+                if (d is FuncDecl || d is MainDecl) { stack.add(d) }
+                if (!d.identifier.Val().isEmpty() || d is MainDecl) { add(d) }
+            }
+            if (!parse && !stack.isEmpty() && (let Some(c) <- (node as CallExpr)) &&
+                (let Some(target) <- CallTarget(c))) {
+                let caller = add(stack[stack.size - 1])
+                let callee = add(target)
+                let types = c.args.toArray().map({ arg => PluginType(arg.expr.flatMap({ e => e.GetTy() })) })
+                calls.add(JsonObject([("caller", PluginQuote(caller)), ("callee", PluginQuote(callee)),
+                    ("span", PluginLocation(sm, c)), ("argTypes", JsonArray(types))]))
+            }
+            VisitAction.WALK_CHILDREN
+        }, visitPost: { node: Node =>
+            if (node is FuncDecl || node is MainDecl) { stack.remove(at: stack.size - 1) }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        if (!parse) {
+            for (dep in PluginImports(ci, pkg)) {
+                for (file in dep.files) {
+                    for (decl in file.decls) {
+                        add(decl)
+                        for (m in decl.GetMemberDecls()) { add(m) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func add(d: Decl): String {
+        if (let Some(id) <- ids.get(d)) { return id }
+        let id = records.size.toString()
+        ids[d] = id
+        decls[id] = d
+        if (!d.TestAttr(Attribute.IMPORTED) && d.GetAnnotationsOrNone().isSome()) {
+            let meta = PluginMetadata(d)
+            if (!meta.contains("cjcj.annotations")) {
+                meta["cjcj.annotations"] = PluginAnnotations(sm, d)
+                meta["cjcj.span"] = PluginLocation(sm, d)
+            }
+        }
+        records.add(PluginSymbol(sm, d, id, pkg.fullPackageName))
+        id
+    }
+
+    func payload(): PluginPayload {
+        if (let Some(result) <- cached) { return result }
+        let result = PluginPayload(",\"declarations\":" + JsonArray(records.toArray()) +
+            ",\"calls\":" + JsonArray(calls.toArray()))
+        cached = Some(result)
+        result
+    }
+
+    func writeMeta(key: String, patch: PluginJson): Unit {
+        let d = decls[key]
+        WritePluginMeta(d, patch)
+        // Keep IDs, imported declarations and call sites intact for the next hook.
+        records[Int64.parse(key)] = PluginSymbol(sm, d, key, pkg.fullPackageName)
+        cached = None
+    }
+}
+
+// Return whether a structural edit invalidated the stage's declaration handles.
+func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: PluginContext, id: String, parse: Bool,
+    snapshot: PluginSnapshot): Bool {
+    let reply = p.request(if (parse) { "on-parse" } else { "on-sema" }, ctx, snapshot.payload())
+    ReportPluginReply(ci.diag, id, reply)
+    var index = 0i64
+    for (patch in reply.list("patches")) {
+        let op = patch.text("op")
+        let key = patch.text("id")
+        let source = patch.text("value")
+        if (op == "meta") { snapshot.writeMeta(key, patch); continue }
+        if (!parse) { throw IllegalArgumentException("source edit outside generator") }
+        let file = "generated${index}.cj"
+        index++
+        match (op) {
+            case "file" => AddPluginSource(ci, pkg, id, patch.text("name"), source)
+            case "decl" => AddPluginSource(ci, pkg, id, file, source)
+            case "member" =>
+                let target = snapshot.decls[key]
+                AddPluginSource(ci, pkg, id, file, "extend " + target.identifier.Val() + " {\n" + source + "\n}")
+            case "body" =>
+                let fn = (snapshot.decls[key] as FuncDecl) ?? throw IllegalArgumentException("expected function")
+                let body = if (source.trimAscii().startsWith("{")) { source } else { "{\n" + source + "\n}" }
+                let text = "func placeholder() " + body
+                let sm = ci.GetSourceManager()
+                let fid = sm.AddSource("__plugins__/${pkg.fullPackageName}/${id}/${file}", text)
+                let ast = Parser(fid, text, ci.diag.AsBasicDiagnosticEngine(), sm).ParseTopLevel()
+                let dummy = (ast.decls[0] as FuncDecl).getOrThrow()
+                fn.funcBody.getOrThrow().body = dummy.funcBody.getOrThrow().body
+            case _ => throw IllegalArgumentException("invalid declaration edit")
+        }
+    }
+    return index != 0
+}

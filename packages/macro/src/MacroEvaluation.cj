@@ -137,13 +137,22 @@ private func skipBracketedTokens(tokens: ArrayList<Token>, startIndex: Int64, op
     return idx
 }
 
-private func skipAnnotationTokens(tokens: ArrayList<Token>): Int64 {
+// String fragments participate in expansion order, but do not introduce a macro scope.
+internal func macroContextParent(call: MacroCall): Option<MacroCall> {
+    return if (call.isForInterpolation) { call.parentMacroCall } else { Some(call) }
+}
+
+internal func skipAnnotationTokens(tokens: ArrayList<Token>): Int64 {
     var idx: Int64 = 0
     if (idx < tokens.size && tokens[idx].Value() == "@") {
         idx++
     }
     if (idx < tokens.size && IsIdentifierOrContextualKeyword(tokens[idx].kind)) {
         idx++
+        while (idx + 1 < tokens.size && tokens[idx].kind == TokenKind.DOT &&
+            IsIdentifierOrContextualKeyword(tokens[idx + 1].kind)) {
+            idx += 2
+        }
     }
     idx = skipBracketedTokens(tokens, idx, TokenKind.LSQUARE, TokenKind.RSQUARE)
     while (idx < tokens.size && tokens[idx].kind == TokenKind.NL) {
@@ -356,7 +365,10 @@ private func refreshMacroCallArgs(macCall: MacroCall, diag: DiagnosticEngine): U
 
 private func SetMacroCallEvalResult(macCall: MacroCall, diag: DiagnosticEngine): Unit {
     let invocation = macCall.RequireInvocation()
-    if (MacroExpandFailed(invocation.newTokens) || macCall.status == MacroEvalStatus.FAIL) {
+    if (!macCall.workerFailure.isEmpty()) {
+        macCall.status = MacroEvalStatus.FAIL
+        diag.Diagnose(macCall.GetBeginPos(), "Cannot expand @" + macCall.GetFullName() + ": " + macCall.workerFailure)
+    } else if (MacroExpandFailed(invocation.newTokens) || macCall.status == MacroEvalStatus.FAIL) {
         macCall.status = MacroEvalStatus.FAIL
         diag.DiagnoseRefactor(DiagKindRefactor.macro_evaluate_failed, macCall.GetBeginPos(), arguments: [macCall.GetFullName()]).Emit()
     } else {
@@ -684,6 +696,7 @@ public class MacroEvaluation {
     let escapePosVec: ArrayList<Position> = ArrayList<Position>()
     let pMacroCalls: ArrayList<MacroCall> = ArrayList<MacroCall>()
     var enableParallelMacro: Bool = false
+    let pureMacros = pureMacroNames()
     let usedMacroPkgs: ArrayList<(String, Bool)> = ArrayList<(String, Bool)>()
 
     public init(cIns: MacroHost, mc: MacroCollector, useChildProcess: Bool) {
@@ -691,9 +704,6 @@ public class MacroEvaluation {
         macroCollector = mc
         this.useChildProcess = useChildProcess
         InitThreadNum()
-        if (useChildProcess) {
-            CreateMacroSrvProcess()
-        }
     }
 
     public func GetVecOfGeneratedCodes(): ArrayList<String> {
@@ -702,8 +712,17 @@ public class MacroEvaluation {
 
     public func Evaluate(): Unit {
         if (useChildProcess) {
-            EvalMacros()
-            SendExitStgTaskToServer()
+            // The process and stream are shared. Own an entire stage, including
+            // definition loading, all frontiers, and the reset message.
+            let msger = MacroProcMsger.GetInstance()
+            synchronized(msger.sessionMutex) {
+                CreateMacroSrvProcess(this)
+                try {
+                    EvalMacros()
+                } finally {
+                    if (msger.macroSrvRun.load() && !msger.pipeError.load()) { SendExitStgTaskToServer() }
+                }
+            }
             return
         }
         let initArgs = ArrayList<(String, String)>()
@@ -732,7 +751,7 @@ public class MacroEvaluation {
     }
 
     public func CreateMacroSrvProcess(): Unit {
-        CreateMacroSrvProcess(this)
+        synchronized(MacroProcMsger.GetInstance().sessionMutex) { CreateMacroSrvProcess(this) }
     }
 
     public func ExecuteEvalSrvTask(): Unit {
@@ -1013,6 +1032,7 @@ public class MacroEvaluation {
         tmpMacExpr.curFile = macCall.RequireNode().curFile
         let tmpMacCall = MacroCall(tmpMacExpr)
         tmpMacCall.isForInterpolation = true
+        tmpMacCall.parentMacroCall = macCall.parentMacroCall
         let tmpInvocation = tmpMacCall.RequireInvocation()
         appendTokens(tmpInvocation.args, GetTokensFromString(interpStr, ci.GetDiag()))
         CreateMacroCallTree(tmpMacCall)
@@ -1023,7 +1043,6 @@ public class MacroEvaluation {
         var childIdx: Int64 = 0
         while (childIdx < tmpMacCall.children.size) {
             let nestedChild = tmpMacCall.children[childIdx]
-            nestedChild.parentMacroCall = Some(macCall)
             macCall.children.add(nestedChild, at: childIdx)
             childIdx++
         }
@@ -1050,7 +1069,7 @@ public class MacroEvaluation {
         let interpExpr = MacroExpandExpr()
         interpExpr.curFile = parentMacCall.RequireNode().curFile
         let interpCall = MacroCall(interpExpr)
-        interpCall.parentMacroCall = Some(parentMacCall)
+        interpCall.parentMacroCall = macroContextParent(parentMacCall)
         interpCall.isForInterpolation = true
         interpCall.strKind = token.kind
 
@@ -1110,7 +1129,7 @@ public class MacroEvaluation {
             return
         }
         let child = MacroCall(decl)
-        child.parentMacroCall = Some(macCall)
+        child.parentMacroCall = macroContextParent(macCall)
         macCall.children.add(child)
         if (diag.GetErrorCount() > errCnt) {
             child.status = MacroEvalStatus.FAIL
@@ -1187,7 +1206,7 @@ public class MacroEvaluation {
     }
 
     public func NeedCreateMacroCallTreeForFirstEval(macCall: MacroCall): Bool {
-        if (macCall.ResolveMacroCall(ci)) {
+        if (macCall.ResolveMacroCall(ci, remote: useChildProcess)) {
             SaveUsedMacros(macCall)
             CheckDeprecatedMacrosUsage(macCall)
             if (!CheckAttrTokens(macCall.RequireInvocation().attrs, macCall)) {
@@ -1292,8 +1311,18 @@ public class MacroEvaluation {
         }
     }
 
+    private func TryCachedExpansion(call: MacroCall): Bool {
+        if (call.reportsForServer) { return false }
+        if (useChildProcess) {
+            call.libraryVersion = MacroProcMsger.GetInstance().RecordWorkerLibrary(call.libPath)
+        }
+        return expansionCache.Lookup(call, useChildProcess, pureMacros)
+    }
+
     public func EvalOneMacroCall(macCall: MacroCall): Unit {
+        if (TryCachedExpansion(macCall)) { return }
         EvaluateWithRuntime(macCall)
+        expansionCache.Store(macCall)
     }
 
     public func EvalMacroCallsOnSingleThread(): Unit {
@@ -1313,7 +1342,7 @@ public class MacroEvaluation {
     // Readiness, argument expansion and AST mutation stay on the owning thread. Only
     // independent native invocations enter workers; the next frontier sees all results.
     public func EvalMacroCallsOnMultiThread(): Unit {
-        InitGlobalVariable()
+        if (!useChildProcess) { InitGlobalVariable() }
         while (true) {
             let ready = ArrayList<MacroCall>()
             for (macCall in pMacroCalls) {
@@ -1324,7 +1353,7 @@ public class MacroEvaluation {
             if (ready.isEmpty()) { break }
             if (useChildProcess) {
                 var start: Int64 = 0
-                let width = Int64(ci.GetGlobalOptions().GetJobs())
+                let width = max(1, Int64(ci.GetGlobalOptions().GetJobs()))
                 while (start < ready.size) {
                     let batch = ArrayList<MacroCall>()
                     while (start < ready.size && batch.size < width) {
@@ -1332,9 +1361,10 @@ public class MacroEvaluation {
                         call.isDataReady = false
                         call.hasSend = false
                         call.deferReports = true
-                        batch.add(call)
                         start++
+                        if (!TryCachedExpansion(call)) { batch.add(call) } else { call.FlushReports() }
                     }
+                    if (batch.isEmpty()) { continue }
                     if (SendMacroCallsTaskToServer(batch)) {
                         while (true) {
                             if (!WaitMacroCallsEvalResultFromServer(batch)) { break }
@@ -1345,7 +1375,10 @@ public class MacroEvaluation {
                             if (completed) { break }
                         }
                     }
-                    for (call in batch) { call.FlushReports() }
+                    for (call in batch) {
+                        expansionCache.Store(call)
+                        call.FlushReports()
+                    }
                 }
             } else {
                 EvaluateReadyNativeCalls(ready)
@@ -1471,7 +1504,12 @@ public class MacroEvaluation {
 
     public func CollectMacroLibs(): Unit {
         if (!ci.GetGlobalOptions().macroLib.isEmpty()) {
-            for (dyfile in GetMacroDefDynamicFiles()) {
+            let files = GetMacroDefDynamicFiles()
+            if (useChildProcess) {
+                LoadWorkerLibraries(files)
+                return
+            }
+            for (dyfile in files) {
                 let handle = OpenMacroLibrary(dyfile)
                 if (!handle.opened) {
                     ci.GetDiag().Diagnose(DEFAULT_POSITION,

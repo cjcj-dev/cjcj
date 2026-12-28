@@ -8,7 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.time.MonoTime
 import cjcj::basic.{
-    DiagCategory, DiagSeverity, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
+    DiagCategory, DiagSeverity, DiagnosticEngine as LexerDiagnostics, SourceManager,
+    VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
 }
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
 import cjcj::codegen.{
@@ -18,6 +19,7 @@ import cjcj::frontend.{
     CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics
 }
 import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::lex.{Lexer, TokenKind, TokenKindIndex, TokenView}
 import cjcj::option.{GlobalOptions, MaybeUInt64}
 import cjcj::sema.NativeFFI.WasmJS.{WasmJsAdapterGenerator, WasmJsExportRecord, wasmJsHeader}
 import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
@@ -339,33 +341,63 @@ private func browserCompileImpl(requestJson: String): String {
     return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
 }
 
-// Lightweight scan for `@JSExport ... func <name>(` in user source so the
-// Wasm emitter exports those functions under their source names.
-private func scanJsExports(source: String, out: HashMap<String, String>): Unit {
-    let lines = source.split("\n")
-    var sawAttr = false
-    for (rawLine in lines) {
-        let line = rawLine.trimAscii()
-        if (line.contains("@JSExport")) { sawAttr = true }
-        if (sawAttr && line.contains("func ")) {
-            if (let Some(idx) <- line.indexOf("func ")) {
-                let rest = line[idx + 5..].trimAscii()
-                var end: Int64 = 0
-                while (end < rest.size) {
-                    let b = rest[end]
-                    let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') ||
-                        (b >= b'0' && b <= b'9') || b == b'_'
-                    if (!ok) { break }
-                    end++
+private func nextExportToken(lexer: Lexer): TokenView {
+    var token = lexer.NextView()
+    while (token.kind == TokenKind.COMMENT || token.kind == TokenKind.NL) {
+        token = lexer.NextView()
+    }
+    return token
+}
+
+// Use the parser's modifier range so an annotation cannot cross another declaration.
+private func isExportModifier(kind: TokenKind): Bool {
+    let index = TokenKindIndex(kind)
+    return (index >= TokenKindIndex(TokenKind.STATIC) && index <= TokenKindIndex(TokenKind.OPERATOR)) ||
+        kind == TokenKind.CONST || kind == TokenKind.COMMON || kind == TokenKind.SPECIFIC
+}
+
+func scanJsExports(source: String, out: HashMap<String, String>): Unit {
+    try (diag = LexerDiagnostics()) {
+        let lexer = Lexer(source, diag, SourceManager())
+        var token = nextExportToken(lexer)
+        var sawAttr = false
+        while (token.kind != TokenKind.END) {
+            if (token.kind == TokenKind.AT || token.kind == TokenKind.AT_EXCL) {
+                token = nextExportToken(lexer)
+                if (token.kind != TokenKind.IDENTIFIER) {
+                    sawAttr = false
+                    continue
                 }
-                if (end > 0) {
-                    let name = rest[0..end]
+                sawAttr = sawAttr || token.Value() == "JSExport"
+                token = nextExportToken(lexer)
+                if (token.kind == TokenKind.LSQUARE) {
+                    var depth = 1
+                    while (depth > 0) {
+                        token = nextExportToken(lexer)
+                        if (token.kind == TokenKind.END) { return }
+                        if (token.kind == TokenKind.LSQUARE) { depth++ }
+                        if (token.kind == TokenKind.RSQUARE) { depth-- }
+                    }
+                    token = nextExportToken(lexer)
+                }
+                continue
+            }
+            if (sawAttr && token.kind == TokenKind.FUNC) {
+                token = nextExportToken(lexer)
+                if (token.kind == TokenKind.IDENTIFIER) {
+                    let raw = token.Value()
+                    let name = if (raw.size >= 2 && raw.startsWith("`") && raw.endsWith("`")) {
+                        raw[1..raw.size - 1]
+                    } else {
+                        raw
+                    }
                     out[name] = name
                 }
                 sawAttr = false
+                continue
             }
-        } else if (!line.isEmpty() && !line.startsWith("@") && !line.startsWith("//")) {
-            sawAttr = false
+            if (!isExportModifier(token.kind)) { sawAttr = false }
+            token = nextExportToken(lexer)
         }
     }
 }

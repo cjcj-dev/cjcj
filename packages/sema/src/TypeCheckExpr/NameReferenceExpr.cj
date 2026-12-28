@@ -499,6 +499,9 @@ extend TypeChecker {
             }
         } else {
             let selected = matchedFd.getOrThrow()
+            if ((let Some(re) <- (nre as RefExpr)) && re.ref.targets.size > 1) {
+                let _ = IsLegalAccessFromStaticFunc(impl.typeManager, impl.diag, ctx, re, selected)
+            }
             if (IsGenericUpperBoundCall(nre, selected)) {
                 nre.matchedParentTy = Some(impl.typeManager.GetInstantiatedTy(
                     selected.outerDecl.getOrThrow().GetTy().getOrThrow(), resultMapping))
@@ -757,27 +760,12 @@ extend TypeChecker {
             return
         }
         let typeArgument = args.getOrThrow()[0]
-        let funcType = match (typeArgument as FuncType) {
-            case Some(value) => value
-            case None =>
-                if (let Some(diagValue) <- impl.diag) {
-                    diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_type, typeArgument.GetBegin(), typeArgument.GetEnd()).Emit()
-                }
-                re.SetTy(TypeManager.GetInvalidTy())
-                return
+        let ty = ResolveCFuncSignature(impl.typeManager, ctx, typeArgument,
+            importManager: impl.importManager, diag: impl.diag)
+        re.SetTy(ty)
+        if ((let Some(fn) <- (ty as FuncTy)) && Ty.IsTyCorrect(ty)) {
+            CheckResolvedCFuncSignature(impl.diag.getOrThrow(), typeArgument, fn)
         }
-        let paramTys = ArrayList<Ty>()
-        for (paramType in funcType.paramTypes) {
-            paramType.SetTy(GetTyFromASTType(impl.typeManager, ctx, paramType))
-            paramTys.add(paramType.GetTy() ?? TypeManager.GetInvalidTy())
-        }
-        let retType = funcType.retType.getOrThrow()
-        retType.SetTy(GetTyFromASTType(impl.typeManager, ctx, retType))
-        let cfg = FuncTyConfig()
-        cfg.isC = true
-        let resTy = impl.typeManager.GetFunctionTy(paramTys.toArray(), retType.GetTy() ?? TypeManager.GetInvalidTy(),
-            cfg: cfg)
-        re.SetTy(resTy)
     }
 
     internal func CheckNameReferenceExpr(ctx: ASTContext, realTarget: Ty, nameRef: NameReferenceExpr): Bool {

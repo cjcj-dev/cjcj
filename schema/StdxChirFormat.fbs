@@ -226,6 +226,7 @@ table Base {
   annos: [Annotation];
   loc: DebugLocation;
   attributes: uint64;
+  attributesHigh: ulong = 0;
 }
 
 enum ValueKind: uint8 {
@@ -414,6 +415,7 @@ table MemberVarInfo {
   annoInfo : AnnoInfo;
   initializerFunc: uint32;
   outerDef: uint32; // use defs id
+  attributesHigh: ulong = 0;
 }
 
 table VirtualMethodInfo {
@@ -427,6 +429,7 @@ table VirtualMethodInfo {
   originalType : uint32; // use types id
   parentType : uint32; // use types id
   returnType : uint32; // use types id
+  attributesHigh: ulong = 0;
 }
 
 table VTableInType {
@@ -584,6 +587,7 @@ enum CHIRExprKind: uint8 {
   Exclave,
   StartRegion,
   EndRegion,
+  InlineAsm,
 }
 
 enum IntrinsicKind: uint16 {
@@ -1171,6 +1175,13 @@ table GetRTTIStatic {
   rttiType: uint32; // use type id
 }
 
+table InlineAsm {
+  base: Expression (required);
+  asmTemplate: string;
+  constraints: string;
+  flags: uint64; // low 32 bits are options, high 32 bits are the output count
+}
+
 union TypeElem {
   Type,
   RawArrayType,
@@ -1211,6 +1222,7 @@ union ExpressionElem {
   StoreElementByName,
   StoreElementRef,
   UnaryExpressionBase,
+  InlineAsm,
 }
 
 union ValueElem {
@@ -1254,6 +1266,7 @@ table CHIRPackage {
   packageInitFunc: uint32;  // use values id
   phase: Phase;
   packageLiteralInitFunc: uint32;  // use valueID (Function)
+  moduleAsm: [string];
 }
 
 root_type CHIRPackage;

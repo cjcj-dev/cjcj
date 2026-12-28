@@ -6,6 +6,35 @@ import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
 
+// Wire data only. AST object ids, imported file ids, annotations and type
+// references must still be allocated or resolved in the original order.
+class DecodedDeclHeader {
+    let name: String
+    let exportId: String
+    let mangled: String
+    let raw: String
+    let packageName: String
+    let attributes = ArrayList<Attribute>(4)
+
+    init(loader: CjoSignatureMaterializer, reader: CjoFlatBuffer, table: Int64) {
+        name = reader.StringField(table, 18)
+        exportId = reader.StringField(table, 30)
+        mangled = reader.StringField(table, 28)
+        raw = reader.StringField(table, 32)
+        packageName = reader.StringField(table, 8)
+        let attrs = reader.VectorField(table, 22)
+        if (attrs >= 0) {
+            for (i in 0..reader.VectorLength(attrs)) {
+                let word = reader.VectorU64(attrs, i)
+                if (word == 0u64) { continue }
+                ForEachCjoWireAttrBit(word, i * 64, { bit =>
+                    if (let Some(attr) <- loader.FlatAttributeByIndex(bit)) { attributes.add(attr) }
+                })
+            }
+        }
+    }
+}
+
 extend CjoSignatureMaterializer {
     private func CreateFlatDeclShell(reader: CjoFlatBuffer, record: CjoFlatDecl): Decl {
         if (record.kind == 0u16) {
@@ -75,7 +104,8 @@ extend CjoSignatureMaterializer {
         decl.begin = LoadFlatPosition(reader, reader.TableField(record.table, 14))
         decl.end = LoadFlatPosition(reader, reader.TableField(record.table, 16))
         // Read strings only when this indexed record is actually materialized.
-        let identifier = reader.StringField(record.table, 18)
+        let header: Option<DecodedDeclHeader> = if (decodedHeaders.isEmpty()) { None } else { decodedHeaders[Int64(record.index) - 1] }
+        let identifier = header?.name ?? reader.StringField(record.table, 18)
         let identifierPos = LoadFlatPosition(reader, reader.TableField(record.table, 20))
         let identifierEnd = if (identifierPos == INVALID_POSITION || identifierPos == DEFAULT_POSITION) {
             identifierPos
@@ -84,15 +114,28 @@ extend CjoSignatureMaterializer {
         }
         let isRaw = reader.U8Field(record.table, Int64(MF_DECL_VT_ISRAWIDENTIFIER), 0u8) != 0u8
         decl.identifier = SrcIdentifier(identifier, identifierPos, identifierEnd, isRaw)
-        decl.exportId = reader.StringField(record.table, 30)
-        decl.mangledName = reader.StringField(record.table, 28)
-        decl.rawMangleName = reader.StringField(record.table, 32)
+        decl.exportId = header?.exportId ?? reader.StringField(record.table, 30)
+        decl.mangledName = header?.mangled ?? reader.StringField(record.table, 28)
+        decl.rawMangleName = header?.raw ?? reader.StringField(record.table, 32)
+        let entries = reader.VectorField(record.table, Int64(MF_DECL_VT_PLUGINMETA))
+        if (entries >= 0) {
+            let meta = HashMap<String, String>()
+            for (i in 0..reader.VectorLength(entries)) {
+                let entry = reader.VectorOffsetElement(entries, i)
+                meta[reader.StringField(entry, 4)] = reader.StringField(entry, 6)
+            }
+            decl.pluginMeta = Some(meta)
+        }
         decl.resolvedMode = FlatMode(reader, record.table, 42)
-        let serializedPackage = reader.StringField(record.table, 8)
+        let serializedPackage = header?.packageName ?? reader.StringField(record.table, 8)
         decl.fullPackageName = if (serializedPackage.isEmpty()) { packageName } else { serializedPackage }
         decl.moduleName = RootPackageName(decl.fullPackageName)
         decl.toBeCompiled = false
-        ApplyFlatAttributes(reader, record, decl)
+        if (let Some(decoded) <- header) {
+            for (attr in decoded.attributes) { decl.EnableAttr(attr) }
+        } else {
+            ApplyFlatAttributes(reader, record, decl)
+        }
         ApplyFlatAnnotations(reader, record, decl)
         MarkFlatImportedDecl(decl)
         ApplyFlatDeclHash(reader, record, decl)

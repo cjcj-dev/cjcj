@@ -93,29 +93,28 @@ class DependencyGraph {
         })
         for (edgeName in edgeNames) {
             if (let Some(pkgDecl) <- importManager.GetPackageDecl(edgeName)) {
-                tmpQueue.add(pkgDecl)
+                collected.add(pkgDecl)
+                packageDecls.add(pkgDecl)
+                if (pkgDecl.srcPackage.isMacroPackage) {
+                    tmpQueue.add(pkgDecl)
+                }
             }
         }
         var head: Int64 = 0
         while (head < tmpQueue.size) {
             let pkgDecl = tmpQueue[head]
             head++
-            if (!collected.contains(pkgDecl)) {
-                collected.add(pkgDecl)
-                packageDecls.add(pkgDecl)
-            }
-            if (!pkgDecl.srcPackage.isMacroPackage) {
-                continue
-            }
             if (let Some(reExports) <- pkgReExportMap.get(pkgDecl.srcPackage.fullPackageName)) {
                 for (reExportPackageName in reExports) {
                     if (let Some(reExportPkgDecl) <- importManager.GetPackageDecl(reExportPackageName)) {
-                        if (!reExportPkgDecl.srcPackage.isMacroPackage && !collected.contains(reExportPkgDecl)) {
-                            packageDecls.add(reExportPkgDecl)
-                            collected.add(reExportPkgDecl)
-                        } else if (reExportPkgDecl.srcPackage.isMacroPackage) {
+                        // Mark before enqueueing, including transitive macro packages.
+                        if (!collected.add(reExportPkgDecl)) {
+                            continue
+                        }
+                        if (reExportPkgDecl.srcPackage.isMacroPackage) {
                             tmpQueue.add(reExportPkgDecl)
-                            collected.add(reExportPkgDecl)
+                        } else {
+                            packageDecls.add(reExportPkgDecl)
                         }
                     }
                 }

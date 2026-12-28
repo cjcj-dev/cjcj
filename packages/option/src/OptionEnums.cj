@@ -68,7 +68,7 @@ public enum ID {
     | NO_CHIR_MERGE_BLOCKS | EXPERIMENTAL_WPD | TIME_TRACE
     | WASM_JSPI | WASM_STACK_SWITCHING | WASM_WIDE_ARITHMETIC | WASM_FP16
     | WASM_WIT | WASM_WORLD | WASM_ADAPTER | WASM_ASYNC | FREESTANDING
-    | RUNTIME_ABI | DIFF_OPT | LANG
+    | RUNTIME_ABI | DIFF_OPT | LANG | PLUGIN_OPTION
 }
 
 
@@ -370,6 +370,7 @@ public func IDIndex(value: ID): Int64 {
         case ID.RUNTIME_ABI => 196
         case ID.DIFF_OPT => 197
         case ID.LANG => 198
+        case ID.PLUGIN_OPTION => 199
     }
 }
 

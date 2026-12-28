@@ -123,14 +123,11 @@ public func SearchTargetDeclForProtectMember(typeManager: TypeManager, curCompos
     outerDeclOfTarget: Decl): Bool {
     var startOpt: Option<InheritableDecl> = curComposite as InheritableDecl
     if (let Some(extendDecl) <- (curComposite as ExtendDecl)) {
-        if (let Some(extendedType) <- extendDecl.extendedType) {
-            if (let Some(decl) <- Ty.GetDeclPtrOfTy(extendedType.GetTy())) {
-                if (SameDecl(decl, outerDeclOfTarget)) {
-                    return true
-                }
-                startOpt = decl as InheritableDecl
-            }
-        }
+        // An extension may use the receiver's subclass privilege on its ancestors.
+        let extendedType = extendDecl.extendedType ?? return false
+        let decl = Ty.GetDeclPtrOfTy(extendedType.GetTy()) ?? return false
+        let receiver = (decl as ClassDecl) ?? return false
+        startOpt = receiver.GetSuperClassDecl() ?? return false
     }
     if (let None <- startOpt) {
         return false

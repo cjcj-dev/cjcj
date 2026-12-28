@@ -416,6 +416,10 @@ class PackageFormat_Base <: Table {
         return GetField(CHIRFB_BASE_VT_ATTRIBUTES, 0u64)
     }
 
+    func GetAttributesHigh(): UInt64 {
+        return GetField(CHIRFB_BASE_VT_ATTRIBUTESHIGH, 0u64)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_BASE_VT_ANNOS_TYPE) &&
@@ -426,6 +430,7 @@ class PackageFormat_Base <: Table {
             VerifyOffset(verifier, CHIRFB_BASE_VT_LOC) &&
             verifier.VerifyTable(GetPointer(CHIRFB_BASE_VT_LOC), {tablePos: Int64, active: VerifierTemplate => PackageFormat_DebugLocation(data, tablePos).Verify(active)}) &&
             VerifyField<UInt64>(verifier, CHIRFB_BASE_VT_ATTRIBUTES, 8) &&
+            VerifyField<UInt64>(verifier, CHIRFB_BASE_VT_ATTRIBUTESHIGH, 8) &&
             verifier.EndTable()
     }
 }
@@ -524,6 +529,10 @@ class PackageFormat_MemberVarInfo <: Table {
         return GetField(CHIRFB_MEMBER_VAR_INFO_VT_OUTERDEF, 0u32)
     }
 
+    func GetAttributesHigh(): UInt64 {
+        return GetField(CHIRFB_MEMBER_VAR_INFO_VT_ATTRIBUTESHIGH, 0u64)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_MEMBER_VAR_INFO_VT_NAME) &&
@@ -538,6 +547,7 @@ class PackageFormat_MemberVarInfo <: Table {
             verifier.VerifyTable(GetPointer(CHIRFB_MEMBER_VAR_INFO_VT_ANNOINFO), {tablePos: Int64, active: VerifierTemplate => PackageFormat_AnnoInfo(data, tablePos).Verify(active)}) &&
             VerifyField<UInt32>(verifier, CHIRFB_MEMBER_VAR_INFO_VT_INITIALIZERFUNC, 4) &&
             VerifyField<UInt32>(verifier, CHIRFB_MEMBER_VAR_INFO_VT_OUTERDEF, 4) &&
+            VerifyField<UInt64>(verifier, CHIRFB_MEMBER_VAR_INFO_VT_ATTRIBUTESHIGH, 8) &&
             verifier.EndTable()
     }
 }
@@ -580,6 +590,10 @@ class PackageFormat_VirtualMethodInfo <: Table {
         return GetField(CHIRFB_VIRTUAL_METHOD_INFO_VT_RETURNTYPE, 0u32)
     }
 
+    func GetAttributesHigh(): UInt64 {
+        return GetField(CHIRFB_VIRTUAL_METHOD_INFO_VT_ATTRIBUTESHIGH, 0u64)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_VIRTUAL_METHOD_INFO_VT_FUNCNAME) &&
@@ -592,6 +606,7 @@ class PackageFormat_VirtualMethodInfo <: Table {
             VerifyField<UInt32>(verifier, CHIRFB_VIRTUAL_METHOD_INFO_VT_ORIGINALTYPE, 4) &&
             VerifyField<UInt32>(verifier, CHIRFB_VIRTUAL_METHOD_INFO_VT_PARENTTYPE, 4) &&
             VerifyField<UInt32>(verifier, CHIRFB_VIRTUAL_METHOD_INFO_VT_RETURNTYPE, 4) &&
+            VerifyField<UInt64>(verifier, CHIRFB_VIRTUAL_METHOD_INFO_VT_ATTRIBUTESHIGH, 8) &&
             verifier.EndTable()
     }
 }

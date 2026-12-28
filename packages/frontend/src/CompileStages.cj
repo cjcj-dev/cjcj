@@ -71,6 +71,14 @@ public interface CompilerStages {
 }
 
 public func RunCompileStages(core: CompilerInstance, stages: CompilerStages, stage: CompileStage): Bool {
+    try {
+        return RunPipeline(core, stages, stage)
+    } finally {
+        core.plugins.close()
+    }
+}
+
+private func RunPipeline(core: CompilerInstance, stages: CompilerStages, stage: CompileStage): Bool {
     if (!stages.InitCompilerInstance()) {
         core.diag.ReportErrorAndWarningCount()
         return false
@@ -87,6 +95,14 @@ public func RunCompileStages(core: CompilerInstance, stages: CompilerStages, sta
     var idx: Int64 = 0
     var success = true
     while (idx <= endStageNum) {
+        // Publish the interface only once, after v2 lowering has attached the
+        // hidden ABI and symbol metadata. Preserve the early save for other builds.
+        if (pipeline[idx] == CompileStage.SAVE_CJO && core.plugins.lowering) {
+            success = stages.PerformCHIRCompilation() && stages.PerformCjoSaving()
+            if (!success) { break }
+            idx += 2
+            continue
+        }
         if (!PerformStage(stages, pipeline[idx])) {
             success = false
             break

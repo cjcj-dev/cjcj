@@ -54,6 +54,7 @@ public struct ArenaInlineFallback {
 public class ArenaInlineFuelController {
     public let budget: Int64
     public var spent: Int64 = 0
+    private let costs = HashMap<FuncId, Int64>()
 
     public init(budget: Int64) {
         this.budget = max(0i64, budget)
@@ -62,12 +63,18 @@ public class ArenaInlineFuelController {
     public func Remaining(): Int64 { max(0i64, budget - spent) }
 
     public func Cost(body: ChirFuncArena): Int64 {
+        let functionId = body.FunctionId()
+        if (let Some(cost) <- costs.get(functionId)) { return cost }
         var size = 0i64
-        for (id in 0..body.ExprCount()) {
-            if (!body.IsDeleted(id) && ArenaKind(body, id) != ExprKind.DEBUGEXPR) { size++ }
+        for (expr in 0..body.ExprCount()) {
+            if (!body.IsDeleted(expr) && ArenaKind(body, expr) != ExprKind.DEBUGEXPR) { size++ }
         }
-        return max(1i64, size)
+        let cost = max(1i64, size)
+        costs[functionId] = cost
+        cost
     }
+
+    public func Invalidate(id: FuncId): Unit { costs.remove(id) }
 
     public func CanAfford(cost: Int64): Bool { cost <= Remaining() }
 
@@ -103,20 +110,54 @@ func ArenaInlineFunctionName(types: ChirTypeReader, id: FuncId): String {
     "function#" + id.toString()
 }
 
-func ArenaInlineIsLoopBlock(body: ChirFuncArena, start: BlockId): Bool {
-    if (start == ARENA_INVALID_ID || Int64(start) >= Int64(body.BlockCount())) { return false }
-    let seen = HashSet<BlockId>()
-    let pending = ArrayList<BlockId>([start])
-    var first = true
-    var index = 0i64
-    while (index < pending.size) {
-        let block = pending[index]
-        index++
-        if (!first && block == start) { return true }
-        if (!seen.add(block)) { continue }
-        first = false
-        let row = body.ReadBlock(block)
-        for (i in 0..row.predLen) { pending.add(body.Predecessor(block, i)) }
+// A site is in a loop exactly when its block can reach itself through
+// predecessors. Compute all such blocks once per candidate batch, before
+// inlining changes the CFG. Iterative Tarjan also handles disconnected groups.
+func ArenaInlineLoopBlocks(body: ChirFuncArena): Array<Bool> {
+    let count = Int64(body.BlockCount())
+    let loops = Array<Bool>(count, repeat: false)
+    let index = Array<Int64>(count, repeat: -1)
+    let low = Array<Int64>(count, repeat: -1)
+    let active = ArrayList<BlockId>()
+    let dfs = ArrayList<ArenaBlockWorkItem>()
+    var serial = 0i64
+    for (root in 0..count) {
+        if (index[root] != -1) { continue }
+        dfs.add(ArenaBlockWorkItem(UInt32(root), 0))
+        while (!dfs.isEmpty()) {
+            let top = dfs.size - 1
+            var frame = dfs[top]
+            let i = Int64(frame.block)
+            if (index[i] == -1) {
+                index[i] = serial
+                low[i] = serial
+                serial++
+                active.add(frame.block)
+            }
+            if (frame.operand < body.ReadBlock(frame.block).predLen) {
+                let pred = body.Predecessor(frame.block, frame.operand)
+                frame.operand++
+                dfs[top] = frame
+                let j = Int64(pred)
+                if (i == j) { loops[i] = true }
+                if (index[j] == -1) { dfs.add(ArenaBlockWorkItem(pred, 0)) }
+                else if (low[j] != -1) { low[i] = min(low[i], index[j]) }
+                continue
+            }
+            dfs.remove(at: top)
+            if (top > 0) {
+                let parent = Int64(dfs[top - 1].block)
+                low[parent] = min(low[parent], low[i])
+            }
+            if (low[i] != index[i]) { continue }
+            let cycle = loops[i] || active[active.size - 1] != frame.block
+            while (true) {
+                let member = active.remove(at: active.size - 1)
+                loops[Int64(member)] = cycle
+                low[Int64(member)] = -1 // Assigned to a completed component.
+                if (member == frame.block) { break }
+            }
+        }
     }
-    false
+    loops
 }

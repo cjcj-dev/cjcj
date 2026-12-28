@@ -141,9 +141,8 @@ export function planPrepare(inputs = {}) {
       const id = platform.replaceAll('-', '_');
       return [[`build_${id}`, platforms.includes(platform)], [`${id}_runner`, prepareRunner(platform)]];
     })),
-    // The exact commits a checkout would report, so cache lookups need no llvm or bounds clone.
+    // Resolve the LLVM cache key before cloning LLVM.
     llvm_commit: refs.llvm ?? repos.llvm.sha,
-    bounds_commit: repos.bounds.sha,
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',
   };

@@ -14,6 +14,8 @@ public class ChirArenaPackage {
     public let codegenSourceImports = HashSet<FuncId>()
     // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
     var nativeTypeGuards = false
+    // Late package passes run outside ChirPassManager but share its job limit.
+    var passJobs = 1i64
     let localFrozenFuncs = HashSet<FuncId>()
     private var gcLeafFunctions = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
@@ -229,6 +231,7 @@ public class ChirArenaPackage {
         pkg.typeArena.SetPackageInitFuncIds(wire.initFunc, wire.literalInit)
         pkg.globals.add(all: wire.globals)
         pkg.definitions.add(all: wire.definitions)
+        pkg.moduleInlineAsms.add(all: wire.moduleAsm)
         pkg.wireGlobalIds = Some(pkg.globals.toArray())
         pkg.wireDeclIds = Some(pkg.definitions.toArray())
         pkg.wireMetadata = wire.metadata
@@ -353,7 +356,7 @@ public class ChirArenaPackage {
         let declIds = synchronized(bodyMutex) { wireDeclIds?.clone() } ??
             Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) })
         let wire = ChirArenaWirePackage(name, typeArena, functions, globals: globalIds, definitions: declIds,
-            access: access, phase: phase, path: path)
+            moduleAsm: moduleInlineAsms.toArray(), access: access, phase: phase, path: path)
         wire.metadata = wireMetadata
         return wire
     }

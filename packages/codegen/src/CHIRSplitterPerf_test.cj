@@ -174,6 +174,31 @@ class CHIRSplitterPerfTest {
         @Expect(Fixture(4, 8).Split(2, adaptive: false).size, 2)
     }
 
+    @TestCase func equalLengthCallHeavyBodiesAreDistributedAcrossModules(): Unit {
+        let f = SplitterPerfFixture()
+        let target = f.c.CreateFunction(f.c.GetFuncTy(ArrayList<ArenaTypeRef>(), f.c.GetUnitTy()), "target")
+        // Identifier-order round robin would put both call-heavy bodies in one module.
+        for (name in ["a", "b", "c", "d"]) {
+            let calls = name == "a" || name == "c"
+            let (_, block) = f.FunctionBody(name, if (calls) { 0 } else { 32 })
+            if (calls) {
+                for (_ in 0..32) { block.Apply(f.c.GetUnitTy(), target) }
+            }
+            f.Exit(block)
+        }
+        let parts = f.Split(2, adaptive: false)
+        @Assert(parts.size, 2)
+        for (part in parts) {
+            @Expect(part.exprNumInChirFuncs, 66)
+            @Expect(part.chirFuncs.filter({ fn =>
+                let name = fn.GetIdentifierWithoutPrefix()
+                name == "a" || name == "c"
+            }).size, 1)
+        }
+        @Expect(parts[0].backendCost, parts[1].backendCost)
+        @Expect(parts[0].backendCost > parts[0].exprNumInChirFuncs + 32)
+    }
+
     @TestCase func deletedExpressionsDoNotInflateModuleLoad(): Unit {
         let f = SplitterPerfFixture()
         let (fn, block) = f.FunctionBody("with_tombstone", 2)

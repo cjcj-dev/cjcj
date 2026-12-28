@@ -6,7 +6,7 @@ import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions, TryGetCodeGenBackend}
 import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.InProcessBackendConfig
-import cjcj::frontend_tool.{DefaultCompilerInstance, ExecuteFrontendByDriver, FrontendExecutionResult,
+import cjcj::frontend_tool.{ConfigureIncrementalCompilation, DefaultCompilerInstance, ExecuteFrontendByDriver, FrontendExecutionResult,
     FrontendOutputs, IncrementalCompilerInstance, NeedCreateIncrementalCompilerInstance}
 import cjcj::option.DiagFormat as OptionDiagFormat
 
@@ -151,6 +151,7 @@ public open class DriverFrontendOptions <: GlobalOptions {
 
 public func ExecuteFrontendPhase(driver: Driver): Bool {
     let compilerInvocation = CompilerInvocation()
+    ConfigureIncrementalCompilation(driver.driverOptions)
     let frontendGlobalOptions = DriverFrontendOptions(driver)
     compilerInvocation.globalOptions = frontendGlobalOptions
     let opts = driver.driverOptions
@@ -213,6 +214,7 @@ private func GetFrontendExecutablePath(cangjieHome: String): String {
 }
 
 private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendOutputs): Unit {
+    opts.pluginFingerprint = frontendOpts.pluginFingerprint
     opts.frontendOutputFiles.clear()
     for (output in frontendOpts.frontendOutputFiles) {
         opts.frontendOutputFiles.add(TempFileInfo(

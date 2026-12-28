@@ -394,7 +394,7 @@ test('every multi-repo source fetch in ci/prepare/release runs with --parallel',
   const serial = fetches.filter(({ repos, line }) => (repos.includes(',') || repos === '"$repos"') && !/\s--parallel\b/.test(line));
   assert.deepEqual(serial, []);
   const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
-  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos runtime,cjcjRuntime,bounds,pcre2 [^\n]* --parallel\n/);
+  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos runtime,cjcjRuntime,pcre2 [^\n]* --parallel\n/);
 });
 
 test('package-tests-build enables the bootstrap swap only on the build-once path', () => {

@@ -16,6 +16,56 @@ public type CallArgChecker = (Ty, FuncArg) -> Bool
 public type CallDesugarChecker = (Ty, Expr) -> Bool
 public type CallDeclSynthesizer = (FuncDecl) -> Bool
 
+// Only inspect the final packed arguments. Trial overloads can leave a bare
+// constructor typed with the enum's own, lexically unbound parameter.
+private func FinalVariadicPack(call: CallExpr): Option<ArrayLit> {
+    if (call.callKind != CallKind.CALL_VARIADIC_FUNCTION || !Ty.IsTyCorrect(call.GetTy())) { return None }
+    let expanded = call.desugarExpr.flatMap({ expr => expr as CallExpr }) ?? return None
+    if (!(expanded.sourceExpr.map({ source => refEq(source, call) }) ?? false)) { return None }
+    var last: Option<Expr> = None
+    for (arg in expanded.args) {
+        if (!arg.name.Empty()) { break }
+        last = arg.expr
+    }
+    return last.flatMap({ expr => expr as ArrayLit })
+}
+
+private func LexicalGeneric(node: Node): Option<Generic> {
+    if (let Some(body) <- (node as FuncBody)) { return body.generic }
+    return (node as Decl).flatMap({ d => d.generic })
+}
+
+// Visit each packed expression once, keeping any intervening generic scopes.
+internal func CheckFinalVariadicEnumArguments(pkg: Package, diag: BasicDiagnosticEngine): Unit {
+    let scopes = ArrayList<Generic>()
+    let packs = HashSet<Node>()
+    let active = HashSet<Node>()
+    let _ = Walker(pkg, visitPre: { node: Node =>
+        if (let Some(scope) <- LexicalGeneric(node)) { scopes.add(scope) }
+        if ((let Some(call) <- (node as CallExpr)) && (let Some(pack) <- FinalVariadicPack(call))) {
+            packs.add(pack)
+        }
+        if (node is ArrayLit && packs.remove(node)) { active.add(node) }
+        if (!active.isEmpty() && (let Some(expr) <- (node as NameReferenceExpr)) &&
+            (let Some(ty) <- expr.GetTy()) && ty.IsEnum() && Ty.IsTyCorrect(ty) &&
+            (let Some(ctor) <- expr.GetTarget()) && ctor.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+            ctor.GetGeneric().isSome()) {
+            for (arg in ty.GetGenericTyArgs()) {
+                let param = (arg as GenericsTy).flatMap({ t => t.decl }) ?? continue
+                if (!scopes.any({ scope => scope.typeParameters.any({ p => refEq(p, param) }) })) {
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_type_without_type_argument, expr).Emit()
+                    return VisitAction.SKIP_CHILDREN
+                }
+            }
+        }
+        VisitAction.WALK_CHILDREN
+    }, visitPost: { node: Node =>
+        if (node is ArrayLit) { active.remove(node) }
+        if (LexicalGeneric(node).isSome()) { scopes.remove(at: scopes.size - 1) }
+        VisitAction.KEEP_DECISION
+    }).Walk()
+}
+
 private class MatchingStat {
     public var matchedArgs: UInt32 = 0u32
     public var argNameValid: Bool = false
@@ -517,9 +567,14 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
         variadicDesugar(ce, fixedPositionalArity)
         if (let Some(desugar) <- ce.desugarExpr) {
             if (let Some(desugarCall) <- (desugar as CallExpr)) {
+                let errors = diag.map({ engine => engine.GetErrorCount() }) ?? 0u64
                 let (matchResults, typeMapping) = MatchFunctionForCall(ctx, results, desugarCall, target,
                     argChecker: argChecker, declSynthesizer: declSynthesizer, argSynthesizer: argSynthesizer,
                     exprSynthesizer: exprSynthesizer, effectiveArgChecker: effectiveArgChecker)
+                if (matchResults.size != 1 && (let Some(engine) <- diag) && engine.GetErrorCount() == errors) {
+                    DiagnoseRefactor(engine, GetErrorKindForCall(results, matchResults, ce), ce,
+                        arguments: [results[0].identifier.Val()]).Emit()
+                }
                 if (matchResults.size == 1 && PostCheckCallExpr(typeManager, diag, ctx, desugarCall,
                     matchResults[0], typeMapping, genericChecker: genericChecker)) {
                     ce.SetTy(desugarCall.GetTy() ?? TypeManager.GetInvalidTy())

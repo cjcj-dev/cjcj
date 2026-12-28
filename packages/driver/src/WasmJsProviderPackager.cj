@@ -38,7 +38,6 @@ public class WasmJsProviderPackager {
         for ((key, source) in copies) {
             let file = dest.join(key)
             if (!exists(file.parent)) { Directory.create(file.parent, recursive: true) }
-            jsRequire(!exists(file), "conflicting provider destination " + key)
             File.writeTo(file, File.readFrom(source))
         }
     }

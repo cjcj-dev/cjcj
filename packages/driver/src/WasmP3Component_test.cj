@@ -55,12 +55,12 @@ private func P3TestCore(imports: Array<(String, String, String)>, params!: Strin
 private func P3TestBase(imports: Array<(String, String, String)>, params!: String = "ii",
     padding!: Int64 = 0, socketImports!: Array<(String, String, String)> = [],
     withRealloc!: Bool = false, withHttpTable!: Bool = false,
-    includeSocketsAdapter!: Bool = false): Array<UInt8> {
+    includeSocketsAdapter!: Bool = false, asyncAdapter!: Array<UInt8> = P3AsyncModule(placeholder: true)): Array<UInt8> {
     let hasSockets = includeSocketsAdapter || !socketImports.isEmpty()
     let base = WasmWriter().Bytes(COMPONENT_HEADER)
         .Section(1, WasmWriter().Bytes(P3TestCore(imports, params: params, socketImports: socketImports,
             withRealloc: withRealloc, withHttpTable: withHttpTable)))
-        .Section(1, WasmWriter().Bytes(P3AsyncModule(placeholder: true)))
+        .Section(1, WasmWriter().Bytes(asyncAdapter))
     if (hasSockets) {
         base.Section(1, WasmWriter().Bytes(P3SocketsModule(placeholder: true)))
         let mainArgs = WasmWriter().Unsigned(2).Name(P3_ASYNC_MODULE).Bytes([0x12, 0])
@@ -112,8 +112,71 @@ private func Occurrences(data: Array<UInt8>, part: Array<UInt8>): Int64 {
     return count
 }
 
+private func CoreTypeFixture(count: Int64, values: Array<UInt8>): Array<UInt8> {
+    let types = WasmWriter().Unsigned(1).Byte(0x60).Unsigned(count).Bytes(values).Unsigned(0)
+    let functions = WasmWriter().Unsigned(1).Unsigned(0)
+    let exports = WasmWriter().Unsigned(1).Name("f").Byte(0).Unsigned(0)
+    let code = WasmWriter().Unsigned(1).Sized(WasmWriter().Bytes([0, 0x0b]))
+    return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(3, functions).Section(7, exports)
+        .Section(10, code).ToArray()
+}
+
 @Test
 class WasmP3ComponentTest {
+    @TestCase
+    func ReadsAllCoreValueAndReferenceTypes(): Unit {
+        let module = CoreTypeFixture(10, [0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x70, 0x6f,
+            0x63, 0x70, 0x64, 0x6f, 0x63, 0])
+        let surface = CoreSurface.Parse(module)
+        @Expect(surface.ExportSignature("f"), "ilfdvrefnull:-16refnull:-17refnull:-16ref:-17refnull:0>")
+    }
+
+    @TestCase
+    func UnrelatedCoreTypesPreserveFunctionIndices(): Unit {
+        // A recursive group of two types (struct and array), a function
+        // with an unknown parameter, and the required function at index 3.
+        let types = WasmWriter().Bytes([3, 0x4e, 2, 0x50, 0, 0x5f, 1, 0x63, 1, 0,
+            0x5e, 0x78, 1, 0x60, 1, 0x01, 0]).Bytes(CoreFuncType("", "i").ToArray())
+        let module = { index: Int64 =>
+            let imports = WasmWriter().Unsigned(1).Name(P3_ASYNC_MODULE).Name("waitable-set-new").Byte(0).Unsigned(index)
+            CoreSurface.Parse(WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(2, imports).ToArray())
+        }
+        let surface = module(3)
+        @Expect(surface.types.toArray(), ["?", "?", "?>", ">i"])
+        @Expect(surface.AsyncImports().toArray(), [0])
+        @Expect(P3Fails("incompatible signature", { => module(2).AsyncImports() }))
+        let unknown = CoreSurface.Parse(WasmWriter().Bytes(CORE_HEADER)
+            .Section(1, WasmWriter().Bytes([1, 0x55])).ToArray())
+        @Expect(unknown.types[0], "?")
+    }
+
+    @TestCase
+    func AcceptsTrimmedAdapterForOneImport(): Unit {
+        let subset = [P3_ASYNC_FUNCS[8]]
+        let adapter = P3TrampolineModule(subset, P3_TABLE, placeholder: true)
+        let base = P3TestBase(subset, asyncAdapter: adapter)
+        let component = EncodeP3Component(base, true, ArrayList<WitExport>())
+        ValidateWasiP3Component(component)
+        @Expect(Occurrences(component, P3FixupModule(ArrayList<Int64>([8]))), 1)
+        ExpectWasmtimeAccepts(component)
+    }
+
+    @TestCase
+    func ChecksAdapterNamesBeforeValidatingSignatures(): Unit {
+        let wrong = ("waitable-set-new", "i", "i")
+        let other = ("foreign", "", "")
+        for (exports in [[wrong, other], [other, wrong]]) {
+            let foreignModule = P3TrampolineModule(exports, P3_TABLE, placeholder: true)
+            let base = P3TestBase([], asyncAdapter: foreignModule)
+            let encoded = EncodeP3Component(base, false, ArrayList<WitExport>())
+            @Expect(Occurrences(encoded, foreignModule), 1)
+        }
+        let invalid = P3TrampolineModule([wrong], P3_TABLE, placeholder: true)
+        @Expect(P3Fails("incompatible signature", { =>
+            P3ComponentEncoder().LoadBase(P3TestBase([], asyncAdapter: invalid))
+        }))
+    }
+
     @TestCase
     func AsyncBuiltinsAndCommand(): Unit {
         let base = P3TestBase([("waitable-set-new", "", "i"), ("monotonic-wait-for", "l", "i"),

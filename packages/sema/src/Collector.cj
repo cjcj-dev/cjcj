@@ -45,6 +45,24 @@ public class Collector {
         }
         let collector = this
         let walkerBox = Box<Option<Walker>>(None)
+        // Only the language server needs to revisit original macro calls.
+        var visitPost: Option<(Node) -> VisitAction> = None
+        if (enableMacroInLsp) {
+            visitPost = Some({ node: Node =>
+                if (let Some(file) <- (node as File)) {
+                    if (let Some(currentWalker) <- walkerBox.value) {
+                        for (macroCall in file.originalMacroCallNodes) {
+                            let action = currentWalker.WalkNode(macroCall)
+                            if (action.isStopNow()) {
+                                return action
+                            }
+                            AddCurFile(macroCall, file: file)
+                        }
+                    }
+                }
+                VisitAction.KEEP_DECISION
+            })
+        }
         let walker = Walker(node, visitPre: { node: Node =>
             if (node.IsExpr()) {
                 if (let Some(file) <- node.curFile) {
@@ -224,22 +242,7 @@ public class Collector {
                 collector.AddSymbol(ctx, node, buildTrie: buildTrie)
             }
             VisitAction.WALK_CHILDREN
-        }, visitPost: { node: Node =>
-            if (collector.enableMacroInLsp) {
-                if (let Some(file) <- (node as File)) {
-                    if (let Some(currentWalker) <- walkerBox.value) {
-                        for (macroCall in file.originalMacroCallNodes) {
-                            let action = currentWalker.WalkNode(macroCall)
-                            if (action.isStopNow()) {
-                                return action
-                            }
-                            AddCurFile(macroCall, file: file)
-                        }
-                    }
-                }
-            }
-            VisitAction.KEEP_DECISION
-        }, walkExprDesugar: false)
+        }, visitPost: visitPost, walkExprDesugar: false)
         walkerBox.value = Some(walker)
         let _ = walker.Walk()
         ctx.searcher.InvalidateCache()

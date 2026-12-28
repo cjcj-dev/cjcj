@@ -6,7 +6,7 @@ import cjcj::utils.CJC_NULLPTR_CHECK
 
 private func containsGeneric(values: ArrayList<GenericsTy>, tyVar: GenericsTy): Bool {
     for (value in values) {
-        if (Ptr<GenericsTy>(value) == Ptr<GenericsTy>(tyVar)) {
+        if (refEq(value, tyVar)) {
             return true
         }
     }
@@ -44,10 +44,6 @@ private func keySet(mapping: MultiTypeSubst): ArrayList<GenericsTy> {
     return out
 }
 
-private func removeMapping(mapping: MultiTypeSubst, tyVar: GenericsTy): Unit {
-    mapping.entries.remove(Ptr<GenericsTy>(tyVar))
-}
-
 private func copyTypeArgs(args: ArrayList<Ty>): ArrayList<Ty> {
     let out = ArrayList<Ty>()
     for (arg in args) {
@@ -57,32 +53,29 @@ private func copyTypeArgs(args: ArrayList<Ty>): ArrayList<Ty> {
 }
 
 private func getDirectMappingTys(tyVar: GenericsTy, mts: MultiTypeSubst): TySet {
-    let stack = ArrayList<GenericsTy>()
     let res = TySet()
-    let mapping = mts.Clone()
-    stack.add(tyVar)
+    let first = mts.Get(tyVar) ?? return res
+    if (first.size == 1 && !(first.ValueAt(0).value is GenericsTy)) {
+        res.Add(first.ValueAt(0).value)
+        return res
+    }
+    // Visit each key once, in the same stack order as erasing it from a copy.
+    let visited = HashSet<Ptr<GenericsTy>>()
+    let stack = ArrayList<GenericsTy>([tyVar])
     while (!stack.isEmpty()) {
-        let curTy = stack[stack.size - 1]
-        stack.remove(at: stack.size - 1)
-        if (let Some(targetTys) <- mapping.Get(curTy)) {
-            removeMapping(mapping, curTy)
-            let candidates = TySet()
-            var tyIdx: Int64 = 0
-            while (tyIdx < targetTys.size) {
-                candidates.Add(targetTys.ValueAt(tyIdx).value)
-                tyIdx++
+        let curTy = stack.remove(at: stack.size - 1)
+        if (!visited.add(Ptr<GenericsTy>(curTy))) { continue }
+        let targets = mts.Get(curTy) ?? continue
+        var hasTarget = false
+        for (i in 0..targets.size) {
+            let ty = targets.ValueAt(i).value
+            if (refEq(ty, curTy)) { continue }
+            if (!hasTarget) {
+                let _ = res.Remove(curTy)
+                hasTarget = true
             }
-            let _ = candidates.Remove(curTy)
-            if (candidates.IsEmpty()) {
-                continue
-            }
-            for (ty in candidates.values) {
-                if (let Some(genTy) <- (ty as GenericsTy)) {
-                    stack.add(genTy)
-                }
-            }
-            let _ = res.Remove(curTy)
-            res.AddAll(candidates)
+            if (let Some(genTy) <- (ty as GenericsTy)) { stack.add(genTy) }
+            res.Add(ty)
         }
     }
     return res
@@ -212,6 +205,13 @@ private func ExpandFilteredMultiTypeSubst(mts: MultiTypeSubst): ArrayList<TypeSu
     while (mapIdx < mts.entries.size) {
         let tyVar = mts.entries.KeyAt(mapIdx)
         let tys = mts.entries.ValueAt(mapIdx)
+        // Each partial mapping is owned by this expansion. Only branching
+        // choices need copies for independent results.
+        if (tys.size == 1) {
+            for (mapping in res) { mapping.Put(tyVar.value, tys.ValueAt(0).value) }
+            mapIdx++
+            continue
+        }
         let next = ArrayList<TypeSubst>()
         for (mapping in res) {
             var tyIdx: Int64 = 0
@@ -337,6 +337,10 @@ public func GetDeclTypeParams(decl: Decl): ArrayList<Ty> {
 
 public func GetAllGenericTys(ty: Ty): ArrayList<GenericsTy> {
     let res = ArrayList<GenericsTy>()
+    if (let Some(gen) <- (ty as GenericsTy)) {
+        res.add(gen)
+        return res
+    }
     let visited = HashSet<Ptr<Ty>>()
     let queue = ArrayList<Ty>()
     queue.add(ty)
@@ -353,8 +357,12 @@ public func GetAllGenericTys(ty: Ty): ArrayList<GenericsTy> {
             let _ = addGenericUnique(res, genTy)
             continue
         }
-        for (arg in curTy.typeArgs) {
-            queue.add(arg)
+        // FuncTy.typeArgs materializes a fresh parameter and result list.
+        if (let Some(fn) <- (curTy as FuncTy)) {
+            for (param in fn.paramTys) { queue.add(param) }
+            queue.add(fn.retTy)
+        } else {
+            for (arg in curTy.typeArgs) { queue.add(arg) }
         }
     }
     return res
@@ -362,51 +370,30 @@ public func GetAllGenericTys(ty: Ty): ArrayList<GenericsTy> {
 
 public func ReduceMultiTypeSubst(typeManager: TypeManager, tyVars: ArrayList<GenericsTy>,
     mts: MultiTypeSubst): MultiTypeSubst {
-    if (tyVars.isEmpty()) {
-        return MultiTypeSubst()
-    }
-    let mapping = mts.Clone()
-    // Upstream MultiTypeSubstUtils.cpp:226: cache per target, check every (key, target).
-    // In extend<Y> EnumTest<Y>, Y -> EnumTest<Y> is recursive, X -> EnumTest<Y> is not.
-    let gtysCache = HashMap<Ptr<Ty>, HashSet<Ptr<GenericsTy>>>()
-    var mapIdx: Int64 = 0
-    while (mapIdx < mts.entries.size) {
-        let tyVar = mts.entries.KeyAt(mapIdx)
-        let tys = mts.entries.ValueAt(mapIdx)
-        var tyIdx: Int64 = 0
-        while (tyIdx < tys.size) {
-            let ty = tys.ValueAt(tyIdx)
-            if (!gtysCache.contains(ty)) {
-                let gtys = HashSet<Ptr<GenericsTy>>()
-                for (genTy in GetAllGenericTys(ty.value)) {
-                    gtys.add(Ptr<GenericsTy>(genTy))
-                }
-                gtysCache[ty] = gtys
-            }
-            if (!gtysCache[ty].contains(tyVar)) {
-                tyIdx++
-                continue
-            }
-            if (let Some(targets) <- mapping.entries.get(tyVar)) {
-                targets.remove(ty)
-                if (targets.isEmpty()) {
-                    mapping.entries.remove(tyVar)
-                }
-            }
-            tyIdx++
-        }
-        mapIdx++
-    }
-
     let res = MultiTypeSubst()
     for (tyVar in tyVars) {
-        let targetTys = getDirectMappingTys(tyVar, mts)
-        removeMapping(mapping, tyVar)
-        if (!targetTys.IsEmpty()) {
-            res.PutAll(tyVar, targetTys)
+        let targets = getDirectMappingTys(tyVar, mts)
+        if (!targets.IsEmpty()) { res.PutAll(tyVar, targets) }
+    }
+    if (res.entries.isEmpty() || res.entries.size == mts.entries.size) { return res }
+
+    // Direct targets use the original map. Only the remaining keys can
+    // participate in the recursive substitution of those targets.
+    let mapping = MultiTypeSubst()
+    let gtysCache = HashMap<Ptr<Ty>, ArrayList<GenericsTy>>()
+    for (i in 0..mts.entries.size) {
+        let key = mts.entries.KeyAt(i)
+        if (containsGeneric(tyVars, key.value)) { continue }
+        let tys = mts.entries.ValueAt(i)
+        for (j in 0..tys.size) {
+            let ty = tys.ValueAt(j)
+            // A shared target may be recursive for one key but valid for another.
+            if (!gtysCache.contains(ty)) { gtysCache[ty] = GetAllGenericTys(ty.value) }
+            if (!containsGeneric(gtysCache[ty], key.value)) { mapping.Put(key.value, ty.value) }
         }
     }
-    mapIdx = 0
+    if (mapping.entries.isEmpty()) { return res }
+    var mapIdx: Int64 = 0
     while (mapIdx < res.entries.size) {
         let tys = res.entries.ValueAt(mapIdx)
         let targetRes = SubstTySet()

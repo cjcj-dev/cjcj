@@ -364,6 +364,7 @@ public class TypeCheckerImpl {
             if ((let Some(target) <- typeNode.GetTarget()) &&
                 (let Some(typeAliasDecl) <- (target as TypeAliasDecl)) &&
                 (let Some(aliasedType) <- typeAliasDecl.typeNode)) {
+                if (typeAliasDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) { return }
                 CheckInheritanceCycleHelper<T>(ctx, decl, aliasedType, path, extendDecl: extendDecl)
             } else if (let Some(target) <- typeNode.GetTarget()) {
                 match (target.checkFlag) {
@@ -387,9 +388,7 @@ public class TypeCheckerImpl {
                 if ((let Some(targetDecl) <- target) &&
                     (let Some(interfaceDecl) <- (targetDecl as InterfaceDecl))) {
                     match (interfaceDecl.checkFlag) {
-                        case InheritanceVisitStatus.VISITED =>
-                            CheckInheritanceCycleHelper<InterfaceDecl>(ctx, decl, inheritedType, path,
-                                extendDecl: Some(extendDecl))
+                        case InheritanceVisitStatus.VISITED => ()
                         case _ => CheckInheritanceCycleDFS(ctx, interfaceDecl, path,
                             extendDecl: Some(extendDecl))
                     }
@@ -419,9 +418,7 @@ public class TypeCheckerImpl {
                 let target = Ty.GetDeclPtrOfTy(inheritedType.GetTy())
                 if ((let Some(targetDecl) <- target) && targetDecl.IsNominalDecl()) {
                     match (targetDecl.checkFlag) {
-                        case InheritanceVisitStatus.VISITED =>
-                            CheckInheritanceCycleHelper<ClassLikeDecl>(ctx, decl, inheritedType, path,
-                                extendDecl: extendDecl)
+                        case InheritanceVisitStatus.VISITED => ()
                         case _ => CheckInheritanceCycleDFS(ctx, targetDecl, path, extendDecl: extendDecl)
                     }
                 } else {
@@ -474,20 +471,11 @@ public class TypeCheckerImpl {
             return None
         }
         let extends = typeManager.GetDeclExtends(decl)
+        if (extends.isEmpty()) { return None }
+        let args = typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), instantiateMap).typeArgs
         for (extendDecl in extends) {
-            let extendInstMap = GenerateTypeMapping(extendDecl, decl.GetTy().getOrThrow().typeArgs)
-            if (extendInstMap.entries.size != instantiateMap.entries.size) {
-                continue
-            }
-            var mapIdx: Int64 = 0
-            while (mapIdx < instantiateMap.entries.size) {
-                let tyVar = instantiateMap.entries.KeyAt(mapIdx)
-                let ty = instantiateMap.entries.ValueAt(mapIdx)
-                if (!extendInstMap.Contains(tyVar.value)) {
-                    extendInstMap.Put(tyVar.value, ty)
-                }
-                mapIdx++
-            }
+            if (!typeManager.CheckGenericDeclInstantiation(Some(extendDecl), args)) { continue }
+            let extendInstMap = GenerateTypeMapping(extendDecl, args)
             for (interfaceType in extendDecl.inheritedTypes) {
                 if (!Ty.IsTyCorrect(interfaceType.GetTy())) {
                     continue
@@ -617,52 +605,44 @@ public class TypeCheckerImpl {
 
     // C++ src/Sema/TypeChecker.cpp:2694-2722 TypeCheckerImpl::CheckInstDupSuperInterfacesEntry.
     public func CheckInstDupSuperInterfacesEntry(node: Node): Unit {
-        try (recorder = ProfileRecorder("Post TypeCheck", "CheckInstDupSuperInterfacesEntry")) {
-            let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
-            let visitor = Box<(Node) -> VisitAction>({ _: Node => VisitAction.WALK_CHILDREN })
-            visitor.value = { current: Node =>
-                match (current.astKind) {
-                    case ASTKind.PACKAGE =>
-                        if (let Some(pkg) <- (current as Package)) {
-                            for (file in pkg.files) {
-                                let _ = Walker(file, visitPre: visitor.value).Walk()
-                            }
-                            return VisitAction.STOP_NOW
-                        }
+        let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
+        let visitor = { current: Node =>
+            match (current.astKind) {
+                case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
+                    let typeNode = (current as Type).getOrThrow()
+                    if (!Ty.IsTyCorrect(typeNode.GetTy())) {
+                        return VisitAction.SKIP_CHILDREN
+                    }
+                    let typeTarget = GetRealTarget(typeNode.GetTarget())
+                    if ((let None <- typeTarget) || !typeTarget.getOrThrow().IsNominalDecl()) {
                         return VisitAction.WALK_CHILDREN
-                    case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
-                        let typeNode = (current as Type).getOrThrow()
-                        if (!Ty.IsTyCorrect(typeNode.GetTy())) {
-                            return VisitAction.SKIP_CHILDREN
-                        }
-                        let typeTarget = GetRealTarget(typeNode.GetTarget())
-                        if ((let None <- typeTarget) || !typeTarget.getOrThrow().IsNominalDecl()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        return CheckInstDupSuperInterfacesMemoized(
-                            typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
-                    case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
-                        let expr = (current as Expr).getOrThrow()
-                        if (!Ty.IsTyCorrect(expr.GetTy())) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        var target = GetRealTarget(expr.GetTarget())
-                        let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
-                        if ((let None <- target) || instTys.isEmpty()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        if (IsClassOrEnumConstructor(target.getOrThrow())) {
-                            target = target.getOrThrow().outerDecl
-                        }
-                        if ((let None <- target) || !target.getOrThrow().IsNominalDecl()) {
-                            return VisitAction.WALK_CHILDREN
-                        }
-                        return CheckInstDupSuperInterfacesMemoized(
-                            expr, target.getOrThrow(), instTys, true, memo)
-                    case _ => return VisitAction.WALK_CHILDREN
-                }
+                    }
+                    return CheckInstDupSuperInterfacesMemoized(
+                        typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
+                case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
+                    let expr = (current as Expr).getOrThrow()
+                    if (!Ty.IsTyCorrect(expr.GetTy())) {
+                        return VisitAction.WALK_CHILDREN
+                    }
+                    let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
+                    if (instTys.isEmpty()) { return VisitAction.WALK_CHILDREN }
+                    var target = GetRealTarget(expr.GetTarget())
+                    if (target.isNone()) { return VisitAction.WALK_CHILDREN }
+                    if (IsClassOrEnumConstructor(target.getOrThrow())) {
+                        target = target.getOrThrow().outerDecl
+                    }
+                    if ((let None <- target) || !target.getOrThrow().IsNominalDecl()) {
+                        return VisitAction.WALK_CHILDREN
+                    }
+                    return CheckInstDupSuperInterfacesMemoized(
+                        expr, target.getOrThrow(), instTys, true, memo)
+                case _ => return VisitAction.WALK_CHILDREN
             }
-            let _ = Walker(node, visitPre: visitor.value).Walk()
+        }
+        if (let Some(pkg) <- (node as Package)) {
+            for (file in pkg.files) { Walker(file, visitPre: visitor).Walk() }
+        } else {
+            Walker(node, localVisits: typeManager.IsBodyWorker(), visitPre: visitor).Walk()
         }
     }
 

@@ -186,6 +186,7 @@ public class ArenaFunctionInline {
         let allowTransitive = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2)
         let hasCaller = Array<Bool>(preserve.size, repeat: false)
         var changed = 0i64
+        let positions = Array<Int64>(preserve.size, repeat: -1)
         for (wave in InlineWaves(hasCaller)) {
             let ids = ArrayList<FuncId>()
             for (component in wave) {
@@ -213,9 +214,9 @@ public class ArenaFunctionInline {
                 for (depth in 0..3) {
                     let end = body.ExprCount()
                     if (expr == end) { break }
-                    let candidates = InlineCandidates(body, expr, end, fuel)
+                    let candidates = InlineCandidates(body, expr, end, fuel, bodies, finished)
                     expr = end
-                    for (current in candidates) {
+                    for ((current, _) in candidates) {
                         if (body.IsDeleted(current)) { continue }
                         if (depth != 0 && (transitive >= 32 ||
                             !CanRevisit(body, current, finished, allowTransitive))) { continue }
@@ -223,6 +224,7 @@ public class ArenaFunctionInline {
                             localEffects: Some(local), waveBodies: Some(bodies), fuel: Some(fuel),
                             fallbacks: Some(fallbackByCaller[Int64(id)]))
                         if (didInline) {
+                            fuel.Invalidate(id)
                             results[index]++
                             if (counted) { budgetCount++ }
                             if (depth != 0) { transitive++ }
@@ -241,18 +243,20 @@ public class ArenaFunctionInline {
                 }
             }
             if (width == 0) { continue }
-            if (width == 1) {
-                for (i in 0..ids.size) { visit(i, localEffects[0]) }
-            } else {
-                ArenaRunSlotWorkers(ids.size, jobs, { w =>
-                    { i: Int64 =>
-                        if (!graph.IsDirectRecursive(ids[i])) { visit(i, localEffects[w]) }
+            // Different SCCs at this depth only depend on finished waves.
+            // Within a cycle InlinePriority reads the current callee size, so
+            // preserve the old ascending function order inside each component.
+            for (i in 0..ids.size) { positions[Int64(ids[i])] = i }
+            ArenaRunSlotWorkers(wave.size, width, { w =>
+                { k: Int64 =>
+                    let component = wave[k]
+                    if (component.size > 1) { sort(component) }
+                    for (id in component) {
+                        let i = positions[Int64(id)]
+                        if (i >= 0) { visit(i, localEffects[w]) }
                     }
-                })
-                for (i in 0..ids.size) {
-                    if (graph.IsDirectRecursive(ids[i])) { visit(i, localEffects[0]) }
                 }
-            }
+            })
             for (local in localEffects) { effects.Merge(local) }
             for (i in 0..ids.size) {
                 let id = ids[i]
@@ -464,29 +468,40 @@ public class ArenaFunctionInline {
     }
 
     private func InlineCandidates(body: ChirFuncArena, start: ExprId, end: ExprId,
-        fuel: ArenaInlineFuelController): ArrayList<ExprId> {
-        let candidates = ArrayList<ExprId>()
+        fuel: ArenaInlineFuelController, bodies: Array<Option<ChirFuncArena>>,
+        finished: Array<Bool>): ArrayList<(ExprId, Int64)> {
+        let candidates = ArrayList<(ExprId, Int64)>()
         for (id in start..end) {
             if (body.IsDeleted(id)) { continue }
             let kind = ArenaKind(body, id)
-            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add(id) }
+            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add((id, 0)) }
         }
-        sort(candidates, by: { left: ExprId, right: ExprId =>
-            let leftScore = InlinePriority(body, left, fuel)
-            let rightScore = InlinePriority(body, right, fuel)
-            if (leftScore != rightScore) { rightScore.compare(leftScore) } else { left.compare(right) }
+        if (candidates.size < 2) { return candidates }
+        let loops = ArenaInlineLoopBlocks(body)
+        for (i in 0..candidates.size) {
+            let id = candidates[i][0]
+            candidates[i] = (id, InlinePriority(body, id, fuel, loops, bodies, finished, start != 0))
+        }
+        sort(candidates, by: { left: (ExprId, Int64), right: (ExprId, Int64) =>
+            if (left[1] != right[1]) { right[1].compare(left[1]) } else { left[0].compare(right[0]) }
         })
         candidates
     }
 
     private func InlinePriority(body: ChirFuncArena, expr: ExprId,
-        fuel: ArenaInlineFuelController): Int64 {
+        fuel: ArenaInlineFuelController, loops: Array<Bool>, bodies: Array<Option<ChirFuncArena>>,
+        finished: Array<Bool>, transitive: Bool): Int64 {
         let value = body.Operand(expr, 0)
         if (ArenaValueTag(value) != ARENA_FUNCTION) { return 0 }
         let target = body.ReadValue(value).meta
-        let source = pkg.GetBody(target)
+        // Substitution can expose other components in this wave. CanRevisit
+        // rejects such sites, so never read those bodies while sorting.
+        let index = Int64(target)
+        if (transitive && (index >= finished.size || !finished[index])) { return 0 }
+        let source: Option<ChirFuncArena> = if (index < bodies.size) { bodies[index] } else { None }
         let size = if (let Some(callee) <- source) { fuel.Cost(callee) } else { 1i64 }
-        let loop = ArenaInlineIsLoopBlock(body, body.ReadLink(expr).parent)
+        let parent = Int64(body.ReadLink(expr).parent)
+        let loop = parent < loops.size && loops[parent]
         // Loop sites dominate under constrained fuel, then smaller callees.
         (if (loop) { 1_000_000i64 } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
@@ -947,7 +962,7 @@ public class ArenaFunctionInline {
                 }
             }
         }
-        return FitsInlineSize(body, threshold, countDebug: false)
+        FitsInlineSize(body, threshold, countDebug: false)
     }
 
     private func FitsInlineSize(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true): Bool {

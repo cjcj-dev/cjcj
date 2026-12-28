@@ -4,6 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
+import cjcj::ast.Attribute as AstAttribute
 import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagnosticEngine, Position, SourceManager}
 import cjcj::option.GlobalOptions
 
@@ -84,6 +85,35 @@ private class ImportLookupTestServices <: CjoDiagnostics & CjoTypeManager {
 
 @Test
 public class ImportLookupFastPathTest {
+    @TestCase
+    func macroReExportCycleVisitsEachPackageOnce(): Unit {
+        let services = ImportLookupTestServices()
+        let mgr = ImportManager(services, services, GlobalOptions())
+        let root = Package("root")
+        let a = Package("a")
+        let b = Package("b")
+        let leaf = Package("leaf")
+        a.isMacroPackage = true
+        b.isMacroPackage = true
+        for (pkg in [root, a, b, leaf]) {
+            pkg.files.add(File())
+            mgr.AddImportedPackage(pkg)
+        }
+        for ((from, to) in [(root, a), (a, b), (b, a), (b, leaf), (a, leaf)]) {
+            let spec = ImportSpec()
+            spec.modifier = Modifier(TokenKind.PUBLIC, Position(1, 1, 1))
+            spec.EnableAttr(AstAttribute.PUBLIC)
+            from.files[0].imports.add(spec)
+            mgr.importedPackageNameMap[spec] = (to.fullPackageName, false)
+        }
+        let graph = DependencyGraph()
+        graph.AddDependenciesForPackage(mgr, root)
+        let deps = graph.GetDirectDependencyPackageDecls(mgr, root.fullPackageName)
+        @Assert(deps.size, 2)
+        @Expect(refEq(deps[0].srcPackage, a))
+        @Expect(refEq(deps[1].srcPackage, leaf))
+    }
+
     @TestCase
     public func binarySearchAddDeclIfMissingMatchesOracleAcrossDuplicatesTiesAndWidePositions(): Unit {
         let items = ArrayList<Decl>()

@@ -104,23 +104,30 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         if (let Some(path) <- opts.CheckedDirectoryPath(arg.value)) { opts.importPaths.add(path) }
         return handled()
     }
-    if (id == ID.PLUGIN_PATH) {
-        if (let Some(pluginPath) <- opts.CheckInputFilePath(arg.value)) {
-            let suffix = GetSharedLibraryExtension(opts.host.os)
-            if ("." + GetFileExtension(pluginPath) != suffix) {
-                Errorln(tr(
-                    "'" + arg.name + "' requires a dynamic library path with '" + suffix + "' suffix.",
-                    "'" + arg.name + "' 需要以 '" + suffix + "' 为后缀的动态库路径。"
-                ))
-                return handled(success: false)
-            }
-            opts.pluginPaths.add(pluginPath)
-            return handled()
+    if (id == ID.PLUGIN_OPTION) {
+        let raw = arg.value
+        let colon = raw.indexOf(":") ?? -1
+        let equals = raw.indexOf("=") ?? -1
+        if (colon <= 0 || equals <= colon + 1 || equals == raw.size - 1 ||
+            !IsPluginName(raw[..colon]) || !IsPluginName(raw[colon + 1..equals])) {
+            Errorln(tr(arg.name + " requires <id>:<key>=<value>.", arg.name + " 需要 <id>:<key>=<value>。"))
+            return handled(success: false)
         }
-        Errorln(tr(
-            "'" + arg.name + "' only accepts an existing dynamic library path.",
-            "'" + arg.name + "' 只接受已存在的动态库路径。"
-        ))
+        let pluginId = raw[..colon]
+        let values = opts.pluginOptions.get(pluginId) ?? HashMap<String, String>()
+        values[raw[colon + 1..equals]] = raw[equals + 1..]
+        opts.pluginOptions[pluginId] = values
+        return handled()
+    }
+    if (id == ID.PLUGIN_PATH) {
+        if (let Some(path) <- opts.CheckInputFilePath(arg.value)) {
+            if (["so", "dylib", "dll", "wasm"].contains(GetFileExtension(path))) {
+                opts.pluginPaths.add(path)
+                return handled()
+            }
+        }
+        Errorln(tr("--plugin requires an existing .so, .dylib, .dll or .wasm file.",
+            "--plugin 需要已存在的 .so、.dylib、.dll 或 .wasm 文件。"))
         return handled(success: false)
     }
     if (id == ID.COMMON_PART_CJO || id == ID.COMMON_PART_CHIR) {
@@ -1171,6 +1178,15 @@ public func ParseTargetTriple(opts: GlobalOptions, triple: String): Bool {
     else {
         Errorln("The environment \"" + envStr + "\" is not found or supported!")
         return false
+    }
+    return true
+}
+
+public func IsPluginName(name: String): Bool {
+    if (name.isEmpty()) { return false }
+    for (ch in name.toArray()) {
+        if (!(ch >= b'a' && ch <= b'z' || ch >= b'A' && ch <= b'Z' ||
+            ch >= b'0' && ch <= b'9' || ch == b'_' || ch == b'.' || ch == b'-')) { return false }
     }
     return true
 }

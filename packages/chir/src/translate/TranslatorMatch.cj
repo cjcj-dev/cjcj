@@ -917,7 +917,7 @@ extend Translator {
             sourceExpr: SourceExpr.MATCH_CASE)
         var caseIdx: Int64 = 0
         while (caseIdx < matchExpr.matchCases.size) {
-            if (caseIdx == wildcardIdx) {
+            if (caseIdx >= wildcardIdx || (branchInfos.get(caseIdx).map({ blocks => blocks.isEmpty() }) ?? true)) {
                 caseIdx++
                 continue
             }

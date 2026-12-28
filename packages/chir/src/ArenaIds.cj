@@ -159,18 +159,22 @@ func ArenaRequire(condition: Bool, message: String): Unit {
 }
 
 func ArenaIndex(index: UInt32, size: UInt32): Int64 {
-    ArenaRequire(index < size, "arena index out of bounds")
+    // Keep the diagnostic string off the hot path for every arena slot read.
+    if (index >= size) { throw IllegalArgumentException("arena index out of bounds") }
     return Int64(index)
 }
 
 func ArenaSpanIndex(span: ArenaSpan, index: UInt32, size: UInt32): UInt32 {
-    ArenaRequire(index < span.len && UInt64(span.start) + UInt64(span.len) <= UInt64(size), "arena span out of bounds")
-    return ArenaSpanIndex(span.start, index)
+    if (index >= span.len || UInt64(span.start) + UInt64(span.len) > UInt64(size)) {
+        throw IllegalArgumentException("arena span out of bounds")
+    }
+    // The entire span fits, so this offset is strictly below size.
+    return span.start + index
 }
 
 func ArenaSpanIndex(start: UInt32, index: UInt32): UInt32 {
     let offset = UInt64(start) + UInt64(index)
-    ArenaRequire(offset < UInt64(ARENA_INVALID_ID), "arena span index out of bounds")
+    if (offset >= UInt64(ARENA_INVALID_ID)) { throw IllegalArgumentException("arena span index out of bounds") }
     return UInt32(offset)
 }
 

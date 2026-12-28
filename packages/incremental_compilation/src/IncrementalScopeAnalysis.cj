@@ -228,17 +228,19 @@ private func LoadCacheInfo(path: String, mangledName2DeclMap: RawMangled2DeclMap
     return HashedASTLoader(data).TryDeserializeData(mangledName2DeclMap)
 }
 
+private type ImportedDeclarations = (ASTCache, RawMangled2DeclMap, SrcImportedDepMap, TypeMap, Bool)
+
 private class ImportPackageWalker {
     private let map: RawMangled2DeclMap
     private let srcImportedDeps: SrcImportedDepMap
+    private var canonical = true
 
     private init(map: RawMangled2DeclMap, srcImportedDeps: SrcImportedDepMap) {
         this.map = map
         this.srcImportedDeps = srcImportedDeps
     }
 
-    public static func Get(sourcePackage: Package, importManager: SemaImportManager):
-        (ASTCache, RawMangled2DeclMap, SrcImportedDepMap, TypeMap) {
+    public static func Get(sourcePackage: Package, importManager: SemaImportManager): ImportedDeclarations {
         let ret = ASTCache()
         let retMap = RawMangled2DeclMap()
         let srcImportedDeclDeps = SrcImportedDepMap()
@@ -269,7 +271,7 @@ private class ImportPackageWalker {
             }
             relations.CollectImportedDeclExtraRelation(decl)
         }
-        return (ret, retMap, srcImportedDeclDeps, relations)
+        return (ret, retMap, srcImportedDeclDeps, relations, walker.canonical)
     }
 
     private static func GetAllDecls(packageDecl: PackageDecl): ArrayList<Decl> {
@@ -281,21 +283,26 @@ private class ImportPackageWalker {
         return result
     }
 
-    private static func ReplaceTypeWithTyInMangleName(decl: Decl): Unit {
+    private func ReplaceTypeWithTyInMangleName(decl: Decl): Unit {
         if (NotIn(decl.astKind, [ASTKind.FUNC_DECL, ASTKind.VAR_DECL]) ||
-            decl.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.MACRO_FUNC) || !Ty.IsTyCorrect(decl.GetTy()) ||
+            decl.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.MACRO_FUNC) ||
             decl.rawMangleName == TO_ANY) {
             return
         }
-        let pos = decl.rawMangleName.lastIndexOf("$$")
-        CJC_ASSERT(pos.isSome())
-        decl.rawMangleName = decl.rawMangleName[0..pos.getOrThrow() + 2]
-        if (decl.astKind == ASTKind.FUNC_DECL) {
-            let funcTy = (decl.GetTy().getOrThrow() as FuncTy).getOrThrow()
-            decl.rawMangleName += funcTy.retTy.String()
-        } else {
-            decl.rawMangleName += decl.GetTy().getOrThrow().String()
+        // Runtime declarations can lack a source signature. Never truncate
+        // the name before both the delimiter and replacement type are known.
+        if (let Some(ty) <- decl.GetTy() && Ty.IsTyCorrect(ty) &&
+            let Some(pos) <- decl.rawMangleName.lastIndexOf("$$")) {
+            if (decl.astKind == ASTKind.VAR_DECL) {
+                decl.rawMangleName = decl.rawMangleName[0..pos + 2] + ty.String()
+                return
+            }
+            if (let Some(fn) <- (ty as FuncTy)) {
+                decl.rawMangleName = decl.rawMangleName[0..pos + 2] + fn.retTy.String()
+                return
+            }
         }
+        canonical = false
     }
 
     private func VisitTopLevel(decl: Decl): TopLevelDeclCache {
@@ -358,8 +365,8 @@ private class ImportPackageWalker {
 }
 
 private func TerminateAnalysisAndRollback(cache: CompilationCache, args: IncrementalScopeAnalysisArgs,
-    msg: String): IncreResult {
-    let imported = ImportPackageWalker.Get(args.srcPackage, args.importer)
+    msg: String, collected!: Option<ImportedDeclarations> = None): IncreResult {
+    let imported = collected ?? ImportPackageWalker.Get(args.srcPackage, args.importer)
     cache.curPkgASTCache.clear()
     for ((mangle, declCache) in args.astCacheInfo) { cache.curPkgASTCache[mangle] = declCache }
     cache.importedASTCache.clear()
@@ -450,11 +457,15 @@ public func IncrementalScopeAnalysis(args: IncrementalScopeAnalysisArgs): IncreR
         return TerminateAnalysisAndRollback(previousCache, args,
             "compile args changed, roll back to full compilation")
     }
-    if (ASTHasher.HashSpecs(args.srcPackage) != previousCache.specs) {
+    if (PackageInputHash(args.srcPackage) != previousCache.specs) {
         return TerminateAnalysisAndRollback(previousCache, args,
-            "package or import specs changed, roll back to full compilation")
+            "package, import specs or global assembly changed, roll back to full compilation")
     }
     let imported = ImportPackageWalker.Get(args.srcPackage, args.importer)
+    if (!imported[4]) {
+        return TerminateAnalysisAndRollback(previousCache, args,
+            "noncanonical imported signature, roll back to full compilation", collected: Some(imported))
+    }
     let diffResult = ASTDiff(ASTDiffArgs(previousCache, imported[0], imported[1], args.rawMangleName2DeclMap,
         args.astCacheInfo, args.fileMap, args.op))
     diffResult.changedDecls.Dump()

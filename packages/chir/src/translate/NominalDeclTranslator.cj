@@ -196,7 +196,8 @@ class NominalDeclTranslator {
                 annoInstances.clear()
                 break
             }
-            annoInstances.add(CustomAnnoInstance(annoClassDecl.identifier.GetRawText(), paramValues,
+            // Match the declaration's sourceName, including for backtick identifiers.
+            annoInstances.add(CustomAnnoInstance(annoClassDecl.identifier.Val(), paramValues,
                 TranslateLocation(element)))
         }
         let annoInfo = AnnoInfo(mangledName, annoInstances)

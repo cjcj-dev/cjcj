@@ -442,7 +442,6 @@ test('Linux->Windows final-stdlib cross-build stages MinGW libs, skips flatc .ex
   put(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
   put(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
   put(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
-  put(path.join(src, 'bounds/CMakeLists.txt'), 'bounds');
   put(path.join(src, 'pcre2/CMakeLists.txt'), 'pcre2');
   put(path.join(sdk, 'schema/StdAstFormat.fbs'), 'fbs');
   put(path.join(sdk, 'include/flatbuffers/StdAstFormat_generated.h'), 'hdr');
@@ -522,10 +521,10 @@ function loadReleaseWorkflow(name = 'release') {
 for (const [workflow, job, fragment] of [
   ['release', 'host-sdk-extras-tools-darwin-x64', 'tools,stdx,compiler'],
   ['release', 'host-sdk-extras-stdx-darwin-x64', 'repos stdx,compiler'],
-  ['release-host-sdk', 'stdlib-shard', 'runtime,cjcjRuntime,bounds,pcre2'],
+  ['release-host-sdk', 'stdlib-shard', 'runtime,cjcjRuntime,pcre2'],
   ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx,compiler'],
   ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx,compiler'],
-  ['release', 'cross-std-linux', 'runtime,cjcjRuntime,bounds,pcre2'],
+  ['release', 'cross-std-linux', 'runtime,cjcjRuntime,pcre2'],
 ]) {
   test(`parallel sources in ${job}`, () => {
     const step = loadReleaseWorkflow(workflow).jobs[job].steps.find(s => s.run?.includes(fragment));
@@ -542,21 +541,21 @@ test('parallel sources overlap, preserve overrides and propagate checkout failur
     if (process.argv.includes('fetch')) {
       fs.writeFileSync(dest + '/started', process.argv.at(-1));
       const deadline = Date.now() + 5000;
-      while (!['runtime','bounds','pcre2'].every(name => fs.existsSync(dest + '/../' + name + '/started'))) {
+      while (!['runtime','cjcj-runtime','pcre2'].every(name => fs.existsSync(dest + '/../' + name + '/started'))) {
         if (Date.now() > deadline) process.exit(1);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       }
     }
-    if (process.argv.includes('checkout') && process.env.FAIL_CHECKOUT && dest.endsWith('/bounds')) process.exit(2);
+    if (process.argv.includes('checkout') && process.env.FAIL_CHECKOUT && dest.endsWith('/cjcj-runtime')) process.exit(2);
   `, {mode: 0o755});
   for (const fail of ['', 'yes']) {
     const out = path.join(dir, fail || 'ok');
     const result = spawnSync(process.execPath, ['build/setup.mjs', 'sources', '--out', out,
-      '--repos', 'runtime,bounds,pcre2,compiler', '--override', `runtime=${sha}`, '--parallel'],
+      '--repos', 'runtime,cjcjRuntime,pcre2,compiler', '--override', `runtime=${sha}`, '--parallel'],
       {cwd: repo, encoding: 'utf8', env: {...process.env, PATH: `${dir}:${process.env.PATH}`, FAIL_CHECKOUT: fail}});
     if (fail) {
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /fetch bounds failed/);
+      assert.match(result.stderr, /fetch cjcjRuntime failed/);
     } else {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(fs.readFileSync(path.join(out, 'runtime/started'), 'utf8'), sha);

@@ -78,6 +78,25 @@ export function verifyInstalledTools({
     log('PASS tool ' + command);
     checked.push(name);
   }
+  // Only host SDKs and packages after npm install contain HLE's cjbind.
+  // Exercise the actual HLE arguments without requiring network access.
+  const cjbind = ['tools/share/hle/dtsparser', 'tools/dtsparser']
+    .map(dir => path.join(sdk, dir, 'node_modules/.bin/cjbind' + platform.exe))
+    .find(file => exists(file));
+  if (cjbind) {
+    const header = path.resolve(cwd, 'cjbind-smoke.h');
+    const output = path.resolve(cwd, 'cjbind-smoke.cj');
+    fs.writeFileSync(header, 'int add(int x, int y);\n');
+    fs.rmSync(output, { force: true });
+    const args = ['--auto-cstring', '--array-pointers-in-args', '--no-layout-test',
+      '--no-detect-include-path', '-p', 'probe', '-o', output, header, '--'];
+    checkedStdout('TOOL_SMOKE', 'cjbind', exec(cjbind, args, { cwd, env, encoding: 'utf8', timeout: 120000 }));
+    const binding = fs.readFileSync(output, 'utf8');
+    if (!/^package probe\s+foreign func add\s*\(/m.test(binding))
+      throw Error('TOOL_SMOKE cjbind: unexpected binding\n' + binding);
+    log('PASS tool cjbind');
+    checked.push('cjbind');
+  }
   return checked;
 }
 

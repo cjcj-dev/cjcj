@@ -481,6 +481,7 @@ public class StructInheritanceChecker {
             return VisitAction.SKIP_CHILDREN
         })
         walker.Walk()
+        let localCount = extendDecls.size
         for (decl in GetAllNeedCheckExtended()) {
             if (!decl.TestAttr(Attribute.IS_BROKEN) && Ty.IsTyCorrect(decl.GetTy()) && IsExtendVisibleInCurpkg(decl)) {
                 extendDecls.add(decl)
@@ -491,6 +492,23 @@ public class StructInheritanceChecker {
         }
         for (decl in extendDecls) {
             CheckMembersWithInheritedDecls(decl)
+        }
+        // A different extension may supply the interface. Wait for all implementations.
+        for (i in 0..localCount) {
+            let ext = extendDecls[i]
+            let ty = ext.GetTy() ?? continue
+            if (!ty.IsStruct() || !ty.IsImmutableType()) { continue }
+            for (member in ext.members) {
+                if (!member.IsFunc() || !member.TestAttr(Attribute.MUT) ||
+                    member.TestAttr(Attribute.INTERFACE_IMPL)) { continue }
+                let modifiers = member.GetModifiersOrNone() ?? continue
+                for (modifier in modifiers) {
+                    if (modifier.modifier == TokenKind.MUT) {
+                        DiagnoseRefactor(diag, DiagKindRefactor.sema_invalid_mut_modifier_extend_of_struct,
+                            modifier, ty.String()).Emit()
+                    }
+                }
+            }
         }
         CheckAllUpperBoundsConfliction()
         CheckInstDupFuncsInNominalDecls(this)
@@ -697,9 +715,16 @@ public class StructInheritanceChecker {
                 if (let Some(currentPkg) <- curFile.curPackage) {
                     RemoveInvisibleMember(allVisibleMember, currentPkg.fullPackageName)
                 }
+                let applicable = typeManager.CheckExtendWithConstraint(baseTy, Some(extendDecl))
+                allVisibleMember.RemoveIf({ entry =>
+                    let isProp = entry.decl.map({ d => d.astKind == ASTKind.PROP_DECL }) ?? false
+                    if (isProp) { entry.extendDecl = Some(extendDecl) }
+                    isProp && !applicable
+                })
                 MergeInheritedMembers(members, allVisibleMember, baseTy)
             }
         }
+        for (entry in members.OrderedEntries()) { entry.signature.extendDecl = None }
         return members
     }
 
@@ -1176,7 +1201,8 @@ public class StructInheritanceChecker {
                             }
                         }
                     }
-                    let needUpdateTy = bothInterfaceMember && AreReturnTypesCompatible(childFuncTy, parentFuncTy)
+                    let needUpdateTy = bothInterfaceMember && (!parentAbstract || childAbstract) &&
+                        AreReturnTypesCompatible(childFuncTy, parentFuncTy)
                     hasConsistentReturnTy = hasConsistentReturnTy || needUpdateTy
                     if (needUpdateTy) {
                         updated.ty = parentFuncTy
@@ -1199,6 +1225,24 @@ public class StructInheritanceChecker {
         if (!typeManager.IsTyEqual(parentTy, childTy)) {
             SetPossibleInconsistentType(parent, child, inconsistentTypes)
         }
+    }
+
+    private func AcceptsConstraints(required: MemberSignature, candidate: MemberSignature): Bool {
+        let req = required.decl.getOrThrow()
+        let impl = candidate.decl.getOrThrow()
+        if (req.IsConst() && !impl.IsConst()) { return false }
+        if (required.upperBounds.size != candidate.upperBounds.size) { return false }
+        if (required.upperBounds.isEmpty()) { return true }
+        let mapping = typeManager.GenerateGenericMappingFromGeneric(req, impl)
+        for (i in 0..candidate.upperBounds.size) {
+            for (bound in candidate.upperBounds[i].values) {
+                if (bound.IsAny()) { continue }
+                if (!required.upperBounds[i].values.any({ ty =>
+                    typeManager.IsSubtype(typeManager.GetInstantiatedTy(ty, mapping), bound)
+                })) { return false }
+            }
+        }
+        return true
     }
 
     public func UpdateInheritedMemberIfNeeded(
@@ -1225,6 +1269,17 @@ public class StructInheritanceChecker {
             if (parentDecl.astKind != childDecl.astKind || !SameModalInputs(parentDecl, childDecl)) {
                 continue
             }
+            let bothInterfaces = InterfaceOuter(parentDecl).isSome() && InterfaceOuter(childDecl).isSome()
+            let parentDefault = parent.hasInheritedDefault || HasDefaultImpl(parentDecl)
+            let childDefault = child.hasInheritedDefault || HasDefaultImpl(childDecl)
+            let conflict = if (inheritedInterfaces) {
+                parent.shouldBeImplemented || child.shouldBeImplemented || (parentDefault && childDefault)
+            } else if (childDecl.TestAttr(Attribute.ABSTRACT)) {
+                parent.shouldBeImplemented
+            } else {
+                !IsRelationExtend(child) && parentDefault && HasDefaultImpl(childDecl)
+            }
+            var replaceParent = parentDecl.TestAttr(Attribute.ABSTRACT) || !childDecl.TestAttr(Attribute.ABSTRACT)
             var shouldUpdate = true
             var inconsistentType = needImplement && TyOptionsDiffer(parent.ty, child.ty)
             if (parentDecl.IsFunc()) {
@@ -1252,6 +1307,22 @@ public class StructInheritanceChecker {
                     inconsistentTypes
                 )
                 inconsistentType = inconsistentType && !consistent
+                if (shouldUpdate && bothInterfaces && (inheritedInterfaces ||
+                    parentDecl.TestAttr(Attribute.ABSTRACT) || childDecl.TestAttr(Attribute.ABSTRACT))) {
+                    let required = if (replaceParent) { parent } else { child }
+                    let candidate = if (replaceParent) { child } else { parent }
+                    if (!AcceptsConstraints(required, candidate)) {
+                        if (required.decl.getOrThrow().TestAttr(Attribute.ABSTRACT) &&
+                            AreReturnTypesCompatible(FuncTyFromOption(candidate.ty).getOrThrow(),
+                                FuncTyFromOption(required.ty).getOrThrow()) && AcceptsConstraints(candidate, required)) {
+                            replaceParent = !replaceParent
+                            updated.ty = child.ty
+                        } else {
+                            if (conflict) { entry.signature.shouldBeImplemented = true }
+                            shouldUpdate = false
+                        }
+                    }
+                }
             } else if (parentDecl.astKind == ASTKind.PROP_DECL) {
                 // Both have the same mode here. A different type is a conflict, not an override.
                 ComputeInconsistentPropTypes(child, parent, inconsistentTypes)
@@ -1266,8 +1337,21 @@ public class StructInheritanceChecker {
             if (shouldUpdate) {
                 // A more specific modal default stays selected, whichever interface is merged first.
                 let keepParent = OverridesModalDefault(parent, childDecl)
-                if ((parentDecl.TestAttr(Attribute.ABSTRACT) || !childDecl.TestAttr(Attribute.ABSTRACT)) && !keepParent) {
+                if (replaceParent && !keepParent) {
                     entry.signature = updated.Clone()
+                }
+                entry.signature.hasInheritedDefault = inheritedInterfaces && (parentDefault || childDefault)
+                if (parentDecl.astKind == ASTKind.PROP_DECL && (inheritedInterfaces ||
+                    (bothInterfaces && parent.extendDecl.isSome() && child.extendDecl.isSome()))) {
+                    let first = (parentDecl as PropDecl).getOrThrow()
+                    let second = (childDecl as PropDecl).getOrThrow()
+                    if (first.isVar != second.isVar) {
+                        entry.signature.conflictingProp = if (replaceParent) { first } else { second }
+                    } else if (parent.conflictingProp.isSome()) {
+                        entry.signature.conflictingProp = parent.conflictingProp
+                    } else {
+                        entry.signature.conflictingProp = child.conflictingProp
+                    }
                 }
                 entry.signature.replaceOther = true
                 if (needImplement && (!parent.inconsistentTypes.IsEmpty() || inconsistentType)) {
@@ -1293,8 +1377,7 @@ public class StructInheritanceChecker {
                     entry.signature.shouldBeImplemented = !modalConflicts.isEmpty()
                 } else {
                     // A member of the declaration itself or of its superclass implements whatever was inherited.
-                    entry.signature.shouldBeImplemented = (entry.signature.isInheritedInterface || !relationExtend) &&
-                        childDecl.TestAttr(Attribute.DEFAULT) && parentDecl.TestAttr(Attribute.DEFAULT)
+                    entry.signature.shouldBeImplemented = conflict
                 }
                 entry.signature.modalConflicts.clear()
                 entry.signature.modalConflicts.add(all: modalConflicts)
@@ -1453,6 +1536,15 @@ public class StructInheritanceChecker {
         }
     }
 
+    private func DiagnosePropertyConflict(site: Decl, other: PropDecl): Unit {
+        let kind = if (other.isVar) {
+            DiagKindRefactor.sema_property_have_same_declaration_in_inherit_mut
+        } else {
+            DiagKindRefactor.sema_property_have_same_declaration_in_inherit_immut
+        }
+        DiagnoseRefactor(diag, kind, site, arguments: [other.identifier.Val()]).Emit()
+    }
+
     private func DiagnoseForInheritedInterfaces(interfaceSig: MemberSignature, implDecls: MemberMap): Unit {
         if (let Some(interfaceDecl) <- interfaceSig.decl) {
             for (child in implDecls.Get(interfaceDecl.identifier.Val())) {
@@ -1463,6 +1555,10 @@ public class StructInheritanceChecker {
                     }
                     if (interfaceDecl.astKind == ASTKind.PROP_DECL) {
                         if (CheckPropImplRelation(interfaceSig, child)) {
+                            if (let Some(other) <- child.conflictingProp) {
+                                DiagnosePropertyConflict(checkingDecls[checkingDecls.size - 1], other)
+                                continue
+                            }
                             CheckInheritanceForInterface(interfaceSig, child)
                             CheckPropertyInheritance(interfaceSig, child)
                         } else {
@@ -1647,7 +1743,9 @@ public class StructInheritanceChecker {
             let isAbstractClass = structDecl.TestAttr(Attribute.ABSTRACT) && structDecl.astKind == ASTKind.CLASS_DECL
             let isAbstractDecl = isAbstractClass || structDecl.astKind == ASTKind.INTERFACE_DECL
             let isStaticAbsMember = memberDecl.TestAttr(Attribute.STATIC) && memberDecl.TestAttr(Attribute.ABSTRACT)
-            if (memberDecl.TestAttr(Attribute.ABSTRACT) && !isAbstractDecl) {
+            if (let Some(other) <- member.conflictingProp) {
+                DiagnosePropertyConflict(structDecl, other)
+            } else if (memberDecl.TestAttr(Attribute.ABSTRACT) && !isAbstractDecl) {
                 unimplementedMembers.add(member.Clone())
             } else if (member.shouldBeImplemented) {
                 DiagnoseRefactor(diag, DiagKindRefactor.sema_interface_member_must_be_implemented, structDecl, arguments: [DeclKindText(memberDecl), entry.name, structName]).Emit()

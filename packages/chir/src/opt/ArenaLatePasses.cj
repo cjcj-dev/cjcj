@@ -1159,6 +1159,10 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
         }
         return matchId
     }
+    // A legacy plugin may rebuild the directory without the moduleAsm field.
+    if (!after.wireMetadata.hasModuleAsm && after.moduleInlineAsms.isEmpty()) {
+        after.moduleInlineAsms.add(all: before.moduleInlineAsms)
+    }
     after.nativeTypeGuards = before.nativeTypeGuards
     after.importsInitFunc = if (before.importsInitFunc != ARENA_INVALID_ID) {
         Rebind(before.importsInitFunc) ?? ARENA_INVALID_ID

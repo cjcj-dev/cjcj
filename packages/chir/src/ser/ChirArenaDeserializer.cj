@@ -28,6 +28,7 @@ public class ChirArenaDeserializer {
         ArenaRequire(!files.isEmpty(), "missing common CHIR file")
         let common = CommonArenaDirectory()
         let bodies = ArrayList<ChirFuncArena>()
+        let moduleAsm = ArrayList<String>()
         var first: Option<ChirArenaWirePackage> = None
         var last: Option<ChirArenaWirePackage> = None
         for (file in files) {
@@ -38,11 +39,13 @@ public class ChirArenaDeserializer {
             if (first.isNone()) { first = Some(part) }
             last = Some(part)
             bodies.add(all: part.functions)
+            moduleAsm.add(all: part.moduleAsm)
         }
         let header = first.getOrThrow()
         let tail = last.getOrThrow()
         let types = common.types
         let wire = ChirArenaWirePackage(header.name, types, bodies.toArray(), access: header.access,
+            moduleAsm: moduleAsm.toArray(),
             phase: tail.phase, path: header.path, initFunc: tail.initFunc, literalInit: tail.literalInit,
             globals: Array<GlobalId>(Int64(types.GlobalCount()), { i => UInt32(i) }),
             definitions: Array<DefId>(Int64(types.DefinitionCount()), { i => UInt32(i) }))
@@ -411,7 +414,10 @@ private class ArenaWireDecoder {
         }
         ArenaRequire(liveExpressions.size == Int64(exprs.count), "unowned CR01 expression")
         let path = if (let Some(p) <- pkg.GetPointer(CHIRFB_CHIR_PACKAGE_VT_PATH)) { FlatBufferString(data, p).str() } else { "" }
+        let moduleAsm = pkg.GetModuleAsm()
+        if (moduleAsm.isSome()) { metadata.hasModuleAsm = true }
         let result = ChirArenaWirePackage(pkg.GetName().getOrThrow().str(), types, bodies.toArray(), globals: globals.toArray(),
+            moduleAsm: WireOffsets(moduleAsm).map({ p => FlatBufferString(data, p).str() }),
             definitions: defIds, initFunc: F(pkg.GetPackageInitFunc()), literalInit: F(pkg.GetPackageLiteralInitFunc()),
             access: pkg.GetPkgAccessLevel(), phase: pkg.GetPhase(), path: path)
         result.metadata = metadata
@@ -652,6 +658,7 @@ private class ArenaWireDecoder {
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
         row.attrBits = LoadedAttributes(val.GetBase().getOrThrow().GetAttributes())
+        row.attrHigh = val.GetBase().getOrThrow().GetAttributesHigh()
         row.defined = fn.GetBody() != 0
         row.kind = fn.GetFuncKind()
         row.isCFFIWrapper = fn.GetIsCFFIWrapper()
@@ -686,7 +693,7 @@ private class ArenaWireDecoder {
             if (a.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && a.present) { row.sourceSignature = UInt32(a.bits) }
             if (a.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO) { row.linkage = UInt8(a.bits) }
         }
-        if (fn.GetIsFastNative()) { row.attrHigh = arenaFastNativeHighBit }
+        if (fn.GetIsFastNative()) { row.attrHigh |= arenaFastNativeHighBit }
         metadata.funcs[F(id)] = extra
         types.SetFunction(F(id), row)
     }
@@ -704,6 +711,7 @@ private class ArenaWireDecoder {
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
         row.attrBits = LoadedAttributes(v.GetBase().getOrThrow().GetAttributes())
+        row.attrHigh = v.GetBase().getOrThrow().GetAttributesHigh()
         let initId = raw.GetInitializer()
         if (initId != 0) {
             let fn = funcIds.contains(initId)
@@ -734,6 +742,7 @@ private class ArenaWireDecoder {
         row.packageName = S(base.GetPackageName())
         row.typeId = OptionalType(base.GetType())
         row.attrBits = LoadedAttributes(base.GetBase().getOrThrow().GetAttributes())
+        row.attrHigh = base.GetBase().getOrThrow().GetAttributesHigh()
         row.genericDecl = D(base.GetGenericDecl())
         row.methods = types.StoreDeclarationIds(WireIds(base.GetMethods()).map({ f => F(f) }))
         row.staticMembers = types.StoreDeclarationIds(WireIds(base.GetStaticMemberVars()).map({ g => G(g) }))
@@ -745,6 +754,7 @@ private class ArenaWireDecoder {
             member.linkageName = S(raw.GetRawMangledName())
             member.typeId = T(raw.GetType())
             member.attrBits = LoadedAttributes(raw.GetAttributes())
+            member.attrHigh = raw.GetAttributesHigh()
             member.initializer = F(raw.GetInitializerFunc())
             member.owner = D(raw.GetOuterDef())
             var m = Extra(raw.GetAnnoInfo())
@@ -767,6 +777,7 @@ private class ArenaWireDecoder {
                 entry.returnType = T(method.GetReturnType())
                 entry.implementation = F(method.GetInstance())
                 entry.attrBits = method.GetAttributes()
+                entry.attrHigh = method.GetAttributesHigh()
                 entry.genericParams = types.StoreDeclarationIds(WireIds(method.GetMethodGenericTypeParams()).map({ t => T(t) }))
                 types.AddVirtualMethod(entry)
             }))
@@ -970,7 +981,7 @@ private class WireBodyDecoder {
         let v = dec.ValueBase(wire)
         let base = v.GetBase().getOrThrow()
         values[wire] = id
-        body.SetValueMetadata(id, dec.OptionalType(v.GetType()), base.GetAttributes(), 0, name: dec.S(v.GetIdentifier()),
+        body.SetValueMetadata(id, dec.OptionalType(v.GetType()), base.GetAttributes(), base.GetAttributesHigh(), name: dec.S(v.GetIdentifier()),
             sourceName: source, loc: body.EncodeLocation(WireLocation(base.GetLoc())))
         let annos = dec.Annotations(base, { l => body.EncodeLocation(l) })
         if (annos.size > 0) { body.SetValueAnnotations(id, annos) }
@@ -1060,7 +1071,7 @@ private class WireBodyDecoder {
             payload: Payload(pos, tag))
         ArenaRequire(id == exprs[wire], "CR01 expression reservation mismatch")
         if (groups.size > 0) { body.SetOwnedGroups(id, groups) }
-        body.SetExprAttributes(id, base.GetAttributes(), 0)
+        body.SetExprAttributes(id, base.GetAttributes(), base.GetAttributesHigh())
         let annos = dec.Annotations(base, { l => body.EncodeLocation(l) })
         if (annos.size > 0) { body.SetExprAnnotations(id, annos) }
     }
@@ -1116,6 +1127,9 @@ private class WireBodyDecoder {
             case 21 => [names(PackageFormat_StoreElementByName(data, pos).GetFieldNames())]
             case 22 => WireWords(PackageFormat_StoreElementRef(data, pos).GetPath())
             case 23 => [overflow(PackageFormat_UnaryExpressionBase(data, pos).GetOverflowStrategy())]
+            case 24 =>
+                let raw = PackageFormat_InlineAsm(data, pos)
+                [UInt64(dec.S(raw.GetAsmTemplate())), UInt64(dec.S(raw.GetConstraints())), raw.GetFlags()]
             case _ => throw IllegalArgumentException("unknown CR01 expression tag")
         }
     }
@@ -1125,7 +1139,7 @@ private let readWireOpcodes = BuildReadWireOpcodes()
 
 private func BuildReadWireOpcodes(): HashMap<UInt8, (ExprKind, UInt8)> {
     let result = HashMap<UInt8, (ExprKind, UInt8)>()
-    for (i in 1..ExprKindIndex(ExprKind.EXCLAVE) + 1) {
+    for (i in 1..ExprKindIndex(ExprKind.INLINE_ASM) + 1) {
         let kind = ArenaExprKind(UInt8(i))
         if (kind == ExprKind.FORIN_RANGE || kind == ExprKind.FORIN_ITER || kind == ExprKind.FORIN_CLOSED_RANGE ||
             kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC) { continue }

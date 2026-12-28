@@ -3,7 +3,8 @@ package cjcj::frontend_tool
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, CompilerInvocation, DiagnosticEngine, GlobalOptions,
     WithCodeGenBackend}
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, OptimizationLevel, ShouldOptimizeFrontendLoops}
+import cjcj::option.{ArchType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops, TempFileManager}
+import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -27,6 +28,51 @@ private class RecordingBackend <: CodeGenBackend {
 
 @Test
 class FrontendToolTest {
+    @TestCase
+    func incrementalFallbackDisablesBackendReuseToo(): Unit {
+        let opts = GlobalOptions()
+        opts.enIncrementalCompilation = true
+        opts.target.arch = ArchType.WASM32
+        opts.target.os = OSType.JS
+        ConfigureIncrementalCompilation(opts)
+        @Expect(!opts.enIncrementalCompilation)
+        opts.target.arch = ArchType.X86_64
+        opts.target.os = OSType.LINUX
+        opts.freestanding = true
+        opts.enIncrementalCompilation = true
+        ConfigureIncrementalCompilation(opts)
+        @Expect(!opts.enIncrementalCompilation)
+        opts.freestanding = false
+        opts.enIncrementalCompilation = true
+        ConfigureIncrementalCompilation(opts)
+        @Expect(NeedCreateIncrementalCompilerInstance(opts))
+    }
+
+    @TestCase
+    func noChangeRequiresAnIdenticalPublishedInterface(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.output = root + "/libaudit.a"
+            opts.SetCompilationCachedPath()
+            opts.saveTemps = true
+            opts.tempFolderPath = root
+            @Assert(TempFileManager.Instance().Init(opts, false))
+            let cached = opts.GenerateCachedPathName("audit", ".cjo")
+            let published = root + "/audit.cjo"
+            File.writeTo(cached, "new".toArray())
+            @Expect(!PublishedCjoMatchesCache(opts, "audit"))
+            File.writeTo(published, "old".toArray())
+            @Expect(!PublishedCjoMatchesCache(opts, "audit"))
+            File.writeTo(published, "new".toArray())
+            @Expect(PublishedCjoMatchesCache(opts, "audit"))
+            File.writeTo(cached, "n".toArray())
+            @Expect(!PublishedCjoMatchesCache(opts, "audit"))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
     @TestCase
     func codegenForwardsIncrementalStateAndBackendFailure(): Unit {
         let invocation = CompilerInvocation()

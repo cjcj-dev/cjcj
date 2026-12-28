@@ -3,13 +3,15 @@ package cjcj::macro_pkg
 import std.collection.ArrayList
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 
-// MacroMsgFormat_generated.h:329-1242. Each CreateX mirrors the generated
-// signature, table width, slot index, scalar default, struct alignment, and
-// add order. Empty struct byte lists and zero offsets represent C++ nullptr.
+// MacroMsgFormat_generated.h:329-1242. Empty struct byte lists and zero
+// offsets represent C++ nullptr. The self-hosted worker also accepts optional
+// trailing fields for single quotes and qualified macro names.
 
 public func CreateToken(builder: FlatBufferBuilder, kind: UInt8, value: FlatBufferOffset,
-    begin: ArrayList<UInt8>, end: ArrayList<UInt8>, delimiterNum: UInt32): FlatBufferOffset {
-    builder.StartTable(5)
+    begin: ArrayList<UInt8>, end: ArrayList<UInt8>, delimiterNum: UInt32, singleQuote!: Bool = false): FlatBufferOffset {
+    // Optional trailing slots preserve self-host metadata and are ignored by the SDK.
+    builder.StartTable(6)
+    builder.AddBool(5, singleQuote, defaultValue: false)
     builder.AddU32(4, delimiterNum, defaultValue: 1u32)
     builder.AddStruct(3, end, 4)
     builder.AddStruct(2, begin, 4)
@@ -72,8 +74,9 @@ public func CreateMacroCall(builder: FlatBufferBuilder, id: FlatBufferOffset,
     parentNames: FlatBufferOffset, childMsges: FlatBufferOffset,
     methodName: FlatBufferOffset, packageName: FlatBufferOffset,
     libPath: FlatBufferOffset, begin: ArrayList<UInt8>,
-    end: ArrayList<UInt8>): FlatBufferOffset {
-    builder.StartTable(11)
+    end: ArrayList<UInt8>, fullName!: FlatBufferOffset = 0u32): FlatBufferOffset {
+    builder.StartTable(12)
+    builder.AddOffset(11, fullName)
     builder.AddStruct(10, end, 4)
     builder.AddStruct(9, begin, 4)
     builder.AddOffset(8, libPath)

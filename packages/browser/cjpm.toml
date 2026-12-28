@@ -20,6 +20,7 @@
   "cjcj::codegen" = { path = "../codegen" }
   "cjcj::frontend" = { path = "../frontend" }
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
+  "cjcj::lex" = { path = "../lex" }
   "cjcj::lltext" = { path = "../lltext" }
   "cjcj::option" = { path = "../option" }
   "cjcj::sema" = { path = "../sema" }

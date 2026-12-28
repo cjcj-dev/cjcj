@@ -8,6 +8,47 @@ import std.unittest.testmacro.*
 @Test
 class ArenaInlineFuelTest {
     @TestCase
+    func invalidationRecomputesCostAfterBodyGrowth(): Unit {
+        let f = OptPackageFixture()
+        let caller = f.Fn("caller")
+        let fuel = ArenaInlineFuelController(10)
+        let literal = ArenaOptLiteral(caller.body, f.int, LiteralKind.INT, bits: 1)
+        caller.body.AppendExpr(caller.entry, ExprKind.CONSTANT, [literal], result: caller.Value(f.int))
+        @Expect(fuel.Cost(caller.body), 1)
+        caller.Exit(caller.entry)
+        fuel.Invalidate(caller.id)
+        @Expect(fuel.Cost(caller.body), 2)
+    }
+
+    @TestCase
+    func loopPriorityExcludesEntryAndExitAndPreservesSiteOrder(): Unit {
+        let f = OptPackageFixture()
+        let small = f.Fn("small")
+        small.Exit(small.entry)
+        small.Verify()
+        let caller = f.Fn("caller")
+        let loop = caller.Block()
+        let done = caller.Block()
+        let before = caller.Apply(caller.entry, small.id)
+        caller.Jump(caller.entry, loop)
+        let first = caller.Apply(loop, small.id)
+        let second = caller.Apply(loop, small.id)
+        caller.body.AppendExpr(loop, ExprKind.BRANCH,
+            [caller.Value(f.bool), caller.Target(loop), caller.Target(done)], payload: [0u64])
+        let after = caller.Apply(done, small.id)
+        caller.Exit(done)
+        caller.Verify()
+
+        let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(fuelBudget: 1))
+        @Expect(pass.RunOnPackage(), 1)
+        @Expect(!caller.body.IsDeleted(before))
+        @Expect(caller.body.IsDeleted(first))
+        @Expect(!caller.body.IsDeleted(second))
+        @Expect(!caller.body.IsDeleted(after))
+        caller.Verify()
+    }
+
+    @TestCase
     func tightFuelPrefersLoopAndSmallCallees(): Unit {
         let f = OptPackageFixture()
         let small = f.Fn("small")
@@ -26,6 +67,7 @@ class ArenaInlineFuelTest {
         let done = caller.Block()
         caller.body.AppendExpr(caller.entry, ExprKind.BRANCH,
             [caller.Value(f.bool), caller.Target(header), caller.Target(done)], payload: [0u64])
+        let outside = caller.Apply(done, small.id)
         let largeCall = caller.Apply(header, large.id)
         let smallCall = caller.Apply(header, small.id)
         caller.Jump(header, body)
@@ -35,6 +77,7 @@ class ArenaInlineFuelTest {
 
         let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(fuelBudget: 1))
         @Expect(pass.RunOnPackage(), 1)
+        @Assert(!caller.body.IsDeleted(outside))
         @Assert(caller.body.IsDeleted(smallCall))
         @Assert(!caller.body.IsDeleted(largeCall))
         let reports = pass.GetFallbackDiagnostics()

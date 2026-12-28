@@ -275,6 +275,8 @@ public class CGModule {
         return value
     }
 
+    func HasPendingTypeInfos(): Bool { arenaLLVMDecls?.HasPendingTypeInfos() ?? false }
+
     public func GenTypeInfo(): Unit {
         arenaLLVMDecls?.DrainTypeInfos(diBuilder: diBuilder)
     }

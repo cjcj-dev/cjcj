@@ -12,3 +12,7 @@ world sync {
 world incompatible {
     export missing: async func();
 }
+
+world clock {
+    export check-clock: async func() -> u32;
+}

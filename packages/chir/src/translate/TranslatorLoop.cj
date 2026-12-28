@@ -37,14 +37,26 @@ extend Translator {
         let source = CurrentBlock()
         let isForIn = refLoop.astKind == ASTKind.FOR_IN_EXPR && delayExitSignal.isSome()
         let terminator = if (isForIn) {
-            // EXIT belongs to the target loop's body, even for a jump out of a nested loop.
-            let group = emit.body.ReadBlock(loop.onContinue).group
+            // Each crossed for-in consumes a level in its condition and another
+            // in its continuation. Exit the innermost group first.
+            let targetGroup = emit.body.ReadBlock(loop.onContinue).group
+            var group = targetGroup
+            var level = if (expr.isBreak) { 1i64 } else { 0i64 }
+            for (i in 0..blockGroupStack.size) {
+                let current = blockGroupStack[blockGroupStack.size - i - 1]
+                if (current == targetGroup) { break }
+                let owner = emit.body.ReadGroup(current).ownerExpr
+                if (owner != ARENA_INVALID_ID && emit.IsForIn(owner)) {
+                    if (group == targetGroup) { group = current }
+                    level += 2
+                }
+            }
             if (finallyContext.size > depth || emit.body.ReadBlock(source).group != group) {
                 let resume = emit.CreateBlock(group)
                 RouteControlExit(source, resume, depth)
                 currentBlock = resume
             }
-            UpdateDelayExitSignal(if (expr.isBreak) { 1 } else { 0 })
+            UpdateDelayExitSignal(level)
             emit.CreateExit(None, CurrentBlock())
         } else {
             let target = if (expr.isBreak) { loop.onBreak } else { loop.onContinue }

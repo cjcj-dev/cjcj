@@ -24,11 +24,16 @@
 
 namespace llvm {
 
+class DataLayout;
 class DominatorTree;
 class Function;
 class Module;
 class TargetTransformInfo;
 class TargetLibraryInfo;
+class Type;
+
+/// Compare allocation size and managed field offsets for sret registration.
+bool hasCompatibleSRetLayout(Type *SlotTy, Type *SRetTy, const DataLayout &DL);
 
 struct CJRewriteStatepoint : public PassInfoMixin<CJRewriteStatepoint> {
   CJRewriteStatepoint(unsigned OptLevel = 0) : OptLevel(OptLevel) {};

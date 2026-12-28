@@ -2,6 +2,7 @@ package cjcj::parse
 
 import std.collection.*
 import cjcj::basic.DiagKindRefactor
+import cjcj::lex.TokenView
 import cjcj::ast.{
     AsmClobberAbiEntry, AsmOperand, AsmOperandKind, AsmOptionEntry,
     ASM_OPT_ATT_SYNTAX, ASM_OPT_NOMEM, ASM_OPT_NORETURN, ASM_OPT_NOSTACK,
@@ -14,11 +15,44 @@ extend Parser {
         if (PeekView().kind != TokenKind.IDENTIFIER || PeekView().Value() != "asm") {
             return false
         }
-        // Match ordinary call syntax at the opening paren. Inside it, allow
-        // multiline templates and reserve an empty list for the missing-template diagnostic.
+        // A list of strings is also a normal argument list. Only commit to
+        // assembly here if a clause follows the leading templates.
         if (!lexer.Seeing([TokenKind.LPAREN])) { return false }
-        let next = lexer.LookAheadViewsSkipNL(2)
-        return next.size >= 2 && (IsAsmStringLiteral(next[1].kind) || next[1].kind == TokenKind.RPAREN)
+        var offset = 1
+        func nextToken(): TokenView {
+            var token = lexer.LookAheadViews(offset + 1)[offset]
+            while (token.kind == TokenKind.NL) {
+                offset++
+                token = lexer.LookAheadViews(offset + 1)[offset]
+            }
+            offset++
+            return token
+        }
+
+        var item = nextToken()
+        if (!IsAsmStringLiteral(item.kind)) { return false }
+        do {
+            if (nextToken().kind != TokenKind.COMMA) { return false }
+            item = nextToken()
+        } while (IsAsmStringLiteral(item.kind))
+
+        if (item.kind == TokenKind.RPAREN || item.kind == TokenKind.END) { return false }
+        var after = nextToken().kind
+        // An assignment alone can be an argument. Check the operand after '='.
+        if (after == TokenKind.ASSIGN && IsIdentifierOrContextualKeyword(item.kind)) {
+            item = nextToken()
+            after = nextToken().kind
+        }
+        if (item.kind == TokenKind.IN || item.kind == TokenKind.CONST) { return true }
+        if (item.kind == TokenKind.INOUT) { return after == TokenKind.LPAREN }
+        if (item.kind != TokenKind.IDENTIFIER) { return false }
+        return match (item.Value()) {
+            case "sym" => IsIdentifierOrContextualKeyword(after) || SeeingPrimitiveTypeToken(after) ||
+                after == TokenKind.THIS || after == TokenKind.SUPER || after == TokenKind.LPAREN || after == TokenKind.AT
+            case "out" | "lateout" | "inlateout" | "clobber_abi" | "clobber" | "options" =>
+                after == TokenKind.LPAREN
+            case _ => false
+        }
     }
 
     func SeeingGlobalAsmDecl(scopeKind: ScopeKind): Bool {
@@ -300,7 +334,7 @@ extend Parser {
                     expr.EnableAttr(Attribute.IS_BROKEN)
                     SkipToNextAsmItem()
                 }
-            } else if (k == TokenKind.IDENTIFIER && v == "clobber_abi") {
+            } else if (k == TokenKind.IDENTIFIER && (v == "clobber_abi" || v == "clobber")) {
                 let next = lexer.LookAheadViewsSkipNL(1)
                 if (!next.isEmpty() && next[0].kind == TokenKind.LPAREN) {
                     ParseAsmClobberAbiClause("asm", expr.clobberAbis)

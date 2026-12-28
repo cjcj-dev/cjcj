@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {hasSelfhostRuntime,overlaySelfhostRuntime,requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
-import { loadPins, repo } from '../../build/common.mjs';
+import { repo } from '../../build/common.mjs';
+import { stageCrossAstSource } from '../../build/compiler/cross-ast.mjs';
 import { crossTuples } from '../../build/lib/platforms.mjs';
 
 const tuple='linux_x86_64_cjnative';
@@ -28,10 +29,10 @@ function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,fa
     fs.mkdirSync(path.dirname(dest),{recursive:true});
     fs.writeFileSync(dest,content,{mode});
   };
-  for(const file of ['sources/bounds/header','sources/pcre2/header',`sdk/lib/${tuple}/libcangjie-ast-support.a`,
+  for(const file of ['sources/pcre2/CMakeLists.txt',`sdk/lib/${tuple}/libcangjie-ast-support.a`,
     'sdk/schema/StdAstFormat.fbs','sdk/include/flatbuffers/StdAstFormat_generated.h',
     'sdk/third_party/flatbuffers/bin/flatc',`runtime/lib/${tuple}/input.a`,
-    `runtime/runtime/lib/${tuple}/libboundscheck.so`])put(file);
+    `runtime/runtime/lib/${tuple}/libcangjie-runtime.so`])put(file);
   const args=['--stage',stage,'--platform','linux-x64','--sources','sources','--sdk','sdk','--runtime','runtime','--out','out','--jobs','1'];
   const env={...process.env,CANGJIE_HOME:''};
   for(const name of launcherNames)delete env[name];
@@ -42,6 +43,7 @@ function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,fa
   }
   if(cross){
     args.push('--cross',cross);
+    put('sources/compiler/CMakeLists.txt');
     put('sources/flatbuffers/header');
     env.PATH=path.join(dir,'bin')+path.delimiter+env.PATH;
     env.ANDROID_NDK_ROOT=path.join(dir,'ndk');
@@ -60,6 +62,7 @@ fi
 with open('argv.jsonl', 'a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
 if sys.argv[1] == 'build':
+    assert pathlib.Path('third_party/pcre2/pcre2/CMakeLists.txt').is_file()
     pathlib.Path('launchers.json').write_text(json.dumps({
         key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ
     }))
@@ -96,8 +99,13 @@ function toggleArgs(args){
   });
 }
 
-test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'77e6ec6be593f42d88076b3772d98a5bad6ef683');
+test('cross AST rejects unknown compiler download rules before configuring CMake',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-ast-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const compiler=path.join(dir,'compiler');
+  fs.mkdirSync(compiler);
+  fs.writeFileSync(path.join(compiler,'CMakeLists.txt'),'include(BoundsCheck)\n');
+  assert.throws(()=>stageCrossAstSource(compiler,path.join(dir,'work')),/Unrecognized compiler boundscheck rules/);
 });
 
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{

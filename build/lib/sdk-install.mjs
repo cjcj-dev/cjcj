@@ -393,6 +393,13 @@ const WINDOWS_DUPLICATE_LLVM_AUX_DLLS = Object.freeze([
   'liblldb.dll',
 ]);
 
+// The debugger and its shared dependency must come from the same compiler
+// install. Neither the seed runtime nor stdlib supplies this library.
+export function installCjdbRuntime(native, sdk, platform) {
+  const rel = path.join('runtime/lib', platform.tuple, 'libboundscheck' + platform.shared);
+  if (sync.existsSync(path.join(native, rel))) copyTree(path.join(native, rel), path.join(sdk, rel));
+}
+
 export function installCjdb(
   sdk,
   platform,
@@ -558,5 +565,31 @@ export function installEnvsetup(sdk, platformOrSource, platform = platformOrSour
     const dst = path.join(sdk, name);
     sync.writeFileSync(dst, patchEnvsetupContent(ext, readTemplate(name), platform));
     sync.chmodSync(dst, ext === 'sh' ? 0o755 : 0o644);
+  }
+}
+
+// Compile against each installed standard library. The module is independent
+// of the private compiler archives, which are absent from release SDKs.
+export function installPluginSdk(source, sdk, platform, env, {
+  compiler = path.join(sdk, 'bin', 'cjc' + platform.exe),
+  native = true,
+} = {}) {
+  // Older bootstrap source trees predate the standalone SDK package.
+  if (!sync.existsSync(path.join(source, 'packages/plugin/src/plugin'))) return;
+  const targets = native ? [[platform.tuple, platform.triple]] : [];
+  const wasi = 'wasm32_wasi_cjnative';
+  if (sync.existsSync(path.join(sdk, 'modules', wasi, 'std', 'std.core.cjo')))
+    targets.push([wasi, 'wasm32-wasi']);
+  for (const [tuple, triple] of targets) {
+    const modules = path.join(sdk, 'modules', tuple);
+    const lib = path.join(sdk, 'lib', tuple);
+    ensureDir(lib);
+    const archive = 'libcjcj.plugin.a';
+    run(compiler, [
+      '--target=' + triple, '-p', path.join(source, 'packages/plugin/src/plugin'),
+      '--output-type=staticlib', '--output-dir=' + modules, '-o', archive, '--trimpath', source,
+    ], { env });
+    sync.accessSync(path.join(modules, 'cjcj.plugin.cjo'));
+    sync.renameSync(path.join(modules, archive), path.join(lib, archive));
   }
 }

@@ -206,12 +206,12 @@ private func findMacroDefPkg(macCall: MacroCall, instance: MacroHost, fd: FuncDe
     macCall.libPath = findFileByName(libName, instance.importManager.GetSearchPath())
 }
 
-private func bindInvokeFunc(macCall: MacroCall): Bool {
+private func bindInvokeFunc(macCall: MacroCall, remote: Bool): Bool {
     if (let Some(fd) <- macCall.GetDefinition()) {
         macCall.methodName = GetMacroFuncName(fd.fullPackageName, macCall.HasAttribute(), fd.identifier.GetRawText())
         macCall.packageName = fd.fullPackageName
         if (let Some(instance) <- macCall.ci) {
-            if (instance.GetGlobalOptions().enableMacroInLSP) {
+            if (remote || instance.GetGlobalOptions().enableMacroInLSP) {
                 collectParentMacroName(macCall)
             }
             if (instance.GetGlobalOptions().macroLib.isEmpty()) {
@@ -220,13 +220,16 @@ private func bindInvokeFunc(macCall: MacroCall): Bool {
         } else if (macCall.libPath.isEmpty()) {
             macCall.libPath = "lib-macro_" + FileUtil.ToCjoFileName(fd.fullPackageName) + LIB_SUFFIX
         }
+        // The client resolves the symbol name and path only. Loading an
+        // untrusted image (including its initializers) belongs to the worker.
+        if (remote) { return true }
         return macCall.FindMacroDefMethod()
     }
     return false
 }
 
 extend MacroCall {
-    public func ResolveMacroCall(instance: MacroHost): Bool {
+    public func ResolveMacroCall(instance: MacroHost, remote!: Bool = false): Bool {
         ci = Some(instance)
         let macCallFullName = GetFullName()
         if (IsBuiltInMacro(macCallFullName)) {
@@ -249,7 +252,7 @@ extend MacroCall {
         if (!BindDefinition(this, macCallFullName)) {
             return false
         }
-        if (!bindInvokeFunc(this)) {
+        if (!bindInvokeFunc(this, remote)) {
             status = MacroEvalStatus.FAIL
             if (let Some(current) <- ci) {
                 current.GetDiag().Diagnose(GetBeginPos(), "Cannot find method from dynamic libs for macro call '" +
