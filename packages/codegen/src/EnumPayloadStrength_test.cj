@@ -30,7 +30,7 @@ class EnumPayloadStrengthTest {
     }
 
     // Returns the IR body of `make_choice`, which builds Choice.First(value).
-    private func EmitConstructor(fixture: String, generic: Bool, mode: CHIRMode): String {
+    private func EmitConstructor(fixture: String, generic: Bool, mode: CHIRMode): (String, Array<UInt32>) {
         let c = CGFixture(fixture)
         let objectTy = ObjectType(c)
         let refObject = c.GetRefTy(objectTy)
@@ -70,49 +70,33 @@ class EnumPayloadStrengthTest {
                 @Expect(result.ok, true)
             }
             let ir = llvm.PrintToString()
-            return ir.split("@make_choice(")[1].split("\n}")[0]
+            return (ir.split("@make_choice(")[1].split("\n}")[0], ReferenceWriteStrengths(llvm, "make_choice"))
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
 
-    private func StrengthWrites(body: String, strength: Int64): Int64 {
-        var count: Int64 = 0
-        for (line in body.split("\n")) {
-            if (line.contains("store cj_strength(${strength}) ptr addrspace(1)") ||
-                (line.contains("@llvm.cj.gcwrite.ref(") && line.contains("i32 ${strength})"))) {
-                count++
-            }
-        }
-        return count
-    }
-
     @TestCase
     func HeapEnumPayloadWriteIsStrong(): Unit {
-        let body = EmitConstructor("enum_payload_strong", false, CHIRMode.NONE)
-        @Expect(StrengthWrites(body, 1), 1)
-        @Expect(StrengthWrites(body, 0), 0)
-        @Expect(StrengthWrites(body, 2), 0)
+        let (body, writes) = EmitConstructor("enum_payload_strong", false, CHIRMode.NONE)
+        @Expect(writes, [1u32])
         @Expect(!body.contains("maybe.local.write.ref"))
     }
 
     @TestCase
     func GenericHeapEnumPayloadWriteIsStrong(): Unit {
-        let body = EmitConstructor("generic_enum_payload_strong", true, CHIRMode.NONE)
-        @Expect(StrengthWrites(body, 1), 1)
-        @Expect(StrengthWrites(body, 0), 0)
-        @Expect(StrengthWrites(body, 2), 0)
+        let (_, writes) = EmitConstructor("generic_enum_payload_strong", true, CHIRMode.NONE)
+        @Expect(writes, [1u32])
     }
 
     @TestCase
     func LocalEnumPayloadKeepsModalWrite(): Unit {
         // Region writes carry no strength operand; the strong hint must not
         // turn them into ordinary heap stores.
-        let body = EmitConstructor("local_enum_payload_modal", false, CHIRMode.MUST)
+        let (body, writes) = EmitConstructor("local_enum_payload_modal", false, CHIRMode.MUST)
         @Expect(body.split("\n").filter({ line => line.contains("call void @llvm.cj.maybe.local.write.ref(") })
             .toArray().size, 1)
-        @Expect(StrengthWrites(body, 1), 0)
-        @Expect(StrengthWrites(body, 0), 0)
+        @Expect(writes.isEmpty())
     }
 }

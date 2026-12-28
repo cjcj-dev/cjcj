@@ -48,15 +48,20 @@ class UpstreamInferenceTest {
     }
 
     @TestCase func genericTrailingClosureCandidate(): Unit {
-        let result = CompileResolverSource("""
+        // Overloading does not make an unbounded T a declared function type.
+        let source = """
             func take<T>(value: T): T { value }
             func take(value: Int64): Int64 { value }
             func run(): Int64 {
                 let f = take { => 17 }
                 f()
             }
-            """, stage: CompileStage.SEMA)
-        @Expect(result.ok)
+            """
+        let rejected = CompileResolverSource(source, stage: CompileStage.SEMA)
+        @Expect(!rejected.ok)
+        @Expect(rejected.diag.GetErrorCount(), 1u64)
+        let functional = source.replace("value: T): T", "value: () -> T): () -> T")
+        @Expect(CompileResolverSource(functional, stage: CompileStage.SEMA).ok)
     }
 
     @TestCase func defaultParameterInReinferredLambda(): Unit {

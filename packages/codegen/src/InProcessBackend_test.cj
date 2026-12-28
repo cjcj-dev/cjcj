@@ -56,7 +56,8 @@ private let BACKEND_ADDRSIG_IR = """
     @address_table = hidden global ptr @address_taken
     """
 
-// Reduced from the loop in propertyaccess's GetterSetterTest.
+// Reduced from propertyaccess's GetterSetterTest. Request one full period
+// explicitly so the remainder check is independent of LLVM's unroll budget.
 private let BACKEND_REMAINDER_IR = """
     source_filename = "getter-setter.cj"
     target datalayout = "e-m:e-i64:64-f80:128-n8:16:32:64-S128"
@@ -79,10 +80,12 @@ private let BACKEND_REMAINDER_IR = """
     latch:
       %next = add nuw nsw i64 %i, 1
       %end = icmp eq i64 %next, 10000000
-      br i1 %end, label %done, label %loop
+      br i1 %end, label %done, label %loop, !llvm.loop !0
     done:
       ret void
     }
+    !0 = distinct !{!0, !1}
+    !1 = !{!"llvm.loop.unroll.count", i32 10}
     """
 
 private let BACKEND_VECTOR_IR = """
@@ -141,7 +144,13 @@ private func Compile(cfg: InProcessBackendConfig, path: String, ir!: String = BA
 class InProcessBackendTest {
     private func Tool(tool: String, args: Array<String>): String {
         let bin = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/"
-        let (rc, output, error) = executeWithOutput(bin + tool, args)
+        // Mirror the external driver and the hosted ELF options in cjc_llvm_backend.cpp.
+        let options = if (tool == "opt") {
+            [CJPassPluginArg()].concat(args)
+        } else if (tool == "llc" && args.contains("-O2")) {
+            ["--addrsig", "--enable-ext-tsp-block-placement"].concat(args)
+        } else { args }
+        let (rc, output, error) = executeWithOutput(bin + tool, options)
         if (rc != 0) { throw Exception(tool + ": " + String.fromUtf8(error)) }
         return String.fromUtf8(output)
     }
@@ -160,7 +169,8 @@ class InProcessBackendTest {
             let expected = root + "/reference.o"
             let actual = root + "/typed.o"
             File.writeTo(input, BACKEND_VECTOR_IR.toArray())
-            Tool("opt", ["-passes=cangjie-o2", "-function-sections", input, "-o", bc])
+            Tool("opt", ["-passes=cangjie-oz", "-enable-merge-functions", "-mcpu=x86-64",
+                "-function-sections", input, "-o", bc])
             Tool("llc", ["-O2", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-mcpu=x86-64", "-filetype=obj", bc, "-o", expected])
             CheckSuccess(Compile(InProcessBackendConfig(opts, "x86-64"), actual, ir: BACKEND_VECTOR_IR))
@@ -179,7 +189,7 @@ class InProcessBackendTest {
             let expected = root + "/reference.o"
             let actual = root + "/in-process.o"
             File.writeTo(input, BACKEND_REMAINDER_IR.toArray())
-            Tool("opt", ["-passes=" + cfg.passes, "--only-verify-out", input, "-o", bc])
+            Tool("opt", ["-passes=" + cfg.passes, "-mattr=" + cfg.features, "--only-verify-out", input, "-o", bc])
             @Assert(!Tool("llvm-dis", [bc, "-o", "-"]).contains("urem i64"))
             Tool("llc", ["-O2", "-function-sections", "--frame-pointer=non-leaf",
                 "--relocation-model=pic", "-mcpu=generic", "-mattr=-avx", "-filetype=obj", bc, "-o", expected])
@@ -242,7 +252,7 @@ class InProcessBackendTest {
                 let bc = root + "/reference.bc"
                 let refObj = root + "/reference.o"
                 Tool("opt", ["-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
-                @Expect(Tool("llvm-dis", [bc, "-o", "-"]).contains("call cangjiegccc token (...) @llvm.cj.gc.statepoint"))
+                @Expect(Tool("llvm-dis", [bc, "-o", "-"]).contains("call cangjiegccc token (i64, i32, ptr, i32, i32, ...) @llvm.cj.gc.statepoint"))
                 Tool("llc", ["-O${level}", "-function-sections", "--frame-pointer=non-leaf",
                     "--relocation-model=pic", "-filetype=obj", bc, "-o", refObj])
                 let symbols = Tool("llvm-nm", ["-a", "-S", obj])
@@ -265,7 +275,7 @@ class InProcessBackendTest {
             let bc = root + "/reference.bc"
             Tool("opt", ["-passes=cangjie-o0", "-function-sections", input, "-o", bc])
             let ir = Tool("llvm-dis", [bc, "-o", "-"])
-            @Assert(ir.contains("invoke token (...) @llvm.cj.gc.statepoint"))
+            @Assert(ir.contains("invoke token (i64, i32, ptr, i32, i32, ...) @llvm.cj.gc.statepoint"))
             @Assert(ir.contains("%pad = landingpad token"))
             @Assert(ir.contains("@llvm.cj.gc.relocate.p1(token %pad,"))
             let refObj = root + "/reference.o"
@@ -291,7 +301,7 @@ class InProcessBackendTest {
                     generated = unsafe { LibC.mallocCString("CJ_MCC_StackCheck") }.asResource()) {
                     @Assert(unsafe { LLVMGetNamedFunction(mod.raw, generated.value) }.isNull())
                     CheckSuccess(CompileModuleToObjectInProcess(mod, cfg, root + "/attrs.o"))
-                    @Expect(mod.PrintToString().contains("call cangjiegccc token (...) @llvm.cj.gc.statepoint"))
+                    @Expect(mod.PrintToString().contains("call cangjiegccc token (i64, i32, ptr, i32, i32, ...) @llvm.cj.gc.statepoint"))
                     let probe = unsafe { LLVMGetNamedFunction(mod.raw, original.value) }
                     let check = unsafe { LLVMGetNamedFunction(mod.raw, generated.value) }
                     let fnIndex = 0xffffffffu32
@@ -316,7 +326,9 @@ class InProcessBackendTest {
                 try (mod = parsed.module) {
                     CheckSuccess(CompileModuleToObjectInProcess(mod, optimized, optimizedObj))
                     let ir = mod.PrintToString()
-                    @Assert(ir.contains("dso_local"))
+                    // Hidden definitions are implicitly local and LLVM omits the redundant keyword.
+                    @Expect(unsafe { LLVMSelfhostIsDSOLocal(RequireLLVMFunction(mod, "hidden_probe")) }, 1u8)
+                    @Expect(unsafe { LLVMSelfhostIsDSOLocal(RequireLLVMFunction(mod, "feature_probe")) }, 0u8)
                     @Assert(ir.contains("RtLibUseGOT"))
                 }
             }
@@ -360,7 +372,7 @@ class InProcessBackendTest {
             let gcSections = Tool("llvm-objdump", ["-h", obj])
             @Assert(gcSections.contains("cjmeta_stackmap "))
             let reference = File.readFrom(obj)
-            let (ok, message) = InitInProcessLLVMBackend(["backend"])
+            let (ok, message) = InitInProcessLLVMBackend(["backend", "--cj-stack-grow=false"])
             @Expect(!ok)
             @Expect(message.contains("fixed at initialization"))
             CheckSuccess(InitInProcessLLVMBackend(["backend"]))

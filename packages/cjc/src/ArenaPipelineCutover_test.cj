@@ -305,8 +305,9 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                 @Assert(functions.size, 1)
                 let ir = functions[0]
                 @Expect(ir.contains("ptr %ti.T") && ir.contains("ptr %ti.R"))
-                // Debug declarations can describe an unavailable location with metadata ptr null.
-                for (line in ir.split("\n") where !line.contains("@llvm.dbg.declare(")) {
+                // LLVM 23 uses debug records for unavailable variable locations.
+                for (line in ir.split("\n") where !line.trimAscii().startsWith("#dbg_declare(ptr null,") &&
+                    !line.contains("@llvm.dbg.declare(metadata ptr null,")) {
                     @Expect(!line.contains("ptr null"))
                 }
             } finally {

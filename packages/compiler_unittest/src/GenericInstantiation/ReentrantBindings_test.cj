@@ -36,6 +36,8 @@ private func collectCalls(source: String, callerName: String): ArrayList<(MonoIt
 class ReentrantBindingsTest {
     @TestCase
     func arrayMapBindsConstructorAndCallbackToResultElement(): Unit {
+        // The installed Array.map body need not call the indexed constructor.
+        // Keep both calls visible in the same specialization, with T != U.
         let calls = collectCalls("""
             class Marker {}
             struct Row {
@@ -43,10 +45,26 @@ class ReentrantBindingsTest {
                 let ty: Marker
                 init(id: UInt32, ty: Marker) { this.id = id; this.ty = ty }
             }
-            func ids(input: Array<Row>): Array<UInt32> { input.map({ row => row.id }) }
-            """, "map")
+            extend<T> Array<T> {
+                func mapByIndex<U>(transform: (T) -> U): Array<U> {
+                    if (this.size == 0) { return this.map(transform) }
+                    Array<U>(this.size, { i => transform(this[i]) })
+                }
+            }
+            func ids(input: Array<Row>): Array<UInt32> { input.mapByIndex({ row => row.id }) }
+            """, "mapByIndex")
         var count = 0
-        for ((_, callee) in calls where IsInstanceConstructor(callee.genericDecl)) {
+        var maps = 0
+        for ((_, callee) in calls) {
+            if (callee.genericDecl.identifier.Val() == "map") {
+                let sig = (callee.instTy as FuncTy).getOrThrow()
+                let callback = (sig.paramTys[0] as FuncTy).getOrThrow()
+                @Expect(callback.paramTys[0].name, "Row")
+                @Expect(callback.retTy.kind == TypeKind.TYPE_UINT32)
+                @Expect(sig.retTy.typeArgs[0].kind == TypeKind.TYPE_UINT32)
+                maps++
+            }
+            if (!IsInstanceConstructor(callee.genericDecl)) { continue }
             let owner = callee.ownerMono.getOrThrow().instTy
             if (owner.name != "Array") { continue }
             @Expect(owner.typeArgs[0].kind == TypeKind.TYPE_UINT32)
@@ -54,6 +72,7 @@ class ReentrantBindingsTest {
             @Expect((params[1] as FuncTy).getOrThrow().retTy.kind == TypeKind.TYPE_UINT32)
             count++
         }
+        @Expect(maps, 1)
         @Expect(count, 1)
     }
 

@@ -32,13 +32,18 @@ class OpaquePointerCodeGenTest {
         return handle.PrintToString()
     }
 
-    private func CheckCJIR(module: CGModule): Unit {
+    private func CheckCJIR(module: CGModule, inspect!: (LLVMModuleHandle) -> Unit = { _ => () }): Unit {
         let dir = Directory.createTemp(".").toString()
         try {
             let path = dir + "/copies.bc"
             @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
+            try (ctx = LLVMContextHandle.Create()) {
+                let parsed = LLVMParseBitcodeFile(ctx, path)
+                @Assert(parsed.ok)
+                try (reloaded = parsed.module) { inspect(reloaded) }
+            }
             let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
-            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=cj-ir-verifier", "-disable-output"])
+            let (rc, _, err) = executeWithOutput(opt, [CJPassPluginArg(), path, "-passes=cj-ir-verifier", "-disable-output"])
             @Expect(String.fromUtf8(err), "")
             @Expect(rc, 0)
         } finally {
@@ -242,7 +247,7 @@ class OpaquePointerCodeGenTest {
             let primitive = text.split("@primitive_copy(")[1].split("\n}")[0]
             let managed = text.split("@managed_copy(")[1].split("\n}")[0]
             for (side in ["src", "dst"]) {
-                @Expect(primitive.contains("%" + side + ".arr.data = getelementptr inbounds %ArrayLayout."))
+                @Expect(primitive.contains("%" + side + ".arr.data = getelementptr inbounds nuw %ArrayLayout."))
                 @Expect(primitive.contains("%" + side + ".arr.elem = getelementptr inbounds i64, ptr addrspace(1) %" +
                     side + ".arr.data,"))
             }
@@ -726,11 +731,25 @@ class OpaquePointerCodeGenTest {
             let casted = ir.CreateBitCast(target, unsafe { LLVMPointerType(raw, 0) })
             let result = ir.CreateCallOrInvoke(callTy, casted, ArrayList<CGValue>())
             ir.CreateRet(result)
+
+            // Raw pointers still use a side-effect-free representation marker.
+            let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0u32) }
+            let marker = module.GetOrInsertFunction("mark_raw", ArenaCGType.GetCodeGenFunctionType(ctx,
+                ptr, ArrayList<LLVMTypeRef>([ptr])))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(marker, "entry"))
+            ir.CreateRet(ir.CreatePlainSafeRepresentationMarker(unsafe { LLVMGetParam(marker, 0u32) }))
             let text = VerifiedIR(module)
             @Expect(text.contains("call ptr addrspace(1) @direct()"))
             @Expect(text.contains('call "cj.repr.ret"="plain_safe" ptr addrspace(1) @specialized()'))
-            @Expect(text.contains("@llvm.ptr.annotation.p1("))
-            @Expect(text.contains("{ readnone willreturn }"))
+            // AS1 carries the representation contract on the call itself.
+            // The result must flow straight to the return, without a marker.
+            @Expect(!text.split("@caller(")[1].split("\n}")[0].contains("@llvm.ptr.annotation."))
+            @Expect(text.contains("call ptr @llvm.ptr.annotation.p0.p0("))
+            @Expect(text.contains("{ willreturn memory(none) }"))
+            let ret = unsafe { LLVMGetBasicBlockTerminator(LLVMGetFirstBasicBlock(fn)) }
+            @Assert(!unsafe { LLVMIsACallInst(result) }.isNull())
+            @Expect(unsafe { LLVMGetCalledValue(result) }.toUIntNative(), target.toUIntNative())
+            @Expect(unsafe { LLVMGetOperand(ret, 0u32) }.toUIntNative(), result.toUIntNative())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -972,7 +991,7 @@ class OpaquePointerCodeGenTest {
                 if (scalar) {
                     if (HasLLVMStoreCJStrength()) {
                         @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
-                        @Expect(body.contains("store cj_strength(1) ptr addrspace(1)"))
+                        @Expect(ReferenceWriteStrengths(module.GetLLVMModule().getOrThrow(), name), [1u32, 1u32])
                         @Expect(!body.contains("@llvm.cj.gcread.ref("))
                         @Expect(!body.contains("@llvm.cj.gcwrite.ref("))
                     } else {
@@ -1218,8 +1237,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func freshNestedReferenceArraysAndEmptyCopies(): Unit {
+        CheckNestedCopies(false)
+        CheckNestedCopies(true)
+    }
+
+    private func CheckNestedCopies(serialize: Bool): Unit {
         let b = CGFixture("nested_varray_copy")
         let module = Module(b.pkg)
+        module.needsSerializableBarriers = serialize
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
@@ -1251,8 +1276,10 @@ class OpaquePointerCodeGenTest {
             let bounds = instructions.filter({ line => line.contains("icmp ne i64") && line.contains(", 16") })
             @Expect(bounds.toArray().size, 2)
             @Expect(body.contains("icmp ne ptr addrspace(1)"))
-            if (HasLLVMStoreCJStrength()) {
-                @Expect(instructions.filter({ line => line.contains("store cj_strength(1) ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1)") }).toArray().size, 1)
+            let handle = module.GetLLVMModule().getOrThrow()
+            @Expect(ReferenceWriteStrengths(handle, "nested_copy"), [1u32])
+            if (!serialize && HasLLVMStoreCJStrength()) {
+                @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1)"))
                 @Expect(!body.contains("@llvm.cj.gcwrite.ref(") && !body.contains("llvm.memcpy"))
             } else {
                 @Expect(instructions.filter({ line => line.contains("@llvm.cj.gcwrite.ref(") && line.contains("i32 1)") }).toArray().size, 1)
@@ -1260,7 +1287,13 @@ class OpaquePointerCodeGenTest {
             }
             let zero = text.split("@empty_copy(")[1].split("\n}")[0]
             @Expect(!zero.contains("typed.copy") && !zero.contains("call ") && !zero.contains("br "))
-            CheckCJIR(module)
+            if (serialize) {
+                CheckCJIR(module, inspect: { reloaded =>
+                    @Expect(ReferenceWriteStrengths(reloaded, "nested_copy"), [1u32])
+                })
+            } else {
+                @Assert(RunLLVMPasses(handle, "cj-ir-verifier").ok)
+            }
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -1313,7 +1346,8 @@ class OpaquePointerCodeGenTest {
                     @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr %typed.copy.dst.element"))
                 } else if (HasLLVMStoreCJStrength()) {
                     @Expect(writes.size, 0)
-                    @Expect(body.contains("store cj_strength(1) ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1) %typed.copy.dst.element"))
+                    @Expect(ReferenceWriteStrengths(module.GetLLVMModule().getOrThrow(), name), [1u32])
+                    @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1) %typed.copy.dst.element"))
                 } else {
                     @Expect(writes.size, 1)
                     @Expect(writes[0].contains("i32 1)"))

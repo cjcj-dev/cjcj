@@ -258,6 +258,27 @@ static void markNonInterposableDefinitionsDSOLocal(Module &m)
 }
 } // namespace
 
+// LLVMRunPasses uses a fresh PassBuilder without the out-of-tree CJ passes.
+// Run individual CJ passes on a live module without invoking instruction selection.
+extern "C" LLVMErrorRef LLVMSelfhostRunCJPasses(LLVMModuleRef module, const char *passes)
+{
+    Module &m = *unwrap(module);
+    LLVMSelfhostBackendConfig cfg{};
+    cfg.passes = passes;
+    return wrap(optimizeBackendModule(m, nullptr, TargetLibraryInfoImpl(m.getTargetTriple()), cfg));
+}
+
+// LLVM 23 omits implicit dso_local and CJ store strength from printed IR.
+extern "C" uint8_t LLVMSelfhostIsDSOLocal(LLVMValueRef value)
+{
+    return unwrap<GlobalValue>(value)->isDSOLocal();
+}
+
+extern "C" uint32_t LLVMSelfhostGetStoreCJStrength(LLVMValueRef store)
+{
+    return unwrap<StoreInst>(store)->getCJStoreStrength();
+}
+
 // Keep the startup section for package initialization and functions that run
 // exclusively within it. Moving a shared constructor alone separates it from
 // the methods usually called on the resulting object.

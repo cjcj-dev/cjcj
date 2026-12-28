@@ -276,6 +276,12 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         if (options.NeedDumpIRToFile()) {
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
         }
+        // Choose the barrier representation before building any bodies. Both
+        // batch output and the incremental object cache serialize the module.
+        let streamPaths = ArrayList<String>()
+        let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
+        let serialize = stream.isNone() || ShouldUseCGUObjectCache(options)
+        for (cgModule in cgModules) { cgModule.needsSerializableBarriers = serialize }
         let threadNum = GetModuleGenerationWidth(cgPkgContext, cgModules.size)
         let priorities = if (IsModuleGenerationSerial(options)) {
             Array<UInt64>()
@@ -323,8 +329,6 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         cgPkgContext.CollectCrossModuleReferences()
         for (mod in cgModules) { mod.ReleaseArenaCaches() }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
-        let streamPaths = ArrayList<String>()
-        let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
         FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths, priorities)
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {

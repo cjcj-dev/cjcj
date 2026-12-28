@@ -1211,7 +1211,7 @@ public class PerfWave1CodeGenTest {
             for (line in paramChainIR.split("\n")) {
                 let isAccess = if (HasLLVMStoreCJStrength()) {
                     line.contains("load ptr addrspace(1), ptr addrspace(1)") ||
-                        line.contains("store cj_strength(")
+                        line.contains("store ptr addrspace(1)")
                 } else {
                     line.contains("@llvm.cj.gcread.ref(") ||
                         line.contains("@llvm.cj.gcwrite.ref(")
@@ -1375,7 +1375,8 @@ public class PerfWave1CodeGenTest {
             @Expect(CountOccurrences(fnIR, "@llvm.cj.gcread.static.ref("), 1)
             if (HasLLVMStoreCJStrength()) {
                 @Expect(CountOccurrences(fnIR, "load ptr addrspace(1), ptr addrspace(1)"), 1)
-                @Expect(CountOccurrences(fnIR, "store cj_strength(1) ptr addrspace(1)"), 1)
+                @Expect(CountOccurrences(fnIR, "store ptr addrspace(1)"), 1)
+                @Expect(ReferenceWriteStrengths(module.GetLLVMModule().getOrThrow(), "weak_referent_load_heap_slot"), [1u32])
             } else {
                 @Expect(CountOccurrences(fnIR, "@llvm.cj.gcread.ref("), 1)
                 @Expect(CountOccurrences(fnIR, "@llvm.cj.gcwrite.ref("), 1)
@@ -1711,7 +1712,7 @@ public class PerfWave1CodeGenTest {
                 @Expect(CountOccurrences(body, "!cj.heap.slot"), 0)
             }
             if (HasLLVMStoreCJStrength()) {
-                @Expect(ExtractFunctionIR(text, "fill_ref").contains("store cj_strength(1) ptr addrspace(1)"))
+                @Expect(ReferenceWriteStrengths(module.GetLLVMModule().getOrThrow(), "fill_ref"), [1u32])
                 @Expect(!ExtractFunctionIR(text, "fill_ref").contains("@llvm.cj.gcwrite.ref("))
             } else {
                 @Expect(ExtractFunctionIR(text, "fill_ref").contains("@llvm.cj.gcwrite.ref("))

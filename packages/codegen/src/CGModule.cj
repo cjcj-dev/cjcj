@@ -130,6 +130,8 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
+    // LLVM 23 keeps CJ store strength on StoreInst but omits it from bitcode.
+    var needsSerializableBarriers: Bool = false
     prop declarationTypes: ChirTypeArena { get() { cgCtx.GetCGPkgContext().arenaDeclarations.pkg.typeArena } }
 
     func ArenaTypeId(ty: ArenaTypeRef): ChirTypeId { ty.id }
