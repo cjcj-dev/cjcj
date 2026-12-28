@@ -201,3 +201,43 @@ class ASTCacheCalculatorParallelTest {
         @Expect(calculator.fileMap.size, 6)
     }
 }
+
+@Test
+class GlobalAsmCacheTest {
+    @TestCase
+    func packageHashTracksAssemblyOrderAndFileBoundaries(): Unit {
+        let pkg = Package("audit")
+        let first = File()
+        let second = File()
+        first.filePath = "a.cj"
+        second.filePath = "b.cj"
+        pkg.files.add(first)
+        pkg.files.add(second)
+        let empty = PackageInputHash(pkg)
+        let a = GlobalAsmDecl()
+        a.templates.add(".globl audit_A")
+        let b = GlobalAsmDecl()
+        b.templates.add(".globl audit_B")
+        first.decls.add(a)
+        let single = PackageInputHash(pkg)
+        @Expect(single != empty)
+        first.decls[0] = b
+        @Expect(PackageInputHash(pkg) != single)
+        first.decls.add(a)
+        let reversed = PackageInputHash(pkg)
+        first.decls[0] = a
+        first.decls[1] = b
+        let ordered = PackageInputHash(pkg)
+        @Expect(ordered != reversed)
+        let calculator = ASTCacheCalculator(pkg, (false, false), jobs: 2)
+        calculator.Walk()
+        @Expect(calculator.duplicatedMangleNames.isEmpty())
+        first.decls.remove(at: 1)
+        second.decls.add(b)
+        @Expect(PackageInputHash(pkg) != ordered)
+        second.decls.clear()
+        @Expect(PackageInputHash(pkg), single)
+        first.decls.clear()
+        @Expect(PackageInputHash(pkg), empty)
+    }
+}

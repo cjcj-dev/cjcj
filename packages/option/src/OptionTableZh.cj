@@ -167,7 +167,11 @@ private func optionHelpTranslations(): HashMap<String, String> {
     map["Specify product name or output directory when compiling a package"] = "编译包时指定产品名称或输出目录"
     map["Specify random seed for obfuscation algorithm. Available value: <number>"] = "指定混淆算法的随机种子。可用值：<number>"
     map["Specify stack trace format"] = "指定堆栈跟踪格式"
-    map["Specify the dynamic library path of compiler plugin"] = "指定编译插件动态库路径"
+    map["Load a native or WASI compiler plugin (.so, .dylib, .dll, .wasm). Repeatable"] =
+        "加载原生或 WASI 编译插件（.so、.dylib、.dll、.wasm），可重复指定"
+    map["Set a compiler plugin option <id>:<key>=<value>. Repeatable"] =
+        "设置编译插件选项 <id>:<key>=<value>，可重复指定"
+    map["Alias for --plugin-option"] = "--plugin-option 的别名"
     map["Specify the format of static library output in LTO mode. Candidate formats: "] = "指定LTO模式下静态库输出的格式。候选格式："
     map["Specify the input files of symbol mapping for layout obfuscation"] = "指定布局混淆的符号映射的输入文件"
     map["Specify the number of APC partitions independently of the job count"] = "指定独立于作业计数的 APC 分区数量"

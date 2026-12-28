@@ -23,31 +23,37 @@ const wasmtime = (...args) => run('wasmtime', [
 const read = name => fs.readFileSync(path.join(work, name));
 const target = '--target=wasm32-wasip3';
 const wit = path.join(here, 'demo.wit');
-// A runtime with its own WASI 0.3 entry points overrides the weak ones in async_probe.c.
-const symbols = await run(path.join(sdk, 'third_party/llvm/bin/llvm-nm'), ['--defined-only',
-  path.join(sdk, 'runtime/lib/wasm32_wasip3_cjnative/libcangjie-runtime.a')]);
-const nativeEntry = / T cjw_wasip3_run$/m.test(symbols.stdout);
-const probeOutput = nativeEntry ? '' : 'wasip3 async clock, cancel, future and stream ok\n';
 try {
+  fs.writeFileSync(path.join(work, 'hello.cj'), 'main() { println("hello p3") }\n');
+  await compiler([target, 'hello.cj', '-o', 'hello.wasm']);
+  assert.ok(read('hello.wasm').includes('wasi:cli/run@0.3.0'), 'missing P3 command export');
+  assert.equal((await wasmtime('hello.wasm')).stdout, 'hello p3\n');
+  console.log('PASS command startup without explicit WIT');
+
   // The sysroot is wasi-sdk 25, so guest C objects use its P2 triple.
   for (const name of ['async_probe', 'exports'])
     await run(path.join(sdk, 'third_party/llvm/bin/clang'), [
       '--target=wasm32-wasip2', '--sysroot=' + sysroot, '-O2', '-c', path.join(here, name + '.c'), '-o', name + '.o',
     ]);
+  fs.writeFileSync(path.join(work, 'lib.cj'), 'package example\npublic func add(a: Int32, b: Int32): Int32 { a + b }\n');
+  await compiler([target, '--output-type=dylib', 'lib.cj', 'async_probe.o', '--wasm-wit', wit,
+    '--wasm-world', 'clock', '-o', 'clock.wasm']);
+  assert.ok(read('clock.wasm').includes('wasi:clocks/monotonic-clock@0.3.0'), 'missing P3 clock import');
+  assert.equal((await wasmtime('--invoke', 'check-clock()', 'clock.wasm')).stdout.trim(), '1');
+  console.log('PASS wasm32-wasip3 clock, waitable set, cancel, future and stream');
+
   const main = path.join(here, 'main.cj');
   const compile = (world, input = wit) => compiler([
-    target, main, 'async_probe.o', 'exports.o', '--wasm-async', '--wasm-wit', input, '--wasm-world', world, '-o', 'app.wasm',
+    target, main, 'exports.o', '--wasm-async', '--wasm-wit', input, '--wasm-world', world, '-o', 'app.wasm',
   ]);
   await compile('demo');
   const component = read('app.wasm');
   assert.deepEqual([...component.subarray(0, 8)], [0, 97, 115, 109, 13, 0, 1, 0]);
-  for (const name of ['wasi:cli/run@0.3.0', 'wasi:clocks/monotonic-clock@0.3.0'])
-    assert.ok(component.includes(name), 'missing ' + name);
-  const app = await wasmtime('app.wasm');
-  assert.equal(app.stdout, probeOutput + 'wasip3 main\np3 caught\n');
+  assert.ok(component.includes('wasi:cli/run@0.3.0'), 'missing P3 command export');
   assert.equal((await wasmtime('--invoke', 'async-add(40, 2)', 'app.wasm')).stdout.trim(), '42');
-  console.log('PASS wasm32-wasip3 command: @When, println, EH, ' + (nativeEntry
-    ? 'runtime entry point overriding the probe' : 'async clock, waitable set, cancel, future and stream'));
+  const app = await wasmtime('app.wasm');
+  assert.equal(app.stdout, 'wasip3 main\np3 caught\n');
+  console.log('PASS wasm32-wasip3 command startup, @When, println, EH and async-add');
   await assert.rejects(compile('incompatible'), error => error.code !== 0 && /missing core export 'missing'/.test(error.stderr));
   assert.deepEqual(read('app.wasm'), component);
   await assert.rejects(compile('absent'), error => error.code !== 0 && /world 'absent' is missing/.test(error.stderr));
@@ -68,7 +74,6 @@ try {
   }
   console.log('PASS incompatible, missing and invalid --wasm-wit worlds rejected with prior output preserved');
 
-  fs.writeFileSync(path.join(work, 'lib.cj'), 'package example\npublic func add(a: Int32, b: Int32): Int32 { a + b }\n');
   for (const world of ['demo', 'sync']) {
     // A WIT file without async items goes through wasm-tools instead of the built-in parser.
     const input = world === 'demo' ? wit : path.join(work, 'sync.wit');
@@ -78,11 +83,6 @@ try {
     assert.equal((await wasmtime('--invoke', 'ping()', world + '.wasm')).stdout.trim(), '42');
   }
   console.log('PASS wasm32-unknown-wasip3 reactor ping() = 42 with async and sync WIT');
-
-  fs.writeFileSync(path.join(work, 'hello.cj'), 'main() { println("hello p3") }\n');
-  await compiler([target, 'hello.cj', '-o', 'hello.wasm']);
-  assert.equal((await wasmtime('hello.wasm')).stdout, 'hello p3\n');
-  console.log('PASS runtime without an async entry point');
 
   const reject = async (args, diagnostic, preserved = 'hello.wasm', destination = preserved) => {
     const before = read(preserved);

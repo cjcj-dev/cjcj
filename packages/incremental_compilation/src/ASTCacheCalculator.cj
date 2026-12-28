@@ -8,6 +8,41 @@ import cjcj::option.GetHardwareConcurrency
 import cjcj::parse.{ASTHasher, GetTrimmedPath}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, SipHash, TaskQueue, TaskResult}
 
+// Assembly is emitted in file/declaration order and has no unique source
+// mangle. Keep the file boundary and the number of declarations in the hash.
+private func GlobalAsmFingerprint(file: File): Option<UInt64> {
+    var hash = 0u64
+    var count = 0u64
+    for (decl in file.decls) {
+        if (let Some(assembly) <- (decl as GlobalAsmDecl)) {
+            hash = ASTHasher.CombineHash(hash, UInt64(assembly.templates.size))
+            for (line in assembly.templates) {
+                hash = ASTHasher.CombineHash(hash, SipHash.GetHashValue(line))
+            }
+            hash = ASTHasher.CombineHash(hash, UInt64(assembly.optionsMask))
+            for (operand in assembly.operands) {
+                hash = ASTHasher.CombineHash(hash, SipHash.GetHashValue(operand.ToString()))
+            }
+            count++
+        }
+    }
+    if (count == 0) { return None }
+    hash = ASTHasher.CombineHash(hash, SipHash.GetHashValue(GetTrimmedPath(Some(file))))
+    return Some(ASTHasher.CombineHash(hash, count))
+}
+
+func PackageInputHash(pkg: Package): UInt64 {
+    // Version the existing package key so even removing the last globalAsm
+    // from a package cached by an older compiler forces a full rebuild.
+    var hash = ASTHasher.CombineHash(ASTHasher.HashSpecs(pkg), SipHash.GetHashValue("globalAsm-v1"))
+    for (file in pkg.files) {
+        if (let Some(assembly) <- GlobalAsmFingerprint(file)) {
+            hash = ASTHasher.CombineHash(hash, assembly)
+        }
+    }
+    return hash
+}
+
 private struct OrderEvent {
     let decl: Decl
     let isDirectExtend: Bool
@@ -63,6 +98,7 @@ private class FileASTCacheWorker {
     }
 
     private func WalkDecl(decl: Decl): Unit {
+        if (decl is GlobalAsmDecl) { return }
         let out = curResult.getOrThrow()
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
             if (extendDecl.inheritedTypes.isEmpty()) {
@@ -434,7 +470,11 @@ public class ASTCacheCalculator {
 
     private static func FileRevisionFingerprint(file: File): UInt64 {
         var result = ASTHasher.HashSpecs(file)
+        if (let Some(assembly) <- GlobalAsmFingerprint(file)) {
+            result = ASTHasher.CombineHash(result, assembly)
+        }
         for (decl in file.decls) {
+            if (decl is GlobalAsmDecl) { continue }
             result = ASTHasher.CombineHash(result, ASTHasher.HashDeclBody(Some(decl)))
             result = ASTHasher.CombineHash(result, ASTHasher.SigHash(decl))
             result = ASTHasher.CombineHash(result, ASTHasher.SrcUseHash(decl))

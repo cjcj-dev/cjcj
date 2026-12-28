@@ -9,6 +9,7 @@ import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
+import cjcj::meta_transformation.{PluginDiagnostic, PluginDiagSeverity}
 import std.sync.AtomicInt64
 import cjcj::modules.CjoDiagnostics
 
@@ -74,6 +75,26 @@ public class DiagnosticEngine <: Resource & CjoDiagnostics {
         emitFrontendDiagnostic(this, category, position, message, DiagSeverity.DS_NOTE)
     }
 
+    func EmitPluginDiagnostic(id: String, item: PluginDiagnostic): Unit {
+        let severity = match (item.severity) {
+            case PluginDiagSeverity.ERROR => DiagSeverity.DS_ERROR
+            case PluginDiagSeverity.WARNING => DiagSeverity.DS_WARNING
+            case PluginDiagSeverity.NOTE => DiagSeverity.DS_NOTE
+        }
+        let sm = GetSourceManager()
+        var pos = DEFAULT_POSITION
+        if (let Some(file) <- sm.TryGetFileID(item.filePath) && item.line > 0 && item.column > 0) {
+            let candidate = Position(file, Int64(item.line), Int64(item.column))
+            if (candidate.line <= sm.GetSource(file).lineOffsets.size &&
+                candidate.column <= sm.GetLineEnd(candidate) + 1) { pos = candidate }
+        }
+        let unlocated = if (pos == DEFAULT_POSITION && !item.filePath.isEmpty()) {
+            "${item.filePath}:${item.line}:${item.column}: "
+        } else { "" }
+        emitFrontendDiagnosticInRange(this, DiagCategory.OTHER, frontendDiagnosticRange(pos),
+            "[${id}] " + unlocated + item.message, severity, hint: item.hint)
+    }
+
     public func GetErrorCount(): UInt64 {
         return impl.GetErrorCount()
     }
@@ -121,7 +142,8 @@ private func emitFrontendDiagnosticInRange(
     category: DiagCategory,
     range: BasicRange,
     message: String,
-    severity: DiagSeverity
+    severity: DiagSeverity,
+    hint!: Option<String> = None
 ): Unit {
     let diagnostic = BasicDiagnostic()
     diagnostic.isRefactor = true
@@ -131,6 +153,7 @@ private func emitFrontendDiagnosticInRange(
     diagnostic.start = INVALID_POSITION
     diagnostic.end = INVALID_POSITION
     diagnostic.mainHint = IntegratedString(range, "", frontendDiagnosticColor(severity))
+    if (let Some(text) <- hint) { diagnostic.helps.add(DiagHelp(text)) }
     diag.HandleDiagnostic(diagnostic)
 }
 

@@ -12,7 +12,7 @@ import cjcj::sema.{CollectChangedStructTypes, CollectCompilerAddedDeclUsage, Col
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT}
 import cjcj::option.OutputMode
-import cjcj::option.TempFileInfo
+import cjcj::option.{TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
 
@@ -44,10 +44,10 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
                 return true
             }
             let options = invocation.globalOptions
-            if (!options.pluginPaths.isEmpty()) {
+            if (!core.pluginsSupportIncremental) {
                 kind = IncreKind.ROLLBACK
-                diag.Warn(DiagCategory.OTHER, DEFAULT_POSITION,
-                    "`--incremental-compile` is incompatible with `--plugin` and will be ignored.")
+                core.CacheCompileArgs()
+                IncrementalCompilationLogger.GetInstance().LogLn("plugin requested full compilation")
                 return true
             }
             if (!core.declsWithDuplicatedRawMangleName.isEmpty()) {
@@ -68,6 +68,11 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
             }
             if (increRes.kind == IncreKind.NO_CHANGE) {
                 for (srcPkg in sourcePackages) { options.UpdateCachedDirName(srcPkg.fullPackageName) }
+                if (ShouldSaveCjoForOutputMode() && !PublishedCjoMatchesCache(options, packageValue.fullPackageName)) {
+                    IncrementalCompilationLogger.GetInstance().LogLn(
+                        "missing or mismatched CJO output, roll back to full compilation")
+                    increRes.kind = IncreKind.ROLLBACK
+                }
                 if (options.aggressiveParallelCompileSplitNum.hasValue &&
                     !CheckCachedSplitInfo(packageValue.fullPackageName, options)) {
                     increRes.kind = IncreKind.ROLLBACK
@@ -351,6 +356,18 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
         }
     }
 
+}
+
+// A missing or stale public interface and a damaged cached interface are
+// indistinguishable here. Regenerate both instead of publishing unchecked data.
+func PublishedCjoMatchesCache(options: GlobalOptions, packageName: String): Bool {
+    let cached = options.GenerateCachedPathName(packageName, SERIALIZED_FILE_EXTENSION)
+    let published = TempFileManager.Instance().CreateNewFileInfo(
+        TempFileInfo(fileName: FileUtil.ToCjoFileName(packageName)), TempFileKind.O_CJO).filePath
+    let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(cached)
+    if (!ok || bytes.isEmpty()) { return false }
+    let (exists, output, _) = FileUtil.ReadBinaryFileToBuffer(published)
+    return exists && bytes == output
 }
 
 private func GetCachedSplitNum(cachedCodeGenPath: String): (Option<UInt64>, Option<UInt64>) {

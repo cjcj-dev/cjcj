@@ -1,0 +1,196 @@
+package cjcj::frontend
+
+import cjcj::ast.{AddCurFile, Package}
+import cjcj::chir.{ArenaPhase5BWirePackage, ARENA_INVALID_ID, ChirArenaPackage, ChirArenaVerifier}
+import cjcj::chir.opt.RebindArenaPipelineMetadata
+import cjcj::incremental_compilation.PluginFingerprint
+import cjcj::macro_pkg.{GetMethodPointer, GetTaskRuntimeMethodPointer, RuntimeHandle}
+import cjcj::meta_transformation.*
+import cjcj::option.{IsPluginName, OSType}
+import cjcj::parse.Parser
+import cjcj::utils.FileUtil
+import std.collection.*
+import std.sync.Mutex
+
+private class LegacyPlugin <: CompilerPlugin {
+    private static let lock = Mutex()
+    private let path: String
+    private let id: String
+
+    init(path: String, order: Int64) {
+        this.path = path
+        id = "legacy-${order}"
+    }
+
+    public func describe(): PluginDescriptor {
+        return PluginDescriptor(id, "legacy", PLUGIN_ABI_VERSION, 0, PLUGIN_STAGE_CHIR_PRE_OPT)
+    }
+
+    public func onChirPreOpt(ctx: ChirPluginContext): Unit {
+        // Only the old protocol owns a global output buffer.
+        synchronized(lock) {
+            try (plugin = ExecutePlugin()) {
+                if (!plugin.SerializePackage(ArenaPhase5BWirePackage(ctx.arena)) || !plugin.Execute(path)) {
+                    throw IllegalStateException("executeCHIRPlugins failed")
+                }
+                let result = plugin.DeserializePluginResult()
+                if (!plugin.FreeCachedData()) { throw IllegalStateException("failed to release plugin result") }
+                ctx.arena = result ?? throw IllegalArgumentException("invalid legacy CHIR result")
+            }
+        }
+    }
+}
+
+private func LoadNativePlugin(path: String, order: Int64): CompilerPlugin {
+    // The compiler already owns the Cangjie runtime. Keep the image loaded
+    // while the GC may still trace plugin objects and their type metadata.
+    let initPtr = GetTaskRuntimeMethodPointer("LoadCJLibraryWithInit")
+    if (initPtr.isNull()) { throw IllegalStateException("missing LoadCJLibraryWithInit") }
+    try (name = unsafe { LibC.mallocCString(path) }.asResource()) {
+        if (unsafe { CFunc<(CString) -> Int32>(initPtr)(name.value) } != 0) {
+            throw IllegalStateException("could not initialize plugin library")
+        }
+    }
+    let handle = RuntimeHandle(path)
+    handle.opened = true
+    handle.runtimeManaged = true
+    let entry = GetMethodPointer(handle, "cjcj_plugin_register_v1")
+    if (entry.isNull()) {
+        if (GetMethodPointer(handle, "executeCHIRPlugins").isNull()) {
+            throw IllegalArgumentException("missing cjcj_plugin_register_v1 or executeCHIRPlugins")
+        }
+        return LegacyPlugin(path, order)
+    }
+    let register = CFunc<(Int64) -> Bool>(entry)
+    return PluginHostRegistry.load({ token => unsafe { register(token) } })
+}
+
+private class LoadedPlugin {
+    let plugin: CompilerPlugin
+    let descriptor: PluginDescriptor
+    let options: HashMap<String, String>
+
+    init(plugin: CompilerPlugin, opts: GlobalOptions) {
+        this.plugin = plugin
+        descriptor = plugin.describe()
+        if (!IsPluginName(descriptor.id) || descriptor.version.isEmpty() || descriptor.stages == 0 ||
+            descriptor.stages > PLUGIN_ALL_STAGES || descriptor.abiVersion != PLUGIN_ABI_VERSION) {
+            throw IllegalArgumentException("invalid descriptor for '${descriptor.id}' (expected ABI ${PLUGIN_ABI_VERSION})")
+        }
+        options = (opts.pluginOptions.get(descriptor.id) ?? HashMap<String, String>()).clone()
+    }
+}
+
+class CompilerPlugins {
+    private let ordered = ArrayList<LoadedPlugin>()
+    var incremental = true
+
+    func load(opts: GlobalOptions, diag: DiagnosticEngine): Bool {
+        ordered.clear()
+        incremental = true
+        var current = ""
+        try {
+            if (opts.enIncrementalCompilation) { opts.pluginFingerprint = PluginFingerprint(opts) }
+            for (input in opts.pluginPaths) {
+                current = input
+                let path = FileUtil.GetAbsPath(input) ?? throw IllegalArgumentException("file not found")
+                let plugin: CompilerPlugin = if (path.endsWith(".wasm")) {
+                    WasmPluginHost(path)
+                } else {
+                    LoadNativePlugin(path, ordered.size)
+                }
+                add(plugin, opts)
+            }
+            return true
+        } catch (e: Exception) {
+            diag.Diagnose(DiagCategory.OTHER, DEFAULT_POSITION, "cannot load plugin ${current}: ${e.message}")
+            return false
+        }
+    }
+
+    func add(plugin: CompilerPlugin, opts: GlobalOptions): Unit {
+        let item = LoadedPlugin(plugin, opts)
+        incremental = incremental && item.descriptor.incremental
+        // Insert after all equal priorities, preserving command-line order.
+        var pos = ordered.size
+        while (pos > 0 && ordered[pos - 1].descriptor.priority > item.descriptor.priority) { pos-- }
+        ordered.add(item, at: pos)
+    }
+
+    private func run(ci: CompilerInstance, stage: UInt32, name: String,
+        invoke: (CompilerPlugin, PluginContext, String) -> Unit): Bool {
+        for (item in ordered where (item.descriptor.stages & stage) != 0) {
+            let id = item.descriptor.id
+            let ctx = PluginContext(item.options.clone(), name, ci.invocation.globalOptions.target.GetEffectiveTripleString(),
+                { d => ci.diag.EmitPluginDiagnostic(id, d) })
+            try {
+                invoke(item.plugin, ctx, id)
+            } catch (e: Exception) {
+                ctx.emitError("plugin hook failed: ${e.message}")
+                return false
+            }
+            if (ci.diag.GetErrorCount() != 0) { return false }
+        }
+        return true
+    }
+
+    func parse(ci: CompilerInstance): Bool {
+        if (ordered.isEmpty()) { return true }
+        for (pkg in ci.GetSourcePackages()) {
+            if (!run(ci, PLUGIN_STAGE_PARSE, pkg.fullPackageName, { plugin, ctx, id =>
+                plugin.onParse(AstPluginContext(ctx, pkg, ci.GetSourceManager(), { file, source =>
+                    AddPluginSource(ci, pkg, id, file, source)
+                }))
+                AddCurFile(pkg)
+            })) { return false }
+        }
+        return true
+    }
+
+    func sema(ci: CompilerInstance): Bool {
+        if (ordered.isEmpty()) { return true }
+        for (pkg in ci.GetSourcePackages()) {
+            if (!run(ci, PLUGIN_STAGE_SEMA, pkg.fullPackageName, { plugin, ctx, _ =>
+                plugin.onSema(SemaPluginContext(ctx, pkg, ci.GetSourceManager(),
+                    ci.faithfulSemaInstance.getOrThrow().typeManager))
+            })) { return false }
+        }
+        return true
+    }
+
+    func chir(ci: CompilerInstance, arena: ChirArenaPackage, stage: UInt32): Option<ChirArenaPackage> {
+        if (ordered.isEmpty()) { return Some(arena) }
+        let current = [arena]
+        let ok = run(ci, stage, arena.name, { plugin, ctx, _ =>
+            let hook = ChirPluginContext(ctx, current[0])
+            if (stage == PLUGIN_STAGE_CHIR_PRE_OPT) { plugin.onChirPreOpt(hook) } else { plugin.onChirPostOpt(hook) }
+            let result = hook.arena
+            if (result.name != arena.name || result.literalInit == ARENA_INVALID_ID) {
+                throw IllegalArgumentException("invalid CHIR package")
+            }
+            for (i in 0..result.FunctionCount()) {
+                if (let Some(body) <- result.GetBody(i)) { ChirArenaVerifier.Verify(body) }
+            }
+            if (!refEq(current[0], result)) { RebindArenaPipelineMetadata(current[0], result) }
+            current[0] = result
+        })
+        return if (ok) { Some(current[0]) } else { None }
+    }
+}
+
+private func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: String, source: String): Unit {
+    if (!IsPluginName(file) || !file.endsWith(".cj")) { throw IllegalArgumentException("invalid generated filename") }
+    let path = "__plugins__/${pkg.fullPackageName}/${id}/${file}"
+    let sm = ci.GetSourceManager()
+    if (sm.TryGetFileID(path).isSome()) { throw IllegalArgumentException("duplicate generated file: " + path) }
+    let index = sm.AddSource(path, source, packageName: Some(pkg.fullPackageName))
+    let ast = Parser(index, source, ci.diag.AsBasicDiagnosticEngine(), sm)
+        .SetWasmJsInteropEnabled(ci.invocation.globalOptions.target.os == OSType.JS).ParseTopLevel()
+    if (let Some(spec) <- ast.packageSpec && spec.GetPackageName() != pkg.fullPackageName) {
+        throw IllegalArgumentException("generated package name mismatch")
+    }
+    ast.curPackage = Some(pkg)
+    ast.indexOfPackage = UInt64(pkg.files.size)
+    pkg.files.add(ast)
+    AddCurFile(ast)
+}

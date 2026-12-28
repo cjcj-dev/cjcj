@@ -200,6 +200,9 @@ class WasmProductDriverTest {
             @Expect(FileUtil.GetFileName(opt.name), "opt")
             @Expect(FileUtil.GetFileName(llc.name), "llc")
             @Expect(FileUtil.GetFileName(link.name), "wasm-ld")
+            @Expect(link.GetArgs().contains("--export-if-defined=cabi_realloc"), p2)
+            @Expect(!link.GetArgs().contains("--export-if-defined=cjw_wasip3_run"))
+            @Expect(!link.GetArgs().contains("--export-if-defined=cjw_wasip3_callback"))
             let baseline = "-mattr=+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
                 "-multivalue,+reference-types,+extended-const,+exception-handling"
             let os = if (js) { "unknown" } else if (p2) { "wasip2" } else { "wasi" }

@@ -19,7 +19,7 @@ import cjcj::chir.ToCHIRPhase
 import cjcj::ast.Package as RealASTPackage
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::incremental_compilation.{OptEffectStrMap, VirtualWrapperDepMap}
-import cjcj::meta_transformation.TryRunCHIRMetaTransforms
+import cjcj::meta_transformation.{TryRunCHIRMetaTransforms, PLUGIN_STAGE_CHIR_PRE_OPT, PLUGIN_STAGE_CHIR_POST_OPT}
 import cjcj::option.OptimizationFlag
 import cjcj::option.CandidateEmitCHIRPhase
 import cjcj::option.OutputMode
@@ -204,15 +204,15 @@ class ToCHIR {
         let options = instance.invocation.globalOptions
         let diag = instance.diag.AsBasicDiagnosticEngine()
         DumpCHIRToFile(lowered, "AST_CHIR")
-        if (options.outputMode == OutputMode.CHIR) {
-            EmitCHIR(outputPath, ArenaPhase5BWirePackage(lowered), options.NeedDumpCHIR())
-            return Some(lowered)
-        }
         let arena = if (!options.pluginPaths.isEmpty()) {
             let result = PerformPlugin(lowered) ?? return None
             DumpCHIRToFile(result, "PLUGIN")
             result
         } else { lowered }
+        if (options.outputMode == OutputMode.CHIR) {
+            EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
+            return Some(arena)
+        }
 
         let dump = { stage: String => DumpCHIRToFile(arena, stage) }
         let passes = ChirPassManager(arena, options, diag, jobs, dump)
@@ -226,8 +226,12 @@ class ToCHIR {
             RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions, dump)
         }) ?? return None
         let _ = ArenaPruneUnusedStdInits.RunOnPackage(arena)
+        if (options.enIncrementalCompilation) {
+            UpdateEffectMapToString(arena, effects, strEffectMap)
+        }
+        let optimized = instance.plugins.chir(instance, arena, PLUGIN_STAGE_CHIR_POST_OPT) ?? return None
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
-            let wire = ArenaPhase5BWirePackage(arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
+            let wire = ArenaPhase5BWirePackage(optimized, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
             if (options.NeedDumpCHIRToScreen()) { println(ChirArenaPrinter.PrintPackage(wire)) }
             if (options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT) {
                 EmitCHIR(outputPath, wire, options.NeedDumpCHIR())
@@ -237,16 +241,13 @@ class ToCHIR {
                 ChirArenaSerializer.Serialize(wire, temp.filePath)
             }
         }
-        if (options.enIncrementalCompilation) {
-            UpdateEffectMapToString(arena, effects, strEffectMap)
-        }
         let debug = options.enableCompileDebug || options.enableCoverage
-        arena.ReleaseWireMetadataForCodeGen(keepFuncLocations: options.displayLineInfo, keepLocations: debug,
+        optimized.ReleaseWireMetadataForCodeGen(keepFuncLocations: options.displayLineInfo, keepLocations: debug,
             keepDebugOriginals: debug, keepReflection: !options.disableReflection,
             keepWarnings: !options.SupportsLocalModeLowering())
-        arena.FreezeCodeGenBodies()
+        optimized.FreezeCodeGenBodies()
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
-        return Some(arena)
+        return Some(optimized)
     }
 
     private func LowerPackage(options: GlobalOptions, jobs: Int64): Option<ChirArenaPackage> {
@@ -284,13 +285,12 @@ class ToCHIR {
     private func PerformPlugin(arena: ChirArenaPackage): Option<ChirArenaPackage> {
         let recorder = ProfileRecorder("CHIR", "PerformPlugin")
         try {
-            let updated = if (instance.metaTransformPluginBuilder.IsCppPlugin()) {
-                RunMetaTransforms(arena)
-            } else {
-                RunExternalPlugin(ArenaPhase5BWirePackage(arena))
+            if (instance.metaTransformPluginBuilder.IsCppPlugin()) {
+                let updated = RunMetaTransforms(arena)
+                RebindArenaPipelineMetadata(arena, updated)
+                return Some(updated)
             }
-            RebindArenaPipelineMetadata(arena, updated)
-            return Some(updated)
+            return instance.plugins.chir(instance, arena, PLUGIN_STAGE_CHIR_PRE_OPT)
         } catch (_: Exception) {
             instance.diag.DiagnoseRefactor(DiagKindRefactor.plugin_throws_exception, DEFAULT_POSITION)
             return None
@@ -319,22 +319,6 @@ class ToCHIR {
             throw IllegalStateException("missing CHIR literal initializer")
         }
         return arena
-    }
-
-    private func RunExternalPlugin(wire: ChirArenaWirePackage): ChirArenaPackage {
-        let plugin = ExecutePlugin()
-        try {
-            if (!plugin.SerializePackage(wire) || !plugin.Execute(instance.invocation.globalOptions.pluginPaths[0])) {
-                throw IllegalStateException("CHIR plugin failed")
-            }
-            let result = plugin.DeserializePluginResult()
-            if (!plugin.FreeCachedData()) { throw IllegalStateException("failed to release CHIR plugin result") }
-            let arena = result ?? throw IllegalStateException("invalid CHIR plugin result")
-            if (arena.literalInit == ARENA_INVALID_ID) { throw IllegalStateException("missing CHIR literal initializer") }
-            return arena
-        } finally {
-            plugin.close()
-        }
     }
 
     private func DumpCHIRToFile(arena: ChirArenaPackage, suffix: String): Unit {

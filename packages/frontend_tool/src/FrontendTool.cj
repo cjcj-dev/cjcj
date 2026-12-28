@@ -14,6 +14,7 @@ import cjcj::option.MockMode
 import cjcj::option.CompileTarget
 import cjcj::option.OrderedInput as OptionOrderedInput
 import cjcj::option.OutputMode
+import cjcj::option.OSType
 import cjcj::option.TempFileInfo as OptionTempFileInfo
 import cjcj::option.TempFileManager
 import cjcj::utils.FileUtil
@@ -38,6 +39,9 @@ public open class FrontendOutputs <: OptionBaseGlobalOptions {
         CopyStringList(packagePaths, opts.packagePaths)
         CopyStringList(importPaths, opts.importPaths)
         CopyStringList(pluginPaths, opts.pluginPaths)
+        pluginOptions.clear()
+        for ((id, values) in opts.pluginOptions) { pluginOptions[id] = values.clone() }
+        pluginFingerprint = opts.pluginFingerprint
         CopyStringList(commonPartCjos, opts.commonPartCjos)
         CopyStringList(commonPartChirs, opts.commonPartChirs)
         CopyStringList(bcPackageNames, opts.bcPackageNames)
@@ -115,6 +119,7 @@ public func ExecuteFrontendWithResult(
     }
     ConfigureFrontendDiagnostics(diag, globalOptions)
 
+    ConfigureIncrementalCompilation(globalOptions)
     let instance = CreateCompilerInstance(invocation, diag)
     var failed = false
     try {
@@ -183,6 +188,14 @@ public func ExecuteFrontendByDriver(instance: DefaultCompilerInstance, driver: F
         return true
     }
     return false
+}
+
+// Disable the cache for the entire invocation, including the backend. WasmJS
+// needs Sema's resolved bindings and freestanding imports can lack source mangles.
+public func ConfigureIncrementalCompilation(opts: OptionBaseGlobalOptions): Unit {
+    if (opts.freestanding || opts.target.os == OSType.JS) {
+        opts.enIncrementalCompilation = false
+    }
 }
 
 public func NeedCreateIncrementalCompilerInstance(opts: GlobalOptions): Bool {

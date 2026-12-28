@@ -2,7 +2,7 @@ package cjcj::frontend
 
 import cjcj::chir.{ChirArenaPackage, ChirArenaWirePackage}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
-import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTableSafely, RuntimeHandle}
+import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTable, RuntimeHandle}
 import cjcj::flatbuffers.DetachedBuffer
 
 @C
@@ -56,7 +56,7 @@ class ExecutePlugin <: Resource {
     }
 
     func Execute(pluginPath: String): Bool {
-        handle = OpenSymbolTableSafely(pluginPath)
+        handle = OpenSymbolTable(pluginPath)
         if (!handle.opened) {
             return false
         }
@@ -86,7 +86,9 @@ class ExecutePlugin <: Resource {
     func FreeCachedData(): Bool {
         let functionPointer = GetMethodPointer(handle, "freeSerializedMemory")
         if (functionPointer.isNull()) {
-            return false
+            // A pass-through legacy plugin may return the borrowed input
+            // directly. Only the host owns this allocation.
+            return pluginResult.data.toUIntNative() == serializedData.GetBufferPointer().toUIntNative()
         }
         let freeSerializedMemory = CFunc<() -> Unit>(functionPointer)
         unsafe { freeSerializedMemory() }

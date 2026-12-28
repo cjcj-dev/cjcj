@@ -1,0 +1,58 @@
+package cjcj:plugin@0.1.0;
+
+/// Logical ABI. Core _start and component wasi:cli/run commands dispatch
+/// one of these operations per invocation using the framed stdio binding.
+interface compiler-plugin {
+    flags stage-mask { parse, sema, chir-pre-opt, chir-post-opt }
+    record descriptor {
+        id: string,
+        version: string,
+        abi-version: u32,
+        priority: s32,
+        stages: stage-mask,
+        incremental: bool,
+    }
+    record location { file-path: string, line: s32, column: s32 }
+    enum diagnostic-severity { error, warning, note }
+    record diagnostic {
+        severity: diagnostic-severity,
+        message: string,
+        at: location,
+        hint: option<string>,
+    }
+    record context {
+        package-name: string,
+        target-triple: string,
+        options: list<tuple<string, string>>,
+    }
+    record declaration {
+        name: string,
+        kind: string,
+        signature: string,
+        annotations: list<string>,
+        at: location,
+    }
+    record call {
+        caller: string,
+        callee: string,
+        caller-annotations: list<string>,
+        callee-annotations: list<string>,
+        at: location,
+    }
+    record summary { declarations: list<declaration>, calls: list<call> }
+    /// Append a virtual source file to the current package.
+    record source-patch { file-name: string, source: string }
+    record parse-result { diagnostics: list<diagnostic>, sources: list<source-patch> }
+    /// Absent bytes preserve the input arena. Replacement bytes are CR01.
+    record chir-result { diagnostics: list<diagnostic>, chir: option<list<u8>> }
+
+    describe: func() -> descriptor;
+    on-parse: func(ctx: context, ast: summary) -> parse-result;
+    on-sema: func(ctx: context, ast: summary) -> list<diagnostic>;
+    on-chir-pre-opt: func(ctx: context, chir: list<u8>) -> chir-result;
+    on-chir-post-opt: func(ctx: context, chir: list<u8>) -> chir-result;
+}
+
+world plugin {
+    export compiler-plugin;
+}

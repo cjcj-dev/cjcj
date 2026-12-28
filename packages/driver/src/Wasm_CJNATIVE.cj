@@ -284,9 +284,9 @@ public class Wasm_CJNATIVE <: Gnu {
             }
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=_start")
         }
-        if (IsP3()) {
+        if (component) {
             tool.AppendArg("--export-if-defined=cabi_realloc")
-            if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
+            if (IsP3() && driverOptions.outputMode == OutputMode.EXECUTABLE) {
                 // A runtime with an async entry point defines these. Otherwise the encoder wraps _start.
                 tool.AppendArg("--export-if-defined=cjw_wasip3_run")
                 tool.AppendArg("--export-if-defined=cjw_wasip3_callback")
