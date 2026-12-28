@@ -3248,8 +3248,8 @@ static bool shouldRewriteStatepointsIn(Function &F) { return F.hasCangjieGC(); }
 
 // MergeFunctions thunks can forward a slot with a different nominal struct
 // type. Registration depends on its allocation size and GC byte offsets.
-static bool hasCompatibleSRetLayout(Type *SlotTy, Type *SRetTy,
-                                    const DataLayout &DL) {
+bool llvm::hasCompatibleSRetLayout(Type *SlotTy, Type *SRetTy,
+                                   const DataLayout &DL) {
   if (SlotTy == SRetTy)
     return true;
 

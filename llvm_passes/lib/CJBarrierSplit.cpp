@@ -45,29 +45,12 @@ namespace llvm {
 namespace {
 class SplitBarrier {
 public:
-  struct SplitPosion {
-    // the split begin position relative to read/write start.
-    uint64_t SplitBeginPos;
-    // the split end position relative to read/write start.
-    uint64_t SplitEndPos;
-    // the split size.
-    uint64_t SplitSize;
-    // the split reference position relative to read/write start.
-    SmallVector<uint64_t, 8> SplitRefPos;
+  static constexpr unsigned MaxRefs = 8;
 
-    SplitPosion(uint64_t BaseBeginPos, uint64_t BaseEndPos,
-                SmallVector<uint64_t, 8> &AllRefPos) {
-      SplitBeginPos = 0;
-      SplitEndPos = BaseEndPos - BaseBeginPos;
-      SplitSize = BaseEndPos - BaseBeginPos;
-      for (auto RefPos : AllRefPos) {
-        SplitRefPos.push_back(RefPos - BaseBeginPos);
-      }
-    }
-  };
   explicit SplitBarrier(CallInst *CI)
       : M(CI->getModule()), C(CI->getContext()), IRB(CI),
-        DL(CI->getModule()->getDataLayout()), Barrier(cast<IntrinsicInst>(CI)) {
+        DL(CI->getModule()->getDataLayout()), RefSize(DL.getPointerSize(1)),
+        Barrier(cast<IntrinsicInst>(CI)) {
     auto ID = CI->getIntrinsicID();
     if (ID == Intrinsic::cj_gcread_struct ||
         ID == Intrinsic::cj_gcwrite_struct) {
@@ -91,8 +74,7 @@ public:
 
   ~SplitBarrier() = default;
 
-  std::pair<uint64_t, uint64_t>
-  findReferencePositions(Value *Ptr, SmallVector<uint64_t, 8> &AllRefPos) {
+  bool findReferencePositions(Value *Ptr, SmallVectorImpl<uint64_t> &Refs) {
     APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
     Value *Base = Ptr->stripAndAccumulateConstantOffsets(DL, Offset, true);
     if (isGCPointerType(Base->getType()))
@@ -102,207 +84,101 @@ public:
     // Base apply only when traversing the enclosing allocation's layout.
     uint64_t BeginPos = 0;
     auto *ST = dyn_cast_or_null<StructType>(getCJPointeeType(Ptr, Barrier));
-    if (!ST || !ST->isSized() || DL.getTypeAllocSize(ST) != Size) {
+    if (!ST || !ST->isSized() || DL.getTypeAllocSize(ST).isScalable() ||
+        DL.getTypeAllocSize(ST) != Size) {
       if (Barrier->getMetadata(LLVMContext::MD_cj_agg))
-        return {0, 0};
+        return false;
       ST = dyn_cast_or_null<StructType>(getCJPointeeType(Base));
-      if (!ST || !ST->isSized())
-        return {0, 0};
+      if (!ST || !ST->isSized() || DL.getTypeAllocSize(ST).isScalable())
+        return false;
       uint64_t LayoutSize = DL.getTypeAllocSize(ST).getFixedValue();
       BeginPos = Offset.getZExtValue();
       if (BeginPos > LayoutSize || Size > LayoutSize - BeginPos)
-        return {0, 0};
+        return false;
     }
-    uint64_t EndPos = BeginPos + Size;
-    findReferencePositionInStruct(ST, BeginPos, EndPos, 0, AllRefPos);
-    return {BeginPos, EndPos};
+    return collectRefs(ST, 0, BeginPos, BeginPos + Size, Refs);
+  }
+
+  // Walk in layout order, stopping at the first unsupported field. Collect
+  // only whole, naturally aligned slots relative to the copied range.
+  bool collectRefs(Type *Ty, uint64_t Pos, uint64_t Begin, uint64_t End,
+                   SmallVectorImpl<uint64_t> &Refs) {
+    if (Pos >= End || Pos + DL.getTypeAllocSize(Ty).getFixedValue() <= Begin)
+      return true;
+    if (Ty->isVectorTy())
+      return !isGCPointerType(Ty->getScalarType());
+    if (isGCPointerType(Ty)) {
+      if (Refs.size() == MaxRefs || Pos < Begin || End - Pos < RefSize ||
+          (Pos - Begin) % DL.getPointerABIAlignment(1).value() != 0)
+        return false;
+      Refs.push_back(Pos - Begin);
+    } else if (auto *ST = dyn_cast<StructType>(Ty)) {
+      const StructLayout *Layout = DL.getStructLayout(ST);
+      for (unsigned I = 0; I < ST->getNumElements(); ++I) {
+        uint64_t Offset = Pos + Layout->getElementOffset(I);
+        if (Offset >= End)
+          break;
+        if (!collectRefs(ST->getElementType(I), Offset, Begin, End, Refs))
+          return false;
+      }
+    } else if (auto *AT = dyn_cast<ArrayType>(Ty)) {
+      Type *Elem = AT->getElementType();
+      uint64_t Stride = DL.getTypeAllocSize(Elem).getFixedValue();
+      if (!Stride || (!Elem->isAggregateType() &&
+                      !isGCPointerType(Elem->getScalarType())))
+        return true;
+      uint64_t First = Begin > Pos ? (Begin - Pos) / Stride : 0;
+      for (uint64_t I = First; I < AT->getNumElements(); ++I) {
+        uint64_t Offset = Pos + I * Stride;
+        if (Offset >= End)
+          break;
+        if (!collectRefs(Elem, Offset, Begin, End, Refs))
+          return false;
+      }
+    }
+    return true;
   }
 
   bool doSplit() {
-    if (Size == 8) {
+    if (Size == RefSize) {
       IsRead ? createReadRefByOffset(0) : createWriteRefByOffset(0);
       return true;
     }
 
-    SmallVector<uint64_t, 8> AllRefPos;
-    auto [BeginPos, EndPos] = findReferencePositions(
-        IsRead ? Dst : Src, AllRefPos);
-    if (EndPos == 0)
+    // Validate the complete plan before emitting any part of the copy.
+    SmallVector<uint64_t, MaxRefs> Refs;
+    if (!findReferencePositions(IsRead ? Dst : Src, Refs) || Refs.empty())
       return false;
 
-    SplitPosion Posions(BeginPos, EndPos, AllRefPos);
-    switch (AllRefPos.size()) {
-    case 0:
-      report_fatal_error("The read struct does not contain a reference!");
-      return false;
-    case 1:
-      splitForOneRef(Posions, 0);
-      return true;
-    case 2:
-      splitForTwoRef(Posions, 0, 1);
-      return true;
-    case 3:
-      splitForThreeRef(Posions, 0, 1, 2);
-      return true;
-    default:
-      // Currently, only the refereces less than 3 is processed.
-      return false;
+    uint64_t Cursor = 0;
+    for (uint64_t Ref : Refs) {
+      if (Cursor < Ref)
+        createMemoryByOffset(Cursor, Ref);
+      IsRead ? createReadRefByOffset(Ref) : createWriteRefByOffset(Ref);
+      Cursor = Ref + RefSize;
     }
-  }
-
-  void splitForOneRef(SplitPosion &Pos, uint64_t RefIdx) {
-    if (Pos.SplitSize == 8) {
-      IsRead ? createReadRefByOffset(Pos.SplitBeginPos) :
-               createWriteRefByOffset(Pos.SplitBeginPos);
-      return;
-    }
-    // RefPos: the read/write reference position relative to base
-    uint64_t RefPos = Pos.SplitRefPos[RefIdx];
-    if (RefPos == Pos.SplitBeginPos) {
-      // Reference is at the front of struct
-      IsRead ? createReadRefByOffset(RefPos) : createWriteRefByOffset(RefPos);
-      createMemoryByOffset(RefPos + 8, Pos.SplitEndPos); // 8: pointer size
-    } else if (RefPos + 8 == Pos.SplitEndPos) {
-      // Reference is at the end of struct
-      createMemoryByOffset(Pos.SplitBeginPos, RefPos);
-      IsRead ? createReadRefByOffset(RefPos) : createWriteRefByOffset(RefPos);
-    } else {
-      // Reference is at the middle of struct
-      createMemoryByOffset(Pos.SplitBeginPos, RefPos);
-      IsRead ? createReadRefByOffset(RefPos) : createWriteRefByOffset(RefPos);
-      createMemoryByOffset(RefPos + 8, Pos.SplitEndPos); // 8: pointer size
-    }
-  }
-
-  void splitForTwoRef(SplitPosion &Pos, uint64_t RefIdx1, uint64_t RefIdx2) {
-    // RefPos1 location must be before RefPos2
-    uint64_t RefPos1 = Pos.SplitRefPos[RefIdx1];
-    uint64_t RefPos2 = Pos.SplitRefPos[RefIdx2];
-    if (RefPos1 == Pos.SplitBeginPos) {
-      // Ref1 is at the front of struct
-      IsRead ? createReadRefByOffset(RefPos1) : createWriteRefByOffset(RefPos1);
-      Pos.SplitSize = Pos.SplitSize - 8;
-      Pos.SplitBeginPos = RefPos1 + 8;
-      splitForOneRef(Pos, RefIdx2);
-    } else if (RefPos2 + 8 == Pos.SplitEndPos) {
-      // Ref2 is at the end of struct
-      Pos.SplitSize = Pos.SplitSize - 8;
-      Pos.SplitEndPos = RefPos2;
-      splitForOneRef(Pos, RefIdx1);
-      IsRead ? createReadRefByOffset(RefPos2) : createWriteRefByOffset(RefPos2);
-    } else {
-      // Ref1 and Ref2 is at the middle of struct
-      createMemoryByOffset(Pos.SplitBeginPos, RefPos1);
-      IsRead ? createReadRefByOffset(RefPos1) : createWriteRefByOffset(RefPos1);
-      Pos.SplitSize = Pos.SplitSize - 8 - (RefPos1 - Pos.SplitBeginPos);
-      Pos.SplitBeginPos = RefPos1 + 8;
-      splitForOneRef(Pos, RefIdx2);
-    }
-  }
-
-  // ref1, ref2 and ref3 must be in order.
-  void splitForThreeRef(SplitPosion &Pos, uint64_t RefIdx1, uint64_t RefIdx2,
-                        uint64_t RefIdx3) {
-    uint64_t RefPos1 = Pos.SplitRefPos[RefIdx1];
-    uint64_t RefPos3 = Pos.SplitRefPos[RefIdx3];
-    if (RefPos1 == Pos.SplitBeginPos) {
-      // Ref1 is at the front of struct
-      IsRead ? createReadRefByOffset(RefPos1) : createWriteRefByOffset(RefPos1);
-      Pos.SplitSize = Pos.SplitSize - 8;
-      Pos.SplitBeginPos = RefPos1 + 8;
-      splitForTwoRef(Pos, RefIdx2, RefIdx3);
-    } else if (RefPos3 + 8 == Pos.SplitEndPos) {
-      // Ref3 is at the end of struct
-      Pos.SplitSize = Pos.SplitSize - 8;
-      Pos.SplitEndPos = RefPos3;
-      splitForTwoRef(Pos, RefIdx1, RefIdx2);
-      IsRead ? createReadRefByOffset(RefPos3) : createWriteRefByOffset(RefPos3);
-    } else {
-      // Ref1, Ref2 and Ref3 is at the middle of struct
-      createMemoryByOffset(Pos.SplitBeginPos, RefPos1);
-      IsRead ? createReadRefByOffset(RefPos1) : createWriteRefByOffset(RefPos1);
-      Pos.SplitSize = Pos.SplitSize - 8 - (RefPos1 - Pos.SplitBeginPos);
-      Pos.SplitBeginPos = RefPos1 + 8;
-      splitForTwoRef(Pos, RefIdx2, RefIdx3);
-    }
-  }
-
-  void findReferencePositionInStruct(StructType *ST, uint64_t BeginPos,
-                                     uint64_t EndPos, uint64_t CurPos,
-                                     SmallVector<uint64_t, 8> &AllRefPos) {
-    for (uint64_t i = 0; i < ST->getNumElements(); i++) {
-      uint64_t Offset = DL.getStructLayout(ST)->getElementOffset(i) + CurPos;
-      Type *EleTy = ST->getElementType(i);
-      uint64_t EleSize = DL.getTypeAllocSize(EleTy).getFixedValue();
-      if (Offset + EleSize <= BeginPos)
-        continue;
-      if (Offset >= EndPos)
-        return;
-      if (isGCPointerType(EleTy)) {
-        if (Offset >= BeginPos)
-          AllRefPos.push_back(Offset);
-      } else if (auto *EST = dyn_cast<StructType>(EleTy)) {
-        findReferencePositionInStruct(EST, BeginPos, EndPos, Offset, AllRefPos);
-      } else if (auto *EAT = dyn_cast<ArrayType>(EleTy)) {
-        findReferencePositionInArray(EAT, BeginPos, EndPos, Offset, AllRefPos);
-      }
-    }
-  }
-
-  void findReferencePositionInArray(ArrayType *AT, uint64_t BeginPos,
-                                    uint64_t EndPos, uint64_t CurPos,
-                                    SmallVector<uint64_t, 8> &AllRefPos) {
-    uint64_t EleNum = AT->getNumElements();
-    Type *EleType = AT->getArrayElementType();
-    uint64_t EleSize = DL.getTypeAllocSize(EleType).getFixedValue();
-    for (uint64_t Idx = 0; Idx < EleNum; Idx++) {
-      uint64_t Offset = CurPos + Idx * EleSize;
-      if (Offset + EleSize <= BeginPos)
-        continue;
-      if (Offset >= EndPos)
-        return;
-      if (isGCPointerType(EleType)) {
-        if (Offset >= BeginPos)
-          AllRefPos.push_back(Offset);
-      } else if (auto *ArrayStruct = dyn_cast<StructType>(EleType)) {
-        findReferencePositionInStruct(ArrayStruct, BeginPos, EndPos,
-                                      Offset, AllRefPos);
-      } else if (auto *NestedArray = dyn_cast<ArrayType>(EleType)) {
-        findReferencePositionInArray(NestedArray, BeginPos, EndPos, Offset,
-                                     AllRefPos);
-      }
-    }
+    if (Cursor < Size)
+      createMemoryByOffset(Cursor, Size);
+    return true;
   }
 
   void createMemoryByOffset(uint64_t BeginPos, uint64_t EndPos) {
-    if (EndPos <= BeginPos)
-      report_fatal_error("The offset of read barrier splitting is error!");
-
-    uint64_t MemcpySize = EndPos - BeginPos;
-    Value *DstPtr = Dst;
-    Value *SrcPtr = Src;
-    if (BeginPos > 0) {
-      SmallVector<Value *> Idxs;
-      Idxs.push_back(ConstantInt::get(IRB.getInt32Ty(), BeginPos));
-      DstPtr = IRB.CreateGEP(IRB.getInt8Ty(), Dst, {Idxs}, "", true);
-      SrcPtr = IRB.CreateGEP(IRB.getInt8Ty(), Src, {Idxs}, "", true);
-    }
+    auto [DstPtr, SrcPtr] = maybeCreateGEPByOffset(BeginPos);
+    Align Alignment = commonAlignment(DL.getPointerABIAlignment(1), BeginPos);
     CallInst *CI =
-        IRB.CreateMemCpy(DstPtr, Align(8), SrcPtr, Align(8), MemcpySize);
+        IRB.CreateMemCpy(DstPtr, Alignment, SrcPtr, Alignment, EndPos - BeginPos);
     // The optional TBAA builder still requires typed pointer views.
     if (!DstPtr->getType()->isPointerTy())
       prepareCJTBAA(DL, CI, CI->getArgOperand(0), nullptr, true);
     CI->setDebugLoc(Barrier->getDebugLoc());
   }
 
-  std::pair<Value*, Value*> maybeCreateGEPByOffset(uint64_t Off) {
+  std::pair<Value *, Value *> maybeCreateGEPByOffset(uint64_t Off) {
     Value *DstPtr = Dst;
     Value *SrcPtr = Src;
     if (Off > 0) {
-      SmallVector<Value *> Idxs;
-      Idxs.push_back(ConstantInt::get(IRB.getInt32Ty(), Off));
-      DstPtr = IRB.CreateGEP(IRB.getInt8Ty(), Dst, {Idxs}, "", true);
-      SrcPtr = IRB.CreateGEP(IRB.getInt8Ty(), Src, {Idxs}, "", true);
+      DstPtr = IRB.CreateInBoundsGEP(IRB.getInt8Ty(), Dst, IRB.getInt64(Off));
+      SrcPtr = IRB.CreateInBoundsGEP(IRB.getInt8Ty(), Src, IRB.getInt64(Off));
     }
     return {DstPtr, SrcPtr};
   }
@@ -551,6 +427,7 @@ private:
   LLVMContext &C;
   IRBuilder<> IRB;
   const DataLayout &DL;
+  const uint64_t RefSize;
   IntrinsicInst *Barrier = nullptr;
   bool IsRead = false;
   Value *Src = nullptr;
@@ -599,16 +476,13 @@ static bool simplySplit(Function *F) {
 }
 
 static bool splitModuleBarrier(Module &M) {
-  // SplitBarrier assumes 8-byte managed references (the literal 8s below).
-  // With 4-byte references (wasm32) it would drop the bytes after each
-  // reference, so 32-bit modules keep the struct barriers, which
-  // CJBarrierLowering turns into the CJ_MCC_*StructField/StaticStruct calls.
-  if (M.getDataLayout().getPointerSize(1) != 8 ||
-      (Triple(M.getTargetTriple()).isARM()))
+  // Keep the runtime struct barrier on 32-bit targets, including wasm32.
+  const DataLayout &DL = M.getDataLayout();
+  if (DL.getPointerSize(1) != 8 || DL.getPointerSize() != 8 ||
+      Triple(M.getTargetTriple()).isArch32Bit())
     return false;
   auto C = &(M.getContext());
-  int LongSize = M.getDataLayout().getPointerSizeInBits();
-  auto IntptrTy = Type::getIntNTy(*C, LongSize);
+  auto *IntptrTy = DL.getIntPtrType(*C);
 
   // Only existing declarations can have calls to split.
   auto SplitIfPresent = [&](Intrinsic::ID ID, ArrayRef<Type *> Types) {

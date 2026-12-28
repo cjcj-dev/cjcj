@@ -78,7 +78,6 @@ public:
   DenseMap<Value *, GCPtr *> AllPtrLocInfo;
   DenseMap<std::pair<Value *, int>, MemPtr *> AllMemLocInfo;
   DenseMap<BasicBlock *, MapVector<GCPtr *, unsigned>> EscapeBBInfo;
-  PhiRewriteMap RewritePhiIncoming;
 
 private:
   unsigned NextId = 0;

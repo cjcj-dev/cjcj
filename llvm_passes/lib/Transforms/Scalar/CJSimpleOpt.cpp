@@ -14,6 +14,7 @@
 
 #include "llvm/CodeGen/CangjieRuntimeLayout.h"
 #include "cjcj/Transforms/Scalar/CJSimpleOpt.h"
+#include "cjcj/Transforms/Scalar/CJRewriteStatepoint.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/TargetParser/Triple.h"
@@ -29,6 +30,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/InstrTypes.h"
@@ -41,6 +43,9 @@
 using namespace llvm;
 
 static cl::opt<bool> CJCallRetOpt("cj-callret-opt", cl::Hidden, cl::init(true));
+static cl::opt<unsigned> CJCallRetMaxUses(
+    "cj-callret-max-uses", cl::Hidden, cl::init(4096),
+    cl::desc("Maximum destination use edges per CJ sret forwarding candidate"));
 static cl::opt<bool> CJTsanSupport("cj-tsan-support-for-mutexopt", cl::Hidden,
                                    cl::init(false));
 
@@ -114,20 +119,24 @@ struct CallRetState {
     return true;
   }
 
-  void getDstUses(Value *Val, SetVector<Value *> &DstUses) {
-    for (auto *Use : Val->users()) {
-      auto *V = dyn_cast<Value>(Use);
-      if (DstUses.contains(V))
-        continue;
-      DstUses.insert(V);
-      getDstUses(V, DstUses);
+  // The insertion-ordered set doubles as a worklist. Count edges (including
+  // repeated operands) and never scan a partial set after exhausting the budget.
+  static bool getDstUses(Value *Root, SetVector<Value *> &DstUses) {
+    unsigned Remaining = CJCallRetMaxUses;
+    DstUses.insert(Root);
+    for (size_t I = 0; I < DstUses.size(); ++I) {
+      for (User *U : DstUses[I]->users()) {
+        if (!Remaining)
+          return false;
+        --Remaining;
+        DstUses.insert(U);
+      }
     }
+    return true;
   }
 
-  // Keep memcpy forwarding stricter than statepoint registration. Matching
-  // GC offsets and size suffice for a merge thunk, but this optimization
-  // requires the exact result type and excludes value parameters carrying
-  // !cj.param.layouts metadata.
+  // Keep the stricter slot provenance rules for forwarding. In particular,
+  // value parameters with !cj.param.layouts are not caller result slots.
   static bool isRegisteredGCSRetSlot(Value *Ptr, Type *SRetTy,
                                      const DataLayout &DL) {
     auto *PtrTy = dyn_cast<PointerType>(Ptr->getType());
@@ -156,12 +165,54 @@ struct CallRetState {
     return getCJPointeeType(Arg) == SRetTy;
   }
 
+  // Layout compatibility alone only proves root registration. For different
+  // nominal types, require a fresh temporary and a direct, whole-slot copy.
+  // Moving the write across another access or an unwind could expose it.
+  bool canForwardToCompatibleSlot(const CallRetUnit &CRU, Type *SlotTy,
+                                  const DataLayout &DL) const {
+    CallBase *CB = CRU.CB;
+    auto *Copy = dyn_cast<MemCpyInst>(CRU.Memcpy);
+    if (!Copy || !isa<AllocaInst, Argument>(CRU.DST) ||
+        !isa<CallInst>(CB) || CB->getParent() != &F->getEntryBlock() ||
+        CB->getNextNode() != Copy || Copy->isVolatile() ||
+        !CRU.CallRet->isStaticAlloca() || CRU.CallRet->isArrayAllocation() ||
+        !CRU.CallRet->hasNUses(2) || CB->getArgOperand(0) != CRU.CallRet ||
+        Copy->getRawSource() != CRU.CallRet || Copy->getRawDest() != CRU.DST ||
+        !CB->doesNotCapture(0) || !CB->onlyWritesMemory(0) ||
+        !isRegisteredGCSRetSlot(CRU.DST, SlotTy, DL) ||
+        !hasCompatibleSRetLayout(SlotTy, CRU.CallRet->getAllocatedType(), DL))
+      return false;
+
+    // No earlier use or escape, including another operand of CB. With the
+    // copy in the entry block, checking direct users is sufficient.
+    unsigned Remaining = CJCallRetMaxUses;
+    for (User *U : CRU.DST->users()) {
+      auto *I = dyn_cast<Instruction>(U);
+      if (!Remaining || !I ||
+          (I->getParent() == CB->getParent() && I->comesBefore(Copy)))
+        return false;
+      --Remaining;
+    }
+
+    Align Required = std::max(CRU.CallRet->getAlign(),
+                              DL.getABITypeAlign(CRU.CallRet->getAllocatedType()));
+    Required = std::max(Required, CB->getParamAlign(0).valueOrOne());
+    if (Function *Callee = CB->getCalledFunction())
+      Required = std::max(Required, Callee->getParamAlign(0).valueOrOne());
+    if (auto *AI = dyn_cast<AllocaInst>(CRU.DST))
+      return AI->comesBefore(CB) && AI->getAlign() >= Required;
+    auto *Arg = dyn_cast<Argument>(CRU.DST);
+    return Arg && Arg->getParamAlign().valueOrOne() >= Required &&
+           (CB->doesNotThrow() || Arg->hasAttribute(Attribute::DeadOnUnwind));
+  }
+
   bool optCJCallRet() {
     if (!CJCallRetOpt) {
       return false;
     }
     bool Changed = false;
-    SetVector<CallBase *> Memsets;
+    const DataLayout &DL = F->getDataLayout();
+    SetVector<Instruction *> ToErase;
     SetVector<Instruction *> FuncInsts;
     for (auto I = inst_begin(F); I != inst_end(F);) {
       FuncInsts.insert(&*I++);
@@ -189,46 +240,46 @@ struct CallRetState {
       // object, and opaque pointer equality says nothing about its layout.
       Type *RetTy = CallRet->getAllocatedType();
       auto *Bytes = dyn_cast<ConstantInt>(CRU.Memcpy->getArgOperand(2));
-      TypeSize RetSize = F->getParent()->getDataLayout().getTypeAllocSize(RetTy);
-      if (getCJPointeeType(CRU.DST) != RetTy || !Bytes || RetSize.isScalable() ||
-          Bytes->getValue() != RetSize.getFixedValue())
+      TypeSize RetSize = DL.getTypeAllocSize(RetTy);
+      if (!Bytes || RetSize.isScalable() ||
+          Bytes->getValue() != RetSize.getFixedValue() ||
+          CRU.DST->getType() != CallRet->getType())
         continue;
+      Type *SlotTy = getCJPointeeType(CRU.DST);
+      if (SlotTy != RetTy) {
+        if (canForwardToCompatibleSlot(CRU, SlotTy, DL)) {
+          CB->setArgOperand(0, CRU.DST);
+          ToErase.insert(CRU.Memcpy);
+          ToErase.insert(CallRet);
+          Changed = true;
+        }
+        continue;
+      }
       // The forwarded pointer becomes the callee's sret argument. When the
       // result holds managed references it must be a slot that
       // CJRewriteStatepoint registers as a root, or they are left unrooted
       // across the call (sret-arg-unregistered).
       if (containsGCPtrType(RetTy) &&
-          !isRegisteredGCSRetSlot(CRU.DST, RetTy,
-                                  F->getParent()->getDataLayout()))
+          !isRegisteredGCSRetSlot(CRU.DST, RetTy, DL))
         continue;
       SetVector<Value *> DstUses;
       auto *GEP = dyn_cast<GetElementPtrInst>(CRU.DST);
-      if (GEP != nullptr) {
-        Value *Src = GEP->getPointerOperand()->stripPointerCasts();
-        if (!isa<AllocaInst>(Src) && !isa<Argument>(Src)) {
-          continue;
-        }
-        getDstUses(Src, DstUses);
-      } else {
-        getDstUses(CRU.DST, DstUses);
-      }
-
-      if (!scanDstUses(CRU, DstUses) ||
-          CRU.DST->getType() != CRU.CallRet->getType()) {
+      Value *Root =
+          GEP ? GEP->getPointerOperand()->stripPointerCasts() : CRU.DST;
+      if (!isa<AllocaInst, Argument>(Root) || !getDstUses(Root, DstUses) ||
+          !scanDstUses(CRU, DstUses))
         continue;
-      }
-      Changed |= replaceCJCallRet(CRU, GEP, Memsets);
+      Changed |= replaceCJCallRet(CRU, GEP, ToErase);
     }
-    for (auto *Memset : Memsets) {
-      Memset->eraseFromParent();
-    }
+    for (auto *I : ToErase)
+      I->eraseFromParent();
     return Changed;
   }
 
   // Scan all DST users and check whether any other operations
   // are performed on DST between call and memcpy.
   bool scanDstUses(CallRetUnit &CRU, SetVector<Value *> &DstUses) {
-    for (auto *Use : DstUses) {
+    for (auto *Use : DstUses.getArrayRef().drop_front()) {
       auto *I = dyn_cast<Instruction>(Use);
       if (I == nullptr || I == CRU.Memcpy || I == CRU.DST)
         continue;
@@ -251,7 +302,7 @@ struct CallRetState {
   }
 
   bool replaceCJCallRet(CallRetUnit &CRU, GetElementPtrInst *GEP,
-                        SetVector<CallBase *> &Memsets) {
+                        SetVector<Instruction *> &ToErase) {
     if (GEP != nullptr) {
       if (CRU.CJMemset == nullptr) {
         auto *CallRetWithoutCast =
@@ -267,9 +318,9 @@ struct CallRetState {
     if (CRU.CJMemset != nullptr && !PDT.dominates(CRU.CB, CRU.CJMemset))
       return false;
     if (isa<Argument>(CRU.DST) && CRU.CJMemset != nullptr)
-      Memsets.insert(CRU.CJMemset);
+      ToErase.insert(CRU.CJMemset);
     if (CRU.DstCJMemset != nullptr)
-      Memsets.insert(CRU.DstCJMemset);
+      ToErase.insert(CRU.DstCJMemset);
     CRU.CallRet->replaceAllUsesWith(CRU.DST);
     return true;
   }
