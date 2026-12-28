@@ -48,4 +48,16 @@ class BrowserCompilerTest {
     func ScanJsExportsClearsUnrelatedAnnotations(): Unit {
         expectOnlyVisible("@JSExport main() {} func helper() {}\n@JSExport ; func other() {}")
     }
+
+    @TestCase
+    func ScanJsExportsStripsBackticksAndPreservesAtExcl(): Unit {
+        let source = "@JSExport func `match`() {}\n" +
+            "@JSExport @!APILevel[1] public func guarded() {}\n"
+        let exports = HashMap<String, String>()
+        scanJsExports(source, exports)
+        @Expect(exports.size, 2)
+        @Expect(exports.get("match") ?? "", "match")
+        @Expect(exports.get("`match`").isNone(), true)
+        @Expect(exports.get("guarded") ?? "", "guarded")
+    }
 }

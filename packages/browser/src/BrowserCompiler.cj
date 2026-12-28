@@ -362,7 +362,7 @@ func scanJsExports(source: String, out: HashMap<String, String>): Unit {
         var token = nextExportToken(lexer)
         var sawAttr = false
         while (token.kind != TokenKind.END) {
-            if (token.kind == TokenKind.AT) {
+            if (token.kind == TokenKind.AT || token.kind == TokenKind.AT_EXCL) {
                 token = nextExportToken(lexer)
                 if (token.kind != TokenKind.IDENTIFIER) {
                     sawAttr = false
@@ -385,7 +385,12 @@ func scanJsExports(source: String, out: HashMap<String, String>): Unit {
             if (sawAttr && token.kind == TokenKind.FUNC) {
                 token = nextExportToken(lexer)
                 if (token.kind == TokenKind.IDENTIFIER) {
-                    let name = token.Value()
+                    let raw = token.Value()
+                    let name = if (raw.size >= 2 && raw.startsWith("`") && raw.endsWith("`")) {
+                        raw[1..raw.size - 1]
+                    } else {
+                        raw
+                    }
                     out[name] = name
                 }
                 sawAttr = false
