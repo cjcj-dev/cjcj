@@ -20,7 +20,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
-#include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/TargetParser/Triple.h"
@@ -1448,12 +1448,21 @@ static void CreateGCRelocates(ArrayRef<Value *> LiveVariables,
   if (LiveVariables.empty())
     return;
 
-  auto FindIndex = [](ArrayRef<Value *> LiveVec, Value *Val) {
-    auto ValIt = llvm::find(LiveVec, Val);
-    assert(ValIt != LiveVec.end() && "Val not found in LiveVec!");
-    size_t Index = std::distance(LiveVec.begin(), ValIt);
-    assert(Index < LiveVec.size() && "Bug in std::find?");
-    return Index;
+  // Most live pointers are their own base. Build the reverse index only
+  // when a derived pointer actually needs it, preserving gc-live order.
+  DenseMap<Value *, unsigned> LiveIndex;
+  auto BaseIndex = [&](unsigned I) {
+    if (BasePtrs[I] == LiveVariables[I])
+      return I;
+    if (LiveIndex.empty()) {
+      LiveIndex.reserve(LiveVariables.size());
+      for (unsigned J = 0; J < LiveVariables.size(); ++J)
+        LiveIndex.try_emplace(LiveVariables[J], J);
+    }
+    auto It = LiveIndex.find(BasePtrs[I]);
+    if (It == LiveIndex.end())
+      report_fatal_error("Base missing from gc-live");
+    return It->second;
   };
   Module *M = StatepointToken->getModule();
 
@@ -1481,7 +1490,7 @@ static void CreateGCRelocates(ArrayRef<Value *> LiveVariables,
 
   for (unsigned i = 0; i < LiveVariables.size(); i++) {
     // Generate the gc.relocate call and save the result
-    Value *BaseIdx = Builder.getInt32(FindIndex(LiveVariables, BasePtrs[i]));
+    Value *BaseIdx = Builder.getInt32(BaseIndex(i));
     Value *LiveIdx = Builder.getInt32(i);
 
     Type *Ty = LiveVariables[i]->getType();
@@ -1874,44 +1883,30 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
       InitialAllocaNum++;
 #endif
 
+  if (Live.empty())
+    return;
+
   DenseMap<const Instruction *, unsigned> InstOrder;
+  InstOrder.reserve(F.getInstructionCount());
   unsigned NextInstOrder = 0;
   for (BasicBlock &BB : F)
     for (Instruction &I : BB)
       InstOrder[&I] = NextInstOrder++;
 
-  // TODO-PERF: change data structures, reserve
+  // Live contains each original definition exactly once, including values
+  // rematerialized after a statepoint but not present in any gc-live bundle.
   DenseMap<Value *, AllocaInst *> AllocaMap;
+  AllocaMap.reserve(Live.size());
   SmallVector<AllocaInst *, 200> PromotableAllocas;
-  // Used later to chack that we have enough allocas to store all values
-  std::size_t NumRematerializedValues = 0;
   PromotableAllocas.reserve(Live.size());
-
-  // Emit alloca for "LiveValue" and record it in "allocaMap" and
-  // "PromotableAllocas"
   const DataLayout &DL = F.getParent()->getDataLayout();
-  auto emitAllocaFor = [&](Value *LiveValue) {
-    AllocaInst *Alloca =
-        new AllocaInst(LiveValue->getType(), DL.getAllocaAddrSpace(), "",
-                       afterDebugRecords(F.getEntryBlock().getFirstNonPHIIt()));
-    AllocaMap[LiveValue] = Alloca;
+  for (Value *V : Live) {
+    auto *Alloca = new AllocaInst(
+        V->getType(), DL.getAllocaAddrSpace(), "",
+        afterDebugRecords(F.getEntryBlock().getFirstNonPHIIt()));
+    AllocaMap[V] = Alloca;
     PromotableAllocas.push_back(Alloca);
-  };
-
-  // Emit alloca for each live gc pointer
-  for (Value *V : Live)
-    emitAllocaFor(V);
-
-  // Emit allocas for rematerialized values
-  for (const auto &Info : Records)
-    for (auto RematerializedValuePair : Info.RematerializedValues) {
-      Value *OriginalValue = RematerializedValuePair.second;
-      if (AllocaMap.count(OriginalValue) != 0)
-        continue;
-
-      emitAllocaFor(OriginalValue);
-      ++NumRematerializedValues;
-    }
+  }
 
   // The next two loops are part of the same conceptual operation.  We need to
   // insert a store to the alloca after the original def and at each
@@ -2012,13 +2007,8 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
     }
   }
 
-  assert(PromotableAllocas.size() == Live.size() + NumRematerializedValues &&
-         "we must have the same allocas with lives");
-  (void)NumRematerializedValues;
-  if (!PromotableAllocas.empty()) {
-    // Apply mem2reg to promote alloca to SSA
-    PromoteMemToReg(PromotableAllocas, DT);
-  }
+  assert(AllocaMap.size() == Live.size() && "duplicate relocation slot");
+  PromoteMemToReg(PromotableAllocas, DT);
 
 #ifndef NDEBUG
   for (auto &I : F.getEntryBlock())
@@ -2026,14 +2016,6 @@ static void relocationViaAlloca(Function &F, DominatorTree &DT,
       InitialAllocaNum--;
   assert(InitialAllocaNum == 0 && "We must not introduce any extra allocas");
 #endif
-}
-
-/// Implement a unique function which doesn't require we sort the input
-/// vector.  Doing so has the effect of changing the output of a couple of
-/// tests in ways which make them less useful in testing fused safepoints.
-template <typename T> static void unique_unsorted(SmallVectorImpl<T> &Vec) {
-  SmallSet<T, 8> Seen;
-  erase_if(Vec, [&](const T &V) { return !Seen.insert(V).second; });
 }
 
 /// Insert holders so that each Value is obviously live through the entire
@@ -2267,14 +2249,12 @@ static bool AreEquivalentPhiNodes(PHINode &OrigRootPhi,
 // Find derived pointers that can be recomputed cheap enough and fill
 // RematerizationCandidates with such candidates.
 static void
-findRematerializationCandidates(PointerToBaseTy PointerToBase,
+findRematerializationCandidates(const PointerToBaseTy &PointerToBase,
                                 RematCandTy &RematerizationCandidates,
                                 TargetTransformInfo &TTI) {
   const unsigned int ChainLengthThreshold = 10;
 
-  for (auto P2B : PointerToBase) {
-    auto *Derived = P2B.first;
-    auto *Base = P2B.second;
+  for (auto [Derived, Base] : PointerToBase) {
     // Consider only derived pointers.
     if (Derived == Base)
       continue;
@@ -2290,9 +2270,9 @@ findRematerializationCandidates(PointerToBaseTy PointerToBase,
 
     // Handle the scenario where the RootOfChain is not equal to the
     // Base Value, but they are essentially the same phi values.
-    if (RootOfChain != PointerToBase[Derived]) {
+    if (RootOfChain != Base) {
       PHINode *OrigRootPhi = dyn_cast<PHINode>(RootOfChain);
-      PHINode *AlternateRootPhi = dyn_cast<PHINode>(PointerToBase[Derived]);
+      PHINode *AlternateRootPhi = dyn_cast<PHINode>(Base);
       if (!OrigRootPhi || !AlternateRootPhi)
         continue;
       // PHI nodes that have the same incoming values, and belonging to the same
@@ -2309,6 +2289,9 @@ findRematerializationCandidates(PointerToBaseTy PointerToBase,
     }
     // Compute cost of this chain.
     InstructionCost Cost = chainToBasePointerCost(ChainToBase, TTI);
+    // Neither use-site nor post-statepoint rematerialization accepts these.
+    if (Cost >= RematerializationThreshold)
+      continue;
     // TODO: We can also account for cases when we will be able to remove some
     //       of the rematerialized values by later optimization passes. I.e if
     //       we rematerialized several intersecting chains. Or if original
@@ -2316,10 +2299,10 @@ findRematerializationCandidates(PointerToBaseTy PointerToBase,
 
     // Ok, there is a candidate.
     RematerizlizationCandidateRecord Record;
-    Record.ChainToBase = ChainToBase;
+    Record.ChainToBase = std::move(ChainToBase);
     Record.RootOfChain = RootOfChain;
     Record.Cost = Cost;
-    RematerizationCandidates.insert({Derived, Record});
+    RematerizationCandidates.insert({Derived, std::move(Record)});
   }
 }
 
@@ -2381,6 +2364,34 @@ static Instruction *rematerializeChain(ArrayRef<Instruction *> ChainToBase,
   return LastClonedValue;
 }
 
+// A PHI operand is used on its incoming edge. Only clone constant-offset
+// GEPs on an unconditional edge, after any calls in the predecessor. The
+// only external SSA operand is then the actual live base, which relocation
+// will update in the usual way. Validate all edges before changing any use.
+static bool canRematerializeOnEdges(Instruction *Cand, Value *Base,
+                                     ArrayRef<Instruction *> Chain,
+                                     DominatorTree &DT) {
+  if (Chain.back()->getOperand(0) != Base || !Base->getType()->isPointerTy() ||
+      Base->getType()->getPointerAddressSpace() != 1)
+    return false;
+  for (Instruction *I : Chain) {
+    auto *GEP = dyn_cast<GetElementPtrInst>(I);
+    if (!GEP || !GEP->getType()->isPointerTy() ||
+        !GEP->hasAllConstantIndices() || GEP->hasMetadataOtherThanDebugLoc())
+      return false;
+  }
+  for (Use &U : Cand->uses()) {
+    auto *Phi = dyn_cast<PHINode>(U.getUser());
+    if (!Phi || Phi->getMetadata("noreloc"))
+      return false;
+    Instruction *Term = Phi->getIncomingBlock(U)->getTerminator();
+    if (!isa<UncondBrInst>(Term) || !DT.dominates(Cand, Term) ||
+        !DT.dominates(Base, Term))
+      return false;
+  }
+  return true;
+}
+
 // Try to rematerialize derived pointers immediately before their uses
 // (instead of rematerializing after every statepoint it is live through).
 // This can be beneficial when derived pointer is live across many
@@ -2388,11 +2399,12 @@ static Instruction *rematerializeChain(ArrayRef<Instruction *> ChainToBase,
 static void
 rematerializeLiveValuesAtUses(RematCandTy &RematerizationCandidates,
                               MutableArrayRef<SafepointRecord> Records,
-                              PointerToBaseTy &PointerToBase) {
-  if (!RematDerivedAtUses)
+                              PointerToBaseTy &PointerToBase,
+                              DominatorTree &DT) {
+  if (!RematDerivedAtUses || RematerizationCandidates.empty())
     return;
 
-  SmallVector<Instruction *, 32> LiveValuesToBeDeleted;
+  SmallPtrSet<Value *, 32> LiveValuesToBeDeleted;
 
   LLVM_DEBUG(dbgs() << "Rematerialize derived pointers at uses, "
                     << "Num statepoints: " << Records.size() << '\n');
@@ -2401,21 +2413,13 @@ rematerializeLiveValuesAtUses(RematCandTy &RematerizationCandidates,
     Instruction *Cand = cast<Instruction>(It.first);
     auto &Record = It.second;
 
-    if (Record.Cost >= RematerializationThreshold)
-      continue;
-
     if (Cand->user_empty())
       continue;
 
     if (Cand->hasOneUse())
-      if (auto *U = dyn_cast<Instruction>(Cand->getUniqueUndroppableUser()))
+      if (auto *U = dyn_cast<Instruction>(*Cand->user_begin()))
         if (U->getParent() == Cand->getParent())
           continue;
-
-    // Rematerialization before PHI nodes is not implemented.
-    if (llvm::any_of(Cand->users(),
-                     [](const auto *U) { return isa<PHINode>(U); }))
-      continue;
 
     LLVM_DEBUG(dbgs() << "Trying cand " << *Cand << " ... ");
 
@@ -2454,40 +2458,53 @@ rematerializeLiveValuesAtUses(RematCandTy &RematerizationCandidates,
       findRematerializableChainToBasePointer(Record.ChainToBase, Cand);
     }
 
-    // Current rematerialization algorithm is very simple: we rematerialize
-    // immediately before EVERY use, even if there are several uses in same
-    // block or if use is local to Cand Def. The reason is that this allows
-    // us to avoid recomputing liveness without complicated analysis:
-    // - If we did not eliminate all uses of original Candidate, we do not
-    //   know exaclty in what BBs it is still live.
-    // - If we rematerialize once per BB, we need to find proper insertion
-    //   place (first use in block, but after Def) and analyze if there is
-    //   statepoint between uses in the block.
+    Value *Base = PointerToBase.lookup(Cand);
+    bool OnEdges = llvm::any_of(Cand->users(),
+                                [](User *U) { return isa<PHINode>(U); });
+    if (OnEdges &&
+        (Record.RootOfChain != Base ||
+         !canRematerializeOnEdges(Cand, Base, Record.ChainToBase, DT) ||
+         llvm::any_of(Records, [&](const SafepointRecord &R) {
+           return R.LiveSet.contains(Cand) && !R.LiveSet.contains(Base);
+         })))
+      continue;
+
+    // Eliminate every use so no liveness recomputation is needed. PHIs
+    // require updating only this incoming operand, never the other edges.
     while (!Cand->user_empty()) {
-      Instruction *UserI = cast<Instruction>(*Cand->user_begin());
+      Use &U = *Cand->use_begin();
+      Instruction *UserI = cast<Instruction>(U.getUser());
+      Instruction *InsertBefore = UserI;
+      if (OnEdges)
+        InsertBefore =
+            cast<PHINode>(UserI)->getIncomingBlock(U)->getTerminator();
       Instruction *RematChain = rematerializeChain(
-          Record.ChainToBase, UserI, Record.RootOfChain, PointerToBase[Cand]);
-      UserI->replaceUsesOfWith(Cand, RematChain);
-      PointerToBase[RematChain] = PointerToBase[Cand];
+          Record.ChainToBase, InsertBefore, Record.RootOfChain, Base);
+      if (OnEdges)
+        U.set(RematChain);
+      else
+        UserI->replaceUsesOfWith(Cand, RematChain);
+      PointerToBase[RematChain] = Base;
     }
-    LiveValuesToBeDeleted.push_back(Cand);
+    LiveValuesToBeDeleted.insert(Cand);
   }
 
   LLVM_DEBUG(dbgs() << "Rematerialized " << LiveValuesToBeDeleted.size()
                     << " derived pointers\n");
-  for (auto *Cand : LiveValuesToBeDeleted) {
-    assert(Cand->use_empty() && "Unexpected user remain");
-    RematerizationCandidates.erase(Cand);
-    for (auto &R : Records) {
-      assert(!R.LiveSet.contains(Cand) ||
-             R.LiveSet.contains(PointerToBase[Cand]));
-      R.LiveSet.remove(Cand);
-    }
-  }
-
-  // Recollect not rematerialized chains - we might have rewritten
-  // their sub-chains.
   if (!LiveValuesToBeDeleted.empty()) {
+    // Compact each ordered container once, even for many cheap candidates.
+    RematerizationCandidates.remove_if([&](const auto &P) {
+      return LiveValuesToBeDeleted.contains(P.first);
+    });
+    for (auto &R : Records)
+      R.LiveSet.remove_if([&](Value *V) {
+        if (!LiveValuesToBeDeleted.contains(V))
+          return false;
+        assert(V->use_empty() && R.LiveSet.contains(PointerToBase.lookup(V)));
+        return true;
+      });
+
+    // Recollect remaining chains whose sub-chains may have been rewritten.
     for (auto &P : RematerizationCandidates) {
       auto &R = P.second;
       if (R.ChainToBase.size() > 1) {
@@ -2540,45 +2557,19 @@ static void rematerializeLiveValues(CallBase *Call, Value *LiveValue,
 static void rematerializeLiveValues(CallBase *Call, SafepointRecord &Info,
                                     PointerToBaseTy &PointerToBase,
                                     RematCandTy &RematerizationCandidates) {
-  // Record values we are going to delete from this statepoint live set.
-  // We can not di this in following loop due to iterator invalidation.
-  SmallVector<Value *, 32> LiveValuesToBeDeleted;
-
-  auto IsExpensiveCost = [&Call](RematerizlizationCandidateRecord &Record) {
-    InstructionCost Cost = Record.Cost;
-    // For invokes we need to rematerialize each chain twice - for normal and
-    // for unwind basic blocks. Model this by multiplying cost by two.
-    if (isa<InvokeInst>(Call))
-      Cost *= 2;
-
-    // If it's too expensive - skip it.
-    if (Cost >= RematerializationThreshold)
-      return true;
-
-    return false;
-  };
-
-  for (Value *LiveValue : Info.LiveSet) {
+  if (RematerizationCandidates.empty())
+    return;
+  Info.LiveSet.remove_if([&](Value *LiveValue) {
     auto It = RematerizationCandidates.find(LiveValue);
     if (It == RematerizationCandidates.end())
-      continue;
-
-    RematerizlizationCandidateRecord &Record = It->second;
-
-    if (IsExpensiveCost(Record))
-      continue;
-
-    // Remove value from the live set
-    if (Info.LiveSet.contains(LiveValue)) {
-      LiveValuesToBeDeleted.push_back(LiveValue);
-    }
+      return false;
+    auto &Record = It->second;
+    // An invoke needs a copy on both the normal and the unwind path.
+    if (isa<InvokeInst>(Call) && Record.Cost * 2 >= RematerializationThreshold)
+      return false;
     rematerializeLiveValues(Call, LiveValue, Info, PointerToBase, Record);
-  }
-
-  // Remove rematerializaed values from the live set
-  for (auto LiveValue : LiveValuesToBeDeleted) {
-    Info.LiveSet.remove(LiveValue);
-  }
+    return true;
+  });
 }
 
 static void printBases(PointerToBaseTy &PointerToBase, bool Before) {
@@ -3028,7 +3019,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   // does not influence correctness.
   // First try rematerialization at uses, then after statepoints.
   rematerializeLiveValuesAtUses(RematerizationCandidates, Records,
-                                PointerToBase);
+                                PointerToBase, DT);
   for (size_t i = 0; i < Records.size(); i++)
     rematerializeLiveValues(ToUpdate[i], Records[i], PointerToBase,
                             RematerizationCandidates);
@@ -3037,6 +3028,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   // may themselves be live over a statepoint.  For details, please see usage in
   // makeStatepointExplicitImpl.
   std::vector<DeferredReplacement> Replacements;
+  Replacements.reserve(Records.size());
 
   // This does not affect the correctness, but is purely for the readability of
   // the IR.
@@ -3073,8 +3065,9 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   }
   PointerToBase.clear();
 
-  // Do all the fixups of the original live variables to their relocated selves
-  SmallVector<Value *, 128> Live;
+  // Deduplicate as we collect, keeping first occurrence order and avoiding
+  // a temporary vector proportional to the sum of all live-set sizes.
+  SmallSetVector<Value *, 16> Live;
   for (size_t i = 0; i < Records.size(); i++) {
     SafepointRecord &Info = Records[i];
 
@@ -3083,7 +3076,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
     // That Value* no longer exists and we need to use the new gc_result.
     // Thankfully, the live set is embedded in the statepoint (and updated), so
     // we just grab that.
-    llvm::append_range(Live, Info.StatepointToken->gc_live());
+    Live.insert_range(Info.StatepointToken->gc_live());
 #ifndef NDEBUG
     // Do some basic validation checking on our liveness results before
     // performing relocation.  Relocation can and will turn mistakes in liveness
@@ -3103,7 +3096,11 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
     }
 #endif
   }
-  unique_unsorted(Live);
+  // Include definitions rematerialized after calls, in their original
+  // order following gc-live values. Edge-only remats need no such slot.
+  for (const auto &Info : Records)
+    for (const auto &Pair : Info.RematerializedValues)
+      Live.insert(Pair.second);
 
 #ifndef NDEBUG
   // Validation check
@@ -3115,7 +3112,7 @@ static bool insertParsePoints(Function &F, DominatorTree &DT,
   }
 #endif
 
-  relocationViaAlloca(F, DT, Live, Records);
+  relocationViaAlloca(F, DT, Live.getArrayRef(), Records);
   return !Records.empty();
 }
 

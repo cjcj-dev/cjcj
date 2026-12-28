@@ -46,7 +46,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
-#include <tuple>
+#include <utility>
 
 #define DEBUG_TYPE "cj-final-field-cse"
 
@@ -117,115 +117,120 @@ std::optional<FinalFieldKey> getFinalFieldKey(const DataLayout &DL,
   return FinalFieldKey{Base, Offset.getSExtValue(), LI->getType()};
 }
 
-bool isDirectMemoryWrite(const Instruction *I, const MemoryLocation &Loc,
-                         AAResults &AA) {
-  if (!I->mayWriteToMemory())
-    return false;
-  const auto *CB = dyn_cast<CallBase>(I);
-  if (!CB)
-    return true;
+// Cache only the location-independent part of the decision. Even loads with
+// the same field key can carry different alias metadata.
+struct DirectWrite {
+  const Instruction *Inst;
+  const CallBase *Constructor = nullptr;
+
+  bool clobbers(const MemoryLocation &Loc, AAResults &AA) const {
+    // Constructors may also modify unrelated global state. Check for an
+    // argument pointing into the object, including interior pointers.
+    if (Constructor && !any_of(Constructor->args(), [&](const Value *Arg) {
+          return Arg->getType()->isPointerTy() &&
+                 !AA.isNoAlias(MemoryLocation::getBeforeOrAfter(Arg), Loc);
+        }))
+      return false;
+    return isModSet(AA.getModRefInfo(Inst, Loc));
+  }
+};
+
+std::optional<DirectWrite> classifyWrite(const Instruction &I) {
+  if (!I.mayWriteToMemory())
+    return std::nullopt;
 
   // Indirect calls can target runtime helpers. Even a helper named ReadGeneric
   // writes its destination, so let ModRef decide whether the field is modified.
-  const auto *Callee = CB->getCalledFunction();
+  const auto *CB = dyn_cast<CallBase>(&I);
+  const auto *Callee = CB ? CB->getCalledFunction() : nullptr;
   if (!Callee || Callee->isIntrinsic())
-    return true;
+    return DirectWrite{&I};
   StringRef Name = Callee->getName();
   if (Name.starts_with("CJ_MCC_") || Name.starts_with("MCC_") ||
       cjcj::direct_runtime::isNativeEntry(Name))
-    return true;
+    return DirectWrite{&I};
 
   // Ordinary Cangjie calls cannot update a constructed object's let fields.
-  if (!Name.contains("6<init>") && Name != "init")
-    return false;
-
-  // Constructors may also modify unrelated global state. Check for an argument
-  // pointing into the object, including its base and interior pointers.
-  return any_of(CB->args(), [&](const Value *Arg) {
-    return Arg->getType()->isPointerTy() &&
-           !AA.isNoAlias(MemoryLocation::getBeforeOrAfter(Arg), Loc);
-  });
+  if (Name.contains("6<init>") || Name == "init")
+    return DirectWrite{&I, CB};
+  return std::nullopt;
 }
 
-bool directWriteClobbers(const Instruction *I, const MemoryLocation &Loc,
-                         AAResults &AA) {
-  return isDirectMemoryWrite(I, Loc, AA) && isModSet(AA.getModRefInfo(I, Loc));
-}
+// Consecutive fields often share the same pair of blocks. Keep just the last
+// backward walk, bounding storage independently of the number of load pairs.
+// CSE only removes simple loads and does not move any writes or change the CFG.
+class ClobberSearch {
+  const BasicBlock *DomBB = nullptr;
+  const BasicBlock *CurBB = nullptr;
+  SmallVector<DirectWrite, 8> Writes;
+  bool TooLarge = false;
+  bool ReentersCur = false;
 
-// Check whether any direct memory write aliasing Loc can execute on any path
-// between the most recent execution of DomLoad and RedundantLoad.
-// Precondition: DT.dominates(DomLoad, RedundantLoad) and DomLoad != RedundantLoad.
-bool hasDirectClobberBetween(const LoadInst *DomLoad,
-                             const LoadInst *RedundantLoad,
-                             const MemoryLocation &Loc, AAResults &AA) {
-  const BasicBlock *DomBB = DomLoad->getParent();
-  const BasicBlock *CurBB = RedundantLoad->getParent();
-
-  if (DomBB == CurBB) {
-    for (auto It = std::next(DomLoad->getIterator()),
-              End = RedundantLoad->getIterator();
-         It != End; ++It) {
-      if (directWriteClobbers(&*It, Loc, AA))
-        return true;
-    }
-    return false;
+  void collectWrites(const BasicBlock *BB) {
+    for (const Instruction &I : *BB)
+      if (auto W = classifyWrite(I))
+        Writes.push_back(*W);
   }
 
-  // Scan instructions strictly before RedundantLoad in CurBB.
-  for (auto It = CurBB->begin(), End = RedundantLoad->getIterator(); It != End;
-       ++It) {
-    if (directWriteClobbers(&*It, Loc, AA))
-      return true;
-  }
+  void collect(const BasicBlock *Dom, const BasicBlock *Cur) {
+    DomBB = Dom;
+    CurBB = Cur;
+    Writes.clear();
+    TooLarge = ReentersCur = false;
+    collectWrites(Cur);
 
-  // Backward CFG walk from predecessors of CurBB up to DomBB.
-  // CurBB is intentionally not pre-marked in Visited so backedges returning to
-  // CurBB scan the full body of CurBB (including instructions after
-  // RedundantLoad).
-  SmallVector<const BasicBlock *, 16> Worklist;
-  SmallPtrSet<const BasicBlock *, 32> Visited;
-  for (const BasicBlock *Pred : predecessors(CurBB)) {
-    if (Visited.insert(Pred).second)
-      Worklist.push_back(Pred);
-  }
-
-  while (!Worklist.empty()) {
-    if (Visited.size() > MaxClobberSearchBlocks)
-      return true; // Fail closed on huge CFGs.
-    const BasicBlock *BB = Worklist.pop_back_val();
-    if (BB == DomBB) {
-      for (auto It = std::next(DomLoad->getIterator()), End = BB->end();
-           It != End; ++It) {
-        if (directWriteClobbers(&*It, Loc, AA))
-          return true;
+    // Leave Cur unmarked. A backedge can execute writes *after* the load
+    // before reaching it again, so the whole block then participates.
+    SmallVector<const BasicBlock *, 16> Worklist;
+    SmallPtrSet<const BasicBlock *, 32> Visited;
+    auto EnqueuePreds = [&](const BasicBlock *BB) {
+      for (const BasicBlock *Pred : predecessors(BB))
+        if (Visited.insert(Pred).second)
+          Worklist.push_back(Pred);
+    };
+    EnqueuePreds(Cur);
+    while (!Worklist.empty()) {
+      if (Visited.size() > MaxClobberSearchBlocks) {
+        TooLarge = true;
+        return;
       }
-      continue;
+      const BasicBlock *BB = Worklist.pop_back_val();
+      if (BB == Cur)
+        ReentersCur = true;
+      else
+        collectWrites(BB);
+      if (BB != Dom)
+        EnqueuePreds(BB);
     }
-    for (const Instruction &I : *BB) {
-      if (directWriteClobbers(&I, Loc, AA))
+  }
+
+public:
+  bool hasClobber(const LoadInst *DomLoad, const LoadInst *Load,
+                  const MemoryLocation &Loc, AAResults &AA) {
+    // A local query needs only the open interval, often just one instruction.
+    if (DomLoad->getParent() == Load->getParent()) {
+      for (auto It = std::next(DomLoad->getIterator()), End = Load->getIterator();
+           It != End; ++It)
+        if (auto W = classifyWrite(*It); W && W->clobbers(Loc, AA))
+          return true;
+      return false;
+    }
+    if (DomBB != DomLoad->getParent() || CurBB != Load->getParent())
+      collect(DomLoad->getParent(), Load->getParent());
+    if (TooLarge)
+      return true;
+    for (const DirectWrite &W : Writes) {
+      const BasicBlock *BB = W.Inst->getParent();
+      if (BB == DomBB && W.Inst->comesBefore(DomLoad))
+        continue;
+      if (BB == CurBB && !ReentersCur && Load->comesBefore(W.Inst))
+        continue;
+      if (W.clobbers(Loc, AA))
         return true;
     }
-    for (const BasicBlock *Pred : predecessors(BB)) {
-      if (Visited.insert(Pred).second)
-        Worklist.push_back(Pred);
-    }
-  }
-
-  return false;
-}
-
-bool isGuaranteedToExecuteInLoopHeader(const LoadInst *LI, const Loop *L) {
-  const BasicBlock *Header = L->getHeader();
-  if (LI->getParent() != Header)
     return false;
-  for (const Instruction &I : *Header) {
-    if (&I == LI)
-      return true;
-    if (!isGuaranteedToTransferExecutionToSuccessor(&I))
-      return false;
   }
-  return false;
-}
+};
 
 bool runDominatingCSE(Function &F, DominatorTree &DT, AAResults &AA,
                       unsigned FinalKind) {
@@ -233,6 +238,7 @@ bool runDominatingCSE(Function &F, DominatorTree &DT, AAResults &AA,
   DenseMap<FinalFieldKey, SmallVector<LoadInst *, 4>, FinalFieldKeyInfo>
       Available;
   SmallVector<LoadInst *, 16> DeadLoads;
+  ClobberSearch Search;
 
   struct Frame {
     DomTreeNode *Node;
@@ -269,7 +275,7 @@ bool runDominatingCSE(Function &F, DominatorTree &DT, AAResults &AA,
           // Search from nearest dominating load first.
           for (auto RIt = It->second.rbegin(), REnd = It->second.rend();
                RIt != REnd; ++RIt) {
-            if (!hasDirectClobberBetween(*RIt, LI, Loc, AA)) {
+            if (!Search.hasClobber(*RIt, LI, Loc, AA)) {
               Replacement = *RIt;
               break;
             }
@@ -321,9 +327,16 @@ bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
     if (!Preheader)
       continue;
 
-    SmallVector<LoadInst *, 8> Candidates;
+    SmallVector<std::pair<LoadInst *, bool>, 8> Candidates;
+    SmallVector<DirectWrite, 8> Writes;
     for (BasicBlock *BB : L->blocks()) {
+      bool MustReach = BB == L->getHeader();
       for (Instruction &I : *BB) {
+        if (auto W = classifyWrite(I))
+          Writes.push_back(*W);
+        // Only instructions preceding the candidate affect its guarantee.
+        bool Guaranteed = MustReach;
+        MustReach = MustReach && isGuaranteedToTransferExecutionToSuccessor(&I);
         auto *Load = dyn_cast<LoadInst>(&I);
         if (!isEligibleFinalScalarLoad(Load, FinalKind))
           continue;
@@ -333,7 +346,7 @@ bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
         if (!KeyOpt ||
             !L->isLoopInvariant(const_cast<Value *>(KeyOpt->Base)))
           continue;
-        Candidates.push_back(Load);
+        Candidates.emplace_back(Load, Guaranteed);
       }
     }
     if (Candidates.empty())
@@ -341,8 +354,7 @@ bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
 
     Instruction *InsertPt = Preheader->getTerminator();
     SimplifyQuery SQ(DL, /*TLI=*/nullptr, &DT, &AC, InsertPt);
-    for (LoadInst *Load : Candidates) {
-      bool Guaranteed = isGuaranteedToExecuteInLoopHeader(Load, L);
+    for (auto [Load, Guaranteed] : Candidates) {
       bool Speculatable =
           Guaranteed ||
           isDereferenceableAndAlignedPointer(Load->getPointerOperand(),
@@ -352,18 +364,9 @@ bool runLoopHoisting(Function &F, DominatorTree &DT, LoopInfo &LI,
         continue;
 
       MemoryLocation Loc = MemoryLocation::get(Load);
-      bool Clobbered = false;
-      for (BasicBlock *BB : L->blocks()) {
-        for (const Instruction &I : *BB) {
-          if (directWriteClobbers(&I, Loc, AA)) {
-            Clobbered = true;
-            break;
-          }
-        }
-        if (Clobbered)
-          break;
-      }
-      if (Clobbered)
+      if (any_of(Writes, [&](const DirectWrite &W) {
+            return W.clobbers(Loc, AA);
+          }))
         continue;
 
       if (!Guaranteed) {
