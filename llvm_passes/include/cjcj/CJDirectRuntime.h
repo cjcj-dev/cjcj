@@ -2,6 +2,7 @@
 #ifndef CJCJ_CJDIRECTRUNTIME_H
 #define CJCJ_CJDIRECTRUNTIME_H
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/TargetParser/Triple.h"
@@ -72,6 +73,12 @@ constexpr Entry Barriers[] = {
     {"CJ_MCC_MaybeLocalWriteStruct", "_CN12rt_zgc_cycle25zMccMaybeLocalWriteStructHmmmmmm", "vpplplp"},
     {"CJ_MCC_MaybeLocalWriteGeneric", "_CN12rt_zgc_cycle26zMccMaybeLocalWriteGenericHmmmj", "vpppi"},
 };
+
+inline bool isNativeEntry(StringRef Name) {
+  auto Matches = [Name](const Entry &E) { return E.Native == Name; };
+  return any_of(Queries, Matches) || any_of(Generics, Matches) ||
+         any_of(Barriers, Matches);
+}
 
 inline bool enabled(const Module &M) {
   const Triple &TT = M.getTargetTriple();

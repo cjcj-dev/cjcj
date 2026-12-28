@@ -610,19 +610,16 @@ static bool splitModuleBarrier(Module &M) {
   int LongSize = M.getDataLayout().getPointerSizeInBits();
   auto IntptrTy = Type::getIntNTy(*C, LongSize);
 
-  SmallVector<Function *> AggBarrierIntrinsics = {
-      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcread_struct,
-                                        {IntptrTy}),
-      Intrinsic::getOrInsertDeclaration(
-          &M, Intrinsic::cj_gcwrite_struct,
-          {PointerType::getUnqual(M.getContext()), IntptrTy}),
-      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcread_static_struct,
-                                        {IntptrTy}),
-      Intrinsic::getOrInsertDeclaration(&M, Intrinsic::cj_gcwrite_static_struct,
-                                        {IntptrTy})};
-  bool Changed = false;
-  for (auto *F : AggBarrierIntrinsics)
-    Changed |= simplySplit(F);
+  // Only existing declarations can have calls to split.
+  auto SplitIfPresent = [&](Intrinsic::ID ID, ArrayRef<Type *> Types) {
+    Function *F = Intrinsic::getDeclarationIfExists(&M, ID, Types);
+    return F && simplySplit(F);
+  };
+  bool Changed = SplitIfPresent(Intrinsic::cj_gcread_struct, {IntptrTy});
+  Changed |= SplitIfPresent(Intrinsic::cj_gcwrite_struct,
+                            {PointerType::getUnqual(*C), IntptrTy});
+  Changed |= SplitIfPresent(Intrinsic::cj_gcread_static_struct, {IntptrTy});
+  Changed |= SplitIfPresent(Intrinsic::cj_gcwrite_static_struct, {IntptrTy});
   return Changed;
 }
 

@@ -23,6 +23,7 @@
 
 #include "cjcj/Transforms/Scalar/CJFinalFieldCSE.h"
 
+#include "cjcj/CJDirectRuntime.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -130,7 +131,8 @@ bool isDirectMemoryWrite(const Instruction *I, const MemoryLocation &Loc,
   if (!Callee || Callee->isIntrinsic())
     return true;
   StringRef Name = Callee->getName();
-  if (Name.starts_with("CJ_MCC_") || Name.starts_with("MCC_"))
+  if (Name.starts_with("CJ_MCC_") || Name.starts_with("MCC_") ||
+      cjcj::direct_runtime::isNativeEntry(Name))
     return true;
 
   // Ordinary Cangjie calls cannot update a constructed object's let fields.
