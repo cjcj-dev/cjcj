@@ -58,7 +58,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'b6ade03d38c746a67eab49ca931eb4b08e54b51d');
+  assert.equal(pins.repos.cjcjRuntime.sha,'5494f4c2190b50d503d601ee31ab5bb7f2857290');
   assert.equal(pins.repos.tools.sha,'bb26692f282cda0c8834d410c6cf470dc537c544');
 });
 
