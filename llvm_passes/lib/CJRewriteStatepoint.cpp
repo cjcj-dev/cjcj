@@ -1005,41 +1005,48 @@ Value *findBasePointer(Value *I, DefiningValueMapTy &Cache,
     return BDVState(BaseValue, BDVState::Base, BaseValue);
   };
 
-  bool Progress = true;
-  while (Progress) {
-#ifndef NDEBUG
-    const size_t OldSize = States.size();
-#endif
-    Progress = false;
-    // We're only changing values in this loop, thus safe to keep iterators.
-    // Since this is computing a fixed point, the order of visit does not
-    // effect the result.  TODO: We could use a worklist here and make this run
-    // much faster.
-    for (auto Pair : States) {
-      Value *BDV = Pair.first;
-      // Only values that do not have known bases or those that have differing
-      // type (scalar versus vector) from a possible known base should be in the
-      // lattice.
-      assert((!isKnownBase(BDV, KnownBases) ||
-              !areBothVectorOrScalar(BDV, Pair.second.getBaseValue())) &&
-             "why did it get added?");
+  // Build reverse dependencies once. A lattice change can only affect a BDV
+  // which consumes the changed value; revisiting unrelated entries makes large
+  // cyclic value webs quadratic.
+  MapVector<Value *, SmallVector<Value *, 4>> Users;
+  for (auto &Pair : States) {
+    Value *BDV = Pair.first;
+    visitBDVOperands(BDV, [&](Value *Op) {
+      Value *OperandBDV = findBaseOrBDV(Op, Cache, KnownBases);
+      if (States.count(OperandBDV))
+        Users[OperandBDV].push_back(BDV);
+    });
+  }
 
-      BDVState NewState(BDV);
-      visitBDVOperands(BDV, [&](Value *Op) {
-        Value *BDV = findBaseOrBDV(Op, Cache, KnownBases);
-        auto OpState = GetStateForBDV(BDV, Op);
-        NewState.meet(OpState);
-      });
+  SmallVector<Value *, 32> Worklist;
+  SmallPtrSet<Value *, 32> Pending;
+  for (auto &Pair : States) {
+    Worklist.push_back(Pair.first);
+    Pending.insert(Pair.first);
+  }
+  for (size_t I = 0; I < Worklist.size(); ++I) {
+    Value *BDV = Worklist[I];
+    Pending.erase(BDV);
+    auto StateIt = States.find(BDV);
+    assert(StateIt != States.end() && "BDV missing from state map");
+    assert((!isKnownBase(BDV, KnownBases) ||
+            !areBothVectorOrScalar(BDV, StateIt->second.getBaseValue())) &&
+           "why did it get added?");
 
-      BDVState OldState = States[BDV];
-      if (OldState != NewState) {
-        Progress = true;
-        States[BDV] = NewState;
-      }
+    BDVState NewState(BDV);
+    visitBDVOperands(BDV, [&](Value *Op) {
+      Value *OperandBDV = findBaseOrBDV(Op, Cache, KnownBases);
+      auto OpState = GetStateForBDV(OperandBDV, Op);
+      NewState.meet(OpState);
+    });
+
+    if (StateIt->second == NewState)
+      continue;
+    StateIt->second = NewState;
+    for (Value *User : Users[BDV]) {
+      if (Pending.insert(User).second)
+        Worklist.push_back(User);
     }
-
-    assert(OldSize == States.size() &&
-           "fixed point shouldn't be adding any new nodes to state");
   }
 
 #ifndef NDEBUG

@@ -135,11 +135,11 @@ inline bool lower(Module &M, ArrayRef<Entry> Entries, bool FromIntrinsic = false
          Direct->getCallingConv() != CallingConv::C || !Direct->hasCangjieGC() ||
          !Direct->hasFnAttribute("gc-leaf-function") || Direct->hasFnAttribute("cj2c")))
       continue;
-    SmallVector<CallInst *, 8> Calls;
+    SmallVector<CallBase *, 8> Calls;
     for (Use &U : Old->uses())
-      if (auto *CI = dyn_cast<CallInst>(U.getUser()); CI && CI->isCallee(&U))
+      if (auto *CI = dyn_cast<CallBase>(U.getUser()); CI && CI->isCallee(&U))
         Calls.push_back(CI);
-    for (CallInst *CI : Calls) {
+    for (CallBase *CI : Calls) {
       // Compiler-generated type initializers can lack a GC personality.
       if (CI->getFunctionType() != Old->getFunctionType() ||
           (!CI->getFunction()->hasCangjieGC() && !Old->hasFnAttribute("cj-runtime")) ||
@@ -160,13 +160,32 @@ inline bool lower(Module &M, ArrayRef<Entry> Entries, bool FromIntrinsic = false
       }
       SmallVector<OperandBundleDef, 1> Bundles;
       CI->getOperandBundlesAsDefs(Bundles);
-      CallInst *Call = B.CreateCall(Direct, Args, Bundles);
+      CallBase *Call;
+      if (auto *II = dyn_cast<InvokeInst>(CI)) {
+        Call = B.CreateInvoke(Direct, II->getNormalDest(), II->getUnwindDest(),
+                              Args, Bundles);
+      } else {
+        Call = B.CreateCall(Direct, Args, Bundles);
+      }
+      Call->setCallingConv(CI->getCallingConv());
       if (CI->hasFnAttr(Attribute::Cold))
         Call->addFnAttr(Attribute::Cold);
       if (CI->doesNotThrow())
         Call->setDoesNotThrow();
+      Value *Replacement = Call;
+      if (!Ret->isVoidTy() && Ret->isPointerTy()) {
+        if (auto *II = dyn_cast<InvokeInst>(Call)) {
+          IRBuilder<> ResultBuilder(II->getNormalDest(),
+                                    II->getNormalDest()->getFirstInsertionPt());
+          Replacement = ResultBuilder.CreateIntToPtr(Call, Ret);
+        } else {
+          IRBuilder<> ResultBuilder(Call->getParent(),
+                                    std::next(Call->getIterator()));
+          Replacement = ResultBuilder.CreateIntToPtr(Call, Ret);
+        }
+      }
       if (!Ret->isVoidTy())
-        CI->replaceAllUsesWith(Ret->isPointerTy() ? B.CreateIntToPtr(Call, Ret) : Call);
+        CI->replaceAllUsesWith(Replacement);
       CI->eraseFromParent();
       Changed = true;
     }
