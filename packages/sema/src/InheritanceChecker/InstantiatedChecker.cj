@@ -1,6 +1,7 @@
 package cjcj::sema.InheritanceChecker
 
 import std.collection.*
+import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::ast.*
 import cjcj::basic.{DiagKindRefactor}
 import cjcj::sema.*
@@ -310,7 +311,7 @@ private func ContainsRecursiveInstantiationArg(
     if (let Some(mapping) <- currentMapping) {
         substitutedTy = checker.typeManager.GetInstantiatedTy(arg, mapping)
     }
-    if (arg.Contains(genericTy) || substitutedTy.Contains(genericTy)) {
+    if (arg.Contains(genericTy) || (!refEq(arg, substitutedTy) && substitutedTy.Contains(genericTy))) {
         return true
     }
     var noRecursion = !triggeredInside
@@ -417,13 +418,108 @@ private func BuildInstantiationTypeMap(decl: Decl, instTys: ArrayList<Ty>): Type
     return GenerateTypeMapping(decl, instTys)
 }
 
-// Traversal order and reference targets stay fixed while instantiations are checked, so one complete walk of
-// a declaration finds every node that later type arguments can affect. Later checks replay those nodes in walk
-// order. Node types and attributes are still read on each replay.
+// Substitutions change the argument types, but neither the reference target
+// nor the legality of its written C arguments. Keep only sites which can
+// trigger another instantiation, publish a type, or produce diagnostics.
+private func NeedsInstantiationVisit(node: Node, target: Decl, baseTy: Ty): Bool {
+    if (target.GetGeneric().isSome() || (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC))) {
+        return true
+    }
+    if (let Some(array) <- (baseTy as ArrayTy) && array.dims > 1u64) { return true }
+    if (let Some(refType) <- (node as RefType)) { return !refType.typeArguments.isEmpty() }
+    if (let Some(ref) <- (node as NameReferenceExpr)) { return ref.HasNonEmptyInstantiationTypes() }
+    return false
+}
+
+private class InstantiationSite {
+    InstantiationSite(let node: Node, let target: Decl, let baseTy: Ty,
+        let args: ArrayList<Ty>, let mapping: TypeSubst) {}
+}
+
+private func SiteArguments(tm: TypeManager, node: Node, baseTy: Ty): ArrayList<Ty> {
+    // GetTypeArgs also interns the element type of multidimensional arrays.
+    let arrayArgs: Option<ArrayList<Ty>> = if (let Some(array) <- (baseTy as ArrayTy) && array.dims > 1u64) {
+        Some(tm.GetTypeArgs(baseTy))
+    } else { None }
+    if (let Some(ref) <- (node as NameReferenceExpr)) {
+        return ref.GetInstantiationTypesOrNone() ?? ArrayList<Ty>(0)
+    }
+    return arrayArgs ?? tm.GetTypeArgs(baseTy)
+}
+
 class InstantiationNodeCache {
+    private let prepared = HashMap<Int64, Array<InstantiationSite>>()
     private let recorded = HashMap<Int64, Array<Node>>()
 
+    // Validate independent declarations against isolated type managers. A
+    // diagnostic requires replay at the precise point in the recursive walk,
+    // so retain the original serial path for any declaration with a finding.
+    private func Prepare(checker: StructInheritanceChecker, decl: Decl): Option<Array<InstantiationSite>> {
+        let nodes = ArrayList<InstantiationSite>()
+        let ignored = HashSet<Int64>()
+        Walker(decl, localVisits: true, visitPre: { node =>
+            if (!ignored.isEmpty() && ignored.contains(node.objectId)) { return VisitAction.SKIP_CHILDREN }
+            if (let Some(generic) <- (node as Generic)) { CollectIgnoredUpperBounds(generic, ignored) }
+            if (node.GetTarget().isNone() || !Ty.IsTyCorrect(node.GetTy()) || node.TestAttr(Attribute.HAS_BROKEN)) {
+                return VisitAction.WALK_CHILDREN
+            }
+            let (ty, declTarget) = GetReferenceTyAndTarget(node)
+            if ((let Some(target) <- declTarget) && !target.TestAttr(Attribute.IN_REFERENCE_CYCLE) &&
+                (let Some(baseTy) <- ty) && NeedsInstantiationVisit(node, target, baseTy)) {
+                checker.CheckInstWithCStructTypeArg(node)
+                if (target.GetGeneric().isSome() || (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC)) ||
+                    ((baseTy as ArrayTy).map({ array => array.dims > 1u64 }) ?? false)) {
+                    let args = SiteArguments(checker.typeManager, node, baseTy)
+                    nodes.add(InstantiationSite(node, target, baseTy, args, GenerateTypeMapping(target, args)))
+                }
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        if (!checker.diag.TakeBodyEmissions().isEmpty()) { return None }
+        return Some(nodes.toArray())
+    }
+
+    func PrepareFiles(checker: StructInheritanceChecker): Unit {
+        let files = checker.pkg.files
+        let jobs = min(Int64(checker.opts.GetJobs()), files.size)
+        if (jobs <= 1 || checker.opts.codegenDebugMode || !checker.typeManager.CanForkForBody() ||
+            !checker.diag.GetEnableDiagnose() || checker.diag.IsCheckRangeErrorCodeRatherICE() ||
+            checker.diag.GetErrorCount() != 0u64) { return }
+        let queue = TaskQueue(jobs)
+        let results = ArrayList<TaskResult<ArrayList<(Int64, Array<InstantiationSite>)>>>()
+        for (i in 0..files.size) {
+            results.add(queue.AddTask<ArrayList<(Int64, Array<InstantiationSite>)>>({ =>
+                let worker = StructInheritanceChecker(checker.diag.ForkForBody(),
+                    checker.typeManager.ForkForBodyLight(UInt64(i)), checker.pkg, checker.importManager,
+                    opts: checker.opts)
+                let out = ArrayList<(Int64, Array<InstantiationSite>)>()
+                try {
+                    for (decl in files[i].decls) {
+                        if (let Some(nodes) <- Prepare(worker, decl)) { out.add((decl.objectId, nodes)) }
+                    }
+                } finally {
+                    worker.typeManager.ReleaseWorkerCaches()
+                }
+                out
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) {
+            for ((id, nodes) in result.get()) { prepared[id] = nodes }
+        }
+    }
+
     func Check(checker: StructInheritanceChecker, decl: Decl, record!: Bool): Unit {
+        if (let Some(sites) <- prepared.get(decl.objectId)) {
+            for (site in sites) {
+                if (checker.HasInfiniteInstantiationOccurred()) { return }
+                CheckGenericTarget(checker, this, site.target)
+                if (!site.mapping.IsEmpty()) {
+                    CheckSite(checker, this, site.node, site.target, site.baseTy, site.args, site.mapping)
+                }
+            }
+            return
+        }
         if (let Some(nodes) <- recorded.get(decl.objectId)) {
             for (node in nodes) {
                 if (CheckInstDupFuncsRecursively(checker, this, node).isStopNow()) { return }
@@ -437,7 +533,12 @@ class InstantiationNodeCache {
         let walker = Walker(decl, visitPre: { node: Node =>
             if (!ignored.isEmpty() && ignored.contains(node.objectId)) { return VisitAction.SKIP_CHILDREN }
             if (let Some(generic) <- (node as Generic)) { CollectIgnoredUpperBounds(generic, ignored) }
-            if (record && node.GetTarget().isSome()) { nodes.add(node) }
+            if (node.GetTarget().isNone()) { return VisitAction.WALK_CHILDREN }
+            if (record) {
+                let (ty, target) = GetReferenceTyAndTarget(node)
+                if ((let Some(baseTy) <- ty) && (let Some(declTarget) <- target) &&
+                    NeedsInstantiationVisit(node, declTarget, baseTy)) { nodes.add(node) }
+            }
             CheckInstDupFuncsRecursively(checker, this, node)
         })
         walker.Walk()
@@ -463,56 +564,65 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, cache: Inst
             return VisitAction.WALK_CHILDREN
         }
         if (let Some(baseTy) <- refInfo[0]) {
-            if (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC)) {
-                let emptyKey = DeclTySeqKey(target, [])
-                if (!checker.HasInstantiatedKey(emptyKey)) {
-                    checker.AddInstantiatedKey(emptyKey)
-                    cache.Check(checker, target, record: true)
-                }
-            }
+            CheckGenericTarget(checker, cache, target)
             checker.CheckInstWithCStructTypeArg(node)
-            // GetTypeArgs also interns the element type of multidimensional
-            // arrays. Preserve that effect even when using explicit arguments.
-            let arrayArgs: Option<ArrayList<Ty>> = if (let Some(array) <- (baseTy as ArrayTy) && array.dims > 1u64) {
-                Some(checker.typeManager.GetTypeArgs(baseTy))
-            } else { None }
-            let explicitArgs = (node as NameReferenceExpr).map({ ref => ref.instTys })
-            if (target.GetGeneric().isNone()) { return VisitAction.WALK_CHILDREN }
-            let instTys = if (let Some(args) <- explicitArgs) {
-                ArrayList<Ty>(args)
-            } else {
-                arrayArgs ?? checker.typeManager.GetTypeArgs(baseTy)
-            }
-            let typeMapping = GenerateTypeMapping(target, instTys)
-            if (typeMapping.IsEmpty()) {
+            if (target.GetGeneric().isNone()) {
+                if (let Some(array) <- (baseTy as ArrayTy) && array.dims > 1u64) {
+                    let _ = checker.typeManager.GetTypeArgs(baseTy)
+                }
                 return VisitAction.WALK_CHILDREN
             }
-            if (WillCauseInfiniteInstantiation(checker, node, target, instTys, typeMapping)) {
-                return VisitAction.STOP_NOW
-            }
-            ApplyCurrentInstantiationMap(checker, instTys)
-            let shouldUpdateTrigger = !baseTy.HasGeneric() || !checker.HasInstantiationTypeMap()
-            if (shouldUpdateTrigger) {
-                checker.PushInstantiationTrigger(node, target, instTys)
-            }
-            if (let Some(inheritable) <- (target as InheritableDecl)) {
-                CheckInstMemberSignatures(checker, inheritable, instTys)
-            }
-            let targetKey = DeclTySeqKey(target, instTys.toArray())
-            for (extendDecl in GetVisibleExtendsForInstantiation(checker, targetKey, instTys)) {
-                CheckInstMemberSignatures(checker, extendDecl, instTys)
-                if (!checker.HasInstantiatedKey(targetKey)) {
-                    checker.AddInstantiatedKey(targetKey)
-                }
-            }
-            if (!checker.HasInstantiatedKey(targetKey)) {
-                checker.AddInstantiatedKey(targetKey)
-                CheckInstantiatedDecl(checker, cache, target, instTys)
-            }
-            if (shouldUpdateTrigger) {
-                checker.PopInstantiationTrigger()
-            }
+            let args = SiteArguments(checker.typeManager, node, baseTy)
+            let mapping = GenerateTypeMapping(target, args)
+            if (!mapping.IsEmpty()) { return CheckSite(checker, cache, node, target, baseTy, args, mapping) }
         }
+    }
+    return VisitAction.WALK_CHILDREN
+}
+
+private func CheckGenericTarget(checker: StructInheritanceChecker, cache: InstantiationNodeCache, target: Decl): Unit {
+    if (target.IsNominalDecl() && target.TestAttr(Attribute.GENERIC)) {
+        let emptyKey = DeclTySeqKey(target, [])
+        if (!checker.HasInstantiatedKey(emptyKey)) {
+            checker.AddInstantiatedKey(emptyKey)
+            cache.Check(checker, target, record: true)
+        }
+    }
+}
+
+private func CheckSite(checker: StructInheritanceChecker, cache: InstantiationNodeCache,
+    node: Node, target: Decl, baseTy: Ty, args: ArrayList<Ty>, typeMapping: TypeSubst): VisitAction {
+    if (WillCauseInfiniteInstantiation(checker, node, target, args, typeMapping)) {
+        return VisitAction.STOP_NOW
+    }
+    // The same site can be revisited with a different outer mapping.
+    let instTys = if (checker.HasInstantiationTypeMap()) { ArrayList<Ty>(args) } else { args }
+    ApplyCurrentInstantiationMap(checker, instTys)
+    // Repeated keys still need cycle and C argument checks above. A
+    // completed signature scan without conflicts has nothing to replay.
+    let targetKey = DeclTySeqKey(target, instTys.toArray())
+    if (checker.instantiatedMemberDiagnostics.isEmpty() && checker.HasInstantiatedKey(targetKey)) {
+        return VisitAction.WALK_CHILDREN
+    }
+    let shouldUpdateTrigger = !baseTy.HasGeneric() || !checker.HasInstantiationTypeMap()
+    if (shouldUpdateTrigger) {
+        checker.PushInstantiationTrigger(node, target, instTys)
+    }
+    if (let Some(inheritable) <- (target as InheritableDecl)) {
+        CheckInstMemberSignatures(checker, inheritable, instTys)
+    }
+    for (extendDecl in GetVisibleExtendsForInstantiation(checker, targetKey, instTys)) {
+        CheckInstMemberSignatures(checker, extendDecl, instTys)
+        if (!checker.HasInstantiatedKey(targetKey)) {
+            checker.AddInstantiatedKey(targetKey)
+        }
+    }
+    if (!checker.HasInstantiatedKey(targetKey)) {
+        checker.AddInstantiatedKey(targetKey)
+        CheckInstantiatedDecl(checker, cache, target, instTys)
+    }
+    if (shouldUpdateTrigger) {
+        checker.PopInstantiationTrigger()
     }
     return VisitAction.WALK_CHILDREN
 }
@@ -530,6 +640,7 @@ func CheckInstantiatedDecl(checker: StructInheritanceChecker, cache: Instantiati
 
 func CheckInstDupFuncsInNominalDecls(checker: StructInheritanceChecker): Unit {
     let cache = InstantiationNodeCache()
+    cache.PrepareFiles(checker)
     for (file in checker.pkg.files) {
         for (decl in file.decls) {
             let emptyKey = DeclTySeqKey(decl, [])
@@ -554,7 +665,7 @@ func CheckInstWithCStructTypeArgImpl(checker: StructInheritanceChecker, node: No
         return
     }
     if (let Some(nameRef) <- (node as NameReferenceExpr)) {
-        if (nameRef.instTys.isEmpty()) {
+        if (!nameRef.HasNonEmptyInstantiationTypes()) {
             return
         }
         if (let Some(target) <- node.GetTarget()) {

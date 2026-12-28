@@ -9,7 +9,7 @@ import cjcj::basic.{
     SourceManager
 }
 import cjcj::modules.{CjoDiagnostics, CjoTypeManager, ImportManager}
-import cjcj::option.{GlobalOptions as OptionGlobalOptions, OutputMode}
+import cjcj::option.{GlobalOptions as OptionGlobalOptions, MaybeUInt64, OutputMode}
 import cjcj::parse.Parser
 import cjcj::sema.*
 import cjcj::sema.Desugar.DesugarBeforeTypeCheck
@@ -17,6 +17,7 @@ import cjcj::utils.CORE_PACKAGE_NAME
 
 private class InvariantTestDiagRecorder <: DiagnosticHandler {
     public let records = ArrayList<(DiagKindRefactor, String)>()
+    public let lines = ArrayList<Int64>()
 
     public init(diag: DiagnosticEngine) {
         super(diag, DiagHandlerKind.LSP_HANDLER)
@@ -24,6 +25,7 @@ private class InvariantTestDiagRecorder <: DiagnosticHandler {
 
     public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
         records.add((diagnostic.rKind, diagnostic.errorMessage))
+        lines.add(diagnostic.mainHint.range.begin.line)
         diag.IncreaseErrorCount(diagnostic.diagCategory)
     }
 }
@@ -96,9 +98,12 @@ private func runFreestandingSemaWithHook(
     source: String,
     preTypeCheckMutator!: (Package) -> Unit = { _ => () },
     enableLocalMode!: Bool = false,
-    pkgName!: String = "invariant_pkg"
+    pkgName!: String = "invariant_pkg",
+    extraSource!: String = "",
+    jobs!: MaybeUInt64 = MaybeUInt64()
 ): (Package, TypeManager, InvariantTestDiagRecorder, UInt64) {
     let opts = OptionGlobalOptions()
+    opts.jobs = jobs
     opts.freestanding = true
     opts.implicitPrelude = false
     opts.disableReflection = true
@@ -106,21 +111,24 @@ private func runFreestandingSemaWithHook(
     opts.enableLocalMode = enableLocalMode
 
     let sm = SourceManager()
-    let fileId = sm.AddSource("invariant_fixture.cj", source)
     let diag = DiagnosticEngine()
     diag.SetSourceManager(sm)
     let recorder = InvariantTestDiagRecorder(diag)
     diag.RegisterHandler(recorder)
 
-    let parser = Parser(fileId, source, diag, sm)
-    parser.SetCompileOptions(opts)
-    let file = parser.ParseTopLevel()
-    file.fileName = "invariant_fixture.cj"
-    file.filePath = "invariant_fixture.cj"
-    file.fileHash = 957958u64
     let pkg = Package(pkgName)
-    pkg.files.add(file)
-    file.curPackage = Some(pkg)
+    func addFile(name: String, text: String, hash: UInt64): Unit {
+        let parser = Parser(sm.AddSource(name, text), text, diag, sm)
+        parser.SetCompileOptions(opts)
+        let file = parser.ParseTopLevel()
+        file.fileName = name
+        file.filePath = name
+        file.fileHash = hash
+        pkg.files.add(file)
+        file.curPackage = Some(pkg)
+    }
+    addFile("invariant_fixture.cj", source, 957958u64)
+    if (!extraSource.isEmpty()) { addFile("other.cj", extraSource, 957959u64) }
     AddCurFile(pkg)
 
     DesugarBeforeTypeCheck(pkg)
@@ -164,11 +172,13 @@ private func runFreestandingSemaWithHook(
     })
     if (!sharedGlobals.isEmpty()) {
         ci.RegisterSharedImportedTypeAliases(sharedGlobals)
-        ci.SeedSharedImportedDeclMap(file.fileHash, sharedGlobals)
     }
-    im.ForEachFileImportedDecl(file, { name, decls =>
-        ci.AddResolvedImportedDecls(file.fileHash, name, decls)
-    })
+    for (file in pkg.files) {
+        if (!sharedGlobals.isEmpty()) { ci.SeedSharedImportedDeclMap(file.fileHash, sharedGlobals) }
+        im.ForEachFileImportedDecl(file, { name, decls =>
+            ci.AddResolvedImportedDecls(file.fileHash, name, decls)
+        })
+    }
     for (importedPkg in im.GetAllImportedPackages()) {
         if (importedPkg.fullPackageName == CORE_PACKAGE_NAME) {
             im.ForEachPackageMember(CORE_PACKAGE_NAME, { name, decls =>
@@ -197,6 +207,34 @@ private func hasInvariantDiagContaining(recorder: InvariantTestDiagRecorder, nee
 
 @Test
 class PostTypeCheckInvariantsTest {
+    @TestCase
+    func nestedInstantiationConflictsKeepFileOrderAcrossWorkers(): Unit {
+        // Revisit the same Box<T> site with a different outer substitution in each file.
+        let first = #"
+public struct Box<T> {
+    public func pick(x: T): Unit {}
+    public func pick(x: Int64): Unit {}
+    public func put(x: T): Unit {}
+    public func put(x: Bool): Unit {}
+}
+public struct Outer<T> {
+    public func hold(x: Box<T>): Unit {}
+}
+public func one(x: Outer<Int64>): Unit {}
+"#
+        let second = "public func two(x: Outer<Bool>): Unit {}"
+        for (jobs in [1u64, 8u64]) {
+            let (_, _, recorder, errors) = runFreestandingSemaWithHook(first,
+                extraSource: second, jobs: MaybeUInt64(jobs))
+            @Assert(errors, 2u64)
+            @Assert(recorder.records.size, 2)
+            for ((kind, _) in recorder.records) {
+                @Expect(kind == DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+            }
+            @Expect(recorder.lines[0] > recorder.lines[1])
+        }
+    }
+
     @TestCase
     func validInterfacePropertiesGenericsAndTryFinallyPassCleanly(): Unit {
         let source = #"
