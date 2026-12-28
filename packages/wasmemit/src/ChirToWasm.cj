@@ -78,7 +78,7 @@ private class ChirWasmEmitter {
     private var nextDefTypeId: Int32 = 1
     private let defLayoutCache = HashMap<DefId, StructLayout>()
     private let stringLiteralCache = HashMap<String, (UInt32, UInt32)>() // (dataOffset, byteLen)
-    private let vtableDispatchMap = HashMap<String, ArrayList<(Int32, FuncId)>>() // methodName -> [(defTypeId, implFuncId)]
+    private let vtableDispatchMap = HashMap<String, ArrayList<(Int32, FuncId)>>() // methodName + Wasm signature -> [(defTypeId, implFuncId)]
 
     init(pkg: ChirArenaWirePackage, opts: WasmEmitOptions) {
         this.pkg = pkg
@@ -93,7 +93,7 @@ private class ChirWasmEmitter {
             let _ = typeIdOfDef(defId)
         }
 
-        // Index vtable implementations by virtual method name for dynamic dispatch
+        // Index vtable implementations by method name and lowered Wasm signature.
         for (defId in pkg.definitions) {
             let def = types.ReadDefinition(defId)
             let tid = typeIdOfDef(defId)
@@ -104,14 +104,7 @@ private class ChirWasmEmitter {
                     if (vm.implementation == ARENA_INVALID_ID) { continue }
                     let rawMname = readStr(vm.name)
                     let mname = if (rawMname.isEmpty()) { "$invoke" } else { rawMname }
-                    let list = match (vtableDispatchMap.get(mname)) {
-                        case Some(l) => l
-                        case None =>
-                            let l = ArrayList<(Int32, FuncId)>()
-                            vtableDispatchMap[mname] = l
-                            l
-                    }
-                    list.add((tid, vm.implementation))
+                    indexDispatchCandidate(mname, tid, vm.implementation)
                 }
             }
             // Also register closure-class methods directly in case vtable entry is implicit
@@ -119,14 +112,7 @@ private class ChirWasmEmitter {
                 let mfid = types.DeclarationIdAt(def.methods, mi)
                 let frow = types.ReadFunction(mfid)
                 if (frow.isClosureConversionFunc || readStr(frow.name).contains("EL_E")) {
-                    let list = match (vtableDispatchMap.get("$closure")) {
-                        case Some(l) => l
-                        case None =>
-                            let l = ArrayList<(Int32, FuncId)>()
-                            vtableDispatchMap["$closure"] = l
-                            l
-                    }
-                    list.add((tid, mfid))
+                    indexDispatchCandidate("$closure", tid, mfid)
                 }
             }
         }
@@ -171,14 +157,7 @@ private class ChirWasmEmitter {
                     let dname = stripAt(readStr(types.ReadDefinition(p0Row.defId).name))
                     if (dname.startsWith("$Cl") || frow.isClosureConversionFunc || fname.contains("EL_E")) {
                         let tid = typeIdOfDef(p0Row.defId)
-                        let list = match (vtableDispatchMap.get("$closure")) {
-                            case Some(l) => l
-                            case None =>
-                                let l = ArrayList<(Int32, FuncId)>()
-                                vtableDispatchMap["$closure"] = l
-                                l
-                        }
-                        list.add((tid, fid))
+                        indexDispatchCandidate("$closure", tid, fid)
                     }
                 }
             }
@@ -274,6 +253,36 @@ private class ChirWasmEmitter {
     private func readStr(id: StrId): String {
         if (id == ARENA_INVALID_ID) { return "" }
         return types.ReadString(id)
+    }
+
+    private func dispatchKey(methodName: String, params: Array<UInt8>, results: Array<UInt8>): String {
+        let key = StringBuilder()
+        key.append(methodName)
+        key.append("|")
+        for (p in params) {
+            key.append(p.toString())
+            key.append(",")
+        }
+        key.append("->")
+        for (r in results) {
+            key.append(r.toString())
+            key.append(",")
+        }
+        key.toString()
+    }
+
+    private func indexDispatchCandidate(methodName: String, tid: Int32, implFid: FuncId): Unit {
+        let frow = types.ReadFunction(implFid)
+        let (params, results) = wasmSignatureOf(frow.signature)
+        let key = dispatchKey(methodName, params, results)
+        let list = match (vtableDispatchMap.get(key)) {
+            case Some(l) => l
+            case None =>
+                let l = ArrayList<(Int32, FuncId)>()
+                vtableDispatchMap[key] = l
+                l
+        }
+        list.add((tid, implFid))
     }
 
     private func wireTypeKind(raw: UInt8): TypeKind {
@@ -1342,7 +1351,8 @@ private class ChirWasmEmitter {
         let lTid = f.addLocal(WASM_I32)
         f.localGet(lRecv); f.i32Load(offset: 0u32); f.localSet(lTid)
 
-        // Dispatch across all known implementations in the package matching exact Wasm param & return types
+        // The virtual callee carries the original method identity and its lowered
+        // signature, so dispatch only visits candidates for this exact key.
         let wantParams = Int64(argEnd) - 1
         let wantParamTypes = Array<UInt8>(wantParams, { k =>
             if (k == 0) { WASM_I32 } else { wasmValType(body.ReadValue(body.Operand(eid, UInt32(k + 1))).typeId) }
@@ -1351,23 +1361,33 @@ private class ChirWasmEmitter {
         let wantRetTy = if (wantRetVoid) { WASM_VOID } else { wasmValType(resTy) }
         let candidates = ArrayList<(Int32, FuncId)>()
         let seenPairs = HashSet<Int64>()
-        for ((_, entries) in vtableDispatchMap) {
+        let calleeVal = body.Operand(eid, 0u32)
+        let calleeMeta = body.ReadValue(calleeVal).meta
+        let methodName = if (calleeMeta == ARENA_INVALID_ID) {
+            "$invoke"
+        } else {
+            let rawName = readStr(types.ReadFunction(calleeMeta).sourceName)
+            if (rawName.isEmpty()) { "$invoke" } else { rawName }
+        }
+        let key = dispatchKey(methodName, wantParamTypes,
+            if (wantRetVoid) { [] } else { [wantRetTy] })
+        let collectCandidates = { entries: ArrayList<(Int32, FuncId)> =>
             for ((tid, implFid) in entries) {
                 let pairKey = (Int64(tid) << 32) | Int64(implFid)
-                if (!seenPairs.add(pairKey)) { continue }
-                if (let Some(_) <- funcIndexMap.get(implFid)) {
-                    let frow = types.ReadFunction(implFid)
-                    let (ps, rs) = wasmSignatureOf(frow.signature)
-                    if (ps.size != wantParams || rs.isEmpty() != wantRetVoid) { continue }
-                    if (!wantRetVoid && rs[0] != wantRetTy) { continue }
-                    var typesOk = true
-                    for (k in 0..wantParams) {
-                        if (ps[k] != wantParamTypes[k]) { typesOk = false; break }
-                    }
-                    if (typesOk) {
-                        candidates.add((tid, implFid))
-                    }
+                if (seenPairs.add(pairKey) && funcIndexMap.get(implFid).isSome()) {
+                    candidates.add((tid, implFid))
                 }
+            }
+        }
+        if (let Some(entries) <- vtableDispatchMap.get(key)) {
+            collectCandidates(entries)
+        }
+        // Closure-converted methods are indexed under a common key because their
+        // generated source names are not stable virtual method names.
+        if (candidates.isEmpty() && methodName != "$closure") {
+            if (let Some(entries) <- vtableDispatchMap.get(dispatchKey("$closure", wantParamTypes,
+                if (wantRetVoid) { [] } else { [wantRetTy] }))) {
+                collectCandidates(entries)
             }
         }
         if (candidates.isEmpty()) {
@@ -1388,6 +1408,7 @@ private class ChirWasmEmitter {
             }
             f.call(funcIndexMap[implFid])
             if (!wantRetVoid) { f.localSet(lRes) }
+            // The if is depth 0, so depth 1 exits this block and skips the panic.
             f.br(1u32)
             f.end()
         }

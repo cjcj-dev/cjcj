@@ -105,7 +105,12 @@ private func emitAlloc(mod: WasmModuleBuilder, gHeapPtr: UInt32): UInt32 {
     let lAligned = f.addLocal(WASM_I32)
     let lPtr = f.addLocal(WASM_I32)
     let lNext = f.addLocal(WASM_I32)
-    let lCurBytes = f.addLocal(WASM_I32)
+    let lCurPages = f.addLocal(WASM_I32)
+    let lRequiredPages = f.addLocal(WASM_I32)
+
+    // Reject size + 7 before doing the alignment arithmetic.
+    f.localGet(pSize); f.i32Const(-8); f.op(0x4Bu8) // gt_u: size > UINT32_MAX - 7
+    f.ifOp(); f.unreachable(); f.end()
 
     // aligned = max(8, (size + 7) & ~7)
     f.localGet(pSize); f.i32Const(7); f.op(0x6Au8) // add
@@ -117,18 +122,29 @@ private func emitAlloc(mod: WasmModuleBuilder, gHeapPtr: UInt32): UInt32 {
     f.end()
 
     f.globalGet(gHeapPtr); f.localTee(lPtr)
+    // Guard next = ptr + aligned against unsigned wraparound.
+    f.localGet(lAligned)
+    f.i32Const(-1); f.localGet(lPtr); f.op(0x6Bu8) // UINT32_MAX - ptr
+    f.op(0x4Bu8) // aligned > UINT32_MAX - ptr
+    f.ifOp(); f.unreachable(); f.end()
     f.localGet(lAligned); f.op(0x6Au8)
     f.localSet(lNext)
 
-    f.memorySize(); f.i32Const(16); f.op(0x74u8) // shl
-    f.localTee(lCurBytes)
-    f.localGet(lNext); f.op(0x49u8) // lt_u: curBytes < next
+    // Compute ceil(next / 64 KiB) without next + 65535, which could wrap.
+    f.memorySize(); f.localSet(lCurPages)
+    f.localGet(lNext); f.i32Const(16); f.op(0x76u8) // shr_u
+    f.localSet(lRequiredPages)
+    f.localGet(lNext); f.i32Const(65535); f.op(0x71u8); f.i32Const(0); f.op(0x47u8) // low bits != 0
     f.ifOp()
-    // grow by ((next - curBytes) >> 16) + 4 pages
-    f.localGet(lNext); f.localGet(lCurBytes); f.op(0x6Bu8) // sub
-    f.i32Const(16); f.op(0x76u8) // shr_u
-    f.i32Const(4); f.op(0x6Au8)
-    f.memoryGrow(); f.drop()
+    f.localGet(lRequiredPages); f.i32Const(1); f.op(0x6Au8); f.localSet(lRequiredPages)
+    f.end()
+
+    f.localGet(lRequiredPages); f.localGet(lCurPages); f.op(0x4Bu8) // required > current
+    f.ifOp()
+    // Grow exactly to the required page count. memory.grow failure traps below.
+    f.localGet(lRequiredPages); f.localGet(lCurPages); f.op(0x6Bu8)
+    f.memoryGrow(); f.i32Const(-1); f.op(0x46u8) // grow result == -1
+    f.ifOp(); f.unreachable(); f.end()
     f.end()
 
     f.localGet(lNext); f.globalSet(gHeapPtr)
@@ -505,9 +521,59 @@ private func emitRuneToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UI
     let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
     let pR = 0u32
     let lBuf = f.addLocal(WASM_I32)
+    let lLen = f.addLocal(WASM_I32)
     f.i32Const(8); f.call(fnAlloc); f.localSet(lBuf)
+
+    // Rune is a Unicode scalar value; encode it as UTF-8 before constructing
+    // the String so the runtime length remains a byte length.
+    f.localGet(pR); f.i32Const(0x10FFFF); f.op(0x4Bu8) // gt_u
+    f.ifOp(); f.unreachable(); f.end()
+    f.localGet(pR); f.i32Const(0x80); f.op(0x49u8) // lt_u
+    f.ifOp()
     f.localGet(lBuf); f.localGet(pR); f.i32Store8(offset: 0u32)
-    f.localGet(lBuf); f.i32Const(1); f.call(fnStrNew)
+    f.i32Const(1); f.localSet(lLen)
+    f.elseOp()
+    f.localGet(pR); f.i32Const(0x800); f.op(0x49u8) // lt_u
+    f.ifOp()
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(6); f.op(0x76u8); f.i32Const(0xC0); f.op(0x72u8)
+    f.i32Store8(offset: 0u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(0x3F); f.op(0x71u8); f.i32Const(0x80); f.op(0x72u8)
+    f.i32Store8(offset: 1u32)
+    f.i32Const(2); f.localSet(lLen)
+    f.elseOp()
+    f.localGet(pR); f.i32Const(0x10000); f.op(0x49u8) // lt_u
+    f.ifOp()
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(12); f.op(0x76u8); f.i32Const(0xE0); f.op(0x72u8)
+    f.i32Store8(offset: 0u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(6); f.op(0x76u8); f.i32Const(0x3F); f.op(0x71u8)
+    f.i32Const(0x80); f.op(0x72u8); f.i32Store8(offset: 1u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(0x3F); f.op(0x71u8); f.i32Const(0x80); f.op(0x72u8)
+    f.i32Store8(offset: 2u32)
+    f.i32Const(3); f.localSet(lLen)
+    f.elseOp()
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(18); f.op(0x76u8); f.i32Const(0xF0); f.op(0x72u8)
+    f.i32Store8(offset: 0u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(12); f.op(0x76u8); f.i32Const(0x3F); f.op(0x71u8)
+    f.i32Const(0x80); f.op(0x72u8); f.i32Store8(offset: 1u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(6); f.op(0x76u8); f.i32Const(0x3F); f.op(0x71u8)
+    f.i32Const(0x80); f.op(0x72u8); f.i32Store8(offset: 2u32)
+    f.localGet(lBuf)
+    f.localGet(pR); f.i32Const(0x3F); f.op(0x71u8); f.i32Const(0x80); f.op(0x72u8)
+    f.i32Store8(offset: 3u32)
+    f.i32Const(4); f.localSet(lLen)
+    f.end()
+    f.end()
+    f.end()
+
+    f.localGet(lBuf); f.localGet(lLen); f.call(fnStrNew)
     return idx
 }
 
