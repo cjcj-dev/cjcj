@@ -18,6 +18,8 @@ import std.fs.{Directory, File, OpenMode, removeIfExists}
 import std.io.{ByteBuffer, InputStream}
 @When[os != "JS"]
 import std.process.{launch, ProcessRedirect}
+@When[os != "JS"]
+import std.time.MonoTime
 
 private const MAX_JSON = 16777216
 private const MAX_CHIR = 268435456
@@ -83,21 +85,33 @@ private func RunPluginProcess(command: String, args: Array<String>, json: Array<
 }
 
 @When[os != "JS"]
-private func RunWasiCommand(command: String, args: Array<String>, input: File): (Int64, Array<UInt8>, String) {
-    let proc = launch(command, args, stdIn: ProcessRedirect.FromFile(input), stdOut: ProcessRedirect.Pipe,
-        stdErr: ProcessRedirect.Pipe)
-    let timeout = Duration.second * 15
+func RunWasiCommand(command: String, args: Array<String>, input: File, timeout!: Duration = Duration.second * 15):
+    (Int64, Array<UInt8>, String) {
+    let start = MonoTime.now()
+    func remaining(): Duration {
+        let left = timeout - (MonoTime.now() - start)
+        // A non-positive timeout means an unbounded wait in std.process.
+        if (left <= Duration.Zero) { throw TimeoutException() }
+        left
+    }
+    // Resolve the executable in the host. Never inherit runtime options
+    // (in particular NODE_OPTIONS) or credentials into the child.
+    let proc = launch(command, args, environment: HashMap<String, String>(), stdIn: ProcessRedirect.FromFile(input),
+        stdOut: ProcessRedirect.Pipe, stdErr: ProcessRedirect.Pipe)
     try {
+        // wait() closes the pipes, so start both drains and collect them before reaping.
         let errors = spawn { ReadPluginPipe(proc.stdErrPipe, 65536) }
         let output = spawn { ReadPluginPipe(proc.stdOutPipe, MAX_CHIR + MAX_JSON + 8) }
-        let bytes = output.get(timeout)
-        let stderr = errors.get(timeout)
-        let code = proc.wait(timeout: timeout)
+        let bytes = output.get(remaining())
+        let stderr = errors.get(remaining())
+        let code = proc.wait(timeout: remaining())
         return (code, bytes, String.fromUtf8(stderr))
     } catch (e: Exception) {
         try { proc.terminate(force: true) } catch (_: Exception) {}
         try { let _ = proc.wait() } catch (_: Exception) {}
-        if (e is TimeoutException) { throw IllegalStateException("WASI plugin timed out") }
+        if (e is TimeoutException) {
+            throw IllegalStateException("WASI plugin timed out after ${timeout.toMilliseconds()} ms")
+        }
         throw e
     }
 }
@@ -177,7 +191,10 @@ private class WasiRunner {
         }
         if (!core) { throw IllegalStateException("WASI components require wasmtime") }
         let runtime = node ?? throw IllegalStateException("no compatible wasmtime or node WASI runner")
-        let (code, bytes, error) = RunPluginProcess(runtime, ["--no-warnings", "-e", NODE_RUNNER, path], request, binary)
+        // V8's old-space limit excludes Wasm linear memory (8192 x 64 KiB).
+        let (code, bytes, error) = RunPluginProcess(runtime,
+            ["--max-old-space-size=512", "--wasm-max-mem-pages=8192", "--no-warnings", "-e", NODE_RUNNER, "--", path],
+            request, binary)
         if (code != 0) { throw IllegalStateException("node WASI exited ${code}: ${error}") }
         return bytes
     }
@@ -216,7 +233,7 @@ func CallTarget(call: CallExpr): Option<Decl> {
     return None
 }
 
-private func PluginSummary(pkg: Package, sm: SourceManager): String {
+func PluginSummary(pkg: Package, sm: SourceManager): PluginPayload {
     let decls = ArrayList<String>()
     let calls = ArrayList<String>()
     let stack = ArrayList<Decl>()
@@ -228,7 +245,7 @@ private func PluginSummary(pkg: Package, sm: SourceManager): String {
         if (let Some(d) <- (n as Decl)) {
             if (n is FuncDecl || n is MainDecl) { stack.add(d) }
             let name = PluginQuote(d.identifier.Val())
-            let signature = PluginQuote(d.GetTy().map({ ty => ty.String() }) ?? "")
+            let signature = PluginQuote(d.GetTy().map(PluginSignature) ?? "")
             decls.add("{\"name\":${name},\"kind\":\"${ASTKindName(n.astKind)}\",\"signature\":${signature}," +
                 "\"annotations\":${AnnotationNames(Some(d))},${location(n.begin)}}")
         }
@@ -245,13 +262,35 @@ private func PluginSummary(pkg: Package, sm: SourceManager): String {
         if (n is FuncDecl || n is MainDecl) { stack.remove(at: stack.size - 1) }
         VisitAction.WALK_CHILDREN
     }).Walk()
-    return ",\"declarations\":${JsonList(decls)},\"calls\":${JsonList(calls)}"
+    return PluginPayload(",\"declarations\":${JsonList(decls)},\"calls\":${JsonList(calls)}")
+}
+
+// Stage-local, read-only summary. Keep just the last complete request so
+// distinct option sets cannot pin a full copy of the AST per plugin.
+class PluginPayload {
+    private let summary: String
+    private var prefix = ""
+    private var bytes = Array<UInt8>()
+
+    init(summary: String) { this.summary = summary }
+
+    func encode(header: String): Array<UInt8> {
+        if (header != prefix) {
+            bytes = (header + summary + "}").toArray()
+            prefix = header
+        }
+        bytes
+    }
 }
 
 class ProtocolPlugin <: CompilerPlugin {
     private let send: (String, Array<UInt8>, Array<UInt8>) -> (PluginJson, Array<UInt8>)
     var v2 = false
     private var specs = ArrayList<PluginJson>()
+
+    init(send: (String, Array<UInt8>, Array<UInt8>) -> (PluginJson, Array<UInt8>)) {
+        this.send = send
+    }
 
     init(path: String) {
         let runner = WasiRunner(path)
@@ -307,13 +346,19 @@ class ProtocolPlugin <: CompilerPlugin {
     }
 
     func request(stage: String, ctx: PluginContext, summary: String): PluginJson {
-        let (reply, _) = invoke(stage, context: context(ctx) + summary)
+        request(stage, ctx, PluginPayload(summary))
+    }
+
+    func request(stage: String, ctx: PluginContext, payload: PluginPayload): PluginJson {
+        let (reply, _) = invoke(stage, context: context(ctx), payload: payload)
         if (let Some(err) <- reply.field("failure")) { throw IllegalArgumentException(err.stringValue()) }
         return reply
     }
 
-    private func invoke(stage: String, context!: String = "", binary!: Array<UInt8> = []): (PluginJson, Array<UInt8>) {
-        let json = "{\"abiVersion\":1,\"stage\":\"${stage}\"${context}}".toArray()
+    private func invoke(stage: String, context!: String = "", binary!: Array<UInt8> = [],
+        payload!: Option<PluginPayload> = None): (PluginJson, Array<UInt8>) {
+        let header = "{\"abiVersion\":1,\"stage\":\"${stage}\"${context}"
+        let json = if (let Some(p) <- payload) { p.encode(header) } else { (header + "}").toArray() }
         if (json.size > MAX_JSON || binary.size > MAX_CHIR) { throw IllegalArgumentException("plugin input too large") }
         let (result, bytes) = send(stage, json, binary)
         if (binary.isEmpty() && !bytes.isEmpty()) { throw IllegalArgumentException("unexpected CHIR output") }
@@ -369,17 +414,20 @@ class ProtocolPlugin <: CompilerPlugin {
         }
     }
 
-    public func onParse(ctx: AstPluginContext): Unit {
-        let (result, _) = invoke("on-parse", context: context(ctx) + PluginSummary(ctx.pkg, ctx.sources))
+    func runSummary(stage: String, ctx: PluginContext, payload: PluginPayload): ArrayList<PluginJson> {
+        let (result, _) = invoke(stage, context: context(ctx), payload: payload)
         report(ctx, result)
-        for (patch in result.list("sources")) {
+        result.list("sources")
+    }
+
+    public func onParse(ctx: AstPluginContext): Unit {
+        for (patch in runSummary("on-parse", ctx, PluginSummary(ctx.pkg, ctx.sources))) {
             ctx.addSource(patch.required("fileName").stringValue(), patch.required("source").stringValue())
         }
     }
 
     public func onSema(ctx: SemaPluginContext): Unit {
-        let (result, _) = invoke("on-sema", context: context(ctx) + PluginSummary(ctx.pkg, ctx.sources))
-        report(ctx, result)
+        let _ = runSummary("on-sema", ctx, PluginSummary(ctx.pkg, ctx.sources))
     }
 
     private func transform(ctx: ChirPluginContext, post: Bool): Unit {

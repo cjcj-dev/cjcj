@@ -2,7 +2,44 @@ package cjcj::frontend
 
 import std.unittest.*
 import std.collection.ArrayList
+@When[os == "Linux" || os == "macOS"]
+import std.fs.{File, OpenMode}
+@When[os == "Linux" || os == "macOS"]
+import std.time.MonoTime
 import std.unittest.testmacro.*
+
+@When[os == "Linux" || os == "macOS"]
+@Test
+class WasiCommandTest {
+    @TestCase
+    func pipeDrainsAndExitShareOneDeadline(): Unit {
+        // Close stdout partway through the budget. Exercise both a stalled
+        // stderr and a child still running after closing both descriptors.
+        for (closeErr in ["", "exec 2>&-; "]) {
+            let script = "/bin/sleep 0.6; exec 1>&-; " + closeErr + "exec /bin/sleep 5"
+            try (input = File("/dev/null", OpenMode.Read)) {
+                let start = MonoTime.now()
+                let message = try {
+                    let _ = RunWasiCommand("/bin/sh", ["-c", script], input, timeout: Duration.second)
+                    "unexpected success"
+                } catch (e: IllegalStateException) { e.message }
+                let elapsed = (MonoTime.now() - start).toMilliseconds()
+                @Expect(message, "WASI plugin timed out after 1000 ms")
+                @Expect(elapsed >= 900 && elapsed < 1450)
+            }
+        }
+    }
+
+    @TestCase
+    func runnerEnvironmentIsEmpty(): Unit {
+        try (input = File("/dev/null", OpenMode.Read)) {
+            let (code, bytes, error) = RunWasiCommand("/usr/bin/env", [], input)
+            @Expect(code, 0)
+            @Expect(bytes.isEmpty())
+            @Expect(error, "")
+        }
+    }
+}
 
 @Test
 class WasmPluginHostTest {

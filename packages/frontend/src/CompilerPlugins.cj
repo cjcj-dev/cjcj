@@ -89,6 +89,16 @@ private class LoadedPlugin {
     }
 }
 
+private class AstStageCache {
+    var snapshot: Option<PluginSnapshot> = None
+    var summary: Option<PluginPayload> = None
+
+    func invalidate(): Unit {
+        snapshot = None
+        summary = None
+    }
+}
+
 class CompilerPlugins {
     private let ordered = ArrayList<LoadedPlugin>()
     var incremental = true
@@ -148,22 +158,45 @@ class CompilerPlugins {
         return true
     }
 
+    private func runAst(ci: CompilerInstance, pkg: Package, parse: Bool): Bool {
+        let stage = if (parse) { PLUGIN_STAGE_PARSE } else { PLUGIN_STAGE_SEMA }
+        let sm = ci.GetSourceManager()
+        // The protocols have different wire formats. Build each lazily and
+        // never carry a snapshot across packages, stages or compilations.
+        let cache = AstStageCache()
+        return run(ci, stage, pkg.fullPackageName, { plugin, ctx, id =>
+            if (let Some(p) <- (plugin as ProtocolPlugin)) {
+                if (p.v2) {
+                    let view = cache.snapshot ?? PluginSnapshot(ci, pkg, parse)
+                    cache.snapshot = Some(view)
+                    if (!RunAstHook(ci, pkg, p, ctx, id, parse, view)) { return }
+                } else {
+                    let payload = cache.summary ?? PluginSummary(pkg, sm)
+                    cache.summary = Some(payload)
+                    let sources = p.runSummary(if (parse) { "on-parse" } else { "on-sema" }, ctx, payload)
+                    if (sources.isEmpty()) { return }
+                    for (patch in sources) { AddPluginSource(ci, pkg, id, patch.text("fileName"), patch.text("source")) }
+                }
+            } else if (parse) {
+                plugin.onParse(AstPluginContext(ctx, pkg, sm, { file, source =>
+                    AddPluginSource(ci, pkg, id, file, source)
+                }))
+            } else {
+                plugin.onSema(SemaPluginContext(ctx, pkg, sm, ci.faithfulSemaInstance.getOrThrow().typeManager))
+            }
+            // Native hooks can mutate the borrowed AST directly. Protocol
+            // hooks reach here only after a source or body edit.
+            cache.invalidate()
+            if (parse) { AddCurFile(pkg) }
+        })
+    }
+
     func parse(ci: CompilerInstance): Bool {
         for (pkg in ci.GetSourcePackages()) {
             for (file in pkg.files) {
                 for (decl in file.decls) { PreservePluginAnnotations(ci.GetSourceManager(), decl) }
             }
-            if (!run(ci, PLUGIN_STAGE_PARSE, pkg.fullPackageName, { plugin, ctx, id =>
-                if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2) {
-                    RunAstHook(ci, pkg, p, ctx, id, true)
-                    AddCurFile(pkg)
-                    return
-                }
-                plugin.onParse(AstPluginContext(ctx, pkg, ci.GetSourceManager(), { file, source =>
-                    AddPluginSource(ci, pkg, id, file, source)
-                }))
-                AddCurFile(pkg)
-            })) { return false }
+            if (!runAst(ci, pkg, true)) { return false }
         }
         return true
     }
@@ -172,14 +205,7 @@ class CompilerPlugins {
         if (ordered.isEmpty()) { return true }
         for (pkg in ci.GetSourcePackages()) {
             if (lowering) { PreparePluginImports(ci, pkg) }
-            if (!run(ci, PLUGIN_STAGE_SEMA, pkg.fullPackageName, { plugin, ctx, id =>
-                if (let Some(p) <- (plugin as ProtocolPlugin) && p.v2) {
-                    RunAstHook(ci, pkg, p, ctx, id, false)
-                    return
-                }
-                plugin.onSema(SemaPluginContext(ctx, pkg, ci.GetSourceManager(),
-                    ci.faithfulSemaInstance.getOrThrow().typeManager))
-            })) { return false }
+            if (!runAst(ci, pkg, false)) { return false }
         }
         return true
     }

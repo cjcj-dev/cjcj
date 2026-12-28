@@ -5,6 +5,7 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::meta_transformation.PluginContext
 import cjcj::parse.Parser
 import std.collection.*
+import std.convert.*
 import std.sort.sort
 
 func JsonArray(values: Array<String>): String { "[" + String.join(values, delimiter: ",") + "]" }
@@ -77,13 +78,40 @@ func PreservePluginAnnotations(sm: SourceManager, d: Decl): Unit {
     for (member in d.GetMemberDecls()) { PreservePluginAnnotations(sm, member) }
 }
 
-func PluginType(ty: Option<Ty>, depth!: Int64 = 0): String {
-    let t = ty ?? return #"{ "name":"" }"#
-    let args = if (depth < 6) {
-        Array<String>(t.TypeArgCount(), { i => PluginType(Some(t.TypeArgAt(i)), depth: depth + 1) })
-    } else { Array<String>() }
+// Ty.String() also descends through children. Check the active path before
+// formatting anything, including signatures that have no TypeRef on the wire.
+private func CheckPluginType(t: Ty, limit: Int64): Unit {
+    if (!t.HasTypeChildren()) { return }
+    let path = HashSet<Int64>()
+    func visit(node: Ty): Unit {
+        if (path.size > limit) { throw IllegalArgumentException("plugin type nesting exceeds ${limit} levels") }
+        if (!node.HasTypeChildren()) { return }
+        if (!path.add(node.objectId)) { throw IllegalArgumentException("cyclic plugin type: " + node.name) }
+        for (i in 0..node.TypeArgCount()) { visit(node.TypeArgAt(i)) }
+        if (let Some(u) <- (node as UnionTy)) { for (item in u.tys) { visit(item) } }
+        if (let Some(s) <- (node as IntersectionTy)) { for (item in s.tys) { visit(item) } }
+        path.remove(node.objectId)
+    }
+    visit(t)
+}
+
+func PluginSignature(t: Ty): String {
+    CheckPluginType(t, 64)
+    t.String()
+}
+
+private func EncodePluginType(t: Ty): String {
+    let args = Array<String>(t.TypeArgCount(), { i => EncodePluginType(t.TypeArgAt(i)) })
     JsonObject([("name", PluginQuote(t.String())), ("typeArgs", JsonArray(args)), ("isGeneric", t.HasGeneric().toString()),
-        ("mangledName", PluginQuote(Ty.GetDeclPtrOfTy(ty).map({ decl => decl.mangledName }) ?? ""))])
+        ("mangledName", PluginQuote(Ty.GetDeclPtrOfTy(Some(t)).map({ decl => decl.mangledName }) ?? ""))])
+}
+
+func PluginType(ty: Option<Ty>): String {
+    let t = ty ?? return #"{ "name":"" }"#
+    // The SDK accepts JSON depth 32. A parameter starts at depth 4, each
+    // typeArgs array/object adds two levels, and leaf fields need one more.
+    CheckPluginType(t, 13)
+    EncodePluginType(t)
 }
 
 func PluginMetadata(d: Decl): HashMap<String, String> {
@@ -125,7 +153,7 @@ func PluginSymbol(sm: SourceManager, d: Decl, id: String, fallbackPkg: String, e
     }
     let json = JsonObject([("id", PluginQuote(id)), ("name", PluginQuote(name)),
         ("qualifiedName", PluginQuote(pkg + "." + owner + name)), ("mangledName", PluginQuote(d.mangledName)),
-        ("kind", PluginQuote(ASTKindName(d.astKind))), ("signature", PluginQuote(d.GetTy().map({ t => t.String() }) ?? "")),
+        ("kind", PluginQuote(ASTKindName(d.astKind))), ("signature", PluginQuote(d.GetTy().map(PluginSignature) ?? "")),
         ("span", meta.get("cjcj.span") ?? PluginLocation(sm, d)),
         ("annotations", meta.get("cjcj.annotations") ?? PluginAnnotations(sm, d)),
         ("paramTypes", JsonArray(params.toArray())), ("returnType", result), ("pluginMeta", JsonObject(values.toArray()))])
@@ -159,6 +187,7 @@ class PluginSnapshot {
     private let ids = HashMap<Decl, String>()
     private let records = ArrayList<String>()
     private let calls = ArrayList<String>()
+    private var cached: Option<PluginPayload> = None
     private let sm: SourceManager
     private let pkg: Package
 
@@ -212,21 +241,34 @@ class PluginSnapshot {
         id
     }
 
-    func json(): String {
-        ",\"declarations\":" + JsonArray(records.toArray()) + ",\"calls\":" + JsonArray(calls.toArray())
+    func payload(): PluginPayload {
+        if (let Some(result) <- cached) { return result }
+        let result = PluginPayload(",\"declarations\":" + JsonArray(records.toArray()) +
+            ",\"calls\":" + JsonArray(calls.toArray()))
+        cached = Some(result)
+        result
+    }
+
+    func writeMeta(key: String, patch: PluginJson): Unit {
+        let d = decls[key]
+        WritePluginMeta(d, patch)
+        // Keep IDs, imported declarations and call sites intact for the next hook.
+        records[Int64.parse(key)] = PluginSymbol(sm, d, key, pkg.fullPackageName)
+        cached = None
     }
 }
 
-func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: PluginContext, id: String, parse: Bool): Unit {
-    let snapshot = PluginSnapshot(ci, pkg, parse)
-    let reply = p.request(if (parse) { "on-parse" } else { "on-sema" }, ctx, snapshot.json())
+// Return whether a structural edit invalidated the stage's declaration handles.
+func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: PluginContext, id: String, parse: Bool,
+    snapshot: PluginSnapshot): Bool {
+    let reply = p.request(if (parse) { "on-parse" } else { "on-sema" }, ctx, snapshot.payload())
     ReportPluginReply(ci.diag, id, reply)
     var index = 0i64
     for (patch in reply.list("patches")) {
         let op = patch.text("op")
         let key = patch.text("id")
         let source = patch.text("value")
-        if (op == "meta") { WritePluginMeta(snapshot.decls[key], patch); continue }
+        if (op == "meta") { snapshot.writeMeta(key, patch); continue }
         if (!parse) { throw IllegalArgumentException("source edit outside generator") }
         let file = "generated${index}.cj"
         index++
@@ -248,4 +290,5 @@ func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: Plug
             case _ => throw IllegalArgumentException("invalid declaration edit")
         }
     }
+    return index != 0
 }
