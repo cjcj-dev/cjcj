@@ -10,3 +10,15 @@ public class Holder {
         set(v) { println(v) }
     }
 }
+
+public enum Format {
+    | Epub
+    | Unknown(String)
+
+    public static func parse(value: String): Format {
+        match (value.trimAscii()) {
+            case "epub" => Epub
+            case other => Unknown(other)
+        }
+    }
+}

@@ -1154,6 +1154,11 @@ extend CjoSignatureMaterializer {
         let exprs = reader.VectorField(patternTable, 14)
         if (exprs >= 0 && reader.VectorLength(exprs) >= 1) {
             pattern.literal = LoadFlatExpr(reader, reader.VectorU32(exprs, 0))
+            // SaveConstPattern stores the resolved equality call after the literal for overloaded ==.
+            if (reader.VectorLength(exprs) > 1) {
+                let call = LoadFlatExpr(reader, reader.VectorU32(exprs, 1)).flatMap({ expr => expr as CallExpr })
+                pattern.operatorCallExpr = call ?? throw IllegalStateException("invalid CJO constant pattern operator call")
+            }
         }
         return pattern
     }

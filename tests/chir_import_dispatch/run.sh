@@ -26,5 +26,6 @@ for opt in -O0 -O2; do
     # Separate consumers keep the getter and its internal helper unused in write.
     check write 3 -L . -llib || failed=1
     check read 42 -L . -llib || failed=1
+    check string_pattern $'known\nepux' -L . -llib || failed=1
 done
 exit "$failed"
