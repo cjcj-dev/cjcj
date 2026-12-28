@@ -620,6 +620,7 @@ async function test(options, work) {
     env.TMP = tmp;
     env.OBJC_PREAMBLE_PRODUCER = producer;
     env.OBJC_PREAMBLE_IMPORTS = fixture + '/imports';
+    env.LLVM_VERSION = env.LLVM_VERSION || platform.llvmVersion;
     run(
       python,
       [
