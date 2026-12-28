@@ -4,7 +4,7 @@
  *  - no build-internal handoffs (`share/cjcj` CJO/runtime-shim objects, logs);
  *  - stdx ships as one standalone `cjcj-stdx-<version>-<host>.zip` per host
  *    (`<tuple>/{static,dynamic}/stdx` at the zip root), never inside the SDK;
- *  - the wasm32 stdx is static only and the same for every host, so both
+ *  - the wasm32 stdx is static only and the same for every host, so all four
  *    tuples ship in one `cjcj-stdx-<version>-wasm.zip`;
  *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
  *    binary or `node_modules`;
@@ -267,7 +267,7 @@ export const STDX_HOSTS = Object.freeze([
 
 /** Host-independent archive key of the wasm32 stdx zip: cjcj-stdx-<version>-wasm.zip. */
 export const WASM_STDX_KEY = 'wasm';
-/** Every -wasm SDK overlays the same two wasm32 builds; linux-x64-wasm alone packs their stdx. */
+/** Every -wasm SDK overlays the same four wasm32 builds; linux-x64-wasm alone packs their stdx. */
 export const isWasmStdxPackTarget = (target) => target.archiveKey === 'linux-x64-wasm';
 
 export function sdkArchiveNames(version, target) {
@@ -515,7 +515,7 @@ export function relocatedTestArgs({
 }
 
 /** Files the driver links for a wasm32 target, beyond the directories every cross target ships. */
-function wasmOverlayFiles(key, tuple) {
+function wasmOverlayFiles(key, tuple, exe) {
   const js = key === 'wasm32-js';
   const component = { 'wasm32-wasip2': wasip2Files, 'wasm32-wasip3': wasip3Files }[key];
   const files = (component ? [''] : ['', 'install-ON/']).flatMap((prefix) => [
@@ -525,23 +525,29 @@ function wasmOverlayFiles(key, tuple) {
   ]);
   // wasm32-js links libc from its own directories, wasm32-wasi from the shipped sysroot.
   if (js) files.push('lib/' + tuple + '/libc.a', 'install-ON/runtime/lib/' + tuple + '/libc.a');
-  else if (component) files.push(...component);
-  else files.push('third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs');
+  else if (component) {
+    files.push(...component, 'modules/' + tuple + '/rt_wasm.cjo', 'lib/' + tuple + '/wasm-toolchain.id',
+      'tools/wasm/wasm-tools' + exe);
+    if (key === 'wasm32-wasip3') files.push('tools/wasm/p3/wasm-tools' + exe);
+  } else files.push('third_party/wasi-sysroot/lib/wasm32-wasi/libc.a', 'tools/wasm/run_wasi.mjs');
   return files;
 }
 
 // Every overlaid cross target must ship its std interfaces, static libraries and
-// runtime in the relocated archive. wasm32 targets also ship the --wasm-threads build under
+// runtime in the relocated archive. P1 and JS also ship the --wasm-threads build under
 // install-ON/. Returns the missing SDK-relative paths.
-export function missingCrossOverlay(sdk, keys) {
-  const missing = [];
+export function missingCrossOverlay(sdk, keys, { exe = process.platform === 'win32' ? '.exe' : '' } = {}) {
+  const missing = new Set();
   for (const key of keys) {
     const tuple = crossTuples[key];
     if (!tuple) throw Error('unknown cross target ' + key);
     const required = ['modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple, 'runtime/lib/' + tuple];
-    if (key.startsWith('wasm32-')) required.push(...wasmOverlayFiles(key, tuple));
-    for (const rel of required)
-      if (!fs.existsSync(path.join(sdk, rel))) missing.push(rel);
+    if (key.startsWith('wasm32-')) required.push(...wasmOverlayFiles(key, tuple, exe));
+    for (const rel of required) {
+      const stat = fs.statSync(path.join(sdk, rel), { throwIfNoEntry: false });
+      const tool = rel.endsWith('/wasm-tools' + exe);
+      if (!stat || (tool && (!stat.isFile() || !stat.size || (!exe && !(stat.mode & 0o111))))) missing.add(rel);
+    }
   }
-  return missing;
+  return [...missing];
 }

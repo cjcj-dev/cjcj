@@ -85,6 +85,8 @@ export const crossTuples = {
   'linux-x64': 'linux_x86_64_cjnative',
 };
 
+export const WASM_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
+
 export const RELEASE_TARGETS = [
   ['linux-x64', 'linux-x64', 'windows-x64'],
   ['linux-arm64', 'linux-aarch64', 'windows-x64'],
@@ -94,9 +96,9 @@ export const RELEASE_TARGETS = [
   ['linux-x64-android', 'linux-x64', 'android-aarch64'],
   ['darwin-arm64-android', 'darwin-arm64', 'android-aarch64'],
   ['win32-x64-android', 'windows-x64', 'android-aarch64', 'linux-x64'],
-  ['linux-x64-wasm', 'linux-x64', 'wasm32-wasi', 'wasm32-js'],
-  ['darwin-arm64-wasm', 'darwin-arm64', 'wasm32-wasi', 'wasm32-js'],
-  ['win32-x64-wasm', 'windows-x64', 'wasm32-wasi', 'wasm32-js'],
+  ['linux-x64-wasm', 'linux-x64', ...WASM_TARGETS],
+  ['darwin-arm64-wasm', 'darwin-arm64', ...WASM_TARGETS],
+  ['win32-x64-wasm', 'windows-x64', ...WASM_TARGETS],
   ['linux-x64-ohos', 'linux-x64', 'ohos-aarch64', 'ohos-x86_64', 'windows-x64'],
   ['darwin-arm64-ohos', 'darwin-arm64', 'ohos-aarch64'],
   [

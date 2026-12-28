@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { repo } from '../../build/common.mjs';
+import { wasip2Files } from '../../build/wasip2/layout.mjs';
 import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents, javaInteropFiles, releaseTools } from '../../build/extras/components.mjs';
@@ -319,7 +320,7 @@ test('package-sdk fails closed when a per-host stdx release target has no stdx i
   assert.match(result.stderr, /stdx install is missing linux_x86_64_cjnative\/static\/stdx/);
 });
 
-test('linux-x64-wasm ships both wasm32 overlays and rejects one without its threaded build', (t) => {
+test('linux-x64-wasm ships all four overlays, both validators and the P1 and JS threaded builds', (t) => {
   const dir = tmp(t, 'pkg-wasm-');
   const sdk = dir + '/host-sdk';
   const host = sdkPlatform('linux-x64');
@@ -336,11 +337,15 @@ test('linux-x64-wasm ships both wasm32 overlays and rejects one without its thre
   const js = 'wasm32_js_cjnative';
   const overlays = {
     'wasm32-wasi': ['third_party/wasi-sysroot/lib/wasm32-wasi/libc.a', 'tools/wasm/run_wasi.mjs'],
+    'wasm32-wasip2': [...wasip2Files],
+    'wasm32-wasip3': [],
     'wasm32-js': ['lib/' + js + '/libc.a', 'install-ON/runtime/lib/' + js + '/libc.a'],
   };
   for (const [target, files] of Object.entries(overlays)) {
     const tuple = target.replace('-', '_') + '_cjnative';
-    for (const prefix of ['', 'install-ON/'])
+    const component = /wasip[23]$/.test(target);
+    if (component) files.push('modules/' + tuple + '/rt_wasm.cjo', 'lib/' + tuple + '/wasm-toolchain.id');
+    for (const prefix of component ? [''] : ['', 'install-ON/'])
       files.push(
         prefix + 'modules/' + tuple + '/std/std.core.cjo',
         prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
@@ -349,11 +354,33 @@ test('linux-x64-wasm ships both wasm32 overlays and rejects one without its thre
     for (const rel of files) put(dir + '/overlays/' + target + '/' + rel, target);
     for (const rel of WASM_STDX_FILES) put(dir + '/overlays/' + target + '/stdx/' + tuple + '/' + rel, target);
   }
+  // Supply tiny local archives through the real download, digest and extraction path.
+  for (const key of ['wasmTools', 'wasmToolsP3']) {
+    put(dir + '/fixture/wasm-tools', key);
+    const tar = spawnSync('tar', ['-czf', dir + '/' + key + '.tar.gz', '-C', dir, 'fixture']);
+    assert.equal(tar.status, 0);
+  }
   // Record the relocated check instead of running it: this fixture SDK has no real compiler.
   put(dir + '/relocated.mjs', `
     import fs from 'node:fs';
     import cp from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
+    import { createHash } from 'node:crypto';
+    const read = fs.readFileSync;
+    const archives = new Map();
+    fs.readFileSync = (file, ...args) => {
+      const data = read(file, ...args);
+      if (!String(file).endsWith('/build/pins.json')) return data;
+      const pins = JSON.parse(data);
+      for (const key of ['wasmTools', 'wasmToolsP3']) {
+        const pin = pins.crossSdks.wasip2[key]['linux-x64'];
+        const bytes = read(${JSON.stringify(dir)} + '/' + key + '.tar.gz');
+        archives.set(pin.url, bytes);
+        pin.sha256 = createHash('sha256').update(bytes).digest('hex');
+      }
+      return JSON.stringify(pins);
+    };
+    global.fetch = async url => new Response(archives.get(url));
     const real = cp.spawnSync;
     cp.spawnSync = (cmd, args, opts) => {
       if (!args?.[0]?.endsWith('build/test-sdk.mjs')) return real(cmd, args, opts);
@@ -381,7 +408,7 @@ test('linux-x64-wasm ships both wasm32 overlays and rejects one without its thre
     fs.readFileSync(stdxZip + '.sha256', 'utf8'),
     createHash('sha256').update(fs.readFileSync(stdxZip)).digest('hex') + '  cjcj-stdx-1.0.0-wasm.zip\n',
   );
-  const tuples = ['wasm32_js_cjnative', 'wasm32_wasi_cjnative'];
+  const tuples = ['wasm32_js_cjnative', 'wasm32_wasi_cjnative', 'wasm32_wasip2_cjnative', 'wasm32_wasip3_cjnative'];
   fs.mkdirSync(dir + '/stdx');
   extractZip(stdxZip, dir + '/stdx');
   assert.deepEqual(fs.readdirSync(dir + '/stdx').sort(), tuples, 'no host tuple in the wasm zip');
@@ -391,12 +418,17 @@ test('linux-x64-wasm ships both wasm32 overlays and rejects one without its thre
   const relocated = JSON.parse(fs.readFileSync(dir + '/relocated.json', 'utf8'));
   assert.deepEqual(relocated.tuples, tuples, 'the relocated check gets the extracted wasm zip as --stdx-dir');
   assert.ok(!relocated.sdk.includes('stdx'));
-  assert.equal(relocated.args[relocated.args.indexOf('--cross') + 1], 'wasm32-wasi,wasm32-js');
+  assert.equal(relocated.args[relocated.args.indexOf('--cross') + 1], 'wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js');
   fs.mkdirSync(dir + '/fresh');
   const untar = spawnSync('tar', ['-xzf', dir + '/dist/cjcj-1.0.0-linux-x64-wasm.tar.gz', '-C', dir + '/fresh'], { encoding: 'utf8' });
   assert.equal(untar.status, 0, untar.stderr);
   for (const [target, files] of Object.entries(overlays))
     for (const rel of files) assert.equal(fs.readFileSync(dir + '/fresh/cangjie/' + rel, 'utf8'), target, rel);
+  for (const [prefix, expected] of [['', 'wasmTools'], ['p3/', 'wasmToolsP3']]) {
+    const file = dir + '/fresh/cangjie/tools/wasm/' + prefix + 'wasm-tools';
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    fs.accessSync(file, fs.constants.X_OK);
+  }
   assert.equal(fs.existsSync(dir + '/fresh/cangjie/stdx'), false, 'stdx never enters the SDK archive');
   for (const target of Object.keys(overlays)) {
     const tuple = target.replace('-', '_') + '_cjnative';
@@ -979,7 +1011,7 @@ test('relocated verification requires the threaded build and libc source of each
   ];
   const js = 'wasm32_js_cjnative';
   const required = {
-    'wasm32-wasi': [...common('wasm32_wasi_cjnative'), 'third_party/wasi-sysroot', 'tools/wasm/run_wasi.mjs'],
+    'wasm32-wasi': [...common('wasm32_wasi_cjnative'), 'third_party/wasi-sysroot/lib/wasm32-wasi/libc.a', 'tools/wasm/run_wasi.mjs'],
     'wasm32-js': [...common(js), 'lib/' + js + '/libc.a', 'install-ON/runtime/lib/' + js + '/libc.a'],
   };
   const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-overlay-'));
@@ -992,8 +1024,11 @@ test('relocated verification requires the threaded build and libc source of each
       fs.writeFileSync(path.join(sdk, rel), '');
     }
   }
-  assert.deepEqual(missingCrossOverlay(sdk, keys), ['third_party/wasi-sysroot']);
-  fs.mkdirSync(path.join(sdk, 'third_party/wasi-sysroot'), { recursive: true });
+  const p1 = 'third_party/wasi-sysroot/lib/wasm32-wasi/libc.a';
+  fs.unlinkSync(path.join(sdk, p1));
+  put(path.join(sdk, 'third_party/wasi-sysroot/lib/wasm32-wasip2/libc.a'));
+  assert.deepEqual(missingCrossOverlay(sdk, keys), [p1]);
+  put(path.join(sdk, p1));
   assert.deepEqual(missingCrossOverlay(sdk, keys), []);
   // One target's files never satisfy the other.
   fs.rmSync(path.join(sdk, 'install-ON/runtime/lib', js), { recursive: true });
@@ -1037,10 +1072,25 @@ test(version + ' overlay requires the P2 sysroot, adapters and guest bindings, w
     root + 'share/wasm32-wasip2/wit/deps/http/handler.wit', root + 'share/wasm32-wasip2/wit/deps/sockets/world.wit',
     lib + 'libcjcj-network.a', lib + 'wasi_snapshot_preview1.command.wasm', lib + 'wasi_snapshot_preview1.reactor.wasm',
   ];
-  const missing = () => missingCrossOverlay(sdk, ['wasm32-' + version]);
+  files.push('modules/' + tuple + '/rt_wasm.cjo', 'lib/' + tuple + '/wasm-toolchain.id');
+  const tools = ['tools/wasm/wasm-tools', ...(version === 'wasip3' ? ['tools/wasm/p3/wasm-tools'] : [])];
+  const missing = (exe = '') => missingCrossOverlay(sdk, ['wasm32-' + version], { exe });
   put(sdk + '/' + root + 'lib/wasm32-wasip1/libc.a', 'legacy');
   for (const rel of files) put(sdk + '/' + rel, 'p2');
+  assert.deepEqual(missing(), tools);
+  for (const tool of tools) {
+    put(sdk + '/' + tool, 'binary');
+    fs.chmodSync(sdk + '/' + tool, 0o755);
+  }
   assert.deepEqual(missing(), []);
+  assert.deepEqual(missing('.exe'), tools.map(name => name + '.exe'));
+  for (const tool of tools) put(sdk + '/' + tool + '.exe', 'binary');
+  assert.deepEqual(missing('.exe'), []);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(sdk + '/' + tools[0], 0o644);
+    assert.deepEqual(missing(), [tools[0]]);
+    fs.chmodSync(sdk + '/' + tools[0], 0o755);
+  }
   for (const rel of files) {
     fs.unlinkSync(sdk + '/' + rel);
     assert.deepEqual(missing(), [rel]);

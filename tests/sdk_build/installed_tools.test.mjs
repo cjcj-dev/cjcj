@@ -17,6 +17,7 @@ import {
   WASM_STDX_SOURCE,
   smokedTools,
   verifyInstalledTools,
+  verifyWasiComponent,
   verifyWasiHello,
   verifyWasmJsHello,
   verifyWasmStdx,
@@ -209,6 +210,45 @@ function wasiHelloModule(text) {
     ...section(11, vec([[0x00, 0x41, 0, 0x0b, ...vec(iovec.map((b) => [b]))], [0x00, 0x41, 16, 0x0b, ...vec(bytes.map((b) => [b]))]])),
   ]);
 }
+
+for (const target of ['wasm32-wasip2', 'wasm32-wasip3'])
+test(target + ' validates components with the SDK before probing Wasmtime', (t) => {
+  const work = tmp(t, 'component-');
+  const sdk = path.join(work, 'sdk');
+  const p3 = target === 'wasm32-wasip3';
+  const platform = sdkPlatform(p3 ? 'windows-x64' : 'linux-x64');
+  const cjc = path.join(sdk, 'bin', 'cjc' + platform.exe);
+  const validator = path.join(sdk, 'tools/wasm', p3 ? 'p3' : '', 'wasm-tools' + platform.exe);
+  const wasm = path.join(work, target, 'hello.wasm');
+  const args = ['run', '-W', 'exceptions=y', ...(p3 ? ['-W', 'component-model-async=y', '-S', 'p3=y'] : [])];
+  const run = ({ header = '0061736d0d000100', validation = 0, probe = { status: 0 }, status = 0 } = {}) => {
+    const calls = [];
+    const exec = (cmd, flags) => {
+      calls.push([cmd, ...flags]);
+      if (cmd === cjc) {
+        fs.writeFileSync(wasm, Buffer.from(header, 'hex'));
+        return { status: 0 };
+      }
+      if (cmd === validator) return { status: validation };
+      assert.equal(cmd, 'wasmtime');
+      return flags.at(-1) === '--help' ? probe : { status, stdout: 'Hello, ' + target + '\n' };
+    };
+    verifyWasiComponent({ target, sdk, platform, work, env: {}, exec, log: quiet });
+    return calls;
+  };
+  const required = [
+    [cjc, '--target=' + target, 'hello.cj', '-o', wasm],
+    [validator, 'validate', ...(p3 ? ['--features', 'all'] : []), wasm],
+    ['wasmtime', ...args, '--help'],
+  ];
+  const missing = { error: { code: 'ENOENT' }, status: null };
+  assert.deepEqual(run({ probe: missing }), required);
+  assert.deepEqual(run({ probe: { status: 2 } }), required);
+  assert.deepEqual(run(), [...required, ['wasmtime', ...args, wasm]]);
+  assert.throws(() => run({ header: '0061736d01000000', probe: missing }), /expected a Wasm component/);
+  assert.throws(() => run({ validation: 1, probe: missing }), /validate: status=1/);
+  assert.throws(() => run({ status: 1 }), /run: status=1/);
+});
 
 test('verifyWasiHello links with --target=wasm32-wasi and runs it through the real run_wasi.mjs', posixOnly, (t) => {
   const dir = tmp(t, 'wasi-smoke-');
@@ -406,6 +446,7 @@ test('test-sdk --mode installed wires the tool smokes on every host and the wasm
     installed,
     /if \(crossKeys\.includes\('wasm32-js'\) && platform\.os === 'linux'\)\n\s+verifyWasmJsMatrix\(\{ sdk, platform, work, env \}\);/,
   );
+  assert.ok(installed.includes('if (crossKeys.includes(target)) verifyWasiComponent({ target, sdk, platform, work, env });'));
   const tools = installed.indexOf('verifyInstalledTools({ sdk, platform, env, cwd: work });');
   assert.ok(tools > 0, 'installed mode runs the tool smokes');
   // Not nested in the Windows-only block that keeps the deep LSP/lint/profiler sessions.

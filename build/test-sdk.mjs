@@ -31,6 +31,7 @@ import {
 } from './sdk-checks/compile-pool.mjs';
 import {
   verifyInstalledTools,
+  verifyWasiComponent,
   verifyWasiHello,
   verifyWasmJsHello,
   verifyWasmJsMatrix,
@@ -465,10 +466,8 @@ async function test(options, work) {
     }
     // The overlay check above only proves the wasm32 files exist; link and run one per target.
     if (crossKeys.includes('wasm32-wasi')) verifyWasiHello({ sdk, platform, work, env });
-    if (crossKeys.includes('wasm32-wasip2'))
-      run(process.execPath, [repo + '/tests/wasip2/run.mjs', sdk], opts);
-    if (crossKeys.includes('wasm32-wasip3'))
-      run(process.execPath, [repo + '/tests/wasip3/run.mjs', sdk], opts);
+    for (const target of ['wasm32-wasip2', 'wasm32-wasip3'])
+      if (crossKeys.includes(target)) verifyWasiComponent({ target, sdk, platform, work, env });
     if (crossKeys.includes('wasm32-js')) verifyWasmJsHello({ sdk, platform, work, env });
     if (crossKeys.includes('wasm32-js') && platform.os === 'linux')
       verifyWasmJsMatrix({ sdk, platform, work, env });

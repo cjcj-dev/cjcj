@@ -52,6 +52,31 @@ async function unpack(pin, dir, strip = false) {
   extractArchive(file, dir, strip ? ['--strip-components=1'] : []);
   return file;
 }
+
+// The driver uses 1.217 for encoding. Only the finished P3 component needs an
+// async-aware validator. Keep both host tools out of the Linux guest archives.
+export async function installWasmTools(sdk, platform, work, { p3 = false } = {}) {
+  const key = p3 ? 'wasmToolsP3' : 'wasmTools';
+  const pin = crossSdks.wasip2[key][platform.key];
+  const stage = path.join(work, key);
+  await unpack(pin, stage, true);
+  const dir = path.join(sdk, 'tools/wasm', p3 ? 'p3' : '');
+  const name = 'wasm-tools' + platform.exe;
+  const file = path.join(dir, name);
+  copyTree(path.join(stage, name), file);
+  for (const license of fs.readdirSync(stage).filter(name => name.startsWith('LICENSE-')))
+    copyTree(path.join(stage, license), path.join(dir, license));
+  if (!platform.exe) fs.chmodSync(file, 0o755);
+  // Upstream arm64 images are signed. Preserve their bytes after extraction.
+  if (platform.key === 'darwin-arm64') {
+    const tools = darwinOnLinux(platform)
+      ? darwinTools(darwinLlvmVersion(v => fs.existsSync(darwinTools(v).otool)))
+      : { otool: 'otool', lipo: 'lipo' };
+    checkDarwinArch(file, 'arm64', { thin: true, lipo: tools.lipo });
+    checkDarwinSignature(file, { appleArch: 'arm64', otool: tools.otool });
+  }
+}
+
 export const ROSETTA_INSTALL_ATTEMPTS = 3;
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

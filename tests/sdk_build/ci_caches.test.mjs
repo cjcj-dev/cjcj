@@ -59,7 +59,7 @@ test('only the wasm32 cross-std keys follow the stdx pin and its build recipe', 
   const bump = structuredClone(pins);
   bump.repos.stdx.sha = 'f'.repeat(40);
   const base = { platform: 'linux-x64', refs: 'a.b', compilerTreeHash: 'a'.repeat(40), recipeHash: 'b'.repeat(40), stdxRecipeHash: 'c'.repeat(64), pins };
-  for (const target of ['wasm32-wasi', 'wasm32-js']) {
+  for (const target of ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']) {
     const input = { ...base, target };
     const key = crossStdCacheKey(input);
     assert.equal(key, crossStdCacheKey(structuredClone(input)));

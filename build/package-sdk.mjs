@@ -17,9 +17,9 @@ import {
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
 import { darwinPackagingExec } from './lib/darwin-cross.mjs';
-import { RELEASE_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { RELEASE_TARGETS, WASM_TARGETS, crossTuples, darwinOnLinux, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup, verifyX64SdkFloat16Abi } from './lib/sdk-install.mjs';
-import { ensureRosetta } from './setup.mjs';
+import { ensureRosetta, installWasmTools } from './setup.mjs';
 import { wasip2Directories } from './wasip2/layout.mjs';
 import { wasip3Directories } from './wasip3/layout.mjs';
 import {
@@ -131,10 +131,12 @@ function overlay(sdk, dirs, targets, platform) {
     if (cross === 'windows-x64')
       for (const file of ['libstdFFI.dll', 'libstdFFI.dll.a'])
         copyTree(from + '/lib/' + file, sdk + '/lib/' + file);
-    if (['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'].includes(cross)) {
+    if (WASM_TARGETS.includes(cross)) {
       const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + platform.exe);
       const wasm = sdk + '/third_party/llvm/bin/wasm-ld' + platform.exe;
       if (!fs.existsSync(wasm)) copyTree(lld, wasm);
+    }
+    if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       for (const kind of ['lib', 'runtime/lib', 'modules']) {
         const rel = 'install-ON/' + kind + '/' + tuple;
         rmrf(sdk + '/' + rel);
@@ -142,8 +144,12 @@ function overlay(sdk, dirs, targets, platform) {
       }
     }
     if (cross === 'wasm32-wasip2' || cross === 'wasm32-wasip3') {
-      for (const rel of cross === 'wasm32-wasip3' ? wasip3Directories : wasip2Directories) copyTree(from + '/' + rel, sdk + '/' + rel);
-      const missing = missingCrossOverlay(sdk, [cross]);
+      // Both jobs produce the same SDK 25 slice. Install it once, beside SDK 21.
+      const slice = cross === 'wasm32-wasip3' ? wasip3Directories : wasip2Directories;
+      for (const rel of slice) {
+        if (!fs.existsSync(sdk + '/' + rel)) copyTree(from + '/' + rel, sdk + '/' + rel);
+      }
+      const missing = missingCrossOverlay(sdk, [cross], platform);
       if (missing.length) throw Error('incomplete ' + cross.slice('wasm32-'.length) + ' overlay: ' + missing.join(', '));
     }
     if (cross === 'wasm32-wasi') {
@@ -181,10 +187,14 @@ async function pack() {
           fs.existsSync(dir + '/modules/' + crossTuples[key] + '/std/std.core.cjo'),
         ),
       );
+    if (targets.includes('wasm32-wasip2') || targets.includes('wasm32-wasip3'))
+      await installWasmTools(sdk, platform, work);
+    if (targets.includes('wasm32-wasip3'))
+      await installWasmTools(sdk, platform, work, { p3: true });
     overlay(sdk, dirs, targets, platform);
     // Darwin packages are packed on Linux, where the relocated check cannot run.
     if (target) {
-      const missing = missingCrossOverlay(sdk, target.cross);
+      const missing = missingCrossOverlay(sdk, target.cross, platform);
       if (missing.length) throw Error(target.key + ' is missing cross overlay files: ' + missing.join(', '));
     }
     // Regenerate envsetup from build/templates so a host SDK's copy (possibly from an older
@@ -235,7 +245,7 @@ async function pack() {
     else run(tar(), tarArgs);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself. linux-x64-wasm is never a
-    // stdx host; it packs the zip with both wasm32 tuples instead.
+    // stdx host; it packs the zip with all four wasm32 tuples instead.
     let stdxArchive = null;
     if (packStdx || wasmStdx) {
       const stdxNames = stdxArchiveNames(version, wasmStdx ? WASM_STDX_KEY : platform.key);

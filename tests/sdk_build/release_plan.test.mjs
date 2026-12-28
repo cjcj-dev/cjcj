@@ -169,7 +169,7 @@ test('fast 1-stage mode skips stage2, enables incremental cache, and requires re
   assert.equal(fast.run_extras, true);
   assert.equal(fast.core_input_artifact_prefix, 'host-sdk-');
   assert.equal(fast.core_input_run_id, '500');
-  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-js', 'cross-std-wasm32-wasi', 'host-sdk-linux-x64']);
+  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-js', 'cross-std-wasm32-wasi', 'cross-std-wasm32-wasip2', 'cross-std-wasm32-wasip3', 'host-sdk-linux-x64']);
   const out = formatGithubOutputs(fast);
   assert.match(out, /^incremental=true$/m);
   assert.match(out, /^run_stage2=false$/m);
@@ -1214,7 +1214,7 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   }
   assert.equal(simCold.results.package, 'success');
   assert.equal(simCold.results.publish, 'success');
-  assert.equal(simCold.startTime['smoke-darwin'], Math.max(simCold.endTime['package-darwin-native'], simCold.endTime['package-darwin-x64']));
+  assert.equal(simCold.startTime['smoke-darwin'], Math.max(simCold.endTime['package-darwin-native'], simCold.endTime['package-darwin'], simCold.endTime['package-darwin-x64']));
   assert.ok(simCold.startTime.publish >= simCold.endTime['package-darwin'], 'publish waits for the Darwin cross packages');
   assert.ok(simCold.startTime.publish >= simCold.endTime['smoke-darwin'], 'publish waits for the macOS smoke');
 
@@ -1368,11 +1368,11 @@ test('release.yml decouples all five host lanes across full (with/without prepar
     assert.equal(results.publish, 'skipped', failed);
   }
 
-  // The smoke tests only the native packages, so a lost cross package blocks publishing but not the smoke.
+  // The Wasm smoke requires the cross package. Native packages still build independently.
   for (const failed of ['package-darwin', 'cross-std-darwin', 'cross-std-linux']) {
     const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
     assert.equal(results['package-darwin-native'], 'success', failed);
-    assert.equal(results['smoke-darwin'], 'success', failed);
+    assert.equal(results['smoke-darwin'], 'skipped', failed);
     assert.notEqual(results['package-darwin'], 'success', failed);
     assert.equal(results.publish, 'skipped', failed);
   }
@@ -1622,12 +1622,12 @@ function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACT
 const promote = (gh = {}, options = {}) =>
   resolveReleasePlan(promoteInputs, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh(gh), ...options});
 
-test('one package row packs the shared wasm stdx and receives both wasm32 cross-std artifacts', () => {
+test('one package row packs the shared wasm stdx and receives all four wasm32 cross-std artifacts', () => {
   const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'});
   const rows = Object.entries(plan).filter(([name]) => /^package_.*_matrix$/.test(name)).flatMap(([, matrix]) => matrix.include);
   const packers = rows.filter(isWasmStdxPackTarget);
   assert.deepEqual(packers.map((row) => row.key), ['linux-x64-wasm']);
-  assert.deepEqual([...packers[0].cross].sort(), ['wasm32-js', 'wasm32-wasi']);
+  assert.deepEqual([...packers[0].cross].sort(), ['wasm32-js', 'wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3']);
 });
 
 test('promote_run_id publishes a green Release run without building anything', linux, () => {
@@ -1783,8 +1783,8 @@ test('promote_run_id accepts green pre-split package-non-darwin runs and fails c
   assert.throws(() => promote({jobs: mixed}), /unsuccessful jobs:.*package-non-darwin.*failure/);
 });
 
-test('every wasm package overlays wasm32-wasi and wasm32-js, each built by its own wasi-kind job', () => {
-  const targets = ['wasm32-wasi', 'wasm32-js'];
+test('every wasm package overlays all four targets, each built by its own wasi-kind job', () => {
+  const targets = ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'];
   const plan = computeReleasePlan({mode: 'publish-release', prepareRunId: '100'});
   const packages = plan.package_matrix.include.filter(({key}) => key.endsWith('-wasm'));
   assert.deepEqual(packages.map(({key, cross}) => [key, cross]), [

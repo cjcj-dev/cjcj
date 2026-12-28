@@ -30,6 +30,7 @@ import {
 } from './lib/darwin-cross.mjs';
 import { cleanSdkEnvironment, resolveHostPython } from './lib/environment.mjs';
 import {
+  WASM_TARGETS,
   checkDarwinArch,
   crossTuples,
   darwinOnLinux,
@@ -292,17 +293,16 @@ const WASM_STDX_COMPILE_ARGS = Object.freeze([
   '--build-args=--cfg',
   '--build-args=local_mode_api=off',
 ]);
-const WASM_STDX_TARGETS = Object.freeze(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
 const WASM_STDX_TOOLS = Object.freeze(['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']);
 
 /**
- * stdx/build.py arguments for a wasm32 `target`. Both wasm32-wasi and wasm32-js pass
+ * stdx/build.py arguments for a wasm32 `target`. All four targets pass
  * `--target-sysroot` explicitly because wasm32_toolchain.cmake and Zlib.cmake consume
- * CANGJIE_TARGET_SYSROOT for both targets.
+ * CANGJIE_TARGET_SYSROOT.
  */
 export function wasmStdxBuildArgs({ target, sdk, sysroot, jobs: jobCount }) {
-  if (!WASM_STDX_TARGETS.includes(target))
-    throw Error(`unsupported stdx --target '${target}' (expected ${WASM_STDX_TARGETS.join(' or ')})`);
+  if (!WASM_TARGETS.includes(target))
+    throw Error(`unsupported stdx --target '${target}' (expected ${WASM_TARGETS.join(' or ')})`);
   return [
     '-I', 'build.py', 'build', '-t', 'release',
     '--target', target,

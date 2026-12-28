@@ -11,7 +11,7 @@
     },
     "cjcjRuntime": {
       "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
-      "sha": "7f7c829e3de7abd1cc6f43f76c491235330003f2"
+      "sha": "b6ade03d38c746a67eab49ca931eb4b08e54b51d"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -121,8 +121,48 @@
         "sha256": "58ec773c503ceaa3704e1df5159dabf6f21bbd200ce948656abdd18141268f86"
       },
       "wasmTools": {
-        "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-x86_64-linux.tar.gz",
-        "sha256": "0f24de7ce52ecbb20a712e83ea4a1240ccdcba2b568ffc7cf1b4cbd5ab962e0c"
+        "linux-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-x86_64-linux.tar.gz",
+          "sha256": "0f24de7ce52ecbb20a712e83ea4a1240ccdcba2b568ffc7cf1b4cbd5ab962e0c"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-aarch64-linux.tar.gz",
+          "sha256": "1ae687197772b142e814a78e909df82f4e624679096d63d9dee2e509a7839265"
+        },
+        "darwin-arm64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-aarch64-macos.tar.gz",
+          "sha256": "75a8b3e81d01f5f8ef308e1cb6f5ad36212f26345f9c92181108bcb04fbda22e"
+        },
+        "darwin-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-x86_64-macos.tar.gz",
+          "sha256": "4252cfc828ccf94f0bc7cd8dd9ea2cdf1c8fe3702b9d64c48f8f9ad93e641d20"
+        },
+        "windows-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.217.0/wasm-tools-1.217.0-x86_64-windows.zip",
+          "sha256": "4ab3c33ec491061959a27bc4a2a31a2438bea38ae964486216e11f38e82b118f"
+        }
+      },
+      "wasmToolsP3": {
+        "linux-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz",
+          "sha256": "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-linux.tar.gz",
+          "sha256": "1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda"
+        },
+        "darwin-arm64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-macos.tar.gz",
+          "sha256": "d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1"
+        },
+        "darwin-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-macos.tar.gz",
+          "sha256": "e020bcf6662325d98a3d95ada4650e8195aad2e466458b08d967b75ca02e8192"
+        },
+        "windows-x64": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-windows.zip",
+          "sha256": "6426c58f28d0b835967e68a82f3b0d34e73371b5095df0c58d4b374731fc2d45"
+        }
       }
     },
     "wasiSysroot": {

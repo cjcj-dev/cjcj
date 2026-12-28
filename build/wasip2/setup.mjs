@@ -1,5 +1,5 @@
 // The Linux x64 cross builder produces target-independent guest archives.
-// Keep the host executables outside the sysroot and the legacy WASI overlay.
+// Keep the host executables outside the sysroot and the guest artifacts.
 import fs from 'node:fs';
 import path from 'node:path';
 import { appendGithubEnv, appendGithubPath, copyTree, loadPins, repo, rmrf, run } from '../common.mjs';
@@ -27,7 +27,7 @@ export async function setupWasiP2(out, sdk, unpack) {
     }
     await unpack(pins.wasiHttp, work + '/http', true);
     await unpack(pins.witBindgen, work + '/bindgen', true);
-    await unpack(pins.wasmTools, bin, true);
+    await unpack(pins.wasmTools['linux-x64'], bin, true);
     copyTree(work + '/http/wit/deps', wit + '/deps');
     for (const file of fs.readdirSync(work + '/http/wit').filter(f => f.endsWith('.wit')))
       copyTree(work + '/http/wit/' + file, wit + '/deps/http/' + file);

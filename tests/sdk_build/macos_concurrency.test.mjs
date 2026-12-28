@@ -190,16 +190,19 @@ test('smoke-darwin runs both packaged Darwin SDKs on Apple Silicon and gates pub
   assert.equal(smoke['runs-on'], DARWIN_SMOKE_RUNNER);
   assert.equal(smoke.strategy, undefined);
   assert.ok(smoke['timeout-minutes'] <= 15, 'the smoke takes under 5 minutes');
-  // Only the packages tested below: the Darwin cross packages wait for cross-std-*, the smoke does not.
-  assert.deepEqual(smoke.needs, ['plan', 'package-darwin-native', 'package-darwin-x64']);
+  assert.deepEqual(smoke.needs, ['plan', 'package-darwin-native', 'package-darwin', 'package-darwin-x64']);
   assert.deepEqual(release.jobs['package-darwin-native'].needs, ['plan', 'host-sdk-extras-darwin', 'apple-sdks-probe', 'apple-sdks-pack']);
   assert.deepEqual(release.jobs['package-darwin-native'].steps, release.jobs['package-darwin'].steps);
   for (const need of ['package-darwin-native', 'package-darwin']) assert.ok(release.jobs.publish.needs.includes(need), need);
   assert.match(smoke.if, /needs\.plan\.outputs\.run_smoke_darwin == 'true'/);
   assert.ok(!smoke.steps.some((s) => s['continue-on-error']));
   const downloads = smoke.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);
-  assert.deepEqual(downloads, ['pkg-darwin-arm64', 'pkg-darwin-x64']);
+  assert.deepEqual(downloads, ['pkg-darwin-arm64', 'pkg-darwin-x64',
+    'pkg-${{ fromJSON(needs.plan.outputs.package_darwin_matrix).include[0].archiveKey }}']);
   const run = (name) => smoke.steps.find((s) => s.name === name);
+  const wasm = run('Test the darwin-arm64 Wasm SDK');
+  assert.equal(wasm.if, "env.RUN_WASM == 'true'");
+  assert.match(wasm.run, /--cross wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js/);
   const arm = run('Test the darwin-arm64 SDK'), x64 = run('Test the darwin-x64 SDK under Rosetta');
   for (const [step, platform, node] of [[arm, 'darwin-arm64', 'node'], [x64, 'darwin-x64', '"$RUNNER_TEMP/darwin-x64-node/node"']]) {
     const sdk = `"$RUNNER_TEMP/smoke/${platform}`;

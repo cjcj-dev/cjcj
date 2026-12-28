@@ -8,7 +8,7 @@
  * defaults/options in .github/workflows/*.yml in sync with this module.
  */
 
-import { PLATFORMS } from '../lib/platforms.mjs';
+import { PLATFORMS, WASM_TARGETS } from '../lib/platforms.mjs';
 
 /** Every host SDK the project ships, in release order. */
 export const ALL_PLATFORMS = Object.freeze(Object.keys(PLATFORMS));
@@ -242,7 +242,7 @@ export const CROSS_STD_BUILDS = Object.freeze(
     [['android-aarch64'], 'linux-x64', 'android-ndk', 'ubuntu-24.04'],
     [['ohos-aarch64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
     [['ohos-x86_64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
-    [['wasm32-wasi', 'wasm32-js'], 'linux-x64', 'wasi', 'ubuntu-24.04'],
+    [WASM_TARGETS, 'linux-x64', 'wasi', 'ubuntu-24.04'],
     [
       ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],
       'linux-x64', 'xcode-ios', RUNNER_OVERRIDES.cross['ios-aarch64'], 'darwin-arm64',

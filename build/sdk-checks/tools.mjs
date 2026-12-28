@@ -1,5 +1,5 @@
 /**
- * Installed-SDK smokes for the shipped tools and the wasm32-wasi and wasm32-js cross overlays.
+ * Installed-SDK smokes for the shipped tools and the Wasm cross overlays.
  * The tool contracts mirror the control flags of the pinned cjcj-tools sources
  * (build/pins.json "tools"); there is no uniform --version across them.
  */
@@ -132,6 +132,38 @@ export function verifyWasiHello({ sdk, platform, work, env, exec = spawnSync, lo
     smoke: 'WASI_SMOKE', source: WASI_HELLO_SOURCE, expected: WASI_HELLO_OUTPUT, name: 'wasi-hello', sdk, platform, work, env, exec,
   });
   log('PASS cross wasm32-wasi hello via tools/wasm/run_wasi.mjs');
+}
+
+/** Always compile and validate the final component. Only execution needs Wasmtime. */
+export function verifyWasiComponent({ target, sdk, platform, work, env, exec = spawnSync, log = console.log }) {
+  const smoke = target + ' smoke';
+  const p3 = target === 'wasm32-wasip3';
+  const { dir, wasm } = compileWasmHello({
+    smoke, target, name: target, source: `main() { println("Hello, ${target}") }\n`,
+    sdk, platform, work, env, exec,
+  });
+  const header = fs.readFileSync(wasm).subarray(0, 8);
+  if (!header.equals(Buffer.from('0061736d0d000100', 'hex')))
+    throw Error(smoke + ': expected a Wasm component, got ' + header.toString('hex'));
+  // 1.217 validates the P2 base during compilation but cannot parse async function types.
+  const validator = path.join(sdk, 'tools/wasm', p3 ? 'p3' : '', 'wasm-tools' + platform.exe);
+  const opts = { cwd: dir, env, encoding: 'utf8', timeout: 120000 };
+  checkedStdout(smoke, 'validate', exec(validator, ['validate', ...(p3 ? ['--features', 'all'] : []), wasm], opts));
+  log('PASS cross ' + target + ' component validated by ' + validator);
+
+  // Check the required features independently. Older CLIs can run P2 but lack
+  // the async component model and WASI 0.3 flags. Never skip an actual run failure.
+  const args = ['run', '-W', 'exceptions=y'];
+  if (p3) args.push('-W', 'component-model-async=y', '-S', 'p3=y');
+  const probe = exec('wasmtime', [...args, '--help'], opts);
+  if (probe.error?.code === 'ENOENT' || probe.status === 2) {
+    log('SKIP ' + target + ' execution (compatible Wasmtime unavailable)');
+    return;
+  }
+  checkedStdout(smoke, 'Wasmtime probe', probe);
+  const stdout = checkedStdout(smoke, 'run', exec('wasmtime', [...args, wasm], opts));
+  expectHello(smoke, stdout, 'Hello, ' + target);
+  log('PASS cross ' + target + ' hello via Wasmtime');
 }
 
 /** Compiles `source` for wasm32-wasi, runs it through the SDK's run_wasi.mjs and compares stdout. */

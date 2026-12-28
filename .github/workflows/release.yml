@@ -1331,7 +1331,7 @@ jobs:
     - name: Compute cross-std artifact cache key
       id: cross_cache_key
       env:
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs') }}
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
         STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
@@ -1366,7 +1366,13 @@ jobs:
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode cross --target "$TARGET"
     - name: Install cross SDK
       if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.kind != 'xcode-ios'
-      run: node build/setup.mjs cross-sdk --kind "$KIND" --out ../cross-sdk
+      run: |-
+        # P2 and P3 share the SDK 25 libc and adapters. P1 and JS still use SDK 21.
+        if [[ "$TARGET" == wasm32-wasip[23] ]]; then
+          node build/setup.mjs cross-sdk --kind wasip2 --sdk ../stage2 --out ../cross-sdk
+        else
+          node build/setup.mjs cross-sdk --kind "$KIND" --out ../cross-sdk
+        fi
     - uses: ./.github/actions/sccache
       id: sccache
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
@@ -1383,23 +1389,14 @@ jobs:
         if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
         node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
         node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
-        # package-linux-x64 packs ../cross/stdx of both wasm32 targets into cjcj-stdx-<version>-wasm.zip.
+        if [[ "$TARGET" == wasm32-wasip[23] ]]; then
+          test -s "../cross/lib/${TARGET/-/_}_cjnative/wasm-toolchain.id"
+          test ! -d ../cross/install-ON
+        fi
+        # package-linux-x64 combines all four ../cross/stdx tuples in cjcj-stdx-<version>-wasm.zip.
         if [[ "$TARGET" == wasm32-* ]]; then node build/build-extras.mjs --only stdx --target "$TARGET" --sdk ../stage2 --sources ../src --out ../cross; fi
         mkdir -p "cross-artifacts/$TARGET"
         node build/setup.mjs pack --dereference --archive "cross-artifacts/$TARGET/cross.tar" --dir ../cross
-    # P2 and P3 share a component sysroot and are validated separately from the published P1 overlay.
-    - name: Install WASI component sysroot
-      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.targets[0] == 'wasm32-wasi'
-      run: node build/setup.mjs cross-sdk --kind wasip2 --sdk ../stage2 --out ../component-sdk
-    - name: Check WASI component runtimes and stdlibs
-      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.targets[0] == 'wasm32-wasi'
-      run: |-
-        for target in wasm32-wasip2 wasm32-wasip3; do
-          node build/build-runtime.mjs --sdk ../stage2 --cross "$target" --sources ../src --out "../$target-runtime"
-          node build/build-stdlib.mjs --sdk ../stage2 --cross "$target" --sources ../src --runtime "../$target-runtime" --out "../$target-std"
-          test -s "../$target-std/lib/${target/-/_}_cjnative/wasm-toolchain.id"
-          test ! -d "../$target-std/install-ON"
-        done
     - name: Save cross-std artifact cache
       if: steps.cross_cache_restore.outputs.cache-hit != 'true' && success()
       uses: actions/cache/save@v6.1.0
@@ -1681,7 +1678,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
-  # The native package has no overlays, so neither it nor smoke-darwin waits for cross-std-*.
+  # The native package has no overlays and can start before cross-std-* finishes.
   package-darwin-native:
     needs:
     - plan
@@ -1734,14 +1731,17 @@ jobs:
     needs:
     - plan
     - package-darwin-native
+    - package-darwin
     - package-darwin-x64
     if: >-
       ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_smoke_darwin == 'true'
       && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
+      && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
     runs-on: macos-15
     timeout-minutes: 15
     env:
+      RUN_WASM: ${{ contains(needs.plan.outputs.package_darwin_matrix, 'darwin-arm64-wasm') }}
       RUN_ARM64: ${{ needs.plan.outputs.run_package_darwin_native }}
       RUN_X64: ${{ needs.plan.outputs.run_package_darwin_x64 }}
     steps:
@@ -1775,6 +1775,20 @@ jobs:
       run: |-
         node build/ci.mjs stage3-smoke --sdk "$RUNNER_TEMP/smoke/darwin-arm64/cangjie" --platform darwin-arm64 --require-run
         node build/test-sdk.mjs --mode installed --platform darwin-arm64 --sdk "$RUNNER_TEMP/smoke/darwin-arm64/cangjie" --stdx-dir "$RUNNER_TEMP/smoke/darwin-arm64-stdx"
+    - uses: actions/download-artifact@v8.0.2
+      if: env.RUN_WASM == 'true'
+      with:
+        name: pkg-${{ fromJSON(needs.plan.outputs.package_darwin_matrix).include[0].archiveKey }}
+        path: cross-pkg
+    - name: Test the darwin-arm64 Wasm SDK
+      if: env.RUN_WASM == 'true'
+      run: |-
+        mkdir -p "$RUNNER_TEMP/smoke/wasm"
+        tar -xzf cross-pkg/*-darwin-arm64-wasm.tar.gz -C "$RUNNER_TEMP/smoke/wasm"
+        sdk="$RUNNER_TEMP/smoke/wasm/cangjie"
+        codesign --verify "$sdk/tools/wasm/wasm-tools"
+        codesign --verify "$sdk/tools/wasm/p3/wasm-tools"
+        node build/test-sdk.mjs --mode installed --platform darwin-arm64 --sdk "$sdk" --cross wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js
     - name: Test the darwin-x64 SDK under Rosetta
       if: env.RUN_X64 == 'true'
       run: |-

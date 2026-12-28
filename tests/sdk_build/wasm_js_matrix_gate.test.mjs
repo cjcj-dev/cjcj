@@ -36,7 +36,7 @@ test('linux-x64-wasm release verification wires the 193-cell wasm32-js different
   assert.equal(target.host, 'linux-x64');
   assert.equal(target.runner, 'ubuntu-22.04');
   assert.ok(Number(loadPins().toolchains.node.split('.')[0]) >= 22, 'pinned Node must support --experimental-wasm-jspi');
-  assert.deepEqual(target.cross, ['wasm32-wasi', 'wasm32-js']);
+  assert.deepEqual(target.cross, ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
   assert.equal(relocatedSelfCompile(target), false, 'linux-x64-wasm skips redundant compiler self-compile');
   const fullPlan = computeReleasePlan({ mode: 'verify', bootstrap: 'full' });
   assert.ok(
@@ -63,7 +63,7 @@ test('linux-x64-wasm release verification wires the 193-cell wasm32-js different
     '--stdx-dir',
     '/fresh/stdx',
     '--cross',
-    'wasm32-wasi,wasm32-js',
+    'wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js',
   ]);
 
   const source = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');

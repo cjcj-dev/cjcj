@@ -37,6 +37,20 @@ test('sema only imports the ArkTS pass inside NativeFFI',()=>{
   }
 });
 
+test('Wasm component tools are pinned for every SDK host', () => {
+  const { wasmTools, wasmToolsP3 } = loadPins().crossSdks.wasip2;
+  for (const [host, asset] of Object.entries({
+    'linux-x64': 'x86_64-linux.tar.gz', 'linux-aarch64': 'aarch64-linux.tar.gz',
+    'darwin-arm64': 'aarch64-macos.tar.gz', 'darwin-x64': 'x86_64-macos.tar.gz',
+    'windows-x64': 'x86_64-windows.zip',
+  })) {
+    for (const [pins, version] of [[wasmTools, '1.217.0'], [wasmToolsP3, '1.264.0']]) {
+      assert.equal(pins[host].url, `https://github.com/bytecodealliance/wasm-tools/releases/download/v${version}/wasm-tools-${version}-${asset}`);
+      assert.match(pins[host].sha256, /^[0-9a-f]{64}$/);
+    }
+  }
+});
+
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
   assert.equal(Object.keys(pins.repos).length,10);
@@ -44,7 +58,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'7f7c829e3de7abd1cc6f43f76c491235330003f2');
+  assert.equal(pins.repos.cjcjRuntime.sha,'b6ade03d38c746a67eab49ca931eb4b08e54b51d');
   assert.equal(pins.repos.tools.sha,'bb26692f282cda0c8834d410c6cf470dc537c544');
 });
 
@@ -2140,7 +2154,8 @@ test('release produces exactly one overlay for every package dependency',linux,a
   assert.equal(workflow.package,undefined,'no global package barrier');
   assert.equal(workflow['package-non-darwin'],undefined,'no non-darwin package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
-  assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi','wasm32-js'].sort());
+  const wasm=['wasm32-wasi','wasm32-wasip2','wasm32-wasip3','wasm32-js'];
+  assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),...wasm].sort());
   const hosts=fullPlan.extras_matrix.include.map(r=>r.platform);
   const hostSdkCore=parseYaml('.github/workflows/release-host-sdk.yml').jobs['host-sdk-core'];
   const producers=[];
@@ -2175,7 +2190,7 @@ test('release produces exactly one overlay for every package dependency',linux,a
   const expected={
     'linux-x64':['windows-x64'],'linux-arm64':['windows-x64'],'win32-x64':[],'darwin-arm64':[],'darwin-x64':[],
     'linux-x64-android':['android-aarch64'],'darwin-arm64-android':['android-aarch64'],'win32-x64-android':['android-aarch64','linux-x64'],
-    'linux-x64-wasm':['wasm32-wasi','wasm32-js'],'darwin-arm64-wasm':['wasm32-wasi','wasm32-js'],'win32-x64-wasm':['wasm32-wasi','wasm32-js'],
+    'linux-x64-wasm':wasm,'darwin-arm64-wasm':wasm,'win32-x64-wasm':wasm,
     'linux-x64-ohos':['ohos-aarch64','ohos-x86_64','windows-x64'],'darwin-arm64-ohos':['ohos-aarch64'],
     'win32-x64-ohos':['ohos-aarch64','ohos-x86_64'],'darwin-arm64-ios':['ios-aarch64','ios-simulator-aarch64','ios-simulator-x86_64'],
   };
@@ -2214,20 +2229,10 @@ test('release fetches cross compiler inputs only for native std targets and stdx
   assert.deepEqual(jobs['cross-std-linux-from-core'].steps,steps);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].steps,steps);
   fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');put(dir+'/stage2/runtime.ref','selected-runtime');
-  const components = steps.filter(s => s.if?.includes("matrix.targets[0] == 'wasm32-wasi'") && s.run);
-  assert.equal(components.length, 2);
-  const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||s.name==='Build cross runtime and stdlib').map(s=>s.run).join('\n');
-  const componentTargets = ['wasm32-wasip2', 'wasm32-wasip3'];
-  for (const target of componentTargets) put(dir+'/'+target+'-std/lib/'+target.replace('-','_')+'_cjnative/wasm-toolchain.id','cjw2-fixture');
-  const checked = spawnSync('bash', ['-eu','-c', 'node(){ echo "$@"; }\n' + components.map(s=>s.run).join('\n')], {cwd,encoding:'utf8'});
-  assert.equal(checked.status, 0, checked.stderr);
-  assert.deepEqual(checked.stdout.trim().split('\n'), [
-    'build/setup.mjs cross-sdk --kind wasip2 --sdk ../stage2 --out ../component-sdk',
-    ...componentTargets.flatMap(target => [
-      `build/build-runtime.mjs --sdk ../stage2 --cross ${target} --sources ../src --out ../${target}-runtime`,
-      `build/build-stdlib.mjs --sdk ../stage2 --cross ${target} --sources ../src --runtime ../${target}-runtime --out ../${target}-std`,
-    ]),
-  ]);
+  const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||
+    ['Install cross SDK','Build cross runtime and stdlib'].includes(s.name)).map(s=>s.run).join('\n');
+  for (const target of ['wasm32-wasip2','wasm32-wasip3'])
+    put(dir+'/cross/lib/'+target.replace('-','_')+'_cjnative/wasm-toolchain.id','cjw2-fixture');
   // Execute the actual bash branches; intercept only the external producers.
   const plan=computeReleasePlan({bootstrap:'full'});
   assert.equal(plan.cross_darwin_matrix.include.length,3);
@@ -2244,6 +2249,9 @@ test('release fetches cross compiler inputs only for native std targets and stdx
       ['runtime','cjcjRuntime','bounds','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
     assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),['runtime=selected-runtime',...(native?['llvm=selected-llvm']:[])]);
     assert.deepEqual(builds,[
+      /wasip[23]$/.test(target)
+        ? ['build/setup.mjs','cross-sdk','--kind','wasip2','--sdk','../stage2','--out','../cross-sdk']
+        : ['build/setup.mjs','cross-sdk','--kind',kind,'--out','../cross-sdk'],
       ['build/build-runtime.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--out','../runtime'],
       ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
         ...(native?['--include','../src/compiler/include']:[])],
