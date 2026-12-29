@@ -1540,11 +1540,13 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
       BasicBlock *ExitBB = Edge.second;
       auto *FastExitingBB = cast<BasicBlock>(VMap[ExitingBB]);
       for (PHINode &PN : ExitBB->phis()) {
-        int Idx = PN.getBasicBlockIndex(ExitingBB);
-        if (Idx >= 0) {
-          Value *V = PN.getIncomingValue(Idx);
-          Value *FastV = VMap.count(V) ? static_cast<Value *>(VMap[V]) : V;
-          PN.addIncoming(FastV, FastExitingBB);
+        unsigned NumInc = PN.getNumIncomingValues();
+        for (unsigned Idx = 0; Idx < NumInc; ++Idx) {
+          if (PN.getIncomingBlock(Idx) == ExitingBB) {
+            Value *V = PN.getIncomingValue(Idx);
+            Value *FastV = VMap.count(V) ? static_cast<Value *>(VMap[V]) : V;
+            PN.addIncoming(FastV, FastExitingBB);
+          }
         }
       }
     }

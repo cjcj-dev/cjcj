@@ -5,6 +5,7 @@
 ; 3) Inclusive SLE loop with LatchLimit != INT_MAX finite guard
 ; 4) Early-exit search loop preserving break/return exit and updating PHIs
 ; 5) Negative: optsize suppresses versioning
+; 9) Duplicate switch edges from exiting block to preserved exit block
 target triple = "x86_64-unknown-linux-gnu"
 
 declare void @throw_oob() noreturn
@@ -333,4 +334,45 @@ oob:
 exit:
   %res = phi i64 [ 0, %entry ], [ %sum2, %latch ]
   ret i64 %res
+}
+
+; 9. Duplicate switch edges from an exiting block to a preserved exit block:
+;    every matching PHI incoming entry must be duplicated for the fast clone.
+define i64 @switch_duplicate_exit_edges(ptr %arr, i64 %len, i64 %n) gc "cangjie" {
+; CHECK-LABEL: define i64 @switch_duplicate_exit_edges(
+; CHECK: br i1 %bc.ok, label %loop.bc.slow.ph.bc.fast, label %loop.bc.slow.ph
+; CHECK: found:
+; CHECK: phi i64 [ %i, %body ], [ %i, %body ], [ %i.bc.fast, %body.bc.fast ], [ %i.bc.fast, %body.bc.fast ]
+entry:
+  %enter = icmp sgt i64 %n, 0
+  br i1 %enter, label %loop, label %notfound
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %ok = icmp ult i64 %i, %len
+  br i1 %ok, label %body, label %oob
+
+body:
+  %p = getelementptr inbounds i64, ptr %arr, i64 %i
+  %v = load i64, ptr %p, align 8
+  switch i64 %v, label %latch [
+    i64 10, label %found
+    i64 13, label %found
+  ]
+
+latch:
+  %next = add i64 %i, 1
+  %cond = icmp slt i64 %next, %n
+  br i1 %cond, label %loop, label %notfound
+
+found:
+  %found_idx = phi i64 [ %i, %body ], [ %i, %body ]
+  ret i64 %found_idx
+
+oob:
+  call void @throw_oob()
+  unreachable
+
+notfound:
+  ret i64 -1
 }
