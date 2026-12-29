@@ -7,10 +7,11 @@ import std.convert.*
 import std.sort.sort
 
 // A cross-CFG split gives every accessed field an entry-block local and a
-// store at the allocation site. Wide records would multiply locals (and the
-// frame) for little gain, so they stay whole; small hot-loop records still split.
-let ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION: Int64 = 8
-let ARENA_SROA_MIN_CFG_SLOT_BUDGET: Int64 = 16
+// store at the allocation site. Independent scalar slots promote cleanly.
+// Keep the smaller limit for whole composites that may require frame storage.
+let ARENA_SROA_MAX_COMPOSITE_WIDTH: Int64 = 8
+let ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION: Int64 = 32
+let ARENA_SROA_MIN_CFG_SLOT_BUDGET: Int64 = ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION
 let ARENA_SROA_CFG_SLOTS_PER_CANDIDATE: Int64 = 3
 let ARENA_SROA_AGGREGATE_DEPTH: Int64 = 8
 
@@ -25,7 +26,7 @@ public class ArenaScalarReplacement {
         let linear = pkg.typeArena.WithReadOnlyTypes({ =>
             RunArenaLocalPass(pkg, jobs, { body =>
                 let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
-                Rewrite(body, facts, acrossCFG: false)
+                Rewrite(body, facts, acrossCFG: false, analysis: Some(analysis))
             })
         })
         // The CFG rewrite may intern new scalar slot types and zero constants
@@ -33,7 +34,7 @@ public class ArenaScalarReplacement {
         // worker so shared IDs do not depend on scheduling; keep jobs at 1.
         return dropped + linear + RunArenaLocalPass(pkg, 1, { body =>
             let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
-            Rewrite(body, facts, acrossCFG: true)
+            Rewrite(body, facts, acrossCFG: true, analysis: Some(analysis))
         })
     }
 
@@ -86,7 +87,15 @@ public class ArenaScalarReplacement {
                 let ty = ArenaPayloadType(body, def)
                 if (!IsClass(types, ty)) { return false }
                 let owner = ArenaConcreteClass.Of(types, ty) ?? return false
-                return owner.NeverFinalized()
+                if (owner.NeverFinalized()) { return true }
+                // Codegen emits TypeInfo for a concrete generic instantiation
+                // from this declaration's methods, even across packages. A
+                // non-generic import can instead have opaque external metadata.
+                let row = owner.def
+                return ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.IMPORTED) &&
+                    row.genericParams.len != 0 && owner.HasExpectedArity() && !IsGenericRelated(types, ty) &&
+                    row.methods.len != 0 && !ArenaForeignLayout(row) && !owner.DeclaresFinalizer() &&
+                    IsObject(types, row.superClass)
             }
             if (ArenaKind(body, def) != ExprKind.CLASS_STATIC_CAST && !IsRegistration(body, def)) { return false }
             value = body.Operand(def, 0)
@@ -94,7 +103,8 @@ public class ArenaScalarReplacement {
         return false
     }
 
-    private static func Rewrite(body: ChirFuncArena, facts: ArenaEscapeFunctionFacts, acrossCFG!: Bool): Int64 {
+    private static func Rewrite(body: ChirFuncArena, facts: ArenaEscapeFunctionFacts, acrossCFG!: Bool,
+        analysis!: Option<ArenaEscapeAnalysis> = None): Int64 {
         let root = body.RootGroup()
         if (root == ARENA_INVALID_ID) { return 0 }
         let candidates = facts.NonEscapingAllocations()
@@ -102,7 +112,7 @@ public class ArenaScalarReplacement {
         let fn = body.Types().ReadFunction(body.FunctionId())
         if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.EXCLAVE)) { return 0 }
 
-        let scalarizer = ArenaFieldScalarizer(body, root, acrossCFG)
+        let scalarizer = ArenaFieldScalarizer(body, root, acrossCFG, analysis)
         // Anti-bloat: cross-CFG splitting adds entry-block locals, so stop once
         // it has added a few locals for each candidate it started from.
         let scaled = ARENA_SROA_CFG_SLOTS_PER_CANDIDATE * Int64(candidates.size)
@@ -139,13 +149,15 @@ private class ArenaFieldScalarizer {
     private let root: GroupId
     private let entry: BlockId
     private let acrossCFG: Bool
+    private let analysis: Option<ArenaEscapeAnalysis>
     private let params: HashSet<ValId>
     private let protectedValues: HashSet<ValId>
     private let order: ArrayList<Int64>
     private let segment: ArrayList<ExprId>
     private let bypasses = HashMap<BlockId, HashSet<BlockId>>()
 
-    init(body: ChirFuncArena, root: GroupId, acrossCFG: Bool) {
+    init(body: ChirFuncArena, root: GroupId, acrossCFG: Bool, analysis: Option<ArenaEscapeAnalysis>) {
+        this.analysis = analysis
         this.body = body
         this.root = root
         this.acrossCFG = acrossCFG
@@ -265,6 +277,7 @@ private class ArenaFieldScalarizer {
         let kind = ArenaKind(body, alloc)
         let boxed = kind == ExprKind.BOX
         let resultTy = body.ReadValue(value).typeId
+        if (kind == ExprKind.RAW_ARRAY_ALLOCATE) { return CollectArray(alloc, value, resultTy) }
         let rootTy = if (boxed) {
             let payloadTy = body.ReadValue(body.Operand(alloc, 0)).typeId
             if (!IsBox(types, StripRef(types, resultTy)) ||
@@ -299,6 +312,40 @@ private class ArenaFieldScalarizer {
         return Some((alloc, accesses))
     }
 
+    // A one-dimensional primitive array has no identity or bounds effects
+    // left when every use is an in-bounds constant subscript. TRY forms,
+    // initialization callbacks and address-taking stay on the original path.
+    private func CollectArray(alloc: ExprId, value: ValId, resultTy: ChirTypeId):
+        Option<(ExprId, ArrayList<(ExprId, String)>)> {
+        let elem = ArenaPayloadType(body, alloc)
+        let arrayTy = StripRef(types, resultTy)
+        if (!IsRef(types, resultTy) || !IsRawArray(types, arrayTy) || types.ReadType(arrayTy).auxBits != 1 ||
+            types.TypeArgument(arrayTy, 0) != elem || !ArenaIsScalarType(types, elem) ||
+            body.OperandCount(alloc) != 1) { return None }
+        let length = ArenaArrayConstant(body, body.Operand(alloc, 0)) ?? return None
+        if (length > UInt64(ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION)) { return None }
+        let accesses = ArrayList<(ExprId, String)>()
+        for (i in 0..body.ReadValue(value).userLen) {
+            let expr = body.User(value, i)
+            if (!ValidUse(alloc, expr) || ArenaKind(body, expr) != ExprKind.INTRINSIC ||
+                body.Operand(expr, 0) != value) { return None }
+            match (ArenaPayloadIntrinsic(body, expr)) {
+                case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED =>
+                    if (body.OperandCount(expr) != 2 || !CanReplace(body.ReadExpr(expr).result, expr, elem)) {
+                        return None
+                    }
+                case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED =>
+                    if (body.OperandCount(expr) != 3 || !Discardable(expr) ||
+                        body.ReadValue(body.Operand(expr, 2)).typeId != elem) { return None }
+                case _ => return None
+            }
+            let index = ArenaArrayConstant(body, body.Operand(expr, 1)) ?? return None
+            if (index >= length) { return None }
+            accesses.add((expr, index.toString() + "/"))
+        }
+        return Some((alloc, accesses))
+    }
+
     // Forward reaching stores and avoid creating any new storage on linear paths.
     func Plan(value: ValId): Option<Array<(ExprId, ValId)>> {
         let (alloc, accesses) = Collect(value) ?? return None
@@ -312,9 +359,8 @@ private class ArenaFieldScalarizer {
         for ((expr, path) in accesses) {
             var replacement = ARENA_INVALID_ID
             if (!path.isEmpty()) {
-                let op = ArenaKind(body, expr)
-                if (op == ExprKind.STORE || op == ExprKind.STORE_ELEMENT_REF) {
-                    let input = body.Operand(expr, 0)
+                if (IsStoreAccess(expr)) {
+                    let input = StoreInput(expr)
                     if (!Available(input, expr)) { return None }
                     latest[path] = forwarded.get(input) ?? input
                 } else {
@@ -331,7 +377,8 @@ private class ArenaFieldScalarizer {
         let (alloc, accesses) = Collect(value) ?? return false
         let allocBlock = body.ReadLink(alloc).parent
         if (body.ReadBlock(allocBlock).flags != 0 || !accesses.any({ access =>
-            body.ReadLink(access[0]).parent != allocBlock
+            body.ReadLink(access[0]).parent != allocBlock ||
+                (!access[1].isEmpty() && ArenaKind(body, access[0]) == ExprKind.GET_ELEMENT_REF)
         })) { return false }
         let bypass = Bypassing(allocBlock)
         let boxed = ArenaKind(body, alloc) == ExprKind.BOX
@@ -417,9 +464,12 @@ private class ArenaFieldScalarizer {
             let slot = slots[if (useWhole) { member } else { path }]
             let subIndices = if (useWhole && path != member) { SubIndices(path[member.size..]) } else { Array<UInt64>() }
             let loc = body.ReadExpr(expr).packedLoc
-            if (IsStoreAccess(expr)) {
+            if (ArenaKind(body, expr) == ExprKind.GET_ELEMENT_REF) {
+                // All surviving users are read-only calls on this exact slot.
+                body.ReplaceUses(body.ReadExpr(expr).result, slot)
+            } else if (IsStoreAccess(expr)) {
                 let kind = if (subIndices.isEmpty()) { ExprKind.STORE } else { ExprKind.STORE_ELEMENT_REF }
-                InsertAt(expr, kind, [body.Operand(expr, 0), slot], payload: subIndices, loc: loc)
+                InsertAt(expr, kind, [StoreInput(expr), slot], payload: subIndices, loc: loc)
             } else {
                 let ty = AccessType(expr)
                 var addr = slot
@@ -508,12 +558,18 @@ private class ArenaFieldScalarizer {
 
     private func IsStoreAccess(expr: ExprId): Bool {
         let kind = ArenaKind(body, expr)
-        kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF
+        kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF ||
+            (kind == ExprKind.INTRINSIC && body.OperandCount(expr) == 3)
+    }
+
+    private func StoreInput(expr: ExprId): ValId {
+        body.Operand(expr, if (ArenaKind(body, expr) == ExprKind.INTRINSIC) { 2u32 } else { 0u32 })
     }
 
     private func AccessType(expr: ExprId): ChirTypeId {
-        let value = if (IsStoreAccess(expr)) { body.Operand(expr, 0) } else { body.ReadExpr(expr).result }
-        return body.ReadValue(value).typeId
+        let value = if (IsStoreAccess(expr)) { StoreInput(expr) } else { body.ReadExpr(expr).result }
+        let ty = body.ReadValue(value).typeId
+        return if (ArenaKind(body, expr) == ExprKind.GET_ELEMENT_REF) { StripRef(types, ty) } else { ty }
     }
 
     private func TopMember(path: String): String {
@@ -572,7 +628,7 @@ private class ArenaFieldScalarizer {
             var total = 0i64
             for (i in 0..len) {
                 total += CompositeSlotWidth(types.TypeArgument(ty, i), depth - 1) ?? return None
-                if (total > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
             }
             return Some(if (total == 0) { 1 } else { total })
         }
@@ -587,7 +643,7 @@ private class ArenaFieldScalarizer {
             for (i in 0..owner.def.members.len) {
                 let memberTy = owner.MemberType(i) ?? return None
                 total += CompositeSlotWidth(memberTy, depth - 1) ?? return None
-                if (total > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
             }
             return Some(if (total == 0) { 1 } else { total })
         }
@@ -603,7 +659,7 @@ private class ArenaFieldScalarizer {
                     let rawPayload = types.DeclarationIdAt(ctor.payloadTypes, j)
                     let payloadTy = owner.Resolve(rawPayload) ?? return None
                     ctorWidth += CompositeSlotWidth(payloadTy, depth - 1) ?? return None
-                    if (ctorWidth > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION) { return None }
+                    if (ctorWidth > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
                 }
                 if (ctorWidth > maxPayload) { maxPayload = ctorWidth }
             }
@@ -652,10 +708,41 @@ private class ArenaFieldScalarizer {
         }
     }
 
+    private func CallSummary(expr: ExprId): Option<ArenaEscapeSummary> {
+        let target = body.Operand(expr, 0)
+        if (ArenaValueTag(target) != ARENA_FUNCTION) { return None }
+        let packageFacts = analysis ?? return None
+        let callee = packageFacts.FunctionFacts(body.ReadValue(target).meta) ?? return None
+        if (Int64(body.OperandCount(expr)) != callee.summary.ParameterCount() + 1) { return None }
+        return Some(callee.summary)
+    }
+
+    private func UniqueArgument(expr: ExprId, arg: Int64, value: ValId, ty: ChirTypeId): Bool {
+        if (body.Operand(expr, UInt32(arg + 1)) != value || body.ReadValue(value).typeId != ty) { return false }
+        for (i in 1u32..body.OperandCount(expr) where i != UInt32(arg + 1)) {
+            if (body.Operand(expr, i) == value) { return false }
+        }
+        return true
+    }
+
     // An upcast only changes the static view of the same object. CHIR numbers
     // inherited fields first, so a superclass view reaches the same field slots.
     private func CollectObjectUse(expr: ExprId, base: ValId, rootTy: ChirTypeId, paths: HashSet<String>,
         prefixes: HashSet<String>, accesses: ArrayList<(ExprId, String)>): Bool {
+        if (ArenaKind(body, expr) == ExprKind.APPLY) {
+            let summary = CallSummary(expr) ?? return false
+            let (arg, refTy, index) = summary.getter ?? return false
+            if (!UniqueArgument(expr, arg, base, refTy)) { return false }
+            let ty = MemberType(rootTy, index) ?? return false
+            if ((MemberType(StripRef(types, refTy), index) ?? return false) != ty) { return false }
+            let path = index.toString() + "/"
+            if ((!acrossCFG && prefixes.contains(path)) || !CanReplace(body.ReadExpr(expr).result, expr, ty)) {
+                return false
+            }
+            paths.add(path)
+            accesses.add((expr, path))
+            return true
+        }
         if (ArenaKind(body, expr) != ExprKind.CLASS_STATIC_CAST) {
             return CollectField(expr, base, rootTy, paths, prefixes, accesses)
         }
@@ -679,7 +766,7 @@ private class ArenaFieldScalarizer {
                 let index = body.WordAt(span, 0)
                 let declared = MemberType(viewClass, index) ?? return false
                 if ((MemberType(rootTy, index) ?? return false) != declared) { return false }
-            } else if (kind != ExprKind.CLASS_STATIC_CAST) {
+            } else if (kind != ExprKind.CLASS_STATIC_CAST && kind != ExprKind.APPLY) {
                 return false
             }
             if (!CollectObjectUse(user, view, rootTy, paths, prefixes, accesses)) { return false }
@@ -742,6 +829,8 @@ private class ArenaFieldScalarizer {
         if (addr == ARENA_INVALID_ID || protectedValues.contains(addr)) { return false }
         let refTy = body.ReadValue(addr).typeId
         if (!IsRef(types, refTy) || StripRef(types, refTy) != ty) { return false }
+        var keepAddress = false
+        let projection = accesses.size
         accesses.add((expr, ""))
         for (i in 0..body.ReadValue(addr).userLen) {
             let user = body.User(addr, i)
@@ -750,6 +839,12 @@ private class ArenaFieldScalarizer {
                 case ExprKind.DEBUGEXPR =>
                     if (!Discardable(user)) { return false }
                     accesses.add((user, ""))
+                case ExprKind.APPLY =>
+                    if (!acrossCFG || path == "box/" || path != TopMember(path)) { return false }
+                    let summary = CallSummary(user) ?? return false
+                    let (arg, paramTy) = summary.scalarReader ?? return false
+                    if (!UniqueArgument(user, arg, addr, paramTy)) { return false }
+                    keepAddress = true
                 case ExprKind.LOAD =>
                     if ((!acrossCFG && prefixes.contains(path)) ||
                         !CanReplace(body.ReadExpr(user).result, user, ty)) { return false }
@@ -769,6 +864,10 @@ private class ArenaFieldScalarizer {
                 case _ => return false
             }
         }
+        if (keepAddress) {
+            paths.add(path)
+            accesses[projection] = (expr, path)
+        }
         return true
     }
 
@@ -782,23 +881,20 @@ private class ArenaFieldScalarizer {
         let row = types.ReadType(ty)
         if (row.defId == ARENA_INVALID_ID || row.modal != 0) { return false }
         let def = types.ReadDefinition(row.defId)
-        let attrs = (def.attrBits, def.attrHigh)
         // The arguments of a generic class or struct give its fields their
         // types. An inherited class is spelled with its subclass's parameters.
         let generic = !inherited && IsGenericRelated(types, ty)
-        let specialized = def.genericDecl != ARENA_INVALID_ID && (!inherited || def.members.len != 0)
-        let imported = ArenaHasAttr(attrs, Attribute.IMPORTED) && !(inherited && IsObject(types, ty))
-        if (generic || specialized || imported || def.isCStruct || ArenaHasAttr(attrs, Attribute.FOREIGN)) {
-            return false
-        }
+        let origin = if (def.genericDecl == ARENA_INVALID_ID) { def } else { types.ReadDefinition(def.genericDecl) }
+        if (generic || ArenaForeignLayout(def) || ArenaForeignLayout(origin) ||
+            origin.members.len != def.members.len) { return false }
         if (!inherited) {
             let owner = ArenaConcreteClass.Of(types, ty) ?? return false
             if (!owner.HasExpectedArity()) { return false }
         }
         // The backend gives these classes special GC and volatile accesses.
-        return def.packageName == ARENA_INVALID_ID || types.ReadString(def.packageName) != CORE_PACKAGE_NAME ||
-            def.sourceName == ARENA_INVALID_ID ||
-            (types.ReadString(def.sourceName) != "Reference" && types.ReadString(def.sourceName) != "ReferenceQueue")
+        return origin.packageName == ARENA_INVALID_ID || types.ReadString(origin.packageName) != CORE_PACKAGE_NAME ||
+            origin.sourceName == ARENA_INVALID_ID ||
+            (types.ReadString(origin.sourceName) != "Reference" && types.ReadString(origin.sourceName) != "ReferenceQueue")
     }
 
     private func MemberType(ty: ChirTypeId, index: UInt64): Option<ChirTypeId> {

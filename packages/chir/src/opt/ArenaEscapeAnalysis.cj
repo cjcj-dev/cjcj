@@ -80,6 +80,10 @@ public class ArenaEscapeSummary {
     private let callerStorage: Array<Bool>
     private let fields: Array<HashSet<UInt64>>
     public let widened: Bool
+    // Only a complete, side-effect-free getter may be replaced by a load.
+    // Non-capture alone permits mutation, identity tests and arbitrary effects.
+    var getter: Option<(Int64, ChirTypeId, UInt64)> = None
+    var scalarReader: Option<(Int64, ChirTypeId)> = None
 
     init(count: Int64, widened!: Bool = false) {
         this.widened = widened
@@ -322,6 +326,18 @@ private func EscapePlainValue(types: ChirTypeReader, ty: ChirTypeId): Bool {
 private func EscapeManagedRef(types: ChirTypeReader, ty: ChirTypeId): Bool {
     let base = StripRef(types, ty)
     IsClass(types, base) || IsRawArray(types, base) || IsBox(types, base)
+}
+
+func ArenaArrayConstant(body: ChirBodyReader, value: ValId): Option<UInt64> {
+    let slot = ArenaConstOf(body, value) ?? return None
+    if (slot.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) || slot.bits > UInt64(Int32.Max)) { return None }
+    return Some(slot.bits)
+}
+
+func ArenaForeignLayout(def: DefSlot): Bool {
+    let attrs = (def.attrBits, def.attrHigh)
+    def.isInterface || def.isCStruct || [Attribute.FOREIGN, Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT,
+        Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT].any({ attr => ArenaHasAttr(attrs, attr) })
 }
 
 private class ArenaEscapeLocation {
@@ -958,22 +974,14 @@ private class ArenaEscapeGraph {
 
         let ty = ArenaPayloadType(body, expr)
         if (kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE) {
-            if (!FixedArrayLength(body.Operand(expr, 0))) { return Some(ArenaEscapeReason.DynamicLayout) }
+            if (ArenaArrayConstant(body, body.Operand(expr, 0)).isNone()) {
+                return Some(ArenaEscapeReason.DynamicLayout)
+            }
         } else if (ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS)) {
             return ClassRejection(ty, ESCAPE_LAYOUT_DEPTH)
         }
         if (!FixedLayout(ty, ESCAPE_LAYOUT_DEPTH)) { return Some(ArenaEscapeReason.DynamicLayout) }
         return None
-    }
-
-    private func FixedArrayLength(value: ValId): Bool {
-        let def = body.ReadValue(value).defExpr
-        let literal = if (def != ARENA_INVALID_ID && !body.IsDeleted(def) && ArenaKind(body, def) == ExprKind.CONSTANT) {
-            body.Operand(def, 0)
-        } else { value }
-        if (ArenaValueTag(literal) != ARENA_LITERAL) { return false }
-        let slot = types.ReadConstant(body.ReadValue(literal).meta)
-        return slot.kind == UInt8(LiteralKindIndex(LiteralKind.INT)) && slot.bits <= UInt64(Int32.Max)
     }
 
     private func ClassRejection(ty: ChirTypeId, depth: Int64): Option<ArenaEscapeReason> {
@@ -1005,10 +1013,10 @@ private class ArenaEscapeGraph {
             let parent = owner.Superclass() ?? return Some(ArenaEscapeReason.DynamicLayout)
             if (let Some(reason) <- ClassRejection(parent, depth - 1, inherited: true)) { return Some(reason) }
         }
-        let attrs = (def.attrBits, def.attrHigh)
-        let specialized = def.genericDecl != ARENA_INVALID_ID && generic.genericParams.len != 0
-        if (def.isInterface || specialized || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
-            ArenaHasAttr(attrs, Attribute.FOREIGN) || !FixedMembers(owner, depth - 1)) {
+        // A concrete instantiation must have its own complete member table.
+        // Imported finalizer registrations remain observable uses in CHIR.
+        if (ArenaForeignLayout(def) || ArenaForeignLayout(generic) ||
+            def.members.len != generic.members.len || !FixedMembers(owner, depth - 1)) {
             return Some(ArenaEscapeReason.DynamicLayout)
         }
         return None
@@ -1115,6 +1123,64 @@ private class ArenaEscapeGraph {
         return state
     }
 
+    // Unlike a getter, a reader of a scalar address can have arbitrary
+    // other effects. The call stays in place and receives the scalar slot.
+    private func ScalarReader(summary: ArenaEscapeSummary): Option<(Int64, ChirTypeId)> {
+        for (i in 0..params.size where summary.IsNonCapturing(i)) {
+            let param = params[i]
+            let ty = TypeOf(param)
+            if (!IsRef(types, ty) || !ArenaIsScalarType(types, StripRef(types, ty))) { continue }
+            var reads = false
+            for (u in 0..body.ReadValue(param).userLen) {
+                let kind = ArenaKind(body, body.User(param, u))
+                if (kind == ExprKind.DEBUGEXPR) { continue }
+                reads = kind == ExprKind.LOAD
+                if (!reads) { break }
+            }
+            if (reads) { return Some((i, ty)) }
+        }
+        return None
+    }
+
+    private func Getter(summary: ArenaEscapeSummary): Option<(Int64, ChirTypeId, UInt64)> {
+        if (params.isEmpty() || body.RootGroup() == ARENA_INVALID_ID) { return None }
+        let group = body.ReadGroup(body.RootGroup())
+        if (group.blockLen != 1) { return None }
+        let block = body.ReadBlock(group.entry)
+        if (block.flags != 0 || block.lastExpr == ARENA_INVALID_ID ||
+            ArenaKind(body, block.lastExpr) != ExprKind.EXIT) { return None }
+        // Accept both FIELD + EXIT and the ordinary lowered form with a
+        // return slot and GET_ELEMENT_REF + LOAD. Account for every operation.
+        let slot = group.returnValue
+        var field = block.firstExpr
+        while (field != block.lastExpr && ArenaKind(body, field) == ExprKind.DEBUGEXPR) {
+            field = body.ReadLink(field).next
+        }
+        if (slot != ARENA_INVALID_ID) {
+            if (ArenaKind(body, field) != ExprKind.ALLOCATE || body.ReadExpr(field).result != slot) { return None }
+            field = body.ReadLink(field).next
+        }
+        var read = field
+        if (ArenaKind(body, field) == ExprKind.GET_ELEMENT_REF) {
+            read = body.ReadLink(field).next
+            if (ArenaKind(body, read) != ExprKind.LOAD ||
+                body.Operand(read, 0) != body.ReadExpr(field).result) { return None }
+        } else if (ArenaKind(body, field) != ExprKind.FIELD) { return None }
+        let result = body.ReadExpr(read).result
+        if (body.Payload(field).len != 1 || !ArenaIsScalarType(types, TypeOf(result))) { return None }
+        let next = body.ReadLink(read).next
+        if (slot == ARENA_INVALID_ID) {
+            if (next != block.lastExpr || body.OperandCount(next) != 1 ||
+                body.Operand(next, 0) != result) { return None }
+        } else if (ArenaKind(body, next) != ExprKind.STORE || body.Operand(next, 0) != result ||
+            body.Operand(next, 1) != slot || body.ReadLink(next).next != block.lastExpr ||
+            body.OperandCount(block.lastExpr) != 0) { return None }
+        let base = body.Operand(field, 0)
+        let index = paramIndex.get(base) ?? return None
+        if (!summary.IsNonCapturing(index)) { return None }
+        return Some((index, TypeOf(base), body.WordAt(body.Payload(field), 0)))
+    }
+
     private func Snapshot(widen: Bool): ArenaEscapeFunctionFacts {
         let summary = ArenaEscapeSummary(params.size, widened: widen)
         if (!widen) {
@@ -1122,6 +1188,8 @@ private class ArenaEscapeGraph {
                 let location = Location(params[i])
                 summary.Record(i, location.heap.isSome(), location.returned, location.callerStorage, location.fields)
             }
+            summary.getter = Getter(summary)
+            summary.scalarReader = ScalarReader(summary)
         }
         let states = values.map({ value => if (widen) { ArenaEscapeState.GlobalEscape } else { State(value) } })
         let regions = values.map({ value =>

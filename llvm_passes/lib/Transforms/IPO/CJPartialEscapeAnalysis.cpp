@@ -17,12 +17,14 @@
 #include "cjcj/CJSupport.h"
 
 #include <limits>
+#include <optional>
 #include "queue"
 #include "llvm/Analysis/Loads.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/TargetParser/Triple.h"
@@ -34,20 +36,24 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/CJIntrinsics.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstVisitor.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/ProfDataUtils.h"
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/Transforms/Scalar.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/CallGraphUpdater.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 #include <algorithm>
 
@@ -2933,6 +2939,239 @@ bool CJEscapeAnalysis::isEscapedValue(Value *V) {
   return false;
 }
 
+// An escaping object may stay virtual up to a single conditional publication.
+// Check *all* uses independently of the escape graph. In particular an escape
+// fact for a block says nothing about observations on a later join or backedge.
+class ColdMaterialization {
+  CallInst &Object;
+  const DataLayout &DL;
+  StructType *Layout;
+  CallBase *Sink = nullptr;
+  SmallVector<GetElementPtrInst *, 8> Addresses;
+  struct Access {
+    Instruction *Inst;
+    unsigned Field;
+    bool Write;
+  };
+  SmallVector<Access, 16> Accesses;
+
+  bool collectField(GetElementPtrInst &Addr) {
+    APInt Offset(DL.getIndexSizeInBits(1), 0);
+    if (!Addr.getType()->isPointerTy() ||
+        !Addr.accumulateConstantOffset(DL, Offset))
+      return false;
+    uint64_t Byte =
+        Offset.getZExtValue() - getObjectHeadSize(*Object.getModule());
+    const StructLayout *SL = DL.getStructLayout(Layout);
+    if (Byte >= SL->getSizeInBytes())
+      return false;
+    unsigned Field = SL->getElementContainingOffset(Byte);
+    if (SL->getElementOffset(Field) != Byte)
+      return false;
+    Type *Ty = Layout->getElementType(Field);
+    bool Ref = Ty->isPointerTy() && Ty->getPointerAddressSpace() == 1;
+    if (!Ref && !Ty->isIntegerTy() && !Ty->isFloatingPointTy())
+      return false;
+
+    for (Use &U : Addr.uses()) {
+      auto *I = cast<Instruction>(U.getUser());
+      bool Write = false;
+      if (auto *L = dyn_cast<LoadInst>(I)) {
+        if (!L->isSimple() || L->getType() != Ty)
+          return false;
+      } else if (auto *S = dyn_cast<StoreInst>(I)) {
+        if (!S->isSimple() ||
+            U.getOperandNo() != StoreInst::getPointerOperandIndex() ||
+            S->getValueOperand()->getType() != Ty)
+          return false;
+        Write = true;
+      } else if (auto *II = dyn_cast<IntrinsicInst>(I)) {
+        if (!Ref || II->hasOperandBundles())
+          return false;
+        if (II->getIntrinsicID() == Intrinsic::cj_gcwrite_ref) {
+          if (II->arg_size() != 4 || U.getOperandNo() != 2 ||
+              II->getArgOperand(1) != &Object)
+            return false;
+          auto *Strength = dyn_cast<ConstantInt>(II->getArgOperand(3));
+          if (!Strength || !Strength->equalsInt(cangjie::GCWriteRef::Strong))
+            return false;
+          Write = true;
+        } else if (II->getIntrinsicID() != Intrinsic::cj_gcread_ref ||
+                   U.getOperandNo() != 1 || II->getArgOperand(0) != &Object)
+          return false;
+      } else {
+        return false;
+      }
+      Accesses.push_back({I, Field, Write});
+    }
+    Addresses.push_back(&Addr);
+    return true;
+  }
+
+  bool collectUses() {
+    for (Use &U : Object.uses()) {
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(U.getUser())) {
+        if (U.getOperandNo() != 0 || !collectField(*GEP))
+          return false;
+        continue;
+      }
+      auto *CB = dyn_cast<CallBase>(U.getUser());
+      if (!CB || !CB->isArgOperand(&U) || CB->hasOperandBundles() ||
+          isa<CallBrInst>(CB) || CB->isInlineAsm())
+        return false;
+      auto ID = CB->getIntrinsicID();
+      if (ID == Intrinsic::cj_gcwrite_ref || ID == Intrinsic::cj_gcread_ref) {
+        // Paired base of an access checked by collectField. Reject self
+        // stores, unrelated destinations and opaque interior pointers.
+        unsigned Base = ID == Intrinsic::cj_gcwrite_ref ? 1 : 0;
+        auto *GEP = dyn_cast<GetElementPtrInst>(CB->getArgOperand(Base + 1));
+        if (U.getOperandNo() != Base || !GEP ||
+            GEP->getPointerOperand() != &Object)
+          return false;
+        continue;
+      }
+      if (ID != Intrinsic::not_intrinsic && ID != Intrinsic::cj_throw_exception &&
+          !(ID == Intrinsic::cj_gcwrite_static_ref && U.getOperandNo() == 0))
+        return false;
+      if (Sink && Sink->getParent() != CB->getParent())
+        return false;
+      if (!Sink || (CB != Sink && CB->comesBefore(Sink)))
+        Sink = CB;
+    }
+    return Sink != nullptr;
+  }
+
+  bool conditionalSink() const {
+    BasicBlock *Cold = Sink->getParent();
+    if (Cold == Object.getParent() || Cold->isEHPad())
+      return false;
+    BasicBlock *Pred = Cold->getSinglePredecessor();
+    if (!Pred)
+      return false;
+    auto *Branch = dyn_cast<CondBrInst>(Pred->getTerminator());
+    if (!Branch || Branch->getSuccessor(0) == Branch->getSuccessor(1))
+      return false;
+    uint64_t True, False;
+    if (extractBranchWeights(*Branch, True, False))
+      return Branch->getSuccessor(0) == Cold ? True < False : False < True;
+    // Unprofiled error paths commonly have no branch metadata.
+    return Sink->hasFnAttr(Attribute::Cold) || Sink->doesNotReturn() ||
+           Sink->getIntrinsicID() == Intrinsic::cj_throw_exception ||
+           isa<UnreachableInst>(Cold->getTerminator()) || !Accesses.empty();
+  }
+
+  bool lastUseOnPath(unsigned &Remaining) const {
+    BasicBlock *Cold = Sink->getParent();
+    SmallPtrSet<BasicBlock *, 16> Observed;
+    Observed.insert(Cold);
+    for (const Access &A : Accesses) {
+      if (A.Inst->getParent() == Cold && !A.Inst->comesBefore(Sink))
+        return false;
+      Observed.insert(A.Inst->getParent());
+    }
+    // Follow normal and unwind successors. Another execution of the original
+    // allocation starts a new identity. Until then no access or publication
+    // may be reachable, even through an irreducible cycle.
+    SmallPtrSet<BasicBlock *, 16> Seen;
+    Seen.insert(Object.getParent());
+    SmallVector<BasicBlock *, 16> Work(successors(Cold));
+    while (!Work.empty()) {
+      BasicBlock *BB = Work.pop_back_val();
+      if (!Seen.insert(BB).second)
+        continue;
+      if (!Remaining || Observed.contains(BB))
+        return false;
+      --Remaining;
+      append_range(Work, successors(BB));
+    }
+    return true;
+  }
+
+  void rewrite(DominatorTree &DT) {
+    Function *F = Object.getFunction();
+    IRBuilder<> Entry(&*F->getEntryBlock().getFirstInsertionPt());
+    IRBuilder<> Init(&Object);
+    SmallVector<AllocaInst *, 8> Slots(Layout->getNumElements(), nullptr);
+    SmallBitVector Written(Slots.size());
+    for (const Access &A : Accesses) {
+      Type *Ty = Layout->getElementType(A.Field);
+      auto *&Slot = Slots[A.Field];
+      if (!Slot) {
+        Slot = Entry.CreateAlloca(Ty, nullptr, "pea.field");
+        Init.CreateStore(Constant::getNullValue(Ty), Slot);
+      }
+      IRBuilder<> B(A.Inst);
+      if (A.Write) {
+        Written.set(A.Field);
+        B.CreateStore(A.Inst->getOperand(0), Slot);
+      } else {
+        A.Inst->replaceAllUsesWith(B.CreateLoad(Ty, Slot));
+      }
+      A.Inst->eraseFromParent();
+    }
+    for (auto *Addr : Addresses)
+      Addr->eraseFromParent();
+
+    // Move the original call (including its ABI and debug location) once.
+    // Keep AS1 values live across this safepoint and replay strong barriers
+    // on the new heap destination. Unwritten fields are already zeroed.
+    Object.moveBefore(Sink->getIterator());
+    IRBuilder<> B(Sink);
+    for (int I : Written.set_bits()) {
+      Type *Ty = Layout->getElementType(I);
+      Value *V = B.CreateLoad(Ty, Slots[I]);
+      uint64_t Offset = getObjectHeadSize(*F->getParent()) +
+                        DL.getStructLayout(Layout)->getElementOffset(I);
+      Value *Addr = B.CreateConstGEP1_64(B.getInt8Ty(), &Object, Offset);
+      if (Ty->isPointerTy()) {
+        auto *Write = Intrinsic::getOrInsertDeclaration(
+            F->getParent(), Intrinsic::cj_gcwrite_ref);
+        B.CreateCall(Write, {V, &Object, Addr,
+                             B.getInt32(cangjie::GCWriteRef::Strong)});
+      } else {
+        B.CreateAlignedStore(
+            V, Addr, commonAlignment(getPayloadAlign(*F->getParent()), Offset));
+      }
+    }
+    llvm::erase(Slots, nullptr);
+    // No unregistered stack roots reach statepoint rewriting.
+    PromoteMemToReg(Slots, DT);
+  }
+
+public:
+  explicit ColdMaterialization(CallInst &CI)
+      : Object(CI), DL(CI.getModule()->getDataLayout()),
+        Layout(getTypeLayoutType(getNewKlass(&CI))) {}
+
+  bool run(std::optional<DominatorTree> &DT, unsigned &Remaining) {
+    Function *F = Object.getFunction();
+    if (Object.getCalledFunction()->getName() != "CJ_MCC_NewObject" ||
+        Object.arg_size() != 2 || !F->hasGC() || F->getGC() != "cangjie" ||
+        !Object.getType()->isPointerTy() ||
+        Object.getType()->getPointerAddressSpace() != 1 ||
+        Object.hasOperandBundles() || Object.isMustTailCall() ||
+        Object.isConvergent() || Object.getParent()->isEHPad() ||
+        isWasmModule(*Object.getModule()) || !Layout ||
+        Layout->getNumElements() > 32)
+      return false;
+    if (F->hasPersonalityFn() &&
+        isFuncletEHPersonality(classifyEHPersonality(F->getPersonalityFn())))
+      return false;
+    auto *Size = dyn_cast<ConstantInt>(Object.getArgOperand(1));
+    if (!Size || Size->getLimitedValue() < getObjectHeadSize(*F->getParent()) +
+                                              DL.getTypeAllocSize(Layout) ||
+        !collectUses() || !conditionalSink() || !lastUseOnPath(Remaining))
+      return false;
+    if (!DT)
+      DT.emplace(*F);
+    if (!DT->isReachableFromEntry(Sink->getParent()) ||
+        !DT->dominates(&Object, Sink))
+      return false;
+    rewrite(*DT);
+    return true;
+  }
+};
+
 class EscapeAnalysisImpl : public InstVisitor<EscapeAnalysisImpl>,
                            public CJEscapeAnalysis {
   friend class InstVisitor<EscapeAnalysisImpl>;
@@ -3340,17 +3579,22 @@ public:
     }
 #endif
     NonEscapeRewriter Rewriter(&CGUpdater, M, RewritePhiIncoming);
+    SmallVector<CallInst *, 8> Escaping;
     for (auto &Partial : GCNew) {
       if (!OnceEscapedValue.count(Partial.first)) {
         LLVM_DEBUG(dbgs() << "not escaped obj:");
         LLVM_DEBUG(dbgs() << "  " << *Partial.first << "\n");
         Rewriter.rewrite(Partial.first, Partial.second);
         Changed = true;
-      } else {
-        LLVM_DEBUG(dbgs() << "partial escaped obj:");
-        LLVM_DEBUG(dbgs() << "  " << *Partial.first << "\n");
+      } else if (auto *CI = dyn_cast<CallInst>(Partial.first)) {
+        Escaping.push_back(CI);
       }
     }
+    // Stack promotion can remove invoke edges. Build dominance only after
+    // those edits. Cold materialization itself leaves the CFG intact.
+    std::optional<DominatorTree> DT;
+    for (CallInst *CI : Escaping)
+      Changed |= ColdMaterialization(*CI).run(DT, RemainingFacts);
 
     cleanupAnalysisState();
     return Changed;
