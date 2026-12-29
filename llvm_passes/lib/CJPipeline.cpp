@@ -88,6 +88,18 @@ void addCangjieFrontend(ModulePassManager &MPM, OptimizationLevel Level) {
     MPM.addPass(CJTypeInfoContext());
 }
 
+// LLVM's sample loader ignores functions without this frontend opt-in, even
+// when opt was given a profile and the module has a profile summary. Set it
+// before the default/prelink pipeline and keep it on bitcode for LTO.
+struct PrepareSampleProfilePass : PassInfoMixin<PrepareSampleProfilePass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
+    for (Function &F : M)
+      if (!F.isDeclaration() && F.getSubprogram())
+        F.addFnAttr("use-sample-profile");
+    return PreservedAnalyses::none();
+  }
+};
+
 struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
     LLVMContext &Ctx = M.getContext();
@@ -506,6 +518,10 @@ void registerCangjiePipeline(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [&PB](StringRef Name, ModulePassManager &MPM,
             ArrayRef<PassBuilder::PipelineElement>) {
+        if (Name == "cj-prepare-sample-profile") {
+          MPM.addPass(PrepareSampleProfilePass());
+          return true;
+        }
         if (Name == "cj-merge-key") {
           MPM.addPass(CJMergeKeyPass());
           return true;

@@ -17,6 +17,7 @@ public class DriverOptions <: FrontendOutputs {
 
     public var linkStatic: Bool = false
     public var stripSymbolTable: Bool = false
+    public var emitRelocs: Bool = false
     public let linkOption: ArrayList<String> = ArrayList<String>()
     public let linkOptions: ArrayList<String> = ArrayList<String>()
     public let librarySearchPaths: ArrayList<String> = ArrayList<String>()
@@ -60,7 +61,7 @@ public class DriverOptions <: FrontendOutputs {
     protected override func ParseOption(arg: OptionArgInstance): Option<Bool> {
         let id = arg.info.GetID()
         if (id == ID.STATIC) { linkStatic = true; return Some(true) }
-        if (id == ID.TARGET_CPU) { targetCPU = arg.value; return Some(true) }
+        if (id == ID.EMIT_RELOCS) { emitRelocs = true; return Some(true) }
         if (id == ID.TARGET_FEATURES) {
             if (let Some(err) <- ValidateTargetFeatures(arg.value)) {
                 Errorln(err)
@@ -166,6 +167,11 @@ public class DriverOptions <: FrontendOutputs {
     protected override func PerformPostActions(): Bool {
         if (!super.PerformPostActions()) { return false }
         var success = true
+        if (emitRelocs && (target.os != OSType.LINUX || stripSymbolTable ||
+            (outputMode != OutputMode.EXECUTABLE && outputMode != OutputMode.SHARED_LIB))) {
+            Errorln("--emit-relocs requires an ELF executable or shared library without --strip-all.")
+            return false
+        }
         success = success && CheckTargetCPUOption()
         success = success && CheckTargetFeaturesOption()
         success = success && CheckObfuscationOptions()
@@ -219,9 +225,15 @@ public class DriverOptions <: FrontendOutputs {
         }
         if (let None <- targetCPU) { targetCPU = "generic" }
         let value = targetCPU ?? "generic"
-        if (value == "generic" || value == "native") { return true }
+        if (value == "generic") { return true }
+        let arm64 = target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64
+        if (value == "native") {
+            if (target.arch == host.arch || (arm64 && host.arch == ArchType.AARCH64)) { return true }
+            Errorln("--target-cpu=native requires the target architecture to match the host.")
+            return false
+        }
         let isSupportedTargetCPU =
-            (target.arch == ArchType.AARCH64 && AARCH64_TARGET_CPUS.contains(value)) ||
+            (arm64 && AARCH64_TARGET_CPUS.contains(value)) ||
             (target.arch == ArchType.X86_64 && X86_64_TARGET_CPUS.contains(value))
         if (isSupportedTargetCPU) { return true }
         let diag = DiagnosticEngine()

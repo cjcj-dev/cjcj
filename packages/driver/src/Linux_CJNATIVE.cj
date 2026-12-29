@@ -29,7 +29,9 @@ public open class Linux_CJNATIVE <: Gnu {
     }
 
     protected func AppendElfStripFlags(tool: Tool): Unit {
-        let keepSymbols = driverOptions.enableCompileDebug ||
+        // Post-link tools need the local symbols referenced by relocation records.
+        tool.AppendArgIf(driverOptions.emitRelocs, "--emit-relocs")
+        let keepSymbols = driverOptions.emitRelocs || driverOptions.enableCompileDebug ||
             driverOptions.EnableSanitizer() ||
             driverOptions.IsSancovOptionEnabled() ||
             driverOptions.enableCoverage ||

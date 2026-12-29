@@ -227,6 +227,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         return handled()
     }
     if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
+    if (id == ID.TARGET_CPU) { opts.targetCPU = arg.value; return handled() }
     if (id == ID.TARGET_FEATURES) {
         if (let Some(err) <- ValidateTargetFeatures(arg.value)) {
             Errorln(err)
@@ -354,6 +355,14 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.NO_DATA_SECTIONS) { opts.enableDataSections = false; return handled() }
     if (id == ID.GC_SECTIONS) { opts.enableGcSections = true; return handled() }
     if (id == ID.NO_GC_SECTIONS) { opts.enableGcSections = false; return handled() }
+    if (id == ID.PGO_SAMPLE_USE) {
+        if (arg.value.isEmpty()) {
+            Errorln("--fprofile-sample-use requires a profile file.")
+            return handled(success: false)
+        }
+        opts.sampleProfileFile = arg.value
+        return handled()
+    }
     if (id == ID.PGO_INSTR_GEN) {
         opts.enablePgoInstrGen = true
         if (!arg.value.isEmpty()) { opts.pgoProfileFile = arg.value }

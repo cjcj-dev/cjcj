@@ -431,6 +431,7 @@ public open class GlobalOptions <: Option {
     public var enablePgoInstrGen: Bool = false
     public var enablePgoInstrUse: Bool = false
     public var pgoProfileFile: String = ""
+    public var sampleProfileFile: String = ""
     public var discardEhFrame: Bool = false
     public var disableChirOpt: Bool = false
     public var disableBackendOpt: Bool = false
@@ -664,6 +665,7 @@ public open class GlobalOptions <: Option {
         enablePgoInstrGen = other.enablePgoInstrGen
         enablePgoInstrUse = other.enablePgoInstrUse
         pgoProfileFile = other.pgoProfileFile
+        sampleProfileFile = other.sampleProfileFile
         discardEhFrame = other.discardEhFrame
         disableChirOpt = other.disableChirOpt
         disableBackendOpt = other.disableBackendOpt
@@ -1699,6 +1701,20 @@ public open class GlobalOptions <: Option {
             }
         }
         if (!CheckLTOStaticLibFormatOptions()) { return false }
+        if (!sampleProfileFile.isEmpty()) {
+            if (enablePgoInstrGen || enablePgoInstrUse) {
+                Errorln("--fprofile-sample-use conflicts with instrumentation PGO.")
+                return false
+            }
+            if (target.IsWasm() || (!displayLineInfo && !enableCompileDebug)) {
+                Errorln("--fprofile-sample-use requires a native target with source line information.")
+                return false
+            }
+            if (!FileExist(sampleProfileFile)) {
+                emitOptionDiag(BasicDiagKindRefactor.no_such_file_or_directory, sampleProfileFile)
+                return false
+            }
+        }
         if (enablePgoInstrGen && enablePgoInstrUse) {
             emitOptionDiag(BasicDiagKindRefactor.driver_pgo_both_gen_and_use)
             return false
@@ -2023,9 +2039,11 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
+        let cpu = targetCPU ?? "generic"
         let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
         if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !adaptiveIncrementalAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
-            pluginFingerprint.isEmpty() && !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
+            pluginFingerprint.isEmpty() && cpu == "generic" && sampleProfileFile.isEmpty() &&
+            !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
             return compileArgs
         }
         let args = ArrayList<String>(compileArgs)
@@ -2036,6 +2054,8 @@ public open class GlobalOptions <: Option {
         if (!pluginFingerprint.isEmpty()) { args.add("plugins-sha256=" + pluginFingerprint) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
+        if (cpu != "generic") { args.add("target-cpu=" + cpu) }
+        if (!sampleProfileFile.isEmpty()) { args.add("sample-profile=" + sampleProfileFile) }
         if (let Some(tf) <- targetFeatures) {
             if (!tf.isEmpty()) { args.add("target-features=" + tf) }
         }

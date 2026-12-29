@@ -221,6 +221,10 @@ public func OPTSetTransparentOptions(setOptionHandler: (String) -> Unit, driverO
 }
 
 public func OPTSetPgoOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
+    if (!driverOptions.sampleProfileFile.isEmpty()) {
+        setOptionHandler("-pgo-kind=pgo-sample-use-pipeline")
+        setOptionHandler("-profile-file=" + driverOptions.sampleProfileFile)
+    }
     if (driverOptions.enablePgoInstrGen) {
         setOptionHandler("-pgo-kind=pgo-instr-gen-pipeline")
         if (!driverOptions.pgoProfileFile.isEmpty()) {
@@ -308,6 +312,9 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
     }
     setOptionHandler("--mllvm")
     setOptionHandler("--cj-lto-opt")
+    if (!driverOptions.sampleProfileFile.isEmpty()) {
+        setOptionHandler("--lto-sample-profile=" + driverOptions.sampleProfileFile)
+    }
     setOptionHandler("--allow-multiple-definition")
     // C++: src/Driver/ToolOptions.cpp:309-320
     // Linux dylib LTO and iOS native LTO staticlib both need --visible-pkgs.

@@ -381,7 +381,8 @@ public class CJNATIVEBackend <: Backend {
             tool.AppendArg("-load-pass-plugin=" + passPluginPath)
             tool.AppendArg(bitCodeFile.filePath)
             let passPipeline = BackendPassPipeline(driverOptions)
-            tool.AppendArg("-passes=" + passPipeline)
+            let prepare = if (driverOptions.sampleProfileFile.isEmpty()) { "" } else { "cj-prepare-sample-profile," }
+            tool.AppendArg("-passes=" + prepare + passPipeline)
             // The in-process backend derives this from the same pipeline name.
             if (passPipeline.startsWith("cangjie-os") || passPipeline.startsWith("cangjie-oz")) {
                 tool.AppendArg("-enable-merge-functions")
