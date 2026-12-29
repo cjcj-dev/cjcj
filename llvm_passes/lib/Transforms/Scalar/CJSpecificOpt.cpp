@@ -14,10 +14,12 @@
 
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
 
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Analysis/CFG.h"
+#include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CJIntrinsics.h"
@@ -85,7 +87,7 @@ static cl::opt<bool> EnableCJFoldPow(
 
 static cl::opt<bool> EnableCJInferGCLeaf(
     "cj-infer-gc-leaf", cl::Hidden, cl::init(true),
-    cl::desc("Mark small call-free Cangjie functions gc-leaf-function"));
+    cl::desc("Infer bounded Cangjie GC leaves bottom-up"));
 
 static cl::opt<bool> EnableCJMarkInObjectGEP(
     "cj-mark-inobject-gep", cl::Hidden, cl::init(true),
@@ -259,54 +261,105 @@ static bool isInlineLeafIntrinsic(const CallBase &CB) {
   }
 }
 
-// A caller emits no statepoint for a gc-leaf-function, so its references are
-// invisible to the collector until the callee returns. Only accept a body that
-// provably cannot poll, throw, call or run for long. Recursion is excluded
-// because no call is accepted; loops are excluded even when the trip count is
-// known. The callee skips its own stack check, hence the small frame limit.
-static bool inferGCLeaf(Function &F, unsigned OptLevel) {
-  constexpr uint64_t MaxLeafAllocaSize = 256;
+// Callers omit statepoints for the entire dynamic extent of a leaf. Reprove
+// even annotated callees before using them as evidence: an external leaf's
+// attribute alone gives no bound on its frame size or execution time.
+struct LeafCost {
+  unsigned Instructions = 0;
+  unsigned Stack = 0;
+};
+
+static bool inferGCLeaf(Function &F, DenseMap<Function *, LeafCost> &Proven) {
+  constexpr unsigned MaxLeafAllocaSize = 256;
   constexpr unsigned MaxLeafInstructions = 256;
-  if (!EnableCJInferGCLeaf || CangjieJIT || CangjieLTOPreOpt || OptLevel < 2)
-    return false;
-  // These obfuscators run later and can add loops and calls to this body.
-  if (EnableConfigFlatten || EnableConfigBcf || EnableConfigObfString ||
-      EnableConfigObfConst)
-    return false;
-  // The attribute describes this body, so an interposable one is no evidence.
   if (F.isDeclaration() || !F.hasCangjieGC() || !F.hasExactDefinition() ||
       F.hasOptNone() || F.isVarArg() || F.hasFnAttribute(Attribute::Naked) ||
-      F.hasFnAttribute("gc-leaf-function") || F.hasFnAttribute("cj-runtime") ||
-      !F.hasFnAttribute("cj_fast_call") ||
-      F.hasFnAttribute(Attribute::SanitizeAddress) ||
+      F.hasFnAttribute("cj-runtime") || F.hasFnAttribute("cj2c") ||
+      F.hasFnAttribute("c2cj") || F.hasFnAttribute(Attribute::SanitizeAddress) ||
       F.hasFnAttribute(Attribute::SanitizeHWAddress) ||
-      F.hasFnAttribute(Attribute::SanitizeThread))
-    return false;
-  if (hasLoopInCangjieFunc(F))
+      F.hasFnAttribute(Attribute::SanitizeThread) ||
+      F.hasFnAttribute(Attribute::SanitizeMemory) || hasLoopInCangjieFunc(F))
     return false;
 
   const DataLayout &DL = F.getParent()->getDataLayout();
-  uint64_t AllocaSize = 0;
-  unsigned Count = 0;
+  // Limit propagation to small scalar calls on native 64-bit targets. Charge
+  // each frame for saved registers and spills, plus static locals. Sibling
+  // calls share stack, but their instruction budgets must be added separately.
+  const Triple &TT = F.getParent()->getTargetTriple();
+  bool Bounded = (TT.getArch() == Triple::x86_64 || TT.isAArch64()) &&
+                 DL.getPointerSize() == 8 && F.arg_size() <= 6 &&
+                 !F.hasFnAttribute(Attribute::StackAlignment);
+  auto Scalar = [](Type *T) {
+    return T->isPointerTy() || T->isFloatTy() || T->isDoubleTy() ||
+           T->isVoidTy() || (T->isIntegerTy() && T->getIntegerBitWidth() <= 64);
+  };
+  Bounded &= Scalar(F.getReturnType()) && all_of(F.args(), [&](Argument &A) {
+    return Scalar(A.getType()) && !A.hasByValAttr() && !A.hasInAllocaAttr();
+  });
+  unsigned Locals = 0, Count = 0, Work = 0, ChildStack = 0;
   for (Instruction &I : instructions(F)) {
-    if (++Count > MaxLeafInstructions || I.isAtomic() || I.isVolatile() ||
+    if (++Work > MaxLeafInstructions || I.isAtomic() || I.isVolatile() ||
         I.isEHPad() || isa<ResumeInst, IndirectBrInst>(I) ||
         !lowersInline(I, DL))
       return false;
+    ++Count;
+    Bounded &= Scalar(I.getType());
     if (auto *AI = dyn_cast<AllocaInst>(&I)) {
       std::optional<TypeSize> Size = AI->getAllocationSize(DL);
-      if (!AI->isStaticAlloca() || !Size || Size->isScalable())
+      if (!AI->isStaticAlloca() || !Size || Size->isScalable() ||
+          AI->getAlign() > Align(16) || Size->getFixedValue() > MaxLeafAllocaSize)
         return false;
-      AllocaSize += alignTo(Size->getFixedValue(), 8);
-      if (AllocaSize > MaxLeafAllocaSize)
+      Locals += alignTo(Size->getFixedValue(), 16);
+      if (Locals > MaxLeafAllocaSize)
         return false;
     } else if (auto *CB = dyn_cast<CallBase>(&I)) {
-      if (!isInlineLeafIntrinsic(*CB))
+      if (!isa<CallInst>(CB) || CB->hasOperandBundles())
         return false;
+      if (isInlineLeafIntrinsic(*CB))
+        continue;
+      Function *Callee = CB->getCalledFunction();
+      if (!Callee || CB->getFunctionType() != Callee->getFunctionType() ||
+          CB->getCallingConv() != Callee->getCallingConv() ||
+          CB->hasFnAttr(Attribute::ReturnsTwice))
+        return false;
+      auto It = Proven.find(Callee);
+      if (It == Proven.end())
+        return false;
+      Work += It->second.Instructions;
+      if (Work > MaxLeafInstructions)
+        return false;
+      ChildStack = std::max(ChildStack, It->second.Stack);
     }
   }
+  unsigned Stack = Locals + 256 + 16 * Count + ChildStack;
+  Bounded &= Stack <= std::min(2048u, CangjieStackCheckSize / 2);
+  if (ChildStack && !Bounded)
+    return false;
+  if (Bounded)
+    Proven.try_emplace(&F, LeafCost{Work, Stack});
+  if (F.hasFnAttribute("gc-leaf-function"))
+    return false;
+  F.addFnAttr("cj_fast_call");
   F.addFnAttr("gc-leaf-function");
   return true;
+}
+
+static bool inferGCLeaves(Module &M, unsigned OptLevel) {
+  if (!EnableCJInferGCLeaf || CangjieJIT || CangjieLTOPreOpt || OptLevel < 2 ||
+      EnableConfigFlatten || EnableConfigBcf || EnableConfigObfString ||
+      EnableConfigObfConst)
+    return false;
+  CallGraph Graph(M);
+  DenseMap<Function *, LeafCost> Proven;
+  bool Changed = false;
+  // SCC iteration is bottom-up. Reject both self edges and mutual recursion.
+  for (auto It = scc_begin(&Graph); !It.isAtEnd(); ++It) {
+    if (It.hasCycle())
+      continue;
+    if (auto *F = It->front()->getFunction())
+      Changed |= inferGCLeaf(*F, Proven);
+  }
+  return Changed;
 }
 
 static bool deadAllocaElimination(Function &F) {
@@ -1320,8 +1373,7 @@ static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
   Changed |= markfastCall(F);
   Changed |= markInObjectBarrierGEPs(F);
   Changed |= replaceInvalidAddrpaceCast(F);
-  const Triple TT(F.getParent()->getTargetTriple());
-  Changed |= insertStackCheck(F);
+
   if (!CangjieLTOPreOpt && OptLevel >= 2 && !OptForSize && !F.hasOptSize() &&
       !F.hasMinSize() && !hasStatepointOrRelocate(F)) {
     Changed |= inlineUpdateVMTFastPath(F);
@@ -1615,10 +1667,13 @@ static bool processCangjieIR(Module &M, unsigned OptLevel, bool OptForSize) {
   for (Function &F : M) {
     Changed |= runOnFunction(F, OptLevel, OptForSize);
   }
-  // Runs last so that calls inserted above are visible, and so that no
-  // decision in runOnFunction depends on the order of functions.
-  for (Function &F : M)
-    Changed |= inferGCLeaf(F, OptLevel);
+  // Complete all call-producing rewrites before proving leaves. Inserting a
+  // stack check earlier would hide every managed call chain from the proof.
+  Changed |= inferGCLeaves(M, OptLevel);
+  if (!CangjieJIT)
+    for (Function &F : M)
+      if (!F.isDeclaration() && F.hasCangjieGC() && !F.hasOptNone())
+        Changed |= insertStackCheck(F);
   return Changed;
 }
 

@@ -121,6 +121,8 @@ private func ArenaInlineConcreteTypes(types: ChirTypeArena): Array<Bool> {
     return concrete
 }
 
+private let LOOP_INLINE_PRIORITY = 1_000_000i64
+
 public class ArenaFunctionInline {
     private let pkg: ChirArenaPackage
     private let policy: ArenaInlinePolicy
@@ -216,12 +218,13 @@ public class ArenaFunctionInline {
                     if (expr == end) { break }
                     let candidates = InlineCandidates(body, expr, end, fuel, bodies, finished)
                     expr = end
-                    for ((current, _) in candidates) {
+                    for ((current, priority) in candidates) {
                         if (body.IsDeleted(current)) { continue }
                         if (depth != 0 && (transitive >= 32 ||
                             !CanRevisit(body, current, finished, allowTransitive))) { continue }
                         let (didInline, counted) = TryInlineInternal(body, current, budgetCount, false,
-                            localEffects: Some(local), waveBodies: Some(bodies), fuel: Some(fuel),
+                            hot: priority >= LOOP_INLINE_PRIORITY, localEffects: Some(local),
+                            waveBodies: Some(bodies), fuel: Some(fuel),
                             fallbacks: Some(fallbackByCaller[Int64(id)]))
                         if (didInline) {
                             fuel.Invalidate(id)
@@ -375,7 +378,7 @@ public class ArenaFunctionInline {
     }
 
     private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
-        localEffects!: Option<ArenaOptEffectMap> = None,
+        hot!: Bool = false, localEffects!: Option<ArenaOptEffectMap> = None,
         waveBodies!: Option<Array<Option<ChirFuncArena>>> = None,
         fuel!: Option<ArenaInlineFuelController> = None,
         fallbacks!: Option<ArrayList<ArenaInlineFallback>> = None): (Bool, Bool) {
@@ -422,7 +425,7 @@ public class ArenaFunctionInline {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.FUEL_EXHAUSTED, fallbacks)
             return (false, false)
         }
-        if (!unlimited && !WithinCost(source, row, body, expr)) {
+        if (!unlimited && !WithinCost(source, row, body, expr, hot)) {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.TOO_LARGE, fallbacks)
             return (false, false)
         }
@@ -476,7 +479,7 @@ public class ArenaFunctionInline {
             let kind = ArenaKind(body, id)
             if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) { candidates.add((id, 0)) }
         }
-        if (candidates.size < 2) { return candidates }
+        if (candidates.isEmpty() || (candidates.size == 1 && body.BlockCount() == 1)) { return candidates }
         let loops = ArenaInlineLoopBlocks(body)
         for (i in 0..candidates.size) {
             let id = candidates[i][0]
@@ -503,7 +506,7 @@ public class ArenaFunctionInline {
         let parent = Int64(body.ReadLink(expr).parent)
         let loop = parent < loops.size && loops[parent]
         // Loop sites dominate under constrained fuel, then smaller callees.
-        (if (loop) { 1_000_000i64 } else { 0i64 }) + max(0i64, 100_000i64 - size)
+        (if (loop) { LOOP_INLINE_PRIORITY } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
 
     private func RecordChange(body: ChirFuncArena, target: FuncId, localEffects: Option<ArenaOptEffectMap>): Unit {
@@ -933,7 +936,7 @@ public class ArenaFunctionInline {
         }
     }
 
-    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId): Bool {
+    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId, hot: Bool): Bool {
         let singleCaller = graph.DirectCallCount(body.FunctionId()) == 1
         var threshold = if (singleCaller) { 24i64 } else { 20i64 }
         let types = body.Types()
@@ -954,13 +957,22 @@ public class ArenaFunctionInline {
                 }
             }
             let signature = types.ReadType(fn.signature)
+            // A small numeric helper in a loop can expose arithmetic across
+            // calls. Keep aggregate copies and generic wrappers on the normal
+            // budget, and charge the full expanded cost against caller fuel.
+            var numeric = hot && enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2) &&
+                result != ARENA_INVALID_ID && IsNumeric(types, caller.ReadValue(result).typeId) &&
+                fn.packageName == types.ReadFunction(caller.FunctionId()).packageName
             for (i in 0..(max(1u32, signature.argLen) - 1)) {
-                if (ArenaOptKind(types, types.TypeArgument(fn.signature, i), TypeKind.TYPE_FUNC)) {
+                let param = types.TypeArgument(fn.signature, i)
+                numeric = numeric && IsNumeric(types, param)
+                if (ArenaOptKind(types, param, TypeKind.TYPE_FUNC)) {
                     threshold = 40
                     if (HasDirectCallback(body, caller, call)) { threshold = 96 }
                     break
                 }
             }
+            if (numeric) { threshold = if (singleCaller) { 40 } else { 32 } }
         }
         FitsInlineSize(body, threshold, countDebug: false)
     }
