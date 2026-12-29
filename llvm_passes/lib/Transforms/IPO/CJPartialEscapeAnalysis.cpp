@@ -1132,10 +1132,14 @@ private:
       if (UseCJMemset) {
         emitFullMemset(IRB, ObjBytes);
       }
-      if (CJEnableSelZeroOpt) {
+      // For GC-ref-bearing promoted allocations, preserve whole-payload
+      // cj.memset until late post-safepoint CJGCLiveAnalysis; early CGSCC
+      // elimination/shrinking can leave ref slots uninitialized across
+      // subsequently inserted safepoints or hoisted loads.
+      if (CJEnableSelZeroOpt && !UseCJMemset) {
         BitVector Pending = computeUncoveredBytes(
             I, I, PayloadStart, MemSetSize, DL,
-            /*RequireInbounds=*/UseCJMemset, /*StopAtDbg=*/UseCJMemset);
+            /*RequireInbounds=*/false, /*StopAtDbg=*/false);
         if (Pending.none()) {
           ++NumPromotedMemsetsEliminated;
           return;
@@ -1143,8 +1147,7 @@ private:
         // Re-zero uncovered payload bytes at I on every loop iteration for ALL
         // hoisted allocations (NewObject, NewObjArray, and NewArray*), so prior
         // iteration mutations cannot leak across iterations (e.g. when initial
-        // zero stores were dropped by eliminateRedundantHeapZeroing) and stale
-        // GC refs are cleared before any safepoint or branch.
+        // zero stores were dropped by eliminateRedundantHeapZeroing).
         IRBuilder<> AtAlloc(I);
         AtAlloc.SetCurrentDebugLocation(CurDbg);
         Value *LoopBytes = AtAlloc.CreateBitCast(NewInst, PI8Ty);
@@ -1165,10 +1168,10 @@ private:
       return;
     }
 
-    if (CJEnableSelZeroOpt) {
+    if (CJEnableSelZeroOpt && !UseCJMemset) {
       BitVector Pending = computeUncoveredBytes(
           I, I, PayloadStart, MemSetSize, DL,
-          /*RequireInbounds=*/UseCJMemset, /*StopAtDbg=*/UseCJMemset);
+          /*RequireInbounds=*/false, /*StopAtDbg=*/false);
       if (Pending.none()) {
         ++NumPromotedMemsetsEliminated;
         return;
@@ -5432,6 +5435,16 @@ static bool eliminateDeadStackMemsets(Function &F, DominatorTree *DT) {
     } else {
       continue;
     }
+
+    // Preserve zero-initialization memsets on GC-ref-bearing stack allocas and
+    // sret buffers (as well as opaque byte-array buffers initialized via
+    // llvm.cj.memset) until post-safepoint CJGCLiveAnalysis. Eliminating or
+    // shrinking them inside CGSCC PEA allows subsequent passes (PlaceSafepoints,
+    // LICM, SimplifyCFG) or safepoint-capable GC barrier intrinsics to expose
+    // uninitialized stack slots to ZGC root scanning.
+    if (HasRef ||
+        (II->getIntrinsicID() == Intrinsic::cj_memset && !RootTy->isStructTy()))
+      continue;
 
     BitVector Pending = computeUncoveredBytes(
         II, Base, OffVal, Len, DL,

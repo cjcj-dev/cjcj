@@ -211,7 +211,14 @@ extend TypeChecker {
                 if (Ty.IsTyCorrect(inferred) && !inferred.HasQuestTy() && !inferred.HasIdealTy()) { result = inferred }
             } else if (body.funcDecl.map({ fd => fd.TestAttr(Attribute.CONSTRUCTOR) || fd.IsFinalizer() }) ?? false) {
                 let _ = SynthesizeBlock(ctx, SynPos.EXPR_ARG, block)
-            } else if (!CheckBlock(ctx, ft.retTy, block)) { result = TypeManager.GetInvalidTy() }
+            } else {
+                if (let Some(slot) <- body.retType) {
+                    SetExpectedResultMode(block, ExpectedReturnMode(body, slot))
+                } else if (ft.retMode != ASTMode.NOT) {
+                    SetExpectedResultMode(block, ft.retMode)
+                }
+                if (!CheckBlock(ctx, ft.retTy, block)) { result = TypeManager.GetInvalidTy() }
+            }
         } else {
             let _ = SynthesizeBlock(ctx, SynPos.EXPR_ARG, block)
         }

@@ -54,12 +54,11 @@ entry:
   ret i64 %sum
 }
 
-; Positive 2: Stack-promoted ref-bearing object whose payload (i64 + gcwrite.ref)
-; is completely overwritten before any safepoint skips cj.memset completely.
+; Regression 2 (GC SAFETY): Stack-promoted ref-bearing object MUST preserve its
+; payload cj.memset during early CGSCC PEA until post-safepoint CJGCLiveAnalysis.
 ; CHECK-LABEL: define ptr addrspace(1) @promoted_refpair_full_init(
 ; CHECK:       alloca { ptr, %ObjLayout.RefPair }
-; CHECK-NOT:   @llvm.cj.memset
-; CHECK-NOT:   @llvm.memset
+; CHECK:       call void @llvm.cj.memset.p0(
 ; CHECK:       ret ptr addrspace(1)
 define ptr addrspace(1) @promoted_refpair_full_init(i64 %a, ptr addrspace(1) %r) gc "cangjie" {
 entry:
@@ -94,10 +93,12 @@ entry:
   ret i64 %v2
 }
 
-; Positive 4: Same-block dead cj.memset on stack %String struct overwritten by
-; gcread.static.ref + scalar stores covering all 16 bytes.
+; Regression 4 (GC SAFETY): Ref-bearing stack %String struct initialized with
+; cj.memset before a safepoint-capable gcread.static.ref MUST preserve cj.memset
+; during early CGSCC PEA so ZGC stack root scanning never reads uninitialized
+; stack slots.
 ; CHECK-LABEL: define void @dead_stack_string_cj_memset(
-; CHECK-NOT:   @llvm.cj.memset
+; CHECK:       call void @llvm.cj.memset.p0(
 ; CHECK:       call ptr addrspace(1) @llvm.cj.gcread.static.ref
 ; CHECK:       call void @use_string(ptr %s)
 define void @dead_stack_string_cj_memset() gc "cangjie" {
@@ -138,9 +139,11 @@ exit:
   ret void
 }
 
-; Positive 6: Dead llvm.memset on sret buffer immediately overwritten before return.
+; Regression 6 (GC SAFETY): Ref-bearing sret(%String) buffer MUST preserve its
+; zero-initialization memset during early CGSCC PEA until post-safepoint
+; CJGCLiveAnalysis.
 ; CHECK-LABEL: define void @dead_sret_memset(
-; CHECK-NOT:   @llvm.memset
+; CHECK:       call void @llvm.memset.p0.i64(
 ; CHECK:       store ptr addrspace(1) %p, ptr %out
 ; CHECK:       ret void
 define void @dead_sret_memset(ptr sret(%String) align 8 %out, ptr addrspace(1) %p) gc "cangjie" {
@@ -151,6 +154,21 @@ entry:
   store i32 1, ptr %f1, align 8
   %f2 = getelementptr inbounds i8, ptr %out, i64 12
   store i32 2, ptr %f2, align 4
+  ret void
+}
+
+; Positive 6b: Dead llvm.memset on non-ref sret(%ObjLayout.Pair) buffer
+; immediately overwritten before return IS eliminated.
+; CHECK-LABEL: define void @dead_nonref_sret_memset(
+; CHECK-NOT:   @llvm.memset
+; CHECK:       store i64 %a, ptr %out
+; CHECK:       ret void
+define void @dead_nonref_sret_memset(ptr sret(%ObjLayout.Pair) align 8 %out, i64 %a, i64 %b) gc "cangjie" {
+entry:
+  call void @llvm.memset.p0.i64(ptr align 8 %out, i8 0, i64 16, i1 false)
+  store i64 %a, ptr %out, align 8
+  %f1 = getelementptr inbounds i8, ptr %out, i64 8
+  store i64 %b, ptr %f1, align 8
   ret void
 }
 

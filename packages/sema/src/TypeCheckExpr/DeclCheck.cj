@@ -48,6 +48,28 @@ private func HasNonParamCtorForClass(classDecl: ClassDecl): Bool {
     return false
 }
 
+private func SingleInstanceCtorMode(owner: Option<Decl>): Option<ASTMode> {
+    let decl = owner ?? return None
+    if (!(decl is ClassDecl || decl is StructDecl)) { return None }
+    var single: Option<ASTMode> = None
+    for (member in decl.GetMemberDeclPtrs()) {
+        let mode: ASTMode = if ((let Some(fd) <- (member as FuncDecl)) &&
+            fd.TestAttr(Attribute.CONSTRUCTOR) && !fd.TestAttr(Attribute.STATIC)) {
+            GetReceiverMode(fd)
+        } else if (member is PrimaryCtorDecl) {
+            ASTMode.NOT
+        } else {
+            continue
+        }
+        if (let Some(prev) <- single) {
+            if (prev != mode) { return None }
+        } else {
+            single = Some(mode)
+        }
+    }
+    return single
+}
+
 private func scopeNameOf(node: Node): String {
     return if (node.scopeName.isEmpty()) { TOPLEVEL_SCOPE_NAME } else { node.scopeName }
 }
@@ -590,8 +612,16 @@ extend TypeChecker {
         }
         vd.EnableAttr(Attribute.IS_CHECK_VISITED)
         SynthesizeTypeNode(ctx, vd.typeNode)
-        if ((let Some(ty) <- vd.typeNode) && (let Some(initial) <- vd.initializer)) {
-            SetExpectedResultMode(initial, ty.modal.map({ m => m.local }) ?? ty.resolvedMode)
+        if (let Some(initial) <- vd.initializer) {
+            if (vd.IsMemberDecl() && !vd.TestAttr(Attribute.STATIC) && !HasLocalModifier(vd, TokenKind.DEMODE)) {
+                if (let Some(singleMode) <- SingleInstanceCtorMode(vd.outerDecl)) {
+                    if (singleMode != ASTMode.NOT) {
+                        SetExpectedResultMode(initial, singleMode)
+                    }
+                }
+            } else if (let Some(ty) <- vd.typeNode) {
+                SetExpectedResultMode(initial, ty.modal.map({ m => m.local }) ?? ty.resolvedMode)
+            }
         }
         if (let Some(initializer) <- vd.initializer) {
             if (let Some(typeNode) <- vd.typeNode) {

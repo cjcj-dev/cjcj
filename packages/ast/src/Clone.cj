@@ -2069,6 +2069,7 @@ public class ASTCloner {
                 if (let Some(body) <- dst.funcBody) { body.funcDecl = dst }
                 dst.ownerFunc = src.ownerFunc
                 dst.propDecl = src.propDecl
+                dst.modal = src.modal
                 dst.overflowStrategy = src.overflowStrategy
                 dst.constructorCall = src.constructorCall
                 dst.op = src.op

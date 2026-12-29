@@ -3,7 +3,7 @@ package cjcj::chir.translate
 import cjcj::chir.*
 import cjcj::ast.{IsExternalForeign, Node as AstNode, FuncTy as AstFuncTy}
 import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
-import cjcj::ast.{GetReceiverMode, HasLocalModifier, MonoItem}
+import cjcj::ast.{ASTMode, GetReceiverMode, HasLocalModifier, MonoItem}
 import cjcj::ast.TokenKind as SourceTokenKind
 import cjcj::option.GlobalOptions
 import cjcj::option.OSType
@@ -227,7 +227,11 @@ struct DeclTranslator {
 
     private func FunctionAttrs(funcDecl: AstFuncDecl): AttributeInfoBits {
         var attrs = BuildAttr(funcDecl).GetBits()
-        if (HasLocalModifier(funcDecl, SourceTokenKind.EXCLAVE)) { attrs.Enable(Attribute.EXCLAVE) }
+        if (HasLocalModifier(funcDecl, SourceTokenKind.EXCLAVE) ||
+            (funcDecl.TestAttr(AstAttribute.CONSTRUCTOR) && !funcDecl.TestAttr(AstAttribute.STATIC) &&
+             GetReceiverMode(funcDecl) != ASTMode.NOT)) {
+            attrs.Enable(Attribute.EXCLAVE)
+        }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC)) { attrs.Enable(Attribute.NO_HEAP_ALLOC) }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER)) { attrs.Enable(Attribute.NO_WRITE_BARRIER) }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER_REC)) {

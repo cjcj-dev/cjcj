@@ -225,3 +225,509 @@ class CopyReturnExclaveTest {
         @Expect(refEq(ret.expr.getOrThrow(), value), true)
     }
 }
+
+@Test
+class LocalModeSpecAlignmentTest {
+    private var tm = TypeManager()
+    private var diag = DiagnosticEngine()
+    private var pkg = Package("local_mode_spec_test")
+    private let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+    private let nothingTy = TypeManager.GetNothingTy()
+
+    private func Reset(): Unit {
+        tm = TypeManager()
+        diag = DiagnosticEngine()
+        pkg = Package("local_mode_spec_test")
+    }
+
+    private func OptionTy(payload: Ty): Ty {
+        let decl = EnumDecl()
+        decl.identifier = SrcIdentifier("Option")
+        decl.fullPackageName = "std.core"
+        let ty = tm.GetEnumTy(decl, typeArgs: [payload])
+        let some = FuncDecl()
+        some.identifier = SrcIdentifier("Some")
+        some.outerDecl = decl
+        some.EnableAttr(Attribute.ENUM_CONSTRUCTOR)
+        some.SetTy(tm.GetFunctionTy([payload], ty))
+        decl.constructors.add(some)
+        return ty
+    }
+
+    private func Function(target: Ty, input!: Option<Ty> = None, inputMode!: ASTMode = ASTMode.NOT): FuncBody {
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let decl = FuncDecl()
+        decl.identifier = SrcIdentifier("fn")
+        decl.curFile = file
+        file.decls.add(decl)
+        let fnBody = FuncBody()
+        fnBody.curFile = file
+        fnBody.funcDecl = decl
+        decl.funcBody = fnBody
+        let block = Block()
+        block.SetTy(target)
+        fnBody.body = block
+        let cfg = FuncTyConfig()
+        cfg.retMode = ASTMode.FULL
+        let params = FuncParamList()
+        var types: Array<Ty> = []
+        if (let Some(ty) <- input) {
+            types = [ty]
+            cfg.paramModes = [inputMode]
+            let param = FuncParam()
+            param.identifier = SrcIdentifier("value")
+            param.SetTy(ty)
+            params.params.add(param)
+        }
+        fnBody.paramLists.add(params)
+        let signature = tm.GetFunctionTy(types, target, cfg: cfg)
+        fnBody.SetTy(signature)
+        decl.SetTy(signature)
+        return fnBody
+    }
+
+    private func Call(result: Ty): CallExpr {
+        let decl = FuncDecl()
+        decl.identifier = SrcIdentifier("produce")
+        decl.SetTy(tm.GetFunctionTy([], result))
+        return CreateCallExpr(CreateRefExpr(decl), ArrayList<FuncArg>(), decl, result, CallKind.CALL_DECLARED_FUNCTION)
+    }
+
+    private func Return(fnBody: FuncBody, value: Expr): ReturnExpr {
+        let ret = ReturnExpr()
+        ret.refFuncBody = fnBody
+        ret.expr = value
+        ret.SetTy(nothingTy)
+        return ret
+    }
+
+    private func Analyze(): Unit {
+        AddCurFile(pkg)
+        LocalModeAnalysis(diag, tm).Resolve(pkg)
+    }
+
+    private func MakeClass(name: String): (ClassDecl, ClassTy) {
+        let decl = ClassDecl()
+        decl.identifier = SrcIdentifier(name)
+        decl.body = ClassBody()
+        let ty = tm.GetClassTy(decl, [])
+        decl.SetTy(ty)
+        return (decl, ty)
+    }
+
+    private func MakeCtor(owner: ClassDecl, mode: ASTMode): FuncDecl {
+        let ctor = FuncDecl()
+        ctor.identifier = SrcIdentifier("init")
+        ctor.outerDecl = owner
+        ctor.EnableAttr(Attribute.CONSTRUCTOR)
+        let body = FuncBody()
+        body.funcDecl = ctor
+        let params = FuncParamList()
+        if (mode != ASTMode.NOT) {
+            params.receiverModal = Some(ASTModalInfo(mode, Position(1, 1), Position(1, 2), Position(1, 8)))
+            ctor.modifiers.add(Modifier(TokenKind.EXCLAVE, Position(1, 1)))
+        }
+        body.paramLists.add(params)
+        let block = Block()
+        block.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        body.body = block
+        let sig = tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        body.SetTy(sig)
+        ctor.SetTy(sig)
+        ctor.funcBody = body
+        owner.body.getOrThrow().decls.add(ctor)
+        return ctor
+    }
+
+    private func MarkPos(node: Node): Unit {
+        node.DisableAttr(Attribute.COMPILER_ADD)
+        node.begin = Position(2, 1)
+        node.end = Position(2, 10)
+    }
+
+    @TestCase
+    func BreakCrossingExclaveIsRejectedAndInnerLoopBreakIsAllowed(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(payloadTy)
+        let outerLoop = WhileExpr()
+        outerLoop.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let outerLoopBody = Block()
+        outerLoopBody.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let exclave = ExclaveExpr()
+        exclave.SetTy(nothingTy)
+        let exclaveBody = Block()
+        exclaveBody.SetTy(payloadTy)
+
+        let badBreak = JumpExpr()
+        badBreak.isBreak = true
+        badBreak.refLoop = Some(outerLoop)
+        badBreak.SetTy(nothingTy)
+        MarkPos(badBreak)
+        exclaveBody.body.add(badBreak)
+
+        let innerLoop = WhileExpr()
+        innerLoop.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let innerLoopBody = Block()
+        innerLoopBody.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let goodBreak = JumpExpr()
+        goodBreak.isBreak = true
+        goodBreak.refLoop = Some(innerLoop)
+        goodBreak.SetTy(nothingTy)
+        MarkPos(goodBreak)
+        innerLoopBody.body.add(goodBreak)
+        innerLoop.body = innerLoopBody
+        exclaveBody.body.add(innerLoop)
+
+        exclave.body = exclaveBody
+        outerLoopBody.body.add(exclave)
+        outerLoop.body = outerLoopBody
+        fnBody.body.getOrThrow().body.add(outerLoop)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func ExternalLocalInterfaceAssignmentForbidsStructBoxing(): Unit {
+        Reset()
+        let iface = InterfaceDecl()
+        iface.identifier = SrcIdentifier("I")
+        let ifaceTy = tm.GetInterfaceTy(iface, [])
+        let structDecl = StructDecl()
+        structDecl.identifier = SrcIdentifier("S")
+        let structTy = tm.GetStructTy(structDecl, [])
+        let (implDecl, implTy) = MakeClass("Impl")
+        let _ = implDecl
+        let (boxDecl, boxTy) = MakeClass("Box")
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("f")
+        field.outerDecl = boxDecl
+        field.EnableAttr(Attribute.IN_CLASSLIKE)
+        field.SetTy(ifaceTy)
+        boxDecl.body.getOrThrow().decls.add(field)
+
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("assignIface")
+        file.decls.add(fn)
+        let fb = FuncBody()
+        fb.funcDecl = fn
+        fn.funcBody = fb
+        let pList = FuncParamList()
+        let pBox = FuncParam(); pBox.identifier = SrcIdentifier("b"); pBox.SetTy(boxTy)
+        let pStruct = FuncParam(); pStruct.identifier = SrcIdentifier("s"); pStruct.SetTy(structTy)
+        let pClass = FuncParam(); pClass.identifier = SrcIdentifier("c"); pClass.SetTy(implTy)
+        pList.params.add(all: [pBox, pStruct, pClass])
+        fb.paramLists.add(pList)
+        let cfg = FuncTyConfig()
+        cfg.paramModes = [ASTMode.FULL, ASTMode.FULL, ASTMode.FULL]
+        let sig = tm.GetFunctionTy([boxTy, structTy, implTy], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
+        fb.SetTy(sig); fn.SetTy(sig)
+        let block = Block(); block.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+
+        // b.f = c (class -> interface): allowed
+        let lhsOk = MemberAccess()
+        lhsOk.baseExpr = CreateRefExpr(pBox)
+        lhsOk.SetTarget(field); lhsOk.SetTy(ifaceTy)
+        let rhsOk = CreateRefExpr(pClass)
+        MarkPos(rhsOk)
+        let assignOk = AssignExpr()
+        assignOk.leftValue = lhsOk; assignOk.rightExpr = rhsOk
+        assignOk.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        block.body.add(assignOk)
+
+        // b.f = s (struct -> interface): rejected
+        let lhsBad = MemberAccess()
+        lhsBad.baseExpr = CreateRefExpr(pBox)
+        lhsBad.SetTarget(field); lhsBad.SetTy(ifaceTy)
+        let rhsBad = CreateRefExpr(pStruct)
+        MarkPos(rhsBad)
+        let assignBad = AssignExpr()
+        assignBad.leftValue = lhsBad; assignBad.rightExpr = rhsBad
+        assignBad.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        block.body.add(assignBad)
+
+        fb.body = block
+        Analyze()
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func AsExprOnExternalLocalDowngradesToHalf(): Unit {
+        Reset()
+        let (_, objTy) = MakeClass("Obj")
+        let (_, subTy) = MakeClass("Sub")
+        let optSubTy = OptionTy(subTy)
+        let fnBody = Function(optSubTy, input: objTy, inputMode: ASTMode.FULL)
+        let cast = AsExpr()
+        cast.leftExpr = CreateRefExpr(fnBody.paramLists[0].params[0])
+        cast.SetTy(optSubTy)
+        MarkPos(cast)
+        fnBody.body.getOrThrow().body.add(cast)
+
+        Analyze()
+        @Expect(cast.resolvedMode == ASTMode.HALF, true)
+        @Expect(diag.GetErrorCount() > 0u64, true)
+    }
+
+    @TestCase
+    func FinalizerSupermodeCheckRejectsNarrowFinalizerAndAcceptsHalf(): Unit {
+        Reset()
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+
+        let (badCls, _) = MakeClass("BadFin")
+        let _ = MakeCtor(badCls, ASTMode.NOT)
+        let _ = MakeCtor(badCls, ASTMode.FULL)
+        let badFin = FuncDecl()
+        badFin.identifier = SrcIdentifier("~init")
+        badFin.outerDecl = badCls
+        MarkPos(badFin)
+        let badFinBody = FuncBody(); badFinBody.funcDecl = badFin
+        badFinBody.paramLists.add(FuncParamList())
+        badFinBody.SetTy(tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
+        badFin.SetTy(badFinBody.GetTy().getOrThrow())
+        badFin.funcBody = badFinBody
+        badCls.body.getOrThrow().decls.add(badFin)
+        file.decls.add(badCls)
+
+        let (okCls, _) = MakeClass("OkFin")
+        let _ = MakeCtor(okCls, ASTMode.NOT)
+        let _ = MakeCtor(okCls, ASTMode.FULL)
+        let okFin = FuncDecl()
+        okFin.identifier = SrcIdentifier("~init")
+        okFin.outerDecl = okCls
+        MarkPos(okFin)
+        let okFinBody = FuncBody(); okFinBody.funcDecl = okFin
+        let okParams = FuncParamList()
+        okParams.receiverModal = Some(ASTModalInfo(ASTMode.HALF, Position(1, 1), Position(1, 2), Position(1, 8)))
+        okFinBody.paramLists.add(okParams)
+        okFinBody.SetTy(tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
+        okFin.SetTy(okFinBody.GetTy().getOrThrow())
+        okFin.funcBody = okFinBody
+        okCls.body.getOrThrow().decls.add(okFin)
+        file.decls.add(okCls)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func OptionalParamLocalFullDefaultMarksHelperExclave(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("withOpt")
+        file.decls.add(fn)
+        let fb = FuncBody(); fb.funcDecl = fn; fn.funcBody = fb
+        let pList = FuncParamList()
+        let param = FuncParam()
+        param.identifier = SrcIdentifier("s")
+        param.SetTy(payloadTy)
+        let defExpr = Call(payloadTy)
+        defExpr.expectedLocalMode = Some(ASTMode.FULL)
+        defExpr.resolvedMode = ASTMode.FULL
+        // Simulate a local!-returning helper call as default value
+        let mkFn = FuncDecl(); mkFn.identifier = SrcIdentifier("mk")
+        let mkCfg = FuncTyConfig(); mkCfg.retMode = ASTMode.FULL
+        mkFn.SetTy(tm.GetFunctionTy([], payloadTy, cfg: mkCfg))
+        let mkCall = CreateCallExpr(CreateRefExpr(mkFn), ArrayList<FuncArg>(), mkFn, payloadTy, CallKind.CALL_DECLARED_FUNCTION)
+        param.assignment = mkCall
+
+        let helper = FuncDecl()
+        helper.identifier = SrcIdentifier("s.0")
+        helper.ownerFunc = Some(fn)
+        helper.EnableAttr(Attribute.HAS_INITIAL)
+        let hBody = FuncBody(); hBody.funcDecl = helper; helper.funcBody = hBody
+        hBody.paramLists.add(FuncParamList())
+        let hBlock = Block(); hBlock.SetTy(payloadTy)
+        let mkCall2 = CreateCallExpr(CreateRefExpr(mkFn), ArrayList<FuncArg>(), mkFn, payloadTy, CallKind.CALL_DECLARED_FUNCTION)
+        hBlock.body.add(Return(hBody, mkCall2))
+        hBody.body = hBlock
+        let hCfg = FuncTyConfig(); hCfg.retMode = ASTMode.FULL
+        let hSig = tm.GetFunctionTy([], payloadTy, cfg: hCfg)
+        hBody.SetTy(hSig); helper.SetTy(hSig)
+        param.desugarDecl = Some(helper)
+
+        pList.params.add(param)
+        fb.paramLists.add(pList)
+        let block = Block(); block.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        fb.body = block
+        let cfg = FuncTyConfig(); cfg.paramModes = [ASTMode.FULL]
+        let sig = tm.GetFunctionTy([payloadTy], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
+        fb.SetTy(sig); fn.SetTy(sig)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(HasLocalModifier(helper, TokenKind.EXCLAVE), true)
+    }
+
+    @TestCase
+    func MemberVarInitializerChecksConstructorModes(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let mkFn = FuncDecl(); mkFn.identifier = SrcIdentifier("mk")
+        let mkCfg = FuncTyConfig(); mkCfg.retMode = ASTMode.FULL
+        mkFn.SetTy(tm.GetFunctionTy([], payloadTy, cfg: mkCfg))
+
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+
+        // Mixed-mode class with non-Copyable member initializer -> rejected
+        let (mixed, _) = MakeClass("Mixed")
+        let _ = MakeCtor(mixed, ASTMode.NOT)
+        let _ = MakeCtor(mixed, ASTMode.FULL)
+        let mixedField = VarDecl()
+        mixedField.identifier = SrcIdentifier("s")
+        mixedField.outerDecl = mixed
+        mixedField.EnableAttr(Attribute.IN_CLASSLIKE)
+        mixedField.SetTy(payloadTy)
+        let mixedInit = Call(payloadTy)
+        MarkPos(mixedInit)
+        mixedField.initializer = mixedInit
+        mixed.body.getOrThrow().decls.add(mixedField)
+        file.decls.add(mixed)
+
+        // Uniform local! class with local! member initializer -> allowed
+        let (uniform, _) = MakeClass("Uniform")
+        let _ = MakeCtor(uniform, ASTMode.FULL)
+        let uniformField = VarDecl()
+        uniformField.identifier = SrcIdentifier("s")
+        uniformField.outerDecl = uniform
+        uniformField.EnableAttr(Attribute.IN_CLASSLIKE)
+        uniformField.SetTy(payloadTy)
+        uniformField.initializer = CreateCallExpr(CreateRefExpr(mkFn), ArrayList<FuncArg>(), mkFn, payloadTy, CallKind.CALL_DECLARED_FUNCTION)
+        uniform.body.getOrThrow().decls.add(uniformField)
+        file.decls.add(uniform)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func ExternalLocalIfAndMatchPatternDowngradeToHalf(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(payloadTy, input: payloadTy, inputMode: ASTMode.FULL)
+        let param = fnBody.paramLists[0].params[0]
+
+        let branch = IfExpr()
+        branch.condExpr = Call(TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN))
+        let thenBlock = Block(); thenBlock.SetTy(payloadTy)
+        thenBlock.body.add(CreateRefExpr(param))
+        let elseBlock = Block(); elseBlock.SetTy(payloadTy)
+        elseBlock.body.add(CreateRefExpr(param))
+        branch.thenBody = thenBlock
+        branch.elseBody = elseBlock
+        branch.SetTy(payloadTy)
+        MarkPos(branch)
+        fnBody.body.getOrThrow().body.add(branch)
+
+        Analyze()
+        @Expect(branch.resolvedMode == ASTMode.HALF, true)
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func CFunctionRejectsLocalModeParamsAndReturn(): Unit {
+        Reset()
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("cf")
+        fn.EnableAttr(Attribute.C)
+        file.decls.add(fn)
+        let fb = FuncBody(); fb.funcDecl = fn; fn.funcBody = fb
+        fb.EnableAttr(Attribute.C)
+        let pList = FuncParamList()
+        let p = FuncParam(); p.identifier = SrcIdentifier("x"); p.SetTy(intTy); MarkPos(p)
+        pList.params.add(p)
+        fb.paramLists.add(pList)
+        let cfg = FuncTyConfig(); cfg.isC = true; cfg.paramModes = [ASTMode.FULL]; cfg.retMode = ASTMode.HALF
+        let sig = tm.GetFunctionTy([intTy], intTy, cfg: cfg)
+        fb.SetTy(sig); fn.SetTy(sig)
+        let block = Block(); block.SetTy(intTy)
+        fb.body = block
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 2u64)
+    }
+
+    @TestCase
+    func NestedFuncLocalHalfModeAllowsLocalHalfCapture(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), input: payloadTy, inputMode: ASTMode.HALF)
+        let param = fnBody.paramLists[0].params[0]
+        let outerBlock = fnBody.body.getOrThrow()
+
+        // @ local? func okInner() { let _ = param }
+        let okInner = FuncDecl()
+        okInner.identifier = SrcIdentifier("okInner")
+        okInner.modal = Some(ASTModalInfo(ASTMode.HALF, Position(1, 1), Position(1, 2), Position(1, 8)))
+        let okBody = FuncBody(); okBody.funcDecl = okInner; okInner.funcBody = okBody
+        okBody.paramLists.add(FuncParamList())
+        let okBlock = Block(); okBlock.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let okRef = CreateRefExpr(param); MarkPos(okRef)
+        okBlock.body.add(okRef)
+        okBody.body = okBlock
+        let unitSig = tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        okBody.SetTy(unitSig); okInner.SetTy(unitSig)
+        outerBlock.body.add(okInner)
+
+        // @ ~local func badInner() { let _ = param }
+        let badInner = FuncDecl()
+        badInner.identifier = SrcIdentifier("badInner")
+        let badBody = FuncBody(); badBody.funcDecl = badInner; badInner.funcBody = badBody
+        badBody.paramLists.add(FuncParamList())
+        let badBlock = Block(); badBlock.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let badRef = CreateRefExpr(param); MarkPos(badRef)
+        badBlock.body.add(badRef)
+        badBody.body = badBlock
+        badBody.SetTy(unitSig); badInner.SetTy(unitSig)
+        outerBlock.body.add(badInner)
+
+        Analyze()
+        @Expect(okInner.resolvedMode == ASTMode.HALF, true)
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func ExclaveInsideFinallyIsAllowedWhileExclaveInsideTryIsRejected(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(payloadTy)
+        let block = fnBody.body.getOrThrow()
+
+        let tryExpr = TryExpr()
+        tryExpr.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let tryBlock = Block(); tryBlock.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let badEx = ExclaveExpr(); badEx.SetTy(nothingTy); MarkPos(badEx)
+        let badExBody = Block(); badExBody.SetTy(payloadTy)
+        badEx.body = badExBody
+        tryBlock.body.add(badEx)
+        tryExpr.tryBlock = tryBlock
+
+        let finBlock = Block(); finBlock.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        let goodEx = ExclaveExpr(); goodEx.SetTy(nothingTy); MarkPos(goodEx)
+        let goodExBody = Block(); goodExBody.SetTy(payloadTy)
+        goodEx.body = goodExBody
+        finBlock.body.add(goodEx)
+        tryExpr.finallyBlock = finBlock
+
+        block.body.add(tryExpr)
+        Analyze()
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+}

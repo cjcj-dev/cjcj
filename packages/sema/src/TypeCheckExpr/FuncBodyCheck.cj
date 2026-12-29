@@ -502,6 +502,9 @@ extend TypeChecker {
 
         if (let Some(assignment) <- fp.assignment) {
             let targetTy = fp.GetTy() ?? TypeManager.GetInvalidTy()
+            if (let Some(typeNode) <- fp.typeNode) {
+                SetExpectedResultMode(assignment, typeNode.modal.map({ m => m.local }) ?? typeNode.resolvedMode)
+            }
             if (!Check(ctx, targetTy, assignment)) {
                 fp.SetTy(TypeManager.GetInvalidTy())
                 return TypeManager.GetInvalidTy()
@@ -532,6 +535,7 @@ extend TypeChecker {
                 return false
             }
             if (let Some(assignment) <- fp.assignment) {
+                SetExpectedResultMode(assignment, typeNode.modal.map({ m => m.local }) ?? typeNode.resolvedMode)
                 if (!Check(ctx, fp.GetTy().getOrThrow(), assignment)) {
                     return false
                 }

@@ -73,6 +73,10 @@ extend Parser {
         return Some(if (second.kind == TokenKind.QUEST) { ASTMode.HALF } else { ASTMode.FULL })
     }
 
+    internal func SeeingFuncModeSpecifier(): Bool {
+        return PeekLocalMode(0).isSome()
+    }
+
     internal func ParseLocalModeSuffix(receiverOrCall!: Bool = false): Option<ASTModalInfo> {
         let suffix = ReadLocalModeSuffix()
         if (compileOptions.enableLocalMode && !(receiverOrCall && compileOptions.IsLocalModeAnalysis())) {
@@ -81,7 +85,7 @@ extend Parser {
         return suffix
     }
 
-    private func ReadLocalModeSuffix(): Option<ASTModalInfo> {
+    internal func ReadLocalModeSuffix(): Option<ASTModalInfo> {
         let local = PeekLocalMode(0) ?? return None
         let atPos = PeekView().Begin()
         Next() // @

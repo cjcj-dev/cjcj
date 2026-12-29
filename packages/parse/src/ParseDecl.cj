@@ -1,6 +1,7 @@
 package cjcj::parse
 
 import cjcj::ast.ASTCloner
+import cjcj::ast.ASTModalInfo
 import cjcj::ast.ASTMode
 import cjcj::ast.InsertPropGetterSignature
 import cjcj::ast.InsertPropSetterSignature
@@ -333,7 +334,8 @@ extend Parser {
             SeeingAny([TokenKind.FUNC, TokenKind.MACRO, TokenKind.LET, TokenKind.VAR,
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND]) ||
-            (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
+            (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr()) ||
+            SeeingFuncModeSpecifier()
     }
 
     func SeeingDeclInScope(scopeKind: ScopeKind): Bool {
@@ -347,7 +349,8 @@ extend Parser {
             TokenKind.ENUM, TokenKind.TYPE, TokenKind.STRUCT, TokenKind.CLASS,
             TokenKind.INTERFACE, TokenKind.MAIN, TokenKind.EXTEND, TokenKind.PROP, TokenKind.INIT]) ||
             SeeingGlobalAsmDecl(scopeKind) ||
-            (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
+            (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr()) ||
+            SeeingFuncModeSpecifier()
     }
 
     public func ParseDecl(scopeKind: ScopeKind): Decl {
@@ -374,10 +377,53 @@ extend Parser {
         }
         ParseAnnotations(annos)
         ParseModifiers(modifiers)
+        var funcModal: Option<ASTModalInfo> = None
+        if (SeeingFuncModeSpecifier()) {
+            funcModal = ReadLocalModeSuffix()
+            if (Seeing(TokenKind.NL)) {
+                SkipBlank(TokenKind.NL)
+            }
+            ParseModifiers(modifiers)
+        }
         CheckOverflowAnnotation(annos, scopeKind)
         FFIParserImpl(this).CheckAnnotations(annos, scopeKind)
         CheckWasmJsAnnotations(annos, scopeKind, modifiers)
         CheckAnnotationAnno(annos, modifiers)
+        if (Seeing(TokenKind.FUNC)) {
+            let decl = ParseFuncDecl(scopeKind, modifiers, annos)
+            annos.clear()
+            if (let Some(modal) <- funcModal) {
+                decl.modal = Some(modal)
+                let isMemberScope = ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) ||
+                    ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY) ||
+                    ScopeKindEquals(scopeKind, ScopeKind.INTERFACE_BODY) ||
+                    ScopeKindEquals(scopeKind, ScopeKind.ENUM_BODY) ||
+                    ScopeKindEquals(scopeKind, ScopeKind.EXTEND_BODY)
+                let isTopLevel = ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)
+                if (compileOptions.enableLocalMode) {
+                    if (modal.local == ASTMode.FULL || isMemberScope ||
+                        (isTopLevel && modal.local != ASTMode.NOT) ||
+                        !compileOptions.IsLocalModeAnalysis()) {
+                        DiagnoseUnexpectedLocalMode(modal)
+                    }
+                }
+            }
+            if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)) {
+                decl.EnableAttr(Attribute.GLOBAL)
+            }
+            if (HasModifier(modifiers, TokenKind.CONST)) {
+                decl.isConst = true
+            }
+            SetDeclBeginPos(decl)
+            if ((let Some(modal) <- funcModal) && (decl.begin.IsZero() || modal.atPos < decl.begin)) {
+                decl.begin = modal.atPos
+            }
+            SetBeginToAnnotationsBegin(decl, annos)
+            return decl
+        }
+        if ((let Some(modal) <- funcModal) && compileOptions.enableLocalMode) {
+            DiagnoseUnexpectedLocalMode(modal)
+        }
         if (SeeingEnumConstructor(scopeKind)) {
             return ParseEnumConstructor(modifiers, annos)
         }
@@ -390,19 +436,6 @@ extend Parser {
             annos.clear()
             decl.EnableAttr(Attribute.GLOBAL)
             SetDeclBeginPos(decl)
-            return decl
-        }
-        if (Seeing(TokenKind.FUNC)) {
-            let decl = ParseFuncDecl(scopeKind, modifiers, annos)
-            annos.clear()
-            if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)) {
-                decl.EnableAttr(Attribute.GLOBAL)
-            }
-            if (HasModifier(modifiers, TokenKind.CONST)) {
-                decl.isConst = true
-            }
-            SetDeclBeginPos(decl)
-            SetBeginToAnnotationsBegin(decl, annos)
             return decl
         }
         if (Seeing(TokenKind.MACRO)) {

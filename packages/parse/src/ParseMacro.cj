@@ -29,6 +29,9 @@ extend Parser {
     }
 
     func SeeingMacroCall(): Bool {
+        if (SeeingFuncModeSpecifier()) {
+            return false
+        }
         if (!Seeing(TokenKind.AT)) {
             return false
         }
@@ -43,6 +46,9 @@ extend Parser {
     }
 
     func SeeingMacroCallDecl(): Bool {
+        if (SeeingFuncModeSpecifier()) {
+            return false
+        }
         if (!Seeing(TokenKind.AT) && !Seeing(TokenKind.AT_EXCL)) {
             return false
         }

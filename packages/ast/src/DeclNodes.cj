@@ -991,6 +991,7 @@ public class FuncDecl <: Decl {
     public var funcBody: Option<FuncBody> = None
     public var ownerFunc: Option<FuncDecl> = None
     public var propDecl: Option<PropDecl> = None
+    public var modal: Option<ASTModalInfo> = None
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA
     private var storedConstructorCall: ConstructorCall = ConstructorCall.NONE
     public mut prop constructorCall: ConstructorCall {
