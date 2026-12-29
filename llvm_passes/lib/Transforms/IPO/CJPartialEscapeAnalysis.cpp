@@ -13,6 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "cjcj/CJLayouts.h"
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
 #include "cjcj/CJFreshAlloc.h"
 #include "cjcj/CJSupport.h"
@@ -648,6 +649,14 @@ static unsigned getPointerLoopDepth(const Instruction *I, const LoopInfo &LI) {
   return Depth;
 }
 
+bool isRewriteableCangjieMallocFunc(Function *F) {
+  auto FuncName = F->getName();
+  return FuncName == "CJ_MCC_NewObject" || FuncName == "CJ_MCC_NewArray" ||
+         FuncName == "CJ_MCC_NewArray8" || FuncName == "CJ_MCC_NewArray16" ||
+         FuncName == "CJ_MCC_NewArray32" || FuncName == "CJ_MCC_NewArray64" ||
+         FuncName == "CJ_MCC_NewObjArray" || FuncName == "CJ_MCC_NewArrayGeneric";
+}
+
 Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
                     Instruction *Val) {
   Module *M = Klass->getParent();
@@ -658,32 +667,18 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
   const DataLayout &DL = M->getDataLayout();
   const uint32_t ObjHead = getObjectHeadSize(*M);
 
-  // Identify array allocations from the allocation callee (and belt-and-suspenders
-  // from ArrayLayout.* / flexible trailing [0 x E] layout), NOT from
-  // ArrayBaseType->getName() == "ArrayBase": under --lto=full, LLVM's IRMover
-  // structurally unifies %ArrayBase = { i64 } with any single-Int64-field class
-  // layout (e.g. %"ObjLayout.default:Box"), which previously caused dynamic
-  // arrays to fall into the fixed-size non-array object branch.
-  bool IsArrayAlloc = false;
-  if (auto *CB = dyn_cast_or_null<CallBase>(Val)) {
-    if (Function *Callee = CB->getCalledFunction()) {
-      StringRef Name = Callee->getName();
-      IsArrayAlloc = Name.starts_with("CJ_MCC_NewArray") ||
-                     Name.starts_with("CJ_MCC_NewObjArray");
-    }
-  }
-  bool HasFlexibleArrayTail =
-      ST->getNumElements() == 2 && isa<StructType>(ST->getElementType(0)) &&
-      isa<ArrayType>(ST->getElementType(1)) &&
-      cast<ArrayType>(ST->getElementType(1))->getNumElements() == 0;
-  bool IsArrayLayout =
-      IsArrayAlloc ||
-      (ST->hasName() && ST->getName().starts_with("ArrayLayout.")) ||
-      HasFlexibleArrayTail;
-
-  if (!IsArrayLayout) {
-    uint32_t ObjSize =
-        static_cast<unsigned>(DL.getTypeAllocSize(ST).getFixedValue());
+  auto *CB = dyn_cast_or_null<CallBase>(Val);
+  auto *Callee = CB ? CB->getCalledFunction() : nullptr;
+  if (!Callee || CB->arg_size() < 2)
+    return nullptr;
+  // Only the array ABI passes an element count. Never interpret an object
+  // allocation's byte count as a count, even for a flexible-tail view.
+  if (Callee->getName() == "CJ_MCC_NewObject") {
+    if (getCJArrayElementType(ST))
+      return nullptr;
+    uint64_t ObjSize = DL.getTypeAllocSize(ST).getFixedValue();
+    if (ObjSize > CJMaxStackObject)
+      return nullptr;
     // Struct Body is null
     if (ObjSize == 0) {
       AS = ObjHead;
@@ -695,10 +690,9 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
     }
     ObjSize += ObjHead;
     ObjSize = (ObjSize + 7) & (~(7)); // 8 bytes alignment
+    if (ObjSize > CJMaxStackObject)
+      return nullptr;
     AS = ObjSize;
-    if (AS > CJMaxStackObject) {
-      return nullptr; // obj size too large
-    }
     HasRef = containsGCPtrType(ST);
     if (!nativeStackLayoutFits(*M, ST, AS)) {
       return nullptr; // natural payload before the native header end
@@ -706,26 +700,25 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
     return ST;
   }
 
-  if (!HasFlexibleArrayTail) {
-    return nullptr; // array allocation without expected { Base, [0 x E] } layout
-  }
-  auto *ArrayBaseType = cast<StructType>(ST->getElementType(0));
-  auto *TailArrayType = cast<ArrayType>(ST->getElementType(1));
-  auto *CB = dyn_cast_or_null<CallBase>(Val);
-  if (!CB || CB->arg_size() < 2) {
+  Type *ElementType = getCJArrayElementType(ST);
+  // createAllocaInst writes an i64 length into the first payload field.
+  if (!ElementType || !isRewriteableCangjieMallocFunc(Callee) ||
+      !ST->getElementType(0)->getStructElementType(0)->isIntegerTy(64) ||
+      DL.getStructLayout(ST)->getElementOffset(1) !=
+          getArrayHeadSize(*M) - ObjHead)
     return nullptr;
-  }
+  auto *ArrayBaseType = cast<StructType>(ST->getElementType(0));
   Value *Size = CB->getArgOperand(1);
   uint64_t ArraySize = 0;
   if (auto *ConstantSize = dyn_cast<ConstantInt>(Size)) {
+    if (ConstantSize->isNegative() || !ConstantSize->getType()->isIntegerTy(64))
+      return nullptr;
     ArraySize = ConstantSize->getZExtValue();
   } else {
     return nullptr; // unknown array size
   }
 
-  Type *ElementType = TailArrayType->getElementType();
-  unsigned ElementSize =
-      static_cast<unsigned>(DL.getTypeAllocSize(ElementType).getFixedValue());
+  uint64_t ElementSize = DL.getTypeAllocSize(ElementType).getFixedValue();
   // ElemSize may be 0, when that is RawArray<Unit>.ti and Unit.type is {}.
   if (ElementSize && ArraySize >= CJMaxStackObject / ElementSize)
     return nullptr; // array size too large
@@ -742,17 +735,6 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
     return nullptr; // natural payload before the native header end
   }
   return ArrayLayout;
-}
-
-// NEW func which can rewrite.
-bool isRewriteableCangjieMallocFunc(Function *F) {
-  auto FuncName = F->getName();
-  if (FuncName.starts_with("CJ_MCC_NewObject") ||
-      FuncName.starts_with("CJ_MCC_NewArray") ||
-      FuncName.starts_with("CJ_MCC_NewObjArray")) {
-    return true;
-  }
-  return false;
 }
 
 static bool isFinalizableAllocation(GlobalVariable *Klass) {
@@ -3614,8 +3596,8 @@ class ColdMaterialization {
                         DL.getStructLayout(Layout)->getElementOffset(I);
       Value *Addr = B.CreateConstGEP1_64(B.getInt8Ty(), &Object, Offset);
       if (Ty->isPointerTy()) {
-        auto *Write = Intrinsic::getOrInsertDeclaration(
-            F->getParent(), Intrinsic::cj_gcwrite_ref);
+        auto *Write =
+            getOrInsertCJBarrier(F->getParent(), Intrinsic::cj_gcwrite_ref);
         B.CreateCall(Write, {V, &Object, Addr,
                              B.getInt32(cangjie::GCWriteRef::Strong)});
       } else {

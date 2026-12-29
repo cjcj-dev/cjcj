@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/Transforms/Scalar/CJFrontendLoopOpt.h"
+#include "cjcj/CJLayouts.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include <optional>
@@ -121,10 +122,6 @@ GlobalVariable *extractConstStringStartGV(const Value *Val,
   return const_cast<GlobalVariable *>(GV);
 }
 
-bool isReadOnlyCjStringCallee(const CallBase *CB, unsigned ArgNo) {
-  return CB->onlyReadsMemory(ArgNo) || CB->onlyReadsMemory();
-}
-
 struct VerifiedStringLiteralSlot {
   AllocaInst *AI = nullptr;
   CallInst *MemsetCall = nullptr;
@@ -144,8 +141,7 @@ bool analyzeStringLiteralSlot(AllocaInst *AI, const GlobalVariable *BackingGV,
   if (!AI->isStaticAlloca())
     return false;
   const auto *ST = dyn_cast<StructType>(AI->getAllocatedType());
-  if (!ST || !ST->hasName() || ST->getName() != "record.std.core:String" ||
-      ST->getNumElements() != 3)
+  if (!isCJViewLayout(ST, 32) || AI->isArrayAllocation())
     return false;
 
   Out.AI = AI;
@@ -176,7 +172,8 @@ bool analyzeStringLiteralSlot(AllocaInst *AI, const GlobalVariable *BackingGV,
             SI->getValueOperand() == Cur)
           return false;
         int FieldIdx = -1;
-        if (!getStringStructFieldIndex(Cur, AI, FieldIdx))
+        if (!getStringStructFieldIndex(Cur, AI, FieldIdx) ||
+            SI->getValueOperand()->getType() != ST->getElementType(FieldIdx))
           return false;
         if (FieldIdx == 0) {
           if (Out.Store0 ||
@@ -188,7 +185,9 @@ bool analyzeStringLiteralSlot(AllocaInst *AI, const GlobalVariable *BackingGV,
           LoadInst *Load = nullptr;
           GlobalVariable *GV =
               extractConstStringStartGV(SI->getValueOperand(), Load);
-          if (Out.Store1 || !GV)
+          if (Out.Store1 || !GV || GV->getValueType() != ST ||
+              cast<GEPOperator>(Load->getPointerOperand())
+                      ->getSourceElementType() != ST)
             return false;
           Out.Store1 = SI;
           Out.ConstStringGV = GV;
@@ -236,13 +235,8 @@ bool analyzeStringLiteralSlot(AllocaInst *AI, const GlobalVariable *BackingGV,
           }
           continue;
         }
-        unsigned ArgNo = U.getOperandNo();
-        if (ArgNo >= CB->arg_size() ||
-            CB->paramHasAttr(ArgNo, Attribute::StructRet) ||
-            !isReadOnlyCjStringCallee(CB, ArgNo))
-          return false;
-        NonInitUsers.push_back(Inst);
-        continue;
+        // Even a readonly callee may compare or retain slot addresses.
+        return false;
       }
       return false;
     }
@@ -270,26 +264,36 @@ bool analyzeStringLiteralSlot(AllocaInst *AI, const GlobalVariable *BackingGV,
   return true;
 }
 
-bool cseCjStringBackingInDomSubtree(DomTreeNode *Node,
-                                    GlobalVariable *BackingGV, Value *DomRead) {
+// Only reuse a backing read across instructions that cannot change the
+// root or reach a safepoint. Dominance alone says nothing about either.
+bool cseCjStringBacking(Function &F, GlobalVariable *BackingGV) {
   bool Changed = false;
-  for (Instruction &Inst : make_early_inc_range(*Node->getBlock())) {
-    if (isCjStringBackingRead(&Inst, BackingGV)) {
-      if (DomRead) {
-        Inst.replaceAllUsesWith(DomRead);
-        Inst.eraseFromParent();
-        Changed = true;
-      } else {
-        DomRead = &Inst;
+  for (BasicBlock &BB : F) {
+    Value *Read = nullptr;
+    for (Instruction &I : make_early_inc_range(BB)) {
+      if (isCjStringBackingRead(&I, BackingGV)) {
+        if (Read) {
+          I.replaceAllUsesWith(Read);
+          I.eraseFromParent();
+          Changed = true;
+        } else {
+          Read = &I;
+        }
+        continue;
       }
+      if (auto *SI = dyn_cast<StoreInst>(&I))
+        if (SI->isSimple() &&
+            isa<AllocaInst>(getUnderlyingObject(SI->getPointerOperand())))
+          continue;
+      if (isa<CallBase>(I) || I.mayWriteToMemory() || I.isAtomic() ||
+          I.isVolatile())
+        Read = nullptr;
     }
   }
-  for (DomTreeNode *Child : Node->children())
-    Changed |= cseCjStringBackingInDomSubtree(Child, BackingGV, DomRead);
   return Changed;
 }
 
-using StringLitKey = std::pair<GlobalVariable *, uint64_t>;
+using StringLitKey = std::pair<Value *, std::pair<GlobalVariable *, uint64_t>>;
 
 void collectStringLiteralDedupInDomSubtree(
     DomTreeNode *Node,
@@ -303,7 +307,8 @@ void collectStringLiteralDedupInDomSubtree(
     if (It == ByLastStore.end())
       continue;
     VerifiedStringLiteralSlot *Slot = It->second;
-    StringLitKey Key{Slot->ConstStringGV, Slot->ByteCount};
+    StringLitKey Key{Slot->Store0->getValueOperand(),
+                     {Slot->ConstStringGV, Slot->ByteCount}};
     auto Active = ActiveSlots.find(Key);
     if (Active != ActiveSlots.end()) {
       Replacements.push_back({Slot, Active->second});
@@ -350,24 +355,20 @@ const Value *getArrayViewBackingReadSlot(const Instruction &Inst) {
   if (!View || View->getDereferenceableBytes() == 0)
     return nullptr;
   const auto *ParamLayout = getCJParamLayout(View->getParent(), View->getArgNo());
-  if (!ParamLayout || !ParamLayout->hasName() ||
-      ParamLayout->getName() != "record.std.core:Array<T>")
+  if (!isCJViewLayout(ParamLayout, 64))
     return nullptr;
   const auto *Slot = dyn_cast<GetElementPtrInst>(SlotVal);
-  const auto *Layout =
-      Slot ? dyn_cast<StructType>(Slot->getSourceElementType()) : nullptr;
-  if (!Layout || !Layout->hasName())
+  if (!Slot)
     return nullptr;
-  // After InstCombine the zero-offset backing field GEP can disappear.
-  if (Layout->getName() == "ArrayLayout.std.core:Array<T>")
-    return SlotVal;
-  if (Layout->getName() != "record.std.core:Array<T>")
-    return nullptr;
-  const auto *Element = dyn_cast<GetElementPtrInst>(Slot->getPointerOperand());
-  const auto *Array =
-      Element ? dyn_cast<StructType>(Element->getSourceElementType()) : nullptr;
-  return (Array && Array->hasName() &&
-          Array->getName() == "ArrayLayout.std.core:Array<T>")
+  // InstCombine may fold the zero-offset backing field into the array GEP.
+  const auto *Element = Slot;
+  if (Slot->getSourceElementType() == ParamLayout) {
+    if (!Slot->hasAllZeroIndices())
+      return nullptr;
+    Element = dyn_cast<GetElementPtrInst>(Slot->getPointerOperand());
+  }
+  return Element && getCJArrayElementType(Element->getSourceElementType()) ==
+                        ParamLayout
              ? SlotVal
              : nullptr;
 }
@@ -766,8 +767,7 @@ PreservedAnalyses CJStringLiteralOptPass::run(Function &F,
     return PreservedAnalyses::all();
 
   auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
-  bool Changed =
-      cseCjStringBackingInDomSubtree(DT.getRootNode(), BackingGV, nullptr);
+  bool Changed = cseCjStringBacking(F, BackingGV);
 
   std::vector<VerifiedStringLiteralSlot> Slots;
   for (Instruction &Inst : F.getEntryBlock()) {

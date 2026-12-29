@@ -90,6 +90,15 @@ void addFunctionPass(ModulePassManager &MPM, PassT Pass) {
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
 }
 
+// LLVM rebuilds intrinsic attributes from TableGen on bitcode input. Run
+// before the first post-link optimizer, including in ThinLTO partitions.
+struct RestoreCJRuntimeEffects : PassInfoMixin<RestoreCJRuntimeEffects> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
+    return sanitizeCJRuntimeEffects(M) ? PreservedAnalyses::none()
+                                       : PreservedAnalyses::all();
+  }
+};
+
 void addCangjieFrontend(ModulePassManager &MPM, OptimizationLevel Level) {
   MPM.addPass(CJAllocationSizeCheck());
   if (Level != OptimizationLevel::O0)
@@ -361,10 +370,12 @@ struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
 // subtype fast paths, barrier analysis and both statepoint verifiers.
 struct DirectRuntimeLeaves : PassInfoMixin<DirectRuntimeLeaves> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
-    if (!direct_runtime::enabled(M))
-      return PreservedAnalyses::all();
-    bool Changed = direct_runtime::lower(M, direct_runtime::Queries);
-    Changed |= direct_runtime::lower(M, direct_runtime::Generics, /*FromIntrinsic=*/true);
+    bool Changed = lowerCJCheckedFieldAccesses(M);
+    if (direct_runtime::enabled(M)) {
+      Changed |= direct_runtime::lower(M, direct_runtime::Queries);
+      Changed |= direct_runtime::lower(M, direct_runtime::Generics,
+                                       /*FromIntrinsic=*/true);
+    }
     return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
 };
@@ -769,6 +780,7 @@ void registerCangjiePipeline(PassBuilder &PB) {
           PostLevel = parsePostlinkLevel(Name);
         }
         if (PostLevel) {
+          MPM.addPass(RestoreCJRuntimeEffects());
           if (EnableCJPtrAuthBackwardCFI)
             MPM.addPass(PtrAuthBackwardCFIPass());
           // Prelink SLP may have packed references. Unpack them before escape

@@ -944,19 +944,7 @@ public:
       CI->setArgOperand(1, V);
     };
     auto GetTISizePointer = [this](Value *TI, IRBuilder<> &IRB) -> Value * {
-      auto *GV = dyn_cast<GlobalVariable>(TI);
-      auto *Layout = GV ? dyn_cast<StructType>(GV->getValueType()) : nullptr;
-      if (!Layout || Layout->isOpaque())
-        Layout = getTypeInfoLayout(C);
-      auto *PT = cast<PointerType>(TI->getType());
-      if (true)
-        return IRB.CreateStructGEP(Layout, TI, CIT_SIZE);
-      auto *SL = M.getDataLayout().getStructLayout(getTypeInfoLayout(C));
-      unsigned AS = PT->getAddressSpace();
-      auto *Bytes = IRB.CreateBitCast(TI, PointerType::get(IRB.getContext(), AS));
-      auto *GEP = IRB.CreateGEP(IRB.getInt8Ty(), Bytes,
-                                IRB.getInt32(SL->getElementOffset(CIT_SIZE)));
-      return IRB.CreateBitCast(GEP, PointerType::get(IRB.getContext(), AS));
+      return IRB.CreateStructGEP(getTypeInfoLayout(C), TI, CIT_SIZE);
     };
 
     auto *TI = CI->getArgOperand(0)->stripPointerCasts();
@@ -3238,6 +3226,7 @@ PreservedAnalyses CJRuntimeLowering::run(Module &M,
     M.setModuleFlag(Module::Warning, "Cangjie_OPT",
                     ConstantAsMetadata::get(ConstantInt::get(
                         Type::getInt32Ty(M.getContext()), 1)));
+  sanitizeCJRuntimeEffects(M);
   // Declare MCC functions and normalize serialized registration attributes.
   declareRuntimeFunc(M);
   if (Triple(M.getTargetTriple()).isARM())
@@ -3263,6 +3252,8 @@ PreservedAnalyses CJRuntimeLowering::run(Module &M,
     }
   }
 
+  // New declarations can inherit intrinsic effects during retargeting.
+  Changed |= sanitizeCJRuntimeEffects(M);
   if (!Changed)
     return PreservedAnalyses::all();
 

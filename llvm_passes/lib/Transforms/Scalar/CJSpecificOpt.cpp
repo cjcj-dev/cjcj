@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/Transforms/Scalar/CJSpecificOpt.h"
+#include "cjcj/CJLayouts.h"
 
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
@@ -91,7 +92,7 @@ static cl::opt<bool> EnableCJInferGCLeaf(
 
 static cl::opt<bool> EnableCJMarkInObjectGEP(
     "cj-mark-inobject-gep", cl::Hidden, cl::init(true),
-    cl::desc("Preserve in-object GEP inbounds proofs from ObjLayout/ArrayLayout "
+    cl::desc("Preserve in-object GEP inbounds proofs from layout and "
              "TBAA on GC reference barriers before clearing TBAA"));
 
 namespace llvm {
@@ -581,12 +582,8 @@ static bool isNonHeapOrNullBarrierRoot(const Value *V) {
          isa<AddrSpaceCastInst>(V) || isa<IntToPtrInst>(V);
 }
 
-// Before replaceInvalidAddrpaceCast strips TBAA, recover in-object GEP inbounds
-// proofs for GC reference barriers whose TBAA struct-path tag names a Cangjie
-// class ObjLayout, RawArray ArrayLayout, or embedded record at a verified
-// non-negative header+field offset. Never mutates hoisted/multi-use GEPs in
-// place (clones locally right before the dereferencing barrier) so no non-deref
-// path can observe poison on a null base.
+// The TBAA label can predate IRMover. Check the GEP layout, owner and
+// field offset directly. Clone shared GEPs only on the dereferencing path.
 static bool markInObjectBarrierGEPs(Function &F) {
   if (CangjieJIT || CangjieLTOPreOpt || !EnableCJMarkInObjectGEP)
     return false;
@@ -607,8 +604,6 @@ static bool markInObjectBarrierGEPs(Function &F) {
           ID == Intrinsic::cj_gcread_weakref ||
           ID == Intrinsic::cj_gcwrite_ref)
         Barriers.push_back(CI);
-    } else if (isManagedAS1RefAccess(I)) {
-      Barriers.push_back(&I);
     }
   }
   if (Barriers.empty())
@@ -640,53 +635,19 @@ static bool markInObjectBarrierGEPs(Function &F) {
     if (!BaseTypeMD || BaseTypeMD->getNumOperands() < 1 || !OffMD ||
         OffMD->isNegative())
       continue;
-    auto *BaseNameMD = dyn_cast_or_null<MDString>(BaseTypeMD->getOperand(0));
-    if (!BaseNameMD)
-      continue;
-    StringRef TypeName = BaseNameMD->getString();
     uint64_t FieldOff = OffMD->getZExtValue();
 
-    unsigned SlotOpIdx = 0;
-    auto *CI = dyn_cast<CallInst>(Access);
-    if (CI) {
-      unsigned ID = CI->getIntrinsicID();
-      SlotOpIdx = (ID == Intrinsic::cj_gcwrite_ref)
-                      ? cangjie::GCWriteRef::FieldPtr
-                      : cangjie::GCReadRef::FieldPtr;
-    } else if (isa<LoadInst>(Access)) {
-      SlotOpIdx = LoadInst::getPointerOperandIndex();
-    } else {
-      SlotOpIdx = StoreInst::getPointerOperandIndex();
-    }
-    Value *Slot = Access->getOperand(SlotOpIdx);
-    auto *GEP = dyn_cast<GetElementPtrInst>(Slot);
-    if (!GEP || GEP->getPointerAddressSpace() != 1)
+    auto *CI = cast<CallInst>(Access);
+    bool Write = CI->getIntrinsicID() == Intrinsic::cj_gcwrite_ref;
+    unsigned SlotOpIdx = Write ? unsigned(cangjie::GCWriteRef::FieldPtr)
+                               : unsigned(cangjie::GCReadRef::FieldPtr);
+    Value *Owner = CI->getArgOperand(Write ? unsigned(cangjie::GCWriteRef::BaseObj)
+                                           : unsigned(cangjie::GCReadRef::BaseObj));
+    auto *GEP = dyn_cast<GetElementPtrInst>(CI->getArgOperand(SlotOpIdx));
+    if (!GEP || GEP->getPointerAddressSpace() != 1 ||
+        isNonHeapOrNullBarrierRoot(Owner))
       continue;
-
-    if (TypeName.starts_with("ObjLayout.")) {
-      if (GEP->isInBounds())
-        continue;
-      auto *ST = dyn_cast<StructType>(GEP->getSourceElementType());
-      if (!ST)
-        ST = dyn_cast_or_null<StructType>(
-            getCJPointeeType(GEP->getPointerOperand(), Access));
-      if (!ST || !ST->isSized())
-        continue;
-      uint64_t PayloadBytes = DL.getTypeAllocSize(ST).getFixedValue();
-      if (FieldOff > PayloadBytes || PayloadBytes - FieldOff < ObjectHeadSize)
-        continue;
-      Value *Base = GEP->getPointerOperand();
-      if (!Base->getType()->isPointerTy() ||
-          Base->getType()->getPointerAddressSpace() != 1 ||
-          isNonHeapOrNullBarrierRoot(Base))
-        continue;
-      APInt Off(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-      if (!GEP->accumulateConstantOffset(DL, Off) || Off.isNegative() ||
-          Off.uge(MaxZeroPageSafeOffset) ||
-          Off.getZExtValue() != ObjectHeadSize + FieldOff)
-        continue;
-      ensureInBoundsOperand(GEP, Access, SlotOpIdx);
-    } else if (TypeName.starts_with("ArrayLayout.")) {
+    if (getCJArrayElementType(GEP->getSourceElementType())) {
       if (!GEP->isInBounds())
         continue;
       auto *Outer = dyn_cast<GetElementPtrInst>(GEP->getPointerOperand());
@@ -694,9 +655,7 @@ static bool markInObjectBarrierGEPs(Function &F) {
           Outer->getPointerAddressSpace() != 1)
         continue;
       Value *Base = Outer->getPointerOperand();
-      if (!Base->getType()->isPointerTy() ||
-          Base->getType()->getPointerAddressSpace() != 1 ||
-          isNonHeapOrNullBarrierRoot(Base))
+      if (Owner != Base)
         continue;
       APInt Off(DL.getIndexTypeSizeInBits(Outer->getType()), 0);
       if (!Outer->accumulateConstantOffset(DL, Off) ||
@@ -723,7 +682,7 @@ static bool markInObjectBarrierGEPs(Function &F) {
         Access->setOperand(SlotOpIdx, InnerClone);
       }
       Changed = true;
-    } else if (TypeName.starts_with("record.")) {
+    } else {
       if (GEP->isInBounds())
         continue;
       auto *ST = dyn_cast<StructType>(GEP->getSourceElementType());
@@ -736,10 +695,7 @@ static bool markInObjectBarrierGEPs(Function &F) {
       if (FieldOff > RecordBytes || RecordBytes - FieldOff < ObjectHeadSize)
         continue;
       Value *Base = GEP->getPointerOperand();
-      if ((CI && Base != cangjie::getBaseObj(CI)) ||
-          !Base->getType()->isPointerTy() ||
-          Base->getType()->getPointerAddressSpace() != 1 ||
-          isNonHeapOrNullBarrierRoot(Base))
+      if (Owner != Base)
         continue;
       APInt Off(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
       if (!GEP->accumulateConstantOffset(DL, Off) || Off.isNegative() ||

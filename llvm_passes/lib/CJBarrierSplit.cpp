@@ -33,6 +33,7 @@
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Scalar.h"
+#include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 #include <cstdint>
 
@@ -351,7 +352,7 @@ public:
       SrcCast = IRB.CreateBitCast(SrcPtr, Int8AS1Ty);
       if (keepsIntrinsicBaseObj(BaseObj, SrcPtr)) {
         Function *Callee =
-            Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcread_ref);
+            getOrInsertCJBarrier(M, Intrinsic::cj_gcread_ref);
         ReadRef = IRB.CreateCall(Callee, {BaseObj, SrcCast});
       } else {
         ReadRef = IRB.CreateLoad(Int8AS1Ty, SrcCast);
@@ -360,7 +361,7 @@ public:
     } else {
       SrcCast = IRB.CreateBitCast(SrcPtr, IRB.getPtrTy());
       Function *Callee =
-          Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcread_static_ref);
+          getOrInsertCJBarrier(M, Intrinsic::cj_gcread_static_ref);
       ReadRef = IRB.CreateCall(Callee, {SrcCast});
     }
 
@@ -402,7 +403,7 @@ public:
       // the holder's Reference type.
       if (keepsIntrinsicBaseObj(BaseObj, DstPtr)) {
         Function *Callee =
-            Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcwrite_ref);
+            getOrInsertCJBarrier(M, Intrinsic::cj_gcwrite_ref);
         WriteRef = IRB.CreateCall(
             Callee, {LI, BaseObj, DstCast, IRB.getInt32(GCWriteRef::Strong)});
       } else {
@@ -414,7 +415,7 @@ public:
     } else {
       DstCast = IRB.CreateBitCast(DstPtr, IRB.getPtrTy());
       Function *Callee =
-          Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gcwrite_static_ref);
+          getOrInsertCJBarrier(M, Intrinsic::cj_gcwrite_static_ref);
       WriteRef = IRB.CreateCall(Callee, {LI, DstCast});
     }
     WriteRef->setDebugLoc(Barrier->getDebugLoc());

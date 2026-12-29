@@ -11,12 +11,16 @@
 // Fill Cangjie Metadata for global varible such as TypeInfo and ReflectionInfo.
 //
 //===----------------------------------------------------------------------===//
+#include "cjcj/CJLayouts.h"
+#include "cjcj/CJDirectRuntime.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
+#include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/IR/Attributes.h"
+#include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
@@ -33,56 +37,20 @@ using namespace llvm;
 namespace {
 const char *CFileKlassStr = "CFileKlass";
 
-static bool isMetadataQuery(StringRef Name) {
-  return StringSwitch<bool>(Name)
+// Only direct header/TypeInfo reads qualify for argmem:read. For example,
+// IsFunction follows the super pointer and reflection walks separate tables.
+// The native loader ABI also passes addresses as integers and updates caches.
+static bool isMetadataQueryPointer(const Function &F) {
+  if (F.isVarArg() || F.arg_size() != 1 || !F.getArg(0)->getType()->isPointerTy())
+    return false;
+  return StringSwitch<bool>(F.getName())
       .Cases({"CJ_MCC_GetObjClass", "CJ_MCC_GetTypeForAny"}, true)
       .Cases({"CJ_MCC_GetTypeName", "CJ_MCC_GetTypeArgs"}, true)
-      .Cases({"CJ_MCC_GetSuperTypeInfo", "CJ_MCC_GetNumOfFunctionSignatureTypes"},
-             true)
-      .Cases({"CJ_MCC_GetFunctionSignatureTypes", "CJ_MCC_GetTypeInfoModifier"},
-             true)
-      .Cases({"CJ_MCC_GetQualifiedNameLength", "CJ_MCC_GetNumOfInstanceMethodInfos"},
-             true)
-      .Cases({"CJ_MCC_GetInstanceMethodInfo", "CJ_MCC_GetNumOfStaticMethodInfos"},
-             true)
-      .Cases({"CJ_MCC_GetStaticMethodInfo", "CJ_MCC_GetMethodName"}, true)
-      .Cases({"CJ_MCC_GetMethodModifier", "CJ_MCC_MethodEntryPointIsNull"}, true)
-      .Cases({"CJ_MCC_GetNumOfActualParameters", "CJ_MCC_GetNumOfGenericParameters"},
-             true)
-      .Cases({"CJ_MCC_GetGenericParameterInfo", "CJ_MCC_GetInstanceFieldModifier"},
-             true)
-      .Cases({"CJ_MCC_GetInstanceFieldType", "CJ_MCC_GetStaticFieldModifier"}, true)
-      .Cases({"CJ_MCC_GetStaticFieldType", "CJ_MCC_GetParameterName"}, true)
-      .Cases({"CJ_MCC_GetParameterIndex", "CJ_MCC_GetParameterType"}, true)
-      .Cases({"CJ_MCC_GetNumOfEnumConstructorInfos", "CJ_MCC_GetEnumConstructorInfo"},
-             true)
-      .Cases({"CJ_MCC_GetEnumConstructorName", "CJ_MCC_IsInterface"}, true)
+      .Case("CJ_MCC_GetSuperTypeInfo", true)
       .Cases({"CJ_MCC_IsClass", "CJ_MCC_IsPrimitive", "CJ_MCC_IsStruct"}, true)
-      .Cases({"CJ_MCC_IsGeneric", "CJ_MCC_IsTuple", "CJ_MCC_IsFunction"}, true)
-      .Cases({"CJ_MCC_IsEnum", "CJ_MCC_IsBox"}, true)
+      .Cases({"CJ_MCC_IsGeneric", "CJ_MCC_IsTuple", "CJ_MCC_IsInterface"}, true)
+      .Case("CJ_MCC_IsEnum", true)
       .Default(false);
-}
-
-static bool isMetadataQueryPointer(const Function &F) {
-  StringRef Name = F.getName();
-  // These legacy aliases expose caller-provided output storage. Keep them
-  // conservative even when their mangled rt_loader implementations are
-  // recognized as metadata queries.
-  if (Name == "CJ_MCC_GetQualifiedName" ||
-      Name == "CJ_MCC_GetInstanceFieldName" ||
-      Name == "CJ_MCC_GetStaticFieldName")
-    return false;
-  if (!isMetadataQuery(Name) && !Name.starts_with("_CN6rt_obj") &&
-      !Name.starts_with("rtObj") && !Name.starts_with("_CN9rt_loader") &&
-      !Name.starts_with("loaderGet"))
-    return false;
-  // loaderGetQualifiedName and the field-name helpers receive an output
-  // buffer. Keep those write-capable entry points conservative; the remaining
-  // loader queries have only scalar arguments after their TypeInfo pointer.
-  for (unsigned ArgNo = 1; ArgNo < F.arg_size(); ++ArgNo)
-    if (F.getFunctionType()->getParamType(ArgNo)->isPointerTy())
-      return false;
-  return true;
 }
 
 static bool isCjAllocator(StringRef Name) {
@@ -97,6 +65,83 @@ static bool isCjAllocator(StringRef Name) {
       .Cases({"CJ_MCC_NewArray32", "CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"}, true)
       .Case("CJ_MCC_NewArrayGeneric", true)
       .Default(false);
+}
+
+// Both imported declarations and individual calls can carry stronger
+// attributes than the runtime implements. A call-site memory effect is
+// intersected with the callee's, so clearing just one is insufficient.
+static bool sanitizeEffects(Function &F) {
+  using namespace cjcj::direct_runtime;
+  StringRef Name = F.getName();
+  auto Matches = [Name](const Entry &E) {
+    return E.Native == Name || E.Legacy == Name;
+  };
+  bool Barrier = Name.starts_with("llvm.cj.gcread.") ||
+                 Name.starts_with("llvm.cj.gcwrite.") ||
+                 Name.starts_with("llvm.cj.array.copy.") ||
+                 Name.starts_with("llvm.cj.assign.") ||
+                 Name.starts_with("llvm.cj.maybe.local.write.") ||
+                 Name.starts_with("llvm.cj.demode.write.") ||
+                 Name.starts_with("llvm.cj.atomic.") ||
+                 Name == "llvm.cj.copy.struct.field" ||
+                 Name == "CJ_MCC_CopyStructField" ||
+                 any_of(Generics, Matches) || any_of(Barriers, Matches);
+  bool Lookup = isMetadataQueryPointer(F) || any_of(Queries, Matches) ||
+                Name == "llvm.cj.get.type.info" ||
+                Name == "llvm.cj.get.vtable.func" ||
+                Name == "llvm.cj.get.mtable.func" ||
+                Name == "llvm.cj.get.mtable.func.outertype" ||
+                Name == "llvm.cj.get.method.outertype" ||
+                Name == "llvm.cj.is.subtype" || Name == "CJ_MCC_IsFunction" ||
+                Name.starts_with("llvm.cj.is.tupletype.of");
+  bool MayThrow = isCjAllocator(Name) || Name.starts_with("CJ_MCC_New") ||
+                  Name.starts_with("CJ_MCC_Throw") ||
+                  Name.starts_with("llvm.cj.division.check.") ||
+                  Name == "llvm.cj.throw.exception" ||
+                  Name == "llvm.cj.pre.initialize.package" ||
+                  Name == "CJ_MRT_PreInitializePackage";
+  bool Safepoint = cjIntrinsicLowersToSafepointCapableCall(F.getIntrinsicID()) ||
+                   Name == "CJ_MCC_InvokeGC" ||
+                   Name == "CJ_MCC_HandleSafepoint" ||
+                   F.hasFnAttribute("gc-safepoint");
+  if (!Barrier && !Lookup && !MayThrow && !Safepoint)
+    return false;
+
+  AttributeMask Effects, Params;
+  // Even a read barrier can heal a slot or observe a collector phase change.
+  // Neither argmem nor inaccessiblemem alone covers these effects.
+  for (auto K : {Attribute::Memory, Attribute::NoSync, Attribute::Speculatable,
+                 Attribute::NoFree})
+    Effects.addAttribute(K);
+  // declareCJRuntimeFunc still emits this legacy string for allocators.
+  Effects.addAttribute("argmemonly");
+  if (!Barrier)
+    Effects.addAttribute(Attribute::WillReturn);
+  if (MayThrow) {
+    Effects.addAttribute(Attribute::NoUnwind);
+    Effects.addAttribute(Attribute::AllocKind);
+    if (Name != "CJ_MCC_NewObject")
+      Effects.addAttribute(Attribute::AllocSize);
+  }
+  for (auto K : {Attribute::ReadNone, Attribute::ReadOnly, Attribute::WriteOnly,
+                 Attribute::NoAlias})
+    Params.addAttribute(K);
+
+  auto Clear = [&](auto &Site) {
+    AttributeList Before = Site.getAttributes();
+    Site.removeFnAttrs(Effects);
+    if (Barrier || Lookup) {
+      Site.removeRetAttr(Attribute::NoAlias);
+      for (unsigned I = 0; I < Site.arg_size(); ++I)
+        Site.removeParamAttrs(I, Params);
+    }
+    return Before != Site.getAttributes();
+  };
+  bool Changed = Clear(F);
+  for (Use &U : F.uses())
+    if (auto *CB = dyn_cast<CallBase>(U.getUser()); CB && CB->isCallee(&U))
+      Changed |= Clear(*CB);
+  return Changed;
 }
 
 static bool isAllocSizeSafeRuntime(StringRef Name) {
@@ -122,7 +167,7 @@ static bool addCaptureAndReadonly(Function &F, unsigned ArgNo) {
 }
 
 static bool annotateLLVM23Attributes(Module &M) {
-  bool Changed = false;
+  bool Changed = sanitizeCJRuntimeEffects(M);
   LLVMContext &C = M.getContext();
   const MemoryEffects QueryEffects =
       MemoryEffects::argMemOnly(ModRefInfo::Ref);
@@ -138,7 +183,8 @@ static bool annotateLLVM23Attributes(Module &M) {
 
     StringRef Name = F.getName();
     const bool DeclarationOnly = F.isDeclaration();
-    const bool Query = DeclarationOnly && isMetadataQueryPointer(F);
+    const bool Query = DeclarationOnly && !F.hasFnAttribute("gc-safepoint") &&
+                       isMetadataQueryPointer(F);
     if (Query) {
       if (F.getMemoryEffects() != QueryEffects) {
         F.setMemoryEffects(QueryEffects);
@@ -178,7 +224,8 @@ static bool annotateLLVM23Attributes(Module &M) {
         Changed |= addCaptureAndReadonly(F, ArgNo);
     }
 
-    if (!isCjAllocator(Name))
+    if (!DeclarationOnly || !isCjAllocator(Name) ||
+        !isGCPointerType(F.getReturnType()))
       continue;
 
     // allockind("alloc") lets InstCombine delete an unused call even when
@@ -191,7 +238,7 @@ static bool annotateLLVM23Attributes(Module &M) {
     // The object lowering pass rewrites arg 1 to the aligned total allocation
     // size before the optimizer sees the runtime declaration. Array lowering
     // has a poison slow-path size operand, so it deliberately gets no allocsize.
-    if (DeclarationOnly && isAllocSizeSafeRuntime(Name) && F.arg_size() > 1 &&
+    if (isAllocSizeSafeRuntime(Name) && F.arg_size() > 1 &&
         F.getFunctionType()->getParamType(1)->isIntegerTy() &&
         !F.hasFnAttribute(Attribute::AllocSize)) {
       F.addFnAttr(Attribute::getWithAllocSizeArgs(C, 1, std::nullopt));
@@ -202,18 +249,38 @@ static bool annotateLLVM23Attributes(Module &M) {
 }
 } // namespace
 
+bool llvm::sanitizeCJRuntimeEffects(Module &M) {
+  bool Changed = false;
+  for (Function &F : M)
+    if (F.isDeclaration())
+      Changed |= sanitizeEffects(F);
+  return Changed;
+}
+
+// Scalarization and escape analysis can introduce a barrier declaration
+// after CJFillMetadata. Normalize it before exposing it to any optimizer.
+Function *llvm::getOrInsertCJBarrier(Module *M, Intrinsic::ID ID) {
+  if (auto *F = Intrinsic::getDeclarationIfExists(M, ID))
+    return F;
+  auto *F = Intrinsic::getOrInsertDeclaration(M, ID);
+  sanitizeEffects(*F);
+  return F;
+}
+
 // A module can use the runtime ABI through opaque pointer arguments alone.
 // In that case bitcode need not contain an identified TypeInfo type.
 StructType *llvm::getTypeInfoLayout(LLVMContext &C) {
-  if (auto *ST = StructType::getTypeByName(C, "TypeInfo"))
-    if (!ST->isOpaque())
-      return ST;
+  // Use the ABI layout even if an unrelated type kept the TypeInfo name.
   auto *P = PointerType::getUnqual(C);
   auto *I8 = Type::getInt8Ty(C);
   auto *I16 = Type::getInt16Ty(C);
   auto *I32 = Type::getInt32Ty(C);
-  return StructType::get(C, {P, I8, I8, I16, I32, P, I32, I8, I8, I16,
-                             P, P, P, P, P, P, P, P});
+  auto *ABI = StructType::get(C, {P, I8, I8, I16, I32, P, I32, I8, I8, I16,
+                                  P, P, P, P, P, P, P, P});
+  if (auto *ST = StructType::getTypeByName(C, "TypeInfo"))
+    if (!ST->isOpaque() && ABI->isLayoutIdentical(ST))
+      return ST;
+  return ABI;
 }
 
 StructType *llvm::getTypeLayoutType(GlobalVariable *GV) {
@@ -257,9 +324,10 @@ std::string llvm::getPrimitiveTypeName(Type *Ty) {
     return "array_float64";
   }
   if (Ty->isStructTy()) {
-    return Ty->getStructName().str();
+    return "cj.struct";
   }
-  report_fatal_error("Other type for array to adapt!");
+  // Unsupported element types get no TBAA tag.
+  return "";
 }
 
 const static DenseSet<StringRef> PrimitiveTypeInfo{
@@ -861,14 +929,13 @@ static GlobalVariable *getNameGlobal(Module &M, StringRef Name) {
 
 Constant *BaseInfo::createGlobalVal(std::string &Str, StringRef TypeName,
                                     SmallVectorImpl<Constant *> &BodyVec) {
-  StructType *ST = StructType::getTypeByName(C, TypeName);
-  if (!ST) {
-    SmallVector<Type *> TypeVec(BodyVec.size());
-    for (unsigned Idx = 0; Idx < BodyVec.size(); ++Idx) {
-      TypeVec[Idx] = BodyVec[Idx]->getType();
-    }
+  SmallVector<Type *> TypeVec;
+  for (Constant *Field : BodyVec)
+    TypeVec.push_back(Field->getType());
+  auto *ST = StructType::getTypeByName(C, TypeName);
+  if (!ST || ST->isOpaque() || ST->isPacked() ||
+      ST->elements() != ArrayRef<Type *>(TypeVec))
     ST = StructType::create(C, TypeVec, TypeName);
-  }
   return createReflectGV(M, Str, ST, BodyVec);
 }
 
@@ -959,9 +1026,8 @@ static void describeClassReceiver(Function &F, GlobalVariable *Owner) {
                         getUnderlyingObject(LI->getPointerOperand()) == Receiver;
         if (auto *Store = dyn_cast<StoreInst>(&I))
           if (auto *GEP = dyn_cast<GEPOperator>(Store->getPointerOperand()))
-            if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType()))
-              WritesElement |=
-                  ST->hasName() && ST->getName().starts_with("ArrayLayout");
+            WritesElement |= getCJArrayElementType(GEP->getSourceElementType()) &&
+                             GEP->getNumIndices() >= 3;
       }
     if (!ReadsField || !WritesElement)
       continue;
@@ -1274,7 +1340,8 @@ ReflectInfo::buildPackageInfoGV(std::string PackName) {
     TypeVec.push_back(Int8PtrTy);
 
   auto PkgInfoType = StructType::getTypeByName(C, PackName + ".pkgInfoType");
-  if (PkgInfoType == nullptr) {
+  if (!PkgInfoType || PkgInfoType->isOpaque() || PkgInfoType->isPacked() ||
+      PkgInfoType->elements() != ArrayRef<Type *>(TypeVec)) {
     PkgInfoType = StructType::create(C, TypeVec, PackName + ".pkgInfoType");
   }
   PackName += ".packageInfo";

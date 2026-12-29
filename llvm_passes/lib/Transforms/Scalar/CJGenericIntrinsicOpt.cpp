@@ -901,8 +901,7 @@ struct GenericCopyOpt {
       if (IID == Intrinsic::cj_assign_generic ||
           IID == Intrinsic::cj_gcread_generic) {
         assert(RS && "analysis error");
-        Callee = Intrinsic::getOrInsertDeclaration(CI->getModule(),
-                                           Intrinsic::cj_gcread_generic);
+        Callee = getOrInsertCJBarrier(CI->getModule(), Intrinsic::cj_gcread_generic);
         Args = {CI->getOperand(0), RB, RP, RS};
       } else if (IID == Intrinsic::cj_gcread_ref) {
         IRBuilder<> IRB(CI);
@@ -913,19 +912,16 @@ struct GenericCopyOpt {
       }
     } else {
       if (IID == Intrinsic::cj_assign_generic) {
-        Callee = Intrinsic::getOrInsertDeclaration(CI->getModule(),
-                                           Intrinsic::cj_assign_generic);
+        Callee = getOrInsertCJBarrier(CI->getModule(), Intrinsic::cj_assign_generic);
         Args = {CI->getOperand(0), RP, CI->getArgOperand(2)};
       } else if (IID == Intrinsic::cj_gcwrite_generic) {
         assert(CI->getArgOperand(3) == RS);
-        Callee = Intrinsic::getOrInsertDeclaration(CI->getModule(),
-                                           Intrinsic::cj_gcwrite_generic);
+        Callee = getOrInsertCJBarrier(CI->getModule(), Intrinsic::cj_gcwrite_generic);
         Args = {CI->getArgOperand(0), CI->getArgOperand(1), RP,
                 CI->getArgOperand(3)};
       } else if (IID == Intrinsic::cj_gcread_generic &&
                  isa<LoadInst>(getUnderlyingObject(Size, 0))) {
-        Callee = Intrinsic::getOrInsertDeclaration(CI->getModule(),
-                                           Intrinsic::cj_assign_generic);
+        Callee = getOrInsertCJBarrier(CI->getModule(), Intrinsic::cj_assign_generic);
         TI = getUnderlyingObject(
             cast<LoadInst>(getUnderlyingObject(Size, 0))->getPointerOperand());
         IRBuilder<> IRB(CI);

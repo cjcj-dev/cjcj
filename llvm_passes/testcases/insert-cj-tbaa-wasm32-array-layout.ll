@@ -39,9 +39,9 @@ define void @record_second_field(ptr %a, i32 %i, i64 %v) gc "cangjie" {
 }
 
 ; CHECK-DAG: [[PRIM]] = !{[[PRIMTY:![0-9]+]], [[I64:![0-9]+]], i64 8}
-; CHECK-DAG: [[PRIMTY]] = !{!"ArrayLayout.Int64", {{.*}}}
+; CHECK-DAG: [[PRIMTY]] = !{!"cj.struct", {{.*}}}
 ; CHECK-DAG: [[I64]] = !{!"i64", {{.*}}}
 ; CHECK-DAG: [[FIRST]] = !{[[RECTY:![0-9]+]], [[I32:![0-9]+]], i64 8}
-; CHECK-DAG: [[RECTY]] = !{!"ArrayLayout.R", {{.*}}}
+; CHECK-DAG: [[RECTY]] = !{!"cj.struct", {{.*}}}
 ; CHECK-DAG: [[I32]] = !{!"i32", {{.*}}}
 ; CHECK-DAG: [[SECOND]] = !{[[RECTY]], [[I64]], i64 16}

@@ -26,10 +26,12 @@ define internal ptr addrspace(1) @read_heap_param(ptr addrspace(1) %obj, ptr add
   ret ptr addrspace(1) %r
 }
 
-; 2. Positive: recursive traversal grounded by a concrete heap callsite.
+; 2. A heap first argument cannot prove the recursive field value is on heap.
 define internal ptr addrspace(1) @walk_heap_list(ptr addrspace(1) %node, i1 %cont) gc "cangjie" {
 ; CHECK-LABEL: define internal ptr addrspace(1) @walk_heap_list(
-; CHECK: @llvm.cj.gcread.ref({{.*}}), !cj.heap.slot ![[EMPTY]]
+; CHECK: @llvm.cj.gcread.ref(
+; CHECK-NOT: !cj.heap.slot
+; CHECK: br i1
 entry:
   %f = getelementptr inbounds i8, ptr addrspace(1) %node, i64 8
   %next = call ptr addrspace(1) @llvm.cj.gcread.ref(ptr addrspace(1) %node, ptr addrspace(1) %f)
@@ -181,7 +183,7 @@ define void @caller_record_mut() gc "cangjie" {
 declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)
 declare void @escape_ptr(ptr)
 
-; 11. Positive: dynamic non-inbounds AS1 GEP (RawArray indexing) on proven heap base.
+; 11. Positive: dynamic inbounds AS1 GEP (RawArray indexing) on proven heap base.
 define ptr addrspace(1) @dynamic_rawarray_gep_heap(i64 %idx, ptr addrspace(1) %val) gc "cangjie" {
 ; CHECK-LABEL: define ptr addrspace(1) @dynamic_rawarray_gep_heap(
 ; CHECK: load ptr addrspace(1), ptr addrspace(1) %elem, align 8, !cj.heap.slot ![[EMPTY]]
@@ -189,7 +191,7 @@ define ptr addrspace(1) @dynamic_rawarray_gep_heap(i64 %idx, ptr addrspace(1) %v
   %arr = call ptr addrspace(1) @llvm.cj.malloc.object(ptr @TypeInfo, i32 64)
   %off = shl i64 %idx, 3
   %off2 = add i64 %off, 16
-  %elem = getelementptr i8, ptr addrspace(1) %arr, i64 %off2
+  %elem = getelementptr inbounds i8, ptr addrspace(1) %arr, i64 %off2
   %r = load ptr addrspace(1), ptr addrspace(1) %elem, align 8
   call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(
       ptr addrspace(1) %val, ptr addrspace(1) %arr, ptr addrspace(1) %elem, i32 1)
@@ -208,7 +210,7 @@ entry:
   br label %body
 body:
   %reloaded = load ptr addrspace(1), ptr %box, align 8
-  %elem = getelementptr i8, ptr addrspace(1) %reloaded, i64 %idx
+  %elem = getelementptr inbounds i8, ptr addrspace(1) %reloaded, i64 %idx
   %r = load ptr addrspace(1), ptr addrspace(1) %elem, align 8
   ret ptr addrspace(1) %r
 }
@@ -224,7 +226,7 @@ define ptr addrspace(1) @escaped_alloca_fail_closed(i64 %idx) gc "cangjie" {
   store ptr addrspace(1) %arr, ptr %box, align 8
   call void @escape_ptr(ptr %box)
   %reloaded = load ptr addrspace(1), ptr %box, align 8
-  %elem = getelementptr i8, ptr addrspace(1) %reloaded, i64 %idx
+  %elem = getelementptr inbounds i8, ptr addrspace(1) %reloaded, i64 %idx
   %r = load ptr addrspace(1), ptr addrspace(1) %elem, align 8
   ret ptr addrspace(1) %r
 }

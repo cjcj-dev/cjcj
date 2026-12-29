@@ -19,6 +19,8 @@
 #include "llvm/IR/PassManager.h"
 
 namespace llvm {
+bool lowerCJCheckedFieldAccesses(Module &M);
+
 struct CJBarrierOpt : public PassInfoMixin<CJBarrierOpt> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const;
 };

@@ -382,7 +382,7 @@ struct SourcePropagationState {
 
   bool isKlassGlobal(GlobalVariable *GV) {
     auto *ST = dyn_cast<StructType>(GV->getValueType());
-    return ST && ST->hasName() && ST->getName().starts_with("TypeInfo");
+    return ST && ST->isSized() && GV->hasAttribute("CFileKlass");
   }
 
   bool isStackValueSrc(SetVector<Instruction *> &BaseStoreMemcpy) {

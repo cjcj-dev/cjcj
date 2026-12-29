@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "cjcj/CJLayouts.h"
 #include "cjcj/Transforms/Scalar/InsertCJTBAA.h"
 
 #include "llvm/ADT/APInt.h"
@@ -43,11 +44,6 @@
 
 using namespace llvm;
 using namespace cangjie;
-
-namespace llvm {
-} // namespace llvm
-
-static bool isUnnamedArrayLayout(StructType *ST);
 
 class TBAAProcessUnit {
 public:
@@ -131,11 +127,10 @@ static std::string getTypeString(Type *Ty) {
     return "pointer";
   } else if (auto AT = dyn_cast<ArrayType>(Ty)) {
     return getArrayName(AT);
-  } else if (auto ST = dyn_cast<StructType>(Ty)) {
-    if (ST->hasName()) {
-      return ST->getStructName().str();
-    }
-    return "";
+  } else if (Ty->isStructTy()) {
+    // MDBuilder uniques the fields and offsets. Different IRMover names for
+    // identical storage must not create disjoint struct-path alias classes.
+    return "cj.struct";
   }
   return "";
 }
@@ -388,10 +383,7 @@ static bool insertArrayLayoutMeta(TBAAProcessUnit &TBAAUnit, APInt &Offset,
 
 static bool IsArrayLayoutElement(TBAAProcessUnit &TBAAUnit,
                                  const StructLayout *SL, GEPOperator *GEP) {
-  assert(((TBAAUnit.SrcTy->hasName() &&
-           TBAAUnit.SrcTy->getStructName().starts_with("ArrayLayout.")) ||
-          (isUnnamedArrayLayout(TBAAUnit.SrcTy))) &&
-         "Src type should be array type");
+  assert(getCJArrayTail(TBAAUnit.SrcTy) && "expected array layout");
   if (TBAAUnit.DstTy == nullptr) {
     return false;
   }
@@ -428,6 +420,10 @@ static bool IsArrayLayoutElement(TBAAProcessUnit &TBAAUnit,
     // The indices of the GEP is 3, and the internal array of Arraylayout is a
     // record array, so we are accessing the first element of the xth record of
     // the record array.
+    auto *Record = cast<StructType>(Ty);
+    if (!Record->getNumElements() ||
+        Record->getElementType(0) != TBAAUnit.DstTy)
+      return false;
     SubOffset = 0;
     return insertArrayLayoutMeta(TBAAUnit, Offset, SubOffset);
   }
@@ -436,7 +432,7 @@ static bool IsArrayLayoutElement(TBAAProcessUnit &TBAAUnit,
   auto Index3 = dyn_cast<ConstantInt>(GEP->getOperand(4));
   StructType *ArrayET = dyn_cast<StructType>(
       TBAAUnit.SrcTy->getStructElementType(1)->getArrayElementType());
-  if (Index3 == nullptr || ArrayET == nullptr) {
+  if (!Index3 || !ArrayET || GEP->getResultElementType() != TBAAUnit.DstTy) {
     return false;
   }
   SubOffset = APInt(TBAAUnit.DL.getIndexSizeInBits(0u),
@@ -522,40 +518,6 @@ static bool getSrcTyAndOffset(TBAAProcessUnit &TBAAUnit, Value *OP,
   return false;
 }
 
-static bool isUnnamedArrayLayout(StructType *ST) {
-  // 2: ST is { %ArrayBase, [n x %xxx] } (with %ArrayBase possibly renamed by
-  // Full-LTO IRMover structural type unification).
-  if (ST->getStructNumElements() != 2) {
-    return false;
-  }
-  auto ET0 = dyn_cast<StructType>(ST->getStructElementType(0));
-  auto ET1 = dyn_cast<ArrayType>(ST->getStructElementType(1));
-  if (ET0 == nullptr || ET1 == nullptr || ET0->isOpaque()) {
-    return false;
-  }
-  if (ET0->hasName() && ET0->getStructName() == "ArrayBase") {
-    return true;
-  }
-  return (ET0->getStructNumElements() == 1 &&
-          ET0->getStructElementType(0)->isIntegerTy()) ||
-         (ET0->getStructNumElements() == 2 &&
-          ET0->getStructElementType(0)->isPointerTy() &&
-          ET0->getStructElementType(1)->isIntegerTy());
-}
-
-static bool preArrayLayout(TBAAProcessUnit &TBAAUnit) {
-  if (TBAAUnit.GEP == nullptr || TBAAUnit.SrcTy == nullptr) {
-    return false;
-  }
-  if (TBAAUnit.SrcTy->hasName()) {
-    return TBAAUnit.SrcTy->getStructName().starts_with("ArrayLayout.");
-  }
-  if (isUnnamedArrayLayout(TBAAUnit.SrcTy)) {
-    return true;
-  }
-  return false;
-}
-
 static bool tryToInsertTBAAForGEPGEP(TBAAProcessUnit &TBAAUnit) {
   auto *GEP = TBAAUnit.GEP;
   if (!GEP)
@@ -633,7 +595,8 @@ bool llvm::prepareCJTBAA(const DataLayout &DL, Instruction *I, Value *OP,
       !IsTBAAStruct) {
     return tryToInsertTBAAForGEPGEP(TBAAUnit);
   }
-  if (preArrayLayout(TBAAUnit)) {
+  if (GEP && GEP->getSourceElementType() == TBAAUnit.SrcTy &&
+      getCJArrayTail(TBAAUnit.SrcTy)) {
     if (IsArrayLayoutElement(TBAAUnit, DL.getStructLayout(TBAAUnit.SrcTy), GEP))
       return true;
     return tryToInsertTBAAForGEPGEP(TBAAUnit);

@@ -48,8 +48,11 @@ define i1 @cse_across_mtable_and_outer_ti(ptr addrspace(1) %obj, ptr %ti, ptr %i
   ret i1 %eq
 }
 
+declare ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32)
+
 ; 3. Positive: CSE across AS0 stack store when gcread.ref has !cj.heap.slot.
-define i1 @cse_across_stack_store_with_heap_slot(ptr addrspace(1) %obj) gc "cangjie" {
+define i1 @cse_across_stack_store_with_heap_slot(ptr %ti) gc "cangjie" {
+  %obj = call ptr addrspace(1) @CJ_MCC_NewObject(ptr %ti, i32 24)
 ; CHECK-LABEL: define i1 @cse_across_stack_store_with_heap_slot(
 ; CHECK: %r1 = call ptr addrspace(1) @llvm.cj.gcread.ref(
 ; CHECK: store i64 42, ptr %tmp

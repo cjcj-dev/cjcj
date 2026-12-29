@@ -32,6 +32,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/CJIRVerifier.h"
+#include "cjcj/CJDirectRuntime.h"
 #include "cjcj/CJSupport.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -41,11 +42,13 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CJIntrinsics.h"
 #include "llvm/IR/CJStructTypeGCInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/IR/Statepoint.h"
 #include "llvm/Support/CommandLine.h"
@@ -169,7 +172,9 @@ class InvariantVerifier {
 
   // State for the current function.
   Function *F = nullptr;
-  DenseMap<const Value *, SmallVector<int64_t, 4>> ReferenceSlots{};
+  mutable std::optional<DominatorTree> DT;
+  using SlotAccess = std::pair<int64_t, const Instruction *>;
+  DenseMap<const Value *, SmallVector<SlotAccess, 4>> ReferenceSlots{};
   DenseMap<const Instruction *, unsigned> Order{};
   DenseMap<const BasicBlock *, SmallVector<const Instruction *, 4>>
       Safepoints{};
@@ -185,6 +190,7 @@ public:
 
   void verify(Function &Fn, const TargetLibraryInfo &TLI) {
     F = &Fn;
+    DT.reset();
     ReferenceSlots.clear();
     Order.clear();
     Safepoints.clear();
@@ -229,7 +235,7 @@ private:
         Safepoints[I.getParent()].push_back(&I);
 
       if (isManagedAS1RefAccess(I)) {
-        recordSlot(getLoadStorePointerOperand(&I));
+        recordSlot(getLoadStorePointerOperand(&I), I);
         continue;
       }
       switch (CB ? CB->getIntrinsicID() : Intrinsic::not_intrinsic) {
@@ -237,7 +243,7 @@ private:
       case Intrinsic::cj_gcread_ref:
       case Intrinsic::cj_gcwrite_static_ref:
       case Intrinsic::cj_gcread_static_ref:
-        recordSlot(cangjie::getPointerArg(CB));
+        recordSlot(cangjie::getPointerArg(CB), I);
         break;
       default:
         break;
@@ -245,9 +251,64 @@ private:
     }
   }
 
-  void recordSlot(const Value *Ptr) {
+  void recordSlot(const Value *Ptr, const Instruction &Access) {
     Address Slot = decompose(Ptr, DL);
-    ReferenceSlots[Slot.Base].push_back(Slot.Offset);
+    ReferenceSlots[Slot.Base].emplace_back(Slot.Offset, &Access);
+  }
+
+  // StoreUnknownSizeManagedMemberValue uses the same destination for a
+  // reference, a boxed primitive word and a generic record. A barrier on
+  // the reference arm is not evidence about the primitive arm. Keep all
+  // typed layout evidence and require the same kind to guard each access.
+  bool isPrimitiveAlternative(const Instruction &Site,
+                              const Instruction &Access) const {
+    using namespace PatternMatch;
+    using namespace cangjie;
+    auto *Copy = dyn_cast<MemCpyInst>(&Site);
+    if (!Copy || Copy->isVolatile() || DL.getPointerSize(1) != 8 ||
+        !match(Copy->getLength(), m_SpecificInt(8)))
+      return false;
+    auto *Pred = Site.getParent()->getSinglePredecessor();
+    auto *Guard = Pred ? dyn_cast<CondBrInst>(Pred->getTerminator()) : nullptr;
+    if (!Guard || Guard->getSuccessor(0) != Site.getParent())
+      return false;
+    for (const Instruction &I : *Guard->getSuccessor(1)) {
+      auto *Gen = dyn_cast<IntrinsicInst>(&I);
+      if (!Gen || Gen->getIntrinsicID() != Intrinsic::cj_gcwrite_generic ||
+          Gen->getArgOperand(GCWriteGeneric::DstPtr) != Copy->getRawDest())
+        continue;
+      Value *Box = Gen->getArgOperand(GCWriteGeneric::SrcPtr);
+      Address Payload = decompose(Copy->getRawSource(), DL);
+      if (Payload.Base != Box || Payload.Offset != 8)
+        continue;
+      Value *Kind;
+      Value *Size = Gen->getArgOperand(GCWriteGeneric::Size);
+      auto Scalar = m_SpecificICmp(ICmpInst::ICMP_ULT, m_Value(Kind),
+                                   m_SpecificInt(20));
+      auto Word = m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(Size),
+                                 m_SpecificInt(8));
+      auto Present = m_SpecificICmp(ICmpInst::ICMP_NE, m_Specific(Box), m_Zero());
+      auto Plain = m_c_And(Present, m_c_And(Scalar, Word));
+      if (!match(Guard->getCondition(), Plain) || !Kind->getType()->isIntegerTy(8))
+        continue;
+      // Threading can separate the reference test from both accesses.
+      // Its true edge must dominate the evidence, including AS1 loads.
+      if (!DT)
+        DT.emplace(*F);
+      for (User *U : Kind->users()) {
+        if (!match(U, m_SpecificICmp(ICmpInst::ICMP_SLT, m_Specific(Kind),
+                                     m_Zero())))
+          continue;
+        for (User *Use : U->users()) {
+          auto *Br = dyn_cast<CondBrInst>(Use);
+          if (Br && DT->dominates(BasicBlockEdge(Br->getParent(),
+                                                Br->getSuccessor(0)),
+                                  Access.getParent()))
+            return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// Whether [Ptr, Ptr + Length) contains a reference slot according to a GEP
@@ -282,8 +343,10 @@ private:
     auto Slots = ReferenceSlots.find(Dest.Base);
     int64_t RefSize = DL.getPointerSize(1);
     return Slots != ReferenceSlots.end() &&
-           any_of(Slots->second, [&](int64_t Slot) {
-             return Slot < Dest.Offset + Length && Dest.Offset < Slot + RefSize;
+           any_of(Slots->second, [&](const SlotAccess &Entry) {
+             auto [Slot, Access] = Entry;
+             return Slot < Dest.Offset + Length && Dest.Offset < Slot + RefSize &&
+                    !isPrimitiveAlternative(Site, *Access);
            });
   }
 
@@ -360,6 +423,32 @@ private:
            });
   }
 
+  // DirectRuntimeLeaves converts generic barrier addresses to UInt64 after
+  // relocation. Only the pointer positions of the exact native leaf ABI
+  // consume those addresses synchronously. A leaf alone can still capture.
+  bool isDirectBarrierAddress(const Use &U) const {
+    auto *CB = dyn_cast<CallBase>(U.getUser());
+    if (!CB || !HasStatepoints || Stage == CJIRVerifyStage::PreStatepoint ||
+        !CB->isArgOperand(&U) || !cjcj::direct_runtime::enabled(*F->getParent()))
+      return false;
+    const Function *Leaf = CB->getCalledFunction();
+    if (!Leaf || !Leaf->isDeclaration() || !Leaf->hasCangjieGC() ||
+        !Leaf->hasFnAttribute("gc-leaf-function") ||
+        Leaf->hasFnAttribute("gc-safepoint") || CB->hasFnAttr("cj2c") ||
+        CB->getCallingConv() != CallingConv::C ||
+        Leaf->getCallingConv() != CallingConv::C || Leaf->isVarArg() ||
+        !CB->getType()->isIntegerTy(64) ||
+        !all_of(CB->args(), [](const Use &A) {
+          return A->getType()->isIntegerTy(64);
+        }))
+      return false;
+    for (const auto &Entry : cjcj::direct_runtime::Generics)
+      if (Leaf->getName() == Entry.Native &&
+          Entry.Signature.size() == CB->arg_size() + 1)
+        return Entry.Signature[1 + CB->getArgOperandNo(&U)] == 'p';
+    return false;
+  }
+
   /// Follow the integer copy of a reference made by Root.
   bool isTransientAddress(const Instruction *Root) const {
     SmallPtrSet<const Instruction *, 8> Seen;
@@ -368,13 +457,14 @@ private:
       const Instruction *I = Worklist.pop_back_val();
       if (!Seen.insert(I).second)
         continue;
-      for (const User *U : I->users()) {
-        auto *UI = cast<Instruction>(U);
+      for (const Use &U : I->uses()) {
+        auto *UI = cast<Instruction>(U.getUser());
         if (UI->getParent() != Root->getParent() || crossesSafepoint(Root, UI))
           return false;
         // checkIntegerCasts covers a cast back to a managed reference. Any
         // other pointer is one more copy that the collector does not see.
-        if (isa<ICmpInst>(UI) ||
+        if ((I == Root && isa<PtrToIntInst>(I) && isDirectBarrierAddress(U)) ||
+            isa<ICmpInst>(UI) ||
             (isa<IntToPtrInst>(UI) && isGCPtrOrVector(UI->getType())))
           continue;
         if (!isa<BinaryOperator>(UI) && !isa<CastInst>(UI) &&

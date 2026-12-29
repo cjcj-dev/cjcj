@@ -21,6 +21,7 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/PassManager.h"
 
 namespace llvm {
@@ -279,6 +280,8 @@ constexpr uint32_t SyncSize = 168;
 constexpr uint32_t MaxAllocaObj = 10000;
 constexpr uint32_t MaxArrayFast = 16 * 1024; // 16kb (< 64 KiB LARGE_ARRAY_INIT_SEGMENT_SIZE)
 
+bool sanitizeCJRuntimeEffects(Module &M);
+Function *getOrInsertCJBarrier(Module *M, Intrinsic::ID ID);
 StructType *getTypeInfoLayout(LLVMContext &C);
 StructType *getTypeLayoutType(GlobalVariable *GV);
 std::string getPrimitiveTypeName(Type *Ty);

@@ -185,11 +185,11 @@ static bool isFreshAllocCall(const CallBase *CB) {
          Name == "CJ_MCC_NewLocalArrayGeneric";
 }
 
-enum class FreshZgcAllocKind { Object, Array, Unknown };
+enum class FreshZgcAllocKind { Object, Array };
 
-// Unlike the broader allocation fact above, this predicate is only for the
-// store-good fast path. Local-region objects are native-memory roots and must
-// never be treated as ZGC heap allocations here.
+// Freshness alone (including "cj-heapmalloc") does not prove ZGC range
+// membership. Local-region objects are native roots. NewPinnedObject, on
+// the other hand, uses pinned pages in the ZGC heap.
 static std::optional<FreshZgcAllocKind>
 isFreshZgcHeapAllocCall(const CallBase *CB) {
   if (!CB || !isGCPointerType(CB->getType()))
@@ -225,10 +225,6 @@ isFreshZgcHeapAllocCall(const CallBase *CB) {
       Name == "CJ_MCC_NewAndInitEnumTupleObject" ||
       Name == "CJ_MCC_NewGenericObject")
     return FreshZgcAllocKind::Object;
-  if (Callee->hasFnAttribute("cj-heapmalloc"))
-    // The attribute identifies a heap allocator but not object versus array;
-    // the caller therefore uses the larger array-header lower bound.
-    return FreshZgcAllocKind::Unknown;
   return std::nullopt;
 }
 
@@ -1254,27 +1250,6 @@ static Value *stripBitCastsAndSameObjRelocs(Value *V) {
   return V;
 }
 
-static bool isNonClobberingHelperCall(const CallBase *CB) {
-  const Function *Callee = CB->getCalledFunction();
-  if (!Callee)
-    return false;
-  StringRef Name = Callee->getName();
-  // Compiler-inserted GC safepoint polls and stack checks never modify user
-  // global slots; CJRewriteStatepoint runs immediately after CJBarrierOpt and
-  // automatically relocates all live SSA addrspace(1) values across polls.
-  if (Name == "CJ_MCC_HandleSafepoint" || Name == "CJ_MCC_StackCheck" ||
-      Callee->hasFnAttribute("gc-safepoint"))
-    return true;
-  // Pure object/array allocators only allocate/zero fresh objects and never
-  // write user globals.
-  if (isFreshAllocCall(CB))
-    return true;
-  if (Name == "CJ_MCC_IsSubType" || Name == "CJ_MCC_IsTupleTypeOf" ||
-      Name == "CJ_MCC_IsInstanceOf")
-    return true;
-  return false;
-}
-
 static bool isValueKnownNonNull(Value *V) {
   V = stripBitCastsAndSameObjRelocs(V);
   if (auto *I = dyn_cast<Instruction>(V))
@@ -1402,12 +1377,9 @@ static bool mayClobberStaticSlot(const Instruction &I, const GlobalSlotKey &Key,
     return !isPtrDisjointFromStaticSlot(SI->getPointerOperand(), Key, DL,
                                         StoreSize);
   }
-  if (!I.mayWriteToMemory())
-    return false;
-
   const auto *CB = dyn_cast<CallBase>(&I);
   if (!CB)
-    return true;
+    return I.mayWriteToMemory();
   if (CB->isInlineAsm())
     return true;
 
@@ -1482,17 +1454,15 @@ static bool mayClobberStaticSlot(const Instruction &I, const GlobalSlotKey &Key,
     case Intrinsic::cj_atomic_compare_swap:
       return true;
     default:
-      if (isFreshAllocCall(CB))
-        return false;
-      return !(CB->doesNotAccessMemory() || CB->onlyReadsMemory());
+      return CB->getCalledFunction()->getName().starts_with("llvm.cj.") ||
+             !CB->onlyReadsMemory();
     }
   }
 
-  if (isNonClobberingHelperCall(CB))
-    return false;
-  if (CB->doesNotAccessMemory() || CB->onlyReadsMemory())
-    return false;
-  return true;
+  // A readonly mutator call can still stop for collection. Only a leaf
+  // with no writes lets the current read cross the call.
+  return !CB->hasFnAttr("gc-leaf-function") || CB->hasFnAttr("gc-safepoint") ||
+         !CB->onlyReadsMemory();
 }
 
 static bool dominatesPhiEdge(const Instruction *DefI, BasicBlock *Pred,
@@ -2324,13 +2294,32 @@ static bool hasNonHeapSlotOrigin(const Value *Slot) {
   return false;
 }
 
+static std::pair<Value *, Value *> getManagedFieldAccess(Instruction &I) {
+  using namespace cangjie;
+  if (isManagedAS1RefAccess(I))
+    return {getLoadStorePointerOperand(&I), nullptr};
+  if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::cj_gcread_ref:
+    case Intrinsic::cj_gcread_weakref:
+      return {II->getArgOperand(GCReadRef::FieldPtr),
+              II->getArgOperand(GCReadRef::BaseObj)};
+    case Intrinsic::cj_gcwrite_ref:
+      return {II->getArgOperand(GCWriteRef::FieldPtr),
+              II->getArgOperand(GCWriteRef::BaseObj)};
+    default:
+      break;
+    }
+  }
+  return {nullptr, nullptr};
+}
+
 // Post-PEA whole-module managed-heap provenance propagation.
 //
 // CJPartialEscapeAnalysis has already run before CJBarrierOpt, so any object
-// promoted to the stack is already an AllocaInst + addrspacecast and every
-// @local allocation is malloc.local / CJ_MCC_NewLocal*. Any remaining
-// non-local heap allocation, static ref root, or field loaded from a proven
-// managed-heap slot can only refer to a ZGC managed-heap object.
+// promoted to the stack is already an AllocaInst + addrspacecast. Only
+// allocations ground the proof. Even a proven heap slot can contain a
+// reference to native storage, e.g. a string literal's backing data.
 //
 // For call-site-closed local functions (internal/private, non-vararg, every
 // use is a direct CallBase callee with matching arity) and exact-definition
@@ -2338,9 +2327,6 @@ static bool hasNonHeapSlotOrigin(const Value *Slot) {
 // concrete-leaf grounding, then attach `!cj.heap.slot !{}` to proven
 // managed-heap accesses so LLVM CJBarrierLowering elides emitReservedHeapSlot.
 static bool propagateManagedHeapSlotMetadata(Module &M) {
-  if (!EnableHeapParamProvenance)
-    return false;
-
   const DataLayout &DL = M.getDataLayout();
   DenseMap<const Function *, SmallVector<const CallBase *, 4>> DirectCalls;
   SmallPtrSet<const Argument *, 32> ProvenParams;
@@ -2404,10 +2390,6 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
       CandidateParams.push_back(&Arg);
     }
   }
-
-  auto isValidHeapGEP = [&](const GEPOperator *GEP) {
-    return GEP->getPointerAddressSpace() == 1;
-  };
 
   DenseMap<const Function *, std::unique_ptr<DominatorTree>> FuncDTs;
   auto getDT = [&](const Function *F) -> const DominatorTree & {
@@ -2569,37 +2551,8 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
           SawConcreteLeaf = true;
           continue;
         }
-        if (const auto *II = dyn_cast<IntrinsicInst>(CB)) {
-          if (II->getIntrinsicID() == Intrinsic::ptrmask) {
-            Worklist.push_back(II->getArgOperand(0));
-            continue;
-          }
-          if (II->getMetadata(LLVMContext::MD_untrusted_ref))
-            return false;
-          switch (II->getIntrinsicID()) {
-          case Intrinsic::cj_gcread_static_ref:
-            if (II->arg_size() < 1 ||
-                !isa<GlobalVariable>(
-                    II->getArgOperand(0)->stripInBoundsOffsets()))
-              return false;
-            SawConcreteLeaf = true;
-            continue;
-          case Intrinsic::cj_gcread_ref:
-          case Intrinsic::cj_gcread_weakref: {
-            if (II->arg_size() < 2)
-              return false;
-            const Value *Slot = II->getArgOperand(cangjie::GCReadRef::FieldPtr);
-            if (II->getMetadata("cj.heap.slot") && !hasNonHeapSlotOrigin(Slot)) {
-              SawConcreteLeaf = true;
-              continue;
-            }
-            Worklist.push_back(Slot);
-            continue;
-          }
-          default:
-            return false;
-          }
-        }
+        if (isa<IntrinsicInst>(CB))
+          return false;
         const Function *Callee = CB->getCalledFunction();
         if (Callee && AllowedReturns.contains(Callee)) {
           if (UsedReturns)
@@ -2612,15 +2565,6 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
       if (const auto *LI = dyn_cast<LoadInst>(V)) {
         if (LI->getMetadata(LLVMContext::MD_untrusted_ref))
           return false;
-        if (isManagedAS1RefLoad(*LI)) {
-          const Value *Slot = LI->getPointerOperand();
-          if (LI->getMetadata("cj.heap.slot") && !hasNonHeapSlotOrigin(Slot)) {
-            SawConcreteLeaf = true;
-            continue;
-          }
-          Worklist.push_back(Slot);
-          continue;
-        }
         if (const Value *StoredVal = resolveUnescapedAllocaHeapStore(LI)) {
           Worklist.push_back(StoredVal);
           continue;
@@ -2629,7 +2573,9 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
       }
 
       if (const auto *GEP = dyn_cast<GEPOperator>(V)) {
-        if (!isValidHeapGEP(GEP))
+        // An arbitrary byte offset can leave the reservation. Freeze
+        // cannot be followed either: it can turn poison into any address.
+        if (!GEP->isInBounds() && !GEP->hasAllZeroIndices())
           return false;
         Worklist.push_back(GEP->getPointerOperand());
         continue;
@@ -2650,8 +2596,7 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
       }
 
       if (const auto *Op = dyn_cast<Operator>(V)) {
-        if (Op->getOpcode() == Instruction::BitCast ||
-            Op->getOpcode() == Instruction::Freeze) {
+        if (Op->getOpcode() == Instruction::BitCast) {
           Worklist.push_back(Op->getOperand(0));
           continue;
         }
@@ -2783,48 +2728,21 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
     if (F.isDeclaration() || F.empty() || !F.hasCangjieGC())
       continue;
     for (Instruction &I : instructions(F)) {
-      if (I.getMetadata("cj.heap.slot"))
+      auto [Slot, Owner] = getManagedFieldAccess(I);
+      if (isa<GetElementPtrInst, BitCastInst>(I) && I.getMetadata("cj.heap.slot"))
+        Slot = &I;
+      if (!Slot)
         continue;
-      if (auto *LI = dyn_cast<LoadInst>(&I)) {
-        if (!isManagedAS1RefLoad(*LI))
-          continue;
-        Value *Slot = LI->getPointerOperand();
-        if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Slot)) {
-          LI->setMetadata("cj.heap.slot", EmptyMD);
-          Changed = true;
-        }
-      } else if (auto *SI = dyn_cast<StoreInst>(&I)) {
-        if (!isManagedAS1RefStore(*SI))
-          continue;
-        Value *Slot = SI->getPointerOperand();
-        if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Slot)) {
-          SI->setMetadata("cj.heap.slot", EmptyMD);
-          Changed = true;
-        }
-      } else if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
-        Intrinsic::ID ID = II->getIntrinsicID();
-        if (ID == Intrinsic::cj_gcread_ref ||
-            ID == Intrinsic::cj_gcread_weakref) {
-          if (II->arg_size() < 2)
-            continue;
-          Value *Base = II->getArgOperand(cangjie::GCReadRef::BaseObj);
-          Value *Slot = II->getArgOperand(cangjie::GCReadRef::FieldPtr);
-          if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Base) &&
-              isGroundedHeapPtr(Slot)) {
-            II->setMetadata("cj.heap.slot", EmptyMD);
-            Changed = true;
-          }
-        } else if (ID == Intrinsic::cj_gcwrite_ref) {
-          if (II->arg_size() < 3)
-            continue;
-          Value *Base = II->getArgOperand(cangjie::GCWriteRef::BaseObj);
-          Value *Slot = II->getArgOperand(cangjie::GCWriteRef::FieldPtr);
-          if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Base) &&
-              isGroundedHeapPtr(Slot)) {
-            II->setMetadata("cj.heap.slot", EmptyMD);
-            Changed = true;
-          }
-        }
+      // Revalidate frontend annotations too: inlining and PEA may have
+      // exposed a non-heap base since the annotation was emitted.
+      bool Tagged = I.getMetadata("cj.heap.slot") != nullptr;
+      if (!Tagged && !EnableHeapParamProvenance)
+        continue;
+      bool Proven =
+          isGroundedHeapPtr(Slot) && (!Owner || isGroundedHeapPtr(Owner));
+      if (Proven != Tagged) {
+        I.setMetadata("cj.heap.slot", Proven ? EmptyMD : nullptr);
+        Changed = true;
       }
     }
   }
@@ -3158,4 +3076,111 @@ PreservedAnalyses CJBarrierOpt::run(Module &M, ModuleAnalysisManager &AM) const 
     return PreservedAnalyses::none();
   }
   return PreservedAnalyses::all();
+}
+
+// The SDK's CJBarrierLowering independently follows read results (even
+// through relocations) and can reuse the *source* slot's range decision.
+// Route dependent accesses to the checked leaf ABI after relocation instead.
+// Mixed global / record_mut roots need the backend's special owner tagging
+// and already prevent its heap-origin proof.
+static bool needsCheckedAccess(Value *Slot) {
+  SmallVector<Value *, 8> Worklist{Slot};
+  SmallPtrSet<Value *, 16> Seen;
+  bool FromRead = false;
+  while (!Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
+    if (!Seen.insert(V).second)
+      continue;
+    if (auto *PN = dyn_cast<PHINode>(V)) {
+      append_range(Worklist, PN->incoming_values());
+    } else if (auto *Sel = dyn_cast<SelectInst>(V)) {
+      Worklist.push_back(Sel->getTrueValue());
+      Worklist.push_back(Sel->getFalseValue());
+    } else if (auto *Reloc = dyn_cast<GCRelocateInst>(V)) {
+      Worklist.push_back(Reloc->getDerivedPtr());
+    } else if (auto *GEP = dyn_cast<GEPOperator>(V)) {
+      Worklist.push_back(GEP->getPointerOperand());
+    } else if (isa<BitCastOperator, FreezeInst>(V)) {
+      Worklist.push_back(cast<User>(V)->getOperand(0));
+    } else if (auto *LI = dyn_cast<LoadInst>(V)) {
+      FromRead |= isManagedAS1RefLoad(*LI);
+    } else if (auto *II = dyn_cast<IntrinsicInst>(V)) {
+      auto ID = II->getIntrinsicID();
+      FromRead |= ID == Intrinsic::cj_gcread_ref ||
+                  ID == Intrinsic::cj_gcread_weakref ||
+                  ID == Intrinsic::cj_gcread_static_ref;
+    } else if (isa<GlobalValue, AddrSpaceCastOperator>(V) ||
+               (isa<Argument>(V) && isCJMutThisArg(cast<Argument>(V)))) {
+      return false;
+    }
+  }
+  return FromRead;
+}
+
+bool llvm::lowerCJCheckedFieldAccesses(Module &M) {
+  using namespace cangjie;
+  const Triple &TT = M.getTargetTriple();
+  if (!TT.isAArch64() && TT.getArch() != Triple::x86_64)
+    return false;
+
+  SmallVector<Instruction *, 16> Accesses;
+  for (Function &F : M) {
+    if (F.isDeclaration() || !F.hasCangjieGC())
+      continue;
+    for (Instruction &I : instructions(F)) {
+      Value *Slot = getManagedFieldAccess(I).first;
+      if (Slot && needsCheckedAccess(Slot))
+        Accesses.push_back(&I);
+    }
+  }
+
+  for (Instruction *I : Accesses) {
+    IRBuilder<> B(I);
+    auto *II = dyn_cast<IntrinsicInst>(I);
+    auto ID = II ? II->getIntrinsicID() : Intrinsic::not_intrinsic;
+    bool Write = isa<StoreInst>(I) || ID == Intrinsic::cj_gcwrite_ref;
+    SmallVector<Value *, 3> Args;
+    unsigned Strength = GCWriteRef::Unknown;
+    if (II) {
+      for (unsigned N = 0; N < (Write ? 3u : 2u); ++N)
+        Args.push_back(II->getArgOperand(N));
+      if (Write && II->arg_size() == 4) {
+        Value *S = II->getArgOperand(GCWriteRef::Strength);
+        if (auto *Kind = dyn_cast<ConstantInt>(S))
+          Strength = Kind->getLimitedValue();
+      }
+    } else {
+      if (auto *SI = dyn_cast<StoreInst>(I)) {
+        Args.push_back(SI->getValueOperand());
+        Strength = SI->getCJStoreStrength();
+        if (Strength == GCWriteRef::Unknown)
+          Strength = GCWriteRef::Strong;
+      }
+      Args.push_back(ConstantPointerNull::get(B.getPtrTy(1)));
+      Args.push_back(getLoadStorePointerOperand(I));
+    }
+    StringRef Name = ID == Intrinsic::cj_gcread_weakref
+                         ? "CJ_MCC_ReadWeakRef"
+                         : "CJ_MCC_ReadRefField";
+    if (Write) {
+      Name = "CJ_MCC_WriteRefField";
+      if (Strength == GCWriteRef::Strong)
+        Name = "CJ_MCC_WriteRefField_Strong";
+      else if (Strength == GCWriteRef::NoKeepAlive)
+        Name = "CJ_MCC_WriteRefField_Weak";
+    }
+    SmallVector<Type *, 3> Types(Args.size(), B.getPtrTy(1));
+    auto *FT = FunctionType::get(I->getType(), Types, false);
+    if (auto *Existing = M.getFunction(Name))
+      if (Existing->getFunctionType() != FT ||
+          Existing->hasFnAttribute("gc-safepoint") ||
+          Existing->getCallingConv() != CallingConv::C)
+        report_fatal_error("Incompatible barrier ABI for " + Name);
+    auto *Leaf = M.declareCJRuntimeFunc(Name, FT, /*GCLeafFunc=*/true);
+    auto *Call = B.CreateCall(Leaf, Args);
+    Call->takeName(I);
+    I->replaceAllUsesWith(Call);
+    I->eraseFromParent();
+  }
+  return !Accesses.empty();
 }

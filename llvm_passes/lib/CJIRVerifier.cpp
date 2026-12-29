@@ -13,6 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "cjcj/CJLayouts.h"
 #include "cjcj/Transforms/Scalar/CJIRVerifier.h"
 #include "cjcj/CJSupport.h"
 
@@ -1028,7 +1029,7 @@ public:
                "Array copy GEP disagrees with the known array layout.", &Call);
         Type *Ty;
         if (Arg == ArrayCopy::DstObj || Arg == ArrayCopy::SrcObj) {
-          Ty = getArrayLayoutElementType(getCJPointeeType(Ptr));
+          Ty = getCJArrayElementType(getCJPointeeType(Ptr));
         } else {
           Ty = getUniqueArrayLayoutElementType(Ptr, true);
           if (!Ty)
@@ -2024,34 +2025,6 @@ private:
     return nullptr;
   }
 
-  static bool isArrayBaseHeader(const StructType *Base) {
-    if (!Base || Base->isOpaque())
-      return false;
-    if (Base->hasName() && Base->getName() == "ArrayBase")
-      return true;
-    // Full-LTO IRMover can structurally unify %ArrayBase with an isomorphic
-    // single-integer-field object layout (e.g., %"ObjLayout.default:Box").
-    return (Base->getNumElements() == 1 &&
-            Base->getElementType(0)->isIntegerTy()) ||
-           (Base->getNumElements() == 2 &&
-            Base->getElementType(0)->isPointerTy() &&
-            Base->getElementType(1)->isIntegerTy());
-  }
-
-  Type *getArrayLayoutElementType(Type *Ty) {
-    auto *Layout = getSizedStructType(Ty);
-    if (!Layout || !Layout->hasName() ||
-        !Layout->getName().starts_with("ArrayLayout.") ||
-        Layout->getNumElements() != 2)
-      return nullptr;
-    auto *Base = dyn_cast<StructType>(Layout->getElementType(0));
-    auto *Tail = dyn_cast<ArrayType>(Layout->getElementType(1));
-    if (!isArrayBaseHeader(Base) || !Tail ||
-        Tail->getNumElements() != 0)
-      return nullptr;
-    return Tail->getElementType();
-  }
-
   // Recover E from one unique
   //   %ArrayLayout.T = type { %ArrayBase, [0 x E] }
   // payload-selection GEP in a pointer-identity chain.  GEPs after the
@@ -2083,7 +2056,7 @@ private:
         auto *First = dyn_cast<ConstantInt>(GEP->getOperand(1));
         auto *Field = dyn_cast<ConstantInt>(GEP->getOperand(2));
         if (First && First->isZero() && Field && Field->isOne())
-          SelectedTy = getArrayLayoutElementType(GEP->getSourceElementType());
+          SelectedTy = getCJArrayElementType(GEP->getSourceElementType());
       }
 
       if (SelectedTy) {
@@ -2115,8 +2088,7 @@ private:
         return false;
       Ptr = GEP->getPointerOperand();
       auto *View = dyn_cast<StructType>(GEP->getSourceElementType());
-      if (!View || !View->hasName() ||
-          !View->getName().starts_with("ArrayLayout."))
+      if (!getCJArrayElementType(View))
         continue;
       Value *Base = getObjectBeforeHeader(Ptr);
       Value *Root = Base ? Base : Ptr;
@@ -2142,8 +2114,8 @@ private:
   }
 
   // Heap ArrayLayout element -> AS0 static alloca.  Canonical E comes from
-  // a (0,1,idx) GEP on a named ArrayLayout; [N x i8] carriers are admitted
-  // only through that named type.  Dual of zBarrierSet.inline.hpp:451-460
+  // a (0,1,idx) GEP on an ArrayLayout; [N x i8] carriers are admitted
+  // only through that layout.  Dual of zBarrierSet.inline.hpp:451-460
   // Raw::value_copy_in_heap when the oop map is empty.
   bool isPrimitiveArrayElementToStackTransfer(const MemTransferInst &Copy) {
     if (Copy.isVolatile())
@@ -2405,19 +2377,11 @@ private:
       if (!GEP)
         break;
       auto *ST = dyn_cast<StructType>(GEP->getSourceElementType());
-      if (ST && ST->hasName() && ST->getName().starts_with("ArrayLayout.") &&
-          GEP->getNumIndices() == 3) {
+      if (getCJArrayElementType(ST) && GEP->getNumIndices() == 3) {
         auto I = GEP->idx_begin();
         auto *Z = dyn_cast<ConstantInt>(I->get());
         auto *O = Z ? dyn_cast<ConstantInt>((++I)->get()) : nullptr;
-        auto *AT = ST->getNumElements() == 2
-                       ? dyn_cast<ArrayType>(ST->getElementType(1))
-                       : nullptr;
-        auto *AB = ST->getNumElements() == 2
-                       ? dyn_cast<StructType>(ST->getElementType(0))
-                       : nullptr;
-        if (Z && O && Z->isZero() && O->isOne() && AT &&
-            AT->getNumElements() == 0 && isArrayBaseHeader(AB)) {
+        if (Z && O && Z->isZero() && O->isOne()) {
           if (FoundSelector)
             return false;
           FoundSelector = true;
@@ -2991,7 +2955,7 @@ private:
     if (!Allocation || !Layout->isSized())
       return KnownCarrierRange::Unknown;
     if (Allocation->getIntrinsicID() == Intrinsic::cj_malloc_array) {
-      Type *Element = getArrayLayoutElementType(Layout);
+      Type *Element = getCJArrayElementType(Layout);
       if (!Element || !containsGCPtrType(Element))
         return KnownCarrierRange::Unknown;
       if (Invalid || (!DynamicOffset && Offset.isNegative()))
@@ -3412,12 +3376,7 @@ private:
       return false;
 
     auto *StringTy = dyn_cast<StructType>(StringGV->getValueType());
-    if (!StringTy || !StringTy->hasName() ||
-        StringTy->getName() != "record.std.core:String" ||
-        StringTy->getNumElements() != 3 ||
-        StringTy->getElementType(0) != PointerType::get(C, 1) ||
-        !StringTy->getElementType(1)->isIntegerTy(32) ||
-        !StringTy->getElementType(2)->isIntegerTy(32) || !StringTy->isSized())
+    if (!isCJViewLayout(StringTy, 32))
       return false;
     TypeSize StringSize = DL.getTypeAllocSize(StringTy);
     if (StringSize.isScalable() ||

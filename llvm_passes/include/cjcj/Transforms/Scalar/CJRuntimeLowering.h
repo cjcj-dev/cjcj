@@ -38,7 +38,7 @@ bool cjIntrinsicLowersToSafepointCapableCall(Intrinsic::ID ID);
 struct CJRuntimeLowering : public PassInfoMixin<CJRuntimeLowering> {
   /// LowerAll: lower every intrinsic (default, JIT and -passes=).
   /// DeferVTableFunc: pre-optimization run at -O2+; keep
-  ///   llvm.cj.get.vtable.func so EarlyCSE/GVN/LICM can CSE and hoist it.
+  ///   llvm.cj.get.vtable.func visible to devirtualization until late lowering.
   /// OnlyVTableFunc: post-optimization run lowering only the deferred
   ///   llvm.cj.get.vtable.func calls.
   enum class Mode { LowerAll, DeferVTableFunc, OnlyVTableFunc };

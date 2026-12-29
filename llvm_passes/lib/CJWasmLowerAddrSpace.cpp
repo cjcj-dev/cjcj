@@ -350,7 +350,7 @@ void AddrSpaceLowering::recordCopiedLayout(CallBase &CB) {
     else if (auto *GV = dyn_cast<GlobalVariable>(Base))
       T = GV->getValueType();
     auto *ST = dyn_cast_or_null<StructType>(T);
-    if (!ST || !ST->hasName() || !ST->isSized() || (Layout && Layout != ST) ||
+    if (!ST || !ST->isSized() || (Layout && Layout != ST) ||
         Size->getValue() !=
             M.getDataLayout().getTypeAllocSize(ST).getKnownMinValue())
       return;
