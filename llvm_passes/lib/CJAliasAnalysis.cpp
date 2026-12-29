@@ -176,12 +176,12 @@ getLocInfoForCJIntrinsics(const IntrinsicInst *II,
     break;
   case Intrinsic::cj_gcwrite_struct:
     Src = MemoryLocation::getCJMemTransferSource(II);
-    Dst = MemoryLocation::getForDest(II, TLI);
+    Dst = MemoryLocation::getForArgument(II, GCWriteStruct::Dst, TLI);
     Base = MemoryLocation::getAfter(getBaseObj(II));
     break;
   case Intrinsic::cj_gcread_struct:
     Src = MemoryLocation::getCJMemTransferSource(II);
-    Dst = MemoryLocation::getForDest(II, TLI);
+    Dst = MemoryLocation::getForArgument(II, GCReadStruct::Dst, TLI);
     Base = MemoryLocation::getAfter(getBaseObj(II));
     break;
   case Intrinsic::cj_gcwrite_generic:
@@ -251,7 +251,8 @@ ModRefInfo CJAAResult::getModRefInfo(const CallBase *Call,
             .value(),
         Loc, AAQI);
     auto DestAA = alias(
-        MemoryLocation::getForDest(Call, TLI).value(), Loc, AAQI);
+        MemoryLocation::getForArgument(Call, GCWriteStaticStruct::Dst, TLI),
+        Loc, AAQI);
     MRI = ModRefInfo::NoModRef;
     if (SrcAA != AliasResult::NoAlias)
       MRI |= ModRefInfo::Ref;
