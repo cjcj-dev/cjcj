@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 #include "cjcj/Transforms/Scalar/CJSimpleRangeAnalysis.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/MemoryLocation.h"
@@ -32,6 +33,7 @@
 #include "llvm/Transforms/Utils/SSAUpdater.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 #include <cstdint>
+#include <limits>
 
 using namespace llvm;
 static cl::opt<bool> EnableCJSimpleRA("enable-cj-simple-ra", cl::Hidden,
@@ -108,51 +110,70 @@ Value *CJSimpleRangeAnalysisPass::getIntRangeFromInitValue(
 }
 
 // Calculate the integer-valued difference of double V from its base value.
+// When CommonFMF is non-null, every traversed FP arithmetic step must allow
+// reassociation and CommonFMF accumulates the intersection of fast-math flags.
 Value *CJSimpleRangeAnalysisPass::getFPRangeFromInitValue(
-    Value *V, int64_t &Diff, SmallSet<Value *, 8> &Visited) {
+    Value *V, int64_t &Diff, SmallSet<Value *, 8> &Visited,
+    FastMathFlags *CommonFMF) {
   Value *OPLHS;
   if (!Visited.insert(V).second)
     return V;
   if (auto *Phi = dyn_cast<PHINode>(V)) {
     Value *OriginBV = nullptr;
     int64_t OriginDiff = Diff;
+    FastMathFlags MergedFMF = CommonFMF ? *CommonFMF : FastMathFlags();
     auto *L = LI->getLoopFor(Phi->getParent());
     if (L && L->getHeader() == Phi->getParent())
       return V;
     for (unsigned I = 0, E = Phi->getNumIncomingValues(); I != E; ++I) {
       int64_t TmpDiff = Diff;
-      auto *BV =
-          getFPRangeFromInitValue(Phi->getIncomingValue(I), TmpDiff, Visited);
+      FastMathFlags TmpFMF = CommonFMF ? *CommonFMF : FastMathFlags();
+      auto *BV = getFPRangeFromInitValue(Phi->getIncomingValue(I), TmpDiff,
+                                         Visited,
+                                         CommonFMF ? &TmpFMF : nullptr);
       if (!OriginBV) {
         OriginBV = BV;
         OriginDiff = TmpDiff;
+        MergedFMF = TmpFMF;
       } else if (OriginBV != BV || OriginDiff != TmpDiff) {
         return V;
+      } else if (CommonFMF) {
+        MergedFMF &= TmpFMF;
       }
     }
     if (!OriginBV)
       return V;
     Diff = OriginDiff;
+    if (CommonFMF)
+      *CommonFMF = MergedFMF;
     return OriginBV;
   }
   using namespace PatternMatch;
   ConstantFP *OPConstFP;
-  if (match(V, m_FAdd(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
-    std::pair<bool, int64_t> Parsed = getValidFPConstantInteger(OPConstFP);
-    int64_t Next;
-    if (Parsed.first && !AddOverflow(Diff, Parsed.second, Next) &&
-        Next >= INT32_MIN && Next <= INT32_MAX) {
-      Diff = Next;
-      return getFPRangeFromInitValue(OPLHS, Diff, Visited);
+  if (auto *BO = dyn_cast<BinaryOperator>(V)) {
+    if (CommonFMF && !BO->hasAllowReassoc())
+      return V;
+    if (match(BO, m_FAdd(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
+      std::pair<bool, int64_t> Parsed = getValidFPConstantInteger(OPConstFP);
+      int64_t Next;
+      if (Parsed.first && !AddOverflow(Diff, Parsed.second, Next) &&
+          Next >= INT32_MIN && Next <= INT32_MAX) {
+        Diff = Next;
+        if (CommonFMF)
+          *CommonFMF &= BO->getFastMathFlags();
+        return getFPRangeFromInitValue(OPLHS, Diff, Visited, CommonFMF);
+      }
     }
-  }
-  if (match(V, m_FSub(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
-    std::pair<bool, int64_t> Parsed = getValidFPConstantInteger(OPConstFP);
-    int64_t Next;
-    if (Parsed.first && !SubOverflow(Diff, Parsed.second, Next) &&
-        Next >= INT32_MIN && Next <= INT32_MAX) {
-      Diff = Next;
-      return getFPRangeFromInitValue(OPLHS, Diff, Visited);
+    if (match(BO, m_FSub(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
+      std::pair<bool, int64_t> Parsed = getValidFPConstantInteger(OPConstFP);
+      int64_t Next;
+      if (Parsed.first && !SubOverflow(Diff, Parsed.second, Next) &&
+          Next >= INT32_MIN && Next <= INT32_MAX) {
+        Diff = Next;
+        if (CommonFMF)
+          *CommonFMF &= BO->getFastMathFlags();
+        return getFPRangeFromInitValue(OPLHS, Diff, Visited, CommonFMF);
+      }
     }
   }
   return V;
@@ -575,8 +596,13 @@ bool CJSimpleRangeAnalysisPass::processBasicBlock(BasicBlock &BB) {
 // => %1 = fadd double %n, -4.000000e+00
 bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
   bool Changed = false;
+  struct FoldedFPInfo {
+    Value *Base = nullptr;
+    int64_t Diff = 0;
+    FastMathFlags FMF;
+  };
   SmallMapVector<Instruction *, std::pair<Value *, APInt>, 8> DeadIntInsts;
-  SmallMapVector<Instruction *, std::pair<Value *, int64_t>, 8> DeadFPInsts;
+  SmallMapVector<Instruction *, FoldedFPInfo, 8> DeadFPInsts;
   for (auto &I : instructions(F)) {
     auto *BO = dyn_cast<BinaryOperator>(&I);
     if (!BO)
@@ -591,12 +617,17 @@ bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
       if (V && V != &I && V != BO->getOperand(0))
         DeadIntInsts[&I] = {V, std::move(Diff)};
     } else if ((Opcode == Instruction::FAdd || Opcode == Instruction::FSub) &&
-               BO->getType()->isDoubleTy()) {
+               BO->getType()->isDoubleTy() && BO->hasAllowReassoc()) {
       int64_t Diff = 0;
       SmallSet<Value *, 8> Visited;
-      Value *V = getFPRangeFromInitValue(&I, Diff, Visited);
-      if (V && V != &I && V != BO->getOperand(0))
-        DeadFPInsts[&I] = {V, Diff};
+      FastMathFlags CommonFMF = BO->getFastMathFlags();
+      Value *V = getFPRangeFromInitValue(&I, Diff, Visited, &CommonFMF);
+      // Do not fold/reassociate floating-point fadd/fsub chains unless every
+      // participating FP instruction explicitly allows reassociation, and
+      // preserve signed-zero semantics when constants cancel to zero.
+      if (V && V != &I && V != BO->getOperand(0) && CommonFMF.allowReassoc() &&
+          (Diff != 0 || CommonFMF.noSignedZeros()))
+        DeadFPInsts[&I] = {V, Diff, CommonFMF};
     }
   }
   DenseMap<Value *, Value *> Replaced;
@@ -624,11 +655,12 @@ bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
   for (auto &Entry : DeadFPInsts) {
     Instruction *I = Entry.first;
     auto &Info = Entry.second;
-    Value *Base = ResolveBase(Info.first);
+    Value *Base = ResolveBase(Info.Base);
     auto *CV =
-        ConstantFP::get(Base->getType(), static_cast<double>(Info.second));
+        ConstantFP::get(Base->getType(), static_cast<double>(Info.Diff));
     auto *New = BinaryOperator::Create(Instruction::FAdd, Base, CV, "",
                                        I->getIterator());
+    New->setFastMathFlags(Info.FMF);
     I->replaceAllUsesWith(New);
     Replaced[I] = New;
     ToErase.push_back(I);
@@ -1372,19 +1404,19 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
 
     SmallVector<GuardedBoundsCheck, 4> ValidChecks;
     SmallPtrSet<BasicBlock *, 4> ValidThrowExits;
-    // Order checks along dominance / execution order so short-circuit chains
-    // evaluate dominating checks before dependent non-speculatable loads.
+    // Order checks by dominator-tree DFS preorder number (breaking ties by
+    // original index) so every dominating block precedes every dominated block
+    // under a true strict weak ordering.
+    DT.updateDFSNumbers();
     SmallVector<unsigned, 4> Order(Checks.size());
     std::iota(Order.begin(), Order.end(), 0);
-    std::stable_sort(Order.begin(), Order.end(), [&](unsigned A, unsigned B) {
-      BasicBlock *BBA = Checks[A].BI->getParent();
-      BasicBlock *BBB = Checks[B].BI->getParent();
-      if (BBA == BBB)
-        return A < B;
-      if (DT.dominates(BBA, BBB))
-        return true;
-      if (DT.dominates(BBB, BBA))
-        return false;
+    llvm::sort(Order, [&](unsigned A, unsigned B) {
+      DomTreeNode *NA = DT.getNode(Checks[A].BI->getParent());
+      DomTreeNode *NB = DT.getNode(Checks[B].BI->getParent());
+      unsigned DfsA = NA ? NA->getDFSNumIn() : std::numeric_limits<unsigned>::max();
+      unsigned DfsB = NB ? NB->getDFSNumIn() : std::numeric_limits<unsigned>::max();
+      if (DfsA != DfsB)
+        return DfsA < DfsB;
       return A < B;
     });
 

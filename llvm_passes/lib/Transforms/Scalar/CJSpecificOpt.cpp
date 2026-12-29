@@ -81,6 +81,11 @@ static cl::opt<bool> EnableCJInlineIsSubType(
     cl::desc("Inline the non-null pointer equality fast path before "
              "CJ_MCC_IsSubType calls"));
 
+static cl::opt<bool> EnableCJFoldSelfOuterTI(
+    "cj-fold-self-outer-ti", cl::Hidden, cl::init(true),
+    cl::desc("Fold direct CJ_MCC_GetMethodOuterTI(t, t, i) to t when t is "
+             "guaranteed non-undef/non-poison"));
+
 static cl::opt<bool> EnableCJFoldPow(
     "cj-fold-pow", cl::Hidden, cl::init(true),
     cl::desc("Fold bit-exact constant-exponent llvm.pow/powi calls before "
@@ -962,6 +967,40 @@ static bool isMTableSlotLoad(LoadInst &LI, CallInst &MTable,
   return Address == &MTable;
 }
 
+// Runtime loaderGetMethodOuterTI (type_info_manager.cj:1573-1577) immediately
+// returns ti when ti == itf without dereferencing ti or inspecting index.
+// Fold direct CJ_MCC_GetMethodOuterTI(t, t, i) -> t when both operands are the
+// exact same guaranteed non-undef/non-poison SSA value and the call targets the
+// non-interposable runtime symbol with no operand bundles or extra effects.
+static bool foldSelfMethodOuterTI(Function &F) {
+  if (!EnableCJFoldSelfOuterTI)
+    return false;
+  LLVMContext &C = F.getContext();
+  Type *PtrTy = PointerType::get(C, 0);
+  auto *OTy =
+      FunctionType::get(PtrTy, {PtrTy, PtrTy, Type::getInt64Ty(C)}, false);
+  bool Changed = false;
+  for (BasicBlock &BB : F) {
+    for (auto It = BB.begin(); It != BB.end();) {
+      auto *CI = dyn_cast<CallInst>(&*It++);
+      if (!CI || CI->isConvergent() ||
+          !isPlainMetadataCall(*CI, "CJ_MCC_GetMethodOuterTI", OTy))
+        continue;
+      Function *Callee = CI->getCalledFunction();
+      if (!Callee || Callee->isInterposable())
+        continue;
+      Value *Arg0 = CI->getArgOperand(0);
+      Value *Arg1 = CI->getArgOperand(1);
+      if (Arg0 != Arg1 || !isGuaranteedNotToBeUndefOrPoison(Arg0))
+        continue;
+      CI->replaceAllUsesWith(Arg0);
+      CI->eraseFromParent();
+      Changed = true;
+    }
+  }
+  return Changed;
+}
+
 static bool fuseResidualMTableOuterTIPairs(Function &F) {
   // New-PM default pipelines omit this pass during Cangjie prelink. Keep the
   // same boundary for explicit and legacy invocations of the existing pass.
@@ -1325,6 +1364,7 @@ static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
   if (CangjieJIT)
     return Changed;
 
+  Changed |= foldSelfMethodOuterTI(F);
   Changed |= fuseResidualMTableOuterTIPairs(F);
   Changed |= markfastCall(F);
   Changed |= markInObjectBarrierGEPs(F);

@@ -1163,6 +1163,9 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
     if (!after.wireMetadata.hasModuleAsm && after.moduleInlineAsms.isEmpty()) {
         after.moduleInlineAsms.add(all: before.moduleInlineAsms)
     }
+    if (after.moduleInlineAsmSymbols.isEmpty() && !before.moduleInlineAsmSymbols.isEmpty()) {
+        after.moduleInlineAsmSymbols.add(all: before.moduleInlineAsmSymbols)
+    }
     after.nativeTypeGuards = before.nativeTypeGuards
     after.importsInitFunc = if (before.importsInitFunc != ARENA_INVALID_ID) {
         Rebind(before.importsInitFunc) ?? ARENA_INVALID_ID

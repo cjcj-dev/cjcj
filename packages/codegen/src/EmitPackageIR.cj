@@ -192,6 +192,23 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     for (chirFunc in subCHIRPackage.chirImportedCFuncs) {
         EmitImportedCFuncIR(cgMod, chirFunc)
     }
+    let asmSymbols = cgMod.GetCGContext().GetCGPkgContext().arenaDeclarations.pkg.moduleInlineAsmSymbols
+    if (!asmSymbols.isEmpty()) {
+        if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
+            for (symName in asmSymbols) {
+                var val = LLVMNullValue()
+                try (nameCString = unsafe { LibC.mallocCString(symName) }.asResource()) {
+                    val = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
+                    if (val.isNull()) {
+                        val = unsafe { LLVMGetNamedFunction(moduleHandle.raw, nameCString.value) }
+                    }
+                }
+                if (!val.isNull() && unsafe { LLVMIsDeclaration(val) } == 0) {
+                    cgMod.GetCGContext().AddLLVMUsedVars(symName)
+                }
+            }
+        }
+    }
     if (options.target.os == OSType.JS) {
         if (let Some(surface) <- options.wasmJsInterop) {
             EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
@@ -838,7 +855,16 @@ private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCt
         case Internal | Private =>
             let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
             names.add(name)
-            if (pkgCtx.IsCrossModuleReferenced(name)) {
+            var referencedByModuleAsm = false
+            if (pkgCtx.IsCGParallelEnabled()) {
+                for (symName in pkgCtx.arenaDeclarations.pkg.moduleInlineAsmSymbols) {
+                    if (symName == name) {
+                        referencedByModuleAsm = true
+                        break
+                    }
+                }
+            }
+            if (pkgCtx.IsCrossModuleReferenced(name) || referencedByModuleAsm) {
                 // Keep promoted cross-partition symbols out of dynamic export tables
                 // (STV_HIDDEN on ELF, N_PEXT on Mach-O, hidden on Wasm, non-dllexport on COFF).
                 unsafe {

@@ -385,32 +385,61 @@ struct GenericCopyOpt {
         DL(F.getParent()->getDataLayout()), F(&F) {}
 
   bool canEnableDiffTIOpt(Value *TI0, Value *TI1) {
-    auto *CI0 = dyn_cast_or_null<CallInst>(TI0);
-    auto *CI1 = dyn_cast<CallInst>(TI1);
-    return CI0 && CI1 && CI0 != CI1 && CI0->getCalledFunction() &&
-           CI1->getCalledFunction() &&
-           CI0->getCalledFunction() == CI1->getCalledFunction() &&
-           CI0->getCalledFunction()->getName() == "CJ_MCC_GetOrCreateTypeInfo";
+    auto *CI0 = dyn_cast_or_null<CallInst>(TI0 ? TI0->stripPointerCasts() : nullptr);
+    auto *CI1 = dyn_cast_or_null<CallInst>(TI1 ? TI1->stripPointerCasts() : nullptr);
+    if (!CI0 || !CI1 || CI0 == CI1)
+      return false;
+    Function *Callee = CI0->getCalledFunction();
+    if (!Callee || Callee != CI1->getCalledFunction() ||
+        !Callee->isDeclaration() ||
+        Callee->getName() != "CJ_MCC_GetOrCreateTypeInfo")
+      return false;
+    if (CI0->arg_size() != 3 || CI1->arg_size() != 3 ||
+        CI0->getType() != CI1->getType() ||
+        CI0->getCallingConv() != CI1->getCallingConv() ||
+        CI0->hasOperandBundles() || CI1->hasOperandBundles())
+      return false;
+    Value *TT0 = CI0->getArgOperand(0);
+    Value *TT1 = CI1->getArgOperand(0);
+    Value *N0 = CI0->getArgOperand(1);
+    Value *N1 = CI1->getArgOperand(1);
+    Value *A0 = CI0->getArgOperand(2);
+    Value *A1 = CI1->getArgOperand(2);
+    if (TT0 != TT1 || N0 != N1 || A0 != A1 || isa<UndefValue>(TT0) ||
+        isa<UndefValue>(N0) || isa<UndefValue>(A0))
+      return false;
+    return true;
   }
 
-  bool sameTIOpt(Value *TI, Value *TI1) {
+  bool sameTIOpt(Value *&TI, Value *TI1) {
     if (canEnableDiffTIOpt(TI, TI1)) {
       auto *CI0 = cast<CallInst>(TI->stripPointerCasts());
       auto *CI1 = cast<CallInst>(TI1->stripPointerCasts());
+      CallInst *DomCI = nullptr;
       CallInst *DeadCI = nullptr;
       if (DT.dominates(CI0, CI1)) {
-        CI1->replaceAllUsesWith(CI0);
+        DomCI = CI0;
         DeadCI = CI1;
       } else if (DT.dominates(CI1, CI0)) {
-        CI0->replaceAllUsesWith(CI1);
+        DomCI = CI1;
         DeadCI = CI0;
       }
-      if (DeadCI) {
-        TI = TI->stripPointerCasts() == DeadCI ? TI1 : TI;
-        MSSAU.removeMemoryAccess(DeadCI);
-        DeadCI->eraseFromParent();
-        return true;
+      if (!DomCI || !DeadCI)
+        return false;
+      auto *NumArgs = dyn_cast<ConstantInt>(DomCI->getArgOperand(1));
+      if (!NumArgs || !NumArgs->isZero()) {
+        MemoryAccess *DeadMA = MSSA.getMemoryAccess(DeadCI);
+        if (!DeadMA ||
+            hasMemoryDefBetween(MSSA, DT, DL, DomCI->getArgOperand(2), DomCI,
+                                DeadMA, /*LastClosure=*/false,
+                                /*EnableDiffBB=*/true))
+          return false;
       }
+      DeadCI->replaceAllUsesWith(DomCI);
+      TI = DomCI;
+      MSSAU.removeMemoryAccess(DeadCI);
+      DeadCI->eraseFromParent();
+      return true;
     }
     return false;
   }
@@ -688,13 +717,17 @@ struct GenericCopyOpt {
                                 true))
           Stop = true;
         else {
+          Value *StepTI = II->getArgOperand(2);
+          if (TI && TI->stripPointerCasts() != StepTI->stripPointerCasts()) {
+            if (!sameTIOpt(TI, StepTI)) {
+              Stop = true;
+              break;
+            }
+            Changed = true;
+          }
           // If Offset is set, keep it.
           Loc = MemoryLocation::getAfter(getSource(II));
           Base = nullptr;
-          // Unable to get ti again from Loc.Ptr, assuming ti is same, that's
-          // right.
-          if (TI && sameTIOpt(TI, II->getArgOperand(2))) // 2: TI
-            Changed = true;
           TI = II->getArgOperand(2);
         }
       } break;

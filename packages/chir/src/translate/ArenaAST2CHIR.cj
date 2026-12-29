@@ -27,6 +27,7 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.AccessLevel as AstAccessLevel
 import cjcj::ast.ArrayExpr as AstArrayExpr
 import cjcj::ast.ArrayLit as AstArrayLit
+import cjcj::ast.AsmOperandKind as AstAsmOperandKind
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::ast.CallExpr as AstCallExpr
 import cjcj::ast.ClassDecl as AstClassDecl
@@ -1365,6 +1366,13 @@ public class ArenaAST2CHIR {
                 if (let Some(gasm) <- (decl as AstGlobalAsmDecl)) {
                     if (!gasm.loweredAsm.isEmpty()) {
                         arena.moduleInlineAsms.add(gasm.loweredAsm)
+                    }
+                    for (op in gasm.operands) {
+                        if (op.kind == AstAsmOperandKind.SYM && let Some(symName) <- op.symMangledName) {
+                            if (!symName.isEmpty()) {
+                                arena.moduleInlineAsmSymbols.add(symName)
+                            }
+                        }
                     }
                 }
             case _ => ()

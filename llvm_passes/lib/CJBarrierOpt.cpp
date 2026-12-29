@@ -39,6 +39,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/SafepointIRVerifier.h"
+#include "llvm/IR/ValueHandle.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Casting.h"
@@ -1909,6 +1910,27 @@ static bool optimizeStaticRefReads(Function &F) {
   bool Changed = false;
   bool CFGChanged = false;
 
+  // Snapshot WeakTrackingVH for every Instruction* retained in LiveForwarded
+  // and OutEdgeStates BEFORE CFG pruning (Steps 1-3): BasicBlock::removePredecessor
+  // can simplify/delete PHINodes and EliminateUnreachableBlocks can erase dead
+  // instructions. WeakTrackingVH follows RAUW and nulls out on deletion.
+  DenseMap<const Value *, WeakTrackingVH> TrackedVals;
+  auto TrackIfInst = [&](Value *V) {
+    if (isa_and_nonnull<Instruction>(V))
+      TrackedVals.try_emplace(V, WeakTrackingVH(V));
+  };
+  for (const auto &EntryFwd : LiveForwarded) {
+    TrackIfInst(EntryFwd.first);
+    if (EntryFwd.second.State.Kind == StaticSlotState::Val)
+      TrackIfInst(EntryFwd.second.State.ValPtr);
+  }
+  for (const auto &EdgeEntry : OutEdgeStates) {
+    for (const StaticSlotState &S : EdgeEntry.second) {
+      if (S.Kind == StaticSlotState::Val)
+        TrackIfInst(S.ValPtr);
+    }
+  }
+
   // 3. Step 1 & 2: Fold known-non-null ICmps and single-executable-edge
   // conditional branches in deterministic IR order BEFORE materializing PHIs so
   // the CFG matches the executable subgraph.
@@ -1977,11 +1999,22 @@ static bool optimizeStaticRefReads(Function &F) {
     SurvivingBlocks.insert(&BB);
   DominatorTree DT(F);
 
+  auto ResolveTracked = [&](Value *RawV) -> Value * {
+    if (!RawV)
+      return nullptr;
+    auto It = TrackedVals.find(RawV);
+    if (It != TrackedVals.end())
+      return It->second;
+    return RawV;
+  };
+
   // Partition surviving forwarded reads in deterministic IR order.
   SmallVector<std::pair<CallInst *, ForwardInfo>, 16> ValReads;
   SmallVector<std::pair<CallInst *, ForwardInfo>, 16> MergeReads;
   for (const auto &Item : LiveForwarded) {
-    if (!SurvivingBlocks.contains(Item.first->getParent()))
+    auto *LiveRead = dyn_cast_or_null<CallInst>(ResolveTracked(Item.first));
+    if (!LiveRead || LiveRead != Item.first ||
+        !SurvivingBlocks.contains(LiveRead->getParent()))
       continue;
     if (Item.second.State.Kind == StaticSlotState::Val)
       ValReads.push_back(Item);
@@ -1994,7 +2027,8 @@ static bool optimizeStaticRefReads(Function &F) {
   // gcread @G2) never reference a freed Instruction*.
   DenseMap<Value *, Value *> ReplacedWith;
   SmallVector<CallInst *, 16> ReadsToErase;
-  auto ResolveReplacement = [&](Value *V) -> Value * {
+  auto ResolveReplacement = [&](Value *RawV) -> Value * {
+    Value *V = ResolveTracked(RawV);
     SmallPtrSet<Value *, 8> Seen;
     while (V) {
       auto It = ReplacedWith.find(V);

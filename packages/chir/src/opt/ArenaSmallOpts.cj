@@ -1032,6 +1032,10 @@ public func CollectExternalReachableRoots(pkg: ChirArenaPackage, compileExecutab
         let stripped = name.removePrefix(GLOBAL_VALUE_PREFIX)
         if (!stripped.isEmpty()) { normalizedTargets.add(stripped) }
     }
+    for (name in pkg.moduleInlineAsmSymbols) {
+        let stripped = name.removePrefix(GLOBAL_VALUE_PREFIX)
+        if (!stripped.isEmpty()) { normalizedTargets.add(stripped) }
+    }
     let usesReflection = PackageUsesReflection(pkg)
     let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
     for (id in 0..types.FunctionCount()) {

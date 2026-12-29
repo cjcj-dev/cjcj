@@ -274,6 +274,7 @@ ModRefInfo CJAAResult::getModRefInfo(const CallBase *Call,
     auto BaseAA = AliasResult::NoAlias;
     if (LocB)
       BaseAA = alias(LocB.value(), Loc, AAQI);
+    MRI = ModRefInfo::NoModRef;
     if (SrcAA != AliasResult::NoAlias || BaseAA != AliasResult::NoAlias)
       MRI |= ModRefInfo::Ref;
     if (DstAA != AliasResult::NoAlias)

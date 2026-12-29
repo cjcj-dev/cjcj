@@ -327,7 +327,7 @@ public class GlobalVarInitializationChecker {
         for (file in pkg.files) {
             for (decl in file.decls) {
                 graph.RegisterPatterns(decl)
-                if (decl is ClassDecl) {
+                if (decl is ClassDecl || decl is StructDecl || decl is EnumDecl || decl is ExtendDecl) {
                     WorkForMembersOfDecl(decl, { member =>
                         if (let Some(fn) <- (member as FuncDecl) &&
                             !fn.TestAnyAttr(Attribute.STATIC, Attribute.ABSTRACT, Attribute.CONSTRUCTOR)) {
@@ -457,13 +457,41 @@ public class GlobalVarInitializationChecker {
         }
     }
 
+    private func ResolveMemberOwnerDecl(decl: Decl): Decl {
+        if (decl is ExtendDecl) {
+            return Ty.GetDeclPtrOfTy(decl.GetTy()) ?? decl
+        }
+        return decl
+    }
+
+    private func ExactReceiverTypeDecl(receiverExpr: Option<Expr>): Option<Decl> {
+        let base = receiverExpr ?? (return None)
+        if (let Some(ce) <- (base as CallExpr) &&
+            (ce.callKind == CallKind.CALL_OBJECT_CREATION || ce.callKind == CallKind.CALL_STRUCT_CREATION)) {
+            return Ty.GetDeclPtrOfTy(ce.GetTy())
+        }
+        if (let Some(decl) <- Ty.GetDeclPtrOfTy(base.GetTy())) {
+            if (decl is StructDecl || decl is EnumDecl) {
+                return Some(decl)
+            }
+            if (decl is ClassDecl && !decl.TestAnyAttr(Attribute.OPEN, Attribute.ABSTRACT, Attribute.SEALED)) {
+                return Some(decl)
+            }
+        }
+        return None
+    }
+
     private func CollectTargets(expr: Expr, worklist: ArrayList<Node>): Unit {
         let target = GetTargetIfShouldCollect(expr) ?? (return)
         worklist.add(target)
         if (!IsVirtualMember(target) || target.TestAttr(Attribute.STATIC)) { return }
-        if (let Some(member) <- (expr as MemberAccess) && let Some(base) <- member.baseExpr &&
-            let Some(receiver) <- (base as RefExpr) && receiver.isSuper) {
-            return
+        var receiverExpr: Option<Expr> = None
+        if (let Some(member) <- (expr as MemberAccess) && let Some(base) <- member.baseExpr) {
+            let unwrapped = UnwrapParenExpr(base)
+            if (let Some(receiver) <- (unwrapped as RefExpr) && receiver.isSuper) {
+                return
+            }
+            receiverExpr = Some(unwrapped)
         }
         let fn = (target as FuncDecl) ?? (return)
         let owner = fn.outerDecl ?? (return)
@@ -472,11 +500,13 @@ public class GlobalVarInitializationChecker {
             let matches = ArrayList<FuncDecl>()
             let resolver = OverrideFunctionResolver(typeManager)
             for (candidate in candidates) {
+                if (SameDecl(candidate, fn)) { continue }
                 let child = candidate.outerDecl ?? continue
                 let ty = child.GetTy() ?? continue
+                let childOwner = ResolveMemberOwnerDecl(child)
                 // The type manager includes interfaces introduced by extensions of
-                // any superclass. Check the owner before comparing overloads.
-                if (!SameDecl(child, owner) && typeManager.AnySuperTy(ty, { parent =>
+                // any superclass or concrete type. Check the owner before comparing overloads.
+                if (!SameDecl(childOwner, owner) && typeManager.AnySuperTy(ty, { parent =>
                     Ty.GetDeclPtrOfTy(Some(parent)).map({ decl => SameDecl(decl, owner) }) ?? false
                 }) && resolver.IsImplementationFunc(candidate, fn)) {
                     matches.add(candidate)
@@ -484,7 +514,17 @@ public class GlobalVarInitializationChecker {
             }
             overrides[fn] = matches
         }
-        for (implementation in overrides[fn]) { worklist.add(implementation) }
+        let exactReceiverDecl = ExactReceiverTypeDecl(receiverExpr)
+        for (implementation in overrides[fn]) {
+            if (let Some(exactDecl) <- exactReceiverDecl) {
+                if (let Some(implOuter) <- implementation.outerDecl) {
+                    if (!SameDecl(ResolveMemberOwnerDecl(implOuter), exactDecl)) {
+                        continue
+                    }
+                }
+            }
+            worklist.add(implementation)
+        }
     }
 
     private func CollectVarUsageBFSImpl(root: Node, worklist: ArrayList<Node>): Unit {

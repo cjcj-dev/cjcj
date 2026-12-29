@@ -10,6 +10,7 @@ public class ChirArenaPackage {
     public let globals = ArrayList<GlobalId>()
     public let definitions = ArrayList<DefId>()
     public let moduleInlineAsms = ArrayList<String>()
+    public let moduleInlineAsmSymbols = ArrayList<String>()
     public let srcCodeImportedFuncs = ArrayList<FuncId>()
     public let codegenSourceImports = HashSet<FuncId>()
     // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
@@ -197,6 +198,7 @@ public class ChirArenaPackage {
         copy.globals.add(all: globals)
         copy.definitions.add(all: definitions)
         copy.moduleInlineAsms.add(all: moduleInlineAsms)
+        copy.moduleInlineAsmSymbols.add(all: moduleInlineAsmSymbols)
         copy.srcCodeImportedFuncs.add(all: srcCodeImportedFuncs)
         copy.codegenSourceImports.add(all: codegenSourceImports)
         copy.nativeTypeGuards = nativeTypeGuards

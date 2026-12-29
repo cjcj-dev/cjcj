@@ -23,6 +23,7 @@
 #include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 
 namespace llvm {
@@ -77,7 +78,8 @@ struct CJSimpleRangeAnalysisPass
                                   SmallSet<Value *, 8> &Visited);
 
   Value *getFPRangeFromInitValue(Value *V, int64_t &Diff,
-                                 SmallSet<Value *, 8> &Visited);
+                                 SmallSet<Value *, 8> &Visited,
+                                 FastMathFlags *CommonFMF = nullptr);
 
   ConditionState extractConditionState(CondBrInst *BI, ConditionResult CR,
                                        BasicBlock *BB = nullptr);

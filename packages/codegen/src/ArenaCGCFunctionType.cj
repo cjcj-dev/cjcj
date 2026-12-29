@@ -74,6 +74,32 @@ struct CTargetABI {
         aarch64 = arm64 && target.os == OSType.LINUX
         sysV = !windows && !wasm && !arm32 && !apple && !aarch64
     }
+
+    // Single source of truth for C ABI narrow scalar extension attributes across
+    // declarations, direct C calls, and indirect C call wrappers. Keeps singleton
+    // structs/records separate by classifying strictly on scalar TypeKind.
+    internal func NarrowScalarExtAttr(kind: TypeKind): Option<String> {
+        if (apple || wasm) {
+            return match (kind) {
+                case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => Some("signext")
+                case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 => Some("zeroext")
+                case _ => None
+            }
+        }
+        if (sysV || windows) {
+            return match (kind) {
+                case TypeKind.TYPE_BOOLEAN => Some("zeroext")
+                case _ => None
+            }
+        }
+        return None
+    }
+
+    internal func NeedsIntegerParamNoUndef(kind: TypeKind): Bool {
+        if (!apple) { return false }
+        let idx = UInt8(TypeKindIndex(kind))
+        return (idx > 0 && idx <= UInt8(TypeKindIndex(TypeKind.TYPE_UINT_NATIVE))) || kind == TypeKind.TYPE_BOOLEAN
+    }
 }
 
 private enum ProcessKind {
@@ -472,42 +498,18 @@ class ArenaCGCFunctionType {
             if (target.windows) { AddNoAliasAttribute(fn) }
         }
         for ((idx, ty, align) in byVal) { AddByValAttribute(fn, idx, ty, align: align) }
-        if (target.sysV || target.windows) {
-            let fnTy = unsafe { LLVMGlobalGetValueType(fn) }
-            if (IsBool(unsafe { LLVMGetReturnType(fnTy) })) { AddRetAttr(fn, "zeroext") }
-            for (idx in 0..unsafe { LLVMCountParams(fn) }) {
-                if (IsBool(unsafe { LLVMTypeOf(LLVMGetParam(fn, idx)) })) { AddParamAttr(fn, idx, "zeroext") }
-            }
-        } else if (target.wasm) {
-            AddWasmScalarExtension(fn, 0, ret.kind)
-            for ((idx, ty) in integers) { AddWasmScalarExtension(fn, idx + 1, ty.kind) }
-        } else if (target.apple) {
-            for ((idx, ty) in integers) {
-                if (!IsInteger(ty)) { continue }
+        if (let Some(ext) <- target.NarrowScalarExtAttr(ret.kind)) {
+            AddRetAttr(fn, ext)
+        }
+        for ((idx, ty) in integers) {
+            if (target.NeedsIntegerParamNoUndef(ty.kind)) {
                 AddParamAttr(fn, idx, "noundef")
-                if (unsafe { LLVMGetIntTypeWidth(LLVMTypeOf(LLVMGetParam(fn, idx))) } < 32) {
-                    AddParamAttr(fn, idx, Extension(ty))
-                }
             }
-            if (IsInteger(ret)) {
-                if (unsafe { LLVMGetIntTypeWidth(LLVMGetReturnType(LLVMGlobalGetValueType(fn))) } < 32) {
-                    AddRetAttr(fn, Extension(ret))
-                }
+            if (let Some(ext) <- target.NarrowScalarExtAttr(ty.kind)) {
+                AddParamAttr(fn, idx, ext)
             }
         }
         AddFnAttr(fn, CFUNC_ATTR)
-    }
-
-    private func IsBool(raw: LLVMTypeRef): Bool {
-        unsafe { LLVMGetTypeKind(raw) } == 8 && unsafe { LLVMGetIntTypeWidth(raw) } == 1
-    }
-
-    private func IsInteger(ty: ArenaCGTypeUse): Bool {
-        (ty.row.kind > 0 && ty.row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_UINT_NATIVE))) || ty.kind == TypeKind.TYPE_BOOLEAN
-    }
-
-    private func Extension(ty: ArenaCGTypeUse): String {
-        if (ty.row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_INT_NATIVE))) { "signext" } else { "zeroext" }
     }
 }
 
@@ -646,15 +648,6 @@ public func AddAlignAttributeAtIndex(value: LLVMValueRef, idx: UInt32, align: UI
         unsafe { LLVMAddAttributeAtIndex(value, idx, attr) }
     } else {
         unsafe { LLVMAddCallSiteAttribute(value, idx, attr) }
-    }
-}
-
-func AddWasmScalarExtension(fn: LLVMValueRef, index: UInt32, kind: TypeKind): Unit {
-    match (kind) {
-        case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => AddAttributeAtIndex(fn, index, "signext")
-        case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 =>
-            AddAttributeAtIndex(fn, index, "zeroext")
-        case _ => ()
     }
 }
 

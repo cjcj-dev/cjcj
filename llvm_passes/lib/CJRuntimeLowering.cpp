@@ -1078,37 +1078,39 @@ public:
   // MCC_NewArray uses the component TypeInfo's size for value records
   // (MArray.inline.h:139-152), not the size operand or the array's layout.
   // Only specialize fixed, non-interposable definitions where all agree.
-  unsigned getRecordArrayStride(CallBase *CI) const {
+  std::optional<unsigned> getRecordArrayStride(CallBase *CI) const {
     auto *Array =
         cast<GlobalVariable>(CI->getArgOperand(0)->stripPointerCasts());
     if (!Array->hasDefinitiveInitializer() ||
         !Array->hasAttribute("NotModifiableClass"))
-      return 0;
+      return std::nullopt;
     TypeInfo ArrayInfo(Array);
     if (ArrayInfo.Data->getNumOperands() <= CIT_SUPER)
-      return 0;
+      return std::nullopt;
     auto *Component = ArrayInfo.getSuperOrComponent();
     if (!Component || !Component->hasDefinitiveInitializer() ||
         !Component->hasAttribute("NotModifiableClass"))
-      return 0;
+      return std::nullopt;
     auto *Data = dyn_cast<ConstantStruct>(Component->getInitializer());
     if (!Data || Data->getNumOperands() <= CIT_SIZE)
-      return 0;
+      return std::nullopt;
     auto *Kind = dyn_cast<ConstantInt>(Data->getOperand(CIT_TYPE));
     if (!Kind || !Kind->getType()->isIntegerTy(8) ||
         (!Kind->equalsInt(TK_STRUCT) && !Kind->equalsInt(TK_TUPLE) &&
-         !Kind->equalsInt(TK_ENUM)))
-      return 0;
+         !Kind->equalsInt(TK_ENUM) && !Kind->equalsInt(TK_UNIT)))
+      return std::nullopt;
     auto *Size = dyn_cast<ConstantInt>(Data->getOperand(CIT_SIZE));
     if (!Size || Size != ArrayInfo.get(CIT_SIZE) ||
-        !Size->getType()->isIntegerTy(32) || Size->isZero() ||
+        !Size->getType()->isIntegerTy(32) ||
         Size->getZExtValue() >= MaxArrayFast)
-      return 0;
+      return std::nullopt;
+    if (Kind->equalsInt(TK_UNIT) && !Size->isZero())
+      return std::nullopt;
     Type *ET = ArrayInfo.getArrayElementType();
-    if (!ET->isStructTy() || !ET->isSized() || ET->isScalableTy() ||
-        DL.getTypeAllocSize(ET) != Size->getZExtValue())
-      return 0;
-    return Size->getZExtValue();
+    if (!(ET->isStructTy() || ET->isArrayTy()) || !ET->isSized() ||
+        ET->isScalableTy() || DL.getTypeAllocSize(ET) != Size->getZExtValue())
+      return std::nullopt;
+    return static_cast<unsigned>(Size->getZExtValue());
   }
 
   // llvm.cj.gcmalloc.array(TypeInfo* @Klass.ti, i64 length, i64 elem.size)
@@ -1132,21 +1134,27 @@ public:
       // Match the stride against the actual runtime entry (from TypeInfo).
       // A byte-sized struct, or inconsistent element metadata, is not proof
       // that the specialized allocator uses that stride.
-      auto DynamicStride = [&]() -> unsigned {
-        if (LengthOp || !ElemSizeOp)
-          return 0;
+      auto ProvenStride = [&]() -> std::optional<unsigned> {
+        if (!ElemSizeOp)
+          return std::nullopt;
         StringRef Name = getMallocArrayFuncName(CI);
-        unsigned Stride = StringSwitch<unsigned>(Name)
-            .Case("CJ_MCC_NewArray8", 1)
-            .Case("CJ_MCC_NewArray16", 2)
-            .Case("CJ_MCC_NewArray32", 4)
-            .Cases({"CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"}, 8)
-            .Default(0);
-        if (Name == "CJ_MCC_NewArray")
+        std::optional<unsigned> Stride;
+        if (Name == "CJ_MCC_NewArray8")
+          Stride = 1;
+        else if (Name == "CJ_MCC_NewArray16")
+          Stride = 2;
+        else if (Name == "CJ_MCC_NewArray32")
+          Stride = 4;
+        else if (Name == "CJ_MCC_NewArray64" || Name == "CJ_MCC_NewObjArray")
+          Stride = 8;
+        else if (Name == "CJ_MCC_NewArray")
           Stride = getRecordArrayStride(CI);
-        return ElemSizeOp->equalsInt(Stride) ? Stride : 0;
+        if (!Stride || !ElemSizeOp->equalsInt(*Stride))
+          return std::nullopt;
+        return Stride;
       };
-      unsigned Stride = DynamicStride();
+      std::optional<unsigned> CheckedStride = ProvenStride();
+      unsigned Stride = (!LengthOp && CheckedStride) ? *CheckedStride : 0;
       if (Stride && CI->getArgOperand(1)->getType()->isIntegerTy(64) &&
           DL.getPointerSizeInBits() == 64 && DL.getPointerSizeInBits(1) == 64 &&
           (TT.getArch() == Triple::x86_64 || TT.isAArch64(64)) &&
@@ -1235,8 +1243,8 @@ public:
         Result->addIncoming(CI, Slow);
         return;
       }
-      if (LengthOp && ElemSizeOp) {
-        uint64_t ElemSize = ElemSizeOp->getZExtValue();
+      if (LengthOp && ElemSizeOp && !LengthOp->isNegative() && CheckedStride) {
+        uint64_t ElemSize = *CheckedStride;
         if (ElemSize == 0) {
           Size = ArrayHeadSize;
         } else {
@@ -1244,7 +1252,7 @@ public:
           // check array size
           if (MaxArrayFast / ElemSize > Length) {
             Size = ArrayHeadSize + ElemSize * Length;
-            Size = (Size + 7) & (~(7)); // 8 bytes alignment
+            Size = (Size + 7) & (~uint64_t(7)); // 8 bytes alignment
           }
         }
       }

@@ -325,7 +325,7 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaO
 }
 
 private func AddSubWordIntParamAttrsForWrapper(abi: ArenaCGCFunctionType, funcTy: ArenaTypeRef,
-    call: LLVMValueRef, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
+    function: LLVMValueRef, call: LLVMValueRef, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
     var index: Int64 = if (sret) { 1 } else { 0 }
     let params = funcTy.GetParamTypes()
     for (paramIndex in 0..params.size) {
@@ -333,11 +333,18 @@ private func AddSubWordIntParamAttrsForWrapper(abi: ArenaCGCFunctionType, funcTy
         let count = abi.GetLoweredParamCount(paramIndex)
         if (count == 0) { continue }
         if (index >= llvmArgs.size) { break }
-        let loweredTy = unsafe { LLVMTypeOf(llvmArgs[index]) }
-        if ((ty.IsBoolean() || ty.IsInteger()) && unsafe { LLVMGetTypeKind(loweredTy) } == 8 &&
-            unsafe { LLVMGetIntTypeWidth(loweredTy) } < 32u32) {
+        let kind = ty.GetTypeKind()
+        if (abi.target.NeedsIntegerParamNoUndef(kind)) {
             AddParamAttr(call, UInt32(index), "noundef")
-            AddParamAttr(call, UInt32(index), if (ty.IsSignedInteger()) { "signext" } else { "zeroext" })
+            AddParamAttr(function, UInt32(index + 1), "noundef")
+        }
+        if (let Some(ext) <- abi.target.NarrowScalarExtAttr(kind)) {
+            let loweredTy = unsafe { LLVMTypeOf(llvmArgs[index]) }
+            if (unsafe { LLVMGetTypeKind(loweredTy) } == 8 &&
+                unsafe { LLVMGetIntTypeWidth(loweredTy) } < 32u32) {
+                AddParamAttr(call, UInt32(index), ext)
+                AddParamAttr(function, UInt32(index + 1), ext)
+            }
         }
         // Aggregate coercion can occupy multiple slots in our full FFI implementation.
         index += count
@@ -360,13 +367,13 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
             else { GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()) }
         AddAlignAttributeAtIndex(function, 1u32, align)
         AddAlignAttributeAtIndex(callInst, 1u32, align)
-    }
-    if (abi.target.aarch64 || abi.target.apple) { return }
-    let funcRetType = unsafe { LLVMGetReturnType(varFuncTy) }
-    if (!funcRetType.isNull() && unsafe { LLVMGetTypeKind(funcRetType) } == 8 &&
-        unsafe { LLVMGetIntTypeWidth(funcRetType) } == 1u32) {
-        AddRetAttr(function, "zeroext")
-        SetZExtAttrForCFunc(callInst, varFuncTy)
+    } else if (let Some(ext) <- abi.target.NarrowScalarExtAttr(chirFuncTy.GetReturnType().GetTypeKind())) {
+        let funcRetType = unsafe { LLVMGetReturnType(varFuncTy) }
+        if (!funcRetType.isNull() && unsafe { LLVMGetTypeKind(funcRetType) } == 8 &&
+            unsafe { LLVMGetIntTypeWidth(funcRetType) } < 32u32) {
+            AddRetAttr(function, ext)
+            AddRetAttr(callInst, ext)
+        }
     }
     if (!abi.target.sysV && !abi.target.wasm) { return }
     let chirParamTys = chirFuncTy.GetParamTypes()
@@ -415,7 +422,7 @@ private func GenerateWrapperFuncBody(cgMod: CGModule, irBuilder: IRBuilder2, fun
         } else {
             let _ = irBuilder.CreateRet(callInst)
         }
-        AddSubWordIntParamAttrsForWrapper(abi, chirFuncTy, callInst, llvmArgs, sret)
+        AddSubWordIntParamAttrsForWrapper(abi, chirFuncTy, function, callInst, llvmArgs, sret)
         AddAttributeForWrapper(cgMod, function, callInst, varFuncTy, chirFuncTy, abi, sret)
     }
     irBuilder.SetInsertPoint(oldBlock)
@@ -503,7 +510,7 @@ private func CopyCalleeDeclAttrsToCallSite(cgMod: CGModule, callee: LLVMValueRef
     }
 }
 
-private func AddSubWordIntParamAttrsForDirectCall(calleeType: LLVMTypeRef,
+private func AddSubWordIntParamAttrsForDirectCall(target: CTargetABI, calleeType: LLVMTypeRef,
     call: LLVMValueRef, args: ArrayList<CGValue>, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
     let fixedCount = Int64(unsafe { LLVMCountParamTypes(calleeType) })
     CJC_ASSERT(fixedCount <= llvmArgs.size)
@@ -511,12 +518,15 @@ private func AddSubWordIntParamAttrsForDirectCall(calleeType: LLVMTypeRef,
     for (arg in args) {
         if (index >= fixedCount || index >= llvmArgs.size) { break }
         let ty = arg.GetCGType().getOrThrow().GetOriginal()
-        if (ty.IsBoolean() || ty.IsInteger()) {
+        let kind = ty.GetTypeKind()
+        if (target.NeedsIntegerParamNoUndef(kind)) {
             AddParamAttr(call, UInt32(index), "noundef")
+        }
+        if (let Some(ext) <- target.NarrowScalarExtAttr(kind)) {
             let loweredTy = unsafe { LLVMTypeOf(llvmArgs[index]) }
             if (unsafe { LLVMGetTypeKind(loweredTy) } == 8 &&
                 unsafe { LLVMGetIntTypeWidth(loweredTy) } < 32u32) {
-                AddParamAttr(call, UInt32(index), if (ty.IsSignedInteger()) { "signext" } else { "zeroext" })
+                AddParamAttr(call, UInt32(index), ext)
             }
         }
         index++
@@ -533,7 +543,8 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     if (calleeType.toUIntNative() == declType.toUIntNative()) {
         CopyCalleeDeclAttrsToCallSite(cgMod, callee, callRet)
     }
-    AddSubWordIntParamAttrsForDirectCall(calleeType, callRet, args, llvmArgs, isSRet)
+    let target = cgMod.GetArenaLLVMDeclarations().layouts.cABI
+    AddSubWordIntParamAttrsForDirectCall(target, calleeType, callRet, args, llvmArgs, isSRet)
     // Retain our complete SysV FFI lowering: variadic memory aggregates have no
     // declaration parameter from which to copy byval and alignment.
     if (cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {

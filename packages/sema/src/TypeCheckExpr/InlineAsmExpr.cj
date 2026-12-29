@@ -274,7 +274,67 @@ private func IsTypeCompatibleWithRegSpec(ty: Ty, spec: ResolvedRegSpec, typeMana
     }
 }
 
-private func ParseAsmIntegerString(raw: String): Option<Int64> {
+private struct AsmConstVal {
+    let bits: UInt64
+    let width: Int64
+    let isSigned: Bool
+
+    init(bits: UInt64, width: Int64, isSigned: Bool) {
+        this.bits = MaskAsmBits(bits, width)
+        this.width = width
+        this.isSigned = isSigned
+    }
+
+    func ToDecimalString(): String {
+        if (isSigned) {
+            return SignExtendAsmBits(bits, width).toString()
+        }
+        return MaskAsmBits(bits, width).toString()
+    }
+}
+
+@OverflowWrapping
+private func MaskAsmBits(v: UInt64, width: Int64): UInt64 {
+    if (width >= 64) { return v }
+    if (width <= 0) { return 0u64 }
+    return v & ((1u64 << UInt64(width)) - 1u64)
+}
+
+@OverflowWrapping
+private func SignExtendAsmBits(v: UInt64, width: Int64): Int64 {
+    let masked = MaskAsmBits(v, width)
+    if (width >= 64) { return Int64(masked) }
+    if (width <= 0) { return 0i64 }
+    let signBit = 1u64 << UInt64(width - 1)
+    if ((masked & signBit) != 0u64) {
+        let extMask = !((1u64 << UInt64(width)) - 1u64)
+        return Int64(masked | extMask)
+    }
+    return Int64(masked)
+}
+
+private func ResolveAsmIntType(expr: Expr, ptrBits: Int64): (Int64, Bool) {
+    if (let Some(ty) <- expr.GetTy()) {
+        return match (ty.kind) {
+            case TypeKind.TYPE_INT8 => (8, true)
+            case TypeKind.TYPE_INT16 => (16, true)
+            case TypeKind.TYPE_INT32 => (32, true)
+            case TypeKind.TYPE_INT64 | TypeKind.TYPE_IDEAL_INT => (64, true)
+            case TypeKind.TYPE_INT_NATIVE => (ptrBits, true)
+            case TypeKind.TYPE_UINT8 => (8, false)
+            case TypeKind.TYPE_UINT16 => (16, false)
+            case TypeKind.TYPE_UINT32 => (32, false)
+            case TypeKind.TYPE_UINT64 => (64, false)
+            case TypeKind.TYPE_UINT_NATIVE => (ptrBits, false)
+            case TypeKind.TYPE_BOOLEAN => (1, false)
+            case _ => (64, true)
+        }
+    }
+    return (64, true)
+}
+
+@OverflowWrapping
+private func ParseAsmIntegerString(raw: String, width: Int64, isSigned: Bool): Option<AsmConstVal> {
     let sb = StringBuilder()
     for (b in raw) {
         if (b != b'_') { sb.append(Rune(UInt32(b))) }
@@ -288,7 +348,7 @@ private func ParseAsmIntegerString(raw: String): Option<Int64> {
     } else if (s.startsWith("+")) {
         s = s[1..s.size]
     }
-    // Strip integer type suffix (e.g. i64, u32)
+    // Strip integer type suffix (e.g. i64, u32, u8)
     var endIdx = s.size
     for (i in 0..s.size) {
         let c = s[i]
@@ -299,33 +359,34 @@ private func ParseAsmIntegerString(raw: String): Option<Int64> {
         }
     }
     s = s[0..endIdx]
-    var radix: Int64 = 10
+    var radix: UInt64 = 10u64
     if (s.startsWith("0x") || s.startsWith("0X")) {
-        radix = 16
+        radix = 16u64
         s = s[2..s.size]
     } else if (s.startsWith("0b") || s.startsWith("0B")) {
-        radix = 2
+        radix = 2u64
         s = s[2..s.size]
     } else if (s.startsWith("0o") || s.startsWith("0O")) {
-        radix = 8
+        radix = 8u64
         s = s[2..s.size]
     }
     if (s.isEmpty()) { return None }
-    var acc: Int64 = 0
+    var acc: UInt64 = 0u64
     for (b in s) {
-        let d: Int64 = if (b >= b'0' && b <= b'9') {
-            Int64(b - b'0')
+        let d: UInt64 = if (b >= b'0' && b <= b'9') {
+            UInt64(b - b'0')
         } else if (b >= b'a' && b <= b'f') {
-            10 + Int64(b - b'a')
+            10u64 + UInt64(b - b'a')
         } else if (b >= b'A' && b <= b'F') {
-            10 + Int64(b - b'A')
+            10u64 + UInt64(b - b'A')
         } else {
             return None
         }
         if (d >= radix) { return None }
         acc = acc * radix + d
     }
-    return Some(if (neg) { -acc } else { acc })
+    let val = if (neg) { 0u64 - acc } else { acc }
+    return Some(AsmConstVal(val, width, isSigned))
 }
 
 private func ResolveAsmSymTarget(inE: Expr): Option<Decl> {
@@ -351,27 +412,93 @@ private func ResolveAsmSymTarget(inE: Expr): Option<Decl> {
     return None
 }
 
-private func EvaluateAsmConstExpr(expr: Expr): Option<Int64> {
+@OverflowWrapping
+private func EvalAsmBinary(op: TokenKind, lv: AsmConstVal, rv: AsmConstVal, width: Int64, isSigned: Bool): Option<AsmConstVal> {
+    let lu = MaskAsmBits(lv.bits, width)
+    let ru = MaskAsmBits(rv.bits, width)
+    let ls = SignExtendAsmBits(lv.bits, width)
+    let rs = SignExtendAsmBits(rv.bits, width)
+    return match (op) {
+        case TokenKind.ADD => Some(AsmConstVal(lu + ru, width, isSigned))
+        case TokenKind.SUB => Some(AsmConstVal(lu - ru, width, isSigned))
+        case TokenKind.MUL => Some(AsmConstVal(lu * ru, width, isSigned))
+        case TokenKind.DIV =>
+            if (isSigned) {
+                if (rs == 0) { None } else { Some(AsmConstVal(UInt64(ls / rs), width, isSigned)) }
+            } else {
+                if (ru == 0u64) { None } else { Some(AsmConstVal(lu / ru, width, isSigned)) }
+            }
+        case TokenKind.MOD =>
+            if (isSigned) {
+                if (rs == 0) { None } else { Some(AsmConstVal(UInt64(ls % rs), width, isSigned)) }
+            } else {
+                if (ru == 0u64) { None } else { Some(AsmConstVal(lu % ru, width, isSigned)) }
+            }
+        case TokenKind.BITAND => Some(AsmConstVal(lu & ru, width, isSigned))
+        case TokenKind.BITOR => Some(AsmConstVal(lu | ru, width, isSigned))
+        case TokenKind.BITXOR => Some(AsmConstVal(lu ^ ru, width, isSigned))
+        case TokenKind.LSHIFT =>
+            let shiftAmt: Option<UInt64> = if (rv.isSigned) {
+                let sc = SignExtendAsmBits(rv.bits, rv.width)
+                if (sc < 0 || sc >= width) { None } else { Some(UInt64(sc)) }
+            } else {
+                let sc = MaskAsmBits(rv.bits, rv.width)
+                if (sc >= UInt64(width)) { None } else { Some(sc) }
+            }
+            if (let Some(amt) <- shiftAmt) {
+                Some(AsmConstVal(lu << amt, width, isSigned))
+            } else {
+                None
+            }
+        case TokenKind.RSHIFT =>
+            let shiftAmt: Option<UInt64> = if (rv.isSigned) {
+                let sc = SignExtendAsmBits(rv.bits, rv.width)
+                if (sc < 0 || sc >= width) { None } else { Some(UInt64(sc)) }
+            } else {
+                let sc = MaskAsmBits(rv.bits, rv.width)
+                if (sc >= UInt64(width)) { None } else { Some(sc) }
+            }
+            if (let Some(amt) <- shiftAmt) {
+                if (isSigned) {
+                    Some(AsmConstVal(UInt64(ls >> Int64(amt)), width, isSigned))
+                } else {
+                    Some(AsmConstVal(lu >> amt, width, isSigned))
+                }
+            } else {
+                None
+            }
+        case _ => None
+    }
+}
+
+private func EvaluateAsmConstExpr(expr: Expr, ptrBits!: Int64 = 64): Option<AsmConstVal> {
+    return EvaluateAsmConstExprImpl(expr, ptrBits, ArrayList<Decl>())
+}
+
+@OverflowWrapping
+private func EvaluateAsmConstExprImpl(expr: Expr, ptrBits: Int64, visited: ArrayList<Decl>): Option<AsmConstVal> {
     if (let Some(paren) <- (expr as ParenExpr)) {
-        if (let Some(inner) <- paren.expr) { return EvaluateAsmConstExpr(inner) }
+        if (let Some(inner) <- paren.expr) { return EvaluateAsmConstExprImpl(inner, ptrBits, visited) }
         return None
     }
     if (let Some(lit) <- (expr as LitConstExpr)) {
         if (lit.kind == LitConstKind.INTEGER) {
-            return ParseAsmIntegerString(lit.stringValue)
+            let (w, s) = ResolveAsmIntType(expr, ptrBits)
+            return ParseAsmIntegerString(lit.stringValue, w, s)
         }
         if (lit.kind == LitConstKind.BOOL) {
-            return if (lit.stringValue == "true") { Some(1i64) } else { Some(0i64) }
+            return Some(AsmConstVal(if (lit.stringValue == "true") { 1u64 } else { 0u64 }, 1, false))
         }
         return None
     }
     if (let Some(un) <- (expr as UnaryExpr)) {
         if (let Some(inner) <- un.expr) {
-            if (let Some(v) <- EvaluateAsmConstExpr(inner)) {
+            if (let Some(v) <- EvaluateAsmConstExprImpl(inner, ptrBits, visited)) {
+                let (w, s) = ResolveAsmIntType(expr, ptrBits)
                 return match (un.op) {
-                    case TokenKind.SUB => Some(-v)
-                    case TokenKind.ADD => Some(v)
-                    case TokenKind.BITNOT => Some(!v)
+                    case TokenKind.SUB => Some(AsmConstVal(0u64 - v.bits, w, s))
+                    case TokenKind.ADD => Some(AsmConstVal(v.bits, w, s))
+                    case TokenKind.BITNOT => Some(AsmConstVal(!v.bits, w, s))
                     case _ => None
                 }
             }
@@ -380,28 +507,51 @@ private func EvaluateAsmConstExpr(expr: Expr): Option<Int64> {
     }
     if (let Some(bin) <- (expr as BinaryExpr)) {
         if (let Some(le) <- bin.leftExpr && let Some(re) <- bin.rightExpr) {
-            if (let Some(lv) <- EvaluateAsmConstExpr(le) && let Some(rv) <- EvaluateAsmConstExpr(re)) {
-                return match (bin.op) {
-                    case TokenKind.ADD => Some(lv + rv)
-                    case TokenKind.SUB => Some(lv - rv)
-                    case TokenKind.MUL => Some(lv * rv)
-                    case TokenKind.DIV => if (rv != 0) { Some(lv / rv) } else { None }
-                    case TokenKind.MOD => if (rv != 0) { Some(lv % rv) } else { None }
-                    case TokenKind.BITAND => Some(lv & rv)
-                    case TokenKind.BITOR => Some(lv | rv)
-                    case TokenKind.BITXOR => Some(lv ^ rv)
-                    case TokenKind.LSHIFT => Some(lv << rv)
-                    case TokenKind.RSHIFT => Some(lv >> rv)
-                    case _ => None
-                }
+            if (let Some(lv) <- EvaluateAsmConstExprImpl(le, ptrBits, visited) &&
+                let Some(rv) <- EvaluateAsmConstExprImpl(re, ptrBits, visited)) {
+                let (w, s) = ResolveAsmIntType(expr, ptrBits)
+                return EvalAsmBinary(bin.op, lv, rv, w, s)
+            }
+        }
+        return None
+    }
+    if (let Some(conv) <- (expr as TypeConvExpr)) {
+        if (let Some(inner) <- conv.expr) {
+            if (let Some(v) <- EvaluateAsmConstExprImpl(inner, ptrBits, visited)) {
+                let (w, s) = ResolveAsmIntType(expr, ptrBits)
+                let extended = if (v.isSigned) { UInt64(SignExtendAsmBits(v.bits, v.width)) } else { MaskAsmBits(v.bits, v.width) }
+                return Some(AsmConstVal(extended, w, s))
             }
         }
         return None
     }
     if (let Some(refExpr) <- (expr as RefExpr)) {
-        if (let Some(vd) <- (refExpr.ref.target as VarDecl)) {
+        if (let Some(target) <- refExpr.ref.target && let Some(vd) <- (target as VarDecl)) {
             if ((vd.isConst || !vd.isVar) && let Some(initExpr) <- vd.initializer) {
-                return EvaluateAsmConstExpr(initExpr)
+                for (seen in visited) { if (refEq(seen, vd)) { return None } }
+                visited.add(vd)
+                let res = EvaluateAsmConstExprImpl(initExpr, ptrBits, visited)
+                visited.remove(at: visited.size - 1)
+                if (let Some(v) <- res) {
+                    let (w, s) = ResolveAsmIntType(expr, ptrBits)
+                    let extended = if (v.isSigned) { UInt64(SignExtendAsmBits(v.bits, v.width)) } else { MaskAsmBits(v.bits, v.width) }
+                    return Some(AsmConstVal(extended, w, s))
+                }
+            }
+        }
+    }
+    if (let Some(ma) <- (expr as MemberAccess)) {
+        if (let Some(target) <- ma.target && let Some(vd) <- (target as VarDecl)) {
+            if (vd.TestAttr(Attribute.STATIC) && (vd.isConst || !vd.isVar) && let Some(initExpr) <- vd.initializer) {
+                for (seen in visited) { if (refEq(seen, vd)) { return None } }
+                visited.add(vd)
+                let res = EvaluateAsmConstExprImpl(initExpr, ptrBits, visited)
+                visited.remove(at: visited.size - 1)
+                if (let Some(v) <- res) {
+                    let (w, s) = ResolveAsmIntType(expr, ptrBits)
+                    let extended = if (v.isSigned) { UInt64(SignExtendAsmBits(v.bits, v.width)) } else { MaskAsmBits(v.bits, v.width) }
+                    return Some(AsmConstVal(extended, w, s))
+                }
             }
         }
     }
@@ -469,7 +619,15 @@ private func IsValidAsmOptionName(name: String): Bool {
 }
 
 private func CheckLValueMutability(expr: Expr, diag: Option<BasicDiagnosticEngine>, label: String): Bool {
-    if (let Some(refExpr) <- (expr as RefExpr)) {
+    let targetExpr = UnwrapParenExpr(expr)
+    if (let Some(refExpr) <- (targetExpr as RefExpr)) {
+        if (refExpr.isThis) {
+            if (let Some(d) <- diag) {
+                DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, expr,
+                    arguments: [label, "cannot write 'asm' output to 'this'"]).Emit()
+            }
+            return false
+        }
         if (let Some(target) <- refExpr.ref.target) {
             if (let Some(vd) <- (target as VarDecl)) {
                 if (!vd.isVar) {
@@ -496,14 +654,34 @@ private func CheckLValueMutability(expr: Expr, diag: Option<BasicDiagnosticEngin
         }
         return true
     }
-    if (let Some(ma) <- (expr as MemberAccess)) {
-        if (let Some(vd) <- (ma.target as VarDecl)) {
+    if (let Some(ma) <- (targetExpr as MemberAccess)) {
+        if (let Some(target) <- ma.target && let Some(vd) <- (target as VarDecl)) {
             if (!vd.isVar) {
                 if (let Some(d) <- diag) {
                     DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, expr,
                         arguments: [label, "output field '${vd.identifier.Val()}' must be mutable"]).Emit()
                 }
                 return false
+            }
+            if (!vd.TestAttr(Attribute.STATIC)) {
+                if (let Some(rawBase) <- ma.baseExpr) {
+                    let base = UnwrapParenExpr(rawBase)
+                    if (let Some(baseTy) <- base.GetTy() && baseTy.IsStruct()) {
+                        if (let Some(baseRef) <- (base as RefExpr) && baseRef.isThis) {
+                            if (!baseRef.TestAttr(Attribute.MUT)) {
+                                if (let Some(d) <- diag) {
+                                    DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, expr,
+                                        arguments: [label, "output field '${vd.identifier.Val()}' requires a mutable struct receiver"]).Emit()
+                                }
+                                return false
+                            }
+                            return true
+                        }
+                        if (!CheckLValueMutability(base, diag, label)) {
+                            return false
+                        }
+                    }
+                }
             }
             return true
         }
@@ -832,10 +1010,11 @@ extend TypeChecker {
                 if (let Some(inE) <- op.inExpr) {
                     let ty = Synthesize(ctx, SynPos.EXPR_ARG, inE)
                     let _ = ReplaceIdealTy(impl.typeManager, inE, diag: impl.diag)
+                    let ptrBits = if (arch == ArchType.WASM32 || arch == ArchType.ARM32) { 32 } else { 64 }
                     if (!Ty.IsTyCorrect(ty)) {
                         isValid = false
-                    } else if (let Some(v) <- EvaluateAsmConstExpr(inE)) {
-                        op.constEvalValue = Some(v.toString())
+                    } else if (let Some(v) <- EvaluateAsmConstExpr(inE, ptrBits: ptrBits)) {
+                        op.constEvalValue = Some(v.ToDecimalString())
                     } else {
                         if (let Some(d) <- impl.diag) {
                             DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
@@ -1127,10 +1306,11 @@ extend TypeChecker {
                 if (let Some(inE) <- op.inExpr) {
                     let ty = Synthesize(ctx, SynPos.EXPR_ARG, inE)
                     let _ = ReplaceIdealTy(impl.typeManager, inE, diag: impl.diag)
+                    let ptrBits = if (arch == ArchType.WASM32 || arch == ArchType.ARM32) { 32 } else { 64 }
                     if (!Ty.IsTyCorrect(ty)) {
                         isValid = false
-                    } else if (let Some(v) <- EvaluateAsmConstExpr(inE)) {
-                        op.constEvalValue = Some(v.toString())
+                    } else if (let Some(v) <- EvaluateAsmConstExpr(inE, ptrBits: ptrBits)) {
+                        op.constEvalValue = Some(v.ToDecimalString())
                     } else {
                         if (let Some(d) <- impl.diag) {
                             DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, inE,
