@@ -739,9 +739,6 @@ public class Collector {
 
     private func AssignPropDecl(ctx: ASTContext, pd: PropDecl): Unit {
         AssignVarDecl(ctx, pd)
-        if (let Some(annotations) <- pd.GetAnnotationsOrNone()) {
-            for (annotation in annotations) { AssignNode(ctx, annotation) }
-        }
         for (setter in pd.setters) {
             SetPropAccessorContext(pd, setter)
             AssignNode(ctx, setter)
@@ -754,6 +751,9 @@ public class Collector {
 
     private func AssignVarDecl(ctx: ASTContext, vd: VarDeclAbstract): Unit {
         SetCurrentScope(ctx, vd)
+        if (let Some(annotations) <- vd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) { AssignNode(ctx, annotation) }
+        }
         if (let Some(typeNode) <- vd.typeNode) {
             AssignNode(ctx, typeNode)
         }
