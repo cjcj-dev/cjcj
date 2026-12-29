@@ -488,6 +488,24 @@ extend IRBuilder2 {
         CreateBr(blocks[2])
 
         SetInsertPoint(blocks[1])
+        // A boxed primitive word has no reference slots. Copy only its payload,
+        // retaining the generic barrier for records (even one-word records).
+        if (let ModalWriteKind.ORDINARY <- writeKind && valueCGType.GetOriginal().IsGeneric() &&
+            !GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
+            let kind = GetTypeKindFromTypeInfo(CreateTypeInfo(valueCGType.GetOriginal()))
+            let scalar = CreateICmp(LLVMIntPredicate.ULT, kind, unsafe { LLVMConstInt(LLVMTypeOf(kind), UG_VARRAY, 0) })
+            let word = CreateICmp(LLVMIntPredicate.EQ, size, GetInt32(8))
+            let source = value.GetRawValue()
+            let present = CreateICmp(LLVMIntPredicate.NE, source, unsafe { LLVMConstNull(LLVMTypeOf(source)) })
+            let plain = CreateAnd(CreateAnd(scalar, word), present)
+            let copy = CreateAndInsertBasicBlock("gcwrite.word")
+            let generic = CreateAndInsertBasicBlock("gcwrite.generic")
+            CreateCondBr(plain, copy, generic)
+            SetInsertPoint(copy)
+            CreateMemCpy(dest, 1u32, GetPayloadFromObject(value.GetRawValue()), 1u32, GetInt64(8))
+            CreateBr(blocks[2])
+            SetInsertPoint(generic)
+        }
         CallGCWriteGeneric(baseObject, dest, value.GetRawValue(), size, writeKind: writeKind)
         CreateBr(blocks[2])
 

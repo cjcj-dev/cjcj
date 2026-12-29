@@ -37,6 +37,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/SafepointIRVerifier.h"
@@ -2343,11 +2344,235 @@ static bool lowerNativeCopyEarly(CallBase *Call) {
   return true;
 }
 
+// Use the existing NewObject / fast_new_array statepoint expansions. The
+// runtime owns TLAB refill, zeroing and publication, including on a miss.
+// Keep the original call for layouts and sizes outside the fast contract.
+static bool lowerDynamicAllocation(CallBase *CI) {
+  Function *F = CI->getFunction();
+  Module &M = *F->getParent();
+  LLVMContext &C = M.getContext();
+  const Triple TT(M.getTargetTriple());
+  auto *Call = dyn_cast<CallInst>(CI);
+  auto *Invoke = dyn_cast<InvokeInst>(CI);
+  if (CangjieJIT || (!Call && !Invoke) || (Call && Call->isTailCall()) ||
+      CI->hasOperandBundles() || CI->getCallingConv() != CallingConv::C ||
+      !CI->getCalledFunction()->isDeclaration() || CI->arg_size() != 2 ||
+      !F->hasGC() || F->getGC() != "cangjie" ||
+      !(TT.getArch() == Triple::x86_64 || TT.isAArch64(64)) ||
+      M.getDataLayout().getPointerSizeInBits() != 64 ||
+      M.getDataLayout().getPointerSizeInBits(1) != 64)
+    return false;
+
+  IRBuilder<> B(CI);
+  StringRef Name = CI->getCalledFunction()->getName();
+  bool Array = Name == "CJ_MCC_NewArrayGeneric";
+  bool Tuple = Name == "CJ_MCC_NewAndInitEnumTupleObject";
+  Value *TI = CI->getArgOperand(0), *Arg = CI->getArgOperand(1);
+  if ((Array && !EnableCJNewArrayFast) || TI->getType() != B.getPtrTy() ||
+      CI->getType() != B.getPtrTy(1) ||
+      (Tuple ? Arg->getType() != B.getPtrTy(1)
+             : !Arg->getType()->isIntegerTy(Array ? 64 : 32)))
+    return false;
+
+  BasicBlock *Entry = CI->getParent();
+  BasicBlock *Slow = Entry->splitBasicBlock(CI, "alloc.slow");
+  BasicBlock *Join;
+  if (Invoke) {
+    BasicBlock *Normal = Invoke->getNormalDest();
+    Join = BasicBlock::Create(C, "alloc.join", F, Normal);
+    Invoke->setNormalDest(Join);
+    Normal->replacePhiUsesWith(Slow, Join);
+    UncondBrInst::Create(Normal, Join);
+  } else {
+    Join = Slow->splitBasicBlock(CI->getNextNode(), "alloc.join");
+  }
+  auto Block = [&](StringRef N) { return BasicBlock::Create(C, N, F, Slow); };
+  Entry->getTerminator()->eraseFromParent();
+  B.SetInsertPoint(Entry);
+  auto Guard = [&](Value *OK) {
+    auto *Next = Block("alloc.check");
+    B.CreateCondBr(OK, Next, Slow, MDBuilder(C).createBranchWeights(100, 1));
+    B.SetInsertPoint(Next);
+  };
+  auto Load = [&](Type *Ty, Value *Base, unsigned Offset) {
+    return B.CreateLoad(Ty, B.CreateConstGEP1_64(B.getInt8Ty(), Base, Offset));
+  };
+  // rt_loader/type_info.cj: kind@8, flags@9, fieldNum@10, size@12,
+  // fieldOffsets@32, fields@56, component@64. Only published TIs are valid.
+  namespace Layout = CangjieRuntimeLayout::TypeInfo;
+  auto Kind = [&](Value *P) {
+    return Load(B.getInt8Ty(), P, Layout::typeOffset);
+  };
+  auto Size = [&](Value *P) {
+    return Load(B.getInt32Ty(), P, Layout::instanceSizeOffset);
+  };
+  TI = B.CreateFreeze(TI);
+  Arg = B.CreateFreeze(Arg);
+  CI->setArgOperand(0, TI);
+  CI->setArgOperand(1, Arg);
+  Guard(B.CreateIsNotNull(TI));
+  Value *K = Kind(TI);
+  Value *Flags = Load(B.getInt8Ty(), TI, Layout::flagOffset);
+  // No finalizer, Future, Mutex, Monitor or WaitQueue.
+  Value *Eligible = B.CreateIsNull(B.CreateAnd(Flags, B.getInt8(0x3e)));
+  Value *Raw = nullptr, *Start = nullptr, *Len = nullptr;
+  SmallVector<Value *, 3> Args{TI};
+  if (Array) {
+    Guard(B.CreateAnd(Eligible, B.CreateICmpEQ(K, B.getInt8(TK_RAWARRAY))));
+    Value *Comp = Load(B.getPtrTy(), TI, Layout::superTypeInfoOffset);
+    Guard(B.CreateIsNotNull(Comp));
+    Value *CK = Kind(Comp);
+    // zMccNewArrayGeneric accepts exactly the nine reference kinds
+    // (Class through FinalRefClass) and the concrete value kinds.
+    constexpr int8_t FinalRefClass = -120;
+    Value *Ref = B.CreateICmpSLE(CK, B.getInt8(FinalRefClass));
+    Guard(B.CreateOr(Ref, B.CreateICmpULT(CK, B.getInt8(TK_MAX))));
+    Value *Width = B.CreateSelect(Ref, B.getInt32(8), Size(Comp));
+    // For zero-sized components zArrayElemWidth falls back to the
+    // array's own instanceSize. Leave those and oversized arrays to MCC.
+    // Check length separately: even a wrapped i64 product can look small.
+    Value *Payload = B.CreateMul(Arg, B.CreateZExt(Width, B.getInt64Ty()));
+    constexpr unsigned Limit = MaxArrayFast - ArrayHeadSize;
+    Guard(
+        B.CreateAnd(B.CreateIsNotNull(Width),
+                    B.CreateAnd(B.CreateICmpULE(Arg, B.getInt64(Limit)),
+                                B.CreateICmpULE(Payload, B.getInt64(Limit)))));
+    Args.push_back(Arg);
+    Args.push_back(B.CreateAnd(
+        B.CreateAdd(Payload, B.getInt64(ArrayHeadSize + 7)), B.getInt64(-8)));
+  } else {
+    Value *Enum = B.CreateOr(B.CreateICmpEQ(K, B.getInt8(TK_ENUM)),
+                             B.CreateICmpEQ(K, B.getInt8(TK_TEMP_ENUM)));
+    Value *Valid =
+        Tuple ? B.CreateOr(Enum, B.CreateICmpEQ(K, B.getInt8(TK_TUPLE)))
+              : B.CreateOr(
+                    B.CreateICmpEQ(K, B.getInt8(TK_CLASS)),
+                    B.CreateOr(Enum, B.CreateICmpULT(K, B.getInt8(TK_MAX))));
+    Guard(B.CreateAnd(Eligible, Valid));
+    Value *Payload = Size(TI);
+    Guard(B.CreateICmpULE(Payload, B.getInt32(MaxArrayFast - ObjectHeadSize)));
+    Value *Bytes = B.CreateAnd(
+        B.CreateAdd(Payload, B.getInt32(ObjectHeadSize + 7)), B.getInt32(-8));
+    Args.push_back(Bytes);
+    if (!Tuple) {
+      // The direct generic runtime ABI takes total bytes, unlike the
+      // payload operand of llvm.cj.malloc.object / alloca.generic.
+      Guard(B.CreateICmpEQ(Arg, Bytes));
+    } else {
+      Guard(B.CreateIsNotNull(Arg));
+      Raw = B.CreateIntrinsic(Intrinsic::cj_gcread_ref, {Arg, Arg});
+      Guard(B.CreateIsNotNull(Raw));
+      Start = Load(B.getInt64Ty(), Arg, 8);
+      Len = Load(B.getInt64Ty(), Arg, 16);
+      Value *Count =
+          Load(B.getInt64Ty(), Raw, CangjieRuntimeLayout::ArrayLengthOffset);
+      Guard(B.CreateAnd(B.CreateICmpULE(Start, Count),
+                        B.CreateICmpULE(Len, B.CreateSub(Count, Start))));
+    }
+  }
+
+  SmallVector<Type *, 3> Types;
+  for (Value *V : Args)
+    Types.push_back(V->getType());
+  auto *FT = FunctionType::get(CI->getType(), Types, false);
+  auto *Alloc = M.declareCJRuntimeFunc(Array ? "CJ_MCC_NewArray" : NewObjectStr,
+                                       FT, false, true);
+  BasicBlock *Fast = B.GetInsertBlock();
+  BasicBlock *Init = Tuple ? Block("tuple.init") : Join;
+  CallBase *Obj;
+  if (Invoke) {
+    BasicBlock *EH = Invoke->getUnwindDest();
+    Obj = B.CreateInvoke(FT, Alloc, Init, EH, Args);
+    for (PHINode &PN : EH->phis())
+      PN.addIncoming(PN.getIncomingValueForBlock(Slow), Fast);
+  } else {
+    Obj = B.CreateCall(FT, Alloc, Args);
+    B.CreateBr(Init);
+  }
+  Obj->addRetAttr(Attribute::NoAlias);
+  if (Array) {
+    Obj->setMetadata("fast_new_array", MDNode::get(C, {}));
+    Obj->addFnAttr(Attribute::NoMerge);
+  }
+  auto *Result =
+      PHINode::Create(CI->getType(), 2, "alloc.result", Join->begin());
+  CI->replaceAllUsesWith(Result);
+  Result->addIncoming(CI, Slow);
+  if (!Tuple) {
+    Result->addIncoming(Obj, Fast);
+    return true;
+  }
+
+  // Mirror zMccNewAndInitEnumTupleObject. Raw stays a managed root across
+  // the allocation. Never copy colored slots as bytes or zero the payload
+  // again: both the TLAB and the runtime fallback supply zeroed storage.
+  B.SetInsertPoint(Init);
+  Value *N = B.CreateZExt(Load(B.getInt16Ty(), TI, Layout::fieldNumOffset),
+                          B.getInt64Ty());
+  Value *Limit = B.CreateBinaryIntrinsic(Intrinsic::umin, N, Len);
+  Value *Offsets = Load(B.getPtrTy(), TI, Layout::fieldOffsetsOffset);
+  Value *Fields = Load(B.getPtrTy(), TI, Layout::fieldsOffset);
+  auto *Loop = Block("tuple.field"), *Copy = Block("tuple.copy");
+  auto *Ref = Block("tuple.ref"), *ValueField = Block("tuple.value");
+  auto *Next = Block("tuple.next"), *Done = Block("tuple.done");
+  B.CreateCondBr(
+      B.CreateAnd(
+          B.CreateAnd(B.CreateIsNotNull(Obj), B.CreateIsNotNull(Limit)),
+          B.CreateAnd(B.CreateIsNotNull(Offsets), B.CreateIsNotNull(Fields))),
+      Loop, Done);
+  B.SetInsertPoint(Loop);
+  auto *I = B.CreatePHI(B.getInt64Ty(), 2);
+  I->addIncoming(B.getInt64(0), Init);
+  Value *Field =
+      B.CreateLoad(B.getPtrTy(), B.CreateGEP(B.getPtrTy(), Fields, I));
+  B.CreateCondBr(B.CreateIsNotNull(Field), Copy, Next);
+  B.SetInsertPoint(Copy);
+  Value *Slot = B.CreateGEP(
+      B.getPtrTy(1), B.CreateConstGEP1_64(B.getInt8Ty(), Raw, ArrayHeadSize),
+      B.CreateAdd(Start, I));
+  Value *Src = B.CreateIntrinsic(Intrinsic::cj_gcread_ref, {Raw, Slot});
+  Value *Off =
+      B.CreateLoad(B.getInt32Ty(), B.CreateGEP(B.getInt32Ty(), Offsets, I));
+  Value *Dst = B.CreateGEP(B.getInt8Ty(), Obj,
+                           B.CreateAdd(B.CreateZExt(Off, B.getInt64Ty()),
+                                       B.getInt64(ObjectHeadSize)));
+  B.CreateCondBr(B.CreateICmpSLT(Kind(Field), B.getInt8(0)), Ref, ValueField);
+  B.SetInsertPoint(Ref);
+  B.CreateIntrinsic(Intrinsic::cj_gcwrite_ref,
+                    {Src, Obj, Dst, B.getInt32(cangjie::GCWriteRef::Strong)});
+  B.CreateBr(Next);
+  B.SetInsertPoint(ValueField);
+  auto *Write = Block("tuple.write");
+  B.CreateCondBr(B.CreateIsNotNull(Src), Write, Next);
+  B.SetInsertPoint(Write);
+  Value *FieldSize = Size(Field);
+  Value *FieldFlags = Load(B.getInt8Ty(), Field, Layout::flagOffset);
+  auto *Record = Block("tuple.record"), *Plain = Block("tuple.plain");
+  B.CreateCondBr(B.CreateIsNotNull(B.CreateAnd(FieldFlags, B.getInt8(1))),
+                 Record, Plain);
+  B.SetInsertPoint(Record);
+  B.CreateIntrinsic(Intrinsic::cj_gcwrite_generic, {Obj, Dst, Src, FieldSize});
+  B.CreateBr(Next);
+  B.SetInsertPoint(Plain);
+  Value *Data = B.CreateConstGEP1_64(B.getInt8Ty(), Src, ObjectHeadSize);
+  B.CreateMemCpy(Dst, Align(1), Data, Align(1), FieldSize);
+  B.CreateBr(Next);
+  B.SetInsertPoint(Next);
+  Value *Inc = B.CreateAdd(I, B.getInt64(1));
+  I->addIncoming(Inc, Next);
+  B.CreateCondBr(B.CreateICmpULT(Inc, Limit), Loop, Done);
+  B.SetInsertPoint(Done);
+  B.CreateBr(Join);
+  Result->addIncoming(Obj, Done);
+  return true;
+}
+
 static bool runtimeLoweringFunc(
     Function &F, CJIntrinsicLowering &Lowering,
     CJRuntimeLowering::Mode Mode = CJRuntimeLowering::Mode::LowerAll) {
   bool Changed = false;
 
+  SmallVector<CallBase *, 4> DynamicAllocations;
   for (auto I = inst_begin(F); I != inst_end(F);) {
     Instruction *Inst = &*I++;
     auto *CI = dyn_cast<CallBase>(Inst);
@@ -2360,6 +2585,13 @@ static bool runtimeLoweringFunc(
     if (Mode == CJRuntimeLowering::Mode::OnlyVTableFunc && !IsVTableFunc)
       continue;
     switch (CI->getIntrinsicID()) {
+    case Intrinsic::not_intrinsic: {
+      StringRef Name = CI->getCalledFunction()->getName();
+      if (Name == "CJ_MCC_NewAndInitEnumTupleObject" ||
+          Name == "CJ_MCC_NewGenericObject" || Name == "CJ_MCC_NewArrayGeneric")
+        DynamicAllocations.push_back(CI);
+      break;
+    }
     default:
       break;
     case Intrinsic::cj_copy_no_ref_struct:
@@ -2496,6 +2728,7 @@ static bool runtimeLoweringFunc(
       break;
     case Intrinsic::cj_malloc_array_generic:
       Lowering.replaceWithRuntimeFunc(CI, false, true);
+      DynamicAllocations.push_back(CI);
       CI->addRetAttr(Attribute::NoAlias);
       Changed = true;
       break;
@@ -2548,6 +2781,9 @@ static bool runtimeLoweringFunc(
     }
   }
   Lowering.finishAll();
+  // Split blocks only after the instruction traversal has finished.
+  for (CallBase *CI : DynamicAllocations)
+    Changed |= lowerDynamicAllocation(CI);
   return Changed;
 }
 

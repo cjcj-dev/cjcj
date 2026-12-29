@@ -724,7 +724,6 @@ extend IRBuilder2 {
         let rawTypeInfoArg = CreateBitCast(rawTypeInfo,
             unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }, name: "rawarray.ti")
         let lengthArg = CastIntegerToInt64(length)
-        let elementSize = GetSize_64(rawArrayTy.GetElementType())
         let isArrayElementGeneric = cgMod.GetArenaCGType(rawArrayTy.GetElementType()).IsDynamicGI()
         let args = ArrayList<LLVMValueRef>()
         args.add(rawTypeInfoArg)
@@ -732,7 +731,7 @@ extend IRBuilder2 {
         let intrinsicName = if (isArrayElementGeneric) {
             if (rawArrayTy.IsLocalRegion()) { "llvm.cj.malloc.local.array.generic" } else { MALLOC_ARRAY_GENERIC_INTRINSIC_NAME }
         } else {
-            args.add(elementSize)
+            args.add(GetSize_64(rawArrayTy.GetElementType()))
             if (rawArrayTy.IsLocalRegion()) { "llvm.cj.malloc.local.array" } else { MALLOC_ARRAY_INTRINSIC_NAME }
         }
         CheckNoHeapAlloc(intrinsicName)
