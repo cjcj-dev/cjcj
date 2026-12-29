@@ -130,6 +130,13 @@ static cl::opt<unsigned> HeapRefReadCSEBlockBudget(
     cl::desc("Maximum number of blocks scanned per gcread.ref CSE query"),
     cl::init(64), cl::Hidden);
 
+static cl::opt<bool> EnableHeapParamProvenance(
+    "cj-heap-param-provenance",
+    cl::desc("Propagate post-PEA managed-heap provenance across local "
+             "function parameters and exact return values to emit "
+             "!cj.heap.slot metadata"),
+    cl::init(true), cl::Hidden);
+
 const static DenseSet<StringRef> NewMallocArrayFunc {
     "CJ_MCC_NewArray", "CJ_MCC_NewArray8", "CJ_MCC_NewArray16",
     "CJ_MCC_NewArray32", "CJ_MCC_NewArray64", "CJ_MCC_NewObjArray"
@@ -2268,10 +2275,600 @@ static bool isProvablyDisjointHeapSlot(const Value *PtrA, uint64_t SizeA,
   return rangesDisjoint(OffA.getSExtValue(), SizeA, OffB.getSExtValue(), SizeB);
 }
 
+// Fail-closed check mirroring CJBarrierLowering::hasProvenNonHeapDestination:
+// any single native/stack/global/null/undef/inttoptr origin invalidates a
+// managed-heap slot proof.
+static bool hasNonHeapSlotOrigin(const Value *Slot) {
+  SmallVector<const Value *, 8> Worklist{Slot};
+  SmallPtrSet<const Value *, 16> Seen;
+  while (!Worklist.empty()) {
+    const Value *V = Worklist.pop_back_val();
+    if (!Seen.insert(V).second)
+      continue;
+    if (Seen.size() > 64)
+      return true;
+    if (!V->getType()->isPointerTy() ||
+        V->getType()->getPointerAddressSpace() != 1 || isa<AllocaInst>(V) ||
+        isa<GlobalValue>(V) || isa<ConstantPointerNull>(V) ||
+        isa<UndefValue>(V))
+      return true;
+    if (const auto *Phi = dyn_cast<PHINode>(V)) {
+      for (const Value *Inc : Phi->incoming_values())
+        Worklist.push_back(Inc);
+    } else if (const auto *Sel = dyn_cast<SelectInst>(V)) {
+      Worklist.push_back(Sel->getTrueValue());
+      Worklist.push_back(Sel->getFalseValue());
+    } else if (const auto *GEP = dyn_cast<GEPOperator>(V)) {
+      Worklist.push_back(GEP->getPointerOperand());
+    } else if (const auto *II = dyn_cast<IntrinsicInst>(V)) {
+      if (II->getIntrinsicID() == Intrinsic::ptrmask)
+        Worklist.push_back(II->getArgOperand(0));
+    } else if (const auto *Op = dyn_cast<Operator>(V)) {
+      switch (Op->getOpcode()) {
+      case Instruction::Select:
+        Worklist.push_back(Op->getOperand(1));
+        Worklist.push_back(Op->getOperand(2));
+        break;
+      case Instruction::IntToPtr:
+        return true;
+      case Instruction::BitCast:
+      case Instruction::AddrSpaceCast:
+      case Instruction::Freeze:
+        Worklist.push_back(Op->getOperand(0));
+        break;
+      default:
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+// Post-PEA whole-module managed-heap provenance propagation.
+//
+// CJPartialEscapeAnalysis has already run before CJBarrierOpt, so any object
+// promoted to the stack is already an AllocaInst + addrspacecast and every
+// @local allocation is malloc.local / CJ_MCC_NewLocal*. Any remaining
+// non-local heap allocation, static ref root, or field loaded from a proven
+// managed-heap slot can only refer to a ZGC managed-heap object.
+//
+// For call-site-closed local functions (internal/private, non-vararg, every
+// use is a direct CallBase callee with matching arity) and exact-definition
+// return values, compute a fail-closed greatest fixed point followed by
+// concrete-leaf grounding, then attach `!cj.heap.slot !{}` to proven
+// managed-heap accesses so LLVM CJBarrierLowering elides emitReservedHeapSlot.
+static bool propagateManagedHeapSlotMetadata(Module &M) {
+  if (!EnableHeapParamProvenance)
+    return false;
+
+  const DataLayout &DL = M.getDataLayout();
+  DenseMap<const Function *, SmallVector<const CallBase *, 4>> DirectCalls;
+  SmallPtrSet<const Argument *, 32> ProvenParams;
+  SmallPtrSet<const Function *, 32> ProvenReturns;
+  SmallVector<const Argument *, 32> CandidateParams;
+  SmallVector<const Function *, 32> CandidateReturns;
+
+  auto isRecordMutThisParam = [](const Function &F, unsigned ArgNo) {
+    if (!F.hasFnAttribute("record_mut") &&
+        !F.hasFnAttribute("thisParamHasBP") &&
+        !F.hasFnAttribute("hasWithTIWrapper"))
+      return false;
+    unsigned ThisIdx = (F.arg_size() > 0 && F.hasParamAttribute(0, Attribute::StructRet))
+                           ? 1u
+                           : 0u;
+    return ArgNo == ThisIdx;
+  };
+
+  for (const Function &F : M) {
+    if (F.isDeclaration() || F.empty() || !F.hasCangjieGC())
+      continue;
+
+    if (F.hasExactDefinition() && F.getReturnType()->isPointerTy() &&
+        F.getReturnType()->getPointerAddressSpace() == 1) {
+      bool HasRet = false;
+      for (const BasicBlock &BB : F)
+        if (isa<ReturnInst>(BB.getTerminator())) {
+          HasRet = true;
+          break;
+        }
+      if (HasRet) {
+        ProvenReturns.insert(&F);
+        CandidateReturns.push_back(&F);
+      }
+    }
+
+    if (!F.hasLocalLinkage() || F.isVarArg() || F.use_empty())
+      continue;
+    SmallVector<const CallBase *, 4> Calls;
+    bool ClosedWorld = true;
+    for (const Use &U : F.uses()) {
+      const auto *CB = dyn_cast<CallBase>(U.getUser());
+      if (!CB || !CB->isCallee(&U) || CB->getCalledFunction() != &F ||
+          CB->arg_size() != F.arg_size()) {
+        ClosedWorld = false;
+        break;
+      }
+      Calls.push_back(CB);
+    }
+    if (!ClosedWorld || Calls.empty())
+      continue;
+
+    DirectCalls[&F] = std::move(Calls);
+    for (const Argument &Arg : F.args()) {
+      if (!Arg.getType()->isPointerTy() ||
+          Arg.getType()->getPointerAddressSpace() != 1)
+        continue;
+      if (isRecordMutThisParam(F, Arg.getArgNo()))
+        continue;
+      ProvenParams.insert(&Arg);
+      CandidateParams.push_back(&Arg);
+    }
+  }
+
+  auto isValidHeapGEP = [&](const GEPOperator *GEP) {
+    return GEP->getPointerAddressSpace() == 1;
+  };
+
+  DenseMap<const Function *, std::unique_ptr<DominatorTree>> FuncDTs;
+  auto getDT = [&](const Function *F) -> const DominatorTree & {
+    auto &Entry = FuncDTs[F];
+    if (!Entry)
+      Entry = std::make_unique<DominatorTree>(*const_cast<Function *>(F));
+    return *Entry;
+  };
+
+  // Resolve an AS0 stack load `load ptr addrspace(1), ptr %slot` inside an
+  // unescaped AllocaInst (such as a local `Array<T>` struct holding `rawptr`
+  // at offset 0) to its sole dominating stored value, if all other writes to
+  // that AllocaInst are provably disjoint or entry-block zero-inits.
+  auto resolveUnescapedAllocaHeapStore =
+      [&](const LoadInst *LI) -> const Value * {
+    if (!LI->isUnordered() || !LI->getType()->isPointerTy() ||
+        LI->getType()->getPointerAddressSpace() != 1)
+      return nullptr;
+    const Value *Ptr = LI->getPointerOperand();
+    if (!Ptr->getType()->isPointerTy() ||
+        Ptr->getType()->getPointerAddressSpace() != 0)
+      return nullptr;
+    APInt LoadOffAP(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+    const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
+        DL, LoadOffAP, /*AllowNonInbounds=*/false);
+    const auto *AI = dyn_cast<AllocaInst>(Base);
+    if (!AI || !LoadOffAP.isSignedIntN(64) || LoadOffAP.isNegative())
+      return nullptr;
+    const int64_t LoadOff = LoadOffAP.getSExtValue();
+    const uint64_t RefSize = DL.getTypeStoreSize(LI->getType()).getFixedValue();
+    const Function *F = LI->getFunction();
+    const BasicBlock *EntryBB = &F->getEntryBlock();
+
+    SmallVector<std::pair<const Value *, int64_t>, 8> Work{{AI, 0}};
+    SmallPtrSet<const Value *, 16> Visited;
+    const StoreInst *SoleStore = nullptr;
+    SmallVector<const MemSetInst *, 2> ZeroInits;
+    while (!Work.empty()) {
+      auto [Cur, CurOff] = Work.pop_back_val();
+      if (!Visited.insert(Cur).second)
+        continue;
+      if (Visited.size() > 64)
+        return nullptr;
+      for (const Use &U : Cur->uses()) {
+        const User *Usr = U.getUser();
+        if (const auto *GEP = dyn_cast<GEPOperator>(Usr)) {
+          APInt Step(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+          if (!GEP->accumulateConstantOffset(DL, Step) ||
+              !Step.isSignedIntN(64))
+            return nullptr;
+          int64_t NextOff = CurOff + Step.getSExtValue();
+          if (NextOff < 0)
+            return nullptr;
+          Work.push_back({GEP, NextOff});
+          continue;
+        }
+        if (const auto *BC = dyn_cast<BitCastOperator>(Usr)) {
+          Work.push_back({BC, CurOff});
+          continue;
+        }
+        if (isa<LoadInst>(Usr))
+          continue;
+        if (const auto *SI = dyn_cast<StoreInst>(Usr)) {
+          if (SI->getPointerOperand() != Cur || !SI->isUnordered())
+            return nullptr;
+          uint64_t StoreSize =
+              DL.getTypeStoreSize(SI->getValueOperand()->getType())
+                  .getFixedValue();
+          if (rangesDisjoint(CurOff, StoreSize, LoadOff, RefSize))
+            continue;
+          if (CurOff != LoadOff || StoreSize != RefSize ||
+              !SI->getValueOperand()->getType()->isPointerTy() ||
+              SI->getValueOperand()->getType()->getPointerAddressSpace() != 1)
+            return nullptr;
+          if (SoleStore && SoleStore != SI)
+            return nullptr;
+          SoleStore = SI;
+          continue;
+        }
+        if (const auto *MSI = dyn_cast<MemSetInst>(Usr)) {
+          if (MSI->getRawDest() != Cur || MSI->isVolatile())
+            return nullptr;
+          const auto *FillC = dyn_cast<ConstantInt>(MSI->getValue());
+          if (!FillC || !FillC->isZero() || MSI->getParent() != EntryBB)
+            return nullptr;
+          ZeroInits.push_back(MSI);
+          continue;
+        }
+        if (const auto *II = dyn_cast<IntrinsicInst>(Usr)) {
+          switch (II->getIntrinsicID()) {
+          case Intrinsic::lifetime_start:
+          case Intrinsic::lifetime_end:
+          case Intrinsic::dbg_declare:
+          case Intrinsic::dbg_value:
+          case Intrinsic::dbg_label:
+            continue;
+          default:
+            return nullptr;
+          }
+        }
+        return nullptr;
+      }
+    }
+    if (!SoleStore)
+      return nullptr;
+    const DominatorTree &DT = getDT(F);
+    if (!DT.dominates(SoleStore, LI))
+      return nullptr;
+    for (const MemSetInst *MSI : ZeroInits) {
+      if (MSI->getParent() == SoleStore->getParent()) {
+        if (!MSI->comesBefore(SoleStore))
+          return nullptr;
+      } else if (!DT.dominates(MSI, SoleStore)) {
+        return nullptr;
+      }
+    }
+    return SoleStore->getValueOperand();
+  };
+
+  // Evaluate whether Root is provably a managed-heap pointer under the current
+  // ProvenParams / ProvenReturns assumptions. Records whether at least one
+  // concrete (non-cyclic) heap leaf was witnessed, plus any assumed params or
+  // returns referenced.
+  auto checkHeapPtr =
+      [&](const Value *Root,
+          const SmallPtrSetImpl<const Argument *> &AllowedParams,
+          const SmallPtrSetImpl<const Function *> &AllowedReturns,
+          bool &SawConcreteLeaf,
+          SmallVectorImpl<const Argument *> *UsedParams = nullptr,
+          SmallVectorImpl<const Function *> *UsedReturns = nullptr) -> bool {
+    SawConcreteLeaf = false;
+    SmallVector<const Value *, 16> Worklist{Root};
+    SmallPtrSet<const Value *, 32> Seen;
+    while (!Worklist.empty()) {
+      const Value *V = Worklist.pop_back_val();
+      if (!V || !V->getType()->isPointerTy() ||
+          V->getType()->getPointerAddressSpace() != 1)
+        return false;
+      if (!Seen.insert(V).second)
+        continue;
+      if (Seen.size() > 64)
+        return false;
+
+      if (isa<AllocaInst>(V) || isa<GlobalValue>(V) ||
+          isa<ConstantPointerNull>(V) || isa<UndefValue>(V) ||
+          isa<IntToPtrInst>(V) || isa<AddrSpaceCastInst>(V))
+        return false;
+
+      if (const auto *Arg = dyn_cast<Argument>(V)) {
+        if (!AllowedParams.contains(Arg))
+          return false;
+        if (UsedParams)
+          UsedParams->push_back(Arg);
+        continue;
+      }
+
+      if (const auto *CB = dyn_cast<CallBase>(V)) {
+        if (isFreshZgcHeapAllocCall(CB).has_value()) {
+          SawConcreteLeaf = true;
+          continue;
+        }
+        if (const auto *II = dyn_cast<IntrinsicInst>(CB)) {
+          if (II->getIntrinsicID() == Intrinsic::ptrmask) {
+            Worklist.push_back(II->getArgOperand(0));
+            continue;
+          }
+          if (II->getMetadata(LLVMContext::MD_untrusted_ref))
+            return false;
+          switch (II->getIntrinsicID()) {
+          case Intrinsic::cj_gcread_static_ref:
+            if (II->arg_size() < 1 ||
+                !isa<GlobalVariable>(
+                    II->getArgOperand(0)->stripInBoundsOffsets()))
+              return false;
+            SawConcreteLeaf = true;
+            continue;
+          case Intrinsic::cj_gcread_ref:
+          case Intrinsic::cj_gcread_weakref: {
+            if (II->arg_size() < 2)
+              return false;
+            const Value *Slot = II->getArgOperand(cangjie::GCReadRef::FieldPtr);
+            if (II->getMetadata("cj.heap.slot") && !hasNonHeapSlotOrigin(Slot)) {
+              SawConcreteLeaf = true;
+              continue;
+            }
+            Worklist.push_back(Slot);
+            continue;
+          }
+          default:
+            return false;
+          }
+        }
+        const Function *Callee = CB->getCalledFunction();
+        if (Callee && AllowedReturns.contains(Callee)) {
+          if (UsedReturns)
+            UsedReturns->push_back(Callee);
+          continue;
+        }
+        return false;
+      }
+
+      if (const auto *LI = dyn_cast<LoadInst>(V)) {
+        if (LI->getMetadata(LLVMContext::MD_untrusted_ref))
+          return false;
+        if (isManagedAS1RefLoad(*LI)) {
+          const Value *Slot = LI->getPointerOperand();
+          if (LI->getMetadata("cj.heap.slot") && !hasNonHeapSlotOrigin(Slot)) {
+            SawConcreteLeaf = true;
+            continue;
+          }
+          Worklist.push_back(Slot);
+          continue;
+        }
+        if (const Value *StoredVal = resolveUnescapedAllocaHeapStore(LI)) {
+          Worklist.push_back(StoredVal);
+          continue;
+        }
+        return false;
+      }
+
+      if (const auto *GEP = dyn_cast<GEPOperator>(V)) {
+        if (!isValidHeapGEP(GEP))
+          return false;
+        Worklist.push_back(GEP->getPointerOperand());
+        continue;
+      }
+
+      if (const auto *Phi = dyn_cast<PHINode>(V)) {
+        if (Phi->getNumIncomingValues() == 0)
+          return false;
+        for (const Value *Inc : Phi->incoming_values())
+          Worklist.push_back(Inc);
+        continue;
+      }
+
+      if (const auto *Sel = dyn_cast<SelectInst>(V)) {
+        Worklist.push_back(Sel->getTrueValue());
+        Worklist.push_back(Sel->getFalseValue());
+        continue;
+      }
+
+      if (const auto *Op = dyn_cast<Operator>(V)) {
+        if (Op->getOpcode() == Instruction::BitCast ||
+            Op->getOpcode() == Instruction::Freeze) {
+          Worklist.push_back(Op->getOperand(0));
+          continue;
+        }
+      }
+
+      return false;
+    }
+    return true;
+  };
+
+  // Phase 1: Monotone greatest fixed point elimination.
+  bool Converged = false;
+  while (!Converged) {
+    Converged = true;
+    for (const Argument *Arg : CandidateParams) {
+      if (!ProvenParams.contains(Arg))
+        continue;
+      const Function *F = Arg->getParent();
+      unsigned ArgNo = Arg->getArgNo();
+      bool AllOk = true;
+      for (const CallBase *CB : DirectCalls[F]) {
+        bool Concrete = false;
+        if (!checkHeapPtr(CB->getArgOperand(ArgNo), ProvenParams, ProvenReturns,
+                          Concrete)) {
+          AllOk = false;
+          break;
+        }
+      }
+      if (!AllOk) {
+        ProvenParams.erase(Arg);
+        Converged = false;
+      }
+    }
+    for (const Function *F : CandidateReturns) {
+      if (!ProvenReturns.contains(F))
+        continue;
+      bool AllOk = true;
+      for (const BasicBlock &BB : *F) {
+        if (const auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
+          bool Concrete = false;
+          if (!checkHeapPtr(RI->getReturnValue(), ProvenParams, ProvenReturns,
+                            Concrete)) {
+            AllOk = false;
+            break;
+          }
+        }
+      }
+      if (!AllOk) {
+        ProvenReturns.erase(F);
+        Converged = false;
+      }
+    }
+  }
+
+  // Phase 2: Concrete-leaf grounding (LFP) to prune vacuous dead cycles.
+  SmallPtrSet<const Argument *, 32> GroundedParams;
+  SmallPtrSet<const Function *, 32> GroundedReturns;
+  bool GroundChanged = true;
+  while (GroundChanged) {
+    GroundChanged = false;
+    for (const Argument *Arg : CandidateParams) {
+      if (!ProvenParams.contains(Arg) || GroundedParams.contains(Arg))
+        continue;
+      const Function *F = Arg->getParent();
+      unsigned ArgNo = Arg->getArgNo();
+      for (const CallBase *CB : DirectCalls[F]) {
+        bool Concrete = false;
+        SmallVector<const Argument *, 4> UsedP;
+        SmallVector<const Function *, 4> UsedR;
+        if (checkHeapPtr(CB->getArgOperand(ArgNo), ProvenParams, ProvenReturns,
+                         Concrete, &UsedP, &UsedR)) {
+          bool GroundedHere = Concrete ||
+                              llvm::any_of(UsedP, [&](const Argument *P) {
+                                return GroundedParams.contains(P);
+                              }) ||
+                              llvm::any_of(UsedR, [&](const Function *R) {
+                                return GroundedReturns.contains(R);
+                              });
+          if (GroundedHere) {
+            GroundedParams.insert(Arg);
+            GroundChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    for (const Function *F : CandidateReturns) {
+      if (!ProvenReturns.contains(F) || GroundedReturns.contains(F))
+        continue;
+      for (const BasicBlock &BB : *F) {
+        if (const auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
+          bool Concrete = false;
+          SmallVector<const Argument *, 4> UsedP;
+          SmallVector<const Function *, 4> UsedR;
+          if (checkHeapPtr(RI->getReturnValue(), ProvenParams, ProvenReturns,
+                           Concrete, &UsedP, &UsedR)) {
+            bool GroundedHere = Concrete ||
+                                llvm::any_of(UsedP, [&](const Argument *P) {
+                                  return GroundedParams.contains(P);
+                                }) ||
+                                llvm::any_of(UsedR, [&](const Function *R) {
+                                  return GroundedReturns.contains(R);
+                                });
+            if (GroundedHere) {
+              GroundedReturns.insert(F);
+              GroundChanged = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Phase 3: Attach `!cj.heap.slot !{}` to proven managed-heap accesses.
+  bool Changed = false;
+  MDNode *EmptyMD = MDNode::get(M.getContext(), {});
+  auto isGroundedHeapPtr = [&](const Value *V) -> bool {
+    bool Concrete = false;
+    SmallVector<const Argument *, 4> UsedP;
+    SmallVector<const Function *, 4> UsedR;
+    if (!checkHeapPtr(V, GroundedParams, GroundedReturns, Concrete, &UsedP,
+                      &UsedR))
+      return false;
+    return Concrete || !UsedP.empty() || !UsedR.empty();
+  };
+
+  for (Function &F : M) {
+    if (F.isDeclaration() || F.empty() || !F.hasCangjieGC())
+      continue;
+    for (Instruction &I : instructions(F)) {
+      if (I.getMetadata("cj.heap.slot"))
+        continue;
+      if (auto *LI = dyn_cast<LoadInst>(&I)) {
+        if (!isManagedAS1RefLoad(*LI))
+          continue;
+        Value *Slot = LI->getPointerOperand();
+        if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Slot)) {
+          LI->setMetadata("cj.heap.slot", EmptyMD);
+          Changed = true;
+        }
+      } else if (auto *SI = dyn_cast<StoreInst>(&I)) {
+        if (!isManagedAS1RefStore(*SI))
+          continue;
+        Value *Slot = SI->getPointerOperand();
+        if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Slot)) {
+          SI->setMetadata("cj.heap.slot", EmptyMD);
+          Changed = true;
+        }
+      } else if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+        Intrinsic::ID ID = II->getIntrinsicID();
+        if (ID == Intrinsic::cj_gcread_ref ||
+            ID == Intrinsic::cj_gcread_weakref) {
+          if (II->arg_size() < 2)
+            continue;
+          Value *Base = II->getArgOperand(cangjie::GCReadRef::BaseObj);
+          Value *Slot = II->getArgOperand(cangjie::GCReadRef::FieldPtr);
+          if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Base) &&
+              isGroundedHeapPtr(Slot)) {
+            II->setMetadata("cj.heap.slot", EmptyMD);
+            Changed = true;
+          }
+        } else if (ID == Intrinsic::cj_gcwrite_ref) {
+          if (II->arg_size() < 3)
+            continue;
+          Value *Base = II->getArgOperand(cangjie::GCWriteRef::BaseObj);
+          Value *Slot = II->getArgOperand(cangjie::GCWriteRef::FieldPtr);
+          if (!hasNonHeapSlotOrigin(Slot) && isGroundedHeapPtr(Base) &&
+              isGroundedHeapPtr(Slot)) {
+            II->setMetadata("cj.heap.slot", EmptyMD);
+            Changed = true;
+          }
+        }
+      }
+    }
+  }
+  return Changed;
+}
+
+static bool isNonMutatingHeapLeafRuntimeQuery(const CallBase *CB,
+                                              const Value *FieldPtr) {
+  const Function *Callee = CB->getCalledFunction();
+  if (!Callee)
+    return false;
+  if (!CB->hasFnAttr("gc-leaf-function") ||
+      Callee->hasFnAttribute("gc-safepoint"))
+    return false;
+  if (CB->doesNotAccessMemory() || CB->onlyReadsMemory())
+    return true;
+  StringRef Name = Callee->getName();
+  if (Name == "CJ_MCC_GetMTable" || Name == "CJ_MCC_GetMethodOuterTI" ||
+      Name == "CJ_MCC_IsSubType" || Name == "CJ_MCC_IsTupleTypeOf" ||
+      Name == "CJ_MCC_IsInstanceOf" || Name == "CJ_MCC_GetObjClass" ||
+      Name == "CJ_MCC_GetTypeForAny" ||
+      Name == "CJ_MCC_GetOrCreateTypeInfo" ||
+      Name == "CJ_MCC_GetCurrentCJThreadObject")
+    return true;
+  if (Name == "CJ_MCC_GetMTableAndOuterTI" && CB->arg_size() >= 4) {
+    // Arg 3 is the AS0 `i8** outerTI` out-parameter. It cannot alias an AS1
+    // managed heap slot when it points to an AS0 AllocaInst distinct from
+    // FieldPtr's underlying object.
+    const Value *OutArg = CB->getArgOperand(3);
+    const Value *OutBase = getUnderlyingObject(OutArg);
+    const Value *FieldBase = getUnderlyingObject(FieldPtr);
+    if (isa<AllocaInst>(OutBase) && OutBase != FieldBase &&
+        OutArg->getType()->isPointerTy() &&
+        OutArg->getType()->getPointerAddressSpace() == 0)
+      return true;
+  }
+  return false;
+}
+
 // Returns false only if I provably neither reaches a GC safepoint nor writes
 // the RefSize bytes at FieldPtr.
 static bool mayKillHeapRefRead(const Instruction &I, const Value *FieldPtr,
-                               uint64_t RefSize, const DataLayout &DL) {
+                               uint64_t RefSize, const DataLayout &DL,
+                               bool FieldIsProvenHeap) {
   if (isa<FenceInst>(I) || isa<AtomicRMWInst>(I) || isa<AtomicCmpXchgInst>(I))
     return true;
   if (const auto *LI = dyn_cast<LoadInst>(&I))
@@ -2281,17 +2878,30 @@ static bool mayKillHeapRefRead(const Instruction &I, const Value *FieldPtr,
       return true;
     uint64_t StoreSize =
         DL.getTypeStoreSize(SI->getValueOperand()->getType()).getFixedValue();
-    return !isProvablyDisjointHeapSlot(SI->getPointerOperand(), StoreSize,
-                                       FieldPtr, RefSize, DL);
+    if (isProvablyDisjointHeapSlot(SI->getPointerOperand(), StoreSize,
+                                   FieldPtr, RefSize, DL))
+      return false;
+    // A store to an AS0 stack AllocaInst or GlobalVariable cannot overwrite a
+    // proven managed-heap slot (nor a distinct AllocaInst).
+    const Value *StoreBase = getUnderlyingObject(SI->getPointerOperand());
+    const Value *FieldBase = getUnderlyingObject(FieldPtr);
+    if (isa<AllocaInst>(StoreBase) || isa<GlobalVariable>(StoreBase)) {
+      if (FieldIsProvenHeap && StoreBase != FieldBase)
+        return false;
+      if (isa<AllocaInst>(StoreBase) && isa<AllocaInst>(FieldBase) &&
+          StoreBase != FieldBase)
+        return false;
+    }
+    return true;
   }
   const auto *CB = dyn_cast<CallBase>(&I);
   if (!CB)
     return I.mayWriteToMemory();
-  // Any non-intrinsic call (including indirect calls, inline asm, polls and
-  // gc-leaf runtime helpers) is treated as a potential safepoint/clobber.
+  if (CB->isInlineAsm())
+    return true;
   const auto *II = dyn_cast<IntrinsicInst>(CB);
   if (!II)
-    return true;
+    return !isNonMutatingHeapLeafRuntimeQuery(CB, FieldPtr);
   switch (II->getIntrinsicID()) {
   case Intrinsic::cj_gcread_ref:
   case Intrinsic::cj_gcread_static_ref:
@@ -2320,13 +2930,16 @@ static bool mayKillHeapRefRead(const Instruction &I, const Value *FieldPtr,
 
 // Checks every path from Dom (which must dominate Use) to Use, walking
 // backwards from Use until the block of Dom is reached.
-static bool isHeapRefReadAvailable(CallInst *Dom, CallInst *Use,
-                                   const DataLayout &DL) {
-  const Value *FieldPtr = Use->getArgOperand(1);
+static bool isHeapRefReadAvailable(Instruction *Dom, Instruction *Use,
+                                   const Value *FieldPtr, const DataLayout &DL) {
   uint64_t RefSize = DL.getTypeStoreSize(Use->getType()).getFixedValue();
+  bool FieldIsProvenHeap =
+      (Use->getMetadata("cj.heap.slot") != nullptr ||
+       Dom->getMetadata("cj.heap.slot") != nullptr) &&
+      !hasNonHeapSlotOrigin(FieldPtr);
   auto RangeIsClean = [&](BasicBlock::iterator It, BasicBlock::iterator End) {
     for (; It != End; ++It)
-      if (mayKillHeapRefRead(*It, FieldPtr, RefSize, DL))
+      if (mayKillHeapRefRead(*It, FieldPtr, RefSize, DL, FieldIsProvenHeap))
         return false;
     return true;
   };
@@ -2361,16 +2974,61 @@ static bool isHeapRefReadAvailable(CallInst *Dom, CallInst *Use,
 }
 
 // Returns true if W is a gcwrite.ref whose stored value may be forwarded to a
-// later gcread.ref of the same (BaseObj, FieldPtr). Only explicitly Strong
+// later gcread.ref or managed AS1 load of the same slot. Only explicitly Strong
 // writes qualify: Unknown strength (no operand or i32 0) is resolved by the
 // runtime and may take the weak-referent path, and NoKeepAlive is weak.
-static bool isForwardableHeapRefWrite(const CallInst *W) {
+static bool isForwardableHeapRefWrite(const Instruction *W) {
   using cangjie::GCWriteRef;
-  if (W->getIntrinsicID() != Intrinsic::cj_gcwrite_ref || W->arg_size() != 4)
-    return false;
-  const auto *S =
-      dyn_cast<ConstantInt>(W->getArgOperand(GCWriteRef::Strength));
-  return S && S->getZExtValue() == GCWriteRef::Strong;
+  if (const auto *CI = dyn_cast<CallInst>(W)) {
+    if (CI->getIntrinsicID() != Intrinsic::cj_gcwrite_ref ||
+        CI->arg_size() != 4)
+      return false;
+    const auto *S =
+        dyn_cast<ConstantInt>(CI->getArgOperand(GCWriteRef::Strength));
+    return S && S->getZExtValue() == GCWriteRef::Strong;
+  }
+  if (const auto *SI = dyn_cast<StoreInst>(W)) {
+    return isManagedAS1RefStore(*SI) && SI->isUnordered() &&
+           SI->getCJStoreStrength() == GCWriteRef::Strong &&
+           !isa<GlobalVariable>(
+               SI->getPointerOperand()->stripInBoundsOffsets());
+  }
+  return false;
+}
+
+static bool isCseableHeapRefRead(const Instruction *R) {
+  if (const auto *CI = dyn_cast<CallInst>(R))
+    return CI->getIntrinsicID() == Intrinsic::cj_gcread_ref &&
+           CI->arg_size() == 2;
+  if (const auto *LI = dyn_cast<LoadInst>(R))
+    return isManagedAS1RefLoad(*LI) && LI->isUnordered() &&
+           !isa<GlobalVariable>(
+               LI->getPointerOperand()->stripInBoundsOffsets());
+  return false;
+}
+
+static Value *getHeapRefSlotPtr(Instruction *I) {
+  using cangjie::GCReadRef;
+  using cangjie::GCWriteRef;
+  if (auto *CI = dyn_cast<CallInst>(I)) {
+    if (CI->getIntrinsicID() == Intrinsic::cj_gcwrite_ref)
+      return CI->getArgOperand(GCWriteRef::FieldPtr);
+    return CI->getArgOperand(GCReadRef::FieldPtr);
+  }
+  if (auto *LI = dyn_cast<LoadInst>(I))
+    return LI->getPointerOperand();
+  if (auto *SI = dyn_cast<StoreInst>(I))
+    return SI->getPointerOperand();
+  return nullptr;
+}
+
+static Value *getHeapRefStoredValue(Instruction *W) {
+  using cangjie::GCWriteRef;
+  if (auto *CI = dyn_cast<CallInst>(W))
+    return CI->getArgOperand(GCWriteRef::Val);
+  if (auto *SI = dyn_cast<StoreInst>(W))
+    return SI->getValueOperand();
+  return nullptr;
 }
 
 static bool optimizeHeapRefReads(Function &F) {
@@ -2381,21 +3039,19 @@ static bool optimizeHeapRefReads(Function &F) {
 
   bool HasRead = false;
   for (Instruction &I : instructions(F))
-    if (auto *II = dyn_cast<IntrinsicInst>(&I))
-      if (II->getIntrinsicID() == Intrinsic::cj_gcread_ref) {
-        HasRead = true;
-        break;
-      }
+    if (isCseableHeapRefRead(&I)) {
+      HasRead = true;
+      break;
+    }
   if (!HasRead)
     return false;
 
   const DataLayout &DL = F.getParent()->getDataLayout();
   DominatorTree DT(F);
-  // Reads that are still live and forwardable writes, keyed by
-  // (BaseObj, FieldPtr) and kept in RPO order. Keys are read at visit time so
-  // chains such as gcread(gcread(o, f), g) are canonicalized once the inner
-  // read is removed.
-  DenseMap<std::pair<Value *, Value *>, SmallVector<CallInst *, 4>> Avail;
+  // Reads that are still live and forwardable writes, keyed by FieldPtr and
+  // kept in RPO order. Keys are read at visit time so chains such as
+  // gcread(gcread(o, f), g) are canonicalized once the inner read is removed.
+  DenseMap<Value *, SmallVector<Instruction *, 4>> Avail;
   // Only the closest few dominating reads or writes are tried, bounding
   // compile time.
   constexpr unsigned MaxCandidates = 4;
@@ -2404,38 +3060,47 @@ static bool optimizeHeapRefReads(Function &F) {
   ReversePostOrderTraversal<Function *> RPOT(&F);
   for (BasicBlock *BB : RPOT) {
     for (Instruction &I : make_early_inc_range(*BB)) {
-      auto *CI = dyn_cast<CallInst>(&I);
-      if (!CI)
-        continue;
-      if (EnableHeapRefStoreForward && isForwardableHeapRefWrite(CI)) {
-        Avail[{CI->getArgOperand(GCWriteRef::BaseObj),
-               CI->getArgOperand(GCWriteRef::FieldPtr)}]
-            .push_back(CI);
+      if (EnableHeapRefStoreForward && isForwardableHeapRefWrite(&I)) {
+        if (Value *Slot = getHeapRefSlotPtr(&I))
+          Avail[Slot].push_back(&I);
         continue;
       }
-      if (CI->getIntrinsicID() != Intrinsic::cj_gcread_ref ||
-          CI->arg_size() != 2)
+      if (!isCseableHeapRefRead(&I))
         continue;
-      CallInst *Read = CI;
-      auto &Reads = Avail[{Read->getArgOperand(GCReadRef::BaseObj),
-                           Read->getArgOperand(GCReadRef::FieldPtr)}];
+      Instruction *Read = &I;
+      Value *FieldPtr = getHeapRefSlotPtr(Read);
+      auto &Reads = Avail[FieldPtr];
       Value *Leader = nullptr;
       unsigned Tried = 0;
-      for (CallInst *Cand : llvm::reverse(Reads)) {
+      const bool ReadUntrusted =
+          Read->getMetadata(LLVMContext::MD_untrusted_ref) != nullptr;
+      for (Instruction *Cand : llvm::reverse(Reads)) {
         if (Tried == MaxCandidates)
           break;
-        // A write candidate provides its stored value (fetched now, since an
-        // earlier replacement may have rewritten the operand); a read
-        // candidate provides itself.
-        bool IsWrite = Cand->getIntrinsicID() == Intrinsic::cj_gcwrite_ref;
-        Value *Avl = IsWrite ? Cand->getArgOperand(GCWriteRef::Val) : Cand;
-        if (Avl->getType() != Read->getType() ||
-            (!IsWrite &&
-             Cand->getCalledFunction() != Read->getCalledFunction()) ||
+        bool IsWrite = isForwardableHeapRefWrite(Cand);
+        // When both are intrinsic calls, keep BaseObj compatibility.
+        if (auto *ReadCI = dyn_cast<CallInst>(Read)) {
+          if (auto *CandCI = dyn_cast<CallInst>(Cand)) {
+            Value *CandBase = IsWrite
+                                  ? CandCI->getArgOperand(GCWriteRef::BaseObj)
+                                  : CandCI->getArgOperand(GCReadRef::BaseObj);
+            if (CandBase != ReadCI->getArgOperand(GCReadRef::BaseObj))
+              continue;
+            if (!IsWrite &&
+                CandCI->getCalledFunction() != ReadCI->getCalledFunction())
+              continue;
+          }
+        }
+        if (!IsWrite &&
+            (Cand->getMetadata(LLVMContext::MD_untrusted_ref) != nullptr) !=
+                ReadUntrusted)
+          continue;
+        Value *Avl = IsWrite ? getHeapRefStoredValue(Cand) : Cand;
+        if (!Avl || Avl->getType() != Read->getType() ||
             !DT.dominates(Cand, Read))
           continue;
         ++Tried;
-        if (isHeapRefReadAvailable(Cand, Read, DL)) {
+        if (isHeapRefReadAvailable(Cand, Read, FieldPtr, DL)) {
           Leader = Avl;
           break;
         }
@@ -2466,6 +3131,16 @@ static bool optCJBarrierModule(Module &M,
       auto &LI = GetLI(F);
       BarriersCheck BC(&F, &LI);
       Changed |= BC.run();
+    }
+  }
+
+  Changed |= propagateManagedHeapSlotMetadata(M);
+
+  for (Function &F : M) {
+    if (F.isDeclaration()) {
+      continue;
+    }
+    if (F.hasCangjieGC()) {
       Changed |= optimizeStaticRefReads(F);
       Changed |= optimizeHeapRefReads(F);
     }

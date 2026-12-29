@@ -294,6 +294,246 @@ class ArenaRangeSymbolicPerfTest {
     @TestCase func signedGuardFoldsInlinedUnsignedArrayCheck(): Unit { CheckInlinedArrayGuard(true) }
     @TestCase func guardDoesNotProveLengthOfDifferentArray(): Unit { CheckInlinedArrayGuard(false) }
 
+    // String byte-length guard: while (i < Int64(s.length)) folds both signed
+    // String.[] (`i >= Int64(s.length)`) and unsigned String.get (`UInt64(i) >= UInt64(s.length)`).
+    private func CheckStringLoop(sameString: Bool, unsignedCheck: Bool): (Bool, UInt64) {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let i64Ty = f.c.GetInt64Ty()
+        let u32Ty = f.c.GetUInt32Ty()
+        let u64Ty = f.c.GetUInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "String", source: "String")
+        let strTy = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, strTy)
+        f.b.Field(def, "myData", i64Ty, isReadOnly: true)
+        f.b.Field(def, "start", u32Ty, isReadOnly: true)
+        f.b.Field(def, "length", u32Ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([i64Ty, strTy, strTy], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let s1 = f.fn.AddParam(strTy)
+        let s2 = f.fn.AddParam(strTy)
+        let targetStr = if (sameString) { s1 } else { s2 }
+        let header = f.group.Block()
+        let chk = f.group.Block()
+        let failed = f.group.Block()
+        let latch = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, i64Ty)
+        f.entry.Store(f.Literal(f.entry, 0), cell)
+        f.entry.Jump(header)
+        let cur = header.Load(i64Ty, cell)
+        let len1 = header.emit.CreateField(u32Ty, s1, [2u64], header.id)
+        let sz1 = header.emit.CreateNumericCast(i64Ty, len1, header.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        header.Branch(f.Compare(header, ExprKind.LT, cur, sz1), chk, done)
+        let idx = chk.Load(i64Ty, cell)
+        let len2 = chk.emit.CreateField(u32Ty, targetStr, [2u64], chk.id)
+        let branch = if (unsignedCheck) {
+            let uIdx = chk.emit.CreateNumericCast(u64Ty, idx, chk.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            let uLen = chk.emit.CreateNumericCast(u64Ty, len2, chk.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            chk.Branch(f.Compare(chk, ExprKind.GE, uIdx, uLen), failed, latch)
+        } else {
+            let sz2 = chk.emit.CreateNumericCast(i64Ty, len2, chk.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            chk.Branch(f.Compare(chk, ExprKind.GE, idx, sz2), failed, latch)
+        }
+        f.Exit(failed)
+        let next = latch.Binary(ExprKind.ADD, i64Ty, idx, f.Literal(latch, 1), overflowStrategy: OverflowStrategy.THROWING)
+        latch.Store(next, cell)
+        latch.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        let addExpr = f.fn.emit.DefExpr(next)
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return (body.IsDeleted(branch),
+            ArenaAnnotationBits(body, body.ExprAnnotations(addExpr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0))
+    }
+
+    @TestCase func stringByteLengthGuardFoldsSignedAndUnsignedBoundsChecks(): Unit {
+        let (signedFolded, noOv1) = CheckStringLoop(true, false)
+        let (unsignedFolded, noOv2) = CheckStringLoop(true, true)
+        @Expect(signedFolded, true)
+        @Expect(unsignedFolded, true)
+        @Expect(noOv1, 1u64)
+        @Expect(noOv2, 1u64)
+    }
+
+    @TestCase func stringByteLengthGuardDoesNotFoldDifferentString(): Unit {
+        let (signedFolded, _) = CheckStringLoop(false, false)
+        let (unsignedFolded, _) = CheckStringLoop(false, true)
+        @Expect(signedFolded, false)
+        @Expect(unsignedFolded, false)
+    }
+
+    // ArrayList.mySize guard: folds checkRange when unmutated, fails closed when
+    // any mutating call or STORE_ELEMENT_REF runs between guard and check.
+    private func CheckArrayListLoop(mutateKind: Int64): Bool {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let i64Ty = f.c.GetInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.collection", "ArrayList", source: "ArrayList")
+        let clsTy = f.c.GetClassTy(def, [])
+        let listRefTy = f.c.GetRefTy(clsTy)
+        f.b.SetNominalType(def, clsTy)
+        f.b.Field(def, "myData", i64Ty, isReadOnly: false)
+        f.b.Field(def, "mySize", i64Ty, isReadOnly: false)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([i64Ty, listRefTy], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let list = f.fn.AddParam(listRefTy)
+        let mutFn = f.b.Declare(f.c.GetFuncTy([listRefTy], f.c.GetUnitTy()), "listMutate",
+            srcCodeIdentifier: "clear", packageName: "std.collection")
+        let header = f.group.Block()
+        let bodyBlk = f.group.Block()
+        let failed = f.group.Block()
+        let latch = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, i64Ty)
+        f.entry.Store(f.Literal(f.entry, 0), cell)
+        f.entry.Jump(header)
+        let cur = header.Load(i64Ty, cell)
+        let szPtr1 = header.emit.CreateGetElementRef(f.c.GetRefTy(i64Ty), list, [1u64], header.id)
+        let sz1 = header.Load(i64Ty, szPtr1)
+        header.Branch(f.Compare(header, ExprKind.LT, cur, sz1), bodyBlk, done)
+        if (mutateKind == 1) {
+            let _ = bodyBlk.Apply(f.c.GetUnitTy(), mutFn, args: [list])
+        } else if (mutateKind == 2) {
+            bodyBlk.emit.CreateStoreElementRef(f.Literal(bodyBlk, 0), list, [1u64], bodyBlk.id)
+        }
+        let idx = bodyBlk.Load(i64Ty, cell)
+        let szPtr2 = bodyBlk.emit.CreateGetElementRef(f.c.GetRefTy(i64Ty), list, [1u64], bodyBlk.id)
+        let sz2 = bodyBlk.Load(i64Ty, szPtr2)
+        let branch = bodyBlk.Branch(f.Compare(bodyBlk, ExprKind.GE, idx, sz2), failed, latch)
+        f.Exit(failed)
+        let next = latch.Binary(ExprKind.ADD, i64Ty, idx, f.Literal(latch, 1), overflowStrategy: OverflowStrategy.THROWING)
+        latch.Store(next, cell)
+        latch.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return body.IsDeleted(branch)
+    }
+
+    @TestCase func arrayListUnmutatedLoopFoldsMySizeCheck(): Unit {
+        @Expect(CheckArrayListLoop(0), true)
+    }
+
+    @TestCase func arrayListMutatingCallKeepsMySizeCheck(): Unit {
+        @Expect(CheckArrayListLoop(1), false)
+    }
+
+    @TestCase func arrayListStoreElementRefKeepsMySizeCheck(): Unit {
+        @Expect(CheckArrayListLoop(2), false)
+    }
+
+    // Affine i + k and n - k guards:
+    // mode 0: while (i + 3 < len) { check i+2, i+3, i+4 }
+    // mode 1: while (i < len - 2) { check i+1, i+2, i+3 }
+    // mode 2: while (i + 4 <= len) { check i+3, i+4 }
+    // mode 3: while (i + 3 < len) with WRAPPING add (must fail closed)
+    private func CheckAffineGapLoop(mode: Int64): (Bool, Bool) {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let i64Ty = f.c.GetInt64Ty()
+        let u64Ty = f.c.GetUInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let array = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, array)
+        f.b.Field(def, "len", i64Ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([i64Ty, array], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let arr = f.fn.AddParam(array)
+        let header = f.group.Block()
+        let chkA = f.group.Block()
+        let chkB = f.group.Block()
+        let failed = f.group.Block()
+        let latch = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, i64Ty)
+        f.entry.Store(f.Literal(f.entry, 0), cell)
+        f.entry.Jump(header)
+        let cur = header.Load(i64Ty, cell)
+        let lenH = header.emit.CreateField(i64Ty, arr, [0u64], header.id)
+        let guardStrat = if (mode == 3) { OverflowStrategy.WRAPPING } else { OverflowStrategy.THROWING }
+        let cond = if (mode == 1) {
+            let lim = header.Binary(ExprKind.SUB, i64Ty, lenH, f.Literal(header, 2), overflowStrategy: guardStrat)
+            f.Compare(header, ExprKind.LT, cur, lim)
+        } else if (mode == 2) {
+            let ahead = header.Binary(ExprKind.ADD, i64Ty, cur, f.Literal(header, 4), overflowStrategy: guardStrat)
+            f.Compare(header, ExprKind.LE, ahead, lenH)
+        } else if (mode == 4) {
+            let ahead = header.Binary(ExprKind.ADD, i64Ty, f.Literal(header, 3), cur, overflowStrategy: guardStrat)
+            f.Compare(header, ExprKind.LT, ahead, lenH)
+        } else {
+            let ahead = header.Binary(ExprKind.ADD, i64Ty, cur, f.Literal(header, 3), overflowStrategy: guardStrat)
+            f.Compare(header, ExprKind.LT, ahead, lenH)
+        }
+        header.Branch(cond, chkA, done)
+        let (offA, offB) = if (mode == 1) { (2i64, 3i64) } else { (3i64, 4i64) }
+        let emitCheck = { blk: OptBlock, off: Int64, nextBlk: OptBlock =>
+            let v = blk.Load(i64Ty, cell)
+            let idx = blk.Binary(ExprKind.ADD, i64Ty, v, f.Literal(blk, off), overflowStrategy: OverflowStrategy.THROWING)
+            let lenB = blk.emit.CreateField(i64Ty, arr, [0u64], blk.id)
+            let uL = blk.emit.CreateNumericCast(u64Ty, idx, blk.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            let uR = blk.emit.CreateNumericCast(u64Ty, lenB, blk.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            blk.Branch(f.Compare(blk, ExprKind.GE, uL, uR), failed, nextBlk)
+        }
+        let brA = emitCheck(chkA, offA, chkB)
+        let brB = emitCheck(chkB, offB, latch)
+        f.Exit(failed)
+        let curL = latch.Load(i64Ty, cell)
+        latch.Store(latch.Binary(ExprKind.ADD, i64Ty, curL, f.Literal(latch, 1), overflowStrategy: OverflowStrategy.THROWING), cell)
+        latch.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return (body.IsDeleted(brA), body.IsDeleted(brB))
+    }
+
+    @TestCase func affinePlusKGuardFoldsUpToKAndKeepsKPlusOne(): Unit {
+        let (folded3, folded4) = CheckAffineGapLoop(0)
+        @Expect(folded3, true)
+        @Expect(folded4, false)
+    }
+
+    @TestCase func affineLenMinusKGuardFoldsUpToKAndKeepsKPlusOne(): Unit {
+        let (folded2, folded3) = CheckAffineGapLoop(1)
+        @Expect(folded2, true)
+        @Expect(folded3, false)
+    }
+
+    @TestCase func affinePlusKLessEqualGuardFoldsBelowKAndKeepsK(): Unit {
+        let (folded3, folded4) = CheckAffineGapLoop(2)
+        @Expect(folded3, true)
+        @Expect(folded4, false)
+    }
+
+    @TestCase func affineWrappingAddGuardFailsClosed(): Unit {
+        let (folded3, folded4) = CheckAffineGapLoop(3)
+        @Expect(folded3, false)
+        @Expect(folded4, false)
+    }
+
+    @TestCase func affineCommutativeConstPlusIndexGuardHandlesSignedRange(): Unit {
+        let (folded3, folded4) = CheckAffineGapLoop(4)
+        @Expect(folded3, true)
+        @Expect(folded4, false)
+        // Also test RefineEdge on unconstrained signed `k + x < limit` where x can be negative.
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty(), c.GetInt64Ty()] })
+        let i64Ty = f.c.GetInt64Ty()
+        let x = f.fn.Param(0)
+        let lim = f.fn.Param(1)
+        let thenBlk = f.group.Block()
+        let elseBlk = f.group.Block()
+        let sum = f.entry.Binary(ExprKind.ADD, i64Ty, f.Literal(f.entry, 3), x, overflowStrategy: OverflowStrategy.THROWING)
+        f.entry.Branch(f.Compare(f.entry, ExprKind.LT, sum, lim), thenBlk, elseBlk)
+        f.Exit(thenBlk)
+        f.Exit(elseBlk)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+    }
+
     @TestCase func nestedLambdaRemovesOnlyWriteOnlyAllocation(): Unit {
         let f = SymbolicPerfFixture({ _ => [] })
         let outer = f.LambdaEntry(f.entry, "outer")

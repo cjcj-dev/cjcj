@@ -184,25 +184,46 @@ func ArenaArithmeticPoint(num: ArenaNumber, kind: ExprKind, x: UInt64, y: UInt64
     return UIntOverflowResult(r.isOverflow, BCHIRUInt64FromCell(r.value))
 }
 
-enum ArenaArrayMethod { | Other | Init | Slice | Size | SizeField | Access }
+enum ArenaArrayMethod {
+    | Other
+    | Init
+    | Slice
+    | Size
+    | SizeField
+    | Access
+    | StringSize
+    | StringLengthField
+    | ArrayListSize
+    | ArrayListSizeAddr
+}
 
 class ArenaArrayNames {
     let core: StrId
+    let collection: StrId
     let array: StrId
+    let string: StrId
+    let arrayList: StrId
     let ctor: StrId
     let slice: StrId
     let length: StrId
     let lengthField: StrId
+    let stringLengthField: StrId
+    let arrayListSizeField: StrId
     let get: StrId
     let index: StrId
 
     init(strings: ChirStringTable) {
         core = strings.Intern("std.core")
+        collection = strings.Intern("std.collection")
         array = strings.Intern("Array")
+        string = strings.Intern("String")
+        arrayList = strings.Intern("ArrayList")
         ctor = strings.Intern("init")
         slice = strings.Intern("slice")
         length = strings.Intern("$sizeget")
         lengthField = strings.Intern("len")
+        stringLengthField = strings.Intern("length")
+        arrayListSizeField = strings.Intern("mySize")
         get = strings.Intern("get")
         index = strings.Intern("[]")
     }
@@ -218,17 +239,74 @@ class ArenaArrayNames {
         return decl.packageName == core && decl.sourceName == array
     }
 
+    func IsString(body: ChirFuncArena, ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        return IsStringType(body.Types(), body.Types().ReadType(ty))
+    }
+
+    func IsStringType(types: ChirTypeReader, row: TypeSlot): Bool {
+        if (row.defId == ARENA_INVALID_ID || row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) { return false }
+        let decl = types.ReadDefinition(row.defId)
+        return decl.packageName == core && decl.sourceName == string
+    }
+
+    func IsArrayList(body: ChirFuncArena, ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        return IsArrayListType(body.Types(), ty)
+    }
+
+    func IsArrayListType(types: ChirTypeReader, ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        var cur = types.ReadType(ty)
+        if (cur.kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)) && cur.argLen > 0) {
+            let elem = types.TypeArgument(ty, 0)
+            if (elem == ARENA_INVALID_ID) { return false }
+            cur = types.ReadType(elem)
+        }
+        if (cur.defId == ARENA_INVALID_ID || cur.kind != UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))) { return false }
+        let decl = types.ReadDefinition(cur.defId)
+        return decl.packageName == collection && decl.sourceName == arrayList
+    }
+
     func ArrayMethod(body: ChirFuncArena, e: ExprId, kind: ExprKind): ArenaArrayMethod {
         if (kind == ExprKind.FIELD) {
             let types = body.Types()
             let ty = body.ReadValue(body.Operand(e, 0)).typeId
             let path = body.Payload(e)
-            if (path.len == 1 && IsArray(body, ty)) {
-                let members = types.ReadDefinition(types.ReadType(ty).defId).members
-                let offset = body.WordAt(path, 0)
-                if (offset < UInt64(members.len) &&
-                    types.ReadMember(types.DeclarationIdAt(members, UInt32(offset))).name == lengthField) {
-                    return ArenaArrayMethod.SizeField
+            if (path.len == 1) {
+                if (IsArray(body, ty)) {
+                    let members = types.ReadDefinition(types.ReadType(ty).defId).members
+                    let offset = body.WordAt(path, 0)
+                    if (offset < UInt64(members.len) &&
+                        types.ReadMember(types.DeclarationIdAt(members, UInt32(offset))).name == lengthField) {
+                        return ArenaArrayMethod.SizeField
+                    }
+                } else if (IsString(body, ty)) {
+                    let members = types.ReadDefinition(types.ReadType(ty).defId).members
+                    let offset = body.WordAt(path, 0)
+                    if (offset < UInt64(members.len) &&
+                        types.ReadMember(types.DeclarationIdAt(members, UInt32(offset))).name == stringLengthField) {
+                        return ArenaArrayMethod.StringLengthField
+                    }
+                }
+            }
+        }
+        if (kind == ExprKind.GET_ELEMENT_REF) {
+            let types = body.Types()
+            let ty = body.ReadValue(body.Operand(e, 0)).typeId
+            let path = body.Payload(e)
+            if (path.len == 1 && IsArrayList(body, ty)) {
+                var baseRow = types.ReadType(ty)
+                if (baseRow.kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)) && baseRow.argLen > 0) {
+                    baseRow = types.ReadType(types.TypeArgument(ty, 0))
+                }
+                if (baseRow.defId != ARENA_INVALID_ID) {
+                    let members = types.ReadDefinition(baseRow.defId).members
+                    let offset = body.WordAt(path, 0)
+                    if (offset < UInt64(members.len) &&
+                        types.ReadMember(types.DeclarationIdAt(members, UInt32(offset))).name == arrayListSizeField) {
+                        return ArenaArrayMethod.ArrayListSizeAddr
+                    }
                 }
             }
         }
@@ -237,12 +315,21 @@ class ArenaArrayNames {
         if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ArenaArrayMethod.Other }
         let types = body.Types()
         let fn = types.ReadFunction(body.ReadValue(callee).meta)
-        if (fn.owner == ARENA_INVALID_ID || fn.packageName != core ||
-            !IsArray(body, types.ReadDefinition(fn.owner).typeId) ||
-            fn.signature == ARENA_INVALID_ID || ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)) { return ArenaArrayMethod.Other }
+        if (fn.owner == ARENA_INVALID_ID || fn.signature == ARENA_INVALID_ID ||
+            ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)) { return ArenaArrayMethod.Other }
+        let ownerTy = types.ReadDefinition(fn.owner).typeId
         let args = types.ReadType(fn.signature).argLen
-        let i64 = { i: UInt32 => types.ReadType(types.TypeArgument(fn.signature, i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) }
         let name = fn.sourceName
+        if (fn.packageName == core && IsString(body, ownerTy)) {
+            if (name == length && args == 2) { return ArenaArrayMethod.StringSize }
+            return ArenaArrayMethod.Other
+        }
+        if (fn.packageName == collection && IsArrayList(body, ownerTy)) {
+            if (name == length && args == 2) { return ArenaArrayMethod.ArrayListSize }
+            return ArenaArrayMethod.Other
+        }
+        if (fn.packageName != core || !IsArray(body, ownerTy)) { return ArenaArrayMethod.Other }
+        let i64 = { i: UInt32 => types.ReadType(types.TypeArgument(fn.signature, i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) }
         if (name == ctor) { return ArenaArrayMethod.Init }
         if (name == slice && args == 4 && i64(1) && i64(2)) { return ArenaArrayMethod.Slice }
         if (name == length && args == 2) { return ArenaArrayMethod.Size }
@@ -303,6 +390,19 @@ private struct ArenaSymbolicBound {
     init(pair: UInt64, order: UInt8, next: UInt32) {
         this.pair = pair
         this.order = order
+        this.next = next
+    }
+}
+
+private let ARENA_MAX_SYMBOLIC_GAP: Int64 = 1_000_000_000
+
+private struct ArenaSymbolicGap {
+    let pair: UInt64
+    var gap: UInt64
+    let next: UInt32
+    init(pair: UInt64, gap: UInt64, next: UInt32) {
+        this.pair = pair
+        this.gap = gap
         this.next = next
     }
 }
@@ -429,12 +529,15 @@ private class ArenaRangeInputs {
     let aggFacts = ArenaBuffer<ArenaIncomingAgg>(ArenaIncomingAgg(0, ArenaAggFact.Empty, ARENA_INVALID_ID))
     let symbolicHeads: Array<UInt32>
     let symbolicFacts = ArenaBuffer<ArenaSymbolicBound>(ArenaSymbolicBound(0, ARENA_ORDER_UNKNOWN, ARENA_INVALID_ID))
+    let gapHeads: Array<UInt32>
+    let gapFacts = ArenaBuffer<ArenaSymbolicGap>(ArenaSymbolicGap(0, 0, ARENA_INVALID_ID))
 
     init(blocks: Int64) {
         reached = Array<Bool>(blocks, repeat: false)
         heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         aggHeads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         symbolicHeads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
+        gapHeads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
     }
 }
 
@@ -496,13 +599,17 @@ public class ArenaRangeAnalysis {
     private let aggWritten: Array<Bool>
     private let aggTouched = ArrayList<Int64>()
     private let arrayLengths: Array<Bool>
+    private let stringLengths: Array<Bool>
+    private let arrayListSizes: Array<Bool>
     private let methods: Array<ArenaArrayMethod>
     private let touched = ArrayList<Int64>()
     private let written: Array<Bool>
     private let symbolic = HashMap<UInt64, UInt8>()
+    private let symbolicGap = HashMap<UInt64, UInt64>()
     private let symbolicValues: Array<Bool>
     private let expired = ArrayList<UInt64>()
     private let assumed = ArrayList<(UInt64, UInt8)>()
+    private let assumedGaps = ArrayList<(UInt64, UInt64)>()
     private var inputs: ArenaRangeInputs
     private let visits: Array<Int64>
     private let work: ArenaRpoWorklist
@@ -524,6 +631,8 @@ public class ArenaRangeAnalysis {
         let formats = Array<ArenaNumber>(values, repeat: ArenaNumber(0))
         let kinds = Array<UInt8>(values, repeat: 0)
         let lengths = Array<Bool>(values, repeat: false)
+        let strLengths = Array<Bool>(values, repeat: false)
+        let listSizes = Array<Bool>(values, repeat: false)
         let tracked = Array<Bool>(values, repeat: false)
         let aggTracked = Array<Bool>(values, repeat: false)
         let methodTable = Array<ArenaArrayMethod>(Int64(body.ExprCount()), { i =>
@@ -534,6 +643,8 @@ public class ArenaRangeAnalysis {
         numbers = formats
         declaredKinds = kinds
         arrayLengths = lengths
+        stringLengths = strLengths
+        arrayListSizes = listSizes
         cells = tracked
         aggregateCells = aggTracked
         aggState = Array<ArenaAggFact>(values, repeat: ArenaAggFact.Empty)
@@ -552,6 +663,12 @@ public class ArenaRangeAnalysis {
             if (names.IsArrayType(types, ty)) {
                 lengths[i] = true
                 num = ArenaNumber(4)
+            } else if (names.IsStringType(types, ty)) {
+                strLengths[i] = true
+                num = ArenaNumber(4)
+            } else if (names.IsArrayListType(types, row.typeId)) {
+                listSizes[i] = true
+                num = ArenaNumber(4)
             }
             let privateCell = PrivateCell(body, methodTable, value, row)
             if (privateCell) {
@@ -565,7 +682,10 @@ public class ArenaRangeAnalysis {
                 }
             }
             formats[i] = num
-            if (!privateCell && !lengths[i] && ArenaValueTag(value) == ARENA_LITERAL) {
+            if (!privateCell && strLengths[i]) {
+                return ArenaInterval(num.sign, num.Rank(0xFFFF_FFFFu64))
+            }
+            if (!privateCell && !lengths[i] && !listSizes[i] && ArenaValueTag(value) == ARENA_LITERAL) {
                 let literal = types.ReadConstant(row.meta)
                 if (literal.kind == 3 && declared.IsFloat()) {
                     let bits = CutOffHighBits(Float64.fromBits(literal.bits), ArenaWireTypeKind(declared.kind)).toBits()
@@ -648,6 +768,15 @@ public class ArenaRangeAnalysis {
                 link = fact.next
             }
             if (count != symbolic.size) { return false }
+            count = 0
+            link = inputs.gapHeads[b]
+            while (link != ARENA_INVALID_ID) {
+                let fact = inputs.gapFacts[link]
+                if ((symbolicGap.get(fact.pair) ?? 0u64) != fact.gap) { return false }
+                if (fact.gap != 0) { count++ }
+                link = fact.next
+            }
+            if (count != symbolicGap.size) { return false }
         }
         return true
     }
@@ -684,10 +813,12 @@ public class ArenaRangeAnalysis {
         // backedge reached it before its owning expression was replayed.
         if (entry != ARENA_INVALID_ID && (!IsReachable(entry) || inputs.heads[Int64(entry)] != ARENA_INVALID_ID ||
             inputs.aggHeads[Int64(entry)] != ARENA_INVALID_ID ||
-            inputs.symbolicHeads[Int64(entry)] != ARENA_INVALID_ID)) {
+            inputs.symbolicHeads[Int64(entry)] != ARENA_INVALID_ID ||
+            inputs.gapHeads[Int64(entry)] != ARENA_INVALID_ID)) {
             inputs.heads[Int64(entry)] = ARENA_INVALID_ID
             inputs.aggHeads[Int64(entry)] = ARENA_INVALID_ID
             inputs.symbolicHeads[Int64(entry)] = ARENA_INVALID_ID
+            inputs.gapHeads[Int64(entry)] = ARENA_INVALID_ID
             Queue(entry)
         }
     }
@@ -769,7 +900,7 @@ public class ArenaRangeAnalysis {
         if (value == ARENA_INVALID_ID || depth > 1) { return None }
         let idx = ArenaIndexOfValue(value)
         let num = Number(value)
-        if (!arrayLengths[idx] && (num.width != 0 || num.IsFloat())) {
+        if (!arrayLengths[idx] && !stringLengths[idx] && !arrayListSizes[idx] && (num.width != 0 || num.IsFloat())) {
             let r = state[idx]
             if (r.Single()) { return Some(ArenaGlobalConst.Scalar(num.kind, r)) }
             return None
@@ -792,13 +923,50 @@ public class ArenaRangeAnalysis {
         return (UInt64(min(left, right)) << 32) | UInt64(max(left, right))
     }
 
+    private func DirectedPair(left: Int64, right: Int64): UInt64 {
+        return (UInt64(left) << 32) | UInt64(right)
+    }
+
     private func ForgetSymbolic(index: Int64): Unit {
-        if (!refine || !symbolicValues[index] || symbolic.isEmpty()) { return }
-        for ((pair, _) in symbolic) {
-            if ((pair >> 32) == UInt64(index) || (pair & UInt64(UInt32.Max)) == UInt64(index)) { expired.add(pair) }
+        if (!refine || !symbolicValues[index]) { return }
+        if (!symbolic.isEmpty()) {
+            for ((pair, _) in symbolic) {
+                if ((pair >> 32) == UInt64(index) || (pair & UInt64(UInt32.Max)) == UInt64(index)) { expired.add(pair) }
+            }
+            for (pair in expired) { symbolic.remove(pair) }
+            expired.clear()
         }
-        for (pair in expired) { symbolic.remove(pair) }
-        expired.clear()
+        if (!symbolicGap.isEmpty()) {
+            for ((pair, _) in symbolicGap) {
+                if ((pair >> 32) == UInt64(index) || (pair & UInt64(UInt32.Max)) == UInt64(index)) { expired.add(pair) }
+            }
+            for (pair in expired) { symbolicGap.remove(pair) }
+            expired.clear()
+        }
+    }
+
+    // Invalidate all symbolic facts involving mutable heap ArrayList.mySize
+    // snapshots whenever an instruction may write heap memory.
+    private func ForgetArrayListSymbolic(): Unit {
+        if (!refine) { return }
+        if (!symbolic.isEmpty()) {
+            for ((pair, _) in symbolic) {
+                let lo = Int64(pair >> 32)
+                let hi = Int64(pair & UInt64(UInt32.Max))
+                if (arrayListSizes[lo] || arrayListSizes[hi]) { expired.add(pair) }
+            }
+            for (pair in expired) { symbolic.remove(pair) }
+            expired.clear()
+        }
+        if (!symbolicGap.isEmpty()) {
+            for ((pair, _) in symbolicGap) {
+                let lo = Int64(pair >> 32)
+                let hi = Int64(pair & UInt64(UInt32.Max))
+                if (arrayListSizes[lo] || arrayListSizes[hi]) { expired.add(pair) }
+            }
+            for (pair in expired) { symbolicGap.remove(pair) }
+            expired.clear()
+        }
     }
 
     private func SymbolicIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
@@ -806,22 +974,80 @@ public class ArenaRangeAnalysis {
         return if (loaded >= 0) { loaded } else { SnapshotIndex(value, block) }
     }
 
-    // A size queried from a by-value Array is the length of that same
-    // snapshot. A definition outside the block can be followed only when the
-    // receiver is a parameter, whose value does not change on a backedge.
+    // Extract the by-value String receiver if `value` is `FIELD(str, length)`
+    // (UInt32 byte length) and `str` is a stable snapshot in `block`.
+    private func StringLengthFieldReceiver(value: ValId, block: BlockId): Int64 {
+        let def = body.ReadValue(value).defExpr
+        if (def == ARENA_INVALID_ID) { return -1 }
+        match (methods[Int64(def)]) {
+            case ArenaArrayMethod.StringLengthField =>
+                let src = body.Operand(def, 0)
+                let receiver = ArenaIndexOfValue(src)
+                if (stringLengths[receiver] && !cells[receiver] &&
+                    (ArenaValueTag(src) == ARENA_PARAMETER || body.ReadLink(def).parent == block)) {
+                    return receiver
+                }
+            case _ => ()
+        }
+        return -1
+    }
+
+    // A size queried from a by-value Array/String or an unmutated ArrayList is
+    // the length of that same snapshot. A definition outside the block can be
+    // followed only when the receiver is a parameter (or unmutated ArrayList
+    // SSA value whose symbolic facts are invalidated on every heap write).
     private func SnapshotIndex(value: ValId, block: BlockId): Int64 {
         let index = ArenaIndexOfValue(value)
         let def = body.ReadValue(value).defExpr
         if (def == ARENA_INVALID_ID || numbers[index].kind != 4) { return index }
-        let src = match (methods[Int64(def)]) {
-            case ArenaArrayMethod.Size => if (body.FirstSuccessor(def) == 2) { body.Operand(def, 1) } else { return index }
-            case ArenaArrayMethod.SizeField => body.Operand(def, 0)
-            case _ => return index
+        match (methods[Int64(def)]) {
+            case ArenaArrayMethod.Size =>
+                if (body.FirstSuccessor(def) != 2) { return index }
+                let src = body.Operand(def, 1)
+                let receiver = ArenaIndexOfValue(src)
+                if (!arrayLengths[receiver] || cells[receiver] ||
+                    (ArenaValueTag(src) != ARENA_PARAMETER && body.ReadLink(def).parent != block)) { return index }
+                return receiver
+            case ArenaArrayMethod.SizeField =>
+                let src = body.Operand(def, 0)
+                let receiver = ArenaIndexOfValue(src)
+                if (!arrayLengths[receiver] || cells[receiver] ||
+                    (ArenaValueTag(src) != ARENA_PARAMETER && body.ReadLink(def).parent != block)) { return index }
+                return receiver
+            case ArenaArrayMethod.StringSize =>
+                if (body.FirstSuccessor(def) != 2) { return index }
+                let src = body.Operand(def, 1)
+                let receiver = ArenaIndexOfValue(src)
+                if (!stringLengths[receiver] || cells[receiver] ||
+                    (ArenaValueTag(src) != ARENA_PARAMETER && body.ReadLink(def).parent != block)) { return index }
+                return receiver
+            case ArenaArrayMethod.ArrayListSize =>
+                if (body.FirstSuccessor(def) != 2) { return index }
+                let src = body.Operand(def, 1)
+                let receiver = ArenaIndexOfValue(src)
+                if (!arrayListSizes[receiver] || cells[receiver]) { return index }
+                return receiver
+            case _ => ()
         }
-        let receiver = ArenaIndexOfValue(src)
-        if (!arrayLengths[receiver] || cells[receiver] ||
-            (ArenaValueTag(src) != ARENA_PARAMETER && body.ReadLink(def).parent != block)) { return index }
-        return receiver
+        let kind = ArenaKind(body, def)
+        if (kind == ExprKind.NUMERIC_CAST && body.FirstSuccessor(def) >= 1) {
+            let receiver = StringLengthFieldReceiver(body.Operand(def, 0), block)
+            if (receiver >= 0) { return receiver }
+        }
+        if (kind == ExprKind.LOAD && body.FirstSuccessor(def) >= 1) {
+            let ptr = body.Operand(def, 0)
+            let ptrDef = body.ReadValue(ptr).defExpr
+            if (ptrDef != ARENA_INVALID_ID) {
+                match (methods[Int64(ptrDef)]) {
+                    case ArenaArrayMethod.ArrayListSizeAddr =>
+                        let src = body.Operand(ptrDef, 0)
+                        let receiver = ArenaIndexOfValue(src)
+                        if (arrayListSizes[receiver] && !cells[receiver]) { return receiver }
+                    case _ => ()
+                }
+            }
+        }
+        return index
     }
 
     // A LOAD of a private scalar cell names the cell's content while no write
@@ -866,6 +1092,11 @@ public class ArenaRangeAnalysis {
         if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.NUMERIC_CAST ||
             body.ReadLink(def).parent != block) { return None }
         let src = body.Operand(def, 0)
+        // UInt64(str.length) zero-extends UInt32 byte length, matching Int64(str.length).
+        if (to.width == 64) {
+            let strReceiver = StringLengthFieldReceiver(src, block)
+            if (strReceiver >= 0) { return Some(strReceiver) }
+        }
         let from = Number(src)
         if (from.sign == 0 || from.width != to.width) { return None }
         let index = SymbolicIndex(src, block, until)
@@ -879,19 +1110,80 @@ public class ArenaRangeAnalysis {
         return Some(index)
     }
 
+    // Decompose a non-overflowing THROWING affine expression `base + c` or
+    // `base - c` (with `0 <= c <= ARENA_MAX_SYMBOLIC_GAP`) into `(base, offset)`.
+    private func AffineOffset(value: ValId): (ValId, Int64) {
+        let def = body.ReadValue(value).defExpr
+        if (def == ARENA_INVALID_ID || body.FirstSuccessor(def) != 2 ||
+            ArenaOverflow(body, def) != OverflowStrategy.THROWING) { return (value, 0) }
+        let kind = ArenaKind(body, def)
+        if (kind != ExprKind.ADD && kind != ExprKind.SUB) { return (value, 0) }
+        let num = Number(value)
+        if (num.width <= 1) { return (value, 0) }
+        let op0 = body.Operand(def, 0)
+        let op1 = body.Operand(def, 1)
+        let r1 = Range(op1)
+        if (r1.Single() && r1.lo >= num.sign) {
+            let c = r1.lo - num.sign
+            let from = Number(op0)
+            if (c <= UInt64(ARENA_MAX_SYMBOLIC_GAP) && from.width == num.width && from.sign == num.sign) {
+                return (op0, if (kind == ExprKind.ADD) { Int64(c) } else { -Int64(c) })
+            }
+        }
+        if (kind == ExprKind.ADD) {
+            let r0 = Range(op0)
+            if (r0.Single() && r0.lo >= num.sign) {
+                let c = r0.lo - num.sign
+                let from = Number(op1)
+                if (c <= UInt64(ARENA_MAX_SYMBOLIC_GAP) && from.width == num.width && from.sign == num.sign) {
+                    return (op1, Int64(c))
+                }
+            }
+        }
+        return (value, 0)
+    }
+
     // `value = base + c` for a positive literal c. A THROWING add that produced
     // a value did not overflow, so base < value holds on the integers.
     private func StepBase(value: ValId, one: Bool): ValId {
-        let def = body.ReadValue(value).defExpr
-        if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.ADD || body.FirstSuccessor(def) != 2 ||
-            ArenaOverflow(body, def) != OverflowStrategy.THROWING) { return ARENA_INVALID_ID }
-        let base = body.Operand(def, 0)
-        let step = Range(body.Operand(def, 1))
-        let num = Number(value)
-        let from = Number(base)
-        if (num.width <= 1 || from.width != num.width || from.sign != num.sign || !step.Single() ||
-            step.lo <= num.sign || (one && step.lo != num.sign + 1)) { return ARENA_INVALID_ID }
+        let (base, offset) = AffineOffset(value)
+        if (base == value || offset <= 0 || (one && offset != 1)) { return ARENA_INVALID_ID }
         return base
+    }
+
+    // Query recorded difference gaps `a + g <= b` for affine operands
+    // `(lb + loff) <kind> (rb + roff)`.
+    private func GapCompare(kind: ExprKind, left: ValId, right: ValId, block: BlockId, until: ExprId): ArenaInterval {
+        let (lb, loff) = AffineOffset(left)
+        let (rb, roff) = AffineOffset(right)
+        let li = SymbolicIndex(lb, block, until)
+        let ri = SymbolicIndex(rb, block, until)
+        var order = ARENA_ORDER_UNKNOWN
+        if (li == ri) {
+            order = if (loff < roff) { ARENA_ORDER_LT }
+                else if (loff > roff) { ARENA_ORDER_GT }
+                else { ARENA_ORDER_EQ }
+        } else {
+            let fwd = symbolicGap.get(DirectedPair(li, ri)) ?? 0u64
+            if (fwd > 0) {
+                let diff = Int64(fwd) + roff - loff
+                if (diff >= 1) { order = ARENA_ORDER_LT }
+                else if (diff == 0) { order = ARENA_ORDER_LT | ARENA_ORDER_EQ }
+            }
+            if (order == ARENA_ORDER_UNKNOWN) {
+                let rev = symbolicGap.get(DirectedPair(ri, li)) ?? 0u64
+                if (rev > 0) {
+                    let diff = Int64(rev) + loff - roff
+                    if (diff >= 1) { order = ARENA_ORDER_GT }
+                    else if (diff == 0) { order = ARENA_ORDER_GT | ARENA_ORDER_EQ }
+                }
+            }
+        }
+        if (order == ARENA_ORDER_UNKNOWN) { return ArenaInterval(0, 1) }
+        let possible = order & ArenaOrderMask(kind)
+        if (possible == 0) { return ArenaInterval(0, 0) }
+        if (possible == order) { return ArenaInterval(1, 1) }
+        return ArenaInterval(0, 1)
     }
 
     // base + 1 < r follows from base < x and x < r for any x.
@@ -914,6 +1206,8 @@ public class ArenaRangeAnalysis {
     }
 
     private func StepCompare(kind: ExprKind, left: ValId, right: ValId, block: BlockId, until: ExprId): ArenaInterval {
+        let gapResult = GapCompare(kind, left, right, block, until)
+        if (gapResult.Single()) { return gapResult }
         let order = if (StepLess(left, SymbolicIndex(right, block, until), block, until)) { ARENA_ORDER_LT }
             else if (StepLess(right, SymbolicIndex(left, block, until), block, until)) { ARENA_ORDER_GT }
             else { return ArenaInterval(0, 1) }
@@ -922,19 +1216,32 @@ public class ArenaRangeAnalysis {
 
     private func Compare(kind: ExprKind, left: ValId, right: ValId, block: BlockId, until: ExprId): ArenaInterval {
         let range = CompareBounds(kind, Range(left), Range(right), left == right)
-        if (range.Single() || symbolic.isEmpty()) { return range }
+        if (range.Single() || (symbolic.isEmpty() && symbolicGap.isEmpty())) { return range }
         let direct = CompareFromSymbolic(kind, SymbolicIndex(left, block, until), SymbolicIndex(right, block, until))
         if (direct.Single()) { return direct }
         let stepped = StepCompare(kind, left, right, block, until)
         if (stepped.Single()) { return stepped }
-        // Inlined Array subscript checks compare unsigned casts. Casting
-        // equally wide nonnegative signed operands preserves their order.
+        // Inlined Array/String subscript checks compare unsigned casts. Casting
+        // equally wide nonnegative signed operands (or UInt32 String.length) preserves order.
         if (let Some(l) <- SignedSource(left, block, until)) {
             if (let Some(r) <- SignedSource(right, block, until)) {
                 let signed = CompareFromSymbolic(kind, l, r)
                 if (signed.Single()) { return signed }
                 let ls = body.Operand(body.ReadValue(left).defExpr, 0)
                 let rs = body.Operand(body.ReadValue(right).defExpr, 0)
+                let (lb, loff) = AffineOffset(ls)
+                let (rb, roff) = AffineOffset(rs)
+                let li = SymbolicIndex(lb, block, until)
+                let ri = if (StringLengthFieldReceiver(rs, block) >= 0) { r } else { SymbolicIndex(rb, block, until) }
+                let fwd = symbolicGap.get(DirectedPair(li, ri)) ?? 0u64
+                if (fwd > 0) {
+                    let diff = Int64(fwd) + roff - loff
+                    if (diff >= 1) {
+                        let possible = ARENA_ORDER_LT & ArenaOrderMask(kind)
+                        if (possible == 0) { return ArenaInterval(0, 0) }
+                        if (possible == ARENA_ORDER_LT) { return ArenaInterval(1, 1) }
+                    }
+                }
                 return StepCompare(kind, ls, rs, block, until)
             }
         }
@@ -1025,6 +1332,13 @@ public class ArenaRangeAnalysis {
             if (fact.order != ARENA_ORDER_UNKNOWN) { symbolic[fact.pair] = fact.order }
             link = fact.next
         }
+        symbolicGap.clear()
+        link = from.gapHeads[Int64(block)]
+        while (link != ARENA_INVALID_ID) {
+            let fact = from.gapFacts[link]
+            if (fact.gap != 0) { symbolicGap[fact.pair] = fact.gap }
+            link = fact.next
+        }
     }
 
     private func Merge(block: BlockId): Unit {
@@ -1042,6 +1356,9 @@ public class ArenaRangeAnalysis {
             }
             for ((pair, order) in symbolic) {
                 inputs.symbolicHeads[b] = inputs.symbolicFacts.Add(ArenaSymbolicBound(pair, order, inputs.symbolicHeads[b]))
+            }
+            for ((pair, gap) in symbolicGap) {
+                inputs.gapHeads[b] = inputs.gapFacts.Add(ArenaSymbolicGap(pair, gap, inputs.gapHeads[b]))
             }
             Queue(block)
             return
@@ -1080,6 +1397,21 @@ public class ArenaRangeAnalysis {
                 if (joined != fact.order) {
                     fact.order = joined
                     inputs.symbolicFacts[link] = fact
+                    Queue(block)
+                }
+            }
+            link = fact.next
+        }
+        link = inputs.gapHeads[b]
+        while (link != ARENA_INVALID_ID) {
+            var fact = inputs.gapFacts[link]
+            if (fact.gap != 0) {
+                let incoming = symbolicGap.get(fact.pair) ?? 0u64
+                var joined = min(fact.gap, incoming)
+                if (widen && joined < fact.gap) { joined = if (incoming > 0) { 1u64 } else { 0u64 } }
+                if (joined != fact.gap) {
+                    fact.gap = joined
+                    inputs.gapFacts[link] = fact
                     Queue(block)
                 }
             }
@@ -1139,16 +1471,41 @@ public class ArenaRangeAnalysis {
                 } else if (aggregateCells[cell]) {
                     let src = ArenaIndexOfValue(body.Operand(e, 0))
                     WriteAgg(cell, if (IsAggEmpty(aggState[src])) { ArenaAggFact.Unknown } else { aggState[src] })
+                } else {
+                    ForgetArrayListSymbolic()
                 }
             } else if (result != ARENA_INVALID_ID) {
                 let i = ArenaIndexOfValue(result)
-                let bounds = if (cells[i]) { numbers[i].Top() } else { Evaluate(e, kind, numbers[i]) }
+                let bounds = if (cells[i]) { numbers[i].Top() }
+                    else if (stringLengths[i]) { ArenaInterval(numbers[i].sign, numbers[i].Rank(0xFFFF_FFFFu64)) }
+                    else { Evaluate(e, kind, numbers[i]) }
                 // The same SSA definition may execute again on a loop.
                 ForgetSymbolic(i)
                 Write(i, bounds)
                 let agg = EvaluateAgg(e, kind)
                 if (!IsAggEmpty(agg) || aggWritten[i]) { WriteAgg(i, agg) }
             }
+            // Invalidate mutable ArrayList.mySize snapshots on any potential heap write.
+            let mayMutateHeap = match (kind) {
+                case ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
+                    ExprKind.INVOKE | ExprKind.TRY_INVOKE |
+                    ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC => true
+                case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                    match (methods[Int64(e)]) {
+                        case ArenaArrayMethod.Size | ArenaArrayMethod.StringSize |
+                            ArenaArrayMethod.ArrayListSize => false
+                        case _ => true
+                    }
+                case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                    match (ArenaPayloadIntrinsic(body, e)) {
+                        case IntrinsicKind.ARRAY_GET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
+                            IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SIZE |
+                            IntrinsicKind.VARRAY_GET => false
+                        case _ => true
+                    }
+                case _ => false
+            }
+            if (mayMutateHeap) { ForgetArrayListSymbolic() }
             let terminator = ArenaOpcodeIsTerminator(row.kind)
             if (let Some(action) <- visit) { action(e, kind, row) }
             else {
@@ -1200,7 +1557,7 @@ public class ArenaRangeAnalysis {
                 if (idx >= UInt64(body.FirstSuccessor(te))) { return num.Top() }
                 let elem = body.Operand(te, UInt32(idx))
                 let elemIdx = ArenaIndexOfValue(elem)
-                if (!arrayLengths[elemIdx] && Number(elem).kind == num.kind) { return state[elemIdx] }
+                if (!arrayLengths[elemIdx] && !stringLengths[elemIdx] && !arrayListSizes[elemIdx] && Number(elem).kind == num.kind) { return state[elemIdx] }
                 return num.Top()
             case ArenaAggFact.Global(_, _, ArenaGlobalConst.Aggregate(elems)) =>
                 if (idx >= UInt64(elems.size)) { return num.Top() }
@@ -1223,14 +1580,17 @@ public class ArenaRangeAnalysis {
             case ArenaArrayMethod.SizeField => return if (arrayLengths[ArenaIndexOfValue(left)]) { x } else { num.Top() }
             case ArenaArrayMethod.Size =>
                 if (n == 2 && arrayLengths[ArenaIndexOfValue(body.Operand(e, 1))]) { return Range(body.Operand(e, 1)) }
+            case ArenaArrayMethod.StringSize =>
+                if (n == 2 && stringLengths[ArenaIndexOfValue(body.Operand(e, 1))]) { return Range(body.Operand(e, 1)) }
             case ArenaArrayMethod.Slice =>
                 if (n == 4 && Number(body.Operand(e, 3)).kind == 4) { return Range(body.Operand(e, 3)) }
             case _ => ()
         }
-        if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
+        let resIdx = ArenaIndexOfValue(body.ReadExpr(e).result)
+        if (kind == ExprKind.CONSTANT && (arrayLengths[resIdx] || stringLengths[resIdx] || arrayListSizes[resIdx])) { return num.Top() }
         if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
         if (kind == ExprKind.LOAD && ArenaValueTag(left) == ARENA_GLOBAL &&
-            !arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) {
+            !arrayLengths[resIdx] && !stringLengths[resIdx] && !arrayListSizes[resIdx]) {
             if (let Some(table) <- globalConsts) {
                 if (let Some(ArenaGlobalConst.Scalar(sk, iv)) <- table.get(body.ReadValue(left).meta)) {
                     if (sk == num.kind) { return iv }
@@ -1238,7 +1598,7 @@ public class ArenaRangeAnalysis {
             }
             return num.Top()
         }
-        if (kind == ExprKind.FIELD && !arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) {
+        if (kind == ExprKind.FIELD && !arrayLengths[resIdx] && !stringLengths[resIdx] && !arrayListSizes[resIdx]) {
             return ResolveFieldScalar(e, left, num)
         }
         let right = if (n > 1) { body.Operand(e, 1) } else { left }
@@ -1550,11 +1910,10 @@ public class ArenaRangeAnalysis {
                 var stepCellSaved = x
                 if (k != ExprKind.EQUAL && k != ExprKind.NOTEQUAL) {
                     let upper = if ((k == ExprKind.LT || k == ExprKind.LE) == truth) { l } else { r }
-                    let base = StepBase(upper, false)
+                    let (stepBase, stepOff) = AffineOffset(upper)
+                    let base = if (stepBase != upper && stepOff > 0) { stepBase } else { ARENA_INVALID_ID }
                     let top = state[ArenaIndexOfValue(upper)].hi
-                    let c = if (base == ARENA_INVALID_ID) { 0u64 } else {
-                        Range(body.Operand(body.ReadValue(upper).defExpr, 1)).lo - Number(upper).sign
-                    }
+                    let c = if (base == ARENA_INVALID_ID) { 0u64 } else { UInt64(stepOff) }
                     if (base != ARENA_INVALID_ID && top >= c) {
                         stepIndex = ArenaIndexOfValue(base)
                         stepSaved = state[stepIndex]
@@ -1610,11 +1969,25 @@ public class ArenaRangeAnalysis {
         if (leftSnapshot != l || rightSnapshot != r) {
             AssumeOrder(leftSnapshot, rightSnapshot, edge)
         }
-        // On this edge `base + c <= other` also gives base < base + c and base < other.
+        // On this edge `base + c <= other` also gives base < base + c and base < other,
+        // and records exact difference gaps `lb + gap <= rb` for affine bounds (i + k < n, i < n - k).
         let relation = if (l < r) { order } else { ArenaReverseOrder(order) }
-        if ((relation & ARENA_ORDER_GT) == 0) { AssumeStep(left, l, r, source) }
-        if ((relation & ARENA_ORDER_LT) == 0) { AssumeStep(right, r, l, source) }
+        if ((relation & ARENA_ORDER_GT) == 0) {
+            AssumeStep(left, l, r, source)
+            AssumeAffineGap(left, right, (relation & ARENA_ORDER_EQ) == 0, source)
+        }
+        if ((relation & ARENA_ORDER_LT) == 0) {
+            AssumeStep(right, r, l, source)
+            AssumeAffineGap(right, left, (relation & ARENA_ORDER_EQ) == 0, source)
+        }
         Merge(dest)
+        var undoGap = assumedGaps.size
+        while (undoGap > 0) {
+            undoGap--
+            let (gapPair, beforeGap) = assumedGaps[undoGap]
+            if (beforeGap == 0) { symbolicGap.remove(gapPair) } else { symbolicGap[gapPair] = beforeGap }
+        }
+        assumedGaps.clear()
         var undo = assumed.size
         while (undo > 0) {
             undo--
@@ -1624,6 +1997,36 @@ public class ArenaRangeAnalysis {
         assumed.clear()
         if (previous == ARENA_ORDER_UNKNOWN) { symbolic.remove(pair) }
         else { symbolic[pair] = previous }
+    }
+
+    private func AssumeAffineGap(smaller: ValId, larger: ValId, strict: Bool, source: BlockId): Unit {
+        let (lb, loff) = AffineOffset(smaller)
+        let (rb, roff) = AffineOffset(larger)
+        let gap = loff - roff + (if (strict) { 1i64 } else { 0i64 })
+        if (gap <= 0 || gap > ARENA_MAX_SYMBOLIC_GAP) { return }
+        let lIdx = SymbolicIndex(lb, source, ARENA_INVALID_ID)
+        let rIdx = SymbolicIndex(rb, source, ARENA_INVALID_ID)
+        if (lIdx != rIdx) {
+            AssumeGap(lIdx, rIdx, UInt64(gap))
+            AssumeOrder(lIdx, rIdx, ARENA_ORDER_LT)
+        }
+        let lSnap = SnapshotIndex(lb, source)
+        let rSnap = SnapshotIndex(rb, source)
+        if ((lSnap != lIdx || rSnap != rIdx) && lSnap != rSnap) {
+            AssumeGap(lSnap, rSnap, UInt64(gap))
+            AssumeOrder(lSnap, rSnap, ARENA_ORDER_LT)
+        }
+    }
+
+    private func AssumeGap(a: Int64, b: Int64, gap: UInt64): Unit {
+        if (a == b || gap == 0) { return }
+        let pair = DirectedPair(a, b)
+        let previous = symbolicGap.get(pair) ?? 0u64
+        if (gap <= previous) { return }
+        assumedGaps.add((pair, previous))
+        symbolicValues[a] = true
+        symbolicValues[b] = true
+        symbolicGap[pair] = gap
     }
 
     private func AssumeStep(value: ValId, v: Int64, other: Int64, source: BlockId): Unit {
