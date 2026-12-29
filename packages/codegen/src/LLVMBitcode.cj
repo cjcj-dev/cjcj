@@ -5,6 +5,7 @@ import std.sort.sort
 
 @When[os != "JS"]
 foreign {
+    func LLVMSelfhostHasClosedInterfaceTables(path: CString): Int32
     func LLVMContextSetDiagnosticHandler(context: LLVMContextRef,
         handler: CFunc<(CPointer<Unit>, CPointer<Unit>) -> Unit>, data: CPointer<Unit>): Unit
     func LLVMCreateMemoryBufferWithContentsOfFile(path: CString, outMemBuf: CPointer<LLVMMemoryBufferRef>,
@@ -28,6 +29,18 @@ foreign {
     func LLVMWriteBitcodeToFileHandle(module: LLVMModuleRef, handle: Int32): Int32
     func LLVMWriteBitcodeToMemoryBuffer(module: LLVMModuleRef): LLVMMemoryBufferRef
 }
+
+@When[os != "JS"]
+public func HasClosedInterfaceTables(path: String): Bool {
+    var closed = false
+    try (name = unsafe { LibC.mallocCString(path) }.asResource()) {
+        closed = !name.value.isNull() && unsafe { LLVMSelfhostHasClosedInterfaceTables(name.value) } != 0
+    }
+    return closed
+}
+
+@When[os == "JS"]
+public func HasClosedInterfaceTables(_: String): Bool { return false }
 
 public class LLVMMemoryBufferHandle <: Resource {
     public let raw: LLVMMemoryBufferRef

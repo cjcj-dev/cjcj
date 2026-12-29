@@ -188,6 +188,7 @@ define i64 @unrotated_affine_hoisted_len(ptr readonly dereferenceable(24) %arr_h
 ; CHECK: body.bc.fast:
 ; CHECK: br label %latch.bc.fast
 ; CHECK: header.bc.chk:
+; CHECK: %len_ptr.bc.hoist = getelementptr i8, ptr %arr_hdr, i64 16
 ; CHECK: load i64, ptr {{.*}}.bc.hoist
 ; CHECK: @llvm.uadd.with.overflow.i64(
 ; CHECK: br i1 %bc.ok, label %header.bc.slow.ph.bc.fast, label %header.bc.slow.ph

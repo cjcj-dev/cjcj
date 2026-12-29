@@ -2024,6 +2024,20 @@ private:
     return nullptr;
   }
 
+  static bool isArrayBaseHeader(const StructType *Base) {
+    if (!Base || Base->isOpaque())
+      return false;
+    if (Base->hasName() && Base->getName() == "ArrayBase")
+      return true;
+    // Full-LTO IRMover can structurally unify %ArrayBase with an isomorphic
+    // single-integer-field object layout (e.g., %"ObjLayout.default:Box").
+    return (Base->getNumElements() == 1 &&
+            Base->getElementType(0)->isIntegerTy()) ||
+           (Base->getNumElements() == 2 &&
+            Base->getElementType(0)->isPointerTy() &&
+            Base->getElementType(1)->isIntegerTy());
+  }
+
   Type *getArrayLayoutElementType(Type *Ty) {
     auto *Layout = getSizedStructType(Ty);
     if (!Layout || !Layout->hasName() ||
@@ -2032,7 +2046,7 @@ private:
       return nullptr;
     auto *Base = dyn_cast<StructType>(Layout->getElementType(0));
     auto *Tail = dyn_cast<ArrayType>(Layout->getElementType(1));
-    if (!Base || !Base->hasName() || Base->getName() != "ArrayBase" || !Tail ||
+    if (!isArrayBaseHeader(Base) || !Tail ||
         Tail->getNumElements() != 0)
       return nullptr;
     return Tail->getElementType();
@@ -2403,8 +2417,7 @@ private:
                        ? dyn_cast<StructType>(ST->getElementType(0))
                        : nullptr;
         if (Z && O && Z->isZero() && O->isOne() && AT &&
-            AT->getNumElements() == 0 && AB && AB->hasName() &&
-            AB->getName() == "ArrayBase") {
+            AT->getNumElements() == 0 && isArrayBaseHeader(AB)) {
           if (FoundSelector)
             return false;
           FoundSelector = true;

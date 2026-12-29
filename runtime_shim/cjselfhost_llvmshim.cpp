@@ -61,6 +61,9 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/Object/Archive.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
@@ -93,6 +96,62 @@
 #include "llvm/Analysis/CallGraph.h"
 
 using namespace llvm;
+
+// Read metadata eagerly, leaving function bodies lazy. A bitcode file can
+// itself contain multiple modules. Every module must opt into the contract.
+static bool hasClosedInterfaceTables(MemoryBufferRef Buffer)
+{
+    auto Modules = getBitcodeModuleList(Buffer);
+    if (!Modules) {
+        consumeError(Modules.takeError());
+        return false;
+    }
+    for (auto &BC : *Modules) {
+        LLVMContext Context;
+        auto M = BC.getLazyModule(Context, false, false);
+        if (!M) {
+            consumeError(M.takeError());
+            return false;
+        }
+        auto *Flag = mdconst::dyn_extract_or_null<ConstantInt>((*M)->getModuleFlag("CJ.InterfaceWPD"));
+        if (!Flag || !Flag->isOne() || (*M)->getModuleFlag("CJ.OpenInterfaceTables"))
+            return false;
+    }
+    return !Modules->empty();
+}
+
+extern "C" int LLVMSelfhostHasClosedInterfaceTables(const char *Path)
+{
+    auto File = MemoryBuffer::getFile(Path);
+    if (!File)
+        return false;
+    auto Buffer = (*File)->getMemBufferRef();
+    if (!Buffer.getBuffer().starts_with("!<arch>\n"))
+        return hasClosedInterfaceTables(Buffer);
+
+    auto Archive = object::Archive::create(Buffer);
+    if (!Archive) {
+        consumeError(Archive.takeError());
+        return false;
+    }
+    bool Found = false;
+    Error Err = Error::success();
+    for (auto &Child : (*Archive)->children(Err)) {
+        auto Member = Child.getMemoryBufferRef();
+        if (!Member) {
+            consumeError(Member.takeError());
+            return false;
+        }
+        if (!hasClosedInterfaceTables(*Member))
+            return false;
+        Found = true;
+    }
+    if (Err) {
+        consumeError(std::move(Err));
+        return false;
+    }
+    return Found;
+}
 
 namespace {
 struct LLVMSelfhostLoopInfoState {

@@ -1,6 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
+import cjcj::frontend.TryGetCodeGenBackend
 
 public open class Linux_CJNATIVE <: Gnu {
     public init(driver: Driver, driverOptions: DriverOptions, backendCmds: ArrayList<ToolBatch>) {
@@ -137,8 +138,17 @@ public open class Linux_CJNATIVE <: Gnu {
         } else {
             tool.AppendArg("crtn.o")
         }
-        if (HasClosedWPDInputs(tool, objFiles)) {
-            tool.AppendArg("--lto-whole-program-visibility")
+        let inputs = HashSet<String>()
+        if (HasClosedWPDInputs(tool, objFiles, inputs)) {
+            // Prelink opt has not written the frontend modules yet. Validate
+            // the complete set, including std, immediately before invoking lld.
+            tool.AppendArgIfAtExecution("--lto-whole-program-visibility", { =>
+                let backend = TryGetCodeGenBackend() ?? return false
+                for (path in inputs) {
+                    if (!backend.HasClosedInterfaceTables(path)) { return false }
+                }
+                return true
+            })
         }
         FinalizeElfLinkBatch(tool, objFiles)
     }
@@ -184,7 +194,7 @@ public open class Linux_CJNATIVE <: Gnu {
             (name.startsWith("libcangjie-stdx-") && name.endsWith("FFI.a"))
     }
 
-    private func HasClosedWPDInputs(tool: Tool, objects: ArrayList<TempFileInfo>): Bool {
+    private func HasClosedWPDInputs(tool: Tool, objects: ArrayList<TempFileInfo>, inputs: HashSet<String>): Bool {
         let opts = driverOptions
         if (!opts.ShouldEmitWPDTypeTests() || opts.outputMode != OutputMode.EXECUTABLE ||
             !opts.IsStaticStdLink() || !DisablesLTOReflection(opts) || opts.EnableSanitizer()) {
@@ -200,6 +210,7 @@ public open class Linux_CJNATIVE <: Gnu {
         }
         for (obj in objects) {
             if (!obj.filePath.endsWith(".bc")) { return false }
+            inputs.add(obj.filePath)
             if ((!obj.isFrontendOutput || obj.isForeignInput) && !IsPureBitcodeOrArchive(obj.filePath)) {
                 return false
             }
@@ -211,6 +222,7 @@ public open class Linux_CJNATIVE <: Gnu {
             let resolved = ResolveUserStaticLibraryForWPD(entry.value, opts.librarySearchPaths)
             if (let Some(path) <- resolved) {
                 if (path.endsWith(".so") || !IsPureBitcodeOrArchive(path)) { return false }
+                inputs.add(path)
             } else {
                 return false
             }
@@ -223,8 +235,8 @@ public open class Linux_CJNATIVE <: Gnu {
             if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so" && !arg.startsWith("--load-pass-plugin=")) {
                 return false
             }
-            if (arg.endsWith(".a") && !IsKnownNativeSupportArchive(arg) && !IsPureBitcodeOrArchive(arg)) {
-                return false
+            if (arg.endsWith(".bc") || (arg.endsWith(".a") && !IsKnownNativeSupportArchive(arg))) {
+                inputs.add(arg)
             }
         }
         for (deps in [opts.directBuiltinDependencies, opts.indirectBuiltinDependencies]) {

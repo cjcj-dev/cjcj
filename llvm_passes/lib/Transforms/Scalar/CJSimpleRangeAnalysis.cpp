@@ -917,10 +917,9 @@ static Value *cloneInvariantAddrChain(Value *Ptr, const Loop *L,
   if (auto *GEP = dyn_cast<GetElementPtrInst>(Ptr)) {
     Value *Base = cloneInvariantAddrChain(GEP->getPointerOperand(), L, B);
     SmallVector<Value *, 4> Idxs(GEP->indices());
-    Value *Cloned = B.CreateGEP(GEP->getSourceElementType(), Base, Idxs,
-                                GEP->getName() + ".bc.hoist",
-                                GEP->getNoWrapFlags());
-    return Cloned;
+    // The original no-wrap guarantees need not hold on speculative paths.
+    return B.CreateGEP(GEP->getSourceElementType(), Base, Idxs,
+                       GEP->getName() + ".bc.hoist");
   }
   if (auto *BC = dyn_cast<BitCastInst>(Ptr)) {
     Value *Src = cloneInvariantAddrChain(BC->getOperand(0), L, B);
@@ -937,8 +936,6 @@ static bool isBoundLoadInvariantInLoop(LoadInst *LI, const Loop *L,
     return false;
   MemoryLocation Loc = MemoryLocation::get(LI);
   const Value *LoadBase = getUnderlyingObject(LI->getPointerOperand());
-  const bool LoadBaseReadOnlyArg =
-      isa<Argument>(LoadBase) && cast<Argument>(LoadBase)->onlyReadsMemory();
   for (BasicBlock *BB : L->blocks()) {
     for (Instruction &I : *BB) {
       if (!I.mayWriteToMemory())
@@ -948,8 +945,7 @@ static bool isBoundLoadInvariantInLoop(LoadInst *LI, const Loop *L,
           continue;
         return false;
       }
-      if (LoadBaseReadOnlyArg)
-        continue;
+      // A readonly argument can still alias a store through another path.
       if (auto *SI = dyn_cast<StoreInst>(&I)) {
         const Value *StoreBase = getUnderlyingObject(SI->getPointerOperand());
         if (const auto *AI = dyn_cast<AllocaInst>(StoreBase)) {
@@ -1369,7 +1365,7 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
     // Verify fault-safety for any check whose hoisted bound load is not
     // unconditionally speculatable: the load must lie on a unique straight-line
     // path from BodyEntry through only unconditional branches and earlier
-    // matched bounds checks, with no intervening mayThrow calls before it.
+    // matched bounds checks, without crossing effects or potential faults.
     DenseMap<BasicBlock *, unsigned> CheckIdxByBB;
     for (unsigned i = 0; i < Checks.size(); ++i)
       CheckIdxByBB[Checks[i].BI->getParent()] = i;
@@ -1392,6 +1388,7 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
       return A < B;
     });
 
+    SmallPtrSet<const Instruction *, 4> GuardedLoads;
     auto IsSafeAfterEarlierChecks = [&](LoadInst *TargetLI,
                                         const SmallPtrSetImpl<BasicBlock *> &GuardedCheckBBs)
         -> bool {
@@ -1401,7 +1398,13 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
         for (Instruction &I : *Cur) {
           if (&I == TargetLI)
             return true;
-          if (I.mayThrow())
+          // Branches are validated below. Earlier bound loads already
+          // execute in order in the short-circuit guard chain.
+          if (I.isTerminator() || isa<PHINode, DbgInfoIntrinsic>(I) ||
+              GuardedLoads.contains(&I))
+            continue;
+          if (I.mayWriteToMemory() || isa<LoadInst>(I) ||
+              !isSafeToSpeculativelyExecute(&I))
             return false;
         }
         if (Cur == TargetLI->getParent())
@@ -1437,6 +1440,8 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
         ValidChecks.push_back(C);
         ValidThrowExits.insert(C.ThrowSucc);
         GuardedSoFar.insert(C.BI->getParent());
+        if (C.BoundLoad)
+          GuardedLoads.insert(C.BoundLoad);
       } else {
         // Keep this unmatched check as a preserved exit in FastLoop.
         PreservedExitEdges.push_back({C.BI->getParent(), C.ThrowSucc});

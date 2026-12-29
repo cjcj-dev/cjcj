@@ -59,10 +59,10 @@ target triple = "x86_64-unknown-linux-gnu"
 @"ilib:ISub_ed_ilib:IWork" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"ilib:ISub.ti", ptr @"ilib:IWork.ti", ptr null, ptr @"ilib:ISub_ed_ilib:IWork.ft" }, !inheritedType !0
 
 @"iapp:OnlyImpl_ed_ilib:IGen<Int64>.ft" = private global [2 x ptr] [ptr @only_impl_work, ptr inttoptr (i64 1 to ptr)] #0
-@"iapp:OnlyImpl_ed_ilib:IGen<Int64>" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:OnlyImpl.ti", ptr @"ilib:IGen<Int64>.ti", ptr null, ptr @"iapp:OnlyImpl_ed_ilib:IGen<Int64>.ft" }, !inheritedType !0
+@"iapp:OnlyImpl_ed_ilib:IGen<Int64>" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:OnlyImpl.ti", ptr @"ilib:IGen<Int64>.ti", ptr null, ptr @"iapp:OnlyImpl_ed_ilib:IGen<Int64>.ft" }, !inheritedType !0, !cj.closed.target !0
 
 @"iapp:OnlyImpl_ed_ilib:IWork.ft" = private global [2 x ptr] [ptr @only_impl_work, ptr inttoptr (i64 1 to ptr)] #0
-@"iapp:OnlyImpl_ed_ilib:IWork" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:OnlyImpl.ti", ptr @"ilib:IWork.ti", ptr null, ptr @"iapp:OnlyImpl_ed_ilib:IWork.ft" }, !inheritedType !0
+@"iapp:OnlyImpl_ed_ilib:IWork" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:OnlyImpl.ti", ptr @"ilib:IWork.ti", ptr null, ptr @"iapp:OnlyImpl_ed_ilib:IWork.ft" }, !inheritedType !0, !cj.closed.target !0
 
 @llvm.used = appending global [4 x ptr] [
   ptr @"ilib:IWork_ed_ilib:IWork",
@@ -115,10 +115,10 @@ target triple = "x86_64-unknown-linux-gnu"
 @"iapp:ImplB.ti" = global %TypeInfo { ptr null, i8 -128 }
 
 @"iapp:ImplA_ed_ilib:IMulti.ft" = private global [2 x ptr] [ptr @impl_a_work, ptr inttoptr (i64 1 to ptr)] #0
-@"iapp:ImplA_ed_ilib:IMulti" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:ImplA.ti", ptr @"ilib:IMulti.ti", ptr null, ptr @"iapp:ImplA_ed_ilib:IMulti.ft" }, !inheritedType !0
+@"iapp:ImplA_ed_ilib:IMulti" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:ImplA.ti", ptr @"ilib:IMulti.ti", ptr null, ptr @"iapp:ImplA_ed_ilib:IMulti.ft" }, !inheritedType !0, !cj.closed.target !0
 
 @"iapp:ImplB_ed_ilib:IMulti.ft" = private global [2 x ptr] [ptr @impl_b_work, ptr inttoptr (i64 1 to ptr)] #0
-@"iapp:ImplB_ed_ilib:IMulti" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:ImplB.ti", ptr @"ilib:IMulti.ti", ptr null, ptr @"iapp:ImplB_ed_ilib:IMulti.ft" }, !inheritedType !0
+@"iapp:ImplB_ed_ilib:IMulti" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"iapp:ImplB.ti", ptr @"ilib:IMulti.ti", ptr null, ptr @"iapp:ImplB_ed_ilib:IMulti.ft" }, !inheritedType !0, !cj.closed.target !0
 
 @llvm.used = appending global [2 x ptr] [
   ptr @"iapp:ImplA_ed_ilib:IMulti",

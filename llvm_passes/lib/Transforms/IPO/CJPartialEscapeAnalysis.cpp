@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "cjcj/Transforms/IPO/CJPartialEscapeAnalysis.h"
+#include "cjcj/CJFreshAlloc.h"
 #include "cjcj/CJSupport.h"
 
 #include <limits>
@@ -655,21 +656,43 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
   if (!ST || !ST->isSized())
     return nullptr;
   const DataLayout &DL = M->getDataLayout();
-  uint32_t ObjSize =
-      static_cast<unsigned>(DL.getTypeAllocSize(ST).getFixedValue());
-  // Struct Body is null
   const uint32_t ObjHead = getObjectHeadSize(*M);
-  if (ObjSize == 0) {
-    AS = ObjHead;
-    HasRef = false;
-    if (!nativeStackLayoutFits(*M, ST, AS)) {
-      return nullptr; // natural stack layout shorter than the native header
+
+  // Identify array allocations from the allocation callee (and belt-and-suspenders
+  // from ArrayLayout.* / flexible trailing [0 x E] layout), NOT from
+  // ArrayBaseType->getName() == "ArrayBase": under --lto=full, LLVM's IRMover
+  // structurally unifies %ArrayBase = { i64 } with any single-Int64-field class
+  // layout (e.g. %"ObjLayout.default:Box"), which previously caused dynamic
+  // arrays to fall into the fixed-size non-array object branch.
+  bool IsArrayAlloc = false;
+  if (auto *CB = dyn_cast_or_null<CallBase>(Val)) {
+    if (Function *Callee = CB->getCalledFunction()) {
+      StringRef Name = Callee->getName();
+      IsArrayAlloc = Name.starts_with("CJ_MCC_NewArray") ||
+                     Name.starts_with("CJ_MCC_NewObjArray");
     }
-    return ST;
   }
-  // none-array type
-  StructType *ArrayBaseType = dyn_cast<StructType>(ST->getElementType(0));
-  if (!ArrayBaseType || ArrayBaseType->getName() != "ArrayBase") {
+  bool HasFlexibleArrayTail =
+      ST->getNumElements() == 2 && isa<StructType>(ST->getElementType(0)) &&
+      isa<ArrayType>(ST->getElementType(1)) &&
+      cast<ArrayType>(ST->getElementType(1))->getNumElements() == 0;
+  bool IsArrayLayout =
+      IsArrayAlloc ||
+      (ST->hasName() && ST->getName().starts_with("ArrayLayout.")) ||
+      HasFlexibleArrayTail;
+
+  if (!IsArrayLayout) {
+    uint32_t ObjSize =
+        static_cast<unsigned>(DL.getTypeAllocSize(ST).getFixedValue());
+    // Struct Body is null
+    if (ObjSize == 0) {
+      AS = ObjHead;
+      HasRef = false;
+      if (!nativeStackLayoutFits(*M, ST, AS)) {
+        return nullptr; // natural stack layout shorter than the native header
+      }
+      return ST;
+    }
     ObjSize += ObjHead;
     ObjSize = (ObjSize + 7) & (~(7)); // 8 bytes alignment
     AS = ObjSize;
@@ -682,16 +705,25 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
     }
     return ST;
   }
-  Value *Size = Val->getOperand(1);
+
+  if (!HasFlexibleArrayTail) {
+    return nullptr; // array allocation without expected { Base, [0 x E] } layout
+  }
+  auto *ArrayBaseType = cast<StructType>(ST->getElementType(0));
+  auto *TailArrayType = cast<ArrayType>(ST->getElementType(1));
+  auto *CB = dyn_cast_or_null<CallBase>(Val);
+  if (!CB || CB->arg_size() < 2) {
+    return nullptr;
+  }
+  Value *Size = CB->getArgOperand(1);
   uint64_t ArraySize = 0;
-  if (auto ConstantSize = dyn_cast<ConstantInt>(Size)) {
+  if (auto *ConstantSize = dyn_cast<ConstantInt>(Size)) {
     ArraySize = ConstantSize->getZExtValue();
   } else {
     return nullptr; // unknown array size
   }
 
-  Type *ElementType =
-      dyn_cast<ArrayType>(ST->getElementType(1))->getElementType();
+  Type *ElementType = TailArrayType->getElementType();
   unsigned ElementSize =
       static_cast<unsigned>(DL.getTypeAllocSize(ElementType).getFixedValue());
   // ElemSize may be 0, when that is RawArray<Unit>.ti and Unit.type is {}.
@@ -4974,10 +5006,10 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
       CurBB = II->getNormalDest();
       if (CurBB->getUniquePredecessor() != II->getParent())
         continue;
-      It = CurBB->getFirstNonPHIIt();
+      It = CurBB->begin();
     } else if (auto *PN = dyn_cast<PHINode>(Alloc)) {
       CurBB = PN->getParent();
-      It = CurBB->getFirstNonPHIIt();
+      It = CurBB->begin();
     } else {
       auto *Inst = cast<Instruction>(Alloc);
       CurBB = Inst->getParent();
@@ -5020,7 +5052,10 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
 
     SmallPtrSet<BasicBlock *, 8> VisitedBBs;
     bool Stop = false;
-    bool EscapedToMem = false;
+    CJFreshAlloc Derived(Alloc);
+    auto MayAlias = [&](const Value *V) {
+      return Derived.contains(V) || mayBeDerivedFromBase(V, Alloc);
+    };
     while (CurBB && !Stop && VisitedBBs.size() < 8 &&
            VisitedBBs.insert(CurBB).second) {
       BasicBlock *NextBB = nullptr;
@@ -5028,14 +5063,12 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
         Instruction *I = &*It;
         if (QueuedErase.count(I))
           continue;
+        Derived.track(*I);
         if (auto *LI = dyn_cast<LoadInst>(I)) {
-          if (!LI->isSimple()) {
-            if (EscapedToMem)
-              Stop = true;
+          if (!LI->isSimple())
             continue;
-          }
           Value *Ptr = LI->getPointerOperand();
-          if (mayBeDerivedFromBase(Ptr, Alloc)) {
+          if (MayAlias(Ptr)) {
             APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
             const Value *PtrBase = Ptr->stripAndAccumulateConstantOffsets(
                 DL, Off, /*AllowNonInbounds=*/true);
@@ -5061,25 +5094,12 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
             break;
           }
           Value *Ptr = SI->getPointerOperand();
-          if (mayBeDerivedFromBase(SI->getValueOperand(), Alloc)) {
-            if (mayBeDerivedFromBase(Ptr, Alloc)) {
-              Stop = true;
-              break;
-            }
-            EscapedToMem = true;
-            continue;
+          if (MayAlias(SI->getValueOperand())) {
+            Stop = true;
+            break;
           }
-          if (!mayBeDerivedFromBase(Ptr, Alloc)) {
-            if (EscapedToMem) {
-              const Value *StoreBase = getUnderlyingObject(Ptr);
-              if (!isa<AllocaInst>(StoreBase) &&
-                  !isa<GlobalVariable>(StoreBase)) {
-                Stop = true;
-                break;
-              }
-            }
+          if (!MayAlias(Ptr))
             continue;
-          }
           APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
           const Value *PtrBase = Ptr->stripAndAccumulateConstantOffsets(
               DL, Off, /*AllowNonInbounds=*/true);
@@ -5109,14 +5129,8 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
           case Intrinsic::memset:
           case Intrinsic::cj_memset: {
             Value *Dst = II->getArgOperand(0);
-            if (!mayBeDerivedFromBase(Dst, Alloc)) {
-              if (EscapedToMem) {
-                const Value *DstBase = getUnderlyingObject(Dst);
-                if (!isa<AllocaInst>(DstBase) && !isa<GlobalVariable>(DstBase))
-                  Stop = true;
-              }
+            if (!MayAlias(Dst))
               break;
-            }
             if (!isZeroConstantInt(II->getArgOperand(3))) {
               Stop = true;
               break;
@@ -5152,21 +5166,12 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
           case Intrinsic::cj_gcwrite_ref: {
             Value *BaseObj = II->getArgOperand(1);
             Value *FieldPtr = II->getArgOperand(2);
-            if (mayBeDerivedFromBase(II->getArgOperand(0), Alloc)) {
-              if (mayBeDerivedFromBase(BaseObj, Alloc) ||
-                  mayBeDerivedFromBase(FieldPtr, Alloc)) {
-                Stop = true;
-                break;
-              }
-              EscapedToMem = true;
+            if (MayAlias(II->getArgOperand(0))) {
+              Stop = true;
               break;
             }
-            if (!mayBeDerivedFromBase(BaseObj, Alloc) &&
-                !mayBeDerivedFromBase(FieldPtr, Alloc)) {
-              if (EscapedToMem)
-                Stop = true;
+            if (!MayAlias(BaseObj) && !MayAlias(FieldPtr))
               break;
-            }
             APInt Off(DL.getIndexTypeSizeInBits(FieldPtr->getType()), 0);
             const Value *DstBase = FieldPtr->stripAndAccumulateConstantOffsets(
                 DL, Off, /*AllowNonInbounds=*/true);
@@ -5188,19 +5193,13 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
           case Intrinsic::memcpy:
           case Intrinsic::memmove: {
             auto *MTI = cast<MemTransferInst>(II);
-            if (mayBeDerivedFromBase(MTI->getRawSource(), Alloc)) {
+            if (MayAlias(MTI->getRawSource())) {
               Stop = true;
               break;
             }
             Value *Dst = MTI->getRawDest();
-            if (!mayBeDerivedFromBase(Dst, Alloc)) {
-              if (EscapedToMem) {
-                const Value *DstBase = getUnderlyingObject(Dst);
-                if (!isa<AllocaInst>(DstBase) && !isa<GlobalVariable>(DstBase))
-                  Stop = true;
-              }
+            if (!MayAlias(Dst))
               break;
-            }
             APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
             const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
                 DL, Off, /*AllowNonInbounds=*/true);
@@ -5214,18 +5213,14 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
             break;
           }
           case Intrinsic::cj_gcwrite_struct: {
-            if (mayBeDerivedFromBase(II->getArgOperand(2), Alloc)) {
+            if (MayAlias(II->getArgOperand(2))) {
               Stop = true;
               break;
             }
             Value *BaseObj = II->getArgOperand(0);
             Value *Dst = II->getArgOperand(1);
-            if (!mayBeDerivedFromBase(BaseObj, Alloc) &&
-                !mayBeDerivedFromBase(Dst, Alloc)) {
-              if (EscapedToMem)
-                Stop = true;
+            if (!MayAlias(BaseObj) && !MayAlias(Dst))
               break;
-            }
             APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
             const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
                 DL, Off, /*AllowNonInbounds=*/true);
@@ -5238,19 +5233,9 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
             MarkDirty(Off.getZExtValue(), LenCI->getZExtValue());
             break;
           }
-          case Intrinsic::dbg_declare:
-          case Intrinsic::dbg_value:
-          case Intrinsic::dbg_label:
-          case Intrinsic::assume:
-          case Intrinsic::experimental_noalias_scope_decl:
-          case Intrinsic::expect:
-          case Intrinsic::expect_with_probability:
-          case Intrinsic::cj_get_obj_klass:
-          case Intrinsic::cj_is_tupletype_of:
-            break;
           case Intrinsic::cj_gcread_ref: {
             Value *FieldPtr = II->getArgOperand(1);
-            if (mayBeDerivedFromBase(FieldPtr, Alloc)) {
+            if (MayAlias(FieldPtr)) {
               APInt Off(DL.getIndexTypeSizeInBits(FieldPtr->getType()), 0);
               const Value *SrcBase = FieldPtr->stripAndAccumulateConstantOffsets(
                   DL, Off, /*AllowNonInbounds=*/true);
@@ -5265,36 +5250,14 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
             }
             break;
           }
-          case Intrinsic::cj_gcread_weakref:
-          case Intrinsic::cj_gcread_static_ref:
-            break;
           default:
-            if (EscapedToMem && II->mayWriteToMemory()) {
-              Stop = true;
-              break;
-            }
-            for (const Value *Op : II->args()) {
-              if (mayBeDerivedFromBase(Op, Alloc)) {
-                Stop = true;
-                break;
-              }
-            }
+            Stop = llvm::any_of(II->operands(), MayAlias);
             break;
           }
           continue;
         }
         if (auto *CB = dyn_cast<CallBase>(I)) {
-          if (EscapedToMem && !CB->onlyReadsMemory() &&
-              !CB->doesNotAccessMemory()) {
-            Stop = true;
-            break;
-          }
-          for (const Value *Op : CB->args()) {
-            if (mayBeDerivedFromBase(Op, Alloc)) {
-              Stop = true;
-              break;
-            }
-          }
+          Stop = llvm::any_of(CB->operands(), MayAlias);
           if (!Stop) {
             if (auto *Inv = dyn_cast<InvokeInst>(CB)) {
               BasicBlock *Norm = Inv->getNormalDest();
@@ -5331,27 +5294,12 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
           Stop = true;
           continue;
         }
-        if (isa<FenceInst>(I)) {
-          if (EscapedToMem)
-            Stop = true;
-          continue;
-        }
-        if (isa<AtomicRMWInst, AtomicCmpXchgInst, PtrToIntInst>(I)) {
-          if (EscapedToMem) {
-            Stop = true;
-            break;
-          }
-          for (const Value *Op : I->operands()) {
-            if (mayBeDerivedFromBase(Op, Alloc)) {
-              Stop = true;
-              break;
-            }
-          }
-        }
+        if (I->mayWriteToMemory() && llvm::any_of(I->operands(), MayAlias))
+          Stop = true;
       }
       CurBB = NextBB;
       if (CurBB)
-        It = CurBB->getFirstNonPHIIt();
+        It = CurBB->begin();
     }
   }
 

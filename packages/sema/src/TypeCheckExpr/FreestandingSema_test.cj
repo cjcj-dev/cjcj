@@ -459,6 +459,43 @@ func use(instance: Any, name: String, value: Any): Extern<Runtime> {
         }
     }
 
+    @TestCase
+    func externConstructorDoesNotConvertTrailingUnitToExtern(): Unit {
+        let (pkg, _, errors) = checkSource("""
+public interface Any {}
+public interface CType {}
+public struct String {}
+public interface ForeignRuntime<T> where T <: ForeignRuntime<T> {
+    static func toExtern<V>(x: V): Extern<T>
+}
+func nop(a: Any): Unit { let _ = a }
+public struct Extern<T> where T <: ForeignRuntime<T> {
+    public Extern(x: Any) {
+        nop(x)
+    }
+    public init(x: Any, tag: Int64) {
+        this(x)
+        let _ = tag
+        nop(x)
+    }
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Assert(errors, 0u64)
+        let externDecl = (pkg.files[0].decls[5] as StructDecl).getOrThrow()
+        var checkedCtors: Int64 = 0
+        for (decl in externDecl.body.getOrThrow().decls) {
+            if (let Some(ctor) <- (decl as FuncDecl) &&
+                ctor.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR)) {
+                let block = ctor.funcBody.getOrThrow().body.getOrThrow()
+                let lastExpr = (block.GetLastExprOrDecl().getOrThrow() as Expr).getOrThrow()
+                @Expect(lastExpr.desugarExpr.isNone())
+                @Expect(lastExpr.GetTy().getOrThrow().IsUnit())
+                checkedCtors++
+            }
+        }
+        @Expect(checkedCtors, 2)
+    }
+
     private let asmCore = """
 public interface CType {}
 public struct String {}

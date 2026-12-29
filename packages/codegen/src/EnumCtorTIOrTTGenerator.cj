@@ -285,19 +285,15 @@ public class EnumCtorTIOrTTGenerator {
     }
 
     private func GenLayoutForReferenceType(tiName: String, className: String): EnumCtorLayout {
-        let layout = EnumCtorLayout()
-        layout.size = 8u32
-        layout.align = 8u32
         let cgEnumType = cgMod.GetArenaCGType(chirEnumType)
-        layout.fieldTypes.add(ArenaCGType.GetZeroSizedCGType(cgMod).GetOriginal())
+        let fields = ArrayList<ArenaTypeRef>()
+        fields.add(ArenaCGType.GetZeroSizedCGType(cgMod).GetOriginal())
         if (cgEnumType.IsOptionLikeT()) {
-            layout.fieldTypes.add(ArenaCGType.GetRefTypeOfCHIRInt8(cgCtx.declarations))
+            fields.add(ArenaCGType.GetRefTypeOfCHIRInt8(cgCtx.declarations))
         } else {
-            layout.fieldTypes.add(cgEnumType.GetAssociatedValueTypeOfOptionLike().getOrThrow())
+            fields.add(cgEnumType.GetAssociatedValueTypeOfOptionLike().getOrThrow())
         }
-        let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
-        layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
-        return layout
+        return ComputeLLVMLayout(fields, tiName, className)
     }
 
     private func GenLayoutForZeroSize(paramTypes: ArrayList<ArenaTypeRef>, tiName: String,

@@ -11,6 +11,7 @@ public interface CodeGenBackend {
     func HasTargetForTriple(triple: String): Bool {
         return !triple.startsWith("wasm")
     }
+    func HasClosedInterfaceTables(path: String): Bool { return false }
     // The open status and optional source name distinguish I/O from parse errors.
     func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>)
     func ReadBitcodeExportableSymbols(bcPath: String): (Bool, String, Option<String>, Array<String>) {

@@ -144,12 +144,14 @@ internal class ExternDesugaring {
             case vd: VarDeclAbstract =>
                 if (let Some(value) <- vd.initializer) { let _ = Convert(value, ty) }
             case fb: FuncBody =>
-                if (let Some(fn) <- (ty as FuncTy) && IsCoreExternType(fn.retTy) && let Some(body) <- fb.body) {
+                if (!(fb.funcDecl?.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR) ?? false) &&
+                    let Some(fn) <- (ty as FuncTy) && IsCoreExternType(fn.retTy) && let Some(body) <- fb.body) {
                     ConvertLast(body, fn.retTy)
                 }
             case re: ReturnExpr =>
-                if (let Some(fb) <- re.refFuncBody && let Some(ft) <- fb.GetTy() &&
-                    let Some(fn) <- (ft as FuncTy) && let Some(value) <- re.expr) {
+                if (let Some(fb) <- re.refFuncBody &&
+                    !(fb.funcDecl?.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR) ?? false) &&
+                    let Some(ft) <- fb.GetTy() && let Some(fn) <- (ft as FuncTy) && let Some(value) <- re.expr) {
                     let _ = Convert(re.desugarExpr ?? value, fn.retTy)
                 }
             case ce: CallExpr => ConvertArguments(ce)

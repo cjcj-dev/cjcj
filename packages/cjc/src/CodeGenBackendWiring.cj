@@ -6,6 +6,7 @@ import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, Local
 import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUContentHash,
     GenPackageModules as CodegenGenPackageModules, HasInProcessLLVMTargetForTriple,
     InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
+    HasClosedInterfaceTables as CodegenHasClosedInterfaceTables,
     ReadBitcodeExportableSymbols as CodegenReadBitcodeExportableSymbols,
     ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics, GlobalOptions}
@@ -25,6 +26,10 @@ class LLVMCodeGenBackend <: CodeGenBackend {
 
     public func HasTargetForTriple(triple: String): Bool {
         return HasInProcessLLVMTargetForTriple(triple)
+    }
+
+    public override func HasClosedInterfaceTables(path: String): Bool {
+        return CodegenHasClosedInterfaceTables(path)
     }
 
     public func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>) {

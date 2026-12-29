@@ -32,6 +32,8 @@ public class SelectiveZeroingCodeGenTest {
             let rawArrTy = module.GetCGContext().declarations.GetRawArrayTy(int64Ty)
             let arr = ir.AllocateArray(rawArrTy, ir.GetInt64(8))
             let elem0 = ir.GetArrayElementAddr(rawArrTy, arr, ir.GetInt64(0), false)
+            let huge = ir.CreateRawGEP(i64Ty, elem0, ArrayList<LLVMValueRef>([ir.GetInt64(Int64.Max)]))
+            @Expect(!ir.IsFreshHeapAllocPayloadPointer(huge))
 
             // Redundant zero memset on freshly allocated TLAB array payload -> skipped!
             let skipped = ir.CreateMemSet(elem0, unsafe { LLVMConstInt(i8Ty, 0u64, 0) },

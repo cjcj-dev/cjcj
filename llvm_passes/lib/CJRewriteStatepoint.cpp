@@ -3348,8 +3348,10 @@ static void diagnoseUnregisteredSRetArguments(Function &F) {
       if (!calleeHasNoAliasSRet(*Call, ArgNo))
         continue;
       Type *SRetTy = Call->getParamStructRetType(ArgNo);
+      Value *Arg = Call->getArgOperand(ArgNo);
       if (!SRetTy || !containsGCPtrType(SRetTy) ||
-          isRegisteredSRetCallArgument(Call->getArgOperand(ArgNo), SRetTy))
+          isa<PoisonValue, UndefValue>(Arg) ||
+          isRegisteredSRetCallArgument(Arg, SRetTy))
         continue;
 
       StringRef CalleeName = "<indirect>";

@@ -150,7 +150,13 @@ private class CGExtensionDef {
         content[3] = unsafe {
             LLVMConstInt(LLVMInt16TypeInContext(cgMod.GetLLVMContext().raw), UInt64(funcTableSize), 0)
         }
-        return CreateExtensionDefForType(cgMod, extendDefName, content, inheritedType, isForExternalType)
+        // The loader can synthesize subclass tables for open and conditional
+        // extensions. Only certify targets whose tables are emitted here.
+        let target = targetType.StripAllRefs()
+        let closedTarget = inheritedType.GetClassDef().IsInterface() && !isForExternalType &&
+            target.GetTypeArgs().isEmpty() && (!target.IsClass() || !target.GetClassDef().CanBeInherited()) &&
+            !chirDef.IsGenericDef()
+        return CreateExtensionDefForType(cgMod, extendDefName, content, inheritedType, isForExternalType, closedTarget)
     }
 
     private func GenerateInterfaceFn(inheritedType: ArenaTypeRef): (LLVMValueRef, Bool) {
@@ -668,7 +674,7 @@ private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: ArenaTypeR
 }
 
 private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String,
-    content: ArrayList<LLVMValueRef>, inheritedType: ArenaTypeRef, isForExternalType: Bool): Bool {
+    content: ArrayList<LLVMValueRef>, inheritedType: ArenaTypeRef, isForExternalType: Bool, closedTarget: Bool): Bool {
     let extensionDefType = ArenaCGType.GetOrCreateExtensionDefType(cgMod.GetLLVMContext())
     let extensionDef = GetOrInsertCodeGenGlobal(cgMod, extensionDefName, extensionDefType)
     CJC_ASSERT(!extensionDef.isNull())
@@ -682,6 +688,9 @@ private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String
     addAttribute(extensionDef, GC_MTABLE_ATTR)
     let ctx = cgMod.GetLLVMContext()
     LLVMSetGlobalMetadata(ctx, extensionDef, "inheritedType", LLVMCreateMDTuple(ctx, UnwindGenericRelateType(ctx, inheritedType)))
+    if (closedTarget && cgMod.GetCGContext().GetCompileOptions().ShouldEmitWPDTypeTests()) {
+        LLVMSetGlobalMetadata(ctx, extensionDef, "cj.closed.target", LLVMCreateMDTuple(ctx, ArrayList<LLVMMetadataRef>()))
+    }
     if (isForExternalType) {
         cgMod.AddExternalExtensionDef(extensionDef)
     } else {

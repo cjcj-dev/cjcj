@@ -523,14 +523,24 @@ static bool getSrcTyAndOffset(TBAAProcessUnit &TBAAUnit, Value *OP,
 }
 
 static bool isUnnamedArrayLayout(StructType *ST) {
-  // 2: ST is { %ArrayBase, [n x %xxx] }
+  // 2: ST is { %ArrayBase, [n x %xxx] } (with %ArrayBase possibly renamed by
+  // Full-LTO IRMover structural type unification).
   if (ST->getStructNumElements() != 2) {
     return false;
   }
   auto ET0 = dyn_cast<StructType>(ST->getStructElementType(0));
   auto ET1 = dyn_cast<ArrayType>(ST->getStructElementType(1));
-  return ET0 != nullptr && ET1 != nullptr &&
-         ET0->getStructName() == "ArrayBase";
+  if (ET0 == nullptr || ET1 == nullptr || ET0->isOpaque()) {
+    return false;
+  }
+  if (ET0->hasName() && ET0->getStructName() == "ArrayBase") {
+    return true;
+  }
+  return (ET0->getStructNumElements() == 1 &&
+          ET0->getStructElementType(0)->isIntegerTy()) ||
+         (ET0->getStructNumElements() == 2 &&
+          ET0->getStructElementType(0)->isPointerTy() &&
+          ET0->getStructElementType(1)->isIntegerTy());
 }
 
 static bool preArrayLayout(TBAAProcessUnit &TBAAUnit) {

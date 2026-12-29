@@ -388,10 +388,14 @@ class ArenaRangeSymbolicPerfTest {
         let done = f.group.Block()
         let cell = f.AllocateSlot(f.entry, i64Ty)
         f.entry.Store(f.Literal(f.entry, 0), cell)
+        let capture = if (mutateKind == 4) { f.entry } else { header }
+        let szPtr1 = capture.emit.CreateGetElementRef(f.c.GetRefTy(i64Ty), list, [1u64], capture.id)
+        let sz1 = capture.Load(i64Ty, szPtr1)
+        if (mutateKind == 3 || mutateKind == 4) {
+            let _ = capture.Apply(f.c.GetUnitTy(), mutFn, args: [list])
+        }
         f.entry.Jump(header)
         let cur = header.Load(i64Ty, cell)
-        let szPtr1 = header.emit.CreateGetElementRef(f.c.GetRefTy(i64Ty), list, [1u64], header.id)
-        let sz1 = header.Load(i64Ty, szPtr1)
         header.Branch(f.Compare(header, ExprKind.LT, cur, sz1), bodyBlk, done)
         if (mutateKind == 1) {
             let _ = bodyBlk.Apply(f.c.GetUnitTy(), mutFn, args: [list])
@@ -423,6 +427,11 @@ class ArenaRangeSymbolicPerfTest {
 
     @TestCase func arrayListStoreElementRefKeepsMySizeCheck(): Unit {
         @Expect(CheckArrayListLoop(2), false)
+    }
+
+    @TestCase func arrayListStaleSnapshotKeepsMySizeCheck(): Unit {
+        @Expect(CheckArrayListLoop(3), false)
+        @Expect(CheckArrayListLoop(4), false)
     }
 
     // Affine i + k and n - k guards:

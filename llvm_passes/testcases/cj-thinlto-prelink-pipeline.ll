@@ -11,7 +11,7 @@ target triple = "x86_64-unknown-linux-gnu"
 @"p:Impl.ti" = global %TypeInfo { ptr null, i8 -128 }
 
 @"p:Impl_ed_p:IFoo.ft" = private global [2 x ptr] [ptr @impl_foo, ptr inttoptr (i64 1 to ptr)] #0
-@"p:Impl_ed_p:IFoo" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"p:Impl.ti", ptr @"p:IFoo.ti", ptr null, ptr @"p:Impl_ed_p:IFoo.ft" }, !inheritedType !0
+@"p:Impl_ed_p:IFoo" = private global %ExtensionDef { i32 0, i8 1, i8 7, i16 1, ptr @"p:Impl.ti", ptr @"p:IFoo.ti", ptr null, ptr @"p:Impl_ed_p:IFoo.ft" }, !inheritedType !0, !cj.closed.target !0
 
 @llvm.used = appending global [1 x ptr] [ptr @"p:Impl_ed_p:IFoo"], section "llvm.metadata"
 

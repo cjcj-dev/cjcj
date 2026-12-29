@@ -16,6 +16,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/MathExtras.h"
+#include "cjcj/CJFreshAlloc.h"
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 
 #include <optional>
@@ -623,7 +624,7 @@ static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
         ScanBB = Inv->getNormalDest();
         if (ScanBB->getUniquePredecessor() != Inv->getParent())
           continue;
-        It = ScanBB->getFirstNonPHIIt();
+        It = ScanBB->begin();
       } else if (isa<PHINode>(Alloc)) {
         ScanBB = Inst.getParent();
         It = ScanBB->getFirstNonPHIIt();
@@ -631,7 +632,10 @@ static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
         ScanBB = Inst.getParent();
         It = std::next(Inst.getIterator());
       }
-      auto MayAlias = [Alloc](const Value *V) {
+      CJFreshAlloc Derived(Alloc);
+      auto MayAlias = [&](const Value *V) {
+        if (Derived.contains(V))
+          return true;
         if (!V->getType()->isPtrOrPtrVectorTy())
           return false;
         SmallVector<const Value *, 4> Objs;
@@ -645,6 +649,7 @@ static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
       };
       for (; It != ScanBB->end(); ++It) {
         Instruction *I = &*It;
+        Derived.track(*I);
         if (auto *II = dyn_cast<IntrinsicInst>(I)) {
           Intrinsic::ID IID = II->getIntrinsicID();
           if (IID == Intrinsic::memset || IID == Intrinsic::cj_memset) {
@@ -664,17 +669,9 @@ static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
             }
             break;
           }
-          bool TouchesAlloc = false;
-          for (const Value *Arg : II->args())
-            if (MayAlias(Arg))
-              TouchesAlloc = true;
-          if (!TouchesAlloc || isa<DbgInfoIntrinsic>(II) ||
-              IID == Intrinsic::assume ||
-              IID == Intrinsic::experimental_noalias_scope_decl ||
-              IID == Intrinsic::cj_get_obj_klass ||
-              IID == Intrinsic::cj_is_tupletype_of)
-            continue;
-          break;
+          if (llvm::any_of(II->operands(), MayAlias))
+            break;
+          continue;
         }
         if (auto *SI = dyn_cast<StoreInst>(I)) {
           if (MayAlias(SI->getValueOperand()) ||
@@ -682,15 +679,9 @@ static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
             break;
           continue;
         }
-        if (auto *CB = dyn_cast<CallBase>(I)) {
-          bool Escapes = false;
-          for (const Value *Arg : CB->args())
-            if (MayAlias(Arg))
-              Escapes = true;
-          if (Escapes)
-            break;
-          continue;
-        }
+        if ((isa<CallBase>(I) || I->mayWriteToMemory()) &&
+            llvm::any_of(I->operands(), MayAlias))
+          break;
         if (I->isTerminator())
           break;
       }
@@ -1528,12 +1519,13 @@ public:
     guard(B.CreateICmpEQ(Kind, B.getInt8(0x80)));
     auto *Args = load(B.getInt8Ty(), TI, 29);
     constexpr uint64_t First = (1ULL << 63) | 1;
-    auto *Bits = load(B.getInt64Ty(), TI, 80);
-    guard(B.CreateAnd(B.CreateIsNull(Args),
-                      B.CreateICmpEQ(B.CreateAnd(Bits, First), B.getInt64(First))));
+    // Acquire the published entries before reading their bitmap.
     auto *Entries = load(B.getPtrTy(), TI, 72);
     Entries->setAtomic(AtomicOrdering::Acquire);
     guard(B.CreateIsNotNull(Entries));
+    auto *Bits = load(B.getInt64Ty(), TI, 80);
+    guard(B.CreateAnd(B.CreateIsNull(Args),
+                      B.CreateICmpEQ(B.CreateAnd(Bits, First), B.getInt64(First))));
     Value *Prefix = B.CreateAnd(load(B.getInt16Ty(), TI, 30), 0x7fff);
     Value *ED = B.CreateLoad(B.getPtrTy(), B.CreateGEP(
         B.getPtrTy(), Entries, B.CreateZExt(Prefix, B.getInt64Ty())));

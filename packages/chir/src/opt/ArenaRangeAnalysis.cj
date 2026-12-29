@@ -971,7 +971,7 @@ public class ArenaRangeAnalysis {
 
     private func SymbolicIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
         let loaded = LoadedCell(value, block, until)
-        return if (loaded >= 0) { loaded } else { SnapshotIndex(value, block) }
+        return if (loaded >= 0) { loaded } else { SnapshotIndex(value, block, until) }
     }
 
     // Extract the by-value String receiver if `value` is `FIELD(str, length)`
@@ -992,11 +992,44 @@ public class ArenaRangeAnalysis {
         return -1
     }
 
-    // A size queried from a by-value Array/String or an unmutated ArrayList is
-    // the length of that same snapshot. A definition outside the block can be
-    // followed only when the receiver is a parameter (or unmutated ArrayList
-    // SSA value whose symbolic facts are invalidated on every heap write).
-    private func SnapshotIndex(value: ValId, block: BlockId): Int64 {
+    private func MayMutateHeap(e: ExprId, kind: ExprKind): Bool {
+        return match (kind) {
+            case ExprKind.STORE =>
+                let dst = ArenaIndexOfValue(body.Operand(e, 1))
+                !cells[dst] && !aggregateCells[dst]
+            case ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
+                ExprKind.INVOKE | ExprKind.TRY_INVOKE |
+                ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC => true
+            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                match (methods[Int64(e)]) {
+                    case ArenaArrayMethod.Size | ArenaArrayMethod.StringSize |
+                        ArenaArrayMethod.ArrayListSize => false
+                    case _ => true
+                }
+            case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                match (ArenaPayloadIntrinsic(body, e)) {
+                    case IntrinsicKind.ARRAY_GET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
+                        IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SIZE |
+                        IntrinsicKind.VARRAY_GET => false
+                    case _ => true
+                }
+            case _ => false
+        }
+    }
+
+    // An SSA size survives a mutation, but no longer describes the receiver.
+    // Check the path to the use even when rebuilding facts on a branch edge.
+    private func CurrentListSize(def: ExprId, block: BlockId, until: ExprId): Bool {
+        if (body.ReadLink(def).parent != block) { return false }
+        var e = body.ReadLink(def).next
+        while (e != until && e != ARENA_INVALID_ID) {
+            if (MayMutateHeap(e, ArenaKind(body, e))) { return false }
+            e = body.ReadLink(e).next
+        }
+        return e == until
+    }
+
+    private func SnapshotIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
         let index = ArenaIndexOfValue(value)
         let def = body.ReadValue(value).defExpr
         if (def == ARENA_INVALID_ID || numbers[index].kind != 4) { return index }
@@ -1025,7 +1058,8 @@ public class ArenaRangeAnalysis {
                 if (body.FirstSuccessor(def) != 2) { return index }
                 let src = body.Operand(def, 1)
                 let receiver = ArenaIndexOfValue(src)
-                if (!arrayListSizes[receiver] || cells[receiver]) { return index }
+                if (!arrayListSizes[receiver] || cells[receiver] ||
+                    !CurrentListSize(def, block, until)) { return index }
                 return receiver
             case _ => ()
         }
@@ -1042,7 +1076,8 @@ public class ArenaRangeAnalysis {
                     case ArenaArrayMethod.ArrayListSizeAddr =>
                         let src = body.Operand(ptrDef, 0)
                         let receiver = ArenaIndexOfValue(src)
-                        if (arrayListSizes[receiver] && !cells[receiver]) { return receiver }
+                        if (arrayListSizes[receiver] && !cells[receiver] && body.ReadLink(ptrDef).parent == block &&
+                            CurrentListSize(def, block, until)) { return receiver }
                     case _ => ()
                 }
             }
@@ -1471,8 +1506,6 @@ public class ArenaRangeAnalysis {
                 } else if (aggregateCells[cell]) {
                     let src = ArenaIndexOfValue(body.Operand(e, 0))
                     WriteAgg(cell, if (IsAggEmpty(aggState[src])) { ArenaAggFact.Unknown } else { aggState[src] })
-                } else {
-                    ForgetArrayListSymbolic()
                 }
             } else if (result != ARENA_INVALID_ID) {
                 let i = ArenaIndexOfValue(result)
@@ -1485,27 +1518,7 @@ public class ArenaRangeAnalysis {
                 let agg = EvaluateAgg(e, kind)
                 if (!IsAggEmpty(agg) || aggWritten[i]) { WriteAgg(i, agg) }
             }
-            // Invalidate mutable ArrayList.mySize snapshots on any potential heap write.
-            let mayMutateHeap = match (kind) {
-                case ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
-                    ExprKind.INVOKE | ExprKind.TRY_INVOKE |
-                    ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC => true
-                case ExprKind.APPLY | ExprKind.TRY_APPLY =>
-                    match (methods[Int64(e)]) {
-                        case ArenaArrayMethod.Size | ArenaArrayMethod.StringSize |
-                            ArenaArrayMethod.ArrayListSize => false
-                        case _ => true
-                    }
-                case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
-                    match (ArenaPayloadIntrinsic(body, e)) {
-                        case IntrinsicKind.ARRAY_GET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
-                            IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SIZE |
-                            IntrinsicKind.VARRAY_GET => false
-                        case _ => true
-                    }
-                case _ => false
-            }
-            if (mayMutateHeap) { ForgetArrayListSymbolic() }
+            if (MayMutateHeap(e, kind)) { ForgetArrayListSymbolic() }
             let terminator = ArenaOpcodeIsTerminator(row.kind)
             if (let Some(action) <- visit) { action(e, kind, row) }
             else {
@@ -1964,8 +1977,8 @@ public class ArenaRangeAnalysis {
         // A successor can still use the original load after leaving this
         // block or overwriting its cell. Keep the guard on that SSA value as
         // well as the relation on the cell used by later reloads.
-        let leftSnapshot = SnapshotIndex(left, source)
-        let rightSnapshot = SnapshotIndex(right, source)
+        let leftSnapshot = SnapshotIndex(left, source, ARENA_INVALID_ID)
+        let rightSnapshot = SnapshotIndex(right, source, ARENA_INVALID_ID)
         if (leftSnapshot != l || rightSnapshot != r) {
             AssumeOrder(leftSnapshot, rightSnapshot, edge)
         }
@@ -2010,8 +2023,8 @@ public class ArenaRangeAnalysis {
             AssumeGap(lIdx, rIdx, UInt64(gap))
             AssumeOrder(lIdx, rIdx, ARENA_ORDER_LT)
         }
-        let lSnap = SnapshotIndex(lb, source)
-        let rSnap = SnapshotIndex(rb, source)
+        let lSnap = SnapshotIndex(lb, source, ARENA_INVALID_ID)
+        let rSnap = SnapshotIndex(rb, source, ARENA_INVALID_ID)
         if ((lSnap != lIdx || rSnap != rIdx) && lSnap != rSnap) {
             AssumeGap(lSnap, rSnap, UInt64(gap))
             AssumeOrder(lSnap, rSnap, ARENA_ORDER_LT)

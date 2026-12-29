@@ -491,8 +491,15 @@ extend IRBuilder2 {
                     }
                     let idxVal = unsafe { LLVMConstIntGetZExtValue(operand) }
                     if (index > 1u32 && unsafe { LLVMGetTypeKind(element) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+                        if (idxVal > UInt64(UInt32.Max)) {
+                            return false
+                        }
                         let field = UInt32(idxVal)
-                        totalOffset += cgMod.GetOffsetOfElement(element, field)
+                        let fieldOffset = cgMod.GetOffsetOfElement(element, field)
+                        if (fieldOffset > UInt64(Int64.Max) - totalOffset) {
+                            return false
+                        }
+                        totalOffset += fieldOffset
                         element = unsafe { LLVMStructGetTypeAtIndex(element, field) }
                     } else {
                         if (index > 1u32) {
@@ -505,7 +512,11 @@ extend IRBuilder2 {
                         if (idxVal > UInt64(Int64.Max)) {
                             return false
                         }
-                        totalOffset += cgMod.GetTypeSize(element) * idxVal
+                        let elemSize = cgMod.GetTypeSize(element)
+                        if (elemSize > 0u64 && idxVal > (UInt64(Int64.Max) - totalOffset) / elemSize) {
+                            return false
+                        }
+                        totalOffset += elemSize * idxVal
                     }
                     index++
                 }

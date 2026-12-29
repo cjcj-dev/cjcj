@@ -43,6 +43,7 @@
 #include "llvm/Transforms/Utils/Mem2Reg.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Intrinsics.h"
@@ -166,32 +167,61 @@ struct CJInterfaceWPDPass : PassInfoMixin<CJInterfaceWPDPass> {
       }
     }
 
+    // Collect before annotating. A single open extension invalidates every
+    // table and lookup for its interface, independent of definition order.
+    SmallVector<std::pair<GlobalVariable *, StringRef>, 16> Tables;
+    DenseSet<StringRef> OpenInterfaces;
+    bool UnknownInterface = false;
+    if (!M.getModuleFlag("CJ.InterfaceWPD")) {
+      M.addModuleFlag(Module::Error, "CJ.InterfaceWPD", 1);
+      Changed = true;
+    }
     for (GlobalVariable &ED : M.globals()) {
-      if (!ED.hasPrivateLinkage() || !ED.hasInitializer() ||
-          !ED.getMetadata("inheritedType"))
+      if (!ED.hasInitializer() || !ED.getMetadata("inheritedType"))
         continue;
       const auto *Init = dyn_cast<ConstantStruct>(ED.getInitializer());
-      if (!Init || Init->getNumOperands() < 8)
+      if (!Init || Init->getNumOperands() < 8) {
+        UnknownInterface = true;
         continue;
+      }
       const auto *TargetGV =
           dyn_cast<GlobalVariable>(Init->getOperand(4)->stripPointerCasts());
-      const auto *InheritedGV =
-          dyn_cast<GlobalVariable>(Init->getOperand(5)->stripPointerCasts());
+      const auto *Inherited = Init->getOperand(5)->stripPointerCasts();
       auto *FT =
           dyn_cast<GlobalVariable>(Init->getOperand(7)->stripPointerCasts());
-      if (!TargetGV || !InheritedGV || !FT || TargetGV == InheritedGV)
+      if ((TargetGV && (TargetGV == Inherited || isInterfaceTypeInfoGlobal(TargetGV))) ||
+          (FT && FT->hasMetadata(LLVMContext::MD_type)))
         continue;
-      if (isInterfaceTypeInfoGlobal(TargetGV))
+      auto IName = extractNonGenericInterfaceName(Inherited);
+      if (!IName) {
+        // An interface factory need not name the interface it returns.
+        if (!isa<GlobalVariable>(Inherited))
+          UnknownInterface = true;
         continue;
-      if (!FT->hasPrivateLinkage() || !FT->hasInitializer() ||
-          !FT->hasAttribute("CJFuncTable") ||
-          FT->hasMetadata(LLVMContext::MD_type))
+      }
+      if (!ED.hasPrivateLinkage() || !ED.getMetadata("cj.closed.target") ||
+          !TargetGV || !Init->getOperand(6)->isNullValue() || !FT ||
+          !FT->hasPrivateLinkage() || !FT->hasInitializer() ||
+          !FT->hasAttribute("CJFuncTable")) {
+        OpenInterfaces.insert(*IName);
         continue;
-      auto IName = extractNonGenericInterfaceName(InheritedGV);
-      if (!IName)
+      }
+      Tables.emplace_back(FT, *IName);
+    }
+    // The linker switch is global. Veto it even when all lookups for this
+    // open interface happen to be in other ThinLTO modules.
+    if ((UnknownInterface || !OpenInterfaces.empty()) &&
+        !M.getModuleFlag("CJ.OpenInterfaceTables")) {
+      M.addModuleFlag(Module::Error, "CJ.OpenInterfaceTables", 1);
+      Changed = true;
+    }
+    if (UnknownInterface)
+      return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    for (auto [FT, IName] : Tables) {
+      if (OpenInterfaces.contains(IName))
         continue;
       MDString *TypeId =
-          MDString::get(Ctx, (Twine("_CJT.mt.") + *IName).str());
+          MDString::get(Ctx, (Twine("_CJT.mt.") + IName).str());
       FT->setConstant(true);
       FT->addTypeMetadata(0, TypeId);
       if (AttachVisibility)
@@ -214,7 +244,7 @@ struct CJInterfaceWPDPass : PassInfoMixin<CJInterfaceWPDPass> {
         if (Name != "CJ_MCC_GetMTable" && Name != "CJ_MCC_GetMTableAndOuterTI")
           continue;
         auto IName = extractNonGenericInterfaceName(CB->getArgOperand(1));
-        if (!IName)
+        if (!IName || OpenInterfaces.contains(*IName))
           continue;
         MTableCalls.emplace_back(CB, *IName);
       }

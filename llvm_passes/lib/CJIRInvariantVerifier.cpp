@@ -468,6 +468,19 @@ private:
       report(InvariantD, "safepoint call is not wrapped in a statepoint", CB);
   }
 
+  // The Cangjie value ABI passes aggregate descriptors by address. The
+  // caller roots the contents, while the slot itself cannot move. Rewriting
+  // strips noalias and dereferenceable, but retains the parameter layout.
+  // An arbitrary AS0 pointer (in particular a load) has no such guarantee.
+  static bool isCallerSlot(const Argument &A) {
+    const Function *F = A.getParent();
+    return A.getType()->isPointerTy() && A.getType()->getPointerAddressSpace() == 0 &&
+           F->hasCangjieGC() && !F->hasFnAttribute("cfunc") &&
+           !F->hasFnAttribute("c2cj") && !F->hasFnAttribute("cj2c") &&
+           !F->hasFnAttribute("pkg_c_wrapper") && !F->hasFnAttribute("cjstub") &&
+           getCJParamLayout(F, A.getArgNo());
+  }
+
   /// Constants and stack addresses are not moved by the collector. Any other
   /// origin may be, including integers and pointers outside addrspace(1).
   static bool mayBeRelocated(const Value *V) {
@@ -478,6 +491,8 @@ private:
       if (!Seen.insert(V).second)
         continue;
       if (isa<Constant, AllocaInst>(V))
+        continue;
+      if (auto *Arg = dyn_cast<Argument>(V); Arg && isCallerSlot(*Arg))
         continue;
       if (auto *Phi = dyn_cast<PHINode>(V)) {
         append_range(Worklist, Phi->incoming_values());
