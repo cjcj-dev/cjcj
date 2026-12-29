@@ -34,12 +34,14 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DebugProgramInstruction.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/GlobalIFunc.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
@@ -56,6 +58,28 @@ bool isWasmIntrinsic(const Value *V) {
   return F && F->getName().starts_with("llvm.wasm.");
 }
 
+// Pointer-returning GC read/atomic barriers lowered directly to their runtime
+// calls with plain (addrspace 0) pointer signatures on Wasm. Keeping these in
+// addrspace(1) with ptrtoint/inttoptr bridges causes CodeGenPrepare at -O2 to
+// sink cross-block GEPs through the integer cast and materialize an
+// addrspacecast[1 -> 0], which the WebAssembly backend cannot select.
+StringRef getLoweredReadBarrierName(Intrinsic::ID ID) {
+  switch (ID) {
+  case Intrinsic::cj_gcread_ref:
+    return "CJ_MCC_ReadRefField";
+  case Intrinsic::cj_gcread_weakref:
+    return "CJ_MCC_ReadWeakRef";
+  case Intrinsic::cj_gcread_static_ref:
+    return "CJ_MCC_ReadStaticRef";
+  case Intrinsic::cj_atomic_load:
+    return "CJ_MCC_AtomicReadReference";
+  case Intrinsic::cj_atomic_swap:
+    return "CJ_MCC_AtomicSwapReference";
+  default:
+    return "";
+  }
+}
+
 // The runtime functions that CJBarrierLowering calls in place of a barrier
 // intrinsic. It reuses an existing declaration and requires the managed
 // signature of the intrinsic. Keep in sync with CJBarrierLowering.cpp.
@@ -67,18 +91,13 @@ bool isBarrierRuntimeFunc(StringRef Name) {
       "CJ_MCC_WriteStructField",
       "CJ_MCC_WriteStaticRef",
       "CJ_MCC_WriteStaticStruct",
-      "CJ_MCC_ReadRefField",
-      "CJ_MCC_ReadWeakRef",
       "CJ_MCC_ReadStructField",
-      "CJ_MCC_ReadStaticRef",
       "CJ_MCC_ReadStaticStruct",
       "CJ_MCC_CopyStructField",
       "CJ_MCC_ArrayCopyRef",
       "CJ_MCC_ArrayCopyStruct",
       "CJ_MCC_ArrayCopyGeneric",
       "CJ_MCC_AtomicWriteReference",
-      "CJ_MCC_AtomicReadReference",
-      "CJ_MCC_AtomicSwapReference",
       "CJ_MCC_AtomicCompareAndSwapReference",
       "CJ_MCC_AssignGeneric",
       "CJ_MCC_AssignLocalGeneric",
@@ -390,35 +409,53 @@ void AddrSpaceLowering::replaceGlobals() {
 }
 
 void AddrSpaceLowering::replaceFunctions() {
-  SmallVector<Function *, 64> Functions;
-  for (Function &F : M)
-    if (!isWasmIntrinsic(&F))
-      Functions.push_back(&F);
-  for (Function *F : Functions) {
+  SmallVector<Function *, 64> NonIntrinsics;
+  SmallVector<Function *, 32> Intrinsics;
+  for (Function &F : M) {
+    if (isWasmIntrinsic(&F))
+      continue;
+    if (F.getIntrinsicID())
+      Intrinsics.push_back(&F);
+    else
+      NonIntrinsics.push_back(&F);
+  }
+  // Remap non-intrinsic declarations first so existing CJ_MCC_Read* runtime
+  // declarations are already lowered to addrspace(0) when read barrier
+  // intrinsics resolve to them below.
+  for (Function *F : NonIntrinsics) {
     FunctionType *FTy = remapType(F->getFunctionType());
     if (FTy == F->getFunctionType()) {
-      if (!F->isIntrinsic())
-        F->setAttributes(remapAttributes(F->getAttributes()));
+      F->setAttributes(remapAttributes(F->getAttributes()));
       continue;
     }
     if (F->isDeclaration() && isBarrierRuntimeFunc(F->getName())) {
       FixedCallees.insert(F);
       continue;
     }
-    // Unknown llvm.* names have no signature table and are plain declarations.
-    if (Intrinsic::ID ID = F->getIntrinsicID()) {
-      SmallVector<Type *, 4> OverloadTys;
-      if (!Intrinsic::isSignatureValid(ID, FTy, OverloadTys)) {
-        FixedCallees.insert(F);
+    replaceFunction(*F, FTy);
+  }
+  for (Function *F : Intrinsics) {
+    Intrinsic::ID ID = F->getIntrinsicID();
+    FunctionType *FTy = remapType(F->getFunctionType());
+    if (StringRef RTName = getLoweredReadBarrierName(ID); !RTName.empty()) {
+      if (F->use_empty())
         continue;
-      }
-      Function *New = Intrinsic::getOrInsertDeclaration(
-          &M, ID, FTy->getReturnType(), FTy->params());
-      New->setCallingConv(F->getCallingConv());
-      GlobalMap[F] = New;
+      Function *RT =
+          cast<Function>(M.getOrInsertFunction(RTName, FTy).getCallee());
+      GlobalMap[F] = RT;
       continue;
     }
-    replaceFunction(*F, FTy);
+    if (FTy == F->getFunctionType())
+      continue;
+    SmallVector<Type *, 4> OverloadTys;
+    if (!Intrinsic::isSignatureValid(ID, FTy, OverloadTys)) {
+      FixedCallees.insert(F);
+      continue;
+    }
+    Function *New = Intrinsic::getOrInsertDeclaration(
+        &M, ID, FTy->getReturnType(), FTy->params());
+    New->setCallingConv(F->getCallingConv());
+    GlobalMap[F] = New;
   }
 }
 
@@ -557,6 +594,11 @@ bool AddrSpaceLowering::remapInstruction(Instruction &I) {
     adaptFixedCall(*CB);
     return false;
   }
+  if (auto *II = dyn_cast<IntrinsicInst>(&I);
+      II && !getLoweredReadBarrierName(II->getIntrinsicID()).empty()) {
+    if (II->isTailCall())
+      II->setTailCall(false);
+  }
   const bool WasmCall = CB && isWasmIntrinsic(CB->getCalledOperand());
   for (Use &U : I.operands()) {
     if (auto *MV = dyn_cast<MetadataAsValue>(U.get())) {
@@ -582,6 +624,35 @@ bool AddrSpaceLowering::remapInstruction(Instruction &I) {
   } else if (auto *GEP = dyn_cast<GetElementPtrInst>(&I)) {
     GEP->setSourceElementType(remapType(GEP->getSourceElementType()));
     GEP->setResultElementType(remapType(GEP->getResultElementType()));
+    // WebAssemblyFastISel::computeAddress() folds unscaled (stride == 1)
+    // variable GEP indices directly into memory operands without verifying
+    // that the index register width matches the pointer index width (i32 on
+    // wasm32), emitting invalid bytecode (e.g. i32.load8_u with an i64 address
+    // operand). Canonicalize non-struct scalar GEP indices to the linear-memory
+    // pointer index type per LLVM LangRef GEP semantics.
+    unsigned AS = GEP->getPointerAddressSpace();
+    if (AS == 0 || AS == ManagedAS) {
+      Type *IdxTy = M.getDataLayout().getIndexType(Ctx, 0);
+      unsigned IdxBits = IdxTy->getIntegerBitWidth();
+      IRBuilder<> B(GEP);
+      gep_type_iterator GTI = gep_type_begin(GEP);
+      for (Use &IdxUse : GEP->indices()) {
+        bool IsStruct = GTI.isStruct();
+        ++GTI;
+        if (IsStruct)
+          continue;
+        Value *Idx = IdxUse.get();
+        if (auto *ITy = dyn_cast<IntegerType>(Idx->getType());
+            ITy && ITy->getBitWidth() != IdxBits) {
+          if (auto *CI = dyn_cast<ConstantInt>(Idx)) {
+            IdxUse.set(
+                ConstantInt::get(IdxTy, CI->getValue().sextOrTrunc(IdxBits)));
+          } else {
+            IdxUse.set(B.CreateIntCast(Idx, IdxTy, /*isSigned=*/true));
+          }
+        }
+      }
+    }
   } else if (CB) {
     FunctionType *FTy = remapType(CB->getFunctionType());
     if (FTy != CB->getFunctionType()) {

@@ -1,5 +1,6 @@
 ; RUN: opt -passes=cj-wasm-roots,cj-wasm-lower-addrspace,verify -S %s | FileCheck %s --implicit-check-not=addrspacecast
-; RUN: opt -passes=cj-wasm-roots,cj-wasm-lower-addrspace %s | llvm-extract -func=maybe_local_struct_barrier -func=read_coexists -func=cas_coexists -func=non_barrier_runtime | llc -mtriple=wasm32-unknown-wasi -O2 -filetype=obj -o /dev/null
+; RUN: opt -passes=cj-wasm-roots,cj-wasm-lower-addrspace %s | llvm-extract -func=maybe_local_struct_barrier -func=read_coexists -func=cas_coexists -func=non_barrier_runtime -func=static_read_cross_block_gep | llc -mtriple=wasm32-unknown-wasi -O2 -filetype=obj -o /dev/null
+; RUN: opt -passes=cj-wasm-roots,cj-wasm-lower-addrspace %s | llvm-extract -func=gep_i64_index_global | llc -mtriple=wasm32-unknown-wasi -O0 -filetype=obj -o /dev/null
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu -passes=cj-wasm-lower-addrspace,verify -S %s | FileCheck %s --check-prefix=NATIVE
 ; RUN: opt -passes=cangjie-o2 -debug-pass-manager -disable-output %s 2>&1 | FileCheck %s --check-prefix=ORDER
 ;
@@ -26,7 +27,7 @@
 ; CHECK: @alias = alias ptr, ptr @slot
 ; CHECK: declare ptr @make(i32) gc "cangjie"
 ; CHECK: declare void @fill(ptr sret(%[[BOX]]), ptr) gc "cangjie"
-; CHECK: declare ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1), ptr addrspace(1))
+; CHECK: declare ptr @CJ_MCC_ReadRefField(ptr, ptr)
 ; CHECK: declare i1 @CJ_MCC_AtomicCompareAndSwapReference(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), i32, i32)
 ; CHECK: declare void @CJ_MCC_ThrowException(ptr)
 ; CHECK: declare void @CJ_MCC_ReleaseRawData({ ptr, i32 })
@@ -39,6 +40,7 @@ target triple = "wasm32-unknown-wasi"
 $comdat_fn = comdat any
 
 @plain = global i32 7
+@const_bytes = constant [62 x i8] zeroinitializer
 @slot = global ptr addrspace(1) null
 @casted = global ptr addrspace(1) addrspacecast (ptr @plain to ptr addrspace(1))
 @table = constant { ptr, [2 x ptr addrspace(1)] } { ptr @signature, [2 x ptr addrspace(1)] [ptr addrspace(1) getelementptr (i8, ptr addrspace(1) addrspacecast (ptr @plain to ptr addrspace(1)), i32 4), ptr addrspace(1) null] }
@@ -168,19 +170,17 @@ pad:
   ret i32 %w
 }
 
-; The code generator lowers these intrinsics to the runtime function, and their
-; signature is fixed.
-; Integer conversions, unlike address space casts, can be selected.
+; Write barrier intrinsics keep their managed signature with integer bridges,
+; while pointer-returning read barriers lower directly to plain addrspace(0)
+; runtime calls so CodeGenPrepare cannot synthesize addrspacecast[1 -> 0].
 ; CHECK-LABEL: define ptr @barriers(ptr %obj, ptr %val)
 ; CHECK: %[[INT:[0-9]+]] = ptrtoint ptr %val to i32
 ; CHECK-NEXT: %[[VAL:[0-9]+]] = inttoptr i32 %[[INT]] to ptr addrspace(1)
 ; CHECK: @llvm.cj.gcwrite.ref(ptr addrspace(1) %[[VAL]], ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %{{[0-9]+}})
 ; CHECK: call void @CJ_MCC_WriteRefField(ptr addrspace(1) null, ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %{{[0-9]+}})
-; CHECK: %r = call ptr addrspace(1) @llvm.cj.gcread.ref(
-; CHECK-NEXT: %[[INT:[0-9]+]] = ptrtoint ptr addrspace(1) %r to i32
-; CHECK-NEXT: %[[RES:[0-9]+]] = inttoptr i32 %[[INT]] to ptr
-; CHECK-NEXT: %same = icmp eq ptr %[[RES]], null
-; CHECK-NEXT: select i1 %same, ptr %val, ptr %[[RES]]
+; CHECK: %r = call ptr @CJ_MCC_ReadRefField(ptr %obj, ptr %obj)
+; CHECK-NEXT: %same = icmp eq ptr %r, null
+; CHECK-NEXT: select i1 %same, ptr %val, ptr %r
 define ptr addrspace(1) @barriers(ptr addrspace(1) %obj, ptr addrspace(1) %val) gc "cangjie" {
   call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(ptr addrspace(1) %val, ptr addrspace(1) %obj, ptr addrspace(1) %obj)
   call void @CJ_MCC_WriteRefField(ptr addrspace(1) null, ptr addrspace(1) %obj, ptr addrspace(1) %obj)
@@ -222,18 +222,49 @@ define void @barrier_bundle() {
   ret void
 }
 
-; Barrier lowering turns the intrinsic into a call of the declaration that is
-; already there, so both must keep the same signature, whatever they return.
+; Direct calls and lowered read barrier intrinsics share the same plain
+; addrspace(0) runtime declaration.
 ; CHECK-LABEL: define ptr @read_coexists(ptr %obj, ptr %field)
-; CHECK: %direct = call ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %{{[0-9]+}})
-; CHECK-NEXT: %[[INT:[0-9]+]] = ptrtoint ptr addrspace(1) %direct to i32
-; CHECK-NEXT: %[[RES:[0-9]+]] = inttoptr i32 %[[INT]] to ptr
-; CHECK: ptrtoint ptr %[[RES]] to i32
-; CHECK: %read = call ptr addrspace(1) @llvm.cj.gcread.ref(ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %{{[0-9]+}})
+; CHECK: %direct = call ptr @CJ_MCC_ReadRefField(ptr %obj, ptr %field)
+; CHECK-NOT: {{ptrtoint|inttoptr}}
+; CHECK: %read = call ptr @CJ_MCC_ReadRefField(ptr %direct, ptr %field)
+; CHECK: ret ptr %read
 define ptr addrspace(1) @read_coexists(ptr addrspace(1) %obj, ptr addrspace(1) %field) gc "cangjie" {
   %direct = call ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1) %obj, ptr addrspace(1) %field)
   %read = call ptr addrspace(1) @llvm.cj.gcread.ref(ptr addrspace(1) %direct, ptr addrspace(1) %field)
   ret ptr addrspace(1) %read
+}
+
+; Cross-block GEPs on a static read barrier result must not leave a managed
+; pointer that CodeGenPrepare can rewrite into addrspacecast[1 -> 0] at -O2.
+; CHECK-LABEL: define i64 @static_read_cross_block_gep(i1 %cond)
+; CHECK: %base = call ptr @CJ_MCC_ReadStaticRef(ptr nonnull @slot)
+; CHECK-NOT: {{ptrtoint|inttoptr}}
+; CHECK: %field = getelementptr i8, ptr %base, i32 64
+define i64 @static_read_cross_block_gep(i1 %cond) gc "cangjie" {
+entry:
+  %base = call ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr nonnull @slot)
+  br i1 %cond, label %load_bb, label %exit
+load_bb:
+  %field = getelementptr i8, ptr addrspace(1) %base, i32 64
+  %val = load i64, ptr addrspace(1) %field, align 1
+  ret i64 %val
+exit:
+  ret i64 0
+}
+
+; Non-i32 scalar GEP indices on wasm32 must be canonicalized to i32 so
+; WebAssemblyFastISel (-O0) never folds an i64 register directly into
+; i32.load8_u with a global symbol offset.
+; CHECK-LABEL: define i8 @gep_i64_index_global(i64 %idx)
+; CHECK-NEXT: %[[IDX32:[0-9]+]] = trunc i64 %idx to i32
+; CHECK-NEXT: %p = getelementptr inbounds [62 x i8], ptr @const_bytes, i32 0, i32 %[[IDX32]]
+; CHECK-NEXT: %v = load i8, ptr %p, align 1
+; CHECK-NEXT: ret i8 %v
+define i8 @gep_i64_index_global(i64 %idx) {
+  %p = getelementptr inbounds [62 x i8], ptr @const_bytes, i32 0, i64 %idx
+  %v = load i8, ptr %p, align 1
+  ret i8 %v
 }
 
 ; CHECK-LABEL: define i1 @cas_coexists(ptr %old, ptr %new, ptr %obj, ptr %field)

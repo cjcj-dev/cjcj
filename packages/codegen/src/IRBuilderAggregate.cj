@@ -118,12 +118,14 @@ extend IRBuilder2 {
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["typed.copy.body", "typed.copy.end"]))
         CreateBr(blocks[0])
         SetInsertPoint(blocks[0])
-        let index = CreatePHI(unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }, name: "typed.copy.index")
+        let indexType = GetSizetLLVMType()
+        let index = CreatePHI(indexType, name: "typed.copy.index")
         copyElement(index)
-        let next = CreateBinary(ExprKind.ADD, index, GetInt64(1))
-        AddIncoming(index, ArrayList<LLVMValueRef>([GetInt64(0), next]),
+        let next = CreateBinary(ExprKind.ADD, index, unsafe { LLVMConstInt(indexType, 1u64, 0) })
+        AddIncoming(index, ArrayList<LLVMValueRef>([unsafe { LLVMConstInt(indexType, 0u64, 0) }, next]),
             ArrayList<LLVMBasicBlockRef>([preheader, GetInsertBlock()]))
-        CreateCondBr(CreateICmp(LLVMIntPredicate.NE, next, GetInt64(count)), blocks[0], blocks[1])
+        CreateCondBr(CreateICmp(LLVMIntPredicate.NE, next, unsafe { LLVMConstInt(indexType, UInt64(count), 0) }),
+            blocks[0], blocks[1])
         SetInsertPoint(blocks[1])
     }
 
