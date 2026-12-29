@@ -1595,7 +1595,10 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
     MarkLoopAndSubs(L);
     MarkLoopAndSubs(FastLoop);
 
-    // Refresh DT and LI cleanly for subsequent candidate loops.
+    // Refresh DT and LI cleanly for subsequent candidate loops, pruning any
+    // blocks made unreachable by folded bounds checks so cloneLoopWithPreheader
+    // never inherits stale unreachable PHI predecessors.
+    removeDeadBlocks(F, nullptr);
     DT.recalculate(F);
     LI.releaseMemory();
     LI.analyze(DT);
@@ -1622,6 +1625,7 @@ bool CJSimpleRangeAnalysisPass::runImpl(Function &F, LoopInfo &LI,
   } while (Changed);
   BBValueCRs.clear(); // Must clear it.
   if (EverChanged) {
+    removeDeadBlocks(F, nullptr);
     DT.recalculate(F);
     LI.releaseMemory();
     LI.analyze(DT);

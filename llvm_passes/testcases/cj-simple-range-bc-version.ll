@@ -6,6 +6,7 @@
 ; 4) Early-exit search loop preserving break/return exit and updating PHIs
 ; 5) Negative: optsize suppresses versioning
 ; 9) Duplicate switch edges from exiting block to preserved exit block
+; 10) Unreachable block created by range folding pruned before loop versioning
 target triple = "x86_64-unknown-linux-gnu"
 
 declare void @throw_oob() noreturn
@@ -375,4 +376,54 @@ oob:
 
 notfound:
   ret i64 -1
+}
+
+; 10. Branch jump-threaded by range analysis makes %mid and %dead_branch
+;     unreachable inside a candidate loop while still referenced by %latch's
+;     PHI; dead blocks must be pruned before loop cloning so the fast clone
+;     passes IR verification.
+define i64 @folded_dead_pred_before_versioning(ptr %arr, i64 %len, i64 %n) gc "cangjie" {
+; CHECK-LABEL: define i64 @folded_dead_pred_before_versioning(
+; CHECK: br i1 %bc.ok, label %loop.bc.slow.ph.bc.fast, label %loop.bc.slow.ph
+; CHECK-NOT: dead_branch
+entry:
+  %enter = icmp sgt i64 %n, 0
+  br i1 %enter, label %loop, label %exit
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %sum = phi i64 [ 0, %entry ], [ %sum2, %latch ]
+  %ok = icmp ult i64 %i, %len
+  br i1 %ok, label %body, label %oob
+
+body:
+  %p = getelementptr inbounds i64, ptr %arr, i64 %i
+  %v = load i64, ptr %p, align 8
+  %gt10 = icmp sgt i64 %v, 10
+  br i1 %gt10, label %mid, label %alt
+
+mid:
+  %gt0 = icmp sgt i64 %v, 0
+  br i1 %gt0, label %latch, label %dead_branch
+
+dead_branch:
+  br label %latch
+
+alt:
+  br label %latch
+
+latch:
+  %picked = phi i64 [ %v, %mid ], [ 99, %dead_branch ], [ 0, %alt ]
+  %sum2 = add i64 %sum, %picked
+  %next = add i64 %i, 1
+  %cond = icmp slt i64 %next, %n
+  br i1 %cond, label %loop, label %exit
+
+oob:
+  call void @throw_oob()
+  unreachable
+
+exit:
+  %res = phi i64 [ 0, %entry ], [ %sum2, %latch ]
+  ret i64 %res
 }
