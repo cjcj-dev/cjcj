@@ -430,13 +430,14 @@ class LocalModeAnalysis {
 
     private func CheckReturn(original: Expr, ft: FuncTy): Unit {
         let value = UnwrapReturnedExpr(original)
+        let parts = ResultBranches(value)
         if ((value is IfExpr || value is MatchExpr || value is TryExpr) &&
+            HasExternalBranch(parts) &&
             !value.resolvedMode.IsSubMode(ft.retMode) &&
             !(value.GetTy().map({ t => t.IsNothing() || CopyType(t) }) ?? false)) {
             Check(value, ft.retMode)
             return
         }
-        let parts = ResultBranches(value)
         if (!parts.isEmpty()) {
             for (part in parts) {
                 if (!(part.GetTy().map({ t => t.IsNothing() }) ?? false)) { CheckReturn(part, ft) }

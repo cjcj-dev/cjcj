@@ -730,4 +730,69 @@ class LocalModeSpecAlignmentTest {
         Analyze()
         @Expect(diag.GetErrorCount(), 1u64)
     }
+
+    @TestCase
+    func ReturnTerminatedIfBranchesAllowedInLocalFullFunction(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(payloadTy)
+        fnBody.funcDecl.getOrThrow().modifiers.add(Modifier(TokenKind.EXCLAVE, Position(1, 1)))
+
+        let mkFn = FuncDecl(); mkFn.identifier = SrcIdentifier("mk")
+        let mkCfg = FuncTyConfig(); mkCfg.retMode = ASTMode.FULL
+        mkFn.SetTy(tm.GetFunctionTy([], payloadTy, cfg: mkCfg))
+
+        let noneDecl = VarDecl(); noneDecl.identifier = SrcIdentifier("None")
+        noneDecl.EnableAttr(Attribute.ENUM_CONSTRUCTOR)
+        noneDecl.SetTy(payloadTy)
+
+        let branch = IfExpr()
+        branch.condExpr = Call(TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN))
+        let thenBlock = Block(); thenBlock.SetTy(nothingTy)
+        let mkCall = CreateCallExpr(CreateRefExpr(mkFn), ArrayList<FuncArg>(), mkFn, payloadTy, CallKind.CALL_DECLARED_FUNCTION)
+        thenBlock.body.add(Return(fnBody, mkCall))
+        let elseBlock = Block(); elseBlock.SetTy(nothingTy)
+        elseBlock.body.add(Return(fnBody, CreateRefExpr(noneDecl)))
+        branch.thenBody = thenBlock
+        branch.elseBody = elseBlock
+        // Bidirectional sema types the if-expr with the target return type even when both arms return.
+        branch.SetTy(payloadTy)
+        MarkPos(branch)
+        fnBody.body.getOrThrow().body.add(branch)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
+    func InternalLocalAndNullaryEnumIfBranchesAllowedInLocalFullFunction(): Unit {
+        Reset()
+        let (_, payloadTy) = MakeClass("Payload")
+        let fnBody = Function(payloadTy)
+        fnBody.funcDecl.getOrThrow().modifiers.add(Modifier(TokenKind.EXCLAVE, Position(1, 1)))
+
+        let mkFn = FuncDecl(); mkFn.identifier = SrcIdentifier("mk")
+        let mkCfg = FuncTyConfig(); mkCfg.retMode = ASTMode.FULL
+        mkFn.SetTy(tm.GetFunctionTy([], payloadTy, cfg: mkCfg))
+
+        let noneDecl = VarDecl(); noneDecl.identifier = SrcIdentifier("None")
+        noneDecl.EnableAttr(Attribute.ENUM_CONSTRUCTOR)
+        noneDecl.SetTy(payloadTy)
+
+        let branch = IfExpr()
+        branch.condExpr = Call(TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN))
+        let thenBlock = Block(); thenBlock.SetTy(payloadTy)
+        let mkCall = CreateCallExpr(CreateRefExpr(mkFn), ArrayList<FuncArg>(), mkFn, payloadTy, CallKind.CALL_DECLARED_FUNCTION)
+        thenBlock.body.add(mkCall)
+        let elseBlock = Block(); elseBlock.SetTy(payloadTy)
+        elseBlock.body.add(CreateRefExpr(noneDecl))
+        branch.thenBody = thenBlock
+        branch.elseBody = elseBlock
+        branch.SetTy(payloadTy)
+        MarkPos(branch)
+        fnBody.body.getOrThrow().body.add(branch)
+
+        Analyze()
+        @Expect(diag.GetErrorCount(), 0u64)
+    }
 }
