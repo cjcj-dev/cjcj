@@ -943,7 +943,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             sizeCacheMap[blockKey].clear()
             let thisParamTypeInfo = irBuilder.CreateTypeInfo(thisCHIRType)
             let size32 = irBuilder.GetLayoutSize_32(thisCHIRType)
-            let size64 = irBuilder.CreateSExt(size32, unsafe { LLVMInt64TypeInContext(cgMod.GetLLVMContext().raw) })
+            let nativeSize = irBuilder.CreateZExtOrTrunc(size32, irBuilder.GetSizetLLVMType())
             let thisParamWithTI = if (receiverType.HasHeaderedValueReceiver()) {
                 thisParamWithoutTI
             } else {
@@ -962,14 +962,14 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                     let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                     let _ = irBuilder.CreateCJMemSetStructWith0(load)
                     irBuilder.CallGCReadAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [load, basePtr, thisParamWithoutTI, size64]),
+                        [load, basePtr, thisParamWithoutTI, nativeSize]),
                         untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [thisParamWithTI, payloadPtr, load, size64]), writeKind: writeKind)
+                        [thisParamWithTI, payloadPtr, load, nativeSize]), writeKind: writeKind)
                 } else {
                     let sourceBase: Option<LLVMValueRef> = if (basePtr.isNull()) { None } else { Some(basePtr) }
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, size64]),
+                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, nativeSize]),
                         sourceBase: sourceBase, writeKind: writeKind)
                 }
             } else {
@@ -1028,10 +1028,10 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                 let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                 let _ = irBuilder.CreateCJMemSetStructWith0(load)
                 irBuilder.CallGCReadAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                    [load, thisParamWithTI, payloadPtr, size64]),
+                    [load, thisParamWithTI, payloadPtr, nativeSize]),
                     untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                 irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                    [basePtr, thisParamWithoutTI, load, size64]), writeKind: writeKind)
+                    [basePtr, thisParamWithoutTI, load, nativeSize]), writeKind: writeKind)
             } else {
                 // The original receiver is a headerless payload, not the boxed
                 // destination expected by gcwrite/gcread.generic. For a native
@@ -1053,7 +1053,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                     // known no-reference layout; never cast that field to AS0.
                     let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                     irBuilder.CallGCReadGenericPayload(load, thisParamWithTI, size32)
-                    irBuilder.CopyNoRefOrMemCpy(thisLLVMType, thisParamWithoutTI, load, size64)
+                    irBuilder.CopyNoRefOrMemCpy(thisLLVMType, thisParamWithoutTI, load, nativeSize)
                 }
             }
             if (!writebackDestination.isNull()) {

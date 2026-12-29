@@ -598,7 +598,7 @@ private func FinalizeInternalNominalMembers(pkg: Package): Unit {
 
 public func AnalyzeFunctionLinkage(pkg: Package, opt: OptionGlobalOptions, diag: DiagnosticEngine): Unit {
     AnalyzeLinkageBasedOnModifier(pkg, opt)
-    let automaticInline = opt.chirLLVM && opt.IsCHIROptimizationLevelOverO2() &&
+    let automaticInline = opt.chirLLVM && UseAutomaticInlineExports(opt) &&
         !opt.enableCompileTest && !opt.enableHotReload && opt.mock != MockMode.ON && !pkg.isMacroPackage
     ExternalLinkageAnalyzer(pkg, automaticInline).Run()
     FinalizeInternalNominalMembers(pkg)

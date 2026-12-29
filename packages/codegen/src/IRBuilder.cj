@@ -218,6 +218,10 @@ public class IRBuilder2 <: Resource {
         return if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) { 4u64 } else { 8u64 }
     }
 
+    internal func GetSizeT(value: UInt64): LLVMValueRef {
+        return unsafe { LLVMConstInt(GetSizetLLVMType(), value, 0) }
+    }
+
     public func GetSizetLLVMType(): LLVMTypeRef {
         return if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
             unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
@@ -379,9 +383,7 @@ extend IRBuilder2 {
             return CallGCReadStaticRef(addr)
         }
         let tempVal = CreateEntryAlloca(elementType)
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
-        }
+        let size = GetSizeT(cgMod.GetTypeSize(elementType))
         let resolvedType = ResolveLoadType(chirType)
         let untrustedRef = resolvedType.map({ t => IsUntrustedRefCHIRType(t) }) ?? false
         CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]), untrustedRef: untrustedRef)
@@ -398,9 +400,7 @@ extend IRBuilder2 {
         }
         let tempVal = CreateEntryAlloca(elementType)
         let sizeInBytes = cgMod.GetTypeSize(elementType)
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
-        }
+        let size = GetSizeT(sizeInBytes)
         let resolvedType = ResolveLoadType(chirType)
         if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
             if (TryLoadManagedView(elementType, addr, baseObject, tempVal, chirType: resolvedType)) {

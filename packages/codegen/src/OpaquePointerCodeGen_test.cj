@@ -216,6 +216,135 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func wasmMemoryOpsKeepWideBoundsAndNarrowAddresses(): Unit {
+        let b = CGFixture("wasm_index")
+        let array = b.GetRawArrayTy(b.GetInt32Ty())
+        let ctor = "_CNat25IndexOutOfBoundsException6<init>Hv"
+        let ex = b.CreateClassDef(b.pkg.name, "IndexOutOfBoundsException")
+        let ty = b.GetClassTy(ex, ArrayList<ArenaTypeRef>())
+        ex.SetType(ty)
+        let exRef = b.GetRefTy(ty)
+        let managed = b.GetRawArrayTy(exRef)
+        b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([exRef]), exRef), ctor)
+        let module = Module(b.pkg, arch: ArchType.WASM32)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = ArenaCGType.GetRefType(ctx)
+            module.GetOrInsertFunction(ctor, ArenaCGType.GetCodeGenFunctionType(ctx, ref,
+                ArrayList<LLVMTypeRef>([ref, ArenaCGType.GetOrCreateTypeInfoPtrType(ctx)])))
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ref, ref, unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
+            let fn = module.GetOrInsertFunction("copy_array", signature)
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let src = unsafe { LLVMGetParam(fn, 0u32) }
+            let dst = unsafe { LLVMGetParam(fn, 1u32) }
+            let index = unsafe { LLVMGetParam(fn, 2u32) }
+            let slot = ir.GetArrayElementAddr(array, src, index, true)
+            let record = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([ref]))
+            let local = ir.CreateEntryAlloca(record)
+            ir.CallGCReadStruct(local, src, slot, ir.GetInt64(4), record)
+            ir.CallGCWriteAgg(record, ArrayList<LLVMValueRef>([dst, dst, local, ir.GetInt64(4)]))
+            ir.CreateMemSet(slot, unsafe { LLVMConstInt(LLVMInt8TypeInContext(ctx.raw), 1, 0) }, index)
+            ir.CreateMemCpy(dst, 1u32, slot, 1u32, index)
+            ir.CallArrayIntrinsicCopyTo(array, src, dst, index, ir.GetInt64(0), index)
+            ir.CallArrayIntrinsicCopyTo(managed, src, dst, index, ir.GetInt64(0), index)
+            ir.CreateRetVoid()
+            let text = VerifiedIR(module)
+            @Expect(text.contains("icmp uge i64"))
+            @Expect(text.contains("arr.data.len = mul i32"))
+            @Expect(text.contains("offset = phi i32"))
+            @Expect(text.contains("call void @llvm.cj.array.copy.ref.i32("))
+            @Expect(text.contains("@llvm.cj.gcread.struct.i32("))
+            @Expect(text.contains("@llvm.cj.gcwrite.struct.p0.i32("))
+            @Expect(text.contains("trunc i64 %2 to i32"))
+            @Expect(!text.split("\n").any({ line => line.contains("getelementptr") && line.contains(", i64 ") }))
+            for (op in ["memset.p1", "memcpy.p1.p1", "memmove.p1.p1"]) {
+                @Expect(text.contains("call void @llvm." + op + ".i32("))
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func wasmVArrayCopyAndZeroUseNativeByteOffsets(): Unit {
+        let b = CGFixture("wasm_varray")
+        // Verify the IR only. The final byte starts a second memset chunk.
+        let huge = b.GetVArrayTy(b.GetInt64Ty(), 268435456u64)
+        let module = Module(b.pkg, arch: ArchType.WASM32)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("varray", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            ir.CreateNullValue(huge)
+            let refs = unsafe { LLVMArrayType(ArenaCGType.GetRefType(ctx), 9u32) }
+            ir.CopyAggregateTyped(refs, ir.CreateEntryAlloca(refs), ir.CreateEntryAlloca(refs))
+            ir.CreateRetVoid()
+            let text = VerifiedIR(module)
+            @Expect(text.contains("typed.copy.index = phi i32"))
+            @Expect(text.split("\n").any({ line => line.contains("getelementptr inbounds i8, ptr") &&
+                line.contains("i32 2147483647") }))
+            @Expect(text.contains("@llvm.memset.p0.i32("))
+            @Expect(text.contains("i32 1, i1 false)"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func wasmFreshPayloadProofRejectsOffsetsBackIntoTheHeader(): Unit {
+        let b = CGFixture("wasm_zero")
+        let ty = b.GetRawArrayTy(b.GetInt64Ty())
+        let module = Module(b.pkg, arch: ArchType.WASM32)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("zero", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let arr = ir.AllocateArray(ty, ir.GetInt64(8))
+            let data = ir.GetArrayElementAddr(ty, arr, ir.GetInt64(0), false)
+            @Expect(ir.IsFreshHeapAllocPayloadPointer(data))
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            // Both scaled offsets alias the length at data - 8 on wasm32.
+            for (index in [-1, 536870911]) {
+                let ptr = ir.CreateRawGEP(word, data, ArrayList<LLVMValueRef>([ir.GetInt32(index)]))
+                @Expect(!ir.IsFreshHeapAllocPayloadPointer(ptr))
+            }
+            ir.CreateRetVoid()
+            @Assert(module.Verify())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func wasmDebugPointersAndNativeIntegersHaveTargetWidth(): Unit {
+        let b = CGFixture("wasm_debug")
+        let types = [b.GetIntNativeTy(), b.GetCStringTy(), b.GetCPointerTy(b.GetInt32Ty())]
+        let globals = types.map({ ty => b.CreateGlobalVar(b.GetRefTy(ty), ty.ToString(),
+            srcCodeIdentifier: ty.ToString(), packageName: b.pkg.name) })
+        let module = Module(b.pkg, debug: true, arch: ArchType.WASM32)
+        try {
+            for (gv in globals) { module.GetDIBuilder().getOrThrow().CreateGlobalVar(gv) }
+            let text = VerifiedIR(module)
+            @Expect(text.contains("DIBasicType(name: \"IntNative\", size: 32"))
+            for (name in ["chars", "ptr"]) {
+                @Expect(text.split("\n").any({ line => line.contains("DW_TAG_member, name: \"" + name +
+                    "\"") && line.contains("size: 32") }))
+            }
+            @Expect(!text.split("\n").any({ line => line.contains("DW_TAG_pointer_type") && !line.contains("size: 32") }))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func primitiveArrayCopyKeepsLayoutAndManagedArrayCopyKeepsBarrier(): Unit {
         let b = CGFixture("array_copy_gep")
         let pkg = b.pkg

@@ -1727,6 +1727,9 @@ class ArenaCGDeclarationsTest {
                     let sizeVal = irBuilder.GetSize32(refCG.GetOriginal(), refCG)
                     @Expect(unsafe { LLVMConstIntGetZExtValue(sizeVal) }, UInt64(expectedPtrSize))
 
+                    let align = irBuilder.GetAlign(refTy, irBuilder.GetSizetLLVMType())
+                    @Expect(unsafe { LLVMConstIntGetZExtValue(align) }, UInt64(expectedPtrSize))
+
                     let fnTy = unsafe { LLVMFunctionType(LLVMVoidTypeInContext(tMod.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0) }
                     try (fnName = unsafe { LibC.mallocCString("payload_probe") }.asResource(),
                         bbName = unsafe { LibC.mallocCString("entry") }.asResource()) {

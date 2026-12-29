@@ -850,7 +850,8 @@ extend IRBuilder2 {
                 let retCGType = cgMod.GetArenaCGType(retTy)
                 if (retCGType.GetSize().isNone()) {
                     CJC_ASSERT(kind == IntrinsicKind.ATOMIC_LOAD || kind == IntrinsicKind.ATOMIC_SWAP)
-                    let boxVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([CreateTypeInfo(retTy), GetInt32(8)]))
+                    let boxVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([CreateTypeInfo(retTy),
+                        GetInt32(Int64(GetPtrSize()))]))
                     let payloadPtr = GetPayloadFromObject(boxVal)
                     CallGCWrite(result, boxVal, payloadPtr, GCWriteStrength.STRONG)
                     return boxVal

@@ -677,21 +677,6 @@ private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArenaOperands)
         let cgMod = irBuilder.GetCGModule()
         let arrayValue = cgMod.GetMappedCGValue(args[0]).GetRawValue()
         let indexValue = cgMod.GetMappedCGValue(args[1]).GetRawValue()
-        let rawArrayCGType = cgMod.GetArenaCGType(rawArrayTy)
-        if (rawArrayCGType.GetSize().isNone()) {
-            let elementCHIRType = rawArrayTy.GetElementType()
-            let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
-            let elementType = elementCGType.GetLLVMType()
-            var offset = irBuilder.CreateBinary(ExprKind.MUL, irBuilder.GetSize_64(elementCHIRType), indexValue)
-            offset = irBuilder.CreateBinary(ExprKind.ADD, offset,
-                irBuilder.GetInt64(Int64(irBuilder.GetPayloadOffset() + RuntimeLayout.ArrayLengthSize)))
-            var elePtr = irBuilder.CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) },
-                arrayValue, ArrayList<LLVMValueRef>([offset]))
-            let arrayAddressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(arrayValue)) }
-            elePtr = irBuilder.CreateBitCast(elePtr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
-            irBuilder.GetCGContext().SetBasePtr(elePtr, arrayValue)
-            return elePtr
-        }
         return irBuilder.GetArrayElementAddr(rawArrayTy, arrayValue, indexValue, false)
     }
     return LLVMNullValue()
@@ -740,34 +725,19 @@ private func CPointerAdd(irBuilder: IRBuilder2, args: ArenaOperands,
     let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
     let offsetValue = irBuilder.GetCGModule().GetMappedCGValue(args[1]).GetRawValue()
     if (let Some(resultTy) <- resultType) {
-        let ptrAsInt = irBuilder.CreatePtrToInt(pointerValue, unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) },
-            name: "ptr.int")
+        let word = irBuilder.GetSizetLLVMType()
+        let ptrAsInt = irBuilder.CreatePtrToInt(pointerValue, word, name: "ptr.int")
         // IntrinsicsDispatcher.cpp:541-546: generic element sizes come from TypeInfo.
         let typeArgs = resultTy.GetTypeArgs()
         CJC_ASSERT(typeArgs.size == 1)
-        let elemSize = irBuilder.GetSize_64(typeArgs[0])
-        let int64Ty = unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }
-        let offsetI64 = CastIntegerValueToType(irBuilder, offsetValue, int64Ty)
-        let byteOffset = irBuilder.CreateBinary(ExprKind.MUL, offsetI64,
-            elemSize, name: "ptr.byte.offset")
+        let elemSize = irBuilder.GetSize_Native(typeArgs[0])
+        let offset = irBuilder.CreateSExtOrTrunc(offsetValue, word)
+        let byteOffset = irBuilder.CreateBinary(ExprKind.MUL, offset, elemSize, name: "ptr.byte.offset")
         let newAddress = irBuilder.CreateBinary(ExprKind.ADD, ptrAsInt, byteOffset, name: "ptr.add")
         return irBuilder.CreateIntToPtr(newAddress, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(),
             name: "ptr.add.cast")
     }
     return LLVMNullValue()
-}
-
-private func CastIntegerValueToType(irBuilder: IRBuilder2, value: LLVMValueRef, targetType: LLVMTypeRef): LLVMValueRef {
-    let valueType = unsafe { LLVMTypeOf(value) }
-    let valueBits = unsafe { LLVMGetIntTypeWidth(valueType) }
-    let targetBits = unsafe { LLVMGetIntTypeWidth(targetType) }
-    if (valueBits == targetBits) {
-        return value
-    }
-    if (valueBits < targetBits) {
-        return irBuilder.CreateSExt(value, targetType, name: "int.ext")
-    }
-    return irBuilder.CreateTrunc(value, targetType, name: "int.trunc")
 }
 
 private func InstrumentPointerOps(irBuilder: IRBuilder2, instFunc: String, ptr: LLVMValueRef,
@@ -803,8 +773,9 @@ private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: 
         let resultTySize = irBuilder.GetLayoutSize_32(resultTy)
         let ret = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfoOfResult, resultTySize]), isLocal: resultTy.IsLocalRegion())
         let fixedTypeSize = irBuilder.CreateZExtOrTrunc(resultTySize,
-            unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }, name: "ptr.read.size")
-        let offset = irBuilder.CreateBinary(ExprKind.MUL, fixedTypeSize, indexValue, name: "ptr.read.offset")
+            irBuilder.GetSizetLLVMType(), name: "ptr.read.size")
+        let index = irBuilder.CreateSExtOrTrunc(indexValue, irBuilder.GetSizetLLVMType())
+        let offset = irBuilder.CreateBinary(ExprKind.MUL, fixedTypeSize, index, name: "ptr.read.offset")
         let indices = ArrayList<LLVMValueRef>([offset])
         let gep = irBuilder.CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) },
             pointerValue, indices, name: "ele.ptr")
@@ -831,8 +802,9 @@ private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
     if (valueTy.IsGeneric()) {
         let valueTySize = irBuilder.GetLayoutSize_32(valueTy)
         let fixedTypeSize = irBuilder.CreateZExtOrTrunc(valueTySize,
-            unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }, name: "ptr.write.size")
-        let offset = irBuilder.CreateBinary(ExprKind.MUL, fixedTypeSize, indexValue, name: "ptr.write.offset")
+            irBuilder.GetSizetLLVMType(), name: "ptr.write.size")
+        let index = irBuilder.CreateSExtOrTrunc(indexValue, irBuilder.GetSizetLLVMType())
+        let offset = irBuilder.CreateBinary(ExprKind.MUL, fixedTypeSize, index, name: "ptr.write.offset")
         let indices = ArrayList<LLVMValueRef>([offset])
         let addr = irBuilder.CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) },
             pointerValue, indices, name: "ele.ptr")
@@ -889,10 +861,7 @@ private func CPointerReadAligned(irBuilder: IRBuilder2, args: ArenaOperands, typ
     let elemKind = unsafe { LLVMGetTypeKind(elemType) }
     if (elemKind == BUILDER_LLVM_STRUCT_TYPE_KIND || elemKind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
         let tempVal = irBuilder.CreateEntryAlloca(resultCGType, name: "ptr.aligned.read.agg")
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
-                cgMod.GetTypeStoreSize(elemType), 0)
-        }
+        let size = irBuilder.GetSizeT(cgMod.GetTypeStoreSize(elemType))
         let _ = unsafe { LLVMBuildMemCpy(irBuilder.builder.raw, tempVal, align, addr, align, size) }
         return tempVal
     }
@@ -938,10 +907,7 @@ private func CPointerWriteAligned(irBuilder: IRBuilder2, args: ArenaOperands,
     }
     let align = irBuilder.NaturalAlignBytes(elementType, cgType: Some(elemCGType))
     if (isAggregatePtr) {
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
-                cgMod.GetTypeStoreSize(elementType), 0)
-        }
+        let size = irBuilder.GetSizeT(cgMod.GetTypeStoreSize(elementType))
         let _ = unsafe { LLVMBuildMemCpy(irBuilder.builder.raw, addr, align, rawValue, align, size) }
     } else {
         let store = unsafe { LLVMBuildStore(irBuilder.builder.raw, rawValue, addr) }

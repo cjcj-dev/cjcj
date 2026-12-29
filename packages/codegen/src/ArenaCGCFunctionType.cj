@@ -323,7 +323,7 @@ class ArenaCGCFunctionType {
 
     private func CopyStorage(dest: LLVMValueRef, src: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {
         builder.CreateMemCpy(dest, builder.GetAddressAlignment(dest), src, builder.GetAddressAlignment(src),
-            builder.GetInt64(size))
+            builder.GetSizeT(UInt64(size)))
     }
 
     private func StoreCoercion(value: LLVMValueRef, place: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {

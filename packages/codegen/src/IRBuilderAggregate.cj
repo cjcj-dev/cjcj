@@ -95,7 +95,7 @@ extend IRBuilder2 {
         let unrollLimit = 8
         if (count > unrollLimit && (GetPointerAddressSpace(source) ?? 1u32) == 0u32 &&
             (GetPointerAddressSpace(destination) ?? 1u32) == 0u32 && !IsTypeContainsRef(arrayType)) {
-            let size = unsafe { LLVMConstInt(GetSizetLLVMType(), bytes, 0) }
+            let size = GetSizeT(bytes)
             CallCopyNoRefStruct(arrayType, destination, source, size)
             return
         }
@@ -165,7 +165,7 @@ extend IRBuilder2 {
         if (byteSize == 0u64) {
             return false
         }
-        let size = unsafe { LLVMConstInt(GetSizetLLVMType(), byteSize, 0) }
+        let size = GetSizeT(byteSize)
         CallCopyNoRefStruct(aggregateType, destination, source, size)
         return true
     }
@@ -761,8 +761,8 @@ extend IRBuilder2 {
 
     private func GetStringDataAddress(backing: LLVMValueRef, start: LLVMValueRef): LLVMValueRef {
         let ctx = GetLLVMContext().raw
-        let index = CreateZExt(start, unsafe { LLVMInt64TypeInContext(ctx) })
-        let offset = CreateBinary(ExprKind.ADD, index, GetInt64(Int64(RuntimeLayout.ArrayHeaderSize)))
+        let index = CreateZExtOrTrunc(start, GetSizetLLVMType())
+        let offset = CreateBinary(ExprKind.ADD, index, GetSizeT(RuntimeLayout.ArrayHeaderSize))
         return CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(ctx) }, backing, ArrayList<LLVMValueRef>([offset]))
     }
 
@@ -793,10 +793,10 @@ extend IRBuilder2 {
         let view = GetStringDataAddress(backing, start)
         let data = match (comparison) {
             case StringComparison.Suffix =>
-                // The guard proves the suffix fits. Widen the unsigned
+                // The guard proves the suffix fits. Use the unsigned
                 // displacement before indexing into the managed byte array.
                 let distance = CreateBinary(ExprKind.SUB, length, GetInt32(bytes.size))
-                let offset = CreateZExt(distance, unsafe { LLVMInt64TypeInContext(ctx) })
+                let offset = CreateZExtOrTrunc(distance, GetSizetLLVMType())
                 CreateInBoundsGEP(byteType, view, ArrayList<LLVMValueRef>([offset]))
             case _ => view
         }
@@ -814,7 +814,7 @@ extend IRBuilder2 {
         let compareChunk = { offset: Int64 =>
             var bits = 0u64
             for (i in 0..width) { bits |= UInt64(bytes[offset + i]) << UInt64(8 * i) }
-            let position = CreateInBoundsGEP(byteType, data, ArrayList<LLVMValueRef>([GetInt64(offset)]))
+            let position = CreateInBoundsGEP(byteType, data, ArrayList<LLVMValueRef>([GetSizeT(UInt64(offset))]))
             let value = BuildPlainLoad(chunkType, CreateBitCast(position, chunkPtrType), "string.bytes")
             CreateICmp(LLVMIntPredicate.EQ, value, unsafe { LLVMConstInt(chunkType, bits, 0) })
         }
@@ -861,7 +861,7 @@ extend IRBuilder2 {
             // (EmitCjStringLiteralIR.cj:152): AS0 constant bytes into a fresh
             // UInt8 RawArray payload carry no managed slot to barrier.
             let dest = GetArrayElementAddr(ty, array, GetInt64(0), false)
-            CopyNoRefOrMemCpy(unsafe { LLVMGlobalGetValueType(source) }, dest, source, GetInt64(value.size))
+            CopyNoRefOrMemCpy(unsafe { LLVMGlobalGetValueType(source) }, dest, source, GetSizeT(UInt64(value.size)))
         }
         return CreateAggregateValue(GetCGContext().GetCjStringType(),
             ArrayList<LLVMValueRef>([array, GetInt32(0), GetInt32(value.size)]), name: "localstr")

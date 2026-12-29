@@ -517,9 +517,7 @@ extend IRBuilder2 {
         valueCGType: ArenaCGType, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let structCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let structType = structCGType.GetLLVMType()
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
-        }
+        let size = GetSizeT(cgMod.GetTypeSize(structType))
         if (IsTypeContainsRef(structType)) {
             return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]),
                 writeKind: writeKind)
@@ -532,9 +530,7 @@ extend IRBuilder2 {
         valueCGType: ArenaCGType, writeKind: ModalWriteKind): LLVMValueRef {
         let varrayCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let varrayType = varrayCGType.GetLLVMType()
-        let size = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(varrayType), 0)
-        }
+        let size = GetSizeT(cgMod.GetTypeSize(varrayType))
         if (IsTypeContainsRef(varrayType)) {
             return CallGCWriteAgg(varrayCGType.GetLayoutType(),
                 ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]), writeKind: writeKind)
@@ -766,9 +762,7 @@ extend IRBuilder2 {
         if (valueCGType.IsStructPtrType()) {
             let structCGType = valueCGType.GetPointeeCGType().getOrThrow()
             let structType = structCGType.GetLLVMType()
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
-            }
+            let size = GetSizeT(cgMod.GetTypeSize(structType))
             if (IsTypeContainsRef(structType)) {
                 let untrusted = IsUntrustedRefCHIRType(structCGType.GetOriginal())
                 if (isDstAddrspace1) {
@@ -997,9 +991,7 @@ extend IRBuilder2 {
         if (valueType.IsStructPtrType()) {
             let pointeeType = valueType.GetPointeeCGType().getOrThrow()
             let structType = pointeeType.GetLLVMType()
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
-            }
+            let size = GetSizeT(cgMod.GetTypeSize(structType))
             let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size,
                 untrustedRef: IsUntrustedRefCHIRType(pointeeType.GetOriginal()))
             inst = CallGCWriteStaticAgg(structType, ArrayList<LLVMValueRef>([globalVar.GetRawValue(), source, size]))
@@ -1191,15 +1183,15 @@ extend IRBuilder2 {
             0u32
         }
         let sourcePtrTy = unsafe { LLVMPointerType(i8Type, sourceAddrSpace) }
-        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let sizeType = GetSizetLLVMType()
         let overloadedTypes = ArrayList<LLVMTypeRef>()
         overloadedTypes.add(sourcePtrTy)
-        overloadedTypes.add(i64Type)
+        overloadedTypes.add(sizeType)
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcwrite.struct.base"))
         args.add(CreatePointerCast(dest, destPtrTy, name: "gcwrite.struct.dest"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.struct.source"))
-        args.add(CreateZExtOrTrunc(size, i64Type, name: "gcwrite.struct.size"))
+        args.add(CreateZExtOrTrunc(size, sizeType, name: "gcwrite.struct.size"))
         CheckNoWriteBarrierRec()
         let name = match (writeKind) {
             case ModalWriteKind.ORDINARY => "llvm.cj.gcwrite.struct"
@@ -1226,7 +1218,7 @@ extend IRBuilder2 {
     // managed references both have LLVM array type.
     func StoreHeapPayload(payload: LLVMTypeRef, base: LLVMValueRef, dest: LLVMValueRef,
         source: LLVMValueRef, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
-        let size = GetInt64(Int64(cgMod.GetTypeSize(payload)))
+        let size = GetSizeT(cgMod.GetTypeSize(payload))
         if (IsTypeContainsRef(payload)) {
             return CallGCWriteAgg(payload, ArrayList<LLVMValueRef>([base, dest, source, size]), writeKind: writeKind)
         }
@@ -1286,14 +1278,14 @@ extend IRBuilder2 {
         }
         let destPtrTy = unsafe { LLVMPointerType(i8Type, destAddrSpace) }
         let sourcePtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
-        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let sizeType = GetSizetLLVMType()
         let overloadedTypes = ArrayList<LLVMTypeRef>()
-        overloadedTypes.add(i64Type)
+        overloadedTypes.add(sizeType)
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(dest, destPtrTy, name: "gcread.struct.dest"))
         args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.struct.base"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcread.struct.source"))
-        args.add(size)
+        args.add(CreateZExtOrTrunc(size, sizeType, name: "gcread.struct.size"))
         CheckNoReadBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
@@ -1321,14 +1313,14 @@ extend IRBuilder2 {
             0u32
         }
         let sourcePtrTy = unsafe { LLVMPointerType(i8Type, sourceAddrSpace) }
-        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let sizeType = GetSizetLLVMType()
         let overloadedTypes = ArrayList<LLVMTypeRef>()
-        overloadedTypes.add(i64Type)
+        overloadedTypes.add(sizeType)
         let fixedArgs = ArrayList<LLVMValueRef>()
         fixedArgs.add(CreatePointerCast(args[0], destPtrTy, name: "gcread.agg.dest"))
         fixedArgs.add(CreatePointerCast(args[1], ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.agg.base"))
         fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcread.agg.source"))
-        fixedArgs.add(CreateZExtOrTrunc(args[3], i64Type, name: "gcread.agg.size"))
+        fixedArgs.add(CreateZExtOrTrunc(args[3], sizeType, name: "gcread.agg.size"))
         CheckNoReadBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)

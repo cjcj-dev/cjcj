@@ -683,7 +683,7 @@ public class DIBuilder {
             if (hasThis && index == 0) {
                 var flag = FlagObjectPointer
                 flag |= FlagArtificial
-                cgType = CreateMemberPointerType(cgType, cgType, 64u64, 0u32, flag)
+                cgType = CreateMemberPointerType(cgType, cgType, pointerBits, 0u32, flag)
             }
             eltTys.add(cgType)
             index++
@@ -799,6 +799,10 @@ public class DIBuilder {
         return typeDefType
     }
 
+    // The W4 object header is padded to eight bytes. Its TypeInfo field and
+    // other pointers still occupy one target word.
+    private prop pointerBits: UInt64 { get() { UInt64(cgMod.GetPointerSize()) * 8u64 } }
+
     private func GetBasicTypeSize(ty: ArenaTypeRef): UInt64 {
         match (ty.GetTypeKind()) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => return 8u64
@@ -806,7 +810,7 @@ public class DIBuilder {
             case TypeKind.TYPE_RUNE | TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_FLOAT32 => return 32u64
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_FLOAT64 => return 64u64
             case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-                return ty.GetBitness()
+                return pointerBits
             case TypeKind.TYPE_BOOLEAN => return 8u64
             case _ => return 0u64
         }
@@ -838,7 +842,6 @@ public class DIBuilder {
         let name = GenerateTypeName(vArrTy)
         let llvmType = cgMod.GetArenaCGType(vArrTy).GetLLVMType()
         let typeSize = GetTypeSize(llvmType)
-        // Align in 64-bit.
         let range = getOrCreateSubrange(0, Int64(size))
         let diType = createArrayType(typeSize, 0u32, elementType,
             getOrCreateArray(ArrayList<LLVMMetadataRef>([range])))
@@ -865,16 +868,16 @@ public class DIBuilder {
         let name = GenerateTypeName(cStringType)
         let uniqueName = cStringType.ToString()
         let diFile = defaultFile
-        let refSizeInBits = GetSizeInBits(CreateRefType())
+        let refSizeInBits = pointerBits
         // Generates the CString struct.
         var fwdDecl = createForwardStruct(compileUnit, name, diFile, 0u32,
             refSizeInBits, 0u32, FlagZero, uniqueName)
         // Generates a member 'chars' of the 'Int8 *' type in CString struct.
         let elemSizeInBits = GetTypeSize(unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) })
         let basicType = createBasicType("char", elemSizeInBits, DW_ATE_unsigned_char)
-        let elemType = CreatePointerType(basicType, sizeInBits: elemSizeInBits)
-        let eleType = createMemberType(fwdDecl, "chars", diFile, 0u32, elemSizeInBits, 8u32, 0u64,
-            FlagZero, elemType) // 8 is default align size.
+        let elemType = CreatePointerType(basicType)
+        let eleType = createMemberType(fwdDecl, "chars", diFile, 0u32, refSizeInBits, UInt32(refSizeInBits),
+            0u64, FlagZero, elemType)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(ArrayList<LLVMMetadataRef>([eleType])))
         return fwdDecl
     }
@@ -883,16 +886,16 @@ public class DIBuilder {
         let name = GenerateTypeName(ptrTy)
         let diFile = defaultFile
         let uniqueName = ptrTy.ToString()
-        let sizeInBits = GetSizeInBits(CreateRefType())
-        var basicType = createBasicType("Int8", sizeInBits, DW_ATE_unsigned)
+        let sizeInBits = pointerBits
+        var basicType = createBasicType("Int8", 8u64, DW_ATE_unsigned)
         if (!ptrTy.GetTypeArgs().isEmpty() && !ptrTy.GetTypeArgs()[0].IsCPointer()) {
             basicType = GetOrCreateType(ptrTy.GetTypeArgs()[0])
         }
         var fwdDecl = createForwardStruct(compileUnit, name, diFile, 0u32,
             sizeInBits, 0u32, FlagZero, uniqueName)
-        let elemType = CreatePointerType(basicType, sizeInBits: sizeInBits)
-        let eleType = createMemberType(fwdDecl, "ptr", diFile, 0u32, sizeInBits, 8u32, 0u64,
-            FlagZero, elemType) // 8 is default align size.
+        let elemType = CreatePointerType(basicType)
+        let eleType = createMemberType(fwdDecl, "ptr", diFile, 0u32, sizeInBits, UInt32(sizeInBits),
+            0u64, FlagZero, elemType)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(ArrayList<LLVMMetadataRef>([eleType])))
         return fwdDecl
     }
@@ -928,13 +931,7 @@ public class DIBuilder {
     // Array.Type has 3 elements.
     private func CreateArrayMemberType(arrTy: ArenaTypeRef, fwdDecl: LLVMMetadataRef,
         elements: ArrayList<LLVMMetadataRef>, arrayLayout: LLVMTypeRef): Unit {
-        let typeInfoType = CreateRefType()
-        let typeInfoPointer = if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
-            CreatePointerType(unsafe { LLVMSelfhostDIDerivedTypeGetBaseType(typeInfoType) },
-                sizeInBits: UInt64(cgMod.GetPointerSize()) * 8u64)
-        } else {
-            typeInfoType
-        }
+        let typeInfoPointer = CreateRefType()
         let sizeType = createBasicType("Int64", 64u64, DW_ATE_unsigned) // int64 type : size.
         CJC_ASSERT(!sizeType.isNull())
         elements.add(createMemberType(fwdDecl, "$ti", defaultFile, 0u32, GetSizeInBits(typeInfoPointer), 0u32, 0u64,
@@ -946,7 +943,7 @@ public class DIBuilder {
         var elemType = GetOrCreateType(elemTy)
         // Multi-dimension array or class/enum is pointer element.
         if (arrTy.GetDims() > 1u64 || IsReferenceType(elemTy, cgMod)) {
-            elemType = CreatePointerType(elemType, sizeInBits: GetSizeInBits(CreateRefType()))
+            elemType = CreatePointerType(elemType)
         }
         let bitInSize = GetSizeInBits(elemType)
         // layout is %ArrayBase, which is behind an object.
@@ -958,15 +955,15 @@ public class DIBuilder {
     }
 
     private func CreateVarFuncType(funcTy: ArenaTypeRef): LLVMMetadataRef {
-        let size = GetSizeInBits(CreateRefType())
+        let size = pointerBits
         let name = GenerateFuncName(funcTy)
         let tag = DW_TAG_class_type
-        var fwdDecl = createReplaceableCompositeType(tag, name, namespaceScope, defaultFile, 0u32, 0u32, 64u64,
+        var fwdDecl = createReplaceableCompositeType(tag, name, namespaceScope, defaultFile, 0u32, 0u32, size,
             0u32, FlagTypePassByReference, funcTy.ToString())
         fwdDecl = replaceWithDistinct(fwdDecl)
         let funcDIType = CreateFuncType(funcTy)
-        let funcPtrType = createMemberType(fwdDecl, "ptr", defaultFile, 0u32, GetSizeInBits(CreateRefType()), 0u32,
-            0u64, FlagZero, CreatePointerType(funcDIType, sizeInBits: size))
+        let funcPtrType = createMemberType(fwdDecl, "ptr", defaultFile, 0u32, pointerBits, 0u32,
+            0u64, FlagZero, CreatePointerType(funcDIType))
         let _ = replaceArrays(fwdDecl, getOrCreateArray(ArrayList<LLVMMetadataRef>([funcPtrType])))
         return fwdDecl
     }
@@ -1001,7 +998,7 @@ public class DIBuilder {
             let bitInSize = GetTypeSize(unsafe { LLVMStructGetTypeAtIndex(llvmType, UInt32(idx)) })
             let offset = cgMod.GetOffsetOfElement(llvmType, UInt32(idx)) * 8u64 + boxOffset
             if (IsReferenceType(ty, cgMod)) {
-                elemType = CreatePointerType(elemType, sizeInBits: GetSizeInBits(CreateRefType()))
+                elemType = CreatePointerType(elemType)
             }
             let memberType = createMemberType(fwdDecl, "_" + idx.toString(), diFile, 0u32, bitInSize, align,
                 offset, FlagZero, elemType)
@@ -1030,7 +1027,8 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let tag = DW_TAG_class_type
         var fwdDecl = createReplaceableCompositeType(tag, name, namespaceScope, diFile,
-            position.GetBeginPos().line, 0u32, 128u64, 0u32, FlagTypePassByReference, identifier)
+            position.GetBeginPos().line, 0u32, RuntimeLayout.ObjectHeaderSize * 8u64 + pointerBits, 0u32,
+            FlagTypePassByReference, identifier)
         fwdDecl = replaceWithDistinct(fwdDecl)
 
         // SmallVector Size: 8.
@@ -1041,11 +1039,11 @@ public class DIBuilder {
             eltTys.add(GetOrCreateType(paramType))
         }
         let subroutineType = CreateSubroutineType(eltTys)
-        let funcType = CreatePointerType(subroutineType, sizeInBits: 64u64)
+        let funcType = CreatePointerType(subroutineType)
 
-        let tiType = createMemberType(fwdDecl, "$ti", diFile, 0u32, GetSizeInBits(CreateRefType()), 0u32, 0u64,
+        let tiType = createMemberType(fwdDecl, "$ti", diFile, 0u32, pointerBits, 0u32, 0u64,
             FlagZero, CreateRefType())
-        let classPointerType = createMemberType(fwdDecl, "ptr", diFile, 0u32, GetSizeInBits(CreateRefType()), 0u32,
+        let classPointerType = createMemberType(fwdDecl, "ptr", diFile, 0u32, pointerBits, 0u32,
             64u64, FlagZero, funcType)
         fwdDecl = replaceArrays(fwdDecl,
             getOrCreateArray(ArrayList<LLVMMetadataRef>([tiType, classPointerType])))
@@ -1130,7 +1128,7 @@ public class DIBuilder {
             var elemType = GetOrCreateType(elementTy)
             let cgElemType = unsafe { LLVMStructGetTypeAtIndex(classLayout, UInt32(elementIndex)) }
             if (IsReferenceType(elementTy, cgMod) && !IsOption(elementTy)) {
-                elemType = CreatePointerType(elemType, sizeInBits: GetSizeInBits(CreateRefType()))
+                elemType = CreatePointerType(elemType)
             }
             let bitInSize = GetTypeSize(cgElemType)
             let offset = cgMod.GetOffsetOfElement(classLayout, UInt32(elementIndex)) * 8u64 + 64u64
@@ -1622,7 +1620,7 @@ public class DIBuilder {
                 for (arg in paramTypes) {
                     var argTy = GetOrCreateType(arg)
                     if (IsReferenceType(arg, cgMod) || arg.IsRawArray()) {
-                        argTy = CreatePointerType(argTy, sizeInBits: GetSizeInBits(CreateRefType()))
+                        argTy = CreatePointerType(argTy)
                     }
                     let argSize = GetSizeInBits(argTy)
                     sizeOfCtors[argIndex + 1] = argSize
@@ -1640,7 +1638,7 @@ public class DIBuilder {
             for (arg in paramTypes) {
                 var argTy = GetOrCreateType(arg)
                 if (IsReferenceType(arg, cgMod)) {
-                    argTy = CreatePointerType(argTy, sizeInBits: GetSizeInBits(CreateRefType()))
+                    argTy = CreatePointerType(argTy)
                 }
                 let memberOffset = if (useAndroidArm32Layout) {
                     UInt64(layout.offsets[argIndex + 1]) * 8u64
@@ -1673,9 +1671,9 @@ public class DIBuilder {
         let isRefArg = IsReferenceType(argTy, cgMod) && !argTypeIsOption
         if (isRefArg) {
             var argType = GetOrCreateType(argTy)
-            let size = if (enumTy.IsOption()) { GetSizeInBits(CreateRefType()) } else { GetSizeInBits(argType) }
+            let size = if (enumTy.IsOption()) { pointerBits } else { GetSizeInBits(argType) }
             if (enumTy.IsOption()) {
-                argType = CreatePointerType(argType, sizeInBits: size)
+                argType = CreatePointerType(argType)
             }
             if (let Some(cached) <- typeCache.get(enumTy.id)) {
                 for (element in getElements(cached)) {
@@ -1717,10 +1715,10 @@ public class DIBuilder {
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
         let name = "E2$" + GenerateCustomTypeName(enumTy, needPkgPrefix: false)
         let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
-            128u64, 0u32, FlagZero, enumTy.ToString())
+            RuntimeLayout.ObjectHeaderSize * 8u64 + pointerBits, 0u32, FlagZero, enumTy.ToString())
         enumMembers.add(createMemberType(fwdDecl, "constructor_R", diFile, 0u32, 8u64, 0u32, 64u64,
             FlagZero, GetOrCreateEnumCtorType(enumTy)))
-        enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, 64u64, 0u32, 64u64,
+        enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, pointerBits, 0u32, 64u64,
             FlagZero, CreatePointerType(fwdDecl)))
         return fwdDecl
     }
@@ -1741,7 +1739,7 @@ public class DIBuilder {
             }
             let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
             let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
-            64u64 + 64u64 + boxOffset, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
+            2u64 * pointerBits + boxOffset, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
             if (let Some(box) <- boxTy) {
                 typeCache[box.id] = fwdDecl
             } else {
@@ -1754,7 +1752,7 @@ public class DIBuilder {
             enumMembers.add(createMemberType(fwdDecl, "constructor", diFile, 0u32, 8u64, 0u32,
                 boxOffset, FlagZero, constructorType))
             enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, GetSizeInBits(argType), 0u32,
-                64u64 + boxOffset, FlagZero, argType))
+                pointerBits + boxOffset, FlagZero, argType))
             return fwdDecl
         }
         return CreateNonRefOptionType(enumTy, enumMembers, boxTy: boxTy)
@@ -1840,8 +1838,8 @@ public class DIBuilder {
         let enumClassElements = ArrayList<LLVMMetadataRef>()
         let paramTypes = constructor.funcType.getOrThrow().GetParamTypes()
         let enumCtorLayoutType = ArenaCGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, ctorIndex, paramTypes)
-        let sizeofPointer = 64u64
-        let totalSize = GetTypeSize(enumCtorLayoutType) + sizeofPointer
+        let headerBits = RuntimeLayout.ObjectHeaderSize * 8u64
+        let totalSize = GetTypeSize(enumCtorLayoutType) + headerBits
         let enumDef = enumTy.GetEnumDef()
         let position = enumDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
@@ -1856,9 +1854,9 @@ public class DIBuilder {
         for (argTy in paramTypes) {
             var argType = GetOrCreateType(argTy)
             if (IsReferenceType(argTy, cgMod) && !IsOption(argTy)) {
-                argType = CreatePointerType(argType, sizeInBits: GetSizeInBits(CreateRefType()))
+                argType = CreatePointerType(argType)
             }
-            let offset = cgMod.GetOffsetOfElement(enumCtorLayoutType, UInt32(argIndex)) * 8u64 + sizeofPointer
+            let offset = cgMod.GetOffsetOfElement(enumCtorLayoutType, UInt32(argIndex)) * 8u64 + headerBits
             enumClassElements.add(createMemberType(enumClassType, "arg_" + argIndex.toString(), diFile, 0u32,
                 GetSizeInBits(argType), align, offset, FlagZero, argType))
             argIndex++
@@ -2093,21 +2091,18 @@ public class DIBuilder {
 
     private func CreateRefType(): LLVMMetadataRef {
         if (refDIType.isNull()) {
-            let basicType = createBasicType("Int64", 64u64, DW_ATE_signed)
+            let basicType = createBasicType(if (pointerBits == 32u64) { "Int32" } else { "Int64" }, pointerBits,
+                DW_ATE_signed)
             refDIType = CreatePointerType(basicType)
         }
         return refDIType
     }
 
-    private func CreatePointerType(diType: LLVMMetadataRef, sizeInBits!: UInt64 = 64u64): LLVMMetadataRef {
-        return createPointerType(diType, sizeInBits: sizeInBits)
-    }
-
-    private func createPointerType(diType: LLVMMetadataRef, sizeInBits!: UInt64 = 64u64): LLVMMetadataRef {
+    private func CreatePointerType(diType: LLVMMetadataRef): LLVMMetadataRef {
         var result = LLVMNullMetadata()
         try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
             result = unsafe {
-                LLVMDIBuilderCreatePointerType(raw, diType, sizeInBits, 0u32, 0u32, nameCString.value, 0)
+                LLVMDIBuilderCreatePointerType(raw, diType, pointerBits, 0u32, 0u32, nameCString.value, 0)
             }
         }
         return result
@@ -2131,7 +2126,7 @@ public class DIBuilder {
     }
 
     private func CreateTypeInfoMember(fwdDecl: LLVMMetadataRef, diFile: LLVMMetadataRef): LLVMMetadataRef {
-        return createMemberType(fwdDecl, "$ti", diFile, 0u32, 64u64, 0u32, 0u64, FlagZero,
+        return createMemberType(fwdDecl, "$ti", diFile, 0u32, pointerBits, 0u32, 0u64, FlagZero,
             CreateRefType())
     }
 }

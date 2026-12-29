@@ -110,7 +110,7 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
     irBuilder.SetInsertPoint(bodyBB)
     let index = irBuilder.CreateLoad(i64Ty, iterator)
     var offset = irBuilder.CallIntrinsicGetFieldOffset(ArrayList<LLVMValueRef>([
-        irBuilder.CreateTypeInfo(arrTy), index, irBuilder.GetInt32(8)]))
+        irBuilder.CreateTypeInfo(arrTy), index, irBuilder.GetInt32(Int64(RuntimeLayout.ArrayLengthSize))]))
     offset = irBuilder.CreateBinary(ExprKind.ADD, offset, unsafe {
         LLVMConstInt(LLVMTypeOf(offset), irBuilder.GetPayloadOffset(), 0)
     })
@@ -334,14 +334,21 @@ extend IRBuilder2 {
         if (isChecked) {
             EmitIndexCheck(LoadArrayLength(payload), index, true)
         }
-        let arrayLayoutType = ArenaCGType.GenerateArrayLayoutType(cgMod, rawArrayTy)
-        let typedPayload = CreateBitCast(payload, unsafe { LLVMPointerType(arrayLayoutType, 1u32) },
-            name: "arr.payload")
-        let indices = ArrayList<LLVMValueRef>()
-        indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 0u64, 0) })
-        indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 1u64, 0) })
-        indices.add(CastIntegerToInt64(index))
-        let elemPtr = CreateInBoundsGEP(arrayLayoutType, typedPayload, indices, name: "arr.idx.get.gep")
+        // Only narrow the index once the full-width bounds check has succeeded.
+        let word = GetSizetLLVMType()
+        let nativeIndex = CreateSExtOrTrunc(index, word)
+        let elemPtr = if (cgMod.GetArenaCGType(rawArrayTy).GetSize().isNone()) {
+            let bytes = CreateBinary(ExprKind.MUL, GetSize_Native(rawArrayTy.GetElementType()), nativeIndex)
+            let offset = CreateBinary(ExprKind.ADD, bytes, GetSizeT(RuntimeLayout.ArrayLengthSize))
+            let addr = CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, payload,
+                ArrayList<LLVMValueRef>([offset]))
+            GetCGContext().SetBasePtr(addr, array)
+            addr
+        } else {
+            let layout = ArenaCGType.GenerateArrayLayoutType(cgMod, rawArrayTy)
+            let indices = ArrayList<LLVMValueRef>([GetInt32(0), GetInt32(1), nativeIndex])
+            CreateInBoundsGEP(layout, payload, indices, name: "arr.idx.get.gep")
+        }
         if (IsStaticHeapClassOrRawArrayType(rawArrayTy) && IsProvenManagedHeapBase(array) &&
             (GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
             GetCGContext().MarkProvenHeapSlot(elemPtr)
@@ -354,23 +361,7 @@ extend IRBuilder2 {
         let elementCHIRType = rawArrayTy.GetElementType()
         let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
         let elementType = elementCGType.GetLLVMType()
-        let rawArrayCGType = cgMod.GetArenaCGType(rawArrayTy)
-        var elementPtr = LLVMNullValue()
-        if (rawArrayCGType.GetSize().isNone()) {
-            var offset = CreateBinary(ExprKind.MUL, GetSize_64(elementCHIRType), index)
-            offset = CreateBinary(ExprKind.ADD, offset, GetInt64(Int64(GetPayloadOffset() + RuntimeLayout.ArrayLengthSize)))
-            elementPtr = CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, array,
-                ArrayList<LLVMValueRef>([offset]))
-            let arrayAddressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(array)) }
-            elementPtr = CreateBitCast(elementPtr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
-            GetCGContext().SetBasePtr(elementPtr, array)
-            if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
-                IsProvenManagedHeapBase(array)) {
-                GetCGContext().MarkProvenHeapSlot(elementPtr)
-            }
-        } else {
-            elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
-        }
+        let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
         let loaded = CreateLoad(elementType, elementPtr, name: "arr.idx.get")
         if (elementCHIRType.IsEnum()) {
             LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref", GetCGContext().GetEmptyMDTuple())
@@ -383,27 +374,15 @@ extend IRBuilder2 {
         let elementCHIRType = rawArrayTy.GetElementType()
         let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
         let elementType = elementCGType.GetLLVMType()
-        let rawArrayCGType = cgMod.GetArenaCGType(rawArrayTy)
-        if (rawArrayCGType.GetSize().isNone()) {
-            var offset = CreateBinary(ExprKind.MUL, GetSize_64(elementCHIRType), index)
-            offset = CreateBinary(ExprKind.ADD, offset, GetInt64(Int64(GetPayloadOffset() + RuntimeLayout.ArrayLengthSize)))
-            var fieldAddr = CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, array,
-                ArrayList<LLVMValueRef>([offset]))
-            let arrayAddressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(array)) }
-            fieldAddr = CreateBitCast(fieldAddr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
-            GetCGContext().SetBasePtr(fieldAddr, array)
-            if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
-                IsProvenManagedHeapBase(array)) {
-                GetCGContext().MarkProvenHeapSlot(fieldAddr)
-            }
+        let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
+        if (cgMod.GetArenaCGType(rawArrayTy).GetSize().isNone()) {
             let fieldAddrCGType = cgMod.GetArenaCGType(
                 GetCGContext().declarations.GetRefTy(elementCHIRType))
             // Same element slot as the sized path below, which already writes STRONG.
-            return CreateTypedStoreForAddress(this, elementValue, CGValue(fieldAddr, fieldAddrCGType),
+            return CreateTypedStoreForAddress(this, elementValue, CGValue(elementPtr, fieldAddrCGType),
                 strength: GCWriteStrength.STRONG, writeKind: RegionWriteKind(rawArrayTy))
         }
         let rawValue = elementValue.GetRawValue()
-        let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
         let kind = unsafe { LLVMGetTypeKind(elementType) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
             return StoreHeapPayload(elementType, array, elementPtr, rawValue, writeKind: RegionWriteKind(rawArrayTy))
@@ -426,9 +405,9 @@ extend IRBuilder2 {
 
     public func CallArrayIntrinsicCopyTo(rawArrayTy: ArenaTypeRef, srcArray: LLVMValueRef, dstArray: LLVMValueRef,
         srcStart: LLVMValueRef, dstStart: LLVMValueRef, copyLen: LLVMValueRef): LLVMValueRef {
-        let elementSizeValue = GetSize_64(rawArrayTy.GetElementType())
-        let copyLenI64 = CastIntegerToInt64(copyLen)
-        let dataSize = CreateBinary(ExprKind.MUL, copyLenI64, elementSizeValue, name: "arr.data.len")
+        let word = GetSizetLLVMType()
+        let elementSizeValue = GetSize_Native(rawArrayTy.GetElementType())
+        let dataSize = CreateBinary(ExprKind.MUL, CreateZExtOrTrunc(copyLen, word), elementSizeValue, name: "arr.data.len")
         let elemType = cgMod.GetArenaCGType(rawArrayTy.GetElementType())
         let elemLLVMType = elemType.GetLLVMType()
         let isRefFree = elemType.GetSize().isSome() && !IsTypeContainsRef(elemLLVMType)
@@ -437,8 +416,8 @@ extend IRBuilder2 {
             unsafe { LLVMPointerType(arrayLayoutType, 1u32) }, name: "src.arr.ptr"), 1u32, name: "src.arr.data")
         let dstData = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(dstArray),
             unsafe { LLVMPointerType(arrayLayoutType, 1u32) }, name: "dst.arr.ptr"), 1u32, name: "dst.arr.data")
-        let srcIndex = CastIntegerToInt64(srcStart)
-        let dstIndex = CastIntegerToInt64(dstStart)
+        let srcIndex = CreateSExtOrTrunc(srcStart, word)
+        let dstIndex = CreateSExtOrTrunc(dstStart, word)
         // CJIRVerifier.cpp:1874-1947 recognizes the (0, 1) ArrayLayout
         // selector followed by an element GEP or a byte GEP.
         let (srcArrPtr, dstArrPtr) = if (isRefFree &&
@@ -714,14 +693,15 @@ extend IRBuilder2 {
         // CodeGen/Base/IntrinsicsDispatcher.cpp:231-233: fixed 8-byte-aligned INT32_MAX chunk.
         // Do not query elemType.GetSize() here: for generic/unknown element types it is 0/None and
         // incorrectly ICE'd std.unittest* while upstream still emits the copy loop.
-        let sizeOfSingleCopy = GetInt64(2147483640)
-        let i64Ty = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let word = GetSizetLLVMType()
+        let sizeOfSingleCopy = GetSizeT(2147483640u64)
+        let zero = unsafe { LLVMConstNull(word) }
         let preBlock = GetInsertBlock()
         CreateBr(header)
 
         SetInsertPoint(header)
-        let offset = CreatePHI(i64Ty, name: "offset")
-        AddIncoming(offset, ArrayList<LLVMValueRef>([GetInt64(0)]), ArrayList<LLVMBasicBlockRef>([preBlock]))
+        let offset = CreatePHI(word, name: "offset")
+        AddIncoming(offset, ArrayList<LLVMValueRef>([zero]), ArrayList<LLVMBasicBlockRef>([preBlock]))
         let remaining = CreateBinary(ExprKind.SUB, copyLen, offset)
         let isLarge = CreateICmp(LLVMIntPredicate.UGT, remaining, sizeOfSingleCopy, name: "arr.copy.large")
         CreateCondBr(isLarge, body, remainder)
@@ -734,7 +714,7 @@ extend IRBuilder2 {
         AddIncoming(offset, ArrayList<LLVMValueRef>([nextOffset]), ArrayList<LLVMBasicBlockRef>([backEdge]))
 
         SetInsertPoint(remainder)
-        let hasRemainder = CreateICmp(LLVMIntPredicate.NE, remaining, GetInt64(0), name: "arr.copy.nonempty")
+        let hasRemainder = CreateICmp(LLVMIntPredicate.NE, remaining, zero, name: "arr.copy.nonempty")
         CreateCondBr(hasRemainder, tail, exit)
         SetInsertPoint(tail)
         CopyArraySegment(arrayCopyToInfo, offset, remaining)

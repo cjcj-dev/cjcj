@@ -537,7 +537,7 @@ extend IRBuilder2 {
                 // Only the runtime TypeInfo describes the reference slots of this payload.
                 CallGCWriteGenericPayload(objectValue, raw, GetLayoutSize_32(argTy))
             } else if (argTy.IsStruct()) {
-                let size = GetLayoutSize_64(argTy)
+                let size = GetLayoutSize_Native(argTy)
                 if (IsTypeContainsRef(argDerefCGType.GetLLVMType())) {
                     CallGCWriteAgg(argDerefCGType.GetLayoutType(),
                         ArrayList<LLVMValueRef>([objectValue, payloadPtr, raw, size]), writeKind: writeKind)
@@ -591,7 +591,7 @@ extend IRBuilder2 {
             // allocation. Always allocate, including a concrete wrapper view.
             let copy = CallAllocaGeneric(recordType)
             let payload = GetPayloadFromObject(copy)
-            let size = GetLayoutSize_64(recordType)
+            let size = GetLayoutSize_Native(recordType)
             if (IsTypeContainsRef(recordCGType.GetLLVMType())) {
                 CallGCWriteAgg(recordCGType.GetLayoutType(),
                     ArrayList<LLVMValueRef>([copy, payload, native, size]), writeKind: RegionWriteKind(recordType))

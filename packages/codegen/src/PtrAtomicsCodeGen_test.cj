@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{ARENA_LOCAL, Attribute, ChirArenaPackage, DebugLocation, ExprKind, IntrinsicKind, Position}
-import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -15,11 +15,12 @@ private func PtrAtomicsLoc(line: UInt32): DebugLocation {
 }
 
 private func EmitPtrAtomicsIR(pkg: ChirArenaPackage, functions: Array<ArenaFunction>,
-    diag!: Option<DiagnosticEngine> = None): String {
+    diag!: Option<DiagnosticEngine> = None, arch!: ArchType = ArchType.X86_64): String {
     let arena = FrozenPackage(pkg)
     let options = GlobalOptions()
     options.target = TripleInfo()
-    options.target.arch = ArchType.X86_64
+    options.target.arch = arch
+    if (arch == ArchType.WASM32) { options.target.os = OSType.WASI }
     options.optimizationLevel = OptimizationLevel.O0
     let engine = diag ?? DiagnosticEngine()
     let context = TestCodeGenContext(arena, options, false, engine)
@@ -244,6 +245,90 @@ public class PtrAtomicsCodeGenTest {
         @Expect(body.contains("cmpxchg ptr %2, i8 0, i8 1 acq_rel acquire, align 1"), true)
         @Expect(body.contains("load atomic ptr, ptr %3 acquire, align 8"), true)
         @Expect(body.contains("cmpxchg ptr %3, ptr"), true)
+    }
+
+    @TestCase
+    public func wasmPointerArithmeticAndAtomicsUseOneTargetWord(): Unit {
+        let c = CGFixture(ptrAtomicsFixtureName)
+        let ptr = c.GetCPointerTy(c.GetInt32Ty())
+        let cell = c.GetCPointerTy(ptr)
+        let index = c.GetInt64Ty()
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cell, index]), ptr),
+            "pointer_arithmetic", packageName: ptrAtomicsFixtureName)
+        let base = fn.Param(cell, PtrAtomicsLoc(10))
+        let offset = fn.Param(index, PtrAtomicsLoc(10))
+        let entry = CGGroup(fn).Block()
+        let slot = entry.Allocate(c.GetRefTy(ptr), ptr)
+        slot.ReturnSlot()
+        let next = entry.Intrinsic(cell, IntrinsicKind.CPOINTER_ADD, args: [base, offset], inst: [ptr])
+        let order = entry.Constant(c.GetInt32Ty(), 2u64)
+        let loaded = entry.Intrinsic(ptr, IntrinsicKind.PTR_ATOMIC_LOAD, args: [next, order], inst: [ptr])
+        entry.Store(loaded, slot)
+        entry.Exit()
+        let text = EmitPtrAtomicsIR(c.pkg, [fn], arch: ArchType.WASM32)
+        @Expect(text.contains("ptrtoint ptr %0 to i32"))
+        @Expect(text.contains("trunc i64 %1 to i32"))
+        @Expect(text.contains("mul i32"))
+        @Expect(text.contains("inttoptr i32"))
+        @Expect(text.contains("acquire, align 4"))
+    }
+
+    @TestCase
+    public func wasmGenericAndAlignedPointerAccessUsesNativeOffsets(): Unit {
+        let c = CGFixture(ptrAtomicsFixtureName)
+        let t = c.GetGenericTy("T")
+        let generic = c.GetCPointerTy(t)
+        let pair = c.GetVArrayTy(c.GetInt32Ty(), 2u64)
+        let pairs = c.GetCPointerTy(pair)
+        let index = c.GetInt64Ty()
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([generic, pairs, index]), c.GetVoidTy()),
+            "pointer_copy", packageName: c.pkg.name, genericTypeParams: ArrayList<ArenaTypeRef>([t]))
+        let base = fn.Param(generic, PtrAtomicsLoc(10))
+        let aligned = fn.Param(pairs, PtrAtomicsLoc(10))
+        let offset = fn.Param(index, PtrAtomicsLoc(10))
+        let entry = CGGroup(fn).Block()
+        entry.Intrinsic(c.GetUIntNativeTy(), IntrinsicKind.ALIGN_OF, inst: [t])
+        let item = entry.Intrinsic(t, IntrinsicKind.CPOINTER_READ, args: [base, offset], inst: [t])
+        entry.Intrinsic(c.GetUnitTy(), IntrinsicKind.CPOINTER_WRITE, args: [base, offset, item], inst: [t])
+        let value = entry.Intrinsic(pair, IntrinsicKind.PTR_READ_ALIGNED, args: [aligned, offset], inst: [pair])
+        entry.Intrinsic(c.GetUnitTy(), IntrinsicKind.PTR_WRITE_ALIGNED, args: [aligned, offset, value], inst: [pair])
+        entry.Exit()
+        let text = EmitPtrAtomicsIR(c.pkg, [fn], arch: ArchType.WASM32)
+        @Expect(text.contains("phi i32 [ 4, %get_ref_align"))
+        @Expect(text.contains("ptr.read.offset = mul i32"))
+        @Expect(text.contains("ptr.write.offset = mul i32"))
+        @Expect(text.contains("@llvm.memcpy.p0.p0.i32("))
+        @Expect(!text.contains("@llvm.memcpy.p0.p0.i64("))
+    }
+
+    @TestCase
+    public func wasmGenericAtomicOptionBoxesOneReference(): Unit {
+        let c = CGFixture(ptrAtomicsFixtureName)
+        let t = c.GetGenericTy("T")
+        let opt = c.CreateEnumDef(c.pkg.name, "Maybe")
+        opt.AddGenericTypeParam(t)
+        opt.EnableAttr(Attribute.GENERIC)
+        let maybe = c.GetEnumTy(opt, ArrayList<ArenaTypeRef>([t]))
+        opt.SetType(maybe)
+        opt.AddCtor("Some", ArrayList<ArenaTypeRef>([t]))
+        opt.AddCtor("None", ArrayList<ArenaTypeRef>())
+        c.pkg.definitions.add(opt.id)
+        let box = c.CreateClassDef(c.pkg.name, "AtomicBox")
+        let boxTy = c.GetClassTy(box, ArrayList<ArenaTypeRef>())
+        box.SetType(boxTy)
+        box.AddField("value", maybe)
+        c.pkg.definitions.add(box.id)
+        let ref = c.GetRefTy(boxTy)
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([ref]), c.GetVoidTy()),
+            "load_option", packageName: c.pkg.name, genericTypeParams: ArrayList<ArenaTypeRef>([t]))
+        let obj = fn.Param(ref, PtrAtomicsLoc(10))
+        let entry = CGGroup(fn).Block()
+        let order = entry.Constant(c.GetInt32Ty(), 2u64)
+        entry.Intrinsic(maybe, IntrinsicKind.ATOMIC_LOAD, args: [obj, order], inst: [boxTy, maybe])
+        entry.Exit()
+        let text = EmitPtrAtomicsIR(c.pkg, [fn], arch: ArchType.WASM32)
+        @Expect(text.split("\n").any({ line => line.contains("call ptr addrspace(1) @llvm.cj.alloca.generic(") &&
+            line.contains(", i32 4)") }))
     }
 
     @TestCase

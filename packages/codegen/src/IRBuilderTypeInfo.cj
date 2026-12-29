@@ -212,6 +212,14 @@ extend IRBuilder2 {
         return GetSizeFromTypeInfo(CreateTypeInfo(baseType))
     }
 
+    internal func GetLayoutSize_Native(chirTy: ArenaTypeRef): LLVMValueRef {
+        return if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
+            GetLayoutSize_32(chirTy)
+        } else {
+            GetLayoutSize_64(chirTy)
+        }
+    }
+
     public func GetLayoutSize_64(chirTy: ArenaTypeRef): LLVMValueRef {
         let baseType = DeRef(chirTy)
         let cgType = cgMod.GetArenaCGType(baseType)
@@ -265,7 +273,7 @@ extend IRBuilder2 {
         if (!baseType.IsGeneric()) {
             let cgType = cgMod.GetArenaCGType(baseType)
             if (cgType.IsReference()) {
-                return unsafe { LLVMConstInt(targetType, GetPayloadOffset(), 0) }
+                return unsafe { LLVMConstInt(targetType, GetPtrSize(), 0) }
             }
             if (let Some(staticAlign) <- cgType.GetAlign()) {
                 return unsafe { LLVMConstInt(targetType, UInt64(staticAlign), 0) }
@@ -290,7 +298,7 @@ extend IRBuilder2 {
         SetInsertPoint(blocks[2])
         let alignPhi = CreatePHI(targetType)
         AddIncoming(alignPhi, ArrayList<LLVMValueRef>([
-            unsafe { LLVMConstInt(targetType, GetPayloadOffset(), 0) }, nonRefAlign]),
+            unsafe { LLVMConstInt(targetType, GetPtrSize(), 0) }, nonRefAlign]),
             ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
         return alignPhi
     }

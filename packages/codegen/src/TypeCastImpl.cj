@@ -440,10 +440,10 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
         let layout = targetArray.GetLLVMType()
         let tmp = irBuilder.CreateEntryAlloca(targetArray)
         if (irBuilder.IsTypeContainsRef(layout)) {
-            irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy),
+            irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_Native(targetTy),
                 untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
-            irBuilder.CopyNoRefOrMemCpy(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy))
+            irBuilder.CopyNoRefOrMemCpy(layout, tmp, sourceValue, irBuilder.GetLayoutSize_Native(targetTy))
         }
         return Some(tmp)
     } else if (sourceCGType.IsStaticStruct() && targetCGType.IsDynamicStruct()) {
@@ -466,13 +466,13 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
         let dataPtr = irBuilder.GetPayloadFromObject(sourceValue)
         if (irBuilder.IsTypeContainsRef(targetCGType.GetLLVMType())) {
             let args = ArrayList<LLVMValueRef>([
-                tmp, sourceValue, dataPtr, irBuilder.GetLayoutSize_64(targetTy)
+                tmp, sourceValue, dataPtr, irBuilder.GetLayoutSize_Native(targetTy)
             ])
             irBuilder.CallGCReadAgg(targetCGType.GetLayoutType(), args,
                 untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
             irBuilder.CopyNoRefOrMemCpy(targetCGType.GetLLVMType(), tmp, dataPtr,
-                irBuilder.GetLayoutSize_64(targetTy))
+                irBuilder.GetLayoutSize_Native(targetTy))
         }
         return Some(tmp)
     } else if (sourceCGType.IsDynamicClass() && targetCGType.IsStaticClass()) {

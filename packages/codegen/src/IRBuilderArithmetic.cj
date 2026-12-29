@@ -171,22 +171,18 @@ extend IRBuilder2 {
             let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
             let sizeOf2G: UInt64 = 2147483647u64
             let typeSize = cgMod.GetTypeSize(llvmTy)
-            var idx: UInt64 = 0u64
-            while (idx + sizeOf2G < typeSize) {
-                let dataPtr = CreateGEP(llvmTy, allocaInst,
-                    ArrayList<LLVMValueRef>([GetInt64(0), unsafe {
-                        LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), idx, 0)
-                    }]))
+            var offset = 0u64
+            var dataPtr = allocaInst
+            while (offset < typeSize) {
+                // Chunk sizes are in bytes, even for multi-byte VArray elements.
+                let chunk = min(sizeOf2G, typeSize - offset)
                 CreateMemSet(dataPtr, unsafe { LLVMConstInt(i8Type, 0u64, 0) },
-                    unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeOf2G, 0) }, align: 1u32)
-                idx += sizeOf2G
+                    GetSizeT(chunk), align: 1u32)
+                offset += chunk
+                if (offset < typeSize) {
+                    dataPtr = CreateGEP(i8Type, dataPtr, ArrayList<LLVMValueRef>([GetSizeT(chunk)]))
+                }
             }
-            let dataPtr = CreateGEP(llvmTy, allocaInst,
-                ArrayList<LLVMValueRef>([GetInt64(0), unsafe {
-                    LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), idx, 0)
-                }]))
-            CreateMemSet(dataPtr, unsafe { LLVMConstInt(i8Type, 0u64, 0) },
-                unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), typeSize - idx, 0) }, align: 1u32)
             return allocaInst
         }
         return unsafe { LLVMConstNull(llvmTy) }

@@ -48,10 +48,11 @@ private class FieldReorderFixture {
     }
 
     func WithModule(test: (CGModule) -> Unit, reflection!: Bool = false, debug!: Bool = false,
-        output!: OutputMode = OutputMode.EXECUTABLE, incremental!: Bool = false): Unit {
+        output!: OutputMode = OutputMode.EXECUTABLE, incremental!: Bool = false,
+        arch!: ArchType = ArchType.X86_64): Unit {
         let options = GlobalOptions()
-        options.target.arch = ArchType.X86_64
-        options.target.os = OSType.LINUX
+        options.target.arch = arch
+        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
         options.disableReflection = !reflection
         options.enableCompileDebug = debug
         options.enIncrementalCompilation = incremental
@@ -255,6 +256,28 @@ class FieldReorderLayoutTest {
         let bitmap = unsafe { LLVMGetOperand(initializer, UInt32(TypeInfoLayout.gctibIndex)) }
         @Assert(!unsafe { LLVMIsAConstantExpr(bitmap) }.isNull())
         @Expect(unsafe { LLVMConstIntGetZExtValue(LLVMGetOperand(bitmap, 0u32)) }, (1u64 << 63) | bits)
+    }
+
+    @TestCase
+    func wasmReflectionDescribesFourByteReferenceFields(): Unit {
+        let f = FieldReorderFixture()
+        let ref = f.decls.GetRefTy(f.decls.GetRawArrayTy(f.decls.GetInt64Ty()))
+        let record = f.Record("Pair", members: [ref, f.decls.GetIntNativeTy()], visibility: Attribute.PUBLIC)
+        f.WithModule({ module =>
+            let ti = module.GetArenaCGType(record).GetTypeInfo()
+            module.GenTypeInfo()
+            GenerateReflectionMetadata(module, f.part)
+            CheckOffsets(ti, 8, "[i32 0, i32 4]")
+            let reflect = LLVMGetGlobalMetadata(module.GetLLVMContext(), ti, "Reflection").getOrThrow()
+            let fields = LLVMGetMDNodeOperands(LLVMGetMDNodeOperands(reflect)[2])
+            @Assert(fields.size, 2)
+            for (i in 0..fields.size) {
+                let descriptor = LLVMGetMDNodeOperands(fields[i])
+                @Expect(unsafe { LLVMConstIntGetZExtValue(descriptor[0]) }, UInt64(i))
+                @Expect(LLVMGetMDStringValue(descriptor[1]).getOrThrow(), ["a", "b"][i])
+            }
+            @Assert(module.Verify())
+        }, reflection: true, arch: ArchType.WASM32)
     }
 
     @TestCase

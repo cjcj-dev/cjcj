@@ -216,9 +216,7 @@ extend IRBuilder2 {
                     unsafe { LLVMGetPointerAddressSpace(pointerType) } == 0u32) {
                     let boxedValueName = LLVMCStringToString(unsafe { LLVMGetValueName(boxedValue) }) ?? ""
                     temp = CreateEntryAlloca(elementType, name: boxedValueName + ".copied")
-                    let size = unsafe {
-                        LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
-                    }
+                    let size = GetSizeT(cgMod.GetTypeSize(elementType))
                     // A boxed value's payload is always in managed address space (1).
                     // Reference aggregates use the typed GC read; non-reference
                     // aggregates retain their managed addresses through typed copies.

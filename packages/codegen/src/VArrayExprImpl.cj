@@ -45,7 +45,7 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
     let varrayPtr = irBuilder.CreateEntryAlloca(llvmVArrayType, name: "varray")
     var idx: UInt64 = 0u64
     while (idx < varrayType.GetSize()) {
-        let indices = ArrayList<LLVMValueRef>([irBuilder.GetInt64(0), irBuilder.GetInt64(Int64(idx))])
+        let indices = ArrayList<LLVMValueRef>([irBuilder.GetInt32(0), irBuilder.GetSizeT(idx)])
         let elementPtr = irBuilder.CreateGEP(llvmVArrayType, varrayPtr, indices, name: "varray.idx${idx}E")
         let value = irBuilder.GetCGModule().GetMappedCGValue(varray.Operand(Int64(idx)))
         let elementPtrCGType = irBuilder.GetCGModule().GetArenaCGType(

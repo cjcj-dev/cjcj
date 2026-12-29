@@ -829,8 +829,7 @@ private func IsCoreObjectDef(def: ArenaDefinition): Bool {
 }
 
 private func SentinelI8Ptr(cgMod: CGModule, i8PtrType: LLVMTypeRef): LLVMValueRef {
-    let i64Type = unsafe { LLVMInt64TypeInContext(cgMod.GetLLVMContext().raw) }
-    return unsafe { LLVMConstIntToPtr(LLVMConstInt(i64Type, 1u64, 0), i8PtrType) }
+    return unsafe { LLVMConstIntToPtr(LLVMConstInt(cgMod.GetIntPtrType(), 1u64, 0), i8PtrType) }
 }
 
 private func TypeInfoAsI8Ptr(cgMod: CGModule, ty: ArenaTypeRef, i8PtrType: LLVMTypeRef): LLVMValueRef {

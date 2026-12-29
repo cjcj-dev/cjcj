@@ -69,7 +69,8 @@ public class LocalLoweringTargetTest {
                             case ModalWriteKind.ORDINARY => "llvm.cj.gcwrite.struct"
                             case _ => "llvm.cj.maybe.local.write.struct"
                         }
-                        @Expect(ir.DirectCalleeName(call), expected + ".p0.i64")
+                        let suffix = if (target.Is32BitPointer()) { ".p0.i32" } else { ".p0.i64" }
+                        @Expect(ir.DirectCalleeName(call), expected + suffix)
                     } else if (region) {
                         ir.CallIntrinsicFunction(unsafe { LLVMVoidTypeInContext(ir.GetLLVMContext().raw) },
                             "CJ_MCC_StartLocalRegion", ArrayList<CGValue>(), ArrayList<String>())

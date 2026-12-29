@@ -5,7 +5,7 @@ import std.sort.sort
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::option.GlobalOptions as OptionGlobalOptions
-import cjcj::option.MockMode
+import cjcj::option.{CompileTarget, MockMode, OutputMode}
 
 private let MAX_INLINE_NODE_NUMBER: Int64 = 32
 private let MAX_AUTO_INLINE_NODE_NUMBER: Int64 = 48
@@ -324,6 +324,14 @@ private func SortInlineFuncDecls(values: ArrayList<FuncDecl>): Unit {
     }, stable: true)
 }
 
+// A client can retain an optimized .cjo when the shared library is rebuilt.
+// Export the same candidate bodies and their transitive dependencies at every
+// optimization level. The consumer still decides whether to inline them.
+func UseAutomaticInlineExports(opts: OptionGlobalOptions): Bool {
+    return opts.IsCHIROptimizationLevelOverO2() || opts.outputMode == OutputMode.SHARED_LIB ||
+        (opts.outputMode == OutputMode.OBJ && opts.compileTarget == CompileTarget.SHARED_LIB)
+}
+
 public func CheckInlineFunctionsForPackages(pkgs: ArrayList<Package>, opts: OptionGlobalOptions): Unit {
     let importedInlineFunctions = RemoveImportedInlineFunctionDecls(pkgs)
     if (!opts.chirLLVM || opts.enableCompileTest || opts.enableHotReload || opts.mock == MockMode.ON) {
@@ -331,7 +339,7 @@ public func CheckInlineFunctionsForPackages(pkgs: ArrayList<Package>, opts: Opti
     }
     for (pkg in pkgs) {
         if (!pkg.TestAttr(Attribute.IMPORTED) && !pkg.isMacroPackage) {
-            CheckFuncDeclIsInline(pkg, automatic: opts.IsCHIROptimizationLevelOverO2())
+            CheckFuncDeclIsInline(pkg, automatic: UseAutomaticInlineExports(opts))
         }
     }
     for (pkg in pkgs) {

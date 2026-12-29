@@ -144,8 +144,7 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
         }
     }
     let arrayConstant = cgMod.GetOrCreateGlobalVariable(constVal, serialized, false)
-    let int64Type = unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let dataSize = unsafe { LLVMConstInt(int64Type, cgMod.GetTypeSize(LLVMGlobalGetValueType(arrayConstant)), 0) }
+    let dataSize = irBuilder.GetSizeT(cgMod.GetTypeSize(unsafe { LLVMGlobalGetValueType(arrayConstant) }))
     if (!arrayConstantElems.isEmpty() && elemType.GetSize().isSome() && !irBuilder.IsTypeContainsRef(elemLLVMType)) {
         // The immutable AS0 constant holds no managed slot and the RawArray is
         // freshly allocated, so its payload needs no GC barrier (ZGC
@@ -330,10 +329,7 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
                     irBuilder.CopyNativeAggregate(valueType, value.GetRawValue(), addr.GetRawValue())
                     return LLVMNullValue()
                 }
-                let size = unsafe {
-                    LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw),
-                        irBuilder.GetCGModule().GetTypeSize(valueType), 0)
-                }
+                let size = irBuilder.GetSizeT(irBuilder.GetCGModule().GetTypeSize(valueType))
                 irBuilder.CopyReferenceAggregateToNative(valueType, addr.GetRawValue(),
                     value.GetRawValue(), size)
                 return LLVMNullValue()
@@ -474,7 +470,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
     let dest = addr.GetRawValue()
     if (irBuilder.IsTypeContainsRef(aggregateType)) {
         let untrusted = irBuilder.IsUntrustedRefCHIRType(destCGType.GetOriginal())
-        let fieldSizeValue = irBuilder.GetInt64(fieldSize)
+        let fieldSizeValue = irBuilder.GetSizeT(UInt64(fieldSize))
         if (irBuilder.IsGlobalVariableBasePtr(dest)) {
             let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue,
                 untrustedRef: untrusted)
@@ -493,7 +489,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         // both records and byte-array enum layouts. A typed load/store sequence
         // can be folded back into an unproven memcpy when the source is an
         // opaque by-pointer argument.
-        return Some(irBuilder.CopyNoRefOrMemCpy(aggregateType, dest, raw, irBuilder.GetInt64(fieldSize)))
+        return Some(irBuilder.CopyNoRefOrMemCpy(aggregateType, dest, raw, irBuilder.GetSizeT(UInt64(fieldSize))))
     }
     return Some(LLVMNullValue())
 }
@@ -506,7 +502,7 @@ private func TryStoreStaticAggregateValueForAddress(irBuilder: IRBuilder2, store
     let addrCGType = addr.GetCGType() ?? return None
     let destCGType = addrCGType.GetPointeeCGType() ?? return None
     let aggregateType = destCGType.GetLLVMType()
-    let fieldSizeValue = irBuilder.GetInt64(destCGType.GetSize() ?? 0)
+    let fieldSizeValue = irBuilder.GetSizeT(UInt64(destCGType.GetSize() ?? 0))
     let storedType = unsafe { LLVMTypeOf(storedValue) }
     let source = if (IsPointerLLVMType(storedType)) {
         irBuilder.ReadManagedAggregateSourceIfNeeded(storedValue, aggregateType, fieldSizeValue,
@@ -764,9 +760,7 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
         return irBuilder.CreateStore(rawElementValue, elementPtr)
     }
     let size = if (let Some(elementSize) <- elementCGType.GetSize()) { elementSize } else { 0 }
-    let sizeValue = unsafe {
-        LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(size), 0)
-    }
+    let sizeValue = irBuilder.GetSizeT(UInt64(size))
     if (irBuilder.IsTypeContainsRef(elementType)) {
         let source = irBuilder.ReadManagedAggregateSourceIfNeeded(rawElementValue, elementType, sizeValue,
             untrustedRef: irBuilder.IsUntrustedRefCHIRType(elementCGType.GetOriginal()))

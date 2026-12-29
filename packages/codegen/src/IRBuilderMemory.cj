@@ -470,6 +470,9 @@ extend IRBuilder2 {
             return false
         }
         var current = pointer
+        // Reject negative and wrapping offsets in the target's GEP index width.
+        // Otherwise a backwards GEP into the header can look like fresh payload.
+        let maxOffset = if (GetPtrSize() == 4u64) { UInt64(Int32.Max) } else { UInt64(Int64.Max) }
         var totalOffset: UInt64 = 0u64
         var depth: Int64 = 0
         while (!current.isNull() && depth < 16) {
@@ -496,7 +499,7 @@ extend IRBuilder2 {
                         }
                         let field = UInt32(idxVal)
                         let fieldOffset = cgMod.GetOffsetOfElement(element, field)
-                        if (fieldOffset > UInt64(Int64.Max) - totalOffset) {
+                        if (fieldOffset > maxOffset - totalOffset) {
                             return false
                         }
                         totalOffset += fieldOffset
@@ -509,11 +512,11 @@ extend IRBuilder2 {
                             }
                             element = unsafe { LLVMGetElementType(element) }
                         }
-                        if (idxVal > UInt64(Int64.Max)) {
+                        if (idxVal > maxOffset) {
                             return false
                         }
                         let elemSize = cgMod.GetTypeSize(element)
-                        if (elemSize > 0u64 && idxVal > (UInt64(Int64.Max) - totalOffset) / elemSize) {
+                        if (elemSize > 0u64 && idxVal > (maxOffset - totalOffset) / elemSize) {
                             return false
                         }
                         totalOffset += elemSize * idxVal
@@ -542,19 +545,20 @@ extend IRBuilder2 {
             IsFreshHeapAllocPayloadPointer(pointer)) {
             return LLVMNullValue()
         }
-        return unsafe { LLVMBuildMemSet(builder.raw, pointer, value, len, GetAddressAlignment(pointer)) }
+        return unsafe { LLVMBuildMemSet(builder.raw, pointer, value, CreateZExtOrTrunc(len, GetSizetLLVMType()),
+            GetAddressAlignment(pointer)) }
     }
 
     public func CreateMemCpy(dest: LLVMValueRef, _: UInt32, src: LLVMValueRef, _: UInt32,
         size: LLVMValueRef): LLVMValueRef {
         return unsafe { LLVMBuildMemCpy(builder.raw, dest, GetAddressAlignment(dest),
-            src, GetAddressAlignment(src), size) }
+            src, GetAddressAlignment(src), CreateZExtOrTrunc(size, GetSizetLLVMType())) }
     }
 
     public func CreateMemMove(dest: LLVMValueRef, _: UInt32, src: LLVMValueRef, _: UInt32,
         size: LLVMValueRef): LLVMValueRef {
         return unsafe { LLVMBuildMemMove(builder.raw, dest, GetAddressAlignment(dest),
-            src, GetAddressAlignment(src), size) }
+            src, GetAddressAlignment(src), CreateZExtOrTrunc(size, GetSizetLLVMType())) }
     }
 
     // A fresh Wasm box has an eight-byte header on a four-byte-pointer machine.
@@ -588,6 +592,7 @@ extend IRBuilder2 {
         }
         let align = GetAddressAlignment(dest)
         let zero = unsafe { LLVMConstInt(i8Type, 0u64, 0) }
+        // llvm.cj.memset has a fixed i64 length, unlike llvm.memset.
         // CJSpecificOpt.cpp removes dead allocas initialized by cj.memset
         // before lowering the remaining calls to llvm.memset.
         let callee = GetOrInsertIntrinsicDeclaration(CJ_MEMSET_INTRINSIC_NAME, overloadedTypes)
@@ -623,9 +628,7 @@ extend IRBuilder2 {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let pointerType = unsafe { LLVMPointerType(i8Type, 0u32) }
         let dest = CreateBitCast(addr, pointerType, name: "memset.addr")
-        let len = unsafe {
-            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(allocatedType), 0)
-        }
+        let len = GetSizeT(cgMod.GetTypeSize(allocatedType))
         let align = cgMod.GetABITypeAlignment(allocatedType)
         let result = CreateMemSet(dest, unsafe { LLVMConstInt(i8Type, 0u64, 0) }, len, align: align)
 
@@ -661,9 +664,17 @@ extend IRBuilder2 {
         if (indices.isEmpty()) {
             return pointer
         }
+        // Language indices and bounds checks can be i64 even on wasm32. Narrow
+        // only at address formation, leaving the caller's operands intact.
+        let addressIndices = if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
+            let native = ArrayList<LLVMValueRef>(indices.size)
+            let word = GetSizetLLVMType()
+            for (index in indices) { native.add(CreateSExtOrTrunc(index, word)) }
+            native
+        } else { indices }
         var result = LLVMNullValue()
         try (nameCString = InstructionName(name)) {
-            let idxPtr = operands.Copy(indices)
+            let idxPtr = operands.Copy(addressIndices)
             let count = UInt32(indices.size)
             result = if (inBounds) {
                 unsafe { LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr, count, nameCString.value) }
@@ -1004,7 +1015,7 @@ extend IRBuilder2 {
         let typedPayload = CreateBitCast(payload, payloadType, name: "generic.payload")
         if ((valueCGType.IsStructType() || valueCGType.IsVArrayType()) &&
             IsTypeContainsRef(valueCGType.GetLLVMType())) {
-            let size = GetInt64(Int64(cgMod.GetTypeSize(valueCGType.GetLLVMType())))
+            let size = GetSizeT(cgMod.GetTypeSize(valueCGType.GetLLVMType()))
             CallGCWriteAgg(valueCGType.GetLayoutType(),
                 ArrayList<LLVMValueRef>([objectValue, typedPayload, sourceValue, size]),
                 untrustedRef: Some(IsUntrustedRefCHIRType(valueTy)), writeKind: writeKind)
@@ -1029,10 +1040,7 @@ extend IRBuilder2 {
                 StoreAggregateArgToSlot(storedValue, tmp)
                 tmp
             }
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw),
-                    cgMod.GetTypeSize(valueCGType.GetLLVMType()), 0)
-            }
+            let size = GetSizeT(cgMod.GetTypeSize(valueCGType.GetLLVMType()))
             CallGCWriteAgg(valueCGType.GetLayoutType(),
                 ArrayList<LLVMValueRef>([objectValue, typedPayload, sourcePtr, size]),
                 untrustedRef: Some(IsUntrustedRefCHIRType(valueTy)), writeKind: writeKind)
