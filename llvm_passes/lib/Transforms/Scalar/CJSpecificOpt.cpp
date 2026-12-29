@@ -18,7 +18,9 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/TargetParser/Triple.h"
+#include <array>
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -66,6 +68,13 @@ extern cl::opt<bool> EnableConfigObfConst;
 
 STATISTIC(NumLocalAliases, "Number of local ti/tt aliases created");
 STATISTIC(NumUsesRewritten, "Number of constant uses redirected to aliases");
+STATISTIC(NumTIGOTCells, "Number of lazy TypeInfo GOT cells created");
+STATISTIC(NumTIGOTHitsCached,
+          "Number of constant-key GetOrCreateTypeInfo calls cached via GOT");
+STATISTIC(NumTIGOTCallsCSEd,
+          "Number of duplicate constant-key GetOrCreateTypeInfo calls CSE'd");
+STATISTIC(NumMetaCallsCSEd,
+          "Number of intra-block duplicate metadata calls CSE'd");
 
 static cl::opt<bool>
     DisableDeadAllocaElimination("disable-dead-alloca-elimination", cl::Hidden,
@@ -80,6 +89,16 @@ static cl::opt<bool> EnableCJInlineIsSubType(
     "cj-inline-is-subtype", cl::Hidden, cl::init(true),
     cl::desc("Inline the non-null pointer equality fast path before "
              "CJ_MCC_IsSubType calls"));
+
+static cl::opt<bool> EnableCJTIGOTCache(
+    "cj-ti-got-cache", cl::Hidden, cl::init(true),
+    cl::desc("Cache constant-key CJ_MCC_GetOrCreateTypeInfo calls in "
+             "module-private lazy GOT pointer cells"));
+
+static cl::opt<bool> EnableCJMetaCSE(
+    "cj-meta-cse", cl::Hidden, cl::init(true),
+    cl::desc("Eliminate duplicate constant-key GetOrCreateTypeInfo and "
+             "intra-block GetMethodOuterTI/GetMTable metadata calls"));
 
 static cl::opt<bool> EnableCJFoldSelfOuterTI(
     "cj-fold-self-outer-ti", cl::Hidden, cl::init(true),
@@ -912,7 +931,13 @@ static bool isPlainMetadataCall(CallInst &CI, StringRef Name,
       for (Attribute A : AL.getAttributes(Index)) {
         if (Index != AttributeList::FunctionIndex) {
           if (!A.hasAttribute(Attribute::NoUndef) &&
-              !A.hasAttribute(Attribute::NonNull))
+              !A.hasAttribute(Attribute::NonNull) &&
+              !A.hasAttribute(Attribute::Alignment) &&
+              !A.hasAttribute(Attribute::Dereferenceable) &&
+              !A.hasAttribute(Attribute::DereferenceableOrNull) &&
+              !A.hasAttribute(Attribute::ReadOnly) &&
+              !A.hasAttribute(Attribute::NoFree) &&
+              !A.hasAttribute(Attribute::Captures))
             return false;
           continue;
         }
@@ -996,6 +1021,122 @@ static bool foldSelfMethodOuterTI(Function &F) {
       CI->replaceAllUsesWith(Arg0);
       CI->eraseFromParent();
       Changed = true;
+    }
+  }
+  return Changed;
+}
+
+// Intra-block CSE for identical CJ_MCC_GetMethodOuterTI and CJ_MCC_GetMTable
+// calls with no intervening synchronizing instruction or arbitrary call that
+// could load/unload dynamic extensions.
+static bool cseIntraBlockMetadataCalls(Function &F) {
+  if (!EnableCJMetaCSE || CangjieLTOPreOpt)
+    return false;
+  LLVMContext &C = F.getContext();
+  Type *PtrTy = PointerType::get(C, 0);
+  auto *MTy = FunctionType::get(PtrTy, {PtrTy, PtrTy}, false);
+  auto *OTy =
+      FunctionType::get(PtrTy, {PtrTy, PtrTy, Type::getInt64Ty(C)}, false);
+  auto *GTy =
+      FunctionType::get(PtrTy, {PtrTy, Type::getInt32Ty(C), PtrTy}, false);
+
+  auto IsBenignMetadataOrLeafCall = [&](CallInst &CI) -> bool {
+    if (isa<DbgInfoIntrinsic>(&CI) || isInlineLeafIntrinsic(CI))
+      return true;
+    if (isPlainMetadataCall(CI, "CJ_MCC_GetOrCreateTypeInfo", GTy))
+      return true;
+    Function *Callee = CI.getCalledFunction();
+    if (!Callee || !Callee->isDeclaration() ||
+        !Callee->hasFnAttribute("cj-runtime") ||
+        !Callee->hasFnAttribute("gc-leaf-function"))
+      return false;
+    StringRef Name = Callee->getName();
+    return Name == "CJ_MCC_IsSubType" || Name == "CJ_MCC_UpdateVMT" ||
+           Name == "CJ_MCC_GetMTableAndOuterTI";
+  };
+
+  bool Changed = false;
+  for (BasicBlock &BB : F) {
+    SmallDenseMap<std::tuple<Value *, Value *, Value *>, CallInst *, 8>
+        SeenOuterTI;
+    SmallDenseMap<std::pair<Value *, Value *>, CallInst *, 8> SeenMTable;
+
+    for (auto It = BB.begin(); It != BB.end();) {
+      Instruction &I = *It++;
+      if (I.isAtomic() || I.isVolatile() || isa<FenceInst>(&I)) {
+        SeenOuterTI.clear();
+        SeenMTable.clear();
+        continue;
+      }
+      auto *CB = dyn_cast<CallBase>(&I);
+      if (!CB)
+        continue;
+      auto *CI = dyn_cast<CallInst>(CB);
+      if (!CI) {
+        SeenOuterTI.clear();
+        SeenMTable.clear();
+        continue;
+      }
+      if (!CI->isConvergent() &&
+          isPlainMetadataCall(*CI, "CJ_MCC_GetMethodOuterTI", OTy)) {
+        Function *Callee = CI->getCalledFunction();
+        if (Callee && !Callee->isInterposable()) {
+          Value *A0 = CI->getArgOperand(0);
+          Value *A1 = CI->getArgOperand(1);
+          Value *A2 = CI->getArgOperand(2);
+          if (!isa<UndefValue>(A0) && !isa<UndefValue>(A1) &&
+              !isa<UndefValue>(A2)) {
+            auto Key = std::make_tuple(A0, A1, A2);
+            auto [EntryIt, Inserted] = SeenOuterTI.try_emplace(Key, CI);
+            if (!Inserted) {
+              CallInst *Prev = EntryIt->second;
+              IRBuilder<> FB(Prev);
+              FB.SetCurrentDebugLocation(Prev->getDebugLoc());
+              for (unsigned Op = 0; Op != 3; ++Op) {
+                Value *Arg = Prev->getArgOperand(Op);
+                if (!isGuaranteedNotToBeUndefOrPoison(Arg))
+                  Prev->setArgOperand(Op, FB.CreateFreeze(Arg, "meta.arg"));
+              }
+              CI->replaceAllUsesWith(Prev);
+              CI->eraseFromParent();
+              ++NumMetaCallsCSEd;
+              Changed = true;
+            }
+          }
+          continue;
+        }
+      }
+      if (!CI->isConvergent() &&
+          isPlainMetadataCall(*CI, "CJ_MCC_GetMTable", MTy)) {
+        Function *Callee = CI->getCalledFunction();
+        if (Callee && !Callee->isInterposable()) {
+          Value *A0 = CI->getArgOperand(0);
+          Value *A1 = CI->getArgOperand(1);
+          if (!isa<UndefValue>(A0) && !isa<UndefValue>(A1)) {
+            auto Key = std::make_pair(A0, A1);
+            auto [EntryIt, Inserted] = SeenMTable.try_emplace(Key, CI);
+            if (!Inserted) {
+              CallInst *Prev = EntryIt->second;
+              IRBuilder<> FB(Prev);
+              FB.SetCurrentDebugLocation(Prev->getDebugLoc());
+              for (unsigned Op = 0; Op != 2; ++Op) {
+                Value *Arg = Prev->getArgOperand(Op);
+                if (!isGuaranteedNotToBeUndefOrPoison(Arg))
+                  Prev->setArgOperand(Op, FB.CreateFreeze(Arg, "meta.arg"));
+              }
+              CI->replaceAllUsesWith(Prev);
+              CI->eraseFromParent();
+              ++NumMetaCallsCSEd;
+              Changed = true;
+            }
+          }
+          continue;
+        }
+      }
+      if (!IsBenignMetadataOrLeafCall(*CI)) {
+        SeenOuterTI.clear();
+        SeenMTable.clear();
+      }
     }
   }
   return Changed;
@@ -1354,7 +1495,830 @@ static bool inlineIsSubTypeFastPath(Function &F) {
   return true;
 }
 
-static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
+namespace {
+constexpr uint32_t MaxTIGOTArgs = 4;
+
+struct TIGOTKey {
+  const GlobalValue *TT = nullptr;
+  uint32_t NumArgs = 0;
+  std::array<const GlobalValue *, MaxTIGOTArgs> Args = {
+      nullptr, nullptr, nullptr, nullptr};
+
+  bool operator==(const TIGOTKey &Other) const {
+    return TT == Other.TT && NumArgs == Other.NumArgs && Args == Other.Args;
+  }
+};
+
+struct TIGOTKeyInfo {
+  static TIGOTKey getEmptyKey() {
+    TIGOTKey K;
+    K.NumArgs = ~0u;
+    return K;
+  }
+  static TIGOTKey getTombstoneKey() {
+    TIGOTKey K;
+    K.NumArgs = ~0u - 1u;
+    return K;
+  }
+  static unsigned getHashValue(const TIGOTKey &K) {
+    return static_cast<unsigned>(
+        hash_combine(K.TT, K.NumArgs, K.Args[0], K.Args[1], K.Args[2],
+                     K.Args[3]));
+  }
+  static bool isEqual(const TIGOTKey &LHS, const TIGOTKey &RHS) {
+    return LHS == RHS;
+  }
+};
+
+using TIGOTCellMap = DenseMap<TIGOTKey, GlobalVariable *, TIGOTKeyInfo>;
+} // namespace
+
+static const GlobalValue *canonicalizeTIGlobal(const Value *V) {
+  if (!V)
+    return nullptr;
+  V = V->stripPointerCasts();
+  if (auto *GA = dyn_cast<GlobalAlias>(V)) {
+    if (const GlobalObject *Obj = GA->getAliaseeObject())
+      V = Obj;
+  }
+  if (isa<GlobalVariable, GlobalAlias>(V))
+    return cast<GlobalValue>(V);
+  return nullptr;
+}
+
+// Extract a link-time constant pointer argument (GlobalVariable/GlobalAlias or
+// null) occupying the 8-byte slot at RelOff within constant C.
+static std::optional<const GlobalValue *>
+extractConstArgPtrAtOffset(const Constant *C, uint64_t RelOff,
+                           const DataLayout &DL) {
+  constexpr uint64_t PtrSize = 8;
+  if (!C || isa<UndefValue, PoisonValue>(C))
+    return std::nullopt;
+  Type *Ty = C->getType();
+  if (!Ty->isSized())
+    return std::nullopt;
+  uint64_t Size = DL.getTypeStoreSize(Ty).getFixedValue();
+  if (RelOff + PtrSize > Size)
+    return std::nullopt;
+
+  if (isa<ConstantAggregateZero>(C))
+    return nullptr;
+  if (RelOff == 0 && Size == PtrSize) {
+    if (isa<ConstantPointerNull>(C))
+      return nullptr;
+    if (auto *CI = dyn_cast<ConstantInt>(C)) {
+      if (CI->isZero())
+        return nullptr;
+      return std::nullopt;
+    }
+    if (Ty->isPointerTy()) {
+      if (const GlobalValue *GV = canonicalizeTIGlobal(C))
+        return GV;
+      return std::nullopt;
+    }
+  }
+  if (auto *CA = dyn_cast<ConstantArray>(C)) {
+    Type *ElemTy = CA->getType()->getElementType();
+    uint64_t ElemStride = DL.getTypeAllocSize(ElemTy).getFixedValue();
+    if (ElemStride == 0)
+      return std::nullopt;
+    uint64_t Idx = RelOff / ElemStride;
+    if (Idx >= CA->getNumOperands())
+      return std::nullopt;
+    return extractConstArgPtrAtOffset(CA->getOperand(Idx),
+                                      RelOff - Idx * ElemStride, DL);
+  }
+  if (auto *CS = dyn_cast<ConstantStruct>(C)) {
+    const StructLayout *SL = DL.getStructLayout(CS->getType());
+    unsigned Idx = SL->getElementContainingOffset(RelOff);
+    uint64_t ElemOff = SL->getElementOffset(Idx);
+    return extractConstArgPtrAtOffset(CS->getOperand(Idx), RelOff - ElemOff,
+                                      DL);
+  }
+  if (auto *CDS = dyn_cast<ConstantDataSequential>(C)) {
+    if (CDS->isNullValue())
+      return nullptr;
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+static uint64_t hashTIGOTKeyDeterministic(const TIGOTKey &Key) {
+  auto MixStr = [](uint64_t H, StringRef S) {
+    for (unsigned char Ch : S) {
+      H ^= Ch;
+      H *= 1099511628211ULL;
+    }
+    H ^= 0xffULL;
+    H *= 1099511628211ULL;
+    return H;
+  };
+  uint64_t H = 14695981039346656037ULL;
+  H = MixStr(H, Key.TT ? Key.TT->getName() : StringRef("<null>"));
+  H ^= Key.NumArgs;
+  H *= 1099511628211ULL;
+  for (uint32_t I = 0; I != Key.NumArgs; ++I) {
+    H = MixStr(H, Key.Args[I] ? Key.Args[I]->getName() : StringRef("<null>"));
+  }
+  return H;
+}
+
+static GlobalVariable *getOrCreateTIGOTCell(Module &M, const TIGOTKey &Key,
+                                            TIGOTCellMap &Cells) {
+  auto It = Cells.find(Key);
+  if (It != Cells.end())
+    return It->second;
+  Type *PtrTy = PointerType::get(M.getContext(), 0);
+  std::string BaseName =
+      "__cj_tigot_" + utohexstr(hashTIGOTKeyDeterministic(Key), /*Lower=*/true);
+  auto *Cell = new GlobalVariable(M, PtrTy, /*isConstant=*/false,
+                                  GlobalValue::InternalLinkage,
+                                  ConstantPointerNull::get(PtrTy), BaseName);
+  Cell->setAlignment(Align(8));
+  Cell->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
+  Cells.try_emplace(Key, Cell);
+  ++NumTIGOTCells;
+  return Cell;
+}
+
+// Cache constant-key CJ_MCC_GetOrCreateTypeInfo(TT, n, ArgsPtr) calls in
+// module-private lazy GOT cells (acquire load fast path, cold release-store
+// slow path) and CSE dominating duplicates with identical constant keys.
+// Soundness:
+//  - Canonical TypeInfos for constant GlobalValue templates + constant
+//    GlobalValue/null arguments are immutable for the lifetime of the module
+//    holding the internal GOT cell.
+//  - Skip native-interface-fn callbacks so recursive timBuildNewTypeInfo
+//    layout queries never publish an unfinished TypeInfo shell.
+//  - Benign first-call concurrent double-init writes the identical canonical
+//    pointer; acquire/release ordering publishes the initialized TypeInfo.
+static bool cacheConstantTypeInfoCalls(Function &F, TIGOTCellMap &Cells) {
+  if (!EnableCJTIGOTCache && !EnableCJMetaCSE)
+    return false;
+  if (F.hasFnAttribute("native-interface-fn"))
+    return false;
+
+  Module &M = *F.getParent();
+  const DataLayout &DL = M.getDataLayout();
+  const Triple TT(M.getTargetTriple());
+  if (DL.getPointerSize() != 8 || DL.getAllocaAddrSpace() != 0 ||
+      TT.isArch32Bit() || TT.isWasm())
+    return false;
+
+  LLVMContext &C = F.getContext();
+  Type *PtrTy = PointerType::get(C, 0);
+  auto *GTy =
+      FunctionType::get(PtrTy, {PtrTy, Type::getInt32Ty(C), PtrTy}, false);
+
+  struct WriteRecord {
+    int64_t Offset = 0;
+    uint64_t Size = 0;
+    Instruction *Inst = nullptr;
+    bool UnknownRange = false;
+  };
+
+  struct TIQueryKey {
+    const Value *TT = nullptr;
+    uint32_t NumArgs = 0;
+    std::array<const Value *, MaxTIGOTArgs> Args = {
+        nullptr, nullptr, nullptr, nullptr};
+
+    bool operator==(const TIQueryKey &Other) const {
+      return TT == Other.TT && NumArgs == Other.NumArgs && Args == Other.Args;
+    }
+  };
+
+  struct TIQueryKeyInfo {
+    static TIQueryKey getEmptyKey() {
+      TIQueryKey K;
+      K.NumArgs = ~0u;
+      return K;
+    }
+    static TIQueryKey getTombstoneKey() {
+      TIQueryKey K;
+      K.NumArgs = ~0u - 1u;
+      return K;
+    }
+    static unsigned getHashValue(const TIQueryKey &K) {
+      return static_cast<unsigned>(
+          hash_combine(K.TT, K.NumArgs, K.Args[0], K.Args[1], K.Args[2],
+                       K.Args[3]));
+    }
+    static bool isEqual(const TIQueryKey &LHS, const TIQueryKey &RHS) {
+      return LHS == RHS;
+    }
+  };
+
+  struct Candidate {
+    CallInst *CI = nullptr;
+    TIQueryKey QueryKey;
+    TIGOTKey GOTKey;
+    bool IsAllConstant = false;
+    SmallVector<StoreInst *, 4> SinkableStores;
+    bool CanSinkStores = false;
+    unsigned DFSNumIn = 0;
+    unsigned InstOrder = 0;
+  };
+
+  std::optional<DominatorTree> DT;
+  auto getDT = [&]() -> DominatorTree & {
+    if (!DT) {
+      DT.emplace(F);
+      DT->updateDFSNumbers();
+    }
+    return *DT;
+  };
+
+  auto NormalizeSlotValue = [&](const Value *V, bool &IsConst,
+                                const GlobalValue *&ConstGV) -> const Value * {
+    IsConst = false;
+    ConstGV = nullptr;
+    if (!V || isa<UndefValue, PoisonValue>(V))
+      return nullptr;
+    V = V->stripPointerCasts();
+    if (isa<ConstantPointerNull>(V)) {
+      IsConst = true;
+      ConstGV = nullptr;
+      return ConstantPointerNull::get(cast<PointerType>(PtrTy));
+    }
+    if (auto *CI = dyn_cast<ConstantInt>(V)) {
+      if (CI->getBitWidth() == 64 && CI->isZero()) {
+        IsConst = true;
+        ConstGV = nullptr;
+        return ConstantPointerNull::get(cast<PointerType>(PtrTy));
+      }
+      return nullptr;
+    }
+    if (const GlobalValue *GV = canonicalizeTIGlobal(V)) {
+      IsConst = true;
+      ConstGV = GV;
+      return GV;
+    }
+    if (V->getType()->isPointerTy())
+      return V;
+    return nullptr;
+  };
+
+  auto ExtractFromWrite = [&](const WriteRecord &W, int64_t SlotOff,
+                              bool &IsConst,
+                              const GlobalValue *&ConstGV) -> const Value * {
+    constexpr uint64_t PtrSize = 8;
+    IsConst = false;
+    ConstGV = nullptr;
+    if (W.UnknownRange || SlotOff < W.Offset ||
+        uint64_t(SlotOff - W.Offset) + PtrSize > W.Size)
+      return nullptr;
+    uint64_t RelOff = static_cast<uint64_t>(SlotOff - W.Offset);
+    if (auto *SI = dyn_cast<StoreInst>(W.Inst)) {
+      Value *Val = SI->getValueOperand();
+      if (RelOff == 0 && W.Size == PtrSize)
+        return NormalizeSlotValue(Val, IsConst, ConstGV);
+      if (auto *ValC = dyn_cast<Constant>(Val)) {
+        auto Elem = extractConstArgPtrAtOffset(ValC, RelOff, DL);
+        if (!Elem)
+          return nullptr;
+        IsConst = true;
+        ConstGV = *Elem;
+        return *Elem ? static_cast<const Value *>(*Elem)
+                     : ConstantPointerNull::get(cast<PointerType>(PtrTy));
+      }
+      return nullptr;
+    }
+    if (auto *MCI = dyn_cast<MemCpyInst>(W.Inst)) {
+      int64_t SrcBaseOff = 0;
+      Value *SrcBase =
+          GetPointerBaseWithConstantOffset(MCI->getRawSource(), SrcBaseOff, DL);
+      auto *SrcGV = dyn_cast_or_null<GlobalVariable>(SrcBase);
+      if (!SrcGV || !SrcGV->isConstant() || !SrcGV->hasDefinitiveInitializer() ||
+          SrcBaseOff < 0)
+        return nullptr;
+      auto Elem = extractConstArgPtrAtOffset(
+          SrcGV->getInitializer(), static_cast<uint64_t>(SrcBaseOff) + RelOff,
+          DL);
+      if (!Elem)
+        return nullptr;
+      IsConst = true;
+      ConstGV = *Elem;
+      return *Elem ? static_cast<const Value *>(*Elem)
+                   : ConstantPointerNull::get(cast<PointerType>(PtrTy));
+    }
+    return nullptr;
+  };
+
+  auto WriteOverlapsSlot = [](const WriteRecord &W, int64_t SlotOff) -> bool {
+    constexpr uint64_t PtrSize = 8;
+    if (W.UnknownRange)
+      return true;
+    int64_t SlotEnd = SlotOff + static_cast<int64_t>(PtrSize);
+    if (SlotEnd <= W.Offset)
+      return false;
+    uint64_t WEnd =
+        (W.Size > static_cast<uint64_t>(INT64_MAX - W.Offset))
+            ? static_cast<uint64_t>(INT64_MAX)
+            : static_cast<uint64_t>(W.Offset) + W.Size;
+    return static_cast<uint64_t>(SlotOff) < WEnd;
+  };
+
+  SmallVector<Candidate, 8> Candidates;
+  for (BasicBlock &BB : F) {
+    unsigned InstOrder = 0;
+    for (Instruction &I : BB) {
+      ++InstOrder;
+      auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI || CI->isConvergent() || CI->use_empty() ||
+          !isPlainMetadataCall(*CI, "CJ_MCC_GetOrCreateTypeInfo", GTy))
+        continue;
+      Function *Callee = CI->getCalledFunction();
+      if (!Callee || Callee->isInterposable())
+        continue;
+
+      Value *RawTT = CI->getArgOperand(0);
+      if (isa<UndefValue, PoisonValue>(RawTT))
+        continue;
+      const GlobalValue *TTGV = canonicalizeTIGlobal(RawTT);
+      const Value *NormTT = TTGV ? static_cast<const Value *>(TTGV)
+                                 : RawTT->stripPointerCasts();
+
+      auto *NumArgsCI = dyn_cast<ConstantInt>(CI->getArgOperand(1));
+      if (!NumArgsCI || NumArgsCI->isNegative())
+        continue;
+      uint64_t N64 = NumArgsCI->getZExtValue();
+      if (N64 < 1 || N64 > MaxTIGOTArgs)
+        continue;
+      uint32_t N = static_cast<uint32_t>(N64);
+
+      Value *ArgsPtr = CI->getArgOperand(2);
+      int64_t BaseOff = 0;
+      Value *Base = GetPointerBaseWithConstantOffset(ArgsPtr, BaseOff, DL);
+      if (!Base || BaseOff < 0)
+        continue;
+
+      TIQueryKey QKey;
+      QKey.TT = NormTT;
+      QKey.NumArgs = N;
+      TIGOTKey GKey;
+      GKey.TT = TTGV;
+      GKey.NumArgs = N;
+      bool AllConst = (TTGV != nullptr);
+
+      // Case 1: ArgsPtr points directly into a constant GlobalVariable.
+      if (auto *ArgsGV = dyn_cast<GlobalVariable>(Base)) {
+        if (!ArgsGV->isConstant() || !ArgsGV->hasDefinitiveInitializer())
+          continue;
+        bool Valid = true;
+        for (uint32_t K = 0; K != N; ++K) {
+          auto Elem = extractConstArgPtrAtOffset(
+              ArgsGV->getInitializer(),
+              static_cast<uint64_t>(BaseOff) + uint64_t(K) * 8, DL);
+          if (!Elem) {
+            Valid = false;
+            break;
+          }
+          GKey.Args[K] = *Elem;
+          QKey.Args[K] = *Elem ? static_cast<const Value *>(*Elem)
+                               : ConstantPointerNull::get(
+                                     cast<PointerType>(PtrTy));
+        }
+        if (Valid) {
+          Candidate Cand;
+          Cand.CI = CI;
+          Cand.QueryKey = QKey;
+          Cand.GOTKey = GKey;
+          Cand.IsAllConstant = AllConst;
+          Cand.InstOrder = InstOrder;
+          Candidates.push_back(std::move(Cand));
+        }
+        continue;
+      }
+
+      // Case 2: ArgsPtr points into a non-escaping static local alloca.
+      auto *AI = dyn_cast<AllocaInst>(Base);
+      if (!AI || !AI->isStaticAlloca())
+        continue;
+      std::optional<TypeSize> AllocSz = AI->getAllocationSize(DL);
+      if (!AllocSz || AllocSz->isScalable() ||
+          static_cast<uint64_t>(BaseOff) + uint64_t(N) * 8 >
+              AllocSz->getFixedValue())
+        continue;
+
+      // Prove AI never escapes and collect the complete set of writes and
+      // lifetime markers touching AI.
+      SmallVector<std::pair<Value *, int64_t>, 8> Work;
+      SmallPtrSet<Value *, 8> Visited;
+      SmallDenseMap<Instruction *, WriteRecord, 8> Writes;
+      SmallVector<IntrinsicInst *, 4> Lifetimes;
+      bool EscapesOrUnknown = false;
+      bool HasOtherReader = false;
+      unsigned GetOrCreateUsers = 0;
+
+      Work.emplace_back(AI, 0);
+      Visited.insert(AI);
+      while (!Work.empty() && !EscapesOrUnknown) {
+        auto [Ptr, Off] = Work.pop_back_val();
+        for (User *U : Ptr->users()) {
+          auto *UI = dyn_cast<Instruction>(U);
+          if (!UI) {
+            EscapesOrUnknown = true;
+            break;
+          }
+          if (isa<BitCastInst>(UI)) {
+            if (Visited.insert(UI).second)
+              Work.emplace_back(UI, Off);
+            continue;
+          }
+          if (auto *GEP = dyn_cast<GetElementPtrInst>(UI)) {
+            if (GEP->getPointerOperand() != Ptr) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            APInt GOff(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+            if (!GEP->accumulateConstantOffset(DL, GOff)) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            int64_t NewOff = Off + GOff.getSExtValue();
+            if (NewOff < 0) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            if (Visited.insert(GEP).second)
+              Work.emplace_back(GEP, NewOff);
+            continue;
+          }
+          if (auto *SI = dyn_cast<StoreInst>(UI)) {
+            if (!SI->isSimple() || SI->getValueOperand() == Ptr ||
+                SI->getPointerOperand() != Ptr) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            TypeSize StoreSz = DL.getTypeStoreSize(SI->getValueOperand()->getType());
+            if (StoreSz.isScalable()) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            Writes[SI] = WriteRecord{Off, StoreSz.getFixedValue(), SI, false};
+            continue;
+          }
+          if (auto *LI = dyn_cast<LoadInst>(UI)) {
+            if (LI->getPointerOperand() != Ptr) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            HasOtherReader = true;
+            continue;
+          }
+          if (auto *MI = dyn_cast<MemIntrinsic>(UI)) {
+            if (MI->isVolatile()) {
+              EscapesOrUnknown = true;
+              break;
+            }
+            if (MI->getRawDest() == Ptr) {
+              if (auto *LenCI = dyn_cast<ConstantInt>(MI->getLength());
+                  LenCI && !LenCI->isNegative()) {
+                Writes[MI] = WriteRecord{Off, LenCI->getZExtValue(), MI, false};
+              } else {
+                Writes[MI] = WriteRecord{Off, 0, MI, true};
+              }
+            }
+            if (auto *MTI = dyn_cast<MemTransferInst>(MI);
+                MTI && MTI->getRawSource() == Ptr) {
+              HasOtherReader = true;
+            }
+            continue;
+          }
+          if (auto *II = dyn_cast<IntrinsicInst>(UI)) {
+            if (II->isLifetimeStartOrEnd()) {
+              Lifetimes.push_back(II);
+              continue;
+            }
+            if (isa<DbgInfoIntrinsic>(II))
+              continue;
+            EscapesOrUnknown = true;
+            break;
+          }
+          if (auto *Call = dyn_cast<CallInst>(UI)) {
+            if (isPlainMetadataCall(*Call, "CJ_MCC_GetOrCreateTypeInfo", GTy) &&
+                Call->getArgOperand(0) != Ptr &&
+                Call->getArgOperand(2) == Ptr) {
+              ++GetOrCreateUsers;
+              continue;
+            }
+            EscapesOrUnknown = true;
+            break;
+          }
+          EscapesOrUnknown = true;
+          break;
+        }
+      }
+      if (EscapesOrUnknown || Writes.empty())
+        continue;
+
+      SmallPtrSet<Instruction *, 4> LifetimeSet(Lifetimes.begin(),
+                                                Lifetimes.end());
+      std::array<bool, MaxTIGOTArgs> Found = {false, false, false, false};
+      unsigned Remaining = N;
+      bool Failed = false;
+
+      // Step 1: exact backward scan inside CI's basic block.
+      for (Instruction *Cur = CI->getPrevNode();
+           Cur && Remaining > 0 && !Failed; Cur = Cur->getPrevNode()) {
+        if (LifetimeSet.contains(Cur)) {
+          Failed = true;
+          break;
+        }
+        auto WIt = Writes.find(Cur);
+        if (WIt == Writes.end())
+          continue;
+        const WriteRecord &W = WIt->second;
+        for (uint32_t K = 0; K != N; ++K) {
+          if (Found[K])
+            continue;
+          int64_t SlotOff = BaseOff + static_cast<int64_t>(K) * 8;
+          if (!WriteOverlapsSlot(W, SlotOff))
+            continue;
+          bool SlotConst = false;
+          const GlobalValue *SlotGV = nullptr;
+          const Value *SlotVal = ExtractFromWrite(W, SlotOff, SlotConst, SlotGV);
+          if (!SlotVal) {
+            Failed = true;
+            break;
+          }
+          QKey.Args[K] = SlotVal;
+          GKey.Args[K] = SlotGV;
+          AllConst &= SlotConst;
+          Found[K] = true;
+          --Remaining;
+        }
+      }
+      if (Failed)
+        continue;
+
+      // Step 2: cross-block fallback when a slot was initialized in a
+      // dominating block with no other overlapping writes anywhere in F.
+      if (Remaining > 0) {
+        DominatorTree &DomT = getDT();
+        for (uint32_t K = 0; K != N && !Failed; ++K) {
+          if (Found[K])
+            continue;
+          int64_t SlotOff = BaseOff + static_cast<int64_t>(K) * 8;
+          const WriteRecord *UniqueW = nullptr;
+          for (const auto &Entry : Writes) {
+            if (!WriteOverlapsSlot(Entry.second, SlotOff))
+              continue;
+            if (UniqueW) {
+              Failed = true;
+              break;
+            }
+            UniqueW = &Entry.second;
+          }
+          if (Failed || !UniqueW || !DomT.dominates(UniqueW->Inst, CI)) {
+            Failed = true;
+            break;
+          }
+          for (IntrinsicInst *L : Lifetimes) {
+            if (L->getIntrinsicID() == Intrinsic::lifetime_start) {
+              if (L->getParent() != UniqueW->Inst->getParent() ||
+                  !L->comesBefore(UniqueW->Inst) ||
+                  isPotentiallyReachable(UniqueW->Inst, L, nullptr, &DomT)) {
+                Failed = true;
+                break;
+              }
+            } else {
+              if (isPotentiallyReachable(L, CI, nullptr, &DomT)) {
+                Failed = true;
+                break;
+              }
+            }
+          }
+          if (Failed)
+            break;
+          bool SlotConst = false;
+          const GlobalValue *SlotGV = nullptr;
+          const Value *SlotVal =
+              ExtractFromWrite(*UniqueW, SlotOff, SlotConst, SlotGV);
+          if (!SlotVal) {
+            Failed = true;
+            break;
+          }
+          QKey.Args[K] = SlotVal;
+          GKey.Args[K] = SlotGV;
+          AllConst &= SlotConst;
+          Found[K] = true;
+          --Remaining;
+        }
+      }
+      if (Failed || Remaining > 0)
+        continue;
+
+      Candidate Cand;
+      Cand.CI = CI;
+      Cand.QueryKey = QKey;
+      Cand.GOTKey = GKey;
+      Cand.IsAllConstant = AllConst;
+      Cand.InstOrder = InstOrder;
+
+      // If AI is read solely by this single CI and every write to AI is a
+      // StoreInst in CI's basic block preceding CI, those stores can be sunk
+      // into the cold slow block (or dropped if CI is CSE'd away).
+      if (!HasOtherReader && GetOrCreateUsers == 1) {
+        bool AllLocalStoresBeforeCI = true;
+        for (const auto &Entry : Writes) {
+          auto *SI = dyn_cast<StoreInst>(Entry.first);
+          if (!SI || SI->getParent() != &BB || !SI->comesBefore(CI)) {
+            AllLocalStoresBeforeCI = false;
+            break;
+          }
+        }
+        if (AllLocalStoresBeforeCI) {
+          for (Instruction &Scan : BB) {
+            if (&Scan == CI)
+              break;
+            if (auto *SI = dyn_cast<StoreInst>(&Scan))
+              if (Writes.contains(SI))
+                Cand.SinkableStores.push_back(SI);
+          }
+          Cand.CanSinkStores = !Cand.SinkableStores.empty();
+        }
+      }
+      Candidates.push_back(std::move(Cand));
+    }
+  }
+
+  if (Candidates.empty())
+    return false;
+
+  // Order candidates deterministically in dominator-tree pre-order so any
+  // dominating duplicate is visited before every dominated call.
+  DominatorTree &DomT = getDT();
+  SmallVector<Candidate, 8> Reachable;
+  Reachable.reserve(Candidates.size());
+  for (Candidate &Cand : Candidates) {
+    DomTreeNode *Node = DomT.getNode(Cand.CI->getParent());
+    if (!Node)
+      continue;
+    Cand.DFSNumIn = Node->getDFSNumIn();
+    Reachable.push_back(std::move(Cand));
+  }
+  if (Reachable.empty())
+    return false;
+
+  llvm::sort(Reachable, [](const Candidate &A, const Candidate &B) {
+    if (A.DFSNumIn != B.DFSNumIn)
+      return A.DFSNumIn < B.DFSNumIn;
+    return A.InstOrder < B.InstOrder;
+  });
+
+  // On x86_64 GNU/Linux ELF, ElfUnloadQuiescence::RetainsNativeImages pins
+  // images so canonical TypeInfos stay live across the entire function. On
+  // other targets, restrict dynamic-arg CSE to same-block spans without
+  // intervening arbitrary calls or synchronizing instructions.
+  const bool RetainsImages =
+      (TT.getArch() == Triple::x86_64 && TT.isOSLinux() &&
+       TT.getEnvironment() == Triple::GNU && TT.isOSBinFormatELF());
+
+  auto HasInterveningBarrierInBB = [&](CallInst *Prev, CallInst *Cur) -> bool {
+    if (Prev->getParent() != Cur->getParent())
+      return true;
+    for (Instruction *I = Prev->getNextNode(); I && I != Cur;
+         I = I->getNextNode()) {
+      if (I->isAtomic() || I->isVolatile() || isa<FenceInst>(I))
+        return true;
+      auto *CB = dyn_cast<CallBase>(I);
+      if (!CB)
+        continue;
+      auto *C = dyn_cast<CallInst>(CB);
+      if (!C)
+        return true;
+      if (isa<DbgInfoIntrinsic>(C) || isInlineLeafIntrinsic(*C) ||
+          isPlainMetadataCall(*C, "CJ_MCC_GetOrCreateTypeInfo", GTy))
+        continue;
+      Function *Callee = C->getCalledFunction();
+      if (Callee && Callee->isDeclaration() &&
+          Callee->hasFnAttribute("cj-runtime") &&
+          Callee->hasFnAttribute("gc-leaf-function")) {
+        StringRef Name = Callee->getName();
+        if (Name == "CJ_MCC_GetMethodOuterTI" || Name == "CJ_MCC_GetMTable" ||
+            Name == "CJ_MCC_GetMTableAndOuterTI" ||
+            Name == "CJ_MCC_IsSubType" || Name == "CJ_MCC_UpdateVMT")
+          continue;
+      }
+      return true;
+    }
+    return false;
+  };
+
+  bool Changed = false;
+  SmallVector<Candidate, 8> Kept;
+  if (EnableCJMetaCSE && Reachable.size() > 1) {
+    DenseMap<TIQueryKey, SmallVector<CallInst *, 2>, TIQueryKeyInfo> DomByKey;
+    DenseMap<const Value *, const Value *> Replaced;
+    for (Candidate &Cand : Reachable) {
+      if (const Value *R = Replaced.lookup(Cand.QueryKey.TT))
+        Cand.QueryKey.TT = R;
+      for (uint32_t K = 0; K != Cand.QueryKey.NumArgs; ++K)
+        if (const Value *R = Replaced.lookup(Cand.QueryKey.Args[K]))
+          Cand.QueryKey.Args[K] = R;
+
+      CallInst *DomHit = nullptr;
+      auto It = DomByKey.find(Cand.QueryKey);
+      if (It != DomByKey.end()) {
+        for (CallInst *Prev : It->second) {
+          if (!DomT.dominates(Prev, Cand.CI))
+            continue;
+          if (Cand.IsAllConstant || RetainsImages ||
+              !HasInterveningBarrierInBB(Prev, Cand.CI)) {
+            DomHit = Prev;
+            break;
+          }
+        }
+      }
+      if (DomHit) {
+        Replaced[Cand.CI] = DomHit;
+        Cand.CI->replaceAllUsesWith(DomHit);
+        Cand.CI->eraseFromParent();
+        if (Cand.CanSinkStores) {
+          for (StoreInst *SI : Cand.SinkableStores)
+            SI->eraseFromParent();
+        }
+        ++NumTIGOTCallsCSEd;
+        Changed = true;
+        continue;
+      }
+      DomByKey[Cand.QueryKey].push_back(Cand.CI);
+      Kept.push_back(std::move(Cand));
+    }
+  } else {
+    Kept = std::move(Reachable);
+  }
+
+  if (!EnableCJTIGOTCache)
+    return Changed;
+
+  for (Candidate &Cand : Kept) {
+    if (!Cand.IsAllConstant)
+      continue;
+    CallInst *CI = Cand.CI;
+    GlobalVariable *Cell = getOrCreateTIGOTCell(M, Cand.GOTKey, Cells);
+    BasicBlock *OrigBB = CI->getParent();
+
+    IRBuilder<> B(CI);
+    B.SetCurrentDebugLocation(CI->getDebugLoc());
+    LoadInst *Cached = B.CreateLoad(PtrTy, Cell, "ti.got.cached");
+    Cached->setAtomic(AtomicOrdering::Acquire);
+    Cached->setAlignment(Align(8));
+    Value *Miss = B.CreateICmpEQ(
+        Cached, ConstantPointerNull::get(cast<PointerType>(PtrTy)),
+        "ti.got.miss");
+
+    Instruction *SlowTerm = SplitBlockAndInsertIfThen(
+        Miss, CI, /*Unreachable=*/false,
+        MDBuilder(C).createBranchWeights(1, 1000));
+    BasicBlock *SlowBB = SlowTerm->getParent();
+    BasicBlock *ContBB = CI->getParent();
+    SlowBB->setName("ti.got.slow");
+    ContBB->setName("ti.got.cont");
+
+    CI->moveBefore(SlowTerm->getIterator());
+    CI->addFnAttr(Attribute::Cold);
+    CI->setTailCallKind(CallInst::TCK_None);
+
+    if (Cand.CanSinkStores) {
+      for (StoreInst *SI : Cand.SinkableStores) {
+        if (SI->getParent() != OrigBB)
+          continue;
+        Value *PtrOp = SI->getPointerOperand();
+        if (auto *AddrInst = dyn_cast<Instruction>(PtrOp)) {
+          if ((isa<GetElementPtrInst, BitCastInst>(AddrInst)) &&
+              AddrInst->getParent() == OrigBB && AddrInst->hasOneUse())
+            AddrInst->moveBefore(CI->getIterator());
+        }
+        SI->moveBefore(CI->getIterator());
+      }
+    }
+
+    IRBuilder<> SB(SlowTerm);
+    SB.SetCurrentDebugLocation(CI->getDebugLoc());
+    StoreInst *Pub = SB.CreateStore(CI, Cell);
+    Pub->setAtomic(AtomicOrdering::Release);
+    Pub->setAlignment(Align(8));
+
+    PHINode *Res =
+        PHINode::Create(PtrTy, 2, "ti.got.res", ContBB->begin());
+    Res->setDebugLoc(CI->getDebugLoc());
+    CI->replaceAllUsesWith(Res);
+    // Restore CI as the stored value in Pub after RAUW redirected it.
+    Pub->setOperand(0, CI);
+    Res->addIncoming(Cached, OrigBB);
+    Res->addIncoming(CI, SlowBB);
+
+    ++NumTIGOTHitsCached;
+    Changed = true;
+  }
+  return Changed;
+}
+
+static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize,
+                          TIGOTCellMap &TIGOTCells) {
   if (F.isDeclaration() || F.empty() || !F.hasCangjieGC() || F.hasOptNone())
     return false;
 
@@ -1365,6 +2329,7 @@ static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
     return Changed;
 
   Changed |= foldSelfMethodOuterTI(F);
+  Changed |= cseIntraBlockMetadataCalls(F);
   Changed |= fuseResidualMTableOuterTIPairs(F);
   Changed |= markfastCall(F);
   Changed |= markInObjectBarrierGEPs(F);
@@ -1372,6 +2337,7 @@ static bool runOnFunction(Function &F, unsigned OptLevel, bool OptForSize) {
 
   if (!CangjieLTOPreOpt && OptLevel >= 2 && !OptForSize && !F.hasOptSize() &&
       !F.hasMinSize() && !hasStatepointOrRelocate(F)) {
+    Changed |= cacheConstantTypeInfoCalls(F, TIGOTCells);
     Changed |= inlineUpdateVMTFastPath(F);
     Changed |= inlineIsSubTypeFastPath(F);
   }
@@ -1660,8 +2626,9 @@ static bool processCangjieIR(Module &M, unsigned OptLevel, bool OptForSize) {
 
   if (!CangjieJIT && OptLevel >= 2)
     Changed |= promoteLoopGetters(M);
+  TIGOTCellMap TIGOTCells;
   for (Function &F : M) {
-    Changed |= runOnFunction(F, OptLevel, OptForSize);
+    Changed |= runOnFunction(F, OptLevel, OptForSize, TIGOTCells);
   }
   // Complete all call-producing rewrites before proving leaves. Inserting a
   // stack check earlier would hide every managed call chain from the proof.
