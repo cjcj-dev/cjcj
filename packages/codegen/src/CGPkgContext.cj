@@ -111,7 +111,8 @@ public class CGPkgContext {
         // after all owners are known, before any duplicate body is detached.
         if (!candidates.isEmpty()) {
             let uses = pkg.funcUses
-            for (fn in candidates where !borrowed.contains(fn.id)) {
+            let indirect = IndirectMethodTargets()
+            for (fn in candidates where !borrowed.contains(fn.id) && !indirect.contains(fn.id)) {
                 let calls = uses.get(fn.id) ?? continue
                 if (!calls.isEmpty() && calls.all({ call =>
                     let (caller, expr) = call
@@ -148,6 +149,27 @@ public class CGPkgContext {
             !options.exportForTest && !options.enableCompileTest && !options.enableCompileDebug && options.mock != MockMode.ON
     }
 
+    // These references live outside the body use lists. An inherited slot can
+    // point at a method on a different owner, even without an override flag.
+    private func IndirectMethodTargets(): HashSet<FuncId> {
+        let pkg = arenaDeclarations.pkg
+        let types = pkg.typeArena
+        let targets = HashSet<FuncId>()
+        for (id in 0..types.DefinitionCount()) {
+            let tables = types.ReadDefinition(id).vtables
+            for (i in 0..tables.len) {
+                let methods = types.ReadVTable(types.DeclarationIdAt(tables, i)).methods
+                for (j in 0..methods.len) {
+                    targets.add(arenaDeclarations.VirtualMethodAt(methods, j).implementation)
+                }
+            }
+        }
+        for (id in 0..pkg.FunctionCount()) {
+            if (let Some(raw) <- pkg.WrappedRawMethod(id)) { targets.add(raw) }
+        }
+        return targets
+    }
+
     private func IsRegisterABICandidate(fn: ArenaFunction): Bool {
         let pkg = arenaDeclarations.pkg
         let row = fn.row
@@ -155,18 +177,28 @@ public class CGPkgContext {
         // can use the direct ABI for a public name whose symbol is internal and
         // whose calls cannot reach it through reflection, a wrapper or a value.
         let closedPublic = options.outputMode == OutputMode.EXECUTABLE && fn.TestAttr(Attribute.PUBLIC)
-        if (!row.defined || row.owner != ARENA_INVALID_ID || fn.GetFuncKind() != FuncKind.DEFAULT ||
+        if (!row.defined || fn.GetFuncKind() != FuncKind.DEFAULT ||
             fn.GetLinkTypeInfo() != BasicLinkage.INTERNAL || fn.GetPackageName() != pkg.name ||
             (!closedPublic && (fn.TestAttr(Attribute.PUBLIC) ||
                 (!fn.TestAttr(Attribute.PRIVATE) && !fn.TestAttr(Attribute.INTERNAL)))) ||
             (!options.disableReflection && !fn.TestAttr(Attribute.NO_REFLECT_INFO)) ||
-            row.genericParams.len != 0 || row.genericDecl != ARENA_INVALID_ID || row.isAnnoInit || row.isStaticInit ||
+            row.genericParams.len != 0 || row.isAnnoInit || row.isStaticInit ||
             row.isCFFIWrapper || row.cffiWrapperKind != CFFI_WRAPPER_NONE || row.isClosureConversionFunc ||
             row.closureAdapterKind != CLOSURE_ADAPTER_NONE || pkg.WrappedRawMethod(fn.id).isSome() ||
             (row.sourceSignature != ARENA_INVALID_ID && row.sourceSignature != row.signature) || fn.IsCFunc()) { return false }
+        if (row.owner != ARENA_INVALID_ID) {
+            let owner = fn.GetParentCustomTypeDef() ?? return false
+            // Dynamic receivers have a second, headered entry. Keep that
+            // entry and the payload body on their original calling convention.
+            if ((!owner.IsStruct() && !owner.IsClass()) || owner.IsGenericDef()) { return false }
+        } else if (fn.TestAttr(Attribute.STATIC)) { return false }
+        // Only a fully substituted local specialization has an independent ABI.
+        let instantiated = fn.TestAttr(Attribute.GENERIC_INSTANTIATED)
+        if (instantiated != (row.genericDecl != ARENA_INVALID_ID) ||
+            ((instantiated || fn.IsMemberFunc()) && arenaDeclarations.IsDynamic(row.signature))) { return false }
         return ![Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
-            Attribute.REDEF, Attribute.STATIC, Attribute.FOREIGN, Attribute.IMPORTED, Attribute.GENERIC,
-            Attribute.GENERIC_INSTANTIATED, Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
+            Attribute.REDEF, Attribute.FOREIGN, Attribute.IMPORTED, Attribute.GENERIC,
+            Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
             Attribute.RUNTIME_FN,
             Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT, Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT,
             Attribute.PLUGIN_ADDED].any({ attr => fn.TestAttr(attr) })

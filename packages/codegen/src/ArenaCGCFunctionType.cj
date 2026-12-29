@@ -28,7 +28,7 @@ func IsSmallRegisterAggregate(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout): Bo
     match (ty.kind) {
         case TypeKind.TYPE_STRUCT =>
             let def = ty.decls.types.ReadDefinition(ty.row.defId)
-            if (def.isCStruct || def.hasAlignment || ty.row.argLen != 0 || !ty.Fields().all(IsRegisterScalar)) {
+            if (def.isCStruct || def.hasAlignment || ty.IsDynamic() || !ty.Fields().all(IsRegisterScalar)) {
                 return false
             }
         case TypeKind.TYPE_TUPLE =>
