@@ -5315,7 +5315,7 @@ static bool eliminateRedundantHeapZeroing(Function &F) {
 // call/safepoint, dbg_* intrinsic, terminator, or capture.
 static bool isEntryMemsetOverwrittenAtFirstUse(IntrinsicInst *InitMemset,
                                                AllocaInst *AI, uint64_t OffVal,
-                                               uint64_t Len,
+                                               uint64_t Len, bool HasRef,
                                                const DataLayout &DL,
                                                DominatorTree &DT) {
   SmallVector<Value *, 8> Worklist{AI};
@@ -5352,6 +5352,13 @@ static bool isEntryMemsetOverwrittenAtFirstUse(IntrinsicInst *InitMemset,
   }
   if (LeafUsers.empty())
     return true; // Dead alloca only used by InitMemset (and metadata).
+
+  // For ref-bearing allocas, preserve entry-block zeroing whenever live uses
+  // occur in a later block or after intervening control flow/safepoints:
+  // post-CGSCC LICM can hoist a preheader `load ptr addrspace(1)` before
+  // FirstUse, exposing uninitialized stack bytes to ZGC root scanning.
+  if (HasRef)
+    return false;
 
   if (!DT.isReachableFromEntry(InitMemset->getParent()))
     return false;
@@ -5467,7 +5474,8 @@ static bool eliminateDeadStackMemsets(Function &F, DominatorTree *DT) {
       continue;
     }
     if (AI && DT &&
-        isEntryMemsetOverwrittenAtFirstUse(II, AI, OffVal, Len, DL, *DT)) {
+        isEntryMemsetOverwrittenAtFirstUse(II, AI, OffVal, Len, HasRef, DL,
+                                           *DT)) {
       II->eraseFromParent();
       ++NumRedundantStackMemsetsEliminated;
       Changed = true;

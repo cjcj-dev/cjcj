@@ -1,4 +1,5 @@
 ; RUN: opt -passes=cj-partial-escape-analysis -S %s | FileCheck %s
+; RUN: opt -passes='cj-partial-escape-analysis,function(loop-mssa(licm)),cj-rewrite-statepoint,verify' -S %s | FileCheck %s --check-prefix=LICM
 
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
@@ -113,26 +114,24 @@ entry:
   ret void
 }
 
-; Positive 5: Entry-block cj.memset on stack %String whose only uses are in a
-; dominated cold block that immediately overwrites all 16 bytes before any call.
+; Positive 5: Entry-block cj.memset on non-ref stack %ObjLayout.Pair whose only
+; uses are in a dominated cold block that immediately overwrites all 16 bytes
+; before any call.
 ; CHECK-LABEL: define void @dead_entry_cj_memset_cold_overwrite(
 ; CHECK-NOT:   @llvm.cj.memset
 ; CHECK:       cold:
-; CHECK:       call void @use_string(ptr %s)
+; CHECK:       call void @use_string(ptr %p)
 define void @dead_entry_cj_memset_cold_overwrite(i1 %cond) gc "cangjie" {
 entry:
-  %s = alloca %String, align 8
-  call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+  %p = alloca %ObjLayout.Pair, align 8
+  call void @llvm.cj.memset.p0(ptr align 8 %p, i8 0, i64 16, i1 false)
   br i1 %cond, label %cold, label %exit
 
 cold:
-  %p = call ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr @backing)
-  store ptr addrspace(1) %p, ptr %s, align 8
-  %f1 = getelementptr inbounds i8, ptr %s, i64 8
-  store i32 10, ptr %f1, align 8
-  %f2 = getelementptr inbounds i8, ptr %s, i64 12
-  store i32 20, ptr %f2, align 4
-  call void @use_string(ptr %s)
+  store i64 10, ptr %p, align 8
+  %f1 = getelementptr inbounds i8, ptr %p, i64 8
+  store i64 20, ptr %f1, align 8
+  call void @use_string(ptr %p)
   br label %exit
 
 exit:
@@ -347,6 +346,63 @@ entry:
 
 dead_bb:
   call void @use_string(ptr %s)
+  ret void
+}
+
+; Negative 8 (GC SAFETY / LICM PREHEADER LOAD): Entry-block cj.memset on a
+; ref-bearing %String alloca whose uses live inside a conditional block in a
+; loop MUST be preserved! Otherwise post-CGSCC LICM hoists
+; `%s.promoted = load ptr addrspace(1), ptr %s` into loop.preheader (reading
+; uninitialized stack bytes) and CJGCLiveAnalysis marks uninitialized %s in
+; "struct-live" at @may_gc() before the loop.
+; CHECK-LABEL: define void @neg_entry_cj_memset_ref_alloca_in_loop(
+; CHECK:       %s = alloca %String, align 8
+; CHECK:       call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+; CHECK:       call void @may_gc()
+; LICM-LABEL:  define void @neg_entry_cj_memset_ref_alloca_in_loop(
+; LICM:        %s = alloca %String, align 8
+; LICM:        call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+; LICM:        @llvm.cj.gc.statepoint({{.*}}@may_gc
+declare i1 @check_loop_cond(i64) nounwind
+
+define void @neg_entry_cj_memset_ref_alloca_in_loop(i64 %n, ptr addrspace(1) %arr) gc "cangjie" {
+entry:
+  %s = alloca %String, align 8
+  call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+  call void @may_gc()
+  %cmp0 = icmp sgt i64 %n, 0
+  br i1 %cmp0, label %loop, label %exit
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %c = call i1 @check_loop_cond(i64 %i)
+  br i1 %c, label %use_s, label %latch
+
+use_s:
+  %p = call ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr @backing)
+  store ptr addrspace(1) %p, ptr %s, align 8
+  %f1 = getelementptr inbounds i8, ptr %s, i64 8
+  store i32 0, ptr %f1, align 8
+  %f2 = getelementptr inbounds i8, ptr %s, i64 12
+  store i32 5, ptr %f2, align 4
+  %lp = load ptr addrspace(1), ptr %s, align 8
+  %dst0 = getelementptr inbounds i8, ptr addrspace(1) %arr, i64 16
+  store ptr addrspace(1) %lp, ptr addrspace(1) %dst0, align 8
+  %l64 = load i64, ptr %f1, align 8
+  %dst1 = getelementptr inbounds i8, ptr addrspace(1) %arr, i64 24
+  store i64 %l64, ptr addrspace(1) %dst1, align 8
+  br label %latch
+
+latch:
+  %next = add i64 %i, 1
+  %cont = icmp slt i64 %next, %n
+  br i1 %cont, label %loop, label %after
+
+after:
+  call void @may_gc()
+  br label %exit
+
+exit:
   ret void
 }
 
