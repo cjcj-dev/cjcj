@@ -286,10 +286,22 @@ def check_rule2_no_allockind_alloc(cjcj_dir: pathlib.Path) -> RuleResult:
         raw = path.read_text(encoding="utf-8", errors="replace")
         raw_lines = raw.splitlines()
         stripped = strip_c_comments_preserve_lines(raw)
+        stripped_lines = stripped.splitlines()
 
-        for line_no, code_line in enumerate(stripped.splitlines(), 1):
+        for line_no, code_line in enumerate(stripped_lines, 1):
             if not any(pat.search(code_line) for pat in RULE2_PATTERNS):
                 continue
+            # Allow explicitly stripping Attribute::AllocKind via removeFnAttr(s) / AttributeMask.
+            if re.search(r"\bremoveFnAttr\s*\(\s*Attribute::AllocKind\b", code_line):
+                continue
+            m_mask = re.search(r"\b(\w+)\.addAttribute\s*\(\s*Attribute::AllocKind\s*\)", code_line)
+            if m_mask:
+                var = m_mask.group(1)
+                window = "\n".join(stripped_lines[max(0, line_no - 25) : min(len(stripped_lines), line_no + 25)])
+                if re.search(rf"\bAttributeMask\b[^;]*\b{re.escape(var)}\b", window) and re.search(
+                    rf"\bremoveFnAttrs\s*\(\s*{re.escape(var)}\s*\)", window
+                ):
+                    continue
             if has_soundness_allow(raw_lines, line_no):
                 res.audited += 1
                 continue
