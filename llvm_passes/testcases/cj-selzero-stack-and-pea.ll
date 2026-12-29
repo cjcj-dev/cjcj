@@ -333,6 +333,23 @@ exit:
   ret ptr addrspace(1) %res
 }
 
+; Negative 7 (UNREACHABLE BLOCK DT SAFETY): An alloca with a leaf user in an
+; unreachable basic block must not crash DominatorTree::findNearestCommonDominator
+; inside isEntryMemsetOverwrittenAtFirstUse.
+; CHECK-LABEL: define void @neg_unreachable_use_no_crash(
+; CHECK:       call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+define void @neg_unreachable_use_no_crash() gc "cangjie" {
+entry:
+  %s = alloca %String, align 8
+  call void @llvm.cj.memset.p0(ptr align 8 %s, i8 0, i64 16, i1 false)
+  call void @may_gc()
+  ret void
+
+dead_bb:
+  call void @use_string(ptr %s)
+  ret void
+}
+
 !0 = !{%ObjLayout.Pair undef}
 !1 = !{%ObjLayout.Triple undef}
 !2 = !{%ObjLayout.RefPair undef}

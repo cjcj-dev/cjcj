@@ -5405,12 +5405,19 @@ static bool isEntryMemsetOverwrittenAtFirstUse(IntrinsicInst *InitMemset,
   if (LeafUsers.empty())
     return true; // Dead alloca only used by InitMemset (and metadata).
 
-  BasicBlock *NCD = LeafUsers[0]->getParent();
-  for (size_t Idx = 1; Idx < LeafUsers.size(); ++Idx) {
-    NCD = DT.findNearestCommonDominator(NCD, LeafUsers[Idx]->getParent());
+  if (!DT.isReachableFromEntry(InitMemset->getParent()))
+    return false;
+  BasicBlock *NCD = nullptr;
+  for (Instruction *U : LeafUsers) {
+    BasicBlock *UBB = U->getParent();
+    if (!DT.isReachableFromEntry(UBB))
+      return false;
+    NCD = NCD ? DT.findNearestCommonDominator(NCD, UBB) : UBB;
     if (!NCD)
       return false;
   }
+  if (!NCD)
+    return false;
   Instruction *FirstUse = nullptr;
   for (Instruction *U : LeafUsers) {
     if (U->getParent() != NCD)
