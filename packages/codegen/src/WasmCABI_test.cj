@@ -324,7 +324,7 @@ class WasmCABITest {
                 let expectedSpill16Suffix = if (sysVByVal) {
                     "byval(${name16}) align 16 "
                 } else if (arch == ArchType.AARCH64 && os == OSType.LINUX) {
-                    ", i32 noundef 9, [2 x i64] "
+                    ", i32 9, [2 x i64] "
                 } else {
                     ", i32 noundef 9, i128 "
                 }
