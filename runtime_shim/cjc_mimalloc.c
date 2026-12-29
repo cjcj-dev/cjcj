@@ -19,6 +19,12 @@ static const int cjc_mimalloc_disabled_stub __attribute__((unused)) = 0;
 #undef MI_OSX_INTERPOSE
 #endif
 
+/* The Linux runtime can allocate while binding a new worker's TLS. Let
+ * mimalloc reuse the thread heap if initialization has already entered it. */
+#if defined(__linux__) && !defined(MI_TLS_RECURSE_GUARD)
+#define MI_TLS_RECURSE_GUARD 1
+#endif
+
 /* Standalone compiler executable: skip redundant forced collection sweep in
  * atexit(_mi_auto_process_done) right before process exit (src/heap/process.c:825). */
 #ifndef MI_SKIP_COLLECT_ON_EXIT

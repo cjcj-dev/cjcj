@@ -84,3 +84,37 @@ int main(void) {
   const stubNm = run(['nm', '--defined-only', '-g', stubObj]).stdout;
   assert.equal(stubNm.trim(), '', 'disabled stub must export zero global symbols');
 });
+
+test('binding worker TLS reuses a heap already attached to that thread', {skip: process.platform !== 'linux'}, t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cjc-mimalloc-worker-'));
+  t.after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+  const exe = path.join(tmp, 'worker');
+  const source = `
+#include "cjc_mimalloc.c"
+#include <pthread.h>
+#include <assert.h>
+
+static void* worker(void* arg) {
+    mi_theap_t* heap = _mi_thread_init();
+    assert(heap != NULL);
+    // Re-enter initialization before the default TLS slot is visible.
+    _mi_theap_default_set(_mi_theap_empty_get());
+    assert(_mi_thread_init() == heap);
+    return NULL;
+}
+
+int main(void) {
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, worker, NULL) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    return 0;
+}
+`;
+  const build = spawnSync(process.env.CC || 'cc', [
+    '-std=gnu11', '-O2', '-DMI_MALLOC_OVERRIDE=1', '-I' + shimDir,
+    '-I' + path.join(shimDir, 'third_party/mimalloc/include'), '-pthread', '-x', 'c', '-', '-o', exe,
+  ], {input: source, encoding: 'utf8'});
+  assert.equal(build.status, 0, build.stderr);
+  const run = spawnSync(exe, [], {encoding: 'utf8', timeout: 10000});
+  assert.equal(run.status, 0, run.stderr);
+});
