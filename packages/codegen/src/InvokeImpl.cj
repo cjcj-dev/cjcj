@@ -82,6 +82,13 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
     }
     let ctx = irBuilder.GetLLVMContext()
     LLVMSetInstructionMetadata(ctx, lookupCall, "objType", LLVMCreateMDTuple(ctx, UnwindGenericRelateType(ctx, introType)))
+    // This lookup consumes the TypeInfo of a live object. Do not expand
+    // hoistable lookups or duplicate the outer lookup on the split path.
+    let level = cgCtx.GetCompileOptions().optimizationLevel
+    if (introType.GetClassDef().IsInterface() && invokeExpr.state.prepForVirtualCallBB.isNull() &&
+        (level == OptimizationLevel.O2 || level == OptimizationLevel.O3)) {
+        LLVMSetInstructionMetadata(ctx, lookupCall, "cj.object.mtable", cgCtx.GetEmptyMDTuple())
+    }
     let prepForVirtualCallBB = invokeExpr.state.prepForVirtualCallBB
     if (!prepForVirtualCallBB.isNull()) {
         cgCtx.AddVirtualCallInfo4LICM(irBuilder.GetInsertCGFunction().getOrThrow(),

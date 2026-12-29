@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/Support/MathExtras.h"
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 
@@ -22,6 +23,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TypeMetadataUtils.h"
 #include "llvm/IR/Attributes.h"
@@ -57,9 +59,8 @@ static void setCJTypeInfoInvariantLoad(LoadInst *LI) {
                   MDNode::get(LI->getContext(), {}));
 }
 
-extern cl::opt<bool> CangjieLTOPreOpt;
-
 namespace llvm {
+extern cl::opt<bool> CangjieLTOPreOpt;
 extern cl::opt<bool> CJLTOOpt;
 extern cl::opt<bool> CangjieJIT;
 
@@ -1057,6 +1058,138 @@ public:
     CB->eraseFromParent();
   }
 
+  // Only object-header lookups marked by InvokeImpl have a live, full
+  // TypeInfo. Other intrinsic users can pass short generic descriptors.
+  void considerMTableProbe(CallBase *Lookup, CallInst *Call) {
+    if (auto *MD = Lookup->getMetadata("cj.object.mtable"))
+      Call->setMetadata("cj.object.mtable", MD);
+  }
+
+  bool inlineMTableProbes() {
+    auto *ABI = mdconst::dyn_extract_or_null<ConstantInt>(
+        M.getModuleFlag("CJ.NativeRuntimeABI"));
+    if (!ABI || !ABI->isOne() || CangjieJIT || !DL.isLittleEndian() ||
+        DL.getPointerSize() != 8)
+      return false;
+    MapVector<Function *, SmallVector<CallInst *, 4>> Sites;
+    for (StringRef Name : {"CJ_MCC_GetMTable", "CJ_MCC_GetMTableAndOuterTI"}) {
+      auto *Lookup = M.getFunction(Name);
+      bool Fused = Name == "CJ_MCC_GetMTableAndOuterTI";
+      auto *Ptr = PointerType::get(C, 0);
+      auto *Ty = Fused ? FunctionType::get(Ptr, {Ptr, Ptr, Type::getInt64Ty(C), Ptr}, false)
+                       : FunctionType::get(Ptr, {Ptr, Ptr}, false);
+      if (!Lookup || !Lookup->isDeclaration() || Lookup->getFunctionType() != Ty ||
+          !Lookup->hasFnAttribute("cj-runtime"))
+        continue;
+      for (auto *U : Lookup->users()) {
+        auto *Call = dyn_cast<CallInst>(U);
+        if (!Call || Call->getCalledFunction() != Lookup ||
+            !Call->getMetadata("cj.object.mtable") || Call->hasOperandBundles() ||
+            Call->getFunctionType() != Ty || Call->isMustTailCall() ||
+            Call->getFunction()->hasOptNone() || Call->getFunction()->hasOptSize() ||
+            !isa<GlobalVariable>(Call->getArgOperand(1)))
+          continue;
+        auto *Header = dyn_cast<LoadInst>(Call->getArgOperand(0));
+        if (!Header || Header->getPointerAddressSpace() != 1)
+          continue;
+        Sites[Call->getFunction()].push_back(Call);
+      }
+    }
+    bool Changed = false;
+    for (auto &[F, Calls] : Sites) {
+      DominatorTree DT(*F);
+      LoopInfo LI(DT);
+      llvm::erase_if(Calls, [&](CallInst *CI) {
+        return !LI.getLoopFor(CI->getParent());
+      });
+      for (auto *Call : ArrayRef(Calls).take_front(4)) {
+        inlineMTableProbe(Call);
+        Call->setMetadata("cj.object.mtable", nullptr);
+        Changed = true;
+      }
+    }
+    return Changed;
+  }
+
+  // rt_loader/type_info.cj and type_info_manager.cj. Bit 63 tags a
+  // bitmap, NOT a pointer. Bit 0 denotes the first matching interface
+  // after the adjusted class prefix. Probe just that entry: skipping
+  // earlier interfaces could bypass a conditional extension.
+  void inlineMTableProbe(CallInst *Call) {
+    Value *TI = Call->getArgOperand(0);
+    Value *Itf = Call->getArgOperand(1);
+    bool Fused = Call->arg_size() == 4;
+    BasicBlock *Head = Call->getParent();
+    auto *Slow = Head->splitBasicBlock(Call->getIterator(), "mtable.slow");
+    auto *Join = Slow->splitBasicBlock(Call->getNextNode()->getIterator(),
+                                       "mtable.join");
+    Head->getTerminator()->eraseFromParent();
+    IRBuilder<> B(Head);
+    B.SetCurrentDebugLocation(Call->getDebugLoc());
+    auto guard = [&](Value *Test) {
+      auto *Next = BasicBlock::Create(C, "mtable.hit", Head->getParent(), Slow);
+      B.CreateCondBr(Test, Next, Slow);
+      B.SetInsertPoint(Next);
+    };
+    auto load = [&](Type *Ty, Value *Base, unsigned Offset) {
+      return B.CreateLoad(Ty, B.CreateConstGEP1_64(B.getInt8Ty(), Base, Offset));
+    };
+
+    // The loader can rebind generic specializations to template tables.
+    auto *Kind = load(B.getInt8Ty(), TI, 8);
+    guard(B.CreateICmpEQ(Kind, B.getInt8(0x80)));
+    auto *Args = load(B.getInt8Ty(), TI, 29);
+    constexpr uint64_t First = (1ULL << 63) | 1;
+    auto *Bits = load(B.getInt64Ty(), TI, 80);
+    guard(B.CreateAnd(B.CreateIsNull(Args),
+                      B.CreateICmpEQ(B.CreateAnd(Bits, First), B.getInt64(First))));
+    auto *Entries = load(B.getPtrTy(), TI, 72);
+    Entries->setAtomic(AtomicOrdering::Acquire);
+    guard(B.CreateIsNotNull(Entries));
+    Value *Prefix = B.CreateAnd(load(B.getInt16Ty(), TI, 30), 0x7fff);
+    Value *ED = B.CreateLoad(B.getPtrTy(), B.CreateGEP(
+        B.getPtrTy(), Entries, B.CreateZExt(Prefix, B.getInt64Ty())));
+    guard(B.CreateIsNotNull(ED));
+
+    // ExtensionData is packed to four-byte alignment, including its pointers.
+    auto edPointer = [&](unsigned Offset) {
+      return B.CreateAlignedLoad(B.getPtrTy(),
+                                 B.CreateConstGEP1_64(B.getInt8Ty(), ED, Offset),
+                                 Align(4));
+    };
+    // Acquire the same publication word as edIsUpdated before reading
+    // the function table. Byte 4 selects a fixed TI, byte 5 bits 1:2
+    // mean updated, and bit 0 enables the appended outer-TI array.
+    auto *Word = load(B.getInt32Ty(), ED, 4);
+    Word->setAtomic(AtomicOrdering::Acquire);
+    unsigned Required = Fused ? 0x700 : 0x600;
+    Value *Ready = B.CreateICmpEQ(B.CreateAnd(Word, Required | 0xff),
+                                  B.getInt32(Required | 1));
+    Ready = B.CreateAnd(Ready, B.CreateIsNull(load(B.getInt32Ty(), ED, 0)));
+    Ready = B.CreateAnd(Ready, B.CreateICmpEQ(edPointer(8), TI));
+    Ready = B.CreateAnd(Ready, B.CreateICmpEQ(edPointer(16), Itf));
+    Ready = B.CreateAnd(Ready, B.CreateIsNull(edPointer(24)));
+    Value *Size = B.CreateZExt(B.CreateLShr(Word, 16), B.getInt64Ty());
+    if (Fused)
+      Ready = B.CreateAnd(Ready, B.CreateICmpULT(Call->getArgOperand(2), Size));
+    guard(Ready);
+    auto *Table = edPointer(32);
+    guard(B.CreateIsNotNull(Table));
+    if (Fused) {
+      auto *Slot = B.CreateAdd(Size, Call->getArgOperand(2));
+      auto *Outer = B.CreateLoad(B.getPtrTy(),
+                                 B.CreateGEP(B.getPtrTy(), Table, Slot));
+      // A null entry needs timOuterTI's inherited-method search.
+      guard(B.CreateIsNotNull(Outer));
+      B.CreateStore(Outer, Call->getArgOperand(3));
+    }
+    B.CreateBr(Join);
+    auto *Result = PHINode::Create(B.getPtrTy(), 2, "mtable", Join->begin());
+    Call->replaceAllUsesWith(Result);
+    Result->addIncoming(Call, Slow);
+    Result->addIncoming(Table, B.GetInsertBlock());
+  }
+
   void replaceGetMTableFunc(CallBase *CB) {
     auto &C = CB->getContext();
     auto *Callee = getOrInsertRuntimeFunc(
@@ -1070,6 +1203,7 @@ public:
     auto *Int8PtrTy = PointerType::get(C, 0);
     auto *CI =
         IRB.CreateCall(Callee, {CB->getArgOperand(0), CB->getArgOperand(1)});
+    considerMTableProbe(CB, CI);
     auto *BC0 = IRB.CreateBitCast(CI, PointerType::get(C, 0));
     auto *GEP = IRB.CreateGEP(Int8PtrTy, BC0, {CB->getArgOperand(2)});
     auto *LI = IRB.CreateLoad(Int8PtrTy, GEP);
@@ -1118,6 +1252,7 @@ public:
     auto *CI = IRB.CreateCall(Callee, {CB->getArgOperand(0),
                                        CB->getArgOperand(1),
                                        CB->getArgOperand(2), OuterSlot});
+    considerMTableProbe(CB, CI);
     auto *BC0 = IRB.CreateBitCast(CI, PointerType::get(C, 0));
     auto *GEP = IRB.CreateGEP(Int8PtrTy, BC0, {CB->getArgOperand(2)});
     auto *LI = IRB.CreateLoad(Int8PtrTy, GEP);
@@ -2463,14 +2598,14 @@ PreservedAnalyses CJRuntimeLowering::run(Module &M,
             Intrinsic::getName(Intrinsic::cj_get_vtable_func)))
       invalidateLookupEffects(*VF);
   if (LoweringMode == Mode::OnlyVTableFunc) {
-    if (CJLTOOpt)
-      return PreservedAnalyses::all();
+    CJIntrinsicLowering CJLowering(M);
+    // Keep lookup calls intact through IPO, devirtualization and LICM. Only
+    // expand surviving loop sites, once, before placing safepoints.
+    bool Changed = !CangjieLTOPreOpt && CJLowering.inlineMTableProbes();
     Function *VF =
         M.getFunction(Intrinsic::getName(Intrinsic::cj_get_vtable_func));
-    if (!VF || VF->use_empty())
-      return PreservedAnalyses::all();
-    CJIntrinsicLowering CJLowering(M);
-    bool Changed = false;
+    if (CJLTOOpt || !VF || VF->use_empty())
+      return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
     for (Function &F : M)
       if (!F.isDeclaration())
         Changed |= runtimeLoweringFunc(F, CJLowering, LoweringMode);
