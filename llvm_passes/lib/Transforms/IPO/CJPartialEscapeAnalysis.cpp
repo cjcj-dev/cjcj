@@ -1072,75 +1072,101 @@ private:
     }
     const uint64_t PayloadStart = AllocaSize - MemSetSize;
     Value *ObjBytes = IRB.CreateBitCast(NewInst, PI8Ty);
+    auto emitFullMemset = [&](IRBuilder<> &B, Value *BaseBytes) {
+      auto Values = B.CreateConstInBoundsGEP1_32(B.getInt8Ty(), BaseBytes,
+                                                 PayloadStart);
+      CallInst *CI = B.CreateMemSet(
+          Values, B.getInt8(0), B.getInt64(MemSetSize), MaybeAlign(0), false);
+      if (UseCJMemset) {
+        CI->setCalledFunction(CJMemset);
+      }
+    };
+    auto emitPendingZeroing = [&](IRBuilder<> &B, Value *BaseBytes,
+                                  const BitVector &Pending) -> bool {
+      if (Pending.none())
+        return true;
+      if (Pending.count() >= MemSetSize)
+        return false;
+      bool OverlapsRef =
+          UseCJMemset &&
+          doesPendingOverlapGCPtr(NewInst->getAllocatedType(), DL,
+                                  PayloadStart, Pending);
+      if (!OverlapsRef) {
+        emitSelectiveNonRefZeroing(B, BaseBytes, PayloadStart, ObjAlign,
+                                   Pending);
+        return true;
+      }
+      uint64_t First = static_cast<uint64_t>(Pending.find_first());
+      uint64_t Last = static_cast<uint64_t>(Pending.find_last()) + 1;
+      uint64_t ShrunkLen = Last - First;
+      if (ShrunkLen < MemSetSize) {
+        auto Values = B.CreateConstInBoundsGEP1_32(
+            B.getInt8Ty(), BaseBytes, PayloadStart + First);
+        CallInst *CI = B.CreateMemSet(
+            Values, B.getInt8(0), B.getInt64(ShrunkLen),
+            commonAlignment(ObjAlign, PayloadStart + First), false);
+        CI->setCalledFunction(CJMemset);
+        return true;
+      }
+      return false;
+    };
+
+    if (IsHoisted) {
+      // Hoisted allocation: IRB is in the loop preheader, while I is inside the
+      // loop body. Keep the preheader cj.memset for GC-bearing objects/arrays
+      // so conservative root scanning sees valid zeroed GC slots before I runs.
+      if (UseCJMemset) {
+        emitFullMemset(IRB, ObjBytes);
+      }
+      if (CJEnableSelZeroOpt) {
+        BitVector Pending = computeUncoveredBytes(
+            I, I, PayloadStart, MemSetSize, DL,
+            /*RequireInbounds=*/UseCJMemset, /*StopAtDbg=*/UseCJMemset);
+        if (Pending.none()) {
+          ++NumPromotedMemsetsEliminated;
+          return;
+        }
+        // Re-zero uncovered payload bytes at I on every loop iteration for ALL
+        // hoisted allocations (NewObject, NewObjArray, and NewArray*), so prior
+        // iteration mutations cannot leak across iterations (e.g. when initial
+        // zero stores were dropped by eliminateRedundantHeapZeroing) and stale
+        // GC refs are cleared before any safepoint or branch.
+        IRBuilder<> AtAlloc(I);
+        AtAlloc.SetCurrentDebugLocation(CurDbg);
+        Value *LoopBytes = AtAlloc.CreateBitCast(NewInst, PI8Ty);
+        if (emitPendingZeroing(AtAlloc, LoopBytes, Pending)) {
+          ++NumPromotedMemsetsShrunk;
+          return;
+        }
+        emitFullMemset(AtAlloc, LoopBytes);
+        return;
+      }
+      if (!UseCJMemset) {
+        emitFullMemset(IRB, ObjBytes);
+      }
+      IRBuilder<> AtAlloc(I);
+      AtAlloc.SetCurrentDebugLocation(CurDbg);
+      Value *LoopBytes = AtAlloc.CreateBitCast(NewInst, PI8Ty);
+      emitFullMemset(AtAlloc, LoopBytes);
+      return;
+    }
+
     if (CJEnableSelZeroOpt) {
       BitVector Pending = computeUncoveredBytes(
           I, I, PayloadStart, MemSetSize, DL,
           /*RequireInbounds=*/UseCJMemset, /*StopAtDbg=*/UseCJMemset);
       if (Pending.none()) {
-        if (!IsHoisted || !UseCJMemset) {
-          ++NumPromotedMemsetsEliminated;
-          return;
-        }
-        // Hoisted GC-bearing object/array: emit a single preheader cj.memset
-        // for conservative root initialization, and skip the per-iteration
-        // loop-body memset because every payload byte is rewritten before use.
-        auto Values = IRB.CreateConstInBoundsGEP1_32(IRB.getInt8Ty(), ObjBytes,
-                                                     PayloadStart);
-        CallInst *CI = IRB.CreateMemSet(
-            Values, IRB.getInt8(0), IRB.getInt64(MemSetSize), MaybeAlign(0),
-            false);
-        CI->setCalledFunction(CJMemset);
         ++NumPromotedMemsetsEliminated;
         return;
       }
-      if (!IsHoisted && Pending.count() < MemSetSize) {
-        bool OverlapsRef =
-            UseCJMemset &&
-            doesPendingOverlapGCPtr(NewInst->getAllocatedType(), DL,
-                                    PayloadStart, Pending);
-        if (!OverlapsRef) {
-          emitSelectiveNonRefZeroing(IRB, ObjBytes, PayloadStart, ObjAlign,
-                                     Pending);
-          ++NumPromotedMemsetsShrunk;
-          return;
-        }
-        uint64_t First = static_cast<uint64_t>(Pending.find_first());
-        uint64_t Last = static_cast<uint64_t>(Pending.find_last()) + 1;
-        uint64_t ShrunkLen = Last - First;
-        if (ShrunkLen < MemSetSize) {
-          auto Values = IRB.CreateConstInBoundsGEP1_32(
-              IRB.getInt8Ty(), ObjBytes, PayloadStart + First);
-          CallInst *CI = IRB.CreateMemSet(
-              Values, IRB.getInt8(0), IRB.getInt64(ShrunkLen),
-              commonAlignment(ObjAlign, PayloadStart + First), false);
-          CI->setCalledFunction(CJMemset);
-          ++NumPromotedMemsetsShrunk;
-          return;
-        }
+      if (emitPendingZeroing(IRB, ObjBytes, Pending)) {
+        ++NumPromotedMemsetsShrunk;
+        return;
       }
     }
     // The cleared payload starts after the (array) header; address it in
     // bytes so that the offset does not depend on the pointer width.
-    auto Values = IRB.CreateConstInBoundsGEP1_32(IRB.getInt8Ty(), ObjBytes,
-                                                 PayloadStart);
-    CallInst *CI = IRB.CreateMemSet(
-        Values, IRB.getInt8(0), IRB.getInt64(MemSetSize), MaybeAlign(0), false);
-    if (UseCJMemset) {
-      CI->setCalledFunction(CJMemset);
-    }
-    addLoopIterationMemsetForHoistedArray(I, CI);
-  }
-
-  void addLoopIterationMemsetForHoistedArray(CallBase *I, CallInst *MemsetCI) {
-    IRBuilder<> IRB(I);
-    if (I && I->getCalledFunction()) {
-      Function *F = I->getCalledFunction();
-      auto FuncName = F->getName();
-      if (FuncName.starts_with("CJ_MCC_NewArray")) {
-        CallInst *NewMemset = cast<CallInst>(MemsetCI->clone());
-        NewMemset->insertBefore(I->getIterator());
-      }
-    }
+    emitFullMemset(IRB, ObjBytes);
   }
 
   void replaceOldInst(IRBuilder<> &IRB, CallBase *I) {

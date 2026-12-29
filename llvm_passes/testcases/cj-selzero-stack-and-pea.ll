@@ -7,6 +7,8 @@ target triple = "x86_64-unknown-linux-gnu"
 %ObjLayout.Pair = type { i64, i64 }
 %ObjLayout.Triple = type { i64, i64, i64 }
 %ObjLayout.RefPair = type { i64, ptr addrspace(1) }
+%ArrayBase = type { i64 }
+%ArrayLayout.Obj = type { %ArrayBase, [0 x ptr addrspace(1)] }
 %String = type { ptr addrspace(1), i32, i32 }
 
 @Pair.ti.offsets = private constant [2 x i32] [i32 0, i32 8]
@@ -16,10 +18,12 @@ target triple = "x86_64-unknown-linux-gnu"
 @Triple.ti = global %TypeInfo { ptr null, i8 -128, i8 -64, i16 3, i32 24, ptr null, i32 0, i8 8, i8 0, i16 0, ptr @Triple.ti.offsets, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null }, !RelatedType !1
 
 @RefPair.ti = global %TypeInfo { ptr null, i8 -128, i8 -63, i16 2, i32 16, ptr inttoptr (i64 -9223372036854775806 to ptr), i32 0, i8 8, i8 0, i16 -32766, ptr @Pair.ti.offsets, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null }, !RelatedType !2
+@ObjArr.ti = global %TypeInfo { ptr null, i8 -126, i8 0, i16 0, i32 8, ptr null, i32 0, i8 8, i8 0, i16 0, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null, ptr null }, !RelatedType !3
 
 @backing = external global ptr addrspace(1)
 
 declare noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32)
+declare noalias ptr addrspace(1) @CJ_MCC_NewObjArray(ptr, i64)
 declare void @llvm.cj.memset.p0(ptr writeonly, i8, i64, i1)
 declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1)
 declare ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr)
@@ -223,6 +227,113 @@ entry:
   ret ptr addrspace(1) %res
 }
 
+; Negative 4 (LOOP HOISTED NEWOBJECT): A stack-promoted object inside a loop
+; whose second field is NOT reinitialized at the allocation point (e.g., because
+; eliminateRedundantHeapZeroing dropped its initial zero store) MUST re-zero
+; that uncovered field inside the loop body on every iteration so mutated values
+; from iteration k do not leak into iteration k+1.
+; CHECK-LABEL: define i64 @neg_hoisted_newobject_rezero_in_loop(
+; CHECK:       alloca { ptr, %ObjLayout.Pair }
+; CHECK:       loop:
+; CHECK:       store i64 0, ptr %{{.*}}, align 16
+; CHECK:       add i64
+define i64 @neg_hoisted_newobject_rezero_in_loop(i64 %n) gc "cangjie" {
+entry:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %acc = phi i64 [ 0, %entry ], [ %acc2, %loop ]
+  %obj = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Pair.ti, i32 24)
+  %p0 = getelementptr inbounds i8, ptr addrspace(1) %obj, i64 8
+  store i64 %i, ptr addrspace(1) %p0, align 8
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %obj, i64 16
+  %cur = load i64, ptr addrspace(1) %p1, align 8
+  %inc = add i64 %cur, 1
+  store i64 %inc, ptr addrspace(1) %p1, align 8
+  %v1 = load i64, ptr addrspace(1) %p1, align 8
+  %acc2 = add i64 %acc, %v1
+  %next = add i64 %i, 1
+  %cmp = icmp slt i64 %next, %n
+  br i1 %cmp, label %loop, label %exit
+
+exit:
+  ret i64 %acc2
+}
+
+; Negative 5 (LOOP HOISTED REF OBJECT WITH CONDITIONAL WRITE / SAFEPOINT):
+; A loop-hoisted ref-bearing object whose ref slot is only written conditionally
+; (or after a safepoint) MUST re-clear the ref slot via cj.memset inside the
+; loop body on every iteration so stale iteration-(k-1) refs cannot survive.
+; CHECK-LABEL: define ptr addrspace(1) @neg_hoisted_refpair_cond_rezero(
+; CHECK:       alloca { ptr, %ObjLayout.RefPair }
+; CHECK:       call void @llvm.cj.memset.p0(
+; CHECK:       loop:
+; CHECK:       call void @llvm.cj.memset.p0(
+; CHECK:       call void @may_gc()
+define ptr addrspace(1) @neg_hoisted_refpair_cond_rezero(i64 %n, i1 %cond, ptr addrspace(1) %r) gc "cangjie" {
+entry:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %cont ]
+  %obj = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @RefPair.ti, i32 24)
+  %p0 = getelementptr inbounds i8, ptr addrspace(1) %obj, i64 8
+  store i64 %i, ptr addrspace(1) %p0, align 8
+  call void @may_gc()
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %obj, i64 16
+  br i1 %cond, label %write_ref, label %cont
+
+write_ref:
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(ptr addrspace(1) %r, ptr addrspace(1) %obj, ptr addrspace(1) %p1)
+  br label %cont
+
+cont:
+  %res = load ptr addrspace(1), ptr addrspace(1) %p1, align 8
+  %next = add i64 %i, 1
+  %cmp = icmp slt i64 %next, %n
+  br i1 %cmp, label %loop, label %exit
+
+exit:
+  ret ptr addrspace(1) %res
+}
+
+; Negative 6 (LOOP HOISTED NEWOBJARRAY): A loop-hoisted CJ_MCC_NewObjArray whose
+; elements are not fully overwritten before a safepoint/read MUST re-clear its
+; elements via cj.memset inside the loop body on every iteration.
+; CHECK-LABEL: define ptr addrspace(1) @neg_hoisted_newobjarray_rezero(
+; CHECK:       call void @llvm.cj.memset.p0(
+; CHECK:       loop:
+; CHECK:       call void @llvm.cj.memset.p0(
+; CHECK:       call void @may_gc()
+define ptr addrspace(1) @neg_hoisted_newobjarray_rezero(i64 %n, i1 %cond, ptr addrspace(1) %r) gc "cangjie" {
+entry:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %cont ]
+  %arr = call noalias ptr addrspace(1) @CJ_MCC_NewObjArray(ptr @ObjArr.ti, i64 2)
+  %e0 = getelementptr inbounds i8, ptr addrspace(1) %arr, i64 16
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(ptr addrspace(1) %r, ptr addrspace(1) %arr, ptr addrspace(1) %e0)
+  call void @may_gc()
+  %e1 = getelementptr inbounds i8, ptr addrspace(1) %arr, i64 24
+  br i1 %cond, label %write_e1, label %cont
+
+write_e1:
+  call void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...) @llvm.cj.gcwrite.ref(ptr addrspace(1) %r, ptr addrspace(1) %arr, ptr addrspace(1) %e1)
+  br label %cont
+
+cont:
+  %res = load ptr addrspace(1), ptr addrspace(1) %e1, align 8
+  %next = add i64 %i, 1
+  %cmp = icmp slt i64 %next, %n
+  br i1 %cmp, label %loop, label %exit
+
+exit:
+  ret ptr addrspace(1) %res
+}
+
 !0 = !{%ObjLayout.Pair undef}
 !1 = !{%ObjLayout.Triple undef}
 !2 = !{%ObjLayout.RefPair undef}
+!3 = !{%ArrayLayout.Obj undef}
