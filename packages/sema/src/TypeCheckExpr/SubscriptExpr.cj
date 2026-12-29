@@ -31,6 +31,16 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
     if (!Ty.IsTyCorrect(baseTy) || !Ty.AreTysCorrect(indexTys)) {
         return false
     }
+    if (IsExternValue(baseExpr)) {
+        if (!CheckExternIndex(diag, se) || !CheckExternRuntime(diag, se, baseTy) ||
+            !ReplaceIdealTy(typeManager, se.indexExprs[0], diag: Some(diag))) { return false }
+        if (let Some(expected) <- target && !typeManager.IsSubtype(baseTy, expected)) {
+            DiagMismatchedTypesWithFoundTy(diag, se, expected, baseTy)
+            return false
+        }
+        se.SetTy(baseTy)
+        return true
+    }
     if (let Some(tupleTy) <- (baseTy as TupleTy)) {
         if (se.indexExprs.size == 1) {
             se.isTupleAccess = true

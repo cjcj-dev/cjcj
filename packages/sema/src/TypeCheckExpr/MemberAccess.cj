@@ -701,6 +701,14 @@ extend TypeChecker {
         let baseExpr = ma.baseExpr.getOrThrow()
         SetReceiverIsNotAlone(baseExpr)
         let targetOfBase = GetBaseDeclInMemberAccess(ctx, ma)
+        if (IsExternValue(baseExpr) && ma.field.Val() != "&&" && ma.field.Val() != "||") {
+            let ty = baseExpr.GetTy().getOrThrow()
+            let diag = impl.diag.getOrThrow()
+            ma.SetTy(if (CheckExternMember(diag, ma) && CheckExternRuntime(diag, ma, ty)) {
+                ty
+            } else { TypeManager.GetInvalidTy() })
+            return
+        }
         TryInitializeBaseSum(ctx, ma)
         let isPrimitiveTypeAlias = if (let Some(baseTarget) <- targetOfBase) {
             baseTarget.astKind == ASTKind.TYPE_ALIAS_DECL && baseExpr.GetTy().isSome() &&

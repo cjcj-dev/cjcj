@@ -294,6 +294,10 @@ struct SemaMessages {
     static const sema_java_impl_prop_must_be_java_compatible = ("type of member property in exported '@Java' declaration must be java-compatible", "'%s' is not java-compatible type")
     static const sema_no_match_prop_accessor_for_call = "no matching prop accessor for call '%s'"
     static const sema_illegal_copy_type_usage = "'Copyable' can only be used as a struct supertype or a generic upper bound"
+    static const sema_extern_operation_in_const = "dynamic operation on 'Extern' is not allowed in 'const' code"
+    static const sema_extern_conversion_in_const = "implicit conversion to 'Extern' is not allowed in 'const' code"
+    static const sema_extern_member_type_arguments = "type arguments are not allowed on a dynamic member access of 'Extern'"
+    static const sema_extern_subscript_multiple_indices = "a dynamic subscript of 'Extern' takes a single index"
     static const sema_inaccessible_resource_member = "the 'Resource' method '%s' must be accessible on '%s' in a try-with-resources expression"
     static const sema_cfunc_cannot_capture_generic = "cannot capture generic parameter '%s' in CFunc lambda expression"
     static const sema_local_api_disabled = "cannot use local API '%s' when local mode is disabled"

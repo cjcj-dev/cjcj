@@ -381,6 +381,7 @@ extend TypeChecker {
             }
             return desugar.GetTy().getOrThrow()
         }
+        if (let Some(ty) <- SynExternUpdate(ctx, ae)) { return ty }
         let diagsForOverload = ArrayList<Diagnostic>()
         if (let Some(overloadTy) <- InferAssignExprCheckCaseOverloading(impl.typeManager, ctx, ae,
             diagsForOverload, { pos: SynPos, expr: Expr => Synthesize(ctx, pos, expr) },

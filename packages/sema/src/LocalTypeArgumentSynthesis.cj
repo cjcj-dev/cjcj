@@ -395,6 +395,13 @@ public class LocalTypeArgumentSynthesis {
                 set.Add(argPack.argBlames[idx])
                 set
             } else { noSynthesisBlames }
+            // A non-handle argument needs no constraint on the runtime parameter.
+            let paramTy = argPack.paramTys[idx]
+            let argTy = argPack.argTys[idx]
+            if (IsCoreExternType(paramTy) && !argTy.HasPlaceholder() && !argTy.IsNothing() &&
+                (!paramTy.HasPlaceholder() || !IsCoreExternType(argTy))) {
+                continue
+            }
             UnifyArgument(Tracked(argPack.argTys[idx], blames: blames),
                 Tracked(argPack.paramTys[idx], blames: blames))
             if (cms.IsEmpty()) {

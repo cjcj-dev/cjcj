@@ -233,7 +233,7 @@ public func CheckExtendedTypeValidity(
         return true
     }
     let ty = extendedType.GetTy().getOrThrow()
-    if (ty.IsExtendable()) {
+    if (ty.IsExtendable() && !IsCoreExternType(ty)) {
         return true
     }
     let builder = DiagnoseRefactor(diag,

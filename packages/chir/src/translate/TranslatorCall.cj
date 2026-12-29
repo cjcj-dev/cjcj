@@ -4,7 +4,7 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::ast.TypeKind as AstTypeKind
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
-import cjcj::sema.{GenerateTypeMapping, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr}
+import cjcj::sema.{GenerateTypeMapping, ImplicitToExternOperand, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr}
 import cjcj::ast.{IsInDeclWithAttribute, MonoItem}
 import cjcj::ast.{ASTKind, TypeSubst}
 import cjcj::ast.IsValidCFuncConstructorCall
@@ -205,6 +205,11 @@ extend Translator {
                 let chirNode = TranslateExprArg(expr)
                 SetExprValue(expr, chirNode)
             }
+        } else if (let Some(expr) <- (originExpr as AstExpr) && let Some(index) <- ImplicitToExternOperand(expr) &&
+            let Some(shared) <- (DesugaredNode(index) as AstExpr) && let Some(mapped) <- shared.mapExpr &&
+            mapped == shared) {
+            // Only the index is shared. The getter and setter each call toExtern on its value.
+            SetExprValue(shared, TranslateExprArg(index))
         }
     }
 

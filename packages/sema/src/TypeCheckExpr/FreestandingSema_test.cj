@@ -393,6 +393,72 @@ class InitializationAndExpressionRegressionTest {
         return RunHeadlessSema("package " + pkgName + "\n" + source, opts, pkgName: pkgName)
     }
 
+    private let externCore = """
+public interface Any {}
+public interface CType {}
+public struct String {}
+public struct Extern<T> {}
+public interface ForeignRuntime<T> {}
+public struct Runtime <: ForeignRuntime<Runtime> {}
+"""
+
+    @TestCase
+    func externUsesOperandTypesWithoutChangingSubtyping(): Unit {
+        let (pkg, _, errors) = checkSource(externCore + """
+func accept(value: Extern<Runtime>): Extern<Runtime> { value }
+func use(instance: Any, name: String, value: Any): Extern<Runtime> {
+    let handle: Extern<Runtime> = instance
+    let member: Extern<Runtime> = handle[name]
+    handle[name] = value
+    handle.field = value
+    handle.field += 1
+    let result = handle.field(1, name)
+    accept(value)
+}
+""", pkgName: CORE_PACKAGE_NAME)
+        @Assert(errors, 0u64)
+        let body = (pkg.files[0].decls[7] as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
+        let vd = (body.body[0] as VarDecl).getOrThrow()
+        @Expect(IsCoreExternType(vd.GetTy().getOrThrow()))
+        @Expect(vd.initializer.getOrThrow().GetTy().getOrThrow().IsAny())
+        @Expect(body.body[2].GetTy().getOrThrow().IsUnit())
+        @Expect(IsCoreExternType(body.body[5].GetTy().getOrThrow()))
+    }
+
+    @TestCase
+    func externRejectsReverseConversionAndUnsupportedOperands(): Unit {
+        for (body in [
+            "let number: Int64 = h", "let item = h[1, 2]", "h[1, 2] = 1",
+            "h.f<Int64>(1)", "h(key: 1)", "h.field &&= true"
+        ]) {
+            let (_, _, errors) = checkSource(externCore +
+                "func test(h: Extern<Runtime>): Unit { " + body + " }", pkgName: CORE_PACKAGE_NAME)
+            @Expect(errors > 0u64)
+        }
+    }
+
+    @TestCase
+    func externRejectsImplicitCallsInConstFunctions(): Unit {
+        for (body in [
+            "const func convert(): Extern<Runtime> { 1 }",
+            "const func pair(): (Extern<Runtime>, Int64) { (1, 2) }"
+        ]) {
+            let (_, diag, _) = checkSource(externCore + body, pkgName: CORE_PACKAGE_NAME)
+            @Expect(HasDiagKind(diag, DiagKindRefactor.sema_extern_conversion_in_const))
+        }
+        let (_, diag, _) = checkSource(externCore +
+            "const func read(h: Extern<Runtime>): Extern<Runtime> { h.field }", pkgName: CORE_PACKAGE_NAME)
+        @Expect(HasDiagKind(diag, DiagKindRefactor.sema_extern_operation_in_const))
+    }
+
+    @TestCase
+    func externLookalikeHasNoDynamicOperations(): Unit {
+        for (body in ["let x: Extern<Int64> = 1", "let x = h[1]", "let x = h.field"]) {
+            let (_, _, errors) = checkSource("struct Extern<T> {}\nfunc test(h: Extern<Int64>): Unit { " + body + " }")
+            @Expect(errors > 0u64)
+        }
+    }
+
     private let asmCore = """
 public interface CType {}
 public struct String {}

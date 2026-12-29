@@ -1640,3 +1640,56 @@ public func WorkForMembersOfDecl(decl: Decl, worker: (Decl) -> Unit): Unit {
         WorkForMembers(member, worker)
     }
 }
+
+public func IsCoreExternType(ty: Ty): Bool {
+    if (ty.IsStruct() && ty.TypeArgCount() == 1 && let Some(decl) <- Ty.GetDeclOfTy(ty)) {
+        return decl.identifier == "Extern" && decl.fullPackageName == "std.core"
+    }
+    return false
+}
+
+public func IsExternValue(expr: Expr): Bool {
+    if (let Some(ty) <- expr.GetTy() && IsCoreExternType(ty)) {
+        let target = GetRealTarget(expr.GetTarget())
+        return !(target?.IsTypeDecl() ?? false)
+    }
+    return false
+}
+
+// Type names (including Extern<R>.getPayload) and the bound payload intrinsics
+// retain ordinary static resolution.
+public func DynamicExternReceiver(expr: Expr): Option<Expr> {
+    if (expr.desugarExpr.isSome()) { return None }
+    let base: Option<Expr> = match (expr) {
+        case ma: MemberAccess where ma.target.isNone() && ma.field.Val() != "&&" && ma.field.Val() != "||" =>
+            ma.baseExpr
+        case se: SubscriptExpr where se.indexExprs.size == 1 => se.baseExpr
+        case ce: CallExpr => ce.baseFunc
+        case ae: AssignExpr => return DynamicExternReceiver(ae.leftValue ?? return None)
+        case _ => None
+    }
+    if (let Some(receiver) <- base && IsExternValue(receiver)) { return receiver }
+    return None
+}
+
+// Named arguments and omitted defaults use parameter order after resolution.
+public func ExternArgumentAt(call: CallExpr, index: Int64): Option<FuncArg> {
+    if (let Some(args) <- call.desugarArgs) {
+        if (index < args.size) { return args[index] }
+    } else if (index < call.args.size) {
+        return call.args[index]
+    }
+    return None
+}
+
+public func ImplicitToExternOperand(expr: Expr): Option<Expr> {
+    var value = expr.desugarExpr ?? return None
+    if (let Some(block) <- (value as Block) && block.body.size == 1) {
+        value = (block.body[0] as Expr) ?? return None
+    }
+    if (let Some(call) <- (value as CallExpr) && call.TestAttr(Attribute.IMPLICIT_ADD) &&
+        let Some(fd) <- call.resolvedFunction && fd.identifier == "toExtern" && call.args.size == 1) {
+        return call.args[0].expr
+    }
+    return None
+}

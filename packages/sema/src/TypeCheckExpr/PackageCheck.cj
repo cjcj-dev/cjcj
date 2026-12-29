@@ -178,6 +178,7 @@ extend TypeChecker {
                     }), callChecker: Some({ checkCtx: ASTContext, target: Ty, call: CallExpr =>
                         ChkCallExpr(checkCtx, Some(target), call)
                     }), diag: impl.diag)
+                ExternDesugaring(impl, ctx).Run(pkg)
                 AddOptionBox(impl.typeManager, pkg, jobs: jobs)
             }
             if (options.enIncrementalCompilation) {

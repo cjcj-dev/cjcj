@@ -317,6 +317,20 @@ public class ConstEvaluationChecker {
         walker.Walk()
     }
 
+    // Implicit conversions have not yet become calls when const checking runs.
+    private func CheckNoExternConversion(expr: Expr, expected: Option<Ty>): Bool {
+        if (let Some(target) <- expected && IsCoreExternType(target) && let Some(ty) <- expr.GetTy() &&
+            Ty.IsTyCorrect(ty) && !ty.IsNothing() && !SameTy(ty, target)) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_extern_conversion_in_const, expr).Emit()
+            return false
+        }
+        return true
+    }
+
+    private func CheckConstOperand(expr: Expr, expected: Option<Ty>, isWeak: Bool): Bool {
+        return CheckNoExternConversion(expr, expected) && ChkExpr(expr, isWeak)
+    }
+
     private func ChkVarDeclAbstract(vd: VarDeclAbstract): Bool {
         MarkConstContextForVar(vd)
         if (vd.isVar) {
@@ -325,7 +339,7 @@ public class ConstEvaluationChecker {
             return false
         }
         if (let Some(initExpr) <- vd.initializer) {
-            return ChkExpr(initExpr, !vd.isConst)
+            return CheckConstOperand(initExpr, vd.GetTy(), !vd.isConst)
         }
         return true
     }
@@ -389,7 +403,7 @@ public class ConstEvaluationChecker {
             for (param in fb.paramLists[0].params) {
                 if (let Some(defaultValue) <- param.assignment) {
                     if (let Some(desugarDecl) <- param.desugarDecl) {
-                        let paramIsConst = ChkExpr(defaultValue, true)
+                        let paramIsConst = CheckConstOperand(defaultValue, param.GetTy(), true)
                         desugarDecl.isConst = paramIsConst
                         result = paramIsConst && result
                     }
@@ -397,6 +411,10 @@ public class ConstEvaluationChecker {
             }
         }
         if (let Some(body) <- fb.body) {
+            if (let Some(ty) <- fb.GetTy() && let Some(fn) <- (ty as FuncTy) &&
+                let Some(last) <- body.GetLastExprOrDecl() && let Some(value) <- (last as Expr)) {
+                result = CheckNoExternConversion(value, fn.retTy) && result
+            }
             result = ChkBlock(body, true) && result
         }
         return result
@@ -596,6 +614,10 @@ public class ConstEvaluationChecker {
         if (let Some(_) <- expr.desugarExpr) {
             return ChkDesugarExpr(expr, isWeak)
         }
+        if (DynamicExternReceiver(expr).isSome()) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_extern_operation_in_const, expr).Emit()
+            return false
+        }
         return match (expr.astKind) {
             case ASTKind.WILDCARD_EXPR => true
             case ASTKind.LIT_CONST_EXPR =>
@@ -617,7 +639,7 @@ public class ConstEvaluationChecker {
             case ASTKind.ARRAY_LIT =>
                 if (let Some(arrayLit) <- (expr as ArrayLit)) { ChkArrayLit(arrayLit, isWeak) } else { false }
             case ASTKind.TUPLE_LIT =>
-                if (let Some(tupleLit) <- (expr as TupleLit)) { ChkExprChildren(tupleLit.children, isWeak) } else { false }
+                if (let Some(tupleLit) <- (expr as TupleLit)) { ChkTupleLit(tupleLit, isWeak) } else { false }
             case ASTKind.REF_EXPR =>
                 if (let Some(refExpr) <- (expr as RefExpr)) { ChkRefExpr(refExpr, isWeak) } else { false }
             case ASTKind.CALL_EXPR =>
@@ -687,6 +709,8 @@ public class ConstEvaluationChecker {
                 }
             }
         }
+        if (let Some(fb) <- ret.refFuncBody && let Some(ty) <- fb.GetTy() && let Some(fn) <- (ty as FuncTy) &&
+            let Some(expr) <- ret.expr) { return CheckConstOperand(expr, fn.retTy, isWeak) }
         return ChkOptionalExpr(ret.expr, isWeak)
     }
 
@@ -740,6 +764,25 @@ public class ConstEvaluationChecker {
         for (arg in callExpr.args) {
             result = ChkOptionalExpr(arg.expr, isWeak) && result
         }
+        if (let Some(ty) <- callExpr.baseFunc.getOrThrow().GetTy() && let Some(fn) <- (ty as FuncTy)) {
+            for (i in 0..fn.paramTys.size) {
+                if (!IsCoreExternType(fn.paramTys[i])) { continue }
+                let arg = ExternArgumentAt(callExpr, i) ?? continue
+                if (let Some(value) <- arg.expr) {
+                    result = CheckNoExternConversion(value, fn.paramTys[i]) && result
+                }
+            }
+        }
+        return result
+    }
+
+    private func ChkTupleLit(tuple: TupleLit, isWeak: Bool): Bool {
+        var result = ChkExprChildren(tuple.children, isWeak)
+        if (let Some(ty) <- tuple.GetTy() && ty.IsTuple() && ty.TypeArgCount() == tuple.children.size) {
+            for (i in 0..tuple.children.size) {
+                result = CheckNoExternConversion(tuple.children[i], ty.TypeArgAt(i)) && result
+            }
+        }
         return result
     }
 
@@ -752,6 +795,9 @@ public class ConstEvaluationChecker {
 
     private func ChkBinaryExpr(binary: BinaryExpr, isWeak: Bool): Bool {
         var result = ChkOptionalExpr(binary.leftExpr, isWeak)
+        if (binary.op == TokenKind.COALESCING && let Some(value) <- binary.rightExpr) {
+            return CheckConstOperand(value, binary.GetTy(), isWeak) && result
+        }
         result = ChkOptionalExpr(binary.rightExpr, isWeak) && result
         return result
     }
@@ -881,7 +927,7 @@ public class ConstEvaluationChecker {
             if (let Some(left) <- assign.leftValue) {
                 if (let Some(target) <- left.GetTarget()) {
                     if (ContainsConstDecl(structOrClassMembers, target)) {
-                        return ChkOptionalExpr(assign.rightExpr, isWeak)
+                        if (let Some(value) <- assign.rightExpr) { return CheckConstOperand(value, left.GetTy(), isWeak) }
                     }
                 }
             }

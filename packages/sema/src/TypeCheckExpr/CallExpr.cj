@@ -243,6 +243,7 @@ extend TypeChecker {
         if (Ty.IsTyCorrect(ma.GetTy()) && ma.GetTy().getOrThrow().IsNothing()) {
             return (true, ma.GetTarget(), ArrayList<FuncDecl>())
         }
+        if (IsExternValue(ma)) { return (true, None, ArrayList<FuncDecl>()) }
         if (ma.target.isNone() && !ma.HasNonEmptyTargets()) {
             if ((let Some(baseExprTy) <- baseExpr.GetTy()) &&
                 (baseExprTy as VArrayTy).isSome() && ma.field.Val() == "size") {
@@ -658,6 +659,7 @@ extend TypeChecker {
         if (baseFunc.GetTy().getOrThrow().IsNothing()) {
             return SynArgsOfNothingBaseExpr(ctx, ce)
         }
+        if (IsExternValue(baseFunc)) { return CheckExternCall(ctx, target, ce) }
         if (ce.needCheckToTokens) {
             CheckToTokensImpCallExpr(ce)
         }

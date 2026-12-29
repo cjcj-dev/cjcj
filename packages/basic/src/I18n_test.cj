@@ -118,8 +118,8 @@ class I18nTest {
 
     @TestCase
     func localizedCatalogHasAllDiagnosticSlots(): Unit {
-        @Expect(errorData.Get().size, 1065)
-        @Expect(errorDataZh.Get().size, 1065)
+        @Expect(errorData.Get().size, 1069)
+        @Expect(errorDataZh.Get().size, 1069)
         for (index in 0..errorDataZh.Get().size) {
             let english = errorData[index]
             let localized = errorDataZh[index]

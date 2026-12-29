@@ -583,6 +583,9 @@ extend TypeChecker {
         }
         GetTypeCheckCache(ctx, expr).lastKey = GetCacheKeyForChk(ctx, expr, target)
         let realTarget = impl.typeManager.TryGreedySubst(target)
+        if (IsCoreExternType(realTarget) && !(expr is Block)) {
+            return FinishCheck(ctx, expr, CheckExternConversion(ctx, realTarget, expr))
+        }
         if (realTarget.IsPlaceholder() && !AcceptPlaceholderTarget(expr)) {
             let placeholder = (realTarget as GenericsTy).getOrThrow()
             let upperBounds = impl.typeManager.constraints.GetOrCreate(placeholder).ubs
