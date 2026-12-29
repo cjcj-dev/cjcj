@@ -19,6 +19,7 @@
 #include "cjcj/Transforms/Scalar/CJRuntimeLowering.h"
 
 #include <optional>
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -26,6 +27,7 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TypeMetadataUtils.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/CFG.h"
@@ -313,6 +315,391 @@ struct LowerGetFieldOffset {
     Old->eraseFromParent();
   }
 };
+
+// Return true if every byte in [HeaderSize, HeaderSize + MemSize) of CI is
+// overwritten in CI's basic block before any instruction that may read CI,
+// call/safepoint, terminate the block, or capture CI.
+static bool isAllocaGenericPayloadFullyOverwritten(CallBase *CI,
+                                                   uint64_t HeaderSize,
+                                                   uint64_t MemSize,
+                                                   const DataLayout &DL,
+                                                   bool HasRef) {
+  if (MemSize == 0)
+    return true;
+  if (MemSize > 1024)
+    return false;
+  BitVector Pending(MemSize, true);
+  const uint64_t EndOff = HeaderSize + MemSize;
+
+  auto MayBeDerivedFrom = [CI](const Value *V) {
+    if (!V->getType()->isPtrOrPtrVectorTy())
+      return false;
+    SmallVector<const Value *, 4> Objs;
+    getUnderlyingObjects(V, Objs, nullptr, 0);
+    return llvm::any_of(Objs, [CI](const Value *O) {
+      return O == CI ||
+             (!isa<Constant>(O) && !isa<Argument>(O) && !isa<CallBase>(O) &&
+              !isa<LoadInst>(O) && !isa<AllocaInst>(O));
+    });
+  };
+  auto MarkCovered = [&](int64_t Off, uint64_t Size) -> bool {
+    if (Off < 0)
+      return false;
+    uint64_t UOff = static_cast<uint64_t>(Off);
+    if (Size == 0)
+      return true;
+    if (UOff > EndOff || Size > EndOff - UOff) {
+      if (UOff <= HeaderSize && Size <= HeaderSize - UOff)
+        return true;
+      return false;
+    }
+    if (UOff < HeaderSize) {
+      uint64_t CoverEnd = UOff + Size;
+      if (CoverEnd <= HeaderSize)
+        return true;
+      Pending.reset(0, CoverEnd - HeaderSize);
+      return true;
+    }
+    Pending.reset(UOff - HeaderSize, UOff - HeaderSize + Size);
+    return true;
+  };
+
+  for (Instruction *I = CI->getNextNode(); I; I = I->getNextNode()) {
+    if (isa<DbgInfoIntrinsic>(I)) {
+      if (HasRef)
+        return false;
+      continue;
+    }
+    if (auto *SI = dyn_cast<StoreInst>(I)) {
+      if (!SI->isSimple() || MayBeDerivedFrom(SI->getValueOperand()))
+        return false;
+      Value *Ptr = SI->getPointerOperand();
+      APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+      const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
+          DL, Off, /*AllowNonInbounds=*/!HasRef);
+      if (Base != CI) {
+        if (MayBeDerivedFrom(Ptr))
+          return false;
+        continue;
+      }
+      Type *Ty = SI->getValueOperand()->getType();
+      if (Ty->isAggregateType() || isa<ScalableVectorType>(Ty) ||
+          !DL.typeSizeEqualsStoreSize(Ty))
+        return false;
+      uint64_t Size = DL.getTypeStoreSize(Ty).getFixedValue();
+      if (Off.isNegative() || !Off.isSignedIntN(64) ||
+          !MarkCovered(Off.getSExtValue(), Size))
+        return false;
+      if (Pending.none())
+        return true;
+      continue;
+    }
+    if (auto *LI = dyn_cast<LoadInst>(I)) {
+      if (LI->isSimple()) {
+        const Value *LoadBase = getUnderlyingObject(LI->getPointerOperand());
+        if (LoadBase != CI &&
+            (isa<AllocaInst>(LoadBase) || isa<GlobalVariable>(LoadBase)))
+          continue;
+      }
+      return false;
+    }
+    if (auto *II = dyn_cast<IntrinsicInst>(I)) {
+      switch (II->getIntrinsicID()) {
+      case Intrinsic::assume:
+      case Intrinsic::experimental_noalias_scope_decl:
+      case Intrinsic::expect:
+      case Intrinsic::expect_with_probability:
+        continue;
+      case Intrinsic::cj_gcread_static_ref:
+        if (isa<GlobalVariable>(getUnderlyingObject(II->getArgOperand(0))))
+          continue;
+        return false;
+      case Intrinsic::memcpy: {
+        auto *MCI = cast<MemCpyInst>(II);
+        if (MCI->isVolatile() || MayBeDerivedFrom(MCI->getRawSource()))
+          return false;
+        Value *Dst = MCI->getRawDest();
+        APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
+        const Value *Base = Dst->stripAndAccumulateConstantOffsets(
+            DL, Off, /*AllowNonInbounds=*/!HasRef);
+        if (Base != CI) {
+          if (MayBeDerivedFrom(Dst))
+            return false;
+          continue;
+        }
+        auto *LenCI = dyn_cast<ConstantInt>(MCI->getLength());
+        if (!LenCI || Off.isNegative() || !Off.isSignedIntN(64) ||
+            !MarkCovered(Off.getSExtValue(), LenCI->getZExtValue()))
+          return false;
+        if (Pending.none())
+          return true;
+        continue;
+      }
+      case Intrinsic::cj_gcwrite_ref: {
+        if (MayBeDerivedFrom(II->getArgOperand(0)))
+          return false;
+        Value *FieldPtr = II->getArgOperand(2);
+        APInt Off(DL.getIndexTypeSizeInBits(FieldPtr->getType()), 0);
+        const Value *Base = FieldPtr->stripAndAccumulateConstantOffsets(
+            DL, Off, /*AllowNonInbounds=*/!HasRef);
+        if (Base != CI) {
+          if (MayBeDerivedFrom(II->getArgOperand(1)) ||
+              MayBeDerivedFrom(FieldPtr))
+            return false;
+          continue;
+        }
+        if (Off.isNegative() || !Off.isSignedIntN(64) ||
+            !MarkCovered(Off.getSExtValue(), DL.getPointerSize(1)))
+          return false;
+        if (Pending.none())
+          return true;
+        continue;
+      }
+      case Intrinsic::cj_gcwrite_struct: {
+        if (MayBeDerivedFrom(II->getArgOperand(2)))
+          return false;
+        Value *Dst = II->getArgOperand(1);
+        APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
+        const Value *Base = Dst->stripAndAccumulateConstantOffsets(
+            DL, Off, /*AllowNonInbounds=*/!HasRef);
+        if (Base != CI) {
+          if (MayBeDerivedFrom(II->getArgOperand(0)) || MayBeDerivedFrom(Dst))
+            return false;
+          continue;
+        }
+        auto *LenCI = dyn_cast<ConstantInt>(II->getArgOperand(3));
+        if (!LenCI || Off.isNegative() || !Off.isSignedIntN(64) ||
+            !MarkCovered(Off.getSExtValue(), LenCI->getZExtValue()))
+          return false;
+        if (Pending.none())
+          return true;
+        continue;
+      }
+      case Intrinsic::cj_gcread_struct: {
+        if (MayBeDerivedFrom(II->getArgOperand(1)) ||
+            MayBeDerivedFrom(II->getArgOperand(2)))
+          return false;
+        Value *Dst = II->getArgOperand(0);
+        APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
+        const Value *Base = Dst->stripAndAccumulateConstantOffsets(
+            DL, Off, /*AllowNonInbounds=*/!HasRef);
+        if (Base != CI) {
+          if (MayBeDerivedFrom(Dst))
+            return false;
+          continue;
+        }
+        auto *LenCI = dyn_cast<ConstantInt>(II->getArgOperand(3));
+        if (!LenCI || Off.isNegative() || !Off.isSignedIntN(64) ||
+            !MarkCovered(Off.getSExtValue(), LenCI->getZExtValue()))
+          return false;
+        if (Pending.none())
+          return true;
+        continue;
+      }
+      case Intrinsic::cj_gcread_static_struct: {
+        if (MayBeDerivedFrom(II->getArgOperand(1)))
+          return false;
+        Value *Dst = II->getArgOperand(0);
+        APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
+        const Value *Base = Dst->stripAndAccumulateConstantOffsets(
+            DL, Off, /*AllowNonInbounds=*/!HasRef);
+        if (Base != CI) {
+          if (MayBeDerivedFrom(Dst))
+            return false;
+          continue;
+        }
+        auto *LenCI = dyn_cast<ConstantInt>(II->getArgOperand(2));
+        if (!LenCI || Off.isNegative() || !Off.isSignedIntN(64) ||
+            !MarkCovered(Off.getSExtValue(), LenCI->getZExtValue()))
+          return false;
+        if (Pending.none())
+          return true;
+        continue;
+      }
+      case Intrinsic::cj_gcread_generic: {
+        // Only for non-ref payloads: CJGCLiveAnalysis does not model
+        // cj.gcread.generic directly as a struct GC-field def.
+        if (HasRef)
+          return false;
+        if (MayBeDerivedFrom(II->getArgOperand(1)) ||
+            MayBeDerivedFrom(II->getArgOperand(2)))
+          return false;
+        if (II->getArgOperand(0)->stripPointerCasts() != CI)
+          return false;
+        auto *LenCI = dyn_cast<ConstantInt>(II->getArgOperand(3));
+        if (!LenCI || LenCI->getZExtValue() != MemSize)
+          return false;
+        return true;
+      }
+      default:
+        if (II->doesNotAccessMemory() && II->willReturn())
+          continue;
+        return false;
+      }
+    }
+    if (I->isTerminator() || I->mayReadOrWriteMemory() ||
+        I->mayHaveSideEffects() || isa<CallBase>(I) || isa<PHINode>(I))
+      return false;
+  }
+  return false;
+}
+
+static std::optional<uint64_t> getFreshHeapAllocHeaderSizeRL(const Value *V,
+                                                             const Module &M) {
+  auto ObjHead = [&]() -> uint64_t {
+    const Triple TT(M.getTargetTriple());
+    if (TT.isWasm() && TT.isArch32Bit())
+      return 8;
+    if (TT.isWasm())
+      return M.getDataLayout().getPointerSize(0);
+    return ObjectHeadSize;
+  };
+  auto ArrHead = [&]() -> uint64_t {
+    if (!Triple(M.getTargetTriple()).isWasm())
+      return ArrayHeadSize;
+    return ObjHead() + sizeof(uint64_t);
+  };
+  if (auto *CB = dyn_cast<CallBase>(V)) {
+    const Function *Callee = CB->getCalledFunction();
+    if (!Callee)
+      return std::nullopt;
+    StringRef Name = Callee->getName();
+    if (Name == "CJ_MCC_NewObject" || Name == "CJ_MCC_NewPinnedObject" ||
+        Name == "CJ_MCC_NewGenericObject" || Name == "CJ_MCC_NewWeakRefObject" ||
+        Name == "CJ_MCC_NewLocalObject" || Name == "CJ_MCC_NewLocalFinalizer" ||
+        Name == "CJ_MCC_NewLocalGenericObject" ||
+        Name == "CJ_MCC_NewLocalWeakRefObject")
+      return ObjHead();
+    if (Name == "CJ_MCC_NewArray" || Name == "CJ_MCC_NewObjArray" ||
+        Name == "CJ_MCC_NewArray8" || Name == "CJ_MCC_NewArray16" ||
+        Name == "CJ_MCC_NewArray32" || Name == "CJ_MCC_NewArray64" ||
+        Name == "CJ_MCC_NewArrayGeneric" || Name == "CJ_MCC_NewLocalArray" ||
+        Name == "CJ_MCC_NewLocalObjArray" || Name == "CJ_MCC_NewLocalArray8" ||
+        Name == "CJ_MCC_NewLocalArray16" || Name == "CJ_MCC_NewLocalArray32" ||
+        Name == "CJ_MCC_NewLocalArray64" ||
+        Name == "CJ_MCC_NewLocalGenericArray")
+      return ArrHead();
+    return std::nullopt;
+  }
+  if (auto *PN = dyn_cast<PHINode>(V)) {
+    if (PN->getNumIncomingValues() < 2)
+      return std::nullopt;
+    std::optional<uint64_t> Common;
+    for (unsigned I = 0, E = PN->getNumIncomingValues(); I < E; ++I) {
+      auto *InCB = dyn_cast<CallBase>(PN->getIncomingValue(I));
+      if (!InCB || !InCB->hasOneUse())
+        return std::nullopt;
+      auto H = getFreshHeapAllocHeaderSizeRL(InCB, M);
+      if (!H)
+        return std::nullopt;
+      if (!Common)
+        Common = *H;
+      else if (*Common != *H)
+        return std::nullopt;
+    }
+    return Common;
+  }
+  return std::nullopt;
+}
+
+// Eliminate immediate redundant zero memsets on freshly lowered TLAB heap
+// objects/arrays before any intervening write or escape in the same block.
+static bool eliminateImmediateFreshAllocZeroMemsets(Function &F) {
+  if (F.isDeclaration() || F.hasOptNone())
+    return false;
+  Module &M = *F.getParent();
+  const DataLayout &DL = M.getDataLayout();
+  SmallVector<Instruction *, 8> ToErase;
+  for (BasicBlock &BB : F) {
+    for (Instruction &Inst : BB) {
+      auto HeaderOpt = getFreshHeapAllocHeaderSizeRL(&Inst, M);
+      if (!HeaderOpt)
+        continue;
+      const uint64_t HeaderSize = *HeaderOpt;
+      Value *Alloc = &Inst;
+      BasicBlock *ScanBB = nullptr;
+      BasicBlock::iterator It;
+      if (auto *Inv = dyn_cast<InvokeInst>(Alloc)) {
+        ScanBB = Inv->getNormalDest();
+        if (ScanBB->getUniquePredecessor() != Inv->getParent())
+          continue;
+        It = ScanBB->getFirstNonPHIIt();
+      } else if (isa<PHINode>(Alloc)) {
+        ScanBB = Inst.getParent();
+        It = ScanBB->getFirstNonPHIIt();
+      } else {
+        ScanBB = Inst.getParent();
+        It = std::next(Inst.getIterator());
+      }
+      auto MayAlias = [Alloc](const Value *V) {
+        if (!V->getType()->isPtrOrPtrVectorTy())
+          return false;
+        SmallVector<const Value *, 4> Objs;
+        getUnderlyingObjects(V, Objs, nullptr, 0);
+        return llvm::any_of(Objs, [Alloc](const Value *O) {
+          return O == Alloc ||
+                 (!isa<Constant>(O) && !isa<Argument>(O) &&
+                  !isa<CallBase>(O) && !isa<LoadInst>(O) &&
+                  !isa<AllocaInst>(O));
+        });
+      };
+      for (; It != ScanBB->end(); ++It) {
+        Instruction *I = &*It;
+        if (auto *II = dyn_cast<IntrinsicInst>(I)) {
+          Intrinsic::ID IID = II->getIntrinsicID();
+          if (IID == Intrinsic::memset || IID == Intrinsic::cj_memset) {
+            Value *Dst = II->getArgOperand(0);
+            if (!MayAlias(Dst))
+              continue;
+            auto *ValCI = dyn_cast<ConstantInt>(II->getArgOperand(1));
+            auto *VolCI = dyn_cast<ConstantInt>(II->getArgOperand(3));
+            APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
+            const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
+                DL, Off, /*AllowNonInbounds=*/true);
+            if (DstBase == Alloc && ValCI && ValCI->isZero() && VolCI &&
+                VolCI->isZero() && !Off.isNegative() && Off.isIntN(64) &&
+                Off.getZExtValue() >= HeaderSize) {
+              ToErase.push_back(II);
+              continue;
+            }
+            break;
+          }
+          bool TouchesAlloc = false;
+          for (const Value *Arg : II->args())
+            if (MayAlias(Arg))
+              TouchesAlloc = true;
+          if (!TouchesAlloc || isa<DbgInfoIntrinsic>(II) ||
+              IID == Intrinsic::assume ||
+              IID == Intrinsic::experimental_noalias_scope_decl ||
+              IID == Intrinsic::cj_get_obj_klass ||
+              IID == Intrinsic::cj_is_tupletype_of)
+            continue;
+          break;
+        }
+        if (auto *SI = dyn_cast<StoreInst>(I)) {
+          if (MayAlias(SI->getValueOperand()) ||
+              MayAlias(SI->getPointerOperand()))
+            break;
+          continue;
+        }
+        if (auto *CB = dyn_cast<CallBase>(I)) {
+          bool Escapes = false;
+          for (const Value *Arg : CB->args())
+            if (MayAlias(Arg))
+              Escapes = true;
+          if (Escapes)
+            break;
+          continue;
+        }
+        if (I->isTerminator())
+          break;
+      }
+    }
+  }
+  for (Instruction *I : ToErase)
+    I->eraseFromParent();
+  return !ToErase.empty();
+}
 
 static bool canBlockReach(const BasicBlock *From, const BasicBlock *Target) {
   if (From == Target)
@@ -1651,18 +2038,33 @@ private:
           DL.getTypeAllocSize(TIPtrTy).getFixedValue() +
           (TT.isArch32Bit() ? 4 : 0);
       uint64_t MemSize = AllocaSL->getSizeInBytes() - HeaderSize;
-      // %x.payload = getelementptr i8*, %x.i, HeaderSize
-      // call @memset(%x.payload, 0, MemSize)
-      Value *Data =
-          IRB.CreateGEP(IRB.getInt8Ty(), IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0)),
-                        {IRB.getInt32(HeaderSize)});
-      Align PayloadAlign = commonAlignment(Align(8), HeaderSize);
-      // A merged box can be a stack root before the allocation site executes.
-      // Keep the allocation-site reset as well: loops reuse the same slot.
-      if (CI->getParent() != &EntryBB && containsGCPtrType(ST))
-        IRB.CreateMemSet(Data, IRB.getInt8(0), MemSize, PayloadAlign);
-      IRB.SetInsertPoint(CI);
-      IRB.CreateMemSet(Data, IRB.getInt8(0), MemSize, PayloadAlign);
+      const bool HasRef = containsGCPtrType(ST);
+      const bool FullyOverwritten =
+          MemSize == 0 ||
+          isAllocaGenericPayloadFullyOverwritten(CI, HeaderSize, MemSize, DL,
+                                                 HasRef);
+      const bool NeedEntryMemset =
+          MemSize > 0 && CI->getParent() != &EntryBB && HasRef;
+      const bool NeedSiteMemset = MemSize > 0 && !FullyOverwritten;
+      if (NeedEntryMemset || NeedSiteMemset) {
+        // %x.payload = getelementptr i8*, %x.i, HeaderSize
+        // call @memset(%x.payload, 0, MemSize)
+        Value *Data = IRB.CreateGEP(
+            IRB.getInt8Ty(),
+            IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0)),
+            {IRB.getInt32(HeaderSize)});
+        Align PayloadAlign = commonAlignment(Align(8), HeaderSize);
+        // A merged box can be a stack root before the allocation site executes.
+        // Keep the allocation-site reset as well when the payload is not
+        // immediately overwritten: loops reuse the same slot.
+        if (NeedEntryMemset)
+          IRB.CreateMemSet(Data, IRB.getInt8(0), MemSize, PayloadAlign);
+        IRB.SetInsertPoint(CI);
+        if (NeedSiteMemset)
+          IRB.CreateMemSet(Data, IRB.getInt8(0), MemSize, PayloadAlign);
+      } else {
+        IRB.SetInsertPoint(CI);
+      }
     }
     Value *ASC = IRB.CreateAddrSpaceCast(AI, PointerType::get(IRB.getContext(), 1));
     CI->replaceAllUsesWith(ASC);
@@ -2784,6 +3186,8 @@ static bool runtimeLoweringFunc(
   // Split blocks only after the instruction traversal has finished.
   for (CallBase *CI : DynamicAllocations)
     Changed |= lowerDynamicAllocation(CI);
+  if (Mode != CJRuntimeLowering::Mode::OnlyVTableFunc)
+    Changed |= eliminateImmediateFreshAllocZeroMemsets(F);
   return Changed;
 }
 

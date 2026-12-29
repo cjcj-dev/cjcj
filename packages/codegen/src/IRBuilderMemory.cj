@@ -419,9 +419,118 @@ extend IRBuilder2 {
         return None
     }
 
+    private func GetFreshZeroedHeapAllocHeaderSize(value: LLVMValueRef): Option<UInt64> {
+        if (value.isNull() || unsafe { LLVMIsACallInst(value) }.isNull()) {
+            return None
+        }
+        let calleeName = DirectCalleeName(value)
+        let headerSize = if (calleeName == MALLOC_OBJECT_INTRINSIC_NAME ||
+            calleeName == "llvm.cj.malloc.local.object") {
+            RuntimeLayout.ObjectHeaderSize
+        } else if (calleeName == MALLOC_ARRAY_INTRINSIC_NAME ||
+            calleeName == "llvm.cj.malloc.local.array" ||
+            calleeName == MALLOC_ARRAY_GENERIC_INTRINSIC_NAME ||
+            calleeName == "llvm.cj.malloc.local.array.generic") {
+            RuntimeLayout.ObjectHeaderSize + RuntimeLayout.ArrayLengthSize
+        } else {
+            return None
+        }
+        let currentBlock = unsafe { LLVMGetInsertBlock(builder.raw) }
+        if (currentBlock.isNull()) {
+            return None
+        }
+        let allocBlock = unsafe { LLVMGetInstructionParent(value) }
+        if (allocBlock.isNull() || allocBlock.toUIntNative() != currentBlock.toUIntNative()) {
+            return None
+        }
+        let insertPoint = unsafe { LLVMSelfhostGetInsertPointInstruction(builder.raw) }
+        var cursor = unsafe { LLVMGetNextInstruction(value) }
+        var steps: Int64 = 0
+        while (!cursor.isNull()) {
+            if (!insertPoint.isNull() && cursor.toUIntNative() == insertPoint.toUIntNative()) {
+                break
+            }
+            steps++
+            if (steps > 32) {
+                return None
+            }
+            if (unsafe { LLVMIsABitCastInst(cursor) }.isNull() &&
+                unsafe { LLVMIsAAddrSpaceCastInst(cursor) }.isNull() &&
+                unsafe { LLVMIsAGetElementPtrInst(cursor) }.isNull() &&
+                unsafe { LLVMIsALoadInst(cursor) }.isNull()) {
+                return None
+            }
+            cursor = unsafe { LLVMGetNextInstruction(cursor) }
+        }
+        return Some(headerSize)
+    }
+
+    internal func IsFreshHeapAllocPayloadPointer(pointer: LLVMValueRef): Bool {
+        if (pointer.isNull()) {
+            return false
+        }
+        var current = pointer
+        var totalOffset: UInt64 = 0u64
+        var depth: Int64 = 0
+        while (!current.isNull() && depth < 16) {
+            depth++
+            if (!unsafe { LLVMIsABitCastInst(current) }.isNull() ||
+                !unsafe { LLVMIsAAddrSpaceCastInst(current) }.isNull()) {
+                current = unsafe { LLVMGetOperand(current, 0u32) }
+                continue
+            }
+            if (!unsafe { LLVMIsAGetElementPtrInst(current) }.isNull()) {
+                let base = unsafe { LLVMGetOperand(current, 0u32) }
+                var element = unsafe { LLVMGetGEPSourceElementType(current) }
+                let count = UInt32(unsafe { LLVMGetNumOperands(current) })
+                var index = 1u32
+                while (index < count) {
+                    let operand = unsafe { LLVMGetOperand(current, index) }
+                    if (unsafe { LLVMSelfhostIsConstantInt(operand) } == 0) {
+                        return false
+                    }
+                    let idxVal = unsafe { LLVMConstIntGetZExtValue(operand) }
+                    if (index > 1u32 && unsafe { LLVMGetTypeKind(element) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+                        let field = UInt32(idxVal)
+                        totalOffset += cgMod.GetOffsetOfElement(element, field)
+                        element = unsafe { LLVMStructGetTypeAtIndex(element, field) }
+                    } else {
+                        if (index > 1u32) {
+                            let kind = unsafe { LLVMGetTypeKind(element) }
+                            if (kind != BUILDER_LLVM_ARRAY_TYPE_KIND && kind != BUILDER_LLVM_VECTOR_TYPE_KIND) {
+                                return false
+                            }
+                            element = unsafe { LLVMGetElementType(element) }
+                        }
+                        if (idxVal > UInt64(Int64.Max)) {
+                            return false
+                        }
+                        totalOffset += cgMod.GetTypeSize(element) * idxVal
+                    }
+                    index++
+                }
+                current = base
+                continue
+            }
+            if (let Some(headerSize) <- GetFreshZeroedHeapAllocHeaderSize(current)) {
+                return totalOffset >= headerSize
+            }
+            return false
+        }
+        return false
+    }
+
     public func CreateMemSet(pointer: LLVMValueRef, value: LLVMValueRef, len: LLVMValueRef,
         align!: UInt32 = 0u32): LLVMValueRef {
         let _ = align
+        if (!len.isNull() && unsafe { LLVMSelfhostIsConstantInt(len) } != 0 &&
+            unsafe { LLVMConstIntGetZExtValue(len) } == 0u64) {
+            return LLVMNullValue()
+        }
+        if (!value.isNull() && unsafe { LLVMSelfhostIsNullConstant(value) } != 0 &&
+            IsFreshHeapAllocPayloadPointer(pointer)) {
+            return LLVMNullValue()
+        }
         return unsafe { LLVMBuildMemSet(builder.raw, pointer, value, len, GetAddressAlignment(pointer)) }
     }
 
@@ -485,6 +594,9 @@ extend IRBuilder2 {
     }
 
     public func CreateMemsetStructWith0(addr: LLVMValueRef, allocatedType: LLVMTypeRef): LLVMValueRef {
+        if (cgMod.GetTypeSize(allocatedType) == 0u64) {
+            return LLVMNullValue()
+        }
         let currentBlock = unsafe { LLVMGetInsertBlock(builder.raw) }
         CJC_ASSERT(!currentBlock.isNull())
         let currentInsertPoint = unsafe { LLVMSelfhostGetInsertPointInstruction(builder.raw) }
@@ -866,6 +978,16 @@ extend IRBuilder2 {
             return
         }
         let valueCGType = cgMod.GetArenaCGType(valueTy)
+        // Fresh TLAB heap allocations already have zeroed payloads. Skip storing
+        // a compile-time zero/null value directly into a freshly allocated box.
+        let srcRawTy = if (sourceValue.isNull()) { LLVMNullType() } else { unsafe { LLVMTypeOf(sourceValue) } }
+        let isByAddrAggregateSource = (valueCGType.IsStructType() || valueCGType.IsVArrayType()) &&
+            !srcRawTy.isNull() && unsafe { LLVMGetTypeKind(srcRawTy) } == BUILDER_LLVM_POINTER_TYPE_KIND
+        if (!isByAddrAggregateSource && !ShouldLoadGenericAggregateBoxSource(sourceValue, valueTy, valueCGType) &&
+            !sourceValue.isNull() && unsafe { LLVMSelfhostIsNullConstant(sourceValue) } != 0 &&
+            GetFreshZeroedHeapAllocHeaderSize(objectValue).isSome()) {
+            return
+        }
         let payload = GetPayloadFromObject(objectValue)
         let payloadType = unsafe { LLVMPointerType(valueCGType.GetLLVMType(), 1u32) }
         let typedPayload = CreateBitCast(payload, payloadType, name: "generic.payload")
