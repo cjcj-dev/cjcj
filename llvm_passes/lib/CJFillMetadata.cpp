@@ -1267,6 +1267,13 @@ ReflectInfo::buildPackageInfoGV(std::string PackName) {
   TypeVec[FPT_GLOBAL_VAR_CNT] = Int32Ty;
   TypeVec[FPT_FLAG] = Int64Ty;
 
+  // PackageInfo::GetPackageSize rounds each native record up to 16 bytes.
+  // Alignment alone leaves the last record short at the section boundary,
+  // so the loader rejects it before indexing the package by name.
+  if (DL.getPointerSize() == 8 &&
+      DL.getTypeAllocSize(StructType::get(C, TypeVec)) % 16 != 0)
+    TypeVec.push_back(Int8PtrTy);
+
   auto PkgInfoType = StructType::getTypeByName(C, PackName + ".pkgInfoType");
   if (PkgInfoType == nullptr) {
     PkgInfoType = StructType::create(C, TypeVec, PackName + ".pkgInfoType");
@@ -1275,6 +1282,8 @@ ReflectInfo::buildPackageInfoGV(std::string PackName) {
   auto PackageInfoGV =
       dyn_cast<GlobalVariable>(M.getOrInsertGlobal(PackName, PkgInfoType));
   PackageInfoGV->setLinkage(GlobalValue::ExternalLinkage);
+  if (DL.getPointerSize() == 8)
+    PackageInfoGV->setAlignment(Align(16));
   PackageInfoGV->addAttribute("CFileReflectPkgInfo");
   GlobalValue::SanitizerMetadata Meta;
   Meta.NoAddress = true;
@@ -1351,6 +1360,8 @@ bool ReflectInfo::fillPackageInfo() {
        Itr != End; ++Itr) {
     PkgInfoGVInit.push_back(Itr->second->fillStaticFieldInfo());
   }
+  if (PkgInfoGVInit.size() < PkgInfoType->getNumElements())
+    PkgInfoGVInit.push_back(Int8PtrNull);
   PackageInfoGV->setInitializer(
       ConstantStruct::get(PkgInfoType, PkgInfoGVInit));
 
