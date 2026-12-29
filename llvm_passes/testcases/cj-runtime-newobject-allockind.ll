@@ -1,9 +1,10 @@
 ; RUN: opt -passes=cj-runtime-lowering -S < %s | FileCheck --check-prefix=ATTR %s
 ; RUN: opt -passes='cj-runtime-lowering,default<O2>' -S < %s | FileCheck %s
 
-; LLVM may remove unused heap allocations, but it must not assume that a new
-; object is zeroed, since its header holds the TypeInfo, or that the
-; allocation cannot throw.
+; Unused heap allocations can still throw OutOfMemoryError, so runtime
+; lowering must not attach allockind("alloc") or nounwind, and O2 must retain
+; unused @CJ_MCC_NewObject calls as well as header loads, unwinds, and
+; finalizer registrations.
 
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
@@ -15,11 +16,13 @@ declare ptr addrspace(1) @CJ_MCC_OnFinalizerCreated(ptr addrspace(1))
 declare void @use(ptr addrspace(1))
 declare i32 @pers(...)
 
+; ATTR-NOT: allockind
+; ATTR-NOT: alloc-family
 ; ATTR-DAG: declare noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32) #[[NEW:[0-9]+]]
-; ATTR-DAG: attributes #[[NEW]] = { willreturn allockind("alloc") "alloc-family"="cangjie" {{("[a-z-]+" ?)+}} }
+; ATTR-DAG: attributes #[[NEW]] = { {{("[a-z-]+" ?)+}} }
 
 ; CHECK-LABEL: @dead(
-; CHECK-NOT: @CJ_MCC_NewObject
+; CHECK: call noalias ptr addrspace(1) @CJ_MCC_NewObject(
 ; CHECK: ret void
 define void @dead() gc "cangjie" {
   %o = call ptr addrspace(1) @llvm.cj.malloc.object(ptr @A.ti, i32 8)

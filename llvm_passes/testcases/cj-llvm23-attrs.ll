@@ -38,29 +38,25 @@ declare ptr @CJ_MCC_GetQualifiedName(ptr, ptr)
 ; ATTR: declare i64 @strlen(ptr readonly captures(none))
 declare i64 @strlen(ptr)
 
-; Cangjie allocators allocate fresh, non-zeroed storage. The TypeInfo header at
-; offset zero is written by the allocator, so allockind("zeroed") is forbidden.
-; Object lowering supplies the final aligned total size in arg 1.
-; ATTR: ; Function Attrs: allockind("alloc")
+; Cangjie allocators allocate fresh, non-zeroed storage and can throw
+; OutOfMemoryError or size exceptions. Omit allockind("alloc") so InstCombine
+; cannot delete unused allocations, while keeping noalias and allocsize facts.
+; ATTR-NOT: allockind
 ; ATTR: declare noalias ptr addrspace(1) @llvm.cj.malloc.object(ptr, i32)
-; ATTR-SAME: #{{[0-9]+}}
-; ATTR-NOT: allockind("alloc,zeroed")
 declare ptr addrspace(1) @llvm.cj.malloc.object(ptr, i32)
 
 ; Array slow paths use a poison size operand, so they deliberately have no
 ; allocsize claim while retaining fresh-allocation semantics.
-; ATTR: ; Function Attrs: allockind("alloc")
-; ATTR: declare noalias ptr addrspace(1) @llvm.cj.malloc.array(ptr, i64, i64)
-; ATTR-SAME: #{{[0-9]+}}
 ; ATTR-NOT: allocsize
-; ATTR-NOT: allockind("alloc,zeroed")
+; ATTR-NOT: allockind
+; ATTR: declare noalias ptr addrspace(1) @llvm.cj.malloc.array(ptr, i64, i64)
 declare ptr addrspace(1) @llvm.cj.malloc.array(ptr, i64, i64)
 
-; Lowered runtime declarations keep the object size contract.
-; ATTR: ; Function Attrs: allockind("alloc") allocsize(1)
+; Lowered runtime declarations keep the object size contract without allockind.
+; ATTR: ; Function Attrs: allocsize(1)
+; ATTR-NOT: allockind
 ; ATTR: declare noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32)
 ; ATTR-SAME: #{{[0-9]+}}
-; ATTR-NOT: allockind("alloc,zeroed")
 declare ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32)
 
 define void @pipeline_probe() gc "cangjie" {

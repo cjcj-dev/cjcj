@@ -2251,19 +2251,7 @@ public:
       handleMemcpyOrWriteAgg(P, V);
       return;
     }
-    auto Loc = getOrCreateLocation(P);
-    auto SrcLoc = getOrCreateLocation(V);
-    if (!Loc || !SrcLoc) {
-      return;
-    }
-    if (SrcLoc->LoopDepth > Loc->LoopDepth) {
-      SrcLoc->Escaped = true;
-      SrcLoc->EscapedInst = &I;
-      SrcLoc->EscapeState = EscapeLoop;
-      escapeHeap(*SrcLoc);
-    }
-    Loc->insertEdge(SrcLoc, -1);
-    SrcLoc->insertEdge(Loc, 1);
+    handleReferenceStore(V, &I);
   }
 
   void visitGetElementPtrInst(GetElementPtrInst &GEP) { enqueueUsers(&GEP); }
@@ -2523,22 +2511,22 @@ private:
         markEscaped(Loc, II);
       return;
     }
-    auto VLoc = getOrCreateLocation(V);
-    auto PLoc = getOrCreateLocation(P);
-    if (VLoc == nullptr)
-      return;
-    if (PLoc == nullptr) {
-      markEscaped(VLoc, II);
-      return;
-    }
-    if (VLoc->LoopDepth > PLoc->LoopDepth) {
-      VLoc->Escaped = true;
-      VLoc->EscapedInst = II;
-      VLoc->EscapeState = EscapeLoop;
-      escapeHeap(*VLoc);
-    }
-    PLoc->insertEdge(VLoc, -1);
-    VLoc->insertEdge(PLoc, 1);
+    handleReferenceStore(V, II);
+  }
+
+  // A reference reloaded from memory is a heap base to the statepoint
+  // rewriter. Even a local destination can hide a stack address this way:
+  // after LICM the destination may be dead while the reload is still live.
+  // Escape the stored reference (including in parameter summaries), not the
+  // container. If scalarization already removed the store, SSA uses stay
+  // eligible for stack promotion.
+  // Do not add a container <-> stored-value edge after escaping VLoc: when
+  // VLoc is a temporary (e.g., a select), deleteTempLocs() would collapse
+  // HeapLoc -(-1)-> VLoc <-(-1)- PLoc into a zero-depth edge and falsely
+  // escape the container.
+  void handleReferenceStore(Value *V, Instruction *I) {
+    if (auto *VLoc = getOrCreateLocation(V))
+      markEscaped(VLoc, I);
   }
 
   void handleGCWriteStatic(IntrinsicInst *II) {
@@ -4142,15 +4130,14 @@ public:
     if (P->getValueID() == llvm::Value::ConstantPointerNullVal ||
         V->getValueID() == llvm::Value::ConstantPointerNullVal)
       return;
-    GCPtr *GP = GCPtr::create(P, *this, LI);
+    // Match depth analysis even when field-sensitive PEA can prove the
+    // destination local. A surviving store loses the source's stack identity.
     GCPtr *GV = GCPtr::create(V, *this, LI);
-    if (!GP || !GV)
+    if (!GV)
       return;
-    if (isEscapedValue(P) || GP->LoopDepth < GV->LoopDepth) {
-      if (isa<Instruction>(V)) {
-        setEscaped(GV, BB);
-      }
-    }
+    setEscaped(GV, BB);
+    if (!GCPtr::create(P, *this, LI))
+      return;
     int Offset = 0;
     Value *BaseP = getBaseValue(P, Offset);
     MemPtr *MP = MemPtr::create(BaseP, Offset, *this, LI);

@@ -1,9 +1,11 @@
 ; RUN: opt -cj-pea-max-liveness-facts=6 -passes=cj-partial-escape-analysis,verify -S %s | FileCheck %s --check-prefixes=CHECK,LIMIT
 ; RUN: opt -cj-pea-max-liveness-facts=8 -passes=cj-partial-escape-analysis,verify -S %s | FileCheck %s --check-prefixes=CHECK,BOTH
 ;
-; Only the second field is published. Distinguishing it from the first needs
-; field-sensitive PEA. Each block accounts for two local or incoming facts.
-; The mutually recursive functions need six and eight facts respectively.
+; Only the second field is published. Distinguishing the container from its
+; published field needs field-sensitive PEA (stored references themselves stay
+; on the heap so reloads remain valid heap roots). Each block accounts for two
+; local or incoming facts. The mutually recursive functions need six and eight
+; facts respectively.
 
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
@@ -21,8 +23,8 @@ declare void @publish(ptr addrspace(1))
 
 ; CHECK-LABEL: define void @small(
 ; CHECK: alloca { ptr, %ObjLayout.Box }
-; CHECK: alloca { ptr, %ObjLayout.N }
-; CHECK-NOT: %node = call
+; CHECK-NOT: alloca { ptr, %ObjLayout.N }
+; CHECK: %node = call {{.*}}@CJ_MCC_NewObject(
 ; CHECK: %other = call {{.*}}@CJ_MCC_NewObject(
 ; CHECK: call void @large(
 define void @small(i1 %stop) gc "cangjie" {
@@ -51,8 +53,8 @@ exit:
 ; LIMIT: %node = call {{.*}}@CJ_MCC_NewObject(
 ; LIMIT: %box = call {{.*}}@CJ_MCC_NewObject(
 ; BOTH: alloca { ptr, %ObjLayout.Box }
-; BOTH: alloca { ptr, %ObjLayout.N }
-; BOTH-NOT: %node = call
+; BOTH-NOT: alloca { ptr, %ObjLayout.N }
+; BOTH: %node = call {{.*}}@CJ_MCC_NewObject(
 ; CHECK: %other = call {{.*}}@CJ_MCC_NewObject(
 ; CHECK: call void @small(
 define void @large(i1 %stop) gc "cangjie" {

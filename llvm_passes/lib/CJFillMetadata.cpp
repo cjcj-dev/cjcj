@@ -181,10 +181,9 @@ static bool annotateLLVM23Attributes(Module &M) {
     if (!isCjAllocator(Name))
       continue;
 
-    if (!F.hasFnAttribute(Attribute::AllocKind)) {
-      F.addFnAttr(Attribute::getWithAllocKind(C, AllocFnKind::Alloc));
-      Changed = true;
-    }
+    // allockind("alloc") lets InstCombine delete an unused call even when
+    // it can throw. Keep freshness and size facts without suppressing
+    // managed size checks or OutOfMemoryError.
     if (!F.hasRetAttribute(Attribute::NoAlias)) {
       F.addRetAttr(Attribute::NoAlias);
       Changed = true;

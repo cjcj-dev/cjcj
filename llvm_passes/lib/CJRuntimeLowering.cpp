@@ -1916,17 +1916,6 @@ private:
     return IID == Intrinsic::cj_pre_initialize_package;
   }
 
-  // Let LLVM remove allocations whose result is unused. The kind omits
-  // "zeroed" because the object header already holds the TypeInfo, and the
-  // function is not nounwind because it can throw OutOfMemoryError.
-  void markRemovableAllocation(Function *Func) {
-    AttrBuilder B(C);
-    B.addAttribute(Attribute::WillReturn);
-    B.addAllocKindAttr(AllocFnKind::Alloc);
-    B.addAttribute("alloc-family", "cangjie");
-    Func->addFnAttrs(B);
-  }
-
   Function *getOrInsertRuntimeFunc(CallBase *CI, bool GCLeafFunc, bool GCMalloc,
                                    FunctionType *FuncType = nullptr) {
     StringRef Callee = getRuntimeFuncName(CI);
@@ -1958,8 +1947,6 @@ private:
       Func->removeFnAttr(Attribute::Memory);
     if (mayThrowManagedException(CI->getIntrinsicID()))
       Func->removeFnAttr(Attribute::NoUnwind);
-    if (Callee == NewObjectStr)
-      markRemovableAllocation(Func);
     return Func;
   }
 
