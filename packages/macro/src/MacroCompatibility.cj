@@ -86,6 +86,7 @@ public func TypeKindEquals(left: TypeKind, right: TypeKind): Bool {
 extend DiagnosticEngine {
     public func Diagnose(pos: Position, message: String): Unit {
         let builder = DiagnoseRefactor(DiagKindRefactor.parse_diag_error, pos, arguments: [message])
+        builder.AddMainHintArguments("")
         builder.Emit()
     }
 }
