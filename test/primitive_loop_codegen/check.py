@@ -127,7 +127,15 @@ def check_stepped_ranges(ir):
 def check_allocations(ir):
     discarded = function(ir, "_CN7default15discardedValuesHv")
     retained = function(ir, "_CN7default14retainedValuesHl")
-    assert "@CJ_MCC_NewObject" not in discarded, "discarded array elements still allocate"
+    # Managed allocations cannot carry allockind("alloc") because LLVM would
+    # delete observable OutOfMemoryError checks, and references stored into an
+    # array escape for ZGC stack-root safety. The unused array container and its
+    # write barriers are still eliminated, while element allocations stay live.
+    assert "@CJ_MCC_NewObjArray" not in discarded and "@CJ_MCC_NewArray" not in discarded, (
+        "discarded array container still allocates"
+    )
+    assert "@llvm.cj.gcwrite." not in discarded, "discarded array still emits write barriers"
+    assert "@CJ_MCC_NewObject" in discarded, "element allocation OOM check was eliminated"
     assert "@CJ_MCC_NewObject" in retained, "escaping array elements lost their allocations"
 
 
