@@ -827,6 +827,8 @@ public class FuncParamList <: Node {
     public var thisParam: Option<ThisParam> = None
     public var leftParenPos: Position = INVALID_POSITION
     public var receiverModal: Option<ASTModalInfo> = None
+    public var receiverPos: Position = INVALID_POSITION
+    public var receiverCommaPos: Position = INVALID_POSITION
     public let params: ArrayList<FuncParam> = ArrayList<FuncParam>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var variadicArgIndex: UInt64 = 0

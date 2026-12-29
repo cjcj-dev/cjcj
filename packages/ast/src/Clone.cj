@@ -2030,6 +2030,8 @@ public class ASTCloner {
             if (let Some(dst) <- (target as FuncParamList)) {
                 dst.leftParenPos = src.leftParenPos
                 dst.receiverModal = src.receiverModal
+                dst.receiverPos = src.receiverPos
+                dst.receiverCommaPos = src.receiverCommaPos
                 if (let Some(tp) <- src.thisParam) { dst.thisParam = CloneNode(tp, visitFunc) as ThisParam }
                 for (param in src.params) { if (let Some(cloned) <- (CloneNode(param, visitFunc) as FuncParam)) { dst.params.add(cloned) } }
                 dst.rightParenPos = src.rightParenPos

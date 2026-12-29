@@ -314,8 +314,9 @@ public func CreateFuncArg(fb: FlatBufferBuilder, base: FlatBufferOffset, name: F
     return fb.EndTable()
 }
 
-public func CreateCallExpr(fb: FlatBufferBuilder, base: FlatBufferOffset, base_func: FlatBufferOffset, left_paren_pos: ArrayList<UInt8>, args: FlatBufferOffset, right_paren_pos: ArrayList<UInt8>): FlatBufferOffset {
-    fb.StartTable(5)
+public func CreateCallExpr(fb: FlatBufferBuilder, base: FlatBufferOffset, base_func: FlatBufferOffset, left_paren_pos: ArrayList<UInt8>, args: FlatBufferOffset, right_paren_pos: ArrayList<UInt8>, modal: FlatBufferOffset): FlatBufferOffset {
+    fb.StartTable(6)
+    fb.AddOffset(5, modal)
     fb.AddStruct(4, right_paren_pos, 4)
     fb.AddOffset(3, args)
     fb.AddStruct(2, left_paren_pos, 4)
@@ -647,8 +648,27 @@ public func CreateReference(fb: FlatBufferBuilder, identifier: FlatBufferOffset,
     return fb.EndTable()
 }
 
-public func CreateFuncParamList(fb: FlatBufferBuilder, base: FlatBufferOffset, left_paren_pos: ArrayList<UInt8>, params: FlatBufferOffset, right_paren_pos: ArrayList<UInt8>): FlatBufferOffset {
+public func CreateModalInfo(fb: FlatBufferBuilder, atPos: ArrayList<UInt8>, localPos: ArrayList<UInt8>,
+    local: UInt8): FlatBufferOffset {
+    fb.StartTable(3)
+    fb.AddStruct(1, localPos, 4)
+    fb.AddStruct(0, atPos, 4)
+    fb.AddU8(2, local)
+    return fb.EndTable()
+}
+
+public func CreateThisParam(fb: FlatBufferBuilder, thisPos: ArrayList<UInt8>, commaPos: ArrayList<UInt8>,
+    modal: FlatBufferOffset): FlatBufferOffset {
     fb.StartTable(4)
+    fb.AddOffset(3, modal)
+    fb.AddStruct(2, commaPos, 4)
+    fb.AddStruct(1, thisPos, 4)
+    return fb.EndTable()
+}
+
+public func CreateFuncParamList(fb: FlatBufferBuilder, base: FlatBufferOffset, left_paren_pos: ArrayList<UInt8>, params: FlatBufferOffset, right_paren_pos: ArrayList<UInt8>, this_param: FlatBufferOffset): FlatBufferOffset {
+    fb.StartTable(5)
+    fb.AddOffset(4, this_param)
     fb.AddStruct(3, right_paren_pos, 4)
     fb.AddOffset(2, params)
     fb.AddStruct(1, left_paren_pos, 4)
@@ -707,8 +727,9 @@ public func CreatePrimitiveTypeExpr(fb: FlatBufferBuilder, base: FlatBufferOffse
     return fb.EndTable()
 }
 
-public func CreateTypeBase(fb: FlatBufferBuilder, base: FlatBufferOffset, comma_pos: ArrayList<UInt8>, type_parameter_name: FlatBufferOffset, colon_pos: ArrayList<UInt8>, type_pos: ArrayList<UInt8>, bit_and_pos: ArrayList<UInt8>): FlatBufferOffset {
-    fb.StartTable(6)
+public func CreateTypeBase(fb: FlatBufferBuilder, base: FlatBufferOffset, comma_pos: ArrayList<UInt8>, type_parameter_name: FlatBufferOffset, colon_pos: ArrayList<UInt8>, type_pos: ArrayList<UInt8>, bit_and_pos: ArrayList<UInt8>, modal: FlatBufferOffset): FlatBufferOffset {
+    fb.StartTable(7)
+    fb.AddOffset(6, modal)
     fb.AddStruct(5, bit_and_pos, 4)
     fb.AddStruct(4, type_pos, 4)
     fb.AddStruct(3, colon_pos, 4)

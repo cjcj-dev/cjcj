@@ -1,7 +1,7 @@
 package cjcj::macro_pkg
 
 import cjcj::ast.{
-    AnnotationKindIndex, AssignExpr, ASTKindName, FeatureId, FeaturesDirective, FeaturesSet, GenericConstraint,
+    ASTModalInfo, ASTMode, AnnotationKindIndex, AssignExpr, ASTKindName, FeatureId, FeaturesDirective, FeaturesSet, GenericConstraint,
     MainDecl, OverflowStrategyName, PackageSpec, PrimaryCtorDecl, PropDecl, SortModifierByPos, StringKindIndex,
     TypeAliasDecl
 }
@@ -437,6 +437,17 @@ public class NodeWriter {
             unsafePos)
     }
 
+    private func SerializeModalInfo(info: Option<ASTModalInfo>): FlatBufferOffset {
+        let modal = info ?? return 0u32
+        // StdAstFormat reserves zero for NONE and uses a different ordering from CJO.
+        let mode = match (modal.local) {
+            case ASTMode.NOT => 1u8
+            case ASTMode.HALF => 2u8
+            case ASTMode.FULL => 3u8
+        }
+        return CreateModalInfo(builder, FlatPosCreateHelper(modal.atPos), FlatPosCreateHelper(modal.localPos), mode)
+    }
+
     public func SerializeFuncBody(funcBody: Option<FuncBody>): FlatBufferOffset {
         if (let Some(value) <- funcBody) {
             return SerializeFuncBody(value)
@@ -458,8 +469,12 @@ public class NodeWriter {
                 vecNode.add(SerializeFuncParam(param))
             }
         }
+        let receiver = if (paramList.receiverModal.isSome()) {
+            CreateThisParam(builder, FlatPosCreateHelper(paramList.receiverPos),
+                FlatPosCreateHelper(paramList.receiverCommaPos), SerializeModalInfo(paramList.receiverModal))
+        } else { 0u32 }
         let fbParamList = CreateFuncParamList(builder, fbNodeBasePaList, leftParenPos, builder.CreateVectorOffsets(vecNode),
-            rightParenPos)
+            rightParenPos, receiver)
         let arrowPos = FlatPosCreateHelper(funcBody.doubleArrowPos)
         let colonPos = FlatPosCreateHelper(funcBody.colonPos)
         let fbRetType = SerializeType(funcBody.retType)
@@ -497,7 +512,8 @@ public class NodeWriter {
         let typeParameterName = builder.CreateString(typeNode.GetTypeParameterNameRawText())
         let colonPos = FlatPosCreateHelper(typeNode.colonPos)
         let typePos = FlatPosCreateHelper(typeNode.typePos)
-        return CreateTypeBase(builder, fbBase, commaPos, typeParameterName, colonPos, typePos, bitAndPos)
+        return CreateTypeBase(builder, fbBase, commaPos, typeParameterName, colonPos, typePos, bitAndPos,
+            SerializeModalInfo(typeNode.modal))
     }
 
     public func SerializeRefType(refType: Option<RefType>): FlatBufferOffset {
@@ -1248,7 +1264,8 @@ public class NodeWriter {
         let leftParenPos = FlatPosCreateHelper(callExpr.leftParenPos)
         let rightParenPos = FlatPosCreateHelper(callExpr.rightParenPos)
         let fbArgs = FlatVectorCreateHelper(callExpr.args, { arg: FuncArg => SerializeFuncArg(arg) })
-        return CreateCallExpr(builder, fbNodeBase, fbBaseFunc, leftParenPos, fbArgs, rightParenPos)
+        return CreateCallExpr(builder, fbNodeBase, fbBaseFunc, leftParenPos, fbArgs, rightParenPos,
+            SerializeModalInfo(callExpr.modal))
     }
 
     public func SerializeCallExpr(expr: Expr): FlatBufferOffset {

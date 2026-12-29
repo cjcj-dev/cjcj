@@ -1628,8 +1628,11 @@ extend Parser {
                 !ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_SETTER_BODY) &&
                 Seeing(TokenKind.THIS) && PeekLocalMode(1).isSome()) {
                 Next()
+                list.receiverPos = lastView.Begin()
                 list.receiverModal = ParseLocalModeSuffix(receiverOrCall: true)
-                if (!Skip(TokenKind.COMMA) && !Seeing(TokenKind.RPAREN)) {
+                if (Skip(TokenKind.COMMA)) {
+                    list.receiverCommaPos = lastView.Begin()
+                } else if (!Seeing(TokenKind.RPAREN)) {
                     DiagExpectedRightDelimiter("(", list.leftParenPos)
                     list.end = lastView.End()
                     list.EnableAttr(Attribute.IS_BROKEN)
