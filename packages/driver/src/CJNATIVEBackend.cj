@@ -7,7 +7,7 @@ import cjcj::utils.CJC_ASSERT_WITH_MSG
 
 private func BackendPassPipeline(opts: DriverOptions): String {
     if (opts.IsLTOEnabled()) {
-        return "cangjie-lto-prelink"
+        return if (opts.IsFullLTOEnabled()) { "cangjie-lto-prelink" } else { "cangjie-thinlto-prelink" }
     }
     let items = ArrayList<String>()
     OPTSetOptimizationLevelOptions({ option => items.add(option) }, opts)

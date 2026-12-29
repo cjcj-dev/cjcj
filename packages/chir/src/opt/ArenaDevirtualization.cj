@@ -827,7 +827,9 @@ public class ArenaDevirtualization {
         closedWorld!: Bool = false, jobs!: Int64 = Int64(GetHardwareConcurrency()),
         inlineFrozen!: Bool = false, inlineDirect!: Bool = false,
         optimizationLevel!: OptimizationLevel = OptimizationLevel.O2,
-        changedBodies!: HashSet<FuncId> = HashSet<FuncId>()): (Int64, Bool) {
+        changedBodies!: HashSet<FuncId> = HashSet<FuncId>(),
+        hotFuncs!: Array<FuncId> = []): (Int64, Bool) {
+        let profileHot = HashSet<FuncId>(hotFuncs)
         let types = pkg.typeArena
         let candidates = Array<Option<ArrayList<ExprId>>>(Int64(types.FunctionCount()), repeat: None)
         types.WithReadOnlyTypes({ =>
@@ -885,13 +887,25 @@ public class ArenaDevirtualization {
                     var arrayTypes: Option<ArenaLocalArrayElementTypes> = None
                     let hotSites = HashSet<ExprId>()
                     let sites = candidates[i].getOrThrow()
+                    let callerIsProfileHot = profileHot.contains(UInt32(i))
                     if (optimizationLevel == OptimizationLevel.O2 || optimizationLevel == OptimizationLevel.O3) {
                         let loops = ArenaInlineLoopBlocks(body)
                         for (expr in sites where !body.IsDeleted(expr)) {
-                            if (loops[Int64(body.ReadLink(expr).parent)]) { hotSites.add(expr) }
+                            if (callerIsProfileHot || loops[Int64(body.ReadLink(expr).parent)]) {
+                                hotSites.add(expr)
+                            }
                         }
                     }
+                    // Visit hot (loop / profile-hot) sites before cold sites so
+                    // cold calls earlier in the caller cannot exhaust armBudget.
+                    let orderedSites = ArrayList<ExprId>()
                     for (expr in sites) {
+                        if (hotSites.contains(expr)) { orderedSites.add(expr) }
+                    }
+                    for (expr in sites) {
+                        if (!hotSites.contains(expr)) { orderedSites.add(expr) }
+                    }
+                    for (expr in orderedSites) {
                         let hot = hotSites.contains(expr)
                         let armBudget = if (hot) { 12 } else { ARENA_OPEN_WORLD_GUARDS_PER_CALLER }
                         if (!closedWorld && arms.size >= armBudget) { continue }
@@ -924,6 +938,18 @@ public class ArenaDevirtualization {
                             }
                         }
                         if (!valid) { continue }
+                        if (!profileHot.isEmpty() && targets.size >= 2) {
+                            let prioritized = ArrayList<ArenaGuardArm>()
+                            for (arm in targets) {
+                                if (profileHot.contains(arm.target)) { prioritized.add(arm) }
+                            }
+                            if (!prioritized.isEmpty() && prioritized.size < targets.size) {
+                                for (arm in targets) {
+                                    if (!profileHot.contains(arm.target)) { prioritized.add(arm) }
+                                }
+                                targets = prioritized
+                            }
+                        }
                         if (!closedWorld) {
                             if (arms.size + targets.size > armBudget) { continue }
                             // An exported body must not acquire a package-local symbol reference.
@@ -970,7 +996,7 @@ public class ArenaDevirtualization {
         }
         if (inlineFrozen && (!callers.isEmpty() || !directCallers.isEmpty())) {
             let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(optimizationLevel: optimizationLevel,
-                alwaysInline: frozen.functions.toArray()), jobs: jobs)
+                alwaysInline: frozen.functions.toArray(), hotFuncs: hotFuncs), jobs: jobs)
             for (id in frozen.functions) {
                 let body = pkg.GetBody(id).getOrThrow()
                 for (expr in 0..body.ExprCount()) {

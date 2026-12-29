@@ -6,7 +6,7 @@ root=$(cd "$here/../../.." && pwd)
 target=${1:-"$root/target/release"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$here/PartialEscape_test.cj" "$here/../src/opt/ArenaOptTestHelper_test.cj" "$work/"
+cp "$here"/*_test.cj "$here/../src/opt/ArenaOptTestHelper_test.cj" "$work/"
 libs=()
 for pkg in ast basic chir conditional_compilation flatbuffers incremental_compilation \
            lex macro_pkg mangle modules option parse sema utils; do

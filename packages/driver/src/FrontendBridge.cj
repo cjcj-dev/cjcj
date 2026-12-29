@@ -25,7 +25,8 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64,
     if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
         opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() ||
         // The in-process shim supports instrumentation PGO only. Use opt's sample loader.
-        !opts.sampleProfileFile.isEmpty() || opts.IsSancovOptionEnabled() ||
+        !opts.sampleProfileFile.isEmpty() || opts.enableBasicBlockAddressMap ||
+        opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
         opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
@@ -78,6 +79,7 @@ internal func PopulateBackendCacheOptions(opts: DriverOptions, extraArgs: ArrayL
     extraArgs.clear()
     inputFiles.clear()
     if (!opts.sampleProfileFile.isEmpty()) { inputFiles.add(opts.sampleProfileFile) }
+    extraArgs.add("basicBlockAddressMap=" + if (opts.enableBasicBlockAddressMap) { "true" } else { "false" })
     extraArgs.add("obfAll=" + if (opts.enableObfAll) { "true" } else { "false" })
     AppendOptionalBool(extraArgs, "obfString", opts.enableStringObfuscation)
     AppendOptionalBool(extraArgs, "obfConst", opts.enableConstObfuscation)

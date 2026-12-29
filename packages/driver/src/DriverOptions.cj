@@ -172,6 +172,10 @@ public class DriverOptions <: FrontendOutputs {
             Errorln("--emit-relocs requires an ELF executable or shared library without --strip-all.")
             return false
         }
+        if (enableBasicBlockAddressMap && (target.os != OSType.LINUX || target.IsWasm())) {
+            Errorln("--basic-block-address-map is only supported on Linux ELF targets.")
+            return false
+        }
         success = success && CheckTargetCPUOption()
         success = success && CheckTargetFeaturesOption()
         success = success && CheckObfuscationOptions()

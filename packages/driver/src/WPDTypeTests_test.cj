@@ -5,6 +5,7 @@ import cjcj::option.*
 import cjcj::option.TempFileInfo as WpdFile
 import cjcj::option.OrderedInput as WpdInput
 import std.fs.Directory as WpdDirectory
+import std.fs.File as WpdFsFile
 import std.fs.removeIfExists
 import std.collection.ArrayList
 import std.env.getVariable
@@ -12,6 +13,10 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private let WPD_TYPE_TESTS = "-cj-wpd-type-tests"
+private let WPD_IFACE_TYPE_TESTS = "-cj-wpd-interface-type-tests"
+private let WPD_IFACE_VIS = "-cj-wpd-interface-vcall-visibility"
+private let BB_ADDR_MAP = "-basic-block-address-map"
+private let EXT_TSP = "-enable-ext-tsp-block-placement=true"
 
 // Append a DSO directly so the earlier opaque-option checks cannot mask
 // a regression in the scan of the actual linker arguments.
@@ -196,6 +201,97 @@ class WPDTypeTestsForwardingTest {
             let (ok, opts) = parseDriverOptions(extra)
             @Expect(ok, false)
             @Expect(!optLtoArgs(opts).contains(WPD_TYPE_TESTS))
+        }
+    }
+
+    @TestCase
+    func stableWpdFlagEnablesClassAndInterfaceWpdAndStaticlibVisibility(): Unit {
+        let (ok, opts) = parseDriverOptions(["--lto=thin", "--fwhole-program-devirt", "--disable-reflection",
+            "--output-type=staticlib"])
+        @Expect(ok, true)
+        @Expect(opts.ShouldEmitWPDTypeTests(), true)
+        @Expect(opts.ShouldEmitWPDVisibilityMetadata(), true)
+        let args = optLtoArgs(opts)
+        @Expect(args.contains(WPD_TYPE_TESTS))
+        @Expect(args.contains(WPD_IFACE_TYPE_TESTS))
+        @Expect(args.contains(WPD_IFACE_VIS))
+
+        // Shared libraries stay fail-closed for vcall_visibility.
+        let (soOk, soOpts) = parseDriverOptions(["--lto=thin", "--wpd", "--disable-reflection",
+            "--output-type=dylib"])
+        @Expect(soOk, true)
+        @Expect(soOpts.ShouldEmitWPDTypeTests(), true)
+        @Expect(soOpts.ShouldEmitWPDVisibilityMetadata(), false)
+        @Expect(!optLtoArgs(soOpts).contains(WPD_IFACE_VIS))
+
+        // Rejected without --lto=thin.
+        for (bad in [["--fwhole-program-devirt"], ["--lto=full", "--wpd"]]) {
+            let (badOk, _) = parseDriverOptions(bad)
+            @Expect(badOk, false)
+        }
+    }
+
+    @TestCase
+    func verifiedBitcodeUserLibraryKeepsClosedWorldVisibilityWhileNativeArchiveFailsClosed(): Unit {
+        let dir = WpdDirectory.createTemp(".").toString()
+        try {
+            let bcLib = FileUtil.JoinPath(dir, "libbcuser.a")
+            let elfLib = FileUtil.JoinPath(dir, "libelfuser.a")
+            // Raw LLVM bitcode magic: 'B', 'C', 0xC0, 0xDE.
+            let _ = WpdFsFile.writeTo(bcLib, [0x42u8, 0x43u8, 0xC0u8, 0xDEu8, 0u8, 0u8, 0u8, 0u8])
+            // Native ELF magic: 0x7F, 'E', 'L', 'F'.
+            let _ = WpdFsFile.writeTo(elfLib, [0x7Fu8, 0x45u8, 0x4Cu8, 0x46u8, 0u8, 0u8, 0u8, 0u8])
+            @Expect(IsPureBitcodeOrArchive(bcLib), true)
+            @Expect(IsPureBitcodeOrArchive(elfLib), false)
+
+            checkWpdLink({ o =>
+                o.librarySearchPaths.add(dir)
+                o.inputLibraryOrder.add(WpdInput("bcuser", 1))
+            }, "-lbcuser", 1)
+            checkWpdLink({ o =>
+                o.librarySearchPaths.add(dir)
+                o.inputLibraryOrder.add(WpdInput("elfuser", 1))
+            }, "-lelfuser", 0)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
+    func basicBlockAddressMapAndExtTspFlagsRouteCleanlyAndRejectSectionSplitting(): Unit {
+        let (okLabels, labelsOpts) = parseDriverOptions(["--basic-block-sections=labels", "-O2"])
+        @Expect(okLabels, true)
+        @Expect(labelsOpts.enableBasicBlockAddressMap, true)
+        let llcArgs = ArrayList<String>()
+        LLCSetOptions({ a => llcArgs.add(a) }, labelsOpts)
+        @Expect(llcArgs.contains(BB_ADDR_MAP))
+        @Expect(llcArgs.contains(EXT_TSP))
+        let optArgs = ArrayList<String>()
+        OPTSetOptions({ a => optArgs.add(a) }, labelsOpts)
+        @Expect(!optArgs.contains(BB_ADDR_MAP))
+        @Expect(!optArgs.contains(EXT_TSP))
+
+        let (okNone, noneOpts) = parseDriverOptions(["--basic-block-sections=none", "-O0"])
+        @Expect(okNone, true)
+        @Expect(noneOpts.enableBasicBlockAddressMap, false)
+        let llcO0 = ArrayList<String>()
+        LLCSetOptions({ a => llcO0.add(a) }, noneOpts)
+        @Expect(!llcO0.contains(BB_ADDR_MAP))
+        @Expect(!llcO0.contains(EXT_TSP))
+
+        // Under LTO, ld.lld receives --lto-basic-block-address-map instead of llc's flag.
+        let (okLto, ltoOpts) = parseDriverOptions(["--lto=thin", "--basic-block-address-map", "-O2"])
+        @Expect(okLto, true)
+        let llcLto = ArrayList<String>()
+        LLCSetOptions({ a => llcLto.add(a) }, ltoOpts)
+        @Expect(!llcLto.contains(BB_ADDR_MAP))
+        @Expect(llcLto.contains(EXT_TSP))
+
+        // Cross-section splitting is incompatible with Cangjie GC stack maps and must fail closed.
+        for (bad in [["--basic-block-sections=all"], ["--basic-block-sections=list=clusters.txt"],
+            ["--basic-block-sections=invalid"]]) {
+            let (badOk, _) = parseDriverOptions(bad)
+            @Expect(badOk, false)
         }
     }
 }

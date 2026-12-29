@@ -118,6 +118,17 @@ internal func RenderElfLocalVersionScript(hiddenSymbols: Array<String>): String 
     return builder.toString()
 }
 
+internal func HasBitcodeMagicBytes(buf: Array<Byte>, offset: Int64, length: Int64): Bool {
+    if (length < 4 || offset < 0 || offset + 4 > buf.size) {
+        return false
+    }
+    let isRawBitcode = buf[offset] == 0x42u8 && buf[offset + 1] == 0x43u8 &&
+        buf[offset + 2] == 0xC0u8 && buf[offset + 3] == 0xDEu8
+    let isWrappedBitcode = buf[offset] == 0xDEu8 && buf[offset + 1] == 0xC0u8 &&
+        buf[offset + 2] == 0x17u8 && buf[offset + 3] == 0x0Bu8
+    return isRawBitcode || isWrappedBitcode
+}
+
 internal func HasBitcodeMagic(filePath: String): Bool {
     if (!FileUtil.FileExist(filePath) || FileUtil.IsDir(filePath)) {
         return false
@@ -126,17 +137,79 @@ internal func HasBitcodeMagic(filePath: String): Bool {
     try (file = File(filePath, OpenMode.Read)) {
         let header = Array<Byte>(4, repeat: 0u8)
         let n = file.read(header)
-        if (n >= 4) {
-            let isRawBitcode = header[0] == 0x42u8 && header[1] == 0x43u8 &&
-                header[2] == 0xC0u8 && header[3] == 0xDEu8
-            let isWrappedBitcode = header[0] == 0xDEu8 && header[1] == 0xC0u8 &&
-                header[2] == 0x17u8 && header[3] == 0x0Bu8
-            matched = isRawBitcode || isWrappedBitcode
-        }
+        matched = HasBitcodeMagicBytes(header, 0, n)
     } catch (_: Exception) {
         matched = false
     }
     return matched
+}
+
+// Returns true only when `filePath` is raw/wrapped LLVM bitcode or a standard
+// `!<arch>\n` archive whose non-metadata members are exclusively LLVM bitcode.
+// Any native ELF object, truncated archive, or unreadable path fails closed.
+internal func IsPureBitcodeOrArchive(filePath: String): Bool {
+    if (!FileUtil.FileExist(filePath) || FileUtil.IsDir(filePath)) {
+        return false
+    }
+    try {
+        let data = File.readFrom(filePath)
+        if (HasBitcodeMagicBytes(data, 0, data.size)) {
+            return true
+        }
+        // Standard Unix ar header: "!<arch>\n"
+        if (data.size < 8 || data[0] != 0x21u8 || data[1] != 0x3Cu8 || data[2] != 0x61u8 ||
+            data[3] != 0x72u8 || data[4] != 0x63u8 || data[5] != 0x68u8 ||
+            data[6] != 0x3Eu8 || data[7] != 0x0Au8) {
+            return false
+        }
+        var pos: Int64 = 8
+        var bitcodeMembers: Int64 = 0
+        while (pos < data.size) {
+            if (pos + 60 > data.size || data[pos + 58] != 0x60u8 || data[pos + 59] != 0x0Au8) {
+                return false
+            }
+            // Parse member name (16 bytes, space-padded) and decimal size (10 bytes at +48).
+            var nameEnd = pos + 16
+            while (nameEnd > pos && data[nameEnd - 1] == 0x20u8) { nameEnd-- }
+            let nameLen = nameEnd - pos
+            var sizeVal: Int64 = 0
+            var digits: Int64 = 0
+            for (k in 0..10) {
+                let c = data[pos + 48 + k]
+                if (c == 0x20u8) {
+                    if (digits > 0) { break }
+                    continue
+                }
+                if (c < 0x30u8 || c > 0x39u8) { return false }
+                sizeVal = sizeVal * 10 + Int64(c - 0x30u8)
+                digits++
+            }
+            if (digits == 0 || sizeVal < 0 || pos + 60 + sizeVal > data.size) {
+                return false
+            }
+            let payloadStart = pos + 60
+            // Special ar symbol/string table members: "/", "//", "/SYM64/", "__.SYMDEF..."
+            let isSpecial = (nameLen == 1 && data[pos] == 0x2Fu8) ||
+                (nameLen == 2 && data[pos] == 0x2Fu8 && data[pos + 1] == 0x2Fu8) ||
+                (nameLen == 7 && data[pos] == 0x2Fu8 && data[pos + 1] == 0x53u8 && data[pos + 2] == 0x59u8 &&
+                    data[pos + 3] == 0x4Du8 && data[pos + 4] == 0x36u8 && data[pos + 5] == 0x34u8 &&
+                    data[pos + 6] == 0x2Fu8) ||
+                (nameLen >= 9 && data[pos] == 0x5Fu8 && data[pos + 1] == 0x5Fu8 && data[pos + 2] == 0x2Eu8 &&
+                    data[pos + 3] == 0x53u8 && data[pos + 4] == 0x59u8 && data[pos + 5] == 0x4Du8 &&
+                    data[pos + 6] == 0x44u8 && data[pos + 7] == 0x45u8 && data[pos + 8] == 0x46u8)
+            if (!isSpecial) {
+                if (!HasBitcodeMagicBytes(data, payloadStart, sizeVal)) {
+                    return false
+                }
+                bitcodeMembers++
+            }
+            pos = payloadStart + sizeVal
+            if ((pos & 1) != 0) { pos++ }
+        }
+        return bitcodeMembers > 0
+    } catch (_: Exception) {
+        return false
+    }
 }
 
 internal struct ElfLinkBitcodeCandidate {

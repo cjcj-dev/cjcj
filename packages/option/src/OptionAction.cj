@@ -251,6 +251,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     }
     if (id == ID.COMPILE_AS_EXE) { opts.enableCompileAsExe = true; return handled() }
     if (id == ID.EXPERIMENTAL_WPD) { opts.enableExperimentalWpd = true; return handled() }
+    if (id == ID.WPD) { opts.enableWpd = true; return handled() }
     if (id == ID.LTO_KEEP_PKG_VISIBILITY) {
         if (arg.value.isEmpty()) {
             opts.ltoHideAllPkgs = true
@@ -372,6 +373,27 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         opts.enablePgoInstrUse = true
         opts.pgoProfileFile = arg.value
         return handled()
+    }
+    if (id == ID.BASIC_BLOCK_ADDRESS_MAP) {
+        opts.enableBasicBlockAddressMap = true
+        return handled()
+    }
+    if (id == ID.BASIC_BLOCK_SECTIONS) {
+        if (arg.value == "labels") {
+            opts.enableBasicBlockAddressMap = true
+            return handled()
+        }
+        if (arg.value == "none") {
+            opts.enableBasicBlockAddressMap = false
+            return handled()
+        }
+        if (arg.value == "all" || arg.value.startsWith("list=")) {
+            Errorln("Option '--basic-block-sections=" + arg.value +
+                "' splits functions across ELF sections, which is incompatible with Cangjie GC stack maps; use '--basic-block-sections=labels' or '--basic-block-address-map'.")
+            return handled(success: false)
+        }
+        Errorln("Invalid value '" + arg.value + "' for '--basic-block-sections'. Expected 'labels' or 'none'.")
+        return handled(success: false)
     }
     if (id == ID.STACK_TRACE_FORMAT) { return parseStackTraceFormat(opts, arg.value) }
     if (id == ID.DISCARD_EH_FRAME) { opts.discardEhFrame = true; return handled() }

@@ -464,8 +464,11 @@ public open class GlobalOptions <: Option {
     public var disableSemaVic: Bool = false
     public var enableChirRGetOrThrowE: Bool = false
     public var disableChirMergeBlocks: Bool = false
-    // Opt-in Tier-3 ThinLTO whole-program devirtualization (--experimental-wpd).
+    // Opt-in Tier-3 ThinLTO whole-program devirtualization (--experimental-wpd / --fwhole-program-devirt).
     public var enableExperimentalWpd: Bool = false
+    public var enableWpd: Bool = false
+    // Emit .llvm_bb_addr_map metadata (--basic-block-address-map / --basic-block-sections=labels).
+    public var enableBasicBlockAddressMap: Bool = false
     public var chirRenderMode: CHIRMode = CHIRMode.NA
     public var strictNumberMode: Bool = false
     public var fastMathMode: Bool = false
@@ -699,6 +702,8 @@ public open class GlobalOptions <: Option {
         enableChirRGetOrThrowE = other.enableChirRGetOrThrowE
         disableChirMergeBlocks = other.disableChirMergeBlocks
         enableExperimentalWpd = other.enableExperimentalWpd
+        enableWpd = other.enableWpd
+        enableBasicBlockAddressMap = other.enableBasicBlockAddressMap
         chirRenderMode = other.chirRenderMode
         strictNumberMode = other.strictNumberMode
         fastMathMode = other.fastMathMode
@@ -934,13 +939,17 @@ public open class GlobalOptions <: Option {
     // Tier-3 WPD type tests are only emitted for ThinLTO; full-LTO WPD (and
     // virtual constant propagation) is deferred, and without LTO nothing can
     // resolve llvm.public.type.test. Fail closed everywhere else.
-    public func ShouldEmitWPDTypeTests(): Bool { return enableExperimentalWpd && ltoMod == LTOMode.THIN_LTO }
+    public func ShouldEmitWPDTypeTests(): Bool {
+        return (enableExperimentalWpd || enableWpd) && ltoMod == LTOMode.THIN_LTO
+    }
     // VCall visibility is stronger than emitting a public type test. Keep it
-    // limited to the closed executable shape that can use the driver's final
-    // link proof. Shared libraries and dynamic-std/reflection builds remain
-    // open-world even when the experimental flag is present.
+    // limited to executables and staticlibs that can participate in the driver's
+    // final closed-world link proof (VCallVisibilityPublic is fail-closed unless
+    // the linker passes --lto-whole-program-visibility). Shared libraries and
+    // dynamic-std/reflection builds remain open-world even when WPD is enabled.
     public func ShouldEmitWPDVisibilityMetadata(): Bool {
-        return ShouldEmitWPDTypeTests() && outputMode == OutputMode.EXECUTABLE &&
+        return ShouldEmitWPDTypeTests() &&
+            (outputMode == OutputMode.EXECUTABLE || outputMode == OutputMode.STATIC_LIB) &&
             (linkStaticStd ?? true) && disableReflection && !EnableSanitizer()
     }
     public func ShouldEmitStaticLibInLTO(): Bool {
@@ -1673,6 +1682,10 @@ public open class GlobalOptions <: Option {
             Errorln("Option '--experimental-wpd' requires '--lto=thin'.")
             return false
         }
+        if (enableWpd && ltoMod != LTOMode.THIN_LTO) {
+            Errorln("Option '--fwhole-program-devirt' requires '--lto=thin'.")
+            return false
+        }
         if (IsCompileAsExeEnabled()) {
             if (!IsLTOEnabled()) {
                 emitOptionDiag(BasicDiagKindRefactor.driver_invalid_compile_as_exe)
@@ -2041,7 +2054,8 @@ public open class GlobalOptions <: Option {
         ]
         let cpu = targetCPU ?? "generic"
         let hasTargetFeatures = if (let Some(tf) <- targetFeatures) { !tf.isEmpty() } else { false }
-        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !adaptiveIncrementalAPC && !disableChirMergeBlocks && !enableExperimentalWpd &&
+        if (!target.IsWasm() && !adaptiveUnoptimizedAPC && !adaptiveIncrementalAPC && !disableChirMergeBlocks &&
+            !enableExperimentalWpd && !enableWpd && !enableBasicBlockAddressMap &&
             pluginFingerprint.isEmpty() && cpu == "generic" && sampleProfileFile.isEmpty() &&
             !hasTargetFeatures && !freestanding && !IsCangjieRuntimeABI()) {
             return compileArgs
@@ -2054,6 +2068,8 @@ public open class GlobalOptions <: Option {
         if (!pluginFingerprint.isEmpty()) { args.add("plugins-sha256=" + pluginFingerprint) }
         if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
         if (enableExperimentalWpd) { args.add("experimental-wpd") }
+        if (enableWpd) { args.add("fwhole-program-devirt") }
+        if (enableBasicBlockAddressMap) { args.add("basic-block-address-map") }
         if (cpu != "generic") { args.add("target-cpu=" + cpu) }
         if (!sampleProfileFile.isEmpty()) { args.add("sample-profile=" + sampleProfileFile) }
         if (let Some(tf) <- targetFeatures) {

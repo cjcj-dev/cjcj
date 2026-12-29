@@ -44,6 +44,8 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "cjcj/Transforms/CJCFI/PtrAuthBackwardCFI.h"
 #include "cjcj/Transforms/Obfuscator/ControlFlowObfuscator.h"
@@ -61,6 +63,16 @@ extern cl::opt<bool> EnableConfigObfConst;
 extern cl::opt<bool> EnableObfLayout;
 extern cl::opt<bool> EnableCJPtrAuthBackwardCFI;
 extern cl::opt<bool> EnableCJThreadSanitizer;
+
+static cl::opt<bool> EnableCJInterfaceWPD(
+    "cj-wpd-interface-type-tests", cl::init(false), cl::Hidden,
+    cl::desc("Cangjie: attach _CJT.mt.* type metadata and llvm.public.type.test "
+             "for ThinLTO whole-program interface devirtualization"));
+
+static cl::opt<bool> EnableCJInterfaceWPDVisibility(
+    "cj-wpd-interface-vcall-visibility", cl::init(false), cl::Hidden,
+    cl::desc("Cangjie: attach public vcall_visibility to interface function "
+             "tables for closed-world ThinLTO interface WPD"));
 
 namespace cjcj {
 namespace {
@@ -97,6 +109,145 @@ struct PrepareSampleProfilePass : PassInfoMixin<PrepareSampleProfilePass> {
       if (!F.isDeclaration() && F.getSubprogram())
         F.addFnAttr("use-sample-profile");
     return PreservedAnalyses::none();
+  }
+};
+
+// Tier-3 ThinLTO interface WPD: attach !type !{i64 0, !"_CJT.mt.<I>"} (and
+// public !vcall_visibility when whole-program visibility is eligible) to every
+// concrete interface .ft table, and emit llvm.public.type.test + llvm.assume on
+// lowered CJ_MCC_GetMTable / CJ_MCC_GetMTableAndOuterTI returns before
+// ModuleSummaryAnalysis runs. Fail closed on generic interfaces, self/interface
+// templates, non-private tables, and open-world links (without
+// --lto-whole-program-visibility LLVM drops llvm.public.type.test).
+struct CJInterfaceWPDPass : PassInfoMixin<CJInterfaceWPDPass> {
+  bool AttachVisibility;
+  explicit CJInterfaceWPDPass(bool AttachVisibility = false)
+      : AttachVisibility(AttachVisibility) {}
+
+  static bool isInterfaceTypeInfoGlobal(const GlobalVariable *GV) {
+    if (!GV || !GV->hasInitializer())
+      return false;
+    const auto *CS = dyn_cast<ConstantStruct>(GV->getInitializer());
+    if (!CS || CS->getNumOperands() < 2)
+      return false;
+    const auto *Kind = dyn_cast<ConstantInt>(CS->getOperand(1));
+    // TypeKind::TYPE_KIND_INTERFACE == -127 (0x81 signed i8).
+    return Kind && Kind->getBitWidth() == 8 && Kind->getSExtValue() == -127;
+  }
+
+  static std::optional<StringRef> extractNonGenericInterfaceName(const Value *V) {
+    const auto *GV = dyn_cast<GlobalVariable>(V->stripPointerCasts());
+    if (!GV)
+      return std::nullopt;
+    StringRef Name = GV->getName();
+    if (!Name.ends_with(".ti") || Name.contains('<'))
+      return std::nullopt;
+    StringRef Base = Name.drop_back(3);
+    if (Base.empty())
+      return std::nullopt;
+    return Base;
+  }
+
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const {
+    LLVMContext &Ctx = M.getContext();
+    bool Changed = false;
+
+    // Mark class .ft globals that already carry !type metadata constant so
+    // ModuleSummaryAnalysis::computeVTableFuncs and WholeProgramDevirt can read
+    // their slot contents. The runtime never mutates .ft globals in place
+    // (loaderUpdateVMT allocates a new buffer and updates ExtensionDef), and
+    // TargetLoweringObjectFile still places CJFuncTable in cjmeta_mtable.
+    for (GlobalVariable &FT : M.globals()) {
+      if (FT.hasPrivateLinkage() && FT.hasInitializer() &&
+          FT.hasAttribute("CJFuncTable") &&
+          FT.hasMetadata(LLVMContext::MD_type) && !FT.isConstant()) {
+        FT.setConstant(true);
+        Changed = true;
+      }
+    }
+
+    for (GlobalVariable &ED : M.globals()) {
+      if (!ED.hasPrivateLinkage() || !ED.hasInitializer() ||
+          !ED.getMetadata("inheritedType"))
+        continue;
+      const auto *Init = dyn_cast<ConstantStruct>(ED.getInitializer());
+      if (!Init || Init->getNumOperands() < 8)
+        continue;
+      const auto *TargetGV =
+          dyn_cast<GlobalVariable>(Init->getOperand(4)->stripPointerCasts());
+      const auto *InheritedGV =
+          dyn_cast<GlobalVariable>(Init->getOperand(5)->stripPointerCasts());
+      auto *FT =
+          dyn_cast<GlobalVariable>(Init->getOperand(7)->stripPointerCasts());
+      if (!TargetGV || !InheritedGV || !FT || TargetGV == InheritedGV)
+        continue;
+      if (isInterfaceTypeInfoGlobal(TargetGV))
+        continue;
+      if (!FT->hasPrivateLinkage() || !FT->hasInitializer() ||
+          !FT->hasAttribute("CJFuncTable") ||
+          FT->hasMetadata(LLVMContext::MD_type))
+        continue;
+      auto IName = extractNonGenericInterfaceName(InheritedGV);
+      if (!IName)
+        continue;
+      MDString *TypeId =
+          MDString::get(Ctx, (Twine("_CJT.mt.") + *IName).str());
+      FT->setConstant(true);
+      FT->addTypeMetadata(0, TypeId);
+      if (AttachVisibility)
+        FT->setVCallVisibilityMetadata(GlobalObject::VCallVisibilityPublic);
+      Changed = true;
+    }
+
+    SmallVector<std::pair<CallBase *, StringRef>, 16> MTableCalls;
+    for (Function &F : M) {
+      if (F.isDeclaration())
+        continue;
+      for (Instruction &I : instructions(F)) {
+        auto *CB = dyn_cast<CallBase>(&I);
+        if (!CB || CB->arg_size() < 2)
+          continue;
+        Function *Callee = CB->getCalledFunction();
+        if (!Callee)
+          continue;
+        StringRef Name = Callee->getName();
+        if (Name != "CJ_MCC_GetMTable" && Name != "CJ_MCC_GetMTableAndOuterTI")
+          continue;
+        auto IName = extractNonGenericInterfaceName(CB->getArgOperand(1));
+        if (!IName)
+          continue;
+        MTableCalls.emplace_back(CB, *IName);
+      }
+    }
+
+    if (!MTableCalls.empty()) {
+      Function *TypeTestFn =
+          Intrinsic::getOrInsertDeclaration(&M, Intrinsic::public_type_test);
+      Function *AssumeFn =
+          Intrinsic::getOrInsertDeclaration(&M, Intrinsic::assume);
+      for (auto &[CB, IName] : MTableCalls) {
+        BasicBlock::iterator InsertPt;
+        if (auto *II = dyn_cast<InvokeInst>(CB)) {
+          BasicBlock *NormalDest = II->getNormalDest();
+          if (!NormalDest->getSinglePredecessor())
+            continue;
+          InsertPt = NormalDest->getFirstInsertionPt();
+        } else {
+          InsertPt = std::next(CB->getIterator());
+        }
+        IRBuilder<> IRB(&*InsertPt);
+        MDString *TypeId =
+            MDString::get(Ctx, (Twine("_CJT.mt.") + IName).str());
+        Value *Ptr =
+            IRB.CreateBitCast(CB, PointerType::get(Ctx, 0));
+        CallInst *Test =
+            IRB.CreateCall(TypeTestFn, {Ptr, MetadataAsValue::get(Ctx, TypeId)});
+        IRB.CreateCall(AssumeFn, {Test});
+        Changed = true;
+      }
+    }
+
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
 };
 
@@ -522,6 +673,10 @@ void registerCangjiePipeline(PassBuilder &PB) {
           MPM.addPass(PrepareSampleProfilePass());
           return true;
         }
+        if (Name == "cj-interface-wpd") {
+          MPM.addPass(CJInterfaceWPDPass(EnableCJInterfaceWPDVisibility));
+          return true;
+        }
         if (Name == "cj-merge-key") {
           MPM.addPass(CJMergeKeyPass());
           return true;
@@ -558,15 +713,21 @@ void registerCangjiePipeline(PassBuilder &PB) {
           addDefaultCangjiePipeline(MPM, PB, OptimizationLevel::O3);
           return true;
         }
-        if (Name == "cangjie-lto-prelink") {
+        if (Name == "cangjie-lto-prelink" ||
+            Name == "cangjie-thinlto-prelink") {
+          const bool IsThinPreLink = (Name == "cangjie-thinlto-prelink");
           addCangjieFrontend(MPM, OptimizationLevel::O2);
           if (EnableCJThreadSanitizer)
             MPM.addPass(CJThreadSanitizerPass());
           addCangjiePre(MPM, OptimizationLevel::O2);
           MPM.addPass(CJIRVerifier());
-          addLLVMPipeline(MPM, PB, "lto-pre-link", OptimizationLevel::O2);
+          addLLVMPipeline(MPM, PB,
+                          IsThinPreLink ? "thinlto-pre-link" : "lto-pre-link",
+                          OptimizationLevel::O2);
           addO2Extras(MPM);
           addCangjiePost(MPM, OptimizationLevel::O2, true);
+          if (EnableCJInterfaceWPD)
+            MPM.addPass(CJInterfaceWPDPass(EnableCJInterfaceWPDVisibility));
           return true;
         }
         bool IsThin = false;

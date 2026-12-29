@@ -157,6 +157,8 @@ public func OPTSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
     // Tier-3 WPD: CJRuntimeLowering runs in this pre-link opt step, so the type
     // tests must exist before --module-summary builds the ThinLTO summary.
     SetOptionIf(setOptionHandler, driverOptions.ShouldEmitWPDTypeTests(), "-cj-wpd-type-tests")
+    SetOptionIf(setOptionHandler, driverOptions.ShouldEmitWPDTypeTests(), "-cj-wpd-interface-type-tests")
+    SetOptionIf(setOptionHandler, driverOptions.ShouldEmitWPDVisibilityMetadata(), "-cj-wpd-interface-vcall-visibility")
 }
 
 public func OPTSetVerifyOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
@@ -263,6 +265,14 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.fastMathMode, "-fp-contract=fast")
     SetOptionIf(setOptionHandler, driverOptions.enableFuncSections, "-function-sections")
     SetOptionIf(setOptionHandler, driverOptions.enableDataSections, "-data-sections")
+    // Non-LTO emits .llvm_bb_addr_map via llc; LTO uses ld.lld --lto-basic-block-address-map.
+    SetOptionIf(setOptionHandler, driverOptions.enableBasicBlockAddressMap && !driverOptions.IsLTOEnabled(),
+        "-basic-block-address-map")
+    let effectiveOpt = GetEffectiveOptimizationLevel(driverOptions)
+    // Match the in-process backend (cjc_llvm_backend.cpp): enable EXT-TSP
+    // intra-function block placement at -O2/-O3 for external llc and LTO.
+    SetOptionIf(setOptionHandler, effectiveOpt == OptimizationLevel.O2 || effectiveOpt == OptimizationLevel.O3,
+        "-enable-ext-tsp-block-placement=true")
     let features = EffectiveTargetFeatures(driverOptions)
     if (!features.isEmpty()) {
         setOptionHandler("-mattr=" + features)
@@ -304,7 +314,10 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
     if (driverOptions.IsFullLTOEnabled()) {
         setOptionHandler("--mllvm")
         setOptionHandler("--cangjie-full-lto")
-    } else {
+    } else if (!driverOptions.enableBasicBlockAddressMap) {
+        // LLD's ThinLTO cache key omits BBAddrMap, so sharing the default cache
+        // directory across builds with/without --lto-basic-block-address-map
+        // would silently reuse objects missing .llvm_bb_addr_map.
         let normalizedPath = FileUtil.NormalizePath(driverOptions.compilationCachedPath)
         if (let Some(absolutePath) <- FileUtil.GetAbsPath(normalizedPath)) {
             setOptionHandler("--thinlto-cache-dir=" + FileUtil.TransferEscapeBacktick(absolutePath))

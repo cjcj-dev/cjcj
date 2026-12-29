@@ -83,16 +83,23 @@ public struct ArenaInlinePolicy {
     // CHIR has no serialized ALWAYS_INLINE attribute. Feature wiring can
     // supply forced inline requests here without allocating declaration metadata.
     public let alwaysInline: Array<FuncId>
+    // Profile-guided hot functions (from PGO/AutoFDO). Calls to or hot loop
+    // calls inside these functions receive priority and boosted inline budgets.
+    public let hotFuncs: Array<FuncId>
+    public let hotThresholdScale: Int64
 
     public init(optimizationLevel!: OptimizationLevel = OptimizationLevel.O2, alwaysInline!: Array<FuncId> = [],
         arrayLambdaOpt!: Bool = false, dedupThrowHelpers!: Bool = true,
-        fuelBudget!: Int64 = -1, fuel!: Int64 = -1) {
+        fuelBudget!: Int64 = -1, fuel!: Int64 = -1,
+        hotFuncs!: Array<FuncId> = [], hotThresholdScale!: Int64 = 1) {
         this.optimizationLevel = optimizationLevel
         this.alwaysInline = alwaysInline
         this.arrayLambdaOpt = arrayLambdaOpt
         this.dedupThrowHelpers = dedupThrowHelpers
         this.fuelBudget = fuelBudget
         this.fuel = fuel
+        this.hotFuncs = hotFuncs
+        this.hotThresholdScale = hotThresholdScale
     }
 
     public func CallerFuel(): Int64 {
@@ -122,11 +129,14 @@ private func ArenaInlineConcreteTypes(types: ChirTypeArena): Array<Bool> {
 }
 
 private let LOOP_INLINE_PRIORITY = 1_000_000i64
+private let PROFILE_HOT_INLINE_PRIORITY = 2_000_000i64
 
 public class ArenaFunctionInline {
     private let pkg: ChirArenaPackage
     private let policy: ArenaInlinePolicy
     private let forced: HashSet<FuncId>
+    private let profileHot: HashSet<FuncId>
+    private let hotScale: Int64
     private let frozen: HashSet<FuncId>
     private let effects = ArenaOptEffectMap()
     private let concreteTypes: Array<Bool>
@@ -141,6 +151,8 @@ public class ArenaFunctionInline {
         this.policy = policy
         this.jobs = jobs
         forced = HashSet<FuncId>(policy.alwaysInline)
+        profileHot = HashSet<FuncId>(policy.hotFuncs)
+        hotScale = max(1i64, min(policy.hotThresholdScale, 4i64))
         frozen = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
         for (id in pkg.localFrozenFuncs) { frozen.add(id) }
         arrayInitUnit = if (policy.arrayLambdaOpt) {
@@ -425,7 +437,8 @@ public class ArenaFunctionInline {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.FUEL_EXHAUSTED, fallbacks)
             return (false, false)
         }
-        if (!unlimited && !WithinCost(source, row, body, expr, hot)) {
+        if (!unlimited && !WithinCost(source, row, body, expr, hot,
+            profileHot.contains(target) || (hot && profileHot.contains(body.FunctionId())))) {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.TOO_LARGE, fallbacks)
             return (false, false)
         }
@@ -505,8 +518,10 @@ public class ArenaFunctionInline {
         let size = if (let Some(callee) <- source) { fuel.Cost(callee) } else { 1i64 }
         let parent = Int64(body.ReadLink(expr).parent)
         let loop = parent < loops.size && loops[parent]
-        // Loop sites dominate under constrained fuel, then smaller callees.
-        (if (loop) { LOOP_INLINE_PRIORITY } else { 0i64 }) + max(0i64, 100_000i64 - size)
+        let pgoHot = profileHot.contains(target) || (loop && profileHot.contains(body.FunctionId()))
+        // Profile-hot and loop sites dominate under constrained fuel, then smaller callees.
+        (if (pgoHot) { PROFILE_HOT_INLINE_PRIORITY } else { 0i64 }) +
+            (if (loop) { LOOP_INLINE_PRIORITY } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
 
     private func RecordChange(body: ChirFuncArena, target: FuncId, localEffects: Option<ArenaOptEffectMap>): Unit {
@@ -936,12 +951,17 @@ public class ArenaFunctionInline {
         }
     }
 
-    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId, hot: Bool): Bool {
+    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId,
+        hot: Bool, profileHotSite: Bool): Bool {
         let singleCaller = graph.DirectCallCount(body.FunctionId()) == 1
         var threshold = if (singleCaller) { 24i64 } else { 20i64 }
         let types = body.Types()
         if (enumIndex(policy.optimizationLevel) < enumIndex(OptimizationLevel.Os)) {
             if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.OPERATOR)) { threshold = 24 }
+            if (profileHotSite && enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2)) {
+                let boosted = (if (singleCaller) { 48i64 } else { 36i64 }) * hotScale
+                threshold = max(threshold, min(boosted, 96i64))
+            }
             // Expose the backing storage and length to local scalar replacement.
             // Count the expanded initializer, including its inlined constructors.
             let result = caller.ReadExpr(call).result

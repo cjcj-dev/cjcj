@@ -31,7 +31,8 @@ public open class Linux_CJNATIVE <: Gnu {
     protected func AppendElfStripFlags(tool: Tool): Unit {
         // Post-link tools need the local symbols referenced by relocation records.
         tool.AppendArgIf(driverOptions.emitRelocs, "--emit-relocs")
-        let keepSymbols = driverOptions.emitRelocs || driverOptions.enableCompileDebug ||
+        let keepSymbols = driverOptions.emitRelocs || driverOptions.enableBasicBlockAddressMap ||
+            driverOptions.enableCompileDebug ||
             driverOptions.EnableSanitizer() ||
             driverOptions.IsSancovOptionEnabled() ||
             driverOptions.enableCoverage ||
@@ -156,23 +157,63 @@ public open class Linux_CJNATIVE <: Gnu {
         backendCmds.add(MakeSingleToolBatch(tool))
     }
 
+    private func ResolveUserStaticLibraryForWPD(libName: String, searchDirs: ArrayList<String>): Option<String> {
+        let candidates = ArrayList<String>()
+        if (libName.startsWith(":")) {
+            candidates.add(libName[1..])
+        } else {
+            candidates.add("lib" + libName + ".so")
+            candidates.add("lib" + libName + ".a")
+        }
+        for (dir in searchDirs) {
+            if (dir.isEmpty()) { continue }
+            for (fileName in candidates) {
+                let path = FileUtil.JoinPath(dir, fileName)
+                if (FileUtil.FileExist(path) && !FileUtil.IsDir(path)) {
+                    return Some(path)
+                }
+            }
+        }
+        return None
+    }
+
+    private func IsKnownNativeSupportArchive(arg: String): Bool {
+        let name = if (arg.startsWith("-l:")) { arg[3..] } else { FileUtil.GetFileName(arg) }
+        return name == "libcangjie-runtime.a" || name == "libcangjie-thread.a" ||
+            (name.startsWith("libcangjie-std-") && name.endsWith("FFI.a")) ||
+            (name.startsWith("libcangjie-stdx-") && name.endsWith("FFI.a"))
+    }
+
     private func HasClosedWPDInputs(tool: Tool, objects: ArrayList<TempFileInfo>): Bool {
         let opts = driverOptions
         if (!opts.ShouldEmitWPDTypeTests() || opts.outputMode != OutputMode.EXECUTABLE ||
             !opts.IsStaticStdLink() || !DisablesLTOReflection(opts) || opts.EnableSanitizer()) {
             return false
         }
-        // External objects, search paths and opaque linker/backend overrides can
-        // introduce implementations or change the effective reflection policy.
-        if (!opts.bcInputFiles.isEmpty() || !opts.inputObjs.isEmpty() || !opts.inputLibraryOrder.isEmpty() ||
-            !opts.inputLinkOptionOrder.isEmpty() || !opts.inputLinkOptionsOrder.isEmpty() ||
-            !opts.librarySearchPaths.isEmpty() || !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() ||
+        // Native objects and opaque linker/backend overrides can introduce
+        // implementations or change the effective reflection policy.
+        if (!opts.inputObjs.isEmpty() || !opts.inputLinkOptionOrder.isEmpty() ||
+            !opts.inputLinkOptionsOrder.isEmpty() || !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() ||
             !opts.optPassOptions.isEmpty() || objects.isEmpty() ||
             (opts.directBuiltinDependencies.isEmpty() && opts.indirectBuiltinDependencies.isEmpty())) {
             return false
         }
         for (obj in objects) {
-            if (!obj.isFrontendOutput || obj.isForeignInput || !obj.filePath.endsWith(".bc")) { return false }
+            if (!obj.filePath.endsWith(".bc")) { return false }
+            if ((!obj.isFrontendOutput || obj.isForeignInput) && !IsPureBitcodeOrArchive(obj.filePath)) {
+                return false
+            }
+        }
+        // Every user `-l<lib>` must resolve inside explicit search paths to a
+        // verified LLVM bitcode file or pure-bitcode archive (fail closed on
+        // unresolved libraries, shared libraries, or native `.a` archives).
+        for (entry in opts.inputLibraryOrder) {
+            let resolved = ResolveUserStaticLibraryForWPD(entry.value, opts.librarySearchPaths)
+            if (let Some(path) <- resolved) {
+                if (path.endsWith(".so") || !IsPureBitcodeOrArchive(path)) { return false }
+            } else {
+                return false
+            }
         }
         // Check the selected inputs, not just -static-std: std.ast can move
         // several packages to DSOs. The native runtime supplies no std types.
@@ -180,6 +221,9 @@ public open class Linux_CJNATIVE <: Gnu {
         for (arg in args) {
             // ld.lld loads the pass plugin into its own process.
             if (arg.endsWith(".so") && arg != "-l:libcangjie-runtime.so" && !arg.startsWith("--load-pass-plugin=")) {
+                return false
+            }
+            if (arg.endsWith(".a") && !IsKnownNativeSupportArchive(arg) && !IsPureBitcodeOrArchive(arg)) {
                 return false
             }
         }
@@ -263,6 +307,7 @@ public open class Linux_CJNATIVE <: Gnu {
         setOptionsPass.add(LLDSetLTOOptimizationLevelOptions)
         setOptionsPass.add(LLDSetLTOOptions)
         SetOptions(setOptionHandler, driverOptions, setOptionsPass)
+        tool.AppendArgIf(driverOptions.enableBasicBlockAddressMap, "--lto-basic-block-address-map")
 
         var passesCollector = "--lto-newpm-passes="
         let passItems = ArrayList<String>()
