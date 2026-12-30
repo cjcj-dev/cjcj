@@ -1307,8 +1307,7 @@ private class ArenaClosureConversionPass {
                 ExprKind.CONSTANT | ExprKind.DEBUGEXPR | ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND |
                 ExprKind.BITOR | ExprKind.BITXOR | ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE |
                 ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.AND | ExprKind.OR |
-                ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
-                ExprKind.START_REGION | ExprKind.END_REGION => kind
+                ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF => kind
             case _ => ExprKind.INVALID
         }
     }

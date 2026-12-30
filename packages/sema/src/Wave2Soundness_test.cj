@@ -137,6 +137,29 @@ class Wave2SoundnessTest {
         let tupDisjoint1 = tm.GetTupleTy([intTy, boolTy])
         let tupDisjoint2 = tm.GetTupleTy([boolTy, intTy])
         @Expect(IsNeedRuntimeCheck(tm, tupDisjoint1, tupDisjoint2), false)
+
+        // Inhabited `() -> Nothing` makes `() -> Int64` overlap with `() -> Bool` / `() -> Nothing`,
+        // and `((Nothing) -> Unit) -> Unit` makes `((Int64) -> Unit) -> Unit` overlap with `((Bool) -> Unit) -> Unit`.
+        let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
+        let nothingTy = TypeManager.GetNothingTy()
+        let fnZeroInt = tm.GetFunctionTy([], intTy)
+        let fnZeroBool = tm.GetFunctionTy([], boolTy)
+        let fnZeroNothing = tm.GetFunctionTy([], nothingTy)
+        @Expect(IsNeedRuntimeCheck(tm, fnZeroInt, fnZeroBool), true)
+        @Expect(IsNeedRuntimeCheck(tm, fnZeroInt, fnZeroNothing), true)
+
+        let hoInt = tm.GetFunctionTy([tm.GetFunctionTy([intTy], unitTy)], unitTy)
+        let hoBool = tm.GetFunctionTy([tm.GetFunctionTy([boolTy], unitTy)], unitTy)
+        let hoNothing = tm.GetFunctionTy([tm.GetFunctionTy([nothingTy], unitTy)], unitTy)
+        @Expect(IsNeedRuntimeCheck(tm, hoInt, hoBool), true)
+        @Expect(IsNeedRuntimeCheck(tm, hoInt, hoNothing), true)
+
+        // CFunc has no Nothing return subtyping: disjoint C return types stay false.
+        let cCfg = FuncTyConfig()
+        cCfg.isC = true
+        let cFnInt = tm.GetFunctionTy([], intTy, cfg: cCfg)
+        let cFnBool = tm.GetFunctionTy([], boolTy, cfg: cCfg)
+        @Expect(IsNeedRuntimeCheck(tm, cFnInt, cFnBool), false)
     }
 
     @TestCase

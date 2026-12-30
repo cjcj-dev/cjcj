@@ -273,9 +273,11 @@ private func HasCommonFuncParamSupertype(typeManager: TypeManager, leftTy: Ty, r
             leftFunc.paramTys.size != rightFunc.paramTys.size) {
             return false
         }
-        for (i in 0..leftFunc.paramTys.size) {
-            if (!IsNeedRuntimeCheck(typeManager, leftFunc.paramTys[i], rightFunc.paramTys[i])) {
-                return false
+        if (leftFunc.isC) {
+            for (i in 0..leftFunc.paramTys.size) {
+                if (!IsNeedRuntimeCheck(typeManager, leftFunc.paramTys[i], rightFunc.paramTys[i])) {
+                    return false
+                }
             }
         }
         return HasCommonFuncParamSupertype(typeManager, leftFunc.retTy, rightFunc.retTy)
@@ -324,7 +326,10 @@ public func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: Ty
                 return false
             }
         }
-        return IsNeedRuntimeCheck(typeManager, srcFunc.retTy, targetFunc.retTy)
+        if (srcFunc.isC) {
+            return IsNeedRuntimeCheck(typeManager, srcFunc.retTy, targetFunc.retTy)
+        }
+        return true
     }
     return (srcTy.IsClassLike() && targetTy.IsClassLike()) || srcTy.IsGeneric() || targetTy.IsGeneric() ||
         srcTy.HasGeneric() || targetTy.HasGeneric() ||

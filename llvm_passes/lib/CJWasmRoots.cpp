@@ -662,6 +662,7 @@ bool leavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
                 Base = rootOf(ITP->getOperand(0));
               }
               if (!Derived || !objectStart(Base) ||
+                  Base->getType() != RP->getType() ||
                   !dominatesEdge(*DT, Base, RP->getIncomingBlock(I)))
                 return false;
               Bases.push_back({Base, RP->getIncomingBlock(I)});

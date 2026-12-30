@@ -747,7 +747,8 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
         return
     }
     var current: Option<Expr> = Some(expr)
-    while (let Some(currentExpr) <- current) {
+    while (let Some(rawExpr) <- current) {
+        let currentExpr = PeelParenExpr(rawExpr)
         if (let Some(refExpr) <- (currentExpr as RefExpr)) {
             if (let Some(target) <- refExpr.GetTarget()) {
                 if (ContainsDeclKey(forbiddenVars, target)) {
@@ -817,7 +818,8 @@ private func ResolveMutReceiverCallee(callExpr: CallExpr, caller: FuncDecl): Opt
 private func InoutExprTouchesReceiver(expr: Expr, decl: FuncDecl): Bool {
     let declOwner = decl.outerDecl.flatMap({ d => ReceiverNominalDecl(d) })
     var current: Option<Expr> = Some(expr)
-    while (let Some(currentExpr) <- current) {
+    while (let Some(rawExpr) <- current) {
+        let currentExpr = PeelParenExpr(rawExpr)
         if (let Some(target) <- currentExpr.GetTarget()) {
             if (let Some(targetOwner) <- target.outerDecl.flatMap({ d => ReceiverNominalDecl(d) })) {
                 if (let Some(owner) <- declOwner) {

@@ -541,7 +541,8 @@ private func AddSubWordIntParamAttrsForDirectCall(target: CTargetABI, calleeType
 
 private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, callee: LLVMValueRef,
     args: ArrayList<CGValue>, retTy: ArenaTypeRef, isSRet: Bool,
-    callFuncType!: Option<LLVMTypeRef> = None): LLVMValueRef {
+    callFuncType!: Option<LLVMTypeRef> = None,
+    variadicAbi!: Option<(ArenaCGCFunctionType, ArenaTypeRef)> = None): LLVMValueRef {
     let llvmArgs = CreateCFuncCallArgs(cgMod, irBuilder, args, retTy, isSRet)
     let declType = unsafe { LLVMGlobalGetValueType(callee) }
     let calleeType = callFuncType ?? declType
@@ -552,17 +553,22 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     let target = cgMod.GetArenaLLVMDeclarations().layouts.cABI
     AddSubWordIntParamAttrsForDirectCall(target, calleeType, callRet, args, llvmArgs, isSRet)
     // Variadic memory aggregates have no declaration parameter from which to copy
-    // byval and alignment on SysV and Wasm targets.
-    if (target.sysV || target.wasm) {
-        let fixedCount = unsafe { LLVMCountParamTypes(calleeType) }
-        var index = if (isSRet) { 1u32 } else { 0u32 }
-        for (arg in args) {
-            let ty = arg.GetCGType().getOrThrow().StripRefs()
-            if (index >= fixedCount && ty.kind == TypeKind.TYPE_STRUCT &&
-                unsafe { LLVMGetTypeKind(LLVMTypeOf(arg.GetRawValue())) } == LLVM_POINTER_TYPE_KIND) {
-                AddByValAttribute(callRet, index, ty.GetLLVMType(), align: UInt64(ty.GetAlign().getOrThrow()))
+    // byval and alignment on SysV and Wasm targets. Use the ABI's indirect-param
+    // classification so DIRECT/EXPAND coerced pointer structs never receive byval.
+    if ((target.sysV || target.wasm) && (let Some((vAbi, vType)) <- variadicAbi)) {
+        let fixedCount = Int64(unsafe { LLVMCountParamTypes(calleeType) })
+        let chirParamTys = vType.GetParamTypes()
+        var paramIdx: Int64 = if (isSRet) { 1 } else { 0 }
+        for (idx in 0..chirParamTys.size) {
+            let count = vAbi.GetLoweredParamCount(idx)
+            if (count == 0) { continue }
+            let chirParamTy = chirParamTys[idx]
+            if (paramIdx >= fixedCount && IsCommonStruct(chirParamTy) && vAbi.IsIndirectParam(idx)) {
+                let byValType = cgMod.GetArenaCGType(chirParamTy).GetLLVMType()
+                let align = GetTypeAlignment(cgMod, chirParamTy)
+                AddByValAttribute(callRet, UInt32(paramIdx), byValType, align: align)
             }
-            index++
+            paramIdx += count
         }
     }
     if (isSRet) {
@@ -646,8 +652,13 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Ar
     } else {
         None
     }
+    let directVariadicAbi: Option<(ArenaCGCFunctionType, ArenaTypeRef)> = if (isDirectCallee && funcTy.HasVarArg()) {
+        Some((abi, invocationType))
+    } else {
+        None
+    }
     let ret = CreateCFuncCallOrInvoke(cgMod, irBuilder, cfunc, processedArgs, chirRetTy, abi.HasIndirectResult(),
-        callFuncType: directCallType)
+        callFuncType: directCallType, variadicAbi: directVariadicAbi)
     if (IsZeroSizedTypeInC(cgMod, cgMod.ArenaTypeId(chirRetTy))) {
         return irBuilder.CreateEntryAlloca(cgMod.GetArenaCGType(chirRetTy), name: callee.GetSrcCodeIdentifier() + ".ret")
     }

@@ -182,4 +182,75 @@ class CjoRoundTripTest {
         @Expect(moduleInfo.globalObject.isNone(), true)
         @Expect(moduleInfo.getter && !moduleInfo.setter && !moduleInfo.isAsync, true)
     }
+
+    @TestCase
+    func nestedTryHandleBindsOuterResumeAndPreservesInnerHandler(): Unit {
+        let makeResume = { =>
+            let r = ResumeExpr()
+            r.withExpr = Some(CreateLitConstExpr(LitConstKind.INTEGER, "1"))
+            r
+        }
+        let makeBlockWith = { e: Expr =>
+            let b = Block()
+            b.body.add(e)
+            b
+        }
+
+        // Inner try-handle nested inside outer handler block:
+        // try { resume 1 } catch (_) { resume 1 } handle (_) { resume 1 } finally { resume 1 }
+        let nestedTry = TryExpr()
+        nestedTry.tryBlock = Some(makeBlockWith(makeResume()))
+        let catchPat = WildcardPattern()
+        nestedTry.catchPatterns.add(catchPat)
+        nestedTry.catchBlocks.add(makeBlockWith(makeResume()))
+        nestedTry.finallyBlock = Some(makeBlockWith(makeResume()))
+        let innerHandler = Handler()
+        innerHandler.commandPattern = Some(WildcardPattern())
+        let innerResume = makeResume()
+        innerResume.enclosing = Some(innerHandler)
+        innerHandler.block = Some(makeBlockWith(innerResume))
+        nestedTry.handlers.add(innerHandler)
+
+        // Nested lambda inside outer handler must NOT bind its ResumeExpr to outerHandler.
+        let lamBody = CreateFuncBody(ArrayList<FuncParamList>([FuncParamList()]), None,
+            Some(makeBlockWith(makeResume())), PrimitiveTy(TypeKind.TYPE_UNIT))
+        let lam = LambdaExpr()
+        lam.funcBody = Some(lamBody)
+
+        let outerTry = TryExpr()
+        outerTry.tryBlock = Some(Block())
+        let outerHandler = Handler()
+        outerHandler.commandPattern = Some(WildcardPattern())
+        let outerHandlerBlock = Block()
+        outerHandlerBlock.body.add(nestedTry)
+        outerHandlerBlock.body.add(lam)
+        outerHandler.block = Some(outerHandlerBlock)
+        outerTry.handlers.add(outerHandler)
+
+        let loadedOuter = (RoundTripExpr(outerTry) as TryExpr).getOrThrow()
+        @Assert(loadedOuter.handlers.size, 1)
+        let loadedOuterHandler = loadedOuter.handlers[0]
+        let loadedOuterBlock = loadedOuterHandler.block.getOrThrow()
+        @Assert(loadedOuterBlock.body.size, 2)
+
+        let loadedNested = (loadedOuterBlock.body[0] as TryExpr).getOrThrow()
+        let tryResume = (loadedNested.tryBlock.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        let catchResume = (loadedNested.catchBlocks[0].body[0] as ResumeExpr).getOrThrow()
+        let finallyResume = (loadedNested.finallyBlock.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        @Assert(loadedNested.handlers.size, 1)
+        let loadedInnerHandler = loadedNested.handlers[0]
+        let innerLoadedResume = (loadedInnerHandler.block.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+
+        // Resumes in nested try/catch/finally must bind to the outer handler.
+        @Expect(tryResume.enclosing.map({ h => refEq(h, loadedOuterHandler) }) ?? false, true)
+        @Expect(catchResume.enclosing.map({ h => refEq(h, loadedOuterHandler) }) ?? false, true)
+        @Expect(finallyResume.enclosing.map({ h => refEq(h, loadedOuterHandler) }) ?? false, true)
+        // Resume in inner handler stays bound to the inner handler.
+        @Expect(innerLoadedResume.enclosing.map({ h => refEq(h, loadedInnerHandler) }) ?? false, true)
+
+        // Resume inside nested lambda FuncBody must NOT bind to outerHandler.
+        let loadedLam = (loadedOuterBlock.body[1] as LambdaExpr).getOrThrow()
+        let lamResume = (loadedLam.funcBody.getOrThrow().body.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        @Expect(lamResume.enclosing.isNone(), true)
+    }
 }

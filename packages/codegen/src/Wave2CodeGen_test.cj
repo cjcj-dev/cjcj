@@ -88,6 +88,53 @@ class Wave2CodeGenTest {
     }
 
     @TestCase
+    func directVariadicPointerStructsDoNotReceiveBogusByVal(): Unit {
+        for ((arch, os, twoPtrsByVal) in [
+            (ArchType.X86_64, OSType.LINUX, false),
+            (ArchType.WASM32, OSType.WASI, true)
+        ]) {
+            let f = Wave2CodeGenFixture()
+            let c = f.c
+            let i8Ptr = c.GetCPointerTy(c.GetInt8Ty())
+            let wrapPtrTy = f.CStruct("WrapPtr", [i8Ptr])
+            let twoPtrsTy = f.CStruct("TwoPtrs", [i8Ptr, i8Ptr])
+            let bigTy = f.CStruct("BigStruct", [c.GetInt64Ty(), c.GetInt64Ty(), c.GetInt64Ty()])
+            let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
+                hasVarLenParam: true, isCFunc: true)
+            let extFn = c.CreateFunction(varSig, "c_vararg_ptrs", srcCodeIdentifier: "c_vararg_ptrs",
+                packageName: f.pkg.name)
+            extFn.EnableAttr(Attribute.FOREIGN)
+
+            let callerSig = c.GetFuncTy(
+                ArrayList<ArenaTypeRef>([c.GetInt32Ty(), wrapPtrTy, twoPtrsTy, bigTy]), c.GetInt32Ty())
+            let caller = c.CreateFunction(callerSig, "call_vararg_ptrs", packageName: f.pkg.name)
+            let tag = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+            let wrap = caller.Param(wrapPtrTy, INVALID_LOCATION)
+            let two = caller.Param(twoPtrsTy, INVALID_LOCATION)
+            let big = caller.Param(bigTy, INVALID_LOCATION)
+            let entry = CGGroup(caller).Block()
+            let retSlot = entry.Allocate(c.GetRefTy(c.GetInt32Ty()), c.GetInt32Ty())
+            retSlot.ReturnSlot()
+            let res = entry.Apply(c.GetInt32Ty(), extFn, args: [tag, wrap, two, big])
+            entry.Store(res, retSlot)
+            entry.Exit()
+
+            let module = f.Module(arch, os)
+            try {
+                let _ = EmitFunctionIR(module, caller)
+                let ir = EmitAndVerify(module)
+                @Expect(ir.contains("call i32 (i32, ...) @c_vararg_ptrs("), true)
+                // WrapPtr is DIRECT(ptr) on both SysV and Wasm: must never get byval.
+                @Expect(ir.contains("byval(%\"record.wave2_cg:_WrapPtr\")"), false)
+                // TwoPtrs is EXPAND(ptr, ptr) on SysV (no byval), INDIRECT on Wasm (byval).
+                @Expect(ir.contains("byval(%\"record.wave2_cg:_TwoPtrs\")"), twoPtrsByVal)
+                // BigStruct (24B) is INDIRECT on both SysV and Wasm: must get byval.
+                @Expect(ir.contains("byval(%\"record.wave2_cg:_BigStruct\")"), true)
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
+    }
+
+    @TestCase
     func indirectVariadicCFuncWrapperForwardsVariadicArgs(): Unit {
         let f = Wave2CodeGenFixture()
         let c = f.c

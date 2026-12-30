@@ -150,6 +150,83 @@ class ArenaWave2SoundnessTest {
     }
 
     @TestCase
+    func closureConversionDoesNotInlineRegionOwningLambdaIntoTryApply(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "w2.cc.region")
+        let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
+        let fnZeroToInt = W2Type(types, TypeKind.TYPE_FUNC, [intTy])
+        let (_, _) = W2Class(types, pkg, "Object", pkgName: "std.core")
+        let (_, exBTy) = W2Class(types, pkg, "ExB")
+
+        let (callee, calleeEntry, _) = W2Func(types, pkg, "mayThrow", [], intTy)
+        let calleeRet = callee.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
+        callee.AppendExpr(calleeEntry, ExprKind.ALLOCATE, [], result: calleeRet, payload: [UInt64(intTy)])
+        callee.SetGroupParameters(callee.RootGroup(), [], returnValue: calleeRet)
+        let one = callee.CreateValue(ARENA_LOCAL, intTy)
+        callee.AppendExpr(calleeEntry, ExprKind.CONSTANT, [ArenaOptLiteral(callee, intTy, LiteralKind.INT, bits: 1)], result: one)
+        callee.AppendExpr(calleeEntry, ExprKind.STORE, [one, calleeRet])
+        callee.AppendExpr(calleeEntry, ExprKind.EXIT, [])
+
+        let (body, entry, _) = W2Func(types, pkg, "reproRegion", [], intTy)
+        let retSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
+        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: retSlot, payload: [UInt64(intTy)])
+        body.SetGroupParameters(body.RootGroup(), [], returnValue: retSlot)
+
+        let lamGroup = body.CreateGroup()
+        let lamEntry = body.CreateBlock(lamGroup)
+        body.SetGroupEntry(lamGroup, lamEntry)
+        let lamRet = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
+        body.AppendExpr(lamEntry, ExprKind.ALLOCATE, [], result: lamRet, payload: [UInt64(intTy)])
+        body.SetGroupParameters(lamGroup, [], returnValue: lamRet)
+        body.AppendExpr(lamEntry, ExprKind.START_REGION, [])
+        let calleeVal = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(callee.FunctionId()).signature, meta: callee.FunctionId())
+        let innerRes = body.CreateValue(ARENA_LOCAL, intTy)
+        body.AppendExpr(lamEntry, ExprKind.APPLY, [calleeVal], result: innerRes,
+            payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        body.AppendExpr(lamEntry, ExprKind.END_REGION, [])
+        body.AppendExpr(lamEntry, ExprKind.STORE, [innerRes, lamRet])
+        body.AppendExpr(lamEntry, ExprKind.EXIT, [])
+
+        let lamName = UInt64(types.strings.Intern("region_lambda"))
+        let lamVal = body.CreateValue(ARENA_LOCAL, fnZeroToInt)
+        let lamExpr = body.AppendExpr(entry, ExprKind.LAMBDA, [], result: lamVal,
+            payload: [UInt64(fnZeroToInt), lamName, lamName, 0u64, 0u64, UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID)])
+        body.SetOwnedGroups(lamExpr, [lamGroup])
+
+        let outerOk = body.CreateBlock(body.RootGroup())
+        let outerCatch = body.CreateBlock(body.RootGroup())
+        body.SetCatchTypes(outerCatch, [exBTy])
+        let outerRes = body.CreateValue(ARENA_LOCAL, intTy)
+        body.AppendExpr(entry, ExprKind.TRY_APPLY,
+            [lamVal, body.ReadBlock(outerOk).value, body.ReadBlock(outerCatch).value],
+            result: outerRes, payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        body.AppendExpr(outerOk, ExprKind.STORE, [outerRes, retSlot])
+        body.AppendExpr(outerOk, ExprKind.EXIT, [])
+        let c42 = body.CreateValue(ARENA_LOCAL, intTy)
+        body.AppendExpr(outerCatch, ExprKind.CONSTANT, [ArenaOptLiteral(body, intTy, LiteralKind.INT, bits: 42)], result: c42)
+        body.AppendExpr(outerCatch, ExprKind.STORE, [c42, retSlot])
+        body.AppendExpr(outerCatch, ExprKind.EXIT, [])
+
+        callee.Freeze(verify: true)
+        body.Freeze(verify: true)
+
+        let opts = GlobalOptions()
+        opts.optimizationLevel = OptimizationLevel.O2
+        opts.SelectCHIROpt(OptimizationFlag.FUNC_INLINING)
+        let _ = ArenaClosureConversion.RunOnPackage(pkg, opts: opts)
+
+        // Region-owning lambda must not be inlined into TRY_APPLY (START_REGION must not appear in caller).
+        var sawStartRegionInCaller = false
+        for (e in 0..body.ExprCount()) {
+            if (body.IsDeleted(e)) { continue }
+            if (ArenaExprKind(body.ReadExpr(e).kind) == ExprKind.START_REGION) {
+                sawStartRegionInCaller = true
+            }
+        }
+        @Expect(sawStartRegionInCaller, false)
+    }
+
+    @TestCase
     func closureConversionSubstitutesGenericEnumPayloadTypesInTuple(): Unit {
         let types = ChirTypeArena()
         let pkg = ChirArenaPackage(types, name: "w2.cc.enum")

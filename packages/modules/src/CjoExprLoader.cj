@@ -574,7 +574,7 @@ extend CjoSignatureMaterializer {
                             if (let Some(blk) <- (blkExpr as Block)) {
                                 handler.block = Some(blk)
                                 Walker(blk, visitPre: { node: Node =>
-                                    if (let Some(nestedTry) <- (node as TryExpr) && !nestedTry.handlers.isEmpty()) {
+                                    if (node is FuncBody) {
                                         return VisitAction.SKIP_CHILDREN
                                     }
                                     if (let Some(re) <- (node as ResumeExpr) && re.enclosing.isNone()) {
