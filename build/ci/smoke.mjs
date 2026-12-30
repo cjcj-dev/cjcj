@@ -70,6 +70,92 @@ function fail(step, sdk, detail, work) {
   );
 }
 
+const DARWIN_LLDB_TIMEOUT_MS = 30_000;
+const DARWIN_IPS_MAX_BYTES = 16 * 1024;
+
+function readNewestDarwinCrashReport(exeName, reportsDir, sinceMs) {
+  if (!reportsDir || !fs.existsSync(reportsDir)) return null;
+  try {
+    const prefix = `${exeName}-`;
+    const matches = fs
+      .readdirSync(reportsDir)
+      .filter((name) => name.startsWith(prefix) && name.endsWith('.ips'))
+      .map((name) => {
+        const full = path.join(reportsDir, name);
+        try {
+          const stat = fs.statSync(full);
+          return { full, mtimeMs: stat.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter((entry) => entry && entry.mtimeMs >= sinceMs - 2000)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (matches.length === 0) return null;
+    const newest = matches[0].full;
+    const raw = fs.readFileSync(newest, 'utf8');
+    const excerpt =
+      raw.length > DARWIN_IPS_MAX_BYTES
+        ? raw.slice(0, DARWIN_IPS_MAX_BYTES) + '\n... [truncated]'
+        : raw;
+    return `--- macOS DiagnosticReport (${newest}) ---\n${excerpt.trim()}`;
+  } catch {
+    return null;
+  }
+}
+
+function captureDarwinCrashDiagnostics({
+  cmd,
+  args,
+  options,
+  host,
+  spawn,
+  log,
+  reportsDir,
+  startedAt,
+}) {
+  if (host.platform !== 'darwin') return '';
+  const sections = [];
+  try {
+    const lldbArgs = [
+      '--batch',
+      '-o',
+      'run',
+      '-k',
+      'bt all',
+      '-k',
+      'register read',
+      '--',
+      cmd,
+      ...args,
+    ];
+    const lldb = spawn('lldb', lldbArgs, {
+      ...options,
+      timeout: Math.min(options.timeout ?? DARWIN_LLDB_TIMEOUT_MS, DARWIN_LLDB_TIMEOUT_MS),
+    });
+    const body = [lldb?.stdout, lldb?.stderr]
+      .map((text) => String(text ?? '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (body) {
+      sections.push(`--- macOS lldb crash trace (${path.basename(cmd)}) ---\n${body}`);
+    } else if (lldb?.error) {
+      sections.push(`--- macOS lldb crash trace unavailable: ${lldb.error.message} ---`);
+    }
+  } catch (err) {
+    sections.push(`--- macOS lldb crash trace error: ${err.message} ---`);
+  }
+  const dir =
+    reportsDir ??
+    path.join(host.env?.HOME ?? os.homedir(), 'Library/Logs/DiagnosticReports');
+  const ips = readNewestDarwinCrashReport(path.basename(cmd), dir, startedAt);
+  if (ips) sections.push(ips);
+  if (sections.length === 0) return '';
+  const report = sections.join('\n');
+  log(report);
+  return '\n' + report;
+}
+
 /**
  * Compile and run the probe with <sdk>/bin/cjc. Returns 'passed' or 'skipped'; throws on any
  * compile, run or output failure (fail-closed). `spawn` and `host` are injectable for tests.
@@ -82,6 +168,7 @@ export function runStage3Probe({
   spawn = spawnSync,
   log = console.log,
   tmp = os.tmpdir(),
+  diagnosticReportsDir,
 }) {
   const skip = stage3ProbeSkipReason(platform, host);
   if (skip) {
@@ -98,11 +185,41 @@ export function runStage3Probe({
   const binary = path.join(work, 'probe' + platform.exe);
   fs.writeFileSync(source, STAGE3_PROBE_SOURCE);
   const options = { cwd: work, env: runEnv, encoding: 'utf8', timeout: 300_000 };
-  const compiled = spawn(cjc, [source, '-o', binary], options);
-  if (compiled.error || compiled.status !== 0)
-    throw fail('compile', sdk, describe(compiled), work);
+  const compileStartedAt = Date.now();
+  const compileArgs = [source, '-o', binary];
+  const compiled = spawn(cjc, compileArgs, options);
+  if (compiled.error || compiled.status !== 0) {
+    const diag = compiled.signal
+      ? captureDarwinCrashDiagnostics({
+          cmd: cjc,
+          args: compileArgs,
+          options,
+          host,
+          spawn,
+          log,
+          reportsDir: diagnosticReportsDir,
+          startedAt: compileStartedAt,
+        })
+      : '';
+    throw fail('compile', sdk, describe(compiled) + diag, work);
+  }
+  const runStartedAt = Date.now();
   const ran = spawn(binary, [], options);
-  if (ran.error || ran.status !== 0) throw fail('run', sdk, describe(ran), work);
+  if (ran.error || ran.status !== 0) {
+    const diag = ran.signal
+      ? captureDarwinCrashDiagnostics({
+          cmd: binary,
+          args: [],
+          options,
+          host,
+          spawn,
+          log,
+          reportsDir: diagnosticReportsDir,
+          startedAt: runStartedAt,
+        })
+      : '';
+    throw fail('run', sdk, describe(ran) + diag, work);
+  }
   const actual = String(ran.stdout ?? '').replaceAll('\r\n', '\n').trim();
   if (actual !== STAGE3_PROBE_EXPECTED)
     throw fail(

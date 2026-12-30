@@ -1,6 +1,6 @@
 package cjcj::frontend
 
-import cjcj::ast.{Decl, FuncDecl, MainDecl, Package}
+import cjcj::ast.{ASTKind, Attribute as AstAttr, Decl, FuncDecl, MainDecl, Package}
 import cjcj::chir.*
 import cjcj::meta_transformation.PluginContext
 import std.collection.*
@@ -128,7 +128,56 @@ private class PluginIr {
         PluginJsonReader(("{\"params\":" + json + "}").toArray()).parse().list("params")
     }
 
+    private func vtableImplReferences(implId: FuncId, targetId: FuncId): Bool {
+        if (implId == targetId) { return true }
+        let body = arena.GetBody(implId) ?? return false
+        for (e in 0..body.ExprCount()) {
+            if (DirectCall(body, e) == Some(targetId)) { return true }
+        }
+        false
+    }
+
+    private func isVirtualOrOverride(id: FuncId): Bool {
+        if (let Some(d) <- decls.get(id)) {
+            if (d.TestAnyAttr(AstAttr.OPEN, AstAttr.ABSTRACT, AstAttr.OVERRIDE) ||
+                d.TestAnyAttr(AstAttr.REDEF, AstAttr.DEFAULT, AstAttr.INTERFACE_IMPL)) {
+                return true
+            }
+            if (let Some(outer) <- d.outerDecl && outer.astKind == ASTKind.INTERFACE_DECL) {
+                return true
+            }
+        }
+        let row = types.ReadFunction(id)
+        let checkChirAttr = { attr: Attribute =>
+            let idx = AttributeIndex(attr)
+            if (idx < 64) { (row.attrBits & (1u64 << UInt64(idx))) != 0u64 }
+            else { (row.attrHigh & (1u64 << UInt64(idx - 64))) != 0u64 }
+        }
+        if (checkChirAttr(Attribute.VIRTUAL) || checkChirAttr(Attribute.ABSTRACT) ||
+            checkChirAttr(Attribute.OVERRIDE)) {
+            return true
+        }
+        for (defId in 0..types.DefinitionCount()) {
+            let def = types.ReadDefinition(defId)
+            for (vi in 0..def.vtables.len) {
+                let vt = types.ReadVTable(types.DeclarationIdAt(def.vtables, vi))
+                for (mi in 0..vt.methods.len) {
+                    let vm = types.ReadVirtualMethod(types.DeclarationIdAt(vt.methods, mi))
+                    if (vm.implementation == ARENA_INVALID_ID) { continue }
+                    if (vtableImplReferences(vm.implementation, id)) {
+                        return true
+                    }
+                }
+            }
+        }
+        false
+    }
+
     func appendParam(id: FuncId, name: String, ty: String): Unit {
+        if (isVirtualOrOverride(id)) {
+            throw IllegalArgumentException("cannot append hidden parameter to virtual/override/interface method " +
+                decls[id].identifier.Val())
+        }
         let list = params(id)
         let items = ArrayList<String>()
         for (p in list) {

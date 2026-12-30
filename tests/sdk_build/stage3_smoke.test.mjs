@@ -126,6 +126,61 @@ test('stage3 probe fails closed on compile, run, output and missing-compiler fai
   assert.equal(calls.length, 0);
 });
 
+test('darwin stage3 crash captures lldb backtrace/registers and newest .ips report', (t) => {
+  const { sdk, cjc, tmp } = fakeSdk(t, PLATFORMS['darwin-arm64']);
+  const reportsDir = path.join(tmp, 'DiagnosticReports');
+  fs.mkdirSync(reportsDir, { recursive: true });
+  const ipsPath = path.join(reportsDir, 'cjc-2026-12-30-120000.ips');
+  fs.writeFileSync(ipsPath, '{"procName":"cjc","faultingThread":0,"pc":"0x104001234"}\n');
+  const { calls, spawn } = recorder([
+    { status: null, signal: 'SIGSEGV', stdout: '', stderr: '' },
+    {
+      status: 0,
+      signal: null,
+      stdout: '* thread #1: stop reason = EXC_BAD_ACCESS\n  frame #0: 0x104001234 cjc`foo\nGeneral Purpose Registers:\n  pc = 0x104001234\n',
+      stderr: '',
+    },
+  ]);
+  const logs = [];
+  assert.throws(
+    () =>
+      runStage3Probe({
+        sdk,
+        platform: PLATFORMS['darwin-arm64'],
+        host: { platform: 'darwin', arch: 'arm64' },
+        env: {},
+        spawn,
+        tmp,
+        log: (l) => logs.push(l),
+        diagnosticReportsDir: reportsDir,
+      }),
+    (error) => {
+      assert.match(error.message, /\(compile\).*exited SIGSEGV/);
+      assert.match(error.message, /macOS lldb crash trace \(cjc\)/);
+      assert.match(error.message, /EXC_BAD_ACCESS/);
+      assert.match(error.message, /pc = 0x104001234/);
+      assert.match(error.message, /macOS DiagnosticReport/);
+      assert.match(error.message, /"faultingThread":0/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cmd, 'lldb');
+  assert.deepEqual(calls[1].args.slice(0, 8), [
+    '--batch',
+    '-o',
+    'run',
+    '-k',
+    'bt all',
+    '-k',
+    'register read',
+    '--',
+  ]);
+  assert.equal(calls[1].args[8], cjc);
+  assert.ok(calls[1].options.timeout > 0 && calls[1].options.timeout <= 30_000);
+  assert.match(logs.join('\n'), /macOS lldb crash trace \(cjc\)/);
+});
+
 // ------------------------------------------------------------ build/ci.mjs stage3-smoke CLI
 const HOST_KEY = `${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? (process.platform === 'darwin' ? 'arm64' : 'aarch64') : 'x64'}`;
 const CI = path.join(repo, 'build/ci.mjs');

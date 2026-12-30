@@ -78,6 +78,9 @@ private class ChirWasmEmitter {
     private let defTypeIdMap = HashMap<DefId, Int32>()
     private var nextDefTypeId: Int32 = 1
     private let defLayoutCache = HashMap<DefId, StructLayout>()
+    private let enumMaxPayloads = HashMap<DefId, UInt32>()
+    private let subtypeDefsMap = HashMap<DefId, HashSet<DefId>>()
+    private let cloneFuncMap = HashMap<ChirTypeId, UInt32>()
     private let stringLiteralCache = HashMap<String, (UInt32, UInt32)>() // (dataOffset, byteLen)
     private let vtableDispatchMap = HashMap<String, ArrayList<(Int32, FuncId)>>() // methodName + Wasm signature -> [(defTypeId, implFuncId)]
 
@@ -89,9 +92,71 @@ private class ChirWasmEmitter {
     }
 
     func Run(): WasmEmitResult {
-        // Assign type IDs to every nominal definition
+        // Assign type IDs to every nominal definition, collect subtype hierarchy (W4),
+        // and compute enum payload capacities (W3).
         for (defId in pkg.definitions) {
             let _ = typeIdOfDef(defId)
+            let def = types.ReadDefinition(defId)
+            let subjectDef = if (def.extendedType != ARENA_INVALID_ID) {
+                types.ReadType(stripRef(def.extendedType)).defId
+            } else {
+                defId
+            }
+            if (subjectDef != ARENA_INVALID_ID) {
+                if (def.superClass != ARENA_INVALID_ID) {
+                    let pDef = types.ReadType(stripRef(def.superClass)).defId
+                    if (pDef != ARENA_INVALID_ID) { recordSubtype(pDef, subjectDef) }
+                }
+                for (pi in 0..def.parents.len) {
+                    let pDef = types.ReadType(stripRef(types.DeclarationIdAt(def.parents, pi))).defId
+                    if (pDef != ARENA_INVALID_ID) { recordSubtype(pDef, subjectDef) }
+                }
+                for (ei in 0..def.extendInterfaces.len) {
+                    let pDef = types.ReadType(stripRef(types.DeclarationIdAt(def.extendInterfaces, ei))).defId
+                    if (pDef != ARENA_INVALID_ID) { recordSubtype(pDef, subjectDef) }
+                }
+                for (vi in 0..def.vtables.len) {
+                    let vt = types.ReadVTable(types.DeclarationIdAt(def.vtables, vi))
+                    if (vt.parent != ARENA_INVALID_ID) {
+                        let pDef = types.ReadType(stripRef(vt.parent)).defId
+                        if (pDef != ARENA_INVALID_ID) { recordSubtype(pDef, subjectDef) }
+                    }
+                }
+            }
+            if (def.kind == 3u8 || (def.typeId != ARENA_INVALID_ID && typeKind(def.typeId) == TypeKind.TYPE_ENUM)) {
+                var maxP: UInt32 = 0u32
+                for (ci in 0..def.constructors.len) {
+                    let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(def.constructors, ci))
+                    if (ctor.payloadTypes.len > maxP) { maxP = ctor.payloadTypes.len }
+                }
+                recordEnumPayloadCount(defId, maxP)
+            }
+        }
+        // Also scan TUPLE expressions producing enums so hand-built CHIR without
+        // populated DefSlot.constructors still gets exact payload sizing.
+        for (body in pkg.functions) {
+            let rootId = body.RootGroup()
+            if (rootId == ARENA_INVALID_ID) { continue }
+            let root = body.ReadGroup(rootId)
+            let blocksSpan = ArenaSpan(start: root.blockStart, len: root.blockLen)
+            for (bi in 0..blocksSpan.len) {
+                let blk = body.ReadBlock(body.IdAt(blocksSpan, bi))
+                var eid = blk.firstExpr
+                while (eid != ARENA_INVALID_ID) {
+                    let erow = body.ReadExpr(eid)
+                    if (ArenaExprKind(erow.kind) == ExprKind.TUPLE && erow.result != ARENA_INVALID_ID) {
+                        let rTy = body.ReadValue(erow.result).typeId
+                        if (typeKind(rTy) == TypeKind.TYPE_ENUM) {
+                            let rDef = types.ReadType(rTy).defId
+                            let nOps = body.OperandCount(eid)
+                            if (rDef != ARENA_INVALID_ID && nOps > 1u32) {
+                                recordEnumPayloadCount(rDef, nOps - 1u32)
+                            }
+                        }
+                    }
+                    eid = body.ReadLink(eid).next
+                }
+            }
         }
 
         // Index vtable implementations by method name and lowered Wasm signature.
@@ -195,8 +260,31 @@ private class ChirWasmEmitter {
                 }
             }
             let mrow = types.ReadFunction(mid)
-            let (_, mres) = wasmSignatureOf(mrow.signature)
+            let (mparams, mres) = wasmSignatureOf(mrow.signature)
             let wMain = funcIndexMap[mid]
+            for (pi in 0..mparams.size) {
+                let pWty = mparams[pi]
+                if (pWty == WASM_I32) {
+                    let pTy = stripRef(types.TypeArgument(mrow.signature, UInt32(pi)))
+                    let pRow = types.ReadType(pTy)
+                    let isArr = pRow.defId != ARENA_INVALID_ID &&
+                        stripAt(readStr(types.ReadDefinition(pRow.defId).name)) == "_CNat5ArrayIG_E"
+                    if (isArr) {
+                        let lRaw = wf.addLocal(WASM_I32)
+                        let lArr = wf.addLocal(WASM_I32)
+                        wf.i64Const(0); wf.i32Const(4); wf.call(rt.fnRawArrayNew); wf.localSet(lRaw)
+                        wf.i32Const(24); wf.call(rt.fnAlloc); wf.localTee(lArr)
+                        wf.localGet(lRaw); wf.i32Store(offset: 0u32)
+                        wf.localGet(lArr); wf.i64Const(0); wf.i64Store(offset: 8u32)
+                        wf.localGet(lArr); wf.i64Const(0); wf.i64Store(offset: 16u32)
+                        wf.localGet(lArr)
+                    } else {
+                        emitDefaultConst(wf, pWty)
+                    }
+                } else {
+                    emitDefaultConst(wf, pWty)
+                }
+            }
             wf.call(wMain)
             if (mres.isEmpty()) {
                 wf.i64Const(0)
@@ -249,6 +337,221 @@ private class ChirWasmEmitter {
         nextDefTypeId++
         defTypeIdMap[defId] = tid
         return tid
+    }
+
+    private func recordSubtype(parentDef: DefId, childDef: DefId): Unit {
+        if (parentDef == childDef) { return }
+        let set = match (subtypeDefsMap.get(parentDef)) {
+            case Some(s) => s
+            case None =>
+                let s = HashSet<DefId>()
+                subtypeDefsMap[parentDef] = s
+                s
+        }
+        let _ = set.add(childDef)
+    }
+
+    private func collectMatchingTypeIds(targetDef: DefId): Array<Int32> {
+        let visited = HashSet<DefId>()
+        let work = ArrayList<DefId>([targetDef])
+        let tids = ArrayList<Int32>()
+        while (!work.isEmpty()) {
+            let cur = work.remove(at: work.size - 1)
+            if (!visited.add(cur)) { continue }
+            tids.add(typeIdOfDef(cur))
+            if (let Some(children) <- subtypeDefsMap.get(cur)) {
+                for (child in children) {
+                    if (!visited.contains(child)) { work.add(child) }
+                }
+            }
+        }
+        return tids.toArray()
+    }
+
+    private func recordEnumPayloadCount(defId: DefId, count: UInt32): Unit {
+        let prev = enumMaxPayloads.get(defId) ?? 0u32
+        if (count > prev) {
+            enumMaxPayloads[defId] = count
+        }
+    }
+
+    private func intBitWidth(id: ChirTypeId): Int32 {
+        match (typeKind(id)) {
+            case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => 8
+            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 16
+            case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 |
+                 TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => 32
+            case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 => 64
+            case _ => 0
+        }
+    }
+
+    @OverflowWrapping
+    private func i32Bits(v: Int64): Int32 {
+        return Int32(v)
+    }
+
+    private func intBoundsI64(id: ChirTypeId): (Int64, Int64) {
+        match (typeKind(id)) {
+            case TypeKind.TYPE_INT8 => (-128, 127)
+            case TypeKind.TYPE_UINT8 => (0, 255)
+            case TypeKind.TYPE_INT16 => (-32768, 32767)
+            case TypeKind.TYPE_UINT16 => (0, 65535)
+            case TypeKind.TYPE_INT32 | TypeKind.TYPE_INT_NATIVE => (-2147483648, 2147483647)
+            case TypeKind.TYPE_UINT32 | TypeKind.TYPE_UINT_NATIVE => (0, 4294967295)
+            case TypeKind.TYPE_INT64 => (Int64.Min, Int64.Max)
+            case TypeKind.TYPE_UINT64 => (0, -1) // unsigned max 0xFFFF_FFFF_FFFF_FFFF
+            case _ => (0, 0)
+        }
+    }
+
+    private func overflowStrategyOf(body: ChirBodyReader, eid: ExprId): OverflowStrategy {
+        let payload = body.Payload(eid)
+        if (payload.len == 0u32) { return OverflowStrategy.NA }
+        match (body.WordAt(payload, 0u32)) {
+            case 1 => OverflowStrategy.CHECKED
+            case 2 => OverflowStrategy.WRAPPING
+            case 3 => OverflowStrategy.THROWING
+            case 4 => OverflowStrategy.SATURATING
+            case _ => OverflowStrategy.NA
+        }
+    }
+
+    private func emitNarrowInt32(f: WasmFuncBuilder, ty: ChirTypeId): Unit {
+        match (typeKind(ty)) {
+            case TypeKind.TYPE_INT8 =>
+                f.i32Const(24); f.op(0x74u8) // i32.shl 24
+                f.i32Const(24); f.op(0x75u8) // i32.shr_s 24
+            case TypeKind.TYPE_UINT8 =>
+                f.i32Const(0xFF); f.op(0x71u8) // i32.and 0xFF
+            case TypeKind.TYPE_INT16 =>
+                f.i32Const(16); f.op(0x74u8) // i32.shl 16
+                f.i32Const(16); f.op(0x75u8) // i32.shr_s 16
+            case TypeKind.TYPE_UINT16 =>
+                f.i32Const(0xFFFF); f.op(0x71u8) // i32.and 0xFFFF
+            case _ => ()
+        }
+    }
+
+    private func getOrEmitCloneFunc(aggTy: ChirTypeId): UInt32 {
+        if (let Some(existing) <- cloneFuncMap.get(aggTy)) { return existing }
+        let (fnIdx, cf) = mod.addFunc([WASM_I32], [WASM_I32])
+        cloneFuncMap[aggTy] = fnIdx
+        let pSrc = 0u32
+        let lDst = cf.addLocal(WASM_I32)
+
+        // Null pointer stays null
+        cf.localGet(pSrc); cf.op(0x45u8) // i32.eqz
+        cf.ifOp()
+        cf.i32Const(0); cf.returnOp()
+        cf.end()
+
+        let sz = byteSizeOf(aggTy)
+        cf.i32Const(Int32(sz)); cf.call(rt.fnAlloc); cf.localTee(lDst)
+        cf.localGet(pSrc)
+        cf.i32Const(Int32(sz))
+        cf.memoryCopy()
+
+        let row = types.ReadType(aggTy)
+        match (wireTypeKind(row.kind)) {
+            case TypeKind.TYPE_STRUCT =>
+                if (row.defId != ARENA_INVALID_ID) {
+                    let layout = layoutOfDef(row.defId)
+                    for (i in 0..layout.fieldTypes.size) {
+                        let fty = layout.fieldTypes[i]
+                        if (isAggregateValueType(fty)) {
+                            let off = layout.fieldOffsets[i]
+                            let childClone = getOrEmitCloneFunc(fty)
+                            cf.localGet(lDst)
+                            cf.localGet(lDst); cf.i32Load(offset: off); cf.call(childClone)
+                            cf.i32Store(offset: off)
+                        }
+                    }
+                }
+            case TypeKind.TYPE_TUPLE =>
+                for (i in 0..Int64(row.argLen)) {
+                    let fty = types.TypeArgument(aggTy, UInt32(i))
+                    if (isAggregateValueType(fty)) {
+                        let (off, _) = fieldOffsetAndType(aggTy, i)
+                        let childClone = getOrEmitCloneFunc(fty)
+                        cf.localGet(lDst)
+                        cf.localGet(lDst); cf.i32Load(offset: off); cf.call(childClone)
+                        cf.i32Store(offset: off)
+                    }
+                }
+            case TypeKind.TYPE_VARRAY =>
+                let elem = if (row.argLen > 0u32) { types.TypeArgument(aggTy, 0u32) } else { ARENA_INVALID_ID }
+                if (isAggregateValueType(elem) && row.auxBits > 0u64) {
+                    let childClone = getOrEmitCloneFunc(elem)
+                    let lIdx = cf.addLocal(WASM_I32)
+                    let lAddr = cf.addLocal(WASM_I32)
+                    cf.i32Const(0); cf.localSet(lIdx)
+                    cf.block(); cf.loop()
+                    cf.localGet(lIdx); cf.i32Const(Int32(row.auxBits)); cf.op(0x4Eu8); cf.brIf(1u32)
+                    cf.localGet(lDst); cf.localGet(lIdx); cf.i32Const(4); cf.op(0x6Cu8); cf.op(0x6Au8)
+                    cf.localTee(lAddr)
+                    cf.localGet(lAddr); cf.i32Load(); cf.call(childClone)
+                    cf.i32Store()
+                    cf.localGet(lIdx); cf.i32Const(1); cf.op(0x6Au8); cf.localSet(lIdx)
+                    cf.br(0u32)
+                    cf.end(); cf.end()
+                }
+            case TypeKind.TYPE_ENUM =>
+                if (row.defId != ARENA_INVALID_ID) {
+                    let def = types.ReadDefinition(row.defId)
+                    if (def.constructors.len > 0u32) {
+                        let lTag = cf.addLocal(WASM_I32)
+                        cf.localGet(lDst); cf.i32Load(offset: 0u32); cf.localSet(lTag)
+                        for (ci in 0..def.constructors.len) {
+                            let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(def.constructors, ci))
+                            var hasAggPayload = false
+                            for (pi in 0..ctor.payloadTypes.len) {
+                                if (isAggregateValueType(types.DeclarationIdAt(ctor.payloadTypes, pi))) {
+                                    hasAggPayload = true
+                                    break
+                                }
+                            }
+                            if (!hasAggPayload) { continue }
+                            cf.localGet(lTag); cf.i32Const(Int32(ci)); cf.op(0x46u8)
+                            cf.ifOp()
+                            for (pi in 0..ctor.payloadTypes.len) {
+                                let pty = types.DeclarationIdAt(ctor.payloadTypes, pi)
+                                if (isAggregateValueType(pty)) {
+                                    let off = UInt32(8 + Int64(pi) * 8)
+                                    let childClone = getOrEmitCloneFunc(pty)
+                                    cf.localGet(lDst)
+                                    cf.localGet(lDst); cf.i32Load(offset: off); cf.call(childClone)
+                                    cf.i32Store(offset: off)
+                                }
+                            }
+                            cf.end()
+                        }
+                    }
+                }
+            case _ => ()
+        }
+
+        cf.localGet(lDst)
+        return fnIdx
+    }
+
+    // Consume an i32 slot address holding a nested aggregate pointer on the stack,
+    // lazily allocating a zeroed aggregate if the slot is null, and push the non-null pointer.
+    private func emitDerefOrInitAggregateSlot(f: WasmFuncBuilder, aggTy: ChirTypeId): Unit {
+        let lSlot = f.addLocal(WASM_I32)
+        let lPtr = f.addLocal(WASM_I32)
+        f.localTee(lSlot)
+        f.i32Load()
+        f.localTee(lPtr)
+        f.op(0x45u8) // i32.eqz
+        f.ifOp()
+        f.localGet(lSlot)
+        f.i32Const(Int32(byteSizeOf(aggTy)))
+        f.call(rt.fnAlloc)
+        f.localTee(lPtr)
+        f.i32Store()
+        f.end()
+        f.localGet(lPtr)
     }
 
     private func stripAt(s: String): String {
@@ -407,7 +710,7 @@ private class ChirWasmEmitter {
         if (id == ARENA_INVALID_ID) { return 4u32 }
         match (typeKind(id)) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 | TypeKind.TYPE_BOOLEAN => 1u32
-            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_FLOAT16 => 2u32
+            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 2u32
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_FLOAT64 => 8u32
             case _ => 4u32
         }
@@ -423,7 +726,11 @@ private class ChirWasmEmitter {
                 }
                 return 8u32
             case TypeKind.TYPE_ENUM =>
-                return 32u32 // tag (4) + up to 24 bytes payload
+                let maxP: UInt32 = if (row.defId != ARENA_INVALID_ID) {
+                    enumMaxPayloads.get(row.defId) ?? 3u32
+                } else { 3u32 }
+                let sz = 8u32 + 8u32 * maxP
+                return if (sz < 32u32) { 32u32 } else { sz }
             case TypeKind.TYPE_TUPLE =>
                 var off: UInt32 = 0u32
                 for (i in 0..row.argLen) {
@@ -654,7 +961,7 @@ private class ChirWasmEmitter {
                 let erow = body.ReadExpr(eid)
                 let kind = ArenaExprKind(erow.kind)
                 if (body.IsTerminator(eid)) {
-                    emitTerminator(f, body, eid, kind, root, retWasmTypes, blockIdxMap, lBb, UInt32(nBlocks - 1 - bi), emitVal)
+                    emitTerminator(f, body, eid, kind, root, retWasmTypes, blockIdxMap, valToLocal, lBb, UInt32(nBlocks - 1 - bi), emitVal)
                     terminated = true
                     break
                 } else {
@@ -694,7 +1001,7 @@ private class ChirWasmEmitter {
                 if (wty == WASM_I64) {
                     f.i64Const(BCHIRCellFromUInt64(c.bits))
                 } else {
-                    f.i32Const(Int32(BCHIRCellFromUInt64(c.bits) & 0xFFFF_FFFF))
+                    f.i32Const(i32Bits(BCHIRCellFromUInt64(c.bits)))
                 }
             case 3u8 => // FLOAT
                 let wty = wasmValType(c.typeId)
@@ -702,7 +1009,7 @@ private class ChirWasmEmitter {
                 if (wty == WASM_F32) { f.f32Const(Float32(fv)) }
                 else { f.f64ConstBits(c.bits) }
             case 4u8 => // RUNE
-                f.i32Const(Int32(c.bits & 0xFFFF_FFFFu64))
+                f.i32Const(i32Bits(BCHIRCellFromUInt64(c.bits)))
             case 5u8 => // STRING
                 let strVal = types.ReadString(UInt32(c.bits))
                 let (off, len) = internStringData(strVal)
@@ -727,6 +1034,7 @@ private class ChirWasmEmitter {
         root: GroupSlot,
         retWasmTypes: Array<UInt8>,
         blockIdxMap: HashMap<BlockId, Int32>,
+        valToLocal: HashMap<ValId, UInt32>,
         lBb: UInt32,
         loopDepth: UInt32,
         emitVal: (ValId) -> Unit
@@ -766,7 +1074,7 @@ private class ChirWasmEmitter {
                         f.i64Const(BCHIRCellFromUInt64(caseVal))
                         f.op(0x51u8) // i64.eq
                     } else {
-                        f.i32Const(Int32(BCHIRCellFromUInt64(caseVal) & 0xFFFF_FFFF))
+                        f.i32Const(i32Bits(BCHIRCellFromUInt64(caseVal)))
                         f.op(0x46u8) // i32.eq
                     }
                     f.ifOp()
@@ -800,7 +1108,7 @@ private class ChirWasmEmitter {
                  ExprKind.TRY_INTRINSIC | ExprKind.TRY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
                 // Execute the underlying non-throwing operation, then jump to normal successor
                 let nonTry = nonTryEquivalent(kind)
-                emitExpr(f, body, eid, nonTry, HashMap<ValId, UInt32>(), emitVal, storeResultTo: body.ReadExpr(eid).result,
+                emitExpr(f, body, eid, nonTry, valToLocal, emitVal, storeResultTo: body.ReadExpr(eid).result,
                     allLocals: None)
                 let normalTarget = blockTargetIndex(body, body.Operand(eid, firstSucc), blockIdxMap)
                 f.i32Const(normalTarget); f.localSet(lBb)
@@ -919,14 +1227,9 @@ private class ChirWasmEmitter {
                     }
                     setRes()
                 } else if (isAggregateValueType(resTy)) {
-                    // Copy aggregate bytes to preserve value semantics
-                    let sz = byteSizeOf(resTy)
-                    let lCopy = f.addLocal(WASM_I32)
-                    f.i32Const(Int32(sz)); f.call(rt.fnAlloc); f.localTee(lCopy)
+                    // Deep-clone aggregate value to preserve value semantics for nested aggregates
                     emitVal(ptrVal)
-                    f.i32Const(Int32(sz))
-                    f.memoryCopy()
-                    f.localGet(lCopy)
+                    f.call(getOrEmitCloneFunc(resTy))
                     setRes()
                 } else {
                     emitVal(ptrVal)
@@ -942,12 +1245,17 @@ private class ChirWasmEmitter {
                     let gid = body.ReadValue(dstId).meta
                     if (let Some(gIdx) <- globalIndexMap.get(gid)) {
                         emitVal(valId)
+                        if (isAggregateValueType(valTy)) { f.call(getOrEmitCloneFunc(valTy)) }
                         f.globalSet(gIdx)
                     }
                 } else if (isAggregateValueType(valTy)) {
                     let sz = byteSizeOf(valTy)
-                    emitVal(dstId)
+                    let lCloned = f.addLocal(WASM_I32)
                     emitVal(valId)
+                    f.call(getOrEmitCloneFunc(valTy))
+                    f.localSet(lCloned)
+                    emitVal(dstId)
+                    f.localGet(lCloned)
                     f.i32Const(Int32(sz))
                     f.memoryCopy()
                 } else {
@@ -970,8 +1278,8 @@ private class ChirWasmEmitter {
                     if (off != 0u32) {
                         f.i32Const(Int32(off)); f.op(0x6Au8)
                     }
-                    if (i + 1u32 < payload.len && isAggregateValueType(fty)) {
-                        f.i32Load()
+                    if (isAggregateValueType(fty)) {
+                        emitDerefOrInitAggregateSlot(f, fty)
                     }
                     curTy = fty
                 }
@@ -990,13 +1298,18 @@ private class ChirWasmEmitter {
                         f.i32Const(Int32(off)); f.op(0x6Au8)
                     }
                     if (i + 1u32 < payload.len && isAggregateValueType(fty)) {
-                        f.i32Load()
+                        emitDerefOrInitAggregateSlot(f, fty)
                     }
                     curTy = fty
                 }
                 let valTy = body.ReadValue(valId).typeId
                 emitVal(valId)
-                emitStoreScalar(f, valTy)
+                if (isAggregateValueType(valTy)) {
+                    f.call(getOrEmitCloneFunc(valTy))
+                    f.i32Store()
+                } else {
+                    emitStoreScalar(f, valTy)
+                }
                 if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) {
                     f.i32Const(0); setRes()
                 }
@@ -1014,6 +1327,9 @@ private class ChirWasmEmitter {
                     }
                     if (i + 1u32 < payload.len) {
                         f.i32Load()
+                    } else if (isAggregateValueType(resTy)) {
+                        f.i32Load()
+                        f.call(getOrEmitCloneFunc(resTy))
                     } else {
                         emitLoadScalar(f, resTy)
                     }
@@ -1034,7 +1350,12 @@ private class ChirWasmEmitter {
                         let off: UInt32 = if (i == 0u32) { 0u32 } else { UInt32(8 + Int64(i - 1u32) * 8) }
                         f.localGet(lPtr)
                         emitVal(opId)
-                        emitStoreScalar(f, opTy, offset: off)
+                        if (i > 0u32 && isAggregateValueType(opTy)) {
+                            f.call(getOrEmitCloneFunc(opTy))
+                            f.i32Store(offset: off)
+                        } else {
+                            emitStoreScalar(f, opTy, offset: off)
+                        }
                     }
                 } else {
                     for (i in 0..nOps) {
@@ -1043,7 +1364,12 @@ private class ChirWasmEmitter {
                         let (off, _) = fieldOffsetAndType(resTy, Int64(i))
                         f.localGet(lPtr)
                         emitVal(opId)
-                        emitStoreScalar(f, opTy, offset: off)
+                        if (isAggregateValueType(opTy)) {
+                            f.call(getOrEmitCloneFunc(opTy))
+                            f.i32Store(offset: off)
+                        } else {
+                            emitStoreScalar(f, opTy, offset: off)
+                        }
                     }
                 }
                 f.localGet(lPtr)
@@ -1053,10 +1379,38 @@ private class ChirWasmEmitter {
                 let op0 = body.Operand(eid, 0u32)
                 let ty = body.ReadValue(op0).typeId
                 let wty = wasmValType(ty)
-                if (wty == WASM_F64) { emitVal(op0); f.op(0x9Au8) }
-                else if (wty == WASM_F32) { emitVal(op0); f.op(0x8Cu8) }
-                else if (wty == WASM_I64) { f.i64Const(0); emitVal(op0); f.op(0x7Du8) }
-                else { f.i32Const(0); emitVal(op0); f.op(0x6Bu8) }
+                let strat = overflowStrategyOf(body, eid)
+                if (wty == WASM_F64) {
+                    emitVal(op0); f.op(0x9Au8)
+                } else if (wty == WASM_F32) {
+                    emitVal(op0); f.op(0x8Cu8)
+                } else if (wty == WASM_I64) {
+                    let lA = f.addLocal(WASM_I64)
+                    emitVal(op0); f.localSet(lA)
+                    if (isSignedInt(ty) && (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED)) {
+                        f.localGet(lA); f.i64Const(Int64.Min); f.op(0x51u8)
+                        f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+                        f.i64Const(0); f.localGet(lA); f.op(0x7Du8)
+                    } else if (isSignedInt(ty) && strat == OverflowStrategy.SATURATING) {
+                        f.localGet(lA); f.i64Const(Int64.Min); f.op(0x51u8)
+                        f.ifOp(bt: WASM_I64)
+                        f.i64Const(Int64.Max)
+                        f.elseOp()
+                        f.i64Const(0); f.localGet(lA); f.op(0x7Du8)
+                        f.end()
+                    } else {
+                        f.i64Const(0); f.localGet(lA); f.op(0x7Du8)
+                    }
+                } else {
+                    let (minV, maxV) = intBoundsI64(ty)
+                    let lWide = f.addLocal(WASM_I64)
+                    f.i64Const(0)
+                    emitVal(op0)
+                    f.op(if (isSignedInt(ty)) { 0xACu8 } else { 0xADu8 })
+                    f.op(0x7Du8)
+                    f.localSet(lWide)
+                    emitFinishSmallInt(f, ty, strat, lWide, minV, maxV, isSignedInt(ty), false)
+                }
                 setRes()
 
             case ExprKind.NOT =>
@@ -1066,10 +1420,15 @@ private class ChirWasmEmitter {
 
             case ExprKind.BITNOT =>
                 let op0 = body.Operand(eid, 0u32)
-                let wty = wasmValType(body.ReadValue(op0).typeId)
+                let ty = body.ReadValue(op0).typeId
+                let wty = wasmValType(ty)
                 emitVal(op0)
-                if (wty == WASM_I64) { f.i64Const(-1); f.op(0x85u8) }
-                else { f.i32Const(-1); f.op(0x73u8) }
+                if (wty == WASM_I64) {
+                    f.i64Const(-1); f.op(0x85u8)
+                } else {
+                    f.i32Const(-1); f.op(0x73u8)
+                    emitNarrowInt32(f, ty)
+                }
                 setRes()
 
             case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD |
@@ -1113,11 +1472,23 @@ private class ChirWasmEmitter {
                 let objId = body.Operand(eid, 0u32)
                 let targetTy = stripRef(UInt32(body.WordAt(body.Payload(eid), 0u32)))
                 let trow = types.ReadType(targetTy)
-                let expectedTid: Int32 = if (trow.defId != ARENA_INVALID_ID) { typeIdOfDef(trow.defId) } else { 0i32 }
-                emitVal(objId)
-                f.i32Load(offset: 0u32)
-                f.i32Const(expectedTid)
-                f.op(0x46u8) // i32.eq
+                let tids: Array<Int32> = if (trow.defId != ARENA_INVALID_ID) {
+                    collectMatchingTypeIds(trow.defId)
+                } else { [0i32] }
+                let lObj = f.addLocal(WASM_I32)
+                let lTid = f.addLocal(WASM_I32)
+                emitVal(objId); f.localSet(lObj)
+                f.localGet(lObj); f.op(0x45u8) // i32.eqz (null check)
+                f.ifOp(bt: WASM_I32)
+                f.i32Const(0)
+                f.elseOp()
+                f.localGet(lObj); f.i32Load(offset: 0u32); f.localSet(lTid)
+                f.localGet(lTid); f.i32Const(tids[0]); f.op(0x46u8)
+                for (i in 1..tids.size) {
+                    f.localGet(lTid); f.i32Const(tids[i]); f.op(0x46u8)
+                    f.op(0x72u8) // i32.or
+                }
+                f.end()
                 setRes()
 
             case ExprKind.RAW_ARRAY_ALLOCATE =>
@@ -1191,15 +1562,113 @@ private class ChirWasmEmitter {
         }
     }
 
+    // Finish an 8/16/32-bit integer result computed in i64 local `lWide`.
+    private func emitFinishSmallInt(
+        f: WasmFuncBuilder,
+        ty: ChirTypeId,
+        strat: OverflowStrategy,
+        lWide: UInt32,
+        minV: Int64,
+        maxV: Int64,
+        signed: Bool,
+        isSubUnsigned: Bool
+    ): Unit {
+        if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+            if (signed) {
+                f.localGet(lWide); f.i64Const(minV); f.op(0x53u8) // lt_s
+                f.localGet(lWide); f.i64Const(maxV); f.op(0x55u8) // gt_s
+                f.op(0x72u8) // i32.or
+                f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+            } else {
+                // For unsigned: both > maxV and negative wraparound (2^64 - k) satisfy gt_u maxV!
+                f.localGet(lWide); f.i64Const(maxV); f.op(0x56u8) // gt_u
+                f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+            }
+            f.localGet(lWide); f.op(0xA7u8)
+            emitNarrowInt32(f, ty)
+        } else if (strat == OverflowStrategy.SATURATING) {
+            if (signed) {
+                f.localGet(lWide); f.i64Const(minV); f.op(0x53u8) // lt_s
+                f.ifOp(bt: WASM_I32)
+                f.i32Const(Int32(minV))
+                f.elseOp()
+                f.localGet(lWide); f.i64Const(maxV); f.op(0x55u8) // gt_s
+                f.ifOp(bt: WASM_I32)
+                f.i32Const(Int32(maxV))
+                f.elseOp()
+                f.localGet(lWide); f.op(0xA7u8)
+                f.end()
+                f.end()
+            } else if (isSubUnsigned) {
+                // Negative wraparound in u64 -> saturate to 0
+                f.localGet(lWide); f.i64Const(maxV); f.op(0x56u8) // gt_u
+                f.ifOp(bt: WASM_I32)
+                f.i32Const(0)
+                f.elseOp()
+                f.localGet(lWide); f.op(0xA7u8)
+                f.end()
+            } else {
+                f.localGet(lWide); f.i64Const(maxV); f.op(0x56u8) // gt_u
+                f.ifOp(bt: WASM_I32)
+                f.i32Const(i32Bits(maxV))
+                f.elseOp()
+                f.localGet(lWide); f.op(0xA7u8)
+                f.end()
+            }
+        } else {
+            f.localGet(lWide); f.op(0xA7u8)
+            emitNarrowInt32(f, ty)
+        }
+    }
+
     private func emitBinaryOp(f: WasmFuncBuilder, body: ChirBodyReader, eid: ExprId, kind: ExprKind, emitVal: (ValId) -> Unit): Unit {
         let a = body.Operand(eid, 0u32)
         let b = body.Operand(eid, 1u32)
         let ty = body.ReadValue(a).typeId
+        let bTy = body.ReadValue(b).typeId
         let wty = wasmValType(ty)
+        let bWty = wasmValType(bTy)
         let signed = isSignedInt(ty)
-        emitVal(a)
-        emitVal(b)
+        let strat = overflowStrategyOf(body, eid)
+
+        // Shifts: validate shift count in b's width (0 <= b < bitWidth(a)), coerce b to wty, narrow small ints on LSHIFT
+        if (kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT) {
+            let bits = intBitWidth(ty)
+            let effBits: Int32 = if (bits > 0) { bits } else if (wty == WASM_I64) { 64 } else { 32 }
+            let lA = f.addLocal(wty)
+            let lB = f.addLocal(bWty)
+            emitVal(a); f.localSet(lA)
+            emitVal(b); f.localSet(lB)
+            // Unsigned compare catches both negative counts and counts >= effBits
+            if (bWty == WASM_I64) {
+                f.localGet(lB); f.i64Const(Int64(effBits)); f.op(0x5Au8) // i64.ge_u
+            } else {
+                f.localGet(lB); f.i32Const(effBits); f.op(0x4Fu8) // i32.ge_u
+            }
+            f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+            f.localGet(lA)
+            f.localGet(lB)
+            if (wty == WASM_I64 && bWty == WASM_I32) {
+                f.op(0xADu8) // i64.extend_i32_u
+            } else if (wty == WASM_I32 && bWty == WASM_I64) {
+                f.op(0xA7u8) // i32.wrap_i64
+            }
+            if (wty == WASM_I64) {
+                if (kind == ExprKind.LSHIFT) { f.op(0x86u8) }
+                else { f.op(if (signed) { 0x87u8 } else { 0x88u8 }) }
+            } else {
+                if (kind == ExprKind.LSHIFT) {
+                    f.op(0x74u8)
+                    emitNarrowInt32(f, ty)
+                } else {
+                    f.op(if (signed) { 0x75u8 } else { 0x76u8 })
+                }
+            }
+            return
+        }
+
         if (wty == WASM_F64) {
+            emitVal(a); emitVal(b)
             match (kind) {
                 case ExprKind.ADD => f.op(0xA0u8)
                 case ExprKind.SUB => f.op(0xA1u8)
@@ -1214,6 +1683,7 @@ private class ChirWasmEmitter {
                 case _ => errors.add("unsupported f64 binop: " + ExprKindName(kind))
             }
         } else if (wty == WASM_F32) {
+            emitVal(a); emitVal(b)
             match (kind) {
                 case ExprKind.ADD => f.op(0x92u8)
                 case ExprKind.SUB => f.op(0x93u8)
@@ -1228,43 +1698,282 @@ private class ChirWasmEmitter {
                 case _ => errors.add("unsupported f32 binop: " + ExprKindName(kind))
             }
         } else if (wty == WASM_I64) {
+            let checkOverflow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED ||
+                strat == OverflowStrategy.SATURATING
             match (kind) {
-                case ExprKind.ADD => f.op(0x7Cu8)
-                case ExprKind.SUB => f.op(0x7Du8)
-                case ExprKind.MUL => f.op(0x7Eu8)
-                case ExprKind.DIV => f.op(if (signed) { 0x7Fu8 } else { 0x80u8 })
-                case ExprKind.MOD => f.op(if (signed) { 0x81u8 } else { 0x82u8 })
-                case ExprKind.BITAND => f.op(0x83u8)
-                case ExprKind.BITOR => f.op(0x84u8)
-                case ExprKind.BITXOR => f.op(0x85u8)
-                case ExprKind.LSHIFT => f.op(0x86u8)
-                case ExprKind.RSHIFT => f.op(if (signed) { 0x87u8 } else { 0x88u8 })
-                case ExprKind.EQUAL => f.op(0x51u8)
-                case ExprKind.NOTEQUAL => f.op(0x52u8)
-                case ExprKind.LT => f.op(if (signed) { 0x53u8 } else { 0x54u8 })
-                case ExprKind.GT => f.op(if (signed) { 0x55u8 } else { 0x56u8 })
-                case ExprKind.LE => f.op(if (signed) { 0x57u8 } else { 0x58u8 })
-                case ExprKind.GE => f.op(if (signed) { 0x59u8 } else { 0x5Au8 })
+                case ExprKind.ADD =>
+                    if (!checkOverflow) {
+                        emitVal(a); emitVal(b); f.op(0x7Cu8)
+                    } else {
+                        let lA = f.addLocal(WASM_I64)
+                        let lB = f.addLocal(WASM_I64)
+                        let lR = f.addLocal(WASM_I64)
+                        emitVal(a); f.localSet(lA)
+                        emitVal(b); f.localSet(lB)
+                        f.localGet(lA); f.localGet(lB); f.op(0x7Cu8); f.localSet(lR)
+                        if (signed) {
+                            // Overflow iff ((a ^ r) & (b ^ r)) < 0
+                            f.localGet(lA); f.localGet(lR); f.op(0x85u8)
+                            f.localGet(lB); f.localGet(lR); f.op(0x85u8)
+                            f.op(0x83u8); f.i64Const(0); f.op(0x53u8)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.localGet(lA); f.i64Const(0); f.op(0x53u8)
+                                f.ifOp(bt: WASM_I64)
+                                f.i64Const(Int64.Min)
+                                f.elseOp()
+                                f.i64Const(Int64.Max)
+                                f.end()
+                                f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        } else {
+                            // Unsigned add overflow iff r <u a
+                            f.localGet(lR); f.localGet(lA); f.op(0x54u8)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.i64Const(-1); f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        }
+                        f.localGet(lR)
+                    }
+                case ExprKind.SUB =>
+                    if (!checkOverflow) {
+                        emitVal(a); emitVal(b); f.op(0x7Du8)
+                    } else {
+                        let lA = f.addLocal(WASM_I64)
+                        let lB = f.addLocal(WASM_I64)
+                        let lR = f.addLocal(WASM_I64)
+                        emitVal(a); f.localSet(lA)
+                        emitVal(b); f.localSet(lB)
+                        f.localGet(lA); f.localGet(lB); f.op(0x7Du8); f.localSet(lR)
+                        if (signed) {
+                            // Overflow iff ((a ^ b) & (a ^ r)) < 0
+                            f.localGet(lA); f.localGet(lB); f.op(0x85u8)
+                            f.localGet(lA); f.localGet(lR); f.op(0x85u8)
+                            f.op(0x83u8); f.i64Const(0); f.op(0x53u8)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.localGet(lA); f.i64Const(0); f.op(0x53u8)
+                                f.ifOp(bt: WASM_I64)
+                                f.i64Const(Int64.Min)
+                                f.elseOp()
+                                f.i64Const(Int64.Max)
+                                f.end()
+                                f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        } else {
+                            // Unsigned sub overflow iff a <u b
+                            f.localGet(lA); f.localGet(lB); f.op(0x54u8)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.i64Const(0); f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        }
+                        f.localGet(lR)
+                    }
+                case ExprKind.MUL =>
+                    if (!checkOverflow) {
+                        emitVal(a); emitVal(b); f.op(0x7Eu8)
+                    } else {
+                        let lA = f.addLocal(WASM_I64)
+                        let lB = f.addLocal(WASM_I64)
+                        let lR = f.addLocal(WASM_I64)
+                        let lOv = f.addLocal(WASM_I32)
+                        emitVal(a); f.localSet(lA)
+                        emitVal(b); f.localSet(lB)
+                        f.localGet(lA); f.localGet(lB); f.op(0x7Eu8); f.localSet(lR)
+                        f.i32Const(0); f.localSet(lOv)
+                        if (signed) {
+                            // Overflow iff (a == -1 && b == INT64_MIN) || (a != 0 && a != -1 && r /_s a != b)
+                            f.localGet(lA); f.i64Const(-1); f.op(0x51u8)
+                            f.ifOp()
+                            f.localGet(lB); f.i64Const(Int64.Min); f.op(0x51u8)
+                            f.localSet(lOv)
+                            f.elseOp()
+                            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
+                            f.ifOp()
+                            f.localGet(lR); f.localGet(lA); f.op(0x7Fu8) // i64.div_s (safe: a != 0 && a != -1)
+                            f.localGet(lB); f.op(0x52u8) // ne
+                            f.localSet(lOv)
+                            f.end()
+                            f.end()
+                            f.localGet(lOv)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.localGet(lA); f.localGet(lB); f.op(0x85u8)
+                                f.i64Const(0); f.op(0x53u8)
+                                f.ifOp(bt: WASM_I64)
+                                f.i64Const(Int64.Min)
+                                f.elseOp()
+                                f.i64Const(Int64.Max)
+                                f.end()
+                                f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        } else {
+                            // Unsigned mul overflow iff a != 0 && (r /_u a) != b
+                            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
+                            f.ifOp()
+                            f.localGet(lR); f.localGet(lA); f.op(0x80u8) // i64.div_u
+                            f.localGet(lB); f.op(0x52u8) // ne
+                            f.localSet(lOv)
+                            f.end()
+                            f.localGet(lOv)
+                            f.ifOp()
+                            if (strat == OverflowStrategy.SATURATING) {
+                                f.i64Const(-1); f.localSet(lR)
+                            } else {
+                                f.call(rt.fnPanicOverflow)
+                            }
+                            f.end()
+                        }
+                        f.localGet(lR)
+                    }
+                case ExprKind.DIV =>
+                    let lA = f.addLocal(WASM_I64)
+                    let lB = f.addLocal(WASM_I64)
+                    emitVal(a); f.localSet(lA)
+                    emitVal(b); f.localSet(lB)
+                    f.localGet(lB); f.op(0x50u8); f.ifOp(); f.call(rt.fnPanicDivByZero); f.end()
+                    if (signed) {
+                        f.localGet(lA); f.i64Const(Int64.Min); f.op(0x51u8)
+                        f.localGet(lB); f.i64Const(-1); f.op(0x51u8)
+                        f.op(0x71u8) // and
+                        f.ifOp(bt: WASM_I64)
+                        if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+                            f.call(rt.fnPanicOverflow); f.i64Const(0)
+                        } else if (strat == OverflowStrategy.SATURATING) {
+                            f.i64Const(Int64.Max)
+                        } else {
+                            f.i64Const(Int64.Min)
+                        }
+                        f.elseOp()
+                        f.localGet(lA); f.localGet(lB); f.op(0x7Fu8)
+                        f.end()
+                    } else {
+                        f.localGet(lA); f.localGet(lB); f.op(0x80u8)
+                    }
+                case ExprKind.MOD =>
+                    let lA = f.addLocal(WASM_I64)
+                    let lB = f.addLocal(WASM_I64)
+                    emitVal(a); f.localSet(lA)
+                    emitVal(b); f.localSet(lB)
+                    f.localGet(lB); f.op(0x50u8); f.ifOp(); f.call(rt.fnPanicDivByZero); f.end()
+                    if (signed) {
+                        f.localGet(lA); f.i64Const(Int64.Min); f.op(0x51u8)
+                        f.localGet(lB); f.i64Const(-1); f.op(0x51u8)
+                        f.op(0x71u8)
+                        f.ifOp(bt: WASM_I64)
+                        f.i64Const(0)
+                        f.elseOp()
+                        f.localGet(lA); f.localGet(lB); f.op(0x81u8)
+                        f.end()
+                    } else {
+                        f.localGet(lA); f.localGet(lB); f.op(0x82u8)
+                    }
+                case ExprKind.BITAND => emitVal(a); emitVal(b); f.op(0x83u8)
+                case ExprKind.BITOR => emitVal(a); emitVal(b); f.op(0x84u8)
+                case ExprKind.BITXOR => emitVal(a); emitVal(b); f.op(0x85u8)
+                case ExprKind.EQUAL => emitVal(a); emitVal(b); f.op(0x51u8)
+                case ExprKind.NOTEQUAL => emitVal(a); emitVal(b); f.op(0x52u8)
+                case ExprKind.LT => emitVal(a); emitVal(b); f.op(if (signed) { 0x53u8 } else { 0x54u8 })
+                case ExprKind.GT => emitVal(a); emitVal(b); f.op(if (signed) { 0x55u8 } else { 0x56u8 })
+                case ExprKind.LE => emitVal(a); emitVal(b); f.op(if (signed) { 0x57u8 } else { 0x58u8 })
+                case ExprKind.GE => emitVal(a); emitVal(b); f.op(if (signed) { 0x59u8 } else { 0x5Au8 })
                 case _ => errors.add("unsupported i64 binop: " + ExprKindName(kind))
             }
         } else {
+            let bits = intBitWidth(ty)
+            let isSmallOrI32Int = bits > 0 && bits <= 32
             match (kind) {
-                case ExprKind.ADD => f.op(0x6Au8)
-                case ExprKind.SUB => f.op(0x6Bu8)
-                case ExprKind.MUL => f.op(0x6Cu8)
-                case ExprKind.DIV => f.op(if (signed) { 0x6Du8 } else { 0x6Eu8 })
-                case ExprKind.MOD => f.op(if (signed) { 0x6Fu8 } else { 0x70u8 })
-                case ExprKind.BITAND | ExprKind.AND => f.op(0x71u8)
-                case ExprKind.BITOR | ExprKind.OR => f.op(0x72u8)
-                case ExprKind.BITXOR => f.op(0x73u8)
-                case ExprKind.LSHIFT => f.op(0x74u8)
-                case ExprKind.RSHIFT => f.op(if (signed) { 0x75u8 } else { 0x76u8 })
-                case ExprKind.EQUAL => f.op(0x46u8)
-                case ExprKind.NOTEQUAL => f.op(0x47u8)
-                case ExprKind.LT => f.op(if (signed) { 0x48u8 } else { 0x49u8 })
-                case ExprKind.GT => f.op(if (signed) { 0x4Au8 } else { 0x4Bu8 })
-                case ExprKind.LE => f.op(if (signed) { 0x4Cu8 } else { 0x4Du8 })
-                case ExprKind.GE => f.op(if (signed) { 0x4Eu8 } else { 0x4Fu8 })
+                case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL =>
+                    if (isSmallOrI32Int) {
+                        let (minV, maxV) = intBoundsI64(ty)
+                        let lWide = f.addLocal(WASM_I64)
+                        emitVal(a); f.op(if (signed) { 0xACu8 } else { 0xADu8 })
+                        emitVal(b); f.op(if (signed) { 0xACu8 } else { 0xADu8 })
+                        match (kind) {
+                            case ExprKind.ADD => f.op(0x7Cu8)
+                            case ExprKind.SUB => f.op(0x7Du8)
+                            case _ => f.op(0x7Eu8)
+                        }
+                        f.localSet(lWide)
+                        emitFinishSmallInt(f, ty, strat, lWide, minV, maxV, signed, !signed && kind == ExprKind.SUB)
+                    } else {
+                        emitVal(a); emitVal(b)
+                        match (kind) {
+                            case ExprKind.ADD => f.op(0x6Au8)
+                            case ExprKind.SUB => f.op(0x6Bu8)
+                            case _ => f.op(0x6Cu8)
+                        }
+                    }
+                case ExprKind.DIV =>
+                    let lA = f.addLocal(WASM_I32)
+                    let lB = f.addLocal(WASM_I32)
+                    emitVal(a); f.localSet(lA)
+                    emitVal(b); f.localSet(lB)
+                    f.localGet(lB); f.op(0x45u8); f.ifOp(); f.call(rt.fnPanicDivByZero); f.end()
+                    if (signed && isSmallOrI32Int) {
+                        let (minV, maxV) = intBoundsI64(ty)
+                        f.localGet(lA); f.i32Const(Int32(minV)); f.op(0x46u8)
+                        f.localGet(lB); f.i32Const(-1); f.op(0x46u8)
+                        f.op(0x71u8)
+                        f.ifOp(bt: WASM_I32)
+                        if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+                            f.call(rt.fnPanicOverflow); f.i32Const(0)
+                        } else if (strat == OverflowStrategy.SATURATING) {
+                            f.i32Const(Int32(maxV))
+                        } else {
+                            f.i32Const(Int32(minV))
+                        }
+                        f.elseOp()
+                        f.localGet(lA); f.localGet(lB); f.op(0x6Du8)
+                        f.end()
+                    } else {
+                        f.localGet(lA); f.localGet(lB); f.op(if (signed) { 0x6Du8 } else { 0x6Eu8 })
+                    }
+                case ExprKind.MOD =>
+                    let lA = f.addLocal(WASM_I32)
+                    let lB = f.addLocal(WASM_I32)
+                    emitVal(a); f.localSet(lA)
+                    emitVal(b); f.localSet(lB)
+                    f.localGet(lB); f.op(0x45u8); f.ifOp(); f.call(rt.fnPanicDivByZero); f.end()
+                    if (signed && isSmallOrI32Int) {
+                        let (minV, _) = intBoundsI64(ty)
+                        f.localGet(lA); f.i32Const(Int32(minV)); f.op(0x46u8)
+                        f.localGet(lB); f.i32Const(-1); f.op(0x46u8)
+                        f.op(0x71u8)
+                        f.ifOp(bt: WASM_I32)
+                        f.i32Const(0)
+                        f.elseOp()
+                        f.localGet(lA); f.localGet(lB); f.op(0x6Fu8)
+                        f.end()
+                    } else {
+                        f.localGet(lA); f.localGet(lB); f.op(if (signed) { 0x6Fu8 } else { 0x70u8 })
+                    }
+                case ExprKind.BITAND | ExprKind.AND => emitVal(a); emitVal(b); f.op(0x71u8)
+                case ExprKind.BITOR | ExprKind.OR => emitVal(a); emitVal(b); f.op(0x72u8)
+                case ExprKind.BITXOR => emitVal(a); emitVal(b); f.op(0x73u8)
+                case ExprKind.EQUAL => emitVal(a); emitVal(b); f.op(0x46u8)
+                case ExprKind.NOTEQUAL => emitVal(a); emitVal(b); f.op(0x47u8)
+                case ExprKind.LT => emitVal(a); emitVal(b); f.op(if (signed) { 0x48u8 } else { 0x49u8 })
+                case ExprKind.GT => emitVal(a); emitVal(b); f.op(if (signed) { 0x4Au8 } else { 0x4Bu8 })
+                case ExprKind.LE => emitVal(a); emitVal(b); f.op(if (signed) { 0x4Cu8 } else { 0x4Du8 })
+                case ExprKind.GE => emitVal(a); emitVal(b); f.op(if (signed) { 0x4Eu8 } else { 0x4Fu8 })
                 case _ => errors.add("unsupported i32 binop: " + ExprKindName(kind))
             }
         }
@@ -1277,10 +1986,149 @@ private class ChirWasmEmitter {
         let dw = wasmValType(dstTy)
         let sSigned = isSignedInt(srcTy)
         let dSigned = isSignedInt(dstTy)
+        let sBits = intBitWidth(srcTy)
+        let dBits = intBitWidth(dstTy)
+        let strat = overflowStrategyOf(body, eid)
+
+        // Integer -> Integer conversion with overflow strategy & small-int narrowing
+        if (sBits > 0 && dBits > 0) {
+            let checkOverflow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED ||
+                strat == OverflowStrategy.SATURATING
+            if (!checkOverflow) {
+                emitVal(srcId)
+                if (sw == WASM_I32 && dw == WASM_I64) { f.op(if (sSigned) { 0xACu8 } else { 0xADu8 }) }
+                else if (sw == WASM_I64 && dw == WASM_I32) { f.op(0xA7u8) }
+                if (dw == WASM_I32) { emitNarrowInt32(f, dstTy) }
+                return
+            }
+            let (dMin, dMax) = intBoundsI64(dstTy)
+            let lSrc64 = f.addLocal(WASM_I64)
+            emitVal(srcId)
+            if (sw == WASM_I32) { f.op(if (sSigned) { 0xACu8 } else { 0xADu8 }) }
+            f.localSet(lSrc64)
+
+            if (sSigned && dSigned) {
+                if (dBits < 64) {
+                    f.localGet(lSrc64); f.i64Const(dMin); f.op(0x53u8) // lt_s
+                    f.ifOp()
+                    if (strat == OverflowStrategy.SATURATING) { f.i64Const(dMin); f.localSet(lSrc64) }
+                    else { f.call(rt.fnPanicOverflow) }
+                    f.end()
+                    f.localGet(lSrc64); f.i64Const(dMax); f.op(0x55u8) // gt_s
+                    f.ifOp()
+                    if (strat == OverflowStrategy.SATURATING) { f.i64Const(dMax); f.localSet(lSrc64) }
+                    else { f.call(rt.fnPanicOverflow) }
+                    f.end()
+                }
+            } else if (sSigned && !dSigned) {
+                f.localGet(lSrc64); f.i64Const(0); f.op(0x53u8) // lt_s
+                f.ifOp()
+                if (strat == OverflowStrategy.SATURATING) { f.i64Const(0); f.localSet(lSrc64) }
+                else { f.call(rt.fnPanicOverflow) }
+                f.end()
+                if (dBits < 64) {
+                    f.localGet(lSrc64); f.i64Const(dMax); f.op(0x56u8) // gt_u
+                    f.ifOp()
+                    if (strat == OverflowStrategy.SATURATING) { f.i64Const(dMax); f.localSet(lSrc64) }
+                    else { f.call(rt.fnPanicOverflow) }
+                    f.end()
+                }
+            } else if (!sSigned && !dSigned) {
+                if (dBits < 64) {
+                    f.localGet(lSrc64); f.i64Const(dMax); f.op(0x56u8) // gt_u
+                    f.ifOp()
+                    if (strat == OverflowStrategy.SATURATING) { f.i64Const(dMax); f.localSet(lSrc64) }
+                    else { f.call(rt.fnPanicOverflow) }
+                    f.end()
+                }
+            } else {
+                // Unsigned -> Signed: check src64 >u dMax (works even for UInt64 -> Int64!)
+                f.localGet(lSrc64); f.i64Const(dMax); f.op(0x56u8) // gt_u
+                f.ifOp()
+                if (strat == OverflowStrategy.SATURATING) { f.i64Const(dMax); f.localSet(lSrc64) }
+                else { f.call(rt.fnPanicOverflow) }
+                f.end()
+            }
+
+            f.localGet(lSrc64)
+            if (dw == WASM_I32) {
+                f.op(0xA7u8) // i32.wrap_i64
+                emitNarrowInt32(f, dstTy)
+            }
+            return
+        }
+
+        // Float -> Integer conversion with range/NaN checks and small-int narrowing
+        if (isFloat(srcTy) && dBits > 0) {
+            let lF = f.addLocal(WASM_F64)
+            emitVal(srcId)
+            if (sw == WASM_F32) { f.op(0xBBu8) } // f64.promote_f32
+            f.localSet(lF)
+            let (dMin, dMax) = intBoundsI64(dstTy)
+            let isThrow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED
+            // NaN check
+            f.localGet(lF); f.localGet(lF); f.op(0x62u8) // f64.ne
+            f.ifOp(bt: dw)
+            if (isThrow) {
+                f.call(rt.fnPanicOverflow)
+                emitDefaultConst(f, dw)
+            } else {
+                emitDefaultConst(f, dw)
+            }
+            f.elseOp()
+            // Truncate toward zero for exact range checks
+            f.localGet(lF); f.op(0x9Du8); f.localSet(lF) // f64.trunc
+            let minF = if (dBits == 64 && dSigned) { -9223372036854775808.0 } else { Float64(dMin) }
+            let upperExclF = if (dBits == 64 && dSigned) {
+                9223372036854775808.0
+            } else if (dBits == 64 && !dSigned) {
+                18446744073709551616.0
+            } else {
+                Float64(dMax) + 1.0
+            }
+            f.localGet(lF); f.f64Const(minF); f.op(0x63u8) // lt
+            f.ifOp(bt: dw)
+            if (isThrow) {
+                f.call(rt.fnPanicOverflow); emitDefaultConst(f, dw)
+            } else if (dw == WASM_I64) {
+                f.i64Const(dMin)
+            } else {
+                f.i32Const(Int32(dMin))
+            }
+            f.elseOp()
+            f.localGet(lF); f.f64Const(upperExclF); f.op(0x66u8) // ge
+            f.ifOp(bt: dw)
+            if (isThrow) {
+                f.call(rt.fnPanicOverflow); emitDefaultConst(f, dw)
+            } else if (dw == WASM_I64) {
+                f.i64Const(dMax)
+            } else {
+                f.i32Const(i32Bits(dMax))
+            }
+            f.elseOp()
+            f.localGet(lF)
+            if (dw == WASM_I64) {
+                f.op(if (dSigned) { 0xB0u8 } else { 0xB1u8 })
+            } else {
+                f.op(if (dSigned) { 0xAAu8 } else { 0xABu8 })
+                emitNarrowInt32(f, dstTy)
+            }
+            f.end()
+            f.end()
+            f.end()
+            return
+        }
+
         emitVal(srcId)
-        if (sw == dw) { return }
+        if (sw == dw) {
+            if (dw == WASM_I32 && dBits > 0) { emitNarrowInt32(f, dstTy) }
+            return
+        }
         if (sw == WASM_I32 && dw == WASM_I64) { f.op(if (sSigned) { 0xACu8 } else { 0xADu8 }) }
-        else if (sw == WASM_I64 && dw == WASM_I32) { f.op(0xA7u8) }
+        else if (sw == WASM_I64 && dw == WASM_I32) {
+            f.op(0xA7u8)
+            if (dBits > 0) { emitNarrowInt32(f, dstTy) }
+        }
         else if (sw == WASM_I32 && dw == WASM_F32) { f.op(if (sSigned) { 0xB2u8 } else { 0xB3u8 }) }
         else if (sw == WASM_I64 && dw == WASM_F32) { f.op(if (sSigned) { 0xB4u8 } else { 0xB5u8 }) }
         else if (sw == WASM_F64 && dw == WASM_F32) { f.op(0xB6u8) }
@@ -1622,9 +2470,18 @@ private class ChirWasmEmitter {
         if (fname == "_CNat6StringixHl") {
             let s = body.Operand(eid, 1u32)
             let idx = body.Operand(eid, 2u32)
-            emitVal(s); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
-            emitVal(s); f.i32Load(offset: 4u32); f.op(0x6Au8)
-            emitVal(idx); f.op(0xA7u8); f.op(0x6Au8)
+            let lStr = f.addLocal(WASM_I32)
+            let lIdx = f.addLocal(WASM_I64)
+            emitVal(s); f.localSet(lStr)
+            emitVal(idx); f.localSet(lIdx)
+            // Unsigned i64 bounds check: idx >=_u u64(len) -> IndexOutOfBoundsException
+            f.localGet(lIdx)
+            f.localGet(lStr); f.i32Load(offset: 8u32); f.op(0xADu8) // i64.extend_i32_u
+            f.op(0x5Au8) // i64.ge_u
+            f.ifOp(); f.call(rt.fnPanicOob); f.end()
+            f.localGet(lStr); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+            f.localGet(lStr); f.i32Load(offset: 4u32); f.op(0x6Au8)
+            f.localGet(lIdx); f.op(0xA7u8); f.op(0x6Au8)
             f.i32Load8U()
             setRes(); return
         }
@@ -1692,7 +2549,25 @@ private class ChirWasmEmitter {
         if (fname == "_CNatXRNat5ArrayIG_E7isEmptyHv") {
             emitVal(body.Operand(eid, 1u32)); f.i64Load(offset: 16u32); f.op(0x50u8); setRes(); return
         }
-        if (fname == "_CNat5ArrayIG_EixHl" || fname == "_CNat5ArrayIG_E12getUncheckedHl") {
+        if (fname == "_CNat5ArrayIG_EixHl") {
+            let pArr = body.Operand(eid, 1u32)
+            let pIdx = body.Operand(eid, 2u32)
+            let elemSz = fieldStorageSize(resTy)
+            let lArr = f.addLocal(WASM_I32)
+            let lIdx = f.addLocal(WASM_I64)
+            emitVal(pArr); f.localSet(lArr)
+            emitVal(pIdx); f.localSet(lIdx)
+            f.localGet(lIdx)
+            f.localGet(lArr); f.i64Load(offset: 16u32)
+            f.op(0x5Au8) // i64.ge_u
+            f.ifOp(); f.call(rt.fnPanicOob); f.end()
+            f.localGet(lArr); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+            f.localGet(lArr); f.i64Load(offset: 8u32); f.localGet(lIdx); f.op(0x7Cu8)
+            f.op(0xA7u8); f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
+            emitLoadScalar(f, resTy)
+            setRes(); return
+        }
+        if (fname == "_CNat5ArrayIG_E12getUncheckedHl") {
             let pArr = body.Operand(eid, 1u32)
             let pIdx = body.Operand(eid, 2u32)
             let elemSz = fieldStorageSize(resTy)
@@ -1702,7 +2577,29 @@ private class ChirWasmEmitter {
             emitLoadScalar(f, resTy)
             setRes(); return
         }
-        if (fname == "_CNat5ArrayIG_EixHlG_" || fname == "_CNat5ArrayIG_E12setUncheckedHlG_") {
+        if (fname == "_CNat5ArrayIG_EixHlG_") {
+            let pArr = body.Operand(eid, 1u32)
+            let pIdx = body.Operand(eid, 2u32)
+            let pVal = body.Operand(eid, 3u32)
+            let valTy = body.ReadValue(pVal).typeId
+            let elemSz = fieldStorageSize(valTy)
+            let lArr = f.addLocal(WASM_I32)
+            let lIdx = f.addLocal(WASM_I64)
+            emitVal(pArr); f.localSet(lArr)
+            emitVal(pIdx); f.localSet(lIdx)
+            f.localGet(lIdx)
+            f.localGet(lArr); f.i64Load(offset: 16u32)
+            f.op(0x5Au8) // i64.ge_u
+            f.ifOp(); f.call(rt.fnPanicOob); f.end()
+            f.localGet(lArr); f.i32Load(offset: 0u32); f.i32Const(8); f.op(0x6Au8)
+            f.localGet(lArr); f.i64Load(offset: 8u32); f.localGet(lIdx); f.op(0x7Cu8)
+            f.op(0xA7u8); f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
+            emitVal(pVal)
+            emitStoreScalar(f, valTy)
+            if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) { f.i32Const(0); setRes() }
+            return
+        }
+        if (fname == "_CNat5ArrayIG_E12setUncheckedHlG_") {
             let pArr = body.Operand(eid, 1u32)
             let pIdx = body.Operand(eid, 2u32)
             let pVal = body.Operand(eid, 3u32)
@@ -1741,7 +2638,29 @@ private class ChirWasmEmitter {
                 f.i32Load(offset: 0u32)
                 f.op(0xACu8) // i64.extend_i32_s
                 setRes()
-            case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_GET_UNCHECKED =>
+            case IntrinsicKind.ARRAY_GET =>
+                let arrId = body.Operand(eid, 0u32)
+                let idxId = body.Operand(eid, 1u32)
+                let idxTy = body.ReadValue(idxId).typeId
+                let elemSz = fieldStorageSize(resTy)
+                let lArr = f.addLocal(WASM_I32)
+                let lIdx = f.addLocal(WASM_I64)
+                emitVal(arrId); f.localSet(lArr)
+                emitVal(idxId)
+                if (wasmValType(idxTy) == WASM_I32) {
+                    f.op(if (isSignedInt(idxTy)) { 0xACu8 } else { 0xADu8 })
+                }
+                f.localSet(lIdx)
+                f.localGet(lIdx)
+                f.localGet(lArr); f.i32Load(offset: 0u32); f.op(0xADu8) // i64.extend_i32_u
+                f.op(0x5Au8) // i64.ge_u
+                f.ifOp(); f.call(rt.fnPanicOob); f.end()
+                f.localGet(lArr); f.i32Const(8); f.op(0x6Au8)
+                f.localGet(lIdx); f.op(0xA7u8)
+                f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
+                emitLoadScalar(f, resTy)
+                setRes()
+            case IntrinsicKind.ARRAY_GET_UNCHECKED =>
                 let arrId = body.Operand(eid, 0u32)
                 let idxId = body.Operand(eid, 1u32)
                 let elemSz = fieldStorageSize(resTy)
@@ -1751,7 +2670,32 @@ private class ChirWasmEmitter {
                 f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
                 emitLoadScalar(f, resTy)
                 setRes()
-            case IntrinsicKind.ARRAY_SET | IntrinsicKind.ARRAY_SET_UNCHECKED =>
+            case IntrinsicKind.ARRAY_SET =>
+                let arrId = body.Operand(eid, 0u32)
+                let idxId = body.Operand(eid, 1u32)
+                let valId = body.Operand(eid, 2u32)
+                let idxTy = body.ReadValue(idxId).typeId
+                let valTy = body.ReadValue(valId).typeId
+                let elemSz = fieldStorageSize(valTy)
+                let lArr = f.addLocal(WASM_I32)
+                let lIdx = f.addLocal(WASM_I64)
+                emitVal(arrId); f.localSet(lArr)
+                emitVal(idxId)
+                if (wasmValType(idxTy) == WASM_I32) {
+                    f.op(if (isSignedInt(idxTy)) { 0xACu8 } else { 0xADu8 })
+                }
+                f.localSet(lIdx)
+                f.localGet(lIdx)
+                f.localGet(lArr); f.i32Load(offset: 0u32); f.op(0xADu8) // i64.extend_i32_u
+                f.op(0x5Au8) // i64.ge_u
+                f.ifOp(); f.call(rt.fnPanicOob); f.end()
+                f.localGet(lArr); f.i32Const(8); f.op(0x6Au8)
+                f.localGet(lIdx); f.op(0xA7u8)
+                f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
+                emitVal(valId)
+                emitStoreScalar(f, valTy)
+                if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) { f.i32Const(0); setRes() }
+            case IntrinsicKind.ARRAY_SET_UNCHECKED =>
                 let arrId = body.Operand(eid, 0u32)
                 let idxId = body.Operand(eid, 1u32)
                 let valId = body.Operand(eid, 2u32)

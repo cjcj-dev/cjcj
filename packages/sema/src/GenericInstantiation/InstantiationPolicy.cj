@@ -120,7 +120,7 @@ public struct InstantiationPolicy {
         }
         if (IsVirtualMember(decl)) {
             if ((let Some(fn) <- (decl as FuncDecl)) && IsDefaultImplementation(fn) &&
-                !fn.TestAttr(Attribute.STATIC) &&
+                !fn.TestAttr(Attribute.STATIC) && !fn.TestAttr(Attribute.MUT) &&
                 (freestanding || enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2)) &&
                 (let Some(body) <- fn.funcBody) && body.body.isSome()) {
                 return true

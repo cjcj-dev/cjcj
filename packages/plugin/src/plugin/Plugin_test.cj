@@ -40,4 +40,44 @@ class PluginTest {
         @Expect(str(args[1], "value"), "a\"b")
         @Expect(str(args[2], "value"), "-9")
     }
+
+    @TestCase
+    func constantWireFallbacksOnOverflowAndMalformedNumbers(): Unit {
+        let json = """
+            {"id":"0","name":"f","qualifiedName":"p.f","mangledName":"f","kind":"FUNC_DECL",
+            "signature":"() -> Unit","span":{"file":"a.cj","startLine":1,"startCol":1,"endLine":1,"endCol":2},
+            "annotations":[{"name":"Tag","span":{"file":"a.cj","startLine":1,"startCol":1,"endLine":1,"endCol":2},
+            "args":[
+              {"name":"okInt","kind":"int","value":"42","items":[]},
+              {"name":"bigU64","kind":"int","value":"18446744073709551615","items":[]},
+              {"name":"okFloat","kind":"float","value":"3.25","items":[]},
+              {"name":"hexFloat","kind":"float","value":"0x1.fp3","items":[]},
+              {"name":"badFloat","kind":"float","value":"1.2.3","items":[]}
+            ]}],
+            "paramTypes":[],"returnType":{"name":"Unit","typeArgs":[],"isGeneric":false,"mangledName":""},
+            "pluginMeta":{}}
+            """
+        let sym = symbol(PluginJsonReader(json.toArray()).parse())
+        let args = sym.annotations[0].args
+        match (args["okInt"]) {
+            case ConstValue.INT(v) => @Expect(v, 42)
+            case _ => @Assert(false)
+        }
+        match (args["bigU64"]) {
+            case ConstValue.IDENT(v) => @Expect(v, "18446744073709551615")
+            case _ => @Assert(false)
+        }
+        match (args["okFloat"]) {
+            case ConstValue.FLOAT(v) => @Expect(v, 3.25)
+            case _ => @Assert(false)
+        }
+        match (args["hexFloat"]) {
+            case ConstValue.FLOAT(v) => @Expect(v, 15.5)
+            case _ => @Assert(false)
+        }
+        match (args["badFloat"]) {
+            case ConstValue.IDENT(v) => @Expect(v, "1.2.3")
+            case _ => @Assert(false)
+        }
+    }
 }

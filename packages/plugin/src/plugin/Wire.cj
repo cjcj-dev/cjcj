@@ -73,8 +73,12 @@ func readSpan(j: PluginJson): Span {
 private func constant(j: PluginJson): ConstValue {
     match (str(j, "kind")) {
         case "bool" => ConstValue.BOOL(str(j, "value") == "true")
-        case "int" => ConstValue.INT(Int64.parse(str(j, "value")))
-        case "float" => ConstValue.FLOAT(Float64.parse(str(j, "value")))
+        case "int" =>
+            let raw = str(j, "value")
+            try { ConstValue.INT(Int64.parse(raw)) } catch (_: Exception) { ConstValue.IDENT(raw) }
+        case "float" =>
+            let raw = str(j, "value")
+            try { ConstValue.FLOAT(Float64.parse(raw)) } catch (_: Exception) { ConstValue.IDENT(raw) }
         case "string" => ConstValue.STRING(str(j, "value"))
         case "list" => ConstValue.LIST(j.list("items").toArray().map({ item => constant(item) }))
         case _ => ConstValue.IDENT(str(j, "value"))

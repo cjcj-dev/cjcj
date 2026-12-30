@@ -22,6 +22,9 @@ public class WasmRuntime {
     public let dataInf: UInt32
     public let dataNegInf: UInt32
     public let dataPanicMsg: UInt32
+    public let dataOverflowMsg: UInt32
+    public let dataOobMsg: UInt32
+    public let dataDivByZeroMsg: UInt32
 
     // Runtime functions
     public let fnAlloc: UInt32
@@ -49,6 +52,9 @@ public class WasmRuntime {
     public let fnPrintlnF64: UInt32
     public let fnPrintlnBool: UInt32
     public let fnPanicDefault: UInt32
+    public let fnPanicOverflow: UInt32
+    public let fnPanicOob: UInt32
+    public let fnPanicDivByZero: UInt32
 
     public init(mod: WasmModuleBuilder) {
         this.mod = mod
@@ -64,6 +70,9 @@ public class WasmRuntime {
         dataInf = mod.addData("Inf".toArray(), align: 1u32)
         dataNegInf = mod.addData("-Inf".toArray(), align: 1u32)
         dataPanicMsg = mod.addData("runtime panic".toArray(), align: 1u32)
+        dataOverflowMsg = mod.addData("OverflowException".toArray(), align: 1u32)
+        dataOobMsg = mod.addData("IndexOutOfBoundsException".toArray(), align: 1u32)
+        dataDivByZeroMsg = mod.addData("ArithmeticException".toArray(), align: 1u32)
 
         fnAlloc = emitAlloc(mod, gHeapPtr)
         fnRawArrayNew = emitRawArrayNew(mod, fnAlloc)
@@ -89,7 +98,10 @@ public class WasmRuntime {
         fnPrintlnI64 = emitPrintlnWrapped(mod, fnI64ToStr, fnStrPrintln, WASM_I64)
         fnPrintlnF64 = emitPrintlnWrapped(mod, fnF64ToStr, fnStrPrintln, WASM_F64)
         fnPrintlnBool = emitPrintlnWrapped(mod, fnBoolToStr, fnStrPrintln, WASM_I32)
-        fnPanicDefault = emitPanicDefault(mod, impPanic, dataPanicMsg)
+        fnPanicDefault = emitPanicWithMsg(mod, impPanic, dataPanicMsg, 13)
+        fnPanicOverflow = emitPanicWithMsg(mod, impPanic, dataOverflowMsg, 17)
+        fnPanicOob = emitPanicWithMsg(mod, impPanic, dataOobMsg, 25)
+        fnPanicDivByZero = emitPanicWithMsg(mod, impPanic, dataDivByZeroMsg, 19)
     }
 
     public func finalizeHeapBase(): Unit {
@@ -420,7 +432,7 @@ private func emitBoolToStr(mod: WasmModuleBuilder, fnStrNew: UInt32, dataTrue: U
     return idx
 }
 
-// $f64_to_str(v: f64) -> i32 (formats with up to 6 fractional digits)
+// $f64_to_str(v: f64) -> i32 (formats with 6 fractional digits for all finite Float64)
 private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UInt32,
     dataNaN: UInt32, dataInf: UInt32, dataNegInf: UInt32): UInt32 {
     let (idx, f) = mod.addFunc([WASM_F64], [WASM_I32])
@@ -428,10 +440,21 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     let lBuf = f.addLocal(WASM_I32)
     let lPos = f.addLocal(WASM_I32)
     let lV = f.addLocal(WASM_F64)
+    let lIntF = f.addLocal(WASM_F64)
     let lInt = f.addLocal(WASM_I64)
     let lFrac = f.addLocal(WASM_I64)
     let lTmp = f.addLocal(WASM_I32)
     let lNeg = f.addLocal(WASM_I32)
+    let lBits = f.addLocal(WASM_I64)
+    let lMant = f.addLocal(WASM_I64)
+    let lShift = f.addLocal(WASM_I32)
+    let lDigits = f.addLocal(WASM_I32)
+    let lNumDigits = f.addLocal(WASM_I32)
+    let lIdx = f.addLocal(WASM_I32)
+    let lCarry = f.addLocal(WASM_I32)
+    let lVal = f.addLocal(WASM_I32)
+    let lOut = f.addLocal(WASM_I32)
+    let lOutPos = f.addLocal(WASM_I32)
 
     // NaN check: v != v
     f.localGet(pV); f.localGet(pV); f.op(0x62u8) // f64.ne
@@ -458,13 +481,112 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     f.localGet(pV); f.localSet(lV)
     f.end()
 
-    // scaled = trunc(v * 1000000.0 + 0.5)
-    f.localGet(lV); f.f64Const(1000000.0); f.op(0xA2u8) // mul
-    f.f64Const(0.5); f.op(0xA0u8) // add
-    f.op(0xB0u8) // i64.trunc_f64_s
-    f.localTee(lInt)
-    f.i64Const(1000000); f.op(0x82u8); f.localSet(lFrac)
-    f.localGet(lInt); f.i64Const(1000000); f.op(0x80u8); f.localSet(lInt)
+    // Big-decimal path for magnitudes >= 2^63 (all IEEE-754 f64 >= 2^52 are exact integers).
+    f.localGet(lV); f.f64ConstBits(0x43E0000000000000u64); f.op(0x66u8) // f64.ge 2^63
+    f.ifOp()
+    f.localGet(lV); f.op(0xBDu8); f.localSet(lBits) // i64.reinterpret_f64
+    // shift = ((bits >> 52) & 0x7FF) - 1023 - 52
+    f.localGet(lBits); f.i64Const(52); f.op(0x88u8) // i64.shr_u
+    f.i64Const(0x7FF); f.op(0x83u8) // i64.and
+    f.op(0xA7u8) // i32.wrap_i64
+    f.i32Const(1075); f.op(0x6Bu8) // i32.sub (1023 + 52)
+    f.localSet(lShift)
+    // mant = (bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000
+    f.localGet(lBits); f.i64Const(0x000FFFFFFFFFFFFF); f.op(0x83u8)
+    f.i64Const(0x0010000000000000); f.op(0x84u8)
+    f.localSet(lMant)
+
+    f.i32Const(320); f.call(fnAlloc); f.localSet(lDigits)
+    f.i32Const(0); f.localSet(lNumDigits)
+    f.block(); f.loop()
+    f.localGet(lMant); f.op(0x50u8); f.brIf(1u32) // eqz
+    f.localGet(lDigits); f.localGet(lNumDigits); f.op(0x6Au8)
+    f.localGet(lMant); f.i64Const(10); f.op(0x82u8); f.op(0xA7u8)
+    f.i32Store8()
+    f.localGet(lMant); f.i64Const(10); f.op(0x80u8); f.localSet(lMant)
+    f.localGet(lNumDigits); f.i32Const(1); f.op(0x6Au8); f.localSet(lNumDigits)
+    f.br(0u32)
+    f.end(); f.end()
+
+    // Repeatedly double the decimal digit array lShift times
+    f.block(); f.loop()
+    f.localGet(lShift); f.i32Const(0); f.op(0x4Cu8); f.brIf(1u32) // le_s
+    f.i32Const(0); f.localSet(lCarry)
+    f.i32Const(0); f.localSet(lIdx)
+    f.block(); f.loop()
+    f.localGet(lIdx); f.localGet(lNumDigits); f.op(0x4Eu8); f.brIf(1u32) // ge_s
+    f.localGet(lDigits); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
+    f.i32Const(1); f.op(0x74u8) // shl 1
+    f.localGet(lCarry); f.op(0x6Au8); f.localSet(lVal)
+    f.localGet(lVal); f.i32Const(10); f.op(0x4Eu8) // ge_s
+    f.ifOp()
+    f.localGet(lDigits); f.localGet(lIdx); f.op(0x6Au8)
+    f.localGet(lVal); f.i32Const(10); f.op(0x6Bu8)
+    f.i32Store8()
+    f.i32Const(1); f.localSet(lCarry)
+    f.elseOp()
+    f.localGet(lDigits); f.localGet(lIdx); f.op(0x6Au8)
+    f.localGet(lVal)
+    f.i32Store8()
+    f.i32Const(0); f.localSet(lCarry)
+    f.end()
+    f.localGet(lIdx); f.i32Const(1); f.op(0x6Au8); f.localSet(lIdx)
+    f.br(0u32)
+    f.end(); f.end()
+    f.localGet(lCarry)
+    f.ifOp()
+    f.localGet(lDigits); f.localGet(lNumDigits); f.op(0x6Au8)
+    f.localGet(lCarry); f.i32Store8()
+    f.localGet(lNumDigits); f.i32Const(1); f.op(0x6Au8); f.localSet(lNumDigits)
+    f.end()
+    f.localGet(lShift); f.i32Const(1); f.op(0x6Bu8); f.localSet(lShift)
+    f.br(0u32)
+    f.end(); f.end()
+
+    // Format [optional '-'] + digits[n-1..0] + ".000000"
+    f.localGet(lNumDigits); f.i32Const(8); f.op(0x6Au8); f.call(fnAlloc); f.localSet(lOut)
+    f.i32Const(0); f.localSet(lOutPos)
+    f.localGet(lNeg)
+    f.ifOp()
+    f.localGet(lOut); f.localGet(lOutPos); f.op(0x6Au8); f.i32Const(45); f.i32Store8()
+    f.localGet(lOutPos); f.i32Const(1); f.op(0x6Au8); f.localSet(lOutPos)
+    f.end()
+    f.localGet(lNumDigits); f.i32Const(1); f.op(0x6Bu8); f.localSet(lIdx)
+    f.block(); f.loop()
+    f.localGet(lIdx); f.i32Const(0); f.op(0x48u8); f.brIf(1u32) // lt_s
+    f.localGet(lOut); f.localGet(lOutPos); f.op(0x6Au8)
+    f.localGet(lDigits); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
+    f.i32Const(48); f.op(0x6Au8); f.i32Store8()
+    f.localGet(lOutPos); f.i32Const(1); f.op(0x6Au8); f.localSet(lOutPos)
+    f.localGet(lIdx); f.i32Const(1); f.op(0x6Bu8); f.localSet(lIdx)
+    f.br(0u32)
+    f.end(); f.end()
+    f.localGet(lOut); f.localGet(lOutPos); f.op(0x6Au8); f.i32Const(46); f.i32Store8()
+    f.localGet(lOutPos); f.i32Const(1); f.op(0x6Au8); f.localSet(lOutPos)
+    f.i32Const(0); f.localSet(lTmp)
+    f.block(); f.loop()
+    f.localGet(lTmp); f.i32Const(6); f.op(0x4Eu8); f.brIf(1u32)
+    f.localGet(lOut); f.localGet(lOutPos); f.op(0x6Au8); f.i32Const(48); f.i32Store8()
+    f.localGet(lOutPos); f.i32Const(1); f.op(0x6Au8); f.localSet(lOutPos)
+    f.localGet(lTmp); f.i32Const(1); f.op(0x6Au8); f.localSet(lTmp)
+    f.br(0u32)
+    f.end(); f.end()
+    f.localGet(lOut); f.localGet(lOutPos); f.call(fnStrNew); f.returnOp()
+    f.end()
+
+    // Normal path: 0 <= lV < 2^63. Split integer and fractional parts so
+    // multiplying fractional part by 1e6 never overflows i64.
+    f.localGet(lV); f.op(0x9Cu8); f.localTee(lIntF) // f64.floor
+    f.op(0xB1u8); f.localSet(lInt) // i64.trunc_f64_u
+    f.localGet(lV); f.localGet(lIntF); f.op(0xA1u8) // f64.sub
+    f.f64Const(1000000.0); f.op(0xA2u8) // f64.mul
+    f.f64Const(0.5); f.op(0xA0u8) // f64.add
+    f.op(0xB1u8); f.localTee(lFrac) // i64.trunc_f64_u
+    f.i64Const(1000000); f.op(0x5Au8) // i64.ge_u
+    f.ifOp()
+    f.localGet(lFrac); f.i64Const(1000000); f.op(0x7Du8); f.localSet(lFrac)
+    f.localGet(lInt); f.i64Const(1); f.op(0x7Cu8); f.localSet(lInt)
+    f.end()
 
     f.i32Const(64); f.call(fnAlloc); f.localSet(lBuf)
     f.i32Const(64); f.localSet(lPos)
@@ -673,9 +795,9 @@ private func emitPrintlnWrapped(mod: WasmModuleBuilder, fnToStr: UInt32, fnStrPr
     return idx
 }
 
-private func emitPanicDefault(mod: WasmModuleBuilder, impPanic: UInt32, dataPanicMsg: UInt32): UInt32 {
+private func emitPanicWithMsg(mod: WasmModuleBuilder, impPanic: UInt32, dataMsg: UInt32, msgLen: Int32): UInt32 {
     let (idx, f) = mod.addFunc([], [])
-    f.i32Const(Int32(dataPanicMsg)); f.i32Const(13); f.call(impPanic)
+    f.i32Const(Int32(dataMsg)); f.i32Const(msgLen); f.call(impPanic)
     f.unreachable()
     return idx
 }

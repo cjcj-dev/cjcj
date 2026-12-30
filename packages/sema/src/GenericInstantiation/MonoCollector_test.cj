@@ -92,6 +92,15 @@ class MonoCatalogTest {
         abstractFn.EnableAttr(Attribute.IMPORTED)
         abstractFn.funcBody = FuncBody()
 
+        let mutDefaultFn = FuncDecl()
+        mutDefaultFn.outerDecl = iface
+        mutDefaultFn.EnableAttr(Attribute.DEFAULT)
+        mutDefaultFn.EnableAttr(Attribute.MUT)
+        mutDefaultFn.EnableAttr(Attribute.IMPORTED)
+        let mutBody = FuncBody()
+        mutBody.body = Block()
+        mutDefaultFn.funcBody = mutBody
+
         let o2Opts = GlobalOptions()
         o2Opts.optimizationLevel = OptimizationLevel.O2
         let o2Policy = InstantiationPolicy(o2Opts)
@@ -100,6 +109,8 @@ class MonoCatalogTest {
         @Expect(o2Policy.RequireInstantiation(iface), false)
         @Expect(o2Policy.RequireInstantiation(abstractFn), false)
         @Expect(o2Policy.RequireInstantiation(defaultFn), true)
+        @Expect(o2Policy.RequireInstantiation(mutDefaultFn), false)
         @Expect(o0Policy.RequireInstantiation(defaultFn), false)
+        @Expect(o0Policy.RequireInstantiation(mutDefaultFn), false)
     }
 }

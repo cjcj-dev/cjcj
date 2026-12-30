@@ -651,6 +651,8 @@ private class JsonCursor {
                 if (esc == b'n') { out.add(b'\n') }
                 else if (esc == b'r') { out.add(b'\r') }
                 else if (esc == b't') { out.add(b'\t') }
+                else if (esc == b'b') { out.add(8u8) }
+                else if (esc == b'f') { out.add(12u8) }
                 else if (esc == b'"') { out.add(b'"') }
                 else if (esc == b'\\') { out.add(b'\\') }
                 else if (esc == b'/') { out.add(b'/') }

@@ -22,12 +22,33 @@ func PluginLocation(sm: SourceManager, node: Node): String {
         ("endCol", max(q.column, 0).toString())])
 }
 
+private func SanitizeNumericLiteral(raw: String, isFloat: Bool): String {
+    let cleaned = raw.replace("_", "")
+    if (isFloat) {
+        let isHex = cleaned.startsWith("0x") || cleaned.startsWith("0X")
+        for (suffix in ["f16", "f32", "f64"]) {
+            if (cleaned.endsWith(suffix)) {
+                let stem = cleaned[..cleaned.size - suffix.size]
+                if (!isHex || stem.contains("p") || stem.contains("P")) {
+                    return stem
+                }
+            }
+        }
+        return cleaned
+    }
+    for (suffix in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]) {
+        if (cleaned.endsWith(suffix)) {
+            return cleaned[..cleaned.size - suffix.size]
+        }
+    }
+    return cleaned
+}
+
 private func PluginConstant(name: String, expr: Expr): String {
     var kind = "ident"
     var value = expr.ToString()
     var items = "[]"
     if (let Some(lit) <- (expr as LitConstExpr)) {
-        value = lit.stringValue
         kind = match (lit.kind) {
             case LitConstKind.STRING => "string"
             case LitConstKind.BOOL => "bool"
@@ -35,13 +56,22 @@ private func PluginConstant(name: String, expr: Expr): String {
             case LitConstKind.FLOAT => "float"
             case _ => "ident"
         }
+        value = match (lit.kind) {
+            case LitConstKind.INTEGER => SanitizeNumericLiteral(lit.stringValue, false)
+            case LitConstKind.FLOAT => SanitizeNumericLiteral(lit.stringValue, true)
+            case _ => lit.stringValue
+        }
     } else if (let Some(u) <- (expr as UnaryExpr) && u.op == TokenKind.SUB &&
         (let Some(lit) <- u.expr.flatMap({ e => e as LitConstExpr }))) {
-        value = "-" + lit.stringValue
         kind = match (lit.kind) {
             case LitConstKind.INTEGER => "int"
             case LitConstKind.FLOAT => "float"
             case _ => "ident"
+        }
+        value = match (lit.kind) {
+            case LitConstKind.INTEGER => "-" + SanitizeNumericLiteral(lit.stringValue, false)
+            case LitConstKind.FLOAT => "-" + SanitizeNumericLiteral(lit.stringValue, true)
+            case _ => "-" + lit.stringValue
         }
     } else if (let Some(list) <- (expr as ArrayLit)) {
         kind = "list"
@@ -78,40 +108,67 @@ func PreservePluginAnnotations(sm: SourceManager, d: Decl): Unit {
     for (member in d.GetMemberDecls()) { PreservePluginAnnotations(sm, member) }
 }
 
-// Ty.String() also descends through children. Check the active path before
-// formatting anything, including signatures that have no TypeRef on the wire.
-private func CheckPluginType(t: Ty, limit: Int64): Unit {
-    if (!t.HasTypeChildren()) { return }
+// Reject true cycles (which would infinite-loop), while allowing deep non-cyclic
+// types to degrade into opaque truncated references instead of aborting hooks.
+private func CheckPluginTypeCycles(t: Ty): Bool {
+    if (!t.HasTypeChildren()) { return false }
     let path = HashSet<Int64>()
-    func visit(node: Ty): Unit {
-        if (path.size > limit) { throw IllegalArgumentException("plugin type nesting exceeds ${limit} levels") }
+    var exceedsDepth = false
+    func visit(node: Ty, depth: Int64): Unit {
         if (!node.HasTypeChildren()) { return }
         if (!path.add(node.objectId)) { throw IllegalArgumentException("cyclic plugin type: " + node.name) }
-        for (i in 0..node.TypeArgCount()) { visit(node.TypeArgAt(i)) }
-        if (let Some(u) <- (node as UnionTy)) { for (item in u.tys) { visit(item) } }
-        if (let Some(s) <- (node as IntersectionTy)) { for (item in s.tys) { visit(item) } }
+        if (depth >= 64) {
+            exceedsDepth = true
+            path.remove(node.objectId)
+            return
+        }
+        for (i in 0..node.TypeArgCount()) { visit(node.TypeArgAt(i), depth + 1) }
+        if (let Some(u) <- (node as UnionTy)) { for (item in u.tys) { visit(item, depth + 1) } }
+        if (let Some(s) <- (node as IntersectionTy)) { for (item in s.tys) { visit(item, depth + 1) } }
         path.remove(node.objectId)
     }
-    visit(t)
+    visit(t, 0)
+    exceedsDepth
+}
+
+private func SafePluginTypeName(t: Ty, depth: Int64, maxDepth: Int64): String {
+    if (!t.HasTypeChildren()) { return t.String() }
+    if (depth >= maxDepth) { return t.name + "<...>" }
+    if (t.TypeArgCount() == 0) { return t.String() }
+    let args = Array<String>(t.TypeArgCount(), { i => SafePluginTypeName(t.TypeArgAt(i), depth + 1, maxDepth) })
+    return t.name + "<" + String.join(args, delimiter: ", ") + ">"
 }
 
 func PluginSignature(t: Ty): String {
-    CheckPluginType(t, 64)
-    t.String()
+    let deep = CheckPluginTypeCycles(t)
+    if (deep) { SafePluginTypeName(t, 0, 64) } else { t.String() }
 }
 
-private func EncodePluginType(t: Ty): String {
-    let args = Array<String>(t.TypeArgCount(), { i => EncodePluginType(t.TypeArgAt(i)) })
-    JsonObject([("name", PluginQuote(t.String())), ("typeArgs", JsonArray(args)), ("isGeneric", t.HasGeneric().toString()),
-        ("mangledName", PluginQuote(Ty.GetDeclPtrOfTy(Some(t)).map({ decl => decl.mangledName }) ?? ""))])
+private func EncodePluginType(t: Ty, depth: Int64, maxDepth: Int64): String {
+    let mangled = Ty.GetDeclPtrOfTy(Some(t)).map({ decl => decl.mangledName }) ?? ""
+    if (depth >= maxDepth || !t.HasTypeChildren()) {
+        let display = if (depth >= maxDepth && t.HasTypeChildren()) {
+            SafePluginTypeName(t, 0, 12)
+        } else {
+            t.String()
+        }
+        return JsonObject([("name", PluginQuote(display)), ("typeArgs", "[]"),
+            ("isGeneric", t.HasGeneric().toString()), ("mangledName", PluginQuote(mangled))])
+    }
+    let args = Array<String>(t.TypeArgCount(), { i => EncodePluginType(t.TypeArgAt(i), depth + 1, maxDepth) })
+    let display = if (CheckPluginTypeCycles(t)) { SafePluginTypeName(t, 0, 64) } else { t.String() }
+    JsonObject([("name", PluginQuote(display)), ("typeArgs", JsonArray(args)), ("isGeneric", t.HasGeneric().toString()),
+        ("mangledName", PluginQuote(mangled))])
 }
 
 func PluginType(ty: Option<Ty>): String {
     let t = ty ?? return #"{ "name":"" }"#
     // The SDK accepts JSON depth 32. A parameter starts at depth 4, each
     // typeArgs array/object adds two levels, and leaf fields need one more.
-    CheckPluginType(t, 13)
-    EncodePluginType(t)
+    // Reject cyclic types, and emit an opaque truncated ref past depth 13 so
+    // unrelated deeply nested types never abort the plugin hook.
+    let _ = CheckPluginTypeCycles(t)
+    EncodePluginType(t, 0, 13)
 }
 
 func PluginMetadata(d: Decl): HashMap<String, String> {
@@ -277,7 +334,18 @@ func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: Plug
             case "decl" => AddPluginSource(ci, pkg, id, file, source)
             case "member" =>
                 let target = snapshot.decls[key]
-                AddPluginSource(ci, pkg, id, file, "extend " + target.identifier.Val() + " {\n" + source + "\n}")
+                let header = if (let Some(gen) <- target.GetGeneric() && !gen.typeParameters.isEmpty()) {
+                    let params = gen.ToString()
+                    let whereClause = if (gen.genericConstraints.isEmpty()) {
+                        ""
+                    } else {
+                        " where " + String.join(gen.genericConstraints.toArray().map({ c => c.ToString() }), delimiter: ", ")
+                    }
+                    "extend" + params + " " + target.identifier.Val() + params + whereClause
+                } else {
+                    "extend " + target.identifier.Val()
+                }
+                AddPluginSource(ci, pkg, id, file, header + " {\n" + source + "\n}")
             case "body" =>
                 let fn = (snapshot.decls[key] as FuncDecl) ?? throw IllegalArgumentException("expected function")
                 let body = if (source.trimAscii().startsWith("{")) { source } else { "{\n" + source + "\n}" }

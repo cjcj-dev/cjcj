@@ -1036,9 +1036,11 @@ main(): Int64 {{
 # FAMILY 3: Inline MTable/PIC (C1) + ThinLTO WPD (C7) + Generics
 # =============================================================================
 def gen_fam3_mtable_wpd(rng: random.Random, seed: int, forced_variant: Optional[str] = None) -> str:
-    variant = forced_variant if forced_variant is not None else rng.choice(["poly_hierarchy_pic", "generic_iface_extend", "closed_vs_open_wpd", "casts_and_match_type", "diamond_iface_default", "cold_new_subclass_pic", "lto_full_single_i64_arraybase"])
+    variant = forced_variant if forced_variant is not None else rng.choice(["poly_hierarchy_pic", "generic_iface_extend", "closed_vs_open_wpd", "casts_and_match_type", "diamond_iface_default", "cold_new_subclass_pic", "lto_full_single_i64_arraybase", "struct_iface_default_mut"])
     if variant == "lto_full_single_i64_arraybase":
         return _tpl_lto_full_single_i64_arraybase(rng, seed)
+    if variant == "struct_iface_default_mut":
+        return _tpl_struct_iface_default_mut(rng, seed)
     n_iters = rng.randint(15, 35)
     gc_mid = rng.choice([True, False])
 
@@ -2678,6 +2680,59 @@ main(): Int64 {{
 """
 
 
+def _tpl_struct_iface_default_mut(rng: random.Random, seed: int) -> str:
+    """Struct inheriting interface default mut func (generic interface & generic method) under -O2."""
+    step1 = rng.randint(1, 5)
+    step2 = rng.randint(7, 15)
+    iters = rng.randint(4, 9)
+    return COMMON_HEADER + f"""
+// Template: struct_iface_default_mut (seed={seed})
+// Attacks generic monomorphization bypassing ArenaVTable mutWrappers when a struct
+// inherits a default `mut func` from a generic interface or a generic `mut func<U>`
+// from a non-generic interface.
+interface Counter<T> {{
+    mut func bump(): T {{
+        this.inc()
+        return this.get()
+    }}
+    mut func inc(): Unit
+    func get(): T
+}}
+
+interface GenMutCounter {{
+    mut func bumpGen<U>(u: U): U {{
+        this.incBy()
+        return u
+    }}
+    mut func incBy(): Unit
+}}
+
+struct S <: Counter<Int64> & GenMutCounter {{
+    public var x: Int64
+    public init(x: Int64) {{ this.x = x }}
+    public mut func inc(): Unit {{ this.x += {step1} }}
+    public func get(): Int64 {{ return this.x }}
+    public mut func incBy(): Unit {{ this.x += {step2} }}
+}}
+
+main(): Int64 {{
+    let z = opaqueZero()
+    var s1 = S(z)
+    var s2 = S(z)
+    var h: Int64 = {seed}
+    var i: Int64 = 0
+    while (i < {iters}) {{
+        let r1 = s1.bump()
+        let r2 = s2.bumpGen<Int64>(i * 3 + 1)
+        h = mix(h, r1 * 17 + s1.x * 31 + r2 * 7 + s2.x * 13)
+        i += 1
+    }}
+    println("cp1=${{s1.x}} cp2=${{s2.x}} final=${{h}}")
+    return 0
+}}
+"""
+
+
 FAMILIES = {
     "fam1_pea_zero": (1, gen_fam1_pea_zero, True),
     "fam2_bce_barrier": (2, gen_fam2_bce_barrier, True),
@@ -2718,6 +2773,7 @@ ALL_TEMPLATES: List[Tuple[str, str, bool]] = [
     ("fam3_mtable_wpd", "diamond_iface_default", True),
     ("fam3_mtable_wpd", "cold_new_subclass_pic", True),
     ("fam3_mtable_wpd", "lto_full_single_i64_arraybase", True),
+    ("fam3_mtable_wpd", "struct_iface_default_mut", True),
     # Family 4: Scalar-Aggregate Register ABI + CJGCStatepoint + C8 Aggregate/Atomic (7)
     ("fam4_abi_statepoint", "mixed_struct_abi", True),
     ("fam4_abi_statepoint", "option_struct_gc", True),

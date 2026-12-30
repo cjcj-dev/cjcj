@@ -643,8 +643,14 @@ public class ArenaVTable {
                     let receiver = ArenaStripRefs(types, ArenaCallPayload(body, body.Payload(expr)).receiver)
                     if (!ArenaTypeIs(types, receiver, TypeKind.TYPE_STRUCT)) { continue }
                     let def = types.ReadType(receiver).defId
-                    let candidates = mutWrappers.get(def).flatMap({ table => table.get(body.ReadValue(callee).meta) }) ??
-                        continue
+                    let calleeId = body.ReadValue(callee).meta
+                    let table = mutWrappers.get(def) ?? continue
+                    var candidatesOpt = table.get(calleeId)
+                    if (candidatesOpt.isNone()) {
+                        let genericDecl = types.ReadFunction(calleeId).genericDecl
+                        if (genericDecl != ARENA_INVALID_ID) { candidatesOpt = table.get(genericDecl) }
+                    }
+                    let candidates = candidatesOpt ?? continue
                     if (let Some(wrapper) <- ResolveMutWrapper(body, expr, receiver, candidates)) {
                         body.ReplaceOperand(expr, 0, body.CreateValue(ARENA_FUNCTION,
                             types.ReadFunction(wrapper).signature, meta: wrapper))

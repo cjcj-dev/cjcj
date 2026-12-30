@@ -1,7 +1,9 @@
 package cjcj::frontend
 
 import cjcj::ast.{ClassDecl, ClassTy, File, FuncDecl, GenericParamDecl, GenericsTy, Package, SrcIdentifier, Ty, TypeKind}
+import cjcj::chir.{ARENA_LOCAL, ChirArenaPackage, ChirFuncArena, ChirTypeArena, ExprKind as ChirExprKind, FuncSlot}
 import cjcj::meta_transformation.*
+import cjcj::parse.Parser
 import std.collection.{ArrayList, HashMap}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -39,10 +41,10 @@ private func ProbePackage(name: String, probe: SignatureProbe): Package {
     pkg
 }
 
-private func ProtocolProbe(id: String, protocol: Int64, hook: (PluginJson) -> String): ProtocolPlugin {
+private func ProtocolProbe(id: String, protocol: Int64, hook: (PluginJson) -> String, stages!: Int64 = 3): ProtocolPlugin {
     ProtocolPlugin({ stage: String, json: Array<UInt8>, _: Array<UInt8> =>
         let reply = if (stage == "describe") {
-            "{\"id\":\"${id}\",\"version\":\"1\",\"abiVersion\":1,\"protocol\":${protocol},\"stages\":3}"
+            "{\"id\":\"${id}\",\"version\":\"1\",\"abiVersion\":1,\"protocol\":${protocol},\"stages\":${stages}}"
         } else { hook(PluginJsonReader(json).parse()) }
         (PluginJsonReader(reply.toArray()).parse(), Array<UInt8>())
     })
@@ -133,7 +135,10 @@ class CompilerPluginsTest {
             @Expect(arg.text("name"), "Generics-T")
             @Expect(arg.required("isGeneric").boolValue())
         }
-        @ExpectThrows[IllegalArgumentException](PluginType(Some(ClassTy("TooDeep", box, [ty]))))
+        let deepWire = "{\"declarations\":[{\"paramTypes\":[${PluginType(Some(ClassTy("TooDeep", box, [ty])))}]}]}"
+        var deepCur = PluginJsonReader(deepWire.toArray()).parse().list("declarations")[0].list("paramTypes")[0]
+        for (_ in 0..13) { deepCur = deepCur.list("typeArgs")[0] }
+        @Expect(deepCur.list("typeArgs").isEmpty())
         let cycle = ClassTy("Cycle", box, [leaf])
         cycle.typeArgs[0] = ClassTy("Other", box, [cycle])
         @ExpectThrows[IllegalArgumentException](PluginType(Some(cycle)))
@@ -191,5 +196,97 @@ class CompilerPluginsTest {
         let edit = record.fixes[0].edits[0]
         @Expect(edit.span.startCol, edit.span.endCol)
         @Expect(edit.replacement, "@Composable\n")
+    }
+
+    @TestCase
+    func pluginNumericLiteralsStripSuffixesAndUnderscores(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("numlit")
+        let sm = ci.GetSourceManager()
+        let src = "@Ann[1_000u32, -42i16, 1_2.5_0f32, 0x1.fp2, 0xFFu8, 0x1f]\npublic func sample(): Unit {}\n"
+        let fid = sm.AddSource("numlit.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        @Assert(ci.diag.GetErrorCount(), 0u64)
+        @Assert(file.decls.size, 1)
+        @Assert(file.decls[0].annotations.size, 1)
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+        let seenValues = ArrayList<String>()
+        ci.plugins.add(ProtocolProbe("numcheck", 2, { request =>
+            for (d in request.list("declarations")) {
+                if (d.text("name") == "sample") {
+                    for (arg in d.list("annotations")[0].list("args")) {
+                        seenValues.add(arg.text("kind") + ":" + arg.text("value"))
+                    }
+                }
+            }
+            "{}"
+        }), invocation.globalOptions)
+        @Assert(ci.plugins.parse(ci))
+        @Expect(seenValues.toArray(), ["int:1000", "int:-42", "float:12.50", "float:0x1.fp2", "int:0xFF", "int:0x1f"])
+    }
+
+    @TestCase
+    func addMemberOnGenericTypeEmitsGenericExtendHeader(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("genext")
+        let sm = ci.GetSourceManager()
+        let src = "class Box<T> where T <: ToString { public init() {} }\n"
+        let fid = sm.AddSource("genext.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+        ci.plugins.add(ProtocolProbe("genmember", 2, { request =>
+            var boxId = ""
+            for (d in request.list("declarations")) {
+                if (d.text("name") == "Box") { boxId = d.text("id") }
+            }
+            #"{"patches":[{"op":"member","id":""# + boxId + #"","value":"public func tag(): Int64 { 1 }"}]}"#
+        }), invocation.globalOptions)
+        @Assert(ci.plugins.parse(ci))
+        @Assert(pkg.files.size, 2)
+        let generatedSrc = sm.GetSource(pkg.files[1].begin.fileID).buffer
+        @Expect(generatedSrc.contains("extend<T> Box<T> where T <: ToString"))
+    }
+
+    @TestCase
+    func appendParamRejectsVirtualAndOverrideMethods(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("virtparam")
+        let sm = ci.GetSourceManager()
+        let src = "open class Base { public open func f(): Int64 { 1 } }\nclass Sub <: Base { public override func f(): Int64 { 2 } }\n"
+        let fid = sm.AddSource("virtparam.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+        let types = ChirTypeArena()
+        let arena = ChirArenaPackage(types, name: "virtparam")
+        let subCls = (file.decls[1] as ClassDecl).getOrThrow()
+        let subFn = (subCls.GetMemberDecls()[0] as FuncDecl).getOrThrow()
+        subFn.fullPackageName = "virtparam"
+        subFn.mangledName = "_CN9virtparam3Sub1fHv"
+        var frow = FuncSlot()
+        frow.name = types.strings.Intern("@" + subFn.mangledName)
+        frow.sourceName = types.strings.Intern("f")
+        frow.signature = types.GetFuncTy([], types.GetInt64Ty())
+        frow.defined = true
+        let fidChir = types.AddFunction(frow)
+        let body = ChirFuncArena(types, functionId: fidChir)
+        let g = body.CreateGroup()
+        let e = body.CreateBlock(g)
+        body.SetRootGroup(g); body.SetGroupEntry(g, e)
+        let ret = body.CreateValue(ARENA_LOCAL, types.GetInt64Ty())
+        body.SetGroupParameters(g, [], returnValue: ret)
+        body.AppendExpr(e, ChirExprKind.EXIT, [])
+        body.Freeze(verify: false)
+        arena.AddFunctionBody(fidChir, body)
+        let probe = ProtocolProbe("irprobe", 2, { _ =>
+            #"{"patches":[{"op":"param","id":""# + fidChir.toString() + #"","name":"$ctx","value":"Int64"}]}"#
+        }, stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT))
+        ci.plugins.add(probe, invocation.globalOptions)
+        @Expect(ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).isNone())
     }
 }
