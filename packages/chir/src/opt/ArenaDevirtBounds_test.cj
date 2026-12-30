@@ -232,4 +232,81 @@ class ArenaDevirtBoundsTest {
         @Expect(caller.Count(ExprKind.APPLY), 1)
         ExpectCall(caller, result, method)
     }
+
+    // When a devirtualized call targets a generic template whose package-local
+    // monomorphized instance already exists with matching concrete signature,
+    // devirtualization retargets directly to the monomorphized instance AND
+    // preserves the concrete receiver `thisType` in payload word 1 (including
+    // for TRY_APPLY with successor blocks).
+    @TestCase
+    func devirtualizationRetargetsExistingMonoAndPreservesThisType(): Unit {
+        let f = OptPackageFixture()
+        let tParam = f.types.InternGenericType("T", "mono.T")
+        let ifaceRaw = f.Nominal("BoxIface", interfaceDef: true)
+        let ifaceId = f.types.ReadType(ifaceRaw).defId
+        var ifaceRow = f.types.ReadDefinition(ifaceId)
+        ifaceRow.genericParams = f.types.StoreDeclarationIds([tParam])
+        let ifaceDef = f.types.GetClassTy(ifaceId, [tParam])
+        ifaceRow.typeId = ifaceDef
+        f.types.SetDefinition(ifaceId, ifaceRow)
+        let ifaceInt = f.types.GetClassTy(ifaceId, [f.int])
+        let slot = f.Decl("get", [ArenaOptRef(f.types, ifaceDef), f.int], tParam,
+            owner: ifaceId, attrs: ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.GENERIC))
+
+        let boxRaw = f.Nominal("Box", parents: [ifaceDef])
+        let boxId = f.types.ReadType(boxRaw).defId
+        var boxRow = f.types.ReadDefinition(boxId)
+        boxRow.genericParams = f.types.StoreDeclarationIds([tParam])
+        let boxDef = f.types.GetClassTy(boxId, [tParam])
+        boxRow.typeId = boxDef
+        f.types.SetDefinition(boxId, boxRow)
+        let boxInt = f.types.GetClassTy(boxId, [f.int])
+        let genericImpl = f.Decl("get", [ArenaOptRef(f.types, boxDef), f.int], tParam,
+            owner: boxId,
+            attrs: PUBLIC_FINAL | ArenaAttr(Attribute.GENERIC) | ArenaAttr(Attribute.IMPORTED))
+        f.Table(boxDef, ifaceDef, slot, genericImpl)
+
+        // Package-local monomorphized instance of genericImpl for Box<Int64>.
+        let monoImpl = f.Fn("get_Int64", params: [ArenaOptRef(f.types, boxInt), f.int], ret: f.int,
+            owner: boxId,
+            attrs: ArenaAttr(Attribute.GENERIC_INSTANTIATED) | ArenaAttr(Attribute.NO_INLINE))
+        var monoRow = f.types.ReadFunction(monoImpl.id)
+        monoRow.genericDecl = genericImpl
+        f.types.SetFunction(monoImpl.id, monoRow)
+        monoImpl.Exit(monoImpl.entry, args: [monoImpl.params[1]])
+        monoImpl.Verify()
+
+        // Case 1: ordinary INVOKE -> APPLY retargeted to monoImpl with thisType == boxInt.
+        let caller = f.Fn("caller", params: [ArenaOptRef(f.types, boxInt), f.int], ret: f.int)
+        let res = caller.Value(f.int)
+        caller.body.AppendExpr(caller.entry, ExprKind.INVOKE, [caller.Ref(slot), caller.params[0], caller.params[1]],
+            result: res, payload: [0u64, UInt64(ifaceInt), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        // Case 2: TRY_INVOKE -> TRY_APPLY retargeted to monoImpl with thisType == boxInt.
+        let tryCaller = f.Fn("tryCaller", params: [ArenaOptRef(f.types, boxInt), f.int], ret: f.int)
+        let normal = tryCaller.Block()
+        let unwind = tryCaller.Block()
+        let tryRes = tryCaller.Value(f.int)
+        tryCaller.body.AppendExpr(tryCaller.entry, ExprKind.TRY_INVOKE,
+            [tryCaller.Ref(slot), tryCaller.params[0], tryCaller.params[1], tryCaller.Target(normal), tryCaller.Target(unwind)],
+            result: tryRes, payload: [0u64, UInt64(ifaceInt), 0u64, 1u64, 0u64])
+        tryCaller.Exit(normal, args: [tryRes])
+        tryCaller.Exit(unwind, args: [tryRes])
+        tryCaller.Verify()
+
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 1, inlineFrozen: true, inlineDirect: false)
+        let callExpr = caller.body.ReadValue(res).defExpr
+        @Assert(ArenaKind(caller.body, callExpr), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(callExpr, 0)).meta, monoImpl.id)
+        @Expect(UInt32(ArenaOptWords(caller.body, callExpr)[1]), boxInt)
+        caller.Verify()
+
+        let tryCallExpr = tryCaller.body.ReadValue(tryRes).defExpr
+        @Assert(ArenaKind(tryCaller.body, tryCallExpr), ExprKind.TRY_APPLY)
+        @Expect(tryCaller.body.ReadValue(tryCaller.body.Operand(tryCallExpr, 0)).meta, monoImpl.id)
+        @Expect(UInt32(ArenaOptWords(tryCaller.body, tryCallExpr)[1]), boxInt)
+        tryCaller.Verify()
+    }
 }

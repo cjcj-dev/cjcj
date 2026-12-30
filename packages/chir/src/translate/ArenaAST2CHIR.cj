@@ -973,6 +973,11 @@ public class ArenaAST2CHIR {
         }
         // Sema may discover imported instances in worker-dependent order. Their
         // declarations reserve wire IDs before any function bodies are emitted.
+        if (!opts.freestanding) {
+            for (stdPkg in node.GetAllDependentStdPkgs()) {
+                inlinePackages.add(stdPkg)
+            }
+        }
         let instances = ArrayList<AstDecl>(clonedDecls)
         sort(instances, by: { a: AstDecl, b: AstDecl =>
             if (a.begin.fileID != b.begin.fileID) { return a.begin.fileID.compare(b.begin.fileID) }
@@ -1014,7 +1019,7 @@ public class ArenaAST2CHIR {
             for (item in registry.catalog.funcItems) {
                 if (registry.IsLoweredFunction(item)) {
                     let constEvalOnly = item.isConst && registry.useGenericSymbol.contains(item.mangledName)
-                    let fn = declarations.CreateMonoFunction(item, constEvalOnly)
+                    let fn = declarations.CreateMonoFunction(item, constEvalOnly, registry.manager)
                     registry.Register(item, fn)
                     registered.add((item, fn))
                 }

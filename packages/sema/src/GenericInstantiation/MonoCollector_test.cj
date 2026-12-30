@@ -4,6 +4,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
 import cjcj::mangle.BaseMangler
+import cjcj::option.{GlobalOptions, OptimizationLevel}
 import cjcj::sema.TypeManager
 
 @Test
@@ -69,5 +70,36 @@ class MonoCatalogTest {
         @Expect(catalog.FindNominal(decl, b).isNone())
         @Expect(catalog.Find(FuncDecl(), b).isNone())
         @Expect(catalog.Find(decl, TypeSubst([(u, integer), (t, boolean)])).isNone())
+    }
+
+    @TestCase
+    func interfaceDefaultMethodInstantiationPolicy(): Unit {
+        let iface = InterfaceDecl()
+        iface.EnableAttr(Attribute.GENERIC)
+        iface.EnableAttr(Attribute.IMPORTED)
+
+        let defaultFn = FuncDecl()
+        defaultFn.outerDecl = iface
+        defaultFn.EnableAttr(Attribute.DEFAULT)
+        defaultFn.EnableAttr(Attribute.IMPORTED)
+        let defaultBody = FuncBody()
+        defaultBody.body = Block()
+        defaultFn.funcBody = defaultBody
+
+        let abstractFn = FuncDecl()
+        abstractFn.outerDecl = iface
+        abstractFn.EnableAttr(Attribute.ABSTRACT)
+        abstractFn.EnableAttr(Attribute.IMPORTED)
+        abstractFn.funcBody = FuncBody()
+
+        let o2Opts = GlobalOptions()
+        o2Opts.optimizationLevel = OptimizationLevel.O2
+        let o2Policy = InstantiationPolicy(o2Opts)
+        let o0Policy = InstantiationPolicy()
+
+        @Expect(o2Policy.RequireInstantiation(iface), false)
+        @Expect(o2Policy.RequireInstantiation(abstractFn), false)
+        @Expect(o2Policy.RequireInstantiation(defaultFn), true)
+        @Expect(o0Policy.RequireInstantiation(defaultFn), false)
     }
 }

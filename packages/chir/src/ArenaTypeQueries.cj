@@ -401,6 +401,49 @@ public func ArenaExtensions(types: ChirTypeReader, ty: ChirTypeId): Array<DefId>
     })
 }
 
+// True when an extension's `where` bounds are already declared on the extended
+// nominal type's matching generic parameters, so every well-typed instantiation
+// of that nominal satisfies the extension unconditionally.
+public func ArenaExtensionBoundsImpliedByNominal(types: ChirTypeInterner, def: DefSlot): Bool {
+    let extTy = def.extendedType
+    if (extTy == ARENA_INVALID_ID) { return false }
+    let extRow = types.ReadType(extTy)
+    if (extRow.defId == ARENA_INVALID_ID) { return false }
+    let targetDef = types.ReadDefinition(extRow.defId)
+    if (targetDef.genericParams.len == 0 || extRow.argLen != targetDef.genericParams.len) { return false }
+    let extToTarget = HashMap<ChirTypeId, ChirTypeId>()
+    for (i in 0..extRow.argLen) {
+        let arg = types.TypeArgument(extTy, i)
+        let targetParam = types.DeclarationIdAt(targetDef.genericParams, i)
+        if (arg == ARENA_INVALID_ID || targetParam == ARENA_INVALID_ID ||
+            !ArenaOptKind(types, arg, TypeKind.TYPE_GENERIC) || extToTarget.contains(arg)) {
+            return false
+        }
+        extToTarget[arg] = targetParam
+    }
+    for (i in 0..def.genericParams.len) {
+        let binder = types.DeclarationIdAt(def.genericParams, i)
+        if (binder == ARENA_INVALID_ID) { return false }
+        let binderRow = types.ReadType(binder)
+        if (binderRow.auxLen == 0) { continue }
+        let targetParam = extToTarget.get(binder) ?? return false
+        let targetRow = types.ReadType(targetParam)
+        if (targetRow.auxLen == 0) { return false }
+        for (j in 0..binderRow.auxLen) {
+            let expected = ArenaOptSubstitute(types, types.TypeAuxiliary(binder, j), extToTarget)
+            var found = false
+            for (k in 0..targetRow.auxLen) {
+                if (types.TypeAuxiliary(targetParam, k) == expected) {
+                    found = true
+                    break
+                }
+            }
+            if (!found) { return false }
+        }
+    }
+    return true
+}
+
 public func ArenaOptParents(types: ChirTypeInterner, id: ChirTypeId): ArrayList<ChirTypeId> {
     let parents = ArrayList<ChirTypeId>()
     let owner = DefOf(types, id)
@@ -413,6 +456,32 @@ public func ArenaOptParents(types: ChirTypeInterner, id: ChirTypeId): ArrayList<
     return parents
 }
 
+public func ArenaOptParentsWithUnconditionalExtends(types: ChirTypeInterner, id: ChirTypeId): ArrayList<ChirTypeId> {
+    let parents = ArenaOptParents(types, id)
+    let owner = DefOf(types, id)
+    if (owner == ARENA_INVALID_ID) { return parents }
+    for (extId in types.ExtendsOf(owner)) {
+        let extDef = types.ReadDefinition(extId)
+        if (extDef.extendedType == ARENA_INVALID_ID) { continue }
+        let extBindings = HashMap<ChirTypeId, ChirTypeId>()
+        if (!ArenaBindReceiver(types, extDef.extendedType, id, extBindings)) { continue }
+        var hasBounds = false
+        var allBound = true
+        for (i in 0..extDef.genericParams.len) {
+            let binder = types.DeclarationIdAt(extDef.genericParams, i)
+            if (binder == ARENA_INVALID_ID || !extBindings.contains(binder)) {
+                allBound = false
+                break
+            }
+            if (types.ReadType(binder).auxLen != 0) { hasBounds = true }
+        }
+        if (allBound && (!hasBounds || ArenaExtensionBoundsImpliedByNominal(types, extDef))) {
+            ArenaAppendInterfaces(types, extDef, extBindings, parents)
+        }
+    }
+    return parents
+}
+
 public func ArenaOptSubtype(types: ChirTypeInterner, child: ChirTypeId, parent: ChirTypeId): Bool {
     if (child == parent) { return child != ARENA_INVALID_ID }
     if (!ArenaOptKind(types, child, TypeKind.TYPE_CLASS) ||
@@ -420,7 +489,7 @@ public func ArenaOptSubtype(types: ChirTypeInterner, child: ChirTypeId, parent: 
     let seen = HashSet<ChirTypeId>([child])
     let work = ArrayList<ChirTypeId>([child])
     while (!work.isEmpty()) {
-        for (base in ArenaOptParents(types, work.remove(at: work.size - 1))) {
+        for (base in ArenaOptParentsWithUnconditionalExtends(types, work.remove(at: work.size - 1))) {
             if (base == parent) { return true }
             if (seen.add(base)) { work.add(base) }
         }

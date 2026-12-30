@@ -9,6 +9,7 @@ import cjcj::option.{CompileTarget, MockMode, OutputMode}
 
 private let MAX_INLINE_NODE_NUMBER: Int64 = 32
 private let MAX_AUTO_INLINE_NODE_NUMBER: Int64 = 48
+private let MAX_AUTO_GENERIC_MONO_NODE_NUMBER: Int64 = 256
 private let CPOINTER_NAME: String = "CPointer"
 
 private class InlineDecision {
@@ -137,8 +138,7 @@ private func ContainsInternalType(ty: Option<Ty>, automatic: Bool): Bool {
 }
 
 private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Option<String>,
-    checked: HashMap<FuncDecl, Bool>): VisitAction {
-    let budget = if (localPackage.isSome()) { MAX_AUTO_INLINE_NODE_NUMBER } else { MAX_INLINE_NODE_NUMBER }
+    budget: Int64, checked: HashMap<FuncDecl, Bool>): VisitAction {
     if (state.nodeNum >= budget) {
         state.result = false
         return VisitAction.STOP_NOW
@@ -207,6 +207,15 @@ private func CheckInlineBody(fd: FuncDecl, automatic: Bool, checked: HashMap<Fun
     if ((let Some(body) <- fd.funcBody) && body.body.isSome()) {
         let state = InlineDecision()
         let localPackage: Option<String> = if (automatic) { Some(fd.fullPackageName) } else { None }
+        let isPrivate = fd.TestAttr(Attribute.PRIVATE) ||
+            (fd.propDecl.map({ p => p.TestAttr(Attribute.PRIVATE) }) ?? false)
+        let budget = if (!automatic) {
+            MAX_INLINE_NODE_NUMBER
+        } else if (IsInDeclWithAttribute(fd, Attribute.GENERIC) && !isPrivate) {
+            MAX_AUTO_GENERIC_MONO_NODE_NUMBER
+        } else {
+            MAX_AUTO_INLINE_NODE_NUMBER
+        }
         let walker = Walker(body, localVisits: automatic, visitPre: { curNode: Node =>
             if (let Some(arg) <- (curNode as FuncArg)) {
                 if (arg.TestAttr(Attribute.HAS_INITIAL)) {
@@ -214,7 +223,7 @@ private func CheckInlineBody(fd: FuncDecl, automatic: Bool, checked: HashMap<Fun
                 }
             }
             if (let Some(expr) <- (curNode as Expr)) {
-                return CountNodeNumber(expr, state, localPackage, checked)
+                return CountNodeNumber(expr, state, localPackage, budget, checked)
             } else if ((let Some(typeNode) <- (curNode as Type)) && (let Some(ty) <- typeNode.GetTy())) {
                 if (ContainsInternalType(ty, automatic)) {
                     state.result = false

@@ -4,6 +4,7 @@ import cjcj::chir.*
 import cjcj::ast.{IsExternalForeign, Node as AstNode, FuncTy as AstFuncTy}
 import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
 import cjcj::ast.{ASTMode, GetReceiverMode, HasLocalModifier, MonoItem}
+import cjcj::sema.TypeManager
 import cjcj::ast.TokenKind as SourceTokenKind
 import cjcj::option.GlobalOptions
 import cjcj::option.OSType
@@ -293,9 +294,17 @@ struct DeclTranslator {
         arena.wireMetadata.funcs[fn] = WithAnnotations(arena, extra, annos.toArray())
     }
 
-    func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool): FuncId {
+    func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool, typeManager: TypeManager): FuncId {
         let decl = driver.RequireFuncDecl(item.genericDecl)
-        let receiver = item.ownerMono.map({ owner => driver.chirType.TranslateType(owner.instTy) })
+        let receiver: Option<ChirTypeId> = if (let Some(owner) <- item.ownerMono) {
+            Some(driver.chirType.TranslateType(owner.instTy))
+        } else if ((let Some(outer) <- decl.outerDecl) && outer.astKind == ASTKind.INTERFACE_DECL &&
+            outer.GetGeneric().isSome() && (let Some(outerTy) <- outer.GetTy())) {
+            let instOuter = typeManager.GetInstantiatedTy(outerTy, item.subst)
+            Some(driver.chirType.TranslateType(instOuter))
+        } else {
+            None
+        }
         let sig = AdjustFuncType(decl, driver.RequireFuncType(driver.chirType.TranslateType(item.instTy)), receiver: receiver)
         let fn = driver.DeclareFunction(sig, item.mangledName, srcCodeIdentifier: EffectiveFunctionSrcIdentifier(decl),
             rawMangledName: item.mangledName, packageName: GetNameOfDefinedPackage(decl))
@@ -303,6 +312,10 @@ struct DeclTranslator {
         var attrs = FunctionAttrs(decl)
         if (item.isConst) { attrs.Enable(Attribute.CONST) }
         attrs.Disable(Attribute.GENERIC)
+        if (decl.outerDecl.map({ outer => outer.astKind == ASTKind.INTERFACE_DECL }) ?? false) {
+            attrs.Disable(Attribute.VIRTUAL)
+            attrs.Disable(Attribute.ABSTRACT)
+        }
         if (constEvalOnly) {
             // Detach the evaluation body with other imports after ConstEval, including at O0.
             attrs.Enable(Attribute.IMPORTED)

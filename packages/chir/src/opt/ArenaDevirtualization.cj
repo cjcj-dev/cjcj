@@ -675,7 +675,7 @@ class ArenaDispatchTables {
         while (!work.isEmpty()) {
             let current = work.remove(at: work.size - 1)
             if (Definition(current) == owner) { result.add(current); continue }
-            for (parent in ArenaOptParents(types, current)) {
+            for (parent in ArenaOptParentsWithUnconditionalExtends(types, current)) {
                 if (seen.add(parent)) { work.add(parent) }
             }
         }
@@ -877,12 +877,12 @@ public class ArenaDevirtualization {
             hadCandidates = true
             // Expand only in the late pass, after ordinary CHA and inlining.
             // Snapshot loop membership before splitting blocks for the guards.
+            let arms = ArrayList<ExprId>()
             if (inlineDirect && pkg.nativeTypeGuards) {
                 let body = pkg.GetBody(UInt32(i)).getOrThrow()
                 let caller = types.ReadFunction(UInt32(i))
                 if (!ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.CONST) &&
                     !ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.IMPORTED)) {
-                    let arms = ArrayList<ExprId>()
                     var guardSubtypes: Option<HashMap<UInt64, Bool>> = None
                     var arrayTypes: Option<ArenaLocalArrayElementTypes> = None
                     let hotSites = HashSet<ExprId>()
@@ -964,7 +964,6 @@ public class ArenaDevirtualization {
                         GuardDispatch(body, expr, targets, arms, exhaustive: exhaustive)
                     }
                     if (!arms.isEmpty()) {
-                        guarded.add((body, arms))
                         edits.add(all: arms)
                     }
                 }
@@ -974,15 +973,22 @@ public class ArenaDevirtualization {
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
             ArenaOptClearWirePredecessors(pkg, body)
             changedBodies.add(UInt32(i))
+            let armIndex = HashMap<ExprId, Int64>()
+            for (k in 0..arms.size) { armIndex[arms[k]] = k }
             let specialized = ArrayList<ExprId>()
             let direct = ArrayList<ExprId>()
             for (expr in edits) {
-                if (let Some(apply) <- frozen.Specialize(body, expr, tables)) {
+                if (let Some(monoApply) <- frozen.FindExistingMono(body, expr)) {
+                    if (let Some(k) <- armIndex.get(expr)) { arms[k] = monoApply }
+                    if (inlineDirect) { direct.add(monoApply) }
+                } else if (let Some(apply) <- frozen.Specialize(body, expr, tables)) {
+                    if (let Some(k) <- armIndex.get(expr)) { arms[k] = apply }
                     specialized.add(apply)
                 } else if (inlineDirect && pkg.GetBody(body.ReadValue(body.Operand(expr, 0)).meta).isSome()) {
                     direct.add(expr)
                 }
             }
+            if (!arms.isEmpty()) { guarded.add((body, arms)) }
             if (!specialized.isEmpty()) { callers.add((body, specialized)) }
             if (!direct.isEmpty()) { directCallers.add((body, direct)) }
         }
@@ -1042,7 +1048,12 @@ public class ArenaDevirtualization {
             }
             if (inlineDirect) {
                 changed += RevisitInlined(pkg, inliner, changedBodies, { body, sites =>
-                    Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns)
+                    let rawEdits = Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns)
+                    let rewritten = ArrayList<ExprId>(rawEdits.size)
+                    for (expr in rawEdits) {
+                        rewritten.add(frozen.FindExistingMono(body, expr) ?? expr)
+                    }
+                    rewritten
                 })
             }
         }
@@ -1491,7 +1502,8 @@ func ArenaDevirtImplOwnerApplies(types: ChirTypeArena, found: FuncId, receiver: 
 
 // A definition (vtable owner or implementation owner) applies to `receiver`
 // unconditionally when it is absent, not an extension, or an extension whose
-// pattern binds `receiver` with every binder bound and free of `where` bounds.
+// pattern binds `receiver` with every binder bound and either free of `where`
+// bounds or whose `where` bounds are already implied by the extended nominal.
 func ArenaDevirtOwnerApplies(types: ChirTypeArena, ownerDefId: DefId, receiver: ChirTypeId): Bool {
     if (ownerDefId == ARENA_INVALID_ID) { return true }
     let def = types.ReadDefinition(ownerDefId)
@@ -1499,12 +1511,14 @@ func ArenaDevirtOwnerApplies(types: ChirTypeArena, ownerDefId: DefId, receiver: 
     if (receiver == ARENA_INVALID_ID) { return false }
     let bindings = HashMap<ChirTypeId, ChirTypeId>()
     if (!ArenaOptBind(types, def.extendedType, receiver, bindings)) { return false }
+    var hasBounds = false
     for (i in 0..def.genericParams.len) {
         let binder = types.DeclarationIdAt(def.genericParams, i)
-        if (binder == ARENA_INVALID_ID || types.ReadType(binder).auxLen != 0 ||
+        if (binder == ARENA_INVALID_ID ||
             (bindings.get(binder) ?? ARENA_INVALID_ID) == ARENA_INVALID_ID) { return false }
+        if (types.ReadType(binder).auxLen != 0) { hasBounds = true }
     }
-    return true
+    return !hasBounds || ArenaExtensionBoundsImpliedByNominal(types, def)
 }
 
 private func ArenaDevirtConversion(types: ChirTypeArena, source: ChirTypeId, target: ChirTypeId): ExprKind {
@@ -1530,12 +1544,80 @@ private class ArenaFrozenInstances {
     private let types: ChirTypeArena
     private let imported: HashSet<FuncId>
     private let instances = HashMap<String, FuncId>()
+    private let monoByGeneric = HashMap<FuncId, ArrayList<FuncId>>()
     let functions = ArrayList<FuncId>()
 
     init(pkg: ChirArenaPackage) {
         this.pkg = pkg
         types = pkg.typeArena
         imported = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
+        for (id in 0u32..types.FunctionCount()) {
+            let row = types.ReadFunction(id)
+            if (!row.defined || row.genericDecl == ARENA_INVALID_ID || row.genericParams.len != 0 ||
+                !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.GENERIC_INSTANTIATED) ||
+                ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.IMPORTED) ||
+                pkg.GetBody(id).isNone()) {
+                continue
+            }
+            if (!monoByGeneric.contains(row.genericDecl)) {
+                monoByGeneric[row.genericDecl] = ArrayList<FuncId>()
+            }
+            monoByGeneric[row.genericDecl].add(id)
+        }
+    }
+
+    // Retarget a devirtualized concrete APPLY of a generic template directly to an
+    // existing package-local monomorphized instance when the concrete signature
+    // matches bit-for-bit. Only instance methods without method-level type params
+    // are matched so the concrete `this` type uniquely pins all owner type args.
+    func FindExistingMono(body: ChirFuncArena, expr: ExprId): Option<ExprId> {
+        let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return None }
+        let opCount = body.FirstSuccessor(expr)
+        if (opCount < 2) { return None }
+        let target = body.ReadValue(body.Operand(expr, 0)).meta
+        let candidates = monoByGeneric.get(target) ?? return None
+        let targetRow = types.ReadFunction(target)
+        if (targetRow.genericParams.len != 0 ||
+            ArenaOptAttr(targetRow.attrBits, targetRow.attrHigh, Attribute.STATIC)) {
+            return None
+        }
+        let resultVal = body.ReadExpr(expr).result
+        if (resultVal == ARENA_INVALID_ID) { return None }
+        let oldWords = ArenaOptWords(body, expr)
+        let origThisType = if (oldWords.size > 1) { UInt32(oldWords[1]) } else { ARENA_INVALID_ID }
+        let isSuperCall = if (oldWords.size > 2) { oldWords[2] } else { 0u64 }
+        let thisType = if (origThisType != ARENA_INVALID_ID && !ArenaOptGeneric(types, origThisType)) {
+            origThisType
+        } else {
+            let selfTy = body.ReadValue(body.Operand(expr, 1)).typeId
+            if (ArenaOptKind(types, selfTy, TypeKind.TYPE_REFTYPE)) { types.TypeArgument(selfTy, 0) } else { selfTy }
+        }
+        if (thisType == ARENA_INVALID_ID || ArenaOptGeneric(types, thisType)) { return None }
+        let expectedRet = body.ReadValue(resultVal).typeId
+        let expectedArgCount = Int64(opCount - 1)
+        for (instId in candidates) {
+            let instRow = types.ReadFunction(instId)
+            let sig = instRow.signature
+            if (sig == ARENA_INVALID_ID || !ArenaOptKind(types, sig, TypeKind.TYPE_FUNC)) { continue }
+            let paramCount = Int64(types.ReadType(sig).argLen) - 1
+            if (paramCount != expectedArgCount) { continue }
+            if (types.TypeArgument(sig, UInt32(paramCount)) != expectedRet) { continue }
+            var matched = true
+            for (i in 0..paramCount) {
+                if (types.TypeArgument(sig, UInt32(i)) != body.ReadValue(body.Operand(expr, UInt32(i + 1))).typeId) {
+                    matched = false
+                    break
+                }
+            }
+            if (!matched) { continue }
+            let argsAndTargets = ArenaOptOperands(body, expr)
+            body.Unfreeze()
+            argsAndTargets[0] = body.CreateValue(ARENA_FUNCTION, sig, meta: instId)
+            return Some(ArenaOptRewrite(body, expr, kind, argsAndTargets,
+                [0u64, UInt64(thisType), isSuperCall]))
+        }
+        return None
     }
 
     func Specialize(body: ChirFuncArena, expr: ExprId, tables: ArenaDispatchTables): Option<ExprId> {

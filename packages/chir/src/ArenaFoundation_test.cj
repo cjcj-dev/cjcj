@@ -807,4 +807,51 @@ class ArenaFoundationTest {
         @Expect(pkg.GetBody(fnId).getOrThrow().BlockCount(), 1u32)
         @Expect(clonedBody.BlockCount(), 2u32)
     }
+
+    @TestCase
+    func ExtensionBoundsImpliedByNominalAndUnconditionalParents(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        let boundIface = lookup.Nominal(isInterface: true)
+        let extraBound = lookup.Nominal(isInterface: true)
+        let targetIface = lookup.Nominal(params: [types.InternGenericType("I", "I")], isInterface: true)
+        let condIface = lookup.Nominal(params: [types.InternGenericType("C", "C")], isInterface: true)
+
+        let nomK = types.InternGenericType("nom.K", "K")
+        types.SetGenericBounds(nomK, [boundIface])
+        let nom = lookup.Nominal(params: [nomK])
+
+        // Extension whose bound matches the nominal's own bound is implied.
+        let impliedK = types.InternGenericType("implied.K", "K")
+        types.SetGenericBounds(impliedK, [boundIface])
+        let impliedPattern = ArenaOptSubstitute(types, nom, HashMap<ChirTypeId, ChirTypeId>([(nomK, impliedK)]))
+        let impliedExt = lookup.Extension(impliedPattern,
+            [types.GetClassTy(DefOf(types, targetIface), [impliedK])])
+        var impliedRow = types.ReadDefinition(impliedExt)
+        impliedRow.genericParams = types.StoreDeclarationIds([impliedK])
+        types.SetDefinition(impliedExt, impliedRow)
+
+        // Conditional extension adding a stricter bound must NOT be treated as implied.
+        let strictK = types.InternGenericType("strict.K", "K")
+        types.SetGenericBounds(strictK, [boundIface, extraBound])
+        let strictPattern = ArenaOptSubstitute(types, nom, HashMap<ChirTypeId, ChirTypeId>([(nomK, strictK)]))
+        let strictExt = lookup.Extension(strictPattern,
+            [types.GetClassTy(DefOf(types, condIface), [strictK])])
+        var strictRow = types.ReadDefinition(strictExt)
+        strictRow.genericParams = types.StoreDeclarationIds([strictK])
+        types.SetDefinition(strictExt, strictRow)
+
+        @Expect(ArenaExtensionBoundsImpliedByNominal(types, types.ReadDefinition(impliedExt)), true)
+        @Expect(ArenaExtensionBoundsImpliedByNominal(types, types.ReadDefinition(strictExt)), false)
+
+        let concreteArg = types.GetInt64Ty()
+        let concreteNom = ArenaOptSubstitute(types, nom, HashMap<ChirTypeId, ChirTypeId>([(nomK, concreteArg)]))
+        let expectedTarget = types.GetClassTy(DefOf(types, targetIface), [concreteArg])
+        let unexpectedCond = types.GetClassTy(DefOf(types, condIface), [concreteArg])
+        // Direct-only ArenaOptParents stays empty; unconditional-extends helper includes impliedExt only.
+        @Expect(ArenaOptParents(types, concreteNom).isEmpty(), true)
+        @Expect(ArenaOptParentsWithUnconditionalExtends(types, concreteNom).toArray(), [expectedTarget])
+        @Expect(ArenaOptSubtype(types, concreteNom, expectedTarget), true)
+        @Expect(ArenaOptSubtype(types, concreteNom, unexpectedCond), false)
+    }
 }

@@ -81,6 +81,11 @@ cl::opt<bool> CJWPDTypeTests(
              "function table loads for whole-program devirtualization"));
 } // namespace llvm
 
+static cl::opt<bool> EnableCJVTableOuterTIFastPath(
+    "enable-cj-vtable-outer-ti-fastpath", cl::init(true), cl::Hidden,
+    cl::desc("Inline concrete ExtensionData outer-TI fast path for class "
+             "vtable calls paired with CJ_MCC_GetMethodOuterTI"));
+
 namespace {
 
 const static StringRef ArithmeticExceptionMangleStr =
@@ -1429,8 +1434,157 @@ public:
                                                          ObjTypeMD),
                                FuncOffset});
     }
+    recordVTableOuterFastSite(CB, LI1, LI2, TI, CB->getArgOperand(3),
+                              CB->getArgOperand(2));
     CB->replaceAllUsesWith(Result);
     CB->eraseFromParent();
+  }
+
+  bool canUseVTableOuterFastPath(const Function &F) const {
+    if (!EnableCJVTableOuterTIFastPath || CangjieJIT ||
+        !DL.isLittleEndian() || DL.getPointerSize() != 8 ||
+        F.hasOptNone() || F.hasOptSize())
+      return false;
+    auto *ABI = mdconst::dyn_extract_or_null<ConstantInt>(
+        M.getModuleFlag("CJ.NativeRuntimeABI"));
+    return ABI && ABI->isOne();
+  }
+
+  static bool sameTIValue(Value *A, Value *B) {
+    Value *BaseA = A->stripPointerCasts();
+    Value *BaseB = B->stripPointerCasts();
+    if (BaseA == BaseB)
+      return true;
+    auto *LA = dyn_cast<LoadInst>(BaseA);
+    auto *LB = dyn_cast<LoadInst>(BaseB);
+    return LA && LB && LA->hasMetadata(LLVMContext::MD_invariant_load) &&
+           LB->hasMetadata(LLVMContext::MD_invariant_load) &&
+           LA->getPointerOperand()->stripPointerCasts() ==
+               LB->getPointerOperand()->stripPointerCasts();
+  }
+
+  void recordVTableOuterFastSite(CallBase *VTableCB, Value *ED,
+                                 Value *FuncTable, Value *TI, Value *IntroTI,
+                                 Value *FuncOffset) {
+    Function *F = VTableCB->getFunction();
+    if (!F || !canUseVTableOuterFastPath(*F))
+      return;
+    Value *BaseIntro = IntroTI->stripPointerCasts();
+    for (Instruction *Cur = VTableCB->getNextNode(); Cur;
+         Cur = Cur->getNextNode()) {
+      if (isa<DbgInfoIntrinsic>(Cur))
+        continue;
+      if (Cur->isAtomic() || Cur->isVolatile() || isa<FenceInst>(Cur))
+        break;
+      if (auto *Call = dyn_cast<CallInst>(Cur)) {
+        Function *Callee = Call->getCalledFunction();
+        if (!Callee)
+          break;
+        StringRef Name = Callee->getName();
+        if ((Call->getIntrinsicID() == Intrinsic::cj_get_method_outertype ||
+             Name == "CJ_MCC_GetMethodOuterTI") &&
+            Call->arg_size() == 3 && !Call->hasOperandBundles() &&
+            !Call->isMustTailCall() &&
+            sameTIValue(Call->getArgOperand(0), TI) &&
+            Call->getArgOperand(1)->stripPointerCasts() == BaseIntro &&
+            Call->getArgOperand(2) == FuncOffset) {
+          VTableOuterSites.push_back(
+              {Call, ED, FuncTable, TI, IntroTI, FuncOffset});
+          return;
+        }
+        // Keep scanning across benign metadata/VMT/VFE calls only.
+        if (Call->getIntrinsicID() == Intrinsic::cj_vfe_info ||
+            Name == "CJ_MCC_UpdateVMT" ||
+            Name == "CJ_MCC_GetOrCreateTypeInfo" ||
+            Name == "CJ_MCC_IsSubType" ||
+            Call->doesNotAccessMemory())
+          continue;
+        break;
+      }
+      if (isa<InvokeInst>(Cur))
+        break;
+    }
+  }
+
+  // Inline the concrete ExtensionData outer-TI fast path for a class virtual
+  // call whose ED and FuncTable were just loaded and updated by
+  // replaceGetVTableFunc. Mirrors rt_loader/type_info_manager.cj:
+  //   loaderGetMethodOuterTI(ti, itf, idx):
+  //     if ti == itf: return ti
+  //     if ed->argNum == 0 && (ed->flag & ED_FLAG_OUTER_TI_FAST_PATH) &&
+  //        idx < ed->funcTableSize:
+  //       entry = funcTable[funcTableSize + idx]
+  //       if entry != null: return entry
+  struct VTableOuterFastSite {
+    CallInst *OuterCall = nullptr;
+    Value *ED = nullptr;
+    Value *FuncTable = nullptr;
+    Value *TI = nullptr;
+    Value *IntroTI = nullptr;
+    Value *FuncOffset = nullptr;
+  };
+
+  void expandVTableOuterFastSite(const VTableOuterFastSite &Site) {
+    CallInst *OuterCall = Site.OuterCall;
+    if (!OuterCall || !OuterCall->getParent())
+      return;
+    // Lower the intrinsic to CJ_MCC_GetMethodOuterTI first if we ran in
+    // LowerAll mode where cj_get_method_outertype hasn't been lowered yet.
+    if (OuterCall->getIntrinsicID() == Intrinsic::cj_get_method_outertype)
+      replaceGetMethodOuterType(OuterCall);
+
+    BasicBlock *Head = OuterCall->getParent();
+    auto *Slow =
+        Head->splitBasicBlock(OuterCall->getIterator(), "vtable.outer.slow");
+    auto *Join = Slow->splitBasicBlock(OuterCall->getNextNode()->getIterator(),
+                                       "vtable.outer.join");
+    Head->getTerminator()->eraseFromParent();
+
+    IRBuilder<> B(Head);
+    B.SetCurrentDebugLocation(OuterCall->getDebugLoc());
+    auto *PtrTy = PointerType::get(C, 0);
+    auto *I32Ty = B.getInt32Ty();
+    auto *I64Ty = B.getInt64Ty();
+    auto *FastWeights = MDBuilder(C).createBranchWeights(1000, 1);
+
+    // ED layout (rt_loader/type_info.cj:65-74):
+    //   +0: u32 argNum (0 => concrete ExtensionData)
+    //   +4: u32 packed { u8 itfFlag, u8 flag (bit 0 = OUTER_TI_FAST_PATH),
+    //                    u16 funcTableSize }
+    Value *ArgNum = B.CreateLoad(I32Ty, Site.ED, "ed.argnum");
+    auto *WordLoad = B.CreateLoad(
+        I32Ty, B.CreateConstGEP1_64(B.getInt8Ty(), Site.ED, 4), "ed.word");
+    WordLoad->setAtomic(AtomicOrdering::Acquire);
+    Value *IsConcrete = B.CreateICmpEQ(ArgNum, B.getInt32(0));
+    Value *HasFastPath =
+        B.CreateICmpNE(B.CreateAnd(WordLoad, B.getInt32(0x100)), B.getInt32(0));
+    Value *FtSize =
+        B.CreateZExt(B.CreateLShr(WordLoad, B.getInt32(16)), I64Ty);
+    Value *InBounds = B.CreateICmpULT(Site.FuncOffset, FtSize);
+    Value *Ready = B.CreateAnd(B.CreateAnd(IsConcrete, HasFastPath), InBounds);
+
+    auto *LoadBB =
+        BasicBlock::Create(C, "vtable.outer.load", Head->getParent(), Slow);
+    B.CreateCondBr(Ready, LoadBB, Slow, FastWeights);
+
+    B.SetInsertPoint(LoadBB);
+    Value *SlotIdx = B.CreateAdd(FtSize, Site.FuncOffset);
+    Value *SlotPtr = B.CreateGEP(PtrTy, Site.FuncTable, SlotIdx);
+    Value *Entry = B.CreateLoad(PtrTy, SlotPtr, "ed.outer");
+    Value *NonNull = B.CreateIsNotNull(Entry);
+    auto *HitBB =
+        BasicBlock::Create(C, "vtable.outer.hit", Head->getParent(), Slow);
+    B.CreateCondBr(NonNull, HitBB, Slow, FastWeights);
+
+    B.SetInsertPoint(HitBB);
+    Value *SameTI = B.CreateICmpEQ(Site.TI, Site.IntroTI);
+    Value *FastOuter = B.CreateSelect(SameTI, Site.TI, Entry, "vtable.outer");
+    B.CreateBr(Join);
+
+    auto *Res = PHINode::Create(PtrTy, 2, "outer.ti", Join->begin());
+    OuterCall->replaceAllUsesWith(Res);
+    Res->addIncoming(OuterCall, Slow);
+    Res->addIncoming(FastOuter, HitBB);
   }
 
   // Only object-header lookups marked by InvokeImpl have a live, full
@@ -1682,6 +1836,9 @@ public:
   void finishAll() {
     replaceDivisionCheck();
     DivisionChecks.clear();
+    for (const auto &Site : VTableOuterSites)
+      expandVTableOuterFastSite(Site);
+    VTableOuterSites.clear();
   }
 
   void markLoweringDivisionCheck(CallBase *CI) { DivisionChecks.push_back(CI); }
@@ -1802,6 +1959,7 @@ private:
   const DataLayout &DL;
   std::optional<CJStructTypeGCInfo> StructGCInfo;
   SmallVector<CallBase *, 8> DivisionChecks;
+  SmallVector<VTableOuterFastSite, 8> VTableOuterSites;
   // map intrinsic to runtime API function type.
   DenseMap<StringRef, Function *> RTFuncMap;
 

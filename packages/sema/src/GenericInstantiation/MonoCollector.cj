@@ -720,9 +720,65 @@ private class MonoCollector {
         return None
     }
 
+    private func IsClosedConcreteReceiver(ty: Ty): Bool {
+        if (!Ty.IsTyCorrect(ty) || ty.HasGeneric() || ty.IsInterface()) { return false }
+        if (let Some(cls) <- (ty as ClassTy)) {
+            if (let Some(decl) <- cls.declPtr) {
+                return !decl.TestAnyAttr(Attribute.OPEN, Attribute.ABSTRACT)
+            }
+            return false
+        }
+        return true
+    }
+
+    private func CollectInterfaceDefaultMethod(ref: NameReferenceExpr, fn: FuncDecl, outer: Decl,
+        ctx: MonoBindings, matched: Option<Ty>, receiver: Option<Ty>): Unit {
+        if (!IsDefaultImplementation(fn) || !policy.RequireInstantiation(fn)) { return }
+        let base = receiver ?? return ()
+        if (!IsClosedConcreteReceiver(base)) { return }
+        let targetBase = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) {
+            matched.getOrThrow()
+        } else { base }
+        if (FindImplFuncForAbstractFunc(base, fn, targetBase).isSome()) { return }
+        let outerTy = GetDeclTy(outer) ?? return ()
+        let promoted = Promotion(tm).Promote(base, outerTy)
+        if (promoted.IsEmpty()) { return }
+        let ifaceTy = promoted.values[0]
+        if (!Ty.IsTyCorrect(ifaceTy) || ifaceTy.HasGeneric()) { return }
+        let mapping = GenerateTypeMapping(outer, tm.GetTypeArgs(ifaceTy))
+        if ((let Some(outerGeneric) <- outer.GetGeneric()) &&
+            mapping.entries.size != outerGeneric.typeParameters.size) {
+            return
+        }
+        let fnArgs = ArrayList<Ty>()
+        if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
+            for (ty in types) { fnArgs.add(ConcreteTy(ty, ctx)) }
+        }
+        let fnMapping = GenerateTypeMapping(fn, fnArgs)
+        if ((let Some(fnGeneric) <- fn.GetGeneric()) &&
+            fnMapping.entries.size != fnGeneric.typeParameters.size) {
+            return
+        }
+        for (i in 0..fnMapping.entries.size) {
+            mapping.Put(fnMapping.entries.KeyAt(i).value, fnMapping.entries.ValueAt(i))
+        }
+        for (i in 0..mapping.entries.size) {
+            if (mapping.entries.ValueAt(i).HasGeneric()) { return }
+        }
+        if (let Some(item) <- Register(fn, MonoBindings(mapping), None)) {
+            catalog.RecordCallee(ref, ctx.subst, item)
+        }
+    }
+
     private func CollectMember(ref: NameReferenceExpr, target: Decl, ctx: MonoBindings, matched: Option<Ty>,
         receiver: Option<Ty>): Unit {
         if ((let Some(outer) <- GetOuterStructDecl(target)) && outer.GetGeneric().isSome()) {
+            if (outer.astKind == ASTKind.INTERFACE_DECL) {
+                if (let Some(fn) <- (target as FuncDecl)) {
+                    CollectInterfaceDefaultMethod(ref, fn, outer, ctx, matched, receiver)
+                }
+                return
+            }
             var base = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) { matched } else { receiver }
             if (IsClassOrEnumConstructor(target)) {
                 // A constructor reference inside Box<A> can construct Box<B>. Its
