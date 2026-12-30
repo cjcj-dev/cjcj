@@ -1168,9 +1168,9 @@ extend ASTWriter {
             builder.AddU8(4, 0xffu8)
             return
         }
-        let anno2 = targets & 0x0180u16
+        let anno2 = targets & 0xff80u16
         if (anno2 != 0u16) {
-            builder.AddU8(6, UInt8(anno2 >> 7))
+            builder.AddU8(6, UInt8((anno2 >> 7) & 0xffu16))
             builder.AddU8(4, UInt8(targets & 0x007fu16))
             return
         }

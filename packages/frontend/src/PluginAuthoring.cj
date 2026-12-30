@@ -28,7 +28,9 @@ func SynthesizePluginEntry(ci: CompilerInstance): Bool {
             "main() { PluginRuntime.run(${entry}()) }"
         } else if (opts.outputMode == OutputMode.SHARED_LIB) {
             "@C\npublic func cjcj_plugin_v2_dispatch(request: CString): CString {\n" +
-                "    PluginRuntime.dispatchNative(${entry}(), request)\n}"
+                "    PluginRuntime.dispatchNative(${entry}(), request)\n}\n" +
+            "@C\npublic func cjcj_plugin_v2_free(ptr: CString): Unit {\n" +
+                "    PluginRuntime.freeNative(ptr)\n}"
         } else { continue }
         let header = if (pkg.fullPackageName == "default") { "" } else { "package ${pkg.fullPackageName}\n" }
         AddPluginSource(ci, pkg, "compiler", "entry.cj", header + "import cjcj.plugin.*\n" + source + "\n")

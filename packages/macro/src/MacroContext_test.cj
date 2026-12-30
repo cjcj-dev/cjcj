@@ -26,4 +26,25 @@ class MacroContextTest {
         nested.parentMacroCall = macroContextParent(fragment)
         @Expect(refEq(macroContextParent(nested).getOrThrow(), outer))
     }
+
+    @TestCase
+    func cjAstLexCombinesConsecutiveDoubleArrows(): Unit {
+        let code = "a >=> >=> b"
+        try (rawCode = unsafe { LibC.mallocCString(code) }.asResource()) {
+            let resPtr = unsafe { CJ_AST_Lex(CPointer<Unit>(), rawCode.value, code.size) }
+            @Assert(!resPtr.isNull())
+            let res = unsafe { resPtr.read() }
+            @Assert(!res.node.isNull())
+            let tokens = TokenSerialization.GetTokensFromNativeBuffer(unsafe { res.node + 4 })
+            let kinds = ArrayList<TokenKind>()
+            for (t in tokens where t.kind != TokenKind.END) {
+                kinds.add(t.kind)
+            }
+            @Expect(kinds.toArray(), [TokenKind.IDENTIFIER, TokenKind.GT, TokenKind.DOUBLE_ARROW,
+                TokenKind.GT, TokenKind.DOUBLE_ARROW, TokenKind.IDENTIFIER])
+            FreeCrtBytes(CPointer<Unit>(res.node))
+            FreeCrtBytes(CPointer<Unit>(res.eMsg.getChars()))
+            FreeCrtBytes(CPointer<Unit>(resPtr))
+        }
+    }
 }

@@ -81,6 +81,7 @@ private func WrapType(tyOpt: Option<Ty>): Option<Type> {
     var hasTypeAlias = false
     if (TypeKindIndex(ty.kind) <= TypeKindIndex(TypeKind.TYPE_BOOLEAN) && ty.kind != TypeKind.TYPE_NOTHING) {
         let primitive = PrimitiveType()
+        primitive.kind = ty.kind
         primitive.str = ty.String()
         primitive.SetTy(ty)
         primitive.EnableAttr(Attribute.IMPORTED)
@@ -89,13 +90,16 @@ private func WrapType(tyOpt: Option<Ty>): Option<Type> {
         return Some(primitive)
     } else if (let Some(funcTy) <- (ty as FuncTy)) {
         let funcType = FuncType()
-        for (paramTy in funcTy.paramTys) {
+        for (i in 0..funcTy.paramTys.size) {
+            let paramTy = funcTy.paramTys[i]
             let paramType = WrapType(Some(paramTy)).getOrThrow()
+            paramType.resolvedMode = funcTy.ParamMode(i)
             funcType.paramTypes.add(paramType)
             hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(paramType.aliasTy)
         }
         funcType.SetTy(ty)
         let retType = WrapType(Some(funcTy.retTy)).getOrThrow()
+        retType.resolvedMode = funcTy.retMode
         funcType.retType = Some(retType)
         hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(retType.aliasTy)
         funcType.EnableAttr(Attribute.IMPORTED)
@@ -127,6 +131,9 @@ private func UpdateType(astType: Option<Type>, loadedType: Type): Type {
     if (Ty.IsTyCorrect(loadedType.GetTy())) {
         existing.SetTy(loadedType.GetTy().getOrThrow())
         existing.EnableAttr(Attribute.IS_CHECK_VISITED)
+        if (existing.resolvedMode == ASTMode.NOT && loadedType.resolvedMode != ASTMode.NOT) {
+            existing.resolvedMode = loadedType.resolvedMode
+        }
         if (let Some(refType) <- (existing as RefType)) {
             refType.ref.target = loadedType.GetTarget()
         } else if (let Some(qualifiedType) <- (existing as QualifiedType)) {
@@ -406,9 +413,36 @@ extend CjoSignatureMaterializer {
             let funcBody = funcDecl.funcBody.getOrThrow()
             let nonGenericCtor = funcDecl.TestAttr(Attribute.CONSTRUCTOR) && funcBody.body.isNone()
             if (!nonGenericCtor) {
-                let loadedType = WrapType(Some(LoadType(declObj.GetInfoAsFuncInfo().getOrThrow()
-                    .GetFuncBody().getOrThrow().GetRetType()))).getOrThrow()
+                let fbObj = declObj.GetInfoAsFuncInfo().getOrThrow().GetFuncBody().getOrThrow()
+                let loadedType = WrapType(Some(LoadType(fbObj.GetRetType()))).getOrThrow()
+                let fbRetMode = ASTMode.FromWire(fbObj.GetRetMode())
+                loadedType.resolvedMode = if (fbRetMode != ASTMode.NOT) {
+                    fbRetMode
+                } else if (let Some(fty) <- (funcDecl.GetTy().flatMap({ t => t as FuncTy }))) {
+                    fty.retMode
+                } else {
+                    ASTMode.NOT
+                }
                 funcBody.retType = Some(UpdateType(funcBody.retType, loadedType))
+            }
+            if (let Some(fty) <- (funcDecl.GetTy().flatMap({ t => t as FuncTy })) && !funcBody.paramLists.isEmpty()) {
+                let params = funcBody.paramLists[0].params
+                for (i in 0..params.size where i < fty.paramTys.size) {
+                    let paramMode = if (params[i].resolvedMode != ASTMode.NOT) {
+                        params[i].resolvedMode
+                    } else {
+                        fty.ParamMode(i)
+                    }
+                    if (paramMode != ASTMode.NOT) {
+                        params[i].resolvedMode = paramMode
+                        if (params[i].typeNode.isNone()) {
+                            params[i].typeNode = WrapType(params[i].GetTy() ?? Some(fty.paramTys[i]))
+                        }
+                        if (let Some(paramTypeNode) <- params[i].typeNode && paramTypeNode.resolvedMode == ASTMode.NOT) {
+                            paramTypeNode.resolvedMode = paramMode
+                        }
+                    }
+                }
             }
             funcBody.SetTy(funcDecl.GetTy().getOrThrow())
             funcBody.resolvedMode = funcDecl.resolvedMode
@@ -477,8 +511,13 @@ extend CjoSignatureMaterializer {
             kind == MF_DECL_KIND_PROP_DECL) {
             let varDecl = (astDecl as VarDeclAbstract).getOrThrow()
             let declTy = astDecl.GetTy().getOrThrow()
-            if (varDecl.typeNode.isNone() && (declTy.HasAliasTy() || declTy.IsFunc())) {
+            if (varDecl.typeNode.isNone() &&
+                (declTy.HasAliasTy() || declTy.IsFunc() || varDecl.resolvedMode != ASTMode.NOT)) {
                 varDecl.typeNode = WrapType(Some(declTy))
+            }
+            if (let Some(typeNode) <- varDecl.typeNode && varDecl.resolvedMode != ASTMode.NOT &&
+                typeNode.resolvedMode == ASTMode.NOT) {
+                typeNode.resolvedMode = varDecl.resolvedMode
             }
         }
     }
@@ -563,13 +602,34 @@ extend CjoSignatureMaterializer {
             }
         } else if (kind == MF_EXPR_KIND_TRY_EXPR) {
             let tryExpr = (expr as TryExpr).getOrThrow()
-            let patterns = exprObj.GetInfoAsTryInfo().getOrThrow().GetPatterns().getOrThrow()
+            let tryInfo = exprObj.GetInfoAsTryInfo().getOrThrow()
+            let patterns = tryInfo.GetPatterns().getOrThrow()
             CJC_ASSERT(Int64(patterns.size()) == tryExpr.catchPatterns.size)
             var index: UInt32 = 0u32
             while (index < patterns.size()) {
                 LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
                     patterns.GetOffset(index)), tryExpr.catchPatterns[Int64(index)])
                 index++
+            }
+            if (let Some(handlerPatterns) <- tryInfo.GetHandlerPatterns()) {
+                var hIdx: UInt32 = 0u32
+                while (hIdx < handlerPatterns.size() && Int64(hIdx) < tryExpr.handlers.size) {
+                    if (let Some(pat) <- tryExpr.handlers[Int64(hIdx)].commandPattern) {
+                        LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
+                            handlerPatterns.GetOffset(hIdx)), pat)
+                    }
+                    hIdx++
+                }
+            }
+            if (let Some(handlerResTys) <- tryInfo.GetHandlerResultTys()) {
+                var hIdx: UInt32 = 0u32
+                while (hIdx < handlerResTys.size() && Int64(hIdx) < tryExpr.handlers.size) {
+                    let tyIdx = handlerResTys.GetUInt32(hIdx)
+                    if (tyIdx != 0u32) {
+                        tryExpr.handlers[Int64(hIdx)].commandResultTy = Some(LoadType(tyIdx))
+                    }
+                    hIdx++
+                }
             }
         } else if (kind == MF_EXPR_KIND_MATCH_EXPR) {
             let matchExpr = (expr as MatchExpr).getOrThrow()

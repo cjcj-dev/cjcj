@@ -58,11 +58,11 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
     ): TempFileInfo {
         let outputFileInfo = GetLinkOutputFileInfo(objFiles)
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+        tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
         tool.AppendArg("-o")
         tool.AppendArg(outputFileInfo.filePath)
         // C++: src/Driver/Toolchains/CJNATIVE/IOS_CJNATIVE.cpp:91-97
         if (driverOptions.IsLTOEnabled()) {
-            tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
             GenerateLinkOptionsForLTO(tool)
             if (!driverOptions.IsFullLTOEnabled()) {
                 tool.AppendArg("-cache_path_lto")
@@ -79,7 +79,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg("-pie")
         }
-        if (driverOptions.stripSymbolTable) {
+        if (driverOptions.stripSymbolTable && driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-install_name", GetOutputFileInfo(objFiles).filePath)
         }
         // ld64 never copies DWARF into the output; it emits a STABS debug map pointing at the input objects,

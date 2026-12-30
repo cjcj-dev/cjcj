@@ -1468,4 +1468,49 @@ main(args: Array<String>) {
             @Expect(diag.GetErrorCount() > 0)
         }
     }
+
+    @TestCase
+    func macroTokenModeStringPartsDoNotCollideAcrossIdenticalPositions(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        let t1 = Token(TokenKind.STRING_LITERAL, #""${a}""#, Position(0, 0, 0), Position(0, 0, 6))
+        let t2 = Token(TokenKind.STRING_LITERAL, #""${b}""#, Position(0, 0, 0), Position(0, 0, 6))
+        let lexer = Lexer([t1, Token(TokenKind.ADD, "+", Position(0, 0, 0), Position(0, 0, 1)), t2], diag, sm)
+        let parts1 = lexer.GetStrParts(t1)
+        let parts2 = lexer.GetStrParts(t2)
+        var joined1 = ""
+        for (p in parts1) { joined1 += p.value }
+        var joined2 = ""
+        for (p in parts2) { joined2 += p.value }
+        @Expect(joined1.contains("a"), true)
+        @Expect(joined2.contains("b"), true)
+        @Expect(joined2.contains("a"), false)
+    }
+
+    @TestCase
+    func readUTF8MultiBytesRejectsInvalidSequencesWithoutSwallowingQuote(): Unit {
+        // 1) Lead byte >= 0xF8 (5-byte flag), 2) codepoint > U+10FFFF (U+110000),
+        // 3) UTF-16 surrogate U+D800, 4) truncated 3-byte sequence right before closing quote.
+        let invalidCases: Array<Array<UInt8>> = [
+            [b'"', 0xF8u8, 0x88u8, 0x80u8, 0x80u8, b'"'],
+            [b'"', 0xF4u8, 0x90u8, 0x80u8, 0x80u8, b'"'],
+            [b'"', 0xEDu8, 0xA0u8, 0x80u8, b'"'],
+            [b'"', 0xE2u8, 0x82u8, b'"', b' ', b'+', b' ', b'1']
+        ]
+        for (i in 0..invalidCases.size) {
+            let diag = DiagnosticEngine()
+            let sm = SourceManager()
+            let raw = unsafe { String.fromUtf8Unchecked(invalidCases[i]) }
+            let lexer = Lexer(raw, diag, sm)
+            let tokens = lexer.GetTokens()
+            @Expect(diag.GetErrorCount() > 0)
+            if (i == 3) {
+                var sawPlus = false
+                for (tok in tokens) {
+                    if (tok.kind == TokenKind.ADD) { sawPlus = true }
+                }
+                @Expect(sawPlus, true)
+            }
+        }
+    }
 }

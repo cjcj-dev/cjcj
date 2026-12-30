@@ -1055,11 +1055,23 @@ extend CjoSignatureMaterializer {
             let anno1 = reader.U8Field(infoTable, 12, 0u8)
             let anno2 = reader.U8Field(infoTable, 16, 0u8)
             if (anno1 != 0u8 || anno2 != 0u8) {
-                let annotation = Annotation()
-                annotation.kind = AstAnnotationKind.ANNOTATION
+                var existing: Option<Annotation> = None
+                for (anno in parent.annotations) {
+                    if (anno.kind == AstAnnotationKind.ANNOTATION) {
+                        existing = Some(anno)
+                        break
+                    }
+                }
+                let annotation = if (let Some(found) <- existing) {
+                    found
+                } else {
+                    let created = Annotation()
+                    created.kind = AstAnnotationKind.ANNOTATION
+                    parent.annotations.add(created)
+                    created
+                }
                 LoadAnnoTargets(reader, infoTable, annotation)
                 annotation.runtimeVisible = reader.U8Field(infoTable, 14, 0u8) != 0u8
-                parent.annotations.add(annotation)
             }
         }
         let body = reader.VectorField(infoTable, 6)

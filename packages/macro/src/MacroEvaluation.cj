@@ -1288,6 +1288,12 @@ public class MacroEvaluation {
             return
         }
         if (!invocation.nodes.isEmpty()) {
+            if (tokenStartOffset > 0) {
+                let prefix = tokenListFromRange(inputTokens, 0, tokenStartOffset)
+                if (!prefix.isEmpty()) {
+                    invocation.nodes.add(TokenPart(prefix), at: 0)
+                }
+            }
             let rest = tokenListFromRange(inputTokens, startIndex.value, inputTokens.size)
             if (!rest.isEmpty()) {
                 invocation.nodes.add(TokenPart(rest))

@@ -39,4 +39,62 @@ class ASTDiffTest {
         @Expect(result.changedDecls.commons.contains(builtin), true)
         @Expect(result.changedDecls.commons.contains(globalAsm), true)
     }
+
+    @TestCase
+    func pollutionForChangedNonTypeDeclRunsBodyPollutionWhenSrcUseOrSigAlsoChanged(): Unit {
+        let callee = FuncDecl()
+        callee.identifier = SrcIdentifier("callee")
+        callee.rawMangleName = "p.callee"
+        let calleeBody = FuncBody()
+        calleeBody.body = Some(Block())
+        calleeBody.retType = Some(PrimitiveType(TypeKind.TYPE_UNIT))
+        callee.funcBody = Some(calleeBody)
+        let caller = FuncDecl()
+        caller.identifier = SrcIdentifier("caller")
+        caller.rawMangleName = "p.caller"
+        let callerBody = FuncBody()
+        callerBody.body = Some(Block())
+        caller.funcBody = Some(callerBody)
+
+        let mangled2Decl = RawMangled2DeclMap()
+        mangled2Decl[callee.rawMangleName] = callee
+        mangled2Decl[caller.rawMangleName] = caller
+
+        let chirOpt = OptEffectStrMap()
+        chirOpt[callee.rawMangleName] = HashSet<String>([caller.rawMangleName])
+
+        let analyzer = PollutionAnalyzer(ChangePollutedMap(), TypeMap(), mangled2Decl, chirOpt,
+            HashMap<RawMangledName, ArrayList<(ExtendDecl, Int64)>>())
+        // Both srcUse and body changed on callee -> PollutionForBodyChangedDecl MUST still run
+        // so CHIR-inlined callers are polluted!
+        analyzer.PollutionForChangedNonTypeDecl(CommonChange(callee, false, true, true))
+        @Expect(analyzer.GetPollutionResult().contains(caller), true)
+    }
+
+    @TestCase
+    func orderDiffGetAddedDeclsRecordsNestedMemberMangleName(): Unit {
+        let cls = ClassDecl()
+        cls.identifier = SrcIdentifier("Box")
+        cls.rawMangleName = "p.Box"
+        cls.body = ClassBody()
+
+        let propDecl = PropDecl()
+        propDecl.identifier = SrcIdentifier("val")
+        propDecl.rawMangleName = "p.Box.val"
+        let getter = FuncDecl()
+        getter.identifier = SrcIdentifier("get")
+        getter.rawMangleName = "p.Box.val.get"
+        getter.isConst = true
+        let getterBody = FuncBody()
+        getterBody.body = Some(Block())
+        getter.funcBody = Some(getterBody)
+        propDecl.getters.add(getter)
+        cls.body.getOrThrow().decls.add(propDecl)
+
+        let modified = ModifiedDecls()
+        modified.added.add(cls)
+        let added = OrderDiffCompare.GetAddedDecls(modified)
+        @Expect(added.contains("p.Box.val.get"), true)
+        @Expect(added.contains("p.Box"), false)
+    }
 }

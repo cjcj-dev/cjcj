@@ -67,7 +67,12 @@ extend CjoSignatureMaterializer {
             CJC_ASSERT(found.isSome())
             let info = decl.GetInfoAsClassInfo().getOrThrow()
             let annotation = found.getOrThrow()
-            annotation.target = UInt16(info.GetAnnoTargets())
+            let anno1 = info.GetAnnoTargets()
+            annotation.target = if (anno1 == 0xffu8) {
+                0xffffu16
+            } else {
+                (UInt16(info.GetAnnoTargets2()) << 7) | UInt16(anno1)
+            }
             annotation.runtimeVisible = info.GetRuntimeVisible()
         }
         if (let Some(generic) <- astDecl.GetGeneric()) {

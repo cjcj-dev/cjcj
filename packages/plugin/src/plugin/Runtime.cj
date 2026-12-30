@@ -3,8 +3,41 @@ package cjcj.plugin
 import std.collection.*
 import std.env.getStdOut
 
+const MAX_JSON_FRAME: Int64 = 16777216
+const MAX_BINARY_FRAME: Int64 = 268435456
+private const EINTR: Int32 = 4
+
 foreign {
     func read(fd: Int32, data: CPointer<UInt8>, n: UIntNative): IntNative
+}
+
+@When[os == "Linux" && env != "android"]
+foreign func __errno_location(): CPointer<Int32>
+
+@When[os == "Linux" && env != "android"]
+private func isReadInterrupted(): Bool {
+    return unsafe { __errno_location().read() } == EINTR
+}
+
+@When[os == "Linux" && env == "android"]
+foreign func __errno(): CPointer<Int32>
+
+@When[os == "Linux" && env == "android"]
+private func isReadInterrupted(): Bool {
+    return unsafe { __errno().read() } == EINTR
+}
+
+@When[os == "macOS" || os == "iOS"]
+foreign func __error(): CPointer<Int32>
+
+@When[os == "macOS" || os == "iOS"]
+private func isReadInterrupted(): Bool {
+    return unsafe { __error().read() } == EINTR
+}
+
+@When[os != "Linux" && os != "macOS" && os != "iOS"]
+private func isReadInterrupted(): Bool {
+    return false
 }
 
 private func readExactly(bytes: Array<UInt8>): Int64 {
@@ -13,17 +46,25 @@ private func readExactly(bytes: Array<UInt8>): Int64 {
         let handle = unsafe { acquireArrayRawData(bytes[pos..]) }
         let n = try { unsafe { read(0, handle.pointer, UIntNative(bytes.size - pos)) } }
             finally { unsafe { releaseArrayRawData(handle) } }
+        if (n < 0 && isReadInterrupted()) { continue }
         if (n <= 0) { break }
         pos += Int64(n)
     }
     return pos
 }
 
-private func readField(): Array<UInt8> {
-    let header = Array<UInt8>(4, repeat: 0)
-    if (readExactly(header) != 4) { throw IllegalArgumentException("missing length") }
+func decodeFieldLength(header: Array<UInt8>, maxSize: Int64): Int64 {
+    if (header.size != 4) { throw IllegalArgumentException("missing length") }
     var n = 0i64
     for (i in 0..4) { n += Int64(header[i]) << (i * 8) }
+    if (n < 0 || n > maxSize) { throw IllegalArgumentException("plugin frame too large") }
+    return n
+}
+
+private func readField(maxSize: Int64): Array<UInt8> {
+    let header = Array<UInt8>(4, repeat: 0)
+    if (readExactly(header) != 4) { throw IllegalArgumentException("missing length") }
+    let n = decodeFieldLength(header, maxSize)
     let field = Array<UInt8>(n, repeat: 0)
     if (n > 0 && readExactly(field) != n) { throw IllegalArgumentException("truncated input") }
     return field
@@ -38,19 +79,25 @@ private func writeField(bytes: Array<UInt8>): Unit {
 // relies on process lifetime, including when running as a WASI command.
 public class PluginRuntime {
     public static func run(plugin: CompilerPlugin): Unit {
-        let request = readField()
-        let _ = readField()
+        let request = readField(MAX_JSON_FRAME)
+        let _ = readField(MAX_BINARY_FRAME)
         writeField(dispatch(plugin, request).toArray())
         writeField([])
         getStdOut().flush()
     }
 
-    // The host owns the returned malloc allocation.
+    // The host releases the returned allocation via cjcj_plugin_v2_free (freeNative).
     public static func dispatchNative(plugin: CompilerPlugin, request: CString): CString {
         let reply = try { dispatch(plugin, request.toString().toArray()) } catch (e: Exception) {
             objectJson([("failure", PluginQuote(e.message))])
         }
         unsafe { LibC.mallocCString(reply) }
+    }
+
+    public static func freeNative(ptr: CString): Unit {
+        if (!ptr.isNull()) {
+            unsafe { LibC.free(ptr) }
+        }
     }
 
     static func dispatch(plugin: CompilerPlugin, data: Array<UInt8>): String {

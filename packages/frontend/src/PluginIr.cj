@@ -553,7 +553,7 @@ private class PluginBody {
             case "i32" => types.GetInt32Ty()
             case "i64" => types.GetInt64Ty()
             case "bool" => types.GetBoolTy()
-            case "string" => view.resolve("String")
+            case "string" => view.resolve("std.core.String")
             case _ => throw IllegalArgumentException("invalid IR expression")
         }
         let constant = match (op) {

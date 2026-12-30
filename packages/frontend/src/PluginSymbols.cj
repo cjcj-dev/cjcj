@@ -3,6 +3,7 @@ package cjcj::frontend
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::meta_transformation.PluginContext
+import cjcj::option.OSType
 import cjcj::parse.Parser
 import std.collection.*
 import std.convert.*
@@ -348,13 +349,29 @@ func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: Plug
                 AddPluginSource(ci, pkg, id, file, header + " {\n" + source + "\n}")
             case "body" =>
                 let fn = (snapshot.decls[key] as FuncDecl) ?? throw IllegalArgumentException("expected function")
+                let targetBody = fn.funcBody ??
+                    throw IllegalArgumentException("cannot replace body of function without body")
+                if (targetBody.body.isNone()) {
+                    throw IllegalArgumentException("cannot replace body of bodyless declaration")
+                }
                 let body = if (source.trimAscii().startsWith("{")) { source } else { "{\n" + source + "\n}" }
                 let text = "func placeholder() " + body
                 let sm = ci.GetSourceManager()
                 let fid = sm.AddSource("__plugins__/${pkg.fullPackageName}/${id}/${file}", text)
-                let ast = Parser(fid, text, ci.diag.AsBasicDiagnosticEngine(), sm).ParseTopLevel()
-                let dummy = (ast.decls[0] as FuncDecl).getOrThrow()
-                fn.funcBody.getOrThrow().body = dummy.funcBody.getOrThrow().body
+                let beforeErrors = ci.diag.GetErrorCount()
+                let parser = Parser(fid, text, ci.diag.AsBasicDiagnosticEngine(), sm)
+                    .EnableCustomAnno()
+                    .SetWasmJsInteropEnabled(ci.invocation.globalOptions.target.os == OSType.JS)
+                parser.SetCompileOptions(ci.invocation.globalOptions)
+                let ast = parser.ParseTopLevel()
+                if (ci.diag.GetErrorCount() != beforeErrors || ast.decls.isEmpty()) {
+                    throw IllegalArgumentException("failed to parse replacement body")
+                }
+                let dummy = (ast.decls[0] as FuncDecl) ??
+                    throw IllegalArgumentException("failed to parse replacement body")
+                let newBody = dummy.funcBody.flatMap({ b => b.body }) ??
+                    throw IllegalArgumentException("failed to parse replacement body")
+                targetBody.body = Some(newBody)
             case _ => throw IllegalArgumentException("invalid declaration edit")
         }
     }

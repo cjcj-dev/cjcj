@@ -1,5 +1,6 @@
 package cjcj::macro_pkg
 
+import std.collection.ArrayList
 import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -131,15 +132,23 @@ public class RuntimeTaskLifecycleTest {
             bytes.write(15, 0xa5u8)
             @Expect(bytes.read(0), 0x5au8)
             @Expect(bytes.read(15), 0xa5u8)
-            LibC.free(bytes)
         }
+        FreeCrtBytes(CPointer<Unit>(bytes))
         let parsed = AllocCrtParseRes()
         @Assert(!parsed.isNull())
         unsafe {
             parsed.write(ParseRes(CPointer<UInt8>(), CString(CPointer<UInt8>())))
             @Expect(parsed.read().node.isNull(), true)
-            LibC.free(parsed)
         }
+        FreeCrtBytes(CPointer<Unit>(parsed))
+        // Host-allocated token buffer (used by GetChildMessagesFromMacroContext -> recordMacroInfo)
+        let hostTokens = TokenSerialization.GetTokensBytesWithHead(
+            ArrayList<Token>([Token(TokenKind.IDENTIFIER, "x")]), useCrtAllocator: false)
+        @Assert(!hostTokens.isNull())
+        let decoded = TokenSerialization.GetTokensFromNativeBuffer(unsafe { hostTokens + 4 })
+        @Assert(decoded.size, 1)
+        @Expect(decoded[0].Value(), "x")
+        unsafe { LibC.free(hostTokens) }
     }
 
 }

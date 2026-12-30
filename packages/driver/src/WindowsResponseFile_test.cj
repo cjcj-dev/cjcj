@@ -23,8 +23,14 @@ class WindowsResponseFileTest {
         @Expect(WindowsLinkerNeedsResponseFile("c:\\SDK\\LD.LLD.EXE", 31999), false)
         @Expect(WindowsLinkerNeedsResponseFile("C:/SDK/LD.LLD.EXE", 32000), true)
         @Expect(WindowsLinkerNeedsResponseFile("ld.lld", 32767), true)
-        @Expect(WindowsLinkerNeedsResponseFile("ld64.lld.exe", 32767), false)
-        @Expect(WindowsLinkerNeedsResponseFile("llvm-ar.exe", 32767), false)
+        @Expect(WindowsLinkerNeedsResponseFile("ld64.lld", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("ld64.lld.exe", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("llvm-ar", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("llvm-ar.exe", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("wasm-ld", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("wasm-ld.exe", 32767), true)
+        @Expect(WindowsLinkerNeedsResponseFile("clang.exe", 32767), false)
+        @Expect(WindowsLinkerNeedsResponseFile("llvm-strip.exe", 32767), false)
     }
 
     @TestCase

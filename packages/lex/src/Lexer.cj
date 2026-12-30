@@ -529,9 +529,6 @@ public class Lexer {
 
     public func GetStrParts(t: Token): ArrayList<StringPart> {
         CJC_ASSERT(t.kind == TokenKind.STRING_LITERAL || t.kind == TokenKind.MULTILINE_STRING)
-        if (let Some(parts) <- stringPartsMap.get(stringPartKey(t.Begin()))) {
-            return parts
-        }
         if (!enableScan) {
             let multiLine = t.kind == TokenKind.MULTILINE_STRING
             let contentBegin = if (multiLine) {
@@ -540,8 +537,10 @@ public class Lexer {
                 t.Begin() + 1
             }
             let tempLexer = Lexer(t.Value(), diag, source, LexerConfig(posBase: contentBegin))
-            let parts = tempLexer.ScanTokenStringParts(multiLine)
-            stringPartsMap.add(stringPartKey(t.Begin()), parts)
+            tempLexer.SetEHEnabled(ehEnabled)
+            return tempLexer.ScanTokenStringParts(multiLine)
+        }
+        if (let Some(parts) <- stringPartsMap.get(stringPartKey(t.Begin()))) {
             return parts
         }
         CJC_ASSERT(false)
@@ -1068,6 +1067,14 @@ public class Lexer {
     }
 
     private func ReadUTF8CharFromMultiBytes(first: UInt8): Int64 {
+        if (first >= BYTE_5_FLAG) {
+            if (success) {
+                lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pCurrent), ToBinaryString(first))
+                success = false
+            }
+            pNext += 1
+            return ERROR_UTF8
+        }
         if (!CheckArraySize(2)) {
             return ERROR_UTF8
         }
@@ -1082,38 +1089,59 @@ public class Lexer {
                 return ERROR_UTF8
             }
             let byte3 = UInt32(getByte(pNext + 2))
-            let byte4 = UInt32(getByte(pNext + 3))
-            CheckIllegalUTF8InStringLiteral(byte3)
-            CheckIllegalUTF8InStringLiteral(byte4)
-            let ch = ((byte1 & LOW_3_BIT_MASK) << 18) | ((byte2 & LOW_6_BIT_MASK) << 12) |
-                ((byte3 & LOW_6_BIT_MASK) << 6) | (byte4 & LOW_6_BIT_MASK)
-            CheckUnsecureUnicodeValue(Int64(ch))
-            pNext += 4
-            if (ch < BYTE_4_BASE) {
+            if (CheckIllegalUTF8InStringLiteral(byte3)) {
+                pNext += if (byte3 < UInt32(BYTE_X_FLAG)) { 2 } else { 3 }
                 return ERROR_UTF8
             }
+            let byte4 = UInt32(getByte(pNext + 3))
+            if (CheckIllegalUTF8InStringLiteral(byte4)) {
+                pNext += if (byte4 < UInt32(BYTE_X_FLAG)) { 3 } else { 4 }
+                return ERROR_UTF8
+            }
+            let ch = ((byte1 & LOW_3_BIT_MASK) << 18) | ((byte2 & LOW_6_BIT_MASK) << 12) |
+                ((byte3 & LOW_6_BIT_MASK) << 6) | (byte4 & LOW_6_BIT_MASK)
+            pNext += 4
+            if (ch < BYTE_4_BASE || ch > UTF8_4_MAX) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pCurrent), ToBinaryString(first))
+                    success = false
+                }
+                return ERROR_UTF8
+            }
+            CheckUnsecureUnicodeValue(Int64(ch))
             return Int64(ch)
         } else if (first >= BYTE_3_FLAG) {
             if (!CheckArraySize(3)) {
                 return ERROR_UTF8
             }
             let byte3 = UInt32(getByte(pNext + 2))
-            CheckIllegalUTF8InStringLiteral(byte3)
-            let ch = ((byte1 & LOW_4_BIT_MASK) << 12) | ((byte2 & LOW_6_BIT_MASK) << 6) |
-                (byte3 & LOW_6_BIT_MASK)
-            CheckUnsecureUnicodeValue(Int64(ch))
-            pNext += 3
-            if (ch < BYTE_3_BASE) {
+            if (CheckIllegalUTF8InStringLiteral(byte3)) {
+                pNext += if (byte3 < UInt32(BYTE_X_FLAG)) { 2 } else { 3 }
                 return ERROR_UTF8
             }
+            let ch = ((byte1 & LOW_4_BIT_MASK) << 12) | ((byte2 & LOW_6_BIT_MASK) << 6) |
+                (byte3 & LOW_6_BIT_MASK)
+            pNext += 3
+            if (ch < BYTE_3_BASE || (ch >= 0xd800u32 && ch <= 0xdfffu32)) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pCurrent), ToBinaryString(first))
+                    success = false
+                }
+                return ERROR_UTF8
+            }
+            CheckUnsecureUnicodeValue(Int64(ch))
             return Int64(ch)
         } else {
             let ch = ((byte1 & LOW_5_BIT_MASK) << 6) | (byte2 & LOW_6_BIT_MASK)
-            CheckUnsecureUnicodeValue(Int64(ch))
             pNext += 2
             if (ch < BYTE_2_BASE) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pCurrent), ToBinaryString(first))
+                    success = false
+                }
                 return ERROR_UTF8
             }
+            CheckUnsecureUnicodeValue(Int64(ch))
             return Int64(ch)
         }
     }
@@ -1192,18 +1220,7 @@ public class Lexer {
             }
             return
         }
-        var decoded = ReadUTF8CharFromMultiBytes(first)
-        while (decoded == ERROR_UTF8 && pNext < bytes.size) {
-            let nextFirst = bytes[pNext]
-            if (nextFirst < BYTE_X_FLAG) {
-                pCurrent = pNext
-                pNext++
-                currentChar = ERROR_UTF8
-                return
-            }
-            decoded = ReadUTF8CharFromMultiBytes(nextFirst)
-        }
-        currentChar = decoded
+        currentChar = ReadUTF8CharFromMultiBytes(first)
     }
 
     private func Back(): Unit {

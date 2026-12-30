@@ -468,16 +468,31 @@ public class ASTCacheCalculator {
         return memoizedFiles[path]
     }
 
-    private static func FileRevisionFingerprint(file: File): UInt64 {
+    private func HashDeclForRevision(acc: UInt64, decl: Decl): UInt64 {
+        var result = ASTHasher.CombineHash(acc, UInt64(decl.hashCode()))
+        result = ASTHasher.CombineHash(result, ASTHasher.BodyHash(decl, srcInfo: srcInfo))
+        result = ASTHasher.CombineHash(result, ASTHasher.SigHash(decl))
+        result = ASTHasher.CombineHash(result, ASTHasher.SrcUseHash(decl))
+        let members = decl.GetMemberDeclPtrs()
+        result = ASTHasher.CombineHash(result, UInt64(members.size))
+        for (member in members) {
+            result = HashDeclForRevision(result, member)
+            for (nested in GetMembers(member)) {
+                result = HashDeclForRevision(result, nested)
+            }
+        }
+        return result
+    }
+
+    private func FileRevisionFingerprint(file: File): UInt64 {
         var result = ASTHasher.HashSpecs(file)
+        result = ASTHasher.CombineHash(result, UInt64(file.hashCode()))
         if (let Some(assembly) <- GlobalAsmFingerprint(file)) {
             result = ASTHasher.CombineHash(result, assembly)
         }
         for (decl in file.decls) {
             if (decl is GlobalAsmDecl) { continue }
-            result = ASTHasher.CombineHash(result, ASTHasher.HashDeclBody(Some(decl)))
-            result = ASTHasher.CombineHash(result, ASTHasher.SigHash(decl))
-            result = ASTHasher.CombineHash(result, ASTHasher.SrcUseHash(decl))
+            result = HashDeclForRevision(result, decl)
         }
         return ASTHasher.CombineHash(result, UInt64(file.decls.size))
     }

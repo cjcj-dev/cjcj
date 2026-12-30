@@ -284,6 +284,30 @@ class MachOCrossHostLinkTest {
             }
         }
     }
+
+    @TestCase
+    func StripAllExecutableOmitsInstallNameAndSetsLdLibraryPath(): Unit {
+        WithSdkRoot { root =>
+            for (target in AppleTargets()) {
+                for (mode in [OutputMode.EXECUTABLE, OutputMode.SHARED_LIB]) {
+                    WithAppleChain(root, target, OSType.LINUX,
+                        { o =>
+                            o.outputMode = mode
+                            o.stripSymbolTable = true
+                        },
+                        { chain, commands =>
+                            LinkOneObject(chain, "/sdk/llvm-strip")
+                            let linkTool = commands[0][0]
+                            let args = linkTool.GetArgs()
+                            let hasInstallName = ArgIndex(args, "-install_name") >= 0
+                            @Expect(hasInstallName, mode == OutputMode.SHARED_LIB)
+                            @Expect(linkTool.GetLdLibraryPath(),
+                                FileUtil.JoinPath(FileUtil.GetDirPath("/sdk/third_party/llvm/bin/ld64.lld"), "../lib"))
+                        })
+                }
+            }
+        }
+    }
 }
 
 @When[os == "Linux"]

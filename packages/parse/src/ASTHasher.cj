@@ -723,6 +723,8 @@ private class ASTHasherImpl {
     }
 
     private func HashTupleLit(te: TupleLit, whatTypeToHash!: Int64 = ALL): Unit {
+        HashExpr(te, whatTypeToHash: whatTypeToHash)
+        SuperHash(te.children.size, whatTypeToHash: whatTypeToHash)
         SuperHash(te.children, whatTypeToHash: whatTypeToHash)
     }
 

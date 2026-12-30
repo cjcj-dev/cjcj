@@ -4,6 +4,7 @@ import cjcj::ast.{ASTKindName, CallExpr, Decl, FuncDecl, MainDecl, MemberAccess,
     VisitAction, Walker}
 import cjcj::chir.{ArenaPhase5BWirePackage, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
+import cjcj::macro_pkg.FreeCrtBytes
 import cjcj::meta_transformation.*
 import cjcj::utils.FileUtil
 import std.collection.*
@@ -624,17 +625,24 @@ class ProtocolPlugin <: CompilerPlugin {
         send = { stage, json, bytes => runner.invoke(stage, json, bytes) }
     }
 
-    init(dispatch: CFunc<(CString) -> CString>) {
-        send = { _, json, _ => (CallNative(dispatch, json), Array<UInt8>()) }
+    init(dispatch: CFunc<(CString) -> CString>, release!: Option<CFunc<(CString) -> Unit>> = None) {
+        send = { _, json, _ => (CallNative(dispatch, json, release), Array<UInt8>()) }
     }
 
-    private static func CallNative(dispatch: CFunc<(CString) -> CString>, json: Array<UInt8>): PluginJson {
+    private static func CallNative(dispatch: CFunc<(CString) -> CString>, json: Array<UInt8>,
+        release: Option<CFunc<(CString) -> Unit>>): PluginJson {
         var reply = ""
         try (req = unsafe { LibC.mallocCString(String.fromUtf8(json)) }.asResource()) {
             let response = unsafe { dispatch(req.value) }
             if (response.isNull()) { throw IllegalStateException("null native response") }
-            try (result = response.asResource()) {
-                reply = result.value.toString()
+            try {
+                reply = response.toString()
+            } finally {
+                if (let Some(freeFn) <- release) {
+                    unsafe { freeFn(response) }
+                } else {
+                    FreeCrtBytes(CPointer<Unit>(response.getChars()))
+                }
             }
         }
         return PluginJsonReader(reply.toArray()).parse()

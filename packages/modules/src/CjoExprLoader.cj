@@ -404,14 +404,29 @@ extend CjoSignatureMaterializer {
         return pe
     }
 
-    // Mirrors ExprLoader.cpp:244-247 LoadResumeExpr. The serialized package format carries no
-    // additional ResumeExpr fields in this loader path.
+    // Mirrors ExprLoader.cpp:244-247 LoadResumeExpr, plus optional withExpr/throwingExpr operands.
     private func LoadFlatResumeExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ResumeExpr {
         let re = ResumeExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
             RecordExpr(exprIndex, re)
         }
         CreateAndLoadBasicInfo(reader, exprTable, re)
+        let operands = reader.VectorField(exprTable, 12)
+        if (operands >= 0) {
+            let len = reader.VectorLength(operands)
+            if (len >= 1) {
+                let withIdx = reader.VectorU32(operands, 0)
+                if (withIdx != 0u32) {
+                    re.withExpr = LoadFlatExpr(reader, withIdx)
+                }
+            }
+            if (len >= 2) {
+                let throwingIdx = reader.VectorU32(operands, 1)
+                if (throwingIdx != 0u32) {
+                    re.throwingExpr = LoadFlatExpr(reader, throwingIdx)
+                }
+            }
+        }
         re.EnableAttr(Attribute.IMPORTED)
         return re
     }
@@ -535,6 +550,44 @@ extend CjoSignatureMaterializer {
                     }
                     patternIdx++
                 }
+            }
+            let handlerPatterns = reader.VectorField(infoTable, Int64(MF_TRY_INFO_VT_HANDLER_PATTERNS))
+            let handlerBlocks = reader.VectorField(infoTable, Int64(MF_TRY_INFO_VT_HANDLER_BLOCKS))
+            let handlerCount = if (handlerPatterns >= 0) {
+                reader.VectorLength(handlerPatterns)
+            } else if (handlerBlocks >= 0) {
+                reader.VectorLength(handlerBlocks)
+            } else {
+                0
+            }
+            var handlerIdx: Int64 = 0
+            while (handlerIdx < handlerCount) {
+                let handler = Handler()
+                if (handlerPatterns >= 0 && handlerIdx < reader.VectorLength(handlerPatterns)) {
+                    handler.commandPattern = LoadFlatPattern(reader,
+                        reader.VectorOffsetElement(handlerPatterns, handlerIdx))
+                }
+                if (handlerBlocks >= 0 && handlerIdx < reader.VectorLength(handlerBlocks)) {
+                    let blkIdx = reader.VectorU32(handlerBlocks, handlerIdx)
+                    if (blkIdx != 0u32) {
+                        if (let Some(blkExpr) <- LoadFlatExprRaw(reader, blkIdx)) {
+                            if (let Some(blk) <- (blkExpr as Block)) {
+                                handler.block = Some(blk)
+                                Walker(blk, visitPre: { node: Node =>
+                                    if (let Some(nestedTry) <- (node as TryExpr) && !nestedTry.handlers.isEmpty()) {
+                                        return VisitAction.SKIP_CHILDREN
+                                    }
+                                    if (let Some(re) <- (node as ResumeExpr) && re.enclosing.isNone()) {
+                                        re.enclosing = Some(handler)
+                                    }
+                                    return VisitAction.WALK_CHILDREN
+                                }).Walk()
+                            }
+                        }
+                    }
+                }
+                te.handlers.add(handler)
+                handlerIdx++
             }
         }
         te.EnableAttr(Attribute.IMPORTED)

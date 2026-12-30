@@ -149,10 +149,10 @@ public open class Darwin_CJNATIVE <: MachO {
     ): TempFileInfo {
         let outputFileInfo = GetLinkOutputFileInfo(objFiles)
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+        tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
         tool.AppendArg("-o")
         tool.AppendArg(outputFileInfo.filePath)
         if (driverOptions.IsLTOEnabled()) {
-            tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
             GenerateLinkOptionsForLTO(tool)
             if (!driverOptions.IsFullLTOEnabled()) {
                 tool.AppendArg("-cache_path_lto")
@@ -166,7 +166,7 @@ public open class Darwin_CJNATIVE <: MachO {
         AppendCodeSignatureArgs(tool)
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
-        if (driverOptions.stripSymbolTable) {
+        if (driverOptions.stripSymbolTable && driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-install_name")
             tool.AppendArg(GetOutputFileInfo(objFiles).filePath)
         }

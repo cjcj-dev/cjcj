@@ -200,6 +200,37 @@ class ASTCacheCalculatorParallelTest {
         @Expect(calculator.ret.size, firstCache)
         @Expect(calculator.fileMap.size, 6)
     }
+
+    @TestCase
+    func repeatedWalkDetectsModifiedFunctionBodyAndReparsedFile(): Unit {
+        let pkg = Package("demo.rewalk")
+        let file1 = File()
+        file1.curPackage = pkg
+        file1.fileName = "f.cj"
+        file1.filePath = "demo.rewalk/f.cj"
+        let fn1 = makeSimpleFunc("f", file1, 1)
+        file1.decls.add(fn1)
+        pkg.files.add(file1)
+
+        let calc = ASTCacheCalculator(pkg, (false, false), jobs: 1)
+        calc.Walk()
+        let mangle = fn1.rawMangleName
+        let firstBodyHash = calc.ret[mangle].bodyHash
+        @Expect(refEq(calc.mangled2Decl[mangle], fn1), true)
+
+        // Replace with a freshly constructed File at the same path with modified body { 2 }.
+        let file2 = File()
+        file2.curPackage = pkg
+        file2.fileName = "f.cj"
+        file2.filePath = "demo.rewalk/f.cj"
+        let fn2 = makeSimpleFunc("f", file2, 2)
+        file2.decls.add(fn2)
+        pkg.files[0] = file2
+
+        calc.Walk()
+        @Expect(calc.ret[mangle].bodyHash != firstBodyHash, true)
+        @Expect(refEq(calc.mangled2Decl[mangle], fn2), true)
+    }
 }
 
 @Test

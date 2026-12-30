@@ -100,4 +100,17 @@ class PluginTest {
         @Assert(tr.typeArgs.size, 1)
         @Expect(tr.typeArgs[0].name, "Int64")
     }
+
+    @TestCase
+    func decodeFieldLengthRejectsOversizedFramesBeforeAllocation(): Unit {
+        @Expect(decodeFieldLength([0x10u8, 0x00u8, 0x00u8, 0x00u8], MAX_JSON_FRAME), 16)
+        var rejected = false
+        try {
+            let _ = decodeFieldLength([0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8], MAX_JSON_FRAME)
+        } catch (e: IllegalArgumentException) {
+            rejected = true
+            @Expect(e.message, "plugin frame too large")
+        }
+        @Expect(rejected, true)
+    }
 }

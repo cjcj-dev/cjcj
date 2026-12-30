@@ -18,7 +18,11 @@ func WindowsLinkerNeedsResponseFile(program: String, commandLength: Int64): Bool
     let normalized = program.replace("\\", "/")
     let start = (normalized.lastIndexOf("/") ?? -1) + 1
     let name = normalized[start..].toAsciiLower()
-    return commandLength >= WINDOWS_LINKER_RSP_THRESHOLD && (name == "ld.lld" || name == "ld.lld.exe")
+    return commandLength >= WINDOWS_LINKER_RSP_THRESHOLD &&
+        (name == "ld.lld" || name == "ld.lld.exe" ||
+            name == "llvm-ar" || name == "llvm-ar.exe" ||
+            name == "wasm-ld" || name == "wasm-ld.exe" ||
+            name == "ld64.lld" || name == "ld64.lld.exe")
 }
 
 // The Windows CRT treats a backslash literally unless it precedes a quote.

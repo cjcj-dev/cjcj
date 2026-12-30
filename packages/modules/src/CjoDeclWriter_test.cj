@@ -47,7 +47,9 @@ private class WriterTestServices <: CjoDiagnostics & CjoTypeManager {
     public func GetArrayTy(_: Ty, _: UInt64): ArrayTy { unexpected() }
     public func GetVArrayTy(_: Ty, _: Int64): VArrayTy { unexpected() }
     public func GetPointerTy(_: Ty): PointerTy { unexpected() }
-    public func GetClassTy(_: ClassDecl, _: Array<Ty>): ClassTy { unexpected() }
+    public func GetClassTy(decl: ClassDecl, typeArgs: Array<Ty>): ClassTy {
+        return ClassTy(decl.identifier.Val(), decl, typeArgs)
+    }
     public func GetClassThisTy(_: ClassDecl, _: Array<Ty>): ClassThisTy { unexpected() }
     public func GetInterfaceTy(_: InterfaceDecl, _: Array<Ty>): InterfaceTy { unexpected() }
     public func GetTypeAliasTy(_: TypeAliasDecl, _: Array<Ty>): TypeAliasTy { unexpected() }
@@ -480,7 +482,9 @@ class CjoRoundTripServices <: CjoDiagnostics & CjoTypeManager {
     public func GetArrayTy(_: Ty, _: UInt64): ArrayTy { unexpected() }
     public func GetVArrayTy(_: Ty, _: Int64): VArrayTy { unexpected() }
     public func GetPointerTy(_: Ty): PointerTy { unexpected() }
-    public func GetClassTy(_: ClassDecl, _: Array<Ty>): ClassTy { unexpected() }
+    public func GetClassTy(decl: ClassDecl, typeArgs: Array<Ty>): ClassTy {
+        return ClassTy(decl.identifier.Val(), decl, typeArgs)
+    }
     public func GetClassThisTy(_: ClassDecl, _: Array<Ty>): ClassThisTy { unexpected() }
     public func GetInterfaceTy(_: InterfaceDecl, _: Array<Ty>): InterfaceTy { unexpected() }
     public func GetTypeAliasTy(_: TypeAliasDecl, _: Array<Ty>): TypeAliasTy { unexpected() }

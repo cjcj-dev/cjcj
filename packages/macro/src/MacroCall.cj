@@ -538,7 +538,7 @@ public class MacroCall {
                 items.add(ItemInfo(key, TokenSerialization.GetTokensFromNativeBuffer(CPointer<UInt8>(value))))
             }
         } finally {
-            unsafe { LibC.free(value) }
+            FreeCrtBytes(value)
         }
     }
 
@@ -612,7 +612,8 @@ public class MacroCall {
                     }
                     valueRaw = CPointer<Unit>(valuePtr)
                 } else if (item.kind == ItemKind.TKS) {
-                    valueRaw = CPointer<Unit>(TokenSerialization.GetTokensBytesWithHead(item.tValue))
+                    valueRaw = CPointer<Unit>(TokenSerialization.GetTokensBytesWithHead(item.tValue,
+                        useCrtAllocator: false))
                 }
                 recordMacroInfo.add(valueRaw)
                 unsafe { vecPtr.write(j, valueRaw) }

@@ -704,9 +704,11 @@ public class PollutionAnalyzer {
         AddToPollutedDecls(change.decl)
         if (change.sig) {
             PollutionForSigChangedDecl(change.decl)
-        } else if (change.srcUse) {
+        }
+        if (change.srcUse) {
             PollutionForSrcUseChangedDecl(change.decl)
-        } else if (change.body) {
+        }
+        if (change.body) {
             PollutionForBodyChangedDecl(change.decl)
         }
         if (let Some(parent) <- change.decl.outerDecl) {

@@ -200,7 +200,7 @@ public class TokenSerialization {
         return out
     }
 
-    public static func GetTokensBytesWithHead(tokens: ArrayList<Token>): CPointer<UInt8> {
+    public static func GetTokensBytesWithHead(tokens: ArrayList<Token>, useCrtAllocator!: Bool = true): CPointer<UInt8> {
         if (tokens.isEmpty()) {
             return CPointer<UInt8>()
         }
@@ -210,7 +210,11 @@ public class TokenSerialization {
             Errorln("Memory Allocated Size is Not Valid.")
             return CPointer<UInt8>()
         }
-        let rawPtr = AllocCrtBytes(bufferSize)
+        let rawPtr = if (useCrtAllocator) {
+            AllocCrtBytes(bufferSize)
+        } else {
+            unsafe { LibC.malloc<UInt8>(count: bufferSize) }
+        }
         if (rawPtr.isNull()) {
             Errorln("Memory Allocation Failed.")
             return rawPtr

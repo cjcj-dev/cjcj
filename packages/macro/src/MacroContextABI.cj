@@ -43,35 +43,78 @@ private func GetMacroOptions(fptr: CPointer<Unit>): CompilerGlobalOptions {
 private let crtMallocLock = Mutex()
 @When[os == "Windows"]
 private var cachedCrtMalloc = CPointer<Unit>()
+@When[os == "Windows"]
+private var cachedCrtFree = CPointer<Unit>()
 
 // Buffers returned across the Windows host-dispatch ABI to libcangjie-std-ast.dll
 // are freed by std.ast via unwrapped msvcrt.dll!free(). Allocate them directly
 // from msvcrt.dll!malloc so they match even when cjcj-stage1.exe wraps malloc
 // with libmimalloc.dll (cjc_mimalloc_win_shim.c).
 @When[os == "Windows"]
+private func GetWindowsCrtSymbol(symbol: String): CPointer<Unit> {
+    var fnPtr = CPointer<Unit>()
+    try (dllName = unsafe { LibC.mallocCString("msvcrt.dll") }.asResource(),
+        symName = unsafe { LibC.mallocCString(symbol) }.asResource()) {
+        var modHandle = unsafe { GetModuleHandleA(dllName.value) }
+        if (modHandle.isNull()) {
+            modHandle = unsafe { LoadLibraryA(dllName.value) }
+        }
+        if (!modHandle.isNull()) {
+            fnPtr = unsafe { GetProcAddress(modHandle, symName.value) }
+        }
+    } catch (_: Exception) {
+        fnPtr = CPointer<Unit>()
+    }
+    return fnPtr
+}
+
+@When[os == "Windows"]
 private func GetWindowsCrtMalloc(): CPointer<Unit> {
     synchronized(crtMallocLock) {
         if (!cachedCrtMalloc.isNull()) {
             return cachedCrtMalloc
         }
-        var fnPtr = CPointer<Unit>()
-        try (dllName = unsafe { LibC.mallocCString("msvcrt.dll") }.asResource(),
-            symName = unsafe { LibC.mallocCString("malloc") }.asResource()) {
-            var modHandle = unsafe { GetModuleHandleA(dllName.value) }
-            if (modHandle.isNull()) {
-                modHandle = unsafe { LoadLibraryA(dllName.value) }
-            }
-            if (!modHandle.isNull()) {
-                fnPtr = unsafe { GetProcAddress(modHandle, symName.value) }
-            }
-        } catch (_: Exception) {
-            fnPtr = CPointer<Unit>()
-        }
+        let fnPtr = GetWindowsCrtSymbol("malloc")
         if (!fnPtr.isNull()) {
             cachedCrtMalloc = fnPtr
         }
         return fnPtr
     }
+}
+
+@When[os == "Windows"]
+private func GetWindowsCrtFree(): CPointer<Unit> {
+    synchronized(crtMallocLock) {
+        if (!cachedCrtFree.isNull()) {
+            return cachedCrtFree
+        }
+        let fnPtr = GetWindowsCrtSymbol("free")
+        if (!fnPtr.isNull()) {
+            cachedCrtFree = fnPtr
+        }
+        return fnPtr
+    }
+}
+
+@When[os == "Windows"]
+public func FreeCrtBytes(ptr: CPointer<Unit>): Unit {
+    if (ptr.isNull()) {
+        return
+    }
+    let freePtr = GetWindowsCrtFree()
+    if (!freePtr.isNull()) {
+        unsafe { CFunc<(CPointer<Unit>) -> Unit>(freePtr)(ptr) }
+        return
+    }
+    unsafe { LibC.free(ptr) }
+}
+
+@When[os != "Windows"]
+public func FreeCrtBytes(ptr: CPointer<Unit>): Unit {
+    if (ptr.isNull()) {
+        return
+    }
+    unsafe { LibC.free(ptr) }
 }
 
 @When[os == "Windows"]
@@ -269,6 +312,7 @@ public func CJ_AST_Lex(fptr: CPointer<Unit>, code: CString, codeLen: Int64): CPo
                 let geToken = lexer.Next()
                 let gtToken = lexer.Next()
                 TryCombineDoubleArrow(macCall, [geToken, gtToken], tokens)
+                continue
             }
             let token = lexer.Next()
             if (let Some(value) <- macCall) {
@@ -612,7 +656,7 @@ public func CJ_SetItemInfo(fptr: CPointer<Unit>, key: CString, value: CPointer<U
     try {
         macCall.SetItemMacroContext(key.toString(), value, valueType)
     } finally {
-        unsafe { LibC.free(key) }
+        FreeCrtBytes(CPointer<Unit>(key.getChars()))
     }
 }
 

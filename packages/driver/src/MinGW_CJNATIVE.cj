@@ -109,6 +109,7 @@ public class MinGW_CJNATIVE <: Gnu {
         gccCrtFilePair: (String, String)
     ): Unit {
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+        tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
         tool.AppendArg("-o")
         tool.AppendArg(GetOutputFileInfo(objFiles).filePath)
         tool.AppendArgIf(driverOptions.stripSymbolTable, "-s")

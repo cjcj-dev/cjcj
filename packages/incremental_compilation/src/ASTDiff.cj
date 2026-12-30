@@ -223,7 +223,7 @@ public class ASTDiffResult {
     }
 }
 
-private class OrderDiffCompare {
+class OrderDiffCompare {
     private let md: RawMangled2DeclMap
     private let exc: HashSet<RawMangledName>
     public let orderChanges: ArrayList<Decl> = ArrayList<Decl>()
@@ -245,7 +245,7 @@ private class OrderDiffCompare {
         }
     }
 
-    private static func GetAddedDecls(modified: ModifiedDecls): HashSet<RawMangledName> {
+    static func GetAddedDecls(modified: ModifiedDecls): HashSet<RawMangledName> {
         let result = HashSet<RawMangledName>()
         for (decl in modified.added) {
             if (IsImported(decl)) { continue }
@@ -259,7 +259,7 @@ private class OrderDiffCompare {
                     continue
                 }
                 for (nested in GetMembers(member)) {
-                    if (IsOOEAffectedDecl(nested)) { result.add(decl.rawMangleName) }
+                    if (IsOOEAffectedDecl(nested)) { result.add(nested.rawMangleName) }
                 }
             }
         }
@@ -271,7 +271,7 @@ private class OrderDiffCompare {
                     continue
                 }
                 for (nested in GetMembers(member)) {
-                    if (IsOOEAffectedDecl(nested)) { result.add(decl.rawMangleName) }
+                    if (IsOOEAffectedDecl(nested)) { result.add(nested.rawMangleName) }
                 }
             }
         }

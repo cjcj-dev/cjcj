@@ -182,6 +182,9 @@ extend ASTWriter {
         if (let Some(pe2) <- (realExpr as PerformExpr)) {
             return SaveExpression(pe2, nodeInfo)
         }
+        if (let Some(re2) <- (realExpr as ResumeExpr)) {
+            return SaveExpression(re2, nodeInfo)
+        }
         return SaveUnsupportExpr(realExpr, nodeInfo)
     }
 
@@ -315,9 +318,23 @@ extend ASTWriter {
         return SaveBasicNodeInfo(37u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
+    // Mirrors ExprLoader.cpp:244-247 & ResumeExpr with/throwing payloads.
+    // ExprKind_ResumeExpr is index 38 of enum ExprKind (MF_EXPR_KIND_RESUME_EXPR).
+    private func SaveExpression(re: ResumeExpr, nodeInfo: NodeInfo): FlatBufferOffset {
+        let operands = ArrayList<UInt32>()
+        if (re.withExpr.isSome() || re.throwingExpr.isSome()) {
+            let withIdx = if (let Some(we) <- re.withExpr) { SaveExpr(we) } else { 0u32 }
+            let throwingIdx = if (let Some(te) <- re.throwingExpr) { SaveExpr(te) } else { 0u32 }
+            operands.add(withIdx)
+            operands.add(throwingIdx)
+        }
+        let operandsVec = if (operands.isEmpty()) { 0u32 } else { builder.CreateVectorU32(operands) }
+        return SaveBasicNodeInfo(38u16, operandsVec, 0u8, 0u32, nodeInfo)
+    }
+
     // Mirrors ExprWriter.cpp:444-474 SaveExpression(TryExpr): operands are tryBlock, each catch block,
-    // then a mandatory finallyBlock-or-0 slot. TryInfo owns resource FullIds and catch patterns
-    // (ModuleFormat.fbs:486-489); ExprInfo_TryInfo's union tag value is 15.
+    // then a mandatory finallyBlock-or-0 slot. TryInfo owns resource FullIds, catch patterns, and
+    // optional algebraic-effect handlers (ExprInfo_TryInfo's union tag value is 15).
     private func SaveExpression(te: TryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         if (let None <- te.tryBlock) {
             throw IllegalArgumentException("TryExpr without tryBlock is not supported in faithful .cjo writer")
@@ -338,11 +355,32 @@ extend ASTWriter {
         for (pattern in te.catchPatterns) {
             patterns.add(SavePattern(pattern))
         }
+        var handlerPatternsVec: FlatBufferOffset = 0u32
+        var handlerBlocksVec: FlatBufferOffset = 0u32
+        var handlerResultTysVec: FlatBufferOffset = 0u32
+        if (!te.handlers.isEmpty()) {
+            let handlerPatterns = ArrayList<FlatBufferOffset>()
+            let handlerBlocks = ArrayList<UInt32>()
+            let handlerResultTys = ArrayList<UInt32>()
+            for (handler in te.handlers) {
+                let pat = handler.commandPattern ?? WildcardPattern()
+                handlerPatterns.add(SavePattern(pat))
+                let blkIdx = if (let Some(blk) <- handler.block) { SaveExpr(blk) } else { 0u32 }
+                handlerBlocks.add(blkIdx)
+                let resTyIdx = if (let Some(resTy) <- handler.commandResultTy) { SaveType(resTy) } else { 0u32 }
+                handlerResultTys.add(resTyIdx)
+            }
+            handlerPatternsVec = builder.CreateVectorOffsets(handlerPatterns)
+            handlerBlocksVec = builder.CreateVectorU32(handlerBlocks)
+            handlerResultTysVec = builder.CreateVectorU32(handlerResultTys)
+        }
         let resourcesVec = builder.CreateVectorOffsets(resources)
         let operandsVec = builder.CreateVectorU32(operands)
         let patternsVec = builder.CreateVectorOffsets(patterns)
 
-        let info = CreateTryInfo(builder, resourcesVec, patternsVec)
+        let info = CreateTryInfo(builder, resourcesVec, patternsVec,
+            handlerPatterns: handlerPatternsVec, handlerBlocks: handlerBlocksVec,
+            handlerResultTys: handlerResultTysVec)
 
         return SaveBasicNodeInfo(24u16, operandsVec, 15u8, info, nodeInfo)
     }

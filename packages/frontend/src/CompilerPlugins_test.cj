@@ -4,6 +4,7 @@ import cjcj::ast.{ClassDecl, ClassTy, File, FuncDecl, GenericParamDecl, Generics
 import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ARENA_LOCAL, ArenaExprKind, ChirArenaPackage, ChirFuncArena,
     ChirTypeArena, CustomDefKind, CustomDefKindIndex, DefSlot, ExprKind as ChirExprKind, FuncSlot}
 import cjcj::meta_transformation.*
+import cjcj::option.OutputMode
 import cjcj::parse.Parser
 import std.collection.{ArrayList, HashMap}
 import std.unittest.*
@@ -49,6 +50,24 @@ private func ProtocolProbe(id: String, protocol: Int64, hook: (PluginJson) -> St
         } else { hook(PluginJsonReader(json).parse()) }
         (PluginJsonReader(reply.toArray()).parse(), Array<UInt8>())
     })
+}
+
+private var gNativeFreeCount: Int64 = 0
+
+@C
+private func testNativeDispatch(_: CString): CString {
+    unsafe {
+        LibC.mallocCString(
+            #"{"id":"native_free_probe","version":"1","abiVersion":1,"protocol":2,"stages":1,"options":[]}"#)
+    }
+}
+
+@C
+private func testNativeFree(ptr: CString): Unit {
+    gNativeFreeCount++
+    if (!ptr.isNull()) {
+        unsafe { LibC.free(ptr) }
+    }
 }
 
 @Test
@@ -451,5 +470,198 @@ class CompilerPluginsTest {
         let out = ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).getOrThrow()
         let calleeSig = out.typeArena.ReadFunction(calleeId).signature
         @Expect(out.typeArena.TypeArgument(calleeSig, 0u32), d2.typeId)
+    }
+
+    @TestCase
+    func addPluginSourceEnablesCustomAnnoCompileOptionsAndPreservesAnnotations(): Unit {
+        let invocation = CompilerInvocation()
+        invocation.globalOptions.enableEH = true
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("genpkg")
+        ci.srcPkgs.add(pkg)
+
+        let src = "@MyCustomAnno\npublic func generated(): Unit { perform 1 }\n"
+        AddPluginSource(ci, pkg, "gen", "gen.cj", src)
+        @Expect(ci.diag.GetErrorCount(), 0u64)
+        @Assert(pkg.files.size, 1)
+        @Assert(pkg.files[0].decls.size, 1)
+        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+        @Expect(fn.identifier.Val(), "generated")
+        let meta = fn.pluginMeta.getOrThrow()
+        @Expect(meta.contains("cjcj.annotations"), true)
+        @Expect(meta["cjcj.annotations"].contains("MyCustomAnno"), true)
+    }
+
+    @TestCase
+    func replaceBodyGuardsBodylessDeclAndInvalidSyntax(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("bodypkg")
+        let sm = ci.GetSourceManager()
+        let src = "public abstract class A { public func abstractFn(): Unit }\n"
+        let fid = sm.AddSource("body.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+
+        ci.plugins.add(ProtocolProbe("badbody", 2, { req =>
+            for (d in req.list("declarations")) {
+                if (d.text("name") == "abstractFn") {
+                    return #"{"patches":[{"op":"body","id":""# + d.text("id") + #"","value":"{ () }"}]}"#
+                }
+            }
+            #"{"patches":[]}"#
+        }, stages: Int64(PLUGIN_STAGE_PARSE)), invocation.globalOptions)
+        // Must NOT throw uncaught NoneValueException; should report a clean plugin error and return false.
+        let ok = ci.plugins.parse(ci)
+        @Expect(ok, false)
+        @Expect(ci.diag.GetErrorCount() > 0u64, true)
+    }
+
+    @TestCase
+    func irConstStringResolvesStdCoreStringDespiteUserClassString(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("strpkg")
+        let sm = ci.GetSourceManager()
+        let src = "public class String {}\npublic func f(): Unit {}\n"
+        let fid = sm.AddSource("str.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+
+        let fnDecl = (file.decls[1] as FuncDecl).getOrThrow()
+        fnDecl.mangledName = "_CN6strpkg1fHv"
+        fnDecl.fullPackageName = "strpkg"
+
+        let types = ChirTypeArena()
+        let arena = ChirArenaPackage(types, name: "strpkg")
+        // Register user's `strpkg.String` FIRST, then `std.core.String` SECOND.
+        var userStrDef = DefSlot()
+        userStrDef.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))
+        userStrDef.name = types.strings.Intern("@_CN6strpkg6StringE")
+        userStrDef.sourceName = types.strings.Intern("String")
+        userStrDef.packageName = types.strings.Intern("strpkg")
+        let userStrId = types.ReserveDefinition(userStrDef)
+        userStrDef.typeId = types.GetClassTy(userStrId, [])
+        types.SetDefinition(userStrId, userStrDef)
+
+        var coreStrDef = DefSlot()
+        coreStrDef.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT))
+        coreStrDef.name = types.strings.Intern("@_CNat6StringE")
+        coreStrDef.sourceName = types.strings.Intern("String")
+        coreStrDef.packageName = types.strings.Intern("std.core")
+        let coreStrId = types.ReserveDefinition(coreStrDef)
+        coreStrDef.typeId = types.GetStructTy(coreStrId, [])
+        types.SetDefinition(coreStrId, coreStrDef)
+
+        var sinkRow = FuncSlot()
+        sinkRow.name = types.strings.Intern("@_CN6strpkg4sinkHNat6StringE")
+        sinkRow.sourceName = types.strings.Intern("sink")
+        sinkRow.packageName = types.strings.Intern("strpkg")
+        sinkRow.signature = types.GetFuncTy([coreStrDef.typeId], types.GetUnitTy())
+        sinkRow.defined = false
+        let _ = types.AddFunction(sinkRow)
+
+        var fnRow = FuncSlot()
+        fnRow.name = types.strings.Intern("@" + fnDecl.mangledName)
+        fnRow.sourceName = types.strings.Intern("f")
+        fnRow.packageName = types.strings.Intern("strpkg")
+        fnRow.signature = types.GetFuncTy([], types.GetUnitTy())
+        fnRow.defined = true
+        let fnId = types.AddFunction(fnRow)
+        types.SetPackageInitFuncIds(fnId, fnId)
+        let body = ChirFuncArena(types, functionId: fnId)
+        let g = body.CreateGroup()
+        let b = body.CreateBlock(g)
+        body.SetRootGroup(g); body.SetGroupEntry(g, b)
+        body.SetGroupParameters(g, [], returnValue: body.CreateValue(ARENA_LOCAL, types.GetUnitTy()))
+        body.AppendExpr(b, ChirExprKind.EXIT, [])
+        body.Freeze(verify: false)
+        arena.AddFunctionBody(fnId, body)
+
+        ci.plugins.add(ProtocolProbe("strplug", 2, { _ =>
+            #"{"patches":[{"op":"before","id":""# + fnId.toString() +
+            #"","name":"","value":"","args":[{"op":"static","value":"strpkg.sink","args":[{"op":"string","value":"tag","args":[]}]}]}]}"#
+        }, stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT)), invocation.globalOptions)
+        let out = ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).getOrThrow()
+        let outBody = out.GetBody(fnId).getOrThrow()
+        var foundStrConst = false
+        for (e in 0..outBody.ExprCount()) {
+            if (ArenaExprKind(outBody.ReadExpr(e).kind) == ChirExprKind.CONSTANT) {
+                let resVal = outBody.ReadExpr(e).result
+                if (outBody.ReadValue(resVal).typeId == coreStrDef.typeId) {
+                    foundStrConst = true
+                }
+            }
+        }
+        @Expect(foundStrConst, true)
+    }
+
+    @TestCase
+    func synthesizePluginEntryEmitsNativeFreeForSharedLib(): Unit {
+        let invocation = CompilerInvocation()
+        invocation.globalOptions.outputMode = OutputMode.SHARED_LIB
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("myplug")
+        let sm = ci.GetSourceManager()
+        let src = "@CompilerPlugin\npublic class MyPlugin {}\n"
+        let fid = sm.AddSource("myplug.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+
+        @Assert(SynthesizePluginEntry(ci), true)
+        @Assert(pkg.files.size, 2)
+        var sawDispatch = false
+        var sawFree = false
+        for (d in pkg.files[1].decls) {
+            if (d.identifier.Val() == "cjcj_plugin_v2_dispatch") { sawDispatch = true }
+            if (d.identifier.Val() == "cjcj_plugin_v2_free") { sawFree = true }
+        }
+        @Expect(sawDispatch, true)
+        @Expect(sawFree, true)
+    }
+
+    @TestCase
+    func replaceBodyAllowsCustomAnnoAndEHWithCompileOptions(): Unit {
+        let invocation = CompilerInvocation()
+        invocation.globalOptions.enableEH = true
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("ehbodypkg")
+        let sm = ci.GetSourceManager()
+        let src = "public func target(): Unit {}\n"
+        let fid = sm.AddSource("ehbody.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+
+        ci.plugins.add(ProtocolProbe("ehbody", 2, { req =>
+            for (d in req.list("declarations")) {
+                if (d.text("name") == "target") {
+                    return #"{"patches":[{"op":"body","id":""# + d.text("id") +
+                        #"","value":"{ perform 1 }"}]}"#
+                }
+            }
+            #"{"patches":[]}"#
+        }, stages: Int64(PLUGIN_STAGE_PARSE)), invocation.globalOptions)
+        @Assert(ci.plugins.parse(ci), true)
+        @Expect(ci.diag.GetErrorCount(), 0u64)
+        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+        let bodyText = fn.funcBody.getOrThrow().body.getOrThrow().ToString()
+        @Expect(bodyText.contains("perform"), true)
+    }
+
+    @TestCase
+    func protocolPluginCallNativeUsesPluginFreeHook(): Unit {
+        gNativeFreeCount = 0
+        let plugin = ProtocolPlugin(testNativeDispatch, release: Some(testNativeFree))
+        let desc = plugin.describe()
+        @Expect(desc.id, "native_free_probe")
+        @Expect(gNativeFreeCount, 1)
     }
 }

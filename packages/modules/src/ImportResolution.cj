@@ -246,9 +246,11 @@ extend ImportManager {
     func ReadCjo(fullPackageName: String, cjoPath: String, printErr!: Bool = true,
         sourcePackage!: Option<Package> = None): Option<CjoSignatureMaterializer> {
         let (ok, data, reason) = FileUtil.ReadBinaryFileToBuffer(cjoPath)
-        if (!ok && printErr) {
-            diag.DiagnoseRefactor(DiagKindRefactor.module_read_file_to_buffer_failed, DEFAULT_POSITION,
-                arguments: [cjoPath, reason])
+        if (!ok) {
+            if (printErr) {
+                diag.DiagnoseRefactor(DiagKindRefactor.module_read_file_to_buffer_failed, DEFAULT_POSITION,
+                    arguments: [cjoPath, reason])
+            }
             return None
         }
         let pkg = sourcePackage ?? CreatePackage(fullPackageName)

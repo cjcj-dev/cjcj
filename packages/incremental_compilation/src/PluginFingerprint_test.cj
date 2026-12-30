@@ -52,4 +52,19 @@ class PluginFingerprintTest {
             let _ = removeIfExists(dir, recursive: true)
         }
     }
+
+    @TestCase
+    func optionsWithDelimiterCharactersDoNotCollide(): Unit {
+        let a = GlobalOptions()
+        a.pluginOptions["p"] = HashMap<String, String>([("a=b", "c")])
+        let b = GlobalOptions()
+        b.pluginOptions["p"] = HashMap<String, String>([("a", "b=c")])
+        let c = GlobalOptions()
+        c.pluginOptions["p:a"] = HashMap<String, String>([("b", "c")])
+        let d = GlobalOptions()
+        d.pluginOptions["p"] = HashMap<String, String>([("a:b", "c")])
+
+        @Expect(PluginFingerprint(a) != PluginFingerprint(b), true)
+        @Expect(PluginFingerprint(c) != PluginFingerprint(d), true)
+    }
 }

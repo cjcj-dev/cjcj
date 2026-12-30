@@ -57,7 +57,13 @@ private func LoadNativePlugin(path: String, order: Int64): CompilerPlugin {
     let dispatch = GetMethodPointer(handle, "cjcj_plugin_v2_dispatch")
     if (!dispatch.isNull()) {
         let invoke = CFunc<(CString) -> CString>(dispatch)
-        return ProtocolPlugin(invoke)
+        let freePtr = GetMethodPointer(handle, "cjcj_plugin_v2_free")
+        let release: Option<CFunc<(CString) -> Unit>> = if (freePtr.isNull()) {
+            None
+        } else {
+            Some(CFunc<(CString) -> Unit>(freePtr))
+        }
+        return ProtocolPlugin(invoke, release: release)
     }
     let entry = GetMethodPointer(handle, "cjcj_plugin_register_v1")
     if (entry.isNull()) {
@@ -252,8 +258,11 @@ func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: Strin
     let sm = ci.GetSourceManager()
     if (sm.TryGetFileID(path).isSome()) { throw IllegalArgumentException("duplicate generated file: " + path) }
     let index = sm.AddSource(path, source, packageName: Some(pkg.fullPackageName))
-    let ast = Parser(index, source, ci.diag.AsBasicDiagnosticEngine(), sm)
-        .SetWasmJsInteropEnabled(ci.invocation.globalOptions.target.os == OSType.JS).ParseTopLevel()
+    let parser = Parser(index, source, ci.diag.AsBasicDiagnosticEngine(), sm)
+        .EnableCustomAnno()
+        .SetWasmJsInteropEnabled(ci.invocation.globalOptions.target.os == OSType.JS)
+    parser.SetCompileOptions(ci.invocation.globalOptions)
+    let ast = parser.ParseTopLevel()
     if (let Some(spec) <- ast.packageSpec && spec.GetPackageName() != pkg.fullPackageName) {
         throw IllegalArgumentException("generated package name mismatch")
     }
@@ -261,5 +270,6 @@ func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: Strin
     ast.indexOfPackage = UInt64(pkg.files.size)
     pkg.files.add(ast)
     AddCurFile(ast)
+    for (decl in ast.decls) { PreservePluginAnnotations(sm, decl) }
     ci.importManager.getOrThrow().IndexGeneratedFile(pkg, ast)
 }

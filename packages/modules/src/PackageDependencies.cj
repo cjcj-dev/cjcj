@@ -142,7 +142,8 @@ class DependencyGraph {
 
     func GetAllDependencyPackageNames(importManager: ImportManager, fullPackageName: String,
         includeMacroPkg: Bool): ArrayList<String> {
-        if (let Some(cached) <- cacheDependencyPackageNames.get(fullPackageName)) {
+        let keyPair = fullPackageName + "|" + if (includeMacroPkg) { "true" } else { "false" }
+        if (let Some(cached) <- cacheDependencyPackageNames.get(keyPair)) {
             return cached
         }
         let packageNames = HashSet<String>()
@@ -202,7 +203,7 @@ class DependencyGraph {
                 Ordering.EQ
             }
         })
-        cacheDependencyPackageNames[fullPackageName] = out
+        cacheDependencyPackageNames[keyPair] = out
         return out
     }
 

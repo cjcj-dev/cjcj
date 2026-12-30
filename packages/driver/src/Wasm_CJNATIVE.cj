@@ -252,6 +252,7 @@ public class Wasm_CJNATIVE <: Gnu {
         let runtimeLib = FileUtil.JoinPath(FileUtil.JoinPath(FileUtil.JoinPath(prefix, "runtime/lib"),
             driverOptions.GetCangjieLibTargetPathName()), "libcangjie-runtime.a")
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+        tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
         let output = GetOutputFileInfo(objFiles).filePath
         let component = driverOptions.target.IsWasiComponent()
         if (component && !driverOptions.CheckWasmComponentOutput(output, adapter)) { return false }

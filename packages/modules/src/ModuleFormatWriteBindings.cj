@@ -180,8 +180,16 @@ public func CreateBlockInfo(builder: FlatBufferBuilder, isExpr: FlatBufferOffset
 }
 
 // ModuleFormat_generated.h (CreateTryInfo).
-public func CreateTryInfo(builder: FlatBufferBuilder, resources: FlatBufferOffset, patterns: FlatBufferOffset): FlatBufferOffset {
-    builder.StartTable(2)
+public func CreateTryInfo(builder: FlatBufferBuilder, resources: FlatBufferOffset, patterns: FlatBufferOffset,
+    handlerPatterns!: FlatBufferOffset = 0u32, handlerBlocks!: FlatBufferOffset = 0u32,
+    handlerResultTys!: FlatBufferOffset = 0u32): FlatBufferOffset {
+    let hasHandlers = handlerPatterns != 0u32 || handlerBlocks != 0u32 || handlerResultTys != 0u32
+    builder.StartTable(if (hasHandlers) { 5 } else { 2 })
+    if (hasHandlers) {
+        builder.AddOffset(4, handlerResultTys)
+        builder.AddOffset(3, handlerBlocks)
+        builder.AddOffset(2, handlerPatterns)
+    }
     builder.AddOffset(1, patterns)
     builder.AddOffset(0, resources)
     return builder.EndTable()

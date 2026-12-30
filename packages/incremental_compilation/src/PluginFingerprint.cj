@@ -17,12 +17,24 @@ public func PluginFingerprint(options: GlobalOptions): String {
         hash.field(path.toArray())
         hash.field(data)
     }
-    let entries = ArrayList<String>()
+    let entries = ArrayList<(String, String, String)>()
     for ((id, optionsById) in options.pluginOptions) {
-        for ((key, value) in optionsById) { entries.add("${id}:${key}=${value}") }
+        for ((key, value) in optionsById) { entries.add((id, key, value)) }
     }
-    sort(entries)
-    for (entry in entries) { hash.field(entry.toArray()) }
+    sort(entries, by: { a: (String, String, String), b: (String, String, String) =>
+        if (a[0] < b[0]) { return Ordering.LT }
+        if (a[0] > b[0]) { return Ordering.GT }
+        if (a[1] < b[1]) { return Ordering.LT }
+        if (a[1] > b[1]) { return Ordering.GT }
+        if (a[2] < b[2]) { return Ordering.LT }
+        if (a[2] > b[2]) { return Ordering.GT }
+        return Ordering.EQ
+    })
+    for ((id, key, value) in entries) {
+        hash.field(id.toArray())
+        hash.field(key.toArray())
+        hash.field(value.toArray())
+    }
     return hash.finish()
 }
 

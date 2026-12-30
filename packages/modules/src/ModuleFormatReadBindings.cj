@@ -110,6 +110,10 @@ public class PackageFormat_FuncBody <: Table {
         return if (let Some(p) <- GetPointer(MF_FUNC_BODY_VT_PARAMLISTS)) { Some(Vector<Offset<Any>>(data, p)) } else { None }
     }
     public func GetRetType(): UInt32 { return GetField(MF_FUNC_BODY_VT_RETTYPE, 0u32) }
+    public func GetRetMode(): UInt8 {
+        let p = GetPointer(MF_FUNC_BODY_VT_RETTYMODE) ?? return 0u8
+        return PackageFormat_Mode(data, p).Local()
+    }
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, MF_FUNC_BODY_VT_PARAMLISTS) &&
@@ -208,6 +212,7 @@ public class PackageFormat_ClassInfo <: Table {
         return if (let Some(p) <- GetPointer(MF_CLASS_INFO_VT_BODY)) { Some(Vector<UInt32>(data, p)) } else { None }
     }
     public func GetAnnoTargets(): UInt8 { return GetField(MF_CLASS_INFO_VT_ANNOTARGETS, 0u8) }
+    public func GetAnnoTargets2(): UInt8 { return GetField(MF_CLASS_INFO_VT_ANNOTARGETS2, 0u8) }
     public func GetRuntimeVisible(): Bool { return GetField(MF_CLASS_INFO_VT_RUNTIMEVISIBLE, false) }
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
@@ -799,6 +804,12 @@ public class PackageFormat_TryInfo <: Table {
     public func GetPatterns(): Option<Vector<Offset<Any>>> {
         return if (let Some(p) <- GetPointer(MF_TRY_INFO_VT_PATTERNS)) { Some(Vector<Offset<Any>>(data, p)) } else { None }
     }
+    public func GetHandlerPatterns(): Option<Vector<Offset<Any>>> {
+        return if (let Some(p) <- GetPointer(MF_TRY_INFO_VT_HANDLER_PATTERNS)) { Some(Vector<Offset<Any>>(data, p)) } else { None }
+    }
+    public func GetHandlerResultTys(): Option<Vector<UInt32>> {
+        return if (let Some(p) <- GetPointer(MF_TRY_INFO_VT_HANDLER_RESULT_TYS)) { Some(Vector<UInt32>(data, p)) } else { None }
+    }
 
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
@@ -810,6 +821,14 @@ public class PackageFormat_TryInfo <: Table {
             verifier.VerifyVector(GetPointer(MF_TRY_INFO_VT_PATTERNS), 4) &&
             verifier.VerifyVectorOfTables(GetPointer(MF_TRY_INFO_VT_PATTERNS),
                 {p: Int64, v: VerifierTemplate => PackageFormat_Pattern(data, p).Verify(v)}) &&
+            VerifyOffset(verifier, MF_TRY_INFO_VT_HANDLER_PATTERNS) &&
+            verifier.VerifyVector(GetPointer(MF_TRY_INFO_VT_HANDLER_PATTERNS), 4) &&
+            verifier.VerifyVectorOfTables(GetPointer(MF_TRY_INFO_VT_HANDLER_PATTERNS),
+                {p: Int64, v: VerifierTemplate => PackageFormat_Pattern(data, p).Verify(v)}) &&
+            VerifyOffset(verifier, MF_TRY_INFO_VT_HANDLER_BLOCKS) &&
+            verifier.VerifyVector(GetPointer(MF_TRY_INFO_VT_HANDLER_BLOCKS), 4) &&
+            VerifyOffset(verifier, MF_TRY_INFO_VT_HANDLER_RESULT_TYS) &&
+            verifier.VerifyVector(GetPointer(MF_TRY_INFO_VT_HANDLER_RESULT_TYS), 4) &&
             verifier.EndTable()
     }
 }
