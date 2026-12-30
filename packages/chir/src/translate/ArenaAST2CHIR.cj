@@ -973,9 +973,18 @@ public class ArenaAST2CHIR {
         }
         // Sema may discover imported instances in worker-dependent order. Their
         // declarations reserve wire IDs before any function bodies are emitted.
-        if (!opts.freestanding) {
+        if (!opts.freestanding && !node.fullPackageName.startsWith("std.") && !node.fullPackageName.startsWith("stdx.")) {
+            let publicStdPkgs = HashSet<String>()
+            for (pkg in importedPackages) {
+                match (pkg.accessible) {
+                    case AstAccessLevel.PUBLIC => publicStdPkgs.add(pkg.fullPackageName)
+                    case _ => ()
+                }
+            }
             for (stdPkg in node.GetAllDependentStdPkgs()) {
-                inlinePackages.add(stdPkg)
+                if (publicStdPkgs.contains(stdPkg)) {
+                    inlinePackages.add(stdPkg)
+                }
             }
         }
         let instances = ArrayList<AstDecl>(clonedDecls)
