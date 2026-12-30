@@ -843,6 +843,9 @@ private class ChirWasmEmitter {
                     off += sz
                 }
                 return (off, ARENA_INVALID_ID)
+            case TypeKind.TYPE_VARRAY =>
+                let elem = if (row.argLen > 0u32) { types.TypeArgument(baseTy, 0u32) } else { ARENA_INVALID_ID }
+                return (UInt32(idx) * fieldStorageSize(elem), elem)
             case _ =>
                 return (UInt32(idx * 8), ARENA_INVALID_ID)
         }

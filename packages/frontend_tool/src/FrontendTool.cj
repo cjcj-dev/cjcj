@@ -24,6 +24,8 @@ import cjcj::utils.ProfileRecorderType
 // Both the standalone tool and the driver publish results through the option model.
 public open class FrontendOutputs <: OptionBaseGlobalOptions {
     public var incrementalCompileNoChange: Bool = false
+    public var pendingCachedAstStagePath: String = ""
+    public var pendingCachedAstFinalPath: String = ""
     public prop sourceFiles: ArrayList<String> {
         get() { return srcFiles }
     }
@@ -133,7 +135,9 @@ public func ExecuteFrontendWithResult(
         }
         let driverOptions = FrontendOutputs()
         driverOptions.CopyFromOptions(instance.invocation.globalOptions, incrementalNoChange)
-        let _ = instance.UpdateAndWriteCachedInfoToDisk()
+        if (!instance.UpdateAndWriteCachedInfoToDisk()) {
+            return FrontendExecutionResult(1)
+        }
         return FrontendExecutionResult(0, driverOptions: driverOptions)
     }
     } catch (e: Exception) {
@@ -184,7 +188,14 @@ public func ExecuteFrontendByDriver(instance: DefaultCompilerInstance, driver: F
             false
         }
         driver.driverOptions.CopyFromOptions(instance.invocation.globalOptions, incrementalNoChange)
-        let _ = instance.UpdateAndWriteCachedInfoToDisk()
+        // Invalidate existing .cachedast and stage the new digests to a pending file;
+        // the driver commits it only after backend compilation and cache copies succeed.
+        let (ok, stagedPath, finalPath) = instance.StageCachedInfoToDisk()
+        if (!ok) {
+            return false
+        }
+        driver.driverOptions.pendingCachedAstStagePath = stagedPath
+        driver.driverOptions.pendingCachedAstFinalPath = finalPath
         return true
     }
     return false

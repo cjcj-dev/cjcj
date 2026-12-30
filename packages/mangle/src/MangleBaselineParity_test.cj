@@ -281,8 +281,10 @@ private func referenceFullPackageName(packageName: String): String {
             newPkgName = ""
         }
     }
-    if (let Some(shortName) <- StdPackageMangle(newPkgName)) {
-        return shortName
+    if (orgName.isEmpty()) {
+        if (let Some(shortName) <- StdPackageMangle(newPkgName)) {
+            return shortName
+        }
     }
     return MangleName(orgName + newPkgName)
 }
@@ -390,6 +392,39 @@ class MangleBaselineParityTest {
             "_CN13demo:app.core5PointplHRNY_Y0_E")
         @Expect(CJMangledCompression("_CNac10defaultBoxE"), "_CNac10defaultBoxE")
         @Expect(CJMangledCompression("_CN13demo:app.core5Point6<init>Hll"), "_CN13demo:app.core5Point6<init>Hll")
+    }
+
+    @TestCase
+    func OrgQualifiedStdPackageDoesNotCollideWithStd(): Unit {
+        let mangler = BaseMangler()
+        @Expect(mangler.MangleFullPackageName("std.math"), "bg")
+        @Expect(mangler.MangleFullPackageName("acme::std.math"), "13acme:std.math")
+        @Expect(mangler.MangleFullPackageName("std.core"), "at")
+        @Expect(mangler.MangleFullPackageName("demo::std.core"), "13demo:std.core")
+        @Expect(mangler.MangleFullPackageName("::std.core"), "9:std.core")
+    }
+
+    @TestCase
+    func FileHash64Distinguishes32BitFnv1aColliders(): Unit {
+        let firstHash = BaseMangler.HashToBase62("module_dsvremkf.cj")
+        let secondHash = BaseMangler.HashToBase62("module_ugctxykg.cj")
+        @Expect(firstHash.size, FILE_HASH_LEN)
+        @Expect(secondHash.size, FILE_HASH_LEN)
+        @Expect(firstHash != secondHash)
+
+        let int64Ty = Ty(TypeKind.TYPE_INT64)
+        let f1 = File()
+        f1.fileName = "module_dsvremkf.cj"
+        let f2 = File()
+        f2.fileName = "module_ugctxykg.cj"
+        let fn1 = baselineParityFunc("helper", "pkg", f1, None, [int64Ty])
+        fn1.EnableAttr(Attribute.GLOBAL)
+        fn1.EnableAttr(Attribute.PRIVATE)
+        let fn2 = baselineParityFunc("helper", "pkg", f2, None, [int64Ty])
+        fn2.EnableAttr(Attribute.GLOBAL)
+        fn2.EnableAttr(Attribute.PRIVATE)
+        let mangler = BaseMangler()
+        @Expect(mangler.Mangle(fn1) != mangler.Mangle(fn2))
     }
 
     @TestCase

@@ -718,16 +718,19 @@ public class VerifierTemplate {
         return VerifyOffset(base + Int64(start))
     }
 
-    @OverflowWrapping
     public func VerifyComplexity(): Bool {
+        if (!Check(depth < opts.maxDepth && numTables < opts.maxTables)) {
+            return false
+        }
         depth++
         numTables++
-        return Check(depth <= opts.maxDepth && numTables <= opts.maxTables)
+        return true
     }
 
-    @OverflowWrapping
     public func EndTable(): Bool {
-        depth--
+        if (depth > 0u32) {
+            depth--
+        }
         return true
     }
 

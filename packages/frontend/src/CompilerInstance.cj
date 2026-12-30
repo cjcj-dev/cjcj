@@ -27,6 +27,7 @@ import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationC
     VirtualWrapperDepMap, WriteCache}
 import cjcj::macro_pkg.MacroExpansion
 import cjcj::parse.ASTHasher
+import cjcj::utils.FileUtil
 import cjcj::utils.FreeIdleMemoryToOS
 import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.ProfileRecorder
@@ -881,8 +882,7 @@ public class CompilerInstance <: CompilerStages {
             return false
         }
         MergePackages()
-        ModularizeCompilation()
-        return true
+        return ModularizeCompilation()
     }
 
     public func GetExtendDecls(queryType: ExtendMemberQueryType): ArrayList<ExtendDecl> {
@@ -950,6 +950,34 @@ public class CompilerInstance <: CompilerStages {
             return Candidate()
         }
         return GetTypeChecker().SynReferenceSeparately(ctx, scopeName, expr, hasLocalDecl)
+    }
+
+    public func InvalidateCachedInfoOnDisk(): Bool {
+        if (!ShouldWriteCacheFile()) {
+            return true
+        }
+        let path = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
+        if (FileUtil.FileExist(path)) {
+            return FileUtil.Remove(path)
+        }
+        return true
+    }
+
+    public func StageCachedInfoToDisk(updateCachedInfo: () -> Unit): (Bool, String, String) {
+        if (!ShouldWriteCacheFile()) {
+            return (true, "", "")
+        }
+        if (!InvalidateCachedInfoOnDisk()) {
+            return (false, "", "")
+        }
+        updateCachedInfo()
+        let finalPath = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
+        let stagedPath = finalPath + ".pending"
+        if (!WriteCachedInfoToPath(stagedPath)) {
+            let _ = FileUtil.Remove(stagedPath)
+            return (false, "", "")
+        }
+        return (true, stagedPath, finalPath)
     }
 
     public func UpdateAndWriteCachedInfoToDisk(updateCachedInfo: () -> Unit): Bool {
@@ -1163,10 +1191,17 @@ public class CompilerInstance <: CompilerStages {
         if (srcPkgs.isEmpty()) {
             return true
         }
+        let path = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
+        return WriteCachedInfoToPath(path)
+    }
+
+    private func WriteCachedInfoToPath(path: String): Bool {
+        if (srcPkgs.isEmpty()) {
+            return true
+        }
         // IncrementalScopeAnalysis.cpp:473-474 updates this cache before the existing writer consumes it.
         cachedInfo.curPkgASTCache.clear()
         for ((mangle, declCache) in astCacheInfo) { cachedInfo.curPkgASTCache[mangle] = declCache }
-        let path = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
         return WriteCache(srcPkgs[0], cachedInfo, order, path)
     }
 

@@ -115,8 +115,16 @@ class CompilerPlugins {
 
     func close(): Unit {
         ordered.clear()
-        for (runner in runners.values()) { runner.close() }
+        var firstError: Option<Exception> = None
+        for (runner in runners.values()) {
+            try {
+                runner.close()
+            } catch (e: Exception) {
+                if (firstError.isNone()) { firstError = Some(e) }
+            }
+        }
         runners.clear()
+        if (let Some(e) <- firstError) { throw e }
     }
 
     func load(opts: GlobalOptions, diag: DiagnosticEngine,

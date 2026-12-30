@@ -276,6 +276,12 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
                 }
                 return true
             }
+            // Invalidate any previous .cachedast before overwriting .bc/.o/.cjo cache
+            // artifacts so an aborted codegen or backend run cannot leave stale artifacts
+            // paired with old or premature digests.
+            if (!core.InvalidateCachedInfoOnDisk()) {
+                return false
+            }
             // C++ src/FrontendTool/IncrementalCompilerInstance.cpp:490-495 (7a1666e7).
             let ret = CodegenAllPackages(kind == IncreKind.INCR, cachedMangleMap: cacheMangles)
             if (ret && ShouldSaveCjoForOutputMode()) {

@@ -43,10 +43,11 @@ private func isMangledToExportForTestBefore(decl: Decl, prefix: ArrayList<Node>)
     return false
 }
 
+@OverflowWrapping
 private func fnv1aHash(str: String): UInt64 {
-    var hash: UInt64 = 2166136261u64
+    var hash: UInt64 = 14695981039346656037u64
     for (ch in str.toArray()) {
-        hash = ((hash ^ UInt64(ch)) * 16777619u64) & 0xffffffffu64
+        hash = (hash ^ UInt64(ch)) * 1099511628211u64
     }
     return hash
 }
@@ -503,8 +504,10 @@ public open class BaseMangler {
                 newPkgName = ""
             }
         }
-        if (let Some(shortName) <- StdPackageMangle(newPkgName)) {
-            return shortName
+        if (orgName.isEmpty()) {
+            if (let Some(shortName) <- StdPackageMangle(newPkgName)) {
+                return shortName
+            }
         }
         return MangleName(orgName + newPkgName)
     }

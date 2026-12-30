@@ -3,7 +3,7 @@ package cjcj::driver
 import std.collection.*
 import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, PrintVersion, TimeTrace}
 import cjcj::frontend.DiagnosticEngine
-import cjcj::incremental_compilation.CGUPendingEntry
+import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUPendingEntry}
 import cjcj::option.{ArgInstanceType, ArgList, ArgListEntry, CreateOptionTable, Group}
 import cjcj::utils.{ConcurrencyBudget, ProfileRecorder, ProfileRecorderType}
 
@@ -97,6 +97,29 @@ public class Driver {
 
     let streamObjects = HashMap<String, TempFileInfo>()
     let pendingCGUObjects = ArrayList<CGUPendingEntry>()
+    var pendingCachedAstStagePath: String = ""
+    var pendingCachedAstFinalPath: String = ""
+
+    internal func CommitPendingCachedAst(): Bool {
+        if (pendingCachedAstStagePath.isEmpty() || pendingCachedAstFinalPath.isEmpty()) {
+            return true
+        }
+        let staged = pendingCachedAstStagePath
+        let target = pendingCachedAstFinalPath
+        pendingCachedAstStagePath = ""
+        pendingCachedAstFinalPath = ""
+        let ok = AtomicCopyFileToCache(staged, target)
+        let _ = FileUtil.Remove(staged)
+        return ok
+    }
+
+    internal func DiscardPendingCachedAst(): Unit {
+        if (!pendingCachedAstStagePath.isEmpty()) {
+            let _ = FileUtil.Remove(pendingCachedAstStagePath)
+            pendingCachedAstStagePath = ""
+        }
+        pendingCachedAstFinalPath = ""
+    }
 
     public func ExecuteCompilation(): Bool {
         if (driverOptions.showUsage) {
@@ -128,16 +151,24 @@ public class Driver {
             return false
         }
         if (!ExecuteFrontendPhase(this)) {
+            DiscardPendingCachedAst()
             return false
         }
-        if (driverOptions.outputMode == OutputMode.CJO) { return true }
-        if (driverOptions.frontendOutputFiles.isEmpty() && driverOptions.inputObjs.isEmpty()) {
-            return true
+        try {
+            if (driverOptions.outputMode == OutputMode.CJO) { return CommitPendingCachedAst() }
+            if (driverOptions.frontendOutputFiles.isEmpty() && driverOptions.inputObjs.isEmpty()) {
+                return CommitPendingCachedAst()
+            }
+            if (driverOptions.IsEmitCHIREnable() || driverOptions.outputMode == OutputMode.CHIR) {
+                return CommitPendingCachedAst()
+            }
+            if (!TimeTrace.Scope<Bool>("llvm-opt+link", "compile toolchain", { => InvokeCompileToolchain() })) {
+                return false
+            }
+            return CommitPendingCachedAst()
+        } finally {
+            DiscardPendingCachedAst()
         }
-        if (driverOptions.IsEmitCHIREnable() || driverOptions.outputMode == OutputMode.CHIR) {
-            return true
-        }
-        return TimeTrace.Scope<Bool>("llvm-opt+link", "compile toolchain", { => InvokeCompileToolchain() })
     }
 
     public func InvokeCompileToolchain(): Bool {

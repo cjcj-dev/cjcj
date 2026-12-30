@@ -178,4 +178,32 @@ class CjoVerifierTest {
         limits.maxSize = data.size
         @Expect(!verifyCjoBuffer(data, limits))
     }
+
+    @TestCase
+    func amplifiedPatternDagRejectedByTableCap(): Unit {
+        // 25 levels with fan-out 2 share the same child table, producing 2^26 - 1
+        // logical table visits in under 1 KB while staying well within maxDepth=128.
+        let builder = FlatBufferBuilder()
+        builder.StartTable(0)
+        var pattern = builder.EndTable()
+        for (_ in 0..25) {
+            let children = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([pattern, pattern]))
+            builder.StartTable(4)
+            builder.AddOffset(3, children)
+            pattern = builder.EndTable()
+        }
+        let patterns = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([pattern]))
+        builder.StartTable(1)
+        builder.AddOffset(0, patterns)
+        let info = builder.EndTable()
+        builder.StartTable(9)
+        builder.AddU8(7, 16u8) // ExprInfo.LetPatternDestructorInfo
+        builder.AddOffset(8, info)
+        let expr = builder.EndTable()
+        let expressions = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([expr]))
+        builder.StartTable(10)
+        builder.AddOffset(9, expressions)
+        builder.Finish(builder.EndTable(), "CJOF")
+        @Expect(!VerifyCjoPackage(builder.GetBufferArray()))
+    }
 }

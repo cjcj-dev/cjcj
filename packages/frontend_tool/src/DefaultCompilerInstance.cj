@@ -169,6 +169,10 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
         return core.UpdateAndWriteCachedInfoToDisk({ => UpdateCachedInfo() })
     }
 
+    public func StageCachedInfoToDisk(): (Bool, String, String) {
+        return core.StageCachedInfoToDisk({ => UpdateCachedInfo() })
+    }
+
     public open func UpdateCachedInfo(): Unit {
         core.UpdateCachedInfo()
     }
@@ -216,9 +220,9 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
     }
 
 
-    public func RearrangeImportedPackageDependence(): Unit {
+    public func RearrangeImportedPackageDependence(): Bool {
         let imported = core.importManager.getOrThrow().GetAllImportedPackages()
-        let _ = core.packageManager.getOrThrow().ResolveDependence(imported)
+        return core.packageManager.getOrThrow().ResolveDependence(imported)
     }
 
     public func CodegenOnePackage(enableIncrement: Bool,

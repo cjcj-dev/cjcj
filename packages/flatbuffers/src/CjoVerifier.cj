@@ -82,10 +82,23 @@ private let cjoPackage = [
     Records(fileInfo), Texts, Record([byteField, byteField])
 ]
 
+private let MIN_CJO_MAX_TABLES: UInt32 = 1_000_000u32
+private let MAX_CJO_MAX_TABLES: UInt32 = 64_000_000u32
+
 public func VerifyCjoPackage(data: Array<UInt8>): Bool {
     var options = VerifierOptions()
     options.maxDepth = 128u32
-    options.maxTables = UInt32.Max
+    // Bound total visited tables proportionally to buffer length so large valid
+    // .cjo files pass while small exponential shared-table DAG bombs are rejected.
+    let scaledMaxTables = if (data.size <= 0) {
+        MIN_CJO_MAX_TABLES
+    } else if (data.size >= Int64(MAX_CJO_MAX_TABLES / 4u32)) {
+        MAX_CJO_MAX_TABLES
+    } else {
+        let candidate = UInt32(data.size) * 4u32
+        if (candidate < MIN_CJO_MAX_TABLES) { MIN_CJO_MAX_TABLES } else { candidate }
+    }
+    options.maxTables = scaledMaxTables
     return verifyCjoBuffer(data, options)
 }
 

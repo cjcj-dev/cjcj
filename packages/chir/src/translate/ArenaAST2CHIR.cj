@@ -732,10 +732,11 @@ private func ArenaIsAlpha(ch: Byte): Bool {
 
 // Mirrors BaseMangler::HashToBase62/IsHashable/FileNameWithoutExtension
 // in src/Mangle/BaseMangler.cpp:1210-1241.
+@OverflowWrapping
 private func ArenaFnv1aHash(str: String): UInt64 {
-    var hash: UInt64 = 2166136261u64
+    var hash: UInt64 = 14695981039346656037u64
     for (ch in str.toArray()) {
-        hash = ((hash ^ UInt64(ch)) * 16777619u64) & 0xffffffffu64
+        hash = (hash ^ UInt64(ch)) * 1099511628211u64
     }
     return hash
 }

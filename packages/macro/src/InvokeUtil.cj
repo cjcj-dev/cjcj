@@ -547,15 +547,16 @@ private func OpenMacroInNamespace(path: String): Option<RuntimeHandle> {
     }
     let handle = OpenInLinkMap(path, RuntimeInit.GetInstance().LinkMapId())
     if (handle.opened) {
-        handle.retain = true
         // The isolated map has its own libcangjie-std-ast.  Register the
         // selfhost MacroCall adapters on this handle before exposing the
         // macro entry point; otherwise CJ_CheckParentContext falls through
         // to the legacy C++ MacroCall* interpretation of the id cell.
         if (let Some(message) <- RegisterMacroHostDispatchInNamespace(handle)) {
             Errorln(message)
+            let _ = CloseSymbolTable(handle)
             return Some(RuntimeHandle(path))
         }
+        handle.retain = true
     }
     return Some(handle)
 }
@@ -603,39 +604,40 @@ public func OpenMacroLibrary(selectedPath: String): RuntimeHandle {
         Errorln("macro runtime binding is missing or belongs to another SDK; rebuild or relink macro with the current SDK: " + selectedPath)
         return RuntimeHandle(selectedPath)
     }
-    // The runtime owns one entry per image. Repeated calls into the same macro
-    // package reuse that entry rather than acquiring unmatched native references.
-    let existing = synchronized(openedLibHandlesLock) {
-        var found: Option<RuntimeHandle> = None
+    // The runtime owns one entry per image. Serialize lookup, load, and
+    // registration under openedLibHandlesLock so concurrent callers reuse the
+    // same handle instead of mapping the image twice.
+    synchronized(openedLibHandlesLock) {
         for (opened in openedLibHandles) {
             if (opened.opened && opened.path == path && (opened.runtimeManaged || opened.retain)) {
-                found = Some(opened)
-                break
+                return opened
             }
         }
-        found
-    }
-    if (let Some(opened) <- existing) {
-        return opened
-    }
-    let version = macroLibraryVersion(path)
-    if (let Some(handle) <- OpenMacroInNamespace(path)) {
+        let version = macroLibraryVersion(path)
+        if (let Some(handle) <- OpenMacroInNamespace(path)) {
+            handle.libraryVersion = version
+            if (handle.opened) {
+                openedLibHandles.add(handle)
+            }
+            return handle
+        }
+        let handle = RuntimeHandle(path)
         handle.libraryVersion = version
+        let load = GetTaskRuntimeMethodPointer("LoadCJLibrary")
+        if (load.isNull()) {
+            return handle
+        }
+        try (libraryName = unsafe { LibC.mallocCString(path) }.asResource()) {
+            handle.opened = unsafe { CFunc<(CString) -> Int32>(load)(libraryName.value) } == 0
+            handle.runtimeManaged = handle.opened
+        } catch (e: Exception) {
+            handle.opened = false
+        }
+        if (handle.opened) {
+            openedLibHandles.add(handle)
+        }
         return handle
     }
-    let handle = RuntimeHandle(path)
-    handle.libraryVersion = version
-    let load = GetTaskRuntimeMethodPointer("LoadCJLibrary")
-    if (load.isNull()) {
-        return handle
-    }
-    try (libraryName = unsafe { LibC.mallocCString(path) }.asResource()) {
-        handle.opened = unsafe { CFunc<(CString) -> Int32>(load)(libraryName.value) } == 0
-        handle.runtimeManaged = handle.opened
-    } catch (e: Exception) {
-        handle.opened = false
-    }
-    return handle
 }
 
 public func GetMethod(handle: RuntimeHandle, name: String): Option<String> {

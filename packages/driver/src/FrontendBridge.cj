@@ -198,7 +198,12 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     }
     if (opts.target.os == OSType.JS) { opts.wasmJsInterop = compilerInvocation.globalOptions.wasmJsInterop }
     ApplyFrontendOutputs(driver.driverOptions, frontendOptions)
+    driver.pendingCachedAstStagePath = frontendOptions.pendingCachedAstStagePath
+    driver.pendingCachedAstFinalPath = frontendOptions.pendingCachedAstFinalPath
     let published = PublishFrontendCjoOutputs(driver.driverOptions)
+    if (!published) {
+        driver.DiscardPendingCachedAst()
+    }
     return published
     } catch (e: Exception) {
         failed = true
