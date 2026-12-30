@@ -133,7 +133,7 @@ private class CGExtensionDef {
             inheritedType == targetType) {
             return false
         }
-        extendDefName = typeMangle + "_ed_" + ArenaQualifiedName(inheritedType)
+        extendDefName = ExtensionDefSymbolName(typeMangle, ArenaQualifiedName(inheritedType))
         let content = GetEmptyExtensionDefContent(cgMod, targetType)
         let iFn = GenerateInterfaceFn(inheritedType)
         content[5] = iFn[0]
@@ -569,6 +569,20 @@ private class CGExtensionDef {
         }
         return IsWPDVCallVisibilitySafe(table)
     }
+}
+
+/**
+ * Builds an injective LLVM global symbol name for a (target, inherited) extension def pair.
+ * Preserves the legacy `_ed_` separator when unambiguous, and switches to `|ed|` whenever
+ * `_ed_` would occur more than once in the concatenated name (since `|` never appears in
+ * ArenaQualifiedName).
+ */
+func ExtensionDefSymbolName(targetName: String, inheritedName: String): String {
+    if (!targetName.contains("_ed_") && !inheritedName.contains("_ed_") &&
+        !targetName.endsWith("_ed") && !inheritedName.startsWith("ed_")) {
+        return targetName + "_ed_" + inheritedName
+    }
+    return targetName + "|ed|" + inheritedName
 }
 
 /**

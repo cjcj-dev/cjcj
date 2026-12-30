@@ -1675,6 +1675,36 @@ public class InitializationChecker {
             expr.op == TokenKind.RSHIFT || expr.op == TokenKind.RSHIFT_ASSIGN
     }
 
+    private func IsNonZeroIntLiteral(expr: Expr): Bool {
+        if (let Some(paren) <- (expr as ParenExpr)) {
+            return if (let Some(inner) <- paren.expr) { IsNonZeroIntLiteral(inner) } else { false }
+        }
+        if (let Some(unary) <- (expr as UnaryExpr)) {
+            if (unary.op == TokenKind.SUB) {
+                return if (let Some(inner) <- unary.expr) { IsNonZeroIntLiteral(inner) } else { false }
+            }
+            return false
+        }
+        if (let Some(lit) <- (expr as LitConstExpr)) {
+            if (lit.kind != LitConstKind.INTEGER) { return false }
+            let raw = lit.stringValue
+            var start: Int64 = 0
+            if (raw.size >= 2 && raw[0] == b'0' &&
+                (raw[1] == b'x' || raw[1] == b'X' || raw[1] == b'b' || raw[1] == b'B' ||
+                 raw[1] == b'o' || raw[1] == b'O')) {
+                start = 2
+            }
+            var idx = start
+            while (idx < raw.size) {
+                let c = raw[idx]
+                if (c == b'i' || c == b'u') { break }
+                if (c != b'0' && c != b'_') { return true }
+                idx++
+            }
+        }
+        return false
+    }
+
     // The generated default-parameter function owns a clone of this expression, so
     // the source node is marked UNREACHABLE and that function is skipped as an
     // implicit member. The source node is therefore the one place to check it. It
@@ -1723,6 +1753,13 @@ public class InitializationChecker {
                     // Primitive and String appends do not call user ToString.
                     mayThrow = !ty.IsPrimitive() && !ty.IsString()
                 }
+            }
+        }
+        if (let Some(range) <- (expr as RangeExpr)) {
+            if (let Some(step) <- range.stepExpr) {
+                // DesugarRangeExpr emits Range.init after initialization checking;
+                // a zero step throws IllegalArgumentException at runtime.
+                mayThrow = !IsNonZeroIntLiteral(step)
             }
         }
         if (mayThrow) { RecordFlowExit(expr, exceptional: true, terminates: false) }

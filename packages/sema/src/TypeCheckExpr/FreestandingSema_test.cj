@@ -639,4 +639,70 @@ class Other <: Object { public func f(): Int64 { later } }
         let (_, immutable, _) = checkSource(structure + "func f() { let d = S(); d.x++ }")
         @Expect(HasDiagKind(immutable, DiagKindRefactor.sema_cannot_assign_to_immutable))
     }
+
+    @TestCase
+    func rangeWithZeroOrRuntimeStepRecordsExceptionalExitForInitCheck(): Unit {
+        let checkHosted = { body: String =>
+            let opts = OptionGlobalOptions()
+            opts.outputMode = OutputMode.STATIC_LIB
+            opts.freestanding = false
+            opts.implicitPrelude = false
+            opts.disableReflection = true
+            RunHeadlessSema("package " + CORE_PACKAGE_NAME + "\n" + body, opts, pkgName: CORE_PACKAGE_NAME)
+        }
+        let rangeStub = """
+public interface Any {}
+public interface CType {}
+public open class Object {}
+public struct Range<T> {
+    public init(start: T, end: T, step: Int64, hasStart: Bool, hasEnd: Bool, isClosed: Bool) {}
+}
+func mayFail(): Unit {}
+"""
+        let (_, runtimeRec, _) = checkHosted(rangeStub + """
+func check(st: Int64): Int64 {
+    var x: Int64
+    try {
+        let _ = 0..10 : st
+        x = 1
+    } catch (_) {
+        return x
+    }
+    return x
+}
+""")
+        @Expect(HasDiagKind(runtimeRec, DiagKindRefactor.sema_used_before_initialization))
+
+        let (_, zeroRec, _) = checkHosted(rangeStub + """
+func check(): Int64 {
+    var x: Int64
+    try {
+        let _ = 0..10 : 0
+        x = 1
+    } catch (_) {
+        return x
+    }
+    return x
+}
+""")
+        @Expect(HasDiagKind(zeroRec, DiagKindRefactor.sema_used_before_initialization))
+
+        let (_, okRec, okErrors) = checkHosted(rangeStub + """
+func check(): Int64 {
+    var x: Int64
+    try {
+        let _ = 0..10
+        let _ = 0..10 : 2
+        let _ = 10..0 : -1
+        x = 1
+        mayFail()
+    } catch (_) {
+        return x
+    }
+    return x
+}
+""")
+        @Expect(okErrors, 0u64)
+        @Expect(!HasDiagKind(okRec, DiagKindRefactor.sema_used_before_initialization))
+    }
 }

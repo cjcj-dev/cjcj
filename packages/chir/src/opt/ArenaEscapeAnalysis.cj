@@ -328,6 +328,13 @@ private func EscapeManagedRef(types: ChirTypeReader, ty: ChirTypeId): Bool {
     IsClass(types, base) || IsRawArray(types, base) || IsBox(types, base)
 }
 
+// Inline value aggregates hold their fields directly rather than behind an
+// extra memory indirection, so projecting a field from one preserves its
+// contained origins without dereferencing through an inner object.
+private func EscapeInlineAggregate(types: ChirTypeReader, ty: ChirTypeId): Bool {
+    IsStruct(types, ty) || IsTuple(types, ty) || IsVArray(types, ty) || IsEnum(types, ty)
+}
+
 func ArenaArrayConstant(body: ChirBodyReader, value: ValId): Option<UInt64> {
     let slot = ArenaConstOf(body, value) ?? return None
     if (slot.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) || slot.bits > UInt64(Int32.Max)) { return None }
@@ -508,7 +515,7 @@ private class ArenaEscapeGraph {
                         (inExclave || !HasFrameRegion(expr))) {
                         RetainInCallerRegion(Location(value))
                     }
-                case ExprKind.TUPLE | ExprKind.VARRAY | ExprKind.LAMBDA => Origins(value).add(EscapePlace(value))
+                case ExprKind.LAMBDA => Origins(value).add(EscapePlace(value))
                 case _ => ()
             }
         }
@@ -781,8 +788,13 @@ private class ArenaEscapeGraph {
             case ExprKind.LOAD | ExprKind.UNBOX_TO_VALUE =>
                 Read(result, body.Operand(expr, 0))
             case ExprKind.FIELD | ExprKind.FIELD_BY_NAME =>
-                let field = if (opcode == ExprKind.FIELD) { Field(expr) } else { ARENA_INVALID_ID }
-                Read(result, body.Operand(expr, 0), field: field, projection: true)
+                let base = body.Operand(expr, 0)
+                if (EscapeInlineAggregate(types, TypeOf(base))) {
+                    CopyResult(result, base)
+                } else {
+                    let field = if (opcode == ExprKind.FIELD) { Field(expr) } else { ARENA_INVALID_ID }
+                    Read(result, base, field: field, projection: true)
+                }
             case ExprKind.GET_ELEMENT_REF | ExprKind.GET_ELEMENT_BY_NAME | ExprKind.UNBOX_TO_REF =>
                 let field = if (opcode == ExprKind.GET_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
                 let base = body.Operand(expr, 0)
@@ -801,7 +813,7 @@ private class ArenaEscapeGraph {
                 CopyResult(result, body.Operand(expr, 0))
             case ExprKind.TUPLE | ExprKind.VARRAY =>
                 for (i in 0..body.FirstSuccessor(expr)) {
-                    Include(Location(result).contents, Origins(body.Operand(expr, i)))
+                    CopyResult(result, body.Operand(expr, i))
                 }
             case ExprKind.BOX =>
                 let source = body.Operand(expr, 0)

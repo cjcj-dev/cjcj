@@ -377,9 +377,17 @@ class ArenaCGCFunctionType {
             if (size > 16) { return ABIArgInfo.GetIndirect() }
             let leaves = ArrayList<(UInt64, LLVMTypeRef)>()
             if (!CollectLeaves(ty, layout, 0, leaves) || leaves.isEmpty()) { return ABIArgInfo.GetIndirect() }
-            let low = RegisterType(leaves, 0, size)
+            var low = RegisterType(leaves, 0, size)
             if (size <= 8 || leaves[leaves.size - 1][0] < 8) { return ABIArgInfo.GetDirect(low) }
-            return ABIArgInfo.GetExpand(low, RegisterType(leaves, 8, size))
+            let high = RegisterType(leaves, 8, size)
+            // Keep the second eightbyte at offset 8 inside the literal pair struct
+            // (matching Clang's GetX86_64ByValArgumentPair).
+            let lowSize = layouts.data.GetTypeAllocSize(low)
+            let highAlign = UInt64(layouts.data.GetABITypeAlignment(high))
+            if (AlignedUpTo(lowSize, highAlign) != 8) {
+                low = if (isFloatTy(low)) { unsafe { LLVMDoubleTypeInContext(ctx.raw) } } else { IntType(8) }
+            }
+            return ABIArgInfo.GetExpand(low, high)
         }
         if (target.windows) {
             if (size != 1 && size != 2 && size != 4 && size != 8) { return ABIArgInfo.GetIndirect() }
@@ -453,7 +461,14 @@ class ArenaCGCFunctionType {
             lastByte = start + layouts.data.GetTypeAllocSize(raw)
         }
         if (integer) {
-            if (count == 1 && !first.isNull()) { return first }
+            if (count == 1 && !first.isNull()) {
+                // Coerce a lone Bool leaf to i8 (matching Clang) so bits 1..7 are
+                // defined in the ABI register without relying on i1 zeroext.
+                if (isIntegerTy(first) && unsafe { LLVMGetIntTypeWidth(first) } == 1u32) {
+                    return IntType(1)
+                }
+                return first
+            }
             return IntType(min(8u64, size - offset))
         }
         if (lastByte <= offset + 4) { return unsafe { LLVMFloatTypeInContext(ctx.raw) } }

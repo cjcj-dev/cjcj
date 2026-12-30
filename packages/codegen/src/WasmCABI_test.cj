@@ -384,4 +384,57 @@ class WasmCABITest {
             } finally { module.GetCGContext().GetCGPkgContext().Clear() }
         }
     }
+
+    @TestCase
+    func sysvExpandPairWidensLowEightbyteAndCoercesLoneBoolToI8(): Unit {
+        let f = WasmCABIFixture()
+        let c = f.c
+        let i32 = c.GetInt32Ty()
+        let i64 = c.GetInt64Ty()
+        let f32 = c.GetFloat32Ty()
+        let boolTy = c.GetBoolTy()
+
+        let innerI32 = f.Record("AlignedI32", [i32], alignment: Some(8))
+        let outerI32 = f.Record("OuterI32", [i32, innerI32])
+        let innerF32 = f.Record("AlignedF32", [f32], alignment: Some(8))
+        let outerF32 = f.Record("OuterF32", [f32, innerF32])
+        let outerMix = f.Record("OuterMix", [i32, innerF32])
+        let flag = f.Record("Flag", [boolTy])
+        let pairBool = f.Record("PairBool", [i64, boolTy])
+
+        let cases: Array<(String, ArenaTypeRef, Array<String>, String)> = [
+            ("take_outer_i32", outerI32, ["i64", "i32"], "{ i64, i32 }"),
+            ("take_outer_f32", outerF32, ["double", "float"], "{ double, float }"),
+            ("take_outer_mix", outerMix, ["i64", "float"], "{ i64, float }"),
+            ("take_flag", flag, ["i8"], "i8"),
+            ("take_pair_bool", pairBool, ["i64", "i8"], "{ i64, i8 }")
+        ]
+        let functions = ArrayList<ArenaFunction>()
+        let entries = ArrayList<ArenaFunction>()
+        for ((name, ty, _, _) in cases) {
+            let pair = f.RoundTrip(name, ty)
+            entries.add(pair[0])
+            for (fn in pair) { functions.add(fn) }
+        }
+        let module = f.Module(arch: ArchType.X86_64, os: OSType.LINUX)
+        try {
+            for (fn in functions) { EmitFunctionIR(module, fn) }
+            for (index in 0..cases.size) {
+                let (_, _, expectedParams, expectedRet) = cases[index]
+                let raw = module.GetOrInsertCGFunction(entries[index]).GetRawFunction()
+                @Assert(unsafe { LLVMCountParams(raw) }, UInt32(expectedParams.size))
+                let retStr = LLVMConsumeMessage(unsafe {
+                    LLVMPrintTypeToString(LLVMGetReturnType(LLVMGlobalGetValueType(raw)))
+                })
+                @Expect(retStr, expectedRet)
+                for (p in 0..expectedParams.size) {
+                    let argStr = LLVMConsumeMessage(unsafe {
+                        LLVMPrintTypeToString(LLVMTypeOf(LLVMGetParam(raw, UInt32(p))))
+                    })
+                    @Expect(argStr, expectedParams[p])
+                }
+            }
+            let _ = VerifyWasmABIIR(module)
+        } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
 }

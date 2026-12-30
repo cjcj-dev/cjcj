@@ -232,7 +232,14 @@ static GlobalVariable *getExtensionDef(GlobalVariable *Any,
   if (!getOriginTypeName(Any, TypeStr1) ||
       !getOriginTypeName(Interface, TypeStr2))
     return nullptr;
-  std::string ExtensionDefName = TypeStr1 + "_ed_" + TypeStr2;
+  bool Ambiguous =
+      TypeStr1.find("_ed_") != std::string::npos ||
+      TypeStr2.find("_ed_") != std::string::npos ||
+      (TypeStr1.size() >= 3 &&
+       TypeStr1.compare(TypeStr1.size() - 3, 3, "_ed") == 0) ||
+      (TypeStr2.size() >= 3 && TypeStr2.compare(0, 3, "ed_") == 0);
+  std::string ExtensionDefName =
+      TypeStr1 + (Ambiguous ? "|ed|" : "_ed_") + TypeStr2;
   Module *M = Any->getParent();
   return M->getGlobalVariable(ExtensionDefName, true);
 }

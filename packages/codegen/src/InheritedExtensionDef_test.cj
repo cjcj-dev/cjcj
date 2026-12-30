@@ -32,7 +32,7 @@ class InheritedExtensionDefTest {
     }
 
     private func HasExtensionDef(module: CGModule, target: ArenaTypeRef, parent: ArenaTypeRef): Bool {
-        let name = ArenaQualifiedName(target) + "_ed_" + ArenaQualifiedName(parent)
+        let name = ExtensionDefSymbolName(ArenaQualifiedName(target), ArenaQualifiedName(parent))
         var found = false
         try (cName = unsafe { LibC.mallocCString(name) }.asResource()) {
             found = !unsafe { LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value) }.isNull()
@@ -118,6 +118,73 @@ class InheritedExtensionDefTest {
         try {
             @Expect(HasExtensionDef(module, derivedType, instantiated), true)
             @Expect(HasExtensionDef(module, derivedType, constrainedType), false)
+        } finally {
+            Release(module)
+        }
+    }
+
+    @TestCase
+    func collidingEdSubstringsEmitDistinctExtensionDefs(): Unit {
+        let context = CGFixture("p")
+        let iface1 = context.CreateClassDef("X_ed_q", "$J", isClass: false)
+        let iface1Ty = context.GetClassTy(iface1, Args([]))
+        iface1.SetType(iface1Ty)
+        context.pkg.definitions.add(iface1.id)
+
+        let iface2 = context.CreateClassDef("q", "$J", isClass: false)
+        let iface2Ty = context.GetClassTy(iface2, Args([]))
+        iface2.SetType(iface2Ty)
+        context.pkg.definitions.add(iface2.id)
+
+        let cls1 = context.CreateClassDef("p", "$A")
+        let cls1Ty = context.GetClassTy(cls1, Args([]))
+        cls1.SetType(cls1Ty)
+        cls1.AddImplementedInterfaceTy(iface1Ty)
+        context.pkg.definitions.add(cls1.id)
+
+        let cls2 = context.CreateClassDef("p", "$A_ed_X")
+        let cls2Ty = context.GetClassTy(cls2, Args([]))
+        cls2.SetType(cls2Ty)
+        cls2.AddImplementedInterfaceTy(iface2Ty)
+        context.pkg.definitions.add(cls2.id)
+
+        // Also test boundary overlap: "p:A_" + "_ed_" + "ed_q:J" vs "p:A__ed" + "_ed_" + "q:J".
+        let iface3 = context.CreateClassDef("ed_q", "$J", isClass: false)
+        let iface3Ty = context.GetClassTy(iface3, Args([]))
+        iface3.SetType(iface3Ty)
+        context.pkg.definitions.add(iface3.id)
+
+        let cls3 = context.CreateClassDef("p", "$A_")
+        let cls3Ty = context.GetClassTy(cls3, Args([]))
+        cls3.SetType(cls3Ty)
+        cls3.AddImplementedInterfaceTy(iface3Ty)
+        context.pkg.definitions.add(cls3.id)
+
+        let cls4 = context.CreateClassDef("p", "$A__ed")
+        let cls4Ty = context.GetClassTy(cls4, Args([]))
+        cls4.SetType(cls4Ty)
+        cls4.AddImplementedInterfaceTy(iface2Ty)
+        context.pkg.definitions.add(cls4.id)
+
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        let module = CGModule(SubCHIRPackage(1),
+            TestCodeGenContext(FrozenPackage(context.pkg), options, false, DiagnosticEngine()))
+        for (def in [cls1, cls2, cls3, cls4]) {
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+        }
+        GenerateInterfaceExtensionDefs(module)
+        try {
+            @Expect(ExtensionDefSymbolName(ArenaQualifiedName(cls1Ty), ArenaQualifiedName(iface1Ty)) !=
+                ExtensionDefSymbolName(ArenaQualifiedName(cls2Ty), ArenaQualifiedName(iface2Ty)), true)
+            @Expect(ExtensionDefSymbolName(ArenaQualifiedName(cls3Ty), ArenaQualifiedName(iface3Ty)) !=
+                ExtensionDefSymbolName(ArenaQualifiedName(cls4Ty), ArenaQualifiedName(iface2Ty)), true)
+            @Expect(HasExtensionDef(module, cls1Ty, iface1Ty), true)
+            @Expect(HasExtensionDef(module, cls2Ty, iface2Ty), true)
+            @Expect(HasExtensionDef(module, cls3Ty, iface3Ty), true)
+            @Expect(HasExtensionDef(module, cls4Ty, iface2Ty), true)
+            @Expect(module.Verify(), true)
         } finally {
             Release(module)
         }

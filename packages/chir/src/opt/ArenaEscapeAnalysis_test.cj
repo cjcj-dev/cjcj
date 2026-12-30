@@ -942,4 +942,78 @@ class ArenaEscapeAnalysisTest {
         // The fixture must exercise both outcomes to be a meaningful comparison.
         @Expect(escaping > 0 && escaping < locals.size)
     }
+
+    @TestCase
+    func NestedStructLoadAndFieldProjectionsPreserveInnerObjectCapture(): Unit {
+        let ir = OptIR("escape")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+
+        let defD = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "D")
+        let tyD = ir.types.GetClassTy(defD, [])
+        ir.SetNominalType(defD, tyD)
+        ir.Field(defD, "v", int)
+        let refD = ir.types.GetRefTy(tyD)
+
+        let defC = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "C")
+        let tyC = ir.types.GetClassTy(defC, [])
+        ir.SetNominalType(defC, tyC)
+        ir.Field(defC, "x", refD)
+        let refC = ir.types.GetRefTy(tyC)
+
+        let defS = ir.Nominal(CustomDefKind.TYPE_STRUCT, "escape", "S")
+        let tyS = ir.types.GetStructTy(defS, [])
+        ir.SetNominalType(defS, tyS)
+        ir.Field(defS, "f", refC)
+        ir.Field(defS, "pad", int)
+        let refS = ir.types.GetRefTy(tyS)
+
+        let defT = ir.Nominal(CustomDefKind.TYPE_STRUCT, "escape", "T")
+        let tyT = ir.types.GetStructTy(defT, [])
+        ir.SetNominalType(defT, tyT)
+        ir.Field(defT, "s", tyS)
+        ir.Field(defT, "pad", int)
+        let refT = ir.types.GetRefTy(tyT)
+
+        let fn = ir.Declare(ir.types.GetFuncTy([refD, bool], refC), "leakNested")
+        let entry = fn.Group().Block()
+        let m = entry.Allocate(refD, tyD)
+        let o = entry.Allocate(refC, tyC)
+        entry.emit.CreateStoreElementRef(m, o, [0], entry.id)
+        let ss = entry.Allocate(refS, tyS)
+        entry.emit.CreateStoreElementRef(o, ss, [0], entry.id)
+        let vs = entry.Load(tyS, ss)
+        let ts = entry.Allocate(refT, tyT)
+        entry.emit.CreateStoreElementRef(vs, ts, [0], entry.id)
+        let v = entry.Load(tyT, ts)
+        let w = entry.emit.CreateField(tyS, v, [0], entry.id)
+        let r = entry.emit.CreateField(refC, w, [0], entry.id)
+        entry.emit.CreateStoreElementRef(fn.Param(0), r, [0], entry.id)
+        entry.Exit(value: Some(o))
+
+        // Single-struct load + field projection stored to a global must also mark o GlobalEscape.
+        let sink = ir.Global(ir.types.GetRefTy(refC), "sink")
+        let publish = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "publishViaStruct")
+        let pb = publish.Group().Block()
+        let om = pb.Allocate(refD, tyD)
+        let oo = pb.Allocate(refC, tyC)
+        pb.emit.CreateStoreElementRef(om, oo, [0], pb.id)
+        let ps = pb.Allocate(refS, tyS)
+        pb.emit.CreateStoreElementRef(oo, ps, [0], pb.id)
+        let pvs = pb.Load(tyS, ps)
+        let pr = pb.emit.CreateField(refC, pvs, [0], pb.id)
+        pb.Store(pr, sink)
+        pb.Exit()
+
+        ir.Finish()
+        fn.Verify()
+        publish.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        @Expect(facts.summary.FlowsToReturn(0))
+        @Expect(!facts.summary.IsNonCapturing(0))
+
+        let pubFacts = ArenaEscapeAnalysis.AnalyzeFunction(publish.body)
+        @Expect(pubFacts.EscapeState(oo.id), ArenaEscapeState.GlobalEscape)
+    }
 }
