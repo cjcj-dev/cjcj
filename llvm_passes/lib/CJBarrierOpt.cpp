@@ -3113,17 +3113,57 @@ PreservedAnalyses CJBarrierOpt::run(Module &M, ModuleAnalysisManager &AM) const 
 }
 
 // The SDK's CJBarrierLowering independently follows read results (even
-// through relocations) and can reuse the *source* slot's range decision.
-// Route dependent accesses to the checked leaf ABI after relocation instead.
-// Mixed global / record_mut roots need the backend's special owner tagging
-// and already prevent its heap-origin proof.
-static bool needsCheckedAccess(Value *Slot) {
+// through relocations) in hasHeapAllocationOrigin and analyzeSlotDomainLeaders,
+// which can treat a reference loaded from a heap or static slot as guaranteed
+// heap storage (or reuse the source slot's range decision). Even a proven heap
+// or static slot can hold a reference to native storage (e.g. a string literal
+// backing array).
+//
+// Shield every managed read result that feeds a downstream field access with
+// @llvm.strip.invariant.group.p1 right after the read (post-statepoint,
+// immediately before CodeGen):
+//  - CJBarrierLowering stops at strip.invariant.group in
+//    hasHeapAllocationOrigin, getSlotDomainKey, and stripRelocsAndCasts, so
+//    dependent accesses always perform a runtime ZGC reservation check and
+//    never inherit the source slot's heap proof or domain decision.
+//  - Because strip.invariant.group is memory(none) (isSafeEpochIntrinsic) and
+//    preserves same-object SSA identity, CJBarrierLowering still emits the
+//    inline ZGC load/store fast paths, reuses one domain check across fields
+//    of the same loaded object, hoists/versions loop range checks, shares
+//    reservation bounds, and caches ThreadGCData / masks across the epoch,
+//    while falling back to the runtime accessor on non-heap slots.
+//  - CodeGenPrepare / SelectionDAG / FastISel / GlobalISel erase
+//    strip.invariant.group to zero machine instructions on every architecture.
+//  - Shielding the read producer (rather than a mixed PHI/Select consumer)
+//    keeps GlobalValue / record_mut arms intact for classifyAS1SlotRoots and
+//    buildReconstructedBaseObj.
+static Value *getCheckedFieldSlot(Instruction &I) {
+  if (Value *Slot = getManagedFieldAccess(I).first)
+    return Slot;
+  if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::cj_atomic_load:
+      return II->getArgOperand(cangjie::AtomicLoad::Field);
+    case Intrinsic::cj_atomic_store:
+      return II->getArgOperand(cangjie::AtomicStore::Field);
+    case Intrinsic::cj_atomic_swap:
+      return II->getArgOperand(cangjie::AtomicSwap::Field);
+    case Intrinsic::cj_atomic_compare_swap:
+      return II->getArgOperand(cangjie::AtomicCompareSwap::Field);
+    default:
+      break;
+    }
+  }
+  return nullptr;
+}
+
+static void collectCheckedReadProducers(
+    Value *Slot, SmallSetVector<Instruction *, 16> &ReadsToShield) {
   SmallVector<Value *, 8> Worklist{Slot};
   SmallPtrSet<Value *, 16> Seen;
-  bool FromRead = false;
   while (!Worklist.empty()) {
     Value *V = Worklist.pop_back_val();
-    if (!Seen.insert(V).second)
+    if (!V || !Seen.insert(V).second)
       continue;
     if (auto *PN = dyn_cast<PHINode>(V)) {
       append_range(Worklist, PN->incoming_values());
@@ -3132,89 +3172,74 @@ static bool needsCheckedAccess(Value *Slot) {
       Worklist.push_back(Sel->getFalseValue());
     } else if (auto *Reloc = dyn_cast<GCRelocateInst>(V)) {
       Worklist.push_back(Reloc->getDerivedPtr());
+      if (Reloc->getBasePtr() != Reloc->getDerivedPtr())
+        Worklist.push_back(Reloc->getBasePtr());
     } else if (auto *GEP = dyn_cast<GEPOperator>(V)) {
       Worklist.push_back(GEP->getPointerOperand());
-    } else if (isa<BitCastOperator, FreezeInst>(V)) {
-      Worklist.push_back(cast<User>(V)->getOperand(0));
     } else if (auto *LI = dyn_cast<LoadInst>(V)) {
-      FromRead |= isManagedAS1RefLoad(*LI);
+      if (isManagedAS1RefLoad(*LI))
+        ReadsToShield.insert(LI);
     } else if (auto *II = dyn_cast<IntrinsicInst>(V)) {
       auto ID = II->getIntrinsicID();
-      FromRead |= ID == Intrinsic::cj_gcread_ref ||
-                  ID == Intrinsic::cj_gcread_weakref ||
-                  ID == Intrinsic::cj_gcread_static_ref;
-    } else if (isa<GlobalValue, AddrSpaceCastOperator>(V) ||
-               (isa<Argument>(V) && isCJMutThisArg(cast<Argument>(V)))) {
-      return false;
+      if (ID == Intrinsic::cj_gcread_ref ||
+          ID == Intrinsic::cj_gcread_weakref ||
+          ID == Intrinsic::cj_gcread_static_ref) {
+        ReadsToShield.insert(II);
+      } else if (ID == Intrinsic::ptrmask) {
+        Worklist.push_back(II->getArgOperand(0));
+      }
+    } else if (auto *Op = dyn_cast<Operator>(V)) {
+      switch (Op->getOpcode()) {
+      case Instruction::BitCast:
+      case Instruction::AddrSpaceCast:
+      case Instruction::Freeze:
+        Worklist.push_back(Op->getOperand(0));
+        break;
+      case Instruction::Select:
+        Worklist.push_back(Op->getOperand(1));
+        Worklist.push_back(Op->getOperand(2));
+        break;
+      default:
+        break;
+      }
     }
   }
-  return FromRead;
 }
 
 bool llvm::lowerCJCheckedFieldAccesses(Module &M) {
-  using namespace cangjie;
   const Triple &TT = M.getTargetTriple();
   if (!TT.isAArch64() && TT.getArch() != Triple::x86_64)
     return false;
 
-  SmallVector<Instruction *, 16> Accesses;
+  SmallSetVector<Instruction *, 16> ReadsToShield;
   for (Function &F : M) {
     if (F.isDeclaration() || !F.hasCangjieGC())
       continue;
     for (Instruction &I : instructions(F)) {
-      Value *Slot = getManagedFieldAccess(I).first;
-      if (Slot && needsCheckedAccess(Slot))
-        Accesses.push_back(&I);
+      if (Value *Slot = getCheckedFieldSlot(I))
+        collectCheckedReadProducers(Slot, ReadsToShield);
     }
   }
 
-  for (Instruction *I : Accesses) {
-    IRBuilder<> B(I);
-    auto *II = dyn_cast<IntrinsicInst>(I);
-    auto ID = II ? II->getIntrinsicID() : Intrinsic::not_intrinsic;
-    bool Write = isa<StoreInst>(I) || ID == Intrinsic::cj_gcwrite_ref;
-    SmallVector<Value *, 3> Args;
-    unsigned Strength = GCWriteRef::Unknown;
-    if (II) {
-      for (unsigned N = 0; N < (Write ? 3u : 2u); ++N)
-        Args.push_back(II->getArgOperand(N));
-      if (Write && II->arg_size() == 4) {
-        Value *S = II->getArgOperand(GCWriteRef::Strength);
-        if (auto *Kind = dyn_cast<ConstantInt>(S))
-          Strength = Kind->getLimitedValue();
-      }
-    } else {
-      if (auto *SI = dyn_cast<StoreInst>(I)) {
-        Args.push_back(SI->getValueOperand());
-        Strength = SI->getCJStoreStrength();
-        if (Strength == GCWriteRef::Unknown)
-          Strength = GCWriteRef::Strong;
-      }
-      Args.push_back(ConstantPointerNull::get(B.getPtrTy(1)));
-      Args.push_back(getLoadStorePointerOperand(I));
+  bool Changed = false;
+  for (Instruction *R : ReadsToShield) {
+    if (R->isTerminator() || !isGCPointerType(R->getType()))
+      continue;
+    if (R->hasOneUse()) {
+      if (auto *II = dyn_cast<IntrinsicInst>(*R->user_begin());
+          II && II->getIntrinsicID() == Intrinsic::strip_invariant_group)
+        continue;
     }
-    StringRef Name = ID == Intrinsic::cj_gcread_weakref
-                         ? "CJ_MCC_ReadWeakRef"
-                         : "CJ_MCC_ReadRefField";
-    if (Write) {
-      Name = "CJ_MCC_WriteRefField";
-      if (Strength == GCWriteRef::Strong)
-        Name = "CJ_MCC_WriteRefField_Strong";
-      else if (Strength == GCWriteRef::NoKeepAlive)
-        Name = "CJ_MCC_WriteRefField_Weak";
-    }
-    SmallVector<Type *, 3> Types(Args.size(), B.getPtrTy(1));
-    auto *FT = FunctionType::get(I->getType(), Types, false);
-    if (auto *Existing = M.getFunction(Name))
-      if (Existing->getFunctionType() != FT ||
-          Existing->hasFnAttribute("gc-safepoint") ||
-          Existing->getCallingConv() != CallingConv::C)
-        report_fatal_error("Incompatible barrier ABI for " + Name);
-    auto *Leaf = M.declareCJRuntimeFunc(Name, FT, /*GCLeafFunc=*/true);
-    auto *Call = B.CreateCall(Leaf, Args);
-    Call->takeName(I);
-    I->replaceAllUsesWith(Call);
-    I->eraseFromParent();
+    IRBuilder<> B(R->getParent(), std::next(R->getIterator()));
+    B.SetCurrentDebugLocation(R->getDebugLoc());
+    Function *StripFn = Intrinsic::getOrInsertDeclaration(
+        &M, Intrinsic::strip_invariant_group, {R->getType()});
+    CallInst *Shield = B.CreateCall(
+        StripFn, {R},
+        R->hasName() ? R->getName() + ".checked" : Twine("cj.checked"));
+    R->replaceUsesWithIf(Shield,
+                         [Shield](Use &U) { return U.getUser() != Shield; });
+    Changed = true;
   }
-  return !Accesses.empty();
+  return Changed;
 }
