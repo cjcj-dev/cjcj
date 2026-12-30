@@ -81,4 +81,11 @@ class LLPrinterTest {
         @Expect(fn.personality.value.isSome())
         @Expect(fn.ops.size, 0)
     }
+
+    @TestCase
+    func handlesRejectZeroNegativeAndOutOfRange(): Unit {
+        @Expect(LLHandles.Get(0).isNone())
+        @Expect(LLHandles.Get(UIntNative.Max).isNone())
+        @Expect(LLHandles.Get(UIntNative(MAX_CHUNKS * CHUNK_SIZE)).isNone())
+    }
 }

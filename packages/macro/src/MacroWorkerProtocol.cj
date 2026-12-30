@@ -1,6 +1,6 @@
 package cjcj::macro_pkg
 
-import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString, Offset, Vector, VerifierTemplate}
+import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString, Offset, Vector, VerifierOptions, VerifierTemplate}
 import cjcj::lex.TokenKindFromIndex
 import std.collection.*
 
@@ -81,7 +81,9 @@ func isTextFrame(msg: ArrayList<UInt8>): Bool {
 
 func checkedWorkerFrame(msg: ArrayList<UInt8>): MacroMsgFormat_MacroMsg {
     let bytes = msg.toArray()
-    if (!VerifyMacroMsgBuffer(bytes, VerifierTemplate(bytes))) {
+    var options = VerifierOptions()
+    options.maxTables = UInt32.Max
+    if (!VerifyMacroMsgBuffer(bytes, VerifierTemplate(bytes, opts: options))) {
         throw IllegalArgumentException("invalid macro worker message")
     }
     return GetMacroMsg(bytes)

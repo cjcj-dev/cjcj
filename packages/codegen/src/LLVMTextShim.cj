@@ -2827,7 +2827,14 @@ unsafe func LLVMSelfhostCloneBasicBlock(basicBlock: LLVMBasicBlockRef, valueMap:
 
 @When[os == "JS"]
 unsafe func LLVMSelfhostGlobalVariableCopyAttributes(dest: LLVMValueRef, source: LLVMValueRef): Unit {
-    throw UnsupportedException("lltext: LLVMSelfhostGlobalVariableCopyAttributes is not supported by the text IR backend")
+    let dst = TxG(dest)
+    let src = TxG(source)
+    dst.attrs.sets.clear()
+    for ((index, attrs) in src.attrs.sets) {
+        for (attr in attrs) {
+            dst.attrs.Add(index, attr)
+        }
+    }
 }
 
 @When[os == "JS"]

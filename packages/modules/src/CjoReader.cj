@@ -1,6 +1,6 @@
 package cjcj::modules
 
-import cjcj::flatbuffers.{VerifierTemplate, VerifyCjoPackage}
+import cjcj::flatbuffers.{VerifierOptions, VerifierTemplate, VerifyCjoPackage}
 import std.sync.AtomicInt64
 
 // Visits the set bits of one serialized attribute word in ascending order and
@@ -176,7 +176,10 @@ public class CjoFlatBuffer {
         if (!VerifyCjoPackage(data) || !VerifyImportExtensions()) { return false }
         // Enforce the mode values and parameter arity after wire verification.
         let types = VectorField(RootTable(), 18)
-        let verifier = VerifierTemplate(data)
+        var options = VerifierOptions()
+        options.maxDepth = UInt32(FB_MAX_DEPTH)
+        options.maxTables = UInt32(FB_MAX_TABLES)
+        let verifier = VerifierTemplate(data, opts: options)
         for (index in 0..VectorLength(types)) {
             if (!PackageFormat_SemaTy(data, VectorOffsetElement(types, index)).VerifyFunctionModes(verifier)) {
                 return false

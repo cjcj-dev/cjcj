@@ -7,11 +7,11 @@
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "c20be898bbaf2d317e02a6bd875afa70ce557d6d"
+      "sha": "0d7c0b9497eb6fe3add60da8b6bb431ff2dc7e8c"
     },
     "cjcjRuntime": {
       "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
-      "sha": "604aa9b5c4e50cce59a714662d3d9ac6e87f703a"
+      "sha": "c7c74817da789c0810170dec310d4587639b98e2"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -19,11 +19,11 @@
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
-      "sha": "0243c5a529e556d91168a86b74d38f9556f76737"
+      "sha": "99d05272ca06683e9afbafd0bc4a13e7c063e5a4"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "8dc93c106ca50d615ce2338eaeaf47f881ed0486"
+      "sha": "6f06da40da16540591855433895c4dcf904adffd"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",

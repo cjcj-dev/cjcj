@@ -27,10 +27,7 @@ public class LLHandles {
     private static var liveContexts: Int64 = 0
 
     public static func Of(obj: LLObj): UIntNative {
-        if (obj.handle != 0) {
-            return obj.handle
-        }
-        synchronized(lock) {
+        return synchronized(lock) {
             if (obj.handle == 0) {
                 let id = next
                 let chunkIndex = id / CHUNK_SIZE
@@ -48,21 +45,23 @@ public class LLHandles {
                 next = id + 1
                 obj.handle = UIntNative(id)
             }
+            obj.handle
         }
-        return obj.handle
     }
 
     public static func Get(handle: UIntNative): Option<LLObj> {
-        if (handle == 0) {
+        if (handle == 0 || handle >= UIntNative(MAX_CHUNKS * CHUNK_SIZE)) {
             return None
         }
         let id = Int64(handle)
-        if (id / CHUNK_SIZE >= MAX_CHUNKS) {
+        if (id <= 0 || id / CHUNK_SIZE >= MAX_CHUNKS) {
             return None
         }
-        return match (chunks[id / CHUNK_SIZE]) {
-            case Some(chunk) => chunk.slots[id % CHUNK_SIZE]
-            case None => None
+        return synchronized(lock) {
+            match (chunks[id / CHUNK_SIZE]) {
+                case Some(chunk) => chunk.slots[id % CHUNK_SIZE]
+                case None => None
+            }
         }
     }
 

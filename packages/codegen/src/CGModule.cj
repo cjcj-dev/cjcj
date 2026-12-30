@@ -523,12 +523,12 @@ public class CGModule {
             unsafe { LLVMSetValueName2(outerTypeInfo, nameCString.value, UIntNative("outerTI".size)) }
         }
         let extendDefOpt = parentDef.AsExtendDef()
+        let parentTy = if (let Some(extendDef) <- extendDefOpt) {
+            extendDef.GetExtendedType()
+        } else {
+            parentDef.GetType()
+        }
         if (!parentDef.GetGenericTypeParams().isEmpty()) {
-            let parentTy = if (let Some(extendDef) <- extendDefOpt) {
-                extendDef.GetExtendedType()
-            } else {
-                parentDef.GetType()
-            }
             if (let Some(parentTyValue) <- parentTy) {
                 if (!cgFunc.genericParamsMap.contains(parentTyValue.id)) {
                     cgFunc.genericParamsMap[parentTyValue.id] = { _: IRBuilder2 => outerTypeInfo }
@@ -541,7 +541,13 @@ public class CGModule {
             let capturedIdx = idx
             if (!cgFunc.genericParamsMap.contains(genericTy.id)) {
                 AddGenericParamMapping(cgFunc, genericTy, {
-                    irBuilder: IRBuilder2 => irBuilder.GetTypeInfoFromTypeInfoArgs(outerTypeInfo, capturedIdx)
+                    irBuilder: IRBuilder2 =>
+                    if (let Some(parentTyValue) <- parentTy && capturedIdx < DeRef(parentTyValue).GetTypeArgs().size) {
+                        LoadRuntimeTypeArgFromTypeInfo(irBuilder, parentTyValue, outerTypeInfo, capturedIdx,
+                            prefix: "outer")
+                    } else {
+                        irBuilder.GetTypeInfoFromTypeInfoArgs(outerTypeInfo, capturedIdx)
+                    }
                 })
             }
             idx++
@@ -564,7 +570,7 @@ public class CGModule {
                 if (capturedPath.isEmpty()) {
                     outerTypeInfo
                 } else {
-                    LoadTypeInfoWithPath(irBuilder, outerTypeInfo, capturedPath)
+                    LoadTypeInfoWithPath(irBuilder, extendedTy, outerTypeInfo, capturedPath)
                 }
             })
         }
@@ -596,11 +602,14 @@ public class CGModule {
         return out
     }
 
-    private func LoadTypeInfoWithPath(irBuilder: IRBuilder2, rootTypeInfo: LLVMValueRef,
+    private func LoadTypeInfoWithPath(irBuilder: IRBuilder2, rootType: ArenaTypeRef, rootTypeInfo: LLVMValueRef,
         path: ArrayList<Int64>): LLVMValueRef {
+        var currentType = DeRef(rootType)
         var currentTypeInfo = rootTypeInfo
         for (idx in path) {
-            currentTypeInfo = irBuilder.GetTypeInfoFromTypeInfoArgs(currentTypeInfo, idx)
+            currentTypeInfo = LoadRuntimeTypeArgFromTypeInfo(irBuilder, currentType, currentTypeInfo, idx,
+                prefix: "outer")
+            currentType = DeRef(currentType.GetTypeArgs()[idx])
         }
         return currentTypeInfo
     }

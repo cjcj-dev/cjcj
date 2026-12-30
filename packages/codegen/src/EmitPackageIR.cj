@@ -2201,6 +2201,7 @@ private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: Str
             LLVMSetInitializer(record, LLVMGetInitializer(typeInfo))
             LLVMSetLinkage(record, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
             LLVMSetGlobalConstant(record, 0)
+            LLVMSelfhostGlobalVariableCopyAttributes(record, typeInfo)
             addAttribute(record, GC_KLASS_ATTR)
         }
         CJC_ASSERT(unsafe { LLVMGetInitializer(record) }.toUIntNative() ==
@@ -2246,8 +2247,9 @@ internal func TopologicalSortStaticGIs(cgMod: CGModule, content: ArrayList<LLVMV
     let indegrees = Array<Int64>(content.size, repeat: 0)
     for (pair in cgMod.GetCGContext().GetDependentPartialOrderOfTypes()) {
         let target = indices.get(pair.bigger.toUIntNative()) ?? continue
-        indegrees[target]++
-        if (let Some(source) <- indices.get(pair.smaller.toUIntNative())) { incoming[target].add(source) }
+        if (let Some(source) <- indices.get(pair.smaller.toUIntNative())) {
+            incoming[target].add(source)
+        }
     }
     let queue = ArrayList<Int64>(content.size)
     let lastTarget = Array<Int64>(content.size, repeat: -1)
@@ -2256,6 +2258,7 @@ internal func TopologicalSortStaticGIs(cgMod: CGModule, content: ArrayList<LLVMV
         for (source in incoming[target]) {
             if (lastTarget[source] != target) {
                 outgoing[source].add(target)
+                indegrees[target]++
                 lastTarget[source] = target
             }
         }

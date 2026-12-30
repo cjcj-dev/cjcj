@@ -293,7 +293,7 @@ extend IRBuilder2 {
         let alignValue = CreateLoad(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, ptr,
             name: "ti.align")
         LLVMSetInstructionMetadata(GetLLVMContext(), alignValue, "invariant.load", GetCGContext().GetEmptyMDTuple())
-        let nonRefAlign = CreateSExt(alignValue, targetType)
+        let nonRefAlign = CreateZExt(alignValue, targetType)
         CreateBr(blocks[2])
         SetInsertPoint(blocks[2])
         let alignPhi = CreatePHI(targetType)
@@ -484,6 +484,23 @@ extend IRBuilder2 {
         return ty.GetTypeArgs()
     }
 
+    public func GetSuperTypeInfoFromTypeInfo(typeInfo: LLVMValueRef, name!: String = "ti.super"): LLVMValueRef {
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        var typedTypeInfo = LLVMNullValue()
+        try (typedTypeInfoName = InstructionName("")) {
+            typedTypeInfo = unsafe { LLVMBuildBitCast(builder.raw, typeInfo, typeInfoPtrType, typedTypeInfoName.value) }
+        }
+        let superPtr = CreateStructGEP(typeInfoType, typedTypeInfo, UInt32(TypeInfoLayout.superTypeInfoIndex),
+            name: name)
+        var superTi = LLVMNullValue()
+        try (nameCString = InstructionName(name)) {
+            superTi = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, superPtr, nameCString.value) }
+        }
+        LLVMSetInstructionMetadata(GetLLVMContext(), superTi, "invariant.load", GetCGContext().GetEmptyMDTuple())
+        return superTi
+    }
+
     public func GetTypeArgsFromTypeInfo(typeInfo: LLVMValueRef): LLVMValueRef {
         let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
@@ -635,4 +652,69 @@ extend IRBuilder2 {
         args.add(CreateBitCast(typeInfoValue, parameterType, name: "isref.ti"))
         return CreateIntrinsicCallNoInvoke(IS_REFERENCE_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args, name: "isref")
     }
+}
+
+/**
+ * Runtime TypeInfo of RawArray<T>, VArray<T, $N>, and CPointer<T> stores the element TypeInfo*
+ * in superTypeInfoIndex (TI_OFF_SUPER) rather than typeArgsIndex (which is NULL for RawArray/VArray
+ * and dynamically instantiated CPointer).
+ */
+internal func UsesSuperTypeInfoAsElementArg(ty: ArenaTypeRef): Bool {
+    let derefType = DeRef(ty)
+    return derefType.IsRawArray() || derefType.IsVArray() || derefType.IsCPointer()
+}
+
+/**
+ * Runtime TypeInfo of a function type stores [return type, parameter types...], while CHIR stores
+ * [parameter types..., return type]. The last CHIR argument therefore maps to runtime slot 0.
+ */
+func GetRuntimeFuncTypeArgIndex(chirArgIdx: Int64, chirArgNum: Int64): Int64 {
+    CJC_ASSERT(chirArgIdx >= 0 && chirArgIdx < chirArgNum)
+    return if (chirArgIdx + 1 == chirArgNum) { 0 } else { chirArgIdx + 1 }
+}
+
+/**
+ * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType` from its
+ * runtime `typeArgs` array (`TypeInfo**`).
+ *
+ * A closure class TypeInfo only records the function TypeInfo at typeArgs[0], so the CHIR arguments
+ * of a closure type are stored one level deeper, in the type args of that function TypeInfo.
+ */
+internal func LoadRuntimeTypeArgFromTiArray(irBuilder: IRBuilder2, parentType: ArenaTypeRef,
+    typeArgs: LLVMValueRef, chirArgIdx: Int64, prefix!: String = "ti"): LLVMValueRef {
+    let derefType = DeRef(parentType)
+    let argNum = derefType.GetTypeArgs().size
+    CJC_ASSERT(chirArgIdx >= 0 && chirArgIdx < argNum)
+    if (derefType.IsAutoEnvGenericBase()) {
+        let funcTi = irBuilder.GetTypeInfoFromTiArray(typeArgs, 0, name: prefix + "_fnTi")
+        let funcTypeArgs = irBuilder.GetTypeArgsFromTypeInfo(funcTi)
+        return irBuilder.GetTypeInfoFromTiArray(funcTypeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
+            name: prefix + "_ti")
+    }
+    if (derefType.IsFunc()) {
+        return irBuilder.GetTypeInfoFromTiArray(typeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
+            name: prefix + "_ti")
+    }
+    return irBuilder.GetTypeInfoFromTiArray(typeArgs, chirArgIdx, name: prefix + "_ti")
+}
+
+/**
+ * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType` from its
+ * runtime `TypeInfo*`.
+ *
+ * Handles RawArray/VArray/CPointer (element TypeInfo* in superTypeInfoIndex), closure classes
+ * (function TypeInfo at typeArgs[0] with reordered signature), CFunc (reordered signature), and
+ * ordinary generic/tuple types (direct typeArgs[chirArgIdx]).
+ */
+internal func LoadRuntimeTypeArgFromTypeInfo(irBuilder: IRBuilder2, parentType: ArenaTypeRef,
+    parentTypeInfo: LLVMValueRef, chirArgIdx: Int64, prefix!: String = "ti"): LLVMValueRef {
+    let derefType = DeRef(parentType)
+    let argNum = derefType.GetTypeArgs().size
+    CJC_ASSERT(chirArgIdx >= 0 && chirArgIdx < argNum)
+    if (UsesSuperTypeInfoAsElementArg(derefType)) {
+        CJC_ASSERT(chirArgIdx == 0)
+        return irBuilder.GetSuperTypeInfoFromTypeInfo(parentTypeInfo, name: prefix + "_elem")
+    }
+    let typeArgs = irBuilder.GetTypeArgsFromTypeInfo(parentTypeInfo)
+    return LoadRuntimeTypeArgFromTiArray(irBuilder, derefType, typeArgs, chirArgIdx, prefix: prefix)
 }

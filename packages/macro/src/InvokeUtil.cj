@@ -308,6 +308,7 @@ public class RuntimeHandle {
     }
 }
 
+private let openedLibHandlesLock: Mutex = Mutex()
 private let openedLibHandles: ArrayList<RuntimeHandle> = ArrayList<RuntimeHandle>()
 
 @When[os != "Windows"]
@@ -604,10 +605,18 @@ public func OpenMacroLibrary(selectedPath: String): RuntimeHandle {
     }
     // The runtime owns one entry per image. Repeated calls into the same macro
     // package reuse that entry rather than acquiring unmatched native references.
-    for (opened in openedLibHandles) {
-        if (opened.opened && opened.path == path && (opened.runtimeManaged || opened.retain)) {
-            return opened
+    let existing = synchronized(openedLibHandlesLock) {
+        var found: Option<RuntimeHandle> = None
+        for (opened in openedLibHandles) {
+            if (opened.opened && opened.path == path && (opened.runtimeManaged || opened.retain)) {
+                found = Some(opened)
+                break
+            }
         }
+        found
+    }
+    if (let Some(opened) <- existing) {
+        return opened
     }
     let version = macroLibraryVersion(path)
     if (let Some(handle) <- OpenMacroInNamespace(path)) {
@@ -662,10 +671,6 @@ public func GetMethodPointer(handle: RuntimeHandle, name: String): CPointer<Unit
             }
         } else {
             symbol = getNativeSymbol(handle.raw, symbolName.value)
-        }
-        if (!symbol.isNull()) {
-            handle.symbol = name
-            handle.symbolRaw = symbol
         }
         result = symbol
     } catch (e: Exception) {
@@ -817,16 +822,22 @@ public func FreeNativeBuffer(buffer: CPointer<UInt8>): Unit {
 }
 
 public func GetOpenedLibHandles(): ArrayList<RuntimeHandle> {
-    return openedLibHandles
+    return synchronized(openedLibHandlesLock) {
+        openedLibHandles.clone()
+    }
 }
 
 public func SetOpenedLibHandles(handle: RuntimeHandle): Unit {
-    for (entry in openedLibHandles) { if (refEq(entry, handle)) { return } }
-    openedLibHandles.add(handle)
+    synchronized(openedLibHandlesLock) {
+        for (entry in openedLibHandles) { if (refEq(entry, handle)) { return } }
+        openedLibHandles.add(handle)
+    }
 }
 
 public func ClearOpenedLibHandles(): Unit {
-    openedLibHandles.clear()
+    synchronized(openedLibHandlesLock) {
+        openedLibHandles.clear()
+    }
 }
 
 public class RuntimeInit {

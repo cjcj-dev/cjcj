@@ -85,7 +85,7 @@ private let cjoPackage = [
 public func VerifyCjoPackage(data: Array<UInt8>): Bool {
     var options = VerifierOptions()
     options.maxDepth = 128u32
-    options.maxTables = 2000000u32
+    options.maxTables = UInt32.Max
     return verifyCjoBuffer(data, options)
 }
 

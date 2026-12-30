@@ -74,4 +74,95 @@ public class PrespecializedTypeInfoTargetTest {
         let o0IR = BuildPrespecModuleIR(OSType.LINUX, ArchType.AARCH64, OptimizationLevel.O0)
         @Expect(o0IR.contains(".cjcj.prespec"), false)
     }
+
+    @TestCase
+    public func preservesGlobalAttributesOnPrespecializedTypeInfoRecord(): Unit {
+        let b = CGFixture("prespec_attrs_pkg")
+        let opts = GlobalOptions()
+        opts.target.os = OSType.LINUX
+        opts.target.arch = ArchType.X86_64
+        opts.disableCodegenConcurrency = true
+        opts.displayLineInfo = false
+        opts.optimizationLevel = OptimizationLevel.O2
+        let diag = DiagnosticEngine()
+        let pkgCtx = TestCodeGenContext(FrozenPackage(b.pkg), opts, false, diag)
+        try {
+            let mod = CGModule(SubCHIRPackage(1, index: 0), pkgCtx)
+            pkgCtx.AddCGModule(mod)
+            let decls = pkgCtx.arenaDeclarations
+            let voidFnTy = decls.GetFuncTy(ArrayList<ArenaTypeRef>(), decls.GetVoidTy())
+            let pkgInit = decls.CreateFunction(voidFnTy, "_CGP17prespec_attrs_pkgiiHv", packageName: "prespec_attrs_pkg")
+            pkgInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            decls.pkg.typeArena.SetPackageInitFuncIds(pkgInit.id, ARENA_INVALID_ID)
+
+            let tiType = ArenaCGType.GetOrCreateTypeInfoType(mod.GetLLVMContext())
+            let staticGIName = "std.core:Future<Int64>.ti"
+            let staticGI = GetOrInsertCodeGenGlobal(mod, staticGIName, tiType)
+            unsafe {
+                LLVMSetInitializer(staticGI, LLVMConstNull(tiType))
+                LLVMSetLinkage(staticGI, LLVMLinkageValue(LLVMLinkage.External))
+                LLVMSetGlobalConstant(staticGI, 0)
+            }
+            let expectedAttrs = [
+                GC_KLASS_ATTR,
+                "Future",
+                GC_FINALIZER_ATTR,
+                "Mutex",
+                "Monitor",
+                "WaitQueue",
+                HAS_EXT_PART,
+                NOT_MODIFIABLE_CLASS_ATTR
+            ]
+            for (attr in expectedAttrs) {
+                addAttribute(staticGI, attr)
+            }
+            mod.GetCGContext().RegisterStaticGIName(staticGIName)
+
+            GenSubCHIRPackages(pkgCtx)
+
+            let moduleHandle = mod.GetLLVMModule().getOrThrow()
+            @Assert(VerifyModule(moduleHandle).ok)
+            var record = LLVMNullValue()
+            try (cName = unsafe { LibC.mallocCString(staticGIName + ".cjcj.prespec") }.asResource()) {
+                record = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, cName.value) }
+            }
+            @Assert(!record.isNull())
+            for (attr in expectedAttrs) {
+                try (key = unsafe { LibC.mallocCString(attr) }.asResource()) {
+                    let hasAttr = unsafe {
+                        LLVMSelfhostGlobalVariableHasAttribute(record, key.value, UInt32(attr.size)) != 0
+                    }
+                    @Expect(hasAttr, true)
+                }
+            }
+        } finally {
+            pkgCtx.Clear()
+        }
+    }
+
+    @TestCase
+    public func topologicalSortStaticGIsIgnoresMissingSourcesAndDuplicateEdges(): Unit {
+        let b = CGFixture("topo_sort_static_gi_pkg")
+        let opts = GlobalOptions()
+        opts.target.os = OSType.LINUX
+        opts.target.arch = ArchType.X86_64
+        let pkgCtx = TestCodeGenContext(FrozenPackage(b.pkg), opts, false, DiagnosticEngine())
+        try {
+            let mod = CGModule(SubCHIRPackage(1, index: 0), pkgCtx)
+            let tiType = ArenaCGType.GetOrCreateTypeInfoType(mod.GetLLVMContext())
+            let externalSrc = GetOrInsertCodeGenGlobal(mod, "ext.ti", tiType)
+            let first = GetOrInsertCodeGenGlobal(mod, "first.ti", tiType)
+            let second = GetOrInsertCodeGenGlobal(mod, "second.ti", tiType)
+            // Missing source must not increment indegree; duplicate edges must not double-increment.
+            mod.GetCGContext().AddDependentPartialOrderOfTypes(externalSrc, first)
+            mod.GetCGContext().AddDependentPartialOrderOfTypes(second, first)
+            mod.GetCGContext().AddDependentPartialOrderOfTypes(second, first)
+            let sorted = TopologicalSortStaticGIs(mod, ArrayList<LLVMValueRef>([first, second]))
+            @Expect(sorted.size, 2)
+            @Expect(sorted[0].toUIntNative(), second.toUIntNative())
+            @Expect(sorted[1].toUIntNative(), first.toUIntNative())
+        } finally {
+            pkgCtx.Clear()
+        }
+    }
 }

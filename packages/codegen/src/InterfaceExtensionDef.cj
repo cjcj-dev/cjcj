@@ -290,11 +290,23 @@ private class CGExtensionDef {
         let realTypeTemplate = irBuilder.CreateLoad(i8PtrType, realTypeTemplatePtr, name: prefix + "_tt")
         let typeCmp = irBuilder.CreateICmp(LLVMIntPredicate.EQ, realTypeTemplate, GetTargetType(cgMod, derefType))
         HandleShortcutBranch(irBuilder, typeCmp, prefix + "_tt")
+        if (UsesSuperTypeInfoAsElementArg(derefType)) {
+            if (derefType.IsVArray()) {
+                let i16Ty = unsafe { LLVMInt16TypeInContext(cgMod.GetLLVMContext().raw) }
+                let fieldNumPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.fieldNumIndex))
+                let runtimeLen = irBuilder.CreateLoad(i16Ty, fieldNumPtr, name: prefix + "_varray_len")
+                let expectedLen = unsafe { LLVMConstInt(i16Ty, derefType.GetSize(), 0) }
+                HandleShortcutBranch(irBuilder, irBuilder.CreateICmp(LLVMIntPredicate.EQ, runtimeLen, expectedLen),
+                    prefix + "_varray_len")
+            }
+            let idxStr = prefix + "_0"
+            let elemTi = LoadRuntimeTypeArgFromTypeInfo(irBuilder, derefType, typeInfo, 0, prefix: idxStr)
+            let elemType = derefType.GetTypeArgs()[0]
+            innerTypeMap[elemType.id] = InnerTiInfo(elemTi, true)
+            return CreateTypeComparison(irBuilder, elemTi, elemType, idxStr)
+        }
         // The argument array is only valid on the matching template edge.
-        let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.typeArgsIndex))
-        let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
-        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
-        let typeInfos = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
+        let typeInfos = irBuilder.GetTypeArgsFromTypeInfo(typeInfo)
         if (derefType.IsFunc() || derefType.IsAutoEnvGenericBase() || derefType.IsTuple()) {
             CheckTypeArgNum(irBuilder, typeInfo, typeInfos, derefType, prefix)
         }
@@ -312,7 +324,7 @@ private class CGExtensionDef {
             if (idx != 0) {
                 HandleShortcutBranch(irBuilder, retVal, idxStr)
             }
-            let ti = LoadRuntimeTypeArgInfo(irBuilder, typeWithArgs, typeInfos, idx, idxStr)
+            let ti = LoadRuntimeTypeArgFromTiArray(irBuilder, typeWithArgs, typeInfos, idx, prefix: idxStr)
             let chirType = typeArgs[idx]
             innerTypeMap[chirType.id] = InnerTiInfo(ti, true)
             retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
@@ -379,20 +391,26 @@ private class CGExtensionDef {
         return false
     }
 
-    private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: ArenaTypeRef, entryTypeArgs: LLVMValueRef,
+    private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: ArenaTypeRef, entry: InnerTiInfo,
         remainPath: ArrayList<Int64>, innerTypeMap: HashMap<ChirTypeId, InnerTiInfo>): LLVMValueRef {
+        if (remainPath.isEmpty()) {
+            CJC_ASSERT(entry.isTypeInfo)
+            return entry.value
+        }
         var curType = chirTy
-        var typeArgs = entryTypeArgs
+        var curInfo = entry
         var pathIdx: Int64 = 0
         while (pathIdx < remainPath.size) {
             let idx = remainPath[pathIdx]
             let nextType = DeRef(curType).GetTypeArgs()[idx]
-            let curTi = LoadRuntimeTypeArgInfo(irBuilder, curType, typeArgs, idx, "path")
-            innerTypeMap[nextType.id] = InnerTiInfo(curTi, true)
-            curType = nextType
-            if (pathIdx + 1 < remainPath.size) {
-                typeArgs = irBuilder.GetTypeArgsFromTypeInfo(curTi)
+            let curTi = if (curInfo.isTypeInfo) {
+                LoadRuntimeTypeArgFromTypeInfo(irBuilder, curType, curInfo.value, idx, prefix: "path")
+            } else {
+                LoadRuntimeTypeArgFromTiArray(irBuilder, curType, curInfo.value, idx, prefix: "path")
             }
+            curInfo = InnerTiInfo(curTi, true)
+            innerTypeMap[nextType.id] = curInfo
+            curType = nextType
             pathIdx++
         }
         return innerTypeMap[curType.id].value
@@ -418,18 +436,13 @@ private class CGExtensionDef {
             let typeArg = candidateTypes[candidateIdx]
             if (innerTypeMap.contains(typeArg.id)) {
                 let found = innerTypeMap[typeArg.id]
-                let typeArgs = if (found.isTypeInfo) {
-                    irBuilder.GetTypeArgsFromTypeInfo(found.value)
-                } else {
-                    found.value
-                }
                 let remainPath = ArrayList<Int64>()
                 var remainIdx = candidateStarts[candidateIdx]
                 while (remainIdx < accessPath.size) {
                     remainPath.add(accessPath[remainIdx])
                     remainIdx++
                 }
-                return GetTypeInfoWithPath(irBuilder, typeArg, typeArgs, remainPath, innerTypeMap)
+                return GetTypeInfoWithPath(irBuilder, typeArg, found, remainPath, innerTypeMap)
             }
             candidateIdx--
         }
@@ -571,40 +584,6 @@ func HasRepeatedTypeArgIds(ids: ArrayList<ChirTypeId>): Bool {
         }
     }
     return false
-}
-
-/**
- * Runtime TypeInfo of a function type stores [return type, parameter types...], while CHIR stores
- * [parameter types..., return type]. The last CHIR argument therefore maps to runtime slot 0.
- */
-func GetRuntimeFuncTypeArgIndex(chirArgIdx: Int64, chirArgNum: Int64): Int64 {
-    CJC_ASSERT(chirArgIdx >= 0 && chirArgIdx < chirArgNum)
-    return if (chirArgIdx + 1 == chirArgNum) { 0 } else { chirArgIdx + 1 }
-}
-
-/**
- * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType`.
- * `typeArgs` is the runtime type-args array of `parentType`.
- *
- * A closure class TypeInfo only records the function TypeInfo at typeArgs[0], so the CHIR arguments
- * of a closure type are stored one level deeper, in the type args of that function TypeInfo.
- */
-private func LoadRuntimeTypeArgInfo(irBuilder: IRBuilder2, parentType: ArenaTypeRef, typeArgs: LLVMValueRef,
-    chirArgIdx: Int64, prefix: String): LLVMValueRef {
-    let derefType = DeRef(parentType)
-    let argNum = derefType.GetTypeArgs().size
-    CJC_ASSERT(chirArgIdx < argNum)
-    if (derefType.IsAutoEnvGenericBase()) {
-        let funcTi = irBuilder.GetTypeInfoFromTiArray(typeArgs, 0, name: prefix + "_fnTi")
-        let funcTypeArgs = irBuilder.GetTypeArgsFromTypeInfo(funcTi)
-        return irBuilder.GetTypeInfoFromTiArray(funcTypeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
-            name: prefix + "_ti")
-    }
-    if (derefType.IsFunc()) {
-        return irBuilder.GetTypeInfoFromTiArray(typeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum),
-            name: prefix + "_ti")
-    }
-    return irBuilder.GetTypeInfoFromTiArray(typeArgs, chirArgIdx, name: prefix + "_ti")
 }
 
 /**
