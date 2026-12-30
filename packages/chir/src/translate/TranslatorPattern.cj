@@ -194,7 +194,7 @@ extend Translator {
         return exprValueTable.get(expr.objectId)
     }
 
-    private func EnumPatternPayloadTypes(pattern: AstEnumPattern): ArrayList<ChirTypeId> {
+    internal func EnumPatternPayloadTypes(pattern: AstEnumPattern): ArrayList<ChirTypeId> {
         let out = ArrayList<ChirTypeId>()
         if (let Some(funcDecl) <- (TranslatorAST.RequireEnumPatternConstructor(pattern) as AstFuncDecl)) {
             if (let Some(ctorTy) <- funcDecl.GetTy()) {
@@ -218,7 +218,7 @@ extend Translator {
         return out
     }
 
-    private func TranslateEnumPatternPayloadType(pattern: AstEnumPattern, paramTy: AstTy): ChirTypeId {
+    internal func TranslateEnumPatternPayloadType(pattern: AstEnumPattern, paramTy: AstTy): ChirTypeId {
         let translated = TranslateType(paramTy)
         if (IsEnum(pool, TranslateType(pattern))) {
             let enumTy = TranslateType(pattern)

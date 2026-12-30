@@ -326,7 +326,8 @@ private class DestructedPattern {
             if (patternTy.IsNothing()) {
                 return true
             }
-            if (goalTy.HasGeneric() || patternTy.HasGeneric() || !IsSealedLike(goalTy) || !IsSealedLike(patternTy)) {
+            if (goalTy.HasGeneric() || patternTy.HasGeneric() ||
+                !IsProvablyFinalDisjointTy(goalTy) || !IsProvablyFinalDisjointTy(patternTy)) {
                 return false
             }
             let goalIsSubtype = typeManager.IsSubtype(goalTy, patternTy, implicitBoxed: true, allowOptionBox: false,
@@ -871,32 +872,18 @@ private func IsValidUsefulnessTy(ty: Ty): Bool {
     return true
 }
 
-private func HasVisibleInit(classDecl: ClassDecl): Bool {
-    if (let Some(body) <- classDecl.body) {
-        for (decl in body.decls) {
-            if (decl.TestAttr(Attribute.CONSTRUCTOR) && decl.TestAnyAttr(Attribute.PUBLIC, Attribute.PROTECTED)) {
-                return true
-            }
-        }
+private func IsProvablyFinalDisjointTy(ty: Ty): Bool {
+    if (ty.IsInterface() || ty.IsTuple() || ty.IsFunc() || ty.IsGeneric() || ty.HasGeneric() || ty.IsAny()) {
+        return false
     }
-    return false
-}
-
-private func IsSealedLike(ty: Ty): Bool {
     if (let Some(classTy) <- (ty as ClassTy)) {
         if (let Some(classDecl) <- classTy.declPtr) {
-            return classDecl.TestAttr(Attribute.SEALED) || classDecl.TestAttr(Attribute.PRIVATE) ||
-                !HasVisibleInit(classDecl)
+            return !classDecl.TestAnyAttr(Attribute.OPEN, Attribute.ABSTRACT, Attribute.SEALED)
         }
         return false
     }
-    if (let Some(interfaceTy) <- (ty as InterfaceTy)) {
-        if (let Some(interfaceDecl) <- interfaceTy.declPtr) {
-            return interfaceDecl.TestAttr(Attribute.SEALED) || interfaceDecl.TestAttr(Attribute.PRIVATE)
-        }
-        return false
-    }
-    return true
+    return ty.IsStruct() || ty.IsEnum() || ty.IsPrimitive() || ty.IsPointer() || ty.IsCString() ||
+        ty.IsArray() || ty.kind == TypeKind.TYPE_VARRAY
 }
 
 private func IsCurrentPackageDecl(decl: ClassLikeDecl, currentPackage: Package): Bool {
@@ -944,7 +931,18 @@ private func IsClosedSealedHierarchy(ty: ClassLikeTy, currentPackage: Package, i
     return true
 }
 
+private func IsIntegerLikeLitKind(kind: LitConstKind): Bool {
+    return kind == LitConstKind.INTEGER || kind == LitConstKind.RUNE_BYTE
+}
+
 private func LitConstExprEq(left: LitConstExpr, right: LitConstExpr): Bool {
+    if (IsIntegerLikeLitKind(left.kind) && IsIntegerLikeLitKind(right.kind)) {
+        if ((let Some(leftTy) <- left.GetTy()) && (let Some(rightTy) <- right.GetTy()) &&
+            leftTy.kind != rightTy.kind) {
+            return false
+        }
+        return left.constNumValue.asInt.Uint64() == right.constNumValue.asInt.Uint64()
+    }
     if (left.kind != right.kind) {
         return false
     }
@@ -953,9 +951,6 @@ private func LitConstExprEq(left: LitConstExpr, right: LitConstExpr): Bool {
     }
     if (left.kind == LitConstKind.BOOL) {
         return left.constNumValue.asBoolean == right.constNumValue.asBoolean
-    }
-    if (left.kind == LitConstKind.INTEGER || left.kind == LitConstKind.RUNE_BYTE) {
-        return left.constNumValue.asInt.Uint64() == right.constNumValue.asInt.Uint64()
     }
     if (left.kind == LitConstKind.FLOAT) {
         return left.constNumValue.asFloat.value == right.constNumValue.asFloat.value

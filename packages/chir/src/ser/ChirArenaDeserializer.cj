@@ -378,6 +378,7 @@ private class ArenaWireDecoder {
             }
         }
         for (i in 0..defs.count where !previousDefs.contains(i + 1)) { Definition(i + 1) }
+        RebuildExtendInterfaces()
         for (i in 0..values.count) {
             let id = i + 1
             if (previousValues.contains(id)) { continue }
@@ -673,6 +674,15 @@ private class ArenaWireDecoder {
         } else if (row.isCFFIWrapper) {
             row.cffiWrapperKind = CFFI_WRAPPER_PUBLIC_STUB
         }
+        row.isAnnoInit = fn.GetIsAnnoInit()
+        let isCtorKind = row.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+            row.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)) ||
+            row.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||
+            row.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR))
+        row.isStaticInit = fn.GetIsStaticInit() ||
+            (isCtorKind && row.sourceName != ARENA_INVALID_ID && types.ReadString(row.sourceName) == "static.init")
+        row.isClosureConversionFunc = fn.GetIsClosureConversionFunc()
+        row.closureAdapterKind = fn.GetClosureAdapterKind()
         row.propLoc = types.EncodeFunctionLocation(WireLocation(fn.GetPropLoc()))
         row.genericDecl = F(fn.GetGenericDecl())
         row.genericParams = types.StoreDeclarationIds(WireIds(fn.GetGenericTypeParams()).map({ t => T(t) }))
@@ -857,6 +867,27 @@ private class ArenaWireDecoder {
         row.parents = types.StoreDeclarationIds(parents.toArray())
         metadata.defs[D(id)] = extra
         types.SetDefinition(D(id), row)
+    }
+
+    private func RebuildExtendInterfaces(): Unit {
+        for (id in 0u32..types.DefinitionCount()) {
+            var row = types.ReadDefinition(id)
+            if (row.extendedType != ARENA_INVALID_ID) { continue }
+            let extensions = types.ExtendsOf(id)
+            if (extensions.isEmpty() && row.extendInterfaces.len < 2) { continue }
+            let interfaces = ArrayList<ChirTypeId>()
+            let seen = HashSet<ChirTypeId>()
+            let merge = { span: ArenaSpan =>
+                for (i in 0u32..span.len) {
+                    let ty = types.DeclarationIdAt(span, i)
+                    if (seen.add(ty)) { interfaces.add(ty) }
+                }
+            }
+            merge(row.extendInterfaces)
+            for (ext in extensions) { merge(types.ReadDefinition(ext).parents) }
+            row.extendInterfaces = types.StoreDeclarationIds(interfaces.toArray())
+            types.SetDefinition(id, row)
+        }
     }
 
     func ExprBase(id: UInt32): PackageFormat_Expression {
@@ -1128,7 +1159,10 @@ private class WireBodyDecoder {
                 Array<UInt64>(cases.size + 1, { i => if (i == 0) { UInt64(raw.GetSourceExpr()) } else { cases[i - 1] } })
             case 18 => [overflow(PackageFormat_NumericCastBase(data, pos).GetOverflowStrategy())]
             case 19 => [UInt64(dec.T(PackageFormat_RawArrayAllocateBase(data, pos).GetElementType()))]
-            case 20 => [UInt64(dec.F(PackageFormat_SpawnBase(data, pos).GetExecuteClosure()))]
+            case 20 =>
+                let closure = dec.F(PackageFormat_SpawnBase(data, pos).GetExecuteClosure())
+                let name = if (closure == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { dec.types.ReadFunction(closure).name }
+                [UInt64(closure), UInt64(name)]
             case 21 => [names(PackageFormat_StoreElementByName(data, pos).GetFieldNames())]
             case 22 => WireWords(PackageFormat_StoreElementRef(data, pos).GetPath())
             case 23 => [overflow(PackageFormat_UnaryExpressionBase(data, pos).GetOverflowStrategy())]

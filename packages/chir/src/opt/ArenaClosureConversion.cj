@@ -1257,11 +1257,13 @@ private class ArenaClosureConversionPass {
         }
     }
 
-    // Existing exception edges are cloned with their handlers. An escaping
-    // operation needs a TRY equivalent when the call supplied a landing pad.
+    // Non-throwing terminators and unguarded raises can be rewired to the caller's
+    // handler; existing TRY_* terminators and guarded raises need handler composition.
     private func InlineThrowingForm(body: ChirFuncArena, expr: ExprId, kind: ExprKind): ExprKind {
-        if (body.IsTerminator(expr)) { return kind }
         return match (kind) {
+            case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT => kind
+            case ExprKind.RAISE_EXCEPTION =>
+                if (body.OperandCount(expr) == body.FirstSuccessor(expr)) { kind } else { ExprKind.INVALID }
             case ExprKind.APPLY =>
                 let callee = body.Operand(expr, 0)
                 if (ArenaValueTag(callee) == ARENA_FUNCTION) {
@@ -3736,7 +3738,9 @@ private class ArenaClosureConversionPass {
                                 let literal = types.ReadConstant(body.ReadValue(body.Operand(selector, 0)).meta)
                                 if (literal.bits < UInt64(def.constructors.len)) {
                                     let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(def.constructors, UInt32(literal.bits)))
-                                    CastArguments(body, expr, 1, Decls(ctor.payloadTypes))
+                                    let mapping = GenericMap(Decls(def.genericParams), Args(tuple))
+                                    let expected = Decls(ctor.payloadTypes).map({ ty => Substitute(ty, mapping) })
+                                    CastArguments(body, expr, 1, expected)
                                 }
                             }
                         }

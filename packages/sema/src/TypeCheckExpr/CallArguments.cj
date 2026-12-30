@@ -105,6 +105,15 @@ extend TypeChecker {
             arg.SetTy(TypeManager.GetInvalidTy())
             return false
         }
+        if (exprTy.IsCString()) {
+            if (let Some(diagValue) <- impl.diag) {
+                DiagnoseRefactor(diagValue,
+                    BasicDiagKindRefactor.sema_inout_modify_cstring_or_zerosized,
+                    arg, "type 'CString'").Emit()
+            }
+            arg.SetTy(TypeManager.GetInvalidTy())
+            return false
+        }
         let pointerArgTy = if (let Some(vArrayTarget) <- (realTarget as VArrayTy)) {
             vArrayTarget.typeArgs[0]
         } else {

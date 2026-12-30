@@ -961,4 +961,98 @@ class ChirArenaWireBchirTest {
         }
     }
 
+    @TestCase
+    func SpawnPayloadTwoWordRoundTripPassesVerifier(): Unit {
+        let f = WireFixture()
+        let execSig = f.types.GetFuncTy([], f.types.GetUnitTy())
+        let execFn = SerFunction(f.pkg, "execute_closure", execSig)
+        let execBody = SerBody(f.pkg, execFn)
+        execBody.b.CreateExit(None, execBody.entry)
+        execBody.Finish()
+
+        let futureDef = SerNominal(f.pkg, CustomDefKind.TYPE_CLASS, "Future")
+        let futureTy = f.types.GetRefTy(f.types.ReadDefinition(futureDef).typeId)
+        let closureVal = IrVal(f.run.body.CreateValue(ARENA_FUNCTION, execSig, meta: execFn), execSig)
+        f.b.CreateSpawn(futureTy, closureVal, f.entry, closure: Some(execFn))
+        f.b.CreateExit(None, f.entry)
+
+        let wire = f.Decode()
+        let restoredBody = wire.functions[0]
+        ChirArenaVerifier.Verify(restoredBody)
+        let spawnPayload = restoredBody.Payload(0)
+        @Expect(spawnPayload.len, 2u32)
+        let restoredName = ArenaSpawnIdentifier(restoredBody, spawnPayload)
+        @Expect(restoredName != ARENA_INVALID_ID, true)
+        @Expect(wire.types.ReadString(restoredName), "@execute_closure")
+    }
+
+    @TestCase
+    func FuncSlotMetadataFlagsRoundTripAndStaticInitLegacyInference(): Unit {
+        let f = WireFixture()
+        var fn = f.types.ReadFunction(f.fn)
+        fn.isAnnoInit = true
+        fn.isStaticInit = true
+        fn.isClosureConversionFunc = true
+        fn.closureAdapterKind = CLOSURE_ADAPTER_SLOW_WRAPPER
+        f.types.SetFunction(f.fn, fn)
+
+        let staticInitId = SerFunction(f.pkg, "static.init", f.sig)
+        let staticBody = SerBody(f.pkg, staticInitId)
+        staticBody.b.CreateExit(None, staticBody.entry)
+        staticBody.Finish()
+        var staticRow = f.types.ReadFunction(staticInitId)
+        staticRow.kind = UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR))
+        staticRow.sourceName = f.types.InternString("static.init")
+        staticRow.isStaticInit = false
+        staticRow.closureAdapterKind = CLOSURE_ADAPTER_FACTORY
+        f.types.SetFunction(staticInitId, staticRow)
+        f.b.CreateExit(None, f.entry)
+
+        let wire = f.Decode()
+        let r0 = wire.types.ReadFunction(wire.functions[0].FunctionId())
+        @Expect(r0.isAnnoInit, true)
+        @Expect(r0.isStaticInit, true)
+        @Expect(r0.isClosureConversionFunc, true)
+        @Expect(r0.closureAdapterKind, CLOSURE_ADAPTER_SLOW_WRAPPER)
+
+        let r1 = wire.types.ReadFunction(wire.functions[1].FunctionId())
+        @Expect(r1.isStaticInit, true)
+        @Expect(r1.closureAdapterKind, CLOSURE_ADAPTER_FACTORY)
+    }
+
+    @TestCase
+    func ExtendInterfacesRebuiltOnDeserialize(): Unit {
+        let f = WireFixture()
+        let ifaceId = SerNominal(f.pkg, CustomDefKind.TYPE_CLASS, "I", isInterface: true)
+        let clsId = SerNominal(f.pkg, CustomDefKind.TYPE_CLASS, "C")
+        let ifaceTy = f.types.ReadDefinition(ifaceId).typeId
+        let clsTy = f.types.ReadDefinition(clsId).typeId
+
+        var ext = DefSlot()
+        ext.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_EXTEND))
+        ext.name = f.types.InternString("ext_C_I")
+        ext.sourceName = ext.name
+        ext.packageName = f.types.InternString(f.pkg.name)
+        ext.extendedType = clsTy
+        ext.parents = f.types.StoreDeclarationIds([ifaceTy])
+        let extId = f.types.ReserveDefinition(ext)
+        f.pkg.AddDefinition(extId)
+        f.b.CreateExit(None, f.entry)
+
+        let wire = f.Decode()
+        let types = wire.types
+        var restoredClsId = ARENA_INVALID_ID
+        var restoredIfaceTy = ARENA_INVALID_ID
+        for (id in wire.definitions) {
+            let row = types.ReadDefinition(id)
+            if (types.ReadString(row.sourceName) == "C") { restoredClsId = id }
+            if (types.ReadString(row.sourceName) == "I") { restoredIfaceTy = row.typeId }
+        }
+        @Assert(restoredClsId != ARENA_INVALID_ID, true)
+        @Assert(restoredIfaceTy != ARENA_INVALID_ID, true)
+        let restoredCls = types.ReadDefinition(restoredClsId)
+        @Expect(restoredCls.extendInterfaces.len, 1u32)
+        @Expect(types.DeclarationIdAt(restoredCls.extendInterfaces, 0), restoredIfaceTy)
+    }
+
 }

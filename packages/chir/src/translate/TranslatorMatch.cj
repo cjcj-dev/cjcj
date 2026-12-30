@@ -1080,14 +1080,19 @@ extend Translator {
             hasGotoBase = hasGotoBase || current.ep.patterns.size == 1
             let falseBlock = if (idx + 1 == infos.size) { endBlock } else { CreateBlock() }
             let queue = ArrayList<(AstPattern, IrVal)>()
-            let elementTys = ((TranslatorAST.RequireEnumPatternConstructor(current.ep).GetTy() ??
-                throw IllegalStateException("faithful AST2CHIR enum constructor has no type")) as AstFuncTy) ??
-                throw IllegalStateException("faithful AST2CHIR enum constructor type is not FuncTy")
+            let payloadTypes = EnumPatternPayloadTypes(current.ep)
             let start: Int64 = if (isWildcardPattern &&
                 current.ep.patterns[0].astKind != ASTKind.WILDCARD_PATTERN) { 0 } else { 1 }
             var patternIdx = start
             while (patternIdx < current.ep.patterns.size) {
-                let elementTy = TranslateType(elementTys.paramTys[patternIdx])
+                let elementTy = if (patternIdx < payloadTypes.size) {
+                    payloadTypes[patternIdx]
+                } else {
+                    let elementTys = ((TranslatorAST.RequireEnumPatternConstructor(current.ep).GetTy() ??
+                        throw IllegalStateException("faithful AST2CHIR enum constructor has no type")) as AstFuncTy) ??
+                        throw IllegalStateException("faithful AST2CHIR enum constructor type is not FuncTy")
+                    TranslateEnumPatternPayloadType(current.ep, elementTys.paramTys[patternIdx])
+                }
                 let enumValueTuple = CastEnumValueToConstructorTupleType(enumVal, current.ep)
                 let path = ArrayList<UInt64>()
                 path.add(UInt64(1 + patternIdx))

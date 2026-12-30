@@ -421,6 +421,22 @@ class PackageFormat_Function <: Table {
         return GetField(CHIRFB_FUNCTION_VT_CFFIWRAPPERKIND, 0u8)
     }
 
+    func GetIsAnnoInit(): Bool {
+        return GetField(CHIRFB_FUNCTION_VT_ISANNOINIT, false)
+    }
+
+    func GetIsStaticInit(): Bool {
+        return GetField(CHIRFB_FUNCTION_VT_ISSTATICINIT, false)
+    }
+
+    func GetIsClosureConversionFunc(): Bool {
+        return GetField(CHIRFB_FUNCTION_VT_ISCLOSURECONVERSIONFUNC, false)
+    }
+
+    func GetClosureAdapterKind(): UInt8 {
+        return GetField(CHIRFB_FUNCTION_VT_CLOSUREADAPTERKIND, 0u8)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_FUNCTION_VT_BASE) &&
@@ -444,6 +460,10 @@ class PackageFormat_Function <: Table {
             VerifyField<UInt64>(verifier, CHIRFB_FUNCTION_VT_BLOCKID, 8) &&
             VerifyField<UInt64>(verifier, CHIRFB_FUNCTION_VT_BLOCKGROUPID, 8) &&
             VerifyField<UInt8>(verifier, CHIRFB_FUNCTION_VT_CFFIWRAPPERKIND, 1) &&
+            VerifyField<Bool>(verifier, CHIRFB_FUNCTION_VT_ISANNOINIT, 1) &&
+            VerifyField<Bool>(verifier, CHIRFB_FUNCTION_VT_ISSTATICINIT, 1) &&
+            VerifyField<Bool>(verifier, CHIRFB_FUNCTION_VT_ISCLOSURECONVERSIONFUNC, 1) &&
+            VerifyField<UInt8>(verifier, CHIRFB_FUNCTION_VT_CLOSUREADAPTERKIND, 1) &&
             verifier.EndTable()
     }
 }

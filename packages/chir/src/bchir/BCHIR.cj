@@ -393,6 +393,15 @@ public class BCHIR {
         return classTable.get(id)
     }
 
+    public func FindClassIdByMangledName(mangledName: String): Option<Int64> {
+        for ((id, info) in classTable) {
+            if (info.mangledName == mangledName) {
+                return Some(id)
+            }
+        }
+        return None
+    }
+
     public func ClassExists(id: Int64): Bool {
         return classTable.contains(id)
     }

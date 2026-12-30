@@ -1183,6 +1183,21 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
     for (id in before.localFrozenFuncs) {
         if (let Some(newId) <- Rebind(id)) { after.localFrozenFuncs.add(newId) }
     }
+    for (id in 0..before.FunctionCount()) {
+        let oldFn = old.ReadFunction(id)
+        if (!oldFn.isAnnoInit && !oldFn.isStaticInit && !oldFn.isClosureConversionFunc &&
+            oldFn.closureAdapterKind == CLOSURE_ADAPTER_NONE) { continue }
+        let newId = Rebind(id) ?? continue
+        var newFn = types.ReadFunction(newId)
+        if (oldFn.isAnnoInit) { newFn.isAnnoInit = true }
+        if (oldFn.isStaticInit) { newFn.isStaticInit = true }
+        if (oldFn.isClosureConversionFunc) { newFn.isClosureConversionFunc = true }
+        if (newFn.closureAdapterKind == CLOSURE_ADAPTER_NONE &&
+            oldFn.closureAdapterKind != CLOSURE_ADAPTER_NONE) {
+            newFn.closureAdapterKind = oldFn.closureAdapterKind
+        }
+        types.SetFunction(newId, newFn)
+    }
     // Preserve translation order (including annotation factories), while accounting
     // for globals whose initializer was removed or replaced by the plugin.
     let oldInits = HashSet<FuncId>(ConstGlobalInitializers(before))

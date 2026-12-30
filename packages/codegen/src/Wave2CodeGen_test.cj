@@ -1,0 +1,143 @@
+package cjcj::codegen
+
+import cjcj::basic.DiagnosticEngine
+import cjcj::chir.{Attribute, ChirArenaPackage, ConstSlot, INVALID_LOCATION}
+import cjcj::option.{ArchType, GlobalOptions, OSType, OutputMode, TripleInfo}
+import std.collection.ArrayList
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private class Wave2CodeGenFixture {
+    let c = CGFixture("wave2_cg")
+    prop pkg: ChirArenaPackage { get() { c.pkg } }
+
+    func Module(arch: ArchType, os: OSType): CGModule {
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = arch
+        options.target.os = os
+        options.outputMode = OutputMode.SHARED_LIB
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
+        let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
+        context.AddCGModule(module)
+        return module
+    }
+
+    func CStruct(name: String, fields: Array<ArenaTypeRef>): ArenaTypeRef {
+        let def = c.CreateStructDef(pkg.name, name)
+        var row = def.row
+        row.isCStruct = true
+        pkg.typeArena.SetDefinition(def.id, row)
+        pkg.definitions.add(def.id)
+        let ty = c.GetStructTy(def, ArrayList<ArenaTypeRef>())
+        def.SetType(ty)
+        for (i in 0..fields.size) {
+            def.AddField("f" + i.toString(), fields[i])
+        }
+        return ty
+    }
+}
+
+private func EmitAndVerify(module: CGModule): String {
+    module.FinalizeDebugInfo()
+    let handle = module.GetLLVMModule().getOrThrow()
+    let verified = VerifyModule(handle)
+    if (!verified.ok) { throw IllegalStateException(verified.message) }
+    return handle.PrintToString()
+}
+
+@Test
+class Wave2CodeGenTest {
+    @TestCase
+    func nonSysVTargetsClassifyAndCoerceVariadicCStructArgs(): Unit {
+        let targets: Array<(ArchType, OSType, String)> = [
+            (ArchType.X86_64, OSType.WINDOWS, "i64"),
+            (ArchType.AARCH64, OSType.LINUX, "i64"),
+            (ArchType.AARCH64, OSType.DARWIN, "i64"),
+            (ArchType.WASM32, OSType.WASI, "byval(")
+        ]
+        for ((arch, os, expectedToken) in targets) {
+            let f = Wave2CodeGenFixture()
+            let c = f.c
+            let pairTy = f.CStruct("Pair", [c.GetInt32Ty(), c.GetInt32Ty()])
+            let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
+                hasVarLenParam: true, isCFunc: true)
+            let extFn = c.CreateFunction(varSig, "c_vararg_pair", srcCodeIdentifier: "c_vararg_pair",
+                packageName: f.pkg.name)
+            extFn.EnableAttr(Attribute.FOREIGN)
+
+            let callerSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty(), pairTy]), c.GetInt32Ty())
+            let caller = c.CreateFunction(callerSig, "call_vararg_pair", packageName: f.pkg.name)
+            let tag = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+            let pair = caller.Param(pairTy, INVALID_LOCATION)
+            let entry = CGGroup(caller).Block()
+            let retSlot = entry.Allocate(c.GetRefTy(c.GetInt32Ty()), c.GetInt32Ty())
+            retSlot.ReturnSlot()
+            let res = entry.Apply(c.GetInt32Ty(), extFn, args: [tag, pair])
+            entry.Store(res, retSlot)
+            entry.Exit()
+
+            let module = f.Module(arch, os)
+            try {
+                let _ = EmitFunctionIR(module, caller)
+                let ir = EmitAndVerify(module)
+                @Expect(ir.contains("call i32 (i32, ...) @c_vararg_pair("), true)
+                @Expect(ir.contains(expectedToken), true)
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
+    }
+
+    @TestCase
+    func indirectVariadicCFuncWrapperForwardsVariadicArgs(): Unit {
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
+            hasVarLenParam: true, isCFunc: true)
+        let callerSig = c.GetFuncTy(
+            ArrayList<ArenaTypeRef>([varSig, c.GetInt32Ty(), c.GetInt32Ty(), c.GetInt32Ty()]),
+            c.GetInt32Ty())
+        let caller = c.CreateFunction(callerSig, "call_indirect_vararg", packageName: f.pkg.name)
+        let fp = caller.Param(varSig, INVALID_LOCATION)
+        let a0 = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+        let a1 = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+        let a2 = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+        let entry = CGGroup(caller).Block()
+        let retSlot = entry.Allocate(c.GetRefTy(c.GetInt32Ty()), c.GetInt32Ty())
+        retSlot.ReturnSlot()
+        let res = entry.Apply(c.GetInt32Ty(), fp, args: [a0, a1, a2])
+        entry.Store(res, retSlot)
+        entry.Exit()
+
+        let module = f.Module(ArchType.X86_64, OSType.LINUX)
+        try {
+            let _ = EmitFunctionIR(module, caller)
+            let ir = EmitAndVerify(module)
+            @Expect(ir.contains("wrapper.vararg."), true)
+            @Expect(ir.contains("call i32 (i32, ...) %0(i32 %1, i32 %2, i32 %3)"), true)
+        } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
+    func readonlyGlobalDoesNotEmitOptForFuzzingAttribute(): Unit {
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let gv = c.CreateGlobalVar(c.GetRefTy(c.GetInt64Ty()), "g_const", packageName: f.pkg.name)
+        gv.EnableAttr(Attribute.READONLY)
+        var cs = ConstSlot()
+        cs.kind = 2u8
+        cs.typeId = c.GetInt64Ty().id
+        cs.bits = 12345u64
+        var gvRow = gv.row
+        gvRow.initializerKind = 1u8
+        gvRow.initializer = f.pkg.typeArena.InternConstant(cs)
+        f.pkg.typeArena.SetGlobal(gv.id, gvRow)
+
+        let module = f.Module(ArchType.X86_64, OSType.LINUX)
+        try {
+            EmitGlobalVariableIR(module, ArrayList<ArenaGlobal>([gv]), 1)
+            let ir = EmitAndVerify(module)
+            @Expect(ir.contains("constant i64 12345"), true)
+            @Expect(ir.contains("optforfuzzing"), false)
+        } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+}

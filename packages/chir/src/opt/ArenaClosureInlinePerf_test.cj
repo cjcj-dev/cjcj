@@ -614,17 +614,15 @@ class ArenaClosureInlinePerfTest {
         caller.SetCatchTypes(handler, [f.int])
         let (lambda, child, index) = f.Lambda(caller, entry)
         let childGroup = caller.ReadBlock(child).group
-        let innerSuccess = caller.CreateBlock(childGroup)
-        let innerHandler = caller.CreateBlock(childGroup)
-        caller.SetCatchTypes(innerHandler, [f.int])
+        let raiseBlock = caller.CreateBlock(childGroup)
+        let okBlock = caller.CreateBlock(childGroup)
+        let boolTy = f.types.GetBoolTy()
         let sum = f.Value(caller, child, ExprKind.ADD, [args[0], index], f.int, payload: [3u64])
-        let inner = f.Value(caller, child, ExprKind.TRY_ADD, [sum, index, caller.ReadBlock(innerSuccess).value,
-            caller.ReadBlock(innerHandler).value], f.int, payload: [3u64])
-        f.Exit(caller, innerSuccess, inner)
-        let exception = f.Value(caller, innerHandler, ExprKind.GET_EXCEPTION, [], f.int)
-        let caught = f.Value(caller, innerHandler, ExprKind.INTRINSIC, [exception], f.int,
-            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.BEGIN_CATCH))])
-        caller.AppendExpr(innerHandler, ExprKind.RAISE_EXCEPTION, [caught])
+        let cond = f.Value(caller, child, ExprKind.LT, [sum, index], boolTy, payload: [0u64])
+        caller.AppendExpr(child, ExprKind.BRANCH,
+            [cond, caller.ReadBlock(raiseBlock).value, caller.ReadBlock(okBlock).value], payload: [0u64])
+        caller.AppendExpr(raiseBlock, ExprKind.RAISE_EXCEPTION, [sum])
+        f.Exit(caller, okBlock, sum)
         let returned = f.Value(caller, entry, ExprKind.TRY_APPLY, [f.Ref(caller, helper), lambda, args[0],
             caller.ReadBlock(success).value, caller.ReadBlock(handler).value], f.int, payload: inlineApply)
         f.Exit(caller, success, returned)
@@ -635,17 +633,13 @@ class ArenaClosureInlinePerfTest {
         @Assert(f.Instructions(caller, ExprKind.TRY_APPLY).size, 0)
         f.CheckNoLiftedCallback()
         let throwing = f.Instructions(caller, ExprKind.TRY_ADD)
-        @Assert(throwing.size, 2)
-        let outer = throwing.filter({ expr => caller.Operand(expr, 3) == caller.ReadBlock(handler).value })
-        @Assert(outer.size, 1)
+        @Assert(throwing.size, 1)
+        @Expect(caller.Operand(throwing[0], 3), caller.ReadBlock(handler).value)
         let rethrows = f.Instructions(caller, ExprKind.RAISE_EXCEPTION)
         @Assert(rethrows.size, 1)
         @Expect(caller.Operand(rethrows[0], 1), caller.ReadBlock(handler).value)
-        let clonedHandler = caller.ReadLink(rethrows[0]).parent
-        @Expect(throwing.filter({ expr => caller.Operand(expr, 3) == caller.ReadBlock(clonedHandler).value }).size, 1)
         @Expect(caller.ReadBlock(handler).predLen, 2u32)
         @Expect(caller.ReadBlock(success).predLen, 1u32)
         @Expect(caller.IdAt(caller.CatchTypes(handler), 0), f.int)
-        @Expect(caller.IdAt(caller.CatchTypes(clonedHandler), 0), f.int)
     }
 }

@@ -132,6 +132,9 @@ private func IsZeroSizedTyImpl(ty: Ty, visited: ArrayList<Ty>): Bool {
     if (ty.IsUnit() || ty.IsNothing()) {
         return true
     }
+    if (let Some(va) <- (ty as VArrayTy)) {
+        return va.size == 0 || (!va.typeArgs.isEmpty() && IsZeroSizedTyImpl(va.typeArgs[0], visited))
+    }
     if (let Some(_) <- (ty as StructTy)) {
         return IsStructZeroSized(ty, visited)
     }

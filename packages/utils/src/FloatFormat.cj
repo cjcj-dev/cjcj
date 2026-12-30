@@ -1,7 +1,6 @@
 package cjcj::utils
 
 import std.math.*
-import std.overflow.*
 
 public class FloatFormat {
     @OverflowWrapping
@@ -12,8 +11,12 @@ public class FloatFormat {
         if (exp > 0b11110) {
             result = 0b11111u16 << 10u16
         } else if (exp <= 0) {
-            result = UInt16(((bit32 & 0x007FFFFFu32) | (1u32 << 23u32)).wrappingShr(
-                UInt64(UInt32(13 + (1 - exp)))))
+            let shift = 13 + (1 - exp)
+            if (shift >= 32) {
+                result = 0u16
+            } else {
+                result = UInt16(((bit32 & 0x007FFFFFu32) | (1u32 << 23u32)) >> UInt32(shift))
+            }
         } else {
             result = UInt16(((bit32 & 0x007FFFFFu32) >> 13u32) | (UInt32(exp) << 10u32))
         }

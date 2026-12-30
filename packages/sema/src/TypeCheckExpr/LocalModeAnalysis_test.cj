@@ -795,4 +795,130 @@ class LocalModeSpecAlignmentTest {
         Analyze()
         @Expect(diag.GetErrorCount(), 0u64)
     }
+
+    @TestCase
+    func NestedLambdaInsideExclaveRejectsOuterLocalVar(): Unit {
+        Reset()
+        let (_, boxTy) = MakeClass("Box")
+        let fnBody = Function(intTy, input: boxTy, inputMode: ASTMode.FULL)
+        let block = fnBody.body.getOrThrow()
+
+        // Outer non-Copyable @local? local variable declared outside `exclave`.
+        let outerVar = VarDecl()
+        outerVar.identifier = SrcIdentifier("b")
+        outerVar.SetTy(boxTy)
+        outerVar.resolvedMode = ASTMode.HALF
+        let varTypeNode = RefType()
+        varTypeNode.SetTy(boxTy)
+        varTypeNode.resolvedMode = ASTMode.HALF
+        outerVar.typeNode = varTypeNode
+        let initVal = Call(boxTy)
+        initVal.resolvedMode = ASTMode.HALF
+        outerVar.initializer = initVal
+        block.body.add(outerVar)
+
+        // ExclaveExpr containing a nested lambda that captures `b`.
+        let lamBody = FuncBody()
+        let lamBlock = Block()
+        lamBlock.SetTy(intTy)
+        let refB = CreateRefExpr(outerVar)
+        MarkPos(refB)
+        lamBlock.body.add(refB)
+        lamBody.body = lamBlock
+        lamBody.paramLists.add(FuncParamList())
+        lamBody.SetTy(tm.GetFunctionTy([], intTy))
+        let lam = LambdaExpr()
+        lam.funcBody = lamBody
+        lam.SetTy(tm.GetFunctionTy([], intTy))
+
+        let exBlock = Block()
+        exBlock.SetTy(intTy)
+        exBlock.body.add(lam)
+        let exclave = ExclaveExpr()
+        exclave.body = exBlock
+        exclave.SetTy(nothingTy)
+        MarkPos(exclave)
+        block.body.add(exclave)
+
+        Analyze()
+        @Expect(diag.GetErrorCount() > 0u64, true)
+    }
+
+    @TestCase
+    func InstancePropAccessAndStoreRejectExternalLocalReceiver(): Unit {
+        Reset()
+        let (boxDecl, boxTy) = MakeClass("Box")
+        let (_, itemTy) = MakeClass("Item")
+
+        let propDecl = PropDecl()
+        propDecl.identifier = SrcIdentifier("p")
+        propDecl.outerDecl = boxDecl
+        propDecl.EnableAttr(Attribute.IN_CLASSLIKE)
+        propDecl.isVar = true
+        propDecl.SetTy(itemTy)
+        let propTypeNode = RefType()
+        propTypeNode.SetTy(itemTy)
+        propTypeNode.resolvedMode = ASTMode.FULL
+        propDecl.typeNode = propTypeNode
+        propDecl.resolvedMode = ASTMode.FULL
+
+        // Case 1: MemberAccess `x.p` on external `x: Box @local!` outside exclave -> rejected.
+        let fnBody = Function(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), input: boxTy, inputMode: ASTMode.FULL)
+        let paramX = fnBody.paramLists[0].params[0]
+        let getProp = MemberAccess()
+        let baseRef = CreateRefExpr(paramX)
+        MarkPos(baseRef)
+        getProp.baseExpr = baseRef
+        getProp.field = SrcIdentifier("p")
+        getProp.target = propDecl
+        getProp.SetTy(itemTy)
+        MarkPos(getProp)
+        fnBody.body.getOrThrow().body.add(getProp)
+
+        Analyze()
+        @Expect(diag.GetErrorCount() > 0u64, true)
+
+        // Case 2: AssignExpr `x.p = inner` on external `x: Box @local!` with internal `inner: Item @local!` -> rejected.
+        Reset()
+        let (boxDecl2, boxTy2) = MakeClass("Box2")
+        let (_, itemTy2) = MakeClass("Item2")
+        let propDecl2 = PropDecl()
+        propDecl2.identifier = SrcIdentifier("p")
+        propDecl2.outerDecl = boxDecl2
+        propDecl2.EnableAttr(Attribute.IN_CLASSLIKE)
+        propDecl2.isVar = true
+        propDecl2.SetTy(itemTy2)
+        let propTypeNode2 = RefType()
+        propTypeNode2.SetTy(itemTy2)
+        propTypeNode2.resolvedMode = ASTMode.FULL
+        propDecl2.typeNode = propTypeNode2
+        propDecl2.resolvedMode = ASTMode.FULL
+
+        let fnBody2 = Function(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), input: boxTy2, inputMode: ASTMode.FULL)
+        let paramX2 = fnBody2.paramLists[0].params[0]
+        let lhs = MemberAccess()
+        let baseRef2 = CreateRefExpr(paramX2)
+        MarkPos(baseRef2)
+        lhs.baseExpr = baseRef2
+        lhs.field = SrcIdentifier("p")
+        lhs.target = propDecl2
+        lhs.SetTy(itemTy2)
+        MarkPos(lhs)
+        let mkItem = FuncDecl()
+        mkItem.identifier = SrcIdentifier("mkItem")
+        let mkCfg = FuncTyConfig()
+        mkCfg.retMode = ASTMode.FULL
+        mkItem.SetTy(tm.GetFunctionTy([], itemTy2, cfg: mkCfg))
+        let rhs = CreateCallExpr(CreateRefExpr(mkItem), ArrayList<FuncArg>(), mkItem, itemTy2, CallKind.CALL_DECLARED_FUNCTION)
+        MarkPos(rhs)
+        let assign = AssignExpr()
+        assign.leftValue = lhs
+        assign.rightExpr = rhs
+        assign.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        MarkPos(assign)
+        fnBody2.body.getOrThrow().body.add(assign)
+
+        Analyze()
+        @Expect(diag.GetErrorCount() > 0u64, true)
+    }
 }

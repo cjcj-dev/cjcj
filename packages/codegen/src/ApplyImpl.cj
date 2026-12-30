@@ -429,25 +429,31 @@ private func GenerateWrapperFuncBody(cgMod: CGModule, irBuilder: IRBuilder2, fun
 }
 
 private func GetIndirectCFuncCallWrapper(cgMod: CGModule, irBuilder: IRBuilder2,
-    funcTy: ArenaTypeRef): LLVMValueRef {
-    let sig = cgMod.GetCSignature(cgMod.ArenaTypeId(funcTy)).getOrThrow()
-    let abi = sig.cABI.getOrThrow()
-    let funcType = sig.LLVMType()
-    let wrapperParams = ArrayList<LLVMTypeRef>(sig.args)
+    funcTy: ArenaTypeRef, invocationType: ArenaTypeRef): LLVMValueRef {
+    let calleeSig = cgMod.GetCSignature(cgMod.ArenaTypeId(funcTy)).getOrThrow()
+    let invokeSig = cgMod.GetCSignature(cgMod.ArenaTypeId(invocationType)).getOrThrow()
+    let abi = invokeSig.cABI.getOrThrow()
+    let funcType = calleeSig.LLVMType()
+    let wrapperParams = ArrayList<LLVMTypeRef>(invokeSig.args)
     wrapperParams.add(unsafe { LLVMPointerType(funcType, 0) }, at: if (abi.HasIndirectResult()) { 1 } else { 0 })
-    let wrapperFuncType = ArenaCGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), sig.result, wrapperParams,
-        variadic: funcTy.HasVarArg())
-    let wrapper = cgMod.GetOrInsertFunction("wrapper." + MangleArenaType(funcTy), wrapperFuncType)
+    let wrapperFuncType = ArenaCGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), invokeSig.result, wrapperParams,
+        variadic: false)
+    let wrapperName = if (funcTy.HasVarArg()) {
+        "wrapper.vararg." + MangleArenaType(funcTy) + "." + MangleArenaType(invocationType)
+    } else {
+        "wrapper." + MangleArenaType(funcTy)
+    }
+    let wrapper = cgMod.GetOrInsertFunction(wrapperName, wrapperFuncType)
     if (unsafe { LLVMIsDeclaration(wrapper) } != 0) {
-        GenerateWrapperFuncBody(cgMod, irBuilder, wrapper, funcType, abi, funcTy)
+        GenerateWrapperFuncBody(cgMod, irBuilder, wrapper, funcType, abi, invocationType)
     }
     return wrapper
 }
 
 private func UpdateCFuncCalleeAndArgs(cgMod: CGModule, irBuilder: IRBuilder2, callee: CGValue,
-    args: ArrayList<CGValue>, funcTy: ArenaTypeRef): LLVMValueRef {
+    args: ArrayList<CGValue>, funcTy: ArenaTypeRef, invocationType: ArenaTypeRef): LLVMValueRef {
     if (unsafe { LLVMIsAFunction(callee.GetRawValue()) }.isNull()) {
-        let wrapper = GetIndirectCFuncCallWrapper(cgMod, irBuilder, funcTy)
+        let wrapper = GetIndirectCFuncCallWrapper(cgMod, irBuilder, funcTy, invocationType)
         let cfuncType = cgMod.GetArenaCGType(funcTy)
         let castCallee = irBuilder.CreateBitCast(callee.GetRawValue(), cfuncType.GetLLVMType())
         let insertedValue = cgMod.CreateGhostCFuncArgValue(castCallee, cfuncType)
@@ -545,9 +551,9 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     }
     let target = cgMod.GetArenaLLVMDeclarations().layouts.cABI
     AddSubWordIntParamAttrsForDirectCall(target, calleeType, callRet, args, llvmArgs, isSRet)
-    // Retain our complete SysV FFI lowering: variadic memory aggregates have no
-    // declaration parameter from which to copy byval and alignment.
-    if (cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {
+    // Variadic memory aggregates have no declaration parameter from which to copy
+    // byval and alignment on SysV and Wasm targets.
+    if (target.sysV || target.wasm) {
         let fixedCount = unsafe { LLVMCountParamTypes(calleeType) }
         var index = if (isSRet) { 1u32 } else { 0u32 }
         for (arg in args) {
@@ -618,9 +624,9 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Ar
         } else { processedArgs.add(value) }
     }
     var invocationType = funcTy
-    // SysV variadic aggregates consume the same register budget as fixed
-    // arguments. Classify the promoted actual types, including sret, together.
-    if (funcTy.HasVarArg() && cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {
+    // Variadic aggregates consume target ABI classification, coercion, and
+    // caller-copy rules on all targets (SysV, Win64, AArch64, Darwin, Wasm, ARM32).
+    if (funcTy.HasVarArg()) {
         let actualTypes = ArrayList<ArenaTypeRef>()
         for (arg in processedArgs) { actualTypes.add(arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs()) }
         invocationType = cgMod.GetCGContext().declarations.GetFuncTy(actualTypes,
@@ -629,7 +635,7 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Ar
     let abi = cgMod.GetCABI(cgMod.ArenaTypeId(invocationType))
     let handleRet = abi.ProcessInvocation(processedArgs, irBuilder)
     let isDirectCallee = !unsafe { LLVMIsAFunction(calleeValue.GetRawValue()) }.isNull()
-    let cfunc = UpdateCFuncCalleeAndArgs(cgMod, irBuilder, calleeValue, processedArgs, funcTy)
+    let cfunc = UpdateCFuncCalleeAndArgs(cgMod, irBuilder, calleeValue, processedArgs, funcTy, invocationType)
     let chirRetTy = funcTy.GetReturnType()
     // When two packages in the same module declare the same foreign C symbol with
     // distinct C-ABI-compatible prototypes (e.g. Int64 vs CPointer<T> under --freestanding

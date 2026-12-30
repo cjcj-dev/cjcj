@@ -1055,8 +1055,19 @@ class ArenaLocalArrayElementTypes {
         }
         if (!sawLatchWrite) { return false }
 
+        // Every predecessor of headerBlock must be allocBlock or latchBlock, so no
+        // external entry or non-latch backedge (e.g. continue skipping ARRAY_SET)
+        // can reach headerBlock.
+        let headerRow = body.ReadBlock(headerBlock)
+        for (pi in 0u32..headerRow.predLen) {
+            let pred = body.Predecessor(headerBlock, pi)
+            if (pred != allocBlock && pred != latchBlock) { return false }
+        }
+
         // Verify no read of raw or arraySlots occurs in headerBlock or any block
-        // reachable from bodyEntry without passing through exitBlock.
+        // reachable from bodyEntry without passing through exitBlock, and no loop-body
+        // block (other than headerBlock) exits early to exitBlock or jumps back to
+        // headerBlock without going through latchBlock.
         let visited = HashSet<BlockId>([exitBlock])
         let queue = ArrayList<BlockId>([headerBlock, bodyEntry])
         visited.add(headerBlock)
@@ -1076,11 +1087,13 @@ class ArenaLocalArrayElementTypes {
             if (term != ARENA_INVALID_ID) {
                 for (s in body.FirstSuccessor(term)..body.OperandCount(term)) {
                     let succ = ArenaTarget(body, term, s)
+                    if (succ == exitBlock) { return false }
+                    if (succ == headerBlock && b != latchBlock) { return false }
                     if (visited.add(succ)) { queue.add(succ) }
                 }
             }
         }
-        return true
+        return visited.contains(latchBlock)
     }
 
     // Prove that every execution path from slot's ALLOCATE to any LOAD(slot)

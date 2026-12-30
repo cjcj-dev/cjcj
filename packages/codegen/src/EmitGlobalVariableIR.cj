@@ -57,7 +57,6 @@ private class GlobalVariableGeneratorImpl {
                 }
                 if (chirGV.TestAttr(Attribute.READONLY) && !chirGV.decls.TypeAt(initializer.typeId).IsString()) {
                     unsafe {
-                        LLVMSelfhostGlobalVariableAddEnumAttribute(rawGlobal, 49u32)
                         LLVMSetGlobalConstant(rawGlobal, 1)
                     }
                 }

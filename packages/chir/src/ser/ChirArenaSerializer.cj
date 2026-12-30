@@ -330,7 +330,8 @@ private class ArenaWireWriter {
             ids.V(group.returnValue), Location(types.DecodeFunctionLocation(row.propLoc)), if (stored.isSome()) { extra.localCounter } else { UInt64(body.ValueCount()) },
             if (stored.isSome()) { extra.blockCounter } else { UInt64(body.BlockCount()) },
             if (stored.isSome()) { extra.groupCounter } else { UInt64(body.GroupCount()) },
-            cffiWrapperKind: row.cffiWrapperKind)
+            cffiWrapperKind: row.cffiWrapperKind, isAnnoInit: row.isAnnoInit, isStaticInit: row.isStaticInit,
+            isClosureConversionFunc: row.isClosureConversionFunc, closureAdapterKind: row.closureAdapterKind)
         vs.Set(F(body.FunctionId()), (CHIRFB_VALUE_ELEM_FUNCTION, functionOffset))
         for (i in 0..body.ExprCount()) { if (!body.IsDeleted(i)) { es.Set(ids.E(i), ExpressionEntry(ids, i)) } }
     }

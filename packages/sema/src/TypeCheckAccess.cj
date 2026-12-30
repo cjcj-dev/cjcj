@@ -463,8 +463,15 @@ public func CheckNonFuncAccessControl(diag: BasicDiagnosticEngine, typeManager: 
 
 extend TypeCheckerImpl {
 public func CheckIfUseInout(decl: FuncDecl): Bool {
+    return CheckIfUseInoutImpl(decl, HashSet<FuncDecl>())
+}
+
+private func CheckIfUseInoutImpl(decl: FuncDecl, visiting: HashSet<FuncDecl>): Bool {
     if (let Some(value) <- inoutCache.get(decl)) {
         return value
+    }
+    if (!visiting.add(decl)) {
+        return false
     }
     let result = BoolBox(false)
     if (let Some(body) <- decl.funcBody) {
@@ -484,12 +491,21 @@ public func CheckIfUseInout(decl: FuncDecl): Bool {
                         }
                     }
                 }
+                if (let Some(callee) <- ResolveMutReceiverCallee(callExpr, decl)) {
+                    if (CheckIfUseInoutImpl(callee, visiting)) {
+                        result.value = true
+                        return VisitAction.STOP_NOW
+                    }
+                }
             }
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
     }
-    inoutCache[decl] = result.value
+    visiting.remove(decl)
+    if (result.value || visiting.isEmpty()) {
+        inoutCache[decl] = result.value
+    }
     return result.value
 }
 
@@ -768,13 +784,44 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
     }
 }
 
+private func ReceiverNominalDecl(decl: Decl): Option<Decl> {
+    if (let Some(ext) <- (decl as ExtendDecl)) {
+        return ext.extendedType.flatMap({ t => Ty.GetDeclPtrOfTy(t.GetTy()) })
+    }
+    return Some(decl)
+}
+
+private func ResolveMutReceiverCallee(callExpr: CallExpr, caller: FuncDecl): Option<FuncDecl> {
+    let baseFunc = callExpr.baseFunc ?? return None
+    let callee: FuncDecl = if (let Some(fd) <- callExpr.resolvedFunction) {
+        fd
+    } else if (let Some(fd) <- (baseFunc.GetTarget().flatMap({ d => d as FuncDecl }))) {
+        fd
+    } else {
+        return None
+    }
+    if (!callee.TestAttr(Attribute.MUT)) {
+        return None
+    }
+    if (baseFunc is RefExpr) {
+        return Some(callee)
+    }
+    if ((let Some(ma) <- (baseFunc as MemberAccess)) && (let Some(baseExpr) <- ma.baseExpr)) {
+        if (InoutExprTouchesReceiver(baseExpr, caller)) {
+            return Some(callee)
+        }
+    }
+    return None
+}
+
 private func InoutExprTouchesReceiver(expr: Expr, decl: FuncDecl): Bool {
+    let declOwner = decl.outerDecl.flatMap({ d => ReceiverNominalDecl(d) })
     var current: Option<Expr> = Some(expr)
     while (let Some(currentExpr) <- current) {
         if (let Some(target) <- currentExpr.GetTarget()) {
-            if (let Some(targetOuter) <- target.outerDecl) {
-                if (let Some(declOuter) <- decl.outerDecl) {
-                    if (targetOuter == declOuter) {
+            if (let Some(targetOwner) <- target.outerDecl.flatMap({ d => ReceiverNominalDecl(d) })) {
+                if (let Some(owner) <- declOwner) {
+                    if (targetOwner == owner) {
                         return true
                     }
                 }

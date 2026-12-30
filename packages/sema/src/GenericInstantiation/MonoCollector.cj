@@ -741,8 +741,8 @@ private class MonoCollector {
         } else { base }
         if (FindImplFuncForAbstractFunc(base, fn, targetBase).isSome()) { return }
         let outerTy = GetDeclTy(outer) ?? return ()
-        let promoted = Promotion(tm).Promote(base, outerTy)
-        if (promoted.IsEmpty()) { return }
+        let promoted = Promotion(tm).Promote(targetBase, outerTy)
+        if (promoted.values.size != 1) { return }
         let ifaceTy = promoted.values[0]
         if (!Ty.IsTyCorrect(ifaceTy) || ifaceTy.HasGeneric()) { return }
         let mapping = GenerateTypeMapping(outer, tm.GetTypeArgs(ifaceTy))

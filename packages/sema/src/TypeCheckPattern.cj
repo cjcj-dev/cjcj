@@ -249,7 +249,41 @@ private func IsFinalRuntimeTy(ty: Ty): Bool {
     return false
 }
 
-private func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: Ty): Bool {
+private func HasCommonFuncParamSupertype(typeManager: TypeManager, leftTy: Ty, rightTy: Ty): Bool {
+    if (leftTy.IsNothing() || rightTy.IsNothing() ||
+        leftTy.IsGeneric() || rightTy.IsGeneric() || leftTy.HasGeneric() || rightTy.HasGeneric()) {
+        return true
+    }
+    if (leftTy.IsClassLike() && rightTy.IsClassLike()) {
+        return true
+    }
+    if ((let Some(leftTuple) <- (leftTy as TupleTy)) && (let Some(rightTuple) <- (rightTy as TupleTy))) {
+        if (leftTuple.typeArgs.size != rightTuple.typeArgs.size) {
+            return false
+        }
+        for (i in 0..leftTuple.typeArgs.size) {
+            if (!HasCommonFuncParamSupertype(typeManager, leftTuple.typeArgs[i], rightTuple.typeArgs[i])) {
+                return false
+            }
+        }
+        return true
+    }
+    if ((let Some(leftFunc) <- (leftTy as FuncTy)) && (let Some(rightFunc) <- (rightTy as FuncTy))) {
+        if (leftFunc.isC != rightFunc.isC || leftFunc.hasVariableLenArg != rightFunc.hasVariableLenArg ||
+            leftFunc.paramTys.size != rightFunc.paramTys.size) {
+            return false
+        }
+        for (i in 0..leftFunc.paramTys.size) {
+            if (!IsNeedRuntimeCheck(typeManager, leftFunc.paramTys[i], rightFunc.paramTys[i])) {
+                return false
+            }
+        }
+        return HasCommonFuncParamSupertype(typeManager, leftFunc.retTy, rightFunc.retTy)
+    }
+    return IsNeedRuntimeCheck(typeManager, rightTy, leftTy)
+}
+
+public func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: Ty): Bool {
     if (targetTy.IsNothing()) {
         return false
     }
@@ -263,6 +297,34 @@ private func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: T
         if (let Some(_) <- RuntimeDeclOfTy(targetTy)) {
             return false
         }
+    }
+    if ((let Some(srcTuple) <- (srcTy as TupleTy)) && (let Some(targetTuple) <- (targetTy as TupleTy))) {
+        if (srcTuple.typeArgs.size != targetTuple.typeArgs.size) {
+            return false
+        }
+        for (i in 0..srcTuple.typeArgs.size) {
+            if (!IsNeedRuntimeCheck(typeManager, srcTuple.typeArgs[i], targetTuple.typeArgs[i])) {
+                return false
+            }
+        }
+        return true
+    }
+    if ((let Some(srcFunc) <- (srcTy as FuncTy)) && (let Some(targetFunc) <- (targetTy as FuncTy))) {
+        if (srcFunc.isC != targetFunc.isC || srcFunc.hasVariableLenArg != targetFunc.hasVariableLenArg ||
+            srcFunc.paramTys.size != targetFunc.paramTys.size) {
+            return false
+        }
+        for (i in 0..srcFunc.paramTys.size) {
+            let paramOk = if (srcFunc.isC) {
+                IsNeedRuntimeCheck(typeManager, targetFunc.paramTys[i], srcFunc.paramTys[i])
+            } else {
+                HasCommonFuncParamSupertype(typeManager, srcFunc.paramTys[i], targetFunc.paramTys[i])
+            }
+            if (!paramOk) {
+                return false
+            }
+        }
+        return IsNeedRuntimeCheck(typeManager, srcFunc.retTy, targetFunc.retTy)
     }
     return (srcTy.IsClassLike() && targetTy.IsClassLike()) || srcTy.IsGeneric() || targetTy.IsGeneric() ||
         srcTy.HasGeneric() || targetTy.HasGeneric() ||

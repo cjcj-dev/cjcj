@@ -481,7 +481,17 @@ class LocalModeAnalysis {
             if (!allowed || !own) { DiagMismatchedTypesWithFoundTy(diag, right, "a field in the destination region", "local? field") }
         }
         if (left.resolvedMode == ASTMode.FULL) {
-            let dst = RegionOrigins(left)
+            let dst = if (left.GetTarget().map({ d => d is PropDecl && IsInstanceMember(d) }) ?? false) {
+                if (let Some(ma) <- (left as MemberAccess)) {
+                    ma.baseExpr.map({ b => RegionOrigins(b) }) ?? 1u8
+                } else if (ExclaveOwner().isSome()) {
+                    1u8
+                } else {
+                    2u8
+                }
+            } else {
+                RegionOrigins(left)
+            }
             let src = RegionOrigins(right)
             if (src != 0u8 && dst != 0u8 && (src != dst || src == 3u8)) {
                 DiagMismatchedTypesWithFoundTy(diag, right, "the region of the destination", "a possible different region")
@@ -557,18 +567,45 @@ class LocalModeAnalysis {
             }
         }
         if (let Some(pd) <- (decl as PropDecl)) {
-            ref.resolvedMode = PropertyMode(pd)
-            if (IsInstanceMember(pd)) { CheckImplicitCapture(ref) }
+            let mode = PropertyMode(pd)
+            ref.resolvedMode = mode
+            if (IsInstanceMember(pd)) {
+                CheckImplicitCapture(ref)
+                if (!scopes.isEmpty() && (let Some((owner, _)) <- EnclosingMethod())) {
+                    let actual = GetReceiverMode(owner)
+                    if (!(owner.outerDecl.map({ d => CopyNode(d) }) ?? false) &&
+                        (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && ExclaveOwner().isNone()))) {
+                        DiagMismatchedTypesWithFoundTy(diag, ref, "receiver" + mode.Suffix(), "this" + actual.Suffix())
+                    }
+                }
+            }
         } else if (decl is VarDecl && IsInstanceMember(decl)) {
             CheckImplicitCapture(ref)
             if (!HasLocalModifier(decl, TokenKind.DEMODE) && (let Some((fd, _)) <- EnclosingMethod())) {
                 ref.resolvedMode = GetReceiverMode(fd)
             }
         }
-        if ((let Some(region) <- ExclaveOwner()) && !(decl is FuncParam) && !decl.IsMemberDecl() &&
-            owners.contains(decl) && !CopyNode(decl) && ref.resolvedMode != ASTMode.NOT &&
-            !(declaredIn.get(decl).map({ owner => refEq(owner, region) }) ?? false)) {
-            DiagMismatchedTypesWithFoundTy(diag, ref, "a value live in the exclave", decl.identifier.Val())
+        if (!(decl is FuncParam) && !decl.IsMemberDecl() && (let Some(ownerBody) <- owners.get(decl)) &&
+            !CopyNode(decl) && ref.resolvedMode != ASTMode.NOT) {
+            var i = parents.size
+            while (i > 0) {
+                i--
+                let ancestor = parents[i]
+                if (ancestor is ExclaveExpr) {
+                    if (!(declaredIn.get(decl).map({ owner => refEq(owner, ancestor) }) ?? false)) {
+                        DiagMismatchedTypesWithFoundTy(diag, ref, "a value live in the exclave", decl.identifier.Val())
+                        break
+                    }
+                } else if (let Some(body) <- (ancestor as FuncBody)) {
+                    if ((let Some(fd) <- body.funcDecl) && HasLocalModifier(fd, TokenKind.EXCLAVE)) {
+                        if (!(declaredIn.get(decl).map({ owner => refEq(owner, fd) }) ?? false)) {
+                            DiagMismatchedTypesWithFoundTy(diag, ref, "a value live in the exclave", decl.identifier.Val())
+                            break
+                        }
+                    }
+                    if (refEq(body, ownerBody)) { break }
+                }
+            }
         }
         if (decl.resolvedMode == ASTMode.NOT || scopes.isEmpty() ||
             CopyNode(decl)) { return }
@@ -834,8 +871,15 @@ class LocalModeAnalysis {
             if ((let Some(base) <- ma.baseExpr) && ma.GetTarget().isNone()) { Check(base, ASTMode.NOT) }
             if ((let Some(base) <- ma.baseExpr) && (let Some(target) <- ma.GetTarget())) {
                 if (let Some(pd) <- (target as PropDecl)) {
-                    ma.resolvedMode = PropertyMode(pd)
-                    if (IsInstanceMember(pd)) { Check(base, PropertyMode(pd)) }
+                    let mode = PropertyMode(pd)
+                    ma.resolvedMode = mode
+                    if (IsInstanceMember(pd)) {
+                        Check(base, mode)
+                        if (mode == ASTMode.FULL && base.resolvedMode == ASTMode.FULL && !CopyNode(base) &&
+                            ExclaveOwner().isNone() && External(base)) {
+                            DiagMismatchedTypesWithFoundTy(diag, base, "an internal local receiver", "an external local value")
+                        }
+                    }
                 } else if (target is VarDecl && IsInstanceMember(target)) {
                     ma.resolvedMode = if (HasLocalModifier(target, TokenKind.DEMODE)) { ASTMode.NOT } else { base.resolvedMode }
                 } else if (!(target is FuncDecl && IsCallTarget(ma))) {

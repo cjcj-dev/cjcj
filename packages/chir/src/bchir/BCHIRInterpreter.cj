@@ -24,6 +24,7 @@ public class BCHIRInterpreter {
     // Mirrors C++ BCHIRInterpreter.h:139-141.
     private var interpreterError: Bool = false
     private var currentException: Option<InterpreterValue> = None
+    private var pendingExceptionTarget: Option<Int64> = None
     private var requiresRuntimeFinalizerRegistration: Bool = false
 
     public func RequiresRuntimeFinalizerRegistration(): Bool {
@@ -40,6 +41,7 @@ public class BCHIRInterpreter {
     public func Run(baseIndex!: Int64 = 0, expectsReturn!: Bool = true): IResult {
         interpStack.ArgsClear()
         currentException = None
+        pendingExceptionTarget = None
         var pc = baseIndex
         var steps = 0i64
         let code = bchir.GetLinkedByteCode()
@@ -354,9 +356,12 @@ public class BCHIRInterpreter {
                 if (let Some(handler) <- UnwindToHandler()) {
                     pc = handler
                 } else {
-                    if ((let Some(obj) <- DereferencePointer(raised)) && obj.kind == InterpreterValueKind.IOBJECT &&
-                        (let Some(info) <- bchir.GetClass(obj.GetClassId()))) {
-                        ReportConstEvalException(pc, info.mangledName)
+                    if ((let Some(obj) <- DereferencePointer(raised)) && obj.kind == InterpreterValueKind.IOBJECT) {
+                        if (let Some(info) <- bchir.GetClass(obj.GetClassId())) {
+                            ReportConstEvalException(pc, info.mangledName)
+                        } else {
+                            ReportConstEvalException(pc, "Exception")
+                        }
                     }
                     return IException(raised)
                 }
@@ -410,6 +415,11 @@ public class BCHIRInterpreter {
                 let strategy = OverflowStrategyFromCell(code.Get(pc + 2)) ??
                     return IException(InterpreterValue.MakeInvalid())
                 if (!EvaluateUnary(opCode, pc, typeKind, strategy)) {
+                    if (let Some(target) <- pendingExceptionTarget) {
+                        pendingExceptionTarget = None
+                        pc = target
+                        continue
+                    }
                     return IException(InterpreterValue.MakeInvalid())
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
@@ -419,6 +429,11 @@ public class BCHIRInterpreter {
                 let strategy = OverflowStrategyFromCell(code.Get(pc + 2)) ??
                     return IException(InterpreterValue.MakeInvalid())
                 if (!BinOp(opCode, pc, typeKind, strategy)) {
+                    if (let Some(target) <- pendingExceptionTarget) {
+                        pendingExceptionTarget = None
+                        pc = target
+                        continue
+                    }
                     return IException(InterpreterValue.MakeInvalid())
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
@@ -564,6 +579,28 @@ public class BCHIRInterpreter {
     // Mirrors C++ BCHIRInterpreter.cpp:749-752.
     private func RaiseArithmeticException(sourcePc: Int64): Unit {
         ReportConstEvalException(sourcePc, "ArithmeticException")
+    }
+
+    private func TryDispatchBuiltinException(opCode: OpCode, sourcePc: Int64, classNames: Array<String>): Bool {
+        let handler: Option<Int64> = if (OpHasExceptionHandler(opCode)) {
+            Some(bchir.GetLinkedByteCode().Get(sourcePc + GetOpCodeArgSize(opCode)))
+        } else {
+            UnwindToHandler()
+        }
+        if (let Some(target) <- handler) {
+            var classId: Int64 = 0
+            for (name in classNames) {
+                if (let Some(found) <- bchir.FindClassIdByMangledName(name)) {
+                    classId = found
+                    break
+                }
+            }
+            let exc = AllocateValue(InterpreterValue.MakeObject(classId, ArrayList<InterpreterValue>()))
+            currentException = Some(exc)
+            pendingExceptionTarget = Some(target)
+            return true
+        }
+        return false
     }
 
     // Mirrors C++ BCHIRInterpreter.cpp:754-757.
@@ -1200,7 +1237,10 @@ public class BCHIRInterpreter {
         }
         if ((opCode == OpCode.BIN_DIV || opCode == OpCode.BIN_DIV_EXC ||
             opCode == OpCode.BIN_MOD || opCode == OpCode.BIN_MOD_EXC) && rhs == 0) {
-            RaiseArithmeticException(opIndex)
+            if (!TryDispatchBuiltinException(opCode, opIndex,
+                ["_CNat19ArithmeticExceptionE", "CNat19ArithmeticExceptionE", "@_CNat19ArithmeticExceptionE"])) {
+                RaiseArithmeticException(opIndex)
+            }
             return false
         }
         if (opCode == OpCode.BIN_ADD || opCode == OpCode.BIN_ADD_EXC ||
