@@ -293,4 +293,26 @@ class WasiWorkerTest {
             } finally { plugins.close() }
         })
     }
+
+    @TestCase
+    func runWasiCommandLargeStderrFailsFastWithoutTimeout(): Unit {
+        let dir = Directory.createTemp(getTempDirectory()).toString()
+        let req = dir + "/in"
+        try {
+            File.writeTo(req, Array<UInt8>())
+            let input = File(req, OpenMode.Read)
+            try {
+                let start = MonoTime.now()
+                let message = try {
+                    let _ = RunWasiCommand("/bin/sh",
+                        ["-c", "head -c 300000 /dev/zero >&2; printf ok"], input,
+                        timeout: Duration.second * 5)
+                    "unexpected success"
+                } catch (e: Exception) { e.message }
+                let elapsed = (MonoTime.now() - start).toMilliseconds()
+                @Expect(message, "plugin output limit exceeded")
+                @Expect(elapsed < 2000)
+            } finally { input.close() }
+        } finally { let _ = removeIfExists(dir, recursive: true) }
+    }
 }

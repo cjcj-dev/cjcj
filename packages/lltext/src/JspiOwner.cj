@@ -563,41 +563,6 @@ private class JspiOwnerThreader {
         return Some(clone)
     }
 
-    private func getOrCreateCrossPackageStub(callee: LLGlobal): LLGlobal {
-        let cid = LLHandles.Of(callee)
-        if (let Some(known) <- targets.get(cid)) { return known }
-        let params = ArrayList<LLType>(callee.valueTy.elems)
-        params.add(ptrTy)
-        let stubTy = ctx.FuncOf(callee.valueTy.elem.getOrThrow(), params.toArray(), false)
-        let stub = mod.AddFunction(callee.name + ".jspi", stubTy)
-        stub.linkage = 5 // weak
-        stub.cc = callee.cc
-        stub.attrs.Add(FN_ATTR_IDX, ctx.EnumAttr(LLNames.Id("noinline"), 0u64, None))
-        for (a in callee.attrs.At(0u32)) {
-            stub.attrs.Add(0u32, a)
-        }
-        for (i in 0..callee.args.size) {
-            let pidx = UInt32(i + 1)
-            for (a in callee.attrs.At(pidx)) {
-                stub.attrs.Add(pidx, a)
-            }
-        }
-        let bb = makeBB(stub, "entry", None)
-        let b = LLBuilder(ctx)
-        b.block = Some(bb)
-        let args = Array<LLValue>(callee.args.size, { i => stub.args[i] })
-        let fwd = b.Call(callee.valueTy, callee, args, "")
-        fwd.cc = callee.cc
-        copyAttrs(callee.attrs, fwd.attrs)
-        if (callee.valueTy.elem.getOrThrow().kind == TK_VOID) {
-            b.Emit(OP_RET, voidTy, Array<LLValue>(), "")
-        } else {
-            b.Emit(OP_RET, voidTy, [fwd], "")
-        }
-        targets[cid] = stub
-        return stub
-    }
-
     private func createCallLike(
         orig: LLInst,
         fnTy: LLType,
@@ -774,7 +739,10 @@ private class JspiOwnerThreader {
             }
             var targetOpt = owned(callee)
             if (targetOpt.isNone() && isCrossPackageTarget(callee)) {
-                targetOpt = Some(getOrCreateCrossPackageStub(callee))
+                // Dispatch cross-package declarations via __cjw_jspi_lookup_owned rather than emitting
+                // competing weak fallback stubs that can win over weak_odr .jspi clones in archive links.
+                rewriteIndirect(call, owner)
+                continue
             }
             let target = match (targetOpt) {
                 case Some(t) => t

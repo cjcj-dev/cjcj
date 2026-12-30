@@ -1576,7 +1576,7 @@ class ArenaInlineExpansion {
                 ExprKind.STORE_ELEMENT_REF | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
                 ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF |
                 ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
-                ExprKind.GET_EXCEPTION | ExprKind.START_REGION | ExprKind.END_REGION => kind
+                ExprKind.GET_EXCEPTION => kind
             case _ => ExprKind.INVALID
         }
     }

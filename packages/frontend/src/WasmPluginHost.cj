@@ -49,18 +49,49 @@ func ReadPluginFrame(bytes: Array<UInt8>): (PluginJson, Array<UInt8>) {
     return (response, bytes[end + 4..])
 }
 
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
+foreign func sigaction(sig: Int32, action: CPointer<Unit>, previous: CPointer<Unit>): Int32
+
+// NodeWorker writes requests over a real pipe. Turn only the default SIGPIPE
+// disposition into SIG_IGN so a dead worker returns EPIPE instead of terminating
+// the compiler with signal 13 (exit 141).
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
+private func ignoreDefaultSigpipeForWasi(): Unit {
+    try (storage = LibC.malloc<UIntNative>(count: 64).asResource()) {
+        unsafe {
+            if (storage.value.isNull()) { return }
+            let action = CPointer<Unit>(storage.value)
+            if (sigaction(13, CPointer<Unit>(), action) != 0) { return }
+            if (storage.value.read() != 0) { return }
+            storage.value.write(1) // SIG_IGN
+            let _ = sigaction(13, action, CPointer<Unit>())
+        }
+    }
+}
+
+@When[os != "Linux" && os != "macOS" && os != "iOS" && os != "JS"]
+private func ignoreDefaultSigpipeForWasi(): Unit {}
+
 @When[os != "JS"]
-private func ReadPluginPipe(input: InputStream, limit: Int64): Array<UInt8> {
+private func ReadPluginPipe(input: InputStream, limit: Int64, onOverflow!: () -> Unit = { => () }): Array<UInt8> {
     let out = ByteBuffer()
     let buf = Array<UInt8>(32768, repeat: 0)
     var total = 0i64
+    var exceeded = false
     while (true) {
         let n = input.read(buf)
         if (n == 0) { break }
         total += n
-        if (total > limit) { throw IllegalArgumentException("plugin output limit exceeded") }
+        if (total > limit) {
+            if (!exceeded) {
+                exceeded = true
+                onOverflow()
+            }
+            continue
+        }
         out.write(buf[..n])
     }
+    if (exceeded) { throw IllegalArgumentException("plugin output limit exceeded") }
     return out.bytes()
 }
 
@@ -120,10 +151,28 @@ private func RunWasiCommand(command: String, args: Array<String>, input: File, d
         stdOut: ProcessRedirect.Pipe, stdErr: ProcessRedirect.Pipe)
     try {
         // wait() closes the pipes, so start both drains and collect them before reaping.
-        let errors = spawn { ReadPluginPipe(proc.stdErrPipe, 65536) }
-        let output = spawn { ReadPluginPipe(proc.stdOutPipe, MAX_CHIR + MAX_JSON + 8) }
-        let bytes = output.get(deadline.remaining())
-        let stderr = errors.get(deadline.remaining())
+        // Return errors rather than letting spawned tasks throw uncaught to stderr,
+        // and terminate the child immediately on output overflow so it cannot block
+        // on a full pipe and stall the other reader until the timeout expires.
+        let killOnOverflow = { => try { proc.terminate(force: true) } catch (_: Exception) {} }
+        let errors = spawn {
+            try {
+                (ReadPluginPipe(proc.stdErrPipe, 65536, onOverflow: killOnOverflow), None<Exception>)
+            } catch (e: Exception) {
+                (Array<UInt8>(), Some(e))
+            }
+        }
+        let output = spawn {
+            try {
+                (ReadPluginPipe(proc.stdOutPipe, MAX_CHIR + MAX_JSON + 8, onOverflow: killOnOverflow), None<Exception>)
+            } catch (e: Exception) {
+                (Array<UInt8>(), Some(e))
+            }
+        }
+        let (bytes, outErr) = output.get(deadline.remaining())
+        let (stderr, errErr) = errors.get(deadline.remaining())
+        if (let Some(e) <- errErr) { throw e }
+        if (let Some(e) <- outErr) { throw e }
         let code = proc.wait(timeout: deadline.remaining())
         return (code, bytes, String.fromUtf8(stderr))
     } catch (e: Exception) {
@@ -149,6 +198,7 @@ private class NodeWorker {
     private var reaped = false
 
     init(runtime: String, args: Array<String>) {
+        ignoreDefaultSigpipeForWasi()
         dir = Directory.createTemp(getTempDirectory()).toString()
         try {
             proc = launch(runtime, args.concat([dir]), environment: HashMap<String, String>(),

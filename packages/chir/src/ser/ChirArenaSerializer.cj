@@ -108,7 +108,8 @@ private class ArenaWireWriter {
         let root = CreateCHIRPackageDirect(b, Some(pkg.name), Some(pkg.path), pkg.access, Some(ts.tags), Some(ts.offsets),
             Some(vs.tags), Some(vs.offsets), Some(es.tags), Some(es.offsets), Some(ds.tags), Some(ds.offsets),
             F(pkg.initFunc), pkg.phase, F(pkg.literalInit),
-            if (pkg.moduleAsm.isEmpty() && !pkg.metadata.hasModuleAsm) { None } else { Some(ArrayList<String>(pkg.moduleAsm)) })
+            if (pkg.moduleAsm.isEmpty() && !pkg.metadata.hasModuleAsm) { None } else { Some(ArrayList<String>(pkg.moduleAsm)) },
+            moduleAsmSymbols: if (pkg.moduleAsmSymbols.isEmpty() && !pkg.metadata.hasModuleAsmSymbols) { None } else { Some(ArrayList<String>(pkg.moduleAsmSymbols)) })
         b.Finish(root, CONSTRUCTOR_ABI_CHIR_IDENTIFIER)
     }
 

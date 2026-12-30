@@ -95,6 +95,12 @@ private func annotation(j: PluginJson): AnnotationInfo {
     AnnotationInfo(str(j, "name"), args, positional.toArray(), readSpan(j.required("span")))
 }
 
+func encodeType(t: TypeRef): String {
+    objectJson([("name", PluginQuote(t.name)), ("mangledName", PluginQuote(t.mangledName)),
+        ("typeArgs", arrayJson(t.typeArgs.map({ item => encodeType(item) }))),
+        ("isGeneric", t.isGeneric.toString())])
+}
+
 func readType(j: PluginJson): TypeRef {
     TypeRef(str(j, "name"), mangledName: j.field("mangledName")?.stringValue() ?? "",
         typeArgs: j.list("typeArgs").toArray().map({ item => readType(item) }),

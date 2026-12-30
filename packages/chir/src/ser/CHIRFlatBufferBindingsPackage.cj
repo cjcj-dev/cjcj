@@ -67,6 +67,13 @@ class PackageFormat_CHIRPackage <: Table {
         return None
     }
 
+    func GetModuleAsmSymbols(): Option<Vector<Offset<FlatBufferString>>> {
+        if (let Some(p) <- GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASMSYMBOLS)) {
+            return Some(Vector<Offset<FlatBufferString>>(data, p))
+        }
+        return None
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_NAME) &&
@@ -100,6 +107,9 @@ class PackageFormat_CHIRPackage <: Table {
             VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_MODULEASM) &&
             verifier.VerifyVector(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASM), 4) &&
             verifier.VerifyVectorOfStrings(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASM)) &&
+            VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_MODULEASMSYMBOLS) &&
+            verifier.VerifyVector(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASMSYMBOLS), 4) &&
+            verifier.VerifyVectorOfStrings(GetPointer(CHIRFB_CHIR_PACKAGE_VT_MODULEASMSYMBOLS)) &&
             verifier.EndTable()
     }
 }

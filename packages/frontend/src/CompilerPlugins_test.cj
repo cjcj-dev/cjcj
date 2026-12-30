@@ -1,7 +1,8 @@
 package cjcj::frontend
 
 import cjcj::ast.{ClassDecl, ClassTy, File, FuncDecl, GenericParamDecl, GenericsTy, Package, SrcIdentifier, Ty, TypeKind}
-import cjcj::chir.{ARENA_LOCAL, ChirArenaPackage, ChirFuncArena, ChirTypeArena, ExprKind as ChirExprKind, FuncSlot}
+import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ARENA_LOCAL, ArenaExprKind, ChirArenaPackage, ChirFuncArena,
+    ChirTypeArena, CustomDefKind, CustomDefKindIndex, DefSlot, ExprKind as ChirExprKind, FuncSlot}
 import cjcj::meta_transformation.*
 import cjcj::parse.Parser
 import std.collection.{ArrayList, HashMap}
@@ -288,5 +289,167 @@ class CompilerPluginsTest {
         }, stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT))
         ci.plugins.add(probe, invocation.globalOptions)
         @Expect(ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).isNone())
+    }
+
+    @TestCase
+    func preOptAfterHookInstrumentsExclaveExits(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("exclhook")
+        let sm = ci.GetSourceManager()
+        let src = "func hook(): Unit {}\nfunc f(): Unit {}\n"
+        let fid = sm.AddSource("exclhook.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+        let types = ChirTypeArena()
+        let arena = ChirArenaPackage(types, name: "exclhook")
+        let hookDecl = (file.decls[0] as FuncDecl).getOrThrow()
+        let fDecl = (file.decls[1] as FuncDecl).getOrThrow()
+        hookDecl.fullPackageName = "exclhook"
+        hookDecl.mangledName = "_CN8exclhook4hookHv"
+        fDecl.fullPackageName = "exclhook"
+        fDecl.mangledName = "_CN8exclhook1fHv"
+        var hrow = FuncSlot()
+        hrow.name = types.strings.Intern("@" + hookDecl.mangledName)
+        hrow.sourceName = types.strings.Intern("hook")
+        hrow.packageName = types.strings.Intern("exclhook")
+        hrow.signature = types.GetFuncTy([], types.GetUnitTy())
+        hrow.defined = true
+        let hookId = types.AddFunction(hrow)
+        types.SetPackageInitFuncIds(hookId, hookId)
+        let hBody = ChirFuncArena(types, functionId: hookId)
+        let hg = hBody.CreateGroup()
+        let he = hBody.CreateBlock(hg)
+        hBody.SetRootGroup(hg); hBody.SetGroupEntry(hg, he)
+        hBody.SetGroupParameters(hg, [], returnValue: hBody.CreateValue(ARENA_LOCAL, types.GetUnitTy()))
+        hBody.AppendExpr(he, ChirExprKind.EXIT, [])
+        hBody.Freeze(verify: false)
+        arena.AddFunctionBody(hookId, hBody)
+
+        var frow = FuncSlot()
+        frow.name = types.strings.Intern("@" + fDecl.mangledName)
+        frow.sourceName = types.strings.Intern("f")
+        frow.packageName = types.strings.Intern("exclhook")
+        frow.signature = types.GetFuncTy([], types.GetUnitTy())
+        frow.defined = true
+        let fId = types.AddFunction(frow)
+        let fBody = ChirFuncArena(types, functionId: fId)
+        let fg = fBody.CreateGroup()
+        let fe = fBody.CreateBlock(fg)
+        fBody.SetRootGroup(fg); fBody.SetGroupEntry(fg, fe)
+        fBody.SetGroupParameters(fg, [], returnValue: fBody.CreateValue(ARENA_LOCAL, types.GetUnitTy()))
+        let exGroup = fBody.CreateGroup()
+        let exBlock = fBody.CreateBlock(exGroup)
+        fBody.SetGroupEntry(exGroup, exBlock)
+        let exExpr = fBody.AppendExpr(fe, ChirExprKind.EXCLAVE, [])
+        fBody.SetOwnedGroups(exExpr, [exGroup])
+        fBody.AppendExpr(exBlock, ChirExprKind.EXIT, [])
+        fBody.Freeze(verify: false)
+        arena.AddFunctionBody(fId, fBody)
+
+        let probe = ProtocolProbe("afterprobe", 2, { _ =>
+            #"{"patches":[{"op":"after","id":""# + fId.toString() +
+                #"","name":"","value":"","args":[{"op":"static","value":"exclhook.hook","owner":"","args":[]}]}]}"#
+        }, stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT))
+        ci.plugins.add(probe, invocation.globalOptions)
+        let out = ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).getOrThrow()
+        let patched = out.GetBody(fId).getOrThrow()
+        var hookCalls = 0
+        for (e in 0..patched.ExprCount() where !patched.IsDeleted(e) &&
+            ArenaExprKind(patched.ReadExpr(e).kind) == ChirExprKind.APPLY) {
+            hookCalls++
+        }
+        @Expect(hookCalls, 1)
+    }
+
+    @TestCase
+    func multiPluginHiddenParamAndTypeRefIdentity(): Unit {
+        let invocation = CompilerInvocation()
+        let ci = CompilerInstance(invocation, DiagnosticEngine())
+        let pkg = Package("multihook")
+        let sm = ci.GetSourceManager()
+        let src = "func callee(): Unit {}\nfunc caller(): Unit { callee() }\n"
+        let fid = sm.AddSource("multihook.cj", src)
+        let file = Parser(fid, src, ci.diag.AsBasicDiagnosticEngine(), sm).EnableCustomAnno().ParseTopLevel()
+        pkg.files.add(file)
+        ci.srcPkgs.add(pkg)
+        let types = ChirTypeArena()
+        let arena = ChirArenaPackage(types, name: "multihook")
+        // Register two distinct Context types in two packages to verify TypeRef mangledName resolution.
+        var d1 = DefSlot()
+        d1.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT))
+        d1.name = types.strings.Intern("@_CN4pkg17ContextE")
+        d1.sourceName = types.strings.Intern("Context")
+        d1.packageName = types.strings.Intern("pkg1")
+        let def1 = types.ReserveDefinition(d1)
+        d1.typeId = types.GetStructTy(def1, [])
+        types.SetDefinition(def1, d1)
+
+        var d2 = DefSlot()
+        d2.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT))
+        d2.name = types.strings.Intern("@_CN4pkg27ContextE")
+        d2.sourceName = types.strings.Intern("Context")
+        d2.packageName = types.strings.Intern("pkg2")
+        let def2 = types.ReserveDefinition(d2)
+        d2.typeId = types.GetStructTy(def2, [])
+        types.SetDefinition(def2, d2)
+
+        let calleeDecl = (file.decls[0] as FuncDecl).getOrThrow()
+        let callerDecl = (file.decls[1] as FuncDecl).getOrThrow()
+        calleeDecl.fullPackageName = "dep"
+        calleeDecl.mangledName = "_CN3dep6calleeHv"
+        // Imported callee carries a hidden param owned by pluginB with TypeRef targeting pkg2.Context.
+        let meta = HashMap<String, String>()
+        meta["cjcj.hidden"] = #"[{"name":"$ctx","type":"Context","plugin":"pluginB","stage":"pre-opt","typeRef":{"name":"Context","mangledName":"_CN4pkg27ContextE","typeArgs":[],"isGeneric":false}}]"#
+        calleeDecl.pluginMeta = Some(meta)
+        callerDecl.fullPackageName = "multihook"
+        callerDecl.mangledName = "_CN9multihook6callerHv"
+
+        var crow = FuncSlot()
+        crow.name = types.strings.Intern("@" + calleeDecl.mangledName)
+        crow.sourceName = types.strings.Intern("callee")
+        crow.packageName = types.strings.Intern("dep")
+        crow.signature = types.GetFuncTy([], types.GetUnitTy())
+        crow.defined = false
+        let calleeId = types.AddFunction(crow)
+
+        var rrow = FuncSlot()
+        rrow.name = types.strings.Intern("@" + callerDecl.mangledName)
+        rrow.sourceName = types.strings.Intern("caller")
+        rrow.packageName = types.strings.Intern("multihook")
+        rrow.signature = types.GetFuncTy([], types.GetUnitTy())
+        rrow.defined = true
+        let callerId = types.AddFunction(rrow)
+        types.SetPackageInitFuncIds(callerId, callerId)
+        let rBody = ChirFuncArena(types, functionId: callerId)
+        let rg = rBody.CreateGroup()
+        let re = rBody.CreateBlock(rg)
+        rBody.SetRootGroup(rg); rBody.SetGroupEntry(rg, re)
+        rBody.SetGroupParameters(rg, [], returnValue: rBody.CreateValue(ARENA_LOCAL, types.GetUnitTy()))
+        let calleeVal = rBody.CreateValue(ARENA_FUNCTION, crow.signature, meta: calleeId)
+        let callExpr = rBody.AppendExpr(re, ChirExprKind.APPLY, [calleeVal],
+            result: rBody.CreateValue(ARENA_LOCAL, types.GetUnitTy()),
+            payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        rBody.AppendExpr(re, ChirExprKind.EXIT, [])
+        rBody.Freeze(verify: false)
+        arena.AddFunctionBody(callerId, rBody)
+
+        // Plugin A (no-op) runs before Plugin B and must NOT fail on B's imported hidden param.
+        let pluginA = ProtocolProbe("pluginA", 2, { _ => #"{"patches":[]}"# },
+            stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT))
+        let pluginB = ProtocolProbe("pluginB", 2, { _ =>
+            let pEdit = #"{"op":"param","id":""# + callerId.toString() +
+                #"","name":"$ctx","value":"Context","args":[],"typeRef":{"name":"Context","mangledName":"_CN4pkg27ContextE","typeArgs":[],"isGeneric":false}}"#
+            let cEdit = #"{"op":"append","id":""# + "${callerId}.${callExpr}" +
+                #"","name":"","value":"","args":[{"op":"param","value":"$ctx","owner":""# + callerId.toString() +
+                #"","args":[]}]}"#
+            #"{"patches":["# + pEdit + "," + cEdit + #"]}"#
+        }, stages: Int64(PLUGIN_STAGE_CHIR_PRE_OPT))
+        ci.plugins.add(pluginA, invocation.globalOptions)
+        ci.plugins.add(pluginB, invocation.globalOptions)
+        let out = ci.plugins.chir(ci, arena, PLUGIN_STAGE_CHIR_PRE_OPT).getOrThrow()
+        let calleeSig = out.typeArena.ReadFunction(calleeId).signature
+        @Expect(out.typeArena.TypeArgument(calleeSig, 0u32), d2.typeId)
     }
 }

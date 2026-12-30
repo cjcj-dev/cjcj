@@ -387,7 +387,8 @@ extend IRBuilder2 {
 
         SetInsertPoint(blocks[1])
         let size = GetLayoutSize32ForAllocaGeneric(elementType, typeInfo)
-        let value = CallAllocaGenericWithTypeInfoAndSize(valueTy, typeInfo, size)
+        let baseIsLocal = baseTy.IsLocalRegion() || baseTy.StripAllRefs().IsLocalRegion()
+        let value = CallAllocaGenericWithTypeInfoAndSize(valueTy, typeInfo, size, isLocal: baseIsLocal)
         CallGCReadGeneric(value, baseObject, source, size)
         CreateBr(blocks[2])
 

@@ -329,8 +329,11 @@ private func EmitCastToConcreteExpression(irBuilder: IRBuilder2,
 
             irBuilder.SetInsertPoint(handleNonRefBB)
             let sizeOfSource = irBuilder.GetSizeFromTypeInfo(sourceTI)
+            let isLocalBox = targetTy.IsLocalRegion() || targetTy.StripAllRefs().IsLocalRegion() ||
+                sourceTy.IsLocalRegion() || sourceTy.StripAllRefs().IsLocalRegion() ||
+                cgValue.GetCGType().getOrThrow().GetOriginal().IsLocalRegion()
             let boxedValue = irBuilder.CallIntrinsicAllocaGeneric(
-                ArrayList<LLVMValueRef>([sourceTI, sizeOfSource]), isLocal: targetTy.StripAllRefs().IsLocalRegion())
+                ArrayList<LLVMValueRef>([sourceTI, sizeOfSource]), isLocal: isLocalBox)
             let sourceRawValue = cgValue.GetRawValue()
             let basePtrOfSource = cgMod.GetCGContext().GetBasePtrOf(sourceRawValue).getOrThrow()
             irBuilder.CallGCReadGeneric(boxedValue, basePtrOfSource, sourceRawValue, sizeOfSource)

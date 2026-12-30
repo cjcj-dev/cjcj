@@ -11,6 +11,7 @@ public class ChirArenaPackage {
     public let definitions = ArrayList<DefId>()
     public let moduleInlineAsms = ArrayList<String>()
     public let moduleInlineAsmSymbols = ArrayList<String>()
+    public let appliedPluginHiddenParams = HashMap<String, HashSet<String>>()
     public let srcCodeImportedFuncs = ArrayList<FuncId>()
     public let codegenSourceImports = HashSet<FuncId>()
     // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
@@ -199,6 +200,9 @@ public class ChirArenaPackage {
         copy.definitions.add(all: definitions)
         copy.moduleInlineAsms.add(all: moduleInlineAsms)
         copy.moduleInlineAsmSymbols.add(all: moduleInlineAsmSymbols)
+        for ((k, set) in appliedPluginHiddenParams) {
+            copy.appliedPluginHiddenParams[k] = HashSet<String>(set)
+        }
         copy.srcCodeImportedFuncs.add(all: srcCodeImportedFuncs)
         copy.codegenSourceImports.add(all: codegenSourceImports)
         copy.nativeTypeGuards = nativeTypeGuards
@@ -234,6 +238,7 @@ public class ChirArenaPackage {
         pkg.globals.add(all: wire.globals)
         pkg.definitions.add(all: wire.definitions)
         pkg.moduleInlineAsms.add(all: wire.moduleAsm)
+        pkg.moduleInlineAsmSymbols.add(all: wire.moduleAsmSymbols)
         pkg.wireGlobalIds = Some(pkg.globals.toArray())
         pkg.wireDeclIds = Some(pkg.definitions.toArray())
         pkg.wireMetadata = wire.metadata
@@ -358,7 +363,8 @@ public class ChirArenaPackage {
         let declIds = synchronized(bodyMutex) { wireDeclIds?.clone() } ??
             Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) })
         let wire = ChirArenaWirePackage(name, typeArena, functions, globals: globalIds, definitions: declIds,
-            moduleAsm: moduleInlineAsms.toArray(), access: access, phase: phase, path: path)
+            moduleAsm: moduleInlineAsms.toArray(), moduleAsmSymbols: moduleInlineAsmSymbols.toArray(),
+            access: access, phase: phase, path: path)
         wire.metadata = wireMetadata
         return wire
     }

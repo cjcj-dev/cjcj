@@ -58,7 +58,9 @@ public class ExpressionFamilySerializationTest {
         let types = ChirTypeArena()
         let pkg = ChirArenaPackage(types, name: "assembly")
         let moduleAsm = [".text", ".globl audit_A\naudit_A:\nnop", ".text"]
+        let moduleAsmSymbols = ["_CN8assembly4leafHll"]
         pkg.moduleInlineAsms.add(all: moduleAsm)
+        pkg.moduleInlineAsmSymbols.add(all: moduleAsmSymbols)
         let ty = types.GetInt64Ty()
         let fn = SerFunction(pkg, "leaf", types.GetFuncTy([ty, ty], ty))
         let f = SerBody(pkg, fn)
@@ -78,6 +80,8 @@ public class ExpressionFamilySerializationTest {
                 let restored = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
                 @Expect(restored.moduleInlineAsms.toArray(), moduleAsm)
                 @Expect(restored.ToWirePackage().moduleAsm, moduleAsm)
+                @Expect(restored.moduleInlineAsmSymbols.toArray(), moduleAsmSymbols)
+                @Expect(restored.ToWirePackage().moduleAsmSymbols, moduleAsmSymbols)
                 let body = restored.GetBody(fn).getOrThrow()
                 ChirArenaVerifier.Verify(body)
                 let group = body.ReadGroup(body.RootGroup())

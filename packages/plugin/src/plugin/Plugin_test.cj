@@ -1,5 +1,6 @@
 package cjcj.plugin
 
+import std.collection.HashMap
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -79,5 +80,24 @@ class PluginTest {
             case ConstValue.IDENT(v) => @Expect(v, "1.2.3")
             case _ => @Assert(false)
         }
+    }
+
+    @TestCase
+    func appendHiddenParamEncodesFullTypeRef(): Unit {
+        let plan = IrPatchPlan()
+        let sym = SymbolRef("7", "foo", "pkg.foo", "_CN3pkg3fooHv", "FUNC_DECL", "() -> Unit",
+            Span("a.cj", 1, 1, 1, 5), [], [], TypeRef("Unit"), HashMap<String, String>())
+        let fn = IrFuncHandle(plan, sym, 1)
+        let elem = TypeRef("Int64")
+        let boxTy = TypeRef("Box<Int64>", mangledName: "_CN3dep3Box", typeArgs: [elem], isGeneric: false)
+        let _ = fn.appendHiddenParam("$ctx", boxTy)
+        let j = PluginJsonReader(plan.serialize().toArray()).parse()
+        let patch = j.list("patches")[0]
+        @Expect(str(patch, "op"), "param")
+        let tr = readType(patch.required("typeRef"))
+        @Expect(tr.name, "Box<Int64>")
+        @Expect(tr.mangledName, "_CN3dep3Box")
+        @Assert(tr.typeArgs.size, 1)
+        @Expect(tr.typeArgs[0].name, "Int64")
     }
 }

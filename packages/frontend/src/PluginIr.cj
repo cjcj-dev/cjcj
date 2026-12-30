@@ -8,8 +8,9 @@ import std.convert.*
 
 func RunIrHook(ci: CompilerInstance, arena: ChirArenaPackage, p: ProtocolPlugin, ctx: PluginContext,
     id: String, pre: Bool): Unit {
+    let stage = if (pre) { "pre-opt" } else { "post-opt" }
     for (pkg in ci.GetSourcePackages() where pkg.fullPackageName == arena.name) {
-        let view = PluginIr(ci, pkg, arena)
+        let view = PluginIr(ci, pkg, arena, id, stage)
         let reply = p.request(if (pre) { "on-chir-pre-opt" } else { "on-chir-post-opt" }, ctx, view.summary())
         ReportPluginReply(ci.diag, id, reply)
         if (ci.diag.GetErrorCount() == 0) { view.apply(reply) }
@@ -41,15 +42,19 @@ private class PluginIr {
     let arena: ChirArenaPackage
     let types: ChirTypeArena
     let sm: SourceManager
+    let pluginId: String
+    let stageName: String
     let decls = HashMap<FuncId, Decl>()
     let calls = HashMap<String, (FuncId, ExprId)>()
     let local = HashSet<FuncId>()
     let changed = HashSet<FuncId>()
 
-    init(ci: CompilerInstance, pkg: Package, arena: ChirArenaPackage) {
+    init(ci: CompilerInstance, pkg: Package, arena: ChirArenaPackage, pluginId: String, stageName: String) {
         this.arena = arena
         types = arena.typeArena
         sm = ci.GetSourceManager()
+        this.pluginId = pluginId
+        this.stageName = stageName
         let names = HashMap<String, Decl>()
         func collect(d: Decl): Unit {
             if (d is FuncDecl || d is MainDecl) {
@@ -105,22 +110,139 @@ private class PluginIr {
         ",\"declarations\":" + JsonArray(symbols.toArray()) + ",\"calls\":" + JsonArray(sites.toArray())
     }
 
-    func resolve(name: String): ChirTypeId {
-        match (name) {
-            case "Int32" => return types.GetInt32Ty()
-            case "Int64" => return types.GetInt64Ty()
-            case "Bool" => return types.GetBoolTy()
-            case "Unit" => return types.GetUnitTy()
-            case _ => ()
+    private func stripAt(s: String): String {
+        if (s.startsWith("@")) { s[1..] } else { s }
+    }
+
+    private func stripGenericSuffix(name: String): String {
+        if (let Some(idx) <- name.indexOf("<")) { name[..idx] } else { name }
+    }
+
+    private func encodeTypeRefJson(ref: PluginJson): String {
+        let name = ref.text("name")
+        let mangled = ref.field("mangledName")?.stringValue() ?? ""
+        let args = ref.list("typeArgs").toArray().map({ a => encodeTypeRefJson(a) })
+        let isGen = ref.field("isGeneric")?.boolValue() ?? false
+        JsonObject([("name", PluginQuote(name)), ("mangledName", PluginQuote(mangled)),
+            ("typeArgs", JsonArray(args)), ("isGeneric", isGen.toString())])
+    }
+
+    private func encodeHiddenParamJson(p: PluginJson): String {
+        let fields = ArrayList<(String, String)>([
+            ("name", PluginQuote(p.text("name"))),
+            ("type", PluginQuote(p.text("type")))
+        ])
+        if (let Some(tr) <- p.field("typeRef")) {
+            fields.add(("typeRef", encodeTypeRefJson(tr)))
         }
-        for (i in 0..types.DefinitionCount()) {
-            let d = types.ReadDefinition(i)
-            let shortName = text(d.sourceName)
-            if (name != shortName && name != text(d.packageName) + "." + shortName) { continue }
-            if (d.typeId == ARENA_INVALID_ID) { continue }
+        if (let Some(owner) <- p.field("plugin")) {
+            fields.add(("plugin", PluginQuote(owner.stringValue())))
+        }
+        if (let Some(stage) <- p.field("stage")) {
+            fields.add(("stage", PluginQuote(stage.stringValue())))
+        }
+        JsonObject(fields.toArray())
+    }
+
+    private func resolvePrimitive(name: String): Option<ChirTypeId> {
+        match (name) {
+            case "Int8" => Some(types.GetInt8Ty())
+            case "Int16" => Some(types.GetInt16Ty())
+            case "Int32" => Some(types.GetInt32Ty())
+            case "Int64" => Some(types.GetInt64Ty())
+            case "IntNative" => Some(types.GetIntNativeTy())
+            case "UInt8" => Some(types.GetUInt8Ty())
+            case "UInt16" => Some(types.GetUInt16Ty())
+            case "UInt32" => Some(types.GetUInt32Ty())
+            case "UInt64" => Some(types.GetUInt64Ty())
+            case "UIntNative" => Some(types.GetUIntNativeTy())
+            case "Float16" => Some(types.GetFloat16Ty())
+            case "Float32" => Some(types.GetFloat32Ty())
+            case "Float64" => Some(types.GetFloat64Ty())
+            case "Rune" => Some(types.GetRuneTy())
+            case "Bool" => Some(types.GetBoolTy())
+            case "Unit" => Some(types.GetUnitTy())
+            case "Nothing" => Some(types.GetNothingTy())
+            case _ => None
+        }
+    }
+
+    private func instantiateDef(defId: DefId, argIds: Array<ChirTypeId>): ChirTypeId {
+        let d = types.ReadDefinition(defId)
+        if (argIds.isEmpty()) {
             return if (IsClass(types, d.typeId)) { types.GetRefTy(d.typeId) } else { d.typeId }
         }
+        if (d.kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))) {
+            return types.GetRefTy(types.GetClassTy(defId, argIds))
+        } else if (d.kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT))) {
+            return types.GetStructTy(defId, argIds)
+        } else if (d.kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))) {
+            return types.GetEnumTy(defId, argIds)
+        } else {
+            throw IllegalArgumentException("unsupported generic plugin type " + text(d.sourceName))
+        }
+    }
+
+    func resolveTypeRef(ref: PluginJson): ChirTypeId {
+        let name = ref.text("name")
+        let mangled = stripAt(ref.field("mangledName")?.stringValue() ?? "")
+        let typeArgs = ref.list("typeArgs")
+        if (mangled.isEmpty() && typeArgs.isEmpty()) {
+            return resolve(name)
+        }
+        let argIds = typeArgs.toArray().map({ arg => resolveTypeRef(arg) })
+        if (!mangled.isEmpty()) {
+            for (i in 0..types.DefinitionCount()) {
+                let d = types.ReadDefinition(i)
+                if (d.typeId == ARENA_INVALID_ID) { continue }
+                if (stripAt(text(d.name)) == mangled) {
+                    return instantiateDef(i, argIds)
+                }
+            }
+        }
+        let baseName = stripGenericSuffix(name)
+        if (let Some(prim) <- resolvePrimitive(baseName) && argIds.isEmpty()) { return prim }
+        let defId = resolveDefinitionId(baseName)
+        return instantiateDef(defId, argIds)
+    }
+
+    private func resolveDefinitionId(name: String): DefId {
+        var found = ARENA_INVALID_ID
+        var qualifiedFound = ARENA_INVALID_ID
+        for (i in 0..types.DefinitionCount()) {
+            let d = types.ReadDefinition(i)
+            if (d.typeId == ARENA_INVALID_ID) { continue }
+            let shortName = text(d.sourceName)
+            let qualifiedName = text(d.packageName) + "." + shortName
+            if (name == qualifiedName) {
+                if (qualifiedFound != ARENA_INVALID_ID && qualifiedFound != i) {
+                    throw IllegalArgumentException("ambiguous plugin type " + name)
+                }
+                qualifiedFound = i
+                continue
+            }
+            if (name == shortName) {
+                if (found != ARENA_INVALID_ID && found != i) {
+                    throw IllegalArgumentException("ambiguous plugin type " + name)
+                }
+                found = i
+            }
+        }
+        if (qualifiedFound != ARENA_INVALID_ID) { return qualifiedFound }
+        if (found != ARENA_INVALID_ID) { return found }
         throw IllegalArgumentException("unresolved plugin type " + name)
+    }
+
+    func resolve(name: String): ChirTypeId {
+        if (let Some(prim) <- resolvePrimitive(name)) { return prim }
+        return instantiateDef(resolveDefinitionId(name), [])
+    }
+
+    private func resolveHiddenEntryType(p: PluginJson): ChirTypeId {
+        if (let Some(tr) <- p.field("typeRef")) {
+            return resolveTypeRef(tr)
+        }
+        return resolve(p.text("type"))
     }
 
     func params(id: FuncId): ArrayList<PluginJson> {
@@ -173,7 +295,7 @@ private class PluginIr {
         false
     }
 
-    func appendParam(id: FuncId, name: String, ty: String): Unit {
+    func appendParam(id: FuncId, name: String, ty: String, typeRef: Option<PluginJson>): Unit {
         if (isVirtualOrOverride(id)) {
             throw IllegalArgumentException("cannot append hidden parameter to virtual/override/interface method " +
                 decls[id].identifier.Val())
@@ -182,10 +304,20 @@ private class PluginIr {
         let items = ArrayList<String>()
         for (p in list) {
             if (p.text("name") == name) { throw IllegalArgumentException("duplicate parameter " + name) }
-            items.add(JsonObject([("name", PluginQuote(p.text("name"))), ("type", PluginQuote(p.text("type")))]))
+            items.add(encodeHiddenParamJson(p))
         }
-        items.add(JsonObject([("name", PluginQuote(name)), ("type", PluginQuote(ty))]))
-        arena.AppendHiddenParameter(id, name, resolve(ty))
+        let entryFields = ArrayList<(String, String)>([
+            ("name", PluginQuote(name)),
+            ("type", PluginQuote(ty)),
+            ("plugin", PluginQuote(pluginId)),
+            ("stage", PluginQuote(stageName))
+        ])
+        if (let Some(tr) <- typeRef) {
+            entryFields.add(("typeRef", encodeTypeRefJson(tr)))
+        }
+        items.add(JsonObject(entryFields.toArray()))
+        let resolvedTy = if (let Some(tr) <- typeRef) { resolveTypeRef(tr) } else { resolve(ty) }
+        arena.AppendHiddenParameter(id, name, resolvedTy)
         PluginMetadata(decls[id])["cjcj.hidden"] = JsonArray(items.toArray())
         changed.add(id)
     }
@@ -196,15 +328,45 @@ private class PluginIr {
         id
     }
 
+    private func isHiddenParamOwnedByCurrentHook(p: PluginJson, hasCallEditForCallee: Bool): Bool {
+        let ownerPlugin = p.field("plugin")?.stringValue() ?? ""
+        let ownerStage = p.field("stage")?.stringValue() ?? ""
+        if (!ownerPlugin.isEmpty()) {
+            return ownerPlugin == pluginId && (ownerStage.isEmpty() || ownerStage == stageName)
+        }
+        return hasCallEditForCallee
+    }
+
     func apply(reply: PluginJson): Unit {
         let edits = reply.list("patches")
+        let patchedCallees = HashSet<FuncId>()
+        for (p in edits) {
+            let op = p.text("op")
+            if (op == "append" || op == "rewrite" || op == "replace") {
+                if (let Some((callerId, exprId)) <- calls.get(p.text("id"))) {
+                    if (let Some(body) <- arena.GetBody(callerId) && let Some(calleeId) <- DirectCall(body, exprId)) {
+                        patchedCallees.add(calleeId)
+                    }
+                }
+            }
+        }
         for ((id, d) in decls where !local.contains(id) && d.pluginMeta.isSome()) {
-            let row = types.ReadFunction(id)
             let hidden = params(id)
             if (hidden.isEmpty()) { continue }
-            // Only the first lowering pass needs to materialize external parameters.
-            if (text(row.name) == "@" + d.mangledName) {
-                for (p in hidden) { arena.AppendHiddenParameter(id, p.text("name"), resolve(p.text("type"))) }
+            let applied = if (let Some(s) <- arena.appliedPluginHiddenParams.get(d.mangledName)) {
+                s
+            } else {
+                let s = HashSet<String>()
+                arena.appliedPluginHiddenParams[d.mangledName] = s
+                s
+            }
+            let hasCallEdit = patchedCallees.contains(id)
+            for (p in hidden) {
+                let paramName = p.text("name")
+                if (applied.contains(paramName)) { continue }
+                if (!isHiddenParamOwnedByCurrentHook(p, hasCallEdit)) { continue }
+                arena.AppendHiddenParameter(id, paramName, resolveHiddenEntryType(p))
+                applied.add(paramName)
                 changed.add(id)
             }
         }
@@ -219,7 +381,7 @@ private class PluginIr {
                 if (let Some(fn) <- (decls[owner] as FuncDecl)) { fn.isInline = false }
             }
             match (op) {
-                case "param" => appendParam(localId(p), p.text("name"), p.text("value"))
+                case "param" => appendParam(localId(p), p.text("name"), p.text("value"), p.field("typeRef"))
                 case "meta" => WritePluginMeta(decls[localId(p)], p)
                 case _ => ()
             }
@@ -279,17 +441,34 @@ private class PluginBody {
         types = view.types
     }
 
+    private func isNormalFunctionExitGroup(group: GroupId): Bool {
+        if (group == body.RootGroup()) { return true }
+        let owner = body.ReadGroup(group).ownerExpr
+        if (owner == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(owner).kind) != ExprKind.EXCLAVE) {
+            return false
+        }
+        // Ensure this exclave is owned by the current function, not inside a nested lambda.
+        var cur = body.ReadBlock(body.ReadLink(owner).parent).group
+        while (cur != body.RootGroup()) {
+            let parentOwner = body.ReadGroup(cur).ownerExpr
+            if (parentOwner == ARENA_INVALID_ID) { return false }
+            if (ArenaExprKind(body.ReadExpr(parentOwner).kind) == ExprKind.LAMBDA) { return false }
+            cur = body.ReadBlock(body.ReadLink(parentOwner).parent).group
+        }
+        return true
+    }
+
     func wrap(p: PluginJson): Unit {
         let root = body.ReadGroup(body.RootGroup())
         let expr = p.list("args")[0]
         if (p.text("op") == "before") {
             emit(body.ReadBlock(root.entry).firstExpr, expr)
         } else {
-            // Only instrument normal exits of this function, never returns
-            // from a nested lambda or an exceptional edge.
+            // Instrument normal exits of this function (root group and owned exclave
+            // subgroups), never returns from a nested lambda or an exceptional edge.
             for (e in 0..body.ExprCount() where !body.IsDeleted(e) &&
                 ArenaExprKind(body.ReadExpr(e).kind) == ExprKind.EXIT &&
-                body.ReadBlock(body.ReadLink(e).parent).group == body.RootGroup()) {
+                isNormalFunctionExitGroup(body.ReadBlock(body.ReadLink(e).parent).group)) {
                 emit(e, expr)
             }
         }

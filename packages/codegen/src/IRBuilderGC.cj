@@ -1140,24 +1140,36 @@ extend IRBuilder2 {
         return call
     }
 
-    // The callee name of a direct call instruction, or "" for any other value.
+    // The callee name of a direct call or invoke instruction, or "" for any other value.
     internal func DirectCalleeName(value: LLVMValueRef): String {
-        if (value.isNull() || unsafe { LLVMIsAInstruction(value) }.isNull() ||
-            unsafe { LLVMGetInstructionOpcode(value) } != 45) { return "" } // 45: LLVMCall
+        if (value.isNull() || unsafe { LLVMIsAInstruction(value) }.isNull()) { return "" }
+        let opcode = unsafe { LLVMGetInstructionOpcode(value) }
+        if (opcode != 45 && opcode != 5) { return "" } // 45: LLVMCall, 5: LLVMInvoke
         let callee = unsafe { LLVMGetCalledValue(value) }
         if (callee.isNull()) { return "" }
         return LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
     }
 
+    private func IsLocalAllocBase(value: LLVMValueRef): Bool {
+        match (DirectCalleeName(value)) {
+            case "llvm.cj.alloca.local.generic" | "llvm.cj.malloc.local.object" |
+                "llvm.cj.malloc.local.array" | "llvm.cj.malloc.local.array.generic" => true
+            case _ => false
+        }
+    }
+
     public func CallGCReadGeneric(dest: LLVMValueRef, baseObject: LLVMValueRef, source: LLVMValueRef,
         size: LLVMValueRef): LLVMValueRef {
-        // A value read out of a local generic box is local as well, although its CHIR type may have lost the mode
-        // (the (K, V) element of an `Array<(K, V)> @local!` in generic code). Its fresh destination box joins the
-        // region instead of the heap, where the runtime escape check (StoreMaybeLocalRef) rejects the local
+        // A value read out of a local generic box/object/array is local as well, although its CHIR type may have lost
+        // the mode (the (K, V) element of an `Array<(K, V)> @local!` in generic code). Its fresh destination box joins
+        // the region instead of the heap, where the runtime escape check (StoreMaybeLocalRef) rejects the local
         // references the read copies (modal_std_collection forin_tuple_local).
-        if (DirectCalleeName(dest) == ALLOCA_GENERIC_INTRINSIC_NAME &&
-            DirectCalleeName(baseObject) == "llvm.cj.alloca.local.generic") {
-            unsafe { LLVMSetOperand(dest, 2u32, LLVMGetCalledValue(baseObject)) } // 2: callee after (ti, size)
+        if (DirectCalleeName(dest) == ALLOCA_GENERIC_INTRINSIC_NAME && IsLocalAllocBase(baseObject)) {
+            let localAlloca = GetOrInsertIntrinsicDeclaration("llvm.cj.alloca.local.generic")
+            let numOps = unsafe { LLVMGetNumOperands(dest) }
+            if (!localAlloca.isNull() && numOps >= 1) {
+                unsafe { LLVMSetOperand(dest, UInt32(numOps - 1), localAlloca) }
+            }
         }
         let args = ArrayList<LLVMValueRef>()
         args.add(dest)

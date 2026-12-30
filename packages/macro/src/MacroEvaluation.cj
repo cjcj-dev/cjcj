@@ -1019,14 +1019,21 @@ public class MacroEvaluation {
         }
     }
 
-    public func HasMacroCallInStrInterpolation(str: String, macCall: MacroCall): Bool {
+    public func HasMacroCallInStrInterpolation(str: String, macCall: MacroCall,
+        pos!: Position = INVALID_POSITION): Bool {
         let strExprStart = String.fromUtf8([b'$', b'{'])
         let strExprEnd = "}"
-        let interpStr = if (str.startsWith(strExprStart) && str.endsWith(strExprEnd) &&
-            str.size >= strExprStart.size + strExprEnd.size) {
+        let hasBraces = str.startsWith(strExprStart) && str.endsWith(strExprEnd) &&
+            str.size >= strExprStart.size + strExprEnd.size
+        let interpStr = if (hasBraces) {
             str[strExprStart.size..(str.size - strExprEnd.size)]
         } else {
             str
+        }
+        let interpPos = if (hasBraces && pos != INVALID_POSITION) {
+            pos + strExprStart.size
+        } else {
+            pos
         }
         let tmpMacExpr = MacroExpandExpr()
         tmpMacExpr.curFile = macCall.RequireNode().curFile
@@ -1034,7 +1041,7 @@ public class MacroEvaluation {
         tmpMacCall.isForInterpolation = true
         tmpMacCall.parentMacroCall = macCall.parentMacroCall
         let tmpInvocation = tmpMacCall.RequireInvocation()
-        appendTokens(tmpInvocation.args, GetTokensFromString(interpStr, ci.GetDiag()))
+        appendTokens(tmpInvocation.args, GetTokensFromString(interpStr, ci.GetDiag(), pos: interpPos))
         CreateMacroCallTree(tmpMacCall)
         if (tmpInvocation.nodes.isEmpty()) {
             return false
@@ -1076,7 +1083,8 @@ public class MacroEvaluation {
         let lexer = RealLexer([token], ci.GetDiag(), ci.GetSourceManager())
         let strParts = lexer.GetStrParts(token)
         for (strPart in strParts) {
-            if (strPart.strKind == StringPartKind.EXPR && HasMacroCallInStrInterpolation(strPart.value, interpCall)) {
+            if (strPart.strKind == StringPartKind.EXPR &&
+                HasMacroCallInStrInterpolation(strPart.value, interpCall, pos: strPart.begin)) {
                 continue
             }
             interpCall.newStr += strPart.value
@@ -1356,13 +1364,23 @@ public class MacroEvaluation {
                 let width = max(1, Int64(ci.GetGlobalOptions().GetJobs()))
                 while (start < ready.size) {
                     let batch = ArrayList<MacroCall>()
+                    let batchKeys = HashSet<String>()
                     while (start < ready.size && batch.size < width) {
                         let call = ready[start]
+                        let inv = call.RequireInvocation()
+                        let p = inv.macroCallDiagInfo.identifierPos
+                        let key = "${inv.macroCallDiagInfo.identifier}@${p.fileID}:${p.line}:${p.column}"
+                        if (!batch.isEmpty() && batchKeys.contains(key)) { break }
                         call.isDataReady = false
                         call.hasSend = false
                         call.deferReports = true
                         start++
-                        if (!TryCachedExpansion(call)) { batch.add(call) } else { call.FlushReports() }
+                        if (!TryCachedExpansion(call)) {
+                            batchKeys.add(key)
+                            batch.add(call)
+                        } else {
+                            call.FlushReports()
+                        }
                     }
                     if (batch.isEmpty()) { continue }
                     if (SendMacroCallsTaskToServer(batch)) {

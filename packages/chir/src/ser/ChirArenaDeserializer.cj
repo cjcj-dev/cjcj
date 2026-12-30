@@ -29,6 +29,7 @@ public class ChirArenaDeserializer {
         let common = CommonArenaDirectory()
         let bodies = ArrayList<ChirFuncArena>()
         let moduleAsm = ArrayList<String>()
+        let moduleAsmSymbols = ArrayList<String>()
         var first: Option<ChirArenaWirePackage> = None
         var last: Option<ChirArenaWirePackage> = None
         for (file in files) {
@@ -40,12 +41,13 @@ public class ChirArenaDeserializer {
             last = Some(part)
             bodies.add(all: part.functions)
             moduleAsm.add(all: part.moduleAsm)
+            moduleAsmSymbols.add(all: part.moduleAsmSymbols)
         }
         let header = first.getOrThrow()
         let tail = last.getOrThrow()
         let types = common.types
         let wire = ChirArenaWirePackage(header.name, types, bodies.toArray(), access: header.access,
-            moduleAsm: moduleAsm.toArray(),
+            moduleAsm: moduleAsm.toArray(), moduleAsmSymbols: moduleAsmSymbols.toArray(),
             phase: tail.phase, path: header.path, initFunc: tail.initFunc, literalInit: tail.literalInit,
             globals: Array<GlobalId>(Int64(types.GlobalCount()), { i => UInt32(i) }),
             definitions: Array<DefId>(Int64(types.DefinitionCount()), { i => UInt32(i) }))
@@ -416,8 +418,11 @@ private class ArenaWireDecoder {
         let path = if (let Some(p) <- pkg.GetPointer(CHIRFB_CHIR_PACKAGE_VT_PATH)) { FlatBufferString(data, p).str() } else { "" }
         let moduleAsm = pkg.GetModuleAsm()
         if (moduleAsm.isSome()) { metadata.hasModuleAsm = true }
+        let moduleAsmSymbols = pkg.GetModuleAsmSymbols()
+        if (moduleAsmSymbols.isSome()) { metadata.hasModuleAsmSymbols = true }
         let result = ChirArenaWirePackage(pkg.GetName().getOrThrow().str(), types, bodies.toArray(), globals: globals.toArray(),
             moduleAsm: WireOffsets(moduleAsm).map({ p => FlatBufferString(data, p).str() }),
+            moduleAsmSymbols: WireOffsets(moduleAsmSymbols).map({ p => FlatBufferString(data, p).str() }),
             definitions: defIds, initFunc: F(pkg.GetPackageInitFunc()), literalInit: F(pkg.GetPackageLiteralInitFunc()),
             access: pkg.GetPkgAccessLevel(), phase: pkg.GetPhase(), path: path)
         result.metadata = metadata

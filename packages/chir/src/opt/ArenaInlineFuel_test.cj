@@ -149,4 +149,32 @@ class ArenaInlineFuelTest {
             @Expect(caller.body.IsDeleted(call), kind != IntrinsicKind.GET_TYPE_BY_MANGLED_NAME)
         }
     }
+
+    // Inlining a region-owning callee into TRY_APPLY would redirect throws past END_REGION, leaking the local region.
+    @TestCase
+    func tryApplyDoesNotInlineRegionOwningCallee(): Unit {
+        let f = OptPackageFixture()
+        let callee = f.Fn("regionCallee")
+        callee.body.AppendExpr(callee.entry, ExprKind.START_REGION, [])
+        callee.body.AppendExpr(callee.entry, ExprKind.END_REGION, [])
+        callee.Exit(callee.entry)
+        callee.Verify()
+
+        let caller = f.Fn("caller")
+        let normal = caller.Block()
+        let handler = caller.Block()
+        let fnVal = caller.body.CreateValue(ARENA_FUNCTION, f.types.ReadFunction(callee.id).signature, meta: callee.id)
+        let tryCall = caller.body.AppendExpr(caller.entry, ExprKind.TRY_APPLY,
+            [fnVal, caller.Target(normal), caller.Target(handler)],
+            result: caller.Value(f.unit), payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        caller.Exit(normal)
+        caller.Exit(handler)
+        caller.Verify()
+
+        let pass = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(alwaysInline: [callee.id]))
+        let inlined = pass.RunOnPackage()
+        @Expect(inlined, 0)
+        @Expect(caller.body.IsDeleted(tryCall), false)
+        caller.Verify()
+    }
 }

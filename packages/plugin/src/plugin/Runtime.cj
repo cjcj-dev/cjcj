@@ -83,7 +83,8 @@ public class PluginRuntime {
                 let fn = IrFuncHandle(plan, d, Int32(key.numberValue()))
                 for (p in record.list("hidden")) {
                     let name = str(p, "name")
-                    fn.params[name] = IrParamHandle(d.id, name, TypeRef(str(p, "type")))
+                    let paramTy = if (let Some(tr) <- p.field("typeRef")) { readType(tr) } else { TypeRef(str(p, "type")) }
+                    fn.params[name] = IrParamHandle(d.id, name, paramTy)
                 }
                 view.funcs.add(fn)
                 functions[d.id] = fn

@@ -293,4 +293,49 @@ class ModalCodeGenTest {
             pkgCtx.Clear()
         }
     }
+
+    @TestCase
+    func CallGCReadGenericPromotesInvokeAndLocalMallocBase(): Unit {
+        let c = CGFixture("gcread_generic_invoke_local")
+        let module = NewModule(c)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let i8Ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0u32) }
+            let i32Ty = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+            let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("read_in_try",
+                ArenaCGType.GetCodeGenFunctionType(ctx, voidTy, ArrayList<LLVMTypeRef>([i8Ptr, i32Ty])))
+            SetCangjieGC(fn)
+            let pers = module.GetOrInsertFunction("__cj_personality_v0",
+                unsafe { LLVMFunctionType(i32Ty, CPointer<LLVMTypeRef>(), 0u32, 1) })
+            unsafe { LLVMSetPersonalityFn(fn, pers) }
+            let entry = ir.CreateEntryBasicBlock(fn, "entry")
+            ir.SetInsertPoint(entry)
+            let blocks = ir.CreateAndInsertBasicBlocks(ArrayList<String>(["cont", "lpad"]))
+            let cont = blocks[0]
+            let lpad = blocks[1]
+            let ti = unsafe { LLVMGetParam(fn, 0u32) }
+            let sz = unsafe { LLVMGetParam(fn, 1u32) }
+            let baseObj = ir.CreateIntrinsicCallNoInvoke("llvm.cj.malloc.local.object",
+                ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>([ti, sz]), name: "local.base")
+            let allocaDecl = ir.GetOrInsertIntrinsicDeclaration(ALLOCA_GENERIC_INTRINSIC_NAME)
+            let destInvoke = ir.CreateInvoke(allocaDecl, unsafe { LLVMGlobalGetValueType(allocaDecl) },
+                cont, lpad, ArrayList<LLVMValueRef>([ti, sz]), name: "dest.box")
+            ir.SetInsertPoint(cont)
+            let srcPayload = ir.GetPayloadFromObject(baseObj)
+            let _ = ir.CallGCReadGeneric(destInvoke, baseObj, srcPayload, sz)
+            ir.CreateRetVoid()
+            ir.SetInsertPoint(lpad)
+            let lp = ir.CreateLandingPad(1u32)
+            ir.AddLandingPadCatchAllClause(lp)
+            ir.CreateRetVoid()
+            @Expect(ir.DirectCalleeName(destInvoke), "llvm.cj.alloca.local.generic")
+            let irText = CheckedIR(module)
+            @Expect(irText.contains("invoke ptr addrspace(1) @llvm.cj.alloca.local.generic("), true)
+            @Expect(irText.contains("invoke ptr addrspace(1) @llvm.cj.alloca.generic("), false)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }

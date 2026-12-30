@@ -294,10 +294,9 @@ class ArenaCGCFunctionType {
                 case ProcessKind.DIRECT(raw, size) =>
                     let arg = args[idx]
                     let value = LoadCoercion(raw, arg.GetRawValue(), size, builder)
-                    // Wasm scalar extension applies only to declared scalars.
-                    let ty = if (target.wasm) {
-                        arg.GetCGType().getOrThrow().StripRefs()
-                    } else { GetCGType(module, raw) }
+                    // Preserve original TYPE_STRUCT on all targets so coerced @C structs never receive
+                    // scalar integer noundef/signext/zeroext call-site attributes (padding UB / ABI mismatch).
+                    let ty = arg.GetCGType().getOrThrow().StripRefs()
                     args[idx] = module.CreateGhostCFuncArgValue(value, ty)
                 case ProcessKind.INDIRECT(size) =>
                     if (!target.sysV && !target.wasm) {
@@ -313,14 +312,15 @@ class ArenaCGCFunctionType {
                         args[idx] = module.CreateGhostCFuncArgValue(copy, ty)
                     }
                 case ProcessKind.EXPAND(info, size) =>
+                    let origTy = args[idx].GetCGType().getOrThrow().StripRefs()
                     let pair = LiteralStruct(ctx, [info[0], info[1]])
                     let tmp = builder.CreateEntryAlloca(pair, name: "arg.copy")
                     CopyStorage(tmp, args[idx].GetRawValue(), min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder)
                     let low = builder.CreateLoad(info[0], builder.CreateStructGEP(pair, tmp, 0))
                     let high = builder.CreateLoad(info[1], builder.CreateStructGEP(pair, tmp, 1))
-                    args[idx] = module.CreateGhostCFuncArgValue(low, GetCGType(module, info[0]))
+                    args[idx] = module.CreateGhostCFuncArgValue(low, origTy)
                     idx++
-                    args.add(module.CreateGhostCFuncArgValue(high, GetCGType(module, info[1])), at: idx)
+                    args.add(module.CreateGhostCFuncArgValue(high, origTy), at: idx)
                 case _ => ()
             }
             idx++
@@ -536,38 +536,8 @@ func IsZeroSizedTypeInC(module: CGModule, id: ChirTypeId): Bool {
     return layout.knownSize == Some(0i64)
 }
 
-private func GetCGType(cgMod: CGModule, llvmTy: LLVMTypeRef): ArenaCGType {
-    let chirContext = cgMod.GetCGContext().declarations
-    if (isIntegerTy(llvmTy, 1u32)) {
-        return cgMod.GetArenaCGType(chirContext.GetBoolTy())
-    }
-    if (isIntegerTy(llvmTy, 8u32)) {
-        return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
-    }
-    if (isIntegerTy(llvmTy, 16u32)) {
-        return cgMod.GetArenaCGType(chirContext.GetInt16Ty())
-    }
-    if (isIntegerTy(llvmTy, 32u32)) {
-        return cgMod.GetArenaCGType(chirContext.GetInt32Ty())
-    }
-    if (isIntegerTy(llvmTy, 64u32)) {
-        return cgMod.GetArenaCGType(chirContext.GetInt64Ty())
-    }
-    if (isFloatTy(llvmTy)) {
-        return cgMod.GetArenaCGType(chirContext.GetFloat32Ty())
-    }
-    if (isDoubleTy(llvmTy)) {
-        return cgMod.GetArenaCGType(chirContext.GetFloat64Ty())
-    }
-    return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
-}
-
 private func isIntegerTy(llvmType: LLVMTypeRef): Bool {
     return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_INTEGER_TYPE_KIND
-}
-
-private func isIntegerTy(llvmType: LLVMTypeRef, bits: UInt32): Bool {
-    return isIntegerTy(llvmType) && unsafe { LLVMGetIntTypeWidth(llvmType) } == bits
 }
 
 private func isPointerTy(llvmType: LLVMTypeRef): Bool {

@@ -6,9 +6,12 @@ import std.collection.*
 public class IrPatchPlan {
     let diagnostics = ArrayList<String>()
     let edits = ArrayList<String>()
-    func add(op: String, id: String, name: String, value: String, args: Array<IrExpr>): Unit {
-        edits.add(objectJson([("op", PluginQuote(op)), ("id", PluginQuote(id)), ("name", PluginQuote(name)),
-            ("value", PluginQuote(value)), ("args", expressions(args))]))
+    func add(op: String, id: String, name: String, value: String, args: Array<IrExpr>,
+        typeRef!: Option<TypeRef> = None): Unit {
+        let fields = ArrayList<(String, String)>([("op", PluginQuote(op)), ("id", PluginQuote(id)),
+            ("name", PluginQuote(name)), ("value", PluginQuote(value)), ("args", expressions(args))])
+        if (let Some(tr) <- typeRef) { fields.add(("typeRef", encodeType(tr))) }
+        edits.add(objectJson(fields.toArray()))
     }
 
     public func serialize(): String {
@@ -58,7 +61,7 @@ public class IrFuncHandle {
         if (params.contains(name)) { throw IllegalArgumentException("duplicate hidden parameter " + name) }
         let handle = IrParamHandle(symbol.id, name, paramType)
         params[name] = handle
-        plan.add("param", symbol.id, name, paramType.name, [])
+        plan.add("param", symbol.id, name, paramType.name, [], typeRef: Some(paramType))
         handle
     }
     public func hiddenParam(name: String): IrParamHandle { params[name] }

@@ -43,6 +43,7 @@ public class ChirArenaWirePackage {
     public let globals: Array<GlobalId>
     public let definitions: Array<DefId>
     public let moduleAsm: Array<String>
+    public let moduleAsmSymbols: Array<String>
     public let initFunc: FuncId
     public let literalInit: FuncId
     public let access: UInt8
@@ -58,7 +59,7 @@ public class ChirArenaWirePackage {
 
     public init(name: String, types: ChirTypeArena, functions: Array<ChirFuncArena>,
         globals!: Array<GlobalId> = [], definitions!: Array<DefId> = [],
-        moduleAsm!: Array<String> = [],
+        moduleAsm!: Array<String> = [], moduleAsmSymbols!: Array<String> = [],
         initFunc!: FuncId = types.PackageInitFuncId(), literalInit!: FuncId = types.PackageLiteralInitFuncId(),
         access!: UInt8 = 0, phase!: UInt8 = ToCHIRPhaseIndex(ToCHIRPhase.RAW), path!: String = "") {
         this.name = name
@@ -67,6 +68,7 @@ public class ChirArenaWirePackage {
         this.globals = globals
         this.definitions = definitions
         this.moduleAsm = moduleAsm
+        this.moduleAsmSymbols = moduleAsmSymbols
         this.initFunc = initFunc
         this.literalInit = literalInit
         this.access = access
@@ -158,6 +160,7 @@ class WireMetadata {
     var captureWire = true
     // An explicit empty vector can clear assembly. Older CR01 producers omit the field.
     var hasModuleAsm = false
+    var hasModuleAsmSymbols = false
     let funcs = HashMap<FuncId, WireDeclExtra>()
     let globals = HashMap<GlobalId, WireDeclExtra>()
     let defs = HashMap<DefId, WireDeclExtra>()
@@ -175,6 +178,7 @@ class WireMetadata {
         let copy = WireMetadata()
         copy.captureWire = captureWire
         copy.hasModuleAsm = hasModuleAsm
+        copy.hasModuleAsmSymbols = hasModuleAsmSymbols
         for ((k, v) in funcs) { copy.funcs[k] = v }
         for ((k, v) in globals) { copy.globals[k] = v }
         for ((k, v) in defs) { copy.defs[k] = v }

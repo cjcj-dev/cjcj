@@ -559,10 +559,11 @@ extend IRBuilder2 {
         return (DoSimpleCast(arg, destType, name), None)
     }
 
-    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: ArenaTypeRef): LLVMValueRef {
+    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: ArenaTypeRef,
+        isLocal!: Bool = false): LLVMValueRef {
         let typeInfo = GetTypeInfoFromObject(source)
         let size = GetSizeFromTypeInfo(typeInfo)
-        let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size)
+        let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size, isLocal: isLocal)
         // source is used after the allocating safepoint as a real GC base.
         // Derive its payload here so the statepoint sees the actual SSA chain.
         let payload = GetPayloadFromObject(source)
@@ -607,11 +608,13 @@ extend IRBuilder2 {
                 return CreateReceiverValueCopy(CGValue(GetNativePayloadSource(source), nativeType), destType)
             }
         }
-        let recordType = arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs()
+        let origArgType = arg.GetCGType().getOrThrow().GetOriginal()
+        let recordType = origArgType.StripAllRefs()
+        let isLocalArg = origArgType.IsLocalRegion() || recordType.IsLocalRegion()
         if (let Some(base) <- GetTrackedManagedBase(source)) {
             let typeInfo = CreateTypeInfo(recordType)
             let size = GetLayoutSize_32(recordType)
-            let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size)
+            let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size, isLocal: isLocalArg)
             // source is a genuine derived GC pointer; both it and base remain
             // SSA operands of the barrier after the allocation.
             CallGCReadGeneric(copy, base, source, size)
@@ -620,7 +623,7 @@ extend IRBuilder2 {
         // Unsized generic values use the established whole-header AS1 ABI.
         CJC_ASSERT(cgMod.GetArenaCGType(recordType).GetSize().isNone() ||
             IsFreshHeapAllocation(source))
-        return CreateReceiverCopyFromHeader(source, recordType)
+        return CreateReceiverCopyFromHeader(source, recordType, isLocal: isLocalArg)
     }
 
     internal func StoreAggregateArgToSlot(raw: LLVMValueRef, slot: LLVMValueRef): LLVMValueRef {
@@ -723,28 +726,32 @@ extend IRBuilder2 {
         return slot
     }
 
-    public func CallAllocaGeneric(chirTy: ArenaTypeRef): LLVMValueRef {
+    public func CallAllocaGeneric(chirTy: ArenaTypeRef, isLocal!: Bool = false): LLVMValueRef {
+        let local = isLocal || chirTy.IsLocalRegion()
         let tyForInfo = chirTy.StripAllRefs()
         let typeInfoValue = CreateTypeInfo(tyForInfo)
-        return CallAllocaGenericWithTypeInfo(tyForInfo, typeInfoValue)
+        return CallAllocaGenericWithTypeInfo(tyForInfo, typeInfoValue, isLocal: local)
     }
 
-    internal func CallAllocaGenericWithTypeInfo(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef): LLVMValueRef {
+    internal func CallAllocaGenericWithTypeInfo(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef,
+        isLocal!: Bool = false): LLVMValueRef {
+        let local = isLocal || chirTy.IsLocalRegion()
         let tyForInfo = chirTy.StripAllRefs()
         let cgTy = cgMod.GetArenaCGType(tyForInfo)
         return CallAllocaGenericWithTypeInfoAndSize(tyForInfo, typeInfoValue,
-            GetLayoutSize32ForAllocaGeneric(cgTy, typeInfoValue))
+            GetLayoutSize32ForAllocaGeneric(cgTy, typeInfoValue), isLocal: local)
     }
 
     public func CallAllocaGenericWithTypeInfoAndSize(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef,
-        size: LLVMValueRef): LLVMValueRef {
+        size: LLVMValueRef, isLocal!: Bool = false): LLVMValueRef {
+        let local = isLocal || chirTy.IsLocalRegion()
         let tyForInfo = chirTy.StripAllRefs()
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         let typeInfoArg = CreateBitCast(typeInfoValue, i8PtrType, name: "sret.ti")
         let args = ArrayList<LLVMValueRef>()
         args.add(typeInfoArg)
         args.add(size)
-        let intrinsicName = if (tyForInfo.IsLocalRegion()) { "llvm.cj.alloca.local.generic" } else { ALLOCA_GENERIC_INTRINSIC_NAME }
+        let intrinsicName = if (local || tyForInfo.IsLocalRegion()) { "llvm.cj.alloca.local.generic" } else { ALLOCA_GENERIC_INTRINSIC_NAME }
         CheckNoHeapAlloc(intrinsicName)
         return CreateIntrinsicCall(intrinsicName, ArrayList<LLVMTypeRef>(), args,
             name: "sret.generic")

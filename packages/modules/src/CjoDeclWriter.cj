@@ -2,7 +2,7 @@ package cjcj::modules
 
 import cjcj::ast.*
 import cjcj::flatbuffers.FlatBufferOffset
-import cjcj::utils.{CORE_PACKAGE_NAME, STATIC_INIT_FUNC}
+import cjcj::utils.{CORE_PACKAGE_NAME, FileUtil, STATIC_INIT_FUNC}
 import cjcj::mangle.ASTMangler
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
@@ -31,14 +31,97 @@ extend ASTWriter {
         return (SavePackageName(pkg.fullPackageName) + 1u32, fileIndex)
     }
 
+    private func jsonQuotePath(raw: String): Array<UInt8> {
+        let out = ArrayList<UInt8>()
+        out.add(b'"')
+        for (b in raw.toArray()) {
+            match (b) {
+                case b'"' => out.add(all: [b'\\', b'"'])
+                case b'\\' => out.add(all: [b'\\', b'\\'])
+                case b'\n' => out.add(all: [b'\\', b'n'])
+                case b'\r' => out.add(all: [b'\\', b'r'])
+                case b'\t' => out.add(all: [b'\\', b't'])
+                case _ => out.add(b)
+            }
+        }
+        out.add(b'"')
+        return out.toArray()
+    }
+
+    private func decodeJsonStringSlice(bytes: Array<UInt8>, start: Int64): (String, Int64) {
+        let out = ArrayList<UInt8>()
+        var i = start + 1
+        while (i < bytes.size) {
+            let b = bytes[i]
+            if (b == b'"') { return (String.fromUtf8(out.toArray()), i + 1) }
+            if (b == b'\\' && i + 1 < bytes.size) {
+                i++
+                match (bytes[i]) {
+                    case b'"' => out.add(b'"')
+                    case b'\\' => out.add(b'\\')
+                    case b'/' => out.add(b'/')
+                    case b'n' => out.add(b'\n')
+                    case b'r' => out.add(b'\r')
+                    case b't' => out.add(b'\t')
+                    case other => out.add(other)
+                }
+            } else {
+                out.add(b)
+            }
+            i++
+        }
+        return (String.fromUtf8(out.toArray()), bytes.size)
+    }
+
+    // Apply the same file-path policy as CjoWriter.SaveFileInfo to preserved
+    // plugin span metadata so .cjo bytes do not embed checkout-specific paths.
+    private func normalizePluginSpanPaths(json: String, pkgName: String): String {
+        let bytes = json.toArray()
+        let out = ArrayList<UInt8>(bytes.size)
+        var i = 0
+        let keyBytes = "\"file\":\"".toArray()
+        let prefixBytes = "\"file\":".toArray()
+        while (i < bytes.size) {
+            if (i + keyBytes.size <= bytes.size) {
+                var matched = true
+                for (j in 0..keyBytes.size) {
+                    if (bytes[i + j] != keyBytes[j]) { matched = false; break }
+                }
+                if (matched) {
+                    out.add(all: prefixBytes)
+                    let (rawPath, nextIdx) = decodeJsonStringSlice(bytes, i + keyBytes.size - 1)
+                    let normalized = if (rawPath.isEmpty()) {
+                        ""
+                    } else {
+                        FileUtil.JoinPath(pkgName, FileUtil.GetFileName(rawPath))
+                    }
+                    out.add(all: jsonQuotePath(normalized))
+                    i = nextIdx
+                    continue
+                }
+            }
+            out.add(bytes[i])
+            i++
+        }
+        return String.fromUtf8(out.toArray())
+    }
+
     private func SavePluginMeta(decl: Decl): FlatBufferOffset {
         let meta = decl.pluginMeta ?? return 0u32
         let keys = ArrayList<String>(meta.keys())
         sort(keys)
+        let pkgName = if (decl.fullPackageName.isEmpty()) { currentPackageName } else { decl.fullPackageName }
         let entries = ArrayList<FlatBufferOffset>()
         for (key in keys) {
             let k = builder.CreateSharedString(key)
-            let v = builder.CreateSharedString(meta[key])
+            let rawVal = meta[key]
+            let val = if (!saveFileWithAbsPath && !serializingCommon &&
+                (key == "cjcj.span" || key == "cjcj.annotations")) {
+                normalizePluginSpanPaths(rawVal, pkgName)
+            } else {
+                rawVal
+            }
+            let v = builder.CreateSharedString(val)
             builder.StartTable(2)
             builder.AddOffset(1, v)
             builder.AddOffset(0, k)

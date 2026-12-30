@@ -154,6 +154,14 @@ internal class ExternDesugaring {
                     let Some(ft) <- fb.GetTy() && let Some(fn) <- (ft as FuncTy) && let Some(value) <- re.expr) {
                     let _ = Convert(re.desugarExpr ?? value, fn.retTy)
                 }
+            case ee: ExclaveExpr =>
+                if (let Some(body) <- ee.body &&
+                    let Some(fb) <- GetCurFuncBody(ctx, ee.scopeName) &&
+                    !(fb.funcDecl?.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR) ?? false) &&
+                    !(fb.funcDecl?.IsFinalizer() ?? false) &&
+                    let Some(ft) <- fb.GetTy() && let Some(fn) <- (ft as FuncTy) && IsCoreExternType(fn.retTy)) {
+                    ConvertLast(body, fn.retTy)
+                }
             case ce: CallExpr => ConvertArguments(ce)
             case ae: AssignExpr where !ae.isCompound =>
                 if (let Some(left) <- ae.leftValue && let Some(target) <- left.GetTy() &&
