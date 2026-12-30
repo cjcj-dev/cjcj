@@ -748,18 +748,23 @@ function frame(value) {
   return Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n'), body]);
 }
 
-function messages(bytes) {
-  const rows = [];
-  while (bytes.length) {
-    const end = bytes.indexOf('\r\n\r\n');
-    const header = end >= 0 && /^Content-Length: (\d+)$/i.exec(bytes.subarray(0, end).toString());
-    if (!header || Number(header[1]) > bytes.length - end - 4)
-      throw Error('LSP_MACRO_INVALID_FRAME');
-    const next = end + 4 + Number(header[1]);
-    rows.push(JSON.parse(bytes.subarray(end + 4, next)));
-    bytes = bytes.subarray(next);
+async function* streamFrames(stream, onRaw) {
+  let buffer = Buffer.alloc(0);
+  for await (const chunk of stream) {
+    onRaw(chunk);
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+      const end = buffer.indexOf('\r\n\r\n');
+      if (end < 0) break;
+      const header = /^Content-Length: (\d+)$/i.exec(buffer.subarray(0, end).toString());
+      if (!header) throw Error('LSP_MACRO_INVALID_FRAME');
+      const next = end + 4 + Number(header[1]);
+      if (buffer.length < next) break;
+      yield JSON.parse(buffer.subarray(end + 4, next));
+      buffer = buffer.subarray(next);
+    }
   }
-  return rows;
+  if (buffer.length) throw Error('LSP_MACRO_INVALID_FRAME');
 }
 
 export async function consumeInstalledLspMacro({ sdk, platform, work, env = process.env }) {
@@ -840,61 +845,120 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
     method: 'textDocument/hover',
     params: { textDocument: { uri: alias }, position: { line: 3, character: 9 } },
   });
-  const requests = [
-    {
+  const sentChunks = [];
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const child = spawn(lsp, ['--sdk', sdk], {
+    cwd,
+    env: environment,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill();
+  }, 120000);
+  child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+  const closed = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({ status, signal }));
+  });
+  const incoming = streamFrames(child.stdout, (chunk) => stdoutChunks.push(chunk));
+  const rows = [];
+  function send(value) {
+    const encoded = frame(value);
+    sentChunks.push(encoded);
+    child.stdin.write(encoded);
+  }
+  async function receive(predicate, label) {
+    for (;;) {
+      const { value, done } = await incoming.next();
+      assert.ok(!done, label);
+      rows.push(value);
+      if (predicate(value)) return value;
+    }
+  }
+  let exitInfo = { status: null, signal: null };
+  try {
+    send({
       id: 1,
       method: 'initialize',
       params: { initializationOptions: { compilationDatabase: database } },
-    },
-    { method: 'initialized', params: {} },
-    {
-      method: 'textDocument/didOpen',
-      params: { textDocument: { uri, languageId: 'cangjie', version: 1, text: plain } },
-    },
-    hover(2),
-    {
-      method: 'textDocument/didChange',
-      params: { textDocument: { uri: alias, version: 2 }, contentChanges: [{ text: expanded }] },
-    },
-    hover(3),
-    { id: 4, method: 'shutdown', params: {} },
-    { method: 'exit', params: {} },
-  ];
-  const input = Buffer.concat(requests.map(frame));
-  await fs.writeFile(path.join(cwd, 'requests.lsp'), input);
-  const rows = messages(await run('server', [lsp, '--sdk', sdk], input));
-  const response = (id) => {
-    const matches = rows.filter((row) => row.id === id);
-    assert.equal(matches.length, 1, 'LSP_MACRO_RESPONSE ' + id);
-    return matches[0].result;
-  };
-  assert.equal(response(1)?.capabilities?.hoverProvider, true);
-  for (const [id, version, type] of [
-    [2, 1, 'Int64'],
-    [3, 2, 'Bool'],
-  ]) {
-    const batch = rows.filter(
-      (row) =>
-        row.method === 'textDocument/publishDiagnostics' &&
-        row.params.uri === uri &&
-        row.params.version === version,
-    );
-    assert.ok(batch.length, 'LSP_MACRO_DIAGNOSTICS ' + version);
-    assert.deepEqual(
-      batch.flatMap((row) =>
-        row.params.diagnostics.filter((diagnostic) => diagnostic.severity === 1),
-      ),
-      [],
-      'LSP_MACRO_SEMA ' + version,
-    );
-    assert.equal(
-      response(id)?.contents?.value,
-      'inferred: ' + type,
-      'LSP_MACRO_INFERRED_TYPE version=' + version,
-    );
-    console.log('LSP_MACRO_HOVER version=' + version + ' type=' + type);
+    });
+    const initReply = await receive((row) => row.id === 1, 'LSP_MACRO_RESPONSE 1');
+    assert.equal(initReply.result?.capabilities?.hoverProvider, true);
+    send({ method: 'initialized', params: {} });
+
+    for (const [id, version, type, request] of [
+      [
+        2,
+        1,
+        'Int64',
+        {
+          method: 'textDocument/didOpen',
+          params: { textDocument: { uri, languageId: 'cangjie', version: 1, text: plain } },
+        },
+      ],
+      [
+        3,
+        2,
+        'Bool',
+        {
+          method: 'textDocument/didChange',
+          params: {
+            textDocument: { uri: alias, version: 2 },
+            contentChanges: [{ text: expanded }],
+          },
+        },
+      ],
+    ]) {
+      send(request);
+      const diag = await receive(
+        (row) =>
+          row.method === 'textDocument/publishDiagnostics' &&
+          row.params.uri === uri &&
+          row.params.version === version,
+        'LSP_MACRO_DIAGNOSTICS ' + version,
+      );
+      assert.deepEqual(
+        diag.params.diagnostics.filter((diagnostic) => diagnostic.severity === 1),
+        [],
+        'LSP_MACRO_SEMA ' + version,
+      );
+      send(hover(id));
+      const hoverReply = await receive((row) => row.id === id, 'LSP_MACRO_RESPONSE ' + id);
+      assert.equal(
+        hoverReply.result?.contents?.value,
+        'inferred: ' + type,
+        'LSP_MACRO_INFERRED_TYPE version=' + version,
+      );
+      console.log('LSP_MACRO_HOVER version=' + version + ' type=' + type);
+    }
+
+    send({ id: 4, method: 'shutdown', params: {} });
+    const shutdownReply = await receive((row) => row.id === 4, 'LSP_MACRO_RESPONSE 4');
+    assert.equal(shutdownReply.result, null);
+    send({ method: 'exit', params: {} });
+    child.stdin.end();
+    exitInfo = await closed;
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await fs.writeFile(path.join(cwd, 'requests.lsp'), Buffer.concat(sentChunks));
+    await fs.writeFile(path.join(cwd, 'server.stdout'), Buffer.concat(stdoutChunks));
+    await fs.writeFile(path.join(cwd, 'server.stderr'), Buffer.concat(stderrChunks));
+    await atomicJson(path.join(cwd, 'server.json'), {
+      argv: [lsp, '--sdk', sdk],
+      cwd,
+      rc: exitInfo.status,
+      signal: exitInfo.signal,
+      error: timedOut ? 'timed out' : undefined,
+    });
   }
-  assert.equal(response(4), null);
+  if (timedOut || exitInfo.status !== 0 || exitInfo.signal)
+    throw Object.assign(Error('LSP_MACRO_PROCESS server ' + cwd), {
+      rc: exitInfo.status ?? 1,
+    });
 }
 
 export async function consumeWindowsLint(sdk, work, env) {
