@@ -70,6 +70,7 @@ test('runtime pin supports stdlib builds without external bounds sources',()=>{
     '7ea33dc872607d875da1ee8aa08e8384790b682b',
     '1a7cd84b4a395d29f9e031bdca657bdd10e009fc',
     '2973ae472bca1c87a6e445243ce5aaf363c51656',
+    '2b74b429cfa77e0b15bf8c90a78591bc5809f1d5',
   ].includes(loadPins().repos.runtime.sha));
 });
 
