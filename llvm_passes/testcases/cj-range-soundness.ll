@@ -79,3 +79,24 @@ oob:
 exit:
   ret i64 %i
 }
+
+; Degenerate conditional branch with identical targets (Succ0 == Succ1) proves
+; nothing about the condition on entry to %merge; downstream CondBr must remain.
+define i64 @degenerate_cond_br_no_fold(i64 %x) gc "cangjie" {
+; CHECK-LABEL: define i64 @degenerate_cond_br_no_fold(
+; CHECK:       %c2 = icmp slt i64 %x, 10
+; CHECK:       br i1 %c2, label %t, label %f
+entry:
+  %c1 = icmp slt i64 %x, 10
+  br i1 %c1, label %merge, label %merge
+
+merge:
+  %c2 = icmp slt i64 %x, 10
+  br i1 %c2, label %t, label %f
+
+t:
+  ret i64 1
+
+f:
+  ret i64 2
+}

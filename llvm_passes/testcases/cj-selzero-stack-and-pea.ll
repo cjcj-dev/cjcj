@@ -27,6 +27,7 @@ declare noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32)
 declare noalias ptr addrspace(1) @CJ_MCC_NewObjArray(ptr, i64)
 declare void @llvm.cj.memset.p0(ptr writeonly, i8, i64, i1)
 declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1)
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1)
 declare ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr)
 declare void @llvm.cj.gcwrite.ref(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...)
 declare void @may_gc() gc "cangjie"
@@ -421,6 +422,42 @@ after:
   br label %exit
 
 exit:
+  ret void
+}
+
+; Negative 9 (aliasing read on captured stack alloca): An alloca whose address
+; was previously stored in memory can be read via a LoadInst pointer in memcpy
+; between memset and overwriting stores; memset MUST NOT be eliminated.
+; CHECK-LABEL: define void @neg_dead_stack_memset_aliasing_load_memcpy(
+; CHECK:       call void @llvm.memset.p0.i64(ptr align 8 %a, i8 0, i64 16, i1 false)
+; CHECK:       call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %alias, i64 16, i1 false)
+define void @neg_dead_stack_memset_aliasing_load_memcpy(ptr %slot, ptr %dst, i64 %x, i64 %y) gc "cangjie" {
+entry:
+  %a = alloca %ObjLayout.Pair, align 8
+  store ptr %a, ptr %slot, align 8
+  %alias = load ptr, ptr %slot, align 8
+  call void @llvm.memset.p0.i64(ptr align 8 %a, i8 0, i64 16, i1 false)
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %alias, i64 16, i1 false)
+  store i64 %x, ptr %a, align 8
+  %f1 = getelementptr inbounds i8, ptr %a, i64 8
+  store i64 %y, ptr %f1, align 8
+  call void @use_string(ptr %a)
+  ret void
+}
+
+; Negative 10 (aliasing read on non-noalias sret argument): Another Argument
+; may alias a non-noalias sret buffer; memcpy from %other between memset and
+; overwriting stores MUST preserve the memset.
+; CHECK-LABEL: define void @neg_dead_sret_memset_aliasing_arg_memcpy(
+; CHECK:       call void @llvm.memset.p0.i64(ptr align 8 %out, i8 0, i64 16, i1 false)
+; CHECK:       call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %other, i64 16, i1 false)
+define void @neg_dead_sret_memset_aliasing_arg_memcpy(ptr sret(%ObjLayout.Pair) align 8 %out, ptr %other, ptr %dst, i64 %x, i64 %y) gc "cangjie" {
+entry:
+  call void @llvm.memset.p0.i64(ptr align 8 %out, i8 0, i64 16, i1 false)
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %other, i64 16, i1 false)
+  store i64 %x, ptr %out, align 8
+  %f1 = getelementptr inbounds i8, ptr %out, i64 8
+  store i64 %y, ptr %f1, align 8
   ret void
 }
 

@@ -119,6 +119,20 @@ define i1 @is_box(ptr %ti) gc "cangjie" {
 
 ; CHECK-LABEL: define i1 @is_wrapper
 ; CHECK: phi i64 [ {{.*}}, %{{.*}} ], [ 0, %{{.*}} ]
+; CHECK: cj.runtime.wrapper.colon:
+; CHECK: load i8, ptr
+; CHECK-NOT: load i8, ptr
+; CHECK: br i1 %{{.*}}, label %cj.runtime.wrapper.c2, label %cj.runtime.wrapper.false
+; CHECK: cj.runtime.wrapper.c2:
+; CHECK: load i8, ptr
+; CHECK-NOT: load i8, ptr
+; CHECK: br i1 %{{.*}}, label %cj.runtime.wrapper.c3, label %cj.runtime.wrapper.false
+; CHECK: cj.runtime.wrapper.c3:
+; CHECK: load i8, ptr
+; CHECK-NOT: load i8, ptr
+; CHECK: br i1 %{{.*}}, label %cj.runtime.wrapper.c4, label %cj.runtime.wrapper.false
+; CHECK: cj.runtime.wrapper.c4:
+; CHECK: load i8, ptr
 ; CHECK-NOT: call i1 @_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu
 define i1 @is_wrapper(ptr %ti) gc "cangjie" {
   %r = call i1 @_CN6rt_obj29rtObjIsWrapperClassForAutoEnvHPu(ptr %ti)

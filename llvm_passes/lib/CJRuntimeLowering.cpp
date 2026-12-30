@@ -2667,21 +2667,29 @@ static Value *inlineIsWrapperClassForAutoEnv(CallInst *CI) {
   Index->addIncoming(NextIndex, Advance);
   Index->addIncoming(BL.getInt64(0), LoadName);
 
+  BasicBlock *CheckC2 = BasicBlock::Create(C, "cj.runtime.wrapper.c2", F, Match);
+  BasicBlock *CheckC3 = BasicBlock::Create(C, "cj.runtime.wrapper.c3", F, Match);
+  BasicBlock *CheckC4 = BasicBlock::Create(C, "cj.runtime.wrapper.c4", F, Match);
+
   IRBuilder<> BC(Colon);
   Value *One = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(1)));
-  Value *Two = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(2)));
-  Value *Three = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(3)));
-  Value *Four = BC.CreateGEP(BC.getInt8Ty(), Name, BC.CreateAdd(Index, BC.getInt64(4)));
   Value *C1 = BC.CreateLoad(BC.getInt8Ty(), One);
-  Value *C2 = BC.CreateLoad(BC.getInt8Ty(), Two);
-  Value *C3 = BC.CreateLoad(BC.getInt8Ty(), Three);
-  Value *C4 = BC.CreateLoad(BC.getInt8Ty(), Four);
-  Value *IsMatch = BC.CreateAnd(
-      BC.CreateICmpEQ(C1, BC.getInt8(36)),
-      BC.CreateAnd(BC.CreateICmpEQ(C2, BC.getInt8(67)),
-                   BC.CreateAnd(BC.CreateICmpEQ(C3, BC.getInt8(119)),
-                                BC.CreateICmpEQ(C4, BC.getInt8(36)))));
-  BC.CreateCondBr(IsMatch, Match, False);
+  BC.CreateCondBr(BC.CreateICmpEQ(C1, BC.getInt8(36)), CheckC2, False);
+
+  IRBuilder<> BC2(CheckC2);
+  Value *Two = BC2.CreateGEP(BC2.getInt8Ty(), Name, BC2.CreateAdd(Index, BC2.getInt64(2)));
+  Value *C2 = BC2.CreateLoad(BC2.getInt8Ty(), Two);
+  BC2.CreateCondBr(BC2.CreateICmpEQ(C2, BC2.getInt8(67)), CheckC3, False);
+
+  IRBuilder<> BC3(CheckC3);
+  Value *Three = BC3.CreateGEP(BC3.getInt8Ty(), Name, BC3.CreateAdd(Index, BC3.getInt64(3)));
+  Value *C3 = BC3.CreateLoad(BC3.getInt8Ty(), Three);
+  BC3.CreateCondBr(BC3.CreateICmpEQ(C3, BC3.getInt8(119)), CheckC4, False);
+
+  IRBuilder<> BC4(CheckC4);
+  Value *Four = BC4.CreateGEP(BC4.getInt8Ty(), Name, BC4.CreateAdd(Index, BC4.getInt64(4)));
+  Value *C4 = BC4.CreateLoad(BC4.getInt8Ty(), Four);
+  BC4.CreateCondBr(BC4.CreateICmpEQ(C4, BC4.getInt8(36)), Match, False);
 
   IRBuilder<>(Match).CreateBr(After);
   IRBuilder<>(False).CreateBr(After);

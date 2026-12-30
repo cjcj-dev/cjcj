@@ -15,6 +15,7 @@ declare noalias ptr addrspace(1) @CJ_MCC_NewArray8(ptr, i64, i64)
 declare void @llvm.memset.p1.i64(ptr addrspace(1) writeonly, i8, i64, i1)
 declare void @llvm.cj.gcwrite.ref(ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ...)
 declare void @escape(ptr addrspace(1))
+declare void @sink(i64)
 
 ; Positive 1: Redundant zero scalar stores, +0.0 store, null gcwrite, and zero
 ; memset on a freshly allocated TLAB object payload are all eliminated.
@@ -174,5 +175,92 @@ entry:
   store i64 0, ptr addrspace(1) %f0, align 8
   %f1 = getelementptr inbounds i8, ptr addrspace(1) %param, i64 16
   call void @llvm.memset.p1.i64(ptr addrspace(1) %f1, i8 0, i64 8, i1 false)
+  ret void
+}
+
+; Negative 6 (w2_o1): Loop-header PHI of pre-loop allocations is NOT fresh on
+; later iterations; loads must NOT fold to 0.
+; CHECK-LABEL: define void @neg_loop_header_phi_old_alloc(
+; CHECK:       %v = load i64, ptr addrspace(1) %fp, align 8
+; CHECK:       call void @sink(i64 %v)
+; CHECK:       store i64 5, ptr addrspace(1) %fp, align 8
+define void @neg_loop_header_phi_old_alloc(i64 %n) gc "cangjie" {
+entry:
+  %a = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  %b = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  br label %loop
+
+loop:
+  %p = phi ptr addrspace(1) [ %a, %entry ], [ %b, %loop ]
+  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]
+  %fp = getelementptr inbounds i8, ptr addrspace(1) %p, i64 8
+  %v = load i64, ptr addrspace(1) %fp, align 8
+  call void @sink(i64 %v)
+  store i64 5, ptr addrspace(1) %fp, align 8
+  %i1 = add i64 %i, 1
+  %c = icmp ult i64 %i1, %n
+  br i1 %c, label %loop, label %exit
+
+exit:
+  ret void
+}
+
+; Negative 7 (w2_o1): Loop-header PHI reset store 0 before escaping use must
+; NOT be deleted.
+; CHECK-LABEL: define void @neg_loop_header_phi_reset(
+; CHECK:       store i64 0, ptr addrspace(1) %fp, align 8
+; CHECK:       call void @escape(ptr addrspace(1) %p)
+define void @neg_loop_header_phi_reset(i64 %n) gc "cangjie" {
+entry:
+  %a = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  %b = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  br label %loop
+
+loop:
+  %p = phi ptr addrspace(1) [ %a, %entry ], [ %b, %loop ]
+  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]
+  %fp = getelementptr inbounds i8, ptr addrspace(1) %p, i64 8
+  store i64 0, ptr addrspace(1) %fp, align 8
+  call void @escape(ptr addrspace(1) %p)
+  %i1 = add i64 %i, 1
+  %c = icmp ult i64 %i1, %n
+  br i1 %c, label %loop, label %exit
+
+exit:
+  ret void
+}
+
+; Negative 8 (w2_o1): Loop-body merge PHI of pre-loop allocations must NOT
+; delete store 0.
+; CHECK-LABEL: define void @neg_loop_merge_phi_reset(
+; CHECK:       store i64 0, ptr addrspace(1) %fp, align 8
+; CHECK:       call void @escape(ptr addrspace(1) %p)
+define void @neg_loop_merge_phi_reset(i64 %n) gc "cangjie" {
+entry:
+  %a = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  %b = call noalias ptr addrspace(1) @CJ_MCC_NewObject(ptr @Rec.ti, i32 40)
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %m ]
+  %bit = trunc i64 %i to i1
+  br i1 %bit, label %x, label %y
+
+x:
+  br label %m
+
+y:
+  br label %m
+
+m:
+  %p = phi ptr addrspace(1) [ %a, %x ], [ %b, %y ]
+  %fp = getelementptr inbounds i8, ptr addrspace(1) %p, i64 8
+  store i64 0, ptr addrspace(1) %fp, align 8
+  call void @escape(ptr addrspace(1) %p)
+  %i1 = add i64 %i, 1
+  %c = icmp ult i64 %i1, %n
+  br i1 %c, label %loop, label %exit
+
+exit:
   ret void
 }

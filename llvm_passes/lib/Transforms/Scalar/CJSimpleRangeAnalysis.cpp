@@ -255,7 +255,8 @@ CJSimpleRangeAnalysisPass::findMostRecentConditionBr(BasicBlock *BB,
     BB = Pred;
   }
   auto *BI = dyn_cast<CondBrInst>(BB->getTerminator());
-  if (!BI || !isa<CmpInst>(BI->getCondition()))
+  if (!BI || BI->getSuccessor(0) == BI->getSuccessor(1) ||
+      !isa<CmpInst>(BI->getCondition()))
     return ConditionState();
   ConditionResult CR = BI->getSuccessor(0) == Succ ? ConditionResult::TRUE
                                                    : ConditionResult::FALSE;

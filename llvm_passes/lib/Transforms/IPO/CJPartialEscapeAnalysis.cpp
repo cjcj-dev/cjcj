@@ -212,7 +212,8 @@ static bool isZeroConstantInt(const Value *V) {
   return CI && CI->isZero();
 }
 
-static bool mayBeDerivedFromBase(const Value *V, const Value *Base) {
+static bool mayBeDerivedFromBase(const Value *V, const Value *Base,
+                                 bool BaseIsFreshUnescaped = true) {
   if (!V->getType()->isPtrOrPtrVectorTy())
     return false;
   // Walk single-base pointer adjustments first so a PHI Base (e.g. a
@@ -238,6 +239,22 @@ static bool mayBeDerivedFromBase(const Value *V, const Value *Base) {
   }
   SmallVector<const Value *, 4> Objs;
   getUnderlyingObjects(V, Objs, nullptr, 0);
+  if (!BaseIsFreshUnescaped) {
+    if (Objs.empty())
+      return true;
+    bool BaseDisjointFromGlobals =
+        isa<AllocaInst>(Base) ||
+        (isa<Argument>(Base) && cast<Argument>(Base)->hasNoAliasAttr());
+    return llvm::any_of(Objs, [Base, BaseDisjointFromGlobals](const Value *O) {
+      if (O == Base)
+        return true;
+      if (isa<AllocaInst>(O) || isa<ConstantPointerNull>(O))
+        return false;
+      if (BaseDisjointFromGlobals && isa<GlobalVariable>(O))
+        return false;
+      return true;
+    });
+  }
   return llvm::any_of(Objs, [Base](const Value *O) {
     return O == Base ||
            (!isa<Constant>(O) && !isa<Argument>(O) && !isa<CallBase>(O) &&
@@ -318,7 +335,8 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
                                        const Value *Base, uint64_t StartOff,
                                        uint64_t Length, const DataLayout &DL,
                                        bool RequireInbounds, bool StopAtDbg,
-                                       bool Inclusive = false) {
+                                       bool Inclusive = false,
+                                       bool BaseIsFreshUnescaped = true) {
   BitVector Pending(Length, true);
   if (Length == 0 || !StartInst)
     return Pending;
@@ -356,14 +374,16 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
       continue;
     }
     if (auto *SI = dyn_cast<StoreInst>(I)) {
-      if (!SI->isSimple() || mayBeDerivedFromBase(SI->getValueOperand(), Base))
+      if (!SI->isSimple() ||
+          mayBeDerivedFromBase(SI->getValueOperand(), Base,
+                               BaseIsFreshUnescaped))
         return Pending;
       Value *Ptr = SI->getPointerOperand();
       APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
       const Value *PtrBase = Ptr->stripAndAccumulateConstantOffsets(
           DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
       if (PtrBase != Base) {
-        if (mayBeDerivedFromBase(Ptr, Base))
+        if (mayBeDerivedFromBase(Ptr, Base, BaseIsFreshUnescaped))
           return Pending;
         continue;
       }
@@ -416,14 +436,15 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
       case Intrinsic::memcpy: {
         auto *MCI = cast<MemCpyInst>(II);
         if (MCI->isVolatile() ||
-            mayBeDerivedFromBase(MCI->getRawSource(), Base))
+            mayBeDerivedFromBase(MCI->getRawSource(), Base,
+                                 BaseIsFreshUnescaped))
           return Pending;
         Value *Dst = MCI->getRawDest();
         APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
         const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(Dst, Base))
+          if (mayBeDerivedFromBase(Dst, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -444,7 +465,7 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
         const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(Dst, Base))
+          if (mayBeDerivedFromBase(Dst, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -457,15 +478,17 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
         continue;
       }
       case Intrinsic::cj_gcwrite_ref: {
-        if (mayBeDerivedFromBase(II->getArgOperand(0), Base))
+        if (mayBeDerivedFromBase(II->getArgOperand(0), Base,
+                                 BaseIsFreshUnescaped))
           return Pending;
         Value *FieldPtr = II->getArgOperand(2);
         APInt Off(DL.getIndexTypeSizeInBits(FieldPtr->getType()), 0);
         const Value *DstBase = FieldPtr->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(II->getArgOperand(1), Base) ||
-              mayBeDerivedFromBase(FieldPtr, Base))
+          if (mayBeDerivedFromBase(II->getArgOperand(1), Base,
+                                   BaseIsFreshUnescaped) ||
+              mayBeDerivedFromBase(FieldPtr, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -478,15 +501,17 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
         continue;
       }
       case Intrinsic::cj_gcwrite_struct: {
-        if (mayBeDerivedFromBase(II->getArgOperand(2), Base))
+        if (mayBeDerivedFromBase(II->getArgOperand(2), Base,
+                                 BaseIsFreshUnescaped))
           return Pending;
         Value *Dst = II->getArgOperand(1);
         APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
         const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(II->getArgOperand(0), Base) ||
-              mayBeDerivedFromBase(Dst, Base))
+          if (mayBeDerivedFromBase(II->getArgOperand(0), Base,
+                                   BaseIsFreshUnescaped) ||
+              mayBeDerivedFromBase(Dst, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -499,15 +524,17 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
         continue;
       }
       case Intrinsic::cj_gcread_struct: {
-        if (mayBeDerivedFromBase(II->getArgOperand(1), Base) ||
-            mayBeDerivedFromBase(II->getArgOperand(2), Base))
+        if (mayBeDerivedFromBase(II->getArgOperand(1), Base,
+                                 BaseIsFreshUnescaped) ||
+            mayBeDerivedFromBase(II->getArgOperand(2), Base,
+                                 BaseIsFreshUnescaped))
           return Pending;
         Value *Dst = II->getArgOperand(0);
         APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
         const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(Dst, Base))
+          if (mayBeDerivedFromBase(Dst, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -520,14 +547,15 @@ static BitVector computeUncoveredBytes(Instruction *StartInst,
         continue;
       }
       case Intrinsic::cj_gcread_static_struct: {
-        if (mayBeDerivedFromBase(II->getArgOperand(1), Base))
+        if (mayBeDerivedFromBase(II->getArgOperand(1), Base,
+                                 BaseIsFreshUnescaped))
           return Pending;
         Value *Dst = II->getArgOperand(0);
         APInt Off(DL.getIndexTypeSizeInBits(Dst->getType()), 0);
         const Value *DstBase = Dst->stripAndAccumulateConstantOffsets(
             DL, Off, /*AllowNonInbounds=*/!RequireInbounds);
         if (DstBase != Base) {
-          if (mayBeDerivedFromBase(Dst, Base))
+          if (mayBeDerivedFromBase(Dst, Base, BaseIsFreshUnescaped))
             return Pending;
           continue;
         }
@@ -802,11 +830,47 @@ private:
     LLVM_DEBUG(dbgs() << "rewrite path:" << I << "\n");
   }
 
-  void visitPHINode(PHINode &PN) {
-    if (RewritePhiIncoming[&PN].insert(NewInst)) {
-      Visited.remove(&PN);
+  bool isAllIncomingStackAllocaImpl(Value *V, SmallPtrSetImpl<Value *> &Seen,
+                                    bool &HasAllocaLeaf) const {
+    Value *Base = findMemoryBasePointer(V);
+    if (auto *AI = dyn_cast<AllocaInst>(Base)) {
+      if (AI->getAddressSpace() != 0)
+        return false;
+      HasAllocaLeaf = true;
+      return true;
     }
-    if (RewritePhiIncoming[&PN].size() == PN.getNumIncomingValues()) {
+    if (auto *PN = dyn_cast<PHINode>(Base)) {
+      if (!Seen.insert(PN).second)
+        return true;
+      if (PN->getNumIncomingValues() == 0)
+        return false;
+      for (unsigned I = 0, E = PN->getNumIncomingValues(); I < E; ++I) {
+        if (!isAllIncomingStackAllocaImpl(PN->getIncomingValue(I), Seen,
+                                          HasAllocaLeaf))
+          return false;
+      }
+      return true;
+    }
+    if (auto *SI = dyn_cast<SelectInst>(Base)) {
+      if (!Seen.insert(SI).second)
+        return true;
+      return isAllIncomingStackAllocaImpl(SI->getTrueValue(), Seen,
+                                          HasAllocaLeaf) &&
+             isAllIncomingStackAllocaImpl(SI->getFalseValue(), Seen,
+                                          HasAllocaLeaf);
+    }
+    return false;
+  }
+
+  bool isAllIncomingStackAlloca(Value *V) const {
+    SmallPtrSet<Value *, 8> Seen;
+    bool HasAllocaLeaf = false;
+    return isAllIncomingStackAllocaImpl(V, Seen, HasAllocaLeaf) &&
+           HasAllocaLeaf;
+  }
+
+  void visitPHINode(PHINode &PN) {
+    if (isAllIncomingStackAlloca(&PN)) {
       enqueueUsers(PN);
     } else {
       removeInvariantLoad(&PN);
@@ -814,9 +878,7 @@ private:
   }
 
   void visitSelectInst(SelectInst &SI) {
-    RewriteSIIncoming[&SI].insert(NewInst);
-    // 2: select inst incoming size.
-    if (RewriteSIIncoming[&SI].size() == 2) {
+    if (isAllIncomingStackAlloca(&SI)) {
       enqueueUsers(SI);
     } else {
       removeInvariantLoad(&SI);
@@ -907,12 +969,8 @@ private:
 
   bool canReplaceBarrierCall(CallInst &CI, unsigned Arg) {
     Value *Val = findMemoryBasePointer(CI.getArgOperand(Arg));
-    if (PHINode *PN = dyn_cast<PHINode>(Val)) {
-      return RewritePhiIncoming.count(PN) &&
-             (RewritePhiIncoming[PN].size() == PN->getNumIncomingValues());
-    } else if (SelectInst *SI = dyn_cast<SelectInst>(Val)) {
-      // 2: select inst incoming size
-      return RewriteSIIncoming.count(SI) && (RewriteSIIncoming[SI].size() == 2);
+    if (isa<PHINode>(Val) || isa<SelectInst>(Val)) {
+      return isAllIncomingStackAlloca(Val);
     }
     return Val == NewInst;
   }
@@ -4927,7 +4985,16 @@ static std::optional<uint64_t> getFreshHeapAllocHeaderSize(const Value *V,
     std::optional<uint64_t> CommonHeader;
     for (unsigned I = 0, E = PN->getNumIncomingValues(); I < E; ++I) {
       auto *InCB = dyn_cast<CallBase>(PN->getIncomingValue(I));
+      BasicBlock *InBB = PN->getIncomingBlock(I);
       if (!InCB || !InCB->hasOneUse())
+        return std::nullopt;
+      bool ExecutedOnEdge = (InCB->getParent() == InBB);
+      if (!ExecutedOnEdge) {
+        if (auto *II = dyn_cast<InvokeInst>(InCB))
+          ExecutedOnEdge = (InBB == II->getNormalDest() &&
+                            InBB->getUniquePredecessor() == II->getParent());
+      }
+      if (!ExecutedOnEdge)
         return std::nullopt;
       auto H = getFreshHeapAllocHeaderSize(InCB, M);
       if (!H)
@@ -5358,7 +5425,8 @@ static bool isEntryMemsetOverwrittenAtFirstUse(IntrinsicInst *InitMemset,
   // FirstUse in NCD before any read, call/safepoint, dbg_*, or terminator.
   BitVector Pending = computeUncoveredBytes(
       FirstUse, AI, OffVal, Len, DL,
-      /*RequireInbounds=*/true, /*StopAtDbg=*/true, /*Inclusive=*/true);
+      /*RequireInbounds=*/true, /*StopAtDbg=*/true, /*Inclusive=*/true,
+      /*BaseIsFreshUnescaped=*/false);
   return Pending.none();
 }
 
@@ -5448,7 +5516,8 @@ static bool eliminateDeadStackMemsets(Function &F, DominatorTree *DT) {
 
     BitVector Pending = computeUncoveredBytes(
         II, Base, OffVal, Len, DL,
-        /*RequireInbounds=*/true, /*StopAtDbg=*/true);
+        /*RequireInbounds=*/true, /*StopAtDbg=*/true, /*Inclusive=*/false,
+        /*BaseIsFreshUnescaped=*/false);
     if (Pending.none()) {
       II->eraseFromParent();
       ++NumRedundantStackMemsetsEliminated;
@@ -5538,6 +5607,7 @@ static bool escapeAnalysisImpl(LazyCallGraph::SCC &C, LazyCallGraph &CG,
         if (Simplified)
           FAM.invalidate(*F, PreservedAnalyses::none());
       }
+      RewritePhiIncoming.clear();
     }
     if (!CJDisablePEA) {
       // Unlike depth analysis, PEA escapes ordinary call operands. Its pointer

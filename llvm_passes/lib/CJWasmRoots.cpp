@@ -503,6 +503,8 @@ Value *stripPointerCastsOnly(Value *V) {
 // edge has no heap object whose liveness the base would have to carry.
 bool baseNamesLeafObject(Value *BaseIn, Value *Leaf) {
   Value *Root = rootOf(Leaf);
+  if (auto *ITP = dyn_cast<IntToPtrInst>(Root))
+    Root = rootOf(ITP->getOperand(0));
   if (objectStart(Root))
     return BaseIn == Root;
   return isa<AllocaInst>(Root) && stripPointerCastsOnly(BaseIn) == Root;
@@ -640,8 +642,6 @@ bool leavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
               BasePhi = &P;
               break;
             }
-            if (published(Pub, PId))
-              return false;
           }
           if (BasePhi) {
             unsigned BaseId = L.indexOf(BasePhi);
@@ -657,6 +657,10 @@ bool leavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
               Value *Leaf = RP->getIncomingValue(I);
               Value *Base = rootOf(Leaf);
               bool Derived = Base != Leaf || isa<IntToPtrInst>(Leaf);
+              if (auto *ITP = dyn_cast<IntToPtrInst>(Base)) {
+                Derived = true;
+                Base = rootOf(ITP->getOperand(0));
+              }
               if (!Derived || !objectStart(Base) ||
                   !dominatesEdge(*DT, Base, RP->getIncomingBlock(I)))
                 return false;
@@ -1123,12 +1127,15 @@ static bool emitFiberStackChecks(Function &F) {
     }
 
   SmallVector<AllocaInst *, 4> DynamicAllocas;
+  SmallVector<AllocaInst *, 8> StaticAllocasToHoist;
   BasicBlock &Entry = F.getEntryBlock();
   Instruction *FirstNonAlloca = nullptr;
   for (Instruction &I : Entry) {
     if (auto *AI = dyn_cast<AllocaInst>(&I)) {
       if (AI->isStaticAlloca()) {
         HasStaticFrame = true;
+        if (FirstNonAlloca)
+          StaticAllocasToHoist.push_back(AI);
         uint64_t Count = cast<ConstantInt>(AI->getArraySize())->getZExtValue();
         uint64_t ElemSz = DL.getTypeAllocSize(AI->getAllocatedType()).getKnownMinValue();
         uint64_t Al = std::max<uint64_t>(
@@ -1163,6 +1170,8 @@ static bool emitFiberStackChecks(Function &F) {
 
   // Part A: Static frame bound check in entry block, before the first write.
   if (HasStaticFrame && FirstNonAlloca) {
+    for (AllocaInst *AI : StaticAllocasToHoist)
+      AI->moveBefore(FirstNonAlloca->getIterator());
     BasicBlock *OkBB = Entry.splitBasicBlock(FirstNonAlloca, "wasm.stack.ok");
     Entry.getTerminator()->eraseFromParent();
     auto *TrapBB = BasicBlock::Create(C, "wasm.stack.overflow", &F, OkBB);
