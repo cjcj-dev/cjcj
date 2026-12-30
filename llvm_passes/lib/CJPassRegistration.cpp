@@ -122,6 +122,7 @@ void registerCangjiePasses(PassBuilder &PB) {
         if (Name == "cj-endian-load-opt") { FPM.addPass(CJEndianLoadOpt()); return true; }
         if (Name == "cj-final-field-cse") { FPM.addPass(CJFinalFieldCSEPass()); return true; }
         if (Name == "cj-object-reuse-opt") { FPM.addPass(CJObjectReuseOpt()); return true; }
+        if (Name == "cj-generic-return-opt") { FPM.addPass(CJGenericReturnOpt()); return true; }
         if (Name == "cj-generic-intrinsic-opt") { FPM.addPass(CJGenericIntrinsicOpt()); return true; }
         if (Name == "cj-simple-range-analysis") { FPM.addPass(CJSimpleRangeAnalysisPass()); return true; }
         if (Name == "cj-rssce") { FPM.addPass(CJRSSCEPass()); return true; }

@@ -20,9 +20,11 @@ extend<T> Option<T> <: Read<Option<T>> where T <: Read<T> {
 // LIB: store i1 false
 
 // The tag store must not kill the payload on the non-reference path.
+// Direct runtime lowering can already have resolved the write barrier.
 // OPT-LABEL: define void @_CN3depXNNat6OptionIG_E4readHl(
 // OPT-NOT: }
-// OPT: call void @llvm.cj.gcwrite.generic(
+// OPT: call {{(void @llvm\.cj\.gcwrite\.generic|i64 @_CN12rt_zgc_cycle16zMccWriteGenericHmmmm)}}(
+// OPT-NOT: }
 // OPT: store i1 false
 
 // VERIFY: module function rule

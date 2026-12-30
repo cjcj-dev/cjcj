@@ -37,6 +37,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/SafepointIRVerifier.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
@@ -58,6 +59,118 @@ using namespace cangjie;
 static cl::opt<bool>
     EnableCopyOpt("enable-generic-copy-opt", cl::init(true), cl::Hidden,
                   cl::desc("Enable generic copy optimization"));
+
+// Dynamic result slots are headered AS1 objects. Match the actual TypeInfo
+// size load so a partial field read can never replace a whole-value copy.
+static bool isInstanceSize(Value *Size, Value *TI) {
+  using namespace PatternMatch;
+  auto *LI = dyn_cast<LoadInst>(Size);
+  if (!LI || !LI->isSimple() || !LI->hasMetadata(LLVMContext::MD_invariant_load))
+    return false;
+  auto *GEP = dyn_cast<GetElementPtrInst>(LI->getPointerOperand());
+  return GEP && GEP->getPointerOperand() == TI &&
+         GEP->getSourceElementType() == getTypeInfoLayout(LI->getContext()) &&
+         GEP->getNumIndices() == 2 && match(GEP->getOperand(1), m_Zero()) &&
+         match(GEP->getOperand(2), m_SpecificInt(CIT_SIZE));
+}
+
+static bool forwardGenericReturn(CallInst &Copy, Argument &Result) {
+  if (Copy.getIntrinsicID() != Intrinsic::cj_assign_generic ||
+      Copy.arg_size() != 3 || Copy.hasOperandBundles() ||
+      Copy.getArgOperand(0) != &Result)
+    return false;
+  auto *Box = dyn_cast<IntrinsicInst>(Copy.getArgOperand(1));
+  Value *TI = Copy.getArgOperand(2);
+  if (!Box || Box->getIntrinsicID() != Intrinsic::cj_alloca_generic ||
+      Box->arg_size() != 2 || Box->hasOperandBundles() ||
+      Box->getArgOperand(0) != TI || !isInstanceSize(Box->getArgOperand(1), TI))
+    return false;
+
+  // Either the immediately preceding instruction fills the box, or every
+  // incoming edge does so just before an unconditional jump to this copy.
+  // No intervening access, exceptional exit or loop-carried value is allowed.
+  SmallVector<Instruction *, 4> Writers;
+  if (Instruction *Prev = Copy.getPrevNode()) {
+    Writers.push_back(Prev);
+  } else {
+    for (BasicBlock *Pred : predecessors(Copy.getParent())) {
+      auto *Br = dyn_cast<UncondBrInst>(Pred->getTerminator());
+      if (!Br)
+        return false;
+      Writers.push_back(Br->getPrevNode());
+    }
+  }
+  if (Writers.empty() || !Box->hasNUses(Writers.size() + 1))
+    return false;
+  for (Instruction *I : Writers) {
+    auto *Write = dyn_cast_or_null<IntrinsicInst>(I);
+    if (!Write || Write->hasOperandBundles() || Write->arg_empty() ||
+        Write->getArgOperand(0) != Box)
+      return false;
+    if (Write->getIntrinsicID() == Intrinsic::cj_assign_generic) {
+      if (Write->arg_size() != 3 || Write->getArgOperand(2) != TI)
+        return false;
+    } else if (Write->getIntrinsicID() == Intrinsic::cj_gcread_generic) {
+      if (Write->arg_size() != 4 ||
+          Write->getArgOperand(3) != Box->getArgOperand(1))
+        return false;
+    } else {
+      return false;
+    }
+  }
+
+  // Keep the barrier, including both the source owner and its field address.
+  // Only the destination changes. Dropping the dead size computation can
+  // expose another complete copy at a branch join.
+  for (Instruction *I : Writers)
+    cast<CallInst>(I)->setArgOperand(0, &Result);
+  Value *Size = Box->getArgOperand(1);
+  Copy.eraseFromParent();
+  Box->eraseFromParent();
+  RecursivelyDeleteTriviallyDeadInstructions(Size);
+  return true;
+}
+
+PreservedAnalyses
+CJGenericReturnOpt::run(Function &F, FunctionAnalysisManager &) const {
+  if (!F.hasCangjieGC() || F.arg_empty())
+    return PreservedAnalyses::all();
+  Argument &Result = *F.getArg(0);
+  if (!Result.hasStructRetAttr() || !Result.hasNoAliasAttr() ||
+      !Result.getType()->isPointerTy() ||
+      Result.getType()->getPointerAddressSpace() != 1)
+    return PreservedAnalyses::all();
+
+  auto *Layout = dyn_cast<StructType>(Result.getParamStructRetType());
+  if (!Layout || !Layout->isOpaque() || Layout->getName() != "CJ.DynamicResult")
+    return PreservedAnalyses::all();
+
+  // The replacement must not turn a snapshot into a self-copy or make a
+  // field read overlap its destination. No derived pointers or escapes of
+  // the noalias slot, including via another operand of a writer.
+  for (Use &U : Result.uses()) {
+    auto *Call = dyn_cast<CallInst>(U.getUser());
+    if (!Call || !Call->isArgOperand(&U) || Call->getArgOperandNo(&U) != 0)
+      return PreservedAnalyses::all();
+    if (Call->getIntrinsicID() != Intrinsic::cj_assign_generic &&
+        !(Call->getParamStructRetType(0) == Layout &&
+          isa_and_nonnull<ReturnInst>(Call->getNextNode())))
+      return PreservedAnalyses::all();
+  }
+
+  bool Changed = false;
+  for (BasicBlock &BB : F) {
+    auto *Ret = dyn_cast<ReturnInst>(BB.getTerminator());
+    if (!Ret)
+      continue;
+    while (auto *Copy = dyn_cast_or_null<CallInst>(Ret->getPrevNode())) {
+      if (!forwardGenericReturn(*Copy, Result))
+        break;
+      Changed = true;
+    }
+  }
+  return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
 
 static void updateMSSA(MemorySSAUpdater &MSSAU, Instruction *Old,
                        Instruction *New) {

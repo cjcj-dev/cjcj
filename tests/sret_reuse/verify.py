@@ -55,24 +55,29 @@ def call_slot(body, callee):
 SOME_FORWARDED = {'O0': False, 'O1': False, 'O2': True}
 
 
+def managed_pointer_ir(ir):
+    # Match managed values in both typed and opaque pointer dumps.
+    return ir.replace('i8 addrspace(1)*', 'ptr addrspace(1)')
+
+
 def observe_some(items, level, check):
     forwarded = SOME_FORWARDED[level]
-    lines = find_function(items, 'nextSome')['ir'].splitlines()
+    lines = managed_pointer_ir(find_function(items, 'nextSome')['ir']).splitlines()
     boxes = {m.group(1) for line in lines
-             for m in [re.match(r'\s*(%[-\w.]+) = call i8 addrspace\(1\)\* @llvm\.cj\.alloca\.generic\(', line)] if m}
-    copies = [re.search(r'assign\.generic\(i8 addrspace\(1\)\* %0, i8 addrspace\(1\)\* (%[-\w.]+),', line).group(1)
-              for line in lines if '@llvm.cj.assign.generic(i8 addrspace(1)* %0, ' in line]
+             for m in [re.match(r'\s*(%[-\w.]+) = call ptr addrspace\(1\) @llvm\.cj\.alloca\.generic\(', line)] if m}
+    copies = [re.search(r'assign\.generic\(ptr addrspace\(1\) %0, ptr addrspace\(1\) (%[-\w.]+),', line).group(1)
+              for line in lines if '@llvm.cj.assign.generic(ptr addrspace(1) %0, ' in line]
     self_copies = [line.strip() for line in lines
-                   if re.search(r'@llvm\.cj\.assign\.generic\(i8 addrspace\(1\)\* [^,]+, i8 addrspace\(1\)\* %0,', line)]
+                   if re.search(r'@llvm\.cj\.assign\.generic\(ptr addrspace\(1\) [^,]+, ptr addrspace\(1\) %0,', line)]
     sret_writes = [line.strip() for line in lines
-                   if re.search(r'@llvm\.cj\.gcwrite\.ref\(i8 addrspace\(1\)\* [^,]+, i8 addrspace\(1\)\* %0,', line)
-                   or '@llvm.cj.gcwrite.generic(i8 addrspace(1)* %0, ' in line]
+                   if re.search(r'@llvm\.cj\.gcwrite\.ref\(ptr addrspace\(1\) [^,]+, ptr addrspace\(1\) %0,', line)
+                   or '@llvm.cj.gcwrite.generic(ptr addrspace(1) %0, ' in line]
     # Box payload writes: a non-null ref payload or a generic payload written into a fresh box.
     # Only the Some arm writes such a payload; the None arm writes a null ref payload.
     none_boxes, some_box_writes = set(), []
     for line in lines:
-        ref = re.search(r'@llvm\.cj\.gcwrite\.ref\(i8 addrspace\(1\)\* ([^,]+), i8 addrspace\(1\)\* (%[-\w.]+),', line)
-        generic = re.search(r'@llvm\.cj\.gcwrite\.generic\(i8 addrspace\(1\)\* (%[-\w.]+),', line)
+        ref = re.search(r'@llvm\.cj\.gcwrite\.ref\(ptr addrspace\(1\) ([^,]+), ptr addrspace\(1\) (%[-\w.]+),', line)
+        generic = re.search(r'@llvm\.cj\.gcwrite\.generic\(ptr addrspace\(1\) (%[-\w.]+),', line)
         if ref and ref.group(2) in boxes:
             if ref.group(1) == 'null':
                 none_boxes.add(ref.group(2))
@@ -145,7 +150,8 @@ def observe(items, level):
     register = find_function(items, 'scalarGeneric')
     register_slot, register_call = call_slot(register['ir'], 'identity')
     check('non_sret_caller_keeps_callee_slot', 'sret(' not in register['ir'].splitlines()[0]
-          and 'alloca i8 addrspace(1)*' in register['ir'] and register_slot != '%value', register_call)
+          and f'{register_slot} = alloca ptr addrspace(1)' in managed_pointer_ir(register['ir'])
+          and register_slot != '%value', register_call)
     observe_some(items, level, check)
     scalar = find_function(items, 'scalar')
     check('scalar_return_unchanged', 'sret(' not in scalar['ir'].splitlines()[0]

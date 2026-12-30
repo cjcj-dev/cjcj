@@ -28,6 +28,12 @@ struct CJTypeInfoContext : public PassInfoMixin<CJTypeInfoContext> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const;
 };
 
+// Forward whole-value copies before runtime lowering turns scratch boxes
+// into ordinary allocations.
+struct CJGenericReturnOpt : public PassInfoMixin<CJGenericReturnOpt> {
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &) const;
+};
+
 struct CJGenericIntrinsicOpt : public PassInfoMixin<CJGenericIntrinsicOpt> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &) const;
 };

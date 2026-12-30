@@ -799,7 +799,15 @@ extend IRBuilder2 {
                     retValue = CreateLoad(returnCGType.GetLLVMType(), retValue, name: "sret.load")
                 }
                 if (resultCGType.GetSize().isNone() && !resultTy.IsGeneric()) {
-                    retValue = CopyUnknownSizeSRetReturn(retValue, resultTy)
+                    // CreateSRetForUnknownSize gave an unsized option its own fresh,
+                    // headered result box. It already holds the whole value, even
+                    // when T itself is an option. A bare T instead uses a pointer
+                    // slot and must keep its separate copy after sret.load.
+                    if (GetCGContext().GetCompileOptions().optimizationLevel == OptimizationLevel.O0 ||
+                        !returnCGType.IsOptionLikeT() || !resultCGType.IsOptionLikeT() ||
+                        resultTy.IsLocalRegion()) {
+                        retValue = CopyUnknownSizeSRetReturn(retValue, resultTy)
+                    }
                 } else if (resultCGType.GetSize().isSome() && !resultCGType.IsReference()) {
                     let elementType = resultCGType.GetLLVMType()
                     let payload = GetPayloadFromObject(retValue)

@@ -382,6 +382,8 @@ struct DirectRuntimeLeaves : PassInfoMixin<DirectRuntimeLeaves> {
 
 void addCangjiePre(ModulePassManager &MPM, OptimizationLevel Level) {
   const unsigned Speed = speedupLevel(Level);
+  if (Speed >= 2)
+    addFunctionPass(MPM, CJGenericReturnOpt());
   MPM.addPass(CJRuntimeLowering(
       Speed >= 2 ? CJRuntimeLowering::Mode::DeferVTableFunc
                  : CJRuntimeLowering::Mode::LowerAll));
