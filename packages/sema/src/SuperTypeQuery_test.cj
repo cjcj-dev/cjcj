@@ -76,6 +76,72 @@ private class SuperTyQueryFixture {
 @Test
 class SuperTypeQueryTest {
     @TestCase
+    func shadowedCoreInterfacesRequireConformance(): Unit {
+        let tm = TypeManager()
+        let i32 = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32)
+        for (name in ["Any", "CType"]) {
+            let local = InterfaceDecl()
+            local.identifier = SrcIdentifier(name)
+            local.fullPackageName = "probe"
+            let core = InterfaceDecl()
+            core.identifier = SrcIdentifier(name)
+            core.fullPackageName = "std.core"
+            let shadow = tm.GetInterfaceTy(local, [])
+            @Expect(!tm.IsSubtype(i32, shadow))
+            @Expect(!tm.IsSubtype(tm.GetClassTy(ClassDecl(), []), shadow))
+            @Expect(tm.IsSubtype(i32, tm.GetInterfaceTy(core, [])))
+        }
+        @Expect(tm.IsSubtype(i32, tm.GetAnyTy()))
+    }
+
+    @TestCase
+    func nominalOnlyQueriesExcludeParentExtensions(): Unit {
+        let tm = TypeManager()
+        let base = ClassDecl()
+        let child = ClassDecl()
+        let inherited = RefType()
+        inherited.SetTy(tm.GetClassTy(base, []))
+        child.inheritedTypes.add(inherited)
+        let ty = tm.GetClassTy(child, [])
+        let iface = tm.GetInterfaceTy(InterfaceDecl(), [])
+        let extension = SuperTyQueryExtendOf(iface)
+        extension.extendedType = inherited
+        tm.UpdateDeclExtend(base, extension)
+        for (enabled in [false, true, false, true]) {
+            @Expect(tm.GetAllSuperTys(ty, withExtended: enabled).Contains(iface), enabled)
+            @Expect(tm.HasSuperTy(ty, iface, TypeSubst(), withExtended: enabled), enabled)
+        }
+    }
+
+    @TestCase
+    func extensionMembershipSubstitutesNestedReceiverArguments(): Unit {
+        let tm = TypeManager()
+        let box = StructDecl()
+        let list = StructDecl()
+        let iface = InterfaceDecl()
+        let param = GenericParamDecl()
+        let t = tm.GetGenericsTy(param)
+        param.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let pattern = tm.GetStructTy(box, [tm.GetStructTy(list, [t])])
+        let receiver = RefType()
+        receiver.SetTy(pattern)
+        let extension = SuperTyQueryExtendOf(tm.GetInterfaceTy(iface, [t]))
+        extension.generic = generic
+        extension.extendedType = receiver
+        extension.SetTy(pattern)
+        tm.UpdateDeclExtend(box, extension)
+
+        let arg = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let actual = tm.GetStructTy(box, [tm.GetStructTy(list, [arg])])
+        let expected = tm.GetInterfaceTy(iface, [arg])
+        @Assert(tm.GetAllExtendInterfaceTy(actual).Contains(expected))
+        @Expect(tm.HasExtendedInterfaceTy(actual, expected, TypeSubst()))
+        @Expect(!tm.HasExtendedInterfaceTy(actual, tm.GetInterfaceTy(iface, [TypeManager.GetBoolTy()]), TypeSubst()))
+    }
+
+    @TestCase
     func superTypesPreserveTransactionStateOnMissAndHit(): Unit {
         let tm = TypeManager()
         let ty = tm.GetStructTy(StructDecl(), [])

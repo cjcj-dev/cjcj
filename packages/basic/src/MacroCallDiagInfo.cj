@@ -3,36 +3,28 @@ package cjcj::basic
 import std.collection.*
 import std.sort.sort
 
-private func getMacroCallEndPos(isCurFile: Bool, key: UInt32, first: UInt32, second: Position): Position {
-    var end = second
-    if (!isCurFile) {
-        let columnOffset = if (key > first) { key - first } else { 0u32 }
-        return end.addColumns(Int64(columnOffset))
+// Position equality intentionally ignores the file. Macro expansions can combine
+// tokens from different files, so compare all three coordinates here.
+public struct MacroPositionKey <: Comparable<MacroPositionKey> & Hashable {
+    public let pos: Position
+
+    public init(pos: Position) { this.pos = pos }
+
+    public func compare(other: MacroPositionKey): Ordering {
+        return pos.CompareFileLineCol(other.pos).compare(0)
     }
-    let keyPos = Position.RestorePosFromHash(key)
-    let firstPos = Position.RestorePosFromHash(first)
-    let lineOffset = if (keyPos[0] > firstPos[0]) { keyPos[0] - firstPos[0] } else { 0 }
-    if (lineOffset > 0) {
-        end.line += lineOffset
-        end.column = keyPos[1]
-        return end
-    }
-    let columnOffset = if (key > first) { key - first } else { 0u32 }
-    return end.addColumns(Int64(columnOffset))
+
+    public func hashCode(): Int64 { return pos.hashCode() }
 }
 
-private func getMacroCallEndPosForLsp(newPos: UInt32, first: UInt32, second: Position): Position {
-    var end = second
-    let keyPos = Position.RestorePosFromHash(newPos)
-    let firstPos = Position.RestorePosFromHash(first)
-    let lineOffset = if (keyPos[0] > firstPos[0]) { keyPos[0] - firstPos[0] } else { 0 }
-    if (lineOffset > 0) {
-        end.line += lineOffset
-        end.column = keyPos[1]
+private func getMacroCallEndPos(key: Position, first: Position, source: Position): Position {
+    if (key.line > first.line) {
+        var end = source
+        end.line += key.line - first.line
+        end.column = key.column
         return end
     }
-    let columnOffset = if (newPos > first) { newPos - first } else { 0u32 }
-    return end.addColumns(Int64(columnOffset))
+    return source.addColumns(key.column - first.column)
 }
 
 public class DescPositionMap {
@@ -40,10 +32,10 @@ public class DescPositionMap {
     // managed node per token and makes this write-heavy path disproportionately expensive for
     // large parenthesis-less macro inputs (for example an entire test class). Exact lookups are
     // the common operation; keep a compact key list only for the existing lower-bound scans.
-    private let entries: HashMap<UInt32, Position> = HashMap<UInt32, Position>()
-    private let keys: ArrayList<UInt32> = ArrayList<UInt32>()
+    private let entries: HashMap<MacroPositionKey, Position> = HashMap<MacroPositionKey, Position>()
+    private let keys: ArrayList<MacroPositionKey> = ArrayList<MacroPositionKey>()
     private var isSorted: Bool = true
-    private var lastKey: UInt32 = 0u32
+    private var lastKey: MacroPositionKey = MacroPositionKey(INVALID_POSITION)
     private var hasLastKey: Bool = false
 
     public init() {}
@@ -56,19 +48,20 @@ public class DescPositionMap {
         entries.clear()
         keys.clear()
         isSorted = true
-        lastKey = 0u32
+        lastKey = MacroPositionKey(INVALID_POSITION)
         hasLastKey = false
     }
 
-    public func contains(key: UInt32): Bool {
-        return entries.contains(key)
+    public func contains(pos: Position): Bool {
+        return entries.contains(MacroPositionKey(pos))
     }
 
-    public func get(key: UInt32): Option<Position> {
-        return entries.get(key)
+    public func get(pos: Position): Option<Position> {
+        return entries.get(MacroPositionKey(pos))
     }
 
-    public func put(key: UInt32, value: Position): Unit {
+    public func put(pos: Position, value: Position): Unit {
+        let key = MacroPositionKey(pos)
         if (!entries.contains(key)) {
             if (hasLastKey && key < lastKey) {
                 isSorted = false
@@ -91,8 +84,8 @@ public class DescPositionMap {
     }
 
     // Return the greatest key that is <= key. The binary search uses a half-open
-    // range and therefore remains safe for an empty map and UInt32 boundary keys.
-    private func FloorIndex(key: UInt32): Int64 {
+    // range and therefore remains safe for an empty map.
+    private func FloorIndex(key: MacroPositionKey): Int64 {
         EnsureSorted()
         var low: Int64 = 0
         var high: Int64 = keys.size
@@ -107,44 +100,27 @@ public class DescPositionMap {
         return low - 1
     }
 
-    public func lowerBound(key: UInt32): Option<(UInt32, Position)> {
+    public func lowerBound(pos: Position): Option<(Position, Position)> {
+        let key = MacroPositionKey(pos)
         if (let Some(value) <- entries.get(key)) {
-            return Some((key, value))
+            return Some((pos, value))
         }
-        let index = FloorIndex(key)
-        if (index < 0) {
-            return None
-        }
-        let entryKey = keys[index]
-        return Some((entryKey, entries.get(entryKey).getOrThrow()))
+        return entryAt(FloorIndex(key), pos.fileID)
     }
 
-    public func afterExactOrLowerBound(key: UInt32): Option<(UInt32, Position)> {
-        EnsureSorted()
-        var low: Int64 = 0
-        var high: Int64 = keys.size
-        while (low < high) {
-            let mid = low + (high - low) / 2
-            if (keys[mid] < key) {
-                low = mid + 1
-            } else {
-                high = mid
-            }
+    public func afterExactOrLowerBound(pos: Position): Option<(Position, Position)> {
+        let key = MacroPositionKey(pos)
+        var index = FloorIndex(key)
+        if (index > 0 && keys[index] == key && keys[index - 1].pos.fileID == pos.fileID) {
+            index--
         }
-        if (low < keys.size && keys[low] == key && low > 0) {
-            let entryKey = keys[low - 1]
-            return Some((entryKey, entries.get(entryKey).getOrThrow()))
-        }
-        if (low < keys.size && keys[low] == key) {
-            let entryKey = keys[low]
-            return Some((entryKey, entries.get(entryKey).getOrThrow()))
-        }
-        let index = FloorIndex(key)
-        if (index < 0) {
-            return None
-        }
-        let entryKey = keys[index]
-        return Some((entryKey, entries.get(entryKey).getOrThrow()))
+        return entryAt(index, pos.fileID)
+    }
+
+    private func entryAt(index: Int64, file: UInt64): Option<(Position, Position)> {
+        if (index < 0 || keys[index].pos.fileID != file) { return None }
+        let key = keys[index]
+        return Some((key.pos, entries.get(key).getOrThrow()))
     }
 }
 
@@ -170,6 +146,10 @@ public class MacroCallDiagInfo {
         return isCustom && isCurFile
     }
 
+    public func MacroCallKey(pos: Position): Position {
+        return if (isCurFile) { pos } else { Position(0, pos.column) }
+    }
+
     public func MapPos(pos: Position, isLowerBound!: Bool = false): Position {
         if (IsCustomAnnotation()) {
             return pos
@@ -181,26 +161,26 @@ public class MacroCallDiagInfo {
         if (!isCurFile && pos.line != macroCallBegin.line) {
             return pos
         }
-        let key = if (isCurFile) { pos.Hash32() } else { UInt32(pos.column) }
+        let key = MacroCallKey(pos)
         if (isLowerBound) {
             if (isForLSP) {
-                if (let Some(posIt) <- new2originPosMap.afterExactOrLowerBound(pos.Hash32())) {
-                    let sourcePos = getMacroCallEndPosForLsp(pos.Hash32(), posIt[0], posIt[1])
+                if (let Some(posIt) <- new2originPosMap.afterExactOrLowerBound(pos)) {
+                    let sourcePos = getMacroCallEndPos(pos, posIt[0], posIt[1])
                     if (sourcePos.isCurFile) {
                         return sourcePos
                     }
                 }
             }
             if (let Some(posIt) <- new2macroCallPosMap.lowerBound(key)) {
-                if (isCurFile && Position.RestorePosFromHash(posIt[0])[0] != pos.line) {
+                if (isCurFile && posIt[0].line != pos.line) {
                     return pos
                 }
-                return getMacroCallEndPos(isCurFile, key, posIt[0], posIt[1])
+                return getMacroCallEndPos(key, posIt[0], posIt[1])
             }
             return pos
         }
         if (isForLSP) {
-            if (let Some(sourcePos) <- new2originPosMap.get(pos.Hash32())) {
+            if (let Some(sourcePos) <- new2originPosMap.get(pos)) {
                 if (sourcePos.isCurFile) {
                     return sourcePos
                 }

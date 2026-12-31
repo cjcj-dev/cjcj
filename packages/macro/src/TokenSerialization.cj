@@ -112,9 +112,15 @@ public class TokenSerialization {
         if (tokens.isEmpty()) {
             return out
         }
+        if (tokens.size > Int64(UInt32.Max)) {
+            throw IllegalArgumentException("macro token count exceeds the wire format")
+        }
         appendUInt32(out, UInt32(tokens.size))
         for (token in tokens) {
             appendUInt16(out, UInt16(TokenKindIndex(token.kind)))
+            if (token.Value().size > Int64(UInt32.Max)) {
+                throw IllegalArgumentException("macro token length exceeds the wire format")
+            }
             let valueBytes = token.Value().toArray()
             appendUInt32(out, UInt32(valueBytes.size))
             for (byte in valueBytes) {
@@ -130,6 +136,9 @@ public class TokenSerialization {
             appendPosition(out, begin.fileID, begin.line, column)
             appendUInt16(out, if (token.isSingleQuote) { 1u16 } else { 0u16 })
             if (token.kind == TokenKind.MULTILINE_RAW_STRING) {
+                if (token.delimiterNum > UInt32(UInt16.Max)) {
+                    throw IllegalArgumentException("macro delimiter count exceeds the wire format")
+                }
                 appendUInt16(out, UInt16(token.delimiterNum))
             }
         }

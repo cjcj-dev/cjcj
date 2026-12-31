@@ -5,6 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
 import cjcj::parse.ASTHasher
+import cjcj::utils.SipHash
 
 private func makeSimpleFunc(name: String, file: File, value: Int64): FuncDecl {
     let lit = LitConstExpr(LitConstKind.INTEGER, "${value}")
@@ -160,6 +161,13 @@ private func assertCalculatorsEqual(serial: ASTCacheCalculator, parallel: ASTCac
 
 @Test
 class ASTCacheCalculatorParallelTest {
+    @TestCase
+    func packageHashInvalidatesUnframedFunctionTypeKeys(): Unit {
+        let pkg = Package("audit")
+        let oldKey = ASTHasher.CombineHash(ASTHasher.HashSpecs(pkg), SipHash.GetHashValue("globalAsm-v1"))
+        @Expect(PackageInputHash(pkg) != oldKey)
+    }
+
     @TestCase
     func parallelWalkMatchesSerialDeterministically(): Unit {
         let pkgSerial = buildMultiFilePackage(duplicateFileName: false)

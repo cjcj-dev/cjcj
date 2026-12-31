@@ -1,10 +1,40 @@
 package cjcj::incremental_compilation
 
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class RevisionTableTest {
+    @TestCase
+    func publishedDependenciesAreSnapshots(): Unit {
+        let engine = RevisionQueryEngine()
+        engine.SetInput("source", 1u64)
+        engine.Define("copy", { r => r.Get("source") })
+        let reads = ArrayList<String>(["source"])
+        engine.Publish("copy", 1u64, reads)
+        reads.clear()
+        @Expect(engine.Dependencies("copy").size, 1)
+        engine.Dependencies("copy").clear()
+        engine.BeginRevision()
+        engine.SetInput("source", 2u64)
+        @Expect(!engine.CanReuse("copy"))
+        @Expect(engine.Evaluate("copy"), 2u64)
+    }
+
+    @TestCase
+    func validationDetectsCyclesInPublishedReads(): Unit {
+        let engine = RevisionQueryEngine()
+        engine.Define("a", { _ => 1u64 })
+        engine.Define("b", { _ => 1u64 })
+        engine.Publish("a", 1u64, ArrayList<String>(["b"]))
+        engine.Publish("b", 1u64, ArrayList<String>(["a"]))
+        engine.BeginRevision()
+        @ExpectThrows[QueryCycleException](engine.Evaluate("a"))
+        engine.Publish("b", 2u64, ArrayList<String>())
+        @Expect(engine.Evaluate("a"), 1u64)
+    }
+
     @TestCase
     func unchangedIntermediateCutsOffDependants(): Unit {
         let engine = RevisionQueryEngine()

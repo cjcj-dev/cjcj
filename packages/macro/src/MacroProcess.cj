@@ -1,6 +1,6 @@
 package cjcj::macro_pkg
 
-import cjcj::basic.DiagKindRefactor
+import cjcj::basic.{DiagKindRefactor, MacroPositionKey}
 import cjcj::lex.{Lexer as RealLexer, StringPartKind, TOKEN_KIND_VALUES}
 import std.collection.*
 @When[os != "JS"]
@@ -26,15 +26,6 @@ private func putPosition64(map: ArrayList<(UInt64, Position)>, key: UInt64, pos:
         idx++
     }
     map.add((key, pos))
-}
-
-private func hasPosition64(map: ArrayList<(UInt64, Position)>, key: UInt64): Bool {
-    for ((entryKey, _) in map) {
-        if (entryKey == key) {
-            return true
-        }
-    }
-    return false
 }
 
 private func isSpecialToken(prevTokenKind: TokenKind, curTokenKind: TokenKind): Bool {
@@ -86,8 +77,8 @@ private func collectMacroDebugPosition(invocation: MacroInvocation, token: Token
     if (token.kind == TokenKind.COMMENT || token.kind == TokenKind.NL) {
         return
     }
-    let key = token.Begin().Hash64()
-    if (hasPosition64(invocation.origin2newPosMap, key)) {
+    let key = MacroPositionKey(token.Begin())
+    if (invocation.origin2newPosMap.contains(key)) {
         return
     }
     // Official MacroProcess.cpp:75-76 uses map.begin()->second under greater<>
@@ -95,7 +86,7 @@ private func collectMacroDebugPosition(invocation: MacroInvocation, token: Token
     // lastColumn is non-decreasing in RefreshNewTokensPos (sole writer of these keys).
     if (!invocation.macroDebugMap.isEmpty()) {
         let lastPos = invocation.macroDebugMap[invocation.macroDebugMap.size - 1][1]
-        if (lastPos == token.Begin()) {
+        if (lastPos.CompareFileLineCol(token.Begin()) == 0) {
             return
         }
     }
@@ -146,9 +137,7 @@ private func HandleInterplationStringPosMap(strToken: Token, newStartPos: Positi
                 token.SetCurFile(strToken.Begin().isCurFile)
                 let newPos = shiftedPosition(token.Begin(), newStartPos, strToken.Begin())
                 if (isMacroMap) {
-                    let key = if (invocation.macroCallDiagInfo.isCurFile) { newPos.Hash32() } else {
-                        UInt32(newPos.column)
-                    }
+                    let key = invocation.macroCallDiagInfo.MacroCallKey(newPos)
                     invocation.macroCallDiagInfo.new2macroCallPosMap.put(key, token.Begin())
                 } else if (token.kind != TokenKind.NL) {
                     var begin = Position(newStartPos.fileID, newStartPos.line, newPos.column, token.Begin().isCurFile)
@@ -156,10 +145,10 @@ private func HandleInterplationStringPosMap(strToken: Token, newStartPos: Positi
                         begin = Position(newStartPos.fileID, newStartPos.line + multiStrDeltaLine,
                             token.Begin().column, token.Begin().isCurFile)
                     }
-                    invocation.macroCallDiagInfo.new2originPosMap.put(newPos.Hash32(), token.Begin())
-                    let key = token.Begin().Hash64()
-                    if (!hasPosition64(invocation.origin2newPosMap, key)) {
-                        putPosition64(invocation.origin2newPosMap, key, begin)
+                    invocation.macroCallDiagInfo.new2originPosMap.put(newPos, token.Begin())
+                    let key = MacroPositionKey(token.Begin())
+                    if (!invocation.origin2newPosMap.contains(key)) {
+                        invocation.origin2newPosMap[key] = begin
                     }
                 }
             }
@@ -191,7 +180,7 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
             return
         }
         let mcPos = node.begin
-        putPosition64(invocation.origin2newPosMap, mcPos.Hash64(), mcPos)
+        invocation.origin2newPosMap[MacroPositionKey(mcPos)] = mcPos
         var lastColumn = sm.GetLineEnd(mcPos) + 1
         var prevTokenKind = TokenKind.END
         var prevNonTrivia = Token(TokenKind.END)
@@ -223,18 +212,18 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
             }
             let keyPos = Position(mcPos.fileID, mcPos.line, lastColumn)
             if (token.kind == TokenKind.STRING_LITERAL || token.kind == TokenKind.MULTILINE_STRING) {
-                invocation.macroCallDiagInfo.new2originPosMap.put(keyPos.Hash32(), token.Begin())
+                invocation.macroCallDiagInfo.new2originPosMap.put(keyPos, token.Begin())
                 HandleInterplationStringPosMap(token, Position(mcPos.fileID, mcPos.line, lastColumn), invocation, ci)
             } else if (token.kind != TokenKind.NL && token.kind != TokenKind.COMMENT) {
-                invocation.macroCallDiagInfo.new2originPosMap.put(keyPos.Hash32(), token.Begin())
+                invocation.macroCallDiagInfo.new2originPosMap.put(keyPos, token.Begin())
             }
-            let originalKey = token.Begin().Hash64()
+            let originalKey = MacroPositionKey(token.Begin())
             let begin = Position(mcPos.fileID, mcPos.line, lastColumn, token.Begin().isCurFile)
             let end = Position(mcPos.fileID, mcPos.line, lastColumn + getTokenLengthForMap(token), token.End().isCurFile)
             token.SetValuePos(token.Value(), begin, end)
             if (token.kind != TokenKind.NL && token.kind != TokenKind.COMMENT &&
-                !hasPosition64(invocation.origin2newPosMap, originalKey)) {
-                putPosition64(invocation.origin2newPosMap, originalKey, token.Begin())
+                !invocation.origin2newPosMap.contains(originalKey)) {
+                invocation.origin2newPosMap[originalKey] = begin
             }
             lastColumn = end.column
             prevTokenKind = token.kind
@@ -285,7 +274,7 @@ public func RefreshTokensPosMap(node: Node, sm: SourceManager, ci: MacroHost): U
         while (idx < tokens.size && idx < invocation.newTokens.size) {
             if (tokens[idx].kind != TokenKind.COMMENT) {
                 let pos = invocation.newTokens[idx].Begin()
-                let key = if (invocation.macroCallDiagInfo.isCurFile) { pos.Hash32() } else { UInt32(pos.column) }
+                let key = invocation.macroCallDiagInfo.MacroCallKey(pos)
                 invocation.macroCallDiagInfo.new2macroCallPosMap.put(key, tokens[idx].Begin())
             }
             if (tokens[idx].kind == TokenKind.STRING_LITERAL || tokens[idx].kind == TokenKind.MULTILINE_STRING) {

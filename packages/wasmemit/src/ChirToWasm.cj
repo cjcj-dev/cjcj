@@ -117,7 +117,11 @@ private func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool)
                             needPanic = true
                         }
                     case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.NUMERIC_CAST =>
-                        if (hasAnn(body, eid, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0u64) == 0u64) {
+                        // Rune validity is independent of the arithmetic overflow strategy.
+                        if (kind == ExprKind.NUMERIC_CAST && erow.result != ARENA_INVALID_ID &&
+                            wireTypes.ReadType(body.ReadValue(erow.result).typeId).kind == UInt8(TypeKindIndex(TypeKind.TYPE_RUNE))) {
+                            needPanic = true
+                        } else if (hasAnn(body, eid, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0u64) == 0u64) {
                             let payload = body.Payload(eid)
                             let stratWord = if (payload.len > 0u32) { body.WordAt(payload, 0u32) } else { 0u64 }
                             if (stratWord == 1u64 || stratWord == 3u64) {
@@ -1558,6 +1562,14 @@ private class ChirWasmEmitter {
                     emitVal(op0); f.op(0x9Au8)
                 } else if (wty == WASM_F32) {
                     emitVal(op0); f.op(0x8Cu8)
+                } else if (isUnsignedInt(ty) && strat == OverflowStrategy.SATURATING) {
+                    // Unsigned negation is 0 - x, whose saturated result is always zero.
+                    emitVal(op0); f.drop()
+                    emitDefaultConst(f, wty)
+                } else if (wty == WASM_I64 && isUnsignedInt(ty) && strat == OverflowStrategy.THROWING) {
+                    emitVal(op0); f.i64Const(0); f.op(0x52u8) // i64.ne
+                    f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+                    f.i64Const(0)
                 } else if (wty == WASM_I64) {
                     if (neverOverflow) {
                         f.i64Const(0); emitVal(op0); f.op(0x7Du8)
@@ -2217,6 +2229,21 @@ private class ChirWasmEmitter {
             OverflowStrategy.WRAPPING
         } else {
             overflowStrategyOf(body, eid)
+        }
+
+        if (sBits > 0 && typeKind(dstTy) == TypeKind.TYPE_RUNE) {
+            // Compare before narrowing. Unsigned comparisons also reject sign-extended negatives.
+            let scalar = f.addLocal(WASM_I64)
+            emitVal(srcId)
+            if (sw == WASM_I32) { f.op(if (sSigned) { 0xACu8 } else { 0xADu8 }) }
+            f.localSet(scalar)
+            f.localGet(scalar); f.i64Const(0x10FFFF); f.op(0x56u8) // i64.gt_u
+            f.localGet(scalar); f.i64Const(0xD800); f.op(0x5Au8) // i64.ge_u
+            f.localGet(scalar); f.i64Const(0xDFFF); f.op(0x58u8) // i64.le_u
+            f.op(0x71u8); f.op(0x72u8) // above maximum or in the surrogate range
+            f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
+            f.localGet(scalar); f.op(0xA7u8) // i32.wrap_i64
+            return
         }
 
         // Integer -> Integer conversion with overflow strategy & small-int narrowing

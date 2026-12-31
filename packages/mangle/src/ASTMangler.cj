@@ -86,6 +86,8 @@ private func MangleOptionTypeAnnotation(typeNode: Type): String {
 private func MangleFuncTypeAnnotation(typeNode: Type): String {
     let typeAnnotation = (typeNode as FuncType).getOrThrow()
     let mangledName = StringBuilder(if (typeAnnotation.isC) { MANGLE_AST_CFUNC_PREFIX } else { MANGLE_AST_FUNC_PREFIX })
+    // Frame the callback before its return type so adjacent outer parameters cannot join its list.
+    mangledName.append("${typeAnnotation.paramTypes.size}" + MANGLE_WILDCARD_PREFIX)
     if (let Some(ret) <- typeAnnotation.retType) {
         mangledName.append(MangleAstType(ret))
     } else {

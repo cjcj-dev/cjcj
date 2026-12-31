@@ -687,6 +687,24 @@ private func callDepth(expr: Expr): Int64 {
 @Test
 class ParserPortTest {
     @TestCase
+    func speculativePeekRestoresFirstNewline(): Unit {
+        let parser = Parser("a\nb\nc", DiagnosticEngine(), SourceManager())
+        parser.Peek()
+        parser.Next()
+        parser.Peek()
+        @Assert(parser.newlineSkipped)
+        let first = parser.firstNLPosition
+        let scope = ParserScope(parser)
+        parser.Next()
+        parser.Peek()
+        @Assert(parser.firstNLPosition.line > first.line)
+        scope.ResetParserScope()
+        @Expect(parser.newlineSkipped)
+        @Expect(parser.firstNLPosition.line, first.line)
+        @Expect(parser.firstNLPosition.column, first.column)
+    }
+
+    @TestCase
     func functionSpanStartsAtLeadingAnnotation(): Unit {
         let (file, diag) = parseFile("@Deprecated\nfunc f() {}")
         @Expect(diag.GetErrorCount(), 0u64)

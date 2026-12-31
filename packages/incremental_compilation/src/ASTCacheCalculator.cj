@@ -32,9 +32,9 @@ private func GlobalAsmFingerprint(file: File): Option<UInt64> {
 }
 
 func PackageInputHash(pkg: Package): UInt64 {
-    // Version the existing package key so even removing the last globalAsm
-    // from a package cached by an older compiler forces a full rebuild.
-    var hash = ASTHasher.CombineHash(ASTHasher.HashSpecs(pkg), SipHash.GetHashValue("globalAsm-v1"))
+    // Invalidate caches built before global assembly tracking or before AST
+    // function types encoded their arity in declaration keys.
+    var hash = ASTHasher.CombineHash(ASTHasher.HashSpecs(pkg), SipHash.GetHashValue("globalAsm-v1/func-arity-v1"))
     for (file in pkg.files) {
         if (let Some(assembly) <- GlobalAsmFingerprint(file)) {
             hash = ASTHasher.CombineHash(hash, assembly)

@@ -67,7 +67,7 @@ private func preprocessTokens(inputTokens: ArrayList<Token>, escapePosVec: Array
 
 private func isEscapedAt(pos: Position, escapePosVec: ArrayList<Position>): Bool {
     for (escapePos in escapePosVec) {
-        if (escapePos == pos) {
+        if (escapePos.CompareFileLineCol(pos) == 0) {
             return true
         }
     }
@@ -286,22 +286,20 @@ private func refreshTokensPos(inputTokens: ArrayList<Token>, pos: Position, sm: 
     if (inputTokens.isEmpty()) {
         return
     }
-    var meFileID = pos.fileID
-    var meLine = pos.line
-    var lastColumn = pos.column + inputTokens[0].Length() + 1
-    var tokenIdx: Int64 = 0
-    while (tokenIdx < inputTokens.size) {
-        var token = inputTokens[tokenIdx]
-        if (IsCurFile(sm, token)) {
-            meFileID = token.Begin().fileID
-            meLine = token.Begin().line
-            lastColumn = token.Begin().column + token.Value().size + 1
-        } else {
-            token.SetValuePos(token.Value(), Position(meFileID, meLine, lastColumn, token.Begin().isCurFile),
-                Position(meFileID, meLine, lastColumn + token.Value().size, token.End().isCurFile))
-            inputTokens[tokenIdx] = token
+    var cursor = pos
+    for (idx in 0..inputTokens.size) {
+        var token = inputTokens[idx]
+        if (!IsCurFile(sm, token)) {
+            let width = GetTokenLenth(token.Value().size, token.kind, token.delimiterNum)
+            if (idx == 0) { cursor = cursor + width + 1 }
+            var begin = cursor
+            begin.isCurFile = token.Begin().isCurFile
+            var end = begin + width
+            end.isCurFile = token.End().isCurFile
+            token.SetValuePos(token.Value(), begin, end)
+            inputTokens[idx] = token
         }
-        tokenIdx++
+        cursor = token.End() + 1
     }
 }
 
@@ -421,7 +419,7 @@ private func HandleBeforeMacroCallEval(macCall: MacroCall, diag: DiagnosticEngin
     return true
 }
 
-private func refreshTokensPosForMacroArgCheck(inputTokens: ArrayList<Token>, pos: Position,
+func refreshTokensPosForMacroArgCheck(inputTokens: ArrayList<Token>, pos: Position,
     sm: SourceManager): ArrayList<Token> {
     let out = ArrayList<Token>()
     for (token in inputTokens) {

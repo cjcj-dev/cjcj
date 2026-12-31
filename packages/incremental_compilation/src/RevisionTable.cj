@@ -130,7 +130,7 @@ public class RevisionQueryEngine {
     }
 
     public func Dependencies(key: String): ArrayList<String> {
-        if (let Some(memo) <- queries.get(key)) { return memo.reads }
+        if (let Some(memo) <- queries.get(key)) { return ArrayList<String>(memo.reads) }
         return ArrayList<String>()
     }
 
@@ -157,7 +157,7 @@ public class RevisionQueryEngine {
             memo.value = value
             memo.changedAt = revision
         }
-        memo.reads = reads
+        memo.reads = ArrayList<String>(reads)
         memo.verifiedAt = revision
     }
 
@@ -180,42 +180,24 @@ public class RevisionQueryEngine {
             return memo.value
         }
 
-        // Validate dependencies first. A dependency whose output was cut off
-        // keeps its old changedAt, allowing this query to reuse its value too.
-        var stale = memo.verifiedAt == 0u64
-        if (!stale) {
-            for (dependency in memo.reads) {
-                let _ = Evaluate(dependency)
-                let depChangedAt = ChangedAt(dependency)
-                if (depChangedAt > memo.verifiedAt) {
-                    stale = true
-                    break
-                }
+        // Published read logs can contain cycles too. Keep the query active for
+        // both validation and computation, including early returns and exceptions.
+        active.add(key)
+        try {
+            if (CanReuse(key)) { return memo.value }
+            let reader = RevisionQueryReader(this)
+            let value = memo.compute(reader)
+            memo.computeCount++
+            if (memo.verifiedAt == 0u64 || memo.value != value) {
+                memo.value = value
+                memo.changedAt = revision
             }
-        }
-        if (!stale) {
+            memo.reads = reader.ReadLog()
             memo.verifiedAt = revision
             return memo.value
-        }
-
-        active.add(key)
-        let reader = RevisionQueryReader(this)
-        var value: UInt64 = 0u64
-        try {
-            value = memo.compute(reader)
-        } catch (e: Exception) {
+        } finally {
             active.remove(at: active.size - 1)
-            throw e
         }
-        active.remove(at: active.size - 1)
-        memo.computeCount++
-        if (memo.verifiedAt == 0u64 || memo.value != value) {
-            memo.value = value
-            memo.changedAt = revision
-        }
-        memo.reads = reader.ReadLog()
-        memo.verifiedAt = revision
-        return memo.value
     }
 
     private func ChangedAt(key: String): UInt64 {

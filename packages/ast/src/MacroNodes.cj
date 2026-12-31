@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import cjcj::basic.MacroPositionKey
 
 public class MacroInvocation {
     public var macroCallDiagInfo: MacroCallDiagInfo = MacroCallDiagInfo()
@@ -35,7 +36,7 @@ public class MacroInvocation {
     // collectMacroDebugPosition treats the last entry as max-key; that premise is a
     // write-order contract, not a structural guarantee — re-check if writers change.
     public let macroDebugMap: ArrayList<(UInt64, Position)> = ArrayList<(UInt64, Position)>()
-    public let origin2newPosMap: ArrayList<(UInt64, Position)> = ArrayList<(UInt64, Position)>()
+    public let origin2newPosMap: HashMap<MacroPositionKey, Position> = HashMap<MacroPositionKey, Position>()
 
     public init() {}
 

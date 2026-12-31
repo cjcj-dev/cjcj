@@ -9,6 +9,68 @@ import cjcj::option.GlobalOptions
 @Test
 class CGUObjectCacheTest {
     @TestCase
+    func failedManifestRemovalPreservesCachedObject(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.compilationCachedPath = root
+            let hash = CGUContentHash(1u64, 2u64)
+            let path = CGUObjectCachePath(opts, "demo", 0, hash)
+            let src = root + "/input.o"
+            File.writeTo(src, [1u8])
+            @Assert(AtomicCopyFileToCache(src, path))
+            let manifest = CGUObjectManifestPath(opts, "demo")
+            Directory.create(manifest)
+            File.writeTo(manifest + "/block", [1u8])
+            let entries = ArrayList<CGUPendingEntry>([CGUPendingEntry("", "demo", 0, 1, None, oldHash: Some(hash))])
+            @Expect(!CommitPendingCGUEntries(opts, entries))
+            @Expect(exists(path))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func revertingPendingUpdateKeepsFinalObject(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.compilationCachedPath = root
+            let a = CGUContentHash(1u64, 2u64)
+            let b = CGUContentHash(3u64, 4u64)
+            let path = CGUObjectCachePath(opts, "demo", 0, a)
+            let src = root + "/input.o"
+            File.writeTo(src, [1u8])
+            @Assert(AtomicCopyFileToCache(src, path))
+            @Assert(CommitPendingCGUEntries(opts, ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("", "demo", 0, 1, Some(b), oldHash: Some(a)),
+                CGUPendingEntry("", "demo", 0, 1, Some(a), oldHash: Some(b))
+            ])))
+            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(opts, "demo")).getOrThrow().Get(0), Some(a))
+            @Expect(exists(path))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func inconsistentSplitCountsCannotPublishAManifest(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.compilationCachedPath = root
+            let hash = CGUContentHash(1u64, 2u64)
+            @Expect(!CommitPendingCGUEntries(opts, ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("", "demo", 0, 2, Some(hash)),
+                CGUPendingEntry("", "demo", 1, 3, Some(hash))
+            ])))
+            @Expect(!exists(CGUObjectManifestPath(opts, "demo")))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func hasherIsDeterministicAndFramingDistinguishesBoundaries(): Unit {
         let h1 = CGUHasher()
         h1.UpdateString("ab")

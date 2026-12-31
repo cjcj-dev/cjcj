@@ -607,14 +607,12 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func IsAny(): Bool {
         if (kindIndex == tyKindIndexANY) { return true }
         if (kindIndex != tyKindIndexINTERFACE) { return false }
-        if (name == "Any") { return true }
         if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, "Any") }
         return false
     }
 
     public func IsCType(): Bool {
         if (kindIndex != tyKindIndexINTERFACE) { return false }
-        if (name == CTYPE_NAME) { return true }
         if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, CTYPE_NAME) }
         return false
     }

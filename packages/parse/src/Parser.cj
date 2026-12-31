@@ -590,6 +590,7 @@ public class ParserScope {
     private let oldLastToken: TokenView
     private let oldLastNoneNLToken: TokenView
     private let oldNewlineSkipped: Bool
+    private let oldFirstNLPosition: Position
     private let oldBracketsStack: ArrayList<TokenKind>
 
     public init(parser: Parser) {
@@ -598,6 +599,7 @@ public class ParserScope {
         oldLastToken = parser.lastView
         oldLastNoneNLToken = parser.lastNonNLView
         oldNewlineSkipped = parser.newlineSkipped
+        oldFirstNLPosition = parser.firstNLPosition
         oldBracketsStack = ArrayList<TokenKind>(parser.bracketsStack)
         parser.lexer.SetResetPoint()
     }
@@ -608,6 +610,7 @@ public class ParserScope {
         ref.lastView = oldLastToken
         ref.lastNonNLView = oldLastNoneNLToken
         ref.newlineSkipped = oldNewlineSkipped
+        ref.firstNLPosition = oldFirstNLPosition
         ref.bracketsStack.clear()
         for (bracket in oldBracketsStack) {
             ref.bracketsStack.add(bracket)

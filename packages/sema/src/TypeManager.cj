@@ -4492,13 +4492,13 @@ public class TypeManager {
     }
 
     private func collectNominalSuperTys(ty: Ty, typeMapping: TypeSubst, withExtended: Bool, out: TySet): Unit {
-        let _ = withExtended
         if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(Some(ty))) {
             let substituteMapping = GetSubstituteMapping(ty, typeMapping)
             for (inheritedType in decl.inheritedTypes) {
                 if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                     if (IsInheritableType(inheritedTy)) {
-                        out.AddAll(ReadAllSuperTys(inheritedTy, typeMapping: substituteMapping))
+                        out.AddAll(ReadAllSuperTys(inheritedTy, typeMapping: substituteMapping,
+                            withExtended: withExtended))
                     }
                 }
             }
@@ -4506,13 +4506,12 @@ public class TypeManager {
     }
 
     private func hasNominalSuperTy(ty: Ty, superTy: Ty, typeMapping: TypeSubst, withExtended: Bool): Bool {
-        let _ = withExtended
         if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(Some(ty))) {
             let substituteMapping = GetSubstituteMapping(ty, typeMapping)
             for (inheritedType in decl.inheritedTypes) {
                 if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                     if (IsInheritableType(inheritedTy) &&
-                        HasSuperTy(inheritedTy, superTy, substituteMapping)) {
+                        HasSuperTy(inheritedTy, superTy, substituteMapping, withExtended: withExtended)) {
                         return true
                     }
                 }
@@ -4578,14 +4577,7 @@ public class TypeManager {
                     PData.Reset(constraints)
                     continue
                 }
-                let typeMapping = TypeSubst()
-                var idx: Int64 = 0
-                while (idx < typeArgs.size) {
-                    if (let Some(genericSuper) <- (extendedTy.getOrThrow().TypeArgAt(idx) as GenericsTy)) {
-                        typeMapping.Put(genericSuper, typeArgs[idx])
-                    }
-                    idx++
-                }
+                let typeMapping = GenerateTypeMapping(extendDecl, typeArgs)
                 for (superInterfaceTy in extendDecl.inheritedTypes) {
                     if (let Some(inheritedTy) <- superInterfaceTy.GetTy()) {
                         if (!IsInheritableType(inheritedTy)) {

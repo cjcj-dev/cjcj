@@ -515,7 +515,10 @@ public func CommitPendingCGUEntries(options: GlobalOptions, entries: ArrayList<C
     for ((pkgName, pkgEntries) in byPkg) {
         if (pkgEntries.isEmpty()) { continue }
         let splitNum = pkgEntries[0].splitNum
-        if (splitNum <= 0) { continue }
+        if (splitNum <= 0 || pkgEntries.any({ entry => entry.splitNum != splitNum })) {
+            allOk = false
+            continue
+        }
         let manifestPath = CGUObjectManifestPath(options, pkgName)
         let merged = HashMap<Int64, CGUContentHash>()
         if (FileUtil.FileExist(manifestPath)) {
@@ -523,32 +526,32 @@ public func CommitPendingCGUEntries(options: GlobalOptions, entries: ArrayList<C
                 for ((k, v) in existing.entries) { merged[k] = v }
             }
         }
-        let staleFiles = ArrayList<String>()
         for (entry in pkgEntries) {
             if (entry.cguIdx < 0 || entry.cguIdx >= splitNum) { continue }
             if (let Some(newHash) <- entry.hash) {
                 merged[entry.cguIdx] = newHash
-                if (let Some(oldHash) <- entry.oldHash && oldHash != newHash) {
-                    staleFiles.add(CGUObjectCachePath(options, pkgName, entry.cguIdx, oldHash))
-                }
             } else {
                 let _ = merged.remove(entry.cguIdx)
-                if (let Some(oldHash) <- entry.oldHash) {
-                    staleFiles.add(CGUObjectCachePath(options, pkgName, entry.cguIdx, oldHash))
-                }
             }
         }
         if (merged.isEmpty()) {
-            try { let _ = removeIfExists(manifestPath) } catch (_: Exception) {}
-            for (oldPath in staleFiles) {
-                try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
+            try {
+                let _ = removeIfExists(manifestPath)
+            } catch (_: Exception) {
+                allOk = false
+                continue
             }
-        } else if (CGUObjectManifest(splitNum, entries: merged).WriteAtomic(manifestPath)) {
-            for (oldPath in staleFiles) {
-                try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
-            }
-        } else {
+        } else if (!CGUObjectManifest(splitNum, entries: merged).WriteAtomic(manifestPath)) {
             allOk = false
+            continue
+        }
+        // A later update to the same slot may have restored an earlier hash.
+        for (entry in pkgEntries) {
+            if (entry.cguIdx < 0 || entry.cguIdx >= splitNum) { continue }
+            if (let Some(oldHash) <- entry.oldHash && merged.get(entry.cguIdx) != entry.oldHash) {
+                let oldPath = CGUObjectCachePath(options, pkgName, entry.cguIdx, oldHash)
+                try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
+            }
         }
     }
     return allOk

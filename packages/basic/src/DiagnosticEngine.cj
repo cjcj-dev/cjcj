@@ -1037,8 +1037,8 @@ public class DiagnosticEngine <: Resource {
     private var diagEngineErrorCode: DiagEngineErrorCode = DiagEngineErrorCode.NO_ERRORS
     private var firstErrorCategory: Option<DiagCategory> = None
     private var closed: Bool = false
-    private let pos2MacroCallDiagInfoMap: ArrayList<(UInt64, Option<MacroCallDiagInfo>)> =
-        ArrayList<(UInt64, Option<MacroCallDiagInfo>)>()
+    private let pos2MacroCallDiagInfoMap: ArrayList<(Position, Option<MacroCallDiagInfo>)> =
+        ArrayList<(Position, Option<MacroCallDiagInfo>)>()
 
     // Body workers collect emissions before warning policy, transactions, duplicate
     // suppression and output limits. Those are applied once by the parent on replay.
@@ -1503,10 +1503,9 @@ public class DiagnosticEngine <: Resource {
             return
         }
         var originPos = INVALID_POSITION
-        let key = if (info.isCurFile) { pos.Hash32() } else { UInt32(pos.column) }
-        if (info.isCurFile && info.originPosMap.contains(key)) {
-            originPos = info.originPosMap.get(key).getOrThrow()
-        } else if (let Some(mapped) <- info.new2originPosMap.get(pos.Hash32())) {
+        if (info.isCurFile && info.originPosMap.contains(pos)) {
+            originPos = info.originPosMap.get(pos).getOrThrow()
+        } else if (let Some(mapped) <- info.new2originPosMap.get(pos)) {
             if (mapped.isCurFile) {
                 originPos = mapped
             }
@@ -1525,12 +1524,11 @@ public class DiagnosticEngine <: Resource {
     }
 
     public func FindMacroCallInfo(pos: Position): Option<MacroCallDiagInfo> {
-        let key = pos.Hash64()
         var lower: Option<MacroCallDiagInfo> = None
         var found = false
-        var lowerKey: UInt64 = 0u64
+        var lowerKey = INVALID_POSITION
         for ((entryKey, entryValue) in pos2MacroCallDiagInfoMap) {
-            if (entryKey <= key && (!found || entryKey > lowerKey)) {
+            if (entryKey.fileID == pos.fileID && entryKey <= pos && (!found || entryKey > lowerKey)) {
                 found = true
                 lowerKey = entryKey
                 lower = entryValue
@@ -1540,19 +1538,19 @@ public class DiagnosticEngine <: Resource {
     }
 
     public func RegisterMacroCallDiagInfo(info: MacroCallDiagInfo): Unit {
-        let beginKey = info.macroCallBegin.Hash64()
-        let endKey = info.macroCallEnd.Hash64()
+        let beginKey = info.macroCallBegin
+        let endKey = info.macroCallEnd
         insertMacroInfo(beginKey, Some(info))
-        if (endKey != beginKey) {
+        if (endKey.CompareFileLineCol(beginKey) != 0) {
             insertMacroInfo(endKey, None)
         }
     }
 
-    private func insertMacroInfo(key: UInt64, info: Option<MacroCallDiagInfo>): Unit {
+    private func insertMacroInfo(key: Position, info: Option<MacroCallDiagInfo>): Unit {
         var idx: Int64 = 0
         while (idx < pos2MacroCallDiagInfoMap.size) {
             let current = pos2MacroCallDiagInfoMap[idx]
-            if (current[0] == key) {
+            if (current[0].CompareFileLineCol(key) == 0) {
                 pos2MacroCallDiagInfoMap.remove(at: idx)
                 break
             }

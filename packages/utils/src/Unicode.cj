@@ -370,9 +370,8 @@ public func IsXDigit(v: Int64): Bool {
 }
 
 public func IsASCIIIdStart(c: UTF32): Bool {
-    let c1 = c & 0xffu32
-    return (c1 >= UInt32(b'a') && c1 <= UInt32(b'z')) || (c1 >= UInt32(b'A') && c1 <= UInt32(b'Z')) ||
-        c1 == UInt32(b'_')
+    return (c >= UInt32(b'a') && c <= UInt32(b'z')) || (c >= UInt32(b'A') && c <= UInt32(b'Z')) ||
+        c == UInt32(b'_')
 }
 
 public func IsASCIIIdContinue(c: UTF32): Bool {

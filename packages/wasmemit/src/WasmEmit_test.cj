@@ -268,7 +268,7 @@ private func BuildAbsProbe(): WasmEmitResult {
 }
 
 private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = false,
-    nativeFormat!: Bool = false,
+    nativeFormat!: Bool = false, runeCasts!: Bool = false, unsignedNeg!: Bool = false,
     vectorLength!: Option<UInt64> = None, vectorIndex!: Option<UInt64> = None): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "lowering")
@@ -320,6 +320,18 @@ private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = 
         } else {
             define("vector", [], types.GetRefTy(vector), op: ExprKind.ALLOCATE, payload: [UInt64(vector)])
         }
+    } else if (runeCasts) {
+        define("rune32", [ptr], types.GetRuneTy(), strategy: 2u64)
+        define("rune64", [len], types.GetRuneTy(), strategy: 2u64)
+        define("runeUnsigned", [types.GetUInt64Ty()], types.GetRuneTy(), strategy: 4u64)
+    } else if (unsignedNeg) {
+        for ((name, ty) in [("neg8", types.GetUInt8Ty()), ("neg16", types.GetUInt16Ty()),
+            ("neg32", types.GetUInt32Ty()), ("neg64", types.GetUInt64Ty())]) {
+            define(name, [ty], ty, op: ExprKind.NEG, strategy: 4u64)
+        }
+        let u64 = types.GetUInt64Ty()
+        define("throw64", [u64], u64, op: ExprKind.NEG, strategy: 3u64)
+        define("wrap64", [u64], u64, op: ExprKind.NEG, strategy: 2u64)
     } else if (nativeSizes) {
         let byte = types.GetUInt8Ty()
         let raw = types.GetRefTy(types.GetRawArrayTy(byte, 1))
@@ -440,6 +452,33 @@ WebAssembly.instantiate(wasm, { cj: {
       assert.equal(e.fabs32(x), Math.abs(x));
       assert.equal(e.fabs64(x), Math.abs(x));
     }
+    process.stdout.write('ok');
+  } else if (mode === 'runeCasts') {
+    for (const cp of [0, 0xd7ff, 0xe000, 0x10ffff]) {
+      assert.equal(e.rune32(cp), cp);
+      assert.equal(e.rune64(BigInt(cp)), cp);
+      assert.equal(e.runeUnsigned(BigInt(cp)), cp);
+    }
+    for (const cp of [-1, 0xd800, 0xdfff, 0x110000]) {
+      assert.throws(() => e.rune32(cp), /panic/);
+      assert.throws(() => e.rune64(BigInt(cp)), /panic/);
+      assert.throws(() => e.runeUnsigned(BigInt(cp)), /panic/);
+    }
+    assert.throws(() => e.rune64(0x100000041n), /panic/);
+    process.stdout.write('ok');
+  } else if (mode === 'saturatingNeg') {
+    for (const neg of [e.neg8, e.neg16, e.neg32]) {
+      assert.equal(neg(0), 0);
+      assert.equal(neg(1), 0);
+    }
+    assert.equal(e.neg64(1n), 0n);
+    assert.equal(e.neg64(-1n), 0n);
+    process.stdout.write('ok');
+  } else if (mode === 'throwingNeg') {
+    assert.equal(e.throw64(0n), 0n);
+    assert.equal(e.wrap64(1n), -1n);
+    assert.throws(() => e.throw64(1n), /panic/);
+    assert.throws(() => e.throw64(-1n), /panic/);
     process.stdout.write('ok');
   } else if (mode === 'runes') {
     const dv = new DataView(e.memory.buffer);
@@ -619,6 +658,21 @@ class WasmBinaryTest {
         let tooLarge = BuildLoweringProbe(vectorLength: Some(1073741825u64), vectorIndex: Some(1073741824u64))
         @Expect(!tooLarge.ok)
         @Expect(tooLarge.diagnostics.contains("VArray offset exceeds wasm32 address space"))
+    }
+
+    @TestCase
+    func runeCastsValidateBeforeNarrowing(): Unit {
+        runProbe(BuildLoweringProbe(runeCasts: true).wasmBytes, "runeCasts", "ok")
+    }
+
+    @TestCase
+    func unsignedNegationSaturatesAtZero(): Unit {
+        runProbe(BuildLoweringProbe(unsignedNeg: true).wasmBytes, "saturatingNeg", "ok")
+    }
+
+    @TestCase
+    func unsignedNegationThrowsOnNonzeroUInt64(): Unit {
+        runProbe(BuildLoweringProbe(unsignedNeg: true).wasmBytes, "throwingNeg", "ok")
     }
 
     @TestCase

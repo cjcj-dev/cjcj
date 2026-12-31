@@ -234,7 +234,7 @@ private func SynBinaryOperand(_: TypeManager, expr: Expr,
     if (let Some(syn) <- synthesizer) {
         return syn(expr)
     }
-    return synthesizer.getOrThrow()(expr)
+    return TypeManager.GetInvalidTy()
 }
 
 private func ChkBinaryOperand(_: TypeManager, target: Ty, expr: Expr,
@@ -242,7 +242,7 @@ private func ChkBinaryOperand(_: TypeManager, target: Ty, expr: Expr,
     if (let Some(chk) <- checker) {
         return chk(target, expr)
     }
-    return checker.getOrThrow()(target, expr)
+    return false
 }
 
 private func PropagateBinaryDesugarTarget(be: BinaryExpr, desugar: Expr): Unit {
@@ -897,15 +897,16 @@ private func CheckTupleCanEqual(_: TypeManager, be: BinaryExpr, leftTy: Ty, righ
 
 private func SynLogicalExpr(_: TypeManager, be: BinaryExpr,
     checker!: Option<BinaryOperandChecker> = None): Ty {
+    let check = checker ?? return BinaryInvalid(be)
     var ok = true
     if (let Some(leftExpr) <- be.leftExpr) {
-        let leftOk = checker.getOrThrow()(TcBoolTy(), leftExpr)
+        let leftOk = check(TcBoolTy(), leftExpr)
         ok = leftOk && ok
     } else {
         ok = false
     }
     if (let Some(rightExpr) <- be.rightExpr) {
-        let rightOk = checker.getOrThrow()(TcBoolTy(), rightExpr)
+        let rightOk = check(TcBoolTy(), rightExpr)
         ok = rightOk && ok
     } else {
         ok = false
@@ -934,7 +935,8 @@ private func SynShiftExpr(typeManager: TypeManager, be: BinaryExpr,
 private func SynFlowExpr(typeManager: TypeManager, ctx: ASTContext, be: BinaryExpr,
     synthesizer!: Option<BinaryOperandSynthesizer> = None,
     diag!: Option<BasicDiagnosticEngine> = None): Ty {
-    let desugarResult = SynFlowExpr(typeManager, ctx, be, synthesizer.getOrThrow(), diag)
+    let syn = synthesizer ?? return BinaryInvalid(be)
+    let desugarResult = SynFlowExpr(typeManager, ctx, be, syn, diag)
     if (desugarResult[0]) {
         return desugarResult[1]
     }
@@ -1390,8 +1392,11 @@ internal func CheckBinaryExprCaseBuiltIn(typeManager: TypeManager, target: Ty, b
     } else if (IsShiftOperator(be.op)) {
         checkRet = ChkShiftExpr(typeManager, target, be, ctx: ctx, synthesizer: synthesizer, checker: checker)
     } else if (IsFlowOperator(be.op)) {
-        if (ChkFlowExpr(typeManager, ctx.getOrThrow(), target, be, synthesizer.getOrThrow(), checker.getOrThrow(), diag)) {
-            return Some(true)
+        if ((let Some(context) <- ctx) && (let Some(syn) <- synthesizer) && (let Some(chk) <- checker)) {
+            checkRet = ChkFlowExpr(typeManager, context, target, be, syn, chk, diag)
+        } else {
+            let _ = BinaryInvalid(be)
+            return Some(false)
         }
     } else if (be.op == TokenKind.COALESCING) {
         return Some(ChkCoalescingExpr(TypeCheckerImpl(typeManager: typeManager, diag: diag), target, be,
@@ -1509,7 +1514,8 @@ public func SynBinaryExpr(impl: TypeCheckerImpl, be: BinaryExpr,
     } else if (be.op == TokenKind.COALESCING) {
         return SynCoalescingExpr(impl, be, ctx: ctx, synthesizer: synthesizer, checker: checker)
     } else if (IsFlowOperator(be.op)) {
-        return SynFlowExpr(typeManager, ctx.getOrThrow(), be, synthesizer: synthesizer, diag: diag)
+        let context = ctx ?? return BinaryInvalid(be)
+        return SynFlowExpr(typeManager, context, be, synthesizer: synthesizer, diag: diag)
     } else {
         be.SetTy(TypeManager.GetInvalidTy())
     }

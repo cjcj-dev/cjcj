@@ -363,7 +363,10 @@ public func ForwardName(mangled: String, state: ParseState, idx!: Int64 = 0): In
         numberLen++
     }
     if (let Some(number) <- Stoi(mangled[idx..idx + numberLen])) {
-        return idx + numberLen + number
+        let start = idx + numberLen
+        if (number >= 0 && number <= mangled.size - start) {
+            return start + number
+        }
     }
     return idx
 }

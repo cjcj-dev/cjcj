@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import cjcj::basic.MacroPositionKey
 import std.sync.{AtomicInt64, AtomicOptionReference, Mutex}
 
 public enum ForInKind {
@@ -621,10 +622,8 @@ public open class Node <: Hashable & Equatable<Node> {
             if (value.macroCallDiagInfo.originPosMap.size() == 0 || value.origin2newPosMap.isEmpty()) {
                 return INVALID_POSITION
             }
-            let key = originPos.Hash32()
-            if (let Some(entry) <- value.macroCallDiagInfo.originPosMap.lowerBound(key)) {
-                let newKey = entry[1].Hash64()
-                if (let Some(pos) <- FindPositionByUInt64Key(value.origin2newPosMap, newKey)) {
+            if (let Some(entry) <- value.macroCallDiagInfo.originPosMap.lowerBound(originPos)) {
+                if (let Some(pos) <- value.origin2newPosMap.get(MacroPositionKey(entry[1]))) {
                     return pos
                 }
             }

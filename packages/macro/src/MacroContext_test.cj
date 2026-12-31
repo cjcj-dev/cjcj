@@ -8,6 +8,111 @@ import std.unittest.testmacro.*
 @Test
 class MacroContextTest {
     @TestCase
+    func argumentOriginsSurviveExpansionAcrossWideLines(): Unit {
+        let host = WorkerTestHost()
+        // The two argument tokens start in column 4, exactly 2^16 lines apart.
+        let source = "@M(a/*" + String.fromUtf8(Array<UInt8>(65536, repeat: b'\n')) + "*/ b)"
+        let parser = Parser(source, host.diag, host.sm)
+        let node = (parser.ParseExpr() as MacroExpandExpr).getOrThrow()
+        let args = node.invocation.args
+        @Assert(args.size, 2)
+        @Assert(args[1].Begin().line - args[0].Begin().line, 65536)
+        let tokens = node.invocation.newTokens
+        tokens.add(args[0])
+        tokens.add(args[1])
+        RefreshNewTokensPos(node, host.sm, host)
+        for (i in 0..2) {
+            @Expect(node.GetMacroCallNewPos(args[i].Begin()).column, tokens[i].Begin().column)
+        }
+    }
+
+    @TestCase
+    func expandedOriginsRemainDistinctAcrossWideColumns(): Unit {
+        let host = WorkerTestHost()
+        let node = MacroExpandExpr()
+        node.begin = host.pos
+        let first = Position(2, 2, 1)
+        let second = Position(2, 3, 65537)
+        let tokens = node.invocation.newTokens
+        tokens.add(Token(TokenKind.IDENTIFIER, "x", first, first + 1))
+        tokens.add(Token(TokenKind.IDENTIFIER, "y", second, second + 1))
+        RefreshNewTokensPos(node, host.sm, host)
+        @Expect(node.invocation.origin2newPosMap.size, 3)
+    }
+
+    @TestCase
+    func debugPositionsDistinguishAdjacentTokensFromDifferentFiles(): Unit {
+        let host = WorkerTestHost()
+        host.options.displayLineInfo = true
+        let node = MacroExpandExpr()
+        node.begin = host.pos
+        let first = Position(2, 7, 3)
+        let second = Position(3, 7, 4)
+        let tokens = node.invocation.newTokens
+        tokens.add(Token(TokenKind.IDENTIFIER, "x", first, first + 1))
+        tokens.add(Token(TokenKind.IDENTIFIER, "y", second, second + 1))
+        RefreshNewTokensPos(node, host.sm, host)
+        @Expect(node.GetDebugPos(tokens[1].Begin()).CompareFileLineCol(second), 0)
+    }
+
+    @TestCase
+    func currentFileMacroPositionsPreserveWideLines(): Unit {
+        let host = WorkerTestHost()
+        let source = "a" + String.fromUtf8(Array<UInt8>(65536, repeat: b'\n')) + "b"
+        let fileID = host.sm.AddSource("long.cj", source)
+        let node = MacroExpandExpr()
+        node.begin = Position(fileID, 1, 1)
+        let file = File()
+        file.macroCallPosBase = Position(42, 5, 1)
+        node.curFile = file
+        let info = node.invocation.macroCallDiagInfo
+        info.macroCallBegin = node.begin
+        let last = Position(fileID, 65537, 1)
+        node.invocation.newTokensStr = "a b"
+        node.invocation.newTokens.add(Token(TokenKind.IDENTIFIER, "a", node.begin, node.begin + 1))
+        node.invocation.newTokens.add(Token(TokenKind.IDENTIFIER, "b", last, last + 1))
+        RefreshTokensPosMap(node, host.sm, host)
+        @Assert(info.isCurFile)
+        @Expect(info.MapPos(node.begin).column, 1)
+        @Expect(info.MapPos(last).column, 3)
+        @Expect(info.MapPos(last + 1, isLowerBound: true).column, 4)
+    }
+
+    @TestCase
+    func escapesAreLocalToTheirSourceFile(): Unit {
+        let at = Position(2, 7, 4)
+        let tokens = ArrayList<Token>([Token(TokenKind.AT, "@", at, at + 1), Token(TokenKind.IDENTIFIER, "M")])
+        let escapes = ArrayList<Position>([Position(1, 7, 4)])
+        @Expect(hasMacroCallToEval("app", tokens, 0, escapes, false, false, false))
+        escapes.add(at)
+        @Expect(!hasMacroCallToEval("app", tokens, 0, escapes, false, false, false))
+    }
+
+    @TestCase
+    func syntheticArgumentsAdvanceAfterEachToken(): Unit {
+        let tokens = ArrayList<Token>([Token(TokenKind.IDENTIFIER, "xx"), Token(TokenKind.IDENTIFIER, "yy")])
+        let copy = refreshTokensPosForMacroArgCheck(tokens, Position(1, 1, 10), SourceManager())
+        @Expect(copy[1].Begin().column, copy[0].End().column + 1)
+    }
+
+    @TestCase
+    func argumentAfterMultilineCommentStartsOnItsEndLine(): Unit {
+        let end = Position(1, 2, 3)
+        let tokens = ArrayList<Token>([Token(TokenKind.COMMENT, "/*\n*/", Position(1, 1, 1), end),
+            Token(TokenKind.IDENTIFIER, "next")])
+        let copy = refreshTokensPosForMacroArgCheck(tokens, Position(1, 1, 1), SourceManager())
+        @Expect(copy[1].Begin().line, end.line)
+        @Expect(copy[1].Begin().column, end.column + 1)
+    }
+
+    @TestCase
+    func rawStringDelimiterMustFitWireField(): Unit {
+        var token = Token(TokenKind.MULTILINE_RAW_STRING, "x")
+        token.delimiterNum = 65536u32
+        @ExpectThrows[IllegalArgumentException](TokenSerialization.GetTokensBytes(ArrayList<Token>([token])))
+    }
+
+    @TestCase
     func macroPositionsCheckWireBoundsBeforeNarrowing(): Unit {
         let writer = NodeWriter(MacroExpandExpr())
         let low = Int64(Int32.Min)

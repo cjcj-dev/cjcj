@@ -6,6 +6,16 @@ import std.unittest.testmacro.*
 
 @Test
 class UnicodeTest {
+    @TestCase
+    func asciiPredicatesUseTheWholeScalar(): Unit {
+        @Expect(!IsASCIIIdStart(0x2665u32))
+        @Expect(!IsASCIIIdContinue(0x2665u32))
+        @Expect(!IsCangjieIdentifier("♥", false))
+        @Expect(!IsCangjieIdentifier("a♥", false))
+        @Expect(IsCangjieIdentifier("变量_1", false))
+        @Expect(IsCangjieIdentifier("e9", false))
+    }
+
     // C++ anchor: cangjie_compiler/unittests/Utils/UnicodeTest/UnicodeTest.cpp:16 TEST(UnicodeTest, NfcQuickCheck)
     @TestCase
     func nfcQuickCheck(): Unit {

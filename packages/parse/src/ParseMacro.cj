@@ -490,10 +490,10 @@ extend Parser {
 
     private func PopulateMacroOriginPositions(invocation: MacroInvocation): Unit {
         for (attrToken in invocation.attrs) {
-            invocation.macroCallDiagInfo.originPosMap.put(attrToken.Begin().Hash32(), attrToken.Begin())
+            invocation.macroCallDiagInfo.originPosMap.put(attrToken.Begin(), attrToken.Begin())
         }
         for (argToken in invocation.args) {
-            invocation.macroCallDiagInfo.originPosMap.put(argToken.Begin().Hash32(), argToken.Begin())
+            invocation.macroCallDiagInfo.originPosMap.put(argToken.Begin(), argToken.Begin())
             if (argToken.kind == TokenKind.STRING_LITERAL || argToken.kind == TokenKind.MULTILINE_STRING) {
                 ParseInterplationString2OriginPosMap(argToken, invocation)
             }
@@ -523,7 +523,7 @@ extend Parser {
                     var begin = token.Begin()
                     begin.isCurFile = strToken.Begin().isCurFile
                     token.SetValuePos(token.Value(), begin, token.End())
-                    invocation.macroCallDiagInfo.originPosMap.put(token.Begin().Hash32(), begin)
+                    invocation.macroCallDiagInfo.originPosMap.put(token.Begin(), begin)
                 }
                 index++
             }
