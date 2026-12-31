@@ -44,6 +44,7 @@ class ArenaDominators {
     // critical edge has other forward predecessors and never qualifies. Back edges
     // are harmless: their sources already lie below `to`.
     func EdgeDominates(from: BlockId, to: BlockId): Bool {
+        if (!Reachable(from) || !Reachable(to)) { return false }
         if (IsEntry(to) || body.ReadBlock(to).flags != 0) { return false }
         var edges = 0
         for (i in 0..body.ReadBlock(to).predLen) {

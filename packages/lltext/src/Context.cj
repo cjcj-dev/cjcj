@@ -456,13 +456,15 @@ public class LLContext <: LLObj {
     // Specialized nodes are uniqued by their complete field list.
     public func DINode(tag: String, isDistinct: Bool, fields: Array<LLField>): LLMD {
         let sb = StringBuilder()
-        sb.append(tag)
+        // The prefix separates these keys from MDNode tuples. Names and raw
+        // text can themselves contain delimiters or look like node handles.
+        sb.append("DI${tag.size}:${tag}")
         for (f in fields) {
-            sb.append("|${f.key}=")
+            sb.append("${f.key.size}:${f.key}")
             if (let Some(m) <- f.md) {
-                sb.append("!${LLHandles.Of(m)}")
+                sb.append("M${LLHandles.Of(m)}|")
             } else {
-                sb.append(f.text)
+                sb.append("T${f.text.size}:${f.text}")
             }
         }
         let key = sb.toString()

@@ -6,6 +6,26 @@ import std.unittest.testmacro.*
 
 @Test
 class ArenaRangeBitsTest {
+    @TestCase
+    func refinedJoinPreservesEffectiveBitsInEveryOrder(): Unit {
+        let num = ArenaNumber(6) // UInt8
+        let inputs = [ArenaInterval(0, 0), ArenaInterval(1, 1), ArenaInterval(4, 4)]
+        func join(a: ArenaInterval, b: ArenaInterval): ArenaInterval {
+            ArenaJoinFact(num, a, b, true, false)[0]
+        }
+        for (i in 0..3) {
+            for (j in 0..3) {
+                if (i == j) { continue }
+                let a = inputs[i]
+                let b = inputs[j]
+                let c = inputs[3 - i - j]
+                let left = join(join(a, b), c)
+                @Expect(left.Same(join(a, join(b, c))))
+                @Expect(left.Same(ArenaInterval(0, 4, 5)))
+            }
+        }
+    }
+
     // acc = seed; while (flag) { acc = acc & (value & low) }. Returns the type,
     // acc at the loop header, and the reduction result inside the loop.
     private func Reduction(kind: TypeKind, seed: UInt64, low: UInt64): (ArenaNumber, ArenaInterval, ArenaInterval) {

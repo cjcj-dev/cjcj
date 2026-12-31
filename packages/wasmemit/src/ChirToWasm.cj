@@ -162,6 +162,11 @@ private func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool)
     return (needPrint, needPanic)
 }
 
+func blockTargetIndex(body: ChirBodyReader, blkValId: ValId, blockIdxMap: HashMap<BlockId, Int32>): Int32 {
+    let bid = body.ReadValue(blkValId).meta
+    return blockIdxMap.get(bid) ?? throw IllegalArgumentException("Missing CHIR successor block ${bid} in Wasm dispatcher")
+}
+
 private class ChirWasmEmitter {
     private let pkg: ChirArenaWirePackage
     private let types: ChirTypeReader
@@ -202,10 +207,19 @@ private class ChirWasmEmitter {
             funcTableSlot[fid] = slot
             return slot
         }
-        return 0u32
+        throw IllegalArgumentException("No Wasm function table entry for undefined CHIR function ${fid}")
     }
 
     func Run(): WasmEmitResult {
+        try {
+            return emitModule()
+        } catch (e: IllegalArgumentException) {
+            errors.add(e.message)
+            return WasmEmitResult(false, Array<UInt8>(), mod.exportNames(), errors.toArray())
+        }
+    }
+
+    private func emitModule(): WasmEmitResult {
         // Assign type IDs to every nominal definition, collect subtype hierarchy (W4),
         // and compute enum payload capacities (W3).
         for (defId in pkg.definitions) {
@@ -501,16 +515,6 @@ private class ChirWasmEmitter {
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 => 64
             case _ => 0
         }
-    }
-
-    @OverflowWrapping
-    private func i32Bits(v: Int64): Int32 {
-        return Int32(v)
-    }
-
-    @OverflowWrapping
-    private func i32Bits(v: UInt32): Int32 {
-        return Int32(v)
     }
 
     private func intBoundsI64(id: ChirTypeId): (Int64, Int64) {
@@ -1016,6 +1020,10 @@ private class ChirWasmEmitter {
         let (_, retWasmTypes) = wasmSignatureOf(frow.signature)
         let rootId = body.RootGroup()
         let root = body.ReadGroup(rootId)
+        if (root.paramLen != f.paramCount) {
+            errors.add("CHIR function ${fid} has root arity ${root.paramLen}, expected ${f.paramCount}")
+            return
+        }
 
         // Map CHIR ValId -> Wasm local index
         let valToLocal = HashMap<ValId, UInt32>()
@@ -1084,7 +1092,7 @@ private class ChirWasmEmitter {
                         }
                     case 4u8 => // ARENA_FUNCTION
                         let slot = tableSlotOf(vrow.meta)
-                        f.i32Const(Int32(slot))
+                        f.i32Const(i32Bits(slot))
                     case _ =>
                         if (let Some(lIdx) <- valToLocal.get(vid)) {
                             f.localGet(lIdx)
@@ -1175,11 +1183,6 @@ private class ChirWasmEmitter {
             case _ => // UNIT / other
                 f.i32Const(0)
         }
-    }
-
-    private func blockTargetIndex(body: ChirBodyReader, blkValId: ValId, blockIdxMap: HashMap<BlockId, Int32>): Int32 {
-        let bid = body.ReadValue(blkValId).meta
-        return blockIdxMap.get(bid) ?? 0
     }
 
     private func emitTerminator(

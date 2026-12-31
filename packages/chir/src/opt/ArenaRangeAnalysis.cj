@@ -120,8 +120,9 @@ struct ArenaNumber {
 // once per bit of the width, instead of the O(1) bound interval widening gives.
 func ArenaJoinFact(num: ArenaNumber, old: ArenaInterval, rhs: ArenaInterval, refine: Bool,
     widen: Bool): (ArenaInterval, Bool) {
-    let joinsBits = refine && num.width > 1 &&
-        (old.possibleBits != UInt64.Max || rhs.possibleBits != UInt64.Max || (old.Single() && rhs.Single()))
+    // Normalize can drop a redundant mask. The bounds still constrain the
+    // possible bits, even when neither input has an explicit mask.
+    let joinsBits = refine && num.width > 1
     let oldBits = if (joinsBits) { num.PossibleBits(old) } else { UInt64.Max }
     let possibleBits = if (joinsBits) { oldBits | num.PossibleBits(rhs) } else { UInt64.Max }
     if (rhs.lo >= old.lo && rhs.hi <= old.hi && possibleBits == oldBits) { return (old, false) }
