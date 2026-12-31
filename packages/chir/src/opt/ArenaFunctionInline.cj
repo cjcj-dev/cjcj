@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.OptRemarks
 import std.collection.*
 import std.sort.sort
 import cjcj::option.{OptimizationLevel, enumIndex}
@@ -398,7 +399,9 @@ public class ArenaFunctionInline {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return (false, false) }
         let value = body.Operand(expr, 0)
-        if (ArenaValueTag(value) != ARENA_FUNCTION) { return (false, false) }
+        if (ArenaValueTag(value) != ARENA_FUNCTION) {
+            return InlineMiss(body, expr, ARENA_INVALID_ID)
+        }
         let target = body.ReadValue(value).meta
         if (target == body.FunctionId() || graph.IsDirectRecursive(target)) {
             RecordFallback(body, target, expr, ArenaInlineFallbackReason.CYCLE, fallbacks)
@@ -407,28 +410,30 @@ public class ArenaFunctionInline {
         let callee: Option<ChirFuncArena> = if (let Some(bodies) <- waveBodies) {
             if (Int64(target) < bodies.size) { bodies[Int64(target)] } else { None }
         } else { pkg.GetBody(target) }
-        let source = callee ?? return (false, false)
+        let source = callee ?? return InlineMiss(body, expr, target)
         if (waveBodies.isNone() && HasThrowBoundary(target, source)) {
             ArenaSetFuncAttr(pkg.typeArena, target, Attribute.NO_INLINE)
-            return (false, false)
+            return InlineMiss(body, expr, target)
         }
         let types = pkg.typeArena
         let row = types.ReadFunction(target)
-        if (row.signature == ARENA_INVALID_ID || Blacklisted(types, row)) { return (false, false) }
+        if (row.signature == ARENA_INVALID_ID || Blacklisted(types, row)) { return InlineMiss(body, expr, target) }
         let parent = body.ReadBlock(body.ReadLink(expr).parent)
         if (parent.lastExpr != ARENA_INVALID_ID &&
-            ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION) { return (false, false) }
+            ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION) { return InlineMiss(body, expr, target) }
         let largeBlock = parent.exprCount >= 10000
-        if (largeBlock && !FitsInlineSize(source, 8, countDebug: false)) { return (false, false) }
+        if (largeBlock && !FitsInlineSize(source, 8, countDebug: false)) {
+            return InlineMiss(body, expr, target, reason: "too-large")
+        }
         let arrayInitializer = ArenaOptFunctionNamed(types, row, "std.core", "", "arrayInitByFunction")
         // Preserve the constant-return pattern before substituting the callback into the helper loop.
         if (arrayInitializer && arrayInitUnit != ARENA_INVALID_ID &&
             ArenaSmallOpts.RewriteConstantArrayLambda(body, expr, arrayInitUnit, freshIntegerOnly: true)) {
             if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
-            RecordChange(body, target, localEffects)
+            RecordChange(body, expr, target, localEffects)
             return (true, false)
         }
-        if (arrayInitializer && !HasDirectCallback(source, body, expr)) { return (false, false) }
+        if (arrayInitializer && !HasDirectCallback(source, body, expr)) { return InlineMiss(body, expr, target) }
         let optimizeSize = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.Os)
         let unlimited = force || forced.contains(target) || Whitelisted(source, row) ||
             (!optimizeSize && FitsInlineSize(source, if (frozen.contains(target)) { 16 } else { 8 }, countDebug: false))
@@ -452,24 +457,38 @@ public class ArenaFunctionInline {
             }
         }
         let root = source.RootGroup()
-        if (root == ARENA_INVALID_ID) { return (false, false) }
+        if (root == ARENA_INVALID_ID) { return InlineMiss(body, expr, target) }
         let group = source.ReadGroup(root)
-        if (group.entry == ARENA_INVALID_ID) { return (false, false) }
-        if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return (false, false) }
+        if (group.entry == ARENA_INVALID_ID) { return InlineMiss(body, expr, target) }
+        if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return InlineMiss(body, expr, target) }
         let expansion = ArenaInlineExpansion(types, body, expr, source, concreteTypes)
-        if (!expansion.Prepare()) { return (false, false) }
-        if (largeBlock && !expansion.CanInlineStraightLine()) { return (false, false) }
+        if (!expansion.Prepare()) { return InlineMiss(body, expr, target) }
+        if (largeBlock && !expansion.CanInlineStraightLine()) { return InlineMiss(body, expr, target) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run(straightLine: largeBlock)
         if (fuelLimited) {
             if (let Some(controller) <- fuel) { controller.Spend(inlineCost) }
         }
-        RecordChange(body, target, localEffects)
+        RecordChange(body, expr, target, localEffects)
         return (true, !unlimited)
+    }
+
+    private func InlineMiss(body: ChirFuncArena, expr: ExprId, target: FuncId,
+        reason!: String = "non-inlineable"): (Bool, Bool) {
+        ArenaCallRemark(body, expr, target, "inline", false, reason)
+        return (false, false)
     }
 
     private func RecordFallback(body: ChirFuncArena, target: FuncId, expr: ExprId,
         reason: ArenaInlineFallbackReason, fallbacks: Option<ArrayList<ArenaInlineFallback>>): Unit {
+        if (OptRemarks.IsEnabled()) {
+            let code = match (reason) {
+                case ArenaInlineFallbackReason.CYCLE => "recursive"
+                case ArenaInlineFallbackReason.TOO_LARGE => "too-large"
+                case ArenaInlineFallbackReason.FUEL_EXHAUSTED => "fuel-exhausted"
+            }
+            ArenaCallRemark(body, expr, target, "inline", false, code)
+        }
         if (let Some(entries) <- fallbacks) {
             let types = pkg.typeArena
             for (entry in entries) {
@@ -524,7 +543,9 @@ public class ArenaFunctionInline {
             (if (loop) { LOOP_INLINE_PRIORITY } else { 0i64 }) + max(0i64, 100_000i64 - size)
     }
 
-    private func RecordChange(body: ChirFuncArena, target: FuncId, localEffects: Option<ArenaOptEffectMap>): Unit {
+    private func RecordChange(body: ChirFuncArena, expr: ExprId, target: FuncId,
+        localEffects: Option<ArenaOptEffectMap>): Unit {
+        ArenaCallRemark(body, expr, target, "inline", true, "inlined")
         if (let Some(local) <- localEffects) {
             local.Record(target, body.FunctionId())
         } else {

@@ -2,6 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
+import cjcj::basic.OptRemarks
 import cjcj::utils.{CORE_PACKAGE_NAME, REF_PACKAGE_NAME, REFLECT_PACKAGE_NAME, STD_LIB_WEAK_REF}
 import std.collection.*
 
@@ -38,6 +39,24 @@ public enum ArenaEscapeState <: Equatable<ArenaEscapeState> {
 public enum ArenaEscapeReason {
     | CallerVisible | CallerRegion | GlobalStorage | CalleeHeap | OpaqueCall | Spawn | Exception
     | Reflection | ClosureCapture | WeakOrFinalizable | DynamicLayout | UnsupportedExpression | AnalysisLimit
+
+    func RemarkCode(): String {
+        match (this) {
+            case CallerVisible => "caller-visible"
+            case CallerRegion => "caller-region"
+            case GlobalStorage => "global-storage"
+            case CalleeHeap => "callee-heap"
+            case OpaqueCall => "opaque-call"
+            case Spawn => "spawn"
+            case Exception => "exception"
+            case Reflection => "reflection"
+            case ClosureCapture => "closure-capture"
+            case WeakOrFinalizable => "weak-or-finalizable"
+            case DynamicLayout => "dynamic-layout"
+            case UnsupportedExpression => "unsupported-expression"
+            case AnalysisLimit => "analysis-limit"
+        }
+    }
 }
 
 public struct ArenaRejectedAllocation {
@@ -164,6 +183,21 @@ public class ArenaEscapeFunctionFacts {
     public func RegionEscape(value: ValId): Bool { regions[Index(value) ?? return false] }
     public func NonEscapingAllocations(): Array<ValId> { candidates.clone() }
     public func RejectedCandidates(): Array<ArenaRejectedAllocation> { rejected.clone() }
+
+    // Report the CHIR placement decision, before any later scalar replacement or lowering.
+    func ReportEscape(body: ChirFuncArena): Unit {
+        if (candidates.isEmpty() && rejected.isEmpty()) { return }
+        let name = ArenaRemarkName(body.Types(), body.FunctionId())
+        for (value in candidates) {
+            let local = !RegionEscape(value) && LocalMode(value) == CHIRMode.NONE
+            OptRemarks.Record("escape", local, name, if (local) { "stack-promoted" } else { "region-managed" },
+                "allocation=${body.ReadValue(value).defExpr}")
+        }
+        for (item in rejected) {
+            let reason = if (item.state.IsNoEscape()) { "unsupported-layout" } else { "escaped" }
+            OptRemarks.Record("escape", false, name, reason, "allocation=${item.expr} cause=${item.reason.RemarkCode()}")
+        }
+    }
 }
 
 // Recompute these facts after IR changes. The snapshots use the IDs of the
@@ -173,7 +207,9 @@ public class ArenaEscapeAnalysis {
     private init() {}
 
     public static func AnalyzeFunction(body: ChirFuncArena): ArenaEscapeFunctionFacts {
-        ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
+        let facts = ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
+        if (OptRemarks.IsEnabled()) { facts.ReportEscape(body) }
+        return facts
     }
 
     // With jobs > 1, components are scheduled by call depth. A function's facts
@@ -216,6 +252,10 @@ public class ArenaEscapeAnalysis {
         }
         for (bucket in buckets) {
             analysis.AnalyzeLevel(calls, bucket, componentOf, summaries, workers)
+        }
+        // Only the converged (or widened) summaries are observable.
+        if (OptRemarks.IsEnabled()) {
+            for ((id, facts) in analysis.functions) { facts.ReportEscape(bodies[Int64(id)].getOrThrow()) }
         }
         return analysis
     }

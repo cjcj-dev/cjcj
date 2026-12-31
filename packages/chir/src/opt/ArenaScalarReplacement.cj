@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.OptRemarks
 import cjcj::utils.CORE_PACKAGE_NAME
 import std.collection.*
 import std.convert.*
@@ -107,6 +108,13 @@ public class ArenaScalarReplacement {
         analysis!: Option<ArenaEscapeAnalysis> = None): Int64 {
         let root = body.RootGroup()
         if (root == ARENA_INVALID_ID) { return 0 }
+        if (!acrossCFG && OptRemarks.IsEnabled()) {
+            for (item in facts.RejectedCandidates()) {
+                let reason = if (item.state.IsNoEscape()) { "unsupported-layout" } else { "escapes" }
+                OptRemarks.Record("sroa", false, ArenaRemarkName(body.Types(), body.FunctionId()), reason,
+                    "allocation=${item.expr} cause=${item.reason.RemarkCode()}")
+            }
+        }
         let candidates = facts.NonEscapingAllocations()
         if (candidates.isEmpty()) { return 0 }
         let fn = body.Types().ReadFunction(body.FunctionId())
@@ -123,15 +131,26 @@ public class ArenaScalarReplacement {
         for (value in candidates) {
             // Escape analysis also checks fixed layout, weak references and
             // inherited finalizers. Keep region-managed storage in CHIR.
-            if (facts.RegionEscape(value) || facts.LocalMode(value) != CHIRMode.NONE) { continue }
+            if (facts.RegionEscape(value) || facts.LocalMode(value) != CHIRMode.NONE) {
+                if (!acrossCFG && OptRemarks.IsEnabled()) {
+                    OptRemarks.Record("sroa", false, ArenaRemarkName(body.Types(), body.FunctionId()),
+                        "region-managed", "allocation=${body.ReadValue(value).defExpr}")
+                }
+                continue
+            }
             if (acrossCFG) {
                 if (scalarizer.RewriteCFG(value)) { changed++ }
+                else if (OptRemarks.IsEnabled()) { scalarizer.ReportMiss(value) }
                 continue
             }
             let plan = scalarizer.Plan(value) ?? continue
             if (changed == 0) { body.Unfreeze() }
             for ((expr, source) in plan where source != ARENA_INVALID_ID) {
                 body.ReplaceUses(body.ReadExpr(expr).result, source)
+            }
+            if (OptRemarks.IsEnabled()) {
+                OptRemarks.Record("sroa", true, ArenaRemarkName(body.Types(), body.FunctionId()),
+                    "scalar-replaced", "allocation=${plan[0][0]} linear")
             }
             for (i in 0..plan.size) { body.RemoveExpr(plan[plan.size - 1 - i][0]) }
             changed++
@@ -144,6 +163,23 @@ public class ArenaScalarReplacement {
 private class ArenaFieldScalarizer {
     var slotBudget: Int64 = ARENA_SROA_MIN_CFG_SLOT_BUDGET
     private var addedSlots: Int64 = 0
+    private var bloatGuard = false
+
+    // A failed linear attempt may still succeed across the CFG. Report only the final miss.
+    func ReportMiss(value: ValId): Unit {
+        let alloc = body.ReadValue(value).defExpr
+        if (alloc == ARENA_INVALID_ID || body.IsDeleted(alloc)) { return }
+        var reason = "unsupported-use"
+        if (bloatGuard) {
+            reason = "bloat-guard"
+            bloatGuard = false
+        } else if (ArenaKind(body, alloc) == ExprKind.ALLOCATE) {
+            let ty = ArenaPayloadType(body, alloc)
+            if (!IsClass(types, ty) && !IsStruct(types, ty) && !IsTuple(types, ty)) { reason = "non-struct" }
+        }
+        OptRemarks.Record("sroa", false, ArenaRemarkName(types, body.FunctionId()), reason, "allocation=${alloc}")
+    }
+
     private let body: ChirFuncArena
     private let types: ChirTypeReader
     private let root: GroupId
@@ -323,7 +359,10 @@ private class ArenaFieldScalarizer {
             types.TypeArgument(arrayTy, 0) != elem || !ArenaIsScalarType(types, elem) ||
             body.OperandCount(alloc) != 1) { return None }
         let length = ArenaArrayConstant(body, body.Operand(alloc, 0)) ?? return None
-        if (length > UInt64(ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION)) { return None }
+        if (length > UInt64(ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION)) {
+            if (acrossCFG && OptRemarks.IsEnabled()) { bloatGuard = true }
+            return None
+        }
         let accesses = ArrayList<(ExprId, String)>()
         for (i in 0..body.ReadValue(value).userLen) {
             let expr = body.User(value, i)
@@ -433,7 +472,10 @@ private class ArenaFieldScalarizer {
         var width = 0i64
         for ((_, w) in slotWidths) { width += w }
         if (width > ARENA_SROA_MAX_CFG_SLOTS_PER_ALLOCATION ||
-            addedSlots + width > slotBudget) { return false }
+            addedSlots + width > slotBudget) {
+            if (OptRemarks.IsEnabled()) { bloatGuard = true }
+            return false
+        }
         addedSlots += width
 
         body.Unfreeze()
@@ -489,6 +531,10 @@ private class ArenaFieldScalarizer {
             if (path.isEmpty()) { body.RemoveExpr(expr) }
         }
         body.RemoveExpr(alloc)
+        if (OptRemarks.IsEnabled()) {
+            OptRemarks.Record("sroa", true, ArenaRemarkName(types, body.FunctionId()),
+                "scalar-replaced", "allocation=${alloc} slots=${width}")
+        }
         return true
     }
 
@@ -614,6 +660,11 @@ private class ArenaFieldScalarizer {
         return (initializedPaths, wholeMembers)
     }
 
+    private func TooWide(): Option<Int64> {
+        if (OptRemarks.IsEnabled()) { bloatGuard = true }
+        return None
+    }
+
     private func CompositeSlotWidth(ty: ChirTypeId, depth: Int64): Option<Int64> {
         if (ty == ARENA_INVALID_ID || types.ReadType(ty).modal != 0 || IsGenericRelated(types, ty)) {
             return None
@@ -628,7 +679,7 @@ private class ArenaFieldScalarizer {
             var total = 0i64
             for (i in 0..len) {
                 total += CompositeSlotWidth(types.TypeArgument(ty, i), depth - 1) ?? return None
-                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
+                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return TooWide() }
             }
             return Some(if (total == 0) { 1 } else { total })
         }
@@ -643,7 +694,7 @@ private class ArenaFieldScalarizer {
             for (i in 0..owner.def.members.len) {
                 let memberTy = owner.MemberType(i) ?? return None
                 total += CompositeSlotWidth(memberTy, depth - 1) ?? return None
-                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
+                if (total > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return TooWide() }
             }
             return Some(if (total == 0) { 1 } else { total })
         }
@@ -659,7 +710,7 @@ private class ArenaFieldScalarizer {
                     let rawPayload = types.DeclarationIdAt(ctor.payloadTypes, j)
                     let payloadTy = owner.Resolve(rawPayload) ?? return None
                     ctorWidth += CompositeSlotWidth(payloadTy, depth - 1) ?? return None
-                    if (ctorWidth > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return None }
+                    if (ctorWidth > ARENA_SROA_MAX_COMPOSITE_WIDTH) { return TooWide() }
                 }
                 if (ctorWidth > maxPayload) { maxPayload = ctorWidth }
             }

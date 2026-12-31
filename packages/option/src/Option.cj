@@ -411,6 +411,10 @@ public open class GlobalOptions <: Option {
     // --time-trace[=<path>]: Chrome Trace Event Format spans of each compilation phase.
     public var enableTimeTrace: Bool = false
     public var timeTracePath: String = ""
+    public var enableOptRemarks: Bool = false
+    public var optRemarksPath: String = ""
+    // An unspecified format selects text on stderr and JSON for files.
+    public var optRemarksFormat: String = ""
     public var enableMemoryCollect: Bool = false
     public var linkStaticStd: CoreOption<Bool> = None
     public var ltoMod: LTOMode = LTOMode.NO_LTO
@@ -649,6 +653,9 @@ public open class GlobalOptions <: Option {
         enableTimer = other.enableTimer
         enableTimeTrace = other.enableTimeTrace
         timeTracePath = other.timeTracePath
+        enableOptRemarks = other.enableOptRemarks
+        optRemarksPath = other.optRemarksPath
+        optRemarksFormat = other.optRemarksFormat
         enableMemoryCollect = other.enableMemoryCollect
         linkStaticStd = other.linkStaticStd
         ltoMod = other.ltoMod

@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.OptRemarks
 import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 import std.sort.sort
@@ -962,6 +963,10 @@ public class ArenaDevirtualization {
                             }
                         }
                         GuardDispatch(body, expr, targets, arms, exhaustive: exhaustive)
+                        if (OptRemarks.IsEnabled()) {
+                            OptRemarks.Record("devirt", true, ArenaRemarkName(types, body.FunctionId()),
+                                "guarded", "targets=${targets.size} site=${expr}")
+                        }
                     }
                     if (!arms.isEmpty()) {
                         edits.add(all: arms)
@@ -1240,6 +1245,18 @@ public class ArenaDevirtualization {
             if (let Some(edit) <- ResolveCall(body, expr, facts, arrayTypes, tables, closedWorld, packageName,
                 subtypes, scratch)) {
                 edits.add(edit)
+                if (OptRemarks.IsEnabled()) {
+                    ArenaCallRemark(body, expr, body.ReadValue(body.Operand(edit, 0)).meta, "devirt", true, "direct-call")
+                }
+            } else if (OptRemarks.IsEnabled()) {
+                // PossibleTargets starts with the fallback declaration, which may be abstract.
+                let targets = tables.PossibleTargets(body, expr)
+                var reason = "unknown-receiver"
+                for (i in 2..targets.size where targets[i] != targets[1]) {
+                    reason = "multiple-targets"
+                    break
+                }
+                ArenaCallRemark(body, expr, targets[0], "devirt", false, reason)
             }
         }
         if (!edits.isEmpty() && !body.hasProvisionalIds) { VerifyEdits(body) }

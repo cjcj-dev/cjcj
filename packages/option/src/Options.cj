@@ -15,7 +15,7 @@ internal enum OptionValueKind {
     | NoValues | BackendValue | WarnGroup | DiagnosticValue | EmitChirPhase | ChirMode | SimpleOnOffMode
     | IntegerOverflowMode | SanitizerType | StackTraceFormat | OutputTypeList | CompileTargetList
     | LtoMode | LtoStaticlibFormatValue | BchirPrintMode | MockMode
-    | RuntimeABIValue | LangValue
+    | RuntimeABIValue | LangValue | OptRemarksFormat
 }
 
 private func optionValues(kind: OptionValueKind): Array<OptionValue> {
@@ -36,6 +36,10 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
             value("interpreter", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
             value("apilevel-check", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
             value("unexpected-cfg", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE])
+        ]
+        case OptionValueKind.OptRemarksFormat => [
+            value("text", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
+            value("json", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.DiagnosticValue => [
             value("json", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
@@ -290,6 +294,12 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
         OptionDefinition("--fwhole-program-devirt", ID.WPD, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Enable closed-world ThinLTO whole-program devirtualization for classes and interfaces (requires '--lto=thin')",
             alias: "--wpd"),
+        OptionDefinition("--opt-remarks", ID.OPT_REMARKS, Kind.FLAG_WITH_ARG, Backend.ALL,
+            OptionGroups.GlobalVisibleStable, "Report CHIR optimization decisions as text on stderr or use --opt-remarks=<path> to write a JSON file",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--opt-remarks-format", ID.OPT_REMARKS_FORMAT, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalVisibleStable, "Set the output format for --opt-remarks. Available formats: ",
+            values: OptionValueKind.OptRemarksFormat, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--time-trace", ID.TIME_TRACE, Kind.FLAG_WITH_ARG, Backend.ALL,
             OptionGroups.GlobalVisibleStable, "Write per-phase compilation spans as Chrome Trace Event JSON. --time-trace=<path> sets the file (default: cjc-time-trace.json)",
             occurrence: Occurrence.SINGLE_OCCURRENCE),

@@ -200,6 +200,8 @@ private func optionHelpTranslations(): HashMap<String, String> {
     map["User defined condition to compile"] = "用户定义的编译条件"
     map["Well-formedness check for CHIR. Candidate modes: "] = "好吧，-f 或 CHIR 的医疗检查。候选模式："
     map["Write memory usage of all phases to <package>.mem.prof in the output directory"] = "将所有阶段的内存使用情况写入输出目录中的<package>.mem.prof"
+    map["Report CHIR optimization decisions as text on stderr or use --opt-remarks=<path> to write a JSON file"] = "将 CHIR 优化决策以文本形式输出到标准错误流，或使用 --opt-remarks=<path> 写入 JSON 文件"
+    map["Set the output format for --opt-remarks. Available formats: "] = "设置 --opt-remarks 的输出格式。可选格式："
     map["Write per-phase compilation spans as Chrome Trace Event JSON. --time-trace=<path> sets the file (default: cjc-time-trace.json)"] = "将 per-phase 编译范围编写为 Chrome 跟踪事件 JSON。 --time-trace=<path> 设置文件（默认：cjc-time-trace.json）"
     map["Write time spent of all phases to <package>.time.prof in the output directory"] = "将所有阶段花费的时间写入输出目录中的<package>.time.prof"
     map["after chir2bchir"] = "在 chir2bchir 之后"

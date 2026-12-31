@@ -3,6 +3,7 @@ package cjcj::frontend_tool
 import std.collection.*
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagKindRefactor
+import cjcj::basic.OptRemarks
 import cjcj::basic.PrintVersion
 import cjcj::basic.WriteError
 import cjcj::frontend.*
@@ -246,6 +247,19 @@ private func CreateCompilerInstance(invocation: CompilerInvocation, diag: Diagno
 }
 
 private func ExecuteCompile(instance: DefaultCompilerInstance): Bool {
+    let opts = instance.invocation.globalOptions
+    if (!opts.enableOptRemarks) { return CompileInputs(instance) }
+    // Both cjc and cjc-frontend run here. Keep remarks scoped to one invocation.
+    OptRemarks.Enable(opts.optRemarksPath, format: opts.optRemarksFormat)
+    try {
+        return CompileInputs(instance)
+    } finally {
+        OptRemarks.Flush()
+        OptRemarks.Reset()
+    }
+}
+
+private func CompileInputs(instance: DefaultCompilerInstance): Bool {
     let opts = instance.invocation.frontendOptions
     let globalOptions = instance.invocation.globalOptions
     let isEmitCHIR = globalOptions.IsEmitCHIREnable()

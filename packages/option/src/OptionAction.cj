@@ -201,6 +201,15 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         return handled()
     }
     if (id == ID.PROFILE_COMPILE_TIME) { opts.enableTimer = true; return handled() }
+    if (id == ID.OPT_REMARKS) {
+        opts.enableOptRemarks = true
+        opts.optRemarksPath = arg.value
+        return handled()
+    }
+    if (id == ID.OPT_REMARKS_FORMAT) {
+        opts.optRemarksFormat = arg.value
+        return handled()
+    }
     if (id == ID.TIME_TRACE) {
         opts.enableTimeTrace = true
         opts.timeTracePath = if (arg.value.isEmpty()) { "cjc-time-trace.json" } else { arg.value }

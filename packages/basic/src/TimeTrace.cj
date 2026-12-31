@@ -8,12 +8,12 @@ import std.sync.*
 import std.time.*
 
 @When[os != "JS"]
-private func timeTraceWriteBytes(path: String, bytes: Array<UInt8>): Unit {
+func WriteTraceBytes(path: String, bytes: Array<UInt8>): Unit {
     File.writeTo(path, bytes)
 }
 
 @When[os == "JS"]
-private func timeTraceWriteBytes(path: String, bytes: Array<UInt8>): Unit {
+func WriteTraceBytes(path: String, bytes: Array<UInt8>): Unit {
     VfsFile.writeTo(path, bytes)
 }
 
@@ -144,7 +144,7 @@ public class TimeTrace {
         if (!enabled.load()) { return false }
         let (path, json) = synchronized(mutex) { (outputPath, EventsToJson(events.toArray())) }
         try {
-            timeTraceWriteBytes(path, json.toArray())
+            WriteTraceBytes(path, json.toArray())
             return true
         } catch (e: Exception) {
             eprintln("warning: failed to write time trace '${path}': ${e.message}")
