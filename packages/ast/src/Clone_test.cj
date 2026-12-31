@@ -25,6 +25,32 @@ class CloneTest {
     }
 
     @TestCase
+    func clonePreservesIndependentEntryFlags(): Unit {
+        let decl = FuncDecl()
+        for (mainEntry in [true, false]) {
+            decl.isMainInvoke = mainEntry
+            decl.isTestEntry = !mainEntry
+            let cloned = (ASTCloner.Clone(decl) as FuncDecl).getOrThrow()
+            @Expect(cloned.isMainInvoke, mainEntry)
+            @Expect(cloned.isTestEntry, !mainEntry)
+        }
+    }
+
+    @TestCase
+    func cloneKeepsUnexpandedMacroParameterAndInvocation(): Unit {
+        let params = FuncParamList()
+        let param = MacroExpandParam()
+        param.invocation.outerDeclIdent = "owner"
+        params.params.add(param)
+        let cloned = (ASTCloner.Clone(params) as FuncParamList).getOrThrow()
+        @Assert(cloned.params.size, 1)
+        let macroParam = (cloned.params[0] as MacroExpandParam).getOrThrow()
+        @Expect(!refEq(macroParam.invocation, param.invocation))
+        @Expect(macroParam.invocation.outerDeclIdent, "owner")
+        @Expect(macroParam.invocation.isFuncParam)
+    }
+
+    @TestCase
     func bodyWorkerClonesExpressionAndTypeIntoPrivateSyntax(): Unit {
         let ctx = ASTContext(Package("clone"))
         let expr = RefExpr()

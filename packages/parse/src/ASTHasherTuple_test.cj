@@ -1,5 +1,6 @@
 package cjcj::parse
 
+import cjcj::ast.{ASTModalInfo, ASTMode}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -16,6 +17,59 @@ class ASTHasherTupleTest {
         let source = "public func f<T>(x: T) { x.method() }"
         @Expect(hash(source), hash("\n\n" + source))
         @Expect(hash(source) != hash(source.replace("method", "other")))
+    }
+
+    @TestCase
+    func hashesQuoteTokenContents(): Unit {
+        func quoteHash(name: String): UInt64 {
+            let quoted = QuoteExpr()
+            quoted.exprs.add(TokenPart([Token(TokenKind.IDENTIFIER, name)]))
+            let decl = VarDecl()
+            decl.initializer = quoted
+            ASTHasher.BodyHash(decl)
+        }
+        @Expect(quoteHash("a") != quoteHash("b"))
+    }
+
+    @TestCase
+    func hashesBothCommandPatternAndHandlerBody(): Unit {
+        let decl = VarDecl()
+        let attempt = TryExpr()
+        decl.initializer = attempt
+        let handler = Handler()
+        let command = CommandTypePattern()
+        command.pattern = WildcardPattern()
+        command.types.add(RefType("Read"))
+        handler.commandPattern = command
+        let block = Block()
+        handler.block = block
+        attempt.handlers.add(handler)
+        let before = ASTHasher.BodyHash(decl)
+        command.types[0] = RefType("Send")
+        let changed = ASTHasher.BodyHash(decl)
+        @Expect(before != changed)
+        block.body.add(WildcardExpr())
+        @Expect(changed != ASTHasher.BodyHash(decl))
+    }
+
+    @TestCase
+    func hashesReceiverModeInNestedAndExportedFunctions(): Unit {
+        let params = FuncParamList()
+        let body = FuncBody()
+        body.paramLists.add(params)
+        let fn = FuncDecl()
+        fn.funcBody = body
+        let nested = LambdaExpr()
+        nested.funcBody = body
+        let decl = VarDecl()
+        decl.initializer = nested
+        let pos = Position(1, 1, 1)
+        params.receiverModal = ASTModalInfo(ASTMode.NOT, pos, pos, pos)
+        let signature = ASTHasher.ExportedSignatureHash(fn, 0u64)
+        let before = ASTHasher.BodyHash(decl)
+        params.receiverModal = ASTModalInfo(ASTMode.FULL, pos, pos, pos)
+        @Expect(signature != ASTHasher.ExportedSignatureHash(fn, 0u64))
+        @Expect(before != ASTHasher.BodyHash(decl))
     }
 
     @TestCase

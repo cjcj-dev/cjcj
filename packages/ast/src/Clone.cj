@@ -89,6 +89,8 @@ public func CloneMacroInvocation(source: MacroInvocation): MacroInvocation {
     target.rightParenPos = source.rightParenPos
     for (token in source.newTokens) { target.newTokens.add(token) }
     target.newTokensStr = source.newTokensStr
+    target.isFuncParam = source.isFuncParam
+    target.outerDeclIdent = source.outerDeclIdent
     target.parent = source.parent
     target.scopeKind = source.scopeKind
     target.exprKind = source.exprKind
@@ -591,6 +593,7 @@ public class ASTCloner {
             case ASTKind.PROP_DECL => ClonePropDecl((source as PropDecl).getOrThrow(), visitFunc)
             case ASTKind.VAR_DECL => CloneVarDecl((source as VarDecl).getOrThrow(), visitFunc)
             case ASTKind.FUNC_PARAM => CloneVarDecl((source as VarDecl).getOrThrow(), visitFunc)
+            case ASTKind.MACRO_EXPAND_PARAM => MacroExpandParam()
             case ASTKind.FUNC_DECL => CloneFuncDecl((source as FuncDecl).getOrThrow(), visitFunc)
             case ASTKind.STRUCT_DECL => CloneStructDecl((source as StructDecl).getOrThrow(), visitFunc)
             case ASTKind.CLASS_DECL => CloneClassDecl((source as ClassDecl).getOrThrow(), visitFunc)
@@ -2082,6 +2085,8 @@ public class ASTCloner {
                 dst.isGetter = src.isGetter
                 dst.isInline = src.isInline
                 dst.isWasmJsHandleIntrinsic = src.isWasmJsHandleIntrinsic
+                dst.isMainInvoke = src.isMainInvoke
+                dst.isTestEntry = src.isTestEntry
                 dst.isFastNative = src.isFastNative
                 dst.isReExportedOrRenamed = src.isReExportedOrRenamed
                 dst.isFrozen = src.isFrozen

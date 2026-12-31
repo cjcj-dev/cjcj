@@ -420,8 +420,15 @@ private class ASTHasherImpl {
         SuperHash(funcBody.generic, whatTypeToHash: whatTypeToHash)
     }
 
+    private func HashReceiverModal(list: FuncParamList, whatTypeToHash: Int64): Unit {
+        if (let Some(modal) <- list.receiverModal) {
+            SuperHash(modal.local.WireValue(), whatTypeToHash: whatTypeToHash)
+        }
+    }
+
     private func HashFuncParamList(fpl: FuncParamList, whatTypeToHash!: Int64 = ALL): Unit {
         HashNode(fpl, whatTypeToHash: whatTypeToHash)
+        HashReceiverModal(fpl, whatTypeToHash)
         SuperHash(fpl.params, whatTypeToHash: whatTypeToHash)
         SuperHash(fpl.variadicArgIndex, whatTypeToHash: whatTypeToHash)
         SuperHash(fpl.hasVariableLenArg, whatTypeToHash: whatTypeToHash)
@@ -642,6 +649,7 @@ private class ASTHasherImpl {
     private func HashQuoteExpr(qe: QuoteExpr, whatTypeToHash!: Int64 = ALL): Unit {
         HashExpr(qe, whatTypeToHash: whatTypeToHash)
         SuperHash(qe.quotePos, whatTypeToHash: whatTypeToHash)
+        SuperHash(qe.exprs, whatTypeToHash: whatTypeToHash)
     }
 
     private func HashRangeExpr(re: RangeExpr, whatTypeToHash!: Int64 = ALL): Unit {
@@ -723,6 +731,11 @@ private class ASTHasherImpl {
         SuperHash(te.catchPosVector, whatTypeToHash: whatTypeToHash)
         SuperHash(te.catchBlocks, whatTypeToHash: whatTypeToHash)
         SuperHash(te.catchPatterns, whatTypeToHash: whatTypeToHash)
+        for (handler in te.handlers) {
+            SuperHash(handler.pos, whatTypeToHash: whatTypeToHash)
+            SuperHash(handler.commandPattern, whatTypeToHash: whatTypeToHash)
+            SuperHash(handler.block, whatTypeToHash: whatTypeToHash)
+        }
         SuperHash(te.finallyPos, whatTypeToHash: whatTypeToHash)
         SuperHash(te.finallyBlock, whatTypeToHash: whatTypeToHash)
         SuperHash(te.isDesugaredFromTryWithResources, whatTypeToHash: whatTypeToHash)
@@ -798,6 +811,15 @@ private class ASTHasherImpl {
         SuperHash(etp.colonPos, whatTypeToHash: whatTypeToHash)
         SuperHash(etp.types, whatTypeToHash: whatTypeToHash)
         SuperHash(etp.bitOrPosVector, whatTypeToHash: whatTypeToHash)
+    }
+
+    private func HashCommandTypePattern(ctp: CommandTypePattern, whatTypeToHash!: Int64 = ALL): Unit {
+        HashPattern(ctp, whatTypeToHash: whatTypeToHash)
+        SuperHash(ctp.pattern, whatTypeToHash: whatTypeToHash)
+        SuperHash(ctp.patternPos, whatTypeToHash: whatTypeToHash)
+        SuperHash(ctp.colonPos, whatTypeToHash: whatTypeToHash)
+        SuperHash(ctp.types, whatTypeToHash: whatTypeToHash)
+        SuperHash(ctp.bitOrPosVector, whatTypeToHash: whatTypeToHash)
     }
 
     private func HashTuplePattern(tp: TuplePattern, whatTypeToHash!: Int64 = ALL): Unit {
@@ -993,6 +1015,8 @@ private class ASTHasherImpl {
             case ASTKind.BINARY_EXPR => HashBinaryExpr((node as BinaryExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.BLOCK => HashBlock((node as Block).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.CALL_EXPR => HashCallExpr((node as CallExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
+            case ASTKind.COMMAND_TYPE_PATTERN =>
+                HashCommandTypePattern((node as CommandTypePattern).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.CONST_PATTERN => HashConstPattern((node as ConstPattern).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.CONSTANT_TYPE => HashConstantType((node as ConstantType).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.DO_WHILE_EXPR => HashDoWhileExpr((node as DoWhileExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
@@ -1063,6 +1087,10 @@ private class ASTHasherImpl {
                 HashAsmOperands(gasm.operands, whatTypeToHash)
             case ASTKind.THROW_EXPR => HashThrowExpr((node as ThrowExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TRAIL_CLOSURE_EXPR => HashTrailingClosureExpr((node as TrailingClosureExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
+            case ASTKind.TOKEN_PART =>
+                let part = (node as TokenPart).getOrThrow()
+                HashExpr(part, whatTypeToHash: whatTypeToHash)
+                for (token in part.tokens) { CombineHash(token, whatTypeToHash: whatTypeToHash) }
             case ASTKind.TRY_EXPR => HashTryExpr((node as TryExpr).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TUPLE_LIT => HashTupleLit((node as TupleLit).getOrThrow(), whatTypeToHash: whatTypeToHash)
             case ASTKind.TUPLE_PATTERN => HashTuplePattern((node as TuplePattern).getOrThrow(), whatTypeToHash: whatTypeToHash)
@@ -1258,6 +1286,7 @@ private class ASTHasherImpl {
     }
 
     public func HashBodyOfFuncLike(funcBody: FuncBody, srcInfo: (Bool, Bool)): Unit {
+        HashReceiverModal(funcBody.paramLists[0], NON_POSITION)
         for (param in funcBody.paramLists[0].params) {
             if (!param.isNamedParam && !param.hasLetOrVar) {
                 CombineHash(param.identifier.Val())
@@ -1345,7 +1374,9 @@ private class ASTHasherImpl {
         SuperHash(decl.identifier.Val(), whatTypeToHash: NON_POSITION)
         SuperHash(decl.generic, whatTypeToHash: NON_POSITION)
         if (let Some(funcDeclValue) <- (decl as FuncDecl)) {
-            SuperHash(funcDeclValue.funcBody.getOrThrow().paramLists[0].params, whatTypeToHash: NON_POSITION)
+            let list = funcDeclValue.funcBody.getOrThrow().paramLists[0]
+            HashReceiverModal(list, NON_POSITION)
+            SuperHash(list.params, whatTypeToHash: NON_POSITION)
             if (let Some(retType) <- funcDeclValue.funcBody.getOrThrow().retType) {
                 SuperHash(retType, whatTypeToHash: NON_POSITION)
             } else {
@@ -1366,6 +1397,7 @@ private class ASTHasherImpl {
         CombineHash(decl.isFastNative)
         if (let Some(body) <- decl.funcBody) {
             for (list in body.paramLists) {
+                HashReceiverModal(list, NON_POSITION)
                 CombineHash(list.params.size)
                 for (param in list.params) {
                     CombineHash(param.isNamedParam)

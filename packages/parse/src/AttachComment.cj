@@ -186,6 +186,16 @@ private class CNodeWalker {
             case ASTKind.FUNC_PARAM_LIST =>
                 if (let Some(pl) <- (node as FuncParamList)) {
                     VisitToken(pl.leftParenPos)
+                    if (pl.thisParam.isSome()) {
+                        VisitChild(pl.thisParam)
+                    } else {
+                        VisitToken(pl.receiverPos)
+                    }
+                    if (let Some(modal) <- pl.receiverModal) {
+                        VisitToken(modal.atPos)
+                        VisitToken(modal.localPos)
+                    }
+                    VisitToken(pl.receiverCommaPos)
                     for (param in pl.params) {
                         VisitChild(param)
                         VisitToken(param.commaPos)
@@ -308,6 +318,15 @@ private class CNodeWalker {
                     VisitToken(pc.keywordPos)
                     VisitIdentifier(pc.identifier)
                     VisitChild(pc.funcBody)
+                }
+            case ASTKind.EXCLAVE_EXPR | ASTKind.INLINE_ASM_EXPR | ASTKind.GLOBAL_ASM_DECL =>
+                // Assembly Children() visits both sides of split inout operands and a tied operand once.
+                for (child in node.Children()) { VisitChild(child) }
+            case ASTKind.IF_AVAILABLE_EXPR =>
+                if (let Some(e) <- (node as IfAvailableExpr)) {
+                    VisitChild(e.GetArg())
+                    VisitChild(e.GetLambda1())
+                    VisitChild(e.GetLambda2())
                 }
             case ASTKind.IF_EXPR =>
                 if (let Some(e) <- (node as IfExpr)) {

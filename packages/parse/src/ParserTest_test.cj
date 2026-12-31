@@ -3,7 +3,7 @@ package cjcj::parse
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::ast.{ASTMode, VisitAction, Walker}
+import cjcj::ast.{ASTMode, ThisParam, VisitAction, Walker}
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 
 private let SHARED_CODE = #"
@@ -671,6 +671,70 @@ private func callDepth(expr: Expr): Int64 {
 
 @Test
 class ParserPortTest {
+    @TestCase
+    func commentsReachNestedExpressionsAndExplicitReceiver(): Unit {
+        // Use the same token ranges for each parent, including nodes built after parsing.
+        func check(parent: Node, child: Node): Unit {
+            let parser = Parser("(a, /*doc*/ x)", DiagnosticEngine(), SourceManager(), attachComment: true)
+            let parsed = (parser.ParseExpr() as TupleLit).getOrThrow()
+            let inner = parsed.children[1]
+            child.begin = inner.begin
+            child.end = inner.end
+            parent.begin = parsed.begin
+            parent.end = parsed.end
+            let file = File()
+            if (let Some(decl) <- (parent as Decl)) {
+                file.decls.add(decl)
+            } else if (let Some(params) <- (parent as FuncParamList)) {
+                let fn = FuncDecl()
+                let body = FuncBody()
+                body.paramLists.add(params)
+                fn.funcBody = body
+                fn.begin = parsed.begin
+                body.begin = parsed.begin
+                fn.end = parsed.end
+                body.end = parsed.end
+                file.decls.add(fn)
+            } else {
+                let decl = VarDecl()
+                decl.initializer = (parent as Expr).getOrThrow()
+                decl.begin = parsed.begin
+                decl.end = parsed.end
+                file.decls.add(decl)
+            }
+            parser.AttachCommentToFile(file)
+            @Expect(!child.comments.IsEmpty())
+        }
+
+        let exclaveExpr = ExclaveExpr()
+        exclaveExpr.body = Block()
+        check(exclaveExpr, exclaveExpr.body.getOrThrow())
+        let inlineExpr = InlineAsmExpr()
+        let operand = AsmOperand()
+        operand.inExpr = RefExpr()
+        inlineExpr.operands.add(operand)
+        check(inlineExpr, operand.inExpr.getOrThrow())
+        operand.inExpr.getOrThrow().begin = Position(0, 1, 2)
+        operand.inExpr.getOrThrow().end = Position(0, 1, 3)
+        operand.isSplitInOut = true
+        operand.outExpr = RefExpr()
+        check(inlineExpr, operand.outExpr.getOrThrow())
+        let globalDecl = GlobalAsmDecl()
+        let symbol = AsmOperand()
+        symbol.inExpr = RefExpr()
+        globalDecl.operands.add(symbol)
+        check(globalDecl, symbol.inExpr.getOrThrow())
+        let available = IfAvailableExpr()
+        available.SetArg(FuncArg())
+        check(available, available.GetArg().getOrThrow())
+        let branch = IfAvailableExpr()
+        branch.SetLambda2(LambdaExpr())
+        check(branch, branch.GetLambda2().getOrThrow())
+        let params = FuncParamList()
+        params.thisParam = ThisParam()
+        check(params, params.thisParam.getOrThrow())
+    }
+
     @TestCase
     func positionTest(): Unit {
         let code = #"
