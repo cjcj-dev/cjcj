@@ -170,7 +170,7 @@ extend IRBuilder2 {
         return true
     }
 
-    private func CountPureScalarStructLeaves(ty: LLVMTypeRef, depth: Int64): Option<Int64> {
+    internal func CountPureScalarStructLeaves(ty: LLVMTypeRef, depth: Int64): Option<Int64> {
         if (depth > 8 || ty.isNull() || unsafe { LLVMTypeIsSized(ty) } == 0) {
             return None
         }
@@ -205,7 +205,8 @@ extend IRBuilder2 {
             }
             return Some(1)
         }
-        let isScalar = kind == BUILDER_LLVM_INTEGER_TYPE_KIND || (kind >= 1 && kind <= 6) || kind == 16
+        let isScalar = kind == BUILDER_LLVM_INTEGER_TYPE_KIND || (kind >= 1 && kind <= 6) ||
+            kind == BUILDER_LLVM_BFLOAT_TYPE_KIND
         if (isScalar && cgMod.GetTypeSize(ty) > 0u64) {
             return Some(1)
         }

@@ -140,4 +140,10 @@ class LLPrinterTest {
         @Expect(text.contains("!bad\\20name = !{"), true)
         @Expect(text.contains("@.lltext.unnamed.1 ="), true)
     }
+
+    @TestCase
+    func escapesLeadingDigitInMetadataNames(): Unit {
+        @Expect(LLPrinter.EscapeMDName("0foo"), "\\30foo")
+        @Expect(LLPrinter.EscapeMDName("a0"), "a0")
+    }
 }

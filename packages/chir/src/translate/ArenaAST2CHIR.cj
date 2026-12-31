@@ -4317,6 +4317,7 @@ public class ArenaAST2CHIR {
             case "std.math.native" => "cp"
             case "std.math.numeric.native" => "cq"
             case "std.concurrent" => "cr"
+            case "std.interop.arkts" => "cs"
             case _ => None
         }
     }

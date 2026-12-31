@@ -660,8 +660,9 @@ public class LLPrinter {
         body.append("\n")
     }
 
-    private static func EscapeMDName(name: String): String {
-        var clean = true
+    // LLVM reads `!0` as a node number, so a leading digit is escaped too.
+    internal static func EscapeMDName(name: String): String {
+        var clean = name.isEmpty() || name[0] < b'0' || name[0] > b'9'
         for (b in name) {
             let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
                 b == b'-' || b == b'$' || b == b'.' || b == b'_'
@@ -672,8 +673,9 @@ public class LLPrinter {
         }
         if (clean) { return name }
         let sb = StringBuilder()
-        for (b in name) {
-            let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+        for (i in 0..name.size) {
+            let b = name[i]
+            let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (i > 0 && b >= b'0' && b <= b'9') ||
                 b == b'-' || b == b'$' || b == b'.' || b == b'_'
             if (ok) {
                 sb.append(Rune(UInt32(b)))

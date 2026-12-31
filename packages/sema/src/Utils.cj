@@ -5,6 +5,7 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
+import cjcj::option.ArchType
 
 // INT32_MAX: CodeGen array-copy chunk ABI limit (IRBuilder.cj:5721-5723).
 private let ARRAY_ELEMENT_SIZE_LIMIT: Int64 = 2147483647
@@ -273,6 +274,14 @@ extend TypeCheckerImpl {
         return false
     }
 
+    private func PointerLayoutSize(): Int64 {
+        if (let Some(instance) <- ci) {
+            let arch = instance.globalOptions.target.arch
+            if (arch == ArchType.WASM32 || arch == ArchType.ARM32) { return 4 }
+        }
+        return 8
+    }
+
     private func PrimitiveLayoutSize(kind: TypeKind): Option<Int64> {
         match (kind) {
             case TypeKind.TYPE_UNIT | TypeKind.TYPE_NOTHING => Some(0)
@@ -281,7 +290,7 @@ extend TypeCheckerImpl {
             case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => Some(2)
             case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE => Some(4)
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 => Some(8)
-            case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => Some(8)
+            case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => Some(PointerLayoutSize())
             case TypeKind.TYPE_FLOAT16 => Some(2)
             case TypeKind.TYPE_FLOAT32 => Some(4)
             case TypeKind.TYPE_FLOAT64 => Some(8)
@@ -324,7 +333,7 @@ extend TypeCheckerImpl {
         if (ty.IsClassLike() || ty.IsFunc() || ty.IsPointer() || ty.IsCString() || ty.IsArray() ||
             ty.IsStructArray()) {
             // Reference / heap header / fat-pointer lower bound; never alone exceeds 2GiB.
-            return Some(8)
+            return Some(PointerLayoutSize())
         }
         if (let Some(varrayTy) <- (ty as VArrayTy)) {
             if (varrayTy.typeArgs.isEmpty()) {

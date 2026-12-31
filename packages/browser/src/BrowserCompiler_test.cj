@@ -122,4 +122,50 @@ class BrowserCompilerTest {
         @Expect(exports.get("`match`").isNone(), true)
         @Expect(exports.get("guarded") ?? "", "guarded")
     }
+
+    @TestCase
+    func MalformedRequestsReportAnError(): Unit {
+        for (json in [#"{]"#, #"{"files":[}"#, #"{"files":[{]}"#, #"{"flags":{]"#, #"{"x":[}"#, #"{"x":{]}"#,
+            #"{"files":[{"path":null}]}"#, #"{"source":5}"#, #"{"source":"open"#, #"{"entry" "a"}"#, "{"]) {
+            @Expect(parseCompileRequest(json).parseError.isSome(), true)
+            @Expect(compile(json).contains("E_BAD_REQUEST"), true)
+        }
+    }
+
+    @TestCase
+    func WellFormedRequestKeepsEveryField(): Unit {
+        let req = parseCompileRequest(#" {"files": [ {"path":"a.cj","extra":[1,{"k":null}],"content":"x\ty"}, 7 ],
+            "entry":"e","optLevel":"O2","backend":null,"unknown":{"a":[],"b":{}},
+            "flags":{"jspi":false,"fp16": true ,"tailCall":false}} "#)
+        @Expect(req.parseError.isNone(), true)
+        @Assert(req.files.size, 1)
+        @Expect(req.files[0][0], "a.cj")
+        @Expect(req.files[0][1], "x\ty")
+        @Expect(req.entry, "e")
+        @Expect(req.optLevel, "O2")
+        @Expect(req.backend, "fast")
+        @Expect(req.flagJspi, false)
+        @Expect(req.flagFp16, true)
+        @Expect(req.flagTailCall, false)
+        @Expect(req.flagRelaxedSimd, true)
+        @Expect(parseCompileRequest("{}").parseError.isNone(), true)
+    }
+
+    @TestCase
+    func UnicodeEscapesDecodePairsAndRejectInvalidUnits(): Unit {
+        let req = parseCompileRequest(#"{"source":"\u0041\u00e9\u20AC\uD83D\uDE00\uDBFF\uDFFF"}"#)
+        @Expect(req.parseError.isNone(), true)
+        @Assert(req.files.size, 1)
+        @Expect(req.files[0][1], "A\u{e9}\u{20ac}\u{1f600}\u{10ffff}")
+        for (escape in [#"\u00G1"#, #"\u12"#, #"\uD83D"#, #"\uD83Dx"#, #"\uD83D\u0041"#, #"\uDE00"#, #"\q"#]) {
+            @Expect(parseCompileRequest("{\"source\":\"" + escape + "\"}").parseError.isSome(), true)
+        }
+    }
+
+    @TestCase
+    func FlagsRequireExactBooleans(): Unit {
+        for (word in ["typo", "t", "tru", "truex", "falsy", "True", "1", "\"true\""]) {
+            @Expect(parseCompileRequest("{\"flags\":{\"jspi\":" + word + "}}").parseError.isSome(), true)
+        }
+    }
 }

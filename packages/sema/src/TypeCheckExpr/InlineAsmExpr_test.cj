@@ -511,4 +511,55 @@ func f(): Unit {
         @Expect(gTy.kind == TypeKind.TYPE_UNIT, true)
         @Expect(gasm.loweredAsm, ".intel_syntax noprefix\n.globl foo\nfoo:\nmov rax, 77\nret\n.att_syntax")
     }
+
+    @TestCase
+    func registerNumbersRejectLeadingZeros(): Unit {
+        for ((operand, valid) in [(#"in("xmm01") 1.0f64"#, false), (#"in("r08d") 1i32"#, false),
+            (#"in("xmm0") 1.0f64"#, true), (#"in("xmm1") 1.0f64"#, true), (#"in("xmm10") 1.0f64"#, true),
+            (#"in("r8d") 1i32"#, true)]) {
+            let (pkg, checker, diag, ctx) = makeSemaEnv("func f() { unsafe { asm(\"nop\", ${operand}) } }")
+            @Assert(diag.GetErrorCount(), 0u64)
+            checkFirstAsm(pkg, checker, ctx)
+            @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_invalid_register), !valid)
+        }
+    }
+
+    @TestCase
+    func templatesPreserveNonAsciiBytes(): Unit {
+        let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource("\"# é 中文\""))
+        let expr = checkFirstAsm(pkg, checker, ctx)
+        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        checker.SynthesizeGlobalAsmDecl(ctx, decl)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(expr.loweredTemplate.contains("# é 中文"))
+        @Expect(decl.loweredAsm.contains("# é 中文"))
+    }
+
+    @TestCase
+    func constOperandsEvaluateNot(): Unit {
+        for ((source, expected) in [("!1i64", "-2"), ("!0u8", "255"), ("!true", "0")]) {
+            let (pkg, checker, diag, ctx) = makeSemaEnv(
+                "func f() { unsafe { asm(\"mov rax, {0}\", const ${source}) } }")
+            let expr = checkFirstAsm(pkg, checker, ctx)
+            @Expect(diag.GetErrorCount(), 0u64)
+            @Expect(expr.operands[0].constEvalValue, Some(expected))
+        }
+    }
+
+    @TestCase
+    func compoundModuloIsAFieldOperator(): Unit {
+        @Expect(IsFieldOperator("%="))
+        @Expect(!IsFieldOperator("%/"))
+    }
+
+    @TestCase
+    func arrayElementLimitUsesTargetPointerWidth(): Unit {
+        for ((arch, errors) in [(ArchType.WASM32, 0u64), (ArchType.X86_64, 1u64)]) {
+            let (pkg, checker, diag, _) = makeSemaEnv("let data = 1", arch: arch)
+            let native = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT_NATIVE)
+            pkg.files[0].decls[0].SetTy(ArrayTy(VArrayTy(native, 268435456), 1))
+            checker.impl.CheckArrayElementSizeLimit(pkg)
+            @Expect(diag.GetErrorCount(), errors)
+        }
+    }
 }

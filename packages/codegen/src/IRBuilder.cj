@@ -17,6 +17,7 @@ internal let BUILDER_LLVM_STRUCT_TYPE_KIND: Int32 = 10
 internal let BUILDER_LLVM_ARRAY_TYPE_KIND: Int32 = 11
 internal let BUILDER_LLVM_POINTER_TYPE_KIND: Int32 = 12
 internal let BUILDER_LLVM_VECTOR_TYPE_KIND: Int32 = 13
+internal let BUILDER_LLVM_BFLOAT_TYPE_KIND: Int32 = 18
 internal let BUILDER_LLVM_SCALABLE_VECTOR_TYPE_KIND: Int32 = 17
 
 private func IsLoadExprForAllocatedGenericRef(chirExpression: ArenaExpr): Bool {

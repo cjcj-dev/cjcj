@@ -6,6 +6,8 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 
+foreign func LLVMBFloatTypeInContext(context: LLVMContextRef): LLVMTypeRef
+
 @Test
 public class SelectiveZeroingCodeGenTest {
     private func NewModule(chir: ArenaCGDeclarations): CGModule {
@@ -34,6 +36,8 @@ public class SelectiveZeroingCodeGenTest {
             let elem0 = ir.GetArrayElementAddr(rawArrTy, arr, ir.GetInt64(0), false)
             let huge = ir.CreateRawGEP(i64Ty, elem0, ArrayList<LLVMValueRef>([ir.GetInt64(Int64.Max)]))
             @Expect(!ir.IsFreshHeapAllocPayloadPointer(huge))
+            let before = ir.CreateRawGEP(i64Ty, elem0, ArrayList<LLVMValueRef>([ir.GetInt32(-1)]))
+            @Expect(!ir.IsFreshHeapAllocPayloadPointer(before))
 
             // Redundant zero memset on freshly allocated TLAB array payload -> skipped!
             let skipped = ir.CreateMemSet(elem0, unsafe { LLVMConstInt(i8Ty, 0u64, 0) },
@@ -112,6 +116,15 @@ public class SelectiveZeroingCodeGenTest {
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func bfloatCountsAsAScalarStructLeaf(): Unit {
+        let module = NewModule(CGFixture("bfloat_leaf"))
+        try (ir = IRBuilder2(module)) {
+            let ty = unsafe { LLVMBFloatTypeInContext(module.GetLLVMContext().raw) }
+            @Expect(ir.CountPureScalarStructLeaves(ty, 0), Some(1))
         }
     }
 }

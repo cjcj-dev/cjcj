@@ -1509,4 +1509,19 @@ class ArenaAST2CHIRTest {
         @Expect(countKind("raw_array_plain", ExprKind.RAW_ARRAY_ALLOCATE), 1)
         @Expect(countKind("raw_array_plain", ExprKind.TRY_RAW_ARRAY_ALLOCATE), 0)
     }
+
+    @TestCase
+    func arktsInteropPackageUsesItsShortMangling(): Unit {
+        let f = ArenaASTFixture()
+        f.ast.fullPackageName = "std.interop.arkts"
+        f.Add("value", [f.Integer(7)], f.intTy)
+        let types = BuildNative(f).arena.typeArena
+        var short = false
+        for (i in 0..types.FunctionCount()) {
+            let name = types.ReadString(types.ReadFunction(UInt32(i)).name)
+            @Expect(!name.contains("std.interop.arkts"))
+            if (name == GLOBAL_VALUE_PREFIX + "_CGPcsiiHv") { short = true }
+        }
+        @Expect(short)
+    }
 }

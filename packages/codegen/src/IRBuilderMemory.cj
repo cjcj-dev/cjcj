@@ -494,6 +494,11 @@ extend IRBuilder2 {
                         return false
                     }
                     let idxVal = unsafe { LLVMConstIntGetZExtValue(operand) }
+                    // GEP sign-extends narrow indices, so a set top bit is a negative offset.
+                    let idxWidth = unsafe { LLVMGetIntTypeWidth(LLVMTypeOf(operand)) }
+                    if (idxWidth > 0u32 && idxWidth <= 64u32 && (idxVal >> (idxWidth - 1u32)) != 0u64) {
+                        return false
+                    }
                     if (index > 1u32 && unsafe { LLVMGetTypeKind(element) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
                         if (idxVal > UInt64(UInt32.Max)) {
                             return false

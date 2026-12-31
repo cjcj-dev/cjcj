@@ -124,7 +124,8 @@ private func browserTakeArtifactImpl(name: String): Array<UInt8> {
     return Array<UInt8>()
 }
 
-private class CompileRequest {
+internal class CompileRequest {
+    var parseError: Option<String> = None
     let files = ArrayList<(String, String)>()
     var entry: String = ""
     var outputType: String = "exe"
@@ -169,6 +170,9 @@ private func browserCompileImpl(requestJson: String): String {
     lastLlArtifact = Array<UInt8>()
 
     let req = parseCompileRequest(requestJson)
+    if (let Some(error) <- req.parseError) {
+        return makeErrorJson("E_BAD_REQUEST", "Malformed request JSON: ${error}", 0)
+    }
     VfsSetCwd("/work")
 
     let jsExports = HashMap<String, String>()
@@ -658,8 +662,14 @@ private func buildLlResultJson(
 private class JsonCursor {
     let bytes: Array<UInt8>
     var pos: Int64 = 0
+    var error: Option<String> = None
     init(s: String) { bytes = s.toArray() }
 
+    // Keeps the first error and moves to the end of input, so every parse loop stops.
+    func fail(message: String): Unit {
+        if (error.isNone()) { error = Some("${message} at byte ${pos}") }
+        pos = bytes.size
+    }
     func skipWs(): Unit {
         while (pos < bytes.size) {
             let b = bytes[pos]
@@ -675,160 +685,211 @@ private class JsonCursor {
         if (pos < bytes.size && bytes[pos] == ch) { pos++; return true }
         return false
     }
-    func readString(): String {
-        skipWs()
-        if (pos >= bytes.size || bytes[pos] != b'"') { return "" }
+    // Reads an object key and its colon.
+    func readKey(): String {
+        let key = readString()
+        if (!eat(b':')) { fail("expected ':'") }
+        return key
+    }
+    // Starts a container; returns false when it is empty.
+    func enter(close: UInt8): Bool {
         pos++
+        return !eat(close)
+    }
+    // Consumes the separator after an element; returns false when the container ends.
+    func next(close: UInt8): Bool {
+        if (eat(b',')) { return true }
+        if (!eat(close)) { fail("expected ',' or '${Rune(UInt32(close))}'") }
+        return false
+    }
+    private func readHex4(): Option<UInt32> {
+        if (pos + 4 > bytes.size) { return None }
+        var value = 0u32
+        for (k in 0..4) {
+            let h = bytes[pos + k]
+            let d: UInt32 = if (h >= b'0' && h <= b'9') { UInt32(h - b'0') }
+                else if (h >= b'a' && h <= b'f') { UInt32(h - b'a' + 10u8) }
+                else if (h >= b'A' && h <= b'F') { UInt32(h - b'A' + 10u8) }
+                else { return None }
+            value = (value << 4) | d
+        }
+        pos += 4
+        return Some(value)
+    }
+    // Decodes the digits after `\u`, joining a UTF-16 surrogate pair.
+    private func readUnicodeEscape(): Option<UInt32> {
+        let unit = readHex4() ?? return None
+        if (unit < 0xD800u32 || unit > 0xDFFFu32) { return Some(unit) }
+        if (unit > 0xDBFFu32 || pos + 2 > bytes.size || bytes[pos] != b'\\' || bytes[pos + 1] != b'u') {
+            return None
+        }
+        pos += 2
+        let low = readHex4() ?? return None
+        if (low < 0xDC00u32 || low > 0xDFFFu32) { return None }
+        return Some(0x10000u32 + ((unit - 0xD800u32) << 10) + (low - 0xDC00u32))
+    }
+    private static func appendUtf8(out: ArrayList<UInt8>, cp: UInt32): Unit {
+        if (cp < 0x80u32) {
+            out.add(UInt8(cp))
+            return
+        }
+        if (cp < 0x800u32) {
+            out.add(UInt8(0xC0u32 | (cp >> 6)))
+        } else {
+            if (cp < 0x10000u32) {
+                out.add(UInt8(0xE0u32 | (cp >> 12)))
+            } else {
+                out.add(UInt8(0xF0u32 | (cp >> 18)))
+                out.add(UInt8(0x80u32 | ((cp >> 12) & 0x3Fu32)))
+            }
+            out.add(UInt8(0x80u32 | ((cp >> 6) & 0x3Fu32)))
+        }
+        out.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+    }
+    func readString(): String {
+        if (!eat(b'"')) {
+            fail("expected a string")
+            return ""
+        }
         let out = ArrayList<UInt8>()
         while (pos < bytes.size) {
             let b = bytes[pos]
             pos++
-            if (b == b'"') { break }
-            if (b == b'\\' && pos < bytes.size) {
-                let esc = bytes[pos]
-                pos++
-                if (esc == b'n') { out.add(b'\n') }
-                else if (esc == b'r') { out.add(b'\r') }
-                else if (esc == b't') { out.add(b'\t') }
-                else if (esc == b'b') { out.add(8u8) }
-                else if (esc == b'f') { out.add(12u8) }
-                else if (esc == b'"') { out.add(b'"') }
-                else if (esc == b'\\') { out.add(b'\\') }
-                else if (esc == b'/') { out.add(b'/') }
-                else if (esc == b'u' && pos + 4 <= bytes.size) {
-                    var cp: UInt32 = 0u32
-                    for (k in 0..4) {
-                        let h = bytes[pos + k]
-                        let d: UInt32 = if (h >= b'0' && h <= b'9') { UInt32(h - b'0') }
-                            else if (h >= b'a' && h <= b'f') { UInt32(h - b'a' + 10u8) }
-                            else if (h >= b'A' && h <= b'F') { UInt32(h - b'A' + 10u8) }
-                            else { 0u32 }
-                        cp = (cp << 4) | d
-                    }
-                    pos += 4
-                    if (cp < 0x80u32) {
-                        out.add(UInt8(cp))
-                    } else if (cp < 0x800u32) {
-                        out.add(UInt8(0xC0u32 | (cp >> 6)))
-                        out.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
-                    } else {
-                        out.add(UInt8(0xE0u32 | (cp >> 12)))
-                        out.add(UInt8(0x80u32 | ((cp >> 6) & 0x3Fu32)))
-                        out.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
-                    }
+            if (b == b'"') { return String.fromUtf8(out.toArray()) }
+            if (b != b'\\') {
+                out.add(b)
+                continue
+            }
+            if (pos >= bytes.size) { break }
+            let esc = bytes[pos]
+            pos++
+            if (esc == b'n') { out.add(b'\n') }
+            else if (esc == b'r') { out.add(b'\r') }
+            else if (esc == b't') { out.add(b'\t') }
+            else if (esc == b'b') { out.add(8u8) }
+            else if (esc == b'f') { out.add(12u8) }
+            else if (esc == b'"' || esc == b'\\' || esc == b'/') { out.add(esc) }
+            else if (esc == b'u') {
+                if (let Some(cp) <- readUnicodeEscape()) {
+                    appendUtf8(out, cp)
                 } else {
-                    out.add(esc)
+                    fail("invalid \\u escape")
+                    return ""
                 }
             } else {
-                out.add(b)
+                fail("invalid escape")
+                return ""
             }
         }
-        return String.fromUtf8(out.toArray())
+        fail("unterminated string")
+        return ""
     }
-    func readBool(): Bool {
+    // Reads a number or literal up to the next delimiter.
+    private func readWord(): String {
         skipWs()
-        if (pos + 4 <= bytes.size && bytes[pos] == b't') { pos += 4; return true }
-        if (pos + 5 <= bytes.size && bytes[pos] == b'f') { pos += 5; return false }
-        skipValue()
-        return false
-    }
-    func skipValue(): Unit {
-        let ch = peek()
-        if (ch == b'"') { let _ = readString(); return }
-        if (ch == b'{') {
-            pos++
-            while (pos < bytes.size && peek() != b'}') {
-                let _ = readString()
-                let _ = eat(b':')
-                skipValue()
-                let _ = eat(b',')
-            }
-            let _ = eat(b'}')
-            return
-        }
-        if (ch == b'[') {
-            pos++
-            while (pos < bytes.size && peek() != b']') {
-                skipValue()
-                let _ = eat(b',')
-            }
-            let _ = eat(b']')
-            return
-        }
+        let start = pos
         while (pos < bytes.size) {
             let b = bytes[pos]
             if (b == b',' || b == b'}' || b == b']' || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t') { break }
             pos++
         }
+        return String.fromUtf8(bytes[start..pos])
+    }
+    func readBool(): Bool {
+        match (readWord()) {
+            case "true" => true
+            case "false" => false
+            case _ =>
+                fail("expected true or false")
+                false
+        }
+    }
+    func skipValue(): Unit {
+        let ch = peek()
+        if (ch == b'"') { let _ = readString(); return }
+        if (ch == b'{') {
+            var more = enter(b'}')
+            while (more) {
+                let _ = readKey()
+                skipValue()
+                more = next(b'}')
+            }
+            return
+        }
+        if (ch == b'[') {
+            var more = enter(b']')
+            while (more) {
+                skipValue()
+                more = next(b']')
+            }
+            return
+        }
+        if (readWord().isEmpty()) { fail("expected a value") }
     }
 }
 
-private func parseCompileRequest(json: String): CompileRequest {
+private func parseRequestFile(c: JsonCursor): (String, String) {
+    var path = "main.cj"
+    var content = ""
+    var more = c.enter(b'}')
+    while (more) {
+        let key = c.readKey()
+        if (key == "path") { path = c.readString() }
+        else if (key == "content") { content = c.readString() }
+        else { c.skipValue() }
+        more = c.next(b'}')
+    }
+    return (path, content)
+}
+
+private func parseRequestFlags(c: JsonCursor, req: CompileRequest): Unit {
+    var more = c.enter(b'}')
+    while (more) {
+        let key = c.readKey()
+        if (key == "jspi") { req.flagJspi = c.readBool() }
+        else if (key == "stackSwitching") { req.flagStackSwitching = c.readBool() }
+        else if (key == "wideArithmetic") { req.flagWideArithmetic = c.readBool() }
+        else if (key == "fp16") { req.flagFp16 = c.readBool() }
+        else if (key == "tailCall") { req.flagTailCall = c.readBool() }
+        else if (key == "relaxedSimd") { req.flagRelaxedSimd = c.readBool() }
+        else { c.skipValue() }
+        more = c.next(b'}')
+    }
+}
+
+internal func parseCompileRequest(json: String): CompileRequest {
     let req = CompileRequest()
     let c = JsonCursor(json)
-    if (!c.eat(b'{')) { return req }
-    while (c.pos < c.bytes.size && c.peek() != b'}') {
-        let key = c.readString()
-        let _ = c.eat(b':')
-        if (key == "files") {
-            if (c.eat(b'[')) {
-                while (c.pos < c.bytes.size && c.peek() != b']') {
-                    if (c.eat(b'{')) {
-                        var fpath = "main.cj"
-                        var fcontent = ""
-                        while (c.pos < c.bytes.size && c.peek() != b'}') {
-                            let fk = c.readString()
-                            let _ = c.eat(b':')
-                            if (fk == "path") { fpath = c.readString() }
-                            else if (fk == "content") { fcontent = c.readString() }
-                            else { c.skipValue() }
-                            let _ = c.eat(b',')
-                        }
-                        let _ = c.eat(b'}')
-                        req.files.add((fpath, fcontent))
-                    } else {
-                        c.skipValue()
-                    }
-                    let _ = c.eat(b',')
-                }
-                let _ = c.eat(b']')
-            } else {
-                c.skipValue()
+    if (c.peek() != b'{') { return req }
+    var more = c.enter(b'}')
+    while (more) {
+        let key = c.readKey()
+        let ch = c.peek()
+        if (key == "files" && ch == b'[') {
+            var moreFiles = c.enter(b']')
+            while (moreFiles) {
+                if (c.peek() == b'{') { req.files.add(parseRequestFile(c)) } else { c.skipValue() }
+                moreFiles = c.next(b']')
             }
         } else if (key == "source") {
             req.files.add(("main.cj", c.readString()))
-        } else if (key == "entry") {
-            if (c.peek() == b'"') { req.entry = c.readString() } else { c.skipValue() }
-        } else if (key == "outputType") {
-            if (c.peek() == b'"') { req.outputType = c.readString() } else { c.skipValue() }
-        } else if (key == "optLevel") {
-            if (c.peek() == b'"') { req.optLevel = c.readString() } else { c.skipValue() }
-        } else if (key == "packageName") {
-            if (c.peek() == b'"') { req.packageName = c.readString() } else { c.skipValue() }
-        } else if (key == "backend" || key == "backendMode") {
-            if (c.peek() == b'"') { req.backend = c.readString() } else { c.skipValue() }
-        } else if (key == "flags") {
-            if (c.eat(b'{')) {
-                while (c.pos < c.bytes.size && c.peek() != b'}') {
-                    let fk = c.readString()
-                    let _ = c.eat(b':')
-                    if (fk == "jspi") { req.flagJspi = c.readBool() }
-                    else if (fk == "stackSwitching") { req.flagStackSwitching = c.readBool() }
-                    else if (fk == "wideArithmetic") { req.flagWideArithmetic = c.readBool() }
-                    else if (fk == "fp16") { req.flagFp16 = c.readBool() }
-                    else if (fk == "tailCall") { req.flagTailCall = c.readBool() }
-                    else if (fk == "relaxedSimd") { req.flagRelaxedSimd = c.readBool() }
-                    else { c.skipValue() }
-                    let _ = c.eat(b',')
-                }
-                let _ = c.eat(b'}')
-            } else {
-                c.skipValue()
-            }
+        } else if (key == "flags" && ch == b'{') {
+            parseRequestFlags(c, req)
+        } else if (ch == b'"' && key == "entry") {
+            req.entry = c.readString()
+        } else if (ch == b'"' && key == "outputType") {
+            req.outputType = c.readString()
+        } else if (ch == b'"' && key == "optLevel") {
+            req.optLevel = c.readString()
+        } else if (ch == b'"' && key == "packageName") {
+            req.packageName = c.readString()
+        } else if (ch == b'"' && (key == "backend" || key == "backendMode")) {
+            req.backend = c.readString()
         } else {
             c.skipValue()
         }
-        let _ = c.eat(b',')
+        more = c.next(b'}')
     }
+    req.parseError = c.error
     return req
 }

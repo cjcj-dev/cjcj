@@ -57,6 +57,12 @@ private func ParseSmallNonNegInt(s: String): Option<Int64> {
     return Some(acc)
 }
 
+// LLVM register names have no leading zeros: xmm1, not xmm01.
+private func ParseRegisterNumber(s: String): Option<Int64> {
+    if (s.size > 1 && s[0] == b'0') { return None }
+    return ParseSmallNonNegInt(s)
+}
+
 private func ResolveX86RegSpec(spec: String): ResolvedRegSpec {
     match (spec) {
         case "reg" => return ResolvedRegSpec(true, false, AsmRegClass.X86_REG, "r", "", 0, false)
@@ -100,7 +106,7 @@ private func ResolveX86RegSpec(spec: String): ResolvedRegSpec {
         let last = spec[spec.size - 1]
         if (last == b'd' || last == b'w' || last == b'b') {
             let numStr = spec[1..(spec.size - 1)]
-            if (let Some(n) <- ParseSmallNonNegInt(numStr) && n >= 8 && n <= 15) {
+            if (let Some(n) <- ParseRegisterNumber(numStr) && n >= 8 && n <= 15) {
                 let bits = if (last == b'd') { 32 } else if (last == b'w') { 16 } else { 8 }
                 return ResolvedRegSpec(true, true, AsmRegClass.EXPLICIT, "{${spec}}", "r${n}", bits, false)
             }
@@ -108,7 +114,7 @@ private func ResolveX86RegSpec(spec: String): ResolvedRegSpec {
     }
     // xmm0..xmm15
     if (spec.startsWith("xmm") && spec.size >= 4) {
-        if (let Some(n) <- ParseSmallNonNegInt(spec[3..spec.size]) && n >= 0 && n <= 15) {
+        if (let Some(n) <- ParseRegisterNumber(spec[3..spec.size]) && n >= 0 && n <= 15) {
             return ResolvedRegSpec(true, true, AsmRegClass.EXPLICIT, "{${spec}}", spec, 128, true)
         }
     }
@@ -123,7 +129,7 @@ private func ResolveAArch64RegSpec(spec: String): ResolvedRegSpec {
     }
     if (spec.size >= 2) {
         let prefix = spec[0]
-        if (let Some(n) <- ParseSmallNonNegInt(spec[1..spec.size])) {
+        if (let Some(n) <- ParseRegisterNumber(spec[1..spec.size])) {
             if (prefix == b'x' && n >= 0 && n <= 30) {
                 return ResolvedRegSpec(true, true, AsmRegClass.EXPLICIT, "{${spec}}", "x${n}", 64, false)
             }
@@ -512,7 +518,7 @@ private func EvaluateAsmConstExprImpl(expr: Expr, ptrBits: Int64, visited: Array
                 return match (un.op) {
                     case TokenKind.SUB => Some(AsmConstVal(0u64 - v.bits, w, s))
                     case TokenKind.ADD => Some(AsmConstVal(v.bits, w, s))
-                    case TokenKind.BITNOT => Some(AsmConstVal(!v.bits, w, s))
+                    case TokenKind.NOT | TokenKind.BITNOT => Some(AsmConstVal(!v.bits, w, s))
                     case _ => None
                 }
             }
@@ -898,8 +904,11 @@ private func ValidateAndLowerTemplate(
             i = closeIdx + 1
             continue
         }
-        out.append(Rune(UInt32(ch)))
+        // Copy a whole run of multi-byte characters so their UTF-8 bytes stay unchanged.
+        let start = i
         i++
+        while (ch >= 0x80u8 && i < n && joined[i] >= 0x80u8) { i++ }
+        out.append(joined[start..i])
     }
     return (ok, out.toString())
 }

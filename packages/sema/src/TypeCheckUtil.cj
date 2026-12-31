@@ -522,7 +522,7 @@ public func IsFieldOperator(field: String): Bool {
         field == "is" || field == "as" || field == "==" || field == "!=" || field == "&" ||
         field == "^" || field == "|" || field == ".." || field == "..=" || field == "&&" ||
         field == "||" || field == "??" || field == "~>" || field == "=" || field == "**=" ||
-        field == "*=" || field == "/=" || field == "%/" || field == "+=" || field == "-=" ||
+        field == "*=" || field == "/=" || field == "%=" || field == "+=" || field == "-=" ||
         field == "<<=" || field == ">>=" || field == "&=" || field == "^=" || field == "|="
 }
 
