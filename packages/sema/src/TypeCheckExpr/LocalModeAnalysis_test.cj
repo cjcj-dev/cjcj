@@ -921,4 +921,146 @@ class LocalModeSpecAlignmentTest {
         Analyze()
         @Expect(diag.GetErrorCount() > 0u64, true)
     }
+
+    // `this.f = v` in `~init(this @local?)` or `exclave init(this @local?, v)`.
+    private func FieldStoreErrors(finalizer: Bool, valueMode: ASTMode, ownField!: Bool = false): UInt64 {
+        Reset()
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let (_, valueTy) = MakeClass("Value")
+        let (owner, ownerTy) = MakeClass("Owner")
+        file.decls.add(owner)
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("f")
+        field.outerDecl = owner
+        field.EnableAttr(Attribute.IN_CLASSLIKE)
+        field.SetTy(valueTy)
+        owner.body.getOrThrow().decls.add(field)
+        let fd = MakeCtor(owner, ASTMode.HALF)
+        if (finalizer) {
+            fd.identifier = SrcIdentifier("~init")
+            fd.DisableAttr(Attribute.CONSTRUCTOR)
+            fd.modifiers.clear()
+        }
+        MarkPos(fd)
+        let body = fd.funcBody.getOrThrow()
+        let param = FuncParam(); param.identifier = SrcIdentifier("v"); param.SetTy(valueTy)
+        body.paramLists[0].params.add(param)
+        let cfg = FuncTyConfig()
+        cfg.paramModes = [valueMode]
+        let sig = tm.GetFunctionTy([valueTy], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
+        body.SetTy(sig); fd.SetTy(sig)
+        func fieldOfThis(): MemberAccess {
+            let receiver = CreateRefExpr("this")
+            receiver.isThis = true
+            receiver.SetTarget(owner); receiver.SetTy(ownerTy)
+            let access = MemberAccess()
+            access.baseExpr = receiver
+            access.SetTarget(field); access.SetTy(valueTy)
+            return access
+        }
+        let value: Expr = if (ownField) { fieldOfThis() } else { CreateRefExpr(param) }
+        MarkPos(value)
+        let assign = AssignExpr()
+        assign.leftValue = fieldOfThis(); assign.rightExpr = value
+        assign.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
+        body.body.getOrThrow().body.add(assign)
+        Analyze()
+        return diag.GetErrorCount()
+    }
+
+    @TestCase
+    func FinalizerFieldStoreRejectsLocalValues(): Unit {
+        // A finalizer also runs for heap objects, so only heap values and the object's own fields fit.
+        @Expect(FieldStoreErrors(true, ASTMode.NOT), 0u64)
+        @Expect(FieldStoreErrors(true, ASTMode.HALF), 1u64)
+        @Expect(FieldStoreErrors(true, ASTMode.FULL), 1u64)
+        @Expect(FieldStoreErrors(true, ASTMode.HALF, ownField: true), 0u64)
+        // The object of a `@local?` constructor is itself `@local?`, so it may keep local arguments.
+        @Expect(FieldStoreErrors(false, ASTMode.NOT), 0u64)
+        @Expect(FieldStoreErrors(false, ASTMode.HALF), 0u64)
+    }
+
+    // `init(v) { this(v) }`, where the callee is `exclave init(this @local?, v: Value @local?)`.
+    private func DelegationErrors(callerMode: ASTMode, valueMode: ASTMode): UInt64 {
+        Reset()
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let (_, valueTy) = MakeClass("Value")
+        let (owner, _) = MakeClass("Owner")
+        file.decls.add(owner)
+        func ctor(receiver: ASTMode, paramMode: ASTMode): (FuncDecl, FuncParam) {
+            let fd = MakeCtor(owner, receiver)
+            fd.EnableAttr(Attribute.IN_CLASSLIKE)
+            MarkPos(fd)
+            let body = fd.funcBody.getOrThrow()
+            let param = FuncParam(); param.identifier = SrcIdentifier("v"); param.SetTy(valueTy)
+            body.paramLists[0].params.add(param)
+            let cfg = FuncTyConfig()
+            cfg.paramModes = [paramMode]
+            let sig = tm.GetFunctionTy([valueTy], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
+            body.SetTy(sig); fd.SetTy(sig)
+            return (fd, param)
+        }
+        let (callee, _) = ctor(ASTMode.HALF, ASTMode.HALF)
+        let (caller, param) = ctor(callerMode, valueMode)
+        let base = CreateRefExpr(callee)
+        base.isThis = true
+        let value = CreateRefExpr(param)
+        MarkPos(value)
+        let call = CreateCallExpr(base, ArrayList<FuncArg>([CreateFuncArg(value)]), callee,
+            TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), CallKind.CALL_DECLARED_FUNCTION)
+        caller.funcBody.getOrThrow().body.getOrThrow().body.add(call)
+        Analyze()
+        return diag.GetErrorCount()
+    }
+
+    @TestCase
+    func HeapConstructorDelegationRejectsLocalArguments(): Unit {
+        @Expect(DelegationErrors(ASTMode.NOT, ASTMode.NOT), 0u64)
+        @Expect(DelegationErrors(ASTMode.NOT, ASTMode.HALF), 1u64)
+        @Expect(DelegationErrors(ASTMode.NOT, ASTMode.FULL), 1u64)
+        @Expect(DelegationErrors(ASTMode.HALF, ASTMode.HALF), 0u64)
+    }
+
+    // `return synchronized(m) { value }`, as written or after DesugarSynchronizedExpr.
+    private func SynchronizedReturnErrors(valueMode: ASTMode, desugared: Bool): UInt64 {
+        Reset()
+        let (_, ty) = MakeClass("Value")
+        let fnBody = Function(ty, input: ty, inputMode: valueMode)
+        let value = CreateRefExpr(fnBody.paramLists[0].params[0])
+        MarkPos(value)
+        let inner = Block(); inner.SetTy(ty)
+        inner.body.add(value)
+        MarkPos(inner)
+        let sync = SynchronizedExpr(); sync.SetTy(ty)
+        MarkPos(sync)
+        if (desugared) {
+            let tryExpr = TryExpr(); tryExpr.SetTy(ty)
+            tryExpr.tryBlock = inner
+            tryExpr.isDesugaredFromSyncBlock = true
+            MarkPos(tryExpr)
+            let lowered = Block(); lowered.SetTy(ty)
+            lowered.body.add(tryExpr)
+            MarkPos(lowered)
+            sync.desugarExpr = lowered
+        } else {
+            sync.body = inner
+        }
+        fnBody.body.getOrThrow().body.add(Return(fnBody, sync))
+        Analyze()
+        if (valueMode == ASTMode.HALF) { @Expect(sync.resolvedMode == ASTMode.HALF, true) }
+        return diag.GetErrorCount()
+    }
+
+    @TestCase
+    func SynchronizedExprKeepsTheModeOfItsBody(): Unit {
+        for (desugared in [false, true]) {
+            // The function returns `@local!`: an external `@local!` value fits, `@local?` does not.
+            @Expect(SynchronizedReturnErrors(ASTMode.FULL, desugared), 0u64)
+            @Expect(SynchronizedReturnErrors(ASTMode.HALF, desugared) > 0u64, true)
+        }
+    }
 }

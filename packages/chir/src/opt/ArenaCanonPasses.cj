@@ -944,7 +944,10 @@ private class ArenaRegionMarker {
             case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.INVOKE | ExprKind.INVOKESTATIC |
                 ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC => mode != 0 || CallNeedsRegion(expr, kind)
             case ExprKind.LAMBDA => AnalyzeLambda(expr, group)
-            case ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.BOX => mode != 0
+            case ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE => mode != 0
+            // Boxing a Nothing operand never runs, so it allocates nothing in the region.
+            case ExprKind.BOX => mode != 0 &&
+                !ArenaTypeIs(types, body.ReadValue(body.Operand(expr, 0)).typeId, TypeKind.TYPE_NOTHING)
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.TUPLE =>
                 let base = ArenaStripRefs(types, ty)
                 mode != 0 && ArenaTypeIs(types, base, TypeKind.TYPE_ENUM) &&

@@ -84,6 +84,13 @@ public func ResultBranches(value: Expr): ArrayList<Expr> {
         if (let Some(b) <- te.tryBlock) { out.add(b) }
         for (b in te.catchBlocks) { out.add(b) }
         for (h in te.handlers) { if (let Some(b) <- h.block) { out.add(b) } }
+    } else if (let Some(sync) <- (value as SynchronizedExpr)) {
+        // Desugaring moves the body into the lowered block, which ends with a try expression.
+        if (let Some(e) <- sync.desugarExpr) {
+            out.add(e)
+        } else if (let Some(b) <- sync.body) {
+            out.add(b)
+        }
     }
     return out
 }

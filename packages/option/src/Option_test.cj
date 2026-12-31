@@ -1777,4 +1777,19 @@ class OptionTableTest {
     }
 
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
+
+    @TestCase
+    func nonPackageCacheNameKeepsFileBoundaries(): Unit {
+        func cacheName(files: Array<String>): String {
+            let options = GlobalOptions()
+            options.compilePackage = false
+            options.srcFiles.add(all: files)
+            return options.GenerateNamesOfCachedDirAndFile("p").file
+        }
+        // Both lists concatenate to `a.cjb.cjc.cj`.
+        @Expect(cacheName(["a.cj", "b.cjc.cj"]) != cacheName(["a.cjb.cj", "c.cj"]), true)
+        @Expect(cacheName(["ab"]) != cacheName(["a", "b"]), true)
+        // The name does not depend on the order of the inputs.
+        @Expect(cacheName(["b.cj", "a.cj"]), cacheName(["a.cj", "b.cj"]))
+    }
 }

@@ -340,6 +340,12 @@ class LocalModeAnalysis {
         return false
     }
 
+    // `synchronized(m) { ... }` and the try expression it lowers to have a single result, so they
+    // keep the mode of the body, as CallSiteMode does. There is no other arm to merge with.
+    private func IsSynchronized(value: Node): Bool {
+        return value is SynchronizedExpr || ((value as TryExpr).map({ t => t.isDesugaredFromSyncBlock }) ?? false)
+    }
+
     private func MergeBranchModes(value: Expr): Unit {
         let branches = ResultBranches(value)
         if (HasExternalBranch(branches)) {
@@ -431,7 +437,7 @@ class LocalModeAnalysis {
     private func CheckReturn(original: Expr, ft: FuncTy): Unit {
         let value = UnwrapReturnedExpr(original)
         let parts = ResultBranches(value)
-        if ((value is IfExpr || value is MatchExpr || value is TryExpr) &&
+        if ((value is IfExpr || value is MatchExpr || value is TryExpr) && !IsSynchronized(value) &&
             HasExternalBranch(parts) &&
             !value.resolvedMode.IsSubMode(ft.retMode) &&
             !(value.GetTy().map({ t => t.IsNothing() || CopyType(t) }) ?? false)) {
@@ -451,6 +457,18 @@ class LocalModeAnalysis {
             !typeManager.IsSubtype(ty, ft.retTy, allowOptionBox: false) || (ft.retTy.IsInterface() && !ty.IsClassLike()))) {
             DiagMismatchedTypesWithFoundTy(diag, value, "an external local return value", "an internal local value")
         }
+    }
+
+    // `this`, or a stored field reached from it. Such a value lives at least as long as the receiver.
+    private func ReadsOwnReceiver(value: Expr): Bool {
+        if (let Some(paren) <- (value as ParenExpr)) { return paren.expr.map({ e => ReadsOwnReceiver(e) }) ?? false }
+        if (IsOwnReceiver(value)) { return true }
+        if (!(value.GetTarget().map({ target => target is VarDecl && target.IsMemberDecl() &&
+            !(target is PropDecl) && !target.TestAttr(Attribute.STATIC) }) ?? false)) { return false }
+        if (let Some(ma) <- (value as MemberAccess)) {
+            return ma.baseExpr.map({ base => ReadsOwnReceiver(base) }) ?? false
+        }
+        return value is RefExpr
     }
 
     private func IsOwnReceiver(value: Expr): Bool {
@@ -478,7 +496,14 @@ class LocalModeAnalysis {
             let own = if (let Some(ma) <- (left as MemberAccess)) {
                 ma.baseExpr.map({ base => IsOwnReceiver(base) }) ?? false
             } else { left is RefExpr }
-            if (!allowed || !own) { DiagMismatchedTypesWithFoundTy(diag, right, "a field in the destination region", "local? field") }
+            if (!allowed || !own) {
+                DiagMismatchedTypesWithFoundTy(diag, right, "a field in the destination region", "local? field")
+            } else if ((fd.map({ f => f.IsFinalizer() }) ?? false) && !ReadsOwnReceiver(right)) {
+                // `~init(this @local?)` also runs for heap objects, so the field cannot keep a local value.
+                // A `@local?` constructor is different: its object is `@local?` at the creation site, and
+                // ResolveCall checks `this(...)`/`super(...)` calls from a heap constructor.
+                Check(right, ASTMode.NOT)
+            }
         }
         if (left.resolvedMode == ASTMode.FULL) {
             let dst = if (left.GetTarget().map({ d => d is PropDecl && IsInstanceMember(d) }) ?? false) {
@@ -684,6 +709,14 @@ class LocalModeAnalysis {
                 if (!(owner.outerDecl.map({ d => CopyNode(d) }) ?? false) &&
                     (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && ExclaveOwner().isNone() && !prologue))) {
                     DiagMismatchedTypesWithFoundTy(diag, call, "receiver" + mode.Suffix(), "this" + actual.Suffix())
+                }
+                // `this(...)`/`super(...)` in a heap constructor: a `this @local?` constructor may store
+                // its local arguments in fields, and here the object is on the heap.
+                if (mode == ASTMode.HALF && actual == ASTMode.NOT &&
+                    fd.TestAttr(Attribute.CONSTRUCTOR) && owner.TestAttr(Attribute.CONSTRUCTOR)) {
+                    for (arg in call.args) {
+                        if (let Some(value) <- arg.expr) { Check(value, ASTMode.NOT) }
+                    }
                 }
             }
         }
@@ -946,6 +979,8 @@ class LocalModeAnalysis {
             if (let Some(inner) <- paren.expr) { node.resolvedMode = inner.resolvedMode }
         } else if (let Some(arg) <- (node as FuncArg)) {
             if (let Some(value) <- arg.expr) { arg.resolvedMode = value.resolvedMode }
+        } else if (IsSynchronized(node)) {
+            for (result in ResultBranches((node as Expr).getOrThrow())) { node.resolvedMode = result.resolvedMode }
         } else if (node is IfExpr || node is MatchExpr || node is TryExpr) {
             MergeBranchModes((node as Expr).getOrThrow())
         } else if (let Some(block) <- (node as Block)) {

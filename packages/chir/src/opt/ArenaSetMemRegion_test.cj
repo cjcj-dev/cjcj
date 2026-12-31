@@ -237,4 +237,23 @@ class ArenaSetMemRegionTest {
             (declared, actual, [t])
         }), false)
     }
+
+    @TestCase
+    func boxOfNothingNeedsNoRegion(): Unit {
+        func boxNeedsRegion(operandTy: (OptIR) -> ChirTypeId): Bool {
+            let ir = OptIR("region_box")
+            let i64 = ir.types.GetInt64Ty()
+            let target = ir.types.GetClassTy(ir.Nominal(CustomDefKind.TYPE_CLASS, "p", "I"), [])
+            let boxTy = ir.types.GetRefTy(ir.types.WithModal(target, 1))
+            let caller = ir.Declare(ir.types.GetFuncTy([operandTy(ir)], i64), "caller")
+            let entry = caller.Group().Block()
+            let _ = entry.emit.CreateBox(boxTy, caller.Param(0), entry.id)
+            entry.Exit()
+            let pkg = ir.Finish()
+            ArenaSetMemRegion().RunOnPackage(pkg)
+            return HasRegion(caller.body)
+        }
+        @Expect(boxNeedsRegion({ ir => ir.types.GetInt64Ty() }), true)
+        @Expect(boxNeedsRegion({ ir => ir.types.GetNothingTy() }), false)
+    }
 }

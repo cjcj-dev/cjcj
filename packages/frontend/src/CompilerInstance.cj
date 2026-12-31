@@ -22,7 +22,8 @@ import cjcj::lex.TokenKind as CangjieTokenKind
 import cjcj::lex.TokenKindValue
 import cjcj::incremental_compilation.IncreKind
 import cjcj::option.{CandidateEmitCHIRPhase, OutputMode}
-import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationCache, FileMap,
+import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, AtomicPublishStagedFile, CompilationCache,
+    CreateCacheStagingFile, FileMap,
     MemberDeclCache, OptEffectStrMap, RawMangled2DeclMap, SemanticInfo, TopLevelDeclCache, VarInitDepMap,
     VirtualWrapperDepMap, WriteCache}
 import cjcj::macro_pkg.MacroExpansion
@@ -972,7 +973,7 @@ public class CompilerInstance <: CompilerStages {
         }
         updateCachedInfo()
         let finalPath = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
-        let stagedPath = finalPath + ".pending"
+        let stagedPath = CreateCacheStagingFile(finalPath) ?? return (false, "", "")
         if (!WriteCachedInfoToPath(stagedPath)) {
             let _ = FileUtil.Remove(stagedPath)
             return (false, "", "")
@@ -1192,7 +1193,13 @@ public class CompilerInstance <: CompilerStages {
             return true
         }
         let path = invocation.globalOptions.GenerateCachedPathName(srcPkgs[0].fullPackageName, CACHED_AST_EXTENSION)
-        return WriteCachedInfoToPath(path)
+        // Readers see either the previous cache or the complete new one, also after an interrupted write.
+        let stagedPath = CreateCacheStagingFile(path) ?? return false
+        if (!WriteCachedInfoToPath(stagedPath)) {
+            let _ = FileUtil.Remove(stagedPath)
+            return false
+        }
+        return AtomicPublishStagedFile(stagedPath, path)
     }
 
     private func WriteCachedInfoToPath(path: String): Bool {

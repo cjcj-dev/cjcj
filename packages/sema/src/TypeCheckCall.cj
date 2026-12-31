@@ -1484,6 +1484,8 @@ private class CallSiteModeQuery {
         }
         if (expr is SpawnExpr) { return Some(ASTMode.NOT) }
         if (let Some(sync) <- (expr as SynchronizedExpr)) {
+            // DesugarBeforeTypeCheck moves the body into the lowered block.
+            if (let Some(lowered) <- sync.desugarExpr) { return Evaluate(lowered) }
             if (let Some(body) <- sync.body) { return Evaluate(body) }
             return Some(ASTMode.NOT)
         }

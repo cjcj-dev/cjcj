@@ -3,6 +3,7 @@ package cjcj::modules
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
+import cjcj::basic.{CANGJIE_VERSION, DiagnosticEngine}
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import std.collection.{ArrayList, HashMap}
@@ -385,5 +386,29 @@ class CjoWave2FixesTest {
             caughtPos = true
         }
         @Expect(caughtPos, true)
+    }
+
+    @TestCase
+    func headerLoaderRequiresCjoIdentifier(): Unit {
+        func build(identifier: String): Array<UInt8> {
+            let builder = FlatBufferBuilder()
+            let version = builder.CreateString(CANGJIE_VERSION)
+            let name = builder.CreateString("ident")
+            let depInfo = builder.CreateString("dep-info")
+            builder.StartTable(17)
+            builder.AddOffset(0, version)
+            builder.AddStruct(1, ArrayList<UInt8>([CJO_MAJOR_VERSION, CJO_MINOR_VERSION, CJO_PATCH_VERSION]), 1)
+            builder.AddOffset(2, name)
+            builder.AddOffset(3, depInfo)
+            builder.Finish(builder.EndTable(), identifier)
+            return builder.GetBufferArray()
+        }
+        let diag = DiagnosticEngine()
+        @Expect(ASTLoader(build("CJOF"), "ident", diag).LoadPackageDepInfo(), "dep-info")
+        @Expect(diag.GetErrorCount(), 0u64)
+        // The same 2.3 header with another identifier is structurally valid, but not a cjo file.
+        @Expect(ASTLoader(build("XXXX"), "ident", diag).LoadPackageDepInfo(), "")
+        @Expect(diag.GetErrorCount(), 1u64)
+        @Expect(HasCjoIdentifier([0u8, 0u8, 0u8, 0u8, 67u8, 74u8]), false)
     }
 }

@@ -170,4 +170,31 @@ class CGUObjectCacheTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    func stagedCacheFilesAreUniqueAndPublishAtomically(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let target = root + "/pkg.cachedast"
+            File.writeTo(target, "old".toArray())
+            let first = CreateCacheStagingFile(target).getOrThrow()
+            let second = CreateCacheStagingFile(target).getOrThrow()
+            @Expect(first != second, true)
+            File.writeTo(first, "first".toArray())
+            File.writeTo(second, "second".toArray())
+            // Staging does not change the published file, and each writer publishes its own bytes.
+            @Expect(String.fromUtf8(File.readFrom(target)), "old")
+            @Expect(AtomicPublishStagedFile(first, target), true)
+            @Expect(String.fromUtf8(File.readFrom(target)), "first")
+            @Expect(String.fromUtf8(File.readFrom(second)), "second")
+            @Expect(exists(first), false)
+            // A failed publish removes the staged file and keeps the target.
+            @Expect(AtomicPublishStagedFile(second, root + "/missing/pkg.cachedast"), false)
+            @Expect(exists(second), false)
+            @Expect(String.fromUtf8(File.readFrom(target)), "first")
+            @Expect(CreateCacheStagingFile(root + "/missing/pkg.cachedast").isNone(), true)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
 }

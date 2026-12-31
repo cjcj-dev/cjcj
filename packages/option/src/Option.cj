@@ -253,7 +253,9 @@ private func joinSortedStrings(values: ArrayList<String>): String {
         }
         if (bestIndex < 0) { break }
         used[bestIndex] = true
-        result += values[bestIndex]
+        // Length-prefix each name so that different input lists never produce the same key.
+        let name = values[bestIndex]
+        result += "${name.size}:${name}"
         emitted++
     }
     return result

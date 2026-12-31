@@ -4,7 +4,8 @@ import cjcj::basic.DiagKindRefactor
 import cjcj::frontend.{CodeGenBackend, CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine,
     GlobalOptions as FrontendGlobalOptions, WithCodeGenBackend}
 import cjcj::incremental_compilation.{CGUContentHash, CGUObjectCachePath, CGUObjectManifest,
-    CGUObjectManifestPath, CGUPendingEntry, CachedMangleMap, ShouldUseCGUObjectCache}
+    CGUObjectManifestPath, CGUPendingEntry, CachedMangleMap, CreateCacheStagingFile,
+    ShouldUseCGUObjectCache}
 import cjcj::frontend_tool.DefaultCompilerInstance
 import cjcj::option.{CandidateEmitCHIRPhase, InProcessBackendConfig, MaybeUInt64, Vendor}
 import std.collection.{ArrayList, HashMap}
@@ -772,5 +773,31 @@ class InProcessGateTest {
         @Expect(fopts.backendCacheExtraArgs.contains("obfLevel=7"), true)
         @Expect(fopts.backendCacheExtraArgs.contains("obfSeed=99"), true)
         @Expect(fopts.backendCacheExtraArgs.contains("obfArg:-obf-const=true"), true)
+    }
+
+    @TestCase
+    func overlappingDriversCommitTheirOwnCachedAst(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let target = root + "/pkg.cachedast"
+            func staged(content: String): Driver {
+                let driver = Driver([], DiagnosticEngine())
+                driver.pendingCachedAstStagePath = CreateCacheStagingFile(target).getOrThrow()
+                driver.pendingCachedAstFinalPath = target
+                File.writeTo(driver.pendingCachedAstStagePath, content.toArray())
+                return driver
+            }
+            let a = staged("A")
+            let b = staged("B")
+            let bPath = b.pendingCachedAstStagePath
+            // A commits after B has staged. B then fails, so its data must never be published.
+            @Expect(a.CommitPendingCachedAst(), true)
+            @Expect(String.fromUtf8(File.readFrom(target)), "A")
+            b.DiscardPendingCachedAst()
+            @Expect(exists(bPath), false)
+            @Expect(String.fromUtf8(File.readFrom(target)), "A")
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 }

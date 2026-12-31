@@ -126,7 +126,7 @@ public class ASTLoader {
         options.maxDepth = UInt32(FB_MAX_DEPTH)
         options.maxTables = UInt32(FB_MAX_TABLES)
         let verifier = VerifierTemplate(data, opts: options)
-        if (!VerifyPackageBuffer(data, verifier)) {
+        if (!HasCjoIdentifier(data) || !VerifyPackageBuffer(data, verifier)) {
             var packageName = if (requestedPackageName.isEmpty()) { cjoPath } else { requestedPackageName }
             if (packageName.isEmpty()) { packageName = "unknown package" }
             let producerVersion = ReadPackageVersionForDiagnostic(data)
@@ -142,4 +142,11 @@ public class ASTLoader {
         return true
     }
 
+}
+
+// The generated verifier checks only the table layout, so the file identifier is checked here,
+// as VerifyCjoPackage does for the main materializer.
+func HasCjoIdentifier(data: Array<UInt8>): Bool {
+    let id = MF_FILE_IDENTIFIER.toArray()
+    return data.size >= 4 + id.size && data[4..4 + id.size] == id
 }

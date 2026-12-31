@@ -396,6 +396,27 @@ public func CGUObjectCachePath(options: GlobalOptions, pkgName: String, cguIdx: 
     return options.GenerateCachedPathNameForCodeGen("${cguIdx}-${pkgName}_${hash.ToHex()}", ".cgu.o")
 }
 
+// A new empty file next to `finalPath`. The OS picks the name, so concurrent processes and
+// in-process builds which share a cache path never stage into the same file.
+public func CreateCacheStagingFile(finalPath: String): Option<String> {
+    let dir = FileUtil.GetDirPath(finalPath)
+    try {
+        let tmp = File.createTemp(if (dir.isEmpty()) { "." } else { dir })
+        let path = tmp.info.path.toString()
+        tmp.close()
+        return path
+    } catch (_: Exception) {
+        return None
+    }
+}
+
+// Moves a complete staged file over `finalPath`. The staged file is removed on failure.
+public func AtomicPublishStagedFile(stagedPath: String, finalPath: String): Bool {
+    if (unsafe { AtomicReplaceFile(stagedPath, finalPath) }) { return true }
+    let _ = FileUtil.Remove(stagedPath)
+    return false
+}
+
 public func AtomicWriteBytes(path: String, data: Array<UInt8>): Bool {
     let dir = FileUtil.GetDirPath(path)
     var tmpPath = ""
