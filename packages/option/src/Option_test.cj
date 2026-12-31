@@ -1726,5 +1726,55 @@ class OptionTableTest {
         @Expect(opts.target.apiLevel, "")
     }
 
+    @TestCase
+    func TieredCGUBackendConfigSelectsLightweightPipelinesForMetadataAndColdGlue(): Unit {
+        let hosted = GlobalOptions()
+        hosted.optimizationLevel = OptimizationLevel.O2
+        let base = InProcessBackendConfig(hosted, "")
+        @Expect(base.passes, "default<O2>")
+        @Expect(base.cgOptLevel, 2i32)
+
+        let hot = ResolveTieredBackendConfig(base, CGUOptTier.Hot, hosted)
+        @Expect(hot.passes, "default<O2>")
+        @Expect(hot.cgOptLevel, 2i32)
+
+        let meta = ResolveTieredBackendConfig(base, CGUOptTier.MetadataOnly, hosted)
+        @Expect(meta.passes, "cangjie-o0")
+        @Expect(meta.cgOptLevel, 0i32)
+
+        let cold = ResolveTieredBackendConfig(base, CGUOptTier.ColdGlue, hosted)
+        @Expect(cold.passes, "function(sroa,early-cse,simplifycfg,dce),cangjie-o0")
+        @Expect(cold.cgOptLevel, 0i32)
+
+        // Freestanding native and wasm use minimal vanilla LLVM pipelines without Cangjie GC passes.
+        let fs = GlobalOptions()
+        fs.freestanding = true
+        fs.optimizationLevel = OptimizationLevel.O3
+        let fsBase = InProcessBackendConfig(fs, "")
+        let fsMeta = ResolveTieredBackendConfig(fsBase, CGUOptTier.MetadataOnly, fs)
+        let fsCold = ResolveTieredBackendConfig(fsBase, CGUOptTier.ColdGlue, fs)
+        @Expect(fsMeta.passes, "module(default<O0>)")
+        @Expect(fsMeta.cgOptLevel, 0i32)
+        @Expect(fsCold.passes, "always-inline,function(sroa,early-cse,simplifycfg,dce)")
+        @Expect(fsCold.cgOptLevel, 0i32)
+
+        // Coverage / sanitizers / Os / PGO disable tier downgrades fail-closed.
+        let cov = GlobalOptions()
+        cov.optimizationLevel = OptimizationLevel.O2
+        cov.enableCoverage = true
+        let covBase = InProcessBackendConfig(cov, "")
+        @Expect(ResolveTieredBackendConfig(covBase, CGUOptTier.MetadataOnly, cov).passes, covBase.passes)
+
+        let oz = GlobalOptions()
+        oz.optimizationLevel = OptimizationLevel.Oz
+        let ozBase = InProcessBackendConfig(oz, "")
+        @Expect(ResolveTieredBackendConfig(ozBase, CGUOptTier.ColdGlue, oz).passes, ozBase.passes)
+
+        @Expect(CGUOptTierWeight(CGUOptTier.Hot, OptimizationLevel.O3), 4)
+        @Expect(CGUOptTierWeight(CGUOptTier.Hot, OptimizationLevel.O2), 3)
+        @Expect(CGUOptTierWeight(CGUOptTier.ColdGlue, OptimizationLevel.O3), 1)
+        @Expect(CGUOptTierWeight(CGUOptTier.MetadataOnly, OptimizationLevel.O2), 1)
+    }
+
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
 }

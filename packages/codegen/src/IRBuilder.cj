@@ -645,6 +645,7 @@ extend IRBuilder2 {
             TryAttachClassFieldDerefMetadata(loaded, cgVal.GetRawValue(), originalType)
             TryAttachClassFinalFieldMetadata(loaded, cgVal.GetRawValue(), originalType)
             TryAttachStructArrayLengthRange(loaded, cgVal.GetRawValue())
+            TryAttachArrayListSizeRange(loaded)
         }
         return loaded
     }
@@ -764,6 +765,35 @@ extend IRBuilder2 {
         let field = allFields[fieldIndex]
         if (!field.TestAttr(Attribute.READONLY) && !field.TestAttr(Attribute.CONST)) { return }
         LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "cj.final", GetCGContext().GetEmptyMDTuple())
+    }
+
+    // ArrayList<T>.mySize is always a nonnegative Int64 (`[0, Int64.Max]`),
+    // including zero-initialized storage before init completes.
+    private func TryAttachArrayListSizeRange(loaded: LLVMValueRef): Unit {
+        if (loaded.isNull() || unsafe { LLVMIsALoadInst(loaded) }.isNull()) { return }
+        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        if (unsafe { LLVMTypeOf(loaded) }.toUIntNative() != i64Type.toUIntNative()) { return }
+        let expr = if (let Some(current) <- chirExpr) { current } else { return }
+        let (baseVal, path) = if (expr.Kind() == ExprKind.LOAD) {
+            let localVar = expr.Operand(0).AsLocalVar() ?? return ()
+            let defExpr = localVar.DefExpr() ?? return ()
+            if (defExpr.Kind() != ExprKind.GET_ELEMENT_REF) { return }
+            (defExpr.Operand(0), defExpr.IndexPath())
+        } else {
+            return
+        }
+        if (path.size != 1) { return }
+        let baseTy = (baseVal.GetType() ?? return ()).StripAllRefs()
+        if (!baseTy.IsClass() || baseTy.IsAutoEnv()) { return }
+        let classDef = baseTy.GetClassDef()
+        if (classDef.GetPackageName() != "std.collection" || classDef.GetSrcCodeIdentifier() != "ArrayList") {
+            return
+        }
+        let fieldIndex = Int64(path[0])
+        let allFields = classDef.GetAllInstanceVars()
+        if (fieldIndex < 0 || fieldIndex >= allFields.size) { return }
+        if (allFields[fieldIndex].name != "mySize") { return }
+        LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "range", GetCGContext().GetArrayLengthRange())
     }
 
     private func IsDirectNonGenericClassFieldAccess(expr: ArenaExpr): Bool {

@@ -3,6 +3,7 @@ package cjcj::driver
 import std.collection.*
 import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUObjectCachePath, CGUPendingEntry,
     CommitPendingCGUEntries, ShouldUseCGUObjectCache}
+import cjcj::option.{ResolveTieredLlcOptFlag, ResolveTieredPassPipeline}
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
 private func BackendPassPipeline(opts: DriverOptions): String {
@@ -403,7 +404,8 @@ public class CJNATIVEBackend <: Backend {
             let tool = GenerateCJNativeBaseTool(optPath)
             tool.AppendArg("-load-pass-plugin=" + passPluginPath)
             tool.AppendArg(bitCodeFile.filePath)
-            let passPipeline = BackendPassPipeline(driverOptions)
+            let basePipeline = BackendPassPipeline(driverOptions)
+            let passPipeline = ResolveTieredPassPipeline(driverOptions, bitCodeFile.cguOptTier, basePipeline)
             let prepare = if (driverOptions.sampleProfileFile.isEmpty()) { "" } else { "cj-prepare-sample-profile," }
             tool.AppendArg("-passes=" + prepare + passPipeline)
             // The in-process backend derives this from the same pipeline name.
@@ -426,7 +428,8 @@ public class CJNATIVEBackend <: Backend {
             } else {
                 TempFileKind.T_OPT_BC
             }
-            let optBcFileInfo = TempFileManager.Instance().CreateNewFileInfo(bitCodeFile, kind)
+            var optBcFileInfo = TempFileManager.Instance().CreateNewFileInfo(bitCodeFile, kind)
+            optBcFileInfo.cguOptTier = bitCodeFile.cguOptTier
             tool.AppendArg("-o")
             tool.AppendArg(optBcFileInfo.filePath)
             outputFiles.add(optBcFileInfo)
@@ -444,7 +447,9 @@ public class CJNATIVEBackend <: Backend {
             tool.AppendArg(bitCodeFile.filePath)
             LLCSetOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             LLCSetTripleOptions({ option: String => tool.AppendArg(option) }, driverOptions)
-            LLCSetOptimizationLevelOptions({ option: String => tool.AppendArg(option) }, driverOptions)
+            LLCSetOptimizationLevelOptions({ option: String =>
+                tool.AppendArg(ResolveTieredLlcOptFlag(driverOptions, bitCodeFile.cguOptTier, option))
+            }, driverOptions)
             LLCSetTransparentOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             tool.AppendArg(if (emitAssembly) { "--filetype=asm" } else { "--filetype=obj" })
             let fileKind = if (emitAssembly) { TempFileKind.T_ASM } else { TempFileKind.T_OBJ }

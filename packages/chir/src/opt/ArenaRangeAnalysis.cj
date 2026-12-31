@@ -395,6 +395,8 @@ private struct ArenaSymbolicBound {
 }
 
 private let ARENA_MAX_SYMBOLIC_GAP: Int64 = 1_000_000_000
+// Cap transitive difference-bound graph lookups so queries stay O(1)-bounded even on huge functions.
+private let ARENA_MAX_DIFF_BRIDGE_EDGES: Int64 = 64
 
 private struct ArenaSymbolicGap {
     let pair: UInt64
@@ -1109,11 +1111,106 @@ public class ArenaRangeAnalysis {
         return cell
     }
 
-    private func CompareFromSymbolic(kind: ExprKind, l: Int64, r: Int64): ArenaInterval {
-        let order = if (l == r) { ARENA_ORDER_EQ } else {
-            let stored = symbolic.get(SymbolicPair(l, r)) ?? ARENA_ORDER_UNKNOWN
-            if (l < r) { stored } else { ArenaReverseOrder(stored) }
+    private func DirectOrder(l: Int64, r: Int64): UInt8 {
+        if (l == r) { return ARENA_ORDER_EQ }
+        let stored = symbolic.get(SymbolicPair(l, r)) ?? ARENA_ORDER_UNKNOWN
+        return if (l < r) { stored } else { ArenaReverseOrder(stored) }
+    }
+
+    // Bounded 2-hop transitive order closure (`l op m` && `m op r`) over matching
+    // integer widths and signedness. Handles common bounds idioms such as
+    // `i < limit && limit <= arr.size => i < arr.size` without bloating per-block state.
+    private func TransitiveOrder(l: Int64, r: Int64): UInt8 {
+        var order = DirectOrder(l, r)
+        if (order != ARENA_ORDER_UNKNOWN || symbolic.isEmpty() || symbolic.size > ARENA_MAX_DIFF_BRIDGE_EDGES) {
+            return order
         }
+        let nl = numbers[l]
+        let nr = numbers[r]
+        if (nl.width <= 1 || nl.width != nr.width || nl.sign != nr.sign) { return order }
+        for ((pair, stored) in symbolic) {
+            let a = Int64(pair >> 32)
+            let b = Int64(pair & UInt64(UInt32.Max))
+            if (a != l && b != l) { continue }
+            let m = if (a == l) { b } else { a }
+            if (m == r) { continue }
+            let nm = numbers[m]
+            if (nm.width != nl.width || nm.sign != nl.sign) { continue }
+            let lm = if (a == l) { stored } else { ArenaReverseOrder(stored) }
+            let mr = DirectOrder(m, r)
+            if (mr == ARENA_ORDER_UNKNOWN) { continue }
+            if (lm == ARENA_ORDER_EQ) {
+                order &= mr
+            } else if (mr == ARENA_ORDER_EQ) {
+                order &= lm
+            } else if ((lm & ARENA_ORDER_GT) == 0 && (mr & ARENA_ORDER_GT) == 0) {
+                order &= if (lm == ARENA_ORDER_LT || mr == ARENA_ORDER_LT) {
+                    ARENA_ORDER_LT
+                } else {
+                    ARENA_ORDER_LT | ARENA_ORDER_EQ
+                }
+            } else if ((lm & ARENA_ORDER_LT) == 0 && (mr & ARENA_ORDER_LT) == 0) {
+                order &= if (lm == ARENA_ORDER_GT || mr == ARENA_ORDER_GT) {
+                    ARENA_ORDER_GT
+                } else {
+                    ARENA_ORDER_GT | ARENA_ORDER_EQ
+                }
+            }
+            if (order == ARENA_ORDER_LT || order == ARENA_ORDER_GT || order == ARENA_ORDER_EQ) { break }
+        }
+        return order
+    }
+
+    // Bounded 2-hop difference-bound query returning the strongest known `g > 0`
+    // such that `a + g <= b` over exact integers of matching width and signedness.
+    private func QuerySymbolicGap(a: Int64, b: Int64): UInt64 {
+        if (a == b) { return 0u64 }
+        var best = symbolicGap.get(DirectedPair(a, b)) ?? 0u64
+        let directOrd = DirectOrder(a, b)
+        if (directOrd == ARENA_ORDER_LT && best < 1) { best = 1u64 }
+        if (symbolicGap.size + symbolic.size > ARENA_MAX_DIFF_BRIDGE_EDGES) { return best }
+        let na = numbers[a]
+        let nb = numbers[b]
+        if (na.width <= 1 || na.width != nb.width || na.sign != nb.sign) { return best }
+        let cap = UInt64(ARENA_MAX_SYMBOLIC_GAP)
+        for ((pair, g1) in symbolicGap) {
+            if (Int64(pair >> 32) != a) { continue }
+            let m = Int64(pair & UInt64(UInt32.Max))
+            if (m == b || numbers[m].width != na.width || numbers[m].sign != na.sign) { continue }
+            let g2 = symbolicGap.get(DirectedPair(m, b)) ?? 0u64
+            if (g2 > 0) {
+                let sum = if (g1 >= cap || g2 >= cap - g1) { cap } else { g1 + g2 }
+                if (sum > best) { best = sum }
+            } else {
+                let mr = DirectOrder(m, b)
+                if (mr == ARENA_ORDER_LT) {
+                    let sum = if (g1 >= cap) { cap } else { g1 + 1u64 }
+                    if (sum > best) { best = sum }
+                } else if ((mr & ARENA_ORDER_GT) == 0 && g1 > best) {
+                    best = g1
+                }
+            }
+        }
+        for ((pair, stored) in symbolic) {
+            let x = Int64(pair >> 32)
+            let y = Int64(pair & UInt64(UInt32.Max))
+            if (x != a && y != a) { continue }
+            let m = if (x == a) { y } else { x }
+            if (m == b || numbers[m].width != na.width || numbers[m].sign != na.sign) { continue }
+            let am = if (x == a) { stored } else { ArenaReverseOrder(stored) }
+            if ((am & ARENA_ORDER_GT) != 0) { continue }
+            let g2 = symbolicGap.get(DirectedPair(m, b)) ?? 0u64
+            if (g2 > 0) {
+                let extra = if (am == ARENA_ORDER_LT) { 1u64 } else { 0u64 }
+                let sum = if (g2 >= cap || extra >= cap - g2) { cap } else { g2 + extra }
+                if (sum > best) { best = sum }
+            }
+        }
+        return best
+    }
+
+    private func CompareFromSymbolic(kind: ExprKind, l: Int64, r: Int64): ArenaInterval {
+        let order = TransitiveOrder(l, r)
         let possible = order & ArenaOrderMask(kind)
         if (possible == 0) { return ArenaInterval(0, 0) }
         if (possible == order) { return ArenaInterval(1, 1) }
@@ -1199,14 +1296,14 @@ public class ArenaRangeAnalysis {
                 else if (loff > roff) { ARENA_ORDER_GT }
                 else { ARENA_ORDER_EQ }
         } else {
-            let fwd = symbolicGap.get(DirectedPair(li, ri)) ?? 0u64
+            let fwd = QuerySymbolicGap(li, ri)
             if (fwd > 0) {
                 let diff = Int64(fwd) + roff - loff
                 if (diff >= 1) { order = ARENA_ORDER_LT }
                 else if (diff == 0) { order = ARENA_ORDER_LT | ARENA_ORDER_EQ }
             }
             if (order == ARENA_ORDER_UNKNOWN) {
-                let rev = symbolicGap.get(DirectedPair(ri, li)) ?? 0u64
+                let rev = QuerySymbolicGap(ri, li)
                 if (rev > 0) {
                     let diff = Int64(rev) + loff - roff
                     if (diff >= 1) { order = ARENA_ORDER_GT }
@@ -1268,7 +1365,7 @@ public class ArenaRangeAnalysis {
                 let (rb, roff) = AffineOffset(rs)
                 let li = SymbolicIndex(lb, block, until)
                 let ri = if (StringLengthFieldReceiver(rs, block) >= 0) { r } else { SymbolicIndex(rb, block, until) }
-                let fwd = symbolicGap.get(DirectedPair(li, ri)) ?? 0u64
+                let fwd = QuerySymbolicGap(li, ri)
                 if (fwd > 0) {
                     let diff = Int64(fwd) + roff - loff
                     if (diff >= 1) {
@@ -1306,7 +1403,42 @@ public class ArenaRangeAnalysis {
             }
             if (lo <= hi) { result = ArenaInterval(lo, hi, result.possibleBits) }
         }
+        for ((pair, gap) in symbolicGap) {
+            let left = Int64(pair >> 32)
+            let right = Int64(pair & UInt64(UInt32.Max))
+            if (i != left && i != right) { continue }
+            if (numbers[left].width != numbers[right].width || numbers[left].sign != numbers[right].sign) { continue }
+            var lo = result.lo
+            var hi = result.hi
+            if (i == left) {
+                let otherHi = state[right].hi
+                if (otherHi < gap) { continue }
+                hi = min(hi, otherHi - gap)
+            } else {
+                let otherLo = state[left].lo
+                if (otherLo > numbers[i].mask - gap) { continue }
+                lo = max(lo, otherLo + gap)
+            }
+            if (lo <= hi) { result = ArenaInterval(lo, hi, result.possibleBits) }
+        }
         return result
+    }
+
+    // Refine an operand's range with both its own symbolic/gap bounds and (when
+    // it is an unclobbered load of a private cell) its owning cell's symbolic/gap bounds.
+    internal func RefinedRange(value: ValId, block: BlockId, until: ExprId): ArenaInterval {
+        let baseIdx = ArenaIndexOfValue(value)
+        var res = RangeWithSymbolicBounds(baseIdx)
+        if (!refine) { return res }
+        let symIdx = SymbolicIndex(value, block, until)
+        if (symIdx != baseIdx && !arrayLengths[symIdx] && !stringLengths[symIdx] && !arrayListSizes[symIdx] &&
+            numbers[symIdx].kind == numbers[baseIdx].kind) {
+            let symRange = RangeWithSymbolicBounds(symIdx)
+            let lo = max(res.lo, symRange.lo)
+            let hi = min(res.hi, symRange.hi)
+            if (lo <= hi) { res = ArenaInterval(lo, hi, res.possibleBits & symRange.possibleBits) }
+        }
+        return res
     }
 
     func ArrayAccessLength(e: ExprId): Option<UInt64> {
@@ -1515,6 +1647,34 @@ public class ArenaRangeAnalysis {
                 // The same SSA definition may execute again on a loop.
                 ForgetSymbolic(i)
                 Write(i, bounds)
+                // Unsigned `x % n` (with `n > 0`) and nonnegative signed `x % n` (with `n > 0`)
+                // strictly satisfy `0 <= result < n`, feeding downstream bounds-check elision
+                // such as `arr[hash % arr.size]`.
+                let plainKind = PlainExprKind(kind)
+                if (refine && plainKind == ExprKind.MOD && !cells[i] && body.FirstSuccessor(e) >= 2 &&
+                    numbers[i].width > 1) {
+                    let lhsOp = body.Operand(e, 0)
+                    let rhsOp = body.Operand(e, 1)
+                    let num = numbers[i]
+                    if (Number(lhsOp).kind == num.kind && Number(rhsOp).kind == num.kind) {
+                        let lhsRange = Range(lhsOp)
+                        let rhsRange = Range(rhsOp)
+                        let strictPositiveDivisor = if (num.sign == 0) { rhsRange.lo > 0 }
+                            else { lhsRange.lo >= num.sign && rhsRange.lo > num.sign }
+                        if (strictPositiveDivisor) {
+                            let rhsIdx = SymbolicIndex(rhsOp, block, e)
+                            if (rhsIdx != i && numbers[rhsIdx].width == num.width && numbers[rhsIdx].sign == num.sign) {
+                                symbolicValues[i] = true
+                                symbolicValues[rhsIdx] = true
+                                let pair = SymbolicPair(i, rhsIdx)
+                                let edge = if (i < rhsIdx) { ARENA_ORDER_LT } else { ARENA_ORDER_GT }
+                                symbolic[pair] = (symbolic.get(pair) ?? ARENA_ORDER_UNKNOWN) & edge
+                                let dir = DirectedPair(i, rhsIdx)
+                                if ((symbolicGap.get(dir) ?? 0u64) < 1u64) { symbolicGap[dir] = 1u64 }
+                            }
+                        }
+                    }
+                }
                 let agg = EvaluateAgg(e, kind)
                 if (!IsAggEmpty(agg) || aggWritten[i]) { WriteAgg(i, agg) }
             }
@@ -1710,6 +1870,15 @@ public class ArenaRangeAnalysis {
             // its initial value with zero on the backedge.
             return num.FromPossibleBits(num.PossibleBits(x) & num.PossibleBits(y))
         }
+        if (refine && (op == ExprKind.BITOR || op == ExprKind.BITXOR) && num.width > 1 &&
+            lhsNum.kind == num.kind && Number(right).kind == num.kind && !(x.Single() && y.Single())) {
+            let bits = num.FromPossibleBits(num.PossibleBits(x) | num.PossibleBits(y))
+            if (op == ExprKind.BITOR && x.lo >= num.sign && y.lo >= num.sign) {
+                let lo = max(bits.lo, max(x.lo, y.lo))
+                if (lo <= bits.hi) { return ArenaInterval(lo, bits.hi, bits.possibleBits) }
+            }
+            return bits
+        }
         if ((op == ExprKind.LSHIFT || op == ExprKind.RSHIFT) && lhsNum.kind == num.kind &&
             num.width > 1 && y.Single() && (refine || x.Single())) {
             let amount = Number(right).Bits(y.lo)
@@ -1766,6 +1935,9 @@ public class ArenaRangeAnalysis {
         if ((op == ExprKind.DIV || op == ExprKind.MOD) && y.lo <= num.sign && y.hi >= num.sign) { return num.Top() }
         let point = x.Single() && y.Single()
         if (!point && refine && op == ExprKind.MUL) { return ProductBounds(num, x, y) }
+        if (!point && refine && (op == ExprKind.DIV || op == ExprKind.MOD)) {
+            return DivRemBounds(num, op, x, y)
+        }
         if (!point && (!refine || (op != ExprKind.ADD && op != ExprKind.SUB))) { return num.Top() }
         let strategy = ArenaOverflow(body, e)
         let low = ArenaArithmeticPoint(num, op, x.lo, if (op == ExprKind.SUB) { y.hi } else { y.lo }, strategy)
@@ -1773,6 +1945,49 @@ public class ArenaRangeAnalysis {
         if ((low.isOverflow || high.isOverflow) && (!point || (strategy != OverflowStrategy.WRAPPING &&
             strategy != OverflowStrategy.SATURATING))) { return num.Top() }
         return ArenaInterval(num.Rank(low.value), num.Rank(high.value))
+    }
+
+    private func DivRemBounds(num: ArenaNumber, op: ExprKind, x: ArenaInterval, y: ArenaInterval): ArenaInterval {
+        // Caller already excluded divisor intervals containing zero.
+        if (num.sign == 0) {
+            if (op == ExprKind.DIV) {
+                // Unsigned division is monotone increasing in x and decreasing in y > 0.
+                return ArenaInterval(x.lo / y.hi, x.hi / y.lo)
+            }
+            // Unsigned remainder (Blood prove/kernel.blood uspan_div_rem):
+            // if y.lo > x.hi then x % y == x; otherwise 0 <= x % y <= min(x.hi, y.hi - 1).
+            if (y.lo > x.hi) { return ArenaInterval(x.lo, x.hi) }
+            return ArenaInterval(0u64, min(x.hi, y.hi - 1u64))
+        }
+        // Signed division/remainder: exclude MIN / -1 and MIN % -1.
+        if (x.lo == 0 && y.lo <= num.sign - 1 && y.hi >= num.sign - 1) { return num.Top() }
+        if (op == ExprKind.DIV) {
+            var lo = num.mask
+            var hi = 0u64
+            for (a in 0..(if (x.Single()) { 1 } else { 2 })) {
+                let lhs = if (a == 0) { x.lo } else { x.hi }
+                for (b in 0..(if (y.Single()) { 1 } else { 2 })) {
+                    let rhs = if (b == 0) { y.lo } else { y.hi }
+                    let q = ArenaArithmeticPoint(num, ExprKind.DIV, lhs, rhs, OverflowStrategy.THROWING)
+                    if (q.isOverflow) { return num.Top() }
+                    let rank = num.Rank(q.value)
+                    lo = min(lo, rank)
+                    hi = max(hi, rank)
+                }
+            }
+            return ArenaInterval(lo, hi)
+        }
+        // Signed remainder (Blood prove/kernel.blood sspan_arith(.Rem)):
+        // |a % b| <= max(|b_lo| - 1, |b_hi| - 1), keeping the sign of a.
+        let absMinusOne = { rank: UInt64 =>
+            let d = BCHIRCellFromUInt64(num.Bits(rank))
+            if (d < 0) { UInt64(-(d + 1)) } else { UInt64(d - 1) }
+        }
+        let cap = max(absMinusOne(y.lo), absMinusOne(y.hi))
+        let rlo = if (x.lo >= num.sign) { num.sign } else { max(x.lo, num.sign - cap) }
+        let rhi = if (x.hi <= num.sign) { num.sign } else { min(x.hi, num.sign + cap) }
+        if (rlo <= rhi) { return ArenaInterval(rlo, rhi) }
+        return num.Top()
     }
 
     private func ProductBounds(num: ArenaNumber, x: ArenaInterval, y: ArenaInterval): ArenaInterval {
@@ -1909,13 +2124,31 @@ public class ArenaRangeAnalysis {
                     Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta), state[a].possibleBits))
                     Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi, state[b].possibleBits))
                 }
-                // A guard on an unclobbered load also bounds the cell it read.
-                let lc = LoadedCell(l, source, ARENA_INVALID_ID)
-                let rc = LoadedCell(r, source, ARENA_INVALID_ID)
+                // A guard on an unclobbered load also bounds the cell it read, and a guard on
+                // an immutable Array.len / String.length snapshot bounds its receiver's length.
+                let immutableSnap = { v: ValId =>
+                    let s = SnapshotIndex(v, source, ARENA_INVALID_ID)
+                    if (s != ArenaIndexOfValue(v) && !cells[s] && (arrayLengths[s] || stringLengths[s]) &&
+                        numbers[s].kind == Number(v).kind) { s } else { -1i64 }
+                }
+                let lcRaw = LoadedCell(l, source, ARENA_INVALID_ID)
+                let rcRaw = LoadedCell(r, source, ARENA_INVALID_ID)
+                let lc = if (lcRaw >= 0) { lcRaw } else { immutableSnap(l) }
+                let rc = if (rcRaw >= 0) { rcRaw } else { immutableSnap(r) }
                 let lcSaved = if (lc >= 0) { state[lc] } else { x }
                 let rcSaved = if (rc >= 0) { state[rc] } else { y }
-                if (lc >= 0) { Write(lc, state[ArenaIndexOfValue(l)]) }
-                if (rc >= 0 && rc != lc) { Write(rc, state[ArenaIndexOfValue(r)]) }
+                if (lc >= 0) {
+                    let narrowed = state[ArenaIndexOfValue(l)]
+                    let lo = max(lcSaved.lo, narrowed.lo)
+                    let hi = min(lcSaved.hi, narrowed.hi)
+                    if (lo <= hi) { Write(lc, ArenaInterval(lo, hi, lcSaved.possibleBits & narrowed.possibleBits)) }
+                }
+                if (rc >= 0 && rc != lc) {
+                    let narrowed = state[ArenaIndexOfValue(r)]
+                    let lo = max(rcSaved.lo, narrowed.lo)
+                    let hi = min(rcSaved.hi, narrowed.hi)
+                    if (lo <= hi) { Write(rc, ArenaInterval(lo, hi, rcSaved.possibleBits & narrowed.possibleBits)) }
+                }
                 // An upper bound on `base + c` bounds base, and the cell it loaded, c lower.
                 var stepIndex = -1i64
                 var stepCell = -1i64

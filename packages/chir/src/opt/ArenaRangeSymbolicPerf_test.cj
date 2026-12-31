@@ -591,4 +591,147 @@ class ArenaRangeSymbolicPerfTest {
         @Expect(body.IsDeleted(redundant), true)
         ChirArenaVerifier.Verify(body)
     }
+
+    // Two-hop transitive difference-bound proof: `0 <= i < limit && limit <= arr.size => UInt64(i) < UInt64(arr.size)`.
+    private func CheckTransitiveLimitGuard(withUpperLink: Bool): Bool {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty(), c.GetInt64Ty()] })
+        let ty = f.c.GetInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let array = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, array)
+        f.b.Field(def, "len", ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([ty, ty, array], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let arr = f.fn.AddParam(array)
+        let idx = f.fn.Param(0)
+        let limit = f.fn.Param(1)
+        let bNonNeg = f.group.Block()
+        let bLink = f.group.Block()
+        let bCheck = f.group.Block()
+        let bFail = f.group.Block()
+        let bDone = f.group.Block()
+        f.entry.Branch(f.Compare(f.entry, ExprKind.GE, idx, f.Literal(f.entry, 0)), bNonNeg, bDone)
+        let len1 = bNonNeg.emit.CreateField(ty, arr, [0u64], bNonNeg.id)
+        if (withUpperLink) {
+            bNonNeg.Branch(f.Compare(bNonNeg, ExprKind.LE, limit, len1), bLink, bDone)
+        } else {
+            bNonNeg.Jump(bLink)
+        }
+        bLink.Branch(f.Compare(bLink, ExprKind.LT, idx, limit), bCheck, bDone)
+        let len2 = bCheck.emit.CreateField(ty, arr, [0u64], bCheck.id)
+        let unsigned = f.c.GetUInt64Ty()
+        let left = bCheck.emit.CreateNumericCast(unsigned, idx, bCheck.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let right = bCheck.emit.CreateNumericCast(unsigned, len2, bCheck.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let branch = bCheck.Branch(f.Compare(bCheck, ExprKind.GE, left, right), bFail, bDone)
+        f.Exit(bFail)
+        f.Exit(bDone)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return body.IsDeleted(branch)
+    }
+
+    @TestCase func twoHopTransitiveBoundElidesArrayBoundsCheck(): Unit {
+        @Expect(CheckTransitiveLimitGuard(true), true)
+        @Expect(CheckTransitiveLimitGuard(false), false)
+    }
+
+    // Symbolic gap overflow elision: `while (i + 1 < n)` proves `i + 2` never overflows,
+    // while `while (i < n)` keeps the overflow check on `i + 2`.
+    private func CheckSymbolicGapStepOverflow(gapTwo: Bool): UInt64 {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let ty = f.c.GetInt64Ty()
+        let limit = f.fn.Param(0)
+        let header = f.group.Block()
+        let bodyBlk = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, ty)
+        f.entry.Store(f.Literal(f.entry, 0), cell)
+        f.entry.Jump(header)
+        let cur = header.Load(ty, cell)
+        let lhs = if (gapTwo) {
+            header.Binary(ExprKind.ADD, ty, cur, f.Literal(header, 1), overflowStrategy: OverflowStrategy.THROWING)
+        } else { cur }
+        header.Branch(f.Compare(header, ExprKind.LT, lhs, limit), bodyBlk, done)
+        let reloaded = bodyBlk.Load(ty, cell)
+        let step2 = bodyBlk.Binary(ExprKind.ADD, ty, reloaded, f.Literal(bodyBlk, 2),
+            overflowStrategy: OverflowStrategy.THROWING)
+        bodyBlk.Store(step2, cell)
+        bodyBlk.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        let stepId = f.fn.emit.DefExpr(step2)
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return ArenaAnnotationBits(body, body.ExprAnnotations(stepId), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0)
+    }
+
+    @TestCase func symbolicGapProvesStepTwoNonOverflowing(): Unit {
+        @Expect(CheckSymbolicGapStepOverflow(true), 1u64)
+        @Expect(CheckSymbolicGapStepOverflow(false), 0u64)
+    }
+
+    // Unsigned & signed non-singleton MOD/DIV interval bounds + 32-bit targetPtrBits safety.
+    @TestCase func unsignedAndSignedModDivIntervalsRespectPointerWidth(): Unit {
+        for (ptrBits in [32u64, 64u64]) {
+            let f = SymbolicPerfFixture({ c => [c.GetIntNativeTy(), c.GetUIntNativeTy()] })
+            let inat = f.c.GetIntNativeTy()
+            let unat = f.c.GetUIntNativeTy()
+            let sVal = f.fn.Param(0)
+            let uVal = f.fn.Param(1)
+            let bNonNeg = f.group.Block()
+            let bDone = f.group.Block()
+            f.entry.Branch(f.Compare(f.entry, ExprKind.GE, sVal, f.entry.Int(inat, 0)), bNonNeg, bDone)
+            let sMod = bNonNeg.Binary(ExprKind.MOD, inat, sVal, bNonNeg.Int(inat, 8),
+                overflowStrategy: OverflowStrategy.THROWING)
+            let sInRange = f.Compare(bNonNeg, ExprKind.LT, sMod, bNonNeg.Int(inat, 8))
+            let bNext = f.group.Block()
+            let sBr = bNonNeg.Branch(sInRange, bNext, bDone)
+            let uMod = bNext.Binary(ExprKind.MOD, unat, uVal, bNext.Int(unat, 16),
+                overflowStrategy: OverflowStrategy.THROWING)
+            let uInRange = f.Compare(bNext, ExprKind.LT, uMod, bNext.Int(unat, 16))
+            let uBr = bNext.Branch(uInRange, bDone, bDone)
+            f.Exit(bDone)
+            let (arena, body) = f.Finish()
+            ArenaRangePropagation.RunOnPackage(arena, 2, targetPtrBits: ptrBits)
+            @Expect(body.IsDeleted(sBr), true)
+            @Expect(body.IsDeleted(uBr), true)
+            ChirArenaVerifier.Verify(body)
+        }
+    }
+
+    // Symbolic remainder `h % arr.size` (with `h >= 0` and `arr.size > 0`) elides bounds check.
+    @TestCase func symbolicModuloByArraySizeElidesBoundsCheck(): Unit {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let ty = f.c.GetInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let array = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, array)
+        f.b.Field(def, "len", ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([ty, array], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let arr = f.fn.AddParam(array)
+        let hash = f.fn.Param(0)
+        let bNonNeg = f.group.Block()
+        let bNonEmpty = f.group.Block()
+        let bFail = f.group.Block()
+        let bDone = f.group.Block()
+        f.entry.Branch(f.Compare(f.entry, ExprKind.GE, hash, f.Literal(f.entry, 0)), bNonNeg, bDone)
+        let len1 = bNonNeg.emit.CreateField(ty, arr, [0u64], bNonNeg.id)
+        bNonNeg.Branch(f.Compare(bNonNeg, ExprKind.GT, len1, f.Literal(bNonNeg, 0)), bNonEmpty, bDone)
+        let len2 = bNonEmpty.emit.CreateField(ty, arr, [0u64], bNonEmpty.id)
+        let idx = bNonEmpty.Binary(ExprKind.MOD, ty, hash, len2, overflowStrategy: OverflowStrategy.THROWING)
+        let unsigned = f.c.GetUInt64Ty()
+        let left = bNonEmpty.emit.CreateNumericCast(unsigned, idx, bNonEmpty.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let right = bNonEmpty.emit.CreateNumericCast(unsigned, len2, bNonEmpty.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let branch = bNonEmpty.Branch(f.Compare(bNonEmpty, ExprKind.GE, left, right), bFail, bDone)
+        f.Exit(bFail)
+        f.Exit(bDone)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        @Expect(body.IsDeleted(branch), true)
+        ChirArenaVerifier.Verify(body)
+    }
 }

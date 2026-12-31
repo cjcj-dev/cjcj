@@ -6,6 +6,7 @@ package cjcj::wasmemit
 
 public class WasmRuntime {
     public let mod: WasmModuleBuilder
+    public let compactTraps: Bool
 
     // Host imports
     public let impPrint: UInt32
@@ -14,95 +15,222 @@ public class WasmRuntime {
     // Globals
     public let gHeapPtr: UInt32
 
-    // Static data offsets
-    public let dataNewline: UInt32
-    public let dataTrue: UInt32
-    public let dataFalse: UInt32
-    public let dataNaN: UInt32
-    public let dataInf: UInt32
-    public let dataNegInf: UInt32
-    public let dataPanicMsg: UInt32
-    public let dataOverflowMsg: UInt32
-    public let dataOobMsg: UInt32
-    public let dataDivByZeroMsg: UInt32
+    // Lazy static data offsets (emitted on demand so unused helpers/messages cost 0 bytes)
+    private var _dataNewline: Option<UInt32> = None
+    private var _dataTrue: Option<UInt32> = None
+    private var _dataFalse: Option<UInt32> = None
+    private var _dataNaN: Option<UInt32> = None
+    private var _dataInf: Option<UInt32> = None
+    private var _dataNegInf: Option<UInt32> = None
+    private var _dataCompactTraps: Option<UInt32> = None
+    private var _dataPanicMsg: Option<UInt32> = None
+    private var _dataOverflowMsg: Option<UInt32> = None
+    private var _dataOobMsg: Option<UInt32> = None
+    private var _dataDivByZeroMsg: Option<UInt32> = None
 
-    // Runtime functions
-    public let fnAlloc: UInt32
-    public let fnRawArrayNew: UInt32
-    public let fnStrNew: UInt32
-    public let fnStrFromStatic: UInt32
-    public let fnStrPrint: UInt32
-    public let fnStrPrintln: UInt32
-    public let fnStrConcat: UInt32
-    public let fnStrEq: UInt32
-    public let fnI64ToStr: UInt32
-    public let fnU64ToStr: UInt32
-    public let fnBoolToStr: UInt32
-    public let fnF64ToStr: UInt32
-    public let fnRuneToStr: UInt32
-    public let fnSbInit: UInt32
-    public let fnSbAppendStr: UInt32
-    public let fnSbAppendI64: UInt32
-    public let fnSbAppendU64: UInt32
-    public let fnSbAppendF64: UInt32
-    public let fnSbAppendBool: UInt32
-    public let fnSbAppendRune: UInt32
-    public let fnSbToStr: UInt32
-    public let fnPrintlnI64: UInt32
-    public let fnPrintlnF64: UInt32
-    public let fnPrintlnBool: UInt32
-    public let fnPanicDefault: UInt32
-    public let fnPanicOverflow: UInt32
-    public let fnPanicOob: UInt32
-    public let fnPanicDivByZero: UInt32
+    // Lazy runtime functions (emitted only when referenced)
+    private var _fnAlloc: Option<UInt32> = None
+    private var _fnRawArrayNew: Option<UInt32> = None
+    private var _fnStrNew: Option<UInt32> = None
+    private var _fnStrPrint: Option<UInt32> = None
+    private var _fnStrPrintln: Option<UInt32> = None
+    private var _fnStrConcat: Option<UInt32> = None
+    private var _fnStrEq: Option<UInt32> = None
+    private var _fnI64ToStr: Option<UInt32> = None
+    private var _fnU64ToStr: Option<UInt32> = None
+    private var _fnBoolToStr: Option<UInt32> = None
+    private var _fnF64ToStr: Option<UInt32> = None
+    private var _fnRuneToStr: Option<UInt32> = None
+    private var _fnSbInit: Option<UInt32> = None
+    private var _fnSbAppendStr: Option<UInt32> = None
+    private var _fnSbAppendI64: Option<UInt32> = None
+    private var _fnSbAppendU64: Option<UInt32> = None
+    private var _fnSbAppendF64: Option<UInt32> = None
+    private var _fnSbAppendBool: Option<UInt32> = None
+    private var _fnSbAppendRune: Option<UInt32> = None
+    private var _fnSbToStr: Option<UInt32> = None
+    private var _fnPrintlnI64: Option<UInt32> = None
+    private var _fnPrintlnF64: Option<UInt32> = None
+    private var _fnPrintlnBool: Option<UInt32> = None
+    private var _fnPanicDefault: Option<UInt32> = None
+    private var _fnPanicOverflow: Option<UInt32> = None
+    private var _fnPanicOob: Option<UInt32> = None
+    private var _fnPanicDivByZero: Option<UInt32> = None
 
-    public init(mod: WasmModuleBuilder) {
+    public init(mod: WasmModuleBuilder, compactTraps!: Bool = false) {
         this.mod = mod
+        this.compactTraps = compactTraps
         impPrint = mod.addImportFunc("cj", "print", [WASM_I32, WASM_I32, WASM_I32], [])
         impPanic = mod.addImportFunc("cj", "panic", [WASM_I32, WASM_I32], [])
-
         gHeapPtr = mod.addGlobal(WasmGlobalEntry(WASM_I32, true, initI32: 65536))
-
-        dataNewline = mod.addData([10u8], align: 1u32)
-        dataTrue = mod.addData("true".toArray(), align: 1u32)
-        dataFalse = mod.addData("false".toArray(), align: 1u32)
-        dataNaN = mod.addData("NaN".toArray(), align: 1u32)
-        dataInf = mod.addData("Inf".toArray(), align: 1u32)
-        dataNegInf = mod.addData("-Inf".toArray(), align: 1u32)
-        dataPanicMsg = mod.addData("runtime panic".toArray(), align: 1u32)
-        dataOverflowMsg = mod.addData("OverflowException".toArray(), align: 1u32)
-        dataOobMsg = mod.addData("IndexOutOfBoundsException".toArray(), align: 1u32)
-        dataDivByZeroMsg = mod.addData("ArithmeticException".toArray(), align: 1u32)
-
-        fnAlloc = emitAlloc(mod, gHeapPtr)
-        fnRawArrayNew = emitRawArrayNew(mod, fnAlloc)
-        fnStrNew = emitStrNew(mod, fnAlloc, fnRawArrayNew)
-        fnStrFromStatic = fnStrNew
-        fnStrPrint = emitStrPrint(mod, impPrint)
-        fnStrPrintln = emitStrPrintln(mod, fnStrPrint, impPrint, dataNewline)
-        fnStrConcat = emitStrConcat(mod, fnAlloc, fnRawArrayNew)
-        fnStrEq = emitStrEq(mod)
-        fnI64ToStr = emitI64ToStr(mod, fnAlloc, fnStrNew)
-        fnU64ToStr = emitU64ToStr(mod, fnAlloc, fnStrNew)
-        fnBoolToStr = emitBoolToStr(mod, fnStrNew, dataTrue, dataFalse)
-        fnF64ToStr = emitF64ToStr(mod, fnAlloc, fnStrNew, dataNaN, dataInf, dataNegInf)
-        fnRuneToStr = emitRuneToStr(mod, fnAlloc, fnStrNew)
-        fnSbInit = emitSbInit(mod, fnAlloc)
-        fnSbAppendStr = emitSbAppendStr(mod, fnAlloc)
-        fnSbAppendI64 = emitSbAppendWrapped(mod, fnI64ToStr, fnSbAppendStr, WASM_I64)
-        fnSbAppendU64 = emitSbAppendWrapped(mod, fnU64ToStr, fnSbAppendStr, WASM_I64)
-        fnSbAppendF64 = emitSbAppendWrapped(mod, fnF64ToStr, fnSbAppendStr, WASM_F64)
-        fnSbAppendBool = emitSbAppendWrapped(mod, fnBoolToStr, fnSbAppendStr, WASM_I32)
-        fnSbAppendRune = emitSbAppendWrapped(mod, fnRuneToStr, fnSbAppendStr, WASM_I32)
-        fnSbToStr = emitSbToStr(mod, fnStrNew)
-        fnPrintlnI64 = emitPrintlnWrapped(mod, fnI64ToStr, fnStrPrintln, WASM_I64)
-        fnPrintlnF64 = emitPrintlnWrapped(mod, fnF64ToStr, fnStrPrintln, WASM_F64)
-        fnPrintlnBool = emitPrintlnWrapped(mod, fnBoolToStr, fnStrPrintln, WASM_I32)
-        fnPanicDefault = emitPanicWithMsg(mod, impPanic, dataPanicMsg, 13)
-        fnPanicOverflow = emitPanicWithMsg(mod, impPanic, dataOverflowMsg, 17)
-        fnPanicOob = emitPanicWithMsg(mod, impPanic, dataOobMsg, 25)
-        fnPanicDivByZero = emitPanicWithMsg(mod, impPanic, dataDivByZeroMsg, 19)
     }
+
+    private func compactTrapTable(): UInt32 {
+        if (let Some(v) <- _dataCompactTraps) { return v }
+        // Single 4-byte trap tag table: P=panic, O=overflow, B=bounds, D=div-by-zero.
+        let v = mod.addData("POBD".toArray(), align: 1u32)
+        _dataCompactTraps = Some(v)
+        return v
+    }
+
+    public prop dataNewline: UInt32 { get() {
+        if (let Some(v) <- _dataNewline) { return v }
+        let v = mod.addData([10u8], align: 1u32); _dataNewline = Some(v); v
+    } }
+    public prop dataTrue: UInt32 { get() {
+        if (let Some(v) <- _dataTrue) { return v }
+        let v = mod.addData("true".toArray(), align: 1u32); _dataTrue = Some(v); v
+    } }
+    public prop dataFalse: UInt32 { get() {
+        if (let Some(v) <- _dataFalse) { return v }
+        let v = mod.addData("false".toArray(), align: 1u32); _dataFalse = Some(v); v
+    } }
+    public prop dataNaN: UInt32 { get() {
+        if (let Some(v) <- _dataNaN) { return v }
+        let v = mod.addData("NaN".toArray(), align: 1u32); _dataNaN = Some(v); v
+    } }
+    public prop dataInf: UInt32 { get() {
+        if (let Some(v) <- _dataInf) { return v }
+        let v = mod.addData("Inf".toArray(), align: 1u32); _dataInf = Some(v); v
+    } }
+    public prop dataNegInf: UInt32 { get() {
+        if (let Some(v) <- _dataNegInf) { return v }
+        let v = mod.addData("-Inf".toArray(), align: 1u32); _dataNegInf = Some(v); v
+    } }
+    public prop dataPanicMsg: UInt32 { get() {
+        if (compactTraps) { return compactTrapTable() }
+        if (let Some(v) <- _dataPanicMsg) { return v }
+        let v = mod.addData("runtime panic".toArray(), align: 1u32); _dataPanicMsg = Some(v); v
+    } }
+    public prop dataOverflowMsg: UInt32 { get() {
+        if (compactTraps) { return compactTrapTable() + 1u32 }
+        if (let Some(v) <- _dataOverflowMsg) { return v }
+        let v = mod.addData("OverflowException".toArray(), align: 1u32); _dataOverflowMsg = Some(v); v
+    } }
+    public prop dataOobMsg: UInt32 { get() {
+        if (compactTraps) { return compactTrapTable() + 2u32 }
+        if (let Some(v) <- _dataOobMsg) { return v }
+        let v = mod.addData("IndexOutOfBoundsException".toArray(), align: 1u32); _dataOobMsg = Some(v); v
+    } }
+    public prop dataDivByZeroMsg: UInt32 { get() {
+        if (compactTraps) { return compactTrapTable() + 3u32 }
+        if (let Some(v) <- _dataDivByZeroMsg) { return v }
+        let v = mod.addData("ArithmeticException".toArray(), align: 1u32); _dataDivByZeroMsg = Some(v); v
+    } }
+
+    public prop fnAlloc: UInt32 { get() {
+        if (let Some(v) <- _fnAlloc) { return v }
+        let v = emitAlloc(mod, gHeapPtr); _fnAlloc = Some(v); v
+    } }
+    public prop fnRawArrayNew: UInt32 { get() {
+        if (let Some(v) <- _fnRawArrayNew) { return v }
+        let v = emitRawArrayNew(mod, fnAlloc); _fnRawArrayNew = Some(v); v
+    } }
+    public prop fnStrNew: UInt32 { get() {
+        if (let Some(v) <- _fnStrNew) { return v }
+        let v = emitStrNew(mod, fnAlloc, fnRawArrayNew); _fnStrNew = Some(v); v
+    } }
+    public prop fnStrFromStatic: UInt32 { get() { fnStrNew } }
+    public prop fnStrPrint: UInt32 { get() {
+        if (let Some(v) <- _fnStrPrint) { return v }
+        let v = emitStrPrint(mod, impPrint); _fnStrPrint = Some(v); v
+    } }
+    public prop fnStrPrintln: UInt32 { get() {
+        if (let Some(v) <- _fnStrPrintln) { return v }
+        let v = emitStrPrintln(mod, fnStrPrint, impPrint, dataNewline); _fnStrPrintln = Some(v); v
+    } }
+    public prop fnStrConcat: UInt32 { get() {
+        if (let Some(v) <- _fnStrConcat) { return v }
+        let v = emitStrConcat(mod, fnAlloc, fnRawArrayNew); _fnStrConcat = Some(v); v
+    } }
+    public prop fnStrEq: UInt32 { get() {
+        if (let Some(v) <- _fnStrEq) { return v }
+        let v = emitStrEq(mod); _fnStrEq = Some(v); v
+    } }
+    public prop fnI64ToStr: UInt32 { get() {
+        if (let Some(v) <- _fnI64ToStr) { return v }
+        let v = emitI64ToStr(mod, fnAlloc, fnStrNew); _fnI64ToStr = Some(v); v
+    } }
+    public prop fnU64ToStr: UInt32 { get() {
+        if (let Some(v) <- _fnU64ToStr) { return v }
+        let v = emitU64ToStr(mod, fnAlloc, fnStrNew); _fnU64ToStr = Some(v); v
+    } }
+    public prop fnBoolToStr: UInt32 { get() {
+        if (let Some(v) <- _fnBoolToStr) { return v }
+        let v = emitBoolToStr(mod, fnStrNew, dataTrue, dataFalse); _fnBoolToStr = Some(v); v
+    } }
+    public prop fnF64ToStr: UInt32 { get() {
+        if (let Some(v) <- _fnF64ToStr) { return v }
+        let v = emitF64ToStr(mod, fnAlloc, fnStrNew, dataNaN, dataInf, dataNegInf); _fnF64ToStr = Some(v); v
+    } }
+    public prop fnRuneToStr: UInt32 { get() {
+        if (let Some(v) <- _fnRuneToStr) { return v }
+        let v = emitRuneToStr(mod, fnAlloc, fnStrNew); _fnRuneToStr = Some(v); v
+    } }
+    public prop fnSbInit: UInt32 { get() {
+        if (let Some(v) <- _fnSbInit) { return v }
+        let v = emitSbInit(mod, fnAlloc); _fnSbInit = Some(v); v
+    } }
+    public prop fnSbAppendStr: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendStr) { return v }
+        let v = emitSbAppendStr(mod, fnAlloc); _fnSbAppendStr = Some(v); v
+    } }
+    public prop fnSbAppendI64: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendI64) { return v }
+        let v = emitSbAppendWrapped(mod, fnI64ToStr, fnSbAppendStr, WASM_I64); _fnSbAppendI64 = Some(v); v
+    } }
+    public prop fnSbAppendU64: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendU64) { return v }
+        let v = emitSbAppendWrapped(mod, fnU64ToStr, fnSbAppendStr, WASM_I64); _fnSbAppendU64 = Some(v); v
+    } }
+    public prop fnSbAppendF64: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendF64) { return v }
+        let v = emitSbAppendWrapped(mod, fnF64ToStr, fnSbAppendStr, WASM_F64); _fnSbAppendF64 = Some(v); v
+    } }
+    public prop fnSbAppendBool: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendBool) { return v }
+        let v = emitSbAppendWrapped(mod, fnBoolToStr, fnSbAppendStr, WASM_I32); _fnSbAppendBool = Some(v); v
+    } }
+    public prop fnSbAppendRune: UInt32 { get() {
+        if (let Some(v) <- _fnSbAppendRune) { return v }
+        let v = emitSbAppendWrapped(mod, fnRuneToStr, fnSbAppendStr, WASM_I32); _fnSbAppendRune = Some(v); v
+    } }
+    public prop fnSbToStr: UInt32 { get() {
+        if (let Some(v) <- _fnSbToStr) { return v }
+        let v = emitSbToStr(mod, fnStrNew); _fnSbToStr = Some(v); v
+    } }
+    public prop fnPrintlnI64: UInt32 { get() {
+        if (let Some(v) <- _fnPrintlnI64) { return v }
+        let v = emitPrintlnWrapped(mod, fnI64ToStr, fnStrPrintln, WASM_I64); _fnPrintlnI64 = Some(v); v
+    } }
+    public prop fnPrintlnF64: UInt32 { get() {
+        if (let Some(v) <- _fnPrintlnF64) { return v }
+        let v = emitPrintlnWrapped(mod, fnF64ToStr, fnStrPrintln, WASM_F64); _fnPrintlnF64 = Some(v); v
+    } }
+    public prop fnPrintlnBool: UInt32 { get() {
+        if (let Some(v) <- _fnPrintlnBool) { return v }
+        let v = emitPrintlnWrapped(mod, fnBoolToStr, fnStrPrintln, WASM_I32); _fnPrintlnBool = Some(v); v
+    } }
+    public prop fnPanicDefault: UInt32 { get() {
+        if (let Some(v) <- _fnPanicDefault) { return v }
+        let len: Int32 = if (compactTraps) { 1 } else { 13 }
+        let v = emitPanicWithMsg(mod, impPanic, dataPanicMsg, len); _fnPanicDefault = Some(v); v
+    } }
+    public prop fnPanicOverflow: UInt32 { get() {
+        if (let Some(v) <- _fnPanicOverflow) { return v }
+        let len: Int32 = if (compactTraps) { 1 } else { 17 }
+        let v = emitPanicWithMsg(mod, impPanic, dataOverflowMsg, len); _fnPanicOverflow = Some(v); v
+    } }
+    public prop fnPanicOob: UInt32 { get() {
+        if (let Some(v) <- _fnPanicOob) { return v }
+        let len: Int32 = if (compactTraps) { 1 } else { 25 }
+        let v = emitPanicWithMsg(mod, impPanic, dataOobMsg, len); _fnPanicOob = Some(v); v
+    } }
+    public prop fnPanicDivByZero: UInt32 { get() {
+        if (let Some(v) <- _fnPanicDivByZero) { return v }
+        let len: Int32 = if (compactTraps) { 1 } else { 19 }
+        let v = emitPanicWithMsg(mod, impPanic, dataDivByZeroMsg, len); _fnPanicDivByZero = Some(v); v
+    } }
 
     public func finalizeHeapBase(): Unit {
         let base = mod.currentDataEnd()

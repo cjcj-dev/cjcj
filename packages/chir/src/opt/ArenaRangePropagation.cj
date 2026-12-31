@@ -163,8 +163,9 @@ public class ArenaRangePropagation {
         let division = op == ExprKind.DIV || op == ExprKind.MOD
         let strategy = ArenaOverflow(body, e)
         if (!division && strategy != OverflowStrategy.THROWING) { return false }
-        let x = analysis.Range(body.Operand(e, 0))
-        let y = if (op == ExprKind.NEG) { x } else { analysis.Range(body.Operand(e, 1)) }
+        let block = body.ReadLink(e).parent
+        let x = analysis.RefinedRange(body.Operand(e, 0), block, e)
+        let y = if (op == ExprKind.NEG) { x } else { analysis.RefinedRange(body.Operand(e, 1), block, e) }
         if (division) {
             if (y.lo <= num.sign && y.hi >= num.sign) { return false }
             // Both LLVM sdiv and srem require excluding MIN / -1, even when

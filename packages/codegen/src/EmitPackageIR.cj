@@ -5,8 +5,8 @@ import std.collection.*
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
-    SplitString, StableHashString, TripleInfo, WasmJsInterop}
+import cjcj::option.{ArchType, CGUOptTier, CGUOptTierWeight, EnvironmentType, OptimizationLevel, OSType,
+    ResolveTieredBackendConfig, ShouldOptimizeFrontendLoops, SplitString, StableHashString, TripleInfo, WasmJsInterop}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
@@ -153,10 +153,14 @@ internal func ModuleLPTPriorities(loads: Array<Int64>): Array<UInt64> {
 }
 
 // Incremental builds keep cached split indices, so index order is not load order.
+// Weight each module's backend cost by its optimization tier so hot O2/O3 modules
+// always claim workers first and cold/metadata modules fill the tail.
 private func ModuleGenerationPriorities(cgModules: ArrayList<CGModule>): Array<UInt64> {
     return ModuleLPTPriorities(Array<Int64>(cgModules.size, { i =>
-        let sub = cgModules[i].GetCGContext().GetSubCHIRPackage()
-        sub.backendCost
+        let ctx = cgModules[i].GetCGContext()
+        let sub = ctx.GetSubCHIRPackage()
+        let level = ctx.GetCompileOptions().optimizationLevel
+        sub.backendCost * CGUOptTierWeight(sub.optTier, level)
     }))
 }
 
@@ -484,13 +488,75 @@ private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     return (names, saved)
 }
 
+// Classify a finalized LLVM module into its tiered LLVM optimization level:
+//  - MetadataOnly: no defined functions, or only package/global/static init & metadata anchors (-O0)
+//  - ColdGlue:     every defined function is cold, init, CFFI glue, or ODR/available_externally helper
+//  - Hot:          contains at least one regular user function (full requested -O2/-O3)
+internal func ClassifyLLVMModuleOptTier(handle: LLVMModuleHandle, subPkg: SubCHIRPackage,
+    decls: ArenaCGDeclarations): CGUOptTier {
+    let initNames = HashSet<String>()
+    let coldNames = HashSet<String>()
+    for (chirFn in subPkg.chirFuncs) {
+        let name = chirFn.GetIdentifierWithoutPrefix()
+        if (IsInitOnlyCHIRFunc(decls, chirFn)) {
+            initNames.add(name)
+            coldNames.add(name)
+        } else if (IsColdOrGlueCHIRFunc(decls, chirFn)) {
+            coldNames.add(name)
+        }
+    }
+    var definedCount: Int64 = 0
+    var allInitOnly = true
+    var allColdOrGlue = true
+    let fnAttrIdx = 0xFFFF_FFFFu32
+    var fn = unsafe { LLVMGetFirstFunction(handle.raw) }
+    while (!fn.isNull()) {
+        if (unsafe { LLVMIsDeclaration(fn) } == 0) {
+            definedCount++
+            let linkage = unsafe { LLVMGetLinkage(fn) }
+            let isOdrOrAvailExt = linkage == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
+                linkage == LLVMLinkageValue(LLVMLinkage.LinkOnceODR) ||
+                linkage == LLVMLinkageValue(LLVMLinkage.WeakODR)
+            let name = LLVMCStringToString(unsafe { LLVMGetValueName(fn) }) ?? ""
+            let isCjInit = HasStringAttributeAtIndex(fn, fnAttrIdx, "cjinit") ||
+                initNames.contains(name) ||
+                name.endsWith(SPECIAL_NAME_FOR_INIT_FUNCTION) ||
+                name.endsWith(SPECIAL_NAME_FOR_INIT_LITERAL_FUNCTION) ||
+                name.endsWith(SPECIAL_NAME_FOR_INIT_RESET_FUNCTION) ||
+                name.endsWith(SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION) ||
+                name.startsWith("__cj_archive_anchor")
+            let isColdAttr = HasAttributeAtIndex(fn, fnAttrIdx, "cold") ||
+                name.contains(".cold.") ||
+                coldNames.contains(name) ||
+                HasStringAttributeAtIndex(fn, fnAttrIdx, CJSTUB_ATTR) ||
+                HasStringAttributeAtIndex(fn, fnAttrIdx, C2CJ_ATTR) ||
+                HasStringAttributeAtIndex(fn, fnAttrIdx, "pkg_c_wrapper")
+            if (!isCjInit) {
+                allInitOnly = false
+            }
+            if (!isCjInit && !isColdAttr && !isOdrOrAvailExt) {
+                allColdOrGlue = false
+                break
+            }
+        }
+        fn = unsafe { LLVMGetNextFunction(fn) }
+    }
+    if (definedCount == 0 || allInitOnly) { return CGUOptTier.MetadataOnly }
+    if (allColdOrGlue) { return CGUOptTier.ColdGlue }
+    return CGUOptTier.Hot
+}
+
 private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<InProcessBackendConfig>,
     cguCache: Option<CGUObjectCacheSession>, pkgName: String, cguIdx: Int64, splitNum: Int64): Bool {
     let handle = module.ReleaseLLVMModule() ?? return false
     try {
-        let options = module.GetCGContext().GetCompileOptions()
-        module.GetCGContext().Clear()
-        if (let Some(config) <- cfg) {
+        let cgCtx = module.GetCGContext()
+        let options = cgCtx.GetCompileOptions()
+        let tier = ClassifyLLVMModuleOptTier(handle, cgCtx.GetSubCHIRPackage(),
+            cgCtx.GetCGPkgContext().arenaDeclarations)
+        cgCtx.Clear()
+        if (let Some(baseConfig) <- cfg) {
+            let config = ResolveTieredBackendConfig(baseConfig, tier, options)
             if (let Some(cache) <- cguCache) {
                 let hash = ComputeCGUContentHash(handle, options, Some(config), pkgName, cguIdx, splitNum)
                 if (let Some(h) <- hash && cache.TryReuseCachedObject(cguIdx, h, path)) {

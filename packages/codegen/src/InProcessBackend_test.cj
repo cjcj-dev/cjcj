@@ -1,6 +1,6 @@
 package cjcj::codegen
 
-import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType}
+import cjcj::option.{ArchType, CGUOptTier, GlobalOptions, OptimizationLevel, OSType, ResolveTieredBackendConfig}
 import std.env.getVariable
 import std.fs.{Directory, File, removeIfExists}
 import std.process.executeWithOutput
@@ -475,6 +475,31 @@ class InProcessBackendTest {
                 "--relocation-model=pic", "-filetype=obj", bc, "-o", expected])
             @Expect(gcnoBytes == File.readFrom(refGcno))
             @Expect(File.readFrom(actual) == File.readFrom(expected))
+        })
+    }
+
+    @TestCase
+    func tieredColdAndMetadataPipelinesEmitValidCangjieGCObjects(): Unit {
+        WithBackend({ root =>
+            let opts = GlobalOptions()
+            opts.host = opts.target
+            opts.target.arch = ArchType.X86_64
+            opts.host.arch = ArchType.X86_64
+            opts.optimizationLevel = OptimizationLevel.O2
+            opts.enableFuncSections = true
+            let base = InProcessBackendConfig(opts, "")
+            for (tier in [CGUOptTier.MetadataOnly, CGUOptTier.ColdGlue]) {
+                let tiered = ResolveTieredBackendConfig(base, tier, opts)
+                @Expect(tiered.cgOptLevel, 0i32)
+                for (ir in [BACKEND_GC_IR, BACKEND_GC_INVOKE_IR]) {
+                    let obj = root + "/tiered.o"
+                    CheckSuccess(Compile(tiered, obj, ir: ir))
+                    let data = File.readFrom(obj)
+                    @Assert(data[0..4] == [0x7fu8, 0x45u8, 0x4cu8, 0x46u8])
+                    let sections = Tool("llvm-objdump", ["-h", obj])
+                    @Expect(sections.contains("cjmeta_stackmap "))
+                }
+            }
         })
     }
 }

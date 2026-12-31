@@ -11,6 +11,7 @@ private let ARRAY_COPY_GENERIC_INTRINSIC_NAME: String = "llvm.cj.array.copy.gene
 
 // struct Array<T> { rawptr; start; len } in std.core.
 private let STRUCT_ARRAY_TYPE_PREFIX: String = "record.std.core:Array<"
+private let STRUCT_ARRAY_START_FIELD: UInt32 = 1
 private let STRUCT_ARRAY_LENGTH_FIELD: UInt32 = 2
 
 private class ByteArrayInfo {
@@ -266,7 +267,7 @@ extend IRBuilder2 {
             let field = UInt32(unsafe { LLVMConstIntGetZExtValue(index) })
             if (i + 1 < operandCount) {
                 owner = unsafe { LLVMStructGetTypeAtIndex(owner, field) }
-            } else if (field != STRUCT_ARRAY_LENGTH_FIELD) {
+            } else if (field != STRUCT_ARRAY_LENGTH_FIELD && field != STRUCT_ARRAY_START_FIELD) {
                 return
             }
         }

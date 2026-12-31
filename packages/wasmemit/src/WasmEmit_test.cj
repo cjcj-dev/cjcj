@@ -402,4 +402,81 @@ class WasmBinaryTest {
     func boxUnboxToRefDereferencesAggregatePayloadAndPreservesScalarSlot(): Unit {
         runProbe(BuildBoxUnboxRefProbe(), "boxref", "ok")
     }
+
+    @TestCase
+    func compactTrapsAndAnnotationElisionShrinkWasmBinary(): Unit {
+        let buildArith = { compact: Bool, markNeverOverflow: Bool =>
+            let types = ChirTypeArena()
+            let pkg = ChirArenaPackage(types, name: "trap_compact")
+            var i64Row = TypeSlot()
+            i64Row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_INT64))
+            let i64Ty = types.InternType(i64Row, [])
+            var fnSigRow = TypeSlot()
+            fnSigRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+            let fnSig = types.InternType(fnSigRow, [i64Ty, i64Ty, i64Ty])
+            var fnRow = FuncSlot()
+            fnRow.name = types.strings.Intern("checkedAddDiv")
+            fnRow.sourceName = fnRow.name
+            fnRow.signature = fnSig
+            fnRow.defined = true
+            let fnId = types.AddFunction(fnRow)
+            let body = ChirFuncArena(types, functionId: fnId)
+            let group = body.CreateGroup()
+            let entry = body.CreateBlock(group)
+            body.SetRootGroup(group)
+            body.SetGroupEntry(group, entry)
+            let p0 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 0)
+            let p1 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 1)
+            let sum = body.CreateValue(ARENA_LOCAL, i64Ty)
+            let ret = body.CreateValue(ARENA_LOCAL, i64Ty)
+            body.SetGroupParameters(group, [p0, p1], returnValue: ret)
+            let addExpr = body.AppendExpr(entry, ExprKind.ADD, [p0, p1], result: sum, payload: [3u64])
+            let divExpr = body.AppendExpr(entry, ExprKind.DIV, [sum, p1], result: ret, payload: [3u64])
+            if (markNeverOverflow) {
+                body.SetExprAnnotations(addExpr, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1u64)])
+                body.SetExprAnnotations(divExpr, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1u64)])
+            }
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            body.Freeze(verify: true)
+            pkg.AddFunctionBody(fnId, body)
+            let exports = HashMap<String, String>([("checkedAddDiv", "checkedAddDiv")])
+            let res = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports, compactTraps: compact))
+            @Assert(res.ok)
+            res.wasmBytes
+        }
+        let verboseChecked = buildArith(false, false)
+        let compactChecked = buildArith(true, false)
+        let elidedCompact = buildArith(true, true)
+        @Expect(compactChecked.size < verboseChecked.size, true)
+        @Expect(elidedCompact.size < compactChecked.size, true)
+        // Verify compact trap module still executes and traps on div-by-zero via cj.panic.
+        let root = Directory.createTemp(getTempDirectory())
+        try {
+            let wasmCompact = root.join("compact.wasm")
+            let wasmElided = root.join("elided.wasm")
+            let js = root.join("check.js")
+            File.writeTo(wasmCompact, compactChecked)
+            File.writeTo(wasmElided, elidedCompact)
+            let script = """
+const fs = require('fs');
+const assert = require('assert').strict;
+(async () => {
+  const imports = { cj: { print() {}, panic() { throw new Error('panic'); } } };
+  const c = (await WebAssembly.instantiate(fs.readFileSync(process.argv[2]), imports)).instance.exports;
+  assert.equal(c.checkedAddDiv(20n, 4n), 6n);
+  assert.throws(() => c.checkedAddDiv(20n, 0n), /panic/);
+  const e = (await WebAssembly.instantiate(fs.readFileSync(process.argv[3]), imports)).instance.exports;
+  assert.equal(e.checkedAddDiv(20n, 4n), 6n);
+  process.stdout.write('ok');
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+            File.writeTo(js, script.toArray())
+            let (rc, out, err) = executeWithOutput("node", [js.toString(), wasmCompact.toString(), wasmElided.toString()])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
+            @Expect(String.fromUtf8(out), "ok")
+        } finally {
+            remove(root, recursive: true)
+        }
+    }
 }

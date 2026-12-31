@@ -11,6 +11,92 @@ public enum LLVMRelocMode {
     | RelocDefault | RelocStatic | RelocPIC | RelocDynamicNoPic | RelocROPI | RelocRWPI | RelocROPI_RWPI
 }
 
+public enum CGUOptTier <: Equatable<CGUOptTier> {
+    | MetadataOnly | ColdGlue | Hot
+
+    public operator func ==(rhs: CGUOptTier): Bool {
+        match ((this, rhs)) {
+            case (MetadataOnly, MetadataOnly) => true
+            case (ColdGlue, ColdGlue) => true
+            case (Hot, Hot) => true
+            case _ => false
+        }
+    }
+
+    public operator func !=(rhs: CGUOptTier): Bool { !(this == rhs) }
+}
+
+// Per-tier scheduling cost multiplier (mirrors Blood's libllvm_tile_weight):
+// hot O3/O2 shards schedule ahead of equal-sized cold/metadata shards.
+public func CGUOptTierWeight(tier: CGUOptTier, level: OptimizationLevel): Int64 {
+    match (tier) {
+        case CGUOptTier.MetadataOnly | CGUOptTier.ColdGlue => 1
+        case CGUOptTier.Hot =>
+            match (level) {
+                case OptimizationLevel.O3 => 4
+                case OptimizationLevel.O2 => 3
+                case OptimizationLevel.O1 | OptimizationLevel.Os | OptimizationLevel.Oz => 2
+                case _ => 1
+            }
+    }
+}
+
+public func CanUseTieredCGUOpt(opts: GlobalOptions, pgoAction!: UInt8 = 0): Bool {
+    if (opts.disableBackendOpt || opts.enableCoverage || opts.EnableAsan() || opts.EnableTsan() ||
+        opts.EnableHwAsan() || !opts.optPassOptions.isEmpty() || pgoAction != 0 ||
+        opts.enablePgoInstrGen || opts.enablePgoInstrUse || !opts.sampleProfileFile.isEmpty() ||
+        opts.IsLTOEnabled()) {
+        return false
+    }
+    return opts.optimizationLevel == OptimizationLevel.O2 || opts.optimizationLevel == OptimizationLevel.O3
+}
+
+public func TieredCGUPassPipeline(opts: GlobalOptions, tier: CGUOptTier): String {
+    match (tier) {
+        case CGUOptTier.MetadataOnly =>
+            if (opts.freestanding) {
+                if (opts.target.IsWasm()) { "cj-wasm-lower-addrspace,module(default<O0>)" } else { "module(default<O0>)" }
+            } else {
+                "cangjie-o0"
+            }
+        case CGUOptTier.ColdGlue =>
+            if (opts.freestanding) {
+                if (opts.target.IsWasm()) {
+                    "cj-wasm-lower-addrspace,always-inline,function(sroa,early-cse,simplifycfg,dce)"
+                } else {
+                    "always-inline,function(sroa,early-cse,simplifycfg,dce)"
+                }
+            } else {
+                "function(sroa,early-cse,simplifycfg,dce),cangjie-o0"
+            }
+        case CGUOptTier.Hot =>
+            let name = opts.OptimizationLevelToSerializedString()
+            if (opts.freestanding) {
+                if (opts.target.IsWasm()) {
+                    "cj-wasm-lower-addrspace,module(default<" + name + ">)"
+                } else {
+                    "module(default<" + name + ">)"
+                }
+            } else {
+                "default<" + name + ">"
+            }
+    }
+}
+
+public func ResolveTieredPassPipeline(opts: GlobalOptions, tier: CGUOptTier, basePipeline: String): String {
+    if (tier == CGUOptTier.Hot || !CanUseTieredCGUOpt(opts)) {
+        return basePipeline
+    }
+    return TieredCGUPassPipeline(opts, tier)
+}
+
+public func ResolveTieredLlcOptFlag(opts: GlobalOptions, tier: CGUOptTier, baseFlag: String): String {
+    if (tier == CGUOptTier.Hot || !CanUseTieredCGUOpt(opts)) {
+        return baseFlag
+    }
+    return "-O0"
+}
+
 public func LLVMCodeGenOptLevelValue(level: LLVMCodeGenOptLevel): Int32 {
     return match (level) {
         case LLVMCodeGenOptLevel.CodeGenLevelNone => 0
@@ -205,6 +291,39 @@ public class InProcessBackendConfig {
         pgoProfileFile = opts.pgoProfileFile
         pgoAction = if (opts.enablePgoInstrGen) { 1 } else if (opts.enablePgoInstrUse) { 2 } else { 0 }
     }
+
+    public func Clone(): InProcessBackendConfig {
+        let copy = InProcessBackendConfig()
+        copy.clArgs = clArgs
+        copy.passes = passes
+        copy.triple = triple
+        copy.cpu = cpu
+        copy.features = features
+        copy.framePointer = framePointer
+        copy.cgOptLevel = cgOptLevel
+        copy.relocMode = relocMode
+        copy.codeModel = codeModel
+        copy.functionSections = functionSections
+        copy.dataSections = dataSections
+        copy.useDefaultDataSections = useDefaultDataSections
+        copy.fastMathContract = fastMathContract
+        copy.verifyOut = verifyOut
+        copy.freestanding = freestanding
+        copy.pgoAction = pgoAction
+        copy.pgoProfileFile = pgoProfileFile
+        return copy
+    }
+}
+
+public func ResolveTieredBackendConfig(base: InProcessBackendConfig, tier: CGUOptTier,
+    opts: GlobalOptions): InProcessBackendConfig {
+    if (tier == CGUOptTier.Hot || !CanUseTieredCGUOpt(opts, pgoAction: base.pgoAction)) {
+        return base
+    }
+    let tiered = base.Clone()
+    tiered.passes = TieredCGUPassPipeline(opts, tier)
+    tiered.cgOptLevel = LLVMCodeGenOptLevelValue(LLVMCodeGenOptLevel.CodeGenLevelNone)
+    return tiered
 }
 
 // The frontend thread allocates output paths and publishes results in split order.

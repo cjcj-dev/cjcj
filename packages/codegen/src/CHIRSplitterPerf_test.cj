@@ -2,8 +2,8 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.{Attribute, ChirArenaPackage}
-import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OSType, OptimizationLevel, OutputMode, TripleInfo}
+import cjcj::chir.{Attribute, ChirArenaPackage, FuncKind}
+import cjcj::option.{ArchType, CGUOptTier, GlobalOptions, MaybeUInt64, OSType, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -321,5 +321,73 @@ class CHIRSplitterPerfTest {
         for (i in 0..first.size) {
             if (i < second.size) { @Expect(second[i], first[i]) }
         }
+    }
+
+    @TestCase func boundedWeightedOpCeilingExpandsShardsForCallHeavyPackages(): Unit {
+        // 96 bodies with 60 direct calls each: raw expr count ~5,800 (tier would normally pick 3 shards),
+        // but weighted backend ops (~96 * (61 + 4 + 60*4) ~= 29,280) exceeds CGU_MAX_WEIGHTED_OPS=6144
+        // and expands shards up to ceil(restWeightedOps / 6144) = 5 to prevent straggler tails.
+        let f = SplitterPerfFixture()
+        let extTarget = f.c.CreateFunction(f.c.GetFuncTy(ArrayList<ArenaTypeRef>(), f.c.GetUnitTy()), "ext_target")
+        for (i in 0..96) {
+            let (_, block) = f.FunctionBody("heavy_${i}", 0)
+            for (_ in 0..60) { block.Apply(f.c.GetUnitTy(), extTarget) }
+            f.Exit(block)
+        }
+        let parts = f.Split(16)
+        @Expect(parts.size >= 5, true)
+        @Expect(parts.size <= 16, true)
+    }
+
+    @TestCase func dominantCallerCoLocatesHelperIntoSameCGU(): Unit {
+        let f = SplitterPerfFixture()
+        let (helper, hBlock) = f.FunctionBody("dom_helper", 12)
+        f.Exit(hBlock)
+        let (domCaller, cBlock) = f.FunctionBody("dom_caller", 80)
+        for (_ in 0..4) { cBlock.Apply(f.c.GetUnitTy(), helper) }
+        f.Exit(cBlock)
+        let (minorCaller, mBlock) = f.FunctionBody("minor_caller", 80)
+        mBlock.Apply(f.c.GetUnitTy(), helper)
+        f.Exit(mBlock)
+        for (i in 0..6) {
+            let (_, blk) = f.FunctionBody("filler_${i}", 80)
+            f.Exit(blk)
+        }
+        let parts = f.Split(4, adaptive: false)
+        var helperOwner = -1
+        var callerOwner = -1
+        for (part in parts) {
+            if (part.OwnsFunction(helper)) { helperOwner = part.subCHIRPackageIdx }
+            if (part.OwnsFunction(domCaller)) { callerOwner = part.subCHIRPackageIdx }
+        }
+        @Assert(helperOwner >= 0)
+        @Expect(helperOwner, callerOwner)
+    }
+
+    @TestCase func coldInitIsolationProducesMetadataOnlyCGUAlongsideHotCGUs(): Unit {
+        let f = SplitterPerfFixture()
+        let (pkgInit, initBlk) = f.FunctionBody("pkg_init_fn", 4)
+        pkgInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        f.pkg.typeArena.SetPackageInitFuncIds(pkgInit.id, 0xFFFF_FFFFu32)
+        f.Exit(initBlk)
+        for (i in 0..4) {
+            let (gvInit, blk) = f.FunctionBody("gv_init_${i}", 8)
+            gvInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            f.Exit(blk)
+        }
+        for (i in 0..16) {
+            let (_, blk) = f.FunctionBody("hot_fn_${i}", 60)
+            f.Exit(blk)
+        }
+        let parts = f.Split(8, adaptive: false)
+        @Assert(parts.size, 8)
+        var metaCount = 0
+        var hotCount = 0
+        for (part in parts) {
+            if (part.optTier == CGUOptTier.MetadataOnly) { metaCount++ }
+            else if (part.optTier == CGUOptTier.Hot) { hotCount++ }
+        }
+        @Expect(metaCount, 1)
+        @Expect(hotCount, 7)
     }
 }

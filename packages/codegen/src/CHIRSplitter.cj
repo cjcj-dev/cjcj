@@ -9,7 +9,7 @@ import cjcj::basic.{VfsFile as File, VfsRemoveIfExists as removeIfExists}
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
-import cjcj::option.{OSType, OptimizationLevel, OutputMode, enumIndex}
+import cjcj::option.{CGUOptTier, CGUOptTierWeight, OSType, OptimizationLevel, OutputMode, enumIndex}
 internal import cjcj::incremental_compilation.SplitCacheFile
 @When[test]
 internal import cjcj::incremental_compilation.ReadCodeGenSplitCounts
@@ -111,6 +111,7 @@ public class SubCHIRPackage {
     public var exprNumInChirFuncs: Int64 = 0
     internal var importedExprNum: Int64 = 0
     internal var backendCost: Int64 = 0
+    public var optTier: CGUOptTier = CGUOptTier.Hot
     public var splitNum: Int64
     public let chirCustomDefs: ArrayList<ArenaDefinition> = ArrayList<ArenaDefinition>()
     public let chirGVs: ArrayList<ArenaGlobal> = ArrayList<ArenaGlobal>()
@@ -138,6 +139,7 @@ public class SubCHIRPackage {
         exprNumInChirFuncs = 0
         importedExprNum = 0
         backendCost = 0
+        optTier = CGUOptTier.Hot
         chirImportedInlineFuncs.clear()
         importedInlineFuncNames.clear()
         chirForeigns.clear()
@@ -386,6 +388,61 @@ private func HasExecutableBody(fn: ArenaFunction, arenaPackage: ChirArenaPackage
 private let SMALL_PACKAGE_BODY_LIMIT: Int64 = 64
 // Below this many bodies per micro-CGU, module setup costs more than the reuse saves.
 private let MICRO_CGU_MIN_BODIES: Int64 = 16
+// Blood-inspired bounded per-CGU weighted-op ceiling (preventing parallel codegen straggler tails)
+// and dominant-caller helper co-location thresholds.
+private let CGU_MAX_WEIGHTED_OPS: Int64 = 6144
+private let CGU_COALESCE_MAX_WOPS: Int64 = 4096
+private let CGU_ADAPTIVE_MAX_SHARDS: Int64 = 32
+private let CGU_DOM_CALLER_NUM: Int64 = 3
+private let CGU_DOM_CALLER_DEN: Int64 = 4
+private let CGU_DOM_COLOCATE_MAX_EXPRS: Int64 = 160
+
+internal func IsInitOnlyCHIRFunc(decls: ArenaCGDeclarations, fn: ArenaFunction): Bool {
+    let row = decls.types.ReadFunction(fn.id)
+    let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
+    let kind = { k: FuncKind => row.kind == UInt8(FuncKindIndex(k)) }
+    if (kind(FuncKind.MAIN_ENTRY)) { return false }
+    let ctor = kind(FuncKind.CLASS_CONSTRUCTOR) || kind(FuncKind.STRUCT_CONSTRUCTOR)
+    return kind(FuncKind.GLOBALVAR_INIT) || kind(FuncKind.INSTANCEVAR_INIT) ||
+        kind(FuncKind.ANNOFACTORY_FUNC) || attr(Attribute.INITIALIZER) ||
+        (ctor && decls.Name(row.sourceName) == "static.init")
+}
+
+internal func IsColdOrGlueCHIRFunc(decls: ArenaCGDeclarations, fn: ArenaFunction): Bool {
+    if (IsInitOnlyCHIRFunc(decls, fn)) { return true }
+    let row = decls.types.ReadFunction(fn.id)
+    let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
+    if (row.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return false }
+    if (attr(Attribute.FOREIGN) || row.isCFFIWrapper) { return true }
+    let retTy: Option<ArenaTypeRef> = if (row.signature != ARENA_INVALID_ID) {
+        let sigRow = decls.TypeRow(row.signature)
+        if (sigRow.argLen > 0) {
+            Some(decls.TypeAt(decls.types.TypeArgument(row.signature, sigRow.argLen - 1)))
+        } else { None }
+    } else { None }
+    if (!attr(Attribute.FOREIGN) && let Some(ty) <- retTy && ty.IsNothing()) { return true }
+    return IsColdNoReturnSignature(attr(Attribute.NO_INLINE), attr(Attribute.FOREIGN), retTy)
+}
+
+internal func ClassifySubCHIRPackageOptTier(decls: ArenaCGDeclarations, subPkg: SubCHIRPackage): CGUOptTier {
+    if (subPkg.chirFuncs.isEmpty()) {
+        return CGUOptTier.MetadataOnly
+    }
+    var allInitOnly = true
+    var allColdOrGlue = true
+    for (fn in subPkg.chirFuncs) {
+        if (!IsInitOnlyCHIRFunc(decls, fn)) {
+            allInitOnly = false
+        }
+        if (!IsColdOrGlueCHIRFunc(decls, fn)) {
+            allColdOrGlue = false
+            break
+        }
+    }
+    if (allInitOnly) { return CGUOptTier.MetadataOnly }
+    if (allColdOrGlue) { return CGUOptTier.ColdGlue }
+    return CGUOptTier.Hot
+}
 
 public class CHIRSplitter {
     private let cgPkgCtx: CGPkgContext
@@ -429,15 +486,17 @@ public class CHIRSplitter {
         SplitCHIRImportedCFuncs(packages, functions.importedC)
         for (subPackage in packages) {
             subPackage.SortOwnedLists()
+            subPackage.optTier = ClassifySubCHIRPackageOptTier(cgPkgCtx.arenaDeclarations, subPackage)
         }
         SaveSubCHIRPackagesInfo()
         RegisterOwnedTypeTemplates(packages)
         // An initial incremental build may write a cache even without an old one.
         // Keep its indices stable. mainModule stays with the package initializer.
         if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled() && !cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
+            let level = cgPkgCtx.GetGlobalOptions().optimizationLevel
             sort(packages, by: { a: SubCHIRPackage, b: SubCHIRPackage =>
-                let loadA = a.backendCost
-                let loadB = b.backendCost
+                let loadA = a.backendCost * CGUOptTierWeight(a.optTier, level)
+                let loadB = b.backendCost * CGUOptTierWeight(b.optTier, level)
                 if (loadA != loadB) { loadB.compare(loadA) }
                 else if (!a.chirFuncs.isEmpty() && !b.chirFuncs.isEmpty()) {
                     CompareIdentifiers(a.chirFuncs[0].GetIdentifierWithoutPrefix(), b.chirFuncs[0].GetIdentifierWithoutPrefix())
@@ -478,7 +537,7 @@ public class CHIRSplitter {
     }
 
     private static func ComputeAdaptiveSplitNumFromStats(options: GlobalOptions, bodyFuncCount: Int64,
-        totalExprs: Int64, maxFuncExprs: Int64): Int64 {
+        totalExprs: Int64, maxFuncExprs: Int64, restWeightedOps!: Int64 = 0): Int64 {
         if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
             return 1
         }
@@ -497,7 +556,7 @@ public class CHIRSplitter {
         }
         // Discount the largest body: its work cannot be split across modules.
         let rest = totalExprs - maxFuncExprs
-        let target = if (rest < 2000 || rest * 100 < totalExprs * 15) {
+        var target = if (rest < 2000 || rest * 100 < totalExprs * 15) {
             1
         } else if (options.adaptiveOptimizedAPC) {
             // In-process zero-ld-r emission keeps per-module overhead small; scale smoothly from
@@ -535,6 +594,13 @@ public class CHIRSplitter {
             } else {
                 2
             }
+        }
+        // Bounded per-CGU weighted-op ceiling (Blood-inspired): when heavy calls/invokes/try-blocks
+        // drive weighted backend ops above CGU_MAX_WEIGHTED_OPS per shard, expand shard count up to
+        // CGU_ADAPTIVE_MAX_SHARDS (still capped by availJobs) to prevent parallel straggler tails.
+        if (options.adaptiveOptimizedAPC && target > 1 && restWeightedOps > CGU_MAX_WEIGHTED_OPS) {
+            let wopTarget = (restWeightedOps + CGU_MAX_WEIGHTED_OPS - 1) / CGU_MAX_WEIGHTED_OPS
+            target = SplitMin(CGU_ADAPTIVE_MAX_SHARDS, SplitMax(target, wopTarget))
         }
         let count = SplitMin(target, availJobs)
         if (options.enableTimer) {
@@ -598,13 +664,22 @@ public class CHIRSplitter {
         } else if (options.adaptiveOptimizedAPC || options.adaptiveUnoptimizedAPC) {
             var totalExprs: Int64 = 0
             var maxFuncExprs: Int64 = 0
+            var totalWeightedOps: Int64 = 0
+            var maxWeightedOps: Int64 = 0
+            let computeWeighted = options.adaptiveOptimizedAPC && bodyFuncCount >= SMALL_PACKAGE_BODY_LIMIT
             for (info in definedFuncs) {
                 totalExprs += info.exprNum
                 if (info.exprNum > maxFuncExprs) {
                     maxFuncExprs = info.exprNum
                 }
+                if (computeWeighted) {
+                    let wops = BodyBackendCost(info.body, info.exprNum)
+                    totalWeightedOps += wops
+                    if (wops > maxWeightedOps) { maxWeightedOps = wops }
+                }
             }
-            CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, bodyFuncCount, totalExprs, maxFuncExprs)
+            CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, bodyFuncCount, totalExprs, maxFuncExprs,
+                restWeightedOps: totalWeightedOps - maxWeightedOps)
         } else if (options.adaptiveIncrementalAPC) {
             CHIRSplitter.ComputeIncrementalMicroCGUNum(options, bodyFuncCount)
         } else if (options.aggressiveParallelCompile.hasValue) {
@@ -1018,6 +1093,7 @@ private class SplitGraphNode <: FunctionSplitItem {
     let calls = HashMap<Int64, Int64>()
     let affinity = HashMap<Int64, Int64>()
     var eligible: Bool
+    let coldOrGlue: Bool
     var loopCalled: Bool = false
     var owner: Int64 = -1
 
@@ -1033,6 +1109,7 @@ private class SplitGraphNode <: FunctionSplitItem {
         let linkage = decls.pkg.FunctionLinkTypeInfo(id)
         let wrapped = decls.pkg.WrappedRawMethod(id).isSome()
         eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(decls, row, linkage, wrapped)
+        coldOrGlue = IsColdOrGlueCHIRFunc(decls, fn)
     }
 }
 
@@ -1395,9 +1472,48 @@ private class SplitCallGraph {
     }
 
     private func Coalesce(cap: Int64): Unit {
+        let boundedCap = SplitMin(CGU_COALESCE_MAX_WOPS, cap)
+        // Phase 1: Dominant-caller helper co-location (Blood-inspired 75% threshold).
+        // Anchor small helpers to their dominant direct caller so they share one CGU
+        // and inline directly without cross-CGU available_externally duplication.
+        let totalIn = Array<Int64>(items.size, repeat: 0)
+        let domCaller = Array<Int64>(items.size, repeat: -1)
+        let domWeight = Array<Int64>(items.size, repeat: 0)
+        for (u in 0..items.size) {
+            for ((v, w) in items[u].calls) {
+                totalIn[v] += w
+                if (w > domWeight[v] || (w == domWeight[v] && (domCaller[v] < 0 || u < domCaller[v]))) {
+                    domWeight[v] = w
+                    domCaller[v] = u
+                }
+            }
+        }
+        let domEdges = ArrayList<SplitEdge>()
+        for (v in 0..items.size) {
+            let u = domCaller[v]
+            if (u >= 0 && u != v && items[v].exprNum <= CGU_DOM_COLOCATE_MAX_EXPRS &&
+                items[u].coldOrGlue == items[v].coldOrGlue &&
+                domWeight[v] * CGU_DOM_CALLER_DEN >= totalIn[v] * CGU_DOM_CALLER_NUM) {
+                domEdges.add((domWeight[v], u, v))
+            }
+        }
+        sort(domEdges, by: { a: SplitEdge, b: SplitEdge =>
+            if (a[0] != b[0]) { b[0].compare(a[0]) } else if (a[1] != b[1]) { a[1].compare(b[1]) }
+            else { a[2].compare(b[2]) }
+        })
+        for ((_, u, v) in domEdges) {
+            let a = Root(u)
+            let b = Root(v)
+            if (a != b && sizes[a] + sizes[b] <= boundedCap) {
+                roots[SplitMax(a, b)] = SplitMin(a, b)
+                sizes[SplitMin(a, b)] += sizes[SplitMax(a, b)]
+            }
+        }
+
+        // Phase 2: General call-affinity coalescing under the bounded weighted-op ceiling.
         let edges = ArrayList<SplitEdge>()
         for (u in 0..items.size) {
-            for ((v, weight) in items[u].affinity where u < v) {
+            for ((v, weight) in items[u].affinity where u < v && items[u].coldOrGlue == items[v].coldOrGlue) {
                 var score = weight
                 if (SplitMin(items[u].exprNum, items[v].exprNum) <= 80) { score += 10 }
                 if (items[u].parentDef.isSome() && items[u].parentDef == items[v].parentDef) { score += 2 }
@@ -1411,7 +1527,7 @@ private class SplitCallGraph {
         for ((_, u, v) in edges) {
             let a = Root(u)
             let b = Root(v)
-            if (a != b && sizes[a] + sizes[b] <= cap) {
+            if (a != b && sizes[a] + sizes[b] <= boundedCap) {
                 roots[SplitMax(a, b)] = SplitMin(a, b)
                 sizes[SplitMin(a, b)] += sizes[SplitMax(a, b)]
             }
@@ -1455,11 +1571,35 @@ private class SplitCallGraph {
             if (sizes[a] != sizes[b]) { sizes[b].compare(sizes[a]) } else { a.compare(b) }
         })
         let slack = SplitMax(128, rest / (parts.size * 40))
+        // Isolate cold/init clusters into the mainModule (package-init) bucket when either
+        // we have >= 8 partitions (mirroring Blood's k >= 8 rule) or cold/init work is at
+        // least one shard's share of total work. Avoiding a dedicated cold bucket when cold
+        // work is tiny on small k (e.g. k == 4) prevents starving hot parallel workers.
+        var coldBucket: Int64 = -1
+        if (parts.size >= 4) {
+            var coldCount: Int64 = 0
+            var hotCount: Int64 = 0
+            var coldCost: Int64 = 0
+            var hotCost: Int64 = 0
+            for (u in 0..items.size) {
+                if (items[u].coldOrGlue) { coldCount++; coldCost += items[u].backendCost }
+                else { hotCount++; hotCost += items[u].backendCost }
+            }
+            let totalCost = coldCost + hotCost
+            let worthDedicatedBucket = parts.size >= 8 || coldCost * parts.size >= totalCost
+            if (worthDedicatedBucket && coldCount >= 2 && hotCount >= parts.size - 1 && coldCost <= hotCost) {
+                for (p in 0..parts.size) {
+                    if (parts[p].mainModule) { coldBucket = p; break }
+                }
+            }
+        }
         let partRefs = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
         for (r in clusters) {
             let clusterRefs = HashMap<Int64, Int64>()
             let weights = Array<Int64>(parts.size, repeat: 0)
+            var clusterAllCold = true
             for (u in members[r]) {
+                if (!items[u].coldOrGlue) { clusterAllCold = false }
                 if (importsEnabled && !items[u].calls.isEmpty()) {
                     let refs = HashMap<Int64, Int64>()
                     CollectRefs(u, 0, 160, 1, HashSet<Int64>([u]), refs)
@@ -1470,15 +1610,29 @@ private class SplitCallGraph {
                 }
             }
             var best: Int64 = 0
-            for (p in 1..parts.size where parts[p].backendCost < parts[best].backendCost) { best = p }
-            let limit = parts[best].backendCost + slack
-            for (p in 0..parts.size where parts[p].backendCost <= limit) {
-                for (v in clusterRefs.keys() where partRefs[p].contains(v)) { weights[p] += items[v].exprNum }
-            }
-            for (p in 0..parts.size where parts[p].backendCost <= limit) {
-                if (weights[p] > weights[best] || (weights[p] == weights[best] &&
-                    (parts[p].backendCost < parts[best].backendCost ||
-                    (parts[p].backendCost == parts[best].backendCost && p < best)))) { best = p }
+            if (coldBucket >= 0 && clusterAllCold &&
+                parts[coldBucket].backendCost + sizes[r] <= CGU_MAX_WEIGHTED_OPS) {
+                best = coldBucket
+            } else {
+                var initBest = false
+                for (p in 0..parts.size) {
+                    if (coldBucket >= 0 && !clusterAllCold && p == coldBucket) { continue }
+                    if (!initBest || parts[p].backendCost < parts[best].backendCost) {
+                        best = p
+                        initBest = true
+                    }
+                }
+                let limit = parts[best].backendCost + slack
+                for (p in 0..parts.size where parts[p].backendCost <= limit) {
+                    if (coldBucket >= 0 && !clusterAllCold && p == coldBucket) { continue }
+                    for (v in clusterRefs.keys() where partRefs[p].contains(v)) { weights[p] += items[v].exprNum }
+                }
+                for (p in 0..parts.size where parts[p].backendCost <= limit) {
+                    if (coldBucket >= 0 && !clusterAllCold && p == coldBucket) { continue }
+                    if (weights[p] > weights[best] || (weights[p] == weights[best] &&
+                        (parts[p].backendCost < parts[best].backendCost ||
+                        (parts[p].backendCost == parts[best].backendCost && p < best)))) { best = p }
+                }
             }
             for ((v, weight) in clusterRefs) { partRefs[best][v] = (partRefs[best].get(v) ?? 0) + weight }
             for (u in members[r]) {

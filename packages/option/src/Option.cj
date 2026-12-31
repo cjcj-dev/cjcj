@@ -157,13 +157,15 @@ public struct TempFileInfo {
     public var isFrontendOutput: Bool
     public var isForeignInput: Bool
     public var isPartitionOutput: Bool
+    public var cguOptTier: CGUOptTier
     public init(
         fileName!: String = "",
         filePath!: String = "",
         rawPath!: String = "",
         isFrontendOutput!: Bool = false,
         isForeignInput!: Bool = false,
-        isPartitionOutput!: Bool = false
+        isPartitionOutput!: Bool = false,
+        cguOptTier!: CGUOptTier = CGUOptTier.Hot
     ) {
         this.fileName = fileName
         this.filePath = filePath
@@ -171,6 +173,7 @@ public struct TempFileInfo {
         this.isFrontendOutput = isFrontendOutput
         this.isForeignInput = isForeignInput
         this.isPartitionOutput = isPartitionOutput
+        this.cguOptTier = cguOptTier
     }
 }
 
