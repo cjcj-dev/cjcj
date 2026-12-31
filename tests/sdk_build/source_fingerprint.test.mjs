@@ -64,7 +64,7 @@ test('CLI fingerprints committed modes, paths and contents across refs independe
   assert.notEqual(cli(), digest);
   write(src, 'compiler');
   git('add', '--chmod=+x', src);
-  const mode = git('commit-tree', git('write-tree'), '-m', 'mode');
+  const mode = git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit-tree', git('write-tree'), '-m', 'mode');
   assert.notEqual(sourceFingerprint(mode, cwd), digest);
   git('mv', src, 'packages/other.cj');
   assert.notEqual(sourceFingerprint(commit(), cwd), digest);
