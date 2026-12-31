@@ -237,16 +237,9 @@ extend IRBuilder2 {
             IsPlainLocalReferenceAddress(slot)) {
             return true
         }
-        if (baseObj.isNull()) {
-            return true
-        }
-        if (KeepsIntrinsicPointerRec(baseObj, false, HashSet<UIntNative>(), Box<Int64>(64))) {
-            return true
-        }
-        if (KeepsIntrinsicPointerRec(slot, true, HashSet<UIntNative>(), Box<Int64>(64))) {
-            return true
-        }
-        return false
+        return baseObj.isNull() ||
+            KeepsIntrinsicPointerRec(baseObj, false, HashSet<UIntNative>(), Box<Int64>(64)) ||
+            KeepsIntrinsicPointerRec(slot, true, HashSet<UIntNative>(), Box<Int64>(64))
     }
 
     // Tier A: Positive, fail-closed proof that `value` is a globally escaped GC-managed heap root
@@ -1041,8 +1034,7 @@ extend IRBuilder2 {
 
     public func CallGCWriteGenericPayload(dest: LLVMValueRef, source: LLVMValueRef,
         size: LLVMValueRef): LLVMValueRef {
-        let sourceAddrSpace = GetPointerAddressSpace(source)
-        if (sourceAddrSpace.isNone() || sourceAddrSpace.getOrThrow() != 0u32) {
+        if (GetPointerAddressSpace(source) != Some(0u32)) {
             InternalError("generic payload source must be an addrspace(0) pointer")
             return LLVMNullValue()
         }
@@ -1081,13 +1073,12 @@ extend IRBuilder2 {
 
     public func CallGCWriteGenericPayloadFromSrc(dest: LLVMValueRef, source: LLVMValueRef,
         size: LLVMValueRef, typeInfo: LLVMValueRef, isLocal!: Bool = false): LLVMValueRef {
-        let sourceAddrSpace = GetPointerAddressSpace(source)
-        if (sourceAddrSpace.isNone()) {
-            InternalError("generic payload source must be a pointer")
-            return LLVMNullValue()
-        }
-        if (sourceAddrSpace.getOrThrow() == 0u32) {
-            return CallGCWriteGenericPayload(dest, source, size)
+        match (GetPointerAddressSpace(source)) {
+            case None =>
+                InternalError("generic payload source must be a pointer")
+                return LLVMNullValue()
+            case Some(0u32) => return CallGCWriteGenericPayload(dest, source, size)
+            case _ => ()
         }
         if (let Some(baseObject) <- GetTrackedManagedBase(source)) {
             return CallGCReadGeneric(dest, baseObject, source, size)

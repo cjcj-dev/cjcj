@@ -544,20 +544,23 @@ class ArenaCGTypeInfos {
         return unsafe { LLVMConstBitCast(callback, LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0)) }
     }
 
-    private func ObjectTypeInfo(): LLVMValueRef {
-        if (objectTypeId.isNone()) {
-            objectTypeId = ARENA_INVALID_ID
-            for (id in 0..decls.types.TypeCount()) {
-                let row = decls.types.ReadType(id)
-                if (row.typeKind != TypeKind.TYPE_CLASS || row.defId == ARENA_INVALID_ID) { continue }
-                let def = decls.types.ReadDefinition(row.defId)
-                if (decls.Name(def.sourceName) == OBJECT_NAME && OwnerPackage(def) == CORE_PACKAGE_NAME) {
-                    objectTypeId = id
-                    break
-                }
+    private func ObjectTypeId(): ChirTypeId {
+        if (let Some(cached) <- objectTypeId) { return cached }
+        for (id in 0..decls.types.TypeCount()) {
+            let row = decls.types.ReadType(id)
+            if (row.typeKind != TypeKind.TYPE_CLASS || row.defId == ARENA_INVALID_ID) { continue }
+            let def = decls.types.ReadDefinition(row.defId)
+            if (decls.Name(def.sourceName) == OBJECT_NAME && OwnerPackage(def) == CORE_PACKAGE_NAME) {
+                objectTypeId = id
+                return id
             }
         }
-        let id = objectTypeId.getOrThrow()
+        objectTypeId = ARENA_INVALID_ID
+        return ARENA_INVALID_ID
+    }
+
+    private func ObjectTypeInfo(): LLVMValueRef {
+        let id = ObjectTypeId()
         if (id != ARENA_INVALID_ID) { return Get(ArenaCGTypeUse(decls, id)) }
         let info = Global(CORE_PACKAGE_NAME + ":" + OBJECT_NAME + ".ti", ArenaCGType.GetOrCreateTypeInfoType(ctx))
         addAttribute(info, GC_KLASS_ATTR)

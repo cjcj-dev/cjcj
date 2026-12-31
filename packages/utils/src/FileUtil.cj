@@ -1147,12 +1147,10 @@ public class FileUtil {
             return None
         }
         var parentCount: Int64 = 0
-        var idx = lastDelimPos + 1
-        while (idx < basePath.size) {
+        for (idx in (lastDelimPos + 1)..basePath.size) {
             if (IsSlash(basePath[idx])) {
                 parentCount++
             }
-            idx++
         }
         var suffixLength = (path.size - lastDelimPos) - 1
         if (pos == path.size && !IsSlash(path[path.size - 1])) {
@@ -1187,12 +1185,10 @@ public class FileUtil {
             pos++
         }
         var parentCount: Int64 = 0
-        var idx = lastDelimPos + 1
-        while (idx < basePath.size) {
+        for (idx in (lastDelimPos + 1)..basePath.size) {
             if (IsSlash(basePath[idx])) {
                 parentCount++
             }
-            idx++
         }
         var suffixLength = (path.size - lastDelimPos) - 1
         if (pos == path.size && !IsSlash(path[path.size - 1])) {
@@ -1496,10 +1492,8 @@ public class FileUtil {
             return -1
         }
         var fileNameStartIdx: Int64 = 0
-        var idx: Int64 = 0
-        while (idx < directoryPath.size) {
+        for (idx in 0..directoryPath.size) {
             if (!isPathSlashByte(directoryPath[idx])) {
-                idx++
                 continue
             }
             if (idx - fileNameStartIdx > FILE_NAME_MAX_LENGTH) {
@@ -1517,7 +1511,6 @@ public class FileUtil {
                     }
                 }
             }
-            idx++
         }
         return 0
     }

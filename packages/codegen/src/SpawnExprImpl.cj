@@ -3,10 +3,10 @@ package cjcj::codegen
 import std.collection.*
 
 public func GenerateSpawn(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
-    if (!spawnInfo.GetExecuteClosure().isSome()) {
-        return GenerateSpawnWithExecuteFuture(irBuilder, spawnInfo)
+    if (let Some(closure) <- spawnInfo.GetExecuteClosure()) {
+        return GenerateSpawnWithExecuteClosure(irBuilder, spawnInfo, closure)
     }
-    return GenerateSpawnWithExecuteClosure(irBuilder, spawnInfo)
+    return GenerateSpawnWithExecuteFuture(irBuilder, spawnInfo)
 }
 
 private func GenerateSpawnWithExecuteFuture(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
@@ -22,18 +22,15 @@ private func GenerateSpawnWithExecuteFuture(irBuilder: IRBuilder2, spawnInfo: Ar
     return LLVMNullValue()
 }
 
-private func GenerateSpawnWithExecuteClosure(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
+private func GenerateSpawnWithExecuteClosure(irBuilder: IRBuilder2, spawnInfo: ArenaExpr,
+    closure: ArenaFunction): LLVMValueRef {
     let closureObj = irBuilder.GetCGModule().GetMappedCGValue(spawnInfo.Operand(0))
     let threadCtx = MaterializeSpawnArg(irBuilder, spawnInfo.GetSpawnArg())
-    if (let Some(executeClosureFunc) <- spawnInfo.GetExecuteClosure()) {
-        let cgFunc = irBuilder.GetCGModule().GetOrInsertCGFunction(executeClosureFunc)
-        if (let Some(resultTy) <- spawnInfo.ResultType()) {
-            let futureTypeInfo = irBuilder.CreateTypeInfo(resultTy)
-            let cjThreadHandle = irBuilder.CallSpawnIntrinsic(closureObj, cgFunc, threadCtx, false,
-                Some(futureTypeInfo))
-            GenerateCheckSpawnResult(irBuilder, cjThreadHandle)
-            return LLVMNullValue()
-        }
+    let cgFunc = irBuilder.GetCGModule().GetOrInsertCGFunction(closure)
+    if (let Some(resultTy) <- spawnInfo.ResultType()) {
+        let futureTypeInfo = irBuilder.CreateTypeInfo(resultTy)
+        let cjThreadHandle = irBuilder.CallSpawnIntrinsic(closureObj, cgFunc, threadCtx, false, Some(futureTypeInfo))
+        GenerateCheckSpawnResult(irBuilder, cjThreadHandle)
     }
     return LLVMNullValue()
 }

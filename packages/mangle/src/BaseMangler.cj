@@ -158,16 +158,16 @@ public open class BaseMangler {
             return decl.identifier.Val()
         }
         let genericsTypeStack = ArrayList<String>()
-        if (decl.astKind == ASTKind.VAR_DECL) {
-            return CJMangledCompression(MangleVarDecl((decl as VarDecl).getOrThrow(), prefix))
+        let name = if (decl.astKind == ASTKind.VAR_DECL && (let Some(variable) <- (decl as VarDecl))) {
+            MangleVarDecl(variable, prefix)
+        } else if (let Some(fd) <- (decl as FuncDecl)) {
+            MangleFunctionDecl(fd, prefix, genericsTypeStack, true)
+        } else if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
+            MangleVarWithPatternDecl(pattern, prefix)
+        } else {
+            DeclName(decl, prefix, genericsTypeStack, true)
         }
-        if (decl.astKind == ASTKind.FUNC_DECL) {
-            return CJMangledCompression(MangleFunctionDecl((decl as FuncDecl).getOrThrow(), prefix, genericsTypeStack, true))
-        }
-        if (decl.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
-            return CJMangledCompression(MangleVarWithPatternDecl((decl as VarWithPatternDecl).getOrThrow(), prefix))
-        }
-        return CJMangledCompression(DeclName(decl, prefix, genericsTypeStack, true))
+        return CJMangledCompression(name)
     }
 
     public func MangleFunctionDecl(funcDecl: FuncDecl, prefix: ArrayList<Node>,
@@ -228,12 +228,12 @@ public open class BaseMangler {
             return decl.mangledName
         }
         var newMangled = MANGLE_CANGJIE_PREFIX + MANGLE_NESTED_PREFIX
-        if (decl.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
+        if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
             newMangled += ManglePackage(decl)
-            newMangled += MangleVarWithPatternDecl((decl as VarWithPatternDecl).getOrThrow(), prefix)
-        } else if (decl.astKind == ASTKind.EXTEND_DECL) {
+            newMangled += MangleVarWithPatternDecl(pattern, prefix)
+        } else if (let Some(ext) <- (decl as ExtendDecl)) {
             newMangled += ManglePrefix(decl, prefix, genericsTypeStack, declare)
-            newMangled += MangleExtendEntity((decl as ExtendDecl).getOrThrow(), genericsTypeStack, declare)
+            newMangled += MangleExtendEntity(ext, genericsTypeStack, declare)
             newMangled += MangleGenericArguments(decl, genericsTypeStack, declare)
         } else {
             newMangled += ManglePrefix(decl, prefix, genericsTypeStack, declare)
@@ -246,8 +246,8 @@ public open class BaseMangler {
                     ""
                 }
                 newMangled += MangleName(MANGLE_LT_PREFIX + staticPrefix + decl.identifier.Val() + MANGLE_GT_PREFIX)
-            } else if (decl.TestAttr(Attribute.OPERATOR) && OperatorTypeMangle(decl.identifier.Val()).isSome()) {
-                newMangled += OperatorTypeMangle(decl.identifier.Val()).getOrThrow()
+            } else if (decl.TestAttr(Attribute.OPERATOR) && (let Some(op) <- OperatorTypeMangle(decl.identifier.Val()))) {
+                newMangled += op
             } else if (decl.identifier.Val().startsWith(MANGLE_DOLLAR_PREFIX) &&
                 (EndsWith(decl.identifier.Val(), SPECIAL_NAME_FOR_SET) || EndsWith(decl.identifier.Val(), SPECIAL_NAME_FOR_GET))) {
                 newMangled += MangleName(decl.identifier.Val()[MANGLE_CHAR_LEN..decl.identifier.Val().size - MANGLE_PROP_LEN])
@@ -255,25 +255,9 @@ public open class BaseMangler {
             } else {
                 var name = decl.identifier.Val()
                 if (decl.astKind == ASTKind.GENERIC_PARAM_DECL) {
-                    if (let Some(outer) <- decl.outerDecl) {
-                        if (outer.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC) &&
-                            outer.TestAttr(Attribute.GENERIC)) {
-                            if (let Some(genericsTy) <- decl.GetTy()) {
-                                var found = false
-                                var reverseIndex: Int64 = genericsTypeStack.size - 1
-                                while (reverseIndex >= 0) {
-                                    if (genericsTypeStack[reverseIndex] == genericsTy.name) {
-                                        name = MANGLE_GENERIC_TYPE_PREFIX + DecimalToManglingNumber("${reverseIndex}")
-                                        found = true
-                                        break
-                                    }
-                                    reverseIndex--
-                                }
-                                if (!found) {
-                                    throw IllegalArgumentException("Using undeclared generic type: " + genericsTy.name)
-                                }
-                            }
-                        }
+                    if ((let Some(outer) <- decl.outerDecl) && outer.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC) &&
+                        outer.TestAttr(Attribute.GENERIC) && (let Some(ty) <- decl.GetTy())) {
+                        name = MangleGenericType(ty, genericsTypeStack)
                     }
                 } else if (decl.TestAttr(Attribute.HAS_INITIAL)) {
                     if (let Some(pos) <- decl.identifier.Val().indexOf(MANGLE_DOT_PREFIX)) {
@@ -281,8 +265,8 @@ public open class BaseMangler {
                     }
                 }
                 newMangled += MangleName(name)
-                if (decl.IsFunc() && IsLocalFunc((decl as FuncDecl).getOrThrow())) {
-                    newMangled += GetMangledLocalFuncIndex((decl as FuncDecl).getOrThrow())
+                if ((let Some(fd) <- (decl as FuncDecl)) && IsLocalFunc(fd)) {
+                    newMangled += GetMangledLocalFuncIndex(fd)
                 }
             }
             newMangled += MangleGenericArguments(decl, genericsTypeStack, declare)
@@ -296,188 +280,65 @@ public open class BaseMangler {
     public func ManglePrefix(node: Node, prefix: ArrayList<Node>, genericsTypeStack: ArrayList<String>,
         declare: Bool): String {
         let mangled = StringBuilder()
-        var outerMostNode: Option<Node> = None
         var prefixIndex: Int64 = 0
         for (curPrefix in prefix) {
             if (curPrefix.astKind == ASTKind.CLASS_DECL || curPrefix.astKind == ASTKind.INTERFACE_DECL ||
                 curPrefix.astKind == ASTKind.ENUM_DECL || curPrefix.astKind == ASTKind.STRUCT_DECL ||
                 curPrefix.astKind == ASTKind.BUILTIN_DECL) {
-                mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
-                let genericArgs = MangleGenericArgumentsHelper((curPrefix as Decl).getOrThrow(), genericsTypeStack, true)
+                let decl = (curPrefix as Decl).getOrThrow()
+                mangled.append(MangleName(decl.identifier.Val()))
+                let genericArgs = MangleGenericArgumentsHelper(decl, genericsTypeStack, true)
                 if (!genericArgs.isEmpty()) {
                     mangled.append(genericArgs + MANGLE_SUFFIX)
                 }
-            } else if (curPrefix.astKind == ASTKind.VAR_DECL) {
-                if (curPrefix.TestAttr(Attribute.GLOBAL)) {
-                    mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
+            } else if (curPrefix.astKind == ASTKind.VAR_DECL && (let Some(variable) <- (curPrefix as VarDecl))) {
+                if (variable.TestAttr(Attribute.GLOBAL)) {
+                    mangled.append(MangleName(variable.identifier.Val()))
                 }
-            } else if (curPrefix.astKind == ASTKind.FUNC_DECL) {
-                mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
-                if (IsLocalFunc((curPrefix as FuncDecl).getOrThrow())) {
-                    mangled.append(GetMangledLocalFuncIndex((curPrefix as FuncDecl).getOrThrow()))
+            } else if (let Some(fd) <- (curPrefix as FuncDecl)) {
+                mangled.append(MangleName(fd.identifier.Val()))
+                if (IsLocalFunc(fd)) {
+                    mangled.append(GetMangledLocalFuncIndex(fd))
                 }
-                mangled.append(MangleGenericArgumentsHelper((curPrefix as Decl).getOrThrow(), genericsTypeStack, true) +
-                    MANGLE_FUNC_PARAM_TYPE_PREFIX + MangleFuncParams((curPrefix as FuncDecl).getOrThrow(), genericsTypeStack, false) +
-                    MANGLE_SUFFIX)
-            } else if (curPrefix.astKind == ASTKind.EXTEND_DECL) {
+                mangled.append(MangleGenericArgumentsHelper(fd, genericsTypeStack, true) +
+                    MANGLE_FUNC_PARAM_TYPE_PREFIX + MangleFuncParams(fd, genericsTypeStack, false) + MANGLE_SUFFIX)
+            } else if (let Some(ext) <- (curPrefix as ExtendDecl)) {
                 let isInitFunc = node.astKind == ASTKind.FUNC_DECL && node.TestAttr(Attribute.HAS_INITIAL)
                 let useExtendEntity = node.astKind == ASTKind.GENERIC_PARAM_DECL ||
                     (node.TestAttr(Attribute.PRIVATE) && !isInitFunc) ||
                     (isInitFunc && (node as FuncDecl).getOrThrow().ownerFunc.getOrThrow().TestAttr(Attribute.PRIVATE))
                 if (useExtendEntity) {
-                    mangled.append(MangleExtendEntity((curPrefix as ExtendDecl).getOrThrow(), genericsTypeStack, declare))
-                } else if (let Some(extendedType) <- (curPrefix as ExtendDecl).getOrThrow().extendedType) {
+                    mangled.append(MangleExtendEntity(ext, genericsTypeStack, declare))
+                } else if (let Some(extendedType) <- ext.extendedType) {
                     if (let Some(ty) <- extendedType.GetTy()) {
                         mangled.append(MANGLE_EXTEND_PREFIX + MangleSemaType(ty, genericsTypeStack, declare: true))
                     }
                 }
-            } else if (curPrefix.astKind == ASTKind.LAMBDA_EXPR) {
-                let outerNode = if (let Some(value) <- FindOuterNodeOfLambda(prefix, prefixIndex)) {
-                    value
-                } else {
-                    throw IllegalArgumentException("Outer container of lambda is not found.")
+            } else if (let Some(lambda) <- (curPrefix as LambdaExpr)) {
+                let index = LambdaIndex(lambda, prefix, prefixIndex)
+                mangled.append(MANGLE_LAMBDA_PREFIX + DecimalToManglingNumber("${index}"))
+            } else if ((let Some(vpd) <- (curPrefix as VarWithPatternDecl)) && vpd.TestAttr(Attribute.GLOBAL)) {
+                // A named binding already contributes its own name. Only wildcard groups need an ordinal.
+                if (!HasGlobalPatternBinding(vpd.irrefutablePattern)) {
+                    let index = GetIndexOfWildcard(vpd, prefix)
+                    mangled.append(MANGLE_ANONYMOUS_VARIABLE_PREFIX + DecimalToManglingNumber("${index}"))
                 }
-                var pkgName = ""
-                if (ASTKindIndex(outerNode.astKind) >= ASTKindIndex(ASTKind.DECL) &&
-                    ASTKindIndex(outerNode.astKind) <= ASTKindIndex(ASTKind.INVALID_DECL)) {
-                    pkgName = (outerNode as Decl).getOrThrow().fullPackageName
-                } else {
-                    for (lambdaPrefixDecl in prefix) {
-                        if (ASTKindIndex(lambdaPrefixDecl.astKind) >= ASTKindIndex(ASTKind.DECL) &&
-                            ASTKindIndex(lambdaPrefixDecl.astKind) <= ASTKindIndex(ASTKind.INVALID_DECL)) {
-                            pkgName = (lambdaPrefixDecl as Decl).getOrThrow().fullPackageName
-                            break
-                        }
-                    }
-                }
-                pkgName = ManglerContext.ReduceUnitTestPackageName(pkgName)
-                if (pkgName.isEmpty()) {
-                    throw IllegalArgumentException("Package name of lambda is empty.")
-                }
-                let ctx = if (let Some(value) <- LookupContext(pkgName)) {
-                    value
-                } else {
-                    throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
-                }
-                let lambdaIndex = if (let Some(value) <- ctx.GetIndexOfLambda(outerNode, (curPrefix as LambdaExpr).getOrThrow())) {
-                    value
-                } else {
-                    throw IllegalArgumentException("Index of lambda is not found.")
-                }
-                mangled.append(MANGLE_LAMBDA_PREFIX + DecimalToManglingNumber("${lambdaIndex}"))
-            } else if (curPrefix.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
-                if (curPrefix.TestAttr(Attribute.GLOBAL)) {
-                    var mangleStr = ""
-                    var patternContainsVar = false
-                    let varDeclCollection = HashSet<Decl>()
-                    let vwpDecl = (curPrefix as VarWithPatternDecl).getOrThrow()
-
-                    func patternWalkThrough(pattern: Pattern): Unit {
-                        if (!mangleStr.isEmpty()) {
-                            return
-                        }
-                        if (pattern.astKind == ASTKind.VAR_PATTERN) {
-                            let varDecl = (pattern as VarPattern).getOrThrow().varDecl.getOrThrow()
-                            mangleStr = MangleName(varDecl.identifier.Val())
-                            if (varDeclCollection.contains(varDecl)) {
-                                patternContainsVar = true
-                            }
-                        }
-
-                        if (pattern.astKind == ASTKind.TUPLE_PATTERN) {
-                            for (item in (pattern as TuplePattern).getOrThrow().patterns) {
-                                patternWalkThrough(item)
-                            }
-                        } else if (pattern.astKind == ASTKind.ENUM_PATTERN) {
-                            for (item in (pattern as EnumPattern).getOrThrow().patterns) {
-                                patternWalkThrough(item)
-                            }
-                        }
-                    }
-
-                    func collectAllVarPattern(pattern: Pattern): Unit {
-                        if (pattern.astKind == ASTKind.VAR_PATTERN) {
-                            let varDecl = (pattern as VarPattern).getOrThrow().varDecl.getOrThrow()
-                            varDeclCollection.add(varDecl)
-                            return
-                        }
-                        if (pattern.astKind == ASTKind.TUPLE_PATTERN) {
-                            for (item in (pattern as TuplePattern).getOrThrow().patterns) {
-                                collectAllVarPattern(item)
-                            }
-                        } else if (pattern.astKind == ASTKind.ENUM_PATTERN) {
-                            for (item in (pattern as EnumPattern).getOrThrow().patterns) {
-                                collectAllVarPattern(item)
-                            }
-                        }
-                    }
-
-                    if (let Some(pattern) <- vwpDecl.irrefutablePattern) {
-                        if (pattern.astKind == ASTKind.TUPLE_PATTERN) {
-                            for (item in (pattern as TuplePattern).getOrThrow().patterns) {
-                                collectAllVarPattern(item)
-                            }
-                        } else if (pattern.astKind == ASTKind.ENUM_PATTERN) {
-                            for (item in (pattern as EnumPattern).getOrThrow().patterns) {
-                                collectAllVarPattern(item)
-                            }
-                        }
-
-                        if (pattern.astKind == ASTKind.TUPLE_PATTERN) {
-                            for (item in (pattern as TuplePattern).getOrThrow().patterns) {
-                                patternWalkThrough(item)
-                                if (!mangleStr.isEmpty()) {
-                                    break
-                                }
-                            }
-                        } else if (pattern.astKind == ASTKind.ENUM_PATTERN) {
-                            for (item in (pattern as EnumPattern).getOrThrow().patterns) {
-                                patternWalkThrough(item)
-                                if (!mangleStr.isEmpty()) {
-                                    break
-                                }
-                            }
-                        }
-                    }
-
-                    if (patternContainsVar) {
-                    } else if (!mangleStr.isEmpty()) {
-                        mangled.append(mangleStr)
-                    } else {
-                        let index = GetIndexOfWildcard(vwpDecl, prefix)
-                        mangleStr += MANGLE_ANONYMOUS_VARIABLE_PREFIX
-                        mangleStr += DecimalToManglingNumber("${index}")
-                        mangled.append(mangleStr)
-                    }
-                }
-            }
-            if (let None <- outerMostNode) {
-                outerMostNode = curPrefix
             }
             prefixIndex++
         }
         var result = mangled.toString()
-        let outer = outerMostNode ?? node
+        let outer = if (prefix.isEmpty()) { node } else { prefix[0] }
         if (outer.TestAttr(Attribute.PRIVATE)) {
-            let file = if (let Some(file) <- instanceFile) { file } else if (let Some(value) <- outer.curFile) {
-                value
-            } else {
+            let file = instanceFile ?? outer.curFile ??
                 throw IllegalArgumentException("Private prefix node has no current file.")
-            }
-            let fileName = file.fileName
-            result = MANGLE_FILE_ID_PREFIX + if (BaseMangler.IsHashable(fileName)) {
-                BaseMangler.HashToBase62(fileName)
-            } else {
-                BaseMangler.FileNameWithoutExtension(fileName) + MANGLE_DOLLAR_PREFIX
-            } + result
+            result = MANGLE_FILE_ID_PREFIX + fileIdFor(file) + result
         }
         if (node.astKind == ASTKind.LAMBDA_EXPR) {
             var reverseIndex = prefix.size - 1
             while (reverseIndex >= 0) {
-                let packagePrefixDecl = prefix[reverseIndex]
-                if (ASTKindIndex(packagePrefixDecl.astKind) >= ASTKindIndex(ASTKind.DECL) &&
-                    ASTKindIndex(packagePrefixDecl.astKind) <= ASTKindIndex(ASTKind.INVALID_DECL)) {
-                    result = ManglePackage((packagePrefixDecl as Decl).getOrThrow()) + result
+                let candidate = prefix[reverseIndex]
+                if (candidate.astKind != ASTKind.GLOBAL_ASM_DECL && (let Some(decl) <- (candidate as Decl))) {
+                    result = ManglePackage(decl) + result
                     break
                 }
                 reverseIndex--
@@ -605,7 +466,7 @@ public open class BaseMangler {
             }
         }
         mangledName.append(MangleName(decl.identifier.Val()))
-        if (let Some(_) <- decl.GetGeneric()) {
+        if (decl.GetGeneric().isSome()) {
             mangledName.append(MANGLE_GENERIC_PREFIX)
         }
         for (arg in ty.typeArgs) {
@@ -622,10 +483,10 @@ public open class BaseMangler {
     public func MangleGenericArgumentsHelper(decl: Decl, genericsTypeStack: ArrayList<String>, declare: Bool,
         isCollectGTy!: Bool = true): String {
         let args = ArrayList<Ty>()
-        if (decl.GetTy().isSome() && !decl.GetTy().getOrThrow().IsFunc()) {
-            for (arg in decl.GetTy().getOrThrow().typeArgs) { args.add(arg) }
-        } else if (decl.astKind == ASTKind.FUNC_DECL) {
-            let body = (decl as FuncDecl).getOrThrow().funcBody.getOrThrow()
+        if ((let Some(ty) <- decl.GetTy()) && !ty.IsFunc()) {
+            for (arg in ty.typeArgs) { args.add(arg) }
+        } else if (let Some(fd) <- (decl as FuncDecl)) {
+            let body = fd.funcBody.getOrThrow()
             if (let Some(generic) <- body.generic) {
                 for (arg in generic.typeParameters) { args.add(arg.GetTy().getOrThrow()) }
             }
@@ -823,11 +684,8 @@ public open class BaseMangler {
     }
 
     public func GetIndexOfWildcard(vwpDecl: VarWithPatternDecl, prefix: ArrayList<Node>): Int64 {
-        let pattern = if (let Some(value) <- vwpDecl.irrefutablePattern) {
-            value
-        } else {
+        let pattern = vwpDecl.irrefutablePattern ??
             throw IllegalArgumentException("VarWithPattern declaration has no irrefutable pattern.")
-        }
         if (!ManglerContext.CheckAllElementsWildcard(pattern)) {
             throw IllegalArgumentException("VarWithPattern declaration is not an all-wildcard pattern.")
         }
@@ -835,17 +693,11 @@ public open class BaseMangler {
         if (pkgName.isEmpty()) {
             throw IllegalArgumentException("Package name of VarWithPattern declaration is empty.")
         }
-        let ctx = if (let Some(value) <- LookupContext(pkgName)) {
-            value
-        } else {
+        let ctx = LookupContext(pkgName) ??
             throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
-        }
         if (vwpDecl.TestAttr(Attribute.GLOBAL)) {
-            let file = if (let Some(value) <- vwpDecl.curFile) {
-                value
-            } else {
+            let file = vwpDecl.curFile ??
                 throw IllegalArgumentException("Global VarWithPattern declaration has no current file.")
-            }
             if (let Some(index) <- ctx.GetIndexOfGlobalWildcardVar(file, vwpDecl)) {
                 return index
             }
@@ -870,11 +722,8 @@ public open class BaseMangler {
         let genericsTypeStack = ArrayList<String>()
         mangleStr += ManglePrefix(vwpDecl, prefix, genericsTypeStack, true)
         if (vwpDecl.TestAttr(Attribute.GLOBAL)) {
-            let file = if (let Some(value) <- vwpDecl.curFile) {
-                value
-            } else {
+            let file = vwpDecl.curFile ??
                 throw IllegalArgumentException("Global VarWithPattern declaration has no current file.")
-            }
             mangleStr += MANGLE_FILE_ID_PREFIX + fileIdFor(file)
         }
         mangleStr += MANGLE_ANONYMOUS_VARIABLE_PREFIX
@@ -884,21 +733,12 @@ public open class BaseMangler {
     }
 
     public func MangleExtendEntity(extendDecl: ExtendDecl, genericsTypeStack: ArrayList<String>, declare: Bool): String {
-        let extNode = if (let Some(value) <- extendDecl.extendedType) {
-            value
-        } else {
+        let extNode = extendDecl.extendedType ??
             throw IllegalArgumentException("Extend declaration has no extended type.")
-        }
-        let extTy = if (let Some(value) <- extNode.GetTy()) {
-            value
-        } else {
+        let extTy = extNode.GetTy() ??
             throw IllegalArgumentException("Extend declaration extended type has no semantic type.")
-        }
-        let targetFile = if (let Some(file) <- instanceFile) { file } else if (let Some(value) <- extendDecl.curFile) {
-            value
-        } else {
+        let targetFile = instanceFile ?? extendDecl.curFile ??
             throw IllegalArgumentException("Extend declaration has no current file.")
-        }
         let extendIndex = instanceExtendIndex ?? LookupExtendIndex(extendDecl, targetFile)
         var mangled = MANGLE_EXTEND_PREFIX + MangleSemaType(extTy, genericsTypeStack, declare: declare)
         mangled += MANGLE_FILE_ID_PREFIX + fileIdFor(targetFile)
@@ -913,17 +753,16 @@ public open class BaseMangler {
             throw IllegalArgumentException("Extend declaration not registered in mangler context.")
     }
 
-    public func MangleLambda(lambda: LambdaExpr, prefix: ArrayList<Node>): String {
-        let outerNode = if (let Some(value) <- FindOuterNodeOfLambda(prefix, prefix.size)) {
-            value
-        } else {
+    private func LambdaIndex(lambda: LambdaExpr, prefix: ArrayList<Node>, stopExclusive: Int64): Int64 {
+        let outerNode = FindOuterNodeOfLambda(prefix, stopExclusive) ??
             throw IllegalArgumentException("Outer container of lambda is not found.")
-        }
         var pkgName = ""
         if (let Some(decl) <- (outerNode as Decl)) {
             pkgName = decl.fullPackageName
         } else {
             for (node in prefix) {
+                // A global asm declaration is outside the declaration range used for nested prefixes.
+                if (stopExclusive < prefix.size && node.astKind == ASTKind.GLOBAL_ASM_DECL) { continue }
                 if (let Some(decl) <- (node as Decl)) {
                     pkgName = decl.fullPackageName
                     break
@@ -934,16 +773,14 @@ public open class BaseMangler {
         if (pkgName.isEmpty()) {
             throw IllegalArgumentException("Package name of lambda is empty.")
         }
-        let ctx = if (let Some(value) <- LookupContext(pkgName)) {
-            value
-        } else {
+        let ctx = LookupContext(pkgName) ??
             throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
-        }
-        let index = if (let Some(value) <- ctx.GetIndexOfLambda(outerNode, lambda)) {
-            value
-        } else {
+        return ctx.GetIndexOfLambda(outerNode, lambda) ??
             throw IllegalArgumentException("Index of lambda is not found.")
-        }
+    }
+
+    public func MangleLambda(lambda: LambdaExpr, prefix: ArrayList<Node>): String {
+        let index = LambdaIndex(lambda, prefix, prefix.size)
         var mangleStr = MANGLE_CANGJIE_PREFIX + MANGLE_NESTED_PREFIX
         let genericsTypeStack = ArrayList<String>()
         mangleStr += ManglePrefix(lambda, prefix, genericsTypeStack, true)
@@ -954,11 +791,8 @@ public open class BaseMangler {
     public func GetMangledLocalFuncIndex(decl: FuncDecl): String {
         if (let Some(outerNode) <- GetOuterDecl(decl)) {
             let pkgName = ManglerContext.ReduceUnitTestPackageName(decl.fullPackageName)
-            let ctx = if (let Some(value) <- LookupContext(pkgName)) {
-                value
-            } else {
+            let ctx = LookupContext(pkgName) ??
                 throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
-            }
             let index = if (activeSubst.isSome() && decl.TestAttr(Attribute.GENERIC)) {
                 ctx.CountFuncs(outerNode, decl.identifier.Val()) + localFuncOrdinal(decl)
             } else if (let Some(value) <- ctx.GetIndexOfFunc(outerNode, decl)) {
@@ -969,10 +803,8 @@ public open class BaseMangler {
             if (index > 0) {
                 return MANGLE_COUNT_PREFIX + DecimalToManglingNumber("${index - 1}")
             }
-        } else {
-            if (IsLocalFunc((decl as FuncDecl).getOrThrow())) {
-                throw IllegalArgumentException("Outer declaration of local function is not found: " + decl.identifier.Val())
-            }
+        } else if (IsLocalFunc(decl)) {
+            throw IllegalArgumentException("Outer declaration of local function is not found: " + decl.identifier.Val())
         }
         return ""
     }
@@ -1347,10 +1179,8 @@ public open class BaseMangler {
     }
 
     private func GetOuterDecl(decl: Decl): Option<Decl> {
-        if (decl.astKind != ASTKind.FUNC_DECL) {
-            return decl.outerDecl
-        }
-        return GetParentDecl((decl as FuncDecl).getOrThrow())
+        if (let Some(fd) <- (decl as FuncDecl)) { return GetParentDecl(fd) }
+        return decl.outerDecl
     }
 
     private func FindOuterNodeOfLambda(prefix: ArrayList<Node>, stopExclusive: Int64): Option<Node> {
@@ -1403,17 +1233,11 @@ public open class BaseMangler {
     private func MangleExportIdForGenericParamDecl(decl: Decl, dirty: Option<HashSet<Decl>>): Unit {
         if (let Some(generic) <- decl.GetGeneric()) {
             for (gpd in generic.typeParameters) {
-                let outer = if (let Some(value) <- gpd.outerDecl) {
-                    value
-                } else {
+                let outer = gpd.outerDecl ??
                     throw IllegalArgumentException("Generic parameter has no outer declaration: " + gpd.identifier.Val())
-                }
                 if (!NeedsExportId(gpd, dirty) && !NeedsExportId(outer, dirty)) { continue }
-                let ty = if (let Some(value) <- gpd.GetTy()) {
-                    value
-                } else {
+                let ty = gpd.GetTy() ??
                     throw IllegalArgumentException("Generic parameter has no semantic type: " + gpd.identifier.Val())
-                }
                 let genericsTypeStack = ArrayList<String>()
                 gpd.exportId = outer.exportId + MANGLE_WILDCARD_PREFIX + gpd.identifier.Val() +
                     MangleSemaType(ty, genericsTypeStack, declare: false, isCollectGTy: false)
@@ -1439,6 +1263,26 @@ public open class BaseMangler {
             idx--
         }
         return None
+    }
+
+    private func HasGlobalPatternBinding(pattern: Option<Pattern>): Bool {
+        let root = pattern ?? return false
+        let children = match (root) {
+            case tuple: TuplePattern => tuple.patterns
+            case enumPattern: EnumPattern => enumPattern.patterns
+            case _ => return false
+        }
+        var found = false
+        for (child in children) {
+            if (let Some(binding) <- (child as VarPattern)) {
+                // Validate every binding, including those after the first named variable.
+                let _ = binding.varDecl.getOrThrow()
+                found = true
+            } else if (HasGlobalPatternBinding(child)) {
+                found = true
+            }
+        }
+        return found
     }
 
     private func firstVarPatternDecl(pattern: Pattern): Option<VarDecl> {

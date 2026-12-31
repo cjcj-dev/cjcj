@@ -105,10 +105,7 @@ public class TypeSubst {
     }
 
     public func Contains(tyVar: GenericsTy): Bool {
-        if (let Some(_) <- Get(tyVar)) {
-            return true
-        }
-        return false
+        return Get(tyVar).isSome()
     }
 
     public func IsEmpty(): Bool {

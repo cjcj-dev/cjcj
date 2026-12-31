@@ -93,7 +93,7 @@ public open class Expr <: Node {
         })
     private let constNumValueOpt = AtomicOptionReference<ConstNumValue>(None)
 
-    private static func CopyConstNum(stored: Option<ConstNumValue>): Option<ConstNumValue> {
+    private static func CopyConstNum(stored: Option<ConstNumValue>): ConstNumValue {
         let copy = ConstNumValue()
         if (let Some(value) <- stored) {
             copy.asInt.CopyBodyStateFrom(value.asInt)
@@ -101,11 +101,11 @@ public open class Expr <: Node {
             copy.asFloat.flowStatus = value.asFloat.flowStatus
             copy.asBoolean = value.asBoolean
         }
-        return Some(copy)
+        return copy
     }
 
     private static func EnsureConstNum(stored: Option<ConstNumValue>): Option<ConstNumValue> {
-        return if (stored.isSome()) { stored } else { Some(ConstNumValue()) }
+        return Some(stored ?? ConstNumValue())
     }
 
     public func GetConstNumValue(): Option<ConstNumValue> {
@@ -125,15 +125,17 @@ public open class Expr <: Node {
                     }
                 } else {
                     table.CheckWrite(this)
-                    let edited = table.FindConstNumValue(this)
-                    if ((let Some(value) <- edited) && (let Some(number) <- value)) { return number }
-                    let value = if (edited.isSome()) { Some(ConstNumValue()) } else { CopyConstNum(constNumValueOpt.load()) }
-                    table.SetConstNumValue(this, value)
-                    return value.getOrThrow()
+                    let number = match (table.FindConstNumValue(this)) {
+                        case Some(Some(value)) => return value
+                        case Some(None) => ConstNumValue()
+                        case None => CopyConstNum(constNumValueOpt.load())
+                    }
+                    table.SetConstNumValue(this, Some(number))
+                    return number
                 }
             } else if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyConstNumValue.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt.load()) } },
+                    { => synchronized(LazyFieldLock()) { Some(CopyConstNum(constNumValueOpt.load())) } },
                     EnsureConstNum))) { return value.getOrThrow() }
             if (let Some(value) <- constNumValueOpt.load()) {
                 return value
@@ -529,8 +531,9 @@ public class Handler {
             if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
                 let owner = commandPattern ?? throw ForeignBodyWriteException()
                 if (results.WriteOffset(owner) < 0) { throw ForeignBodyWriteException() }
-                if (results.handlerResults.isNone()) { results.handlerResults = HandlerEdits(0) }
-                results.handlerResults.getOrThrow()[bodyId] = (this, value)
+                let edits = results.handlerResults ?? HandlerEdits(0)
+                edits[bodyId] = (this, value)
+                results.handlerResults = edits
                 return
             }
             storedCommandResultTy = value

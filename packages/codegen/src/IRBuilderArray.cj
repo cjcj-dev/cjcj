@@ -411,7 +411,8 @@ extend IRBuilder2 {
         let dataSize = CreateBinary(ExprKind.MUL, CreateZExtOrTrunc(copyLen, word), elementSizeValue, name: "arr.data.len")
         let elemType = cgMod.GetArenaCGType(rawArrayTy.GetElementType())
         let elemLLVMType = elemType.GetLLVMType()
-        let isRefFree = elemType.GetSize().isSome() && !IsTypeContainsRef(elemLLVMType)
+        let elemSize = elemType.GetSize()
+        let isRefFree = elemSize.isSome() && !IsTypeContainsRef(elemLLVMType)
         let arrayLayoutType = ArenaCGType.GenerateArrayLayoutType(cgMod, rawArrayTy)
         let srcData = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(srcArray),
             unsafe { LLVMPointerType(arrayLayoutType, 1u32) }, name: "src.arr.ptr"), 1u32, name: "src.arr.data")
@@ -421,8 +422,7 @@ extend IRBuilder2 {
         let dstIndex = CreateSExtOrTrunc(dstStart, word)
         // CJIRVerifier.cpp:1874-1947 recognizes the (0, 1) ArrayLayout
         // selector followed by an element GEP or a byte GEP.
-        let (srcArrPtr, dstArrPtr) = if (isRefFree &&
-            elemType.GetSize().getOrThrow() == Int64(cgMod.GetTypeSize(elemLLVMType))) {
+        let (srcArrPtr, dstArrPtr) = if (isRefFree && elemSize == Some(Int64(cgMod.GetTypeSize(elemLLVMType)))) {
             let elementPtrType = unsafe { LLVMPointerType(elemLLVMType, 1u32) }
             (CreateGEP(elemLLVMType, CreateBitCast(srcData, elementPtrType),
                 ArrayList<LLVMValueRef>([srcIndex]), name: "src.arr.elem"),

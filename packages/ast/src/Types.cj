@@ -1658,7 +1658,7 @@ public open class ClassTy <: ClassLikeTy {
     }
 
     public open override operator func ==(right: Ty): Bool {
-        if ((right as ClassThisTy).isSome()) {
+        if (right is ClassThisTy) {
             return false
         }
         if (let Some(rightClass) <- (right as ClassTy)) {
@@ -1867,7 +1867,7 @@ public open class EnumTy <: Ty {
     }
 
     public open override operator func ==(right: Ty): Bool {
-        if ((right as RefEnumTy).isSome()) {
+        if (right is RefEnumTy) {
             return false
         }
         if (let Some(rightEnum) <- (right as EnumTy)) {
@@ -2014,8 +2014,5 @@ public func CompTyByNames(ty1: Option<Ty>, ty2: Option<Ty>): Bool {
         }
         return false
     }
-    if (let Some(_) <- ty2) {
-        return true
-    }
-    return false
+    return ty2.isSome()
 }

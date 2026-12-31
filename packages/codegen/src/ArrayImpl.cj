@@ -74,8 +74,9 @@ public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: ArenaEx
 private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
     arrayLiteralInit: ArenaExpr): LLVMValueRef {
     let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(arrayLiteralInit.Operand(0))
-    CJC_ASSERT(GetRawArrayType(rawArrayValue).isSome())
-    if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
+    let arrayType = GetRawArrayType(rawArrayValue)
+    CJC_ASSERT(arrayType.isSome())
+    if (let Some(rawArrayTy) <- arrayType) {
         let elements = arrayLiteralInit.Operands(1)
         let constantArray = IsConstantArrayElements(elements)
         if (constantArray[0]) {
@@ -88,14 +89,12 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
                 rawArrayTy, constantArray[1])
         }
         let elementCGType = irBuilder.GetCGModule().GetArenaCGType(rawArrayTy.GetElementType())
-        var elementIdx: Int64 = 0
-        while (elementIdx < elements.size) {
+        for (elementIdx in 0..elements.size) {
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(elements[elementIdx])
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(elementIdx)]),
                 name: "arr.idx${elementIdx}E").GetRawValue()
             StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr,
                 RegionWriteKind(rawArrayTy))
-            elementIdx++
         }
         return rawArrayValue.GetRawValue()
     }
@@ -135,10 +134,8 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
         constVal = unsafe { LLVMConstArray(elemLLVMType, CPointer<LLVMValueRef>(), 0u32) }
     } else {
         try (valuePtr = LibC.malloc<LLVMValueRef>(count: arrayConstantElems.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < arrayConstantElems.size) {
+            for (idx in 0..arrayConstantElems.size) {
                 unsafe { (valuePtr.value + idx).write(arrayConstantElems[idx]) }
-                idx++
             }
             constVal = unsafe { LLVMConstArray(elemLLVMType, valuePtr.value, UInt32(arrayConstantElems.size)) }
         }

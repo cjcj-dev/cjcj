@@ -365,12 +365,7 @@ extend IRBuilder2 {
     }
 
     internal func CurrentLoadResultType(): Option<ArenaTypeRef> {
-        if (let Some(currentExpr) <- chirExpr) {
-            if (let Some(result) <- currentExpr.Result()) {
-                return result.GetType()
-            }
-        }
-        return None
+        return chirExpr.flatMap { expr => expr.ResultType() }
     }
 
     internal func ResolveLoadType(chirType: Option<ArenaTypeRef>): Option<ArenaTypeRef> {
@@ -624,17 +619,15 @@ extend IRBuilder2 {
             let typeInfo = CreateTypeInfo(originalType)
             let payloadSize = GetLayoutSize32(originalType, elementCGType)
             let tempVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, payloadSize]), isLocal: originalType.IsLocalRegion())
-            let basePtr = GetTrackedManagedBase(cgVal.GetRawValue())
-            let addrSpace = GetPointerAddressSpace(cgVal.GetRawValue()) ?? 0u32
-            if (basePtr.isNone()) {
-                if (addrSpace == 1u32) {
-                    CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>([tempVal, cgVal.GetRawValue(), typeInfo]), isLocal: originalType.IsLocalRegion())
-                } else {
-                    CallGCWriteGenericPayload(tempVal, cgVal.GetRawValue(), payloadSize)
-                }
-            } else {
+            let raw = cgVal.GetRawValue()
+            let addrSpace = GetPointerAddressSpace(raw) ?? 0u32
+            if (let Some(basePtr) <- GetTrackedManagedBase(raw)) {
                 CJC_ASSERT(addrSpace == 1u32)
-                CallGCReadGeneric(tempVal, basePtr.getOrThrow(), cgVal.GetRawValue(), payloadSize)
+                CallGCReadGeneric(tempVal, basePtr, raw, payloadSize)
+            } else if (addrSpace == 1u32) {
+                CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>([tempVal, raw, typeInfo]), isLocal: originalType.IsLocalRegion())
+            } else {
+                CallGCWriteGenericPayload(tempVal, raw, payloadSize)
             }
             return tempVal
         }
@@ -733,7 +726,7 @@ extend IRBuilder2 {
             unsafe { LLVMIsAGetElementPtrInst(slotAddress) }.isNull()) {
             return
         }
-        let expr = if (let Some(current) <- chirExpr) { current } else { return }
+        let expr = chirExpr ?? return ()
         let fn = expr.TopLevelFunc()
         let fnKind = fn.GetFuncKind()
         if (fnKind == FuncKind.CLASS_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR ||
@@ -774,7 +767,7 @@ extend IRBuilder2 {
         if (loaded.isNull() || unsafe { LLVMIsALoadInst(loaded) }.isNull()) { return }
         let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
         if (unsafe { LLVMTypeOf(loaded) }.toUIntNative() != i64Type.toUIntNative()) { return }
-        let expr = if (let Some(current) <- chirExpr) { current } else { return }
+        let expr = chirExpr ?? return ()
         let (baseVal, path) = if (expr.Kind() == ExprKind.LOAD) {
             let localVar = expr.Operand(0).AsLocalVar() ?? return ()
             let defExpr = localVar.DefExpr() ?? return ()

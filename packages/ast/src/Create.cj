@@ -86,10 +86,8 @@ private func attachBlockAsDesugar(expr: Expr): Expr {
 }
 
 private func setTyIfCorrect(node: Node, ty: Option<Ty>): Unit {
-    if (Ty.IsTyCorrect(ty)) {
-        if (let Some(value) <- ty) {
-            node.SetTy(value)
-        }
+    if ((let Some(value) <- ty) && Ty.IsTyCorrect(value)) {
+        node.SetTy(value)
     }
 }
 
@@ -682,18 +680,12 @@ public func CreateIfExpr(condExpr: Expr, body: Block, elseBody: Option<Block>, s
         ret.elseBody = elseBlock
     }
     setTyIfCorrect(ret, semaType)
-    if (!Ty.IsTyCorrect(semaType)) {
-        if (let Some(elseValue) <- elseBody) {
-            if (let Some(thenTy) <- body.GetTy()) {
-                if (let Some(otherTy) <- elseValue.GetTy()) {
-                    if (thenTy.Hash() == otherTy.Hash()) {
-                        ret.SetTy(thenTy)
-                    }
-                }
-            }
-        }
+    if (!Ty.IsTyCorrect(semaType) && (let Some(elseValue) <- elseBody) &&
+        (let Some(thenTy) <- body.GetTy()) && (let Some(otherTy) <- elseValue.GetTy()) &&
+        thenTy.Hash() == otherTy.Hash()) {
+        ret.SetTy(thenTy)
     }
-    ret.hasElse = if (let Some(_) <- elseBody) { true } else { false }
+    ret.hasElse = elseBody.isSome()
     markCompilerAdd(ret)
     return ret
 }
@@ -726,7 +718,7 @@ public func CreateTupleAccess(expr: Expr, index: UInt64, indexTy!: Option<Ty> = 
             ret.SetTy(tupleTy.typeArgs[Int64(index)])
             ret.baseExpr = expr
             let lit = LitConstExpr(LitConstKind.INTEGER, "${index}")
-            if (Ty.IsTyCorrect(indexTy)) { lit.SetTy(indexTy.getOrThrow()) }
+            setTyIfCorrect(lit, indexTy)
             lit.constNumValue.asInt.SetUint64(index)
             ret.indexExprs.add(lit)
             return ret

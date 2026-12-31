@@ -108,12 +108,11 @@ private func isStouiWhitespace(byte: UInt8): Bool {
 }
 
 private func stouiHasLeadingMinus(s: String): Bool {
-    var index: Int64 = 0
-    while (index < s.size) {
-        if (!isStouiWhitespace(s[index])) {
-            return s[index] == b'-'
+    for (index in 0..s.size) {
+        let byte = s[index]
+        if (!isStouiWhitespace(byte)) {
+            return byte == b'-'
         }
-        index++
     }
     return false
 }

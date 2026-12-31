@@ -46,18 +46,11 @@ public class IncrementalCompilationLogger {
     }
 
     public func InitLogFile(logFilePath: String): Unit {
-        if (logFilePath.isEmpty()) {
+        if (logFilePath.isEmpty() || !FileUtil.HasExtension(logFilePath, "log")) {
             return
         }
-        if (!FileUtil.HasExtension(logFilePath, "log")) {
-            return
-        }
-        let realDirPath = FileUtil.GetAbsPath(FileUtil.GetDirPath(logFilePath))
-        if (let None <- realDirPath) {
-            return
-        }
-        let fileNameWithExt = FileUtil.GetFileName(logFilePath)
-        let ret = FileUtil.JoinPath(realDirPath.getOrThrow(), fileNameWithExt)
+        let realDirPath = FileUtil.GetAbsPath(FileUtil.GetDirPath(logFilePath)) ?? return
+        let ret = FileUtil.JoinPath(realDirPath, FileUtil.GetFileName(logFilePath))
         try {
             File.writeTo(ret, "".toArray())
             this.logFilePath = ret
@@ -76,12 +69,8 @@ public class IncrementalCompilationLogger {
         if (debugPrint) {
             print(input)
         }
-        if (writeKind == WriteKind.FILE && saveLogFile && !logFilePath.isEmpty()) {
-            strStream.append(input)
-            WriteBuffToFile()
-        } else {
-            strStream.append(input)
-        }
+        strStream.append(input)
+        WriteBuffToFile()
     }
 
     public func IsEnable(): Bool {

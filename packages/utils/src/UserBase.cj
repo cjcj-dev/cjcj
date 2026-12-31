@@ -31,17 +31,8 @@ public abstract class UserBase {
     }
 
     private func firstDirSeparator(name: String, from: Int64): Option<Int64> {
-        var pos = from
-        while (pos < name.size) {
-            let byte = name[pos]
-            var sep: Int64 = 0
-            while (sep < DIR_SEPARATOR.size) {
-                if (byte == DIR_SEPARATOR[sep]) {
-                    return pos
-                }
-                sep++
-            }
-            pos++
+        for (pos in from..name.size) {
+            if (FileUtil.IsSlash(name[pos])) { return pos }
         }
         return None
     }

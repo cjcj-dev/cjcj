@@ -186,10 +186,8 @@ public func IsAutoBoxedBaseDecl(decl: Decl): Bool {
 
 public func MangleEnumElement(enumDeclMangledName: String, decl: Decl): String {
     var elementClassName = enumDeclMangledName + MANGLE_DOLLAR_PREFIX + decl.identifier.Val()
-    if (let Some(ty) <- decl.GetTy()) {
-        if (ty.kind == TypeKind.TYPE_FUNC) {
-            elementClassName += MANGLE_DOLLAR_PREFIX + "${(ty as FuncTy).getOrThrow().paramTys.size}"
-        }
+    if ((let Some(ty) <- decl.GetTy()) && (let Some(funcTy) <- (ty as FuncTy))) {
+        elementClassName += MANGLE_DOLLAR_PREFIX + "${funcTy.paramTys.size}"
     }
     return elementClassName
 }
