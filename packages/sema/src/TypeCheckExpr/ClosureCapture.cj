@@ -260,7 +260,8 @@ extend TypeChecker {
             (let Some(funcTy) <- (funcBodyTy as FuncTy)) && funcTy.isC) {
             return true
         }
-        if (target.astKind != ASTKind.VAR_DECL && target.astKind != ASTKind.FUNC_DECL) {
+        if (target.astKind != ASTKind.VAR_DECL && target.astKind != ASTKind.FUNC_PARAM &&
+            target.astKind != ASTKind.FUNC_DECL) {
             return false
         }
         var outerFuncBody = GetCurFuncBody(ctx, GetParentScopeName(funcBody.scopeName))

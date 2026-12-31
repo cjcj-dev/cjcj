@@ -2297,7 +2297,7 @@ public class Lexer {
                 }
             } else if (currentChar == Int64(b'#') &&
                 (getNextChar(0) == b'#' || getNextChar(0) == b'"' || getNextChar(0) == b'\'')) {
-                if (!ScanMultiLineRawString(pCurrent)[1]) {
+                if (!ScanMultiLineRawString(pCurrent, allowNewline: allowNewline)[1]) {
                     return false
                 }
             } else if (currentChar == Int64(b'{')) {
@@ -2396,7 +2396,7 @@ public class Lexer {
         }
     }
 
-    private func ScanMultiLineRawString(pStart: Int64): (ScannedToken, Bool) {
+    private func ScanMultiLineRawString(pStart: Int64, allowNewline!: Bool = true): (ScannedToken, Bool) {
         var delimiterNum: UInt32 = 0u32
         while (currentChar == Int64(b'#')) {
             delimiterNum++
@@ -2444,6 +2444,13 @@ public class Lexer {
                         return (ScannedToken(TokenKind.HASH, "#", GetPos(pStart), GetPos(pNext)), false)
                     }
                     DiagUnterminatedRawString(pStart)
+                    success = false
+                }
+                return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)
+            } else if (!allowNewline && IsCurrentCharLineTerminator()) {
+                // The enclosing single-line string ends at the newline, whatever literal is nested in its hole.
+                if (success) {
+                    DiagUnterminatedSingleLineString(pStart, false, false)
                     success = false
                 }
                 return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)

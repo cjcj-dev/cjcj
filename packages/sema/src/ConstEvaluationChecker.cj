@@ -432,7 +432,13 @@ public class ConstEvaluationChecker {
         }
         var result = true
         if (let Some(body) <- fd.funcBody) {
-            result = ChkFuncBody(body)
+            // The declaration walk does not descend into const functions, so check parameter annotations here.
+            for (paramList in body.paramLists) {
+                for (param in paramList.params) {
+                    result = ChkAnnotations(param) && result
+                }
+            }
+            result = ChkFuncBody(body) && result
         }
         inInit = oldInInit
         return result
@@ -499,7 +505,7 @@ public class ConstEvaluationChecker {
         let vars = ArrayList<VarDeclAbstract>()
         for (decl in members) {
             if (let Some(vda) <- (decl as VarDeclAbstract)) {
-                if (vda.isVar && vda.astKind != ASTKind.PROP_DECL) {
+                if (vda.isVar && vda.astKind != ASTKind.PROP_DECL && !vda.TestAttr(Attribute.STATIC)) {
                     vars.add(vda)
                 }
             }
@@ -537,20 +543,23 @@ public class ConstEvaluationChecker {
     }
 
     private func ChkExtendDecl(ed: ExtendDecl): Bool {
+        let oldMembers = structOrClassMembers
+        structOrClassMembers = ArrayList<Decl>()
+        var hasConstConstructor = true
+        if (let Some(extendedType) <- ed.extendedType) {
+            if (let Some(target) <- Ty.GetDeclPtrOfTy(extendedType.GetTy())) {
+                if (target is StructDecl || target is ClassDecl) {
+                    let members = target.GetMemberDecls()
+                    hasConstConstructor = HasConstInit(members)
+                    structOrClassMembers = CollectInstanceMembers(members)
+                }
+            }
+        }
         var result = true
         for (decl in ed.members) {
             result = ChkAllDeclsByWalk(decl) && result
         }
-        var hasConstConstructor = true
-        if (let Some(extendedType) <- ed.extendedType) {
-            if (let Some(target) <- Ty.GetDeclPtrOfTy(extendedType.GetTy())) {
-                if (let Some(structDecl) <- (target as StructDecl)) {
-                    hasConstConstructor = HasConstInit(structDecl.GetMemberDecls())
-                } else if (let Some(classDecl) <- (target as ClassDecl)) {
-                    hasConstConstructor = HasConstInit(classDecl.GetMemberDecls())
-                }
-            }
-        }
+        structOrClassMembers = oldMembers
         if (!hasConstConstructor) {
             result = ChkDeclNoConstInitNoConstFunc(ed.members) && result
         }

@@ -3204,6 +3204,15 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
         }
         if (IsExternalForeign(fd) && fd.hasVariableLenArg &&
             idx >= GetParamTys(fd, typeManager: Some(typeManager)).size) {
+            // 'CType' itself has no C representation; a variadic extra needs a concrete C type.
+            if (let Some(argExpr) <- ce.args[idx].expr && let Some(exprTy) <- argExpr.GetTy() &&
+                SameTy(exprTy, typeManager.GetCTypeTy())) {
+                if (let Some(diagValue) <- diag) {
+                    DiagMismatchedTypesWithFoundTy(diagValue, ce.args[idx], "a concrete type implementing CType",
+                        exprTy.String())
+                }
+                return false
+            }
             stat.matchedArgs++
             idx++
             continue

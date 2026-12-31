@@ -114,6 +114,16 @@ extend TypeChecker {
             arg.SetTy(TypeManager.GetInvalidTy())
             return false
         }
+        // An 'inout' argument is passed as an address, so a by-value parameter can never receive it.
+        // Only variadic extras are checked against 'CType' itself, and those do accept an address.
+        if (ptrParamTy.isNone() && varrParamTy.isNone() && !(target == impl.typeManager.GetCTypeTy())) {
+            if (let Some(diagValue) <- impl.diag) {
+                DiagMismatchedTypesWithFoundTy(diagValue, arg, target.String(),
+                    impl.typeManager.GetPointerTy(exprTy).String())
+            }
+            arg.SetTy(TypeManager.GetInvalidTy())
+            return false
+        }
         let pointerArgTy = if (let Some(vArrayTarget) <- (realTarget as VArrayTy)) {
             vArrayTarget.typeArgs[0]
         } else {

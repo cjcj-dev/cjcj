@@ -354,7 +354,15 @@ extend TypeChecker {
             let branchesWellTyped = thenTyCorrect && elseTyCorrect
             isWellTyped = branchesWellTyped && isWellTyped
             if (branchesWellTyped) {
-                ifExpr.SetTy(target)
+                // A bare 'CType' target (C variadic extra) has no representation; keep the branches' concrete type.
+                let branchTy = if (let Some(thenBody) <- ifExpr.thenBody && let Some(elseBody) <- ifExpr.elseBody &&
+                    let Some(thenTy) <- thenBody.GetTy() && let Some(elseTy) <- elseBody.GetTy() &&
+                    SameTy(target, impl.typeManager.GetCTypeTy()) && SameTy(thenTy, elseTy)) {
+                    thenTy
+                } else {
+                    target
+                }
+                ifExpr.SetTy(branchTy)
             }
         }
         if (!isWellTyped) {

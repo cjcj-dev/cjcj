@@ -1239,7 +1239,6 @@ extend TypeCheckerImpl {
     // C++ src/Sema/TypeCheckExtend.cpp:237-273 TypeCheckerImpl::CheckSpecializationExtendDupImstantation.
     func CheckSpecializationExtendDupImstantation(extendedDeclTy: Ty, compareExtend: ExtendDecl,
         beComparedDecl: InheritableDecl, instantMapping: TypeSubst, checkParent!: Bool = false): Unit {
-        let _ = checkParent
         if (compareExtend.TestAttr(Attribute.IMPORTED)) {
             return
         }
@@ -1255,10 +1254,16 @@ extend TypeCheckerImpl {
         if (!hasSpecializedArg) {
             return
         }
+        // An extend may implement a parent of an interface implemented by another extend, so only the extended
+        // declaration itself is compared through its whole super-interface closure.
         let allSuperTys = HashSet<Ty>()
         for (inheritedType in beComparedDecl.inheritedTypes) {
             if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
+                if (checkParent) {
+                    typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
+                } else {
+                    allSuperTys.add(inheritedTy)
+                }
             }
         }
         for (compareSuperInterface in compareExtend.inheritedTypes) {

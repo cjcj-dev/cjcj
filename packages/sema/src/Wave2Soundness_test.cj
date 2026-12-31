@@ -481,7 +481,8 @@ class Wave2SoundnessTest {
         checker.CheckSpecializationExtend(boxDecl, genExtJ, nonSpecList)
         @Expect(diag.GetErrorCount(), 0u64)
 
-        // 4) True duplicate specialization: extend<T> Box<T> <: J<T> (J <: I) + local extend Box<Int64> <: I<Int64> MUST error!
+        // 4) A specialized extend may implement a parent of the interface another extend implements:
+        // extend<T> Box<T> <: J<T> (J <: I) + extend Box<Int64> <: I<Int64> is ALLOWED.
         let localSpecI = ExtendDecl()
         localSpecI.begin = Position(fileId, 1, 1); localSpecI.end = Position(fileId, 1, 7)
         let localSpecType = RefType(); localSpecType.SetTy(boxIntTy)
@@ -491,6 +492,21 @@ class Wave2SoundnessTest {
         localSpecInh.begin = Position(fileId, 1, 22); localSpecInh.end = Position(fileId, 1, 30)
         localSpecI.inheritedTypes.add(localSpecInh)
         checker.CheckSpecializationExtend(boxDecl, localSpecI, ArrayList<ExtendDecl>([importedGenJ, localSpecI]))
+        @Expect(diag.GetErrorCount(), 0u64)
+
+        // 5) True duplicate specialization: extend<T> Box<T> <: I<T> + extend Box<Int64> <: I<Int64> MUST error.
+        checker.CheckSpecializationExtend(boxDecl, localSpecI, ArrayList<ExtendDecl>([genExtI, localSpecI]))
         @Expect(diag.GetErrorCount(), 1u64)
+
+        // 6) The extended declaration itself is still compared through its whole super-interface closure:
+        // struct Box<T> <: J<T> + extend Box<Int64> <: I<Int64> MUST error.
+        let boxSuper = RefType()
+        boxSuper.SetTy(tm.GetInterfaceTy(jDecl, [boxParamTy]))
+        boxDecl.inheritedTypes.add(boxSuper)
+        // Identical diagnostics at one position are reported once, so move the extend.
+        localSpecI.begin = Position(fileId, 1, 2); localSpecI.end = Position(fileId, 1, 8)
+        localSpecInh.begin = Position(fileId, 1, 23); localSpecInh.end = Position(fileId, 1, 29)
+        checker.CheckSpecializationExtend(boxDecl, localSpecI, ArrayList<ExtendDecl>([localSpecI]))
+        @Expect(diag.GetErrorCount(), 2u64)
     }
 }

@@ -93,7 +93,9 @@ public func IsSuperPackage(srcFullPackageName: String, targetFullPackageName: St
     } else {
         targetFullPackageName
     }
-    if (!pureTargetFullPackageName.startsWith(pureSrcFullPackageName)) {
+    if (!pureTargetFullPackageName.startsWith(pureSrcFullPackageName) ||
+        pureTargetFullPackageName.size <= pureSrcFullPackageName.size ||
+        pureTargetFullPackageName[pureSrcFullPackageName.size] != b'.') {
         return false
     }
     let srcNames = SplitQualifiedName(pureSrcFullPackageName)

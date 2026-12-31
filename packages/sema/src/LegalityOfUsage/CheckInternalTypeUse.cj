@@ -148,12 +148,21 @@ public func CheckNominalDeclAccessLevelValidity(id: InheritableDecl, diag: Basic
                 }
             }
         }
-        if (AccessRank(extendLevel) == 0) {
+        if (AccessRank(extendLevel) <= AccessRank(AccessLevel.INTERNAL)) {
             return
         }
         for (member in ed.members) {
-            if (member.TestAttr(Attribute.PUBLIC) && !member.TestAttr(Attribute.FROM_COMMON_PART)) {
-                CheckNonPrivateDeclAccessLevelValidity(member, diag, levelOverride: Some(extendLevel))
+            if (!member.TestAttr(Attribute.PRIVATE) && !member.TestAttr(Attribute.FROM_COMMON_PART)) {
+                let memberLevel = GetAccessLevel(member)
+                let effectiveLevel = if (AccessRank(memberLevel) < AccessRank(extendLevel)) {
+                    memberLevel
+                } else {
+                    extendLevel
+                }
+                // Only members visible outside the package can leak a less accessible type.
+                if (AccessRank(effectiveLevel) > AccessRank(AccessLevel.INTERNAL)) {
+                    CheckNonPrivateDeclAccessLevelValidity(member, diag, levelOverride: Some(effectiveLevel))
+                }
             }
         }
         return
