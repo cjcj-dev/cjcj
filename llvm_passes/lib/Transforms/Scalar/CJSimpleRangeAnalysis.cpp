@@ -23,6 +23,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/IR/ValueHandle.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/MathExtras.h"
@@ -1285,7 +1286,7 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
   // Collect candidate loop headers in outer-to-inner BFS order so small 2-level
   // loops (such as fasta generateDna's line loop + symbol search loop) are
   // versioned as a single unit with one preheader guard.
-  SmallVector<BasicBlock *, 16> CandidateHeaders;
+  SmallVector<WeakTrackingVH, 16> CandidateHeaders;
   SmallVector<Loop *, 16> Worklist(LI.begin(), LI.end());
   for (unsigned Idx = 0; Idx < Worklist.size(); ++Idx) {
     Loop *L = Worklist[Idx];
@@ -1295,7 +1296,10 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
   }
 
   bool EverChanged = false;
-  for (BasicBlock *Header : CandidateHeaders) {
+  for (WeakTrackingVH HeaderVH : CandidateHeaders) {
+    auto *Header = dyn_cast_or_null<BasicBlock>(static_cast<Value *>(HeaderVH));
+    if (!Header || Header->getParent() != &F)
+      continue;
     Loop *L = LI.getLoopFor(Header);
     if (!L || L->getHeader() != Header || isLoopMarkedBCVersioned(L))
       continue;
@@ -1798,7 +1802,11 @@ bool CJSimpleRangeAnalysisPass::runImpl(Function &F, LoopInfo &LI,
   this->LI = &LI;
   bool Changed;
   bool EverChanged = false;
-  EverChanged |= removeDeadBlocks(F, &DT);
+  if (removeDeadBlocks(F, &DT)) {
+    EverChanged = true;
+    LI.releaseMemory();
+    LI.analyze(DT);
+  }
   EverChanged |= simplifyBinaryInst(F);
   do {
     Changed = false;
