@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.{Attribute, ChirArenaPackage, ExprKind}
+import cjcj::chir.{ARENA_INVALID_ID, Attribute}
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -129,6 +129,32 @@ public class HomePlanTest {
         @Expect(Copies(ir), 0)
     }
 
+    // Two uses force a temporary. The instantiated tuple is reference-free,
+    // but the generic ABI passes a slot containing the managed result box.
+    @TestCase
+    public func genericSretKeepsItsInitializedBox(): Unit {
+        let f = HomeFixture()
+        let t = f.c.GetGenericTy("T")
+        let make = f.Function("makeGeneric", [], t)
+        make.AddGenericTypeParam(t)
+        make.EnableAttr(Attribute.IMPORTED)
+        let fn = f.Function("generic_sret", [], f.big)
+        let entry = FixtureBody(fn).Entry()
+        let ret = f.Return(entry, f.big)
+        let local = f.Local(entry, f.big)
+        let value = entry.Apply(f.big, make)
+        let types = value.body.StoreTypeIds([f.big.id])
+        value.body.SetExprPayload(value.id, [types.Pack(), UInt64(ARENA_INVALID_ID), 0u64])
+        entry.Store(value, local)
+        entry.Store(value, ret)
+        entry.Exit()
+        let ir = f.Emit(fn)
+        @Assert(ir.contains("%sret.generic = call ptr addrspace(1) @llvm.cj.alloca.generic("))
+        @Assert(ir.contains("store ptr addrspace(1) %sret.generic, ptr %call.sret,"))
+        @Expect(!ir.contains("@llvm.lifetime.start.p0(ptr %call.sret)"))
+        @Expect(!ir.contains("@llvm.lifetime.end.p0(ptr %call.sret)"))
+    }
+
     // The old value is copied before the call that may overwrite the local.
     @TestCase
     public func destinationReadBeforeStoreKeepsATemporary(): Unit {
@@ -148,7 +174,13 @@ public class HomePlanTest {
         // `next` keeps a temporary and `old` keeps a snapshot.
         @Expect(Allocas(ir) >= 3)
         @Expect(Copies(ir) >= 3)
-        @Expect(ir.contains("llvm.lifetime.start"))
+        let start = ir.indexOf("@llvm.lifetime.start.p0(ptr %call.sret)").getOrThrow()
+        let call = ir.indexOf("call void @make(", start).getOrThrow()
+        let endMarker = "@llvm.lifetime.end.p0(ptr %call.sret)"
+        let end = ir.indexOf(endMarker, call).getOrThrow()
+        @Expect(Count(ir[..start], "%call.sret"), 1) // Only the alloca precedes the start.
+        @Expect(Copies(ir[call..end]) > 0)
+        @Expect(!ir[(end + endMarker.size)..].contains("%call.sret"))
         @Expect(Count(ir, "llvm.lifetime.end"), Count(ir, "llvm.lifetime.start"))
     }
 

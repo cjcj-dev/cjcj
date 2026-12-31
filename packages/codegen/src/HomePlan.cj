@@ -345,6 +345,9 @@ class HomePlan {
     func StartLifetime(expr: ArenaExpr, storage: LLVMValueRef): Unit {
         let last = lastUses.get(expr.id) ?? return ()
         if (unsafe { LLVMIsAAllocaInst(storage) }.isNull()) { return }
+        // A generic sret can hold an initialized box pointer even when the
+        // instantiated result is reference-free. A start would kill that store.
+        if (!SameLayout(HomeLayout(expr.ResultType()), Some(unsafe { LLVMGetAllocatedType(storage) }))) { return }
         EmitMarker("llvm.lifetime.start", storage)
         if (!pendingEnds.contains(last)) { pendingEnds[last] = ArrayList<LLVMValueRef>() }
         pendingEnds[last].add(storage)
