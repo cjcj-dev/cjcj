@@ -165,6 +165,8 @@ private class ChirWasmEmitter {
     private let rt: WasmRuntime
 
     private let errors = ArrayList<String>()
+    private var packFloat16: Option<UInt32> = None
+    private var unpackFloat16: Option<UInt32> = None
 
     private let funcIndexMap = HashMap<FuncId, UInt32>()
     private let funcBuilderMap = HashMap<FuncId, WasmFuncBuilder>()
@@ -835,7 +837,7 @@ private class ChirWasmEmitter {
         if (id == ARENA_INVALID_ID) { return 4u32 }
         match (typeKind(id)) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 | TypeKind.TYPE_BOOLEAN => 1u32
-            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 2u32
+            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_FLOAT16 => 2u32
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_FLOAT64 => 8u32
             case _ => 4u32
         }
@@ -999,6 +1001,9 @@ private class ChirWasmEmitter {
         for (i in 0..params.len) {
             let pid = body.IdAt(params, i)
             valToLocal[pid] = i
+            if (typeKind(body.ReadValue(pid).typeId) == TypeKind.TYPE_FLOAT16) {
+                f.localGet(i); f.op(0xBBu8); roundFloat16(f); f.localSet(i)
+            }
         }
 
         // Collect all blocks in root group (entry block first!)
@@ -1134,7 +1139,8 @@ private class ChirWasmEmitter {
             case 3u8 => // FLOAT
                 let wty = wasmValType(c.typeId)
                 let fv = Float64.fromBits(c.bits)
-                if (wty == WASM_F32) { f.f32Const(Float32(fv)) }
+                if (typeKind(c.typeId) == TypeKind.TYPE_FLOAT16) { f.f32Const(Float32(Float16(fv))) }
+                else if (wty == WASM_F32) { f.f32Const(Float32(fv)) }
                 else { f.f64ConstBits(c.bits) }
             case 4u8 => // RUNE
                 f.i32Const(i32Bits(BCHIRCellFromUInt64(c.bits)))
@@ -1269,6 +1275,21 @@ private class ChirWasmEmitter {
         }
     }
 
+    private func packHalf(f: WasmFuncBuilder): Unit {
+        if (packFloat16.isNone()) { packFloat16 = emitPackFloat16(mod) }
+        f.call(packFloat16.getOrThrow())
+    }
+
+    private func unpackHalf(f: WasmFuncBuilder): Unit {
+        if (unpackFloat16.isNone()) { unpackFloat16 = emitUnpackFloat16(mod) }
+        f.call(unpackFloat16.getOrThrow())
+    }
+
+    private func roundFloat16(f: WasmFuncBuilder): Unit {
+        packHalf(f)
+        unpackHalf(f)
+    }
+
     private func emitLoadScalar(f: WasmFuncBuilder, elemTy: ChirTypeId, offset!: UInt32 = 0u32): Unit {
         match (typeKind(elemTy)) {
             case TypeKind.TYPE_INT8 => f.i32Load8S(offset: offset)
@@ -1276,7 +1297,10 @@ private class ChirWasmEmitter {
             case TypeKind.TYPE_INT16 => f.i32Load16S(offset: offset)
             case TypeKind.TYPE_UINT16 => f.i32Load16U(offset: offset)
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 => f.i64Load(offset: offset)
-            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 => f.f32Load(offset: offset)
+            case TypeKind.TYPE_FLOAT16 =>
+                f.i32Load16U(offset: offset)
+                unpackHalf(f)
+            case TypeKind.TYPE_FLOAT32 => f.f32Load(offset: offset)
             case TypeKind.TYPE_FLOAT64 => f.f64Load(offset: offset)
             case _ => f.i32Load(offset: offset)
         }
@@ -1287,7 +1311,11 @@ private class ChirWasmEmitter {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 | TypeKind.TYPE_BOOLEAN => f.i32Store8(offset: offset)
             case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => f.i32Store16(offset: offset)
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 => f.i64Store(offset: offset)
-            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 => f.f32Store(offset: offset)
+            case TypeKind.TYPE_FLOAT16 =>
+                f.op(0xBBu8)
+                packHalf(f)
+                f.i32Store16(offset: offset)
+            case TypeKind.TYPE_FLOAT32 => f.f32Store(offset: offset)
             case TypeKind.TYPE_FLOAT64 => f.f64Store(offset: offset)
             case _ => f.i32Store(offset: offset)
         }
@@ -1569,6 +1597,10 @@ private class ChirWasmEmitter {
                  ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
                  ExprKind.AND | ExprKind.OR =>
                 emitBinaryOp(f, body, eid, kind, emitVal)
+                if (typeKind(resTy) == TypeKind.TYPE_FLOAT16) {
+                    f.op(0xBBu8)
+                    roundFloat16(f)
+                }
                 setRes()
 
             case ExprKind.NUMERIC_CAST =>
@@ -2293,6 +2325,14 @@ private class ChirWasmEmitter {
         }
 
         emitVal(srcId)
+        if (typeKind(dstTy) == TypeKind.TYPE_FLOAT16) {
+            // Avoid double rounding a binary64 input through binary32.
+            if (sw == WASM_F32) { f.op(0xBBu8) }
+            else if (sw == WASM_I32) { f.op(if (sSigned) { 0xB7u8 } else { 0xB8u8 }) }
+            else if (sw == WASM_I64) { f.op(if (sSigned) { 0xB9u8 } else { 0xBAu8 }) }
+            roundFloat16(f)
+            return
+        }
         if (sw == dw) {
             if (dw == WASM_I32 && dBits > 0) { emitNarrowInt32(f, dstTy) }
             return
@@ -2480,11 +2520,13 @@ private class ChirWasmEmitter {
             if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) { f.i32Const(0); setRes() }
             return
         }
-        // Object.<init> & Exception.<init>: return `this`
-        if (fname == "_CNat6Object6<init>Hv" || (fname.contains("Exception") && fname.contains("<init>")) ||
-            (fname.contains("Error") && fname.contains("<init>"))) {
-            if (argCount >= 1) { emitVal(body.Operand(eid, 1u32)) } else { f.i32Const(0) }
-            setRes()
+        // Only std.core exception/error constructors are receiver passthroughs.
+        if (fname == "_CNat6Object6<init>Hv" || (fname.startsWith("_CNat") &&
+            (fname.contains("Exception6<init>H") || fname.contains("Error6<init>H")))) {
+            if (!isVoidType(resTy)) {
+                if (argCount >= 1) { emitVal(body.Operand(eid, 1u32)) } else { f.i32Const(0) }
+                setRes()
+            }
             return
         }
 
@@ -2630,7 +2672,7 @@ private class ChirWasmEmitter {
             f.call(rt.fnStrEq); f.op(0x45u8); setRes(); return
         }
         if (fname == "_CNat6String4sizepgHv") {
-            emitVal(body.Operand(eid, 1u32)); f.i32Load(offset: 8u32); f.op(0xACu8)
+            emitVal(body.Operand(eid, 1u32)); f.i32Load(offset: 8u32); f.op(0xADu8) // i64.extend_i32_u
             setRes(); return
         }
         if (fname == "_CNat6String7isEmptyHv") {
@@ -2703,7 +2745,7 @@ private class ChirWasmEmitter {
             emitVal(pLen); f.op(0xA7u8); f.localSet(lLen32)
             f.i32Const(0); f.localSet(lIdx)
             f.block(); f.loop()
-            f.localGet(lIdx); f.localGet(lLen32); f.op(0x4Eu8); f.brIf(1u32)
+            f.localGet(lIdx); f.localGet(lLen32); f.op(0x4Fu8); f.brIf(1u32) // i32.ge_u
             f.localGet(lRaw); f.i32Const(8); f.op(0x6Au8)
             f.localGet(lIdx); f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
             emitVal(pItem); emitStoreScalar(f, itemTy)

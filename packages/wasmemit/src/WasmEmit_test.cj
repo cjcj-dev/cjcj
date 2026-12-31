@@ -265,6 +265,69 @@ private func BuildAbsProbe(): WasmEmitResult {
     EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
 }
 
+private func BuildLoweringProbe(unsupported!: String = ""): WasmEmitResult {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "lowering")
+    let exports = HashMap<String, String>()
+    func define(name: String, inputs: Array<ChirTypeId>, output: ChirTypeId,
+        external!: String = "", strategy!: UInt64 = 0u64, op!: ExprKind = ExprKind.NUMERIC_CAST): Unit {
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern(name)
+        fn.sourceName = fn.name
+        fn.signature = types.GetFuncTy(inputs, output)
+        fn.defined = true
+        let id = types.AddFunction(fn)
+        let body = ChirFuncArena(types, functionId: id)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let params = Array<ValId>(inputs.size, { i => body.CreateValue(ARENA_PARAMETER, inputs[i], meta: UInt32(i)) })
+        let result = body.CreateValue(ARENA_LOCAL, output)
+        body.SetGroupParameters(group, params, returnValue: result)
+        if (external.isEmpty()) {
+            body.AppendExpr(entry, op, params, result: result, payload: [strategy])
+        } else {
+            var imported = FuncSlot()
+            imported.name = types.strings.Intern(external)
+            imported.sourceName = imported.name
+            imported.signature = fn.signature
+            imported.defined = false
+            let target = types.AddFunction(imported)
+            let args = ArrayList<ValId>()
+            args.add(body.CreateValue(ARENA_FUNCTION, fn.signature, meta: target))
+            args.add(all: params)
+            body.AppendExpr(entry, ExprKind.APPLY, args.toArray(), result: result,
+                payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        }
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        pkg.AddFunctionBody(id, body)
+        exports[name] = name
+    }
+    let ptr = types.GetInt32Ty()
+    let len = types.GetInt64Ty()
+    let half = types.GetFloat16Ty()
+    if (!unsupported.isEmpty()) {
+        define("unknown", [ptr], ptr, external: unsupported)
+    } else {
+        define("addHalf", [half, half], half, op: ExprKind.ADD)
+        define("half32", [types.GetFloat32Ty()], half)
+        define("half64", [types.GetFloat64Ty()], half)
+        define("halfInt", [len], half)
+        define("throw8", [types.GetFloat64Ty()], types.GetInt8Ty(), strategy: 3u64)
+        define("wrap8", [types.GetFloat64Ty()], types.GetInt8Ty(), strategy: 2u64)
+        define("objectInit", [ptr], types.GetVoidTy(), external: "_CNat6Object6<init>Hv")
+        define("errorInit", [ptr], ptr, external: "_CNat5Error6<init>Hv")
+        define("exceptionInit", [ptr], ptr, external: "_CNat19ArithmeticException6<init>Hv")
+        define("stringSize", [ptr], len, external: "_CNat6String4sizepgHv")
+        define("fillBytes", [ptr, len, types.GetUInt8Ty()], types.GetUnitTy(), external: "_CNat5ArrayIG_E6<init>HlG_")
+        define("fillHalves", [ptr, len, half], types.GetUnitTy(), external: "_CNat5ArrayIG_E6<init>HlG_")
+        define("readHalf", [ptr, len], half, external: "_CNat5ArrayIG_EixHl")
+    }
+    EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+}
+
 private let runtimeProbeRunner = """
 const fs = require('fs');
 const wasm = fs.readFileSync(process.argv[2]);
@@ -276,7 +339,49 @@ WebAssembly.instantiate(wasm, { cj: {
   const assert = require('assert').strict;
   const e = instance.exports;
   const trap = action => assert.throws(action, WebAssembly.RuntimeError);
-  if (mode === 'abs') {
+  if (mode === 'lowering') {
+    assert.equal(e.addHalf(2048, 1), 2048);
+    assert.equal(e.half32(2049), 2048);
+    assert.equal(e.halfInt(2051n), 2052);
+    assert.equal(e.half64(2049 + 2 ** -20), 2050);
+    assert.equal(e.half64(-0), -0);
+    assert.equal(e.half64(2 ** -25), 0);
+    assert.equal(e.half64(3 * 2 ** -25), 2 ** -23);
+    assert.equal(e.half64(-65520), -Infinity);
+    assert.equal(e.half64(65519), 65504);
+    assert.ok(Number.isNaN(e.half64(NaN)));
+    assert.equal(e.throw8(127.5), 127);
+    assert.throws(() => e.throw8(128), /panic/);
+    assert.equal(e.wrap8(128), 127);
+    assert.equal(e.objectInit(1024), undefined);
+    assert.equal(e.errorInit(1024), 1024);
+    assert.equal(e.exceptionInit(1024), 1024);
+    const view = new DataView(e.memory.buffer);
+    view.setUint32(1032, 0x80000000, true);
+    assert.equal(e.stringSize(1024), 2147483648n);
+    e.fillBytes(1024, 3n, 255);
+    const bytes = view.getUint32(1024, true) + 8;
+    assert.deepEqual([...new Uint8Array(e.memory.buffer, bytes, 3)], [255, 255, 255]);
+    // The memory cap prevents allocating a 2 GiB array. Check the actual loop exit
+    // for unsigned ge followed by br_if 1, once for each fill function.
+    assert.equal(wasm.toString('hex').split('4f0d01').length - 1, 2);
+    e.fillHalves(1024, 2n, -2049);
+    const raw = view.getUint32(1024, true);
+    assert.equal(view.getUint32(raw + 4, true), 2);
+    assert.equal(view.getUint16(raw + 10, true), 0xe800);
+    assert.equal(e.readHalf(1024, 1n), -2048);
+    // Decode every binary16 pattern and check rounding at every positive midpoint.
+    for (let bits = 0; bits < 65536; bits++) {
+      const exp = (bits >> 10) & 31, frac = bits & 1023, sign = bits & 32768 ? -1 : 1;
+      const step = 2 ** (Math.max(1, exp) - 25);
+      const value = sign * (exp === 31 ? (frac ? NaN : Infinity) : ((exp ? 1024 : 0) + frac) * step);
+      view.setUint16(raw + 8, bits, true);
+      assert.equal(e.readHalf(1024, 0n), value);
+      assert.equal(e.half64(value), value);
+      if (bits < 0x7bff) assert.equal(e.half64(value + step / 2), value + (bits & 1) * step);
+    }
+    process.stdout.write('ok');
+  } else if (mode === 'abs') {
     assert.ok(e.memory instanceof WebAssembly.Memory);
     for (const x of [-7, 0, 42, -2147483648]) assert.equal(e.abs32(x), Math.abs(x) | 0);
     for (const x of [-7n, 0n, 42n, -(1n << 50n), -(1n << 63n)]) {
@@ -415,6 +520,22 @@ class WasmBinaryTest {
             @Expect(String.fromUtf8(out), expected)
         } finally {
             remove(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func numericCastsAndExternalCallsRunInWasm(): Unit {
+        let emitted = BuildLoweringProbe()
+        @Assert(emitted.diagnostics.isEmpty())
+        runProbe(emitted.wasmBytes, "lowering", "ok")
+    }
+
+    @TestCase
+    func unrelatedConstructorsAreNotRuntimeStubs(): Unit {
+        for (name in ["_CNat10ErrorMeter6<init>Hv", "_CNat14ExceptionMeter6<init>Hv", "_CN4demo5Error6<init>Hv"]) {
+            let emitted = BuildLoweringProbe(unsupported: name)
+            @Expect(!emitted.ok)
+            @Expect(emitted.diagnostics.contains("unsupported external call: " + name))
         }
     }
 
