@@ -36,6 +36,7 @@
 #include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/LazyCallGraph.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/SimplifyQuery.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CJIntrinsics.h"
@@ -743,7 +744,35 @@ Type *getAllocaType(GlobalVariable *Klass, bool &HasRef, uint32_t &AS,
       return nullptr;
     ArraySize = ConstantSize->getZExtValue();
   } else {
-    return nullptr; // unknown array size
+    // Reserve a fixed capacity for small bounded scratch buffers. The
+    // runtime length is still written to the header at the allocation site.
+    // Only primitive allocators have a known stride and no GC slots in the
+    // unused tail. Local and generic allocators must retain their own ABI.
+    StringRef Name = Callee->getName();
+    if (!Size->getType()->isIntegerTy(64) || isWasmModule(*M) ||
+        DL.getPointerSize(0) != 8 || DL.getPointerSize(1) != 8 ||
+        !CB->getFunction()->hasCangjieGC() || !Callee->isDeclaration() ||
+        !Klass->hasInitializer() || CB->getType() != PointerType::get(C, 1) ||
+        CB->getCallingConv() != CallingConv::C ||
+        CB->hasOperandBundles() || CB->isMustTailCall() || CB->isConvergent() ||
+        !((Name == "CJ_MCC_NewArray8" && ElementType->isIntegerTy(8)) ||
+          (Name == "CJ_MCC_NewArray16" && ElementType->isIntegerTy(16)) ||
+          (Name == "CJ_MCC_NewArray32" && ElementType->isIntegerTy(32)) ||
+          (Name == "CJ_MCC_NewArray64" && ElementType->isIntegerTy(64))))
+      return nullptr;
+
+    // An unsigned upper bound also excludes negative lengths. Limit excess
+    // zeroing to 256 bytes and charge the header against the stack budget.
+    uint64_t Head = getArrayHeadSize(*M);
+    uint64_t Stride = DL.getTypeAllocSize(ElementType).getFixedValue();
+    auto Range = computeConstantRangeIncludingKnownBits(
+        Size, /*ForSigned=*/false, SimplifyQuery(DL));
+    if (Range.isEmptySet() || CJMaxStackObject < Head ||
+        Stride * 8 != ElementType->getIntegerBitWidth())
+      return nullptr;
+    ArraySize = Range.getUnsignedMax().getZExtValue();
+    if (ArraySize > std::min<uint64_t>(256, CJMaxStackObject - Head) / Stride)
+      return nullptr;
   }
 
   uint64_t ElementSize = DL.getTypeAllocSize(ElementType).getFixedValue();
@@ -1266,6 +1295,12 @@ private:
     CallBase *I = dyn_cast<CallBase>(OldInst);
     Function *Callee = I->getCalledFunction();
     bool IsArray = Callee->getName() != "CJ_MCC_NewObject";
+    // A loop-varying length may not even dominate the preheader. Keep all
+    // initialization at the original site, reusing only the entry alloca.
+    if (IsArray && !isa<ConstantInt>(I->getArgOperand(1))) {
+      NewInstInsertBB = nullptr;
+      RefreshHeader = false;
+    }
     GlobalVariable *Klass = getNewKlass(I);
     AllocaType = getAllocaType(Klass, UseCJMemset, AllocaSize, I);
     assert(AllocaType && "Escape analysis must mark heap allocations as escaped");

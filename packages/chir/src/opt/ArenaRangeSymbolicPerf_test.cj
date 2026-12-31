@@ -439,6 +439,7 @@ class ArenaRangeSymbolicPerfTest {
     // mode 1: while (i < len - 2) { check i+1, i+2, i+3 }
     // mode 2: while (i + 4 <= len) { check i+3, i+4 }
     // mode 3: while (i + 3 < len) with WRAPPING add (must fail closed)
+    // modes 5/6: while ((i + 1) + 2 < len), checked or wrapping inner add
     private func CheckAffineGapLoop(mode: Int64): (Bool, Bool) {
         let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
         let i64Ty = f.c.GetInt64Ty()
@@ -469,6 +470,11 @@ class ArenaRangeSymbolicPerfTest {
         } else if (mode == 2) {
             let ahead = header.Binary(ExprKind.ADD, i64Ty, cur, f.Literal(header, 4), overflowStrategy: guardStrat)
             f.Compare(header, ExprKind.LE, ahead, lenH)
+        } else if (mode == 5 || mode == 6) {
+            let inner = if (mode == 5) { OverflowStrategy.THROWING } else { OverflowStrategy.WRAPPING }
+            let next = header.Binary(ExprKind.ADD, i64Ty, cur, f.Literal(header, 1), overflowStrategy: inner)
+            let ahead = header.Binary(ExprKind.ADD, i64Ty, next, f.Literal(header, 2), overflowStrategy: guardStrat)
+            f.Compare(header, ExprKind.LT, ahead, lenH)
         } else if (mode == 4) {
             let ahead = header.Binary(ExprKind.ADD, i64Ty, f.Literal(header, 3), cur, overflowStrategy: guardStrat)
             f.Compare(header, ExprKind.LT, ahead, lenH)
@@ -521,6 +527,15 @@ class ArenaRangeSymbolicPerfTest {
         let (folded3, folded4) = CheckAffineGapLoop(3)
         @Expect(folded3, false)
         @Expect(folded4, false)
+    }
+
+    @TestCase func nestedSliceGuardRequiresBothAddsToBeChecked(): Unit {
+        let (lastByte, pastEnd) = CheckAffineGapLoop(5)
+        @Expect(lastByte, true)
+        @Expect(pastEnd, false)
+        let (wrapped, wrappedPastEnd) = CheckAffineGapLoop(6)
+        @Expect(wrapped, false)
+        @Expect(wrappedPastEnd, false)
     }
 
     @TestCase func affineCommutativeConstPlusIndexGuardHandlesSignedRange(): Unit {

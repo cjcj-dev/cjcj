@@ -2852,6 +2852,84 @@ static Value *getHeapRefStoredValue(Instruction *W) {
   return nullptr;
 }
 
+// PlaceSafepoints has already run. Even an immutable slot needs a new
+// barrier after a phase change. Check the entire loop, including cold paths
+// and nested backedges, and never speculate a read into a zero-trip path.
+static bool canReuseReadThroughoutLoop(Loop &L, Value *Slot,
+                                       const DataLayout &DL) {
+  for (BasicBlock *BB : L.blocks()) {
+    for (Instruction &I : *BB) {
+      // A memory-effects summary alone cannot rule out a poll, statepoint,
+      // synchronization, or a lifetime change. Admit only known leaf intrinsics.
+      if (auto *CB = dyn_cast<CallBase>(&I)) {
+        if (CB->hasOperandBundles() || CB->isConvergent() ||
+            CB->hasFnAttr("gc-safepoint"))
+          return false;
+        switch (CB->getIntrinsicID()) {
+        case Intrinsic::cj_gcread_ref:
+        case Intrinsic::sadd_with_overflow:
+        case Intrinsic::uadd_with_overflow:
+        case Intrinsic::expect:
+        case Intrinsic::expect_with_probability:
+          continue;
+        default:
+          return false;
+        }
+      }
+      if (I.isAtomic())
+        return false;
+      if (auto *SI = dyn_cast<StoreInst>(&I))
+        if (DL.getTypeStoreSize(SI->getValueOperand()->getType()).isScalable())
+          return false;
+      if (mayKillHeapRefRead(I, Slot, DL.getPointerSize(1), DL,
+                             /*FieldIsProvenHeap=*/false))
+        return false;
+    }
+  }
+  return true;
+}
+
+static bool hoistHeapRefReads(LoopInfo &LI, const DataLayout &DL) {
+  bool Changed = false;
+  for (Loop *L : LI.getLoopsInPreorder()) {
+    BasicBlock *Pre = L->getLoopPreheader();
+    if (!Pre || !isa<UncondBrInst>(Pre->getTerminator()) ||
+        L->getNumBlocks() > HeapRefReadCSEBlockBudget)
+      continue;
+
+    unsigned Queries = 0;
+    for (Instruction &I : make_early_inc_range(*L->getHeader())) {
+      if (!isCseableHeapRefRead(&I) ||
+          I.getMetadata(LLVMContext::MD_untrusted_ref) ||
+          I.getMetadata("cj.barrier.elided"))
+        continue;
+      if (auto *CI = dyn_cast<CallInst>(&I)) {
+        Value *Base = CI->getArgOperand(cangjie::GCReadRef::BaseObj);
+        if (CI->isTailCall() || !L->isLoopInvariant(Base))
+          continue;
+      }
+      // The frontend frequently computes the field address in the header.
+      // Move only a pure GEP whose operands are already available on entry.
+      Value *Slot = getHeapRefSlotPtr(&I);
+      auto *Addr = dyn_cast<GetElementPtrInst>(Slot);
+      if (!L->isLoopInvariant(Slot) &&
+          (!Addr || !L->hasLoopInvariantOperands(Addr)))
+        continue;
+      if (++Queries > 16)
+        break;
+      if (hasNonHeapSlotOrigin(Slot) ||
+          !isGuaranteedToExecuteForEveryIteration(&I, L) ||
+          !canReuseReadThroughoutLoop(*L, Slot, DL))
+        continue;
+      if (!L->isLoopInvariant(Slot))
+        Addr->moveBefore(Pre->getTerminator()->getIterator());
+      I.moveBefore(Pre->getTerminator()->getIterator());
+      Changed = true;
+    }
+  }
+  return Changed;
+}
+
 static bool optimizeHeapRefReads(Function &F) {
   using cangjie::GCReadRef;
   using cangjie::GCWriteRef;
@@ -2935,6 +3013,10 @@ static bool optimizeHeapRefReads(Function &F) {
       Changed = true;
     }
   }
+  // Static read forwarding can prune edges and delete loops after the
+  // initial barrier walk. Use the post-pruning dominator tree above.
+  LoopInfo LI(DT);
+  Changed |= hoistHeapRefReads(LI, DL);
   return Changed;
 }
 

@@ -1242,9 +1242,23 @@ public class ArenaRangeAnalysis {
         return Some(index)
     }
 
-    // Decompose a non-overflowing THROWING affine expression `base + c` or
-    // `base - c` (with `0 <= c <= ARENA_MAX_SYMBOLIC_GAP`) into `(base, offset)`.
+    // Inlined slices can split the offset between the cursor advance and
+    // the access. Each step must independently prove exact arithmetic.
+    // Bound the walk and keep the result within the symbolic gap budget.
     private func AffineOffset(value: ValId): (ValId, Int64) {
+        var (base, offset) = AffineStep(value)
+        if (base == value) { return (value, 0) }
+        for (_ in 0..3) {
+            let (next, delta) = AffineStep(base)
+            if (next == base || offset + delta > ARENA_MAX_SYMBOLIC_GAP ||
+                offset + delta < -ARENA_MAX_SYMBOLIC_GAP) { break }
+            base = next
+            offset += delta
+        }
+        return (base, offset)
+    }
+
+    private func AffineStep(value: ValId): (ValId, Int64) {
         let def = body.ReadValue(value).defExpr
         if (def == ARENA_INVALID_ID || body.FirstSuccessor(def) != 2 ||
             ArenaOverflow(body, def) != OverflowStrategy.THROWING) { return (value, 0) }

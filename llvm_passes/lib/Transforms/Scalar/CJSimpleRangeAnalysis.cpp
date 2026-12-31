@@ -683,6 +683,7 @@ static bool removeDeadBlocks(Function &F, DominatorTree *DT) {
 namespace {
 struct UnitStepLoopInfo {
   PHINode *LatchIV = nullptr;
+  const APInt *HeaderOffset = nullptr;
   Value *LatchInit = nullptr;
   Value *LatchLimit = nullptr;
   BasicBlock *ExitCondBlock = nullptr;
@@ -763,7 +764,19 @@ static bool matchUnitStepAddOne(Value *Next, PHINode *IV) {
   return (A == IV && match(B, m_One())) || (B == IV && match(A, m_One()));
 }
 
-static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
+static const APInt *checkedOffset(Value *V, PHINode *IV, bool Signed) {
+  using namespace PatternMatch;
+  const APInt *C;
+  auto *Add = dyn_cast<BinaryOperator>(V);
+  if (!Add || !match(Add, m_c_Add(m_Specific(IV), m_APInt(C))) ||
+      C->isNegative() ||
+      !(Signed ? Add->hasNoSignedWrap() : Add->hasNoUnsignedWrap()))
+    return nullptr;
+  return C;
+}
+
+static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out,
+                                     bool ForVersioning = true) {
   BasicBlock *Header = L->getHeader();
   BasicBlock *Pre = L->getLoopPredecessor();
   BasicBlock *Latch = L->getLoopLatch();
@@ -816,7 +829,14 @@ static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
           Out.IsHeaderExit = IsHeaderExit;
           return true;
         }
-        if (IV == LHS) {
+        // Direct elimination can use an existing checked offset guard.
+        // Versioning would need to reproduce its arithmetic on entry.
+        const APInt *Offset = nullptr;
+        if (!ForVersioning && IsHeaderExit &&
+            (ContPred == ICmpInst::ICMP_SLT || ContPred == ICmpInst::ICMP_ULT))
+          Offset = checkedOffset(LHS, IV, ContPred == ICmpInst::ICMP_SLT);
+        if (IV == LHS || Offset) {
+          Out.HeaderOffset = Offset;
           Out.LatchIV = IV;
           Out.LatchInit = Init;
           Out.LatchLimit = RHS;
@@ -872,7 +892,8 @@ static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
           auto *HeaderCmp = dyn_cast<ICmpInst>(HeaderBr->getCondition());
           if (!NormalExit->isEHPad() && HeaderCmp &&
               HeaderCmp->getParent() == Header) {
-            // Header must have no side effects before testing the loop exit.
+            // Only versioning duplicates the header test before its original
+            // position and therefore needs a side-effect-free header.
             bool HeaderPure = true;
             for (Instruction &I : *Header) {
               if (isa<PHINode>(I) || &I == HeaderCmp || &I == HeaderBr ||
@@ -881,7 +902,7 @@ static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
               HeaderPure = false;
               break;
             }
-            if (HeaderPure &&
+            if ((!ForVersioning || HeaderPure) &&
                 TryMatchCond(HeaderCmp, BodyIdx, /*AllowNext=*/false, Header,
                              BodyEntry, NormalExit, /*IsHeaderExit=*/true))
               return true;
@@ -891,6 +912,116 @@ static bool matchUnitStepCountedLoop(Loop *L, UnitStepLoopInfo &Out) {
     }
   }
   return false;
+}
+
+// Prove an upper bound on the entry edge only. A test in the loop body or
+// on one arm of a diamond is not a precondition of the first iteration.
+static bool impliesOnEntry(Loop &L, ICmpInst::Predicate P, Value *A, Value *B,
+                           const DataLayout &DL) {
+  BasicBlock *Pred = L.getLoopPredecessor();
+  if (auto *Br = dyn_cast<CondBrInst>(Pred->getTerminator())) {
+    if (Br->getSuccessor(0) == Br->getSuccessor(1))
+      return false;
+    return isImpliedCondition(Br->getCondition(), P, A, B, DL,
+                              Br->getSuccessor(0) == L.getHeader()) == true;
+  }
+  return L.getLoopPreheader() &&
+         isImpliedByDomCondition(P, A, B, Pred->getTerminator(), DL) == true;
+}
+
+// For a strict unit-step loop starting at zero, the body executes with
+// 0 <= IV < Limit. Even an unflagged increment cannot wrap: IV is strictly
+// below the largest representable value. Signed bounds therefore also
+// justify the unsigned comparisons used by inlined subscripts.
+static bool provesIndexBound(Loop &L, const UnitStepLoopInfo &Info, Value *Idx,
+                             Value *Len, ICmpInst::Predicate P,
+                             const DataLayout &DL) {
+  bool Signed = Info.ContinuePred == ICmpInst::ICMP_SLT;
+  if (P != ICmpInst::ICMP_ULT && !(Signed && P == ICmpInst::ICMP_SLT))
+    return false;
+  Value *Limit = Info.LatchLimit;
+  if (!L.isLoopInvariant(Len) || isa<UndefValue>(Len) ||
+      Len->getType() != Limit->getType())
+    return false;
+  if (Idx == Info.LatchIV)
+    return Limit == Len ||
+           impliesOnEntry(L, Signed ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE,
+                          Limit, Len, DL);
+
+  const APInt *C = checkedOffset(Idx, Info.LatchIV, Signed);
+  if (!C)
+    return false;
+  // IV + K < Len also proves IV + C < Len for 0 <= C <= K.
+  if (Info.HeaderOffset && Limit == Len)
+    return C->ule(*Info.HeaderOffset);
+
+  // IV < Len - K requires a non-wrapping subtraction in the same domain.
+  auto *End = dyn_cast<OverflowingBinaryOperator>(Limit);
+  if (!End || !(Signed ? End->hasNoSignedWrap() : End->hasNoUnsignedWrap()))
+    return false;
+  using namespace PatternMatch;
+  const APInt *K;
+  if (match(Limit, m_Sub(m_Specific(Len), m_APInt(K))))
+    return !K->isNegative() && C->ule(*K);
+  // InstCombine canonicalizes signed subtraction to addition of -K.
+  return Signed && match(Limit, m_Add(m_Specific(Len), m_APInt(K))) &&
+         K->isNegative() && C->ule(-*K);
+}
+
+// Discharge statically proven checks before paying for versioning. Do not
+// speculate length loads or move any overflow/exception edges.
+static bool eliminateCountedLoopChecks(Function &F, LoopInfo &LI,
+                                       DominatorTree &DT) {
+  if (!F.hasCangjieGC())
+    return false;
+  const DataLayout &DL = F.getDataLayout();
+  SmallVector<std::pair<CondBrInst *, bool>, 8> Fold;
+  for (Loop *L : LI.getLoopsInPreorder()) {
+    UnitStepLoopInfo Info;
+    if (!matchUnitStepCountedLoop(L, Info, /*ForVersioning=*/false) ||
+        !PatternMatch::match(Info.LatchInit, PatternMatch::m_Zero()) ||
+        (Info.ContinuePred != ICmpInst::ICMP_SLT &&
+         Info.ContinuePred != ICmpInst::ICMP_ULT) ||
+        isa<UndefValue>(Info.LatchLimit))
+      continue;
+    // A rotated loop executes its first iteration unconditionally.
+    if (!Info.IsHeaderExit &&
+        (!Info.ComparesNext ||
+         !impliesOnEntry(*L, Info.ContinuePred, Info.LatchInit,
+                         Info.LatchLimit, DL)))
+      continue;
+    for (BasicBlock *BB : L->blocks()) {
+      if (BB == Info.ExitCondBlock || LI.getLoopFor(BB) != L)
+        continue;
+      auto *Br = dyn_cast<CondBrInst>(BB->getTerminator());
+      if (!Br || L->contains(Br->getSuccessor(0)) ==
+                     L->contains(Br->getSuccessor(1)))
+        continue;
+      bool Stay = L->contains(Br->getSuccessor(0));
+      auto *Cmp = dyn_cast<ICmpInst>(Br->getCondition());
+      BasicBlock *Exit = Br->getSuccessor(Stay ? 1 : 0);
+      if (!Cmp || !isa<UnreachableInst>(Exit->getTerminator()))
+        continue;
+      auto P = Stay ? Cmp->getPredicate() : Cmp->getInversePredicate();
+      Value *A = Cmp->getOperand(0), *B = Cmp->getOperand(1);
+      if (provesIndexBound(*L, Info, A, B, P, DL) ||
+          provesIndexBound(*L, Info, B, A, ICmpInst::getSwappedPredicate(P), DL))
+        Fold.emplace_back(Br, Stay);
+    }
+  }
+  if (Fold.empty())
+    return false;
+  for (auto [Br, Stay] : Fold) {
+    Value *Cond = Br->getCondition();
+    Br->setCondition(ConstantInt::getBool(F.getContext(), Stay));
+    ConstantFoldTerminator(Br->getParent());
+    RecursivelyDeleteTriviallyDeadInstructions(Cond);
+  }
+  removeDeadBlocks(F, nullptr);
+  DT.recalculate(F);
+  LI.releaseMemory();
+  LI.analyze(DT);
+  return true;
 }
 
 static bool hasAddrSpaceCastOrEscapeUse(const AllocaInst *AI) {
@@ -1677,8 +1808,10 @@ PreservedAnalyses CJSimpleRangeAnalysisPass::run(Function &F,
   auto &DT = AM.getResult<DominatorTreeAnalysis>(F);
   auto &AA = AM.getResult<AAManager>(F);
   bool Changed = runImpl(F, LI, DT);
-  if (EnableCJSimpleRA)
+  if (EnableCJSimpleRA) {
+    Changed |= eliminateCountedLoopChecks(F, LI, DT);
     Changed |= versionLoopsForBoundsChecks(F, LI, DT, &AA);
+  }
   if (Changed)
     return PreservedAnalyses::none();
   return PreservedAnalyses::all();
