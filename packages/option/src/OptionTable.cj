@@ -166,6 +166,7 @@ public class ArgList {
     public let entries: ArrayList<ArgListEntry> = ArrayList<ArgListEntry>()
     // Entry index of an explicit --, which is neither an option nor an input.
     var endOfOptions: Int64 = -1
+    public prop EndOfOptions: Int64 { get() { endOfOptions } }
     private let specified: ArrayList<ID> = ArrayList<ID>()
     private let warned: ArrayList<ID> = ArrayList<ID>()
     private let inputs: ArrayList<String> = ArrayList<String>()

@@ -164,7 +164,7 @@ foreign {
 }
 
 @When[os != "Windows"]
-private func FreeCStringList(values: ArrayList<CString>): Unit {
+internal func FreeCStringList(values: ArrayList<CString>): Unit {
     for (value in values) {
         if (!value.isNull()) {
             unsafe { free(value) }
@@ -173,7 +173,7 @@ private func FreeCStringList(values: ArrayList<CString>): Unit {
 }
 
 @When[os != "Windows"]
-private func WriteNativeStringArray(
+internal func WriteNativeStringArray(
     values: Array<String>,
     target: CPointer<CString>,
     allocatedStrings: ArrayList<CString>
