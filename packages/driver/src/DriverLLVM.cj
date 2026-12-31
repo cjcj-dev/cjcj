@@ -144,6 +144,18 @@ internal func HasBitcodeMagic(filePath: String): Bool {
     return matched
 }
 
+private func IsArchiveMetadata(name: Array<Byte>): Bool {
+    if (name.isEmpty()) { return false }
+    // GNU table names include their slashes. A short BSD name may have an ar terminator.
+    if (name[0] == b'/') {
+        return name == "/".toArray() || name == "//".toArray() || name == "/SYM64/".toArray()
+    }
+    if (name[0] != b'_') { return false }
+    let bare = if (name[name.size - 1] == b'/') { name[0..name.size - 1] } else { name }
+    return bare == "__.SYMDEF".toArray() || bare == "__.SYMDEF SORTED".toArray() ||
+        bare == "__.SYMDEF_64".toArray()
+}
+
 // Returns true only when `filePath` is raw/wrapped LLVM bitcode or a standard
 // `!<arch>\n` archive whose non-metadata members are exclusively LLVM bitcode.
 // Any native ELF object, truncated archive, or unreadable path fails closed.
@@ -171,7 +183,6 @@ internal func IsPureBitcodeOrArchive(filePath: String): Bool {
             // Parse member name (16 bytes, space-padded) and decimal size (10 bytes at +48).
             var nameEnd = pos + 16
             while (nameEnd > pos && data[nameEnd - 1] == 0x20u8) { nameEnd-- }
-            let nameLen = nameEnd - pos
             var sizeVal: Int64 = 0
             var digits: Int64 = 0
             for (k in 0..10) {
@@ -184,27 +195,18 @@ internal func IsPureBitcodeOrArchive(filePath: String): Bool {
                 sizeVal = sizeVal * 10 + Int64(c - 0x30u8)
                 digits++
             }
-            if (digits == 0 || sizeVal < 0 || pos + 60 + sizeVal > data.size) {
+            let payloadStart = pos + 60
+            let nextMember = payloadStart + sizeVal + (sizeVal & 1)
+            if (digits == 0 || nextMember > data.size) {
                 return false
             }
-            let payloadStart = pos + 60
-            // Special ar symbol/string table members: "/", "//", "/SYM64/", "__.SYMDEF..."
-            let isSpecial = (nameLen == 1 && data[pos] == 0x2Fu8) ||
-                (nameLen == 2 && data[pos] == 0x2Fu8 && data[pos + 1] == 0x2Fu8) ||
-                (nameLen == 7 && data[pos] == 0x2Fu8 && data[pos + 1] == 0x53u8 && data[pos + 2] == 0x59u8 &&
-                    data[pos + 3] == 0x4Du8 && data[pos + 4] == 0x36u8 && data[pos + 5] == 0x34u8 &&
-                    data[pos + 6] == 0x2Fu8) ||
-                (nameLen >= 9 && data[pos] == 0x5Fu8 && data[pos + 1] == 0x5Fu8 && data[pos + 2] == 0x2Eu8 &&
-                    data[pos + 3] == 0x53u8 && data[pos + 4] == 0x59u8 && data[pos + 5] == 0x4Du8 &&
-                    data[pos + 6] == 0x44u8 && data[pos + 7] == 0x45u8 && data[pos + 8] == 0x46u8)
-            if (!isSpecial) {
+            if (!IsArchiveMetadata(data[pos..nameEnd])) {
                 if (!HasBitcodeMagicBytes(data, payloadStart, sizeVal)) {
                     return false
                 }
                 bitcodeMembers++
             }
-            pos = payloadStart + sizeVal
-            if ((pos & 1) != 0) { pos++ }
+            pos = nextMember
         }
         return bitcodeMembers > 0
     } catch (_: Exception) {

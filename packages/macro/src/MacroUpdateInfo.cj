@@ -301,6 +301,8 @@ public func UpdateMacroInfo(node: Node, collector: MacroCollector): Unit {
         updateExprField(ifExpr.condExpr, ifExpr, ExprFieldKind.IF_COND_EXPR, collector)
     } else if (let Some(parenExpr) <- (node as ParenExpr)) {
         updateExprField(parenExpr.expr, parenExpr, ExprFieldKind.PAREN_EXPR_VALUE, collector)
+    } else if (let Some(optional) <- (node as OptionalExpr)) {
+        updateExprField(optional.baseExpr, optional, ExprFieldKind.OPTIONAL_BASE_EXPR, collector)
     } else if (let Some(unaryExpr) <- (node as UnaryExpr)) {
         updateExprField(unaryExpr.expr, unaryExpr, ExprFieldKind.UNARY_EXPR_VALUE, collector)
     } else if (let Some(typeConvExpr) <- (node as TypeConvExpr)) {

@@ -25,6 +25,16 @@ class CloneTest {
     }
 
     @TestCase
+    func cloneKeepsExpressionSemicolonPosition(): Unit {
+        let literal = CreateLitConstExpr(LitConstKind.INTEGER, "1", PrimitiveTy(TypeKind.TYPE_INT64))
+        literal.hasSemi = true
+        literal.semiPos = Position(1, 1, 2)
+        let cloned = (ASTCloner.Clone(literal) as LitConstExpr).getOrThrow()
+        @Expect(cloned.hasSemi)
+        @Expect(cloned.semiPos, literal.semiPos)
+    }
+
+    @TestCase
     func clonePreservesIndependentEntryFlags(): Unit {
         let decl = FuncDecl()
         for (mainEntry in [true, false]) {

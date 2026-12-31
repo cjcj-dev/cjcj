@@ -607,11 +607,12 @@ extend Parser {
         let nodes = ArrayList<Node>()
         while (!Seeing(TokenKind.END) && !DetectPrematureEnd()) {
             let hasNode = !nodes.isEmpty()
-            if (hasNode && isConnectedByComma && !Skip(TokenKind.COMMA)) {
-                DiagExpectCharacter("','")
-                break
-            }
-            if (isParamMacro) {
+            if (hasNode && isConnectedByComma) {
+                if (!Skip(TokenKind.COMMA)) {
+                    DiagExpectCharacter("','")
+                    break
+                }
+            } else if (isParamMacro) {
                 isConnectedByComma = Skip(TokenKind.COMMA)
             }
             if (scopeKind.isSome() || hasNode) {

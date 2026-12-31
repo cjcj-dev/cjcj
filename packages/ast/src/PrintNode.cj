@@ -33,8 +33,8 @@ private class PrintState {
         if (let Some(file) <- (node as File)) { printFile(file, indent); return }
 
         if (let Some(gpd) <- (node as GenericParamDecl)) { printGenericParamDecl(gpd, indent); return }
-        if (let Some(param) <- (node as FuncParam)) { printFuncParam(param, indent); return }
         if (let Some(macroParam) <- (node as MacroExpandParam)) { printMacroExpandParam(macroParam, indent); return }
+        if (let Some(param) <- (node as FuncParam)) { printFuncParam(param, indent); return }
         if (let Some(paramList) <- (node as FuncParamList)) { printFuncParamList(paramList, indent); return }
         if (let Some(mainDecl) <- (node as MainDecl)) { printMainDecl(mainDecl, indent); return }
         if (let Some(funcDecl) <- (node as FuncDecl)) { printFuncDecl(funcDecl, indent); return }

@@ -59,6 +59,21 @@ private func expectStrings(actual: ArrayList<String>, expected: Array<String>): 
 
 @Test
 class ParameterListRecoveryTest {
+    @TestCase
+    func macroExpansionKeepsThreeSameLineParameters(): Unit {
+        let call = MacroExpandParam()
+        call.invocation.parent = Some(FuncParamList())
+        let diag = DiagnosticEngine()
+        let parser = Parser("a: Int64, b: Int64, c: Int64", diag, SourceManager())
+        let params = parser.EnableCustomAnno().ParseNodes(ScopeKind.TOPLEVEL, call)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Assert(params.size, 3)
+        let names = ["a", "b", "c"]
+        for (i in 0..params.size) {
+            @Expect((params[i] as FuncParam).getOrThrow().identifier.Val(), names[i])
+        }
+    }
+
     private func checkParameterList(source: String, errors: Int64): Unit {
         let (node, diag) = parseDecl(source)
         let funcBody = (node as FuncDecl).getOrThrow().funcBody.getOrThrow()
@@ -671,6 +686,16 @@ private func callDepth(expr: Expr): Int64 {
 
 @Test
 class ParserPortTest {
+    @TestCase
+    func functionSpanStartsAtLeadingAnnotation(): Unit {
+        let (file, diag) = parseFile("@Deprecated\nfunc f() {}")
+        @Expect(diag.GetErrorCount(), 0u64)
+        let decl = (file.decls[0] as FuncDecl).getOrThrow()
+        @Assert(decl.annotations.size, 1)
+        @Expect(decl.begin, decl.annotations[0].begin)
+        @Expect(decl.keywordPos.line, 2)
+    }
+
     @TestCase
     func commentsReachNestedExpressionsAndExplicitReceiver(): Unit {
         // Use the same token ranges for each parent, including nodes built after parsing.

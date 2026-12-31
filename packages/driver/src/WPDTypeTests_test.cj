@@ -105,6 +105,54 @@ private func parseDriverOptions(extra: Array<String>): (Bool, DriverOptions) {
 // opt step gets -cj-wpd-type-tests only for --lto=thin plus --experimental-wpd.
 @Test
 class WPDTypeTestsForwardingTest {
+    private func archiveMember(name: String, payload: Array<Byte>): Array<Byte> {
+        let nameField = (name + "                ")[0..16]
+        let sizeField = (payload.size.toString() + "          ")[0..10]
+        let header = nameField + "0           0     0     100644  " + sizeField + "`\n"
+        let member = ArrayList<Byte>(header.toArray())
+        member.add(all: payload)
+        if (payload.size % 2 != 0) { member.add(b'\n') }
+        return member.toArray()
+    }
+
+    @TestCase
+    func onlyExactArchiveIndexNamesSkipBitcodeCheck(): Unit {
+        let dir = WpdDirectory.createTemp(".").toString()
+        try {
+            let path = FileUtil.JoinPath(dir, "mixed.a")
+            let elf = [0x7Fu8, 0x45u8, 0x4Cu8, 0x46u8]
+            let bc = archiveMember("ok.bc/", [0x42u8, 0x43u8, 0xC0u8, 0xDEu8])
+            for ((name, isIndex) in [("/", true), ("//", true), ("/SYM64/", true), ("__.SYMDEF", true),
+                ("__.SYMDEF/", true), ("__.SYMDEF SORTED", true), ("__.SYMDEF_64", true),
+                ("native.o/", false), ("__.SYMDEFfoo.o/", false)]) {
+                let archive = ArrayList<Byte>("!<arch>\n".toArray())
+                archive.add(all: bc)
+                archive.add(all: archiveMember(name, elf))
+                WpdFsFile.writeTo(path, archive.toArray())
+                @Expect(IsPureBitcodeOrArchive(path), isIndex)
+            }
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
+    func oddFinalArchiveMemberRequiresPadding(): Unit {
+        let dir = WpdDirectory.createTemp(".").toString()
+        try {
+            let path = FileUtil.JoinPath(dir, "odd.a")
+            let archive = ArrayList<Byte>("!<arch>\n".toArray())
+            archive.add(all: archiveMember("odd.bc/", [0x42u8, 0x43u8, 0xC0u8, 0xDEu8, 0u8]))
+            let padded = archive.toArray()
+            WpdFsFile.writeTo(path, padded)
+            @Expect(IsPureBitcodeOrArchive(path))
+            WpdFsFile.writeTo(path, padded[0..padded.size - 1])
+            @Expect(!IsPureBitcodeOrArchive(path))
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
     @TestCase
     func forwardsTypeTestsOnlyForThinLtoOptIn(): Unit {
         let thin = DriverOptions()

@@ -15,6 +15,16 @@ private func boolLit(value: Bool): LitConstExpr {
 @Test
 class ToStringTest {
     @TestCase
+    func printMacroParameterIncludesInvocation(): Unit {
+        let param = MacroExpandParam()
+        param.invocation.macroCallDiagInfo.fullName = "M"
+        let output = PrintNode(param)
+        @Expect(output.startsWith("MacroExpandParam: M {"))
+        @Expect(output.contains("// no arguments"))
+        @Expect(PrintNode(FuncParam()).startsWith("FuncParam: "))
+    }
+
+    @TestCase
     func basicNodeSourceRestore(): Unit {
         @Expect(CreateMemberAccess(CreateRefExpr("a"), "b").ToString(), "a.b")
         @Expect(CreateCallExpr(CreateRefExpr("foo"), ArrayList<FuncArg>()).ToString(), "foo()")

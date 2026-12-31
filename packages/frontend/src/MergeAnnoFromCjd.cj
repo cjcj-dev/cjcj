@@ -179,6 +179,17 @@ private func ResolveCjdTypeTarget(typeNode: Type, file: File, source: Package,
     return None
 }
 
+private func CjdVArraySize(varray: VArrayType): Option<Int64> {
+    let constant = (varray.constantType ?? return None) as ConstantType ?? return None
+    let literal = (constant.constantExpr ?? return None) as LitConstExpr ?? return None
+    if (literal.kind != LitConstKind.INTEGER) { return None }
+    // Match the Int64 range check in GetTyFromASTVArrayType for every literal base.
+    let value = IntLiteral(literal.stringValue, TypeKind.TYPE_INT64)
+    value.SetOutOfRange(CjdTypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
+    if (value.IsOutOfRange()) { return None }
+    return value.`Int64`()
+}
+
 private func CjdSemanticType(node: Type, types: CjdTypeManager,
     coreOption!: Option<EnumDecl> = None): Option<Ty> {
     if (let Some(primitive) <- (node as PrimitiveType)) {
@@ -222,15 +233,7 @@ private func CjdSemanticType(node: Type, types: CjdTypeManager,
     }
     if (let Some(varray) <- (node as VArrayType)) {
         let element = CjdSemanticType(varray.typeArgument ?? return None, types, coreOption: coreOption) ?? return None
-        let constant = (varray.constantType ?? return None) as ConstantType ?? return None
-        let literal = (constant.constantExpr ?? return None) as LitConstExpr ?? return None
-        if (literal.kind != LitConstKind.INTEGER) { return None }
-        // Use the same integer-literal representation/range check as
-        // GetTyFromASTVArrayType; no spelling-based nominal matching.
-        literal.constNumValue.asInt.InitIntLiteral(literal.stringValue, TypeKind.TYPE_INT64)
-        literal.constNumValue.asInt.SetOutOfRange(CjdTypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
-        if (literal.constNumValue.asInt.IsOutOfRange()) { return None }
-        return types.GetVArrayTy(element, literal.constNumValue.asInt.`Int64`())
+        return types.GetVArrayTy(element, CjdVArraySize(varray) ?? return None)
     }
     let target = node.GetTarget() ?? return None
     if (let Some(param) <- (target as GenericParamDecl)) {
@@ -386,14 +389,14 @@ public func IsSameType(left: Type, rightTy: Ty): Bool {
                 idx++
             }
         case ASTKind.OPTION_TYPE =>
-            if (!rightTy.IsCoreOptionType()) {
-                return false
-            }
             let leftOptionType = (left as OptionType).getOrThrow()
-            let rightOptionTy = (rightTy as EnumTy).getOrThrow()
-            if (!IsSameType(leftOptionType.componentType.getOrThrow(), rightOptionTy.typeArgs[0])) {
-                return false
+            if (leftOptionType.questNum == 0u64) { return false }
+            var component = rightTy
+            for (_ in 0u64..leftOptionType.questNum) {
+                if (!component.IsCoreOptionType()) { return false }
+                component = component.typeArgs[0]
             }
+            return IsSameType(leftOptionType.componentType ?? return false, component)
         case ASTKind.VARRAY_TYPE =>
             if (rightTy.kind != TypeKind.TYPE_VARRAY) {
                 return false
@@ -403,11 +406,7 @@ public func IsSameType(left: Type, rightTy: Ty): Bool {
             if (!IsSameType(leftVArrayType.typeArgument.getOrThrow(), rightVArrayTy.typeArgs[0])) {
                 return false
             }
-            let leftConstantType = (leftVArrayType.constantType.getOrThrow() as ConstantType).getOrThrow()
-            let leftConstantExpr = (leftConstantType.constantExpr.getOrThrow() as LitConstExpr).getOrThrow()
-            if (leftConstantExpr.stringValue != rightVArrayTy.size.toString()) {
-                return false
-            }
+            return (CjdVArraySize(leftVArrayType) ?? return false) == rightVArrayTy.size
         case ASTKind.PRIMITIVE_TYPE =>
             if (!rightTy.IsPrimitive()) {
                 return false

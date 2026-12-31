@@ -2,6 +2,8 @@ package cjcj::frontend
 
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
+import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::parse.Parser
 import cjcj::sema.Plugin.{PluginCustomAnnoChecker, PluginCustomAnnoInfo}
 import std.collection.*
 import std.fs.File as FSFile
@@ -168,6 +170,39 @@ private func CheckCjdAliasArgument(spelling: String, expected: Ty, option: EnumD
 
 @Test
 class CjdQualifiedGenericMatchingTest {
+    private func parseCjdType(spelling: String): Type {
+        let diag = BasicDiagnosticEngine()
+        let node = Parser(spelling, diag, SourceManager()).ParseType()
+        @Expect(diag.GetErrorCount(), 0u64)
+        return node
+    }
+
+    @TestCase
+    func directOptionMatchesExactPrefixDepth(): Unit {
+        let option = CjdCoreOption()
+        let intTy = PrimitiveTy(TypeKind.TYPE_INT64)
+        let single = EnumTy("Option", option, [intTy])
+        let double = EnumTy("Option", option, [single])
+        let syntax = (parseCjdType("??Int64") as OptionType).getOrThrow()
+        @Expect(IsSameType(syntax, double))
+        @Expect(!IsSameType(syntax, single))
+        @Expect(IsSameType(parseCjdType("?Int64"), single))
+        @Expect(!IsSameType(parseCjdType("?Int64"), double))
+        syntax.questNum = 0
+        @Expect(!IsSameType(syntax, intTy))
+        @Expect(!IsSameType(syntax, single))
+    }
+
+    @TestCase
+    func directVArrayMatchesCheckedIntegerSize(): Unit {
+        let array = VArrayTy(PrimitiveTy(TypeKind.TYPE_INT64), 2)
+        for (length in ["2", "0x2", "0b10"]) {
+            @Expect(IsSameType(parseCjdType("VArray<Int64, $" + length + ">"), array))
+        }
+        @Expect(!IsSameType(parseCjdType("VArray<Int64, $0x3>"), array))
+        @Expect(!IsSameType(parseCjdType("VArray<Int64, $9223372036854775808>"), array))
+    }
+
     @TestCase
     func optionAliasArgumentReachesLevelCheck(): Unit {
         let option = CjdCoreOption()

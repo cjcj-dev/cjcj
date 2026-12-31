@@ -1637,6 +1637,7 @@ public class ASTCloner {
             clonedExpr.isInFlowExpr = source.isInFlowExpr
             clonedExpr.CopyConstNumValueFrom(source)
             clonedExpr.hasSemi = source.hasSemi
+            clonedExpr.semiPos = source.semiPos
             clonedExpr.mapExpr = if (let Some(mapExpr) <- source.mapExpr) {
                 if (mapExpr == source) { clonedExpr } else { mapExpr }
             } else {

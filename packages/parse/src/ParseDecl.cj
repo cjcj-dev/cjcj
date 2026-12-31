@@ -391,7 +391,6 @@ extend Parser {
         CheckAnnotationAnno(annos, modifiers)
         if (Seeing(TokenKind.FUNC)) {
             let decl = ParseFuncDecl(scopeKind, modifiers, annos)
-            annos.clear()
             if (let Some(modal) <- funcModal) {
                 decl.modal = Some(modal)
                 let isMemberScope = ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) ||
@@ -418,7 +417,10 @@ extend Parser {
             if ((let Some(modal) <- funcModal) && (decl.begin.IsZero() || modal.atPos < decl.begin)) {
                 decl.begin = modal.atPos
             }
-            SetBeginToAnnotationsBegin(decl, annos)
+            if (!annos.isEmpty() && (decl.begin.IsZero() || annos[0].begin < decl.begin)) {
+                decl.begin = annos[0].begin
+            }
+            annos.clear()
             return decl
         }
         if ((let Some(modal) <- funcModal) && compileOptions.enableLocalMode) {

@@ -1,5 +1,6 @@
 package cjcj::macro_pkg
 
+import cjcj::parse.Parser
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -25,6 +26,22 @@ class MacroContextTest {
             let tokens = ArrayList<Token>([Token(TokenKind.IDENTIFIER, "x", pos, pos)])
             @ExpectThrows[IllegalArgumentException](TokenSerialization.GetTokensBytes(tokens))
         }
+    }
+
+    @TestCase
+    func collectAndReplaceMacroAtOptionalBase(): Unit {
+        let host = WorkerTestHost()
+        let parser = Parser("func f() { let y = @M()?.x }", host.GetDiag(), host.GetSourceManager())
+        let file = parser.ParseTopLevel()
+        @Assert(host.GetDiag().GetErrorCount(), 0u64)
+        let collector = MacroCollector()
+        MacroExpansion(host).CollectMacroCallsInDecls(file.decls, collector)
+        @Assert(collector.macCalls.size, 1)
+        let target = collector.macCalls[0].replaceLoc
+        let parent = (target.exprParent.getOrThrow() as OptionalExpr).getOrThrow()
+        let replacement = RefExpr()
+        @Assert(AssignExprReplacement(target, replacement))
+        @Expect(refEq(parent.baseExpr.getOrThrow(), replacement))
     }
 
     @TestCase
