@@ -243,7 +243,7 @@ function fixture(product) {
   const spawn = product==='thread' ? imp('cangjie_threads','spawn',[i],[i]) : 0;
   const join = product==='thread' ? imp('env','cjw_thread_join',[i],[i]) : 0;
   const asyncFn = product==='async' ? imp('host','async',[i],[i]) : 0;
-  const argc = product==='app' ? imp('wasi_snapshot_preview1','args_sizes_get',[i,i],[i]) : 0;
+  const argc = product==='app' ? imp('cj','args_count',[],[i]) : 0;
   importedFunctions=imports.length;
   if (product === 'thread') imports.push([...str('env'),...str('memory'),2,3,1,2]);
   if (product === 'api') imports.push([...str('env'),...str('cjw_host_exception_tag'),4,0,...u(signature([i],[]))]);
@@ -284,7 +284,7 @@ function fixture(product) {
     fn('cjw_sched_drain_one',[],[i],[constant,0]);
     fn('futureValue',[i],[i],[get,0,constant,1,0x6a]);
   } else if (product==='async') fn('ask',[i],[i],[get,0,call,asyncFn]);
-  else fn('_start',[],[i],[constant,0,constant,4,call,argc,0x1a,constant,0,0x28,2,0]);
+  else fn('_start',[],[i],[call,argc]);
   exports.push([...str('memory'),2,0]);
   const section=(id,body)=>[id,...u(body.length),...body];
   return Uint8Array.from([0,97,115,109,1,0,0,0,...section(1,vec(types)),...section(2,vec(imports)),
@@ -564,7 +564,7 @@ class WasmJsGenTest {
     }
 
     @TestCase
-    func BrowserWasiSharedMemory(): Unit {
+    func BrowserCjHostSharedMemory(): Unit {
         let root = Directory.createTemp(".")
         try {
             let script = root.join("browser.mjs")
@@ -572,17 +572,23 @@ class WasmJsGenTest {
             let adapter = WasmJsAdapterGenerator.Generate(jsRecords([]), "app")
             let check = """
 memory = new WebAssembly.Memory({initial:1,maximum:2,shared:true});
-const sys = invocationImports({});
-const view = new DataView(memory.buffer);
-if (sys.fd_fdstat_get(1,16) !== 0 || view.getUint8(16) !== 2 ||
-    sys.fd_close(42) !== 8 || sys.fd_seek(1,0n,0,48) !== 70) throw Error('libc descriptors');
-view.setUint32(64,100,true); view.setUint32(68,3,true);
-new Uint8Array(memory.buffer,100,3).set([97,98,99]);
+const sys = makeCjHost({stdin:'abc',args:['你'],env:{K:'值'}}, {memory,browserMain});
+const view = new Uint8Array(memory.buffer);
+if (sys.read(0,100,3) !== 3 || sys.read(0,100,3) !== 0 || sys.read(1,100,1) !== -8) throw Error('read');
 const log = console.log;
 console.log = text => { if (text !== 'abc') throw Error('wrong stdout'); };
-if (sys.fd_write(1,64,1,80) !== 0 || view.getUint32(80,true) !== 3) throw Error('fd_write');
+if (sys.write(1,100,3) !== 3 || sys.write(3,100,3) !== -8) throw Error('write');
+sys.print(100,3,1);
 console.log = log;
-if (sys.random_get(120,3) !== 0 || view.getUint8(122) !== 17) throw Error('random_get');
+if (sys.random_fill(120,3) !== 0 || view[122] !== 17) throw Error('random_fill');
+if (sys.args_count() !== 1 || sys.args_len(0) !== 3 || sys.args_read(0,128) !== 3) throw Error('args');
+if (sys.env_count() !== 1 || sys.env_len(0) !== 5 || sys.env_read(0,140) !== 5) throw Error('env');
+if (sys.clock_wall_ns() <= 0n || sys.clock_mono_ns() < 0n) throw Error('clock');
+if (sys.sleep_ms(0n) !== 0 || sys.sleep_ms(1n) !== -58) throw Error('sleep_ms');
+try { sys.panic(128,3); throw Error('panic returned'); }
+catch (e) { if (e.code !== 'GUEST_PANIC' || e.message !== '你') throw e; }
+try { sys.exit(7); throw Error('exit returned'); }
+catch (e) { if (e.code !== 'PROC_EXIT' || e.exitCode !== 7) throw e; }
 """
             File.writeTo(script, (adapter + check).toArray())
             let setup = """

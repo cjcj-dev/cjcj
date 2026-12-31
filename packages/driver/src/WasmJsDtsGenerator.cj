@@ -10,6 +10,9 @@ export interface LoadOptions {
   imports?: WebAssembly.Imports;
   args?: string[];
   env?: Record<string, string>;
+  stdin?: string | ArrayBuffer | ArrayBufferView;
+  onStdout?: (text: string) => void;
+  onStderr?: (text: string) => void;
   initial?: number;
   maximum?: number;
 }

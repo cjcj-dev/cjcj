@@ -10,7 +10,11 @@ Pure-ESM browser SDK for compiling Cangjie (`.cj`) source code to WebAssembly (`
 - **Engine feature probing** (`detectFeatures()` + `checkFlagSupport()`): validates real Wasm instruction probes via `WebAssembly.validate()` and provides actionable diagnostics for missing browser/Node flags.
 - **Virtual File System (`VirtualFileSystem`)**: supports preloaded `.cjo` stdlib assets (verified via SHA-256 manifest) and multi-file user `.cj` projects.
 - **Dual-mode compilation (`fast` + `llvm` `-O2`)**: instant `wasmemit` (`-O0`) fast mode or full LLVM 23 + `wasm-ld` (`-O0`/`-O2`/`-Oz`) pipeline with full stdlib (`std.collection.HashMap`, `std.sort`, etc.).
-- **In-browser sandboxed execution**: `compiler.compileAndRun()` runs standalone executables (`main()`, WASI preview1 or `"cj"` host) and `@JSExport` libraries (`dylib`), capturing UTF-8 `stdout`/`stderr`, exit codes, return values, and callable JS exports, with optional Web Worker timeout isolation (`worker: true`).
+- **In-browser sandboxed execution**: `compiler.compileAndRun()` runs standalone executables and `@JSExport` libraries with the native `cj` host, capturing UTF-8 `stdout`/`stderr`, exit codes, return values, and callable JS exports, with optional Web Worker timeout isolation (`worker: true`).
+
+Both the SDK and generated `.mjs` adapters expose the `cj` imports directly. Pass `stdin`, `args`, `env`, `onStdout`, and `onStderr` to configure a run. The host reads UTF-8 argument and environment bytes without trailing NULs. Positive sleeps use a Worker or a JSPI-enabled adapter. A synchronous browser window returns `-58` for a positive sleep.
+
+Use a `wasm32-js` runtime archive built for this ABI. To run an older WASI binary through `runWasmProgram`, supply your own `imports.wasi_snapshot_preview1`.
 
 ## Quick Start
 

@@ -165,6 +165,7 @@ class WasmProductDriverTest {
                 args.add(all: ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd",
                     "--wasm-wide-arithmetic", "--wasm-fp16"])
             }
+            if (js && product == "exe" && !features) { args.add("-lc") }
             if (jspi) { args.add("--wasm-jspi") }
             if (stack) { args.add(all: ["--experimental", "--wasm-stack-switching"]) }
             args.add(source)
@@ -268,6 +269,8 @@ class WasmProductDriverTest {
                 @Expect(flags.contains("jspi"), jspi || stack)
                 @Expect(flags.contains("stack-switching"), stack)
                 let adapter = String.fromUtf8(File.readFrom(root + "/app.mjs"))
+                @Expect(!adapter.contains("wasi_snapshot_preview1"))
+                @Expect(adapter.contains("ns('cj')"))
                 @Expect(adapter.contains("const jspi = " + (jspi || stack).toString() + ";"))
             }
             let ld = link.GetArgs()
@@ -292,6 +295,16 @@ class WasmProductDriverTest {
             let runtime = prefix + "/runtime/lib/" + layout
             @Expect(ld.contains(runtime + "/libcangjie-runtime.a"))
             @Expect(ld.contains(runtime + "/libc.a"), js && features)
+            if (js) {
+                let libc = if (features) { runtime + "/libc.a" } else { "-lc" }
+                @Assert(ld.contains(libc))
+                var seenRuntime = false
+                for (arg in ld) {
+                    if (arg == runtime + "/libcangjie-runtime.a") { seenRuntime = true }
+                    if (arg == libc) { @Expect(seenRuntime) }
+                    @Expect(!arg.endsWith("crt1-command.o"))
+                }
+            }
         } finally {
             manager.DeleteTempFiles()
             let _ = removeIfExists(root, recursive: true)
@@ -372,6 +385,28 @@ class WasmProductDriverTest {
 
     @TestCase
     func WasiReactor(): Unit { checkProduct("wasm32-wasi", "dylib", false) }
+
+    @TestCase
+    func JsHostImportsRejectPreview1AndMismatchedSignatures(): Unit {
+        func withImport(ns: String, name: String, params: String, result: String): Array<UInt8> {
+            let types = WasmWriter().Unsigned(1).Bytes(CoreFuncType(params, result).ToArray())
+            let imports = WasmWriter().Unsigned(1).Name(ns).Name(name).Byte(0).Unsigned(0)
+            return WasmWriter().Bytes(CORE_HEADER).Section(1, types).Section(2, imports).ToArray()
+        }
+        VerifyWasmJsHostImports(withImport("cj", "clock_mono_ns", "", "l"))
+        VerifyWasmJsHostImports(withImport("cj", "write", "iii", "i"))
+        VerifyWasmJsHostImports(withImport("env", "cjw_thread_spawn", "i", "i"))
+        for ((ns, name, params, result) in [("wasi_snapshot_preview1", "args_sizes_get", "ii", "i"),
+            ("cj", "clock_wall_ns", "", "i"), ("cj", "sleep_ms", "i", "i"), ("cj", "fd_write", "iiii", "i")]) {
+            var rejected = false
+            try {
+                VerifyWasmJsHostImports(withImport(ns, name, params, result))
+            } catch (e: IllegalStateException) {
+                rejected = e.message.contains(ns + "." + name)
+            }
+            @Expect(rejected)
+        }
+    }
 
     @TestCase
     func JsApplication(): Unit { checkProduct("wasm32-js", "exe", false) }

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
 import * as sdk from '../../sdk/browser-wasm/js/cjc-browser-sdk.mjs';
-import { FIXTURES } from './lib/glue_fixture.mjs';
+import { FIXTURES, buildGlue, wasmFixture } from './lib/glue_fixture.mjs';
 import { installBrowserGlobals } from './lib/browser_env.mjs';
 
 const restore = installBrowserGlobals();   // the generated glue now takes its browser-main branches
@@ -36,7 +36,7 @@ test('[real-glue] positive control: without our stdio hook the glue would have u
   assert.ok(logged.some(l => l.includes('hello from fixture')), 'glue itself logs via console in browser mode');
 });
 
-test('[real-glue] exit code via proc_exit is reported, not thrown', async () => {
+test('[real-glue] exit code via cj.exit is reported, not thrown', async () => {
   const r = await run('exe_exit3');
   assert.equal(r.exitCode, 3);
   assert.equal(r.ok, false);
@@ -51,7 +51,7 @@ test('[real-glue] wasm trap becomes a structured RuntimeError', async () => {
   assert.match(r.error.message, /unreachable/);
 });
 
-test('[real-glue] stdin is delivered through fd_read', async () => {
+test('[real-glue] stdin is delivered through cj.read', async () => {
   const r = await run('exe_stdin', { stdin: 'typed input' });
   assert.equal(r.stdout, 'typed input');
   const empty = await run('exe_stdin');
@@ -148,75 +148,130 @@ test('worker: missing Worker support gives a clear error', async () => {
   assert.match(r.error.message, /Worker is unavailable/);
 });
 
-test('[standalone-wasi] poll_oneoff handles clock and fd subscriptions cleanly without jsGlue', async () => {
-  const encStr = s => [...new TextEncoder().encode(s)];
-  const uleb = n => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
-  const sec = (id, body) => [id, ...uleb(body.length), ...body];
-  const vec = items => [...uleb(items.length), ...items.flat()];
-  const str = s => { const b = encStr(s); return [...uleb(b.length), ...b]; };
-  // Minimal WASI module importing poll_oneoff(i32,i32,i32,i32)->i32, exporting memory and _start()->()
-  // Subscription at offset 0 (48 bytes): userdata=0x1122334455667788, tag=0 (clock), clock_id=1 (monotonic), timeout=0, flags=0.
-  // Event output at offset 64 (32 bytes), nevents at offset 128 (4 bytes).
-  // Calls poll_oneoff(0, 64, 1, 128); traps if rc != 0 or nevents != 1 or event.userdata != 0x1122334455667788.
-  // Also checks poll_oneoff(0, 64, 0, 128) == 28 (EINVAL).
-  const tSec = sec(1, vec([
-    [0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f],
-    [0x60, 0, 0],
-  ]));
-  const iSec = sec(2, vec([[...str('wasi_snapshot_preview1'), ...str('poll_oneoff'), 0x00, 0]]));
-  const fSec = sec(3, vec([[1]]));
-  const mSec = sec(5, vec([[0, 1]]));
-  const eSec = sec(7, vec([
-    [...str('memory'), 0x02, 0],
-    [...str('_start'), 0x00, 1],
-  ]));
-  const subBytes = new Uint8Array(48);
-  const subDv = new DataView(subBytes.buffer);
-  subDv.setBigUint64(0, 0x1122334455667788n, true);
-  subDv.setUint8(8, 0);        // clock
-  subDv.setUint32(16, 1, true); // monotonic
-  subDv.setBigUint64(24, 0n, true); // 0ns timeout
-  subDv.setUint16(40, 0, true); // relative
-  // _start body:
-  //   if (poll_oneoff(0, 64, 1, 128) != 0) unreachable
-  //   if (i32.load(128) != 1) unreachable
-  //   if (i64.load(64) != 0x1122334455667788) unreachable
-  //   if (poll_oneoff(0, 64, 0, 128) != 28) unreachable
-  const sleb = v => {
-    const out = [];
-    let more = true;
-    while (more) {
-      let b = Number(BigInt(v) & 0x7fn);
-      v = BigInt(v) >> 7n;
-      if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) more = false;
-      else b |= 0x80;
-      out.push(b);
-    }
-    return out;
-  };
-  const body = [
-    0, // 0 locals
-    // poll_oneoff(0, 64, 1, 128) == 0
-    0x41, 0, 0x41, ...sleb(64), 0x41, 1, 0x41, ...sleb(128), 0x10, 0,
-    0x04, 0x40, 0x00, 0x0b,
-    // i32.load(128) == 1
-    0x41, ...sleb(128), 0x28, 2, 0, 0x41, 1, 0x47,
-    0x04, 0x40, 0x00, 0x0b,
-    // i64.load(64) == 0x1122334455667788
-    0x41, ...sleb(64), 0x29, 3, 0, 0x42, ...sleb(0x1122334455667788n), 0x52,
-    0x04, 0x40, 0x00, 0x0b,
-    // poll_oneoff(0, 64, 0, 128) == 28 (EINVAL)
-    0x41, 0, 0x41, ...sleb(64), 0x41, 0, 0x41, ...sleb(128), 0x10, 0, 0x41, 28, 0x47,
-    0x04, 0x40, 0x00, 0x0b,
-    0x0b,
-  ];
-  const cSec = sec(10, vec([[...uleb(body.length), ...body]]));
-  const dSec = sec(11, vec([[0, 0x41, 0, 0x0b, ...uleb(subBytes.length), ...subBytes]]));
-  const wasm = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...tSec, ...iSec, ...fSec, ...mSec, ...eSec, ...cSec, ...dSec]);
-  assert.equal(WebAssembly.validate(wasm), true);
+const hostModule = new WebAssembly.Module(wasmFixture('cj_host'));
+const hostOptions = { wasmModule: hostModule, args: ['你', ''], env: { K: '值=1' }, stdin: 'abc' };
+const hostGlue = buildGlue({ stem: 'cj_host', mode: 'exe' });
 
-  const r = await sdk.runWasmProgram({ wasmBytes: wasm, mode: 'exe' });
+test('native cj ABI uses byte counts, distinct streams and fresh memory views', async () => {
+  const out = [], err = [];
+  const r = await sdk.runWasmProgram({ ...hostOptions, mode: 'dylib', keepAlive: true,
+    onStdout: text => out.push(text), onStderr: text => err.push(text) });
   assert.equal(r.error, undefined);
-  assert.equal(r.ok, true);
-  assert.equal(r.exitCode, 0);
+  const h = r.exports;
+  assert.equal(WebAssembly.Module.imports(hostModule).length, 15);
+  assert.ok(WebAssembly.Module.imports(hostModule).every(i => i.module === 'cj'));
+  assert.equal(h.read(1, 0, 1), -8);
+  assert.equal(h.write(0, 0, 1), -8);
+  assert.equal(h.read(0, 0, 1), 1);
+  assert.equal(h.read(0, 1, 9), 2);
+  assert.equal(h.read(0, 3, 1), 0);
+  assert.equal(h.write(1, 0, 3), 3);
+  h.memory.grow(1);
+  const bytes = new Uint8Array(h.memory.buffer);
+  const ptr = 131072;
+  bytes.fill(255, ptr);
+  assert.equal(h.args_count(), 2);
+  assert.equal(h.args_len(0), 3);
+  assert.equal(h.args_len(1), 0);
+  assert.equal(h.args_read(0, ptr), 3);
+  assert.equal(bytes[ptr + 3], 255);
+  assert.equal(h.print(ptr, 3, 2), undefined);
+  assert.throws(() => h.panic(ptr, 3), e => e.code === 'GUEST_PANIC' && e.message === '你');
+  assert.equal(h.env_count(), 1);
+  assert.equal(h.env_len(0), 7);
+  assert.equal(h.env_read(0, ptr), 7);
+  assert.equal(bytes[ptr + 7], 255);
+  assert.equal(h.write(1, ptr, 7), 7);
+  assert.deepEqual(out, ['abc', 'K=值=1']);
+  assert.deepEqual(err, ['你']);
+  assert.throws(() => h.exit(31), e => e.code === 'PROC_EXIT' && e.exitCode === 31);
+});
+
+test('native clocks return i64 nanoseconds and synchronous sleep cannot block the window', async () => {
+  const { exports: h } = await sdk.runWasmProgram({ ...hostOptions, mode: 'dylib', keepAlive: true });
+  const wall = BigInt(Date.now()) * 1000000n, mono = BigInt(Math.floor(performance.now() * 1e6));
+  const a = h.clock_wall_ns(), b = h.clock_mono_ns();
+  assert.ok(a >= wall && a <= BigInt(Date.now()) * 1000000n);
+  assert.ok(b >= mono && b <= BigInt(Math.floor(performance.now() * 1e6)));
+  assert.equal(h.sleep_ms(-1n), 0);
+  assert.equal(h.sleep_ms(0n), 0);
+  assert.equal(h.sleep_ms(1n), -58);
+});
+
+test('random_fill respects the Web Crypto quota and reports failures', async t => {
+  const { exports: h } = await sdk.runWasmProgram({ ...hostOptions, mode: 'dylib', keepAlive: true });
+  const calls = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  t.after(() => original ? Object.defineProperty(globalThis, 'crypto', original) : delete globalThis.crypto);
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: { getRandomValues(bytes) {
+    calls.push(bytes.length);
+    return bytes.fill(17);
+  } } });
+  assert.equal(h.random_fill(1, 65537), 0);
+  assert.deepEqual(calls, [65536, 1]);
+  const bytes = new Uint8Array(h.memory.buffer);
+  assert.deepEqual([bytes[0], bytes[1], bytes[65537], bytes[65538]], [0, 17, 17, 0]);
+  globalThis.crypto.getRandomValues = () => { throw Error('unavailable'); };
+  assert.ok(h.random_fill(0, 1) < 0);
+  delete globalThis.crypto;
+  assert.ok(h.random_fill(0, 1) < 0);
+});
+
+test('native host works without glue, with generated glue, and inside a Worker', async () => {
+  for (const jsGlue of [undefined, hostGlue]) {
+    const r = await sdk.runWasmProgram({ ...hostOptions, jsGlue, imports: { cj: { sleep_ms: ms => ms === 1n ? 0 : 1 } } });
+    assert.equal(r.error, undefined);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ['你', 'K=值=1', 0]);
+    const worker = await sdk.runWasmProgramInWorker({ ...hostOptions, jsGlue, workerFactory: nodeWorkerFactory, sdkUrl });
+    assert.equal(worker.error, undefined);
+    assert.deepEqual([worker.stdout, worker.stderr, worker.exitCode], ['你', 'K=值=1', 0]);
+  }
+  const exited = await run('exe_exit3', { jsGlue: undefined });
+  assert.equal(exited.exitCode, 3);
+  assert.equal(exited.error, undefined);
+  const panic = await sdk.runWasmProgram({ ...hostOptions, mode: 'dylib',
+    calls: [{ fn: 'args_read', args: [0, 8] }, { fn: 'panic', args: [8, 3] }] });
+  assert.equal(panic.error.code, 'GUEST_PANIC');
+  assert.equal(panic.error.message, '你');
+});
+
+test('generated glue alone provides the cj host and handles exits', async () => {
+  const load = source => import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const glue = await load(hostGlue);
+  let out = '', err = '';
+  try {
+    assert.equal(await glue.run({ ...hostOptions, module: hostModule, onStdout: t => out += t, onStderr: t => err += t }), -58);
+    assert.deepEqual([out, err], ['你', 'K=值=1']);
+  } finally { glue.dispose(); }
+  const fx = FIXTURES.exe_exit3();
+  const command = await load(fx.glue);
+  try { assert.equal(await command.run({ module: fx.wasm }), 3); } finally { command.dispose(); }
+});
+
+test('Preview 1 imports require an explicit caller implementation with or without glue', async () => {
+  // (module (import "wasi_snapshot_preview1" "sched_yield" (func (result i32))) (export "_start" (func 0)))
+  const wasmBytes = Uint8Array.from([
+    0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127,
+    2,38,1,22,...Buffer.from('wasi_snapshot_preview1'),11,...Buffer.from('sched_yield'),0,0,
+    7,10,1,6,...Buffer.from('_start'),0,0,
+  ]);
+  for (const jsGlue of [undefined, hostGlue]) {
+    const missing = await sdk.runWasmProgram({ wasmBytes, jsGlue });
+    assert.match(missing.error.message, /wasi_snapshot_preview1/);
+    const imports = { wasi_snapshot_preview1: { sched_yield: () => 17 } };
+    const supplied = await sdk.runWasmProgram({ wasmBytes, jsGlue, imports });
+    assert.equal(supplied.error, undefined);
+    assert.equal(supplied.exitCode, 17);
+  }
+});
+
+test('generated JSPI commands suspend for positive sleeps when the engine supports JSPI', async () => {
+  const jsGlue = buildGlue({ stem: 'cj_host', mode: 'exe', jspi: true });
+  const r = await sdk.runWasmProgram({ ...hostOptions, jsGlue });
+  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function') {
+    assert.match(r.error.message, /requires WebAssembly JSPI/);
+  } else {
+    assert.equal(r.error, undefined);
+    assert.equal(r.exitCode, 0);
+  }
 });

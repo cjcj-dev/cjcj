@@ -374,130 +374,85 @@ function findMemory(imports) {
   return undefined;
 }
 
-function makeStdio({ stdin = '', onStdout, onStderr }) {
-  const io = { memory: undefined, out: [], err: [], outBytes: 0, errBytes: 0 };
-  const dec = { 1: new TextDecoder('utf-8'), 2: new TextDecoder('utf-8') };
-  const stdinBytes = toBytes(stdin); let inPos = 0;
-  const chunks = { 1: io.out, 2: io.err };
-  const view = () => {
-    if (!io.memory) throw new CjcSdkError('STDIO', 'WASI call before the module memory was captured');
-    return new DataView(io.memory.buffer);
+// Kept identical in the standalone SDK and the self-contained generated adapter.
+function makeCjHost({ stdin = '', args = [], env = {}, onStdout, onStderr }, io) {
+  const encoder = new TextEncoder();
+  const input = typeof stdin === 'string' ? encoder.encode(stdin) : ArrayBuffer.isView(stdin)
+    ? new Uint8Array(stdin.buffer, stdin.byteOffset, stdin.byteLength) : new Uint8Array(stdin);
+  let position = 0;
+  const argv = args.map(value => encoder.encode(String(value)));
+  const environ = Object.entries(env).map(([key, value]) => encoder.encode(key + '=' + value));
+  const bytes = (ptr, len) => new Uint8Array(io.memory.buffer, ptr >>> 0, len >>> 0);
+  const copy = (value, ptr) => {
+    if (!value) return -28;
+    bytes(ptr, value.length).set(value);
+    return value.length;
   };
-  const nowNs = id => id === 0
-    ? BigInt(Date.now()) * 1000000n
-    : BigInt(Math.floor((globalThis.performance?.now() ?? Date.now()) * 1e6));
-  const wasi = {
-    fd_write(fd, iov, n, out) {
-      if (fd !== 1 && fd !== 2) return 8;
-      const dv = view(); let total = 0;
-      for (let i = 0; i < n; i++) {
-        const start = dv.getUint32(iov + i * 8, true), len = dv.getUint32(iov + i * 8 + 4, true);
-        const bytes = new Uint8Array(io.memory.buffer, start, len).slice();
-        const text = dec[fd].decode(bytes, { stream: true });
-        if (text) { chunks[fd].push(text); (fd === 1 ? onStdout : onStderr)?.(text); }
-        total += len;
+  const decoders = [null, new TextDecoder(), new TextDecoder()];
+  function write(fd, ptr, len) {
+    if (fd !== 1 && fd !== 2) return -8;
+    // Snapshot shared memory before decoding or handing bytes to an async stream.
+    const data = bytes(ptr, len).slice();
+    const output = fd === 1 ? onStdout : onStderr;
+    if (!output && io.node) {
+      (fd === 1 ? globalThis.process.stdout : globalThis.process.stderr).write(data);
+    } else {
+      const text = decoders[fd].decode(data, { stream: true });
+      if (text) {
+        if (output) output(text);
+        else globalThis.console?.[fd === 1 ? 'log' : 'error']?.(text);
       }
-      dv.setUint32(out, total, true);
-      return 0;
+    }
+    return data.length;
+  }
+  return {
+    write,
+    print(ptr, len, fd) { write(fd === 2 ? 2 : 1, ptr, len); },
+    read(fd, ptr, cap) {
+      if (fd !== 0) return -8;
+      const chunk = input.subarray(position, position + (cap >>> 0));
+      bytes(ptr, chunk.length).set(chunk);
+      position += chunk.length;
+      return chunk.length;
     },
-    fd_read(fd, iov, n, out) {
-      if (fd !== 0) return 8;
-      const dv = view(); let total = 0;
-      for (let i = 0; i < n && inPos < stdinBytes.length; i++) {
-        const start = dv.getUint32(iov + i * 8, true), len = dv.getUint32(iov + i * 8 + 4, true);
-        const take = Math.min(len, stdinBytes.length - inPos);
-        new Uint8Array(io.memory.buffer, start, take).set(stdinBytes.subarray(inPos, inPos + take));
-        inPos += take; total += take;
-      }
-      dv.setUint32(out, total, true);
-      return 0;
-    },
-  };
-  const standaloneWasi = {
-    ...wasi,
-    fd_close: fd => (fd >= 0 && fd <= 2 ? 0 : 8),
-    fd_fdstat_get(fd, out) {
-      if (fd < 0 || fd > 2) return 8;
-      const dv = view();
-      new Uint8Array(io.memory.buffer, out >>> 0, 24).fill(0);
-      dv.setUint8(out >>> 0, 2);
-      dv.setBigUint64((out >>> 0) + 8, fd === 0 ? 2n : 64n, true);
-      return 0;
-    },
-    fd_seek: fd => (fd >= 0 && fd <= 2 ? 70 : 8),
-    args_sizes_get(n, s) { const dv = view(); dv.setUint32(n >>> 0, 0, true); dv.setUint32(s >>> 0, 0, true); return 0; },
-    args_get: () => 0,
-    environ_sizes_get(n, s) { const dv = view(); dv.setUint32(n >>> 0, 0, true); dv.setUint32(s >>> 0, 0, true); return 0; },
-    environ_get: () => 0,
-    sched_yield: () => 0,
-    clock_time_get(id, _prec, out) {
-      if (id !== 0 && id !== 1) return 28;
-      view().setBigUint64(out >>> 0, nowNs(id), true);
-      return 0;
-    },
-    poll_oneoff(input, output, n, count) {
-      if (n !== 1) return n ? 58 : 28;
-      const dv = view();
-      const inOff = input >>> 0, outOff = output >>> 0, countOff = count >>> 0;
-      const buf = io.memory.buffer;
-      if (inOff + 48 > buf.byteLength || outOff + 32 > buf.byteLength || countOff + 4 > buf.byteLength) return 21;
-      const tag = dv.getUint8(inOff + 8);
-      if (tag === 0) {
-        const id = dv.getUint32(inOff + 16, true), flags = dv.getUint16(inOff + 40, true);
-        if (id > 1 || flags > 1) return 28;
-        const timeout = dv.getBigUint64(inOff + 24, true);
-        const end = flags ? timeout : nowNs(id) + timeout;
-        let remaining = end - nowNs(id);
-        if (remaining > 0n) {
-          const isNode = typeof globalThis.process?.versions?.node === 'string';
-          const isWorker = typeof globalThis.WorkerGlobalScope === 'function' && globalThis instanceof globalThis.WorkerGlobalScope;
-          const isBrowserMain = !isNode && !isWorker;
-          if (isBrowserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return 58;
-          const wait = new Int32Array(new SharedArrayBuffer(4));
-          while (remaining > 0n) {
-            Atomics.wait(wait, 0, 0, Number(remaining) / 1e6);
-            remaining = end - nowNs(id);
-          }
+    clock_wall_ns() { return BigInt(Date.now()) * 1000000n; },
+    clock_mono_ns() { return BigInt(Math.floor(performance.now() * 1e6)); },
+    random_fill(ptr, len) {
+      if (typeof globalThis.crypto?.getRandomValues !== 'function') return -52;
+      try {
+        const dest = bytes(ptr, len);
+        // Web Crypto limits calls to 64 KiB and may reject shared buffers.
+        for (let i = 0; i < dest.length; i += 65536) {
+          const chunk = new Uint8Array(Math.min(65536, dest.length - i));
+          globalThis.crypto.getRandomValues(chunk);
+          dest.set(chunk, i);
         }
-        const user = dv.getBigUint64(inOff, true);
-        new Uint8Array(buf, outOff, 32).fill(0);
-        dv.setBigUint64(outOff, user, true);
-        dv.setUint32(countOff, 1, true);
         return 0;
-      }
-      if (tag === 1 || tag === 2) {
-        const fd = dv.getUint32(inOff + 16, true);
-        if ((tag === 1 && fd !== 0) || (tag === 2 && fd !== 1 && fd !== 2)) return 8;
-        const user = dv.getBigUint64(inOff, true);
-        new Uint8Array(buf, outOff, 32).fill(0);
-        dv.setBigUint64(outOff, user, true);
-        dv.setUint8(outOff + 10, tag);
-        if (tag === 1) {
-          const avail = Math.max(0, stdinBytes.length - inPos);
-          dv.setBigUint64(outOff + 16, BigInt(avail), true);
-          if (avail === 0) dv.setUint16(outOff + 24, 1, true);
-        } else {
-          dv.setBigUint64(outOff + 16, 65536n, true);
-        }
-        dv.setUint32(countOff, 1, true);
-        return 0;
-      }
-      return 58;
+      } catch { return -29; }
     },
-    random_get(p, n) {
-      if (typeof globalThis.crypto?.getRandomValues !== 'function') return 52;
-      const len = n >>> 0;
-      for (let i = 0; i < len; i += 65536) {
-        globalThis.crypto.getRandomValues(new Uint8Array(io.memory.buffer, (p >>> 0) + i, Math.min(65536, len - i)));
-      }
+    sleep_ms(ms) {
+      if (ms <= 0n) return 0;
+      if (io.browserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return -58;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms));
       return 0;
     },
-    proc_exit(code) { const e = new CjcSdkError('PROC_EXIT', 'Command exited'); e.exitCode = code; throw e; },
+    exit(code) {
+      throw Object.assign(new Error('Command exited'), { code: 'PROC_EXIT', exitCode: code });
+    },
+    panic(ptr, len) {
+      const message = new TextDecoder().decode(bytes(ptr, len).slice());
+      throw Object.assign(new Error(message), { code: 'GUEST_PANIC' });
+    },
+    args_count() { return argv.length; },
+    args_len(idx) { return argv[idx]?.length ?? -28; },
+    args_read(idx, ptr) { return copy(argv[idx], ptr); },
+    env_count() { return environ.length; },
+    env_len(idx) { return environ[idx]?.length ?? -28; },
+    env_read(idx, ptr) { return copy(environ[idx], ptr); },
   };
-  return { io, wasi, standaloneWasi };
 }
 
-/** Briefly wrap WebAssembly.instantiate so that the glue-owned instance's memory is visible to our WASI stdio. */
+/** Capture the memory of the instance owned by the glue before it calls guest code. */
 function hookInstantiate(io) {
   const W = globalThis.WebAssembly, orig = W.instantiate;
   W.instantiate = async function (source, imports) {
@@ -511,36 +466,16 @@ function hookInstantiate(io) {
 
 const errorInfo = e => ({
   name: e?.name ?? 'Error',
+  ...(e?.code === undefined ? {} : { code: e.code }),
   message: String(e?.message ?? e),
   stack: typeof e?.stack === 'string' ? e.stack : undefined,
   kind: typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError ? 'trap' : 'error',
 });
 
-function makeCjHost({ onStdout, onStderr }, io) {
-  const dec = { 1: new TextDecoder('utf-8'), 2: new TextDecoder('utf-8') };
-  const chunks = { 1: io.out, 2: io.err };
-  const readUtf8 = (ptr, len, fd) => {
-    if (!io.memory) throw new CjcSdkError('STDIO', 'cj host call before module memory was captured');
-    const bytes = new Uint8Array(io.memory.buffer, ptr >>> 0, len >>> 0).slice();
-    return fd ? dec[fd].decode(bytes, { stream: true }) : textDecoder.decode(bytes);
-  };
-  return {
-    print(ptr, len, fd = 1) {
-      const f = fd === 2 ? 2 : 1;
-      const text = readUtf8(ptr, len, f);
-      if (text) { chunks[f].push(text); (f === 1 ? onStdout : onStderr)?.(text); }
-    },
-    panic(ptr, len) {
-      const msg = readUtf8(ptr, len, 0);
-      throw new CjcSdkError('GUEST_PANIC', msg || 'Cangjie panic');
-    },
-  };
-}
-
 /**
  * Execute a compiled module.
  *   wasmBytes | wasmModule   the .wasm
- *   jsGlue | jsGlueModule    generated `.mjs` text (optional for Design A `"cj"` modules)
+ *   jsGlue | jsGlueModule    generated `.mjs` text (optional for standalone modules)
  *   mode                     'exe' (runs main, returns exit code) or 'dylib' (returns the @JSExport API)
  *   calls                    optional [{fn, args}] | [{ctor, args, then:[{method,args}]}] executed on a dylib
  * Returns { ok, stdout, stderr, exitCode, returnValue, results, exports, error, runMs }.
@@ -553,37 +488,29 @@ async function runWasmProgramNow({
 } = {}) {
   const started = (globalThis.performance ?? Date).now();
   const result = { ok: false, stdout: '', stderr: '', exitCode: null, returnValue: undefined, results: [], exports: undefined, error: undefined, runMs: 0 };
-  const { io, wasi, standaloneWasi } = makeStdio({ stdin, onStdout, onStderr });
-  const cjHost = makeCjHost({ onStdout, onStderr }, io);
+  const worker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
+  const node = typeof document === 'undefined' && !!globalThis.process?.versions?.node;
+  const io = { memory: findMemory(imports), browserMain: !node && !worker, out: [], err: [] };
   let restore = () => {}, glue, api, disposeGlue;
   try {
     if (!wasmBytes && !wasmModule) throw new CjcSdkError('BAD_RUN', 'runWasmProgram needs wasmBytes or wasmModule');
     const module = wasmModule ?? await WebAssembly.compile(toBytes(wasmBytes));
-    const needed = WebAssembly.Module.imports(module);
-    const needsCj = needed.some(d => d.module === 'cj');
-    const useStandalone = !jsGlue && !jsGlueModule;
-    const merged = {
-      ...imports,
-      wasi_snapshot_preview1: { ...(imports.wasi_snapshot_preview1 ?? {}), ...(useStandalone ? standaloneWasi : wasi) },
-      ...(needsCj ? { cj: { ...cjHost, ...(imports.cj ?? {}) } } : {}),
-    };
+    const captureOut = text => { const s = String(text); io.out.push(s); onStdout?.(s); };
+    const captureErr = text => { const s = String(text); io.err.push(s); onStderr?.(s); };
+    const cj = makeCjHost({ stdin, args, env, onStdout: captureOut, onStderr: captureErr }, io);
+    const merged = { ...imports, cj: { ...cj, ...imports.cj } };
 
-    if (useStandalone) {
-      // Direct instantiation path for standalone `"cj"` or WASI modules (no .mjs glue required).
+    if (!jsGlue && !jsGlueModule) {
       const instance = await WebAssembly.instantiate(module, merged);
       io.memory = instance.exports.memory ?? findMemory(merged);
       api = instance.exports;
       const runMode = mode ?? (typeof api.main === 'function' || typeof api._start === 'function' ? 'exe' : 'dylib');
       if (runMode === 'exe') {
-        const entry = api.main ?? api._start;
+        const entry = api._start ?? api.main;
         if (typeof entry !== 'function') throw new CjcSdkError('NO_ENTRY', 'Module exports neither main nor _start');
-        try {
-          const rv = entry();
-          result.returnValue = rv;
-          result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
-        } catch (e) {
-          if (e?.code === 'PROC_EXIT') { result.exitCode = e.exitCode ?? 0; } else { throw e; }
-        }
+        const rv = entry();
+        result.returnValue = rv;
+        result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
       } else {
         result.exitCode = 0;
       }
@@ -596,16 +523,14 @@ async function runWasmProgramNow({
     glue = jsGlueModule ?? await importFromSource(jsGlue);
     const runMode = mode ?? (typeof glue.run === 'function' ? 'exe' : 'dylib');
     disposeGlue = glue.dispose;
-    const captureOut = text => { const s = String(text); io.out.push(s); onStdout?.(s); };
-    const captureErr = text => { const s = String(text); io.err.push(s); onStderr?.(s); };
-    const options = { ...loadOptions, module, args, env, imports: merged, stdout: captureOut, stderr: captureErr };
+    const options = { ...loadOptions, module, args, env, stdin, imports: merged, stdout: captureOut, stderr: captureErr };
     restore = hookInstantiate(io);
     try {
       if (runMode === 'exe' && typeof glue.run === 'function') {
         const rv = await glue.run(options);
         result.returnValue = rv;
         result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
-      } else if (needsCj && typeof glue.load === 'function') {
+      } else if (typeof glue.load === 'function' && glue.default === glue.load) {
         // Design A tiny glue signature: load(input: Module|BufferSource, options?: { stdout, stderr, imports })
         api = await glue.load(module, options);
         if (runMode === 'exe' && typeof (api.main ?? api._start) === 'function') {
@@ -626,8 +551,13 @@ async function runWasmProgramNow({
     }
     result.ok = result.exitCode === 0;
   } catch (e) {
-    result.error = errorInfo(e);
-    result.ok = false;
+    if (e?.code === 'PROC_EXIT') {
+      result.exitCode = e.exitCode;
+      result.ok = result.exitCode === 0;
+    } else {
+      result.error = errorInfo(e);
+      result.ok = false;
+    }
   } finally {
     restore();
     result.stdout = io.out.join(''); result.stderr = io.err.join('');

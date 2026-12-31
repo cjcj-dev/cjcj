@@ -12,8 +12,6 @@ const node = !browserWorker && typeof document === 'undefined' &&
 const browserMain = !node && !browserWorker;
 // Keep host-only modules out of browser bundlers' dependency graphs.
 const hostImport = spec => import(/* webpackIgnore: true */ /* @vite-ignore */ spec);
-const nowNs = id => id === 0 ? BigInt(Date.now())*1000000n :
-  BigInt(Math.floor((globalThis.performance?.now() ?? Date.now())*1e6));
 let phase = 'new', startup, wasm, moduleObject, memory, exitCode = 0, depth = 0;
 let hostTag, shared, workers, mainThread = true;
 const pending = new Set(), owned = new Set(), wrappers = new Map();
@@ -557,98 +555,83 @@ function observeFuture(token,type) {
     catch (e) { futureListeners.delete(id); reject(mapped(e)); }
   });
 }
-function invocationImports(options) {
-  const args = options.args ?? [], env = options.env ?? {};
-  const strings = values => values.map(x => encoder.encode(String(x) + String.fromCharCode(0)));
-  const argv = strings(args), environ = strings(Object.entries(env).map(([k,v]) => k + '=' + v));
-  function sizes(items,count,size) {
-    region(count >>> 0,4).setUint32(0,items.length,true);
-    region(size >>> 0,4).setUint32(0,items.reduce((n,b) => n+b.length,0),true); return 0;
+// Kept identical in the standalone SDK and the self-contained generated adapter.
+function makeCjHost({ stdin = '', args = [], env = {}, onStdout, onStderr }, io) {
+  const encoder = new TextEncoder();
+  const input = typeof stdin === 'string' ? encoder.encode(stdin) : ArrayBuffer.isView(stdin)
+    ? new Uint8Array(stdin.buffer, stdin.byteOffset, stdin.byteLength) : new Uint8Array(stdin);
+  let position = 0;
+  const argv = args.map(value => encoder.encode(String(value)));
+  const environ = Object.entries(env).map(([key, value]) => encoder.encode(key + '=' + value));
+  const bytes = (ptr, len) => new Uint8Array(io.memory.buffer, ptr >>> 0, len >>> 0);
+  const copy = (value, ptr) => {
+    if (!value) return -28;
+    bytes(ptr, value.length).set(value);
+    return value.length;
+  };
+  const decoders = [null, new TextDecoder(), new TextDecoder()];
+  function write(fd, ptr, len) {
+    if (fd !== 1 && fd !== 2) return -8;
+    // Snapshot shared memory before decoding or handing bytes to an async stream.
+    const data = bytes(ptr, len).slice();
+    const output = fd === 1 ? onStdout : onStderr;
+    if (!output && io.node) {
+      (fd === 1 ? globalThis.process.stdout : globalThis.process.stderr).write(data);
+    } else {
+      const text = decoders[fd].decode(data, { stream: true });
+      if (text) {
+        if (output) output(text);
+        else globalThis.console?.[fd === 1 ? 'log' : 'error']?.(text);
+      }
+    }
+    return data.length;
   }
-  function write(items,table,ptr) {
-    ptr >>>= 0;
-    const view = region(table >>> 0,4*items.length);
-    items.forEach((b,i) => {
-      region(ptr,b.length); new Uint8Array(memory.buffer,ptr,b.length).set(b);
-      view.setUint32(4*i,ptr,true); ptr += b.length;
-    }); return 0;
-  }
-  const sharedBytes = bytes => typeof SharedArrayBuffer !== 'undefined' && bytes.buffer instanceof SharedArrayBuffer;
   return {
-    fd_close(fd) { return fd >= 0 && fd <= 2 ? 0 : 8; },
-    fd_fdstat_get(fd,out) {
-      if (fd < 0 || fd > 2) return 8;
-      const stat = region(out >>> 0,24);
-      new Uint8Array(stat.buffer,stat.byteOffset,24).fill(0);
-      stat.setUint8(0,2); // character device
-      stat.setBigUint64(8,fd === 0 ? 2n : 64n,true); // FD_READ or FD_WRITE
-      return 0;
+    write,
+    print(ptr, len, fd) { write(fd === 2 ? 2 : 1, ptr, len); },
+    read(fd, ptr, cap) {
+      if (fd !== 0) return -8;
+      const chunk = input.subarray(position, position + (cap >>> 0));
+      bytes(ptr, chunk.length).set(chunk);
+      position += chunk.length;
+      return chunk.length;
     },
-    fd_seek(fd,offset,whence,out) { return fd >= 0 && fd <= 2 ? 70 : 8; },
-    args_sizes_get: (n,s) => sizes(argv,n,s), args_get: (t,p) => write(argv,t,p),
-    environ_sizes_get: (n,s) => sizes(environ,n,s), environ_get: (t,p) => write(environ,t,p),
-    // Worker scheduling is preemptive. WASI yield is an advisory hint.
-    sched_yield: () => 0,
-    fd_write(fd,iov,n,out) {
-      if (fd !== 1 && fd !== 2) return 8;
-      const vec = region(iov >>> 0,(n >>> 0)*8); let total = 0;
-      for (let i=0;i<n;i++) {
-        const start=vec.getUint32(i*8,true), len=vec.getUint32(i*8+4,true);
-        region(start,len); const bytes = new Uint8Array(memory.buffer,start,len);
-        if (node) (fd === 1 ? globalThis.process.stdout : globalThis.process.stderr).write(bytes);
-        else globalThis.console?.[fd === 1 ? 'log' : 'error']?.(decoder.decode(sharedBytes(bytes) ? bytes.slice() : bytes));
-        total += len;
-      }
-      region(out >>> 0,4).setUint32(0,total,true); return 0;
-    },
-    fd_read(fd,iov,n,out) {
-      if (fd !== 0) return 8;
-      region(out >>> 0,4).setUint32(0,0,true); return 0;
-    },
-    clock_time_get(id,precision,out) {
-      if (id !== 0 && id !== 1) return 28;
-      region(out >>> 0,8).setBigUint64(0,nowNs(id),true); return 0;
-    },
-    // W4 uses one clock subscription when a guest sleeps. A browser window
-    // cannot block, and reports WASI NOTSUP for a pending synchronous wait.
-    poll_oneoff(input,output,n,count) {
-      if (n !== 1) return n ? 58 : 28;
-      const sub = region(input >>> 0,48);
-      if (sub.getUint8(8) !== 0) return 58;
-      const id = sub.getUint32(16,true), flags = sub.getUint16(40,true);
-      if (id > 1 || flags > 1) return 28;
-      const now = () => nowNs(id);
-      const timeout = sub.getBigUint64(24,true);
-      const end = flags ? timeout : now() + timeout;
-      let remaining = end - now();
-      if (remaining > 0n) {
-        if (browserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return 58;
-        const wait = new Int32Array(new SharedArrayBuffer(4));
-        while (remaining > 0n) {
-          Atomics.wait(wait,0,0,Number(remaining)/1e6);
-          remaining = end - now();
+    clock_wall_ns() { return BigInt(Date.now()) * 1000000n; },
+    clock_mono_ns() { return BigInt(Math.floor(performance.now() * 1e6)); },
+    random_fill(ptr, len) {
+      if (typeof globalThis.crypto?.getRandomValues !== 'function') return -52;
+      try {
+        const dest = bytes(ptr, len);
+        // Web Crypto limits calls to 64 KiB and may reject shared buffers.
+        for (let i = 0; i < dest.length; i += 65536) {
+          const chunk = new Uint8Array(Math.min(65536, dest.length - i));
+          globalThis.crypto.getRandomValues(chunk);
+          dest.set(chunk, i);
         }
-      }
-      const event = region(output >>> 0,32), user = sub.getBigUint64(0,true);
-      new Uint8Array(event.buffer,event.byteOffset,32).fill(0);
-      event.setBigUint64(0,user,true);
-      region(count >>> 0,4).setUint32(0,1,true);
+        return 0;
+      } catch { return -29; }
+    },
+    sleep_ms(ms) {
+      if (ms <= 0n) return 0;
+      if (io.browserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return -58;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms));
       return 0;
     },
-    random_get(p,n) {
-      if (typeof globalThis.crypto?.getRandomValues !== 'function') return 52;
-      region(p >>> 0,n >>> 0);
-      for (let i=0;i<(n>>>0);i+=65536) {
-        const bytes = new Uint8Array(memory.buffer,(p>>>0)+i,Math.min(65536,(n>>>0)-i));
-        if (sharedBytes(bytes)) bytes.set(globalThis.crypto.getRandomValues(new Uint8Array(bytes.length)));
-        else globalThis.crypto.getRandomValues(bytes);
-      }
-      return 0;
+    exit(code) {
+      throw Object.assign(new Error('Command exited'), { code: 'PROC_EXIT', exitCode: code });
     },
-    proc_exit(code) { throw new CommandExit(code); }
+    panic(ptr, len) {
+      const message = new TextDecoder().decode(bytes(ptr, len).slice());
+      throw Object.assign(new Error(message), { code: 'GUEST_PANIC' });
+    },
+    args_count() { return argv.length; },
+    args_len(idx) { return argv[idx]?.length ?? -28; },
+    args_read(idx, ptr) { return copy(argv[idx], ptr); },
+    env_count() { return environ.length; },
+    env_len(idx) { return environ[idx]?.length ?? -28; },
+    env_read(idx, ptr) { return copy(environ[idx], ptr); },
   };
 }
-class CommandExit extends Error { constructor(code) { super('Command exited'); this.code = code; } }
 // Host globals resolve at each use: a worker or another host may lack one that is never touched,
 // and a member keeps the object that owns it as its receiver.
 function globalBinding(path,kind,name,label) {
@@ -679,8 +662,17 @@ function globalBinding(path,kind,name,label) {
 async function importsFor(options) {
   const imports = Object.create(null);
   function ns(name) { return imports[name] ??= Object.create(null); }
-  Object.assign(ns('wasi_snapshot_preview1'),invocationImports(options));
+  const cj = ns('cj');
+  Object.assign(cj, makeCjHost(options, { get memory() { return memory; }, node, browserMain }));
   for (const [k,values] of Object.entries(options.imports ?? {})) Object.assign(ns(k),values);
+  if (jspi && browserMain && typeof cj.sleep_ms === 'function') {
+    const sleep = cj.sleep_ms;
+    cj.sleep_ms = new WebAssembly.Suspending(ms => {
+      const result = sleep(ms);
+      if (result !== -58) return result;
+      return new Promise(resolve => setTimeout(resolve, Number(ms), 0));
+    });
+  }
   const env = ns('env');
   const needed = WebAssembly.Module.imports(moduleObject);
   if (needed.some(d => d.module === 'env' && d.name === 'cjw_host_exception_tag')) {
@@ -951,7 +943,7 @@ async function initialize(options) {
   }
   if (mode === 'exe') {
     try { exitCode = (jspi ? await WebAssembly.promising(exact(entry))() : exact(entry)()) ?? 0; }
-    catch (e) { if (!(e instanceof CommandExit)) throw e; exitCode = e.code; }
+    catch (e) { if (e?.code !== 'PROC_EXIT') throw e; exitCode = e.exitCode; }
   } else {
     for (const [name,args] of [['__wasm_call_ctors',[]],['CJ_MRT_CjRuntimeInit',[]],['CJ_MRT_PreInitializePackage',[0]]]) {
       if (jspi) await WebAssembly.promising(exact(name))(...args); else exact(name)(...args);

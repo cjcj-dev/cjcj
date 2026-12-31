@@ -191,6 +191,34 @@ public func VerifyWasmFunctionExports(bytes: Array<UInt8>, expected: Array<Strin
     return failures.toArray()
 }
 
+// A stale JS sysroot can satisfy the link with WASI libc symbols. Check the
+// actual imports, including their core signatures, before publishing the glue.
+func VerifyWasmJsHostImports(bytes: Array<UInt8>): Unit {
+    for ((moduleName, name, signature) in CoreSurface.Parse(bytes).imports) {
+        if (moduleName == "wasi_snapshot_preview1") {
+            throw IllegalStateException("wasm32-js cannot import " + moduleName + "." + name +
+                ". Use a runtime and libc built for the native cj host")
+        }
+        if (moduleName != "cj") { continue }
+        let expected = match (name) {
+            case "write" | "read" => "iii>i"
+            case "print" => "iii>"
+            case "clock_wall_ns" | "clock_mono_ns" => ">l"
+            case "random_fill" | "args_read" | "env_read" => "ii>i"
+            case "sleep_ms" => "l>i"
+            case "exit" => "i>"
+            case "panic" => "ii>"
+            case "args_count" | "env_count" => ">i"
+            case "args_len" | "env_len" => "i>i"
+            case _ => throw IllegalStateException("unknown wasm32-js host import cj." + name)
+        }
+        if (signature != expected) {
+            throw IllegalStateException("incompatible wasm32-js host import cj." + name +
+                " (expected " + expected + ", got " + signature + ")")
+        }
+    }
+}
+
 // Fail-closed post-link contract guard: verifies the linked .wasm binary exports every function
 // required by the JS adapter before emitting .mjs / .d.mts.
 public func VerifyWasmJsExports(wasmPath: String, record: WasmJsExportRecord,
@@ -204,6 +232,7 @@ public func VerifyWasmJsExports(wasmPath: String, record: WasmJsExportRecord,
         throw IllegalStateException("linked Wasm path is not a regular file: " + wasmPath)
     }
     let bytes = File.readFrom(wasmPath)
+    VerifyWasmJsHostImports(bytes)
     let expected = CollectExpectedWasmJsFunctionExports(record, bindings: bindings, mode: mode,
         threads: threads, freestanding: freestanding)
     let missing = VerifyWasmFunctionExports(bytes, expected)

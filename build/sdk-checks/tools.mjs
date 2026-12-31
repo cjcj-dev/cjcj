@@ -243,11 +243,16 @@ export function verifyWasmStdx({ sdk, stdxDir, platform, work, env, exec = spawn
  */
 export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
   const smoke = 'WASM_JS_SMOKE';
-  const { dir } = compileWasmHello({
+  const { dir, wasm } = compileWasmHello({
     smoke, target: 'wasm32-js', source: WASM_JS_HELLO_SOURCE, name: 'wasm-js-hello', sdk, platform, work, env, exec,
   });
   const adapter = path.join(dir, 'hello.mjs');
   if (!fs.existsSync(adapter)) throw Error(`${smoke} compile produced no ${adapter}`);
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(wasm)));
+  const wasi = imports.find(i => i.module === 'wasi_snapshot_preview1');
+  if (wasi) throw Error(`${smoke} unexpected import ${wasi.module}.${wasi.name}`);
+  if (!imports.some(i => i.module === 'cj' && i.kind === 'function' && i.name === 'write'))
+    throw Error(`${smoke} missing native cj.write import`);
   // The adapter runs main only when argv[1] equals its import.meta.url, which Node resolves through
   // symlinks. Pass the real path so a symlinked temp directory (macOS /var) still runs it.
   const stdout = checkedStdout(

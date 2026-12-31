@@ -10,6 +10,21 @@ import std.unittest.testmacro.*
 
 @Test
 class WasmJsSurfaceTest {
+    @TestCase
+    func generatedAdaptersUseNativeCjHost(): Unit {
+        for (mode in ["exe", "dylib"]) {
+            let record = WasmJsExportRecord.Parse(wasmJsHeader + "\nmodule\t" + mode + "\n")
+            let js = WasmJsAdapterGenerator.Generate(record, "native")
+            @Expect(js.contains("ns('cj')"))
+            @Expect(!js.contains("wasi_snapshot_preview1"))
+            @Expect(!js.contains("poll_oneoff"))
+            for (name in ["write", "print", "read", "clock_wall_ns", "clock_mono_ns", "random_fill",
+                "sleep_ms", "exit", "panic", "args_count", "args_len", "args_read", "env_count", "env_len", "env_read"]) {
+                @Expect(js.contains(name + "("))
+            }
+        }
+    }
+
     private func resolve(source: String, types: Array<Ty>, enabled!: Bool = true): (WasmJsSurface, UInt64) {
         let diag = DiagnosticEngine()
         let sm = SourceManager()

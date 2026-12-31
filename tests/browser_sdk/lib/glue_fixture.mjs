@@ -1,6 +1,6 @@
 // Builds a *real* wasm32-js glue (.mjs) the same way WasmJsAdapterGenerator.Generate does, for the
 // hand-written fixture modules in ../fixtures. The runtime/imports/loader/command text is extracted
-// verbatim from packages/driver/src/WasmJsAdapterGenerator.cj, so these tests track the real generator.
+// verbatim from packages/sema/src/NativeFFI/WasmJS/WasmJsAdapterGenerator.cj, so these tests track the real generator.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

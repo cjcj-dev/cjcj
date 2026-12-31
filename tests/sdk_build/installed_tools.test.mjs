@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { repo } from '../../build/common.mjs';
+import { buildGlue, wasmFixture } from '../browser_sdk/lib/glue_fixture.mjs';
 import { wasiRunner } from '../../build/build-stdlib.mjs';
 import { hasExtendedTools, releaseTools } from '../../build/extras/components.mjs';
 import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
@@ -383,31 +384,47 @@ test('verifyWasiHello compares stdout only and fails closed on compile or run er
   assert.throws(() => run({ run: { status: 139, stdout: '', stderr: 'wasm trap: unreachable' } }), /WASI_SMOKE run: status=139/);
 });
 
-// The generated adapter runs main only when argv[1] is its own real path, like this fixture.
-const wasmJsAdapter = (text) =>
-  `import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  if (readFileSync(new URL('./hello.wasm', import.meta.url), 'utf8') !== 'wasm') throw Error('wrong module');
-  console.log(${JSON.stringify(text)});
+test('the SDK and generated glue ship the same native cj host without a Preview 1 shim', () => {
+  const sdk = fs.readFileSync(path.join(repo, 'sdk/browser-wasm/js/cjc-browser-sdk.mjs'), 'utf8');
+  const glue = buildGlue({ stem: 'hello', mode: 'exe' });
+  const host = source => source.match(/function makeCjHost\([\s\S]*?\n}/)?.[0];
+  assert.ok(host(sdk));
+  assert.equal(host(glue), host(sdk));
+  for (const source of [sdk, glue]) {
+    assert.doesNotMatch(source, /standaloneWasi|wasi_snapshot_preview1|fd_write|fd_read|poll_oneoff|args_sizes_get/);
+  }
+});
+
+// Minimal command calling cj.write(1, 0, length), with one-byte section lengths.
+function wasmJsHelloModule(text) {
+  const bytes = Buffer.from(text + '\n');
+  return Buffer.from([
+    0,97,115,109,1,0,0,0,
+    1,11,2,96,3,127,127,127,1,127,96,0,0,
+    2,12,1,2,...Buffer.from('cj'),5,...Buffer.from('write'),0,0,
+    3,2,1,1, 5,3,1,0,1,
+    7,19,2,6,...Buffer.from('memory'),2,0,6,...Buffer.from('_start'),0,1,
+    10,13,1,11,0,65,1,65,0,65,bytes.length,16,0,26,11,
+    11,6 + bytes.length,1,0,65,0,11,bytes.length,...bytes,
+  ]);
 }
-`;
 
 test('verifyWasmJsHello links with --target=wasm32-js and runs the generated hello.mjs, also below a symlink', posixOnly, (t) => {
   const dir = tmp(t, 'wasm-js-smoke-');
   const sdk = dir + '/sdk';
   const log = dir + '/cjc.log';
-  fs.writeFileSync(dir + '/adapter.mjs', wasmJsAdapter(WASM_JS_HELLO_OUTPUT));
+  fs.writeFileSync(dir + '/adapter.mjs', buildGlue({ stem: 'hello', mode: 'exe' }));
+  fs.writeFileSync(dir + '/hello.wasm', wasmJsHelloModule(WASM_JS_HELLO_OUTPUT));
   // The fake cjc records its argv and emits hello.wasm plus the adapter next to it.
   fs.mkdirSync(sdk + '/bin', { recursive: true });
   fs.writeFileSync(
     sdk + '/bin/cjc',
-    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\nout=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\nprintf wasm > "$out"\n/bin/cp "$FAKE_ADAPTER" "${out%.wasm}.mjs"\n',
+    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\nout=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\n/bin/cp "$FAKE_WASM" "$out"\n/bin/cp "$FAKE_ADAPTER" "${out%.wasm}.mjs"\n',
     { mode: 0o755 },
   );
   fs.mkdirSync(dir + '/real');
   fs.symlinkSync('real', dir + '/link');
-  const env = { PATH: '', FAKE_CJC_LOG: log, FAKE_ADAPTER: dir + '/adapter.mjs' };
+  const env = { PATH: '', FAKE_CJC_LOG: log, FAKE_WASM: dir + '/hello.wasm', FAKE_ADAPTER: dir + '/adapter.mjs' };
   const run = (work, log = quiet) => verifyWasmJsHello({ sdk, platform: sdkPlatform('linux-x64'), work, env, log });
   const lines = [];
   run(dir + '/link', (line) => lines.push(line));
@@ -417,7 +434,11 @@ test('verifyWasmJsHello links with --target=wasm32-js and runs the generated hel
   assert.equal(fs.readFileSync(dir + '/real/wasm-js-hello/hello.cj', 'utf8'), WASM_JS_HELLO_SOURCE);
   assert.ok(lines.some((line) => line.startsWith('PASS cross wasm32-js')));
 
-  fs.writeFileSync(dir + '/adapter.mjs', wasmJsAdapter('Goodbye'));
+  fs.writeFileSync(dir + '/hello.wasm', wasiHelloModule(WASM_JS_HELLO_OUTPUT));
+  assert.throws(() => run(dir + '/wasi'), /unexpected import wasi_snapshot_preview1.fd_write/);
+  fs.writeFileSync(dir + '/hello.wasm', wasmFixture('exe_trap'));
+  assert.throws(() => run(dir + '/empty'), /missing native cj.write/);
+  fs.writeFileSync(dir + '/hello.wasm', wasmJsHelloModule('Goodbye'));
   assert.throws(() => run(dir + '/work2'), /WASM_JS_SMOKE run: expected "Hello, wasm32-js", got "Goodbye\\n"/);
   // An adapter that never reaches main exits 0 without output and must not pass.
   fs.writeFileSync(dir + '/adapter.mjs', '');
@@ -440,7 +461,8 @@ test('verifyWasmJsHello fails closed on compile errors, missing outputs and run 
       exec: (file, args, options) => {
         calls.push({ file, args, env: options.env });
         if (args[0] !== '--target=wasm32-js') return run;
-        for (const ext of outputs) fs.writeFileSync(args.at(-1).replace(/\.wasm$/, ext), '');
+        for (const ext of outputs) fs.writeFileSync(args.at(-1).replace(/\.wasm$/, ext),
+          ext === '.wasm' ? wasmJsHelloModule(WASM_JS_HELLO_OUTPUT) : '');
         return compile;
       },
     });

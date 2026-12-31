@@ -275,6 +275,7 @@ public class Wasm_CJNATIVE <: Gnu {
         // LLVM 15 cannot compress the padded TLS relocations in threaded objects.
         tool.AppendArgIf(!driverOptions.enableCompileDebug && !driverOptions.wasmThreads, "--compress-relocations")
         let js = driverOptions.target.os == OSType.JS
+        // JS exports its own _start. Only a WASI command needs crt1-command.o.
         if (js || driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("--no-entry")
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.SHARED_LIB, "--export=_initialize")
@@ -319,6 +320,9 @@ public class Wasm_CJNATIVE <: Gnu {
             tool.AppendArg("-L" + path)
         }
         tool.AppendArg("-L" + cangjieLibPath)
+        // wasm-ld resolves archives lazily. Prefer the JS runtime's __main_void and
+        // host bindings even when the user passes an explicit -lc among the inputs.
+        tool.AppendArgIf(js && !driverOptions.freestanding, runtimeLib)
         SortInputlibraryFileAndAppend(tool, objFiles)
         if (!driverOptions.freestanding) {
             let missing = ArrayList<String>()
@@ -334,8 +338,7 @@ public class Wasm_CJNATIVE <: Gnu {
                 return false
             }
             AppendSortedLinkOrderedSet(tool, stdArchives)
-            // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
-            tool.AppendArg(runtimeLib)
+            tool.AppendArgIf(!js, runtimeLib)
         }
         if (!js) { tool.AppendArg("-L" + WasiSysrootLibPath()) }
         if (component) {
