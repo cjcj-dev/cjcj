@@ -377,7 +377,7 @@ private class MonoCollector {
     private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None,
         lexicalSubst!: Option<TypeSubst> = None, attachedHelper!: Bool = false): Option<MonoItem> {
         if (!attachedHelper && !policy.RequireInstantiation(decl)) { return None }
-        let mapping = GenerateTypeMapping(decl, args)
+        let mapping = TryGenerateTypeMapping(decl, args) ?? return None
         if ((let Some(params) <- decl.GetGeneric()) && mapping.entries.size != params.typeParameters.size) {
             return None
         }

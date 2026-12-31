@@ -101,48 +101,44 @@ private func IsInoutZeroSizedArg(arg: FuncArg): Bool {
     return false
 }
 
-private func IsStructZeroSized(structTy: Ty, visited: ArrayList<Ty>): Bool {
-    for (ty in visited) {
+private func IsStructZeroSized(structTy: Ty, active: ArrayList<Ty>, empty: HashSet<Int64>): Bool {
+    if (empty.contains(structTy.objectId)) { return true }
+    for (ty in active) {
         if (SameTy(ty, structTy)) {
             return false
         }
     }
-    if (let Some(decl) <- Ty.GetDeclPtrOfTy(Some(structTy))) {
-        if (let Some(structDecl) <- (decl as StructDecl)) {
-            visited.add(structTy)
-            for (member in structDecl.GetMemberDecls()) {
-                if (member.astKind != ASTKind.VAR_DECL || member.TestAttr(Attribute.STATIC)) {
-                    continue
-                }
-                if (let Some(memberTy) <- member.GetTy()) {
-                    if (!IsZeroSizedTyImpl(memberTy, visited)) {
-                        return false
-                    }
-                } else {
-                    return false
-                }
-            }
-            return true
+    let decl = Ty.GetDeclPtrOfTy(Some(structTy)) ?? return false
+    let structDecl = (decl as StructDecl) ?? return false
+    active.add(structTy)
+    try {
+        for (member in structDecl.GetMemberDecls()) {
+            if (member.astKind != ASTKind.VAR_DECL || member.TestAttr(Attribute.STATIC)) { continue }
+            let memberTy = member.GetTy() ?? return false
+            if (!IsZeroSizedTyImpl(memberTy, active, empty)) { return false }
         }
+        empty.add(structTy.objectId)
+        return true
+    } finally {
+        active.remove(at: active.size - 1)
     }
-    return false
 }
 
-private func IsZeroSizedTyImpl(ty: Ty, visited: ArrayList<Ty>): Bool {
+private func IsZeroSizedTyImpl(ty: Ty, active: ArrayList<Ty>, empty: HashSet<Int64>): Bool {
     if (ty.IsUnit() || ty.IsNothing()) {
         return true
     }
     if (let Some(va) <- (ty as VArrayTy)) {
-        return va.size == 0 || (!va.typeArgs.isEmpty() && IsZeroSizedTyImpl(va.typeArgs[0], visited))
+        return va.size == 0 || (!va.typeArgs.isEmpty() && IsZeroSizedTyImpl(va.typeArgs[0], active, empty))
     }
     if (let Some(_) <- (ty as StructTy)) {
-        return IsStructZeroSized(ty, visited)
+        return IsStructZeroSized(ty, active, empty)
     }
     return false
 }
 
 public func IsZeroSizedTy(ty: Ty): Bool {
-    return IsZeroSizedTyImpl(ty, ArrayList<Ty>())
+    return IsZeroSizedTyImpl(ty, ArrayList<Ty>(), HashSet<Int64>())
 }
 
 public func CheckAnnoC(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {

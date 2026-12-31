@@ -243,29 +243,27 @@ private func insertInstMapping(typeManager: TypeManager, maps: SubstPack, genTy:
     }
 }
 
-private func generateTypeMappingByArgs(srcArgs: ArrayList<Ty>, instantiateArgs: ArrayList<Ty>): TypeSubst {
-    let typeMapping = TypeSubst()
-    if (srcArgs.size != instantiateArgs.size) {
-        return typeMapping
-    }
+// Share bindings across nested arguments so a repeated parameter cannot
+// silently replace a different binding from an earlier argument.
+private func bindTypeArgs(srcArgs: ArrayList<Ty>, instantiateArgs: ArrayList<Ty>, typeMapping: TypeSubst): Bool {
+    if (srcArgs.size != instantiateArgs.size) { return false }
     for (idx in 0..srcArgs.size) {
         let srcTy = srcArgs[idx]
         let instantiateTy = instantiateArgs[idx]
         if (let Some(genTy) <- (srcTy as GenericsTy)) {
-            typeMapping.Put(genTy, instantiateTy)
+            if (let Some(bound) <- typeMapping.Get(genTy)) {
+                if (!SameTy(bound, instantiateTy)) { return false }
+            } else {
+                typeMapping.Put(genTy, instantiateTy)
+            }
         } else {
             if (srcTy.kind != instantiateTy.kind || !sameDeclOpt(Ty.GetDeclPtrOfTy(srcTy), Ty.GetDeclPtrOfTy(instantiateTy))) {
                 continue
             }
-            let nested = generateTypeMappingByArgs(srcTy.typeArgs, instantiateTy.typeArgs)
-            var mapIdx: Int64 = 0
-            while (mapIdx < nested.entries.size) {
-                typeMapping.Put(nested.entries.KeyAt(mapIdx).value, nested.entries.ValueAt(mapIdx))
-                mapIdx++
-            }
+            if (!bindTypeArgs(srcTy.typeArgs, instantiateTy.typeArgs, typeMapping)) { return false }
         }
     }
-    return typeMapping
+    return true
 }
 
 private func generateTypeMappingByArgs(typeManager: TypeManager, maps: SubstPack,
@@ -459,7 +457,7 @@ public func GenerateTypeMappingByTy(genericTy: Option<Ty>, instantTy: Option<Ty>
             let dstArgs = ArrayList<Ty>()
             srcArgs.add(gTy)
             dstArgs.add(iTy)
-            return generateTypeMappingByArgs(srcArgs, dstArgs)
+            if (!bindTypeArgs(srcArgs, dstArgs, out)) { return TypeSubst() }
         }
     }
     return out
@@ -509,11 +507,16 @@ public func RelayMappingFromExtendToExtended(typeManager: TypeManager, maps: Sub
 }
 
 public func GenerateTypeMapping(decl: Decl, typeArgs: ArrayList<Ty>): TypeSubst {
+    return TryGenerateTypeMapping(decl, typeArgs) ?? TypeSubst()
+}
+
+internal func TryGenerateTypeMapping(decl: Decl, typeArgs: ArrayList<Ty>): Option<TypeSubst> {
     let substituteMapping = TypeSubst()
     let generic = if (let Some(value) <- decl.GetGeneric()) { value } else { return substituteMapping }
     if (let Some(extendDecl) <- (decl as ExtendDecl)) {
         let extendedTypeArgs = extendDecl.extendedType.getOrThrow().GetTy().getOrThrow().typeArgs
-        return generateTypeMappingByArgs(extendedTypeArgs, typeArgs)
+        if (!bindTypeArgs(extendedTypeArgs, typeArgs, substituteMapping)) { return None }
+        return substituteMapping
     }
     if (generic.typeParameters.size == typeArgs.size) {
         for (idx in 0..typeArgs.size) {

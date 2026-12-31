@@ -112,7 +112,8 @@ private class RecursiveTypeGraph {
         if (!Ty.IsTyCorrect(field) || field.HasGeneric() || field is RefEnumTy) { return }
         if (field.IsStruct() || field.IsEnum()) {
             AddArc(owner, field)
-        } else if (field is TupleTy) {
+        } else if (field is TupleTy || field is VArrayTy) {
+            // Even a zero-length VArray needs its element layout for alignment.
             for (arg in field.typeArgs) { AddField(owner, arg) }
         }
     }
@@ -157,10 +158,12 @@ private class RecursiveTypeGraph {
             vertexOrder[left.objectId].compare(vertexOrder[right.objectId])
         })
         let isMember = HashSet<Int64>()
-        for (vertex in subVertices) { isMember.add(vertex.objectId) }
         let subGraph = RecursiveTypeGraph()
+        for (vertex in subVertices) {
+            isMember.add(vertex.objectId)
+            subGraph.AddVertex(vertex)
+        }
         for (u in subVertices) {
-            subGraph.AddVertex(u)
             for (v in outEdges[u.objectId].values) {
                 if (isMember.contains(v.objectId)) { subGraph.AddArc(u, v) }
             }
@@ -212,44 +215,34 @@ private class RecursiveTypeGraph {
 
 }
 
-private func checkAndUpdateDeclTyWithNewTy(decl: Decl, specifiedTy: EnumTy, typeManager: TypeManager): Unit {
-    if (let Some(declTy) <- decl.GetTy()) {
-        if (let Some(tupleTy) <- (declTy as TupleTy)) {
-            var hasSpecifiedTy = false
-            for (typeArg in tupleTy.typeArgs) {
-                if (SameTy(typeArg, specifiedTy)) {
-                    hasSpecifiedTy = true
-                    break
-                }
-            }
-            if (!hasSpecifiedTy) {
-                return
-            }
-            let vec = ArrayList<Ty>()
-            for (elemTy in tupleTy.typeArgs) {
-                if (SameTy(elemTy, specifiedTy)) {
-                    if (let Some(enumDecl) <- specifiedTy.declPtr) {
-                        let newTy = typeManager.GetRefEnumTy(enumDecl, specifiedTy.typeArgs.toArray())
-                        specifiedTy.hasCorrespondRefEnumTy = true
-                        newTy.decl = specifiedTy.decl
-                        vec.add(newTy)
-                    } else {
-                        vec.add(elemTy)
-                    }
-                } else {
-                    vec.add(elemTy)
-                }
-            }
-            decl.SetTy(typeManager.GetTupleTy(vec.toArray()))
-        } else if (SameTy(declTy, specifiedTy)) {
-            if (let Some(enumDecl) <- specifiedTy.declPtr) {
-                let newTy = typeManager.GetRefEnumTy(enumDecl, specifiedTy.typeArgs.toArray())
-                specifiedTy.hasCorrespondRefEnumTy = true
-                newTy.decl = specifiedTy.decl
-                decl.SetTy(newTy)
+private func boxInlineEnum(ty: Ty, target: EnumTy, tm: TypeManager): Ty {
+    if (let Some(tuple) <- (ty as TupleTy)) {
+        var args: Array<Ty> = []
+        for (i in 0..tuple.typeArgs.size) {
+            let original = tuple.typeArgs[i]
+            let updated = boxInlineEnum(original, target, tm)
+            if (!refEq(original, updated)) {
+                if (args.isEmpty()) { args = tuple.typeArgs.toArray() }
+                args[i] = updated
             }
         }
+        if (!args.isEmpty()) { return tm.GetTupleTy(args, isClosureTy: tuple.isClosureTy) }
+    } else if ((let Some(array) <- (ty as VArrayTy)) && !array.typeArgs.isEmpty()) {
+        let element = boxInlineEnum(array.typeArgs[0], target, tm)
+        if (!refEq(element, array.typeArgs[0])) { return tm.GetVArrayTy(element, array.size) }
+    } else if (SameTy(ty, target) && (let Some(decl) <- target.declPtr)) {
+        let boxed = tm.GetRefEnumTy(decl, target.typeArgs.toArray())
+        target.hasCorrespondRefEnumTy = true
+        boxed.decl = target.decl
+        return boxed
     }
+    return ty
+}
+
+private func checkAndUpdateDeclTyWithNewTy(decl: Decl, specifiedTy: EnumTy, typeManager: TypeManager): Unit {
+    let original = decl.GetTy() ?? return ()
+    let updated = boxInlineEnum(original, specifiedTy, typeManager)
+    if (!refEq(original, updated)) { decl.SetTy(updated) }
 }
 
 public func UpdateMemberVariableTy(decl: Decl, enumTy: EnumTy, typeManager: TypeManager): Unit {

@@ -8,13 +8,38 @@ import std.unittest.testmacro.*
 @Test
 class ZeroSizedVArrayTest {
     @TestCase
+    func emptySiblingsAreIndependentButBackEdgesAreRecursive(): Unit {
+        let tm = TypeManager()
+        let empty = StructDecl()
+        empty.body = StructBody()
+        let emptyTy = tm.GetStructTy(empty, [])
+        empty.SetTy(emptyTy)
+        let parent = StructDecl()
+        let body = StructBody()
+        parent.body = body
+        let parentTy = tm.GetStructTy(parent, [])
+        parent.SetTy(parentTy)
+        let first = VarDecl()
+        let second = VarDecl()
+        first.SetTy(emptyTy)
+        second.SetTy(emptyTy)
+        body.decls.add(first)
+        body.decls.add(second)
+        @Expect(IsZeroSizedTy(parentTy))
+        second.SetTy(StructTy(emptyTy.name, empty, []))
+        @Expect(IsZeroSizedTy(parentTy))
+        second.SetTy(parentTy)
+        @Expect(!IsZeroSizedTy(parentTy))
+    }
+
+    @TestCase
     func zeroSizedVArrayDetectedByIsZeroSizedTy(): Unit {
         let tm = TypeManager()
         let emptyStruct = StructDecl()
         emptyStruct.identifier = SrcIdentifier("Empty")
         emptyStruct.EnableAttr(Attribute.C)
         emptyStruct.body = StructBody()
-        let emptyTy = tm.GetStructTy(emptyStruct)
+        let emptyTy = tm.GetStructTy(emptyStruct, [])
         emptyStruct.SetTy(emptyTy)
 
         let int32Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32)
@@ -35,7 +60,7 @@ class ZeroSizedVArrayTest {
         field.SetTy(vaEmpty)
         body.decls.add(field)
         wrap.body = body
-        let wrapTy = tm.GetStructTy(wrap)
+        let wrapTy = tm.GetStructTy(wrap, [])
         wrap.SetTy(wrapTy)
         @Expect(IsZeroSizedTy(wrapTy), true)
     }

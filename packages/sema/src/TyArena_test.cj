@@ -764,6 +764,15 @@ class TyArenaTest {
     }
 
     @TestCase
+    func foldedArrayRankMustFitUInt64(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let inner = tm.GetArrayTy(integer, 1u64)
+        @Expect(refEq(tm.GetArrayTy(inner, UInt64.Max - 1u64), tm.GetArrayTy(integer, UInt64.Max)))
+        @Expect(!Ty.IsTyCorrect(tm.GetArrayTy(inner, UInt64.Max)))
+    }
+
+    @TestCase
     func arrayInterningPreservesFullWidthDimensions(): Unit {
         let manager = TypeManager()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)

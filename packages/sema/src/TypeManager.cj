@@ -1308,6 +1308,7 @@ public class TypeManager {
         if (Ty.IsTyCorrect(elemTy)) {
             if (let Some(arrayTy) <- (elemTy as ArrayTy)) {
                 if (!arrayTy.typeArgs.isEmpty()) {
+                    if (dims > UInt64.Max - arrayTy.dims) { return GetArrayTy() }
                     realElemTy = arrayTy.typeArgs[0]
                     realDims += arrayTy.dims
                 }

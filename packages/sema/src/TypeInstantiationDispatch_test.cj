@@ -8,6 +8,38 @@ import std.unittest.testmacro.*
 @Test
 class TypeInstantiationDispatchTest {
     @TestCase
+    func repeatedExtensionBindingsMustAgreeAcrossNestedArguments(): Unit {
+        let tm = TypeManager()
+        let param = GenericParamDecl()
+        let t = tm.GetGenericsTy(param)
+        param.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let extension = ExtendDecl()
+        extension.generic = generic
+        let pair = StructDecl()
+        let receiver = RefType()
+        extension.extendedType = receiver
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        for (nested in [false, true]) {
+            let wrap: (Ty) -> Ty = { ty => if (nested) { tm.GetTupleTy([ty, boolean]) } else { ty } }
+            let pattern = tm.GetStructTy(pair, [t, wrap(t)])
+            receiver.SetTy(pattern)
+            extension.SetTy(pattern)
+            let mismatch = tm.GetStructTy(pair, [integer, wrap(boolean)])
+            @Expect(GenerateTypeMapping(extension, mismatch.typeArgs).IsEmpty())
+            @Expect(GenerateTypeMappingByTy(pattern, mismatch).IsEmpty())
+            @Expect(!tm.CheckExtendWithConstraint(mismatch, extension))
+            let valid = tm.GetStructTy(pair, [integer, wrap(integer)])
+            @Expect(refEq(GenerateTypeMapping(extension, valid.typeArgs).Get(t).getOrThrow(), integer))
+            @Expect(tm.CheckExtendWithConstraint(valid, extension))
+            let equivalent = tm.GetStructTy(pair, [ArrayTy(integer, 2u64), wrap(ArrayTy(integer, 2u64))])
+            @Expect(tm.CheckExtendWithConstraint(equivalent, extension))
+        }
+    }
+
+    @TestCase
     func recursiveStructuralSubstitutionPreservesConfiguration(): Unit {
         let tm = TypeManager()
         let t = tm.GetGenericsTy(GenericParamDecl())
