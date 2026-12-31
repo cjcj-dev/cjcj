@@ -19,7 +19,7 @@ private class BoolBox {
     }
 }
 
-public func MaybeStruct(ty: Ty): Bool {
+private func MaybeStructVisited(ty: Ty, visited: ArrayList<GenericsTy>): Bool {
     if (!Ty.IsTyCorrect(ty)) {
         return false
     }
@@ -30,18 +30,58 @@ public func MaybeStruct(ty: Ty): Bool {
         return false
     }
     if (let Some(genericsTy) <- (ty as GenericsTy)) {
-        var hasNonInterfaceBound = false
-        for (upperBound in genericsTy.upperBounds) {
-            if (MaybeStruct(upperBound)) {
+        for (seen in visited) {
+            if (refEq(seen, genericsTy)) {
                 return true
             }
-            if (!upperBound.IsInterface()) {
-                hasNonInterfaceBound = true
-            }
         }
-        return !hasNonInterfaceBound
+        visited.add(genericsTy)
+        for (upperBound in genericsTy.upperBounds) {
+            if (upperBound.IsInterface() || upperBound.IsStruct()) {
+                continue
+            }
+            if (upperBound.IsGeneric()) {
+                if (!MaybeStructVisited(upperBound, visited)) {
+                    return false
+                }
+                continue
+            }
+            return false
+        }
+        return true
     }
     return false
+}
+
+public func MaybeStruct(ty: Ty): Bool {
+    return MaybeStructVisited(ty, ArrayList<GenericsTy>())
+}
+
+private func HasClassUpperBound(ty: Ty, visited: ArrayList<GenericsTy>): Bool {
+    if (!Ty.IsTyCorrect(ty)) {
+        return false
+    }
+    if (ty.IsClass()) {
+        return true
+    }
+    if (let Some(genericsTy) <- (ty as GenericsTy)) {
+        for (seen in visited) {
+            if (refEq(seen, genericsTy)) {
+                return false
+            }
+        }
+        visited.add(genericsTy)
+        for (upperBound in genericsTy.upperBounds) {
+            if (HasClassUpperBound(upperBound, visited)) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+private func IsClassLikeOrClassBounded(ty: Ty): Bool {
+    return ty.IsClassLike() || HasClassUpperBound(ty, ArrayList<GenericsTy>())
 }
 
 private func AccessAddSearchCandidate(values: ArrayList<InheritableDecl>, candidate: InheritableDecl): Unit {
@@ -626,7 +666,7 @@ public func CheckLetInstanceAccessMutableFunc(
         let currentBase = PeelParenExpr(current.baseExpr.getOrThrow())
         if (useInout) {
             if (let Some(baseTy) <- currentBase.GetTy()) {
-                if (baseTy.IsClassLike()) {
+                if (IsClassLikeOrClassBounded(baseTy)) {
                     let builder = DiagnoseRefactor(diag,
                         BasicDiagKindRefactor.sema_inout_modify_heap_variable,
                         currentBase)
@@ -637,13 +677,26 @@ public func CheckLetInstanceAccessMutableFunc(
 
         if (let Some(baseTarget) <- currentBase.GetTarget()) {
             if (let Some(varDecl) <- (baseTarget as VarDecl)) {
+                let checkTy = if (Ty.IsTyCorrect(currentBase.GetTy())) {
+                    currentBase.GetTy()
+                } else {
+                    varDecl.GetTy()
+                }
                 let immutableAccessMutableFunc = (varDecl.astKind == ASTKind.PROP_DECL || !varDecl.isVar) &&
-                    (if (let Some(varTy) <- varDecl.GetTy()) { Ty.IsTyCorrect(varTy) && !varTy.IsClassLike() } else { false })
+                    (if (let Some(varTy) <- checkTy) {
+                        Ty.IsTyCorrect(varTy) && !IsClassLikeOrClassBounded(varTy)
+                    } else {
+                        false
+                    })
                 if (immutableAccessMutableFunc) {
                     DiagImmutableAccessMutableFunc(diag, memberAccess, current)
                     return
                 }
             }
+        }
+
+        if ((let Some(baseTy) <- currentBase.GetTy()) && IsClassLikeOrClassBounded(baseTy)) {
+            break
         }
 
         if (let Some(nextMember) <- (currentBase as MemberAccess)) {
@@ -654,7 +707,7 @@ public func CheckLetInstanceAccessMutableFunc(
                     if (let Some(varDecl) <- (refTarget as VarDecl)) {
                         if (let Some(outerDecl) <- varDecl.outerDecl) {
                             if (let Some(outerTy) <- outerDecl.GetTy()) {
-                                if (outerTy.IsClassLike()) {
+                                if (IsClassLikeOrClassBounded(outerTy)) {
                                     let builder = DiagnoseRefactor(diag,
                                         BasicDiagKindRefactor.sema_inout_modify_heap_variable,
                                         currentBase)
@@ -668,7 +721,7 @@ public func CheckLetInstanceAccessMutableFunc(
             currentMember = None
         } else {
             if (let Some(baseTy) <- currentBase.GetTy()) {
-                if (Ty.IsTyCorrect(baseTy) && !baseTy.IsClassLike()) {
+                if (Ty.IsTyCorrect(baseTy) && !IsClassLikeOrClassBounded(baseTy)) {
                     DiagImmutableAccessMutableFunc(diag, memberAccess, current)
                     return
                 }
@@ -760,7 +813,7 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
         if (let Some(memberAccess) <- (currentExpr as MemberAccess)) {
             if (let Some(baseExpr) <- memberAccess.baseExpr) {
                 if (let Some(baseTy) <- baseExpr.GetTy()) {
-                    if (baseTy.IsClassLike()) {
+                    if (IsClassLikeOrClassBounded(baseTy)) {
                         break
                     }
                 }

@@ -574,6 +574,7 @@ private func DesugarTrailingClosureExpr(expr: TrailingClosureExpr): Unit {
                 let arg = CreateFuncArg(lambdaExpr)
                 arg.EnableAttr(Attribute.IMPLICIT_ADD)
                 args.add(arg)
+                baseExpr.isBaseFunc = true
                 expr.desugarExpr = CreateCallExpr(baseExpr, args)
             }
             if (let Some(desugar) <- expr.desugarExpr) {

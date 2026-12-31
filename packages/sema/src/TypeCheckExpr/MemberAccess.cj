@@ -117,17 +117,18 @@ extend TypeChecker {
     private func GetUpperBoundTargets(ctx: ASTContext, ma: MemberAccess, baseExprTy: Ty,
         isStaticAccess: Bool): ArrayList<Decl> {
         let file = ma.curFile.getOrThrow()
+        let isSetter = ma.TestAttr(Attribute.LEFT_VALUE)
         let targets = if (let Some(classTy) <- (baseExprTy as ClassTy)) {
             let decl: Decl = classTy.decl.getOrThrow()
             impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(baseTy: Some(classTy), file: Some(file)))
+                info: LookupInfo(baseTy: Some(classTy), file: Some(file), isSetter: isSetter))
         } else if (let Some(interfaceTy) <- (baseExprTy as InterfaceTy)) {
             let decl: Decl = interfaceTy.decl.getOrThrow()
             impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file)))
+                info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file), isSetter: isSetter))
         } else if (let Some(structTy) <- (baseExprTy as StructTy)) {
             let decl: Decl = structTy.decl.getOrThrow()
-            impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: LookupInfo(file: Some(file)))
+            impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: LookupInfo(file: Some(file), isSetter: isSetter))
         } else if (let Some(enumTy) <- (baseExprTy as EnumTy)) {
             let decl: Decl = enumTy.decl.getOrThrow()
             impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: LookupInfo(file: Some(file)))
@@ -219,14 +220,16 @@ extend TypeChecker {
         if (let Some(interfaceTy) <- (baseExprTy as InterfaceTy)) {
             let decl: Decl = interfaceTy.declPtr.getOrThrow()
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file)))
+                info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file),
+                    isSetter: ma.TestAttr(Attribute.LEFT_VALUE)))
             return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(structTy) <- (baseExprTy as StructTy)) {
             let decl: Decl = structTy.declPtr.getOrThrow()
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(file: Some(file), lookupExtend: searchExtend))
+                info: LookupInfo(file: Some(file), lookupExtend: searchExtend,
+                    isSetter: ma.TestAttr(Attribute.LEFT_VALUE)))
             return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }

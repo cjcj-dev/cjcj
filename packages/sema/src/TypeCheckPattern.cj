@@ -516,8 +516,14 @@ private func FindEnumPatternTargets(typeManager: TypeManager, ctx: ASTContext,
                 }
             } else {
                 let found = ctx.FindEnumConstructor(refExpr.ref.identifier.Val(), UInt64(pattern.patterns.size))
-                if (!found.isEmpty()) {
-                    return found
+                let visible = ArrayList<Decl>()
+                for (decl in found) {
+                    if (IsEnumConstructorVisibleAt(ctx, decl, pattern)) {
+                        visible.add(decl)
+                    }
+                }
+                if (!visible.isEmpty()) {
+                    return visible
                 }
             }
             let result = ArrayList<Decl>()
@@ -918,6 +924,54 @@ private func VarOrEnumPatternToVarPattern(pattern: VarOrEnumPattern): VarPattern
     return varPattern
 }
 
+private func IsEnumConstructorVisibleAt(ctx: ASTContext, decl: Decl, node: Node,
+    target!: Option<Ty> = None): Bool {
+    let owner = decl.outerDecl ?? decl
+    if (owner.TestAttr(Attribute.PRIVATE) || decl.TestAttr(Attribute.PRIVATE)) {
+        if (node.curFile.isNone() && owner.curFile.isNone()) {
+            return true
+        }
+        return isTargetVisibleToNode(owner, node)
+    }
+    if (let Some(targetTy) <- target) {
+        if (owner.TestAttr(Attribute.IMPORTED) && owner.fullPackageName != "std.core") {
+            if (let Some(enumTy) <- (targetTy as EnumTy)) {
+                if (let Some(ed) <- enumTy.declPtr) {
+                    if (SameDecl(ed, owner)) {
+                        return true
+                    }
+                }
+            }
+            if (let Some(file) <- node.curFile) {
+                if (let Some(fileMap) <- ctx.resolvedImportedDeclsMap.get(file.fileHash)) {
+                    for ((_, decls) in fileMap) {
+                        for (imported in decls) {
+                            if (SameDecl(GetRealTarget(imported), owner)) {
+                                return true
+                            }
+                        }
+                    }
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
+public func IsVisibleEnumConstructor(ctx: ASTContext, node: Node, name: String,
+    target!: Option<Ty> = None): Bool {
+    let argSizeToDecls = ctx.enumConstructors.get(name) ?? return false
+    for ((_, decls) in argSizeToDecls) {
+        for (decl in decls) {
+            if (IsEnumConstructorVisibleAt(ctx, decl, node, target: target)) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 public func ChkVarOrEnumPattern(typeManager: TypeManager, ctx: ASTContext, target: Ty,
     pattern: VarOrEnumPattern, exprChecker!: Option<ConstPatternExprChecker> = None,
     desugarCallExpr!: Option<(CallExpr) -> Unit> = None,
@@ -931,7 +985,7 @@ public func ChkVarOrEnumPattern(typeManager: TypeManager, ctx: ASTContext, targe
         pattern.SetTy(target)
         return true
     }
-    if (ctx.IsEnumConstructor(pattern.identifier.Val())) {
+    if (IsVisibleEnumConstructor(ctx, pattern, pattern.identifier.Val(), target: Some(target))) {
         let enumPattern = VarOrEnumPatternToEnumPattern(pattern)
         pattern.pattern = enumPattern
         if (!ChkPattern(typeManager, ctx, target, enumPattern, exprChecker: exprChecker,

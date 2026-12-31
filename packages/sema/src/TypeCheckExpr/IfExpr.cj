@@ -11,7 +11,7 @@ private func CollectVariables(ctx: ASTContext, node: Node): ArrayList<Node> {
     let _ = Walker(node, visitPre: { current: Node =>
         let isVarPattern = current.astKind == ASTKind.VAR_PATTERN ||
             (current.astKind == ASTKind.VAR_OR_ENUM_PATTERN &&
-                !ctx.IsEnumConstructor((current as VarOrEnumPattern).getOrThrow().identifier.Val()))
+                !IsVisibleEnumConstructor(ctx, current, (current as VarOrEnumPattern).getOrThrow().identifier.Val()))
         if (isVarPattern) {
             varPatterns.add(current)
             return VisitAction.SKIP_CHILDREN

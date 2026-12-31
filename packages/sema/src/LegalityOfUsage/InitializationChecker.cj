@@ -348,12 +348,8 @@ private func MayBeStructTy(target: VarDecl): Bool {
         if (ty.IsStruct()) {
             return !IsCoreExternType(ty)
         }
-        if (let Some(genericTy) <- (ty as GenericsTy)) {
-            for (upperBound in genericTy.upperBounds) {
-                if (upperBound.IsInterface()) {
-                    return true
-                }
-            }
+        if (ty.IsGeneric()) {
+            return MaybeStruct(ty)
         }
     }
     return false

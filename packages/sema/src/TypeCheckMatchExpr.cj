@@ -65,7 +65,7 @@ private func JoinCaseTys(typeManager: TypeManager, tys: ArrayList<Ty>, curFile: 
 
 private func PatternKindForOr(ctx: ASTContext, pattern: Pattern): ASTKind {
     if (let Some(varOrEnum) <- (pattern as VarOrEnumPattern)) {
-        return if (ctx.IsEnumConstructor(varOrEnum.identifier.Val())) {
+        return if (IsVisibleEnumConstructor(ctx, varOrEnum, varOrEnum.identifier.Val())) {
             ASTKind.ENUM_PATTERN
         } else {
             ASTKind.VAR_PATTERN
@@ -98,7 +98,7 @@ public func ChkNoVarPatternInOrPattern(ctx: ASTContext, patterns: ArrayList<Patt
         let _ = Walker(pattern, visitPre: { node: Node =>
             let isVarPattern = node.astKind == ASTKind.VAR_PATTERN ||
                 (node.astKind == ASTKind.VAR_OR_ENUM_PATTERN &&
-                    !ctx.IsEnumConstructor((node as VarOrEnumPattern).getOrThrow().identifier.Val()))
+                    !IsVisibleEnumConstructor(ctx, node, (node as VarOrEnumPattern).getOrThrow().identifier.Val()))
             if (isVarPattern) {
                 varPatterns.add((node as Pattern).getOrThrow())
                 return VisitAction.SKIP_CHILDREN

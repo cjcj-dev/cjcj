@@ -1954,6 +1954,75 @@ public class StructInheritanceChecker {
         builder.Emit()
     }
 
+    private func PropHasConcreteAccessor(propDecl: PropDecl, needGetter: Bool): Bool {
+        if (propDecl.TestAttr(Attribute.ABSTRACT)) {
+            return false
+        }
+        let accessors = if (needGetter) { propDecl.getters } else { propDecl.setters }
+        if (accessors.isEmpty()) {
+            return false
+        }
+        let accessor = accessors[0]
+        if (accessor.TestAttr(Attribute.ABSTRACT)) {
+            return false
+        }
+        if (accessor.TestAttr(Attribute.IMPORTED)) {
+            return true
+        }
+        if (let Some(body) <- accessor.funcBody) {
+            return body.body.isSome()
+        }
+        return false
+    }
+
+    private func HasInheritedConcreteAccessor(parentProp: PropDecl, childProp: PropDecl, needGetter: Bool): Bool {
+        if (PropHasConcreteAccessor(parentProp, needGetter)) {
+            return true
+        }
+        let roots = ArrayList<InheritableDecl>()
+        if (let Some(parentOuter) <- parentProp.outerDecl.flatMap({ o => o as InheritableDecl })) {
+            roots.add(parentOuter)
+        }
+        if (let Some(childOuter) <- childProp.outerDecl.flatMap({ o => o as InheritableDecl })) {
+            if (!roots.any({ r => SameDecl(r, childOuter) })) {
+                roots.add(childOuter)
+            }
+        }
+        if (!checkingDecls.isEmpty()) {
+            let curDecl = checkingDecls[checkingDecls.size - 1]
+            if (!roots.any({ r => SameDecl(r, curDecl) })) {
+                roots.add(curDecl)
+            }
+        }
+        let isStatic = childProp.TestAttr(Attribute.STATIC)
+        let propName = childProp.identifier.Val()
+        let childMode = PropertyMode(childProp)
+        for (root in roots) {
+            for (superDecl in root.GetAllSuperDecls()) {
+                if (let Some(childOuter) <- childProp.outerDecl) {
+                    if (SameDecl(superDecl, childOuter)) {
+                        continue
+                    }
+                }
+                for (member in superDecl.GetMemberDecls()) {
+                    if (let Some(candidate) <- (member as PropDecl)) {
+                        if (SameDecl(candidate, childProp)) {
+                            continue
+                        }
+                        if (candidate.isVar && candidate.identifier.Val() == propName &&
+                            candidate.TestAttr(Attribute.STATIC) == isStatic &&
+                            (isStatic || PropertyMode(candidate) == childMode) &&
+                            !IsInvisibleMember(candidate, childProp.fullPackageName) &&
+                            PropHasConcreteAccessor(candidate, needGetter)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     private func CheckPropertyInheritance(parent: MemberSignature, childSig: MemberSignature): Unit {
         if (let None <- parent.decl) {
             return
@@ -1984,8 +2053,14 @@ public class StructInheritanceChecker {
                         arguments: [childProp.identifier.Val()]).Emit()
                 } else if (childProp.isVar && (childProp.getters.isEmpty() || childProp.setters.isEmpty()) &&
                     parentProp.TestAnyAttr(Attribute.DEFAULT, Attribute.ABSTRACT)) {
-                    DiagnoseRefactor(diag, DiagKindRefactor.sema_property_must_implement_both, childProp,
-                        arguments: [childProp.identifier.Val()]).Emit()
+                    let missingGetter = childProp.getters.isEmpty() &&
+                        !HasInheritedConcreteAccessor(parentProp, childProp, true)
+                    let missingSetter = childProp.setters.isEmpty() &&
+                        !HasInheritedConcreteAccessor(parentProp, childProp, false)
+                    if (missingGetter || missingSetter) {
+                        DiagnoseRefactor(diag, DiagKindRefactor.sema_property_must_implement_both, childProp,
+                            arguments: [childProp.identifier.Val()]).Emit()
+                    }
                 }
             }
         }

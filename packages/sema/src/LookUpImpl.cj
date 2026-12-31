@@ -135,6 +135,11 @@ private class LookUpImpl {
                 if (decl.identifier != fieldName) {
                     continue
                 }
+                if (let Some(propDecl) <- (decl as PropDecl)) {
+                    if (!propAccessibleForAccess(propDecl, info.isSetter)) {
+                        continue
+                    }
+                }
                 if (decl.IsFuncOrProp()) {
                     ResolveOverrideOrShadow(results, decl, idTy)
                 } else {
@@ -157,7 +162,7 @@ private class LookUpImpl {
                             for (promotedTy in promotedTys.values) {
                                 if (let Some(promotedInterfaceTy) <- (promotedTy as InterfaceTy)) {
                                     FieldLookup(promotedInterfaceTy, fieldName, results,
-                                        LookupInfo(baseTy: info.baseTy))
+                                        LookupInfo(baseTy: info.baseTy, file: info.file, isSetter: info.isSetter))
                                 }
                             }
                         }
@@ -457,7 +462,14 @@ private func FieldLookupExtend(lookUpImpl: LookUpImpl, typeManager: TypeManager,
         }
         if (!accessible) { continue }
         for (member in typeManager.MembersForLookup(extendDecl, extendDecl.members, fieldName)) {
-            if (member.identifier == fieldName && !ignoredMember(member)) { addDeclUnique(results, member) }
+            if (member.identifier == fieldName && !ignoredMember(member)) {
+                if (let Some(propDecl) <- (member as PropDecl)) {
+                    if (!propAccessibleForAccess(propDecl, info.isSetter)) {
+                        continue
+                    }
+                }
+                addDeclUnique(results, member)
+            }
         }
         if (!extendDecl.inheritedTypes.isEmpty()) { inherited.add(extendDecl) }
     }
@@ -510,7 +522,8 @@ private func fieldLookupClass(lookUpImpl: LookUpImpl, typeManager: TypeManager, 
                 fieldLookupClass(lookUpImpl, typeManager, superClass, fieldName, results, superInfo)
             } else if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                 if (let Some(interfaceTy) <- (inheritedTy as InterfaceTy)) {
-                    lookUpImpl.FieldLookup(interfaceTy, fieldName, results, LookupInfo(baseTy: info.baseTy))
+                    lookUpImpl.FieldLookup(interfaceTy, fieldName, results,
+                        LookupInfo(baseTy: info.baseTy, file: info.file, isSetter: info.isSetter))
                 }
             }
         }
@@ -560,6 +573,11 @@ private func fieldLookupStruct(lookUpImpl: LookUpImpl, typeManager: TypeManager,
     if (let Some(body) <- sd.body) {
         for (member in typeManager.MembersForLookup(sd, body.decls, fieldName)) {
             if (member.identifier == fieldName && !ignoredMember(member)) {
+                if (let Some(propDecl) <- (member as PropDecl)) {
+                    if (!propAccessibleForAccess(propDecl, info.isSetter)) {
+                        continue
+                    }
+                }
                 addDeclUnique(results, member)
             }
         }

@@ -27,7 +27,7 @@ private func HasNonParamCtorForClass(classDecl: ClassDecl): Bool {
         let params = funcBody.paramLists[0].params
         if (params.isEmpty()) {
             if (fd.TestAttr(Attribute.PRIVATE)) {
-                return false
+                continue
             }
             return true
         }

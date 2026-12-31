@@ -195,7 +195,7 @@ private func materializeVarOrEnumPatternBinding(ctx: ASTContext, pattern: VarOrE
         }
         return None
     }
-    if (ctx.IsEnumConstructor(pattern.identifier.Val())) {
+    if (IsVisibleEnumConstructor(ctx, pattern, pattern.identifier.Val())) {
         return None
     }
     let varPattern = VarPattern(pattern.identifier, nodePos: pattern.begin)

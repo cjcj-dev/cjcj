@@ -320,14 +320,15 @@ private class DeclAttributeCheckerImpl {
         if (propDecl.TestAnyAttr(Attribute.REDEF, Attribute.OVERRIDE)) {
             return true
         }
-        let visited = ArrayList<ClassDecl>()
-        var current = propDecl.outerDecl.flatMap({ outer => outer as ClassDecl }).flatMap({ cd => cd.GetSuperClassDecl() })
-        while (let Some(superClass) <- current) {
-            if (visited |> any { seen => refEq(seen, superClass) }) {
-                return false
+        let outer = match (propDecl.outerDecl.flatMap({ o => o as InheritableDecl })) {
+            case Some(decl) => decl
+            case None => return false
+        }
+        for (superDecl in outer.GetAllSuperDecls()) {
+            if (SameDecl(superDecl, outer)) {
+                continue
             }
-            visited.add(superClass)
-            for (member in superClass.GetMemberDecls()) {
+            for (member in superDecl.GetMemberDecls()) {
                 if (let Some(parent) <- (member as PropDecl)) {
                     if (parent.isVar && parent.identifier.Val() == propDecl.identifier.Val() &&
                         parent.TestAttr(Attribute.STATIC) == propDecl.TestAttr(Attribute.STATIC) &&
@@ -336,7 +337,6 @@ private class DeclAttributeCheckerImpl {
                     }
                 }
             }
-            current = superClass.GetSuperClassDecl()
         }
         return false
     }
