@@ -776,9 +776,13 @@ class ArenaPhase5CTest {
             strategy: OverflowStrategy.THROWING)
         f.Exit(entry)
         let reports = f.Arena(2, unused: true)
-        @Assert(reports.size, 1)
-        @Expect(reports[0].rKind == DiagKindRefactor.chir_dce_unreachable_function)
-        @Expect(reports[0].mainHint.range == ToRange(f.Location(3)))
+        // The named parameter is unused even though its type makes the body unreachable.
+        @Assert(reports.size, 2)
+        @Expect(reports.any({ d => d.rKind == DiagKindRefactor.chir_dce_unreachable_function }))
+        @Expect(reports.any({ d => d.rKind == DiagKindRefactor.chir_dce_unused_variable }))
+        for (report in reports) {
+            @Expect(report.mainHint.range == ToRange(f.Location(3)))
+        }
     }
 
     @TestCase func nothingParamConstructorSkipsReadOnlyFieldAndUninitializedDiagnostics(): Unit {
