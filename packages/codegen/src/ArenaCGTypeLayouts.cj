@@ -741,6 +741,10 @@ public struct ArenaCGType {
     public func IsOptionLikeT(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T }
     public func IsZeroSizeEnum(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE }
     public func IsAllAssociatedValuesAreNonRef(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF }
+    public func HasPackedEnumConstructors(): Bool {
+        IsAllAssociatedValuesAreNonRef() && !NeedAndroidArm32AlignedEnumLayout(cgMod.GetCGContext().GetCompileOptions().target)
+    }
+
     public func IsAntiOptionLike(): Bool { GetAssociatedPayloadIndex() == 1 }
 
     public func PassByReference(): Bool {
@@ -827,7 +831,7 @@ public struct ArenaCGType {
         for (paramType in paramTypes) {
             fieldTypes.add(paramType)
         }
-        return GetLLVMStructType(cgModule, fieldTypes, layoutName)
+        return GetLLVMStructType(cgModule, fieldTypes, layoutName, packed: cgEnumType.HasPackedEnumConstructors())
     }
 
     public static func GetUnitType(context: LLVMContextHandle): LLVMTypeRef {
@@ -1224,7 +1228,8 @@ func AlignedStructFieldType(ctx: LLVMContextHandle, data: LLVMTargetDataHandle, 
     return result
 }
 
-public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<ArenaTypeRef>, name: String): LLVMTypeRef {
+public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<ArenaTypeRef>, name: String,
+    packed!: Bool = false): LLVMTypeRef {
     let llvmCtx = cgMod.GetLLVMContext()
     var layoutType = LLVMNullType()
     try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
@@ -1240,6 +1245,6 @@ public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<ArenaType
     for (elemType in elementTypes) {
         elemTypes.add(cgMod.GetArenaCGType(elemType).GetLLVMType())
     }
-    SetStructTypeBody(layoutType, elemTypes)
+    SetStructTypeBody(layoutType, elemTypes, packed: packed)
     return layoutType
 }

@@ -171,6 +171,29 @@ public class ASTChecker {
         checkFuncMap.add({ node: Node => CheckFeaturesDirective(node) })
         checkFuncMap.add({ node: Node => CheckFile(node) })
         checkFuncMap.add({ node: Node => CheckNode(node) })
+        checkFuncMap.add({ node: Node => CheckExclaveExpr(node) })
+        checkFuncMap.add({ node: Node => CheckInlineAsmExpr(node) })
+        checkFuncMap.add({ node: Node => CheckGlobalAsmDecl(node) })
+    }
+
+    internal func HasErrors(): Bool { return !checkInfoSet.isEmpty() }
+
+    private func CheckExclaveExpr(node: Node): Unit {
+        if (let Some(expr) <- (node as ExclaveExpr)) {
+            AST_NULLPTR_CHECK(this, node, expr.body, "expr->body")
+        }
+    }
+
+    private func CheckInlineAsmExpr(node: Node): Unit {
+        if (let Some(expr) <- (node as InlineAsmExpr) && expr.templates.size != expr.templatePositions.size) {
+            CollectInfo(node, "expr->templatePositions")
+        }
+    }
+
+    private func CheckGlobalAsmDecl(node: Node): Unit {
+        if (let Some(decl) <- (node as GlobalAsmDecl) && decl.templates.size != decl.templatePositions.size) {
+            CollectInfo(node, "decl->templatePositions")
+        }
     }
 
     public func CheckAST(node: Node): Unit {
@@ -201,7 +224,7 @@ public class ASTChecker {
         for (pkg in pkgs) {
             CheckAST(pkg)
         }
-        if (!checkInfoSet.isEmpty()) {
+        if (HasErrors()) {
             for (checkInfo in checkInfoSet) {
                 eprintln(checkInfo)
             }
@@ -238,7 +261,7 @@ public class ASTChecker {
         for (pkg in pkgs) {
             CheckBeginEnd(pkg)
         }
-        if (!checkInfoSet.isEmpty()) {
+        if (HasErrors()) {
             for (filePath in checkInfoSet) {
                 eprintln(filePath)
             }

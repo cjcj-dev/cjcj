@@ -2276,10 +2276,10 @@ public class Lexer {
         return false
     }
 
-    private func ScanInterpolationStringLiteralHoleBalancedTextString(): Bool {
+    private func ScanInterpolationStringLiteralHoleBalancedTextString(allowNewline: Bool): Bool {
         CJC_ASSERT(currentChar == Int64(b'\'') || currentChar == Int64(b'"'))
         if (getNextChar(0) == UInt8(currentChar) && getNextChar(1) == UInt8(currentChar)) {
-            return ScanMultiLineString(pCurrent, needStringParts: false)[1]
+            return ScanMultiLineString(pCurrent, needStringParts: false, allowNewline: allowNewline)[1]
         }
         return ScanStringOrJString(pCurrent, needStringParts: false)[1]
     }
@@ -2292,7 +2292,7 @@ public class Lexer {
                     return false
                 }
             } else if (isQuote(currentChar)) {
-                if (!ScanInterpolationStringLiteralHoleBalancedTextString()) {
+                if (!ScanInterpolationStringLiteralHoleBalancedTextString(allowNewline)) {
                     return false
                 }
             } else if (currentChar == Int64(b'#') &&
@@ -2341,7 +2341,8 @@ public class Lexer {
         return (begin, if (closeBrace) { 1 } else { 0 })
     }
 
-    private func ScanMultiLineString(pStart: Int64, needStringParts!: Bool = true): (ScannedToken, Bool) {
+    private func ScanMultiLineString(pStart: Int64, needStringParts!: Bool = true,
+        allowNewline!: Bool = true): (ScannedToken, Bool) {
         var res = true
         let stringParts = ArrayList<StringPart>()
         stringStarts.add((pCurrent, true))
@@ -2351,6 +2352,11 @@ public class Lexer {
         var beginOffset: Int64 = 3
         let terminatorLength = Int64(GetLineTerminatorLength(bytes, pNext))
         if (terminatorLength > 0) {
+            // Consume the nested literal for recovery so its closer is not parsed as a new opener.
+            if (!allowNewline && success) {
+                DiagUnterminatedSingleLineString(pStart, false, false)
+                success = false
+            }
             beginOffset += terminatorLength
         } else if (success) {
             let builder = diag.DiagnoseRefactor(DiagKindRefactor.lex_multiline_string_start_from_newline, GetPos(pNext))

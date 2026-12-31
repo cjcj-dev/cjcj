@@ -537,10 +537,11 @@ public class ArenaAnnotationChecker {
         let metadata = pkg.wireMetadata
         for ((id, extra) in metadata.defs) {
             if (!extra.annotationFlag) { continue }
+            let span = extra.annotationTargets ?? continue
             let declared = HashSet<String>()
-            if (extra.annotationTargets.len != 0) { pkg.EnsureGlobalUses(jobs: jobs) }
-            for (i in 0..extra.annotationTargets.len) {
-                declared.add(CalculateTarget(types.DeclarationIdAt(extra.annotationTargets, i)))
+            if (span.len != 0) { pkg.EnsureGlobalUses(jobs: jobs) }
+            for (i in 0..span.len) {
+                declared.add(CalculateTarget(types.DeclarationIdAt(span, i)))
             }
             targets[types.ReadString(types.ReadDefinition(id).sourceName)] = declared
         }
@@ -588,8 +589,8 @@ public class ArenaAnnotationChecker {
     private func Check(info: AnnoInfo, target: String): Unit {
         for (annotation in info.GetCustomAnnoInstances()) {
             let name = annotation.GetAnnoClassName()
-            let allowed = targets.get(name).getOrThrow()
-            if (allowed.isEmpty() || allowed.contains(target)) { continue }
+            let allowed = targets.get(name) ?? continue
+            if (allowed.contains(target)) { continue }
             let subject = match (target) {
                 case "Type" => "type"
                 case "Extension" => "extend"

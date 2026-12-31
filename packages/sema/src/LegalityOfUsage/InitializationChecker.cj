@@ -2401,8 +2401,9 @@ public class InitializationChecker {
             // not. Irrefutable patterns have no mismatch edge.
             var irrefutable = false
             for (pattern in matchCase.patterns) {
-                if (pattern.astKind == ASTKind.WILDCARD_PATTERN || pattern.astKind == ASTKind.VAR_PATTERN) {
+                if (IsIrrefutablePattern(pattern)) {
                     irrefutable = true
+                    break
                 }
             }
             nextCase = if (irrefutable) { guard.onFalse } else { MergeFlow(nextCase, guard.onFalse) }

@@ -79,7 +79,7 @@ func ConditionSupportsOp(conditionStr: String, op: TokenKind): Bool {
             return ops.contains(op)
         }
     }
-    return true
+    return IsJudgeBinaryExpr(op)
 }
 
 func ConditionSupportsValue(conditionStr: String, right: String): Bool {

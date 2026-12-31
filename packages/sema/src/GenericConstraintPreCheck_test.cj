@@ -50,6 +50,19 @@ private func RunPreCheckAssumptions(source: String): (Package, GenericConstraint
 @Test
 public class GenericConstraintPreCheckTest {
     @TestCase
+    public func syntheticConstrainedArgumentDoesNotBlameEqualWrittenArgument(): Unit {
+        let tm = TypeManager()
+        let params = ArrayList<Ty>([tm.GetGenericsTy(GenericParamDecl()), tm.GetGenericsTy(GenericParamDecl())])
+        let site = RefType("Box")
+        let args = ArrayList<Type>([RefType("Bool"), RefType("Bool")])
+        for (arg in args) { arg.SetTy(TypeManager.GetBoolTy()) }
+        @Expect(refEq(getGenericConstraintDiagNode(site, args, params, params[1]), args[1]))
+        args[1].EnableAttr(Attribute.COMPILER_ADD)
+        @Expect(refEq(getGenericConstraintDiagNode(site, args, params, params[1]), site))
+        @Expect(refEq(getGenericConstraintDiagNode(site, args, params, params[0]), args[0]))
+    }
+
+    @TestCase
     public func extendWithWhereConstraintHasPopulatedSyntheticIdentifierAndNoSpuriousError(): Unit {
         let source = """
 interface A {}

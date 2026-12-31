@@ -840,7 +840,9 @@ private class ArenaWireDecoder {
                 let cls = PackageFormat_ClassDef(data, pos)
                 row.isInterface = !cls.GetIsClass()
                 extra.annotationFlag = cls.GetField(CHIRFB_CLASS_DEF_VT_ISANNOTATION, false)
-                extra.annotationTargets = types.StoreDeclarationIds(WireIds(cls.GetAnnotationTargets()).map({ v => G(v) }))
+                if (let Some(targets) <- cls.GetAnnotationTargets()) {
+                    extra.annotationTargets = Some(types.StoreDeclarationIds(WireIds(targets).map({ v => G(v) })))
+                }
                 let sup = cls.GetSuperClass()
                 row.superClass = OptionalType(sup)
                 if (sup != 0) {

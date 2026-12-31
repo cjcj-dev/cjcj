@@ -17,13 +17,14 @@ private class FieldReorderFixture {
     }
 
     func Record(name: String, members!: Option<Array<ArenaTypeRef>> = None,
-        visibility!: Attribute = Attribute.PRIVATE, cStruct!: Bool = false,
+        visibility!: Attribute = Attribute.PRIVATE, cStruct!: Bool = false, packed!: Bool = false,
         generic!: Bool = false, ffi!: Bool = false, alignment!: Option<Int64> = None): ArenaTypeRef {
         let def = decls.CreateStructDef(decls.pkg.name, name)
         def.EnableAttr(visibility)
         if (ffi) { def.EnableAttr(Attribute.OBJ_C_FOREIGN) }
         var row = def.row
         row.isCStruct = cStruct
+        row.isPacked = packed
         if (let Some(value) <- alignment) {
             row.hasAlignment = true
             row.alignment = value
@@ -335,6 +336,28 @@ class FieldReorderLayoutTest {
     }
 
     @TestCase
+    func debugMembersRespectPackingAndTupleFieldAlignment(): Unit {
+        let f = FieldReorderFixture()
+        let packed = f.Record("Packed", members: [f.fields[0], f.fields[1]], cStruct: true, packed: true)
+        let tuple = f.decls.GetTupleTy(ArrayList<ArenaTypeRef>([f.fields[0], f.fields[1]]))
+        let globals = [("record", packed), ("pair", tuple)].map({ pair =>
+            f.decls.CreateGlobalVar(f.decls.GetRefTy(pair[1]), pair[0], srcCodeIdentifier: pair[0])
+        })
+        f.WithModule({ module =>
+            for (global in globals) { module.GetDIBuilder().getOrThrow().CreateGlobalVar(global) }
+            module.FinalizeDebugInfo()
+            @Assert(module.Verify())
+            let lines = module.GetLLVMModule().getOrThrow().PrintToString().split("\n")
+            let member = { name: String =>
+                lines.filter({ line => line.contains("DW_TAG_member, name: \"" + name + "\"") }).toArray()[0]
+            }
+            @Expect(member("b").contains("align: 8, offset: 8"))
+            @Expect(member("_0").contains("align: 8"))
+            @Expect(member("_1").contains("align: 64, offset: 64"))
+        }, debug: true)
+    }
+
+    @TestCase
     func debugMembersUseLogicalNamesAndPhysicalOffsets(): Unit {
         let f = FieldReorderFixture()
         let padded = f.Record("Padded")
@@ -347,6 +370,10 @@ class FieldReorderLayoutTest {
             let member = { name: String =>
                 lines.filter({ line => line.contains("DW_TAG_member, name: \"" + name + "\"") }).toArray()[0]
             }
+            @Expect(lines.any({ line => line.contains("DW_TAG_structure_type") && line.contains("Padded") &&
+                line.contains("size: 128, align: 64") }))
+            @Expect(member("a").contains("align: 8"))
+            @Expect(member("b").contains("align: 64"))
             @Expect(member("a").contains("offset: 64"))
             @Expect(member("b").contains("size: 64") && !member("b").contains("offset:"))
             @Expect(member("c").contains("offset: 72"))

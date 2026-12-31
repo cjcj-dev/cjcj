@@ -8,8 +8,10 @@ import std.collection.*
 // the self-hosted text format to that executable can crash it before dispatch.
 private type WorkerVector = Vector<Offset<Any>>
 
-private func positionBytes(pos: Position): ArrayList<UInt8> {
-    return MacroMsgFormat_Position.Position(UInt32(pos.fileID), Int32(pos.line), Int32(pos.column))
+func positionBytes(pos: Position): ArrayList<UInt8> {
+    let bytes = ArrayList<UInt8>(12)
+    appendPosition(bytes, pos.fileID, pos.line, pos.column)
+    return bytes
 }
 
 private func workerPosition(pos: MacroMsgFormat_Position): Position {

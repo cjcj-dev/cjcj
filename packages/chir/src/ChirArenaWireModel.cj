@@ -94,14 +94,15 @@ struct WireDeclExtra {
     var originalGenerics = ArenaSpan()
     var hostFunc: FuncId = ARENA_INVALID_ID
     var hostParam: ValId = ARENA_INVALID_ID
-    var annotationTargets = ArenaSpan()
+    // None allows every site. A present empty list allows none.
+    var annotationTargets: Option<ArenaSpan> = None
     var annotationFlag = false
 
     func IsEmpty(): Bool {
         loc == 0 && factory == ARENA_INVALID_ID && instances.len == 0 && features.len == 0 &&
             annotations.len == 0 && localCounter == 0 && blockCounter == 0 && groupCounter == 0 &&
             originalName == ARENA_INVALID_ID && originalSig == ARENA_INVALID_ID && originalGenerics.len == 0 &&
-            hostFunc == ARENA_INVALID_ID && hostParam == ARENA_INVALID_ID && annotationTargets.len == 0 && !annotationFlag
+            hostFunc == ARENA_INVALID_ID && hostParam == ARENA_INVALID_ID && annotationTargets.isNone() && !annotationFlag
     }
 }
 

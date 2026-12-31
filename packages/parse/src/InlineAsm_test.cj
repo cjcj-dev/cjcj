@@ -18,6 +18,30 @@ private func parseAsmFile(source: String): (File, DiagnosticEngine) {
 @Test
 public class InlineAsmParseTest {
     @TestCase
+    func checkerValidatesExclaveBodyAndAsmTemplatePositions(): Unit {
+        let exclave = ExclaveExpr()
+        let inlineAsm = InlineAsmExpr()
+        let globalAsm = GlobalAsmDecl()
+        inlineAsm.templates.add("nop")
+        globalAsm.templates.add("nop")
+        let nodes: Array<Node> = [exclave, inlineAsm, globalAsm]
+        for (node in nodes) {
+            node.curFile = Some(File())
+            let checker = ASTChecker()
+            checker.CheckAST(node)
+            @Expect(checker.HasErrors())
+        }
+        let body = Block()
+        body.curFile = exclave.curFile
+        exclave.body = Some(body)
+        inlineAsm.templatePositions.add(Position(1, 1))
+        globalAsm.templatePositions.add(Position(2, 1))
+        let checker = ASTChecker()
+        for (node in nodes) { checker.CheckAST(node) }
+        @Expect(!checker.HasErrors())
+    }
+
+    @TestCase
     func bodyHashDistinguishesEqualWidthAsmOperands(): Unit {
         let source = """
 func leaf(x: Int64): Int64 {

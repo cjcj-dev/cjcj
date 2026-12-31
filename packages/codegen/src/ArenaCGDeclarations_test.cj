@@ -1314,6 +1314,29 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func packedEnumConstructorTypeInfoMatchesRelatedType(): Unit {
+        let f = DeclarationFixture()
+        let payload = f.EnumCase("Payload", true, [[f.Ty(TypeKind.TYPE_UINT8), f.Ty(TypeKind.TYPE_INT64)], []])
+        let (decls, module) = FixtureModule(f.pkg)
+        try {
+            let ty = decls.GetEnums()[0].GetType().getOrThrow()
+            @Expect(module.ResolveType(payload).GetSize().getOrThrow(), 13)
+            let ti = module.GetOrCreateEnumCtorTIOrTT(ty, 0)
+            let values = unsafe { LLVMGetInitializer(ti) }
+            @Assert(!values.isNull())
+            let size = unsafe { LLVMGetOperand(values, UInt32(TypeInfoLayout.instanceSizeIndex)) }
+            @Expect(unsafe { LLVMConstIntGetZExtValue(size) }, 13u64)
+            let offsets = unsafe { LLVMGetOperand(values, UInt32(TypeInfoLayout.fieldOffsetsIndex)) }
+            @Expect(ValueText(offsets).contains("[i32 0, i32 4, i32 5]"))
+            let md = LLVMGetGlobalMetadata(module.GetLLVMContext(), ti, GC_TYPE_META_NAME).getOrThrow()
+            let layout = LLVMGetLayoutMetadataType(md).getOrThrow()
+            @Expect(module.GetTypeSize(layout), 13u64)
+            @Expect(module.GetABITypeAlignment(layout), 1u32)
+            @Expect(module.GetOffsetOfElement(layout, 2u32), 5u64)
+        } finally { module.Clear() }
+    }
+
+    @TestCase
     func enumStorageMatchesSyncedConstructors(): Unit {
         let f = DeclarationFixture()
         let byte = f.Ty(TypeKind.TYPE_UINT8)

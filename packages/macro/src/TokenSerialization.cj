@@ -16,9 +16,16 @@ private func appendUInt32(out: ArrayList<UInt8>, value: UInt32): Unit {
     out.add(UInt8((UInt64(value) >> 24) & 0xff))
 }
 
+// AST nodes, worker messages and native token streams share this 12-byte wire layout.
 @OverflowWrapping
-private func appendInt32(out: ArrayList<UInt8>, value: Int64): Unit {
-    appendUInt32(out, UInt32(value))
+func appendPosition(out: ArrayList<UInt8>, file: UInt64, line: Int64, column: Int64): Unit {
+    if (file > UInt64(UInt32.Max) || line < Int64(Int32.Min) || line > Int64(Int32.Max) ||
+        column < Int64(Int32.Min) || column > Int64(Int32.Max)) {
+        throw IllegalArgumentException("macro position exceeds the wire format")
+    }
+    appendUInt32(out, UInt32(file))
+    appendUInt32(out, UInt32(line))
+    appendUInt32(out, UInt32(column))
 }
 
 private func readUInt16(bytes: ArrayList<UInt8>, cursor: Box<Int64>): UInt16 {
@@ -114,14 +121,13 @@ public class TokenSerialization {
                 out.add(byte)
             }
             let begin = token.Begin()
-            appendUInt32(out, UInt32(begin.fileID))
-            appendInt32(out, begin.line)
             var column = begin.column
             let escapes = GetEscapeTokenKinds()
-            if (ContainsTokenKind(escapes, token.kind) && column + 1 + token.Value().size == token.End().column) {
+            if (ContainsTokenKind(escapes, token.kind) && column <= Int64(Int32.Max) &&
+                column + 1 + token.Value().size == token.End().column) {
                 column++
             }
-            appendInt32(out, column)
+            appendPosition(out, begin.fileID, begin.line, column)
             appendUInt16(out, if (token.isSingleQuote) { 1u16 } else { 0u16 })
             if (token.kind == TokenKind.MULTILINE_RAW_STRING) {
                 appendUInt16(out, UInt16(token.delimiterNum))

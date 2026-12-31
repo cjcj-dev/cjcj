@@ -1621,7 +1621,7 @@ public class ArenaAST2CHIR {
         }
         let anno = annotation.getOrThrow()
         if (anno.args.isEmpty()) {
-            extra.annotationTargets = ArenaSpan()
+            extra.annotationTargets = None
         } else {
             let children = (anno.args[0].expr.getOrThrow() as AstArrayLit).getOrThrow().children
             let vars = ArrayList<GlobalId>()
@@ -1633,7 +1633,7 @@ public class ArenaAST2CHIR {
                 initFuncsForConstVar.add(initFunc)
                 annotationTargets.add((globalVar, children[index]))
             }
-            extra.annotationTargets = types.StoreDeclarationIds(vars.toArray())
+            extra.annotationTargets = Some(types.StoreDeclarationIds(vars.toArray()))
         }
         arena.wireMetadata.defs[customTypeDef] = extra
     }

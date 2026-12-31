@@ -283,14 +283,12 @@ private func GetRealTarget(typeManager: TypeManager, expr: Expr, target: Option<
     return Some(targets[0])
 }
 
-public func getGenericConstraintDiagNode(checkNode: Node, typeNodes: ArrayList<Type>, instTy: Ty): Node {
-    for (typeNode in typeNodes) {
-        if (!typeNode.TestAttr(Attribute.COMPILER_ADD)) {
-            if (let Some(typeNodeTy) <- typeNode.GetTy()) {
-                if (SameTy(typeNodeTy, instTy)) {
-                    return typeNode
-                }
-            }
+// Match the constrained formal before substitution. Several written arguments can have the same type.
+public func getGenericConstraintDiagNode(checkNode: Node, typeNodes: ArrayList<Type>,
+    genericParams: ArrayList<Ty>, constrained: Ty): Node {
+    for (i in 0..genericParams.size) {
+        if (SameTy(genericParams[i], constrained) && i < typeNodes.size && !typeNodes[i].TestAttr(Attribute.COMPILER_ADD)) {
+            return typeNodes[i]
         }
     }
     return checkNode
@@ -844,7 +842,8 @@ extend TypeCheckerImpl {
             if (!Ty.IsTyCorrect(refType.GetTy())) {
                 return false
             }
-            let instTy = typeManager.GetInstantiatedTy(refType.GetTy().getOrThrow(), instantiateMap)
+            let refTy = refType.GetTy().getOrThrow()
+            let instTy = typeManager.GetInstantiatedTy(refTy, instantiateMap)
             if (!Ty.IsTyCorrect(instTy)) {
                 return false
             }
@@ -865,7 +864,7 @@ extend TypeCheckerImpl {
                 if (!typeManager.IsSubtype(instTy, upperBoundTy, implicitBoxed: true, allowOptionBox: false) ||
                     sameTyButCType) {
                     if (let Some(declTy) <- decl.GetTy()) {
-                        let diagNode = getGenericConstraintDiagNode(checkNode, typeNodes, instTy)
+                        let diagNode = getGenericConstraintDiagNode(checkNode, typeNodes, genericParams, refTy)
                         if (let Some(diagEngine) <- diag) {
                             let builder = DiagnoseRefactor(diagEngine,
                                 BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,

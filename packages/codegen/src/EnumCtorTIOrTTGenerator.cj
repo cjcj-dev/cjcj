@@ -143,7 +143,7 @@ public class EnumCtorTIOrTTGenerator {
         let fieldsTypes = layout.fieldTypes
         let fields = Array<ChirTypeId>(fieldsTypes.size, { i => cgMod.ArenaTypeId(fieldsTypes[i]) })
         let layoutType = if (cgEnumType.IsOptionLikeStructNiche()) { cgEnumType.GetLayoutType() }
-            else { GetLLVMStructType(cgMod, fieldsTypes, GetClassObjLayoutName(className)) }
+            else { ConstructorLayoutType(fieldsTypes, className) }
         let typeInfoVec = ArrayList<LLVMValueRef>(Array<LLVMValueRef>(TypeInfoLayout.FieldCount, { _: Int64 => LLVMNullValue() }))
         typeInfoVec[TypeInfoLayout.typeInfoNameIndex] = cgMod.GenerateTypeNameConstantString(className, false)
         typeInfoVec[TypeInfoLayout.typeIndex] = unsafe { LLVMConstInt(i8Ty, UG_COMMON_ENUM_KIND, 0) }
@@ -272,12 +272,17 @@ public class EnumCtorTIOrTTGenerator {
         }
     }
 
+    private func ConstructorLayoutType(fields: ArrayList<ArenaTypeRef>, className: String): LLVMTypeRef {
+        let packed = cgMod.GetArenaCGType(chirEnumType).HasPackedEnumConstructors()
+        return GetLLVMStructType(cgMod, fields, GetClassObjLayoutName(className), packed: packed)
+    }
+
     private func ComputeLLVMLayout(fields: ArrayList<ArenaTypeRef>, tiName: String, className: String): EnumCtorLayout {
         let layout = EnumCtorLayout()
         for (field in fields) {
             layout.fieldTypes.add(field)
         }
-        let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
+        let layoutType = ConstructorLayoutType(layout.fieldTypes, className)
         layout.size = UInt32(cgMod.GetTypeSize(layoutType))
         layout.align = UInt32(cgMod.GetABITypeAlignment(layoutType))
         layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
@@ -302,7 +307,7 @@ public class EnumCtorTIOrTTGenerator {
         layout.size = 0u32
         layout.align = 1u32
         layout.fieldTypes = paramTypes
-        let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
+        let layoutType = ConstructorLayoutType(layout.fieldTypes, className)
         layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
         return layout
     }
@@ -331,8 +336,6 @@ public class EnumCtorTIOrTTGenerator {
 
     private func GenLayoutForStructure(cgEnumType: ArenaCGType, paramTypes: ArrayList<ArenaTypeRef>, tiName: String,
         className: String): EnumCtorLayout {
-        let layout = EnumCtorLayout()
-        let i32Ty = unsafe { LLVMInt32TypeInContext(cgMod.GetLLVMContext().raw) }
         let fields = ArrayList<ArenaTypeRef>()
         if (cgEnumType.IsOptionLikeNonRef()) {
             fields.add(cgCtx.declarations.GetBoolTy())
@@ -347,39 +350,8 @@ public class EnumCtorTIOrTTGenerator {
                 fields.add(paramType)
             }
         }
-        if (!cgEnumType.IsAllAssociatedValuesAreNonRef()) {
-            return ComputeLLVMLayout(fields, tiName, className)
-        }
-        for (field in fields) {
-            layout.fieldTypes.add(field)
-        }
-        let nonRefLayout = ArenaCGType.ComputeAssociatedNonRefLayout(cgMod, layout.fieldTypes)
-        if (ArenaCGType.NeedAndroidArm32AlignedEnumLayout(cgCtx.GetCompileOptions().target)) {
-            layout.size = nonRefLayout.size
-        }
-        layout.align = nonRefLayout.align
-        let offsets = ArrayList<LLVMValueRef>()
-        var idx: Int64 = 0
-        while (idx < layout.fieldTypes.size) {
-            offsets.add(unsafe { LLVMConstInt(i32Ty, UInt64(nonRefLayout.offsets[idx]), 0) })
-            idx++
-        }
-        let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
-        if (unsafe { LLVMCountStructElementTypes(layoutType) } == 0u32) {
-            layout.offsets = unsafe { LLVMConstNull(LLVMPointerType(i32Ty, 0u32)) }
-        } else {
-            let i32ArrType = unsafe { LLVMArrayType(i32Ty, UInt32(layout.fieldTypes.size)) }
-            let typeInfoOfFields = GetOrInsertCodeGenGlobal(cgMod, tiName + ".offsets", i32ArrType)
-            unsafe {
-                LLVMSetInitializer(typeInfoOfFields, TypeInfoConstArray(i32Ty, offsets))
-                LLVMSetLinkage(typeInfoOfFields, LLVMLinkageValue(LLVMLinkage.Private))
-                LLVMSetUnnamedAddress(typeInfoOfFields, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
-                LLVMSetGlobalConstant(typeInfoOfFields, 1)
-            }
-            addAttribute(typeInfoOfFields, CJTI_OFFSETS_ATTR)
-            layout.offsets = unsafe { LLVMConstBitCast(typeInfoOfFields, LLVMPointerType(i32Ty, 0u32)) }
-        }
-        return layout
+        // Derive offsets, instance size and RelatedType from the same constructor storage.
+        return ComputeLLVMLayout(fields, tiName, className)
     }
 }
 

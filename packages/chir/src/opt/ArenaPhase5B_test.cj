@@ -107,10 +107,10 @@ private class Phase5BFixture {
         return extra
     }
 
-    func Targets(id: DefId, targets: Array<GlobalId>): Unit {
+    func Targets(id: DefId, targets: Option<Array<GlobalId>>): Unit {
         var extra = WireDeclExtra()
         extra.annotationFlag = true
-        extra.annotationTargets = c.StoreDeclarationIds(targets)
+        extra.annotationTargets = targets.map({ ids => c.StoreDeclarationIds(ids) })
         pkg.wireMetadata.defs[id] = extra
     }
 
@@ -2713,16 +2713,31 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func annotationsAcceptUnrestrictedCustomTargets(): Unit {
+    public func annotationTargetPresenceSurvivesRoundTrip(): Unit {
+        for (specified in [false, true]) {
+            CheckAnnotationTargetPresence(specified)
+        }
+    }
+
+    private func CheckAnnotationTargetPresence(specified: Bool): Unit {
         let f = Phase5BFixture()
         let annotation = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Allowed", source: "Allowed")
         f.b.SetNominalType(annotation, f.c.GetClassTy(annotation, []))
-        f.Targets(annotation, [])
+        f.Targets(annotation, if (specified) { Some(Array<GlobalId>()) } else { None })
         let (fn, entry) = f.Define("annotated")
-        f.pkg.wireMetadata.funcs[fn.id] = f.Instance("Allowed")
+        let sources = BasicSourceManager()
+        let path = "annotation_targets.cj"
+        let file = UInt32(sources.AddSource(path, "@Allowed func annotated() {}"))
+        let loc = DebugLocation(path, file, Position(1, 1), Position(1, 9))
+        f.pkg.wireMetadata.funcs[fn.id] = f.Instance("Allowed", loc: loc)
         f.Exit(entry)
         let pkg = f.Finish()
-        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(), true)
+        let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))
+        for (current in [pkg, decoded]) {
+            let diag = BasicDiagnosticEngine()
+            diag.SetSourceManager(sources)
+            @Expect(ArenaAnnotationChecker(current, diag).Run(), !specified)
+        }
         Phase5BBody(pkg, fn).Freeze(verify: true)
     }
 

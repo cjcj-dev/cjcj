@@ -1,11 +1,22 @@
 package cjcj::conditional_compilation
 
+import cjcj::ast.TokenKind
 import cjcj::option.{EnvironmentType, GlobalOptions, OSType}
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class ConditionalCompilationTablesTest {
+    @TestCase
+    func onlyCompilerVersionsSupportOrdering(): Unit {
+        for (op in [TokenKind.GT, TokenKind.GE, TokenKind.LT, TokenKind.LE]) {
+            @Expect(!ConditionSupportsOp("feature", op))
+            @Expect(ConditionSupportsOp(CJC_VERSION_STR, op))
+        }
+        @Expect(ConditionSupportsOp("feature", TokenKind.EQUAL))
+        @Expect(ConditionSupportsOp("feature", TokenKind.NOTEQ))
+    }
+
     @TestCase
     func mobileAliasesPreserveLinuxKernelConditions(): Unit {
         for ((env, name) in [(EnvironmentType.ANDROID, "Android"), (EnvironmentType.OHOS, "OHOS")]) {

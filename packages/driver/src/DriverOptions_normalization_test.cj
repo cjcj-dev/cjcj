@@ -2,7 +2,7 @@ package cjcj::driver
 
 import cjcj::option.*
 import cjcj::frontend.DiagnosticEngine
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashMap}
 import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -26,6 +26,20 @@ class DriverOptionsNormalizationTest {
                 @Expect(DriverFrontendOptions(driver).objCacheDir, "from-cli")
             }
         }
+    }
+
+    @TestCase
+    func deferredToolArgumentsKeepIndependentConditions(): Unit {
+        let tool = Tool("link", ToolType.BACKEND, HashMap<String, String>())
+        let enabled = [false, false]
+        tool.AppendArgIfAtExecution("first", { => enabled[0] })
+        tool.AppendArg("middle")
+        tool.AppendArgIfAtExecution("last", { => enabled[1] })
+        @Expect(tool.GetFullArgs(), ["link", "middle"])
+        enabled[0] = true
+        @Expect(tool.GetFullArgs(), ["link", "first", "middle"])
+        enabled[1] = true
+        @Expect(tool.GetFullArgs(), ["link", "first", "middle", "last"])
     }
 
     @TestCase

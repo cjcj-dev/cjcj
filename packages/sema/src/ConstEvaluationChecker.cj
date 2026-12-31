@@ -931,30 +931,29 @@ public class ConstEvaluationChecker {
         return result
     }
 
+    private func IsConstructorField(expr: Expr): Bool {
+        if (!inInit) { return false }
+        let field = UnwrapParenExpr(expr)
+        let target = field.GetTarget() ?? return false
+        if (!ContainsConstDecl(structOrClassMembers, target)) { return false }
+        // The declaration is shared by all instances. Only this instance is being initialized.
+        if (let Some(member) <- (field as MemberAccess)) {
+            let receiver = GetThisOrSuper(member.baseExpr) ?? return false
+            return receiver.isThis
+        }
+        return field is RefExpr
+    }
+
     private func ChkAssignExpr(assign: AssignExpr, isWeak: Bool): Bool {
-        if (inInit) {
-            if (let Some(left) <- assign.leftValue) {
-                if (let Some(target) <- left.GetTarget()) {
-                    if (ContainsConstDecl(structOrClassMembers, target)) {
-                        if (let Some(value) <- assign.rightExpr) { return CheckConstOperand(value, left.GetTy(), isWeak) }
-                    }
-                }
-            }
+        if (let Some(left) <- assign.leftValue && IsConstructorField(left) && let Some(value) <- assign.rightExpr) {
+            return CheckConstOperand(value, left.GetTy(), isWeak)
         }
         DiagExpectConstExpr(diag, assign, isWeak)
         return false
     }
 
     private func ChkIncOrDecExpr(incOrDec: IncOrDecExpr): Bool {
-        if (inInit) {
-            if (let Some(inner) <- incOrDec.expr) {
-                if (let Some(target) <- inner.GetTarget()) {
-                    if (ContainsConstDecl(structOrClassMembers, target)) {
-                        return true
-                    }
-                }
-            }
-        }
+        if (let Some(inner) <- incOrDec.expr && IsConstructorField(inner)) { return true }
         DiagExpectConstExpr(diag, incOrDec, true)
         return false
     }

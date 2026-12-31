@@ -388,10 +388,7 @@ public class ConditionalCompilation {
         match (expr.op) {
             case TokenKind.EQUAL => return left == right
             case TokenKind.NOTEQ => return left != right
-            case TokenKind.GT => return left > right
-            case TokenKind.LT => return left < right
-            case TokenKind.GE => return left >= right
-            case _ => return left <= right
+            case _ => return false
         }
     }
 

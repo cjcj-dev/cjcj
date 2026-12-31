@@ -66,7 +66,7 @@ public class MacroExpandExpr <: Expr {
     }
 
     public func GetLambda(i: Int64): Option<LambdaExpr> {
-        if (invocation.IsIfAvailable() && invocation.nodes.size > i) {
+        if (invocation.IsIfAvailable() && i >= 0 && i < invocation.nodes.size - 1) {
             return invocation.nodes[i + 1] as LambdaExpr
         }
         return None

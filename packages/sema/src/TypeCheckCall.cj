@@ -3376,7 +3376,7 @@ private func CheckGenericDeclInstantiation(typeManager: TypeManager, diag: Optio
                 implicitBoxed: true, allowOptionBox: false) || sameTyButCType) {
                 if (let Some(diagValue) <- diag) {
                     let diagNode = match (typeNodes) {
-                        case Some(nodes) => getGenericConstraintDiagNode(checkNode, nodes, instTy)
+                        case Some(nodes) => getGenericConstraintDiagNode(checkNode, nodes, genericParams, refTy)
                         case None => checkNode
                     }
                     let declTy = decl.GetTy() ?? TypeManager.GetInvalidTy()

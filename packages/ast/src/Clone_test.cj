@@ -8,6 +8,23 @@ import cjcj::lex.*
 @Test
 class CloneTest {
     @TestCase
+    func ifAvailableLambdaIndexSkipsNamedArgument(): Unit {
+        let expr = MacroExpandExpr()
+        expr.invocation.macroCallDiagInfo.fullName = "IfAvailable"
+        expr.invocation.nodes.add(FuncArg())
+        @Expect(expr.GetLambda(0).isNone())
+        let first = LambdaExpr()
+        let second = LambdaExpr()
+        expr.invocation.nodes.add(first)
+        expr.invocation.nodes.add(second)
+        @Expect(expr.GetLambda(-1).isNone())
+        @Expect(refEq(expr.GetLambda(0).getOrThrow(), first))
+        @Expect(refEq(expr.GetLambda(1).getOrThrow(), second))
+        @Expect(expr.GetLambda(2).isNone())
+        @Expect(expr.GetLambda(Int64.Max).isNone())
+    }
+
+    @TestCase
     func bodyWorkerClonesExpressionAndTypeIntoPrivateSyntax(): Unit {
         let ctx = ASTContext(Package("clone"))
         let expr = RefExpr()

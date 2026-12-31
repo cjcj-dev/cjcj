@@ -27,13 +27,8 @@ public class NodeWriter {
         this.nodePtr = nodePtr
     }
 
-    @OverflowWrapping
     public func FlatPosCreateHelper(pos: Position): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>()
-        appendU32LE(out, UInt32(pos.fileID))
-        appendU32LE(out, UInt32(Int32(pos.line)))
-        appendU32LE(out, UInt32(Int32(pos.column)))
-        return out
+        return positionBytes(pos)
     }
 
     public func CreatePositionVector(positions: ArrayList<Position>): FlatBufferOffset {

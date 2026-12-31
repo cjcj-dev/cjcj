@@ -262,7 +262,7 @@ public class Tool {
     private let argKinds: ArrayList<ArgKind> = ArrayList<ArgKind>()
     private let deferredArgMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let deferredDirArgs: ArrayList<DeferredDirArgs> = ArrayList<DeferredDirArgs>()
-    private var deferredCondition: Option<(Int64, () -> Bool)> = None
+    private let deferredConditions = HashMap<Int64, () -> Bool>()
     private var ldLibraryPath: String = ""
     private var internalAction: Option<() -> Bool> = None
     // Started by Job after this tool succeeds, inside the same command batch.
@@ -336,18 +336,18 @@ public class Tool {
 
     // Some linker options depend on files produced by earlier tool batches.
     internal func AppendArgIfAtExecution(arg: String, condition: () -> Bool): Unit {
-        deferredCondition = Some((args.size, condition))
+        deferredConditions[args.size] = condition
         AppendArg(arg)
     }
 
     private func ExpandArgs(): Array<String> {
-        if (deferredArgMap.isEmpty() && deferredCondition.isNone()) {
+        if (deferredArgMap.isEmpty() && deferredConditions.isEmpty()) {
             return args.toArray()
         }
         let expandedArgs = ArrayList<String>()
         var pos: Int64 = 0
         while (pos < args.size) {
-            if (let Some((index, condition)) <- deferredCondition && index == pos && !condition()) {
+            if (let Some(condition) <- deferredConditions.get(pos) && !condition()) {
                 pos++
                 continue
             }

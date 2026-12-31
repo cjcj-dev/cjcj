@@ -48,6 +48,94 @@ class ArenaPipelineCutoverTest {
         return instance
     }
 
+    private func CheckSource(source: String, expected: Array<(DiagKindRefactor, Int64, Int64)>,
+        category!: DiagCategory = DiagCategory.SEMA): Unit {
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, source)
+        try {
+            let engine = instance.diag.AsBasicDiagnosticEngine()
+            engine.SetIsEmitter(false)
+            if (category == DiagCategory.CHIR) {
+                // Inspect the category before the full pipeline emits and clears its diagnostics.
+                @Assert(instance.Compile(stage: CompileStage.MANGLING))
+                @Expect(instance.GenerateCHIRForPkg(instance.GetSourcePackages()[0]), expected.isEmpty())
+            } else {
+                @Expect(instance.Compile(stage: CompileStage.SEMA), expected.isEmpty())
+            }
+            let reports = engine.GetCategoryDiagnostic(category)
+            for ((kind, line, column) in expected) {
+                @Expect(reports.any({ report => report.rKind == kind && report.GetBegin().line == line &&
+                    (column == 0 || report.GetBegin().column == column) }))
+            }
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func constConstructorWritesRequireCurrentInstance(): Unit {
+        if (!RunChild("constConstructorWritesRequireCurrentInstance")) { return }
+        let source = """
+var globalCell = Cell()
+struct Cell {
+    var n: Int64
+    init() { n = 0 }
+    const init(k: Int64) {
+        this.n = k
+        globalCell.n = k
+        globalCell.n++
+    }
+}
+"""
+        CheckSource(source, [(DiagKindRefactor.sema_expect_const, 7, 0), (DiagKindRefactor.sema_expect_const, 8, 0)])
+        CheckSource(source.replace("globalCell.n", "this.n"), [])
+    }
+
+    @TestCase
+    func guardInitializesFallbackOnlyWhenTupleCannotMismatch(): Unit {
+        if (!RunChild("guardInitializesFallbackOnlyWhenTupleCannotMismatch")) { return }
+        let source = """
+func f(p: (Bool, (Bool, Bool)), b: Bool): Int64 {
+    let x: Int64
+    match (p) {
+        case (_, (_, _)) where (if (b) { x = 1; true } else { x = 2; false }) => x
+        case _ => x
+    }
+}
+"""
+        CheckSource(source, [])
+        CheckSource(source.replace("(_, _)", "(true, _)"), [(DiagKindRefactor.sema_used_before_initialization, 5, 19)])
+    }
+
+    @TestCase
+    func constraintDiagnosticUsesConstrainedParameterPosition(): Unit {
+        if (!RunChild("constraintDiagnosticUsesConstrainedParameterPosition")) { return }
+        CheckSource("""
+interface I {}
+class Box<A, B> where B <: I {}
+func f(a: Box<Int64, Int64>) { a }
+""", [(DiagKindRefactor.sema_generic_type_argument_not_match_constraint, 3, 22)])
+        CheckSource("""
+interface I {}
+func g<A,B>(x: A, y: B): B where B <: I { y }
+func f(){ g<Int64, Int64>(1, 2) }
+""", [(DiagKindRefactor.sema_generic_type_argument_not_match_constraint, 3, 20)])
+    }
+
+    @TestCase
+    func emptyAnnotationTargetsForbidAllSites(): Unit {
+        if (!RunChild("emptyAnnotationTargetsForbidAllSites")) { return }
+        let source = """
+@Annotation[target: []] public class Mark { public const init() {} }
+@Mark class C {}
+@Mark func f(): Unit {}
+"""
+        CheckSource(source, [(DiagKindRefactor.chir_annotation_not_applicable, 2, 0),
+            (DiagKindRefactor.chir_annotation_not_applicable, 3, 0)], category: DiagCategory.CHIR)
+        CheckSource(source.replace("[target: []]", ""), [], category: DiagCategory.CHIR)
+    }
+
     private func RunChild(name: String, checkOutput!: (String) -> Unit = { _ => () }): Bool {
         let childKey = "CJCJ_TEST_ARENA_PIPELINE_CHILD"
         if (getVariable(childKey) == Some(name)) { return true }

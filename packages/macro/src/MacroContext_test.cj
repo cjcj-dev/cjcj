@@ -7,6 +7,27 @@ import std.unittest.testmacro.*
 @Test
 class MacroContextTest {
     @TestCase
+    func macroPositionsCheckWireBoundsBeforeNarrowing(): Unit {
+        let writer = NodeWriter(MacroExpandExpr())
+        let low = Int64(Int32.Min)
+        let high = Int64(Int32.Max)
+        let file = UInt64(UInt32.Max)
+        let bytes = writer.FlatPosCreateHelper(Position(file, low, high))
+        @Assert(bytes.size, 12)
+        let value = MacroMsgFormat_Position(bytes.toArray(), 0)
+        @Expect(value.file_id(), UInt32.Max)
+        @Expect(value.line(), Int32.Min)
+        @Expect(value.column(), Int32.Max)
+        for (pos in [Position(file + 1, 0, 0), Position(1, low - 1, 0), Position(1, high + 1, 0),
+            Position(1, 0, low - 1), Position(1, 0, high + 1)]) {
+            @ExpectThrows[IllegalArgumentException](writer.FlatPosCreateHelper(pos))
+            @ExpectThrows[IllegalArgumentException](positionBytes(pos))
+            let tokens = ArrayList<Token>([Token(TokenKind.IDENTIFIER, "x", pos, pos)])
+            @ExpectThrows[IllegalArgumentException](TokenSerialization.GetTokensBytes(tokens))
+        }
+    }
+
+    @TestCase
     func qualifiedAnnotationSkipsArgumentsAndNewline(): Unit {
         let tokens = ArrayList<Token>([Token(TokenKind.AT, "@"), Token(TokenKind.IDENTIFIER, "a"),
             Token(TokenKind.DOT, "."), Token(TokenKind.IDENTIFIER, "b"), Token(TokenKind.DOT, "."),

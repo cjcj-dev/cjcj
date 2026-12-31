@@ -413,7 +413,7 @@ private class ArenaWireWriter {
                 })
                 (CHIRFB_CUSTOM_TYPE_DEF_ELEM_ENUM_DEF, CreateEnumDefDirect(b, base, Some(ctors), !row.isExhaustive))
             case 2 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_CLASS_DEF, CreateClassDefDirect(b, base, !row.isInterface, extra.annotationFlag,
-                if (extra.annotationFlag) { Some(Decl(extra.annotationTargets, { v => WireId(globals, v) })) } else { None }, superClass))
+                extra.annotationTargets.map({ span => Decl(span, { v => WireId(globals, v) }) }), superClass))
             case 3 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF, CreateExtendDefDirect(b, base, T(row.extendedType),
                 Some(Decl(row.genericParams, { t => T(t) }))))
             case _ => throw IllegalArgumentException("invalid arena definition kind")

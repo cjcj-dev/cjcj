@@ -816,6 +816,15 @@ public class DIBuilder {
         }
     }
 
+    private func AlignmentInBits(ty: LLVMTypeRef): UInt32 {
+        return cgMod.GetABITypeAlignment(ty) * 8u32
+    }
+
+    private func MemberAlignmentInBits(record: LLVMTypeRef, field: LLVMTypeRef): UInt32 {
+        if (unsafe { LLVMIsPackedStruct(record) } != 0) { return 8u32 }
+        return AlignmentInBits(field)
+    }
+
     private func GetTypeSize(llvmType: LLVMTypeRef): UInt64 {
         CJC_ASSERT(unsafe { LLVMTypeIsSized(llvmType) } != 0)
         return cgMod.GetTypeSizeInBits(llvmType)
@@ -831,7 +840,7 @@ public class DIBuilder {
 
     private func CreateUnitType(): LLVMMetadataRef {
         let llvmType = ArenaCGType.GetUnitCGType(cgMod).GetLLVMType()
-        let align = cgMod.GetABITypeAlignment(llvmType)
+        let align = AlignmentInBits(llvmType)
         return createStructType(compileUnit, "Unit", defaultFile, 0u32, 8u64, align, FlagZero,
             LLVMNullMetadata(), ArrayList<LLVMMetadataRef>(), 0u32, LLVMNullMetadata(), UNIT_TYPE_STR)
     }
@@ -948,7 +957,7 @@ public class DIBuilder {
         let bitInSize = GetSizeInBits(elemType)
         // layout is %ArrayBase, which is behind an object.
         let offset = (RuntimeLayout.ObjectHeaderSize + cgMod.GetOffsetOfElement(arrayLayout, 1u32)) * 8u64
-        let align = cgMod.GetABITypeAlignment(arrayLayout)
+        let align = MemberAlignmentInBits(arrayLayout, unsafe { LLVMStructGetTypeAtIndex(arrayLayout, 1u32) })
         elements.add(createMemberType(fwdDecl, "elements", defaultFile, 0u32, bitInSize, align, offset,
             FlagZero, elemType))
         let _ = replaceArrays(fwdDecl, getOrCreateArray(elements))
@@ -987,15 +996,16 @@ public class DIBuilder {
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         let totalSize = GetTypeSize(llvmType) + boxOffset
         var fwdDecl = createForwardStruct(scope, tupleTypeName, diFile, 0u32,
-            totalSize, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
+            totalSize, AlignmentInBits(llvmType), FlagZero, "$" + boxOffset.toString() + "_" + identifier)
         if (let Some(box) <- boxTy) {
             typeCache[box.id] = fwdDecl
         }
-        let align = cgMod.GetABITypeAlignment(llvmType)
         var idx: Int64 = 0
         for (ty in tupleTy.GetElementTypes()) {
             var elemType = GetOrCreateType(ty)
-            let bitInSize = GetTypeSize(unsafe { LLVMStructGetTypeAtIndex(llvmType, UInt32(idx)) })
+            let field = unsafe { LLVMStructGetTypeAtIndex(llvmType, UInt32(idx)) }
+            let bitInSize = GetTypeSize(field)
+            let align = MemberAlignmentInBits(llvmType, field)
             let offset = cgMod.GetOffsetOfElement(llvmType, UInt32(idx)) * 8u64 + boxOffset
             if (IsReferenceType(ty, cgMod)) {
                 elemType = CreatePointerType(elemType)
@@ -1132,7 +1142,7 @@ public class DIBuilder {
             }
             let bitInSize = GetTypeSize(cgElemType)
             let offset = cgMod.GetOffsetOfElement(classLayout, UInt32(elementIndex)) * 8u64 + 64u64
-            let align = cgMod.GetABITypeAlignment(classLayout)
+            let align = MemberAlignmentInBits(classLayout, cgElemType)
             let memberType = createMemberType(fwdDecl, member.name, diFile, member.loc.GetBeginPos().line,
                 bitInSize, align, offset, FlagZero, elemType)
             elements.add(memberType)
@@ -1343,7 +1353,7 @@ public class DIBuilder {
             return fwdDecl
         }
         let structSize = UInt64(cgStructType.GetSize().getOrThrow()) * 8u64
-        let structAlign = UInt32(cgStructType.GetAlign().getOrThrow())
+        let structAlign = UInt32(cgStructType.GetAlign().getOrThrow()) * 8u32
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             structSize + boxOffset, structAlign, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
@@ -1374,7 +1384,6 @@ public class DIBuilder {
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         let cgType = cgStructType.GetLLVMType()
-        let align = UInt32(cgStructType.GetAlign().getOrThrow())
         var idx: Int64 = 0
         for (member in structDef.GetAllInstanceVars()) {
             let elementTy = memberTys[idx]
@@ -1385,6 +1394,7 @@ public class DIBuilder {
             }
             let physical = cgStructType.layout.PhysicalFieldIndex(UInt32(idx))
             let cgElemType = unsafe { LLVMStructGetTypeAtIndex(cgType, physical) }
+            let align = MemberAlignmentInBits(cgType, cgElemType)
             let bitInSize = GetTypeSize(cgElemType)
             let offset = cgMod.GetOffsetOfElement(cgType, physical) * 8u64 + boxOffset
             elements.add(createMemberType(fwdDecl, member.name, diFile, 1u32, bitInSize, align, offset,
@@ -1583,73 +1593,29 @@ public class DIBuilder {
         let typeName = GenerateCustomTypeName(enumTy, needPkgPrefix: false)
         let cgType = cgMod.GetArenaCGType(enumTy)
         let fwdDecl = createForwardStruct(defPackage, "E3$" + typeName, diFile, position.GetBeginPos().line,
-            UInt64(cgType.GetUnionSize().getOrThrow() * 8) + 32u64, 0u32, FlagZero, "$" + enumTy.ToString())
+            UInt64(cgType.GetSize().getOrThrow()) * 8u64, UInt32(cgType.GetAlign().getOrThrow()) * 8u32,
+            FlagZero, "$" + enumTy.ToString())
         typeCache[enumTy.id] = fwdDecl
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         var fieldIdx: Int64 = 0
         for (ctor in enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)) {
             let enumLayer = ArrayList<LLVMMetadataRef>()
-            let size = 32u64
             let ctorName = GenerateCustomTypeName(enumTy, needPkgPrefix: false) + "_ctor_" + fieldIdx.toString()
             let paramTypes = ctor.funcType.getOrThrow().GetParamTypes()
-            if (paramTypes.isEmpty()) {
-                var subEnumType = createForwardStruct(defPackage, ctorName, diFile, 0u32,
-            size, 0u32, FlagZero, "")
-                enumLayer.add(createMemberType(subEnumType, "constructor", diFile, 0u32, size, 0u32,
-                    0u64, FlagZero, constructorType))
-                subEnumType = replaceArrays(subEnumType, getOrCreateArray(enumLayer))
-                enumMembers.add(createInheritance(fwdDecl, subEnumType, 0u64, 0u32, FlagZero))
-                fieldIdx++
-                continue
-            }
-            let useAndroidArm32Layout = ArenaCGType.NeedAndroidArm32AlignedEnumLayout(
-                cgMod.GetCGContext().GetCompileOptions().target)
-            var totalSize = 32u64
-            let sizeOfCtors = ArrayList<UInt64>()
-            sizeOfCtors.add(totalSize)
-            for (_ in paramTypes) { sizeOfCtors.add(0u64) }
-            let fields = ArrayList<ArenaTypeRef>()
-            var layout = AssociatedNonRefLayout()
-            if (useAndroidArm32Layout) {
-                fields.add(cgMod.GetCGContext().declarations.GetInt32Ty())
-                for (paramType in paramTypes) { fields.add(paramType) }
-                layout = ArenaCGType.ComputeAssociatedNonRefLayout(cgMod, fields)
-                totalSize = UInt64(layout.size) * 8u64
-            } else {
-                var argIndex: Int64 = 0
-                for (arg in paramTypes) {
-                    var argTy = GetOrCreateType(arg)
-                    if (IsReferenceType(arg, cgMod) || arg.IsRawArray()) {
-                        argTy = CreatePointerType(argTy)
-                    }
-                    let argSize = GetSizeInBits(argTy)
-                    sizeOfCtors[argIndex + 1] = argSize
-                    totalSize += argSize
-                    argIndex++
-                }
-            }
+            let layout = ArenaCGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, fieldIdx, paramTypes)
             var subEnumType = createForwardStruct(defPackage, ctorName, diFile, 0u32,
-            totalSize, 0u32, FlagZero, "")
-            enumLayer.add(createMemberType(subEnumType, "constructor", diFile, 0u32, size, 0u32,
-                0u64, FlagZero, constructorType))
-            var offsetIndex: Int64 = 1
-            var offset = 0u64
-            var argIndex: Int64 = 0
-            for (arg in paramTypes) {
+                GetTypeSize(layout), AlignmentInBits(layout), FlagZero, "")
+            let tag = unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }
+            enumLayer.add(createMemberType(subEnumType, "constructor", diFile, 0u32, GetTypeSize(tag),
+                MemberAlignmentInBits(layout, tag), 0u64, FlagZero, constructorType))
+            for (i in 0..paramTypes.size) {
+                let field = unsafe { LLVMStructGetTypeAtIndex(layout, UInt32(i + 1)) }
+                let offset = cgMod.GetOffsetOfElement(layout, UInt32(i + 1)) * 8u64
+                let arg = paramTypes[i]
                 var argTy = GetOrCreateType(arg)
-                if (IsReferenceType(arg, cgMod)) {
-                    argTy = CreatePointerType(argTy)
-                }
-                let memberOffset = if (useAndroidArm32Layout) {
-                    UInt64(layout.offsets[argIndex + 1]) * 8u64
-                } else {
-                    offset += sizeOfCtors[argIndex]
-                    offset
-                }
-                enumLayer.add(createMemberType(subEnumType, "arg_" + offsetIndex.toString(), diFile, 0u32,
-                    GetSizeInBits(argTy), 0u32, memberOffset, FlagZero, argTy))
-                offsetIndex++
-                argIndex++
+                if (IsReferenceType(arg, cgMod)) { argTy = CreatePointerType(argTy) }
+                enumLayer.add(createMemberType(subEnumType, "arg_" + (i + 1).toString(), diFile, 0u32,
+                    GetTypeSize(field), MemberAlignmentInBits(layout, field), offset, FlagZero, argTy))
             }
             subEnumType = replaceArrays(subEnumType, getOrCreateArray(enumLayer))
             enumMembers.add(createInheritance(fwdDecl, subEnumType, 0u64, 0u32, FlagZero))
@@ -1773,20 +1739,19 @@ public class DIBuilder {
         }
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
-            totalSize + boxOffset, unsafe { LLVMDITypeGetAlignInBits(argType) }, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
-        let align = cgMod.GetABITypeAlignment(cgType)
+            totalSize + boxOffset, AlignmentInBits(cgType), FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
         if (cgMod.GetArenaCGType(enumTy).IsOptionLikeStructNiche()) {
-            enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, totalSize, align, boxOffset, FlagZero, argType))
+            enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, totalSize, AlignmentInBits(cgType), boxOffset, FlagZero, argType))
             return fwdDecl
         }
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         let ctorCodeGenType = unsafe { LLVMStructGetTypeAtIndex(cgType, 0u32) }
         enumMembers.add(createMemberType(fwdDecl, "constructor", diFile, 0u32,
-            GetTypeSize(ctorCodeGenType), align, boxOffset, FlagZero, constructorType))
+            GetTypeSize(ctorCodeGenType), MemberAlignmentInBits(cgType, ctorCodeGenType), boxOffset, FlagZero, constructorType))
         let valCodeGenType = unsafe { LLVMStructGetTypeAtIndex(cgType, 1u32) }
         let valOffset = cgMod.GetOffsetOfElement(cgType, 1u32) * 8u64 + boxOffset
-        enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, GetTypeSize(valCodeGenType), align,
-            valOffset, FlagZero, argType))
+        enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, GetTypeSize(valCodeGenType),
+            MemberAlignmentInBits(cgType, valCodeGenType), valOffset, FlagZero, argType))
         return fwdDecl
     }
 
@@ -1849,13 +1814,14 @@ public class DIBuilder {
             totalSize, 0u32, FlagZero, "")
         enumClassElements.add(createMemberType(enumClassType, "constructor", diFile, 0u32, 32u64, 0u32,
             64u64, FlagZero, GetOrCreateEnumCtorType(enumTy)))
-        let align = cgMod.GetABITypeAlignment(enumCtorLayoutType)
         var argIndex: Int64 = 1
         for (argTy in paramTypes) {
             var argType = GetOrCreateType(argTy)
             if (IsReferenceType(argTy, cgMod) && !IsOption(argTy)) {
                 argType = CreatePointerType(argType)
             }
+            let field = unsafe { LLVMStructGetTypeAtIndex(enumCtorLayoutType, UInt32(argIndex)) }
+            let align = MemberAlignmentInBits(enumCtorLayoutType, field)
             let offset = cgMod.GetOffsetOfElement(enumCtorLayoutType, UInt32(argIndex)) * 8u64 + headerBits
             enumClassElements.add(createMemberType(enumClassType, "arg_" + argIndex.toString(), diFile, 0u32,
                 GetSizeInBits(argType), align, offset, FlagZero, argType))
