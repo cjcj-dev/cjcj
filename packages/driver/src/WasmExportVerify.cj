@@ -195,7 +195,8 @@ public func VerifyWasmFunctionExports(bytes: Array<UInt8>, expected: Array<Strin
 // actual imports, including their core signatures, before publishing the glue.
 func VerifyWasmJsHostImports(bytes: Array<UInt8>): Unit {
     for ((moduleName, name, signature) in CoreSurface.Parse(bytes).imports) {
-        if (moduleName == "wasi_snapshot_preview1") {
+        // Preview 0/1, wasi-threads and component interfaces such as "wasi:io/streams@0.2.0".
+        if (moduleName == "wasi" || moduleName.startsWith("wasi_") || moduleName.startsWith("wasi:")) {
             throw IllegalStateException("wasm32-js cannot import " + moduleName + "." + name +
                 ". Use a runtime and libc built for the native cj host")
         }

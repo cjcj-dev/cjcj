@@ -141,6 +141,18 @@ internal class CompileRequest {
     var flagRelaxedSimd: Bool = true
 }
 
+private func optLevelArg(level: String): Option<String> {
+    match (level) {
+        case "O0" | "-O0" | "0" => "-O0"
+        case "O1" | "-O1" | "1" => "-O1"
+        case "O2" | "-O2" | "2" => "-O2"
+        case "O3" | "-O3" | "3" => "-O3"
+        case "Os" | "-Os" | "s" => "-Os"
+        case "Oz" | "-Oz" | "z" => "-Oz"
+        case _ => None
+    }
+}
+
 func collectBrowserSources(files: ArrayList<(String, String)>, jsExports: HashMap<String, String>): ArrayList<String> {
     if (!files.isEmpty()) {
         for (p in VfsList("/work")) {
@@ -179,7 +191,7 @@ private func browserCompileImpl(requestJson: String): String {
 
     let req = parseCompileRequest(requestJson)
     if (let Some(error) <- req.parseError) {
-        return makeErrorJson("E_BAD_REQUEST", "Malformed request JSON: ${error}", 0)
+        return makeErrorJson("E_BAD_REQUEST", "Invalid compile request: ${error}", 0)
     }
     VfsSetCwd("/work")
 
@@ -200,18 +212,8 @@ private func browserCompileImpl(requestJson: String): String {
     if (req.flagFp16) { argv.add("--wasm-fp16") }
     if (req.flagTailCall) { argv.add("--wasm-tail-call") }
     if (req.flagRelaxedSimd) { argv.add("--wasm-relaxed-simd") }
-    let optArg = match (req.optLevel) {
-        case "O1" | "-O1" | "1" => "-O1"
-        case "O2" | "-O2" | "2" => "-O2"
-        case "O3" | "-O3" | "3" => "-O3"
-        case "Os" | "-Os" | "s" => "-Os"
-        case "Oz" | "-Oz" | "z" => "-Oz"
-        case _ => "-O0"
-    }
-    argv.add(optArg)
-    let outModeArg = if (req.outputType == "dylib") { "dylib" }
-        else if (req.outputType == "staticlib") { "staticlib" }
-        else { "exe" }
+    argv.add(optLevelArg(req.optLevel) ?? "-O0")
+    let outModeArg = req.outputType
     argv.add("--output-type=" + outModeArg)
     argv.add("-j1")
     argv.add("--import-path=/sdk/modules/wasm32_js_cjnative")
@@ -551,7 +553,7 @@ private func buildWasmJsLdArgs(options: GlobalOptions, record: WasmJsExportRecor
     }
     if (outModeArg == "dylib") {
         args.add("--export=_initialize")
-    } else {
+    } else if (outModeArg == "exe") {
         args.add("--export=_start")
     }
     args.add("-z")
@@ -578,7 +580,10 @@ private func jsonEscape(s: String): String {
         else if (r == r'\n') { sb.append("\\n") }
         else if (r == r'\r') { sb.append("\\r") }
         else if (r == r'\t') { sb.append("\\t") }
-        else if (UInt32(r) < 0x20u32) { sb.append(" ") }
+        else if (UInt32(r) < 0x20u32) {
+            sb.append(if (UInt32(r) < 0x10u32) { "\\u000" } else { "\\u001" })
+            sb.append("0123456789abcdef"[Int64(UInt32(r) & 0xFu32)..=Int64(UInt32(r) & 0xFu32)])
+        }
         else { sb.append(r) }
     }
     return sb.toString()
@@ -801,7 +806,7 @@ private class JsonCursor {
         return ""
     }
     // Reads a number or literal up to the next delimiter.
-    private func readWord(): String {
+    func readWord(): String {
         skipWs()
         let start = pos
         while (pos < bytes.size) {
@@ -819,6 +824,12 @@ private class JsonCursor {
                 fail("expected true or false")
                 false
         }
+    }
+    // Reads an optional string; null keeps the current value.
+    func readOption(current: String): String {
+        if (peek() == b'"') { return readString() }
+        if (readWord() != "null") { fail("expected a string") }
+        return current
     }
     func skipValue(): Unit {
         let ch = peek()
@@ -868,20 +879,48 @@ private func parseRequestFlags(c: JsonCursor, req: CompileRequest): Unit {
         else if (key == "fp16") { req.flagFp16 = c.readBool() }
         else if (key == "tailCall") { req.flagTailCall = c.readBool() }
         else if (key == "relaxedSimd") { req.flagRelaxedSimd = c.readBool() }
-        else { c.skipValue() }
+        else if (key == "threads") {
+            if (c.readBool()) { c.fail("this compiler does not support the threads flag") }
+        } else { c.fail("unknown flag '${key}'") }
         more = c.next(b'}')
+    }
+}
+
+// The SDK repeats its options as cjc arguments. Accept only those, since no other argument has any effect here.
+private func checkRequestArgs(c: JsonCursor, req: CompileRequest, args: ArrayList<String>): Unit {
+    let implied = HashSet<String>(["--target=wasm32-js", "--experimental", "--output-type=" + req.outputType])
+    if (req.flagJspi) { implied.add("--wasm-jspi") }
+    if (req.flagStackSwitching) { implied.add("--wasm-stack-switching") }
+    if (req.flagWideArithmetic) { implied.add("--wasm-wide-arithmetic") }
+    if (req.flagFp16) { implied.add("--wasm-fp16") }
+    if (req.flagTailCall) { implied.add("--wasm-tail-call") }
+    if (req.flagRelaxedSimd) { implied.add("--wasm-relaxed-simd") }
+    for (arg in args where !implied.contains(arg)) {
+        if (arg.startsWith("-O") && optLevelArg(arg) == optLevelArg(req.optLevel)) { continue }
+        c.fail("argument '${arg}' is unsupported or contradicts the request options")
+        return
     }
 }
 
 internal func parseCompileRequest(json: String): CompileRequest {
     let req = CompileRequest()
     let c = JsonCursor(json)
-    if (c.peek() != b'{') { return req }
+    if (c.peek() != b'{') {
+        c.fail("expected a JSON object")
+        req.parseError = c.error
+        return req
+    }
+    let args = ArrayList<String>()
+    var backend = ""
+    var backendMode = ""
     var more = c.enter(b'}')
     while (more) {
         let key = c.readKey()
         let ch = c.peek()
-        if (key == "files" && ch == b'[') {
+        if (key == "abi") {
+            let abi = c.readWord()
+            if (abi != "1" && abi != "null") { c.fail("unsupported abi, expected 1") }
+        } else if (key == "files" && ch == b'[') {
             var moreFiles = c.enter(b']')
             while (moreFiles) {
                 if (c.peek() == b'{') { req.files.add(parseRequestFile(c)) } else { c.skipValue() }
@@ -891,20 +930,45 @@ internal func parseCompileRequest(json: String): CompileRequest {
             req.files.add(("main.cj", c.readString()))
         } else if (key == "flags" && ch == b'{') {
             parseRequestFlags(c, req)
-        } else if (ch == b'"' && key == "entry") {
-            req.entry = c.readString()
-        } else if (ch == b'"' && key == "outputType") {
-            req.outputType = c.readString()
-        } else if (ch == b'"' && key == "optLevel") {
-            req.optLevel = c.readString()
-        } else if (ch == b'"' && key == "packageName") {
-            req.packageName = c.readString()
-        } else if (ch == b'"' && (key == "backend" || key == "backendMode")) {
-            req.backend = c.readString()
+        } else if (key == "args" && ch == b'[') {
+            var moreArgs = c.enter(b']')
+            while (moreArgs) {
+                args.add(c.readString())
+                moreArgs = c.next(b']')
+            }
+        } else if (key == "jsAssets" && ch == b'[') {
+            if (c.enter(b']')) { c.fail("this compiler does not support jsAssets") }
+        } else if (["files", "flags", "args", "jsAssets"].contains(key)) {
+            if (c.readWord() != "null") { c.fail("invalid value for '${key}'") }
+        } else if (key == "entry") {
+            req.entry = c.readOption(req.entry)
+        } else if (key == "outputType") {
+            req.outputType = c.readOption(req.outputType)
+            if (req.outputType == "staticlib") {
+                c.fail("this compiler cannot create a staticlib archive")
+            } else if (req.outputType != "exe" && req.outputType != "dylib") {
+                c.fail("unknown outputType '${req.outputType}'")
+            }
+        } else if (key == "optLevel") {
+            req.optLevel = c.readOption(req.optLevel)
+            if (optLevelArg(req.optLevel).isNone()) { c.fail("unknown optLevel '${req.optLevel}'") }
+        } else if (key == "packageName") {
+            req.packageName = c.readOption(req.packageName)
+        } else if (key == "backend" || key == "backendMode") {
+            let value = c.readOption("")
+            if (!["", "auto", "fast", "llvm"].contains(value)) { c.fail("unknown ${key} '${value}'") }
+            if (key == "backend") { backend = value } else { backendMode = value }
         } else {
             c.skipValue()
         }
         more = c.next(b'}')
+    }
+    // `backend` is the SDK's resolved choice, so it wins over `backendMode`.
+    let choice = if (backend.isEmpty()) { backendMode } else { backend }
+    req.backend = if (choice == "llvm") { "llvm" } else { "fast" }
+    if (c.error.isNone()) {
+        if (c.peek() != 0u8 || c.pos < c.bytes.size) { c.fail("unexpected input after the request object") }
+        else { checkRequestArgs(c, req, args) }
     }
     req.parseError = c.error
     return req

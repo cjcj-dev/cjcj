@@ -275,3 +275,27 @@ test('generated JSPI commands suspend for positive sleeps when the engine suppor
     assert.equal(r.exitCode, 0);
   }
 });
+
+test('JSPI sleeps longer than the timer limit wait for the whole duration', async () => {
+  const W = globalThis.WebAssembly, real = { Suspending: W.Suspending, promising: W.promising };
+  const suspending = [];
+  // Plain functions stand in for JSPI, so the import can be called directly.
+  W.Suspending = function (fn) { suspending.push(fn); return fn; };
+  W.promising = fn => fn;
+  try {
+    const r = await sdk.runWasmProgram({ ...hostOptions, jsGlue: buildGlue({ stem: 'cj_host', mode: 'exe', jspi: true }) });
+    assert.equal(r.error, undefined);
+  } finally {
+    for (const [key, value] of Object.entries(real)) if (value) W[key] = value; else delete W[key];
+  }
+  assert.equal(suspending.length, 1);
+  const realTimeout = globalThis.setTimeout, limit = 2 ** 31 - 1;
+  for (const ms of [1, limit, limit + 1, 2 * limit, 5_000_000_000]) {
+    const delays = [];
+    globalThis.setTimeout = (resolve, delay) => { delays.push(delay); queueMicrotask(resolve); };
+    try { assert.equal(await suspending[0](BigInt(ms)) ?? 0, 0); } finally { globalThis.setTimeout = realTimeout; }
+    assert.ok(delays.every(d => d > 0 && d <= limit), `${ms}: ${delays}`);
+    assert.equal(delays.reduce((a, b) => a + b, 0), ms);
+  }
+  assert.equal(await suspending[0](0n), 0);
+});

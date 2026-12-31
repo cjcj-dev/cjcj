@@ -306,3 +306,57 @@ stubTest('[abi-stub wasm] a compiler wasm that lacks the ABI surface is rejected
   const fx = FIXTURES.dylib_math();
   await assert.rejects(sdk.createCjcBrowserCompiler({ wasmBytes: fx.wasm, glueSource: fx.glue }), { code: 'ABI_MISMATCH' });
 });
+
+test('[mock-abi] threads follow the flags the compiler reports', async () => {
+  const create = async (threads, options) => {
+    const backend = createMockBackend({ flagsBuiltWith: threads === undefined ? {} : { threads } });
+    const c = await sdk.createCjcBrowserCompiler({ backend, ...options });
+    Object.assign(c.features, { sharedArrayBuffer: true, crossOriginIsolated: true });
+    return { c, backend };
+  };
+  for (const threads of [undefined, true]) {
+    const { c, backend } = await create(threads);
+    assert.equal((await c.compile('main(){}')).flags.threads, true);
+    assert.equal(backend.calls.compile[0].flags.threads, true);
+  }
+  const { c, backend } = await create(false);
+  const all = await c.compile('main(){}');
+  assert.equal(all.ok, true);
+  assert.equal(all.flags.threads, false);
+  assert.equal(backend.calls.compile[0].flags.threads, false);
+  assert.ok(!backend.calls.compile[0].args.includes('--wasm-threads'));
+  assert.ok(!all.diagnostics.some(d => /wasm-threads/.test(d.message)));
+
+  const explicit = await c.compile('main(){}', { flags: ['threads'] });
+  assert.equal(explicit.ok, false);
+  assert.equal(explicit.diagnostics.at(-1).code, 'FEATURE_UNAVAILABLE');
+  assert.match(explicit.diagnostics.at(-1).message, /--wasm-threads/);
+  assert.equal(backend.calls.compile.length, 1);
+  const dropped = await c.compile('main(){}', { flags: ['threads'], onUnsupportedFlag: 'drop' });
+  assert.equal(dropped.ok, true);
+  assert.ok(dropped.diagnostics.some(d => d.code === 'SDK_FLAG_DROPPED' && /--wasm-threads/.test(d.message)));
+});
+
+test('[mock-abi] linked modules must not import WASI', async () => {
+  const name = s => [s.length, ...new TextEncoder().encode(s)];
+  const section = (id, body) => [id, body.length, ...body];
+  const importing = module => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...section(1, [1, 0x60, 0, 0]), ...section(2, [1, ...name(module), ...name('f'), 0, 0])]);
+  const backend = {
+    version: () => JSON.stringify({ abi: 1, name: 'cjc-frontend-ll', flags: {} }),
+    vfsWrite() {},
+    compile: () => JSON.stringify({ ok: true, diagnostics: [], irFiles: [{ name: 'main.ll', content: '' }], jsGlue: '' }),
+    takeArtifact() { return null; },
+  };
+  const compile = async module => {
+    const llvmBackend = { compileAndLink: async () => ({ ok: true, wasmBytes: importing(module) }) };
+    return (await sdk.createCjcBrowserCompiler({ backend, llvmBackend, backendMode: 'llvm', flags: 'none' })).compile('main(){}');
+  };
+  for (const module of ['wasi_snapshot_preview1', 'wasi_unstable', 'wasi', 'wasi:io/streams@0.2.0']) {
+    const r = await compile(module);
+    assert.equal(r.ok, false, module);
+    assert.equal(r.wasmBytes, null);
+    assert.ok(r.diagnostics.some(d => d.code === 'SDK_WASI_IMPORT' && d.message.includes(module + '.f')));
+  }
+  for (const module of ['cj', 'env', './wasi.mjs']) assert.equal((await compile(module)).ok, true, module);
+});

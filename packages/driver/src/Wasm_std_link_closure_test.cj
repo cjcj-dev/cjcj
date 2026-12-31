@@ -396,7 +396,10 @@ class WasmProductDriverTest {
         VerifyWasmJsHostImports(withImport("cj", "clock_mono_ns", "", "l"))
         VerifyWasmJsHostImports(withImport("cj", "write", "iii", "i"))
         VerifyWasmJsHostImports(withImport("env", "cjw_thread_spawn", "i", "i"))
+        VerifyWasmJsHostImports(withImport("./wasi-shim.mjs", "f", "i", "i"))
         for ((ns, name, params, result) in [("wasi_snapshot_preview1", "args_sizes_get", "ii", "i"),
+            ("wasi_unstable", "fd_write", "iiii", "i"), ("wasi", "thread-spawn", "i", "i"),
+            ("wasi:io/streams@0.2.0", "[resource-drop]output-stream", "i", ""),
             ("cj", "clock_wall_ns", "", "i"), ("cj", "sleep_ms", "i", "i"), ("cj", "fd_write", "iiii", "i")]) {
             var rejected = false
             try {

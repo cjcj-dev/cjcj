@@ -5,7 +5,7 @@ export const ABI_VERSION: 1;
 
 export type FlagKey = 'jspi' | 'stackSwitching' | 'wideArithmetic' | 'fp16' | 'tailCall' | 'relaxedSimd' | 'threads';
 export type FlagSet = Record<FlagKey, boolean>;
-/** `'all'` enables every wasm32-js flag (threads only when cross-origin isolated). */
+/** `'all'` enables every wasm32-js flag (threads only when cross-origin isolated and the compiler supports it). */
 export type FlagSpec = 'all' | 'none' | FlagKey[] | Partial<FlagSet>;
 export type OptLevel = 'O0' | 'O1' | 'O2' | 'O3' | 'Os' | 'Oz';
 export type OutputType = 'exe' | 'dylib' | 'staticlib';

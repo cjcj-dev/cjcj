@@ -191,4 +191,76 @@ class BrowserCompilerTest {
             @Expect(parseCompileRequest("{\"flags\":{\"jspi\":" + word + "}}").parseError.isSome(), true)
         }
     }
+
+    private func expectBadRequest(json: String): Unit {
+        let result = compile(json)
+        if (!result.contains("E_BAD_REQUEST")) { println("accepted: " + json) }
+        @Expect(result.contains("E_BAD_REQUEST"), true)
+    }
+
+    private func expectAccepted(json: String): Unit {
+        @Expect(parseCompileRequest(json).parseError ?? "", "")
+    }
+
+    @TestCase
+    func RequestMustBeExactlyOneObject(): Unit {
+        for (json in ["", " ", "[]", "null", "7", #""text""#, "{} x", "{}{}", "{},", "{}]", "{}\u{0}"]) {
+            expectBadRequest(json)
+        }
+        expectAccepted(" {} \r\n\t")
+    }
+
+    @TestCase
+    func UnsupportedFlagsAreRejected(): Unit {
+        for (flags in [#"{"threads":true}"#, #"{"threads":1}"#, #"{"simd":true}"#, "[]", "true"]) {
+            expectBadRequest("{\"flags\":" + flags + "}")
+        }
+        expectAccepted(#"{"flags":{"threads":false}}"#)
+        expectAccepted(#"{"flags":null}"#)
+    }
+
+    @TestCase
+    func UnsupportedFieldsAreRejected(): Unit {
+        for (field in [#""abi":2"#, #""abi":"1""#, #""args":["--wasm-js-asset","a.js"]"#, #""args":["-g"]"#, #""args":[1]"#,
+            #""args":"-O0""#, #""args":["-O2"]"#, #""flags":{"fp16":false},"args":["--wasm-fp16"]"#,
+            #""jsAssets":["a.js"]"#, #""jsAssets":{}"#, #""files":{}"#]) {
+            expectBadRequest("{" + field + "}")
+        }
+    }
+
+    @TestCase
+    func UnknownOptionValuesAreRejected(): Unit {
+        for (field in [#""optLevel":"O9""#, #""optLevel":"""#, #""optLevel":2"#, #""outputType":"obj""#,
+            #""outputType":"staticlib""#, #""outputType":true"#, #""backend":"gcc""#, #""backendMode":"slow""#,
+            #""entry":1"#, #""packageName":[]"#]) {
+            expectBadRequest("{" + field + "}")
+        }
+    }
+
+    @TestCase
+    func SdkRequestIsAccepted(): Unit {
+        let flags = #""flags":{"jspi":true,"stackSwitching":true,"wideArithmetic":false,"fp16":false,"tailCall":true,"# +
+            #""relaxedSimd":true,"threads":false}"#
+        let args = #""args":["--target=wasm32-js","--output-type=dylib","-O2","--wasm-jspi","--experimental","# +
+            #""--wasm-stack-switching","--wasm-tail-call","--wasm-relaxed-simd"]"#
+        let head = #"{"abi":1,"files":[],"entry":null,"outputType":"dylib","optLevel":"O2","# + flags + "," + args +
+            #","packageName":null,"jsAssets":[],"#
+        expectAccepted(head + #""backendMode":"auto","backend":"fast"}"#)
+        for (order in [#""backendMode":"auto","backend":"llvm"}"#, #""backend":"llvm","backendMode":"auto"}"#]) {
+            let req = parseCompileRequest(head + order)
+            @Expect(req.parseError ?? "", "")
+            @Expect(req.backend, "llvm")
+        }
+    }
+
+    @TestCase
+    func JsonOutputKeepsControlCharacters(): Unit {
+        let path = "/work/a\u{1}b\u{1f}c\u{8}.txt"
+        vfsWrite(path, Array<UInt8>())
+        try {
+            @Expect(vfsList("/work").contains(#"a\u0001b\u001fc\u0008.txt"#), true)
+        } finally {
+            vfsRemove(path)
+        }
+    }
 }
