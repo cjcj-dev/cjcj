@@ -58,8 +58,8 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'c9732ffd10f1bfb1bda8dd037fd3cc1b56d1f5f9');
-  assert.equal(pins.repos.tools.sha,'dfb2f15e2f50b857ee8a7caacef53fad6a7d6baa');
+  assert.equal(pins.repos.cjcjRuntime.sha,'7e5ff52d7b0fcfbde71639e353cb8a77224290f4');
+  assert.equal(pins.repos.tools.sha,'db6eed29e0ac6e1c80cbe6f8079bf037095c17aa');
 });
 
 test('runtime pin supports stdlib builds without external bounds sources',()=>{
@@ -79,16 +79,17 @@ test('runtime pin supports stdlib builds without external bounds sources',()=>{
     '46d54b403971e542b4b195b7a75364a9ee703507',
     '931bcd90a48d12a71897afc0dde7ee9d049ff8cb',
     '9343ef9de3e59712a8801f2a0c358f1ba751d395',
+    'd418bcd220e0de90de7be21202df1235aa83538d',
   ].includes(loadPins().repos.runtime.sha));
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'dcdb1b6ea822827579028bf3c037e45c2eef8064');
+  assert.equal(loadPins().repos.stdx.sha,'043f6083b13bed387c694efce5c33cdd306c3987');
 });
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'ec186bcc40e2f5428cfcdce14e279ccca4b73b9c');
+  assert.equal(pins.repos.llvm.sha,'e22edc741ad899553416ff809f6536ec3ff973d7');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
