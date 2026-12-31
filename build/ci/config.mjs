@@ -24,7 +24,7 @@ const DARWIN_ON_LINUX = Object.freeze({ 'darwin-arm64': 'ubuntu-24.04', 'darwin-
 /**
  * Runner image overrides relative to PLATFORMS[*].runner. Every Darwin and iOS build and package
  * job is cross-compiled on Linux against the cached Apple SDKs; Release reserves macOS only for
- * smoke-darwin (and for apple-sdks-pack when that cache is empty).
+ * smoke-darwin-arm64 and smoke-darwin-x64 (and for apple-sdks-pack when that cache is empty).
  * - prepare: every windows-x64 job is cross-built on Linux with llvm-mingw too.
  * - core: windows-x64 final std + stage 3 are cross-built on Linux too.
  * - cross: keyed by host or by cross-std target.
@@ -42,12 +42,13 @@ export const RUNNER_OVERRIDES = Object.freeze({
   package: DARWIN_ON_LINUX,
 });
 
-/** The only macOS image Release uses to run (never build) the packaged Darwin SDKs. */
-export const DARWIN_SMOKE_RUNNER = 'macos-15';
+/** macOS images Release uses to run (never build) the packaged Darwin SDKs. */
+export const DARWIN_SMOKE_ARM64_RUNNER = 'macos-26';
+export const DARWIN_SMOKE_X64_RUNNER = 'macos-15-intel';
 
 /**
  * apple-sdks-pack only copies Xcode's SDKs and universal compiler-rt (Prepare also builds Intel cjbind),
- * so it stays off the capacity-limited arm64 macOS pool that smoke-darwin needs.
+ * so it stays off the Apple Silicon macOS pool that smoke-darwin-arm64 needs.
  */
 export const APPLE_SDKS_PACK_RUNNER = 'macos-15-intel';
 

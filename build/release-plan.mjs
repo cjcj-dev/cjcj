@@ -8,7 +8,7 @@
  * ci.yml run for the exact commit being released.
  *
  * promote_run_id is the one zero-build publish path: it republishes the pkg-* artifacts of a green
- * all-platform Release run, whose own package and smoke-darwin jobs replace the CI attestation.
+ * all-platform Release run, whose own package and smoke-darwin-{arm64,x64} jobs replace the CI attestation.
  */
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
@@ -408,7 +408,9 @@ export function computeReleasePlan(rawInputs = {}) {
   const packageDarwinLegRows = packageDarwinLegs(packageDarwinTargets);
   const packageDarwinNative = packageDarwinLegRows.filter((leg) => leg.cross.length === 0);
   const packageDarwinCross = packageDarwinLegRows.filter((leg) => leg.cross.length > 0);
-  const runPackageDarwin = packageDarwinTargets.length > 0 || packageDarwinX64Targets.length > 0;
+  const runSmokeDarwinArm64 = packageDarwinNative.length > 0 || packageDarwinCross.length > 0;
+  const runSmokeDarwinX64 = packageDarwinX64Targets.length > 0;
+  const runPackageDarwin = runSmokeDarwinArm64 || runSmokeDarwinX64;
 
   return {
     mode,
@@ -466,6 +468,8 @@ export function computeReleasePlan(rawInputs = {}) {
     run_package_darwin: packageDarwinCross.length > 0,
     run_package_darwin_x64: packageDarwinX64Targets.length > 0,
     run_smoke_darwin: runPackageDarwin,
+    run_smoke_darwin_arm64: runSmokeDarwinArm64,
+    run_smoke_darwin_x64: runSmokeDarwinX64,
     stage2_matrix: { include: stage2Hosts },
     core_matrix: { include: coreHosts },
     core_darwin_matrix: { include: coreDarwinHosts },
@@ -511,9 +515,10 @@ const SHORTCUT_RUN_RE = /\[(?:fast\]|resume:|subset:)/;
 
 /**
  * Throws unless `runId` is a completed, successful release.yml run in which every package job this
- * checkout plans for a full release, and smoke-darwin, succeeded, and which still holds every pkg-*
- * artifact those jobs upload. Artifact contents are not checked here: a run older than an asset, such as
- * the wasm stdx zip in pkg-linux-x64-wasm, is rejected by verifiedReleaseAssets before publish tags anything.
+ * checkout plans for a full release, and smoke-darwin-{arm64,x64} (or legacy smoke-darwin), succeeded,
+ * and which still holds every pkg-* artifact those jobs upload. Artifact contents are not checked here:
+ * a run older than an asset, such as the wasm stdx zip in pkg-linux-x64-wasm, is rejected by
+ * verifiedReleaseAssets before publish tags anything.
  */
 function assertPromotableRun({ repo, runId, mode, api }) {
   const fail = (reason) => { throw Error(`promote_run_id run ${runId} ${reason}`); };
@@ -553,7 +558,15 @@ function assertPromotableRun({ repo, runId, mode, api }) {
     for (const [id, rows] of Object.entries(nonDarwinPackages)) checkJobs(id, rows.length);
   }
   for (const [id, rows] of Object.entries(darwinPackages)) checkJobs(id, rows.length);
-  checkJobs('smoke-darwin', 1);
+  const legacySmokeDarwin = matchingJobs('smoke-darwin');
+  const splitSmokeDarwinCount = matchingJobs('smoke-darwin-arm64').length + matchingJobs('smoke-darwin-x64').length;
+  if (legacySmokeDarwin.length > 0 && splitSmokeDarwinCount === 0) {
+    checkJobs('smoke-darwin', 1);
+  } else {
+    if (legacySmokeDarwin.length > 0) checkJobs('smoke-darwin', 0);
+    checkJobs('smoke-darwin-arm64', 1);
+    checkJobs('smoke-darwin-x64', 1);
+  }
 
   const available = listRunArtifacts({ repo, runId, ...api });
   const missing = Object.values(packages).flat().map((row) => `pkg-${row.archiveKey}`).filter((name) => !available.has(name));
@@ -871,6 +884,8 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_package_darwin',
   'run_package_darwin_x64',
   'run_smoke_darwin',
+  'run_smoke_darwin_arm64',
+  'run_smoke_darwin_x64',
   'stage2_matrix',
   'core_matrix',
   'core_darwin_matrix',

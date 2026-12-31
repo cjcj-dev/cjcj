@@ -1862,11 +1862,11 @@ test('all seed publish modes consume only the two old Linux compilers and rebuil
   for (const pkgJob of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64']) {
     assert.match(release[pkgJob].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/, pkgJob);
   }
-  // Linux cannot run the relocated Darwin SDKs: smoke-darwin does, and publishing requires it.
+  // Linux cannot run the relocated Darwin SDKs: smoke-darwin-{arm64,x64} do, and publishing requires both.
   assert.doesNotMatch(release['package-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
   for (const job of [
     'package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64',
-    'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin',
+    'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin-arm64', 'smoke-darwin-x64',
   ]) {
     assert.ok(release.publish.needs.includes(job), job);
     assert.match(release.publish.if, new RegExp(`needs\\.${job}\\.result == 'success'`), job);

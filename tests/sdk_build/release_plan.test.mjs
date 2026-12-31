@@ -907,9 +907,9 @@ test('publish-draft verifies and publishes a draft in one Release run', linux, (
     const verify = simulateReleaseDag(workflow, computeReleasePlan({ mode: 'verify', prepareRunId: '100', ...inputs })).results;
     for (const [job, result] of Object.entries(verify)) if (job !== 'publish') assert.equal(results[job], result, job);
     assert.equal(verify.publish, 'skipped');
-    for (const job of ['package', 'smoke-darwin', 'publish']) assert.equal(results[job], 'success', job);
+    for (const job of ['package', 'smoke-darwin-arm64', 'smoke-darwin-x64', 'publish']) assert.equal(results[job], 'success', job);
     for (const failed of [
-      'smoke-darwin', 'package-darwin', 'package-darwin-native', 'package-darwin-x64',
+      'smoke-darwin-arm64', 'smoke-darwin-x64', 'package-darwin', 'package-darwin-native', 'package-darwin-x64',
       'package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64',
     ])
       assert.equal(simulateReleaseDag(workflow, plan, { failJobs: [failed] }).results.publish, 'skipped', failed);
@@ -1194,7 +1194,8 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.equal(simMiss.results['apple-sdks-pack'], 'success');
   assert.equal(simMiss.startTime['host-sdk-core-darwin'], simMiss.endTime['apple-sdks-pack']);
   for (const host of nonDarwinHosts) assert.equal(simMiss.startTime[`host-sdk-${host}`], simMiss.endTime.plan, host);
-  assert.equal(simMiss.results['smoke-darwin'], 'success');
+  assert.equal(simMiss.results['smoke-darwin-arm64'], 'success');
+  assert.equal(simMiss.results['smoke-darwin-x64'], 'success');
 
   // 2. bootstrap=full WITHOUT Prepare reuse: stage2-linux feeds every core and the iOS std.
   const fullCold = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'});
@@ -1213,9 +1214,13 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   }
   assert.equal(simCold.results.package, 'success');
   assert.equal(simCold.results.publish, 'success');
-  assert.equal(simCold.startTime['smoke-darwin'], Math.max(simCold.endTime['package-darwin-native'], simCold.endTime['package-darwin'], simCold.endTime['package-darwin-x64']));
+  assert.equal(simCold.results['smoke-darwin-arm64'], 'success');
+  assert.equal(simCold.results['smoke-darwin-x64'], 'success');
+  assert.equal(simCold.startTime['smoke-darwin-arm64'], Math.max(simCold.endTime['package-darwin-native'], simCold.endTime['package-darwin']));
+  assert.equal(simCold.startTime['smoke-darwin-x64'], simCold.endTime['package-darwin-x64']);
   assert.ok(simCold.startTime.publish >= simCold.endTime['package-darwin'], 'publish waits for the Darwin cross packages');
-  assert.ok(simCold.startTime.publish >= simCold.endTime['smoke-darwin'], 'publish waits for the macOS smoke');
+  assert.ok(simCold.startTime.publish >= simCold.endTime['smoke-darwin-arm64'], 'publish waits for the arm64 macOS smoke');
+  assert.ok(simCold.startTime.publish >= simCold.endTime['smoke-darwin-x64'], 'publish waits for the x64 macOS smoke');
 
   // 3. bootstrap=seed and mode=fast: both stage2 jobs skipped, all five core lanes start immediately in parallel.
   for (const plan of [
@@ -1243,7 +1248,7 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   const winReused = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64', prepareCiSdks: ['linux-x64']});
   const simWin = simulateReleaseDag(workflow, winReused);
   assert.equal(simWin.results['stage2-linux'], 'skipped');
-  for (const job of ['apple-sdks-probe', 'apple-sdks-pack', 'smoke-darwin', 'host-sdk-linux-x64', 'host-sdk-linux-aarch64'])
+  for (const job of ['apple-sdks-probe', 'apple-sdks-pack', 'smoke-darwin-arm64', 'smoke-darwin-x64', 'host-sdk-linux-x64', 'host-sdk-linux-aarch64'])
     assert.equal(simWin.results[job], 'skipped', job);
   assert.equal(simWin.results['host-sdk-windows-x64'], 'success');
   assert.equal(simWin.results['host-sdk-extras-windows-x64'], 'success');
@@ -1255,10 +1260,17 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   const intelFull = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64', prepareCiSdks: ['linux-x64', 'linux-aarch64']});
   const simIntelFull = simulateReleaseDag(workflow, intelFull);
   assert.equal(simIntelFull.results['stage2-linux'], 'skipped');
-  assert.equal(simIntelFull.results['smoke-darwin'], 'success', 'an Intel-only subset is still smoke-tested');
+  assert.equal(simIntelFull.results['smoke-darwin-x64'], 'success', 'an Intel-only subset is smoke-tested on x64');
+  assert.equal(simIntelFull.results['smoke-darwin-arm64'], 'skipped', 'an Intel-only subset skips the arm64 smoke');
   assert.equal(simIntelFull.results['host-sdk-core-darwin'], 'skipped');
   assert.equal(simIntelFull.results['host-sdk-darwin-x64'], 'success');
   assert.equal(simIntelFull.results.package, 'success');
+
+  const arm64Only = computeReleasePlan({mode: 'verify', bootstrap: 'seed', prepareRunId: '100', platforms: 'darwin-arm64'});
+  const simArm64Only = simulateReleaseDag(workflow, arm64Only);
+  assert.equal(simArm64Only.results['smoke-darwin-arm64'], 'success', 'an arm64-only subset is smoke-tested on arm64');
+  assert.equal(simArm64Only.results['smoke-darwin-x64'], 'skipped', 'an arm64-only subset skips the x64 smoke');
+  assert.equal(simArm64Only.results.package, 'success');
 
   const intelSeed = computeReleasePlan({mode: 'verify', bootstrap: 'seed', prepareRunId: '100', platforms: 'darwin-x64'});
   const simIntelSeed = simulateReleaseDag(workflow, intelSeed);
@@ -1307,7 +1319,8 @@ test('release.yml decouples all five host lanes across full (with/without prepar
     'package-darwin', 'package-darwin-native', 'package-darwin-x64']) {
     assert.equal(failStage2Linux.results[pkg], 'skipped', pkg);
   }
-  assert.equal(failStage2Linux.results['smoke-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['smoke-darwin-arm64'], 'skipped');
+  assert.equal(failStage2Linux.results['smoke-darwin-x64'], 'skipped');
   assert.notEqual(failStage2Linux.results.publish, 'success');
   const failExtrasDarwin = simulateReleaseDag(workflow, fullCold, {failJobs: ['host-sdk-extras-darwin']});
   for (const pkg of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64']) {
@@ -1317,16 +1330,22 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.equal(failExtrasDarwin.results['package-darwin-native'], 'skipped');
   assert.equal(failExtrasDarwin.results['package-darwin-x64'], 'success');
   assert.equal(failExtrasDarwin.results.package, 'skipped');
-  assert.equal(failExtrasDarwin.results['smoke-darwin'], 'skipped');
+  assert.equal(failExtrasDarwin.results['smoke-darwin-arm64'], 'skipped');
+  assert.equal(failExtrasDarwin.results['smoke-darwin-x64'], 'success');
   assert.notEqual(failExtrasDarwin.results.publish, 'success');
-  // Losing either half of one architecture stops only that architecture's SDK, and always publishing.
+  // Losing either half of one architecture stops only that architecture's SDK and smoke, and always publishing.
   for (const half of ['stdx', 'tools']) {
-    for (const [arch, other] of [['', '-x64'], ['-x64', '']]) {
+    for (const [arch, other, smoke, otherSmoke] of [
+      ['', '-x64', 'smoke-darwin-arm64', 'smoke-darwin-x64'],
+      ['-x64', '', 'smoke-darwin-x64', 'smoke-darwin-arm64'],
+    ]) {
       const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [`host-sdk-extras-${half}-darwin${arch}`]});
       assert.equal(results['host-sdk-extras-darwin' + arch], 'skipped');
       assert.equal(results['package-darwin' + arch], 'skipped');
+      assert.equal(results[smoke], 'skipped');
       assert.equal(results['host-sdk-extras-darwin' + other], 'success');
       assert.equal(results['package-darwin' + other], 'success');
+      assert.equal(results[otherSmoke], 'success');
       assert.equal(results.publish, 'skipped');
     }
   }
@@ -1352,26 +1371,34 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   for (const options of [{failJobs: ['apple-sdks-probe']}, {failJobs: ['apple-sdks-pack'], sdkHit: false}]) {
     const {results} = simulateReleaseDag(workflow, fullCold, options);
     for (const job of ['host-sdk-core-darwin', 'host-sdk-darwin-x64', 'host-sdk-extras-darwin', 'host-sdk-extras-darwin-x64',
-      'cross-std-darwin', 'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin', 'publish']) assert.equal(results[job], 'skipped', job);
+      'cross-std-darwin', 'package-darwin-native', 'package-darwin', 'package-darwin-x64', 'smoke-darwin-arm64', 'smoke-darwin-x64', 'publish']) assert.equal(results[job], 'skipped', job);
     for (const pkg of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64']) {
       assert.equal(results[pkg], 'success', pkg);
     }
   }
-  // The macOS smoke is a publish gate: a failure never counts as "not planned".
-  const failSmoke = simulateReleaseDag(workflow, fullCold, {failJobs: ['smoke-darwin']});
-  assert.equal(failSmoke.results.package, 'success');
-  assert.equal(failSmoke.results.publish, 'skipped');
-  for (const failed of ['package-darwin-native', 'package-darwin-x64']) {
+  // Both macOS smokes are publish gates: a failure in either never counts as "not planned".
+  for (const [failed, other] of [['smoke-darwin-arm64', 'smoke-darwin-x64'], ['smoke-darwin-x64', 'smoke-darwin-arm64']]) {
+    const failSmoke = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
+    assert.equal(failSmoke.results.package, 'success', failed);
+    assert.equal(failSmoke.results[other], 'success', failed);
+    assert.equal(failSmoke.results.publish, 'skipped', failed);
+  }
+  for (const [failed, skippedSmoke, passingSmoke] of [
+    ['package-darwin-native', 'smoke-darwin-arm64', 'smoke-darwin-x64'],
+    ['package-darwin-x64', 'smoke-darwin-x64', 'smoke-darwin-arm64'],
+  ]) {
     const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
-    assert.equal(results['smoke-darwin'], 'skipped', failed);
+    assert.equal(results[skippedSmoke], 'skipped', failed);
+    assert.equal(results[passingSmoke], 'success', failed);
     assert.equal(results.publish, 'skipped', failed);
   }
 
-  // The Wasm smoke requires the cross package. Native packages still build independently.
+  // The Wasm smoke requires the cross package. Native packages and x64 smoke still run independently.
   for (const failed of ['package-darwin', 'cross-std-darwin', 'cross-std-linux']) {
     const {results} = simulateReleaseDag(workflow, fullCold, {failJobs: [failed]});
     assert.equal(results['package-darwin-native'], 'success', failed);
-    assert.equal(results['smoke-darwin'], 'skipped', failed);
+    assert.equal(results['smoke-darwin-arm64'], 'skipped', failed);
+    assert.equal(results['smoke-darwin-x64'], 'success', failed);
     assert.notEqual(results['package-darwin'], 'success', failed);
     assert.equal(results.publish, 'skipped', failed);
   }
@@ -1597,7 +1624,7 @@ function promoteJobs() {
     'package-darwin': full.package_darwin_matrix,
     'package-darwin-x64': full.package_darwin_x64_matrix,
   }).flatMap(([id, {include}]) => include.map(row => `${id} (${Object.values(row).flat().join(', ')})`));
-  return ['plan', ...matrixJobs, 'smoke-darwin'].map(name =>
+  return ['plan', ...matrixJobs, 'smoke-darwin-arm64', 'smoke-darwin-x64'].map(name =>
     ({name: name.length > 100 ? name.slice(0, 97) + '...' : name, conclusion: 'success', steps: []}));
 }
 
@@ -1681,10 +1708,10 @@ test('promote_run_id rejects runs that are not a finished green all-platform Rel
     assert.throws(() => promote({run: {display_title: `Release ${tag} [override: prepare]`}}), /not a clean all-platform build/, tag);
 });
 
-test('promote_run_id requires every package matrix job and smoke-darwin to have succeeded', () => {
+test('promote_run_id requires every package matrix job and smoke-darwin-{arm64,x64} to have succeeded', () => {
   const jobs = promoteJobs();
   const required = jobs.filter(({name}) => name !== 'plan');
-  assert.equal(required.length, PROMOTE_ARTIFACTS.length + 1);
+  assert.equal(required.length, PROMOTE_ARTIFACTS.length + 2);
   for (const target of required) {
     const id = target.name.split(' (')[0];
     assert.throws(() => promote({jobs: jobs.filter(job => job !== target)}), new RegExp(`has \\d+ ${id} jobs, expected \\d+$`), target.name);
@@ -1750,7 +1777,7 @@ test('release.yml wires promote_run_id into plan and publish', linux, (t) => {
   assert.deepEqual([publish('777', '').status, publish('777', '').log], [0, args + '[--ci-run-id][777]']);
 });
 
-test('promote_run_id accepts green pre-split package-non-darwin runs and fails closed on missing, failed, or mixed jobs', () => {
+test('promote_run_id accepts green pre-split package-non-darwin and smoke-darwin runs and fails closed on missing, failed, or mixed jobs', () => {
   const full = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '1'});
   const legacyNonDarwin = [
     ...full.package_windows_native_matrix.include,
@@ -1771,6 +1798,20 @@ test('promote_run_id accepts green pre-split package-non-darwin runs and fails c
 
   const legacyAll = mkJobs(['plan', ...legacyNonDarwin, ...darwinJobs, 'smoke-darwin']);
   assert.equal(promote({jobs: legacyAll}).promote_run_id, '500');
+
+  // Split package jobs paired with a legacy single smoke-darwin job (pre-smoke-split run) also promote cleanly.
+  const legacySmokeOnly = [
+    ...promoteJobs().filter(job => !job.name.startsWith('smoke-darwin-')),
+    {name: 'smoke-darwin', conclusion: 'success', steps: []},
+  ];
+  assert.equal(promote({jobs: legacySmokeOnly}).promote_run_id, '500');
+  assert.throws(
+    () => promote({jobs: legacySmokeOnly.map(job => job.name === 'smoke-darwin' ? {...job, conclusion: 'failure'} : job)}),
+    /unsuccessful jobs:.*smoke-darwin.*failure/,
+  );
+  // Mixing legacy smoke-darwin with split smoke-darwin-{arm64,x64} fails closed.
+  const mixedSmoke = [...promoteJobs(), {name: 'smoke-darwin', conclusion: 'success', steps: []}];
+  assert.throws(() => promote({jobs: mixedSmoke}), /has 1 smoke-darwin jobs, expected 0/);
 
   const missingOne = legacyAll.filter(job => job.name !== legacyAll[1].name);
   assert.throws(() => promote({jobs: missingOne}), /has 8 package-non-darwin jobs, expected 9/);

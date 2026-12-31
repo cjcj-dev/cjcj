@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { AUTO_SCAN_LIMIT, MAX_UNACQUIRED_ATTEMPTS, rerunUnacquired, resolveSeedRun } from '../../build/ci/runs.mjs';
-import { APPLE_SDKS_PACK_RUNNER, DARWIN_SMOKE_RUNNER } from '../../build/ci/config.mjs';
+import { APPLE_SDKS_PACK_RUNNER, DARWIN_SMOKE_ARM64_RUNNER, DARWIN_SMOKE_X64_RUNNER } from '../../build/ci/config.mjs';
 import { planPrepare } from '../../build/ci/plans.mjs';
 import { computeReleasePlan } from '../../build/release-plan.mjs';
 import { installRosetta, ROSETTA_INSTALL_ATTEMPTS } from '../../build/setup.mjs';
@@ -41,9 +41,10 @@ function releaseRunners(plan) {
   return runners;
 }
 
-test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin stays on Apple Silicon', () => {
+test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin splits arm64 on macos-26 and x64 on macos-15-intel', () => {
   assert.equal(APPLE_SDKS_PACK_RUNNER, 'macos-15-intel');
-  assert.equal(DARWIN_SMOKE_RUNNER, 'macos-15');
+  assert.equal(DARWIN_SMOKE_ARM64_RUNNER, 'macos-26');
+  assert.equal(DARWIN_SMOKE_X64_RUNNER, 'macos-15-intel');
   for (const [name, workflow] of Object.entries({ prepare, release })) {
     const { 'runs-on': runner, steps } = workflow.jobs['apple-sdks-pack'];
     assert.equal(runner, APPLE_SDKS_PACK_RUNNER, name);
@@ -57,7 +58,9 @@ test('apple-sdks-pack avoids the arm64 macOS pool while smoke-darwin stays on Ap
     // An Intel host cannot execute the arm64 bootstrap SDK, so cjbind has to build natively.
     for (const { run = '' } of steps) assert.doesNotMatch(run, /darwin-arm64|--build-sdk/, name);
   }
-  assert.equal(release.jobs['smoke-darwin']['runs-on'], DARWIN_SMOKE_RUNNER);
+  assert.equal(release.jobs['smoke-darwin'], undefined);
+  assert.equal(release.jobs['smoke-darwin-arm64']['runs-on'], DARWIN_SMOKE_ARM64_RUNNER);
+  assert.equal(release.jobs['smoke-darwin-x64']['runs-on'], DARWIN_SMOKE_X64_RUNNER);
 });
 
 test('Intel Apple SDK jobs avoid building uv with Homebrew and Prepare sets it up only for cjbind', () => {
@@ -110,16 +113,17 @@ test('Prepare reserves macOS only to fill missing Apple inputs', () => {
   }
 });
 
-test('Release reserves macOS only for smoke-darwin, plus apple-sdks-pack on a cold cache', () => {
+test('Release reserves macOS only for smoke-darwin-{arm64,x64}, plus apple-sdks-pack on a cold cache', () => {
   for (const plan of [...plans, computeReleasePlan({ mode: 'fast', resume: 'seed=1' }), computeReleasePlan({ resume: 'core=1' })]) {
     const runners = releaseRunners(plan);
     for (const [name, labels] of Object.entries(runners))
-      for (const label of labels) assert.match(label, /^(ubuntu-2[24]\.04(-arm)?|windows-2025|macos-15(-intel)?)$/, name);
+      for (const label of labels) assert.match(label, /^(ubuntu-2[24]\.04(-arm)?|windows-2025|macos-15-intel|macos-26)$/, name);
     const mac = Object.keys(runners).filter((name) => runners[name].some((label) => label.startsWith('macos-')));
-    assert.deepEqual(mac, ['apple-sdks-pack', 'smoke-darwin']);
+    assert.deepEqual(mac, ['apple-sdks-pack', 'smoke-darwin-arm64', 'smoke-darwin-x64']);
     // One runner each, no matrix.
     assert.deepEqual(runners['apple-sdks-pack'], [APPLE_SDKS_PACK_RUNNER]);
-    assert.deepEqual(runners['smoke-darwin'], [DARWIN_SMOKE_RUNNER]);
+    assert.deepEqual(runners['smoke-darwin-arm64'], [DARWIN_SMOKE_ARM64_RUNNER]);
+    assert.deepEqual(runners['smoke-darwin-x64'], [DARWIN_SMOKE_X64_RUNNER]);
     assert.ok(plan.stage2_matrix.include.every(({ platform }) => platform.startsWith('linux-')));
     // Darwin shards, core, extras, iOS and packages are all planned on Linux.
     for (const matrix of ['core_darwin_matrix', 'extras_darwin_matrix', 'cross_darwin_matrix', 'package_darwin_native_matrix', 'package_darwin_matrix', 'package_darwin_x64_matrix'])
@@ -185,41 +189,74 @@ test('every downstream Release job propagates failures through always() && !canc
   for (const name of ['stdlib-shard', 'host-sdk-core']) assert.match(hostSdk.jobs[name].if, /always\(\) && !cancelled\(\)/, name);
 });
 
-test('smoke-darwin runs both packaged Darwin SDKs on Apple Silicon and gates publish', () => {
-  const smoke = release.jobs['smoke-darwin'];
-  assert.equal(smoke['runs-on'], DARWIN_SMOKE_RUNNER);
-  assert.equal(smoke.strategy, undefined);
-  assert.ok(smoke['timeout-minutes'] <= 15, 'the smoke takes under 5 minutes');
-  assert.deepEqual(smoke.needs, ['plan', 'package-darwin-native', 'package-darwin', 'package-darwin-x64']);
+test('smoke-darwin-arm64 (macos-26) and smoke-darwin-x64 (macos-15-intel) run both packaged Darwin SDKs natively in parallel and gate publish', () => {
+  assert.equal(release.jobs['smoke-darwin'], undefined);
+  const smokeArm64 = release.jobs['smoke-darwin-arm64'];
+  const smokeX64 = release.jobs['smoke-darwin-x64'];
+  assert.equal(smokeArm64['runs-on'], DARWIN_SMOKE_ARM64_RUNNER);
+  assert.equal(smokeX64['runs-on'], DARWIN_SMOKE_X64_RUNNER);
+  assert.equal(smokeArm64.strategy, undefined);
+  assert.equal(smokeX64.strategy, undefined);
+  assert.ok(smokeArm64['timeout-minutes'] <= 15, 'arm64 smoke takes under 5 minutes');
+  assert.ok(smokeX64['timeout-minutes'] <= 15, 'x64 smoke takes under 5 minutes');
+  assert.deepEqual(smokeArm64.needs, ['plan', 'package-darwin-native', 'package-darwin']);
+  assert.deepEqual(smokeX64.needs, ['plan', 'package-darwin-x64']);
   assert.deepEqual(release.jobs['package-darwin-native'].needs, ['plan', 'host-sdk-extras-darwin', 'apple-sdks-probe', 'apple-sdks-pack']);
   assert.deepEqual(release.jobs['package-darwin-native'].steps, release.jobs['package-darwin'].steps);
-  for (const need of ['package-darwin-native', 'package-darwin']) assert.ok(release.jobs.publish.needs.includes(need), need);
-  assert.match(smoke.if, /needs\.plan\.outputs\.run_smoke_darwin == 'true'/);
-  assert.ok(!smoke.steps.some((s) => s['continue-on-error']));
-  const downloads = smoke.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);
-  assert.deepEqual(downloads, ['pkg-darwin-arm64', 'pkg-darwin-x64',
+  for (const need of ['package-darwin-native', 'package-darwin', 'package-darwin-x64'])
+    assert.ok(release.jobs.publish.needs.includes(need), need);
+  assert.match(smokeArm64.if, /needs\.plan\.outputs\.run_smoke_darwin_arm64 == 'true'/);
+  assert.match(smokeX64.if, /needs\.plan\.outputs\.run_smoke_darwin_x64 == 'true'/);
+  assert.ok(!smokeArm64.steps.some((s) => s['continue-on-error']));
+  assert.ok(!smokeX64.steps.some((s) => s['continue-on-error']));
+
+  const arm64Downloads = smokeArm64.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);
+  assert.deepEqual(arm64Downloads, ['pkg-darwin-arm64',
     'pkg-${{ fromJSON(needs.plan.outputs.package_darwin_matrix).include[0].archiveKey }}']);
-  const run = (name) => smoke.steps.find((s) => s.name === name);
-  const wasm = run('Test the darwin-arm64 Wasm SDK');
+  const x64Downloads = smokeX64.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with.name);
+  assert.deepEqual(x64Downloads, ['pkg-darwin-x64']);
+
+  const stepOf = (job, name) => job.steps.find((s) => s.name === name);
+  const wasm = stepOf(smokeArm64, 'Test the darwin-arm64 Wasm SDK');
   assert.equal(wasm.if, "env.RUN_WASM == 'true'");
+  assert.match(wasm.run, /codesign --verify "\$sdk\/tools\/wasm\/wasm-tools"/);
+  assert.match(wasm.run, /codesign --verify "\$sdk\/tools\/wasm\/p3\/wasm-tools"/);
   assert.match(wasm.run, /--cross wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js/);
-  const arm = run('Test the darwin-arm64 SDK'), x64 = run('Test the darwin-x64 SDK under Rosetta');
-  for (const [step, platform, node] of [[arm, 'darwin-arm64', 'node'], [x64, 'darwin-x64', '"$RUNNER_TEMP/darwin-x64-node/node"']]) {
+
+  const arm = stepOf(smokeArm64, 'Test the darwin-arm64 SDK');
+  const x64 = stepOf(smokeX64, 'Test the darwin-x64 SDK');
+  for (const [step, platform] of [[arm, 'darwin-arm64'], [x64, 'darwin-x64']]) {
     const sdk = `"$RUNNER_TEMP/smoke/${platform}`;
     const lines = step.run.split('\n');
-    assert.ok(lines.includes(`${node} build/ci.mjs stage3-smoke --sdk ${sdk}/cangjie" --platform ${platform} --require-run`), platform);
-    assert.ok(lines.includes(`${node} build/test-sdk.mjs --mode installed --platform ${platform} --sdk ${sdk}/cangjie" --stdx-dir ${sdk}-stdx"`), platform);
+    assert.ok(lines.includes(`node build/ci.mjs stage3-smoke --sdk ${sdk}/cangjie" --platform ${platform} --require-run`), platform);
+    assert.ok(lines.includes(`node build/test-sdk.mjs --mode installed --platform ${platform} --sdk ${sdk}/cangjie" --stdx-dir ${sdk}-stdx"`), platform);
   }
   assert.equal(arm.if, "env.RUN_ARM64 == 'true'");
-  assert.equal(x64.if, "env.RUN_X64 == 'true'");
-  assert.ok(x64.run.indexOf('setup.mjs rosetta') < x64.run.indexOf('stage3-smoke'));
-  assert.match(run('Extract the packaged SDKs and check the system debugserver').run, /envsetup\.sh.*-x "\$\{LLDB_DEBUGSERVER_PATH:-\}"/);
-  assert.ok(release.jobs.publish.needs.includes('smoke-darwin'));
-  assert.match(release.jobs.publish.if, /needs\.smoke-darwin\.result == 'success' \|\| \(needs\.plan\.outputs\.run_smoke_darwin != 'true' && needs\.smoke-darwin\.result == 'skipped'\)/);
-  for (const [platforms, expected] of [['', true], ['darwin-arm64', true], ['darwin-x64', true], ['linux-x64,windows-x64', false]]) {
+  // darwin-x64 now runs natively on macos-15-intel with no Rosetta 2 or separate x64 node download.
+  for (const { run = '' } of smokeX64.steps) assert.doesNotMatch(run, /rosetta|darwin-x64-node/);
+  assert.match(stepOf(smokeArm64, 'Extract the darwin-arm64 SDK and check the system debugserver').run, /envsetup\.sh.*-x "\$\{LLDB_DEBUGSERVER_PATH:-\}"/);
+  assert.match(stepOf(smokeX64, 'Extract the darwin-x64 SDK and check the system debugserver').run, /envsetup\.sh.*-x "\$\{LLDB_DEBUGSERVER_PATH:-\}"/);
+
+  assert.ok(!release.jobs.publish.needs.includes('smoke-darwin'));
+  for (const [job, flag] of [['smoke-darwin-arm64', 'run_smoke_darwin_arm64'], ['smoke-darwin-x64', 'run_smoke_darwin_x64']]) {
+    assert.ok(release.jobs.publish.needs.includes(job), job);
+    assert.match(
+      release.jobs.publish.if,
+      new RegExp(`needs\\.${job}\\.result == 'success' \\|\\| \\(needs\\.plan\\.outputs\\.${flag} != 'true' && needs\\.${job}\\.result == 'skipped'\\)`),
+      job,
+    );
+  }
+  for (const [platforms, expArm64, expX64] of [
+    ['', true, true],
+    ['darwin-arm64', true, false],
+    ['darwin-x64', false, true],
+    ['linux-x64,windows-x64', false, false],
+  ]) {
     const plan = computeReleasePlan({ platforms });
-    assert.equal(plan.run_smoke_darwin, expected, platforms);
-    assert.equal(plan.run_apple_sdks, expected, platforms);
+    assert.equal(plan.run_smoke_darwin_arm64, expArm64, `${platforms} arm64`);
+    assert.equal(plan.run_smoke_darwin_x64, expX64, `${platforms} x64`);
+    assert.equal(plan.run_smoke_darwin, expArm64 || expX64, `${platforms} combined`);
+    assert.equal(plan.run_apple_sdks, expArm64 || expX64, `${platforms} apple sdks`);
   }
   assert.throws(() => computeReleasePlan({ mode: 'publish-release', platforms: 'linux-x64' }), /forbidden/, 'publishing always smokes Darwin');
 });

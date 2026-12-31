@@ -133,7 +133,8 @@ jobs:
       run_package_darwin_native: ${{ steps.plan.outputs.run_package_darwin_native }}
       run_package_darwin: ${{ steps.plan.outputs.run_package_darwin }}
       run_package_darwin_x64: ${{ steps.plan.outputs.run_package_darwin_x64 }}
-      run_smoke_darwin: ${{ steps.plan.outputs.run_smoke_darwin }}
+      run_smoke_darwin_arm64: ${{ steps.plan.outputs.run_smoke_darwin_arm64 }}
+      run_smoke_darwin_x64: ${{ steps.plan.outputs.run_smoke_darwin_x64 }}
       package_windows_native_matrix: ${{ steps.plan.outputs.package_windows_native_matrix }}
       package_windows_cross_matrix: ${{ steps.plan.outputs.package_windows_cross_matrix }}
       package_linux_x64_matrix: ${{ steps.plan.outputs.package_linux_x64_matrix }}
@@ -1636,7 +1637,7 @@ jobs:
       CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
       TARGETS: ${{ join(matrix.targets, ',') }}
       VERSION: ${{ inputs.version }}
-    # Linux cannot run these SDKs: smoke-darwin tests the archives on macOS before publish.
+    # Linux cannot run these SDKs: smoke-darwin-{arm64,x64} test the archives on macOS before publish.
     steps: &package_darwin_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -1725,25 +1726,23 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps: *package_darwin_steps
 
-  # The only Release job that runs Darwin binaries: everything above was cross-built on Linux.
-  # Publishing requires it whenever a Darwin SDK was packaged.
-  smoke-darwin:
+  # The only Release jobs that run Darwin binaries: everything above was cross-built on Linux.
+  # Split across macos-26 (Apple Silicon) and macos-15-intel (native x64, no Rosetta 2) so both
+  # architectures run in parallel without queueing on the congested macos-15 arm64 pool.
+  smoke-darwin-arm64:
     needs:
     - plan
     - package-darwin-native
     - package-darwin
-    - package-darwin-x64
     if: >-
-      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_smoke_darwin == 'true'
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_smoke_darwin_arm64 == 'true'
       && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
-      && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
-      && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
-    runs-on: macos-15
+      && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped')) }}
+    runs-on: macos-26
     timeout-minutes: 15
     env:
       RUN_WASM: ${{ contains(needs.plan.outputs.package_darwin_matrix, 'darwin-arm64-wasm') }}
       RUN_ARM64: ${{ needs.plan.outputs.run_package_darwin_native }}
-      RUN_X64: ${{ needs.plan.outputs.run_package_darwin_x64 }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -1752,23 +1751,17 @@ jobs:
       with:
         name: pkg-darwin-arm64
         path: pkg/darwin-arm64
-    - uses: actions/download-artifact@v8.0.2
-      if: env.RUN_X64 == 'true'
-      with:
-        name: pkg-darwin-x64
-        path: pkg/darwin-x64
-    - name: Extract the packaged SDKs and check the system debugserver
+    - name: Extract the darwin-arm64 SDK and check the system debugserver
+      if: env.RUN_ARM64 == 'true'
       run: |-
-        for dir in pkg/*; do
-          platform=${dir#pkg/}
-          sdk=("$dir"/*.tar.gz) stdx=("$dir"/*.zip)
-          [[ ${#sdk[@]} == 1 && -f "${sdk[0]}" && ${#stdx[@]} == 1 && -f "${stdx[0]}" ]] || { echo "::error::expected one SDK and one stdx archive for $platform"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/smoke/$platform" "$RUNNER_TEMP/smoke/$platform-stdx"
-          tar -xzf "${sdk[0]}" -C "$RUNNER_TEMP/smoke/$platform"
-          unzip -q "${stdx[0]}" -d "$RUNNER_TEMP/smoke/$platform-stdx"
-          # The SDK ships no debugserver: envsetup.sh must select Apple's.
-          bash -c 'unset LLDB_DEBUGSERVER_PATH; source "$1/envsetup.sh"; echo "debugserver: ${LLDB_DEBUGSERVER_PATH:-missing}"; [[ -x "${LLDB_DEBUGSERVER_PATH:-}" ]]' _ "$RUNNER_TEMP/smoke/$platform/cangjie"
-        done
+        dir=pkg/darwin-arm64
+        sdk=("$dir"/*.tar.gz) stdx=("$dir"/*.zip)
+        [[ ${#sdk[@]} == 1 && -f "${sdk[0]}" && ${#stdx[@]} == 1 && -f "${stdx[0]}" ]] || { echo "::error::expected one SDK and one stdx archive for darwin-arm64"; exit 1; }
+        mkdir -p "$RUNNER_TEMP/smoke/darwin-arm64" "$RUNNER_TEMP/smoke/darwin-arm64-stdx"
+        tar -xzf "${sdk[0]}" -C "$RUNNER_TEMP/smoke/darwin-arm64"
+        unzip -q "${stdx[0]}" -d "$RUNNER_TEMP/smoke/darwin-arm64-stdx"
+        # The SDK ships no debugserver: envsetup.sh must select Apple's.
+        bash -c 'unset LLDB_DEBUGSERVER_PATH; source "$1/envsetup.sh"; echo "debugserver: ${LLDB_DEBUGSERVER_PATH:-missing}"; [[ -x "${LLDB_DEBUGSERVER_PATH:-}" ]]' _ "$RUNNER_TEMP/smoke/darwin-arm64/cangjie"
     - name: Test the darwin-arm64 SDK
       if: env.RUN_ARM64 == 'true'
       # test-sdk.mjs --mode installed covers hello, cjpm, macros, stdx, cjdb's Python 3.11 and every tool.
@@ -1789,13 +1782,37 @@ jobs:
         codesign --verify "$sdk/tools/wasm/wasm-tools"
         codesign --verify "$sdk/tools/wasm/p3/wasm-tools"
         node build/test-sdk.mjs --mode installed --platform darwin-arm64 --sdk "$sdk" --cross wasm32-wasi,wasm32-wasip2,wasm32-wasip3,wasm32-js
-    - name: Test the darwin-x64 SDK under Rosetta
-      if: env.RUN_X64 == 'true'
+
+  smoke-darwin-x64:
+    needs:
+    - plan
+    - package-darwin-x64
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_smoke_darwin_x64 == 'true'
+      && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: pkg-darwin-x64
+        path: pkg/darwin-x64
+    - name: Extract the darwin-x64 SDK and check the system debugserver
       run: |-
-        node build/setup.mjs darwin-x64-node --out "$RUNNER_TEMP/darwin-x64-node"
-        node build/setup.mjs rosetta --platform darwin-x64
-        "$RUNNER_TEMP/darwin-x64-node/node" build/ci.mjs stage3-smoke --sdk "$RUNNER_TEMP/smoke/darwin-x64/cangjie" --platform darwin-x64 --require-run
-        "$RUNNER_TEMP/darwin-x64-node/node" build/test-sdk.mjs --mode installed --platform darwin-x64 --sdk "$RUNNER_TEMP/smoke/darwin-x64/cangjie" --stdx-dir "$RUNNER_TEMP/smoke/darwin-x64-stdx"
+        dir=pkg/darwin-x64
+        sdk=("$dir"/*.tar.gz) stdx=("$dir"/*.zip)
+        [[ ${#sdk[@]} == 1 && -f "${sdk[0]}" && ${#stdx[@]} == 1 && -f "${stdx[0]}" ]] || { echo "::error::expected one SDK and one stdx archive for darwin-x64"; exit 1; }
+        mkdir -p "$RUNNER_TEMP/smoke/darwin-x64" "$RUNNER_TEMP/smoke/darwin-x64-stdx"
+        tar -xzf "${sdk[0]}" -C "$RUNNER_TEMP/smoke/darwin-x64"
+        unzip -q "${stdx[0]}" -d "$RUNNER_TEMP/smoke/darwin-x64-stdx"
+        # The SDK ships no debugserver: envsetup.sh must select Apple's.
+        bash -c 'unset LLDB_DEBUGSERVER_PATH; source "$1/envsetup.sh"; echo "debugserver: ${LLDB_DEBUGSERVER_PATH:-missing}"; [[ -x "${LLDB_DEBUGSERVER_PATH:-}" ]]' _ "$RUNNER_TEMP/smoke/darwin-x64/cangjie"
+    - name: Test the darwin-x64 SDK
+      run: |-
+        node build/ci.mjs stage3-smoke --sdk "$RUNNER_TEMP/smoke/darwin-x64/cangjie" --platform darwin-x64 --require-run
+        node build/test-sdk.mjs --mode installed --platform darwin-x64 --sdk "$RUNNER_TEMP/smoke/darwin-x64/cangjie" --stdx-dir "$RUNNER_TEMP/smoke/darwin-x64-stdx"
 
   publish:
     needs:
@@ -1807,7 +1824,8 @@ jobs:
     - package-darwin-native
     - package-darwin
     - package-darwin-x64
-    - smoke-darwin
+    - smoke-darwin-arm64
+    - smoke-darwin-x64
     if: >-
       ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-')
       && (needs.package-windows-native.result == 'success' || (needs.plan.outputs.run_package_windows_native != 'true' && needs.package-windows-native.result == 'skipped'))
@@ -1817,7 +1835,8 @@ jobs:
       && (needs.package-darwin-native.result == 'success' || (needs.plan.outputs.run_package_darwin_native != 'true' && needs.package-darwin-native.result == 'skipped'))
       && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
       && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped'))
-      && (needs.smoke-darwin.result == 'success' || (needs.plan.outputs.run_smoke_darwin != 'true' && needs.smoke-darwin.result == 'skipped')) }}
+      && (needs.smoke-darwin-arm64.result == 'success' || (needs.plan.outputs.run_smoke_darwin_arm64 != 'true' && needs.smoke-darwin-arm64.result == 'skipped'))
+      && (needs.smoke-darwin-x64.result == 'success' || (needs.plan.outputs.run_smoke_darwin_x64 != 'true' && needs.smoke-darwin-x64.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
