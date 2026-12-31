@@ -396,6 +396,7 @@ private let CGU_ADAPTIVE_MAX_SHARDS: Int64 = 32
 private let CGU_DOM_CALLER_NUM: Int64 = 3
 private let CGU_DOM_CALLER_DEN: Int64 = 4
 private let CGU_DOM_COLOCATE_MAX_EXPRS: Int64 = 160
+private let CGU_DOM_MAX_HOPS: Int64 = 8
 
 internal func IsInitOnlyCHIRFunc(decls: ArenaCGDeclarations, fn: ArenaFunction): Bool {
     let row = decls.types.ReadFunction(fn.id)
@@ -598,7 +599,7 @@ public class CHIRSplitter {
         // Bounded per-CGU weighted-op ceiling (Blood-inspired): when heavy calls/invokes/try-blocks
         // drive weighted backend ops above CGU_MAX_WEIGHTED_OPS per shard, expand shard count up to
         // CGU_ADAPTIVE_MAX_SHARDS (still capped by availJobs) to prevent parallel straggler tails.
-        if (options.adaptiveOptimizedAPC && target > 1 && restWeightedOps > CGU_MAX_WEIGHTED_OPS) {
+        if (options.adaptiveOptimizedAPC && restWeightedOps > CGU_MAX_WEIGHTED_OPS) {
             let wopTarget = (restWeightedOps + CGU_MAX_WEIGHTED_OPS - 1) / CGU_MAX_WEIGHTED_OPS
             target = SplitMin(CGU_ADAPTIVE_MAX_SHARDS, SplitMax(target, wopTarget))
         }
@@ -767,8 +768,12 @@ public class CHIRSplitter {
             }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
             let graph = SplitCallGraph(nodes, cgPkgCtx.arenaDeclarations, cgPkgCtx.GetGlobalOptions())
-            let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
-            let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
+            let options = cgPkgCtx.GetGlobalOptions()
+            let importsEnabled = MayImport(options)
+            let adaptive = !options.enIncrementalCompilation && (options.adaptiveOptimizedAPC || options.adaptiveUnoptimizedAPC)
+            let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled, adaptive)
+            splitNum = packages.size
+            for (part in packages) { part.splitNum = splitNum }
             if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
         } else {
             SplitNormalFuncs(packages, normalFuncs)
@@ -1093,6 +1098,7 @@ private class SplitGraphNode <: FunctionSplitItem {
     let calls = HashMap<Int64, Int64>()
     let affinity = HashMap<Int64, Int64>()
     var eligible: Bool
+    let internalHelper: Bool
     let coldOrGlue: Bool
     var loopCalled: Bool = false
     var owner: Int64 = -1
@@ -1108,6 +1114,8 @@ private class SplitGraphNode <: FunctionSplitItem {
         parentDef = if (row.owner == ARENA_INVALID_ID) { None } else { Some(Int64(row.owner)) }
         let linkage = decls.pkg.FunctionLinkTypeInfo(id)
         let wrapped = decls.pkg.WrappedRawMethod(id).isSome()
+        internalHelper = linkage == CHIRLinkage.INTERNAL && !fn.TestAttr(Attribute.IMPORTED) &&
+            !fn.TestAttr(Attribute.NO_INLINE) && !fn.TestAttr(Attribute.FOREIGN)
         eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(decls, row, linkage, wrapped)
         coldOrGlue = IsColdOrGlueCHIRFunc(decls, fn)
     }
@@ -1491,29 +1499,49 @@ private class SplitCallGraph {
         let domEdges = ArrayList<SplitEdge>()
         for (v in 0..items.size) {
             let u = domCaller[v]
-            if (u >= 0 && u != v && items[v].exprNum <= CGU_DOM_COLOCATE_MAX_EXPRS &&
+            if (u >= 0 && u != v && items[v].internalHelper && items[v].exprNum <= CGU_DOM_COLOCATE_MAX_EXPRS &&
                 items[u].coldOrGlue == items[v].coldOrGlue &&
                 domWeight[v] * CGU_DOM_CALLER_DEN >= totalIn[v] * CGU_DOM_CALLER_NUM) {
                 domEdges.add((domWeight[v], u, v))
+            } else {
+                domCaller[v] = -1
             }
         }
         sort(domEdges, by: { a: SplitEdge, b: SplitEdge =>
             if (a[0] != b[0]) { b[0].compare(a[0]) } else if (a[1] != b[1]) { a[1].compare(b[1]) }
             else { a[2].compare(b[2]) }
         })
+        // Union-find roots are chosen by index, so they cannot tell us how
+        // deeply nested a helper is. Keep the directed forest separately.
+        // Edges arrive by weight, possibly joining two existing subtrees.
+        let parents = Array<Int64>(items.size, repeat: -1)
+        let heights = Array<Int64>(items.size, repeat: 0)
         for ((_, u, v) in domEdges) {
             let a = Root(u)
             let b = Root(v)
-            if (a != b && sizes[a] + sizes[b] <= boundedCap) {
-                roots[SplitMax(a, b)] = SplitMin(a, b)
-                sizes[SplitMin(a, b)] += sizes[SplitMax(a, b)]
+            // A caller may itself exceed the general affinity budget. Allow
+            // its helpers to follow it up to the hard cluster limit.
+            if (a == b || sizes[a] + sizes[b] > CGU_COALESCE_MAX_WOPS) { continue }
+            var ancestor = u
+            var depth = 1
+            while (parents[ancestor] >= 0) {
+                ancestor = parents[ancestor]
+                depth++
             }
+            if (depth + heights[b] > CGU_DOM_MAX_HOPS) { continue }
+            parents[v] = u
+            let root = SplitMin(a, b)
+            heights[root] = SplitMax(heights[a], depth + heights[b])
+            roots[SplitMax(a, b)] = root
+            sizes[root] += sizes[SplitMax(a, b)]
         }
 
         // Phase 2: General call-affinity coalescing under the bounded weighted-op ceiling.
         let edges = ArrayList<SplitEdge>()
         for (u in 0..items.size) {
             for ((v, weight) in items[u].affinity where u < v && items[u].coldOrGlue == items[v].coldOrGlue) {
+                // Do not retry a dominant edge rejected by the depth or cost limit.
+                if (domCaller[v] == u || domCaller[u] == v) { continue }
                 var score = weight
                 if (SplitMin(items[u].exprNum, items[v].exprNum) <= 80) { score += 10 }
                 if (items[u].parentDef.isSome() && items[u].parentDef == items[v].parentDef) { score += 2 }
@@ -1553,7 +1581,7 @@ private class SplitCallGraph {
     }
 
     func Assign(parts: ArrayList<SubCHIRPackage>, cache: HashMap<String, Int64>,
-        importsEnabled: Bool): Array<HashMap<Int64, Int64>> {
+        importsEnabled: Bool, adaptive: Bool): ArrayList<HashMap<Int64, Int64>> {
         // Keep several movable clusters per module. The small-package floor
         // allows a 256-expression cluster plus four function headers.
         Coalesce(SplitMax(256 + 4 * FUNCTION_COST, rest / (parts.size * 4)))
@@ -1593,10 +1621,11 @@ private class SplitCallGraph {
                 }
             }
         }
-        let partRefs = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
+        let partRefs = ArrayList<HashMap<Int64, Int64>>(parts.size)
+        for (_ in parts) { partRefs.add(HashMap<Int64, Int64>()) }
         for (r in clusters) {
             let clusterRefs = HashMap<Int64, Int64>()
-            let weights = Array<Int64>(parts.size, repeat: 0)
+            let weights = Array<Int64>(parts.size + 1, repeat: 0)
             var clusterAllCold = true
             for (u in members[r]) {
                 if (!items[u].coldOrGlue) { clusterAllCold = false }
@@ -1622,7 +1651,24 @@ private class SplitCallGraph {
                         initBest = true
                     }
                 }
-                let limit = parts[best].backendCost + slack
+                // Work limits apply to placement too, including the affinity
+                // slack. Reclaim a reserved cold bucket before spilling. Jobs
+                // bound concurrent workers, not the number of queued modules.
+                let remaining = CGU_MAX_WEIGHTED_OPS - sizes[r]
+                if (parts[best].backendCost > remaining && coldBucket >= 0 &&
+                    parts[coldBucket].backendCost < parts[best].backendCost) {
+                    best = coldBucket
+                    coldBucket = -1
+                }
+                if (adaptive && parts[best].backendCost > 0 && parts[best].backendCost > remaining &&
+                    parts.size < CGU_ADAPTIVE_MAX_SHARDS) {
+                    best = parts.size
+                    parts.add(SubCHIRPackage(best + 1, index: best))
+                    partRefs.add(HashMap<Int64, Int64>())
+                }
+                // An indivisible large body or a fixed shard count can make
+                // the ceiling impossible. In that case use the lightest part.
+                let limit = SplitMin(remaining, parts[best].backendCost + slack)
                 for (p in 0..parts.size where parts[p].backendCost <= limit) {
                     if (coldBucket >= 0 && !clusterAllCold && p == coldBucket) { continue }
                     for (v in clusterRefs.keys() where partRefs[p].contains(v)) { weights[p] += items[v].exprNum }
@@ -1651,7 +1697,7 @@ private class SplitCallGraph {
         return partRefs
     }
 
-    func SelectImports(parts: ArrayList<SubCHIRPackage>, ctx: CGPkgContext, refs: Array<HashMap<Int64, Int64>>): Unit {
+    func SelectImports(parts: ArrayList<SubCHIRPackage>, ctx: CGPkgContext, refs: ArrayList<HashMap<Int64, Int64>>): Unit {
         var genericCopies: Int64 = 0
         var ordinaryCopies: Int64 = 0
         for (part in parts) {
@@ -1666,7 +1712,8 @@ private class SplitCallGraph {
             })
             var budget = SplitMin(1500, SplitMax(400, part.exprNumInChirFuncs / 4))
             if (parts.size >= 16) { budget = SplitMin(budget, SplitMax(192, part.exprNumInChirFuncs / 12)) }
-            for (v in candidates where items[v].exprNum <= budget) {
+            for (v in candidates where items[v].exprNum <= budget &&
+                items[v].backendCost + part.backendCost <= CGU_MAX_WEIGHTED_OPS) {
                 if (part.AddImportedInlineFunc(items[v].fn)) {
                     if (items[v].fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) { genericCopies++ } else { ordinaryCopies++ }
                     part.ChargeBody(items[v].exprNum, items[v].backendCost, imported: true)

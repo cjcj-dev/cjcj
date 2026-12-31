@@ -624,6 +624,7 @@ class FileUtilTest {
     func getFileNameWithoutExtension(): Unit {
         @Expect(FileUtil.GetFileNameWithoutExtension("main.cj"), "main")
         @Expect(FileUtil.GetFileNameWithoutExtension("testfile"), "testfile")
+        @Expect(FileUtil.GetFileNameWithoutExtension("/.tmp_work/build/result"), "result")
         @Expect(FileUtil.GetFileNameWithoutExtension("/hahaha/yeyeye/test1.cj"), "test1")
         @Expect(FileUtil.GetFileNameWithoutExtension(".test2"), ".test2")
         @Expect(FileUtil.GetFileNameWithoutExtension("/some/path/.test3.cj"), ".test3")

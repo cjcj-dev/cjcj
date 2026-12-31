@@ -123,6 +123,9 @@ public open class DriverFrontendOptions <: GlobalOptions {
         { args => GetCodeGenBackend().InitInProcessLLVMBackend(args) }) {
         super(driver.driverOptions)
         opts = driver.driverOptions
+        if (objCacheDir.isEmpty()) {
+            objCacheDir = opts.environment.allVariables.get("CJCJ_OBJ_CACHE_DIR") ?? ""
+        }
         this.initBackend = initBackend
         PopulateBackendCacheOptions(opts, backendCacheExtraArgs, backendCacheInputFiles)
         objectReady = Some({ file: TempFileInfo =>

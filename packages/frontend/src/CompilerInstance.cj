@@ -134,19 +134,6 @@ public enum ExtendMemberQueryType {
     | ByInheritableDecl(InheritableDecl)
 }
 
-// CompilerInstance.cpp:125-137 ToBeDestroyInfo. Cangjie escaping closures
-// capture this record by reference; clearing its fields releases the GC roots.
-private class ToBeDestroyInfo {
-    public var typeChecker: Option<FaithfulSemaTypeChecker> = None
-    public var sema: Option<FaithfulSemaCompilerInstance> = None
-    public var testManager: Option<TestManager> = None
-    public var packageManager: Option<PackageManager> = None
-    public var importManager: Option<ImportManager> = None
-    public var typeManager: Option<TypeManager> = None
-    public let srcPkgs: ArrayList<Package> = ArrayList<Package>(0)
-    public let pkgCtxMap: ArrayList<ASTContext> = ArrayList<ASTContext>(0)
-}
-
 public class CompilerInstance <: CompilerStages {
     public let invocation: CompilerInvocation
     public var cangjieHome: String = ""
@@ -238,15 +225,12 @@ public class CompilerInstance <: CompilerStages {
         OverrideFunctionResolver.ClearCache()
         mangler.ClearManglerCtxTable()
         try (recorder = ProfileRecorder("ClearASTResources", "DestroyASTResources")) {
-            let info = ToBeDestroyInfo()
             // 2) TypeChecker first (holds AST / TypeManager refs).
-            info.typeChecker = faithfulTypeChecker
             faithfulTypeChecker = None
             hasTypeCheckerFlag = false
 
             // Selfhost extra strong root (C++ TypeChecker holds non-owning CompilerInstance*).
-            info.sema = faithfulSemaInstance
-            if (let Some(sema) <- info.sema) {
+            if (let Some(sema) <- faithfulSemaInstance) {
                 sema.packages.clear()
                 sema.sourcePackages.clear()
                 sema.packageDecls.clear()
@@ -257,11 +241,9 @@ public class CompilerInstance <: CompilerStages {
             faithfulSemaInstance = None
 
             // 3) TestManager
-            info.testManager = testManager
             testManager = None
 
             // 5) PackageManager
-            info.packageManager = packageManager
             packageManager = None
 
             // 5.1) ImportManager after PackageManager
@@ -269,59 +251,60 @@ public class CompilerInstance <: CompilerStages {
                 im.DeleteASTLoaders()
                 im.DeleteASTWriters()
             }
-            info.importManager = importManager
             importManager = None
 
-            // 6) AST packages before ASTContext (symbol detaching order).
-            for (pkg in srcPkgs) {
-                info.srcPkgs.add(pkg)
-            }
+            // No destructor ordering is needed for managed roots. Do not
+            // copy every package and context to a second list just to drop it.
             srcPkgs.clear()
             pkgs.clear()
-
-            // 7) ASTContext map
-            let toDestroyCtxKeys = ArrayList<String>()
-            for (k in pkgCtxMap.keys()) {
-                toDestroyCtxKeys.add(k)
-            }
-            for (k in toDestroyCtxKeys) {
-                if (let Some(ctx) <- pkgCtxMap.get(k)) {
-                    info.pkgCtxMap.add(ctx)
-                }
-            }
             pkgCtxMap.clear()
 
             // 8) TypeManager last among heap managers
-            info.typeManager = typeManager
             typeManager = None
 
-            // CompilerInstance.h:484,501-506 stores borrowed AST pointers.
-            // Retire the corresponding managed owners at the AST boundary.
+            currentPkg = None
+            ClearASTTables()
+            FreeIdleMemoryToOS(phase: "post-ast2chir")
+        }
+    }
+
+    // Only independent containers are cleared by workers. They never mutate
+    // the shared declarations, source manager, diagnostics or writer handles.
+    // Join before releasing the heap, including on the compiler's error paths.
+    private func ClearASTTables(): Unit {
+        let clearNames = { =>
             rawMangleName2DeclMap.clear()
             declsWithDuplicatedRawMangleName.clear()
             directExtends.clear()
+        }
+        let clearDecls = { =>
+            mangledName2DeclMap.clear()
             fileMap.clear()
             order.clear()
-            mangledName2DeclMap.clear()
-            currentPkg = None
             chirInfo.ccTys.clear()
+        }
+        let clearCaches = { =>
             bufferCache.clear()
             astCacheInfo.clear()
             cachedInfo.semaInfo.usages.clear()
             cachedInfo.varAndFuncDep.clear()
-
-            // Drop held roots synchronously so concurrent ZGC reclaims AST objects naturally
-            // without forcing synchronous heavy GC or blocking process exit.
-            info.typeChecker = None
-            info.sema = None
-            info.testManager = None
-            info.packageManager = None
-            info.importManager = None
-            info.typeManager = None
-            info.srcPkgs.clear()
-            info.pkgCtxMap.clear()
-            FreeIdleMemoryToOS(phase: "post-ast2chir")
         }
+        let entries = rawMangleName2DeclMap.size + mangledName2DeclMap.size + order.size +
+            astCacheInfo.size + cachedInfo.semaInfo.usages.size + cachedInfo.varAndFuncDep.size
+        ClearTables(entries, [clearNames, clearDecls, clearCaches])
+    }
+
+    private func ClearTables(entries: Int64, tasks: Array<() -> Unit>): Unit {
+        let jobs = if (entries < 4096) { 1 } else { Int64(invocation.globalOptions.GetJobs()) }
+        if (jobs <= 1) {
+            for (clear in tasks) { clear() }
+            return
+        }
+        let queue = TaskQueue(jobs)
+        let results = ArrayList<TaskResult<Unit>>()
+        for (clear in tasks) { results.add(queue.AddTask<Unit>(clear)) }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) { result.get() }
     }
 
     // Roots are already cleared synchronously in DestroyASTResources; never block exit.
@@ -1025,9 +1008,24 @@ public class CompilerInstance <: CompilerStages {
 
     public func FreeCHIRData(): Unit {
         if (let Some(data) <- chirData) {
+            let hadArena = data.GetCurrentArenaPackage().isSome()
             data.ClearArenaPackages()
             chirData = None
-            ReleasePhaseFreeHeap(phase: "post-codegen")
+            // Incremental compilation still needs the dependency maps to publish
+            // its cache after codegen. Ordinary builds can drop them immediately.
+            if (!invocation.globalOptions.enIncrementalCompilation && !invocation.globalOptions.cjdbMode) {
+                let entries = chirInfo.optEffectMap.size + chirInfo.curVirtFuncWrapDep.size +
+                    chirInfo.delVirtFuncWrapForIncr.size + chirInfo.ccOutFuncsRawMangle.size + chirInfo.varInitDepMap.size
+                if (entries > 0) {
+                    ClearTables(entries, [
+                        { => chirInfo.optEffectMap.clear() },
+                        { => chirInfo.curVirtFuncWrapDep.clear(); chirInfo.delVirtFuncWrapForIncr.clear() },
+                        { => chirInfo.ccOutFuncsRawMangle.clear(); chirInfo.varInitDepMap.clear() }
+                    ])
+                }
+            }
+            // Early exits before lowering have no arena heap to return.
+            if (hadArena) { ReleasePhaseFreeHeap(phase: "post-codegen") }
         }
     }
 

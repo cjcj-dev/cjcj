@@ -339,9 +339,99 @@ class CHIRSplitterPerfTest {
         @Expect(parts.size <= 16, true)
     }
 
+    @TestCase func adaptivePlacementSpillsBeyondWorkerCountAndIsolatesHugeBodies(): Unit {
+        let f = Fixture(96, 160)
+        let (huge, block) = f.FunctionBody("huge", 3500)
+        f.Exit(block)
+        let parts = f.Split(2)
+        @Expect(parts.size > 2)
+        var bodies = 0
+        for (part in parts) {
+            @Expect(part.splitNum, parts.size)
+            bodies += part.chirFuncs.size
+            if (part.OwnsFunction(huge)) {
+                @Expect(part.backendCost > 6144)
+                @Expect(part.chirFuncs.size, 1)
+            } else {
+                @Expect(part.backendCost <= 6144)
+            }
+        }
+        @Expect(bodies, 97)
+        @Expect(Fixture(96, 160).Split(2, adaptive: false).size, 2)
+    }
+
+    // A competing outgoing edge wins ordinary affinity. Only a dominant
+    // incoming edge should take precedence over it.
+    private func Anchored(calls: Int64, minorCalls: Int64, loop: Bool, local: Bool): Bool {
+        let f = SplitterPerfFixture()
+        let (other, otherBody) = f.FunctionBody("other", 130)
+        f.Exit(otherBody)
+        let (helper, body) = f.FunctionBody("helper", 0)
+        if (local) { helper.SetLinkTypeInfo(BasicLinkage.INTERNAL) }
+        for (_ in 0..20) { body.Apply(f.c.GetUnitTy(), other) }
+        f.Exit(body)
+        let (caller, entry) = f.FunctionBody("caller", 105)
+        let hot = if (loop) { entry.group.Block() } else { entry }
+        if (loop) { entry.Jump(hot) }
+        for (_ in 0..calls) { hot.Apply(f.c.GetUnitTy(), helper) }
+        if (loop) { hot.Jump(hot) } else { f.Exit(hot) }
+        let (_, minor) = f.FunctionBody("minor", 240)
+        for (_ in 0..minorCalls) { minor.Apply(f.c.GetUnitTy(), helper) }
+        f.Exit(minor)
+        for (part in f.Split(4, adaptive: false) where part.OwnsFunction(helper)) {
+            return part.OwnsFunction(caller)
+        }
+        throw IllegalStateException("missing helper")
+    }
+
+    @TestCase func internalAnchoringUsesInclusiveLoopWeightedThreshold(): Unit {
+        @Expect(Anchored(3, 1, false, true))
+        @Expect(!Anchored(2, 1, false, true))
+        @Expect(!Anchored(3, 1, false, false))
+        @Expect(Anchored(1, 2, true, true))
+        @Expect(!Anchored(1, 3, true, true))
+    }
+
+    @TestCase func dominantCallerCanExceedAffinityBudgetButNotClusterLimit(): Unit {
+        for (padding in [400, 4090]) {
+            let f = SplitterPerfFixture()
+            let (helper, body) = f.FunctionBody("helper", 12)
+            helper.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+            f.Exit(body)
+            let (caller, entry) = f.FunctionBody("caller", padding)
+            entry.Apply(f.c.GetUnitTy(), helper)
+            f.Exit(entry)
+            let parts = f.Split(2, adaptive: false)
+            @Expect(parts[0].OwnsFunction(caller))
+            @Expect(parts[0].OwnsFunction(helper), padding == 400)
+        }
+    }
+
+    @TestCase func dominantChainsStopAfterEightHops(): Unit {
+        // The entire chain fits the cluster cost budget. Its first nine
+        // nodes exceed affinity slack so the tenth gets a separate CGU.
+        let f = SplitterPerfFixture()
+        let chain = ArrayList<ArenaFunction>()
+        for (i in 0..10) {
+            let (fn, _) = f.FunctionBody("node_${i}", 10)
+            fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+            chain.add(fn)
+        }
+        for (i in 0..10) {
+            let block = CGGroup(chain[i]).Entry()
+            if (i < 9) { block.Apply(f.c.GetUnitTy(), chain[i + 1]) }
+            f.Exit(block)
+        }
+        let parts = f.Split(2, adaptive: false)
+        @Assert(parts.size, 2)
+        @Expect(parts[0].chirFuncs.size, 9)
+        @Expect(parts[1].OwnsFunction(chain[9]))
+    }
+
     @TestCase func dominantCallerCoLocatesHelperIntoSameCGU(): Unit {
         let f = SplitterPerfFixture()
         let (helper, hBlock) = f.FunctionBody("dom_helper", 12)
+        helper.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         f.Exit(hBlock)
         let (domCaller, cBlock) = f.FunctionBody("dom_caller", 80)
         for (_ in 0..4) { cBlock.Apply(f.c.GetUnitTy(), helper) }

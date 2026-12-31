@@ -4,6 +4,7 @@ import cjcj::ast.{Decl, Package, PackageSpec, StructDecl, StructTy, VarDecl}
 import cjcj::ast.File as AstFile
 import cjcj::incremental_compilation.{SemaUsage, TopLevelDeclCache}
 import cjcj::mangle.ManglerContext
+import cjcj::option.MaybeUInt64
 import std.collection.ArrayList
 import std.fs.{Directory, File, Path, exists, removeIfExists}
 import std.unittest.*
@@ -11,6 +12,44 @@ import std.unittest.testmacro.*
 
 @Test
 class CompilerRssLifetimeTest {
+    @TestCase
+    func largeAstTablesAreEmptyBeforeDestroyReturns(): Unit {
+        let invocation = CompilerInvocation()
+        invocation.globalOptions.jobs = MaybeUInt64(3u64)
+        let instance = CompilerInstance(invocation, DiagnosticEngine())
+        let decl = VarDecl()
+        for (i in 0..2048) {
+            let key = "decl_${i}"
+            instance.rawMangleName2DeclMap[key] = decl
+            instance.mangledName2DeclMap[key] = decl
+            instance.astCacheInfo[key] = TopLevelDeclCache()
+        }
+        instance.DestroyASTResources()
+        @Expect(instance.rawMangleName2DeclMap.isEmpty())
+        @Expect(instance.mangledName2DeclMap.isEmpty())
+        @Expect(instance.astCacheInfo.isEmpty())
+        instance.JoinDestroyASTResources()
+    }
+
+    @TestCase
+    func largeChirTablesAreReleasedUnlessNeededForIncrementalPublication(): Unit {
+        for (incremental in [false, true]) {
+            let invocation = CompilerInvocation()
+            invocation.globalOptions.enIncrementalCompilation = incremental
+            invocation.globalOptions.jobs = MaybeUInt64(3u64)
+            let instance = CompilerInstance(invocation, DiagnosticEngine())
+            for (i in 0..2048) {
+                instance.chirInfo.varInitDepMap["var_${i}"] = "init"
+                instance.chirInfo.curVirtFuncWrapDep["func_${i}"] = "wrapper"
+            }
+            instance.FreeCHIRData()
+            instance.FreeCHIRData()
+            @Expect(instance.chirData.isNone())
+            @Expect(instance.chirInfo.varInitDepMap.isEmpty(), !incremental)
+            @Expect(instance.chirInfo.curVirtFuncWrapDep.isEmpty(), !incremental)
+        }
+    }
+
     @TestCase
     func destroyAstResourcesReleasesDeadRootsAndPreservesSourceAndGuardedModes(): Unit {
         for ((incremental, cjdb) in [(false, false), (true, false), (false, true)]) {

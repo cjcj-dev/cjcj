@@ -63,7 +63,7 @@ internal func RecordCGUObjectCacheStats(stats: CGUObjectCacheStats): Unit {
 // any semantic or ABI change affecting this CGU invalidates its digest fail-closed.
 public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptions,
     cfg: Option<InProcessBackendConfig>, pkgName: String, cguIdx: Int64,
-    splitNum: Int64): Option<CGUContentHash> {
+    splitNum: Int64, compilerIdentity!: String = ""): Option<CGUContentHash> {
     if (module.isClosed() || module.raw.isNull()) {
         return None
     }
@@ -77,9 +77,16 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
         let hasher = CGUHasher()
         hasher.UpdateString(CGU_CACHE_FORMAT_TAG)
         hasher.UpdateString(CANGJIE_VERSION)
-        hasher.UpdateString(pkgName)
-        hasher.UpdateInt64(cguIdx)
-        hasher.UpdateInt64(splitNum)
+        if (compilerIdentity.isEmpty()) {
+            // Preserve the existing incremental manifest format.
+            hasher.UpdateString(pkgName)
+            hasher.UpdateInt64(cguIdx)
+            hasher.UpdateInt64(splitNum)
+        } else {
+            // A shared entry follows the finalized IR, independent of split order.
+            hasher.UpdateString("shared-object-v1")
+            hasher.UpdateString(compilerIdentity)
+        }
 
         let serialized = options.ToSerialized()
         hasher.UpdateInt64(serialized.size)
@@ -177,33 +184,54 @@ public func ShouldUseCGUObjectCache(options: GlobalOptions): Bool {
     return IncrementalShouldUseCGUObjectCache(options)
 }
 
+@When[os != "JS"]
+foreign func LLVMSelfhostCompilerIdentity(): CString
+
+// Only the in-process backend has a complete, resolved backend configuration.
+// Incremental builds retain their own manifest, eviction policy and split indices.
+func StreamObjectCache(options: GlobalOptions, pkgName: String, total: Int64): Option<CGUObjectCacheSession> {
+    if (ShouldUseCGUObjectCache(options)) { return Some(CGUObjectCacheSession(options, pkgName, total)) }
+    if (!options.enIncrementalCompilation && !options.target.IsWasm() && !options.IsLTOEnabled() &&
+        !options.saveTemps && !options.NeedDumpIRToScreen()) {
+        let dir = options.objCacheDir
+        if (dir.trimAscii().isEmpty()) { return None }
+        @When[os == "JS"]
+        let identity = ""
+        @When[os != "JS"]
+        let identity = LLVMCStringToString(unsafe { LLVMSelfhostCompilerIdentity() }) ?? return None
+        if (identity.isEmpty()) { return None }
+        return Some(CGUObjectCacheSession(options, pkgName, total, sharedDir: dir, compilerIdentity: identity))
+    }
+    return None
+}
+
 // Per-package session coordinating content-hashed CGU .o lookup and storage across
 // parallel finalizer workers. Each worker exclusively accesses its own cguIdx slot.
 public class CGUObjectCacheSession {
     public let options: GlobalOptions
     public let pkgName: String
     public let splitNum: Int64
+    private let sharedDir: String
+    let compilerIdentity: String
     private let previousManifest: Option<CGUObjectManifest>
     private let newHashes: Array<Option<CGUContentHash>>
     private let reusedFlags: Array<Bool>
     private let compiledFlags: Array<Bool>
     private let supersededOldHashes: Array<Option<CGUContentHash>>
 
-    public init(options: GlobalOptions, pkgName: String, splitNum: Int64) {
+    public init(options: GlobalOptions, pkgName: String, splitNum: Int64,
+        sharedDir!: String = "", compilerIdentity!: String = "") {
+        this.sharedDir = sharedDir
+        this.compilerIdentity = compilerIdentity
         this.options = options
         this.pkgName = pkgName
         this.splitNum = splitNum
-        let manifestPath = CGUObjectManifestPath(options, pkgName)
-        let loaded: Option<CGUObjectManifest> = if (FileUtil.FileExist(manifestPath)) {
-            CGUObjectManifest.Read(manifestPath)
-        } else {
-            None
-        }
-        previousManifest = if (let Some(m) <- loaded && m.splitNum == splitNum) {
-            Some(m)
-        } else {
-            None
-        }
+        previousManifest = if (sharedDir.isEmpty()) {
+            let path = CGUObjectManifestPath(options, pkgName)
+            if (FileUtil.FileExist(path) && let Some(m) <- CGUObjectManifest.Read(path) && m.splitNum == splitNum) {
+                Some(m)
+            } else { None }
+        } else { None }
         newHashes = Array<Option<CGUContentHash>>(splitNum, repeat: None)
         reusedFlags = Array<Bool>(splitNum, repeat: false)
         compiledFlags = Array<Bool>(splitNum, repeat: false)
@@ -217,10 +245,14 @@ public class CGUObjectCacheSession {
         return None
     }
 
+    private func ObjectPath(cguIdx: Int64, hash: CGUContentHash): String {
+        if (!sharedDir.isEmpty()) { return FileUtil.JoinPath(sharedDir, hash.ToHex() + ".o") }
+        return CGUObjectCachePath(options, pkgName, cguIdx, hash)
+    }
+
     public func LookupCachedObject(cguIdx: Int64, hash: CGUContentHash): Option<String> {
-        let prevHash = PreviousHash(cguIdx) ?? return None
-        if (prevHash != hash) { return None }
-        let cachedPath = CGUObjectCachePath(options, pkgName, cguIdx, hash)
+        if (sharedDir.isEmpty() && PreviousHash(cguIdx) != Some(hash)) { return None }
+        let cachedPath = ObjectPath(cguIdx, hash)
         if (!FileUtil.FileExist(cachedPath)) { return None }
         try {
             if (FileInfo(cachedPath).size <= 0) { return None }
@@ -242,7 +274,7 @@ public class CGUObjectCacheSession {
 
     public func StoreCompiledObject(cguIdx: Int64, hash: CGUContentHash, compiledObjPath: String): Unit {
         compiledFlags[cguIdx] = true
-        let cachePath = CGUObjectCachePath(options, pkgName, cguIdx, hash)
+        let cachePath = ObjectPath(cguIdx, hash)
         if (AtomicCopyFileToCache(compiledObjPath, cachePath)) {
             newHashes[cguIdx] = Some(hash)
             if (let Some(oldHash) <- PreviousHash(cguIdx) && oldHash != hash) {
@@ -274,6 +306,14 @@ public class CGUObjectCacheSession {
             logger.LogLn("CGU object cache (${pkgName}): ${stats.hits}/${stats.total} reused, ${stats.misses} compiled")
         }
 
+        // Shared entries are independently published. Never prune earlier versions:
+        // another process may still be compiling or reading them.
+        if (!sharedDir.isEmpty()) {
+            if (options.enableVerbose) {
+                eprintln("Object cache (${pkgName}): ${stats.hits}/${stats.total} reused, ${stats.misses} compiled")
+            }
+            return stats
+        }
         if (allSucceeded && splitNum > 0) {
             let entries = HashMap<Int64, CGUContentHash>(splitNum)
             for (i in 0..splitNum) {

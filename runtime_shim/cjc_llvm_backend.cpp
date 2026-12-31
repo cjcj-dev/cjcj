@@ -32,6 +32,8 @@
 #include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/xxhash.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
@@ -326,6 +328,27 @@ extern "C" void LLVMSelfhostMarkPackageInitFunctions(LLVMValueRef InitRef)
         if (!fn->hasSection())
             fn->addFnAttr("cjinit");
     }
+}
+
+// Cache identity must distinguish local builds with the same version string.
+// Map the running compiler only on first use and retain just the digest.
+extern "C" const char *LLVMSelfhostCompilerIdentity()
+{
+    static const std::string identity = []() -> std::string {
+#ifdef __linux__
+        // An installed cjc may have been replaced since exec.
+        const char *path = "/proc/self/exe";
+#else
+        auto path = sys::fs::getMainExecutable("cjc", reinterpret_cast<void *>(&LLVMSelfhostCompilerIdentity));
+        if (path.empty()) return {};
+#endif
+        auto image = MemoryBuffer::getFile(path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+        if (!image || !(*image)->getBufferSize()) return {};
+        auto hash = xxh3_128bits(reinterpret_cast<const uint8_t *>((*image)->getBufferStart()),
+                                 (*image)->getBufferSize());
+        return LLVM_VERSION_STRING ":" + std::to_string(hash.high64) + ":" + std::to_string(hash.low64);
+    }();
+    return identity.c_str();
 }
 
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError)

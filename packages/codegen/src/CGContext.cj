@@ -107,7 +107,12 @@ public class CGContext {
         this.llvmContext = llvmContext
     }
 
+    // Streaming retires the context before LLVM emission. Later module and
+    // package cleanup may visit the same context again, after the worker joins.
+    private var cleared = false
+
     public func Clear(): Unit {
+        if (cleared) { return }
         valueAndBasePtrMap.clear()
         provenHeapSlotAddrs.clear()
         isTypeContainsRefCache.clear()
@@ -137,6 +142,7 @@ public class CGContext {
         genericParamsCacheMap.clear()
         genericParamsSizeBlockLevelCacheMap.clear()
         subCHIRPackage.Clear()
+        cleared = true
     }
 
     public func GetSubCHIRPackage(): SubCHIRPackage { return subCHIRPackage }

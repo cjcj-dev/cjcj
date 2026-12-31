@@ -11,6 +11,7 @@ private func optionHelpTranslations(): HashMap<String, String> {
     map["Add cangjie runtime directory to rpath"] = "将仓颉运行时目录添加到rpath中"
     map["Add directory to library search path"] = "将目录添加到库搜索路径"
     map["An option directly passed to linker"] = "直接传递给链接器的选项"
+    map["Cache native objects in this directory (overrides CJCJ_OBJ_CACHE_DIR)"] = "将本机目标文件缓存到指定目录（覆盖环境变量 CJCJ_OBJ_CACHE_DIR 的设置）"
     map["Chinese diagnostics"] = "中文诊断信息"
     map["Compile at -O0 and the requested level, then compare execution"] = "在-O0和请求的级别编译，然后比较执行"
     map["Compile declaration file(s) (.cj.d)"] = "编译声明文件 (.cj.d)"

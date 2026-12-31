@@ -335,6 +335,7 @@ public open class GlobalOptions <: Option {
     public let commonPartChirs: ArrayList<String>
     public var enIncrementalCompilation: Bool = false
     public var printIncrementalInfo: Bool = false
+    public var objCacheDir: String = ""
     public var compilationCachedPath: String = ""
     private var compilationCacheNamespace = ".cached"
     public var compilationCachedDir: String = ""
@@ -591,6 +592,7 @@ public open class GlobalOptions <: Option {
         commonPartChirs = other.commonPartChirs.clone()
         enIncrementalCompilation = other.enIncrementalCompilation
         printIncrementalInfo = other.printIncrementalInfo
+        objCacheDir = other.objCacheDir
         compilationCachedPath = other.compilationCachedPath
         compilationCacheNamespace = other.compilationCacheNamespace
         compilationCachedDir = other.compilationCachedDir

@@ -204,10 +204,15 @@ private func RunIncrementalCGUBuild(
     enableIncrement: Bool,
     optLevel!: OptimizationLevel = OptimizationLevel.O0,
     splitNum!: UInt64 = 2u64,
+    shared!: Bool = false,
     microCGU!: Bool = false
 ): (CGUObjectCacheStats, ArrayList<String>, GlobalOptions) {
     ResetLastCGUObjectCacheStats()
     let opts = CGUIncrementalStreamOptions(cacheDir, outDir, optLevel: optLevel, splitNum: splitNum)
+    if (shared) {
+        opts.enIncrementalCompilation = false
+        opts.objCacheDir = cacheDir
+    }
     if (microCGU) {
         opts.aggressiveParallelCompile = MaybeUInt64(INCREMENTAL_MICRO_CGU_LIMIT)
         opts.adaptiveIncrementalAPC = true
@@ -251,6 +256,59 @@ private func RunLLVMNm(objPath: String): String {
 @When[os == "Linux"]
 @Test
 public class CGUObjectIncrementalTest {
+    @TestCase
+    public func sharedObjectsSurviveBodyEditsAndOptimizationChanges(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let cache = root + "/new/cache"
+        let build = { value: UInt64, level: OptimizationLevel =>
+            let pkg = BuildSplitTestPackage("shared", valB: value)
+            RunIncrementalCGUBuild(pkg, cache, root, false, optLevel: level, shared: true)
+        }
+        try {
+            let (cold, paths, _) = build(20u64, OptimizationLevel.O0)
+            @Assert(cold.misses, 2)
+            let bytes = File.readFrom(paths[0])
+            let _ = removeIfExists(paths[0])
+            let (warm, _, _) = build(20u64, OptimizationLevel.O0)
+            @Expect(warm.hits, 2)
+            @Expect(File.readFrom(paths[0]) == bytes)
+            let (edit, _, _) = build(99u64, OptimizationLevel.O0)
+            @Expect(edit.hits, 1)
+            @Expect(edit.misses, 1)
+            let (optimized, _, _) = build(20u64, OptimizationLevel.O2)
+            @Expect(optimized.misses, 2)
+            let (revert, _, _) = build(20u64, OptimizationLevel.O0)
+            @Expect(revert.hits, 2)
+            // No manifest or staging files in the shared directory.
+            @Expect(Directory.readFrom(cache).size, 5)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    public func sharedHashIncludesCompilerAndTargetButIgnoresSplitIndex(): Unit {
+        let ctx = LLVMContextHandle.Create()
+        let mod = LLVMModuleHandle.Create("shared_hash", ctx)
+        try {
+            let opts = GlobalOptions()
+            @Assert(ParseTargetTriple(opts, "x86_64-unknown-linux-gnu"))
+            let cfg = InProcessBackendConfig(opts, "")
+            let key = { identity: String, index: Int64 =>
+                ComputeCGUContentHash(mod, opts, Some(cfg), "demo", index, 2,
+                    compilerIdentity: identity).getOrThrow()
+            }
+            let original = key("build-a", 0)
+            @Expect(original == key("build-a", 1))
+            @Expect(original != key("build-b", 0))
+            cfg.triple = "aarch64-unknown-linux-gnu"
+            @Expect(original != key("build-a", 0))
+        } finally {
+            mod.close()
+            ctx.close()
+        }
+    }
+
     @TestCase
     public func firstBuildCompilesAllCGUsAndBodyEditReusesUnchangedCGUVerbatim(): Unit {
         let root = Directory.createTemp(".").toString()

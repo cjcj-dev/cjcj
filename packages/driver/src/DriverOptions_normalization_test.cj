@@ -10,6 +10,25 @@ import std.unittest.testmacro.*
 @Test
 class DriverOptionsNormalizationTest {
     @TestCase
+    func objectCacheDirectoryDefaultsOffAndFlagOverridesEnvironment(): Unit {
+        let source = (getVariable("PROJECT_SOURCE_DIR") ?? ".") + "/packages/option/testdata/main.cj"
+        for (args in [["cjc", "--obj-cache-dir", "from-cli", source],
+                      ["cjc", "--obj-cache-dir=from-cli", source]]) {
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                let opts = driver.driverOptions
+                @Expect(DriverFrontendOptions(driver).objCacheDir, "")
+                opts.environment.allVariables["CJCJ_OBJ_CACHE_DIR"] = "from-env"
+                @Expect(DriverFrontendOptions(driver).objCacheDir, "from-env")
+                let parsed = ArgList()
+                @Assert(CreateOptionTable().ParseArgs(args, parsed))
+                @Assert(opts.ParseFromArgs(parsed))
+                @Expect(DriverFrontendOptions(driver).objCacheDir, "from-cli")
+            }
+        }
+    }
+
+    @TestCase
     func ltoPreservesDefaultPointerMode(): Unit {
         for (mode in [LTOMode.FULL_LTO, LTOMode.THIN_LTO]) {
             let options = DriverOptions()

@@ -817,7 +817,7 @@ public class FileUtil {
     public static func GetFileNameWithoutExtension(filePath: String): String {
         var dotPos = filePath.lastIndexOf(".") ?? filePath.size
         let dirSplitPos = (lastDirSplit(filePath) ?? -1) + 1
-        if (dotPos == dirSplitPos) {
+        if (dotPos <= dirSplitPos) {
             dotPos = filePath.size
         }
         return filePath[dirSplitPos..dotPos]

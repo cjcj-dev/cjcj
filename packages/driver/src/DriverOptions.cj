@@ -61,6 +61,14 @@ public class DriverOptions <: FrontendOutputs {
     protected override func ParseOption(arg: OptionArgInstance): Option<Bool> {
         let id = arg.info.GetID()
         if (id == ID.STATIC) { linkStatic = true; return Some(true) }
+        if (id == ID.OBJ_CACHE_DIR) {
+            if (arg.value.trimAscii().isEmpty()) {
+                Errorln("--obj-cache-dir requires a directory.")
+                return Some(false)
+            }
+            objCacheDir = arg.value
+            return Some(true)
+        }
         if (id == ID.EMIT_RELOCS) { emitRelocs = true; return Some(true) }
         if (id == ID.TARGET_FEATURES) {
             if (let Some(err) <- ValidateTargetFeatures(arg.value)) {

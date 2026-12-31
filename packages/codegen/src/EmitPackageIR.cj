@@ -298,10 +298,13 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
         }
         // Choose the barrier representation before building any bodies. Both
-        // batch output and the incremental object cache serialize the module.
+        // batch output and the object caches serialize the module.
         let streamPaths = ArrayList<String>()
         let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
-        let serialize = stream.isNone() || ShouldUseCGUObjectCache(options)
+        let cguCache: Option<CGUObjectCacheSession> = if (stream.isSome()) {
+            StreamObjectCache(options, cgPkgContext.GetCurrentPkgName(), cgModules.size)
+        } else { None }
+        let serialize = stream.isNone() || cguCache.isSome()
         for (cgModule in cgModules) { cgModule.needsSerializableBarriers = serialize }
         let threadNum = GetModuleGenerationWidth(cgPkgContext, cgModules.size)
         let priorities = if (IsModuleGenerationSerial(options)) {
@@ -348,9 +351,8 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         }
         // Pure std.* unused init pruning now runs semantically at CHIR level before splitting.
         cgPkgContext.CollectCrossModuleReferences()
-        for (mod in cgModules) { mod.ReleaseArenaCaches() }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
-        FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths, priorities)
+        FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths, priorities, cguCache)
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
@@ -385,7 +387,7 @@ private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
 // linkage and DCE now touch only the worker's module and read that immutable set.
 private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
     stream: Option<FinalizedModuleStream>,
-    streamPaths: ArrayList<String>, priorities: Array<UInt64>): Unit {
+    streamPaths: ArrayList<String>, priorities: Array<UInt64>, cguCache: Option<CGUObjectCacheSession>): Unit {
     let modules = pkgCtx.GetCGModules()
     let options = pkgCtx.GetGlobalOptions()
     let pkgName = pkgCtx.GetCurrentPkgName()
@@ -393,11 +395,6 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
         sink.GetInProcessBackendConfig()
     } else { None }
     let streamed = stream.isSome()
-    let cguCache: Option<CGUObjectCacheSession> = if (streamed && cfg.isSome() && ShouldUseCGUObjectCache(options)) {
-        Some(CGUObjectCacheSession(options, pkgName, modules.size))
-    } else {
-        None
-    }
     let allSucceeded = Box<Bool>(true)
     let finish = { index: Int64, names: ArrayList<String>, saved: Bool =>
         if (!saved) { allSucceeded.value = false }
@@ -472,6 +469,8 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
 private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     cfg: Option<InProcessBackendConfig>, cguCache: Option<CGUObjectCacheSession>,
     pkgName: String, cguIdx: Int64, splitNum: Int64): (ArrayList<String>, Bool) {
+    // Cross-module reads are complete. Each finalizer now owns its arena caches.
+    module.ReleaseArenaCaches()
     let names = FinalizeModuleLinkage(module)
     let compileOpts = module.GetCGContext().GetCompileOptions()
     if (!compileOpts.freestanding && compileOpts.target.IsWasm()) {
@@ -558,7 +557,8 @@ private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<I
         if (let Some(baseConfig) <- cfg) {
             let config = ResolveTieredBackendConfig(baseConfig, tier, options)
             if (let Some(cache) <- cguCache) {
-                let hash = ComputeCGUContentHash(handle, options, Some(config), pkgName, cguIdx, splitNum)
+                let hash = ComputeCGUContentHash(handle, options, Some(config), pkgName, cguIdx, splitNum,
+                    compilerIdentity: cache.compilerIdentity)
                 if (let Some(h) <- hash && cache.TryReuseCachedObject(cguIdx, h, path)) {
                     return true
                 }
