@@ -523,6 +523,20 @@ private func FuncDeclsGroupByFixedPositionalArity(candidates: ArrayList<FuncDecl
     return groups
 }
 
+// Each variadic group is matched on its own, so scope priority still has to be applied across groups.
+// Uses the same scope order as MatchFunctionForCall; `matched` has already been through FilterShadowedFunc.
+private func KeepInnermostCandidates(ctx: Option<ASTContext>, ce: CallExpr, matched: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
+    if (matched.size < 2) { return matched }
+    let scopeLevels = HashMap<Node, Int64>()
+    let ordered = GetOrderedCandidates(ctx, ce, matched, scopeLevels)
+    let innermost = scopeLevels[ordered[0]]
+    let out = ArrayList<FuncDecl>()
+    for (fd in ordered where scopeLevels[fd] == innermost) {
+        out.add(fd)
+    }
+    return out
+}
+
 // Mirror C++ ChkVariadicCallExpr (TypeCheckCall.cpp:3333): when normal candidate matching fails and the
 // call may target a variadic function, desugar the trailing arguments into an Array literal (grouped by
 // fixed positional arity) and retry MatchFunctionForCall on the desugared call. On success, propagate
@@ -539,7 +553,7 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
     if (!ChkArgsOrder(diag, ce)) {
         return false
     }
-    let results = ArrayList<FuncDecl>()
+    let matched = ArrayList<FuncDecl>()
     let groups = FuncDeclsGroupByFixedPositionalArity(candidates, ce)
     for ((fixedPositionalArity, group) in groups) {
         variadicDesugar(ce, fixedPositionalArity)
@@ -549,9 +563,8 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
                     let (matchResults, _) = MatchFunctionForCall(ctx, group, desugarCall, target,
                         argChecker: argChecker, declSynthesizer: declSynthesizer, argSynthesizer: argSynthesizer,
                         exprSynthesizer: exprSynthesizer, effectiveArgChecker: effectiveArgChecker)
-                    if (matchResults.size == 1) {
-                        results.add(matchResults[0])
-                    }
+                    // An ambiguous group keeps all of its matches: the call must not fall through to another group.
+                    matched.add(all: matchResults)
                 }
             }
             if (diagnostics.isEmpty()) {
@@ -562,6 +575,7 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
         }
         RecoverFromVariadicCallExpr(ce)
     }
+    let results = KeepInnermostCandidates(ctx, ce, matched)
     if (results.size == 1) {
         let fixedPositionalArity = GetPositionalParamSize(results[0]) - 1
         variadicDesugar(ce, fixedPositionalArity)
@@ -713,6 +727,59 @@ private func FuncParamTysValid(fd: FuncDecl): Bool {
     return false
 }
 
+private func HasSameUpperBounds(typeManager: TypeManager, left: GenericsTy, right: GenericsTy,
+    mapping: TypeSubst): Bool {
+    if (left.upperBounds.size != right.upperBounds.size) {
+        return false
+    }
+    for (leftBound in left.upperBounds) {
+        let mapped = typeManager.GetInstantiatedTy(leftBound, mapping)
+        var found = false
+        for (rightBound in right.upperBounds) {
+            if (typeManager.CheckTypeCompatibility(mapped, rightBound, implicitBoxed: false) ==
+                TypeCompatibility.IDENTICAL) {
+                found = true
+                break
+            }
+        }
+        if (!found) {
+            return false
+        }
+    }
+    return true
+}
+
+// Whether two generic functions have the same signature once the type parameters of `target` are renamed to
+// those of `fd`. The type parameter count and the constraints must agree as well.
+private func IsSameGenericSignature(typeManager: TypeManager, target: FuncDecl, fd: FuncDecl,
+    targetParamTys: ArrayList<Ty>, paramTys: ArrayList<Ty>): Bool {
+    if (targetParamTys.size != paramTys.size) {
+        return false
+    }
+    if (let Some(targetGeneric) <- target.GetGeneric()) {
+        if (let Some(generic) <- fd.GetGeneric()) {
+            if (targetGeneric.typeParameters.size != generic.typeParameters.size) {
+                return false
+            }
+            let mapping = typeManager.GenerateGenericMappingFromGeneric(target, fd)
+            if (!typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys, typeMapping: mapping)) {
+                return false
+            }
+            for (idx in 0..generic.typeParameters.size) {
+                let targetTy = targetGeneric.typeParameters[idx].GetTy() ?? TypeManager.GetInvalidTy()
+                let ty = generic.typeParameters[idx].GetTy() ?? TypeManager.GetInvalidTy()
+                if ((let Some(targetTyParam) <- (targetTy as GenericsTy)) && (let Some(tyParam) <- (ty as GenericsTy)) &&
+                    HasSameUpperBounds(typeManager, targetTyParam, tyParam, mapping)) {
+                    continue
+                }
+                return false
+            }
+            return true
+        }
+    }
+    return false
+}
+
 private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentLevel: Int64, targetLevel: Int64,
     funcs: ArrayList<FuncDecl>): Unit {
     if (targetLevel >= currentLevel) {
@@ -724,7 +791,8 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
         let target = funcs[idx]
         let sameGeneric = fd.TestAttr(Attribute.GENERIC) == target.TestAttr(Attribute.GENERIC)
         let targetParamTys = GetParamTys(target, typeManager: Some(typeManager))
-        if (sameGeneric && typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys)) {
+        if (sameGeneric && (typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys) ||
+            IsSameGenericSignature(typeManager, target, fd, targetParamTys, paramTys))) {
             funcs.remove(at: idx)
         } else {
             idx++
