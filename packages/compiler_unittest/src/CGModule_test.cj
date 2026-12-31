@@ -22,7 +22,7 @@ public class CGModuleTest {
         target.arch = ArchType.ARM32
         @Expect(CGModule.GetTargetTripleString(target), "arm-apple-macosx12.0.0")
         target.os = OSType.IOS
-        @Expect(CGModule.GetTargetTripleString(target), "arm-apple-macosx12.0.0")
+        @Expect(CGModule.GetTargetTripleString(target), "arm-apple-ios")
 
         target.arch = ArchType.AARCH64
         target.vendor = Vendor.UNKNOWN
