@@ -256,7 +256,8 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
 // the builder in the block of the valid count. A negative count is an unsigned
 // value above every width, so one comparison guards the shift. The sign, which
 // only selects the message, is tested after that comparison failed.
-func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count: LLVMValueRef): Unit {
+func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count: LLVMValueRef,
+    signedCount: Bool): Unit {
     let bitWidth = UInt64(unsafe { LLVMGetIntTypeWidth(shiftedType) })
     // A literal in range needs no guard, nor the exception helpers and their messages.
     // Zero extension keeps a negative literal of any count type above the width.
@@ -266,26 +267,35 @@ func EmitShiftCountGuard(irBuilder: IRBuilder2, shiftedType: LLVMTypeRef, count:
     let countType = unsafe { LLVMTypeOf(count) }
     // The width is at most 64, so it is representable in every count type.
     let width = unsafe { LLVMConstInt(countType, bitWidth, 0) }
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("shift.overshift"),
-        GenNameForBB("shift.negative"), GenNameForBB("shift.too.large"), GenNameForBB("shift.ok")]))
-    CJC_ASSERT(blocks.size == 4)
+    let names = ArrayList<String>()
+    if (signedCount) {
+        names.add(GenNameForBB("shift.overshift"))
+        names.add(GenNameForBB("shift.negative"))
+    }
+    names.add(GenNameForBB("shift.too.large"))
+    names.add(GenNameForBB("shift.ok"))
+    let blocks = irBuilder.CreateAndInsertBasicBlocks(names)
+    let tooLarge = blocks[blocks.size - 2]
+    let ok = blocks[blocks.size - 1]
     let outOfRange = irBuilder.CreateICmp(LLVMIntPredicate.UGE, count, width, name: "shift.range.check")
-    let rangeBr = irBuilder.CreateCondBr(outOfRange, blocks[0], blocks[3])
+    let rangeBr = irBuilder.CreateCondBr(outOfRange, blocks[0], ok)
     irBuilder.AttachColdBranchWeights(rangeBr, true)
 
-    irBuilder.SetInsertPoint(blocks[0])
-    let zero = unsafe { LLVMConstInt(countType, 0u64, 0) }
-    let isNegative = irBuilder.CreateICmp(LLVMIntPredicate.SLT, count, zero, name: "shift.negative.check")
-    irBuilder.CreateCondBr(isNegative, blocks[1], blocks[2])
+    if (signedCount) {
+        irBuilder.SetInsertPoint(blocks[0])
+        let zero = unsafe { LLVMConstInt(countType, 0u64, 0) }
+        let isNegative = irBuilder.CreateICmp(LLVMIntPredicate.SLT, count, zero, name: "shift.negative.check")
+        irBuilder.CreateCondBr(isNegative, blocks[1], tooLarge)
 
-    irBuilder.SetInsertPoint(blocks[1])
-    irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", isOverflow: false)
+        irBuilder.SetInsertPoint(blocks[1])
+        irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", isOverflow: false)
+    }
 
-    irBuilder.SetInsertPoint(blocks[2])
+    irBuilder.SetInsertPoint(tooLarge)
     irBuilder.CreateOverflowOrArithmeticException(
         "Overshift: Value of right operand is greater than or equal to the width of left operand!", isOverflow: false)
 
-    irBuilder.SetInsertPoint(blocks[3])
+    irBuilder.SetInsertPoint(ok)
 }
 
 private func EmitDirectBitShift(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
@@ -309,7 +319,7 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lVa
     let leftTy = lValue.GetCGType().getOrThrow().GetLLVMType()
     let leftWidth = UInt64(unsafe { LLVMGetIntTypeWidth(leftTy) })
     if (!IsProvenInBoundsShiftCount(irBuilder, binOp.Operand(1), rValue.GetRawValue(), leftWidth)) {
-        EmitShiftCountGuard(irBuilder, leftTy, rValue.GetRawValue())
+        EmitShiftCountGuard(irBuilder, leftTy, rValue.GetRawValue(), binOp.Operand(1).GetType().getOrThrow().IsSigned())
     }
     return EmitDirectBitShift(irBuilder, binOp, lValue, rValue)
 }

@@ -267,11 +267,12 @@ private func GuardBlock(body: String): (String, String) {
     return (current, blocks[current])
 }
 
-private func AssertVariableShiftGuard(body: String, countWidth: String, shiftWidth: Int64, shiftOp: String): Unit {
+private func AssertVariableShiftGuard(body: String, countWidth: String, shiftWidth: Int64, shiftOp: String,
+    signedCount!: Bool = true): Unit {
     @Expect(Count(body, "icmp uge ${countWidth}"), 1)
-    @Expect(Count(body, "icmp slt ${countWidth}"), 1)
-    @Expect(Count(body, "icmp "), 2)
-    @Expect(Count(body, "CreateArithmeticException_msg.cold."), 2)
+    let checks: Int64 = if (signedCount) { 2 } else { 1 }
+    @Expect(Count(body, "icmp "), checks)
+    @Expect(Count(body, "CreateArithmeticException_msg.cold."), checks)
 
     let (_, guardBlock) = GuardBlock(body)
     @Expect(guardBlock.contains("%shift.range.check = icmp uge ${countWidth}"))
@@ -279,20 +280,24 @@ private func AssertVariableShiftGuard(body: String, countWidth: String, shiftWid
     @Expect(!guardBlock.contains("icmp slt"))
     @Expect(!guardBlock.contains("CreateArithmeticException_msg.cold."))
     @Expect(!guardBlock.contains("${shiftOp} "))
-    // True edge (out-of-range) must enter shift.overshift; false edge (valid) enters shift.ok.
-    @Expect(TerminatorLine(guardBlock).startsWith("br i1 %shift.range.check, label %shift.overshift, label %shift.ok"))
-
     let (_, blocks) = ParseBlocks(body)
-    let overshift = blocks["shift.overshift"]
-    @Expect(overshift.contains("%shift.negative.check = icmp slt ${countWidth}"))
-    @Expect(overshift.contains(", 0"))
-    @Expect(TerminatorLine(overshift).startsWith("br i1 %shift.negative.check, label %shift.negative, label %shift.too.large"))
+    if (signedCount) {
+        @Expect(TerminatorLine(guardBlock).startsWith("br i1 %shift.range.check, label %shift.overshift, label %shift.ok"))
+        let overshift = blocks["shift.overshift"]
+        @Expect(overshift.contains("%shift.negative.check = icmp slt ${countWidth}"))
+        @Expect(overshift.contains(", 0"))
+        @Expect(TerminatorLine(overshift).startsWith("br i1 %shift.negative.check, label %shift.negative, label %shift.too.large"))
 
-    let neg = blocks["shift.negative"]
-    @Expect(neg.contains("CreateArithmeticException_msg.cold."))
-    @Expect(neg.contains("Overshift: Negative shift count!"))
-    @Expect(neg.contains("unreachable"))
-    @Expect(!neg.contains("Overshift: Value of right operand is greater"))
+        let neg = blocks["shift.negative"]
+        @Expect(neg.contains("CreateArithmeticException_msg.cold."))
+        @Expect(neg.contains("Overshift: Negative shift count!"))
+        @Expect(neg.contains("unreachable"))
+        @Expect(!neg.contains("Overshift: Value of right operand is greater"))
+    } else {
+        @Expect(TerminatorLine(guardBlock).startsWith("br i1 %shift.range.check, label %shift.too.large, label %shift.ok"))
+        @Expect(!body.contains("shift.negative"))
+        @Expect(!body.contains("icmp slt"))
+    }
 
     let tooLarge = blocks["shift.too.large"]
     @Expect(tooLarge.contains("CreateArithmeticException_msg.cold."))
@@ -312,10 +317,13 @@ private func AssertInRangeConstantNoGuard(body: String, expectedShift: String): 
     @Expect(body.contains(expectedShift))
 }
 
-private func AssertConstantShiftReaches(body: String, expectedLabel: String, expectedMessage: String): Unit {
-    @Expect(Count(body, "CreateArithmeticException_msg.cold."), 2)
+private func AssertConstantShiftReaches(body: String, expectedLabel: String, expectedMessage: String,
+    signedCount!: Bool = true): Unit {
+    let helpers: Int64 = if (signedCount) { 2 } else { 1 }
+    @Expect(Count(body, "CreateArithmeticException_msg.cold."), helpers)
     let (_, guardBlock) = GuardBlock(body)
-    @Expect(TerminatorLine(guardBlock).startsWith("br i1 true, label %shift.overshift, label %shift.ok"))
+    let errorLabel = if (signedCount) { "shift.overshift" } else { "shift.too.large" }
+    @Expect(TerminatorLine(guardBlock).startsWith("br i1 true, label %${errorLabel}, label %shift.ok"))
     let (reachedLabel, reachedBlock) = FollowConstantBranches(body)
     @Expect(reachedLabel, expectedLabel)
     @Expect(reachedBlock.contains("CreateArithmeticException_msg.cold."))
@@ -356,7 +364,7 @@ public class ShiftCheckTest {
             let signed = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt64Ty() }, { c => c.GetInt8Ty() })
             AssertVariableShiftGuard(signed, "i8", 64, "shl")
             let unsigned = ShiftBody(ExprKind.RSHIFT, strategy, { c => c.GetUInt32Ty() }, { c => c.GetUInt8Ty() })
-            AssertVariableShiftGuard(unsigned, "i8", 32, "lshr")
+            AssertVariableShiftGuard(unsigned, "i8", 32, "lshr", signedCount: false)
             let wide = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt8Ty() }, { c => c.GetInt64Ty() })
             // The count is checked before it is truncated to the shifted type.
             AssertVariableShiftGuard(wide, "i64", 8, "shl")
@@ -396,10 +404,12 @@ public class ShiftCheckTest {
             let narrow = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt8Ty() }, { c => c.GetInt64Ty() },
                 literal: 8u64)
             AssertConstantShiftReaches(narrow, "shift.too.large", "Overshift: Value of right operand is greater")
-            // An unsigned count with its top bit set keeps the negative message.
-            let unsigned = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetInt64Ty() }, { c => c.GetUInt8Ty() },
-                literal: 200u64)
-            AssertConstantShiftReaches(unsigned, "shift.negative", "Overshift: Negative shift count!")
+            for (count in [32u64, 127u64, 128u64, 200u64, 255u64]) {
+                let unsigned = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetUInt32Ty() }, { c => c.GetUInt8Ty() },
+                    literal: count)
+                AssertConstantShiftReaches(unsigned, "shift.too.large",
+                    "Overshift: Value of right operand is greater", signedCount: false)
+            }
         }
     }
 
@@ -412,7 +422,7 @@ public class ShiftCheckTest {
             AssertVariableShiftGuard(wasmSignedVar, "i32", 32, "ashr")
             let wasmUnsignedVar = ShiftBody(ExprKind.RSHIFT, strategy, { c => c.GetUIntNativeTy() },
                 { c => c.GetUIntNativeTy() }, arch: ArchType.WASM32)
-            AssertVariableShiftGuard(wasmUnsignedVar, "i32", 32, "lshr")
+            AssertVariableShiftGuard(wasmUnsignedVar, "i32", 32, "lshr", signedCount: false)
 
             for (count in [0u64, 31u64]) {
                 let okSigned = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetIntNativeTy() },
@@ -429,7 +439,7 @@ public class ShiftCheckTest {
             let wasmUnsignedAt32 = ShiftBody(ExprKind.RSHIFT, strategy, { c => c.GetUIntNativeTy() },
                 { c => c.GetUIntNativeTy() }, literal: 32u64, arch: ArchType.WASM32)
             AssertConstantShiftReaches(wasmUnsignedAt32, "shift.too.large",
-                "Overshift: Value of right operand is greater")
+                "Overshift: Value of right operand is greater", signedCount: false)
             for (negCount in [0xffffffffu64, 1u64 << 31]) {
                 let wasmNeg = ShiftBody(ExprKind.LSHIFT, strategy, { c => c.GetIntNativeTy() },
                     { c => c.GetIntNativeTy() }, literal: negCount, arch: ArchType.WASM32)
@@ -448,7 +458,7 @@ public class ShiftCheckTest {
         }
         let x64At64 = ShiftBody(ExprKind.LSHIFT, OverflowStrategy.NA, { c => c.GetUIntNativeTy() },
             { c => c.GetUIntNativeTy() }, literal: 64u64, arch: ArchType.X86_64)
-        AssertConstantShiftReaches(x64At64, "shift.too.large", "Overshift: Value of right operand is greater")
+        AssertConstantShiftReaches(x64At64, "shift.too.large", "Overshift: Value of right operand is greater", signedCount: false)
     }
 
     @TestCase
@@ -459,7 +469,7 @@ public class ShiftCheckTest {
         AssertVariableShiftGuard(
             OverflowShiftBody(ExprKind.RSHIFT, { c => c.GetInt64Ty() }, { c => c.GetInt64Ty() }), "i64", 64, "ashr")
         AssertVariableShiftGuard(
-            OverflowShiftBody(ExprKind.RSHIFT, { c => c.GetUInt32Ty() }, { c => c.GetUInt8Ty() }), "i8", 32, "lshr")
+            OverflowShiftBody(ExprKind.RSHIFT, { c => c.GetUInt32Ty() }, { c => c.GetUInt8Ty() }), "i8", 32, "lshr", signedCount: false)
         let wide = OverflowShiftBody(ExprKind.LSHIFT, { c => c.GetInt8Ty() }, { c => c.GetInt64Ty() })
         AssertVariableShiftGuard(wide, "i64", 8, "shl")
         let (_, wideGuard) = GuardBlock(wide)
@@ -495,7 +505,7 @@ public class ShiftCheckTest {
             "shift.too.large", "Overshift: Value of right operand is greater")
         AssertConstantShiftReaches(
             OverflowShiftBody(ExprKind.LSHIFT, { c => c.GetInt64Ty() }, { c => c.GetUInt8Ty() }, literal: 200u64),
-            "shift.negative", "Overshift: Negative shift count!")
+            "shift.too.large", "Overshift: Value of right operand is greater", signedCount: false)
         AssertConstantShiftReaches(
             OverflowShiftBody(ExprKind.LSHIFT, { c => c.GetIntNativeTy() }, { c => c.GetIntNativeTy() },
                 literal: 32u64, arch: ArchType.WASM32), "shift.too.large",
@@ -520,9 +530,9 @@ public class ShiftCheckTest {
         for ((tyGetter, irTy, width, isSigned) in specs) {
             let rshiftOp = if (isSigned) { "ashr" } else { "lshr" }
             let varL = ShiftBody(ExprKind.LSHIFT, OverflowStrategy.NA, tyGetter, tyGetter)
-            AssertVariableShiftGuard(varL, irTy, width, "shl")
+            AssertVariableShiftGuard(varL, irTy, width, "shl", signedCount: isSigned)
             let varR = ShiftBody(ExprKind.RSHIFT, OverflowStrategy.THROWING, tyGetter, tyGetter)
-            AssertVariableShiftGuard(varR, irTy, width, rshiftOp)
+            AssertVariableShiftGuard(varR, irTy, width, rshiftOp, signedCount: isSigned)
 
             let maxOk = UInt64(width - 1)
             AssertInRangeConstantNoGuard(
@@ -535,11 +545,13 @@ public class ShiftCheckTest {
             let firstBad = UInt64(width)
             AssertConstantShiftReaches(
                 ShiftBody(ExprKind.LSHIFT, OverflowStrategy.NA, tyGetter, tyGetter, literal: firstBad),
-                "shift.too.large", "Overshift: Value of right operand is greater")
+                "shift.too.large", "Overshift: Value of right operand is greater", signedCount: isSigned)
             let topBit = 1u64 << UInt64(width - 1)
             AssertConstantShiftReaches(
                 ShiftBody(ExprKind.RSHIFT, OverflowStrategy.CHECKED, tyGetter, tyGetter, literal: topBit),
-                "shift.negative", "Overshift: Negative shift count!")
+                if (isSigned) { "shift.negative" } else { "shift.too.large" },
+                if (isSigned) { "Overshift: Negative shift count!" } else { "Overshift: Value of right operand is greater" },
+                signedCount: isSigned)
         }
     }
 

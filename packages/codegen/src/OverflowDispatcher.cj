@@ -601,7 +601,7 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Ar
         return irBuilder.CreateBinaryTyped(kind, lhsValue, castedRhs, lhs.GetType(), resultType,
             name: ExprKindNameForIR(kind))
     }
-    EmitShiftCountGuard(irBuilder, unsafe { LLVMTypeOf(lhsValue) }, rhsValue)
+    EmitShiftCountGuard(irBuilder, unsafe { LLVMTypeOf(lhsValue) }, rhsValue, rhs.GetType().getOrThrow().IsSigned())
     let castedRhs = MaybeCastShiftRHS(irBuilder, kind, lhs, rhs, rhsValue)
     return irBuilder.CreateBinaryTyped(kind, lhsValue, castedRhs, lhs.GetType(), resultType,
         name: ExprKindNameForIR(kind))
