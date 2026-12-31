@@ -8,24 +8,24 @@ public class InterpreterEnv {
     private var basePointer: Int64 = 0
 
     public init(numberOfGlobals: Int64) {
-        var idx: Int64 = 0
-        while (idx < numberOfGlobals) {
-            globalValues.add(InterpreterValue.MakeInvalid())
-            idx++
+        if (numberOfGlobals < 0 || numberOfGlobals > BCHIRInterpreter.MAX_STEPS) {
+            throw BCHIRException("invalid global count")
         }
+        EnsureGlobalSize(numberOfGlobals)
     }
 
+    func GlobalSize(): Int64 { globalValues.size }
+
     public func SetLocal(index: Int64, value: InterpreterValue): Bool {
-        let realIndex = basePointer + index
-        if (realIndex < 0) {
-            return false
-        }
-        EnsureLocalSize(realIndex + 1)
-        localValues[realIndex] = value.Clone()
+        if (index < 0 || index >= localValues.size - basePointer) { return false }
+        localValues[basePointer + index] = value.Clone()
         return true
     }
 
     public func AllocateLocalVarsForFrame(number: Int64): Unit {
+        if (number < 0 || number > BCHIRInterpreter.MAX_STEPS - localValues.size) {
+            throw BCHIRException("invalid frame size")
+        }
         var idx: Int64 = 0
         while (idx < number) {
             localValues.add(InterpreterValue.MakeInvalid())
@@ -34,7 +34,7 @@ public class InterpreterEnv {
     }
 
     public func SetGlobal(index: Int64, value: InterpreterValue): Bool {
-        if (index < 0) {
+        if (index < 0 || index >= BCHIRInterpreter.MAX_STEPS) {
             return false
         }
         EnsureGlobalSize(index + 1)
@@ -43,11 +43,10 @@ public class InterpreterEnv {
     }
 
     public func GetLocal(index: Int64): InterpreterValue {
-        let realIndex = basePointer + index
-        if (realIndex < 0 || realIndex >= localValues.size) {
+        if (index < 0 || index >= localValues.size - basePointer) {
             return InterpreterValue.MakeInvalid()
         }
-        return localValues[realIndex]
+        return localValues[basePointer + index]
     }
 
     public func GetGlobal(index: Int64): InterpreterValue {
@@ -66,7 +65,7 @@ public class InterpreterEnv {
     }
 
     public func RestoreStackFrameTo(newBasePointer: Int64): Unit {
-        if (newBasePointer < 0 || newBasePointer > localValues.size) {
+        if (newBasePointer < 0 || newBasePointer > basePointer) {
             return
         }
         while (localValues.size > basePointer) {
@@ -77,12 +76,6 @@ public class InterpreterEnv {
 
     public func GetBP(): Int64 {
         return basePointer
-    }
-
-    private func EnsureLocalSize(size: Int64): Unit {
-        while (localValues.size < size) {
-            localValues.add(InterpreterValue.MakeInvalid())
-        }
     }
 
     private func EnsureGlobalSize(size: Int64): Unit {
