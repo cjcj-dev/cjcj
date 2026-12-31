@@ -874,9 +874,9 @@ public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
         }
     }
     if (let Some(ty) <- typeNode.GetTy()) {
-        let expanded = typeManager.SubstituteTypeAliasInTy(ty)
-        if (ty is TypeAliasTy && expanded.HasTypeArgs() &&
-            ExpandedAliasSize(expanded, HashMap<Int64, Int64>()) > MAX_EXPANDED_ALIAS_NODES) {
+        let (expanded, exceeded) = typeManager.SubstituteTypeAliasInTyChecked(ty)
+        if (exceeded || ((ty is TypeAliasTy || ty.HasAliasTy()) && expanded.HasTypeArgs() &&
+            ExpandedAliasSize(expanded, HashMap<Int64, Int64>()) > MAX_EXPANDED_ALIAS_NODES)) {
             if (let Some(engine) <- diag) {
                 DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_diag_report_error_message, typeNode,
                     arguments: ["type alias expansion exceeds ${MAX_EXPANDED_ALIAS_NODES} type nodes"]).Emit()
@@ -888,7 +888,8 @@ public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
     }
 }
 
-public func SubstituteTypeAliasForAlias(typeManager: TypeManager, tad: TypeAliasDecl): Unit {
+public func SubstituteTypeAliasForAlias(typeManager: TypeManager, tad: TypeAliasDecl,
+    diag!: Option<BasicDiagnosticEngine> = None): Unit {
     if (tad.TestAttr(Attribute.IS_BROKEN)) { return }
     let walker = Walker(tad, visitPre: { node: Node =>
         if (let Some(typeNode) <- (node as Type)) {
@@ -896,7 +897,17 @@ public func SubstituteTypeAliasForAlias(typeManager: TypeManager, tad: TypeAlias
                 return VisitAction.WALK_CHILDREN
             }
             if (let Some(ty) <- typeNode.GetTy()) {
-                typeNode.SetTy(typeManager.SubstituteTypeAliasInTy(ty))
+                let (expanded, exceeded) = typeManager.SubstituteTypeAliasInTyChecked(ty)
+                if (exceeded) {
+                    if (let Some(engine) <- diag) {
+                        DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_diag_report_error_message, typeNode,
+                            arguments: ["type alias expansion exceeds ${MAX_EXPANDED_ALIAS_NODES} type nodes"]).Emit()
+                    }
+                    typeNode.SetTy(TypeManager.GetInvalidTy())
+                    tad.EnableAttr(Attribute.IS_BROKEN)
+                    return VisitAction.STOP_NOW
+                }
+                typeNode.SetTy(expanded)
             }
         }
         VisitAction.WALK_CHILDREN
@@ -916,7 +927,7 @@ public func ResolveTypeAlias(typeManager: TypeManager, ctx: ASTContext,
         TypeAliasCircleCheck(diag, ctx)
         for (decl in decls) {
             if (let Some(tad) <- (decl as TypeAliasDecl)) {
-                SubstituteTypeAliasForAlias(typeManager, tad)
+                SubstituteTypeAliasForAlias(typeManager, tad, diag: diag)
             }
         }
         return
@@ -930,7 +941,7 @@ public func ResolveTypeAlias(typeManager: TypeManager, ctx: ASTContext,
     TypeAliasCircleCheck(diag, ctx)
     for (symbol in symbols) {
         if ((let Some(node) <- symbol.node) && (let Some(tad) <- (node as TypeAliasDecl))) {
-            SubstituteTypeAliasForAlias(typeManager, tad)
+            SubstituteTypeAliasForAlias(typeManager, tad, diag: diag)
         }
     }
 }

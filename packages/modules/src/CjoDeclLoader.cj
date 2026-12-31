@@ -438,7 +438,16 @@ extend CjoSignatureMaterializer {
         let line = reader.I32At(posTable + 8)
         let column = reader.I32At(posTable + 12)
         let fileID = if (pkgIndex == 0u32) {
-            if (fileIndex == 0u32) { 0u64 } else { allFileIds[Int64(fileIndex) - 1] }
+            if (fileIndex == 0u32) {
+                0u64
+            } else {
+                let idx = Int64(fileIndex) - 1
+                if (idx >= allFileIds.size) {
+                    throw IllegalStateException(
+                        "FlatBuffer file index ${fileIndex} is out of range for package '${packageName}'")
+                }
+                allFileIds[idx]
+            }
         } else {
             let importOffset = Int64(pkgIndex) - 1
             let selfFileId: Option<UInt64> = if (deserializingCommon && flatImports >= 0 && importOffset >= 0 &&
@@ -470,7 +479,10 @@ extend CjoSignatureMaterializer {
         if (!deserializingCommon || fullPackageName != packageName) {
             return None
         }
-        CJC_ASSERT(Int64(fileIndex) < allFileIds.size)
+        if (Int64(fileIndex) >= allFileIds.size) {
+            throw IllegalStateException(
+                "FlatBuffer file index ${fileIndex} is out of range for package '${packageName}'")
+        }
         return allFileIds[Int64(fileIndex)]
     }
 

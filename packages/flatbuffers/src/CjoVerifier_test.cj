@@ -206,4 +206,104 @@ class CjoVerifierTest {
         builder.Finish(builder.EndTable(), "CJOF")
         @Expect(!VerifyCjoPackage(builder.GetBufferArray()))
     }
+
+    @TestCase
+    func extendedDeclFuncBinaryReferenceTrySlotsAreVerified(): Unit {
+        // Build a valid package exercising Decl slots 20-21 (isRawIdentifier, pluginMeta),
+        // FuncInfo slot 8 (runtimeAnnoBits), BinaryInfo slot 1 (hasSideEffect),
+        // ReferenceInfo slot 5 (isRaw), and TryInfo slots 2-4 (handlers).
+        let builder = FlatBufferBuilder()
+        let key = builder.CreateString("k")
+        let val = builder.CreateString("v")
+        builder.StartTable(2)
+        builder.AddOffset(0, key)
+        builder.AddOffset(1, val)
+        let metaEntry = builder.EndTable()
+        let metaVec = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([metaEntry]))
+
+        builder.StartTable(9)
+        builder.AddU8(8, 0x05u8) // FuncInfo slot 8 runtimeAnnoBits
+        let funcInfo = builder.EndTable()
+
+        builder.StartTable(22)
+        builder.AddU8(16, 10u8) // DeclInfo.FuncInfo
+        builder.AddOffset(17, funcInfo)
+        builder.AddU8(20, 1u8) // isRawIdentifier
+        builder.AddOffset(21, metaVec) // pluginMeta
+        let decl = builder.EndTable()
+        let decls = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([decl]))
+
+        builder.StartTable(2)
+        builder.AddU8(1, 1u8) // BinaryInfo slot 1 hasSideEffect
+        let binInfo = builder.EndTable()
+        builder.StartTable(9)
+        builder.AddU8(7, 3u8) // ExprInfo.BinaryInfo
+        builder.AddOffset(8, binInfo)
+        let binExpr = builder.EndTable()
+
+        builder.StartTable(6)
+        builder.AddU8(5, 1u8) // ReferenceInfo slot 5 isRaw
+        let refInfo = builder.EndTable()
+        builder.StartTable(9)
+        builder.AddU8(7, 6u8) // ExprInfo.ReferenceInfo
+        builder.AddOffset(8, refInfo)
+        let refExpr = builder.EndTable()
+
+        builder.StartTable(0)
+        let pat = builder.EndTable()
+        let hPats = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([pat]))
+        let hBlks = builder.CreateVectorU32(ArrayList<UInt32>([1u32]))
+        let hTys = builder.CreateVectorU32(ArrayList<UInt32>([1u32]))
+        builder.StartTable(5)
+        builder.AddOffset(2, hPats)
+        builder.AddOffset(3, hBlks)
+        builder.AddOffset(4, hTys)
+        let tryInfo = builder.EndTable()
+        builder.StartTable(9)
+        builder.AddU8(7, 15u8) // ExprInfo.TryInfo
+        builder.AddOffset(8, tryInfo)
+        let tryExpr = builder.EndTable()
+
+        let exprs = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([binExpr, refExpr, tryExpr]))
+        builder.StartTable(10)
+        builder.AddOffset(8, decls)
+        builder.AddOffset(9, exprs)
+        builder.Finish(builder.EndTable(), "CJOF")
+        let valid = builder.GetBufferArray()
+        @Expect(VerifyCjoPackage(valid))
+
+        // Corrupting the NUL terminator of pluginMeta's value string must now be rejected.
+        let badMeta = valid.clone()
+        var found = false
+        for (i in 0..(badMeta.size - 1)) {
+            if (badMeta[i] == b'v' && badMeta[i + 1] == 0u8) {
+                badMeta[i + 1] = b'!'
+                found = true
+                break
+            }
+        }
+        @Assert(found)
+        @Expect(!VerifyCjoPackage(badMeta))
+    }
+
+    @TestCase
+    func amplifiedStringVectorRejectedByStringBudget(): Unit {
+        let builder = FlatBufferBuilder()
+        let s = builder.CreateString("x")
+        let many = ArrayList<FlatBufferOffset>()
+        for (_ in 0..10) { many.add(s) }
+        let texts = builder.CreateVectorOffsets(many)
+        builder.StartTable(5)
+        builder.AddOffset(4, texts) // Package.imports ([string])
+        builder.Finish(builder.EndTable(), "CJOF")
+        let data = builder.GetBufferArray()
+
+        var okOpts = VerifierOptions()
+        okOpts.maxTables = 10u32
+        @Expect(verifyCjoBuffer(data, okOpts))
+
+        var tightOpts = VerifierOptions()
+        tightOpts.maxTables = 9u32
+        @Expect(!verifyCjoBuffer(data, tightOpts))
+    }
 }

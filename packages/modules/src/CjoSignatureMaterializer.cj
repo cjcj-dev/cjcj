@@ -30,6 +30,8 @@ public open class CjoSignatureMaterializer {
     var flatImportExportMapsEpoch: Int64 = -1
     var data: Option<Array<UInt8>> = None
     var typeCache: Array<Option<Ty>> = []
+    var loadingNonGenericTypeEpoch: HashMap<UInt32, UInt64> = HashMap<UInt32, UInt64>()
+    var genericTypeCacheEpoch: UInt64 = 0u64
     let typeManager: CjoTypeManager
     var packageIndex: Option<CjoPackageIndex> = None
     // Worker-side verify/index result for the buffer being loaded; consumed at most once.
@@ -361,8 +363,12 @@ extend CjoSignatureMaterializer {
 
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
     func GetFormatExprByIndex(exprIndex: UInt32): PackageFormat_Expr {
-        CJC_ASSERT(exprIndex != 0u32)
         let reader = flat.getOrThrow()
+        let exprCount = if (flatAllExprs < 0) { 0 } else { reader.VectorLength(flatAllExprs) }
+        if (exprIndex == 0u32 || Int64(exprIndex) > exprCount) {
+            throw IllegalStateException(
+                "FlatBuffer expr index ${exprIndex} is out of range for package '${packageName}'")
+        }
         return PackageFormat_Expr(reader.data, reader.VectorOffsetElement(flatAllExprs, Int64(exprIndex) - 1))
     }
 
@@ -377,14 +383,30 @@ extend CjoSignatureMaterializer {
         let column = posObj.GetColumn()
         var fileId: UInt64 = 0u64
         if (pkgIndex == 0u32) {
-            fileId = if (fileIndex == 0u32) { 0u64 } else { allFileIds[Int64(fileIndex - 1u32)] }
+            if (fileIndex != 0u32) {
+                let idx = Int64(fileIndex - 1u32)
+                if (idx >= allFileIds.size) {
+                    throw IllegalStateException(
+                        "FlatBuffer file index ${fileIndex} is out of range for package '${packageName}'")
+                }
+                fileId = allFileIds[idx]
+            }
         } else {
-            let fullPackageName = FlatImportName(flat.getOrThrow(), Int64(pkgIndex) - 1)
+            let reader = flat.getOrThrow()
+            let importIdx = Int64(pkgIndex) - 1
+            if (flatImports < 0 || importIdx < 0 || importIdx >= reader.VectorLength(flatImports)) {
+                throw IllegalStateException(
+                    "FlatBuffer package index ${pkgIndex} is not registered for package '${packageName}'")
+            }
+            let fullPackageName = FlatImportName(reader, importIdx)
             if (let Some(selfFileId) <- CommonPartSelfPackageFileId(fullPackageName, fileIndex)) {
                 return Position(selfFileId, Int64(line), Int64(column))
             }
             if (let Some(packageDecl) <- packageDecls.get(fullPackageName)) {
-                CJC_ASSERT(Int64(fileIndex) < packageDecl.srcPackage.files.size)
+                if (Int64(fileIndex) >= packageDecl.srcPackage.files.size) {
+                    throw IllegalStateException(
+                        "FlatBuffer file index ${fileIndex} is out of range for package '${fullPackageName}'")
+                }
                 let file = packageDecl.srcPackage.files[Int64(fileIndex)]
                 fileId = file.begin.fileID
                 idToFileMap[fileId] = file
@@ -678,6 +700,8 @@ extend CjoSignatureMaterializer {
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
         typeCache = Array<Option<Ty>>(reader.VectorLength(flatAllTypes), repeat: None)
+        loadingNonGenericTypeEpoch.clear()
+        genericTypeCacheEpoch = 0u64
         flatImportNames = []
         flatImportExportMaps = []
     }

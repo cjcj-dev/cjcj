@@ -1012,7 +1012,7 @@ public class LocalTypeArgumentSynthesis {
                     return false
                 }
                 for (idx in 0..argTy.typeArgs.size) {
-                    if (!UnifyOne(Tracked(argTy.typeArgs[idx], blames: argTTy.blames),
+                    if (!UnifyAndTrim(cms, Tracked(argTy.typeArgs[idx], blames: argTTy.blames),
                         Tracked(paramTy.typeArgs[idx], blames: paramTTy.blames))) {
                         return false
                     }
@@ -1296,10 +1296,14 @@ public class LocalTypeArgumentSynthesis {
                     } else if (res == ComparisonRes.LT) {
                         maximals[nextIdx] = false
                     }
-                } else if (!tyMgr.IsSubtype(tyI, tyJ)) {
-                    maximals[idx] = false
-                } else if (!tyMgr.IsSubtype(tyJ, tyI)) {
-                    maximals[nextIdx] = false
+                } else {
+                    let iSubJ = tyMgr.IsSubtype(tyI, tyJ)
+                    let jSubI = tyMgr.IsSubtype(tyJ, tyI)
+                    if (jSubI && !iSubJ) {
+                        maximals[idx] = false
+                    } else if (iSubJ && !jSubI) {
+                        maximals[nextIdx] = false
+                    }
                 }
                 if (!maximals[idx]) {
                     break

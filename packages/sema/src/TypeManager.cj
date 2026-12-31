@@ -8,6 +8,14 @@ import cjcj::modules.PackageRelation as ModulesPackageRelation
 import cjcj::modules.SplitQualifiedName as ModulesSplitQualifiedName
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, PData}
 
+private const MAX_TYPE_ALIAS_EXPANSION_DEPTH: Int64 = 256
+private const MAX_TYPE_ALIAS_EXPANSION_STEPS: Int64 = 8192
+
+private class AliasExpansionBudget {
+    var steps: Int64 = 0
+    var exceeded: Bool = false
+}
+
 public enum TypeCompatibility {
     | INCOMPATIBLE
     | SUBTYPE
@@ -3821,28 +3829,49 @@ public class TypeManager {
 
     public func SubstituteTypeAliasInTy(ty: Ty, needSubstituteGeneric!: Bool = false,
         typeMapping!: TypeSubst = TypeSubst()): Ty {
+        return SubstituteTypeAliasInTyChecked(ty, needSubstituteGeneric: needSubstituteGeneric,
+            typeMapping: typeMapping)[0]
+    }
+
+    internal func SubstituteTypeAliasInTyChecked(ty: Ty, needSubstituteGeneric!: Bool = false,
+        typeMapping!: TypeSubst = TypeSubst()): (Ty, Bool) {
         if (!needSubstituteGeneric && !ty.HasAliasTy()) {
-            return if (Ty.IsTyCorrect(ty)) { ty } else { GetInvalidTy() }
+            return (if (Ty.IsTyCorrect(ty)) { ty } else { GetInvalidTy() }, false)
         }
         // A substitution has one fixed generic mapping. Share completed subtrees only
         // within this call, including forward references to as-yet unresolved aliases.
-        return substituteAlias(ty, needSubstituteGeneric, typeMapping, HashMap<Int64, Ty>())
+        // Bound both recursion depth and distinct expansion steps to stop exponential
+        // acyclic generic alias blowup before allocation or stack exhaustion.
+        let budget = AliasExpansionBudget()
+        let result = substituteAlias(ty, needSubstituteGeneric, typeMapping, HashMap<Int64, Ty>(), 0, budget)
+        if (budget.exceeded) {
+            return (GetInvalidTy(), true)
+        }
+        return (result, false)
     }
 
     private func substituteAlias(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
-        resolved: HashMap<Int64, Ty>): Ty {
+        resolved: HashMap<Int64, Ty>, depth: Int64, budget: AliasExpansionBudget): Ty {
+        if (budget.exceeded) { return GetInvalidTy() }
         if (let Some(result) <- resolved.get(ty.objectId)) { return result }
-        let result = expandAlias(ty, needSubstituteGeneric, typeMapping, resolved)
+        if (depth > MAX_TYPE_ALIAS_EXPANSION_DEPTH || budget.steps >= MAX_TYPE_ALIAS_EXPANSION_STEPS) {
+            budget.exceeded = true
+            return GetInvalidTy()
+        }
+        budget.steps++
+        let result = expandAlias(ty, needSubstituteGeneric, typeMapping, resolved, depth, budget)
+        if (budget.exceeded) { return GetInvalidTy() }
         resolved[ty.objectId] = result
         return result
     }
 
     private func expandAlias(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
-        resolved: HashMap<Int64, Ty>): Ty {
+        resolved: HashMap<Int64, Ty>, depth: Int64, budget: AliasExpansionBudget): Ty {
         if (!Ty.IsTyCorrect(ty)) {
             return GetInvalidTy()
         }
-        let typeArgs = substituteAliasArgs(ty, needSubstituteGeneric, typeMapping, resolved)
+        let typeArgs = substituteAliasArgs(ty, needSubstituteGeneric, typeMapping, resolved, depth, budget)
+        if (budget.exceeded) { return GetInvalidTy() }
         if (let Some(aliasTy) <- (ty as TypeAliasTy)) {
             if (let Some(decl) <- aliasTy.declPtr) {
                 if (decl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
@@ -3851,9 +3880,12 @@ public class TypeManager {
                 if (let Some(typeNode) <- decl.typeNode) {
                     if (let Some(targetTy) <- typeNode.GetTy()) {
                         let aliasMapping = GenerateTypeMapping(decl, arrayToTypeList(typeArgs))
-                        let instAliasedTy = GetInstantiatedTy(targetTy, aliasMapping)
+                        let instAliasedTy = instantiateAliasTarget(targetTy, aliasMapping, HashMap<Int64, Ty>(),
+                            depth + 1, budget)
+                        if (budget.exceeded) { return GetInvalidTy() }
                         if (instAliasedTy.HasAliasTy()) {
-                            return substituteAlias(instAliasedTy, needSubstituteGeneric, typeMapping, resolved)
+                            return substituteAlias(instAliasedTy, needSubstituteGeneric, typeMapping, resolved,
+                                depth + 1, budget)
                         }
                         return instAliasedTy
                     }
@@ -3872,6 +3904,45 @@ public class TypeManager {
             return GetIntersectionTy(intersectionArgs.toArray())
         }
         return substituteTypeArgs(ty, typeArgs)
+    }
+
+    // Memoized, depth- and step-bounded instantiation for type-alias bodies so
+    // shared DAG alias RHSs (e.g. type A<T> = (B<T>, B<T>); type C<T> = A<A<T>>)
+    // cannot trigger exponential unmemoized traversal inside GetInstantiatedTy.
+    private func instantiateAliasTarget(ty: Ty, mapping: TypeSubst, memo: HashMap<Int64, Ty>,
+        depth: Int64, budget: AliasExpansionBudget): Ty {
+        if (budget.exceeded) { return GetInvalidTy() }
+        if (mapping.IsEmpty() || !Ty.IsTyCorrect(ty) || !NeedsInstantiation(ty)) {
+            return ty
+        }
+        if (let Some(cached) <- memo.get(ty.objectId)) { return cached }
+        if (depth > MAX_TYPE_ALIAS_EXPANSION_DEPTH || budget.steps >= MAX_TYPE_ALIAS_EXPANSION_STEPS) {
+            budget.exceeded = true
+            return GetInvalidTy()
+        }
+        budget.steps++
+        let out: Ty = match (ty.kind) {
+            case TypeKind.TYPE_GENERICS =>
+                if (let Some(gen) <- (ty as GenericsTy)) {
+                    getInstantiatedGenericTy(gen, mapping)
+                } else {
+                    ty
+                }
+            case _ =>
+                if (!ty.HasTypeArgs()) {
+                    ty
+                } else {
+                    let args = Array<Ty>(ty.TypeArgCount(), { i =>
+                        if (budget.exceeded) { return GetInvalidTy() }
+                        instantiateAliasTarget(ty.TypeArgAt(i), mapping, memo, depth + 1, budget)
+                    })
+                    if (budget.exceeded) { return GetInvalidTy() }
+                    substituteTypeArgs(ty, args)
+                }
+        }
+        if (budget.exceeded) { return GetInvalidTy() }
+        memo[ty.objectId] = out
+        return out
     }
 
     private func sameDeclInstantiationTypeArgs(left: ArrayList<Ty>, right: ArrayList<Ty>): Bool {
@@ -4272,11 +4343,12 @@ public class TypeManager {
     }
 
     private func substituteAliasArgs(ty: Ty, needSubstituteGeneric: Bool, typeMapping: TypeSubst,
-        resolved: HashMap<Int64, Ty>): Array<Ty> {
+        resolved: HashMap<Int64, Ty>, depth: Int64, budget: AliasExpansionBudget): Array<Ty> {
         return Array<Ty>(ty.TypeArgCount(), { i =>
+            if (budget.exceeded) { return GetInvalidTy() }
             let arg = ty.TypeArgAt(i)
             if (Ty.IsTyCorrect(arg) || needSubstituteGeneric) {
-                substituteAlias(arg, needSubstituteGeneric, typeMapping, resolved)
+                substituteAlias(arg, needSubstituteGeneric, typeMapping, resolved, depth + 1, budget)
             } else {
                 arg
             }

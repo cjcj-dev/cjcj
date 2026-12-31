@@ -175,8 +175,14 @@ private func getMultiStringValue(token: Token): String {
 }
 
 private func getMultiRawStringValue(token: Token): String {
-    let delimiter = repeatString("#", Int64(token.delimiterNum))
-    return delimiter + "\"" + token.Value() + "\"" + delimiter
+    let quoteMark = if (token.isSingleQuote) { "'" } else { "\"" }
+    let value = token.Value()
+    var count = if (token.delimiterNum > 0u32) { Int64(token.delimiterNum) } else { 1 }
+    while (value.contains(quoteMark + repeatString("#", count))) {
+        count++
+    }
+    let delimiter = repeatString("#", count)
+    return delimiter + quoteMark + value + quoteMark + delimiter
 }
 
 @When[env == "ohos"]

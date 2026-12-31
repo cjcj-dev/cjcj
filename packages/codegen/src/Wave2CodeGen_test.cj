@@ -187,4 +187,56 @@ class Wave2CodeGenTest {
             @Expect(ir.contains("optforfuzzing"), false)
         } finally { module.GetCGContext().GetCGPkgContext().Clear() }
     }
+
+    @TestCase
+    func sysvNarrowScalarsAarch64WindowsAndZeroLenVArrayHfa(): Unit {
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let i8Ty = c.GetInt8Ty()
+        let u8Ty = c.GetUInt8Ty()
+        let i16Ty = c.GetInt16Ty()
+        let u16Ty = c.GetUInt16Ty()
+        let boolTy = c.GetBoolTy()
+        let f32Ty = c.GetFloat32Ty()
+        let zeroVArr = c.GetVArrayTy(c.GetInt32Ty(), 0)
+        let hfaPair = f.CStruct("HfaPair", [f32Ty, f32Ty])
+        let nonHfaZeroArr = f.CStruct("NonHfaZeroArr", [f32Ty, zeroVArr])
+        let bigStruct = f.CStruct("BigWinArm64", [c.GetInt64Ty(), c.GetInt64Ty(), c.GetInt64Ty()])
+
+        let narrowSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([i8Ty, u8Ty, i16Ty, u16Ty, boolTy]), i8Ty, isCFunc: true)
+        let narrowFn = c.CreateFunction(narrowSig, "c_narrow", srcCodeIdentifier: "c_narrow", packageName: f.pkg.name)
+        narrowFn.EnableAttr(Attribute.FOREIGN)
+        let hfaSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([hfaPair, nonHfaZeroArr, bigStruct]), hfaPair, isCFunc: true)
+        let hfaFn = c.CreateFunction(hfaSig, "c_hfa", srcCodeIdentifier: "c_hfa", packageName: f.pkg.name)
+        hfaFn.EnableAttr(Attribute.FOREIGN)
+
+        // 1) x86-64 SysV (Linux & Darwin) must mark Int8/Int16 signext and UInt8/UInt16/Bool zeroext.
+        for (os in [OSType.LINUX, OSType.DARWIN]) {
+            let mod = f.Module(ArchType.X86_64, os)
+            try {
+                let raw = mod.GetOrInsertCGFunction(narrowFn).GetRawFunction()
+                @Expect(HasAttributeAtIndex(raw, 0u32, "signext"), true)
+                @Expect(HasAttributeAtIndex(raw, 1u32, "signext"), true)
+                @Expect(HasAttributeAtIndex(raw, 2u32, "zeroext"), true)
+                @Expect(HasAttributeAtIndex(raw, 3u32, "signext"), true)
+                @Expect(HasAttributeAtIndex(raw, 4u32, "zeroext"), true)
+                @Expect(HasAttributeAtIndex(raw, 5u32, "zeroext"), true)
+            } finally { mod.GetCGContext().GetCGPkgContext().Clear() }
+        }
+
+        // 2) AArch64 + WINDOWS uses AAPCS64 (not SysV): HFA is [2 x float], zero-len VArray disqualifies HFA,
+        //    and 24B struct is indirect without byval.
+        let winArm64 = f.Module(ArchType.AARCH64, OSType.WINDOWS)
+        try {
+            @Expect(winArm64.GetArenaLLVMDeclarations().layouts.cABI.aarch64, true)
+            @Expect(winArm64.GetArenaLLVMDeclarations().layouts.cABI.sysV, false)
+            let raw = winArm64.GetOrInsertCGFunction(hfaFn).GetRawFunction()
+            let text = LLVMConsumeMessage(unsafe { LLVMPrintValueToString(raw) })
+            @Expect(text.contains("[2 x float]"), true)
+            @Expect(text.contains("byval("), false)
+            // Param 0 is HfaPair ([2 x float]), param 1 is NonHfaZeroArr (i64, NOT [1 x float]).
+            @Expect(LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(LLVMTypeOf(LLVMGetParam(raw, 0u32))) }), "[2 x float]")
+            @Expect(LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(LLVMTypeOf(LLVMGetParam(raw, 1u32))) }), "i64")
+        } finally { winArm64.GetCGContext().GetCGPkgContext().Clear() }
+    }
 }

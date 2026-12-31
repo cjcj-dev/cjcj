@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::option.OptimizationLevel
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -175,6 +176,42 @@ class ArenaInlineFuelTest {
         let inlined = pass.RunOnPackage()
         @Expect(inlined, 0)
         @Expect(caller.body.IsDeleted(tryCall), false)
+        caller.Verify()
+    }
+
+    @TestCase
+    func profileHotNumericLoopCalleePreservesBoostedThreshold(): Unit {
+        let f = OptPackageFixture()
+        let callee = f.Fn("hotNumeric", params: [f.int], ret: f.int)
+        var acc = callee.params[0]
+        let one = ArenaOptLiteral(callee.body, f.int, LiteralKind.INT, bits: 1)
+        let oneVal = callee.Value(f.int)
+        callee.body.AppendExpr(callee.entry, ExprKind.CONSTANT, [one], result: oneVal)
+        // 42 arithmetic expressions + 1 constant + 1 exit = 44 > 40 (numeric single-caller cap),
+        // <= 48 (profile-hot single-caller boost).
+        for (_ in 0..42) {
+            let next = callee.Value(f.int)
+            callee.body.AppendExpr(callee.entry, ExprKind.ADD, [acc, oneVal], result: next, payload: [0u64])
+            acc = next
+        }
+        callee.Exit(callee.entry, args: [acc])
+        callee.Verify()
+
+        let caller = f.Fn("loopCaller", params: [f.int], ret: f.int)
+        let header = caller.Block()
+        let done = caller.Block()
+        caller.Jump(caller.entry, header)
+        let call = caller.Apply(header, callee.id, args: [caller.params[0]], result: caller.Value(f.int))
+        caller.body.AppendExpr(header, ExprKind.BRANCH,
+            [caller.Value(f.bool), caller.Target(header), caller.Target(done)], payload: [0u64])
+        caller.Exit(done, args: [caller.params[0]])
+        caller.Verify()
+
+        let pass = ArenaFunctionInline(f.pkg,
+            policy: ArenaInlinePolicy(optimizationLevel: OptimizationLevel.O2, hotFuncs: [callee.id]))
+        let inlined = pass.RunOnPackage()
+        @Expect(inlined, 1)
+        @Expect(caller.body.IsDeleted(call), true)
         caller.Verify()
     }
 }

@@ -115,6 +115,122 @@ private func BuildVirtualDispatchProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
+private func BuildBoxUnboxRefProbe(): Array<UInt8> {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "boxref")
+    func ty(kind: TypeKind, args!: Array<ChirTypeId> = [], def!: DefId = ARENA_INVALID_ID): ChirTypeId {
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(kind))
+        row.defId = def
+        types.InternType(row, args)
+    }
+    let i64Ty = ty(TypeKind.TYPE_INT64)
+    let unitTy = ty(TypeKind.TYPE_UNIT)
+    var defRow = DefSlot()
+    defRow.name = types.strings.Intern("Triple")
+    defRow.sourceName = defRow.name
+    defRow.kind = 0 // TYPE_STRUCT
+    let structDef = types.ReserveDefinition(defRow)
+    let structTy = ty(TypeKind.TYPE_STRUCT, def: structDef)
+    defRow.typeId = structTy
+    var m0 = ArenaMemberSlot()
+    m0.name = types.strings.Intern("a")
+    m0.typeId = i64Ty
+    var m1 = ArenaMemberSlot()
+    m1.name = types.strings.Intern("b")
+    m1.typeId = i64Ty
+    var m2 = ArenaMemberSlot()
+    m2.name = types.strings.Intern("c")
+    m2.typeId = i64Ty
+    let f0 = types.AddMember(m0)
+    let f1 = types.AddMember(m1)
+    let f2 = types.AddMember(m2)
+    defRow.members = types.StoreDeclarationIds([f0, f1, f2])
+    types.SetDefinition(structDef, defRow)
+    pkg.definitions.add(structDef)
+
+    let structRefTy = ty(TypeKind.TYPE_REFTYPE, args: [structTy])
+    let i64RefTy = ty(TypeKind.TYPE_REFTYPE, args: [i64Ty])
+    let boxStructTy = ty(TypeKind.TYPE_REFTYPE, args: [ty(TypeKind.TYPE_BOXTYPE, args: [structTy])])
+    let boxI64Ty = ty(TypeKind.TYPE_REFTYPE, args: [ty(TypeKind.TYPE_BOXTYPE, args: [i64Ty])])
+
+    var fnRow = FuncSlot()
+    fnRow.name = types.strings.Intern("probeBoxStruct")
+    fnRow.sourceName = fnRow.name
+    fnRow.signature = ty(TypeKind.TYPE_FUNC, args: [i64Ty, i64Ty, i64Ty, i64Ty])
+    fnRow.defined = true
+    let fnId = types.AddFunction(fnRow)
+
+    let body = ChirFuncArena(types, functionId: fnId)
+    let group = body.CreateGroup()
+    let entry = body.CreateBlock(group)
+    body.SetRootGroup(group)
+    body.SetGroupEntry(group, entry)
+    let p0 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 0)
+    let p1 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 1)
+    let p2 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 2)
+    let ret = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.SetGroupParameters(group, [p0, p1, p2], returnValue: ret)
+
+    // Allocate struct {p0, p1, p2}, load value, box it, unbox to ref, mutate field 1 (+100) and read field 2,
+    // also box/unbox_to_ref a scalar i64 and verify both work without corrupting adjacent memory.
+    let sAddr = body.CreateValue(ARENA_LOCAL, structRefTy)
+    body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: sAddr, payload: [UInt64(structTy)])
+    body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [p0, sAddr], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [0u64])
+    body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [p1, sAddr], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [1u64])
+    body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [p2, sAddr], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [2u64])
+
+    let sVal = body.CreateValue(ARENA_LOCAL, structTy)
+    body.AppendExpr(entry, ExprKind.LOAD, [sAddr], result: sVal)
+    let boxedS = body.CreateValue(ARENA_LOCAL, boxStructTy)
+    body.AppendExpr(entry, ExprKind.BOX, [sVal], result: boxedS)
+
+    // Mutate original struct's field 0 to 999 to verify BOX cloned the aggregate independently.
+    let c999 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 999))
+    let v999 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.CONSTANT, [c999], result: v999)
+    body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [v999, sAddr], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [0u64])
+
+    // UNBOX_TO_REF on boxed struct, mutate field 1 = 100, then UNBOX_TO_VALUE and sum fields 0 + 1 + 2.
+    let unboxRef = body.CreateValue(ARENA_LOCAL, structRefTy)
+    body.AppendExpr(entry, ExprKind.UNBOX_TO_REF, [boxedS], result: unboxRef)
+    let c100 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 100))
+    let v100 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.CONSTANT, [c100], result: v100)
+    body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [v100, unboxRef], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [1u64])
+
+    let unboxedVal = body.CreateValue(ARENA_LOCAL, structTy)
+    body.AppendExpr(entry, ExprKind.UNBOX_TO_VALUE, [boxedS], result: unboxedVal)
+    let r0 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    let r1 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    let r2 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.FIELD, [unboxedVal], result: r0, payload: [0u64])
+    body.AppendExpr(entry, ExprKind.FIELD, [unboxedVal], result: r1, payload: [1u64])
+    body.AppendExpr(entry, ExprKind.FIELD, [unboxedVal], result: r2, payload: [2u64])
+
+    // Also verify scalar BOX -> UNBOX_TO_REF -> LOAD still reads box+8 directly.
+    let boxedI = body.CreateValue(ARENA_LOCAL, boxI64Ty)
+    body.AppendExpr(entry, ExprKind.BOX, [p1], result: boxedI)
+    let unboxIRef = body.CreateValue(ARENA_LOCAL, i64RefTy)
+    body.AppendExpr(entry, ExprKind.UNBOX_TO_REF, [boxedI], result: unboxIRef)
+    let scalarRead = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.LOAD, [unboxIRef], result: scalarRead)
+
+    let sum01 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    let sum012 = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.ADD, [r0, r1], result: sum01, payload: [0u64])
+    body.AppendExpr(entry, ExprKind.ADD, [sum01, r2], result: sum012, payload: [0u64])
+    body.AppendExpr(entry, ExprKind.ADD, [sum012, scalarRead], result: ret, payload: [0u64])
+    body.AppendExpr(entry, ExprKind.EXIT, [])
+    body.Freeze(verify: true)
+    pkg.AddFunctionBody(fnId, body)
+
+    let exports = HashMap<String, String>([("probeBoxStruct", "probeBoxStruct")])
+    let emitted = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+    if (!emitted.ok) { throw Exception(String.join(emitted.diagnostics, delimiter: ", ")) }
+    emitted.wasmBytes
+}
+
 private let runtimeProbeRunner = """
 const fs = require('fs');
 const wasm = fs.readFileSync(process.argv[2]);
@@ -176,6 +292,10 @@ WebAssembly.instantiate(wasm, { cj: {
     trap(() => e.append(sb, a));
     assert.equal(e.alloc(1), before + 8);
     assert.equal(get(sb + 8), 2);
+    process.stdout.write('ok');
+  } else if (mode === 'boxref') {
+    // r0=10 (not 999), r1=100 (mutated via UNBOX_TO_REF), r2=30, scalarRead=20 => 160n
+    assert.equal(e.probeBoxStruct(10n, 20n, 30n), 160n);
     process.stdout.write('ok');
   } else {
     const receiver = new DataView(e.memory.buffer, 1024, 4);
@@ -276,5 +396,10 @@ class WasmBinaryTest {
     @TestCase
     func virtualDispatchMatchedCallsSkipPanicAndUnmatchedCallsTrap(): Unit {
         runProbe(BuildVirtualDispatchProbe(), "dispatch", "ok")
+    }
+
+    @TestCase
+    func boxUnboxToRefDereferencesAggregatePayloadAndPreservesScalarSlot(): Unit {
+        runProbe(BuildBoxUnboxRefProbe(), "boxref", "ok")
     }
 }

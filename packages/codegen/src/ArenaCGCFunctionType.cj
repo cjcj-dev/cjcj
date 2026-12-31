@@ -71,7 +71,7 @@ struct CTargetABI {
         arm32 = target.IsArm32()
         let arm64 = target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64
         apple = arm64 && (target.os == OSType.DARWIN || target.os == OSType.IOS)
-        aarch64 = arm64 && target.os == OSType.LINUX
+        aarch64 = arm64 && !apple
         sysV = !windows && !wasm && !arm32 && !apple && !aarch64
     }
 
@@ -79,14 +79,14 @@ struct CTargetABI {
     // declarations, direct C calls, and indirect C call wrappers. Keeps singleton
     // structs/records separate by classifying strictly on scalar TypeKind.
     internal func NarrowScalarExtAttr(kind: TypeKind): Option<String> {
-        if (apple || wasm) {
+        if (apple || wasm || sysV) {
             return match (kind) {
                 case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => Some("signext")
                 case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 => Some("zeroext")
                 case _ => None
             }
         }
-        if (sysV || windows) {
+        if (windows) {
             return match (kind) {
                 case TypeKind.TYPE_BOOLEAN => Some("zeroext")
                 case _ => None
@@ -493,7 +493,12 @@ class ArenaCGCFunctionType {
         for (i in 0..unsafe { LLVMCountStructElementTypes(raw) }) {
             let field = unsafe { LLVMStructGetTypeAtIndex(raw, i) }
             let size = layouts.data.GetTypeAllocSize(field)
-            if (size == 0) { continue }
+            if (size == 0) {
+                // Zero-sized array fields (e.g. VArray<T, $0>) disqualify HFA in AAPCS64,
+                // matching Clang's isHomogeneousAggregate (only empty records are skipped).
+                if (unsafe { LLVMGetTypeKind(field) } == 11) { return None }
+                continue
+            }
             if (layouts.data.GetOffsetOfElement(raw, i) != total) { return None }
             let (member, n) = Homogeneous(field) ?? return None
             if (!base.isNull() && base.toUIntNative() != member.toUIntNative()) { return None }

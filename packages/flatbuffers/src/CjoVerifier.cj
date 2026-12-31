@@ -41,24 +41,25 @@ private let declInfo = TableUnion([
     [byteField, byteField, byteField, wordField, byteField, Constant, byteField], // Var
     [byteField, byteField, Record(pattern), wordField], // VarWithPattern
     [byteField, byteField, wordField], // Param
-    [Record(funcBody), byteField, byteField, Record(autoDiff), byteField, byteField, byteField, byteField], // Func
+    [Record(funcBody), byteField, byteField, Record(autoDiff), byteField, byteField, byteField, byteField, byteField], // Func
     [byteField, indices], // BuiltIn
     [wordField] // Alias
 ])
 private let annotation = [shortField, Text, Records([Text, wordField]), Record(fullId)]
+private let pluginMetaEntry = [Text, Text]
 private let decl = [
     shortField, byteField, Text, Record(fullId), Record(genericInfo), positionField, positionField,
     Text, positionField, Scalars(8), Records(annotation), wordField, Text, Text, Text, Inline(40, 8),
-    byteField, declInfo, Records(fullId), Record(mode)
+    byteField, declInfo, Records(fullId), Record(mode), byteField, Records(pluginMetaEntry)
 ]
 private let exprInfo = TableUnion([
-    [byteField, byteField], [byteField], [byteField], [byteField], // Call, Unary, Binary, IncOrDec
+    [byteField, byteField], [byteField], [byteField, byteField], [byteField], // Call, Unary, Binary, IncOrDec
     [Text, byteField, byteField], // LitConst
-    [Text, Record(fullId), indices, wordField, Record(mode)], // Reference
+    [Text, Record(fullId), indices, wordField, Record(mode), byteField], // Reference
     [RequiredRecord(funcBody), byteField], // Lambda
     [byteField, byteField], [Record(fullId), byteField], [byteField], // Assign, Array, Jump
     [byteField, byteField], [byteField], [byteField], // FuncArg, Subscript, Match
-    [Scalars(1)], [Records(fullId), Patterns], [Patterns], // Block, Try, LetPatternDestructor
+    [Scalars(1)], [Records(fullId), Patterns, Patterns, indices, indices], [Patterns], // Block, Try, LetPatternDestructor
     [Record(pattern), byteField], [Patterns], [Record(fullId)] // ForIn, MatchCase, Spawn
 ])
 private let expr = [
@@ -108,17 +109,26 @@ func verifyCjoBuffer(data: Array<UInt8>, options: VerifierOptions): Bool {
         return false
     }
     let verifier = VerifierTemplate(data, opts: options)
-    let reader = CjoVerifier(data, verifier)
+    let reader = CjoVerifier(data, verifier, options.maxTables)
     return verifier.VerifyBuffer({root, _ => root >= 8 && reader.verifyTable(root, cjoPackage)})
 }
 
 private class CjoVerifier {
     private let data: Array<UInt8>
     private let verifier: VerifierTemplate
+    private let maxStringVisits: UInt32
+    private var stringVisits: UInt32 = 0u32
 
-    init(data: Array<UInt8>, verifier: VerifierTemplate) {
+    init(data: Array<UInt8>, verifier: VerifierTemplate, maxStringVisits: UInt32) {
         this.data = data
         this.verifier = verifier
+        this.maxStringVisits = maxStringVisits
+    }
+
+    private func verifyString(target: Int64): Bool {
+        if (stringVisits >= maxStringVisits) { return false }
+        stringVisits++
+        return verifier.VerifyString(Some(target))
     }
 
     // All arithmetic widens 16/32-bit wire values to Int64. Only vtable
@@ -161,7 +171,7 @@ private class CjoVerifier {
         if (offset == 0) { return false }
         let target = pos + offset
         match (field) {
-            case Text => verifier.VerifyString(Some(target))
+            case Text => verifyString(target)
             case Scalars(width) => verifier.VerifyVectorOrString(target, width)
             case Record(layout) => verifyTable(target, layout)
             case RequiredRecord(layout) => verifyTable(target, layout)
@@ -189,7 +199,7 @@ private class CjoVerifier {
             if (offset == 0) { return false }
             let target = pos + offset
             let valid = match (field) {
-                case Texts => verifier.VerifyString(Some(target))
+                case Texts => verifyString(target)
                 case Records(layout) => verifyTable(target, layout)
                 case Patterns => verifyTable(target, pattern)
                 case Constants => verifyConstant(target, data[tags + 4 + i])
@@ -207,7 +217,7 @@ private class CjoVerifier {
             case 5 | 6 | 9 | 13 => verifier.Verify<UInt32>(pos)
             case 7 | 8 | 10 => verifier.Verify<UInt64>(pos)
             case 11 => verifyTable(pos, arrayValue)
-            case 12 => verifier.VerifyString(Some(pos))
+            case 12 => verifyString(pos)
             case _ => true
         }
     }

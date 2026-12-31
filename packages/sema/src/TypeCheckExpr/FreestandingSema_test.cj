@@ -626,6 +626,17 @@ class Other <: Object { public func f(): Int64 { later } }
     }
 
     @TestCase
+    func exponentialAcyclicGenericAliasChainCappedWithDiagnostic(): Unit {
+        var source = "type A0<T> = (T, T)\n"
+        for (i in 1..=10) {
+            source += "type A${i}<T> = A${i - 1}<A${i - 1}<T>>\n"
+        }
+        source += "func take(x: A10<Int64>): Unit {}\n"
+        let (_, recorder, _) = checkSource(source)
+        @Expect(recorder.records.any({ record => record[1].contains("type alias expansion exceeds") }), true)
+    }
+
+    @TestCase
     func parenthesizedUpdateReceiverIsNotAssignable(): Unit {
         let structure = "struct S { var x: Int64 = 0 }\n"
         for (body in ["func f() { let d = S(); (d).x++ }", "func f() { var d = S(); (d).x-- }",

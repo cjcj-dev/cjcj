@@ -47,4 +47,36 @@ class MacroContextTest {
             FreeCrtBytes(CPointer<Unit>(resPtr))
         }
     }
+
+    @TestCase
+    func multiRawStringPicksSafeDelimiterCount(): Unit {
+        var zeroDelim = Token(TokenKind.MULTILINE_RAW_STRING, "hello")
+        zeroDelim.delimiterNum = 0u32
+        @Expect(LineToString(ArrayList<Token>([zeroDelim])).trimAscii(), "#\"hello\"#")
+
+        var embedsClose = Token(TokenKind.MULTILINE_RAW_STRING, "a\"#b")
+        embedsClose.delimiterNum = 1u32
+        @Expect(LineToString(ArrayList<Token>([embedsClose])).trimAscii(), "##\"a\"#b\"##")
+
+        var singleQuote = Token(TokenKind.MULTILINE_RAW_STRING, "a'#b")
+        singleQuote.delimiterNum = 1u32
+        singleQuote.isSingleQuote = true
+        @Expect(LineToString(ArrayList<Token>([singleQuote])).trimAscii(), "##\'a\'#b\'##")
+    }
+
+    @TestCase
+    func quoteInterpolationClearsStateOnCloseBeforeFollowingMacroCall(): Unit {
+        let host = WorkerTestHost()
+        let eval = MacroEvaluation(host, MacroCollector(), true)
+        let tokens = GetTokensFromString("($(x) @M())", host.GetDiag())
+        let macExpr = MacroExpandExpr()
+        let file = File()
+        macExpr.curFile = Some(file)
+        let macCall = MacroCall(macExpr)
+        let startIdx = Box<Int64>(0)
+        let curIdx = Box<Int64>(0)
+        eval.ProcessTokensInQuoteExpr(tokens, startIdx, curIdx, macCall)
+        // @M() appears AFTER $(x) closed, so it must remain quoted tokens with zero child macro calls.
+        @Expect(macCall.children.size, 0)
+    }
 }

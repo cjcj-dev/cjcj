@@ -236,6 +236,7 @@ extend CjoSignatureMaterializer {
         let genericParamDecl = (decl as GenericParamDecl).getOrThrow()
         let genericTy = typeManager.GetGenericsTy(genericParamDecl)
         CacheType(tyIndex, genericTy)
+        genericTypeCacheEpoch++
         if (isLoadCache) { return }
         let upperBounds = info.GetUpperBounds().getOrThrow()
         let upperBoundIdentities = HashSet<Ptr<Ty>>()
@@ -273,54 +274,74 @@ extend CjoSignatureMaterializer {
 
     // ReferenceLoader.cpp:346-398 SetTypeTy.
     private func SetTypeTy(tyIndex: UInt32, typeObj: PackageFormat_SemaTy): Unit {
-        let kind = typeObj.GetKind()
-        var ty: Ty = typeManager.GetInvalidTy()
-        if (kind == MF_TYPE_KIND_C_STRING) {
-            ty = typeManager.GetCStringTy()
-        } else if (kind == MF_TYPE_KIND_C_POINTER) {
-            let args = typeObj.GetTypeArgs().getOrThrow()
-            CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetPointerTy(LoadType(args.GetUInt32(0u32)))
-        } else if (kind == MF_TYPE_KIND_ARRAY) {
-            let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
-            let args = typeObj.GetTypeArgs().getOrThrow()
-            CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetArrayTy(LoadType(args.GetUInt32(0u32)), UInt64(info.GetDimsOrSize()))
-        } else if (kind == MF_TYPE_KIND_V_ARRAY) {
-            let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
-            let args = typeObj.GetTypeArgs().getOrThrow()
-            CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetVArrayTy(LoadType(args.GetUInt32(0u32)), info.GetDimsOrSize())
-        } else if (kind == MF_TYPE_KIND_TUPLE) {
-            ty = typeManager.GetTupleTy(LoadTypeArgs(typeObj), isClosureTy: false)
-        } else if (kind == MF_TYPE_KIND_FUNC) {
-            let info = typeObj.GetInfoAsFuncTyInfo().getOrThrow()
-            let cfg = FuncTyConfig()
-            ReadFunctionModes(cfg, info)
-            cfg.isC = info.GetIsC()
-            cfg.hasVariableLenArg = info.GetHasVariableLenArg()
-            ty = typeManager.GetFunctionTy(LoadTypeArgs(typeObj), LoadType(info.GetRetType()), cfg: cfg)
-        } else {
-            let info = typeObj.GetInfoAsCompositeTyInfo().getOrThrow()
-            let decl = GetDeclFromIndex(info.GetDeclPtr())
-            if (let None <- decl) { CacheType(tyIndex, ty); return }
-            let typeArgs = LoadTypeArgs(typeObj)
-            if (kind == MF_TYPE_KIND_TYPE) {
-                ty = typeManager.GetTypeAliasTy((decl.getOrThrow() as TypeAliasDecl).getOrThrow(), typeArgs)
-            } else if (kind == MF_TYPE_KIND_CLASS) {
-                let classDecl = (decl.getOrThrow() as ClassDecl).getOrThrow()
-                ty = if (info.GetIsThisTy()) { typeManager.GetClassThisTy(classDecl, typeArgs) } else {
-                    typeManager.GetClassTy(classDecl, typeArgs)
+        let prevEpoch = loadingNonGenericTypeEpoch.get(tyIndex)
+        if (let Some(epoch) <- prevEpoch && epoch == genericTypeCacheEpoch) {
+            throw IllegalStateException(
+                "FlatBuffer type index ${tyIndex + 1u32} contains a cyclic non-generic type reference")
+        }
+        loadingNonGenericTypeEpoch[tyIndex] = genericTypeCacheEpoch
+        try {
+            let kind = typeObj.GetKind()
+            var ty: Ty = typeManager.GetInvalidTy()
+            if (kind == MF_TYPE_KIND_C_STRING) {
+                ty = typeManager.GetCStringTy()
+            } else if (kind == MF_TYPE_KIND_C_POINTER) {
+                let args = typeObj.GetTypeArgs().getOrThrow()
+                if (args.size() != 1u32) {
+                    throw IllegalStateException("FlatBuffer CPointer type index ${tyIndex + 1u32} expects 1 type argument")
                 }
-            } else if (kind == MF_TYPE_KIND_INTERFACE) {
-                ty = typeManager.GetInterfaceTy((decl.getOrThrow() as InterfaceDecl).getOrThrow(), typeArgs)
-            } else if (kind == MF_TYPE_KIND_STRUCT) {
-                ty = typeManager.GetStructTy((decl.getOrThrow() as StructDecl).getOrThrow(), typeArgs)
-            } else if (kind == MF_TYPE_KIND_ENUM) {
-                ty = typeManager.GetEnumTy((decl.getOrThrow() as EnumDecl).getOrThrow(), typeArgs: typeArgs)
+                ty = typeManager.GetPointerTy(LoadType(args.GetUInt32(0u32)))
+            } else if (kind == MF_TYPE_KIND_ARRAY) {
+                let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
+                let args = typeObj.GetTypeArgs().getOrThrow()
+                if (args.size() != 1u32) {
+                    throw IllegalStateException("FlatBuffer Array type index ${tyIndex + 1u32} expects 1 type argument")
+                }
+                ty = typeManager.GetArrayTy(LoadType(args.GetUInt32(0u32)), UInt64(info.GetDimsOrSize()))
+            } else if (kind == MF_TYPE_KIND_V_ARRAY) {
+                let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
+                let args = typeObj.GetTypeArgs().getOrThrow()
+                if (args.size() != 1u32) {
+                    throw IllegalStateException("FlatBuffer VArray type index ${tyIndex + 1u32} expects 1 type argument")
+                }
+                ty = typeManager.GetVArrayTy(LoadType(args.GetUInt32(0u32)), info.GetDimsOrSize())
+            } else if (kind == MF_TYPE_KIND_TUPLE) {
+                ty = typeManager.GetTupleTy(LoadTypeArgs(typeObj), isClosureTy: false)
+            } else if (kind == MF_TYPE_KIND_FUNC) {
+                let info = typeObj.GetInfoAsFuncTyInfo().getOrThrow()
+                let cfg = FuncTyConfig()
+                ReadFunctionModes(cfg, info)
+                cfg.isC = info.GetIsC()
+                cfg.hasVariableLenArg = info.GetHasVariableLenArg()
+                ty = typeManager.GetFunctionTy(LoadTypeArgs(typeObj), LoadType(info.GetRetType()), cfg: cfg)
+            } else {
+                let info = typeObj.GetInfoAsCompositeTyInfo().getOrThrow()
+                let decl = GetDeclFromIndex(info.GetDeclPtr())
+                if (let None <- decl) { CacheType(tyIndex, ty); return }
+                let typeArgs = LoadTypeArgs(typeObj)
+                if (kind == MF_TYPE_KIND_TYPE) {
+                    ty = typeManager.GetTypeAliasTy((decl.getOrThrow() as TypeAliasDecl).getOrThrow(), typeArgs)
+                } else if (kind == MF_TYPE_KIND_CLASS) {
+                    let classDecl = (decl.getOrThrow() as ClassDecl).getOrThrow()
+                    ty = if (info.GetIsThisTy()) { typeManager.GetClassThisTy(classDecl, typeArgs) } else {
+                        typeManager.GetClassTy(classDecl, typeArgs)
+                    }
+                } else if (kind == MF_TYPE_KIND_INTERFACE) {
+                    ty = typeManager.GetInterfaceTy((decl.getOrThrow() as InterfaceDecl).getOrThrow(), typeArgs)
+                } else if (kind == MF_TYPE_KIND_STRUCT) {
+                    ty = typeManager.GetStructTy((decl.getOrThrow() as StructDecl).getOrThrow(), typeArgs)
+                } else if (kind == MF_TYPE_KIND_ENUM) {
+                    ty = typeManager.GetEnumTy((decl.getOrThrow() as EnumDecl).getOrThrow(), typeArgs: typeArgs)
+                }
+            }
+            CacheType(tyIndex, ty)
+        } finally {
+            if (let Some(epoch) <- prevEpoch) {
+                loadingNonGenericTypeEpoch[tyIndex] = epoch
+            } else {
+                loadingNonGenericTypeEpoch.remove(tyIndex)
             }
         }
-        CacheType(tyIndex, ty)
     }
 
     // ReferenceLoader.cpp:400-430 LoadInheritedTypes.

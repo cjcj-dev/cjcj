@@ -1455,20 +1455,34 @@ private class ChirWasmEmitter {
                 let lBox = f.addLocal(WASM_I32)
                 f.i32Const(16); f.call(rt.fnAlloc); f.localTee(lBox)
                 emitVal(valId)
-                emitStoreScalar(f, valTy, offset: 8u32)
+                if (isAggregateValueType(valTy)) {
+                    f.call(getOrEmitCloneFunc(valTy))
+                    f.i32Store(offset: 8u32)
+                } else {
+                    emitStoreScalar(f, valTy, offset: 8u32)
+                }
                 f.localGet(lBox)
                 setRes()
 
             case ExprKind.UNBOX_TO_VALUE =>
                 let boxId = body.Operand(eid, 0u32)
                 emitVal(boxId)
-                emitLoadScalar(f, resTy, offset: 8u32)
+                if (isAggregateValueType(resTy)) {
+                    f.i32Load(offset: 8u32)
+                    f.call(getOrEmitCloneFunc(resTy))
+                } else {
+                    emitLoadScalar(f, resTy, offset: 8u32)
+                }
                 setRes()
 
             case ExprKind.UNBOX_TO_REF =>
                 let boxId = body.Operand(eid, 0u32)
+                let elemTy = stripRef(resTy)
                 emitVal(boxId)
                 f.i32Const(8); f.op(0x6Au8)
+                if (isAggregateValueType(elemTy)) {
+                    emitDerefOrInitAggregateSlot(f, elemTy)
+                }
                 setRes()
 
             case ExprKind.INSTANCEOF =>

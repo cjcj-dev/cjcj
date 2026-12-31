@@ -245,4 +245,58 @@ class Wave2SoundnessTest {
         @Expect(mc2.TestAttr(Attribute.UNREACHABLE), true)
         @Expect(mc3.TestAttr(Attribute.UNREACHABLE), false)
     }
+
+    @TestCase
+    func localSynthesisRejectsIncomparableSolutionsAndTrimsTupleBranches(): Unit {
+        let tm = TypeManager()
+        let clsA = ClassDecl()
+        clsA.identifier = SrcIdentifier("IncompA")
+        let tyA = tm.GetClassTy(clsA)
+        clsA.SetTy(tyA)
+
+        let clsB = ClassDecl()
+        clsB.identifier = SrcIdentifier("IncompB")
+        let tyB = tm.GetClassTy(clsB)
+        clsB.SetTy(tyB)
+
+        // Sub <: A and Sub <: B via interfaces I1, I2 so we can test branching in tuple unification.
+        let i1Decl = InterfaceDecl()
+        i1Decl.identifier = SrcIdentifier("I1")
+        let gpI1 = GenericParamDecl()
+        gpI1.identifier = SrcIdentifier("X")
+        let gpI1Ty = tm.GetGenericsTy(gpI1)
+        gpI1.SetTy(gpI1Ty)
+        let gI1 = Generic()
+        gI1.typeParameters.add(gpI1)
+        i1Decl.generic = Some(gI1)
+        let i1GenTy = tm.GetInterfaceTy(i1Decl, [gpI1Ty])
+        i1Decl.SetTy(i1GenTy)
+
+        let tvDecl = GenericParamDecl()
+        tvDecl.identifier = SrcIdentifier("T")
+        let tvTy = tm.GetGenericsTy(tvDecl)
+        tvTy.isPlaceholder = true
+        tvDecl.SetTy(tvTy)
+
+        // 1) Incomparable union candidates (tyA | tyB) for T must return None (ambiguous),
+        //    not silently pick tyB (last candidate).
+        let unionParam = tm.GetUnionTy([tyA, tyB])
+        let ambigPack = LocTyArgSynArgPack()
+        ambigPack.tyVarsToSolve.add(tvTy)
+        ambigPack.argTys.add(tvTy)
+        ambigPack.paramTys.add(unionParam)
+        let ambigRes = LocalTypeArgumentSynthesis(tm, ambigPack, GCBlames()).SynthesizeTypeArguments()
+        @Expect(ambigRes.isNone(), true)
+
+        // 2) Tuple unification where element 0 branches cms (via union param) and element 1 trims to a unique branch.
+        let tupArg = tm.GetTupleTy([tyB, tyB])
+        let tupParam = tm.GetTupleTy([tm.GetUnionTy([tyA, tvTy]), tvTy])
+        let tupPack = LocTyArgSynArgPack()
+        tupPack.tyVarsToSolve.add(tvTy)
+        tupPack.argTys.add(tupArg)
+        tupPack.paramTys.add(tupParam)
+        let tupRes = LocalTypeArgumentSynthesis(tm, tupPack, GCBlames()).SynthesizeTypeArguments()
+        @Assert(tupRes.isSome())
+        @Expect(tm.IsTyEqual(tm.GetInstantiatedTy(tvTy, tupRes.getOrThrow()), tyB), true)
+    }
 }

@@ -3,6 +3,7 @@ package cjcj::modules
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
+import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import std.collection.{ArrayList, HashMap}
 import std.unittest.*
@@ -332,5 +333,57 @@ class CjoWave2FixesTest {
         @Expect(rebuiltCfg.retMode == ASTMode.HALF, true)
         @Assert(rebuiltCfg.paramModes.size, 1)
         @Expect(rebuiltCfg.paramModes[0] == ASTMode.HALF, true)
+    }
+
+    @TestCase
+    func rejectsOutOfRangeExprPosAndCyclicNonGenericTypeInCjo(): Unit {
+        let builder = FlatBufferBuilder()
+        let pkgName = builder.CreateString("bad.cjo")
+        // SemaTy[1] = CPointer(SemaTy[1]) -> self-referential non-generic type cycle.
+        let selfArgs = builder.CreateVectorU32(ArrayList<UInt32>([1u32]))
+        builder.StartTable(4)
+        builder.AddU16(0, MF_TYPE_KIND_C_POINTER, defaultValue: 0u16)
+        builder.AddOffset(1, selfArgs)
+        let cyclicTy = builder.EndTable()
+        let allTypes = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([cyclicTy]))
+        builder.StartTable(10)
+        builder.AddOffset(2, pkgName)
+        builder.AddOffset(7, allTypes)
+        builder.Finish(builder.EndTable(), "CJOF")
+        let bytes = builder.GetBufferArray()
+
+        let services = CjoRoundTripServices()
+        let loadedPkg = Package("bad.cjo")
+        let loader = CjoSignatureMaterializer("bad.cjo", loadedPkg, HashMap<UInt32, File>(),
+            HashMap<UInt64, File>(), ArrayList<Package>(), HashMap<String, PackageDecl>(),
+            HashMap<String, HashMap<String, Decl>>(), services, services)
+        loader.SetFlatPackage(CjoFlatBuffer(bytes))
+
+        var caughtCycle = false
+        try {
+            let _ = loader.LoadType(1u32)
+        } catch (_: IllegalStateException) {
+            caughtCycle = true
+        }
+        @Expect(caughtCycle, true)
+
+        var caughtExpr = false
+        try {
+            let _ = loader.GetFormatExprByIndex(1u32)
+        } catch (_: IllegalStateException) {
+            caughtExpr = true
+        }
+        @Expect(caughtExpr, true)
+
+        // Position with pkgId=0, file=99 > allFileIds.size (0) must throw IllegalStateException.
+        let posBytes = Array<UInt8>(20, repeat: 0u8)
+        posBytes[0] = 99u8
+        var caughtPos = false
+        try {
+            let _ = loader.LoadPos(PackageFormat_Position(posBytes, 0))
+        } catch (_: IllegalStateException) {
+            caughtPos = true
+        }
+        @Expect(caughtPos, true)
     }
 }

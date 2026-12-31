@@ -995,22 +995,33 @@ public class MacroEvaluation {
     public func ProcessTokensInQuoteExpr(input: ArrayList<Token>, startIndex: Box<Int64>,
         curIndex: Box<Int64>, macCall: MacroCall, retEval!: Bool = false): Unit {
         var balance: Int64 = 0
-        var inQuoteInterpolation = false
+        var interpBalance: Int64 = 0
         while (curIndex.value < input.size) {
-            if (inQuoteInterpolation && input[curIndex.value].kind == TokenKind.AT) {
+            let tok = input[curIndex.value]
+            if (interpBalance > 0 && tok.kind == TokenKind.AT) {
+                let before = curIndex.value
                 CreateChildMacroCall(input, startIndex, curIndex, macCall, reEval: retEval)
-                inQuoteInterpolation = false
+                if (curIndex.value == before) {
+                    curIndex.value++
+                }
+                continue
             }
-            if (input[curIndex.value].kind == TokenKind.DOLLAR && curIndex.value + 1 < input.size &&
-                input[curIndex.value + 1].kind == TokenKind.LPAREN) {
-                inQuoteInterpolation = true
+            if (interpBalance == 0 && tok.kind == TokenKind.DOLLAR &&
+                tok.Begin() + tok.Value().size + 1 != tok.End() &&
+                curIndex.value + 1 < input.size &&
+                input[curIndex.value + 1].kind == TokenKind.LPAREN &&
+                input[curIndex.value + 1].Begin() + input[curIndex.value + 1].Value().size + 1 != input[curIndex.value + 1].End()) {
+                interpBalance = balance + 1
             }
-            if (input[curIndex.value].kind == TokenKind.LPAREN &&
-                input[curIndex.value].Begin() + input[curIndex.value].Value().size + 1 != input[curIndex.value].End()) {
+            if (tok.kind == TokenKind.LPAREN &&
+                tok.Begin() + tok.Value().size + 1 != tok.End()) {
                 balance++
-            } else if (input[curIndex.value].kind == TokenKind.RPAREN &&
-                input[curIndex.value].Begin() + input[curIndex.value].Value().size + 1 != input[curIndex.value].End()) {
+            } else if (tok.kind == TokenKind.RPAREN &&
+                tok.Begin() + tok.Value().size + 1 != tok.End()) {
                 balance--
+                if (interpBalance > 0 && balance < interpBalance) {
+                    interpBalance = 0
+                }
                 if (balance == 0) {
                     return
                 }

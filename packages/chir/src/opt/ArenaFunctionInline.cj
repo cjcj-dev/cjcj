@@ -987,12 +987,12 @@ public class ArenaFunctionInline {
                 let param = types.TypeArgument(fn.signature, i)
                 numeric = numeric && IsNumeric(types, param)
                 if (ArenaOptKind(types, param, TypeKind.TYPE_FUNC)) {
-                    threshold = 40
-                    if (HasDirectCallback(body, caller, call)) { threshold = 96 }
+                    threshold = max(threshold, 40)
+                    if (HasDirectCallback(body, caller, call)) { threshold = max(threshold, 96) }
                     break
                 }
             }
-            if (numeric) { threshold = if (singleCaller) { 40 } else { 32 } }
+            if (numeric) { threshold = max(threshold, if (singleCaller) { 40 } else { 32 }) }
         }
         FitsInlineSize(body, threshold, countDebug: false)
     }
