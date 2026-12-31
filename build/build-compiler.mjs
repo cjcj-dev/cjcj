@@ -706,6 +706,11 @@ async function buildStage1Objects(source, native, platform, env, legacyHost, cac
 async function assemble(options) {
   const platform = sdkPlatform(options.platform);
   const source = path.resolve(options.source || repo);
+  if (options.thinlto !== undefined) {
+    if (options.thinlto !== true) throw Error('--thinlto takes no value');
+    if (options.stage !== 'stage3' || platform.os !== 'linux')
+      throw Error('--thinlto requires a Linux stage3 build');
+  }
   const pgo = pgoBuildOptions(options, { repoRoot: source, platformKey: platform.key });
   if (pgo) {
     const tool = resolveLlvmProfdata(options['llvm-profdata'], [options.native, options.sdk, options['host-sdk']]);
@@ -1000,6 +1005,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     // against bootstrap-stdlib-rebuild, which still links Stage-0 OFF runtime
     // until Stage-2 builds the pure-Cangjie ON selfhost runtime right afterward.
     const extraCompileOptions = options.stage === 'stage2' ? ['--runtime-abi=legacy-c'] : [];
+    // Keep the key=value pair together in both cjpm option parsers.
+    if (options.thinlto) extraCompileOptions.push(JSON.stringify('--lto=thin'));
     // The 0.0.7 seed predates package-qualified $devirt$ clones (8b170ba1d3).
     if (stage1 && !bootstrapO1) extraCompileOptions.push('--fno-chir-devirtualization');
     if (!useCliOverrides) {
@@ -1040,7 +1047,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
             description: {
               stage: options.stage, platform: platformName, crossTarget,
               pgo: pgoOption ? { option: pgoOption, profileDigest: pgo?.profileDigest || null } : null,
-              cliOverrides: Boolean(useCliOverrides), bootstrapO1,
+              cliOverrides: Boolean(useCliOverrides), bootstrapO1, extraCompileOptions,
             },
           }),
         })

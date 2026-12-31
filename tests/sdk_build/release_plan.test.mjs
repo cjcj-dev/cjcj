@@ -925,7 +925,8 @@ test('workflow, build, and SDK test sources use descriptive stage names', () => 
   assert.match(String.fromCharCode(72, 49) + '-bootstrap', retiredStage);
   for (const dir of ['.github/workflows', 'build', 'tests/sdk_build']) {
     for (const entry of fs.readdirSync(path.join(repo, dir), { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile()) continue;
+      // Indexed LLVM counters are binary and can contain arbitrary byte pairs.
+      if (!entry.isFile() || entry.name.endsWith('.profdata')) continue;
       const file = path.join(entry.parentPath, entry.name);
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), retiredStage, path.relative(repo, file));
     }

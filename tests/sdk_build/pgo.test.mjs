@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parseCliArgs, repo } from '../../build/common.mjs';
-import { pgoBuildOptions } from '../../build/compiler/pgo.mjs';
+import { findStaticPgoProfile, pgoBuildOptions } from '../../build/compiler/pgo.mjs';
+import { DEFAULT_OUTPUT, parseTrainArgs, runTraining } from '../../build/train-pgo-profile.mjs';
 import { STAGE3_PROBE_EXPECTED } from '../../build/ci/smoke.mjs';
 import { sdkPlatform } from '../../build/lib/platforms.mjs';
 
@@ -94,8 +95,9 @@ else {
 `);
 }
 
-test('PGO build arguments accept separated and inline paths and reject malformed combinations', () => {
-  const pgo = (...args) => pgoBuildOptions(parseCliArgs(args));
+test('PGO build arguments accept separated and inline paths and reject malformed combinations', (t) => {
+  const fixtureRoot = fixture(t).file('checkout');
+  const pgo = (...args) => pgoBuildOptions(parseCliArgs(args), { repoRoot: fixtureRoot, env: {} });
   assert.equal(pgo('--stage', 'stage3'), null);
   const built = pgo('--stage=stage3', '--pgo-generate', 'raw');
   assert.equal(built.generateDir, path.resolve('raw'));
@@ -129,6 +131,10 @@ test('stage3 discovers platform static profiles, honors CJCJ_PGO_PROFILE, and su
   const environment = path.join(root, 'env.profdata');
   put(environment, 'environment profile');
   assert.equal(pgoBuildOptions(options, { repoRoot: root, platformKey: 'linux-x64', env: { CJCJ_PGO_PROFILE: environment } }).profileFile, environment);
+  const thin = { ...options, thinlto: true };
+  assert.equal(pgoBuildOptions(thin, { repoRoot: root, platformKey: 'linux-x64', env: {} }), null);
+  assert.equal(pgoBuildOptions(thin, { repoRoot: root, env: { CJCJ_PGO_PROFILE: environment } }).profileFile, environment);
+  assert.equal(pgoBuildOptions({ ...thin, 'pgo-generate': root }).generateDir, root);
   assert.equal(pgoBuildOptions({ ...options, 'no-pgo-profile': true }, { repoRoot: root, platformKey: 'linux-x64', env: {} }), null);
   assert.equal(pgoBuildOptions({ stage: 'stage2' }, { repoRoot: root, platformKey: 'linux-x64', env: { CJCJ_PGO_PROFILE: environment } }), null);
   assert.throws(() => pgoBuildOptions({ ...options, 'pgo-profile': environment, 'no-pgo-profile': true }, { repoRoot: root, platformKey: 'linux-x64', env: {} }), /cannot be combined/);
@@ -217,12 +223,29 @@ if (args.includes('--help')) {
   assert.equal(modern.manifest, manifest);
   assert.equal(modern.launcher, undefined);
 
+  for (const modern of [false, true]) {
+    const thin = build(file('thin-' + modern), ['--thinlto', '--pgo-profile', profile], {
+      PGO_TEST_CJPM_CLI: modern ? '1' : '0',
+    });
+    assert.equal(thin.status, 0, thin.stderr);
+    const invocation = calls().filter(c => c.kind === 'cjpm').at(-1);
+    const options = modern ? invocation.args[invocation.args.indexOf('--override-compile-option') + 1]
+      : JSON.parse(invocation.manifest.split('compile-option = ')[1]);
+    assert.ok(options.endsWith(`${JSON.stringify('--pgo-instr-use=' + profile)} "--lto=thin"`), options);
+  }
+
   const beforeDefault = calls().length;
   const normal = build(file('default'), [], { PGO_TEST_CJPM_CLI: '1', CJPM_CJC_WRAPPER: '', CANGJIE_COMPILER_LAUNCHER: '' });
   assert.equal(normal.status, 0, normal.stderr);
   const defaultCalls = calls().slice(beforeDefault);
   assert.deepEqual(defaultCalls.map(({ kind }) => kind), ['cjpm']);
-  assert.doesNotMatch(defaultCalls[0].args.join(' '), /--pgo-/);
+  assert.doesNotMatch(defaultCalls[0].args.join(' '), /--pgo-|--lto/);
+  put(file('source/build/profiles/cjc-selfhost.profdata'), indexed);
+  const automatic = build(file('automatic'), [], { PGO_TEST_CJPM_CLI: '1' });
+  assert.equal(automatic.status, 0, automatic.stderr);
+  const autoArgs = calls().filter(c => c.kind === 'cjpm').at(-1).args.join(' ');
+  assert.ok(autoArgs.includes('--pgo-instr-use=' + file('source/build/profiles/cjc-selfhost.profdata')));
+  assert.doesNotMatch(autoArgs, /--lto/);
 });
 
 test('stage3 profile use fails before assembling an SDK with missing, empty or invalid profiles', posix, (t) => {
@@ -303,4 +326,101 @@ test('pgo-train fails closed for missing tools, failed workloads, and unusable r
     assert.equal(fs.readFileSync(profile, 'utf8'), 'previous profile');
     assert.ok(!fs.readdirSync(path.dirname(profile)).some((name) => name.startsWith('.pgo-merge-')));
   }
+});
+
+test('static trainer reuses an instrumented SDK, merges fresh profiles and validates before publishing', posix, (t) => {
+  const { file, cli, calls } = fixture(t);
+  const sdk = file('instrumented');
+  const tool = file('instrumented/third_party/llvm/bin/llvm-profdata');
+  fakeProfdata(tool);
+  fakeCompiler(file('instrumented/bin/cjc'));
+  put(file('work/stale.profraw'), 'stale');
+  const output = file('profiles/cjc-selfhost.profdata');
+  const args = ['--cjc', file('instrumented/bin/cjc'), '--work-dir', file('work'), '--output', output];
+  const train = (workloads, env) => cli('train-pgo-profile', [
+    ...args, ...workloads.flatMap(w => ['--workload', w]),
+  ], env);
+  const result = train(['"{cjc}" a.cj -o a', 'cjc b.cj -o b']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readFileSync(output), indexed);
+  assert.deepEqual(calls().map(c => c.kind), ['profdata', 'cjc', 'cjc', 'profdata', 'profdata']);
+  const [version, first, second, merge, show] = calls();
+  assert.deepEqual(version.args, ['merge', '--version']);
+  assert.equal(first.home, sdk);
+  assert.equal(second.home, sdk);
+  assert.equal(first.pattern, second.pattern);
+  assert.deepEqual(merge.args.slice(0, 4), ['merge', '--instr', '--failure-mode=any', '--sparse']);
+  assert.equal(merge.args.length, 7);
+  for (const file of merge.args.slice(5)) assert.equal(path.dirname(file), path.dirname(first.pattern));
+  assert.deepEqual(show.args, ['show', '--instr', merge.args[4].slice(8)]);
+  assert.deepEqual(fs.readdirSync(file('work')), ['stale.profraw']);
+
+  put(output, 'previous');
+  for (const [env, message] of [
+    [{ PGO_TEST_RAW: 'missing' }, /no \.profraw files/],
+    [{ PGO_TEST_SHOW: 'frontend' }, /expected IR instrumentation data/],
+    [{ PGO_TEST_SHOW: 'uncounted' }, /no executed counters/],
+  ]) {
+    const failure = train(['"{cjc}" a.cj -o a'], env);
+    assert.equal(failure.status, 1);
+    assert.match(failure.stderr, message);
+    assert.equal(fs.readFileSync(output, 'utf8'), 'previous');
+  }
+});
+
+test('static trainer rejects incompatible LLVM before running a build or workload', posix, (t) => {
+  const { file, cli, calls } = fixture(t);
+  const tool = file('native/third_party/llvm/bin/llvm-profdata');
+  fakeProfdata(tool);
+  // Do not allow an unrelated llvm-profdata-23 on the host to satisfy the fallback.
+  fs.mkdirSync(file('bin'));
+  fs.symlinkSync(process.execPath, file('bin/node'));
+  for (const flags of [['--llvm-profdata', tool], ['--', '--native=' + file('native')]]) {
+    const result = cli('train-pgo-profile', ['--work-dir', file('work'), '--workload', 'false', ...flags],
+      { PGO_TEST_LLVM_VERSION: '24.0.0', PATH: file('bin') });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /llvm-profdata from LLVM 23 is required/);
+    assert.equal(fs.existsSync(file('work')), false);
+  }
+  assert.deepEqual(calls().map(c => c.args), [['merge', '--version'], ['merge', '--version']]);
+});
+
+test('ThinLTO is restricted to Linux stage3 and takes no value', (t) => {
+  const { cli } = fixture(t);
+  for (const args of [
+    ['--stage', 'stage2', '--thinlto'],
+    ['--stage', 'stage3', '--platform', 'windows-x64', '--thinlto'],
+    ['--stage', 'stage3', '--thinlto=false'],
+  ]) {
+    const result = cli('build-compiler', args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--thinlto (requires a Linux stage3 build|takes no value)/);
+  }
+});
+
+test('SDK assembly counts cannot stand in for a training workload', posix, (t) => {
+  const { file } = fixture(t);
+  const tool = file('llvm-profdata');
+  put(tool, '#!/bin/sh\necho "LLVM version 23.1.8"\n', 0o755);
+  const opts = parseTrainArgs(['--work-dir', file('work'), '--output', file('test.profdata'),
+    '--llvm-profdata', tool, '--workload', 'true']);
+  assert.throws(() => runTraining(opts, {
+    run(cmd, args) {
+      if (cmd === process.execPath) {
+        const build = parseCliArgs(args.slice(1));
+        put(path.join(build['pgo-generate'], 'plugin.profraw'), 'plugin counts');
+      }
+    },
+  }), /no \.profraw files produced/);
+  assert.ok(!fs.existsSync(opts.output));
+});
+
+test('ordinary stage3 selects the compact indexed profile shipped by the trainer', () => {
+  assert.equal(findStaticPgoProfile(repo), DEFAULT_OUTPUT);
+  const options = pgoBuildOptions(parseCliArgs(['--stage', 'stage3']), { repoRoot: repo, env: {} });
+  assert.equal(options.profileFile, DEFAULT_OUTPUT);
+  assert.equal(JSON.parse(options.compileOption), '--pgo-instr-use=' + DEFAULT_OUTPUT.split(path.sep).join('/'));
+  const data = fs.readFileSync(options.profileFile);
+  assert.ok(data.length < 5_000_000);
+  assert.deepEqual(data.subarray(0, 8), indexed.subarray(0, 8));
 });

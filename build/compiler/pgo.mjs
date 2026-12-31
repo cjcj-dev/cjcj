@@ -48,10 +48,13 @@ export function pgoBuildOptions(options, { repoRoot = process.cwd(), platformKey
     throw Error('--no-pgo-profile cannot be combined with an explicit profile');
   let profile = explicitProfile;
   if (profile === undefined && !disabled && generate === undefined && options.stage === 'stage3') {
-    const environmentProfile = typeof env.CJCJ_PGO_PROFILE === 'string' && env.CJCJ_PGO_PROFILE.trim()
+    profile = typeof env.CJCJ_PGO_PROFILE === 'string' && env.CJCJ_PGO_PROFILE.trim()
       ? env.CJCJ_PGO_PROFILE
       : undefined;
-    profile = environmentProfile ?? findStaticPgoProfile(repoRoot, platformKey) ?? undefined;
+    // ThinLTO uses a different pre-link pipeline and partitioning. Its CFG
+    // hashes can differ from the ordinary stage3 profile even at the same SHA.
+    if (profile === undefined && !options.thinlto)
+      profile = findStaticPgoProfile(repoRoot, platformKey) ?? undefined;
   }
   if (generate === undefined && profile === undefined) return null;
   if (options.stage !== 'stage3') throw Error('PGO requires --stage stage3');
@@ -122,7 +125,7 @@ export function validatePgoProfile(file, tool) {
     throw Error(`empty PGO profile (no executed counters): ${file}`);
 }
 
-export function mergePgoProfiles(rawDir, output, tool) {
+export function mergePgoProfiles(rawDir, output, tool, { sparse = false } = {}) {
   const inputs = fs.readdirSync(rawDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.profraw'))
     .map((entry) => path.join(rawDir, entry.name))
@@ -136,7 +139,9 @@ export function mergePgoProfiles(rawDir, output, tool) {
   const work = fs.mkdtempSync(path.join(path.dirname(output), '.pgo-merge-'));
   const merged = path.join(work, path.basename(output));
   try {
-    runProfdata(tool, ['merge', '--instr', '--failure-mode=any', '-output=' + merged, ...inputs], 'merge');
+    // Static profiles omit functions with no executed counters.
+    const flags = sparse ? ['--sparse'] : [];
+    runProfdata(tool, ['merge', '--instr', '--failure-mode=any', ...flags, '-output=' + merged, ...inputs], 'merge');
     validatePgoProfile(merged, tool);
     fs.renameSync(merged, output);
   } finally {
