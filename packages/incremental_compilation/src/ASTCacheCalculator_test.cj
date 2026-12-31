@@ -272,3 +272,36 @@ class GlobalAsmCacheTest {
         @Expect(PackageInputHash(pkg), empty)
     }
 }
+
+@Test
+class ImportHashesTest {
+    @TestCase
+    func CacheRoundTripPreservesBothHashesIndependentlyOfImportOrder(): Unit {
+        let source = Package("consumer")
+        let a = Package("a")
+        let b = Package("b")
+        let old = Package("legacy")
+        a.cjoExportHashes = CjoExportHashes(1u64, 2u64)
+        b.cjoExportHashes = CjoExportHashes(3u64, 4u64)
+        let packages = ArrayList<PackageDecl>([PackageDecl(b), PackageDecl(old), PackageDecl(a)])
+        let first = ImportHashes(packages, source)
+        let writer = HashedASTWriter()
+        try {
+            let data = writer.AST2FB("consumer", importHashes: first)
+            let cache = HashedASTLoader(data).TryDeserializeData(RawMangled2DeclMap()).getOrThrow()
+            let reordered = ImportHashes(ArrayList<PackageDecl>([PackageDecl(a), PackageDecl(b)]), source)
+            @Expect(cache.importHashes.signatureHash, reordered.signatureHash)
+            @Expect(cache.importHashes.exportBodyHash, reordered.exportBodyHash)
+            b.cjoExportHashes = CjoExportHashes(3u64, 5u64)
+            let edited = ImportHashes(packages, source)
+            @Expect(edited.signatureHash, first.signatureHash)
+            @Expect(edited.exportBodyHash != first.exportBodyHash)
+            a.cjoExportHashes = CjoExportHashes(6u64, 2u64)
+            let changed = ImportHashes(packages, source)
+            @Expect(changed.signatureHash != edited.signatureHash)
+            @Expect(changed.exportBodyHash, edited.exportBodyHash)
+        } finally {
+            writer.close()
+        }
+    }
+}

@@ -108,13 +108,14 @@ public class HashedASTWriter <: Resource {
         importedDecls = WriteImported(builder, imports)
     }
 
-    public func AST2FB(pkgName: String): Array<UInt8> {
+    public func AST2FB(pkgName: String, importHashes!: CjoExportHashes = CjoExportHashes(0u64, 0u64)): Array<UInt8> {
         let root = CreateHashedPackage(builder, builder.CreateString(CANGJIE_VERSION), builder.CreateString(pkgName),
             specs, builder.CreateVectorOffsets(compileArgs), allAST, importedDecls,
             builder.CreateVectorOffsets(varAndFunc), builder.CreateVectorOffsets(chirOptInfo),
             builder.CreateVectorOffsets(virtualFuncDep), builder.CreateVectorOffsets(varInitDep),
             builder.CreateVectorOffsets(ccOutFuncs), lambdaCounter, envClassCounter, stringLiteralCounter,
-            semaUsages, builder.CreateVectorOffsets(bitcodeFilesName))
+            semaUsages, builder.CreateVectorOffsets(bitcodeFilesName),
+            importSignatureHash: importHashes.signatureHash, importBodyHash: importHashes.exportBodyHash)
         return FinishHashedPackageBuffer(builder, root)
     }
 }
@@ -177,6 +178,7 @@ public class HashedASTLoader {
         }
         for ((mangle, value) in LoadImported(packageInfo)) { cached.importedASTCache[mangle] = value }
         cached.specs = packageInfo.specs()
+        cached.importHashes = CjoExportHashes(packageInfo.importSignatureHash(), packageInfo.importBodyHash())
         cached.lambdaCounter = packageInfo.lambdaCounter()
         cached.envClassCounter = packageInfo.envClassCounter()
         cached.stringLiteralCounter = packageInfo.strLitCounter()

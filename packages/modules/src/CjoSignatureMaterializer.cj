@@ -726,6 +726,7 @@ extend CjoSignatureMaterializer {
         ResetImportedPackage(reader)
         let root = reader.RootTable()
         pkg.fullPackageName = reader.StringField(root, 8)
+        pkg.cjoExportHashes = GetPackage(reader.data).GetExportHashes()
         pkg.EnableAttr(Attribute.IMPORTED)
         pkg.isMacroPackage = reader.U8Field(root, 26, 0u8) != 0u8
         let packageAccess = reader.U8Field(root, 28, 0u8)

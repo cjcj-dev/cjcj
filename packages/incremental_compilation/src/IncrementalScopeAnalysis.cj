@@ -6,7 +6,7 @@ import cjcj::ast.*
 import cjcj::modules.SemaImportManager
 import cjcj::option.GlobalOptions
 import cjcj::parse.{ASTHasher, GetTrimmedPath}
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, FileUtil, IncrementalCompilationLogger, NotIn, TO_ANY}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, FileUtil, IncrementalCompilationLogger, NotIn, SipHash, TO_ANY}
 
 private struct DumpInfo {
     public let identifier: String
@@ -228,6 +228,25 @@ private func LoadCacheInfo(path: String, mangledName2DeclMap: RawMangled2DeclMap
     return HashedASTLoader(data).TryDeserializeData(mangledName2DeclMap)
 }
 
+// Keep the package identity paired with each digest. Old CJOs stay on the
+// declaration diff path, including in a build mixing old and new producers.
+func ImportHashes(packages: ArrayList<PackageDecl>, source: Package): CjoExportHashes {
+    let sorted = TreeMap<String, CjoExportHashes>()
+    for (item in packages) {
+        let pkg = item.srcPackage
+        if (refEq(pkg, source)) { continue }
+        if (let Some(hashes) <- pkg.cjoExportHashes) { sorted[pkg.fullPackageName] = hashes }
+    }
+    var signature = 0u64
+    var body = 0u64
+    for ((name, hashes) in sorted) {
+        let key = SipHash.GetHashValue(name)
+        signature = ASTHasher.CombineHash(ASTHasher.CombineHash(signature, key), hashes.signatureHash)
+        body = ASTHasher.CombineHash(ASTHasher.CombineHash(body, key), hashes.exportBodyHash)
+    }
+    return CjoExportHashes(signature, body)
+}
+
 private type ImportedDeclarations = (ASTCache, RawMangled2DeclMap, SrcImportedDepMap, TypeMap, Bool)
 
 private class ImportPackageWalker {
@@ -248,13 +267,12 @@ private class ImportPackageWalker {
         let collectedDecls = ArrayList<Decl>()
         let walker = ImportPackageWalker(retMap, srcImportedDeclDeps)
         for (packageDecl in importManager.GetAllImportedPackages(false)) {
-            if (refEq(packageDecl.srcPackage, sourcePackage)) { continue }
+            if (refEq(packageDecl.srcPackage, sourcePackage) || packageDecl.srcPackage.cjoExportHashes.isSome()) {
+                continue
+            }
             for (decl in GetAllDecls(packageDecl)) {
                 if (decl.rawMangleName.isEmpty()) { continue }
                 walker.UpdateMangleNameAndCollectDep(decl)
-                if (!retMap.contains(decl.rawMangleName)) {
-                    retMap[decl.rawMangleName] = decl
-                }
                 collectedDecls.add(decl)
             }
         }
@@ -272,6 +290,21 @@ private class ImportPackageWalker {
             relations.CollectImportedDeclExtraRelation(decl)
         }
         return (ret, retMap, srcImportedDeclDeps, relations, walker.canonical)
+    }
+
+    // Only needed for a local rebuild. A clean consumer need not visit any
+    // declarations or re-hash materialized bodies of fingerprinted imports.
+    static func CollectHashedDependencies(args: IncrementalScopeAnalysisArgs, imported: ImportedDeclarations): Bool {
+        let walker = ImportPackageWalker(imported[1], imported[2])
+        for (item in args.importer.GetAllImportedPackages(false)) {
+            if (refEq(item.srcPackage, args.srcPackage) || item.srcPackage.cjoExportHashes.isNone()) { continue }
+            for (decl in GetAllDecls(item)) {
+                if (decl.rawMangleName.isEmpty()) { continue }
+                walker.UpdateMangleNameAndCollectDep(decl)
+                imported[3].CollectImportedDeclExtraRelation(decl)
+            }
+        }
+        return walker.canonical
     }
 
     private static func GetAllDecls(packageDecl: PackageDecl): ArrayList<Decl> {
@@ -306,9 +339,6 @@ private class ImportPackageWalker {
     }
 
     private func VisitTopLevel(decl: Decl): TopLevelDeclCache {
-        if (!map.contains(decl.rawMangleName)) {
-            map[decl.rawMangleName] = decl
-        }
         let result = TopLevelDeclCache()
         for (member in GetMembers(decl)) {
             if (member.rawMangleName.isEmpty()) { continue }
@@ -323,9 +353,6 @@ private class ImportPackageWalker {
     }
 
     private func VisitMember(decl: Decl): MemberDeclCache {
-        if (!map.contains(decl.rawMangleName)) {
-            map[decl.rawMangleName] = decl
-        }
         let result = MemberDeclCache()
         for (member in GetMembers(decl)) {
             if (member.rawMangleName.isEmpty()) { continue }
@@ -340,6 +367,7 @@ private class ImportPackageWalker {
 
     private func UpdateMangleNameAndCollectDep(decl: Decl): Unit {
         ReplaceTypeWithTyInMangleName(decl)
+        if (!map.contains(decl.rawMangleName)) { map[decl.rawMangleName] = decl }
         if (let Some(funcDecl) <- (decl as FuncDecl)) {
             if (funcDecl.funcBody.isSome() && funcDecl.funcBody.getOrThrow().body.isSome()) {
                 CollectSrcImportedDep(decl, funcDecl.funcBody.getOrThrow().body.getOrThrow())
@@ -367,6 +395,8 @@ private class ImportPackageWalker {
 private func TerminateAnalysisAndRollback(cache: CompilationCache, args: IncrementalScopeAnalysisArgs,
     msg: String, collected!: Option<ImportedDeclarations> = None): IncreResult {
     let imported = collected ?? ImportPackageWalker.Get(args.srcPackage, args.importer)
+    cache.importHashes = ImportHashes(args.importer.GetAllImportedPackages(false), args.srcPackage)
+    ImportPackageWalker.CollectHashedDependencies(args, imported)
     cache.curPkgASTCache.clear()
     for ((mangle, declCache) in args.astCacheInfo) { cache.curPkgASTCache[mangle] = declCache }
     cache.importedASTCache.clear()
@@ -461,6 +491,12 @@ public func IncrementalScopeAnalysis(args: IncrementalScopeAnalysisArgs): IncreR
         return TerminateAnalysisAndRollback(previousCache, args,
             "package, import specs or global assembly changed, roll back to full compilation")
     }
+    let hashes = ImportHashes(args.importer.GetAllImportedPackages(false), args.srcPackage)
+    if (hashes.signatureHash != previousCache.importHashes.signatureHash ||
+        hashes.exportBodyHash != previousCache.importHashes.exportBodyHash) {
+        return TerminateAnalysisAndRollback(previousCache, args,
+            "imported signature or exported body changed, roll back to full compilation")
+    }
     let imported = ImportPackageWalker.Get(args.srcPackage, args.importer)
     if (!imported[4]) {
         return TerminateAnalysisAndRollback(previousCache, args,
@@ -469,9 +505,20 @@ public func IncrementalScopeAnalysis(args: IncrementalScopeAnalysisArgs): IncreR
     let diffResult = ASTDiff(ASTDiffArgs(previousCache, imported[0], imported[1], args.rawMangleName2DeclMap,
         args.astCacheInfo, args.fileMap, args.op))
     diffResult.changedDecls.Dump()
+    if (!diffResult.changedDecls.HasChange()) {
+        let result = IncreResult()
+        result.kind = IncreKind.NO_CHANGE
+        result.cacheInfo = previousCache
+        result.mangle2decl = diffResult.mangled2Decl
+        return result
+    }
     if (!diffResult.changedDecls.aliases.isEmpty()) {
         return TerminateAnalysisAndRollback(previousCache, args,
             "type alias changed, roll back to full compilation")
+    }
+    if (!ImportPackageWalker.CollectHashedDependencies(args, imported)) {
+        return TerminateAnalysisAndRollback(previousCache, args,
+            "noncanonical imported signature, roll back to full compilation", collected: Some(imported))
     }
     let srcPkgDecl = args.importer.GetPackageDecl(args.srcPackage.fullPackageName)
     CJC_NULLPTR_CHECK(srcPkgDecl)

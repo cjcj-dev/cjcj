@@ -176,6 +176,8 @@ public open class ASTWriter <: Resource {
     let preSavedDecls = HashSet<Decl>()
     let allDecls: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     let allExprs: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
+    let exportSignatures = ArrayList<UInt64>()
+    let exportBodies = ArrayList<UInt64>()
     let topLevelDecls: HashSet<Decl> = HashSet<Decl>()
     let importedDeclPkgNames: HashSet<String> = HashSet<String>()
     // ASTWriterImpl.h:120 savedExprMap. Node Hashable/Equatable preserves AST object identity.
@@ -233,6 +235,8 @@ public open class ASTWriter <: Resource {
         preSavedDecls.clear()
         allDecls.clear()
         allExprs.clear()
+        exportSignatures.clear()
+        exportBodies.clear()
         topLevelDecls.clear()
         importedDeclPkgNames.clear()
         savedExprMap.clear()
@@ -466,7 +470,13 @@ extend ASTWriter {
         }
         let cjoVersion = CjoVersionBytes()
 
-        builder.StartTable(17)
+        // The incremental driver also publishes its cached signature CJO.
+        let hashes = ExportHashes(pkg, packageKind)
+        let bytes = ArrayList<UInt8>(16)
+        AppendU64(bytes, hashes.signatureHash)
+        AppendU64(bytes, hashes.exportBodyHash)
+        builder.StartTable(18)
+        builder.AddStruct(17, bytes, 8)
         builder.AddOffset(16, options)
         builder.AddOffset(15, dependentStdPkgs)
         builder.AddOffset(14, fileInfoVec)

@@ -248,7 +248,8 @@ private class FileASTCacheWorker {
     private func HashLocalBody(decl: Decl): Unit {
         decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
         // Source positions can move when an unrelated function changes length.
-        if (decl is FuncDecl) {
+        // A const or generic initializer may be exported along with functions.
+        if (decl is FuncDecl || decl.astKind == ASTKind.VAR_DECL) {
             decl.hash.exportBodyHash = if (srcInfo[0] || srcInfo[1]) { Some(ASTHasher.BodyHash(decl)) } else { None }
         }
     }

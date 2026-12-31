@@ -732,6 +732,12 @@ table CompilationOptions {
   debug: bool;
 }
 
+// Optional incremental metadata. Readers without this field ignore it.
+struct ExportHashesV1 {
+  signatureHash:uint64;
+  exportBodyHash:uint64;
+}
+
 // all SemaTys, decls are saved here, and indexed by other nodes.
 table Package {
   version:string;            // cjc version.
@@ -753,6 +759,7 @@ table Package {
   // record all std full package name dependencies.
   allDependentStdPkgs:[string];
   options: CompilationOptions;
+  exportHashesV1: ExportHashesV1;
 }
 
 root_type Package;

@@ -171,7 +171,8 @@ public func WriteCache(pkg: Package, cachedInfo: CompilationCache, order: ArrayL
         writer.SetSemanticInfo(cachedInfo.semaInfo)
         writer.SetBitcodeFilesName(cachedInfo.bitcodeFilesName)
         writer.WriteAllDecls(cachedInfo.curPkgASTCache, cachedInfo.importedASTCache, order)
-        return FileUtil.WriteBufferToASTFile(path, writer.AST2FB(pkg.fullPackageName))
+        return FileUtil.WriteBufferToASTFile(path,
+            writer.AST2FB(pkg.fullPackageName, importHashes: cachedInfo.importHashes))
     } finally {
         writer.close()
     }

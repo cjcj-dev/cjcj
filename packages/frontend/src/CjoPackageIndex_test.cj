@@ -1,6 +1,9 @@
 package cjcj::frontend
 
 import cjcj::ast.*
+import cjcj::incremental_compilation.{IncreKind, IncrementalScopeAnalysis,
+    IncrementalScopeAnalysisArgs, WriteCache}
+import cjcj::modules.ASTLoader
 import cjcj::modules.{ABSENT_CJO_SLOT, CjoFlatBuffer, CjoPackageIndex, PrebuildCjoArtifacts, PrebuiltCjoArtifacts}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
@@ -245,6 +248,100 @@ class CjoExportFingerprintTest {
         } finally {
             before.Close()
             after.Close()
+        }
+    }
+
+    @TestCase
+    func PrivateStorageAffectsThePublicLayout(): Unit {
+        let before = IndexFixture(extraSource: "public struct Box { private var payload: Int64 = 0 }")
+        let after = IndexFixture(extraSource: "public struct Box { private var payload: Int32 = 0 }")
+        try {
+            let diag = before.producer.diag.AsBasicDiagnosticEngine()
+            let left = ASTLoader(before.bytes, "indexed", diag).LoadExportHashes().getOrThrow()
+            let right = ASTLoader(after.bytes, "indexed", diag).LoadExportHashes().getOrThrow()
+            @Expect(left.signatureHash != right.signatureHash)
+            @Expect(left.exportBodyHash, right.exportBodyHash)
+        } finally {
+            before.Close()
+            after.Close()
+        }
+    }
+
+    private func Publish(root: String, source: String): CjoExportHashes {
+        let producer = IndexCompiler(root, "lib.cj", "package indexed\n" + source)
+        if (!producer.Compile(stage: CompileStage.MANGLING)) { throw IllegalStateException("producer failed") }
+        let pkg = producer.GetSourcePackages()[0]
+        let diag = producer.diag.AsBasicDiagnosticEngine()
+        let regular = ASTLoader(producer.ExportAST(false, pkg), "indexed", diag).LoadExportHashes().getOrThrow()
+        // The driver publishes this second form for an incremental producer.
+        let bytes = producer.importManager.getOrThrow().ExportASTSignature(pkg)
+        let hashes = ASTLoader(bytes, "indexed", diag).LoadExportHashes().getOrThrow()
+        @Expect(hashes.signatureHash, regular.signatureHash)
+        @Expect(hashes.exportBodyHash, regular.exportBodyHash)
+        SourceFile.writeTo(root + "/indexed.cjo", bytes)
+        return hashes
+    }
+
+    private func AnalyzeConsumer(root: String, seed!: Bool = false): IncreKind {
+        let client = IndexCompiler(root, "client.cj", """
+            package client
+            import indexed.*
+            public func run() { pick(plain(), plain()) }
+            public func useFrozen(): Int64 { frozen() + constant() }
+            """)
+        let opts = client.invocation.globalOptions
+        opts.enIncrementalCompilation = true
+        let stage = if (seed) { CompileStage.MANGLING } else { CompileStage.AST_DIFF }
+        if (!client.Compile(stage: stage)) { throw IllegalStateException("consumer failed") }
+        let pkg = client.GetSourcePackages()[0]
+        let imports = client.importManager.getOrThrow()
+        @Expect(imports.GetPackage("indexed").getOrThrow().cjoExportHashes.isSome())
+        let result = IncrementalScopeAnalysis(IncrementalScopeAnalysisArgs(client.rawMangleName2DeclMap,
+            client.astCacheInfo, pkg, opts, imports, client.cachedInfo, client.fileMap, client.directExtends))
+        if (seed) {
+            client.cachedInfo = result.cacheInfo
+            client.CacheCompileArgs()
+            @Expect(WriteCache(pkg, client.cachedInfo, client.order,
+                opts.GenerateCachedPathName("client", CACHED_AST_EXTENSION)))
+            SourceFile.writeTo(opts.GenerateCachedPathName("client", SERIALIZED_FILE_EXTENSION),
+                imports.ExportASTSignature(pkg))
+        }
+        return result.kind
+    }
+
+    @TestCase
+    func DownstreamCutoffUsesBothPublishedHashes(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let source = """
+            private func hidden(): Int64 { 1 }
+            public func plain(): Int64 { 2 }
+            public func pick<T>(first: T, second: T): T { first }
+            @Frozen public func frozen(): Int64 { 3 }
+            public const func constant(): Int64 { 4 }
+            public const size: Int64 = 5
+            """
+        try {
+            let baseline = Publish(root, source)
+            @Assert(AnalyzeConsumer(root, seed: true) == IncreKind.ROLLBACK)
+            for (edit in [source.replace("{ 1 }", "{\n    111\n}"), source.replace("{ 2 }", "{ 222 }")]) {
+                let same = Publish(root, edit)
+                @Expect(same.signatureHash, baseline.signatureHash)
+                @Expect(same.exportBodyHash, baseline.exportBodyHash)
+                @Expect(AnalyzeConsumer(root) == IncreKind.NO_CHANGE)
+            }
+            let changed = Publish(root, source.replace("plain(): Int64", "plain(): Int32"))
+            @Expect(changed.signatureHash != baseline.signatureHash)
+            @Expect(changed.exportBodyHash, baseline.exportBodyHash)
+            @Expect(AnalyzeConsumer(root) == IncreKind.ROLLBACK)
+            for (edit in [source.replace("{ first }", "{ second }"), source.replace("{ 3 }", "{ 33 }"),
+                source.replace("{ 4 }", "{ 44 }")]) {
+                let implementation = Publish(root, edit)
+                @Expect(implementation.signatureHash, baseline.signatureHash)
+                @Expect(implementation.exportBodyHash != baseline.exportBodyHash)
+                @Expect(AnalyzeConsumer(root) == IncreKind.ROLLBACK)
+            }
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
         }
     }
 

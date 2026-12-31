@@ -1,5 +1,6 @@
 package cjcj::modules
 
+import cjcj::ast.CjoExportHashes
 import cjcj::flatbuffers.{VerifierOptions, VerifierTemplate}
 import cjcj::basic.{CANGJIE_VERSION, DEFAULT_POSITION, DiagKindRefactor, DiagnosticEngine}
 
@@ -40,14 +41,19 @@ public class ASTLoader {
         this.diag = diag
     }
 
-    public func LoadPackageDepInfo(): String {
-        if (!VerifyForData("ast")) {
-            return ""
-        }
+    private func LoadHeader(): Bool {
+        if (!VerifyForData("ast")) { return false }
         packageTable = Some(GetPackage(data))
-        if (!CheckCjoVersion()) {
-            return ""
-        }
+        return CheckCjoVersion()
+    }
+
+    public func LoadExportHashes(): Option<CjoExportHashes> {
+        if (!LoadHeader()) { return None }
+        return packageTable.getOrThrow().GetExportHashes()
+    }
+
+    public func LoadPackageDepInfo(): String {
+        if (!LoadHeader()) { return "" }
         return packageTable.getOrThrow().GetPkgDepInfo().getOrThrow().str()
     }
 

@@ -108,6 +108,7 @@ public class SemanticInfo {
 
 public class CompilationCache {
     public var specs: UInt64 = 0u64
+    public var importHashes = CjoExportHashes(0u64, 0u64)
     public var lambdaCounter: UInt64 = 0u64
     public var stringLiteralCounter: UInt64 = 0u64
     public var envClassCounter: UInt64 = 0u64

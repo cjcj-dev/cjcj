@@ -6,6 +6,19 @@ import std.unittest.testmacro.*
 @Test
 class ASTHasherTupleTest {
     @TestCase
+    func exportedBodyIgnoresMemberPositionsButTracksMemberNames(): Unit {
+        let hash = { source: String =>
+            let diag = DiagnosticEngine()
+            let file = Parser("package demo\n" + source, diag, SourceManager()).ParseTopLevel()
+            @Assert(diag.GetErrorCount(), 0u64)
+            ASTHasher.BodyHash(file.decls[0])
+        }
+        let source = "public func f<T>(x: T) { x.method() }"
+        @Expect(hash(source), hash("\n\n" + source))
+        @Expect(hash(source) != hash(source.replace("method", "other")))
+    }
+
+    @TestCase
     func nestedTuplesWithSameLeavesHaveDistinctBodyHashes(): Unit {
         let diag1 = DiagnosticEngine()
         let sm1 = SourceManager()

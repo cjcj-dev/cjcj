@@ -136,8 +136,11 @@ public func CreateHashedPackage(builder: FlatBufferBuilder, version: FlatBufferO
     chirOptInfo: FlatBufferOffset, virtualDep: FlatBufferOffset, varInitDep: FlatBufferOffset,
     ccOutFuncs: FlatBufferOffset, lambdaCounter: UInt64, envClassCounter: UInt64,
     strLitCounter: UInt64, semanticInfo: FlatBufferOffset,
-    bitcodeFilesName: FlatBufferOffset): FlatBufferOffset {
-    builder.StartTable(16)
+    bitcodeFilesName: FlatBufferOffset, importSignatureHash!: UInt64 = 0u64,
+    importBodyHash!: UInt64 = 0u64): FlatBufferOffset {
+    builder.StartTable(18)
+    builder.AddU64(17, importBodyHash)
+    builder.AddU64(16, importSignatureHash)
     builder.AddU64(13, strLitCounter, defaultValue: 0u64)
     builder.AddU64(12, envClassCounter, defaultValue: 0u64)
     builder.AddU64(11, lambdaCounter, defaultValue: 0u64)

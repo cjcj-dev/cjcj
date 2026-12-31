@@ -400,6 +400,8 @@ public class CachedASTFormat_HashedPackage <: Table {
     public func semanticInfo(): Option<CachedASTFormat_SemanticInfo> {
         return if (let Some(p) <- GetPointer(32u16)) { Some(CachedASTFormat_SemanticInfo(data, p)) } else { None }
     }
+    public func importSignatureHash(): UInt64 { return GetField(36u16, 0u64) }
+    public func importBodyHash(): UInt64 { return GetField(38u16, 0u64) }
     public func bitcodeFilesName(): Option<Vector<Offset<Any>>> {
         return if (let Some(p) <- GetPointer(34u16)) { Some(Vector<Offset<Any>>(data, p)) } else { None }
     }
@@ -450,6 +452,8 @@ public class CachedASTFormat_HashedPackage <: Table {
             VerifyOffset(verifier, 34u16) &&
             verifier.VerifyVector(GetPointer(34u16), 4) &&
             verifier.VerifyVectorOfStrings(GetPointer(34u16)) &&
+            VerifyField<UInt64>(verifier, 36u16, 8) &&
+            VerifyField<UInt64>(verifier, 38u16, 8) &&
             verifier.EndTable()
     }
 }

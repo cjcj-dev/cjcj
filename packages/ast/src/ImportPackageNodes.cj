@@ -407,7 +407,19 @@ public enum AccessLevel {
     | PUBLIC
 }
 
+public struct CjoExportHashes {
+    public let signatureHash: UInt64
+    public let exportBodyHash: UInt64
+
+    public init(signatureHash: UInt64, exportBodyHash: UInt64) {
+        this.signatureHash = signatureHash
+        this.exportBodyHash = exportBodyHash
+    }
+}
+
 public class Package <: Node {
+    // Absent on source packages and imports from pre-split compilers.
+    public var cjoExportHashes: Option<CjoExportHashes> = None
     public prop semaTable: Option<PackageSemaTable> {
         get() { semaStorage }
     }

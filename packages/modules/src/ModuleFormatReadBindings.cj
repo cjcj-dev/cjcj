@@ -1,6 +1,7 @@
 package cjcj::modules
 
-import cjcj::flatbuffers.{FlatBufferString, Offset, Table, Vector, VerifierTemplate}
+import cjcj::ast.CjoExportHashes
+import cjcj::flatbuffers.{FlatBufferString, Offset, ReadScalar, Table, Vector, VerifierTemplate}
 
 // FlatBuffers read/verify bindings for the 58 tables of ModuleFormat.fbs.
 // The available accessors and verifiers mirror the corresponding structs in
@@ -1270,6 +1271,10 @@ public class PackageFormat_Package <: Table {
     public func GetFullPkgName(): Option<FlatBufferString> {
         return if (let Some(p) <- GetPointer(MF_PACKAGE_VT_FULLPKGNAME)) { Some(FlatBufferString(data, p)) } else { None }
     }
+    public func GetExportHashes(): Option<CjoExportHashes> {
+        let offset = GetStruct(MF_PACKAGE_VT_EXPORT_HASHES_V1) ?? return None
+        return Some(CjoExportHashes(ReadScalar(data, offset, 0u64), ReadScalar(data, offset + 8, 0u64)))
+    }
     public func GetPkgDepInfo(): Option<FlatBufferString> {
         return if (let Some(p) <- GetPointer(MF_PACKAGE_VT_PKGDEPINFO)) { Some(FlatBufferString(data, p)) } else { None }
     }
@@ -1334,6 +1339,7 @@ public class PackageFormat_Package <: Table {
             VerifyOffset(verifier, MF_PACKAGE_VT_ALLDEPENDENTSTDPKGS) &&
             verifier.VerifyVector(GetPointer(MF_PACKAGE_VT_ALLDEPENDENTSTDPKGS), 4) &&
             verifier.VerifyVectorOfStrings(GetPointer(MF_PACKAGE_VT_ALLDEPENDENTSTDPKGS)) &&
+            VerifyStructField(verifier, MF_PACKAGE_VT_EXPORT_HASHES_V1, 16, 8) &&
             VerifyOffset(verifier, MF_PACKAGE_VT_OPTIONS) &&
             verifier.VerifyTable(GetPointer(MF_PACKAGE_VT_OPTIONS),
                 {p: Int64, v: VerifierTemplate => PackageFormat_CompilationOptions(data, p).Verify(v)}) &&

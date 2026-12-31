@@ -405,6 +405,7 @@ class CjoWave2FixesTest {
         }
         let diag = DiagnosticEngine()
         @Expect(ASTLoader(build("CJOF"), "ident", diag).LoadPackageDepInfo(), "dep-info")
+        @Expect(ASTLoader(build("CJOF"), "ident", diag).LoadExportHashes().isNone())
         @Expect(diag.GetErrorCount(), 0u64)
         // The same 2.3 header with another identifier is structurally valid, but not a cjo file.
         @Expect(ASTLoader(build("XXXX"), "ident", diag).LoadPackageDepInfo(), "")

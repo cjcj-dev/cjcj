@@ -80,7 +80,7 @@ private let fileInfo = [wordField, positionField, positionField, Record([Record(
 private let cjoPackage = [
     Text, Inline(3, 1), Text, Text, Texts, Texts, Records([Records(importSpec)]), Records(semaTy),
     Records(decl), Records(expr), Records(compositeValue), byteField, byteField, Text,
-    Records(fileInfo), Texts, Record([byteField, byteField])
+    Records(fileInfo), Texts, Record([byteField, byteField]), Inline(16, 8)
 ]
 
 private let MIN_CJO_MAX_TABLES: UInt32 = 1_000_000u32

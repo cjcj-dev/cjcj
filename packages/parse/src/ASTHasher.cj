@@ -236,13 +236,19 @@ private class ASTHasherImpl {
     }
 
     public func SuperHash(id: Identifier, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash != ONLY_POSITION) {
+        // Member names and argument labels can move with an unrelated edit.
+        if (whatTypeToHash == NON_POSITION) {
+            CombineHash(id.Val())
+        } else if (whatTypeToHash != ONLY_POSITION) {
             CombineHash(id)
         }
     }
 
     public func SuperHash(id: SrcIdentifier, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash != ONLY_POSITION) {
+        if (whatTypeToHash == NON_POSITION) {
+            CombineHash(id.Val())
+            CombineHash(id.IsRaw())
+        } else if (whatTypeToHash != ONLY_POSITION) {
             CombineHash(id)
         }
     }

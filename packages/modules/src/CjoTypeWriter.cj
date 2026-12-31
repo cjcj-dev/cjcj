@@ -419,32 +419,31 @@ extend ASTWriter {
         return out
     }
 
-    func DeclHashBytes(decl: Decl): ArrayList<UInt8> {
+    func DeclHashBytes(decl: Decl, isTopLevel: Bool): ArrayList<UInt8> {
         let hash = decl.GetHashOrNone()
-        var sig = hash?.sig ?? 0u64
+        let sig = ASTHasher.ExportedSignatureHash(decl, hash?.sig ?? ASTHasher.SigHash(decl))
         var virt = hash?.virt ?? 0u64
         var bodyHash = hash?.bodyHash ?? 0u64
-        // The local cache keeps parse-time hashes for rebuilding the producer.
-        if (!exportForIncr) {
-            sig = ASTHasher.ExportedSignatureHash(decl, sig)
-            if (let Some(fd) <- (decl as FuncDecl)) {
-                let savesBody = fd.funcBody.map({ body => ShouldSaveFunctionBody(body, Some(fd)) }) ?? false
-                bodyHash = if (savesBody) { hash.flatMap({ value => value.exportBodyHash }) ?? bodyHash } else { 0u64 }
-            } else if (decl is InheritableDecl) {
-                if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL) {
-                    virt = ASTHasher.VirtualHash(decl, forExport: true)
-                }
-                // Local nominal body hashes can contain untyped member implementations.
-                bodyHash = 0u64
+        var savesBody = false
+        if (let Some(fd) <- (decl as FuncDecl)) {
+            savesBody = fd.funcBody.map({ body => ShouldSaveFunctionBody(body, Some(fd)) }) ?? false
+            bodyHash = if (savesBody) { hash.flatMap({ value => value.exportBodyHash }) ?? bodyHash } else { 0u64 }
+        } else if (decl is InheritableDecl) {
+            if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL) {
+                virt = ASTHasher.VirtualHash(decl, forExport: true)
             }
+            // Local nominal body hashes can contain untyped member implementations.
+            bodyHash = 0u64
         }
+        RecordExport(decl, isTopLevel, sig, virt, savesBody)
+        // Preserve parse-time hashes for rebuilding the producer.
         // DeclHash struct is exactly 5 x u64 = 40 bytes; presize to avoid growth copies.
         let out = ArrayList<UInt8>(DECL_HASH_STRUCT_BYTES)
         AppendU64(out, hash?.instVar ?? 0u64)
-        AppendU64(out, virt)
-        AppendU64(out, sig)
+        AppendU64(out, if (exportForIncr) { hash?.virt ?? 0u64 } else { virt })
+        AppendU64(out, if (exportForIncr) { hash?.sig ?? 0u64 } else { sig })
         AppendU64(out, hash?.srcUse ?? 0u64)
-        AppendU64(out, bodyHash)
+        AppendU64(out, if (exportForIncr) { hash?.bodyHash ?? 0u64 } else { bodyHash })
         return out
     }
 }
@@ -472,7 +471,7 @@ private func AppendI32(out: ArrayList<UInt8>, value: Int64): Unit {
     AppendU32(out, UInt32(Int32(value)))
 }
 
-private func AppendU64(out: ArrayList<UInt8>, value: UInt64): Unit {
+func AppendU64(out: ArrayList<UInt8>, value: UInt64): Unit {
     out.add(UInt8(value & 0xffu64))
     out.add(UInt8((value >> 8) & 0xffu64))
     out.add(UInt8((value >> 16) & 0xffu64))

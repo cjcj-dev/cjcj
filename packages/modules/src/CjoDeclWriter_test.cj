@@ -314,6 +314,42 @@ class CjoFuncBodyAlwaysFlagTest {
         return fn
     }
 
+    private func InlineHashes(value: String, reverse: Bool): CjoExportHashes {
+        let pkg = Package("hashprobe")
+        let file = File()
+        file.filePath = "probe.cj"
+        file.begin = Position(7, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let names = if (reverse) { ["second", "first"] } else { ["first", "second"] }
+        for (name in names) {
+            let fn = MakeFunc(name, file, pkg.fullPackageName, ty)
+            fn.isInline = true
+            let literal = if (name == "first") { value } else { "9" }
+            fn.funcBody.getOrThrow().body.getOrThrow().body.add(CreateLitConstExpr(LitConstKind.INTEGER, literal, ty))
+            file.decls.add(fn)
+        }
+        let services = WriterTestServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let bytes = SerializePackageToCjoFlatBuffer(pkg, "deps", imports, false, OptimizationLevel.O2,
+            diag: services, typeManager: services)
+        let loader = ASTLoader(bytes, pkg.fullPackageName, DiagnosticEngine())
+        @Expect(loader.LoadPackageDepInfo(), "deps")
+        return loader.LoadExportHashes().getOrThrow()
+    }
+
+    @TestCase
+    func InlineBodiesAreHashedWithoutPrecomputedDeclHashes(): Unit {
+        let first = InlineHashes("1", false)
+        let reordered = InlineHashes("1", true)
+        @Expect(first.signatureHash, reordered.signatureHash)
+        @Expect(first.exportBodyHash, reordered.exportBodyHash)
+        let changed = InlineHashes("2", false)
+        @Expect(first.signatureHash, changed.signatureHash)
+        @Expect(first.exportBodyHash != changed.exportBodyHash)
+    }
+
     private func ReadAlwaysAndBodyIdx(data: Array<UInt8>): HashMap<String, (Bool, UInt32)> {
         let reader = CjoFlatBuffer(data)
         let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))

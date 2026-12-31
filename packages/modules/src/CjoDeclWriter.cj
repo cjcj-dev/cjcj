@@ -208,7 +208,7 @@ extend ASTWriter {
         let begin = PositionBytes(decl.begin)
         let end = PositionBytes(decl.end)
         let identifierPos = PositionBytes(decl.GetIdentifierPos())
-        let hash = DeclHashBytes(decl)
+        let hash = DeclHashBytes(decl, isTopLevel)
         let declKind = DeclKindToFlat(decl)
         let infoType = DeclInfoTypeToFlat(decl)
         let dependencies = if (serializingCommon) {
