@@ -12,12 +12,17 @@ public class LLContext <: LLObj {
     private let mdValues: HashMap<UIntNative, LLValue> = HashMap<UIntNative, LLValue>()
     private let attrs: HashMap<String, LLAttr> = HashMap<String, LLAttr>()
     private var structSuffix: Int64 = 0
+    private var disposed: Bool = false
 
     public init() {
         LLHandles.ContextCreated()
     }
 
     public func Dispose(): Unit {
+        if (disposed) {
+            return
+        }
+        disposed = true
         LLHandles.ContextDisposed()
     }
 

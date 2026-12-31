@@ -146,4 +146,43 @@ class LLPrinterTest {
         @Expect(LLPrinter.EscapeMDName("0foo"), "\\30foo")
         @Expect(LLPrinter.EscapeMDName("a0"), "a0")
     }
+
+    @TestCase
+    func namesIntrinsicsAndContextDisposeAreBoundsAndIdempotenceSafe(): Unit {
+        @Expect(LLNames.TryName(0u32).isNone(), true)
+        @Expect(LLNames.TryName(99999u32).isNone(), true)
+        var threwName = false
+        try {
+            let _ = LLNames.Name(0u32)
+        } catch (_: IllegalArgumentException) {
+            threwName = true
+        }
+        @Expect(threwName, true)
+        var threwNameHigh = false
+        try {
+            let _ = LLNames.Name(99999u32)
+        } catch (_: IllegalArgumentException) {
+            threwNameHigh = true
+        }
+        @Expect(threwNameHigh, true)
+
+        var threwIntrinsic = false
+        try {
+            let _ = LLIntrinsics.BaseName(0u32)
+        } catch (_: IllegalArgumentException) {
+            threwIntrinsic = true
+        }
+        @Expect(threwIntrinsic, true)
+
+        let ctx = LLContext()
+        let h1 = LLHandles.Of(ctx)
+        @Expect(h1 > 0, true)
+        ctx.Dispose()
+        // Double dispose must be idempotent and not underflow liveContexts.
+        ctx.Dispose()
+        let ctx2 = LLContext()
+        let h2 = LLHandles.Of(ctx2)
+        @Expect(h2 > 0, true)
+        ctx2.Dispose()
+    }
 }

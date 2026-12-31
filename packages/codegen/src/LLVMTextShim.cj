@@ -2465,7 +2465,9 @@ unsafe func LLVMGetAttributesAtIndex(fn: LLVMValueRef, index: UInt32, attrs: CPo
 
 @When[os == "JS"]
 unsafe func LLVMGetEnumAttributeAtIndex(fn: LLVMValueRef, index: UInt32, kindID: UInt32): LLVMAttributeRef {
-    if (let Some(o) <- (TxAt(fn).Find(index, LLNames.Name(kindID), false))) { return TxH<LLVMOpaqueAttribute>(o) }
+    if (let Some(name) <- LLNames.TryName(kindID)) {
+        if (let Some(o) <- (TxAt(fn).Find(index, name, false))) { return TxH<LLVMOpaqueAttribute>(o) }
+    }
     return CPointer<LLVMOpaqueAttribute>()
 }
 
@@ -2494,7 +2496,9 @@ unsafe func LLVMGetStringAttributeAtIndex(fn: LLVMValueRef, index: UInt32, key: 
 
 @When[os == "JS"]
 unsafe func LLVMRemoveEnumAttributeAtIndex(fn: LLVMValueRef, index: UInt32, kindID: UInt32): Unit {
-    TxAt(fn).Remove(index, LLNames.Name(kindID), false)
+    if (let Some(name) <- LLNames.TryName(kindID)) {
+        TxAt(fn).Remove(index, name, false)
+    }
     ()
 }
 
@@ -2506,7 +2510,9 @@ unsafe func LLVMRemoveStringAttributeAtIndex(fn: LLVMValueRef, index: UInt32, ke
 
 @When[os == "JS"]
 unsafe func LLVMRemoveCallSiteEnumAttribute(callSite: LLVMValueRef, index: UInt32, kindID: UInt32): Unit {
-    TxAt(callSite).Remove(index, LLNames.Name(kindID), false)
+    if (let Some(name) <- LLNames.TryName(kindID)) {
+        TxAt(callSite).Remove(index, name, false)
+    }
     ()
 }
 

@@ -836,7 +836,7 @@ void StructLiveAnalysis::initializeAlloca(AllocaInst *AI) {
     Value *Int8Ptr = IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0));
     cast<Instruction>(Int8Ptr)->setDebugLoc(AI->getDebugLoc());
     uint64_t Size = DL.getStructLayout(ST)->getSizeInBytes();
-    CallInst *CI = IRB.CreateMemSet(Int8Ptr, IRB.getInt8(0), Size, Align(8));
+    CallInst *CI = IRB.CreateMemSet(Int8Ptr, IRB.getInt8(0), Size, AI->getAlign());
     CI->setDebugLoc(AI->getDebugLoc());
     InsertedMemset.insert(CI);
   } else {
@@ -855,7 +855,7 @@ void StructLiveAnalysis::insertInitializerAfterLifetime(Value *V,
   if (AllocaType->isStructTy()) {
     uint64_t Size = DL.getTypeAllocSize(AllocaType).getFixedValue();
     CallInst *Call = IRB.CreateMemSet(CI->getArgOperand(0), IRB.getInt8(0),
-                                     Size, Align(8), false);
+                                     Size, AI->getAlign(), false);
     Call->setDebugLoc(CI->getDebugLoc());
     InsertedMemset.insert(Call);
   } else if (AllocaType->isPointerTy()) {

@@ -48,6 +48,7 @@
 #include "llvm/Transforms/Scalar.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include <cstdint>
 
 using namespace llvm;
@@ -66,6 +67,15 @@ Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
     if (auto *VecTy = dyn_cast<VectorType>(Ty))
       return DL.getABITypeAlign(VecTy->getElementType());
     return DL.getABITypeAlign(Ty);
+  };
+  auto OperandAlign = [&DL, CI](Value *Ptr) {
+    APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+    const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
+        DL, Off, /*AllowNonInbounds=*/true);
+    if (const auto *AI = dyn_cast<AllocaInst>(Base))
+      return commonAlignment(AI->getAlign(),
+                             static_cast<uint64_t>(Off.getSExtValue()));
+    return getKnownAlignment(Ptr, DL, CI);
   };
   Instruction *NewInst = nullptr;
   switch (CI->getIntrinsicID()) {
@@ -87,18 +97,24 @@ Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
   case Intrinsic::cj_gcwrite_struct:
   case Intrinsic::cj_gcread_struct:
   case Intrinsic::cj_gcwrite_static_struct:
-  case Intrinsic::cj_gcread_static_struct:
-    NewInst = Builder.CreateMemCpy(cangjie::getDest(CI), Align(8),
-                                   cangjie::getSource(CI), Align(8),
+  case Intrinsic::cj_gcread_static_struct: {
+    Value *Dst = cangjie::getDest(CI);
+    Value *Src = cangjie::getSource(CI);
+    NewInst = Builder.CreateMemCpy(Dst, OperandAlign(Dst),
+                                   Src, OperandAlign(Src),
                                    cangjie::getSize(CI));
     break;
+  }
   case Intrinsic::cj_array_copy_ref:
-  case Intrinsic::cj_array_copy_struct:
+  case Intrinsic::cj_array_copy_struct: {
+    Value *Dst = CI->getArgOperand(cangjie::ArrayCopy::DstPtr);
+    Value *Src = CI->getArgOperand(cangjie::ArrayCopy::SrcPtr);
     NewInst = Builder.CreateMemMove(
-        CI->getArgOperand(cangjie::ArrayCopy::DstPtr), Align(8),
-        CI->getArgOperand(cangjie::ArrayCopy::SrcPtr), Align(8),
+        Dst, OperandAlign(Dst),
+        Src, OperandAlign(Src),
         CI->getArgOperand(cangjie::ArrayCopy::Size));
     break;
+  }
   default:
     return nullptr;
   }

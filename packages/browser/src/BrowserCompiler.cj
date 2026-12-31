@@ -8,8 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.time.MonoTime
 import cjcj::basic.{
-    DiagCategory, DiagSeverity, DiagnosticEngine as LexerDiagnostics, SourceManager,
-    VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
+    DiagCategory, DiagSeverity, DiagnosticEngine as LexerDiagnostics, OptRemarks, SourceManager,
+    TimeTrace, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
 }
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
 import cjcj::codegen.{
@@ -21,6 +21,7 @@ import cjcj::frontend.{
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::lex.{Lexer, TokenKind, TokenKindIndex, TokenView}
 import cjcj::option.{GlobalOptions, MaybeUInt64}
+import cjcj::sema.OverrideFunctionResolver
 import cjcj::sema.NativeFFI.WasmJS.{WasmJsAdapterGenerator, WasmJsExportRecord, wasmJsHeader}
 import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
 
@@ -141,6 +142,13 @@ internal class CompileRequest {
 }
 
 func collectBrowserSources(files: ArrayList<(String, String)>, jsExports: HashMap<String, String>): ArrayList<String> {
+    if (!files.isEmpty()) {
+        for (p in VfsList("/work")) {
+            if (p.endsWith(".cj") || p.endsWith(".ll")) {
+                let _ = VfsRemovePath(p)
+            }
+        }
+    }
     let srcPaths = ArrayList<String>()
     for ((rawPath, content) in files) {
         let absPath = if (rawPath.startsWith("/")) { VfsNormalize(rawPath) } else { VfsNormalize("/work/" + rawPath) }
@@ -229,6 +237,7 @@ private func browserCompileImpl(requestJson: String): String {
     let instance = CompilerInstance(invocation, diag)
     instance.buildTrie = false
 
+    try {
     let chirOk = try {
         instance.Compile(stage: CompileStage.CHIR)
     } catch (e: Exception) {
@@ -314,6 +323,7 @@ private func browserCompileImpl(requestJson: String): String {
                     return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
                 }
                 let rawBytes = VfsReadFile(llPath) ?? Array<UInt8>()
+                let _ = VfsRemovePath(llPath)
                 totalLlBytes += rawBytes.size
                 irBytesList.add(rawBytes)
             }
@@ -352,6 +362,12 @@ private func browserCompileImpl(requestJson: String): String {
     lastWasmArtifact = emitRes.wasmBytes
     lastMjsArtifact = generateStandaloneGlue(emitRes.exportedNames)
     return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
+    } finally {
+        instance.DestroyASTResources()
+        OverrideFunctionResolver.ClearCache()
+        OptRemarks.Reset()
+        TimeTrace.Reset()
+    }
 }
 
 private func nextExportToken(lexer: Lexer): TokenView {

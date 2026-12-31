@@ -71,18 +71,21 @@ public class LLHandles {
         }
     }
 
-    // Ids are never reused. Once no context is alive the slots are released and
-    // a stale handle resolves to None instead of an unrelated object.
+    // Once no context is alive, release slots and recycle from chunk 0 so
+    // long-lived browser sessions cannot exhaust MAX_CHUNKS.
     static func ContextDisposed(): Unit {
         synchronized(lock) {
+            if (liveContexts <= 0) {
+                return
+            }
             liveContexts--
             if (liveContexts == 0) {
                 let last = (next - 1) / CHUNK_SIZE
                 for (i in firstLiveChunk..=last) {
                     chunks[i] = None
                 }
-                firstLiveChunk = last + 1
-                next = firstLiveChunk * CHUNK_SIZE
+                firstLiveChunk = 0
+                next = 1
             }
         }
     }
@@ -130,8 +133,20 @@ public class LLNames {
         return if (ENUM_ATTRS.contains(name)) { Id(name) } else { 0 }
     }
 
+    public static func TryName(id: UInt32): Option<String> {
+        synchronized(lock) {
+            if (id == 0 || Int64(id) > names.size) {
+                return None
+            }
+            return Some(names[Int64(id) - 1])
+        }
+    }
+
     public static func Name(id: UInt32): String {
         synchronized(lock) {
+            if (id == 0 || Int64(id) > names.size) {
+                throw IllegalArgumentException("lltext: invalid name id ${id} (table size ${names.size})")
+            }
             return names[Int64(id) - 1]
         }
     }

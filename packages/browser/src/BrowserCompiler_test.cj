@@ -112,6 +112,29 @@ class BrowserCompilerTest {
     }
 
     @TestCase
+    func CollectBrowserSourcesCleansStaleWorkFilesWhenNewFilesProvided(): Unit {
+        let staleCj = "/work/stale.cj"
+        let staleLl = "/work/module_0.ll"
+        vfsWrite(staleCj, "main() {}".toArray())
+        vfsWrite(staleLl, "; stale".toArray())
+        try {
+            let files = ArrayList<(String, String)>([("fresh.cj", "main() {}")])
+            let exports = HashMap<String, String>()
+            let paths = collectBrowserSources(files, exports)
+            @Expect(paths.size, 1)
+            @Expect(paths[0], "/work/fresh.cj")
+            let listed = vfsList("/work")
+            @Expect(listed.contains("stale.cj"), false)
+            @Expect(listed.contains("module_0.ll"), false)
+            @Expect(listed.contains("fresh.cj"), true)
+        } finally {
+            vfsRemove(staleCj)
+            vfsRemove(staleLl)
+            vfsRemove("/work/fresh.cj")
+        }
+    }
+
+    @TestCase
     func ScanJsExportsStripsBackticksAndPreservesAtExcl(): Unit {
         let source = "@JSExport func `match`() {}\n" +
             "@JSExport @!APILevel[1] public func guarded() {}\n"

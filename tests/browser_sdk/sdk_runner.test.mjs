@@ -147,3 +147,76 @@ test('worker: missing Worker support gives a clear error', async () => {
   assert.equal(r.error.name, 'CjcSdkError');
   assert.match(r.error.message, /Worker is unavailable/);
 });
+
+test('[standalone-wasi] poll_oneoff handles clock and fd subscriptions cleanly without jsGlue', async () => {
+  const encStr = s => [...new TextEncoder().encode(s)];
+  const uleb = n => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
+  const sec = (id, body) => [id, ...uleb(body.length), ...body];
+  const vec = items => [...uleb(items.length), ...items.flat()];
+  const str = s => { const b = encStr(s); return [...uleb(b.length), ...b]; };
+  // Minimal WASI module importing poll_oneoff(i32,i32,i32,i32)->i32, exporting memory and _start()->()
+  // Subscription at offset 0 (48 bytes): userdata=0x1122334455667788, tag=0 (clock), clock_id=1 (monotonic), timeout=0, flags=0.
+  // Event output at offset 64 (32 bytes), nevents at offset 128 (4 bytes).
+  // Calls poll_oneoff(0, 64, 1, 128); traps if rc != 0 or nevents != 1 or event.userdata != 0x1122334455667788.
+  // Also checks poll_oneoff(0, 64, 0, 128) == 28 (EINVAL).
+  const tSec = sec(1, vec([
+    [0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f],
+    [0x60, 0, 0],
+  ]));
+  const iSec = sec(2, vec([[...str('wasi_snapshot_preview1'), ...str('poll_oneoff'), 0x00, 0]]));
+  const fSec = sec(3, vec([[1]]));
+  const mSec = sec(5, vec([[0, 1]]));
+  const eSec = sec(7, vec([
+    [...str('memory'), 0x02, 0],
+    [...str('_start'), 0x00, 1],
+  ]));
+  const subBytes = new Uint8Array(48);
+  const subDv = new DataView(subBytes.buffer);
+  subDv.setBigUint64(0, 0x1122334455667788n, true);
+  subDv.setUint8(8, 0);        // clock
+  subDv.setUint32(16, 1, true); // monotonic
+  subDv.setBigUint64(24, 0n, true); // 0ns timeout
+  subDv.setUint16(40, 0, true); // relative
+  // _start body:
+  //   if (poll_oneoff(0, 64, 1, 128) != 0) unreachable
+  //   if (i32.load(128) != 1) unreachable
+  //   if (i64.load(64) != 0x1122334455667788) unreachable
+  //   if (poll_oneoff(0, 64, 0, 128) != 28) unreachable
+  const sleb = v => {
+    const out = [];
+    let more = true;
+    while (more) {
+      let b = Number(BigInt(v) & 0x7fn);
+      v = BigInt(v) >> 7n;
+      if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) more = false;
+      else b |= 0x80;
+      out.push(b);
+    }
+    return out;
+  };
+  const body = [
+    0, // 0 locals
+    // poll_oneoff(0, 64, 1, 128) == 0
+    0x41, 0, 0x41, ...sleb(64), 0x41, 1, 0x41, ...sleb(128), 0x10, 0,
+    0x04, 0x40, 0x00, 0x0b,
+    // i32.load(128) == 1
+    0x41, ...sleb(128), 0x28, 2, 0, 0x41, 1, 0x47,
+    0x04, 0x40, 0x00, 0x0b,
+    // i64.load(64) == 0x1122334455667788
+    0x41, ...sleb(64), 0x29, 3, 0, 0x42, ...sleb(0x1122334455667788n), 0x52,
+    0x04, 0x40, 0x00, 0x0b,
+    // poll_oneoff(0, 64, 0, 128) == 28 (EINVAL)
+    0x41, 0, 0x41, ...sleb(64), 0x41, 0, 0x41, ...sleb(128), 0x10, 0, 0x41, 28, 0x47,
+    0x04, 0x40, 0x00, 0x0b,
+    0x0b,
+  ];
+  const cSec = sec(10, vec([[...uleb(body.length), ...body]]));
+  const dSec = sec(11, vec([[0, 0x41, 0, 0x0b, ...uleb(subBytes.length), ...subBytes]]));
+  const wasm = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...tSec, ...iSec, ...fSec, ...mSec, ...eSec, ...cSec, ...dSec]);
+  assert.equal(WebAssembly.validate(wasm), true);
+
+  const r = await sdk.runWasmProgram({ wasmBytes: wasm, mode: 'exe' });
+  assert.equal(r.error, undefined);
+  assert.equal(r.ok, true);
+  assert.equal(r.exitCode, 0);
+});

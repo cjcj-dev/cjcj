@@ -975,6 +975,7 @@ public func ArenaGetExpectedFunc(types: ChirTypeInterner, owner: DefId, name: St
                 }
             }
         }
+        return None
     }
     // Declarations are still growing (or no package is known): scan the owner.
     let methods = types.ReadDefinition(owner).methods

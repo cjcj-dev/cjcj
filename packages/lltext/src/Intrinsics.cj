@@ -181,10 +181,16 @@ public class LLIntrinsics {
     }
 
     public static func BaseName(id: UInt32): String {
+        if (id == 0 || Int64(id) > INTRINSIC_SIGNATURES.size) {
+            throw IllegalArgumentException("lltext: invalid intrinsic id ${id} (table size ${INTRINSIC_SIGNATURES.size})")
+        }
         return INTRINSIC_SIGNATURES[Int64(id) - 1][0]
     }
 
     public static func TypeOf(ctx: LLContext, id: UInt32, overloads: Array<LLType>): LLType {
+        if (id == 0 || Int64(id) > INTRINSIC_SIGNATURES.size) {
+            throw IllegalArgumentException("lltext: invalid intrinsic id ${id} (table size ${INTRINSIC_SIGNATURES.size})")
+        }
         return SigParser(ctx, INTRINSIC_SIGNATURES[Int64(id) - 1][1], overloads).ParseFunction()
     }
 

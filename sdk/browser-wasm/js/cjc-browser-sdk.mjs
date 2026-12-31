@@ -377,12 +377,15 @@ function findMemory(imports) {
 function makeStdio({ stdin = '', onStdout, onStderr }) {
   const io = { memory: undefined, out: [], err: [], outBytes: 0, errBytes: 0 };
   const dec = { 1: new TextDecoder('utf-8'), 2: new TextDecoder('utf-8') };
-  const input = toBytes(stdin); let inPos = 0;
+  const stdinBytes = toBytes(stdin); let inPos = 0;
   const chunks = { 1: io.out, 2: io.err };
   const view = () => {
     if (!io.memory) throw new CjcSdkError('STDIO', 'WASI call before the module memory was captured');
     return new DataView(io.memory.buffer);
   };
+  const nowNs = id => id === 0
+    ? BigInt(Date.now()) * 1000000n
+    : BigInt(Math.floor((globalThis.performance?.now() ?? Date.now()) * 1e6));
   const wasi = {
     fd_write(fd, iov, n, out) {
       if (fd !== 1 && fd !== 2) return 8;
@@ -400,10 +403,10 @@ function makeStdio({ stdin = '', onStdout, onStderr }) {
     fd_read(fd, iov, n, out) {
       if (fd !== 0) return 8;
       const dv = view(); let total = 0;
-      for (let i = 0; i < n && inPos < input.length; i++) {
+      for (let i = 0; i < n && inPos < stdinBytes.length; i++) {
         const start = dv.getUint32(iov + i * 8, true), len = dv.getUint32(iov + i * 8 + 4, true);
-        const take = Math.min(len, input.length - inPos);
-        new Uint8Array(io.memory.buffer, start, take).set(input.subarray(inPos, inPos + take));
+        const take = Math.min(len, stdinBytes.length - inPos);
+        new Uint8Array(io.memory.buffer, start, take).set(stdinBytes.subarray(inPos, inPos + take));
         inPos += take; total += take;
       }
       dv.setUint32(out, total, true);
@@ -429,9 +432,57 @@ function makeStdio({ stdin = '', onStdout, onStderr }) {
     sched_yield: () => 0,
     clock_time_get(id, _prec, out) {
       if (id !== 0 && id !== 1) return 28;
-      const ns = id === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.floor((globalThis.performance?.now() ?? Date.now()) * 1e6));
-      view().setBigUint64(out >>> 0, ns, true);
+      view().setBigUint64(out >>> 0, nowNs(id), true);
       return 0;
+    },
+    poll_oneoff(input, output, n, count) {
+      if (n !== 1) return n ? 58 : 28;
+      const dv = view();
+      const inOff = input >>> 0, outOff = output >>> 0, countOff = count >>> 0;
+      const buf = io.memory.buffer;
+      if (inOff + 48 > buf.byteLength || outOff + 32 > buf.byteLength || countOff + 4 > buf.byteLength) return 21;
+      const tag = dv.getUint8(inOff + 8);
+      if (tag === 0) {
+        const id = dv.getUint32(inOff + 16, true), flags = dv.getUint16(inOff + 40, true);
+        if (id > 1 || flags > 1) return 28;
+        const timeout = dv.getBigUint64(inOff + 24, true);
+        const end = flags ? timeout : nowNs(id) + timeout;
+        let remaining = end - nowNs(id);
+        if (remaining > 0n) {
+          const isNode = typeof globalThis.process?.versions?.node === 'string';
+          const isWorker = typeof globalThis.WorkerGlobalScope === 'function' && globalThis instanceof globalThis.WorkerGlobalScope;
+          const isBrowserMain = !isNode && !isWorker;
+          if (isBrowserMain || typeof SharedArrayBuffer !== 'function' || typeof globalThis.Atomics?.wait !== 'function') return 58;
+          const wait = new Int32Array(new SharedArrayBuffer(4));
+          while (remaining > 0n) {
+            Atomics.wait(wait, 0, 0, Number(remaining) / 1e6);
+            remaining = end - nowNs(id);
+          }
+        }
+        const user = dv.getBigUint64(inOff, true);
+        new Uint8Array(buf, outOff, 32).fill(0);
+        dv.setBigUint64(outOff, user, true);
+        dv.setUint32(countOff, 1, true);
+        return 0;
+      }
+      if (tag === 1 || tag === 2) {
+        const fd = dv.getUint32(inOff + 16, true);
+        if ((tag === 1 && fd !== 0) || (tag === 2 && fd !== 1 && fd !== 2)) return 8;
+        const user = dv.getBigUint64(inOff, true);
+        new Uint8Array(buf, outOff, 32).fill(0);
+        dv.setBigUint64(outOff, user, true);
+        dv.setUint8(outOff + 10, tag);
+        if (tag === 1) {
+          const avail = Math.max(0, stdinBytes.length - inPos);
+          dv.setBigUint64(outOff + 16, BigInt(avail), true);
+          if (avail === 0) dv.setUint16(outOff + 24, 1, true);
+        } else {
+          dv.setBigUint64(outOff + 16, 65536n, true);
+        }
+        dv.setUint32(countOff, 1, true);
+        return 0;
+      }
+      return 58;
     },
     random_get(p, n) {
       if (typeof globalThis.crypto?.getRandomValues !== 'function') return 52;
