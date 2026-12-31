@@ -1,9 +1,44 @@
 package cjcj::basic
 
-@When[os == "Windows"]
 import std.unittest.*
-@When[os == "Windows"]
 import std.unittest.testmacro.*
+
+@Test
+class StringEncodingTest {
+    @TestCase
+    func acceptsTwoByteUtf8BeforeGbk(): Unit {
+        for (text in ["é", "a\u{80}é\u{7ff}雪😀"]) {
+            @Expect(StringConvertor.GetStringEncoding(text), StrEncoding.UTF8)
+            @Expect(StringConvertor.NormalizeStringToUTF8(text).getOrThrow(), text)
+        }
+        for (scalar in 0x80..0x800) {
+            let text = StringConvertor.CodepointToUTF8(UInt32(scalar))
+            @Expect(StringConvertor.GetStringEncoding(text), StrEncoding.UTF8)
+        }
+    }
+
+    @TestCase
+    func rejectsMalformedUtf8(): Unit {
+        let invalid: Array<Array<UInt8>> = [
+            [0xc2], [0xc3, 0x41], [0xc0, 0x80], [0xe0, 0x80, 0x80],
+            [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xf8, 0x80, 0x80, 0x80, 0x80]
+        ]
+        for (bytes in invalid) {
+            let text = unsafe { String.fromUtf8Unchecked(bytes) }
+            @Expect(StringConvertor.GetStringEncoding(text) != StrEncoding.UTF8)
+            @Expect(StringConvertor.NormalizeStringToUTF8(text).isNone())
+        }
+    }
+
+    @TestCase
+    func jsonEscapesAllControlBytes(): Unit {
+        let controls = String.fromUtf8(Array<UInt8>(32, { i => UInt8(i) }))
+        let expected = #"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000B\f\r\u000E\u000F"# +
+            #"\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F"#
+        @Expect(StringConvertor.EscapeToJsonString(controls), expected)
+        @Expect(StringConvertor.EscapeToJsonString("é\"\\雪"), #"é\"\\雪"#)
+    }
+}
 
 // C++ anchor: cangjie_compiler/unittests/Basic/StringConvertorTest.cpp:15 namespace test data
 @When[os == "Windows"]

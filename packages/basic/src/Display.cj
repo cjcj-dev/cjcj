@@ -269,7 +269,7 @@ private func hasUtf8Continuation(bytes: Array<UInt8>, index: Int64): Bool {
     return index < bytes.size && isUtf8Continuation(bytes[index])
 }
 
-private func isValidDisplayUtf8(bytes: Array<UInt8>): Bool {
+func isValidUtf8(bytes: Array<UInt8>): Bool {
     var idx: Int64 = 0
     while (idx < bytes.size) {
         let first = bytes[idx]
@@ -377,7 +377,7 @@ public func DisplayWidth(pwcs: Array<UInt32>): Int64 {
 }
 
 public func DisplayWidth(bytes: Array<UInt8>): Int64 {
-    if (!isValidDisplayUtf8(bytes)) {
+    if (!isValidUtf8(bytes)) {
         return bytes.size
     }
     return DisplayWidth(UTF8ToChar32(String.fromUtf8(bytes)))

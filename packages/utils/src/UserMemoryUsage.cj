@@ -1,12 +1,20 @@
 package cjcj::utils
 
+import cjcj::basic.StringConvertor
 import std.collection.*
 import std.convert.*
 import std.env.atExit
-@When[os != "JS"]
+@When[os == "Linux"]
 import std.fs.File
-@When[os == "JS"]
-import cjcj::basic.VfsFile as File
+
+@When[os == "Linux"]
+foreign {
+    func getpagesize(): Int32
+}
+
+func residentMiB(pages: Int64, pageBytes: Int32): Float64 {
+    return Float64(pages) * Float64(pageBytes) / (1024.0 * 1024.0)
+}
 
 private let DISPLAY_PRECISION: Int64 = 2
 
@@ -77,12 +85,12 @@ public class UserMemoryUsage <: UserBase {
         builder.append("{")
         for (title in titleOrder) {
             builder.append("\n   \"")
-            builder.append(title)
+            builder.append(StringConvertor.EscapeToJsonString(title))
             builder.append("\": {")
             if (let Some(infos) <- titleInfoMap.get(title)) {
                 for (info in infos) {
                     builder.append("\n      \"")
-                    builder.append(info.subtitle)
+                    builder.append(StringConvertor.EscapeToJsonString(info.subtitle))
                     builder.append("\": ")
                     builder.append(formatFloat2(info.end))
                     builder.append(",")
@@ -107,13 +115,17 @@ public class UserMemoryUsage <: UserBase {
         return ".mem.prof"
     }
 
+    @When[os != "Linux"]
+    private static func Sampling(): Float64 { 0.0 }
+
+    @When[os == "Linux"]
     private static func Sampling(): Float64 {
         try {
             let content = String.fromUtf8(File.readFrom("/proc/self/statm"))
             let parts = content.trimAscii().split(" ")
             if (parts.size >= 2) {
                 let rssPages = Int64.parse(parts[1])
-                return Float64(rssPages) * 4.0 / 1024.0
+                return residentMiB(rssPages, unsafe { getpagesize() })
             }
         } catch (e: Exception) {
             ()

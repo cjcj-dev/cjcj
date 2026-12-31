@@ -12,9 +12,22 @@ class FloatAndSipHashTest {
         @Expect(FloatFormat.Float32ToFloat16(6.5504e4), 0b0111101111111111u16)
         @Expect(FloatFormat.Float32ToFloat16(0.15625), 0b0011000100000000u16)
         @Expect(FloatFormat.Float32ToFloat16(6.104e-5), 0b0000010000000000u16)
-        @Expect(FloatFormat.Float32ToFloat16(6.102e-5), 0b0000001111111111u16)
+        @Expect(FloatFormat.Float32ToFloat16(6.102e-5), 0b0000010000000000u16)
         @Expect(FloatFormat.Float32ToFloat16(5.9605e-8), 0b0000000000000001u16)
-        @Expect(FloatFormat.Float32ToFloat16(5.9604e-8), 0b0000000000000000u16)
+        @Expect(FloatFormat.Float32ToFloat16(5.9604e-8), 0b0000000000000001u16)
+    }
+
+    @TestCase
+    func float16RoundsToNearestEven(): Unit {
+        @Expect(FloatFormat.Float32ToFloat16(65520.0), 0x7c00u16)
+        @Expect(FloatFormat.Float32ToFloat16(-65520.0), 0xfc00u16)
+        @Expect(FloatFormat.Float32ToFloat16(1.0009), 0x3c01u16)
+        @Expect(FloatFormat.Float32ToFloat16(1.00048828125), 0x3c00u16)
+        @Expect(FloatFormat.Float32ToFloat16(1.00146484375), 0x3c02u16)
+        @Expect(FloatFormat.Float32ToFloat16(0.00000004), 1u16)
+        // Halfway between zero and the first subnormal, and between the first two subnormals.
+        @Expect(FloatFormat.Float32ToFloat16(0.0000000298023223876953125), 0u16)
+        @Expect(FloatFormat.Float32ToFloat16(0.0000000894069671630859375), 2u16)
     }
 
     // C++ anchor: cangjie_compiler/unittests/Utils/UtilsTests.cpp:842 TEST(UtilsTest, SipHash)

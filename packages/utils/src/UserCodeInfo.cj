@@ -1,5 +1,6 @@
 package cjcj::utils
 
+import cjcj::basic.StringConvertor
 import std.collection.*
 import std.env.atExit
 
@@ -25,7 +26,7 @@ public class UserCodeInfo <: UserBase {
         builder.append("{")
         for ((item, value) in codeInfo) {
             builder.append("\n   \"")
-            builder.append(item)
+            builder.append(StringConvertor.EscapeToJsonString(item))
             builder.append("\": ")
             builder.append(value.toString())
             builder.append(",")

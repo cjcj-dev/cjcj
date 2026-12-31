@@ -84,6 +84,7 @@ private func escapeForJson(value: UInt8): Option<String> {
         case b'\t' => Some("\\t")
         case b'\\' => Some("\\\\")
         case b'"' => Some("\\\"")
+        case _ where value < 0x20u8 => Some("\\u" + ToHexString(value, len: 4))
         case _ => None
     }
 }
@@ -112,20 +113,6 @@ extend StrEncoding <: Equatable<StrEncoding> {
     }
 }
 
-private func preNum(byte: UInt8): Int64 {
-    var mask: UInt8 = 0x80u8
-    var num: Int64 = 0
-    for (_ in 0..8) {
-        if ((byte & mask) == mask) {
-            mask = mask >> 1
-            num++
-        } else {
-            break
-        }
-    }
-    return num
-}
-
 private func isAscii(data: Array<UInt8>): Bool {
     for (byte in data) {
         if (byte > 0x7fu8) {
@@ -151,32 +138,6 @@ private func isGBK(data: Array<UInt8>): Bool {
             idx += 2
         } else {
             return false
-        }
-    }
-    return true
-}
-
-private func isUTF8(data: Array<UInt8>): Bool {
-    var idx: Int64 = 0
-    while (idx < data.size) {
-        let first = data[idx]
-        if ((first & 0x80u8) == 0x00u8) {
-            idx++
-            continue
-        }
-        let num = preNum(first)
-        if (num < 3) {
-            return false
-        }
-        idx++
-        for (_ in 1..num) {
-            if (idx >= data.size) {
-                return false
-            }
-            if ((data[idx] & 0xc0u8) != 0x80u8) {
-                return false
-            }
-            idx++
         }
     }
     return true
@@ -374,7 +335,7 @@ public class StringConvertor {
 
     public static func GetStringEncoding(data: String): StrEncoding {
         let bytes = data.toArray()
-        if (isUTF8(bytes)) {
+        if (isValidUtf8(bytes)) {
             return StrEncoding.UTF8
         }
         if (isGBK(bytes)) {

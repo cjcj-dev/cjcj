@@ -3,7 +3,6 @@ package cjcj::sema
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
-import cjcj::utils.FloatFormat
 
 public func ChkFloatTypeOverflow(expr: LitConstExpr, diag!: Option<BasicDiagnosticEngine> = None): Bool {
     let info = GetFloatTypeInfoByKind(expr.TyKind())
@@ -31,8 +30,9 @@ public func ChkFloatTypeOverflow(expr: LitConstExpr, diag!: Option<BasicDiagnost
     var value: UInt64 = 0u64
     match (expr.TyKind()) {
         case TypeKind.TYPE_FLOAT16 =>
-            let f32 = Float32(expr.constNumValue.asFloat.value)
-            value = UInt64(FloatFormat.Float32ToFloat16(f32) << 1u16)
+            // Match constant emission by rounding directly from Float64, without an intermediate Float32.
+            let f16 = Float16(expr.constNumValue.asFloat.value)
+            value = UInt64(f16.toBits() << 1u16)
         case TypeKind.TYPE_FLOAT32 =>
             let f32 = Float32(expr.constNumValue.asFloat.value)
             value = UInt64(f32.toBits() << 1u32)

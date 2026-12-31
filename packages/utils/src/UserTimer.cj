@@ -1,5 +1,6 @@
 package cjcj::utils
 
+import cjcj::basic.StringConvertor
 import std.collection.*
 import std.env.atExit
 import std.time.*
@@ -84,11 +85,11 @@ public class UserTimer <: UserBase {
         builder.append("{")
         for ((title, entries) in result) {
             builder.append("\n   \"")
-            builder.append(title)
+            builder.append(StringConvertor.EscapeToJsonString(title))
             builder.append("\": {")
             for ((subtitle, costMs) in entries) {
                 builder.append("\n      \"")
-                builder.append(subtitle)
+                builder.append(StringConvertor.EscapeToJsonString(subtitle))
                 builder.append("\": ")
                 builder.append(costMs.toString())
                 builder.append(",")

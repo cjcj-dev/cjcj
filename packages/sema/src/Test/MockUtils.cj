@@ -183,11 +183,6 @@ public class MockUtils {
         if (decl.astKind != ASTKind.FUNC_DECL && decl.astKind != ASTKind.PROP_DECL) {
             return false
         }
-        if (decl.astKind == ASTKind.VAR_DECL) {
-            if (let None <- decl.outerDecl) {
-                return false
-            }
-        }
         return decl.TestAttr(Attribute.GENERATED_TO_MOCK)
     }
 

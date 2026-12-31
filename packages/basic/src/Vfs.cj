@@ -22,9 +22,8 @@ private var vfsCwd: String = "/work"
 public func VfsSetCwd(path: String): Unit {
     let p = VfsNormalize(path)
     synchronized(vfsLock) {
+        vfsEnsureDir(p)
         vfsCwd = p
-        vfsAddParentDirs(p)
-        vfsDirs.add(p)
     }
 }
 
@@ -68,19 +67,24 @@ private func vfsBaseName(p: String): String {
     }
 }
 
-private func vfsAddParentDirs(p: String): Unit {
-    var cur = vfsParentOf(p)
+// Called under vfsLock. Check the entire missing suffix before creating any directories.
+private func vfsEnsureDir(p: String): Unit {
+    if (vfsDirs.contains(p)) { return }
+    let missing = ArrayList<String>()
+    var cur = p
     while (!vfsDirs.contains(cur)) {
-        vfsDirs.add(cur)
+        if (vfsFiles.contains(cur)) { throw VfsException("Not a directory: " + cur) }
+        missing.add(cur)
         cur = vfsParentOf(cur)
     }
+    for (dir in missing) { vfsDirs.add(dir) }
 }
 
 public func VfsWriteFile(path: String, bytes: Array<UInt8>): Unit {
     let p = VfsNormalize(path)
     synchronized(vfsLock) {
         if (vfsDirs.contains(p)) { throw VfsException("Is a directory: " + p) }
-        vfsAddParentDirs(p)
+        vfsEnsureDir(vfsParentOf(p))
         vfsFiles[p] = bytes.clone()
     }
 }
@@ -104,8 +108,7 @@ public func VfsMakeDir(path: String): Unit {
     let p = VfsNormalize(path)
     synchronized(vfsLock) {
         if (vfsFiles.contains(p)) { throw VfsException("File exists: " + p) }
-        vfsAddParentDirs(p)
-        vfsDirs.add(p)
+        vfsEnsureDir(p)
     }
 }
 
@@ -142,7 +145,7 @@ public func VfsClear(): Unit {
         vfsFiles.clear()
         vfsDirs.clear()
         vfsDirs.add("/")
-        vfsAddParentDirs(vfsCwd + "/x")
+        vfsEnsureDir(vfsCwd)
     }
 }
 

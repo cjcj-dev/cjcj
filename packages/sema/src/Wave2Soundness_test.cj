@@ -164,7 +164,7 @@ class Wave2SoundnessTest {
 
     @TestCase
     func float16NegativeOverflowAndSmallPositiveUnderflowDetected(): Unit {
-        // Underflow shift >= 32 must produce 0u16, never wraparound garbage bits.
+        // Tiny magnitudes round to signed zero.
         @Expect(FloatFormat.Float32ToFloat16(Float32(1.0e-10)), 0u16)
         @Expect(FloatFormat.Float32ToFloat16(Float32(-1.0e-10)), 0x8000u16)
 
@@ -175,6 +175,11 @@ class Wave2SoundnessTest {
             lit.constNumValue.asFloat.value = v
             lit
         }
+        @Expect(ChkFloatTypeOverflow(makeLit("65520.0f16", 65520.0)), false)
+        @Expect(ChkFloatTypeOverflow(makeLit("0.00000004f16", 0.00000004)), true)
+        // Both values round to a boundary in Float32 but are representable after direct rounding.
+        @Expect(ChkFloatTypeOverflow(makeLit("65519.9999f16", 65519.9999)), true)
+        @Expect(ChkFloatTypeOverflow(makeLit("0.000000029802323f16", 0.000000029802323)), true)
         @Expect(ChkFloatTypeOverflow(makeLit("-65536.0f16", -65536.0)), false)
         @Expect(ChkFloatTypeOverflow(makeLit("-1.0e-8f16", -1.0e-8)), false)
         @Expect(ChkFloatTypeOverflow(makeLit("1.0e-10f16", 1.0e-10)), false)

@@ -24,6 +24,19 @@ private class LSPDiagnosticHandlerTest <: DiagnosticHandler {
 @Test
 class EngineTest {
     @TestCase
+    func jsonEscapesSourcePathOnce(): Unit {
+        let engine = DiagnosticEngine()
+        let sm = SourceManager()
+        let fileID = sm.AddSource("a\u{1b}b.cj", "x")
+        engine.SetSourceManager(sm)
+        let builder = engine.DiagnoseRefactor(DiagKindRefactor.chir_used_before_initialization,
+            Position(fileID, 1, 1), arguments: ["x"])
+        let json = DiagnosticJsonFormatter(engine).FormatDiagnosticToJson(builder.diagnostic)
+        @Expect(json.contains(#""File": "a\u001Bb.cj""#))
+        @Expect(!json.contains("\u{1b}"))
+    }
+
+    @TestCase
     func diagnosticArgumentFormatting(): Unit {
         let engine = DiagnosticEngine()
         let sm = SourceManager()
