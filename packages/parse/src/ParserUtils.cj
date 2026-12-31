@@ -36,7 +36,7 @@ func GetMemberAccessEndPos(memberAccess: MemberAccess): Unit {
     } else if (memberAccess.rightAnglePos.IsZero()) {
         memberAccess.end = memberAccess.field.GetRawEndPos()
     } else {
-        memberAccess.end = memberAccess.rightAnglePos
+        memberAccess.end = memberAccess.rightAnglePos + 1
     }
 }
 
@@ -117,11 +117,11 @@ extend Parser {
     func CanMatchBracketInStack(): Bool {
         let matchingBracket = LookupMatchingOpenBracket(lookView.kind)
         if (matchingBracket != TokenKind.ILLEGAL) {
-            var bracketIndex: Int64 = 0
-            while (bracketIndex < bracketsStack.size && bracketsStack[bracketIndex] != matchingBracket) {
-                bracketIndex++
+            var bracketIndex: Int64 = bracketsStack.size - 1
+            while (bracketIndex >= 0 && bracketsStack[bracketIndex] != matchingBracket) {
+                bracketIndex--
             }
-            if (bracketIndex == bracketsStack.size) {
+            if (bracketIndex < 0) {
                 return false
             } else {
                 while (bracketsStack.size > bracketIndex) {

@@ -411,4 +411,62 @@ class ArenaSmallOptsPerfTest {
         @Expect(fn.body.IsDeleted(rune), false)
         fn.Verify()
     }
+
+    @TestCase
+    func deadCodeEliminationPreservesCheckedNaAndNonLocalLoads(): Unit {
+        let f = OptPackageFixture()
+        let refInt = f.types.GetRefTy(f.int)
+        let fn = f.Fn("dceSound", params: [f.int, refInt])
+        let addChecked = fn.body.AppendExpr(fn.entry, ExprKind.ADD, [fn.params[0], fn.params[0]],
+            result: fn.Value(f.int), payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.CHECKED))])
+        let addNa = fn.body.AppendExpr(fn.entry, ExprKind.ADD, [fn.params[0], fn.params[0]],
+            result: fn.Value(f.int), payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.NA))])
+        let addWrap = fn.body.AppendExpr(fn.entry, ExprKind.ADD, [fn.params[0], fn.params[0]],
+            result: fn.Value(f.int), payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
+        let castChecked = fn.body.AppendExpr(fn.entry, ExprKind.NUMERIC_CAST, [fn.params[0]],
+            result: fn.Value(f.Ty(TypeKind.TYPE_INT8)),
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.CHECKED))])
+        let localAlloc = fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: fn.Value(refInt),
+            payload: [UInt64(f.int)])
+        let localLoad = fn.body.AppendExpr(fn.entry, ExprKind.LOAD, [fn.body.ReadExpr(localAlloc).result],
+            result: fn.Value(f.int))
+        let paramLoad = fn.body.AppendExpr(fn.entry, ExprKind.LOAD, [fn.params[1]], result: fn.Value(f.int))
+        fn.Exit(fn.entry)
+        fn.Verify()
+        ArenaSmallOpts(f.pkg).RunDeadCodeElimination()
+        @Expect(fn.body.IsDeleted(addChecked), false)
+        @Expect(fn.body.IsDeleted(addNa), false)
+        @Expect(fn.body.IsDeleted(addWrap), true)
+        @Expect(fn.body.IsDeleted(castChecked), false)
+        @Expect(fn.body.IsDeleted(localLoad), true)
+        @Expect(fn.body.IsDeleted(paramLoad), false)
+        fn.Verify()
+    }
+
+    @TestCase
+    func nativeIntegerOverflowAndConstAnalysisRespect32BitTarget(): Unit {
+        let ov32 = OverflowChecker.IsIntOverflow(TypeKind.TYPE_INT_NATIVE, ExprKind.ADD,
+            Int64(Int32.Max), 1, OverflowStrategy.THROWING, is32BitPointer: true)
+        @Expect(ov32.isOverflow, true)
+        let ov64 = OverflowChecker.IsIntOverflow(TypeKind.TYPE_INT_NATIVE, ExprKind.ADD,
+            Int64(Int32.Max), 1, OverflowStrategy.THROWING, is32BitPointer: false)
+        @Expect(ov64.isOverflow, false)
+        @Expect(ov64.value, Int64(Int32.Max) + 1)
+
+        let f = OptPackageFixture()
+        let intNat = f.Ty(TypeKind.TYPE_INT_NATIVE)
+        let fn = f.Fn("nativeAdd")
+        let max32 = fn.body.CreateValue(ARENA_LITERAL, intNat, meta: f.types.InternIntConstant(intNat, Int64(Int32.Max)))
+        let one = fn.body.CreateValue(ARENA_LITERAL, intNat, meta: f.types.InternIntConstant(intNat, 1))
+        let sum = fn.body.AppendExpr(fn.entry, ExprKind.ADD, [max32, one], result: fn.Value(intNat),
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
+        fn.Exit(fn.entry)
+        fn.Verify()
+        let sumVal = fn.body.ReadExpr(sum).result
+        let cell32 = ArenaConstAnalysis(fn.body, is32BitPointer: true).Value(sumVal)
+        let cell64 = ArenaConstAnalysis(fn.body, is32BitPointer: false).Value(sumVal)
+        @Expect(cell32.IsConstant(), true)
+        @Expect(cell64.IsConstant(), true)
+        @Expect(cell32.value != cell64.value, true)
+    }
 }

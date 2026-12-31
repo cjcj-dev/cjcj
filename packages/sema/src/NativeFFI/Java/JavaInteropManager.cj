@@ -102,21 +102,17 @@ private func IsJavaMirrorSubtype(ty: Ty): Bool {
     if (let Some(classTy) <- (ty as ClassTy)) {
         if (let Some(superClassTy) <- classTy.GetSuperClassTy()) {
             if (!superClassTy.IsObject()) {
-                if (!IsJavaMirrorSubtype(superClassTy) &&
-                    !(superClassTy.decl.isSome() && IsMirror(superClassTy.decl.getOrThrow()))) {
-                    return false
+                if ((superClassTy.decl.isSome() && IsMirror(superClassTy.decl.getOrThrow())) ||
+                    IsJavaMirrorSubtype(superClassTy)) {
+                    return true
                 }
-                return true
             }
         }
     }
     if (let Some(classLikeTy) <- (ty as ClassLikeTy)) {
-        let parents = classLikeTy.GetSuperInterfaceTys()
-        if (parents.isEmpty()) {
-            return false
-        }
-        for (parent in parents) {
-            if (parent.decl.isSome() && IsMirror(parent.decl.getOrThrow())) {
+        for (parent in classLikeTy.GetSuperInterfaceTys()) {
+            if ((parent.decl.isSome() && IsMirror(parent.decl.getOrThrow())) ||
+                IsJavaMirrorSubtype(parent)) {
                 return true
             }
         }

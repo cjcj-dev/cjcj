@@ -88,4 +88,56 @@ class LLPrinterTest {
         @Expect(LLHandles.Get(UIntNative.Max).isNone())
         @Expect(LLHandles.Get(UIntNative(MAX_CHUNKS * CHUNK_SIZE)).isNone())
     }
+
+    @TestCase
+    func printsDllStorageAllocsizeAtomicsComdatMetadataAndAvoidsCollisions(): Unit {
+        let mod = SampleModule()
+        let ctx = mod.ctx
+        let i32 = ctx.Int(32)
+        let i64 = ctx.Int(64)
+        let f32 = ctx.Simple(TK_FLOAT, "float")
+
+        // dllStorage + allocsize + comdat selection kind
+        let exp = mod.AddFunction("exported_alloc", ctx.FuncOf(ctx.Ptr(0), [i64, i64], false))
+        exp.dllStorage = 2
+        exp.comdat = "exported_alloc"
+        mod.comdats["exported_alloc"] = 3 // nodeduplicate
+        exp.attrs.Add(UInt32.Max, ctx.EnumAttr(LLNames.AttrId("allocsize"), (0u64 << 32) | 1u64, None))
+
+        let g = mod.AddGlobal(".lltext.unnamed.0", i32)
+        g.dllStorage = 1
+        let anon = mod.AddGlobal("", i32)
+        anon.AddOp(ctx.ConstInt(i32, 1, false))
+
+        // Named metadata with space + NodeOf(MDString)
+        let nmd = mod.NamedMD("bad name", true).getOrThrow()
+        let sMd = ctx.MDValue(ctx.MDString("hello"))
+        nmd.ops.add(ctx.NodeOf(sMd))
+
+        // Transitive ReplaceAll on valueMDs
+        let a = ctx.ConstInt(i32, 10, false)
+        let b = ctx.ConstInt(i32, 20, false)
+        let c = ctx.ConstInt(i32, 30, false)
+        let vmd = ctx.ValueMD(a)
+        ctx.ReplaceAll(a, b)
+        ctx.ReplaceAll(b, c)
+        @Expect(refEq(vmd.value.getOrThrow(), c), true)
+
+        // Direct i64 -> float (no double rounding on 0x1000001000000001u64? test exact rounding boundary)
+        // 2^53 + 1 rounds differently if rounded via Float64 vs directly to Float32?
+        // Actually (1<<24) + 1 = 16777217 is exact in f64; for double-rounding pick:
+        // ((1<<24)+1)<<29 + 1 = 0x200000200000001 (midpoint + 1 ULP of i64 -> rounds UP in f32,
+        // whereas f64 rounds DOWN to exact midpoint (1<<24)+1 << 29 which ties-to-even DOWN to (1<<24)<<29!).
+        let tricky = ctx.ConstInt(i64, (16777217u64 << 29) + 1u64, false)
+        let folded = ctx.FoldCast(35, tricky, f32).getOrThrow()
+        @Expect(Float32(folded.fp).toBits(), Float32((16777217u64 << 29) + 1u64).toBits())
+
+        let text = LLPrinter.Print(mod)
+        @Expect(text.contains("dllexport"), true)
+        @Expect(text.contains("dllimport"), true)
+        @Expect(text.contains("allocsize(0, 1)"), true)
+        @Expect(text.contains("= comdat nodeduplicate"), true)
+        @Expect(text.contains("!bad\\20name = !{"), true)
+        @Expect(text.contains("@.lltext.unnamed.1 ="), true)
+    }
 }

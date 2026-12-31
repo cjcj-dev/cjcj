@@ -472,7 +472,7 @@ extend Parser {
                 refExprs.add(ParseRefExpr(ExprKind.EXPR_IN_TUPLE))
             }
             Next()
-            commaPosVector.add(PeekView().Begin())
+            commaPosVector.add(lastView.Begin())
         } while (SeeingIdentifierAndTargetOp([TokenKind.COMMA]))
         let tupleLit = TupleLit()
         tupleLit.begin = leftParenPos
@@ -515,7 +515,7 @@ extend Parser {
             ConsumeUntilAny([TokenKind.NL, TokenKind.SEMI, TokenKind.RPAREN])
         }
         tupleLit.leftParenPos = leftParenPos
-        tupleLit.rightParenPos = PeekView().Begin()
+        tupleLit.rightParenPos = lastView.Begin()
         tupleLit.begin = leftParenPos
         tupleLit.end = lastView.End()
         return tupleLit

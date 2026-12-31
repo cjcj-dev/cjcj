@@ -57,11 +57,12 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
             }
         }
         if (!selectedClangPath.isEmpty()) {
-            if (driverOptions.target.arch == ArchType.ARM32) {
-                AddLibraryPath(FileUtil.JoinPath(selectedClangPath, "lib/linux/arm"))
-            } else {
-                AddLibraryPath(FileUtil.JoinPath(selectedClangPath, "lib/linux/aarch64"))
+            let archDir = match (driverOptions.target.arch) {
+                case ArchType.ARM32 => "arm"
+                case ArchType.X86_64 => "x86_64"
+                case _ => "aarch64"
             }
+            AddLibraryPath(FileUtil.JoinPath(selectedClangPath, "lib/linux/" + archDir))
             AddLibraryPath(FileUtil.JoinPath(selectedClangPath, "lib/linux"))
         }
     }

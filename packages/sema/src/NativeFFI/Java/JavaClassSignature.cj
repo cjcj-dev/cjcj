@@ -58,7 +58,7 @@ public class JavaClassSignature <: Hashable & Equatable<JavaClassSignature> {
     }
 
     public func GetJniClassName(): String {
-        var name = JoinVector(packageParts, "/") + "/"
+        var name = if (packageParts.isEmpty()) { "" } else { JoinVector(packageParts, "/") + "/" }
         if (IsNested()) {
             name += JoinVector(outerTypes, "$") + "$"
         }
@@ -66,7 +66,7 @@ public class JavaClassSignature <: Hashable & Equatable<JavaClassSignature> {
     }
 
     public func GetFQName(): String {
-        var name = JoinVector(packageParts, ".") + "."
+        var name = if (packageParts.isEmpty()) { "" } else { JoinVector(packageParts, ".") + "." }
         if (IsNested()) {
             name += JoinVector(outerTypes, ".") + "."
         }
@@ -81,7 +81,7 @@ public class JavaClassSignature <: Hashable & Equatable<JavaClassSignature> {
     }
 
     public operator func ==(other: JavaClassSignature): Bool {
-        return ToString() == other.ToString()
+        return GetJniClassName() == other.GetJniClassName()
     }
 
     public operator func !=(other: JavaClassSignature): Bool {
@@ -89,6 +89,6 @@ public class JavaClassSignature <: Hashable & Equatable<JavaClassSignature> {
     }
 
     public func hashCode(): Int64 {
-        return ToString().hashCode()
+        return GetJniClassName().hashCode()
     }
 }

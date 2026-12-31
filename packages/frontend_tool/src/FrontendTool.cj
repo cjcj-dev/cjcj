@@ -273,7 +273,7 @@ private func ExecuteCompile(instance: DefaultCompilerInstance): Bool {
     if (!isEmitCHIR && globalOptions.outputMode != OutputMode.CHIR) {
         res = instance.PerformCodeGen() && res
     }
-    if (!isEmitCHIR) {
+    if (!isEmitCHIR && res) {
         res = instance.PerformResultsSaving() && res
     }
     return res
@@ -282,7 +282,7 @@ private func ExecuteCompile(instance: DefaultCompilerInstance): Bool {
 private func PerformDumpAction(instance: DefaultCompilerInstance, dumpAction: DumpAction): Bool {
     var ret = true
     if (dumpAction == DumpAction.DUMP_TOKENS) {
-        return instance.DumpTokens()
+        ret = instance.DumpTokens()
     } else if (dumpAction == DumpAction.DUMP_SYMBOLS) {
         ret = instance.Compile(stage: CompileStage.SEMA)
         instance.DumpSymbols()

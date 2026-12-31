@@ -56,11 +56,13 @@ func descriptor(meta: PluginMeta, stages: Int64): String {
 }
 
 func readMap(json: PluginJson): HashMap<String, String> {
-    let result = HashMap<String, String>()
-    if (let PluginJson.Obj(obj) <- json) {
-        for ((k, v) in obj) { result[k] = v.stringValue() }
+    match (json) {
+        case PluginJson.Obj(obj) =>
+            let result = HashMap<String, String>()
+            for ((k, v) in obj) { result[k] = v.stringValue() }
+            result
+        case _ => throw IllegalArgumentException("expected JSON object")
     }
-    result
 }
 
 func str(j: PluginJson, key: String): String { j.required(key).stringValue() }

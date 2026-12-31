@@ -899,8 +899,10 @@ class ArenaPhase5CTest {
                 let yes = b.BoolConst(true)
                 b.Branch(yes, ok, join)
             } else {
+                let optDef = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
                 let helper = f.b.Declare(f.c.GetFuncTy([ty], ty), "getOrThrow",
                     srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+                helper.SetOwner(optDef)
                 let args = ArenaCallContext(args: [fn.Param(0)])
                 b.Apply(ty, helper, args)
                 b.TryApply(ty, helper, args, ok, join)
@@ -973,8 +975,10 @@ class ArenaPhase5CTest {
     @TestCase func localRunnerUsesPublishedBodiesAndAllThreePasses(): Unit {
         let f = Phase5Fixture()
         let ty = f.c.GetInt64Ty()
+        let optDef = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
         let helper = f.b.Declare(f.c.GetFuncTy([ty], ty), "getOrThrow",
             srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+        helper.SetOwner(optDef)
         let owners = ArrayList<OptFn>()
         for (i in 0..3) {
             let (fn, _, block) = f.Func("local${i}")

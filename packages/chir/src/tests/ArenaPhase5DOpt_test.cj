@@ -1057,7 +1057,8 @@ class ArenaPhase5DOptTest {
         let value = fn.Value(f.int)
         let constant = fn.body.AppendExpr(fn.entry, ExprKind.CONSTANT,
             [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 12)], result: value)
-        let unused = fn.body.AppendExpr(fn.entry, ExprKind.NEG, [value], result: fn.Value(f.int), payload: [0u64])
+        let unused = fn.body.AppendExpr(fn.entry, ExprKind.NEG, [value], result: fn.Value(f.int),
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
         let effect = fn.Apply(fn.entry, f.Decl("effect", [], f.unit))
         fn.Exit(fn.entry)
         fn.Verify()

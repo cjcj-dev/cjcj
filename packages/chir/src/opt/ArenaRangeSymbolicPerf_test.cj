@@ -571,8 +571,10 @@ class ArenaRangeSymbolicPerfTest {
         let outer = f.LambdaEntry(f.entry, "outer")
         let inner = f.LambdaEntry(outer, "inner")
         let ty = f.c.GetInt64Ty()
+        let optDef = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
         let callee = f.b.Declare(f.c.GetFuncTy([ty], ty), "optionGetOrThrow",
             srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+        callee.SetOwner(optDef)
         let arg = f.Literal(inner, 1)
         let different = f.Literal(inner, 2)
         let first = f.fn.emit.DefExpr(inner.Apply(ty, callee, args: [arg]))

@@ -1116,28 +1116,49 @@ private func ParseWasmTargetTriple(opts: GlobalOptions, parts: Array<String>): B
     return true
 }
 
+private func isValidIosVersion(ver: String): Bool {
+    if (ver.isEmpty()) { return true }
+    var sawDot = false
+    var sawDigitInSegment = false
+    for (ch in ver.toArray()) {
+        if (ch >= b'0' && ch <= b'9') {
+            sawDigitInSegment = true
+        } else if (ch == b'.' && !sawDot && sawDigitInSegment) {
+            sawDot = true
+            sawDigitInSegment = false
+        } else {
+            return false
+        }
+    }
+    return sawDigitInSegment
+}
+
 private func parseAppleTargetTriple(opts: GlobalOptions, parts: Array<String>): Bool {
-    if (parts.size < 3) {
+    if (parts.size < 3 || parts[1] != "apple") {
         return false
     }
-    if (parts[1] != "apple") {
-        return false
-    }
-    opts.target.vendor = Vendor.APPLE
     if (parts[2] == "darwin") {
+        if (parts.size != 3) { return false }
+        opts.target.vendor = Vendor.APPLE
         opts.target.os = OSType.DARWIN
+        opts.target.apiLevel = ""
         opts.target.env = EnvironmentType.NOT_AVAILABLE
         return true
     }
     if (StartsWith(parts[2], "ios")) {
-        opts.target.os = OSType.IOS
-        opts.target.apiLevel = parts[2][3..]
-        if (opts.target.apiLevel.isEmpty()) { opts.target.apiLevel = "11" }
+        let ver = parts[2][3..]
+        if (!isValidIosVersion(ver)) { return false }
         if (parts.size == 4 && parts[3] == "simulator") {
+            opts.target.vendor = Vendor.APPLE
+            opts.target.os = OSType.IOS
+            opts.target.apiLevel = if (ver.isEmpty()) { "11" } else { ver }
             opts.target.env = EnvironmentType.SIMULATOR
             return true
         }
         if (parts.size == 3) {
+            opts.target.vendor = Vendor.APPLE
+            opts.target.os = OSType.IOS
+            opts.target.apiLevel = if (ver.isEmpty()) { "11" } else { ver }
             opts.target.env = EnvironmentType.NOT_AVAILABLE
             return true
         }
@@ -1154,62 +1175,77 @@ public func ParseTargetTriple(opts: GlobalOptions, triple: String): Bool {
         Errorln("The target must be in either form of {ARCH}-{VENDOR}-{SYSTEM}-{ENV} or {ARCH}-{SYSTEM}-{ENV}.")
         return false
     }
-    opts.target.vendor = Vendor.UNKNOWN
-    if (parts[0] == "x86_64") { opts.target.arch = ArchType.X86_64 }
-    else if (parts[0] == "aarch64" || parts[0] == "arm64") { opts.target.arch = ArchType.AARCH64 }
-    else if (parts[0] == "arm") { opts.target.arch = ArchType.ARM32 }
-    else if (parts[0] == "unknown") { opts.target.arch = ArchType.UNKNOWN }
+    let parsedArch = if (parts[0] == "x86_64") { ArchType.X86_64 }
+    else if (parts[0] == "aarch64" || parts[0] == "arm64") { ArchType.AARCH64 }
+    else if (parts[0] == "arm") { ArchType.ARM32 }
+    else if (parts[0] == "unknown") { ArchType.UNKNOWN }
     else {
         Errorln("The architecture \"" + parts[0] + "\" is not found or supported!")
         return false
     }
-    if (parseAppleTargetTriple(opts, parts)) { return true }
+    if (parts[1] == "apple") {
+        opts.target.arch = parsedArch
+        if (parseAppleTargetTriple(opts, parts)) { return true }
+        Errorln("The target \"" + triple + "\" is not found or supported!")
+        return false
+    }
     let osStr = parts[parts.size - 2]
-    if (osStr == "linux") { opts.target.os = OSType.LINUX }
-    else if (osStr == "windows" || osStr == "w64") { opts.target.os = OSType.WINDOWS }
-    else if (osStr == "darwin") { opts.target.os = OSType.DARWIN }
-    else if (osStr == "ios") { opts.target.os = OSType.IOS }
-    else if (osStr == "unknown") { opts.target.os = OSType.UNKNOWN }
+    let parsedOs = if (osStr == "linux") { OSType.LINUX }
+    else if (osStr == "windows" || osStr == "w64") { OSType.WINDOWS }
+    else if (osStr == "darwin") { OSType.DARWIN }
+    else if (osStr == "ios") { OSType.IOS }
+    else if (osStr == "unknown") { OSType.UNKNOWN }
     else {
         Errorln("The OS \"" + osStr + "\" is not found or supported!")
         return false
     }
     let envStr = parts[parts.size - 1]
-    if (envStr == "gnu" || envStr == "mingw32") { opts.target.env = EnvironmentType.GNU }
-    else if (envStr == "ohos") { opts.target.env = EnvironmentType.OHOS }
+    var parsedEnv = EnvironmentType.NOT_AVAILABLE
+    var parsedApi = ""
+    if (envStr == "gnu" || envStr == "mingw32") { parsedEnv = EnvironmentType.GNU }
+    else if (envStr == "ohos") { parsedEnv = EnvironmentType.OHOS }
     else if (envStr == "android") {
-        opts.target.env = EnvironmentType.ANDROID
-        opts.target.apiLevel = MIN_ANDROID_API
-        Infoln("ANDROID API level is not suggested in the target. Use API level " + opts.target.apiLevel +
+        parsedEnv = EnvironmentType.ANDROID
+        parsedApi = MIN_ANDROID_API
+        Infoln("ANDROID API level is not suggested in the target. Use API level " + parsedApi +
             " by default.")
     }
     else if (StartsWith(envStr, "android")) {
-        opts.target.env = EnvironmentType.ANDROID
-        var idx: Int64 = 0
-        while (idx < envStr.size) {
-            if (envStr[idx] >= b'0' && envStr[idx] <= b'9') {
-                opts.target.apiLevel = envStr[idx..]
+        let apiStr = envStr["android".size..]
+        var allDigits = !apiStr.isEmpty()
+        for (ch in apiStr.toArray()) {
+            if (ch < b'0' || ch > b'9') {
+                allDigits = false
                 break
             }
-            idx++
         }
-        if (!opts.target.apiLevel.isEmpty()) {
-            let parsedApiLevel = UtilsStoi(opts.target.apiLevel)
-            if (let Some(apiLevel) <- parsedApiLevel) {
-                if (apiLevel < 23 || apiLevel > 10000) {
-                    Errorln("The Android API level is not supported in the target. Please use a valid API level which is larger than 23.")
-                }
-            } else {
-                Errorln("The Android API level is illegal. Please use a valid API level which is greater than or equal to 23.")
+        if (!allDigits) {
+            Errorln("The Android API level is illegal. Please use a valid API level which is greater than or equal to 23.")
+            return false
+        }
+        if (let Some(apiLevel) <- UtilsStoi(apiStr)) {
+            if (apiLevel < 23 || apiLevel > 10000) {
+                Errorln("The Android API level is not supported in the target. Please use a valid API level which is larger than 23.")
+                return false
             }
+            parsedEnv = EnvironmentType.ANDROID
+            parsedApi = apiStr
+        } else {
+            Errorln("The Android API level is illegal. Please use a valid API level which is greater than or equal to 23.")
+            return false
         }
     }
-    else if (envStr == "simulator") { opts.target.env = EnvironmentType.SIMULATOR }
-    else if (envStr == "") { opts.target.env = EnvironmentType.NOT_AVAILABLE }
+    else if (envStr == "simulator") { parsedEnv = EnvironmentType.SIMULATOR }
+    else if (envStr == "") { parsedEnv = EnvironmentType.NOT_AVAILABLE }
     else {
         Errorln("The environment \"" + envStr + "\" is not found or supported!")
         return false
     }
+    opts.target.arch = parsedArch
+    opts.target.vendor = Vendor.UNKNOWN
+    opts.target.os = parsedOs
+    opts.target.env = parsedEnv
+    opts.target.apiLevel = parsedApi
     return true
 }
 

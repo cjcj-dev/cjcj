@@ -123,11 +123,12 @@ private func IntegerBits(number: Int64): UInt64 {
     return 0x8000000000000000u64 + UInt64(number - Int64.Min)
 }
 
-private func IntegerWidth(ty: TypeKind): UInt64 {
+private func IntegerWidth(ty: TypeKind, is32BitPointer!: Bool = false): UInt64 {
     match (ty) {
         case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => 8u64
         case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 16u64
         case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE => 32u64
+        case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => if (is32BitPointer) { 32u64 } else { 64u64 }
         case TypeKind.TYPE_BOOLEAN => 1u64
         case TypeKind.TYPE_ENUM => 32u64
         case _ => 64u64
@@ -167,14 +168,14 @@ private func FoldFloat(kind: ExprKind, ty: TypeKind, lhs: UInt64, rhs: UInt64): 
 }
 
 private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs: ArenaConstCell,
-    strategy: OverflowStrategy): ArenaConstCell {
+    strategy: OverflowStrategy, is32BitPointer: Bool): ArenaConstCell {
     let checked = strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING
     let x = lhs.value
     let y = rhs.value
     let tag = ScalarTag(ty)
     if (tag != ArenaConstCell.Int && tag != ArenaConstCell.UInt) { return unknown }
     if ((kind == ExprKind.DIV || kind == ExprKind.MOD) && y == 0) { return unknown }
-    let width = IntegerWidth(ty)
+    let width = IntegerWidth(ty, is32BitPointer: is32BitPointer)
     if ((kind == ExprKind.DIV || kind == ExprKind.MOD) && strategy == OverflowStrategy.NA &&
         tag == ArenaConstCell.Int && y == UInt64.Max && (SignExtend64(x) == (Int64.Min >> (64u64 - width)) ||
         (ty == TypeKind.TYPE_INT_NATIVE && SignExtend64(x) == Int64(Int32.Min)))) { return unknown }
@@ -190,8 +191,8 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
                 else if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(x) >> y) } else { x >> y }
         case ExprKind.NUMERIC_CAST =>
             let result = if (lhs.tag == ArenaConstCell.Int) {
-                OverflowChecker.IsTypecastOverflowForInt(SignExtend64(x), ty, strategy)
-            } else { OverflowChecker.IsTypecastOverflowForInt(x, ty, strategy) }
+                OverflowChecker.IsTypecastOverflowForInt(SignExtend64(x), ty, strategy, is32BitPointer: is32BitPointer)
+            } else { OverflowChecker.IsTypecastOverflowForInt(x, ty, strategy, is32BitPointer: is32BitPointer) }
             if (checked && result.isOverflow) { return unknown }
             bits = IntegerBits(result.value)
         case ExprKind.EXP =>
@@ -201,18 +202,20 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
             bits = IntegerBits(result.value)
         case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD | ExprKind.NEG =>
             if (tag == ArenaConstCell.Int) {
-                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y), strategy)
+                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y), strategy,
+                    is32BitPointer: is32BitPointer)
                 if (checked && result.isOverflow) { return unknown }
                 bits = IntegerBits(result.value)
             } else {
-                let result = OverflowChecker.IsUIntOverflow(ty, kind, x, y, strategy)
+                let result = OverflowChecker.IsUIntOverflow(ty, kind, x, y, strategy,
+                    is32BitPointer: is32BitPointer)
                 if (checked && result.isOverflow) { return unknown }
                 bits = result.value
             }
         case _ => return unknown
     }
     return ArenaConstCell(tag, value: if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(bits, width)) }
-        else { CutOffHighBits(bits, ty) })
+        else { CutOffHighBits(bits, ty, is32BitPointer: is32BitPointer) })
 }
 
 // SSA definitions need one cell each. Only the contents of local allocations
@@ -220,6 +223,7 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
 public class ArenaConstAnalysis {
     private let body: ChirFuncArena
     private let foldGlobals: Bool
+    private let is32BitPointer: Bool
     private let flow: ArenaDataflowFramework
     private let cells: Array<ArenaConstCell>
     private let constants: Array<UInt64>
@@ -236,9 +240,10 @@ public class ArenaConstAnalysis {
     private let reached: Array<UInt64>
     private let targets: Array<BlockId>
 
-    public init(body: ChirFuncArena, foldGlobals!: Bool = true) {
+    public init(body: ChirFuncArena, foldGlobals!: Bool = true, is32BitPointer!: Bool = false) {
         this.body = body
         this.foldGlobals = foldGlobals
+        this.is32BitPointer = is32BitPointer
         flow = ArenaDataflowFramework(body)
         cells = Array<ArenaConstCell>(Int64(body.ValueCount()), repeat: bottom)
         constants = Array<UInt64>(ArenaWords(body.ValueCount()), repeat: 0)
@@ -251,7 +256,8 @@ public class ArenaConstAnalysis {
             let def = body.ReadValue(id).defExpr
             if (def == ARENA_INVALID_ID) { cells[Int64(i)] = unknown }
             if (ArenaValueTag(id) == ARENA_LITERAL) {
-                cells[Int64(i)] = Literal(body.Types(), body.Types().ReadConstant(body.ReadValue(id).meta))
+                cells[Int64(i)] = Literal(body.Types(), body.Types().ReadConstant(body.ReadValue(id).meta),
+                    is32BitPointer)
                 ArenaSetBit(constants, i, cells[Int64(i)].IsConstant())
             }
             if (def == ARENA_INVALID_ID) { continue }
@@ -303,17 +309,18 @@ public class ArenaConstAnalysis {
 
     private func KindOf(value: ValId): TypeKind { ArenaConstValueKind(body, value) }
 
-    private static func Literal(types: ChirTypeReader, literal: ConstSlot): ArenaConstCell {
+    private static func Literal(types: ChirTypeReader, literal: ConstSlot, is32BitPointer: Bool): ArenaConstCell {
         if (literal.kind < 1 || literal.kind > 4 || literal.typeId == ARENA_INVALID_ID) { return unknown }
         let ty = ArenaWireTypeKind(types.ReadType(literal.typeId).kind)
         let tag = ScalarTag(ty)
         if (tag == ArenaConstCell.Top || ty == TypeKind.TYPE_FLOAT16) { return unknown }
-        let bits = if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty))) }
-            else if (tag == ArenaConstCell.UInt) {
-                if (ty == TypeKind.TYPE_ENUM) { literal.bits & 0xffffffffu64 } else { CutOffHighBits(literal.bits, ty) }
-            }
-            else if (tag == ArenaConstCell.Float) { CutOffHighBits(Float64.fromBits(literal.bits), ty).toBits() }
-            else { literal.bits }
+        let bits = if (tag == ArenaConstCell.Int) {
+            IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty, is32BitPointer: is32BitPointer)))
+        } else if (tag == ArenaConstCell.UInt) {
+            if (ty == TypeKind.TYPE_ENUM) { literal.bits & 0xffffffffu64 }
+            else { CutOffHighBits(literal.bits, ty, is32BitPointer: is32BitPointer) }
+        } else if (tag == ArenaConstCell.Float) { CutOffHighBits(Float64.fromBits(literal.bits), ty).toBits() }
+        else { literal.bits }
         return ArenaConstCell(tag, value: bits)
     }
 
@@ -377,7 +384,7 @@ public class ArenaConstAnalysis {
             if (global.initializerKind == 1 && ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.READONLY) &&
                 (!ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.IMPORTED) ||
                     ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.CONST))) {
-                return Literal(types, types.ReadConstant(global.initializer))
+                return Literal(types, types.ReadConstant(global.initializer), is32BitPointer)
             }
             return unknown
         }
@@ -552,7 +559,7 @@ public class ArenaConstAnalysis {
         }
         if (lhs.tag == ArenaConstCell.Float) { return FoldFloat(kind, dest, lhs.value, rhs.value) }
         if (lhs.tag != ArenaConstCell.Int && lhs.tag != ArenaConstCell.UInt) { return unknown }
-        return FoldInteger(kind, dest, lhs, rhs, ArenaStrategy(body, expr))
+        return FoldInteger(kind, dest, lhs, rhs, ArenaStrategy(body, expr), is32BitPointer)
     }
 
     private func BranchOperand(expr: ExprId, kind: ExprKind): UInt32 {
@@ -563,10 +570,10 @@ public class ArenaConstAnalysis {
         if (kind == ExprKind.MULTIBRANCH && (condition.tag == ArenaConstCell.Int || condition.tag == ArenaConstCell.UInt ||
             condition.tag == ArenaConstCell.RuneValue || condition.tag == ArenaConstCell.BoolValue)) {
             let ty = KindOf(body.Operand(expr, 0))
-            let mask = UInt64.Max >> (64u64 - IntegerWidth(ty))
+            let mask = UInt64.Max >> (64u64 - IntegerWidth(ty, is32BitPointer: is32BitPointer))
             let selected = SwitchOperand(body.Payload(expr), condition.value, mask)
-            // A body reader has no target triple. Native switches must agree on both supported widths.
-            if ((ty == TypeKind.TYPE_INT_NATIVE || ty == TypeKind.TYPE_UINT_NATIVE) &&
+            // When targeting 64-bit by default without an explicit 32-bit flag, still guard native switches.
+            if (!is32BitPointer && (ty == TypeKind.TYPE_INT_NATIVE || ty == TypeKind.TYPE_UINT_NATIVE) &&
                 selected != SwitchOperand(body.Payload(expr), condition.value, 0xffffffffu64)) { return ARENA_INVALID_ID }
             return selected
         }
@@ -593,7 +600,8 @@ public class ArenaConstAnalysis {
         let rhs = Value(body.Operand(expr, 1))
         if (op == ExprKind.EXP) { return dst == ArenaConstCell.Int && rhs.tag == ArenaConstCell.UInt }
         if (op == ExprKind.LSHIFT || op == ExprKind.RSHIFT) {
-            return (rhs.tag == ArenaConstCell.Int || rhs.tag == ArenaConstCell.UInt) && rhs.value >= IntegerWidth(KindOf(row.result))
+            return (rhs.tag == ArenaConstCell.Int || rhs.tag == ArenaConstCell.UInt) &&
+                rhs.value >= IntegerWidth(KindOf(row.result), is32BitPointer: is32BitPointer)
         }
         return rhs.tag == dst && (rhs.value == 0 || (op != ExprKind.DIV && op != ExprKind.MOD) ||
             ArenaStrategy(body, expr) != OverflowStrategy.NA)

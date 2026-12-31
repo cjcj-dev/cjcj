@@ -134,7 +134,14 @@ public class TypeMapper {
                 return MappedCType(UNSUPPORTED_TYPE)
             case TypeKind.TYPE_INTERFACE =>
                 if (IsObjCId(from)) { return MappedCType("id") }
-                if (IsObjCMirror(from)) { return MappedCType("id<" + from.name + ">") }
+                if (IsObjCMirror(from)) {
+                    if (let Some(decl) <- Ty.GetDeclOfTy(from)) {
+                        if (let Some(userDefinedName) <- NameGenerator.GetUserDefinedObjCName(decl)) {
+                            return MappedCType("id<" + userDefinedName + ">")
+                        }
+                    }
+                    return MappedCType("id<" + from.name + ">")
+                }
                 return MappedCType(UNSUPPORTED_TYPE)
             case TypeKind.TYPE_POINTER =>
                 if (from.typeArgs[0].kind == TypeKind.TYPE_FUNC) { return Cj2ObjCForObjC(from.typeArgs[0]) }

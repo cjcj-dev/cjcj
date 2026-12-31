@@ -989,19 +989,6 @@ public class Lexer {
         }
     }
 
-    private func CheckArraySize(len: Int64): Bool {
-        if (pNext + len > bytes.size) {
-            if (success) {
-                lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pNext), ToBinaryString(currentByte()))
-                success = false
-            }
-            pNext = bytes.size
-            currentChar = ERROR_UTF8
-            return false
-        }
-        return true
-    }
-
     private func CheckIllegalUTF8InStringLiteral(byte: UInt32): Bool {
         if (byte >= UInt32(BYTE_2_FLAG) || byte < UInt32(BYTE_X_FLAG)) {
             if (success) {
@@ -1075,27 +1062,44 @@ public class Lexer {
             pNext += 1
             return ERROR_UTF8
         }
-        if (!CheckArraySize(2)) {
+        if (pNext + 1 >= bytes.size) {
+            if (success) {
+                lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pNext), ToBinaryString(first))
+                success = false
+            }
+            pNext += 1
             return ERROR_UTF8
         }
         let byte1 = UInt32(first)
         let byte2 = UInt32(getByte(pNext + 1))
-        CheckIllegalUTF8InStringLiteral(byte2)
-        if (byte2 >= UInt32(BYTE_2_FLAG) || byte2 < UInt32(BYTE_X_FLAG)) {
-            pNext += if (byte2 < UInt32(BYTE_X_FLAG)) { 1 } else { 2 }
+        if (CheckIllegalUTF8InStringLiteral(byte2)) {
+            pNext += 1
             return ERROR_UTF8
         } else if (first >= BYTE_4_FLAG) {
-            if (!CheckArraySize(4)) {
+            if (pNext + 2 >= bytes.size) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pNext), ToBinaryString(first))
+                    success = false
+                }
+                pNext += 2
                 return ERROR_UTF8
             }
             let byte3 = UInt32(getByte(pNext + 2))
             if (CheckIllegalUTF8InStringLiteral(byte3)) {
-                pNext += if (byte3 < UInt32(BYTE_X_FLAG)) { 2 } else { 3 }
+                pNext += 2
+                return ERROR_UTF8
+            }
+            if (pNext + 3 >= bytes.size) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pNext), ToBinaryString(first))
+                    success = false
+                }
+                pNext += 3
                 return ERROR_UTF8
             }
             let byte4 = UInt32(getByte(pNext + 3))
             if (CheckIllegalUTF8InStringLiteral(byte4)) {
-                pNext += if (byte4 < UInt32(BYTE_X_FLAG)) { 3 } else { 4 }
+                pNext += 3
                 return ERROR_UTF8
             }
             let ch = ((byte1 & LOW_3_BIT_MASK) << 18) | ((byte2 & LOW_6_BIT_MASK) << 12) |
@@ -1111,12 +1115,17 @@ public class Lexer {
             CheckUnsecureUnicodeValue(Int64(ch))
             return Int64(ch)
         } else if (first >= BYTE_3_FLAG) {
-            if (!CheckArraySize(3)) {
+            if (pNext + 2 >= bytes.size) {
+                if (success) {
+                    lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pNext), ToBinaryString(first))
+                    success = false
+                }
+                pNext += 2
                 return ERROR_UTF8
             }
             let byte3 = UInt32(getByte(pNext + 2))
             if (CheckIllegalUTF8InStringLiteral(byte3)) {
-                pNext += if (byte3 < UInt32(BYTE_X_FLAG)) { 2 } else { 3 }
+                pNext += 2
                 return ERROR_UTF8
             }
             let ch = ((byte1 & LOW_4_BIT_MASK) << 12) | ((byte2 & LOW_6_BIT_MASK) << 6) |
@@ -1777,6 +1786,7 @@ public class Lexer {
             }
             dotPos = pCurrent
         }
+        let hadIntDigit = hasDigit
         var isFloat = false
         var hasDot = false
         if (currentChar == Int64(b'.')) {
@@ -1806,8 +1816,13 @@ public class Lexer {
         isFloat = ProcessNumberExponentPart(prefix, reasonPoint, isFloat)
         ProcessNumberFloatSuffix(prefix, isFloat, hasDot)
         if (!isFloat && hasDot && success && dotPos > 0) {
-            pNext = dotPos
-            pCurrent = dotPos - 1
+            if (!hadIntDigit) {
+                DiagExpectedDigit(prefix)
+                success = false
+            } else {
+                pNext = dotPos
+                pCurrent = dotPos - 1
+            }
         }
         return ScannedToken(tokenKind, input[pStart..pNext], pos, GetPos(pNext), offset: pStart)
     }
@@ -1865,6 +1880,7 @@ public class Lexer {
                 break
             }
             if (pNext >= bytes.size) {
+                ReadUTF8Char()
                 break
             }
             if (currentChar == Int64(b'.')) {
@@ -1882,8 +1898,7 @@ public class Lexer {
             }
             ReadUTF8Char()
         }
-        if (((!isFloat && hasSuffix) || (suffixBegin != pNext && !IsAdjacent(suffixBegin, pNext) &&
-            (isFloat || !hasDot))) && success) {
+        if (((!isFloat && hasSuffix) || (pCurrent > suffixBegin && (isFloat || !hasDot))) && success) {
             let errPoint = if (isFloat) { suffixBegin } else { nonDigitStart }
             var args = input[errPoint..pCurrent]
             if (args.isEmpty()) {
@@ -1985,7 +2000,9 @@ public class Lexer {
         var res = resRef
         if (isAsciiIdentifierStart(currentChar)) {
             res = ScanIdentifierContinue(res, pStart)
-            res.kind = LookupKeyword(res.text)
+            if (res.kind == TokenKind.IDENTIFIER) {
+                res.kind = LookupKeyword(res.text)
+            }
             return res
         }
         res = ScanUnicodeIdentifierStart(res, currentChar, pStart)
@@ -2359,7 +2376,7 @@ public class Lexer {
                 let processed = ProcessStringInterpolation(begin, beginPos, stringParts, true)
                 begin = processed[0]
                 beginPos = GetPos(begin)
-                res = processed[1] == 1
+                res = res && (processed[1] == 1)
             }
         }
         var ret = ScannedToken(TokenKind.MULTILINE_STRING, input[pStart + beginOffset..pCurrent - 2], pos, GetPos(pNext), offset: pStart + beginOffset)
@@ -2400,7 +2417,10 @@ public class Lexer {
                 builder.Emit()
                 success = false
             }
-            return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pCurrent)), false)
+            if (currentChar != -1) {
+                Back()
+            }
+            return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)
         }
         let quoteChar = currentChar
         while (true) {
@@ -2457,9 +2477,11 @@ public class Lexer {
                 ReadUTF8Char()
             }
         }
-        if (level > 0 && success) {
-            lexDiagnose(diag, DiagKindRefactor.lex_unterminated_block_comment, MakeRange(GetPos(pStart), GetPos(pCurrent)))
-            success = false
+        if (level > 0) {
+            if (success) {
+                lexDiagnose(diag, DiagKindRefactor.lex_unterminated_block_comment, MakeRange(GetPos(pStart), GetPos(pCurrent)))
+                success = false
+            }
             return (ScannedToken(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext), offset: pStart), false)
         }
         return (ScannedToken(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext), offset: pStart), true)

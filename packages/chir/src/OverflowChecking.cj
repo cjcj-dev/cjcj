@@ -28,9 +28,10 @@ public class OverflowChecker {
         exprKind: ExprKind,
         x: Int64,
         y: Int64,
-        strategy: OverflowStrategy
+        strategy: OverflowStrategy,
+        is32BitPointer!: Bool = DefaultIs32BitPointer()
     ): IntOverflowResult {
-        let width = SignedWidth(typeKind)
+        let width = SignedWidth(typeKind, is32BitPointer: is32BitPointer)
         let lhs = NormalizeSigned(x, width)
         let rhs = NormalizeSigned(y, width)
         return match (exprKind) {
@@ -49,9 +50,10 @@ public class OverflowChecker {
         exprKind: ExprKind,
         x: UInt64,
         y: UInt64,
-        strategy: OverflowStrategy
+        strategy: OverflowStrategy,
+        is32BitPointer!: Bool = DefaultIs32BitPointer()
     ): UIntOverflowResult {
-        let width = UnsignedWidth(typeKind)
+        let width = UnsignedWidth(typeKind, is32BitPointer: is32BitPointer)
         let lhs = NormalizeUnsigned(x, width)
         let rhs = NormalizeUnsigned(y, width)
         return match (exprKind) {
@@ -82,12 +84,17 @@ public class OverflowChecker {
     public static func IsTypecastOverflowForInt(
         value: Int64,
         targetKind: TypeKind,
-        strategy: OverflowStrategy
+        strategy: OverflowStrategy,
+        is32BitPointer!: Bool = DefaultIs32BitPointer()
     ): IntOverflowResult {
         let targetKindIndex = TypeKindIndex(targetKind)
         let targetIsSigned = targetKindIndex >= TypeKindIndex(TypeKind.TYPE_INT8) &&
             targetKindIndex <= TypeKindIndex(TypeKind.TYPE_INT_NATIVE)
-        let width = if (targetIsSigned) { SignedWidth(targetKind) } else { UnsignedWidth(targetKind) }
+        let width = if (targetIsSigned) {
+            SignedWidth(targetKind, is32BitPointer: is32BitPointer)
+        } else {
+            UnsignedWidth(targetKind, is32BitPointer: is32BitPointer)
+        }
         let minValue = if (targetIsSigned) { SignedMin(width) } else { 0 }
         let maxValue = if (targetIsSigned) { SignedMax(width) } else { BitsToSigned(UnsignedMax(width), 64) }
         let overflow = if (!targetIsSigned && value < 0) {
@@ -115,12 +122,17 @@ public class OverflowChecker {
     public static func IsTypecastOverflowForInt(
         value: UInt64,
         targetKind: TypeKind,
-        strategy: OverflowStrategy
+        strategy: OverflowStrategy,
+        is32BitPointer!: Bool = DefaultIs32BitPointer()
     ): IntOverflowResult {
         let targetKindIndex = TypeKindIndex(targetKind)
         let targetIsSigned = targetKindIndex >= TypeKindIndex(TypeKind.TYPE_INT8) &&
             targetKindIndex <= TypeKindIndex(TypeKind.TYPE_INT_NATIVE)
-        let width = if (targetIsSigned) { SignedWidth(targetKind) } else { UnsignedWidth(targetKind) }
+        let width = if (targetIsSigned) {
+            SignedWidth(targetKind, is32BitPointer: is32BitPointer)
+        } else {
+            UnsignedWidth(targetKind, is32BitPointer: is32BitPointer)
+        }
         let maxValue = if (targetIsSigned) { SignedMax(width) } else { BitsToSigned(UnsignedMax(width), 64) }
         let overflow = if (targetIsSigned) {
             value > UInt64(maxValue)
@@ -139,13 +151,14 @@ public class OverflowChecker {
     }
 }
 
-public func CutOffHighBits(value: UInt64, kind: TypeKind): UInt64 {
+public func CutOffHighBits(value: UInt64, kind: TypeKind,
+    is32BitPointer!: Bool = DefaultIs32BitPointer()): UInt64 {
     let kindIndex = TypeKindIndex(kind)
     if (kindIndex >= TypeKindIndex(TypeKind.TYPE_UINT8) && kindIndex <= TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)) {
-        return NormalizeUnsigned(value, UnsignedWidth(kind))
+        return NormalizeUnsigned(value, UnsignedWidth(kind, is32BitPointer: is32BitPointer))
     }
     if (kindIndex >= TypeKindIndex(TypeKind.TYPE_INT8) && kindIndex <= TypeKindIndex(TypeKind.TYPE_INT_NATIVE)) {
-        return SignedToBits(BitsToSigned(value, SignedWidth(kind)), 64)
+        return SignedToBits(BitsToSigned(value, SignedWidth(kind, is32BitPointer: is32BitPointer)), 64)
     }
     return value
 }
@@ -341,47 +354,29 @@ private func SignedMulOverflows(x: Int64, y: Int64, minValue: Int64, maxValue: I
 }
 
 @When[arch == "x86_64" || arch == "aarch64"]
-private func SignedWidth(kind: TypeKind): Int64 {
+private func DefaultIs32BitPointer(): Bool { false }
+
+@When[arch != "x86_64" && arch != "aarch64"]
+private func DefaultIs32BitPointer(): Bool { true }
+
+private func SignedWidth(kind: TypeKind, is32BitPointer!: Bool = DefaultIs32BitPointer()): Int64 {
     return match (kind) {
         case TypeKind.TYPE_INT8 => 8
         case TypeKind.TYPE_INT16 => 16
         case TypeKind.TYPE_INT32 => 32
         case TypeKind.TYPE_INT64 => 64
-        case TypeKind.TYPE_INT_NATIVE => 64
+        case TypeKind.TYPE_INT_NATIVE => if (is32BitPointer) { 32 } else { 64 }
         case _ => throw IllegalArgumentException("expected signed integer type kind")
     }
 }
 
-@When[arch != "x86_64" && arch != "aarch64"]
-private func SignedWidth(kind: TypeKind): Int64 {
-    return match (kind) {
-        case TypeKind.TYPE_INT8 => 8
-        case TypeKind.TYPE_INT16 => 16
-        case TypeKind.TYPE_INT32 | TypeKind.TYPE_INT_NATIVE => 32
-        case TypeKind.TYPE_INT64 => 64
-        case _ => throw IllegalArgumentException("expected signed integer type kind")
-    }
-}
-
-@When[arch == "x86_64" || arch == "aarch64"]
-private func UnsignedWidth(kind: TypeKind): Int64 {
+private func UnsignedWidth(kind: TypeKind, is32BitPointer!: Bool = DefaultIs32BitPointer()): Int64 {
     return match (kind) {
         case TypeKind.TYPE_UINT8 => 8
         case TypeKind.TYPE_UINT16 => 16
         case TypeKind.TYPE_UINT32 => 32
         case TypeKind.TYPE_UINT64 => 64
-        case TypeKind.TYPE_UINT_NATIVE => 64
-        case _ => throw IllegalArgumentException("expected unsigned integer type kind")
-    }
-}
-
-@When[arch != "x86_64" && arch != "aarch64"]
-private func UnsignedWidth(kind: TypeKind): Int64 {
-    return match (kind) {
-        case TypeKind.TYPE_UINT8 => 8
-        case TypeKind.TYPE_UINT16 => 16
-        case TypeKind.TYPE_UINT32 | TypeKind.TYPE_UINT_NATIVE => 32
-        case TypeKind.TYPE_UINT64 => 64
+        case TypeKind.TYPE_UINT_NATIVE => if (is32BitPointer) { 32 } else { 64 }
         case _ => throw IllegalArgumentException("expected unsigned integer type kind")
     }
 }

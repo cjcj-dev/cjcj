@@ -413,7 +413,8 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
             // Native integer value and successor facts assume 64-bit pointers.
             if (!native64 && HasNativeIntegerValue(body)) { return }
             if (!propagate && !HasForInCandidate(body)) { return }
-            analyses[Int64(id)] = Some(ArenaConstAnalysis(body, foldGlobals: !opts.enIncrementalCompilation).Facts())
+            analyses[Int64(id)] = Some(ArenaConstAnalysis(body, foldGlobals: !opts.enIncrementalCompilation,
+                is32BitPointer: !native64).Facts())
         })
     })
     var count = -1i64

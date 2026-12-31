@@ -316,17 +316,23 @@ public class CJNATIVEBackend <: Backend {
                 isPartitionOutput: file.isPartitionOutput))
         }
         if (driverOptions.IsLTOEnabled()) {
-            let inputs = ArrayList<TempFileInfo>()
+            let frontendInputs = ArrayList<TempFileInfo>()
+            let preprocessedFiles = ArrayList<TempFileInfo>()
             for (file in tempBitCodeFiles) {
-                var tempFile = file
-                if (!file.isForeignInput) {
+                if (file.isForeignInput) {
+                    preprocessedFiles.add(file)
+                } else {
+                    var tempFile = file
                     let cachedFile = driverOptions.GetHashedObjFileName(FileUtil.GetFileNameWithoutExtension(file.fileName)) + ".bc"
                     tempFile.filePath = cachedFile
                     tempFile.rawPath = cachedFile
+                    frontendInputs.add(tempFile)
                 }
-                inputs.add(tempFile)
             }
-            let preprocessedFiles = GeneratePreprocessTools(inputs)
+            let processedFrontendFiles = GeneratePreprocessTools(frontendInputs)
+            for (file in processedFrontendFiles) {
+                preprocessedFiles.add(file)
+            }
             // C++: src/Driver/Backend/CJNATIVEBackend.cpp:228-231
             if (driverOptions.outputMode == OutputMode.STATIC_LIB &&
                 !(driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == OSType.IOS)) {
@@ -337,16 +343,33 @@ public class CJNATIVEBackend <: Backend {
             }
             return false
         }
+        let foreignBitCodeFiles = ArrayList<TempFileInfo>()
+        for (file in tempBitCodeFiles) {
+            if (file.isForeignInput) {
+                foreignBitCodeFiles.add(file)
+            }
+        }
+        let foreignObjects = if (foreignBitCodeFiles.isEmpty()) {
+            foreignBitCodeFiles
+        } else {
+            PlanObjects(foreignBitCodeFiles)
+        }
+        var foreignIdx: Int64 = 0
         var fileIdx: Int64 = 0
         while (fileIdx < tempBitCodeFiles.size) {
             var file = tempBitCodeFiles[fileIdx]
-            let objFile = driverOptions.GetHashedObjFileName(file.fileName) + ".o"
-            if (!FileUtil.FileExist(objFile)) {
-                eprintln("error: The cache directory is incomplete.")
-                return false
+            if (file.isForeignInput) {
+                tempBitCodeFiles[fileIdx] = foreignObjects[foreignIdx]
+                foreignIdx++
+            } else {
+                let objFile = driverOptions.GetHashedObjFileName(file.fileName) + ".o"
+                if (!FileUtil.FileExist(objFile)) {
+                    eprintln("error: The cache directory is incomplete.")
+                    return false
+                }
+                file.filePath = objFile
+                tempBitCodeFiles[fileIdx] = file
             }
-            file.filePath = objFile
-            tempBitCodeFiles[fileIdx] = file
             fileIdx++
         }
         if (let Some(toolChain) <- TC) {

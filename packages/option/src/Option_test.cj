@@ -1698,5 +1698,33 @@ class OptionTableTest {
             wasmBase + ",+wide-arithmetic,+fp16,+tail-call,-simd128")
     }
 
+    @TestCase
+    func TargetTripleValidationAndIosCacheKey(): Unit {
+        let ios11 = GlobalOptions()
+        @Assert(ParseTargetTriple(ios11, "arm64-apple-ios11"), true)
+        let ios17 = GlobalOptions()
+        @Assert(ParseTargetTriple(ios17, "arm64-apple-ios17"), true)
+        @Expect(ios11.target.ToFullTripleString() != ios17.target.ToFullTripleString(), true)
+        @Expect(ios11.ToSerialized()[1] != ios17.ToSerialized()[1], true)
+
+        for (bad in [
+            "aarch64-linux-android22",
+            "aarch64-linux-androidjunk31",
+            "aarch64-linux-androidjunk",
+            "x86_64-apple-darwin-junk",
+            "arm64-apple-iosjunk",
+            "arm64-apple-ios17."
+        ]) {
+            @Expect(ParseTargetTriple(GlobalOptions(), bad), false)
+        }
+
+        // Switching target clears stale apiLevel from a previous target.
+        let opts = GlobalOptions()
+        @Assert(ParseTargetTriple(opts, "aarch64-linux-android31"), true)
+        @Expect(opts.target.apiLevel, "31")
+        @Assert(ParseTargetTriple(opts, "x86_64-linux-gnu"), true)
+        @Expect(opts.target.apiLevel, "")
+    }
+
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
 }

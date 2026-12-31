@@ -8,7 +8,7 @@ public class LLContext <: LLObj {
     private let consts: HashMap<String, LLValue> = HashMap<String, LLValue>()
     private let strings: HashMap<String, LLMD> = HashMap<String, LLMD>()
     private let nodes: HashMap<String, LLMD> = HashMap<String, LLMD>()
-    private let valueMDs: HashMap<UIntNative, LLMD> = HashMap<UIntNative, LLMD>()
+    private let valueMDs: HashMap<UIntNative, ArrayList<LLMD>> = HashMap<UIntNative, ArrayList<LLMD>>()
     private let mdValues: HashMap<UIntNative, LLValue> = HashMap<UIntNative, LLValue>()
     private let attrs: HashMap<String, LLAttr> = HashMap<String, LLAttr>()
     private var structSuffix: Int64 = 0
@@ -263,7 +263,12 @@ public class LLContext <: LLObj {
             return ConstFp(ty, v.fp)
         }
         if (v.kind == VK.CInt && v.ty.bits <= 64 && (op == 35 || op == 36)) {
-            return ConstFp(ty, if (op == 35) { Float64(v.intBits) } else { Float64(Signed(v)) })
+            let fp = if (ty.kind == TK_FLOAT) {
+                if (op == 35) { Float64(Float32(v.intBits)) } else { Float64(Float32(Signed(v))) }
+            } else {
+                if (op == 35) { Float64(v.intBits) } else { Float64(Signed(v)) }
+            }
+            return ConstFp(ty, fp)
         }
         return match (op) {
             case 39 | 40 | 41 | 60 => ConstExpr(op, ty, None, false, [v])
@@ -351,9 +356,15 @@ public class LLContext <: LLObj {
                 use.Set(Some(to))
             }
         }
-        if (from.handle != 0 && let Some(m) <- valueMDs.get(from.handle)) {
-            m.value = Some(to)
+        if (from.handle != 0 && let Some(list) <- valueMDs.get(from.handle)) {
             valueMDs.remove(from.handle)
+            let toId = LLHandles.Of(to)
+            let dest = valueMDs.get(toId) ?? ArrayList<LLMD>()
+            for (m in list) {
+                m.value = Some(to)
+                dest.add(m)
+            }
+            valueMDs[toId] = dest
         }
     }
 
@@ -407,12 +418,16 @@ public class LLContext <: LLObj {
             return v.md.getOrThrow()
         }
         let id = LLHandles.Of(v)
-        if (let Some(m) <- valueMDs.get(id)) {
-            return m
+        if (let Some(list) <- valueMDs.get(id)) {
+            if (!list.isEmpty()) {
+                return list[0]
+            }
         }
         let m = LLMD(2)
         m.value = Some(v)
-        valueMDs[id] = m
+        let list = ArrayList<LLMD>()
+        list.add(m)
+        valueMDs[id] = list
         return m
     }
 
@@ -427,10 +442,10 @@ public class LLContext <: LLObj {
         return v
     }
 
-    // A named or attached operand must be a node, never a bare value.
+    // A named or attached operand must be a node, never a bare value or MDString.
     public func NodeOf(v: LLValue): LLMD {
         let m = ValueMD(v)
-        return if (m.kind == 2) { MDNode([Some(m)]) } else { m }
+        return if (m.kind == 0 || m.kind == 2) { MDNode([Some(m)]) } else { m }
     }
 
     // Specialized nodes are uniqued by their complete field list.

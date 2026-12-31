@@ -88,6 +88,7 @@ public class DriverOptions <: FrontendOutputs {
             if (maybePath.hasValue) {
                 sysroot = maybePath.value
                 customizedSysroot = true
+                invalidSysroot = false
             } else {
                 invalidSysroot = true
             }

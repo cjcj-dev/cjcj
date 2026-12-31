@@ -274,6 +274,10 @@ public class LLPrinter {
         return match (a.key) {
             case "align" => "align " + a.intValue.toString()
             case "alignstack" | "dereferenceable" | "dereferenceable_or_null" => a.key + "(" + a.intValue.toString() + ")"
+            case "allocsize" =>
+                let elem = (a.intValue >> 32) & 0xFFFFFFFFu64
+                let num = a.intValue & 0xFFFFFFFFu64
+                if (num == 0xFFFFFFFFu64) { "allocsize(${elem})" } else { "allocsize(${elem}, ${num})" }
             case "memory" => MemoryText(a.intValue)
             case "captures" => if (a.intValue == 0) { "captures(none)" } else {
                 throw UnsupportedException("lltext: captures(${a.intValue})")
@@ -316,6 +320,14 @@ public class LLPrinter {
         }
     }
 
+    private static func DllStorage(g: LLGlobal): String {
+        return match (g.dllStorage) {
+            case 1 => "dllimport "
+            case 2 => "dllexport "
+            case _ => ""
+        }
+    }
+
     private static func Unnamed(g: LLGlobal): String {
         return match (g.unnamedAddr) {
             case 1 => "local_unnamed_addr "
@@ -339,7 +351,7 @@ public class LLPrinter {
 
     private func GVar(g: LLGlobal): Unit {
         let linkage = if (g.isDecl && g.linkage == 0) { "external " } else { Linkage(g.linkage) }
-        body.append(V(g) + " = " + linkage + Visibility(g))
+        body.append(V(g) + " = " + linkage + Visibility(g) + DllStorage(g))
         match (g.threadLocal) {
             case 0 => ()
             case 1 => body.append("thread_local ")
@@ -372,7 +384,7 @@ public class LLPrinter {
         if (f.isDecl) {
             Attachments(" ", f.mds)
         }
-        body.append(" " + Linkage(f.linkage) + Visibility(f))
+        body.append(" " + Linkage(f.linkage) + Visibility(f) + DllStorage(f))
         if (f.cc != 0) {
             body.append("cc " + f.cc.toString() + " ")
         }
@@ -616,10 +628,12 @@ public class LLPrinter {
             case 54 => "insertvalue " + TV(i.Op(0)) + ", " + TV(i.Op(1)) + ", " + i.index.toString()
             case 55 => "fence" + Scope(i) + " " + Ordering(i.ordering)
             case 56 =>
-                "cmpxchg " + (if (i.weak) { "weak " } else { "" }) + TypedList(i.ops) + " " + Ordering(i.ordering) + " " +
+                "cmpxchg " + (if (i.weak) { "weak " } else { "" }) + (if (i.volatile) { "volatile " } else { "" }) +
+                    TypedList(i.ops) + Scope(i) + " " + Ordering(i.ordering) + " " +
                     Ordering(i.failOrdering) + AlignText(i.align)
             case 57 =>
-                "atomicrmw " + RmwName(i.pred) + " " + TypedList(i.ops) + " " + Ordering(i.ordering) + AlignText(i.align)
+                "atomicrmw " + (if (i.volatile) { "volatile " } else { "" }) + RmwName(i.pred) + " " +
+                    TypedList(i.ops) + Scope(i) + " " + Ordering(i.ordering) + AlignText(i.align)
             case 58 => "resume " + TV(i.Op(0))
             case 59 => LandingPadText(i)
             case 61 =>
@@ -646,13 +660,48 @@ public class LLPrinter {
         body.append("\n")
     }
 
+    private static func EscapeMDName(name: String): String {
+        var clean = true
+        for (b in name) {
+            let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+                b == b'-' || b == b'$' || b == b'.' || b == b'_'
+            if (!ok) {
+                clean = false
+                break
+            }
+        }
+        if (clean) { return name }
+        let sb = StringBuilder()
+        for (b in name) {
+            let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+                b == b'-' || b == b'$' || b == b'.' || b == b'_'
+            if (ok) {
+                sb.append(Rune(UInt32(b)))
+            } else {
+                sb.append("\\")
+                AppendHex(sb, UInt64(b), 2)
+            }
+        }
+        return sb.toString()
+    }
+
     private func NameAnonymousGlobals(): Unit {
         let all = ArrayList<LLValue>(mod.globals.ToArray())
         all.add(all: mod.functions.ToArray())
+        let used = HashSet<String>()
+        for (g in all) {
+            if (!g.name.isEmpty()) { used.add(g.name) }
+        }
         var unnamed = 0
         for (g in all) {
             if (g.name.isEmpty()) {
-                g.name = ".lltext.unnamed." + unnamed.toString()
+                var candidate = ".lltext.unnamed." + unnamed.toString()
+                while (used.contains(candidate)) {
+                    unnamed++
+                    candidate = ".lltext.unnamed." + unnamed.toString()
+                }
+                g.name = candidate
+                used.add(candidate)
                 unnamed++
             }
         }
@@ -660,31 +709,34 @@ public class LLPrinter {
 
     private func Run(): String {
         NameAnonymousGlobals()
-        for (g in mod.globals.ToArray()) {
-            GVar((g as LLGlobal).getOrThrow())
-        }
-        for (f in mod.functions.ToArray()) {
-            Function((f as LLGlobal).getOrThrow())
-        }
-        for (n in mod.named) {
-            body.append("!" + n.name + " = !{")
-            for (i in 0..n.ops.size) {
-                if (i > 0) {
-                    body.append(", ")
-                }
-                body.append(M(n.ops[i]))
+        try {
+            for (g in mod.globals.ToArray()) {
+                GVar((g as LLGlobal).getOrThrow())
             }
-            body.append("}\n")
-        }
-        // Printing a node may enqueue more nodes.
-        var next = 0
-        while (next < mdQueue.size) {
-            let m = mdQueue[next]
-            body.append("!" + next.toString() + " = " + MDBody(m) + "\n")
-            next++
-        }
-        for (m in mdQueue) {
-            m.slot = -1
+            for (f in mod.functions.ToArray()) {
+                Function((f as LLGlobal).getOrThrow())
+            }
+            for (n in mod.named) {
+                body.append("!" + EscapeMDName(n.name) + " = !{")
+                for (i in 0..n.ops.size) {
+                    if (i > 0) {
+                        body.append(", ")
+                    }
+                    body.append(M(n.ops[i]))
+                }
+                body.append("}\n")
+            }
+            // Printing a node may enqueue more nodes.
+            var next = 0
+            while (next < mdQueue.size) {
+                let m = mdQueue[next]
+                body.append("!" + next.toString() + " = " + MDBody(m) + "\n")
+                next++
+            }
+        } finally {
+            for (m in mdQueue) {
+                m.slot = -1
+            }
         }
         let head = StringBuilder()
         head.append("source_filename = \"" + Escape(mod.sourceName.toArray()) + "\"\n")
@@ -702,8 +754,15 @@ public class LLPrinter {
             let text = if (t.isOpaque) { "opaque" } else if (t.packed) { "<" + inner + ">" } else { inner }
             head.append(t.text + " = type " + text + "\n")
         }
-        for ((name, _) in mod.comdats) {
-            head.append("$" + QuoteName(name) + " = comdat any\n")
+        for ((name, sel) in mod.comdats) {
+            let kind = match (sel) {
+                case 1 => "exactmatch"
+                case 2 => "largest"
+                case 3 => "nodeduplicate"
+                case 4 => "samesize"
+                case _ => "any"
+            }
+            head.append("$" + QuoteName(name) + " = comdat " + kind + "\n")
         }
         head.append(body.toString())
         return head.toString()

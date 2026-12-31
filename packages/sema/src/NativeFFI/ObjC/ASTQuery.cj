@@ -85,9 +85,9 @@ public func IsObjCCompatible(ty: Ty, pos: TypePosition): Bool {
             }
             return false
         case TypeKind.TYPE_ENUM =>
-            if (!ty.IsCoreOptionType()) { return false }
-            CJC_ASSERT(ty.typeArgs.size == 1)
-            if (IsObjCMirror(ty.typeArgs[0]) || IsObjCImpl(ty.typeArgs[0])) { return true }
+            if (!ty.IsCoreOptionType() || ty.typeArgs.isEmpty() || ty.typeArgs[0].IsCoreOptionType()) { return false }
+            if (IsObjCMirror(ty.typeArgs[0]) || IsObjCImpl(ty.typeArgs[0]) ||
+                IsObjCMirrorInterfaceHandleWrapper(ty.typeArgs[0])) { return true }
         case TypeKind.TYPE_FUNC => if (ty.IsCFunc()) { return true }
         case TypeKind.TYPE_CSTRING => if (ty.IsCString()) { return true }
         case TypeKind.TYPE_POINTER => return true
@@ -132,7 +132,7 @@ public func IsObjCMirrorSubtype(ty: Ty): Bool {
     let hasMirrorSuperInterface = HasMirrorSuperInterface(value.decl.getOrThrow())
     let parent = value.GetSuperClassTy()
     if (parent.isNone() || parent.getOrThrow().IsObject()) { return hasMirrorSuperInterface }
-    return IsObjCMirrorSubtype(parent.getOrThrow()) || IsObjCMirror(parent.getOrThrow())
+    return hasMirrorSuperInterface || IsObjCMirrorSubtype(parent.getOrThrow()) || IsObjCMirror(parent.getOrThrow())
 }
 
 public func IsObjCImpl(ty: Ty): Bool { if (let Some(value) <- (ty as ClassLikeTy)) { if (let Some(decl) <- value.commonDecl) { return IsObjCImpl(decl) } }; return false }

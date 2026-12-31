@@ -41,9 +41,26 @@ public class ArenaUselessAllocateElimination {
 
     private static func HasFinalizer(arena: ChirFuncArena, expr: ExprId): Bool {
         let types = arena.Types()
-        let ty = types.ReadType(ArenaPayloadType(arena, expr))
-        if (ty.kind != UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))) { return false }
-        let methods = types.ReadDefinition(ty.defId).methods
+        var current = ArenaPayloadType(arena, expr)
+        let visited = HashSet<ChirTypeId>()
+        while (current != ARENA_INVALID_ID && visited.add(current)) {
+            let ty = types.ReadType(current)
+            if (ty.kind != UInt8(TypeKindIndex(TypeKind.TYPE_CLASS)) || ty.defId == ARENA_INVALID_ID) {
+                return false
+            }
+            let def = types.ReadDefinition(ty.defId)
+            if (DefHasFinalizer(types, def) ||
+                (def.genericDecl != ARENA_INVALID_ID &&
+                    DefHasFinalizer(types, types.ReadDefinition(def.genericDecl)))) {
+                return true
+            }
+            current = def.superClass
+        }
+        return false
+    }
+
+    private static func DefHasFinalizer(types: ChirTypeReader, def: DefSlot): Bool {
+        let methods = def.methods
         for (i in 0..Int64(methods.len)) {
             let fn = types.ReadFunction(types.DeclarationIdAt(methods, UInt32(i)))
             if (fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER))) { return true }

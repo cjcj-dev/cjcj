@@ -396,7 +396,10 @@ private class ASTDiffImpl {
         } else {
             ret.deletes.add(mangled)
         }
-        for (member in topDecl.members) { ret.deletes.add(member.rawMangle) }
+        for (member in topDecl.members) {
+            ret.deletes.add(member.rawMangle)
+            for (child in member.members) { ret.deletes.add(child.rawMangle) }
+        }
     }
 
     private func CompareMemberDecl(typeChange: TypeChange, cached: MemberDeclCache, cur: MemberDeclCache): Unit {

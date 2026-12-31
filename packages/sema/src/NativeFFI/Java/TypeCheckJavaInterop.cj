@@ -28,16 +28,27 @@ class JavaInteropTypeChecker {
                 TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
                 TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => return true
             case TypeKind.TYPE_ENUM =>
-                if (!ty.IsCoreOptionType() || ty.typeArgs[0].IsCoreOptionType() ||
+                if (!ty.IsCoreOptionType() || ty.typeArgs.isEmpty() || ty.typeArgs[0].IsCoreOptionType() ||
                     ty.typeArgs[0].IsPrimitive()) { return false }
                 for (arg in ty.typeArgs) {
-                    if (!IsSupported(arg, pos)) { return false }
+                    if (!IsSupported(arg, JavaTypePosition.BOTH)) { return false }
                 }
                 return true
             case TypeKind.TYPE_CLASS | TypeKind.TYPE_INTERFACE =>
                 if (ty.IsObject()) { return true }
-                return (ty as ClassLikeTy).getOrThrow().commonDecl.getOrThrow().IsJavaForeign()
-            case TypeKind.TYPE_STRUCT => return ty.name == INTEROPLIB_CFFI_JAVA_ENTITY || ty.IsString()
+                if (let Some(cl) <- (ty as ClassLikeTy)) {
+                    if (let Some(decl) <- cl.commonDecl) { return decl.IsJavaForeign() }
+                }
+                return false
+            case TypeKind.TYPE_STRUCT =>
+                if (ty.IsString()) { return true }
+                if (ty.name != INTEROPLIB_CFFI_JAVA_ENTITY) { return false }
+                if (let Some(st) <- (ty as StructTy)) {
+                    if (let Some(decl) <- st.decl) {
+                        return decl.fullPackageName.isEmpty() || decl.fullPackageName == "interoplib.interop"
+                    }
+                }
+                return false
             case _ => return false
         }
     }

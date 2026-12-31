@@ -263,6 +263,8 @@ private class FullCompileStrategyImpl {
                 if (s.fileIds.contains(fileID)) {
                     s.ci.diag.DiagnoseRefactor(DiagKindRefactor.module_read_file_conflicted,
                         DEFAULT_POSITION, arguments: [path])
+                    success = false
+                    continue
                 }
                 s.fileIds.add(fileID)
                 fileInfoQueue.add((cacheInfo.code, fileID))
@@ -286,6 +288,7 @@ private class FullCompileStrategyImpl {
                 if (s.fileIds.contains(fileID)) {
                     s.ci.diag.DiagnoseRefactor(DiagKindRefactor.module_read_file_conflicted,
                         DEFAULT_POSITION, arguments: [filePath])
+                    success = false
                     continue
                 }
                 s.fileIds.add(fileID)

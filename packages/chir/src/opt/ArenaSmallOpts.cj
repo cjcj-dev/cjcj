@@ -3,7 +3,7 @@ package cjcj::chir.opt
 import cjcj::chir.*
 import cjcj::chir.bchir.BCHIRSwitchCaseValue
 import cjcj::option.GlobalOptions
-import cjcj::utils.REFLECT_PACKAGE_NAME
+import cjcj::utils.{OverflowStrategy, REFLECT_PACKAGE_NAME}
 import std.collection.*
 
 private func OptDefinition(body: ChirBodyReader, value: ValId, kind: ExprKind): ExprId {
@@ -857,14 +857,25 @@ public class ArenaSmallOpts {
         match (kind) {
             case ExprKind.DIV | ExprKind.MOD | ExprKind.LSHIFT | ExprKind.RSHIFT => false
             case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP =>
-                body.WordAt(body.Payload(expr), 0) != 3u64
+                let strategy = ArenaStrategy(body, expr)
+                strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING ||
+                    ArenaAnnotationBits(body, body.ExprAnnotations(expr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) != 0
             case ExprKind.NUMERIC_CAST =>
                 // A Rune conversion can check the Unicode range independently of the overflow strategy.
-                row.result != ARENA_INVALID_ID && body.WordAt(body.Payload(expr), 0) != 3u64 &&
+                let strategy = ArenaStrategy(body, expr)
+                row.result != ARENA_INVALID_ID &&
+                    (strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING ||
+                        ArenaAnnotationBits(body, body.ExprAnnotations(expr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) != 0) &&
                     !ArenaOptKind(types, body.ReadValue(row.result).typeId, TypeKind.TYPE_RUNE)
+            case ExprKind.LOAD =>
+                // Field and external addresses may require a volatile or weak runtime read.
+                let def = body.ReadValue(body.Operand(expr, 0)).defExpr
+                if (def == ARENA_INVALID_ID) { return false }
+                let producer = ArenaExprKind(body.ReadExpr(def).kind)
+                producer == ExprKind.ALLOCATE || producer == ExprKind.TRY_ALLOCATE
             case ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
                 ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
-                ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.GET_ELEMENT_REF | ExprKind.LAMBDA |
+                ExprKind.AND | ExprKind.OR | ExprKind.GET_ELEMENT_REF | ExprKind.LAMBDA |
                 ExprKind.CONSTANT | ExprKind.TUPLE | ExprKind.FIELD | ExprKind.VARRAY |
                 ExprKind.CLASS_STATIC_CAST => true
             case _ => false

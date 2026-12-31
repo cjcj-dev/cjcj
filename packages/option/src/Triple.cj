@@ -113,8 +113,9 @@ public class TripleInfo {
     public func ToFullTripleString(): String {
         if (IsWasm()) { return ToTripleString() }
         var systemStr = OSToString()
+        if (os == OSType.IOS) { systemStr += apiLevel }
         let envStr = EnvironmentToString()
-        if (systemStr != "unknown" && envStr != "unknown") {
+        if (systemStr != "unknown" && envStr != "unknown" && !envStr.isEmpty()) {
             systemStr = systemStr + "-" + envStr
         }
         return ArchToString() + "-" + VendorToString() + "-" + systemStr

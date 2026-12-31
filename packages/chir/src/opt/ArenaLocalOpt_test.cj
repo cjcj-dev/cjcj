@@ -48,6 +48,13 @@ private class ArenaOptFixture {
             packageName: packageName)
     }
 
+    func OptionGetOrThrow(param!: Option<ChirTypeId> = None): OptFn {
+        let optDef = builder.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
+        let fn = Callee("getOrThrow", packageName: "std.core", param: param)
+        fn.SetOwner(optDef)
+        return fn
+    }
+
     // Removed values can lose their defining expression during a rewrite.
     private var originalDefs = Array<ExprId>()
     func Body(): ChirFuncArena { fn.body }
@@ -568,7 +575,7 @@ public class ArenaLocalOptTest {
 
     private func GetOrThrow(mode: String): Unit {
         let f = ArenaOptFixture()
-        let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
+        let callee = f.OptionGetOrThrow(param: Some(f.intTy))
         let address = f.Allocate(f.entry)
         let arg = f.Constant(f.entry, 4)
         let args = ArenaCallContext(args: [arg])
@@ -639,7 +646,7 @@ public class ArenaLocalOptTest {
     private func CheckSharedSuccessorUnwrap(fallback: Bool): Unit {
         let f = ArenaOptFixture()
         if (fallback) { AddInitializerCall(f) }
-        let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
+        let callee = f.OptionGetOrThrow(param: Some(f.intTy))
         let slot = f.Allocate(f.entry)
         let args = ArenaCallContext(args: [f.Constant(f.entry, 4)])
         let join = f.body.Block()
@@ -708,5 +715,75 @@ public class ArenaLocalOptTest {
         f.Run("allocate")
         @Expect(f.Body().DecodeLocation(f.Body().ReadExpr(f.Body().ReadBlock(0).lastExpr).packedLoc).ToString(), loc.ToString())
         @Expect(f.Body().ReadBlock(f.BlockIdFor(error)).predLen, 0u32)
+    }
+
+    @TestCase public func inheritedFinalizerKeepsSubclassAllocation(): Unit {
+        let f = ArenaOptFixture()
+        let c = f.context
+        let baseDef = f.builder.Nominal(CustomDefKind.TYPE_CLASS, "arenaFixture", "BaseFinal")
+        let baseTy = c.GetClassTy(baseDef, [])
+        f.builder.SetNominalType(baseDef, baseTy)
+        let fin = f.builder.Declare(c.GetFuncTy([c.GetRefTy(baseTy)], c.GetUnitTy()), "~init",
+            srcCodeIdentifier: "~init", packageName: "arenaFixture")
+        fin.SetOwner(baseDef)
+        fin.SetFuncKind(FuncKind.FINALIZER)
+        c.AddDefMethod(baseDef, fin.id)
+
+        let subDef = f.builder.Nominal(CustomDefKind.TYPE_CLASS, "arenaFixture", "SubFinal")
+        let subTy = c.GetClassTy(subDef, [])
+        f.builder.SetNominalType(subDef, subTy)
+        var subRow = c.ReadDefinition(subDef)
+        subRow.superClass = baseTy
+        c.SetDefinition(subDef, subRow)
+
+        let alloc = f.entry.Allocate(c.GetRefTy(subTy), subTy)
+        f.Exit(f.entry)
+        @Expect(f.Run("allocate"), 0)
+        @Expect(f.Kept(alloc), true)
+    }
+
+    @TestCase public func getOrThrowRejectsNonOptionOrTwoArgAndInvalidatesRefOnStoreAndCall(): Unit {
+        // 1) Non-Option class getOrThrow in std.core must NOT be eliminated.
+        let f1 = ArenaOptFixture()
+        let futDef = f1.builder.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Future")
+        let futGet = f1.Callee("getOrThrow", packageName: "std.core", param: Some(f1.intTy))
+        futGet.SetOwner(futDef)
+        let v1 = f1.Constant(f1.entry, 1)
+        f1.entry.Apply(f1.intTy, futGet, args: [v1])
+        let secondFut = f1.entry.Apply(f1.intTy, futGet, args: [v1])
+        f1.Exit(f1.entry)
+        @Expect(f1.Run("getOrThrow"), 0)
+        @Expect(f1.Kept(secondFut), true)
+
+        // 2) Two-argument Option::getOrThrow(exception) must NOT be eliminated.
+        let f2 = ArenaOptFixture()
+        let optDef2 = f2.builder.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option")
+        let twoArg = f2.builder.Declare(f2.context.GetFuncTy([f2.intTy, f2.intTy], f2.intTy),
+            "getOrThrowWithEx", srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+        twoArg.SetOwner(optDef2)
+        let a2 = f2.Constant(f2.entry, 1)
+        let b2 = f2.Constant(f2.entry, 2)
+        f2.entry.Apply(f2.intTy, twoArg, args: [a2, b2])
+        let secondTwo = f2.entry.Apply(f2.intTy, twoArg, args: [a2, b2])
+        f2.Exit(f2.entry)
+        @Expect(f2.Run("getOrThrow"), 0)
+        @Expect(f2.Kept(secondTwo), true)
+
+        // 3) Ref-typed Option receiver is invalidated by intervening STORE and APPLY.
+        let f3 = ArenaOptFixture()
+        let refTy = f3.context.GetRefTy(f3.intTy)
+        let refGet = f3.OptionGetOrThrow(param: Some(refTy))
+        let slot = f3.Allocate(f3.entry)
+        let val = f3.Constant(f3.entry, 7)
+        f3.entry.Store(val, slot)
+        f3.entry.Apply(f3.intTy, refGet, args: [slot])
+        f3.entry.Store(f3.Constant(f3.entry, 8), slot)
+        let afterStore = f3.entry.Apply(f3.intTy, refGet, args: [slot])
+        f3.entry.Apply(f3.intTy, f3.Callee("mutator"))
+        let afterCall = f3.entry.Apply(f3.intTy, refGet, args: [slot])
+        f3.Exit(f3.entry)
+        @Expect(f3.Run("getOrThrow"), 0)
+        @Expect(f3.Kept(afterStore), true)
+        @Expect(f3.Kept(afterCall), true)
     }
 }

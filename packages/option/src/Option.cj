@@ -1402,7 +1402,10 @@ public open class GlobalOptions <: Option {
         return true
     }
 
+    private var outputsReprocessed: Bool = false
+
     private func ReprocessOutputs(): Bool {
+        if (outputsReprocessed) { return true }
         if (let Some(dir) <- outputDir.ToOption()) {
             if (IsAbsolutePath(output)) {
                 Errorln(tr(
@@ -1429,6 +1432,7 @@ public open class GlobalOptions <: Option {
                 ))
             return false
         }
+        outputsReprocessed = true
         return true
     }
 
@@ -1652,6 +1656,7 @@ public open class GlobalOptions <: Option {
                 return false
             }
         }
+        if (!ReprocessObfuseOption()) { return false }
         if (IsLTOEnabled()) {
             if (target.GetOSFamily() == OSType.DARWIN || target.GetOSFamily() == OSType.WINDOWS) {
                 emitOptionDiag(BasicDiagKindRefactor.driver_target_lto_unsupported, ltoUnsupportedOSName(target))
@@ -1758,7 +1763,6 @@ public open class GlobalOptions <: Option {
             emitOptionDiag(BasicDiagKindRefactor.driver_source_file_empty)
             return false
         }
-        if (!ReprocessObfuseOption()) { return false }
         var cjmpOk = true
         for (commonCjo in commonPartCjos) {
             if (GetFileExtension(commonCjo) != CJO_EXTENSION) {

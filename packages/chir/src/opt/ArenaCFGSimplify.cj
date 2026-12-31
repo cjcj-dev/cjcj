@@ -3,7 +3,7 @@ package cjcj::chir.opt
 import cjcj::chir.*
 import cjcj::utils.OverflowStrategy
 
-private func ArenaAnnotationBits(body: ChirBodyReader, span: ArenaSpan, kind: UInt8): UInt64 {
+func ArenaAnnotationBits(body: ChirBodyReader, span: ArenaSpan, kind: UInt8): UInt64 {
     for (i in 0u32..span.len) {
         let annotation = body.ReadAnnotation(span, i)
         if (annotation.kind == kind && annotation.present) { return annotation.bits }
