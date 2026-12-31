@@ -5,6 +5,86 @@ import cjcj::option.GlobalOptions
 import cjcj::utils.{MAIN_INVOKE, ProfileRecorder}
 import std.collection.*
 
+type PackageDeclMap = TreeMap<String, ArrayList<Decl>>
+
+// A package is visited once. Only restricted re-exports require distinct
+// maps for different importers. Never share mutable declaration buckets
+// between those views, including buckets for overloaded names.
+class PackageMemberViews {
+    let common = PackageDeclMap()
+    private let views = ArrayList<(PackageRelation, PackageDeclMap)>()
+
+    func VisibleFrom(importer: String, target: String): PackageDeclMap {
+        if (views.isEmpty()) { return common }
+        return VisibleFrom(GetPackageRelation(importer, target))
+    }
+
+    func VisibleFrom(relation: PackageRelation): PackageDeclMap {
+        for ((context, members) in views) {
+            if (context == relation) { return members }
+        }
+        return common
+    }
+
+    func AddDecl(decl: Decl): Unit {
+        AddDeclToMap(decl, common)
+        for ((_, members) in views) { AddDeclToMap(decl, members) }
+    }
+
+    func ReExport(spec: ImportSpec, importedMembers: PackageDeclMap): Unit {
+        if (spec.TestAttr(Attribute.PUBLIC)) {
+            AddReExportedMembers(spec, importedMembers, common)
+        } else if (views.isEmpty()) {
+            for (context in [PackageRelation.SAME_MODULE, PackageRelation.CHILD, PackageRelation.SAME_PACKAGE]) {
+                let members = PackageDeclMap()
+                for ((name, decls) in common) { members[name] = ArrayList<Decl>(decls) }
+                views.add((context, members))
+            }
+        }
+        for ((context, members) in views) {
+            if (IsVisibleFromPackage(spec, context)) {
+                AddReExportedMembers(spec, importedMembers, members)
+            }
+        }
+    }
+
+    private func AddReExportedMembers(
+        importSpec: ImportSpec,
+        importedMembers: PackageDeclMap,
+        targetMembers: PackageDeclMap
+    ): Unit {
+        let level = GetAccessLevel(importSpec)
+        if (importSpec.IsImportAll()) {
+            for ((name, decls) in importedMembers) {
+                AddImportedDeclsWithAccess(decls, targetMembers, name, level)
+            }
+            return
+        }
+        let sourceName = importSpec.content.identifier.Val()
+        if (let Some(decls) <- importedMembers.get(sourceName)) {
+            let targetName = if (importSpec.IsImportAlias()) {
+                importSpec.content.aliasName.Val()
+            } else {
+                sourceName
+            }
+            AddImportedDeclsWithAccess(decls, targetMembers, targetName, level)
+        }
+    }
+
+    private func AddImportedDeclsWithAccess(
+        decls: ArrayList<Decl>,
+        targetMembers: PackageDeclMap,
+        targetName: String,
+        importLevel: AccessLevel
+    ): Unit {
+        for (decl in decls) {
+            if (IsCompatibleImportAccessLevel(importLevel, GetAccessLevel(decl))) {
+                PutImportedDecl(targetMembers, targetName, decl)
+            }
+        }
+    }
+}
+
 extend ImportManager {
     private func CollectDeclsFromImportToMap(srcFullPackageName: String, importSpec: ImportSpec,
         targetMap: TreeMap<String, ArrayList<Decl>>): Unit {
@@ -27,7 +107,7 @@ extend ImportManager {
         let declImports = declsImportedByNodeMap.get(srcFullPackageName).getOrThrow()
         if (importSpec.IsImportAll()) {
             if (let Some(info) <- GetPackageInfo(targetPackageName)) {
-                for ((name, decls) in info.declMap) {
+                for ((name, decls) in info.declMap.VisibleFrom(relation)) {
                     var targetBucket: Option<ArrayList<Decl>> = None
                     var lookedUpBucket = false
                     for (decl in decls) {
@@ -89,7 +169,7 @@ extend ImportManager {
             } else {
                 importSpec.content.identifier.Val()
             }
-            for (decl in GetPackageMembersByName(targetPackageName, importSpec.content.identifier.Val())) {
+            for (decl in GetPackageMembersByName(targetPackageName, importSpec.content.identifier.Val(), srcFullPackageName)) {
                 if (let Some(typeAliasDecl) <- (decl as TypeAliasDecl)) {
                     if (let Some(typeNode) <- typeAliasDecl.typeNode) {
                         if (let Some(originDecl) <- typeNode.GetTarget()) {
@@ -174,27 +254,15 @@ extend ImportManager {
         }
     }
 
-    func AddPackageDeclMap(fullPackageName: String, importedPackage!: String = ""): Unit {
-        let infoOpt = GetPackageInfo(fullPackageName)
-        if (let None <- infoOpt) {
-            return
-        }
-        if (visitedPkgs.contains(fullPackageName)) {
-            return
-        }
-        let info = infoOpt.getOrThrow()
-        visitedPkgs.add(fullPackageName)
-        let relation = if (importedPackage.isEmpty()) {
-            PackageRelation.CHILD
-        } else {
-            GetPackageRelation(importedPackage, fullPackageName)
-        }
+    func AddPackageDeclMap(fullPackageName: String): Unit {
+        let info = GetPackageInfo(fullPackageName) ?? return ()
+        if (!visitedPkgs.add(fullPackageName)) { return }
         for (file in info.pkg.files) {
             for (decl in file.decls) {
                 if (decl.astKind == ASTKind.MACRO_EXPAND_DECL) {
                     continue
                 }
-                AddDeclToMap(decl, info.declMap)
+                info.declMap.AddDecl(decl)
             }
             for (decl2 in file.exportedInternalDecls) {
                 if (decl2.TestAttr(Attribute.IMPLICIT_USED)) {
@@ -211,9 +279,9 @@ extend ImportManager {
                 if (pkgName.isEmpty()) {
                     continue
                 }
-                AddPackageDeclMap(pkgName, importedPackage: fullPackageName)
-                if (importSpec.IsReExport() && IsVisibleFromPackage(importSpec, relation)) {
-                    AddImportsToMap(importSpec, pkgName, info.declMap)
+                AddPackageDeclMap(pkgName)
+                if (importSpec.IsReExport() && let Some(imported) <- GetPackageInfo(pkgName)) {
+                    info.declMap.ReExport(importSpec, imported.declMap.VisibleFrom(fullPackageName, pkgName))
                 }
             }
         }
@@ -221,51 +289,10 @@ extend ImportManager {
 
     func RebuildSourcePackageDeclMap(fullPackageName: String): Unit {
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
-            info.declMap.clear()
+            info.declMap = PackageMemberViews()
             info.implicitDeclMap.clear()
             visitedPkgs.remove(fullPackageName)
             AddPackageDeclMap(fullPackageName)
-        }
-    }
-
-    private func AddImportsToMap(
-        importSpec: ImportSpec,
-        importedPackage: String,
-        declMap: TreeMap<String, ArrayList<Decl>>
-    ): Unit {
-        if (let None <- GetPackageInfo(importedPackage)) {
-            return
-        }
-        let importLevel = GetAccessLevel(importSpec)
-        if (importSpec.IsImportAll()) {
-            if (let Some(info) <- GetPackageInfo(importedPackage)) {
-                for ((name, decls) in info.declMap) {
-                    if (let Some(targetMap) <- declMap.get(name)) {
-                        AddImportedDeclToMap(decls, targetMap, importLevel)
-                    } else {
-                        let targetMap = ArrayList<Decl>()
-                        AddImportedDeclToMap(decls, targetMap, importLevel)
-                        declMap.add(name, targetMap)
-                    }
-                }
-            }
-            return
-        }
-        let sourceName = importSpec.content.identifier.Val()
-        let decls = GetPackageMembersByName(importedPackage, sourceName)
-        if (decls.isEmpty()) {
-            return
-        }
-        let targetName = if (importSpec.IsImportAlias()) {
-            importSpec.content.aliasName.Val()
-        } else {
-            sourceName
-        }
-        if (!declMap.contains(targetName)) {
-            declMap.add(targetName, ArrayList<Decl>())
-        }
-        if (let Some(targetMap) <- declMap.get(targetName)) {
-            AddImportedDeclToMap(decls, targetMap, importLevel)
         }
     }
 
@@ -349,35 +376,20 @@ extend ImportManager {
 
     func RebuildPackageMembers(fullPackageName: String): Unit {
         packageMembers.remove(fullPackageName)
-        packageMembersVisited.remove(fullPackageName)
         BuildPackageMembers(fullPackageName)
     }
 
-    private func BuildPackageMembers(fullPackageName: String, importedPackage!: String = ""): Unit {
-        if (packageMembersVisited.contains(fullPackageName)) {
-            return
-        }
-        packageMembersVisited.add(fullPackageName)
-        let pkgOpt = GetPackageForMemberBuild(fullPackageName)
-        if (let None <- pkgOpt) {
-            return
-        }
-        let pkg = pkgOpt.getOrThrow()
-        if (!packageMembers.contains(fullPackageName)) {
-            packageMembers[fullPackageName] = TreeMap<String, ArrayList<Decl>>()
-        }
-        let members = packageMembers.get(fullPackageName).getOrThrow()
+    private func BuildPackageMembers(fullPackageName: String): Unit {
+        if (packageMembers.contains(fullPackageName)) { return }
+        let pkg = GetPackageForMemberBuild(fullPackageName) ?? return ()
+        let members = PackageMemberViews()
+        packageMembers[fullPackageName] = members
         for (file in pkg.files) {
             for (decl in file.decls) {
                 if (!decl.TestAttr(Attribute.MACRO_EXPANDED_NODE)) {
-                    PutImportedDecl(members, decl.identifier.Val(), decl)
+                    PutImportedDecl(members.common, decl.identifier.Val(), decl)
                 }
             }
-        }
-        let relation = if (importedPackage.isEmpty()) {
-            GetPackageRelation(fullPackageName, fullPackageName)
-        } else {
-            GetPackageRelation(importedPackage, fullPackageName)
         }
         for (file in pkg.files) {
             for (importSpec in file.imports) {
@@ -388,9 +400,9 @@ extend ImportManager {
                 if (importedName.isEmpty()) {
                     continue
                 }
-                BuildPackageMembers(importedName, importedPackage: fullPackageName)
-                if (importSpec.IsReExport() && IsVisibleFromPackage(importSpec, relation)) {
-                    AddReExportedMembers(importSpec, importedName, members)
+                BuildPackageMembers(importedName)
+                if (importSpec.IsReExport() && let Some(imported) <- packageMembers.get(importedName)) {
+                    members.ReExport(importSpec, imported.VisibleFrom(fullPackageName, importedName))
                 }
             }
         }
@@ -406,57 +418,6 @@ extend ImportManager {
             }
         }
         return None
-    }
-
-    private func AddReExportedMembers(
-        importSpec: ImportSpec,
-        importedPackage: String,
-        targetMembers: TreeMap<String, ArrayList<Decl>>
-    ): Unit {
-        if (let None <- packageMembers.get(importedPackage)) {
-            return
-        }
-        let importedMembers = packageMembers.get(importedPackage).getOrThrow()
-        if (importSpec.IsImportAll()) {
-            for ((name, decls) in importedMembers) {
-                AddImportedDeclsWithAccess(decls, targetMembers, name, GetAccessLevel(importSpec))
-            }
-            return
-        }
-        let sourceName = importSpec.content.identifier.Val()
-        if (let Some(decls) <- importedMembers.get(sourceName)) {
-            let targetName = if (importSpec.IsImportAlias()) {
-                importSpec.content.aliasName.Val()
-            } else {
-                sourceName
-            }
-            AddImportedDeclsWithAccess(decls, targetMembers, targetName, GetAccessLevel(importSpec))
-        }
-    }
-
-    private func AddImportedDeclsWithAccess(
-        decls: ArrayList<Decl>,
-        targetMembers: TreeMap<String, ArrayList<Decl>>,
-        targetName: String,
-        importLevel: AccessLevel
-    ): Unit {
-        for (decl in decls) {
-            if (IsCompatibleImportAccessLevel(importLevel, GetAccessLevel(decl))) {
-                PutImportedDecl(targetMembers, targetName, decl)
-            }
-        }
-    }
-
-    private func AddImportedDeclToMap(
-        decls: ArrayList<Decl>,
-        targetSet: ArrayList<Decl>,
-        importLevel: AccessLevel
-    ): Unit {
-        for (decl in decls) {
-            if (IsCompatibleImportAccessLevel(importLevel, GetAccessLevel(decl))) {
-                AddDeclIfMissing(targetSet, decl)
-            }
-        }
     }
 
     func AddImportedPackageIfMissing(pkg: Package): Unit {

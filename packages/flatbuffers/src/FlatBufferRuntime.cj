@@ -519,8 +519,9 @@ public class VerifierTemplate {
                 upperBound = bound
             }
         }
-        // elem and elemLen represent C++ size_t and therefore cannot be
-        // negative; the explicit checks preserve that domain in Int64.
+        // Match flatbuffers/verifier.h:86. A field must be shorter than the
+        // buffer, though a field starting after byte zero may end at size_.
+        // The nonnegative checks preserve the C++ size_t domain in Int64.
         return Check(elem >= 0 && elemLen >= 0 && elemLen < size_ && elem <= size_ - elemLen)
     }
 

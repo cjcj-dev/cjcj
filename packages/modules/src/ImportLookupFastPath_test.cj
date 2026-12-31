@@ -40,13 +40,17 @@ private func MakeDecl(name: String, fileID: UInt64, line: Int64, col: Int64, cur
 
 private class ImportLookupTestServices <: CjoDiagnostics & CjoTypeManager {
     private func unexpected(): Nothing { throw IllegalStateException("unexpected CJO service call") }
-    public func GetErrorCount(): UInt64 { return 0 }
+    var cycles: UInt64 = 0
+    public func GetErrorCount(): UInt64 { return cycles }
     public func AsBasicDiagnosticEngine(): DiagnosticEngine { unexpected() }
     public func GetSourceManager(): SourceManager { unexpected() }
     public func Diagnose(_: DiagCategory, _: Position, _: String): Unit { unexpected() }
     public func DiagnoseWithoutLocation(_: DiagCategory, _: String): Unit { unexpected() }
-    public func DiagnoseRefactor(_: DiagKindRefactor, _: Position, arguments!: Array<String>): Unit {
-        let _ = arguments
+    public func DiagnoseRefactor(kind: DiagKindRefactor, _: Position, arguments!: Array<String>): Unit {
+        if (kind == DiagKindRefactor.module_unsupport_circular_dependencies && arguments.size == 1) {
+            cycles++
+            return
+        }
         unexpected()
     }
     public func NewWriterTypes(): CjoTypeManager { unexpected() }
@@ -85,6 +89,124 @@ private class ImportLookupTestServices <: CjoDiagnostics & CjoTypeManager {
 
 @Test
 public class ImportLookupFastPathTest {
+    private func addPackage(mgr: ImportManager, name: String): Package {
+        let pkg = Package(name)
+        let file = File()
+        file.curPackage = Some(pkg)
+        pkg.files.add(file)
+        mgr.AddImportedPackage(pkg)
+        return pkg
+    }
+
+    private func reExport(mgr: ImportManager, from: Package, to: Package, restricted!: Bool = false,
+        item!: String = "*"): Unit {
+        let spec = CreateImportSpec(to.fullPackageName, item, "")
+        spec.DisableAttr(AstAttribute.PRIVATE)
+        spec.modifier = Modifier(if (restricted) { TokenKind.INTERNAL } else { TokenKind.PUBLIC }, Position(1, 1, 1))
+        spec.EnableAttr(if (restricted) { AstAttribute.INTERNAL } else { AstAttribute.PUBLIC })
+        spec.content.isDecl = item != "*"
+        from.files[0].imports.add(spec)
+        mgr.AddImportedPackageName(spec, to.fullPackageName)
+    }
+
+    @TestCase
+    func importedHeaderBackEdgeFailsButCompletedHeaderCanBeShared(): Unit {
+        for (cycle in [true, false]) {
+            let services = ImportLookupTestServices()
+            let mgr = ImportManager(services, services, GlobalOptions())
+            let root = addPackage(mgr, "root")
+            let a = addPackage(mgr, "a")
+            let b = addPackage(mgr, "b")
+            let c = addPackage(mgr, "c")
+            // Promote preloaded headers to exercise recursive resolution without filesystem I/O.
+            for (pkg in [a, b, c]) {
+                pkg.EnableAttr(AstAttribute.IMPORTED)
+                pkg.EnableAttr(AstAttribute.TOOL_ADD)
+                mgr.SetOnlyUsedByMacro(pkg.fullPackageName, true)
+            }
+            reExport(mgr, root, a)
+            reExport(mgr, a, b)
+            if (cycle) { reExport(mgr, b, a) }
+            reExport(mgr, root, c)
+            reExport(mgr, c, b)
+            @Expect(mgr.ResolveImportedPackages(ArrayList<Package>([root])), !cycle)
+            @Expect(services.cycles, if (cycle) { 1u64 } else { 0u64 })
+            if (cycle) {
+                // A new pass sees ordinary, already parsed headers.
+                @Expect(!mgr.ResolveImportedPackages(ArrayList<Package>([root])))
+                @Expect(services.cycles, 2u64)
+                b.files[0].imports.clear()
+                @Expect(mgr.ResolveImportedPackages(ArrayList<Package>([root])))
+            }
+        }
+    }
+
+    @TestCase
+    func diamondReExportsRespectEachImporterInEitherOrder(): Unit {
+        for (childFirst in [true, false]) {
+            for (item in ["*", "visible"]) {
+                let services = ImportLookupTestServices()
+                let mgr = ImportManager(services, services, GlobalOptions())
+                let root = addPackage(mgr, "root")
+                let child = addPackage(mgr, "m.p.child")
+                let sibling = addPackage(mgr, "m.sibling")
+                let shared = addPackage(mgr, "m.p")
+                let leaf = addPackage(mgr, "leaf")
+                let decl = MakeDecl("visible", 1, 1, 1)
+                decl.EnableAttr(AstAttribute.PUBLIC)
+                leaf.files[0].decls.add(decl)
+                // A restricted overload must not mutate the shared package's own bucket.
+                for (pkg in [leaf, shared]) {
+                    let overload = MakeDecl("overloaded", 1, 2, 1)
+                    overload.EnableAttr(AstAttribute.PUBLIC)
+                    pkg.files[0].decls.add(overload)
+                }
+                reExport(mgr, shared, leaf, restricted: true)
+                let arms = if (childFirst) { [child, sibling] } else { [sibling, child] }
+                for (arm in arms) {
+                    reExport(mgr, root, arm)
+                    reExport(mgr, arm, shared, item: item)
+                }
+                mgr.AddPackageDeclMap("root")
+                mgr.RebuildPackageMembers("root")
+                for (arm in arms) {
+                    let visible = arm == child
+                    let name = arm.fullPackageName
+                    let members = mgr.packageMembers[name].common
+                    @Expect(mgr.GetPackageMembers(name).contains("visible"), visible)
+                    @Expect(members.contains("visible"), visible)
+                    @Expect(mgr.GetPackageMembers(name, "m.p").contains("visible"), visible)
+                    mgr.curPackage = Some(arm)
+                    @Expect(mgr.GetPackageMembersByName(shared, "visible").isEmpty(), !visible)
+                    if (item == "*") {
+                        let count = if (visible) { 2 } else { 1 }
+                        @Expect(members["overloaded"].size, count)
+                        @Expect(mgr.GetPackageMembers(name)["overloaded"].size, count)
+                    }
+                }
+            }
+        }
+    }
+
+    @TestCase
+    func macroReExportsAreSortedBeforeAppending(): Unit {
+        let services = ImportLookupTestServices()
+        let mgr = ImportManager(services, services, GlobalOptions())
+        let root = addPackage(mgr, "root")
+        let macroPkg = addPackage(mgr, "mac")
+        macroPkg.isMacroPackage = true
+        reExport(mgr, root, macroPkg)
+        for (name in ["z", "j", "x", "a", "b"]) {
+            reExport(mgr, macroPkg, addPackage(mgr, name))
+        }
+        let graph = DependencyGraph()
+        graph.AddDependenciesForPackage(mgr, root)
+        let deps = graph.GetDirectDependencyPackageDecls(mgr, "root")
+        let expected = ["mac", "a", "b", "j", "x", "z"]
+        @Assert(deps.size, expected.size)
+        for (i in 0..expected.size) { @Expect(deps[i].srcPackage.fullPackageName, expected[i]) }
+    }
+
     @TestCase
     func macroReExportCycleVisitsEachPackageOnce(): Unit {
         let services = ImportLookupTestServices()

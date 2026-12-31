@@ -66,6 +66,16 @@ private func constantCjo(tags: Array<UInt8>): Array<UInt8> {
 
 @Test
 class CjoVerifierTest {
+    @TestCase
+    func verifierMatchesFlatBuffersRangeBoundaries(): Unit {
+        let verifier = VerifierTemplate(Array<UInt8>(16, repeat: 0u8))
+        @Expect(!verifier.Verify(0, 16))
+        @Expect(verifier.Verify(1, 15))
+        @Expect(verifier.Verify(16, 0))
+        @Expect(!verifier.Verify(1, 16))
+        @Expect(!verifier.Verify(2, 15))
+    }
+
     private func rejectChange(index: Int64, value: UInt8): Unit {
         let data = sampleCjo()
         data[index] = value

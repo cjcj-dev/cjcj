@@ -5,6 +5,7 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import cjcj::utils.FileUtil
+import cjcj::flatbuffers.FlatBufferBuilder
 import std.collection.{ArrayList, HashMap}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -43,6 +44,41 @@ class CjoRoundTripTest {
             return loader.LoadFlatExpr(CjoFlatBuffer(data), idx).getOrThrow()
         } finally {
             writer.close()
+        }
+    }
+
+    @TestCase
+    func genericReuseRequiresExactArityBeforeMappingAnyBinder(): Unit {
+        let builder = FlatBufferBuilder()
+        let params = builder.CreateVectorU32(ArrayList<UInt32>([7u32, 9u32]))
+        builder.StartTable(1)
+        builder.AddOffset(0, params)
+        let wireGeneric = builder.EndTable()
+        builder.StartTable(5)
+        builder.AddOffset(4, wireGeneric)
+        builder.Finish(builder.EndTable(), "CJOF")
+        let reader = CjoFlatBuffer(builder.GetBufferArray())
+        var slot = CjoDeclIndexSlot()
+        slot.tableOffset = UInt32(reader.RootTable())
+        for (arity in [1, 2, 3]) {
+            let loader = RoundTripLoader("wire.probe", CjoRoundTripServices())
+            let owner = StructDecl()
+            let existing = Generic()
+            for (_ in 0..arity) { existing.typeParameters.add(GenericParamDecl()) }
+            owner.generic = Some(existing)
+            var rejected = false
+            try {
+                loader.SetFlatGeneric(reader, CjoFlatDecl(slot), owner)
+            } catch (_: IllegalStateException) {
+                rejected = true
+            }
+            @Expect(rejected, arity != 2)
+            if (arity == 2) {
+                @Expect(refEq(loader.flatGenericParamDecls[7u32], existing.typeParameters[0]))
+                @Expect(refEq(loader.flatGenericParamDecls[9u32], existing.typeParameters[1]))
+            } else {
+                @Expect(loader.flatGenericParamDecls.isEmpty())
+            }
         }
     }
 

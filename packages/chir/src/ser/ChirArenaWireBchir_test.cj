@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::chir.bchir.{BCHIR, BCHIRInterpreter, BCHIRLinker, CHIR2BCHIR, IResult}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
-import cjcj::flatbuffers.{DetachedBuffer, VerifierTemplate}
+import cjcj::flatbuffers.{DetachedBuffer, FlatBufferBuilder, ReadScalar, VerifierTemplate}
 import cjcj::utils.{FileUtil, OverflowStrategy}
 import std.collection.*
 import std.unittest.*
@@ -460,6 +460,24 @@ class ChirArenaWireBchirTest {
         let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
         for (i in 0..4) { bytes[i] = 0xffu8 }
         @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
+    }
+
+    @TestCase
+    func MultiBranchSourceExprBounds(): Unit {
+        for (value in [CHIRFB_SOURCE_EXPR_OTHER, 1u8]) {
+            let builder = FlatBufferBuilder()
+            builder.Finish(CreateMultiBranch(builder, 0u32, 0u32, value))
+            let bytes = builder.GetBufferArray()
+            let pos = Int64(ReadScalar(bytes, 0, 0u32))
+            let branch = PackageFormat_MultiBranch(bytes, pos)
+            @Assert(branch.Verify(VerifierTemplate(bytes)))
+            @Expect(branch.GetSourceExpr(), value)
+            if (value != CHIRFB_SOURCE_EXPR_OTHER) {
+                let field = pos + Int64(branch.GetOptionalFieldOffset(CHIRFB_MULTI_BRANCH_VT_SOURCEEXPR))
+                let truncated = bytes[0..field]
+                @Expect(!PackageFormat_MultiBranch(truncated, pos).Verify(VerifierTemplate(truncated)))
+            }
+        }
     }
 
     @TestCase

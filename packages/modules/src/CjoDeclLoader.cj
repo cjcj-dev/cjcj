@@ -526,22 +526,24 @@ extend CjoSignatureMaterializer {
         throw IllegalArgumentException("unsupported FlatBuffer BuiltInType ${kind}")
     }
 
-    private func SetFlatGeneric(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
-        if (let Some(existing) <- ExistingFlatGeneric(decl)) {
-            MapFlatGenericParameters(reader, record, existing)
-            return
-        }
+    func SetFlatGeneric(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
         let genericTable = reader.OffsetField(record.table, 12)
-        if (genericTable < 0) {
+        let typeParams = if (genericTable >= 0) { reader.VectorField(genericTable, 4) } else { -1 }
+        let count = if (typeParams >= 0) { reader.VectorLength(typeParams) } else { 0 }
+        if (let Some(existing) <- ExistingFlatGeneric(decl)) {
+            // Check the complete signature before publishing any wire-to-AST bindings.
+            if (count != existing.typeParameters.size) {
+                throw IllegalStateException("FlatBuffer generic arity mismatch for '${decl.identifier.Val()}': " +
+                    "expected ${existing.typeParameters.size}, got ${count}")
+            }
+            for (idx in 0..count) {
+                flatGenericParamDecls[reader.VectorU32(typeParams, idx)] = existing.typeParameters[idx]
+            }
             return
         }
-        let typeParams = reader.VectorField(genericTable, 4)
-        if (typeParams < 0) {
-            return
-        }
+        if (count == 0) { return }
         let generic = Generic()
         var idx: Int64 = 0
-        let count = reader.VectorLength(typeParams)
         while (idx < count) {
             let paramIndex = reader.VectorU32(typeParams, idx)
             if (let Some(paramRecord) <- GetFormatDeclByIndexImpl(paramIndex)) {
@@ -595,27 +597,6 @@ extend CjoSignatureMaterializer {
             }
         }
         return decl.generic
-    }
-
-    private func MapFlatGenericParameters(reader: CjoFlatBuffer, record: CjoFlatDecl, generic: Generic): Unit {
-        let genericTable = reader.OffsetField(record.table, 12)
-        if (genericTable < 0) {
-            return
-        }
-        let typeParams = reader.VectorField(genericTable, 4)
-        if (typeParams < 0) {
-            return
-        }
-        var idx: Int64 = 0
-        let limit = if (reader.VectorLength(typeParams) < generic.typeParameters.size) {
-            reader.VectorLength(typeParams)
-        } else {
-            generic.typeParameters.size
-        }
-        while (idx < limit) {
-            flatGenericParamDecls[reader.VectorU32(typeParams, idx)] = generic.typeParameters[idx]
-            idx++
-        }
     }
 
     private func IsFlatInheritableDeclKind(kind: UInt16): Bool {
