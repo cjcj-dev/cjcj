@@ -46,9 +46,10 @@ private func IsAccessible(tyValue: Ty, srcLevel: AccessLevel, visited: HashSet<I
     return (None, true)
 }
 
-private func CollectGenericTyAccessibility(decl: Decl, limitedDecls: ArrayList<(Node, Decl)>): Unit {
+private func CollectGenericTyAccessibility(decl: Decl, limitedDecls: ArrayList<(Node, Decl)>,
+    levelOverride!: Option<AccessLevel> = None): Unit {
     if (let Some(generic) <- decl.GetGeneric()) {
-        let declLevel = GetAccessLevel(decl)
+        let declLevel = levelOverride ?? GetAccessLevel(decl)
         for (constraint in generic.genericConstraints) {
             for (upperBound in constraint.upperBounds) {
                 if (let Some(upperTy) <- upperBound.GetTy()) {
@@ -126,21 +127,33 @@ public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagno
 
 public func CheckNominalDeclAccessLevelValidity(id: InheritableDecl, diag: BasicDiagnosticEngine): Unit {
     if (let Some(ed) <- (id as ExtendDecl)) {
-        if (!ed.TestAnyAttr(Attribute.PUBLIC, Attribute.PROTECTED, Attribute.INTERNAL)) {
+        if (ed.TestAttr(Attribute.IMPORTED) || !ed.TestAnyAttr(Attribute.PUBLIC, Attribute.PROTECTED, Attribute.INTERNAL)) {
             return
         }
-        let extendLevel = GetAccessLevel(ed)
+        var extendLevel = GetAccessLevel(ed)
+        // Interface-implementing extend members must be declared `public` in Cangjie even when
+        // an implemented interface has lower visibility (e.g. `protected interface Serializable<T>`).
+        // Bound the effective check level by the lowest access level among `ed.inheritedTypes`.
+        for (inherited in ed.inheritedTypes) {
+            if (let Some(ifaceDecl) <- Ty.GetDeclPtrOfTy(inherited.GetTy())) {
+                let ifaceLevel = GetAccessLevel(ifaceDecl)
+                if (AccessRank(ifaceLevel) < AccessRank(extendLevel)) {
+                    extendLevel = ifaceLevel
+                }
+            }
+            if (let Some(targetDecl) <- inherited.GetTarget()) {
+                let targetLevel = GetAccessLevel(targetDecl)
+                if (AccessRank(targetLevel) < AccessRank(extendLevel)) {
+                    extendLevel = targetLevel
+                }
+            }
+        }
+        if (AccessRank(extendLevel) == 0) {
+            return
+        }
         for (member in ed.members) {
-            if (!member.TestAttr(Attribute.PRIVATE) && !member.TestAttr(Attribute.FROM_COMMON_PART)) {
-                let memberLevel = GetAccessLevel(member)
-                let effectiveLevel = if (AccessRank(memberLevel) < AccessRank(extendLevel)) {
-                    memberLevel
-                } else {
-                    extendLevel
-                }
-                if (AccessRank(effectiveLevel) > 0) {
-                    CheckNonPrivateDeclAccessLevelValidity(member, diag, levelOverride: Some(effectiveLevel))
-                }
+            if (member.TestAttr(Attribute.PUBLIC) && !member.TestAttr(Attribute.FROM_COMMON_PART)) {
+                CheckNonPrivateDeclAccessLevelValidity(member, diag, levelOverride: Some(extendLevel))
             }
         }
         return
@@ -182,7 +195,7 @@ public func CheckFuncAccessLevelValidity(fd: FuncDecl, diag: BasicDiagnosticEngi
             limitedDecls.add((param.typeNode.getOrThrow(), inDecl.getOrThrow()))
         }
     }
-    CollectGenericTyAccessibility(fd, limitedDecls)
+    CollectGenericTyAccessibility(fd, limitedDecls, levelOverride: levelOverride)
     DiagLowerAccessLevelTypesUse(diag, fd, limitedDecls, hintDecls: hintDecls)
 }
 
