@@ -185,6 +185,26 @@ class Wave2CodeGenTest {
     }
 
     @TestCase
+    func wrappingFloatCastsReduceBeforeNarrowing(): Unit {
+        let f = Wave2CodeGenFixture()
+        let source = f.c.GetFloat64Ty()
+        let target = f.c.GetInt8Ty()
+        let module = f.Module(ArchType.X86_64, OSType.LINUX)
+        try (ir = IRBuilder2(module)) {
+            let input = module.GetArenaCGType(source).GetLLVMType()
+            let output = module.GetArenaCGType(target).GetLLVMType()
+            let signature = ir.MakeFunctionType(output, ArrayList<LLVMTypeRef>([input]))
+            let fn = module.GetOrInsertFunction("wrap_byte", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            ir.CreateRet(CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, source, target, output,
+                overflowStrategy: OverflowStrategy.WRAPPING))
+            let llvm = EmitAndVerify(module)
+            @Expect(!llvm.contains("llvm.fptosi.sat.i8"))
+            @Expect(llvm.contains("trunc i64"))
+        } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
     func checkedNativeFloatCastsUseTargetIntegerBounds(): Unit {
         for ((arch, os, width) in [(ArchType.WASM32, OSType.WASI, "32"), (ArchType.ARM32, OSType.LINUX, "32"),
             (ArchType.ARM64, OSType.DARWIN, "64"), (ArchType.X86_64, OSType.LINUX, "64")]) {

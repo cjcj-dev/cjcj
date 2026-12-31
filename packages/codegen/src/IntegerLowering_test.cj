@@ -41,6 +41,12 @@ class IntegerLoweringTest {
                 public func satSquare(x: Int64): Int64 { x.saturatingPow(2) }
                 @OverflowWrapping
                 public func wrapCube(x: Int64): Int64 { x ** 3u64 }
+                @OverflowWrapping
+                public func wrap8(x: Float64): Int8 { Int8(x) }
+                @OverflowWrapping
+                public func wrapU8(x: Float32): UInt8 { UInt8(x) }
+                @OverflowWrapping
+                public func wrap64(x: Float64): Int64 { Int64(x) }
                 public func div64(x: Int64, y: Int64): Int64 { x.checkedDiv(y) ?? -1 }
                 public func mod64(x: Int64, y: Int64): Int64 { x.checkedMod(y) ?? -1 }
                 public func udiv64(x: UInt64, y: UInt64): UInt64 { x.checkedDiv(y) ?? UInt64.Max }
@@ -111,6 +117,12 @@ class IntegerLoweringTest {
                         let _ = cube(Int64.Min)
                         return 25
                     } catch (_: OverflowException) {}
+                    if (wrap8(128.0) != -128 || wrap8(-129.75) != 127 || wrapU8(-1.75) != 255) { return 26 }
+                    if (wrap64(9223372036854775808.0) != Int64.Min ||
+                        wrap64(18446744073709555712.0) != 4096 || wrap64(-18446744073709555712.0) != -4096) { return 27 }
+                    for (x in [Float64.NaN, Float64.Inf, -Float64.Inf, Float64.Max]) {
+                        if (wrap64(x) != 0) { return 28 }
+                    }
                     println("ok")
                     return 0
                 }
