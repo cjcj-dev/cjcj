@@ -345,7 +345,7 @@ public class LLPrinter {
 
     private func Attachments(sep: String, mds: LLMDAttach): Unit {
         for ((kind, m) in mds.items) {
-            body.append(sep + "!" + LLNames.Name(kind) + " " + M(m))
+            body.append(sep + "!" + EscapeMDName(LLNames.Name(kind)) + " " + M(m))
         }
     }
 
@@ -702,7 +702,7 @@ public class LLPrinter {
                     unnamed++
                     candidate = ".lltext.unnamed." + unnamed.toString()
                 }
-                g.name = candidate
+                mod.Rename((g as LLGlobal).getOrThrow(), candidate)
                 used.add(candidate)
                 unnamed++
             }
@@ -748,7 +748,11 @@ public class LLPrinter {
         if (!mod.triple.isEmpty()) {
             head.append("target triple = \"" + mod.triple + "\"\n")
         }
-        for (line in mod.inlineAsm.split("\n", removeEmpty: true)) {
+        // Each module asm directive supplies its own trailing newline.
+        let lines = mod.inlineAsm.split("\n", removeEmpty: false)
+        for (i in 0..lines.size) {
+            let line = lines[i]
+            if (i == lines.size - 1 && line.isEmpty()) { break }
             head.append("module asm \"" + Escape(line.toArray()) + "\"\n")
         }
         for (t in structs) {

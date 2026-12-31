@@ -15,6 +15,32 @@ public let WASM_EXPORT_TABLE: UInt8 = 0x01u8
 public let WASM_EXPORT_MEMORY: UInt8 = 0x02u8
 public let WASM_EXPORT_GLOBAL: UInt8 = 0x03u8
 
+// i32.const encodes a signed immediate, including for unsigned addresses.
+@OverflowWrapping
+func i32Bits(v: Int64): Int32 {
+    return Int32(v)
+}
+
+@OverflowWrapping
+func i32Bits(v: UInt32): Int32 {
+    return Int32(v)
+}
+
+private func checkedU32(n: Int64): UInt32 {
+    if (n < 0 || n > Int64(UInt32.Max)) {
+        throw IllegalArgumentException("Wasm u32 out of range: ${n}")
+    }
+    return UInt32(n)
+}
+
+// Appending must leave a representable count as well as a valid index.
+private func nextIndex(count: Int64): UInt32 {
+    if (count >= Int64(UInt32.Max)) {
+        throw IllegalArgumentException("Wasm vector exceeds the u32 limit")
+    }
+    return UInt32(count)
+}
+
 public class ByteBuf {
     public let data = ArrayList<UInt8>()
 
@@ -37,7 +63,7 @@ public class ByteBuf {
         }
     }
 
-    public func u32(v: Int64): Unit { u32(UInt32(v)) }
+    public func u32(v: Int64): Unit { u32(checkedU32(v)) }
 
     public func i32(v: Int32): Unit {
         var x = Int64(v)
@@ -85,8 +111,9 @@ public class ByteBuf {
 
     public func section(id: UInt8, body: ByteBuf): Unit {
         if (body.size() == 0) { return }
+        let length = checkedU32(body.size())
         byte(id)
-        u32(body.size())
+        u32(length)
         bytes(body.toArray())
     }
 
@@ -98,6 +125,7 @@ public class WasmFuncBuilder {
     public let paramCount: UInt32
     public let localTypes = ArrayList<UInt8>()
     public let code = ByteBuf()
+    var usesTable = false
 
     public init(typeIdx: UInt32, paramCount: UInt32) {
         this.typeIdx = typeIdx
@@ -105,7 +133,7 @@ public class WasmFuncBuilder {
     }
 
     public func addLocal(ty: UInt8): UInt32 {
-        let idx = paramCount + UInt32(localTypes.size)
+        let idx = nextIndex(Int64(paramCount) + localTypes.size)
         localTypes.add(ty)
         return idx
     }
@@ -128,6 +156,7 @@ public class WasmFuncBuilder {
     public func returnOp(): Unit { code.byte(0x0Fu8) }
     public func call(funcIdx: UInt32): Unit { code.byte(0x10u8); code.u32(funcIdx) }
     public func callIndirect(typeIdx: UInt32, tableIdx!: UInt32 = 0u32): Unit {
+        usesTable = true
         code.byte(0x11u8); code.u32(typeIdx); code.u32(tableIdx)
     }
     public func returnCall(funcIdx: UInt32): Unit { code.byte(0x12u8); code.u32(funcIdx) }
@@ -172,6 +201,8 @@ public class WasmFuncBuilder {
     public func op(b: UInt8): Unit { code.byte(b) }
 
     public func encode(): Array<UInt8> {
+        // localTypes is public. Bound the total again before counting any run.
+        checkedU32(Int64(paramCount) + localTypes.size)
         let body = ByteBuf()
         // Run-length encode locals
         let groups = ArrayList<(UInt32, UInt8)>()
@@ -261,14 +292,16 @@ public class WasmModuleBuilder {
     public var maxPages: UInt32 = 1024u32
 
     public func internType(params: Array<UInt8>, results: Array<UInt8>): UInt32 {
+        checkedU32(params.size)
+        checkedU32(results.size)
         let sb = StringBuilder()
         for (p in params) { sb.append(p.toString()); sb.append(",") }
         sb.append("->")
         for (r in results) { sb.append(r.toString()); sb.append(",") }
         let key = sb.toString()
         if (let Some(idx) <- typeMap.get(key)) { return idx }
-        let idx = UInt32(typeList.size)
-        typeList.add((params, results))
+        let idx = nextIndex(typeList.size)
+        typeList.add((params.clone(), results.clone()))
         typeMap[key] = idx
         return idx
     }
@@ -276,28 +309,37 @@ public class WasmModuleBuilder {
     // All imports must be added before any defined functions.
     public func addImportFunc(moduleName: String, fieldName: String,
         params: Array<UInt8>, results: Array<UInt8>): UInt32 {
+        if (!funcs.isEmpty()) {
+            throw IllegalArgumentException("Wasm imports must precede function definitions")
+        }
+        let idx = nextIndex(imports.size)
         let ty = internType(params, results)
-        let idx = UInt32(imports.size)
         imports.add(WasmImportEntry(moduleName, fieldName, ty))
         return idx
     }
 
     public func addFunc(params: Array<UInt8>, results: Array<UInt8>): (UInt32, WasmFuncBuilder) {
+        let idx = nextIndex(imports.size + funcs.size)
         let ty = internType(params, results)
-        let idx = UInt32(imports.size + funcs.size)
-        let fb = WasmFuncBuilder(ty, UInt32(params.size))
+        let fb = WasmFuncBuilder(ty, checkedU32(params.size))
         funcs.add(fb)
         return (idx, fb)
     }
 
     public func addGlobal(entry: WasmGlobalEntry): UInt32 {
-        let idx = UInt32(globals.size)
+        let idx = nextIndex(globals.size)
         globals.add(entry)
         return idx
     }
 
     public func setGlobalI32(idx: UInt32, value: Int32): Unit {
+        if (Int64(idx) >= globals.size) {
+            throw IllegalArgumentException("Wasm global index out of range: ${idx}")
+        }
         let old = globals[Int64(idx)]
+        if (old.valType != WASM_I32) {
+            throw IllegalArgumentException("Wasm global ${idx} is not i32")
+        }
         globals[Int64(idx)] = WasmGlobalEntry(old.valType, old.mutable, initI32: value)
     }
 
@@ -313,26 +355,52 @@ public class WasmModuleBuilder {
     }
 
     public func addTableFunc(funcIdx: UInt32): UInt32 {
-        let slot = UInt32(tableEntries.size)
+        let slot = nextIndex(tableEntries.size)
         tableEntries.add(funcIdx)
         return slot
     }
 
+    private func alignedOffset(align: UInt32): UInt32 {
+        if (align == 0 || (align & (align - 1)) != 0) {
+            throw IllegalArgumentException("Wasm data alignment must be a positive power of two")
+        }
+        let mask = UInt64(align) - 1
+        let offset = (UInt64(nextDataOffset) + mask) & (!mask)
+        if (offset > UInt64(UInt32.Max)) {
+            throw IllegalArgumentException("Wasm data alignment exceeds memory32")
+        }
+        return UInt32(offset)
+    }
+
     public func addData(bytes: Array<UInt8>, align!: UInt32 = 8u32): UInt32 {
-        let mask = align - 1u32
-        let off = (nextDataOffset + mask) & (!mask)
+        let off = alignedOffset(align)
         if (!bytes.isEmpty()) {
+            let endOffset = UInt64(off) + UInt64(bytes.size)
+            if (endOffset > UInt64(UInt32.Max)) {
+                throw IllegalArgumentException("Wasm data end exceeds memory32")
+            }
             dataSegments.add(WasmDataSegment(off, bytes))
-            nextDataOffset = off + UInt32(bytes.size)
+            nextDataOffset = UInt32(endOffset)
         }
         return off
     }
 
-    public func currentDataEnd(): UInt32 {
-        return (nextDataOffset + 15u32) & (!15u32)
+    public func currentDataEnd(): UInt32 { alignedOffset(16) }
+
+    private func memoryMinimum(): UInt32 {
+        // Segments are appended in address order. The last exclusive end
+        // must fit before any code (including the allocator) can run.
+        let pages = if (dataSegments.isEmpty()) { 0u32 }
+            else { UInt32((UInt64(nextDataOffset) + 65535) / 65536) }
+        let minimum = max(initialPages, pages)
+        if (minimum > maxPages || maxPages > 65536) {
+            throw IllegalArgumentException("Invalid memory32 limits: minimum ${minimum}, maximum ${maxPages}")
+        }
+        return minimum
     }
 
     public func finish(): Array<UInt8> {
+        let minimum = memoryMinimum()
         let out = ByteBuf()
         // Magic + version 1
         out.bytes([0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8])
@@ -373,7 +441,7 @@ public class WasmModuleBuilder {
         }
 
         // 4: Table section (indirect call table)
-        if (!tableEntries.isEmpty()) {
+        if (!tableEntries.isEmpty() || funcs.any({ f => f.usesTable })) {
             let s = ByteBuf()
             s.u32(1u32)
             s.byte(WASM_FUNCREF)
@@ -386,7 +454,7 @@ public class WasmModuleBuilder {
         let memSec = ByteBuf()
         memSec.u32(1u32)
         memSec.byte(0x01u8) // min + max
-        memSec.u32(initialPages)
+        memSec.u32(minimum)
         memSec.u32(maxPages)
         out.section(5u8, memSec)
 
@@ -448,7 +516,7 @@ public class WasmModuleBuilder {
             s.u32(dataSegments.size)
             for (seg in dataSegments) {
                 s.byte(0x00u8) // active memory 0
-                s.byte(0x41u8); s.i32(Int32(seg.offset)); s.byte(0x0Bu8)
+                s.byte(0x41u8); s.i32(i32Bits(seg.offset)); s.byte(0x0Bu8)
                 s.u32(seg.bytes.size)
                 s.bytes(seg.bytes)
             }

@@ -377,7 +377,17 @@ WebAssembly.instantiate(wasm, { cj: {
   const assert = require('assert').strict;
   const e = instance.exports;
   const trap = action => assert.throws(action, WebAssembly.RuntimeError);
-  if (mode === 'native') {
+  if (mode === 'data') {
+    assert.equal(e.memory.buffer.byteLength, 17 * 65536);
+    assert.equal(new Uint8Array(e.memory.buffer)[16 * 65536], 42);
+    process.stdout.write('ok');
+  } else if (mode === 'signature') {
+    assert.equal(e.identity(42), 42);
+    process.stdout.write('ok');
+  } else if (mode === 'emptyTable') {
+    trap(() => e.invoke(0));
+    process.stdout.write('ok');
+  } else if (mode === 'native') {
     const view = new DataView(e.memory.buffer);
     assert.equal(e.signed(-1), -1n);
     assert.equal(e.unsigned(-1), 4294967295n);
@@ -565,6 +575,138 @@ WebAssembly.instantiate(wasm, { cj: {
 
 @Test
 class WasmBinaryTest {
+    @TestCase
+    func activeDataFitsAtInstantiation(): Unit {
+        let mod = WasmModuleBuilder()
+        mod.addExport("memory", WASM_EXPORT_MEMORY, 0)
+        mod.addData(Array<UInt8>(1047553, repeat: 42))
+        runProbe(mod.finish(), "data", "ok")
+        mod.maxPages = 16
+        let _ = @ExpectThrows[IllegalArgumentException](mod.finish())
+    }
+
+    @TestCase
+    func rejectsInvalidMemoryLimits(): Unit {
+        let mod = WasmModuleBuilder()
+        mod.initialPages = 1
+        mod.maxPages = 0
+        let _ = @ExpectThrows[IllegalArgumentException](mod.finish())
+        mod.maxPages = 65537
+        let _ = @ExpectThrows[IllegalArgumentException](mod.finish())
+        mod.maxPages = 65536
+        @Expect(!mod.finish().isEmpty())
+    }
+
+    @TestCase
+    func dataRequiresPowerOfTwoAlignment(): Unit {
+        let mod = WasmModuleBuilder()
+        let _ = @ExpectThrows[IllegalArgumentException](mod.addData([1], align: 3))
+        let _ = @ExpectThrows[IllegalArgumentException](mod.addData([1], align: 0))
+        @Expect(mod.addData([1], align: 1), 1024u32)
+        @Expect(mod.addData([1], align: 8), 1032u32)
+    }
+
+    @TestCase
+    func rejectsDataPaddingAndEndOverflowWithoutMovingCursor(): Unit {
+        let mod = WasmModuleBuilder()
+        // Sparse alignments place the cursor at 0xfffffff1 with only 28 bytes.
+        var alignment = 0x80000000u32
+        while (alignment >= 16) {
+            mod.addData([1], align: alignment)
+            alignment >>= 1
+        }
+        let _ = @ExpectThrows[IllegalArgumentException](mod.currentDataEnd())
+        let _ = @ExpectThrows[IllegalArgumentException](mod.addData([1], align: 16))
+        let _ = @ExpectThrows[IllegalArgumentException](mod.addData(Array<UInt8>(15, repeat: 0), align: 1))
+        @Expect(mod.addData([1], align: 1), 0xfffffff1u32)
+    }
+
+    @TestCase
+    func highMemory32AddressesAreI32BitPatterns(): Unit {
+        let mod = WasmModuleBuilder()
+        mod.maxPages = 65536
+        let rt = WasmRuntime(mod)
+        let _ = rt.gHeapPtr
+        @Expect(mod.addData([42], align: 0x80000000), 0x80000000u32)
+        func fits(action: () -> Unit): Bool {
+            try { action(); true } catch (_: OverflowException) { false }
+        }
+        @Expect(fits({ => rt.finalizeHeapBase() }))
+        @Expect(fits({ =>
+            let bytes = mod.finish()
+            // i32.const 0x80000000, end, one byte of data
+            let suffix: Array<UInt8> = [0x41, 0x80, 0x80, 0x80, 0x80, 0x78, 0x0b, 1, 42]
+            @Expect(bytes[bytes.size - suffix.size..], suffix)
+        }))
+        @Expect(fits({ => let _ = rt.fnPrintlnBool }))
+        @Expect(fits({ => let _ = rt.fnPrintlnF64 }))
+        @Expect(fits({ => let _ = rt.fnPanicDefault }))
+    }
+
+    @TestCase
+    func rejectsUnrepresentableLengthsBeforeWriting(): Unit {
+        let buf = ByteBuf()
+        let _ = @ExpectThrows[IllegalArgumentException](buf.u32(-1i64))
+        let _ = @ExpectThrows[IllegalArgumentException](buf.u32(4294967296i64))
+        @Expect(buf.size(), 0)
+        buf.u32(Int64(UInt32.Max))
+        @Expect(buf.size(), 5)
+    }
+
+    @TestCase
+    func localCountIncludesParameters(): Unit {
+        let f = WasmFuncBuilder(0, UInt32.Max - 1)
+        @Expect(f.addLocal(WASM_I32), UInt32.Max - 1)
+        let _ = @ExpectThrows[IllegalArgumentException](f.addLocal(WASM_I32))
+        @Expect(f.localTypes.size, 1)
+        // Direct edits to the local list must also be checked at encode time.
+        f.localTypes.add(WASM_I32)
+        let _ = @ExpectThrows[IllegalArgumentException](f.encode())
+    }
+
+    @TestCase
+    func rejectsLateImportsBeforeInterningTheirTypes(): Unit {
+        let mod = WasmModuleBuilder()
+        @Expect(mod.addFunc([], [])[0], 0u32)
+        let _ = @ExpectThrows[IllegalArgumentException](mod.addImportFunc("cj", "late", [WASM_I64], []))
+        @Expect(mod.internType([WASM_I32], []), 1u32)
+        @Expect(mod.addFunc([], [])[0], 1u32)
+    }
+
+    @TestCase
+    func globalReplacementChecksIndexAndType(): Unit {
+        let mod = WasmModuleBuilder()
+        let _ = @ExpectThrows[IllegalArgumentException](mod.setGlobalI32(0, 1))
+        let idx = mod.addGlobal(WasmGlobalEntry(WASM_I64, true, initI64: 7))
+        let before = mod.finish()
+        let _ = @ExpectThrows[IllegalArgumentException](mod.setGlobalI32(idx, 1))
+        @Expect(mod.finish(), before)
+    }
+
+    @TestCase
+    func internedSignatureOwnsBothArrays(): Unit {
+        let mod = WasmModuleBuilder()
+        let params = [WASM_I32]
+        let results = [WASM_I32]
+        let (idx, f) = mod.addFunc(params, results)
+        params[0] = WASM_I64
+        results[0] = WASM_I64
+        f.localGet(0)
+        mod.addExport("identity", WASM_EXPORT_FUNC, idx)
+        runProbe(mod.finish(), "signature", "ok")
+    }
+
+    @TestCase
+    func indirectCallWithoutStaticTargetsHasAnEmptyTable(): Unit {
+        let mod = WasmModuleBuilder()
+        let ty = mod.internType([], [])
+        let (idx, f) = mod.addFunc([WASM_I32], [])
+        f.localGet(0)
+        f.callIndirect(ty)
+        mod.addExport("invoke", WASM_EXPORT_FUNC, idx)
+        runProbe(mod.finish(), "emptyTable", "ok")
+    }
+
     @TestCase
     func emitsValidHeaderAndExportedAddFunction(): Unit {
         let mod = WasmModuleBuilder()
@@ -963,5 +1105,68 @@ function sectionIds(buf) {
         } finally {
             remove(root, recursive: true)
         }
+    }
+}
+
+@Test
+class WasmLookupTest {
+    @TestCase
+    func missingSuccessorCannotAliasEntry(): Unit {
+        let body = ChirFuncArena(ChirTypeArena())
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        let missing = body.CreateBlock(group)
+        let indices = HashMap<BlockId, Int32>()
+        indices[entry] = 0
+        @Expect(blockTargetIndex(body, body.ReadBlock(entry).value, indices), 0i32)
+        let err = @ExpectThrows[IllegalArgumentException](blockTargetIndex(body, body.ReadBlock(missing).value, indices))
+        @Expect((err?.message ?? "").contains("successor"))
+    }
+
+    private func emitProbe(extraParam!: Bool = false, occupySlot!: Bool = false): WasmEmitResult {
+        let types = ChirTypeArena()
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern("probe")
+        fn.signature = types.GetFuncTy([], types.GetUnitTy())
+        fn.defined = true
+        let id = types.AddFunction(fn)
+        let body = ChirFuncArena(types, functionId: id)
+        let root = body.CreateGroup()
+        let entry = body.CreateBlock(root)
+        body.SetRootGroup(root)
+        body.SetGroupEntry(root, entry)
+        if (extraParam) {
+            body.SetGroupParameters(root, [body.CreateValue(ARENA_PARAMETER, types.GetInt32Ty(), meta: 0)])
+        } else {
+            func materialize(fid: FuncId): Unit {
+                let value = body.CreateValue(ARENA_FUNCTION, fn.signature, meta: fid)
+                body.AppendExpr(entry, ExprKind.CONSTANT, [value], result: body.CreateValue(ARENA_LOCAL, fn.signature))
+            }
+            if (occupySlot) { materialize(id) }
+            var decl = FuncSlot()
+            decl.name = types.strings.Intern("external")
+            decl.signature = fn.signature
+            materialize(types.AddFunction(decl))
+        }
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        EmitChirWirePackageToWasm(ChirArenaWirePackage("probe", types, [body]))
+    }
+
+    @TestCase
+    func missingFunctionCannotAliasTableSlotZero(): Unit {
+        for (occupied in [false, true]) {
+            let result = emitProbe(occupySlot: occupied)
+            @Expect(!result.ok)
+            @Expect(result.wasmBytes.isEmpty())
+            @Expect(String.join(result.diagnostics).contains("function table"))
+        }
+    }
+
+    @TestCase
+    func rootArityMustMatchSignature(): Unit {
+        let result = emitProbe(extraParam: true)
+        @Expect(!result.ok)
+        @Expect(result.wasmBytes.isEmpty())
+        @Expect(String.join(result.diagnostics).contains("arity"))
     }
 }

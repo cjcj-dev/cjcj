@@ -268,7 +268,7 @@ public class WasmRuntime {
     public func finalizeHeapBase(): Unit {
         if (let Some(heapGlobal) <- _gHeapPtr) {
             let base = mod.currentDataEnd()
-            mod.setGlobalI32(heapGlobal, Int32(if (base < 4096u32) { 4096u32 } else { base }))
+            mod.setGlobalI32(heapGlobal, i32Bits(max(base, 4096u32)))
         }
     }
 }
@@ -404,7 +404,7 @@ private func emitStrPrint(mod: WasmModuleBuilder, impPrint: UInt32): UInt32 {
 private func emitStrPrintln(mod: WasmModuleBuilder, fnStrPrint: UInt32, impPrint: UInt32, dataNewline: UInt32): UInt32 {
     let (idx, f) = mod.addFunc([WASM_I32], [])
     f.localGet(0u32); f.i32Const(1); f.call(fnStrPrint)
-    f.i32Const(Int32(dataNewline)); f.i32Const(1); f.i32Const(1); f.call(impPrint)
+    f.i32Const(i32Bits(dataNewline)); f.i32Const(1); f.i32Const(1); f.call(impPrint)
     return idx
 }
 
@@ -588,9 +588,9 @@ private func emitBoolToStr(mod: WasmModuleBuilder, fnStrNew: UInt32, dataTrue: U
     let (idx, f) = mod.addFunc([WASM_I32], [WASM_I32])
     f.localGet(0u32)
     f.ifOp(bt: WASM_I32)
-    f.i32Const(Int32(dataTrue)); f.i32Const(4); f.call(fnStrNew)
+    f.i32Const(i32Bits(dataTrue)); f.i32Const(4); f.call(fnStrNew)
     f.elseOp()
-    f.i32Const(Int32(dataFalse)); f.i32Const(5); f.call(fnStrNew)
+    f.i32Const(i32Bits(dataFalse)); f.i32Const(5); f.call(fnStrNew)
     f.end()
     return idx
 }
@@ -622,17 +622,17 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     // NaN check: v != v
     f.localGet(pV); f.localGet(pV); f.op(0x62u8) // f64.ne
     f.ifOp()
-    f.i32Const(Int32(dataNaN)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
+    f.i32Const(i32Bits(dataNaN)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
     f.end()
 
     // Inf checks
     f.localGet(pV); f.f64ConstBits(0x7FF0000000000000u64); f.op(0x61u8)
     f.ifOp()
-    f.i32Const(Int32(dataInf)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
+    f.i32Const(i32Bits(dataInf)); f.i32Const(3); f.call(fnStrNew); f.returnOp()
     f.end()
     f.localGet(pV); f.f64ConstBits(0xFFF0000000000000u64); f.op(0x61u8)
     f.ifOp()
-    f.i32Const(Int32(dataNegInf)); f.i32Const(4); f.call(fnStrNew); f.returnOp()
+    f.i32Const(i32Bits(dataNegInf)); f.i32Const(4); f.call(fnStrNew); f.returnOp()
     f.end()
 
     f.localGet(pV); f.f64Const(0.0); f.op(0x63u8) // lt
@@ -964,7 +964,7 @@ private func emitPrintlnWrapped(mod: WasmModuleBuilder, fnToStr: UInt32, fnStrPr
 
 private func emitPanicWithMsg(mod: WasmModuleBuilder, impPanic: UInt32, dataMsg: UInt32, msgLen: Int32): UInt32 {
     let (idx, f) = mod.addFunc([], [])
-    f.i32Const(Int32(dataMsg)); f.i32Const(msgLen); f.call(impPanic)
+    f.i32Const(i32Bits(dataMsg)); f.i32Const(msgLen); f.call(impPanic)
     f.unreachable()
     return idx
 }
