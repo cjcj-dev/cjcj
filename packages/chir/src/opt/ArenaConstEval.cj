@@ -26,10 +26,10 @@ public class ArenaConstEval {
     private let is32BitPointer: Bool
 
     public init(diag: BasicDiagnosticEngine, opts!: GlobalOptions = GlobalOptions(),
-        is32BitPointer!: Bool = sizeOf<IntNative>() == 4) {
+        is32BitPointer!: Option<Bool> = None) {
         this.diag = diag
         this.opts = opts
-        this.is32BitPointer = is32BitPointer
+        this.is32BitPointer = is32BitPointer ?? opts.target.Is32BitPointer()
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,

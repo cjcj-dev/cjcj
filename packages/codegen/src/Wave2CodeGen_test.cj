@@ -3,6 +3,7 @@ package cjcj::codegen
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{Attribute, ChirArenaPackage, ConstSlot, INVALID_LOCATION}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, OutputMode, TripleInfo, Vendor}
+import cjcj::utils.OverflowStrategy
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -162,6 +163,84 @@ class Wave2CodeGenTest {
             @Expect(ir.contains("wrapper.vararg."), true)
             @Expect(ir.contains("call i32 (i32, ...) %0(i32 %1, i32 %2, i32 %3)"), true)
         } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
+    func byValWithoutExplicitAlignmentMakesNoEightBytePromise(): Unit {
+        for ((arch, os) in [(ArchType.WASM32, OSType.WASI), (ArchType.ARM32, OSType.LINUX)]) {
+            let f = Wave2CodeGenFixture()
+            let record = f.CStruct("Words", [f.c.GetIntNativeTy(), f.c.GetUIntNativeTy()])
+            let module = f.Module(arch, os)
+            try (ir = IRBuilder2(module)) {
+                let storage = module.GetArenaCGType(record).GetLLVMType()
+                let ptr = unsafe { LLVMPointerType(storage, 0u32) }
+                let signature = ir.MakeFunctionType(ptr, ArrayList<LLVMTypeRef>([ptr]))
+                let fn = module.GetOrInsertFunction("byval_default", signature)
+                AddByValAttribute(fn, storage)
+                @Expect(HasAttributeAtIndex(fn, 1u32, "byval"))
+                @Expect(!HasAttributeAtIndex(fn, 1u32, "align"))
+                let _ = EmitAndVerify(module)
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
+    }
+
+    @TestCase
+    func checkedNativeFloatCastsUseTargetIntegerBounds(): Unit {
+        for ((arch, os, width) in [(ArchType.WASM32, OSType.WASI, "32"), (ArchType.ARM32, OSType.LINUX, "32"),
+            (ArchType.ARM64, OSType.DARWIN, "64"), (ArchType.X86_64, OSType.LINUX, "64")]) {
+            let f = Wave2CodeGenFixture()
+            let source = f.c.GetFloat64Ty()
+            let signed = f.c.GetIntNativeTy()
+            let unsigned = f.c.GetUIntNativeTy()
+            let module = f.Module(arch, os)
+            try (ir = IRBuilder2(module)) {
+                let input = module.GetArenaCGType(source).GetLLVMType()
+                for (target in [signed, unsigned]) {
+                    let output = module.GetArenaCGType(target).GetLLVMType()
+                    let signature = ir.MakeFunctionType(output, ArrayList<LLVMTypeRef>([input]))
+                    let fn = module.GetOrInsertFunction("cast_" + target.ToString(), signature)
+                    ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                    let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, source, target, output,
+                        overflowStrategy: OverflowStrategy.THROWING)
+                    ir.CreateRet(result)
+                }
+                let llvm = EmitAndVerify(module)
+                @Expect(llvm.contains("fptosi double"))
+                @Expect(llvm.contains("fptoui double"))
+                @Expect(llvm.contains(" to i" + width))
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
+    }
+
+    @TestCase
+    func globalStorageAlignmentIncludesTheValueABI(): Unit {
+        for ((arch, os) in [(ArchType.WASM32, OSType.WASI), (ArchType.ARM32, OSType.LINUX),
+            (ArchType.X86_64, OSType.LINUX)]) {
+            let f = Wave2CodeGenFixture()
+            let globals = ArrayList<ArenaGlobal>()
+            for (ty in [f.c.GetIntNativeTy(), f.c.GetUIntNativeTy(), f.c.GetInt64Ty()]) {
+                let gv = f.c.CreateGlobalVar(f.c.GetRefTy(ty), "g_" + ty.ToString(), packageName: f.pkg.name)
+                var cs = ConstSlot()
+                cs.kind = 2u8
+                cs.typeId = ty.id
+                cs.bits = 42u64
+                var row = gv.row
+                row.initializerKind = 1u8
+                row.initializer = f.pkg.typeArena.InternConstant(cs)
+                f.pkg.typeArena.SetGlobal(gv.id, row)
+                globals.add(gv)
+            }
+            let module = f.Module(arch, os)
+            try {
+                EmitGlobalVariableIR(module, globals, 1)
+                let _ = EmitAndVerify(module)
+                for (gv in globals) {
+                    let raw = module.GetOrInsertGlobalVariable(gv).GetRawValue()
+                    let storage = unsafe { LLVMGlobalGetValueType(raw) }
+                    @Expect(unsafe { LLVMGetAlignment(raw) }, module.GetABITypeAlignment(storage))
+                }
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
     }
 
     @TestCase

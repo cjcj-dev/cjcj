@@ -3,7 +3,6 @@ package cjcj::codegen
 import cjcj::chir.*
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, InternalError, OverflowStrategy}
-import cjcj::option.ArchType
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
@@ -36,29 +35,8 @@ private let G_FLOAT2INT_BOUND_MAP: HashMap<String, (UInt64, UInt64)> = { =>
     bounds
 }()
 
-private func StringIntX(archType: ArchType, intTy: ArenaTypeRef): String {
-    if (archType == ArchType.X86_64 || archType == ArchType.AARCH64) {
-        if (intTy.IsIntNative()) {
-            return "Int64"
-        } else if (intTy.IsUIntNative()) {
-            return "UInt64"
-        }
-        return TypeKindName(intTy.kind)
-    } else if ((archType == ArchType.ARM32 || archType == ArchType.WASM32)) {
-        if (intTy.IsIntNative()) {
-            return "Int32"
-        } else if (intTy.IsUIntNative()) {
-            return "UInt32"
-        }
-        return TypeKindName(intTy.kind)
-    }
-    CJC_ASSERT_WITH_MSG(false, "Unsupported ArchType.")
-    return TypeKindName(intTy.kind)
-}
-
 private func GetFloat2IntBound(irBuilder: IRBuilder2, sourceTy: ArenaTypeRef, targetTy: ArenaTypeRef): (UInt64, UInt64) {
-    let archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType()
-    let key = TypeKindName(sourceTy.kind) + StringIntX(archType, targetTy)
+    let key = TypeKindName(sourceTy.kind) + TypeKindName(irBuilder.GetTypeKindFromType(targetTy))
     if (let Some(bounds) <- G_FLOAT2INT_BOUND_MAP.get(key)) {
         return bounds
     }
@@ -774,7 +752,6 @@ private func NeedsIntToUIntConversion(irBuilder: IRBuilder2, sourceTy: ArenaType
         case TypeKind.TYPE_INT16 => TypeKindIndex(targetTyKind) >= TypeKindIndex(TypeKind.TYPE_UINT16)
         case TypeKind.TYPE_INT32 => TypeKindIndex(targetTyKind) >= TypeKindIndex(TypeKind.TYPE_UINT32)
         case TypeKind.TYPE_INT64 => TypeKindIndex(targetTyKind) >= TypeKindIndex(TypeKind.TYPE_UINT64)
-        case TypeKind.TYPE_INT_NATIVE => TypeKindIndex(targetTyKind) >= TypeKindIndex(TypeKind.TYPE_UINT64)
         case _ => true
     }
 }

@@ -396,7 +396,9 @@ private class ChirWasmEmitter {
             if (mres.isEmpty()) {
                 wf.i64Const(0)
             } else if (mres[0] == WASM_I32) {
-                wf.op(0xACu8) // i64.extend_i32_s
+                let signature = types.ReadType(mrow.signature)
+                let result = types.TypeArgument(mrow.signature, signature.argLen - 1u32)
+                wf.op(if (isUnsignedInt(result)) { 0xADu8 } else { 0xACu8 })
             } else if (mres[0] == WASM_F64) {
                 wf.op(0xB0u8)
             } else if (mres[0] == WASM_F32) {
@@ -501,6 +503,11 @@ private class ChirWasmEmitter {
         return Int32(v)
     }
 
+    @OverflowWrapping
+    private func i32Bits(v: UInt32): Int32 {
+        return Int32(v)
+    }
+
     private func intBoundsI64(id: ChirTypeId): (Int64, Int64) {
         match (typeKind(id)) {
             case TypeKind.TYPE_INT8 => (-128, 127)
@@ -574,9 +581,9 @@ private class ChirWasmEmitter {
         cf.end()
 
         let sz = byteSizeOf(aggTy)
-        cf.i32Const(Int32(sz)); cf.call(rt.fnAlloc); cf.localTee(lDst)
+        cf.i32Const(i32Bits(sz)); cf.call(rt.fnAlloc); cf.localTee(lDst)
         cf.localGet(pSrc)
-        cf.i32Const(Int32(sz))
+        cf.i32Const(i32Bits(sz))
         cf.memoryCopy()
 
         let row = types.ReadType(aggTy)
@@ -608,7 +615,7 @@ private class ChirWasmEmitter {
                 }
             case TypeKind.TYPE_VARRAY =>
                 let elem = if (row.argLen > 0u32) { types.TypeArgument(aggTy, 0u32) } else { ARENA_INVALID_ID }
-                if (isAggregateValueType(elem) && row.auxBits > 0u64) {
+                if (isAggregateValueType(elem) && sz != 0u32) {
                     let childClone = getOrEmitCloneFunc(elem)
                     let lIdx = cf.addLocal(WASM_I32)
                     let lAddr = cf.addLocal(WASM_I32)
@@ -673,7 +680,7 @@ private class ChirWasmEmitter {
         f.op(0x45u8) // i32.eqz
         f.ifOp()
         f.localGet(lSlot)
-        f.i32Const(Int32(byteSizeOf(aggTy)))
+        f.i32Const(i32Bits(byteSizeOf(aggTy)))
         f.call(rt.fnAlloc)
         f.localTee(lPtr)
         f.i32Store()
@@ -871,7 +878,12 @@ private class ChirWasmEmitter {
             case TypeKind.TYPE_BOXTYPE => 16u32
             case TypeKind.TYPE_VARRAY =>
                 let elem = if (row.argLen > 0u32) { types.TypeArgument(id, 0u32) } else { ARENA_INVALID_ID }
-                return UInt32(row.auxBits) * fieldStorageSize(elem)
+                let stride = fieldStorageSize(elem)
+                if (row.auxBits > UInt64(UInt32.Max / stride)) {
+                    errors.add("VArray layout exceeds wasm32 address space")
+                    return 0u32
+                }
+                return UInt32(row.auxBits) * stride
             case _ => scalarByteSize(id)
         }
     }
@@ -972,7 +984,12 @@ private class ChirWasmEmitter {
                 return (off, ARENA_INVALID_ID)
             case TypeKind.TYPE_VARRAY =>
                 let elem = if (row.argLen > 0u32) { types.TypeArgument(baseTy, 0u32) } else { ARENA_INVALID_ID }
-                return (UInt32(idx) * fieldStorageSize(elem), elem)
+                let stride = fieldStorageSize(elem)
+                if (idx < 0 || idx > Int64(UInt32.Max / stride)) {
+                    errors.add("VArray offset exceeds wasm32 address space")
+                    return (0u32, elem)
+                }
+                return (UInt32(idx) * stride, elem)
             case _ =>
                 return (UInt32(idx * 8), ARENA_INVALID_ID)
         }
@@ -1147,8 +1164,8 @@ private class ChirWasmEmitter {
             case 5u8 => // STRING
                 let strVal = types.ReadString(UInt32(c.bits))
                 let (off, len) = internStringData(strVal)
-                f.i32Const(Int32(off))
-                f.i32Const(Int32(len))
+                f.i32Const(i32Bits(off))
+                f.i32Const(i32Bits(len))
                 f.call(rt.fnStrNew)
             case _ => // UNIT / other
                 f.i32Const(0)
@@ -1358,7 +1375,7 @@ private class ChirWasmEmitter {
             case ExprKind.ALLOCATE =>
                 let allocTy = UInt32(body.WordAt(body.Payload(eid), 0u32))
                 let sz = byteSizeOf(allocTy)
-                f.i32Const(Int32(sz))
+                f.i32Const(i32Bits(sz))
                 f.call(rt.fnAlloc)
                 // If allocating a class, stamp its typeId in offset 0
                 let arow = types.ReadType(allocTy)
@@ -1412,7 +1429,7 @@ private class ChirWasmEmitter {
                     f.localSet(lCloned)
                     emitVal(dstId)
                     f.localGet(lCloned)
-                    f.i32Const(Int32(sz))
+                    f.i32Const(i32Bits(sz))
                     f.memoryCopy()
                 } else {
                     emitVal(dstId)
@@ -1432,7 +1449,7 @@ private class ChirWasmEmitter {
                     let idx = Int64(body.WordAt(payload, i))
                     let (off, fty) = fieldOffsetAndType(curTy, idx)
                     if (off != 0u32) {
-                        f.i32Const(Int32(off)); f.op(0x6Au8)
+                        f.i32Const(i32Bits(off)); f.op(0x6Au8)
                     }
                     if (isAggregateValueType(fty)) {
                         emitDerefOrInitAggregateSlot(f, fty)
@@ -1451,7 +1468,7 @@ private class ChirWasmEmitter {
                     let idx = Int64(body.WordAt(payload, i))
                     let (off, fty) = fieldOffsetAndType(curTy, idx)
                     if (off != 0u32) {
-                        f.i32Const(Int32(off)); f.op(0x6Au8)
+                        f.i32Const(i32Bits(off)); f.op(0x6Au8)
                     }
                     if (i + 1u32 < payload.len && isAggregateValueType(fty)) {
                         emitDerefOrInitAggregateSlot(f, fty)
@@ -1479,7 +1496,7 @@ private class ChirWasmEmitter {
                     let idx = Int64(body.WordAt(payload, i))
                     let (off, fty) = fieldOffsetAndType(curTy, idx)
                     if (off != 0u32) {
-                        f.i32Const(Int32(off)); f.op(0x6Au8)
+                        f.i32Const(i32Bits(off)); f.op(0x6Au8)
                     }
                     if (i + 1u32 < payload.len) {
                         f.i32Load()
@@ -1497,7 +1514,7 @@ private class ChirWasmEmitter {
                 let nOps = body.OperandCount(eid)
                 let sz = byteSizeOf(resTy)
                 let lPtr = f.addLocal(WASM_I32)
-                f.i32Const(Int32(sz)); f.call(rt.fnAlloc); f.localSet(lPtr)
+                f.i32Const(i32Bits(sz)); f.call(rt.fnAlloc); f.localSet(lPtr)
                 // For Enum constructors (TUPLE with result type Enum), operand 0 is the tag
                 if (typeKind(resTy) == TypeKind.TYPE_ENUM) {
                     for (i in 0..nOps) {
@@ -1674,7 +1691,10 @@ private class ChirWasmEmitter {
                 let elemTy = UInt32(body.WordAt(body.Payload(eid), 0u32))
                 let lenId = body.Operand(eid, 0u32)
                 emitVal(lenId)
-                if (wasmValType(body.ReadValue(lenId).typeId) == WASM_I32) { f.op(0xACu8) }
+                let lenTy = body.ReadValue(lenId).typeId
+                if (wasmValType(lenTy) == WASM_I32) {
+                    f.op(if (isSignedInt(lenTy)) { 0xACu8 } else { 0xADu8 })
+                }
                 f.i32Const(Int32(fieldStorageSize(elemTy)))
                 f.call(rt.fnRawArrayNew)
                 setRes()
@@ -1710,11 +1730,15 @@ private class ChirWasmEmitter {
                 let lIdx = f.addLocal(WASM_I32)
                 emitVal(arrId); f.localSet(lArr)
                 emitVal(lenId)
-                if (wasmValType(body.ReadValue(lenId).typeId) == WASM_I64) { f.op(0xA7u8) }
+                if (wasmValType(body.ReadValue(lenId).typeId) == WASM_I64) {
+                    f.i64Const(0xFFFFFFFF); f.op(0x56u8) // i64.gt_u
+                    f.ifOp(); f.unreachable(); f.end()
+                    emitVal(lenId); f.op(0xA7u8)
+                }
                 f.localSet(lLen)
                 f.i32Const(0); f.localSet(lIdx)
                 f.block(); f.loop()
-                f.localGet(lIdx); f.localGet(lLen); f.op(0x4Eu8); f.brIf(1u32)
+                f.localGet(lIdx); f.localGet(lLen); f.op(0x4Fu8); f.brIf(1u32) // i32.ge_u
                 f.localGet(lArr); f.i32Const(8); f.op(0x6Au8)
                 f.localGet(lIdx); f.i32Const(Int32(elemSz)); f.op(0x6Cu8); f.op(0x6Au8)
                 emitVal(valId)
@@ -2708,6 +2732,9 @@ private class ChirWasmEmitter {
         if ((fname.startsWith("_CNatXi") || fname.startsWith("_CNatXs") || fname.startsWith("_CNatXa") || fname.startsWith("_CNatXq")) && fname.contains("8toStringHv")) {
             emitVal(body.Operand(eid, 1u32)); f.op(0xACu8); f.call(rt.fnI64ToStr); setRes(); return
         }
+        if (fname.startsWith("_CNatXr") && fname.contains("8toStringHv")) {
+            emitVal(body.Operand(eid, 1u32)); f.op(0xADu8); f.call(rt.fnU64ToStr); setRes(); return
+        }
         if (fname.startsWith("_CNatXm") && fname.contains("8toStringHv")) {
             emitVal(body.Operand(eid, 1u32)); f.call(rt.fnU64ToStr); setRes(); return
         }
@@ -2851,7 +2878,7 @@ private class ChirWasmEmitter {
             case IntrinsicKind.ARRAY_SIZE =>
                 emitVal(body.Operand(eid, 0u32))
                 f.i32Load(offset: 0u32)
-                f.op(0xACu8) // i64.extend_i32_s
+                f.op(0xADu8) // The raw array header stores an unsigned 32-bit length.
                 setRes()
             case IntrinsicKind.ARRAY_GET =>
                 let arrId = body.Operand(eid, 0u32)

@@ -15,7 +15,9 @@ private func BuildRuntimeProbe(): Array<UInt8> {
     mod.addExport("alloc", WASM_EXPORT_FUNC, rt.fnAlloc)
     mod.addExport("rawArrayNew", WASM_EXPORT_FUNC, rt.fnRawArrayNew)
     mod.addExport("strNew", WASM_EXPORT_FUNC, rt.fnStrNew)
+    mod.addExport("equal", WASM_EXPORT_FUNC, rt.fnStrEq)
     mod.addExport("concat", WASM_EXPORT_FUNC, rt.fnStrConcat)
+    mod.addExport("initBuilder", WASM_EXPORT_FUNC, rt.fnSbInit)
     mod.addExport("append", WASM_EXPORT_FUNC, rt.fnSbAppendStr)
     mod.addExport("memory", WASM_EXPORT_MEMORY, 0u32)
     rt.finalizeHeapBase()
@@ -265,12 +267,15 @@ private func BuildAbsProbe(): WasmEmitResult {
     EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
 }
 
-private func BuildLoweringProbe(unsupported!: String = ""): WasmEmitResult {
+private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = false,
+    nativeFormat!: Bool = false,
+    vectorLength!: Option<UInt64> = None, vectorIndex!: Option<UInt64> = None): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "lowering")
     let exports = HashMap<String, String>()
     func define(name: String, inputs: Array<ChirTypeId>, output: ChirTypeId,
-        external!: String = "", strategy!: UInt64 = 0u64, op!: ExprKind = ExprKind.NUMERIC_CAST): Unit {
+        external!: String = "", strategy!: UInt64 = 0u64, op!: ExprKind = ExprKind.NUMERIC_CAST,
+        payload!: Option<Array<UInt64>> = None): Unit {
         var fn = FuncSlot()
         fn.name = types.strings.Intern(name)
         fn.sourceName = fn.name
@@ -286,7 +291,7 @@ private func BuildLoweringProbe(unsupported!: String = ""): WasmEmitResult {
         let result = body.CreateValue(ARENA_LOCAL, output)
         body.SetGroupParameters(group, params, returnValue: result)
         if (external.isEmpty()) {
-            body.AppendExpr(entry, op, params, result: result, payload: [strategy])
+            body.AppendExpr(entry, op, params, result: result, payload: payload ?? [strategy])
         } else {
             var imported = FuncSlot()
             imported.name = types.strings.Intern(external)
@@ -308,7 +313,28 @@ private func BuildLoweringProbe(unsupported!: String = ""): WasmEmitResult {
     let ptr = types.GetInt32Ty()
     let len = types.GetInt64Ty()
     let half = types.GetFloat16Ty()
-    if (!unsupported.isEmpty()) {
+    if (let Some(count) <- vectorLength) {
+        let vector = types.GetVArrayTy(types.GetUIntNativeTy(), count)
+        if (let Some(index) <- vectorIndex) {
+            define("field", [vector], types.GetUIntNativeTy(), op: ExprKind.FIELD, payload: [index])
+        } else {
+            define("vector", [], types.GetRefTy(vector), op: ExprKind.ALLOCATE, payload: [UInt64(vector)])
+        }
+    } else if (nativeSizes) {
+        let byte = types.GetUInt8Ty()
+        let raw = types.GetRefTy(types.GetRawArrayTy(byte, 1))
+        let native = types.GetUIntNativeTy()
+        define("size", [raw], len, op: ExprKind.INTRINSIC,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SIZE))])
+        define("allocate", [native], raw, op: ExprKind.RAW_ARRAY_ALLOCATE, payload: [UInt64(byte)])
+        define("fill", [raw, len, byte], types.GetUnitTy(), op: ExprKind.RAW_ARRAY_INIT_BY_VALUE,
+            payload: Some(Array<UInt64>()))
+        define("signed", [types.GetIntNativeTy()], len)
+        define("unsigned", [native], len)
+        define("user.main", [native], native, op: ExprKind.BITNOT)
+    } else if (nativeFormat) {
+        define("format", [types.GetUIntNativeTy()], ptr, external: "_CNatXr8toStringHv")
+    } else if (!unsupported.isEmpty()) {
         define("unknown", [ptr], ptr, external: unsupported)
     } else {
         define("addHalf", [half, half], half, op: ExprKind.ADD)
@@ -339,7 +365,30 @@ WebAssembly.instantiate(wasm, { cj: {
   const assert = require('assert').strict;
   const e = instance.exports;
   const trap = action => assert.throws(action, WebAssembly.RuntimeError);
-  if (mode === 'lowering') {
+  if (mode === 'native') {
+    const view = new DataView(e.memory.buffer);
+    assert.equal(e.signed(-1), -1n);
+    assert.equal(e.unsigned(-1), 4294967295n);
+    assert.equal(e.main(), 4294967295n);
+    // local.get 0, i64.extend_i32_u, i32.const 1, call rawArrayNew.
+    assert.ok(wasm.includes(Buffer.from('2000ad410110', 'hex')));
+    const raw = e.allocate(3);
+    e.fill(raw, 3n, 255);
+    assert.deepEqual([...new Uint8Array(e.memory.buffer, raw + 8, 3)], [255, 255, 255]);
+    trap(() => e.fill(raw, 4294967296n, 7));
+    view.setUint32(raw, 0x80000000, true);
+    assert.equal(e.size(raw), 2147483648n);
+    // Exercise the high bit without allocating 2 GiB. The first byte is writable,
+    // and the next iteration must trap at the end of the linear memory.
+    trap(() => e.fill(e.memory.buffer.byteLength - 9, 2147483648n, 7));
+    process.stdout.write('ok');
+  } else if (mode === 'format') {
+    const view = new DataView(e.memory.buffer);
+    const str = e.format(-1);
+    const start = view.getUint32(str, true) + 8 + view.getUint32(str + 4, true);
+    assert.equal(Buffer.from(e.memory.buffer, start, view.getUint32(str + 8, true)).toString(), '4294967295');
+    process.stdout.write('ok');
+  } else if (mode === 'lowering') {
     assert.equal(e.addHalf(2048, 1), 2048);
     assert.equal(e.half32(2049), 2048);
     assert.equal(e.halfInt(2051n), 2052);
@@ -420,6 +469,12 @@ WebAssembly.instantiate(wasm, { cj: {
     trap(() => e.rawArrayNew(2n, 0x80000000));
     assert.equal(e.alloc(1), array + 32);
     process.stdout.write('ok');
+  } else if (mode === 'capacity') {
+    const sb = e.alloc(12);
+    e.initBuilder(sb, 1n);
+    assert.equal(new DataView(e.memory.buffer).getUint32(sb + 4, true), 32);
+    for (const cap of [2147483648n, 4294967297n]) trap(() => e.initBuilder(sb, cap));
+    process.stdout.write('ok');
   } else if (mode === 'strings') {
     const a = e.runeToString(65), b = e.runeToString(66);
     const sb = e.alloc(12);
@@ -429,6 +484,11 @@ WebAssembly.instantiate(wasm, { cj: {
     e.append(sb, e.concat(a, b));
     assert.equal(get(sb + 8), 2);
     assert.equal(view.getUint16(get(sb), true), 0x4241);
+    // Different first bytes must terminate equality even when bit 31 of the length is set.
+    set(a + 8, 0x80000000);
+    set(b + 8, 0x80000000);
+    assert.equal(e.equal(a, b), 0);
+    set(b + 8, 1);
     const before = e.alloc(8);
     trap(() => e.strNew(0, 0xfffffff8));
     set(a + 8, 0xffffffff);
@@ -521,6 +581,44 @@ class WasmBinaryTest {
         } finally {
             remove(root, recursive: true)
         }
+    }
+
+    @TestCase
+    func wasm32StringBuilderCapacityIsCheckedBeforeNarrowing(): Unit {
+        runProbe(BuildRuntimeProbe(), "capacity", "ok")
+    }
+
+    @TestCase
+    func wasm32UnsignedSizesAndNativeValues(): Unit {
+        let emitted = BuildLoweringProbe(nativeSizes: true)
+        @Assert(emitted.diagnostics.isEmpty())
+        runProbe(emitted.wasmBytes, "native", "ok")
+    }
+
+    @TestCase
+    func wasm32FormatsUIntNativeWithoutSignExtension(): Unit {
+        let emitted = BuildLoweringProbe(nativeFormat: true)
+        @Assert(emitted.diagnostics.isEmpty())
+        runProbe(emitted.wasmBytes, "format", "ok")
+    }
+
+    @TestCase
+    func wasm32VectorSizeFitsAnUnsignedAddress(): Unit {
+        @Expect(BuildLoweringProbe(vectorLength: Some(536870912u64)).ok)
+        for (count in [1073741824u64, 4294967297u64]) {
+            let emitted = BuildLoweringProbe(vectorLength: Some(count))
+            @Expect(!emitted.ok)
+            @Expect(emitted.diagnostics.contains("VArray layout exceeds wasm32 address space"))
+        }
+    }
+
+    @TestCase
+    func wasm32VectorOffsetIsCheckedBeforeMultiplication(): Unit {
+        let valid = BuildLoweringProbe(vectorLength: Some(536870913u64), vectorIndex: Some(536870912u64))
+        @Expect(valid.ok)
+        let tooLarge = BuildLoweringProbe(vectorLength: Some(1073741825u64), vectorIndex: Some(1073741824u64))
+        @Expect(!tooLarge.ok)
+        @Expect(tooLarge.diagnostics.contains("VArray offset exceeds wasm32 address space"))
     }
 
     @TestCase

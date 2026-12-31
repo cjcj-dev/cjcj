@@ -30,14 +30,17 @@ private class GlobalVariableGeneratorImpl {
             if (!quickGVs.contains(chirGV)) {
                 continue
             }
-            var preferredAlignment = cgMod.GetModuleTargetData().GetPrefTypeAlignment(unsafe { LLVMTypeOf(rawGlobal) })
+            // The global handle is a pointer. Its alignment alone is insufficient
+            // for wider storage such as an i64 on ARM32 or wasm32.
+            let storageType = unsafe { LLVMGlobalGetValueType(rawGlobal) }
+            var preferredAlignment = max(cgMod.GetPrefTypeAlignment(unsafe { LLVMTypeOf(rawGlobal) }),
+                cgMod.GetABITypeAlignment(storageType))
             if (let Some(chirTy) <- chirGV.GetType()) {
                 if (let Some(typeAlignment) <- cgMod.GetArenaCGType(chirTy).GetAlign()) {
                     if (UInt32(typeAlignment) > preferredAlignment) { preferredAlignment = UInt32(typeAlignment) }
                 }
             }
-            if (let Some(typeAlignment) <- cgMod.GetCGContext().GetLLVMTypeAlignment(
-                unsafe { LLVMGlobalGetValueType(rawGlobal) })) {
+            if (let Some(typeAlignment) <- cgMod.GetCGContext().GetLLVMTypeAlignment(storageType)) {
                 if (typeAlignment > preferredAlignment) { preferredAlignment = typeAlignment }
             }
             if (preferredAlignment != 0u32) {

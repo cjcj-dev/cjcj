@@ -407,12 +407,12 @@ private func HintSingleUseStructReturn(fn: LLVMValueRef): Unit {
     }
 }
 
-public func AddByValAttribute(value: LLVMValueRef, byValType: LLVMTypeRef, align!: UInt64 = 8u64): Unit {
+public func AddByValAttribute(value: LLVMValueRef, byValType: LLVMTypeRef, align!: UInt64 = 0u64): Unit {
     AddByValAttribute(value, 0u32, byValType, align: align)
 }
 
 public func AddByValAttribute(value: LLVMValueRef, paramIdx: UInt32, byValType: LLVMTypeRef,
-    align!: UInt64 = 8u64): Unit {
+    align!: UInt64 = 0u64): Unit {
     if (value.isNull() || byValType.isNull()) {
         return
     }
@@ -431,6 +431,8 @@ public func AddByValAttribute(value: LLVMValueRef, paramIdx: UInt32, byValType: 
     } else {
         unsafe { LLVMAddCallSiteAttribute(value, idx, attr) }
     }
+    // With no explicit alignment LLVM uses the target ABI for the byval copy.
+    if (align == 0u64) { return }
     let alignKind = GetAttributeKind("align")
     if (alignKind == 0u32) {
         return

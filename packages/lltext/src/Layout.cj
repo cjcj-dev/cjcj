@@ -2,38 +2,55 @@ package cjcj::lltext
 
 import std.collection.*
 
-/*
- * The subset of llvm::DataLayout CodeGen queries. Pointer sizes come from the
- * layout string; scalar alignments use LLVM's defaults with its i64/i128/f64
- * overrides applied.
- */
+// LLVM data layout gives separate ABI and preferred alignments, in bits.
+// Keep both in bytes. Only ABI alignment participates in field placement.
+private struct LLAlignment {
+    let abi: UInt64
+    let preferred: UInt64
+
+    init(abi: UInt64, preferred: UInt64) {
+        this.abi = abi
+        this.preferred = preferred
+    }
+}
+
 public class LLLayout <: LLObj {
-    private let ptrBytes: HashMap<UInt32, (UInt64, UInt64)> = HashMap<UInt32, (UInt64, UInt64)>()
-    private let intAlign: HashMap<UInt32, UInt64> = HashMap<UInt32, UInt64>()
+    private let ptrBytes = HashMap<UInt32, (UInt64, LLAlignment)>()
+    private let intAlign = HashMap<UInt32, LLAlignment>()
+    private let floatAlign = HashMap<UInt64, LLAlignment>()
+    private let vectorAlign = HashMap<UInt64, LLAlignment>()
+    private var aggregate = LLAlignment(1, 8)
 
     public LLLayout(public let text: String) {
-        ptrBytes[0] = (8, 8)
-        intAlign[8] = 1
-        intAlign[16] = 2
-        intAlign[32] = 4
-        intAlign[64] = 4 // LLVM's default ABI alignment for i64 is 32 bits
+        ptrBytes[0] = (8, LLAlignment(8, 8))
+        intAlign[8] = LLAlignment(1, 1)
+        intAlign[16] = LLAlignment(2, 2)
+        intAlign[32] = LLAlignment(4, 4)
+        intAlign[64] = LLAlignment(4, 8)
         for (part in text.split("-")) {
             let fields = part.split(":")
-            if (fields.size < 3) {
-                continue
-            }
+            if (fields.size < 2) { continue }
             let head = fields[0]
-            if (head.startsWith("p")) {
+            if (head.startsWith("p") && fields.size >= 3) {
                 let space = if (head.size == 1) { 0u32 } else { UInt32(ParseNumber(head[1..])) }
-                ptrBytes[space] = (ParseNumber(fields[1]) / 8, ParseNumber(fields[2]) / 8)
+                ptrBytes[space] = (ParseNumber(fields[1]) / 8, ParseAlignment(fields, 2))
+            } else if (head == "a") {
+                aggregate = ParseAlignment(fields, 1)
+            } else if (head.startsWith("i")) {
+                intAlign[UInt32(ParseNumber(head[1..]))] = ParseAlignment(fields, 1)
+            } else if (head.startsWith("f")) {
+                floatAlign[ParseNumber(head[1..])] = ParseAlignment(fields, 1)
+            } else if (head.startsWith("v")) {
+                vectorAlign[ParseNumber(head[1..])] = ParseAlignment(fields, 1)
             }
         }
-        for (part in text.split("-")) {
-            let fields = part.split(":")
-            if (fields.size >= 2 && fields[0].size > 1 && fields[0].startsWith("i") && fields[0] != "ni") {
-                intAlign[UInt32(ParseNumber(fields[0][1..]))] = ParseNumber(fields[1]) / 8
-            }
-        }
+    }
+
+    private static func ParseAlignment(fields: Array<String>, index: Int64): LLAlignment {
+        // a:0 means the aggregate adds no ABI alignment requirement.
+        let abi = max(1u64, ParseNumber(fields[index]) / 8)
+        let preferred = if (fields.size > index + 1) { ParseNumber(fields[index + 1]) / 8 } else { abi }
+        return LLAlignment(abi, max(abi, preferred))
     }
 
     private static func ParseNumber(text: String): UInt64 {
@@ -76,42 +93,41 @@ public class LLLayout <: LLObj {
         return (value + align - 1) / align * align
     }
 
-    public func Align(ty: LLType): UInt64 {
+    public func Align(ty: LLType): UInt64 { Alignment(ty).abi }
+
+    public func PrefAlign(ty: LLType): UInt64 { Alignment(ty).preferred }
+
+    private func Alignment(ty: LLType): LLAlignment {
         return match (ty.kind) {
             case 8 => IntAlign(ty.bits)
-            case 1 => 2u64
-            case 2 => 4u64
-            case 3 => 8u64
+            case 1 | 2 | 3 =>
+                let bytes = StoreSize(ty)
+                floatAlign.get(SizeBits(ty)) ?? LLAlignment(bytes, bytes)
             case 12 => (ptrBytes.get(ty.bits) ?? ptrBytes[0])[1]
-            case 11 => Align(ty.elem.getOrThrow())
+            case 11 => Alignment(ty.elem.getOrThrow())
             case 13 =>
+                if (let Some(explicitAlign) <- vectorAlign.get(SizeBits(ty))) { return explicitAlign }
                 var a = 1u64
-                while (a < StoreSize(ty)) {
-                    a *= 2
-                }
-                a
+                let bytes = StoreSize(ty)
+                while (a < bytes) { a *= 2 }
+                LLAlignment(a, a)
             case 10 =>
-                var a = 1u64
-                if (!ty.packed) {
-                    for (e in ty.elems) {
-                        let ea = Align(e)
-                        if (ea > a) {
-                            a = ea
-                        }
-                    }
-                }
-                a
-            case _ => 1u64
+                let fields = FieldAlignment(ty)
+                LLAlignment(if (ty.packed) { 1u64 } else { max(fields, aggregate.abi) },
+                    max(fields, aggregate.preferred))
+            case _ => LLAlignment(1, 1)
         }
     }
 
-    // Aggregates prefer 8 bytes under LLVM's default a:0:64.
-    public func PrefAlign(ty: LLType): UInt64 {
-        let abi = Align(ty)
-        return if (ty.kind == TK_STRUCT && !ty.packed && abi < 8) { 8 } else { abi }
+    private func FieldAlignment(ty: LLType): UInt64 {
+        var a = 1u64
+        if (!ty.packed) {
+            for (e in ty.elems) { a = max(a, Align(e)) }
+        }
+        return a
     }
 
-    private func IntAlign(bits: UInt32): UInt64 {
+    private func IntAlign(bits: UInt32): LLAlignment {
         var best: Option<UInt32> = None
         var widest = 0u32
         for ((width, _) in intAlign) {
@@ -136,7 +152,7 @@ public class LLLayout <: LLObj {
             offsets[i] = offset
             offset += AllocSize(ty.elems[i])
         }
-        return (offsets, if (ty.packed) { offset } else { AlignTo(offset, Align(ty)) })
+        return (offsets, AlignTo(offset, FieldAlignment(ty)))
     }
 
     public func ElementAt(ty: LLType, offset: UInt64): Int64 {

@@ -474,7 +474,7 @@ private func emitStrEq(mod: WasmModuleBuilder): UInt32 {
     f.i32Const(0); f.localSet(lIdx)
     f.block()
     f.loop()
-    f.localGet(lIdx); f.localGet(lLen); f.op(0x4Eu8) // ge_s
+    f.localGet(lIdx); f.localGet(lLen); f.op(0x4Fu8) // ge_u
     f.brIf(1u32)
     f.localGet(lPtrA); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
     f.localGet(lPtrB); f.localGet(lIdx); f.op(0x6Au8); f.i32Load8U()
@@ -874,10 +874,14 @@ private func emitSbInit(mod: WasmModuleBuilder, fnAlloc: UInt32): UInt32 {
     let pSb = 0u32
     let pCap = 1u32
     let lCap = f.addLocal(WASM_I32)
-    f.localGet(pCap); f.op(0xA7u8); f.localTee(lCap)
-    f.i32Const(32); f.op(0x48u8) // lt_s
+    // Apply the minimum to the signed API argument before narrowing to a wasm32 size.
+    f.localGet(pCap); f.i64Const(32); f.op(0x53u8) // i64.lt_s
     f.ifOp()
     f.i32Const(32); f.localSet(lCap)
+    f.elseOp()
+    f.localGet(pCap); f.i64Const(0xFFFFFFFF); f.op(0x56u8) // i64.gt_u
+    f.ifOp(); f.unreachable(); f.end()
+    f.localGet(pCap); f.op(0xA7u8); f.localSet(lCap)
     f.end()
     f.localGet(pSb); f.localGet(lCap); f.call(fnAlloc); f.i32Store(offset: 0u32)
     f.localGet(pSb); f.localGet(lCap); f.i32Store(offset: 4u32)

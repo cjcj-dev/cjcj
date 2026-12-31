@@ -5,7 +5,6 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
-import cjcj::option.ArchType
 
 // INT32_MAX: CodeGen array-copy chunk ABI limit (IRBuilder.cj:5721-5723).
 private let ARRAY_ELEMENT_SIZE_LIMIT: Int64 = 2147483647
@@ -276,10 +275,10 @@ extend TypeCheckerImpl {
 
     private func PointerLayoutSize(): Int64 {
         if (let Some(instance) <- ci) {
-            let arch = instance.globalOptions.target.arch
-            if (arch == ArchType.WASM32 || arch == ArchType.ARM32) { return 4 }
+            return if (instance.globalOptions.target.Is32BitPointer()) { 4 } else { 8 }
         }
-        return 8
+        // Without a compilation target only the smallest supported width is proven.
+        return 4
     }
 
     private func PrimitiveLayoutSize(kind: TypeKind): Option<Int64> {
@@ -332,7 +331,6 @@ extend TypeCheckerImpl {
         }
         if (ty.IsClassLike() || ty.IsFunc() || ty.IsPointer() || ty.IsCString() || ty.IsArray() ||
             ty.IsStructArray()) {
-            // Reference / heap header / fat-pointer lower bound; never alone exceeds 2GiB.
             return Some(PointerLayoutSize())
         }
         if (let Some(varrayTy) <- (ty as VArrayTy)) {

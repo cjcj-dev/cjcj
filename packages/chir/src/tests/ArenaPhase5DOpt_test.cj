@@ -9,6 +9,7 @@ import cjcj::chir.opt.{ArenaCallGraph, ArenaConstEval, ArenaDevirtualization, Ar
 import cjcj::chir.ser.{ChirArenaDeserializer, ArenaTestWireBytes}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
+import cjcj::option.{ArchType, GlobalOptions}
 import cjcj::utils.OverflowStrategy
 import cjcj::utils.OverflowStrategyIndex
 import std.collection.*
@@ -1201,7 +1202,18 @@ class ArenaPhase5DOptTest {
         CheckConstEvalNativeSwitch(false, 22)
     }
 
-    private func CheckConstEvalNativeSwitch(is32BitPointer: Bool, expected: UInt64): Unit {
+    @TestCase
+    func constEvalUsesTargetOptionsForNativeSwitches(): Unit {
+        for (arch in [ArchType.WASM32, ArchType.ARM32, ArchType.X86_64]) {
+            let options = GlobalOptions()
+            options.target.arch = arch
+            CheckConstEvalNativeSwitch(options.target.Is32BitPointer(), if (arch == ArchType.X86_64) { 22u64 } else { 11u64 },
+                options: Some(options))
+        }
+    }
+
+    private func CheckConstEvalNativeSwitch(is32BitPointer: Bool, expected: UInt64,
+        options!: Option<GlobalOptions> = None): Unit {
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         for (kind in [TypeKind.TYPE_UINT_NATIVE, TypeKind.TYPE_INT_NATIVE]) {
@@ -1229,7 +1241,10 @@ class ArenaPhase5DOptTest {
                 let result = initializer.Value(f.int)
                 initializer.Apply(initializer.entry, select.id, args: [input], result: result)
                 let global = StoreConstEvalGlobal(f, initializer, "result", result)
-                ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>(),
+                let pass = if (let Some(opts) <- options) {
+                    ArenaConstEval(diag, opts: opts)
+                } else { ArenaConstEval(diag, is32BitPointer: is32BitPointer) }
+                pass.RunOnPackage(f.pkg, ArrayList<BCHIR>(),
                     initFuncs: Some([initializer.id]), skipWhenEmpty: true)
                 let row = f.types.ReadGlobal(global)
                 @Assert(row.initializerKind, 1u8)

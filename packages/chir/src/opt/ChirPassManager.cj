@@ -107,7 +107,7 @@ public class ChirPassManager {
         if (options.IsConstEvalEnabled() && !options.enIncrementalCompilation && options.commonPartCjos.isEmpty()) {
             try (recorder = ProfileRecorder("CHIR", "ConstEval")) {
                 // Lowering records the first-run order independently of the runtime init guard.
-                ArenaConstEval(diag, opts: options, is32BitPointer: options.target.Is32BitPointer())
+                ArenaConstEval(diag, opts: options)
                     .RunOnPackage(arena, ArrayList<BCHIR>(), initFuncs: Some(arena.initFuncsForConstVar.toArray()),
                         skipWhenEmpty: true, jobs: jobs)
             }
