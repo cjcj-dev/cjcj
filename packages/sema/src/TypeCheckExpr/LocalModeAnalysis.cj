@@ -62,7 +62,7 @@ class LocalModeAnalysis {
                 let body = scopes[scopes.size - 1]
                 if (let Some(ft) <- Signature(body)) {
                     CheckReturn(value, ft)
-                    if (ret.desugarExpr.isNone() && NeedsCopyReturnExclave(value, body, ft)) {
+                    if (let None <- ret.desugarExpr && NeedsCopyReturnExclave(value, body, ft)) {
                         copyReturns.add({ =>
                             ret.expr = None
                             ret.desugarExpr = CaptureCopyReturn(value, ft)
@@ -93,15 +93,15 @@ class LocalModeAnalysis {
         for (arg in call.args) {
             var value = arg.expr ?? continue
             while (let Some(paren) <- (value as ParenExpr)) { value = paren.expr ?? break }
-            if ((let Some(inner) <- (value as CallExpr)) && inner.modal.isNone() &&
-                inner.expectedLocalMode.isNone() && IsEnumCtorCall(inner)) {
+            if ((let Some(inner) <- (value as CallExpr)) && let None <- inner.modal &&
+                let None <- inner.expectedLocalMode && IsEnumCtorCall(inner)) {
                 inner.expectedLocalMode = Some(ASTMode.FULL)
             }
         }
     }
 
     private func NeedsCopyReturnExclave(value: Expr, body: FuncBody, ft: FuncTy): Bool {
-        if (ft.retMode == ASTMode.NOT || !Ty.IsTyCorrect(ft.retTy) || ExclaveOwner().isSome() ||
+        if (ft.retMode == ASTMode.NOT || !Ty.IsTyCorrect(ft.retTy) || InExclave() ||
             (body.funcDecl.map({ f => f.TestAttr(Attribute.CONSTRUCTOR) }) ?? false)) { return false }
         let ty = value.GetTy() ?? return false
         return Ty.IsTyCorrect(ty) && !ty.IsNothing() && !refEq(ty, ft.retTy) && CopyType(ty)
@@ -139,8 +139,7 @@ class LocalModeAnalysis {
     }
 
     private func Signature(node: Node): Option<FuncTy> {
-        let ty = node.GetTy() ?? return None
-        return ty as FuncTy
+        node.GetTy().flatMap({ ty => ty as FuncTy })
     }
 
     private func CopyType(ty: Ty): Bool { return typeManager.IsModalCopyType(ty) }
@@ -170,6 +169,8 @@ class LocalModeAnalysis {
         }
         return None
     }
+
+    private func InExclave(): Bool { ExclaveOwner().isSome() }
 
     private func AllowsExclave(body: FuncBody, ft: FuncTy): Bool {
         if (let Some(fd) <- body.funcDecl) {
@@ -250,7 +251,7 @@ class LocalModeAnalysis {
         }
         if (body.paramLists.isEmpty()) { return }
         if (let Some(fd) <- body.funcDecl) {
-            if (fd.TestAttr(Attribute.HAS_INITIAL) && fd.ownerFunc.isSome() &&
+            if (fd.TestAttr(Attribute.HAS_INITIAL) && let Some(_) <- fd.ownerFunc &&
                 ft.retMode != ASTMode.NOT && !CopyType(ft.retTy) &&
                 !HasLocalModifier(fd, TokenKind.EXCLAVE)) {
                 fd.modifiers.add(Modifier(TokenKind.EXCLAVE, fd.begin))
@@ -370,7 +371,7 @@ class LocalModeAnalysis {
         if (value.GetTy().map({ t => t.IsNothing() }) ?? false) { return 0u8 }
         // A nullary enum value (e.g. `None`) holds no reference, so it lives in no region.
         if (IsNullaryEnumValue(value)) { return 0u8 }
-        if (ExclaveOwner().isSome()) { return 1u8 }
+        if (InExclave()) { return 1u8 }
         let operands = AliasOperands(value)
         let branches = if (operands.isEmpty()) { ResultBranches(value) } else { operands }
         if (!branches.isEmpty()) {
@@ -453,7 +454,7 @@ class LocalModeAnalysis {
         Check(value, ft.retMode)
         let ty = value.GetTy() ?? return;
         if (ft.retMode != ASTMode.NOT && value.resolvedMode != ASTMode.NOT && Ty.IsTyCorrect(ty) &&
-            !CopyType(ty) && ExclaveOwner().isNone() && ((RegionOrigins(value) & 1u8) != 0u8 ||
+            !CopyType(ty) && !InExclave() && ((RegionOrigins(value) & 1u8) != 0u8 ||
             !typeManager.IsSubtype(ty, ft.retTy, allowOptionBox: false) || (ft.retTy.IsInterface() && !ty.IsClassLike()))) {
             DiagMismatchedTypesWithFoundTy(diag, value, "an external local return value", "an internal local value")
         }
@@ -509,7 +510,7 @@ class LocalModeAnalysis {
             let dst = if (left.GetTarget().map({ d => d is PropDecl && IsInstanceMember(d) }) ?? false) {
                 if (let Some(ma) <- (left as MemberAccess)) {
                     ma.baseExpr.map({ b => RegionOrigins(b) }) ?? 1u8
-                } else if (ExclaveOwner().isSome()) {
+                } else if (InExclave()) {
                     1u8
                 } else {
                     2u8
@@ -557,7 +558,7 @@ class LocalModeAnalysis {
             let body = scopes[scopes.size - 1 - i]
             if (body.funcDecl.map({ f => refEq(f, method) }) ?? false) { break }
             if (mode == ASTMode.FULL) { return false }
-            if (body.funcDecl.isSome()) {
+            if (let Some(_) <- body.funcDecl) {
                 if (body.resolvedMode != ASTMode.HALF) { return false }
             } else {
                 body.resolvedMode = ASTMode.HALF
@@ -599,7 +600,7 @@ class LocalModeAnalysis {
                 if (!scopes.isEmpty() && (let Some((owner, _)) <- EnclosingMethod())) {
                     let actual = GetReceiverMode(owner)
                     if (!(owner.outerDecl.map({ d => CopyNode(d) }) ?? false) &&
-                        (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && ExclaveOwner().isNone()))) {
+                        (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && !InExclave()))) {
                         DiagMismatchedTypesWithFoundTy(diag, ref, "receiver" + mode.Suffix(), "this" + actual.Suffix())
                     }
                 }
@@ -645,7 +646,7 @@ class LocalModeAnalysis {
             for (i in 0..scopes.size) {
                 let captureBody = scopes[scopes.size - 1 - i]
                 if (refEq(captureBody, owner)) { break }
-                if (captureBody.funcDecl.isSome()) {
+                if (let Some(_) <- captureBody.funcDecl) {
                     if (captureBody.resolvedMode != ASTMode.HALF) { Check(ref, ASTMode.NOT); break }
                 } else {
                     captureBody.resolvedMode = ASTMode.HALF
@@ -663,8 +664,10 @@ class LocalModeAnalysis {
             }
             return
         }
-        var decl = call.resolvedFunction
-        if (decl.isNone() && (let Some(target) <- base.GetTarget())) { decl = target as FuncDecl }
+        let decl: Option<FuncDecl> = match (call.resolvedFunction) {
+            case Some(fn) => fn
+            case None => base.GetTarget().flatMap({ target => target as FuncDecl })
+        }
         let ctor = call.callKind == CallKind.CALL_OBJECT_CREATION || call.callKind == CallKind.CALL_STRUCT_CREATION
         let enumCtor = decl.map({ fd => fd.TestAttr(Attribute.ENUM_CONSTRUCTOR) }) ?? false
         var createdMode = if (ctor) { decl.map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT } else { ASTMode.NOT }
@@ -694,7 +697,7 @@ class LocalModeAnalysis {
             if ((let Some(ma) <- (base as MemberAccess)) && (let Some(receiver) <- ma.baseExpr)) {
                 Check(receiver, mode)
                 if (mode == ASTMode.FULL && receiver.resolvedMode == ASTMode.FULL && !CopyNode(receiver) &&
-                    ExclaveOwner().isNone() && External(receiver)) {
+                    !InExclave() && External(receiver)) {
                     DiagMismatchedTypesWithFoundTy(diag, receiver, "an internal local receiver", "an external local value")
                 }
             } else if (!scopes.isEmpty() && (let Some((owner, captured)) <- EnclosingMethod())) {
@@ -707,7 +710,7 @@ class LocalModeAnalysis {
                 // `exclave { ... }` body; it is part of the constructor, not a call outside the exclave.
                 let prologue = call.TestAttr(Attribute.COMPILER_ADD) && owner.TestAttr(Attribute.CONSTRUCTOR)
                 if (!(owner.outerDecl.map({ d => CopyNode(d) }) ?? false) &&
-                    (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && ExclaveOwner().isNone() && !prologue))) {
+                    (!actual.IsSubMode(mode) || (mode == ASTMode.FULL && !InExclave() && !prologue))) {
                     DiagMismatchedTypesWithFoundTy(diag, call, "receiver" + mode.Suffix(), "this" + actual.Suffix())
                 }
                 // `this(...)`/`super(...)` in a heap constructor: a `this @local?` constructor may store
@@ -728,24 +731,27 @@ class LocalModeAnalysis {
             for (arg in call.args) { CheckValue(arg, PropertyMode(pd)) }
             return
         }
-        var sig = Signature(base)
-        if (sig.isNone() && (let Some(fd) <- call.resolvedFunction)) { sig = Signature(fd) }
-        if (sig.isNone()) {
-            for (arg in call.args) {
-                if (let Some(value) <- arg.expr) { Check(value, ASTMode.NOT) }
-            }
-            return
+        let ft = match (CallSignature(base, call)) {
+            case Some(found) => found
+            case None =>
+                for (arg in call.args) {
+                    if (let Some(value) <- arg.expr) { Check(value, ASTMode.NOT) }
+                }
+                return
         }
-        let ft = sig.getOrThrow()
         if (!ctor && !enumCtor) { call.resolvedMode = ft.retMode }
-        let ordered = call.desugarArgs
-        if (let Some(args) <- ordered) {
+        if (let Some(args) <- call.desugarArgs) {
             for (i in 0..args.size) {
                 if (let Some(arg) <- args[i]) { CheckArgument(ft, i, arg) }
             }
         } else {
             for (i in 0..call.args.size) { CheckArgument(ft, i, call.args[i]) }
         }
+    }
+
+    private func CallSignature(base: Expr, call: CallExpr): Option<FuncTy> {
+        if (let Some(ft) <- Signature(base)) { return ft }
+        return call.resolvedFunction.flatMap({ fd => Signature(fd) })
     }
 
     private func SetterProperty(call: CallExpr, base: Expr, decl: Option<FuncDecl>): Option<PropDecl> {
@@ -764,20 +770,25 @@ class LocalModeAnalysis {
         CheckValue(arg, if (i < ft.paramTys.size) { ft.ParamMode(i) } else { ASTMode.NOT })
     }
 
+    // A plain literal has no region of its own. Build it in the mode of the
+    // receiving slot unless the source already specifies a mode.
+    private func ApplyLiteralMode(value: Expr, mode: ASTMode): Bool {
+        if (mode == ASTMode.NOT) { return false }
+        let lit = (value as LitConstExpr) ?? return false
+        if (let Some(_) <- lit.siExpr) { return false }
+        if (let Some(_) <- lit.expectedLocalMode) { return false }
+        if (lit.resolvedMode != ASTMode.NOT) { return false }
+        lit.expectedLocalMode = Some(mode)
+        lit.resolvedMode = mode
+        return true
+    }
+
     private func CheckValue(arg: FuncArg, mode: ASTMode): Unit {
         if (let Some(value) <- arg.expr) {
-            // A plain string literal has no region of its own; in a local parameter slot it is
-            // built in the slot's mode, as for `let s: String @local! = "..."` (std.fs utils.cj:81
-            // `Path(".") @local!`).
-            if ((let Some(lit) <- (value as LitConstExpr)) && lit.siExpr.isNone() && mode != ASTMode.NOT &&
-                lit.resolvedMode == ASTMode.NOT && lit.expectedLocalMode.isNone()) {
-                lit.expectedLocalMode = Some(mode)
-                lit.resolvedMode = mode
-                arg.resolvedMode = mode
-            }
+            if (ApplyLiteralMode(value, mode)) { arg.resolvedMode = mode }
             Check(value, mode)
             if (mode == ASTMode.FULL && value.resolvedMode == ASTMode.FULL &&
-                !CopyNode(value) && ExclaveOwner().isNone() && External(value)) {
+                !CopyNode(value) && !InExclave() && External(value)) {
                 DiagMismatchedTypesWithFoundTy(diag, value, "an internal local argument", "an external local value")
             }
         }
@@ -901,7 +912,7 @@ class LocalModeAnalysis {
         } else if (let Some(jump) <- (node as JumpExpr)) {
             CheckJump(jump)
         } else if (let Some(ma) <- (node as MemberAccess)) {
-            if ((let Some(base) <- ma.baseExpr) && ma.GetTarget().isNone()) { Check(base, ASTMode.NOT) }
+            if ((let Some(base) <- ma.baseExpr) && let None <- ma.GetTarget()) { Check(base, ASTMode.NOT) }
             if ((let Some(base) <- ma.baseExpr) && (let Some(target) <- ma.GetTarget())) {
                 if (let Some(pd) <- (target as PropDecl)) {
                     let mode = PropertyMode(pd)
@@ -909,7 +920,7 @@ class LocalModeAnalysis {
                     if (IsInstanceMember(pd)) {
                         Check(base, mode)
                         if (mode == ASTMode.FULL && base.resolvedMode == ASTMode.FULL && !CopyNode(base) &&
-                            ExclaveOwner().isNone() && External(base)) {
+                            !InExclave() && External(base)) {
                             DiagMismatchedTypesWithFoundTy(diag, base, "an internal local receiver", "an external local value")
                         }
                     }
@@ -929,11 +940,7 @@ class LocalModeAnalysis {
                 // A plain string literal has no region of its own; as an element of a local array
                 // literal it is built in the array's mode, as for a local parameter slot
                 // (HLT local_mode h04: `let a: Array<String> @local! = ["a", "bee", "c"]`).
-                if ((let Some(lit) <- (value as LitConstExpr)) && lit.siExpr.isNone() && arr.resolvedMode != ASTMode.NOT &&
-                    lit.resolvedMode == ASTMode.NOT && lit.expectedLocalMode.isNone()) {
-                    lit.expectedLocalMode = Some(arr.resolvedMode)
-                    lit.resolvedMode = arr.resolvedMode
-                }
+                ApplyLiteralMode(value, arr.resolvedMode)
                 Check(value, arr.resolvedMode)
                 if (arr.resolvedMode == ASTMode.FULL && !CopyNode(value) && External(value)) {
                     DiagMismatchedTypesWithFoundTy(diag, value, "a value in the array's region", "an external local element")
@@ -979,10 +986,10 @@ class LocalModeAnalysis {
             if (let Some(inner) <- paren.expr) { node.resolvedMode = inner.resolvedMode }
         } else if (let Some(arg) <- (node as FuncArg)) {
             if (let Some(value) <- arg.expr) { arg.resolvedMode = value.resolvedMode }
-        } else if (IsSynchronized(node)) {
-            for (result in ResultBranches((node as Expr).getOrThrow())) { node.resolvedMode = result.resolvedMode }
-        } else if (node is IfExpr || node is MatchExpr || node is TryExpr) {
-            MergeBranchModes((node as Expr).getOrThrow())
+        } else if (let Some(syncExpr) <- (node as Expr) && IsSynchronized(syncExpr)) {
+            for (result in ResultBranches(syncExpr)) { node.resolvedMode = result.resolvedMode }
+        } else if (let Some(branch) <- (node as Expr) && (branch is IfExpr || branch is MatchExpr || branch is TryExpr)) {
+            MergeBranchModes(branch)
         } else if (let Some(block) <- (node as Block)) {
             if ((let Some(last) <- block.GetLastExprOrDecl()) && last.IsExpr() &&
                 block.TyKind() != TypeKind.TYPE_UNIT) { node.resolvedMode = last.resolvedMode }
@@ -993,11 +1000,7 @@ class LocalModeAnalysis {
                 DiagMismatchedTypesWithFoundTy(diag, t, "a non-local stored declaration", t.resolvedMode.Suffix())
             }
             if ((let Some(p) <- (decl as FuncParam)) && (let Some(defaultValue) <- p.assignment)) {
-                if ((let Some(lit) <- (defaultValue as LitConstExpr)) && lit.siExpr.isNone() &&
-                    p.resolvedMode != ASTMode.NOT && lit.resolvedMode == ASTMode.NOT && lit.expectedLocalMode.isNone()) {
-                    lit.expectedLocalMode = Some(p.resolvedMode)
-                    lit.resolvedMode = p.resolvedMode
-                }
+                ApplyLiteralMode(defaultValue, p.resolvedMode)
                 Check(defaultValue, p.resolvedMode)
                 if (p.resolvedMode == ASTMode.FULL && !CopyNode(p) && External(defaultValue)) {
                     DiagMismatchedTypesWithFoundTy(diag, defaultValue, "an internal local default value", "an external local value")
@@ -1026,11 +1029,7 @@ class LocalModeAnalysis {
                                     decl.identifier.Val())
                             } else {
                                 let expected = if (modes.isEmpty()) { ASTMode.NOT } else { modes[0] }
-                                if ((let Some(lit) <- (initExpr as LitConstExpr)) && lit.siExpr.isNone() &&
-                                    expected != ASTMode.NOT && lit.resolvedMode == ASTMode.NOT && lit.expectedLocalMode.isNone()) {
-                                    lit.expectedLocalMode = Some(expected)
-                                    lit.resolvedMode = expected
-                                }
+                                ApplyLiteralMode(initExpr, expected)
                                 Check(initExpr, expected)
                             }
                         }
@@ -1052,24 +1051,25 @@ class LocalModeAnalysis {
 
         // Unsupported modal uses must not discard a non-Copyable mode, e.g. aggregate
         // construction or a store into a global/field. Never infer a region from spelling.
-        if (node.resolvedMode == ASTMode.NOT || !(node is Expr) || parents.size < 2) { return }
+        if (node.resolvedMode == ASTMode.NOT || parents.size < 2) { return }
+        let source = (node as Expr) ?? return;
         let parent = parents[parents.size - 2]
         if (IsBranchChild(parent, node) || KeepsOperandMode(parent, node) || parent is TupleLit || parent is ArrayLit) { return }
         if ((let Some(me) <- (parent as MatchExpr)) && (me.selector.map({ e => refEq(e, node) }) ?? false)) {
-            for (arm in me.matchCases) { for (pat in arm.patterns) { BindProjection(pat, (node as Expr).getOrThrow()) } }
+            for (arm in me.matchCases) { for (pat in arm.patterns) { BindProjection(pat, source) } }
             return
         }
         // for-in: elements come from the iterator of the collection, so they take its mode;
         // the body is a statement whose value is discarded.
         if (let Some(forIn) <- (parent as ForInExpr)) {
             if (forIn.inExpression.map({ e => refEq(e, node) }) ?? false) {
-                if (let Some(pat) <- forIn.pattern) { BindProjection(pat, (node as Expr).getOrThrow()) }
+                if (let Some(pat) <- forIn.pattern) { BindProjection(pat, source) }
                 return
             }
             if (forIn.body.map({ b => refEq(b, node) }) ?? false) { return }
         }
         if ((let Some(lp) <- (parent as LetPatternDestructor)) && (lp.initializer.map({ e => refEq(e, node) }) ?? false)) {
-            for (pat in lp.patterns) { BindProjection(pat, (node as Expr).getOrThrow()) }
+            for (pat in lp.patterns) { BindProjection(pat, source) }
             return
         }
         if (let Some(index) <- (parent as SubscriptExpr)) {

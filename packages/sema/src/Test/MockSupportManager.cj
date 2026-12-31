@@ -7,7 +7,7 @@ import cjcj::sema.GetUsableSetterForProperty
 import cjcj::sema.{GenerateTypeMapping, TypeManager, TypeSubst}
 import cjcj::sema.Desugar.AfterTypeCheck.LookupEnumMember
 import cjcj::mangle.ManglerContext
-import cjcj::utils.{CJC_ABORT_WITH_MSG, CJC_ASSERT, CJC_NULLPTR_CHECK, TEST_ENTRY_NAME, V_COMPILER}
+import cjcj::utils.{CJC_ABORT_WITH_MSG, CJC_ASSERT, TEST_ENTRY_NAME, V_COMPILER}
 
 private let OPTION_VALUE_CTOR: String = "Some"
 private let OPTION_NONE_CTOR: String = "None"
@@ -264,13 +264,8 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1167-1180.
     public func IsMemberAccessOnThis(memberAccess: MemberAccess): Bool {
-        if (let None <- memberAccess.baseExpr) {
-            return false
-        }
-        if (let Some(refBaseExpr) <- (memberAccess.baseExpr.getOrThrow() as RefExpr)) {
-            return refBaseExpr.isThis
-        }
-        return false
+        let base = memberAccess.baseExpr ?? return false
+        return (base as RefExpr).map({ ref => ref.isThis }) ?? false
     }
 
     public static func MarkNodeMockSupportedIfNeeded(node: Node): Unit {
@@ -429,16 +424,16 @@ public class MockSupportManager {
             toDecl.fullPackageName = fullPackageName
         }
 
-        toDecl.funcBody = FuncBody()
+        let toBody = FuncBody()
+        toDecl.funcBody = toBody
         let genericTys = mockUtils.AddGenericIfNeeded(fromDecl, toDecl)
         let typeSubsts = GenerateTypeMapping(fromDecl, genericTys)
-        toDecl.SetTy(typeManager.GetInstantiatedTy(fromDecl.GetTy().getOrThrow(), typeSubsts))
-        let toBody = toDecl.funcBody.getOrThrow()
+        let signature = (typeManager.GetInstantiatedTy(fromDecl.GetTy().getOrThrow(), typeSubsts) as FuncTy).getOrThrow()
+        toDecl.SetTy(signature)
         let fromBody = fromDecl.funcBody.getOrThrow()
-        toBody.SetTy(toDecl.GetTy().getOrThrow())
-        toBody.retType = MockUtils.CreateType((toDecl.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy)
+        toBody.SetTy(signature)
+        toBody.retType = MockUtils.CreateType(signature.retTy)
         toBody.funcDecl = toDecl
-        toBody.parentClassLike = toBody.parentClassLike
 
         let paramList = FuncParamList()
         CopyBasicInfo(fromBody.paramLists[0], paramList)
@@ -446,8 +441,9 @@ public class MockSupportManager {
             let clonedParam = FuncParam()
             CopyBasicInfo(param, clonedParam)
             clonedParam.CloneAttrs(param)
-            clonedParam.SetTy(typeManager.GetInstantiatedTy(param.GetTy().getOrThrow(), typeSubsts))
-            clonedParam.typeNode = MockUtils.CreateType(clonedParam.GetTy().getOrThrow())
+            let paramTy = typeManager.GetInstantiatedTy(param.GetTy().getOrThrow(), typeSubsts)
+            clonedParam.SetTy(paramTy)
+            clonedParam.typeNode = MockUtils.CreateType(paramTy)
             clonedParam.outerDecl = toDecl
             clonedParam.identifier = SrcIdentifier(param.identifier.Val(), param.identifier.Begin(),
                 param.identifier.End(), param.identifier.IsRaw())
@@ -515,27 +511,32 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:397-468.
     private func PrepareStaticDecl(decl: Decl): Unit {
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-        let funcDecl = if (let Some(functionDecl) <- (decl as FuncDecl)) { functionDecl } else { return }
+        let funcDecl = (decl as FuncDecl) ?? return;
         if (funcDecl.identifier.Val() == TEST_ENTRY_NAME) {
             return
         }
-        let body = if (let Some(value) <- funcDecl.funcBody.getOrThrow().body) { value } else { return }
+        let function = funcDecl.funcBody ?? return;
+        let body = function.body ?? return;
         let isMethod = decl.outerDecl.isSome() && !decl.IsStaticOrGlobal()
 
+        let optionDecl = mockUtils.optionDecl ?? return;
+        let arrayDecl = mockUtils.arrayDecl ?? return;
+        let objectDecl = mockUtils.objectDecl ?? return;
+        let toStringTy = mockUtils.toStringDecl.flatMap({ d => d.GetTy() }) ?? return;
         let handlerRetTy = typeManager.GetAnyTy()
-        let optionFuncRetTy = typeManager.GetEnumTy(mockUtils.optionDecl.getOrThrow(), typeArgs: [handlerRetTy])
-        let arrayTy = typeManager.GetStructTy(mockUtils.arrayDecl.getOrThrow(), [typeManager.GetAnyTy()])
-        let toStrArrayTy = typeManager.GetStructTy(mockUtils.arrayDecl.getOrThrow(),
-            [mockUtils.toStringDecl.getOrThrow().GetTy().getOrThrow()])
-        let objectTy = typeManager.GetClassTy(mockUtils.objectDecl.getOrThrow(), [])
+        let optionFuncRetTy = typeManager.GetEnumTy(optionDecl, typeArgs: [handlerRetTy])
+        let arrayTy = typeManager.GetStructTy(arrayDecl, [typeManager.GetAnyTy()])
+        let toStrArrayTy = typeManager.GetStructTy(arrayDecl,
+            [toStringTy])
+        let objectTy = typeManager.GetClassTy(objectDecl, [])
         let funcTy = if (isMethod) {
             typeManager.GetFunctionTy([objectTy, arrayTy, toStrArrayTy], optionFuncRetTy)
         } else {
             typeManager.GetFunctionTy([arrayTy, toStrArrayTy], optionFuncRetTy)
         }
-        let optionFuncTy = typeManager.GetEnumTy(mockUtils.optionDecl.getOrThrow(), typeArgs: [funcTy])
+        let optionFuncTy = typeManager.GetEnumTy(optionDecl, typeArgs: [funcTy])
         let noneCtor = CreateRefExpr(LookupEnumMember(
-            mockUtils.optionDecl.getOrThrow(), OPTION_NONE_CTOR).getOrThrow())
+            optionDecl, OPTION_NONE_CTOR).getOrThrow())
         noneCtor.curFile = decl.curFile
         noneCtor.SetTy(optionFuncTy)
 
@@ -549,7 +550,7 @@ public class MockSupportManager {
 
         let optionFuncTyPattern = EnumPattern()
         let optionFuncTyPatternConstructor = LookupEnumMember(
-            mockUtils.optionDecl.getOrThrow(), OPTION_VALUE_CTOR).getOrThrow()
+            optionDecl, OPTION_VALUE_CTOR).getOrThrow()
         optionFuncTyPattern.SetTy(
             (optionFuncTyPatternConstructor.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy)
         optionFuncTyPattern.constructor = mockUtils.CreateRefExprWithInstTys(
@@ -562,7 +563,7 @@ public class MockSupportManager {
 
         let handlerCallArgs = ArrayList<FuncArg>()
         if (isMethod) {
-            handlerCallArgs.add(CreateFuncArg(CreateThisRefForMockSupport(objectTy.decl.getOrThrow())))
+            handlerCallArgs.add(CreateFuncArg(CreateThisRefForMockSupport(objectDecl)))
         }
         handlerCallArgs.add(CreateFuncArg(mockUtils.WrapCallArgsIntoArray(funcDecl)))
         handlerCallArgs.add(CreateFuncArg(mockUtils.WrapCallTypeArgsIntoArray(funcDecl)))
@@ -587,8 +588,8 @@ public class MockSupportManager {
             return
         }
 
-        if (mockUtils.FindGlobalDecl<VarDecl>(file,
-            MockUtils.spyCallMarkerVarName + MockUtils.mockAccessorSuffix).isSome()) {
+        if (let Some(_) <- mockUtils.FindGlobalDecl<VarDecl>(file,
+            MockUtils.spyCallMarkerVarName + MockUtils.mockAccessorSuffix)) {
             return
         }
 
@@ -638,7 +639,8 @@ public class MockSupportManager {
         if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) || funcDecl.TestAttr(Attribute.STATIC)) {
             return
         }
-        let body = if (let Some(value) <- funcDecl.funcBody.getOrThrow().body) { value } else { return }
+        let function = funcDecl.funcBody ?? return;
+        let body = function.body ?? return;
         if (MockUtils.IsMockAccessor(funcDecl)) {
             return
         }
@@ -656,13 +658,10 @@ public class MockSupportManager {
 
         let spyCallMarker = mockUtils.FindGlobalDecl<Decl>(
             funcDecl.curFile.getOrThrow().curPackage.getOrThrow(),
-            MockUtils.spyCallMarkerVarName + MockUtils.mockAccessorSuffix)
-        if (spyCallMarker.isNone()) {
-            return
-        }
+            MockUtils.spyCallMarkerVarName + MockUtils.mockAccessorSuffix) ?? return;
 
         let callBaseArgs = ArrayList<FuncArg>()
-        for (param in funcDecl.funcBody.getOrThrow().paramLists[0].params) {
+        for (param in function.paramLists[0].params) {
             callBaseArgs.add(CreateFuncArg(CreateRefExpr(param)))
         }
 
@@ -675,7 +674,7 @@ public class MockSupportManager {
 
         let memberAccessFuncBaseExpr = CreateMemberAccess(varPatternForTypeCastRef, funcDecl)
         memberAccessFuncBaseExpr.EnableAttr(Attribute.GENERATED_TO_MOCK)
-        if (let Some(genericInfo) <- funcDecl.funcBody.getOrThrow().generic) {
+        if (let Some(genericInfo) <- function.generic) {
             for (typeParam in genericInfo.typeParameters) {
                 memberAccessFuncBaseExpr.instTys.add(typeParam.GetTy().getOrThrow())
             }
@@ -694,13 +693,13 @@ public class MockSupportManager {
         let trueLit = CreateLitConstExpr(LitConstKind.BOOL, "true", boolTy)
         trueLit.curFile = funcDecl.curFile
         let trueSpyCallMarkerAssign = CreateAssignExpr(
-            CreateRefExpr(spyCallMarker.getOrThrow()), trueLit, Some(unitTy))
+            CreateRefExpr(spyCallMarker), trueLit, Some(unitTy))
         trueSpyCallMarkerAssign.curFile = funcDecl.curFile
         trueSpyCallMarkerAssign.EnableAttr(Attribute.GENERATED_TO_MOCK)
         let falseLit = CreateLitConstExpr(LitConstKind.BOOL, "false", boolTy)
         falseLit.curFile = funcDecl.curFile
         let falseSpyCallMarkerAssign = CreateAssignExpr(
-            CreateRefExpr(spyCallMarker.getOrThrow()), falseLit, Some(unitTy))
+            CreateRefExpr(spyCallMarker), falseLit, Some(unitTy))
         falseSpyCallMarkerAssign.curFile = funcDecl.curFile
         falseSpyCallMarkerAssign.EnableAttr(Attribute.GENERATED_TO_MOCK)
 
@@ -717,9 +716,10 @@ public class MockSupportManager {
         let typePattern = CreateTypePattern(varPatternForTypeCast, castType, spiedObjVarRef)
         typePattern.curFile = funcDecl.curFile
         let typeCastMatchCase = CreateMatchCase(typePattern, trueSpyCallMarkerAssign)
-        typeCastMatchCase.exprOrDecls.getOrThrow().body.add(callMockedMemberResult)
-        typeCastMatchCase.exprOrDecls.getOrThrow().body.add(falseSpyCallMarkerAssign)
-        typeCastMatchCase.exprOrDecls.getOrThrow().body.add(
+        let actions = typeCastMatchCase.exprOrDecls.getOrThrow()
+        actions.body.add(callMockedMemberResult)
+        actions.body.add(falseSpyCallMarkerAssign)
+        actions.body.add(
             CreateReturnExpr(callMockedMemberResultRef, funcDecl.funcBody))
 
         let matchCasesTypeCast = ArrayList<MatchCase>()
@@ -737,7 +737,7 @@ public class MockSupportManager {
         let falseLitBackCall = CreateLitConstExpr(LitConstKind.BOOL, "false", boolTy)
         falseLitBackCall.curFile = funcDecl.curFile
         let falseSpyCallMarkerAssignBackCall = CreateAssignExpr(
-            CreateRefExpr(spyCallMarker.getOrThrow()), falseLitBackCall, Some(unitTy))
+            CreateRefExpr(spyCallMarker), falseLitBackCall, Some(unitTy))
         falseSpyCallMarkerAssignBackCall.curFile = funcDecl.curFile
         falseSpyCallMarkerAssignBackCall.EnableAttr(Attribute.GENERATED_TO_MOCK)
         let callMarkerCases = ArrayList<MatchCase>()
@@ -752,21 +752,17 @@ public class MockSupportManager {
         callMarkerCases.add(CreateMatchCase(falsePattern, handlerMatch))
 
         let spyCallMarkerMatch = CreateMatchExpr(
-            CreateRefExpr(spyCallMarker.getOrThrow()), callMarkerCases, unitTy)
+            CreateRefExpr(spyCallMarker), callMarkerCases, unitTy)
         body.body.add(spyCallMarkerMatch, at: 0)
     }
 
     // C++: Sema/Test/MockSupportManager.cpp:661-676.
     public func PrepareToSpy(decl: Decl): Unit {
-        let classLikeDecl = decl as ClassLikeDecl
-        if (classLikeDecl.isNone() ||
-            (!classLikeDecl.getOrThrow().TestAttr(Attribute.MOCK_SUPPORTED) &&
-                (classLikeDecl.getOrThrow() as InterfaceDecl).isNone())) {
-            return
-        }
+        let classLikeDecl = (decl as ClassLikeDecl) ?? return;
+        if (!classLikeDecl.TestAttr(Attribute.MOCK_SUPPORTED) && !(classLikeDecl is InterfaceDecl)) { return }
 
         let spiedObjectDecl = GenerateSpiedObjectVar(decl)
-        for (member in classLikeDecl.getOrThrow().GetMemberDecls()) {
+        for (member in classLikeDecl.GetMemberDecls()) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
                 if (!funcDecl.IsFinalizer()) {
                     GenerateSpyCallHandler(funcDecl, spiedObjectDecl)
@@ -840,10 +836,11 @@ public class MockSupportManager {
     private func GenerateVarDeclAccessor(fieldDecl: VarDecl, kind: AccessorKind): FuncDecl {
         CJC_ASSERT(IsFieldOrVariable(kind))
         let isGetter = MockUtils.IsGeneratedGetter(kind)
+        let fieldTy = fieldDecl.GetTy().getOrThrow()
         let accessorTy = if (isGetter) {
-            typeManager.GetFunctionTy([], fieldDecl.GetTy().getOrThrow())
+            typeManager.GetFunctionTy([], fieldTy)
         } else {
-            typeManager.GetFunctionTy([fieldDecl.GetTy().getOrThrow()],
+            typeManager.GetFunctionTy([fieldTy],
                 TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
         }
         let body = ArrayList<Node>()
@@ -851,12 +848,12 @@ public class MockSupportManager {
         let fieldType: Type = if (let Some(typeNode) <- fieldDecl.typeNode) {
             (ASTCloner.Clone(typeNode) as Type).getOrThrow()
         } else {
-            MockUtils.CreateType(fieldDecl.GetTy().getOrThrow())
+            MockUtils.CreateType(fieldTy)
         }
 
         let accessorDecl = CreateFieldAccessorDecl(fieldDecl, accessorTy, kind)
-        accessorDecl.funcBody = FuncBody()
-        let accessorBody = accessorDecl.funcBody.getOrThrow()
+        let accessorBody = FuncBody()
+        accessorDecl.funcBody = accessorBody
         if (isGetter) {
             body.add(all: GenerateFieldGetterAccessorBody(fieldDecl, accessorBody, kind))
         } else {
@@ -891,7 +888,7 @@ public class MockSupportManager {
         accessorBody.paramLists.add(all: accessorParamLists)
         accessorBody.body = CreateBlock(body, Some(accessorTy))
         accessorBody.retType = retType
-        if (fieldDecl.GetTy().getOrThrow().IsStruct() && kind == AccessorKind.FIELD_SETTER) {
+        if (fieldTy.IsStruct() && kind == AccessorKind.FIELD_SETTER) {
             accessorDecl.EnableAttr(Attribute.MUT)
         }
         accessorDecl.mangledName = mockUtils.Mangle(accessorDecl)
@@ -920,7 +917,7 @@ public class MockSupportManager {
         for (paramList in accessorFuncParamLists) {
             for (param in paramList.params) {
                 let funcArg = CreateFuncArg(CreateRefExpr(param))
-                if (let Some(varray) <- (funcArg.GetTy().getOrThrow() as VArrayTy)) {
+                if (let Some(varray) <- funcArg.GetTy().flatMap({ ty => ty as VArrayTy })) {
                     funcArg.withInout = true
                     funcArg.SetTy(typeManager.GetPointerTy(varray.typeArgs[0]))
                 }
@@ -969,19 +966,20 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:743-814.
     private func GenerateErasedFuncAccessor(methodDecl: FuncDecl): FuncDecl {
-        let outerClassDecl = methodDecl.outerDecl.getOrThrow() as ClassDecl
-        CJC_ASSERT(outerClassDecl.isSome())
+        CJC_ASSERT(methodDecl.outerDecl.map({ owner => owner is ClassDecl }) ?? false)
         let methodAccessor = (ASTCloner.Clone(methodDecl) as FuncDecl).getOrThrow()
         let _ = mockUtils.AddGenericIfNeeded(methodDecl, methodAccessor)
+        let accessorBody = methodAccessor.funcBody.getOrThrow()
 
         let typeParamTys = ArrayList<Ty>()
         let memberAccessOriginal = CreateRefExpr(methodDecl)
-        if (let Some(generic) <- methodAccessor.funcBody.getOrThrow().generic) {
+        if (let Some(generic) <- accessorBody.generic) {
             generic.genericConstraints.clear()
             for (typeParam in generic.typeParameters) {
                 typeParam.outerDecl = methodAccessor
-                typeParamTys.add(typeParam.GetTy().getOrThrow())
-                memberAccessOriginal.instTys.add(typeParam.GetTy().getOrThrow())
+                let ty = typeParam.GetTy().getOrThrow()
+                typeParamTys.add(ty)
+                memberAccessOriginal.instTys.add(ty)
             }
         }
 
@@ -993,7 +991,7 @@ public class MockSupportManager {
         memberAccessOriginal.SetTy(originalFuncTy)
 
         let mockedMethodArgRefs = ArrayList<FuncArg>()
-        for (param in methodAccessor.funcBody.getOrThrow().paramLists[0].params) {
+        for (param in accessorBody.paramLists[0].params) {
             let originalTy = typeManager.GetInstantiatedTy(param.GetTy().getOrThrow(), typeSubst)
             param.SetTy(typeManager.GetAnyTy())
             param.typeNode = MockUtils.CreateType(param.GetTy().getOrThrow())
@@ -1015,12 +1013,12 @@ public class MockSupportManager {
         callOriginalMethod.callKind = CallKind.CALL_DECLARED_FUNCTION
         callOriginalMethod.curFile = methodDecl.curFile
 
-        let accessorBody = methodAccessor.funcBody.getOrThrow()
-        accessorBody.body.getOrThrow().body.clear()
-        accessorBody.body.getOrThrow().body.add(CreateReturnExpr(callOriginalMethod, Some(accessorBody)))
+        let block = accessorBody.body.getOrThrow()
+        block.body.clear()
+        block.body.add(CreateReturnExpr(callOriginalMethod, Some(accessorBody)))
         accessorBody.funcDecl = methodAccessor
         accessorBody.SetTy(methodAccessor.GetTy().getOrThrow())
-        accessorBody.body.getOrThrow().SetTy(methodAccessor.GetTy().getOrThrow())
+        block.SetTy(methodAccessor.GetTy().getOrThrow())
         accessorBody.retType.getOrThrow().SetTy(typeManager.GetAnyTy())
 
         methodAccessor.propDecl = None
@@ -1037,10 +1035,10 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:816-919.
     private func GenerateFuncAccessor(methodDecl: FuncDecl): FuncDecl {
         let needEraseTypes = MockSupportManager.NeedEraseAccessorTypes(methodDecl)
-        let outerClassDecl = methodDecl.outerDecl.getOrThrow() as ClassDecl
-        CJC_ASSERT(outerClassDecl.isSome())
+        CJC_ASSERT(methodDecl.outerDecl.map({ owner => owner is ClassDecl }) ?? false)
         let methodAccessor = (ASTCloner.Clone(methodDecl) as FuncDecl).getOrThrow()
         let _ = mockUtils.AddGenericIfNeeded(methodDecl, methodAccessor)
+        let accessorBody = methodAccessor.funcBody.getOrThrow()
         let erasedAccessor: Option<FuncDecl> = if (needEraseTypes) {
             Some(GenerateErasedFuncAccessor(methodDecl))
         } else {
@@ -1048,16 +1046,13 @@ public class MockSupportManager {
         }
 
         let typeParamTys = ArrayList<Ty>()
-        let memberAccessOriginal = if (needEraseTypes) {
-            CreateRefExpr(erasedAccessor.getOrThrow())
-        } else {
-            CreateRefExpr(methodDecl)
-        }
-        if (let Some(generic) <- methodAccessor.funcBody.getOrThrow().generic) {
+        let memberAccessOriginal = CreateRefExpr(erasedAccessor ?? methodDecl)
+        if (let Some(generic) <- accessorBody.generic) {
             for (typeParam in generic.typeParameters) {
                 typeParam.outerDecl = methodAccessor
-                typeParamTys.add(typeParam.GetTy().getOrThrow())
-                memberAccessOriginal.instTys.add(typeParam.GetTy().getOrThrow())
+                let ty = typeParam.GetTy().getOrThrow()
+                typeParamTys.add(ty)
+                memberAccessOriginal.instTys.add(ty)
             }
         }
 
@@ -1065,34 +1060,31 @@ public class MockSupportManager {
         let originalFuncTy = (typeManager.GetInstantiatedTy(
             methodDecl.GetTy().getOrThrow(), typeSubst) as FuncTy).getOrThrow()
         methodAccessor.SetTy(originalFuncTy)
-        memberAccessOriginal.SetTy(if (needEraseTypes) {
-            erasedAccessor.getOrThrow().GetTy().getOrThrow()
-        } else {
-            originalFuncTy
-        })
+        memberAccessOriginal.SetTy(erasedAccessor.flatMap({ fn => fn.GetTy() }) ?? originalFuncTy)
 
         let mockedMethodArgRefs = ArrayList<FuncArg>()
-        let accessorParams = methodAccessor.funcBody.getOrThrow().paramLists[0].params
+        let accessorParams = accessorBody.paramLists[0].params
         for (paramIndex in 0..accessorParams.size) {
             let param = accessorParams[paramIndex]
-            param.SetTy(typeManager.GetInstantiatedTy(param.GetTy().getOrThrow(), typeSubst))
-            param.typeNode = MockUtils.CreateType(param.GetTy().getOrThrow())
+            let paramTy = typeManager.GetInstantiatedTy(param.GetTy().getOrThrow(), typeSubst)
+            param.SetTy(paramTy)
+            param.typeNode = MockUtils.CreateType(paramTy)
             param.outerDecl = methodAccessor
             let refExpr = CreateRefExpr(param)
             refExpr.curFile = param.curFile
             if (let Some(_) <- param.desugarDecl) {
                 let originalParam = methodDecl.funcBody.getOrThrow().paramLists[0].params[paramIndex]
-                CJC_ASSERT(originalParam.desugarDecl.isSome())
-                param.desugarDecl = GenerateFuncAccessor(originalParam.desugarDecl.getOrThrow())
-                param.desugarDecl.getOrThrow().ownerFunc = methodAccessor
+                let defaultAccessor = GenerateFuncAccessor(originalParam.desugarDecl.getOrThrow())
+                defaultAccessor.ownerFunc = methodAccessor
+                param.desugarDecl = defaultAccessor
             }
             mockedMethodArgRefs.add(CreateFuncArg(refExpr))
         }
 
         let callOriginalMethod = CallExpr()
-        if (needEraseTypes) {
+        if (let Some(erased) <- erasedAccessor) {
             callOriginalMethod.SetTy(typeManager.GetAnyTy())
-            callOriginalMethod.resolvedFunction = erasedAccessor.getOrThrow()
+            callOriginalMethod.resolvedFunction = erased
         } else {
             callOriginalMethod.SetTy(originalFuncTy.retTy)
             callOriginalMethod.resolvedFunction = methodDecl
@@ -1107,12 +1099,12 @@ public class MockSupportManager {
         } else {
             callOriginalMethod
         }
-        let accessorBody = methodAccessor.funcBody.getOrThrow()
-        accessorBody.body.getOrThrow().body.clear()
-        accessorBody.body.getOrThrow().body.add(CreateReturnExpr(retValueExpr, Some(accessorBody)))
+        let block = accessorBody.body.getOrThrow()
+        block.body.clear()
+        block.body.add(CreateReturnExpr(retValueExpr, Some(accessorBody)))
         accessorBody.funcDecl = methodAccessor
         accessorBody.SetTy(originalFuncTy)
-        accessorBody.body.getOrThrow().SetTy(originalFuncTy)
+        block.SetTy(originalFuncTy)
         accessorBody.retType.getOrThrow().SetTy(originalFuncTy.retTy)
         methodAccessor.identifier.SetValue(
             MockUtils.BuildMockAccessorIdentifier(methodDecl, AccessorKind.METHOD))
@@ -1133,17 +1125,14 @@ public class MockSupportManager {
                 desugarDecl.mangledName = mockUtils.Mangle(desugarDecl)
             }
         }
-        if (needEraseTypes) {
-            mockUtils.AttachGeneratedDecl(erasedAccessor.getOrThrow())
-        }
+        if (let Some(erased) <- erasedAccessor) { mockUtils.AttachGeneratedDecl(erased) }
         return methodAccessor
     }
 
     // C++: Sema/Test/MockSupportManager.cpp:921-947.
     private func GeneratePropAccessor(propDecl: PropDecl): PropDecl {
         let propAccessor = (ASTCloner.Clone(propDecl) as PropDecl).getOrThrow()
-        let outerClassDecl = propDecl.outerDecl.getOrThrow() as ClassDecl
-        CJC_ASSERT(outerClassDecl.isSome())
+        CJC_ASSERT(propDecl.outerDecl.map({ owner => owner is ClassDecl }) ?? false)
 
         let propGetter = GenerateFuncAccessor(GetUsableGetterForProperty(propDecl).getOrThrow())
         propGetter.propDecl = propAccessor
@@ -1181,18 +1170,14 @@ public class MockSupportManager {
             }
         }
 
-        let classDecl = decl as ClassDecl
-        if (classDecl.isNone()) {
-            return
-        }
-
-        for (member in MockUtils.ListExistingMembers(classDecl.getOrThrow())) {
+        let classDecl = (decl as ClassDecl) ?? return;
+        for (member in MockUtils.ListExistingMembers(classDecl)) {
             if (member.TestAttr(Attribute.CONSTRUCTOR)) {
                 continue
             }
             if (member.TestAttr(Attribute.STATIC)) {
                 if (let Some(fieldDecl) <- (member as VarDecl)) {
-                    if ((member as PropDecl).isNone()) {
+                    if (!(member is PropDecl)) {
                         GenerateVarDeclAccessors(fieldDecl,
                             AccessorKind.STATIC_FIELD_GETTER, AccessorKind.STATIC_FIELD_SETTER)
                     }
@@ -1229,21 +1214,18 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:1660-1686.
     private func GenerateAccessorCallForTopLevelVariable(
         nameRefExpr: NameReferenceExpr, kind: AccessorKind): Option<CallExpr> {
-        return GenerateAccessorCallForTopLevelVariable(
-            nameRefExpr.GetTarget().getOrThrow(), kind, nameRefExpr.curFile)
+        let target = nameRefExpr.GetTarget() ?? return None
+        return GenerateAccessorCallForTopLevelVariable(target, kind, nameRefExpr.curFile)
     }
 
     private func GenerateAccessorCallForTopLevelVariable(globalDecl: Decl,
         kind: AccessorKind, curFile: Option<File>): Option<CallExpr> {
-        let accessorDecl = mockUtils.FindTopLevelAccessor(globalDecl, kind)
-        if (accessorDecl.isNone()) {
-            return None
-        }
-
+        let accessorDecl = mockUtils.FindTopLevelAccessor(globalDecl, kind) ?? return None
+        let signature = accessorDecl.GetTy().flatMap({ ty => ty as FuncTy }) ?? return None
         let accessorCall = CallExpr()
-        accessorCall.SetTy((accessorDecl.getOrThrow().GetTy().getOrThrow() as FuncTy).getOrThrow().retTy)
-        accessorCall.resolvedFunction = accessorDecl.getOrThrow()
-        accessorCall.baseFunc = CreateRefExpr(accessorDecl.getOrThrow())
+        accessorCall.SetTy(signature.retTy)
+        accessorCall.resolvedFunction = accessorDecl
+        accessorCall.baseFunc = CreateRefExpr(accessorDecl)
         accessorCall.callKind = CallKind.CALL_DECLARED_FUNCTION
         accessorCall.curFile = curFile
         return Some(accessorCall)
@@ -1253,22 +1235,21 @@ public class MockSupportManager {
     private func GenerateAccessorCallForField(
         nameRefExpr: NameReferenceExpr, kind: AccessorKind): Option<CallExpr> {
         let baseExpr: Option<Expr> = if (let Some(memberAccess) <- (nameRefExpr as MemberAccess)) {
-            Some((ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow())
+            let base = memberAccess.baseExpr ?? return None
+            Some((ASTCloner.Clone(base) as Expr) ?? return None)
         } else {
             None
         }
-        return GenerateAccessorCallForField(baseExpr, nameRefExpr.GetTarget().getOrThrow(),
-            nameRefExpr.GetTy().getOrThrow(), kind, nameRefExpr.curFile)
+        let target = nameRefExpr.GetTarget() ?? return None
+        let ty = nameRefExpr.GetTy() ?? return None
+        return GenerateAccessorCallForField(baseExpr, target, ty, kind, nameRefExpr.curFile)
     }
 
     private func GenerateAccessorCallForField(baseExpr: Option<Expr>, memberDecl: Decl,
         memberRefTy: Ty, kind: AccessorKind, curFile: Option<File>): Option<CallExpr> {
-        let foundAccessor = mockUtils.FindAccessorForMemberAccess(
-            memberDecl.outerDecl.getOrThrow().GetTy(), Some(memberDecl), kind)
-        if (foundAccessor.isNone()) {
-            return None
-        }
-        let accessorDecl = (foundAccessor.getOrThrow() as FuncDecl).getOrThrow()
+        let owner = memberDecl.outerDecl ?? return None
+        let found = mockUtils.FindAccessorForMemberAccess(owner.GetTy(), Some(memberDecl), kind) ?? return None
+        let accessorDecl = (found as FuncDecl) ?? return None
 
         let accessorCall = CallExpr()
         let nameRefExpr: NameReferenceExpr = if (let Some(base) <- baseExpr) {
@@ -1300,7 +1281,7 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1688-1695.
     private func GenerateGetterCall(nameRefExpr: NameReferenceExpr): Option<CallExpr> {
-        let kind = GetVarDeclGetterAccessorKind(nameRefExpr.GetTarget().getOrThrow())
+        let kind = GetVarDeclGetterAccessorKind(nameRefExpr.GetTarget() ?? return None)
         if (kind == AccessorKind.TOP_LEVEL_VARIABLE_GETTER) {
             return GenerateAccessorCallForTopLevelVariable(nameRefExpr, kind)
         }
@@ -1309,7 +1290,7 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1697-1704.
     private func GenerateSetterCall(nameRefExpr: NameReferenceExpr): Option<CallExpr> {
-        let kind = GetVarDeclSetterAccessorKind(nameRefExpr.GetTarget().getOrThrow())
+        let kind = GetVarDeclSetterAccessorKind(nameRefExpr.GetTarget() ?? return None)
         if (kind == AccessorKind.TOP_LEVEL_VARIABLE_SETTER) {
             return GenerateAccessorCallForTopLevelVariable(nameRefExpr, kind)
         }
@@ -1318,70 +1299,26 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1386-1397.
     private func ReplaceRefExprWithGetAccessor(refExpr: RefExpr): Option<Expr> {
-        let accessorCall = GenerateGetterCall(refExpr)
-        if (accessorCall.isNone()) {
-            return None
-        }
-        accessorCall.getOrThrow().sourceExpr = refExpr
-        refExpr.desugarExpr = accessorCall.getOrThrow()
-        return refExpr.desugarExpr
+        let call = GenerateGetterCall(refExpr) ?? return None
+        call.sourceExpr = refExpr
+        refExpr.desugarExpr = call
+        return call
     }
 
-    // C++: Sema/Test/MockSupportManager.cpp:1399-1408.
-    private func ReplaceVarRefExprWithGetAccessor(refExpr: RefExpr): Option<Expr> {
-        let target = refExpr.GetTarget().getOrThrow()
-        if (target.outerDecl.isNone()) {
-            return None
-        }
-        return ReplaceRefExprWithGetAccessor(refExpr)
-    }
-
-    // C++: Sema/Test/MockSupportManager.cpp:1550-1564.
-    private func ReplaceTopLevelVariableGetWithAccessor(refExpr: RefExpr): Option<Expr> {
-        if (refExpr.GetTarget().isNone()) {
-            return None
-        }
-        if (let Some(accessorCall) <- GenerateGetterCall(refExpr)) {
-            accessorCall.sourceExpr = refExpr
-            refExpr.desugarExpr = accessorCall
-            return refExpr.desugarExpr
-        }
-        return None
-    }
-
-    // C++: Sema/Test/MockSupportManager.cpp:1589-1597.
-    private func ReplaceRefExprFieldSetWithAccessorImpl(refExpr: RefExpr): Option<CallExpr> {
-        let target = refExpr.GetTarget().getOrThrow()
-        if (target.outerDecl.isNone()) {
-            return None
-        }
-        return GenerateSetterCall(refExpr)
-    }
-
-    // C++: Sema/Test/MockSupportManager.cpp:1567-1587.
     private func ReplaceRefExprFieldSetWithAccessor(
         refExpr: RefExpr, isInConstructor: Bool): Option<CallExpr> {
-        let target = refExpr.GetTarget()
-        if (target.isNone()) {
-            return None
-        }
-        if (target.getOrThrow().TestAttr(Attribute.GLOBAL)) {
-            return GenerateSetterCall(refExpr)
-        }
-        if (target.getOrThrow().TestAttr(Attribute.STATIC)) {
-            return ReplaceRefExprFieldSetWithAccessorImpl(refExpr)
-        }
-        if (!isInConstructor) {
-            return ReplaceRefExprFieldSetWithAccessorImpl(refExpr)
-        }
-        return None
+        let target = refExpr.GetTarget() ?? return None
+        if (target.TestAttr(Attribute.GLOBAL)) { return GenerateSetterCall(refExpr) }
+        if (isInConstructor && !target.TestAttr(Attribute.STATIC)) { return None }
+        if (let None <- target.outerDecl) { return None }
+        return GenerateSetterCall(refExpr)
     }
 
     // C++: Sema/Test/MockSupportManager.cpp:1599-1608.
     private func ReplaceMemberAccessFieldSetWithAccessor(
         memberAccess: MemberAccess, isInConstructor: Bool): Option<CallExpr> {
-        if (memberAccess.target.isNone() ||
-            (isInConstructor && IsMemberAccessOnThis(memberAccess))) {
+        if (let None <- memberAccess.target) { return None }
+        if (isInConstructor && IsMemberAccessOnThis(memberAccess)) {
             return None
         }
         return GenerateSetterCall(memberAccess)
@@ -1411,20 +1348,10 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1356-1384.
     private func ReplaceRefExpr(refExpr: RefExpr): Option<Expr> {
-        if (refExpr.GetTarget().isNone() || refExpr.TestAttr(Attribute.LEFT_VALUE)) {
-            return None
-        }
-        let target = refExpr.GetTarget().getOrThrow()
-        if (target.astKind != ASTKind.VAR_DECL) {
-            return None
-        }
-        if (target.TestAttr(Attribute.GLOBAL)) {
-            return ReplaceTopLevelVariableGetWithAccessor(refExpr)
-        }
-        if (target.TestAttr(Attribute.STATIC)) {
-            return ReplaceRefExprWithGetAccessor(refExpr)
-        }
-        return ReplaceVarRefExprWithGetAccessor(refExpr)
+        let target = refExpr.GetTarget() ?? return None
+        if (refExpr.TestAttr(Attribute.LEFT_VALUE) || target.astKind != ASTKind.VAR_DECL) { return None }
+        if (!target.TestAnyAttr(Attribute.GLOBAL, Attribute.STATIC) && let None <- target.outerDecl) { return None }
+        return ReplaceRefExprWithGetAccessor(refExpr)
     }
 
     // C++: Sema/Test/MockSupportManager.cpp:1410-1422.
@@ -1453,38 +1380,25 @@ public class MockSupportManager {
             if (!arg.withInout) {
                 continue
             }
-            var accessorGet: Option<CallExpr> = None
-            var accessorSet: Option<CallExpr> = None
-            if (let Some(memberAccess) <- (arg.expr.getOrThrow() as MemberAccess)) {
-                if (IsStaticClassMember(memberAccess.GetTarget())) {
-                    accessorGet = GenerateGetterCall(memberAccess)
-                    accessorSet = GenerateSetterCall(memberAccess)
-                    CJC_ASSERT(accessorGet.isSome() && accessorSet.isSome())
-                }
-            } else if (let Some(refExpr) <- (arg.expr.getOrThrow() as RefExpr)) {
-                let target = refExpr.GetTarget()
-                if (target.isSome() && (IsStaticClassMember(target) ||
-                    target.getOrThrow().TestAttr(Attribute.GLOBAL))) {
-                    accessorGet = GenerateGetterCall(refExpr)
-                    accessorSet = GenerateSetterCall(refExpr)
-                    CJC_ASSERT(accessorGet.isSome() && accessorSet.isSome())
-                }
-            }
-
-            if (accessorGet.isNone() || accessorSet.isNone()) {
+            let ref = arg.expr.flatMap({ e => e as NameReferenceExpr }) ?? continue
+            let target = ref.GetTarget() ?? continue
+            if (!(ref is MemberAccess || ref is RefExpr)) { continue }
+            if (!IsStaticClassMember(target) && !(ref is RefExpr && target.TestAttr(Attribute.GLOBAL))) {
                 continue
             }
+            let accessorGet = GenerateGetterCall(ref) ?? continue
+            let accessorSet = GenerateSetterCall(ref) ?? continue
             let tmpVarDecl = CreateTmpVarDecl(
-                Some(MockUtils.CreateType(arg.GetTy().getOrThrow())), Some(accessorGet.getOrThrow()))
+                Some(MockUtils.CreateType(arg.GetTy().getOrThrow())), Some(accessorGet))
             tmpVarDecl.isVar = true
             let tmpVarRef = CreateRefExpr(tmpVarDecl)
             tmpVarRef.curFile = tmpVarDecl.curFile
-            accessorSet.getOrThrow().args.add(CreateFuncArg(
+            accessorSet.args.add(CreateFuncArg(
                 (ASTCloner.Clone(tmpVarRef) as Expr).getOrThrow()))
             let replacedFuncArg = CreateFuncArg(
                 (ASTCloner.Clone(tmpVarRef) as Expr).getOrThrow())
             replacedFuncArg.withInout = arg.withInout
-            accessorSetCalls.add(accessorSet.getOrThrow())
+            accessorSetCalls.add(accessorSet)
 
             if (let Some(args) <- exprClonedExpr.desugarArgs) {
                 args[index] = GenerateDesugarFuncArg(replacedFuncArg, tmpVarDecl)
@@ -1524,9 +1438,9 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:1184-1260.
     private func TransformAccessorCallForMutOperation(
         originalNre: NameReferenceExpr, replacedNre: Expr, topLevelExpr: Expr): Unit {
-        CJC_ASSERT((topLevelExpr as AssignExpr).isSome() ||
-            ((topLevelExpr as CallExpr).isSome() &&
-                (topLevelExpr as CallExpr).getOrThrow().resolvedFunction.getOrThrow().TestAttr(Attribute.MUT)))
+        let mutCall = (topLevelExpr as CallExpr).flatMap({ call => call.resolvedFunction })
+            .map({ fn => fn.TestAttr(Attribute.MUT) }) ?? false
+        CJC_ASSERT(topLevelExpr is AssignExpr || mutCall)
 
         let tmpVarDecl = CreateTmpVarDecl(Some(MockUtils.CreateType(replacedNre.GetTy().getOrThrow())),
             Some((ASTCloner.Clone(replacedNre) as Expr).getOrThrow()))
@@ -1583,13 +1497,12 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:1262-1272.
     private func ReplaceSubMemberAccessWithAccessor(memberAccess: MemberAccess,
         isInConstructor: Bool, topLevelMutExpr!: Option<Expr> = None): Unit {
-        let baseExpr = memberAccess.baseExpr.getOrThrow()
+        let baseExpr = memberAccess.baseExpr ?? return;
         if (let Some(nre) <- (ExtractLastDesugaredExpr(baseExpr) as NameReferenceExpr)) {
             let replacedNre = ReplaceExprWithAccessor(
                 nre, isInConstructor, isSubMemberAccess: true)
-            if (topLevelMutExpr.isSome() && replacedNre.isSome()) {
-                TransformAccessorCallForMutOperation(
-                    nre, replacedNre.getOrThrow(), topLevelMutExpr.getOrThrow())
+            if (let Some(top) <- topLevelMutExpr && let Some(replacement) <- replacedNre) {
+                TransformAccessorCallForMutOperation(nre, replacement, top)
             }
         }
     }
@@ -1598,8 +1511,8 @@ public class MockSupportManager {
     private func ReplaceFieldGetWithAccessor(
         memberAccess: MemberAccess, isInConstructor: Bool): Option<Expr> {
         ReplaceSubMemberAccessWithAccessor(memberAccess, isInConstructor)
-        if (memberAccess.target.isNone() ||
-            (isInConstructor && IsMemberAccessOnThis(memberAccess))) {
+        if (let None <- memberAccess.target) { return None }
+        if (isInConstructor && IsMemberAccessOnThis(memberAccess)) {
             return None
         }
         if (let Some(accessorCall) <- GenerateGetterCall(memberAccess)) {
@@ -1613,18 +1526,11 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:1512-1531.
     private func ReplaceMemberAccessWithAccessor(
         memberAccess: MemberAccess, isInConstructor: Bool): Option<Expr> {
+        let call = memberAccess.callOrPattern.flatMap({ node => node as CallExpr })
         var parentMutExpr: Option<Expr> = None
-        if (let Some(callOrPattern) <- memberAccess.callOrPattern) {
-            if (let Some(callExpr) <- (callOrPattern as CallExpr)) {
-                if (let Some(resolvedFunction) <- callExpr.resolvedFunction) {
-                    if (let Some(outerDecl) <- MockUtils.GetOuterDecl(resolvedFunction)) {
-                        if (resolvedFunction.TestAttr(Attribute.MUT) &&
-                            (outerDecl as StructDecl).isSome()) {
-                            parentMutExpr = callExpr
-                        }
-                    }
-                }
-            }
+        if (let Some(parent) <- call && let Some(fn) <- parent.resolvedFunction &&
+            fn.TestAttr(Attribute.MUT) && let Some(owner) <- MockUtils.GetOuterDecl(fn) && owner is StructDecl) {
+            parentMutExpr = parent
         }
         ReplaceSubMemberAccessWithAccessor(
             memberAccess, isInConstructor, topLevelMutExpr: parentMutExpr)
@@ -1632,45 +1538,32 @@ public class MockSupportManager {
             return None
         }
 
-        if (let Some(funcDecl) <- (memberAccess.target.getOrThrow() as FuncDecl)) {
-            if (funcDecl.propDecl.isSome()) {
-                let propDecl: Decl = funcDecl.propDecl.getOrThrow()
-                let foundProp = mockUtils.FindAccessorForMemberAccess(
-                    memberAccess.baseExpr.getOrThrow().GetTy(), Some(propDecl), AccessorKind.METHOD)
-                if (foundProp.isNone() || (foundProp.getOrThrow() as PropDecl).isNone()) {
-                    return None
-                }
-                let propDeclToMock = (foundProp.getOrThrow() as PropDecl).getOrThrow()
-                if (funcDecl.isGetter) {
-                    memberAccess.target = GetUsableGetterForProperty(propDeclToMock).getOrThrow()
-                } else if (funcDecl.isSetter) {
-                    memberAccess.target = GetUsableSetterForProperty(propDeclToMock).getOrThrow()
-                }
-                return Some(memberAccess)
+        let base = memberAccess.baseExpr ?? return None
+        let target = memberAccess.target ?? return None
+        if (let Some(fn) <- (target as FuncDecl) && let Some(sourceProperty) <- fn.propDecl) {
+            let found = mockUtils.FindAccessorForMemberAccess(base.GetTy(), Some(sourceProperty), AccessorKind.METHOD) ?? return None
+            let property = (found as PropDecl) ?? return None
+            if (fn.isGetter) {
+                memberAccess.target = GetUsableGetterForProperty(property) ?? return None
+            } else if (fn.isSetter) {
+                memberAccess.target = GetUsableSetterForProperty(property) ?? return None
+            }
+            return memberAccess
+        }
+        if (let Some(accessor) <- mockUtils.FindAccessorForMemberAccess(base.GetTy(), target, AccessorKind.METHOD)) {
+            memberAccess.target = accessor
+            if (let Some(parent) <- call && let Some(fn) <- (accessor as FuncDecl)) {
+                parent.resolvedFunction = fn
             }
         }
-        let funcDeclToMock = mockUtils.FindAccessorForMemberAccess(
-            memberAccess.baseExpr.getOrThrow().GetTy(), memberAccess.target, AccessorKind.METHOD)
-        if (funcDeclToMock.isSome()) {
-            memberAccess.target = funcDeclToMock.getOrThrow()
-            if (let Some(callOrPattern) <- memberAccess.callOrPattern) {
-                if (let Some(callExpr) <- (callOrPattern as CallExpr)) {
-                    callExpr.resolvedFunction = (funcDeclToMock.getOrThrow() as FuncDecl).getOrThrow()
-                }
-            }
-        }
-        return Some(memberAccess)
+        return memberAccess
     }
 
     // C++: Sema/Test/MockSupportManager.cpp:1300-1319.
     private func ReplaceMemberAccess(member: MemberAccess,
         isInConstructor: Bool, isSubMemberAccess: Bool): Option<Expr> {
-        if (member.target.isNone()) {
-            return None
-        }
-        let isField = member.target.getOrThrow().astKind == ASTKind.VAR_DECL &&
-            member.target.getOrThrow().astKind != ASTKind.PROP_DECL
-        if (isField) {
+        let target = member.target ?? return None
+        if (target.astKind == ASTKind.VAR_DECL) {
             let isLeftValue = member.TestAttr(Attribute.LEFT_VALUE) ||
                 (!member.isAlone && !isSubMemberAccess)
             if (isLeftValue) {
@@ -1684,38 +1577,22 @@ public class MockSupportManager {
     // C++: Sema/Test/MockSupportManager.cpp:1610-1638.
     private func ReplaceFieldSetWithAccessor(
         assignExpr: AssignExpr, isInConstructor: Bool): Option<Expr> {
-        let leftValue = assignExpr.leftValue.getOrThrow()
-        var accessorCall: Option<CallExpr> = None
-        if (let Some(refExpr) <- (leftValue as RefExpr)) {
-            accessorCall = ReplaceRefExprFieldSetWithAccessor(refExpr, isInConstructor)
-        } else if (let Some(memberAccess) <- (leftValue as MemberAccess)) {
-            accessorCall = ReplaceMemberAccessFieldSetWithAccessor(memberAccess, isInConstructor)
-            if (accessorCall.isNone()) {
-                var topLevelMutExpr: Option<Expr> = None
-                if (let Some(target) <- memberAccess.target) {
-                    if (let Some(outerDecl) <- target.outerDecl) {
-                        if ((outerDecl as StructDecl).isSome()) {
-                            topLevelMutExpr = assignExpr
-                        }
-                    }
+        let left = assignExpr.leftValue ?? return None
+        let setter = match (left) {
+            case ref: RefExpr => ReplaceRefExprFieldSetWithAccessor(ref, isInConstructor) ?? return None
+            case member: MemberAccess =>
+                if (let Some(call) <- ReplaceMemberAccessFieldSetWithAccessor(member, isInConstructor)) {
+                    call
+                } else {
+                    let owner = member.target.flatMap({ target => target.outerDecl })
+                    let mutating = owner.map({ decl => decl is StructDecl }) ?? false
+                    ReplaceSubMemberAccessWithAccessor(member, isInConstructor,
+                        topLevelMutExpr: if (mutating) { Some<Expr>(assignExpr) } else { None })
+                    return assignExpr
                 }
-                ReplaceSubMemberAccessWithAccessor(
-                    memberAccess, isInConstructor, topLevelMutExpr: topLevelMutExpr)
-                return Some(assignExpr)
-            }
-        } else if (leftValue.astKind == ASTKind.WILDCARD_EXPR) {
-            return None
-        } else if (let Some(subscript) <- (leftValue as SubscriptExpr)) {
-            if (subscript.IsVArrayAccess()) {
-                return None
-            }
+            case _ => return None
         }
-
-        if (accessorCall.isNone()) {
-            return None
-        }
-        assignExpr.desugarExpr = GenerateBlockForAssignExpr(
-            assignExpr, accessorCall.getOrThrow())
+        assignExpr.desugarExpr = GenerateBlockForAssignExpr(assignExpr, setter)
         return assignExpr.desugarExpr
     }
 
@@ -1725,18 +1602,14 @@ public class MockSupportManager {
         if (assignment.TestAttr(Attribute.GENERATED_TO_MOCK)) {
             return None
         }
-        assignment.leftValue.getOrThrow().EnableAttr(Attribute.LEFT_VALUE)
+        let left = assignment.leftValue ?? return None
+        left.EnableAttr(Attribute.LEFT_VALUE)
         if (assignment.isCompound) {
-            if (let Some(member) <- (assignment.leftValue.getOrThrow() as MemberAccess)) {
-                if (let Some(owner) <- member.target.flatMap({ target => target.outerDecl })) {
-                    if ((owner as StructDecl).isSome()) {
-                        ReplaceSubMemberAccessWithAccessor(member, isInConstructor,
-                            topLevelMutExpr: Some<Expr>(assignment))
-                        return assignment.desugarExpr
-                    }
-                }
-            }
-            return None
+            let member = (left as MemberAccess) ?? return None
+            let owner = member.target.flatMap({ target => target.outerDecl }) ?? return None
+            if (!(owner is StructDecl)) { return None }
+            ReplaceSubMemberAccessWithAccessor(member, isInConstructor, topLevelMutExpr: Some<Expr>(assignment))
+            return assignment.desugarExpr
         }
         return ReplaceFieldSetWithAccessor(assignment, isInConstructor)
     }
@@ -1760,228 +1633,93 @@ public class MockSupportManager {
         return None
     }
 
-    // C++: Sema/Test/MockSupportManager.cpp:1974-1998.
-    private func FindDefaultAccessorInterfaceAndFunction(
-        original: FuncDecl): (Option<InterfaceDecl>, Option<FuncDecl>) {
-        if (original.outerDecl.isNone()) {
-            return (None, None)
-        }
-        let interfaceDecl = original.outerDecl.getOrThrow() as InterfaceDecl
-        if (interfaceDecl.isNone() || !original.TestAttr(Attribute.DEFAULT)) {
-            return (None, None)
-        }
-        let accessorInterfaceDecl = mockUtils.FindGlobalDecl<InterfaceDecl>(
-            interfaceDecl.getOrThrow().curFile.getOrThrow(),
-            interfaceDecl.getOrThrow().identifier.Val() + MockUtils.defaultAccessorSuffix)
-        if (accessorInterfaceDecl.isNone()) {
-            return (None, None)
-        }
-        let accessorDecl = mockUtils.FindMemberDecl<FuncDecl>(accessorInterfaceDecl.getOrThrow(),
+    private func FindDefaultAccessor(original: FuncDecl): Option<FuncDecl> {
+        if (!original.TestAttr(Attribute.DEFAULT)) { return None }
+        let owner = original.outerDecl.flatMap({ decl => decl as InterfaceDecl }) ?? return None
+        let file = owner.curFile ?? return None
+        let accessors = mockUtils.FindGlobalDecl<InterfaceDecl>(file,
+            owner.identifier.Val() + MockUtils.defaultAccessorSuffix) ?? return None
+        return mockUtils.FindMemberDecl<FuncDecl>(accessors,
             mockUtils.Mangle(original) + MockUtils.defaultAccessorSuffix)
-        return (accessorInterfaceDecl, accessorDecl)
     }
 
-    // C++: Sema/Test/MockSupportManager.cpp:2000-2018.
-    private func FindDefaultAccessorImplementation(
-        baseTy: Option<Ty>, accessorDecl: FuncDecl): Option<FuncDecl> {
-        CJC_NULLPTR_CHECK(baseTy)
-        let extendDecl = typeManager.GetExtendDeclByMember(
-            accessorDecl, baseTy.getOrThrow())
-        if (extendDecl.isSome()) {
-            return mockUtils.FindMemberDecl<FuncDecl>(
-                extendDecl.getOrThrow(), accessorDecl.identifier.Val())
+    private func FindDefaultAccessorImplementation(baseTy: Ty, accessor: FuncDecl): Option<FuncDecl> {
+        if (let Some(extension) <- typeManager.GetExtendDeclByMember(accessor, baseTy)) {
+            return mockUtils.FindMemberDecl<FuncDecl>(extension, accessor.identifier.Val())
         }
-        if (let Some(decl) <- Ty.GetDeclOfTy(baseTy)) {
-            return mockUtils.FindMemberDecl<FuncDecl>(decl, accessorDecl.identifier.Val())
-        }
-        return None
+        let owner = Ty.GetDeclOfTy(baseTy) ?? return None
+        return mockUtils.FindMemberDecl<FuncDecl>(owner, accessor.identifier.Val())
     }
 
-    // C++: Sema/Test/MockSupportManager.cpp:2105-2186.
-    private func ReplaceInterfaceDefaultFuncInCall(
-        node: Node, outerTy: Option<Ty>, isInMockAnnotatedLambda: Bool): Unit {
-        if (isInMockAnnotatedLambda) {
-            return
+    // A call and a reference to a default method use the same instantiated accessor.
+    // Static calls through a generic receiver keep the interface accessor.
+    private func DefaultAccessorReference(source: NameReferenceExpr, original: FuncDecl,
+        outerTy: Option<Ty>): Option<(NameReferenceExpr, FuncDecl)> {
+        let accessor = FindDefaultAccessor(original) ?? return None
+        let receiver: Option<Expr> = match (source) {
+            case member: MemberAccess => Some(member.baseExpr ?? return None)
+            case _: RefExpr => None
+            case _ => return None
         }
-        let originalExpr = node as Expr
-        if (originalExpr.isNone()) {
-            return
+        let baseTy = match (receiver) {
+            case Some(base) => base.GetTy() ?? return None
+            case None => outerTy ?? return None
         }
-        let expr = ExtractLastDesugaredExpr(originalExpr.getOrThrow())
-        if (expr.TestAttr(Attribute.GENERATED_TO_MOCK)) {
-            return
-        }
-        let callExpr = expr as CallExpr
-        if (callExpr.isNone() || callExpr.getOrThrow().resolvedFunction.isNone()) {
-            return
-        }
-        let resolvedFunction = callExpr.getOrThrow().resolvedFunction.getOrThrow()
-        let (buddyInterfaceDecl, foundBuddyFuncDecl) =
-            FindDefaultAccessorInterfaceAndFunction(resolvedFunction)
-        if (buddyInterfaceDecl.isNone() || foundBuddyFuncDecl.isNone()) {
-            return
-        }
-        var buddyFuncDecl = foundBuddyFuncDecl
-
-        if (let Some(maExpr) <- (callExpr.getOrThrow().baseFunc.getOrThrow() as MemberAccess)) {
-            if (resolvedFunction.TestAttr(Attribute.STATIC) &&
-                (maExpr.baseExpr.getOrThrow().GetTy().getOrThrow() as GenericsTy).isNone()) {
-                buddyFuncDecl = FindDefaultAccessorImplementation(
-                    maExpr.baseExpr.getOrThrow().GetTy(), buddyFuncDecl.getOrThrow())
-                if (buddyFuncDecl.isNone()) {
-                    return
-                }
-            }
-            if (!resolvedFunction.TestAttr(Attribute.STATIC) &&
-                !IsClassLikeOrGeneric(maExpr.baseExpr.getOrThrow().GetTy().getOrThrow())) {
-                return
-            }
-            let buddyMa = CreateMemberAccess(
-                (ASTCloner.Clone(maExpr.baseExpr.getOrThrow()) as Expr).getOrThrow(),
-                buddyFuncDecl.getOrThrow())
-            CopyBasicInfo(maExpr, buddyMa)
-            buddyMa.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            let instTypes = maExpr.GetInstantiationTypesOrNone()
-            let typeMapping = if (let Some(types) <- instTypes) {
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
+        let target = if (original.TestAttr(Attribute.STATIC)) {
+            if (source is MemberAccess && baseTy is GenericsTy) {
+                accessor
             } else {
-                TypeSubst()
+                FindDefaultAccessorImplementation(baseTy, accessor) ?? return None
             }
-            buddyMa.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
-            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
-                buddyMa.instTys.add(all: types)
-            }
-
-            let buddyCall = (ASTCloner.Clone(callExpr.getOrThrow()) as CallExpr).getOrThrow()
-            buddyCall.baseFunc = buddyMa
-            buddyCall.resolvedFunction = buddyFuncDecl.getOrThrow()
-            callExpr.getOrThrow().desugarExpr = buddyCall
-            return
+        } else {
+            if (!IsClassLikeOrGeneric(baseTy)) { return None }
+            accessor
         }
-
-        if (let Some(refExpr) <- (callExpr.getOrThrow().baseFunc.getOrThrow() as RefExpr)) {
-            if (resolvedFunction.TestAttr(Attribute.STATIC)) {
-                buddyFuncDecl = FindDefaultAccessorImplementation(
-                    outerTy, buddyFuncDecl.getOrThrow())
-                if (buddyFuncDecl.isNone()) {
-                    return
-                }
-            }
-            if (!resolvedFunction.TestAttr(Attribute.STATIC) &&
-                (outerTy.isNone() || !IsClassLikeOrGeneric(outerTy.getOrThrow()))) {
-                return
-            }
-            let buddyFuncRef = CreateRefExpr(buddyFuncDecl.getOrThrow())
-            CopyBasicInfo(refExpr, buddyFuncRef)
-            buddyFuncRef.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            let instTypes = refExpr.GetInstantiationTypesOrNone()
-            let typeMapping = if (let Some(types) <- instTypes) {
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
-            } else {
-                TypeSubst()
-            }
-            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
-            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
-                buddyFuncRef.instTys.add(all: types)
-            }
-
-            let buddyCall = (ASTCloner.Clone(callExpr.getOrThrow()) as CallExpr).getOrThrow()
-            buddyCall.baseFunc = buddyFuncRef
-            buddyCall.resolvedFunction = buddyFuncDecl.getOrThrow()
-            callExpr.getOrThrow().desugarExpr = buddyCall
+        let replacement: NameReferenceExpr = if (let Some(base) <- receiver) {
+            let clone = (ASTCloner.Clone(base) as Expr) ?? return None
+            CreateMemberAccess(clone, target)
+        } else {
+            CreateRefExpr(target)
         }
+        CopyBasicInfo(source, replacement)
+        replacement.EnableAttr(Attribute.GENERATED_TO_MOCK)
+        let mapping = if (let Some(types) <- source.GetInstantiationTypesOrNone()) {
+            if (!types.isEmpty()) { replacement.instTys.add(all: types) }
+            GenerateTypeMapping(target, types)
+        } else {
+            TypeSubst()
+        }
+        let ty = target.GetTy() ?? return None
+        replacement.SetTy(typeManager.GetInstantiatedTy(ty, mapping))
+        return (replacement, target)
     }
 
-    // C++: Sema/Test/MockSupportManager.cpp:2024-2103.
+    private func ReplaceInterfaceDefaultFuncInCall(node: Node, outerTy: Option<Ty>): Unit {
+        let source = (node as Expr) ?? return;
+        let call = (ExtractLastDesugaredExpr(source) as CallExpr) ?? return;
+        if (call.TestAttr(Attribute.GENERATED_TO_MOCK)) { return }
+        let original = call.resolvedFunction ?? return;
+        let base = call.baseFunc.flatMap({ expr => expr as NameReferenceExpr }) ?? return;
+        let (replacement, target) = DefaultAccessorReference(base, original, outerTy) ?? return;
+        let clone = (ASTCloner.Clone(call) as CallExpr) ?? return;
+        clone.baseFunc = replacement
+        clone.resolvedFunction = target
+        call.desugarExpr = clone
+    }
+
     public func ReplaceInterfaceDefaultFunc(
         originalExpr: Expr, outerTy: Option<Ty>, isInMockAnnotatedLambda: Bool): Unit {
-        let expr = ExtractLastDesugaredExpr(originalExpr)
-        if (expr.TestAttr(Attribute.GENERATED_TO_MOCK)) {
+        let expr = (ExtractLastDesugaredExpr(originalExpr) as NameReferenceExpr) ?? return;
+        if (expr.TestAttr(Attribute.GENERATED_TO_MOCK)) { return }
+        if (let Some(call) <- expr.callOrPattern) {
+            if (!isInMockAnnotatedLambda) { ReplaceInterfaceDefaultFuncInCall(call, outerTy) }
             return
         }
-        let nameRefExpr = expr as NameReferenceExpr
-        if (nameRefExpr.isNone()) {
-            return
-        }
-        if (let Some(callOrPattern) <- nameRefExpr.getOrThrow().callOrPattern) {
-            ReplaceInterfaceDefaultFuncInCall(
-                callOrPattern, outerTy, isInMockAnnotatedLambda)
-            return
-        }
-        let target = nameRefExpr.getOrThrow().GetTarget()
-        if (target.isNone()) {
-            return
-        }
-        let funcDecl = target.getOrThrow() as FuncDecl
-        if (funcDecl.isNone() || funcDecl.getOrThrow().outerDecl.isNone()) {
-            return
-        }
+        let original = expr.GetTarget().flatMap({ decl => decl as FuncDecl }) ?? return;
+        if (let None <- original.outerDecl) { return }
         CJC_ASSERT(!isInMockAnnotatedLambda)
-
-        let (buddyInterfaceDecl, foundBuddyFuncDecl) =
-            FindDefaultAccessorInterfaceAndFunction(funcDecl.getOrThrow())
-        if (buddyInterfaceDecl.isNone() || foundBuddyFuncDecl.isNone()) {
-            return
-        }
-        var buddyFuncDecl = foundBuddyFuncDecl
-        if (let Some(maExpr) <- (nameRefExpr.getOrThrow() as MemberAccess)) {
-            if (funcDecl.getOrThrow().TestAttr(Attribute.STATIC) &&
-                (maExpr.baseExpr.getOrThrow().GetTy().getOrThrow() as GenericsTy).isNone()) {
-                buddyFuncDecl = FindDefaultAccessorImplementation(
-                    maExpr.baseExpr.getOrThrow().GetTy(), buddyFuncDecl.getOrThrow())
-                if (buddyFuncDecl.isNone()) {
-                    return
-                }
-            }
-            if (!funcDecl.getOrThrow().TestAttr(Attribute.STATIC) &&
-                !IsClassLikeOrGeneric(maExpr.baseExpr.getOrThrow().GetTy().getOrThrow())) {
-                return
-            }
-            let buddyMa = CreateMemberAccess(
-                (ASTCloner.Clone(maExpr.baseExpr.getOrThrow()) as Expr).getOrThrow(),
-                buddyFuncDecl.getOrThrow())
-            CopyBasicInfo(maExpr, buddyMa)
-            buddyMa.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            let instTypes = maExpr.GetInstantiationTypesOrNone()
-            let typeMapping = if (let Some(types) <- instTypes) {
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
-            } else {
-                TypeSubst()
-            }
-            buddyMa.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
-            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
-                buddyMa.instTys.add(all: types)
-            }
-            maExpr.desugarExpr = buddyMa
-            return
-        }
-
-        if (let Some(refExpr) <- (expr as RefExpr)) {
-            if (funcDecl.getOrThrow().TestAttr(Attribute.STATIC)) {
-                buddyFuncDecl = FindDefaultAccessorImplementation(
-                    outerTy, buddyFuncDecl.getOrThrow())
-                if (buddyFuncDecl.isNone()) {
-                    return
-                }
-            }
-            if (!funcDecl.getOrThrow().TestAttr(Attribute.STATIC) &&
-                (outerTy.isNone() || !IsClassLikeOrGeneric(outerTy.getOrThrow()))) {
-                return
-            }
-            let buddyFuncRef = CreateRefExpr(buddyFuncDecl.getOrThrow())
-            CopyBasicInfo(refExpr, buddyFuncRef)
-            buddyFuncRef.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            let instTypes = refExpr.GetInstantiationTypesOrNone()
-            let typeMapping = if (let Some(types) <- instTypes) {
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
-            } else {
-                TypeSubst()
-            }
-            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
-            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
-                buddyFuncRef.instTys.add(all: types)
-            }
-            refExpr.desugarExpr = buddyFuncRef
+        if (let Some((replacement, _)) <- DefaultAccessorReference(expr, original, outerTy)) {
+            expr.desugarExpr = replacement
         }
     }
 
@@ -2041,21 +1779,16 @@ public class MockSupportManager {
         originalExtendDecl: Option<ExtendDecl>): Unit {
         let accessorInterfaceDecl = mockUtils.FindGlobalDecl<InterfaceDecl>(
             interfaceDecl.curFile.getOrThrow(),
-            interfaceDecl.identifier.Val() + MockUtils.defaultAccessorSuffix)
-        if (accessorInterfaceDecl.isNone()) {
-            return
-        }
+            interfaceDecl.identifier.Val() + MockUtils.defaultAccessorSuffix) ?? return;
         if (classLikeDecl.TestAttr(Attribute.GENERIC)) {
             return
         }
 
         if (let Some(extendDecl) <- originalExtendDecl) {
-            extendDecl.inheritedTypes.add(MockUtils.CreateType(accessorInterfaceDecl.getOrThrow().GetTy().getOrThrow()))
+            extendDecl.inheritedTypes.add(MockUtils.CreateType(accessorInterfaceDecl.GetTy().getOrThrow()))
             let pkgName = ManglerContext.ReduceUnitTestPackageName(extendDecl.fullPackageName)
-            let manglerCtx = mockUtils.mangler.manglerCtxTable.get(pkgName)
-            CJC_ASSERT(manglerCtx.isSome())
-            manglerCtx.getOrThrow().SaveExtend2CurFile(
-                extendDecl.curFile.getOrThrow(), extendDecl)
+            let manglerCtx = mockUtils.mangler.manglerCtxTable[pkgName]
+            manglerCtx.SaveExtend2CurFile(extendDecl.curFile.getOrThrow(), extendDecl)
         }
 
         let outerDecl: Decl = if (let Some(extendDecl) <- originalExtendDecl) {
@@ -2063,66 +1796,59 @@ public class MockSupportManager {
         } else {
             classLikeDecl
         }
-        let accessorDecls = accessorInterfaceDecl.getOrThrow().GetMemberDecls()
+        let accessorDecls = accessorInterfaceDecl.GetMemberDecls()
         let originalDecls = interfaceDecl.GetMemberDeclPtrs()
         var accessorDeclIndex: Int64 = 0
-        var originalDeclIndex: Int64 = 0
-        while (accessorDeclIndex < accessorDecls.size) {
-            CJC_ASSERT(originalDeclIndex < originalDecls.size)
-            if (let Some(originalFunc) <- (originalDecls[originalDeclIndex] as FuncDecl)) {
-                if (!originalFunc.TestAttr(Attribute.DEFAULT)) {
-                    originalDeclIndex++
-                    continue
-                }
-                let accessorDecl = (accessorDecls[accessorDeclIndex] as FuncDecl).getOrThrow()
-                CJC_ASSERT(accessorDecl.identifier.Val() ==
-                    mockUtils.Mangle(originalFunc) + MockUtils.defaultAccessorSuffix)
-                let accessorImplDecl = FuncDecl()
-                let implTypeParamsTy = CloneFuncDecl(accessorDecl, accessorImplDecl,
-                    curFile: outerDecl.curFile, fullPackageName: outerDecl.fullPackageName)
-                accessorImplDecl.identifier = accessorDecl.identifier
-                accessorImplDecl.outerDecl = outerDecl
-                if (accessorDecl.TestAttr(Attribute.STATIC)) {
-                    accessorImplDecl.EnableAttr(Attribute.REDEF)
-                } else {
-                    CJC_ASSERT(accessorImplDecl.TestAttr(Attribute.ABSTRACT))
-                }
-                accessorImplDecl.DisableAttr(Attribute.ABSTRACT)
-                accessorImplDecl.EnableAttr(Attribute.GENERATED_TO_MOCK)
-
-                let args = ArrayList<FuncArg>()
-                for (param in accessorImplDecl.funcBody.getOrThrow().paramLists[0].params) {
-                    args.add(CreateFuncArg(CreateRefExpr(param)))
-                }
-                let receiver = if (accessorDecl.TestAttr(Attribute.STATIC)) {
-                    CreateRefExpr(classLikeDecl)
-                } else {
-                    CreateThisRefForMockSupport(classLikeDecl)
-                }
-                let nameRefExpr: NameReferenceExpr = if (classLikeDecl == interfaceDecl) {
-                    CreateRefExpr(originalFunc)
-                } else {
-                    CreateMemberAccess(receiver, originalFunc)
-                }
-                nameRefExpr.SetTy(typeManager.GetInstantiatedTy(originalFunc.GetTy().getOrThrow(),
-                    GenerateTypeMapping(originalFunc, implTypeParamsTy)))
-                nameRefExpr.instTys.add(all: implTypeParamsTy)
-                nameRefExpr.EnableAttr(Attribute.GENERATED_TO_MOCK)
-                let retTy = accessorImplDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
-                let callExpr = CreateCallExpr(nameRefExpr, args, Some(originalFunc),
-                    Some(retTy), CallKind.CALL_DECLARED_FUNCTION)
-                callExpr.EnableAttr(Attribute.GENERATED_TO_MOCK)
-                let body = Block()
-                body.SetTy(retTy)
-                body.body.add(CreateReturnExpr(callExpr))
-                accessorImplDecl.funcBody.getOrThrow().body = body
-                PrepareStaticDecl(accessorImplDecl)
-                mockUtils.AttachGeneratedDecl(accessorImplDecl)
-                accessorDeclIndex++
-                originalDeclIndex++
+        for (original in originalDecls) {
+            if (accessorDeclIndex == accessorDecls.size) { break }
+            let originalFunc = (original as FuncDecl) ?? continue
+            if (!originalFunc.TestAttr(Attribute.DEFAULT)) { continue }
+            let accessorDecl = (accessorDecls[accessorDeclIndex] as FuncDecl).getOrThrow()
+            CJC_ASSERT(accessorDecl.identifier.Val() ==
+                mockUtils.Mangle(originalFunc) + MockUtils.defaultAccessorSuffix)
+            let accessorImplDecl = FuncDecl()
+            let implTypeParamsTy = CloneFuncDecl(accessorDecl, accessorImplDecl,
+                curFile: outerDecl.curFile, fullPackageName: outerDecl.fullPackageName)
+            accessorImplDecl.identifier = accessorDecl.identifier
+            accessorImplDecl.outerDecl = outerDecl
+            if (accessorDecl.TestAttr(Attribute.STATIC)) {
+                accessorImplDecl.EnableAttr(Attribute.REDEF)
             } else {
-                originalDeclIndex++
+                CJC_ASSERT(accessorImplDecl.TestAttr(Attribute.ABSTRACT))
             }
+            accessorImplDecl.DisableAttr(Attribute.ABSTRACT)
+            accessorImplDecl.EnableAttr(Attribute.GENERATED_TO_MOCK)
+
+            let args = ArrayList<FuncArg>()
+            for (param in accessorImplDecl.funcBody.getOrThrow().paramLists[0].params) {
+                args.add(CreateFuncArg(CreateRefExpr(param)))
+            }
+            let receiver = if (accessorDecl.TestAttr(Attribute.STATIC)) {
+                CreateRefExpr(classLikeDecl)
+            } else {
+                CreateThisRefForMockSupport(classLikeDecl)
+            }
+            let nameRefExpr: NameReferenceExpr = if (classLikeDecl == interfaceDecl) {
+                CreateRefExpr(originalFunc)
+            } else {
+                CreateMemberAccess(receiver, originalFunc)
+            }
+            nameRefExpr.SetTy(typeManager.GetInstantiatedTy(originalFunc.GetTy().getOrThrow(),
+                GenerateTypeMapping(originalFunc, implTypeParamsTy)))
+            nameRefExpr.instTys.add(all: implTypeParamsTy)
+            nameRefExpr.EnableAttr(Attribute.GENERATED_TO_MOCK)
+            let retTy = accessorImplDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
+            let callExpr = CreateCallExpr(nameRefExpr, args, Some(originalFunc),
+                Some(retTy), CallKind.CALL_DECLARED_FUNCTION)
+            callExpr.EnableAttr(Attribute.GENERATED_TO_MOCK)
+            let body = Block()
+            body.SetTy(retTy)
+            body.body.add(CreateReturnExpr(callExpr))
+            accessorImplDecl.funcBody.getOrThrow().body = body
+            PrepareStaticDecl(accessorImplDecl)
+            mockUtils.AttachGeneratedDecl(accessorImplDecl)
+            accessorDeclIndex++
         }
+        CJC_ASSERT(accessorDeclIndex == accessorDecls.size)
     }
 }
