@@ -426,11 +426,11 @@ async function test(options, work) {
     assert.equal(runCapture(app, [], opts).trim().replaceAll('\r\n', '\n'), 'tick\ntick');
     console.log('PASS smoke 06_macro');
     if (platform.os === 'linux' && platform.arch === 'x64') {
-      run(python, [repo + '/test/primitive_loop_codegen/check.py', sdk, work + '/primitive-loop'], opts);
+      run(python, [repo + '/tests/integration/primitive_loop_codegen/check.py', sdk, work + '/primitive-loop'], opts);
       run(python, [repo + '/tests/fresh_array_fill/run.py', sdk, work + '/fresh-array-fill'], opts);
       run(python, [repo + '/tests/llvm_cross_matrix/run.py', sdk, work + '/llvm-cross-matrix'], opts);
     }
-    run(python, ['test/store_strength/test_checker.py'], { cwd: repo });
+    run(python, ['tests/integration/store_strength/test_checker.py'], { cwd: repo });
     run(process.execPath, ['--test', 'runtime_shim/tests/compiler_heap_defaults.test.mjs'], {
       cwd: repo,
     });
@@ -624,7 +624,7 @@ async function test(options, work) {
     run(
       python,
       [
-        tree + '/scripts/objc_preamble_unit.py',
+        tree + '/tests/gates/objc_preamble_unit.py',
         '--prepare-only',
         '--build-tree',
         tree,

@@ -20,8 +20,8 @@ ENTRIES = (
 
 
 def discover():
-    entries = {"macro_stack": ROOT / "test/runtime_param_layout/stack/run.sh"}
-    for area in ("tests", "test", "scripts"):
+    entries = {"macro_stack": ROOT / "tests/integration/runtime_param_layout/stack/run.sh"}
+    for area in ("tests", "tests/integration", "tests/gates"):
         for folder in (ROOT / area).glob("*"):
             if not folder.is_dir():
                 continue
@@ -31,7 +31,7 @@ def discover():
                         raise ValueError(f"ambiguous test directory: {folder.name}")
                     entries[folder.name] = folder / name
                     break
-    for script in (ROOT / "scripts").glob("*"):
+    for script in (ROOT / "tests/gates").glob("*"):
         if script.suffix not in (".py", ".mjs", ".sh"):
             continue
         if script.stem in ("zx_gate_lib", "difftest-loader-fixtures", "difftest-summary"):
@@ -97,8 +97,8 @@ def main():
             if zx:
                 os.environ.setdefault("DIFFTEST_TEST_ZX", str(zx))
             files.extend(sorted((ROOT / "runtime_shim/tests").glob("*.test.mjs")))
-            files.extend(sorted((ROOT / "scripts").glob("*.test.mjs")))
-            run([sys.executable, "test/store_strength/test_checker.py"])
+            files.extend(sorted((ROOT / "tests/gates").glob("*.test.mjs")))
+            run([sys.executable, "tests/integration/store_strength/test_checker.py"])
         run(["node", "--test", *args.args, *files])
     elif args.suite == "codegen":
         if len(args.args) != 2:

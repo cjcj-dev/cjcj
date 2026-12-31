@@ -167,7 +167,7 @@ def incremental():
 
 
 def commands():
-    run("wasm-tools", "component", "wit", root / "wit/cjcj-plugin.wit")
+    run("wasm-tools", "component", "wit", root / "schema/cjcj-plugin.wit")
     adapter = os.environ.get("WASI_PREVIEW1_COMMAND_ADAPTER")
     run(sys.executable, here / "command.py", work, *([adapter] if adapter else []))
     for name in ["probe.wasm"] + (["probe-p2.wasm"] if adapter else []):

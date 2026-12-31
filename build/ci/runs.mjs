@@ -248,12 +248,14 @@ export function rerunUnacquired({ repo, runId, attempt, gh = defaultGh }) {
 }
 
 /**
- * Paths that no build reads: root Markdown, docs/ and the tests/ tree (compiler regression
- * suites run by tests/run.py and the node tests in tests/sdk_build). This is an allowlist on
- * purpose: bootstrap recipes and new inputs can live anywhere else (build/**, .github/**,
- * test/, unittests/, new top-level files), so any other path means "different tree".
+ * Paths that no build reads: root Markdown, docs/ and the regression suites directly under
+ * tests/ (run by tests/run.py, plus the node tests in tests/sdk_build). This is an allowlist
+ * on purpose: bootstrap recipes and new inputs can live anywhere else (build/**, .github/**,
+ * new top-level files), so any other path means "different tree". The shared test inputs in
+ * tests/{fixtures,integration,gates,soundness}/ are read by package tests and SDK checks, so
+ * they stay outside the allowlist.
  */
-export const INERT_PATH_RE = /^(?:[^/]+\.md|docs\/.+|tests\/.+)$/;
+export const INERT_PATH_RE = /^(?:[^/]+\.md|docs\/.+|tests\/(?!(?:fixtures|integration|gates|soundness)\/).+)$/;
 const INERT_STATUSES = new Set(['added', 'modified', 'removed']);
 // Compare lists at most 300 files; a full page may be truncated.
 const COMPARE_MAX_FILES = 300;

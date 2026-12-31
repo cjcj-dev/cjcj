@@ -14,7 +14,7 @@ import {
   WASM_JS_MATRIX_RUNNER,
   verifyWasmJsMatrix,
 } from '../../build/sdk-checks/tools.mjs';
-import { cells, pairs, sources } from '../../test/wasm_js_interop/matrix_differential/matrix.mjs';
+import { cells, pairs, sources } from '../../tests/integration/wasm_js_interop/matrix_differential/matrix.mjs';
 
 const tmp = (t, prefix) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

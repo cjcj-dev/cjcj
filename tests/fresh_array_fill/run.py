@@ -52,7 +52,7 @@ def optimized_function(modules, name):
 def in_process_capture(sdk, output, env):
     # --save-temps selects the external backend. Capture bitcode at the
     # in-process LLVM entry points with the same probe as primitive_loop_codegen.
-    probe = Path(__file__).resolve().parents[2] / "test/primitive_loop_codegen/capture_in_process.cpp"
+    probe = Path(__file__).resolve().parents[2] / "tests/integration/primitive_loop_codegen/capture_in_process.cpp"
     llvm = sdk / "third_party/llvm"
     library = output / "capture.so"
     subprocess.run([

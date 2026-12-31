@@ -2489,8 +2489,8 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
 
   // Docs/tests-only commits after a green Prepare: only paths no build reads (allowlist).
   const inert = [
-    { filename: 'RELEASE_NOTES.md', status: 'modified' },
-    { filename: 'docs/STATUS.md', status: 'added' },
+    { filename: 'README.md', status: 'modified' },
+    { filename: 'docs/WASIP2.md', status: 'added' },
     { filename: 'tests/README.md', status: 'modified' },
     { filename: 'tests/closure_adapter_fastpath/main.cj', status: 'removed' },
     { filename: 'tests/sdk_build/stages.test.mjs', status: 'modified' },
@@ -2512,8 +2512,10 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   for (const sensitive of [
     { filename: '.github/workflows/ci.yml' },
     { filename: '.github/actions/sccache/action.yml' },
-    { filename: 'test/macro_same_runtime/use.cj' },
-    { filename: 'unittests/a.cpp' },
+    { filename: 'tests/integration/macro_same_runtime/use.cj' },
+    { filename: 'tests/fixtures/a.cpp' },
+    { filename: 'tests/gates/objc_preamble_unit.py' },
+    { filename: 'tests/soundness/check_invariants.py' },
     { filename: 'packages/std/README.md' },
     { filename: 'build/notes.md' },
     { filename: 'schema/a.json' },

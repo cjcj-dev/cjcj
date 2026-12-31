@@ -106,7 +106,7 @@ to protect their shared result buffers.
 
 ## WASI command binding and protocol 1 frames
 
-[The WIT interface](../../wit/cjcj-plugin.wit) specifies the logical types and
+[The WIT interface](../../schema/cjcj-plugin.wit) specifies the logical types and
 operations. The v1 transport for both core and component plugins is a WASI
 command. Export `_start` or `wasi:cli/run` and dispatch by the JSON `stage`.
 A component exporting just the typed WIT functions needs a command adapter.

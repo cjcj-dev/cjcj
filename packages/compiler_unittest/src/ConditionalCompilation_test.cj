@@ -10,11 +10,11 @@ private let CONDITIONAL_COMPILATION_PROJECT_PATH: String = getVariable("PROJECT_
 
 @When[os == "Windows"]
 private let CONDITIONAL_COMPILATION_SRC_PATH: String =
-    CONDITIONAL_COMPILATION_PROJECT_PATH + "\\unittests\\ConditionalCompilation\\srcFiles\\"
+    CONDITIONAL_COMPILATION_PROJECT_PATH + "\\tests\\fixtures\\ConditionalCompilation\\srcFiles\\"
 
 @When[os != "Windows"]
 private let CONDITIONAL_COMPILATION_SRC_PATH: String =
-    CONDITIONAL_COMPILATION_PROJECT_PATH + "/unittests/ConditionalCompilation/srcFiles/"
+    CONDITIONAL_COMPILATION_PROJECT_PATH + "/tests/fixtures/ConditionalCompilation/srcFiles/"
 
 @When[os == "Windows"]
 @Test

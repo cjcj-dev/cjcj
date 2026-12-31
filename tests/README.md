@@ -30,9 +30,20 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 ## CI 与发布
 
 - [CI](../.github/workflows/ci.yml) 运行 `tests/sdk_build`、`runtime_shim/tests` 的 Node 测试，并检查 Python 入口。
-- `build/test-sdk.mjs --mode smoke` 在 Linux x64 调用 `test/primitive_loop_codegen` 和 `tests/fresh_array_fill`，并在各主机运行 `test/store_strength/test_checker.py` 和堆参数检查。接口样例来自 `tests/bchir_constant/ordinary`。
-- `build/test-sdk.mjs --mode packages` 通过 `scripts/objc_preamble_unit.py` 准备 `tests/objc_ast/stubs` 声明桩，再运行 cjpm 工作区测试。`unittests/` 下的 `ConditionalCompilation`、`Driver`、`Parse`、`Utils` 是包测试的路径和数据夹具，运行目录见[夹具说明](../unittests/README.md)。
-- [Prepare](../.github/workflows/prepare.yml) 验证 CI SDK，[Release](../.github/workflows/release.yml) 的安装验证使用 `build/test-sdk.mjs --mode installed`，包括 `test/macro_same_runtime` 和 Windows 专用的 `tests/windows_linker_response`。各模式均需传入 `--sdk`。
+- `build/test-sdk.mjs --mode smoke` 在 Linux x64 调用 `tests/integration/primitive_loop_codegen` 和 `tests/fresh_array_fill`，并在各主机运行 `tests/integration/store_strength/test_checker.py` 和堆参数检查。接口样例来自 `tests/bchir_constant/ordinary`。
+- `build/test-sdk.mjs --mode packages` 通过 `tests/gates/objc_preamble_unit.py` 准备 `tests/objc_ast/stubs` 声明桩，再运行 cjpm 工作区测试。`tests/fixtures/` 下的 `ConditionalCompilation`、`Driver`、`Parse`、`Utils` 是包测试的路径和数据夹具，运行目录见[夹具说明](fixtures/README.md)。
+- [Prepare](../.github/workflows/prepare.yml) 验证 CI SDK，[Release](../.github/workflows/release.yml) 的安装验证使用 `build/test-sdk.mjs --mode installed`，包括 `tests/integration/macro_same_runtime` 和 Windows 专用的 `tests/windows_linker_response`。各模式均需传入 `--sdk`。
+
+## 目录
+
+| 目录 | 内容 |
+|---|---|
+| `tests/<套件名>/` | 自带入口和语料的回归套件 |
+| `tests/sdk_build` | 构建、打包与工作流的 Node 测试 |
+| `tests/integration` | 需要已构建编译器或 SDK 的集成套件 |
+| `tests/gates` | 差分工具、单项门禁脚本及其夹具 |
+| `tests/fixtures` | 包测试读取的共享夹具 |
+| `tests/soundness` | 源码不变量检查 `check_invariants.py` 与差分模糊测试 `cj_difffuzz.py`，后者使用 `difffuzz_gen.py` 和 `wasi_run.mjs` |
 
 ## 独立套件
 
@@ -47,11 +58,11 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | `tests/` | 构建、打包与持续集成 | `browser_sdk`、`sdk_build` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`wasip2`、`wasip3`、`windows_linker_response` |
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_expansion`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
-| `test/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
-| `test/` | 布局与运行时 | `array_copy_size`、`extern_runtime`、`fast_math_ir`、`get_type_by_mangled_name`、`heap_string_literals`、`lambda_alias_cache`、`opaque_pointers`、`runtime_param_layout`、`soft_heap_config`、`store_strength` |
-| `test/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`macro_local_mode`、`mermaid_macro_blowup`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
-| `test/` | ABI 与跨平台 | `ffi_abi`、`ios_lto_gate`、`macho_lto_staticlib`、`wasm_js_interop`、`wasm_roots` |
-| `scripts/` | 结构化差分与独立语料 | `difftestx_corpus`、`septest`、`vfe_fixtures` |
+| `tests/integration/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
+| `tests/integration/` | 布局与运行时 | `array_copy_size`、`extern_runtime`、`fast_math_ir`、`get_type_by_mangled_name`、`heap_string_literals`、`lambda_alias_cache`、`opaque_pointers`、`runtime_param_layout`、`soft_heap_config`、`store_strength` |
+| `tests/integration/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`macro_local_mode`、`mermaid_macro_blowup`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
+| `tests/integration/` | ABI 与跨平台 | `ffi_abi`、`ios_lto_gate`、`macho_lto_staticlib`、`wasm_js_interop`、`wasm_roots` |
+| `tests/gates/` | 结构化差分与独立语料 | `difftestx_corpus`、`septest`、`vfe_fixtures` |
 
 ## 夹具与手工验证
 
@@ -59,11 +70,11 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 - `tests/` 的独立编译输入包括 `atomic_option_reference`、`interop_generic_lift`、`modal_eager_instantiation`、`ref_struct_owner`、`withoutti_receiver`、`withti_body`。按库和消费者分开编译。
 - `tests/` 的工作区或原生探针包括 `macro_binding_paths`、`macro_namespace_adapter`、`temp_file_ownership`。需分别提供编译器库、动态加载环境或文件竞争条件。
 - `tests/` 的 IR、布局和调度观测输入为 `frontend_apc`、`package_reset_phase`、`parallel_lowering`、`runtime_layout`。断言和运行条件见各自 README。
-- `test/` 的独立 cjpm 项目为 `cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
+- `tests/integration/` 的独立 cjpm 项目为 `cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
 
 ## 脚本与语料
 
-下表中的脚本和数据均位于 `scripts/`。独立脚本以含扩展名的文件名启动。差分示例使用两个已安装的 SDK。
+下表中的脚本和数据均位于 `tests/gates/`，浏览器 SDK 的两个构建脚本位于 `scripts/`。独立脚本以含扩展名的文件名启动。差分示例使用两个已安装的 SDK。
 
 ```sh
 DIFFTEST_TC="$REF" DIFFTEST_REF="$REF/bin/cjc" DIFFTEST_SELF="$SDK/bin/cjc" python3 tests/run.py difftest.mjs -j 4

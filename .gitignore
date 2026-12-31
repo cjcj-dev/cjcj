@@ -23,7 +23,7 @@ cjpm.lock.tmp
 *.log
 /tmp/
 .DS_Store
-scripts/__pycache__/
+__pycache__/
 
 # Stray local binaries
 /main

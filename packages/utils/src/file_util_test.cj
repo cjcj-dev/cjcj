@@ -183,7 +183,7 @@ private func TransferEscapeBacktickTest(): Unit {
 // C++ anchor: cangjie_compiler/unittests/Utils/UtilsTests.cpp:432 TEST(UtilsTest, IsDirTest)
 @When[os == "Windows"]
 private func IsDirTest(): Unit {
-    @Expect(FileUtil.IsDir(GetProjectPath() + "/unittests/Utils/"), true)
+    @Expect(FileUtil.IsDir(GetProjectPath() + "/tests/fixtures/Utils/"), true)
     @Expect(FileUtil.IsDir("no/exist/dir"), false)
     let dir = fileUtilFixture.path("definitelyDirectory")
     resetPath(dir)
@@ -198,7 +198,7 @@ private func IsDirTest(): Unit {
 // C++ anchor: cangjie_compiler/unittests/Utils/UtilsTests.cpp:432 TEST(UtilsTest, IsDirTest)
 @When[os != "Windows"]
 private func IsDirTest(): Unit {
-    @Expect(FileUtil.IsDir(GetProjectPath() + "/unittests/Utils/"), true)
+    @Expect(FileUtil.IsDir(GetProjectPath() + "/tests/fixtures/Utils/"), true)
     @Expect(FileUtil.IsDir("no/exist/dir"), false)
     let dir = fileUtilFixture.path("definitelyDirectory")
     resetPath(dir)

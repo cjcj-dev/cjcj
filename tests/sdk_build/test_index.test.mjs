@@ -5,14 +5,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 
-test('test index covers each tracked suite, fixture directory and top-level script', () => {
+test('test index covers each tracked suite, fixture directory and gate script', () => {
   const index = fs.readFileSync(path.join(repo, 'tests/README.md'), 'utf8');
-  const tracked = execFileSync('git', ['ls-files', 'tests', 'test', 'scripts', 'unittests'],
+  const tracked = execFileSync('git', ['ls-files', 'tests', 'scripts'],
     { cwd: repo, encoding: 'utf8' });
   const entries = new Set();
   for (const file of tracked.trim().split(/\r?\n/)) {
-    const [area, name, child] = file.split('/');
+    const [area, name, child, grandchild] = file.split('/');
     if (child || area === 'scripts') entries.add(name);
+    // These trees group suites, fixtures or scripts one level down.
+    if (['fixtures', 'integration'].includes(name) && grandchild) entries.add(child);
+    if (['gates', 'soundness'].includes(name)) entries.add(child);
+  }
+  for (const name of ['Driver', 'primitive_loop_codegen', 'bcgate.py', 'check_invariants.py']) {
+    assert.ok(entries.has(name), name);
   }
   const referenced = new Set([...index.matchAll(/`([^`\n]+)`/g)]
     .map(match => match[1].split('/').at(-1)));
@@ -33,7 +39,7 @@ test('documented repository scripts and workflow entry points resolve', () => {
   }
 });
 
-test('unified runner resolves suites from both test trees and forwards arguments', () => {
+test('unified runner resolves suites from every test tree and forwards arguments', () => {
   const runner = path.join(repo, 'tests/run.py');
   const python = process.platform === 'win32' ? 'python' : 'python3';
   const list = execFileSync(python, [runner, '--list'], { encoding: 'utf8' });

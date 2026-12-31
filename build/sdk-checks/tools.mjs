@@ -259,7 +259,7 @@ export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, 
   log('PASS cross wasm32-js hello via the generated hello.mjs');
 }
 
-export const WASM_JS_MATRIX_RUNNER = path.join(repo, 'test/wasm_js_interop/matrix_differential/run.mjs');
+export const WASM_JS_MATRIX_RUNNER = path.join(repo, 'tests/integration/wasm_js_interop/matrix_differential/run.mjs');
 export const WASM_JS_MATRIX_SUMMARY =
   /^matrix differential: (\d+) cells, (\d+) pairs, (\d+) modules at -O0 -O2 -Oz in [\d.]+s: passed$/m;
 export const WASM_JS_MATRIX_MIN_CELLS = 193;
@@ -269,7 +269,7 @@ const WASM_JS_MATRIX_SHARED_HEAP_MIB = 2048;
 
 /**
  * Runs the 193-cell `-O0/-O2/-Oz` wasm32-js pairwise differential interop matrix
- * (`test/wasm_js_interop/matrix_differential/run.mjs`) against the SDK's cjc and
+ * (`tests/integration/wasm_js_interop/matrix_differential/run.mjs`) against the SDK's cjc and
  * this Node, failing closed on any non-zero exit or incomplete `-O0 -O2 -Oz` summary.
  */
 export function verifyWasmJsMatrix({

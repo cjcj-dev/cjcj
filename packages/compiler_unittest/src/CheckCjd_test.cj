@@ -13,10 +13,10 @@ import std.unittest.testmacro.*
 private let projectPath: String = getVariable("PROJECT_SOURCE_DIR") ?? "."
 
 @When[os == "Windows"]
-private let srcPath: String = projectPath + "\\unittests\\Parse\\ParseCangjieFiles\\"
+private let srcPath: String = projectPath + "\\tests\\fixtures\\Parse\\ParseCangjieFiles\\"
 
 @When[os != "Windows"]
-private let srcPath: String = projectPath + "/unittests/Parse/ParseCangjieFiles/"
+private let srcPath: String = projectPath + "/tests/fixtures/Parse/ParseCangjieFiles/"
 
 private func FormatCjdCheckResult(diag: DiagnosticEngine): ArrayList<Diagnostic> {
     let diags = ArrayList<Diagnostic>()

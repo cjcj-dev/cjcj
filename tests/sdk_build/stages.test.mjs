@@ -3650,7 +3650,7 @@ printf 'built' > "$tdir/release/bin/cjc"
 
 test('test-sdk packages runs workspace and compiler_unittest with separate XML reports and an isolated tmp',linux,t=>{
   const dir=fixture(t),sdk=path.join(dir,'sdk'),fakeRepo=path.join(dir,'repo'),records=path.join(dir,'records.jsonl');
-  put(fakeRepo+'/scripts/objc_preamble_unit.py',`import json, os, sys
+  put(fakeRepo+'/tests/gates/objc_preamble_unit.py',`import json, os, sys
 out = sys.argv[sys.argv.index('--out') + 1]
 tmp = os.environ.get('TMPDIR')
 with open(${JSON.stringify(records)}, 'a') as f:
@@ -3706,7 +3706,7 @@ with open(${JSON.stringify(records)}, 'a') as f:
 
 test('test-sdk packages propagates failures from either cjpm test run', linux, t => {
   const dir = fixture(t);
-  put(dir + '/scripts/objc_preamble_unit.py', '');
+  put(dir + '/tests/gates/objc_preamble_unit.py', '');
   put(dir + '/tools/bin/cjpm', `#!/usr/bin/env python3
 import os, sys
 suite = 'compiler_unittest' if '-m' in sys.argv else 'workspace'
