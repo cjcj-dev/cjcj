@@ -7,7 +7,7 @@ import cjcj::utils.ConcurrencyLease
 @When[os != "Windows"]
 private let WNOHANG: Int32 = 1
 @When[os != "Windows"]
-private let EINTR: Int32 = 4
+internal let EINTR: Int32 = 4
 
 @When[os == "Linux"]
 private let SYS_PIDFD_OPEN: IntNative = 434
@@ -58,7 +58,7 @@ struct PollFd {
     }
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 @C
 struct PipeFds {
     var readFd: Int32
@@ -114,12 +114,20 @@ foreign {
     func __errno_location(): CPointer<Int32>
     func syscall(number: IntNative, ...): IntNative
     func poll(fds: CPointer<PollFd>, nfds: UIntNative, timeout: Int32): Int32
+}
+
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
+foreign {
     func pipe(fds: CPointer<PipeFds>): Int32
+}
+
+@When[os == "macOS" || os == "iOS"]
+foreign {
+    func __error(): CPointer<Int32>
 }
 
 @When[os == "macOS"]
 foreign {
-    func __error(): CPointer<Int32>
     func kqueue(): Int32
     func kevent(kq: Int32, changelist: CPointer<KEvent>, nchanges: Int32,
         eventlist: CPointer<KEvent>, nevents: Int32, timeout: CPointer<Timespec>): Int32
@@ -128,10 +136,10 @@ foreign {
 @When[os == "Linux"]
 private func WaitErrorNumber(): Int32 { return unsafe { __errno_location().read() } }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 private func WaitErrorNumber(): Int32 { return unsafe { __error().read() } }
 
-@When[os != "Linux" && os != "macOS"]
+@When[os != "Linux" && os != "macOS" && os != "iOS"]
 private func WaitErrorNumber(): Int32 { return 0 }
 
 public func CurrentWaitErrorNumber(): Int32 { return WaitErrorNumber() }
@@ -204,12 +212,21 @@ public class ThreadFuture <: ToolFuture {
             eprintln("internal backend command failed: ${e.message}")
             false
         }
-        return synchronized(stateMutex) {
-            if (let None <- result) {
-                result = Some(computed)
-            }
-            result.getOrThrow()
+        return CacheResult(computed)
+    }
+
+    // Polling and the completion watcher can observe the same future concurrently.
+    private func CacheResult(computed: Bool): Bool {
+        synchronized(stateMutex) {
+            if (let Some(cached) <- result) { return cached }
+            result = Some(computed)
+            return computed
         }
+    }
+
+    private func CompletedState(succeeded: Bool): ToolFutureState {
+        exitCode = if (succeeded) { 0 } else { 1 }
+        return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
     }
 
     public override func GetState(): ToolFutureState {
@@ -217,34 +234,20 @@ public class ThreadFuture <: ToolFuture {
     }
 
     public override func Wait(): ToolFutureState {
-        let succeeded = ResolveResult()
-        exitCode = if (succeeded) { 0 } else { 1 }
-        return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
+        return CompletedState(ResolveResult())
     }
 
     public override func TryGetState(): ToolFutureState {
         let cached = synchronized(stateMutex) { result }
-        if (let Some(succeeded) <- cached) {
-            exitCode = if (succeeded) { 0 } else { 1 }
-            return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
-        }
+        if (let Some(succeeded) <- cached) { return CompletedState(succeeded) }
         let polled: Option<Bool> = try {
             future.tryGet()
         } catch (e: Exception) {
             eprintln("internal backend command failed: ${e.message}")
             Some(false)
         }
-        if (let Some(computed) <- polled) {
-            let succeeded = synchronized(stateMutex) {
-                if (let None <- result) {
-                    result = Some(computed)
-                }
-                result.getOrThrow()
-            }
-            exitCode = if (succeeded) { 0 } else { 1 }
-            return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
-        }
-        return ToolFutureState.RUNNING
+        let computed = polled ?? return ToolFutureState.RUNNING
+        return CompletedState(CacheResult(computed))
     }
 
     internal func SetCompletionWakeup(callback: () -> Unit): Unit {

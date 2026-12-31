@@ -43,31 +43,24 @@ private let MULTIPLE_OF_SECOND_TO_NANOSECOND: UInt64 = 1_000_000_000u64
 
 // C++: Driver/TempFileManager.cpp:49-73.
 private func TempDirLegalityCheck(path: String, fromEnvSetting: Bool): CoreOption<String> {
-    let absPath = FileUtil.GetAbsPath(path)
-    if (let None <- absPath) {
-        let pathKind = if (fromEnvSetting) {
-            "Temporary directory path set by environment variable"
-        } else {
-            "Temporary directory path"
-        }
-        let pathName = if (fromEnvSetting) { TMP_DIR_ENVIRONMENT_KEY } else { DEFAULT_TMP_DIR }
-        Errorln(pathKind + " (" + pathName + ") does not exist.")
-        return None
+    let description = if (fromEnvSetting) {
+        "Temporary directory path set by environment variable (" + TMP_DIR_ENVIRONMENT_KEY + ")"
+    } else {
+        "Temporary directory path (" + DEFAULT_TMP_DIR + ")"
+    }
+    let temp = match (FileUtil.GetAbsPath(path)) {
+        case Some(absolute) => absolute
+        case None =>
+            Errorln(description + " does not exist.")
+            return None
     }
     if (fromEnvSetting && !FileUtil.IsDir(path)) {
         Errorln("Temporary directory path set by environment variable(" + TMP_DIR_ENVIRONMENT_KEY +
             ") is not a directory.")
         return None
     }
-    let temp = absPath.getOrThrow()
     if (!FileUtil.CanWrite(temp)) {
-        let pathKind = if (fromEnvSetting) {
-            "Temporary directory path set by environment variable"
-        } else {
-            "Temporary directory path"
-        }
-        let pathName = if (fromEnvSetting) { TMP_DIR_ENVIRONMENT_KEY } else { DEFAULT_TMP_DIR }
-        Errorln(pathKind + " (" + pathName + ") does not have write permission.")
+        Errorln(description + " does not have write permission.")
         return None
     }
     return temp
@@ -209,7 +202,7 @@ public class TempFileManager {
     }
 
     public func DeleteTempFiles(): Unit {
-        if (deleteState.swap(DELETING) != NOT_DELETED && IsDeleted()) {
+        if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return
         }
         var idx = deletedFiles.size - 1
@@ -232,7 +225,7 @@ public class TempFileManager {
 
     // C++ fc3fb2b4 src/Driver/TempFileManager.cpp:464-480.
     public func DeleteTempFilesSignalSafe(): Unit {
-        if (deleteState.swap(DELETING) != NOT_DELETED && IsDeleted()) {
+        if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return
         }
         var i = deletedFiles.size
@@ -253,8 +246,12 @@ public class TempFileManager {
         deleteState.store(DELETED)
     }
 
+    internal func IsDeletionComplete(): Bool {
+        return deleteState.load() == DELETED
+    }
+
     public func IsDeleted(): Bool {
-        if (deleteState.load() == DELETED) {
+        if (IsDeletionComplete()) {
             return true
         }
         if (deleteState.load() == NOT_DELETED) {
@@ -303,17 +300,8 @@ public class TempFileManager {
             eprintln("error: temporary directory '${tempDir}' does not exist.")
             return false
         }
-        var baseTemp = DEFAULT_TMP_DIR
-        var fromEnvSetting = false
-        if (let Some(tmpDir) <- opts.tempDirFromEnv) {
-            baseTemp = tmpDir
-            fromEnvSetting = true
-        }
-        let checkedTemp = TempDirLegalityCheck(baseTemp, fromEnvSetting)
-        if (let None <- checkedTemp) {
-            return false
-        }
-        baseTemp = checkedTemp.getOrThrow()
+        let baseTemp = TempDirLegalityCheck(opts.tempDirFromEnv ?? DEFAULT_TMP_DIR,
+            opts.tempDirFromEnv.isSome()) ?? return false
         var attempts: Int64 = 0
         while (attempts < 10) {
             let candidate = FileUtil.JoinPath(baseTemp, CANGJIE_TMP_DIR_PERFIX + GenerateRandomHexString() +

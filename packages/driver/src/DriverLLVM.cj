@@ -12,10 +12,8 @@ func ReadBitcodeInputInfo(bcPath: String): (Bool, String, DiagKindRefactor, Stri
     if (!openSuccess) {
         return (false, "", DiagKindRefactor.bc_file_open_failed, openMessage)
     }
-    if (let None <- sourceName) {
-        return (false, "", DiagKindRefactor.bc_parse_failed, "")
-    }
-    if (let Some(name) <- ParseBitcodePackageName(sourceName.getOrThrow())) {
+    let source = sourceName ?? return (false, "", DiagKindRefactor.bc_parse_failed, "")
+    if (let Some(name) <- ParseBitcodePackageName(source)) {
         return (true, name, DiagKindRefactor.bc_file_open_failed, "")
     }
     return (false, "", DiagKindRefactor.bc_invalid_package_name, "")

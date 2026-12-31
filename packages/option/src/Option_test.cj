@@ -1,6 +1,6 @@
 package cjcj::option
 
-import cjcj::utils.FileUtil
+import cjcj::utils.{FileUtil, Semaphore}
 import std.unittest.*
 import std.unittest.testmacro.*
 import std.core.Option as CoreOption
@@ -55,6 +55,39 @@ class OptionTest {
     @BeforeEach
     func setUp(): Unit {
         srcFile = optionTestSourceFile()
+    }
+
+    @TestCase
+    func repeatedCleanupPreservesCompletion(): Unit {
+        let manager = TempFileManager.Instance()
+        @Assert(manager.Init(GlobalOptions(), false))
+        manager.DeleteTempFiles()
+        manager.DeleteTempFiles()
+        @Expect(manager.IsDeletionComplete())
+        manager.DeleteTempFilesSignalSafe()
+        @Expect(manager.IsDeletionComplete())
+    }
+
+    @TestCase
+    func lastApcOccurrenceDeterminesCountAndBudget(): Unit {
+        let saved = Semaphore.Get().GetCount()
+        try {
+            for (bareLast in [true, false]) {
+                let flags = if (bareLast) { ["--jobs=4", "--apc=1", "--apc"] } else {
+                    ["--jobs=4", "--apc", "--apc=1"]
+                }
+                let (ok, args) = parseArgs(iosLtoArgs(srcFile, flags))
+                @Assert(ok)
+                let opts = GlobalOptions()
+                @Assert(opts.ParseFromArgs(args))
+                let count = if (bareLast) { opts.jobs.value } else { 1u64 }
+                @Expect(opts.aggressiveParallelCompileWithoutArg, bareLast)
+                @Expect(opts.aggressiveParallelCompile.value, count)
+                @Expect(Semaphore.Get().GetCount(), Int64(count + 2u64))
+            }
+        } finally {
+            Semaphore.Get().SetCount(saved)
+        }
     }
 
     @TestCase

@@ -38,33 +38,24 @@ public func RunDriverMain(args: Array<String>): Int64 {
         let diag = DiagnosticEngine()
         var failed = false
         try {
-        diag.SetSourceManager(sourceManager)
-        // Resolve the invocation entry, not the retained process image. Both
-        // Driver and the frontend shim use this same compiler-relative root.
-        let maybeExePath = GetApplicationPath(args[0], environmentVars)
-        if (let None <- maybeExePath) {
-            return 1
-        }
-        let executablePath = maybeExePath.getOrThrow()
-        let executableName = FileUtil.GetFileName(args[0])
-        if (executableName == "cjc-frontend" || executableName == "cjc-frontend.exe") {
-            let exitCode = ExecuteFrontendShim(args, executablePath)
-            return exitCode
-        }
-        if (HasDiffOptFlag(args)) {
-            return RunDiffOpt(args, executablePath, environmentVars)
-        }
-        let driver = Driver(args, diag, executableName: executablePath)
-        driver.EnvironmentSetup(environmentVars)
-        if (!driver.ParseArgs()) {
-            eprintln(tr("Invalid options. Try: 'cjc --help' for more information.",
-                "选项无效。请尝试使用 'cjc --help' 获取更多信息。"))
-            return 1
-        }
-        let result = driver.ExecuteCompilation()
-        if (!result) {
-            return 1
-        }
+            diag.SetSourceManager(sourceManager)
+            // Driver and the frontend shim use the invocation entry as their compiler-relative root.
+            let executablePath = GetApplicationPath(args[0], environmentVars) ?? return 1
+            let executableName = FileUtil.GetFileName(args[0])
+            if (executableName == "cjc-frontend" || executableName == "cjc-frontend.exe") {
+                return ExecuteFrontendShim(args, executablePath)
+            }
+            if (HasDiffOptFlag(args)) {
+                return RunDiffOpt(args, executablePath, environmentVars)
+            }
+            let driver = Driver(args, diag, executableName: executablePath)
+            driver.EnvironmentSetup(environmentVars)
+            if (!driver.ParseArgs()) {
+                eprintln(tr("Invalid options. Try: 'cjc --help' for more information.",
+                    "选项无效。请尝试使用 'cjc --help' 获取更多信息。"))
+                return 1
+            }
+            if (!driver.ExecuteCompilation()) { return 1 }
         } catch (e: Exception) {
             failed = true
             throw e

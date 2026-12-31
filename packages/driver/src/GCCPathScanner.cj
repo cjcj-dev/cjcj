@@ -82,90 +82,27 @@ public class GCCPathScanner {
         return possibleDirectories
     }
 
+    private static func ParseVersionPart(part: String): ?UInt8 {
+        // Stoi accepts a numeric prefix, but the whole component must be decimal.
+        if (part.isEmpty()) { return None }
+        for (byte in part.toArray()) {
+            if (byte < b'0' || byte > b'9') { return None }
+        }
+        let value = Stoi(part) ?? return None
+        CJC_ASSERT(value >= 0 && value <= 255)
+        return UInt8(value)
+    }
+
     public static func StrToGCCVersion(versionStr: String): Option<GCCVersion> {
-        let hasInvalidDigits = { c: UInt8 => c < b'0' || c > b'9' }
-
-        var ver = GCCVersion()
-        let majorEndIndexOpt = versionStr.indexOf(".")
-        if (let Some(majorEndIndexFound) <- majorEndIndexOpt) {
-            if (majorEndIndexFound == 0) {
-                return None
-            }
-        }
-        var majorEndIndex = majorEndIndexOpt ?? versionStr.size
-        var invalidMajorVer = false
-        for (byte in versionStr[0..majorEndIndex].toArray()) {
-            if (hasInvalidDigits(byte)) {
-                invalidMajorVer = true
-                break
-            }
-        }
-        if (invalidMajorVer) {
-            return None
-        }
-        let majorVer = Stoi(versionStr[0..majorEndIndex])
-        if (let None <- majorVer) {
-            return None
-        }
-        CJC_ASSERT(majorVer.getOrThrow() >= 0 && majorVer.getOrThrow() <= 255)
-        ver.major = UInt8(majorVer.getOrThrow())
-
-        if (majorEndIndex == versionStr.size) {
-            return ver
-        }
-
-        let minorEndIndexOpt = versionStr.indexOf(".", majorEndIndex + 1)
-        if (let Some(minorEndIndexFound) <- minorEndIndexOpt) {
-            if (minorEndIndexFound == majorEndIndex + 1) {
-                return None
-            }
-        }
-
-        var minorEndIndex = minorEndIndexOpt ?? versionStr.size
-        var invalidMinorVer = false
-        for (byte in versionStr[majorEndIndex + 1..minorEndIndex].toArray()) {
-            if (hasInvalidDigits(byte)) {
-                invalidMinorVer = true
-                break
-            }
-        }
-        if (invalidMinorVer) {
-            return None
-        }
-
-        let minorVer = Stoi(versionStr[majorEndIndex + 1..minorEndIndex])
-        if (let None <- minorVer) {
-            return None
-        }
-        CJC_ASSERT(minorVer.getOrThrow() >= 0 && minorVer.getOrThrow() <= 255)
-        ver.minor = UInt8(minorVer.getOrThrow())
-
-        if (minorEndIndex == versionStr.size) {
-            return ver
-        }
-
-        if (versionStr.size == minorEndIndex + 1) {
-            return None
-        }
-
-        var invalidBuildVer = false
-        for (byte in versionStr[minorEndIndex + 1..].toArray()) {
-            if (hasInvalidDigits(byte)) {
-                invalidBuildVer = true
-                break
-            }
-        }
-        if (invalidBuildVer) {
-            return None
-        }
-
-        let buildVer = Stoi(versionStr[minorEndIndex + 1..])
-        if (let None <- buildVer) {
-            return None
-        }
-        CJC_ASSERT(buildVer.getOrThrow() >= 0 && buildVer.getOrThrow() <= 255)
-        ver.build = UInt8(buildVer.getOrThrow())
-        return ver
+        let parts = versionStr.split(".", removeEmpty: false)
+        if (parts.isEmpty()) { return None }
+        let major = ParseVersionPart(parts[0]) ?? return None
+        if (parts.size == 1) { return GCCVersion(major: major) }
+        let minor = ParseVersionPart(parts[1]) ?? return None
+        if (parts.size == 2) { return GCCVersion(major: major, minor: minor) }
+        if (parts.size > 3) { return None }
+        let build = ParseVersionPart(parts[2]) ?? return None
+        return GCCVersion(major: major, minor: minor, build: build)
     }
 
     private func AllForFilesExist(path: String): Bool {

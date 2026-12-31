@@ -40,6 +40,57 @@ private func SampleModule(): LLModule {
 @Test
 class LLPrinterTest {
     @TestCase
+    func printedAnonymousNamesStayReserved(): Unit {
+        let ctx = LLContext()
+        let mod = LLModule(ctx, "anon")
+        let g = mod.AddGlobal("", ctx.Int(32))
+        let fn = mod.AddFunction("", ctx.FuncOf(ctx.Void(), [], false))
+        let first = LLPrinter.Print(mod)
+        @Expect(LLPrinter.Print(mod), first)
+        @Expect(mod.symtab.Get(g.name).isSome())
+        @Expect(mod.symtab.Get(fn.name).isSome())
+        let later = mod.AddGlobal(g.name, ctx.Int(32))
+        @Expect(later.name != g.name)
+        @Expect(LLPrinter.Print(mod).contains("@${later.name} ="))
+    }
+
+    @TestCase
+    func escapesAttachmentNames(): Unit {
+        let ctx = LLContext()
+        let mod = LLModule(ctx, "attachments")
+        let g = mod.AddGlobal("g", ctx.Int(32))
+        g.mds.Set(LLNames.Id("0foo bar"), Some(ctx.MDNode([])))
+        @Expect(LLPrinter.Print(mod).contains(", !\\30foo\\20bar !0"))
+    }
+
+    @TestCase
+    func preservesBlankAssemblyLines(): Unit {
+        let mod = LLModule(LLContext(), "asm")
+        @Expect(!LLPrinter.Print(mod).contains("module asm"))
+        mod.inlineAsm = "a\n\nb\n"
+        @Expect(LLPrinter.Print(mod).endsWith("module asm \"a\"\nmodule asm \"\"\nmodule asm \"b\"\n"))
+    }
+
+    @TestCase
+    func debugNodeKeysSeparateFieldsAndOperandKinds(): Unit {
+        let ctx = LLContext()
+        func raw(key: String, value: String): LLField {
+            let field = LLField(key)
+            field.text = value
+            field
+        }
+        let one = ctx.DINode("T", false, [raw("k", "x|q=y")])
+        let two = ctx.DINode("T", false, [raw("k", "x"), raw("q", "y")])
+        @Expect(!refEq(one, two))
+        @Expect(refEq(one, ctx.DINode("T", false, [raw("k", "x|q=y")])))
+        @Expect(!refEq(one, ctx.DINode("T|k=x", false, [raw("q", "y")])))
+        let ref = LLField("k")
+        ref.md = Some(one)
+        let text = raw("k", "!${LLHandles.Of(one)}")
+        @Expect(!refEq(ctx.DINode("T", false, [ref]), ctx.DINode("T", false, [text])))
+    }
+
+    @TestCase
     func printsTargetAndGc(): Unit {
         let text = LLPrinter.Print(SampleModule())
         @Expect(text.contains("target triple = \"wasm32-unknown-unknown\""))

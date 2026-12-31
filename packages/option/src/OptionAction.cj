@@ -10,7 +10,6 @@ import cjcj::basic.applyLocaleOption
 import cjcj::basic.tr
 import cjcj::utils.FileUtil
 import cjcj::utils.NFC as UtilsNFC
-import cjcj::utils.Semaphore as UtilsSemaphore
 import cjcj::utils.Stoi as UtilsStoi
 import cjcj::utils.Stod as UtilsStod
 import cjcj::utils.StrToLower as UtilsStrToLower
@@ -451,6 +450,7 @@ private func parseOutputType(opts: GlobalOptions, value: String): ActionResult {
         opts.outputMode = OutputMode.OBJ
         opts.enableHotReload = false
     }
+    // Internal only. The public OutputTypeList deliberately excludes hot reload.
     else if (value == "hotreload") {
         opts.outputMode = OutputMode.SHARED_LIB
         opts.enableHotReload = true
@@ -1091,13 +1091,14 @@ private func parseJobsValue(optionName: String, value: String, clampToHardware!:
 
 private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: Bool): ActionResult {
     if (arg.value.isEmpty() && aggressive) {
+        opts.aggressiveParallelCompile = MaybeUInt64()
         opts.aggressiveParallelCompileWithoutArg = true
         return handled()
     }
     let count = parseJobsValue(arg.name, arg.value) ?? return handled(success: false)
     if (aggressive) {
         opts.aggressiveParallelCompile = MaybeUInt64(count)
-        UtilsSemaphore.Get().SetCount(Int64(count + 2u64))
+        opts.aggressiveParallelCompileWithoutArg = false
     } else {
         opts.jobs = MaybeUInt64(count)
     }

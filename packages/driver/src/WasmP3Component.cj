@@ -988,7 +988,7 @@ public struct WitExport {
 }
 
 // (component value type, flattened core type)
-func WitScalar(name: String): ?(Int64, String) {
+func WitScalar(name: String): (Int64, String) {
     return match (name) {
         case "bool" => (0x7f, "i")
         case "s8" => (0x7e, "i")
@@ -1002,7 +1002,7 @@ func WitScalar(name: String): ?(Int64, String) {
         case "f32" => (0x76, "f")
         case "f64" => (0x75, "d")
         case "char" => (0x74, "i")
-        case _ => None
+        case _ => throw WasmP3Error("WIT type '" + name + "' needs wasm-tools with WASI 0.3 support")
     }
 }
 
@@ -1130,9 +1130,7 @@ class WitWorldParser {
 
     private func Scalar(): String {
         let name = Take()
-        if (WitScalar(name).isNone()) {
-            throw WasmP3Error("WIT type '" + name + "' needs wasm-tools with WASI 0.3 support")
-        }
+        let _ = WitScalar(name)
         return name
     }
 
@@ -1171,8 +1169,8 @@ func CheckP3Exports(core: CoreSurface, exports: ArrayList<WitExport>): Unit {
                 " parameters, at most 16 flat parameters supported for direct async lift")
         }
         var params = ""
-        for ((_, name) in item.params) { params += WitScalar(name).getOrThrow()[1] }
-        let results = if (item.result.isEmpty()) { "" } else { WitScalar(item.result).getOrThrow()[1] }
+        for ((_, name) in item.params) { params += WitScalar(name)[1] }
+        let results = if (item.result.isEmpty()) { "" } else { WitScalar(item.result)[1] }
         let signature = core.ExportSignature(item.name) ??
             throw WasmP3Error("missing core export '" + item.name + "' required by the WIT world")
         if (signature != params + ">" + results) {
@@ -1831,9 +1829,9 @@ class P3ComponentEncoder {
         for (item in exports) {
             let function = AliasCore(mainInstance, item.name, P3_CORE_FUNC)
             let functionType = WasmWriter().Byte(if (item.isAsync) { 0x43 } else { 0x40 }).Unsigned(item.params.size)
-            for ((label, name) in item.params) { functionType.Name(label).Byte(WitScalar(name).getOrThrow()[0]) }
+            for ((label, name) in item.params) { functionType.Name(label).Byte(WitScalar(name)[0]) }
             if (item.result.isEmpty()) { functionType.Bytes([1, 0]) }
-            else { functionType.Byte(0).Byte(WitScalar(item.result).getOrThrow()[0]) }
+            else { functionType.Byte(0).Byte(WitScalar(item.result)[0]) }
             let typeIndex = DefineType(functionType)
             One(8, WasmWriter().Bytes([0, 0]).Unsigned(function).Unsigned(0).Unsigned(typeIndex))
             One(11, WasmWriter().ExternName(item.name).Byte(1).Unsigned(Added(P3_FUNC)).Byte(0))

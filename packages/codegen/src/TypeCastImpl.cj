@@ -822,6 +822,23 @@ private func GenerateFloatCondCheckUpperBound(irBuilder: IRBuilder2, targetType:
 
 private func GenerateFloatToIntegerConvExpr(irBuilder: IRBuilder2, strategy: OverflowStrategy,
     sourceValue: LLVMValueRef, targetType: ArenaCGType, sourceTy: ArenaTypeRef): LLVMValueRef {
+    if (strategy == OverflowStrategy.WRAPPING) {
+        // Reduce the magnitude first. Converting a negative remainder by adding 2^64
+        // in floating point would lose the low bits. Restore its sign in integer space.
+        let f64 = unsafe { LLVMDoubleTypeInContext(irBuilder.GetLLVMContext().raw) }
+        let i64 = unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }
+        let value = if (irBuilder.GetTypeKindFromType(sourceTy) == TypeKind.TYPE_FLOAT64) {
+            sourceValue
+        } else { irBuilder.CreateFPExt(sourceValue, f64) }
+        let modulus = unsafe { LLVMConstReal(f64, 18446744073709551616.0) }
+        let rem = irBuilder.CreateBinaryTyped(ExprKind.MOD, value, modulus, Some(sourceTy), None)
+        let negative = irBuilder.CreateFCmpOLT(rem, unsafe { LLVMConstReal(f64, 0.0) })
+        let magnitude = irBuilder.CreateSelect(negative, irBuilder.CreateUnaryTyped(ExprKind.NEG, rem, Some(sourceTy)), rem)
+        // Non-finite inputs have NaN remainder, mapped to zero by fptoui.sat.
+        let bits = irBuilder.CallIntrinsicFloatToIntegerSat(i64, magnitude, false)
+        let wrapped = irBuilder.CreateSelect(negative, irBuilder.CreateUnary(ExprKind.NEG, bits), bits)
+        return irBuilder.CreateZExtOrTrunc(wrapped, targetType.GetLLVMType())
+    }
     if (strategy == OverflowStrategy.THROWING) {
         let checkInfOrNaN = { => GenerateCondCheckInfiniteOrNaN(irBuilder, sourceValue, sourceTy) }
         let checkLowerBound = { => GenerateFloatCondCheckLowerBound(irBuilder, targetType, sourceValue, sourceTy) }

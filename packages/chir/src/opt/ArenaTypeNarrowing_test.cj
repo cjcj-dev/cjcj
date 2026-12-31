@@ -91,6 +91,22 @@ class TypeFactFixture {
 @Test
 class ArenaTypeNarrowingTest {
     @TestCase
+    func disconnectedEdgeDoesNotDominate(): Unit {
+        let fn = OptPackageFixture().Fn("disconnected")
+        let dead = fn.Block()
+        let deadExit = fn.Block()
+        let liveExit = fn.Block()
+        fn.Jump(fn.entry, liveExit)
+        fn.Exit(liveExit)
+        fn.Jump(dead, deadExit)
+        fn.Exit(deadExit)
+        fn.Verify()
+        let dom = ArenaDominators(fn.body)
+        @Expect(dom.EdgeDominates(fn.entry, liveExit))
+        @Expect(!dom.EdgeDominates(dead, deadExit))
+    }
+
+    @TestCase
     func foldsTestsBelowEachEdge(): Unit {
         let t = TypeFactFixture()
         let fn = t.f.Fn("edges", params: [t.Ref(t.object)])

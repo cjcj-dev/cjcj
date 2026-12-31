@@ -2,7 +2,7 @@ package cjcj::driver
 
 import std.collection.*
 import cjcj::basic.Errorln
-import cjcj::utils.{ConcurrencyBudget, ProfileRecorder, Semaphore}
+import cjcj::utils.{ConcurrencyBudget, ConcurrencyLease, ProfileRecorder, Semaphore}
 
 // Mirrors Driver/Job.cpp:30-69, using blocking OS waits instead of 200us polling.
 // Failures are reported through Errorln with the failed tool's command string, as the C++ driver does
@@ -84,11 +84,8 @@ public class Job {
     }
 
     public func Execute(): Bool {
-        if (let None <- backend) {
-            return false
-        }
-        let commandList = (backend.getOrThrow()).GetBackendCmds()
-        for (cmdBatch in commandList) {
+        let activeBackend = backend ?? return false
+        for (cmdBatch in activeBackend.GetBackendCmds()) {
             if (cmdBatch.isEmpty()) {
                 continue
             }
@@ -132,9 +129,14 @@ public class Job {
                     continue
                 }
                 let budget = ConcurrencyBudget.Get()
-                let lease = budget.TryAcquire()
-                if ((budget.IsEnabled() && lease.isNone()) ||
-                    (!budget.IsEnabled() && Semaphore.Get().GetCount() == 0)) {
+                let useBudget = budget.IsEnabled()
+                let lease: ?ConcurrencyLease = if (useBudget) { budget.TryAcquire() } else { None }
+                let command = pending[next]
+                let future = if (let Some(slot) <- lease) {
+                    command.ExecuteWithLease(verbose, slot)
+                } else if (!useBudget && Semaphore.Get().GetCount() != 0) {
+                    command.Execute(verbose)
+                } else {
                     if (childWorkers.isEmpty()) {
                         eprintln("error: no execution slot is available for a driver command")
                         success = false
@@ -144,13 +146,7 @@ public class Job {
                         succeeded: succeeded)
                     continue
                 }
-                let command = pending[next]
                 next++
-                let future = if (budget.IsEnabled()) {
-                    command.ExecuteWithLease(verbose, lease.getOrThrow())
-                } else {
-                    command.Execute(verbose)
-                }
                 if (!future.spawnErrorMessage.isEmpty()) {
                     // The failed spawn already returned its admission; only live children need draining.
                     Errorln("${command.GetCommandString()}: command failed (${future.spawnErrorMessage})")
