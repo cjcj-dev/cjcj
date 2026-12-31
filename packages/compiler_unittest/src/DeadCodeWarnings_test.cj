@@ -28,7 +28,8 @@ class DeadCodeWarningsTest {
 
     @TestCase
     func parametersNextToNothingAreReportedUnused(): Unit {
-        // Unused 'main' and parameters 'b' and 'c'; the rest report unreachable code.
+        // All three parameters and main are unused. The unreachable-function
+        // warning shares a range with the unused-parameter warning for a.
         let code = """
             package nothing_parameter
             func f(a: Nothing, b: Int64, c: Int64): Unit {}
@@ -37,6 +38,6 @@ class DeadCodeWarningsTest {
                 return 1
             }
             """
-        @Expect(CountWarnings(code), 7u64)
+        @Expect(CountWarnings(code), 8u64)
     }
 }

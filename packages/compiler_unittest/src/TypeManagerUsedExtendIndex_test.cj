@@ -24,9 +24,10 @@ public class TypeManagerUsedExtendIndexTest {
         return manager.GetStructTy(decl, [])
     }
 
-    private func InterfaceNamed(manager: TypeManager, name: String): Ty {
+    private func CoreAnyInterface(manager: TypeManager): Ty {
         let decl = InterfaceDecl()
-        decl.identifier = SrcIdentifier(name)
+        decl.identifier = SrcIdentifier("Any")
+        decl.fullPackageName = "std.core"
         return manager.GetInterfaceTy(decl, [])
     }
 
@@ -67,8 +68,8 @@ public class TypeManagerUsedExtendIndexTest {
     @TestCase
     public func anyLikeLookupReturnsEarliestSameTyAcrossKinds(): Unit {
         let manager = TypeManager()
-        let anyA = InterfaceNamed(manager, "Any")
-        let anyB = InterfaceNamed(manager, "Any")
+        let anyA = CoreAnyInterface(manager)
+        let anyB = CoreAnyInterface(manager)
         let anyTy = manager.GetAnyTy()
         // Preconditions that make this a cross-kind, non-transitive case.
         @Expect(anyA.IsAny())
@@ -96,7 +97,7 @@ public class TypeManagerUsedExtendIndexTest {
     public func anyTypeRecordedFirstAbsorbsAnyInterfaces(): Unit {
         let manager = TypeManager()
         let anyTy = manager.GetAnyTy()
-        let anyB = InterfaceNamed(manager, "Any")
+        let anyB = CoreAnyInterface(manager)
         let e0 = GenericExtend()
         let e1 = GenericExtend()
         manager.RecordUsedGenericExtend(anyTy, extendDecl: e0)
@@ -109,8 +110,8 @@ public class TypeManagerUsedExtendIndexTest {
     public func clearDropsEveryIndexedEntry(): Unit {
         let manager = TypeManager()
         let first = StructNamed(manager, "S1")
-        let anyA = InterfaceNamed(manager, "Any")
-        let anyB = InterfaceNamed(manager, "Any")
+        let anyA = CoreAnyInterface(manager)
+        let anyB = CoreAnyInterface(manager)
         manager.RecordUsedGenericExtend(first, extendDecl: GenericExtend())
         manager.RecordUsedGenericExtend(anyA, extendDecl: GenericExtend())
         manager.ClearRecordUsedExtends()
@@ -130,7 +131,7 @@ public class TypeManagerUsedExtendIndexTest {
     public func mergeBodyUsagePublishesIntoIndexedParent(): Unit {
         let parent = TypeManager()
         let first = StructNamed(parent, "S1")
-        let anyA = InterfaceNamed(parent, "Any")
+        let anyA = CoreAnyInterface(parent)
         let e1 = GenericExtend()
         let e2 = GenericExtend()
         let ea = GenericExtend()

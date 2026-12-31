@@ -5,8 +5,7 @@ import cjcj::frontend.CompileStage
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// The handler keeps one diagnostic per range and severity. Independent errors on
-// the same node must therefore not share a range, or the later one is lost.
+// Independent diagnostics on the same source range must survive deduplication.
 private func CountSemaKind(code: String, kind: DiagKindRefactor): Int64 {
     let result = CompileSource(code, stage: CompileStage.SEMA)
     @Assert(!result.ok)
@@ -33,15 +32,15 @@ class DiagnosticRangeCollisionTest {
     }
 
     @TestCase
-    func staticSuperOutsideClassReportsOnlyStaticError(): Unit {
+    func staticSuperOutsideClassPreservesDistinctErrors(): Unit {
         let code = """
             package super_outside_class
             interface I { static func f(): Unit { super.g() } }
             struct S { static func f(): Unit { super.g() } }
             """
         @Expect(CountSemaKind(code, DiagKindRefactor.sema_static_members_cannot_call_members), 2)
-        @Expect(CountSemaKind(code, DiagKindRefactor.sema_use_super_in_interface), 0)
-        @Expect(CountSemaKind(code, DiagKindRefactor.sema_super_use_error_inside_non_class), 0)
+        @Expect(CountSemaKind(code, DiagKindRefactor.sema_use_super_in_interface), 1)
+        @Expect(CountSemaKind(code, DiagKindRefactor.sema_super_use_error_inside_non_class), 2)
     }
 
     @TestCase
