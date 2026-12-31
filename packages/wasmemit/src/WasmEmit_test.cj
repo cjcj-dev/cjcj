@@ -269,6 +269,7 @@ private func BuildAbsProbe(): WasmEmitResult {
 
 private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = false,
     nativeFormat!: Bool = false, runeCasts!: Bool = false, unsignedNeg!: Bool = false,
+    powers!: Bool = false, checkedAdd!: Bool = false,
     vectorLength!: Option<UInt64> = None, vectorIndex!: Option<UInt64> = None): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "lowering")
@@ -320,6 +321,19 @@ private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = 
         } else {
             define("vector", [], types.GetRefTy(vector), op: ExprKind.ALLOCATE, payload: [UInt64(vector)])
         }
+    } else if (powers) {
+        let u64 = types.GetUInt64Ty()
+        let i8 = types.GetInt8Ty()
+        define("pow", [len, u64], len, op: ExprKind.EXP, strategy: 3u64)
+        define("wrapPow", [len, u64], len, op: ExprKind.EXP, strategy: 2u64)
+        define("satPow", [len, u64], len, op: ExprKind.EXP, strategy: 4u64)
+        define("pow8", [i8, u64], i8, op: ExprKind.EXP, strategy: 3u64)
+    } else if (checkedAdd) {
+        let i8 = types.GetInt8Ty()
+        define("checked", [i8, i8], i8, op: ExprKind.ADD, strategy: 1u64)
+        let intrinsic = LookupOverflowIntrinsicKind("checkedAdd").getOrThrow()
+        define("libraryChecked", [i8, i8], i8, op: ExprKind.INTRINSIC,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(intrinsic))])
     } else if (runeCasts) {
         define("rune32", [ptr], types.GetRuneTy(), strategy: 2u64)
         define("rune64", [len], types.GetRuneTy(), strategy: 2u64)
@@ -354,6 +368,9 @@ private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = 
         define("half64", [types.GetFloat64Ty()], half)
         define("halfInt", [len], half)
         define("throw8", [types.GetFloat64Ty()], types.GetInt8Ty(), strategy: 3u64)
+        define("sat8", [types.GetFloat64Ty()], types.GetInt8Ty(), strategy: 4u64)
+        define("wrapU8", [types.GetFloat32Ty()], types.GetUInt8Ty(), strategy: 2u64)
+        define("wrap64", [types.GetFloat64Ty()], len, strategy: 2u64)
         define("wrap8", [types.GetFloat64Ty()], types.GetInt8Ty(), strategy: 2u64)
         define("objectInit", [ptr], types.GetVoidTy(), external: "_CNat6Object6<init>Hv")
         define("errorInit", [ptr], ptr, external: "_CNat5Error6<init>Hv")
@@ -413,7 +430,14 @@ WebAssembly.instantiate(wasm, { cj: {
     assert.ok(Number.isNaN(e.half64(NaN)));
     assert.equal(e.throw8(127.5), 127);
     assert.throws(() => e.throw8(128), /panic/);
-    assert.equal(e.wrap8(128), 127);
+    assert.equal(e.sat8(128), 127);
+    assert.equal(e.wrap8(128), -128);
+    assert.equal(e.wrap8(-129.75), 127);
+    assert.equal(e.wrapU8(-1.75), 255);
+    assert.equal(e.wrap64(2 ** 63), -(2n ** 63n));
+    assert.equal(e.wrap64(2 ** 64 + 4096), 4096n);
+    assert.equal(e.wrap64(-(2 ** 64) - 4096), -4096n);
+    for (const x of [NaN, Infinity, -Infinity, Number.MAX_VALUE]) assert.equal(e.wrap64(x), 0n);
     assert.equal(e.objectInit(1024), undefined);
     assert.equal(e.errorInit(1024), 1024);
     assert.equal(e.exceptionInit(1024), 1024);
@@ -452,6 +476,18 @@ WebAssembly.instantiate(wasm, { cj: {
       assert.equal(e.fabs32(x), Math.abs(x));
       assert.equal(e.fabs64(x), Math.abs(x));
     }
+    process.stdout.write('ok');
+  } else if (mode === 'powers') {
+    assert.equal(e.pow(0n, 0n), 1n);
+    assert.equal(e.pow(2n, 3n), 8n);
+    assert.equal(e.pow(-2n, 63n), -(2n ** 63n));
+    assert.equal(e.pow(-1n, -1n), -1n);
+    assert.throws(() => e.pow(2n, 63n), /panic/);
+    assert.equal(e.wrapPow(2n, 64n), 0n);
+    assert.equal(e.satPow(-3n, 45n), -(2n ** 63n));
+    assert.equal(e.satPow(-3n, 44n), 2n ** 63n - 1n);
+    assert.equal(e.pow8(-2, 7n), -128);
+    assert.throws(() => e.pow8(2, 7n), /panic/);
     process.stdout.write('ok');
   } else if (mode === 'runeCasts') {
     for (const cp of [0, 0xd7ff, 0xe000, 0x10ffff]) {
@@ -658,6 +694,21 @@ class WasmBinaryTest {
         let tooLarge = BuildLoweringProbe(vectorLength: Some(1073741825u64), vectorIndex: Some(1073741824u64))
         @Expect(!tooLarge.ok)
         @Expect(tooLarge.diagnostics.contains("VArray offset exceeds wasm32 address space"))
+    }
+
+    @TestCase
+    func integerPowersRespectOverflowStrategy(): Unit {
+        let emitted = BuildLoweringProbe(powers: true)
+        @Assert(emitted.ok)
+        runProbe(emitted.wasmBytes, "powers", "ok")
+    }
+
+    @TestCase
+    func checkedArithmeticRequiresOptionLowering(): Unit {
+        let emitted = BuildLoweringProbe(checkedAdd: true)
+        @Expect(!emitted.ok)
+        @Expect(emitted.diagnostics.contains("checked arithmetic requires Option lowering: Add"))
+        @Expect(emitted.diagnostics.contains("unsupported CHIR intrinsic: OVERFLOW_CHECKED_ADD"))
     }
 
     @TestCase

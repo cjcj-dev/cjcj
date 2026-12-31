@@ -100,6 +100,7 @@ private func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool)
                     case ExprKind.TRY_ADD => ExprKind.ADD
                     case ExprKind.TRY_SUB => ExprKind.SUB
                     case ExprKind.TRY_MUL => ExprKind.MUL
+                    case ExprKind.TRY_EXP => ExprKind.EXP
                     case ExprKind.TRY_DIV => ExprKind.DIV
                     case ExprKind.TRY_MOD => ExprKind.MOD
                     case ExprKind.TRY_NEG => ExprKind.NEG
@@ -116,7 +117,7 @@ private func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool)
                         if (hasAnn(body, eid, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0u64) == 0u64) {
                             needPanic = true
                         }
-                    case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.NUMERIC_CAST =>
+                    case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP | ExprKind.NUMERIC_CAST =>
                         // Rune validity is independent of the arithmetic overflow strategy.
                         if (kind == ExprKind.NUMERIC_CAST && erow.result != ARENA_INVALID_ID &&
                             wireTypes.ReadType(body.ReadValue(erow.result).typeId).kind == UInt8(TypeKindIndex(TypeKind.TYPE_RUNE))) {
@@ -1365,6 +1366,18 @@ private class ChirWasmEmitter {
             }
         }
 
+        // Checked arithmetic returns an Option even when overflow is proven impossible.
+        // A scalar result or a panic would silently change its ABI or failure semantics.
+        match (kind) {
+            case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD |
+                 ExprKind.NEG | ExprKind.EXP =>
+                if (overflowStrategyOf(body, eid) == OverflowStrategy.CHECKED) {
+                    errors.add("checked arithmetic requires Option lowering: " + ExprKindName(kind))
+                    return
+                }
+            case _ => ()
+        }
+
         match (kind) {
             case ExprKind.DEBUGEXPR | ExprKind.START_REGION | ExprKind.END_REGION =>
                 if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) {
@@ -1576,7 +1589,7 @@ private class ChirWasmEmitter {
                     } else {
                         let lA = f.addLocal(WASM_I64)
                         emitVal(op0); f.localSet(lA)
-                        if (isSignedInt(ty) && (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED)) {
+                        if (isSignedInt(ty) && strat == OverflowStrategy.THROWING) {
                             f.localGet(lA); f.i64Const(Int64.Min); f.op(0x51u8)
                             f.ifOp(); f.call(rt.fnPanicOverflow); f.end()
                             f.i64Const(0); f.localGet(lA); f.op(0x7Du8)
@@ -1621,7 +1634,7 @@ private class ChirWasmEmitter {
                 }
                 setRes()
 
-            case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD |
+            case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD | ExprKind.EXP |
                  ExprKind.LSHIFT | ExprKind.RSHIFT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
                  ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
                  ExprKind.AND | ExprKind.OR =>
@@ -1788,7 +1801,7 @@ private class ChirWasmEmitter {
         signed: Bool,
         isSubUnsigned: Bool
     ): Unit {
-        if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+        if (strat == OverflowStrategy.THROWING) {
             if (signed) {
                 f.localGet(lWide); f.i64Const(minV); f.op(0x53u8) // lt_s
                 f.localGet(lWide); f.i64Const(maxV); f.op(0x55u8) // gt_s
@@ -1836,6 +1849,104 @@ private class ChirWasmEmitter {
         }
     }
 
+    // Consume two i64 operands, for both ordinary multiplication and integer powers.
+    private func emitMultiply64(f: WasmFuncBuilder, signed: Bool, strat: OverflowStrategy): Unit {
+        if (strat != OverflowStrategy.THROWING && strat != OverflowStrategy.SATURATING) {
+            f.op(0x7Eu8)
+            return
+        }
+        let lA = f.addLocal(WASM_I64)
+        let lB = f.addLocal(WASM_I64)
+        let lR = f.addLocal(WASM_I64)
+        let lOv = f.addLocal(WASM_I32)
+        f.localSet(lB); f.localSet(lA)
+        f.localGet(lA); f.localGet(lB); f.op(0x7Eu8); f.localSet(lR)
+        f.i32Const(0); f.localSet(lOv)
+        if (signed) {
+            // Overflow iff (a == -1 && b == INT64_MIN) || (a != 0 && a != -1 && r /_s a != b)
+            f.localGet(lA); f.i64Const(-1); f.op(0x51u8)
+            f.ifOp()
+            f.localGet(lB); f.i64Const(Int64.Min); f.op(0x51u8)
+            f.localSet(lOv)
+            f.elseOp()
+            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
+            f.ifOp()
+            f.localGet(lR); f.localGet(lA); f.op(0x7Fu8) // i64.div_s (safe: a != 0 && a != -1)
+            f.localGet(lB); f.op(0x52u8) // ne
+            f.localSet(lOv)
+            f.end()
+            f.end()
+            f.localGet(lOv)
+            f.ifOp()
+            if (strat == OverflowStrategy.SATURATING) {
+                f.localGet(lA); f.localGet(lB); f.op(0x85u8)
+                f.i64Const(0); f.op(0x53u8)
+                f.ifOp(bt: WASM_I64)
+                f.i64Const(Int64.Min)
+                f.elseOp()
+                f.i64Const(Int64.Max)
+                f.end()
+                f.localSet(lR)
+            } else {
+                f.call(rt.fnPanicOverflow)
+            }
+            f.end()
+        } else {
+            // Unsigned mul overflow iff a != 0 && (r /_u a) != b
+            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
+            f.ifOp()
+            f.localGet(lR); f.localGet(lA); f.op(0x80u8) // i64.div_u
+            f.localGet(lB); f.op(0x52u8) // ne
+            f.localSet(lOv)
+            f.end()
+            f.localGet(lOv)
+            f.ifOp()
+            if (strat == OverflowStrategy.SATURATING) {
+                f.i64Const(-1); f.localSet(lR)
+            } else {
+                f.call(rt.fnPanicOverflow)
+            }
+            f.end()
+        }
+        f.localGet(lR)
+    }
+
+    private func emitIntegerPower(f: WasmFuncBuilder, ty: ChirTypeId, exponentTy: ChirTypeId,
+        strat: OverflowStrategy): Unit {
+        let wty = wasmValType(ty)
+        let signed = isSignedInt(ty)
+        let base = f.addLocal(wty)
+        let exponent = f.addLocal(WASM_I64)
+        let product = f.addLocal(wty)
+        if (wasmValType(exponentTy) == WASM_I32) { f.op(0xADu8) }
+        f.localSet(exponent); f.localSet(base)
+        if (wty == WASM_I64) { f.i64Const(1) } else { f.i32Const(1) }
+        f.localSet(product)
+        let multiply = { left: UInt32 =>
+            if (wty == WASM_I64) {
+                f.localGet(left); f.localGet(base)
+                emitMultiply64(f, signed, strat)
+            } else {
+                let (minV, maxV) = intBoundsI64(ty)
+                let wide = f.addLocal(WASM_I64)
+                let extendOp = if (signed) { 0xACu8 } else { 0xADu8 }
+                f.localGet(left); f.op(extendOp); f.localGet(base); f.op(extendOp)
+                f.op(0x7Eu8); f.localSet(wide)
+                emitFinishSmallInt(f, ty, strat, wide, minV, maxV, signed, false)
+            }
+            f.localSet(left)
+        }
+        f.block(); f.loop()
+        f.localGet(exponent); f.i64Const(1); f.op(0x83u8); f.op(0xA7u8)
+        f.ifOp(); multiply(product); f.end()
+        // Do not overflow on an unused square after the last set bit.
+        f.localGet(exponent); f.i64Const(1); f.op(0x88u8); f.localTee(exponent)
+        f.op(0x50u8); f.brIf(1u32)
+        multiply(base)
+        f.br(0u32); f.end(); f.end()
+        f.localGet(product)
+    }
+
     private func emitBinaryOp(f: WasmFuncBuilder, body: ChirBodyReader, eid: ExprId, kind: ExprKind, emitVal: (ValId) -> Unit): Unit {
         let a = body.Operand(eid, 0u32)
         let b = body.Operand(eid, 1u32)
@@ -1846,6 +1957,16 @@ private class ChirWasmEmitter {
         let signed = isSignedInt(ty)
         let neverOverflow = hasNeverOverflowAnnotation(body, eid)
         let strat = if (neverOverflow) { OverflowStrategy.WRAPPING } else { overflowStrategyOf(body, eid) }
+
+        if (kind == ExprKind.EXP) {
+            if (intBitWidth(ty) == 0 || !isUnsignedInt(bTy)) {
+                errors.add("integer EXP requires an integer base and unsigned exponent")
+                return
+            }
+            emitVal(a); emitVal(b)
+            emitIntegerPower(f, ty, bTy, strat)
+            return
+        }
 
         // Shifts: validate shift count in b's width (0 <= b < bitWidth(a)), coerce b to wty, narrow small ints on LSHIFT
         if (kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT) {
@@ -1919,8 +2040,7 @@ private class ChirWasmEmitter {
                 case _ => errors.add("unsupported f32 binop: " + ExprKindName(kind))
             }
         } else if (wty == WASM_I64) {
-            let checkOverflow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED ||
-                strat == OverflowStrategy.SATURATING
+            let checkOverflow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.SATURATING
             match (kind) {
                 case ExprKind.ADD =>
                     if (!checkOverflow) {
@@ -2005,65 +2125,8 @@ private class ChirWasmEmitter {
                         f.localGet(lR)
                     }
                 case ExprKind.MUL =>
-                    if (!checkOverflow) {
-                        emitVal(a); emitVal(b); f.op(0x7Eu8)
-                    } else {
-                        let lA = f.addLocal(WASM_I64)
-                        let lB = f.addLocal(WASM_I64)
-                        let lR = f.addLocal(WASM_I64)
-                        let lOv = f.addLocal(WASM_I32)
-                        emitVal(a); f.localSet(lA)
-                        emitVal(b); f.localSet(lB)
-                        f.localGet(lA); f.localGet(lB); f.op(0x7Eu8); f.localSet(lR)
-                        f.i32Const(0); f.localSet(lOv)
-                        if (signed) {
-                            // Overflow iff (a == -1 && b == INT64_MIN) || (a != 0 && a != -1 && r /_s a != b)
-                            f.localGet(lA); f.i64Const(-1); f.op(0x51u8)
-                            f.ifOp()
-                            f.localGet(lB); f.i64Const(Int64.Min); f.op(0x51u8)
-                            f.localSet(lOv)
-                            f.elseOp()
-                            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
-                            f.ifOp()
-                            f.localGet(lR); f.localGet(lA); f.op(0x7Fu8) // i64.div_s (safe: a != 0 && a != -1)
-                            f.localGet(lB); f.op(0x52u8) // ne
-                            f.localSet(lOv)
-                            f.end()
-                            f.end()
-                            f.localGet(lOv)
-                            f.ifOp()
-                            if (strat == OverflowStrategy.SATURATING) {
-                                f.localGet(lA); f.localGet(lB); f.op(0x85u8)
-                                f.i64Const(0); f.op(0x53u8)
-                                f.ifOp(bt: WASM_I64)
-                                f.i64Const(Int64.Min)
-                                f.elseOp()
-                                f.i64Const(Int64.Max)
-                                f.end()
-                                f.localSet(lR)
-                            } else {
-                                f.call(rt.fnPanicOverflow)
-                            }
-                            f.end()
-                        } else {
-                            // Unsigned mul overflow iff a != 0 && (r /_u a) != b
-                            f.localGet(lA); f.i64Const(0); f.op(0x52u8)
-                            f.ifOp()
-                            f.localGet(lR); f.localGet(lA); f.op(0x80u8) // i64.div_u
-                            f.localGet(lB); f.op(0x52u8) // ne
-                            f.localSet(lOv)
-                            f.end()
-                            f.localGet(lOv)
-                            f.ifOp()
-                            if (strat == OverflowStrategy.SATURATING) {
-                                f.i64Const(-1); f.localSet(lR)
-                            } else {
-                                f.call(rt.fnPanicOverflow)
-                            }
-                            f.end()
-                        }
-                        f.localGet(lR)
-                    }
+                    emitVal(a); emitVal(b)
+                    emitMultiply64(f, signed, strat)
                 case ExprKind.DIV =>
                     if (neverOverflow) {
                         emitVal(a); emitVal(b); f.op(if (signed) { 0x7Fu8 } else { 0x80u8 })
@@ -2078,7 +2141,7 @@ private class ChirWasmEmitter {
                             f.localGet(lB); f.i64Const(-1); f.op(0x51u8)
                             f.op(0x71u8) // and
                             f.ifOp(bt: WASM_I64)
-                            if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+                            if (strat == OverflowStrategy.THROWING) {
                                 f.call(rt.fnPanicOverflow); f.unreachable()
                             } else if (strat == OverflowStrategy.SATURATING) {
                                 f.i64Const(Int64.Max)
@@ -2165,7 +2228,7 @@ private class ChirWasmEmitter {
                             f.localGet(lB); f.i32Const(-1); f.op(0x46u8)
                             f.op(0x71u8)
                             f.ifOp(bt: WASM_I32)
-                            if (strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED) {
+                            if (strat == OverflowStrategy.THROWING) {
                                 f.call(rt.fnPanicOverflow); f.unreachable()
                             } else if (strat == OverflowStrategy.SATURATING) {
                                 f.i32Const(Int32(maxV))
@@ -2320,6 +2383,22 @@ private class ChirWasmEmitter {
             emitVal(srcId)
             if (sw == WASM_F32) { f.op(0xBBu8) } // f64.promote_f32
             f.localSet(lF)
+            if (strat == OverflowStrategy.WRAPPING) {
+                // Scaling by a power of two is exact for every magnitude with integer bits.
+                // Remove multiples of 2^64 before converting, then restore the sign in i64.
+                let modulus = 18446744073709551616.0
+                let mag = f.addLocal(WASM_I64)
+                f.localGet(lF); f.op(0x99u8) // abs
+                f.localGet(lF); f.op(0x99u8)
+                f.f64Const(modulus); f.op(0xA3u8); f.op(0x9Du8) // trunc(abs(x) / modulus)
+                f.f64Const(modulus); f.op(0xA2u8); f.op(0xA1u8)
+                // NaN and Inf - Inf both become zero via i64.trunc_sat_f64_u.
+                f.op(0xFCu8); f.op(0x07u8); f.localSet(mag)
+                f.i64Const(0); f.localGet(mag); f.op(0x7Du8); f.localGet(mag)
+                f.localGet(lF); f.f64Const(0.0); f.op(0x63u8); f.select()
+                if (dw == WASM_I32) { f.op(0xA7u8); emitNarrowInt32(f, dstTy) }
+                return
+            }
             let (dMin, dMax) = intBoundsI64(dstTy)
             let isThrow = strat == OverflowStrategy.THROWING || strat == OverflowStrategy.CHECKED
             // NaN check
