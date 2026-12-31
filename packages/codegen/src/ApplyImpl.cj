@@ -584,7 +584,7 @@ private func HandleVarargTypePromotion(cgMod: CGModule, irBuilder: IRBuilder2, c
     let argTy = cgArg.GetCGType().getOrThrow().GetOriginal()
     let chirContext = cgMod.GetCGContext().declarations
     match (argTy.GetTypeKind()) {
-        case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 =>
+        case TypeKind.TYPE_FLOAT32 =>
             let promotedType = cgMod.GetArenaCGType(chirContext.GetFloat64Ty())
             return CGValue(irBuilder.CreateFPExt(cgArg.GetRawValue(), promotedType.GetLLVMType()), promotedType)
         case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 =>

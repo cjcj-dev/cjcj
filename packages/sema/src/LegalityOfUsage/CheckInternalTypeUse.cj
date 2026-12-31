@@ -76,14 +76,16 @@ public func CheckAccessLevelValidity(pkg: Package, diag: BasicDiagnosticEngine):
     }
 }
 
-public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagnosticEngine): Unit {
+public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagnosticEngine,
+    levelOverride!: Option<AccessLevel> = None): Unit {
     if (!Ty.IsTyCorrect(decl.GetTy())) {
         return
     }
+    let level = levelOverride ?? GetAccessLevel(decl)
     if (let Some(id) <- (decl as InheritableDecl)) {
         CheckNominalDeclAccessLevelValidity(id, diag)
     } else if (let Some(fd) <- (decl as FuncDecl)) {
-        CheckFuncAccessLevelValidity(fd, diag)
+        CheckFuncAccessLevelValidity(fd, diag, levelOverride: levelOverride)
     } else if (let Some(vpd) <- (decl as VarWithPatternDecl)) {
         CJC_NULLPTR_CHECK(vpd.irrefutablePattern)
         CheckPatternVarAccessLevelValidity(vpd.irrefutablePattern.getOrThrow(), diag)
@@ -91,7 +93,7 @@ public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagno
         let limitedDecls = ArrayList<(Node, Decl)>()
         CJC_NULLPTR_CHECK(tad.typeNode)
         let typeNode = tad.typeNode.getOrThrow()
-        let (inDecl, accessible) = IsAccessible(typeNode.GetTy(), GetAccessLevel(tad))
+        let (inDecl, accessible) = IsAccessible(typeNode.GetTy(), level)
         if (!accessible) {
             limitedDecls.add((typeNode, inDecl.getOrThrow()))
         }
@@ -99,14 +101,14 @@ public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagno
         DiagLowerAccessLevelTypesUse(diag, tad, limitedDecls)
     } else if (let Some(pd) <- (decl as PropDecl)) {
         CJC_NULLPTR_CHECK(pd.typeNode)
-        let (inDecl, accessible) = IsAccessible(pd.GetTy(), GetAccessLevel(pd))
+        let (inDecl, accessible) = IsAccessible(pd.GetTy(), level)
         if (!accessible) {
             let limitedDecls = ArrayList<(Node, Decl)>()
             limitedDecls.add((pd.typeNode.getOrThrow(), inDecl.getOrThrow()))
             DiagLowerAccessLevelTypesUse(diag, pd, limitedDecls)
         }
     } else if (let Some(vd) <- (decl as VarDecl)) {
-        let (inDecl, accessible) = IsAccessible(vd.GetTy(), GetAccessLevel(vd))
+        let (inDecl, accessible) = IsAccessible(vd.GetTy(), level)
         if (accessible) {
             return
         }
@@ -123,7 +125,24 @@ public func CheckNonPrivateDeclAccessLevelValidity(decl: Decl, diag: BasicDiagno
 }
 
 public func CheckNominalDeclAccessLevelValidity(id: InheritableDecl, diag: BasicDiagnosticEngine): Unit {
-    if (id.astKind == ASTKind.EXTEND_DECL) {
+    if (let Some(ed) <- (id as ExtendDecl)) {
+        if (!ed.TestAnyAttr(Attribute.PUBLIC, Attribute.PROTECTED, Attribute.INTERNAL)) {
+            return
+        }
+        let extendLevel = GetAccessLevel(ed)
+        for (member in ed.members) {
+            if (!member.TestAttr(Attribute.PRIVATE) && !member.TestAttr(Attribute.FROM_COMMON_PART)) {
+                let memberLevel = GetAccessLevel(member)
+                let effectiveLevel = if (AccessRank(memberLevel) < AccessRank(extendLevel)) {
+                    memberLevel
+                } else {
+                    extendLevel
+                }
+                if (AccessRank(effectiveLevel) > 0) {
+                    CheckNonPrivateDeclAccessLevelValidity(member, diag, levelOverride: Some(effectiveLevel))
+                }
+            }
+        }
         return
     }
     let limitedDecls = ArrayList<(Node, Decl)>()
@@ -136,13 +155,15 @@ public func CheckNominalDeclAccessLevelValidity(id: InheritableDecl, diag: Basic
     }
 }
 
-public func CheckFuncAccessLevelValidity(fd: FuncDecl, diag: BasicDiagnosticEngine): Unit {
+public func CheckFuncAccessLevelValidity(fd: FuncDecl, diag: BasicDiagnosticEngine,
+    levelOverride!: Option<AccessLevel> = None): Unit {
     CJC_NULLPTR_CHECK(fd.funcBody)
     let body = fd.funcBody.getOrThrow()
+    let level = levelOverride ?? GetAccessLevel(fd)
     let limitedDecls = ArrayList<(Node, Decl)>()
     let hintDecls = ArrayList<Decl>()
     if (let Some(retType) <- body.retType) {
-        let (decl, accessible) = IsAccessible(retType.GetTy(), GetAccessLevel(fd))
+        let (decl, accessible) = IsAccessible(retType.GetTy(), level)
         if (!accessible) {
             if (!retType.TestAttr(Attribute.COMPILER_ADD)) {
                 limitedDecls.add((retType, decl.getOrThrow()))
@@ -156,7 +177,7 @@ public func CheckFuncAccessLevelValidity(fd: FuncDecl, diag: BasicDiagnosticEngi
             continue
         }
         CJC_ASSERT(param.typeNode.isSome())
-        let (inDecl, accessible) = IsAccessible(param.GetTy(), GetAccessLevel(fd))
+        let (inDecl, accessible) = IsAccessible(param.GetTy(), level)
         if (!accessible) {
             limitedDecls.add((param.typeNode.getOrThrow(), inDecl.getOrThrow()))
         }

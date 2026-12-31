@@ -444,6 +444,7 @@ public class InitializationChecker {
     private let diag: BasicDiagnosticEngine
     private let opts: OptionGlobalOptions
     private var currentInitializingVarDependencies: Option<ArrayList<Decl>> = None
+    private var currentDelegatingCtorUninitDecls: Option<ArrayList<Decl>> = None
     private let currentFuncBodies: ArrayList<FuncBody> = ArrayList<FuncBody>()
     private let contextVariables: HashMap<String, ArrayList<Decl>> = HashMap<String, ArrayList<Decl>>()
     private let terminatedScopes: HashMap<String, TerminatedScopeInfo> = HashMap<String, TerminatedScopeInfo>()
@@ -1213,6 +1214,9 @@ public class InitializationChecker {
 
     private func IsUsedInInitFunction(expr: Expr): Bool {
         if (let Some(decl) <- expr.GetTarget()) {
+            if (IsInDifferentFunction(expr, decl)) {
+                return false
+            }
             if (decl.TestAnyAttr(Attribute.IN_STRUCT, Attribute.IN_CLASSLIKE)) {
                 let symOfVdStruct = ScopeManager.GetCurSymbolByKind(SymbolKind.STRUCT, ctx, decl.scopeName)
                 let symOfExprStruct = ScopeManager.GetCurSymbolByKind(SymbolKind.STRUCT, ctx, expr.scopeName)
@@ -1581,7 +1585,15 @@ public class InitializationChecker {
                 false
             }
             if (isInSameDecl && !IsInitialized(member)) {
-                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_used_before_initialization, member, arguments: [target.identifier.Val()]).Emit()
+                if (IsInDifferentFunction(member, target)) {
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_capture_before_initialization,
+                        member, arguments: [target.identifier.Val()]).Emit()
+                    return false
+                }
+                if (!member.TestAttr(Attribute.LEFT_VALUE)) {
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_used_before_initialization, member, arguments: [target.identifier.Val()]).Emit()
+                    return false
+                }
                 return false
             }
         }
@@ -1641,7 +1653,8 @@ public class InitializationChecker {
             }
             let hasNominalOuter = if (let Some(outer) <- target.outerDecl) { outer.IsNominalDecl() } else { false }
             let needCheck = target.scopeLevel == 0u32 || (target.astKind != ASTKind.VAR_DECL && hasNominalOuter) ||
-                (left.astKind == ASTKind.REF_EXPR && !target.TestAttr(Attribute.INITIALIZED))
+                ((left.astKind == ASTKind.REF_EXPR || left.astKind == ASTKind.MEMBER_ACCESS) &&
+                    !target.TestAttr(Attribute.INITIALIZED))
             if (!assign.isCompound && needCheck) {
                 CheckInitInExpr(left)
             }
@@ -1844,6 +1857,14 @@ public class InitializationChecker {
                     } else {
                         for (arg in call.args) {
                             result = CheckExprOption(arg.expr) && result
+                        }
+                    }
+                    if (let Some(uninitDecls) <- currentDelegatingCtorUninitDecls) {
+                        if (let Some(baseExpr) <- call.baseFunc &&
+                            let Some(baseRef) <- (baseExpr as RefExpr) && baseRef.isThis) {
+                            for (decl in uninitDecls) {
+                                decl.EnableAttr(Attribute.INITIALIZED)
+                            }
                         }
                     }
                     result
@@ -2498,12 +2519,18 @@ public class InitializationChecker {
     }
 
     private func CheckInitInConstructors(fd: FuncDecl, uninitNonFuncDecls: ArrayList<Decl>): Unit {
-        if (!IsOtherInit(fd.constructorCall)) {
-            for (decl in uninitNonFuncDecls) {
-                decl.DisableAttr(Attribute.INITIALIZED)
-            }
+        for (decl in uninitNonFuncDecls) {
+            decl.DisableAttr(Attribute.INITIALIZED)
         }
-        CheckInitialization(fd)
+        let prevDelegating = currentDelegatingCtorUninitDecls
+        if (IsOtherInit(fd.constructorCall)) {
+            currentDelegatingCtorUninitDecls = Some(uninitNonFuncDecls)
+        }
+        try {
+            CheckInitialization(fd)
+        } finally {
+            currentDelegatingCtorUninitDecls = prevDelegating
+        }
         if (let None <- fd.funcBody) {
             return
         }
@@ -2637,7 +2664,7 @@ public class InitializationChecker {
         for (inheritedType in classDecl.inheritedTypes) {
             if ((let Some(target) <- inheritedType.GetTarget()) &&
                 (let Some(superClass) <- (target as ClassDecl))) {
-                if (superClasses.contains(superClass)) {
+                if (!superClasses.contains(superClass)) {
                     superClasses.add(superClass)
                     GetNonFuncDeclsInSuperClass(superClass, out, superClasses)
                 } else {

@@ -239,4 +239,97 @@ class Wave2CodeGenTest {
             @Expect(LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(LLVMTypeOf(LLVMGetParam(raw, 1u32))) }), "i64")
         } finally { winArm64.GetCGContext().GetCGPkgContext().Clear() }
     }
+
+    @TestCase
+    func sysvFloat16AggregatesAndVarargsMatchClangAndAvoidStackOverwrite(): Unit {
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let f16 = c.TypeAt(f.pkg.typeArena.GetFloat16Ty())
+        let f32 = c.GetFloat32Ty()
+        let h1 = f.CStruct("H1", [f16])
+        let h2 = f.CStruct("H2", [f16, f16])
+        let h3 = f.CStruct("H3", [f16, f16, f16])
+
+        // 1) Defined @C function taking {Float16; 3} (6B) must use <4 x half> and memcpy 6 bytes (not 8B store).
+        let defSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([h1, h2, h3]), h3, isCFunc: true)
+        let defFn = c.CreateFunction(defSig, "c_f16_agg", srcCodeIdentifier: "c_f16_agg", packageName: f.pkg.name)
+        let _ = defFn.Param(h1, INVALID_LOCATION)
+        let _ = defFn.Param(h2, INVALID_LOCATION)
+        let p3 = defFn.Param(h3, INVALID_LOCATION)
+        let entry = CGGroup(defFn).Block()
+        let retSlot = entry.Allocate(c.GetRefTy(h3), h3)
+        retSlot.ReturnSlot()
+        entry.Store(p3, retSlot)
+        entry.Exit()
+
+        // 2) C vararg call passing Float16 and Float32: Float32 promotes to double, Float16 stays half.
+        let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
+            hasVarLenParam: true, isCFunc: true)
+        let extVar = c.CreateFunction(varSig, "c_var_f16", srcCodeIdentifier: "c_var_f16", packageName: f.pkg.name)
+        extVar.EnableAttr(Attribute.FOREIGN)
+        let callerSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty(), f16, f32]), c.GetInt32Ty())
+        let caller = c.CreateFunction(callerSig, "call_var_f16", packageName: f.pkg.name)
+        let tag = caller.Param(c.GetInt32Ty(), INVALID_LOCATION)
+        let a16 = caller.Param(f16, INVALID_LOCATION)
+        let a32 = caller.Param(f32, INVALID_LOCATION)
+        let cEntry = CGGroup(caller).Block()
+        let cRet = cEntry.Allocate(c.GetRefTy(c.GetInt32Ty()), c.GetInt32Ty())
+        cRet.ReturnSlot()
+        cEntry.Store(cEntry.Apply(c.GetInt32Ty(), extVar, args: [tag, a16, a32]), cRet)
+        cEntry.Exit()
+
+        let mod = f.Module(ArchType.X86_64, OSType.LINUX)
+        try {
+            let _ = EmitFunctionIR(mod, defFn)
+            let _ = EmitFunctionIR(mod, caller)
+            let ir = EmitAndVerify(mod)
+            // Exact Clang SysV types: half, <2 x half>, <4 x half>.
+            @Expect(ir.contains("<4 x half> @c_f16_agg(half %0, <2 x half> %1, <4 x half> %2)"), true)
+            // StoreCoercion copies 6 bytes (not an 8-byte store directly into the 6B alloca).
+            @Expect(ir.contains("llvm.memcpy"), true)
+            @Expect(ir.contains("i64 6, i1 false"), true)
+            // Vararg call passes half unpromoted and promotes float to double.
+            @Expect(ir.contains("fpext half"), false)
+            @Expect(ir.contains("fpext float"), true)
+            @Expect(ir.contains("half %"), true)
+        } finally { mod.GetCGContext().GetCGPkgContext().Clear() }
+
+        // 3) DataLayout strings include i128:128 across Linux, MinGW, macOS LTO, and AArch64 Linux.
+        for ((arch, os, lto) in [
+            (ArchType.X86_64, OSType.LINUX, false),
+            (ArchType.X86_64, OSType.WINDOWS, false),
+            (ArchType.X86_64, OSType.DARWIN, true),
+            (ArchType.AARCH64, OSType.LINUX, false)
+        ]) {
+            let t = TripleInfo()
+            t.arch = arch
+            t.os = os
+            @Expect(CGModule.GetDataLayoutString(t, isLTO: lto).contains("i128:128"), true)
+        }
+    }
+
+    @TestCase
+    func fastNativeForeignFuncStoreDoesNotAttachCj2c(): Unit {
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let sig = c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetInt32Ty(), isCFunc: true)
+        let fastFn = c.CreateFunction(sig, "fast_c_fn", srcCodeIdentifier: "fast_c_fn", packageName: f.pkg.name)
+        fastFn.EnableAttr(Attribute.FOREIGN)
+        fastFn.EnableAttr(Attribute.FAST_NATIVE)
+
+        let holderSig = c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetUnitTy())
+        let holder = c.CreateFunction(holderSig, "store_fast_fn", packageName: f.pkg.name)
+        let entry = CGGroup(holder).Block()
+        let slot = entry.Allocate(c.GetRefTy(sig), sig)
+        entry.Store(entry.Symbol(fastFn), slot)
+        entry.Exit()
+
+        let mod = f.Module(ArchType.X86_64, OSType.LINUX)
+        try {
+            let _ = EmitFunctionIR(mod, holder)
+            let ir = EmitAndVerify(mod)
+            @Expect(ir.contains(CJ2C_ATTR), false)
+            @Expect(ir.contains("fast_c_fn"), true)
+        } finally { mod.GetCGContext().GetCGPkgContext().Clear() }
+    }
 }

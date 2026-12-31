@@ -1026,13 +1026,11 @@ public func CheckExtendDeclAfterBodies(
             valid = false
             continue
         }
-        if (let Some(decl) <- extendedDecl) {
-            if (!TypeCheckClassLikeCheckSealedInheritance(diag, decl, inheritedType)) {
-                valid = false
-            }
-            if (!TypeCheckClassLikeCheckThreadContextInheritance(diag, decl, inheritedType)) {
-                valid = false
-            }
+        if (!TypeCheckClassLikeCheckSealedInheritance(diag, extendDecl, inheritedType)) {
+            valid = false
+        }
+        if (!TypeCheckClassLikeCheckThreadContextInheritance(diag, extendDecl, inheritedType)) {
+            valid = false
         }
         if (!CheckImmutableInheritance(diag, inheritedType, extendDecl)) {
             valid = false
@@ -1241,36 +1239,44 @@ extend TypeCheckerImpl {
     // C++ src/Sema/TypeCheckExtend.cpp:237-273 TypeCheckerImpl::CheckSpecializationExtendDupImstantation.
     func CheckSpecializationExtendDupImstantation(extendedDeclTy: Ty, compareExtend: ExtendDecl,
         beComparedDecl: InheritableDecl, instantMapping: TypeSubst, checkParent!: Bool = false): Unit {
+        let allSuperTys = HashSet<Ty>()
+        for (inheritedType in beComparedDecl.inheritedTypes) {
+            if (let Some(inheritedTy) <- inheritedType.GetTy()) {
+                if (checkParent) {
+                    typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
+                } else {
+                    typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
+                }
+            }
+        }
         for (compareSuperInterface in compareExtend.inheritedTypes) {
-            let compareSuperInterfaceTy = compareSuperInterface.GetTy().getOrThrow()
-            if (compareSuperInterfaceTy.HasGeneric() || compareSuperInterfaceTy.typeArgs.isEmpty()) {
-                continue
-            }
-            let allSuperTys = HashSet<Ty>()
-            for (inheritedType in beComparedDecl.inheritedTypes) {
-                if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                    if (checkParent) {
-                        typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
-                    } else {
-                        allSuperTys.add(inheritedTy)
+            let compareSuperInterfaceTy = compareSuperInterface.GetTy() ?? continue
+            let compareSuperTys = HashSet<Ty>()
+            typeManager.ForEachSuperTy(compareSuperInterfaceTy, {superTy: Ty => compareSuperTys.add(superTy); ()})
+            var reported = false
+            for (cmpTy in compareSuperTys) {
+                if (cmpTy.kind != TypeKind.TYPE_INTERFACE) {
+                    continue
+                }
+                for (beComparedSuperInterfaceTy in allSuperTys) {
+                    if (beComparedSuperInterfaceTy.kind != TypeKind.TYPE_INTERFACE ||
+                        !beComparedSuperInterfaceTy.HasGeneric()) {
+                        continue
                     }
+                    let instantTy = typeManager.GetInstantiatedTy(beComparedSuperInterfaceTy, instantMapping)
+                    if (!(instantTy == cmpTy)) {
+                        continue
+                    }
+                    let builder = DiagnoseRefactor(diag.getOrThrow(),
+                        BasicDiagKindRefactor.sema_extend_duplicate_interface, compareSuperInterface,
+                        arguments: [cmpTy.String(), extendedDeclTy.String()])
+                    builder.AddNote(MakeRange(beComparedDecl.begin, beComparedDecl.end),
+                        "it may be an instantiated version of the following declaration")
+                    builder.Emit()
+                    reported = true
+                    break
                 }
-            }
-            for (beComparedSuperInterfaceTy in allSuperTys) {
-                if (beComparedSuperInterfaceTy.kind != TypeKind.TYPE_INTERFACE ||
-                    !beComparedSuperInterfaceTy.HasGeneric()) {
-                    continue
-                }
-                let instantTy = typeManager.GetInstantiatedTy(beComparedSuperInterfaceTy, instantMapping)
-                if (!(instantTy == compareSuperInterfaceTy)) {
-                    continue
-                }
-                let builder = DiagnoseRefactor(diag.getOrThrow(),
-                    BasicDiagKindRefactor.sema_extend_duplicate_interface, compareSuperInterface,
-                    arguments: [compareSuperInterfaceTy.String(), extendedDeclTy.String()])
-                builder.AddNote(MakeRange(beComparedDecl.begin, beComparedDecl.end),
-                    "it may be an instantiated version of the following declaration")
-                builder.Emit()
+                if (reported) { break }
             }
         }
     }

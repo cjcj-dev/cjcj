@@ -210,7 +210,8 @@ class ArenaCGCFunctionType {
             args.add(raw)
             let kind = unsafe { LLVMGetTypeKind(raw) }
             if (kind == 8 || kind == 12) {
-                integerRegs = max(0, integerRegs - 1)
+                let gprs = if (kind == 8 && unsafe { LLVMGetIntTypeWidth(raw) } > 64u32) { 2 } else { 1 }
+                integerRegs = max(0, integerRegs - gprs)
                 if (kind == 8) { integers.add((index, ty)) }
             } else { floatRegs = max(0, floatRegs - 1) }
             return
@@ -220,7 +221,9 @@ class ArenaCGCFunctionType {
         var sse = 0
         for (i in 0..info.ArgNums()) {
             let kind = unsafe { LLVMGetTypeKind(info[i]) }
-            if (kind == 8 || kind == 12) { gpr++ } else { sse++ }
+            if (kind == 8 || kind == 12) {
+                gpr += if (kind == 8 && unsafe { LLVMGetIntTypeWidth(info[i]) } > 64u32) { 2 } else { 1 }
+            } else { sse++ }
         }
         if (info.IsIndirect() || (target.sysV && (gpr > integerRegs || sse > floatRegs))) {
             processKinds.add(ProcessKind.INDIRECT(layout.size))
@@ -266,7 +269,8 @@ class ArenaCGCFunctionType {
             case ProcessKind.VARRAY => return ScalarAddress(arg.GetValue(), ty.GetLLVMType(), builder)
             case ProcessKind.DIRECT(_, size) =>
                 let place = builder.CreateEntryAlloca(ty)
-                if (target.sysV || target.wasm) {
+                if ((target.sysV || target.wasm) &&
+                    Int64(layouts.data.GetTypeAllocSize(arg.GetType())) <= size) {
                     builder.CreateStore(arg.GetValue(), ScalarAddress(place, arg.GetType(), builder))
                 } else {
                     StoreCoercion(arg.GetValue(), place, size, builder)
@@ -385,7 +389,12 @@ class ArenaCGCFunctionType {
             let lowSize = layouts.data.GetTypeAllocSize(low)
             let highAlign = UInt64(layouts.data.GetABITypeAlignment(high))
             if (AlignedUpTo(lowSize, highAlign) != 8) {
-                low = if (isFloatTy(low)) { unsafe { LLVMDoubleTypeInContext(ctx.raw) } } else { IntType(8) }
+                let lowKind = unsafe { LLVMGetTypeKind(low) }
+                low = if (isFloatTy(low) || lowKind == 1 || lowKind == 17) {
+                    unsafe { LLVMDoubleTypeInContext(ctx.raw) }
+                } else {
+                    IntType(8)
+                }
             }
             return ABIArgInfo.GetExpand(low, high)
         }
@@ -449,6 +458,7 @@ class ArenaCGCFunctionType {
     private func RegisterType(leaves: ArrayList<(UInt64, LLVMTypeRef)>, offset: UInt64, size: UInt64): LLVMTypeRef {
         var count = 0
         var integer = false
+        var halfs = 0
         var floats = 0
         var lastByte = offset
         var first = LLVMNullType()
@@ -457,6 +467,7 @@ class ArenaCGCFunctionType {
             count++
             let kind = unsafe { LLVMGetTypeKind(raw) }
             integer = integer || kind == 8 || kind == 12
+            if (kind == 1) { halfs++ }
             if (kind == 2) { floats++ }
             lastByte = start + layouts.data.GetTypeAllocSize(raw)
         }
@@ -470,6 +481,12 @@ class ArenaCGCFunctionType {
                 return first
             }
             return IntType(min(8u64, size - offset))
+        }
+        if (halfs > 0) {
+            let halfTy = unsafe { LLVMHalfTypeInContext(ctx.raw) }
+            if (lastByte <= offset + 2) { return halfTy }
+            if (lastByte <= offset + 4) { return unsafe { LLVMVectorType(halfTy, 2) } }
+            return unsafe { LLVMVectorType(halfTy, 4) }
         }
         if (lastByte <= offset + 4) { return unsafe { LLVMFloatTypeInContext(ctx.raw) } }
         if (floats == 2) { return unsafe { LLVMVectorType(LLVMFloatTypeInContext(ctx.raw), 2) } }

@@ -755,7 +755,7 @@ extend IRBuilder2 {
             } else {
                 let baseName = LLVMCStringToString(unsafe { LLVMGetValueName(base) }) ?? ""
                 if (baseName == "this") {
-                    base = unsafe { LLVMGetPreviousParam(base) }
+                    base = unsafe { LLVMGetNextParam(base) }
                 }
             }
         }

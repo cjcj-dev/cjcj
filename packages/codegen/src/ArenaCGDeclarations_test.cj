@@ -1696,9 +1696,9 @@ class ArenaCGDeclarationsTest {
         macX64.arch = ArchType.X86_64
         macX64.os = OSType.DARWIN
         @Expect(CGModule.GetDataLayoutString(macX64, isLTO: true),
-            "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+            "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
         @Expect(CGModule.GetDataLayoutString(macX64, isLTO: false),
-            "e-m:e-i64:64-f80:128-n8:16:32:64-S128")
+            "e-m:e-i64:64-i128:128-f80:128-n8:16:32:64-S128")
 
         for ((arch, os, expectedPtrSize) in [(ArchType.WASM32, OSType.WASI, 4),
             (ArchType.ARM32, OSType.LINUX, 4), (ArchType.X86_64, OSType.LINUX, 8)]) {

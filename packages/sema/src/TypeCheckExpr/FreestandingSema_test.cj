@@ -637,6 +637,54 @@ class Other <: Object { public func f(): Int64 { later } }
     }
 
     @TestCase
+    func wave15InitChecksCatchLambdaMemberAssignAndDelegatingCtorPreInit(): Unit {
+        // FIND-INIT-2: lambda assigning `this.x = 1` before `this.x = 2` inside concrete class init().
+        let (_, rLambda, _) = checkSource("""
+class C {
+    let x: Int64
+    init() {
+        let f = { => this.x = 1 }
+        this.x = 2
+    }
+}
+""")
+        @Expect(rLambda.records.size > 0, true)
+
+        // FIND-INIT-3: delegating constructor `this(this.x)` must reject pre-init read,
+        // while `this(1); let v = this.x` must succeed.
+        let (_, rBadDelegate, _) = checkSource("""
+class D {
+    let x: Int64
+    init(v: Int64) { this.x = v }
+    init() { this(this.x) }
+}
+""")
+        @Expect(rBadDelegate.records.size > 0, true)
+
+        let (_, _, okDelegateErrors) = checkSource("""
+class D2 {
+    let x: Int64
+    init(v: Int64) { this.x = v }
+    init() {
+        this(1)
+        let _ = this.x
+    }
+}
+""")
+        @Expect(okDelegateErrors, 0u64)
+
+        // FIND-VIS-5: public member inside exported extend leaking private type must be diagnosed.
+        let (_, rLeak, _) = checkSource("""
+private class Secret {}
+public class Pub {}
+extend Pub {
+    public func leak(): Secret { Secret() }
+}
+""")
+        @Expect(rLeak.records.size > 0, true)
+    }
+
+    @TestCase
     func parenthesizedUpdateReceiverIsNotAssignable(): Unit {
         let structure = "struct S { var x: Int64 = 0 }\n"
         for (body in ["func f() { let d = S(); (d).x++ }", "func f() { var d = S(); (d).x-- }",

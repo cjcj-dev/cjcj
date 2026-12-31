@@ -299,4 +299,97 @@ class Wave2SoundnessTest {
         @Assert(tupRes.isSome())
         @Expect(tm.IsTyEqual(tm.GetInstantiatedTy(tvTy, tupRes.getOrThrow()), tyB), true)
     }
+
+    @TestCase
+    func legalAccessEnforcesStructEnumAliasAndPrivateSuperclassMembers(): Unit {
+        let tm = TypeManager()
+        let fileA = File(); fileA.filePath = "a.cj"; fileA.fileHash = 1u64
+        let pkgA = Package("pkg.a"); pkgA.files.add(fileA); fileA.curPackage = Some(pkgA)
+        let fileB = File(); fileB.filePath = "b.cj"; fileB.fileHash = 2u64
+        let pkgB = Package("pkg.b"); pkgB.files.add(fileB); fileB.curPackage = Some(pkgB)
+
+        let privStruct = StructDecl()
+        privStruct.identifier = SrcIdentifier("PrivS")
+        privStruct.fullPackageName = "pkg.a"
+        privStruct.curFile = Some(fileA)
+        privStruct.EnableAttr(Attribute.GLOBAL)
+        privStruct.EnableAttr(Attribute.PRIVATE)
+
+        let privEnum = EnumDecl()
+        privEnum.identifier = SrcIdentifier("PrivE")
+        privEnum.fullPackageName = "pkg.a"
+        privEnum.curFile = Some(fileA)
+        privEnum.EnableAttr(Attribute.GLOBAL)
+        privEnum.EnableAttr(Attribute.PRIVATE)
+
+        let privAlias = TypeAliasDecl()
+        privAlias.identifier = SrcIdentifier("PrivA")
+        privAlias.fullPackageName = "pkg.a"
+        privAlias.curFile = Some(fileA)
+        privAlias.EnableAttr(Attribute.GLOBAL)
+        privAlias.EnableAttr(Attribute.PRIVATE)
+
+        let accessInB = RefExpr()
+        accessInB.curFile = Some(fileB)
+        @Expect(IsLegalAccess(tm, None, privStruct, accessInB), false)
+        @Expect(IsLegalAccess(tm, None, privEnum, accessInB), false)
+        @Expect(IsLegalAccess(tm, None, privAlias, accessInB), false)
+
+        // Same-file subclass must NOT see superclass's private member via IsTargetMemberVisibleToNode.
+        let baseCls = ClassDecl()
+        baseCls.identifier = SrcIdentifier("Base")
+        baseCls.fullPackageName = "pkg.a"
+        baseCls.curFile = Some(fileA)
+        let privField = VarDecl()
+        privField.identifier = SrcIdentifier("secret")
+        privField.fullPackageName = "pkg.a"
+        privField.curFile = Some(fileA)
+        privField.outerDecl = Some(baseCls)
+        privField.EnableAttr(Attribute.PRIVATE)
+
+        let subCls = ClassDecl()
+        subCls.identifier = SrcIdentifier("Sub")
+        subCls.fullPackageName = "pkg.a"
+        subCls.curFile = Some(fileA)
+        let ctx = ASTContext(pkgA)
+        let subSym = Symbol(1u64, "Sub", subCls, 1u32, "a")
+        let siteInSub = RefExpr()
+        siteInSub.curFile = Some(fileA)
+        siteInSub.scopeName = "a_b"
+        @Expect(IsLegalAccess(tm, Some(subSym), privField, siteInSub), false)
+        @Expect(IsTargetMemberVisibleToNode(tm, ctx, privField, siteInSub), false)
+
+        // IsExtendInheritRelation must be symmetric between generic and specialized extends.
+        let boxDecl = StructDecl()
+        boxDecl.identifier = SrcIdentifier("Box")
+        let gpT = GenericParamDecl(); gpT.identifier = SrcIdentifier("T")
+        let tTy = tm.GetGenericsTy(gpT); gpT.SetTy(tTy)
+        let iBase = InterfaceDecl(); iBase.identifier = SrcIdentifier("IBase")
+        let gpI1 = GenericParamDecl(); gpI1.identifier = SrcIdentifier("X")
+        let i1Param = tm.GetGenericsTy(gpI1); gpI1.SetTy(i1Param)
+        let iBaseGen = Generic(); iBaseGen.typeParameters.add(gpI1); iBase.generic = Some(iBaseGen)
+        let iBaseTy = tm.GetInterfaceTy(iBase, [i1Param]); iBase.SetTy(iBaseTy)
+
+        let iSub = InterfaceDecl(); iSub.identifier = SrcIdentifier("ISub")
+        let gpI2 = GenericParamDecl(); gpI2.identifier = SrcIdentifier("Y")
+        let i2Param = tm.GetGenericsTy(gpI2); gpI2.SetTy(i2Param)
+        let iSubGen = Generic(); iSubGen.typeParameters.add(gpI2); iSub.generic = Some(iSubGen)
+        let inhRef = RefType(); inhRef.SetTy(tm.GetInterfaceTy(iBase, [i2Param]))
+        iSub.inheritedTypes.add(inhRef)
+        let iSubTy = tm.GetInterfaceTy(iSub, [i2Param]); iSub.SetTy(iSubTy)
+
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let genExt = ExtendDecl()
+        genExt.SetTy(tm.GetStructTy(boxDecl, [tTy]))
+        let genInh = RefType(); genInh.SetTy(tm.GetInterfaceTy(iBase, [tTy]))
+        genExt.inheritedTypes.add(genInh)
+
+        let specExt = ExtendDecl()
+        specExt.SetTy(tm.GetStructTy(boxDecl, [intTy]))
+        let specInh = RefType(); specInh.SetTy(tm.GetInterfaceTy(iSub, [intTy]))
+        specExt.inheritedTypes.add(specInh)
+
+        @Expect(tm.IsExtendInheritRelation(genExt, specExt)[0], true)
+        @Expect(tm.IsExtendInheritRelation(specExt, genExt)[0], true)
+    }
 }

@@ -3114,23 +3114,23 @@ public class TypeManager {
     }
 
     public func IsExtendInheritRelation(r: ExtendDecl, l: ExtendDecl): (Bool, Bool) {
-        var hasInheritRelat = false
-        var isRSuper = false
-        let mapping = GenerateTypeMappingByTy(r.GetTy(), l.GetTy())
+        let rToL = GenerateTypeMappingByTy(r.GetTy(), l.GetTy())
+        let lToR = GenerateTypeMappingByTy(l.GetTy(), r.GetTy())
         for (lSuper in l.inheritedTypes) {
+            let lRaw = lSuper.GetTy() ?? continue
+            let lTy = GetInstantiatedTy(lRaw, lToR)
             for (rSuper in r.inheritedTypes) {
-                let lTy = GetInstantiatedTy(lSuper.GetTy().getOrThrow(), mapping)
-                let rTy = GetInstantiatedTy(rSuper.GetTy().getOrThrow(), mapping)
+                let rRaw = rSuper.GetTy() ?? continue
+                let rTy = GetInstantiatedTy(rRaw, rToL)
                 if (IsSubtype(lTy, rTy)) {
-                    isRSuper = true
+                    return (true, true)
                 }
-                if (isRSuper || IsSubtype(rTy, lTy)) {
-                    hasInheritRelat = true
-                    break
+                if (IsSubtype(rTy, lTy)) {
+                    return (true, false)
                 }
             }
         }
-        return (hasInheritRelat, isRSuper)
+        return (false, false)
     }
 
     public func PairIsOverrideOrImpl(child: Decl, parent: Decl, baseTy!: Option<Ty> = None,

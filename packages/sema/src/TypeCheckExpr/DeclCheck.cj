@@ -747,7 +747,7 @@ extend TypeChecker {
             }
             SynthesizeInheritedTypes(ctx, classDecl)
             for (inheritedType in classDecl.inheritedTypes) {
-                if ((inheritedType as RefType).isSome() && inheritedType.GetTarget().isSome()) {
+                if ((inheritedType is RefType || inheritedType is QualifiedType) && inheritedType.GetTarget().isSome()) {
                     let diagValue = impl.diag.getOrThrow()
                     let _ = TypeCheckClassLikeCheckSealedInheritance(diagValue, classDecl, inheritedType)
                     let _ = TypeCheckClassLikeCheckThreadContextInheritance(diagValue, classDecl, inheritedType)

@@ -224,7 +224,10 @@ public func GenerateStore(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValue
     let value = irBuilder.GetCGModule().GetMappedCGValue(valueOperand)
     if (valueOperand.TestAttr(Attribute.FOREIGN)) {
         CJC_ASSERT(!unsafe { LLVMIsAFunction(value.GetRawValue()) }.isNull())
-        AddFnAttr(value.GetRawValue(), CJ2C_ATTR)
+        if (!irBuilder.GetCGModule().GetCGContext().GetCompileOptions().freestanding &&
+            !valueOperand.TestAttr(Attribute.FAST_NATIVE)) {
+            AddFnAttr(value.GetRawValue(), CJ2C_ATTR)
+        }
     }
     let addr = irBuilder.GetCGModule().GetMappedCGValue(addrOperand)
     if (let Some(boxRetStore) <- TryGenerateBoxRetValueStore(irBuilder, chirExpr, valueOperand, addrOperand, value, addr)) {
@@ -684,7 +687,10 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
         irBuilder.EmitLocation(storeElementRef)
         let storeAddr = irBuilder.CreateGEP(storePlace, path, name: "store.elem.addr")
         if (rhs.TestAttr(Attribute.FOREIGN)) {
-            AddFnAttr(storeValue.GetRawValue(), CJ2C_ATTR)
+            if (!irBuilder.GetCGModule().GetCGContext().GetCompileOptions().freestanding &&
+                !rhs.TestAttr(Attribute.FAST_NATIVE)) {
+                AddFnAttr(storeValue.GetRawValue(), CJ2C_ATTR)
+            }
         }
         return CreateTypedStoreForAddress(irBuilder, storeValue, storeAddr,
             strength: GetMemberStoreStrength(irBuilder, lhs, path, chirExpr),

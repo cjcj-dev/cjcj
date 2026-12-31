@@ -1493,6 +1493,8 @@ private func CreateUnwindBlockForTryCatchWrapper(cgMod: CGModule, irBuilder: IRB
     irBuilder.SetInsertPoint(rethrowBb)
     let landingPad1 = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
     irBuilder.AddLandingPadCatchAllClause(landingPad1)
+    let rethrowWrapper = irBuilder.CallExceptionIntrinsicGetExceptionValue()
+    let _ = irBuilder.CallPostThrowExceptionIntrinsic(rethrowWrapper)
     irBuilder.CreateExecAtExitCallbacksCall()
     let _ = irBuilder.CreateRet(unsafe { LLVMConstInt(i32Type, 1u64, 0) })
 }

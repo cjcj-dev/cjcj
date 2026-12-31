@@ -327,7 +327,8 @@ private func AccessCurCompositeDecl(curComposite: Option<Symbol>): Option<Decl> 
 public func IsLegalAccess(typeManager: TypeManager, curComposite: Option<Symbol>, target: Decl, accessSite: Node,
     importManager!: Option<SemaImportManager> = None): Bool {
     if ((let None <- (target as VarDecl)) && (let None <- (target as FuncDecl)) &&
-        (let None <- (target as ClassLikeDecl))) {
+        (let None <- (target as ClassLikeDecl)) && (let None <- (target as StructDecl)) &&
+        (let None <- (target as EnumDecl)) && (let None <- (target as TypeAliasDecl))) {
         return true
     }
     if (accessSite.TestAnyAttr(Attribute.IN_CORE, Attribute.IN_MACRO)) {
@@ -409,9 +410,6 @@ public func IsLegalAccess(typeManager: TypeManager, curComposite: Option<Symbol>
 
 public func IsTargetMemberVisibleToNode(typeManager: TypeManager, ctx: ASTContext, target: Decl, node: Node,
     importManager!: Option<SemaImportManager> = None): Bool {
-    if (IsSameFile(node, target)) {
-        return true
-    }
     let sym = GetCurStructSymbol(ctx, node.scopeName)
     return IsLegalAccess(typeManager, sym, target, node, importManager: importManager)
 }
@@ -876,15 +874,6 @@ private func CollectStructValueVars(structDecl: StructDecl): HashSet<Node> {
 
 private func ContainsDeclKey(keys: HashSet<Node>, decl: Decl): Bool {
     return keys.contains(decl)
-}
-
-private func IsSameFile(accessSite: Node, target: Decl): Bool {
-    if (let Some(left) <- accessSite.curFile) {
-        if (let Some(right) <- target.curFile) {
-            return left.fileHash == right.fileHash && left.filePath == right.filePath
-        }
-    }
-    return false
 }
 
 public func SelfhostPortStatus_TypeCheckAccess(): Bool {
