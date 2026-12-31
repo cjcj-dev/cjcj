@@ -77,7 +77,9 @@ private class ImportLookupTestServices <: CjoDiagnostics & CjoTypeManager {
     public func GetTypeAliasTy(_: TypeAliasDecl, _: Array<Ty>): TypeAliasTy { unexpected() }
     public func ObtainsAliasType(_: Option<Node>): Option<Ty> { return None }
     public func SubstituteTypeAliasInTy(ty: Ty): Ty { return ty }
-    public func PairIsOverrideOrImpl(_: Decl, _: Decl): Bool { unexpected() }
+    public func PairIsOverrideOrImpl(child: Decl, parent: Decl): Bool {
+        return child.identifier == parent.identifier
+    }
     public func GetExtendDeclByMember(_: Decl, _: Ty): Option<ExtendDecl> { unexpected() }
     public func Clear(): Unit {}
     public func ClearMapCache(): Unit {}
@@ -85,6 +87,44 @@ private class ImportLookupTestServices <: CjoDiagnostics & CjoTypeManager {
 
 @Test
 public class ImportLookupFastPathTest {
+    @TestCase
+    func acceptsAnyVisibleImplementingInterface(): Unit {
+        let services = ImportLookupTestServices()
+        let mgr = ImportManager(services, services, GlobalOptions())
+        let file = File()
+        file.curPackage = Package("client")
+        let member = FuncDecl()
+        member.identifier = SrcIdentifier("run")
+        let ext = ExtendDecl()
+        ext.fullPackageName = "extension"
+        member.outerDecl = ext
+        for (name in ["hidden", "client"]) {
+            let iface = InterfaceDecl()
+            iface.identifier = SrcIdentifier(name)
+            iface.fullPackageName = name
+            let body = InterfaceBody()
+            let method = FuncDecl()
+            method.identifier = member.identifier
+            method.outerDecl = iface
+            body.decls.add(method)
+            iface.body = body
+            let inherited = RefType(name)
+            inherited.ref.target = iface
+            inherited.SetTy(InterfaceTy(name, iface, []))
+            ext.inheritedTypes.add(inherited)
+        }
+        @Expect(mgr.IsExtendMemberImported(ext, file, member, None))
+        let hidden = ext.inheritedTypes[0]
+        let visible = ext.inheritedTypes[1]
+        ext.inheritedTypes.clear()
+        ext.inheritedTypes.add(visible)
+        ext.inheritedTypes.add(hidden)
+        @Expect(mgr.IsExtendMemberImported(ext, file, member, None))
+        ext.inheritedTypes.clear()
+        ext.inheritedTypes.add(hidden)
+        @Expect(!mgr.IsExtendMemberImported(ext, file, member, None))
+    }
+
     @TestCase
     func macroReExportCycleVisitsEachPackageOnce(): Unit {
         let services = ImportLookupTestServices()

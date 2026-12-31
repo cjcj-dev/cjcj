@@ -5,6 +5,13 @@ import cjcj::flatbuffers.FlatBufferOffset
 import cjcj::parse.ASTHasher
 import std.collection.*
 
+func nextCjoTypeId(count: Int64): UInt32 {
+    if (count >= Int64(UInt32.Max)) {
+        throw IllegalStateException("CJO type ID space exhausted")
+    }
+    return UInt32(count + 1)
+}
+
 extend ASTWriter {
     func IsFullInstantiatedDecl(decl: Decl): Bool {
         return decl.TestAttr(Attribute.GENERIC_INSTANTIATED) && !decl.TestAttr(Attribute.GENERIC)
@@ -41,7 +48,7 @@ extend ASTWriter {
                 return existingSpecific
             }
         }
-        let index = UInt32(allTypes.size + 1)
+        let index = nextCjoTypeId(allTypes.size)
         savedTypeMap[tyKey] = index
         if (let Some(specificTy2) <- specificImplementationTy) {
             savedTypeMap[Ptr<Ty>(specificTy2)] = index
@@ -386,6 +393,10 @@ extend ASTWriter {
         let (packageIndex, fileIndex) = GetFileIndex(pos.fileID)
         let line = pos.line
         let column = pos.column
+        if (line < Int64(Int32.Min) || line > Int64(Int32.Max) ||
+            column < Int64(Int32.Min) || column > Int64(Int32.Max)) {
+            throw IllegalArgumentException("CJO position exceeds signed 32-bit coordinates")
+        }
         let ignored = IsIgnoredPosition(pos)
         var slot: Int64 = 0
         while (slot < POSITION_MEMO_SLOTS) {

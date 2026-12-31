@@ -273,6 +273,10 @@ public class SourceManager {
             let hash64 = GetHash(normalizedPath)
             fileID = UInt64(UInt32(hash64 >> 32) ^ UInt32(hash64 & 0xffffffffu64))
         }
+        // CJMP IDs are sparse and their folded hashes can collide with any existing source.
+        while (fileID == 0 || sources.contains(fileID)) {
+            fileID = if (fileID == UInt64(UInt32.Max)) { 1u64 } else { fileID + 1 }
+        }
         putSource(fileID, Source(fileID, normalizedPath, buffer, fileHash: fileHash, packageName: packageName))
         putPath(normalizedPath, fileID)
         return fileID
@@ -296,20 +300,17 @@ public class SourceManager {
     }
 
     public func IsInMacroCallSourceFile(pos: Position): Bool {
-        if (pos.fileID == 0 || pos.fileID >= UInt64(sources.size) || !sources.contains(pos.fileID)) {
+        if (pos.fileID == 0 || !sources.contains(pos.fileID)) {
             return false
         }
         return BasicGetFileExtension(GetSource(pos.fileID).path) == "macrocall"
     }
 
     public func IsSourceFileExist(id: UInt64): Bool {
-        if (sources.contains(id)) {
-            let path = GetSource(id).path
-            if (!path.isEmpty() && BasicGetFileExtension(path) != "cj") {
-                return BasicFileExist(path)
-            }
-        }
-        return true
+        if (id == 0) { return false }
+        let source = sources.get(id) ?? return false
+        let path = source.path
+        return path.isEmpty() || BasicGetFileExtension(path) == "cj" || BasicFileExist(path)
     }
 
     public func GetLineEnd(pos: Position): Int64 {
@@ -324,6 +325,7 @@ public class SourceManager {
     }
 
     public func GetContentBetween(begin: Position, end: Position, importGenericContent!: String = ""): String {
+        if (begin.fileID != end.fileID) { return "" }
         return GetContentBetween(begin.fileID, begin, end, importGenericContent: importGenericContent)
     }
 

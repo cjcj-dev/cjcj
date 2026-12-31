@@ -50,6 +50,59 @@ private func RunPreCheckAssumptions(source: String): (Package, GenericConstraint
 @Test
 public class GenericConstraintPreCheckTest {
     @TestCase
+    func acceptsAnyVisibleImplementingInterface(): Unit {
+        let tm = TypeManager()
+        let file = File()
+        file.curPackage = Package("client")
+        let member = FuncDecl()
+        member.identifier = SrcIdentifier("run")
+        let ext = ExtendDecl()
+        ext.fullPackageName = "extension"
+        member.outerDecl = ext
+        for (name in ["hidden", "client"]) {
+            let iface = InterfaceDecl()
+            iface.identifier = SrcIdentifier(name)
+            iface.fullPackageName = name
+            let body = InterfaceBody()
+            let method = FuncDecl()
+            method.identifier = member.identifier
+            method.outerDecl = iface
+            body.decls.add(method)
+            iface.body = body
+            let inherited = RefType(name)
+            inherited.ref.target = iface
+            inherited.SetTy(InterfaceTy(name, iface, []))
+            ext.inheritedTypes.add(inherited)
+        }
+        @Expect(AccessIsExtendMemberImported(tm, ext, file, member))
+        let hidden = ext.inheritedTypes[0]
+        let visible = ext.inheritedTypes[1]
+        ext.inheritedTypes.clear()
+        ext.inheritedTypes.add(visible)
+        ext.inheritedTypes.add(hidden)
+        @Expect(AccessIsExtendMemberImported(tm, ext, file, member))
+        ext.inheritedTypes.clear()
+        ext.inheritedTypes.add(hidden)
+        @Expect(!AccessIsExtendMemberImported(tm, ext, file, member))
+    }
+
+    @TestCase
+    public func directCyclesAreDiagnosedButRecursiveInterfacesAreLegal(): Unit {
+        for ((source, expected) in [
+            ("class C<T> where T <: T {}", 1),
+            ("class C<T, U> where T <: U, U <: T {}", 1),
+            ("interface I<T> {}\nclass C<T> where T <: I<T> {}", 0)
+        ]) {
+            let (_, recorder) = RunPreCheckAssumptions(source)
+            var cycles = 0
+            for ((kind, _) in recorder.records) {
+                if (kind == DiagKindRefactor.sema_generic_param_directly_recursive) { cycles++ }
+            }
+            @Expect(cycles, expected)
+        }
+    }
+
+    @TestCase
     public func syntheticConstrainedArgumentDoesNotBlameEqualWrittenArgument(): Unit {
         let tm = TypeManager()
         let params = ArrayList<Ty>([tm.GetGenericsTy(GenericParamDecl()), tm.GetGenericsTy(GenericParamDecl())])

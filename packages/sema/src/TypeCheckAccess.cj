@@ -5,6 +5,7 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
+import cjcj::modules.FindImplementingInterface
 import cjcj::modules.GetMainPartPkgNameForTestPkg as ModulesGetMainPartPkgNameForTestPkg
 import cjcj::modules.GetPackageRelation as ModulesGetPackageRelation
 import cjcj::modules.IsTestPackage as ModulesIsTestPackage
@@ -282,28 +283,7 @@ private func AccessIsExtendAccessible(typeManager: TypeManager, file: File, exte
     return extendDecl.IsExportedDecl() && allUpperBoundsImported && hasAnyInterfacesImported && extendedTypeAccessible
 }
 
-private func AccessFindImplementInterface(typeManager: TypeManager, file: File, member: Decl,
-    interfaceType: Type): Option<Type> {
-    let _ = file
-    let targetDecl = Ty.GetInheritableDeclPtrOfTy(interfaceType.GetTy())
-    if (let None <- targetDecl) {
-        return None
-    }
-    let inheritableDecl = targetDecl.getOrThrow()
-    for (superType in inheritableDecl.inheritedTypes) {
-        if (let Some(implInterface) <- AccessFindImplementInterface(typeManager, file, member, superType)) {
-            return Some(implInterface)
-        }
-    }
-    for (candidate in inheritableDecl.GetMemberDecls()) {
-        if (typeManager.PairIsOverrideOrImpl(member, candidate)) {
-            return Some(interfaceType)
-        }
-    }
-    return None
-}
-
-private func AccessIsExtendMemberImported(typeManager: TypeManager, extendDecl: ExtendDecl, file: File,
+func AccessIsExtendMemberImported(typeManager: TypeManager, extendDecl: ExtendDecl, file: File,
     member: Decl): Bool {
     if (extendDecl.inheritedTypes.isEmpty()) {
         return true
@@ -320,12 +300,9 @@ private func AccessIsExtendMemberImported(typeManager: TypeManager, extendDecl: 
         }
         return true
     }
-    for (superType in extendDecl.inheritedTypes) {
-        if (let Some(implInterface) <- AccessFindImplementInterface(typeManager, file, member, superType)) {
-            return AccessIsTypeAccessible(typeManager, file, implInterface)
-        }
-    }
-    return false
+    return FindImplementingInterface(extendDecl,
+        { candidate => typeManager.PairIsOverrideOrImpl(member, candidate) },
+        { iface => AccessIsTypeAccessible(typeManager, file, iface) })[0]
 }
 
 private func AccessIsExtendMemberAccessible(typeManager: TypeManager, file: File, member: Decl,

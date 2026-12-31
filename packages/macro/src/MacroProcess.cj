@@ -104,11 +104,11 @@ private func countNewLines(value: String): Int64 {
     return count
 }
 
-private func shiftedPosition(pos: Position, start: Position, tokenBegin: Position): Position {
-    let line = pos.line + start.line - tokenBegin.line
+func shiftedPosition(pos: Position, start: Position, tokenBegin: Position): Position {
+    let line = start.line + (pos.line - tokenBegin.line)
     var column = pos.column
     if (pos.line == tokenBegin.line) {
-        column = pos.column + start.column - tokenBegin.column
+        column = start.column + (pos.column - tokenBegin.column)
     }
     return Position(start.fileID, line, column, pos.isCurFile)
 }

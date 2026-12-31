@@ -20,7 +20,6 @@ private func SignedDiagnosticInt64Bits(value: Int64): UInt64 {
     return DIAG_INT64_SIGN_BIT + UInt64(value - Int64.Min)
 }
 
-@When[arch == "arm"]
 private func HashForPosition(pos: Position): UInt64 {
     return pos.fileID ^ (SignedDiagnosticInt64Bits(pos.line) << 10) ^
         (SignedDiagnosticInt64Bits(pos.column) << 20)
@@ -61,19 +60,12 @@ public struct Range <: Hashable & Equatable<Range> {
         return !(this == right)
     }
 
-    @When[arch == "arm"]
+    @OverflowWrapping
     public func Hash(): UInt64 {
         let beginHash = HashForPosition(begin)
         let endHash = HashForPosition(end)
         let goldenRatioHashConstant: UInt64 = 0x9e3779b9u64
         return beginHash ^ (endHash + goldenRatioHashConstant + (beginHash << 6) + (beginHash >> 2))
-    }
-
-    @When[arch != "arm"]
-    public func Hash(): UInt64 {
-        return begin.fileID ^ (SignedDiagnosticInt64Bits(begin.line) << 8) ^
-            (SignedDiagnosticInt64Bits(begin.column) << 16) ^ (begin.fileID << 24) ^
-            (SignedDiagnosticInt64Bits(begin.line) << 32) ^ (SignedDiagnosticInt64Bits(begin.column) << 40)
     }
 
     public func EqualForHash(right: Range): Bool {
@@ -97,7 +89,7 @@ public struct Range <: Hashable & Equatable<Range> {
 public func MakeRange(begin: Position, end: Position): Range {
     var fixedEnd = end
     if (begin.fileID != end.fileID) {
-        fixedEnd = begin + 1
+        fixedEnd = if (begin.column == Int64.Max) { begin } else { begin + 1 }
     }
     return Range(begin, fixedEnd)
 }
@@ -229,7 +221,8 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     }
 
     public operator func ==(right: Diagnostic): Bool {
-        return mainHint.range.EqualForHash(right.mainHint.range) && diagSeverity == right.diagSeverity
+        return mainHint.range.EqualForHash(right.mainHint.range) && diagSeverity == right.diagSeverity &&
+            rKind == right.rKind && errorMessage == right.errorMessage && messageArguments == right.messageArguments
     }
 
     public operator func !=(right: Diagnostic): Bool {
@@ -238,8 +231,8 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
 
     @OverflowWrapping
     public func hashCode(): Int64 {
-        return Int64((mainHint.range.Hash() >> 1) ^
-            if (diagSeverity == DiagSeverity.DS_ERROR) { 1u64 } else { 0u64 })
+        return Int64(mainHint.range.Hash()) ^ (DiagSeverityIndex(diagSeverity) << 8) ^
+            GetDiagKind() ^ errorMessage.hashCode()
     }
 
     public func IsValid(): Bool {
@@ -321,7 +314,11 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
                 var position: Int64 = 0
                 var digit = marker + 1
                 while (digit < end) {
-                    position = position * 10 + Int64(rawString[digit] - b'0')
+                    let next = Int64(rawString[digit] - b'0')
+                    if (position > (Int64.Max - next) / 10) {
+                        throw IllegalStateException("diagnostic argument count does not match format placeholders")
+                    }
+                    position = position * 10 + next
                     digit++
                 }
                 argumentIndex = position - 1
@@ -388,7 +385,7 @@ public func IsCompilerDiagnosticHandlerKind(kind: DiagHandlerKind): Bool {
 public open class DiagnosticHandler {
     protected let diag: DiagnosticEngine
     private let kind: DiagHandlerKind
-    private let prevDiags: ArrayList<(Position, String)> = ArrayList<(Position, String)>()
+    private let prevDiags = ArrayList<(Position, String, Int64, DiagSeverity)>()
     protected let mtx: Mutex = Mutex()
 
     public init(diag: DiagnosticEngine, kind: DiagHandlerKind) {
@@ -444,18 +441,20 @@ public open class DiagnosticHandler {
         return ""
     }
 
-    public func SetPrevDiag(pos: Position, str: String): Unit {
+    public func SetPrevDiag(pos: Position, str: String, kind!: Int64 = -1,
+        severity!: DiagSeverity = DiagSeverity.DS_ERROR): Unit {
         synchronized(mtx) {
-            prevDiags.add((pos, str))
+            prevDiags.add((pos, str, kind, severity))
         }
     }
 
-    public func HasPrevDiag(pos: Position, str: String): Bool {
+    public func HasPrevDiag(pos: Position, str: String, kind!: Int64 = -1,
+        severity!: DiagSeverity = DiagSeverity.DS_ERROR): Bool {
         var found = false
         synchronized(mtx) {
-            for ((oldPos, oldStr) in prevDiags) {
-                if (oldPos.fileID == pos.fileID && oldPos.line == pos.line && oldPos.column == pos.column &&
-                    oldStr == str) {
+            for ((oldPos, oldStr, oldKind, oldSeverity) in prevDiags) {
+                if (oldPos.CompareFileLineCol(pos) == 0 && oldStr == str && oldKind == kind &&
+                    oldSeverity == severity) {
                     found = true
                     break
                 }
@@ -564,10 +563,14 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
 
     public override func HandleDiagnose(myDiag: Diagnostic): Unit {
         let diagnostic = myDiag
-        if (HasPrevDiag(diagnostic.mainHint.range.begin, diagnostic.errorMessage)) {
-            return
+        let begin = diagnostic.mainHint.range.begin
+        let kind = diagnostic.GetDiagKind()
+        synchronized(mtx) {
+            if (HasPrevDiag(begin, diagnostic.errorMessage, kind: kind, severity: diagnostic.diagSeverity)) {
+                return
+            }
+            SetPrevDiag(begin, diagnostic.errorMessage, kind: kind, severity: diagnostic.diagSeverity)
         }
-        SetPrevDiag(diagnostic.mainHint.range.begin, diagnostic.errorMessage)
         if (!diagnostic.mainHint.range.IsDefault()) {
             if (!jsonFormat) {
                 diagnostic.HandleBadOtherHints()
@@ -595,6 +598,12 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
         if (!diag.GetIsEmitter()) {
             return
         }
+        synchronized(diag.printMtx) {
+            emitUnderLimit(diagnostic)
+        }
+    }
+
+    private func emitUnderLimit(diagnostic: Diagnostic): Unit {
         if (let Some(limit) <- diag.GetMaxNumOfDiags()) {
             if (diag.GetErrorPrintCount() >= limit) {
                 return
@@ -617,7 +626,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
         }
         if (diagnostic.diagSeverity == DiagSeverity.DS_ERROR) {
             diag.IncreaseErrorPrintCount()
-        } else {
+        } else if (diagnostic.diagSeverity == DiagSeverity.DS_WARNING) {
             diag.IncreaseWarningPrintCount()
         }
     }
@@ -922,7 +931,7 @@ public class StashDisableDiagnoseStatus <: Resource {
         this.storedDiags = engine.GetStoredDiags()
         this.hasTargetType = hasTargetType
         if (!hasTargetType) {
-            engine.enableDiagnose = true
+            engine.enableDiagnose = !engine.HardDisable()
             engine.disableDiagDeep = 0
             engine.storedDiags.clear()
         }
@@ -933,7 +942,7 @@ public class StashDisableDiagnoseStatus <: Resource {
             return
         }
         closed = true
-        if (hasTargetType) {
+        if (hasTargetType && !engine.HardDisable()) {
             engine.enableDiagnose = true
             engine.disableDiagDeep = 0
             var idx: Int64 = 0
@@ -949,7 +958,7 @@ public class StashDisableDiagnoseStatus <: Resource {
                 builder.Emit()
             }
         }
-        engine.enableDiagnose = enableDiagnose
+        engine.enableDiagnose = enableDiagnose && !engine.HardDisable()
         engine.disableDiagDeep = disableDiagDeep
         engine.SetStoredDiags(storedDiags)
     }
@@ -1016,6 +1025,7 @@ public class DiagnosticEngine <: Resource {
     // has its own API (including ClearError), so publish the category count separately.
     private let firstCategoryErrorCount = AtomicInt64(0)
     private var warningCount: UInt64 = 0
+    let printMtx = Mutex()
     private var errorPrintCount: UInt64 = 0
     private var warningPrintCount: UInt64 = 0
     private var errorByCategory: Array<UInt64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
@@ -1061,6 +1071,7 @@ public class DiagnosticEngine <: Resource {
         closed = true
         bodyEmissions = Some(ArrayList<Diagnostic>())
         sourceManager = parent.sourceManager
+        enableDiagnose = !parent.hardDisable
         hardDisable = parent.hardDisable
         checkRangeErrorCodeRatherICE = parent.checkRangeErrorCodeRatherICE
         for (entry in parent.pos2MacroCallDiagInfoMap) { pos2MacroCallDiagInfoMap.add(entry) }
@@ -1183,7 +1194,7 @@ public class DiagnosticEngine <: Resource {
     }
 
     public func IncreaseWarningCount(category: DiagCategory): Unit {
-        synchronized(mux) {
+        synchronized(firstErrorCategoryMtx) {
             let index = DiagCategoryIndex(category)
             warningByCategory[index] = warningByCategory[index] + 1
             warningCount++
@@ -1217,10 +1228,10 @@ public class DiagnosticEngine <: Resource {
         return UInt64(firstCategoryErrorCount.load())
     }
 
-    public func IncreaseWarningPrintCount(): Unit { warningPrintCount++ }
-    public func GetWarningPrintCount(): UInt64 { return warningPrintCount }
-    public func IncreaseErrorPrintCount(): Unit { errorPrintCount++ }
-    public func GetErrorPrintCount(): UInt64 { return errorPrintCount }
+    public func IncreaseWarningPrintCount(): Unit { synchronized(printMtx) { warningPrintCount++ } }
+    public func GetWarningPrintCount(): UInt64 { return synchronized(printMtx) { warningPrintCount } }
+    public func IncreaseErrorPrintCount(): Unit { synchronized(printMtx) { errorPrintCount++ } }
+    public func GetErrorPrintCount(): UInt64 { return synchronized(printMtx) { errorPrintCount } }
     public func GetMaxNumOfDiags(): Option<UInt64> { return maxNumOfDiags }
     public func SetErrorCountLimit(errorCountLimit: Option<UInt64>): Unit { maxNumOfDiags = errorCountLimit }
     public func EnableCheckRangeErrorCodeRatherICE(): Unit { checkRangeErrorCodeRatherICE = true }
@@ -1230,7 +1241,7 @@ public class DiagnosticEngine <: Resource {
     public func HardDisable(): Bool { return hardDisable }
 
     public func HandleDiagnostic(diagnostic: Diagnostic): Unit {
-        if (!enableDiagnose) {
+        if (hardDisable || !enableDiagnose) {
             return
         }
         if (let Some(buffer) <- bodyEmissions) {
@@ -1366,22 +1377,24 @@ public class DiagnosticEngine <: Resource {
 
     public func Reset(): Unit {
         synchronized(firstErrorCategoryMtx) {
-            synchronized(mux) {
-                warningCount = 0
-                warningByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-            }
+            warningCount = 0
+            warningByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
             errorCount = 0
             errorByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
             firstErrorCategory = None
             firstCategoryErrorCount.store(0)
         }
-        if (let Some(activeHandler) <- handler) {
-            activeHandler.Clear()
+        synchronized(printMtx) {
+            errorPrintCount = 0
+            warningPrintCount = 0
+            if (let Some(activeHandler) <- handler) {
+                activeHandler.Clear()
+            }
         }
     }
 
     public func SetDiagnoseStatus(enable: Bool): Unit {
-        enableDiagnose = enable
+        enableDiagnose = enable && disableDiagDeep == 0
         hardDisable = !enable
     }
 
@@ -1439,7 +1452,7 @@ public class DiagnosticEngine <: Resource {
             disableDiagDeep--
         }
         if (disableDiagDeep == 0 && !enableDiagnose) {
-            enableDiagnose = true
+            enableDiagnose = !hardDisable
             storedDiags.clear()
         }
     }

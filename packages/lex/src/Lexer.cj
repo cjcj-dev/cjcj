@@ -15,6 +15,11 @@ import cjcj::utils.CJC_ASSERT
 import std.collection.*
 import std.convert.*
 
+func rawDelimiterCount(length: Int64): Option<UInt32> {
+    if (length < 0 || length > Int64(UInt32.Max)) { return None }
+    return UInt32(length)
+}
+
 public let BYTE_X_FLAG: UInt8 = 0x80u8
 public let BYTE_2_FLAG: UInt8 = 0xc0u8
 public let BYTE_3_FLAG: UInt8 = 0xe0u8
@@ -1273,8 +1278,11 @@ public class Lexer {
             }
         }
         let columnBase = if (loc == 0) { posBase.column } else { 1 }
-        let column = columnBase + offset - lineOffsetsFromBase[loc]
-        return Position(posBase.fileID, posBase.line + loc, column)
+        let displacement = offset - lineOffsetsFromBase[loc]
+        if (columnBase > Int64.Max - displacement || posBase.line > Int64.Max - loc) {
+            return INVALID_POSITION
+        }
+        return Position(posBase.fileID, posBase.line + loc, columnBase + displacement)
     }
 
     private func ConvertCurrentChar(): String {
@@ -2403,11 +2411,23 @@ public class Lexer {
     }
 
     private func ScanMultiLineRawString(pStart: Int64, allowNewline!: Bool = true): (ScannedToken, Bool) {
-        var delimiterNum: UInt32 = 0u32
         while (currentChar == Int64(b'#')) {
-            delimiterNum++
             ReadUTF8Char()
         }
+        // Each opening hash occupies exactly one byte.
+        let length = rawDelimiterCount(pCurrent - pStart)
+        if (length.isNone()) {
+            if (success) {
+                let builder = diag.DiagnoseRefactor(DiagKindRefactor.parse_diag_error, GetPos(pStart),
+                    arguments: ["raw string delimiter exceeds the 32-bit token limit"])
+                builder.diagnostic.diagCategory = DiagCategory.LEX
+                builder.AddMainHintArguments("delimiter too long")
+                builder.Emit()
+                success = false
+            }
+            return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)
+        }
+        let delimiterNum = length.getOrThrow()
         if (currentChar != Int64(b'"') && currentChar != Int64(b'\'')) {
             if (IsQuoteContext()) {
                 pCurrent = pStart

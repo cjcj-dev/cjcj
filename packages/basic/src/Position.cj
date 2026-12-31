@@ -26,6 +26,20 @@ private func positionSignedInt32Bits(value: Int64): UInt32 {
     return UInt32(UInt64(remainder) & POSITION_UINT32_MASK)
 }
 
+private func addCoordinate(value: Int64, delta: Int64): Int64 {
+    if ((delta > 0 && value > Int64.Max - delta) || (delta < 0 && value < Int64.Min - delta)) {
+        throw IllegalArgumentException("position coordinate out of range")
+    }
+    return value + delta
+}
+
+private func subtractCoordinate(value: Int64, delta: Int64): Int64 {
+    if ((delta > 0 && value < Int64.Min + delta) || (delta < 0 && value > Int64.Max + delta)) {
+        throw IllegalArgumentException("position coordinate out of range")
+    }
+    return value - delta
+}
+
 // An exceptional coordinate tuple is immutable so Position copies stay independent.
 private class WideCoordinates {
     let file: UInt64
@@ -147,15 +161,14 @@ public struct Position <: Hashable & Equatable<Position> {
     }
 
     public operator func +(rhs: Position): Position {
-        var ret = Position(fileID + rhs.fileID, line + rhs.line, column + rhs.column)
-        ret.isCurFile = isCurFile
-        return ret
+        if (fileID > UInt64.Max - rhs.fileID) { throw IllegalArgumentException("position file ID overflow") }
+        return Position(fileID + rhs.fileID, addCoordinate(line, rhs.line), addCoordinate(column, rhs.column),
+            isCurFile)
     }
 
     public mut func AddAssign(rhs: Position): Unit {
-        fileID += rhs.fileID
-        line += rhs.line
-        column += rhs.column
+        let result = this + rhs
+        setCoordinates(result.fileID, result.line, result.column)
     }
 
     public operator func +(width: Int64): Position {
@@ -163,13 +176,14 @@ public struct Position <: Hashable & Equatable<Position> {
     }
 
     public operator func -(rhs: Position): Position {
-        return Position(fileID - rhs.fileID, line - rhs.line, column - rhs.column)
+        if (fileID < rhs.fileID) { throw IllegalArgumentException("position file ID underflow") }
+        return Position(fileID - rhs.fileID, subtractCoordinate(line, rhs.line), subtractCoordinate(column, rhs.column),
+            isCurFile)
     }
 
     public mut func SubAssign(rhs: Position): Unit {
-        fileID -= rhs.fileID
-        line -= rhs.line
-        column -= rhs.column
+        let result = this - rhs
+        setCoordinates(result.fileID, result.line, result.column)
     }
 
     public operator func -(width: Int64): Position {
@@ -177,15 +191,11 @@ public struct Position <: Hashable & Equatable<Position> {
     }
 
     public func addColumns(width: Int64): Position {
-        var ret = Position(fileID, line, column + width)
-        ret.isCurFile = isCurFile
-        return ret
+        return Position(fileID, line, addCoordinate(column, width), isCurFile)
     }
 
     public func subColumns(width: Int64): Position {
-        var ret = Position(fileID, line, column - width)
-        ret.isCurFile = isCurFile
-        return ret
+        return Position(fileID, line, subtractCoordinate(column, width), isCurFile)
     }
 
     public func toString(): String {

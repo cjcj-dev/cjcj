@@ -52,6 +52,29 @@ class CjoWave2FixesTest {
     }
 
     @TestCase
+    func positionCoordinatesMustFitSignedWireFields(): Unit {
+        let services = CjoRoundTripServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let writer = ASTWriter("", imports, false, OptimizationLevel.O2, saveFileWithAbsPath: false,
+            diag: services, typeManager: services, serializingCommon: false, exportContent: true,
+            exportForIncr: false, exportFuncBody: true)
+        let low = Int64(Int32.Min)
+        let high = Int64(Int32.Max)
+        @Expect(writer.PositionBytes(Position(0, low, high)).size, 20)
+        for (n in [low - 1, high + 1]) {
+            @ExpectThrows[IllegalArgumentException](writer.PositionBytes(Position(0, n, 1)))
+            @ExpectThrows[IllegalArgumentException](writer.PositionBytes(Position(0, 1, n)))
+        }
+    }
+
+    @TestCase
+    func typeIdsNeverWrapToTheInitialTypeSentinel(): Unit {
+        @Expect(nextCjoTypeId(0), 1u32)
+        @Expect(nextCjoTypeId(Int64(UInt32.Max) - 1), UInt32.Max)
+        @ExpectThrows[IllegalStateException](nextCjoTypeId(Int64(UInt32.Max)))
+    }
+
+    @TestCase
     func annotationTargetExtendRoundTripsWithoutOverflowOrDuplicate(): Unit {
         let (pkg, file) = makePkg("anno.ext")
         let extendBit = 1u16 << 9

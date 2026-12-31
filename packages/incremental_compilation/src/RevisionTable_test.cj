@@ -7,6 +7,24 @@ import std.unittest.testmacro.*
 @Test
 class RevisionTableTest {
     @TestCase
+    func readInputsCannotChangeUntilTheNextRevision(): Unit {
+        let engine = RevisionQueryEngine()
+        engine.SetInput("x", 11u64)
+        @Expect(engine.Query("q", { r => r.Get("x") }), 11u64)
+        engine.SetInput("x", 11u64)
+        @ExpectThrows[IllegalStateException](engine.SetInput("x", 12u64))
+        engine.BeginRevision()
+        @Expect(engine.CanReuse("q"))
+        @ExpectThrows[IllegalStateException](engine.SetInput("x", 12u64))
+        engine.BeginRevision()
+        engine.SetInput("x", 12u64)
+        @Expect(engine.Evaluate("q"), 12u64)
+        engine.BeginRevision()
+        engine.Publish("q", 12u64, ArrayList<String>(["x"]))
+        @ExpectThrows[IllegalStateException](engine.SetInput("x", 13u64))
+    }
+
+    @TestCase
     func publishedDependenciesAreSnapshots(): Unit {
         let engine = RevisionQueryEngine()
         engine.SetInput("source", 1u64)

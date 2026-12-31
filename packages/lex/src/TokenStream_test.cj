@@ -18,6 +18,39 @@ private func sameByteAddress(left: Array<UInt8>, right: Array<UInt8>): Bool {
 @Test
 class TokenStreamTest {
     @TestCase
+    func spellingWithUnrepresentableExclusiveEndIsInterned(): Unit {
+        let stream = TokenStream("", 1)
+        let p = Position(1, 1, 1)
+        for (offset in [Int64(UInt32.Max), Int64(UInt32.Max) + 1, Int64.Max]) {
+            let id = stream.append(ScannedToken(TokenKind.IDENTIFIER, "x", p, p + 1, offset: offset), 0)
+            @Expect(stream.flags(id), 2u16)
+            @Expect(stream.view(id).Value(), "x")
+        }
+    }
+
+    @TestCase
+    func rawDelimiterLengthMustFitTheTokenField(): Unit {
+        let max = Int64(UInt32.Max)
+        @Expect(rawDelimiterCount(max).getOrThrow(), UInt32.Max)
+        @Expect(rawDelimiterCount(max + 1).isNone())
+        let lexer = Lexer("###\"a\"###", DiagnosticEngine(), SourceManager())
+        @Expect(lexer.Next().delimiterNum, 3u32)
+    }
+
+    @TestCase
+    func unrepresentableCustomBaseReturnsInvalidPosition(): Unit {
+        let sm = SourceManager()
+        let diag = DiagnosticEngine()
+        let end = Lexer("x", diag, sm, Position(1, 1, Int64.Max)).Next().End()
+        @Expect(end.IsZero())
+        let line = Lexer("\nx", diag, sm, Position(1, Int64.Max, 1))
+        let _ = line.Next()
+        @Expect(line.Next().Begin().IsZero())
+        let last = Lexer("x", diag, sm, Position(1, 1, Int64.Max - 1)).Next()
+        @Expect(last.End().column, Int64.Max)
+    }
+
+    @TestCase
     func fixedSourceAndCookedSpellingsSurviveGrowth(): Unit {
         let stream = TokenStream("let alpha", 17)
         let begin = Position(17, 2, 1)

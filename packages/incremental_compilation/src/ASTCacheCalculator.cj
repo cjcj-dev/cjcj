@@ -390,7 +390,19 @@ public class ASTCacheCalculator {
         fileMap.clear()
         fileQueries.BeginRevision()
         let effectiveJobs = if (jobs > 0) { jobs } else { Int64(GetHardwareConcurrency()) }
-        if (pkg.files.size > 1 && effectiveJobs > 1 && HasUniqueFileNames(pkg.files)) {
+        let paths = HashSet<String>()
+        var uniquePaths = true
+        for (file in pkg.files) {
+            if (!paths.add(file.filePath)) {
+                uniquePaths = false
+                break
+            }
+        }
+        if (!uniquePaths) {
+            // Synthetic files can share a path. A path-keyed memo cannot distinguish them.
+            let worker = FileASTCacheWorker(mangler, srcInfo)
+            for (file in pkg.files) { MergeFileResult(worker.WalkFile(file)) }
+        } else if (pkg.files.size > 1 && effectiveJobs > 1 && HasUniqueFileNames(pkg.files)) {
             let width = if (pkg.files.size < effectiveJobs) { pkg.files.size } else { effectiveJobs }
             let queue = TaskQueue(width)
             let cached = Array<Option<FileASTCacheResult>>(pkg.files.size, repeat: None)

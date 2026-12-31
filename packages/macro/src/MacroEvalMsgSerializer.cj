@@ -133,7 +133,7 @@ private func decodeStringList(value: String, out: ArrayList<String>): Unit {
 }
 
 private func encodeTokens(tokens: ArrayList<Token>): String {
-    return bytesToHex(TokenSerialization.GetTokensBytes(tokens))
+    return bytesToHex(TokenSerialization.GetMessageTokenBytes(tokens))
 }
 
 private func decodeTokens(value: String, out: ArrayList<Token>): Unit {

@@ -69,19 +69,10 @@ private func readNativeInt32(ptr: CPointer<UInt8>, cursor: Box<Int64>): Int64 {
 }
 
 private func readNativeString(ptr: CPointer<UInt8>, cursor: Box<Int64>, len: Int64): String {
-    let value = ArrayList<UInt8>()
-    var idx: Int64 = 0
-    while (idx < len) {
-        let byte = readNativeByte(ptr, cursor)
-        if (byte == 0u8) {
-            value.add(b'\\')
-            value.add(b'0')
-        } else {
-            value.add(byte)
-        }
-        idx++
-    }
-    return String.fromUtf8(value.toArray())
+    let start = cursor.value
+    cursor.value += len
+    let value = Array<UInt8>(len, { i => unsafe { (ptr + start + i).read() } })
+    return String.fromUtf8(value)
 }
 
 @OverflowWrapping
@@ -90,21 +81,14 @@ private func readInt32(bytes: ArrayList<UInt8>, cursor: Box<Int64>): Int64 {
 }
 
 private func readString(bytes: ArrayList<UInt8>, cursor: Box<Int64>, len: Int64): String {
-    let value = ArrayList<UInt8>()
-    var idx: Int64 = 0
-    while (idx < len) {
-        let byte = bytes[cursor.value]
-        if (byte == 0u8) {
-            value.add(b'\\')
-            value.add(b'0')
-        } else {
-            value.add(byte)
-        }
-        cursor.value++
-        idx++
-    }
-    return String.fromUtf8(value.toArray())
+    let start = cursor.value
+    cursor.value += len
+    return String.fromUtf8(Array<UInt8>(len, { i => bytes[start + i] }))
 }
+
+// The text worker can append a versioned array of end positions. Older readers
+// stop after the counted records. Native callbacks keep the compact ABI.
+private let TOKEN_ENDS_V1: UInt32 = 0x31444e45u32 // END1, little endian
 
 public class TokenSerialization {
     public static func GetTokensBytes(tokens: ArrayList<Token>): ArrayList<UInt8> {
@@ -145,17 +129,37 @@ public class TokenSerialization {
         return out
     }
 
+    static func GetMessageTokenBytes(tokens: ArrayList<Token>): ArrayList<UInt8> {
+        let bytes = GetTokensBytes(tokens)
+        if (tokens.isEmpty()) { return bytes }
+        appendUInt32(bytes, TOKEN_ENDS_V1)
+        for (token in tokens) {
+            let end = token.End()
+            appendPosition(bytes, end.fileID, end.line, end.column)
+        }
+        return bytes
+    }
+
     public static func GetTokensFromBytes(bytes: ArrayList<UInt8>): ArrayList<Token> {
         let out = ArrayList<Token>()
         if (bytes.isEmpty()) {
             return out
         }
         let cursor = Box<Int64>(0)
+        if (bytes.size < 4) { throw IllegalArgumentException("truncated macro token count") }
         let count = readUInt32(bytes, cursor)
         var idx: UInt32 = 0u32
         while (idx < count) {
+            // Each record needs a kind, length, position and quote flag, even for empty text.
+            if (bytes.size - cursor.value < 20) {
+                throw IllegalArgumentException("truncated macro token record")
+            }
             let kind = TokenKindFromIndex(readUInt16(bytes, cursor))
             let strLen = Int64(readUInt32(bytes, cursor))
+            let trailer = if (kind == TokenKind.MULTILINE_RAW_STRING) { 16 } else { 14 }
+            if (strLen > bytes.size - cursor.value - trailer) {
+                throw IllegalArgumentException("truncated macro token payload")
+            }
             let value = readString(bytes, cursor, strLen)
             let fileID = UInt64(readUInt32(bytes, cursor))
             let line = readInt32(bytes, cursor)
@@ -177,9 +181,21 @@ public class TokenSerialization {
             out.add(token)
             idx++
         }
+        if (cursor.value != bytes.size) {
+            if (bytes.size - cursor.value != 4 + 12 * out.size || readUInt32(bytes, cursor) != TOKEN_ENDS_V1) {
+                throw IllegalArgumentException("invalid macro token end positions")
+            }
+            for (i in 0..out.size) {
+                let end = Position(UInt64(readUInt32(bytes, cursor)), readInt32(bytes, cursor), readInt32(bytes, cursor))
+                var token = out[i]
+                token.SetValuePos(token.Value(), token.Begin(), end)
+                out[i] = token
+            }
+        }
         return out
     }
 
+    // The native ABI supplies only a pointer. Its caller must provide complete counted records.
     public static func GetTokensFromNativeBuffer(ptr: CPointer<UInt8>): ArrayList<Token> {
         let out = ArrayList<Token>()
         if (ptr.isNull()) {

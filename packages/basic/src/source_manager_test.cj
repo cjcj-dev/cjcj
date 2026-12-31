@@ -105,6 +105,38 @@ private func GetContentBetweenTest(sm: SourceManager, fileID: UInt64): Unit {
 
 @Test
 class SourceManagerTest {
+    @TestCase
+    func sparseMacroFilesAreRecognized(): Unit {
+        let sm = SourceManager()
+        let id = sm.AddSource("a.macrocall", "a", isCjmpFile: true)
+        @Expect(sm.IsInMacroCallSourceFile(Position(id, 1, 1)))
+    }
+
+    @TestCase
+    func ordinaryAndFoldedIdsSkipOccupiedKeys(): Unit {
+        let sm = SourceManager()
+        let folded = SourceManager().AddSource("a.cj", "", isCjmpFile: true)
+        sm.GetSources()[folded] = Source(folded, "old.cj", "old")
+        let id = sm.AddSource("a.cj", "a", isCjmpFile: true)
+        @Expect(id != folded)
+        @Expect(sm.GetSource(folded).buffer, "old")
+        @Expect(sm.AppendSource("a.cj", "b", isCjmpFile: true), id)
+        @Expect(sm.GetSource(id).buffer, "ab")
+        let occupied = sm.GetNumberOfFiles()
+        sm.GetSources()[occupied + 1] = Source(occupied + 1, "b.cj", "b")
+        @Expect(sm.AddSource("c.cj", "c") != occupied + 1)
+        @Expect(sm.GetSource(occupied + 1).buffer, "b")
+    }
+
+    @TestCase
+    func inferredSliceCannotCrossFiles(): Unit {
+        let sm = SourceManager()
+        let a = sm.AddSource("a.cj", "a")
+        let b = sm.AddSource("b.cj", "b")
+        @Expect(sm.GetContentBetween(Position(a, 1, 1), Position(b, 1, 2)), "")
+        @Expect(sm.GetContentBetween(b, Position(1, 1), Position(1, 2)), "b")
+    }
+
     // C++ anchor: cangjie_compiler/unittests/Basic/SourceManagerTest.cpp:46 TEST_F(SourceManagerTest, AddSourceTest)
     @TestCase
     func addSourceTest(): Unit {

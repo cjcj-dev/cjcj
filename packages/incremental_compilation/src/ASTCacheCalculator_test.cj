@@ -162,6 +162,19 @@ private func assertCalculatorsEqual(serial: ASTCacheCalculator, parallel: ASTCac
 @Test
 class ASTCacheCalculatorParallelTest {
     @TestCase
+    func equalPathsDoNotShareFileWalks(): Unit {
+        for (jobs in [1, 2]) {
+            let pkg = buildMultiFilePackage()
+            pkg.files[1].filePath = pkg.files[0].filePath
+            let calculator = ASTCacheCalculator(pkg, (false, false), jobs: jobs)
+            for (_ in 0..2) {
+                calculator.Walk()
+                @Expect(calculator.order.contains(pkg.files[1].decls[0]))
+            }
+        }
+    }
+
+    @TestCase
     func packageHashInvalidatesUnframedFunctionTypeKeys(): Unit {
         let pkg = Package("audit")
         let oldKey = ASTHasher.CombineHash(ASTHasher.HashSpecs(pkg), SipHash.GetHashValue("globalAsm-v1"))

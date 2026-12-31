@@ -991,7 +991,7 @@ public class MacroEvaluation {
     }
 
     public func ProcessTokensInQuoteExpr(input: ArrayList<Token>, startIndex: Box<Int64>,
-        curIndex: Box<Int64>, macCall: MacroCall, retEval!: Bool = false): Unit {
+        curIndex: Box<Int64>, macCall: MacroCall, retEval!: Bool = false): Bool {
         var balance: Int64 = 0
         var interpBalance: Int64 = 0
         while (curIndex.value < input.size) {
@@ -1021,11 +1021,12 @@ public class MacroEvaluation {
                     interpBalance = 0
                 }
                 if (balance == 0) {
-                    return
+                    return true
                 }
             }
             curIndex.value++
         }
+        return false
     }
 
     public func HasMacroCallInStrInterpolation(str: String, macCall: MacroCall,
@@ -1278,7 +1279,12 @@ public class MacroEvaluation {
             if (currentToken.kind == TokenKind.QUOTE && curIndex.value + 1 < inputTokens.size &&
                 inputTokens[curIndex.value + 1].kind == TokenKind.LPAREN) {
                 curIndex.value++
-                ProcessTokensInQuoteExpr(inputTokens, startIndex, curIndex, macCall, retEval: reEval)
+                if (!ProcessTokensInQuoteExpr(inputTokens, startIndex, curIndex, macCall, retEval: reEval)) {
+                    ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expand_invalid_input_tokens,
+                        currentToken.Begin()).Emit()
+                    macCall.status = if (reEval) { MacroEvalStatus.REEVALFAILED } else { MacroEvalStatus.FAIL }
+                    return
+                }
                 continue
             }
             if (HasMacroCallInStrInterpolation(inputTokens, startIndex.value, curIndex.value, macCall)) {

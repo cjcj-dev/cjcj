@@ -9,7 +9,6 @@ import cjcj::utils.{FileUtil, SplitQualifiedName}
 
 private let MACRO_COMMON_ARGS: Int64 = 1
 private let MACRO_ATTR_ARGS: Int64 = 2
-private let MACRO_DEF_NUM: Int64 = 2
 private let DIR_SEPARATOR: String = "/"
 
 public func GetMacroFuncName(fullPackageName: String, isAttr: Bool, ident: String): String {
@@ -97,66 +96,63 @@ private func GetAllDeclsForMacroName(macCall: MacroCall, macroName: String, out:
     return true
 }
 
-private func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool {
+func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool {
     let instance = macCall.ci.getOrThrow()
     let invocation = macCall.RequireInvocation()
-    let fds = ArrayList<FuncDecl>()
+    let expected = if (macCall.HasAttribute()) { MACRO_ATTR_ARGS } else { MACRO_COMMON_ARGS }
+    let identifier = invocation.macroCallDiagInfo.identifier
+    var sawMacro = false
+    var selected: Option<FuncDecl> = None
     for (decl in decls) {
         if (!decl.TestAttr(Attribute.MACRO_FUNC) || !ASTKindEquals(decl.astKind, ASTKind.FUNC_DECL)) {
             if (invocation.hasParenthesis) {
-                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_macro_definition, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_macro_definition,
+                    macCall.GetBeginPos(), arguments: [identifier]).Emit()
                 return false
             }
-        }
-        if ((let None <- decl.curFile) || (let None <- decl.curFile.getOrThrow().curPackage) ||
-            !decl.curFile.getOrThrow().curPackage.getOrThrow().isMacroPackage) {
             continue
         }
-        if (let Some(fd) <- (decl as FuncDecl)) {
-            fds.add(fd)
+        let file = decl.curFile ?? continue
+        let pkg = file.curPackage ?? continue
+        if (!pkg.isMacroPackage) { continue }
+        let fd = (decl as FuncDecl) ?? continue
+        sawMacro = true
+        if ((let Some(body) <- fd.funcBody) && !body.paramLists.isEmpty()) {
+            if (body.paramLists[0].params.size != expected) { continue }
+        } else {
+            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_macro_definition,
+                macCall.GetBeginPos(), arguments: [identifier]).Emit()
+            return false
         }
+        if (selected.isSome()) {
+            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_ambiguous_match,
+                macCall.GetBeginPos(), arguments: [identifier]).Emit()
+            return false
+        }
+        selected = Some(fd)
     }
-    if (fds.isEmpty()) {
+    if (!sawMacro) {
         if (invocation.hasParenthesis && !invocation.IsIfAvailable()) {
             let pos = invocation.macroCallDiagInfo.identifierPos
-            let identifier = invocation.macroCallDiagInfo.identifier
             let content = instance.GetDiag().GetSourceManager().GetContentBetween(pos, pos + identifier.size)
             if (content == identifier) {
-                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_undeclared_identifier, macCall.GetBeginPos(), arguments: [identifier]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_undeclared_identifier,
+                    macCall.GetBeginPos(), arguments: [identifier]).Emit()
             }
         }
         return false
     }
-    if (fds.size == 1 && !fds[0].funcBody.getOrThrow().paramLists.isEmpty()) {
-        let argsSize = fds[0].funcBody.getOrThrow().paramLists[0].params.size
-        if (macCall.HasAttribute()) {
-            if (argsSize != MACRO_ATTR_ARGS) {
-                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_attributed_macro, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
-                return false
-            }
-        } else if (argsSize != MACRO_COMMON_ARGS) {
-            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_plain_macro, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
-            return false
-        }
-        macCall.BindDefinition(fds[0])
+    if (let Some(fd) <- selected) {
+        macCall.BindDefinition(fd)
         return true
     }
-    if (fds.size == MACRO_DEF_NUM && !fds[0].funcBody.getOrThrow().paramLists.isEmpty() &&
-        !fds[1].funcBody.getOrThrow().paramLists.isEmpty()) {
-        let argsSize1 = fds[0].funcBody.getOrThrow().paramLists[0].params.size
-        let argsSize2 = fds[1].funcBody.getOrThrow().paramLists[0].params.size
-        if (argsSize1 == argsSize2) {
-            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_ambiguous_match, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
-            return false
-        }
-        if (macCall.HasAttribute()) {
-            macCall.BindDefinition(if (argsSize1 == MACRO_ATTR_ARGS) { fds[0] } else { fds[1] })
-        } else {
-            macCall.BindDefinition(if (argsSize1 == MACRO_COMMON_ARGS) { fds[0] } else { fds[1] })
-        }
-        return true
+    let kind = if (macCall.HasAttribute()) {
+        DiagKindRefactor.macro_expect_attributed_macro
+    } else {
+        DiagKindRefactor.macro_expect_plain_macro
     }
-    return true
+    instance.GetDiag().DiagnoseRefactor(kind, macCall.GetBeginPos(), arguments: [identifier]).Emit()
+    return false
 }
 
 private func BindDefinition(macCall: MacroCall, macroName: String): Bool {
@@ -167,16 +163,7 @@ private func BindDefinition(macCall: MacroCall, macroName: String): Bool {
     if (!GetAllDeclsForMacroName(macCall, macroName, decls)) {
         return false
     }
-    if (!GetValidFuncDecl(macCall, decls)) {
-        return false
-    }
-    if (macCall.GetDefinition().isSome()) {
-        return true
-    }
-    if (let Some(instance) <- macCall.ci) {
-        instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_ambiguous_match, macCall.GetBeginPos(), arguments: [macCall.GetIdentifier()]).Emit()
-    }
-    return false
+    return GetValidFuncDecl(macCall, decls)
 }
 
 private func findStdMacroLibPath(packageName: String, instance: MacroHost): String {

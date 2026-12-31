@@ -24,6 +24,30 @@ public class ImportedDeclGroup {
     }
 }
 
+// A member may implement several interfaces, including inherited ones. Keep a
+// hidden match for diagnostics only if no accessible match exists.
+public func FindImplementingInterface(extendDecl: ExtendDecl, matches: (Decl) -> Bool,
+    accessible: (Type) -> Bool): (Bool, Option<Type>) {
+    let pending = ArrayList<Type>(extendDecl.inheritedTypes)
+    let visited = HashSet<Decl>()
+    var hidden: Option<Type> = None
+    var index = 0
+    while (index < pending.size) {
+        let iface = pending[index]
+        index++
+        let target = Ty.GetInheritableDeclPtrOfTy(iface.GetTy()) ?? continue
+        if (!visited.add(target)) { continue }
+        for (candidate in target.GetMemberDecls()) {
+            if (!matches(candidate)) { continue }
+            if (accessible(iface)) { return (true, None) }
+            if (hidden.isNone()) { hidden = Some(iface) }
+            break
+        }
+        for (parent in target.inheritedTypes) { pending.add(parent) }
+    }
+    return (false, hidden)
+}
+
 public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     let diag: CjoDiagnostics
     let typeManager: CjoTypeManager
@@ -1034,26 +1058,6 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return ed.IsExportedDecl() && isExtendImported
     }
 
-    private func FindImplmentInterface(file: File, member: Decl, it: Type): Option<Type> {
-        let _ = file
-        let targetDecl = Ty.GetInheritableDeclPtrOfTy(it.GetTy())
-        if (let None <- targetDecl) {
-            return None
-        }
-        let target = targetDecl.getOrThrow()
-        for (superType in target.inheritedTypes) {
-            if (let Some(implInterface) <- FindImplmentInterface(file, member, superType)) {
-                return Some(implInterface)
-            }
-        }
-        for (m in target.GetMemberDecls()) {
-            if (typeManager.PairIsOverrideOrImpl(member, m)) {
-                return Some(it)
-            }
-        }
-        return None
-    }
-
     public func IsExtendMemberImported(extendDecl: ExtendDecl, file: File, member: Decl,
         builder: Option<DiagnosticBuilder>): Bool {
         if (extendDecl.inheritedTypes.isEmpty()) {
@@ -1073,18 +1077,14 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             }
             return true
         }
-        // Check whether the interface to which the member belongs is imported.
-        for (superType in extendDecl.inheritedTypes) {
-            if (let Some(implInterface) <- FindImplmentInterface(file, member, superType)) {
-                if (!IsTypeAccessible(file, implInterface)) {
-                    AddNoteForExtendExportDiag(builder, MakeRange(extendDecl.begin, extendDecl.end),
-                        implInterface.GetTy().getOrThrow().String())
-                    return false
-                }
-                return true
-            }
+        let (found, hidden) = FindImplementingInterface(extendDecl,
+            { candidate => typeManager.PairIsOverrideOrImpl(member, candidate) },
+            { iface => IsTypeAccessible(file, iface) })
+        if (let Some(iface) <- hidden) {
+            AddNoteForExtendExportDiag(builder, MakeRange(extendDecl.begin, extendDecl.end),
+                iface.GetTy().getOrThrow().String())
         }
-        return false
+        return found
     }
 
     public func IsExtendMemberAccessible(file: File, member: Decl, baseTy: Ty,

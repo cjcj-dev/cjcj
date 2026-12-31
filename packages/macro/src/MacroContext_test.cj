@@ -7,6 +7,141 @@ import std.unittest.testmacro.*
 
 @Test
 class MacroContextTest {
+    private func candidate(arity: Int64, marked!: Bool = true): FuncDecl {
+        let fd = FuncDecl()
+        fd.identifier = SrcIdentifier("Expand")
+        if (marked) { fd.EnableAttr(Attribute.MACRO_FUNC) }
+        let pkg = Package("macros")
+        pkg.isMacroPackage = true
+        let file = File()
+        file.curPackage = pkg
+        fd.curFile = file
+        let body = FuncBody()
+        let params = FuncParamList()
+        for (_ in 0..arity) { params.params.add(FuncParam()) }
+        body.paramLists.add(params)
+        fd.funcBody = body
+        return fd
+    }
+
+    @TestCase
+    func lengthDelimitedSpellingsPreserveEmbeddedZeroBytes(): Unit {
+        let value = String.fromUtf8([b'a', 0u8, b'b'])
+        let p = Position(1, 1, 1)
+        let tokens = ArrayList<Token>([Token(TokenKind.STRING_LITERAL, value, p, p + 5)])
+        let bytes = TokenSerialization.GetTokensBytes(tokens)
+        let decoded = TokenSerialization.GetTokensFromBytes(bytes)[0]
+        @Expect(decoded.Value(), value)
+        @Expect(decoded.End(), p + 5)
+        let ptr = TokenSerialization.GetTokensBytesWithHead(tokens)
+        @Assert(!ptr.isNull())
+        try {
+            let native = TokenSerialization.GetTokensFromNativeBuffer(unsafe { ptr + 4 })[0]
+            @Expect(native.Value(), value)
+            @Expect(native.End(), p + 5)
+        } finally {
+            FreeCrtBytes(CPointer<Unit>(ptr))
+        }
+    }
+
+    @TestCase
+    func textWorkerPreservesMultilineAndIndependentTokenEnds(): Unit {
+        let call = WorkerTestHost().Call("")
+        let tokens = call.RequireInvocation().newTokens
+        tokens.add(Token(TokenKind.MULTILINE_RAW_STRING, "a\nb", Position(1, 4, 5), Position(1, 5, 4)))
+        tokens.add(Token(TokenKind.IDENTIFIER, "x", Position(1, 6, 3), Position(2, 7, 8)))
+        let bytes = ArrayList<UInt8>()
+        @Assert(MacroEvalMsgSerializer().SerializeMacroCallResultMsg(call, bytes))
+        let truncated = TokenSerialization.GetMessageTokenBytes(tokens)
+        truncated.remove(at: truncated.size - 1)
+        @ExpectThrows[IllegalArgumentException](TokenSerialization.GetTokensFromBytes(truncated))
+        let decoded = ArrayList<Token>()
+        MacroEvalMsgSerializer.DeSerializeTksFromResult(decoded, bytes)
+        @Assert(decoded.size, tokens.size)
+        for (i in 0..tokens.size) {
+            @Expect(decoded[i].Begin().CompareFileLineCol(tokens[i].Begin()), 0)
+            @Expect(decoded[i].End().CompareFileLineCol(tokens[i].End()), 0)
+        }
+    }
+
+    @TestCase
+    func unfinishedQuoteRejectsExpansion(): Unit {
+        let host = WorkerTestHost()
+        let call = host.Call("")
+        let tokens = call.RequireInvocation().newTokens
+        tokens.add(Token(TokenKind.QUOTE, "quote", host.pos, host.pos + 5))
+        tokens.add(Token(TokenKind.LPAREN, "(", host.pos + 5, host.pos + 6))
+        MacroEvaluation(host, MacroCollector(), true).CreateMacroCallTree(call, reEval: true)
+        @Expect(call.status == MacroEvalStatus.REEVALFAILED)
+    }
+
+    @TestCase
+    func plainCallSkipsOrdinaryFunctionsInMacroPackages(): Unit {
+        let call = WorkerTestHost().Call("")
+        call.RequireInvocation().hasParenthesis = false
+        let helper = candidate(1, marked: false)
+        @Expect(!GetValidFuncDecl(call, ArrayList<Decl>([helper])))
+        @Expect(call.GetDefinition().isNone())
+        let valid = candidate(1)
+        @Expect(GetValidFuncDecl(call, ArrayList<Decl>([helper, valid])))
+        @Expect(refEq(call.GetDefinition().getOrThrow(), valid))
+    }
+
+    @TestCase
+    func incompleteMacroSignaturesFailResolution(): Unit {
+        let missing = candidate(1)
+        missing.funcBody = None
+        let empty = candidate(1)
+        empty.funcBody.getOrThrow().paramLists.clear()
+        for (decls in [ArrayList<Decl>([missing]), ArrayList<Decl>([candidate(2), missing]),
+            ArrayList<Decl>([empty])]) {
+            let call = WorkerTestHost().Call("")
+            @Expect(!GetValidFuncDecl(call, decls))
+            @Expect(call.GetDefinition().isNone())
+        }
+    }
+
+    @TestCase
+    func macroResolutionRequiresOneMatchingArity(): Unit {
+        for (attr in [true, false]) {
+            let wrong = candidate(if (attr) { 1 } else { 2 })
+            let valid = candidate(if (attr) { 2 } else { 1 })
+            for (decls in [ArrayList<Decl>([wrong, candidate(3)]), ArrayList<Decl>([candidate(3), wrong]),
+                ArrayList<Decl>([valid, valid])]) {
+                let call = WorkerTestHost().Call("")
+                call.RequireInvocation().hasAttr = attr
+                @Expect(!GetValidFuncDecl(call, decls))
+                @Expect(call.GetDefinition().isNone())
+            }
+            for (decls in [ArrayList<Decl>([wrong, valid]), ArrayList<Decl>([valid, wrong])]) {
+                let call = WorkerTestHost().Call("")
+                call.RequireInvocation().hasAttr = attr
+                @Expect(GetValidFuncDecl(call, decls))
+                @Expect(refEq(call.GetDefinition().getOrThrow(), valid))
+            }
+        }
+    }
+
+    @TestCase
+    func rebasingUsesOnlyRelativeOffsets(): Unit {
+        let p = Position(1, Int64.Max, Int64.Max, true)
+        let start = Position(2, 3, 4)
+        let shifted = shiftedPosition(p, start, p)
+        @Expect(shifted.CompareFileLineCol(start), 0)
+        @Expect(shifted.isCurFile)
+    }
+
+    @TestCase
+    func rejectTruncatedTokenRecords(): Unit {
+        let token = Token(TokenKind.MULTILINE_RAW_STRING, "abc", Position(1, 1, 1), Position(1, 1, 4))
+        let bytes = TokenSerialization.GetTokensBytes(ArrayList<Token>([token]))
+        @Expect(TokenSerialization.GetTokensFromBytes(bytes).size, 1)
+        while (bytes.size > 1) {
+            bytes.remove(at: bytes.size - 1)
+            @ExpectThrows[IllegalArgumentException](TokenSerialization.GetTokensFromBytes(bytes))
+        }
+    }
+
     @TestCase
     func argumentOriginsSurviveExpansionAcrossWideLines(): Unit {
         let host = WorkerTestHost()

@@ -27,6 +27,7 @@ public class QueryCycleException <: Exception {
 private class RevisionInput {
     var value: UInt64
     var changedAt: UInt64
+    var readAt: UInt64 = 0u64
 
     init(value: UInt64, changedAt: UInt64) {
         this.value = value
@@ -97,6 +98,9 @@ public class RevisionQueryEngine {
         }
         if (let Some(old) <- inputs.get(key)) {
             if (old.value != value) {
+                if (old.readAt == revision) {
+                    throw IllegalStateException("incremental input '${key}' already read in this revision")
+                }
                 old.value = value
                 old.changedAt = revision
             }
@@ -157,12 +161,17 @@ public class RevisionQueryEngine {
             memo.value = value
             memo.changedAt = revision
         }
+        // Published computations bypass Evaluate, so freeze their input reads here too.
+        for (dependency in reads) {
+            if (let Some(input) <- inputs.get(dependency)) { input.readAt = revision }
+        }
         memo.reads = ArrayList<String>(reads)
         memo.verifiedAt = revision
     }
 
     func Evaluate(key: String): UInt64 {
         if (let Some(input) <- inputs.get(key)) {
+            input.readAt = revision
             return input.value
         }
         if (active.contains(key)) {

@@ -219,7 +219,7 @@ public class TokenStream {
             row.flags |= RAW_TEXT
         }
         if (t.text != TokenKindLiteral(t.kind)) {
-            if (t.sourceOffset >= 0) {
+            if (t.sourceOffset >= 0 && t.sourceOffset <= Int64(UInt32.Max) - t.text.size) {
                 row.flags |= SOURCE_TEXT
                 row.beginOff = UInt32(t.sourceOffset)
                 row.endOffOrStrId = UInt32(t.sourceOffset + t.text.size)

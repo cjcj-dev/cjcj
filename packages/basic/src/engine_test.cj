@@ -1,6 +1,7 @@
 package cjcj::basic
 
 import std.collection.ArrayList
+import std.sync.SyncCounter
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -23,6 +24,158 @@ private class LSPDiagnosticHandlerTest <: DiagnosticHandler {
 
 @Test
 class EngineTest {
+    @TestCase
+    func diagnosticStashCannotOverrideHardDisable(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetDiagnoseStatus(false)
+        try (scope = diag.AutoStashDisableDiagnoseStatus()) {
+            @Expect(!diag.GetDiagnoseStatus())
+            diag.HandleDiagnostic(Diagnostic())
+            @Expect(diag.GetErrorCount(), 0u64)
+        }
+        try (scope = diag.AutoStashDisableDiagnoseStatus(hasTargetType: true)) {
+            diag.Diagnose(warning(WarnGroup.NONE)).Emit()
+        }
+        @Expect(diag.GetWarningCount(), 0u64)
+        @Expect(!diag.ForkForBody().GetDiagnoseStatus())
+    }
+
+    @TestCase
+    func concurrentEmittersShareOnePrintLimit(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetErrorCountLimit(Some(1u64))
+        let ready = SyncCounter(8)
+        let jobs = ArrayList<Future<Bool>>()
+        for (_ in 0..8) {
+            jobs.add(spawn { =>
+                let handler = CompilerDiagnosticHandler(diag, noColor: true)
+                handler.SetOutToStringStream()
+                let d = Diagnostic()
+                d.errorMessage = "error"
+                ready.dec()
+                ready.waitUntilZero()
+                handler.EmitDiagnose(d)
+                !handler.GetOutString().isEmpty()
+            })
+        }
+        var printed = 0
+        for (job in jobs) {
+            if (job.get()) { printed++ }
+        }
+        @Expect(printed, 1)
+        @Expect(diag.GetErrorPrintCount(), 1u64)
+    }
+
+    @TestCase
+    func warningSnapshotIsStableUnderCategoryLock(): Unit {
+        let diag = DiagnosticEngine()
+        diag.IncreaseErrorCount(DiagCategory.PARSE)
+        let ready = SyncCounter(1)
+        let writer = diag.LockFirstErrorCategory({ =>
+            let task = spawn { =>
+                ready.dec()
+                diag.IncreaseWarningCount(DiagCategory.LEX)
+            }
+            ready.waitUntilZero()
+            sleep(10 * Duration.millisecond)
+            @Expect(diag.GetWarningCount(), 0u64)
+            task
+        })
+        writer.get()
+        @Expect(diag.GetWarningCount(), 1u64)
+    }
+
+    @TestCase
+    func unregisteredSourcesHaveNoJsonSpan(): Unit {
+        let engine = DiagnosticEngine()
+        let sm = SourceManager()
+        engine.SetSourceManager(sm)
+        for (id in [0u64, 7u64]) {
+            @Expect(!sm.IsSourceFileExist(id))
+            let p = Position(id, 1, 1)
+            let d = Diagnostic()
+            d.mainHint = IntegratedString(MakeRange(p, p), "", DiagColor.RESET)
+            let json = DiagnosticJsonFormatter(engine).FormatDiagnosticToJson(d)
+            @Expect(json.contains(#""span": null"#))
+        }
+    }
+
+    @TestCase
+    func printBudgetRestartsAfterReset(): Unit {
+        let diag = DiagnosticEngine()
+        let handler = CompilerDiagnosticHandler(diag, jsonFormat: true)
+        diag.RegisterHandler(handler)
+        diag.SetErrorCountLimit(Some(1u64))
+        handler.EmitDiagnose(warning(WarnGroup.NONE))
+        handler.EmitDiagnose(Diagnostic())
+        diag.Reset()
+        @Expect(diag.GetErrorPrintCount(), 0u64)
+        @Expect(diag.GetWarningPrintCount(), 0u64)
+        handler.EmitDiagnose(Diagnostic())
+        @Expect(diag.GetErrorPrintCount(), 1u64)
+        diag.Reset()
+    }
+
+    @TestCase
+    func notesDoNotCountAsWarnings(): Unit {
+        let diag = DiagnosticEngine()
+        let handler = CompilerDiagnosticHandler(diag, jsonFormat: true)
+        let note = Diagnostic()
+        note.diagSeverity = DiagSeverity.DS_NOTE
+        handler.EmitDiagnose(note)
+        @Expect(diag.GetWarningPrintCount(), 0u64)
+    }
+
+    @TestCase
+    func warningCannotSuppressErrorWithSameText(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetIsEmitter(false)
+        let handler = CompilerDiagnosticHandler(diag)
+        handler.HandleDiagnose(warning(WarnGroup.NONE))
+        let err = Diagnostic()
+        err.errorMessage = "test warning"
+        handler.HandleDiagnose(err)
+        handler.HandleDiagnose(err)
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func distinctDiagnosticsSurviveAtOneRange(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetIsEmitter(false)
+        let handler = CompilerDiagnosticHandler(diag)
+        let p = Position(1, 1, 1)
+        for (message in ["first", "second", "second"]) {
+            let d = Diagnostic()
+            d.mainHint = IntegratedString(MakeRange(p, p + 1), "", DiagColor.RESET)
+            d.errorMessage = message
+            handler.HandleDiagnose(d)
+        }
+        @Expect(handler.GetCategoryDiagnostic(DiagCategory.SEMA).size, 2)
+        @Expect(diag.GetErrorCount(), 2u64)
+    }
+
+    @TestCase
+    func nestedEnableRespectsHardDisable(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetDiagnoseStatus(false)
+        let stored = diag.DisableDiagnose()
+        diag.EnableDiagnose(stored)
+        @Expect(!diag.GetDiagnoseStatus())
+        @Expect(diag.HardDisable())
+        let _ = diag.DisableDiagnose()
+        diag.SetDiagnoseStatus(true)
+        @Expect(!diag.GetDiagnoseStatus())
+        diag.EnableDiagnose()
+        @Expect(diag.GetDiagnoseStatus())
+    }
+
+    @TestCase
+    func oversizedPlaceholderIsAFormatError(): Unit {
+        @ExpectThrows[IllegalStateException](Diagnostic.InsertArguments("%9223372036854775808$s", ["a"]))
+        @Expect(Diagnostic.InsertArguments("%0001$s", ["a"]), "a")
+    }
+
     @TestCase
     func jsonEscapesSourcePathOnce(): Unit {
         let engine = DiagnosticEngine()

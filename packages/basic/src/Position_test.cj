@@ -7,6 +7,35 @@ import std.unittest.testmacro.*
 @Test
 class CompactPositionTest {
     @TestCase
+    func coordinateArithmeticChecksBoundsAndPreservesCurrentFile(): Unit {
+        let p = Position(1, 1, 2, true)
+        @Expect((p - Position(0, 0, 1)).isCurFile)
+        @ExpectThrows[IllegalArgumentException](p - Position(2, 0, 0))
+        @ExpectThrows[IllegalArgumentException](p + Position(UInt64.Max, 0, 0))
+        @ExpectThrows[IllegalArgumentException](Position(1, Int64.Max) + 1)
+        @ExpectThrows[IllegalArgumentException](Position(1, Int64.Min) - 1)
+        var copy = p
+        @ExpectThrows[IllegalArgumentException](copy.AddAssign(Position(1, Int64.Max, 0)))
+        @Expect(copy.CompareFileLineCol(p), 0)
+        @ExpectThrows[IllegalArgumentException](copy.SubAssign(Position(1, 0, Int64.Min)))
+        @Expect(copy.CompareFileLineCol(p), 0)
+    }
+
+    @TestCase
+    func crossFileRangeAtLastColumnStaysRepresentable(): Unit {
+        let p = Position(1, 1, Int64.Max)
+        @Expect(MakeRange(p, Position(2, 1, 1)).end.CompareFileLineCol(p), 0)
+    }
+
+    @TestCase
+    func rangeHashIncludesTheEnd(): Unit {
+        let p = Position(1, 1, 1)
+        @Expect(MakeRange(p, p + 1).Hash() != MakeRange(p, p + 2).Hash())
+        let wide = Position(1, 1, 17592186044415)
+        @Expect(MakeRange(p, wide).Hash() != MakeRange(p, p).Hash())
+    }
+
+    @TestCase
     func coordinatesAndFlagsRoundTrip(): Unit {
         // The compiler ELF TypeInfo check measures Position including the optional reference.
         var p = Position(UInt64(UInt32.Max), Int64(Int32.Min), Int64(Int32.Max), true)

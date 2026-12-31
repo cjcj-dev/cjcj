@@ -118,6 +118,7 @@ public class PSet<T> where T <: Comparable<T> {
     }
 
     public func merge(src: PSet<T>): Unit {
+        if (refEq(this, src)) { return }
         let values = ArrayList<T>()
         for (value in src.raw()) {
             values.add(value)
@@ -190,11 +191,12 @@ public class PSet<T> where T <: Comparable<T> {
         if (version == 0) {
             return
         }
-        let versionRaw = version - 1
         let currentStashes = stashes[stashes.size - 1]
-        CJC_ASSERT(currentStashes.size > versionRaw)
-        for (entry in currentStashes[versionRaw]) {
-            applyOne(entry)
+        if (version < 0 || version > currentStashes.size) {
+            throw IllegalArgumentException("invalid stash version")
+        }
+        for (entry in currentStashes[version - 1]) {
+            if (entry.isInsert) { insert(entry.data) } else { erase(entry.data) }
         }
     }
 
@@ -220,14 +222,6 @@ public class PSet<T> where T <: Comparable<T> {
             data.remove(entry.data)
         } else {
             data.add(entry.data)
-        }
-    }
-
-    private func applyOne(entry: PSetLog<T>): Unit {
-        if (entry.isInsert) {
-            data.add(entry.data)
-        } else {
-            data.remove(entry.data)
         }
     }
 

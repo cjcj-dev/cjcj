@@ -100,6 +100,23 @@ func CheckAndReduceUpperBounds(typeManager: TypeManager, genericTy: GenericsTy,
 }
 
 func ValidRecursiveConstraintCheck(diag: BasicDiagnosticEngine, generic: Generic): Bool {
+    // Reflexive edges are redundant for inference and disappear during exposure.
+    // Check the written bounds themselves before walking the reduced graph.
+    for (constraint in generic.genericConstraints) {
+        if (constraint.isImplicitlyIntroduced || constraint.TestAttr(Attribute.COMPILER_ADD)) { continue }
+        let subject = constraint.refType ?? continue
+        let ty = subject.GetTy() ?? continue
+        let param = (ty as GenericsTy) ?? continue
+        for (bound in constraint.upperBounds) {
+            let upper = bound.GetTy() ?? continue
+            if (refEq(ty, upper)) {
+                param.isUpperBoundLegal = false
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_param_directly_recursive,
+                    bound, arguments: [subject.ref.identifier.Val(), param.String()]).Emit()
+                return false
+            }
+        }
+    }
     for (it in generic.typeParameters) {
         if (let Some(itTy) <- it.GetTy()) {
             let genericTy = (itTy as GenericsTy) ?? continue
