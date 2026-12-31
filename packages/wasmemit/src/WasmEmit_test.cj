@@ -532,4 +532,163 @@ const assert = require('assert').strict;
             remove(root, recursive: true)
         }
     }
+
+    @TestCase
+    func demandDrivenAllocatorAndRuntimePruning(): Unit {
+        let buildPureAdd = { requireHostAlloc: Bool =>
+            let types = ChirTypeArena()
+            let pkg = ChirArenaPackage(types, name: "pure_add")
+            let i64Ty = types.GetInt64Ty()
+            var fnRow = FuncSlot()
+            fnRow.name = types.strings.Intern("pureAdd")
+            fnRow.sourceName = fnRow.name
+            fnRow.signature = types.GetFuncTy([i64Ty, i64Ty], i64Ty)
+            fnRow.defined = true
+            let fnId = types.AddFunction(fnRow)
+            let body = ChirFuncArena(types, functionId: fnId)
+            let group = body.CreateGroup()
+            let entry = body.CreateBlock(group)
+            body.SetRootGroup(group)
+            body.SetGroupEntry(group, entry)
+            let p0 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 0)
+            let p1 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 1)
+            let ret = body.CreateValue(ARENA_LOCAL, i64Ty)
+            body.SetGroupParameters(group, [p0, p1], returnValue: ret)
+            // OverflowStrategy.WRAPPING (2) -> no panic helper needed, no allocation needed.
+            body.AppendExpr(entry, ExprKind.ADD, [p0, p1], result: ret, payload: [2u64])
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            body.Freeze(verify: true)
+            pkg.AddFunctionBody(fnId, body)
+            let exports = HashMap<String, String>([("pureAdd", "pureAdd")])
+            let res = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(
+                exportMap: exports, requireHostAlloc: requireHostAlloc))
+            @Assert(res.ok)
+            res
+        }
+
+        let buildAllocating = { =>
+            let types = ChirTypeArena()
+            let pkg = ChirArenaPackage(types, name: "alloc_box")
+            let i64Ty = types.GetInt64Ty()
+            let boxI64Ty = { =>
+                var boxRow = TypeSlot()
+                boxRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))
+                let innerBox = types.InternType(boxRow, [i64Ty])
+                var refRow = TypeSlot()
+                refRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))
+                types.InternType(refRow, [innerBox])
+            }()
+            var fnRow = FuncSlot()
+            fnRow.name = types.strings.Intern("boxRoundTrip")
+            fnRow.sourceName = fnRow.name
+            fnRow.signature = types.GetFuncTy([i64Ty], i64Ty)
+            fnRow.defined = true
+            let fnId = types.AddFunction(fnRow)
+            let body = ChirFuncArena(types, functionId: fnId)
+            let group = body.CreateGroup()
+            let entry = body.CreateBlock(group)
+            body.SetRootGroup(group)
+            body.SetGroupEntry(group, entry)
+            let p0 = body.CreateValue(ARENA_PARAMETER, i64Ty, meta: 0)
+            let boxed = body.CreateValue(ARENA_LOCAL, boxI64Ty)
+            let ret = body.CreateValue(ARENA_LOCAL, i64Ty)
+            body.SetGroupParameters(group, [p0], returnValue: ret)
+            body.AppendExpr(entry, ExprKind.BOX, [p0], result: boxed)
+            body.AppendExpr(entry, ExprKind.UNBOX_TO_VALUE, [boxed], result: ret)
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            body.Freeze(verify: true)
+            pkg.AddFunctionBody(fnId, body)
+            let exports = HashMap<String, String>([("boxRoundTrip", "boxRoundTrip")])
+            let res = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+            @Assert(res.ok)
+            res
+        }
+
+        let pureRes = buildPureAdd(false)
+        let hostAllocRes = buildPureAdd(true)
+        let allocRes = buildAllocating()
+
+        // Allocation-free module omits cj_alloc; host-alloc and allocating modules retain it.
+        @Expect(pureRes.exportedNames, ["pureAdd", "memory"])
+        @Expect(hostAllocRes.exportedNames.contains("cj_alloc"), true)
+        @Expect(allocRes.exportedNames.contains("cj_alloc"), true)
+        // Pruning dead allocator, heap global, indirect table, and unused imports shrinks pure binary.
+        @Expect(pureRes.wasmBytes.size < hostAllocRes.wasmBytes.size, true)
+
+        // Verify sections, zero-import instantiation, and runtime semantics in Node.js.
+        let root = Directory.createTemp(getTempDirectory())
+        try {
+            let purePath = root.join("pure.wasm")
+            let hostPath = root.join("host_alloc.wasm")
+            let allocPath = root.join("alloc.wasm")
+            let jsPath = root.join("verify.js")
+            File.writeTo(purePath, pureRes.wasmBytes)
+            File.writeTo(hostPath, hostAllocRes.wasmBytes)
+            File.writeTo(allocPath, allocRes.wasmBytes)
+            let script = """
+const fs = require('fs');
+const assert = require('assert').strict;
+function sectionIds(buf) {
+  const ids = [];
+  let pos = 8;
+  while (pos < buf.length) {
+    const id = buf[pos++];
+    let size = 0, shift = 0;
+    while (true) {
+      const b = buf[pos++];
+      size |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) break;
+      shift += 7;
+    }
+    ids.push(id);
+    pos += size;
+  }
+  return ids;
+}
+(async () => {
+  const pureBuf = fs.readFileSync(process.argv[2]);
+  const hostBuf = fs.readFileSync(process.argv[3]);
+  const allocBuf = fs.readFileSync(process.argv[4]);
+
+  // 1. Allocation-free module has ZERO imports, NO table (4), NO globals (6), NO elem (9), NO cj_alloc.
+  const pureMod = new WebAssembly.Module(pureBuf);
+  assert.equal(WebAssembly.Module.imports(pureMod).length, 0);
+  const pureSections = sectionIds(pureBuf);
+  assert.equal(pureSections.includes(2), false, 'unused import section should be omitted');
+  assert.equal(pureSections.includes(4), false, 'unused table section should be omitted');
+  assert.equal(pureSections.includes(6), false, 'unused gHeapPtr global section should be omitted');
+  assert.equal(pureSections.includes(9), false, 'unused element section should be omitted');
+  const pureInst = await WebAssembly.instantiate(pureMod, {});
+  assert.equal(pureInst.exports.cj_alloc, undefined);
+  assert.equal(pureInst.exports.pureAdd(19n, 23n), 42n);
+
+  // 2. Explicit requireHostAlloc materializes gHeapPtr (section 6) and exports cj_alloc.
+  const hostSections = sectionIds(hostBuf);
+  assert.equal(hostSections.includes(6), true, 'host-alloc module must emit gHeapPtr global');
+  const { instance: hostInst } = await WebAssembly.instantiate(hostBuf, {});
+  assert.equal(typeof hostInst.exports.cj_alloc, 'function');
+  const p1 = hostInst.exports.cj_alloc(16);
+  const p2 = hostInst.exports.cj_alloc(16);
+  assert.ok(p1 >= 4096 && p2 >= p1 + 16);
+  assert.equal(hostInst.exports.pureAdd(10n, 32n), 42n);
+
+  // 3. Allocating module retains cj_alloc and executes heap BOX/UNBOX cleanly.
+  const allocSections = sectionIds(allocBuf);
+  assert.equal(allocSections.includes(6), true, 'allocating module must emit gHeapPtr global');
+  const { instance: allocInst } = await WebAssembly.instantiate(allocBuf, {});
+  assert.equal(typeof allocInst.exports.cj_alloc, 'function');
+  assert.equal(allocInst.exports.boxRoundTrip(123456789n), 123456789n);
+  process.stdout.write('ok');
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+            File.writeTo(jsPath, script.toArray())
+            let (rc, out, err) = executeWithOutput("node", [jsPath.toString(), purePath.toString(),
+                hostPath.toString(), allocPath.toString()])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
+            @Expect(String.fromUtf8(out), "ok")
+        } finally {
+            remove(root, recursive: true)
+        }
+    }
 }

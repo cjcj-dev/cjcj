@@ -3,6 +3,7 @@ package cjcj::driver
 import std.collection.*
 import std.fs.File
 import cjcj::incremental_compilation.AtomicWriteBytes
+import cjcj::option.ID
 
 // WASI 0.2 and 0.3 wrap the statically linked core module in a component.
 public class Wasm_CJNATIVE <: Gnu {
@@ -260,6 +261,15 @@ public class Wasm_CJNATIVE <: Gnu {
         tool.AppendArg("-o", core)
         // wasm-ld turns signature mismatches into warnings plus trapping stubs; never accept that.
         tool.AppendArg("--fatal-warnings")
+        // Explicitly wire section GC for Wasm links so dead runtime/allocator sections are
+        // pruned on release builds while honoring explicit --gc-sections / --no-gc-sections.
+        let wasmGcSections = driverOptions.enableGcSections ||
+            (!driverOptions.enableCompileDebug && !driverOptions.argList.IsSpecified(ID.NO_GC_SECTIONS))
+        if (wasmGcSections) {
+            tool.AppendArg("--gc-sections")
+        } else if (driverOptions.argList.IsSpecified(ID.NO_GC_SECTIONS)) {
+            tool.AppendArg("--no-gc-sections")
+        }
         // Compressing relocations changes code offsets used by DWARF. Keep debug links uncompressed.
         tool.AppendArgIf(!driverOptions.enableCompileDebug || driverOptions.stripSymbolTable, "--strip-all")
         // LLVM 15 cannot compress the padded TLS relocations in threaded objects.
@@ -280,8 +290,6 @@ public class Wasm_CJNATIVE <: Gnu {
             if (!driverOptions.freestanding) {
                 tool.AppendArg("--export=CJ_MRT_CjRuntimeInit")
                 tool.AppendArg("--export=CJ_MRT_PreInitializePackage")
-                tool.AppendArg("--export=malloc")
-                tool.AppendArg("--export=free")
             }
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=_start")
         }
@@ -365,6 +373,10 @@ public class Wasm_CJNATIVE <: Gnu {
                     tool.AppendArg("--undefined=cjw_jspi_call")
                 }
                 tool.AppendArgIf(!record.futureResults.isEmpty(), "--export=cjw_sched_drain_one")
+                if (WasmJsNeedsHostAllocatorExports(driverOptions, record)) {
+                    tool.AppendArg("--export=malloc")
+                    tool.AppendArg("--export=free")
+                }
                 for (symbol in deps.exports) { tool.AppendArg("--export=" + symbol) }
             } catch (e: Exception) {
                 eprintln("error: cannot collect JavaScript dependencies for " + output + ": " + e.message)
@@ -442,4 +454,28 @@ func WasmStdLinkClosure(direct: Collection<String>, indirect: Collection<String>
     deps.add(all: direct)
     deps.add(all: indirect)
     return deps
+}
+
+/**
+ * Decide whether a wasm32-js link needs host-exported `malloc` / `free`.
+ * - Freestanding links omit libc/runtime allocator exports.
+ * - Shared libraries (dylib) expose `allocateByteView()` and JS interop APIs,
+ *   so they retain `malloc`/`free` for host-side allocation and transport buffers.
+ * - Executables (exe) only export `malloc`/`free` when their merged JS interop
+ *   record declares operations, exported types, copied transports, or futures;
+ *   allocation-free/pure CLI executables omit them so `wasm-ld --gc-sections`
+ *   can strip dead allocator sections from `libc.a`.
+ */
+internal func WasmJsNeedsHostAllocatorExports(
+    driverOptions: DriverOptions,
+    record: WasmJsExportRecord
+): Bool {
+    if (driverOptions.freestanding) {
+        return false
+    }
+    if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
+        return true
+    }
+    return !record.operations.isEmpty() || !record.types.isEmpty() ||
+        !record.futureResults.isEmpty() || !record.copiedTransports.isEmpty()
 }

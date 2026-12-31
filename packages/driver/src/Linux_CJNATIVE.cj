@@ -3,6 +3,26 @@ package cjcj::driver
 import std.collection.*
 import cjcj::frontend.TryGetCodeGenBackend
 
+internal func IsLldLinkerPath(ldPath: String): Bool {
+    let linkerName = FileUtil.GetFileName(ldPath)
+    return linkerName == "lld" || linkerName == "lld.exe" || linkerName.startsWith("lld-") ||
+        linkerName == "ld.lld" || linkerName == "ld.lld.exe" || linkerName.startsWith("ld.lld-")
+}
+
+internal func ShouldEnableElfSafeICF(driverOptions: DriverOptions, ldPath: String): Bool {
+    let level = GetEffectiveOptimizationLevel(driverOptions)
+    let optimized = level == OptimizationLevel.O2 || level == OptimizationLevel.O3 ||
+        level == OptimizationLevel.Os || level == OptimizationLevel.Oz
+    let finalImage = driverOptions.outputMode == OutputMode.EXECUTABLE ||
+        driverOptions.outputMode == OutputMode.SHARED_LIB
+    if (!optimized || !finalImage || !IsLldLinkerPath(ldPath)) {
+        return false
+    }
+    return driverOptions.target.os == OSType.LINUX &&
+        (driverOptions.target.env == EnvironmentType.GNU ||
+            driverOptions.target.env == EnvironmentType.NOT_AVAILABLE)
+}
+
 public open class Linux_CJNATIVE <: Gnu {
     public init(driver: Driver, driverOptions: DriverOptions, backendCmds: ArrayList<ToolBatch>) {
         super(driver, driverOptions, backendCmds)
@@ -50,19 +70,12 @@ public open class Linux_CJNATIVE <: Gnu {
     }
 
     private func AppendElfPerformanceFlags(tool: Tool): Unit {
-        let optimized = GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O2 ||
-            GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O3
-        let finalImage = driverOptions.outputMode == OutputMode.EXECUTABLE ||
-            driverOptions.outputMode == OutputMode.SHARED_LIB
-        let linkerName = FileUtil.GetFileName(ldPath)
-        let isLld = linkerName == "lld" || linkerName.startsWith("lld-") ||
-            linkerName == "ld.lld" || linkerName.startsWith("ld.lld-")
-        if (!optimized || !finalImage || driverOptions.target.env != EnvironmentType.GNU || !isLld) {
+        if (!ShouldEnableElfSafeICF(driverOptions, ldPath)) {
             return
         }
-        // Safe ICF does not fold functions whose address is semantically
-        // observable. Keep this enabled for managed ELF images; StackMap and
-        // FuncDesc validation is performed by the native stress-test suite.
+        // Safe ICF folds identical code sections whose address is not semantically
+        // observable (guided by .llvm_addrsig emitted by LLVM codegen). Never use
+        // --icf=all, which would break function-pointer identity semantics.
         tool.AppendArg("--icf=safe")
 
         // Ubuntu 22.04 ships glibc 2.35, whose loader does not understand

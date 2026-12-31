@@ -8,12 +8,12 @@ public class WasmRuntime {
     public let mod: WasmModuleBuilder
     public let compactTraps: Bool
 
-    // Host imports
-    public let impPrint: UInt32
-    public let impPanic: UInt32
+    // Demand-driven host imports (omitted when a module does not print or panic)
+    private let _impPrint: Option<UInt32>
+    private let _impPanic: Option<UInt32>
 
-    // Globals
-    public let gHeapPtr: UInt32
+    // Lazy bump-allocator heap pointer global (only emitted when heap allocation is used)
+    private var _gHeapPtr: Option<UInt32> = None
 
     // Lazy static data offsets (emitted on demand so unused helpers/messages cost 0 bytes)
     private var _dataNewline: Option<UInt32> = None
@@ -57,13 +57,46 @@ public class WasmRuntime {
     private var _fnPanicOob: Option<UInt32> = None
     private var _fnPanicDivByZero: Option<UInt32> = None
 
-    public init(mod: WasmModuleBuilder, compactTraps!: Bool = false) {
+    public init(mod: WasmModuleBuilder, compactTraps!: Bool = false, needPrint!: Bool = true,
+        needPanic!: Bool = true) {
         this.mod = mod
         this.compactTraps = compactTraps
-        impPrint = mod.addImportFunc("cj", "print", [WASM_I32, WASM_I32, WASM_I32], [])
-        impPanic = mod.addImportFunc("cj", "panic", [WASM_I32, WASM_I32], [])
-        gHeapPtr = mod.addGlobal(WasmGlobalEntry(WASM_I32, true, initI32: 65536))
+        _impPrint = if (needPrint) {
+            Some(mod.addImportFunc("cj", "print", [WASM_I32, WASM_I32, WASM_I32], []))
+        } else {
+            None
+        }
+        _impPanic = if (needPanic) {
+            Some(mod.addImportFunc("cj", "panic", [WASM_I32, WASM_I32], []))
+        } else {
+            None
+        }
     }
+
+    public prop hasPrintImport: Bool { get() { _impPrint.isSome() } }
+    public prop hasPanicImport: Bool { get() { _impPanic.isSome() } }
+    public prop usesHeapAlloc: Bool { get() { _fnAlloc.isSome() || _gHeapPtr.isSome() } }
+
+    public prop impPrint: UInt32 { get() {
+        match (_impPrint) {
+            case Some(v) => v
+            case None => throw IllegalStateException("WasmRuntime: cj.print import was pruned")
+        }
+    } }
+
+    public prop impPanic: UInt32 { get() {
+        match (_impPanic) {
+            case Some(v) => v
+            case None => throw IllegalStateException("WasmRuntime: cj.panic import was pruned")
+        }
+    } }
+
+    public prop gHeapPtr: UInt32 { get() {
+        if (let Some(v) <- _gHeapPtr) { return v }
+        let v = mod.addGlobal(WasmGlobalEntry(WASM_I32, true, initI32: 65536))
+        _gHeapPtr = Some(v)
+        return v
+    } }
 
     private func compactTrapTable(): UInt32 {
         if (let Some(v) <- _dataCompactTraps) { return v }
@@ -233,8 +266,10 @@ public class WasmRuntime {
     } }
 
     public func finalizeHeapBase(): Unit {
-        let base = mod.currentDataEnd()
-        mod.setGlobalI32(gHeapPtr, Int32(if (base < 4096u32) { 4096u32 } else { base }))
+        if (let Some(heapGlobal) <- _gHeapPtr) {
+            let base = mod.currentDataEnd()
+            mod.setGlobalI32(heapGlobal, Int32(if (base < 4096u32) { 4096u32 } else { base }))
+        }
     }
 }
 

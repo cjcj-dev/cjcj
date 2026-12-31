@@ -12,6 +12,7 @@ public struct WasmEmitOptions {
     public let enableFp16: Bool
     public let enableRelaxedSimd: Bool
     public let compactTraps: Bool
+    public let requireHostAlloc: Bool
 
     public init(
         exportMap!: HashMap<String, String> = HashMap<String, String>(),
@@ -19,7 +20,8 @@ public struct WasmEmitOptions {
         enableWideArithmetic!: Bool = false,
         enableFp16!: Bool = false,
         enableRelaxedSimd!: Bool = false,
-        compactTraps!: Bool = true
+        compactTraps!: Bool = true,
+        requireHostAlloc!: Bool = false
     ) {
         this.exportMap = exportMap
         this.enableTailCall = enableTailCall
@@ -27,6 +29,7 @@ public struct WasmEmitOptions {
         this.enableFp16 = enableFp16
         this.enableRelaxedSimd = enableRelaxedSimd
         this.compactTraps = compactTraps
+        this.requireHostAlloc = requireHostAlloc
     }
 }
 
@@ -63,6 +66,97 @@ private struct StructLayout {
     }
 }
 
+private func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool) {
+    let wireTypes = wirePkg.types
+    let definedFuncs = HashSet<FuncId>()
+    for (body in wirePkg.functions) {
+        if (body.RootGroup() != ARENA_INVALID_ID) {
+            let _ = definedFuncs.add(body.FunctionId())
+        }
+    }
+    let hasAnn = { body: ChirBodyReader, eid: ExprId, annKind: UInt8, defaultVal: UInt64 =>
+        let span = body.ExprAnnotations(eid)
+        for (i in 0u32..span.len) {
+            let slot = body.ReadAnnotation(span, i)
+            if (slot.kind == annKind) { return slot.bits }
+        }
+        defaultVal
+    }
+    var needPrint = false
+    var needPanic = false
+    for (body in wirePkg.functions) {
+        let rootId = body.RootGroup()
+        if (rootId == ARENA_INVALID_ID) { continue }
+        let root = body.ReadGroup(rootId)
+        let blocksSpan = ArenaSpan(start: root.blockStart, len: root.blockLen)
+        for (bi in 0..blocksSpan.len) {
+            let blk = body.ReadBlock(body.IdAt(blocksSpan, bi))
+            var eid = blk.firstExpr
+            while (eid != ARENA_INVALID_ID) {
+                let erow = body.ReadExpr(eid)
+                let kind = match (ArenaExprKind(erow.kind)) {
+                    case ExprKind.TRY_APPLY => ExprKind.APPLY
+                    case ExprKind.TRY_INVOKE => ExprKind.INVOKE
+                    case ExprKind.TRY_ADD => ExprKind.ADD
+                    case ExprKind.TRY_SUB => ExprKind.SUB
+                    case ExprKind.TRY_MUL => ExprKind.MUL
+                    case ExprKind.TRY_DIV => ExprKind.DIV
+                    case ExprKind.TRY_MOD => ExprKind.MOD
+                    case ExprKind.TRY_NEG => ExprKind.NEG
+                    case ExprKind.TRY_LSHIFT => ExprKind.LSHIFT
+                    case ExprKind.TRY_RSHIFT => ExprKind.RSHIFT
+                    case ExprKind.TRY_NUMERIC_CAST => ExprKind.NUMERIC_CAST
+                    case ExprKind.TRY_INTRINSIC => ExprKind.INTRINSIC
+                    case other => other
+                }
+                match (kind) {
+                    case ExprKind.RAISE_EXCEPTION | ExprKind.INVOKE =>
+                        needPanic = true
+                    case ExprKind.DIV | ExprKind.MOD | ExprKind.LSHIFT | ExprKind.RSHIFT =>
+                        if (hasAnn(body, eid, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0u64) == 0u64) {
+                            needPanic = true
+                        }
+                    case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.NUMERIC_CAST =>
+                        if (hasAnn(body, eid, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0u64) == 0u64) {
+                            let payload = body.Payload(eid)
+                            let stratWord = if (payload.len > 0u32) { body.WordAt(payload, 0u32) } else { 0u64 }
+                            if (stratWord == 1u64 || stratWord == 3u64) {
+                                needPanic = true
+                            }
+                        }
+                    case ExprKind.INTRINSIC =>
+                        let ik = ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(eid), 1u32)))
+                        if ((ik == IntrinsicKind.ARRAY_GET || ik == IntrinsicKind.ARRAY_SET) &&
+                            hasAnn(body, eid, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1u64) != 0u64) {
+                            needPanic = true
+                        }
+                    case ExprKind.APPLY =>
+                        let calleeVal = body.Operand(eid, 0u32)
+                        if (ArenaValueTag(calleeVal) == 4u8) {
+                            let calleeFid = body.ReadValue(calleeVal).meta
+                            if (!definedFuncs.contains(calleeFid)) {
+                                let nameId = wireTypes.ReadFunction(calleeFid).name
+                                let rawName = if (nameId == ARENA_INVALID_ID) { "" } else { wireTypes.ReadString(nameId) }
+                                let fname = if (rawName.startsWith("@")) { rawName[1..] } else { rawName }
+                                if (fname.startsWith("_CNat7println") || fname.startsWith("_CNat5print") ||
+                                    fname.startsWith("_CNat8eprintln")) {
+                                    needPrint = true
+                                } else if (fname == "_CNat6StringixHl" || fname == "_CNat5ArrayIG_EixHl" ||
+                                    fname == "_CNat5ArrayIG_EixHlG_") {
+                                    needPanic = true
+                                }
+                            }
+                        }
+                    case _ => ()
+                }
+                if (needPrint && needPanic) { return (true, true) }
+                eid = body.ReadLink(eid).next
+            }
+        }
+    }
+    return (needPrint, needPanic)
+}
+
 private class ChirWasmEmitter {
     private let pkg: ChirArenaWirePackage
     private let types: ChirTypeReader
@@ -90,7 +184,18 @@ private class ChirWasmEmitter {
         this.pkg = pkg
         this.types = pkg.types
         this.opts = opts
-        this.rt = WasmRuntime(mod, compactTraps: opts.compactTraps)
+        let (needPrint, needPanic) = scanRuntimeImportNeeds(pkg)
+        this.rt = WasmRuntime(mod, compactTraps: opts.compactTraps, needPrint: needPrint, needPanic: needPanic)
+    }
+
+    private func tableSlotOf(fid: FuncId): UInt32 {
+        if (let Some(slot) <- funcTableSlot.get(fid)) { return slot }
+        if (let Some(wIdx) <- funcIndexMap.get(fid)) {
+            let slot = mod.addTableFunc(wIdx)
+            funcTableSlot[fid] = slot
+            return slot
+        }
+        return 0u32
     }
 
     func Run(): WasmEmitResult {
@@ -210,8 +315,6 @@ private class ChirWasmEmitter {
             funcIndexMap[fid] = wIdx
             funcBuilderMap[fid] = fb
             funcBodyMap[fid] = body
-            let slot = mod.addTableFunc(wIdx)
-            funcTableSlot[fid] = slot
 
             let fname = stripAt(readStr(frow.name))
             let sname = readStr(frow.sourceName)
@@ -315,6 +418,13 @@ private class ChirWasmEmitter {
                     mod.addExport(exportAs, WASM_EXPORT_FUNC, wIdx)
                 }
             }
+        }
+
+        // Demand-driven allocator export: expose `cj_alloc` only when the module
+        // actually allocates on linear memory or explicitly requires host allocation.
+        // Allocation-free modules omit both `fnAlloc` and `gHeapPtr` completely.
+        if (rt.usesHeapAlloc || opts.requireHostAlloc) {
+            mod.addExport("cj_alloc", WASM_EXPORT_FUNC, rt.fnAlloc)
         }
 
         // Always export linear memory
@@ -946,7 +1056,7 @@ private class ChirWasmEmitter {
                             emitDefaultConst(f, wasmValType(vrow.typeId))
                         }
                     case 4u8 => // ARENA_FUNCTION
-                        let slot = funcTableSlot.get(vrow.meta) ?? 0u32
+                        let slot = tableSlotOf(vrow.meta)
                         f.i32Const(Int32(slot))
                     case _ =>
                         if (let Some(lIdx) <- valToLocal.get(vid)) {

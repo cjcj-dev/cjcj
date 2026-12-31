@@ -269,6 +269,14 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.enableBasicBlockAddressMap && !driverOptions.IsLTOEnabled(),
         "-basic-block-address-map")
     let effectiveOpt = GetEffectiveOptimizationLevel(driverOptions)
+    // Match the in-process backend (cjc_llvm_backend.cpp): emit .llvm_addrsig
+    // on optimized hosted ELF objects so ld.lld --icf=safe can fold identical
+    // functions while preserving function-pointer identity semantics.
+    let optimizedCodeGen = effectiveOpt == OptimizationLevel.O2 || effectiveOpt == OptimizationLevel.O3 ||
+        effectiveOpt == OptimizationLevel.Os || effectiveOpt == OptimizationLevel.Oz
+    SetOptionIf(setOptionHandler,
+        optimizedCodeGen && !driverOptions.freestanding && driverOptions.target.os == OSType.LINUX,
+        "--addrsig")
     // Match the in-process backend (cjc_llvm_backend.cpp): enable EXT-TSP
     // intra-function block placement at -O2/-O3 for external llc and LTO.
     SetOptionIf(setOptionHandler, effectiveOpt == OptimizationLevel.O2 || effectiveOpt == OptimizationLevel.O3,
