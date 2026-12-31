@@ -74,9 +74,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     let loadingPackages: HashSet<String> = HashSet<String>()
     let loadedPackages: HashSet<String> = HashSet<String>()
     let sourcePackagesForMembers: ArrayList<Package> = ArrayList<Package>()
-    let packageMembers: HashMap<String, TreeMap<String, ArrayList<Decl>>> =
-        HashMap<String, TreeMap<String, ArrayList<Decl>>>()
-    let packageMembersVisited: HashSet<String> = HashSet<String>()
+    let packageMembers = HashMap<String, PackageMemberViews>()
     let importedPackageNameMap: HashMap<Node, (String, Bool)> =
         HashMap<Node, (String, Bool)>()
     let visitedPkgs: HashSet<String> = HashSet<String>()
@@ -206,7 +204,6 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         loadedPackages.clear()
         sourcePackagesForMembers.clear()
         packageMembers.clear()
-        packageMembersVisited.clear()
         importedPackageNameMap.clear()
         visitedPkgs.clear()
         commonPartLoaders.clear()
@@ -233,7 +230,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             sourcePackagesForMembers.add(pkg)
             AddSourcePackage(pkg)
         }
-        manager.ResolveImportedPackages(pkgs)
+        if (!manager.ResolveImportedPackages(pkgs)) { return false }
         manager.SupplementFreestandingCorePackageIfNeeded(opts)
         for (pkg in pkgs) {
             dependencyGraph.AddDependenciesForPackage(this, pkg)
@@ -680,7 +677,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
 
     public func ForEachPackageMember(fullPackageName: String, visit: (String, ArrayList<Decl>) -> Unit): Unit {
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
-            for ((name, decls) in info.declMap) {
+            for ((name, decls) in info.declMap.VisibleFrom(curPackage?.fullPackageName ?? fullPackageName, fullPackageName)) {
                 visit(name, decls)
             }
         }
@@ -699,7 +696,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     public func GetPackageMembers(fullPackageName: String): HashMap<String, ArrayList<Decl>> {
         let out = HashMap<String, ArrayList<Decl>>()
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
-            for ((name, decls) in info.declMap) {
+            for ((name, decls) in info.declMap.VisibleFrom(curPackage?.fullPackageName ?? fullPackageName, fullPackageName)) {
                 out[name] = ArrayList<Decl>(decls)
             }
         }
@@ -741,7 +738,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
         let relation = GetPackageRelation(srcFullPackageName, targetFullPackageName)
         if (let Some(info) <- GetPackageInfo(targetFullPackageName)) {
-            for ((name, decls) in info.declMap) {
+            for ((name, decls) in info.declMap.VisibleFrom(relation)) {
                 let visibleDecls = ArrayList<Decl>()
                 for (decl in decls) {
                     if (IsVisibleFromPackage(decl, relation)) {
@@ -846,9 +843,13 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     }
 
     func GetPackageMembersByName(fullPackageName: String, name: String): ArrayList<Decl> {
+        return GetPackageMembersByName(fullPackageName, name, curPackage?.fullPackageName ?? fullPackageName)
+    }
+
+    func GetPackageMembersByName(fullPackageName: String, name: String, importer: String): ArrayList<Decl> {
         let out = ArrayList<Decl>()
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
-            if (let Some(decls) <- info.declMap.get(name)) {
+            if (let Some(decls) <- info.declMap.VisibleFrom(importer, fullPackageName).get(name)) {
                 for (decl in decls) {
                     AddDeclIfMissing(out, decl)
                 }
@@ -899,7 +900,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             return
         }
 
-        AddDeclToMap(decl, infoOpt.getOrThrow().declMap)
+        infoOpt.getOrThrow().declMap.AddDecl(decl)
     }
 
     public func GetPackage(name: String): Option<Package> {

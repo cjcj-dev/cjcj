@@ -13,6 +13,13 @@ private const NO_CJO_HELP_INFO: String =
     "check if the .cjo file of the package exists in CANGJIE_PATH or CANGJIE_HOME, or use " +
     "'--import-path' to specify the .cjo file path"
 
+// Parsing registers a package before its imports have been resolved. Keep the
+// recursion stack and finished results local to this resolution pass.
+private class HeaderResolution {
+    let active = HashSet<String>()
+    let completed = HashMap<String, Bool>()
+}
+
 extend ImportManager {
     private func SaveDepPkgCjoPath(fullPackageName: String, cjoPath: String): Unit {
         if (!cjoFilePaths.contains(fullPackageName)) {
@@ -54,13 +61,14 @@ extend ImportManager {
     func ResolveImportedPackages(packages: ArrayList<Package>): Bool {
         // Files may have appeared or gone since the previous resolution.
         ClearCjoPathCache()
+        let headers = HeaderResolution()
         var success = true
         for (pkg in packages) {
             curPackage = Some(pkg)
             if (!LoadFilesOfCommonPart(pkg)) {
                 return false
             }
-            success = ResolveImportedPackageHeaders(pkg, isRecursive: false) && success
+            success = ResolveImportedPackageHeaders(pkg, headers, isRecursive: false) && success
             pkg.ClearAllDependentStdPkgs()
             for (cjoPath in stdDepsMap.keys()) {
                 if (let Some(entry) <- stdDepsMap.get(cjoPath)) {
@@ -69,11 +77,12 @@ extend ImportManager {
             }
         }
         ClearPrefetchedCjoBytes()
+        if (!success) { return false }
         LoadPackageDeclsOnDemand(packages)
         for (pkg2 in packages) {
             AddPackageDeclMap(pkg2.fullPackageName)
         }
-        return success
+        return true
     }
 
     private func AddLoadedPackages(pkgName: String): Bool {
@@ -306,24 +315,28 @@ extend ImportManager {
             compileCjd: globalOptions.compileCjd)
     }
 
-    private func ResolveImportedPackageHeaders(pkg: Package, isRecursive!: Bool = false): Bool {
+    private func ResolveImportedPackageHeaders(pkg: Package, headers: HeaderResolution,
+        isRecursive!: Bool = false): Bool {
         let window = DiscoverImportedCjoPaths(pkg)
+        headers.active.add(pkg.fullPackageName)
         try {
             var success = true
             for (file in pkg.files) {
-                if (!ResolveImportedPackageForFile(file, window, isRecursive: isRecursive)) {
+                if (!ResolveImportedPackageForFile(file, window, headers, isRecursive: isRecursive)) {
                     success = false
                 }
             }
+            headers.completed[pkg.fullPackageName] = success
             return success
         } finally {
+            headers.active.remove(pkg.fullPackageName)
             // Paths bypassed by name binding/re-exports must not retain speculative bytes.
             for (path in window.paths) { RemovePrefetchedCjoBytes(path) }
         }
     }
 
     private func ResolveImportedPackageForFile(file: File, window: ImportedCjoPrefetchWindow,
-        isRecursive!: Bool = false): Bool {
+        headers: HeaderResolution, isRecursive!: Bool = false): Bool {
         var success = true
         if (let None <- file.curPackage) {
             throw IllegalStateException("ResolveImportedPackageForFile requires file.curPackage")
@@ -355,9 +368,13 @@ extend ImportManager {
                     success = false
                     diag.DiagnoseRefactor(DiagKindRefactor.module_same_name_with_indirect_dependent_pkg,
                         DEFAULT_POSITION, arguments: [fullPackageName, curPkg.fullPackageName])
+                } else if (importPkg.TestAttr(Attribute.IMPORTED) && headers.active.contains(fullPackageName)) {
+                    success = false
+                    diag.DiagnoseRefactor(DiagKindRefactor.module_unsupport_circular_dependencies,
+                        importSpec.begin, arguments: [curPkg.fullPackageName + " -> " + fullPackageName])
                 } else {
                     success = HandleParsedPackage(importPkg, cjoPath, !isMacroRelated || isVisibleImport,
-                        isRecursive) && success
+                        isRecursive, headers) && success
                 }
                 continue
             }
@@ -383,13 +400,14 @@ extend ImportManager {
                 } else {
                     SetOnlyUsedByMacro(fullPackageName, true)
                 }
-                success = ResolveImportedPackageHeaders(importPkg, isRecursive: true) && success
+                success = ResolveImportedPackageHeaders(importPkg, headers, isRecursive: true) && success
             }
         }
         return success
     }
 
-    private func HandleParsedPackage(pkg: Package, filePath: String, isUsedAsCommon: Bool, isRecursive: Bool): Bool {
+    private func HandleParsedPackage(pkg: Package, filePath: String, isUsedAsCommon: Bool, isRecursive: Bool,
+        headers: HeaderResolution): Bool {
         var shouldPromoteMacroUse = false
         if (let Some(root) <- curPackage) {
             shouldPromoteMacroUse = root.isMacroPackage || (isUsedAsCommon && !pkg.isMacroPackage)
@@ -400,9 +418,11 @@ extend ImportManager {
             for (depStdPkg in pkg.GetAllDependentStdPkgs()) {
                 HandleStdPackage(depStdPkg, FindAndSaveDepStdCjoPath(depStdPkg), isRecursive: true)
             }
-            return ResolveImportedPackageHeaders(pkg, isRecursive: true)
+            return ResolveImportedPackageHeaders(pkg, headers, isRecursive: true)
         }
-        return true
+        if (!pkg.TestAttr(Attribute.IMPORTED)) { return true }
+        if (let Some(result) <- headers.completed.get(pkg.fullPackageName)) { return result }
+        return ResolveImportedPackageHeaders(pkg, headers, isRecursive: true)
     }
 
     public func RemovePackage(fullPkgName: String, pkg: Package): Unit {

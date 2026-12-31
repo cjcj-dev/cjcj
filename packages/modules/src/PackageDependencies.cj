@@ -45,7 +45,7 @@ class CjoPackageInfo {
     public var loader: Option<CjoSignatureMaterializer> = None
     public var pkg: Package
     public var pkgDecl: PackageDecl
-    public let declMap: TreeMap<String, ArrayList<Decl>> = TreeMap<String, ArrayList<Decl>>()
+    var declMap = PackageMemberViews()
     public let implicitDeclMap: HashMap<String, Decl> = HashMap<String, Decl>()
     public var onlyUsedByMacro: Bool = false
 
@@ -105,7 +105,9 @@ class DependencyGraph {
             let pkgDecl = tmpQueue[head]
             head++
             if (let Some(reExports) <- pkgReExportMap.get(pkgDecl.srcPackage.fullPackageName)) {
-                for (reExportPackageName in reExports) {
+                let names = reExports.toArray()
+                sort(names)
+                for (reExportPackageName in names) {
                     if (let Some(reExportPkgDecl) <- importManager.GetPackageDecl(reExportPackageName)) {
                         // Mark before enqueueing, including transitive macro packages.
                         if (!collected.add(reExportPkgDecl)) {

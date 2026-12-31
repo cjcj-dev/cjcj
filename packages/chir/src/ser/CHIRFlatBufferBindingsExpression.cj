@@ -294,6 +294,7 @@ class PackageFormat_MultiBranch <: Table {
             verifier.VerifyTable(GetPointer(CHIRFB_MULTI_BRANCH_VT_BASE), {tablePos: Int64, active: VerifierTemplate => PackageFormat_Expression(data, tablePos).Verify(active)}) &&
             VerifyOffset(verifier, CHIRFB_MULTI_BRANCH_VT_CASEVALUES) &&
             verifier.VerifyVector(GetPointer(CHIRFB_MULTI_BRANCH_VT_CASEVALUES), 8) &&
+            VerifyField<UInt8>(verifier, CHIRFB_MULTI_BRANCH_VT_SOURCEEXPR, 1) &&
             verifier.EndTable()
     }
 }

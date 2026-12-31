@@ -473,7 +473,7 @@ extend ImportManager {
 
     private func HasVisibleImportedDecl(srcFullPackageName: String, pkg: Package, name: String): Bool {
         let relation = GetPackageRelation(srcFullPackageName, pkg.fullPackageName)
-        for (decl in GetPackageMembersByName(pkg.fullPackageName, name)) {
+        for (decl in GetPackageMembersByName(pkg.fullPackageName, name, srcFullPackageName)) {
             if (IsVisibleFromPackage(decl, relation)) {
                 return true
             }
