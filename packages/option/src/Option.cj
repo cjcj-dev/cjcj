@@ -835,11 +835,15 @@ public open class GlobalOptions <: Option {
             }
         }
         DeprecatedOptionCheck(arg)
-        let maybeResult = ParseOption(arg)
-        CJC_ASSERT(maybeResult.isSome())
-        let optionSuccess = maybeResult.getOrThrow()
-        OccurrenceCheck(arg, argList)
-        return optionSuccess
+        match (ParseOption(arg)) {
+            case Some(success) =>
+                OccurrenceCheck(arg, argList)
+                return success
+            case None =>
+                // Every recognized option must have a handler.
+                CJC_ASSERT(false)
+                throw NoneValueException()
+        }
     }
 
     private func DeprecatedOptionCheck(arg: OptionArgInstance): Unit {
@@ -1149,7 +1153,7 @@ public open class GlobalOptions <: Option {
         compilationCachedFileName = names.file
     }
 
-    // DriverOptions still consumes these two results through hasValue and value.
+    // Keep the MaybeString overloads for callers that use hasValue and value.
     public func CheckDirectoryPath(path: String): MaybeString {
         return MaybeString(CheckedDirectoryPath(path))
     }

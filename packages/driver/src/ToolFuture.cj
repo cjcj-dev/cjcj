@@ -212,12 +212,21 @@ public class ThreadFuture <: ToolFuture {
             eprintln("internal backend command failed: ${e.message}")
             false
         }
-        return synchronized(stateMutex) {
-            if (let None <- result) {
-                result = Some(computed)
-            }
-            result.getOrThrow()
+        return CacheResult(computed)
+    }
+
+    // Polling and the completion watcher can observe the same future concurrently.
+    private func CacheResult(computed: Bool): Bool {
+        synchronized(stateMutex) {
+            if (let Some(cached) <- result) { return cached }
+            result = Some(computed)
+            return computed
         }
+    }
+
+    private func CompletedState(succeeded: Bool): ToolFutureState {
+        exitCode = if (succeeded) { 0 } else { 1 }
+        return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
     }
 
     public override func GetState(): ToolFutureState {
@@ -225,34 +234,20 @@ public class ThreadFuture <: ToolFuture {
     }
 
     public override func Wait(): ToolFutureState {
-        let succeeded = ResolveResult()
-        exitCode = if (succeeded) { 0 } else { 1 }
-        return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
+        return CompletedState(ResolveResult())
     }
 
     public override func TryGetState(): ToolFutureState {
         let cached = synchronized(stateMutex) { result }
-        if (let Some(succeeded) <- cached) {
-            exitCode = if (succeeded) { 0 } else { 1 }
-            return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
-        }
+        if (let Some(succeeded) <- cached) { return CompletedState(succeeded) }
         let polled: Option<Bool> = try {
             future.tryGet()
         } catch (e: Exception) {
             eprintln("internal backend command failed: ${e.message}")
             Some(false)
         }
-        if (let Some(computed) <- polled) {
-            let succeeded = synchronized(stateMutex) {
-                if (let None <- result) {
-                    result = Some(computed)
-                }
-                result.getOrThrow()
-            }
-            exitCode = if (succeeded) { 0 } else { 1 }
-            return if (succeeded) { ToolFutureState.SUCCESS } else { ToolFutureState.FAILED }
-        }
-        return ToolFutureState.RUNNING
+        let computed = polled ?? return ToolFutureState.RUNNING
+        return CompletedState(CacheResult(computed))
     }
 
     internal func SetCompletionWakeup(callback: () -> Unit): Unit {

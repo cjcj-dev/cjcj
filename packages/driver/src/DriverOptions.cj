@@ -81,20 +81,17 @@ public class DriverOptions <: FrontendOutputs {
         if (id == ID.OPT_OPTIONS) { optArg = arg.value; return Some(true) }
         if (id == ID.LLC_OPTIONS) { llcArg = arg.value; return Some(true) }
         if (id == ID.LIBRARY_PATH) {
-            let maybePath = CheckDirectoryPath(arg.value)
-            if (maybePath.hasValue) { librarySearchPaths.add(maybePath.value) }
+            if (let Some(path) <- CheckDirectoryPath(arg.value).ToOption()) { librarySearchPaths.add(path) }
             return Some(true)
         }
         if (id == ID.LIBRARY) { libraries.add(arg.value); return Some(true) }
         if (id == ID.TOOLCHAIN) {
-            let maybePath = CheckDirectoryPath(arg.value)
-            if (maybePath.hasValue) { toolChainPaths.add(maybePath.value) }
+            if (let Some(path) <- CheckDirectoryPath(arg.value).ToOption()) { toolChainPaths.add(path) }
             return Some(true)
         }
         if (id == ID.SYSROOT) {
-            let maybePath = CheckDirectoryPath(arg.value)
-            if (maybePath.hasValue) {
-                sysroot = maybePath.value
+            if (let Some(path) <- CheckDirectoryPath(arg.value).ToOption()) {
+                sysroot = path
                 customizedSysroot = true
                 invalidSysroot = false
             } else {
@@ -127,34 +124,24 @@ public class DriverOptions <: FrontendOutputs {
         if (id == ID.OBF_SYM_INPUT_MAPPING) { layoutObfInputSymMappingFiles = arg.value; return Some(true) }
         if (id == ID.OBF_SYM_OUTPUT_MAPPING) { layoutObfOutputSymMappingFile = arg.value; return Some(true) }
         if (id == ID.OBF_MAP_FILE) {
-            let maybePath = GlobalOptions.ValidateInputFilePath(arg.value, DiagKindRefactor.no_such_file_or_directory)
-            if (!maybePath.hasValue) { return Some(false) }
-            layoutObfUserMappingFile = maybePath.value
+            layoutObfUserMappingFile = GlobalOptions.ValidateInputFilePath(
+                arg.value, DiagKindRefactor.no_such_file_or_directory, None) ?? return Some(false)
             return Some(true)
         }
         if (id == ID.OBF_SYM_PREFIX) { layoutObfSymPrefix = arg.value; return Some(true) }
         if (id == ID.OBF_CONFIG) {
-            let maybePath = GlobalOptions.ValidateInputFilePath(arg.value, DiagKindRefactor.no_such_file_or_directory)
-            if (!maybePath.hasValue) { return Some(false) }
-            obfuscationConfigFile = maybePath.value
+            obfuscationConfigFile = GlobalOptions.ValidateInputFilePath(
+                arg.value, DiagKindRefactor.no_such_file_or_directory, None) ?? return Some(false)
             return Some(true)
         }
         if (id == ID.OBF_LEVEL) {
-            let maybeNumber = GlobalOptions.ParseIntOptionValue(
-                arg, from: OBFUCATION_LEVEL_MIN, to: OBFUCATION_LEVEL_MAX)
-            if (let Some(number) <- maybeNumber) {
-                obfuscationLevel = number
-                return Some(true)
-            }
-            return Some(false)
+            obfuscationLevel = GlobalOptions.ParseIntOptionValue(
+                arg, from: OBFUCATION_LEVEL_MIN, to: OBFUCATION_LEVEL_MAX) ?? return Some(false)
+            return Some(true)
         }
         if (id == ID.OBF_SEED) {
-            let maybeNumber = GlobalOptions.ParseIntOptionValue(arg)
-            if (let Some(number) <- maybeNumber) {
-                obfuscationSeed = number
-                return Some(true)
-            }
-            return Some(false)
+            obfuscationSeed = GlobalOptions.ParseIntOptionValue(arg) ?? return Some(false)
+            return Some(true)
         }
         return super.ParseOption(arg)
     }

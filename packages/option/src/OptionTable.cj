@@ -299,26 +299,20 @@ public class OptionTable {
 
     public func ParseOptionArg(argStr: String): CoreOption<OptionArgInstance> {
         let (parsedArgName, maybeValue) = ParseArgumentName(argStr)
-        var argName = parsedArgName
-        var value = maybeValue ?? ""
-        var found = findOption(argName, maybeValue.isSome(), false)
-        var joinedWithoutSpace = false
-        if (found.isNone()) {
-            found = findOption(argStr, maybeValue.isSome(), true)
-            if (let Some(info) <- found) {
-                joinedWithoutSpace = true
-                argName = if (info.kind == Kind.SEPARATED) { info.alias } else { info.name }
-                value = argStr[argName.size..]
-            }
-        }
-        if (let None <- found) {
-            Errorln(tr("invalid option: '" + argName + "'.", "选项无效：'" + argName + "'。"))
+        let hasValue = maybeValue.isSome()
+        let (info, argName, value, joinedWithoutSpace) = if (let Some(exact) <- findOption(parsedArgName, hasValue, false)) {
+            (exact, parsedArgName, maybeValue ?? "", false)
+        } else if (let Some(joined) <- findOption(argStr, hasValue, true)) {
+            let name = if (joined.kind == Kind.SEPARATED) { joined.alias } else { joined.name }
+            (joined, name, argStr[name.size..], true)
+        } else {
+            Errorln(tr("invalid option: '" + parsedArgName + "'.", "选项无效：'" + parsedArgName + "'。"))
             return None
         }
-        let arg = OptionArgInstance(found.getOrThrow(), argName)
+        let arg = OptionArgInstance(info, argName)
         arg.str = argStr
         arg.value = value
-        arg.hasJoinedValue = maybeValue.isSome()
+        arg.hasJoinedValue = hasValue
         if (!frontendMode && arg.info.BelongsGroup(Group.FRONTEND)) {
             Errorln(tr("invalid option: '" + argName + "'.", "选项无效：'" + argName + "'。"))
             return None
@@ -333,7 +327,6 @@ public class OptionTable {
                 Errorln(tr("invalid value: '" + value + "'", "值无效：'" + value + "'"))
                 return None
             }
-            arg.value = value
         }
         let partial = !arg.hasJoinedValue && arg.info.GetKind() == Kind.SEPARATED && !joinedWithoutSpace
         arg.argType = if (partial) { ArgType.PartiallyParsed } else { ArgType.FullyParsed }
@@ -379,9 +372,7 @@ public class OptionTable {
                 Errorln(tr("invalid option: '-'.", "选项无效：'-'。"))
                 return false
             }
-            let maybeArg = ParseOptionArg(argStr)
-            if (let None <- maybeArg) { return false }
-            let arg = maybeArg.getOrThrow()
+            let arg = ParseOptionArg(argStr) ?? return false
             if (arg.argType == ArgType.PartiallyParsed) {
                 idx++
                 if (idx >= argsStrs.size) {
