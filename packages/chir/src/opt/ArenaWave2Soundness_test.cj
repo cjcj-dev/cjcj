@@ -314,7 +314,8 @@ class ArenaWave2SoundnessTest {
         }
     }
 
-    private func BuildFormDLoop(earlyExit!: Bool = false, skipLatchContinue!: Bool = false): Array<ChirTypeId> {
+    private func BuildFormDLoop(earlyExit!: Bool = false, skipLatchContinue!: Bool = false,
+        start!: Int64 = 0, directLiteral!: Bool = false): Array<ChirTypeId> {
         let types = ChirTypeArena()
         let pkg = ChirArenaPackage(types, name: "w2.formd")
         let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
@@ -341,9 +342,15 @@ class ArenaWave2SoundnessTest {
         body.AppendExpr(allocBlock, ExprKind.RAW_ARRAY_ALLOCATE, [lenVal], result: raw, payload: [UInt64(baseRef)])
         let counterSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
         body.AppendExpr(allocBlock, ExprKind.ALLOCATE, [], result: counterSlot, payload: [UInt64(intTy)])
-        let zero = body.CreateValue(ARENA_LOCAL, intTy)
-        body.AppendExpr(allocBlock, ExprKind.CONSTANT, [ArenaOptLiteral(body, intTy, LiteralKind.INT, bits: 0)], result: zero)
-        body.AppendExpr(allocBlock, ExprKind.STORE, [zero, counterSlot])
+        let literal = body.CreateValue(ARENA_LITERAL, intTy, meta: types.InternIntConstant(intTy, start))
+        let startVal = if (directLiteral) {
+            literal
+        } else {
+            let local = body.CreateValue(ARENA_LOCAL, intTy)
+            body.AppendExpr(allocBlock, ExprKind.CONSTANT, [literal], result: local)
+            local
+        }
+        body.AppendExpr(allocBlock, ExprKind.STORE, [startVal, counterSlot])
 
         let group = body.RootGroup()
         let headerBlock = body.CreateBlock(group)
@@ -385,7 +392,7 @@ class ArenaWave2SoundnessTest {
         body.AppendExpr(latchBlock, ExprKind.GOTO, [body.ReadBlock(headerBlock).value])
 
         let readElem = body.CreateValue(ARENA_LOCAL, baseRef)
-        body.AppendExpr(exitBlock, ExprKind.INTRINSIC, [raw, zero], result: readElem,
+        body.AppendExpr(exitBlock, ExprKind.INTRINSIC, [raw, startVal], result: readElem,
             payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET))])
         body.AppendExpr(exitBlock, ExprKind.STORE, [readElem, retSlot])
         body.AppendExpr(exitBlock, ExprKind.EXIT, [])
@@ -404,5 +411,15 @@ class ArenaWave2SoundnessTest {
         @Expect(BuildFormDLoop(earlyExit: true).isEmpty(), true)
         // Continue from loop body directly to headerBlock skipping latch ARRAY_SET -> must reject.
         @Expect(BuildFormDLoop(skipLatchContinue: true).isEmpty(), true)
+    }
+
+    @TestCase
+    func formDRejectsNegativeCounterStart(): Unit {
+        @Expect(BuildFormDLoop(start: -1).isEmpty(), true)
+    }
+
+    @TestCase
+    func formDRejectsNegativeCounterStartAsDirectLiteral(): Unit {
+        @Expect(BuildFormDLoop(start: -1, directLiteral: true).isEmpty(), true)
     }
 }

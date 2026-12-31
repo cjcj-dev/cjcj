@@ -872,7 +872,7 @@ class ArenaLocalArrayElementTypes {
         if (val == ARENA_INVALID_ID) { return None }
         if (ArenaValueTag(val) == ARENA_LITERAL) {
             let c = types.ReadConstant(body.ReadValue(val).meta)
-            if (c.kind == UInt8(LiteralKindIndex(LiteralKind.INT))) { return Some(Int64(c.bits)) }
+            if (c.kind == UInt8(LiteralKindIndex(LiteralKind.INT))) { return Some(BCHIRCellFromUInt64(c.bits)) }
             return None
         }
         if (ArenaValueTag(val) != ARENA_LOCAL) { return None }
@@ -881,7 +881,7 @@ class ArenaLocalArrayElementTypes {
         let lit = body.Operand(def, 0)
         if (ArenaValueTag(lit) != ARENA_LITERAL) { return None }
         let c = types.ReadConstant(body.ReadValue(lit).meta)
-        if (c.kind == UInt8(LiteralKindIndex(LiteralKind.INT))) { return Some(Int64(c.bits)) }
+        if (c.kind == UInt8(LiteralKindIndex(LiteralKind.INT))) { return Some(BCHIRCellFromUInt64(c.bits)) }
         return None
     }
 
