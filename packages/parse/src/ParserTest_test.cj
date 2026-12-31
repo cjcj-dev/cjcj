@@ -687,6 +687,18 @@ private func callDepth(expr: Expr): Int64 {
 @Test
 class ParserPortTest {
     @TestCase
+    func primaryConstructorAbstractnessTracksBodyPresence(): Unit {
+        let parser = Parser("", DiagnosticEngine(), SourceManager())
+        let ctor = PrimaryCtorDecl()
+        @Expect(parser.CanBeAbstract(ctor, ScopeKind.CLASS_BODY))
+        let signature = FuncBody()
+        ctor.funcBody = signature
+        @Expect(parser.CanBeAbstract(ctor, ScopeKind.CLASS_BODY))
+        signature.body = Block()
+        @Expect(!parser.CanBeAbstract(ctor, ScopeKind.CLASS_BODY))
+    }
+
+    @TestCase
     func speculativePeekRestoresFirstNewline(): Unit {
         let parser = Parser("a\nb\nc", DiagnosticEngine(), SourceManager())
         parser.Peek()

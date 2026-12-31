@@ -2,7 +2,7 @@ package cjcj::frontend_tool
 
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, CompilerInvocation, DiagnosticEngine, GlobalOptions,
     WithCodeGenBackend}
-import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache}
 import cjcj::option.{ArchType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops, TempFileManager}
 import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
@@ -46,6 +46,30 @@ class FrontendToolTest {
         opts.enIncrementalCompilation = true
         ConfigureIncrementalCompilation(opts)
         @Expect(NeedCreateIncrementalCompilerInstance(opts))
+    }
+
+    @TestCase
+    func noChangeRequiresEveryCachedObjectToBeReadableAndNonempty(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.compilationCachedDir = root
+            let cache = CompilationCache()
+            cache.bitcodeFilesName.add("first")
+            cache.bitcodeFilesName.add("second")
+            File.writeTo(opts.GetHashedObjFileName("first") + ".o", [1u8])
+            let second = opts.GetHashedObjFileName("second") + ".o"
+            @Expect(!CheckCachedObjFile(opts, cache))
+            File.writeTo(second, Array<UInt8>())
+            @Expect(!CheckCachedObjFile(opts, cache))
+            File.writeTo(second, [0u8])
+            @Expect(CheckCachedObjFile(opts, cache))
+            let _ = removeIfExists(second)
+            Directory.create(second)
+            @Expect(!CheckCachedObjFile(opts, cache))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 
     @TestCase

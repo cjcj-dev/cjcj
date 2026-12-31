@@ -3,6 +3,7 @@ package cjcj::frontend_tool
 import cjcj::basic.Linkage
 import cjcj::ast.{Attribute, Decl, IsGlobalOrStaticVar, IterateAllExportableDecls, Package, StructTy}
 import std.collection.*
+import std.fs.{File, FileInfo, OpenMode}
 import cjcj::basic.Errorln
 import cjcj::frontend.*
 import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache, IncreKind, IncreResult,
@@ -409,12 +410,26 @@ private func CheckCachedSplitInfo(packageName: String, options: GlobalOptions): 
     return true
 }
 
-private func CheckCachedObjFile(options: GlobalOptions, cachedInfo: CompilationCache): Bool {
+private func IsReadableCachedObject(path: String): Bool {
+    var readable = false
+    try {
+        if (!FileInfo(path).isRegular()) { return false }
+        // Probe a single byte so preflight does not load every object into memory.
+        try (file = File(path, OpenMode.Read)) {
+            readable = file.read([0u8]) > 0
+        }
+    } catch (_: Exception) {
+        return false
+    }
+    return readable
+}
+
+func CheckCachedObjFile(options: GlobalOptions, cachedInfo: CompilationCache): Bool {
     let logger = IncrementalCompilationLogger.GetInstance()
     for (fileName in cachedInfo.bitcodeFilesName) {
         let objFile = options.GetHashedObjFileName(fileName) + ".o"
-        if (!FileUtil.FileExist(objFile)) {
-            logger.LogLn("cached obj file not exist, roll back to full compilation")
+        if (!IsReadableCachedObject(objFile)) {
+            logger.LogLn("cached object missing, unreadable or empty, roll back to full compilation")
             return false
         }
     }

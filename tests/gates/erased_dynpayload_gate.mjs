@@ -52,13 +52,15 @@ function between(text, start, end, label) {
 
 function checkSource() {
   const boxFile = path.join(sourceRoot, 'packages/codegen/src/TypeCastImpl.cj');
-  const packageFile = path.join(sourceRoot, 'packages/codegen/src/EmitPackageIR.cj');
+  const debugFile = path.join(sourceRoot, 'packages/codegen/src/EmitPackageDebug.cj');
+  const packageFile = fs.existsSync(debugFile) ? debugFile : path.join(sourceRoot, 'packages/codegen/src/EmitPackageIR.cj');
   const box = between(fs.readFileSync(boxFile, 'utf8'),
     'if (IsThisArgOfStructMethod(sourceValue))', 'return tmp', 'erased Box branch');
   const step5 = between(fs.readFileSync(packageFile, 'utf8'),
     'if (!item.isCalleeMutOrCtor)', '        }\n    }\n}', 'withoutTI step 5');
-  const flatBox = box.replaceAll(/\s+/g, '');
-  const flatStep5 = step5.replaceAll(/\s+/g, '');
+  // Older sources omit the region arguments on these same typed helpers.
+  const flatBox = box.replaceAll(/\s+/g, '').replaceAll(',isLocal:isLocal)', ')');
+  const flatStep5 = step5.replaceAll(/\s+/g, '').replaceAll(',writeKind:writeKind)', ')');
   const boxTyped = flatBox.includes('CallGCWriteGenericPayloadFromSrc(tmp,copySource,size,typeInfo)') || flatBox.includes(
     'CallGCWriteGenericPayloadFromSrc(tmp,sourceRawValue,size,typeInfo)') || flatBox.includes(
     'CallGCWriteGenericPayload(tmp,sourceRawValue,size)');
@@ -66,7 +68,9 @@ function checkSource() {
     'CreateMemCpy(payloadPtr,0u32,sourceRawValue,0u32,size)');
   const boxTypeInfo = flatBox.includes('lettypeInfo=irBuilder.CreateTypeInfo(sourceType)') &&
     flatBox.includes('CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([typeInfo,size]))');
-  const step5Typed = (flatStep5.includes('if(thisCGType.GetSize().isNone())') &&
+  const unsized = flatStep5.includes('if(letNone<-thisCGType.GetSize())') ||
+    flatStep5.includes('if(thisCGType.GetSize().isNone())');
+  const step5Typed = (unsized &&
     flatStep5.includes('CallGCWriteGeneric(owner,thisParamWithoutTI,thisParamWithTI,size32)') &&
     flatStep5.includes('CallGCReadGenericPayload(nativeReceiver,thisParamWithTI,size32)')) || flatStep5.includes(
     'CallGCWriteGenericPayloadFromSrc(thisParamWithoutTI,payloadPtr,size32,thisParamTypeInfo)') ||
@@ -95,7 +99,7 @@ function compileFixture(name) {
   const armRoot = path.resolve(outputRoot, name);
   const temps = path.join(armRoot, 'temps');
   fs.mkdirSync(temps, {recursive: true});
-  // -g is the product switch that runs EmitPackageIR.ReplaceFunction; -O2 and
+  // -g is the product switch that runs RewriteDebugReceiverCalls. -O2 and
   // --apc=1 mirror the stdlib package recipe that exposes these two sites.
   const opt = name.includes('reverse') ? '-O0' : '-O2';
   const args = [fixture, '--output-type=staticlib', '-g', opt, '--apc=1', '-j1',
