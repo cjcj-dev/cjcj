@@ -25,7 +25,6 @@ public class Parser {
     let diag: BasicDiagnosticEngine
     let sourceManager: SourceManager
     var lexer: Lexer
-    // C++ anchor: cangjie_compiler/src/Parse/ParserImpl.h:150
     var inputString: String = ""
     private let tokenLines: HashSet<Int64> = HashSet<Int64>()
     var lookView: TokenView
@@ -42,7 +41,6 @@ public class Parser {
     var newlineSkipped: Bool = true
     var skipNL: Bool = true
     var firstNLPosition: Position = DEFAULT_POSITION
-    // C++ anchor: cangjie_compiler/src/Parse/ParserImpl.h:140-144
     var enableThis: Bool = false
     var deadlocked: Bool = false
     var arktsAnnotationNamesEnabled: Bool = false
@@ -66,7 +64,6 @@ public class Parser {
     let commentsMap: TokenVecMap = TokenVecMap()
     let chainedAST: ArrayList<Node> = ArrayList<Node>()
     let bracketsStack: ArrayList<TokenKind> = ArrayList<TokenKind>()
-    // C++: Parse/ParserImpl.h:227 ParserImpl::combinedDoubleArrow.
     let combinedDoubleArrow: Array<TokenKind> = [TokenKind.ASSIGN, TokenKind.GT]
 
     public init(fileID: UInt64, input: String, diag: BasicDiagnosticEngine, sm: SourceManager,
@@ -162,20 +159,12 @@ public class Parser {
     }
 
     public func SetForeignBlockModifiers(modifiers: ArrayList<Modifier>): Parser {
-        foreignBlockModifiers = CopyModifierList(modifiers)
+        foreignBlockModifiers = ArrayList<Modifier>(modifiers)
         return this
     }
 
     func CopiedForeignBlockModifiers(): ArrayList<Modifier> {
-        return CopyModifierList(foreignBlockModifiers)
-    }
-
-    private func CopyModifierList(modifiers: ArrayList<Modifier>): ArrayList<Modifier> {
-        let copied = ArrayList<Modifier>()
-        for (modifier in modifiers) {
-            copied.add(modifier)
-        }
-        return copied
+        return ArrayList<Modifier>(foreignBlockModifiers)
     }
 
     public func SetCompileOptions(opts: GlobalOptions): Unit {
@@ -209,7 +198,7 @@ public class Parser {
         return diag
     }
 
-    // Lexer and parser share one basic DiagnosticEngine, matching C++ ParserImpl.
+    // The lexer and parser share a diagnostic engine.
     public func GetLexerDiagnosticEngine(): BasicDiagnosticEngine {
         return diag
     }
@@ -217,10 +206,7 @@ public class Parser {
     public func Peek(): Token { PeekView().materialize() }
 
     func PeekView(): TokenView {
-        match (lookView.kind) {
-            case TokenKind.SENTINEL => ()
-            case _ => return lookView
-        }
+        if (lookView.kind != TokenKind.SENTINEL) { return lookView }
         deadlocked = false
         var firstNLFlag = true
         do {
@@ -322,26 +308,15 @@ public class Parser {
     }
 
     public func SeeingAny(kinds: Array<TokenKind>): Bool {
-        if (kinds.isEmpty()) { return false }
-        let current = PeekView().kind
-        for (kind in kinds) {
-            if (current == kind) {
-                return true
-            }
-        }
-        return false
+        return !kinds.isEmpty() && kinds.contains(PeekView().kind)
     }
 
     public func Seeing(kinds: Array<TokenKind>, skipNewline!: Bool = true): Bool {
         if (kinds.isEmpty()) {
             return false
         }
-        // C++: Parse/ParserUtils.cpp:129-139 ParserImpl::Seeing(vector, bool).
         if (lookView.kind != TokenKind.SENTINEL) {
-            if (lookView.kind != kinds[0]) {
-                return false
-            }
-            return lexer.Seeing(kinds[1..], skipNewline: skipNewline)
+            return lookView.kind == kinds[0] && lexer.Seeing(kinds[1..], skipNewline: skipNewline)
         }
         return lexer.Seeing(kinds, skipNewline: skipNewline)
     }
@@ -352,7 +327,6 @@ public class Parser {
         }
     }
 
-    // C++: src/Parse/ParserImpl.h:484-491 ParserImpl::MakeInvalid.
     static func MakeInvalid<T>(node: T, pos: Position): T where T <: Node {
         node.EnableAttr(Attribute.IS_BROKEN)
         node.begin = pos
@@ -394,10 +368,13 @@ public class Parser {
         pos: Position,
         arguments!: Array<String> = Array<String>()
     ): BasicDiagnosticBuilder {
-        if (let Some(macroCall) <- node.curMacroCall) {
-            if (let Some(invocation) <- macroCall.GetConstInvocation()) {
-                return diag.DiagnoseRefactor(kind, invocation.macroCallDiagInfo, pos, formatArgs: arguments)
-            }
+        return DiagnoseInMacroContext(kind, node.curMacroCall, pos, arguments)
+    }
+
+    private func DiagnoseInMacroContext(kind: BasicDiagKindRefactor, context: Option<Node>,
+        pos: Position, arguments: Array<String>): BasicDiagnosticBuilder {
+        if (let Some(macroCall) <- context && let Some(invocation) <- macroCall.GetConstInvocation()) {
+            return diag.DiagnoseRefactor(kind, invocation.macroCallDiagInfo, pos, formatArgs: arguments)
         }
         return diag.DiagnoseRefactor(kind, pos, arguments: arguments)
     }
@@ -408,10 +385,13 @@ public class Parser {
         range: BasicRange,
         arguments!: Array<String> = Array<String>()
     ): BasicDiagnosticBuilder {
-        if (let Some(macroCall) <- node.curMacroCall) {
-            if (let Some(invocation) <- macroCall.GetConstInvocation()) {
-                return diag.DiagnoseRefactor(kind, invocation.macroCallDiagInfo, range, formatArgs: arguments)
-            }
+        return DiagnoseInMacroContext(kind, node.curMacroCall, range, arguments)
+    }
+
+    private func DiagnoseInMacroContext(kind: BasicDiagKindRefactor, context: Option<Node>,
+        range: BasicRange, arguments: Array<String>): BasicDiagnosticBuilder {
+        if (let Some(macroCall) <- context && let Some(invocation) <- macroCall.GetConstInvocation()) {
+            return diag.DiagnoseRefactor(kind, invocation.macroCallDiagInfo, range, formatArgs: arguments)
         }
         return diag.DiagnoseRefactor(kind, range, arguments: arguments)
     }
@@ -421,13 +401,7 @@ public class Parser {
         pos: Position,
         arguments!: Array<String> = Array<String>()
     ): BasicDiagnosticBuilder {
-        let node = Node()
-        node.begin = pos
-        node.end = pos + 1
-        if (let Some(macroCall) <- curMacroCall) {
-            node.curMacroCall = macroCall
-        }
-        return ParseDiagnoseRefactor(kind, node, pos, arguments: arguments)
+        return DiagnoseInMacroContext(kind, curMacroCall, pos, arguments)
     }
 
     func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, pos: Position, argument: String): BasicDiagnosticBuilder {
@@ -448,13 +422,7 @@ public class Parser {
         range: BasicRange,
         arguments!: Array<String> = Array<String>()
     ): BasicDiagnosticBuilder {
-        let node = Node()
-        node.begin = range.begin
-        node.end = range.end
-        if (let Some(macroCall) <- curMacroCall) {
-            node.curMacroCall = macroCall
-        }
-        return ParseDiagnoseRefactor(kind, node, range, arguments: arguments)
+        return DiagnoseInMacroContext(kind, curMacroCall, range, arguments)
     }
 
     func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, range: BasicRange, argument: String): BasicDiagnosticBuilder {
@@ -532,9 +500,7 @@ public class Parser {
         let diagnosticNode = Node()
         diagnosticNode.begin = node.begin
         diagnosticNode.end = node.end
-        if (let Some(macroCall) <- curMacroCall) {
-            diagnosticNode.curMacroCall = macroCall
-        }
+        diagnosticNode.curMacroCall = curMacroCall
         return AstDiagnoseRefactor(diag, kind, diagnosticNode, arguments: arguments)
     }
 
@@ -612,9 +578,7 @@ public class ParserScope {
         ref.newlineSkipped = oldNewlineSkipped
         ref.firstNLPosition = oldFirstNLPosition
         ref.bracketsStack.clear()
-        for (bracket in oldBracketsStack) {
-            ref.bracketsStack.add(bracket)
-        }
+        ref.bracketsStack.add(all: oldBracketsStack)
     }
 }
 
@@ -679,45 +643,45 @@ public func AnnotationKindToString(kind: AnnotationKind): String {
 }
 
 public func NameToAnnotationKind(name: String): AnnotationKind {
-    if (name == "ArkTS") { return AnnotationKind.ARKTS }
-    if (name == "RestParam") { return AnnotationKind.ARKTS_REST_PARAM }
-    if (name == "WriteOnly") { return AnnotationKind.ARKTS_WRITE_ONLY }
-    if (name == "RawValue") { return AnnotationKind.ARKTS_RAW_VALUE }
-    if (name == "HasThis") { return AnnotationKind.ARKTS_HAS_THIS }
-    if (name == "JS") { return AnnotationKind.JS }
-    if (name == "JSExport") { return AnnotationKind.JS_EXPORT }
-    if (name == "Java") { return AnnotationKind.JAVA }
-    if (name == "ObjC") { return AnnotationKind.OBJ_C }
-    if (name == "JavaMirror") { return AnnotationKind.JAVA_MIRROR }
-    if (name == "JavaImpl") { return AnnotationKind.JAVA_IMPL }
-    if (name == "JavaHasDefault") { return AnnotationKind.JAVA_HAS_DEFAULT }
-    if (name == "ObjCMirror") { return AnnotationKind.OBJ_C_MIRROR }
-    if (name == "ObjCImpl") { return AnnotationKind.OBJ_C_IMPL }
-    if (name == "ForeignGetterName") { return AnnotationKind.FOREIGN_GETTER_NAME }
-    if (name == "ForeignSetterName") { return AnnotationKind.FOREIGN_SETTER_NAME }
-    if (name == "ObjCInit") { return AnnotationKind.OBJ_C_INIT }
-    if (name == "ObjCOptional") { return AnnotationKind.OBJ_C_OPTIONAL }
-    if (name == "ForeignName") { return AnnotationKind.FOREIGN_NAME }
-    if (name == "CallingConv") { return AnnotationKind.CALLING_CONV }
-    if (name == "C") { return AnnotationKind.C }
-    if (name == "Attribute") { return AnnotationKind.ATTRIBUTE }
-    if (name == "Intrinsic") { return AnnotationKind.INTRINSIC }
-    if (name == "OverflowThrowing" || name == "OverflowWrapping" || name == "OverflowSaturating") {
-        return AnnotationKind.NUMERIC_OVERFLOW
+    return match (name) {
+        case "ArkTS" => AnnotationKind.ARKTS
+        case "RestParam" => AnnotationKind.ARKTS_REST_PARAM
+        case "WriteOnly" => AnnotationKind.ARKTS_WRITE_ONLY
+        case "RawValue" => AnnotationKind.ARKTS_RAW_VALUE
+        case "HasThis" => AnnotationKind.ARKTS_HAS_THIS
+        case "JS" => AnnotationKind.JS
+        case "JSExport" => AnnotationKind.JS_EXPORT
+        case "Java" => AnnotationKind.JAVA
+        case "ObjC" => AnnotationKind.OBJ_C
+        case "JavaMirror" => AnnotationKind.JAVA_MIRROR
+        case "JavaImpl" => AnnotationKind.JAVA_IMPL
+        case "JavaHasDefault" => AnnotationKind.JAVA_HAS_DEFAULT
+        case "ObjCMirror" => AnnotationKind.OBJ_C_MIRROR
+        case "ObjCImpl" => AnnotationKind.OBJ_C_IMPL
+        case "ForeignGetterName" => AnnotationKind.FOREIGN_GETTER_NAME
+        case "ForeignSetterName" => AnnotationKind.FOREIGN_SETTER_NAME
+        case "ObjCInit" => AnnotationKind.OBJ_C_INIT
+        case "ObjCOptional" => AnnotationKind.OBJ_C_OPTIONAL
+        case "ForeignName" => AnnotationKind.FOREIGN_NAME
+        case "CallingConv" => AnnotationKind.CALLING_CONV
+        case "C" => AnnotationKind.C
+        case "Attribute" => AnnotationKind.ATTRIBUTE
+        case "Intrinsic" => AnnotationKind.INTRINSIC
+        case "OverflowThrowing" | "OverflowWrapping" | "OverflowSaturating" => AnnotationKind.NUMERIC_OVERFLOW
+        case "When" => AnnotationKind.WHEN
+        case "FastNative" => AnnotationKind.FASTNATIVE
+        case "Annotation" => AnnotationKind.ANNOTATION
+        case "ConstSafe" => AnnotationKind.CONSTSAFE
+        case "Deprecated" => AnnotationKind.DEPRECATED
+        case "Frozen" => AnnotationKind.FROZEN
+        case "EnsurePreparedToMock" => AnnotationKind.ENSURE_PREPARED_TO_MOCK
+        case "NonProduct" => AnnotationKind.NON_PRODUCT
+        case "NoHeapAlloc" => AnnotationKind.NO_HEAP_ALLOC
+        case "NoWriteBarrier" => AnnotationKind.NO_WRITE_BARRIER
+        case "NoWriteBarrierRec" => AnnotationKind.NO_WRITE_BARRIER_REC
+        case "NoStackGrow" => AnnotationKind.NO_STACK_GROW
+        case "SystemStack" => AnnotationKind.SYSTEM_STACK
+        case "RuntimeFn" => AnnotationKind.RUNTIME_FN
+        case _ => AnnotationKind.CUSTOM
     }
-    if (name == "When") { return AnnotationKind.WHEN }
-    if (name == "FastNative") { return AnnotationKind.FASTNATIVE }
-    if (name == "Annotation") { return AnnotationKind.ANNOTATION }
-    if (name == "ConstSafe") { return AnnotationKind.CONSTSAFE }
-    if (name == "Deprecated") { return AnnotationKind.DEPRECATED }
-    if (name == "Frozen") { return AnnotationKind.FROZEN }
-    if (name == "EnsurePreparedToMock") { return AnnotationKind.ENSURE_PREPARED_TO_MOCK }
-    if (name == "NonProduct") { return AnnotationKind.NON_PRODUCT }
-    if (name == "NoHeapAlloc") { return AnnotationKind.NO_HEAP_ALLOC }
-    if (name == "NoWriteBarrier") { return AnnotationKind.NO_WRITE_BARRIER }
-    if (name == "NoWriteBarrierRec") { return AnnotationKind.NO_WRITE_BARRIER_REC }
-    if (name == "NoStackGrow") { return AnnotationKind.NO_STACK_GROW }
-    if (name == "SystemStack") { return AnnotationKind.SYSTEM_STACK }
-    if (name == "RuntimeFn") { return AnnotationKind.RUNTIME_FN }
-    return AnnotationKind.CUSTOM
 }

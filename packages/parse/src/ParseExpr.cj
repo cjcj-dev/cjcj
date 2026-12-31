@@ -10,7 +10,6 @@ import cjcj::ast.MacroInvocation as AstMacroInvocation
 import cjcj::ast.VarDecl as AstVarDecl
 import cjcj::ast.{ASTCloner, CopyBasicInfo, CreateBlock, CreateFuncBody, CreateFuncParam, CreateLambdaExpr,
     SetIsClonedSourceCode}
-import cjcj::utils.CJC_ASSERT
 import cjcj::utils.IF_AVAILABLE
 
 // Precedence-only operators have a zero position and empty spelling.
@@ -34,115 +33,92 @@ private func CreateLambdaFromBlock(block: Block, expr: Expr, paramList: FuncPara
     return lambda
 }
 
-private func DesugarTry(expr: TryExpr): Unit {
-    if (expr.handlers.isEmpty()) {
-        return
-    }
-    var lambdaBlock: Block
-    if (expr.catchBlocks.isEmpty()) {
-        lambdaBlock = (ASTCloner.Clone(expr.tryBlock.getOrThrow(), SetIsClonedSourceCode) as Block).getOrThrow()
+private func CloneSource<T>(node: T): T where T <: Node {
+    return (ASTCloner.Clone(node, SetIsClonedSourceCode) as T) ??
+        throw IllegalStateException("AST clone changed the source node type")
+}
+
+private func CreateHandlerLambda(handler: Handler): Option<LambdaExpr> {
+    let rawPattern = handler.commandPattern ?? return None
+    let command = (rawPattern as CommandTypePattern) ?? return None
+    if (command.isBroken || command.types.isEmpty() || command.types[0].isBroken) { return None }
+    let pattern = command.pattern ?? return None
+    let block = handler.block ?? return None
+    let name = if (let Some(variable) <- (pattern as VarPattern) && let Some(decl) <- variable.varDecl) {
+        decl.identifier.Val()
     } else {
-        let tryWithoutHandle = (ASTCloner.Clone(expr, SetIsClonedSourceCode) as TryExpr).getOrThrow()
+        "_"
+    }
+    let ty = command.types[0]
+    let clonedType = (ASTCloner.Clone(ty) as Type) ?? throw IllegalStateException("Expected a cloned command type")
+    let param = CreateFuncParam(name, clonedType, None, ty.GetTy())
+    CopyBasicInfo(pattern, param)
+    let paramList = FuncParamList()
+    paramList.params.add(param)
+    return Some(CreateLambdaFromBlock(CloneSource(block), block, paramList))
+}
+
+private func DesugarTry(expr: TryExpr): Unit {
+    if (expr.handlers.isEmpty()) { return }
+    let tryBlock = expr.tryBlock ?? throw IllegalStateException("Expected a block for a valid try expression")
+    let lambdaBlock = if (expr.catchBlocks.isEmpty()) {
+        CloneSource(tryBlock)
+    } else {
+        let tryWithoutHandle = CloneSource(expr)
         tryWithoutHandle.handlers.clear()
         tryWithoutHandle.finallyBlock = None
         if (let Some(ty) <- expr.GetTy()) {
             tryWithoutHandle.SetTy(ty)
         }
-        let lambdaBody = ArrayList<Node>()
-        lambdaBody.add(tryWithoutHandle)
-        lambdaBlock = CreateBlock(lambdaBody)
+        CreateBlock(ArrayList<Node>([tryWithoutHandle]))
     }
-    expr.tryLambda = CreateLambdaFromBlock(lambdaBlock, expr.tryBlock.getOrThrow(), FuncParamList())
+    expr.tryLambda = CreateLambdaFromBlock(lambdaBlock, tryBlock, FuncParamList())
 
     for (handler in expr.handlers) {
-        let rawCommandPattern = handler.commandPattern.getOrThrow()
-        if (expr.hasBroken || rawCommandPattern.isBroken) {
-            expr.hasBroken = true
-            return
-        }
-        let commandPattern = (rawCommandPattern as CommandTypePattern).getOrThrow()
-        if (commandPattern.types[0].isBroken) {
-            expr.hasBroken = true
-            return
-        }
-        let paramList = FuncParamList()
-        let originalCommandPatternType = commandPattern.types[0]
-        let commandTy = originalCommandPatternType.GetTy()
-        let clonedCommandPattern = (ASTCloner.Clone(originalCommandPatternType) as Type).getOrThrow()
-        let command = if ((let Some(pattern) <- commandPattern.pattern) &&
-            (let Some(varPattern) <- (pattern as VarPattern)) && (let Some(varDecl) <- varPattern.varDecl)) {
-            CreateFuncParam(varDecl.identifier.Val(), clonedCommandPattern, None, commandTy)
+        if (let Some(lambda) <- CreateHandlerLambda(handler)) {
+            handler.desugaredLambda = lambda
         } else {
-            CreateFuncParam("_", clonedCommandPattern, None, commandTy)
+            expr.hasBroken = true
+            return
         }
-        CopyBasicInfo(commandPattern.pattern.getOrThrow(), command)
-        paramList.params.add(command)
-        let handlerBlock = (ASTCloner.Clone(handler.block.getOrThrow(), SetIsClonedSourceCode) as Block).getOrThrow()
-        handler.desugaredLambda = CreateLambdaFromBlock(handlerBlock, handler.block.getOrThrow(), paramList)
     }
-
-    if (let Some(finallyBlock) <- expr.finallyBlock) {
-        let clonedFinally = (ASTCloner.Clone(finallyBlock, SetIsClonedSourceCode) as Block).getOrThrow()
-        expr.finallyLambda = CreateLambdaFromBlock(clonedFinally, finallyBlock, FuncParamList())
+    if (let Some(block) <- expr.finallyBlock) {
+        expr.finallyLambda = CreateLambdaFromBlock(CloneSource(block), block, FuncParamList())
     }
 }
 
 extend Parser {
     func TypeArgsMaybeConfusedWithExprWithComma(typeArgs: ArrayList<Type>): Bool {
-        if (typeArgs.size <= 1) {
-            return false
-        }
-        return TypesMaybeConfusedWithExprWithComma(typeArgs)
+        return typeArgs.size > 1 && TypesMaybeConfusedWithExprWithComma(typeArgs)
     }
 
     func TypesMaybeConfusedWithExprWithComma(types: ArrayList<Type>): Bool {
-        var index = types.size - 1
-        while (index >= 0) {
-            let ty = types[index]
-            if (let Some(tupleType) <- (ty as TupleType)) {
-                if (!TypesMaybeConfusedWithExprWithComma(tupleType.fieldTypes)) {
-                    return false
-                }
-            } else if (let Some(parenType) <- (ty as ParenType)) {
-                let innerTypes = ArrayList<Type>()
-                innerTypes.add(parenType.innerType.getOrThrow())
-                if (!TypesMaybeConfusedWithExprWithComma(innerTypes)) {
-                    return false
-                }
-            } else if (ty.astKind == ASTKind.REF_TYPE || ty.astKind == ASTKind.QUALIFIED_TYPE) {
-                if (ty.GetTypeArgs().isEmpty()) {
-                    index--
-                    continue
-                }
-                if (!TypesMaybeConfusedWithExprWithComma(ty.GetTypeArgs())) {
-                    return false
-                }
-            } else {
-                return false
-            }
-            index--
+        for (ty in types) {
+            if (!TypeMaybeConfusedWithExprWithComma(ty)) { return false }
         }
         return true
     }
 
-    func IsLegFollowForGenArgInExprWithComma(ek: ExprKind): Bool {
-        CJC_ASSERT(IsExprFollowedComma(ek))
-        let followedCommas = LookupExprsFollowedCommas(ek).getOrThrow()
-        if (Seeing(followedCommas[1])) {
-            return true
+    private func TypeMaybeConfusedWithExprWithComma(ty: Type): Bool {
+        match (ty) {
+            case tuple: TupleType => TypesMaybeConfusedWithExprWithComma(tuple.fieldTypes)
+            case paren: ParenType =>
+                let inner = paren.innerType ?? return false
+                TypeMaybeConfusedWithExprWithComma(inner)
+            case _: RefType | _: QualifiedType => TypesMaybeConfusedWithExprWithComma(ty.GetTypeArgs())
+            case _ => false
         }
+    }
+
+    func IsLegFollowForGenArgInExprWithComma(ek: ExprKind): Bool {
+        let (_, closing) = LookupExprsFollowedCommas(ek) ?? return false
+        if (Seeing(closing)) { return true }
         if (newlineSkipped && SeeingAny(
             [TokenKind.LCURL, TokenKind.QUEST, TokenKind.LPAREN, TokenKind.LSQUARE, TokenKind.SUB])) {
             return false
         }
-        if (SeeingAny(
-            [TokenKind.LPAREN, TokenKind.LSQUARE, TokenKind.COMMA, TokenKind.DOT, TokenKind.LCURL])) {
-            return true
-        }
-        if (CombinedKind().isSome()) {
-            return true
-        }
-        return Precedence(PeekView().kind) != INVALID_PRECEDENCE
+        return SeeingAny([TokenKind.LPAREN, TokenKind.LSQUARE, TokenKind.COMMA, TokenKind.DOT, TokenKind.LCURL]) ||
+            CombinedKind().isSome() || Precedence(PeekView().kind) != INVALID_PRECEDENCE
     }
 
     public func ParseExprLibast(): Expr { return ParseExpr(ExprKind.UNKNOWN_EXPR) }
@@ -218,19 +194,16 @@ extend Parser {
                 unary.operatorPos = op.Begin()
                 unary.begin = op.Begin()
                 let child = ParseUnaryExpr(RemoveParsingIfCondExpr(ek))
-                if (op.kind == TokenKind.SUB) {
-                    if (let Some(lit) <- (child as LitConstExpr)) {
-                        if ((lit.kind == LitConstKind.INTEGER || lit.kind == LitConstKind.FLOAT) &&
-                            !lit.stringValue.isEmpty() && lit.stringValue[0] != b'-') {
-                            lit.stringValue = "-" + lit.stringValue
-                            lit.rawString = lit.stringValue
-                            lit.begin = op.Begin()
-                            return lit
-                        }
-                    }
+                if (op.kind == TokenKind.SUB && let Some(lit) <- (child as LitConstExpr) &&
+                    (lit.kind == LitConstKind.INTEGER || lit.kind == LitConstKind.FLOAT) &&
+                    !lit.stringValue.isEmpty() && lit.stringValue[0] != b'-') {
+                    lit.stringValue = "-" + lit.stringValue
+                    lit.rawString = lit.stringValue
+                    lit.begin = op.Begin()
+                    return lit
                 }
                 unary.expr = child
-                if (let Some(child) <- unary.expr) { unary.end = child.end }
+                unary.end = child.end
             }
             return unary
         }
@@ -238,27 +211,13 @@ extend Parser {
     }
 
     func RemoveParsingIfCondExpr(ek: ExprKind): ExprKind {
-        if (ExprKindEquals(ek, ExprKind.EXPR_IN_IF_COND_TUPLE) ||
-            ExprKindEquals(ek, ExprKind.EXPR_IN_WHILE_COND_TUPLE) ||
-            ExprKindEquals(ek, ExprKind.IF_COND_EXPR) ||
-            ExprKindEquals(ek, ExprKind.WHILE_COND_EXPR)) {
-            return ExprKind.ALL
-        }
-        return ek
-    }
-
-    private func IsCompoundAssign(token: TokenKind): Bool {
-        return token != TokenKind.ASSIGN && IsAssignment(token)
+        return if (IsConditionExpr(ek)) { ExprKind.ALL } else { ek }
     }
 
     private func IsNeedToCreateOptionalChain(token: TokenKind, expr: Expr): Bool {
-        if (!IsCompoundAssign(token) && token != TokenKind.ASSIGN && expr.hasQuestSuffix) {
-            return true
-        }
-        if (let Some(incDecl) <- (expr as IncOrDecExpr)) {
-            if (let Some(innerExpr) <- incDecl.expr) {
-                return innerExpr.hasQuestSuffix
-            }
+        if (!IsAssignment(token) && expr.hasQuestSuffix) { return true }
+        if (let Some(incDec) <- (expr as IncOrDecExpr) && let Some(inner) <- incDec.expr) {
+            return inner.hasQuestSuffix
         }
         return false
     }
@@ -288,7 +247,6 @@ extend Parser {
         Next()
     }
 
-    // C++: Parse/ParseExpr.cpp:155-205 ParserImpl::MakeOperatorExpr.
     private func MakeOperatorExpr(leftExpr: Expr, operatorToken: TokenView): Expr {
         if (operatorToken.kind == TokenKind.IS) {
             let isExpr = IsExpr()
@@ -343,10 +301,11 @@ extend Parser {
     }
 
     func ParseBaseExpr(expr: Option<Expr>, ek: ExprKind): Expr {
-        if (expr.isNone() && (Seeing(TokenKind.SUB) || Seeing(TokenKind.NOT))) {
-            return ParseUnaryExpr(ek)
+        var base = match (expr) {
+            case Some(initial) => initial
+            case None where Seeing(TokenKind.SUB) || Seeing(TokenKind.NOT) => return ParseUnaryExpr(ek)
+            case None => ParseAtom(ek)
         }
-        var base = if (let Some(initialExpr) <- expr) { initialExpr } else { ParseAtom(ek) }
         if (base.astKind == ASTKind.JUMP_EXPR) {
             return base
         }
@@ -509,9 +468,7 @@ extend Parser {
             ASTKind.REF_EXPR, ASTKind.MEMBER_ACCESS].contains(baseExpr.astKind)) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_trailing_closure_only_follow_name, baseExpr).Emit()
         }
-        if (baseExpr.astKind == ASTKind.CALL_EXPR) {
-            let callExpr = (baseExpr as CallExpr).getOrThrow()
-            let baseFunc = callExpr.baseFunc.getOrThrow()
+        if (let Some(call) <- (baseExpr as CallExpr) && let Some(baseFunc) <- call.baseFunc) {
             if (baseFunc.TestAttr(Attribute.IS_BROKEN)) {
                 return
             }
@@ -521,7 +478,6 @@ extend Parser {
         }
     }
 
-    // C++: Parse/ParserImpl.h:154-165 ParserImpl::SeeingTrailingClosure.
     func SeeingTrailingClosure(baseExpr: Expr): Bool {
         if (Seeing(TokenKind.LCURL)) {
             return true
@@ -533,7 +489,6 @@ extend Parser {
         return SeeingAnnotationLambdaExpr() || SeeingAnnotationTrailingClosure([TokenKind.LSQUARE])
     }
 
-    // C++: Parse/ParseExpr.cpp:786-809 ParserImpl::ParseTrailingClosureExpr.
     func ParseTrailingClosureExpr(baseExpr: Expr): TrailingClosureExpr {
         let ret = TrailingClosureExpr()
         let annos = ArrayList<Annotation>()
@@ -585,9 +540,6 @@ extend Parser {
             ParseLetPattern(ek)
         } else {
             ParseBaseExpr(expr, ek)
-        }
-        if (!SeeingExprOperator()) {
-            return base
         }
         let preP = Precedence(preT.kind)
         while (SeeingExprOperator()) {
@@ -671,7 +623,7 @@ extend Parser {
                     base.hasBroken = true
                 }
                 RegisterRightExpr(base, rightExpr)
-                if ((IsCompoundAssign(tok.kind) || tok.kind == TokenKind.ASSIGN) && base.hasQuestSuffix) {
+                if (IsAssignment(tok.kind) && base.hasQuestSuffix) {
                     let optExpr = OptionalChainExpr()
                     optExpr.begin = base.begin
                     optExpr.end = base.end
@@ -684,32 +636,23 @@ extend Parser {
     }
 
     private func RegisterRightExpr(expr: Expr, rightExpr: Expr): Unit {
-        if (let Some(assign) <- (expr as AssignExpr)) {
-            if (assign.op == TokenKind.ASSIGN) {
-                CheckWildcardInExpr(rightExpr)
-            }
-        }
         expr.end = rightExpr.end
-        if (let Some(binary) <- (expr as BinaryExpr)) {
-            binary.rightExpr = rightExpr
-            return
-        }
-        if (let Some(assign) <- (expr as AssignExpr)) {
-            assign.rightExpr = rightExpr
-            return
-        }
-        if (let Some(range) <- (expr as RangeExpr)) {
-            range.end = rightExpr.end
-            range.stopExpr = rightExpr
-            if (Skip(TokenKind.COLON)) {
-                range.colonPos = lastView.Begin()
-                let kind = if (range.isClosed) { TokenKind.CLOSEDRANGEOP } else { TokenKind.RANGEOP }
-                let op = TokenKindLiteral(kind)
-                range.stepExpr = ParseExpr(lexer.stream.synthetic(kind, op, range.rangePos, range.rangePos + op.size))
-                if (let Some(step) <- range.stepExpr) {
+        match (expr) {
+            case binary: BinaryExpr => binary.rightExpr = rightExpr
+            case assign: AssignExpr =>
+                if (assign.op == TokenKind.ASSIGN) { CheckWildcardInExpr(rightExpr) }
+                assign.rightExpr = rightExpr
+            case range: RangeExpr =>
+                range.stopExpr = rightExpr
+                if (Skip(TokenKind.COLON)) {
+                    range.colonPos = lastView.Begin()
+                    let kind = if (range.isClosed) { TokenKind.CLOSEDRANGEOP } else { TokenKind.RANGEOP }
+                    let op = TokenKindLiteral(kind)
+                    let step = ParseExpr(lexer.stream.synthetic(kind, op, range.rangePos, range.rangePos + op.size))
+                    range.stepExpr = step
                     range.end = step.end
                 }
-            }
+            case _ => ()
         }
     }
 
@@ -722,44 +665,37 @@ extend Parser {
         }
         let ret = RangeExpr()
         ret.begin = PeekView().Begin()
-        var hasFirstExpr = false
         if (!Seeing(TokenKind.RANGEOP) && !Seeing(TokenKind.CLOSEDRANGEOP)) {
-            ret.startExpr = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
-            hasFirstExpr = true
-        }
-        if (!Seeing(TokenKind.RANGEOP) && !Seeing(TokenKind.CLOSEDRANGEOP)) {
-            if (let Some(first) <- ret.startExpr) {
+            let first = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
+            if (!Seeing(TokenKind.RANGEOP) && !Seeing(TokenKind.CLOSEDRANGEOP)) {
                 return ParseExpr(INITIAL_DOT, expr: Some(first), ek: ExprKind.INDEX_EXPR)
             }
-            return InvalidExpr(PeekView().Begin())
+            ret.startExpr = first
         }
         ret.isClosed = PeekView().kind == TokenKind.CLOSEDRANGEOP
         ret.rangePos = PeekView().Begin()
         Next()
         ret.end = lastView.End()
         if (!Seeing(TokenKind.RSQUARE) && !Seeing(TokenKind.COLON)) {
-            ret.stopExpr = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
-            if (let Some(stop) <- ret.stopExpr) {
-                ret.end = stop.end
-            }
-        }
-        if (ret.isClosed && ret.stopExpr.isNone()) {
+            let stop = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
+            ret.stopExpr = stop
+            ret.end = stop.end
+        } else if (ret.isClosed) {
             ParseDiagnoseRefactor(
                 DiagKindRefactor.parse_expected_expression, lastView.End(), lastView.Value(), PeekView().Value()).Emit()
             ret.isBroken = true
         }
         if (Seeing(TokenKind.COLON)) {
-            if (!hasFirstExpr || ret.stopExpr.isNone()) {
+            if (ret.startExpr.isNone() || ret.stopExpr.isNone()) {
                 DiagUnexpectedColonInRange(ret)
                 ConsumeUntilAny([TokenKind.NL, TokenKind.SEMI, TokenKind.RSQUARE], targetTokenConsumed: false)
                 return ret
             }
             Next()
             ret.colonPos = lastView.Begin()
-            ret.stepExpr = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
-            if (let Some(step) <- ret.stepExpr) {
-                ret.end = step.end
-            }
+            let step = ParseExpr(INITIAL_RANGE, ek: ExprKind.INDEX_EXPR)
+            ret.stepExpr = step
+            ret.end = step.end
         }
         return ParseExpr(INITIAL_DOT, expr: Some(ret), ek: ExprKind.INDEX_EXPR)
     }
@@ -773,11 +709,7 @@ extend Parser {
         if (newlineSkipped && (token.kind == TokenKind.SUB || token.kind == TokenKind.QUEST)) {
             return false
         }
-        if (let Some(_) <- CombinedKind()) {
-            return true
-        }
-        return Precedence(token.kind) != INVALID_PRECEDENCE || IsCompoundAssign(token.kind) ||
-            token.kind == TokenKind.ASSIGN
+        return CombinedKind().isSome() || Precedence(token.kind) != INVALID_PRECEDENCE || IsAssignment(token.kind)
     }
 
     private func SeeingFakeOperator(): Bool {
@@ -785,30 +717,24 @@ extend Parser {
     }
 
     func CheckMacroExprRules(preT: TokenView, tok: TokenView, expr: Expr): Bool {
-        if (let Some(macroExpr) <- (expr as MacroExpandExpr)) {
-            if (!MacroInvocationHasExpandedDecl(macroExpr.invocation)) {
-                return true
-            }
-            if (!preT.Begin().IsZero() && !expr.isBroken) {
-                DiagInvalidMacroExpandExpr(preT.materialize(), macroExpr)
-                return false
-            }
-            if (!expr.isBroken) {
+        let macroExpr = (expr as MacroExpandExpr) ?? return true
+        if (!MacroInvocationHasExpandedDecl(macroExpr.invocation)) { return true }
+        if (!expr.isBroken) {
+            if (preT.Begin().IsZero()) {
                 DiagUnrecognizedNodeAfterMacro(tok.materialize(), macroExpr)
+            } else {
+                DiagInvalidMacroExpandExpr(preT.materialize(), macroExpr)
             }
-            return false
         }
-        return true
+        return false
     }
 
     private func MacroInvocationHasExpandedDecl(invocation: AstMacroInvocation): Bool {
-        if (let Some(decl) <- invocation.decl) {
-            if (let Some(macroDecl) <- (decl as AstMacroExpandDecl)) {
-                return MacroInvocationHasExpandedDecl(macroDecl.invocation)
-            }
-            return true
+        let decl = invocation.decl ?? return false
+        if (let Some(macroDecl) <- (decl as AstMacroExpandDecl)) {
+            return MacroInvocationHasExpandedDecl(macroDecl.invocation)
         }
-        return false
+        return true
     }
 
     func IsAssignment(kind: TokenKind): Bool {
@@ -821,19 +747,9 @@ extend Parser {
         }
     }
 
-    private func CheckWildcardInExpr(root: Expr): Unit {
-        CheckWildcardInExprNode(root)
-    }
-
-    private func CheckWildcardInExprNode(node: Node): Unit {
-        if (node.astKind == ASTKind.MATCH_CASE_OTHER) {
-            return
-        }
-        if (let Some(assign) <- (node as AssignExpr)) {
-            if (assign.op == TokenKind.ASSIGN) {
-                return
-            }
-        }
+    private func CheckWildcardInExpr(node: Node): Unit {
+        if (node.astKind == ASTKind.MATCH_CASE_OTHER) { return }
+        if (let Some(assign) <- (node as AssignExpr) && assign.op == TokenKind.ASSIGN) { return }
         if (node.astKind == ASTKind.WILDCARD_EXPR) {
             if (node.begin.line == PeekView().Begin().line && PeekView().Begin().line == lastView.Begin().line &&
                 PeekView().kind != TokenKind.SENTINEL) {
@@ -848,7 +764,7 @@ extend Parser {
             return
         }
         for (child in node.Children()) {
-            CheckWildcardInExprNode(child)
+            CheckWildcardInExpr(child)
         }
     }
 
@@ -857,65 +773,30 @@ extend Parser {
             expr.astKind == ASTKind.OPTIONAL_CHAIN_EXPR) {
             return true
         }
-        if (expr.astKind == ASTKind.TUPLE_LIT) {
-            if (let Some(tuple) <- (expr as TupleLit)) {
+        match (expr) {
+            case tuple: TupleLit =>
                 for (child in tuple.children) {
                     if (!IsLeftValueExpression(child, tok) && !child.isBroken) {
                         DiagInvalidLeftHandExpr(child, tok.materialize())
                     }
                 }
-            }
-            return true
+                true
+            case member: MemberAccess => IsLeftAuxExpression(member.baseExpr)
+            case subscript: SubscriptExpr => IsLeftAuxExpression(subscript.baseExpr)
+            case _ => false
         }
-        if (expr.astKind == ASTKind.MEMBER_ACCESS) {
-            if (let Some(member) <- (expr as MemberAccess)) {
-                return IsLeftAuxExpressionOption(member.baseExpr, tok)
-            }
-            return false
-        }
-        if (expr.astKind == ASTKind.SUBSCRIPT_EXPR) {
-            if (let Some(subscript) <- (expr as SubscriptExpr)) {
-                return IsLeftAuxExpressionOption(subscript.baseExpr, tok)
-            }
-            return false
-        }
-        return false
     }
 
-    private func IsLeftAuxExpressionOption(expr: Option<Expr>, tok: TokenView): Bool {
-        if (let Some(base) <- expr) {
-            return IsLeftAuxExpression(base, tok)
-        }
-        return false
-    }
-
-    private func IsLeftAuxExpression(expr: Expr, tok: TokenView): Bool {
-        if (expr.astKind == ASTKind.REF_EXPR || expr.astKind == ASTKind.PRIMITIVE_TYPE_EXPR) {
-            return true
-        }
-        if (expr.astKind == ASTKind.OPTIONAL_EXPR) {
-            if (let Some(optional) <- (expr as OptionalExpr)) {
-                return IsLeftAuxExpressionOption(optional.baseExpr, tok)
+    private func IsLeftAuxExpression(expr: Option<Expr>): Bool {
+        var current = expr
+        while (let Some(base) <- current) {
+            current = match (base) {
+                case optional: OptionalExpr => optional.baseExpr
+                case member: MemberAccess => member.baseExpr
+                case call: CallExpr => call.baseFunc
+                case subscript: SubscriptExpr => subscript.baseExpr
+                case _ => return base.astKind == ASTKind.REF_EXPR || base.astKind == ASTKind.PRIMITIVE_TYPE_EXPR
             }
-            return false
-        }
-        if (expr.astKind == ASTKind.MEMBER_ACCESS) {
-            if (let Some(member) <- (expr as MemberAccess)) {
-                return IsLeftAuxExpressionOption(member.baseExpr, tok)
-            }
-            return false
-        }
-        if (expr.astKind == ASTKind.CALL_EXPR) {
-            if (let Some(call) <- (expr as CallExpr)) {
-                return IsLeftAuxExpressionOption(call.baseFunc, tok)
-            }
-            return false
-        }
-        if (expr.astKind == ASTKind.SUBSCRIPT_EXPR) {
-            if (let Some(subscript) <- (expr as SubscriptExpr)) {
-                return IsLeftAuxExpressionOption(subscript.baseExpr, tok)
-            }
-            return false
         }
         return false
     }
@@ -952,10 +833,9 @@ extend Parser {
             ret.isBroken = true
             return ret
         }
-        ret.initializer = ParseExpr(ExprKind.LET_PATTERN)
-        if (let Some(expr) <- ret.initializer) {
-            ret.end = expr.end
-        }
+        let expr = ParseExpr(ExprKind.LET_PATTERN)
+        ret.initializer = expr
+        ret.end = expr.end
         return ret
     }
 
@@ -971,104 +851,66 @@ extend Parser {
             arg.withInout = true
             arg.inoutPos = lastView.Begin()
         }
-        arg.expr = ParseExpr(ExprKind.EXPR_IN_CALLSUFFIX)
-        if (let Some(expr) <- arg.expr) {
-            arg.end = expr.end
-        }
+        let expr = ParseExpr(ExprKind.EXPR_IN_CALLSUFFIX)
+        arg.expr = expr
+        arg.end = expr.end
         return arg
     }
 
-    func ParseIfAvailable(): IfAvailableExpr {
-        let _ = Skip(TokenKind.AT)
-        let begin = lastView.Begin()
-        let _ = Skip(TokenKind.IDENTIFIER)
+    private func SkipIfAvailableComma(expr: IfAvailableExpr): Bool {
+        if (Skip(TokenKind.COMMA)) { return true }
+        Next()
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character,
+            lastView.Begin(), "','", "'" + lastView.Value() + "'")
+        builder.AddMainHintArguments("','")
+        builder.Emit()
+        expr.EnableAttr(Attribute.IS_BROKEN)
+        expr.end = lastView.End()
+        ConsumeUntil(TokenKind.RPAREN)
+        return false
+    }
 
-        var bad = false
-        var lparenPos = INVALID_POSITION
-        var lparenSkipped = false
-        if (Skip(TokenKind.LPAREN)) {
-            lparenPos = lastView.Begin()
-            lparenSkipped = true
+    func ParseIfAvailable(): IfAvailableExpr {
+        Skip(TokenKind.AT)
+        let expr = IfAvailableExpr()
+        expr.begin = lastView.Begin()
+        Skip(TokenKind.IDENTIFIER)
+
+        let lparenPos: Option<Position> = if (Skip(TokenKind.LPAREN)) {
+            Some(lastView.Begin())
         } else {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookView.Begin(), "(", lookView.Value()).Emit()
-            bad = true
+            expr.EnableAttr(Attribute.IS_BROKEN)
+            None
         }
         let arg = ParseFuncArg()
+        expr.SetArg(arg)
         if (arg.name.Empty()) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_arg_no_name, lookView).Emit()
-            bad = true
+            expr.EnableAttr(Attribute.IS_BROKEN)
         }
-        if (!Skip(TokenKind.COMMA)) {
-            Next()
-            let firstCommaBuilder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character,
-                lastView.Begin(), "','", "'" + lastView.Value() + "'")
-            firstCommaBuilder.AddMainHintArguments("','")
-            firstCommaBuilder.Emit()
-            let missingFirstComma = IfAvailableExpr()
-            missingFirstComma.SetArg(arg)
-            missingFirstComma.begin = begin
-            missingFirstComma.EnableAttr(Attribute.IS_BROKEN)
-            missingFirstComma.end = lastView.End()
-            ConsumeUntil(TokenKind.RPAREN)
-            return missingFirstComma
-        }
-
-        let firstLambdaExpr = ParseExpr()
-        if (let Some(lambda) <- (firstLambdaExpr as LambdaExpr)) {
-            let _ = lambda
-        } else {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_not_lambda, firstLambdaExpr).Emit()
-            bad = true
-        }
-
-        if (!Skip(TokenKind.COMMA)) {
-            Next()
-            let secondCommaBuilder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character,
-                lastView.Begin(), "','", "'" + lastView.Value() + "'")
-            secondCommaBuilder.AddMainHintArguments("','")
-            secondCommaBuilder.Emit()
-            let missingSecondComma = IfAvailableExpr()
-            missingSecondComma.SetArg(arg)
-            if (let Some(lambda) <- (firstLambdaExpr as LambdaExpr)) {
-                missingSecondComma.SetLambda1(lambda)
+        for (index in 0..2) {
+            if (!SkipIfAvailableComma(expr)) { return expr }
+            let branch = ParseExpr()
+            if (let Some(lambda) <- (branch as LambdaExpr)) {
+                if (index == 0) { expr.SetLambda1(lambda) } else { expr.SetLambda2(lambda) }
+            } else {
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_not_lambda, branch).Emit()
+                expr.EnableAttr(Attribute.IS_BROKEN)
             }
-            missingSecondComma.begin = begin
-            missingSecondComma.EnableAttr(Attribute.IS_BROKEN)
-            missingSecondComma.end = lastView.End()
-            ConsumeUntil(TokenKind.RPAREN)
-            return missingSecondComma
         }
-        let secondLambdaExpr = ParseExpr()
-        if (let Some(lambda) <- (secondLambdaExpr as LambdaExpr)) {
-            let _ = lambda
-        } else {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_not_lambda, secondLambdaExpr).Emit()
-            bad = true
-        }
-        let parsedIfAvailable = IfAvailableExpr()
-        parsedIfAvailable.SetArg(arg)
-        if (let Some(lambda) <- (firstLambdaExpr as LambdaExpr)) {
-            parsedIfAvailable.SetLambda1(lambda)
-        }
-        if (let Some(lambda) <- (secondLambdaExpr as LambdaExpr)) {
-            parsedIfAvailable.SetLambda2(lambda)
-        }
-        parsedIfAvailable.begin = begin
         if (!Skip(TokenKind.RPAREN)) {
-            if (lparenSkipped) {
+            if (let Some(pos) <- lparenPos) {
                 let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter,
                     lookView.Begin(), "(")
                 builder.AddMainHintArguments(")")
-                builder.AddHint(lparenPos, arguments: ["("])
+                builder.AddHint(pos, arguments: ["("])
                 builder.Emit()
             }
-            bad = true
+            expr.EnableAttr(Attribute.IS_BROKEN)
         }
-        if (bad) {
-            parsedIfAvailable.EnableAttr(Attribute.IS_BROKEN)
-        }
-        parsedIfAvailable.end = lastView.End()
-        return parsedIfAvailable
+        expr.end = lastView.End()
+        return expr
     }
 
     func ParseUnsafeBlock(): Expr {
@@ -1101,8 +943,7 @@ extend Parser {
                     let toLambdaLen: Int64 = 3
                     if (chainedAST.size >= toLambdaLen &&
                         chainedAST[chainedAST.size - toLambdaLen].astKind == ASTKind.LAMBDA_EXPR) {
-                        let le = (chainedAST[chainedAST.size - toLambdaLen] as LambdaExpr).getOrThrow()
-                        resPos = le.begin
+                        resPos = chainedAST[chainedAST.size - toLambdaLen].begin
                     }
                     DiagExpectedRightDelimiter("{", resPos)
                     break
@@ -1192,9 +1033,7 @@ extend Parser {
                 expr.end = if (let Some(inputDecl) <- expr.invocation.decl) { inputDecl.end } else { lastView.End() }
             }
             return ParseExpr(INITIAL_DOT, expr: Some(ParseBaseExpr(expr, ExprKind.ALL)))
-        } else if (SeeingMacroCallDecl()) {
-            return ParseDeclWithModifiers(scopeKind)
-        } else if (CheckIfSeeingDecl(scopeKind)) {
+        } else if (SeeingMacroCallDecl() || CheckIfSeeingDecl(scopeKind)) {
             return ParseDeclWithModifiers(scopeKind)
         } else if (SeeingExpr()) {
             return ParseExpr()
@@ -1235,7 +1074,6 @@ extend Parser {
             TokenKind.PROP]) || SeeingImport()
     }
 
-    // C++: src/Parse/ParseAtom.cpp:404-409 ParserImpl::ConsumeUntilIfExprEnd.
     func ConsumeUntilIfExprEnd(): Unit {
         ConsumeUntil(TokenKind.LCURL)
         ConsumeUntil(TokenKind.RCURL)
@@ -1286,7 +1124,6 @@ extend Parser {
         return ret
     }
 
-    // C++: src/Parse/ParseAtom.cpp:455-469 ParserImpl::ParseElse.
     func ParseElse(ret: IfExpr): Unit {
         ret.hasElse = true
         ret.elsePos = lastView.Begin()
@@ -1356,7 +1193,6 @@ extend Parser {
         return ret
     }
 
-    // C++: src/Parse/ParseAtom.cpp:764-775 ParserImpl::ParsePatternsInCase.
     func ParsePatternsInCase(matchCase: MatchCase, matchExpr: MatchExpr): Unit {
         let first = ParsePattern()
         first.ctxExpr = matchExpr.selector
@@ -1369,7 +1205,6 @@ extend Parser {
         }
     }
 
-    // C++: src/Parse/ParseAtom.cpp:777-817 ParserImpl::ParseMatchCases.
     func ParseMatchCases(matchExpr: MatchExpr): Unit {
         let consumeTarget = { =>
             SeeingAny([TokenKind.CASE, TokenKind.RCURL, TokenKind.DOUBLE_ARROW]) ||
@@ -1467,13 +1302,11 @@ extend Parser {
     func ParseExprOrDeclsInMatchCase(): Block {
         let exprOrDecls = Block()
         exprOrDecls.begin = lookView.Begin()
-        var flag = false
         var hasSemi = false
         while (!SeeingAny([TokenKind.CASE, TokenKind.RCURL])) {
-            if (flag && !newlineSkipped && !hasSemi && !exprOrDecls.TestAttr(Attribute.HAS_BROKEN)) {
+            if (!exprOrDecls.body.isEmpty() && !newlineSkipped && !hasSemi && !exprOrDecls.TestAttr(Attribute.HAS_BROKEN)) {
                 DiagExpectSemiOrNewline()
             }
-            flag = true
             SkipBlank(TokenKind.SEMI)
             if (DetectPrematureEnd()) {
                 break
@@ -1520,13 +1353,9 @@ extend Parser {
         if (Skip(TokenKind.FINALLY)) {
             ret.finallyPos = lastView.Begin()
             ret.finallyBlock = ParseBlock(ScopeKind.FUNC_BODY)
-        } else {
-            // C++: src/Parse/ParseAtom.cpp:647-651 ParserImpl::ParseTryExpr.
-            if (ret.catchBlocks.isEmpty() && ret.handlers.isEmpty() && ret.resourceSpec.isEmpty() &&
-                !ret.hasBroken) {
-                DiagExpectedCatchOrHandleOrFinallyAfterTry(ret)
-                ret.hasBroken = true
-            }
+        } else if (ret.catchBlocks.isEmpty() && ret.handlers.isEmpty() && ret.resourceSpec.isEmpty() && !ret.hasBroken) {
+            DiagExpectedCatchOrHandleOrFinallyAfterTry(ret)
+            ret.hasBroken = true
         }
         if (let Some(finallyBlock) <- ret.finallyBlock) {
             ret.end = finallyBlock.end
@@ -1549,7 +1378,7 @@ extend Parser {
 
     func ParseTryWithResource(ret: TryExpr, scopeKind: ScopeKind): Unit {
         ret.lParen = ExpectView(TokenKind.LPAREN, "expected '(' after try").Begin()
-        let resourceNames = ArrayList<(String, Position)>()
+        let resourceNames = HashMap<String, Position>()
         do {
             if (lastView.kind == TokenKind.COMMA) {
                 ret.resourceSpecCommaPos.add(lastView.Begin())
@@ -1560,17 +1389,12 @@ extend Parser {
                 decl.isResourceVar = true
                 decl.identifier = ExpectIdentifierWithPos(decl)
                 decl.begin = lookView.Begin()
-                var duplicate: Option<(String, Position)> = None
-                for (nameAndPos in resourceNames) {
-                    if (nameAndPos[0] == decl.identifier.Val()) {
-                        duplicate = Some(nameAndPos)
-                        break
-                    }
-                }
-                if (let Some(previous) <- duplicate) {
-                    DiagRedefinedResourceName((decl.identifier.Val(), decl.identifier.Begin()), previous)
+                let name = decl.identifier.Val()
+                let pos = decl.identifier.Begin()
+                if (let Some(previous) <- resourceNames.get(name)) {
+                    DiagRedefinedResourceName((name, pos), (name, previous))
                 } else {
-                    resourceNames.add((decl.identifier.Val(), decl.identifier.Begin()))
+                    resourceNames.add(name, pos)
                 }
                 if (Skip(TokenKind.COLON)) {
                     decl.colonPos = lastView.Begin()
@@ -1689,6 +1513,7 @@ extend Parser {
     }
 
     func ParseCommandTypePattern(): Pattern {
+        let pattern = CommandTypePattern()
         if (Skip(TokenKind.WILDCARD)) {
             let wildcard = WildcardPattern(lastView.Begin())
             if (!Skip(TokenKind.COLON)) {
@@ -1696,30 +1521,14 @@ extend Parser {
                     ConvertToken(Peek())).Emit()
                 return InvalidPattern(wildcard.begin)
             }
-            let pattern = CommandTypePattern()
             pattern.pattern = wildcard
-            pattern.patternPos = wildcard.begin
-            pattern.colonPos = lastView.Begin()
             pattern.begin = wildcard.begin
-            do {
-                if (lastView.kind == TokenKind.BITOR) {
-                    pattern.bitOrPosVector.add(lastView.Begin())
-                }
-                pattern.types.add(ParseType())
-            } while (Skip(TokenKind.BITOR))
-            if (!pattern.types.isEmpty()) {
-                pattern.end = pattern.types[pattern.types.size - 1].end
-            }
-            return pattern
-        }
-        if (SeeingIdentifierLike()) {
+            pattern.colonPos = lastView.Begin()
+        } else if (SeeingIdentifierLike()) {
             let token = PeekView()
             let identifier = ParseIdentifierFromToken(token)
             Next()
-            let varPattern = VarPattern(identifier, false)
-            let pattern = CommandTypePattern()
-            pattern.pattern = varPattern
-            pattern.patternPos = token.Begin()
+            pattern.pattern = VarPattern(identifier, false)
             pattern.begin = token.Begin()
             if (Skip(TokenKind.COLON)) {
                 pattern.colonPos = lastView.Begin()
@@ -1728,21 +1537,22 @@ extend Parser {
                     ConvertToken(Peek())).Emit()
                 pattern.isBroken = true
             }
-            do {
-                if (lastView.kind == TokenKind.BITOR) {
-                    pattern.bitOrPosVector.add(lastView.Begin())
-                }
-                pattern.types.add(ParseType())
-            } while (Skip(TokenKind.BITOR))
-            if (!pattern.types.isEmpty()) {
-                pattern.end = pattern.types[pattern.types.size - 1].end
-            }
-            return pattern
+        } else {
+            let token = Peek()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_wildcard_or_effect_pattern, token, ConvertToken(token)).Emit()
+            Next()
+            return InvalidPattern(token.Begin())
         }
-        let token = Peek()
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_wildcard_or_effect_pattern, token, ConvertToken(token)).Emit()
-        Next()
-        return InvalidPattern(token.Begin())
+        pattern.patternPos = pattern.begin
+        do {
+            if (lastView.kind == TokenKind.BITOR) {
+                pattern.bitOrPosVector.add(lastView.Begin())
+            }
+            let ty = ParseType()
+            pattern.types.add(ty)
+            pattern.end = ty.end
+        } while (Skip(TokenKind.BITOR))
+        return pattern
     }
 
     func ParseWhileExpr(): WhileExpr {
@@ -1855,8 +1665,9 @@ extend Parser {
         }
         ret.rightParenPos = lastView.Begin()
         SkipBlank(TokenKind.NL)
-        ret.body = ParseBlock(ScopeKind.FUNC_BODY)
-        if (let Some(body) <- ret.body) { ret.end = body.end }
+        let body = ParseBlock(ScopeKind.FUNC_BODY)
+        ret.body = body
+        ret.end = body.end
         return ret
     }
 
@@ -1865,17 +1676,17 @@ extend Parser {
         let token = ExpectView(TokenKind.RETURN, "expected 'return'")
         ret.returnPos = token.Begin()
         ret.begin = token.Begin()
-        if ((SeeingDecl() && !SeeingContextualKeyword()) || AtTerminator() || Seeing(TokenKind.CASE) ||
+        let value: Expr = if ((SeeingDecl() && !SeeingContextualKeyword()) || AtTerminator() || Seeing(TokenKind.CASE) ||
             SeeingDoubleArrow()) {
             let unitLit = LitConstExpr(LitConstKind.UNIT, "()")
             unitLit.begin = lastView.End()
             unitLit.end = unitLit.begin
             unitLit.EnableAttr(Attribute.COMPILER_ADD)
-            ret.expr = unitLit
             if (Seeing(TokenKind.SEMI)) {
                 ret.hasSemi = true
                 ret.semiPos = PeekView().Begin()
             }
+            unitLit
         } else {
             if (newlineSkipped) {
                 let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_nl_warning, firstNLPosition)
@@ -1888,12 +1699,14 @@ extend Parser {
                     arguments: [lastNonNLView.Value(), tokenValue])
                 builder.Emit()
             }
-            ret.expr = ParseExpr()
-            if (ret.expr.getOrThrow().TestAttr(Attribute.IS_BROKEN)) {
+            let expr = ParseExpr()
+            if (expr.TestAttr(Attribute.IS_BROKEN)) {
                 ConsumeUntilAny([TokenKind.NL, TokenKind.SEMI])
             }
+            expr
         }
-        ret.end = ret.expr.getOrThrow().end
+        ret.expr = value
+        ret.end = value.end
         return ret
     }
 
@@ -1902,10 +1715,9 @@ extend Parser {
         let token = ExpectView(TokenKind.THROW, "expected 'throw'")
         ret.throwPos = token.Begin()
         ret.begin = token.Begin()
-        ret.expr = ParseExpr()
-        if (let Some(expr) <- ret.expr) {
-            ret.end = expr.end
-        }
+        let expr = ParseExpr()
+        ret.expr = expr
+        ret.end = expr.end
         return ret
     }
 
@@ -1914,8 +1726,9 @@ extend Parser {
         let token = ExpectView(TokenKind.PERFORM, "expected 'perform'")
         ret.performPos = token.Begin()
         ret.begin = token.Begin()
-        ret.expr = ParseExpr()
-        ret.end = if (let Some(expr) <- ret.expr) { expr.end } else { token.End() }
+        let expr = ParseExpr()
+        ret.expr = expr
+        ret.end = expr.end
         return ret
     }
 
@@ -1927,12 +1740,14 @@ extend Parser {
         ret.end = token.End()
         if (Skip(TokenKind.WITH)) {
             ret.withPos = lastView.Begin()
-            ret.withExpr = ParseExpr()
-            if (let Some(expr) <- ret.withExpr) { ret.end = expr.end }
+            let expr = ParseExpr()
+            ret.withExpr = expr
+            ret.end = expr.end
         } else if (Skip(TokenKind.THROWING)) {
             ret.throwingPos = lastView.Begin()
-            ret.throwingExpr = ParseExpr()
-            if (let Some(expr) <- ret.throwingExpr) { ret.end = expr.end }
+            let expr = ParseExpr()
+            ret.throwingExpr = expr
+            ret.end = expr.end
         }
         return ret
     }
@@ -1958,31 +1773,26 @@ extend Parser {
             }
             ret.rightParenPos = lastView.Begin()
         }
-        if (SeeingAnnotationLambdaExpr()) {
-            ret.task = ParseAnnotationLambdaExpr(true)
+        let task: Expr = if (SeeingAnnotationLambdaExpr()) {
+            ParseAnnotationLambdaExpr(true)
         } else if (Skip(TokenKind.LCURL)) {
-            ret.task = ParseLambdaExprWithTrailingClosure()
+            ParseLambdaExprWithTrailingClosure()
         } else {
             DiagExpectedExpression()
-            let invalid = InvalidExpr(PeekView().Begin())
-            ret.task = invalid
             ret.isBroken = true
+            InvalidExpr(PeekView().Begin())
         }
-        if (let Some(task) <- ret.task) {
-            if (task.astKind != ASTKind.LAMBDA_EXPR) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, firstTaskToken,
-                    ConvertToken(lookView)).Emit()
+        ret.task = task
+        ret.end = task.end
+        if (let Some(lambda) <- (task as LambdaExpr)) {
+            if (let Some(body) <- lambda.funcBody && !body.paramLists.isEmpty() && !body.paramLists[0].params.isEmpty()) {
+                DiagExpectedNoArgumentsInSpawn(body.paramLists[0].params, ret.begin)
                 ret.isBroken = true
             }
-            if (let Some(lambda) <- (task as LambdaExpr)) {
-                let body = lambda.funcBody.getOrThrow()
-                if (!body.paramLists[0].params.isEmpty()) {
-                    let params = body.paramLists[0].params
-                    DiagExpectedNoArgumentsInSpawn(params, ret.begin)
-                    ret.isBroken = true
-                }
-            }
-            ret.end = task.end
+        } else {
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, firstTaskToken,
+                ConvertToken(lookView)).Emit()
+            ret.isBroken = true
         }
         return ret
     }
@@ -2004,38 +1814,27 @@ extend Parser {
             ret.EnableAttr(Attribute.HAS_BROKEN)
         }
         ret.rightParenPos = lastView.Begin()
-        ret.body = ParseBlock(ScopeKind.FUNC_BODY)
-        if (let Some(body) <- ret.body) { ret.end = body.end }
+        let body = ParseBlock(ScopeKind.FUNC_BODY)
+        ret.body = body
+        ret.end = body.end
         return ret
     }
 
-    func ParseLambdaExprWithTrailingClosure(): LambdaExpr {
-        // C++: Parse/ParseAtom.cpp:1613-1621 ParserImpl::ParseLambdaExprWithTrailingClosure.
+    func ParseLambdaExprWithTrailingClosure(): LambdaExpr { return ParseLambdaExpr(true) }
+
+    func ParseLambdaExpr(): LambdaExpr { return ParseLambdaExpr(false) }
+
+    private func ParseLambdaExpr(isTailClosure: Bool): LambdaExpr {
         let ret = ParseBaseLambdaExpr()
         try (cs = ChainScope(this, ret)) {
-            let funcBody = ParseFuncBodyInLambdaExpr(true)
-            ret.funcBody = Some(funcBody)
+            let funcBody = ParseFuncBodyInLambdaExpr(isTailClosure)
+            ret.funcBody = funcBody
             ret.end = funcBody.end
-            let body = funcBody.body.getOrThrow()
-            body.leftCurlPos = ret.begin
+            if (let Some(body) <- funcBody.body) { body.leftCurlPos = ret.begin }
         }
         return ret
     }
 
-    func ParseLambdaExpr(): LambdaExpr {
-        // C++: Parse/ParseAtom.cpp:1566-1574 ParserImpl::ParseLambdaExpr.
-        let ret = ParseBaseLambdaExpr()
-        try (cs = ChainScope(this, ret)) {
-            let funcBody = ParseFuncBodyInLambdaExpr(false)
-            ret.funcBody = Some(funcBody)
-            ret.end = funcBody.end
-            let body = funcBody.body.getOrThrow()
-            body.leftCurlPos = ret.begin
-        }
-        return ret
-    }
-
-    // C++: Parse/ParseAtom.cpp:1492-1518 ParserImpl::ParseFuncParamListInLambdaExpr.
     private func ParseFuncParamListInLambdaExpr(): AstFuncParamList {
         let paramList = AstFuncParamList()
         try (cs = ChainScope(this, paramList)) {
@@ -2062,7 +1861,6 @@ extend Parser {
         return paramList
     }
 
-    // C++: Parse/ParseAtom.cpp:1520-1564 ParserImpl::ParseFuncBodyInLambdaExpr.
     func ParseFuncBodyInLambdaExpr(isTailClosure: Bool): AstFuncBody {
         let funcBody = AstFuncBody()
         try (cs = ChainScope(this, funcBody)) {
@@ -2080,16 +1878,16 @@ extend Parser {
                         SeeingCombinator(combinedDoubleArrow)
                 }, targetTokenConsumed: false)
                 if (!Skip(TokenKind.DOUBLE_ARROW)) {
-                    let _ = SkipCombinedDoubleArrow()
+                    SkipCombinedDoubleArrow()
                 }
             } else {
                 if (paramList.params.isEmpty() && !isTailClosure) {
                     let hasDoubleArrow = lastView.kind == TokenKind.DOUBLE_ARROW ||
                         Skip(TokenKind.DOUBLE_ARROW) || SkipCombinedDoubleArrow()
-                    let hasWildard = Seeing([TokenKind.WILDCARD, TokenKind.DOUBLE_ARROW]) ||
+                    let hasWildcard = Seeing([TokenKind.WILDCARD, TokenKind.DOUBLE_ARROW]) ||
                         Seeing([TokenKind.WILDCARD, TokenKind.COMMA]) ||
                         SeeingTokenAndCombinator(TokenKind.WILDCARD, combinedDoubleArrow)
-                    if (!hasDoubleArrow && !hasWildard) {
+                    if (!hasDoubleArrow && !hasWildcard) {
                         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_double_arrow_in_lambda, Peek(),
                             ConvertToken(Peek())).Emit()
                     }
@@ -2108,7 +1906,6 @@ extend Parser {
         return funcBody
     }
 
-    // C++: Parse/ParseAtom.cpp:1623-1640 ParserImpl::ParseBaseLambdaExpr.
     func ParseBaseLambdaExpr(): LambdaExpr {
         let ret = LambdaExpr()
         ret.begin = lastView.Begin()
@@ -2127,10 +1924,8 @@ extend Parser {
 
     func CheckCondition(expr: Expr): Bool {
         if (let Some(paren) <- (expr as ParenExpr)) {
-            if (let Some(child) <- paren.expr) {
-                return CheckCondition(child)
-            }
-            return false
+            let child = paren.expr ?? return false
+            return CheckCondition(child)
         }
         if (expr.astKind == ASTKind.LET_PATTERN_DESTRUCTOR) {
             return true
