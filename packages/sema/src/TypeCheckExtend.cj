@@ -1239,44 +1239,54 @@ extend TypeCheckerImpl {
     // C++ src/Sema/TypeCheckExtend.cpp:237-273 TypeCheckerImpl::CheckSpecializationExtendDupImstantation.
     func CheckSpecializationExtendDupImstantation(extendedDeclTy: Ty, compareExtend: ExtendDecl,
         beComparedDecl: InheritableDecl, instantMapping: TypeSubst, checkParent!: Bool = false): Unit {
+        let _ = checkParent
+        if (compareExtend.TestAttr(Attribute.IMPORTED)) {
+            return
+        }
+        var hasSpecializedArg = false
+        var mapIdx: Int64 = 0
+        while (mapIdx < instantMapping.entries.size) {
+            if (!(instantMapping.entries.ValueAt(mapIdx) is GenericsTy)) {
+                hasSpecializedArg = true
+                break
+            }
+            mapIdx++
+        }
+        if (!hasSpecializedArg) {
+            return
+        }
         let allSuperTys = HashSet<Ty>()
         for (inheritedType in beComparedDecl.inheritedTypes) {
             if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                if (checkParent) {
-                    typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
-                } else {
-                    typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
-                }
+                typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
             }
         }
         for (compareSuperInterface in compareExtend.inheritedTypes) {
+            if (compareSuperInterface.TestAttr(Attribute.IMPORTED)) {
+                continue
+            }
             let compareSuperInterfaceTy = compareSuperInterface.GetTy() ?? continue
-            let compareSuperTys = HashSet<Ty>()
-            typeManager.ForEachSuperTy(compareSuperInterfaceTy, {superTy: Ty => compareSuperTys.add(superTy); ()})
-            var reported = false
-            for (cmpTy in compareSuperTys) {
-                if (cmpTy.kind != TypeKind.TYPE_INTERFACE) {
+            if (compareSuperInterfaceTy.kind != TypeKind.TYPE_INTERFACE) {
+                continue
+            }
+            for (beComparedSuperInterfaceTy in allSuperTys) {
+                if (beComparedSuperInterfaceTy.kind != TypeKind.TYPE_INTERFACE ||
+                    !beComparedSuperInterfaceTy.HasGeneric()) {
                     continue
                 }
-                for (beComparedSuperInterfaceTy in allSuperTys) {
-                    if (beComparedSuperInterfaceTy.kind != TypeKind.TYPE_INTERFACE ||
-                        !beComparedSuperInterfaceTy.HasGeneric()) {
-                        continue
-                    }
-                    let instantTy = typeManager.GetInstantiatedTy(beComparedSuperInterfaceTy, instantMapping)
-                    if (!(instantTy == cmpTy)) {
-                        continue
-                    }
-                    let builder = DiagnoseRefactor(diag.getOrThrow(),
-                        BasicDiagKindRefactor.sema_extend_duplicate_interface, compareSuperInterface,
-                        arguments: [cmpTy.String(), extendedDeclTy.String()])
+                let instantTy = typeManager.GetInstantiatedTy(beComparedSuperInterfaceTy, instantMapping)
+                if (!(instantTy == compareSuperInterfaceTy)) {
+                    continue
+                }
+                let builder = DiagnoseRefactor(diag.getOrThrow(),
+                    BasicDiagKindRefactor.sema_extend_duplicate_interface, compareSuperInterface,
+                    arguments: [compareSuperInterfaceTy.String(), extendedDeclTy.String()])
+                if (!beComparedDecl.begin.IsZero()) {
                     builder.AddNote(MakeRange(beComparedDecl.begin, beComparedDecl.end),
                         "it may be an instantiated version of the following declaration")
-                    builder.Emit()
-                    reported = true
-                    break
                 }
-                if (reported) { break }
+                builder.Emit()
+                break
             }
         }
     }
@@ -1284,6 +1294,9 @@ extend TypeCheckerImpl {
     // C++ src/Sema/TypeCheckExtend.cpp:195-235 TypeCheckerImpl::CheckSpecializationExtend.
     func CheckSpecializationExtend(extendedDecl: InheritableDecl, extendDecl: ExtendDecl,
         otherExtendDecls: ArrayList<ExtendDecl>): Unit {
+        if (extendDecl.TestAttr(Attribute.IMPORTED)) {
+            return
+        }
         if (let Some(extendedDeclTyValue) <- extendedDecl.GetTy()) {
             if (!extendedDeclTyValue.HasGeneric()) {
                 return
@@ -1295,6 +1308,9 @@ extend TypeCheckerImpl {
         CheckSpecializationExtendDupImstantation(
             extendedDeclTy, extendDecl, extendedDecl, orig2specMapping, checkParent: true)
         for (otherExtendDecl in otherExtendDecls) {
+            if (refEq(otherExtendDecl, extendDecl)) {
+                continue
+            }
             if (let None <- otherExtendDecl.GetTy()) {
                 continue
             }

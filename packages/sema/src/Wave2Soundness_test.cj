@@ -1,7 +1,7 @@
 package cjcj::sema
 
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, Position}
+import cjcj::basic.{DiagnosticEngine, Position, SourceManager}
 import cjcj::utils.FloatFormat
 import std.collection.ArrayList
 import std.unittest.*
@@ -391,5 +391,106 @@ class Wave2SoundnessTest {
 
         @Expect(tm.IsExtendInheritRelation(genExt, specExt)[0], true)
         @Expect(tm.IsExtendInheritRelation(specExt, genExt)[0], true)
+    }
+
+    @TestCase
+    func specializationExtendDuplicateCheckGuardsSelfImportedAndNonSpecialized(): Unit {
+        let tm = TypeManager()
+        let sm = SourceManager()
+        let fileId = sm.AddSource("spec_extend.cj", "extend Box<Int64> <: I<Int64> {}\n")
+        let diag = DiagnosticEngine()
+        diag.SetSourceManager(sm)
+        let checker = TypeCheckerImpl(typeManager: tm, diag: diag)
+
+        // Box<T>, interface I<X>, interface J<Y> <: I<Y>
+        let boxDecl = StructDecl()
+        boxDecl.identifier = SrcIdentifier("Box")
+        boxDecl.begin = Position(fileId, 1, 1); boxDecl.end = Position(fileId, 1, 4)
+        let gpBox = GenericParamDecl(); gpBox.identifier = SrcIdentifier("T")
+        let boxParamTy = tm.GetGenericsTy(gpBox); gpBox.SetTy(boxParamTy)
+        let boxGen = Generic(); boxGen.typeParameters.add(gpBox)
+        boxDecl.generic = Some(boxGen)
+        let boxTy = tm.GetStructTy(boxDecl, [boxParamTy])
+        boxDecl.SetTy(boxTy)
+
+        let iDecl = InterfaceDecl(); iDecl.identifier = SrcIdentifier("I")
+        let gpI = GenericParamDecl(); gpI.identifier = SrcIdentifier("X")
+        let iParamTy = tm.GetGenericsTy(gpI); gpI.SetTy(iParamTy)
+        let iGen = Generic(); iGen.typeParameters.add(gpI)
+        iDecl.generic = Some(iGen)
+        iDecl.SetTy(tm.GetInterfaceTy(iDecl, [iParamTy]))
+
+        let jDecl = InterfaceDecl(); jDecl.identifier = SrcIdentifier("J")
+        let gpJ = GenericParamDecl(); gpJ.identifier = SrcIdentifier("Y")
+        let jParamTy = tm.GetGenericsTy(gpJ); gpJ.SetTy(jParamTy)
+        let jGen = Generic(); jGen.typeParameters.add(gpJ)
+        jDecl.generic = Some(jGen)
+        let jSuperRef = RefType(); jSuperRef.SetTy(tm.GetInterfaceTy(iDecl, [jParamTy]))
+        jDecl.inheritedTypes.add(jSuperRef)
+        jDecl.SetTy(tm.GetInterfaceTy(jDecl, [jParamTy]))
+
+        func makeGenericExtend(iface: InterfaceDecl, imported: Bool): ExtendDecl {
+            let ext = ExtendDecl()
+            ext.begin = Position(fileId, 1, 1); ext.end = Position(fileId, 1, 7)
+            let gp = GenericParamDecl(); gp.identifier = SrcIdentifier("E")
+            let pTy = tm.GetGenericsTy(gp); gp.SetTy(pTy)
+            let gen = Generic(); gen.typeParameters.add(gp)
+            ext.generic = Some(gen)
+            let extTy = tm.GetStructTy(boxDecl, [pTy])
+            let extTypeNode = RefType(); extTypeNode.SetTy(extTy)
+            ext.extendedType = Some(extTypeNode)
+            ext.SetTy(extTy)
+            let inh = RefType(); inh.SetTy(tm.GetInterfaceTy(iface, [pTy]))
+            inh.begin = Position(fileId, 1, 10); inh.end = Position(fileId, 1, 15)
+            if (imported) {
+                ext.EnableAttr(Attribute.IMPORTED)
+                inh.EnableAttr(Attribute.IMPORTED)
+            }
+            ext.inheritedTypes.add(inh)
+            return ext
+        }
+
+        // 1) Generic extend must NOT conflict with itself (e.g., extend<T> Array<T> <: Collection<T>).
+        let selfExt = makeGenericExtend(iDecl, false)
+        let selfList = ArrayList<ExtendDecl>([selfExt])
+        checker.CheckSpecializationExtend(boxDecl, selfExt, selfList)
+        @Expect(diag.GetErrorCount(), 0u64)
+
+        // 2) Imported generic extend must NOT emit any error (even against another extend).
+        let importedGenJ = makeGenericExtend(jDecl, true)
+        let importedSpecI = ExtendDecl()
+        importedSpecI.begin = Position(fileId, 1, 1); importedSpecI.end = Position(fileId, 1, 7)
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boxIntTy = tm.GetStructTy(boxDecl, [intTy])
+        let importedSpecType = RefType(); importedSpecType.SetTy(boxIntTy)
+        importedSpecI.extendedType = Some(importedSpecType)
+        importedSpecI.SetTy(boxIntTy)
+        importedSpecI.EnableAttr(Attribute.IMPORTED)
+        let importedSpecInh = RefType(); importedSpecInh.SetTy(tm.GetInterfaceTy(iDecl, [intTy]))
+        importedSpecInh.begin = Position(fileId, 1, 10); importedSpecInh.end = Position(fileId, 1, 15)
+        importedSpecInh.EnableAttr(Attribute.IMPORTED)
+        importedSpecI.inheritedTypes.add(importedSpecInh)
+        checker.CheckSpecializationExtend(boxDecl, importedSpecI, ArrayList<ExtendDecl>([importedGenJ, importedSpecI]))
+        @Expect(diag.GetErrorCount(), 0u64)
+
+        // 3) Non-specialized sub-interface extend (extend<T> Box<T> <: I<T> + extend<U> Box<U> <: J<U>) is ALLOWED.
+        let genExtI = makeGenericExtend(iDecl, false)
+        let genExtJ = makeGenericExtend(jDecl, false)
+        let nonSpecList = ArrayList<ExtendDecl>([genExtI, genExtJ])
+        checker.CheckSpecializationExtend(boxDecl, genExtI, nonSpecList)
+        checker.CheckSpecializationExtend(boxDecl, genExtJ, nonSpecList)
+        @Expect(diag.GetErrorCount(), 0u64)
+
+        // 4) True duplicate specialization: extend<T> Box<T> <: J<T> (J <: I) + local extend Box<Int64> <: I<Int64> MUST error!
+        let localSpecI = ExtendDecl()
+        localSpecI.begin = Position(fileId, 1, 1); localSpecI.end = Position(fileId, 1, 7)
+        let localSpecType = RefType(); localSpecType.SetTy(boxIntTy)
+        localSpecI.extendedType = Some(localSpecType)
+        localSpecI.SetTy(boxIntTy)
+        let localSpecInh = RefType(); localSpecInh.SetTy(tm.GetInterfaceTy(iDecl, [intTy]))
+        localSpecInh.begin = Position(fileId, 1, 22); localSpecInh.end = Position(fileId, 1, 30)
+        localSpecI.inheritedTypes.add(localSpecInh)
+        checker.CheckSpecializationExtend(boxDecl, localSpecI, ArrayList<ExtendDecl>([importedGenJ, localSpecI]))
+        @Expect(diag.GetErrorCount(), 1u64)
     }
 }
