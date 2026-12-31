@@ -140,6 +140,16 @@ extend Parser {
                     if (param.identifier.Val() == "...") {
                         list.hasVariableLenArg = true
                         list.variadicArgIndex = UInt64(list.params.size)
+                        // An ellipsis is a complete parameter. Recover a stray
+                        // name and type here so the return type stays attached.
+                        if (Seeing(TokenKind.IDENTIFIER)) {
+                            let token = Peek()
+                            let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character,
+                                token, "')'", ConvertToken(token))
+                            builder.AddMainHintArguments("')'")
+                            builder.Emit()
+                            param.EnableAttr(Attribute.IS_BROKEN)
+                        }
                     }
                     list.params.add(param)
                     if (param.TestAttr(Attribute.IS_BROKEN)) {

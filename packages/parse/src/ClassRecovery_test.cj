@@ -8,6 +8,23 @@ import cjcj::basic.{DiagCategory, DiagKindRefactor}
 @Test
 class ParserTestClassRecovery {
     @TestCase
+    func namedEllipsisPreservesReturnTypeAndNextMember(): Unit {
+        let diag = DiagnosticEngine()
+        let code = "class H {\nfunc f(...x: Int64): Unit\nfunc after(): Unit {}\n}"
+        let file = Parser(code, diag, SourceManager()).ParseTopLevel()
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.PARSE)
+        @Assert(errors.size, 2)
+        @Expect(errors.any({ d => d.rKind == DiagKindRefactor.parse_expected_character }))
+        @Expect(errors.any({ d => d.rKind == DiagKindRefactor.parse_variable_length_parameter_only_in_the_foreign_function }))
+        let members = (file.decls[0] as ClassDecl).getOrThrow().body.getOrThrow().decls
+        @Assert(members.size, 2)
+        let broken = (members[0] as FuncDecl).getOrThrow()
+        @Expect(broken.TestAttr(Attribute.IS_BROKEN))
+        @Expect(broken.funcBody.getOrThrow().retType.isSome())
+        @Expect(members[1].identifier.Val(), "after")
+    }
+
+    @TestCase
     func invalidInheritanceSeparator(): Unit {
         let headers = [
             "class C <: I1, I2", "class C <: I1, I2, I3", "class C <: I1 I2",
