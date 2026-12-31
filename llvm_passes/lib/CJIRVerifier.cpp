@@ -624,10 +624,8 @@ public:
   }
 
   uint64_t getObjectHeaderSize() const {
-    // Wasm reserves eight bytes even with a four-byte TypeInfo pointer
-    // (CJW_OBJECT_HEADER_SIZE).
-    return Triple(M.getTargetTriple()).isWasm() ? ObjectHeadSize
-                                                : DL.getPointerSize();
+    // Every target reserves eight bytes, even with a four-byte TypeInfo pointer.
+    return ObjectHeadSize;
   }
 
   bool isObjectTypeInfoLoad(const Value *V, const IntrinsicInst *Allocation) {
@@ -1940,7 +1938,7 @@ private:
   }
 
   // The heap payload starts one object header past its AS1 object base. The
-  // header is one pointer slot on native targets and two on Wasm32.
+  // header is one pointer slot on 64-bit targets and two on 32-bit targets.
   Value *getObjectBeforeHeader(Value *Payload) {
     auto *GEP = dyn_cast_or_null<GEPOperator>(Payload);
     if (!GEP || GEP->getPointerAddressSpace() != 1 ||

@@ -48,7 +48,6 @@
 #include "llvm/Transforms/Scalar.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
-#include "llvm/Transforms/Utils/Local.h"
 #include <cstdint>
 
 using namespace llvm;
@@ -67,15 +66,6 @@ Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
     if (auto *VecTy = dyn_cast<VectorType>(Ty))
       return DL.getABITypeAlign(VecTy->getElementType());
     return DL.getABITypeAlign(Ty);
-  };
-  auto OperandAlign = [&DL, CI](Value *Ptr) {
-    APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
-    const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
-        DL, Off, /*AllowNonInbounds=*/true);
-    if (const auto *AI = dyn_cast<AllocaInst>(Base))
-      return commonAlignment(AI->getAlign(),
-                             static_cast<uint64_t>(Off.getSExtValue()));
-    return getKnownAlignment(Ptr, DL, CI);
   };
   Instruction *NewInst = nullptr;
   switch (CI->getIntrinsicID()) {
@@ -100,8 +90,8 @@ Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
   case Intrinsic::cj_gcread_static_struct: {
     Value *Dst = cangjie::getDest(CI);
     Value *Src = cangjie::getSource(CI);
-    NewInst = Builder.CreateMemCpy(Dst, OperandAlign(Dst),
-                                   Src, OperandAlign(Src),
+    NewInst = Builder.CreateMemCpy(Dst, getBarrierCopyAlign(Dst, CI), Src,
+                                   getBarrierCopyAlign(Src, CI),
                                    cangjie::getSize(CI));
     break;
   }
@@ -110,8 +100,7 @@ Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
     Value *Dst = CI->getArgOperand(cangjie::ArrayCopy::DstPtr);
     Value *Src = CI->getArgOperand(cangjie::ArrayCopy::SrcPtr);
     NewInst = Builder.CreateMemMove(
-        Dst, OperandAlign(Dst),
-        Src, OperandAlign(Src),
+        Dst, getBarrierCopyAlign(Dst, CI), Src, getBarrierCopyAlign(Src, CI),
         CI->getArgOperand(cangjie::ArrayCopy::Size));
     break;
   }

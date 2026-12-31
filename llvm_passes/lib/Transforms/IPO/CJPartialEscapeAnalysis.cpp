@@ -975,27 +975,6 @@ private:
     }
   }
 
-  // Alignment that may be promised for a struct/array copy operand. On 64-bit
-  // native targets the 8-byte header makes 8 the existing contract. On wasm32
-  // the payload starts at byte 8 and the array elements at byte 16. Derive
-  // alignment from the constant offset to the stack object, or else
-  // from what is known about the pointer (byte-sized fields may be at any
-  // offset).
-  Align getAccessAlign(Value *Ptr, Instruction &CxtI) {
-    const DataLayout &DL = M->getDataLayout();
-    if (!isWasmModule(*M)) {
-      return Align(alignEight);
-    }
-    APInt Off(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
-    const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
-        DL, Off, /*AllowNonInbounds=*/true);
-    if (const auto *AI = dyn_cast<AllocaInst>(Base)) {
-      return commonAlignment(AI->getAlign(),
-                             static_cast<uint64_t>(Off.getSExtValue()));
-    }
-    return getKnownAlignment(Ptr, DL, &CxtI);
-  }
-
   bool canReplaceBarrierCall(CallInst &CI, unsigned Arg) {
     Value *Val = findMemoryBasePointer(CI.getArgOperand(Arg));
     if (isa<PHINode>(Val) || isa<SelectInst>(Val)) {
@@ -1054,8 +1033,8 @@ private:
         // 2: value operands number
         // 3: size info
         NewInst = Builder.CreateMemCpy(
-            CI.getArgOperand(1), getAccessAlign(CI.getArgOperand(1), CI),
-            CI.getArgOperand(2), getAccessAlign(CI.getArgOperand(2), CI),
+            CI.getArgOperand(1), getBarrierCopyAlign(CI.getArgOperand(1), &CI),
+            CI.getArgOperand(2), getBarrierCopyAlign(CI.getArgOperand(2), &CI),
             CI.getArgOperand(3));
         break;
       case Intrinsic::cj_gcread_struct:
@@ -1066,8 +1045,8 @@ private:
         // 2: value operands number
         // 3: size info
         NewInst = Builder.CreateMemCpy(
-            CI.getArgOperand(0), getAccessAlign(CI.getArgOperand(0), CI),
-            CI.getArgOperand(2), getAccessAlign(CI.getArgOperand(2), CI),
+            CI.getArgOperand(0), getBarrierCopyAlign(CI.getArgOperand(0), &CI),
+            CI.getArgOperand(2), getBarrierCopyAlign(CI.getArgOperand(2), &CI),
             CI.getArgOperand(3));
         break;
       case Intrinsic::cj_array_copy_ref:
@@ -1079,8 +1058,8 @@ private:
           return;
         }
         NewInst = Builder.CreateMemMove(
-            CI.getArgOperand(1), getAccessAlign(CI.getArgOperand(1), CI),
-            CI.getArgOperand(3), getAccessAlign(CI.getArgOperand(3), CI),
+            CI.getArgOperand(1), getBarrierCopyAlign(CI.getArgOperand(1), &CI),
+            CI.getArgOperand(3), getBarrierCopyAlign(CI.getArgOperand(3), &CI),
             CI.getArgOperand(4));
         break;
       }

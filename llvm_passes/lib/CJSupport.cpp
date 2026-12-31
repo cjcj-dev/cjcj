@@ -8,6 +8,8 @@
 #include "llvm/IR/Module.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/Utils/Local.h"
 using namespace llvm;
 
 bool llvm::isHandledGCPointerType(Type *T) { return isGCPointerType(T) || (T->isStructTy() && containsGCPtrType(T)); }
@@ -25,6 +27,25 @@ bool llvm::isMemoryContainsGCPtrType(Type *) {
   // from site metadata by CJGCLiveAnalysis before this query is needed.
   return false;
 }
+
+Align llvm::getBarrierCopyAlign(Value *Ptr, const Instruction *CxtI) {
+  const Module &M = *CxtI->getModule();
+  const DataLayout &DL = M.getDataLayout();
+  // The struct and array barriers copy reference-carrying aggregates. With
+  // 8-byte references those are 8-byte aligned.
+  if (!Triple(M.getTargetTriple()).isWasm() && DL.getPointerSize(1) >= 8)
+    return Align(8);
+  // A 32-bit aggregate can be aligned to 4 bytes or less, and a field can sit at
+  // any multiple of that. Promise only what the pointer itself proves.
+  APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
+  const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
+      DL, Offset, /*AllowNonInbounds=*/true);
+  if (const auto *AI = dyn_cast<AllocaInst>(Base))
+    return commonAlignment(AI->getAlign(),
+                           static_cast<uint64_t>(Offset.getSExtValue()));
+  return getKnownAlignment(Ptr, DL, CxtI);
+}
+
 Value *llvm::findMemoryBasePointer(Value *V) {
   Value *Cur = V;
   for (;;) {

@@ -2127,10 +2127,10 @@ private:
     const Triple TT(CI->getModule()->getTargetTriple());
     // The object header takes 8 bytes on every target. A 32-bit TypeInfo
     // pointer is followed by an i32 word, so the payload stays @8 where the
-    // generic read/write/assign entries expect it. Wasm32 slots also keep the
-    // 8-byte object alignment and, like heap objects, a zero header word.
-    const bool IsWasm = TT.isWasm();
-    const bool IsWasm32 = IsWasm && TT.isArch32Bit();
+    // generic read/write/assign entries expect it. Every slot keeps the 8-byte
+    // object alignment, which a 32-bit layout does not imply. Wasm32 slots also
+    // have, like heap objects, a zero header word.
+    const bool IsWasm32 = TT.isWasm() && TT.isArch32Bit();
     if (isPrimitiveTypeInfo(GV)) {
       SmallVector<Type *> ElemTypes;
       ElemTypes.push_back(TIPtrTy);
@@ -2138,8 +2138,7 @@ private:
         ElemTypes.push_back(IRB.getInt32Ty());
       ElemTypes.push_back(IRB.getInt64Ty());
       AI = IRB.CreateAlloca(StructType::get(C, ElemTypes));
-      if (IsWasm)
-        AI->setAlignment(Align(8));
+      AI->setAlignment(std::max(AI->getAlign(), Align(ObjectHeadSize)));
       Value *BC = IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0));
       Value *GVExpr = ConstantExpr::getBitCast(GV, PointerType::get(IRB.getContext(), 0));
       IRB.SetInsertPoint(CI);
@@ -2157,8 +2156,7 @@ private:
       ElemTypes.push_back(ST);
       StructType *AllocaTy = StructType::get(C, ElemTypes);
       AI = IRB.CreateAlloca(AllocaTy);
-      if (IsWasm)
-        AI->setAlignment(Align(8));
+      AI->setAlignment(std::max(AI->getAlign(), Align(ObjectHeadSize)));
       Value *BC = IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0));
       Value *GVExpr = ConstantExpr::getBitCast(GV, PointerType::get(IRB.getContext(), 0));
       IRB.CreateStore(GVExpr, BC);
@@ -2186,7 +2184,7 @@ private:
             IRB.getInt8Ty(),
             IRB.CreateBitCast(AI, PointerType::get(IRB.getContext(), 0)),
             {IRB.getInt32(HeaderSize)});
-        Align PayloadAlign = commonAlignment(Align(8), HeaderSize);
+        Align PayloadAlign = commonAlignment(AI->getAlign(), HeaderSize);
         // A merged box can be a stack root before the allocation site executes.
         // Keep the allocation-site reset as well when the payload is not
         // immediately overwritten: loops reuse the same slot.
