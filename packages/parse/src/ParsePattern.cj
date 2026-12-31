@@ -1,9 +1,7 @@
 package cjcj::parse
 
 import std.collection.*
-import cjcj::ast.MemberAccess as AstMemberAccess
-import cjcj::ast.RefExpr as AstRefExpr
-import cjcj::utils.CJC_ASSERT
+import cjcj::ast.NameReferenceExpr
 
 extend Parser {
     public func ParsePattern(): Pattern {
@@ -40,19 +38,15 @@ extend Parser {
     func ParseConstPattern(): ConstPattern {
         let constPat = ConstPattern()
         constPat.begin = PeekView().Begin()
-        constPat.literal = if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
+        let literal = if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
             ParseSplitUnitLiteral()
         } else if (Seeing(TokenKind.SUB)) {
             ParseNegativeLiteral()
         } else {
             ParseLitConst()
         }
-        if (let Some(expr) <- constPat.literal) {
-            constPat.end = expr.end
-        } else {
-            constPat.end = constPat.begin
-            constPat.isBroken = true
-        }
+        constPat.literal = literal
+        constPat.end = literal.end
         return constPat
     }
 
@@ -66,9 +60,10 @@ extend Parser {
         let typePat = TypePattern()
         typePat.pattern = WildcardPattern(begin)
         typePat.colonPos = lastView.Begin()
-        typePat.typeNode = ParseType()
+        let ty = ParseType()
+        typePat.typeNode = ty
         typePat.begin = begin
-        typePat.end = if (let Some(ty) <- typePat.typeNode) { ty.end } else { begin + 1 }
+        typePat.end = ty.end
         return typePat
     }
 
@@ -85,9 +80,10 @@ extend Parser {
             let typedPat = TypePattern()
             typedPat.colonPos = lastView.Begin()
             typedPat.pattern = VarPattern(identifier, isVar)
-            typedPat.typeNode = ParseType()
+            let ty = ParseType()
+            typedPat.typeNode = ty
             typedPat.begin = begin
-            typedPat.end = if (let Some(ty) <- typedPat.typeNode) { ty.end } else { identifier.End() }
+            typedPat.end = ty.end
             return typedPat
         }
         if (inDecl) {
@@ -103,7 +99,7 @@ extend Parser {
         isVar: Bool
     ): VarPattern {
         let ret = VarPattern(identifier, nodePos: begin)
-        let decl = ret.varDecl.getOrThrow()
+        let decl = ret.varDecl ?? throw IllegalStateException("Variable pattern requires a declaration")
         decl.isVar = isVar
         for (it in attributes) {
             ret.EnableAttr(it)
@@ -129,62 +125,35 @@ extend Parser {
             constructor = member
         }
         enumPat.constructor = Some(constructor)
-        CheckTypeArgumentsInEnumPattern(enumPat)
+        CheckTypeArgumentsInEnumPattern(constructor)
         enumPat.begin = constructor.begin
         enumPat.end = constructor.end
         if (Seeing(TokenKind.LPAREN)) {
             let tuplePattern = ParseTuplePattern(true, attributes, isVar, inDecl)
             enumPat.leftParenPos = tuplePattern.leftParenPos
             enumPat.rightParenPos = tuplePattern.rightParenPos
-            for (pattern in tuplePattern.patterns) {
-                enumPat.patterns.add(pattern)
-            }
-            for (commaPos in tuplePattern.commaPosVector) {
-                enumPat.commaPosVector.add(commaPos)
-            }
+            enumPat.patterns.add(all: tuplePattern.patterns)
+            enumPat.commaPosVector.add(all: tuplePattern.commaPosVector)
             enumPat.end = tuplePattern.end
         }
         return enumPat
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParsePattern.cpp:152-186
-    private func CheckTypeArgumentsInEnumPattern(enumPattern: EnumPattern): Unit {
-        let constructor = enumPattern.constructor.getOrThrow()
-        if (constructor.IsInvalid()) {
-            return
-        }
-        if (let Some(refExpr) <- (constructor as AstRefExpr)) {
-            if (!refExpr.typeArguments.isEmpty()) {
+    private func CheckTypeArgumentsInEnumPattern(constructor: Expr): Unit {
+        if (constructor.IsInvalid()) { return }
+        // In pkg.Enum<T>.Case, only the immediate qualifier may have type arguments.
+        var expr = constructor
+        var depth: Int64 = 0
+        while (let Some(name) <- (expr as NameReferenceExpr)) {
+            if (depth != 1 && name.HasNonEmptyTypeArguments()) {
                 let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_declaration_in_scope,
-                    refExpr.leftAnglePos, "'<'", "enum pattern")
+                    name.leftAnglePos, "'<'", "enum pattern")
                 builder.AddMainHintArguments("'<'")
                 builder.Emit()
             }
-        } else {
-            CJC_ASSERT(constructor.astKind == ASTKind.MEMBER_ACCESS)
-            let constructorMember = (constructor as AstMemberAccess).getOrThrow()
-            let constructorBase = constructorMember.baseExpr.getOrThrow()
-            var expr = constructor
-            while (expr.astKind == ASTKind.MEMBER_ACCESS) {
-                let memberAccess = (expr as AstMemberAccess).getOrThrow()
-                if (!memberAccess.typeArguments.isEmpty() && expr != constructorBase) {
-                    let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_declaration_in_scope,
-                        memberAccess.leftAnglePos, "'<'", "enum pattern")
-                    builder.AddMainHintArguments("'<'")
-                    builder.Emit()
-                }
-                expr = memberAccess.baseExpr.getOrThrow()
-            }
-            CJC_ASSERT(expr.astKind == ASTKind.REF_EXPR)
-            if (expr != constructorBase) {
-                let refExpr = (expr as AstRefExpr).getOrThrow()
-                if (!refExpr.typeArguments.isEmpty()) {
-                    let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_declaration_in_scope,
-                        refExpr.leftAnglePos, "'<'", "enum pattern")
-                    builder.AddMainHintArguments("'<'")
-                    builder.Emit()
-                }
-            }
+            let member = (name as MemberAccess) ?? break
+            expr = member.baseExpr ?? break
+            depth++
         }
     }
 
@@ -215,10 +184,8 @@ extend Parser {
                 if (!hasBrokenChild) {
                     DiagExpectedRightDelimiter("(", tuple.begin)
                 }
-                tuple.rightParenPos = lastView.Begin()
-            } else {
-                tuple.rightParenPos = lastView.Begin()
             }
+            tuple.rightParenPos = lastView.Begin()
             tuple.rightBracePos = tuple.rightParenPos
             tuple.end = lastView.End()
             if (!isEnumPatternParams && tuple.patterns.size == 1) {
