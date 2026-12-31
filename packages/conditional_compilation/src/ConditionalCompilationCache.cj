@@ -3,8 +3,10 @@ package cjcj::conditional_compilation
 import cjcj::ast.*
 
 private func AppendCacheField(key: StringBuilder, field: String): Unit {
+    // String.size counts UTF-8 bytes, including embedded NULs.
+    key.append(field.size.toString())
+    key.append(":")
     key.append(field)
-    key.append(String.fromUtf8([0u8]))
 }
 
 private func AppendEnumCacheField(key: StringBuilder, value: Int64): Unit {
@@ -26,11 +28,9 @@ private func AppendEnumCacheField(key: StringBuilder, value: LitConstKind): Unit
 
 func MakeJudgeConditionCacheKey(condition: String, op: TokenKind, right: String): String {
     let key = StringBuilder()
-    key.append(condition)
-    key.append(String.fromUtf8([0u8]))
-    key.append(String.fromUtf8([UInt8(TokenKindIndex(op))]))
-    key.append(String.fromUtf8([0u8]))
-    key.append(right)
+    AppendCacheField(key, condition)
+    AppendEnumCacheField(key, op)
+    AppendCacheField(key, right)
     return key.toString()
 }
 

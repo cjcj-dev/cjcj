@@ -459,11 +459,11 @@ public class ConditionalCompilation {
     public func HandleFileConditionalCompilation(file: File): Unit {
         let pred = { node: Node =>
             if (let Some(decl) <- DynamicCast<Decl>(node)) {
-                return EvalNodeCondition(decl)
+                return EvalNodeCondition(decl.annotations)
             } else if (let Some(importSpec) <- DynamicCast<ImportSpec>(node)) {
-                return EvalNodeCondition(importSpec)
+                return EvalNodeCondition(importSpec.annotations)
             } else if (let Some(macroExpr) <- DynamicCast<MacroExpandExpr>(node)) {
-                return EvalNodeCondition(macroExpr)
+                return EvalNodeCondition(macroExpr.annotations)
             }
             return true
         }
@@ -508,61 +508,34 @@ public class ConditionalCompilation {
         Walker(file, visitPre: action).Walk()
     }
 
-    private func EvalNodeCondition(node: Decl): Bool {
-        let evalResult = ArrayList<Bool>()
-        evalResult.add(true)
-        UtilsEraseIf<Annotation>(node.annotations, { anno: Annotation =>
-            if (anno.kind != AstAnnotationKind.WHEN) {
-                return false
+    private func EvalNodeCondition(annotations: ArrayList<Annotation>): Bool {
+        var first: Option<Annotation> = None
+        var keep = true
+        for (anno in annotations where anno.kind == AstAnnotationKind.WHEN) {
+            if (let Some(previous) <- first) {
+                // Stacked @When is illegal. ParseAnnotations marks duplicates it already diagnosed.
+                if (!anno.isBroken) {
+                    let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.parse_duplicated_annotation,
+                        anno.begin, "@When")
+                    if (!previous.begin.IsZero()) { builder.AddHint(previous.begin) }
+                    builder.Emit()
+                }
+                keep = false
+            } else {
+                first = anno
             }
             if (let Some(condExpr) <- anno.condExpr) {
                 CheckUnexpectedCfgNames(condExpr)
-                evalResult[0] = EvalCachedConditionExpr(condExpr)
+                keep = EvalCachedConditionExpr(condExpr) && keep
             } else {
                 diag.DiagnoseRefactor(
                     BasicDiagKindRefactor.conditional_compilation_not_have_condition_expr, anno.begin).Emit()
             }
-            return true
-        })
-        return evalResult[0]
-    }
-
-    private func EvalNodeCondition(node: ImportSpec): Bool {
-        let evalResult = ArrayList<Bool>()
-        evalResult.add(true)
-        UtilsEraseIf<Annotation>(node.annotations, { anno: Annotation =>
-            if (anno.kind != AstAnnotationKind.WHEN) {
-                return false
-            }
-            if (let Some(condExpr) <- anno.condExpr) {
-                CheckUnexpectedCfgNames(condExpr)
-                evalResult[0] = EvalCachedConditionExpr(condExpr)
-            } else {
-                diag.DiagnoseRefactor(
-                    BasicDiagKindRefactor.conditional_compilation_not_have_condition_expr, anno.begin).Emit()
-            }
-            return true
-        })
-        return evalResult[0]
-    }
-
-    private func EvalNodeCondition(node: MacroExpandExpr): Bool {
-        let evalResult = ArrayList<Bool>()
-        evalResult.add(true)
-        UtilsEraseIf<Annotation>(node.annotations, { anno: Annotation =>
-            if (anno.kind != AstAnnotationKind.WHEN) {
-                return false
-            }
-            if (let Some(condExpr) <- anno.condExpr) {
-                CheckUnexpectedCfgNames(condExpr)
-                evalResult[0] = EvalCachedConditionExpr(condExpr)
-            } else {
-                diag.DiagnoseRefactor(
-                    BasicDiagKindRefactor.conditional_compilation_not_have_condition_expr, anno.begin).Emit()
-            }
-            return true
-        })
-        return evalResult[0]
+        }
+        if (first.isSome()) {
+            UtilsEraseIf<Annotation>(annotations, { anno => anno.kind == AstAnnotationKind.WHEN })
+        }
+        return keep
     }
 }
 
