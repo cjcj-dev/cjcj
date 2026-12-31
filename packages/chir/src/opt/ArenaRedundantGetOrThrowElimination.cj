@@ -135,10 +135,16 @@ private class ArenaGetOrThrowFlow <: ArenaLocalFlow {
             return
         }
         match (ArenaKind(arena, expr)) {
-            case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.APPLY | ExprKind.TRY_APPLY |
+            case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
+                ExprKind.APPLY | ExprKind.TRY_APPLY |
                 ExprKind.INVOKE | ExprKind.TRY_INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC |
                 ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC | ExprKind.SPAWN | ExprKind.TRY_SPAWN |
                 ExprKind.VARRAY_BUILDER => InvalidateMutable()
+            case ExprKind.INLINE_ASM =>
+                let flags = arena.WordAt(arena.Payload(expr), 2)
+                if ((flags & (INLINE_ASM_FLAG_NOMEM | INLINE_ASM_FLAG_READONLY)) == 0) {
+                    InvalidateMutable()
+                }
             case _ => ()
         }
     }

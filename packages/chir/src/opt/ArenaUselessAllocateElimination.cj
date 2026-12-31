@@ -54,6 +54,17 @@ public class ArenaUselessAllocateElimination {
                     DefHasFinalizer(types, types.ReadDefinition(def.genericDecl)))) {
                 return true
             }
+            if (IsObject(types, def.typeId)) { return false }
+            let attrs = (def.attrBits, def.attrHigh)
+            if (ArenaHasAttr(attrs, Attribute.IMPORTED) || ArenaHasAttr(attrs, Attribute.FOREIGN)) { return true }
+            if (def.genericDecl != ARENA_INVALID_ID) {
+                let genericDef = types.ReadDefinition(def.genericDecl)
+                let genericAttrs = (genericDef.attrBits, genericDef.attrHigh)
+                if (!IsObject(types, genericDef.typeId) &&
+                    (ArenaHasAttr(genericAttrs, Attribute.IMPORTED) || ArenaHasAttr(genericAttrs, Attribute.FOREIGN))) {
+                    return true
+                }
+            }
             current = def.superClass
         }
         return false

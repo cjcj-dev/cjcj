@@ -28,8 +28,14 @@ private func ArenaDeadIfUnused(body: ChirBodyReader, expr: ExprId): Bool {
             let strategy = ArenaStrategy(body, expr)
             strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING ||
                 ArenaAnnotationBits(body, body.ExprAnnotations(expr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) != 0
-        case ExprKind.DIV | ExprKind.MOD | ExprKind.LSHIFT | ExprKind.RSHIFT | ExprKind.NUMERIC_CAST =>
+        case ExprKind.DIV | ExprKind.MOD =>
             ArenaAnnotationBits(body, body.ExprAnnotations(expr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) != 0
+        case ExprKind.NUMERIC_CAST =>
+            // A Rune conversion can check the Unicode range independently of NEVER_OVERFLOW_INFO.
+            let result = body.ReadExpr(expr).result
+            result != ARENA_INVALID_ID &&
+                ArenaAnnotationBits(body, body.ExprAnnotations(expr), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) != 0 &&
+                !IsRune(body.Types(), body.ReadValue(result).typeId)
         case _ => false
     }
 }

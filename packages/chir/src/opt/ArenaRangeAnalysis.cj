@@ -2048,11 +2048,12 @@ public class ArenaRangeAnalysis {
             if (from.width <= 1 || num.width <= 1) { return ARENA_INVALID_ID }
             let r = Range(source)
             let strategy = ArenaOverflow(body, e)
-            if (strategy != OverflowStrategy.THROWING) { return 0 }
+            if (strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) { return 0 }
             let low = from.Cast(r.lo, num, strategy)
             let high = from.Cast(r.hi, num, strategy)
             if (!low.isOverflow && !high.isOverflow) { return 0 }
-            if (low.isOverflow && high.isOverflow && (r.hi < from.sign || r.lo >= from.sign)) { return 1 }
+            if (strategy == OverflowStrategy.THROWING && low.isOverflow && high.isOverflow &&
+                (r.hi < from.sign || r.lo >= from.sign)) { return 1 }
             return ARENA_INVALID_ID
         }
         if (kind == ExprKind.TRY_INTRINSIC) {
@@ -2065,8 +2066,10 @@ public class ArenaRangeAnalysis {
         if (!x.Single() || !y.Single()) { return ARENA_INVALID_ID }
         let strategy = ArenaOverflow(body, e)
         let result = ArenaArithmeticPoint(num, op, x.lo, y.lo, strategy)
-        if (result.isOverflow && strategy == OverflowStrategy.CHECKED) { return ARENA_INVALID_ID }
-        return if (result.isOverflow && strategy == OverflowStrategy.THROWING) { 1u32 } else { 0u32 }
+        if (!result.isOverflow || strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) {
+            return 0u32
+        }
+        return if (strategy == OverflowStrategy.THROWING) { 1u32 } else { ARENA_INVALID_ID }
     }
 
     private func Edges(e: ExprId, kind: ExprKind, block: BlockId): Unit {
