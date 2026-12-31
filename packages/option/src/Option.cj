@@ -1867,7 +1867,10 @@ public open class GlobalOptions <: Option {
             aggressiveParallelCompile = MaybeUInt64(1u64)
             return
         }
-        if (aggressiveParallelCompile.hasValue) { return }
+        if (aggressiveParallelCompile.hasValue) {
+            UtilsSemaphore.Get().SetCount(Int64(aggressiveParallelCompile.value + 2u64))
+            return
+        }
         if (aggressiveParallelCompileWithoutArg) {
             aggressiveParallelCompile = jobs
             UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))

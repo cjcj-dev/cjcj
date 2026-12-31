@@ -209,7 +209,7 @@ public class TempFileManager {
     }
 
     public func DeleteTempFiles(): Unit {
-        if (deleteState.swap(DELETING) != NOT_DELETED && IsDeleted()) {
+        if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return
         }
         var idx = deletedFiles.size - 1
@@ -232,7 +232,7 @@ public class TempFileManager {
 
     // C++ fc3fb2b4 src/Driver/TempFileManager.cpp:464-480.
     public func DeleteTempFilesSignalSafe(): Unit {
-        if (deleteState.swap(DELETING) != NOT_DELETED && IsDeleted()) {
+        if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return
         }
         var i = deletedFiles.size
@@ -253,8 +253,12 @@ public class TempFileManager {
         deleteState.store(DELETED)
     }
 
+    internal func IsDeletionComplete(): Bool {
+        return deleteState.load() == DELETED
+    }
+
     public func IsDeleted(): Bool {
-        if (deleteState.load() == DELETED) {
+        if (IsDeletionComplete()) {
             return true
         }
         if (deleteState.load() == NOT_DELETED) {
