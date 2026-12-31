@@ -2938,6 +2938,50 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func sanitizerStringEqualityTracesOnlyCommonBytes(): Unit {
+        let f = Phase5BFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "String", source: "String")
+        let stringTy = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, stringTy)
+        let dataTy = f.c.GetRefTy(f.c.GetRawArrayTy(f.c.GetUInt8Ty(), 1))
+        let sizeTy = f.c.GetUInt32Ty()
+        f.b.Field(def, "data", dataTy)
+        f.b.Field(def, "start", sizeTy)
+        f.b.Field(def, "size", sizeTy)
+        let equals = f.b.Declare(f.c.GetFuncTy([stringTy, stringTy], f.c.GetBoolTy()), "stringEquals",
+            srcCodeIdentifier: "==", packageName: "std.core")
+        let (fn, entry) = f.Define("compareStrings", parameters: [dataTy, dataTy])
+        let slice = { index: Int64, size: Int64 =>
+            entry.emit.CreateTuple(stringTy, [fn.Param(index), entry.Int(sizeTy, index + 3),
+                entry.Int(sizeTy, size)], entry.id)
+        }
+        let cases = [(2, 1, 1), (1, 2, 1), (7, 7, 7), (0, 4, 0), (4, 0, 0), (4294967295, 1, 1)]
+        let calls = ArrayList<ExprId>()
+        for ((left, right, _) in cases) {
+            let call = entry.Apply(f.c.GetBoolTy(), equals, args: [slice(0, left), slice(1, right)])
+            calls.add(fn.emit.DefExpr(call))
+        }
+        f.Exit(entry)
+        let pkg = f.Finish()
+        let options = GlobalOptions()
+        options.sancovOption.traceMemCmp = true
+        @Assert(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()))
+        let body = Phase5BBody(pkg, fn)
+        body.Freeze(verify: true)
+        let facts = ArenaConstAnalysis(body)
+        for (i in 0..cases.size) {
+            let hook = body.ReadLink(calls[i]).prev
+            @Assert(ArenaKind(body, hook) == ExprKind.APPLY)
+            let callee = body.ReadValue(body.Operand(hook, 0)).meta
+            @Expect(ArenaSymbolName(f.c, f.c.ReadFunction(callee).name), "__cj_sanitizer_weak_hook_memcmp")
+            let size = body.Operand(hook, 3)
+            @Expect(body.ReadValue(size).typeId, sizeTy)
+            @Assert(facts.Value(size).IsConstant())
+            @Expect(facts.Value(size).value, UInt64(cases[i][2]))
+        }
+    }
+
+    @TestCase
     public func sanitizerStackDepthInstrumentsFunctionEntry(): Unit {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("stackProbe")

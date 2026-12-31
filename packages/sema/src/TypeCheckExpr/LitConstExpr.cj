@@ -205,16 +205,17 @@ public func SynLitConstStringExpr(lce: LitConstExpr, stringTy!: Option<Ty> = Non
         let tm = typeManager ?? return InvalidLitConstExpr(lce)
         let synthesizeBlock = synthesizer ?? return InvalidLitConstExpr(lce)
         let checkExpr = checker ?? return InvalidLitConstExpr(lce)
-        var isWellTyped = true
+        var literalValid = true
         for (partExpr in siExpr.strPartExprs) {
             if (let None <- (partExpr as InterpolationExpr)) {
-                isWellTyped = checkExpr(stringDeclTy, partExpr) && isWellTyped
+                if (!checkExpr(stringDeclTy, partExpr)) { literalValid = false }
                 continue
             }
             let interpolationExpr = (partExpr as InterpolationExpr).getOrThrow()
             let block = interpolationExpr.block.getOrThrow()
             block.SetTy(synthesizeBlock(block))
             let blockTy = block.GetTy() ?? TypeManager.GetInvalidTy()
+            var partValid = true
             if (!tm.IsSubtype(blockTy, toStringInterfaceTy)) {
                 if (Ty.IsTyCorrect(blockTy)) {
                     if (let Some(diagValue) <- diag) {
@@ -222,21 +223,22 @@ public func SynLitConstStringExpr(lce: LitConstExpr, stringTy!: Option<Ty> = Non
                         builder.Emit()
                     }
                 }
-                isWellTyped = false
+                partValid = false
             } else if (blockTy.IsNothing()) {
                 if (let Some(diagValue2) <- diag) {
                     let builder2 = diagValue2.DiagnoseRefactor(BasicDiagKindRefactor.sema_undeclared_identifier,
                         BasicMakeRange(block.begin, block.end), arguments: ["toString"])
                     builder2.Emit()
                 }
-                isWellTyped = false
+                partValid = false
             }
-            if (!isWellTyped) {
+            if (!partValid) {
+                literalValid = false
                 block.SetTy(TypeManager.GetInvalidTy())
             }
             interpolationExpr.SetTy(block.GetTy() ?? TypeManager.GetInvalidTy())
         }
-        if (!isWellTyped) {
+        if (!literalValid) {
             lce.SetTy(TypeManager.GetInvalidTy())
             return lce.GetTy() ?? TypeManager.GetInvalidTy()
         }

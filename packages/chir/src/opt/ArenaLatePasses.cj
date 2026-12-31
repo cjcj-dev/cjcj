@@ -958,7 +958,13 @@ private class ArenaCoverageRun {
                 let sizeOf = runtime.get(FUNC_MANGLE_NAME_CSTRING_SIZE).getOrThrow()
                 ArenaEmitCall(body, block, sizeOf, [a], receiver: ty, before: expr, loc: loc)
             } else if (string) {
-                Emit(body, block, ExprKind.FIELD, [a], length, payload: [2], before: expr, loc: loc)
+                let left = Emit(body, block, ExprKind.FIELD, [a], length, payload: [2], before: expr, loc: loc)
+                let right = Emit(body, block, ExprKind.FIELD, [b], length, payload: [2], before: expr, loc: loc)
+                // min(left, right) = left - max(left - right, 0) for unsigned byte lengths.
+                let excess = Emit(body, block, ExprKind.SUB, [left, right], length, before: expr, loc: loc,
+                    payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.SATURATING))])
+                Emit(body, block, ExprKind.SUB, [left, excess], length, before: expr, loc: loc,
+                    payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
             } else {
                 let size = Emit(body, block, ExprKind.FIELD, [a], i64, payload: [2], before: expr, loc: loc)
                 let width = Intrinsic(body, block, IntrinsicKind.SIZE_OF, [], i64, element, before: expr, loc: loc)

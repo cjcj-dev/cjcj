@@ -17,6 +17,51 @@ class LiteralTypingTest {
         return tm.GetEnumTy(decl, typeArgs: [payload])
     }
 
+    private func Interpolation(ty: Ty): InterpolationExpr {
+        let part = InterpolationExpr()
+        let block = Block()
+        block.SetTy(ty)
+        part.block = block
+        return part
+    }
+
+    private func CheckString(parts: Array<Expr>, toStringTy: Ty, textValid!: Bool = true): Ty {
+        let literal = LitConstExpr(LitConstKind.STRING, "")
+        let interpolation = StrInterpolationExpr()
+        for (part in parts) { interpolation.strPartExprs.add(part) }
+        literal.siExpr = interpolation
+        return SynLitConstStringExpr(literal, stringTy: tm.GetStructTy(StructDecl(), []),
+            toStringTy: toStringTy, typeManager: tm, synthesizer: { block: Block => block.GetTy().getOrThrow() },
+            checker: { _: Ty, _: Expr => textValid })
+    }
+
+    @TestCase
+    func invalidInterpolationPreservesLaterBlockType(): Unit {
+        let toStringTy = tm.GetInterfaceTy(InterfaceDecl(), [])
+        for (badTy in [int8, TypeManager.GetNothingTy()]) {
+            let bad = Interpolation(badTy)
+            let good = Interpolation(toStringTy)
+            @Expect(CheckString([bad, good], toStringTy).IsInvalid())
+            @Expect(bad.block.getOrThrow().GetTy().getOrThrow().IsInvalid())
+            @Expect(bad.GetTy().getOrThrow().IsInvalid())
+            @Expect(refEq(good.block.getOrThrow().GetTy().getOrThrow(), toStringTy))
+            @Expect(refEq(good.GetTy().getOrThrow(), toStringTy))
+        }
+    }
+
+    @TestCase
+    func textValidityOnlyAffectsEnclosingLiteral(): Unit {
+        let toStringTy = tm.GetInterfaceTy(InterfaceDecl(), [])
+        for (valid in [false, true]) {
+            let part = Interpolation(toStringTy)
+            let text = LitConstExpr(LitConstKind.STRING, "prefix")
+            let result = CheckString([text, part], toStringTy, textValid: valid)
+            @Expect(result.IsInvalid(), !valid)
+            @Expect(refEq(part.block.getOrThrow().GetTy().getOrThrow(), toStringTy))
+            @Expect(refEq(part.GetTy().getOrThrow(), toStringTy))
+        }
+    }
+
     @TestCase
     func optionalIntegerChecksSuffixAndRange(): Unit {
         let target = Optional(int8)
