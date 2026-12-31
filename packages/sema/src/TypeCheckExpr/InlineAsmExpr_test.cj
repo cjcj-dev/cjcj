@@ -55,6 +55,41 @@ private func hasDiagKind(diag: DiagnosticEngine, kind: DiagKindRefactor): Bool {
 @Test
 class InlineAsmSemaTest {
     @TestCase
+    func explicitRegistersRespectInputAndOutputLifetimes(): Unit {
+        for (operands in [#"in("rax") 1i64, in("rax") 2i64"#, #"in("eax") 1i32, in("rax") 2i64"#,
+            #"out("rax") _, in("rax") 2i64"#, #"lateout("rax") _, lateout("rax") _"#]) {
+            let (pkg, checker, diag, ctx) = makeSemaEnv("func f() { unsafe { asm(\"nop\", ${operands}) } }")
+            let expr = checkFirstAsm(pkg, checker, ctx)
+            @Expect(expr.GetTy().getOrThrow().IsInvalid())
+            @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_invalid_operand))
+            @Expect(expr.loweredConstraints.isEmpty())
+        }
+        let source = #"func f() { unsafe { asm("nop", in("rax") 1i64, lateout("rax") _) } }"#
+        let (pkg, checker, diag, ctx) = makeSemaEnv(source)
+        let expr = checkFirstAsm(pkg, checker, ctx)
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(expr.loweredConstraints.startsWith("={rax},{rax}"))
+
+        let bytes = #"func f() { unsafe { asm("nop", in("al") 1i8, in("ah") 2i8) } }"#
+        let (bp, bc, bd, bx) = makeSemaEnv(bytes)
+        @Expect(checkFirstAsm(bp, bc, bx).TyKind() == TypeKind.TYPE_UNIT)
+        @Expect(bd.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
+    func wasmRejectsX86RegisterAndClobberConstraints(): Unit {
+        let source = #"func f() { unsafe { asm("nop", in("rax") 1i64) } }"#
+        let (pkg, checker, diag, ctx) = makeSemaEnv(source, arch: ArchType.WASM32, os: OSType.WASI)
+        let expr = checkFirstAsm(pkg, checker, ctx)
+        @Expect(expr.GetTy().getOrThrow().IsInvalid())
+        @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_invalid_register))
+        let clobber = #"func f() { unsafe { asm("nop", clobber_abi("C")) } }"#
+        let (pkg2, checker2, diag2, ctx2) = makeSemaEnv(clobber, arch: ArchType.WASM32, os: OSType.WASI)
+        @Expect(checkFirstAsm(pkg2, checker2, ctx2).GetTy().getOrThrow().IsInvalid())
+        @Expect(hasDiagKind(diag2, DiagKindRefactor.sema_inline_asm_invalid_option))
+    }
+
+    @TestCase
     func globalAsmUsesBackendNamesBeforeAndAfterMangling(): Unit {
         let (pkg, checker, _, _) = makeSemaEnv("func f(x: Int32): Int32 { x }")
         let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()

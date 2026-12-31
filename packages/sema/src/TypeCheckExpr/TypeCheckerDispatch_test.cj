@@ -8,6 +8,13 @@ import std.unittest.testmacro.*
 @Test
 class TypeCheckerDispatchTest {
     @TestCase
+    func standaloneOptionalFailsSynthesisWithoutAborting(): Unit {
+        let expr = OptionalExpr()
+        @Expect(TypeChecker(None).Synthesize(ASTContext(Package()), expr).IsInvalid())
+        @Expect(expr.GetTy().getOrThrow().IsInvalid())
+    }
+
+    @TestCase
     func synthesisHandlesNameReferenceWithDifferentKind(): Unit {
         let checker = TypeChecker(None)
         let ctx = ASTContext(Package())

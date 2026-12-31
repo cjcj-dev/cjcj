@@ -2,10 +2,10 @@ package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
 import cjcj::basic.{DiagnosticEngine, Position}
-import cjcj::sema.{ExtendBoxMarker, TypeManager}
+import cjcj::sema.{CallSiteMode, ExtendBoxMarker, TypeManager}
 import cjcj::sema.Desugar.AddOptionBox
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarDeclsForPackage
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -455,6 +455,25 @@ class LocalModeSpecAlignmentTest {
         fb.body = block
         Analyze()
         @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func callSiteJoinsCopyableBranchesLikeLifetimeAnalysis(): Unit {
+        Reset()
+        let (_, objTy) = MakeClass("Obj")
+        let local = Call(objTy)
+        local.modal = ASTModalInfo(ASTMode.FULL, Position(1, 1), Position(1, 2), Position(1, 8))
+        let branch = Block()
+        branch.SetTy(objTy)
+        branch.body.add(local)
+        let other = LitConstExpr()
+        other.SetTy(intTy)
+        let expr = IfExpr()
+        expr.thenBody = branch
+        expr.elseBody = other
+        @Expect(CallSiteMode(tm, expr, ASTMode.NOT, HashSet<Decl>()) == Some(ASTMode.FULL))
+        expr.elseBody = Call(objTy)
+        @Expect(CallSiteMode(tm, expr, ASTMode.NOT, HashSet<Decl>()) == Some(ASTMode.HALF))
     }
 
     @TestCase

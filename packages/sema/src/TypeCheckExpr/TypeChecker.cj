@@ -481,6 +481,10 @@ extend TypeChecker {
                     return FinishSynthesize(ctx, asExpr, SynAsExpr(impl.typeManager, asExpr,
                         LookupCoreEnumDecl(ctx, "Option"), diag: impl.diag))
                 }
+            case ASTKind.OPTIONAL_EXPR =>
+                // A bare '?' is only an intermediate in an optional chain.
+                // Recovery can leave it without an enclosing desugared expression.
+                return FinishSynthesize(ctx, expr, TypeManager.GetInvalidTy())
             case ASTKind.OPTIONAL_CHAIN_EXPR =>
                 if (let Some(optionalChain) <- (expr as OptionalChainExpr)) {
                     return FinishSynthesize(ctx, optionalChain,

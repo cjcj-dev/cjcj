@@ -145,7 +145,21 @@ private func ResolveRegSpec(arch: ArchType, spec: String): ResolvedRegSpec {
     if (IsAArch64Arch(arch)) {
         return ResolveAArch64RegSpec(spec)
     }
-    return ResolveX86RegSpec(spec)
+    if (arch == ArchType.X86_64) { return ResolveX86RegSpec(spec) }
+    return ResolvedRegSpec.Invalid()
+}
+
+// High and low x86 byte registers are disjoint, but each overlaps the
+// wider aliases in its canonical group. All other groups overlap in full.
+private func ReserveAsmRegister(used: HashMap<String, UInt8>, group: String, name: String): Bool {
+    let mask = match (name) {
+        case "al" | "bl" | "cl" | "dl" => 1u8
+        case "ah" | "bh" | "ch" | "dh" => 2u8
+        case _ => 3u8
+    }
+    let prior = used.get(group) ?? 0u8
+    used[group] = prior | mask
+    return (prior & mask) == 0u8
 }
 
 private func ContainsManagedRef(ty: Ty, typeManager: TypeManager, visited: HashSet<Ty>): Bool {
@@ -566,6 +580,7 @@ private func MapTemplateModifier(arch: ArchType, rustMod: String): Option<String
             case _ => None
         }
     }
+    if (arch != ArchType.X86_64) { return None }
     // x86_64 Rust -> LLVM modifier mapping
     return match (rustMod) {
         case "r" => Some("q")
@@ -591,7 +606,7 @@ private func BuildClobberAbiRegs(abi: String, arch: ArchType, isWindows: Bool): 
         }
         return None
     }
-    // x86_64
+    if (arch != ArchType.X86_64) { return None }
     let useWin64 = abi == "win64" || (abi == "C" && isWindows)
     let useSysV64 = abi == "sysv64" || (abi == "C" && !isWindows)
     if (useWin64) {
@@ -890,11 +905,6 @@ private func ValidateAndLowerTemplate(
 }
 
 extend TypeChecker {
-    private func ResolveTargetTripleInfo(): (ArchType, Bool) {
-        let options = impl.ci?.globalOptions ?? OptionGlobalOptions()
-        return (options.target.arch, options.target.os == OSType.WINDOWS)
-    }
-
     // Only an unbound, unqualified asm(...) can be template-only assembly.
     // A visible declaration owns the call even if overload resolution fails.
     internal func DesugarUnboundAsm(ctx: ASTContext, call: CallExpr, base: RefExpr): Bool {
@@ -933,8 +943,10 @@ extend TypeChecker {
     }
 
     internal func SynthesizeInlineAsmExpr(ctx: ASTContext, expr: InlineAsmExpr): Ty {
-        let (arch, isWindows) = ResolveTargetTripleInfo()
-        let archName = if (IsAArch64Arch(arch)) { "aarch64" } else { "x86_64" }
+        let triple = (impl.ci?.globalOptions ?? OptionGlobalOptions()).target
+        let arch = triple.arch
+        let isWindows = triple.os == OSType.WINDOWS
+        let archName = triple.ArchToString()
         var isValid = !expr.TestAttr(Attribute.IS_BROKEN)
 
         // 1. Enforce unsafe block / unsafe function requirement.
@@ -992,7 +1004,8 @@ extend TypeChecker {
 
         // 3. Typecheck and validate all operands (including ZGC safety gate & register specs).
         let resolvedRegs = ArrayList<ResolvedRegSpec>(expr.operands.size)
-        let boundCanonicalRegs = HashSet<String>()
+        let inputRegs = HashMap<String, UInt8>()
+        let outputRegs = HashMap<String, UInt8>()
 
         for (op in expr.operands) {
             if (op.HasOutput()) {
@@ -1074,7 +1087,19 @@ extend TypeChecker {
                 }
                 isValid = false
             } else if (!regSpec.canonicalGroup.isEmpty()) {
-                boundCanonicalRegs.add(regSpec.canonicalGroup)
+                // Early outputs occupy the register during input consumption.
+                // A lateout may share an input, while an inlateout has its own input.
+                let group = regSpec.canonicalGroup
+                let inputConflict = (op.HasInput() || op.kind == AsmOperandKind.OUT) &&
+                    !ReserveAsmRegister(inputRegs, group, op.regSpec)
+                let outputConflict = op.HasOutput() && !ReserveAsmRegister(outputRegs, group, op.regSpec)
+                if (inputConflict || outputConflict) {
+                    if (let Some(d) <- impl.diag) {
+                        DiagnoseRefactor(d, BasicDiagKindRefactor.sema_inline_asm_invalid_operand, expr,
+                            arguments: ["asm", "register '${op.regSpec}' conflicts with another operand"]).Emit()
+                    }
+                    isValid = false
+                }
             }
 
             // Typecheck input expression if present.
@@ -1211,7 +1236,7 @@ extend TypeChecker {
         for (abiEntry in expr.clobberAbis) {
             if (let Some(regs) <- BuildClobberAbiRegs(abiEntry.abi, arch, isWindows)) {
                 for (r in regs) {
-                    if (!boundCanonicalRegs.contains(r) && addedClobbers.add(r)) {
+                    if (!inputRegs.contains(r) && !outputRegs.contains(r) && addedClobbers.add(r)) {
                         constraints.add("~{${r}}")
                     }
                 }
@@ -1252,7 +1277,7 @@ extend TypeChecker {
             constraintBuilder.append(constraints[i])
         }
         expr.loweredTemplate = loweredTpl
-        expr.loweredConstraints = constraintBuilder.toString()
+        expr.loweredConstraints = if (isValid) { constraintBuilder.toString() } else { "" }
         expr.isIntelDialect = arch == ArchType.X86_64 && !isAttSyntax
 
         let resTy = if (!isValid) {
@@ -1283,7 +1308,7 @@ extend TypeChecker {
     }
 
     internal func SynthesizeGlobalAsmDecl(ctx: ASTContext, decl: GlobalAsmDecl): Ty {
-        let (arch, _) = ResolveTargetTripleInfo()
+        let arch = (impl.ci?.globalOptions ?? OptionGlobalOptions()).target.arch
         var isValid = !decl.TestAttr(Attribute.IS_BROKEN)
 
         var optMask: UInt32 = 0u32

@@ -1490,10 +1490,8 @@ private class CallSiteModeQuery {
             return Some(ASTMode.NOT)
         }
         if (let Some(array) <- (expr as ArrayExpr)) { return Some(array.resolvedMode) }
-        // An if/match/try yields one of its branches; a branch that cannot complete normally (type
-        // Nothing) contributes no value. Differing branch modes join to HALF, as in
-        // LocalModeAnalysis.MergeBranchModes (std.fs file_info.cj:245 `let pathStr = if ...`,
-        // std.ast parse_node.cj:695 `let macroNode = match ...`, ffi.cj:206 `try { ... } finally`).
+        // Use the same Copyable and Nothing rules as the lifetime walk. Region
+        // origins are available only in that later pass.
         if (expr is IfExpr || expr is MatchExpr || expr is TryExpr) {
             let branches = ArrayList<Expr>()
             if (let Some(ie) <- (expr as IfExpr)) {
@@ -1511,13 +1509,7 @@ private class CallSiteModeQuery {
                 }
             }
             if (!branches.isEmpty()) {
-                var joined: Option<ASTMode> = None
-                for (branch in branches) {
-                    if ((let Some(bt) <- branch.GetTy()) && bt.IsNothing()) { continue }
-                    let m = Evaluate(branch) ?? return None;
-                    joined = if (let Some(j) <- joined) { if (j == m) { j } else { ASTMode.HALF } } else { m }
-                }
-                return joined
+                return JoinKnownResultModes(typeManager, branches, { e => Evaluate(e) })
             }
         }
         // `x as T` is a view of x itself (socket_util.cj:77 `(socketAddress as IPSocketAddress) ?? return`).
