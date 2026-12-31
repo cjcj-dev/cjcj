@@ -1,5 +1,7 @@
 package cjcj::mangle
 
+import cjcj::ast.*
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -103,5 +105,56 @@ public class DemangleTest {
             @Expect(DemangleType(symbol).IsValid(), false)
         }
         @Expect(Demangle("_CN7default3Box2pApgHWuEv").IsValid(), false)
+    }
+
+    @TestCase
+    public func StdAdRoundTripsAndBareStdPackageDoesNotPanic(): Unit {
+        @Expect(StdPackageMangle("std.ad"), Some("aa"))
+        @Expect(MANGLE_STDPKG_MAP("aa"), Some("std.ad"))
+        let adDecl = Demangle("_CN" + "aa" + "3fooHv", ".")
+        @Expect(adDecl.IsValid(), true)
+        @Expect(adDecl.GetPkgName(), "std.ad")
+        @Expect(adDecl.GetFullName(), "foo()")
+
+        // Bare std package name with no trailing bytes must not OOB-panic.
+        let bareCore = Demangler("at").DemanglePackageName()
+        @Expect(bareCore.pkgName, "std.core")
+        let bareAd = Demangler("aa").DemanglePackageName()
+        @Expect(bareAd.pkgName, "std.ad")
+        @Expect(Demangle("_CNat").IsValid(), false)
+    }
+
+    @TestCase
+    public func MultiDigitOrdinalsAndLargeVArraySizesRoundTrip(): Unit {
+        @Expect(DecimalToManglingNumber("63"), "01_")
+        @Expect(DecimalToManglingNumber("64"), "11_")
+
+        let v63 = DemangleType("V01_i")
+        @Expect(v63.IsValid(), true)
+        @Expect(v63.GetFullName(), "VArray<Int32,$63>")
+
+        let v64 = DemangleType("V11_i")
+        @Expect(v64.IsValid(), true)
+        @Expect(v64.GetFullName(), "VArray<Int32,$64>")
+
+        let mangler = BaseMangler()
+        let int32Ty = Ty(TypeKind.TYPE_INT32)
+        let sizeA: Int64 = 2147483648
+        let sizeB: Int64 = 2147483649
+        let mangledA = mangler.MangleVArrayType(VArrayTy(int32Ty, sizeA), ArrayList<String>(), false)
+        let mangledB = mangler.MangleVArrayType(VArrayTy(int32Ty, sizeB), ArrayList<String>(), false)
+        @Expect(mangledA != mangledB, true)
+        @Expect(mangledA != "Vi", true)
+        @Expect(mangledB != "Vi", true)
+
+        let demangledA = DemangleType(mangledA)
+        let demangledB = DemangleType(mangledB)
+        @Expect(demangledA.IsValid(), true)
+        @Expect(demangledA.GetFullName(), "VArray<Int32,$2147483648>")
+        @Expect(demangledB.IsValid(), true)
+        @Expect(demangledB.GetFullName(), "VArray<Int32,$2147483649>")
+
+        // Overflowing base62 ordinal is rejected cleanly instead of overflowing Int64.
+        @Expect(DemangleType("Vzzzzzzzzzzzz_i").IsValid(), false)
     }
 }

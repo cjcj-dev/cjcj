@@ -360,17 +360,26 @@ public class Sort {
     public static func PosAsc(left: Symbol, right: Symbol): Bool {
         if (let Some(leftNode) <- left.node) {
             if (let Some(rightNode) <- right.node) {
-                var bothCjmp = false
-                if (let Some(leftFile) <- leftNode.curFile) {
-                    if (let Some(rightFile) <- rightNode.curFile) {
-                        bothCjmp = (leftFile.isCommon || leftFile.isSpecific) &&
-                            (rightFile.isCommon || rightFile.isSpecific)
-                        if (bothCjmp && leftFile.filePath != rightFile.filePath) {
-                            return leftFile.filePath < rightFile.filePath
-                        }
-                    }
+                let leftIsCjmp = if (let Some(leftFile) <- leftNode.curFile) {
+                    leftFile.isCommon || leftFile.isSpecific
+                } else {
+                    false
                 }
-                if (!bothCjmp && leftNode.begin.fileID != rightNode.begin.fileID) {
+                let rightIsCjmp = if (let Some(rightFile) <- rightNode.curFile) {
+                    rightFile.isCommon || rightFile.isSpecific
+                } else {
+                    false
+                }
+                if (leftIsCjmp != rightIsCjmp) {
+                    return !leftIsCjmp
+                }
+                if (leftIsCjmp) {
+                    let leftPath = leftNode.curFile.getOrThrow().filePath
+                    let rightPath = rightNode.curFile.getOrThrow().filePath
+                    if (leftPath != rightPath) {
+                        return leftPath < rightPath
+                    }
+                } else if (leftNode.begin.fileID != rightNode.begin.fileID) {
                     return leftNode.begin.fileID < rightNode.begin.fileID
                 }
                 if (leftNode.begin < rightNode.begin) {

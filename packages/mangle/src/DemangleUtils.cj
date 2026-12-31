@@ -3,6 +3,7 @@ package cjcj::mangle
 // Mirrors demangler/Utils.h:MANGLE_STDPKG_MAP.
 func MANGLE_STDPKG_MAP(pkg: String): Option<String> {
     return match (pkg) {
+        case "aa" => "std.ad"
         case "ab" => "std.sync"
         case "ac" => "std.collection"
         case "ad" => "std.deriving"

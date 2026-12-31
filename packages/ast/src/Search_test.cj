@@ -231,4 +231,46 @@ class SearchTest {
         @Expect(PosSearchApi.MAX_DIGITS_LINE, 5)
         @Expect(PosSearchApi.MAX_DIGITS_COLUMN, 6)
     }
+
+    @TestCase
+    func posAscIsStrictWeakOrderAcrossMixedCjmpAndOrdinaryFiles(): Unit {
+        func makeSym(fileID: UInt64, path: String, isCommon: Bool, isSpecific: Bool, line: Int64): Symbol {
+            let file = File()
+            file.filePath = path
+            file.isCommon = isCommon
+            file.isSpecific = isSpecific
+            let node = VarDecl()
+            node.curFile = Some(file)
+            node.begin = Position(fileID, line, 1)
+            node.end = Position(fileID, line, 5)
+            return Symbol(path, node: Some(node))
+        }
+
+        let commonZ = makeSym(1u64, "z.cj", true, false, 1)
+        let ordinaryM = makeSym(2u64, "m.cj", false, false, 1)
+        let specificA = makeSym(3u64, "a.cj", false, true, 1)
+        let ordinaryA = makeSym(1u64, "a.cj", false, false, 2)
+        let specificA2 = makeSym(4u64, "a.cj", false, true, 2)
+        let noNode = Symbol("none", node: None)
+        let items = [commonZ, ordinaryM, specificA, ordinaryA, specificA2, noNode]
+
+        // Irreflexivity, asymmetry, and transitivity across all triples.
+        for (a in items) {
+            @Expect(Sort.PosAsc(a, a), false)
+            for (b in items) {
+                if (Sort.PosAsc(a, b)) {
+                    @Expect(Sort.PosAsc(b, a), false)
+                }
+                for (c in items) {
+                    if (Sort.PosAsc(a, b) && Sort.PosAsc(b, c)) {
+                        @Expect(Sort.PosAsc(a, c), true)
+                    }
+                }
+            }
+        }
+        // Within CJMP bucket, filePath order holds: specificA ("a.cj") < commonZ ("z.cj").
+        @Expect(Sort.PosAsc(specificA, commonZ), true)
+        // Within ordinary bucket, fileID order holds: ordinaryA (1) < ordinaryM (2).
+        @Expect(Sort.PosAsc(ordinaryA, ordinaryM), true)
+    }
 }

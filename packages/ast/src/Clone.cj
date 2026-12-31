@@ -545,6 +545,7 @@ public class ASTCloner {
         target.typePos = source.typePos
         target.colonPos = source.colonPos
         target.aliasTy = source.aliasTy
+        target.modal = source.modal
         CopyNodeField(source, target)
         visitFunc(source, target)
         target.EnableAttr(Attribute.COMPILER_ADD)
@@ -1489,6 +1490,7 @@ public class ASTCloner {
 
     private static func CloneInvalidExpr(source: InvalidExpr): InvalidExpr {
         let target = InvalidExpr(source.begin)
+        target.end = source.end
         target.value = source.value
         return target
     }
@@ -1559,8 +1561,8 @@ public class ASTCloner {
     private func CloneIfAvailableExpr(
         source: IfAvailableExpr, visitFunc: (Node, Node) -> Unit): IfAvailableExpr {
         let arg = CloneFuncArg(source.GetArg().getOrThrow(), visitFunc)
-        let lambda1 = CloneLambdaExpr(source.GetLambda1().getOrThrow(), visitFunc)
-        let lambda2 = CloneLambdaExpr(source.GetLambda2().getOrThrow(), visitFunc)
+        let lambda1 = (CloneExpr(source.GetLambda1().getOrThrow(), visitFunc) as LambdaExpr).getOrThrow()
+        let lambda2 = (CloneExpr(source.GetLambda2().getOrThrow(), visitFunc) as LambdaExpr).getOrThrow()
         return IfAvailableExpr(arg, lambda1, lambda2)
     }
 

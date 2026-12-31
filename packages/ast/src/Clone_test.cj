@@ -224,4 +224,78 @@ class CloneTest {
         @Expect(cloned.ToString(), block.ToString())
         @Expect(cloned != block)
     }
+
+    @TestCase
+    func cloneTypePreservesExplicitModal(): Unit {
+        let prim = PrimitiveType()
+        prim.str = "Int64"
+        prim.kind = TypeKind.TYPE_INT64
+        prim.resolvedMode = ASTMode.FULL
+        let modal = ASTModalInfo(ASTMode.FULL, Position(1, 1, 7), Position(1, 1, 8), Position(1, 1, 14))
+        prim.modal = Some(modal)
+
+        let clonedPrim = (ASTCloner.Clone(prim) as PrimitiveType).getOrThrow()
+        @Expect(clonedPrim.resolvedMode, ASTMode.FULL)
+        @Assert(clonedPrim.modal.isSome())
+        let clonedModal = clonedPrim.modal.getOrThrow()
+        @Expect(clonedModal.local, ASTMode.FULL)
+        @Expect(clonedModal.atPos, modal.atPos)
+        @Expect(clonedModal.localPos, modal.localPos)
+        @Expect(clonedModal.end, modal.end)
+
+        let refTy = CreateRefType("Box")
+        refTy.modal = Some(ASTModalInfo(ASTMode.HALF, Position(1, 2, 5), Position(1, 2, 6), Position(1, 2, 12)))
+        let clonedRef = (ASTCloner.Clone(refTy) as RefType).getOrThrow()
+        @Assert(clonedRef.modal.isSome())
+        @Expect(clonedRef.modal.getOrThrow().local, ASTMode.HALF)
+    }
+
+    @TestCase
+    func cloneInvalidExprPreservesRecoverySpan(): Unit {
+        let invalid = InvalidExpr(Position(1, 1, 1))
+        invalid.end = Position(1, 1, 4)
+        invalid.value = "bad"
+        let cloned = (ASTCloner.Clone(invalid) as InvalidExpr).getOrThrow()
+        @Expect(cloned.begin, Position(1, 1, 1))
+        @Expect(cloned.end, Position(1, 1, 4))
+        @Expect(cloned.value, "bad")
+    }
+
+    @TestCase
+    func cloneIfAvailableExprPreservesLambdaSpans(): Unit {
+        let arg = CreateFuncArg(CreateLitConstExpr(LitConstKind.BOOL, "true"))
+        arg.begin = Position(1, 2, 1)
+        arg.end = Position(1, 2, 5)
+
+        let lambda1 = LambdaExpr(FuncBody())
+        lambda1.begin = Position(1, 3, 1)
+        lambda1.end = Position(1, 3, 10)
+        lambda1.resolvedMode = ASTMode.HALF
+
+        let lambda2 = LambdaExpr(FuncBody())
+        lambda2.begin = Position(1, 4, 1)
+        lambda2.end = Position(1, 4, 12)
+        lambda2.resolvedMode = ASTMode.FULL
+
+        let source = IfAvailableExpr(arg, lambda1, lambda2)
+        source.begin = Position(1, 1, 1)
+        source.end = Position(1, 5, 1)
+
+        let visited = [false, false]
+        let cloned = (ASTCloner.Clone(source, { src, _ =>
+            if (refEq(src, lambda1)) { visited[0] = true }
+            if (refEq(src, lambda2)) { visited[1] = true }
+        }) as IfAvailableExpr).getOrThrow()
+
+        let cloned1 = cloned.GetLambda1().getOrThrow()
+        let cloned2 = cloned.GetLambda2().getOrThrow()
+        @Expect(cloned1.begin, Position(1, 3, 1))
+        @Expect(cloned1.end, Position(1, 3, 10))
+        @Expect(cloned1.resolvedMode, ASTMode.HALF)
+        @Expect(cloned2.begin, Position(1, 4, 1))
+        @Expect(cloned2.end, Position(1, 4, 12))
+        @Expect(cloned2.resolvedMode, ASTMode.FULL)
+        @Expect(visited[0], true)
+        @Expect(visited[1], true)
+    }
 }

@@ -53,7 +53,8 @@ public struct Range <: Hashable & Equatable<Range> {
     }
 
     public operator func ==(right: Range): Bool {
-        return begin == right.begin && end == right.end
+        return begin.fileID == right.begin.fileID && end.fileID == right.end.fileID &&
+            begin == right.begin && end == right.end
     }
 
     public operator func !=(right: Range): Bool {
@@ -76,7 +77,7 @@ public struct Range <: Hashable & Equatable<Range> {
     }
 
     public func EqualForHash(right: Range): Bool {
-        return begin.fileID == right.begin.fileID && begin == right.begin && end == right.end
+        return this == right
     }
 
     public func IsDefault(): Bool {

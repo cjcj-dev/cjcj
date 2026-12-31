@@ -1,5 +1,6 @@
 package cjcj::basic
 
+import std.collection.HashSet
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -73,5 +74,28 @@ class CompactPositionTest {
         let wideBigFile = Position(0x200000, 1, 1)
         @Expect(a.CompareFileLineCol(wideBigFile) < 0, true)
         @Expect(wideBigFile.CompareFileLineCol(a) > 0, true)
+    }
+
+    @TestCase
+    func rangeEqualityMatchesFileIdAndHashCodeContract(): Unit {
+        let r1 = MakeRange(Position(1u64, 1, 1), Position(1u64, 1, 2))
+        let r1Copy = MakeRange(Position(1u64, 1, 1), Position(1u64, 1, 2))
+        let r2 = MakeRange(Position(2u64, 1, 1), Position(2u64, 1, 2))
+        var rMixedEnd = MakeRange(Position(1u64, 1, 1), Position(1u64, 1, 2))
+        rMixedEnd.end = Position(2u64, 1, 2)
+
+        @Expect(r1 == r1Copy, true)
+        @Expect(r1.hashCode(), r1Copy.hashCode())
+        @Expect(r1.EqualForHash(r1Copy), true)
+
+        @Expect(r1 == r2, false)
+        @Expect(r1.EqualForHash(r2), false)
+        @Expect(r1 == rMixedEnd, false)
+
+        let set = HashSet([r1])
+        @Expect(set.contains(r1Copy), true)
+        @Expect(set.contains(r2), false)
+        set.add(r2)
+        @Expect(set.size, 2)
     }
 }

@@ -2,7 +2,7 @@ package cjcj::mangle
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::utils.Stoi
+import cjcj::utils.Stoll
 
 public let MANGLE_CANGJIE_PREFIX: String = "_C"
 public let MANGLE_NESTED_PREFIX: String = "N"
@@ -223,7 +223,7 @@ public func DecimalToManglingNumber(decimal: String): String {
             return ""
         }
     }
-    if (let Some(parsed) <- Stoi(decimal)) {
+    if (let Some(parsed) <- Stoll(decimal)) {
         var num = parsed - 1
         if (num < 0) {
             return MANGLE_WILDCARD_PREFIX

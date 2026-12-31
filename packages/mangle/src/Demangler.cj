@@ -640,7 +640,7 @@ class Demangler {
             Reject("should be a number")
             return DemangleInfo("", DemanglerTypeKind.COMMON_DECL)
         }
-        if (mangledName[currentIndex] == b'0') {
+        if (pkg.isEmpty() && currentIndex < mangledName.size && mangledName[currentIndex] == b'0') {
             currentIndex++
             return DemangleInfo("", DemanglerTypeKind.COMMON_DECL)
         }
@@ -706,14 +706,24 @@ class Demangler {
         }
         var value: Int64 = 0
         var power: Int64 = 1
-        var index = content.size - 1
-        while (true) {
+        var index: Int64 = 0
+        while (index < content.size) {
             var matched = false
             var i: Int64 = 0
             while (i < BASE62_CHARS_SIZE) {
                 if (content[index] == BASE62_CHARS[i]) {
+                    if (i > (Int64.Max - 1 - value) / power) {
+                        Reject("mangling number overflow")
+                        return 0
+                    }
                     value += i * power
-                    power *= BASE62_CHARS_SIZE
+                    if (index + 1 < content.size) {
+                        if (power > Int64.Max / BASE62_CHARS_SIZE) {
+                            Reject("mangling number overflow")
+                            return 0
+                        }
+                        power *= BASE62_CHARS_SIZE
+                    }
                     matched = true
                     break
                 }
@@ -723,10 +733,7 @@ class Demangler {
                 Reject("mangling number has invalid character")
                 return 0
             }
-            if (index == 0) {
-                break
-            }
-            index--
+            index++
         }
         return value + 1
     }
