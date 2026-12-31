@@ -288,7 +288,7 @@ class PluginSnapshot {
         let id = records.size.toString()
         ids[d] = id
         decls[id] = d
-        if (!d.TestAttr(Attribute.IMPORTED) && d.GetAnnotationsOrNone().isSome()) {
+        if (!d.TestAttr(Attribute.IMPORTED) && let Some(_) <- d.GetAnnotationsOrNone()) {
             let meta = PluginMetadata(d)
             if (!meta.contains("cjcj.annotations")) {
                 meta["cjcj.annotations"] = PluginAnnotations(sm, d)
@@ -351,7 +351,7 @@ func RunAstHook(ci: CompilerInstance, pkg: Package, p: ProtocolPlugin, ctx: Plug
                 let fn = (snapshot.decls[key] as FuncDecl) ?? throw IllegalArgumentException("expected function")
                 let targetBody = fn.funcBody ??
                     throw IllegalArgumentException("cannot replace body of function without body")
-                if (targetBody.body.isNone()) {
+                if (let None <- targetBody.body) {
                     throw IllegalArgumentException("cannot replace body of bodyless declaration")
                 }
                 let body = if (source.trimAscii().startsWith("{")) { source } else { "{\n" + source + "\n}" }

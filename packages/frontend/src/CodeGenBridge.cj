@@ -131,26 +131,24 @@ func UpdateEffectMapToString(arena: ChirArenaPackage, effects: ArenaOptEffectMap
 
 public func BuildArenaCHIRForASTPackage(instance: CompilerInstance, pkg: RealASTPackage): Option<ChirArenaPackage> {
     let convertor = ToCHIR(instance, pkg)
-    let result = convertor.RunArenaPipeline()
-    if (result.isSome()) {
-        instance.chirInfo.optEffectMap.clear()
-        for ((source, affected) in convertor.GetOptEffectMap()) {
-            instance.chirInfo.optEffectMap[source] = affected
-        }
-        instance.chirInfo.curVirtFuncWrapDep.clear()
-        for ((rawMangledName, wrapper) in convertor.GetCurVirtualFuncWrapperDepForIncr()) {
-            instance.chirInfo.curVirtFuncWrapDep[rawMangledName] = wrapper
-        }
-        instance.chirInfo.delVirtFuncWrapForIncr.clear()
-        for ((rawMangledName, wrapper) in convertor.GetDeleteVirtualFuncWrapperForIncr()) {
-            instance.chirInfo.delVirtFuncWrapForIncr[rawMangledName] = wrapper
-        }
-        instance.chirInfo.ccOutFuncsRawMangle.clear()
-        for (rawMangledName in convertor.GetCCOutFuncsRawMangle()) {
-            instance.chirInfo.ccOutFuncsRawMangle.add(rawMangledName)
-        }
+    let result = convertor.RunArenaPipeline() ?? return None
+    instance.chirInfo.optEffectMap.clear()
+    for ((source, affected) in convertor.GetOptEffectMap()) {
+        instance.chirInfo.optEffectMap[source] = affected
     }
-    return result
+    instance.chirInfo.curVirtFuncWrapDep.clear()
+    for ((rawMangledName, wrapper) in convertor.GetCurVirtualFuncWrapperDepForIncr()) {
+        instance.chirInfo.curVirtFuncWrapDep[rawMangledName] = wrapper
+    }
+    instance.chirInfo.delVirtFuncWrapForIncr.clear()
+    for ((rawMangledName, wrapper) in convertor.GetDeleteVirtualFuncWrapperForIncr()) {
+        instance.chirInfo.delVirtFuncWrapForIncr[rawMangledName] = wrapper
+    }
+    instance.chirInfo.ccOutFuncsRawMangle.clear()
+    for (rawMangledName in convertor.GetCCOutFuncsRawMangle()) {
+        instance.chirInfo.ccOutFuncsRawMangle.add(rawMangledName)
+    }
+    Some(result)
 }
 
 // C++: CHIR/CHIR.cpp:1037-1054.
@@ -254,10 +252,11 @@ class ToCHIR {
         let recorder = ProfileRecorder("CHIR", "AST to CHIR Translation")
         try {
             let source = pkg.getOrThrow()
+            let imports = instance.importManager.getOrThrow()
             let translator = ArenaAST2CHIR(instance.GetSourceManager(), localSlots: true,
                 monoTypeManager: instance.faithfulSemaInstance.map({ sema => sema.typeManager }),
-                importedPkgs: instance.importManager.getOrThrow().GetAllImportedPackages(),
-                directImportedPkgs: instance.importManager.getOrThrow().GetCurImportedPackages(source.fullPackageName),
+                importedPkgs: imports.GetAllImportedPackages(),
+                directImportedPkgs: imports.GetCurImportedPackages(source.fullPackageName),
                 overrideSrcFuncResolver: Some({ funcDecl =>
                     match (instance.faithfulSemaInstance) {
                         case Some(sema) => sema.typeManager.GetTopOverriddenFuncDecl(Some(funcDecl))
@@ -307,11 +306,15 @@ class ToCHIR {
         }
         // Package transforms may add, replace or detach bodies.
         for (id in 0..arena.FunctionCount()) {
-            let body = arena.GetBody(id)
-            if (let Some(live) <- body) { live.Freeze(verify: true) }
+            let defined = if (let Some(body) <- arena.GetBody(id)) {
+                body.Freeze(verify: true)
+                true
+            } else {
+                false
+            }
             var row = arena.typeArena.ReadFunction(id)
-            if (row.defined != body.isSome()) {
-                row.defined = body.isSome()
+            if (row.defined != defined) {
+                row.defined = defined
                 arena.typeArena.SetFunction(id, row)
             }
         }

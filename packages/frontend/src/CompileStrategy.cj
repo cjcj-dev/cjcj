@@ -135,7 +135,7 @@ public open class CompileStrategy {
                 try {
                     result.get()
                 } catch (e: Exception) {
-                    if (firstFailure.isNone()) { firstFailure = Some(e) }
+                    if (let None <- firstFailure) { firstFailure = Some(e) }
                 }
             }
             if (let Some(e) <- firstFailure) { throw e }
@@ -172,17 +172,14 @@ public open class CompileStrategy {
 }
 
 public class FullCompileStrategy <: CompileStrategy {
-    private var impl: Option<FullCompileStrategyImpl> = None
-
     public init(ci: CompilerInstance) {
         super(ci)
-        impl = Some(FullCompileStrategyImpl(this))
         strategyKind = StrategyType.FULL_COMPILE
     }
 
     public override func Parse(): Bool {
         var ret = true
-        let strategyImpl = impl.getOrThrow()
+        let strategyImpl = FullCompileStrategyImpl(this)
         if (ci.loadSrcFilesFromCache || ci.compileOnePackageFromSrcFiles) {
             let incrParse = ci.loadSrcFilesFromCache && !ci.srcPkgs.isEmpty() && !ci.HasTypeChecker()
             if (incrParse) {
@@ -357,7 +354,7 @@ private class FullCompileStrategyImpl {
             try {
                 completed.add(taskResult.get())
             } catch (e: Exception) {
-                if (firstFailure.isNone()) { firstFailure = Some(e) }
+                if (let None <- firstFailure) { firstFailure = Some(e) }
             }
         }
         if (let Some(e) <- firstFailure) { throw e }

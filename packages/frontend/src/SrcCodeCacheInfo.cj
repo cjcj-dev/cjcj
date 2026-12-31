@@ -8,7 +8,7 @@ public enum SrcCodeChangeState {
 }
 
 private func SrcCodeChangeStateIndex(state: SrcCodeChangeState): Int64 {
-    return match (state) {
+    match (state) {
         case SrcCodeChangeState.UNCHANGED => 0
         case SrcCodeChangeState.CHANGED => 1
         case SrcCodeChangeState.ADDED => 2

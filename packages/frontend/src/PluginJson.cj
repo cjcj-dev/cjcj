@@ -122,7 +122,7 @@ class PluginJsonReader {
             (data[pos] >= b'0' && data[pos] <= b'9') || data[pos] == b'-')) { pos++ }
         check(pos > first)
         let token = String.fromUtf8(data[first..pos])
-        return match (token) {
+        match (token) {
             case "true" => PluginJson.Flag(true)
             case "false" => PluginJson.Flag(false)
             case "null" => PluginJson.Null

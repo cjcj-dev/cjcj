@@ -120,7 +120,7 @@ class CompilerPlugins {
             try {
                 runner.close()
             } catch (e: Exception) {
-                if (firstError.isNone()) { firstError = Some(e) }
+                if (let None <- firstError) { firstError = Some(e) }
             }
         }
         runners.clear()
@@ -264,7 +264,7 @@ func AddPluginSource(ci: CompilerInstance, pkg: Package, id: String, file: Strin
     if (!IsPluginName(file) || !file.endsWith(".cj")) { throw IllegalArgumentException("invalid generated filename") }
     let path = "__plugins__/${pkg.fullPackageName}/${id}/${file}"
     let sm = ci.GetSourceManager()
-    if (sm.TryGetFileID(path).isSome()) { throw IllegalArgumentException("duplicate generated file: " + path) }
+    if (let Some(_) <- sm.TryGetFileID(path)) { throw IllegalArgumentException("duplicate generated file: " + path) }
     let index = sm.AddSource(path, source, packageName: Some(pkg.fullPackageName))
     let parser = Parser(index, source, ci.diag.AsBasicDiagnosticEngine(), sm)
         .EnableCustomAnno()

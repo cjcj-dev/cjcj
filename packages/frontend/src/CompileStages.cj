@@ -20,7 +20,7 @@ public enum CompileStage {
 }
 
 public func CompileStageIndex(stage: CompileStage): Int64 {
-    return match (stage) {
+    match (stage) {
         case CompileStage.LOAD_PLUGINS => 0
         case CompileStage.PARSE => 1
         case CompileStage.CONDITION_COMPILE => 2
@@ -117,7 +117,7 @@ private func RunPipeline(core: CompilerInstance, stages: CompilerStages, stage: 
 }
 
 private func PerformStage(stages: CompilerStages, stage: CompileStage): Bool {
-    return match (stage) {
+    match (stage) {
         case CompileStage.LOAD_PLUGINS => stages.PerformPluginLoad()
         case CompileStage.PARSE => stages.PerformParse()
         case CompileStage.CONDITION_COMPILE => stages.PerformConditionCompile()

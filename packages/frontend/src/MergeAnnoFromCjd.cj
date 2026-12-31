@@ -19,21 +19,17 @@ public func ExpandToAPILevel(invocation: MacroInvocation): Unit {
     apilevelAnno.identifier = SrcIdentifier("APILevel")
     var lastIdentifier = ""
     for (attr in invocation.attrs) {
-        if (attr.kind == TokenKind.IDENTIFIER) {
-            lastIdentifier = attr.Value()
+        let kind = match (attr.kind) {
+            case TokenKind.IDENTIFIER =>
+                lastIdentifier = attr.Value()
+                continue
+            case TokenKind.STRING_LITERAL => LitConstKind.STRING
+            case TokenKind.INTEGER_LITERAL => LitConstKind.INTEGER
+            case TokenKind.BOOL_LITERAL => LitConstKind.BOOL
+            case _ => continue
         }
-        if (attr.kind == TokenKind.STRING_LITERAL) {
-            apilevelAnno.args.add(CreateFuncArg(
-                CreateLitConstExpr(LitConstKind.STRING, attr.Value(), Ty.GetInitialTy()), lastIdentifier))
-        }
-        if (attr.kind == TokenKind.INTEGER_LITERAL) {
-            apilevelAnno.args.add(CreateFuncArg(
-                CreateLitConstExpr(LitConstKind.INTEGER, attr.Value(), Ty.GetInitialTy()), lastIdentifier))
-        }
-        if (attr.kind == TokenKind.BOOL_LITERAL) {
-            apilevelAnno.args.add(CreateFuncArg(
-                CreateLitConstExpr(LitConstKind.BOOL, attr.Value(), Ty.GetInitialTy()), lastIdentifier))
-        }
+        let value = CreateLitConstExpr(kind, attr.Value(), Ty.GetInitialTy())
+        apilevelAnno.args.add(CreateFuncArg(value, lastIdentifier))
     }
     apilevelAnno.kind = AstAnnotationKind.CUSTOM
     expandedDecl.annotations.add(apilevelAnno)
@@ -136,13 +132,11 @@ private func ResolveCjdName(name: String, file: File, source: Package,
 }
 
 private func CjdScopeGeneric(node: Node): Option<Generic> {
-    if (let Some(body) <- (node as FuncBody)) {
-        return body.generic
+    match (node) {
+        case body: FuncBody => body.generic
+        case decl: Decl => decl.generic
+        case _ => None
     }
-    if (let Some(decl) <- (node as Decl)) {
-        return decl.generic
-    }
-    return None
 }
 
 private func ResolveCjdTypeTarget(typeNode: Type, file: File, source: Package,
@@ -224,10 +218,8 @@ private func CjdSemanticType(node: Type, types: CjdTypeManager,
         }
         var result = CjdSemanticType(option.componentType ?? return None, types, coreOption: coreOption) ?? return None
         if (option.questNum == 0u64) { return None }
-        var depth = 0u64
-        while (depth < option.questNum) {
+        for (_ in 0u64..option.questNum) {
             result = types.GetEnumTy(decl, typeArgs: [result])
-            depth++
         }
         return result
     }
@@ -287,31 +279,21 @@ private func CjdSemanticType(node: Type, types: CjdTypeManager,
 }
 
 private func IsSameCjdNominal(left: Type, right: Ty): Bool {
-    let leftDecl = left.GetTarget()
-    let rightDecl = Ty.GetDeclPtrOfTy(Some(right))
-    if (let Some(target) <- leftDecl) {
-        if (let Some(param) <- (target as GenericParamDecl)) {
-            return Ty.IsTyCorrect(param.GetTy()) && SameTy(param.GetTy().getOrThrow(), right)
-        }
-        if (let Some(other) <- rightDecl) {
-            return refEq(target, other)
-        }
+    let target = left.GetTarget() ?? return false
+    if (let Some(param) <- (target as GenericParamDecl)) {
+        let ty = param.GetTy() ?? return false
+        return Ty.IsTyCorrect(ty) && SameTy(ty, right)
     }
-    return false
+    let other = Ty.GetDeclPtrOfTy(Some(right)) ?? return false
+    refEq(target, other)
 }
 
 private func IsSameTypeArguments(left: ArrayList<Type>, right: ArrayList<Ty>): Bool {
-    if (left.size != right.size) {
-        return false
+    if (left.size != right.size) { return false }
+    for ((index, arg) in left.iterator().enumerate()) {
+        if (!IsSameType(arg, right[index])) { return false }
     }
-    var idx: Int64 = 0
-    while (idx < left.size) {
-        if (!IsSameType(left[idx], right[idx])) {
-            return false
-        }
-        idx++
-    }
-    return true
+    true
 }
 
 // CJO loading can reconstruct a QualifiedType as RefType; the semantic type,
@@ -323,105 +305,44 @@ public func IsSameType(left: Type, right: Type): Bool {
 
 // Faithful port of C++ IsSameType(Type, Ty) (Frontend/MergeAnnoFromCjd.cpp:128-234).
 public func IsSameType(left: Type, rightTy: Ty): Bool {
-    if (let Some(target) <- left.GetTarget()) {
-        if (target is TypeAliasDecl) {
-            let expanded = CjdSemanticType(left, CjdTypeManager()) ?? return false
-            return Ty.IsTyCorrect(expanded) && SameTy(expanded, rightTy)
-        }
+    if (let Some(target) <- left.GetTarget() && target is TypeAliasDecl) {
+        let expanded = CjdSemanticType(left, CjdTypeManager()) ?? return false
+        return Ty.IsTyCorrect(expanded) && SameTy(expanded, rightTy)
     }
-    match (left.astKind) {
-        case ASTKind.THIS_TYPE =>
-            if (let Some(other) <- (rightTy as ClassThisTy)) {
-                let owner = Ty.GetDeclPtrOfTy(left.GetTy()) ?? return false
-                let target = Ty.GetDeclPtrOfTy(Some(other)) ?? return false
-                return refEq(owner, target)
-            }
-            return false
-        case ASTKind.REF_TYPE =>
-            let leftRefType = (left as RefType).getOrThrow()
-            if (!IsSameCjdNominal(leftRefType, rightTy)) {
-                return false
-            }
-            if (!IsSameTypeArguments(leftRefType.typeArguments, rightTy.typeArgs)) {
-                return false
-            }
-        case ASTKind.QUALIFIED_TYPE =>
-            let leftQualifiedType = (left as QualifiedType).getOrThrow()
-            if (!IsSameCjdNominal(leftQualifiedType, rightTy)) {
-                return false
-            }
-            if (!IsSameTypeArguments(leftQualifiedType.typeArguments, rightTy.typeArgs)) {
-                return false
-            }
-        case ASTKind.FUNC_TYPE =>
-            if (!rightTy.IsFunc()) {
-                return false
-            }
-            let leftFuncType = (left as FuncType).getOrThrow()
-            let rightFuncTy = (rightTy as FuncTy).getOrThrow()
-            if (leftFuncType.paramTypes.size != rightFuncTy.paramTys.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < leftFuncType.paramTypes.size) {
-                if (!IsSameType(leftFuncType.paramTypes[idx], rightFuncTy.paramTys[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (!IsSameType(leftFuncType.retType.getOrThrow(), rightFuncTy.retTy)) {
-                return false
-            }
-        case ASTKind.TUPLE_TYPE =>
-            if (!rightTy.IsTuple()) {
-                return false
-            }
-            let leftTupleType = (left as TupleType).getOrThrow()
-            let rightTupleTy = (rightTy as TupleTy).getOrThrow()
-            if (leftTupleType.fieldTypes.size != rightTupleTy.typeArgs.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < leftTupleType.fieldTypes.size) {
-                if (!IsSameType(leftTupleType.fieldTypes[idx], rightTupleTy.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-        case ASTKind.OPTION_TYPE =>
-            let leftOptionType = (left as OptionType).getOrThrow()
-            if (leftOptionType.questNum == 0u64) { return false }
+    match (left) {
+        case _: ThisType =>
+            let other = (rightTy as ClassThisTy) ?? return false
+            let owner = Ty.GetDeclPtrOfTy(left.GetTy()) ?? return false
+            let target = Ty.GetDeclPtrOfTy(Some(other)) ?? return false
+            refEq(owner, target)
+        case ref: RefType =>
+            IsSameCjdNominal(ref, rightTy) && IsSameTypeArguments(ref.typeArguments, rightTy.typeArgs)
+        case qualified: QualifiedType =>
+            IsSameCjdNominal(qualified, rightTy) && IsSameTypeArguments(qualified.typeArguments, rightTy.typeArgs)
+        case fn: FuncType =>
+            let other = (rightTy as FuncTy) ?? return false
+            rightTy.IsFunc() && IsSameTypeArguments(fn.paramTypes, other.paramTys) &&
+                IsSameType(fn.retType.getOrThrow(), other.retTy)
+        case tuple: TupleType =>
+            rightTy.IsTuple() && IsSameTypeArguments(tuple.fieldTypes, rightTy.typeArgs)
+        case option: OptionType =>
+            if (option.questNum == 0u64) { return false }
             var component = rightTy
-            for (_ in 0u64..leftOptionType.questNum) {
+            for (_ in 0u64..option.questNum) {
                 if (!component.IsCoreOptionType()) { return false }
                 component = component.typeArgs[0]
             }
-            return IsSameType(leftOptionType.componentType ?? return false, component)
-        case ASTKind.VARRAY_TYPE =>
-            if (rightTy.kind != TypeKind.TYPE_VARRAY) {
-                return false
-            }
-            let leftVArrayType = (left as VArrayType).getOrThrow()
-            let rightVArrayTy = (rightTy as VArrayTy).getOrThrow()
-            if (!IsSameType(leftVArrayType.typeArgument.getOrThrow(), rightVArrayTy.typeArgs[0])) {
-                return false
-            }
-            return (CjdVArraySize(leftVArrayType) ?? return false) == rightVArrayTy.size
-        case ASTKind.PRIMITIVE_TYPE =>
-            if (!rightTy.IsPrimitive()) {
-                return false
-            }
-            let leftPrimitiveType = (left as PrimitiveType).getOrThrow()
-            let rightPrimitiveTy = (rightTy as PrimitiveTy).getOrThrow()
-            if (leftPrimitiveType.str != rightPrimitiveTy.String()) {
-                return false
-            }
-        case ASTKind.PAREN_TYPE =>
-            let inner = (left as ParenType).getOrThrow().innerType ?? return false
-            return IsSameType(inner, rightTy)
-        case _ => return false
+            IsSameType(option.componentType ?? return false, component)
+        case array: VArrayType =>
+            let other = (rightTy as VArrayTy) ?? return false
+            rightTy.kind == TypeKind.TYPE_VARRAY && IsSameType(array.typeArgument.getOrThrow(), other.typeArgs[0]) &&
+                (CjdVArraySize(array) ?? return false) == other.size
+        case primitive: PrimitiveType =>
+            let other = (rightTy as PrimitiveTy) ?? return false
+            rightTy.IsPrimitive() && primitive.str == other.String()
+        case paren: ParenType => IsSameType(paren.innerType ?? return false, rightTy)
+        case _ => false
     }
-    return true
 }
 
 // Faithful port of C++ IsSameGeneric (Frontend/MergeAnnoFromCjd.cpp:236-269).
@@ -429,120 +350,93 @@ public func IsSameGeneric(left: Generic, right: Generic): Bool {
     if (left.typeParameters.size != right.typeParameters.size) {
         return false
     }
-    var idx: Int64 = 0
-    while (idx < left.typeParameters.size) {
-        if (left.typeParameters[idx].identifier.Val() != right.typeParameters[idx].identifier.Val()) {
-            return false
-        }
-        // Pair declaration-local parameters before comparing their uses or
-        // constraints. A failed candidate is overwritten by the next pairing.
-        let target = right.typeParameters[idx]
-        let targetTy = if (Ty.IsTyCorrect(target.GetTy())) { target.GetTy().getOrThrow() } else {
+    for ((index, param) in left.typeParameters.iterator().enumerate()) {
+        let target = right.typeParameters[index]
+        if (param.identifier.Val() != target.identifier.Val()) { return false }
+        // Pair parameters before comparing their uses. The next candidate replaces a failed pairing.
+        let targetTy = if (let Some(ty) <- target.GetTy() && Ty.IsTyCorrect(ty)) {
+            ty
+        } else {
             GenericsTy(target.identifier.Val(), target)
         }
-        left.typeParameters[idx].SetTy(targetTy)
-        idx++
+        param.SetTy(targetTy)
     }
-    if (left.genericConstraints.isEmpty() != right.genericConstraints.isEmpty()) {
-        return false
-    }
-    if (left.genericConstraints.size > right.genericConstraints.size) {
-        return false
-    }
-    let leftGenericConstraints = left.genericConstraints
-    let rightGenericConstraints = right.genericConstraints
-    idx = 0
-    while (idx < left.genericConstraints.size) {
-        if (!IsSameType(leftGenericConstraints[idx].refType.getOrThrow(),
-            rightGenericConstraints[idx].refType.getOrThrow().GetTy().getOrThrow())) {
+    let constraints = left.genericConstraints
+    let others = right.genericConstraints
+    if (constraints.isEmpty() != others.isEmpty() || constraints.size > others.size) { return false }
+    for ((index, constraint) in constraints.iterator().enumerate()) {
+        let other = others[index]
+        if (!IsSameType(constraint.refType.getOrThrow(), other.refType.getOrThrow().GetTy().getOrThrow()) ||
+            constraint.upperBounds.size != other.upperBounds.size) {
             return false
         }
-        if (leftGenericConstraints[idx].upperBounds.size != rightGenericConstraints[idx].upperBounds.size) {
-            return false
+        for ((i, bound) in constraint.upperBounds.iterator().enumerate()) {
+            if (!IsSameType(bound, other.upperBounds[i].GetTy().getOrThrow())) { return false }
         }
-        var boundIdx: Int64 = 0
-        while (boundIdx < leftGenericConstraints[idx].upperBounds.size) {
-            if (!IsSameType(leftGenericConstraints[idx].upperBounds[boundIdx],
-                rightGenericConstraints[idx].upperBounds[boundIdx].GetTy().getOrThrow())) {
-                return false
-            }
-            boundIdx++
-        }
-        idx++
     }
-    return true
+    true
 }
 
-// Faithful port of C++ IsSameFuncByIdentifier (Frontend/MergeAnnoFromCjd.cpp:271-303).
+private func SameOptionalGenerics(left: Option<Generic>, right: Option<Generic>): Bool {
+    match ((left, right)) {
+        case (None, None) => true
+        case (Some(lhs), Some(rhs)) => IsSameGeneric(lhs, rhs)
+        case _ => false
+    }
+}
+
+private func ExpandApiLevelDecl(decl: Decl): Decl {
+    let invocation = match (decl) {
+        case param: MacroExpandParam => param.invocation
+        case expanded: MacroExpandDecl => expanded.invocation
+        case _ => return decl
+    }
+    if (invocation.macroCallDiagInfo.identifier != "APILevel") { return decl }
+    ExpandToAPILevel(invocation)
+    let result = invocation.decl.getOrThrow()
+    CopyBasicInfo(decl, result.annotations[result.annotations.size - 1])
+    result
+}
+
 public func IsSameFuncByIdentifier(leftBody: FuncBody, rightBody: FuncBody): Bool {
-    if (leftBody.generic.isSome() != rightBody.generic.isSome()) {
-        return false
-    }
-    if (let Some(leftGeneric) <- leftBody.generic) {
-        if (!IsSameGeneric(leftGeneric, rightBody.generic.getOrThrow())) {
+    if (!SameOptionalGenerics(leftBody.generic, rightBody.generic)) { return false }
+    let left = leftBody.paramLists[0].params
+    let right = rightBody.paramLists[0].params
+    if (left.size != right.size) { return false }
+    for ((index, param) in left.iterator().enumerate()) {
+        let expanded = (ExpandApiLevelDecl(param) as FuncParam).getOrThrow()
+        let other = right[index]
+        if (expanded.identifier.Val() != other.identifier.Val() ||
+            !IsSameType(expanded.typeNode.getOrThrow(), other.GetTy().getOrThrow())) {
             return false
         }
     }
-    if (leftBody.paramLists[0].params.size != rightBody.paramLists[0].params.size) {
-        return false
-    }
-    var idx: Int64 = 0
-    while (idx < leftBody.paramLists[0].params.size) {
-        var expandedParam = leftBody.paramLists[0].params[idx]
-        if (let Some(macroExpandParam) <- (leftBody.paramLists[0].params[idx] as MacroExpandParam)) {
-            if (macroExpandParam.invocation.macroCallDiagInfo.identifier == "APILevel") {
-                ExpandToAPILevel(macroExpandParam.invocation)
-                let expandedDecl = macroExpandParam.invocation.decl.getOrThrow()
-                CopyBasicInfo(macroExpandParam,
-                    expandedDecl.annotations[expandedDecl.annotations.size - 1])
-                expandedParam = (expandedDecl as FuncParam).getOrThrow()
-            }
-        }
-        if (expandedParam.identifier.Val() != rightBody.paramLists[0].params[idx].identifier.Val()) {
-            return false
-        }
-        if (!IsSameType(expandedParam.typeNode.getOrThrow(),
-            rightBody.paramLists[0].params[idx].GetTy().getOrThrow())) {
-            return false
-        }
-        idx++
-    }
-    CJC_ASSERT(rightBody.GetTy().getOrThrow().IsFunc())
-    let rightFuncTy = (rightBody.GetTy().getOrThrow() as FuncTy).getOrThrow()
-    if (let Some(leftRetType) <- leftBody.retType) {
-        if (!IsSameType(leftRetType, rightFuncTy.retTy)) {
-            return false
-        }
-    }
-    return true
+    let ty = rightBody.GetTy().getOrThrow()
+    CJC_ASSERT(ty.IsFunc())
+    let fn = (ty as FuncTy).getOrThrow()
+    if (let Some(ret) <- leftBody.retType) { IsSameType(ret, fn.retTy) } else { true }
 }
 
 // Faithful port of C++ ColllectPattern (Frontend/MergeAnnoFromCjd.cpp:307-344).
 public func ColllectPattern(pattern: Pattern, topDeclMapping: HashMap<Decl, Option<Decl>>,
     annos: ArrayList<Annotation>): Unit {
-    match (pattern.astKind) {
-        case ASTKind.VAR_PATTERN =>
-            let varPattern = (pattern as VarPattern).getOrThrow()
+    match (pattern) {
+        case varPattern: VarPattern =>
             let varDecl = varPattern.varDecl.getOrThrow()
             for (anno in annos) {
                 varDecl.annotations.add((ASTCloner.Clone(anno) as Annotation).getOrThrow())
             }
             topDeclMapping.add(varDecl, None)
-        case ASTKind.TUPLE_PATTERN =>
-            let tuplePattern = (pattern as TuplePattern).getOrThrow()
+        case tuplePattern: TuplePattern =>
             for (child in tuplePattern.patterns) {
                 ColllectPattern(child, topDeclMapping, annos)
             }
-        case ASTKind.ENUM_PATTERN =>
-            let enumPattern = (pattern as EnumPattern).getOrThrow()
+        case enumPattern: EnumPattern =>
             for (child in enumPattern.patterns) {
                 ColllectPattern(child, topDeclMapping, annos)
             }
-        case ASTKind.VAR_OR_ENUM_PATTERN =>
-            let varOrEnumPattern = (pattern as VarOrEnumPattern).getOrThrow()
+        case varOrEnumPattern: VarOrEnumPattern =>
             ColllectPattern(varOrEnumPattern.pattern.getOrThrow(), topDeclMapping, annos)
-        case ASTKind.TYPE_PATTERN => ()
-        case ASTKind.EXCEPT_TYPE_PATTERN => ()
         case _ => ()
     }
 }
@@ -551,187 +445,93 @@ public func ColllectPattern(pattern: Pattern, topDeclMapping: HashMap<Decl, Opti
 public func IsSameDeclByIdentifier(left: Decl, right: Decl): Bool {
     let leftIdentifier = if (left.astKind == ASTKind.PRIMARY_CTOR_DECL) { "init" } else { left.identifier.Val() }
     let leftKind = if (left.astKind == ASTKind.PRIMARY_CTOR_DECL) { ASTKind.FUNC_DECL } else { left.astKind }
-    let fastQuit = leftIdentifier != right.identifier.Val() || leftKind != right.astKind ||
-        left.generic.isSome() != right.generic.isSome()
-    if (fastQuit) {
+    if (leftIdentifier != right.identifier.Val() || leftKind != right.astKind ||
+        !SameOptionalGenerics(left.generic, right.generic)) {
         return false
     }
-    if (let Some(leftGeneric) <- left.generic) {
-        if (!IsSameGeneric(leftGeneric, right.generic.getOrThrow())) {
-            return false
-        }
-    }
     match (left.astKind) {
-        case ASTKind.FUNC_DECL =>
-            let leftFuncDecl = (left as FuncDecl).getOrThrow()
-            let rightFuncDecl = (right as FuncDecl).getOrThrow()
-            if (!IsSameFuncByIdentifier(leftFuncDecl.funcBody.getOrThrow(), rightFuncDecl.funcBody.getOrThrow())) {
-                return false
+        case ASTKind.FUNC_DECL | ASTKind.PRIMARY_CTOR_DECL =>
+            let body = if (let Some(ctor) <- (left as PrimaryCtorDecl)) {
+                ctor.funcBody
+            } else {
+                (left as FuncDecl).getOrThrow().funcBody
             }
-        case ASTKind.PRIMARY_CTOR_DECL =>
-            let leftPrimaryCtorDecl = (left as PrimaryCtorDecl).getOrThrow()
-            let rightFuncDecl = (right as FuncDecl).getOrThrow()
-            if (!IsSameFuncByIdentifier(leftPrimaryCtorDecl.funcBody.getOrThrow(),
-                rightFuncDecl.funcBody.getOrThrow())) {
-                return false
-            }
+            let other = (right as FuncDecl).getOrThrow()
+            IsSameFuncByIdentifier(body.getOrThrow(), other.funcBody.getOrThrow())
         case ASTKind.EXTEND_DECL =>
-            let leftExtendDecl = (left as ExtendDecl).getOrThrow()
-            let rightExtendDecl = (right as ExtendDecl).getOrThrow()
-            if (!IsSameType(leftExtendDecl.extendedType.getOrThrow(), rightExtendDecl.extendedType.getOrThrow())) {
-                return false
+            let lhs = (left as ExtendDecl).getOrThrow()
+            let rhs = (right as ExtendDecl).getOrThrow()
+            if (!IsSameType(lhs.extendedType.getOrThrow(), rhs.extendedType.getOrThrow()) ||
+                lhs.inheritedTypes.size != rhs.inheritedTypes.size) { return false }
+            for ((index, inherited) in lhs.inheritedTypes.iterator().enumerate()) {
+                if (!IsSameType(inherited, rhs.inheritedTypes[index])) { return false }
             }
-            if (leftExtendDecl.inheritedTypes.size != rightExtendDecl.inheritedTypes.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < leftExtendDecl.inheritedTypes.size) {
-                if (!IsSameType(leftExtendDecl.inheritedTypes[idx], rightExtendDecl.inheritedTypes[idx])) {
-                    return false
-                }
-                idx++
-            }
+            true
         case ASTKind.MACRO_EXPAND_DECL =>
-            let leftMacroExpandDecl = (left as MacroExpandDecl).getOrThrow()
-            let rightMacroExpandDecl = (right as MacroExpandDecl).getOrThrow()
-            if (leftMacroExpandDecl.invocation.macroCallDiagInfo.fullName !=
-                rightMacroExpandDecl.invocation.macroCallDiagInfo.fullName ||
-                leftMacroExpandDecl.invocation.macroCallDiagInfo.identifier !=
-                rightMacroExpandDecl.invocation.macroCallDiagInfo.identifier) {
-                return false
-            }
+            let lhs = (left as MacroExpandDecl).getOrThrow().invocation.macroCallDiagInfo
+            let rhs = (right as MacroExpandDecl).getOrThrow().invocation.macroCallDiagInfo
+            lhs.fullName == rhs.fullName && lhs.identifier == rhs.identifier
         case ASTKind.VAR_DECL | ASTKind.PROP_DECL =>
-            let leftVarDecl = (left as VarDecl).getOrThrow()
-            let rightVarDecl = (right as VarDecl).getOrThrow()
-            if (let Some(leftType) <- leftVarDecl.typeNode) {
-                if (!IsSameType(leftType, rightVarDecl.GetTy().getOrThrow())) {
-                    return false
-                }
-            }
-        case _ => ()
+            let lhs = (left as VarDecl).getOrThrow()
+            let rhs = (right as VarDecl).getOrThrow()
+            if (let Some(ty) <- lhs.typeNode) { IsSameType(ty, rhs.GetTy().getOrThrow()) } else { true }
+        case _ => true
     }
-    return true
 }
 
-// Faithful port of C++ MergeTopLevelDecl (Frontend/MergeAnnoFromCjd.cpp:421-466).
+private func MoveCustomAnnotations(source: Decl, target: Decl): Unit {
+    for (annotation in source.annotations where annotation.kind == AstAnnotationKind.CUSTOM) {
+        target.annotations.add(annotation)
+    }
+    source.annotations.clear()
+}
+
+private func FindUnmatchedDecl(mapping: HashMap<Decl, Option<Decl>>, target: Decl): Option<Decl> {
+    for ((source, paired) in mapping) {
+        if (let None <- paired && IsSameDeclByIdentifier(source, target)) { return Some(source) }
+    }
+    None
+}
+
+private func MergeMatchingDecl(mapping: HashMap<Decl, Option<Decl>>, target: Decl): Unit {
+    let source = FindUnmatchedDecl(mapping, target) ?? return ()
+    mapping[source] = Some(target)
+    MoveCustomAnnotations(source, target)
+}
+
 public func MergeTopLevelDecl(target: Package, source: Package,
     topDeclMapping: HashMap<Decl, Option<Decl>>): Unit {
-    let topDeclMapInsert = { topLevelDecl: Decl =>
-        var expandedDecl = topLevelDecl
-        if (let Some(macroExpandDecl) <- (topLevelDecl as MacroExpandDecl)) {
-            if (macroExpandDecl.invocation.macroCallDiagInfo.identifier == "APILevel") {
-                ExpandToAPILevel(macroExpandDecl.invocation)
-                let invocationDecl = macroExpandDecl.invocation.decl.getOrThrow()
-                CopyBasicInfo(macroExpandDecl, invocationDecl.annotations[invocationDecl.annotations.size - 1])
-                expandedDecl = invocationDecl
-            }
+    IterateToplevelDecls(source, { decl: Decl =>
+        let expanded = ExpandApiLevelDecl(decl)
+        if (expanded.astKind == ASTKind.MAIN_DECL) { return }
+        if (let Some(pattern) <- (expanded as VarWithPatternDecl)) {
+            ColllectPattern(pattern.irrefutablePattern.getOrThrow(), topDeclMapping, pattern.annotations)
+        } else {
+            topDeclMapping[expanded] = None
         }
-        if (expandedDecl.astKind == ASTKind.MAIN_DECL) {
-            return
+    })
+    IterateToplevelDecls(target, { decl: Decl =>
+        if (decl.astKind != ASTKind.BUILTIN_DECL && decl.IsExportedDecl()) {
+            MergeMatchingDecl(topDeclMapping, decl)
         }
-        if (let Some(varWithPatternDecl) <- (expandedDecl as VarWithPatternDecl)) {
-            ColllectPattern(varWithPatternDecl.irrefutablePattern.getOrThrow(), topDeclMapping,
-                varWithPatternDecl.annotations)
-            return
-        }
-        topDeclMapping[expandedDecl] = None
-    }
-    IterateToplevelDecls(source, topDeclMapInsert)
-    let topDeclMapMatch = { topLevelDecl: Decl =>
-        if (topLevelDecl.astKind == ASTKind.BUILTIN_DECL || !topLevelDecl.IsExportedDecl()) {
-            return
-        }
-        var found: Option<Decl> = None
-        for ((sourceDecl, targetDecl) in topDeclMapping) {
-            if (targetDecl.isSome()) {
-                continue
-            }
-            if (IsSameDeclByIdentifier(sourceDecl, topLevelDecl)) {
-                found = Some(sourceDecl)
-                break
-            }
-        }
-        if (let Some(sourceDecl) <- found) {
-            topDeclMapping[sourceDecl] = Some(topLevelDecl)
-            for (annotation in sourceDecl.annotations) {
-                if (annotation.kind != AstAnnotationKind.CUSTOM) {
-                    continue
-                }
-                topLevelDecl.annotations.add(annotation)
-            }
-            sourceDecl.annotations.clear()
-        }
-    }
-    IterateToplevelDecls(target, topDeclMapMatch)
+    })
 }
 
-// Faithful port of C++ MergeMemberDecl (Frontend/MergeAnnoFromCjd.cpp:475-530).
 public func MergeMemberDecl(declPair: (Decl, Decl)): Unit {
     let memberMapping = HashMap<Decl, Option<Decl>>()
     for (member in declPair[0].GetMemberDeclPtrs()) {
-        var expandedDecl = member
-        if (let Some(macroExpandDecl) <- (member as MacroExpandDecl)) {
-            if (macroExpandDecl.invocation.macroCallDiagInfo.identifier == "APILevel") {
-                ExpandToAPILevel(macroExpandDecl.invocation)
-                let invocationDecl = macroExpandDecl.invocation.decl.getOrThrow()
-                CopyBasicInfo(macroExpandDecl, invocationDecl.annotations[invocationDecl.annotations.size - 1])
-                expandedDecl = invocationDecl
-            }
-        }
-        memberMapping[expandedDecl] = None
+        memberMapping[ExpandApiLevelDecl(member)] = None
     }
     for (member in declPair[1].GetMemberDeclPtrs()) {
-        var found: Option<Decl> = None
-        for ((sourceMember, targetMember) in memberMapping) {
-            if (targetMember.isSome()) {
-                continue
-            }
-            if (IsSameDeclByIdentifier(sourceMember, member)) {
-                found = Some(sourceMember)
-                break
-            }
-        }
-        if (let Some(sourceMember) <- found) {
-            memberMapping[sourceMember] = Some(member)
-            for (annotation in sourceMember.annotations) {
-                if (annotation.kind != AstAnnotationKind.CUSTOM) {
-                    continue
-                }
-                member.annotations.add(annotation)
-            }
-            sourceMember.annotations.clear()
-        }
+        MergeMatchingDecl(memberMapping, member)
     }
-    for ((sourceMember, targetMember) in memberMapping) {
-        if (let Some(targetMemberDecl) <- targetMember) {
-            if (!sourceMember.IsFunc()) {
-                continue
-            }
-            let sourceFuncDecl = (sourceMember as FuncDecl).getOrThrow()
-            let targetFuncDecl = (targetMemberDecl as FuncDecl).getOrThrow()
-            let sourceParams = sourceFuncDecl.funcBody.getOrThrow().paramLists[0].params
-            let targetParams = targetFuncDecl.funcBody.getOrThrow().paramLists[0].params
-            var idx: Int64 = 0
-            while (idx < sourceParams.size) {
-                var expandedParam = sourceParams[idx]
-                if (let Some(macroExpandParam) <- (sourceParams[idx] as MacroExpandParam)) {
-                    if (macroExpandParam.invocation.macroCallDiagInfo.identifier == "APILevel") {
-                        ExpandToAPILevel(macroExpandParam.invocation)
-                        let invocationDecl = macroExpandParam.invocation.decl.getOrThrow()
-                        CopyBasicInfo(macroExpandParam,
-                            invocationDecl.annotations[invocationDecl.annotations.size - 1])
-                        expandedParam = (invocationDecl as FuncParam).getOrThrow()
-                    }
-                }
-                for (annotation in expandedParam.annotations) {
-                    if (annotation.kind != AstAnnotationKind.CUSTOM) {
-                        continue
-                    }
-                    targetParams[idx].annotations.add(annotation)
-                }
-                expandedParam.annotations.clear()
-                idx++
-            }
+    for ((source, paired) in memberMapping) {
+        let target = paired ?? continue
+        if (!source.IsFunc()) { continue }
+        let sourceParams = (source as FuncDecl).getOrThrow().funcBody.getOrThrow().paramLists[0].params
+        let targetParams = (target as FuncDecl).getOrThrow().funcBody.getOrThrow().paramLists[0].params
+        for ((index, param) in sourceParams.iterator().enumerate()) {
+            MoveCustomAnnotations(ExpandApiLevelDecl(param), targetParams[index])
         }
     }
 }

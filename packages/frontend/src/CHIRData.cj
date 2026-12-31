@@ -19,8 +19,10 @@ public class CHIRData {
     }
 
     public func GetCurrentArenaPackage(): Option<ChirArenaPackage> {
-        if (curArenaPackage.isSome()) { return curArenaPackage }
-        return if (arenaPackages.isEmpty()) { None } else { Some(arenaPackages[0]) }
+        match (curArenaPackage) {
+            case Some(pkg) => Some(pkg)
+            case None => arenaPackages.get(0)
+        }
     }
 
     public func SetCurrentArenaPackage(pkg: Option<ChirArenaPackage>): Unit {
