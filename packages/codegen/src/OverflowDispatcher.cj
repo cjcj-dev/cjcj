@@ -251,9 +251,36 @@ private func GenerateCheckedOverflowBinary(irBuilder: IRBuilder2, kind: ExprKind
         kind, lhs, lhsValue, rhsValue, resultType)
 }
 
+private func EmitPowerProduct(ir: IRBuilder2, checkedLhs: Option<ArenaVal>, a: LLVMValueRef, b: LLVMValueRef,
+    earlierOverflow: LLVMValueRef): (LLVMValueRef, LLVMValueRef) {
+    if (let Some(lhs) <- checkedLhs) {
+        let pair = GenerateOverflowCheckedFunc(ir, ExprKind.MUL, lhs, a, b)
+        let overflow = ir.CreateOr(earlierOverflow, ir.CreateExtractValue(pair, 1u32))
+        return (ir.CreateExtractValue(pair, 0u32), overflow)
+    }
+    return (ir.CreateBinary(ExprKind.MUL, a, b), earlierOverflow)
+}
+
+func EmitSmallIntegerPower(ir: IRBuilder2, base: LLVMValueRef, exponent: UInt64,
+    checkedLhs: Option<ArenaVal>): (LLVMValueRef, LLVMValueRef) {
+    if (exponent == 0) { return (unsafe { LLVMConstInt(LLVMTypeOf(base), 1u64, 0) }, ir.GetFalse()) }
+    if (exponent == 1) { return (base, ir.GetFalse()) }
+    let (half, earlierOverflow) = EmitSmallIntegerPower(ir, base, exponent / 2, checkedLhs)
+    let (square, overflow) = EmitPowerProduct(ir, checkedLhs, half, half, earlierOverflow)
+    if (exponent % 2 == 0) { return (square, overflow) }
+    return EmitPowerProduct(ir, checkedLhs, square, base, overflow)
+}
+
 private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef,
     rhsValue: LLVMValueRef, resultType: Option<ArenaTypeRef>,
     strategy: OverflowStrategy): LLVMValueRef {
+    if (let Some(exponent) <- SmallPowerExponent(rhsValue)) {
+        // For |base| >= 2, every intermediate has strictly smaller magnitude
+        // than the final power. An earlier overflow therefore proves overflow
+        // even if a later multiply of the wrapped result happens to fit.
+        let (value, overflow) = EmitSmallIntegerPower(irBuilder, lhsValue, exponent, Some(lhs))
+        return EmitOverflowCheck(irBuilder, overflow, { => value }, strategy, kind, lhs, lhsValue, rhsValue, resultType)
+    }
     let elemLLVMType = unsafe { LLVMTypeOf(lhsValue) }
     let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
     let pairTypes = ArrayList<LLVMTypeRef>()

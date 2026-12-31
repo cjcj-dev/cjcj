@@ -35,6 +35,12 @@ class IntegerLoweringTest {
                 public func product(x: Int64, y: Int64): Int64 { x.saturatingMul(y) }
                 public func checked(x: Int64, y: Int64): Int64 { x.checkedMul(y) ?? -1 }
                 public func power(x: Int64, y: UInt64): Int64 { x.saturatingPow(y) }
+                public func cube(x: Int64): Int64 { x ** 3u64 }
+                public func fourth(x: Int64): Int64 { x.checkedPow(4) ?? -1 }
+                public func satCube(x: Int64): Int64 { x.saturatingPow(3) }
+                public func satSquare(x: Int64): Int64 { x.saturatingPow(2) }
+                @OverflowWrapping
+                public func wrapCube(x: Int64): Int64 { x ** 3u64 }
                 public func div64(x: Int64, y: Int64): Int64 { x.checkedDiv(y) ?? -1 }
                 public func mod64(x: Int64, y: Int64): Int64 { x.checkedMod(y) ?? -1 }
                 public func udiv64(x: UInt64, y: UInt64): UInt64 { x.checkedDiv(y) ?? UInt64.Max }
@@ -98,6 +104,13 @@ class IntegerLoweringTest {
                     if (div8(Int8.Min, -1) != -1 || mod8(Int8.Min, -1) != -1) { return 19 }
                     if (udiv8(255, 2) != 127 || umod8(255, 2) != 1) { return 20 }
                     if (!throwsOnZero({ => udiv8(23, 0) }) || !throwsOnZero({ => umod8(23, 0) })) { return 21 }
+                    if (cube(-2097152) != Int64.Min || cube(-1) != -1 || cube(0) != 0) { return 22 }
+                    if (fourth(-3) != 81 || fourth(Int64.Min) != -1 || wrapCube(Int64.Min) != 0) { return 23 }
+                    if (satCube(Int64.Min) != Int64.Min || satSquare(Int64.Min) != Int64.Max) { return 24 }
+                    try {
+                        let _ = cube(Int64.Min)
+                        return 25
+                    } catch (_: OverflowException) {}
                     println("ok")
                     return 0
                 }
@@ -120,9 +133,12 @@ class IntegerLoweringTest {
         @Expect(!ir.contains("call void @_CNaiXi8tryParseHRNat6StringE("))
         @Expect(!ir.contains("call void @_CNaiXh8tryParseHRNat6StringE("))
         @Expect(ir.contains("call void @_CNaiXl8tryParseHRNat6StringE("))
+        let definitions = ir.replace("define noundef i", "define i")
         for (name in ["div64", "mod64", "udiv64", "umod64", "div8", "mod8", "udiv8", "umod8"]) {
             let width = if (name.endsWith("8")) { "8" } else { "64" }
-            let body = ir.split("define i${width} @_CN7default${name.size}${name}H")[1].split("\n}")[0]
+            let parts = definitions.split("define i${width} @_CN7default${name.size}${name}H")
+            @Assert(parts.size, 2)
+            let body = parts[1].split("\n}")[0]
             @Expect(body.contains("alloca %\"enum.std.core:Option<"))
             @Expect(!body.contains("load %\"enum.std.core:Option<"))
             @Expect(!body.contains("call void @llvm.memcpy"))

@@ -153,6 +153,38 @@ class ArenaRuntimeChecksPr2Test {
     }
 
     @TestCase
+    public func smallIntegerPowersUseBoundedMultiplyChains(): Unit {
+        let b = CGFixture(pkgName)
+        SetupPkgInit(b)
+        let i64 = b.GetInt64Ty()
+        let u64 = b.GetUInt64Ty()
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([i64, u64]), b.GetUnitTy()),
+            "powers", srcCodeIdentifier: "powers", packageName: pkgName)
+        fn.SetDebugLocation(Loc(40))
+        let x = fn.Param(i64, Loc(40))
+        let n = fn.Param(u64, Loc(40))
+        let entry = CGGroup(fn).Block()
+        let cube = entry.Constant(u64, 3u64)
+        let eight = entry.Constant(u64, 8u64)
+        let nine = entry.Constant(u64, 9u64)
+        entry.Binary(ExprKind.EXP, i64, x, cube, overflowStrategy: OverflowStrategy.THROWING)
+        entry.Binary(ExprKind.EXP, i64, x, eight, overflowStrategy: OverflowStrategy.WRAPPING)
+        entry.Binary(ExprKind.EXP, i64, x, nine, overflowStrategy: OverflowStrategy.WRAPPING)
+        entry.Binary(ExprKind.EXP, i64, x, n, overflowStrategy: OverflowStrategy.THROWING)
+        entry.Exit()
+
+        let (_, ir) = RunCheckersAndCodegen(FrozenPackage(b.pkg))
+        let body = ir.split("@powers(")[1].split("\n}")[0]
+        let expanded = body.split("call i64 @fastPower_")[0]
+        @Expect(expanded.split("@llvm.smul.with.overflow.i64(").size - 1, 2)
+        @Expect(expanded.contains("or i1"))
+        @Expect(expanded.split("mul i64 ").size - 1, 3)
+        @Expect(!expanded.contains("pow.check.param"))
+        @Expect(body.split("call i64 @fastPower_").size - 1, 1)
+        @Expect(body.contains("pow.check.param"))
+    }
+
+    @TestCase
     public func constantNonZeroDivisorSizeOfAndMaskedShiftOmitArithmeticExceptionAtO0AndO2(): Unit {
         for (level in [OptimizationLevel.O0, OptimizationLevel.O2]) {
             let b = CGFixture(pkgName)

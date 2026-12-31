@@ -142,8 +142,19 @@ private func CreateFastPowerCallForFloat64PowerInt64(irBuilder: IRBuilder2, left
     return irBuilder.CreateCallOrInvoke(function, args)
 }
 
+// Exponents through eight need at most four multiplies. Only expand actual
+// LLVM integer constants, so dynamic powers and floating-point calls stay intact.
+func SmallPowerExponent(value: LLVMValueRef): Option<UInt64> {
+    if (!IsConstantNonNegativeBelow(value, 9u64)) { return None }
+    return Some(unsafe { LLVMConstIntGetZExtValue(value) })
+}
+
 private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftVal: CGValue,
     rightVal: CGValue): LLVMValueRef {
+    if (let Some(exponent) <- SmallPowerExponent(rightVal.GetRawValue())) {
+        let (value, _) = EmitSmallIntegerPower(irBuilder, leftVal.GetRawValue(), exponent, None)
+        return value
+    }
     let lType = unsafe { LLVMTypeOf(leftVal.GetRawValue()) }
     let rType = unsafe { LLVMTypeOf(rightVal.GetRawValue()) }
     CJC_ASSERT(!lType.isNull() && unsafe { LLVMGetTypeKind(lType) } == 8)

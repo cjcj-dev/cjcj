@@ -24,6 +24,7 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/InitializePasses.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Transforms/Scalar.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -700,6 +701,7 @@ struct GuardedBoundsCheck {
   BasicBlock *InLoopSucc = nullptr;
   BasicBlock *ThrowSucc = nullptr;
   Value *Init = nullptr;
+  ConstantInt *IndexMax = nullptr; // Trip-independent alternative to Init + k.
   SmallVector<std::pair<Value *, bool>, 2> Offsets; // (InvOffset, IsSub)
   Value *Len = nullptr;
   LoadInst *BoundLoad = nullptr;
@@ -1149,6 +1151,11 @@ static Value *emitBoundsCheckGuard(IRBuilder<> &B, const GuardedBoundsCheck &C,
                                    Value *LenVal) {
   using namespace PatternMatch;
   Type *Ty = LenVal->getType();
+  Value *Len =
+      isa<ConstantInt>(LenVal) ? LenVal : B.CreateFreeze(LenVal, "bc.len");
+  if (C.IndexMax)
+    return B.CreateICmpULT(C.IndexMax, Len, "bc.ok");
+
   Value *LatchInit = isa<ConstantInt>(C.LatchInit)
                          ? C.LatchInit
                          : B.CreateFreeze(C.LatchInit, "bc.linit");
@@ -1157,8 +1164,6 @@ static Value *emitBoundsCheckGuard(IRBuilder<> &B, const GuardedBoundsCheck &C,
                           : B.CreateFreeze(C.LatchLimit, "bc.llimit");
   Value *Init =
       isa<ConstantInt>(C.Init) ? C.Init : B.CreateFreeze(C.Init, "bc.init");
-  Value *Len =
-      isa<ConstantInt>(LenVal) ? LenVal : B.CreateFreeze(LenVal, "bc.len");
 
   // Compute modular starting index BaseInit = Init +/- Offsets (mod 2^W).
   // Addition/subtraction modulo 2^W is associative, so on iteration k the
@@ -1435,16 +1440,25 @@ static bool versionLoopsForBoundsChecks(Function &F, LoopInfo &LI,
             NeedsGuardChain = true;
         }
 
-        Value *Init = nullptr;
-        SmallVector<std::pair<Value *, bool>, 2> Offsets;
-        if (!MatchAffineIV(Idx, LInfo, IsSub, Init, Offsets))
-          return std::nullopt;
         GuardedBoundsCheck C;
+        if (!MatchAffineIV(Idx, LInfo, IsSub, C.Init, C.Offsets)) {
+          // Byte/short table lookups and masked ring offsets need no affine
+          // relation to the IV. KnownBits bounds every defined index, even
+          // when the index arithmetic wraps. Compare in the index width.
+          if (P != ICmpInst::ICMP_ULT || L->isLoopInvariant(Idx) ||
+              isa<Constant>(Bound) ||
+              !(Idx->getType()->isIntegerTy(32) || Idx->getType()->isIntegerTy(64)))
+            return std::nullopt;
+          APInt Max = computeKnownBits(Idx, F.getDataLayout()).getMaxValue();
+          // Limit cloning to small tables. A loose upper bound would send
+          // almost every call down the original loop.
+          if (Max.getActiveBits() > 16)
+            return std::nullopt;
+          C.IndexMax = ConstantInt::get(F.getContext(), Max);
+        }
         C.BI = BI;
         C.InLoopSucc = InSucc;
         C.ThrowSucc = ThrowSucc;
-        C.Init = Init;
-        C.Offsets = std::move(Offsets);
         C.Len = Bound;
         C.BoundLoad = BoundLoad;
         C.BoundNeedsGuardChain = NeedsGuardChain;
