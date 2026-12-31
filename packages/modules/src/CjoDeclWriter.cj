@@ -6,6 +6,7 @@ import cjcj::utils.{CORE_PACKAGE_NAME, FileUtil, STATIC_INIT_FUNC}
 import cjcj::mangle.ASTMangler
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
+import std.convert.*
 import std.sort.sort
 
 extend ASTWriter {
@@ -41,7 +42,13 @@ extend ASTWriter {
                 case b'\n' => out.add(all: [b'\\', b'n'])
                 case b'\r' => out.add(all: [b'\\', b'r'])
                 case b'\t' => out.add(all: [b'\\', b't'])
-                case _ => out.add(b)
+                case _ =>
+                    if (b < 32) {
+                        let hex = "0123456789abcdef"
+                        out.add(all: [b'\\', b'u', b'0', b'0', hex[Int64(b) / 16], hex[Int64(b) % 16]])
+                    } else {
+                        out.add(b)
+                    }
             }
         }
         out.add(b'"')
@@ -63,6 +70,19 @@ extend ASTWriter {
                     case b'n' => out.add(b'\n')
                     case b'r' => out.add(b'\r')
                     case b't' => out.add(b'\t')
+                    case b'u' =>
+                        // PluginQuote emits all control characters as four hex digits.
+                        if (i + 4 < bytes.size) {
+                            let digits = String.fromUtf8(bytes[i + 1..i + 5])
+                            if (let Some(code) <- UInt32.tryParse(digits, radix: 16)) {
+                                if (code < 0xd800 || code > 0xdfff) {
+                                    out.add(all: Rune(code).toString().toArray())
+                                    i += 5
+                                    continue
+                                }
+                            }
+                        }
+                        out.add(all: [b'\\', b'u'])
                     case other => out.add(other)
                 }
             } else {

@@ -879,21 +879,33 @@ public open class GlobalOptions <: Option {
 
     public func GenerateFrontendOptions(): Array<String> {
         let out = ArrayList<String>()
-        for (entry in argList.entries) {
+        var outputIndex: Int64 = -1
+        for (i in 0..=argList.entries.size) {
+            if (i == argList.endOfOptions) {
+                outputIndex = out.size
+                out.add("--")
+            }
+            if (i == argList.entries.size) { break }
+            let entry = argList.entries[i]
             if (entry.argInstanceType == ArgInstanceType.Input) {
                 out.add(argList.inputArgs[entry.index].value)
             } else {
                 let opt = argList.optionArgs[entry.index]
                 if (opt.info.GetID() != ID.OUTPUT_FILE && !opt.info.BelongsGroup(Group.DRIVER)) {
-                    out.add(opt.name)
-                    if (opt.info.GetKind() == Kind.SEPARATED) { out.add(opt.value) }
+                    if (opt.argType == ArgType.PartiallyParsed) {
+                        out.add(opt.name)
+                        out.add(opt.value)
+                    } else {
+                        out.add(opt.str)
+                    }
                 }
             }
         }
         let multiBC = (aggressiveParallelCompile.ToOption() ?? 0u64) > 1u64
         if (!frontendOutputFiles.isEmpty() && !multiBC) {
-            out.add("-o")
-            out.add(frontendOutputFiles[0].filePath)
+            if (outputIndex < 0) { outputIndex = out.size }
+            out.add("-o", at: outputIndex)
+            out.add(frontendOutputFiles[0].filePath, at: outputIndex + 1)
         }
         return out.toArray()
     }

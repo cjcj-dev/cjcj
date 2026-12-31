@@ -193,6 +193,8 @@ private func IsCompatiableTripleName(info: TripleInfo, name: String): Bool {
 }
 
 public func IsPossibleMatchingTripleName(info: TripleInfo, name: String): Bool {
+    // Apple triples can omit the environment, and MinGW uses w64-mingw32.
+    if ((info.IsMacOS() || info.IsMinGW()) && name == info.GetEffectiveTripleString()) { return true }
     let parts = SplitString(name, "-")
     if (parts.size != 3 && parts.size != 4) { return false }
     if (parts[0] != info.ArchToString()) { return false }

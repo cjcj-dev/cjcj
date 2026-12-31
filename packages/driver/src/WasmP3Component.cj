@@ -1218,7 +1218,7 @@ class P3ComponentEncoder {
     private var ipAddressType = -1
     private var incomingTcpStream = -1
     private var socketDoneFuture = -1
-    private var hasRun = false
+    private let runInstances = HashSet<String>()
     private let importNames = HashSet<String>()
     private let exportNames = HashSet<String>()
 
@@ -1419,11 +1419,13 @@ class P3ComponentEncoder {
 
     private func LoadExport(items: WasmReader): Unit {
         let name = LoadExternName(items)
-        if (name == "wasi:cli/run" || name.startsWith("wasi:cli/run@")) { hasRun = true }
         if (exportNames.contains(name)) { throw WasmP3Error("duplicate component export '" + name + "'") }
         exportNames.add(name)
         let space = LoadSort(items)
         LoadIndex(items, space)
+        if (space == P3_INSTANCE && (name == "wasi:cli/run" || name.startsWith("wasi:cli/run@"))) {
+            runInstances.add(name)
+        }
         if (items.Byte() != 0) { LoadExternDesc(items, define: false) }
         Added(space)
     }
@@ -1799,7 +1801,10 @@ class P3ComponentEncoder {
 
     func ExportRun(): Unit {
         // An explicit adapter may already provide the command entry point.
-        if (hasRun) { return }
+        if (HasRun()) { return }
+        if (HasExport(P3_RUN_INTERFACE)) {
+            throw WasmP3Error("component export '" + P3_RUN_INTERFACE + "' is not an instance")
+        }
         var instance = mainInstance
         if (core.exports.contains("cjw_wasip3_run")) {
             RequireExport("cjw_wasip3_run", ">i")
@@ -1836,7 +1841,9 @@ class P3ComponentEncoder {
         }
     }
 
-    func HasRun(): Bool { return hasRun }
+    func HasRun(anyVersion!: Bool = true): Bool {
+        return if (anyVersion) { !runInstances.isEmpty() } else { runInstances.contains(P3_RUN_INTERFACE) }
+    }
     func HasImport(name: String): Bool { return importNames.contains(name) }
     func HasExport(name: String): Bool { return exportNames.contains(name) }
     func Finish(): Array<UInt8> { return out.ToArray() }
@@ -1881,7 +1888,7 @@ func ValidateWasiP3Component(data: Array<UInt8>, command!: Bool = true, customRu
     CheckP3Sections(data)
     let component = P3ComponentEncoder()
     component.LoadBase(data)
-    let run = component.HasExport(P3_RUN_INTERFACE) || (customRun && component.HasRun())
+    let run = component.HasRun(anyVersion: customRun)
     if (command && !run) { throw WasmP3Error("the WASI component does not export " + P3_RUN_INTERFACE) }
 }
 

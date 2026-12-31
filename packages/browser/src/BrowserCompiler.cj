@@ -139,18 +139,9 @@ private class CompileRequest {
     var flagRelaxedSimd: Bool = true
 }
 
-private func browserCompileImpl(requestJson: String): String {
-    let started = MonoTime.now()
-    lastWasmArtifact = Array<UInt8>()
-    lastMjsArtifact = ""
-    lastLlArtifact = Array<UInt8>()
-
-    let req = parseCompileRequest(requestJson)
-    VfsSetCwd("/work")
-
+func collectBrowserSources(files: ArrayList<(String, String)>, jsExports: HashMap<String, String>): ArrayList<String> {
     let srcPaths = ArrayList<String>()
-    let jsExports = HashMap<String, String>()
-    for ((rawPath, content) in req.files) {
+    for ((rawPath, content) in files) {
         let absPath = if (rawPath.startsWith("/")) { VfsNormalize(rawPath) } else { VfsNormalize("/work/" + rawPath) }
         VfsWriteFile(absPath, content.toArray())
         if (absPath.endsWith(".cj")) {
@@ -161,9 +152,27 @@ private func browserCompileImpl(requestJson: String): String {
     if (srcPaths.isEmpty()) {
         // Fallback: use existing .cj files under /work/
         for (p in VfsList("/work")) {
-            if (p.endsWith(".cj")) { srcPaths.add(p) }
+            if (!p.endsWith(".cj")) { continue }
+            if (let Some(content) <- VfsReadFile(p)) {
+                srcPaths.add(p)
+                scanJsExports(String.fromUtf8(content), jsExports)
+            }
         }
     }
+    return srcPaths
+}
+
+private func browserCompileImpl(requestJson: String): String {
+    let started = MonoTime.now()
+    lastWasmArtifact = Array<UInt8>()
+    lastMjsArtifact = ""
+    lastLlArtifact = Array<UInt8>()
+
+    let req = parseCompileRequest(requestJson)
+    VfsSetCwd("/work")
+
+    let jsExports = HashMap<String, String>()
+    let srcPaths = collectBrowserSources(req.files, jsExports)
     if (srcPaths.isEmpty()) {
         return makeErrorJson("E_NO_INPUT", "No .cj source files provided", 0)
     }
@@ -356,11 +365,40 @@ private func isExportModifier(kind: TokenKind): Bool {
         kind == TokenKind.CONST || kind == TokenKind.COMMON || kind == TokenKind.SPECIFIC
 }
 
+// Consume a balanced annotation argument list. Only the outer JSExport arguments affect the export.
+private func scanAnnotationOptions(lexer: Lexer, isExport: Bool): (String, Bool) {
+    var depth = 1
+    var alias = ""
+    var ignored = false
+    var key = ""
+    var afterColon = false
+    while (depth > 0) {
+        let token = nextExportToken(lexer)
+        if (token.kind == TokenKind.END) { break }
+        if (token.kind == TokenKind.LSQUARE) { depth++ }
+        if (token.kind == TokenKind.RSQUARE) { depth-- }
+        if (!isExport || depth != 1) { continue }
+        match (token.kind) {
+            case TokenKind.IDENTIFIER =>
+                key = token.Value()
+                if (key == "ignore" || key == "Invisible") { ignored = true }
+            case TokenKind.STRING_LITERAL where afterColon && key == "name" => alias = token.Value()
+            case TokenKind.BOOL_LITERAL where afterColon && key == "ignore" => ignored = token.Value() == "true"
+            case TokenKind.COMMA => key = ""
+            case _ => ()
+        }
+        afterColon = token.kind == TokenKind.COLON
+    }
+    return (alias, ignored)
+}
+
 func scanJsExports(source: String, out: HashMap<String, String>): Unit {
     try (diag = LexerDiagnostics()) {
         let lexer = Lexer(source, diag, SourceManager())
         var token = nextExportToken(lexer)
         var sawAttr = false
+        var alias = ""
+        var ignored = false
         while (token.kind != TokenKind.END) {
             if (token.kind == TokenKind.AT || token.kind == TokenKind.AT_EXCL) {
                 token = nextExportToken(lexer)
@@ -368,30 +406,31 @@ func scanJsExports(source: String, out: HashMap<String, String>): Unit {
                     sawAttr = false
                     continue
                 }
-                sawAttr = sawAttr || token.Value() == "JSExport"
+                let isExport = token.Value() == "JSExport"
                 token = nextExportToken(lexer)
-                if (token.kind == TokenKind.LSQUARE) {
-                    var depth = 1
-                    while (depth > 0) {
-                        token = nextExportToken(lexer)
-                        if (token.kind == TokenKind.END) { return }
-                        if (token.kind == TokenKind.LSQUARE) { depth++ }
-                        if (token.kind == TokenKind.RSQUARE) { depth-- }
-                    }
+                let options = if (token.kind == TokenKind.LSQUARE) {
+                    let args = scanAnnotationOptions(lexer, isExport)
                     token = nextExportToken(lexer)
+                    args
+                } else {
+                    ("", false)
+                }
+                if (isExport) {
+                    sawAttr = true
+                    (alias, ignored) = options
                 }
                 continue
             }
             if (sawAttr && token.kind == TokenKind.FUNC) {
                 token = nextExportToken(lexer)
-                if (token.kind == TokenKind.IDENTIFIER) {
+                if (!ignored && token.kind == TokenKind.IDENTIFIER) {
                     let raw = token.Value()
                     let name = if (raw.size >= 2 && raw.startsWith("`") && raw.endsWith("`")) {
                         raw[1..raw.size - 1]
                     } else {
                         raw
                     }
-                    out[name] = name
+                    out[name] = if (alias.isEmpty()) { name } else { alias }
                 }
                 sawAttr = false
                 continue
@@ -402,7 +441,7 @@ func scanJsExports(source: String, out: HashMap<String, String>): Unit {
     }
 }
 
-private func generateStandaloneGlue(exports: Array<String>): String {
+func generateStandaloneGlue(exports: Array<String>): String {
     let _ = exports
     return """
 export async function load(input, options = {}) {
@@ -429,7 +468,7 @@ export async function load(input, options = {}) {
   else mod = await WebAssembly.compile(input);
   const inst = await WebAssembly.instantiate(mod, imports);
   memory = inst.exports.memory;
-  return { ...inst.exports, memory, instance: inst, dispose() {} };
+  return { instance: inst, dispose() {}, ...inst.exports };
 }
 export default load;
 """

@@ -302,9 +302,14 @@ public class WasmModuleBuilder {
     }
 
     public func addExport(name: String, kind: UInt8, idx: UInt32): Unit {
-        if (exportedNames.contains(name)) { return }
-        exportedNames.add(name)
+        // The standalone ABI reserves this name for linear memory, regardless of export order.
+        if (name == "memory" && kind != WASM_EXPORT_MEMORY) { return }
+        if (!exportedNames.add(name)) { return }
         exports.add(WasmExportEntry(name, kind, idx))
+    }
+
+    func exportNames(): Array<String> {
+        return Array<String>(exports.size, { i => exports[i].name })
     }
 
     public func addTableFunc(funcIdx: UInt32): UInt32 {

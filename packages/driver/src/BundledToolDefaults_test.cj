@@ -591,6 +591,38 @@ class BundledToolDefaultsTest {
     }
 
     @TestCase
+    func RuntimeSearchIncludesAppleAndMinGWTripleDirectories(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        try (diag = DiagnosticEngine()) {
+            let driver = Driver(["cjc"], diag)
+            driver.cangjieHome = root
+            for ((target, lib, other) in [("aarch64-apple-darwin", "usr/lib", "x86_64-apple-darwin"),
+                ("x86_64-w64-mingw32", "lib", "x86_64-linux-gnu")]) {
+                let opts = DriverOptions()
+                @Assert(ParseTargetTriple(opts, target))
+                opts.sysroot = root
+                opts.customizedSysroot = true
+                let dir = FileUtil.JoinPath(root, lib)
+                let expected = FileUtil.JoinPath(dir, target)
+                let unrelated = FileUtil.JoinPath(dir, other)
+                FSDirectory.create(expected, recursive: true)
+                FSDirectory.create(unrelated, recursive: true)
+                let commands = ArrayList<ToolBatch>()
+                let chain: ToolChain = if (opts.target.IsMinGW()) {
+                    MinGW_CJNATIVE(driver, opts, commands)
+                } else {
+                    MachO(driver, opts, commands)
+                }
+                chain.InitializeLibraryPaths()
+                @Expect(chain.GetCRuntimeLibraryPath().contains(expected))
+                @Expect(!chain.GetCRuntimeLibraryPath().contains(unrelated))
+            }
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func MinGWEmitUserLibraryPathsBeforeBundledMingwLibPath(): Unit {
         let root = FSDirectory.createTemp(".").toString()
         let mingwLib = FileUtil.JoinPath(root, "third_party/mingw/lib")

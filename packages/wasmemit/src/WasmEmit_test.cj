@@ -231,6 +231,40 @@ private func BuildBoxUnboxRefProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
+private func BuildAbsProbe(): WasmEmitResult {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "abs")
+    let exports = HashMap<String, String>()
+    func define(name: String, ty: ChirTypeId, kind: IntrinsicKind): Unit {
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern(name)
+        fn.sourceName = fn.name
+        fn.signature = types.GetFuncTy([ty], ty)
+        fn.defined = true
+        let id = types.AddFunction(fn)
+        let body = ChirFuncArena(types, functionId: id)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let arg = body.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+        let result = body.CreateValue(ARENA_LOCAL, ty)
+        body.SetGroupParameters(group, [arg], returnValue: result)
+        body.AppendExpr(entry, ExprKind.INTRINSIC, [arg], result: result,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(kind))])
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        pkg.AddFunctionBody(id, body)
+        exports[name] = name
+    }
+    define("abs32", types.GetInt32Ty(), IntrinsicKind.ABS)
+    define("abs64", types.GetInt64Ty(), IntrinsicKind.ABS)
+    define("fabs32", types.GetFloat32Ty(), IntrinsicKind.FABS)
+    define("fabs64", types.GetFloat64Ty(), IntrinsicKind.FABS)
+    define("memory", types.GetInt32Ty(), IntrinsicKind.ABS)
+    EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+}
+
 private let runtimeProbeRunner = """
 const fs = require('fs');
 const wasm = fs.readFileSync(process.argv[2]);
@@ -242,7 +276,18 @@ WebAssembly.instantiate(wasm, { cj: {
   const assert = require('assert').strict;
   const e = instance.exports;
   const trap = action => assert.throws(action, WebAssembly.RuntimeError);
-  if (mode === 'runes') {
+  if (mode === 'abs') {
+    assert.ok(e.memory instanceof WebAssembly.Memory);
+    for (const x of [-7, 0, 42, -2147483648]) assert.equal(e.abs32(x), Math.abs(x) | 0);
+    for (const x of [-7n, 0n, 42n, -(1n << 50n), -(1n << 63n)]) {
+      assert.equal(e.abs64(x), BigInt.asIntN(64, x < 0n ? -x : x));
+    }
+    for (const x of [-0, -1.5, 2.25, -Infinity, NaN]) {
+      assert.equal(e.fabs32(x), Math.abs(x));
+      assert.equal(e.fabs64(x), Math.abs(x));
+    }
+    process.stdout.write('ok');
+  } else if (mode === 'runes') {
     const dv = new DataView(e.memory.buffer);
     const out = [65, 162, 20013, 128512, 0xd7ff, 0xe000].map(cp => {
       const str = e.runeToString(cp);
@@ -371,6 +416,14 @@ class WasmBinaryTest {
         } finally {
             remove(root, recursive: true)
         }
+    }
+
+    @TestCase
+    func absoluteValuesAndReservedMemoryExport(): Unit {
+        let emitted = BuildAbsProbe()
+        @Assert(emitted.diagnostics.isEmpty(), true)
+        @Expect(emitted.exportedNames, ["abs32", "abs64", "fabs32", "fabs64", "memory"])
+        runProbe(emitted.wasmBytes, "abs", "ok")
     }
 
     @TestCase

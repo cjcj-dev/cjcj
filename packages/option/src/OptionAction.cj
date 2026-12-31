@@ -1200,6 +1200,11 @@ public func ParseTargetTriple(opts: GlobalOptions, triple: String): Bool {
         return false
     }
     let envStr = parts[parts.size - 1]
+    if ((envStr == "mingw32" && parsedOs != OSType.WINDOWS) ||
+        (StartsWith(envStr, "android") && parsedOs != OSType.LINUX)) {
+        Errorln("The environment '" + envStr + "' is not supported on '" + osStr + "'.")
+        return false
+    }
     var parsedEnv = EnvironmentType.NOT_AVAILABLE
     var parsedApi = ""
     if (envStr == "gnu" || envStr == "mingw32") { parsedEnv = EnvironmentType.GNU }

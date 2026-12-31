@@ -71,7 +71,6 @@ private class ChirWasmEmitter {
     private let rt: WasmRuntime
 
     private let errors = ArrayList<String>()
-    private let exportedList = ArrayList<String>()
 
     private let funcIndexMap = HashMap<FuncId, UInt32>()
     private let funcBuilderMap = HashMap<FuncId, WasmFuncBuilder>()
@@ -299,7 +298,6 @@ private class ChirWasmEmitter {
                 wf.op(0xAEu8)
             }
             mod.addExport("main", WASM_EXPORT_FUNC, wrapIdx)
-            exportedList.add("main")
         }
 
         // Export user-requested @JSExport functions (by exact mangled name or source name)
@@ -312,24 +310,21 @@ private class ChirWasmEmitter {
             let wIdx = funcIndexMap[fid]
             if (let Some(exportAs) <- opts.exportMap.get(fname)) {
                 mod.addExport(exportAs, WASM_EXPORT_FUNC, wIdx)
-                exportedList.add(exportAs)
             } else if (!sname.isEmpty()) {
                 if (let Some(exportAs) <- opts.exportMap.get(sname)) {
                     mod.addExport(exportAs, WASM_EXPORT_FUNC, wIdx)
-                    exportedList.add(exportAs)
                 }
             }
         }
 
         // Always export linear memory
         mod.addExport("memory", WASM_EXPORT_MEMORY, 0u32)
-        exportedList.add("memory")
 
         rt.finalizeHeapBase()
         if (!errors.isEmpty()) {
-            return WasmEmitResult(false, Array<UInt8>(), exportedList.toArray(), errors.toArray())
+            return WasmEmitResult(false, Array<UInt8>(), mod.exportNames(), errors.toArray())
         }
-        return WasmEmitResult(true, mod.finish(), exportedList.toArray(), Array<String>())
+        return WasmEmitResult(true, mod.finish(), mod.exportNames(), Array<String>())
     }
 
     // ---- Type & layout helpers ---------------------------------------------
@@ -2798,9 +2793,29 @@ private class ChirWasmEmitter {
             case IntrinsicKind.ABS =>
                 let a = body.Operand(eid, 0u32)
                 let wty = wasmValType(body.ReadValue(a).typeId)
+                if (wty != WASM_I32 && wty != WASM_I64) {
+                    errors.add("ABS requires an integer operand")
+                    return
+                }
+                // Select -x when x < 0. Wasm subtraction wraps at INT_MIN like llvm.abs(x, false).
+                let x = f.addLocal(wty)
+                emitDefaultConst(f, wty)
+                emitVal(a)
+                f.localTee(x)
+                f.op(if (wty == WASM_I64) { 0x7Du8 } else { 0x6Bu8 }) // sub
+                f.localGet(x)
+                f.localGet(x)
+                emitDefaultConst(f, wty)
+                f.op(if (wty == WASM_I64) { 0x53u8 } else { 0x48u8 }) // lt_s
+                f.select()
+                setRes()
+            case IntrinsicKind.FABS =>
+                let a = body.Operand(eid, 0u32)
+                let wty = wasmValType(body.ReadValue(a).typeId)
                 emitVal(a)
                 if (wty == WASM_F64) { f.op(0x99u8) }
                 else if (wty == WASM_F32) { f.op(0x8Bu8) }
+                else { errors.add("FABS requires a floating-point operand"); return }
                 setRes()
             case IntrinsicKind.SQRT =>
                 let a = body.Operand(eid, 0u32)

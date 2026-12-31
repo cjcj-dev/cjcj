@@ -299,6 +299,16 @@ class WasmP3ComponentTest {
     }
 
     @TestCase
+    func RunTypeCannotStandInForCommandInstance(): Unit {
+        let base = WasmWriter().Bytes(P3TestBase([], padding: 1))
+            .Section(11, WasmWriter().Unsigned(1).ExternName(P3_RUN_INTERFACE).Bytes([3, 0, 0])).ToArray()
+        ValidateWasiP3Component(base, command: false)
+        @Expect(P3Fails("does not export", { => ValidateWasiP3Component(base) }))
+        @Expect(P3Fails("does not export", { => ValidateWasiP3Component(base, customRun: true) }))
+        @Expect(P3Fails("not an instance", { => EncodeP3Component(base, true, ArrayList<WitExport>()) }))
+    }
+
+    @TestCase
     func RejectsAmbiguousWit(): Unit {
         for ((text, message) in [
             ("world w { export f: async func(); export f: func(); }", "duplicate export 'f'"),

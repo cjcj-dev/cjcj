@@ -164,6 +164,8 @@ public class ArgList {
     public let inputArgs: ArrayList<InputArgInstance> = ArrayList<InputArgInstance>()
     public let optionArgs: ArrayList<OptionArgInstance> = ArrayList<OptionArgInstance>()
     public let entries: ArrayList<ArgListEntry> = ArrayList<ArgListEntry>()
+    // Entry index of an explicit --, which is neither an option nor an input.
+    var endOfOptions: Int64 = -1
     private let specified: ArrayList<ID> = ArrayList<ID>()
     private let warned: ArrayList<ID> = ArrayList<ID>()
     private let inputs: ArrayList<String> = ArrayList<String>()
@@ -359,6 +361,7 @@ public class OptionTable {
                 continue
             }
             if (argStr == "--") {
+                argList.endOfOptions = argList.entries.size
                 idx++
                 while (idx < argsStrs.size) {
                     argList.AddParsedInput(argsStrs[idx])

@@ -1699,6 +1699,16 @@ class OptionTableTest {
     }
 
     @TestCase
+    func FrontendOptionsPreserveJoinedFlagsAndEndOfOptions(): Unit {
+        let opts = GlobalOptions()
+        @Assert(CreateOptionTable().ParseArgs(["cjc", "--time-trace=t.json", "--emit-chir=raw",
+            "--plugin-arg", "p:opt=x=y", "--", "plain.cj", "-input.cj"], opts.argList))
+        opts.frontendOutputFiles.add(TempFileInfo(filePath: "out.bc"))
+        @Expect(opts.GenerateFrontendOptions(), ["--time-trace=t.json", "--emit-chir=raw",
+            "--plugin-arg", "p:opt=x=y", "-o", "out.bc", "--", "plain.cj", "-input.cj"])
+    }
+
+    @TestCase
     func TargetTripleValidationAndIosCacheKey(): Unit {
         let ios11 = GlobalOptions()
         @Assert(ParseTargetTriple(ios11, "arm64-apple-ios11"), true)
@@ -1708,6 +1718,9 @@ class OptionTableTest {
         @Expect(ios11.ToSerialized()[1] != ios17.ToSerialized()[1], true)
 
         for (bad in [
+            "x86_64-linux-mingw32",
+            "x86_64-darwin-android23",
+            "aarch64-unknown-darwin-android",
             "aarch64-linux-android22",
             "aarch64-linux-androidjunk31",
             "aarch64-linux-androidjunk",

@@ -4,6 +4,7 @@ import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::option.{GlobalOptions, OptimizationLevel}
+import cjcj::utils.FileUtil
 import std.collection.{ArrayList, HashMap}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -115,6 +116,21 @@ class CjoRoundTripTest {
             decls[decl.identifier.Val()] = decl
         }
         return decls
+    }
+
+    @TestCase
+    func PluginSpanNormalizesEscapedControlCharacters(): Unit {
+        let pkg = MakePackage()
+        let anno = Annotation("JSExport", AstAnnotationKind.JS_EXPORT, INVALID_POSITION)
+        let decl = AddDecl(pkg, "Example", AstAttribute.JS_EXPORT, anno)
+        decl.pluginMeta = Some(HashMap<String, String>([
+            ("cjcj.span", #"{"file":"/src/a\u0009b.cj"}"#),
+            ("cjcj.annotations", #"[{"file":"/src/a\u000ab\u001f.cj"}]"#)
+        ]))
+        let restored = RoundTripDecls(pkg)["Example"].pluginMeta.getOrThrow()
+        let prefix = FileUtil.JoinPath(pkg.fullPackageName, "").replace("\\", "\\\\")
+        @Expect(restored["cjcj.span"], "{\"file\":\"" + prefix + "a\\tb.cj\"}")
+        @Expect(restored["cjcj.annotations"], "[{\"file\":\"" + prefix + "a\\nb\\u001f.cj\"}]")
     }
 
     @TestCase
