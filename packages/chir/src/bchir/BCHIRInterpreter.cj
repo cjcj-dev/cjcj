@@ -713,7 +713,8 @@ public class BCHIRInterpreter {
     // Mirrors C++ BCHIRInterpreter.cpp:841-855.
     private func CastOrRaiseExceptionForFloat(opCode: OpCode, value: InterpreterValue, targetKind: TypeKind,
         strategy: OverflowStrategy, opIndex: Int64): Option<InterpreterValue> {
-        let raw = value.GetFloat()
+        // Integer bounds apply after truncation toward zero, as in the native and Wasm backends.
+        let raw = trunc(value.GetFloat())
         let sizedKind = SizedIntegerKind(targetKind, is32BitPointer)
         if (IsTypecastOverflowForFloat(raw, sizedKind)) {
             if (strategy == OverflowStrategy.SATURATING) {
@@ -1548,12 +1549,10 @@ private func OverflowStrategyFromCell(cell: Int64): Option<OverflowStrategy> {
 }
 
 // Mirrors C++ BCHIRInterpreter.cpp:830-839.
-private func IsTypecastOverflowForFloat(raw: Float64, targetKind: TypeKind): Bool {
-    if (raw.isNaN() || raw.isInf()) {
+private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): Bool {
+    if (value.isNaN() || value.isInf()) {
         return true
     }
-    // Integer conversion discards the fractional part before checking the range.
-    let value = trunc(raw)
     return match (targetKind) {
         case TypeKind.TYPE_INT8 => value < Float64(Int8.Min) || value > Float64(Int8.Max)
         case TypeKind.TYPE_INT16 => value < Float64(Int16.Min) || value > Float64(Int16.Max)
