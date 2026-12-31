@@ -202,6 +202,7 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     public var isRefactor: Bool = true
     public var rKind: DiagKindRefactor = DiagKindRefactor.parse_diag_begin
     public var errorMessage: String = ""
+    let messageArguments: Array<String>
     public var mainHint: IntegratedString = IntegratedString()
     public let otherHints: ArrayList<IntegratedString> = ArrayList<IntegratedString>()
     public let subDiags: ArrayList<SubDiagnostic> = ArrayList<SubDiagnostic>()
@@ -212,9 +213,10 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     public var macroDiagInfo: Option<MacroCallDiagInfo> = None
     public var isInMacroCall: Bool = false
 
-    public init() {}
+    public init() { messageArguments = Array<String>() }
 
     public init(refactor: Bool, range: Range, kind: DiagKindRefactor, arguments!: Array<String> = Array<String>()) {
+        messageArguments = arguments.clone()
         isRefactor = refactor
         rKind = kind
         let index = DiagKindRefactorIndex(kind)
@@ -474,7 +476,8 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
         HashMap<Int64, HashSet<Diagnostic>>()
     private let diagnosticOrder: HashMap<Int64, ArrayList<Diagnostic>> =
         HashMap<Int64, ArrayList<Diagnostic>>()
-    private let diagsJsonBuff: ArrayList<String> = ArrayList<String>()
+    private let jsonFormatter: DiagnosticJsonFormatter
+    private let diagsJsonBuff = ArrayList<Diagnostic>()
     private var diagNumJsonBuff: String = ""
     private var outToStringStream: Bool = false
     private let strStream: StringBuilder = StringBuilder()
@@ -483,6 +486,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
         super(diag, DiagHandlerKind.COMPILER_HANDLER)
         this.noColor = noColor
         this.jsonFormat = jsonFormat
+        jsonFormatter = DiagnosticJsonFormatter(diag)
     }
 
     public override func IsJsonFormat(): Bool {
@@ -597,8 +601,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
             }
         }
         if (jsonFormat) {
-            let formatter = DiagnosticJsonFormatter(diag)
-            diagsJsonBuff.add(formatter.FormatDiagnosticToJson(diagnostic))
+            diagsJsonBuff.add(diagnostic)
         } else {
             let sm = if (diag.HasSourceManager()) { diag.GetSourceManager() } else { SourceManager() }
             let emitter = DiagnosticEmitter(diagnostic, noColor, !diag.IsCheckRangeErrorCodeRatherICE(), sm)
@@ -694,15 +697,14 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
     }
 
     public override func CacheTheCountInJsonFormat(): Unit {
-        let formatter = DiagnosticJsonFormatter(diag)
-        diagNumJsonBuff = formatter.FormatDiagnosticCountToJsonString()
+        diagNumJsonBuff = jsonFormatter.FormatDiagnosticCountToJsonString()
     }
 
     public override func EmitDiagnosesInJson(): Unit {
         if (!diag.GetIsEmitter()) {
             return
         }
-        WriteError(DiagnosticJsonFormatter.AssembleDiagnosticJsonString(diagsJsonBuff.toArray(), diagNumJsonBuff))
+        WriteError(jsonFormatter.FormatDiagnosticsToJson(diagsJsonBuff.toArray(), diagNumJsonBuff))
         diagsJsonBuff.clear()
         diagNumJsonBuff = ""
     }

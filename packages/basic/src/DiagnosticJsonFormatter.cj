@@ -6,7 +6,25 @@ private let DIAG_JSON_DEEP: Int64 = 3
 private let INDENT_WIDTH: Int64 = 4
 
 private func jsonEscape(value: String): String {
-    return StringConvertor.EscapeToJsonString(value)
+    let escaped = StringConvertor.EscapeToJsonString(value)
+    // The shared string converter only escapes the named JSON controls.
+    let result = StringBuilder()
+    let hex = "0123456789abcdef"
+    var start: Int64 = 0
+    for (i in 0..escaped.size) {
+        let byte = Int64(escaped[i])
+        if (byte >= 32) { continue }
+        result.append(escaped[start..i])
+        result.append("\\u00" + hex[byte / 16..byte / 16 + 1] + hex[byte % 16..byte % 16 + 1])
+        start = i + 1
+    }
+    if (start == 0) { return escaped }
+    result.append(escaped[start..])
+    return result.toString()
+}
+
+private func jsonQuote(value: String): String {
+    return "\"" + jsonEscape(value) + "\""
 }
 
 private func jsonSeverity(severity: DiagSeverity): String {
@@ -54,10 +72,112 @@ public class DiagnosticJsonFormatter {
         this.diag = diag
     }
 
+    private func byteOffset(source: Source, pos: Position): ?Int64 {
+        if (pos.line < 1 || pos.line > source.lineOffsets.size || pos.column < 1) { return None }
+        let start = source.lineOffsets[pos.line - 1]
+        var end = source.buffer.size
+        if (pos.line < source.lineOffsets.size) {
+            end = source.lineOffsets[pos.line] - 1
+            if (end > start && source.buffer[end - 1] == b'\r') { end-- }
+        }
+        if (pos.column - 1 > end - start) { return None }
+        return Some(start + (pos.column - 1))
+    }
+
+    // Offsets refer to the original UTF-8 buffer and the end is exclusive.
+    // Synthetic diagnostics can have coordinates without an associated file.
+    private func spanJson(range: Range): String {
+        let id = range.begin.fileID
+        if (range.HasZero() || id != range.end.fileID || !diag.HasSourceManager() ||
+            !diag.GetSourceManager().IsSourceFileExist(id)) {
+            return "null"
+        }
+        let source = diag.GetSourceManager().GetSource(id)
+        let lo = byteOffset(source, range.begin) ?? return "null"
+        let hi = byteOffset(source, range.end) ?? return "null"
+        if (hi < lo) { return "null" }
+        return "{\"lo\": ${lo}, \"hi\": ${hi}}"
+    }
+
+    private func fileJson(pos: Position): String {
+        if (diag.HasSourceManager() && diag.GetSourceManager().IsSourceFileExist(pos.fileID)) {
+            return jsonQuote(diag.GetSourceManager().GetSource(pos.fileID).path)
+        }
+        return "null"
+    }
+
+    private func fixJson(helps: ArrayList<DiagHelp>): String {
+        // Each help is an alternative. Keep all edits of the first actionable
+        // suggestion together, including insertions and empty replacements.
+        for (help in helps) {
+            if (help.substitutions.isEmpty()) { continue }
+            let edits = ArrayList<String>()
+            for (edit in help.substitutions) {
+                edits.add("{\"file\": " + fileJson(edit.range.begin) + ", \"span\": " + spanJson(edit.range) +
+                    ", \"replacement\": " + jsonQuote(edit.str) + "}")
+            }
+            return "{\"message\": " + jsonQuote(help.helpMes) + ", \"edits\": [" +
+                String.join(edits.toArray(), delimiter: ", ") + "]}"
+        }
+        return "null"
+    }
+
+    // Count distinct error sites explicitly pointing to an error through a
+    // note or secondary hint. Resolve the whole batch before rendering so a
+    // caller can precede its callee in source order.
+    public func FormatDiagnosticsToJson(batch: Array<Diagnostic>, counts: String): String {
+        let callers = HashMap<Range, HashSet<Range>>()
+        for (diagnostic in batch) {
+            let site = diagnostic.mainHint.range
+            if (diagnostic.diagSeverity != DiagSeverity.DS_ERROR || site.HasZero()) { continue }
+            let link = { target: Range =>
+                if (!target.HasZero() && target != site) {
+                    if (!callers.contains(target)) { callers[target] = HashSet<Range>() }
+                    callers[target].add(site)
+                }
+            }
+            for (note in diagnostic.subDiags) {
+                link(note.mainHint.range)
+                for (hint in note.otherHints) { link(hint.range) }
+            }
+            for (hint in diagnostic.otherHints) { link(hint.range) }
+        }
+        let entries = batch.map { diagnostic =>
+            var blocked: Int64 = 0
+            if (diagnostic.diagSeverity == DiagSeverity.DS_ERROR) {
+                if (let Some(sites) <- callers.get(diagnostic.mainHint.range)) { blocked = sites.size }
+            }
+            formatEntry(diagnostic, DIAG_JSON_DEEP, blocked)
+        }
+        return AssembleDiagnosticJsonString(entries, counts)
+    }
+
+    private func structuredFields(deep: Int64, diagnostic: Diagnostic, blocked: Int64): String {
+        let indent = Whitespace(deep * INDENT_WIDTH)
+        let args = diagnostic.messageArguments.map { arg => jsonQuote(arg) }
+        let notes = ArrayList<String>()
+        for (note in diagnostic.subDiags) {
+            let range = note.mainHint.range
+            notes.add("{\"message\": " + jsonQuote(note.subDiagMessage) + ", \"file\": " +
+                fileJson(range.begin) + ", \"span\": " + spanJson(range) + "}")
+        }
+        return indent + "\"schema_version\": 2,\n" +
+            indent + "\"span\": " + spanJson(diagnostic.mainHint.range) + ",\n" +
+            indent + "\"args\": [" + String.join(args, delimiter: ", ") + "],\n" +
+            indent + "\"notes\": [" + String.join(notes.toArray(), delimiter: ", ") + "],\n" +
+            indent + "\"fix\": " + fixJson(diagnostic.helps) + ",\n" +
+            indent + "\"blocked_callers\": ${blocked},\n"
+    }
+
     public func FormatDiagnosticToJson(diagnostic: Diagnostic, deep!: Int64 = DIAG_JSON_DEEP): String {
+        return formatEntry(diagnostic, deep, 0)
+    }
+
+    private func formatEntry(diagnostic: Diagnostic, deep: Int64, blocked: Int64): String {
         let builder = StringBuilder()
         builder.append(Whitespace(deep * INDENT_WIDTH) + "{\n")
         let nextDepth = deep + 1
+        builder.append(structuredFields(nextDepth, diagnostic, blocked))
         appendField(builder, nextDepth, "DiagKind", diagnosticName(diagnostic), comma: true)
         appendField(builder, nextDepth, "Severity", jsonSeverity(diagnostic.diagSeverity), comma: true)
         appendField(builder, nextDepth, "WarnGroup", jsonWarnGroup(diagnostic.warnGroup), comma: true)
@@ -89,6 +209,7 @@ public class DiagnosticJsonFormatter {
         }
         let builder = StringBuilder()
         builder.append("{\n")
+        builder.append(Whitespace(INDENT_WIDTH) + "\"schema_version\": 2,\n")
         builder.append(AssembleDiagnosticsJsonString(diagsJsonBuff))
         if (diagNumJsonBuff.isEmpty()) {
             builder.append("\n}\n")
