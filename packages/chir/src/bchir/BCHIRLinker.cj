@@ -4,7 +4,7 @@ import cjcj::chir.*
 import std.collection.*
 
 public class BCHIRLinker {
-    private let topBchir: BCHIR = BCHIR()
+    private var topBchir: BCHIR = BCHIR()
     private let is32BitPointer: Bool
     private let functionBodyIndex: HashMap<String, Int64> = HashMap<String, Int64>()
     private let functionPlaceholders: HashMap<String, ArrayList<Int64>> = HashMap<String, ArrayList<Int64>>()
@@ -12,6 +12,7 @@ public class BCHIRLinker {
     private let stringIds: HashMap<String, Int64> = HashMap<String, Int64>()
     private let globalIds: HashMap<String, Int64> = HashMap<String, Int64>()
     private let classIds: HashMap<String, Int64> = HashMap<String, Int64>()
+    private let linkingClasses = HashSet<String>()
     private let methodIds: HashMap<String, Int64> = HashMap<String, Int64>()
     private var nextGlobalId: Int64 = 0
     private var nextClassId: Int64 = 1
@@ -53,6 +54,19 @@ public class BCHIRLinker {
     }
 
     public func RunForConstEval(packages: ArrayList<BCHIR>): HashMap<Int64, InterpreterValue> {
+        try {
+            return LinkForConstEval(packages)
+        } catch (_: BCHIRException) {
+            // Imported bytecode can be malformed. Decline the entire fold,
+            // including any initial values collected before the bad definition.
+            topBchir = BCHIR()
+            topBchir.GetLinkedByteCode().PushOp(OpCode.ABORT)
+            topBchir.GetLinkedByteCode().PushOp(OpCode.EXIT)
+            return HashMap<Int64, InterpreterValue>()
+        }
+    }
+
+    private func LinkForConstEval(packages: ArrayList<BCHIR>): HashMap<Int64, InterpreterValue> {
         let globalInitValues = HashMap<Int64, InterpreterValue>()
         let topDef = topBchir.GetLinkedByteCode()
         topDef.PushOp(OpCode.JUMP)
@@ -84,6 +98,7 @@ public class BCHIRLinker {
         if (!packages.isEmpty()) {
             GenerateCallsToConstInitFunctions(packages[packages.size - 1].initFuncsForConsts, topDef)
         }
+        topDef.constEvalCompletion = topDef.NextIndex()
         topDef.PushOp(OpCode.EXIT)
         topBchir.SetNumGlobalVars(nextGlobalId)
         for (pkg in packages) {
@@ -141,6 +156,9 @@ public class BCHIRLinker {
     // C++: Interpreter/Utils.cpp:150-211 Interpreter::ByteCodeToIval.
     private func ByteCodeToIval(definition: BCHIRDefinition, bchir: BCHIR): InterpreterValue {
         let opCode = OpCodeFromIndex(definition.Get(0))
+        if (definition.InstructionSize(0, opCode) != definition.Size()) {
+            throw BCHIRException("expected a single global initializer")
+        }
         return match (opCode) {
             case OpCode.UINT8 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT8, definition.Get(1))
             case OpCode.UINT16 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT16, definition.Get(1))
@@ -165,7 +183,7 @@ public class BCHIRLinker {
             case OpCode.UNIT => InterpreterValue.MakeUnit()
             case OpCode.NULLPTR => InterpreterValue.MakeNull()
             case OpCode.STRING => InterpreterValue.MakeString(bchir.GetString(definition.Get(1)))
-            case _ => InterpreterValue.MakeInvalid()
+            case _ => throw BCHIRException("invalid global initializer")
         }
     }
 
@@ -198,6 +216,8 @@ public class BCHIRLinker {
     private func TraverseAndLink(pkg: BCHIR, definition: BCHIRDefinition, topDef: BCHIRDefinition,
         fileMap: ArrayList<Int64>, typeMap: ArrayList<Int64>, stringMap: ArrayList<Int64>): Unit {
         let offset = topDef.NextIndex()
+        if (definition.Size() > Int64.Max - offset) { throw BCHIRException("linked definition too large") }
+        let _ = definition.InstructionStarts(false)
         var current: Int64 = 0
         while (current < definition.Size()) {
             let opCode = OpCodeFromIndex(definition.Get(current))
@@ -211,7 +231,7 @@ public class BCHIRLinker {
                 topDef.AddCodePositionAnnotation(outIndex, BCHIRCodePosition(MapIndex(fileMap, position.fileID),
                     position.line, position.column))
             }
-            let next = current + GetLinkedInstructionSize(definition, current, opCode)
+            let next = current + definition.InstructionSize(current, opCode)
             LinkInstructionArguments(pkg, definition, topDef, current, opCode, offset, typeMap, stringMap)
             current = next
         }
@@ -316,23 +336,6 @@ public class BCHIRLinker {
         }
     }
 
-    private func GetLinkedInstructionSize(definition: BCHIRDefinition, current: Int64, opCode: OpCode): Int64 {
-        if (opCode == OpCode.SWITCH) {
-            let caseCount = definition.Get(current + 2)
-            return 1 + 2 + caseCount * 2 + 1 + caseCount
-        }
-        if (opCode == OpCode.SYSCALL) {
-            return 4 + definition.Get(current + 2)
-        }
-        if (opCode == OpCode.CAPPLY) {
-            return 3 + definition.Get(current + 1)
-        }
-        if (opCode == OpCode.GETREF || opCode == OpCode.STOREINREF || opCode == OpCode.FIELD_TPL) {
-            return 2 + definition.Get(current + 1)
-        }
-        return 1 + GetOpCodeArgSize(opCode)
-    }
-
     private func FunctionIndexOrPlaceholder(name: String, topDef: BCHIRDefinition): Int64 {
         if (let Some(index) <- functionBodyIndex.get(name)) {
             return index
@@ -369,6 +372,7 @@ public class BCHIRLinker {
         if (topBchir.ClassExists(classId)) {
             return
         }
+        if (!linkingClasses.add(name)) { throw BCHIRException("cyclic superclass ${name}") }
         let classInfo = BCHIRClassInfo()
         classInfo.mangledName = name
         if (let Some(serialized) <- pkg.GetSClass(name)) {
@@ -401,6 +405,7 @@ public class BCHIRLinker {
             }
         }
         topBchir.AddClass(classId, classInfo)
+        linkingClasses.remove(name)
     }
 
     private func GetClassId(name: String): Int64 {
@@ -467,7 +472,7 @@ public class BCHIRLinker {
         if (oldIndex >= 0 && oldIndex < map.size) {
             return map[oldIndex]
         }
-        return oldIndex
+        throw BCHIRException("unmapped pool index ${oldIndex}")
     }
 
     private func MapOptionalTypeIndex(typeMap: ArrayList<Int64>, oldIndex: Int64): Int64 {

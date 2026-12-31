@@ -17,6 +17,7 @@ public class BCHIRCodePosition {
 }
 
 public class BCHIRDefinition {
+    var constEvalCompletion: Option<Int64> = None
     private var numArgs: Int64 = 0
     private var numLVars: Int64 = 0
     private let bytecode: ArrayList<Int64> = ArrayList<Int64>()
@@ -49,12 +50,12 @@ public class BCHIRDefinition {
     }
 
     public func Get(index: Int64): Int64 {
-        CJC_ASSERT(index >= 0 && index < bytecode.size)
+        if (index < 0 || index >= bytecode.size) { throw BCHIRException("invalid bytecode index ${index}") }
         return bytecode[index]
     }
 
     public func Get8Bytes(index: Int64): Int64 {
-        CJC_ASSERT(index >= 0 && index + 1 < bytecode.size)
+        if (index < 0 || index >= bytecode.size - 1) { throw BCHIRException("missing wide value at ${index}") }
         return bytecode[index] | (bytecode[index + 1] << 32)
     }
 
@@ -103,6 +104,7 @@ public class BCHIRDefinition {
 
     public func Clone(): BCHIRDefinition {
         let cloned = BCHIRDefinition()
+        cloned.constEvalCompletion = constEvalCompletion
         cloned.SetNumArgs(numArgs)
         cloned.SetNumLVars(numLVars)
         for (cell in bytecode) {
@@ -304,7 +306,7 @@ public class BCHIR {
 
     public func GetString(index: Int64): String {
         if (index < 0 || index >= strings.size) {
-            return ""
+            throw BCHIRException("invalid string index ${index}")
         }
         return strings[index]
     }

@@ -27,42 +27,39 @@ public class InterpreterStack {
         argStack.add(value.Clone())
     }
 
+    func Available(): Int64 {
+        if (controlStack.isEmpty()) { return argStack.size }
+        return argStack.size - controlStack[controlStack.size - 1].argStackPtr
+    }
+
+    private func RequireArgs(count: Int64): Unit {
+        if (count < 0 || count > Available()) { throw BCHIRException("invalid operand count ${count}") }
+    }
+
     public func ArgsPopIVal(): InterpreterValue {
-        if (argStack.isEmpty()) {
-            return InterpreterValue.MakeInvalid()
-        }
-        let lastIndex = argStack.size - 1
-        let value = argStack[lastIndex]
-        argStack.remove(at: lastIndex)
-        return value
+        RequireArgs(1)
+        return argStack.remove(at: argStack.size - 1)
     }
 
     public func ArgsPopBack(): Unit {
-        if (!argStack.isEmpty()) {
-            argStack.remove(at: argStack.size - 1)
-        }
+        let _ = ArgsPopIVal()
     }
 
     public func ArgsPop(count: Int64): ArrayList<InterpreterValue> {
+        RequireArgs(count)
         let out = ArrayList<InterpreterValue>()
-        var remaining = count
-        while (remaining > 0 && !argStack.isEmpty()) {
-            out.add(ArgsPopIVal())
-            remaining--
-        }
-        ReverseValues(out)
+        for (i in argStack.size - count..argStack.size) { out.add(argStack[i]) }
+        ArgsRemove(count)
         return out
     }
 
     public func ArgsRemove(count: Int64): Unit {
-        var remaining = count
-        while (remaining > 0 && !argStack.isEmpty()) {
-            ArgsPopBack()
-            remaining--
-        }
+        RequireArgs(count)
+        ArgsRemoveAfter(argStack.size - count)
     }
 
     public func ArgsRemoveAfter(count: Int64): Unit {
+        if (count < 0 || count < argStack.size - Available()) { throw BCHIRException("invalid stack depth") }
         while (argStack.size > count) {
             ArgsPopBack()
         }
@@ -76,6 +73,9 @@ public class InterpreterStack {
     }
 
     public func ArgsGet(offsetFromEnd: Int64, index: Int64): InterpreterValue {
+        if (offsetFromEnd < 0 || offsetFromEnd > Available() || index < 0 || index >= offsetFromEnd) {
+            return InterpreterValue.MakeInvalid()
+        }
         let realIndex = (argStack.size - offsetFromEnd) + index
         return ArgsGet(realIndex)
     }
@@ -89,6 +89,9 @@ public class InterpreterStack {
     }
 
     public func CtrlPush(state: ControlState): Unit {
+        if (state.argStackPtr < 0 || state.argStackPtr > argStack.size) {
+            throw BCHIRException("invalid saved stack depth")
+        }
         controlStack.add(state)
     }
 
@@ -104,16 +107,4 @@ public class InterpreterStack {
         return state
     }
 
-}
-
-private func ReverseValues(values: ArrayList<InterpreterValue>): Unit {
-    var left: Int64 = 0
-    var right: Int64 = values.size - 1
-    while (left < right) {
-        let tmp = values[left]
-        values[left] = values[right]
-        values[right] = tmp
-        left++
-        right--
-    }
 }

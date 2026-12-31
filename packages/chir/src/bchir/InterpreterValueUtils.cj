@@ -25,6 +25,11 @@ public class IValUtils {
     }
 
     public static func Equals(left: InterpreterValue, right: InterpreterValue): Bool {
+        // STRING retains the tuple ABI for field access. Its backing pointer
+        // identifies storage, whereas equality compares the literal text.
+        if (left.IsString() || right.IsString()) {
+            return left.IsString() && right.IsString() && left.GetText() == right.GetText()
+        }
         if (left.kind != right.kind) {
             if (left.IsIntLike() && right.IsIntLike()) {
                 return left.GetInt() == right.GetInt()
@@ -42,9 +47,6 @@ public class IValUtils {
         }
         if (left.kind == InterpreterValueKind.IRUNE) {
             return left.GetInt() == right.GetInt()
-        }
-        if (left.kind == InterpreterValueKind.ISTRING) {
-            return left.GetText() == right.GetText()
         }
         if (left.kind == InterpreterValueKind.IUNIT || left.kind == InterpreterValueKind.INULLPTR) {
             return true

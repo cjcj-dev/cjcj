@@ -14,14 +14,16 @@ public class BCHIRInterpreter {
     public static let EXTERNAL_PLAYGROUND_SIZE: Int64 = 20
 
     private static let MAX_CALL_DEPTH: Int64 = 1024
-    private static let MAX_STEPS: Int64 = 1_000_000
+    static let MAX_STEPS: Int64 = 1_000_000
 
+    private var steps = 0i64
     private let bchir: BCHIR
     private let diag: BasicDiagnosticEngine
     private let is32BitPointer: Bool
-    private let interpStack: InterpreterStack = InterpreterStack()
-    private let arena: InterpreterArena = InterpreterArena()
-    private let env: InterpreterEnv
+    private var interpStack = InterpreterStack()
+    private var arena = InterpreterArena()
+    private var env = InterpreterEnv(0)
+    private let initialGlobals = HashMap<Int64, InterpreterValue>()
     // Mirrors C++ BCHIRInterpreter.h:139-141.
     private var interpreterError: Bool = false
     private var currentException: Option<InterpreterValue> = None
@@ -36,23 +38,58 @@ public class BCHIRInterpreter {
         this.bchir = bchir
         this.diag = diag
         this.is32BitPointer = is32BitPointer
-        this.env = InterpreterEnv(bchir.GetNumGlobalVars())
     }
 
     public func Run(baseIndex!: Int64 = 0, expectsReturn!: Bool = true): IResult {
-        interpStack.ArgsClear()
+        // Each invocation starts with only the explicitly supplied globals.
+        // A failed call can leave frames, heap pointers and partial stores.
+        interpStack = InterpreterStack()
+        arena = InterpreterArena()
+        interpreterError = false
+        requiresRuntimeFinalizerRegistration = false
         currentException = None
         pendingExceptionTarget = None
-        var pc = baseIndex
-        var steps = 0i64
-        let code = bchir.GetLinkedByteCode()
-        while (pc >= 0 && pc < code.Size()) {
-            if (steps >= MAX_STEPS) {
-                ReportConstEvalException(pc, "constant evaluation exceeded the limit of ${MAX_STEPS} instructions",
-                    limit: true)
-                return IException(InterpreterValue.MakeInvalid())
+        try {
+            env = InterpreterEnv(bchir.GetNumGlobalVars())
+            for ((index, value) in initialGlobals) {
+                if (!env.SetGlobal(index, value)) { return IException(InterpreterValue.MakeInvalid()) }
             }
-            steps++
+            steps = env.GlobalSize()
+            return Execute(baseIndex, expectsReturn)
+        } catch (_: BCHIRException) {
+            return IException(InterpreterValue.MakeInvalid())
+        }
+    }
+
+    private func Charge(pc: Int64, count: Int64): Unit {
+        if (count < 0) { throw BCHIRException("negative allocation size") }
+        if (count > MAX_STEPS - steps) {
+            ReportConstEvalException(pc, "constant evaluation exceeded the limit of ${MAX_STEPS} instructions",
+                limit: true)
+            throw BCHIRException("instruction limit exceeded")
+        }
+        steps += count
+    }
+
+    private func Execute(baseIndex: Int64, expectsReturn: Bool): IResult {
+        var pc = baseIndex
+        let code = bchir.GetLinkedByteCode()
+        let starts = code.InstructionStarts(true)
+        if (pc < 0 || pc >= starts.size || !starts[pc]) {
+            return IException(InterpreterValue.MakeInvalid())
+        }
+        // Direct entry into a zero-argument function bypasses APPLY. Supply
+        // the callee consumed by the generated FRAME / DROP prologue.
+        if (OpCodeFromIndex(code.Get(pc)) == OpCode.FRAME && pc + 2 < code.Size() &&
+            OpCodeFromIndex(code.Get(pc + 2)) == OpCode.DROP) {
+            interpStack.ArgsPush(InterpreterValue.MakeFunction(pc))
+        }
+        let completion: Option<Int64> = if (baseIndex == 0) { code.constEvalCompletion } else { None }
+        var completed = completion.isNone()
+        while (pc >= 0 && pc < code.Size()) {
+            Charge(pc, 1)
+            // ConstEval replaces the original EXIT with BOOL true / EXIT.
+            if (completion == Some(pc) && interpStack.CtrlSize() == 0) { completed = true }
             let opCode = OpCodeFromIndex(code.Get(pc))
             if (opCode == OpCode.JUMP) {
                 pc = code.Get(pc + 1)
@@ -97,7 +134,10 @@ public class BCHIRInterpreter {
                 interpStack.ArgsPush(InterpreterValue.MakeNull())
                 pc += 1
             } else if (opCode == OpCode.STRING) {
-                InterpretString(bchir.GetString(code.Get(pc + 1)))
+                let text = bchir.GetString(code.Get(pc + 1))
+                if (!FitsStringLength(text.size)) { return IException(InterpreterValue.MakeInvalid()) }
+                Charge(pc, text.size)
+                InterpretString(text)
                 pc += 2
             } else if (opCode == OpCode.FUNC) {
                 interpStack.ArgsPush(InterpreterValue.MakeFunction(code.Get(pc + 1)))
@@ -131,13 +171,7 @@ public class BCHIRInterpreter {
                     }
                     return IException(InterpreterValue.MakeInvalid())
                 }
-                if (size > MAX_STEPS - steps) {
-                    ReportConstEvalException(pc,
-                        "constant evaluation exceeded the limit of ${MAX_STEPS} instructions",
-                        limit: true)
-                    return IException(InterpreterValue.MakeInvalid())
-                }
-                steps += size
+                Charge(pc, size)
                 let items = ArrayList<InterpreterValue>()
                 items.add(InterpreterValue.MakeInt(InterpreterValueKind.IINT64, size))
                 var itemIdx: Int64 = 0
@@ -164,9 +198,11 @@ public class BCHIRInterpreter {
                 }
                 pc += 1
             } else if (opCode == OpCode.ALLOCATE_STRUCT || opCode == OpCode.ALLOCATE_STRUCT_EXC) {
+                let fieldCount = code.Get(pc + 1)
+                Charge(pc, fieldCount)
                 let fields = ArrayList<InterpreterValue>()
                 var fieldIdx: Int64 = 0
-                while (fieldIdx < code.Get(pc + 1)) {
+                while (fieldIdx < fieldCount) {
                     fields.add(InterpreterValue.MakeNull())
                     fieldIdx++
                 }
@@ -176,6 +212,7 @@ public class BCHIRInterpreter {
             } else if (opCode == OpCode.ALLOCATE_CLASS || opCode == OpCode.ALLOCATE_CLASS_EXC) {
                 let classId = code.Get(pc + 1)
                 let fieldCount = code.Get(pc + 2)
+                Charge(pc, fieldCount)
                 let fields = ArrayList<InterpreterValue>()
                 var fieldIdx: Int64 = 0
                 while (fieldIdx < fieldCount) {
@@ -190,10 +227,13 @@ public class BCHIRInterpreter {
                 interpStack.ArgsPush(AllocateValue(InterpreterValue.MakeNull()))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.FRAME) {
+                Charge(pc, code.Get(pc + 1))
                 env.AllocateLocalVarsForFrame(code.Get(pc + 1))
                 pc += 2
             } else if (opCode == OpCode.LVAR) {
-                interpStack.ArgsPush(env.GetLocal(code.Get(pc + 1)))
+                let local = env.GetLocal(code.Get(pc + 1))
+                if (local.IsInvalid()) { return IException(InterpreterValue.MakeInvalid()) }
+                interpStack.ArgsPush(local)
                 pc += 2
             } else if (opCode == OpCode.GVAR) {
                 interpStack.ArgsPush(InterpreterValue.MakeGlobalPointer(code.Get(pc + 1)))
@@ -205,7 +245,10 @@ public class BCHIRInterpreter {
                 }
                 pc += 2
             } else if (opCode == OpCode.GVAR_SET) {
-                let ok = env.SetGlobal(code.Get(pc + 1), interpStack.ArgsPopIVal())
+                let index = code.Get(pc + 1)
+                if (index < 0 || index == Int64.Max) { return IException(InterpreterValue.MakeInvalid()) }
+                if (index >= env.GlobalSize()) { Charge(pc, index - env.GlobalSize() + 1) }
+                let ok = env.SetGlobal(index, interpStack.ArgsPopIVal())
                 if (!ok) {
                     return IException(InterpreterValue.MakeInvalid())
                 }
@@ -222,17 +265,22 @@ public class BCHIRInterpreter {
                 pc += 1
             } else if (opCode == OpCode.BRANCH) {
                 let condition = interpStack.ArgsPopIVal()
+                if (condition.IsInvalid()) { return IException(InterpreterValue.MakeInvalid()) }
                 pc = if (IValUtils.IsTruthy(condition)) { code.Get(pc + 1) } else { code.Get(pc + 2) }
             } else if (opCode == OpCode.APPLY || opCode == OpCode.APPLY_EXC) {
                 let argCount = code.Get(pc + 1)
-                if (argCount <= 0 || interpStack.ArgsSize() < argCount) {
+                if (argCount <= 0 || interpStack.Available() < argCount) {
                     return IException(InterpreterValue.MakeInvalid())
                 }
                 let functionValue = interpStack.ArgsGet(argCount, 0)
                 if (functionValue.kind != InterpreterValueKind.IFUNC) {
                     return IException(InterpreterValue.MakeInvalid())
                 }
-                let targetFrame = CurrentFrameName(code, functionValue.GetFunctionIndex())
+                let target = functionValue.GetFunctionIndex()
+                if (target < 0 || target >= starts.size || !starts[target]) {
+                    return IException(InterpreterValue.MakeInvalid())
+                }
+                let targetFrame = CurrentFrameName(code, target)
                 if (targetFrame == "linker_dummy_abort_function") {
                     return IException(InterpreterValue.MakeInvalid())
                 }
@@ -240,7 +288,9 @@ public class BCHIRInterpreter {
                 pc = functionValue.GetFunctionIndex()
             } else if (opCode == OpCode.INVOKE || opCode == OpCode.INVOKE_EXC) {
                 let argCount = code.Get(pc + 1)
-                if (argCount <= 0 || interpStack.ArgsSize() < argCount) {
+                // INVOKE counts the receiver and arguments. Its separate
+                // callee placeholder also belongs to the called frame.
+                if (argCount <= 0 || interpStack.Available() <= argCount) {
                     return IException(InterpreterValue.MakeInvalid())
                 }
                 let receiver = interpStack.ArgsGet(argCount, 0)
@@ -249,7 +299,10 @@ public class BCHIRInterpreter {
                         return IException(InterpreterValue.MakeInvalid())
                     }
                     if (let Some(functionIndex) <- FindMethod(receiverObject.GetClassId(), code.Get(pc + 2))) {
-                        if (!EnterCall(opCode, pc, argCount)) { return IException(InterpreterValue.MakeInvalid()) }
+                        if (functionIndex < 0 || functionIndex >= starts.size || !starts[functionIndex]) {
+                            return IException(InterpreterValue.MakeInvalid())
+                        }
+                        if (!EnterCall(opCode, pc, argCount + 1)) { return IException(InterpreterValue.MakeInvalid()) }
                         pc = functionIndex
                     } else {
                         return IException(InterpreterValue.MakeInvalid())
@@ -443,7 +496,7 @@ public class BCHIRInterpreter {
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (IsBinaryOp(opCode)) {
-                let typeKind = TypeKindFromCell(code.Get(pc + 1)) ??
+                let typeKind = BinaryTypeKind(opCode, code.Get(pc + 1)) ??
                     return IException(InterpreterValue.MakeInvalid())
                 let strategy = OverflowStrategyFromCell(code.Get(pc + 2)) ??
                     return IException(InterpreterValue.MakeInvalid())
@@ -457,19 +510,25 @@ public class BCHIRInterpreter {
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.RETURN) {
-                let returnValue = if (interpStack.ArgsSize() == 0) { InterpreterValue.MakeUnit() } else { interpStack.ArgsPopIVal() }
+                let returnValue = if (interpStack.Available() == 0) {
+                    InterpreterValue.MakeUnit()
+                } else {
+                    interpStack.ArgsPopIVal()
+                }
                 if (let Some(state) <- interpStack.CtrlPop()) {
                     env.RestoreStackFrameTo(state.envBP)
                     interpStack.ArgsRemoveAfter(state.argStackPtr)
                     interpStack.ArgsPush(returnValue)
                     pc = state.byteCodePtr
                 } else {
+                    if (!completed) { return IException(InterpreterValue.MakeInvalid()) }
                     if (!expectsReturn) {
                         return INotRun
                     }
                     return ValueToResult(returnValue)
                 }
             } else if (opCode == OpCode.EXIT) {
+                if (!completed || interpStack.CtrlSize() != 0) { return IException(InterpreterValue.MakeInvalid()) }
                 if (!expectsReturn || interpStack.ArgsSize() == 0) {
                     return INotRun
                 }
@@ -484,12 +543,7 @@ public class BCHIRInterpreter {
                 return IException(InterpreterValue.MakeInvalid())
             }
         }
-        let result = if (expectsReturn && interpStack.ArgsSize() > 0) {
-            ValueToResult(interpStack.ArgsPopIVal())
-        } else {
-            INotRun
-        }
-        return result
+        return IException(InterpreterValue.MakeInvalid())
     }
 
     public func GetBCHIR(): BCHIR { return bchir }
@@ -520,24 +574,20 @@ public class BCHIRInterpreter {
         true
     }
 
+    static func FitsStringLength(size: Int64): Bool {
+        return size >= 0 && size <= Int64(UInt32.Max)
+    }
+
     // C++: CHIR/Interpreter/BCHIRInterpreter.cpp:617-650.
     private func InterpretString(text: String): Unit {
         let array = IValUtils.StringToArray(text)
         let pointer = AllocateValue(array)
-        var realSize: Int64 = 0
-        var index: Int64 = 0
-        while (index < text.size) {
-            if ((text[index] & 0xc0u8) != 0x80u8) {
-                realSize++
-            }
-            index++
-        }
-        let _ = realSize
         let fields = ArrayList<InterpreterValue>()
         fields.add(pointer)
         fields.add(InterpreterValue.MakeUInt(InterpreterValueKind.IUINT32, 0))
         fields.add(InterpreterValue.MakeUInt(InterpreterValueKind.IUINT32, text.size))
-        interpStack.ArgsPush(InterpreterValue.MakeTuple(fields))
+        interpStack.ArgsPush(InterpreterValue(InterpreterValueKind.ITUPLE, elements: fields,
+            textContent: text, isStringTuple: true))
     }
 
     private func RecordObjectInitReturn(receiver: InterpreterValue): Unit {
@@ -567,7 +617,8 @@ public class BCHIRInterpreter {
     }
 
     public func PeekValueOfGlobal(index: Int64): InterpreterValue {
-        return env.GetGlobal(index)
+        if (env.IsGlobalIndexValid(index)) { return env.GetGlobal(index) }
+        return initialGlobals.get(index) ?? InterpreterValue.MakeInvalid()
     }
 
     public func DereferenceValue(value: InterpreterValue): Option<InterpreterValue> {
@@ -575,10 +626,9 @@ public class BCHIRInterpreter {
     }
 
     public func SetGlobalVars(values: HashMap<Int64, InterpreterValue>): Unit {
-        for (index in values.keys()) {
-            if (let Some(value) <- values.get(index)) {
-                let _ = env.SetGlobal(index, value)
-            }
+        for ((index, value) in values) {
+            initialGlobals[index] = value.Clone()
+            if (env.IsGlobalIndexValid(index)) { env.SetGlobal(index, value) }
         }
     }
 
@@ -843,7 +893,8 @@ public class BCHIRInterpreter {
     private func StorePointerRootValue(pointer: InterpreterValue, value: InterpreterValue): Bool {
         return match (pointer.GetPointerRootKind()) {
             case InterpreterPointerRootKind.PARENA => arena.Set(pointer.GetPointerIndex(), value)
-            case InterpreterPointerRootKind.PGLOBAL => env.SetGlobal(pointer.GetPointerIndex(), value)
+            case InterpreterPointerRootKind.PGLOBAL =>
+                env.IsGlobalIndexValid(pointer.GetPointerIndex()) && env.SetGlobal(pointer.GetPointerIndex(), value)
             case InterpreterPointerRootKind.PINVALID => false
         }
     }
@@ -889,6 +940,7 @@ public class BCHIRInterpreter {
 
     private func PathElementIndex(container: InterpreterValue, rawIndex: Int64): Int64 {
         if (container.kind == InterpreterValueKind.IARRAY) {
+            if (rawIndex < 0 || rawIndex >= container.GetElementsRef().size - 1) { return -1 }
             return rawIndex + 1
         }
         return rawIndex
@@ -915,6 +967,7 @@ public class BCHIRInterpreter {
         }
         if (value.kind == InterpreterValueKind.IOBJECT) {
             let elements = value.GetElementsRef()
+            if (field <= 0) { return None }
             let realField = field - 1
             if (realField >= 0 && realField < elements.size) {
                 return elements[realField].Clone()
@@ -956,6 +1009,7 @@ public class BCHIRInterpreter {
     }
 
     private func RawArrayLiteralInit(size: Int64): Bool {
+        if (size < 0 || size >= interpStack.Available()) { return false }
         let values = interpStack.ArgsPop(size)
         let pointer = interpStack.ArgsPopIVal()
         if (let Some(arrayValue) <- DereferencePointer(pointer)) {
@@ -991,7 +1045,7 @@ public class BCHIRInterpreter {
             return false
         }
         if (let Some(arrayValue) <- DereferencePointer(pointer)) {
-            if (arrayValue.kind != InterpreterValueKind.IARRAY || arrayValue.GetElementsRef().size < size + 1) {
+            if (arrayValue.kind != InterpreterValueKind.IARRAY || arrayValue.GetElementsRef().size <= size) {
                 return false
             }
         } else {
@@ -1012,14 +1066,14 @@ public class BCHIRInterpreter {
     }
 
     private func IsSubclass(lhs: Int64, rhs: Int64): Bool {
-        if (lhs == rhs) {
-            return true
-        }
-        if (let Some(info) <- bchir.GetClass(lhs)) {
-            for (superClass in info.superClasses) {
-                if (superClass == rhs || IsSubclass(superClass, rhs)) {
-                    return true
-                }
+        let seen = HashSet<Int64>()
+        let pending = ArrayList<Int64>([lhs])
+        while (!pending.isEmpty()) {
+            let id = pending.remove(at: pending.size - 1)
+            if (id == rhs) { return true }
+            if (!seen.add(id)) { continue }
+            if (let Some(info) <- bchir.GetClass(id)) {
+                pending.add(all: info.superClasses)
             }
         }
         return false
@@ -1035,7 +1089,7 @@ public class BCHIRInterpreter {
     private func InterpretVArrayGet(varrayGetPc: Int64): Option<InterpreterValue> {
         let code = bchir.GetLinkedByteCode()
         let pathSize = code.Get(varrayGetPc + 1)
-        if (pathSize <= 0) {
+        if (pathSize <= 0 || pathSize >= interpStack.Available()) {
             return None
         }
         let path = interpStack.ArgsPop(pathSize)
@@ -1071,7 +1125,7 @@ public class BCHIRInterpreter {
             if (arrayValue.kind != InterpreterValueKind.IARRAY) {
                 return None
             }
-            let index = indexValue.GetInt() + 1
+            let index = PathElementIndex(arrayValue, indexValue.GetInt())
             let elements = arrayValue.GetElementsRef()
             if (index < 0 || index >= elements.size) {
                 return None
@@ -1262,13 +1316,6 @@ public class BCHIRInterpreter {
         }
         if (left.kind == InterpreterValueKind.IRUNE && right.kind == InterpreterValueKind.IRUNE) {
             return EvaluateRuneBinary(opCode, left.GetInt(), right.GetInt())
-        }
-        if (left.kind == InterpreterValueKind.ISTRING && right.kind == InterpreterValueKind.ISTRING) {
-            if (opCode == OpCode.BIN_EQUAL || opCode == OpCode.BIN_NOTEQ) {
-                let equal = left.GetText() == right.GetText()
-                interpStack.ArgsPush(InterpreterValue.MakeBool(if (opCode == OpCode.BIN_EQUAL) { equal } else { !equal }))
-                return true
-            }
         }
         if (opCode == OpCode.BIN_EQUAL || opCode == OpCode.BIN_NOTEQ) {
             let equal = IValUtils.Equals(left, right)
@@ -1513,6 +1560,14 @@ private func IsBinaryOp(opCode: OpCode): Bool {
         opCode == OpCode.BIN_BITAND || opCode == OpCode.BIN_BITOR || opCode == OpCode.BIN_BITXOR ||
         opCode == OpCode.BIN_LSHIFT || opCode == OpCode.BIN_RSHIFT ||
         opCode == OpCode.BIN_LSHIFT_EXC || opCode == OpCode.BIN_RSHIFT_EXC
+}
+
+private func BinaryTypeKind(op: OpCode, cell: Int64): Option<TypeKind> {
+    if (op == OpCode.BIN_EQUAL || op == OpCode.BIN_NOTEQ) {
+        if (cell == TypeKindIndex(TypeKind.TYPE_STRUCT)) { return TypeKind.TYPE_STRUCT }
+        if (cell == TypeKindIndex(TypeKind.TYPE_TUPLE)) { return TypeKind.TYPE_TUPLE }
+    }
+    return TypeKindFromCell(cell)
 }
 
 private func TypeKindFromCell(cell: Int64): Option<TypeKind> {

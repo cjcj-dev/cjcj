@@ -78,6 +78,7 @@ public class InterpreterValue {
     private let intContent: Int64
     private let floatContent: Float64
     private let boolContent: Bool
+    private let isStringTuple: Bool
     private let textContent: String
     private let classId: Int64
     private let pointerRootKind: InterpreterPointerRootKind
@@ -87,7 +88,7 @@ public class InterpreterValue {
     private let elements: ArrayList<InterpreterValue> = ArrayList<InterpreterValue>()
 
     public init(kind: InterpreterValueKind, intContent!: Int64 = 0, floatContent!: Float64 = 0.0,
-        boolContent!: Bool = false, textContent!: String = "",
+        boolContent!: Bool = false, textContent!: String = "", isStringTuple!: Bool = false,
         classId!: Int64 = 0, pointerRootKind!: InterpreterPointerRootKind = InterpreterPointerRootKind.PINVALID,
         pointerIndex!: Int64 = -1, pointerPath!: Option<ArrayList<Int64>> = None, functionIndex!: Int64 = 0,
         elements!: Option<ArrayList<InterpreterValue>> = None) {
@@ -96,6 +97,7 @@ public class InterpreterValue {
         this.floatContent = floatContent
         this.boolContent = boolContent
         this.textContent = textContent
+        this.isStringTuple = isStringTuple
         this.classId = classId
         this.pointerRootKind = pointerRootKind
         this.pointerIndex = pointerIndex
@@ -220,6 +222,8 @@ public class InterpreterValue {
         return elements
     }
 
+    func IsString(): Bool { return isStringTuple || kind == InterpreterValueKind.ISTRING }
+
     public func IsInvalid(): Bool { return kind == InterpreterValueKind.IINVALID }
     public func IsIntLike(): Bool {
         return kind == InterpreterValueKind.IUINT8 || kind == InterpreterValueKind.IUINT16 ||
@@ -235,7 +239,7 @@ public class InterpreterValue {
 
     public func Clone(): InterpreterValue {
         return InterpreterValue(kind, intContent: intContent, floatContent: floatContent, boolContent: boolContent,
-            textContent: textContent, classId: classId,
+            textContent: textContent, isStringTuple: isStringTuple, classId: classId,
             pointerRootKind: pointerRootKind, pointerIndex: pointerIndex, pointerPath: pointerPath,
             functionIndex: functionIndex, elements: elements)
     }
