@@ -168,7 +168,7 @@ private func frontendDiagnosticRange(position: Position): BasicRange {
 }
 
 private func frontendDiagnosticColor(severity: DiagSeverity): DiagColor {
-    return match (severity) {
+    match (severity) {
         case DiagSeverity.DS_ERROR => DiagColor.RED
         case DiagSeverity.DS_WARNING => DiagColor.YELLOW
         case DiagSeverity.DS_NOTE => DiagColor.BLUE

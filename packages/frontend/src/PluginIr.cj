@@ -350,7 +350,8 @@ private class PluginIr {
                 }
             }
         }
-        for ((id, d) in decls where !local.contains(id) && d.pluginMeta.isSome()) {
+        for ((id, d) in decls where !local.contains(id)) {
+            if (let None <- d.pluginMeta) { continue }
             let hidden = params(id)
             if (hidden.isEmpty()) { continue }
             let applied = if (let Some(s) <- arena.appliedPluginHiddenParams.get(d.mangledName)) {

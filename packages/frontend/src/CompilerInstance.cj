@@ -367,13 +367,14 @@ public class CompilerInstance <: CompilerStages {
 
     public func PerformMacroExpand(): Bool {
         let ret = getCompileStrategy().MacroExpand() && plugins.parse(this)
+        let imports = importManager.getOrThrow()
         if (ret) {
-            importManager.getOrThrow().ReindexSourcePackagesAfterMacroExpand(GetSourcePackages())
+            imports.ReindexSourcePackagesAfterMacroExpand(GetSourcePackages())
         }
         if (!invocation.globalOptions.IsConstEvalEnabled() && !invocation.globalOptions.interpreter) {
-            importManager.getOrThrow().DeleteASTLoaders()
+            imports.DeleteASTLoaders()
         }
-        importManager.getOrThrow().ClearPackageBCHIRCache()
+        imports.ClearPackageBCHIRCache()
         if (invocation.globalOptions.compileTestsOnly && invocation.globalOptions.enableVerbose) {
             PrintTestOnlySourceFiles(srcPkgs)
         }
@@ -445,10 +446,11 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func PerformDesugarAfterSema(): Bool {
-        testManager.getOrThrow().MarkDeclsForTestIfNeeded(GetSourcePackages())
+        let tests = testManager.getOrThrow()
+        tests.MarkDeclsForTestIfNeeded(GetSourcePackages())
         getCompileStrategy().DesugarAfterSema()
         if (!invocation.globalOptions.enIncrementalCompilation) {
-            testManager.getOrThrow().PrepareToMock(GetSourcePackages())
+            tests.PrepareToMock(GetSourcePackages())
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "desugar")
@@ -560,7 +562,6 @@ public class CompilerInstance <: CompilerStages {
         for (pkg in srcPkgs) {
             semaInstance.sourcePackages.add(pkg)
         }
-        // C++ TypeChecker holds non-owning ImportManager*; re-wrap for Option<SemaImportManager>.
         semaInstance.importManager = Some(importManager.getOrThrow())
         semaInstance.cacheSemaUsage = Some({ info: SemanticInfo => CacheSemaUsage(info) })
         SeedFaithfulSemaResolvedImports(semaInstance)
@@ -581,27 +582,18 @@ public class CompilerInstance <: CompilerStages {
     }
 
     private func SeedFaithfulSemaResolvedImports(semaInstance: FaithfulSemaCompilerInstance): Unit {
+        let manager = importManager.getOrThrow()
         for (pkg in srcPkgs) {
-            if (let Some(packageDecl) <- importManager.getOrThrow().GetPackageDecl(pkg.fullPackageName)) {
+            if (let Some(packageDecl) <- manager.GetPackageDecl(pkg.fullPackageName)) {
                 semaInstance.AddResolvedPackageDecl(pkg.fullPackageName, packageDecl)
             }
         }
-        for (importedPackage in importManager.getOrThrow().GetAllImportedPackages()) {
-            if (!importedPackage.TestAttr(Attribute.IMPORTED)) {
-                continue
-            }
-            if (let Some(packageDecl) <- importManager.getOrThrow().GetPackageDecl(importedPackage.fullPackageName)) {
-                semaInstance.packageDecls.add(packageDecl)
-                semaInstance.importedPackageDecls.add(packageDecl)
-                semaInstance.AddResolvedPackageDecl(importedPackage.fullPackageName, packageDecl)
-            } else {
-                let packageDecl = RealASTPackageDecl(importedPackage)
-                semaInstance.packageDecls.add(packageDecl)
-                semaInstance.importedPackageDecls.add(packageDecl)
-                semaInstance.AddResolvedPackageDecl(importedPackage.fullPackageName, packageDecl)
-            }
+        for (pkg in manager.GetAllImportedPackages() where pkg.TestAttr(Attribute.IMPORTED)) {
+            let packageDecl = manager.GetPackageDecl(pkg.fullPackageName) ?? RealASTPackageDecl(pkg)
+            semaInstance.packageDecls.add(packageDecl)
+            semaInstance.importedPackageDecls.add(packageDecl)
+            semaInstance.AddResolvedPackageDecl(pkg.fullPackageName, packageDecl)
         }
-        let manager = importManager.getOrThrow()
         let sharedGlobalImports = HashMap<String, ArrayList<Decl>>()
         manager.ForEachGlobalImportedDecl({ name, decls =>
             sharedGlobalImports[name] = ArrayList<Decl>(decls)
@@ -723,18 +715,15 @@ public class CompilerInstance <: CompilerStages {
                 continue
             }
             let wanted = group[0].fullPackageName
-            var index: Int64 = 0
-            while (index < sourcePackagesCHIR.size) {
+            for (index in 0..sourcePackagesCHIR.size) {
                 if (sourcePackagesCHIR[index].fullPackageName == wanted) {
                     let pkg = sourcePackagesCHIR.remove(at: index)
                     ret = ret && GenerateCHIRForPkg(pkg)
                     break
                 }
-                index++
             }
         }
-        while (!sourcePackagesCHIR.isEmpty()) {
-            let pkg = sourcePackagesCHIR.remove(at: 0)
+        for (pkg in sourcePackagesCHIR) {
             ret = ret && GenerateCHIRForPkg(pkg)
         }
         if (ret && !plugins.lowering && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
@@ -807,11 +796,7 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func GetSourcePackages(): ArrayList<Package> {
-        let out = ArrayList<Package>()
-        for (pkg in srcPkgs) {
-            out.add(pkg)
-        }
-        return out
+        ArrayList<Package>(srcPkgs)
     }
 
     public func GetTypeChecker(): FaithfulSemaTypeChecker {
@@ -848,21 +833,20 @@ public class CompilerInstance <: CompilerStages {
             }
         }
         AddSourceToMember()
+        let imports = importManager.getOrThrow()
         if (invocation.globalOptions.scanDepPkg) {
-            importManager.getOrThrow().UpdateSearchPath(cangjieModules)
-            importManager.getOrThrow().AddArkTSSupportImports(pkgs, sources: Some(GetSourceManager()))
+            imports.UpdateSearchPath(cangjieModules)
+            imports.AddArkTSSupportImports(pkgs, sources: Some(GetSourceManager()))
             depPackageInfo.clear()
             let generated = if (!invocation.globalOptions.inputCjoFile.isEmpty()) {
-                importManager.getOrThrow().GeneratePkgDepInfoByCjo(invocation.globalOptions.inputCjoFile)
+                imports.GeneratePkgDepInfoByCjo(invocation.globalOptions.inputCjoFile)
             } else {
-                importManager.getOrThrow().GeneratePkgDepInfo(pkgs)
+                imports.GeneratePkgDepInfo(pkgs)
             }
-            for (info in generated) {
-                depPackageInfo.add(info)
-            }
+            depPackageInfo.add(all: generated)
             return true
         }
-        if (!importManager.getOrThrow().BuildIndex(cangjieModules, invocation.globalOptions, pkgs)) {
+        if (!imports.BuildIndex(cangjieModules, invocation.globalOptions, pkgs)) {
             return false
         }
         MergePackages()
@@ -872,54 +856,42 @@ public class CompilerInstance <: CompilerStages {
     public func GetExtendDecls(queryType: ExtendMemberQueryType): ArrayList<ExtendDecl> {
         let semaTypeManager = typeManager.getOrThrow().AsFaithfulSemaTypeManager()
         match (queryType) {
-            case ByTy(ty) => return semaTypeManager.GetAllExtendsByTy(ty)
-            case ByInheritableDecl(decl) => return semaTypeManager.GetDeclExtends(decl)
+            case ByTy(ty) => semaTypeManager.GetAllExtendsByTy(ty)
+            case ByInheritableDecl(decl) => semaTypeManager.GetDeclExtends(decl)
         }
     }
 
     private func CollectInheritMember(id: InheritableDecl, members: ArrayList<Decl>): Unit {
         for (superType in id.inheritedTypes) {
-            if (let Some(target) <- superType.GetTarget()) {
-                if (let Some(targetDecl) <- (target as InheritableDecl)) {
-                    CollectInheritMember(targetDecl, members)
-                }
+            if (let Some(target) <- superType.GetTarget() && let Some(decl) <- (target as InheritableDecl)) {
+                CollectInheritMember(decl, members)
             }
         }
         if (id.astKind != ASTKind.INTERFACE_DECL) {
             return
         }
-        for (m in id.GetMemberDecls()) {
-            if (!m.TestAttr(Attribute.ABSTRACT)) {
-                members.add(m)
-            }
+        for (member in id.GetMemberDecls() where !member.TestAttr(Attribute.ABSTRACT)) {
+            members.add(member)
         }
     }
 
     public func GetAllVisibleExtendMembers(queryType: ExtendMemberQueryType, curFile: File): ArrayList<Decl> {
         let extends = GetExtendDecls(queryType)
         let members = ArrayList<Decl>()
-        let exprTy: Option<Ty> = match (queryType) {
-            case ByTy(ty) => Some(ty)
-            case ByInheritableDecl(decl) => decl.GetTy()
+        let realExprTy = match (queryType) {
+            case ByTy(ty) => ty
+            case ByInheritableDecl(decl) => decl.GetTy() ?? return members
         }
-        if (!Ty.IsTyCorrect(exprTy)) {
-            return ArrayList<Decl>()
-        }
-        let realExprTy = exprTy.getOrThrow()
+        if (!Ty.IsTyCorrect(realExprTy)) { return members }
         for (e in extends) {
-            if (!importManager.getOrThrow().IsExtendAccessible(curFile, e, None)) {
-                continue
-            }
-            let extendMember = e.GetMemberDecls()
+            let imports = importManager.getOrThrow()
+            if (!imports.IsExtendAccessible(curFile, e, None)) { continue }
+            let extendMembers = e.GetMemberDecls()
             if (curFile.curPackage.getOrThrow().fullPackageName == e.fullPackageName) {
-                for (m in extendMember) {
-                    members.add(m)
-                }
+                members.add(all: extendMembers)
             } else {
-                for (m in extendMember) {
-                    if (importManager.getOrThrow().IsExtendMemberAccessible(curFile, m, realExprTy, None)) {
-                        members.add(m)
-                    }
+                for (member in extendMembers where imports.IsExtendMemberAccessible(curFile, member, realExprTy, None)) {
+                    members.add(member)
                 }
             }
             CollectInheritMember(e, members)
@@ -930,10 +902,8 @@ public class CompilerInstance <: CompilerStages {
     }
 
     public func GetGivenReferenceTarget(ctx: ASTContext, scopeName: String, expr: Expr, hasLocalDecl: Bool): Candidate {
-        if (let None <- faithfulTypeChecker) {
-            return Candidate()
-        }
-        return GetTypeChecker().SynReferenceSeparately(ctx, scopeName, expr, hasLocalDecl)
+        let checker = faithfulTypeChecker ?? return Candidate()
+        checker.SynReferenceSeparately(ctx, scopeName, expr, hasLocalDecl)
     }
 
     public func InvalidateCachedInfoOnDisk(): Bool {
@@ -1144,15 +1114,16 @@ public class CompilerInstance <: CompilerStages {
     }
 
     private func ModularizeCompilation(): Bool {
+        let imports = importManager.getOrThrow()
         for (bcPkg in invocation.globalOptions.bcPackageNames) {
-            if (!importManager.getOrThrow().AnalyzeDepStdPkgsOfBC(bcPkg)) {
+            if (!imports.AnalyzeDepStdPkgsOfBC(bcPkg)) {
                 return false
             }
         }
-        for (objFile in importManager.getOrThrow().GetUsedSTDLibFiles(DepType.DIRECT)) {
+        for (objFile in imports.GetUsedSTDLibFiles(DepType.DIRECT)) {
             invocation.globalOptions.directBuiltinDependencies.add(objFile)
         }
-        for (objFile in importManager.getOrThrow().GetUsedSTDLibFiles(DepType.INDIRECT)) {
+        for (objFile in imports.GetUsedSTDLibFiles(DepType.INDIRECT)) {
             invocation.globalOptions.indirectBuiltinDependencies.add(objFile)
         }
         return packageManager.getOrThrow().ResolveDependence(pkgs)
@@ -1343,10 +1314,8 @@ public class CompilerInstance <: CompilerStages {
         let mangledDecls = ArrayList<PendingMangledDecl>()
         let prefix = ArrayList<Node>()
         let prefixCalls = [0i64]
-        var idx = start
-        while (idx < end) {
-            let pkgName = decls[idx][0]
-            let decl = decls[idx][1]
+        for (idx in start..end) {
+            let (pkgName, decl) = decls[idx]
             let pre = { node: Node =>
                 // Only the Decl (Mangle) and LambdaExpr (MangleLambda) branches below read the filtered
                 // prefix, so skip the O(depth) filter + ArrayList allocation for every other visited node.
@@ -1383,7 +1352,7 @@ public class CompilerInstance <: CompilerStages {
                         lambda.mangledName = mangledName
                         VisitAction.WALK_CHILDREN
                     }
-                } else if (let Some(_) <- (node as Annotation)) {
+                } else if (node is Annotation) {
                     VisitAction.SKIP_CHILDREN
                 } else {
                     VisitAction.WALK_CHILDREN
@@ -1396,7 +1365,6 @@ public class CompilerInstance <: CompilerStages {
                 VisitAction.KEEP_DECISION
             }
             Walker(decl, visitPre: pre, visitPost: post).Walk()
-            idx++
         }
         return (mangledDecls, prefixCalls[0])
     }
@@ -1443,7 +1411,7 @@ public class CompilerInstance <: CompilerStages {
                 completed.add(pending)
                 prefixCalls += calls
             } catch (e: Exception) {
-                if (firstFailure.isNone()) { firstFailure = Some(e) }
+                if (let None <- firstFailure) { firstFailure = Some(e) }
             }
         }
         if (let Some(e) <- firstFailure) { throw e }
@@ -1536,11 +1504,8 @@ private func DumpAST(srcPkgs: ArrayList<Package>, outputOfProduct: String, prefi
         astDumpDirInitialized = true
         astDumpFileNum = 0
     }
-    let realDirPath = GetAbsPath(astDumpDir)
-    if (let None <- realDirPath) {
-        return
-    }
-    let dumpPath = JoinPath(realDirPath.getOrThrow(), astDumpFileNum.toString() + "_" + prefix + "_ast.txt")
+    let realDirPath = GetAbsPath(astDumpDir) ?? return ()
+    let dumpPath = JoinPath(realDirPath, astDumpFileNum.toString() + "_" + prefix + "_ast.txt")
     let rendered = PrintNode(srcPkgs[0])
     if (WriteFileContent(dumpPath, rendered)) {
         astDumpFileNum++

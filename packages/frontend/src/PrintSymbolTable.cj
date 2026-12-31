@@ -30,13 +30,9 @@ private func PrintPackage(symbol: Symbol): Unit {
     let node = symbol.node.getOrThrow()
     CJC_ASSERT(node.astKind == ASTKind.PACKAGE)
     let pkg = (node as Package).getOrThrow()
-    var idx: Int64 = 0
-    PrintIndentNoSplitNoEndl(FOUR_INDENT, "\"" + pkg.files[idx].filePath + "\"")
-    idx++
-    while (idx < pkg.files.size) {
-        Println(value: ",")
-        PrintIndentNoSplitNoEndl(FOUR_INDENT, "\"" + pkg.files[idx].filePath + "\"")
-        idx++
+    for ((index, file) in pkg.files.iterator().enumerate()) {
+        if (index > 0) { Println(value: ",") }
+        PrintIndentNoSplitNoEndl(FOUR_INDENT, "\"" + file.filePath + "\"")
     }
     Println()
     PrintIndent(THREE_INDENT, "]")
@@ -48,18 +44,11 @@ private func PrintPackages(packages: ArrayList<Symbol>): Unit {
         return
     }
     let packageNames = HashSet<String>()
-    var idx: Int64 = 0
-    packageNames.add(packages[idx].name)
-    PrintPackage(packages[idx])
-    idx++
-    while (idx < packages.size) {
-        let symbol = packages[idx]
-        if (!packageNames.contains(symbol.name)) {
-            packageNames.add(symbol.name)
-            Println(value: ",")
-            PrintPackage(symbol)
-        }
-        idx++
+    for (symbol in packages) {
+        if (packageNames.contains(symbol.name)) { continue }
+        if (!packageNames.isEmpty()) { Println(value: ",") }
+        packageNames.add(symbol.name)
+        PrintPackage(symbol)
     }
     Println()
 }
@@ -102,12 +91,11 @@ private func PrintNode(node: Node): Unit {
     PrintIndentNoSplit(FIVE_INDENT, "\"astKind\": \"" + ASTKindName(node.astKind) + "\",")
     let symbolName = if (let Some(symbol) <- node.symbol) { symbol.name } else { "" }
     PrintIndentNoSplit(FIVE_INDENT, "\"name\": \"" + symbolName + "\",")
-    if (let Some(packageSpec) <- (node as PackageSpec)) {
-        PrintPackageSpecPart(packageSpec)
-    } else if (let Some(importSpec) <- (node as ImportSpec)) {
-        PrintImportSpecPart(importSpec)
-    } else if (let Some(decl) <- (node as Decl)) {
-        PrintDeclPart(decl)
+    match (node) {
+        case spec: PackageSpec => PrintPackageSpecPart(spec)
+        case spec: ImportSpec => PrintImportSpecPart(spec)
+        case decl: Decl => PrintDeclPart(decl)
+        case _ => ()
     }
     PrintPosition(FIVE_INDENT, node.begin, "begin", true)
     PrintPosition(FIVE_INDENT, node.end, "end", false)
@@ -119,13 +107,9 @@ private func PrintFile(file: File, nodes: ArrayList<Node>): Unit {
     PrintIndentNoSplit(THREE_INDENT, "\"path\": \"" + file.filePath + "\",")
     PrintIndentNoSplit(THREE_INDENT, "\"symbols\": [")
     if (!nodes.isEmpty()) {
-        var idx: Int64 = 0
-        PrintNode(nodes[idx])
-        idx++
-        while (idx < nodes.size) {
-            Println(value: ",")
-            PrintNode(nodes[idx])
-            idx++
+        for ((index, node) in nodes.iterator().enumerate()) {
+            if (index > 0) { Println(value: ",") }
+            PrintNode(node)
         }
         Println()
     }
@@ -148,56 +132,19 @@ private func PrintFiles(file2nodesMap: HashMap<Node, ArrayList<Node>>): Unit {
     Println()
 }
 
-private func HandleFileNode(file2nodesMap: HashMap<Node, ArrayList<Node>>, symbol: Symbol, node: Node): Unit {
-    if (node.astKind != ASTKind.FILE) {
-        return
-    }
-    if (let Some(nodeSymbol) <- node.symbol) {
-        if (refEq(symbol, nodeSymbol)) {
-            return
-        }
-    }
-    let file = (node as File).getOrThrow()
-    let fileKey: Node = file
-    if (file2nodesMap.get(fileKey).isNone()) {
-        file2nodesMap.add(fileKey, ArrayList<Node>())
-    }
-    let nodes = file2nodesMap.get(fileKey).getOrThrow()
-    if (let Some(packageSpec) <- file.packageSpec) {
-        nodes.add(packageSpec)
-    }
-    for (importSpec in file.imports) {
-        if (importSpec.importPos.line != 0) {
-            nodes.add(importSpec)
-        }
+private func AddFileSpecs(file: File, symbol: Symbol, nodes: ArrayList<Node>): Unit {
+    if (let Some(nodeSymbol) <- file.symbol && refEq(symbol, nodeSymbol)) { return }
+    if (let Some(packageSpec) <- file.packageSpec) { nodes.add(packageSpec) }
+    for (spec in file.imports where spec.importPos.line != 0) {
+        nodes.add(spec)
     }
 }
 
-private func AddSymbolToInfo(packages: ArrayList<Symbol>, file2nodesMap: HashMap<Node, ArrayList<Node>>,
-    fileOpt: Box<Option<File>>, symbol: Symbol): Unit {
-    CJC_NULLPTR_CHECK(symbol.node)
-    let node = symbol.node.getOrThrow()
-    if (node.TestAttr(Attribute.COMPILER_ADD)) {
-        return
-    }
-    if (node.astKind == ASTKind.PACKAGE) {
-        packages.add(symbol)
-        return
-    }
-    if (node.astKind == ASTKind.FILE) {
-        fileOpt.value = (node as File).getOrThrow()
-    }
-    CJC_ASSERT(fileOpt.value.isSome())
-    let file = fileOpt.value.getOrThrow()
-    let fileKey: Node = file
-    if (let Some(nodes) <- file2nodesMap.get(fileKey)) {
-        nodes.add(node)
-    } else {
-        let nodes = ArrayList<Node>()
-        nodes.add(node)
-        file2nodesMap.add(fileKey, nodes)
-    }
-    HandleFileNode(file2nodesMap, symbol, node)
+private func NodesForFile(files: HashMap<Node, ArrayList<Node>>, file: File): ArrayList<Node> {
+    if (let Some(nodes) <- files.get(file)) { return nodes }
+    let nodes = ArrayList<Node>()
+    files.add(file, nodes)
+    nodes
 }
 
 public func PrintSymbolTable(ci: CompilerInstance): Unit {
@@ -207,9 +154,22 @@ public func PrintSymbolTable(ci: CompilerInstance): Unit {
         let ctxOpt = ci.GetASTContextByPackage(srcPkg)
         CJC_NULLPTR_CHECK(ctxOpt)
         let ctx = ctxOpt.getOrThrow()
-        let fileOpt = Box<Option<File>>(None)
-        for (sym in ctx.symbolTable) {
-            AddSymbolToInfo(packages, file2nodesMap, fileOpt, sym)
+        var currentNodes: Option<ArrayList<Node>> = None
+        for (symbol in ctx.symbolTable) {
+            CJC_NULLPTR_CHECK(symbol.node)
+            let node = symbol.node.getOrThrow()
+            if (node.TestAttr(Attribute.COMPILER_ADD)) { continue }
+            match (node) {
+                case _: Package => packages.add(symbol)
+                case file: File =>
+                    let nodes = NodesForFile(file2nodesMap, file)
+                    currentNodes = Some(nodes)
+                    nodes.add(file)
+                    AddFileSpecs(file, symbol, nodes)
+                case _ =>
+                    CJC_NULLPTR_CHECK(currentNodes)
+                    currentNodes.getOrThrow().add(node)
+            }
         }
     }
     Println(value: "{")

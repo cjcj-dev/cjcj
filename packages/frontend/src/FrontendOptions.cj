@@ -119,7 +119,7 @@ public enum DumpAction {
 }
 
 private func DumpActionIndex(action: DumpAction): Int64 {
-    return match (action) {
+    match (action) {
         case DumpAction.NO_ACTION => 0
         case DumpAction.DUMP_TOKENS => 1
         case DumpAction.DUMP_SYMBOLS => 2

@@ -513,7 +513,7 @@ class WasiRunner {
         @When[os != "Linux" && os != "macOS"]
         let persistent = false
         if (persistent) {
-            if (worker.isNone()) {
+            if (let None <- worker) {
                 try {
                     worker = Some(NodeWorker(runtime, args))
                 } catch (_: ProcessException) {
