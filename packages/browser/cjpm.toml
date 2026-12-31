@@ -13,6 +13,14 @@
   link-option = ""
   package-configuration = {}
 
+# Native tests load the browser library directly, so it must link the LLVM
+# and runtime helpers referenced by its static compiler dependencies.
+[target.x86_64-unknown-linux-gnu]
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjcj-llvm-passes.a runtime_shim/libcjselfhost_support.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION} -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.aarch64-unknown-linux-gnu]
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjcj-llvm-passes.a runtime_shim/libcjselfhost_support.a ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.so.${LLVM_VERSION} -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
 [dependencies]
   "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }
