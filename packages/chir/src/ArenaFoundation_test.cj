@@ -82,6 +82,26 @@ private class FoundationLookup {
 @Test
 class ArenaFoundationTest {
     @TestCase
+    func ancestorArgumentsMustMatchAfterSubstitution(): Unit {
+        let env = FoundationLookup()
+        let types = env.types
+        let t = types.InternGenericType("I.T", "T")
+        let iface = env.Nominal(params: [t], isInterface: true)
+        let concrete = types.GetClassTy(types.ReadType(iface).defId, [types.GetInt64Ty()])
+        let child = env.Nominal(parents: [concrete])
+        @Expect(ArenaIsSubtype(types, child, concrete))
+        @Expect(!ArenaIsSubtype(types, child, iface))
+
+        let u = types.InternGenericType("Child.U", "U")
+        let parent = types.GetClassTy(types.ReadType(iface).defId, [u])
+        let genericChild = env.Nominal(params: [u], parents: [parent])
+        @Expect(ArenaIsSubtype(types, genericChild, parent))
+        @Expect(!ArenaIsSubtype(types, genericChild, iface))
+        let instance = types.GetClassTy(types.ReadType(genericChild).defId, [types.GetInt64Ty()])
+        @Expect(ArenaIsSubtype(types, instance, concrete))
+    }
+
+    @TestCase
     func RepeatedBindersRespectIdentityInEqualSubtrees(): Unit {
         let types = ChirTypeArena()
         let t = types.InternGenericType("f.T", "T")

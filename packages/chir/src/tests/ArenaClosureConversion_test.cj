@@ -222,6 +222,30 @@ private class ArenaCCFixture {
 @Test
 class ArenaClosureConversionTest {
     @TestCase
+    func higherOrderCastChecksNestedClosureResultAbi(): Unit {
+        for (compatible in [false, true]) {
+            let f = ArenaCCFixture()
+            let base = f.Class("Base")
+            let child = f.Class("Child", parent: base)
+            let actual = if (compatible) { f.Ref(child) } else { f.types.GetNothingTy() }
+            let expected = if (compatible) { f.Ref(base) } else { f.intType }
+            let source = f.Signature([], f.Signature([], actual))
+            let target = f.Signature([], f.Signature([], expected))
+            let (body, entry, params) = f.Define("_C4host", f.Signature([source], target))
+            let cast = f.Result(body, entry, ExprKind.CLASS_STATIC_CAST, [params[0]], target)
+            f.Return(body, body.RootGroup(), entry, cast)
+            f.Run()
+            let input = body.Operand(body.ReadValue(cast).defExpr, 0)
+            @Expect(input == params[0], compatible)
+            if (!compatible) {
+                let ty = StripAllRefs(f.types, body.ReadValue(input).typeId)
+                let def = f.types.ReadDefinition(f.types.ReadType(ty).defId)
+                @Expect(f.types.ReadString(def.name).startsWith("$Cw"))
+            }
+        }
+    }
+
+    @TestCase
     func eliminatesUnusedRecursiveAndNestedLambdasAtO2(): Unit {
         let f = ArenaCCFixture()
         let signature = f.Signature([], f.unit)

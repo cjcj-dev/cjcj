@@ -43,6 +43,58 @@ class ArenaTailRecursionTest {
     }
 
     @TestCase
+    func recursiveTryApplyPreventsPartialRewrite(): Unit {
+        let (f, fn) = Build()
+        let body = fn.body
+        body.Unfreeze()
+        let entry = fn.Block()
+        let handler = fn.Block()
+        body.SetGroupEntry(fn.group, entry)
+        body.AppendExpr(entry, ExprKind.TRY_APPLY, [fn.Ref(fn.id), fn.params[0], fn.Target(fn.entry), fn.Target(handler)],
+            result: fn.Value(f.int), payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        fn.Exit(handler)
+        fn.Verify()
+        let before = Snapshot(body)
+        @Expect(ArenaTailRecursion.RunOnPackage(f.pkg, 1), 0)
+        @Expect(Snapshot(body), before)
+    }
+
+    @TestCase
+    func entrySlotStaysOutsideLoopButClassAllocationRepeats(): Unit {
+        let (f, fn) = Build()
+        let body = fn.body
+        body.Unfreeze()
+        let first = body.ReadBlock(fn.entry).firstExpr
+        let slot = body.ReadGroup(fn.group).returnValue
+        let local = body.InsertBefore(first, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+        let cls = f.Nominal("Object")
+        let obj = body.InsertBefore(first, ExprKind.ALLOCATE, [], result: fn.Value(ArenaOptRef(f.types, cls)),
+            payload: [UInt64(cls)])
+        fn.Verify()
+        @Expect(ArenaTailRecursion.RunOnPackage(f.pkg, 1), 1)
+        @Expect(body.ReadLink(local).parent, fn.entry)
+        @Expect(body.ReadLink(obj).parent != fn.entry)
+        @Expect(body.ReadLink(obj).parent, body.ReadLink(first).parent)
+        fn.Verify()
+    }
+
+    @TestCase
+    func accumulatorRejectsReloadAndRestorationOfReturnSlot(): Unit {
+        let (f, fn) = Build(accumulator: true)
+        let body = fn.body
+        body.Unfreeze()
+        let exit = fn.First(ExprKind.EXIT)
+        let slot = body.ReadGroup(fn.group).returnValue
+        let loaded = fn.Value(f.int)
+        body.InsertBefore(exit, ExprKind.LOAD, [slot], result: loaded)
+        body.InsertBefore(exit, ExprKind.STORE, [loaded, slot])
+        fn.Verify()
+        let before = Snapshot(body)
+        @Expect(ArenaTailRecursion.RunOnPackage(f.pkg, 1), 0)
+        @Expect(Snapshot(body), before)
+    }
+
+    @TestCase
     func directSelfTailCallBecomesBackEdge(): Unit {
         let (f, fn) = Build()
         @Expect(ArenaTailRecursion.RunOnPackage(f.pkg, 1), 1)

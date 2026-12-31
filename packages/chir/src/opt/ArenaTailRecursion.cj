@@ -113,13 +113,28 @@ private func FindSite(body: ChirFuncArena, call: ExprId, returnSlot: ValId): Opt
     return Some(TailSite(call, user, ARENA_INVALID_ID, ARENA_INVALID_ID, ExprKind.INVALID))
 }
 
-private func FindSites(body: ChirFuncArena, returnSlot: ValId): ArrayList<TailSite> {
+private func FindSites(body: ChirFuncArena, returnSlot: ValId): Option<ArrayList<TailSite>> {
     let sites = ArrayList<TailSite>()
     for (expr in 0..body.ExprCount()) {
-        if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.APPLY || !SameFunction(body, expr)) { continue }
-        if (let Some(site) <- FindSite(body, expr, returnSlot)) { sites.add(site) }
+        if (body.IsDeleted(expr)) { continue }
+        let kind = ArenaKind(body, expr)
+        if ((kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) || !SameFunction(body, expr)) { continue }
+        // Every recursive call must be rewritable, including its control flow.
+        if (kind == ExprKind.TRY_APPLY) { return None }
+        let site = FindSite(body, expr, returnSlot) ?? return None
+        sites.add(site)
     }
-    return sites
+    return Some(sites)
+}
+
+private func HasOnlySlotUses(body: ChirFuncArena, slot: ValId, allowLoads!: Bool): Bool {
+    for (i in 0..body.ReadValue(slot).userLen) {
+        let use = body.User(slot, i)
+        let kind = ArenaKind(body, use)
+        if (kind == ExprKind.DEBUGEXPR || (allowLoads && kind == ExprKind.LOAD)) { continue }
+        if (!ReturnStore(body, use, slot) || body.Operand(use, 0) == slot) { return false }
+    }
+    true
 }
 
 private func Rewrite(body: ChirFuncArena): Int64 {
@@ -130,19 +145,12 @@ private func Rewrite(body: ChirFuncArena): Int64 {
     let entry = group.entry
     let fn = body.Types().ReadFunction(body.FunctionId())
     if (fn.genericParams.len != 0 || ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.IMPORTED)) { return 0 }
-    let sites = FindSites(body, group.returnValue)
+    let sites = FindSites(body, group.returnValue) ?? return 0
     if (sites.isEmpty()) { return 0 }
-    // Every selected call must be the only recursive call in its tail.  An
-    // unhandled recursive call keeps the function unchanged.
-    var recursiveCalls = 0
-    for (expr in 0..body.ExprCount()) {
-        if (!body.IsDeleted(expr) && ArenaKind(body, expr) == ExprKind.APPLY && SameFunction(body, expr)) {
-            recursiveCalls++
-        }
-    }
-    if (recursiveCalls != sites.size) { return 0 }
     let accumulator = sites.any({ s => s.combine != ARENA_INVALID_ID })
     if (accumulator && !sites.all({ s => s.combine != ARENA_INVALID_ID && s.op == sites[0].op })) { return 0 }
+    // Base stores receive the accumulator. Reloading or aliasing the result could apply it twice.
+    if (accumulator && !HasOnlySlotUses(body, group.returnValue, allowLoads: false)) { return 0 }
     let params = Array<ValId>(Int64(group.paramLen), { i => body.IdAt(ArenaSpan(start: group.paramStart,
         len: group.paramLen), UInt32(i)) })
     // Reject RefType parameters that change across recursive calls: ALLOCATE of
@@ -176,7 +184,11 @@ private func Rewrite(body: ChirFuncArena): Int64 {
     var expr = body.ReadBlock(entry).firstExpr
     while (expr != ARENA_INVALID_ID) {
         let next = body.ReadLink(expr).next
-        body.MoveExpr(expr, header)
+        // Reuse local storage, but preserve per-iteration object allocation and escaping addresses.
+        if (ArenaKind(body, expr) != ExprKind.ALLOCATE || IsClass(body.Types(), ArenaPayloadType(body, expr)) ||
+            !HasOnlySlotUses(body, body.ReadExpr(expr).result, allowLoads: true)) {
+            body.MoveExpr(expr, header)
+        }
         expr = next
     }
     let types = (body.Types() as ChirTypeArena).getOrThrow()

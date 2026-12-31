@@ -213,7 +213,7 @@ extend Translator {
             fb: if (isStillReachable) { Some(falseBlock) } else { None })
     }
 
-    private func TranslateTrivialPatternAsTable(letPattern: AstLetPatternDestructor, value: IrVal,
+    internal func TranslateTrivialPatternAsTable(letPattern: AstLetPatternDestructor, value: IrVal,
         countOfPatterns: Int64, impl: ArenaTranslateCondCtrlExpr): ArenaDanglingBlock {
         let indexToBodies = TreeMap<UInt64, BlockId>()
         let baseBlock = currentBlock
@@ -224,10 +224,9 @@ extend Translator {
             context.ScopePlus()
             CJC_ASSERT(!letPattern.patterns.isEmpty())
             if (letPattern.patterns[0].astKind == ASTKind.WILDCARD_PATTERN) {
-                let _ = TranslateLocation(letPattern.patterns[0])
-                let patternBlock = CreateBlock()
+                SetBlockLocation(trueBlock, TranslateLocation(letPattern.patterns[0]))
                 isStillReachable = false
-                defaultBlock = Some(patternBlock)
+                defaultBlock = Some(trueBlock)
             } else {
                 for (pattern in letPattern.patterns) {
                     let patternValue = GetJumpablePatternVal(pattern)

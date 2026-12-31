@@ -8,6 +8,36 @@ import std.unittest.testmacro.*
 
 @Test
 public class BCHIRLinkerTest {
+    @TestCase
+    public func cloneBeforeLinkingHasIndependentEmptyCode(): Unit {
+        let original = BCHIR()
+        let copy = original.Clone().GetLinkedByteCode()
+        @Expect(copy.Size(), 0)
+        copy.PushOp(OpCode.EXIT)
+        @Expect(original.GetLinkedByteCode().Size(), 0)
+    }
+
+    @TestCase
+    public func clonePreservesLinkedDefinitionAndAnnotations(): Unit {
+        let original = BCHIR()
+        let code = original.GetLinkedByteCode()
+        code.PushOp(OpCode.EXIT)
+        code.SetNumLVars(3)
+        code.AddMangledNameAnnotation(0, "entry")
+        code.AddCodePositionAnnotation(0, BCHIRCodePosition(1, 2, 3))
+        let copy = original.Clone().GetLinkedByteCode()
+        code.SetOp(0, OpCode.ABORT)
+        code.AddMangledNameAnnotation(0, "changed")
+        code.AddCodePositionAnnotation(0, BCHIRCodePosition(4, 5, 6))
+        @Expect(copy.Get(0), OpCodeIndex(OpCode.EXIT))
+        @Expect(copy.GetNumLVars(), 3)
+        @Expect(copy.GetMangledNameAnnotation(0), "entry")
+        let pos = copy.GetCodePositionAnnotation(0).getOrThrow()
+        @Expect(pos.fileID, 1)
+        @Expect(pos.line, 2)
+        @Expect(pos.column, 3)
+    }
+
     // BCHIRLinker.cpp:22-36 starts an empty definition with Push(JUMP).
     // Run with cjpm test -g so BCHIR.cpp:55-59's strict Resize contract is active.
     @TestCase

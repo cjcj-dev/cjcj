@@ -3202,7 +3202,13 @@ private class ArenaClosureConversionPass {
         if (a == b) { return true }
         let rowA = types.ReadType(a)
         let rowB = types.ReadType(b)
-        if (rowA.kind == ccRefKind && rowB.kind == ccRefKind) { return true }
+        if (rowA.kind == ccRefKind && rowB.kind == ccRefKind) {
+            // Nested specialized functions are called through their own inline slot.
+            if (IsSpecializedBase(a) && IsSpecializedBase(b)) {
+                return CanDirectCastSpecializedClosure(StripRefs(a), StripRefs(b))
+            }
+            return true
+        }
         let tupleKind = UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE))
         if (rowA.kind == tupleKind && rowB.kind == tupleKind && rowA.argLen == rowB.argLen) {
             for (i in 0..rowA.argLen) {

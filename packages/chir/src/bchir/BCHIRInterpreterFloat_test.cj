@@ -9,6 +9,36 @@ import std.unittest.testmacro.*
 
 @Test
 public class BCHIRInterpreterFloatTest {
+    @TestCase
+    public func signedInt64RoundsDirectlyToFloat32(): Unit {
+        // One integer past the midpoint. Float64 would lose the low bit and tie down.
+        for (sign in [1i64, -1i64]) {
+            let cast = RunFloatOp({ code =>
+                code.PushOp(OpCode.INT64)
+                code.Push8Bytes(sign * 18014399583223809)
+            }, OpCode.TYPECAST, [TypeKindIndex(TypeKind.TYPE_INT64), TypeKindIndex(TypeKind.TYPE_FLOAT32),
+                OverflowStrategyIndex(OverflowStrategy.THROWING)])
+            @Expect(FloatResult(cast), Float64(sign) * 18014400656965632.0)
+        }
+    }
+
+    @TestCase
+    public func throwingFloatCastsCheckTheTruncatedInteger(): Unit {
+        for ((target, input, expected) in [
+            (TypeKind.TYPE_INT8, 127.5, 127i64), (TypeKind.TYPE_INT8, -128.5, -128i64),
+            (TypeKind.TYPE_INT16, 32767.5, 32767i64), (TypeKind.TYPE_INT16, -32768.5, -32768i64),
+            (TypeKind.TYPE_INT32, 2147483647.5, 2147483647i64), (TypeKind.TYPE_INT32, -2147483648.5, -2147483648i64),
+            (TypeKind.TYPE_UINT8, 255.5, 255i64), (TypeKind.TYPE_UINT16, 65535.5, 65535i64),
+            (TypeKind.TYPE_UINT32, 4294967295.5, 4294967295i64), (TypeKind.TYPE_UINT8, -0.5, 0i64),
+            (TypeKind.TYPE_UINT16, -0.5, 0i64), (TypeKind.TYPE_UINT32, -0.5, 0i64), (TypeKind.TYPE_UINT64, -0.5, 0i64)
+        ]) {
+            let cast = RunFloatOp({ code => code.PushOp(OpCode.FLOAT64); code.Push8Bytes(FloatCell(input)) },
+                OpCode.TYPECAST, [TypeKindIndex(TypeKind.TYPE_FLOAT64), TypeKindIndex(target),
+                    OverflowStrategyIndex(OverflowStrategy.THROWING)])
+            @Expect(match (cast) { case ISuccess(value) => value.GetInt() == expected case _ => false })
+        }
+    }
+
     // Float16 has 11 significant bits: 2049 and 2048 + 1 round to 2048, and 1/3 is 0.333251953125.
     @TestCase
     public func float16ValuesUseHalfPrecision(): Unit {

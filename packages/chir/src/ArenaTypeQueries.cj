@@ -677,11 +677,13 @@ class ArenaTypeHierarchy {
                 }
             }
             if (ArenaOptKind(types, childDeref, TypeKind.TYPE_GENERIC)) {
+                // Any one upper bound can prove the relation. An unbounded parameter
+                // supplies no such proof (identity and Any were handled above).
                 for (i in 0..types.ReadType(childDeref).auxLen) {
                     let bound = StripAllRefs(types, types.TypeAuxiliary(childDeref, i))
-                    if (!Subtype(bound, parentDeref, checking)) { return false }
+                    if (Subtype(bound, parentDeref, checking)) { return true }
                 }
-                return true
+                return false
             }
             let isFunction = ArenaOptKind(types, childDeref, TypeKind.TYPE_FUNC)
             if (isFunction || ArenaOptKind(types, childDeref, TypeKind.TYPE_TUPLE)) {
@@ -699,10 +701,9 @@ class ArenaTypeHierarchy {
             let pending = ArrayList<ChirTypeId>([childDeref])
             while (!pending.isEmpty()) {
                 for (ancestor in InstanceParents(pending.remove(at: pending.size - 1), checking)) {
-                    if (ArenaOptSameType(types, ancestor, parentDeref) ||
-                        ArenaOptBind(types, parentDeref, ancestor, HashMap<ChirTypeId, ChirTypeId>())) {
-                        return true
-                    }
+                    // InstanceParents has already substituted the receiver's arguments.
+                    // A parameter in the requested parent is a fixed type here.
+                    if (ArenaOptSameType(types, ancestor, parentDeref)) { return true }
                     if (seen.add(ancestor)) { pending.add(ancestor) }
                 }
             }

@@ -230,14 +230,17 @@ public class BCHIR {
     private let strings: ArrayList<String> = ArrayList<String>()
     private let fileNames: ArrayList<String> = ArrayList<String>()
     private var mainMangledName: String = ""
-    private let linkedByteCode: BCHIRDefinition = BCHIRDefinition()
+    private let linkedByteCode: BCHIRDefinition
     private let classTable: HashMap<Int64, BCHIRClassInfo> = HashMap<Int64, BCHIRClassInfo>()
     private let defaultFuncPtrs: ArrayList<Int64> = ArrayList<Int64>()
     private var expectedNumberOfArgumentsByMain: Int64 = 0
     private var numGlobalVars: Int64 = 0
     private var isCorePackage: Bool = false
 
-    public init() {
+    public init() { this(BCHIRDefinition()) }
+
+    private init(code: BCHIRDefinition) {
+        linkedByteCode = code
         var idx: Int64 = 0
         while (idx < BCHIRDefaultFunctionKindIndex(BCHIRDefaultFunctionKind.INVALID)) {
             defaultFuncPtrs.add(0)
@@ -246,7 +249,7 @@ public class BCHIR {
     }
 
     public func Clone(): BCHIR {
-        let out = BCHIR()
+        let out = BCHIR(linkedByteCode.Clone())
         out.packageName = packageName
         out.globalInitFunc = globalInitFunc
         out.globalInitLiteralFunc = globalInitLiteralFunc
@@ -286,12 +289,6 @@ public class BCHIR {
         }
         for (name in initFuncsForConsts) {
             out.initFuncsForConsts.add(name)
-        }
-        out.GetLinkedByteCode().Resize(linkedByteCode.Size())
-        var cellIdx: Int64 = 0
-        while (cellIdx < linkedByteCode.Size()) {
-            out.Set(cellIdx, linkedByteCode.Get(cellIdx))
-            cellIdx++
         }
         return out
     }

@@ -148,9 +148,13 @@ class BCHIRInterpreterLimitsTest {
         @Expect(d2.GetStoredDiags().isEmpty(), true)
         @Expect(match (r2) { case ISuccess(v) => v.GetInt() == 77 case _ => false })
 
-        // 2) Float64 NaN and 2^63 -> Int64, 2^64 -> UInt64: THROWING dispatches OverflowException,
+        // 2) Out-of-range Float64 values: THROWING dispatches OverflowException,
         //    SATURATING returns 0 / Int64.Max / UInt64.Max.
         for ((bits, targetKind, strat, expectHandler, expectedVal) in [
+            (128.0.toBits(), TypeKind.TYPE_INT8, 3, true, 88),
+            ((-129.0).toBits(), TypeKind.TYPE_INT8, 3, true, 88),
+            ((-1.0).toBits(), TypeKind.TYPE_UINT8, 3, true, 88),
+            (256.0.toBits(), TypeKind.TYPE_UINT8, 3, true, 88),
             (Float64.NaN.toBits(), TypeKind.TYPE_INT64, 3, true, 88),
             (9223372036854775808.0.toBits(), TypeKind.TYPE_INT64, 3, true, 88),
             (18446744073709551616.0.toBits(), TypeKind.TYPE_UINT64, 3, true, 88),

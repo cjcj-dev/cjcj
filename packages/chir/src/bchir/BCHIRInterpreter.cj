@@ -7,6 +7,7 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
 import std.collection.*
+import std.math.trunc
 
 public class BCHIRInterpreter {
     public static let INTERNAL_PLAYGROUND_SIZE: Int64 = 20
@@ -1547,10 +1548,12 @@ private func OverflowStrategyFromCell(cell: Int64): Option<OverflowStrategy> {
 }
 
 // Mirrors C++ BCHIRInterpreter.cpp:830-839.
-private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): Bool {
-    if (value.isNaN() || value.isInf()) {
+private func IsTypecastOverflowForFloat(raw: Float64, targetKind: TypeKind): Bool {
+    if (raw.isNaN() || raw.isInf()) {
         return true
     }
+    // Integer conversion discards the fractional part before checking the range.
+    let value = trunc(raw)
     return match (targetKind) {
         case TypeKind.TYPE_INT8 => value < Float64(Int8.Min) || value > Float64(Int8.Max)
         case TypeKind.TYPE_INT16 => value < Float64(Int16.Min) || value > Float64(Int16.Max)
@@ -1690,7 +1693,9 @@ private func CastIntegerToTypeKind(raw: Int64, sourceKind: TypeKind, targetKind:
                 else { Float64(unsignedRaw) }
             return FloatValueForTypeKind(targetKind, converted)
         }
-        return FloatValueForTypeKind(targetKind, Float64(raw))
+        // Round to the destination precision before widening for interpreter storage.
+        let converted = if (targetKind == TypeKind.TYPE_FLOAT32) { Float64(Float32(raw)) } else { Float64(raw) }
+        return FloatValueForTypeKind(targetKind, converted)
     }
     return None
 }

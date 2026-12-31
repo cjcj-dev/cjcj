@@ -743,7 +743,10 @@ public class ArenaPhase5BTest {
     }
 
     private func VTableImplementations(types: ChirTypeArena, owner: ChirTypeId, parent: ChirTypeId): Array<FuncId> {
-        let def = types.ReadDefinition(types.ReadType(owner).defId)
+        VTableImplementations(types, types.ReadDefinition(types.ReadType(owner).defId), parent)
+    }
+
+    private func VTableImplementations(types: ChirTypeArena, def: DefSlot, parent: ChirTypeId): Array<FuncId> {
         for (i in 0..def.vtables.len) {
             let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
             if (table.parent == parent) {
@@ -753,6 +756,92 @@ public class ArenaPhase5BTest {
             }
         }
         []
+    }
+
+    @TestCase
+    public func vtableValueAbiChecksNominalIdentityArraySizeAndFunctionFlags(): Unit {
+        let types = ChirTypeArena()
+        let int = types.GetInt64Ty()
+        let left = types.GetStructTy(0, [int])
+        let right = types.GetStructTy(1, [int])
+        @Expect(!VTableAbiMatch(types, left, right, false))
+        @Expect(!VTableAbiMatch(types, types.GetEnumTy(2, []), types.GetEnumTy(3, []), true))
+        @Expect(!VTableAbiMatch(types, types.GetTupleTy([types.GetVArrayTy(int, 2)]),
+            types.GetTupleTy([types.GetVArrayTy(int, 8)]), true))
+        @Expect(!VTableAbiMatch(types, types.GetFuncTy([int], int, isCFunc: true),
+            types.GetFuncTy([int], int, isCFunc: true, hasVarArg: true), false))
+        @Expect(VTableAbiMatch(types, types.GetRefTy(left), types.GetRefTy(right), false))
+    }
+
+    private func SiblingExtension(f: Phase5BFixture, owner: DefId, name: String, bounds: Array<ChirTypeId>,
+        parent: ChirTypeId): DefId {
+        let param = f.c.InternGenericType(name + "_T", "T")
+        if (!bounds.isEmpty()) { f.c.SetGenericBounds(param, bounds) }
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, name)
+        f.DefAttr(ext, Attribute.GENERIC)
+        f.Generic(ext, param)
+        f.b.SetNominalType(ext, f.c.GetClassTy(owner, [param]))
+        f.Parent(ext, parent)
+        ext
+    }
+
+    private func SiblingMethod(f: Phase5BFixture, owner: DefId, name: String, symbol: String,
+        abstractMethod!: Bool = false): FuncId {
+        let receiver = f.c.GetRefTy(f.c.ReadDefinition(owner).typeId)
+        let method = f.b.Declare(f.c.GetFuncTy([receiver], f.c.GetInt64Ty()), symbol, srcCodeIdentifier: name)
+        method.EnableAttr(Attribute.PUBLIC)
+        if (abstractMethod) { method.EnableAttr(Attribute.ABSTRACT) }
+        f.Method(owner, method)
+        method.id
+    }
+
+    private func GenericBox(f: Phase5BFixture, name: String): DefId {
+        let owner = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, name)
+        let param = f.c.InternGenericType(name + "_T", "T")
+        f.DefAttr(owner, Attribute.GENERIC)
+        f.Generic(owner, param)
+        f.b.SetNominalType(owner, f.c.GetClassTy(owner, [param]))
+        owner
+    }
+
+    @TestCase
+    public func multiBoundExtensionInheritsSiblingImplementationFromEitherBound(): Unit {
+        let f = Phase5BFixture()
+        let a = InterfaceType(f, "A", f.pkg.name)
+        let b = InterfaceType(f, "B", f.pkg.name)
+        let foo = InterfaceType(f, "HasFoo", f.pkg.name)
+        let bar = InterfaceType(f, "HasBar", f.pkg.name)
+        f.Parent(f.c.ReadType(bar).defId, foo)
+        SiblingMethod(f, f.c.ReadType(foo).defId, "foo", "abstractFoo", abstractMethod: true)
+        SiblingMethod(f, f.c.ReadType(bar).defId, "bar", "abstractBar", abstractMethod: true)
+        let box = GenericBox(f, "Box")
+        let sibling = SiblingExtension(f, box, "BoxFoo", [a], foo)
+        let implementation = SiblingMethod(f, sibling, "foo", "boxFoo")
+        let ext = SiblingExtension(f, box, "BoxBar", [a, b], bar)
+        let own = SiblingMethod(f, ext, "bar", "boxBar")
+        let pkg = f.Finish()
+        ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
+        let def = f.c.ReadDefinition(ext)
+        @Expect(VTableImplementations(f.c, def, foo), [implementation])
+        @Expect(VTableImplementations(f.c, def, bar), [own])
+        @Expect(ArenaIsSubtype(f.c, f.c.TypeArgument(def.extendedType, 0), b))
+    }
+
+    @TestCase
+    public func unboundedExtensionKeepsDefaultInsteadOfConstrainedSiblingOverride(): Unit {
+        let f = Phase5BFixture()
+        let special = InterfaceType(f, "Special", f.pkg.name)
+        let base = InterfaceType(f, "Base", f.pkg.name)
+        let sub = InterfaceType(f, "Sub", f.pkg.name)
+        f.Parent(f.c.ReadType(sub).defId, base)
+        let fallback = SiblingMethod(f, f.c.ReadType(base).defId, "pick", "defaultPick")
+        let wrap = GenericBox(f, "Wrap")
+        let sibling = SiblingExtension(f, wrap, "WrapBase", [special], base)
+        SiblingMethod(f, sibling, "pick", "specialPick")
+        let ext = SiblingExtension(f, wrap, "WrapSub", [], sub)
+        let pkg = f.Finish()
+        ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
+        @Expect(VTableImplementations(f.c, f.c.ReadDefinition(ext), base), [fallback])
     }
 
     @TestCase

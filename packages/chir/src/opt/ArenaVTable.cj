@@ -1095,14 +1095,15 @@ private func VTableShapeMatch(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeI
     if (a == b) { return true }
     let left = types.ReadType(a)
     let right = types.ReadType(b)
-    if (left.kind != right.kind || left.argLen != right.argLen) { return false }
+    if (left.kind != right.kind || left.argLen != right.argLen || left.defId != right.defId ||
+        left.auxBits != right.auxBits || left.flags != right.flags) { return false }
     for (i in 0..left.argLen) {
         if (!VTableShapeMatch(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
     }
     true
 }
 
-private func VTableAbiMatch(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId, result: Bool): Bool {
+func VTableAbiMatch(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId, result: Bool): Bool {
     let pointerAbi = { ty: ChirTypeId =>
         ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE) ||
             (ArenaOptKind(types, ty, TypeKind.TYPE_FUNC) && (types.ReadType(ty).flags & 2) == 0) ||
