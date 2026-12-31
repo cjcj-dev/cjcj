@@ -315,6 +315,36 @@ class CloneTest {
     }
 
     @TestCase
+    func cloneRebindsForwardReferencesAndKeepsExternalTargets(): Unit {
+        let local = VarDecl()
+        let external = VarDecl()
+        let first = RefExpr()
+        let second = RefExpr()
+        first.ref.target = local
+        second.ref.target = external
+        let block = CreateBlock(ArrayList<Node>([first, second, local]))
+
+        let cloned = (ASTCloner.Clone(block) as Block) ?? throw IllegalStateException("Expected a block")
+        let localRef = (cloned.body[0] as RefExpr) ?? throw IllegalStateException("Expected a local reference")
+        let externalRef = (cloned.body[1] as RefExpr) ?? throw IllegalStateException("Expected an external reference")
+        @Expect(!refEq(cloned.body[2], local))
+        @Expect(localRef.ref.target.map({ decl => refEq(decl, cloned.body[2]) }) ?? false)
+        @Expect(externalRef.ref.target.map({ decl => refEq(decl, external) }) ?? false)
+        @Expect(first.ref.target.map({ decl => refEq(decl, local) }) ?? false)
+    }
+
+    @TestCase
+    func clonePreservesMissingIfAvailableArguments(): Unit {
+        let source = IfAvailableExpr()
+        let second = LambdaExpr()
+        source.SetLambda2(second)
+        let cloned = (ASTCloner.Clone(source) as IfAvailableExpr) ?? throw IllegalStateException("Expected IfAvailable")
+        @Expect(cloned.GetArg().isNone())
+        @Expect(cloned.GetLambda1().isNone())
+        @Expect(cloned.GetLambda2().map({ lambda => !refEq(lambda, second) }) ?? false)
+    }
+
+    @TestCase
     func cloneIfAvailableExprPreservesLambdaSpans(): Unit {
         let arg = CreateFuncArg(CreateLitConstExpr(LitConstKind.BOOL, "true"))
         arg.begin = Position(1, 2, 1)
