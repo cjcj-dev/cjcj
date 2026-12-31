@@ -670,7 +670,15 @@ async function importsFor(options) {
     cj.sleep_ms = new WebAssembly.Suspending(ms => {
       const result = sleep(ms);
       if (result !== -58) return result;
-      return new Promise(resolve => setTimeout(resolve, Number(ms), 0));
+      // Engines fire a timer at once when its delay exceeds 2147483647 ms.
+      return (async () => {
+        for (let left = BigInt(ms); left > 0n;) {
+          const step = left > 2147483647n ? 2147483647n : left;
+          await new Promise(resolve => setTimeout(resolve, Number(step)));
+          left -= step;
+        }
+        return 0;
+      })();
     });
   }
   const env = ns('env');

@@ -775,11 +775,20 @@ export async function createCjcBrowserCompiler(options = {}) {
   }
 
   function prepareFlags(flagSpec, policy) {
-    const flags = resolveFlags(flagSpec ?? defaultFlags, features);
-    const missing = checkFlagSupport(flags, features);
+    const spec = flagSpec ?? defaultFlags;
+    const flags = resolveFlags(spec, features);
     const diagnostics = [];
+    if (flags.threads && compilerInfo.flags?.threads === false) {
+      flags.threads = false;
+      const message = '--wasm-threads is not supported by this compiler build';
+      if (spec !== 'all') {   // 'all' means every flag this compiler supports
+        if (policy !== 'drop') return { flags, diagnostics, fatal: message };
+        diagnostics.push(sdkDiag('warning', 'SDK_FLAG_DROPPED', message));
+      }
+    }
+    const missing = checkFlagSupport(flags, features);
     if (missing.length) {
-      if (policy === 'error') return { flags, missing, diagnostics, fatal: true };
+      if (policy === 'error') return { flags, diagnostics, fatal: 'Unsupported flags for this engine: ' + missing.map(m => m.flag).join(', ') };
       for (const m of missing) {
         if (policy === 'drop') {
           flags[m.key] = false;
@@ -789,7 +798,7 @@ export async function createCjcBrowserCompiler(options = {}) {
         }
       }
     }
-    return { flags, missing, diagnostics, fatal: false };
+    return { flags, diagnostics, fatal: null };
   }
 
   async function compileImpl(src, opts = {}, flagPolicy = 'warn') {
@@ -806,7 +815,7 @@ export async function createCjcBrowserCompiler(options = {}) {
       (backendMode === 'fast' || (!llvmBackend && backendMode === 'auto'));
     const optLevel = opts.optLevel ?? (isFastWasmemit ? 'O0' : 'O2');
     const prep = prepareFlags(opts.flags, opts.onUnsupportedFlag ?? flagPolicy);
-    if (prep.fatal) return fail('FEATURE_UNAVAILABLE', 'Unsupported flags for this engine: ' + prep.missing.map(m => m.flag).join(', '), { outputType });
+    if (prep.fatal) return fail('FEATURE_UNAVAILABLE', prep.fatal, { outputType });
     let argv;
     try { argv = buildCjcArgs({ flags: prep.flags, optLevel, outputType, jsAssets: opts.jsAssets ?? [], extraArgs: opts.extraArgs ?? [] }); }
     catch (e) { return fail(e.code ?? 'BAD_OPTION', e.message, { diagnostics: prep.diagnostics, outputType }); }
@@ -877,6 +886,11 @@ export async function createCjcBrowserCompiler(options = {}) {
     }
     if (!isWasm(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'Compiler returned bytes without a \\0asm header'));
     else if (!WebAssembly.validate(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'WebAssembly.validate() rejected the compiled module (engine lacks a feature the module uses?)'));
+    else if (irFiles) {
+      // A stale sysroot can satisfy the link with a WASI libc, which the native cj host cannot run.
+      const wasi = WebAssembly.Module.imports(await WebAssembly.compile(wasmBytes)).find(i => /^wasi(_|:|$)/.test(i.module));
+      if (wasi) diagnostics.push(sdkDiag('error', 'SDK_WASI_IMPORT', `wasm32-js cannot import ${wasi.module}.${wasi.name}. Use a runtime and libc built for the native cj host`));
+    }
     let jsGlue = result.jsGlue ?? null;
     if (jsGlue == null && raw.takeArtifact) { try { const m = await raw.takeArtifact('mjs'); if (m?.length) jsGlue = textDecoder.decode(toBytes(m)); } catch { /* optional */ } }
     stats.wasmSize = wasmBytes.byteLength; stats.glueSize = jsGlue ? textEncoder.encode(jsGlue).byteLength : 0;

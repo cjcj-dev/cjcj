@@ -6,7 +6,7 @@ Pure-ESM browser SDK for compiling Cangjie (`.cj`) source code to WebAssembly (`
 
 - **Zero Node-only dependencies** in `cjc-browser-sdk.mjs` — safe for `<script type="module">`, Vite, esbuild, and Webpack.
 - **Streaming compilation**: uses `WebAssembly.compileStreaming` when served with `Content-Type: application/wasm`, with buffered fallback.
-- **All `wasm32-js` flags**: `--wasm-jspi`, `--experimental --wasm-stack-switching`, `--wasm-wide-arithmetic`, `--wasm-fp16`, `--wasm-tail-call`, `--wasm-relaxed-simd`, and `--wasm-threads` (auto-gated on `SharedArrayBuffer` + `crossOriginIsolated`).
+- **All `wasm32-js` flags**: `--wasm-jspi`, `--experimental --wasm-stack-switching`, `--wasm-wide-arithmetic`, `--wasm-fp16`, `--wasm-tail-call`, `--wasm-relaxed-simd`, and `--wasm-threads` (auto-gated on `SharedArrayBuffer` + `crossOriginIsolated`, and on the compiler reporting `flags.threads`). The bundled compiler does not support threads, `staticlib`, `jsAssets`, `jsAssetFiles` or `extraArgs`; asking for them is an error.
 - **Engine feature probing** (`detectFeatures()` + `checkFlagSupport()`): validates real Wasm instruction probes via `WebAssembly.validate()` and provides actionable diagnostics for missing browser/Node flags.
 - **Virtual File System (`VirtualFileSystem`)**: supports preloaded `.cjo` stdlib assets (verified via SHA-256 manifest) and multi-file user `.cj` projects.
 - **Dual-mode compilation (`fast` + `llvm` `-O2`)**: instant `wasmemit` (`-O0`) fast mode or full LLVM 23 + `wasm-ld` (`-O0`/`-O2`/`-Oz`) pipeline with full stdlib (`std.collection.HashMap`, `std.sort`, etc.).
