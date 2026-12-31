@@ -34,7 +34,7 @@ private class InitFlowState {
     public let writes: HashSet<Decl>
 
     func IsDefinite(index: Int64): Bool {
-        return index < definite.size && definite[index]
+        return index >= 0 && index < definite.size && definite[index]
     }
 
     public init(reachable: Bool, definite!: Array<Bool> = [],
@@ -420,19 +420,13 @@ private func CollectPatternVars(pattern: Pattern, out: ArrayList<VarDecl>): Unit
     }
 }
 
-private func IsInitialized(member: MemberAccess): Bool {
-    let initialized = InitBoolBox(false)
-    let walker = Walker(member, visitPre: { node: Node =>
-        if (let Some(target) <- node.GetTarget()) {
-            if (target.TestAttr(Attribute.INITIALIZED)) {
-                initialized.value = true
-                return VisitAction.STOP_NOW
-            }
-        }
-        VisitAction.WALK_CHILDREN
-    })
-    walker.Walk()
-    return initialized.value
+// INITIALIZED on an instance field describes the receiver under construction.
+// A read through another instance only depends on the validity of its base.
+private func ReadsCurrentField(member: MemberAccess, target: Decl): Bool {
+    if (target.TestAttr(Attribute.STATIC) || target.astKind != ASTKind.VAR_DECL) { return true }
+    if (let Some(_) <- GetThisOrSuper(member.baseExpr)) { return true }
+    let base = member.baseExpr ?? return true
+    return base.GetTarget().map({ decl => decl.IsNominalDecl() }) ?? false
 }
 
 public class InitializationChecker {
@@ -1580,7 +1574,7 @@ public class InitializationChecker {
             } else {
                 false
             }
-            if (isInSameDecl && !IsInitialized(member)) {
+            if (isInSameDecl && !target.TestAttr(Attribute.INITIALIZED) && ReadsCurrentField(member, target)) {
                 if (IsInDifferentFunction(member, target)) {
                     DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_capture_before_initialization,
                         member, arguments: [target.identifier.Val()]).Emit()
@@ -1713,8 +1707,13 @@ public class InitializationChecker {
     // runs before the body, so an exit inside it must not affect the body's flow.
     private func CheckInitInDefaultValue(assignment: Expr): Unit {
         let entry = SaveFlow()
-        CheckReachableInitInExpr(assignment)
-        RestoreFlow(entry)
+        let exitCount = flowExits.size
+        try {
+            CheckReachableInitInExpr(assignment)
+        } finally {
+            while (flowExits.size > exitCount) { flowExits.remove(at: flowExits.size - 1) }
+            RestoreFlow(entry)
+        }
     }
 
     private func CheckInitInExpr(expr: Expr): Bool {
@@ -1782,18 +1781,25 @@ public class InitializationChecker {
 
     private func CheckCallOperands(call: CallExpr): Bool {
         let args = call.desugarArgs
-        func argument(i: Int64): FuncArg {
-            if (let Some(values) <- args) { return values[i].getOrThrow() }
-            return call.args[i]
+        func checkArgument(i: Int64): Bool {
+            if (let Some(values) <- args) {
+                let argument = values[i] ?? return false
+                return CheckExprOption(argument.expr)
+            }
+            return CheckExprOption(call.args[i].expr)
         }
         var count = args?.size ?? call.args.size
         var result = true
         if (IsOrdinaryAssignmentCall(call)) {
-            count--
-            result = CheckExprOption(argument(count).expr)
+            if (count > 0) {
+                count--
+                result = checkArgument(count)
+            } else {
+                result = false
+            }
         }
         result = CheckExprOption(call.baseFunc) && result
-        for (i in 0..count) { result = CheckExprOption(argument(i).expr) && result }
+        for (i in 0..count) { result = checkArgument(i) && result }
         return result
     }
 

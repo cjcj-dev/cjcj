@@ -50,38 +50,22 @@ extend TypeChecker {
 
     // C++ src/Sema/TypeCheckExpr.cpp:98-134.
     public func SetCaptureKind(ctx: ASTContext, nre: NameReferenceExpr, curFuncBody: FuncBody): Unit {
-        let decl = nre.GetTarget().getOrThrow()
-        let targetFuncBody = GetCurFuncBody(ctx, decl.scopeName)
-        let isLocal = !decl.TestAttr(Attribute.GLOBAL) && decl.outerDecl.isNone()
-        if (targetFuncBody.isSome() || isLocal) {
-            if ((let Some(target) <- targetFuncBody) && target == curFuncBody) {
-                return
-            }
-            if (let Some(varDecl) <- (decl as VarDecl)) {
-                MarkDeclCaptured(varDecl)
-                if (varDecl.isVar) {
-                    curFuncBody.AddCapturedVar(nre)
-                    curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
-                }
-            } else if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                MarkDeclCaptured(funcDecl)
-            }
+        let decl = nre.GetTarget() ?? return;
+        if (decl.TestAnyAttr(Attribute.STATIC, Attribute.GLOBAL)) { return }
+        if (let Some(owner) <- GetCurFuncBody(ctx, decl.scopeName)) {
+            if (owner == curFuncBody) { return }
+        } else if (let Some(_) <- decl.outerDecl && !IsLocalDeclOutOfFuncBody(decl, curFuncBody)) {
             return
         }
-        if (IsLocalDeclOutOfFuncBody(decl, curFuncBody)) {
-            if (let Some(varDecl2) <- (decl as VarDecl)) {
-                if (varDecl2.isVar) {
-                    curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
-                }
-                if (!varDecl2.TestAttr(Attribute.GLOBAL) && !IsDeclMarkedCaptured(varDecl2) &&
-                    varDecl2.outerDecl.isNone()) {
-                    MarkDeclCaptured(varDecl2)
-                }
-            } else if (let Some(funcDecl2) <- (decl as FuncDecl)) {
-                if (!funcDecl2.TestAttr(Attribute.GLOBAL) && funcDecl2.outerDecl.isNone()) {
-                    MarkDeclCaptured(funcDecl2)
-                }
+
+        if (let Some(variable) <- (decl as VarDecl)) {
+            MarkDeclCaptured(variable)
+            if (variable.isVar) {
+                curFuncBody.AddCapturedVar(nre)
+                curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
             }
+        } else if (decl is FuncDecl) {
+            MarkDeclCaptured(decl)
         }
     }
 

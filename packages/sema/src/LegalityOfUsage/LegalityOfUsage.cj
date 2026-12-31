@@ -228,15 +228,14 @@ public func SetFuncBodyCaptureKind(fb: FuncBody): Unit {
                             }
                         }
                     }
-                    if (!fb.capturedVars.isEmpty()) {
-                        fb.captureKind = CaptureKind.TRANSITIVE_CAPTURE
-                        return VisitAction.STOP_NOW
-                    }
                 }
             }
             VisitAction.WALK_CHILDREN
         })
         walker.Walk()
+        if (!fb.capturedVars.isEmpty() && let CaptureKind.NO_CAPTURE <- fb.captureKind) {
+            fb.captureKind = CaptureKind.TRANSITIVE_CAPTURE
+        }
     }
 }
 

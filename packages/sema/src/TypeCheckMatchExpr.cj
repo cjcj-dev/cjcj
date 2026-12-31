@@ -369,14 +369,15 @@ public func SynQuestSugarMatchCaseBody(typeManager: TypeManager, ctx: ASTContext
     let secondCase = me.matchCases[1]
     firstCase.SetCtxExprForPatterns(selector)
     secondCase.SetCtxExprForPatterns(selector)
-    let _ = ChkMatchCasePatterns(typeManager, ctx, selectorTy, firstCase, exprChecker: exprChecker,
-        desugarCallExpr: desugarCallExpr, refInferer: refInferer)
-    let _ = ChkMatchCaseActions(typeManager, None, firstCase, exprChecker: exprChecker,
+    let firstPatternOk = ChkMatchCasePatterns(typeManager, ctx, selectorTy, firstCase, diag: diag,
+        exprChecker: exprChecker, desugarCallExpr: desugarCallExpr, refInferer: refInferer)
+    let firstActionOk = ChkMatchCaseActions(typeManager, None, firstCase, exprChecker: exprChecker,
         exprSynthesizer: exprSynthesizer)
-    if (let Some(firstTy) <- firstCase.GetTy()) {
-        let _ = ChkMatchCasePatterns(typeManager, ctx, selectorTy, secondCase, exprChecker: exprChecker,
-            desugarCallExpr: desugarCallExpr, refInferer: refInferer)
-        let _ = ChkMatchCaseActions(typeManager, firstTy, secondCase, exprChecker: exprChecker)
+    let secondPatternOk = ChkMatchCasePatterns(typeManager, ctx, selectorTy, secondCase, diag: diag,
+        exprChecker: exprChecker, desugarCallExpr: desugarCallExpr, refInferer: refInferer)
+    let firstTy = firstCase.GetTy() ?? return InvalidMatchTy(me)
+    let secondActionOk = ChkMatchCaseActions(typeManager, firstTy, secondCase, exprChecker: exprChecker)
+    if (firstPatternOk && firstActionOk && secondPatternOk && secondActionOk) {
         me.SetTy(firstTy)
         return firstTy
     }
