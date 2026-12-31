@@ -364,14 +364,17 @@ public class ManglerContext {
 
     public static func CheckAllElementsWildcard(root: Pattern): Bool {
         if (root is WildcardPattern) { return true }
-        var all = true
-        if (let Some(tp) <- (root as TuplePattern)) {
-            for (pattern in tp.patterns) { all = all && CheckAllElementsWildcard(pattern) }
-        } else if (let Some(ep) <- (root as EnumPattern)) {
-            if (ep.patterns.isEmpty()) { all = false }
-            for (pattern in ep.patterns) { all = all && CheckAllElementsWildcard(pattern) }
-        } else { all = false }
-        return all
+        let children = match (root) {
+            case tuple: TuplePattern => tuple.patterns
+            case enumPattern: EnumPattern =>
+                if (enumPattern.patterns.isEmpty()) { return false }
+                enumPattern.patterns
+            case _ => return false
+        }
+        for (child in children) {
+            if (!CheckAllElementsWildcard(child)) { return false }
+        }
+        return true
     }
 
     public func SaveGlobalWildcardVar(file: File, vpd: VarWithPatternDecl): Unit {
@@ -522,7 +525,7 @@ public class ManglerContext {
             CollectLocalScope(lambda.funcBody.getOrThrow(), collectLambdas: true)
             return
         }
-        let decl = if (let Some(d) <- (node as Decl)) { d } else { return }
+        let decl = (node as Decl) ?? return ()
         let root: Node = if (let Some(fd) <- (decl as FuncDecl)) { fd.funcBody.getOrThrow() }
             else if (let Some(ctor) <- (decl as PrimaryCtorDecl)) { ctor.funcBody.getOrThrow() }
             else if ((let Some(vda) <- (decl as VarDeclAbstract)) && HasLambdaScope(vda)) { node }

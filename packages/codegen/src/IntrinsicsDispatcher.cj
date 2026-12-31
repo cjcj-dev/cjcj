@@ -163,11 +163,9 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
         return irBuilder.CallPtrVolatileIntrinsic(kind, args, resultType)
     }
     if (kind == IntrinsicKind.BIT_CAST) {
-        if (!args.isEmpty() && resultType.isSome()) {
+        if (!args.isEmpty() && (let Some(resultTy) <- resultType)) {
             let rawArg = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
-            if (let Some(resultTy) <- resultType) {
-                return irBuilder.CreateBitCast(rawArg, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType())
-            }
+            return irBuilder.CreateBitCast(rawArg, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType())
         }
         return LLVMNullValue()
     }
@@ -542,14 +540,12 @@ private func GenerateFuncRefEq(irBuilder: IRBuilder2, args: ArenaOperands): LLVM
 
 private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArenaOperands,
     resultType: Option<ArenaTypeRef>): LLVMValueRef {
-    if (args.size < 2 || resultType.isNone()) {
-        return LLVMNullValue()
-    }
+    if (args.size < 2) { return LLVMNullValue() }
+    let resultTy = resultType ?? return LLVMNullValue()
     let parameters = ArrayList<CGValue>()
     parameters.add(irBuilder.GetCGModule().GetMappedCGValue(args[0]))
     parameters.add(irBuilder.GetCGModule().GetMappedCGValue(args[1]))
-    let retTy = resultType.getOrThrow()
-    return irBuilder.CallIntrinsicFunction(irBuilder.GetCGModule().GetArenaCGType(retTy).GetLLVMType(),
+    return irBuilder.CallIntrinsicFunction(irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(),
         PREFIX_OF_BACKEND_SYMS + "ExclusiveScope", parameters, ArrayList<String>())
 }
 
@@ -719,25 +715,21 @@ private func GetRawArrayTypeFromArrayArg(arg: ArenaVal): Option<ArenaTypeRef> {
 
 private func CPointerAdd(irBuilder: IRBuilder2, args: ArenaOperands,
     resultType: Option<ArenaTypeRef>): LLVMValueRef {
-    if (args.size < 2 || resultType.isNone()) {
-        return LLVMNullValue()
-    }
+    if (args.size < 2) { return LLVMNullValue() }
+    let resultTy = resultType ?? return LLVMNullValue()
     let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
     let offsetValue = irBuilder.GetCGModule().GetMappedCGValue(args[1]).GetRawValue()
-    if (let Some(resultTy) <- resultType) {
-        let word = irBuilder.GetSizetLLVMType()
-        let ptrAsInt = irBuilder.CreatePtrToInt(pointerValue, word, name: "ptr.int")
-        // IntrinsicsDispatcher.cpp:541-546: generic element sizes come from TypeInfo.
-        let typeArgs = resultTy.GetTypeArgs()
-        CJC_ASSERT(typeArgs.size == 1)
-        let elemSize = irBuilder.GetSize_Native(typeArgs[0])
-        let offset = irBuilder.CreateSExtOrTrunc(offsetValue, word)
-        let byteOffset = irBuilder.CreateBinary(ExprKind.MUL, offset, elemSize, name: "ptr.byte.offset")
-        let newAddress = irBuilder.CreateBinary(ExprKind.ADD, ptrAsInt, byteOffset, name: "ptr.add")
-        return irBuilder.CreateIntToPtr(newAddress, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(),
-            name: "ptr.add.cast")
-    }
-    return LLVMNullValue()
+    let word = irBuilder.GetSizetLLVMType()
+    let ptrAsInt = irBuilder.CreatePtrToInt(pointerValue, word, name: "ptr.int")
+    // IntrinsicsDispatcher.cpp:541-546: generic element sizes come from TypeInfo.
+    let typeArgs = resultTy.GetTypeArgs()
+    CJC_ASSERT(typeArgs.size == 1)
+    let elemSize = irBuilder.GetSize_Native(typeArgs[0])
+    let offset = irBuilder.CreateSExtOrTrunc(offsetValue, word)
+    let byteOffset = irBuilder.CreateBinary(ExprKind.MUL, offset, elemSize, name: "ptr.byte.offset")
+    let newAddress = irBuilder.CreateBinary(ExprKind.ADD, ptrAsInt, byteOffset, name: "ptr.add")
+    return irBuilder.CreateIntToPtr(newAddress, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(),
+        name: "ptr.add.cast")
 }
 
 private func InstrumentPointerOps(irBuilder: IRBuilder2, instFunc: String, ptr: LLVMValueRef,

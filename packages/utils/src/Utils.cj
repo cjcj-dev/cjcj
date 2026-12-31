@@ -72,10 +72,8 @@ public func TrimString(str: String): String {
 }
 
 public func TrimStringVector(container: ArrayList<String>): Unit {
-    var idx = 0
-    while (idx < container.size) {
+    for (idx in 0..container.size) {
         container[idx] = TrimString(container[idx])
-        idx++
     }
 }
 
@@ -471,13 +469,11 @@ private func TryExpandResponseFile(arg: String, expanded: ArrayList<String>): Bo
         let bytes = File.readFrom(arg[1..])
         let fileArgs = ArrayList<String>()
         var lineStart: Int64 = 0
-        var idx: Int64 = 0
-        while (idx < bytes.size) {
+        for (idx in 0..bytes.size) {
             if (bytes[idx] == b'\n') {
                 AppendResponseFileLine(bytes, lineStart, idx, fileArgs)
                 lineStart = idx + 1
             }
-            idx++
         }
         if (lineStart < bytes.size) {
             AppendResponseFileLine(bytes, lineStart, bytes.size, fileArgs)
@@ -586,14 +582,12 @@ public func GetApplicationPath(): Option<String> {
             return None
         }
         let bytes = ArrayList<UInt8>()
-        var idx: Int64 = 0
-        while (idx < Int64(length)) {
+        for (idx in 0..Int64(length)) {
             let byte = unsafe { (buffer.value + idx).read() }
             if (byte == 0u8) {
                 break
             }
             bytes.add(byte)
-            idx++
         }
         return String.fromUtf8(bytes.toArray())
     } catch (e: Exception) {

@@ -329,10 +329,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
             }
             return true
         }
-        if (TestAttr(Attribute.PRIVATE)) {
-            return false
-        }
-        return true
+        return !TestAttr(Attribute.PRIVATE)
     }
 
     public func IsConst(): Bool {
@@ -366,13 +363,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func IsCommonMatchedWithSpecific(): Bool {
-        if (!TestAttr(Attribute.COMMON)) {
-            return false
-        }
-        if (let Some(_) <- specificImplementation) {
-            return true
-        }
-        return false
+        return TestAttr(Attribute.COMMON) && specificImplementation.isSome()
     }
 
     public func GetGenericsCount(): Int64 {
@@ -436,10 +427,8 @@ public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl
             let current = workList[workIdx]
             workIdx++
             for (typeNode in current.inheritedTypes) {
-                if (!Ty.IsTyCorrect(typeNode.GetTy())) {
-                    continue
-                }
-                let ty = typeNode.GetTy().getOrThrow()
+                let ty = typeNode.GetTy() ?? continue
+                if (!Ty.IsTyCorrect(ty)) { continue }
                 var declPtr: Option<ClassLikeDecl> = None
                 if (obtainSpecific && (ty.IsClass() || ty.IsInterface())) {
                     if (let Some(resolved) <- Ty.GetDeclPtrOfTy(Some(ty))) {
@@ -1043,10 +1032,7 @@ public class FuncDecl <: Decl {
         if (TestAttr(Attribute.IMPORTED)) {
             return false
         }
-        if (let Some(_) <- funcBody.getOrThrow().body) {
-            return false
-        }
-        return true
+        return funcBody.getOrThrow().body.isNone()
     }
 
     public override func ToString(): String {

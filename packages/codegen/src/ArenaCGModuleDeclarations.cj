@@ -382,8 +382,10 @@ public class ArenaCGModuleDeclarations {
 
     prop TypeInfos: ArenaCGTypeInfos {
         get() {
-            if (typeInfos.isNone()) { typeInfos = ArenaCGTypeInfos(this) }
-            return typeInfos.getOrThrow()
+            if (let Some(infos) <- typeInfos) { return infos }
+            let infos = ArenaCGTypeInfos(this)
+            typeInfos = infos
+            return infos
         }
     }
 

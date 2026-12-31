@@ -125,20 +125,22 @@ extend IRBuilder2 {
         unsafe { LLVMSetCurrentDebugLocation2(builder.raw, LLVMNullMetadata()) }
         let arg = cgValue.GetRawValue()
         let cgType = cgValue.GetCGType().getOrThrow()
-        let payloadSize = GetLayoutSize_32(debugNode.Operand(0).GetType().getOrThrow())
+        let operand = debugNode.Operand(0)
+        let operandType = operand.GetType().getOrThrow()
+        let payloadSize = GetLayoutSize_32(operandType)
         let argType = unsafe { LLVMTypeOf(arg) }
         let argName = LLVMCStringToString(unsafe { LLVMGetValueName(arg) }) ?? ""
-        let tiValue = CreateTypeInfo(DeRef(debugNode.Operand(0).GetType().getOrThrow()))
+        let ty = DeRef(operandType)
+        let tiValue = CreateTypeInfo(ty)
         let thisDebug = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([tiValue, payloadSize]))
         try (nameCString = unsafe { LibC.mallocCString(argName + ".generic.alloca") }.asResource()) {
             unsafe { LLVMSetValueName2(thisDebug, nameCString.value, UIntNative((argName + ".generic.alloca").size)) }
         }
-        let ty = DeRef(debugNode.Operand(0).GetType().getOrThrow())
-        if (debugNode.Operand(0).IsParameter()) {
+        if (operand.IsParameter()) {
             let payload = GetPayloadFromObject(thisDebug)
             let castedPtr = CreateBitCast(payload, unsafe { LLVMPointerType(argType, 1u32) })
             let addrType = cgMod.GetArenaCGType(
-                ArenaCGType.GetRefTypeOf(cgMod.GetCGContext().declarations, debugNode.Operand(0).GetType().getOrThrow()),
+                ArenaCGType.GetRefTypeOf(cgMod.GetCGContext().declarations, operandType),
                 addrSpace: 1u32)
             CreateStore(cgValue, CGValue(castedPtr, addrType))
             if (ty.IsStruct()) {

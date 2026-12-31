@@ -135,7 +135,7 @@ public class StringInterner {
     @OverflowWrapping
     private static func HashBytes(bytes: Array<UInt8>): UInt64 {
         var hash = 14695981039346656037u64
-        for (i in 0..bytes.size) { hash = (hash ^ UInt64(bytes[i])) * 1099511628211u64 }
+        for (byte in bytes) { hash = (hash ^ UInt64(byte)) * 1099511628211u64 }
         return hash
     }
 

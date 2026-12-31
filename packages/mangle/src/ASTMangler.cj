@@ -48,8 +48,7 @@ private func MangleBuiltinTypeImpl(typeName: String): Option<String> {
     }
 }
 
-private func MangleRefTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as RefType).getOrThrow()
+private func MangleRefTypeAnnotation(typeAnnotation: RefType): String {
     let mangledName = StringBuilder(MangleName(typeAnnotation.ref.identifier.Val()))
     if (!typeAnnotation.typeArguments.isEmpty()) {
         mangledName.append(MANGLE_LT_PREFIX)
@@ -61,67 +60,51 @@ private func MangleRefTypeAnnotation(typeNode: Type): String {
     return mangledName.toString()
 }
 
-private func MangleParenTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as ParenType).getOrThrow()
+private func MangleParenTypeAnnotation(typeAnnotation: ParenType): String {
     let mangledName = StringBuilder(MANGLE_PAREN_PREFIX + MANGLE_WILDCARD_PREFIX)
-    if (let Some(inner) <- typeAnnotation.innerType) {
-        mangledName.append(MangleAstType(inner))
-    } else {
+    let inner = typeAnnotation.innerType ??
         throw IllegalArgumentException("Parenthesized type annotation has no inner type.")
-    }
+    mangledName.append(MangleAstType(inner))
     return mangledName.toString()
 }
 
-private func MangleOptionTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as OptionType).getOrThrow()
+private func MangleOptionTypeAnnotation(typeAnnotation: OptionType): String {
     let mangledName = StringBuilder(MANGLE_OPTION_PREFIX + "${typeAnnotation.questNum}" + MANGLE_WILDCARD_PREFIX)
-    if (let Some(component) <- typeAnnotation.componentType) {
-        mangledName.append(MangleAstType(component))
-    } else {
+    let component = typeAnnotation.componentType ??
         throw IllegalArgumentException("Option type annotation has no component type.")
-    }
+    mangledName.append(MangleAstType(component))
     return mangledName.toString()
 }
 
-private func MangleFuncTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as FuncType).getOrThrow()
+private func MangleFuncTypeAnnotation(typeAnnotation: FuncType): String {
     let mangledName = StringBuilder(if (typeAnnotation.isC) { MANGLE_AST_CFUNC_PREFIX } else { MANGLE_AST_FUNC_PREFIX })
     // Frame the callback before its return type so adjacent outer parameters cannot join its list.
     mangledName.append("${typeAnnotation.paramTypes.size}" + MANGLE_WILDCARD_PREFIX)
-    if (let Some(ret) <- typeAnnotation.retType) {
-        mangledName.append(MangleAstType(ret))
-    } else {
+    let ret = typeAnnotation.retType ??
         throw IllegalArgumentException("Function type annotation has no return type.")
-    }
+    mangledName.append(MangleAstType(ret))
     for (param in typeAnnotation.paramTypes) {
         mangledName.append(MangleAstType(param))
     }
     return mangledName.toString()
 }
 
-private func MangleConstantTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as ConstantType).getOrThrow()
+private func MangleConstantTypeAnnotation(typeAnnotation: ConstantType): String {
     return MANGLE_DOLLAR_PREFIX + (typeAnnotation.constantExpr.getOrThrow() as LitConstExpr).getOrThrow().stringValue
 }
 
-private func MangleVArrayTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as VArrayType).getOrThrow()
+private func MangleVArrayTypeAnnotation(typeAnnotation: VArrayType): String {
     let mangledName = StringBuilder(MANGLE_VARRAY_PREFIX + MANGLE_WILDCARD_PREFIX)
-    if (let Some(typeArg) <- typeAnnotation.typeArgument) {
-        mangledName.append(MangleAstType(typeArg))
-    } else {
+    let typeArg = typeAnnotation.typeArgument ??
         throw IllegalArgumentException("VArray type annotation has no element type.")
-    }
-    if (let Some(constantType) <- typeAnnotation.constantType) {
-        mangledName.append(MangleAstType(constantType))
-    } else {
+    mangledName.append(MangleAstType(typeArg))
+    let constantType = typeAnnotation.constantType ??
         throw IllegalArgumentException("VArray type annotation has no constant size type.")
-    }
+    mangledName.append(MangleAstType(constantType))
     return mangledName.toString()
 }
 
-private func MangleTupleTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as TupleType).getOrThrow()
+private func MangleTupleTypeAnnotation(typeAnnotation: TupleType): String {
     let mangledName = StringBuilder(MANGLE_TUPLE_PREFIX + "${typeAnnotation.fieldTypes.size}" + MANGLE_WILDCARD_PREFIX)
     for (field in typeAnnotation.fieldTypes) {
         mangledName.append(MangleAstType(field))
@@ -129,14 +112,11 @@ private func MangleTupleTypeAnnotation(typeNode: Type): String {
     return mangledName.toString()
 }
 
-private func MangleQualifiedTypeAnnotation(typeNode: Type): String {
-    let typeAnnotation = (typeNode as QualifiedType).getOrThrow()
+private func MangleQualifiedTypeAnnotation(typeAnnotation: QualifiedType): String {
     let mangledName = StringBuilder(MANGLE_QUALIFIED_PREFIX)
-    if (let Some(baseType) <- typeAnnotation.baseType) {
-        mangledName.append(MangleAstType(baseType))
-    } else {
+    let baseType = typeAnnotation.baseType ??
         throw IllegalArgumentException("Qualified type annotation has no base type.")
-    }
+    mangledName.append(MangleAstType(baseType))
     mangledName.append(MANGLE_DOT_PREFIX + MangleName(typeAnnotation.field.Val()))
     if (!typeAnnotation.typeArguments.isEmpty()) {
         mangledName.append(MANGLE_LT_PREFIX)
@@ -149,17 +129,17 @@ private func MangleQualifiedTypeAnnotation(typeNode: Type): String {
 }
 
 public func MangleAstType(typeAnnotation: Type): String {
-    return match (typeAnnotation.astKind) {
-        case ASTKind.PRIMITIVE_TYPE => ASTMangler.ManglePrimitiveType(typeAnnotation)
-        case ASTKind.REF_TYPE => MangleRefTypeAnnotation(typeAnnotation)
-        case ASTKind.PAREN_TYPE => MangleParenTypeAnnotation(typeAnnotation)
-        case ASTKind.OPTION_TYPE => MangleOptionTypeAnnotation(typeAnnotation)
-        case ASTKind.CONSTANT_TYPE => MangleConstantTypeAnnotation(typeAnnotation)
-        case ASTKind.VARRAY_TYPE => MangleVArrayTypeAnnotation(typeAnnotation)
-        case ASTKind.FUNC_TYPE => MangleFuncTypeAnnotation(typeAnnotation)
-        case ASTKind.TUPLE_TYPE => MangleTupleTypeAnnotation(typeAnnotation)
-        case ASTKind.QUALIFIED_TYPE => MangleQualifiedTypeAnnotation(typeAnnotation)
-        case ASTKind.THIS_TYPE => MANGLE_THIS_PREFIX
+    return match (typeAnnotation) {
+        case ty: PrimitiveType => ASTMangler.ManglePrimitiveType(ty)
+        case ty: RefType => MangleRefTypeAnnotation(ty)
+        case ty: ParenType => MangleParenTypeAnnotation(ty)
+        case ty: OptionType => MangleOptionTypeAnnotation(ty)
+        case ty: ConstantType => MangleConstantTypeAnnotation(ty)
+        case ty: VArrayType => MangleVArrayTypeAnnotation(ty)
+        case ty: FuncType => MangleFuncTypeAnnotation(ty)
+        case ty: TupleType => MangleTupleTypeAnnotation(ty)
+        case ty: QualifiedType => MangleQualifiedTypeAnnotation(ty)
+        case _: ThisType => MANGLE_THIS_PREFIX
         case _ => throw IllegalArgumentException("Unexpected type annotation for AST mangling: " +
             ASTKindName(typeAnnotation.astKind))
     }
@@ -277,9 +257,9 @@ private class ASTManglerImpl {
     }
 
     private func MangleOthers(decl: Decl): Unit {
-        if (decl.astKind == ASTKind.VAR_DECL || IsMemberParam(decl)) {
+        if ((decl.astKind == ASTKind.VAR_DECL || IsMemberParam(decl)) && (let Some(variable) <- (decl as VarDecl))) {
             mangled.append(MANGLE_DIDOLLAR_PREFIX)
-            if (let Some(ty) <- (decl as VarDecl).getOrThrow().typeNode) {
+            if (let Some(ty) <- variable.typeNode) {
                 mangled.append(MangleAstType(ty))
             }
         }
@@ -322,8 +302,8 @@ private class ASTManglerImpl {
 
     private func MangleGenericArguments(decl: Decl): Unit {
         let args = ArrayList<String>()
-        if (decl.astKind == ASTKind.FUNC_DECL) {
-            if (let Some(generic) <- (decl as FuncDecl).getOrThrow().funcBody.getOrThrow().generic) {
+        if (let Some(fd) <- (decl as FuncDecl)) {
+            if (let Some(generic) <- fd.funcBody.getOrThrow().generic) {
                 for (arg in generic.typeParameters) { args.add(arg.identifier.Val()) }
             }
         } else if (let Some(generic) <- decl.generic) {

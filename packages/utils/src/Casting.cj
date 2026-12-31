@@ -5,10 +5,7 @@ public func Is<T>(value: Any): Bool {
 }
 
 public func As<T>(value: Any): Option<T> {
-    if (value is T) {
-        return value as T
-    }
-    return None
+    return value as T
 }
 
 public func DynamicCast<T>(value: Any): Option<T> {

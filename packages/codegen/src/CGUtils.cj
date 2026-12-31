@@ -517,8 +517,7 @@ public func IsSyncRelatedClass(classDef: ArenaDefinition): Bool {
 
 public func IsFinalReferenceClass(classTy: ArenaTypeRef): Bool {
     var current: Option<ArenaTypeRef> = Some(classTy)
-    while (current.isSome()) {
-        let ty = current.getOrThrow()
+    while (let Some(ty) <- current) {
         if (ArenaDefinitionMatches(ty.GetClassDef(), CORE_PACKAGE_NAME, "FinalReference")) {
             return true
         }

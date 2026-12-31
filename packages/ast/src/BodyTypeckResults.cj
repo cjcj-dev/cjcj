@@ -331,7 +331,7 @@ func CopyBodyList<T>(list: Option<ArrayList<T>>): Option<ArrayList<T>> {
 }
 
 func EnsureBodyList<T>(list: Option<ArrayList<T>>): Option<ArrayList<T>> {
-    return if (list.isSome()) { list } else { Some(ArrayList<T>(0)) }
+    return Some(list ?? ArrayList<T>(0))
 }
 
 func ClearBodyList<T>(list: Option<ArrayList<T>>): Unit {

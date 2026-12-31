@@ -461,31 +461,11 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func IsSamePackage(other: Node): Bool {
-        let otherFile = other.curFile
-        if (let None <- curFile) {
-            return true
-        }
-        if (let None <- otherFile) {
-            return true
-        }
-        if (let Some(file) <- curFile) {
-            if (let Some(rightFile) <- otherFile) {
-                let curPackage = file.curPackage
-                let otherPackage = rightFile.curPackage
-                if (let None <- curPackage) {
-                    return true
-                }
-                if (let None <- otherPackage) {
-                    return true
-                }
-                if (let Some(leftPkg) <- curPackage) {
-                    if (let Some(rightPkg) <- otherPackage) {
-                        return refEq(leftPkg, rightPkg)
-                    }
-                }
-            }
-        }
-        return true
+        let file = curFile ?? return true
+        let otherFile = other.curFile ?? return true
+        let leftPkg = file.curPackage ?? return true
+        let rightPkg = otherFile.curPackage ?? return true
+        return refEq(leftPkg, rightPkg)
     }
 
     public func GetTargets(): ArrayList<Option<Decl>> {

@@ -115,21 +115,9 @@ public func IsPrimitiveTy(ty: Ty): Bool {
 }
 
 public func IsClassThisTy(ty: Ty): Bool {
-    if (ty.kind != TypeKind.TYPE_CLASS) {
-        return false
-    }
-    if (let Some(_) <- (ty as ClassThisTy)) {
-        return true
-    }
-    return false
+    return ty.kind == TypeKind.TYPE_CLASS && ty is ClassThisTy
 }
 
 public func IsRefEnumTy(ty: Ty): Bool {
-    if (ty.kind != TypeKind.TYPE_ENUM) {
-        return false
-    }
-    if (let Some(_) <- (ty as RefEnumTy)) {
-        return true
-    }
-    return false
+    return ty.kind == TypeKind.TYPE_ENUM && ty is RefEnumTy
 }

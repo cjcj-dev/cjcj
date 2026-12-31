@@ -184,9 +184,7 @@ public class RefType <: Type {
     }
 
     public override func ToString(): String {
-        let args = GetTypeArgumentsOrNone()
-        if (args.isNone()) { return ref.identifier.Val() }
-        let typeArgs = args.getOrThrow()
+        let typeArgs = GetTypeArgumentsOrNone() ?? return ref.identifier.Val()
         if (typeArgs.isEmpty()) { return ref.identifier.Val() }
         let builder = StringBuilder(ref.identifier.Val())
         var curSpanBegin = ref.identifier.End()

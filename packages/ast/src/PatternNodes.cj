@@ -232,17 +232,10 @@ public class EnumPattern <: Pattern {
     }
 
     public func GetIdentifier(): String {
-        if (let None <- constructor) {
-            return ""
-        }
-        let expr = constructor.getOrThrow()
-        match (expr.astKind) {
-            case ASTKind.REF_EXPR =>
-                let refExpr = (expr as RefExpr).getOrThrow()
-                return refExpr.ref.identifier.Val()
-            case ASTKind.MEMBER_ACCESS =>
-                let member = (expr as MemberAccess).getOrThrow()
-                return member.field.Val()
+        let expr = constructor ?? return ""
+        match (expr) {
+            case refExpr: RefExpr => return refExpr.ref.identifier.Val()
+            case member: MemberAccess => return member.field.Val()
             case _ =>
                 CJC_ABORT()
                 return ""

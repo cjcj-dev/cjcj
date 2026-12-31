@@ -164,13 +164,8 @@ extend IRBuilder2 {
             unsafe { LLVMGlobalGetValueType(callee) }.toUIntNative() == callType.toUIntNative()
         if (callsDeclaredSignature && HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
             let currentExpression = chirExpr.getOrThrow()
-            var applyExprWrapper: Option<ArenaExpr> = None
-            if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
-                applyExprWrapper = Some(applyExpr)
-            } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
-                applyExprWrapper = Some(tryApplyExpr)
-            }
-            let applyWrapper = applyExprWrapper.getOrThrow()
+            let applyWrapper = currentExpression.OfKind(ExprKind.APPLY) ??
+                currentExpression.OfKind(ExprKind.TRY_APPLY).getOrThrow()
             let caller = cgMod.GetOrInsertCGFunction(applyWrapper.TopLevelFunc())
             let calleeFunc = cgMod.GetOrInsertCGFunction(applyWrapper.Operand(0).AsFunction().getOrThrow())
             let thisParamType = applyWrapper.GetThisParam().getOrThrow().GetType().getOrThrow()
@@ -228,7 +223,8 @@ extend IRBuilder2 {
         return result
     }
 
-    private func ReuseCallerSRetForApply(applyWrapper: ArenaExpr, calleeType: ArenaCGFunctionSignature): Bool {
+    private func ReuseCallerSRetForApply(call: Option<ArenaExpr>, calleeType: ArenaCGFunctionSignature): Bool {
+        let applyWrapper = call ?? return false
         if (GetCGContext().GetCompileOptions().optimizationLevel == OptimizationLevel.O0) {
             return false
         }
@@ -250,25 +246,11 @@ extend IRBuilder2 {
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): ArrayList<LLVMValueRef> {
         let callArgs = ArrayList<LLVMValueRef>()
-        var applyExprWrapper: Option<ArenaExpr> = None
-        var callExprWrapper: Option<ArenaExpr> = None
-        if (let Some(exprWrapper) <- chirExpr) {
-            let currentExpression = exprWrapper
-            if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
-                applyExprWrapper = Some(applyExpr)
-            } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
-                applyExprWrapper = Some(tryApplyExpr)
-            }
-            if (let Some(callExpr) <- exprWrapper.AsCall()) {
-                callExprWrapper = Some(callExpr)
-            }
-        }
+        let callExprWrapper = chirExpr.flatMap { expr => expr.AsCall() }
         let funcType = calleeType.BodyType(cgMod)
         if (calleeType.HasSRet()) {
             let retCGType = cgMod.GetArenaCGType(funcType.GetReturnType())
-            let canReuseCallerSRet = callExprWrapper.isSome() &&
-                ReuseCallerSRetForApply(callExprWrapper.getOrThrow(), calleeType)
-            if (canReuseCallerSRet) {
+            if (ReuseCallerSRetForApply(callExprWrapper, calleeType)) {
                 callArgs.add(unsafe { LLVMGetParam(GetInsertFunction(), 0u32) })
             } else if (let Some(call) <- callExprWrapper && let Some(homes) <- call.state.homes && !funcType.IsCFunc() &&
                 let Some(home) <- homes.TakeCallStorage(call, calleeType.sret)) {
@@ -284,11 +266,9 @@ extend IRBuilder2 {
         let realIndices = calleeType.GetRealArgIndices()
         var idx: Int64 = 0
         for (arg in args) {
-            var allocatedOwner: Option<LLVMValueRef> = None
+            var trackedOwner: Option<LLVMValueRef> = None
             let fixedArg = if (idx < realIndices.size) {
                 let paramType = calleeType.GetParamType(cgMod, idx)
-                let isThis = idx == 0 && applyExprWrapper.isSome() &&
-                    applyExprWrapper.getOrThrow().IsCalleeStructInstanceMethod()
                 let llvmVal = if (calleeType.HasDirectAggregateParam(idx)) {
                     let raw = arg.GetRawValue()
                     let rawType = unsafe { LLVMTypeOf(raw) }
@@ -308,11 +288,12 @@ extend IRBuilder2 {
                     } else {
                         CreateReceiverValueCopy(arg, paramType)
                     }
-                } else if (isThis) {
+                } else if (idx == 0 && (let Some(call) <- callExprWrapper) && call.IsApply() &&
+                    call.IsCalleeStructInstanceMethod()) {
                     DoSimpleCast(arg, paramType, name)
                 } else {
                     let (value, owner) = FixFuncArgAndOwner(arg, paramType, name: name)
-                    allocatedOwner = owner
+                    trackedOwner = owner
                     value
                 }
                 llvmVal
@@ -321,30 +302,21 @@ extend IRBuilder2 {
             }
             let needsBasePtr = idx < realIndices.size &&
                 calleeType.GetStructParamNeedsBasePtrIndices().contains(realIndices[idx])
-            let owner: Option<LLVMValueRef> = if (needsBasePtr) {
-                // Resolve the owner of the final argument, not of storage
-                // that FixFuncArg may have copied into a new object.
-                Some(allocatedOwner ?? GetTrackedBasePtr(fixedArg) ??
-                    GetUntrackedFuncArgBasePtr(fixedArg))
+            if (needsBasePtr) {
+                // FixFuncArg may have copied the argument into a new object.
+                if (trackedOwner.isNone()) { trackedOwner = GetTrackedBasePtr(fixedArg) }
+                let owner = trackedOwner ?? GetUntrackedFuncArgBasePtr(fixedArg)
+                let tagGlobal = trackedOwner.isNone() && IsGlobalVariableBasePtr(fixedArg) &&
+                    NeedsAArch64GlobalStructTag()
+                callArgs.add(if (tagGlobal) { TagAArch64GlobalStructPtr(fixedArg, owner) } else { fixedArg })
+                callArgs.add(owner)
             } else {
-                None
-            }
-            let untrackedGlobalArg = needsBasePtr && allocatedOwner.isNone() &&
-                GetTrackedBasePtr(fixedArg).isNone() && IsGlobalVariableBasePtr(fixedArg)
-            let finalArg = if (untrackedGlobalArg && NeedsAArch64GlobalStructTag()) {
-                TagAArch64GlobalStructPtr(fixedArg, owner.getOrThrow())
-            } else {
-                fixedArg
-            }
-            callArgs.add(finalArg)
-            if (let Some(ownerVal) <- owner) {
-                callArgs.add(ownerVal)
+                callArgs.add(fixedArg)
             }
             idx++
         }
-        if (callExprWrapper.isNone() && chirExpr.isSome() &&
-            chirExpr.getOrThrow().Kind() == ExprKind.VARRAY_BUILDER) {
-            let varrayBuilder = chirExpr.getOrThrow()
+        if (callExprWrapper.isNone() && (let Some(varrayBuilder) <- chirExpr) &&
+            varrayBuilder.Kind() == ExprKind.VARRAY_BUILDER) {
             let autoEnvOfInitFunc = varrayBuilder.Operand(2)
             let autoEnvVal = cgMod.GetMappedCGValue(autoEnvOfInitFunc).GetRawValue()
             let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
@@ -374,15 +346,8 @@ extend IRBuilder2 {
             }
         }
         if (calleeType.IsStaticMethodType()) {
-            var staticThisTypeInfoArg = thisTypeInfoArg
-            if (staticThisTypeInfoArg.isNone()) {
-                staticThisTypeInfoArg = methodTypeInfoArg
-            }
-            if (let Some(staticThisTypeInfo) <- staticThisTypeInfoArg) {
-                callArgs.add(staticThisTypeInfo)
-            } else {
-                callArgs.add(unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())) })
-            }
+            callArgs.add(thisTypeInfoArg ?? methodTypeInfoArg ??
+                unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())) })
         }
         return callArgs
     }
@@ -392,29 +357,27 @@ extend IRBuilder2 {
         let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().declarations)
         let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
 
-        let callExpression = callExprWrapper
-        if (callExpression.OfKind(ExprKind.APPLY).isSome() || callExpression.OfKind(ExprKind.TRY_APPLY).isSome()) {
+        if (callExprWrapper.IsApply()) {
             return CreateBitCast(CreateTypeInfo(outerCHIRType), typeInfoPtrType)
         }
 
-        let outerCHIRClassType = outerCHIRType
         if (callExprWrapper.IsCalleeStatic()) {
-            if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
-                let invokeStaticWrapper = callExprWrapper
+            if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRType)) {
                 let backupBB = GetInsertBlock()
-                let prepForVirtualCallBB = invokeStaticWrapper.state.prepForVirtualCallBB
+                let prepForVirtualCallBB = callExprWrapper.state.prepForVirtualCallBB
                 if (!prepForVirtualCallBB.isNull()) {
                     SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(prepForVirtualCallBB) })
                 }
-                let typeInfo = if (DeRef(callExprWrapper.GetThisType().getOrThrow()).IsThis()) {
+                let thisType = callExprWrapper.GetThisType().getOrThrow()
+                let typeInfo = if (DeRef(thisType).IsThis()) {
                     thisTypeInfo.getOrThrow()
                 } else {
-                    CreateBitCast(CreateTypeInfo(callExprWrapper.GetThisType().getOrThrow()), typeInfoPtrType)
+                    CreateBitCast(CreateTypeInfo(thisType), typeInfoPtrType)
                 }
                 let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
                 methodOuterTypeArgs.add(typeInfo)
                 methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-                methodOuterTypeArgs.add(GetInt64(Int64(invokeStaticWrapper.InvokeMethodOffset())))
+                methodOuterTypeArgs.add(GetInt64(Int64(callExprWrapper.InvokeMethodOffset())))
                 let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
                 if (!prepForVirtualCallBB.isNull()) {
                     GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB,
@@ -427,12 +390,11 @@ extend IRBuilder2 {
             }
         }
 
-        let invokeWrapper = callExprWrapper
-        if (DeRef(invokeWrapper.Operand(1).GetType().getOrThrow()).IsAutoEnv()) {
+        if (DeRef(callExprWrapper.Operand(1).GetType().getOrThrow()).IsAutoEnv()) {
             return GetTypeInfoFromObject(cgMod.GetMappedCGValue(callExprWrapper.GetThisParam().getOrThrow()).GetRawValue())
-        } else if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
+        } else if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRType)) {
             if (let Some((fusedExpr, fusedOuter)) <- fusedOuterTypeInfo) {
-                if (fusedExpr == callExpression) {
+                if (fusedExpr == callExprWrapper) {
                     // Same receiver TypeInfo, interface and method offset as the
                     // cj.get.method.outertype call below; already looked up.
                     fusedOuterTypeInfo = None
@@ -440,7 +402,7 @@ extend IRBuilder2 {
                 }
             }
             let backupBB = GetInsertBlock()
-            let prepForVirtualCallBB = invokeWrapper.state.prepForVirtualCallBB
+            let prepForVirtualCallBB = callExprWrapper.state.prepForVirtualCallBB
             if (!prepForVirtualCallBB.isNull()) {
                 SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(prepForVirtualCallBB) })
             }
@@ -449,7 +411,7 @@ extend IRBuilder2 {
             let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
             methodOuterTypeArgs.add(typeInfo)
             methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-            methodOuterTypeArgs.add(GetInt64(Int64(invokeWrapper.InvokeMethodOffset())))
+            methodOuterTypeArgs.add(GetInt64(Int64(callExprWrapper.InvokeMethodOffset())))
             let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
             if (!prepForVirtualCallBB.isNull()) {
                 GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB, outerType)
@@ -793,22 +755,13 @@ extend IRBuilder2 {
         if (calleeType.HasSRet()) {
             calleeType.SetSRetAttributes(callBase)
             retValue = callArgs[0]
-            let applyWrapper: Option<ArenaExpr> = if (let Some(expr) <- chirExpr) {
-                expr.AsCall()
-            } else {
-                None
-            }
-            if (returnCGType.GetSize().isNone() &&
-                (applyWrapper.isNone() || !ReuseCallerSRetForApply(applyWrapper.getOrThrow(), calleeType))) {
+            let call = chirExpr.flatMap { expr => expr.AsCall() }
+            if (returnCGType.GetSize().isNone() && !ReuseCallerSRetForApply(call, calleeType)) {
                 let expression = chirExpr.getOrThrow()
+                let result = expression.ResultType().getOrThrow()
                 let resultTy = if (expression.Kind() == ExprKind.VARRAY_BUILDER) {
-                    let varrayBuilder = expression
-                    let varrayType = (varrayBuilder.Result().getOrThrow().GetType().getOrThrow() as
-                        ArenaTypeRef).getOrThrow()
-                    varrayType.GetElementType()
-                } else {
-                    expression.Result().getOrThrow().GetType().getOrThrow()
-                }
+                    result.GetElementType()
+                } else { result }
                 let resultCGType = cgMod.GetArenaCGType(resultTy)
                 if (returnTy.IsGeneric()) {
                     retValue = CreateLoad(returnCGType.GetLLVMType(), retValue, name: "sret.load")
@@ -882,10 +835,8 @@ extend IRBuilder2 {
         }
         var result = LLVMNullType()
         try (paramPtr = LibC.malloc<LLVMTypeRef>(count: paramTypes.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < paramTypes.size) {
+            for (idx in 0..paramTypes.size) {
                 unsafe { (paramPtr.value + idx).write(paramTypes[idx]) }
-                idx++
             }
             result = unsafe { LLVMFunctionType(returnType, paramPtr.value, UInt32(paramTypes.size), 0) }
         }

@@ -143,16 +143,13 @@ public class TaskQueue {
 
     private func doTask(): Unit {
         while (true) {
-            var task: Option<Task> = None
-            synchronized(mutex) {
+            let task = synchronized(mutex) {
                 if (tasks.isEmpty()) {
                     return
                 }
-                let lastIdx = tasks.size - 1
-                task = tasks[lastIdx]
-                tasks.remove(at: lastIdx)
+                tasks.remove(at: tasks.size - 1)
             }
-            task.getOrThrow().fn()
+            task.fn()
         }
     }
 }

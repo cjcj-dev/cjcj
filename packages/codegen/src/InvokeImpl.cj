@@ -150,11 +150,9 @@ private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: ArenaExpr)
 
 internal func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, receiverType: ArenaTypeRef,
     isMut: Bool): Unit {
+    if (!isMut) { return }
     let cgCtx = irBuilder.GetCGModule().GetCGContext()
-    let originalNonRefVal = cgCtx.GetOriginalNonRefValOfBoxedValue(thisValue)
-    if (originalNonRefVal.isNone() || !isMut) {
-        return
-    }
+    let originalValue = cgCtx.GetOriginalNonRefValOfBoxedValue(thisValue) ?? return ()
 
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>(["handle_boxed", "handle_end"]))
     let handleBoxedBB = blocks[0]
@@ -163,7 +161,6 @@ internal func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef,
     irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(thisValueTI), handleEndBB, handleBoxedBB)
 
     irBuilder.SetInsertPoint(handleBoxedBB)
-    let originalValue = originalNonRefVal.getOrThrow()
     let basePtr = cgCtx.GetBasePtrOf(originalValue).getOrThrow()
     let sizeOfTI = irBuilder.GetSizeFromTypeInfo(thisValueTI)
     irBuilder.CallGCWriteGeneric(basePtr, originalValue, thisValue, sizeOfTI,

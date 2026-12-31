@@ -72,8 +72,9 @@ public class Symbol <: Identifiable {
                     return
                 }
                 if (results.WriteOffset(owner) < 0) { throw ForeignBodyWriteException() }
-                if (results.symbolTargets.isNone()) { results.symbolTargets = SymbolEdits(0) }
-                results.symbolTargets.getOrThrow()[symbolId] = (this, value)
+                let edits = results.symbolTargets ?? SymbolEdits(0)
+                edits[symbolId] = (this, value)
+                results.symbolTargets = edits
                 return
             }
             if (!IsParallelBodySemaActive() && (let Some(owner) <- node) &&

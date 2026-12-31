@@ -493,10 +493,8 @@ public class DIBuilder {
         }
         var result = LLVMNullMetadata()
         try (data = LibC.malloc<UInt64>(count: expr.size).asResource()) {
-            var index: Int64 = 0
-            while (index < expr.size) {
+            for (index in 0..expr.size) {
                 unsafe { (data.value + index).write(expr[index]) }
-                index++
             }
             result = unsafe { LLVMDIBuilderCreateExpression(raw, data.value, UIntNative(expr.size)) }
         }
@@ -667,18 +665,9 @@ public class DIBuilder {
         let returnType = GetOrCreateType(funcType.GetReturnType())
         let paramsTypes = funcType.GetParamTypes()
         eltTys.add(returnType)
-        var skipFirstParm = false
-        if (isImported) {
-            eltTys.add(CreateRefType())
-            skipFirstParm = true
-        }
-        var index: Int64 = 0
-        while (index < paramsTypes.size) {
-            if (skipFirstParm) {
-                skipFirstParm = false
-                index++
-                continue
-            }
+        if (isImported) { eltTys.add(CreateRefType()) }
+        for (index in 0..paramsTypes.size) {
+            if (isImported && index == 0) { continue }
             var cgType = GetOrCreateType(paramsTypes[index])
             if (hasThis && index == 0) {
                 var flag = FlagObjectPointer
@@ -686,7 +675,6 @@ public class DIBuilder {
                 cgType = CreateMemberPointerType(cgType, cgType, pointerBits, 0u32, flag)
             }
             eltTys.add(cgType)
-            index++
         }
         return CreateSubroutineType(eltTys)
     }
@@ -699,10 +687,8 @@ public class DIBuilder {
         }
         var result = LLVMNullMetadata()
         try (typePtr = LibC.malloc<LLVMMetadataRef>(count: parameterTypes.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < parameterTypes.size) {
+            for (idx in 0..parameterTypes.size) {
                 unsafe { (typePtr.value + idx).write(parameterTypes[idx]) }
-                idx++
             }
             result = unsafe {
                 LLVMSelfhostDIBuilderCreateSubroutineType(raw, typePtr.value, UIntNative(parameterTypes.size), FlagZero)
@@ -1338,10 +1324,12 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let defPackage = createNameSpace(compileUnit, structDef.GetPackageName(), false)
         let name = GenerateCustomTypeName(structTy, needPkgPrefix: false)
-        if (cgStructType.GetSize().isNone()) {
+        let structSize = if (let Some(bytes) <- cgStructType.GetSize()) {
+            UInt64(bytes) * 8u64
+        } else {
             let size = 64u64 + UInt64(structDef.GetAllInstanceVars().size) * 64u64
             var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
-            size, 0u32, FlagZero, identifier)
+                size, 0u32, FlagZero, identifier)
             typeCache[structTy.id] = fwdDecl
             let elements = ArrayList<LLVMMetadataRef>()
             CreateInheritedInterface(elements, fwdDecl, structTy)
@@ -1352,26 +1340,17 @@ public class DIBuilder {
             typeCache[structTy.id] = fwdDecl
             return fwdDecl
         }
-        let structSize = UInt64(cgStructType.GetSize().getOrThrow()) * 8u64
         let structAlign = UInt32(cgStructType.GetAlign().getOrThrow()) * 8u32
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             structSize + boxOffset, structAlign, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
-        if (let Some(box) <- boxTy) {
-            typeCache[box.id] = fwdDecl
-        } else {
-            typeCache[structTy.id] = fwdDecl
-        }
+        typeCache[(boxTy ?? structTy).id] = fwdDecl
         let elements = ArrayList<LLVMMetadataRef>()
         CreateInheritedInterface(elements, fwdDecl, structTy)
         CreateStructMemberType(structTy, cgStructType, elements, fwdDecl, boxTy: boxTy)
         CreateMethodType(structDef, elements, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
-        if (let Some(box) <- boxTy) {
-            typeCache[box.id] = fwdDecl
-        } else {
-            typeCache[structTy.id] = fwdDecl
-        }
+        typeCache[(boxTy ?? structTy).id] = fwdDecl
         return fwdDecl
     }
 
@@ -1890,10 +1869,8 @@ public class DIBuilder {
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource(),
             uniqueIdCString = unsafe { LibC.mallocCString(uniqueId) }.asResource(),
             elementsPtr = LibC.malloc<LLVMMetadataRef>(count: elements.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < elements.size) {
+            for (idx in 0..elements.size) {
                 unsafe { (elementsPtr.value + idx).write(elements[idx]) }
-                idx++
             }
             result = unsafe {
                 LLVMDIBuilderCreateStructType(raw, scope, nameCString.value, UIntNative(name.size), file, lineNo,
@@ -1910,10 +1887,8 @@ public class DIBuilder {
         }
         var result = LLVMNullMetadata()
         try (elementsPtr = LibC.malloc<LLVMMetadataRef>(count: elements.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < elements.size) {
+            for (idx in 0..elements.size) {
                 unsafe { (elementsPtr.value + idx).write(elements[idx]) }
-                idx++
             }
             result = unsafe { LLVMDIBuilderGetOrCreateArray(raw, elementsPtr.value, UIntNative(elements.size)) }
         }
@@ -1985,10 +1960,8 @@ public class DIBuilder {
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource(),
             uniqueIdCString = unsafe { LibC.mallocCString(uniqueIdentifier) }.asResource(),
             elementsPtr = LibC.malloc<LLVMMetadataRef>(count: elements.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < elements.size) {
+            for (idx in 0..elements.size) {
                 unsafe { (elementsPtr.value + idx).write(elements[idx]) }
-                idx++
             }
             result = unsafe {
                 LLVMSelfhostDIBuilderCreateEnumerationType(raw, scope, nameCString.value, UIntNative(name.size),
@@ -2113,11 +2086,7 @@ private func GetOuterTypeOfMemberFunc(chirFunc: ArenaFunction): ArenaTypeRef {
 }
 
 private func IsBoxSelf(ty: ArenaTypeRef, cgMod: CGModule): Bool {
-    let boxedTy = ty.AsBoxType()
-    if (boxedTy.isNone()) {
-        return false
-    }
-    let box = boxedTy.getOrThrow()
+    let box = ty.AsBoxType() ?? return false
     let baseTy = box.GetBaseType()
     let cgType = cgMod.GetArenaCGType(baseTy)
     if (baseTy.IsEnum() && cgType.IsOptionLike()) {

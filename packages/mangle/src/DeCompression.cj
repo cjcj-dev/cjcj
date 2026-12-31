@@ -180,40 +180,24 @@ class DeCompression {
         if (n == 0) {
             return false
         }
+        let first = mangled.value[0]
+        if (first == b'E') { return true }
         var idx: Int64 = 0
-        if (mangled.value[0] == b'E') {
-            return true
-        } else if (mangled.value[0] == MANGLE_COMPRESS_PREFIX) {
-            idx = ForwardNumber(mangled, idx + MANGLE_CHAR_LEN)
-            if (idx < n && mangled.value[idx] == b'E') {
-                return true
-            }
-        } else if (IsDigit(mangled.value[0])) {
+        if (first == MANGLE_COMPRESS_PREFIX || first == b'K') {
+            idx = ForwardNumber(mangled, MANGLE_CHAR_LEN)
+        } else if (IsDigit(first)) {
             idx = ForwardName(mangled, idx: 0)
             if (idx < n && mangled.value[idx] == b'K') {
                 idx = ForwardNumber(mangled, idx + MANGLE_CHAR_LEN)
-                if (idx < n && mangled.value[idx] == b'E') {
-                    return true
-                } else {
-                    return false
-                }
-            } else if (idx < n && mangled.value[idx] == b'E') {
-                return true
             }
-        } else if (mangled.value[0] == b'K') {
-            idx = ForwardNumber(mangled, idx + MANGLE_CHAR_LEN)
-            if (idx < n && mangled.value[idx] == b'E') {
-                return true
-            }
+        } else {
+            return false
         }
-        return false
+        return idx < n && mangled.value[idx] == b'E'
     }
 
     func IsDefaultParamFuncEncode(mangled: StringRef): Bool {
-        if (IsSamePrefix(mangled, "PI", 0)) {
-            return true
-        }
-        return false
+        return IsSamePrefix(mangled, "PI", 0)
     }
 
     func HasDuplicates(mangled: StringRef, pos: (Int64, Int64)): Bool {

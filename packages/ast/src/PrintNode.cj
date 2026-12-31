@@ -276,8 +276,8 @@ private class PrintState {
         if (!node.scopeName.isEmpty()) {
             printLine(indent, "scopeName: " + quoteText(node.scopeName))
         }
-        if (node.TyKind() != TypeKind.TYPE_INITIAL) {
-            printLine(indent, "ty: " + node.GetTy().getOrThrow().String())
+        if ((let Some(ty) <- node.GetTy()) && ty.kind != TypeKind.TYPE_INITIAL) {
+            printLine(indent, "ty: " + ty.String())
         }
         // GAP_COSMETIC: C++ PrintNode.cpp:123 prints an unstable process address; objectId preserves
         // the only useful property here (identity within one dump), and dump tests do not assert its value.

@@ -778,13 +778,8 @@ class Demangler {
     }
 
     private func IsFileName(): Bool {
-        if (let Some(c) <- PeekChar()) {
-            if (c != b'U') {
-                return false
-            }
-            return true
-        }
-        return false
+        let c = PeekChar() ?? return false
+        return c == b'U'
     }
 
     private func DemangleFileName(): Unit {

@@ -250,16 +250,10 @@ public func IsInDeclWithAttribute(decl: Decl, attr: Attribute): Bool {
 }
 
 public func InitializeLitConstValue(lce: LitConstExpr): Unit {
-    if (!Ty.IsTyCorrect(lce.GetTy())) {
-        return
-    }
+    let lceTy = lce.GetTy() ?? return ()
+    if (!Ty.IsTyCorrect(lceTy)) { return }
     lce.isConst = true
-    let lceTy = lce.GetTy() ?? return
-    let primitiveTyOpt = GetPrimitiveUpperBoundTy(lceTy)
-    if (let None <- primitiveTyOpt) {
-        return
-    }
-    let primitiveTy = primitiveTyOpt.getOrThrow()
+    let primitiveTy = GetPrimitiveUpperBoundTy(lceTy) ?? return ()
     if (primitiveTy.IsInteger()) {
         let kind = if (primitiveTy.IsNative()) {
             if (primitiveTy.kind == TypeKind.TYPE_INT_NATIVE) {
@@ -631,11 +625,7 @@ public func CanBeSrcExported(fd: FuncDecl): Bool {
     if (fd.isInline) {
         return true
     }
-    let hasGenericBody = if (let Some(body) <- fd.funcBody) {
-        if (let Some(_) <- body.generic) { true } else { false }
-    } else {
-        false
-    }
+    let hasGenericBody = fd.funcBody.flatMap { body => body.generic }.isSome()
     let isGenericFunction = hasGenericBody || fd.TestAttr(Attribute.GENERIC)
     if ((isGenericFunction || fd.IsExportedDecl() || fd.linkage != Linkage.INTERNAL) &&
         (fd.isConst || fd.isFrozen)) {

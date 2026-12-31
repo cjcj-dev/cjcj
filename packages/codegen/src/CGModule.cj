@@ -212,14 +212,13 @@ public class CGModule {
     }
 
     public func GetArenaLLVMDeclarations(): ArenaCGModuleDeclarations {
-        if (arenaLLVMDecls.isNone()) {
-            let emitter = ArenaCGModuleDeclarations(GetArenaTypeLayouts(), module.getOrThrow(), cgCtx.GetCompileOptions(),
-                parallel: cgCtx.IsCGParallelEnabled(), escapes: cgCtx.GetCGPkgContext().arenaEscapeAnalysis)
-            emitter.extensionStarts = extensionDefStartIndices
-            emitter.extensionMatches = extensionMatches
-            arenaLLVMDecls = emitter
-        }
-        return arenaLLVMDecls.getOrThrow()
+        if (let Some(emitter) <- arenaLLVMDecls) { return emitter }
+        let emitter = ArenaCGModuleDeclarations(GetArenaTypeLayouts(), module.getOrThrow(), cgCtx.GetCompileOptions(),
+            parallel: cgCtx.IsCGParallelEnabled(), escapes: cgCtx.GetCGPkgContext().arenaEscapeAnalysis)
+        emitter.extensionStarts = extensionDefStartIndices
+        emitter.extensionMatches = extensionMatches
+        arenaLLVMDecls = emitter
+        return emitter
     }
 
     func ReleaseArenaCaches(): Unit {
@@ -239,12 +238,11 @@ public class CGModule {
     }
 
     func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
-        if (arenaTypeLayouts.isNone()) {
-            let declarations = cgCtx.declarations
-            arenaTypeLayouts = ArenaCGTypeLayouts(declarations, GetLLVMContext(),
-                GetModuleTargetData(), cgCtx.GetCompileOptions().target, owner: cgCtx)
-        }
-        return arenaTypeLayouts.getOrThrow()
+        if (let Some(layouts) <- arenaTypeLayouts) { return layouts }
+        let layouts = ArenaCGTypeLayouts(cgCtx.declarations, GetLLVMContext(),
+            GetModuleTargetData(), cgCtx.GetCompileOptions().target, owner: cgCtx)
+        arenaTypeLayouts = layouts
+        return layouts
     }
 
     public func GetCGContext(): CGContext { return cgCtx }
@@ -582,14 +580,12 @@ public class CGModule {
             return true
         }
         let typeArgs = baseTy.GetTypeArgs()
-        var idx: Int64 = 0
-        while (idx < typeArgs.size) {
+        for (idx in 0..typeArgs.size) {
             path.add(idx)
             if (CollectGenericTypeInfoPath(typeArgs[idx], genericTy, path)) {
                 return true
             }
             path.remove(at: path.size - 1)
-            idx++
         }
         return false
     }

@@ -92,19 +92,8 @@ public class Walker {
 
     private func beginWalkScope(): Unit {
         inWalk = true
-        if (!useLocalVisited) {
-            let cur = CurrentBodyResults()
-            if (cur.isSome()) {
-                hasActiveBodyResults = true
-                activeBodyResultsSnapshot = cur
-            } else {
-                hasActiveBodyResults = false
-                activeBodyResultsSnapshot = None
-            }
-        } else {
-            hasActiveBodyResults = false
-            activeBodyResultsSnapshot = None
-        }
+        activeBodyResultsSnapshot = if (useLocalVisited) { None } else { CurrentBodyResults() }
+        hasActiveBodyResults = activeBodyResultsSnapshot.isSome()
     }
 
     private func endWalkScope(): Unit {
@@ -166,8 +155,10 @@ public class Walker {
                     curNode.visitedByWalkerID = id
                     return true
                 }
-                if (parallelForeignVisits.isNone()) { parallelForeignVisits = Some(HashSet<Int64>()) }
-                return parallelForeignVisits.getOrThrow().add(curNode.objectId)
+                if (let Some(visited) <- parallelForeignVisits) { return visited.add(curNode.objectId) }
+                let visited = HashSet<Int64>()
+                parallelForeignVisits = visited
+                return visited.add(curNode.objectId)
             }
         }
         return true
