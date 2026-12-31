@@ -9,292 +9,113 @@ import cjcj::utils.CJC_ASSERT
 
 private func GetAnnoValue(anno: Annotation): String {
     CJC_ASSERT(anno.args.size == 1)
-    if (let Some(expr) <- anno.args[0].expr) {
-        if (let Some(litExpr) <- (expr as LitConstExpr)) {
-            return litExpr.stringValue
-        }
+    if (let Some(expr) <- anno.args[0].expr && let Some(lit) <- (expr as LitConstExpr)) {
+        return lit.stringValue
     }
     CJC_ASSERT(false)
     return ""
 }
 
-private func DiagConflictingForeignName(
-    diag: DiagnosticEngine,
-    declWithAnno: Decl,
-    otherDecl: Decl,
-    checkingDecl: Decl
-): Unit {
-    let annoOpt = GetForeignNameAnnotation(declWithAnno)
-    CJC_ASSERT(annoOpt.isSome())
-    let anno = annoOpt.getOrThrow()
-
-    let builder = if (!anno.TestAttr(Attribute.COMPILER_ADD)) {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_conflicting_annotation,
-            declWithAnno,
-            MakeRange(anno.GetBegin(), declWithAnno.identifier.End()),
-            arguments: [declWithAnno.identifier.Val(), anno.identifier.Val()])
+private func DiagConflictingAnnotation(diag: DiagnosticEngine, decl: Decl, anno: Annotation,
+    other: Decl, checking: Decl, java: Bool): Unit {
+    let builder = if (anno.TestAttr(Attribute.COMPILER_ADD)) {
+        DiagnoseRefactor(diag, DiagKindRefactor.sema_foreign_name_conflicting_derived_annotation,
+            decl, MakeRange(decl.identifier.Begin(), decl.identifier.End()),
+            arguments: [decl.identifier.Val(), anno.identifier.Val(), GetAnnoValue(anno)])
     } else {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_conflicting_derived_annotation,
-            declWithAnno,
-            MakeRange(declWithAnno.identifier.Begin(), declWithAnno.identifier.End()),
-            arguments: [declWithAnno.identifier.Val(), anno.identifier.Val(), GetAnnoValue(anno)])
+        DiagnoseRefactor(diag, DiagKindRefactor.sema_foreign_name_conflicting_annotation,
+            decl, MakeRange(anno.GetBegin(), decl.identifier.End()),
+            arguments: [decl.identifier.Val(), anno.identifier.Val()])
     }
 
-    if (let Some(otherAnno) <- GetForeignNameAnnotation(otherDecl)) {
-        if (!otherAnno.TestAttr(Attribute.COMPILER_ADD)) {
-            builder.AddNote(MakeRange(otherAnno.GetBegin(), otherDecl.identifier.End()),
-                "Other declaration '" + otherDecl.identifier.Val() + "' has a different '@ForeignName'")
+    let name = if (java) { "'@ForeignName'" } else { "@" + anno.identifier.Val() }
+    let prefix = "Other declaration '" + other.identifier.Val() + "'"
+    let range = MakeRange(other.identifier.Begin(), other.identifier.End())
+    if (let Some(otherAnno) <- GetForeignNameAnnotation(other)) {
+        if (otherAnno.TestAttr(Attribute.COMPILER_ADD)) {
+            builder.AddNote(range, prefix + " has a different derived " + name + " '" + GetAnnoValue(otherAnno) + "'")
         } else {
-            builder.AddNote(MakeRange(otherDecl.identifier.Begin(), otherDecl.identifier.End()),
-                "Other declaration '" + otherDecl.identifier.Val() + "' has a different derived '@ForeignName' '" +
-                GetAnnoValue(otherAnno) + "'")
+            builder.AddNote(MakeRange(otherAnno.GetBegin(), other.identifier.End()),
+                prefix + " has a different " + name)
         }
     } else {
-        builder.AddNote(MakeRange(otherDecl.identifier.Begin(), otherDecl.identifier.End()),
-            "Other declaration '" + otherDecl.identifier.Val() + "' doesn't have a '@ForeignName'")
+        builder.AddNote(range, prefix + " doesn't have a " + name)
     }
-
-    builder.AddNote(MakeRange(checkingDecl.identifier.Begin(), checkingDecl.identifier.End()),
-        "While checking declaration '" + checkingDecl.identifier.Val() + "'")
+    builder.AddNote(MakeRange(checking.identifier.Begin(), checking.identifier.End()),
+        "While checking declaration '" + checking.identifier.Val() + "'")
     builder.Emit()
 }
 
-private func NeedCheck(parent: MemberSignature, child: MemberSignature): Bool {
-    CJC_ASSERT(parent.decl.isSome())
-    CJC_ASSERT(child.decl.isSome())
-    let parentDecl = parent.decl.getOrThrow()
-    let childDecl = child.decl.getOrThrow()
-    CJC_ASSERT(parentDecl.outerDecl.isSome())
-    CJC_ASSERT(childDecl.outerDecl.isSome())
-    let parentOuter = parentDecl.outerDecl.getOrThrow()
-    let childOuter = childDecl.outerDecl.getOrThrow()
+private func IsForeignOwner(owner: Decl, java: Bool): Bool {
+    if (java) {
+        owner.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)
+    } else {
+        owner.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)
+    }
+}
 
-    if (childOuter.TestAttr(Attribute.IMPORTED)) {
-        return false
-    }
-    if (!parentDecl.IsFuncOrProp()) {
-        return false
-    }
+private func IsForeignNameLikeAnnotation(kind: AstAnnotationKind): Bool {
+    kind == AstAnnotationKind.FOREIGN_NAME || kind == AstAnnotationKind.FOREIGN_GETTER_NAME ||
+        kind == AstAnnotationKind.FOREIGN_SETTER_NAME
+}
+
+private func CheckInheritedAnnotation(diag: DiagnosticEngine, typeManager: TypeManager, kind: AstAnnotationKind,
+    parent: MemberSignature, child: MemberSignature, checking: Decl, java: Bool): Unit {
+    let parentDecl = parent.decl ?? return;
+    let childDecl = child.decl ?? return;
+    let parentOwner = parentDecl.outerDecl ?? return;
+    let childOwner = childDecl.outerDecl ?? return;
+    if (childOwner.TestAttr(Attribute.IMPORTED) || !parentDecl.IsFuncOrProp() ||
+        !IsForeignOwner(parentOwner, java) || !IsForeignOwner(childOwner, java) ||
+        SameDecl(parentOwner, childOwner)) { return }
     CJC_ASSERT(childDecl.IsFuncOrProp())
 
-    if (!parentOuter.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
-        return false
-    }
-    if (!childOuter.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
-        return false
-    }
-    if (SameDecl(parentOuter, childOuter)) {
-        return false
-    }
-
-    return true
-}
-
-func CheckForeignName(
-    diag: DiagnosticEngine,
-    typeManager: TypeManager,
-    parent: MemberSignature,
-    child: MemberSignature,
-    checkingDecl: Decl
-): Unit {
-    if (!NeedCheck(parent, child)) {
+    let inherited = GetAnnotation(parentDecl, kind)
+    let declared = GetAnnotation(childDecl, kind)
+    if (let None <- inherited && let None <- declared) { return }
+    let parentTy = parent.structTy ?? return;
+    let childTy = child.structTy ?? return;
+    let overrides = typeManager.IsSubtype(childTy, parentTy)
+    if (overrides && let Some(anno) <- declared && !anno.TestAttr(Attribute.COMPILER_ADD)) {
+        DiagnoseRefactor(diag, DiagKindRefactor.sema_foreign_name_appeared_in_child, childDecl,
+            MakeRange(anno.GetBegin(), childDecl.identifier.End()), arguments: [anno.identifier.Val()]).Emit()
         return
     }
 
-    let parentDecl = parent.decl.getOrThrow()
-    let childDecl = child.decl.getOrThrow()
-    let childAnno = GetForeignNameAnnotation(childDecl)
-    let parentAnno = GetForeignNameAnnotation(parentDecl)
-    if (!childAnno.isSome() && !parentAnno.isSome()) {
-        return
-    }
-
-    CJC_ASSERT(parent.structTy.isSome())
-    CJC_ASSERT(child.structTy.isSome())
-    if (!typeManager.IsSubtype(child.structTy.getOrThrow(), parent.structTy.getOrThrow())) {
-        if (!childAnno.isSome() && parentAnno.isSome()) {
-            DiagConflictingForeignName(diag, parentDecl, childDecl, checkingDecl)
-        } else if (!parentAnno.isSome() && childAnno.isSome()) {
-            DiagConflictingForeignName(diag, childDecl, parentDecl, checkingDecl)
-        } else if (childAnno.isSome() && parentAnno.isSome() &&
-            GetAnnoValue(childAnno.getOrThrow()) != GetAnnoValue(parentAnno.getOrThrow())) {
-            DiagConflictingForeignName(diag, parentDecl, childDecl, checkingDecl)
-        }
-        return
-    }
-
-    if (childAnno.isSome() && !childAnno.getOrThrow().TestAttr(Attribute.COMPILER_ADD)) {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_appeared_in_child,
-            childDecl,
-            MakeRange(childAnno.getOrThrow().GetBegin(), childDecl.identifier.End()),
-            arguments: [childAnno.getOrThrow().identifier.Val()]).Emit()
-    } else if (childAnno.isSome() && !parentAnno.isSome()) {
-        DiagConflictingForeignName(diag, childDecl, parentDecl, checkingDecl)
-    } else if (!childAnno.isSome() && parentAnno.isSome() && child.replaceOther) {
-        DiagConflictingForeignName(diag, parentDecl, childDecl, checkingDecl)
-    } else if (!childAnno.isSome() && parentAnno.isSome()) {
-        let clonedAnnoOpt = ASTCloner.Clone(parentAnno.getOrThrow()) as Annotation
-        CJC_ASSERT(clonedAnnoOpt.isSome())
-        let clonedAnno = clonedAnnoOpt.getOrThrow()
-        clonedAnno.EnableAttr(Attribute.COMPILER_ADD)
-        CopyBasicInfo(childDecl, clonedAnno)
-        childDecl.annotations.add(clonedAnno)
-    } else if (childAnno.isSome() && parentAnno.isSome() &&
-        GetAnnoValue(childAnno.getOrThrow()) != GetAnnoValue(parentAnno.getOrThrow())) {
-        DiagConflictingForeignName(diag, parentDecl, childDecl, checkingDecl)
+    match ((inherited, declared)) {
+        case (Some(anno), None) =>
+            if (overrides && !child.replaceOther) {
+                let copy = (ASTCloner.Clone(anno) as Annotation) ?? return;
+                copy.EnableAttr(Attribute.COMPILER_ADD)
+                CopyBasicInfo(childDecl, copy)
+                childDecl.annotations.add(copy)
+            } else {
+                DiagConflictingAnnotation(diag, parentDecl, anno, childDecl, checking, java)
+            }
+        case (None, Some(anno)) =>
+            DiagConflictingAnnotation(diag, childDecl, anno, parentDecl, checking, java)
+        case (Some(first), Some(second)) =>
+            if (IsForeignNameLikeAnnotation(kind) && GetAnnoValue(first) != GetAnnoValue(second)) {
+                DiagConflictingAnnotation(diag, parentDecl, first, childDecl, checking, java)
+            }
+        case _ => ()
     }
 }
 
-private func DiagConflictingAnnotation(
-    diag: DiagnosticEngine,
-    declWithAnno: Decl,
-    otherDecl: Decl,
-    checkingDecl: Decl,
-    annotationKind: AstAnnotationKind
-): Unit {
-    let annoOpt = GetAnnotation(declWithAnno, annotationKind)
-    CJC_ASSERT(annoOpt.isSome())
-    let anno = annoOpt.getOrThrow()
-
-    let builder = if (!anno.TestAttr(Attribute.COMPILER_ADD)) {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_conflicting_annotation,
-            declWithAnno,
-            MakeRange(anno.GetBegin(), declWithAnno.identifier.End()),
-            arguments: [declWithAnno.identifier.Val(), anno.identifier.Val()])
-    } else {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_conflicting_derived_annotation,
-            declWithAnno,
-            MakeRange(declWithAnno.identifier.Begin(), declWithAnno.identifier.End()),
-            arguments: [declWithAnno.identifier.Val(), anno.identifier.Val(), GetAnnoValue(anno)])
-    }
-
-    if (let Some(otherAnno) <- GetForeignNameAnnotation(otherDecl)) {
-        if (!otherAnno.TestAttr(Attribute.COMPILER_ADD)) {
-            builder.AddNote(MakeRange(otherAnno.GetBegin(), otherDecl.identifier.End()),
-                "Other declaration '" + otherDecl.identifier.Val() + "' has a different @" + anno.identifier.Val())
-        } else {
-            builder.AddNote(MakeRange(otherDecl.identifier.Begin(), otherDecl.identifier.End()),
-                "Other declaration '" + otherDecl.identifier.Val() + "' has a different derived @" +
-                anno.identifier.Val() + " '" + GetAnnoValue(otherAnno) + "'")
-        }
-    } else {
-        builder.AddNote(MakeRange(otherDecl.identifier.Begin(), otherDecl.identifier.End()),
-            "Other declaration '" + otherDecl.identifier.Val() + "' doesn't have a @" + anno.identifier.Val())
-    }
-
-    builder.AddNote(MakeRange(checkingDecl.identifier.Begin(), checkingDecl.identifier.End()),
-        "While checking declaration '" + checkingDecl.identifier.Val() + "'")
-    builder.Emit()
+func CheckForeignName(diag: DiagnosticEngine, typeManager: TypeManager,
+    parent: MemberSignature, child: MemberSignature, checkingDecl: Decl): Unit {
+    CheckInheritedAnnotation(diag, typeManager, AstAnnotationKind.FOREIGN_NAME, parent, child, checkingDecl, true)
 }
 
-private func NeedCheckForeignName(parent: MemberSignature, child: MemberSignature): Bool {
-    CJC_ASSERT(parent.decl.isSome())
-    CJC_ASSERT(child.decl.isSome())
-    let parentDecl = parent.decl.getOrThrow()
-    let childDecl = child.decl.getOrThrow()
-    CJC_ASSERT(parentDecl.outerDecl.isSome())
-    CJC_ASSERT(childDecl.outerDecl.isSome())
-    let parentOuter = parentDecl.outerDecl.getOrThrow()
-    let childOuter = childDecl.outerDecl.getOrThrow()
-
-    if (childOuter.TestAttr(Attribute.IMPORTED)) {
-        return false
-    }
-    if (!parentDecl.IsFuncOrProp()) {
-        return false
-    }
-    CJC_ASSERT(childDecl.IsFuncOrProp())
-
-    if (!parentOuter.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)) {
-        return false
-    }
-    if (!childOuter.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)) {
-        return false
-    }
-    if (SameDecl(parentOuter, childOuter)) {
-        return false
-    }
-
-    return true
+func CheckAnnotation(diag: DiagnosticEngine, typeManager: TypeManager, annotationKind: AstAnnotationKind,
+    parent: MemberSignature, child: MemberSignature, checkingDecl: Decl): Unit {
+    CheckInheritedAnnotation(diag, typeManager, annotationKind, parent, child, checkingDecl, false)
 }
 
-private func IsForeignNameLikeAnnotation(annotationKind: AstAnnotationKind): Bool {
-    return annotationKind == AstAnnotationKind.FOREIGN_NAME ||
-        annotationKind == AstAnnotationKind.FOREIGN_GETTER_NAME ||
-        annotationKind == AstAnnotationKind.FOREIGN_SETTER_NAME
-}
-
-func CheckAnnotation(
-    diag: DiagnosticEngine,
-    typeManager: TypeManager,
-    annotationKind: AstAnnotationKind,
-    parent: MemberSignature,
-    child: MemberSignature,
-    checkingDecl: Decl
-): Unit {
-    if (!NeedCheckForeignName(parent, child)) {
-        return
+func CheckForeignAnnotations(diag: DiagnosticEngine, typeManager: TypeManager,
+    parent: MemberSignature, child: MemberSignature, checkingDecl: Decl): Unit {
+    for (kind in [AstAnnotationKind.FOREIGN_NAME, AstAnnotationKind.FOREIGN_GETTER_NAME,
+        AstAnnotationKind.FOREIGN_SETTER_NAME, AstAnnotationKind.OBJ_C_OPTIONAL]) {
+        CheckAnnotation(diag, typeManager, kind, parent, child, checkingDecl)
     }
-
-    let parentDecl = parent.decl.getOrThrow()
-    let childDecl = child.decl.getOrThrow()
-    let childAnno = GetAnnotation(childDecl, annotationKind)
-    let parentAnno = GetAnnotation(parentDecl, annotationKind)
-    if (!childAnno.isSome() && !parentAnno.isSome()) {
-        return
-    }
-
-    CJC_ASSERT(parent.structTy.isSome())
-    CJC_ASSERT(child.structTy.isSome())
-    if (!typeManager.IsSubtype(child.structTy.getOrThrow(), parent.structTy.getOrThrow())) {
-        if (!childAnno.isSome() && parentAnno.isSome()) {
-            DiagConflictingAnnotation(diag, parentDecl, childDecl, checkingDecl, annotationKind)
-        } else if (!parentAnno.isSome() && childAnno.isSome()) {
-            DiagConflictingAnnotation(diag, childDecl, parentDecl, checkingDecl, annotationKind)
-        } else if (IsForeignNameLikeAnnotation(annotationKind) && childAnno.isSome() && parentAnno.isSome() &&
-            GetAnnoValue(childAnno.getOrThrow()) != GetAnnoValue(parentAnno.getOrThrow())) {
-            DiagConflictingAnnotation(diag, parentDecl, childDecl, checkingDecl, annotationKind)
-        }
-        return
-    }
-
-    if (childAnno.isSome() && !childAnno.getOrThrow().TestAttr(Attribute.COMPILER_ADD)) {
-        DiagnoseRefactor(diag,
-            DiagKindRefactor.sema_foreign_name_appeared_in_child,
-            childDecl,
-            MakeRange(childAnno.getOrThrow().GetBegin(), childDecl.identifier.End()),
-            arguments: [childAnno.getOrThrow().identifier.Val()]).Emit()
-    } else if (childAnno.isSome() && !parentAnno.isSome()) {
-        DiagConflictingAnnotation(diag, childDecl, parentDecl, checkingDecl, annotationKind)
-    } else if (!childAnno.isSome() && parentAnno.isSome() && child.replaceOther) {
-        DiagConflictingAnnotation(diag, parentDecl, childDecl, checkingDecl, annotationKind)
-    } else if (!childAnno.isSome() && parentAnno.isSome()) {
-        let clonedAnnoOpt = ASTCloner.Clone(parentAnno.getOrThrow()) as Annotation
-        CJC_ASSERT(clonedAnnoOpt.isSome())
-        let clonedAnno = clonedAnnoOpt.getOrThrow()
-        clonedAnno.EnableAttr(Attribute.COMPILER_ADD)
-        CopyBasicInfo(childDecl, clonedAnno)
-        childDecl.annotations.add(clonedAnno)
-    } else if (IsForeignNameLikeAnnotation(annotationKind) && childAnno.isSome() && parentAnno.isSome() &&
-        GetAnnoValue(childAnno.getOrThrow()) != GetAnnoValue(parentAnno.getOrThrow())) {
-        DiagConflictingAnnotation(diag, parentDecl, childDecl, checkingDecl, annotationKind)
-    }
-}
-
-func CheckForeignAnnotations(
-    diag: DiagnosticEngine,
-    typeManager: TypeManager,
-    parent: MemberSignature,
-    child: MemberSignature,
-    checkingDecl: Decl
-): Unit {
-    CheckAnnotation(diag, typeManager, AstAnnotationKind.FOREIGN_NAME, parent, child, checkingDecl)
-    CheckAnnotation(diag, typeManager, AstAnnotationKind.FOREIGN_GETTER_NAME, parent, child, checkingDecl)
-    CheckAnnotation(diag, typeManager, AstAnnotationKind.FOREIGN_SETTER_NAME, parent, child, checkingDecl)
-    CheckAnnotation(diag, typeManager, AstAnnotationKind.OBJ_C_OPTIONAL, parent, child, checkingDecl)
 }

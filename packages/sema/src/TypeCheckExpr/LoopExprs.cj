@@ -37,29 +37,14 @@ extend TypeChecker {
         if (inTy.IsNothing()) {
             return TypeManager.GetInvalidTy()
         }
-        let iterableDecl: Option<Decl> = if (let Some(manager) <- impl.importManager) {
-            manager.GetCoreDecl<Decl>("Iterable")
-        } else {
-            None
+        let manager = impl.importManager ?? return TypeManager.GetInvalidTy()
+        let iterable = manager.GetCoreDecl<Decl>("Iterable") ?? return TypeManager.GetInvalidTy()
+        let interfaceTy = iterable.GetTy() ?? return TypeManager.GetInvalidTy()
+        if (let Some(genericTy) <- (inTy as GenericsTy) && genericTy.isPlaceholder) {
+            return impl.typeManager.ConstrainByCtor(genericTy, interfaceTy) ?? TypeManager.GetInvalidTy()
         }
-        if (let Some(genericTy) <- (inTy as GenericsTy)) {
-            if (genericTy.isPlaceholder) {
-                let iterableTy = iterableDecl.getOrThrow().GetTy().getOrThrow()
-                if (let Some(placeholderIterableTy) <- impl.typeManager.ConstrainByCtor(genericTy, iterableTy)) {
-                    return placeholderIterableTy
-                } else {
-                    return TypeManager.GetInvalidTy()
-                }
-            }
-        }
-        if (let Some(interfaceDecl) <- iterableDecl) {
-            let interfaceTy = interfaceDecl.GetTy().getOrThrow()
-            let promotedTys = Promotion(impl.typeManager).Promote(inTy, interfaceTy)
-            if (!promotedTys.values.isEmpty()) {
-                return promotedTys.values[0]
-            }
-        }
-        return TypeManager.GetInvalidTy()
+        let promoted = Promotion(impl.typeManager).Promote(inTy, interfaceTy)
+        return if (promoted.values.isEmpty()) { TypeManager.GetInvalidTy() } else { promoted.values[0] }
     }
 
     private func SynthesizeForInExpr(ctx: ASTContext, forInExpr: ForInExpr): Ty {

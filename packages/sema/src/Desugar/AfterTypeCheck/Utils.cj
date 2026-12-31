@@ -211,7 +211,6 @@ private func DesugarSetForPropDecl(typeManager: TypeManager, expr: Expr): Unit {
     } else if (let Some(assignExpr) <- (expr as AssignExpr)) {
         subExpr = assignExpr.leftValue
         isCompound = assignExpr.isCompound || expr.TestAttr(Attribute.SIDE_EFFECT)
-        expr.DisableAttr(Attribute.SIDE_EFFECT)
     }
     if (let Some(subValue) <- subExpr) {
         if (!Ty.IsTyCorrect(subValue.GetTy())) {
@@ -225,7 +224,6 @@ private func DesugarSetForPropDecl(typeManager: TypeManager, expr: Expr): Unit {
                 let accessors = GetUsableGetterSetterForProperty(propDecl)
                 if (let Some(getFunc) <- accessors[0]) {
                     if (let Some(setFunc) <- accessors[1]) {
-                        subValue.EnableAttr(Attribute.UNREACHABLE)
                         var baseExpr: Option<Expr> = None
                         if (let Some(member) <- (subValue as MemberAccess)) {
                             if (let Some(memberBase) <- member.baseExpr) {
@@ -274,6 +272,8 @@ private func DesugarSetForPropDecl(typeManager: TypeManager, expr: Expr): Unit {
                                     if (isCompound) {
                                         lastCall.EnableAttr(Attribute.SIDE_EFFECT)
                                     }
+                                    subValue.EnableAttr(Attribute.UNREACHABLE)
+                                    if (expr is AssignExpr) { expr.DisableAttr(Attribute.SIDE_EFFECT) }
                                     expr.desugarExpr = lastCall
                                 }
                             }

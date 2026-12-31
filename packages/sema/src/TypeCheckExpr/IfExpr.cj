@@ -58,11 +58,11 @@ extend TypeChecker {
             pattern.ctxExpr = initializer
             PropagateCtxExpr(pattern, initializer)
         }
-        let _ = Synthesize(ctx, SynPos.EXPR_ARG, initializer)
+        let synthesized = Synthesize(ctx, SynPos.EXPR_ARG, initializer)
         let selectorTy = if (Ty.IsTyCorrect(initializer.GetTy())) {
             TcReplaceIdeal(impl.typeManager, initializer)
         } else {
-            initializer.GetTy().getOrThrow()
+            initializer.GetTy() ?? synthesized
         }
         if (!ChkPatternsSameASTKind(ctx, letPattern.patterns, diag: impl.diag)) {
             let _ = TcInvalid(letPattern)

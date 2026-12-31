@@ -237,7 +237,6 @@ private func CreateAppendCall(typeManager: TypeManager, pkg: Package, litConstEx
         appendDecl = MatchAppendFuncByParamTy(typeManager, appendDecls, blockTy, blockMode)
         if (let Some(_) <- appendDecl) {
             appendArgs.add(CreateFuncArg(block))
-            interpolation.block = None
         } else {
             CJC_ASSERT(partExpr.curFile.isSome())
             let file = partExpr.curFile.getOrThrow()
@@ -256,7 +255,6 @@ private func CreateAppendCall(typeManager: TypeManager, pkg: Package, litConstEx
             CJC_ASSERT(found.size == 1)
             let toStringDecl = found[0]
             let toStringFunc = CreateMemberAccess(block, toStringDecl)
-            interpolation.block = None
             toStringFunc.target = toStringDecl
             toStringFunc.targets.add(Some((toStringDecl as FuncDecl).getOrThrow()))
             CopyBasicInfo(block, toStringFunc)
@@ -375,6 +373,10 @@ public func DesugarStrInterpolationExpr(typeManager: TypeManager, pkg: Package, 
         }
         block.body.add(toStringCall)
         AddCurFile(block, file: litConstExpr.curFile)
+        // Only transfer the source blocks once the complete replacement exists.
+        for (part in siExpr.strPartExprs) {
+            if (let Some(interpolation) <- (part as InterpolationExpr)) { interpolation.block = None }
+        }
         litConstExpr.desugarExpr = block
     }
 }

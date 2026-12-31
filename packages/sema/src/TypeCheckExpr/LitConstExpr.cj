@@ -212,7 +212,7 @@ public func SynLitConstStringExpr(lce: LitConstExpr, stringTy!: Option<Ty> = Non
                 continue
             }
             let interpolationExpr = (partExpr as InterpolationExpr).getOrThrow()
-            let block = interpolationExpr.block.getOrThrow()
+            let block = interpolationExpr.block ?? return InvalidLitConstExpr(lce)
             block.SetTy(synthesizeBlock(block))
             let blockTy = block.GetTy() ?? TypeManager.GetInvalidTy()
             var partValid = true

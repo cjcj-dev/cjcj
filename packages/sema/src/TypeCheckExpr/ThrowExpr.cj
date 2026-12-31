@@ -71,15 +71,15 @@ private func isThrowableClassOrGeneric(typeManager: TypeManager, exprTy: Ty, exc
 public func SynThrowExpr(typeManager: TypeManager, te: ThrowExpr,
     exceptionTy!: Option<Ty> = None, errorTy!: Option<Ty> = None,
     diag!: Option<BasicDiagnosticEngine> = None): Ty {
-    let nothingTy = TypeManager.GetNothingTy()
-    te.SetTy(nothingTy)
     if (let Some(innerExpr) <- te.expr) {
         if (let Some(exprTy) <- innerExpr.GetTy()) {
             if (exprTy.HasInvalidTy()) {
-                return TypeManager.GetInvalidTy()
+                return TcInvalid(te)
             }
             if (isFreshResourceException(innerExpr, exprTy) ||
                 isThrowableClassOrGeneric(typeManager, exprTy, exceptionTy, errorTy)) {
+                let nothingTy = TypeManager.GetNothingTy()
+                te.SetTy(nothingTy)
                 return nothingTy
             }
         }
@@ -88,9 +88,7 @@ public func SynThrowExpr(typeManager: TypeManager, te: ThrowExpr,
         let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_throw_expr_with_wrong_type, te)
         builder.Emit()
     }
-    let invalidTy = TypeManager.GetInvalidTy()
-    te.SetTy(invalidTy)
-    return invalidTy
+    return TcInvalid(te)
 }
 
 extend TypeChecker {

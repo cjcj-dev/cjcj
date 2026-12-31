@@ -216,32 +216,22 @@ private func CreateStringElementCall(typeManager: TypeManager, forInExpr: ForInE
     let tmpTy = tmp.GetTy()
     let subscriptTargets = FieldLookup(typeManager, Ty.GetDeclPtrOfTy(tmpTy), SUBSCRIPT_OPERATOR_NAME,
         info: LookupInfo(baseTy: tmpTy, file: forInExpr.curFile))
+    let selected = SelectStringSubscriptTarget(typeManager, subscriptTargets, index, expectedElementTy) ?? return None
+    let retTy = FuncRetTyOf(selected) ?? return None
     for (target in subscriptTargets) {
-        base.targets.add(Some((target as FuncDecl).getOrThrow()))
+        if (let Some(fn) <- (target as FuncDecl)) { base.targets.add(fn) }
     }
-    let selectedTarget = SelectStringSubscriptTarget(typeManager, subscriptTargets, index, expectedElementTy)
-    if (let Some(firstTarget) <- selectedTarget) {
-        base.target = firstTarget
-        if (let Some(targetTy) <- firstTarget.GetTy()) {
-            base.SetTy(targetTy)
-        }
-    }
+    base.target = selected
+    if (let Some(ty) <- selected.GetTy()) { base.SetTy(ty) }
     let args = ArrayList<FuncArg>()
     let indexRef = CreateVarRef(index, forInExpr)
     CopyBasicInfo(forInExpr, indexRef)
     args.add(CreateFuncArg(indexRef))
-    let call = CreateCallExpr(base, args, selectedTarget,
-        if (let Some(target) <- selectedTarget) { FuncRetTyOf(target) } else { None },
-        CallKind.CALL_DECLARED_FUNCTION)
+    let call = CreateCallExpr(base, args, selected, retTy, CallKind.CALL_DECLARED_FUNCTION)
     CopyBasicInfo(forInExpr, call)
     AddCurFile(call, file: forInExpr.curFile)
-    if (let Some(target) <- selectedTarget) {
-        if (let Some(retTy) <- FuncRetTyOf(target)) {
-            call.SetTy(retTy)
-            return call
-        }
-    }
-    return None
+    call.SetTy(retTy)
+    return call
 }
 
 private func SelectStringSubscriptTarget(typeManager: TypeManager, targets: ArrayList<Decl>,
@@ -265,7 +255,7 @@ private func SelectStringSubscriptTarget(typeManager: TypeManager, targets: Arra
             }
         }
     }
-    return AsFuncDecl(if (!targets.isEmpty()) { Some(targets[0]) } else { None })
+    return None
 }
 
 private func CreateStringLetIter(typeManager: TypeManager, forInExpr: ForInExpr, tmp: VarDecl,
@@ -632,15 +622,13 @@ private func CreateStringElementCallForRearrange(forInExpr: ForInExpr, tmp: VarD
 
 private func BindStringPatternVarForRearrange(forInExpr: ForInExpr, tmp: VarDecl,
     index: VarDecl, end: VarDecl, context: Option<ASTContext>,
-    synthesizer: Option<(ASTContext, SynPos, Node) -> Ty>): Unit {
-    if (let Some(pattern) <- forInExpr.pattern) {
-        if (let Some(varDecl) <- GetRangePatternVarDecl(pattern)) {
-            if (let Some(elemCall) <- CreateStringElementCallForRearrange(
-                forInExpr, tmp, index, end, context, synthesizer)) {
-                varDecl.initializer = elemCall
-            }
-        }
-    }
+    synthesizer: Option<(ASTContext, SynPos, Node) -> Ty>): Bool {
+    let pattern = forInExpr.pattern ?? return false
+    if (pattern is WildcardPattern) { return true }
+    let variable = GetRangePatternVarDecl(pattern) ?? return false
+    let element = CreateStringElementCallForRearrange(forInExpr, tmp, index, end, context, synthesizer) ?? return false
+    variable.initializer = element
+    return true
 }
 
 private func FinishStringRearrange(forInExpr: ForInExpr, index: VarDecl, tmp: VarDecl, end: VarDecl): Unit {
@@ -681,7 +669,7 @@ private func ReArrangeForInStringExpr(typeManager: TypeManager, forInExpr: ForIn
                     end.SetTy(endTy)
                 }
             }
-            BindStringPatternVarForRearrange(forInExpr, tmp, index, end, context, synthesizer)
+            if (!BindStringPatternVarForRearrange(forInExpr, tmp, index, end, context, synthesizer)) { return }
             FinishStringRearrange(forInExpr, index, tmp, end)
         }
     }
@@ -833,11 +821,11 @@ private func CreateSomeCaseForForInIter(typeManager: TypeManager, enumTy: EnumTy
                 AddCurFile(insideMatch, file: forInExpr.curFile)
                 let someNodes = ArrayList<Node>()
                 someNodes.add(insideMatch)
-                let someBlock = CreateBlock(someNodes, NothingTy())
+                let someBlock = CreateBlock(someNodes, innerTy)
                 let caseSome = MatchCase()
                 caseSome.patterns.add(somePattern)
                 caseSome.exprOrDecls = someBlock
-                caseSome.SetTy(NothingTy())
+                caseSome.SetTy(innerTy)
                 return caseSome
             }
         }
@@ -923,8 +911,10 @@ private func DesugarForInStringExpr(typeManager: TypeManager, forInExpr: ForInEx
             CopyBasicInfo(forInExpr, whileExpr)
             whileExpr.condExpr = condition
             let bodyNodes = ArrayList<Node>()
-            if (let Some(letValue) <- CreateStringLetIter(typeManager, forInExpr, tmp, index)) {
-                bodyNodes.add(letValue)
+            let pattern = forInExpr.pattern ?? return;
+            if (!(pattern is WildcardPattern)) {
+                let binding = CreateStringLetIter(typeManager, forInExpr, tmp, index) ?? return;
+                bodyNodes.add(binding)
             }
             // CreateStringUpdate already assigns the Unit type to this compound assignment.
             let update = CreateStringUpdate(forInExpr, index)
