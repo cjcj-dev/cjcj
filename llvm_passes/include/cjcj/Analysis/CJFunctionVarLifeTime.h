@@ -38,7 +38,8 @@ public:
   }
 
   static bool overlapLifeInterval(LiveInterval &LHS, LiveInterval &RHS) {
-    return std::max(LHS.first, RHS.first) < std::min(LHS.second, RHS.second);
+    // Both endpoints are instruction indices, including a lone write.
+    return std::max(LHS.first, RHS.first) <= std::min(LHS.second, RHS.second);
   }
 };
 
@@ -54,7 +55,7 @@ private:
   void linerByRPOT(Function &F, FunctionVarLifeTimeResult &LifeTimeResult);
   void analysisLiveInterval(Function &F,
                             FunctionVarLifeTimeResult &LifeTimeResult,
-                            BatchAAResults &AA);
+                            BatchAAResults &AA, LoopInfo &LI);
 };
 
 } // namespace llvm

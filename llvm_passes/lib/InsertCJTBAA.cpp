@@ -69,22 +69,14 @@ public:
 
 static bool getMallocType(TBAAProcessUnit &TBAAUnit, CallBase *CB) {
   auto ID = CB->getIntrinsicID();
-  Value *Klass;
-  if (ID == Intrinsic::cj_malloc_object) {
-    Klass = CB->getArgOperand(0)->stripPointerCasts();
-  } else if (ID == Intrinsic::cj_malloc_array) {
-    Klass = CB->getArgOperand(1)->stripPointerCasts();
-  } else {
+  if (ID != Intrinsic::cj_malloc_object && ID != Intrinsic::cj_malloc_array)
     return false;
-  }
-  auto GV = dyn_cast<GlobalVariable>(Klass);
-  if (GV == nullptr || !GV->hasInitializer() ||
-      GV->getMetadata("RelatedType") == nullptr) {
+  Value *Klass = CB->getArgOperand(0)->stripPointerCasts();
+  auto *GV = dyn_cast<GlobalVariable>(Klass);
+  if (!GV || !GV->hasInitializer())
     return false;
-  }
-  TypeInfo TI(GV);
-  TBAAUnit.SrcTy = TI.getLayoutType();
-  return TBAAUnit.SrcTy == nullptr;
+  TBAAUnit.SrcTy = getTypeLayoutType(GV);
+  return TBAAUnit.SrcTy != nullptr;
 }
 
 static std::string getArrayName(ArrayType *AT) {
@@ -467,6 +459,9 @@ static bool getSrcTyAndOffset(TBAAProcessUnit &TBAAUnit, Value *OP,
         CanAccuOffset = false;
     } else if (auto GEPCB = dyn_cast<CallBase>(
                    GEP->getPointerOperand()->stripPointerCasts())) {
+      // A byte GEP must not inherit the type tag of offset zero.
+      if (!GEP->hasAllZeroIndices())
+        return false;
       return getSrcTyAndOffset(TBAAUnit, GEPCB, Offset, CanAccuOffset);
     } else if (auto *GEPAI = dyn_cast<AllocaInst>(
                    GEP->getPointerOperand()->stripPointerCasts())) {

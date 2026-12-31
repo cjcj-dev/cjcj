@@ -448,7 +448,9 @@ private:
     for (auto BB : CurLoop->getBlocks()) {
       IsSafepointLoop |= BBSafepointMaps[BB];
     }
-    scanPreForSafepoint(CurLoop->getHeader(), IsSafepointLoop, CurLoop);
+    // The last incoming edge will retry this loop with complete flow facts.
+    if (!scanPreForSafepoint(CurLoop->getHeader(), IsSafepointLoop, CurLoop))
+      return;
     for (auto BB : CurLoop->getBlocks()) {
       BBSafepointFlow[BB] = IsSafepointLoop;
       Worklist.insert(BB);
@@ -697,24 +699,9 @@ private:
     else
       return false;
 
-    auto PtrCheck = [this](Value *Ptr,
-                           const std::function<bool(Value *)> &Check) {
-      if (Check(Ptr))
-        return true;
-      auto *Arg = dyn_cast<Argument>(findMemoryBasePointer(Ptr));
-      if (Arg == nullptr || !F->hasLocalLinkage())
-        return false;
-      DenseSet<std::pair<CallBase *, unsigned>> CallSets;
-      return argumentCheck(F, Arg->getArgNo(), CallSets, Check);
-    };
-
-    bool IsFieldNotGV = PtrCheck(FieldPtr, [this](Value *Ptr) {
-      return !hasGlobalOrArgumentOrigin(Ptr);
-    });
-    bool IsFieldNonHeap = PtrCheck(FieldPtr, [this](Value *Ptr) {
-      return hasProvenNonHeapDestination(Ptr);
-    });
-    if (IsFieldNotGV && IsFieldNonHeap) {
+    // AS0 also includes globals, calls and loads. Require alloca origins
+    // through every incoming edge, including local callers.
+    if (pointerCheck(FieldPtr, isCJPlainStorage)) {
       Access->setMetadata("cj.plain.slot",
                           MDNode::get(Access->getContext(), {}));
       return true;
@@ -722,22 +709,22 @@ private:
     return false;
   }
 
-  bool argumentCheck(Function *Callee, unsigned ArgNo,
+  bool argumentCheck(Function *Callee, unsigned ArgNo, bool &SawOrigin,
                      DenseSet<std::pair<CallBase *, unsigned>> &CallSets,
-                     const std::function<bool(Value *)> &Check) {
+                     function_ref<bool(Value *)> Check) {
     for (Use &U : Callee->uses()) {
       CallBase *CB = dyn_cast<CallBase>(U.getUser());
       // Must be a direct call.
       if (CB == nullptr || !CB->isCallee(&U) ||
-          CB->getFunctionType() != F->getFunctionType())
+          CB->getFunctionType() != Callee->getFunctionType())
         return false;
 
-      if (CallSets.contains({CB, ArgNo})) {
+      if (!CallSets.insert({CB, ArgNo}).second)
+        continue;
+      if (Check(CB->getArgOperand(ArgNo))) {
+        SawOrigin = true;
         continue;
       }
-      CallSets.insert({CB, ArgNo});
-      if (Check(CB->getArgOperand(ArgNo)))
-        continue;
 
       auto Arg =
           dyn_cast<Argument>(findMemoryBasePointer(CB->getArgOperand(ArgNo)));
@@ -745,10 +732,9 @@ private:
         return false;
       }
       unsigned CallerArgNo = Arg->getArgNo();
-      if (argumentCheck(CB->getFunction(), CallerArgNo, CallSets, Check)) {
-        continue;
-      }
-      return false;
+      if (!argumentCheck(CB->getFunction(), CallerArgNo, SawOrigin, CallSets,
+                         Check))
+        return false;
     }
     return true;
   }
@@ -783,144 +769,27 @@ private:
     return {BasePtr, FieldPtr};
   }
 
-  bool hasGlobalOrArgumentOriginInInt(Value *V,
-                                      SmallPtrSetImpl<Value *> &Visited) {
-    if (!Visited.insert(V).second) {
-      return false;
-    }
-
-    auto *Op = dyn_cast<Operator>(V);
-    if (Op == nullptr) {
-      return false;
-    }
-
-    switch (Op->getOpcode()) {
-    case Instruction::PtrToInt:
-      return hasGlobalOrArgumentOrigin(Op->getOperand(0), Visited);
-    case Instruction::Add:
-    case Instruction::Or:
-    case Instruction::And:
-    case Instruction::Xor:
-      for (Value *Operand : Op->operands()) {
-        if (isa<ConstantInt>(Operand)) {
-          continue;
-        }
-        if (hasGlobalOrArgumentOriginInInt(Operand, Visited)) {
-          return true;
-        }
-      }
-      return false;
-    case Instruction::Sub:
-      return isa<ConstantInt>(Op->getOperand(1)) &&
-             hasGlobalOrArgumentOriginInInt(Op->getOperand(0), Visited);
-    case Instruction::ZExt:
-    case Instruction::SExt:
-    case Instruction::Trunc:
-      return hasGlobalOrArgumentOriginInInt(Op->getOperand(0), Visited);
-    default:
-      return false;
-    }
-  }
-
-  bool hasGlobalOrArgumentOrigin(Value *Ptr,
-                                 SmallPtrSetImpl<Value *> &Visited) {
-    Ptr = Ptr->stripPointerCasts();
-    if (!Visited.insert(Ptr).second) {
-      return false;
-    }
-
-    if (isa<GlobalValue>(Ptr) || isa<Argument>(Ptr)) {
+  bool pointerCheck(Value *Ptr, function_ref<bool(Value *)> Check) {
+    if (Check(Ptr))
       return true;
-    }
-
-    if (auto *GEP = dyn_cast<GEPOperator>(Ptr)) {
-      return hasGlobalOrArgumentOrigin(GEP->getPointerOperand(), Visited);
-    }
-
-    if (auto *GA = dyn_cast<GlobalAlias>(Ptr)) {
-      if (GA->isInterposable()) {
-        return true;
-      }
-      return hasGlobalOrArgumentOrigin(GA->getAliasee(), Visited);
-    }
-
-    auto *Op = dyn_cast<Operator>(Ptr);
-    if (Op == nullptr) {
+    auto *Arg = dyn_cast<Argument>(findMemoryBasePointer(Ptr));
+    if (!Arg || !F->hasLocalLinkage())
       return false;
-    }
-
-    switch (Op->getOpcode()) {
-    case Instruction::IntToPtr:
-      return hasGlobalOrArgumentOriginInInt(Op->getOperand(0), Visited);
-    case Instruction::PHI:
-    case Instruction::Select:
-      for (Value *Operand : Op->operands()) {
-        if (Operand->getType()->isPointerTy() &&
-            hasGlobalOrArgumentOrigin(Operand, Visited)) {
-          return true;
-        }
-      }
-      return false;
-    default:
-      return false;
-    }
-  }
-
-  bool hasGlobalOrArgumentOrigin(Value *Ptr) {
-    SmallPtrSet<Value *, 8> Visited;
-    return hasGlobalOrArgumentOrigin(Ptr, Visited);
-  }
-
-  // A null base object is not a storage-class proof. Raw barrier replacement
-  // is valid only when the destination itself is rooted in an alloca or AS0;
-  // an allocation-derived AS1 destination may be a heap reference slot.
-  bool hasProvenNonHeapDestination(Value *Dst) {
-    auto *DstTy = dyn_cast<PointerType>(Dst->getType());
-    if (DstTy && DstTy->getAddressSpace() == 0)
-      return true;
-
-    Value *Base = findMemoryBasePointer(Dst);
-    if (isa<AllocaInst>(Base))
-      return true;
-    auto *BaseTy = dyn_cast<PointerType>(Base->getType());
-    return BaseTy && BaseTy->getAddressSpace() == 0;
+    DenseSet<std::pair<CallBase *, unsigned>> CallSets;
+    // A cycle of local callers without a concrete origin proves nothing.
+    bool SawOrigin = false;
+    return argumentCheck(F, Arg->getArgNo(), SawOrigin, CallSets, Check) &&
+           SawOrigin;
   }
 
   bool optStructBarrier(CallBase *Barrier) {
-    auto PtrCheck = [this](Value *Ptr,
-                           const std::function<bool(Value *)> &Check) {
-      if (Check(Ptr))
-        return true;
-
-      // Ptr is argument, check the parameters transferred by the caller.
-      auto *Arg = dyn_cast<Argument>(findMemoryBasePointer(Ptr));
-      if (Arg == nullptr || !F->hasLocalLinkage())
-        return false;
-      DenseSet<std::pair<CallBase *, unsigned>> CallSets;
-      if (!argumentCheck(F, Arg->getArgNo(), CallSets, Check)) {
-        return false;
-      }
-      return true;
-    };
-
     auto [BasePtr, FieldPtr] = getBaseAndFieldPtrByBarrier(Barrier);
     if (BasePtr && FieldPtr) {
-      bool IsBaseNull = PtrCheck(BasePtr, [](Value *Ptr) {
-        Value *BP = Ptr->stripPointerCasts();
-        auto *Const = dyn_cast<Constant>(BP);
-        if (Const != nullptr && Const->isNullValue())
-          return true;
-        return false;
+      bool IsBaseNull = pointerCheck(BasePtr, [](Value *Ptr) {
+        auto *C = dyn_cast<Constant>(Ptr->stripPointerCasts());
+        return C && C->isNullValue();
       });
-      bool IsFieldNotGV = PtrCheck(FieldPtr, [this](Value *Ptr) {
-        return !hasGlobalOrArgumentOrigin(Ptr);
-      });
-      bool IsFieldNonHeap = PtrCheck(FieldPtr, [this](Value *Ptr) {
-        return hasProvenNonHeapDestination(Ptr);
-      });
-      // gcread/gcwrite to static pointer cannot be replace, even if base is
-      // nullptr.
-      if (IsBaseNull && IsFieldNotGV && IsFieldNonHeap) {
+      if (IsBaseNull && pointerCheck(FieldPtr, isCJPlainStorage)) {
         return replaceBarrier(Barrier);
       }
     }
@@ -1042,7 +911,7 @@ private:
       if (Pos >= End)
         return false;
 
-      if (isGCPointerType(ElementTy))
+      if (isGCPointerType(ElementTy->getScalarType()))
         return true;
       if (auto *ST = dyn_cast<StructType>(ElementTy)) {
         if (containsRefInStruct(ST, Start, End, Pos))
@@ -1068,7 +937,7 @@ private:
       if (Pos >= End)
         return false;
 
-      if (isGCPointerType(ET)) {
+      if (isGCPointerType(ET->getScalarType())) {
         return true;
       } else if (auto *EST = dyn_cast<StructType>(ET)) {
         if (containsRefInStruct(EST, Start, End, Pos))

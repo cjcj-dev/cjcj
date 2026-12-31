@@ -16,7 +16,9 @@
 
 #include "cjcj/Analysis/CJAliasAnalysis.h"
 #include <optional>
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/MemoryLocation.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -47,24 +49,41 @@ bool CJAAResult::invalidate(Function &Fn, const PreservedAnalyses &PA,
   return DT && Inv.invalidate<DominatorTreeAnalysis>(Fn, PA);
 }
 
-// An alloca produced by PEA stackification carries the "ea_val" metadata (set
-// by CJPartialEscapeAnalysis::setEscapeMeta). Its body may hold GC pointers,
-// and gcwrite may store an as1-cast of such an alloca into a heap object's
-// field; a later load from that field then returns a value whose type is
-// addrspace(1) but that points back to the stack alloca at run time. The
-// stack-vs-heap NoAlias rule below would misclassify that pair as NoAlias.
-// Treat any side whose underlying object is a PEA-degraded alloca as
-// MayAlias so the NoAlias fast path is not taken. The caller must pass an
-// already-resolved underlying object (i.e. the result of getUnderlyingObject);
-// this helper does not re-resolve.
+// Both PEA and runtime lowering can expose a stack address as a managed
+// reference. A later AS1 load may then point back into this allocation.
 static bool isPEADegradedAlloca(const Value *O) {
-  if (const auto *AI = dyn_cast<AllocaInst>(O))
-    return AI->getMetadata("ea_val") != nullptr;
+  auto *AI = dyn_cast<AllocaInst>(O);
+  if (!AI)
+    return false;
+  if (AI->getMetadata("ea_val") || isGCPointerType(AI->getType()))
+    return true;
+
+  // Bound work per AA query. An incomplete walk cannot prove disjointness.
+  unsigned Budget = 64;
+  SmallVector<const Value *, 8> Worklist{AI};
+  SmallPtrSet<const Value *, 8> Seen;
+  while (!Worklist.empty()) {
+    const Value *V = Worklist.pop_back_val();
+    if (!Seen.insert(V).second)
+      continue;
+    for (const User *U : V->users()) {
+      if (!Budget)
+        return true;
+      --Budget;
+      if (isa<AddrSpaceCastInst>(U) && isGCPointerType(U->getType()))
+        return true;
+      if (isa<GetElementPtrInst, BitCastInst, PHINode, SelectInst, FreezeInst,
+              AddrSpaceCastInst>(U))
+        Worklist.push_back(U);
+    }
+  }
   return false;
 }
 
 static bool isGCPointerOrGlobalBase(const Value *V,
                                     unsigned MaxLookup = CJMaxLookupSearchDepth) {
+  if (MaxLookup == 0)
+    return false;
   V = getUnderlyingObject(V, 0);
   if (isa<AllocaInst>(V))
     return false;
@@ -83,7 +102,7 @@ static bool isGCPointerOrGlobalBase(const Value *V,
     default:
       return false;
     }
-    return isGCPointerOrGlobalBase(V, --MaxLookup);
+    return isGCPointerOrGlobalBase(V, MaxLookup - 1);
   }
   if (auto *CB = dyn_cast<CallBase>(V)) {
     if (CB->getCalledFunction() &&
@@ -107,7 +126,9 @@ static AliasResult checkHeapMallocAlias(const CallBase *CB, const Value *O,
                                         const DominatorTree *DT) {
   if (CB->getCalledFunction() &&
       CB->getCalledFunction()->hasFnAttribute("cj-heapmalloc")) {
-    if (auto *I = dyn_cast<Instruction>(O); I && DT->dominates(I, CB))
+    // A dominating load or phi can receive this allocation on a backedge.
+    if (auto *I = dyn_cast<Instruction>(O);
+        I && DT->dominates(I, CB) && !isPotentiallyReachable(CB, I, nullptr, DT))
       return AliasResult::NoAlias;
     if (isa<Argument>(O))
       return AliasResult::NoAlias;
@@ -120,17 +141,10 @@ AliasResult CJAAResult::alias(const MemoryLocation &LocA,
                               const Instruction *) {
   const Value *O1 = getUnderlyingObject(LocA.Ptr, CJMaxLookupSearchDepth);
   const Value *O2 = getUnderlyingObject(LocB.Ptr, CJMaxLookupSearchDepth);
-  // A PEA-degraded alloca can be read back through a heap field (gcwrite stores
-  // an as1-cast of it, a later load returns a value typed as1 but pointing to
-  // the stack). Do not apply the stack-vs-heap NoAlias rule when either side
-  // is such an alloca; fall back to the default (MayAlias) instead. Check this
-  // on the already-resolved O1/O2 (reuses the getUnderlyingObject results
-  // above) and before computing IsStackValue, so the fast path is skipped
-  // entirely for the affected pair.
-  if (isPEADegradedAlloca(O1) || isPEADegradedAlloca(O2))
+  if (O1 == O2 || (isa<AllocaInst>(O1) && isa<AllocaInst>(O2)) ||
+      isPEADegradedAlloca(O1) || isPEADegradedAlloca(O2))
     return AAResultBase::alias(LocA, LocB, AAQI, nullptr);
-  // In cangjie, stack space and heap space has different addrspace, and they
-  // can never be aliased.
+  // Only unexposed stack slots are disjoint from managed references.
   if ((isa<AllocaInst>(O1) && isGCPointerOrGlobalBase(O2)) ||
       (isa<AllocaInst>(O2) && isGCPointerOrGlobalBase(O1)))
     return AliasResult::NoAlias;
@@ -146,20 +160,12 @@ AliasResult CJAAResult::alias(const MemoryLocation &LocA,
       (isHeapObject(O2) && IsGlobalOrPlainArg(O1)))
     return AliasResult::NoAlias;
 
-  // %0 = load ...
-  // %1 = call void CJ_MCC_New(...)
-  // %2 = load %0
-  // %3 = load %1
-  // If one of the MemoryLocations is new, any MemoryLocations before it will
-  // not be aliased to it.
-  if (O1 != O2) {
-    if (auto *Call1 = dyn_cast<CallBase>(O1);
-        Call1 && checkHeapMallocAlias(Call1, O2, DT) == AliasResult::NoAlias)
-      return AliasResult::NoAlias;
-    if (auto *Call2 = dyn_cast<CallBase>(O2);
-        Call2 && checkHeapMallocAlias(Call2, O1, DT) == AliasResult::NoAlias)
-      return AliasResult::NoAlias;
-  }
+  if (auto *Call1 = dyn_cast<CallBase>(O1);
+      Call1 && checkHeapMallocAlias(Call1, O2, DT) == AliasResult::NoAlias)
+    return AliasResult::NoAlias;
+  if (auto *Call2 = dyn_cast<CallBase>(O2);
+      Call2 && checkHeapMallocAlias(Call2, O1, DT) == AliasResult::NoAlias)
+    return AliasResult::NoAlias;
 
   return AAResultBase::alias(LocA, LocB, AAQI, nullptr);
 }
@@ -206,13 +212,8 @@ getLocInfoForCJIntrinsics(const IntrinsicInst *II,
 ModRefInfo CJAAResult::getModRefInfo(const CallBase *Call,
                                      const MemoryLocation &Loc,
                                      AAQueryInfo &AAQI) {
-  if (Call->getCalledFunction() &&
-      Call->getCalledFunction()->hasFnAttribute("cj-heapmalloc")) {
-    auto AR = alias(MemoryLocation::getBeforeOrAfter(Call),
-                                       Loc, AAQI);
-    if (AR == AliasResult::NoAlias)
-      return ModRefInfo::NoModRef;
-  }
+  // A fresh return value says nothing about the allocator's memory effects.
+  // In particular, a GC safepoint may inspect globals or clear weak references.
   auto ID = Call->getIntrinsicID();
   auto MRI = ModRefInfo::ModRef;
   switch (ID) {

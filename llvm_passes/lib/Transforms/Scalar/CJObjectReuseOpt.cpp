@@ -328,13 +328,17 @@ void CJObjectReuseOpt::adjustForReuseByLiveInterval(
     for (auto &[BitSize, VarArr] : InputMap) {
       std::set<CallBase *> SkipCB;
       for (auto *CJVar : VarArr) {
+        if (!LifeTimeResult.InstrsToIndex.count(CJVar)) {
+          SkipCB.insert(CJVar);
+          continue;
+        }
         bool AddCJVarToLiveIntervalMap = true;
-        FunctionVarLifeTimeResult::LiveInterval CJVarLiveInterval =
-            LifeTimeResult.SSAVarToLiveInterval[CJVar->getArgOperand(0)];
+        auto CJVarLiveInterval =
+            LifeTimeResult.SSAVarToLiveInterval.lookup(CJVar->getArgOperand(0));
         MemoryLocation CJVarLoc = MemoryLocation(
             CJVar->getArgOperand(0), LocationSize::precise(BitSize));
         for (auto &Instr : instructions(F)) {
-          if (!Instr.getType()->isPointerTy()) {
+          if (!LifeTimeResult.SSAVarToLiveInterval.count(&Instr)) {
             continue;
           }
           if (&Instr != CJVar) {
@@ -385,6 +389,10 @@ void CJObjectReuseOpt::adjustForReuseByLiveInterval(
           continue;
         }
         CJVarLiveInterval.first = LifeTimeResult.InstrsToIndex[CJVar];
+        if (CJVarLiveInterval.second < CJVarLiveInterval.first) {
+          SkipCB.insert(CJVar);
+          continue;
+        }
         CJVarToLiveInterval[CJVar] = CJVarLiveInterval;
 #ifndef NDEBUG
         LLVM_DEBUG({
@@ -537,7 +545,7 @@ bool CJObjectReuseOpt::transformForMemReuse(
             for (size_t BeReplacedIndex = ReplacerIndex + 1;
                  BeReplacedIndex < VarArr.size(); ++BeReplacedIndex) {
               auto *BeReplacedCB = VarArr[BeReplacedIndex];
-              if (HaveBeenReplacedIndex.count(ReplacerIndex)) {
+              if (HaveBeenReplacedIndex.count(BeReplacedIndex)) {
                 continue;
               }
               Value *ReuseAddr = ReplacerCB->getArgOperand(0);

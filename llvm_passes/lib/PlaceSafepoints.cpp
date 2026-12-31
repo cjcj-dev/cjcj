@@ -93,6 +93,7 @@ using namespace llvm;
 static cl::opt<bool> AllBackedges("cj-spp-all-backedges", cl::Hidden,
                                   cl::init(false));
 
+// Retained for command-line compatibility. Profiles cannot bound trip counts.
 static cl::opt<bool> CJAggressiveSafepoint("cj-agg-safepoint", cl::Hidden,
                                            cl::init(false));
 
@@ -521,30 +522,9 @@ static bool mustBeCJFiniteCountedLoop(Loop *L, ScalarEvolution *SE,
         return (LoopCount - 1).isIntN(TripWidth);
       }
     }
-    if (!CJAggressiveSafepoint)
-      return false;
-    CondBrInst *BI = dyn_cast<CondBrInst>(Pred->getTerminator());
-    if (!BI) {
-      return false;
-    }
-    MDNode *MD = BI->getMetadata(LLVMContext::MD_prof);
-    if (MD) {
-      BasicBlock *TrueBB = BI->getSuccessor(0);
-      uint32_t TrueInt =
-          mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
-      uint32_t FalseInt =
-          mdconst::extract<ConstantInt>(MD->getOperand(2))->getZExtValue();
-      // 1000: When average of loop times don't reach 1000, we will reduce
-      // safepoint on backedges.
-      if (L->contains(TrueBB)) {
-        if ((TrueInt / FalseInt) < 1000)
-            return true;
-      } else if ((FalseInt / TrueInt) < 1000) {
-        return true;
-      }
-    }
   }
 
+  // Even a zero-weight backedge can be taken arbitrarily often.
   return /* not finite */ false;
 }
 

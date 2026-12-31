@@ -34,7 +34,7 @@ CJFunctionVarLifeTime::run(Function &F, FunctionAnalysisManager &FAM) {
   auto &AA = FAM.getResult<AAManager>(F);
   BatchAAResults BatchAA(AA);
   linerByRPOT(F, Res);
-  analysisLiveInterval(F, Res, BatchAA);
+  analysisLiveInterval(F, Res, BatchAA, FAM.getResult<LoopAnalysis>(F));
   return Res;
 }
 
@@ -54,31 +54,34 @@ void CJFunctionVarLifeTime::linerByRPOT(
 
 void CJFunctionVarLifeTime::analysisLiveInterval(
     Function &F, FunctionVarLifeTimeResult &LifeTimeResult,
-    BatchAAResults &AA) {
+    BatchAAResults &AA, LoopInfo &LI) {
+  auto &Indices = LifeTimeResult.InstrsToIndex;
+  // RPO can place a latch (or another path to a latch) after the last
+  // textual use. The outermost loop covers all nested backedges, including
+  // uses through a cast inside the loop of storage allocated before it.
+  DenseMap<const Loop *, uint64_t> LoopEnds;
+  for (Loop *L : LI) {
+    uint64_t End = 0;
+    for (BasicBlock *BB : L->blocks())
+      End = std::max(End, Indices.lookup(BB->getTerminator()));
+    LoopEnds[L] = End;
+  }
+
   for (auto &Instr : instructions(F)) {
-    if (Instr.getType()->isPointerTy()) {
-      uint64_t LiveStart = LifeTimeResult.InstrsToIndex[&Instr];
-      uint64_t LiveEnd = 0;
-      SmallVector<Instruction *, 4> UsesCollected;
-      for (User *U : Instr.users()) {
-        UsesCollected.push_back(dyn_cast<Instruction>(U));
-      }
-      std::sort(UsesCollected.begin(), UsesCollected.end(),
-                [&LifeTimeResult](Instruction *LHS, Instruction *RHS) {
-                  return LifeTimeResult.InstrsToIndex[LHS] <
-                         LifeTimeResult.InstrsToIndex[RHS];
-                });
-      for (int I = UsesCollected.size() - 1; I >= 0; --I) {
-        auto MRI = AA.getModRefInfo(UsesCollected[I],
-                                    MemoryLocation::getAfter(&Instr));
-        if (static_cast<int>(MRI) & static_cast<int>(ModRefInfo::Ref)) {
-          LiveEnd = LifeTimeResult.InstrsToIndex[UsesCollected[I]];
-          break;
-        }
-      }
-      if (LiveStart < LiveEnd) {
-        LifeTimeResult.SSAVarToLiveInterval[&Instr] = {LiveStart, LiveEnd};
-      }
+    if (!Instr.getType()->isPointerTy() || !Indices.count(&Instr))
+      continue;
+    uint64_t LiveStart = Indices.lookup(&Instr);
+    uint64_t LiveEnd = LiveStart;
+    for (User *U : Instr.users()) {
+      auto *Use = dyn_cast<Instruction>(U);
+      if (!Use || !Indices.count(Use) ||
+          isNoModRef(AA.getModRefInfo(Use, MemoryLocation::getAfter(&Instr))))
+        continue;
+      // A write through a reused address can clobber another object's data.
+      LiveEnd = std::max(LiveEnd, Indices.lookup(Use));
+      if (Loop *L = LI.getLoopFor(Use->getParent()))
+        LiveEnd = std::max(LiveEnd, LoopEnds.lookup(L->getOutermostLoop()));
     }
+    LifeTimeResult.SSAVarToLiveInterval[&Instr] = {LiveStart, LiveEnd};
   }
 }

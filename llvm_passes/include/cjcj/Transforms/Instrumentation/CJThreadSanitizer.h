@@ -9,8 +9,8 @@ namespace cjcj {
 ///
 /// This pass deliberately stays separate from LLVM's native ThreadSanitizer
 /// pass. Managed pointers use address space 1 and their accesses must be sent
-/// to the Cangjie runtime hooks. Cangjie atomic intrinsics are lowered here so
-/// that no target-specific code-generation pass is required.
+/// to the Cangjie runtime hooks. Managed atomics retain their GC barriers
+/// and report slot accesses through the same runtime hooks.
 class CJThreadSanitizerPass : public llvm::PassInfoMixin<CJThreadSanitizerPass> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &, llvm::ModuleAnalysisManager &);

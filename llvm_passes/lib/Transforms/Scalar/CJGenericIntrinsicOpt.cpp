@@ -182,12 +182,8 @@ static void updateMSSA(MemorySSAUpdater &MSSAU, Instruction *Old,
 }
 
 static bool isStackToStackCopy(Value *Src, Value *Dst) {
-  Type *DstBaseTy = findMemoryBasePointer(Dst)->getType();
-  Type *SrcBaseTy = findMemoryBasePointer(Src)->getType();
-  if (!isGCPointerType(SrcBaseTy) && !isGCPointerType(DstBaseTy))
-    return true;
-
-  return false;
+  return isa<AllocaInst>(findMemoryBasePointer(Src)) &&
+         isa<AllocaInst>(findMemoryBasePointer(Dst));
 }
 
 // A generic field pointer addresses a field (or array element) inside the
