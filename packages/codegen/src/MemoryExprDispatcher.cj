@@ -15,6 +15,9 @@ public func HandleMemoryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
             if (let Some(retValueStorage) <- TryGetSpecialRetValueStorage(irBuilder, allocateExpr)) {
                 return retValueStorage
             }
+            if (let Some(homes) <- allocateExpr.state.homes && let Some(home) <- homes.LocalStorage(allocateExpr)) {
+                return home
+            }
             irBuilder.EmitLocation(allocateExpr)
         }
         let result = GenerateAllocate(irBuilder, chirExpr)
@@ -42,6 +45,9 @@ public func HandleLoadExpr(irBuilder: IRBuilder2, load: ArenaExpr): LLVMValueRef
     irBuilder.EmitLocation(load)
     let value = irBuilder.GetCGModule().GetMappedCGValue(load.Operand(0))
     CJC_ASSERT(value.GetCGType().getOrThrow().kind == TypeKind.TYPE_REFTYPE)
+    if (let Some(homes) <- load.state.homes && homes.IsBorrowed(load)) {
+        return value.GetRawValue()
+    }
     let elementType = value.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
     if (elementType.toUIntNative() == ArenaCGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative() &&
         IsWeakReferentLoad(irBuilder, load.Operand(0), load)) {

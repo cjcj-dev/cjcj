@@ -424,6 +424,10 @@ struct CGBlock {
         Emit(ExprKind.STORE, group.fn.decls.GetUnitTy(), [value.value, ptr.value])
     }
 
+    func Field(ty: ArenaTypeRef, value: CGOperand, index: UInt64): CGOperand {
+        Emit(ExprKind.FIELD, ty, [value.value], payload: [index])
+    }
+
     func GetElementRef(ty: ArenaTypeRef, ptr: CGOperand, path: ArrayList<UInt64>): CGOperand {
         Emit(ExprKind.GET_ELEMENT_REF, ty, [ptr.value], payload: path.toArray())
     }

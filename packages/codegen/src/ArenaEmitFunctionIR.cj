@@ -42,6 +42,7 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                 }
             }
         }
+        body.homes = HomePlan.Create(cgMod, body, builder, order, cgFunc)
         for (id in order) {
             let block = body.mappedBlocks[Int64(id)].getOrThrow()
             try (scope = CodeGenBlockScope(builder, block)) {
@@ -62,6 +63,7 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                         body.mappedValues[Int64(ArenaValueIndex(result))] =
                             Some(GetExpressionResult(cgMod, builder, expr, value, raw))
                     }
+                    if (let Some(homes) <- body.homes) { homes.EndLifetimes(expr) }
                     if (expr.Kind() == ExprKind.INLINE_ASM &&
                         (expr.PayloadWord(2) & INLINE_ASM_FLAG_NORETURN) != 0u64) {
                         break

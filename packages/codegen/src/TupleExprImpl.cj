@@ -77,10 +77,15 @@ private func GenerateNativeTuple(irBuilder: IRBuilder2, tupleExpr: ArenaExpr): L
         }
         return irBuilder.GetCGModule().GetOrCreateGlobalVariable(constVal, constantTuple[1], true)
     }
-    let resultValue = irBuilder.CreateEntryAlloca(resultCGType)
+    let homes = tupleExpr.state.homes
+    let resultValue = homes.flatMap({ plan => plan.TakeStorage(tupleExpr) }) ?? irBuilder.CreateEntryAlloca(resultCGType)
     let resultAddr = CGValue(resultValue, GetRefCGType(irBuilder, resultTy))
     var idx: Int64 = 0
     while (idx < tupleExpr.OperandCount()) {
+        if (let Some(plan) <- homes && plan.IsPlacedOperand(tupleExpr, idx)) {
+            idx++
+            continue
+        }
         let operand = tupleExpr.Operand(idx)
         let operandValue = irBuilder.GetCGModule().GetMappedCGValue(operand)
         let fieldAddr = irBuilder.CreateGEP(resultAddr, ArrayList<UInt64>([UInt64(idx)]))
@@ -96,10 +101,16 @@ private func GenerateNativeTuple(irBuilder: IRBuilder2, tupleExpr: ArenaExpr): L
 
 private func GenerateNativeStruct(irBuilder: IRBuilder2, chirExpr: ArenaExpr, _: ArenaTypeRef,
     resultCGType: ArenaCGType): LLVMValueRef {
-    let resultValue = irBuilder.CreateEntryAlloca(resultCGType, name: "struct")
+    let homes = chirExpr.state.homes
+    let resultValue = homes.flatMap({ plan => plan.TakeStorage(chirExpr) }) ??
+        irBuilder.CreateEntryAlloca(resultCGType, name: "struct")
     let containedTypes = resultCGType.GetContainedTypes()
     var idx: Int64 = 0
     while (idx < chirExpr.OperandCount()) {
+        if (let Some(plan) <- homes && plan.IsPlacedOperand(chirExpr, idx)) {
+            idx++
+            continue
+        }
         let operandValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(idx))
         if (idx < containedTypes.size) {
             let fieldTy = containedTypes[idx].GetOriginal()

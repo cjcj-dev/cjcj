@@ -270,8 +270,15 @@ extend IRBuilder2 {
                 ReuseCallerSRetForApply(callExprWrapper.getOrThrow(), calleeType)
             if (canReuseCallerSRet) {
                 callArgs.add(unsafe { LLVMGetParam(GetInsertFunction(), 0u32) })
+            } else if (let Some(call) <- callExprWrapper && let Some(homes) <- call.state.homes && !funcType.IsCFunc() &&
+                let Some(home) <- homes.TakeCallStorage(call, calleeType.sret)) {
+                callArgs.add(home)
             } else {
-                callArgs.add(CreateSRetAlloca(funcType.GetReturnType(), retCGType, sretTypeInfoArg, name: name))
+                let temporary = CreateSRetAlloca(funcType.GetReturnType(), retCGType, sretTypeInfoArg, name: name)
+                if (let Some(call) <- callExprWrapper && let Some(homes) <- call.state.homes) {
+                    homes.StartLifetime(call, temporary)
+                }
+                callArgs.add(temporary)
             }
         }
         let realIndices = calleeType.GetRealArgIndices()

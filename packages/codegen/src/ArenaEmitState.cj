@@ -18,6 +18,7 @@ class ArenaEmitState {
     let symbols: ArenaCGDeclarations
     let mappedValues: Array<Option<CGValue>>
     let mappedBlocks: Array<Option<LLVMBasicBlockRef>>
+    var homes: Option<HomePlan> = None
     var prepForVirtualCallBB = LLVMNullBasicBlock()
     private var lastPackedLocation: UInt64 = 0
     private var lastLocation = INVALID_LOCATION

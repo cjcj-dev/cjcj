@@ -19,7 +19,7 @@ import std.unittest.testmacro.*
 
 private let fixtureName = "arena_codegen_test"
 
-private func FixtureLocation(line: UInt32): DebugLocation {
+func FixtureLocation(line: UInt32): DebugLocation {
     return DebugLocation("/fixture/arena_codegen.cj", 1u32, Position(line, 3u32), Position(line, 20u32),
         scopeInfo: ArrayList<Int64>([0, 1]))
 }
@@ -31,7 +31,7 @@ private func FixtureFunction(builder: ArenaCGDeclarations, name: String, args: A
     return fn
 }
 
-private func FixtureBody(fn: ArenaFunction): CGGroup {
+func FixtureBody(fn: ArenaFunction): CGGroup {
     let body = CGGroup(fn)
     body.Block()
     return body

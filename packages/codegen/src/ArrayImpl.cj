@@ -220,6 +220,9 @@ public func GenerateStore(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValue
     if (ShouldSkipNoOpStore(irBuilder.GetCGModule(), valueOperand, addrOperand)) {
         return LLVMNullValue()
     }
+    if (let Some(homes) <- chirExpr.state.homes && homes.IsPlacedStore(chirExpr)) {
+        return LLVMNullValue()
+    }
     irBuilder.EmitLocation(chirExpr, removable: true)
     let value = irBuilder.GetCGModule().GetMappedCGValue(valueOperand)
     if (valueOperand.TestAttr(Attribute.FOREIGN)) {
@@ -682,6 +685,9 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
             return irBuilder.CreateStore(CGValue(tmp, destElementType), destAddr)
         }
         if (ShouldSkipNoOpElementStore(rhs, lhs)) {
+            return LLVMNullValue()
+        }
+        if (let Some(homes) <- chirExpr.state.homes && homes.IsPlacedStore(chirExpr)) {
             return LLVMNullValue()
         }
         irBuilder.EmitLocation(storeElementRef)
