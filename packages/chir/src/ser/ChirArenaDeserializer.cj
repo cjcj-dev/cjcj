@@ -478,8 +478,14 @@ private class ArenaWireDecoder {
     func S(raw: Option<FlatBufferString>): StrId {
         return if (let Some(s) <- raw) { types.strings.Intern(s.str()) } else { ARENA_INVALID_ID }
     }
-    func F(id: UInt32): FuncId { if (id == 0) { ARENA_INVALID_ID } else { funcIds[id] } }
-    func G(id: UInt32): GlobalId { if (id == 0) { ARENA_INVALID_ID } else { globalIds[id] } }
+    func F(id: UInt32): FuncId {
+        if (id == 0) { ARENA_INVALID_ID }
+        else { funcIds.get(id) ?? throw IllegalArgumentException("invalid CR01 function ID") }
+    }
+    func G(id: UInt32): GlobalId {
+        if (id == 0) { ARENA_INVALID_ID }
+        else { globalIds.get(id) ?? throw IllegalArgumentException("invalid CR01 global ID") }
+    }
     func D(id: UInt32): DefId {
         ArenaRequire(id <= defs.count, "invalid CR01 definition ID")
         return if (id == 0) { ARENA_INVALID_ID } else { defIds[Int64(id - 1)] }
@@ -963,7 +969,13 @@ private class WireBodyDecoder {
                 for (child in Groups(base)) { groupOrder.add((child, e)) }
             }
         }
-        if (raw.GetEntryBlock() != 0) { body.SetGroupEntry(g, body.ReadValue(values[raw.GetEntryBlock()]).meta) }
+        if (raw.GetEntryBlock() != 0) {
+            let entryVal = values.get(raw.GetEntryBlock()) ?? throw IllegalArgumentException("invalid CR01 entry block ID")
+            ArenaRequire(ArenaValueTag(entryVal) == ARENA_BLOCK, "CR01 entry block is not a block")
+            let entryBlock = body.ReadValue(entryVal).meta
+            ArenaRequire(body.ReadBlock(entryBlock).group == g, "CR01 entry block outside group")
+            body.SetGroupEntry(g, entryBlock)
+        }
     }
 
     private func CheckPredecessors(wire: UInt32, id: BlockId): Unit {
@@ -1067,7 +1079,10 @@ private class WireBodyDecoder {
         let base = raw.GetBase().getOrThrow()
         let groupIds = Groups(raw)
         dec.VerifyWireAnnotations(base)
-        let groups = groupIds.map({ g => body.ReadValue(values[g]).meta })
+        let groups = groupIds.map({ g =>
+            let val = values.get(g) ?? throw IllegalArgumentException("invalid CR01 owned group ID")
+            body.ReadValue(val).meta
+        })
         var kind = ArenaReadWireOpcode(raw.GetKind(), tag)
         let operands = WireIds(raw.GetOperands())
         if ((kind == ExprKind.INVOKE || kind == ExprKind.TRY_INVOKE) && operands.size >= 2 &&
@@ -1152,7 +1167,8 @@ private class WireBodyDecoder {
                 let decl = raw.GetGenericDecl()
                 [UInt64(dec.OptionalType(raw.GetFuncTy())), UInt64(dec.S(raw.GetIdentifier())), UInt64(dec.S(raw.GetSrcCodeName())),
                     flags, typeList(raw.GetGenericTypeParams()), UInt64(V(raw.GetParamDftValHostParam())),
-                    UInt64(if (decl == 0) { ARENA_INVALID_ID } else { exprs[decl] })]
+                    UInt64(if (decl == 0) { ARENA_INVALID_ID }
+                        else { exprs.get(decl) ?? throw IllegalArgumentException("invalid CR01 lambda generic decl ID") })]
             case 17 =>
                 let raw = PackageFormat_MultiBranch(data, pos)
                 let cases = WireWords(raw.GetCaseValues())

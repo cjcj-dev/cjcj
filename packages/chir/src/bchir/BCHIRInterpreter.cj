@@ -121,8 +121,22 @@ public class BCHIRInterpreter {
                 }
                 let size = sizeValue.GetInt()
                 if (size < 0) {
+                    if (TryDispatchBuiltinException(opCode, pc, ["NegativeArraySizeException"])) {
+                        if (let Some(target) <- pendingExceptionTarget) {
+                            pendingExceptionTarget = None
+                            pc = target
+                            continue
+                        }
+                    }
                     return IException(InterpreterValue.MakeInvalid())
                 }
+                if (size > MAX_STEPS - steps) {
+                    ReportConstEvalException(pc,
+                        "constant evaluation exceeded the limit of ${MAX_STEPS} instructions",
+                        limit: true)
+                    return IException(InterpreterValue.MakeInvalid())
+                }
+                steps += size
                 let items = ArrayList<InterpreterValue>()
                 items.add(InterpreterValue.MakeInt(InterpreterValueKind.IINT64, size))
                 var itemIdx: Int64 = 0
@@ -444,8 +458,6 @@ public class BCHIRInterpreter {
             } else if (opCode == OpCode.RETURN) {
                 let returnValue = if (interpStack.ArgsSize() == 0) { InterpreterValue.MakeUnit() } else { interpStack.ArgsPopIVal() }
                 if (let Some(state) <- interpStack.CtrlPop()) {
-                    // The linker schedules all constant initializers in one run.
-                    if (interpStack.CtrlSize() == 0) { steps = 0 }
                     env.RestoreStackFrameTo(state.envBP)
                     interpStack.ArgsRemoveAfter(state.argStackPtr)
                     interpStack.ArgsPush(returnValue)
@@ -1578,6 +1590,24 @@ private func FloatCastMaxInt(targetKind: TypeKind): Int64 {
     }
 }
 
+@OverflowWrapping
+private func Float64Mod2Pow64(raw: Float64): Int64 {
+    let bits = raw.toBits()
+    let negative = (bits >> 63) != 0u64
+    let exp = Int64((bits >> 52) & 0x7ffu64) - 1023
+    let shift = exp - 52
+    if (shift < 0) {
+        return Int64(raw)
+    }
+    if (shift >= 64) {
+        return 0
+    }
+    let mantissa = (1u64 << 52) | (bits & 0x000f_ffff_ffff_ffffu64)
+    let mag = mantissa << UInt64(shift)
+    let mod64 = if (negative) { 0u64 - mag } else { mag }
+    return BCHIRCellFromUInt64(mod64)
+}
+
 private func FloatCastWrappingInt(raw: Float64, targetKind: TypeKind): Int64 {
     if (raw.isNaN() || raw.isInf()) {
         return 0
@@ -1587,7 +1617,7 @@ private func FloatCastWrappingInt(raw: Float64, targetKind: TypeKind): Int64 {
     } else if (raw >= 0.0 && raw < 18446744073709551616.0) {
         BCHIRCellFromUInt64(UInt64(raw))
     } else {
-        0
+        Float64Mod2Pow64(raw)
     }
     return OverflowChecker.IsTypecastOverflowForInt(truncated, targetKind, OverflowStrategy.WRAPPING).value
 }

@@ -710,6 +710,12 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
                 if (byNameAddr.GetRawValue().isNull()) {
                     return LLVMNullValue()
                 }
+                if (storeByName.Operand(0).TestAttr(Attribute.FOREIGN)) {
+                    if (!irBuilder.GetCGModule().GetCGContext().GetCompileOptions().freestanding &&
+                        !storeByName.Operand(0).TestAttr(Attribute.FAST_NATIVE)) {
+                        AddFnAttr(byNameValue.GetRawValue(), CJ2C_ATTR)
+                    }
+                }
                 return CreateTypedStoreForAddress(irBuilder, byNameValue, byNameAddr,
                     strength: GetMemberStoreStrength(irBuilder, storeByName.Operand(1), path, chirExpr),
                     writeKind: ClassifyMemberWrite(irBuilder, storeByName.Operand(1), path),

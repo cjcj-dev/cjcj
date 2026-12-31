@@ -257,9 +257,12 @@ public class BCHIRLinker {
             if (opCode == OpCode.INVOKE_EXC) {
                 topDef.PushCell(definition.Get(current + 3) + offset)
             }
-        } else if (opCode == OpCode.INTRINSIC1) {
+        } else if (opCode == OpCode.INTRINSIC1 || opCode == OpCode.INTRINSIC1_EXC) {
             topDef.PushCell(definition.Get(current + 1))
             topDef.PushCell(MapOptionalTypeIndex(typeMap, definition.Get(current + 2)))
+            if (opCode == OpCode.INTRINSIC1_EXC) {
+                topDef.PushCell(definition.Get(current + 3) + offset)
+            }
         } else if (opCode == OpCode.SYSCALL) {
             let numberOfArgs = definition.Get(current + 2)
             topDef.PushCell(MapIndex(stringMap, definition.Get(current + 1)))

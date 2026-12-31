@@ -169,6 +169,7 @@ class ArenaCGCFunctionType {
     private let processKinds = ArrayList<ProcessKind>()
     private var directResultSize: Option<Int64> = None
     private let byVal = ArrayList<(UInt32, LLVMTypeRef, UInt64)>()
+    private let alignStacks = ArrayList<(UInt32, UInt64)>()
     private let integers = ArrayList<(UInt32, ArenaCGTypeUse)>()
     private var integerRegs = 6
     private var floatRegs = 8
@@ -234,6 +235,10 @@ class ArenaCGCFunctionType {
         if (target.sysV) {
             integerRegs -= gpr
             floatRegs -= sse
+        }
+        if (target.aarch64 && !target.apple && info.IsDirect() && layout.alignment > 8 &&
+            Homogeneous(layout.valueType).isSome()) {
+            alignStacks.add((index, 8u64))
         }
         processKinds.add(if (info.IsDirect()) { ProcessKind.DIRECT(info[0], layout.size) }
             else { ProcessKind.EXPAND(info, layout.size) })
@@ -513,7 +518,13 @@ class ArenaCGCFunctionType {
             if (size == 0) {
                 // Zero-sized array fields (e.g. VArray<T, $0>) disqualify HFA in AAPCS64,
                 // matching Clang's isHomogeneousAggregate (only empty records are skipped).
-                if (unsafe { LLVMGetTypeKind(field) } == 11) { return None }
+                // Synthetic [0 x <N x i8>] alignment markers from AlignedStructFieldType
+                // use a vector element type and must not disqualify HFA.
+                if (unsafe { LLVMGetTypeKind(field) } == 11) {
+                    let elem = unsafe { LLVMGetElementType(field) }
+                    if (unsafe { LLVMGetTypeKind(elem) } == 13) { continue }
+                    return None
+                }
                 continue
             }
             if (layouts.data.GetOffsetOfElement(raw, i) != total) { return None }
@@ -535,6 +546,7 @@ class ArenaCGCFunctionType {
             if (target.windows) { AddNoAliasAttribute(fn) }
         }
         for ((idx, ty, align) in byVal) { AddByValAttribute(fn, idx, ty, align: align) }
+        for ((idx, align) in alignStacks) { AddAlignStackAttributeAtIndex(fn, idx + 1u32, align) }
         if (let Some(ext) <- target.NarrowScalarExtAttr(ret.kind)) {
             AddRetAttr(fn, ext)
         }
@@ -651,6 +663,26 @@ public func AddAlignAttributeAtIndex(value: LLVMValueRef, idx: UInt32, align: UI
         return
     }
     let attr = unsafe { LLVMCreateEnumAttribute(attrContext, alignKind, align) }
+    if (!unsafe { LLVMIsAFunction(value) }.isNull()) {
+        unsafe { LLVMAddAttributeAtIndex(value, idx, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(value, idx, attr) }
+    }
+}
+
+public func AddAlignStackAttributeAtIndex(value: LLVMValueRef, idx: UInt32, align: UInt64): Unit {
+    if (value.isNull()) {
+        return
+    }
+    let kind = GetAttributeKind("alignstack")
+    if (kind == 0u32) {
+        return
+    }
+    let attrContext = unsafe { LLVMGetTypeContext(LLVMTypeOf(value)) }
+    if (attrContext.isNull()) {
+        return
+    }
+    let attr = unsafe { LLVMCreateEnumAttribute(attrContext, kind, align) }
     if (!unsafe { LLVMIsAFunction(value) }.isNull()) {
         unsafe { LLVMAddAttributeAtIndex(value, idx, attr) }
     } else {

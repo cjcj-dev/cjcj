@@ -363,8 +363,11 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
         let sretType = cgMod.GetArenaCGType(chirFuncTy.GetReturnType()).GetLLVMType()
         AddSRetAttribute(function, sretType)
         AddSRetAttribute(callInst, sretType)
-        let align = if (abi.target.windows) { GetTypeAlignment(cgMod, sretType) }
-            else { GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()) }
+        let align = if (abi.target.windows) {
+            max(GetTypeAlignment(cgMod, sretType), GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
+        } else {
+            GetTypeAlignment(cgMod, chirFuncTy.GetReturnType())
+        }
         AddAlignAttributeAtIndex(function, 1u32, align)
         AddAlignAttributeAtIndex(callInst, 1u32, align)
     } else if (let Some(ext) <- abi.target.NarrowScalarExtAttr(chirFuncTy.GetReturnType().GetTypeKind())) {
@@ -573,8 +576,15 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     }
     if (isSRet) {
         let ret = llvmArgs[0]
+        let sretType = cgMod.GetArenaCGType(retTy).GetLLVMType()
         AddParamAttr(callRet, 0u32, "noalias")
-        AddSRetAttribute(callRet, cgMod.GetArenaCGType(retTy).GetLLVMType())
+        AddSRetAttribute(callRet, sretType)
+        let align = if (target.windows) {
+            max(GetTypeAlignment(cgMod, sretType), GetTypeAlignment(cgMod, retTy))
+        } else {
+            GetTypeAlignment(cgMod, retTy)
+        }
+        AddAlignAttributeAtIndex(callRet, 1u32, align)
         return ret
     }
     return callRet

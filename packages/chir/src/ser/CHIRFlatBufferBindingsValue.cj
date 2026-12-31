@@ -585,8 +585,13 @@ func VerifyValueElemVector(data: Array<UInt8>, verifier: VerifierTemplate, value
     }
     var index = 0u32
     while (index < valueVector.size()) {
-        if (!VerifyValueElem(data, verifier, Some((valueVector.Get(index) as Int64).getOrThrow()), typeVector.Get(index, 0u8))) {
-            return false
+        let kind = typeVector.Get(index, 0u8)
+        if (kind != 0u8) {
+            let elemPos = valueVector.Data() + Int64(index) * 4
+            let rel = verifier.VerifyOffset(elemPos)
+            if (rel == 0 || !VerifyValueElem(data, verifier, Some(elemPos + rel), kind)) {
+                return false
+            }
         }
         index++
     }

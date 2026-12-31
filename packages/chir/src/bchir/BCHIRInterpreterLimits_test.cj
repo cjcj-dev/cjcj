@@ -211,4 +211,73 @@ class BCHIRInterpreterLimitsTest {
             @Expect(match (rb) { case ISuccess(v) => v.GetInt() == 99 case _ => false })
         }
     }
+
+    @TestCase
+    func returnDoesNotResetStepsAllocBudgetNegArrayAndLargeFloatWrapping(): Unit {
+        // 1) OpHasExceptionHandler(GET_EXCEPTION) is false (0-arg op).
+        @Expect(OpHasExceptionHandler(OpCode.GET_EXCEPTION), false)
+
+        // 2) Infinite loop calling a helper function hits MAX_STEPS (RETURN must not reset steps).
+        let loopProg = BCHIR()
+        let lcode = loopProg.GetLinkedByteCode()
+        // Entry at 0: loop calling helper at pc 10
+        lcode.PushOp(OpCode.FRAME); lcode.PushCell(0)    // 0..1
+        lcode.PushOp(OpCode.FUNC); lcode.PushCell(10)    // 2..3
+        lcode.PushOp(OpCode.APPLY); lcode.PushCell(1)    // 4..5 (callee only -> 1 arg slot? args=1)
+        lcode.PushOp(OpCode.DROP)                        // 6
+        lcode.PushOp(OpCode.JUMP); lcode.PushCell(2)     // 7..8
+        lcode.PushOp(OpCode.EXIT)                        // 9
+        // Helper at 10: returns unit
+        lcode.PushOp(OpCode.UNIT)                        // 10
+        lcode.PushOp(OpCode.RETURN)                      // 11
+        let dLoop = DiagnosticEngine(); dLoop.SetSourceManager(SourceManager()); dLoop.DisableDiagnose()
+        let rLoop = BCHIRInterpreter(loopProg, dLoop).Run()
+        @Expect(match (rLoop) { case IException(_) => true case _ => false }, true)
+        @Expect(dLoop.GetStoredDiags().size > 0, true)
+
+        // 3) ALLOCATE_RAW_ARRAY rejects oversized allocation (> MAX_STEPS) without OOM/hang.
+        let bigArr = BCHIR()
+        let acode = bigArr.GetLinkedByteCode()
+        acode.PushOp(OpCode.FRAME); acode.PushCell(0)
+        acode.PushOp(OpCode.INT64); acode.Push8Bytes(2_000_000_000)
+        acode.PushOp(OpCode.ALLOCATE_RAW_ARRAY)
+        acode.PushOp(OpCode.EXIT)
+        let dArr = DiagnosticEngine(); dArr.SetSourceManager(SourceManager()); dArr.DisableDiagnose()
+        let rArr = BCHIRInterpreter(bigArr, dArr).Run()
+        @Expect(match (rArr) { case IException(_) => true case _ => false }, true)
+        @Expect(dArr.GetStoredDiags().size > 0, true)
+
+        // 4) ALLOCATE_RAW_ARRAY_EXC with size < 0 dispatches NegativeArraySizeException to handler.
+        let negArr = BCHIR()
+        let negInfo = BCHIRClassInfo()
+        negInfo.mangledName = "_CNat26NegativeArraySizeExceptionE"
+        negArr.AddClass(11, negInfo)
+        let ncode = negArr.GetLinkedByteCode()
+        ncode.PushOp(OpCode.FRAME); ncode.PushCell(0)    // 0..1
+        ncode.PushOp(OpCode.INT64); ncode.Push8Bytes(-5) // 2..4
+        ncode.PushOp(OpCode.ALLOCATE_RAW_ARRAY_EXC); ncode.PushCell(8) // 5..6
+        ncode.PushOp(OpCode.ABORT)                       // 7
+        ncode.PushOp(OpCode.INT64); ncode.Push8Bytes(77) // 8..10
+        ncode.PushOp(OpCode.EXIT)                        // 11
+        let dNeg = DiagnosticEngine(); dNeg.SetSourceManager(SourceManager()); dNeg.DisableDiagnose()
+        let rNeg = BCHIRInterpreter(negArr, dNeg).Run()
+        @Expect(dNeg.GetStoredDiags().isEmpty(), true)
+        @Expect(match (rNeg) { case ISuccess(v) => v.GetInt() == 77 case _ => false }, true)
+
+        // 5) Wrapping float-to-int wraps finite values >= 2^64 modulo 2^w instead of returning 0.
+        // 2^64 + 4096 = 18446744073709555712.0 -> mod 2^64 = 4096 -> Int64 = 4096.
+        let fp = BCHIR()
+        let fcode = fp.GetLinkedByteCode()
+        fcode.PushOp(OpCode.FRAME); fcode.PushCell(0)
+        fcode.PushOp(OpCode.FLOAT64); fcode.Push8Bytes(BCHIRCellFromUInt64(18446744073709555712.0.toBits()))
+        fcode.PushOp(OpCode.TYPECAST)
+        fcode.PushCell(TypeKindIndex(TypeKind.TYPE_FLOAT64))
+        fcode.PushCell(TypeKindIndex(TypeKind.TYPE_INT64))
+        fcode.PushCell(2) // WRAPPING
+        fcode.PushOp(OpCode.EXIT)
+        let df = DiagnosticEngine(); df.SetSourceManager(SourceManager()); df.DisableDiagnose()
+        let rf = BCHIRInterpreter(fp, df).Run()
+        @Expect(df.GetStoredDiags().isEmpty(), true)
+        @Expect(match (rf) { case ISuccess(v) => v.GetInt() == 4096 case _ => false }, true)
+    }
 }

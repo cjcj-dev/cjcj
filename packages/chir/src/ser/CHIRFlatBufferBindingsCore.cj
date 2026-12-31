@@ -340,6 +340,12 @@ class PackageFormat_MatchCaseId <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
     }
+
+    func Verify(verifier: VerifierTemplate): Bool {
+        return VerifyTableStart(verifier) &&
+            VerifyField<Int64>(verifier, CHIRFB_MATCH_CASE_ID_VT_ID, 8) &&
+            verifier.EndTable()
+    }
 }
 
 // PackageFormat_generated.h:3601-3614. EnumCaseIndex verifier.
@@ -885,6 +891,7 @@ func VerifyAnnotation(data: Array<UInt8>, verifier: VerifierTemplate, obj: Optio
         case 11u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_VirMethodOffset(data, tablePos).Verify(active)})
         case 12u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_WrappedRawMethod(data, tablePos).Verify(active)})
         case 13u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_OverrideSrcFuncType(data, tablePos).Verify(active)})
+        case 14u8 => verifier.VerifyTable(obj, {tablePos: Int64, active: VerifierTemplate => PackageFormat_MatchCaseId(data, tablePos).Verify(active)})
         case _ => true
     }
 }
@@ -903,8 +910,13 @@ func VerifyAnnotationVector(data: Array<UInt8>, verifier: VerifierTemplate, valu
     }
     var index = 0u32
     while (index < valueVector.size()) {
-        if (!VerifyAnnotation(data, verifier, Some((valueVector.Get(index) as Int64).getOrThrow()), typeVector.Get(index, 0u8))) {
-            return false
+        let kind = typeVector.Get(index, 0u8)
+        if (kind != 0u8) {
+            let elemPos = valueVector.Data() + Int64(index) * 4
+            let rel = verifier.VerifyOffset(elemPos)
+            if (rel == 0 || !VerifyAnnotation(data, verifier, Some(elemPos + rel), kind)) {
+                return false
+            }
         }
         index++
     }
@@ -939,8 +951,13 @@ func VerifyTypeElemVector(data: Array<UInt8>, verifier: VerifierTemplate, values
     }
     var index = 0u32
     while (index < valueVector.size()) {
-        if (!VerifyTypeElem(data, verifier, Some((valueVector.Get(index) as Int64).getOrThrow()), typeVector.Get(index, 0u8))) {
-            return false
+        let kind = typeVector.Get(index, 0u8)
+        if (kind != 0u8) {
+            let elemPos = valueVector.Data() + Int64(index) * 4
+            let rel = verifier.VerifyOffset(elemPos)
+            if (rel == 0 || !VerifyTypeElem(data, verifier, Some(elemPos + rel), kind)) {
+                return false
+            }
         }
         index++
     }
@@ -973,8 +990,13 @@ func VerifyCustomTypeDefElemVector(data: Array<UInt8>, verifier: VerifierTemplat
     }
     var index = 0u32
     while (index < valueVector.size()) {
-        if (!VerifyCustomTypeDefElem(data, verifier, Some((valueVector.Get(index) as Int64).getOrThrow()), typeVector.Get(index, 0u8))) {
-            return false
+        let kind = typeVector.Get(index, 0u8)
+        if (kind != 0u8) {
+            let elemPos = valueVector.Data() + Int64(index) * 4
+            let rel = verifier.VerifyOffset(elemPos)
+            if (rel == 0 || !VerifyCustomTypeDefElem(data, verifier, Some(elemPos + rel), kind)) {
+                return false
+            }
         }
         index++
     }

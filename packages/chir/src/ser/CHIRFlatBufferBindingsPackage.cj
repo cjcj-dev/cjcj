@@ -76,7 +76,7 @@ class PackageFormat_CHIRPackage <: Table {
 
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
-            VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_NAME) &&
+            VerifyOffsetRequired(verifier, CHIRFB_CHIR_PACKAGE_VT_NAME) &&
             verifier.VerifyString(GetPointer(CHIRFB_CHIR_PACKAGE_VT_NAME)) &&
             VerifyOffset(verifier, CHIRFB_CHIR_PACKAGE_VT_PATH) &&
             verifier.VerifyString(GetPointer(CHIRFB_CHIR_PACKAGE_VT_PATH)) &&

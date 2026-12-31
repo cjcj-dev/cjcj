@@ -491,7 +491,8 @@ extend IRBuilder2 {
 
     private func NeedsAArch64GlobalStructTag(): Bool {
         let target = GetCGContext().GetCompileOptions().target
-        return target.arch == ArchType.AARCH64 && target.env != EnvironmentType.ANDROID
+        return (target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64) &&
+            target.env != EnvironmentType.ANDROID
     }
 
     private func TagAArch64GlobalStructPtr(value: LLVMValueRef, owner: LLVMValueRef): LLVMValueRef {

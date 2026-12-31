@@ -822,15 +822,32 @@ extend IRBuilder2 {
     public func CreateVArrayStore(cgValue: CGValue, place: LLVMValueRef): Unit {
         var basePtr = unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }
         var isBaseObjStruct = true
-        if (!unsafe { LLVMIsAGetElementPtrInst(place) }.isNull()) {
-            var operand = unsafe { LLVMGetOperand(place, 0u32) }
-            while (!unsafe { LLVMIsAGetElementPtrInst(operand) }.isNull()) {
-                operand = unsafe { LLVMGetOperand(operand, 0u32) }
+        if (let Some(tracked) <- GetTrackedManagedBase(place)) {
+            basePtr = tracked
+            isBaseObjStruct = false
+        } else {
+            var operand = place
+            while (!operand.isNull()) {
+                if (!unsafe { LLVMIsAGetElementPtrInst(operand) }.isNull()) {
+                    operand = unsafe { LLVMGetOperand(operand, 0u32) }
+                    if (let Some(tracked) <- GetTrackedManagedBase(operand)) {
+                        basePtr = tracked
+                        isBaseObjStruct = false
+                        break
+                    }
+                    continue
+                }
                 if (!unsafe { LLVMIsABitCastInst(operand) }.isNull()) {
                     basePtr = unsafe { LLVMGetOperand(operand, 0u32) }
-                    isBaseObjStruct = false
+                    isBaseObjStruct = (GetPointerAddressSpace(basePtr) ?? 0u32) != 1u32
                     break
                 }
+                if ((GetPointerAddressSpace(operand) ?? 0u32) == 1u32 &&
+                    !IsPlainLocalReferenceAddress(operand) && !IsStackPlainOwner(operand)) {
+                    basePtr = operand
+                    isBaseObjStruct = false
+                }
+                break
             }
         }
         // A VArray element slot is never a Reference._value referent.

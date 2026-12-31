@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{Attribute, ChirArenaPackage, ConstSlot, INVALID_LOCATION}
-import cjcj::option.{ArchType, GlobalOptions, OSType, OutputMode, TripleInfo}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, OutputMode, TripleInfo, Vendor}
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -330,6 +330,58 @@ class Wave2CodeGenTest {
             let ir = EmitAndVerify(mod)
             @Expect(ir.contains(CJ2C_ATTR), false)
             @Expect(ir.contains("fast_c_fn"), true)
+        } finally { mod.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
+    func iosTripleAArch64DataLayoutAndOverAlignedHfaPreserved(): Unit {
+        // 1) iOS target triple must not collapse to arm64-apple-macosx12.0.0.
+        let ios = TripleInfo()
+        ios.vendor = Vendor.APPLE
+        ios.arch = ArchType.ARM64
+        ios.os = OSType.IOS
+        ios.apiLevel = "17"
+        let iosTriple = CGModule.GetTargetTripleString(ios)
+        @Expect(iosTriple.contains("ios17"), true)
+        @Expect(iosTriple.contains("macosx"), false)
+
+        // 2) AArch64 Linux DataLayout uses AArch64 ELF layout (i8:8:32-i16:16:32, no f80).
+        let armLinux = TripleInfo()
+        armLinux.arch = ArchType.AARCH64
+        armLinux.os = OSType.LINUX
+        armLinux.env = EnvironmentType.GNU
+        let armDl = CGModule.GetDataLayoutString(armLinux)
+        @Expect(armDl.contains("i8:8:32-i16:16:32"), true)
+        @Expect(armDl.contains("f80"), false)
+
+        // 3) Over-aligned @C[align: 16] 4-float HFA struct still classifies as [4 x float] with alignstack(8) on AArch64 Linux,
+        // and a nested wrapper around it (which carries synthetic [0 x <16 x i8>] alignment marker) remains an HFA too.
+        let f = Wave2CodeGenFixture()
+        let c = f.c
+        let f32 = c.GetFloat32Ty()
+        let hfaDef = c.CreateStructDef(f.pkg.name, "AlignedHfa4")
+        var hfaRow = hfaDef.row
+        hfaRow.isCStruct = true
+        hfaRow.hasAlignment = true
+        hfaRow.alignment = 16
+        f.pkg.typeArena.SetDefinition(hfaDef.id, hfaRow)
+        f.pkg.definitions.add(hfaDef.id)
+        let hfaTy = c.GetStructTy(hfaDef, ArrayList<ArenaTypeRef>())
+        hfaDef.SetType(hfaTy)
+        for (idx in 0..4) {
+            hfaDef.AddField("f${idx}", f32)
+        }
+        let wrapTy = f.CStruct("WrapAlignedHfa4", [hfaTy])
+
+        let fnSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([hfaTy, wrapTy]), c.GetUnitTy(), isCFunc: true)
+        let fn = c.CreateFunction(fnSig, "take_hfa16", srcCodeIdentifier: "take_hfa16", packageName: f.pkg.name)
+        fn.EnableAttr(Attribute.FOREIGN)
+        let mod = f.Module(ArchType.AARCH64, OSType.LINUX)
+        try {
+            let _ = mod.GetArenaLLVMDeclarations().TryDeclareFunction(fn.id).getOrThrow()
+            let ir = EmitAndVerify(mod)
+            @Expect(ir.contains("[4 x float] alignstack(8)"), true)
+            @Expect(ir.contains("byval("), false)
         } finally { mod.GetCGContext().GetCGPkgContext().Clear() }
     }
 }

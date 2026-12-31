@@ -1234,10 +1234,11 @@ public class CGModule {
     }
 
     public static func GetDataLayoutString(target: TripleInfo, isLTO!: Bool = false): String {
+        let _ = isLTO
         if (target.IsMacOS() && (target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64)) {
             return "e-m:o-i64:64-i128:128-n32:64-S128"
         }
-        if (isLTO && target.IsMacOS() && target.arch == ArchType.X86_64) {
+        if (target.IsMacOS() && target.arch == ArchType.X86_64) {
             return "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
         }
         if (target.arch == ArchType.ARM32) {
@@ -1250,12 +1251,18 @@ public class CGModule {
         if (target.IsMinGW()) {
             return "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
         }
+        if (target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64) {
+            return "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        }
         return "e-m:e-i64:64-i128:128-f80:128-n8:16:32:64-S128"
     }
 
     public static func GetTargetTripleString(target: TripleInfo): String {
+        if (target.os == OSType.IOS) {
+            return target.GetEffectiveTripleString()
+        }
         if (target.IsMacOS()) {
-            if (target.arch == ArchType.AARCH64) {
+            if (target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64) {
                 return "arm64-apple-macosx12.0.0"
             }
             return target.ArchToString() + "-apple-macosx12.0.0"

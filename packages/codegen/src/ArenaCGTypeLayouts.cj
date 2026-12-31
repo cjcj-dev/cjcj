@@ -1144,7 +1144,7 @@ func PrimitiveLLVMLayout(llvmCtx: LLVMContextHandle, archType: ArchType, kind: T
         case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 =>
             generated = unsafe { LLVMInt64TypeInContext(context) }
         case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-            if (archType == ArchType.X86_64 || archType == ArchType.AARCH64) {
+            if (archType == ArchType.X86_64 || archType == ArchType.AARCH64 || archType == ArchType.ARM64) {
                 generated = unsafe { LLVMInt64TypeInContext(context) }
             } else if ((archType == ArchType.ARM32 || archType == ArchType.WASM32)) {
                 generated = unsafe { LLVMInt32TypeInContext(context) }

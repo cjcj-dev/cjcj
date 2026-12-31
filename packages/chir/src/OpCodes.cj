@@ -338,7 +338,7 @@ public func OpHasExceptionHandler(opCode: OpCode): Bool {
             OpCode.BIN_ADD_EXC | OpCode.BIN_SUB_EXC | OpCode.BIN_MUL_EXC | OpCode.BIN_DIV_EXC |
             OpCode.BIN_MOD_EXC | OpCode.BIN_EXP_EXC | OpCode.BIN_LSHIFT_EXC | OpCode.BIN_RSHIFT_EXC |
             OpCode.INVOKE_EXC | OpCode.TYPECAST_EXC | OpCode.APPLY_EXC | OpCode.RAISE_EXC |
-            OpCode.GET_EXCEPTION | OpCode.INTRINSIC0_EXC | OpCode.INTRINSIC1_EXC | OpCode.INTRINSIC2_EXC |
+            OpCode.INTRINSIC0_EXC | OpCode.INTRINSIC1_EXC | OpCode.INTRINSIC2_EXC |
             OpCode.SPAWN_EXC => true
         case _ => false
     }
