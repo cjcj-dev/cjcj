@@ -2975,3 +2975,78 @@ test('sccache action exports CJPM_CJC_WRAPPER directly and package tests strip C
   for (const argv of packageTestCommands('all', '/reports', '/target'))
     assert.ok(!argv.includes('--opt-level'), 'cjpm test rejects --opt-level at the pinned cjcj-tools');
 });
+
+test('Release reuses only full Prepare stage 2 uploads stamped for the target sources', () => {
+  const inputs = {mode: 'verify', bootstrap: 'full', prepareRunId: '100', version: '0.0.8'};
+  const native = computeReleasePlan(inputs).prepare_artifacts;
+  const fingerprint = sha => (sha === SHA_C ? '0' : '1').repeat(64);
+  const stage2 = CI_SDK_PLATFORMS.map(p => 'prepare-stage2-' + p);
+  const pinsText = JSON.stringify(loadPins());
+  function resolve({overrides = {}, prep = {}, uploads = stage2, stamp = fingerprint(SHA_A),
+    full = 'success', upload = 'success', result = 'success', hash = fingerprint} = {}) {
+    const jobs = ['x64', 'arm64'].map(arch => ({name: 'bootstrap-' + arch, conclusion: result, steps: [
+      {name: 'Select the full bootstrap compiler', conclusion: full},
+      {name: 'Stage 2 source_fingerprint=' + stamp, conclusion: upload},
+    ]}));
+    const gh = fakeGh({
+      runs: {100: {...prepareRun(SHA_A), display_title: 'Prepare', status: 'completed',
+        event: 'workflow_dispatch', head_repository: {full_name: OWNER}, ...prep}},
+      artifacts: {100: [...native, ...uploads, 'ci-sdk-linux-x64', 'ci-sdk-linux-aarch64']},
+      jobs: {100: jobs}, pins: {[SHA_A]: pinsText},
+      lists: {'prepare.yml': [[100, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare']],
+        'ci.yml': [[42, SHA_A, 'success', 'push', CI_PATH, 'CI']]},
+    });
+    return resolveReleasePlan({...inputs, ...overrides}, {repo: OWNER, sha: SHA_B, pinsText, gh, fingerprint: hash});
+  }
+  for (const overrides of [{}, {prepareRunId: 'auto'}, {mode: 'publish-release'}]) {
+    const plan = resolve({overrides});
+    assert.equal(plan.run_stage2, false);
+    assert.deepEqual(plan.prepare_stage2, CI_SDK_PLATFORMS);
+    assert.deepEqual(plan.stage2_matrix.include, []);
+    assert.equal(plan.linux_sdk_artifact, 'prepare-stage2-linux-x64');
+    assert.equal(plan.linux_sdk_run_id, '100');
+    assert.equal(plan.cross_stage2_artifact_prefix, 'prepare-stage2-');
+    assert.equal(plan.cross_stage2_run_id, '100');
+    assert.equal(plan.cross_needs_core, false);
+    for (const name of stage2) assert.ok(plan.required_artifacts['100'].includes(name));
+    if (overrides.mode) assert.equal(plan.ci_run_id, '42');
+  }
+  const partial = resolve({uploads: stage2.slice(0, 1)});
+  assert.deepEqual(partial.stage2_matrix.include.map(row => row.platform), ['linux-aarch64']);
+  assert.equal(partial.cross_stage2_run_id, '100');
+  for (const bad of [
+    {uploads: []}, {stamp: 'f'.repeat(64)}, {upload: 'skipped'}, {result: 'failure'}, {full: 'skipped'},
+    {prep: {head_sha: SHA_C}}, {prep: {head_branch: 'topic'}}, {prep: {display_title: 'Prepare [override: runtime=x]'}},
+    {prep: {event: 'pull_request'}}, {prep: {head_repository: undefined}},
+    {prep: {status: 'in_progress'}}, {hash: () => { throw Error('missing Git tree'); }},
+  ]) {
+    const plan = resolve(bad);
+    assert.deepEqual(plan.prepare_stage2, []);
+    assert.deepEqual(plan.stage2_matrix.include.map(row => row.platform), CI_SDK_PLATFORMS, JSON.stringify(bad));
+    assert.equal(plan.cross_stage2_run_id, '');
+  }
+  const overrides = {resume: 'stage2=100'};
+  const resumed = resolve({overrides});
+  assert.equal(resumed.core_input_artifact_prefix, 'prepare-stage2-');
+  assert.equal(resumed.core_input_run_id, '100');
+  assert.throws(() => resolve({overrides, stamp: '0'.repeat(64)}), /resume.stage2/);
+});
+
+test('Prepare uploads stage 2 once with Release refs and fingerprint metadata for each Linux lane', () => {
+  const prepare = workflow('prepare').jobs;
+  assert.equal(prepare.plan.outputs.source_fingerprint, '${{ steps.source.outputs.source_fingerprint }}');
+  for (const arch of ['x64', 'arm64']) {
+    const {steps} = prepare['bootstrap-' + arch];
+    const uploads = steps.filter(s => s.with?.path === 'stage2.tar' && s.uses?.startsWith('actions/upload-artifact'));
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].name, 'Stage 2 source_fingerprint=${{ needs.plan.outputs.source_fingerprint }}');
+    assert.equal(uploads[0].with.name, 'prepare-stage2-${{ env.PLATFORM }}');
+    assert.match(steps.find(s => s.name === 'Archive the stage 2 SDK').run, /cp .*\{llvm,runtime\}\.ref .*stage2/);
+    assert.match(steps.find(s => s.id === 'stage2_cache').with.key, /^stage2-v2-/);
+  }
+  const jobs = workflow('release').jobs;
+  for (const job of ['host-sdk-linux-x64', 'host-sdk-linux-aarch64', 'host-sdk-windows-x64', 'host-sdk-core-darwin']) {
+    assert.match(jobs[job].with.sdk_artifact, /prepare_stage2.*prepare-stage2-/);
+    assert.match(jobs[job].with.sdk_run_id, /prepare_stage2.*prepare_run_id/);
+  }
+});

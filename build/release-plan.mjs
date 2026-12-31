@@ -3,15 +3,13 @@
  * Release planner: turns the release.yml dispatch inputs (mode, prepare_run_id,
  * platforms, resume) into job matrices, artifact sources and the publish gate.
  *
- * Fail-closed publish invariant: every `publish-*` mode rejects any shortcut
- * (platform subset, incremental build, any resume pointer) and requires a green
- * ci.yml run for the exact commit being released.
- *
- * promote_run_id is the one zero-build publish path: it republishes the pkg-* artifacts of a green
- * all-platform Release run, whose own package and smoke-darwin-{arm64,x64} jobs replace the CI attestation.
+ * Publishing builds every platform against a green CI attestation or promotes
+ * the verified packages of a complete, smoke-tested Release with matching sources.
  */
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs, runCapture } from './common.mjs';
+import { releaseProvenance, verifyReleaseProvenance } from './ci/release-provenance.mjs';
+import { sameSource, sourceFingerprint } from './lib/source-fingerprint.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
 import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS, NATIVE_HOSTS, RELEASE_SEEDS, packageRunner } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
@@ -188,12 +186,20 @@ export function computeReleasePlan(rawInputs = {}) {
       ? [...new Set((rawInputs.prepareCiSdks ?? []).filter((p) => CI_SDK_PLATFORMS.includes(p) && coreSeedPlatforms.has(p)))].sort()
       : [];
   const prepareCiSdkSet = new Set(prepareCiSdks);
+  const prepareStage2 = new Set(bootstrapMode === 'full' && !resumed
+    ? CI_SDK_PLATFORMS.filter(p => rawInputs.prepareStage2?.includes(p) &&
+        (coreSeedPlatforms.has(p) || crossBuilds.some(build => build.host === p)))
+    : []);
 
-  let crossStage2ArtifactPrefix = crossFromCore ? 'host-sdk-core-' : 'stage2-sdk-';
+  const stage2Prefix = reuse.stage2 === prepareRunId ? 'prepare-stage2-' : 'stage2-sdk-';
+  let crossStage2ArtifactPrefix = crossFromCore ? 'host-sdk-core-' : stage2Prefix;
   let crossStage2RunId = '';
   if (crossBuilds.length > 0) {
-    if (reuse.stage2) {
-      crossStage2ArtifactPrefix = 'stage2-sdk-';
+    if (crossBuilds.every(({ host }) => prepareStage2.has(host))) {
+      crossStage2ArtifactPrefix = 'prepare-stage2-';
+      crossStage2RunId = prepareRunId;
+    } else if (reuse.stage2) {
+      crossStage2ArtifactPrefix = stage2Prefix;
       crossStage2RunId = reuse.stage2;
     } else if (reuse.core) {
       crossStage2ArtifactPrefix = 'host-sdk-core-';
@@ -209,9 +215,10 @@ export function computeReleasePlan(rawInputs = {}) {
   if (needsLinuxSdk) {
     if (fast) linuxSdk = ['host-sdk-linux-x64', seedRunId];
     else if (incrementalCiSdks.includes('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', incrementalCiRunId];
-    else if (reuse.stage2) linuxSdk = ['stage2-sdk-linux-x64', reuse.stage2];
+    else if (reuse.stage2) linuxSdk = [stage2Prefix + 'linux-x64', reuse.stage2];
     else if (reuse.core) linuxSdk = ['host-sdk-core-linux-x64', reuse.core];
     else if (seeded) linuxSdk = [`${seedArtifactPrefix}linux-x64`, seedRunId];
+    else if (prepareStage2.has('linux-x64')) linuxSdk = ['prepare-stage2-linux-x64', prepareRunId];
     else if (prepareCiSdkSet.has('linux-x64')) linuxSdk = ['ci-sdk-linux-x64', prepareRunId];
     else linuxSdk = ['stage2-sdk-linux-x64', ''];
   }
@@ -227,7 +234,7 @@ export function computeReleasePlan(rawInputs = {}) {
       for (const host of coreHosts) {
         if (bootstrapMode === 'incremental') {
           if (!incrementalCiSdks.includes(host.seed_platform)) stage2HostNames.add(host.seed_platform);
-        } else if (!prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
+        } else if (!prepareStage2.has(host.seed_platform) && !prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
       }
     }
     if (linuxSdkArtifact === 'stage2-sdk-linux-x64' && !linuxSdkRunId) stage2HostNames.add('linux-x64');
@@ -353,10 +360,12 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const coreInputArtifactPrefix = incrementalBootstrap ? 'ci-sdk-' : fast ? 'host-sdk-' : seeded ? seedArtifactPrefix : 'stage2-sdk-';
+  const coreInputArtifactPrefix = incrementalBootstrap ? 'ci-sdk-' : fast ? 'host-sdk-' : seeded ? seedArtifactPrefix : stage2Prefix;
   const coreInputRunId = incrementalBootstrap ? incrementalCiRunId : fast || seeded ? seedRunId : reuse.stage2 || '';
   const usedPrepareCiSdks = new Set();
+  for (const platform of prepareStage2) requirePrepare(`prepare-stage2-${platform}`, 'stage 2');
   for (const host of coreHosts) {
+    if (prepareStage2.has(host.seed_platform)) continue;
     if (prepareCiSdkSet.has(host.seed_platform)) {
       usedPrepareCiSdks.add(host.seed_platform);
       requirePrepare(`ci-sdk-${host.seed_platform}`, `host-sdk-core(${host.platform})`);
@@ -423,6 +432,7 @@ export function computeReleasePlan(rawInputs = {}) {
     promote_run_id: '',
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
+    prepare_stage2: [...prepareStage2],
     prepare_ci_sdks: [...usedPrepareCiSdks].sort(),
     prepare_host_cores: [...prepareHostCores],
     ci_run_id: incrementalCiRunId || resume.ci || '',
@@ -510,22 +520,10 @@ function promotePlan(mode, promoteRunId) {
   };
 }
 
-// Run-name tags of builds that publish modes forbid ([override: ...] is allowed there too).
-const SHORTCUT_RUN_RE = /\[(?:fast\]|resume:|subset:)/;
-
-/**
- * Throws unless `runId` is a completed, successful release.yml run in which every package job this
- * checkout plans for a full release, and smoke-darwin-{arm64,x64} (or legacy smoke-darwin), succeeded,
- * and which still holds every pkg-* artifact those jobs upload. Artifact contents are not checked here:
- * a run older than an asset, such as the wasm stdx zip in pkg-linux-x64-wasm, is rejected by
- * verifiedReleaseAssets before publish tags anything.
- */
-function assertPromotableRun({ repo, runId, mode, api }) {
+// The final publish step also verifies the versioned asset set and checksums.
+function assertPromotableRun({ repo, runId, mode, sha, version, api }) {
   const fail = (reason) => { throw Error(`promote_run_id run ${runId} ${reason}`); };
-  const run = assertWorkflowRun({ repo, runId, workflow: 'release', label: 'promote_run_id', ...api });
-  if (run.status !== 'completed') fail(`status is '${run.status}', expected 'completed'`);
-  if (SHORTCUT_RUN_RE.test(run.display_title ?? '')) fail(`is not a clean all-platform build: '${run.display_title.trim()}'`);
-
+  const run = verifyReleaseProvenance({ repo, runId, sha, version, ...api });
   const full = computeReleasePlan({ mode, bootstrap: 'full' });
   const nonDarwinPackages = {
     'package-windows-native': full.package_windows_native_matrix.include,
@@ -558,19 +556,31 @@ function assertPromotableRun({ repo, runId, mode, api }) {
     for (const [id, rows] of Object.entries(nonDarwinPackages)) checkJobs(id, rows.length);
   }
   for (const [id, rows] of Object.entries(darwinPackages)) checkJobs(id, rows.length);
-  const legacySmokeDarwin = matchingJobs('smoke-darwin');
-  const splitSmokeDarwinCount = matchingJobs('smoke-darwin-arm64').length + matchingJobs('smoke-darwin-x64').length;
-  if (legacySmokeDarwin.length > 0 && splitSmokeDarwinCount === 0) {
-    checkJobs('smoke-darwin', 1);
-  } else {
-    if (legacySmokeDarwin.length > 0) checkJobs('smoke-darwin', 0);
-    checkJobs('smoke-darwin-arm64', 1);
-    checkJobs('smoke-darwin-x64', 1);
+  // Linux and Windows execute --verify-relocated inside each packaging job.
+  // A green job with a skipped smoke step is not evidence of a smoke test.
+  for (const id of ['linux-x64', 'linux-aarch64', 'windows-x64']) {
+    const smoke = 'smoke-' + id;
+    if (matchingJobs(smoke).length) checkJobs(smoke, 1);
+    else {
+      const family = id === 'windows-x64' ? 'package-windows-native' : 'package-' + id;
+      const rows = legacyNonDarwin.length ? legacyNonDarwin : matchingJobs(family);
+      if (!rows.every(job => stepOk(job, 'Package and test relocated SDK'))) fail(`missing successful ${smoke} verification`);
+    }
+  }
+  checkJobs('smoke-darwin', 0);
+  for (const arch of ['arm64', 'x64']) {
+    const id = 'smoke-darwin-' + arch;
+    checkJobs(id, 1);
+    if (!stepOk(matchingJobs(id)[0], `Test the darwin-${arch} SDK`)) fail(`missing successful ${id} verification`);
   }
 
   const available = listRunArtifacts({ repo, runId, ...api });
-  const missing = Object.values(packages).flat().map((row) => `pkg-${row.archiveKey}`).filter((name) => !available.has(name));
+  const expected = new Set(Object.values(packages).flat().map(row => `pkg-${row.archiveKey}`));
+  const missing = [...expected].filter(name => !available.has(name));
   if (missing.length) fail(`is missing non-expired artifacts: ${missing.join(', ')}`);
+  // publish merges every pkg-* download into one directory.
+  for (const name of available)
+    if (name.startsWith('pkg-') && !expected.has(name)) fail(`has unexpected package artifact: ${name}`);
   return run;
 }
 
@@ -583,6 +593,22 @@ const prepareSdkJob = (jobs, platform) =>
 const fullPrepareBootstrap = (jobs, platform) =>
   stepOk(successfulJob(jobs, `bootstrap-${prepareArch(platform)}`), 'Select the full bootstrap compiler') ||
   stepOk(prepareSdkJob(jobs, platform), 'Build stage 2');
+
+// Only full bootstraps carry a freshly built compiler. Seed jobs upload the
+// same tar name for their internal shards, but that compiler can be older.
+function verifiedPrepareStage2({ repo, prepInfo, sha, fingerprint, jobs, artifacts }) {
+  if (prepInfo.event !== 'workflow_dispatch' || prepInfo.head_repository?.full_name !== repo ||
+      prepInfo.status !== 'completed' || prepInfo.display_title !== 'Prepare' ||
+      !sameSource(sha, prepInfo.head_sha, fingerprint)) return [];
+  const expected = fingerprint(sha);
+  if (!/^[a-f0-9]{64}$/.test(expected)) return [];
+  return CI_SDK_PLATFORMS.filter(platform => {
+    const job = successfulJob(jobs, `bootstrap-${prepareArch(platform)}`);
+    return artifacts.has(`prepare-stage2-${platform}`) &&
+      stepOk(job, 'Select the full bootstrap compiler') &&
+      stepOk(job, `Stage 2 source_fingerprint=${expected}`);
+  });
+}
 
 /**
  * Pure gate: which Prepare ci-sdk-<platform> artifacts a full-mode Release may reuse instead of
@@ -617,13 +643,13 @@ export function prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs, sameTree = f
  * attestation (mandatory in publish modes, validated when resumed), workflow
  * identity of every resume pointer and presence of every required artifact.
  */
-export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, gh, log = () => {} } = {}) {
+export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, gh, fingerprint = sourceFingerprint, log = () => {} } = {}) {
   if (!repo) throw Error('GITHUB_REPOSITORY or --repo is required for API validation');
-  const api = gh ? { gh } : {};
+  const api = { gh, fingerprint };
   const explicitSeed = Boolean(inputs.seedRunId);
   let plan = computeReleasePlan(inputs);
   if (plan.promote_run_id) {
-    const run = assertPromotableRun({ repo, runId: plan.promote_run_id, mode: plan.mode, api });
+    const run = assertPromotableRun({ repo, runId: plan.promote_run_id, mode: plan.mode, sha, version: inputs.version, api });
     log(`promote_run_id=${plan.promote_run_id} built from ${run.head_sha}`);
     if (run.head_sha !== sha) log(`::warning::the release tag will point at ${sha}, but the promoted packages were built from ${run.head_sha}`);
     return { ...plan, promote_verified: true };
@@ -681,6 +707,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
       repo,
       sha,
       requested: requestedCi,
+      requiredArtifacts: plan.incremental_ci_sdks.map(platform => `ci-sdk-${platform}`),
       requirePush: true,
       ...api,
     });
@@ -703,24 +730,42 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   // A same-commit, same-version Prepare core can supply Release extras and cross builds.
   // Older Prepare runs can still supply their packaged CI SDK as a bootstrap input.
   const checkCore = !plan.publish_allowed && !plan.incremental && !explicitSeed && inputs.version;
-  if ((checkCore || plan.bootstrap_mode === 'full') && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
+  const resumePrepare = plan.stage2_run_id === plan.prepare_run_id;
+  const checkBootstrap = (checkCore || plan.bootstrap_mode === 'full') &&
+    !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha;
+  if (resumePrepare || checkBootstrap) {
     try {
       const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
-      const eligible = prepInfo.conclusion === 'success' && prepInfo.head_branch === 'master' && !isOverrideRun(prepInfo);
+      const eligible = prepInfo.path === '.github/workflows/prepare.yml' && prepInfo.conclusion === 'success' &&
+        prepInfo.head_branch === 'master' && !isOverrideRun(prepInfo);
       if (eligible) {
         const artifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
         const jobs = listRunJobs({ repo, runId: plan.prepare_run_id, ...api });
         const exactCommit = prepInfo.head_sha === sha;
+        const stamped = CI_SDK_PLATFORMS.some(p => artifacts.has(`prepare-stage2-${p}`)) ||
+          jobs.some(job => job.steps?.some(step =>
+            step.name === 'Identify Prepare sources' || step.name.startsWith('Stage 2 source_fingerprint=')));
+        // Old Prepare CI SDKs predate stamped stage2.tar. Never silently substitute
+        // one for a missing, expired or mismatched stamped bootstrap.
+        const stage2 = stamped && plan.bootstrap_mode === 'full'
+          ? verifiedPrepareStage2({ repo, prepInfo, sha, fingerprint, jobs, artifacts })
+          : [];
+        if (resumePrepare) {
+          const required = plan.required_artifacts[plan.prepare_run_id].filter(name => name.startsWith('prepare-stage2-'));
+          if (!required.length || required.some(name => !stage2.includes(name.slice('prepare-stage2-'.length))))
+            throw Error('resume.stage2 lacks verified Prepare stage 2 artifacts');
+        }
         const pinsMatch = prepareReason === 'auto-pins-match';
         const acceptSeed = plan.bootstrap_mode === 'seed' || (seedFallback && pinsMatch);
         const cores = checkCore && exactCommit ? CI_SDK_PLATFORMS.filter((platform) => {
+          if (stamped && plan.bootstrap_mode === 'full' && !stage2.includes(platform)) return false;
           const job = prepareSdkJob(jobs, platform);
           return artifacts.has(`host-sdk-core-${platform}`) &&
             stepOk(job, `Archive host SDK core (${inputs.version})`) &&
             stepOk(job, 'Package and smoke test the CI SDK') &&
             (acceptSeed || fullPrepareBootstrap(jobs, platform));
         }) : [];
-        const { platforms: reusable, kind } = plan.bootstrap_mode === 'full'
+        const { platforms: reusable, kind } = !stamped && plan.bootstrap_mode === 'full'
           ? prepareCiSdkReuse({
             prepInfo, sha, seedFallback, pinsMatch, artifacts, jobs,
             sameTree: sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api }),
@@ -735,11 +780,14 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
           log(`Reusing ${matchKind} ${what} Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
         }
         if (cores.length) log(`Reusing same-commit Prepare host SDK cores: ${cores.join(', ')}`);
-        if (cores.length || reusable.length)
-          plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable, prepareHostCores: cores });
+        if (stage2.length) log(`Verified Prepare stage 2: ${stage2.join(', ')}`);
+        if (cores.length || reusable.length || stage2.length)
+          plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareStage2: stage2, prepareCiSdks: reusable, prepareHostCores: cores });
       }
-    } catch {
-      // Fail-closed fallback: keep full stage2 when Prepare provenance cannot be verified.
+      if (resumePrepare && !eligible) throw Error('resume.stage2 requires a green master Prepare');
+    } catch (error) {
+      if (resumePrepare) throw error;
+      log(`Cannot verify Prepare SDKs, keeping the original plan: ${error.message}`);
     }
   }
 
@@ -760,7 +808,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   const seen = new Set(seed ? [seed.runId] : []);
   for (const [label, id, requireSuccess] of [
     ['resume.seed', plan.seed_run_id, true],
-    ['resume.stage2', plan.stage2_run_id, false],
+    ['resume.stage2', resumePrepare ? '' : plan.stage2_run_id, false],
     ['resume.core', plan.core_run_id, false],
     ['resume.host', plan.host_run_id, false],
     ['resume.cross', plan.cross_run_id, false],
@@ -839,6 +887,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'incremental',
   'promote_run_id',
   'prepare_run_id',
+  'prepare_stage2',
   'prepare_ci_sdks',
   'prepare_host_cores',
   'ci_run_id',
@@ -956,6 +1005,12 @@ if (main(import.meta.url)) {
       pinsText: fs.readFileSync(PINS_FILE, 'utf8'),
       log: (line) => console.error(line),
     });
+  }
+  if (options.provenance && !plan.promote_run_id) {
+    const metadata = releaseProvenance(plan, inputs, {
+      runId: process.env.GITHUB_RUN_ID, sha: process.env.GITHUB_SHA, fingerprint: sourceFingerprint,
+    });
+    fs.writeFileSync(options.provenance, JSON.stringify(metadata) + '\n');
   }
   if (options['github-output']) {
     fs.appendFileSync(options['github-output'], formatGithubOutputs(plan));

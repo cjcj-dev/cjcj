@@ -14,6 +14,7 @@ import {
   runCapture,
   tar,
 } from './common.mjs';
+import { sameSource } from './lib/source-fingerprint.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
 import { darwinPackagingExec } from './lib/darwin-cross.mjs';
@@ -96,7 +97,7 @@ async function publish() {
     const check = JSON.parse(
       runCapture('gh', ['api', 'repos/{owner}/{repo}/actions/runs/' + options['ci-run-id']]),
     );
-    assertCiRunAttestsCommit(check, sha);
+    assertCiRunAttestsCommit(check, sha, sameSource);
   }
   const tag = 'v' + version;
   const prerelease = options.prerelease !== 'false';

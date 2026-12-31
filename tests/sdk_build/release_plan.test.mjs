@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { releaseProvenance } from '../../build/ci/release-provenance.mjs';
 import { RELEASE_STDLIB_SHARDS } from '../../build/ci/config.mjs';
 import { parseCliArgs, repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
@@ -1605,6 +1606,7 @@ test('release plan hands one verified Linux SDK to every Darwin cross-build', ()
 });
 
 const PROMOTE_SHA = 'a'.repeat(40);
+const fingerprint = sha => sha === 'c'.repeat(40) ? '0'.repeat(64) : '1'.repeat(64);
 const promoteInputs = {mode: 'publish-release', version: '0.0.2', promoteRunId: '500'};
 const PROMOTE_ARTIFACTS = [
   'linux-x64', 'linux-aarch64', 'windows-x64',
@@ -1625,18 +1627,35 @@ function promoteJobs() {
     'package-darwin-x64': full.package_darwin_x64_matrix,
   }).flatMap(([id, {include}]) => include.map(row => `${id} (${Object.values(row).flat().join(', ')})`));
   return ['plan', ...matrixJobs, 'smoke-darwin-arm64', 'smoke-darwin-x64'].map(name =>
-    ({name: name.length > 100 ? name.slice(0, 97) + '...' : name, conclusion: 'success', steps: []}));
+    ({name: name.length > 100 ? name.slice(0, 97) + '...' : name, conclusion: 'success', steps: [
+      {name: name.startsWith('smoke-') ? 'Test the ' + name.slice(6) + ' SDK' : 'Package and test relocated SDK', conclusion: 'success'},
+    ]}));
 }
 
-/** Serves only the promoted run, its jobs and its artifacts: any Prepare, seed or CI lookup throws. */
-function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACTS.map(name => ({name, expired: false}))} = {}) {
+/** The metadata artifact is read via the same gh download as in Actions. */
+function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACTS.map(name => ({name, expired: false})),
+  runs = {}, manifests = {}, downloads = []} = {}) {
   return (args) => {
+    if (args[0] === 'run' && args[1] === 'download') {
+      const id = args[2];
+      downloads.push(id);
+      assert.equal(args[args.indexOf('--name') + 1], 'release-provenance');
+      if (manifests[id] === null) throw Error('missing release-provenance');
+      const inputs = {mode: 'verify', version: '0.0.2', prepareRunId: '100', bootstrap: 'full'};
+      const data = releaseProvenance(computeReleasePlan(inputs), inputs, {runId: id, sha: PROMOTE_SHA, fingerprint});
+      fs.writeFileSync(path.join(args.at(-1), 'release-provenance.json'), JSON.stringify({...data, ...manifests[id]}));
+      return '';
+    }
     const url = args.find(arg => arg.startsWith('repos/'));
-    if (url === 'repos/o/r/actions/runs/500')
+    const id = url?.match(/actions\/runs\/(\d+)$/)?.[1];
+    if (id && (['500', '100'].includes(id) || runs[id])) {
+      const name = id === '100' ? 'Prepare' : 'Release';
       return JSON.stringify({
-        path: '.github/workflows/release.yml', name: 'Release    [override: prepare] ', display_title: 'Release    [override: prepare] ',
-        status: 'completed', conclusion: 'success', head_sha: PROMOTE_SHA, ...run,
+        path: '.github/workflows/' + name.toLowerCase() + '.yml', display_title: name,
+        status: 'completed', conclusion: 'success', head_sha: PROMOTE_SHA, head_branch: 'master',
+        event: 'workflow_dispatch', head_repository: {full_name: 'o/r'}, ...runs[id], ...(id === '500' ? run : {}),
       });
+    }
     if (url === 'repos/o/r/actions/runs/500/jobs?per_page=20&filter=latest') return jobs.map(job => JSON.stringify(job)).join('\n');
     if (url === 'repos/o/r/actions/runs/500/artifacts') {
       assert.match(args.at(-1), /select\(\.expired == false\)/);
@@ -1646,7 +1665,7 @@ function promoteGh({run = {}, jobs = promoteJobs(), artifacts = PROMOTE_ARTIFACT
   };
 }
 const promote = (gh = {}, options = {}) =>
-  resolveReleasePlan(promoteInputs, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh(gh), ...options});
+  resolveReleasePlan(promoteInputs, {repo: 'o/r', sha: PROMOTE_SHA, fingerprint, gh: promoteGh(gh), ...options});
 
 test('one package row packs the shared wasm stdx and receives all four wasm32 cross-std artifacts', () => {
   const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'});
@@ -1662,7 +1681,7 @@ test('promote_run_id publishes a green Release run without building anything', l
     ['publish-release', false, false], ['publish-prerelease', true, false],
     ['publish-draft', true, true], ['publish-draft-release', false, true],
   ]) {
-    const plan = resolveReleasePlan({...promoteInputs, mode, seedVersion: '0.0.1'}, {repo: 'o/r', sha: PROMOTE_SHA, gh: promoteGh()});
+    const plan = resolveReleasePlan({...promoteInputs, mode, seedVersion: '0.0.1'}, {repo: 'o/r', sha: PROMOTE_SHA, fingerprint, gh: promoteGh()});
     assert.deepEqual([plan.publish_allowed, plan.prerelease, plan.draft], [true, prerelease, draft], mode);
     for (const [key, value] of Object.entries(plan)) {
       if (key.startsWith('run_')) assert.equal(value, false, key);
@@ -1704,7 +1723,7 @@ test('promote_run_id rejects runs that are not a finished green all-platform Rel
   assert.throws(() => promote({run: {path: '.github/workflows/ci.yml', name: 'Release'}}), /expected '\.github\/workflows\/release\.yml'/);
   for (const conclusion of ['failure', 'cancelled', null]) assert.throws(() => promote({run: {conclusion}}), /expected 'success'/);
   assert.throws(() => promote({run: {status: 'in_progress'}}), /status is 'in_progress'/);
-  for (const tag of ['[fast]', '[resume: enabled]', '[subset: platforms]'])
+  for (const tag of ['[fast]', '[incremental]', '[skip_cross]', '[skip_smoke]', '[subset: platforms]'])
     assert.throws(() => promote({run: {display_title: `Release ${tag} [override: prepare]`}}), /not a clean all-platform build/, tag);
 });
 
@@ -1721,6 +1740,8 @@ test('promote_run_id requires every package matrix job and smoke-darwin-{arm64,x
 });
 
 test('promote_run_id requires every pkg-* artifact to be present and unexpired', () => {
+  assert.throws(() => promote({artifacts: [...PROMOTE_ARTIFACTS, 'pkg-unverified'].map(name => ({name}))}),
+    /unexpected package artifact/);
   for (const missing of PROMOTE_ARTIFACTS) {
     const artifacts = PROMOTE_ARTIFACTS.map(name => ({name, expired: false}));
     const reason = new RegExp(`missing non-expired artifacts: ${missing}$`);
@@ -1732,6 +1753,7 @@ test('promote_run_id requires every pkg-* artifact to be present and unexpired',
 test('promote_run_id warns when the promoted packages were built from another commit', () => {
   const logs = (sha) => { const lines = []; promote({}, {sha, log: line => lines.push(line)}); return lines.join('\n'); };
   assert.doesNotMatch(logs(PROMOTE_SHA), /::warning::/);
+  assert.throws(() => logs('c'.repeat(40)), /source_fingerprint mismatch/);
   const other = 'b'.repeat(40);
   assert.match(logs(other), new RegExp(`::warning::the release tag will point at ${other}, .* built from ${PROMOTE_SHA}`));
 });
@@ -1777,7 +1799,7 @@ test('release.yml wires promote_run_id into plan and publish', linux, (t) => {
   assert.deepEqual([publish('777', '').status, publish('777', '').log], [0, args + '[--ci-run-id][777]']);
 });
 
-test('promote_run_id accepts green pre-split package-non-darwin and smoke-darwin runs and fails closed on missing, failed, or mixed jobs', () => {
+test('promote_run_id rejects unverified legacy smoke coverage and missing, failed, or mixed jobs', () => {
   const full = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '1'});
   const legacyNonDarwin = [
     ...full.package_windows_native_matrix.include,
@@ -1793,18 +1815,18 @@ test('promote_run_id accepts green pre-split package-non-darwin and smoke-darwin
   const mkJobs = (names) => names.map(name => ({
     name: name.length > 100 ? name.slice(0, 97) + '...' : name,
     conclusion: 'success',
-    steps: [],
+    steps: [{name: 'Package and test relocated SDK', conclusion: 'success'}],
   }));
 
   const legacyAll = mkJobs(['plan', ...legacyNonDarwin, ...darwinJobs, 'smoke-darwin']);
-  assert.equal(promote({jobs: legacyAll}).promote_run_id, '500');
+  assert.throws(() => promote({jobs: legacyAll}), /has 1 smoke-darwin jobs, expected 0/);
 
-  // Split package jobs paired with a legacy single smoke-darwin job (pre-smoke-split run) also promote cleanly.
+  // One generic job cannot prove both native smoke checks.
   const legacySmokeOnly = [
     ...promoteJobs().filter(job => !job.name.startsWith('smoke-darwin-')),
     {name: 'smoke-darwin', conclusion: 'success', steps: []},
   ];
-  assert.equal(promote({jobs: legacySmokeOnly}).promote_run_id, '500');
+  assert.throws(() => promote({jobs: legacySmokeOnly}), /has 1 smoke-darwin jobs, expected 0/);
   assert.throws(
     () => promote({jobs: legacySmokeOnly.map(job => job.name === 'smoke-darwin' ? {...job, conclusion: 'failure'} : job)}),
     /unsuccessful jobs:.*smoke-darwin.*failure/,
@@ -1836,4 +1858,72 @@ test('every wasm package overlays all four targets, each built by its own wasi-k
   // The wasi kind is what makes the job install the WASI sysroot; wasm32-js takes its libc from there.
   assert.deepEqual(jobs.map(({targets, kind, host}) => [targets, kind, host]), targets.map(target => [[target], 'wasi', 'linux-x64']));
   for (const target of targets) assert.ok(plan.cross_linux_matrix.include.some(({targets}) => targets.includes(target)), target);
+});
+
+test('promotion follows shared and nested resume parents after a smoke failure without rebuilding', linux, () => {
+  const downloads = [];
+  const resumed = {display_title: 'Release [resume: enabled]'};
+  const plan = promote({
+    run: resumed, downloads,
+    runs: {400: {...resumed, conclusion: 'failure'}, 300: {}, 200: {}},
+    manifests: {500: {resume: 'host=400,cross=400'}, 400: {resume: 'core=300'}, 300: {bootstrap: 'seed', seed_run_id: '200'}},
+  });
+  assert.deepEqual(downloads, ['500', '400', '300', '200']);
+  assert.equal(plan.promote_verified, true);
+  const workflow = loadReleaseWorkflow();
+  const {results} = simulateReleaseDag(workflow, plan);
+  assert.deepEqual(Object.keys(workflow.jobs).filter(key => results[key] === 'success'), ['plan', 'publish']);
+});
+
+test('promotion rejects missing, foreign, tampered or shortcut metadata at any depth', () => {
+  const resumed = {display_title: 'Release [resume: enabled]'};
+  const other = 'c'.repeat(40);
+  for (const bad of [
+    {head_branch: 'feature'}, {event: 'pull_request'}, {head_repository: {full_name: 'fork/r'}},
+    {head_branch: undefined}, {display_title: undefined}, {head_sha: other},
+    {display_title: 'Release [fast]'}, {display_title: 'Release [subset: platforms]'},
+    {inputs: {skip_cross: true}}, {inputs: {skip_smoke: 'true'}},
+    {display_title: 'Release [skip_cross]'}, {display_title: 'Release [skip_smoke]'},
+    {path: '.github/workflows/ci.yml'},
+  ]) {
+    assert.throws(() => promote({run: bad}));
+    assert.throws(() => promote({run: resumed, runs: {400: bad}, manifests: {500: {resume: 'host=400,cross=400'}}}));
+  }
+  for (const bad of [
+    null, {schema: 2}, {run_id: '123'}, {version: '0.0.3'}, {head_sha: other},
+    {source_fingerprint: '0'.repeat(64)}, {source_fingerprint: undefined}, {mode: 'fast'},
+    {bootstrap: 'incremental'}, {skip_cross: true}, {skip_smoke: true}, {platforms: 'linux-x64'},
+    {prepare_run_id: ''}, {resume: undefined}, {resume: 'host=400'},
+  ]) assert.throws(() => promote({manifests: {500: bad}}));
+  assert.throws(() => promote({run: resumed}), /unverified resume/);
+  for (const key of ['host', 'cross', 'core', 'stage2', 'seed']) {
+    const chain = {run: resumed, runs: {400: resumed, 300: {head_sha: other}},
+      manifests: {500: {resume: 'host=400'}, 400: {resume: key + '=300'}}};
+    assert.throws(() => promote(chain), /source_fingerprint mismatch/);
+    chain.runs[300] = {};
+    chain.manifests[300] = {source_fingerprint: '0'.repeat(64)};
+    assert.throws(() => promote(chain), /source_fingerprint/);
+    chain.manifests[300] = null;
+    assert.throws(() => promote(chain), /missing release-provenance/);
+    chain.manifests[400].resume = key + '=500';
+    assert.throws(() => promote(chain), /cyclic/);
+  }
+  for (const bad of [{head_branch: 'dev'}, {head_sha: other}, {display_title: 'Prepare [override: runtime=x]'},
+    {path: '.github/workflows/release.yml'}, {conclusion: 'failure'}])
+    assert.throws(() => promote({runs: {100: bad}}));
+});
+
+test('all five native smoke checks require successful jobs or completed package verification', () => {
+  const jobs = promoteJobs();
+  for (const name of ['package-windows-native', 'package-linux-x64', 'package-linux-aarch64',
+    'smoke-darwin-arm64', 'smoke-darwin-x64']) {
+    const job = jobs.find(j => j.name.startsWith(name));
+    for (const steps of [[], [{...job.steps[0], conclusion: 'skipped'}]])
+      assert.throws(() => promote({jobs: jobs.map(j => j === job ? {...j, steps} : j)}), /smoke-/);
+  }
+  for (const platform of ['linux-x64', 'linux-aarch64', 'windows-x64']) {
+    const smoke = {name: 'smoke-' + platform, conclusion: 'success'};
+    assert.equal(promote({jobs: [...jobs, smoke]}).promote_verified, true);
+    assert.throws(() => promote({jobs: [...jobs, {...smoke, conclusion: 'skipped'}]}), /unsuccessful jobs/);
+  }
 });

@@ -26,6 +26,23 @@ defaults:
   run:
     shell: bash
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source_fingerprint: ${{ steps.gate.outputs.source_fingerprint }}
+      skip_build: ${{ steps.gate.outputs.skip_build }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        # Compare commit trees without downloading historical blobs.
+        fetch-depth: 0
+        filter: blob:none
+    - id: gate
+      run: node build/ci.mjs source-fingerprint --ci-gate --github-output "$GITHUB_OUTPUT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -55,6 +72,8 @@ jobs:
     - name: Lint workflows
       run: ~/go/bin/actionlint .github/workflows/*.yml
   plan:
+    needs: gate
+    if: needs.gate.outputs.skip_build != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

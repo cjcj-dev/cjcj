@@ -20,12 +20,13 @@
  *    warmers (llvm-probe-* / llvm-shard-*) did not succeed still counts: see
  *    prepareRunConclusionError.
  *  - CI attestation for publishing: an explicit or the newest successful
- *    push-triggered ci.yml run for exactly this commit.
+ *    push-triggered ci.yml run for this commit or matching master sources.
  */
 
 import childProcess from 'node:child_process';
 import { loadPins } from '../common.mjs';
-import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
+import { sameSource, sourceFingerprint } from '../lib/source-fingerprint.mjs';
+import { CI_HOSTS, CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
 const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
@@ -469,17 +470,45 @@ export function resolvePrepareRun({
   );
 }
 
-/**
- * Resolves the successful ci.yml run attesting `sha`: an explicit id, or the newest green
- * push-triggered ci.yml run on exactly `sha`. pull_request / workflow_dispatch runs never attest
- * automatically; `requirePush` (publish modes) also rejects them as explicit ids.
- */
-export function resolveCiAttestation({ repo, sha, requested = '', requirePush = false, requiredArtifacts = [], gh = defaultGh }) {
+function greenPushes({ repo, query, gh }) {
+  return successfulRuns({ repo, workflow: 'ci', query: query + '&event=push&exclude_pull_requests=true', gh })
+    .filter(run => run.event === 'push' && run.path === WORKFLOW_PATHS.ci && SHA_RE.test(run.headSha));
+}
+
+// A fast run can't vouch for another fast run. Look through it to a real build
+// on the trusted push branch, never a PR run from a similarly named fork.
+export function ciGate({ repo, sha, base, branch, event, currentRunId, gh = defaultGh, fingerprint = sourceFingerprint, log = () => {} }) {
+  const source_fingerprint = fingerprint(sha);
+  const full = { source_fingerprint, skip_build: false };
+  if (!['push', 'pull_request'].includes(event) || !repo || !branch || !SHA_RE.test(base) || /^0+$/.test(base)) return full;
+  try {
+    if (fingerprint(base) !== source_fingerprint) return full;
+    for (const ref of new Set([branch, 'master'])) {
+      const runs = greenPushes({ repo, query: 'branch=' + encodeURIComponent(ref), gh });
+      for (const run of runs) {
+        if (run.head_branch !== ref || run.id === currentRunId || fingerprint(run.headSha) !== source_fingerprint) continue;
+        const jobs = listRunJobs({ repo, runId: run.id, gh });
+        if (CI_HOSTS.every(({ platform }) => jobs.some(job =>
+          job.name.startsWith('build-and-smoke (' + platform + ',') && job.conclusion === 'success'))) {
+          log(`CI run ${run.id} verified ${source_fingerprint}`);
+          return { source_fingerprint, skip_build: true };
+        }
+      }
+    }
+  } catch (error) {
+    log(`Cannot verify prior CI, running full checks: ${error.message}`);
+  }
+  return full;
+}
+
+/** Prefer the exact push. Only a master push can attest a different commit. */
+export function resolveCiAttestation({ repo, sha, requested = '', requirePush = false, requiredArtifacts = [], gh = defaultGh, fingerprint = sourceFingerprint }) {
   if (!repo) throw Error('GITHUB_REPOSITORY or --repo is required to resolve the CI attestation');
-  if (!/^[0-9a-f]{40}$/.test(String(sha ?? ''))) throw Error(`invalid commit sha '${sha}' for CI attestation`);
+  if (!SHA_RE.test(sha)) throw Error(`invalid commit sha '${sha}' for CI attestation`);
   if (requested) {
     const info = assertWorkflowRun({ repo, runId: requested, workflow: 'ci', label: 'resume.ci', gh });
-    if (info.head_sha !== sha) throw Error(`resume.ci run ${requested} attests ${info.head_sha}, not ${sha}`);
+    if (info.head_sha !== sha && !(info.head_branch === 'master' && info.event === 'push' && sameSource(sha, info.head_sha, fingerprint)))
+      throw Error(`resume.ci run ${requested} attests ${info.head_sha}, not ${sha}`);
     if (requirePush && info.event !== 'push') {
       throw Error(`resume.ci run ${requested} was triggered by '${info.event}', expected 'push'`);
     }
@@ -487,29 +516,23 @@ export function resolveCiAttestation({ repo, sha, requested = '', requirePush = 
     if (missing.length) throw Error(`resume.ci run ${requested} is missing artifacts: ${missing.join(', ')}`);
     return requested;
   }
-  const candidates = successfulRuns({
-    repo,
-    workflow: 'ci',
-    query: `head_sha=${sha}&event=push&exclude_pull_requests=true`,
-    gh,
-  }).filter(
-    (candidate) =>
-      candidate.headSha === sha &&
-      candidate.event === 'push' &&
-      candidate.conclusion === 'success' &&
-      candidate.path === WORKFLOW_PATHS.ci,
-  );
-  const run = candidates.find((candidate) =>
-    !missingArtifacts({ repo, runId: candidate.id, requiredArtifacts, gh }).length,
-  );
-  if (!run) {
-    throw Error(`no successful CI run for ${sha}; publishing requires a green push-triggered ci.yml run on this commit`);
+  let incomplete;
+  const complete = run => {
+    const missing = missingArtifacts({ repo, runId: run.id, requiredArtifacts, gh });
+    if (missing.length) incomplete ??= { id: run.id, missing };
+    return !missing.length;
+  };
+  const exact = greenPushes({ repo, query: `head_sha=${sha}`, gh })
+    .find(run => run.headSha === sha && complete(run));
+  if (exact) return exact.id;
+  const match = greenPushes({ repo, query: 'branch=master', gh })
+    .find(run => run.head_branch === 'master' && sameSource(sha, run.headSha, fingerprint) && complete(run));
+  if (match) return match.id;
+  if (incomplete) {
+    const { id, missing } = incomplete;
+    throw Error(`CI run ${id} is missing ci-sdk artifacts: ${missing.map(name => name.replace(/^ci-sdk-/, '')).join(', ')}`);
   }
-  const missing = missingArtifacts({ repo, runId: run.id, requiredArtifacts, gh });
-  if (missing.length) {
-    throw Error(`CI run ${run.id} is missing artifacts: ${missing.join(', ')}`);
-  }
-  return run.id;
+  throw Error(`no successful CI run for ${sha}; publishing requires a green push-triggered ci.yml run on this commit or matching master sources`);
 }
 
 /** Select a successful master build with matching pins and all seed SDKs. */
@@ -531,7 +554,7 @@ export function resolveSeedRun({
     if (run.path !== WORKFLOW_PATHS[workflow] || run.conclusion !== 'success' ||
         run.head_branch !== 'master' || run.head_repository?.full_name !== repo ||
         run.event !== 'workflow_dispatch' || !/^[a-f0-9]{40}$/.test(run.head_sha)) continue;
-    if (isOverrideRun(run) || /\[fast\]|\[(?:resume|subset):/.test(run.display_title)) continue;
+    if (isOverrideRun(run) || /\[(?:fast|incremental)\]|\[(?:resume|subset):/.test(run.display_title)) continue;
     if (missingArtifacts({ repo, runId: id, requiredArtifacts, gh }).length) continue;
     try {
       if (canonicalJson(pinsAt({ repo, sha: run.head_sha, gh })) !== wanted) continue;

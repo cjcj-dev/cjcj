@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      source_fingerprint: ${{ steps.source.outputs.source_fingerprint }}
       bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
       seed: ${{ steps.plan.outputs.seed }}
       bootstrap_mode_arm64: ${{ steps.plan.outputs.bootstrap_mode_arm64 }}
@@ -72,6 +73,9 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
+    - name: Identify Prepare sources
+      id: source
+      run: node build/ci.mjs source-fingerprint --github-output "$GITHUB_OUTPUT"
     - name: Plan native bases, CI SDKs and source overrides
       id: plan
       run: node build/ci.mjs plan-prepare --github-output "$GITHUB_OUTPUT"
@@ -943,7 +947,7 @@ jobs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: stage2.tar
-        key: stage2-v1-${{ env.PLATFORM }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ env.VERSION }}
+        key: stage2-v2-${{ env.PLATFORM }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ env.VERSION }}
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - uses: ./.github/actions/sccache
@@ -1010,7 +1014,9 @@ jobs:
         node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
     - name: Archive the stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --pax --archive stage2.tar --dir ../stage2
+      run: |-
+        cp ../base/{llvm,runtime}.ref ../stage2/
+        node build/setup.mjs pack --pax --archive stage2.tar --dir ../stage2
     - uses: actions/cache/save@v6.1.0
       if: steps.sources.outcome == 'success'
       with:
@@ -1018,15 +1024,19 @@ jobs:
         key: ${{ steps.stage2_cache.outputs.cache-primary-key }}
     - name: Select the full bootstrap compiler
       if: env.BOOTSTRAP_MODE == 'full'
-      run: test -x ../stage2/bin/cjc
-    - uses: actions/upload-artifact@v7.0.2
+      run: |-
+        test -x ../stage2/bin/cjc
+        cmp ../base/llvm.ref ../stage2/llvm.ref
+        cmp ../base/runtime.ref ../stage2/runtime.ref
+    # Release reads the successful upload step's metadata without downloading the tar.
+    - name: Stage 2 source_fingerprint=${{ needs.plan.outputs.source_fingerprint }}
+      uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
         name: prepare-stage2-${{ env.PLATFORM }}
         path: stage2.tar
         if-no-files-found: error
         compression-level: 0
-        retention-days: 2
     - name: Hash final stdlib inputs
       id: final_std_key
       env:

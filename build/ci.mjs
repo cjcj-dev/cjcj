@@ -336,6 +336,22 @@ export const SUBCOMMANDS = Object.freeze({
   pins(options) {
     writeOutputs(options['github-output'], pinOutputs());
   },
+  async 'source-fingerprint'(options) {
+    const { sourceFingerprint } = await import('./lib/source-fingerprint.mjs');
+    if (parseBool(options['ci-gate'], 'ci-gate')) {
+      const { ciGate } = await import('./ci/runs.mjs');
+      writeOutputs(options['github-output'], ciGate({
+        repo: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA,
+        event: process.env.GITHUB_EVENT_NAME, currentRunId: process.env.GITHUB_RUN_ID,
+        branch: process.env.GITHUB_BASE_REF || process.env.GITHUB_REF_NAME,
+        base: process.env.BASE_SHA, log: console.log,
+      }));
+    } else {
+      const source_fingerprint = sourceFingerprint(options.ref ?? 'HEAD');
+      if (options['github-output']) writeOutputs(options['github-output'], { source_fingerprint });
+      else console.log(source_fingerprint);
+    }
+  },
   'source-keys'(options) {
     const keys = runtimeSourceKeys(options.runtime || '../sources/runtime');
     console.log(Object.entries(keys).map(([k, v]) => `${k}=${v}`).join(' '));

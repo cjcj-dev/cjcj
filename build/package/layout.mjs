@@ -312,14 +312,15 @@ export async function writeChecksums(out, [archive, ...checks]) {
 }
 
 /**
- * A --ci-run-id must name a green push-triggered ci.yml run on exactly `sha`. release-plan
+ * A --ci-run-id must name a green push-triggered ci.yml run on `sha` or matching master sources. release-plan
  * already requires this; publish re-checks the live run record before tagging.
  */
-export function assertCiRunAttestsCommit(check, sha) {
+export function assertCiRunAttestsCommit(check, sha, sameSource) {
   const problems = [];
   if (check?.path !== '.github/workflows/ci.yml') problems.push(`path is '${check?.path}'`);
   if (check?.conclusion !== 'success') problems.push(`conclusion is '${check?.conclusion}'`);
-  if (check?.head_sha !== sha) problems.push(`head_sha is '${check?.head_sha}'`);
+  if (check?.head_sha !== sha && !(check?.head_branch === 'master' && sameSource?.(sha, check.head_sha)))
+    problems.push(`head_sha is '${check?.head_sha}'`);
   if (check?.event !== 'push') problems.push(`event is '${check?.event}', expected 'push'`);
   if (problems.length)
     throw Error('CI run is not a successful CI check for ' + sha + ': ' + problems.join('; '));
