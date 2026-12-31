@@ -121,12 +121,22 @@ class InvertedIndexOrderTest {
         node.symbol = Some(deep)
         deep.scopeName = "a_z"
         deep.scopeLevel = UInt32.Max
+        node.scopeLevel = UInt32.Max
         ctx.invertedIndex.Index(shallow, withTrie: false)
         ctx.invertedIndex.Index(deep, withTrie: false)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(32, comparator: PositionCompare.LT)).size, 1)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(UInt32.Max, comparator: PositionCompare.LE)).size, 2)
+        let above = ScopeLevelQuery(31, comparator: PositionCompare.GT)
+        let atLeast = ScopeLevelQuery(UInt32.Max, comparator: PositionCompare.GE)
+        let pastEnd = ScopeLevelQuery(UInt32.Max, comparator: PositionCompare.GT)
+        @Expect(above.Match(deep) && atLeast.Match(deep) && !pastEnd.Match(deep))
+        @Expect(ctx.searcher.Search(ctx, above).size, 1)
+        @Expect(ctx.searcher.Search(ctx, atLeast).size, 1)
+        @Expect(ctx.searcher.Search(ctx, pastEnd).size, 0)
+        @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(31, comparator: PositionCompare.GE)).size, 2)
         let fork = ctx.ForkForBodyOverlay()
         fork.DeleteCurrentInvertedIndexes(node)
+        @Expect(fork.searcher.Search(fork, above).size, 0)
         @Expect(fork.searcher.Search(fork, ScopeLevelQuery(UInt32.Max)).size, 0)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(UInt32.Max)).size, 1)
         @Expect(GetScopeGate(fork, "a_z").isNone())

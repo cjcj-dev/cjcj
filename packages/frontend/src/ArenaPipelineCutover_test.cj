@@ -451,6 +451,58 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
     }
 
     @TestCase
+    func setterEvaluationOrder(): Unit {
+        if (!RunChild("setterEvaluationOrder")) { return }
+        let source = """
+            package arena_cutover
+            class Cell {
+                var n = 0
+                mut prop item: Int64 {
+                    get() { n }
+                    set(v) { n = v }
+                }
+                operator func [](i: Int64): Int64 { n + i }
+                operator func [](i: Int64, value!: Int64): Unit { n = value + i }
+            }
+            func receiver(): Cell { print("B"); Cell() }
+            func index(): Int64 { print("I"); 0 }
+            func rhs(): Int64 { print("V"); 1 }
+            public func writes(): Unit {
+                receiver().item = rhs()
+                receiver()[index()] = rhs()
+                receiver().item += rhs()
+                receiver()[index()] += rhs()
+            }
+            """
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, source)
+        try {
+            @Assert(instance.Compile(stage: CompileStage.MANGLING))
+            @Assert(instance.PerformCHIRCompilation())
+            let arena = instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
+            let body = arena.GetBody(FindFunction(arena, "writes")).getOrThrow()
+            let calls = ArrayList<String>()
+            var e = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).firstExpr
+            while (e != ARENA_INVALID_ID) {
+                if (ArenaExprKind(body.ReadExpr(e).kind) == ExprKind.APPLY) {
+                    let callee = body.Operand(e, 0)
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                        let fn = arena.typeArena.ReadFunction(body.ReadValue(callee).meta)
+                        let name = arena.typeArena.ReadString(fn.sourceName)
+                        if (name == "receiver" || name == "index" || name == "rhs") { calls.add(name) }
+                    }
+                }
+                e = body.ReadLink(e).next
+            }
+            @Expect(calls.toArray(), ["rhs", "receiver", "rhs", "receiver", "index",
+                "receiver", "rhs", "receiver", "index", "rhs"])
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func incrementalCompilationPreservesVirtualCalls(): Unit {
         if (!RunChild("incrementalCompilationPreservesVirtualCalls")) { return }
         let source = """

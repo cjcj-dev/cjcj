@@ -12,16 +12,6 @@ private func InvalidLitConstExpr(lce: LitConstExpr): Ty {
     return invalidTy
 }
 
-private func GetInnerNumericType(boxTy: Ty, basicTy: Ty): Ty {
-    if (boxTy.IsCoreOptionType() && boxTy.typeArgs.size == 1) {
-        return GetInnerNumericType(boxTy.typeArgs[0], basicTy)
-    }
-    if (boxTy.HasInvalidTy()) {
-        return if (boxTy.IsNumeric()) { boxTy } else { basicTy }
-    }
-    return if (boxTy.IsNumeric()) { boxTy } else { basicTy }
-}
-
 private func IsSameOrBoxable(typeManager: TypeManager, literalTy: Ty, target: Ty): Bool {
     if (SameTy(literalTy, target) || typeManager.IsLitBoxableType(literalTy, target)) {
         return true
@@ -30,18 +20,6 @@ private func IsSameOrBoxable(typeManager: TypeManager, literalTy: Ty, target: Ty
         return IsSameOrBoxable(typeManager, literalTy, target.typeArgs[0])
     }
     return false
-}
-
-private func IsFloatLiteralBoxable(typeManager: TypeManager, suffixKind: TypeKind, basicTy: Ty, target: Ty): Bool {
-    if (target.IsCoreOptionType() && target.typeArgs.size == 1) {
-        return IsFloatLiteralBoxable(typeManager, suffixKind, basicTy, target.typeArgs[0])
-    }
-    if (target.IsFloatingSubType()) {
-        if (suffixKind == target.kind || suffixKind == TypeKind.TYPE_IDEAL_FLOAT) {
-            return true
-        }
-    }
-    return typeManager.IsLitBoxableType(basicTy, target)
 }
 
 private func DefaultIntegerKind(suffixKind: TypeKind): TypeKind {
@@ -93,9 +71,10 @@ public func ChkLitConstExprOfTypeInteger(typeManager: TypeManager, target: Ty, l
     }
     let defaultKind = DefaultIntegerKind(suffixKind)
     let basicTy = TypeManager.GetPrimitiveTy(defaultKind)
-    if (target.IsIntegerSubType()) {
-        if (suffixKind == target.kind || suffixKind == TypeKind.TYPE_IDEAL_INT) {
-            lce.SetTy(target)
+    let inner = UnboxOptionType(target)
+    if (inner.IsIntegerSubType()) {
+        if (suffixKind == inner.kind || suffixKind == TypeKind.TYPE_IDEAL_INT) {
+            lce.SetTy(inner)
             return true
         }
         if (let Some(diagValue) <- diag) {
@@ -103,12 +82,8 @@ public func ChkLitConstExprOfTypeInteger(typeManager: TypeManager, target: Ty, l
         }
         return false
     }
-    if (typeManager.IsLitBoxableType(basicTy, target)) {
-        lce.SetTy(GetInnerNumericType(target, basicTy))
-        return true
-    }
-    if (target.IsAny() || target.IsCType()) {
-        lce.SetTy(GetInnerNumericType(target, basicTy))
+    if (typeManager.IsLitBoxableType(basicTy, target) || target.IsAny() || target.IsCType()) {
+        lce.SetTy(basicTy)
         return true
     }
     if (!target.IsInvalid()) {
@@ -131,9 +106,10 @@ public func ChkLitConstExprOfTypeFloat(typeManager: TypeManager, target: Ty, lce
     }
     let defaultKind = DefaultFloatKind(suffixKind)
     let basicTy = TypeManager.GetPrimitiveTy(defaultKind)
-    if (target.IsFloatingSubType()) {
-        if (suffixKind == target.kind || suffixKind == TypeKind.TYPE_IDEAL_FLOAT) {
-            lce.SetTy(target)
+    let inner = UnboxOptionType(target)
+    if (inner.IsFloatingSubType()) {
+        if (suffixKind == inner.kind || suffixKind == TypeKind.TYPE_IDEAL_FLOAT) {
+            lce.SetTy(inner)
             return true
         }
         if (let Some(diagValue) <- diag) {
@@ -141,12 +117,8 @@ public func ChkLitConstExprOfTypeFloat(typeManager: TypeManager, target: Ty, lce
         }
         return false
     }
-    if (IsFloatLiteralBoxable(typeManager, suffixKind, basicTy, target)) {
-        lce.SetTy(GetInnerNumericType(target, basicTy))
-        return true
-    }
-    if (target.IsAny() || target.IsCType()) {
-        lce.SetTy(GetInnerNumericType(target, basicTy))
+    if (typeManager.IsLitBoxableType(basicTy, target) || target.IsAny() || target.IsCType()) {
+        lce.SetTy(basicTy)
         return true
     }
     if (let Some(diagValue2) <- diag) {

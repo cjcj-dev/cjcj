@@ -1619,15 +1619,8 @@ public class InitializationChecker {
             CheckInitInExpr(left)
             left.EnableAttr(Attribute.LEFT_VALUE)
         }
-        var addressFirst = left.mapExpr.isSome()
-        if (let Some(target) <- left.GetTarget()) {
-            addressFirst = addressFirst || target.astKind == ASTKind.PROP_DECL
-        }
-        if (let Some(subscript) <- (left as SubscriptExpr)) {
-            addressFirst = addressFirst || (!subscript.isTupleAccess && !subscript.IsVArrayAccess())
-        }
-        // AST2CHIR evaluates a setter's receiver and indices before its RHS;
-        // trivial and VArray stores without a mapped address evaluate RHS first.
+        // A mapped address belongs to a rewritten compound assignment.
+        let addressFirst = left.mapExpr.isSome()
         if (!assign.isCompound && addressFirst) { CheckAssignmentAddress(left) }
         if (assign.isCompound && (assign.op == TokenKind.AND_ASSIGN || assign.op == TokenKind.OR_ASSIGN)) {
             let skipped = SaveFlow()
@@ -1787,6 +1780,23 @@ public class InitializationChecker {
         return result
     }
 
+    private func CheckCallOperands(call: CallExpr): Bool {
+        let args = call.desugarArgs
+        func argument(i: Int64): FuncArg {
+            if (let Some(values) <- args) { return values[i].getOrThrow() }
+            return call.args[i]
+        }
+        var count = args?.size ?? call.args.size
+        var result = true
+        if (IsOrdinaryAssignmentCall(call)) {
+            count--
+            result = CheckExprOption(argument(count).expr)
+        }
+        result = CheckExprOption(call.baseFunc) && result
+        for (i in 0..count) { result = CheckExprOption(argument(i).expr) && result }
+        return result
+    }
+
     private func CheckInitInExprImpl(expr: Expr): Bool {
         return match (expr.astKind) {
             case ASTKind.REF_EXPR =>
@@ -1845,16 +1855,7 @@ public class InitializationChecker {
                 } else { true }
             case ASTKind.CALL_EXPR =>
                 if (let Some(call) <- (expr as CallExpr)) {
-                    var result = CheckExprOption(call.baseFunc)
-                    if (let Some(desugarArgs) <- call.desugarArgs) {
-                        for (arg in desugarArgs) {
-                            result = CheckExprOption(arg.getOrThrow().expr) && result
-                        }
-                    } else {
-                        for (arg in call.args) {
-                            result = CheckExprOption(arg.expr) && result
-                        }
-                    }
+                    let result = CheckCallOperands(call)
                     if (let Some(uninitDecls) <- currentDelegatingCtorUninitDecls) {
                         if (let Some(baseExpr) <- call.baseFunc &&
                             let Some(baseRef) <- (baseExpr as RefExpr) && baseRef.isThis) {

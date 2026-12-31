@@ -267,6 +267,7 @@ private func DesugarSetForPropDecl(typeManager: TypeManager, expr: Expr): Unit {
                                     } else {
                                         CallKind.CALL_DECLARED_FUNCTION
                                     }
+                                    lastCall.sourceExpr = expr
                                     lastCall.resolvedFunction = setFunc
                                     lastCall.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
                                     AddCurFile(lastCall, file: expr.curFile)

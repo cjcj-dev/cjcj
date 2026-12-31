@@ -62,6 +62,8 @@ func CHIRWireSplitFields(line: String): ArrayList<String> {
 
 @When[test]
 func CHIRWireJoinList(values: ArrayList<String>): String {
+    // A literal backslash is escaped by CHIRWireEncodeField, so this marker is unique.
+    if (values.size == 1 && values[0].isEmpty()) { return "\\e" }
     let encoded = ArrayList<String>()
     for (value in values) {
         encoded.add(CHIRWireEncodeField(value))
@@ -71,6 +73,7 @@ func CHIRWireJoinList(values: ArrayList<String>): String {
 
 @When[test]
 func CHIRWireSplitList(value: String): ArrayList<String> {
+    if (value == "\\e") { return ArrayList<String>([""]) }
     if (value.isEmpty()) {
         return ArrayList<String>()
     }

@@ -1,6 +1,6 @@
 package cjcj::incremental_compilation
 
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString, VerifierTemplate}
@@ -9,6 +9,33 @@ import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString,
 // every one of the schema's 65 fields.
 @Test
 class CachedASTFormatBindingsTest {
+    private func AddedUsages(names: Array<String>): Array<UInt8> {
+        let info = SemanticInfo()
+        for (name in names) { info.compilerAddedUsages[name] = HashSet<String>(["y", "x"]) }
+        let writer = HashedASTWriter()
+        try {
+            writer.SetSemanticInfo(info)
+            return writer.AST2FB("test")
+        } finally {
+            writer.close()
+        }
+    }
+
+    @TestCase
+    func compilerAddedUsagesAreSortedByDeclarationAndDependency(): Unit {
+        let bytes = AddedUsages(["c", "b", "a"])
+        @Expect(bytes == AddedUsages(["a", "b", "c"]))
+        let rows = GetHashedPackage(bytes).semanticInfo().getOrThrow().compilerAddedUsages().getOrThrow()
+        @Assert(rows.size(), 3u32)
+        for ((i, name) in ["a", "b", "c"].enumerate()) {
+            let row = CachedASTFormat_CompilerAddedUsage(bytes, (rows.Get(UInt32(i)) as Int64).getOrThrow())
+            @Expect(row.definition().getOrThrow().str(), name)
+            let related = row.related().getOrThrow()
+            @Expect(FlatBufferString(bytes, (related.Get(0u32) as Int64).getOrThrow()).str(), "x")
+            @Expect(FlatBufferString(bytes, (related.Get(1u32) as Int64).getOrThrow()).str(), "y")
+        }
+    }
+
     @TestCase
     func roundTripAllFields(): Unit {
         let builder = FlatBufferBuilder()

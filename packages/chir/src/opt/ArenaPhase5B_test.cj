@@ -342,14 +342,30 @@ public class ArenaPhase5BTest {
             let entry = Phase5BEntry(reader)
             let first = [cond, latch, body][i]
             @Expect(Phase5BSuccessor(reader, entry, 0), first)
-            let test = Phase5BSuccessor(reader, if (i == 1) { body } else { cond }, 0)
+            let test = Phase5BSuccessor(reader, cond, 0)
             @Expect(Phase5BKinds(reader, test), [ExprKindIndex(ExprKind.LOAD), ExprKindIndex(ExprKind.BRANCH)])
             @Expect(Phase5BSuccessor(reader, test, 0), if (i == 2) { latch } else { body })
             let done = Phase5BSuccessor(reader, test, 1)
             @Expect(Phase5BKinds(reader, done), [ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.EXIT)])
             @Expect(Phase5BSuccessor(reader, latch, 0), if (i == 2) { body } else { cond })
-            if (i == 1) { @Expect(Phase5BSuccessor(reader, cond, 0), body) }
-            else { @Expect(Phase5BSuccessor(reader, body, 0), if (i == 0) { latch } else { cond }) }
+            @Expect(Phase5BSuccessor(reader, body, 0), if (i == 2) { cond } else { latch })
+            if (i == 1) {
+                // Drive the flattened graph with a finite iterator, bounding a broken back edge.
+                for (count in [0, 1, 3]) {
+                    var fetches = 0
+                    let visits = ArrayList<Int64>()
+                    var pc = entry
+                    for (_ in 0..(4 * count + 4) where pc != done) {
+                        if (pc == latch) { fetches++ }
+                        if (pc == body) { visits.add(fetches) }
+                        let edge = if (pc == test && fetches > count) { 1u32 } else { 0u32 }
+                        pc = Phase5BSuccessor(reader, pc, edge)
+                    }
+                    @Expect(pc, done)
+                    @Expect(fetches, count + 1)
+                    @Expect(visits.toArray(), Array<Int64>(count, { n => n + 1 }))
+                }
+            }
         }
     }
 

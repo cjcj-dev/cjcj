@@ -135,6 +135,12 @@ extend Translator {
         }
         let setter = propDecl.setters[0]
         let callee = Specialization(leftExpr as AstNameReferenceExpr, setter, None) ?? GetSymbolTable(setter)
+        var rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
+            throw IllegalStateException("faithful AST2CHIR property setter rhs produced no value")
+        let expectedParamTys = FuncDeclParamTypes(setter)
+        if (!expectedParamTys.isEmpty() && !IsGeneric(pool, expectedParamTys[0])) {
+            rhsValue = CoerceValueForExpectedType(rhsValue, expectedParamTys[0])
+        }
         let args = ArrayList<IrVal>()
         var thisTy: Option<ChirTypeId> = None
         if (let Some(memberAccess) <- (leftExpr as AstMemberAccess)) {
@@ -144,12 +150,6 @@ extend Translator {
             let thisObj = TranslatePropertySetterThisObject(setter, callee, baseInfo, baseTy)
             thisTy = thisObj.ty
             args.add(thisObj)
-        }
-        var rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
-            throw IllegalStateException("faithful AST2CHIR property setter rhs produced no value")
-        let expectedParamTys = FuncDeclParamTypes(setter)
-        if (!expectedParamTys.isEmpty() && !IsGeneric(pool, expectedParamTys[0])) {
-            rhsValue = CoerceValueForExpectedType(rhsValue, expectedParamTys[0])
         }
         args.add(rhsValue)
         let _ = CreateApplyMaybeWithException(pool.GetUnitTy(), callee,
@@ -168,16 +168,22 @@ extend Translator {
             return false
         }
         if (let Some(setter) <- TranslatorAST.FindSubscriptSetter(subscriptExpr, rightExpr)) {
+            let indexExprs = TranslatorAST.GetSubscriptIndexExprs(subscriptExpr)
+            let expectedParamTys = FuncDeclParamTypes(setter)
+            let valueIndex = indexExprs.size
+            var rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
+                throw IllegalStateException("faithful AST2CHIR subscript setter rhs produced no value")
+            if (valueIndex < expectedParamTys.size && !IsGeneric(pool, expectedParamTys[valueIndex])) {
+                rhsValue = CoerceValueForExpectedType(rhsValue, expectedParamTys[valueIndex])
+            }
             let baseExpr = TranslatorAST.RequireExpr(subscriptExpr.baseExpr, "subscript setter base")
             let baseInfo = TranslateExprAsLeftValue(baseExpr)
             let baseTy = TranslateType(baseExpr)
             let callee = GetSymbolTable(setter)
             let thisObj = TranslateSubscriptSetterThisObject(setter, callee, baseInfo, baseTy)
             let thisTy = thisObj.ty
-            let indexExprs = TranslatorAST.GetSubscriptIndexExprs(subscriptExpr)
             let args = ArrayList<IrVal>()
             args.add(thisObj)
-            let expectedParamTys = FuncDeclParamTypes(setter)
             var idx: Int64 = 0
             for (indexExpr in indexExprs) {
                 var indexValue = Translator.TranslateASTNode(indexExpr, this) ??
@@ -187,11 +193,6 @@ extend Translator {
                 }
                 args.add(indexValue)
                 idx++
-            }
-            var rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
-                throw IllegalStateException("faithful AST2CHIR subscript setter rhs produced no value")
-            if (idx < expectedParamTys.size && !IsGeneric(pool, expectedParamTys[idx])) {
-                rhsValue = CoerceValueForExpectedType(rhsValue, expectedParamTys[idx])
             }
             args.add(rhsValue)
             let _ = CreateApplyMaybeWithException(pool.GetUnitTy(), callee,

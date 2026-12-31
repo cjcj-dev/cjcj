@@ -215,7 +215,10 @@ internal class ExternDesugaring {
         } else {
             Call(ae, ty, "memberUpdate", [base, value], field: (left as MemberAccess).getOrThrow().field.Val())
         }
-        if (!ae.isCompound) { return update }
+        if (!ae.isCompound) {
+            update.sourceExpr = ae
+            return update
+        }
         nodes.add(update)
         return CreateBlock(nodes, ae.GetTy())
     }

@@ -886,6 +886,16 @@ public func GetUsableGetterForProperty(propDecl: PropDecl): Option<FuncDecl> {
     return None
 }
 
+// Property, subscript and dynamic setters pass the assigned value last.
+// Only ordinary assignment evaluates it first. Rewritten compound updates
+// can also have an '=' source, with SIDE_EFFECT marking the shared lvalue.
+public func IsOrdinaryAssignmentCall(call: CallExpr): Bool {
+    if (let Some(source) <- call.sourceExpr && let Some(assign) <- (source as AssignExpr)) {
+        return !assign.isCompound && !call.TestAttr(Attribute.SIDE_EFFECT)
+    }
+    return false
+}
+
 public func GetUsableSetterForProperty(propDecl: PropDecl): Option<FuncDecl> {
     if (!propDecl.setters.isEmpty()) {
         return Some(propDecl.setters[0])

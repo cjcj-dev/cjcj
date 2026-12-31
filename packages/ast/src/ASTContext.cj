@@ -170,13 +170,13 @@ public class InvertedIndex {
 
     internal func ByScopeLevel(level: UInt32): SymbolIdSet { ScopeLevel(level) ?? empty }
 
-    internal func BelowScopeLevel(limit: UInt64): SymbolIdSet {
+    internal func MatchingScopeLevels(query: ScopeLevelQuery): SymbolIdSet {
         let keys = ArrayList<UInt64>(0)
-        for (i in 0..Int64(min(limit, UInt64(scopeLevelPostings.size)))) {
+        for (i in 0..scopeLevelPostings.size where query.MatchLevel(UInt32(i))) {
             if (let Some(values) <- scopeLevelPostings[i]) { values.AppendTo(keys) }
         }
         for ((level, values) in sparseScopeLevels) {
-            if (UInt64(level) < limit) { values.AppendTo(keys) }
+            if (query.MatchLevel(level)) { values.AppendTo(keys) }
         }
         return SymbolIdSet.FromKeys(keys)
     }

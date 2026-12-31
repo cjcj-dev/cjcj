@@ -619,37 +619,35 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR member call has no base")
         }
         let resultTy = if (subst.isSome() && !ConstructorReturnsReceiver(calleeDecl)) { TranslateType(expr) } else { calleeInfo.instRetTy }
-        var thisType: Option<ChirTypeId> = Some(calleeInfo.thisType)
+        let isStatic = calleeDecl.TestAttr(AstAttribute.STATIC)
+        let thisType: Option<ChirTypeId> = if (isStatic) {
+            Some(calleeInfo.thisType)
+        } else if (calleeInfo.isVirtualFuncCall) {
+            Some(AddRefIfFuncIsMutOrClass(calleeInfo.instParentCustomTy, calleeInfo.originalFuncDecl))
+        } else if (!calleeInfo.instParamTys.isEmpty()) {
+            Some(calleeInfo.instParamTys[0])
+        } else {
+            None
+        }
+        let expectedParamTys = FuncParamTypes(expr, calleeDecl, thisType: thisType)
+        let assignedValue = TranslateSetterValue(expr, expectedParamTys)
+        let previousDefaultArgs = ArrayList<IrVal>()
         var thisObj: Option<IrVal> = None
-        var expectedThisObjTy: Option<ChirTypeId> = None
-        if (!calleeDecl.TestAttr(AstAttribute.STATIC)) {
+        if (!isStatic) {
             let rawObj = TranslateThisObjectForNonStaticMemberFuncCall(expr,
                 calleeDecl.TestAttr(AstAttribute.MUT))
-            expectedThisObjTy = if (calleeInfo.isVirtualFuncCall) {
-                Some(AddRefIfFuncIsMutOrClass(calleeInfo.instParentCustomTy, calleeInfo.originalFuncDecl))
-            } else {
-                if (calleeInfo.instParamTys.isEmpty()) {
-                    None
-                } else {
-                    Some(calleeInfo.instParamTys[0])
-                }
-            }
-            thisType = expectedThisObjTy
-            let obj = if (let Some(expectedTy) <- expectedThisObjTy) {
+            let obj = if (let Some(expectedTy) <- thisType) {
                 TypeCastOrBoxIfNeeded(rawObj, expectedTy, INVALID_LOCATION)
             } else {
                 rawObj
             }
             thisObj = obj
-        }
-        let expectedParamTys = FuncParamTypes(expr, calleeDecl, thisType: thisType)
-        let previousDefaultArgs = ArrayList<IrVal>()
-        if (let Some(obj) <- thisObj) {
             previousDefaultArgs.add(obj)
         }
-        AppendTranslatedCallArgs(expr, calleeDecl, argValues, expectedParamTys, previousDefaultArgs)
+        AppendTranslatedCallArgs(expr, calleeDecl, argValues, expectedParamTys, previousDefaultArgs,
+            assignedValue: assignedValue)
         if (calleeInfo.isVirtualFuncCall) {
-            if (calleeDecl.TestAttr(AstAttribute.STATIC)) {
+            if (isStatic) {
                 let parentTy = thisType ?? TranslateMemberOwnerType(calleeDecl)
                 let topLevelFunc = CurrentFunction()
                 let rtti = if (TranslatorAST.RequireExpr(expr.baseFunc, "member call base").astKind == ASTKind.REF_EXPR &&

@@ -135,11 +135,13 @@ public class ArenaFlatForIn {
         let entries = subgroups.map({ g => body.ReadGroup(g).entry })
         let order = [first, second, third]
         let moved = order.map({ i => body.AbsorbBlockGroup(subgroups[i], group) })
-        let testAfter = if (first == 2) { first } else if (first == 1) { third } else { second }
+        // All variants store availability in group 2. Iterators must test it
+        // after each fetch, before binding the next element in group 0.
+        let condition = 2
         let onTrue = if (first == 0) { third } else { 0 }
         for (part in 0..order.size) {
             let i = order[part]
-            let target = if (i == testAfter) { test } else { entries[order[(part + 1) % order.size]] }
+            let target = if (i == condition) { test } else { entries[order[(part + 1) % order.size]] }
             let span = moved[part]
             for (n in 0..span.len) {
                 let block = body.IdAt(span, n)

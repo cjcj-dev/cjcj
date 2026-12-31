@@ -57,6 +57,11 @@ func index(): String {
     "k"
 }
 
+func assignedValue(): Int64 {
+    trace += "value "
+    42
+}
+
 class Table {
     public operator func [](key: Extern<Runtime>): Int64 { 2 }
     public operator func [](key: Extern<Runtime>, value!: Int64): Unit {
@@ -73,6 +78,8 @@ func check(instance: Any, name: String, value: Any): Unit {
     if (Runtime.fromExtern<Int64>(read(handle, name)) != 3) { throw Exception("member payload") }
     let result = handle.f(5, "text")
     if (Runtime.fromExtern<Int64>(result) != 5) { throw Exception("call payload") }
+    receiver(handle)[index()] = assignedValue()
+    receiver(handle).x = assignedValue()
     receiver(handle)[index()] += 1
     let table = Table()
     table[index()] += 1
@@ -80,7 +87,9 @@ func check(instance: Any, name: String, value: Any): Unit {
 
 main() {
     check("instance", "key", 42)
-    if (trace != "convert write read x= read f call2 base index read + call1 write index convert convert ") {
+    let expected = "convert write read x= read f call2 value base index write value base x= " +
+        "base index read + call1 write index convert convert "
+    if (trace != expected) {
         throw Exception(trace)
     }
 }

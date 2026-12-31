@@ -731,9 +731,7 @@ public class Searcher {
 
     private func GetIDsByScopeLevel(index: InvertedIndex, query: ScopeLevelQuery): SymbolIdSet {
         if (query.comparator == PositionCompare.EQ) { return index.ByScopeLevel(query.level) }
-        if (query.comparator == PositionCompare.LT) { return index.BelowScopeLevel(UInt64(query.level)) }
-        if (query.comparator == PositionCompare.LE) { return index.BelowScopeLevel(UInt64(query.level) + 1) }
-        return SymbolIdSet()
+        return index.MatchingScopeLevels(query)
     }
 
     private func GetIDsByASTKind(index: InvertedIndex, query: ASTKindQuery): SymbolIdSet {

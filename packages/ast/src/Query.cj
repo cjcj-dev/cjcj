@@ -216,18 +216,18 @@ public class ScopeLevelQuery <: Query {
         this.comparator = comparator
     }
 
-    public override func Match(symbol: Symbol): Bool {
-        if (let Some(node) <- symbol.node) {
-            if (comparator == PositionCompare.EQ) {
-                return node.scopeLevel == level
-            }
-            if (comparator == PositionCompare.LT) {
-                return node.scopeLevel < level
-            }
-            if (comparator == PositionCompare.LE) {
-                return node.scopeLevel <= level
-            }
+    internal func MatchLevel(candidate: UInt32): Bool {
+        return match (comparator) {
+            case PositionCompare.EQ => candidate == level
+            case PositionCompare.LT => candidate < level
+            case PositionCompare.LE => candidate <= level
+            case PositionCompare.GT => candidate > level
+            case PositionCompare.GE => candidate >= level
         }
+    }
+
+    public override func Match(symbol: Symbol): Bool {
+        if (let Some(node) <- symbol.node) { return MatchLevel(node.scopeLevel) }
         return false
     }
 

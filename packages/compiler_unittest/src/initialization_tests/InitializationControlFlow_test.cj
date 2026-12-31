@@ -880,21 +880,48 @@ public class InitializationControlFlowTest {
     }
 
     @TestCase
-    public func SubscriptIndexPrecedesRightHandInitialization(): Unit {
-        ExpectInitializationDiagnostic("""
+    public func RightHandInitializationReachesSubscriptIndex(): Unit {
+        ExpectInitializationAccepted("""
             func write(values: Array<Int64>, gate: Bool): Unit {
                 var index: Int64
-                values[index] = if (gate) { index = 0; 7 } else { index = 0; 8 } // expected-init-error
+                values[index] = if (gate) { index = 0; 7 } else { index = 0; 8 }
             }
             """)
     }
 
     @TestCase
-    public func SubscriptIndexWriteReachesRightHandRead(): Unit {
+    public func SubscriptIndexWriteCannotInitializeRightHandRead(): Unit {
+        ExpectInitializationDiagnostic("""
+            func write(values: Array<Int64>, gate: Bool): Unit {
+                var x: Int64
+                values[if (gate) { x = 7; 0 } else { x = 8; 0 }] = x // expected-init-error
+            }
+            """)
+    }
+
+    @TestCase
+    public func CompoundSubscriptIndexStillPrecedesRightHandRead(): Unit {
         ExpectInitializationAccepted("""
             func write(values: Array<Int64>, gate: Bool): Unit {
                 var x: Int64
-                values[if (gate) { x = 7; 0 } else { x = 8; 0 }] = x
+                values[if (gate) { x = 7; 0 } else { x = 8; 0 }] += x
+            }
+            """)
+    }
+
+    @TestCase
+    public func RightHandInitializationReachesPropertyReceiver(): Unit {
+        ExpectInitializationAccepted("""
+            class Cell {
+                var n = 0
+                mut prop item: Int64 {
+                    get() { n }
+                    set(v) { n = v }
+                }
+            }
+            func write(gate: Bool): Unit {
+                var cell: Cell
+                cell.item = if (gate) { cell = Cell(); 7 } else { cell = Cell(); 8 }
             }
             """)
     }

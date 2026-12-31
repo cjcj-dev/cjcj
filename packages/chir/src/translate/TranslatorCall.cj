@@ -4,7 +4,8 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::ast.TypeKind as AstTypeKind
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
-import cjcj::sema.{GenerateTypeMapping, ImplicitToExternOperand, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr}
+import cjcj::sema.{GenerateTypeMapping, ImplicitToExternOperand, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr,
+    IsOrdinaryAssignmentCall}
 import cjcj::ast.{IsInDeclWithAttribute, MonoItem}
 import cjcj::ast.{ASTKind, TypeSubst}
 import cjcj::ast.IsValidCFuncConstructorCall
@@ -814,13 +815,23 @@ extend Translator {
         return TranslateTrivialArgWithNoSugar(arg, expectedTy)
     }
 
+    internal func TranslateSetterValue(expr: AstCallExpr, expectedParamTys: ArrayList<ChirTypeId>): Option<IrVal> {
+        if (!IsOrdinaryAssignmentCall(expr)) { return None }
+        let args = ActiveCallArgs(expr)
+        let idx = args.size - 1
+        return TranslateTrivialArgWithNoSugar(args[idx].getOrThrow(), expectedParamTys.get(idx))
+    }
+
     internal func AppendTranslatedCallArgs(expr: AstCallExpr, calleeDecl: AstFuncDecl, out: ArrayList<IrVal>,
-        expectedParamTys: ArrayList<ChirTypeId>, previousDefaultArgs: ArrayList<IrVal>): Unit {
+        expectedParamTys: ArrayList<ChirTypeId>, previousDefaultArgs: ArrayList<IrVal>,
+        assignedValue!: Option<IrVal> = None): Unit {
         let args = ActiveCallArgs(expr)
         var idx: Int64 = 0
         for (arg in args) {
             let funcArg = arg.getOrThrow()
-            let value = if (idx < expectedParamTys.size) {
+            let value = if (idx == args.size - 1 && (let Some(rhs) <- assignedValue)) {
+                rhs
+            } else if (idx < expectedParamTys.size) {
                 TranslateOneCallArg(expr, calleeDecl, funcArg, idx, Some(expectedParamTys[idx]), previousDefaultArgs)
             } else {
                 TranslateOneCallArg(expr, calleeDecl, funcArg, idx, None, previousDefaultArgs)

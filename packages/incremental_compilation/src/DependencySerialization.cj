@@ -66,10 +66,11 @@ func CreateUsages(builder: FlatBufferBuilder,
 
 func CreateAddedRelations(builder: FlatBufferBuilder,
     relations: HashMap<RawMangledName, HashSet<RawMangledName>>): ArrayList<FlatBufferOffset> {
+    let orderedNames = ArrayList<String>(relations.keys())
+    sort(orderedNames)
     let result = ArrayList<FlatBufferOffset>()
-    for ((declMangle, relation) in relations) {
-        let related = ArrayList<String>()
-        for (mangle in relation) { related.add(mangle) }
+    for (declMangle in orderedNames) {
+        let related = ArrayList<String>(relations[declMangle])
         sort(related)
         result.add(CreateCompilerAddedUsage(builder, builder.CreateSharedString(declMangle),
             builder.CreateVectorOfStrings(related)))
