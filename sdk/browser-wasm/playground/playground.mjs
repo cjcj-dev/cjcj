@@ -1,13 +1,14 @@
 // Interactive dual-mode browser playground controller (pure ESM, zero Node dependencies).
 import {
   FLAG_TABLE,
+  compilerBase,
   createCjcBrowserCompiler,
   detectFeatures,
   formatDiagnostic,
   inferOutputType,
   normalizeSources,
   resolveFlags,
-} from '../js/cjc-browser-sdk.mjs';
+} from './layout.mjs';
 
 export const BACKEND_OPTIONS = Object.freeze([
   { value: 'auto', label: 'Auto' },
@@ -206,10 +207,11 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
   };
 
   const params = new URLSearchParams(win.location?.search ?? '');
-  const wasmUrl = overrides.wasmUrl ?? params.get('compiler') ?? '../compiler/cjc-compiler.wasm';
-  const manifestUrl = overrides.stdlibManifestUrl ?? params.get('stdlib') ?? '../compiler/stdlib-manifest.json';
-  const llvmBackendUrl = overrides.llvmBackendUrl ?? params.get('llvmBackend') ?? '../compiler/llvm-wasm-backend.mjs';
-  const llvmWasmUrl = overrides.llvmWasmUrl ?? params.get('llvmWasm') ?? '../compiler/llvm-wasm-backend.wasm';
+  const asset = name => new URL(name, compilerBase).href;
+  const wasmUrl = overrides.wasmUrl ?? params.get('compiler') ?? asset('cjc-compiler.wasm');
+  const manifestUrl = overrides.stdlibManifestUrl ?? params.get('stdlib') ?? asset('stdlib-manifest.json');
+  const llvmBackendUrl = overrides.llvmBackendUrl ?? params.get('llvmBackend') ?? asset('llvm-wasm-backend.mjs');
+  const llvmWasmUrl = overrides.llvmWasmUrl ?? params.get('llvmWasm') ?? asset('llvm-wasm-backend.wasm');
 
   async function probeOptional(url) {
     if (!url || typeof fetchFn !== 'function') return false;

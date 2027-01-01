@@ -39,7 +39,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ "$VERSION" =~ ^[[:alnum:]][[:alnum:].+_-]*$ ]] || { echo 'error: invalid SDK version' >&2; exit 2; }
 PKG_NAME="cjcj-v${VERSION}-wasm32-js-browser-sdk"
+mkdir -p "$OUT_DIR"
+TARBALL="$OUT_DIR/${PKG_NAME}.tar.gz"
+# The caller may share OUT_DIR with other releases. Only remove outputs we own.
+rm -f -- "$TARBALL" "$TARBALL.sha256"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 ROOT="$STAGE/$PKG_NAME"
@@ -49,13 +54,8 @@ mkdir -p "$ROOT/assets"
 cp "$REPO_ROOT/sdk/browser-wasm/js/cjc-browser-sdk.mjs" "$ROOT/cjc-browser-sdk.mjs"
 cp "$REPO_ROOT/sdk/browser-wasm/js/cjc-browser-sdk.d.ts" "$ROOT/cjc-browser-sdk.d.ts"
 cp "$REPO_ROOT/sdk/browser-wasm/playground/playground.html" "$ROOT/playground.html"
-# Rewrite relative imports in packaged playground.mjs to flat tarball layout
-sed -e "s|'../js/cjc-browser-sdk.mjs'|'./cjc-browser-sdk.mjs'|g" \
-    -e "s|'../compiler/cjc-compiler.wasm'|'./cjc-compiler.wasm'|g" \
-    -e "s|'../compiler/stdlib-manifest.json'|'./stdlib-manifest.json'|g" \
-    -e "s|'../compiler/llvm-wasm-backend.mjs'|'./llvm-wasm-backend.mjs'|g" \
-    -e "s|'../compiler/llvm-wasm-backend.wasm'|'./llvm-wasm-backend.wasm'|g" \
-    "$REPO_ROOT/sdk/browser-wasm/playground/playground.mjs" > "$ROOT/playground.mjs"
+cp "$REPO_ROOT/sdk/browser-wasm/playground/playground.mjs" "$ROOT/playground.mjs"
+cp "$REPO_ROOT/sdk/browser-wasm/playground/packaged-layout.mjs" "$ROOT/layout.mjs"
 cp "$REPO_ROOT/sdk/browser-wasm/README.md" "$ROOT/README.md"
 
 # 2. Compiler artifacts (cjc-compiler.wasm + cjc-compiler.mjs)
@@ -64,7 +64,6 @@ if [[ -f "$COMPILER_DIR/cjc-compiler.wasm" && -f "$COMPILER_DIR/cjc-compiler.mjs
   cp "$COMPILER_DIR/cjc-compiler.wasm" "$ROOT/cjc-compiler.wasm"
   cp "$COMPILER_DIR/cjc-compiler.mjs" "$ROOT/cjc-compiler.mjs"
   [[ -f "$COMPILER_DIR/cjc-compiler.d.mts" ]] && cp "$COMPILER_DIR/cjc-compiler.d.mts" "$ROOT/cjc-compiler.d.mts"
-  [[ -f "$COMPILER_DIR/stdlib-manifest.json" ]] && cp "$COMPILER_DIR/stdlib-manifest.json" "$ROOT/stdlib-manifest.json"
 elif [[ "$ALLOW_STUB" -eq 1 ]]; then
   COMPILER_KIND="abi-stub"
   STUB_DIR="$(node --input-type=module -e "import {buildAbiStub} from '$REPO_ROOT/tests/browser_sdk/lib/abi_stub_build.mjs'; const d=buildAbiStub(); if(!d) process.exit(1); console.log(d);")"
@@ -132,7 +131,7 @@ for dp, _, fns in os.walk(assets_dir):
         })
 stdlib_files.sort(key=lambda x: x['path'])
 
-if stdlib_files and not os.path.exists(os.path.join(root, 'stdlib-manifest.json')):
+if stdlib_files:
     with open(os.path.join(root, 'stdlib-manifest.json'), 'w') as f:
         json.dump({
             'abi': 1,
@@ -195,9 +194,8 @@ with open(os.path.join(root, 'manifest.json'), 'w') as f:
 PY
 
 # 5. Reproducible tarball (sorted entries, deterministic mtime/uid/gid, gzip -n)
-mkdir -p "$OUT_DIR"
-TARBALL="$OUT_DIR/${PKG_NAME}.tar.gz"
-tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -C "$STAGE" -cf - "$PKG_NAME" | gzip -n > "$TARBALL"
+tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -C "$STAGE" -cf - "$PKG_NAME" | gzip -n > "$STAGE/archive.tar.gz"
+mv -- "$STAGE/archive.tar.gz" "$TARBALL"
 (cd "$OUT_DIR" && sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
 echo "packaged: $TARBALL ($(stat -c%s "$TARBALL") bytes, compilerKind=$COMPILER_KIND)"
 cat "$OUT_DIR/${PKG_NAME}.tar.gz.sha256"

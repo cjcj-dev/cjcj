@@ -299,7 +299,40 @@ const realCompilerDir = process.env.CJC_BROWSER_COMPILER_DIR
   ?? (fs.existsSync(path.join(repoRoot, 'sdk/browser-wasm/compiler/cjc-compiler.wasm'))
     ? path.join(repoRoot, 'sdk/browser-wasm/compiler') : null);
 
-test('build_browser_wasm_sdk.sh produces reproducible tarball with verified manifest, dual-mode playground rewrite, stdlib .cjo assets, and HTTP boot', {
+test('packaging derives the stdlib manifest only from the current staged assets', async t => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk assets '));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const module = 'modules/wasm32_js_cjnative/fixture.cjo';
+  fs.mkdirSync(path.dirname(path.join(work, module)), { recursive: true });
+  fs.writeFileSync(path.join(work, module), 'fresh');
+  fs.writeFileSync(path.join(work, 'cjc-compiler.wasm'), Buffer.from([0]));
+  fs.writeFileSync(path.join(work, 'cjc-compiler.mjs'), 'export {};');
+  fs.writeFileSync(path.join(work, 'stdlib-manifest.json'), '{"files":[{"path":"stale"}]}');
+  const name = 'cjcj-v0.0.8-wasm32-js-browser-sdk';
+  const pack = (...args) => {
+    execFileSync('bash', [buildScript, '--compiler-dir', work, '--out-dir', work, ...args]);
+    const dest = fs.mkdtempSync(path.join(work, 'extract-'));
+    execFileSync('tar', ['-xzf', path.join(work, `${name}.tar.gz`), '-C', dest]);
+    return path.join(dest, name);
+  };
+  const pkg = pack('--stdlib-dir', work);
+  const stdlib = JSON.parse(fs.readFileSync(path.join(pkg, 'stdlib-manifest.json')));
+  assert.deepEqual(stdlib.files, [{ path: module, url: `assets/${module}`, size: 5,
+    sha256: crypto.createHash('sha256').update('fresh').digest('hex') }]);
+  assert.deepEqual(fs.readFileSync(path.join(pkg, 'playground.mjs')), fs.readFileSync(playgroundJsPath));
+  const savedDoc = globalThis.document;
+  t.after(() => { globalThis.document = savedDoc; });
+  globalThis.document = undefined;
+  const pg = await import(pathToFileURL(path.join(pkg, 'playground.mjs')));
+  assert.ok(pg.SAMPLES.length);
+  const { compilerBase } = await import(pathToFileURL(path.join(pkg, 'layout.mjs')));
+  assert.equal(fileURLToPath(compilerBase), pkg + path.sep);
+  const bare = pack();
+  assert.equal(fs.existsSync(path.join(bare, 'stdlib-manifest.json')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bare, 'manifest.json'))).entrypoints.stdlibManifest, null);
+});
+
+test('build_browser_wasm_sdk.sh produces reproducible tarball with verified manifest, stdlib .cjo assets, and HTTP boot', {
   skip: (!realCompilerDir && !nativeSdk) && 'no compiler dir or native wasm32-js SDK available',
 }, async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cjc-sdk-pack-'));
@@ -344,14 +377,8 @@ test('build_browser_wasm_sdk.sh produces reproducible tarball with verified mani
       const got = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
       assert.equal(got, entry.sha256, `sha256 mismatch for ${entry.path}`);
     }
-    // Packaged playground.mjs must use flat relative paths and pass node --check
     const packedPgPath = path.join(pkgDir, 'playground.mjs');
-    const packedPg = fs.readFileSync(packedPgPath, 'utf8');
-    assert.match(packedPg, /from '\.\/cjc-browser-sdk\.mjs'/);
-    assert.match(packedPg, /'\.\/cjc-compiler\.wasm'/);
-    assert.match(packedPg, /'\.\/stdlib-manifest\.json'/);
-    assert.match(packedPg, /'\.\/llvm-wasm-backend\.mjs'/);
-    assert.match(packedPg, /'\.\/llvm-wasm-backend\.wasm'/);
+    assert.deepEqual(fs.readFileSync(packedPgPath), fs.readFileSync(playgroundJsPath));
     execFileSync(process.execPath, ['--check', packedPgPath], { stdio: 'pipe' });
 
     // Boot the packaged SDK over a local HTTP server (verifies streaming compile + stdlib .cjo manifest loading + playground HTTP serving)
