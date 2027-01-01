@@ -1,6 +1,8 @@
 package cjcj::driver
 
 import std.collection.*
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
+import std.env.getVariables
 import std.fs.Directory as FSDirectory
 import std.fs.File
 import cjcj::utils.TryParseInt
@@ -9,16 +11,35 @@ import cjcj::option.{ArgList, ArgType, CreateOptionTable, ID, OptionArgInstance}
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 foreign {
-    func fcntl(fd: Int32, cmd: Int32, ...): Int32
-    func fork(): Int32
-    func execv(path: CString, argv: CPointer<CString>): Int32
-    func _exit(status: Int32): Unit
-    func dup2(oldfd: Int32, newfd: Int32): Int32
+    func posix_spawn_file_actions_init(actions: CPointer<Unit>): Int32
+    func posix_spawn_file_actions_destroy(actions: CPointer<Unit>): Int32
     func open(path: CString, flags: Int32, ...): Int32
     func read(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
     func kill(pid: Int32, signal: Int32): Int32
     func usleep(usec: UInt32): Int32
     func isatty(fd: Int32): Int32
+}
+
+@When[os == "Linux"]
+foreign {
+    func posix_spawn_file_actions_addopen(
+        actions: CPointer<Unit>,
+        fildes: Int32,
+        path: CString,
+        oflag: Int32,
+        mode: UInt32
+    ): Int32
+}
+
+@When[os == "macOS" || os == "iOS"]
+foreign {
+    func posix_spawn_file_actions_addopen(
+        actions: CPointer<Unit>,
+        fildes: Int32,
+        path: CString,
+        oflag: Int32,
+        mode: UInt16
+    ): Int32
 }
 
 internal class DiffRunResult {
@@ -116,8 +137,17 @@ internal func WithDiffVariant(compile: (DiagnosticEngine) -> Bool): Bool {
 
 @When[os == "Linux"]
 private let DIFF_WRITE_FLAGS: Int32 = 1 | 64 | 512 // O_WRONLY | O_CREAT | O_TRUNC
+@When[os == "Linux"]
+private let DIFF_FILE_MODE_ZERO: UInt32 = 0u32
+@When[os == "Linux"]
+private let DIFF_FILE_MODE_RW: UInt32 = 0o600u32
+
 @When[os == "macOS" || os == "iOS"]
 private let DIFF_WRITE_FLAGS: Int32 = 1 | 0x200 | 0x400
+@When[os == "macOS" || os == "iOS"]
+private let DIFF_FILE_MODE_ZERO: UInt16 = 0u16
+@When[os == "macOS" || os == "iOS"]
+private let DIFF_FILE_MODE_RW: UInt16 = 0o600u16
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 internal func CopyStdin(path: String, inputFd!: Int32 = 0): Bool {
@@ -168,68 +198,75 @@ internal func ReapDiffChild(wait: () -> Int32, errorNumber!: () -> Int32 = Curre
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 internal func RunDiffExecutable(executable: String, programArgs: Array<String>, inputPath: String,
     outputPath: String, errorPath: String, timeoutSeconds: Int64): DiffRunResult {
+    let envEntries = ArrayList<String>()
+    for ((key, value) in getVariables()) {
+        envEntries.add(key + "=" + value)
+    }
     let nativeArgs = ArrayList<CString>()
-    var launch: (Int32, Int32) = (-1, -1)
+    var pid: Int32 = -1
     try (argv = LibC.malloc<CString>(count: programArgs.size + 2).asResource(),
+        envp = LibC.malloc<CString>(count: envEntries.size + 1).asResource(),
         inC = unsafe { LibC.mallocCString(inputPath) }.asResource(),
         outC = unsafe { LibC.mallocCString(outputPath) }.asResource(),
         errC = unsafe { LibC.mallocCString(errorPath) }.asResource()) {
-        if (argv.value.isNull() || inC.value.isNull() || outC.value.isNull() || errC.value.isNull()) {
+        if (argv.value.isNull() || envp.value.isNull() || inC.value.isNull() ||
+            outC.value.isNull() || errC.value.isNull()) {
             return DiffRunResult("cannot allocate launch arguments")
         }
-        if (!WriteNativeStringArray([executable].concat(programArgs), argv.value, nativeArgs)) {
+        if (!WriteNativeStringArray([executable].concat(programArgs), argv.value, nativeArgs) ||
+            !WriteNativeStringArray(envEntries.toArray(), envp.value, nativeArgs)) {
             return DiffRunResult("cannot allocate launch arguments")
         }
-        launch = LaunchDiffChild(nativeArgs[0], argv.value, inC.value, outC.value, errC.value)
+        pid = LaunchDiffChild(nativeArgs[0], argv.value, envp.value, inC.value, outC.value, errC.value)
     } finally {
         FreeCStringList(nativeArgs)
     }
-    let (pid, launchFd) = launch
-    if (pid < 0) { return DiffRunResult("cannot launch " + executable) }
-    try {
-        return WaitDiffChild(pid, launchFd, timeoutSeconds, outputPath, errorPath)
-    } finally {
-        let _ = unsafe { close(launchFd) }
-    }
+    if (pid <= 0) { return DiffRunResult("cannot launch " + executable) }
+    return WaitDiffChild(pid, timeoutSeconds, outputPath, errorPath)
 }
 
-// The write end closes on successful exec. A byte means redirection or exec failed,
-// leaving every program exit status (including 127) available for comparison.
+// Spawn without fork() so multithreaded compiler state is never duplicated on POSIX/Darwin.
+// Both glibc (>=2.24) and XNU report file-action and exec errors synchronously from posix_spawn(),
+// leaving every child exit status (including 127) distinct from launch failure.
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
-private func LaunchDiffChild(executable: CString, argv: CPointer<CString>, inC: CString, outC: CString,
-    errC: CString): (Int32, Int32) {
-    var fds = PipeFds()
-    if (unsafe { pipe(inout fds) } < 0) { return (-1, -1) }
-    if (fds.writeFd <= 2 || unsafe { fcntl(fds.writeFd, 2, 1i32) } < 0) { // F_SETFD, FD_CLOEXEC
-        unsafe { close(fds.readFd); close(fds.writeFd) }
-        return (-1, -1)
-    }
-    let pid = unsafe { fork() }
-    if (pid == 0) {
-        unsafe {
-            close(fds.readFd)
-            let input = open(inC, 0, 0)
-            let output = open(outC, DIFF_WRITE_FLAGS, 0o600)
-            let error = open(errC, DIFF_WRITE_FLAGS, 0o600)
-            if (input >= 0 && output >= 0 && error >= 0 && dup2(input, 0) >= 0 &&
-                dup2(output, 1) >= 0 && dup2(error, 2) >= 0) {
-                if (input > 2) { close(input) }
-                if (output > 2) { close(output) }
-                if (error > 2) { close(error) }
-                execv(executable, argv)
+private func LaunchDiffChild(executable: CString, argv: CPointer<CString>, envp: CPointer<CString>,
+    inC: CString, outC: CString, errC: CString): Int32 {
+    // Opaque posix_spawn_file_actions_t fits in 80 bytes on glibc and one pointer on Darwin.
+    var pid: Int32 = -1
+    try (pidPtr = LibC.malloc<Int32>().asResource(),
+        storage = LibC.malloc<UInt64>(count: 32).asResource()) {
+        let actions = CPointer<Unit>(storage.value)
+        if (pidPtr.value.isNull() || actions.isNull()) {
+            return -1
+        }
+        if (unsafe { posix_spawn_file_actions_init(actions) } != 0) {
+            return -1
+        }
+        try {
+            let configured = unsafe {
+                posix_spawn_file_actions_addopen(actions, 0, inC, 0, DIFF_FILE_MODE_ZERO) == 0 &&
+                posix_spawn_file_actions_addopen(actions, 1, outC, DIFF_WRITE_FLAGS, DIFF_FILE_MODE_RW) == 0 &&
+                posix_spawn_file_actions_addopen(actions, 2, errC, DIFF_WRITE_FLAGS, DIFF_FILE_MODE_RW) == 0
             }
-            var byte: UInt8 = 1
-            while (write(fds.writeFd, inout byte, 1) < 0 && CurrentWaitErrorNumber() == EINTR) {}
-            _exit(127)
+            if (!configured) {
+                return -1
+            }
+            let rc = unsafe {
+                posix_spawn(pidPtr.value, executable, actions, CPointer<Unit>(), argv, envp)
+            }
+            if (rc != 0) {
+                return -1
+            }
+            pid = unsafe { pidPtr.value.read() }
+        } finally {
+            unsafe { let _ = posix_spawn_file_actions_destroy(actions) }
         }
     }
-    unsafe { close(fds.writeFd) }
-    if (pid < 0) { unsafe { close(fds.readFd) } }
-    return (pid, fds.readFd)
+    return pid
 }
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
-private func WaitDiffChild(pid: Int32, launchFd: Int32, timeoutSeconds: Int64, outputPath: String,
+private func WaitDiffChild(pid: Int32, timeoutSeconds: Int64, outputPath: String,
     errorPath: String): DiffRunResult {
     var status: Int32 = 0
     let timeoutMs = timeoutSeconds * 1000
@@ -252,13 +289,6 @@ private func WaitDiffChild(pid: Int32, launchFd: Int32, timeoutSeconds: Int64, o
         let _ = unsafe { usleep(10_000u32) }
         elapsed += 10
     }
-    // Check after reaping so a stalled setup is subject to the same timeout.
-    var byte: UInt8 = 0
-    var n: IntNative = -1
-    do {
-        n = unsafe { read(launchFd, inout byte, 1) }
-    } while (n < 0 && CurrentWaitErrorNumber() == EINTR)
-    if (n != 0) { return DiffRunResult("cannot redirect streams or execute child") }
     let code = if ((status & 0x7f) == 0) { (status >> 8) & 0xff } else { 128i32 + (status & 0x7f) }
     try {
         return DiffRunResult(code, File.readFrom(outputPath), File.readFrom(errorPath), false)

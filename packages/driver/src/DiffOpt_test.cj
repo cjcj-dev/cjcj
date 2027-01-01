@@ -2,6 +2,8 @@ package cjcj::driver
 
 import cjcj::frontend.DiagnosticEngine
 import std.collection.{ArrayList, HashMap}
+@When[os == "Linux" || os == "macOS"]
+import std.env.getVariable
 import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -130,6 +132,50 @@ class DiffOptProcessTest {
             @Expect(!FirstDifference("stdout", binary.stdoutBytes, [254u8], "left", "right").isEmpty())
             let timeout = RunDiffExecutable("/bin/sleep", ["2"], "/dev/null", output, root + "/err", 0)
             @Expect(timeout.timedOut && !timeout.failed)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func posixSpawnRedirectsStreamsTruncatesOutputsAndInheritsEnvironment(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let input = root + "/stdin"
+        let output = root + "/stdout"
+        let errFile = root + "/stderr"
+        let nonExec = root + "/not_executable"
+        try {
+            File.writeTo(input, "hello-from-stdin\n".toArray())
+            File.writeTo(output, "stale-previous-output-that-must-be-truncated\n".toArray())
+            File.writeTo(errFile, "stale-previous-stderr\n".toArray())
+            File.writeTo(nonExec, "#!/bin/sh\necho nope\n".toArray())
+
+            let expectedHome = getVariable("HOME") ?? ""
+            let result = RunDiffExecutable(
+                "/bin/sh",
+                ["-c", "cat; printf 'err:%s\\n' \"$HOME\" >&2"],
+                input,
+                output,
+                errFile,
+                5
+            )
+            @Expect(!result.failed)
+            @Expect(!result.timedOut)
+            @Expect(result.status, 0)
+            @Expect(String.fromUtf8(result.stdoutBytes), "hello-from-stdin\n")
+            @Expect(String.fromUtf8(result.stderrBytes), "err:" + expectedHome + "\n")
+
+            // Output truncation when a subsequent run emits shorter output.
+            let truncated = RunDiffExecutable("/bin/sh", ["-c", "printf ok"], "/dev/null", output, errFile, 5)
+            @Expect(!truncated.failed)
+            @Expect(truncated.status, 0)
+            @Expect(String.fromUtf8(truncated.stdoutBytes), "ok")
+            @Expect(truncated.stderrBytes.size, 0)
+
+            // File-action open failure on output/error path and EACCES on non-executable must fail launch.
+            @Expect(RunDiffExecutable("/bin/true", [], "/dev/null", root + "/missing_dir/out", errFile, 5).failed)
+            @Expect(RunDiffExecutable("/bin/true", [], "/dev/null", output, root + "/missing_dir/err", 5).failed)
+            @Expect(RunDiffExecutable(nonExec, [], "/dev/null", output, errFile, 5).failed)
         } finally {
             let _ = removeIfExists(root, recursive: true)
         }
